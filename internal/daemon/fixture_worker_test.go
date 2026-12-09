@@ -1,0 +1,119 @@
+package daemon_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// workerDetails is the part of a kind=worker-ui payload the cards read.
+type workerDetails struct {
+	Kind    string `json:"kind"`
+	BatchID string `json:"batchId"`
+	Status  string `json:"status"`
+	Tasks   []struct {
+		Status string         `json:"status"`
+		Title  string         `json:"title"`
+		Usage  map[string]int `json:"usage"`
+		Result *struct {
+			Summary []string `json:"summary"`
+		} `json:"result"`
+	} `json:"tasks"`
+}
+
+// toolItem returns the latest item of tool name (the fake history has older ones).
+func toolItem(items []view.Item, name string) (view.Item, bool) {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].ToolName == name {
+			return items[i], true
+		}
+	}
+	return view.Item{}, false
+}
+
+// The fake Pi's /mogu-worker batch reaches subscribers over the real
+// WebSocket: first a running worker item whose kind=worker-ui details arrive
+// unchanged, then the finished item carrying the final snapshot.
+func TestFixtureWorkerBatch(t *testing.T) {
+	f := setup(t, 0)
+	a := f.connect(t)
+	i := a.create()
+	s := a.snapshot(i.Session)
+	a.events = nil
+	id := a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"})
+
+	var running *workerDetails
+	applied := 0
+	for {
+		if _, done := a.replies[id]; done {
+			break
+		}
+		a.read()
+		for ; applied < len(a.events); applied++ {
+			ev := a.events[applied]
+			if ev.Event != proto.EventSessionPatch {
+				continue
+			}
+			var p proto.Patch
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Apply(p); err != nil {
+				t.Fatal(err)
+			}
+			if it, ok := toolItem(s.Items, "worker"); ok && it.Running && running == nil && len(it.Details) > 0 {
+				var d workerDetails
+				if err := json.Unmarshal(it.Details, &d); err != nil {
+					t.Fatalf("running details: %v %s", err, it.Details)
+				}
+				running = &d
+			}
+		}
+	}
+	if e := a.wait(id, nil); e != nil {
+		t.Fatal(e)
+	}
+	if running == nil {
+		t.Fatal("no running worker item with details reached the subscriber")
+	}
+	if running.Kind != "worker-ui" || running.BatchID != "fixture-batch" || running.Status != "running" || len(running.Tasks) != 2 ||
+		running.Tasks[0].Status != "running" || running.Tasks[1].Status != "queued" || running.Tasks[0].Usage["lastInput"] == 0 {
+		t.Fatalf("running details: %+v", running)
+	}
+
+	final := a.snapshot(i.Session)
+	it, ok := toolItem(final.Items, "worker")
+	if !ok || it.Running || !it.HasResult || !strings.Contains(it.Text, "WORKER_BATCH_DONE") {
+		t.Fatalf("finished worker item: %+v", it)
+	}
+	var d workerDetails
+	if err := json.Unmarshal(it.Details, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Kind != "worker-ui" || d.Status != "completed" || len(d.Tasks) != 2 || d.Tasks[0].Status != "completed" ||
+		d.Tasks[1].Result == nil || d.Tasks[1].Result.Summary[0] != "WORKER_TASK_TWO_DONE" {
+		t.Fatalf("final details: %+v", d)
+	}
+}
+
+// /mogu-big yields a bash item with every one of its 300 lines.
+func TestFixtureBigToolResult(t *testing.T) {
+	f := setup(t, 0)
+	a := f.connect(t)
+	i := a.create()
+	a.snapshot(i.Session)
+	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-big"}, nil)
+	it, ok := toolItem(a.snapshot(i.Session).Items, "bash")
+	if !ok || !it.HasResult {
+		t.Fatalf("no bash result: %+v", it)
+	}
+	for n := 1; n <= 300; n++ {
+		if !strings.Contains(it.Text, fmt.Sprintf("BIG_LINE_%d\n", n)) && !strings.HasSuffix(it.Text, fmt.Sprintf("BIG_LINE_%d", n)) {
+			t.Fatalf("line %d missing from %d bytes", n, len(it.Text))
+		}
+	}
+}

@@ -34,7 +34,9 @@ type layout struct {
 	compY, compRows     int
 	compFirst           int
 	latest              hitRect // [↓ Latest] on the status row
-	model               hitRect // model(thinking) in the editor footer
+	// detailX/W is the tool inspector pane in screen columns (inspector.go).
+	detailX, detailW int
+	model            hitRect // model(thinking) in the editor footer
 }
 
 // hitRect is a one-row target in main-pane coordinates.
@@ -43,13 +45,19 @@ type hitRect struct{ x, y, w int }
 func (r hitRect) contains(x, y int) bool { return r.w > 0 && y == r.y && x >= r.x && x < r.x+r.w }
 
 // sideWidth matches pi-goui's paneWidths: a 30-cell sidebar once the
-// terminal is at least 96×20. Mogu adds a toggle and, on small terminals,
-// a full-screen sidebar while it has keyboard focus.
+// terminal is at least 96×20 (144 wide while the tool inspector is open,
+// which then also needs its 20 columns). Mogu adds a toggle and, on small
+// terminals, a full-screen sidebar while it has keyboard focus.
 func (m *Model) sideWidth(w, h int) (int, bool) {
-	wide := w >= 96 && h >= 20
+	open := m.inspectorOpen()
+	wide := w >= 96 && h >= 20 && (!open || w >= 144)
+	reserved := 40
+	if open && w >= 60 {
+		reserved += 20
+	}
 	switch {
 	case wide && (!m.sideHidden || m.sideFocus):
-		return min(30, w-40), false
+		return min(30, w-reserved), false
 	case m.sideFocus:
 		return w, true
 	}
@@ -73,12 +81,29 @@ func (m *Model) View() tea.View {
 		v.SetContent(strings.Join(rows, "\n"))
 		return v
 	}
-	mainW := w - sideW
+	// The inspector sits right of the transcript, or replaces it below 60
+	// columns (pi-goui paneWidths).
+	detailW := m.detailWidth(w, sideW)
+	mainW := w - sideW - detailW
 	m.lay.mainW = mainW
 	if m.sideLeft() {
 		m.lay.mainX = sideW
 	}
+	m.lay.detailX, m.lay.detailW = m.lay.mainX+mainW, detailW
+	inspectFull := m.inspectorFullscreen()
+	if inspectFull {
+		m.lay.detailX, m.lay.detailW = 0, w
+	}
 	rows, cursor := m.mainView(mainW, h)
+	switch {
+	case inspectFull:
+		rows, cursor = m.fullscreenInspector(w, h)
+	case detailW > 0:
+		detail := m.inspectorView()
+		for i := range rows {
+			rows[i] += detail[i]
+		}
+	}
 	if sideW > 0 {
 		side := m.sidebarView(sideW, h)
 		for i := range rows {
@@ -225,6 +250,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 			Width: w, MessageCount: meta.MessageCount, AssistantTitle: line(title),
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
+			Tools: m.tools,
 		})
 		t.docWidth, t.dirty = w, false
 	}
@@ -246,7 +272,25 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	for len(rows) < h {
 		rows = append(rows, "")
 	}
+	m.overlayToolInspect(rows)
 	return rows
+}
+
+// fullscreenInspector replaces the main pane below 60 columns. Its targets
+// leave the layout; toasts and popups still draw on top.
+func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
+	rows := m.inspectorView()
+	m.lay.toast, m.lay.model, m.lay.latest = popupGeom{}, hitRect{}, hitRect{}
+	m.lay.compRows, m.lay.bodyHeight, m.lay.editorTop = 0, 0, 0
+	if box := m.toastBox(w, h); len(box) > 0 && len(m.modals) == 0 {
+		bw := ansi.StringWidth(box[0])
+		m.lay.toast = popupGeom{x: w - bw - 1, y: 0, w: bw, h: len(box), active: true}
+		overlay(rows, box, w-bw-1, 0, w)
+	}
+	if p := m.top(); p != nil {
+		return m.placePopup(rows, p, w, h, h)
+	}
+	return rows, nil
 }
 
 func (m *Model) welcome(t *tab, w, h int) []string {

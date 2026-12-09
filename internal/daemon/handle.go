@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
+	"github.com/yaocccc/mogu/internal/daemon/extensions/worker"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -76,6 +77,10 @@ func newHandle(s *Server, file, cwd string) *handle {
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
 	h.state.SetExtensionProjection(&sessionview.State{})
+	// Worker subtask usage joins the working line; every run (Reset on
+	// agent_start, Dismiss) gets a fresh tracker.
+	h.working.NewExtensions = func() rpc.WorkingUsageObserver { return &worker.RunUsage{} }
+	h.working.Extensions = h.working.NewExtensions()
 	return h
 }
 func (h *handle) preview() error {

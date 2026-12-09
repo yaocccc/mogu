@@ -128,6 +128,80 @@ def slow_turn():
     SLOW.clear()
 
 
+def worker_task(index, title, status, preset, usage, activities, result=None, finished=None):
+    # Field names follow pi-goui toolrender/cards/worker.go WorkerCardFrom and
+    # cards/worker_test.go workerFixture (kind=worker-ui details).
+    task = {'index': index, 'mode': 'implement', 'title': title, 'objective': title + ' objective',
+            'status': status, 'requestedPreset': preset, 'modelId': 'test/fixture-worker', 'sessionMode': 'fork',
+            'startedAt': 1000 + index, 'usage': usage, 'activities': activities}
+    if finished is not None:
+        task['finishedAt'] = finished
+    if result is not None:
+        task['result'] = result
+    return task
+
+
+def worker_details(tasks, status, snapshot):
+    done = sum(1 for t in tasks if t['status'] == 'completed')
+    return {'kind': 'worker-ui', 'batchId': 'fixture-batch', 'status': status, 'snapshotAt': snapshot,
+            'startedAt': 1000, 'total': len(tasks), 'completed': done, 'tasks': tasks}
+
+
+def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0):
+    # One synthetic tool round trip: assistant tool call, execution events, a
+    # persisted toolResult and a closing assistant reply.
+    global BUSY
+    call_id = f'{name}-fixture-{len(ENTRIES)}'
+    user = entry('user', [{'type': 'text', 'text': prompt}])
+    emit({'type': 'agent_start'})
+    emit({'type': 'message_end', 'message': user['message']})
+    call = entry('assistant', [{'type': 'toolCall', 'id': call_id, 'name': name, 'arguments': args}], stopReason='toolUse')
+    emit({'type': 'message_end', 'message': call['message']})
+    emit({'type': 'tool_execution_start', 'toolCallId': call_id, 'toolName': name, 'args': args})
+    for partial in updates:
+        emit({'type': 'tool_execution_update', 'toolCallId': call_id, 'toolName': name, 'args': args, 'partialResult': partial})
+        time.sleep(.05)
+    if pause:
+        time.sleep(pause)
+    result = {'content': [{'type': 'text', 'text': final_text}]}
+    if final_details is not None:
+        result['details'] = final_details
+    emit({'type': 'tool_execution_end', 'toolCallId': call_id, 'toolName': name, 'result': result, 'isError': False})
+    extra = {'toolCallId': call_id, 'toolName': name, 'isError': False}
+    if final_details is not None:
+        extra['details'] = final_details
+    tool_result = entry('toolResult', result['content'], **extra)
+    emit({'type': 'message_end', 'message': tool_result['message']})
+    reply = entry('assistant', [{'type': 'text', 'text': f'{name} fixture done'}], stopReason='stop')
+    emit({'type': 'message_end', 'message': reply['message']})
+    BUSY = False
+    emit({'type': 'agent_settled'})
+
+
+def worker_turn(prompt):
+    args = {'tasks': [{'mode': 'implement', 'title': 'Port worker cards', 'objective': 'Port worker cards objective'},
+                      {'mode': 'implement', 'title': 'Verify inspector', 'objective': 'Verify inspector objective'}]}
+    reading = [{'id': 'read-1', 'type': 'tool', 'status': 'completed', 'label': 'read', 'detail': 'worker.go'}]
+    first = [worker_task(0, 'Port worker cards', 'running', 'normal', {'input': 10, 'lastInput': 1200, 'output': 300, 'turns': 1}, reading),
+             worker_task(1, 'Verify inspector', 'queued', 'fast', {'input': 0, 'lastInput': 0, 'output': 0, 'turns': 0}, [])]
+    second = [worker_task(0, 'Port worker cards', 'running', 'normal', {'input': 20, 'lastInput': 2400, 'output': 650, 'turns': 2},
+                          reading + [{'id': 'edit-1', 'type': 'tool', 'status': 'running', 'label': 'edit', 'detail': 'cards.go'}]),
+              worker_task(1, 'Verify inspector', 'queued', 'fast', {'input': 0, 'lastInput': 0, 'output': 0, 'turns': 0}, [])]
+    done = [worker_task(0, 'Port worker cards', 'completed', 'normal', {'input': 30, 'lastInput': 3000, 'output': 900, 'turns': 3}, reading,
+                        {'status': 'completed', 'summary': ['WORKER_TASK_ONE_DONE'], 'changed_files': [{'path': 'cards.go', 'kind': 'modified'}]}, 5000),
+            worker_task(1, 'Verify inspector', 'completed', 'fast', {'input': 15, 'lastInput': 800, 'output': 120, 'turns': 1}, [],
+                        {'status': 'completed', 'summary': ['WORKER_TASK_TWO_DONE'],
+                         'validation': [{'command': 'go test ./...', 'result': 'passed', 'details': 'fixture'}]}, 6000)]
+    updates = [{'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(first, 'running', 2000)},
+               {'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(second, 'running', 3000)}]
+    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000), pause=1.5)
+
+
+def big_turn(prompt):
+    text = '\n'.join(f'BIG_LINE_{n}' for n in range(1, 301))
+    tool_turn(prompt, 'bash', {'command': 'fixture-big-output'}, [], text, None)
+
+
 MOGU_DIALOGS = {
     '/mogu-select': {'type': 'extension_ui_request', 'id': 'mogu-fixture-select', 'method': 'select',
                       'title': 'Pick a fruit', 'options': ['apple', 'banana', 'cherry']},
@@ -265,6 +339,12 @@ try:
             emit({'type': 'agent_start'})
             emit({'type': 'message_end', 'message': user['message']})
             threading.Thread(target=slow_turn, daemon=True).start()
+            data = {'disposition': 'handled'}
+        elif typ == 'prompt' and c['message'] in ('/mogu-worker', '/mogu-big'):
+            # A Worker batch (two kind=worker-ui updates, ~1.5 s running, final
+            # snapshot) or a 300-line bash result; then a normal reply.
+            BUSY = True
+            (worker_turn if c['message'] == '/mogu-worker' else big_turn)(c['message'])
             data = {'disposition': 'handled'}
         elif typ == 'prompt' and SLOW.is_set() and c.get('streamingBehavior'):
             # Queued while the slow fixture runs; only acknowledged.

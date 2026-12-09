@@ -92,6 +92,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	m.cur = t
 	t.unread = false
 	m.sideFocus = false
+	m.syncInspector() // the inspector belongs to the previous tab
 	m.dropModals(func(p *popup) bool { return p.session != "" && p.session != t.session })
 	m.syncDialogs()
 	if t.session != "" && !t.ready {

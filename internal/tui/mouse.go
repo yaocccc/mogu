@@ -63,6 +63,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		}
 		return nil
 	}
+	if m.inspectorClick(v) {
+		return nil
+	}
 	m.sideFocus = false
 	t := m.current()
 	switch {
@@ -77,6 +80,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
 		t.comp.index = l.compFirst + y - l.compY
 		return m.acceptCompletion(t)
+	}
+	if m.toolInspectClick(v.X, v.Y) {
+		return nil
 	}
 	if y >= l.bodyTop && y < l.bodyTop+l.bodyHeight {
 		row := t.offset + y - l.bodyTop
@@ -123,6 +129,9 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		} else if n := len(p.visible()); n > 0 {
 			p.moveTo(m, p.selected+delta/3)
 		}
+		return nil
+	}
+	if m.inspectorWheel(v.X, v.Y, delta) {
 		return nil
 	}
 	if m.lay.fullSide || m.inSide(v.X) {

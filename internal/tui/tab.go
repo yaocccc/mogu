@@ -44,6 +44,11 @@ type tab struct {
 	follow, thinking, expanded  bool
 	folds                       map[string]bool
 	dirty                       bool
+	// inspectIDs caches tool positions by ID; inspectFrame/inspectBottom
+	// cache the result frame under the inspector button (inspector.go).
+	inspectIDs    map[string]int
+	inspectFrame  *render.Block
+	inspectBottom int
 
 	echo        *echo // local copy of a prompt awaiting the daemon
 	recall      int   // input-history position; -1 when not browsing

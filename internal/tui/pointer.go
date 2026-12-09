@@ -93,12 +93,22 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		}
 		return pointerText
 	}
+	// The tool inspector: only its close button is a target.
+	if m.inspectorContains(x, y) {
+		if m.inspectorCloseTarget(x, y) {
+			return pointerHand
+		}
+		return pointerText
+	}
 	switch {
 	case l.model.contains(mx, y) && !m.current().meta().ReadOnly:
 		return pointerHand
 	case l.toast.contains(mx, y), l.latest.contains(mx, y):
 		return pointerHand
 	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
+		return pointerHand
+	}
+	if _, rect, ok := m.toolInspectBlock(x, y); ok && rect.contains(x, y) {
 		return pointerHand
 	}
 	if t := m.current(); m.showDashboard(t) {

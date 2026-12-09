@@ -97,6 +97,11 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if cmd, ok := m.footerKey(t, match, k.Code == tea.KeyEscape); ok {
 		return cmd
 	}
+	// Esc closes the tool inspector before any other use (pi-goui keys.go).
+	if k.Code == tea.KeyEscape && !m.sideFocus && m.inspectorOpen() {
+		m.closeInspector()
+		return nil
+	}
 	// Global keys work from the sidebar and the editor.
 	switch {
 	case match("app.session.new"):
@@ -113,6 +118,10 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.sideFocus {
 		return m.sidebarKey(ch)
+	}
+	// Only the details are visible: never edit or send the hidden draft.
+	if m.inspectorBlocksKey(k, match) {
+		return nil
 	}
 	if cmd, ok := m.completionKey(t, ch); ok {
 		return cmd
@@ -241,7 +250,7 @@ func (m *Model) paste(content string) tea.Cmd {
 		}
 		return nil
 	}
-	if m.sideFocus {
+	if m.sideFocus || m.inspectorFullscreen() {
 		return nil
 	}
 	t := m.current()

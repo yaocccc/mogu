@@ -20,7 +20,8 @@
 // Fastmode) · pickers.go (model/thinking cycling, resume, theme, help) ·
 // sidebar.go, sidebar_tooltip.go, threads.go (sidebar glue) · git.go (branch
 // via fs.git) ·
-// view.go (layout, status row, editor footer) · mouse.go · toast.go · format.go.
+// view.go (layout, status row, editor footer) · inspector.go (tool details
+// pane) · mouse.go · toast.go · format.go.
 package tui
 
 import (
@@ -31,6 +32,8 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/toolviews"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -106,6 +109,10 @@ type Model struct {
 	usageHover usageHoverState
 	// dash is the dashboard feed, worktree card and layout (dashboard.go).
 	dash dashState
+	// tools renders specific tools' cards and details (Worker, …); nil keeps
+	// the generic views. inspector is the open tool details pane.
+	tools     *render.ToolViews
+	inspector toolInspector
 
 	modals   []*popup
 	answered map[string]bool // dialog keys answered locally, awaiting the patch
@@ -131,7 +138,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m := &Model{
 		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd,
 		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
-		startup: true, retry: 250 * time.Millisecond,
+		startup: true, retry: 250 * time.Millisecond, tools: toolviews.New(),
 	}
 	m.opts.Dashboard = m.opts.Dashboard.Normalized()
 	m.setInfo(info)
@@ -222,6 +229,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // update handles one message, then loads what an open model panel lacks.
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	cmd := m.handle(msg)
+	m.syncInspector()
 	return tea.Batch(cmd, m.ensureFooter())
 }
 

@@ -151,6 +151,12 @@ On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-sc
 - **Codex Fastmode**: `openai-codex` offers `normal`, `fast` and `ultrafast`. The running Pi needs the `codex-fast` and `pi-ui` extensions; without them the row is hidden. The footer shows the multiplier of the actual tier, with no suffix for `normal`; the tier actually served for `ultrafast` depends on the extension and model. The setting is shared by every client of one daemon; with no suitable Pi it is only kept in daemon memory (no Pi is started for it) and the next supporting Pi saves it. Concurrent saves may return `busy`.
 - Without a local model catalog (such as `models-store.json` in the agent directory), drafts and sessions that are not running may show `select model(—)` in the footer; the real model appears once the session starts.
 
+### Inspect tool results
+
+Expand a tool card (click its header, or press `Ctrl+O` for all cards), then hover just inside its upper-right corner and click `查看 ↗`. Scroll inside the inspector to read the full result without losing your place in the conversation. Press `Esc` or click `关闭 ×` to return. On narrow terminals the inspector uses the whole screen.
+
+Worker batches show each task’s status, activity, usage and result as updates arrive. Hover the right end of a **task row**, rather than the batch header, to inspect that task’s summary. Full child-session transcripts are not available here.
+
 ### Key bindings
 
 Defaults are listed below; `/help` shows the bindings actually in effect.
@@ -288,7 +294,7 @@ mogu_daemon_stop
 ## Known limitations
 
 - Pi is the only backend; tested on Linux only.
-- Not implemented yet: embedded terminal, image attachments and previews, Worker panel and third-party tool cards, text selection and copy, tool detail inspector, external editor (`Ctrl+G`).
+- Not implemented yet: embedded terminal, image attachments and previews, full Worker transcript panel and third-party card plugins, text selection and copy, external editor (`Ctrl+G`).
 - No built-in TLS; remote access needs your own tunnel or reverse proxy.
 - Plan usage depends on non-public endpoints and may break.
 
