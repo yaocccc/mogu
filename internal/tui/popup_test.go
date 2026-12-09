@@ -1,0 +1,364 @@
+package tui
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func withDialogs(t *testing.T, m *Model, id string, dialogs ...proto.Dialog) {
+	t.Helper()
+	patchMeta(t, m, id, func(meta *proto.SessionMeta) { meta.Dialogs = dialogs })
+}
+
+func TestExtensionDialogAnswers(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	now := time.Now().UnixMilli()
+	cases := []struct {
+		dialog proto.Dialog
+		keys   []tea.KeyPressMsg
+		text   string
+		check  func(proto.DialogResponse) bool
+	}{
+		{proto.Dialog{ID: "s", Method: "select", Title: "Pick", Options: []string{"x", "y"}, Created: now},
+			[]tea.KeyPressMsg{key(tea.KeyDown), key(tea.KeyEnter)}, "",
+			func(r proto.DialogResponse) bool { return r.Value != nil && *r.Value == "y" && r.Confirmed == nil }},
+		{proto.Dialog{ID: "c", Method: "confirm", Title: "Sure?", Created: now},
+			[]tea.KeyPressMsg{key('n')}, "",
+			func(r proto.DialogResponse) bool { return r.Confirmed != nil && !*r.Confirmed && r.Value == nil }},
+		{proto.Dialog{ID: "i", Method: "input", Title: "Name", Prefill: "A", Created: now},
+			[]tea.KeyPressMsg{key(tea.KeyEnter)}, "da",
+			func(r proto.DialogResponse) bool { return r.Value != nil && *r.Value == "Ada" }},
+		{proto.Dialog{ID: "e", Method: "editor", Title: "Notes", Prefill: "one", Created: now},
+			[]tea.KeyPressMsg{key(tea.KeyEnter), key('2'), key('s', tea.ModCtrl)}, "",
+			func(r proto.DialogResponse) bool { return r.Value != nil && *r.Value == "one\n2" }},
+		{proto.Dialog{ID: "x", Method: "select", Title: "Esc", Options: []string{"x"}, Created: now},
+			[]tea.KeyPressMsg{key(tea.KeyEscape)}, "",
+			func(r proto.DialogResponse) bool { return r.Cancelled && r.Value == nil && r.Confirmed == nil }},
+	}
+	for _, c := range cases {
+		withDialogs(t, m, "a", c.dialog)
+		mustContain(t, m, c.dialog.Title)
+		typeText(t, m, c.text)
+		press(t, m, c.keys...)
+		var r proto.DialogResponse
+		expect(t, d, proto.MethodSessionDialog, &r)
+		if r.Session != "a" || r.Dialog != c.dialog.ID || !c.check(r) {
+			t.Fatalf("%s: %+v", c.dialog.ID, r)
+		}
+		if m.top() != nil {
+			t.Fatalf("%s: popup still open", c.dialog.ID)
+		}
+		withDialogs(t, m, "a") // daemon removes it
+	}
+}
+
+func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	focusLive(t, m, d, "b")
+	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Approve?", Created: time.Now().UnixMilli()})
+	if m.top() != nil {
+		t.Fatal("unfocused session's dialog popped up")
+	}
+	focusTab(m, "a")
+	if p := m.top(); p == nil || p.dialog != "q" {
+		t.Fatal("dialog not shown on focus")
+	}
+	withDialogs(t, m, "a") // another client answered
+	if m.top() != nil {
+		t.Fatal("stale dialog stayed open")
+	}
+	// A not-found reply is silent.
+	withDialogs(t, m, "a", proto.Dialog{ID: "z", Method: "confirm", Title: "Again?", Created: time.Now().UnixMilli()})
+	d.on(proto.MethodSessionDialog, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeNotFound, Message: "gone"}
+	})
+	press(t, m, key('y'))
+	expect(t, d, proto.MethodSessionDialog, nil)
+	if m.toastActive(time.Now()) && m.toast.level == levelError {
+		t.Fatal("not-found answer reported as error")
+	}
+	// Expired dialogs close locally and show a countdown while open.
+	withDialogs(t, m, "a")
+	withDialogs(t, m, "a", proto.Dialog{ID: "t", Method: "confirm", Title: "Quick", Created: time.Now().UnixMilli(), TimeoutMS: 60})
+	mustContain(t, m, "剩余")
+	time.Sleep(80 * time.Millisecond)
+	m.update(tickMsg{})
+	if m.top() != nil {
+		t.Fatal("expired dialog still open")
+	}
+}
+
+func TestQuestionnaireEncodesAnswers(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	payload, _ := json.Marshal(map[string]any{"questions": []map[string]any{
+		{"label": "Color", "question": "Favourite colour?", "options": []string{"red", "blue"}},
+		{"label": "Pets", "question": "Which pets?", "options": []string{"cat", "dog"}, "multiSelect": true},
+	}})
+	withDialogs(t, m, "a", proto.Dialog{ID: "qq", Method: "input", Title: askQuestionTitle, Placeholder: string(payload), Created: time.Now().UnixMilli()})
+	mustContain(t, m, "回答问题", "[Color]", "Favourite colour?", "自己输入")
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))                   // blue
+	press(t, m, key(tea.KeySpace), key(tea.KeyDown), key(tea.KeyDown)) // cat, move to custom row
+	press(t, m, key(tea.KeyEnter))
+	typeText(t, m, "hamster")
+	press(t, m, key(tea.KeyEnter), key(tea.KeyEnter)) // save custom, submit question
+	mustContain(t, m, "总结确认", "cat、hamster")
+	press(t, m, key(tea.KeyEnter))
+	var r proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &r)
+	var v struct {
+		Answers []struct {
+			Answers       []string `json:"answers"`
+			CustomAnswers []string `json:"customAnswers"`
+			Completed     bool     `json:"completed"`
+		} `json:"answers"`
+		Cancelled bool `json:"cancelled"`
+	}
+	if r.Value == nil || json.Unmarshal([]byte(*r.Value), &v) != nil {
+		t.Fatal(r)
+	}
+	if v.Cancelled || len(v.Answers) != 2 || v.Answers[0].Answers[0] != "blue" || strings.Join(v.Answers[1].Answers, ",") != "cat,hamster" || v.Answers[1].CustomAnswers[0] != "hamster" || !v.Answers[1].Completed {
+		t.Fatal(*r.Value)
+	}
+	// Malformed payload falls back to the plain input dialog.
+	withDialogs(t, m, "a")
+	withDialogs(t, m, "a", proto.Dialog{ID: "bad", Method: "input", Title: askQuestionTitle, Placeholder: "{", Created: time.Now().UnixMilli()})
+	if p := m.top(); p == nil || p.quest != nil || p.kind != kindInput {
+		t.Fatal("malformed questionnaire did not fall back")
+	}
+}
+
+func TestModelPanelOnRunningSession(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	all := []view.ModelInfo{{ID: "fixture", Provider: "test"}, {ID: "big", Provider: "other", Name: "Big One"}, {ID: "extra", Provider: "other"}}
+	models := proto.ModelsResult{Scoped: all[:2], Models: all, Current: all[0]}
+	d.on(proto.MethodSessionModels, func(proto.Frame) (any, *proto.Error) { return models, nil })
+	d.on(proto.MethodSessionThinkingLevels, func(proto.Frame) (any, *proto.Error) {
+		return proto.ThinkingLevelsResult{Levels: []string{"low", "medium", "high"}, Current: "medium"}, nil
+	})
+	typeText(t, m, "/model")
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodSessionModels, nil)
+	expect(t, d, proto.MethodSessionThinkingLevels, nil)
+	// Grouped by provider, the enabled scope first; the headings are rows.
+	mustContain(t, m, "> fixture", "big", "Thinking", "medium ▾")
+	mustNotContain(t, m, "extra", "选择模型")
+	press(t, m, key(tea.KeyTab))
+	mustContain(t, m, "extra")
+	press(t, m, key(tea.KeyTab))
+	mustNotContain(t, m, "extra")
+	// Providers sort: other (big), test (fixture). ↓ at the end stays; ↑
+	// skips the "test" heading to "big". Enter on the current model is a no-op.
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	noRequest(t, d)
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+	var sm proto.SetModelParams
+	expect(t, d, proto.MethodSessionSetModel, &sm)
+	if sm.Provider != "other" || sm.ID != "big" || sm.Session != "a" {
+		t.Fatal(sm)
+	}
+	if !m.cur.footer.pinned || m.cur.footer.setting {
+		t.Fatal("panel closed or still applying after the reply")
+	}
+	// ←/→ step the thinking level.
+	press(t, m, key(tea.KeyRight))
+	var st proto.SetThinkingParams
+	expect(t, d, proto.MethodSessionSetThinking, &st)
+	if st.Level != "high" {
+		t.Fatal(st)
+	}
+	press(t, m, key(tea.KeyLeft))
+	expect(t, d, proto.MethodSessionSetThinking, &st)
+	if st.Level != "low" {
+		t.Fatal(st)
+	}
+	press(t, m, key(tea.KeyEscape))
+	mustNotContain(t, m, "Thinking")
+	// The cycle keys step through the scope without the panel.
+	press(t, m, key('p', tea.ModCtrl))
+	expect(t, d, proto.MethodSessionModels, nil)
+	expect(t, d, proto.MethodSessionSetModel, &sm)
+	if sm.ID != "big" {
+		t.Fatal(sm)
+	}
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	expect(t, d, proto.MethodSessionThinkingLevels, nil)
+	expect(t, d, proto.MethodSessionSetThinking, &st)
+	if st.Level != "high" {
+		t.Fatal(st)
+	}
+	typeText(t, m, "/thinking off")
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodSessionSetThinking, &st)
+	if st.Level != "off" {
+		t.Fatal(st)
+	}
+	typeText(t, m, "/thinking")
+	press(t, m, key(tea.KeyEnter))
+	if !m.cur.footer.pinned {
+		t.Fatal("/thinking did not open the panel")
+	}
+}
+
+func TestResumeRenameDelete(t *testing.T) {
+	m, d := modelFixture(t)
+	list := func(f proto.Frame) (any, *proto.Error) {
+		var p proto.SessionsListParams
+		_ = json.Unmarshal(f.Params, &p)
+		rows := []proto.SessionSummary{{File: "/s/one.jsonl", Name: "One", Cwd: "/project", Modified: time.Now().UnixMilli()}}
+		if p.Cwd == "" {
+			rows = append(rows, proto.SessionSummary{File: "/sessions/b.jsonl", FirstMessage: "Elsewhere", Cwd: "/other", Session: "b", Status: proto.StatusWorking})
+		}
+		return proto.SessionsListResult{Sessions: rows}, nil
+	}
+	d.on(proto.MethodSessionsList, list)
+	typeText(t, m, "/resume")
+	press(t, m, key(tea.KeyEnter))
+	var lp proto.SessionsListParams
+	expect(t, d, proto.MethodSessionsList, &lp)
+	if lp.Cwd != "/project" {
+		t.Fatal(lp)
+	}
+	mustContain(t, m, "恢复会话", "One")
+	mustNotContain(t, m, "Elsewhere")
+	press(t, m, key(tea.KeyTab))
+	lp = proto.SessionsListParams{}
+	expect(t, d, proto.MethodSessionsList, &lp)
+	if lp.Cwd != "" {
+		t.Fatal(lp)
+	}
+	mustContain(t, m, "Elsewhere", "working", "全部项目")
+	// Rename from the picker.
+	press(t, m, key('r', tea.ModCtrl))
+	mustContain(t, m, "重命名会话")
+	press(t, m, key('u', tea.ModCtrl))
+	typeText(t, m, "Renamed")
+	press(t, m, key(tea.KeyEnter))
+	var rp proto.SessionsRenameParams
+	expect(t, d, proto.MethodSessionsRename, &rp)
+	if rp.File != "/s/one.jsonl" || rp.Name != "Renamed" {
+		t.Fatal(rp)
+	}
+	// Delete: busy asks again, then forces.
+	d.on(proto.MethodSessionsDelete, func(f proto.Frame) (any, *proto.Error) {
+		var p proto.SessionsDeleteParams
+		_ = json.Unmarshal(f.Params, &p)
+		if !p.Force {
+			return nil, &proto.Error{Code: proto.CodeBusy, Message: "running"}
+		}
+		return struct{}{}, nil
+	})
+	press(t, m, key(tea.KeyDown), key(tea.KeyDelete))
+	mustContain(t, m, "删除会话", "Elsewhere")
+	press(t, m, key('y'))
+	var dp proto.SessionsDeleteParams
+	expect(t, d, proto.MethodSessionsDelete, &dp)
+	mustContain(t, m, "强制删除")
+	press(t, m, key('y'))
+	expect(t, d, proto.MethodSessionsDelete, &dp)
+	if !dp.Force || dp.File != "/sessions/b.jsonl" {
+		t.Fatal(dp)
+	}
+	// Choosing a session already open in a tab focuses that tab; another is
+	// opened in a new tab.
+	m.modals = nil
+	focusLive(t, m, d, "b")
+	drain(t, m, m.newDraft())
+	drain(t, m, m.openResume(true))
+	expect(t, d, proto.MethodSessionsList, nil)
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	if m.sid() != "b" {
+		t.Fatal("open session not focused")
+	}
+	drain(t, m, m.openResume(false))
+	press(t, m, key(tea.KeyEnter))
+	var op proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &op)
+	if op.File != "/s/one.jsonl" {
+		t.Fatal(op)
+	}
+}
+
+func TestRenameAndDeleteCurrentSession(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	typeText(t, m, "/name  Fresh name ")
+	press(t, m, key(tea.KeyEnter))
+	var rp proto.SessionsRenameParams
+	expect(t, d, proto.MethodSessionsRename, &rp)
+	if rp.File != "/sessions/a.jsonl" || rp.Name != "Fresh name" {
+		t.Fatal(rp)
+	}
+	press(t, m, key(tea.KeyF2))
+	mustContain(t, m, "重命名会话")
+	press(t, m, key(tea.KeyEscape))
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.File = "" })
+	m.cur.file = ""
+	typeText(t, m, "/rename")
+	press(t, m, key(tea.KeyEnter))
+	noRequest(t, d)
+	mustContain(t, m, "尚未保存")
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.File = "/sessions/a.jsonl" })
+	typeText(t, m, "/delete")
+	press(t, m, key(tea.KeyEnter))
+	press(t, m, key('n'))
+	noRequest(t, d)
+	typeText(t, m, "/delete")
+	press(t, m, key(tea.KeyEnter), key('y'))
+	var dp proto.SessionsDeleteParams
+	expect(t, d, proto.MethodSessionsDelete, &dp)
+	if dp.File != "/sessions/a.jsonl" || dp.Force {
+		t.Fatal(dp)
+	}
+}
+
+func TestThemePreviewSaveAndRestore(t *testing.T) {
+	m, _ := modelFixture(t)
+	original := m.opts.Theme
+	typeText(t, m, "/theme")
+	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
+	if m.opts.Theme == original {
+		t.Fatal("no preview")
+	}
+	press(t, m, key(tea.KeyEscape))
+	if m.opts.Theme != original {
+		t.Fatal("escape did not restore")
+	}
+	typeText(t, m, "/theme")
+	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
+	dir, _ := os.LookupEnv(proto.EnvStateDir)
+	data, err := os.ReadFile(filepath.Join(dir, "tui.json"))
+	if err != nil || !strings.Contains(string(data), config.ThemeNames()[1]) || m.opts.ThemeName != config.ThemeNames()[1] {
+		t.Fatal(string(data), err)
+	}
+}
+
+func TestHelpUsesEffectiveKeys(t *testing.T) {
+	m, _ := modelFixture(t)
+	typeText(t, m, "/help")
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "快捷键与命令", "ctrl+n", "在当前项目新建会话")
+	text := m.helpText()
+	for _, k := range keymap {
+		if !strings.Contains(text, k.help) {
+			t.Fatal("help lacks", k.action)
+		}
+	}
+	for _, c := range builtins {
+		if !strings.Contains(text, "/"+c.name) {
+			t.Fatal("help lacks", c.name)
+		}
+	}
+}

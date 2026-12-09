@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Deterministic pi JSONL fixture. No imports/calls to pi, models or tools."""
+import json
+import os
+import pathlib
+import sys
+import threading
+import time
+
+ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
+PID = os.getpid()
+LOCK = threading.Lock()
+STOP = threading.Event()
+THINKING = 'medium'
+BUSY = False
+MODELS = [{'id': id, 'name': id, 'provider': 'test', 'contextWindow': 200000}
+          for id in ('fixture-model', 'fixture-second')]
+MODEL = MODELS[0]
+ENTRIES = []
+STATE_LOCK = threading.RLock()
+SESSION_FILE = ROOT / f'{PID}.jsonl'
+SESSION_ID = str(PID)
+if '--session' in sys.argv:
+    SESSION_FILE = pathlib.Path(sys.argv[sys.argv.index('--session') + 1]).resolve()
+    if not SESSION_FILE.is_relative_to(ROOT.resolve()):
+        raise ValueError('fixture sessions must stay inside MOGU_TEST_DIR')
+
+
+def persist(item):
+    with SESSION_FILE.open('a', encoding='utf-8') as target:
+        target.write(json.dumps(item) + '\n')
+
+
+def log(kind, **data):
+    record = json.dumps(dict(kind=kind, pid=PID, **data)) + '\n'
+    fd = os.open(ROOT / 'wire.jsonl', os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, record.encode())
+    finally:
+        os.close(fd)
+
+
+def emit(event):
+    with LOCK:
+        print(json.dumps(event), flush=True)
+    log('event', event=event)
+
+
+def entry(role, content, **extra):
+    with STATE_LOCK:
+        used = {item['id'] for item in ENTRIES}
+        index = len(ENTRIES)
+        while f'e{index}' in used:
+            index += 1
+        item = {'type': 'message', 'id': f'e{index}', 'parentId': ENTRIES[-1]['id'] if ENTRIES else None,
+                'message': {'role': role, 'content': content, 'timestamp': index + 1, **extra}}
+        persist(item)
+        ENTRIES.append(item)
+        return item
+
+
+def initial_history():
+    entry('user', [{'type': 'text', 'text': 'PRECOMPACTION_USER_MARKER'}])
+    entry('assistant', [{'type': 'thinking', 'thinking': 'THINKING_VISIBLE_MARKER'},
+                        {'type': 'text', 'text': 'PRECOMPACTION_ASSISTANT_MARKER'},
+                        {'type': 'toolCall', 'id': 'tool-one', 'name': 'read', 'arguments': {'path': 'fixture.txt'}},
+                        {'type': 'toolCall', 'id': 'tool-two', 'name': 'bash', 'arguments': {'command': 'fixture only'}}], stopReason='toolUse')
+    entry('toolResult', [{'type': 'text', 'text': 'Tool preview\nTOOL_DEEP_LINE\nCOPY_ME 中文\nLast tool line'}], toolCallId='tool-one', toolName='read')
+    entry('toolResult', [{'type': 'text', 'text': 'SECOND_TOOL_OUTPUT'}], toolCallId='tool-two', toolName='bash')
+    compact = {'type': 'compaction', 'id': 'compact', 'parentId': ENTRIES[-1]['id'], 'summary': 'COMPACTION_BOUNDARY\n' + 'HIDDEN_COMPACTION_BODY\n' * 150, 'firstKeptEntryId': 'e1', 'tokensBefore': 1000}
+    persist(compact)
+    ENTRIES.append(compact)
+    entry('assistant', [{'type': 'text', 'text': '```text\n' + '\n'.join(f'SCROLL_LINE_{i}' for i in range(40)) + '\n```\n\nPOSTCOMPACTION_MARKER'}], stopReason='stop')
+
+
+if SESSION_FILE.exists() and SESSION_FILE.stat().st_size > 0:
+    records = [json.loads(line) for line in SESSION_FILE.read_text().splitlines() if line.strip()]
+    header, *ENTRIES = records
+    SESSION_ID = header['id']
+else:
+    SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    persist({'type': 'session', 'version': 3, 'id': SESSION_ID, 'cwd': os.getcwd(),
+             'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})
+    initial_history()
+
+
+def controls():
+    global BUSY
+    path = ROOT / f'control-{PID}.jsonl'
+    path.touch()
+    with path.open() as source:
+        while not STOP.is_set():
+            line = source.readline()
+            if not line:
+                STOP.wait(.02)
+                continue
+            action = json.loads(line)
+            if action.get('type') == 'agent_start':
+                BUSY = True
+            elif action.get('type') == 'agent_settled':
+                BUSY = False
+            elif action.get('type') == 'message_end':
+                message = dict(action['message'])
+                if message['role'] == 'assistant':
+                    message.setdefault('stopReason', 'stop')
+                action['message'] = message
+                entry(message['role'], message['content'], **{key: value for key, value in message.items() if key not in ('role', 'content')})
+            emit(action)
+
+
+NAME = next((item['name'] for item in reversed(ENTRIES) if item['type'] == 'session_info'), '')
+SLOW = threading.Event()
+
+
+def slow_turn():
+    global BUSY
+    for i in range(40):
+        if not BUSY:
+            break
+        emit({'type': 'message_update', 'assistantMessageEvent': {
+            'type': 'text_delta', 'contentIndex': 0, 'delta': f'slow{i} '}})
+        time.sleep(.1)
+    if BUSY:
+        reply = entry('assistant', [{'type': 'text', 'text': 'SLOW_DONE'}], stopReason='stop')
+        emit({'type': 'message_end', 'message': reply['message']})
+        BUSY = False
+        emit({'type': 'agent_settled'})
+    SLOW.clear()
+
+
+MOGU_DIALOGS = {
+    '/mogu-select': {'type': 'extension_ui_request', 'id': 'mogu-fixture-select', 'method': 'select',
+                      'title': 'Pick a fruit', 'options': ['apple', 'banana', 'cherry']},
+    '/mogu-input': {'type': 'extension_ui_request', 'id': 'mogu-fixture-input', 'method': 'input',
+                     'title': 'Your name?', 'placeholder': 'type here'},
+    '/mogu-editor': {'type': 'extension_ui_request', 'id': 'mogu-fixture-editor', 'method': 'editor',
+                      'title': 'Edit notes', 'prefill': 'line one'},
+    '/mogu-timeout': {'type': 'extension_ui_request', 'id': 'mogu-fixture-timeout', 'method': 'confirm',
+                       'title': 'Quick?', 'message': 'expires soon', 'timeout': 3000},
+    '/mogu-questions': {'type': 'extension_ui_request', 'id': 'mogu-fixture-questions', 'method': 'input',
+                         'title': 'pi-goui:ask-question:v1', 'placeholder': json.dumps({'review': False, 'questions': [
+                             {'label': 'Color', 'question': 'Favourite colour?', 'options': ['red', 'blue']},
+                             {'label': 'Pets', 'question': 'Which pets?', 'options': ['cat', 'dog'], 'multiSelect': True}]})},
+}
+pending_prompt = None
+log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
+threading.Thread(target=controls, daemon=True).start()
+try:
+    for line in sys.stdin:
+        c = json.loads(line)
+        log('command', command=c)
+        typ = c['type']
+        data = {}
+        if typ == 'extension_ui_response':
+            if pending_prompt and c['id'] == 'fixture-dialog':
+                emit({'type': 'response', 'command': 'prompt', 'id': pending_prompt,
+                      'success': True, 'data': {'disposition': 'handled'}})
+                pending_prompt = None
+            elif pending_prompt and c['id'].startswith('mogu-fixture-'):
+                # TUI fixtures: record the answer as an assistant message.
+                answer = {k: v for k, v in c.items() if k not in ('type', 'id')}
+                emit({'type': 'agent_start'})
+                reply = entry('assistant', [{'type': 'text', 'text': 'ANSWER ' + json.dumps(answer, ensure_ascii=False)}], stopReason='stop')
+                emit({'type': 'message_end', 'message': reply['message']})
+                emit({'type': 'agent_settled'})
+                emit({'type': 'response', 'command': 'prompt', 'id': pending_prompt,
+                      'success': True, 'data': {'disposition': 'handled'}})
+                pending_prompt = None
+            continue
+        if typ == 'get_state':
+            data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME, 'isStreaming': BUSY, 'isCompacting': False, 'pendingMessageCount': 0, 'sessionFile': str(SESSION_FILE)}
+        elif typ == 'get_entries':
+            with STATE_LOCK:
+                data = {'entries': list(ENTRIES), 'leafId': ENTRIES[-1]['id'] if ENTRIES else None}
+        elif typ == 'get_session_stats':
+            data = {'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125, 'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
+        elif typ == 'get_commands':
+            commands = [{'name': 'pi-ui-rpc', 'source': 'extension'}] if os.getenv('MOGU_TEST_BRIDGE') else []
+            data = {'commands': commands}
+        elif typ == 'get_available_models':
+            data = {'models': MODELS}
+        elif typ == 'get_available_thinking_levels':
+            data = {'levels': ['off', 'low', 'medium', 'high']}
+        elif typ == 'set_thinking_level':
+            THINKING = c['level']
+            data = {'level': THINKING}
+        elif typ == 'cycle_thinking_level':
+            THINKING = 'high' if THINKING == 'medium' else 'medium'
+            data = {'level': THINKING}
+        elif typ == 'set_model':
+            MODEL = next(model for model in MODELS if model['provider'] == c['provider'] and model['id'] == c['modelId'])
+            data = {'model': MODEL, 'thinkingLevel': THINKING}
+        elif typ == 'cycle_model':
+            MODEL = MODELS[1 if MODEL == MODELS[0] else 0]
+            data = {'model': MODEL, 'thinkingLevel': THINKING}
+        elif typ == 'set_session_name':
+            NAME = c['name']
+            item = {'type': 'session_info', 'name': NAME, 'id': f'n{len(ENTRIES)}',
+                    'parentId': ENTRIES[-1]['id'] if ENTRIES else None}
+            persist(item)
+            ENTRIES.append(item)
+            emit({'type': 'session_info_changed', 'name': NAME})
+        elif typ == 'compact':
+            emit({'type': 'compaction_end'})
+        elif typ == 'prompt' and c['message'].startswith('/pi-ui-rpc '):
+            request = json.loads(c['message'].partition(' ')[2])
+            mode = os.getenv('MOGU_TEST_BRIDGE')
+            if mode == 'unavailable':
+                reply = {'error': {'code': 'unavailable', 'message': 'no activity certificate'}}
+            elif mode == 'malformed':
+                reply = {'result': {'version': 1, 'idle': True}}
+            else:
+                reply = {'result': {'version': 1, 'idle': mode != 'busy',
+                                    'reasons': ['pending fixture'] if mode == 'busy' else []}}
+            emit({'type': 'extension_ui_request', 'method': 'notify',
+                  'message': 'pi-ui:rpc:v1:' + json.dumps(dict(id=request['id'], **reply))})
+            data = {'disposition': 'handled'}
+        elif typ == 'prompt' and c['message'] == '/crash-fixture':
+            os._exit(7)
+        elif typ == 'prompt' and c['message'] in MOGU_DIALOGS:
+            # Additional TUI fixtures; each waits for one extension_ui_response.
+            pending_prompt = c['id']
+            emit(dict(MOGU_DIALOGS[c['message']]))
+            continue
+        elif typ == 'prompt' and c['message'] == '/mogu-plan':
+            # A turn whose update_plan tool result carries a SoL-Pi plan; the
+            # daemon projects it into SessionMeta.Plan (sidebar Todo).
+            plan = [{'id': 'p1', 'goal': 'Read the fixture files', 'status': 'completed'},
+                    {'id': 'p2', 'goal': 'Port the sidebar renderer and keep every geometry rule identical to the original implementation', 'status': 'in_progress'},
+                    {'id': 'p3', 'goal': 'Verify with screenshots', 'status': 'pending'}]
+            user = entry('user', [{'type': 'text', 'text': c['message']}])
+            emit({'type': 'agent_start'})
+            emit({'type': 'message_end', 'message': user['message']})
+            call = entry('assistant', [{'type': 'toolCall', 'id': 'plan-1', 'name': 'update_plan', 'arguments': {'plan': plan}}], stopReason='toolUse')
+            emit({'type': 'message_end', 'message': call['message']})
+            result = entry('toolResult', [{'type': 'text', 'text': 'Plan updated'}], toolCallId='plan-1', toolName='update_plan', details={'plan': plan})
+            emit({'type': 'tool_execution_end', 'toolCallId': 'plan-1', 'toolName': 'update_plan', 'result': {'content': [{'type': 'text', 'text': 'Plan updated'}], 'details': {'plan': plan}}})
+            emit({'type': 'message_end', 'message': result['message']})
+            done = entry('assistant', [{'type': 'text', 'text': 'Plan ready'}], stopReason='stop')
+            emit({'type': 'message_end', 'message': done['message']})
+            emit({'type': 'agent_settled'})
+            data = {'disposition': 'handled'}
+        elif typ == 'prompt' and c['message'] == '/mogu-fork':
+            # Writes a child session file (parentSession -> this one) so the
+            # sidebar shows a threaded RECENTS row; this session is unchanged.
+            child = SESSION_FILE.with_name(SESSION_FILE.stem + '-child.jsonl')
+            with child.open('w', encoding='utf-8') as target:
+                target.write(json.dumps({'type': 'session', 'version': 3, 'id': SESSION_ID + '-child', 'cwd': os.getcwd(),
+                                         'parentSession': str(SESSION_FILE),
+                                         'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
+                target.write(json.dumps({'type': 'message', 'id': 'c0', 'parentId': None,
+                                         'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'FORKED_CHILD'}], 'timestamp': 1}}) + '\n')
+            data = {'disposition': 'handled'}
+        elif typ == 'prompt' and c['message'] == '/mogu-ui':
+            # Status, widget, plan-free UI updates and a notify, then a normal reply.
+            emit({'type': 'extension_ui_request', 'id': 'mogu-status', 'method': 'setStatus', 'statusKey': 'fixture', 'statusText': 'FIXTURE_STATUS'})
+            emit({'type': 'extension_ui_request', 'id': 'mogu-widget', 'method': 'setWidget', 'widgetKey': 'fixture', 'widgetLines': ['FIXTURE_WIDGET_LINE']})
+            emit({'type': 'extension_ui_request', 'id': 'mogu-notify', 'method': 'notify', 'message': 'FIXTURE_NOTICE', 'notifyType': 'warning'})
+            data = {'disposition': 'handled'}
+        elif typ == 'prompt' and c['message'] == '/mogu-slow':
+            # A long streaming turn in a thread, to exercise busy state and abort.
+            BUSY = True
+            SLOW.set()
+            user = entry('user', [{'type': 'text', 'text': c['message']}])
+            emit({'type': 'agent_start'})
+            emit({'type': 'message_end', 'message': user['message']})
+            threading.Thread(target=slow_turn, daemon=True).start()
+            data = {'disposition': 'handled'}
+        elif typ == 'prompt' and SLOW.is_set() and c.get('streamingBehavior'):
+            # Queued while the slow fixture runs; only acknowledged.
+            data = {'disposition': 'queued'}
+        elif typ == 'prompt' and c['message'] == '/ask':
+            pending_prompt = c['id']
+            emit({'type': 'extension_ui_request', 'id': 'fixture-dialog', 'method': 'confirm', 'title': 'Continue?'})
+            continue
+        elif typ == 'prompt':
+            # Persist and publish a complete synthetic turn; never execute text.
+            log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING)
+            BUSY = True
+            content = [{'type': 'text', 'text': c['message']}] + c.get('images', [])
+            user = entry('user', content)
+            emit({'type': 'agent_start'})
+            emit({'type': 'message_end', 'message': user['message']})
+            for delta in ('Fixture ', 'prompt ', 'completed'):
+                emit({'type': 'message_update', 'assistantMessageEvent': {
+                    'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
+                time.sleep(.03)
+            assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop')
+            emit({'type': 'message_end', 'message': assistant['message']})
+            BUSY = False
+            emit({'type': 'agent_settled'})
+            data = {'disposition': 'handled'}
+        elif typ == 'abort':
+            BUSY = False
+            emit({'type': 'agent_settled'})
+        elif typ == 'clear_queue':
+            data = {'steering': [], 'followUp': []}
+        else:
+            emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': False, 'error': 'Unsupported fake command: ' + typ})
+            continue
+        emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': data})
+finally:
+    STOP.set()
+    log('exit')

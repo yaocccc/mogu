@@ -1,0 +1,119 @@
+// Command minimal-client is a complete Mogu client in one file. It speaks the
+// protocol directly (see docs/protocol.md) and imports nothing from this
+// module, only the standard library and a WebSocket library: any language
+// with WebSocket and JSON support can do the same.
+//
+//	MOGU_URL=ws://127.0.0.1:8765/ws MOGU_TOKEN=... go run ./examples/minimal-client
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// frame is the protocol's single envelope for requests, responses and events.
+type frame struct {
+	ID     uint64          `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+	Event string `json:"event,omitempty"`
+}
+
+type conn struct {
+	ws   *websocket.Conn
+	next uint64
+}
+
+// call sends one request and waits for its response, skipping events
+// (a real client would dispatch them; unknown events must be ignored).
+func (c *conn) call(ctx context.Context, method string, result any) error {
+	c.next++
+	req, _ := json.Marshal(frame{ID: c.next, Method: method, Params: json.RawMessage(`{}`)})
+	if err := c.ws.Write(ctx, websocket.MessageText, req); err != nil {
+		return err
+	}
+	for {
+		_, data, err := c.ws.Read(ctx)
+		if err != nil {
+			return err
+		}
+		var f frame
+		if err := json.Unmarshal(data, &f); err != nil {
+			return err
+		}
+		if f.Event != "" || f.ID != c.next {
+			continue
+		}
+		if f.Error != nil {
+			return fmt.Errorf("%s: %s (%s)", method, f.Error.Message, f.Error.Code)
+		}
+		return json.Unmarshal(f.Result, result)
+	}
+}
+
+func run() error {
+	url, token := os.Getenv("MOGU_URL"), os.Getenv("MOGU_TOKEN")
+	if url == "" || token == "" {
+		return errors.New("set MOGU_URL (e.g. ws://127.0.0.1:8765/ws) and MOGU_TOKEN")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+	})
+	if err != nil {
+		return err
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(128 << 20) // snapshots and events can be large
+	c := &conn{ws: ws}
+
+	var info struct {
+		Version  string `json:"version"`
+		Protocol int    `json:"protocol"`
+		Hostname string `json:"hostname"`
+	}
+	if err := c.call(ctx, "daemon.info", &info); err != nil {
+		return err
+	}
+	if info.Protocol != 1 {
+		return fmt.Errorf("unsupported protocol %d", info.Protocol)
+	}
+	fmt.Printf("mogud %s on %s (protocol %d)\n", info.Version, info.Hostname, info.Protocol)
+
+	var live struct {
+		Sessions []struct {
+			Session string `json:"session"`
+			Title   string `json:"title"`
+			Status  string `json:"status"`
+			Cwd     string `json:"cwd"`
+		} `json:"sessions"`
+	}
+	if err := c.call(ctx, "sessions.live", &live); err != nil {
+		return err
+	}
+	fmt.Printf("%d running session(s)\n", len(live.Sessions))
+	for _, s := range live.Sessions {
+		fmt.Printf("  %s  %-8s %s  (%s)\n", s.Session, s.Status, s.Title, s.Cwd)
+	}
+	return ws.Close(websocket.StatusNormalClosure, "")
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "minimal-client:", err)
+		os.Exit(1)
+	}
+}

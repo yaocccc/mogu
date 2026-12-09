@@ -1,0 +1,69 @@
+package proto
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func items(ids ...string) []view.Item {
+	out := make([]view.Item, len(ids))
+	for i, id := range ids {
+		out[i] = view.Item{ID: id, Role: "assistant", Text: id}
+	}
+	return out
+}
+
+func TestApplyReplacesTailThenAppendsDeltas(t *testing.T) {
+	s := Snapshot{Revision: 4, Items: items("a", "b", "c")}
+	earlier := s.Items
+	meta := SessionMeta{Busy: true}
+	err := s.Apply(Patch{
+		Revision: 5,
+		Meta:     &meta,
+		Items:    &ItemsPatch{Start: 1, Items: items("x", "y", "z")},
+		Deltas:   []ItemDelta{{Index: 0, ID: "a", Text: "+"}, {Index: 3, ID: "z", Thinking: "t"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Revision != 5 || !s.Meta.Busy || len(s.Items) != 4 {
+		t.Fatalf("unexpected snapshot: %+v", s)
+	}
+	if s.Items[0].Text != "a+" || s.Items[1].ID != "x" || s.Items[3].Thinking != "t" {
+		t.Fatalf("unexpected items: %+v", s.Items)
+	}
+	if earlier[1].ID != "b" {
+		t.Fatalf("patch wrote through a previous copy's backing array: %+v", earlier)
+	}
+}
+
+func TestApplyTruncates(t *testing.T) {
+	s := Snapshot{Items: items("a", "b")}
+	if err := s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Items) != 0 {
+		t.Fatalf("items not truncated: %+v", s.Items)
+	}
+}
+
+func TestApplyRejectsWithoutMutation(t *testing.T) {
+	for name, p := range map[string]Patch{
+		"gap":       {Revision: 3},
+		"stale":     {Revision: 1},
+		"start":     {Revision: 2, Items: &ItemsPatch{Start: 3}},
+		"index":     {Revision: 2, Deltas: []ItemDelta{{Index: 2, ID: "c"}}},
+		"wrong id":  {Revision: 2, Deltas: []ItemDelta{{Index: 1, ID: "a", Text: "!"}}},
+		"truncated": {Revision: 2, Items: &ItemsPatch{Start: 1}, Deltas: []ItemDelta{{Index: 1, ID: "b"}}},
+	} {
+		s := Snapshot{Revision: 1, Items: items("a", "b")}
+		if err := s.Apply(p); !errors.Is(err, ErrResync) {
+			t.Fatalf("%s: got %v, want ErrResync", name, err)
+		}
+		if s.Revision != 1 || len(s.Items) != 2 || s.Items[1].Text != "b" {
+			t.Fatalf("%s: snapshot mutated: %+v", name, s)
+		}
+	}
+}

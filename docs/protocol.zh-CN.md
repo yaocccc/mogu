@@ -1,0 +1,210 @@
+# Mogu 协议：编写你自己的客户端
+
+[English](protocol.md) · [返回 README](../README.zh-CN.md) · [使用手册](guide.zh-CN.md) · [路线图](roadmap.zh-CN.md)
+
+Mogu 是**协议优先**的。daemon `mogud` 的全部能力都通过一份公开的协议提供：WebSocket 上的 JSON 消息。任何会说这份协议的程序都是完整的 Mogu 客户端：终端界面、网页、手机应用、编辑器插件、脚本、聊天机器人，或者任何你想到的形式。
+
+官方终端客户端 `mogu` 只是其中一个实现。它与 daemon 之间没有私有通道：用的就是本文描述的方法和事件，引用的也是任何 Go 客户端都能照抄的 [`internal/proto`](../internal/proto/proto.go) 定义。你不需要 Go、SDK 或本仓库的任何代码，一个 WebSocket 库加一个 JSON 解析器就够了。
+
+> **现状**：协议版本为 **1**。项目处于早期，协议还会继续增长，但只以向后兼容的方式增长（见[兼容性](#兼容性)）。目前还没有 SDK 或其他语言的绑定。
+
+**以源码为准**。本文解释协议是什么、怎么用。完整字段列表在源码里：[internal/proto/proto.go](../internal/proto/proto.go)（方法、事件、参数、结果、错误码）、[internal/proto/apply.go](../internal/proto/apply.go)（补丁应用的参考实现）、[internal/view/view.go](../internal/view/view.go) 与 [internal/view/dashboard.go](../internal/view/dashboard.go)（展示数据）。这些文件中的 JSON 字段名就是线上字段名。全部方法和事件的总表见[使用手册](guide.zh-CN.md#协议概览)。
+
+## 完整示例
+
+[examples/minimal-client/main.go](../examples/minimal-client/main.go) 是一个可运行的客户端，约一百行。它不引用本模块的任何包，只用 Go 标准库和一个 WebSocket 库。它连接 daemon、检查协议版本并列出运行中的会话：
+
+```sh
+# 终端 1
+bin/mogud
+# 终端 2：从 daemon 获取地址和 token（见“连接”）
+export MOGU_URL=ws://127.0.0.1:8765/ws
+export MOGU_TOKEN=...            # 取自 ~/.config/mogu/token；不要留在命令历史里
+go run ./examples/minimal-client
+```
+
+示例输出：
+
+```text
+mogud 0.1.0 on myhost (protocol 1)
+1 running session(s)
+  X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
+```
+
+## 连接
+
+| 端点 | 认证 | 用途 |
+| --- | --- | --- |
+| `GET /ws` | 需要 | 协议本身。每个客户端连接一个 WebSocket |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":1}` |
+
+daemon 默认监听 `127.0.0.1:8765`（`mogud --listen`）。在 WebSocket 升级时用以下任一方式认证：
+
+- `Authorization: Bearer <token>` 请求头（推荐）；
+- `?token=<token>` 查询参数，用于浏览器等无法设置请求头的环境。
+
+缺少 token 或 token 错误时返回 HTTP `401`。没有其他握手步骤：WebSocket 建立后即可发送请求。
+
+**地址和 token 从哪里来。**
+
+- daemon 从 `--token` 或 `MOGU_TOKEN` 读取 token；都没有时自动生成，并保存在 `<状态目录>/token`（默认 `~/.config/mogu/token`，权限 `0600`）。
+- daemon 运行期间会写入发现记录 `<状态目录>/daemon.json`（权限 `0600`），本机客户端无需配置即可连接。字段为 `pid`、`url`、`token`、`agentDir` 和 `startedAt`（Unix 毫秒），见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`。daemon 正常退出时删除该文件。
+- 另一台机器上的客户端需要用户提供地址和 token。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`，你的客户端沿用同样的约定会更顺手。安全访问远程 daemon 的方法见[远程连接](guide.zh-CN.md#远程连接)。
+
+**消息大小**。长会话的快照可能有好几 MB，请调高 WebSocket 库的读取上限（官方客户端为 128 MiB）。daemon 接收的单条消息上限为 16 MiB。
+
+## 消息
+
+每条消息是一个 JSON 文本帧，形状只有三种（proto.go 中的 `Frame`）：
+
+```text
+客户端 -> daemon   请求    {"id":N,"method":"...","params":{...}}
+daemon -> 客户端   响应    {"id":N,"result":...}   或   {"id":N,"error":{"code":"...","message":"..."}}
+daemon -> 客户端   事件    {"event":"...","data":{...}}
+```
+
+- **请求**。`id` 由客户端选择：从 1 开始，在同一连接内保持唯一。没有参数的方法发送 `"params":{}`。
+- **响应**。每个请求恰好得到一个 `id` 相同的响应，内容是 `result` 或 `error`。没有返回值的方法返回 `"result":{}`。响应不一定按请求顺序到达，请求与响应之间也可能夹着事件，因此要按 `id` 匹配响应。
+- **事件**。由 daemon 主动推送，不需要应答。用 `event` 字段区分事件和响应。
+
+与 daemon 的一次真实交互（路径已缩短）：
+
+```json
+{"id":1,"method":"daemon.info","params":{}}
+{"id":1,"result":{"version":"0.1.0","protocol":1,"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+
+{"id":2,"method":"no.such","params":{}}
+{"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
+```
+
+### 顺序
+
+发往同一连接的消息严格有序，并与 daemon 的状态一致：携带快照的响应先于该快照之后产生的任何补丁发出，同一会话的补丁版本号连续。落后太多的客户端会被断开；重新连接并重新订阅总是安全的。
+
+## 版本检查
+
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `1`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+
+## 客户端的典型流程
+
+### 1. 发现
+
+- `sessions.live`：daemon 上当前正在运行的会话（有 agent 进程）。
+- `sessions.list` `{"cwd":"...","limit":N}`：磁盘上的会话历史，最新的在前；两个字段都可省略。
+- `projects.list`：命名的项目目录；`sessions.dirs`：最近使用的目录。
+
+全局事件会让这些列表保持最新，无需轮询：`sessions.live`（整体替换）、`sessions.changed`（历史有变化，重新调用 `sessions.list`）和 `projects.changed`（整体替换）。
+
+### 2. 获取会话句柄
+
+会话通过**句柄**（`SessionInfo.session`）寻址。句柄是 daemon 生成的字符串，在该 daemon 的生命周期内有效。
+
+- `session.new` `{"cwd":"/abs/dir"}` 新建会话（可选 `provider`、`modelId`、`thinking`）。客户端通常先把新会话当作本地草稿，用户发出第一条消息时才调用。
+- `session.open` `{"file":"/abs/path.jsonl"}` 从历史打开会话；同一文件打开两次返回同一个句柄。
+
+两者都返回 `{"session":{...SessionInfo...}}`。从历史打开的会话起初只是文件的只读视图（阶段 `cold`），第一次写类请求才会启动 agent。
+
+### 3. 订阅并跟随
+
+`session.subscribe` `{"session":"<句柄>"}` 返回**快照**（Snapshot）：某个版本的完整状态。以下为节选（`…` 表示省略的内容）：
+
+```text
+{"id":4,"result":{
+  "revision":3,
+  "meta":{"session":"X5ND…","title":"Fix the login bug","cwd":"/home/me/project","phase":"live","status":"idle","busy":false,
+          "model":{"id":"fixture-model","provider":"test","contextWindow":200000},"thinking":"medium",
+          "stats":{…},"working":{…},"messageCount":7, …},
+  "items":[{"id":"e0/0","role":"user","text":"Hello","messageIndex":1}, …]
+}}
+```
+
+`meta` 是 `SessionMeta`（状态、模型、排队消息、待答对话框、计划、Git 状态等）；`items` 是以展示条目（`view.Item`）表示的对话记录。之后 daemon 发送 `session.patch` 事件，每个补丁把快照从 `revision - 1` 推进到 `revision`。按以下顺序应用补丁：
+
+1. 若 `revision` 不等于你当前版本 + 1，停止应用并**重新订阅**。
+2. 若有 `meta`，整体替换本地 meta。
+3. 若有 `items`，替换对话记录的尾部：`items[start:] = items.items`（空列表表示截断）。
+4. `deltas` 把流式文本追加到已有条目：`items[index].text += text`、`items[index].thinking += thinking`。若 `index` 处条目的 `id` 与给定 `id` 不符，**重新订阅**。
+
+流式回复期间收到的补丁（来自真实 daemon，句柄已缩短）：
+
+```json
+{"event":"session.patch","data":{"session":"X5ND…","revision":7,"deltas":[{"index":8,"id":"live-2/0","text":"prompt "}]}}
+{"event":"session.patch","data":{"session":"X5ND…","revision":9,"items":{"start":8,"items":[{"id":"live-2/0","role":"assistant","text":"Fixture prompt completed","messageIndex":8}]}}}
+```
+
+[`Snapshot.Apply`](../internal/proto/apply.go) 是参考实现，约 40 行，可以移植到任何语言。重新订阅永远是正确的：它会返回一份新的快照。
+
+多个客户端可以订阅同一个会话。它们收到相同的快照和补丁，因此状态始终一致。
+
+### 4. 操作
+
+| 方法 | 参数 | 作用 |
+| --- | --- | --- |
+| `session.prompt` | `{"session","text","images"?,"behavior"?}` | 发送消息。会话忙碌时，`behavior` 为 `"steer"`（默认，在下一个边界插话）或 `"followUp"`（等本轮结束） |
+| `session.abort` | `{"session"}` | 中止当前运行 |
+| `session.dequeue` | `{"session"}` | 取回排队的插话和追加消息 |
+| `session.compact` | `{"session","instructions"?}` | 压缩上下文 |
+| `session.models` / `session.setModel` | `{"session"}` / `{"session","provider","id"}` | 列出 / 选择模型 |
+| `session.thinkingLevels` / `session.setThinking` | `{"session"}` / `{"session","level"}` | 列出 / 选择思考强度 |
+| `session.commands` | `{"session"}` | agent 提供的斜杠命令 |
+
+进度通过补丁报告，而不是通过响应。补丁可能先于触发它的请求的响应到达。
+
+### 5. 回答对话框
+
+agent 中运行的扩展可以向用户提问。待回答的问题出现在 `meta.dialogs` 中（`Dialog`：`id`、`method` 为 `select` | `confirm` | `input` | `editor`、`title`、`message`、`options`、`timeoutMs` 等）。用 `session.dialog` 回答：
+
+```json
+{"id":9,"method":"session.dialog","params":{"session":"X5ND…","dialog":"<dialog id>","value":"Option A"}}
+```
+
+`select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。
+
+### 6. 离开
+
+- `session.unsubscribe` `{"session"}`：本客户端不再关注该会话（关闭了标签）。最后一个订阅者离开时，空闲会话会停止；忙碌会话在后台继续运行，空闲达到 daemon 的空闲时限后再回收。
+- `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。
+- 断开连接不等于退订。运行中的会话会等待空闲时限，客户端可以重连，再用文件调用 `session.open` 并订阅。
+- `session.closed` 事件表示句柄已失效（例如会话被删除）。之后若请求返回 `not_found`，按文件重新打开会话。
+
+## 其他订阅与数据
+
+以下内容不需要会话：
+
+- **Dashboard**。`dashboard.subscribe` 立即返回当前完整统计（`view.Dashboard`）；之后 `dashboard.changed` 事件只向已订阅的连接发送完整替换。`dashboard.unsubscribe` 停止推送。两者均可重复调用，按连接生效。`revision` 只在同一 daemon 生命周期内可比较，重连后请重新订阅。
+- **套餐额度**。`usage.plans` 返回 daemon 主机的套餐额度；额度变化时向所有连接发送 `usage.changed`。
+- **Codex 快速模式**。`fast.get`、`fast.set` 与 `fast.changed` 事件。
+- **daemon 主机辅助功能**。`models.preview`、`fs.dirs`（目录补全）、`fs.files`（会话内的 `@文件` 补全）、`fs.git`（工作区摘要）。
+- **项目与历史**。`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete`、`sessions.rename`、`sessions.delete`。
+
+客户端用不到的可以全部忽略。只想发送消息的脚本完全可以跳过这些。
+
+## 错误
+
+| 错误码 | 含义 | 处理方式 |
+| --- | --- | --- |
+| `bad_request` | 参数无效 | 修正请求 |
+| `unknown_method` | daemon 不认识该方法 | 视为该功能不可用（例如较旧的 daemon） |
+| `not_found` | 句柄、对话框或文件不存在 | 若是会话句柄：用文件重新 `session.open` |
+| `busy` | 会话正在运行 | 带 `force` 重试，或先中止 |
+| `read_only` | 另一个 Mogu daemon 持有该会话的写锁 | 以只读方式展示 |
+| `backend` | agent 拒绝了命令或执行失败 | 展示错误信息 |
+| `unknown` | **结果未知**（超时、agent 退出） | **绝不自动重试**：操作可能已经生效，交给用户决定 |
+| `internal` | daemon 内部错误 | 请报告问题 |
+| `shutting_down` | daemon 正在退出 | 稍后重连 |
+
+## 兼容性
+
+协议是面向第三方客户端的公开契约：
+
+- **只增不改**。新的方法、事件和字段都以向后兼容的方式加入。同一协议版本内，已有的名称和含义不会改变。
+- **忽略不认识的内容**。客户端必须忽略未知字段和未知事件。正因如此，daemon 新增功能时不会破坏你的客户端。
+- **可选字段可能缺失**。许多字段为空时会被省略，请把缺失的字段当作零值处理。
+- **不兼容变更才升版本**。只有那时 `proto.Version`（以及 `daemon.info` 中的 `protocol`）才会改变。
+
+## 客户端负责什么
+
+- **展示状态归你**：打开了哪些会话标签、尚未发送的草稿、滚动位置、布局、主题等偏好。daemon 不记录这些。
+- **其余一切都通过协议从 daemon 获取**。客户端不读 daemon 主机上的文件，也不启动 agent。它可以运行在另一台机器上，官方客户端也是这样工作的。
+- **token 权限很大**。持有 token 的人可以让 daemon 以 daemon 用户的身份运行 agent 及其工具（读写文件、执行命令）。请像保管密码一样保管它，不要写进日志，也不要放进会被记录的 URL。Dashboard 订阅者还能看到 daemon 主机上所有项目的聚合统计。
+- **没有内置 TLS**。daemon 只提供明文 `ws://`，默认只监听回环地址。远程使用时请通过 SSH 隧道或 TLS 反向代理（此时用 `wss://`）。

@@ -1,0 +1,375 @@
+//go:build linux
+
+package daemon_test
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+// setupWith replaces the fixture's server with one built from cfg.
+func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
+	t.Helper()
+	f := setup(t, 0)
+	f.s.Close()
+	if pi == "" {
+		pi = filepath.Join("..", "..", "tests", "fake_rpc.py")
+	}
+	bin, err := filepath.Abs(pi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: bin}
+	edit(&cfg)
+	s, err := daemon.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	t.Cleanup(func() { s.Close(); srv.Close() })
+	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
+	return f
+}
+
+const blankPi = "../../tests/fake_daemon_blank.py"
+
+func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
+
+func liveList(w *wire) []proto.SessionInfo {
+	w.t.Helper()
+	var l proto.SessionsLive
+	w.call(proto.MethodSessionsLive, nil, &l)
+	return l.Sessions
+}
+
+// saved creates a session, stops its Pi and returns its file.
+func saved(t *testing.T, w *wire) proto.SessionInfo {
+	t.Helper()
+	i := w.create()
+	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
+	gone(t, pidOf(t, i))
+	return i
+}
+
+func waitFor(t *testing.T, d time.Duration, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out: " + what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Running sessions are daemon state; a history view is private to its client.
+func TestOnlyRunningSessionsAreListed(t *testing.T) {
+	f := setup(t, 0)
+	a, b := f.connect(t), f.connect(t)
+	i := saved(t, a)
+	b.call(proto.MethodDaemonInfo, nil, nil)
+	b.events = nil
+	var opened proto.SessionOpened
+	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	a.snapshot(opened.Session.Session)
+	if l := liveList(b); len(l) != 0 || hasEvent(b.events, proto.EventSessionsLive) {
+		t.Fatalf("history view published as running: %+v", l)
+	}
+	var list proto.SessionsListResult
+	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
+	if len(list.Sessions) != 1 || list.Sessions[0].Session != "" || list.Sessions[0].Status != "" {
+		t.Fatalf("cold view reported as running: %+v", list)
+	}
+	// Starting it makes it shared: every connection is told, and the list
+	// names the running handle.
+	a.call(proto.MethodSessionCommands, proto.SessionRef{Session: opened.Session.Session}, nil)
+	for !hasEvent(b.events, proto.EventSessionsLive) {
+		b.read()
+	}
+	if l := liveList(b); len(l) != 1 || l[0].Session != opened.Session.Session || l[0].Phase != proto.PhaseLive {
+		t.Fatalf("%+v", l)
+	}
+	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
+	if list.Sessions[0].Session != opened.Session.Session || list.Sessions[0].Status != proto.StatusIdle {
+		t.Fatalf("%+v", list)
+	}
+	// Another client opening the same file joins the same handle.
+	var joined proto.SessionOpened
+	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &joined)
+	if joined.Session.Session != opened.Session.Session {
+		t.Fatal("second client got a separate handle")
+	}
+}
+
+// An unwatched view lives only for the grace period, then is gone; opening
+// by file works again. An explicit unsubscribe drops it at once.
+func TestColdViewGraceAndReopen(t *testing.T) {
+	f := setupWith(t, "", func(c *daemon.Config) { c.ColdGrace = 150 * time.Millisecond })
+	a := f.connect(t)
+	i := saved(t, a)
+	var opened proto.SessionOpened
+	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	ref := proto.SessionRef{Session: opened.Session.Session}
+	time.Sleep(400 * time.Millisecond)
+	a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
+	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	ref = proto.SessionRef{Session: opened.Session.Session}
+	if s := a.snapshot(ref.Session); s.Meta.Phase != proto.PhaseCold || len(s.Items) == 0 {
+		t.Fatalf("%+v", s.Meta)
+	}
+	// Watched: survives the grace period.
+	time.Sleep(400 * time.Millisecond)
+	a.snapshot(ref.Session)
+	// A dropped connection is not an unsubscribe: the view waits for a reconnect...
+	b := f.connect(t)
+	var again proto.SessionOpened
+	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &again)
+	if again.Session.Session != ref.Session {
+		t.Fatal("re-open while watched created a second view")
+	}
+	a.c.CloseNow()
+	time.Sleep(50 * time.Millisecond)
+	b.snapshot(ref.Session)
+	// ...and goes at once when its last subscriber explicitly leaves.
+	b.call(proto.MethodSessionUnsubscribe, ref, nil)
+	b.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
+	if starts(t, f.root) != 1 {
+		t.Fatal("history views started Pi")
+	}
+}
+
+// Closing a tab (unsubscribe) stops an idle running session at once; a busy
+// one keeps running in the background until the idle timeout after it
+// settles. A dropped connection only ever relies on the idle timeout.
+func TestUnsubscribeStopsIdleKeepsBusy(t *testing.T) {
+	t.Run("idle", func(t *testing.T) {
+		f := setup(t, 0)
+		a := f.connect(t)
+		i := a.create()
+		ref := proto.SessionRef{Session: i.Session}
+		a.snapshot(i.Session)
+		a.call(proto.MethodSessionUnsubscribe, ref, nil)
+		waitFor(t, 3*time.Second, "idle session stopped", func() bool { return !alive(pidOf(t, i)) && len(liveList(a)) == 0 })
+		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
+		if _, err := os.Stat(i.File); err != nil {
+			t.Fatal("saved history removed: ", err)
+		}
+	})
+	t.Run("busy", func(t *testing.T) {
+		f := setup(t, 150*time.Millisecond)
+		a := f.connect(t)
+		i := a.create()
+		ref := proto.SessionRef{Session: i.Session}
+		a.snapshot(i.Session)
+		f.control(t, i, `{"type":"agent_start"}`)
+		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
+		a.call(proto.MethodSessionUnsubscribe, ref, nil)
+		time.Sleep(500 * time.Millisecond)
+		if l := liveList(a); len(l) != 1 || l[0].Phase != proto.PhaseLive || l[0].Status != proto.StatusWorking || !alive(pidOf(t, i)) {
+			t.Fatalf("busy session stopped when its last tab closed: %+v", l)
+		}
+		f.control(t, i, `{"type":"agent_settled"}`)
+		waitFor(t, 3*time.Second, "settled session reclaimed", func() bool { return !alive(pidOf(t, i)) && len(liveList(a)) == 0 })
+	})
+	t.Run("disconnect", func(t *testing.T) {
+		f := setup(t, 0)
+		a, b := f.connect(t), f.connect(t)
+		i := a.create()
+		a.snapshot(i.Session)
+		a.c.CloseNow()
+		time.Sleep(400 * time.Millisecond)
+		if l := liveList(b); len(l) != 1 || !alive(pidOf(t, i)) {
+			t.Fatalf("dropped connection stopped the session: %+v", l)
+		}
+		b.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+	})
+}
+
+// session.close stops Pi for everyone. A saved, watched session becomes a
+// view (covered in TestStreamSharedSnapshotAndDialog); an unwatched one is
+// dropped; an unsaved one is closed for its subscribers and leaves no file.
+func TestCloseOutcomes(t *testing.T) {
+	t.Run("saved-unwatched", func(t *testing.T) {
+		f := setup(t, 0)
+		a := f.connect(t)
+		i := a.create()
+		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session})
+		if _, err := os.Stat(i.File); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("unsaved", func(t *testing.T) {
+		f := setupWith(t, blankPi, func(*daemon.Config) {})
+		a, b := f.connect(t), f.connect(t)
+		i := a.create()
+		a.snapshot(i.Session)
+		b.snapshot(i.Session)
+		if _, err := os.Stat(i.File); err != nil {
+			t.Fatal("Pi did not write the header of its explicit file: ", err)
+		}
+		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+		gone(t, pidOf(t, i))
+		for !hasEvent(b.events, proto.EventSessionClosed) {
+			b.read()
+		}
+		if !hasEvent(a.events, proto.EventSessionClosed) {
+			t.Fatal("requester not told")
+		}
+		if _, err := os.Stat(i.File); !os.IsNotExist(err) {
+			t.Fatal("empty session file left behind: ", err)
+		}
+		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session})
+	})
+	t.Run("conversation-kept", func(t *testing.T) {
+		f := setupWith(t, blankPi, func(*daemon.Config) {})
+		a := f.connect(t)
+		i := a.create()
+		a.snapshot(i.Session)
+		a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "hello"}, nil)
+		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return strings.Contains(stringify(s.Items), "Blank reply") })
+		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+		if s := a.snapshot(i.Session); s.Meta.Phase != proto.PhaseCold || !strings.Contains(stringify(s.Items), "Blank reply") {
+			t.Fatalf("%+v", s.Meta)
+		}
+		if raw, err := os.ReadFile(i.File); err != nil || !strings.Contains(string(raw), "hello") {
+			t.Fatal("conversation not kept: ", err)
+		}
+	})
+}
+
+// A client that created a session but vanished before sending anything
+// leaves neither a process nor an empty file once the idle timeout passes.
+func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
+	f := setupWith(t, blankPi, func(c *daemon.Config) { c.IdleTimeout = 100 * time.Millisecond })
+	a, b := f.connect(t), f.connect(t)
+	i := a.create()
+	if _, err := os.Stat(i.File); err != nil {
+		t.Fatal(err)
+	}
+	a.c.CloseNow()
+	waitFor(t, 3*time.Second, "abandoned session reclaimed", func() bool {
+		_, err := os.Stat(i.File)
+		return os.IsNotExist(err) && len(liveList(b)) == 0 && !alive(pidOf(t, i))
+	})
+	var list proto.SessionsListResult
+	b.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
+	if len(list.Sessions) != 0 {
+		t.Fatalf("%+v", list)
+	}
+}
+
+// Settings chosen on a draft are applied before session.new returns; a
+// setting Pi rejects fails the creation without leaving anything behind.
+func TestNewAppliesDraftSettings(t *testing.T) {
+	f := setupWith(t, blankPi, func(*daemon.Config) {})
+	a := f.connect(t)
+	var opened proto.SessionOpened
+	a.call(proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "blank-second", Thinking: "high"}, &opened)
+	s := a.snapshot(opened.Session.Session)
+	if s.Meta.Model.ID != "blank-second" || s.Meta.Thinking != "high" || opened.Session.Phase != proto.PhaseLive {
+		t.Fatalf("draft settings not in effect: %+v", s.Meta)
+	}
+	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, proto.SessionNewParams{Provider: "test"})
+	before := len(liveList(a))
+	e := a.wait(a.send(proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "missing"}), nil)
+	if e == nil || e.Code != proto.CodeBackend || !strings.Contains(e.Message, "Model not found") {
+		t.Fatalf("rejected model: %+v", e)
+	}
+	if l := liveList(a); len(l) != before {
+		t.Fatalf("failed creation left a handle: %+v", l)
+	}
+	// Every process the fixture started has exited except the first session.
+	raw, err := os.ReadFile(filepath.Join(f.root, "blank.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var r struct {
+			Kind string
+			PID  int
+			File string
+		}
+		if json.Unmarshal([]byte(line), &r) == nil && r.Kind == "start" && strconv.Itoa(r.PID) != opened.Session.NativeID {
+			gone(t, r.PID)
+			if _, err := os.Stat(r.File); !os.IsNotExist(err) {
+				t.Fatal("failed creation left its file: ", r.File)
+			}
+		}
+	}
+}
+
+// follow applies the patches a wire has read since its snapshot.
+func follow(t *testing.T, w *wire, s *proto.Snapshot) {
+	t.Helper()
+	for _, ev := range w.events {
+		if ev.Event != proto.EventSessionPatch {
+			continue
+		}
+		var p proto.Patch
+		if err := json.Unmarshal(ev.Data, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Revision <= s.Revision {
+			continue
+		}
+		if err := s.Apply(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.events = nil
+}
+
+// Two clients on one running session, one joining mid-run, rebuild the same
+// state from snapshot plus patches, equal to a fresh subscription.
+func TestMidRunJoinerSeesSameState(t *testing.T) {
+	f := setup(t, 0)
+	a, b, c := f.connect(t), f.connect(t), f.connect(t)
+	i := a.create()
+	sa := a.snapshot(i.Session)
+	a.events = nil
+	delta := func(text string) string {
+		return `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"` + text + `"}}`
+	}
+	f.control(t, i, `{"type":"agent_start"}`,
+		`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"JOIN_PROMPT"}],"timestamp":90}}`,
+		delta("first "), delta("half "))
+	for !strings.Contains(stringify(a.events), "half ") {
+		a.read()
+	}
+	sb := b.snapshot(i.Session) // joins while the reply streams
+	b.events = nil
+	if !sb.Meta.Busy || !strings.Contains(stringify(sb.Items), "first half") {
+		t.Fatalf("joiner missed the run so far: %+v", sb.Meta)
+	}
+	f.control(t, i, delta("second "), delta("half"),
+		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first half second half"}],"stopReason":"stop","timestamp":91}}`,
+		`{"type":"agent_settled"}`)
+	c.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
+	time.Sleep(400 * time.Millisecond) // let the settled refresh land
+	want := c.snapshot(i.Session)
+	for _, r := range []struct {
+		w *wire
+		s *proto.Snapshot
+	}{{a, &sa}, {b, &sb}} {
+		r.w.call(proto.MethodDaemonInfo, nil, nil) // everything published before now has been read
+		follow(t, r.w, r.s)
+		if r.s.Revision != want.Revision || !reflect.DeepEqual(stringify(*r.s), stringify(want)) {
+			t.Fatalf("rebuilt state differs: revision %d want %d\n%s\n%s", r.s.Revision, want.Revision, stringify(r.s.Meta), stringify(want.Meta))
+		}
+	}
+	if !strings.Contains(stringify(want.Items), "first half second half") {
+		t.Fatal(stringify(want.Items))
+	}
+}

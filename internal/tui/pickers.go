@@ -1,0 +1,217 @@
+package tui
+
+import (
+	"slices"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// requireSession reports a toast when the focused tab has no session yet.
+func (m *Model) requireSession() bool {
+	if m.sid() == "" {
+		m.warn("请先发送一条消息以创建会话，或选择一个已有会话")
+		return false
+	}
+	return true
+}
+
+// ---- model and thinking ----
+//
+// Choosing happens in the model panel above the footer (footer.go); the
+// cycle keys below step through the list without opening it.
+
+// requestModels cycles the model by step. A tab without a running Pi uses
+// models.preview and never starts Pi.
+func (m *Model) requestModels(step int) tea.Cmd {
+	t := m.cur
+	if t.meta().ReadOnly {
+		return nil
+	}
+	if t.offline() {
+		return m.offlineModels(t, actCycle, step)
+	}
+	return m.call(request{method: proto.MethodSessionModels, session: t.session, tab: t.id, action: actCycle, step: step}, proto.SessionRef{Session: t.session})
+}
+
+func modelKey(x view.ModelInfo) string { return x.Provider + "/" + x.ID }
+
+func (m *Model) setModel(session string, x view.ModelInfo) tea.Cmd {
+	return m.call(request{method: proto.MethodSessionSetModel, session: session}, proto.SetModelParams{Session: session, Provider: x.Provider, ID: x.ID})
+}
+
+// modelsReady cycles through the enabled scope (all models when none is
+// configured), like pi-goui's cycle_model.
+func (m *Model) modelsReady(r request, v proto.ModelsResult) tea.Cmd {
+	models := v.Scoped
+	if len(models) == 0 {
+		models = v.Models
+	}
+	if len(models) == 0 {
+		m.warn("没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）")
+		return nil
+	}
+	i := slices.IndexFunc(models, func(x view.ModelInfo) bool { return modelKey(x) == modelKey(v.Current) })
+	n := len(models)
+	return m.setModel(r.session, models[((i+r.step)%n+n)%n])
+}
+
+// requestThinking cycles the thinking level.
+func (m *Model) requestThinking() tea.Cmd {
+	t := m.cur
+	if t.meta().ReadOnly {
+		return nil
+	}
+	if t.offline() {
+		return m.offlineThinking(t, actCycle)
+	}
+	return m.call(request{method: proto.MethodSessionThinkingLevels, session: t.session, tab: t.id, action: actCycle}, proto.SessionRef{Session: t.session})
+}
+
+func (m *Model) setThinking(session, level string) tea.Cmd {
+	return m.call(request{method: proto.MethodSessionSetThinking, session: session}, proto.SetThinkingParams{Session: session, Level: level})
+}
+
+func (m *Model) thinkingReady(r request, v proto.ThinkingLevelsResult) tea.Cmd {
+	if len(v.Levels) == 0 {
+		m.warn("当前模型不支持思考档位")
+		return nil
+	}
+	i := slices.Index(v.Levels, v.Current)
+	return m.setThinking(r.session, v.Levels[(i+1)%len(v.Levels)])
+}
+
+// ---- resume ----
+
+func (m *Model) openResume(all bool) tea.Cmd {
+	m.popupVersion++
+	p := m.findPopup("resume")
+	if p == nil {
+		p = newPopup(kindList, "恢复会话")
+		p.tag, p.hasEdit, p.filter = "resume", true, true
+		p.edit.Area.Placeholder = "筛选标题、目录…"
+		p.options = []option{{label: "加载中…", disabled: true}}
+		p.extra = resumeKeys
+		p.choose = func(m *Model, o option) tea.Cmd {
+			s, ok := o.data.(proto.SessionSummary)
+			if !ok {
+				return nil
+			}
+			return m.openRecent(recentTarget{file: s.File, session: s.Session, cwd: s.Cwd})
+		}
+		m.push(p)
+	}
+	p.scopeAll, p.version = all, m.popupVersion
+	p.subtitle = "当前项目 · " + m.displayPath(m.opts.Cwd) + "   (Tab 切换到全部项目)"
+	cwd := m.opts.Cwd
+	if all {
+		p.subtitle, cwd = "全部项目   (Tab 切换到当前项目)", ""
+	}
+	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version}, proto.SessionsListParams{Cwd: cwd, Limit: 500})
+}
+
+func resumeKeys(m *Model, p *popup, ch string) (tea.Cmd, bool) {
+	o, ok := p.chosen()
+	s, isSession := o.data.(proto.SessionSummary)
+	tg := target{session: s.Session, file: s.File, title: summaryTitle(s)}
+	switch {
+	case m.opts.Keys.Match("tui.input.tab", ch):
+		return m.openResume(!p.scopeAll), true
+	case ok && isSession && (m.opts.Keys.Match("app.session.rename", ch) || m.opts.Keys.Match("mogu.session.rename", ch)):
+		return m.askRename(tg), true
+	case ok && isSession && (m.opts.Keys.Match("app.session.delete", ch) || m.opts.Keys.Match("mogu.session.delete", ch)):
+		return m.askDelete(tg), true
+	}
+	return nil, false
+}
+
+func summaryTitle(s proto.SessionSummary) string {
+	switch {
+	case s.Name != "":
+		return s.Name
+	case s.FirstMessage != "":
+		return s.FirstMessage
+	}
+	return baseName(s.File)
+}
+
+func (m *Model) resumeReady(r request, v proto.SessionsListResult) {
+	p := m.findPopup("resume")
+	if p == nil || p.version != r.version {
+		return
+	}
+	now := time.Now()
+	p.options = nil
+	for _, s := range v.Sessions {
+		detail := relTime(s.Modified, now)
+		if p.scopeAll {
+			detail += "  " + m.displayPath(s.Cwd)
+		}
+		if s.Session != "" {
+			detail = "● " + string(s.Status) + "  " + detail
+		}
+		p.options = append(p.options, option{label: summaryTitle(s), detail: detail, value: s.File, data: s})
+	}
+	if len(p.options) == 0 {
+		p.options = []option{{label: "没有历史会话", disabled: true}}
+	}
+	p.help = "Enter 打开 · Tab 范围 · F2/Ctrl+R 重命名 · Del/Ctrl+D 删除 · Esc 关闭"
+	p.moveTo(m, p.selected)
+}
+
+// ---- theme ----
+
+func (m *Model) openThemes() tea.Cmd {
+	original, originalName := m.opts.Theme, m.opts.ThemeName
+	p := newPopup(kindList, "主题")
+	p.tag = "theme"
+	for _, n := range config.ThemeNames() {
+		p.options = append(p.options, option{label: n, value: n, current: n == originalName})
+	}
+	p.selectValue(originalName)
+	p.help = "↑↓ 预览 · Enter 保存 · Esc 还原"
+	p.move = func(m *Model, p *popup) {
+		if o, ok := p.chosen(); ok {
+			if th, err := config.LoadTheme(o.value); err == nil {
+				m.applyTheme(th, o.value)
+			}
+		}
+	}
+	p.cancel = func(m *Model) tea.Cmd { m.applyTheme(original, originalName); return nil }
+	p.choose = func(m *Model, o option) tea.Cmd {
+		th, err := config.LoadTheme(o.value)
+		if err != nil {
+			m.fail(err.Error())
+			return nil
+		}
+		m.applyTheme(th, o.value)
+		if err = config.SaveTheme(o.value); err != nil {
+			m.fail("主题已应用，但保存失败：" + err.Error())
+		} else {
+			m.notice("主题已保存：" + o.value)
+		}
+		return nil
+	}
+	m.push(p)
+	return nil
+}
+
+func (m *Model) applyTheme(th config.Theme, name string) {
+	m.opts.Theme, m.opts.ThemeName = th, name
+	for _, t := range m.tabs {
+		t.dirty = true
+	}
+}
+
+// ---- help ----
+
+func (m *Model) openHelp() tea.Cmd {
+	p := newPopup(kindText, "快捷键与命令")
+	p.tag = "help"
+	p.message = m.helpText()
+	m.push(p)
+	return nil
+}

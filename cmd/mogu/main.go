@@ -1,0 +1,114 @@
+// Command mogu connects a terminal to an already running mogud.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/endpoint"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui"
+	"github.com/yaocccc/mogu/internal/tui/config"
+)
+
+func run(args []string, out, stderr io.Writer) error {
+	f := flag.NewFlagSet("mogu", flag.ContinueOnError)
+	f.SetOutput(stderr)
+	var address, token string
+	var opts tui.Options
+	var check, version bool
+	f.StringVar(&address, "url", "", "daemon WebSocket URL (MOGU_URL or local discovery)")
+	f.StringVar(&token, "token", "", "daemon access token (prefer MOGU_TOKEN)")
+	f.StringVar(&opts.Cwd, "cwd", "", "project directory on the daemon host")
+	f.StringVar(&opts.File, "session", "", "open this session on the daemon host")
+	f.BoolVar(&opts.Continue, "continue", false, "open the most recent session in this project")
+	f.BoolVar(&opts.Continue, "c", false, "alias for --continue")
+	f.BoolVar(&check, "check", false, "check connection without entering the TUI")
+	f.BoolVar(&version, "version", false, "print protocol version")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if version {
+		fmt.Fprintf(out, "mogu (protocol %d)\n", proto.Version)
+		return nil
+	}
+	if f.NArg() != 0 || opts.File != "" && opts.Continue {
+		return errors.New("unexpected arguments (use --session or --continue, not both)")
+	}
+	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
+		var info proto.DaemonInfo
+		target, err := client.Discover(address, token)
+		if err != nil {
+			return nil, info, err
+		}
+		c, err := client.Dial(ctx, target.URL, target.Token)
+		if err != nil {
+			return nil, info, err
+		}
+		err = c.Call(ctx, proto.MethodDaemonInfo, nil, &info)
+		if err == nil && info.Protocol != proto.Version {
+			err = fmt.Errorf("unsupported daemon protocol %d (expected %d)", info.Protocol, proto.Version)
+		}
+		if err != nil {
+			c.Close()
+			return nil, info, err
+		}
+		return c, info, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	connect, done := context.WithTimeout(ctx, 8*time.Second)
+	c, info, err := dial(connect)
+	done()
+	if errors.Is(err, endpoint.ErrNotRunning) {
+		return errors.New("daemon 未运行，请先在另一个终端启动 mogud")
+	}
+	if err != nil {
+		return fmt.Errorf("无法连接 daemon，请确认 mogud 正在运行且地址和 token 正确: %w", err)
+	}
+	defer c.Close()
+	if check {
+		return json.NewEncoder(out).Encode(info)
+	}
+	if opts.Cwd == "" {
+		if address == "" && os.Getenv(proto.EnvURL) == "" {
+			opts.Cwd, err = os.Getwd()
+			if err != nil {
+				return err
+			}
+		} else {
+			opts.Cwd = info.DefaultCwd
+		}
+	}
+	opts.Theme, opts.Keys, err = config.Load()
+	if err != nil {
+		return fmt.Errorf("load client preferences: %w", err)
+	}
+	opts.ThemeName = config.ThemeName()
+	opts.Dashboard, opts.DashboardWelcome = config.DashboardPrefs()
+	position, perr := config.SidebarPosition()
+	opts.SidebarRight = position == "right"
+	if perr != nil {
+		opts.Notice = perr.Error() + "；侧栏使用默认位置（左侧）"
+	}
+	m := tui.New(ctx, c, info, dial, opts)
+	// However the program ends, never leave the terminal with a hand pointer.
+	defer fmt.Fprint(out, ansi.SetPointerShape("default"))
+	_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithOutput(out)).Run()
+	return err
+}
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil && !errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stderr, "mogu:", err)
+		os.Exit(1)
+	}
+}

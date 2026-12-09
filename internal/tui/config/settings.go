@@ -1,0 +1,171 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/yaocccc/mogu/internal/endpoint"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Load reads presentation preferences on the client only. Theme and editor
+// shortcuts can be changed in tui.json; no Pi settings are consulted.
+func Load() (Theme, Bindings, error) {
+	keys := DefaultBindings()
+	var prefs struct {
+		Theme       string
+		Keybindings map[string]json.RawMessage
+	}
+	dir, err := endpoint.StateDir()
+	if err != nil {
+		return Theme{}, keys, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "tui.json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Theme{}, keys, err
+	}
+	if err == nil {
+		if err = json.Unmarshal(data, &prefs); err != nil {
+			return Theme{}, keys, err
+		}
+	}
+	for k, v := range prefs.Keybindings {
+		keys.bindings[k], err = bindingValue(v)
+		if err != nil {
+			return Theme{}, keys, err
+		}
+	}
+	if prefs.Theme == "" {
+		prefs.Theme = DefaultThemeName
+	}
+	theme, err := LoadTheme(prefs.Theme)
+	return theme, keys, err
+}
+
+// prefsPath returns the client-local preference file (never the agent dir).
+func prefsPath() (string, error) {
+	dir, err := endpoint.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "tui.json"), nil
+}
+
+// ThemeName returns the saved theme preference, or the default.
+func ThemeName() string {
+	path, err := prefsPath()
+	if err != nil {
+		return DefaultThemeName
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return DefaultThemeName
+	}
+	var prefs struct{ Theme string }
+	if json.Unmarshal(data, &prefs) != nil || prefs.Theme == "" {
+		return DefaultThemeName
+	}
+	return CanonicalThemeName(prefs.Theme)
+}
+
+// SaveTheme records the theme in tui.json, preserving every other preference.
+func SaveTheme(name string) error {
+	if _, err := LoadTheme(name); err != nil {
+		return err
+	}
+	return savePref("theme", name)
+}
+
+// SaveSidebarPosition records "left" or "right" in tui.json, preserving
+// every other preference.
+func SaveSidebarPosition(position string) error {
+	if position != "left" && position != "right" {
+		return fmt.Errorf("sidebarPosition must be \"left\" or \"right\", not %q", position)
+	}
+	return savePref("sidebarPosition", position)
+}
+
+// savePref replaces one top-level key of tui.json (case-insensitively, the
+// way encoding/json reads it) and writes the file atomically.
+func savePref(key string, value any) error {
+	path, err := prefsPath()
+	if err != nil {
+		return err
+	}
+	prefs := map[string]json.RawMessage{}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		if err = json.Unmarshal(data, &prefs); err != nil {
+			return fmt.Errorf("tui.json: %w", err)
+		}
+	}
+	for k := range prefs {
+		if strings.EqualFold(k, key) {
+			delete(prefs, k)
+		}
+	}
+	prefs[key], _ = json.Marshal(value)
+	out, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "tui.json.*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err = tmp.Chmod(0600); err == nil {
+		_, err = tmp.Write(append(out, '\n'))
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// DefaultSidebarPosition: Mogu puts the sidebar on the left unless
+// tui.json says "sidebarPosition": "right".
+const DefaultSidebarPosition = "left"
+
+// SidebarPosition returns "left" or "right" from the "sidebarPosition"
+// preference in tui.json. A missing file or key means the default; any other
+// value is an error naming the accepted values (the caller falls back to the
+// default and tells the user).
+func SidebarPosition() (string, error) {
+	path, err := prefsPath()
+	if err != nil {
+		return DefaultSidebarPosition, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return DefaultSidebarPosition, nil
+	}
+	if err != nil {
+		return DefaultSidebarPosition, err
+	}
+	var prefs struct {
+		SidebarPosition *string
+	}
+	if err = json.Unmarshal(data, &prefs); err != nil {
+		return DefaultSidebarPosition, fmt.Errorf("tui.json: %w", err)
+	}
+	if prefs.SidebarPosition == nil {
+		return DefaultSidebarPosition, nil
+	}
+	switch v := strings.ToLower(strings.TrimSpace(*prefs.SidebarPosition)); v {
+	case "left", "right":
+		return v, nil
+	}
+	return DefaultSidebarPosition, fmt.Errorf("tui.json: sidebarPosition must be \"left\" or \"right\", not %q", *prefs.SidebarPosition)
+}

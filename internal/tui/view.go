@@ -1,0 +1,571 @@
+package tui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
+	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// The main pane follows pi-goui's internal/core/ui/view.go: the transcript
+// starts at row zero (no header), then extension widgets and queued
+// messages, completions, the working/status row and the framed editor.
+// Coordinates below are relative to the main pane unless noted.
+
+const editorPlaceholder = "Message pi…  /command  @file"
+
+// layout is the geometry of the last frame, used by mouse hit tests.
+type layout struct {
+	sideW, mainX, mainW int
+	fullSide            bool
+	bodyTop, bodyHeight int
+	editorTop           int
+	toast               popupGeom
+	popup               popupGeom
+	compY, compRows     int
+	compFirst           int
+	latest              hitRect // [↓ Latest] on the status row
+	model               hitRect // model(thinking) in the editor footer
+}
+
+// hitRect is a one-row target in main-pane coordinates.
+type hitRect struct{ x, y, w int }
+
+func (r hitRect) contains(x, y int) bool { return r.w > 0 && y == r.y && x >= r.x && x < r.x+r.w }
+
+// sideWidth matches pi-goui's paneWidths: a 30-cell sidebar once the
+// terminal is at least 96×20. Mogu adds a toggle and, on small terminals,
+// a full-screen sidebar while it has keyboard focus.
+func (m *Model) sideWidth(w, h int) (int, bool) {
+	wide := w >= 96 && h >= 20
+	switch {
+	case wide && (!m.sideHidden || m.sideFocus):
+		return min(30, w-40), false
+	case m.sideFocus:
+		return w, true
+	}
+	return 0, false
+}
+
+func (m *Model) View() tea.View {
+	w, h := m.width, m.height
+	v := tea.NewView("")
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeAllMotion
+	if w < 1 || h < 1 {
+		return v
+	}
+	m.lay = layout{}
+	sideW, full := m.sideWidth(w, h)
+	m.lay.sideW, m.lay.fullSide = sideW, full
+	if full {
+		rows := m.sidebarView(w, h)
+		m.overlayProjects(rows)
+		v.SetContent(strings.Join(rows, "\n"))
+		return v
+	}
+	mainW := w - sideW
+	m.lay.mainW = mainW
+	if m.sideLeft() {
+		m.lay.mainX = sideW
+	}
+	rows, cursor := m.mainView(mainW, h)
+	if sideW > 0 {
+		side := m.sidebarView(sideW, h)
+		for i := range rows {
+			if m.sideLeft() {
+				rows[i] = side[i] + rows[i]
+			} else {
+				rows[i] += side[i]
+			}
+		}
+		m.overlayTooltip(rows)
+		m.overlayUsagePopup(rows)
+	}
+	formCursor := m.overlayProjects(rows)
+	v.SetContent(strings.Join(rows, "\n"))
+	switch {
+	case m.form != nil && m.top() == nil:
+		v.Cursor = formCursor
+	case m.picker != nil:
+	case cursor != nil && !m.sideFocus:
+		cursor.X += m.lay.mainX
+		if cursor.X >= 0 && cursor.X < w && cursor.Y >= 0 && cursor.Y < h {
+			v.Cursor = cursor
+		}
+	}
+	title := "Mogu"
+	if t := m.cur; t.meta().Title != "" {
+		title = "pi · " + line(t.meta().Title)
+	}
+	v.WindowTitle = title
+	return v
+}
+
+// editorStyles keeps every editor surface transparent, like pi-goui: the
+// default textarea styles paint the cursor line, which showed as a black
+// band inside the input frame.
+func (m *Model) editorStyles() textarea.Styles {
+	s := textarea.DefaultLightStyles()
+	s.Focused.Base = lipgloss.NewStyle().Foreground(lipgloss.Color(m.opts.Theme.Text))
+	s.Focused.Text = s.Focused.Base
+	s.Focused.CursorLine = lipgloss.NewStyle()
+	s.Blurred = s.Focused
+	return s
+}
+
+// mainView renders the conversation pane of width w and height h.
+func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
+	t := m.current()
+	t.editor.Area.SetStyles(m.editorStyles())
+	t.editor.Area.Placeholder = editorPlaceholder
+	t.editor.Resize(max(1, w-4), max(1, min(5, h-6)))
+	if h < 8 {
+		// Keep the input reachable when there is no room for chrome.
+		t.editor.Resize(max(1, w), max(1, h-1))
+		body := strings.Split(t.editor.View(), "\n")
+		rows := append([]string{" " + m.workingLine(t)}, body...)
+		drop := max(0, len(rows)-h)
+		rows = fitRows(rows[drop:], w, h)
+		var cursor *tea.Cursor
+		if c := t.editor.Area.Cursor(); c != nil && m.top() == nil {
+			c.Y += 1 - drop
+			if c.Y >= 0 && c.Y < h && c.X < w {
+				cursor = c
+			}
+		}
+		if p := m.top(); p != nil {
+			return m.placePopup(rows, p, w, h, h)
+		}
+		return rows, cursor
+	}
+	contentH := max(1, t.editor.Area.Height())
+	frameH := contentH + 4
+	editorTop := h - frameH
+	m.lay.editorTop = editorTop
+	extras := m.extraLines(t, w)
+	comp := m.completionRows(t, w)
+	body := max(1, h-1-frameH-len(extras)-len(comp))
+	m.lay.bodyTop, m.lay.bodyHeight = 0, body
+	rows := m.transcript(t, w, body)
+	rows = append(rows, extras...)
+	m.lay.compY, m.lay.compRows = len(rows), len(comp)
+	rows = append(rows, comp...)
+	rows = fitRows(rows, w, max(0, editorTop-1))
+	rows = append(rows, m.statusLine(t, w, editorTop-1))
+	rows = append(rows, m.editorFrame(t, w, contentH, editorTop)...)
+	rows = fitRows(rows, w, h)
+	m.overlayFooter(t, rows, w)
+
+	if box := m.toastBox(w, min(body, editorTop-1)); len(box) > 0 && len(m.modals) == 0 {
+		bw := ansi.StringWidth(box[0])
+		m.lay.toast = popupGeom{x: w - bw - 1, y: 0, w: bw, h: len(box), active: true}
+		overlay(rows, box, w-bw-1, 0, w)
+	}
+	if p := m.top(); p != nil {
+		return m.placePopup(rows, p, w, h, editorTop)
+	}
+	var cursor *tea.Cursor
+	if c := t.editor.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < contentH && c.X < max(1, w-4) {
+		c.X += 2
+		c.Y += editorTop + 1
+		cursor = c
+	}
+	return rows, cursor
+}
+
+// placePopup draws p above the editor (bottom-aligned at row avail), centred
+// in the main pane like pi-goui, and returns the popup's input cursor.
+func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, *tea.Cursor) {
+	box, g := m.renderPopup(p, w, max(1, avail))
+	if len(box) == 0 {
+		return rows, nil
+	}
+	g.x = max(0, (w-g.w)/2)
+	g.y = max(0, avail-g.h)
+	overlay(rows, box, g.x, g.y, w)
+	m.lay.popup = g
+	if !g.editable {
+		return rows, nil
+	}
+	if c := p.edit.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < g.editRows && c.X < g.editW {
+		c.X += g.x + g.editX
+		c.Y += g.y + g.editY
+		if c.Y < h {
+			return rows, c
+		}
+	}
+	return rows, nil
+}
+
+// transcript renders the visible part of the conversation.
+func (m *Model) transcript(t *tab, w, h int) []string {
+	if h <= 0 {
+		return nil
+	}
+	if m.showDashboard(t) {
+		return m.dashboardRows(t, w, h)
+	}
+	meta := t.meta()
+	if t.dirty || t.docWidth != w {
+		title := meta.Model.Name
+		if title == "" {
+			title = meta.Model.ID
+		}
+		t.doc = t.cache.Transcript(t.items(), m.opts.Theme, render.Options{
+			Width: w, MessageCount: meta.MessageCount, AssistantTitle: line(title),
+			AssistantStats:   t.assistantStats,
+			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
+		})
+		t.docWidth, t.dirty = w, false
+	}
+	last := max(0, t.doc.LineCount()-h)
+	if t.follow {
+		t.offset = last
+	} else {
+		t.offset = min(t.offset, last)
+	}
+	if len(t.items()) == 0 || t.doc.ByteLen() == 0 {
+		return m.welcome(t, w, h)
+	}
+	rows := t.doc.Range(t.offset, min(t.offset+h, t.doc.LineCount()))
+	for _, r := range t.doc.ActivityRows {
+		if r >= t.offset && r < t.offset+len(rows) {
+			rows[r-t.offset] = render.AnimateToolActivity(rows[r-t.offset], m.opts.Theme, m.frame)
+		}
+	}
+	for len(rows) < h {
+		rows = append(rows, "")
+	}
+	return rows
+}
+
+func (m *Model) welcome(t *tab, w, h int) []string {
+	th := m.opts.Theme
+	meta := t.meta()
+	var lines []string
+	switch {
+	case m.conn == nil && t.session == "" && t.file == "":
+		lines = []string{"正在连接 daemon…"}
+	case t.session == "" && t.file == "":
+		lines = []string{
+			bold("A quiet place to work.", th.Text),
+			m.displayPath(t.cwd),
+			"",
+			"输入消息开始新会话 · /resume 恢复 · /help 帮助",
+		}
+	case !t.ready:
+		lines = []string{"正在同步会话…"}
+	case meta.Phase == proto.PhaseFailed:
+		lines = append([]string{bold("后端错误", th.Error)}, wrapText(meta.Error, max(10, w-8))...)
+		lines = append(lines, "", "发送消息以重试启动 Pi")
+	default:
+		return make([]string, h)
+	}
+	top := max(0, (h-len(lines))/2)
+	out := make([]string, h)
+	for i, l := range lines {
+		if top+i >= h {
+			break
+		}
+		pad := max(0, (w-ansi.StringWidth(l))/2)
+		out[top+i] = strings.Repeat(" ", pad) + paint(l, th.Muted)
+	}
+	return out
+}
+
+// extraLines are pi-goui's rows between transcript and status: queued
+// messages, then extension widgets (at most three rows).
+func (m *Model) extraLines(t *tab, w int) []string {
+	th := m.opts.Theme
+	meta := t.meta()
+	var widgets []string
+	for _, wd := range meta.Widgets {
+		widgets = append(widgets, wd.Lines...)
+	}
+	if len(widgets) > 3 {
+		widgets = append(widgets[:2], fmt.Sprintf("… %d more widget lines", len(widgets)-2))
+	}
+	for i, l := range widgets {
+		widgets[i] = paint(clip(" "+render.Clean(l), w), th.Muted)
+	}
+	queued := append(append([]string{}, meta.Steering...), meta.FollowUp...)
+	out := render.Queued(queued, m.keyLabel("app.message.dequeue"), w, max(4, min(9, m.height/3)), th)
+	return append(out, widgets...)
+}
+
+// completionRows is pi-goui's four-row completion list above the status row.
+func (m *Model) completionRows(t *tab, w int) []string {
+	c := &t.comp
+	if !c.visible() || m.top() != nil || m.sideFocus {
+		return nil
+	}
+	th := m.opts.Theme
+	if len(c.items) == 0 {
+		return []string{paint(clip("  正在查找文件…", w), th.Muted)}
+	}
+	first := max(0, min(c.index-2, len(c.items)-4))
+	m.lay.compFirst = first
+	var rows []string
+	for i := first; i < min(len(c.items), first+4); i++ {
+		it := c.items[i]
+		prefix, color := "  ", th.Muted
+		if i == c.index {
+			prefix, color = "› ", th.Accent
+		}
+		rows = append(rows, paint(clip(prefix+line(it.label)+"  "+line(it.detail), w), color))
+	}
+	return rows
+}
+
+// latestButton is pi-goui's [↓ Latest] target while scrolled back.
+func (m *Model) latestButton(t *tab, w, y int) (string, hitRect, bool) {
+	if m.showDashboard(t) || t.follow || len(m.modals) > 0 || t.offset >= max(0, t.doc.LineCount()-m.lay.bodyHeight) {
+		return "", hitRect{}, false
+	}
+	label := "[↓ Latest]"
+	if w < ansi.StringWidth(label)+2 {
+		label = "↓"
+	}
+	lw := ansi.StringWidth(label)
+	return label, hitRect{x: max(0, w-lw-1), y: y, w: lw}, true
+}
+
+func (m *Model) scrollProgress(t *tab) string {
+	total := t.doc.MessageCount
+	if total <= 0 {
+		return ""
+	}
+	end := t.offset + m.lay.bodyHeight
+	current := 0
+	for _, b := range t.doc.Blocks {
+		if b.Start < end {
+			current = max(current, b.MessageIndex)
+		}
+	}
+	if current == 0 && end > 0 {
+		for _, b := range t.doc.Blocks {
+			if b.MessageIndex > 0 {
+				current = b.MessageIndex
+				break
+			}
+		}
+	}
+	return fmt.Sprintf("%d/%d", min(current, total), total)
+}
+
+// statusLine is the working row, with the Latest button when scrolled.
+func (m *Model) statusLine(t *tab, w, y int) string {
+	status := m.workingLine(t)
+	label, rect, visible := m.latestButton(t, w, y)
+	if !visible {
+		return clip(" "+status, w)
+	}
+	m.lay.latest = rect
+	leftWidth := rect.x
+	progress := m.scrollProgress(t)
+	if progress != "" && ansi.StringWidth(progress)+1 < leftWidth {
+		leftWidth -= ansi.StringWidth(progress) + 1
+	} else {
+		progress = ""
+	}
+	left := ""
+	if leftWidth > 0 {
+		left = clip(" "+status, leftWidth)
+	}
+	if progress != "" {
+		left += paint(progress, m.opts.Theme.Muted) + " "
+	}
+	button := lipgloss.NewStyle().Foreground(lipgloss.Color(m.opts.Theme.Accent)).Underline(true).Render(label)
+	return left + button + strings.Repeat(" ", max(0, w-rect.x-rect.w))
+}
+
+// workingLine follows pi-goui's working_line.go: run metrics while working
+// (animated), "✓ …" once settled, otherwise a muted session state, then
+// extension statuses. Connection and ownership states replace the metrics.
+func (m *Model) workingLine(t *tab) string {
+	th := m.opts.Theme
+	meta := t.meta()
+	if m.conn == nil {
+		wait := max(0, time.Until(m.retryAt))
+		return paint(fmt.Sprintf("⚠ 与 daemon 断开 · %.0fs 后重连（第 %d 次）· 草稿与滚动已保留", wait.Seconds(), m.attempts), th.Error)
+	}
+	var out string
+	wk := meta.Working
+	switch {
+	case t.creating || (t.sending && !t.ready):
+		out = render.AnimateWorkingLine("1 turns · 0s", th, m.frame)
+	case t.session == "" || !t.ready:
+	case meta.ReadOnly:
+		status := "Read-only · held by another instance"
+		if meta.Owner != "" {
+			status += " · " + line(meta.Owner)
+		}
+		if meta.Busy {
+			out = render.AnimateWorkingLine(status, th, m.frame)
+		} else {
+			out = paint(status, th.Muted)
+		}
+	case meta.Phase == proto.PhaseFailed:
+		out = paint("Pi 已退出："+line(meta.Error)+" · 发送消息以重试", th.Error)
+	case meta.Compacting:
+		out = render.AnimateWorkingLine("Compacting…", th, m.frame)
+	case wk.Active:
+		out = render.AnimateWorkingLine(workingText(wk, time.Now(), true), th, m.frame)
+	case t.sending || meta.Busy || meta.Phase == proto.PhaseStarting:
+		label := "working"
+		if t.sending {
+			label = "1 turns · 0s"
+		}
+		out = render.AnimateWorkingLine(label, th, m.frame)
+	case wk.Present:
+		out = paint("✓", th.Success) + " " + paint(workingText(wk, wk.Ended, true), th.Muted)
+	}
+	keys := make([]string, 0, len(meta.Statuses))
+	for k := range meta.Statuses {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out += "  " + paint(render.Clean(line(meta.Statuses[k])), th.Muted)
+	}
+	return out
+}
+
+// editorFrame draws the input box: editable rows, a spacer and the footer.
+func (m *Model) editorFrame(t *tab, w, contentH, top int) []string {
+	inner := max(1, w-4)
+	body := fitRows(strings.Split(t.editor.View(), "\n"), inner, contentH)
+	body = append(body, "", m.inputFooter(t, inner, top+contentH+2))
+	rows := frames.Box("input", body, w, m.opts.Theme)
+	if offset, total, _ := t.editor.ScrollPosition(); total > contentH && w >= 4 {
+		thumb := max(1, contentH*contentH/total)
+		start := offset * (contentH - thumb) / (total - contentH)
+		for i := 0; i < contentH && i+1 < len(rows); i++ {
+			if i >= start && i < start+thumb {
+				edge := ansi.Cut(rows[i+1], w-1, w)
+				rows[i+1] = ansi.Cut(rows[i+1], 0, w-1) + strings.Replace(edge, "│", "┃", 1)
+			}
+		}
+	}
+	return rows
+}
+
+// compactKey abbreviates a binding for the footer (pi-goui input_footer.go).
+func (m *Model) compactKey(action, preferred string) string {
+	keys := m.opts.Keys.Keys(action)
+	if len(keys) == 0 {
+		return "—"
+	}
+	key := keys[0]
+	for _, candidate := range keys {
+		if candidate == preferred {
+			key = candidate
+			break
+		}
+	}
+	switch key {
+	case "enter":
+		return "↵"
+	case "shift+enter":
+		return "⇧↵"
+	case "escape":
+		return "esc"
+	}
+	return strings.ReplaceAll(key, "ctrl+", "^")
+}
+
+// inputFooter is pi-goui's footer: key hints on the left; context usage,
+// branch and model(thinking) on the right. A narrow footer drops the branch
+// first, then the usage, and truncates the model only as a last resort.
+// y is the footer's row, recorded for the model click target.
+func (m *Model) inputFooter(t *tab, width, y int) string {
+	th := m.opts.Theme
+	meta := t.meta()
+	help := m.compactKey("tui.input.submit", "") + " send  " + m.compactKey("tui.input.newLine", "ctrl+j") + " 换行"
+	shown, level := m.shownSettings(t)
+	model := shown.ID
+	if model == "" {
+		model = shown.Name
+	}
+	if model == "" {
+		model = "select model"
+	}
+	model = line(model)
+	thinking := line(level)
+	if thinking == "" {
+		thinking = "—"
+	}
+	budget := max(1, width-min(24, width/2)-1)
+	usage := ""
+	if label := render.ContextLabel(meta); label != "" && budget-ansi.StringWidth(label)-3 >= 20 {
+		usage = label + " · "
+		budget -= ansi.StringWidth(usage)
+	}
+	branch := ""
+	if git := m.branch(t); git != nil && budget >= 20 {
+		name := line(git.Branch)
+		label := ansi.Truncate(" "+name, min(24, budget/3), "…") + " · "
+		need := min(20, ansi.StringWidth(model)+ansi.StringWidth(thinking)+2)
+		if name != "" && budget-ansi.StringWidth(label) >= need {
+			branch = label
+			budget -= ansi.StringWidth(branch)
+		}
+	}
+	var right string
+	if budget >= 7 {
+		thinking = ansi.Truncate(thinking, min(8, max(1, budget/3)), "…")
+		// The Fastmode multiplier follows the level when it fits (pi-goui).
+		if r, ok := m.fastRow(t); ok {
+			if suffix := fastSuffix(r.value); suffix != "" && ansi.StringWidth(thinking)+ansi.StringWidth(suffix)+4 <= budget {
+				thinking += " " + suffix
+			}
+		}
+		model = ansi.Truncate(model, max(1, budget-ansi.StringWidth(thinking)-2), "…")
+		right = model + "(" + thinking + ")"
+	} else {
+		right = ansi.Truncate(model, budget, "…")
+	}
+	x := width - ansi.StringWidth(usage+branch+right)
+	help = ansi.Truncate(help, max(0, x-1), "…")
+	padding := strings.Repeat(" ", max(0, x-ansi.StringWidth(help)))
+	m.lay.model = hitRect{x: 2 + x + ansi.StringWidth(usage+branch), y: y, w: ansi.StringWidth(right)}
+	return paint(help+padding+usage+branch, th.Muted) + paint(right, th.Text)
+}
+
+// workingText formats run metrics like pi-goui's workingState.formatLine.
+func workingText(v view.Working, end time.Time, detailed bool) string {
+	elapsed := max(0, end.Sub(v.Started))
+	seconds := int(elapsed / time.Second)
+	dur := fmt.Sprintf("%ds", seconds)
+	if seconds >= 60 {
+		dur = fmt.Sprintf("%dm%ds", seconds/60, seconds%60)
+	}
+	var parts []string
+	if detailed {
+		parts = append(parts, fmt.Sprintf("%d turns", max(1, v.Turn)))
+	}
+	var usage []string
+	if v.Input > 0 {
+		usage = append(usage, "↑"+tokens(v.Input))
+	}
+	if v.Output > 0 {
+		usage = append(usage, "↓"+tokens(v.Output))
+	}
+	if len(usage) > 0 {
+		parts = append(parts, strings.Join(usage, " "))
+	}
+	if detailed && elapsed > 0 && v.Output > 0 {
+		parts = append(parts, fmt.Sprintf("%.1f TPS", v.Output/elapsed.Seconds()))
+	}
+	return strings.Join(append(parts, dur), " · ")
+}

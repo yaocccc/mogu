@@ -1,0 +1,297 @@
+# Mogu User and Reference Guide
+
+[简体中文](guide.zh-CN.md) · [Back to README](../README.md) · [Protocol](protocol.md) · [Contributing](../CONTRIBUTING.md) · [Roadmap](roadmap.md)
+
+Mogu is a daemon-plus-client interface for coding agents. Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`). **Only the [Pi](https://pi.dev/) backend is supported today.**
+
+- **`mogud`**: the long-running daemon. It manages running Pi sessions (processes, write locks, session projections, queued messages, extension dialogs) and exposes one WebSocket protocol.
+- **`mogu`**: the terminal UI (Bubble Tea), a **pure client**. It never reads session files, never starts Pi and never touches the daemon host's file system; all data and actions go through the protocol, so it can run on a different machine from the daemon.
+
+Mogu uses Pi's native JSONL session files. Its daemons share a per-user session write lock in `~/.config/mogu/locks`, so two Mogu daemons never write the same session at once; other programs (such as `pi` started by hand) do not take part in that lock, so do not let them write a session Mogu has open. The project list is `projects.json` in the state directory. More clients, plugins, backends and multi-machine setups are planned; see the [roadmap](roadmap.md).
+
+Contents: [Build and run](#build-and-run) · [State directory and security](#state-directory-and-security) · [Session model](#session-model) · [Usage](#usage) · [Client settings](#client-settings-tuijson) · [Protocol overview](#protocol-overview) · [Development and testing](#development-and-testing) · [Known limitations](#known-limitations) · [License and provenance](#license-and-provenance)
+
+## Build and run
+
+Requires Go 1.26+ and an executable `pi` on the daemon host. Developed and tested on Linux only.
+
+```sh
+git clone https://github.com/yaocccc/mogu.git
+cd mogu
+make build   # builds bin/mogu and bin/mogud; never starts or restarts services
+
+# terminal 1: start the daemon by hand (foreground, Ctrl+C to stop)
+bin/mogud
+
+# terminal 2: start the UI; you can also run it from any project directory
+bin/mogu
+```
+
+Alternatively, `go install github.com/yaocccc/mogu/cmd/mogu@latest` and `go install github.com/yaocccc/mogu/cmd/mogud@latest` install both programs into `$(go env GOPATH)/bin`; run them as `mogud` and `mogu`.
+
+The daemon must be started manually; `mogu` never launches it. When no daemon is running, `mogu` prints `mogu: daemon 未运行，请先在另一个终端启动 mogud` ("daemon not running, start mogud in another terminal first") and exits with status 1. `bin/mogu --check` only checks the connection: on success it prints the `daemon.info` JSON and exits with 0.
+
+### mogud flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--listen` | `127.0.0.1:8765` | Listen address. Loopback only by default; port `0` picks a random port |
+| `--token` | empty | Access token. When both are set, `--token` wins over `MOGU_TOKEN`; the environment variable is recommended so the token does not show up in process lists. With neither, the `token` file in the state directory is read or generated |
+| `--pi` | `$PI_BIN`, otherwise `pi` on `PATH` | Pi executable |
+| `--agent-dir` | `$PI_CODING_AGENT_DIR`, otherwise Pi's default | Pi agent directory (sessions, settings, model catalog) |
+| `--cwd` | the daemon's working directory | Default project directory (`defaultCwd` in `daemon.info`) |
+| `--idle-timeout` | `10m` | Idle sessions without subscribers stop Pi and release the write lock after this long; `0` disables |
+| `--no-plan-usage` | `false` | Disable plan usage: no quota credentials or caches are read and no quota endpoints are called |
+| `--state-dir` | `$MOGU_STATE_DIR`, otherwise `~/.config/mogu` | Private state directory |
+| `--version` | | Print the version |
+
+Arguments after `--` are passed to every Pi instance, but only startup configuration options are accepted (such as `--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; see [cmd/mogud/args.go](../cmd/mogud/args.go) for the full list). Mode and session options and positional arguments are rejected:
+
+```sh
+bin/mogud -- --no-extensions --thinking high
+```
+
+### mogu flags
+
+| Flag | Description |
+| --- | --- |
+| `--url` | Daemon WebSocket URL (e.g. `ws://host:8765/ws`). Falls back to `MOGU_URL`, then to the discovery record in the local state directory |
+| `--token` | Access token; wins over `MOGU_TOKEN` when both are set (the environment variable is recommended). Required with an explicit URL; a discovered token is only used when the URL matches exactly |
+| `--cwd` | Project directory on the daemon host. Default: the current directory with local discovery, the daemon's default directory with an explicit URL |
+| `--session` | Open this session file on the daemon host |
+| `--continue`, `-c` | Open the most recent session of the current project (not with `--session`) |
+| `--check` | Check the connection without entering the UI |
+| `--version` | Print the protocol version |
+
+### Remote access
+
+Leave `mogud` on the remote host's loopback interface. In one local terminal, forward a local port over SSH (replace `user@host`):
+
+```sh
+ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
+```
+
+In a second local terminal, supply the **remote daemon's** token via `MOGU_TOKEN` (for example, from your password manager). Keep it out of shell history. Check the tunnel, then omit `--check` to start the UI:
+
+```sh
+bin/mogu --url ws://127.0.0.1:18765/ws --check
+```
+
+### Environment variables
+
+| Variable | Used by | Description |
+| --- | --- | --- |
+| `MOGU_STATE_DIR` | both | State directory, default `~/.config/mogu` |
+| `MOGU_TOKEN` | both | Access token |
+| `MOGU_URL` | mogu | Daemon URL, overrides local discovery |
+| `PI_BIN` | mogud | Pi executable |
+| `PI_CODING_AGENT_DIR` | mogud | Pi agent directory |
+
+## State directory and security
+
+The state directory (default `~/.config/mogu`) must have mode `0700` and must not be a symlink:
+
+| File | Description |
+| --- | --- |
+| `daemon.json` | Discovery record: PID, URL, token, agent directory, start time. `0600`, removed when the daemon exits cleanly |
+| `token` | Persistent token (generated when neither `--token` nor `MOGU_TOKEN` is given), `0600` |
+| `daemon.lock` | Single-instance lock: one daemon per state directory |
+| `projects.json` (+ `projects.json.lock`) | Project list of this daemon user, `0600`; replaced atomically under the lock |
+| `dashboard/` | Dashboard snapshots and dedup ledgers, separated per agent directory; contains project paths, model names and usage, never conversation text |
+| `tui.json` | Client preferences (see below), read and written only by `mogu` |
+| `cache/quota-v1/`, `cache/claude-quota-v1/` | Per-account plan usage caches for Codex and Claude (valid for 24 hours, rebuilt automatically) |
+
+Session write locks live in `~/.config/mogu/locks` (subdirectories `locks/` and `claims/`). This path is per user and **does not follow** `--state-dir` or `MOGU_STATE_DIR`, so daemons started with different state directories still exclude each other. Only Mogu daemons use it; it does not stop other programs from writing a session file.
+
+When used remotely, `tui.json` lives on the machine running `mogu`; everything else lives on the machine running `mogud`.
+
+- `GET /ws` requires authentication: `Authorization: Bearer <token>` or `?token=<token>`; failures get 401. `GET /healthz` needs no authentication and returns `{"ok":true,"protocol":1}`.
+- The token is never logged or included in error messages, and `mogud --help` does not show it.
+- **Anyone holding the token can run Pi and its tools (read and write files, run commands) with the daemon user's permissions. Mogu is not a sandbox.**
+- The daemon has no built-in TLS and listens on loopback by default. To reach it from another machine, use an SSH tunnel or a TLS reverse proxy; never expose the plain WebSocket to a network.
+
+### Plan usage (outbound requests)
+
+Enabled by default. While a client is connected, the daemon reads the official OAuth logins configured for Pi on the host and queries the quota endpoints of `chatgpt.com` (Codex) and `api.anthropic.com` (Claude) at most once a minute each, over HTTPS only, without proxies or redirects, and without refreshing credentials. These endpoints are not public APIs and may change at any time. On failure it falls back to its own per-account caches in the state directory (`cache/quota-v1/`, `cache/claude-quota-v1/`, valid for 24 hours). Clients only receive display data, never OAuth credentials. To turn this off, start `mogud --no-plan-usage`: no credentials or caches are read and no requests are made.
+
+## Session model
+
+- **The daemon only manages running sessions** (sessions with a Pi instance). `sessions.live` lists only those; several clients can attach to the same running session and see the same content; extension dialogs go to whoever answers first.
+- **Each client manages which sessions it has open**: tabs, drafts, scrolling and folding are client state that the daemon does not record.
+- **A new session starts as a local draft**: `Ctrl+N`, `+ New session` and `/new` do not create a daemon session. The first send creates it (starts Pi, writes the session file) and applies the model and thinking level chosen while drafting. Session files that never got a conversation are removed when their Pi stops.
+- **History opens read-only**: a session that is not running is a read-only preview of its file; no Pi, no write lock. The first write action (such as sending) takes the lock and starts Pi. A session held by another Mogu daemon stays read-only and the UI names the holder. Programs outside Mogu (such as `pi` started by hand) are not detected; do not write the same session from them at the same time.
+- **Closing a tab means unsubscribing**: an idle session stops as soon as the daemon confirms it is idle; a running task continues in the background, shows a running icon in `RECENTS`, and is reclaimed after it finishes and stays idle for `--idle-timeout`. A disconnect is not a close: the session stays until the idle timeout, and tabs are restored from session files on reconnect.
+- When the daemon exits it stops every Pi process it started. Operations with an unknown outcome (timeouts, Pi exiting unexpectedly) are reported explicitly and never retried automatically.
+
+## Usage
+
+### Dashboard (empty-session home)
+
+A blank draft, or a loaded session without messages, shows the Dashboard; sending switches straight back to the conversation. It contains an activity heatmap, today's numbers, the Git worktree of the current project, model and token usage over the last 7 days, project activity, weekly activity, plan usage and shortcuts. Cards sit side by side on wide terminals and in one column on narrow ones; scroll for more cards and hover a heatmap cell for its date and turns.
+
+History statistics cover **all projects on the daemon host** and use the daemon's local calendar day; the worktree card queries the directory selected by that client. All clients looking at the Dashboard share one background scan and one snapshot, refreshed at most about once a minute. A client unsubscribes when it switches to a conversation, hides every history widget or disconnects; once the last subscriber leaves, no new scans start. Viewing the Dashboard never starts Pi, creates sessions or calls a model. Any client holding the token can subscribe to these cross-project statistics, so do not hand the token to untrusted clients.
+
+`/dashboard` opens the local settings: `Enter` / `Space` toggles a widget, `[` moves it up and `]` down. "欢迎语" (welcome message) is edited and saved with `Ctrl+S`; leave it empty to hide it. "恢复默认布局" (restore default layout) only resets widget order and visibility. Each device can have its own layout without changing what other clients receive.
+
+### Sidebar
+
+On the left by default (change with `sidebarPosition` in `tui.json` or `/sidebar left|right`). From top to bottom:
+
+- **Project header**: current project name and session count. Click it (or `/project`) to open the project list below: `↑↓` to select, `Enter` to switch, `→` or click `⋯` for pin/rename/delete, and the last row adds a project (name + path). Projects are stored in `projects.json` in the daemon's state directory; which project is selected is client state. If the current directory has no project, the main pane shows a "Set up a project" form.
+- **RECENTS**: sessions of the current project, indented by branch. Running sessions (working or waiting for an answer) show a progress icon; hover for details; sessions can be deleted here.
+- **+ New session** and the **open session cards**.
+- **Todo**: plan steps of the current session (`update_plan`); hover for the full goal and status; hidden once everything is done.
+- **Plan Usage**: the bottom row shows **remaining** plan quota (`Cx` for Codex, `Cl` for Claude), independent of the current session. Hover for about 200 ms to see progress bars and reset countdowns. Takes no row without a supported login or when disabled; shows `—` when logged in but the value is unknown.
+
+On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-screen sidebar.
+
+### Model panel
+
+- Open with `Ctrl+L`, a click on the footer model name, `/model`, or `/thinking` without arguments. Models are grouped by provider; `↑/↓` to select, `Enter` to apply, `Tab` switches between enabled and all models. Click the `Thinking` or `Fastmode` row to expand its options, or scroll on the row to cycle. Inside the panel, `←/→` change the thinking level and `Alt+←/→` the Fastmode tier; `Esc` first closes a dropdown, then the panel.
+- **Codex Fastmode**: `openai-codex` offers `normal`, `fast` and `ultrafast`. The running Pi needs the `codex-fast` and `pi-ui` extensions; without them the row is hidden. The footer shows the multiplier of the actual tier, with no suffix for `normal`; the tier actually served for `ultrafast` depends on the extension and model. The setting is shared by every client of one daemon; with no suitable Pi it is only kept in daemon memory (no Pi is started for it) and the next supporting Pi saves it. Concurrent saves may return `busy`.
+- Without a local model catalog (such as `models-store.json` in the agent directory), drafts and sessions that are not running may show `select model(—)` in the footer; the real model appears once the session starts.
+
+### Key bindings
+
+Defaults are listed below; `/help` shows the bindings actually in effect.
+
+| Scope | Key | Action |
+| --- | --- | --- |
+| Input | `Enter` | Send; steer while running |
+| | `Alt+Enter` | Queue a follow-up while running (sent after this turn) |
+| | `Ctrl+J`, `Shift+Enter` | New line |
+| | `Esc` | Abort the run (closes completion/overlays first) |
+| | `Ctrl+C` | Clear input; press twice on empty input to quit the client |
+| | `Alt+↑` | Pull queued messages back into the input |
+| | `↑` (empty input) | Recall sent messages |
+| Session | `Ctrl+N` | New session in the current project (created on first send) |
+| | `Ctrl+↑` / `Ctrl+↓` | Previous / next open session |
+| | `Ctrl+D` | Close the current tab (tasks keep running); quits when only an empty draft is left |
+| | `F2` | Rename the current session or the selected sidebar item |
+| Model | `Ctrl+L` | Open the footer model panel (or click the footer model name) |
+| | `Ctrl+P` / `Shift+Ctrl+P` | Next / previous model |
+| | `Shift+Tab` | Cycle thinking levels |
+| View | `Ctrl+T` | Show/hide thinking |
+| | `Ctrl+O` | Expand/collapse all tool cards |
+| | `PgUp` / `PgDn` | Page |
+| | `Ctrl+Home` / `Ctrl+End` | Jump to the top / back to the latest and follow |
+| Sidebar | `Tab` | Focus the sidebar (`↑↓` select, `Enter` open, `Esc` back); accepts a completion when one is shown |
+| | `Alt+S` | Show/hide the sidebar |
+| | `Delete`, `Ctrl+D`, `Ctrl+Backspace` | Delete the selected session while the sidebar is focused (with confirmation) |
+| | `Ctrl+R` | Rename the selected session in the sidebar or resume list |
+
+Mouse: click sidebar items, tool cards, overlay options and the footer model; hover history and plan steps for details; scroll with the wheel. Typing `/` opens command completion; `@` completes files in the current session's directory (on the daemon host).
+
+### Slash commands
+
+| Command | Description |
+| --- | --- |
+| `/new` | New session (local draft) |
+| `/project`, `/cd` | Choose, add or manage projects in the sidebar |
+| `/resume`, `/sessions` | Browse and resume past sessions |
+| `/model` | Open the model panel (model, thinking level, Fastmode) |
+| `/thinking [level]` | Open the model panel; with an argument, set the thinking level directly |
+| `/name <name>`, `/rename` | Rename the current session |
+| `/delete` | Permanently delete the current session (with confirmation) |
+| `/close` | Close the current tab (running tasks continue on the daemon) |
+| `/compact [instructions]` | Compact the context |
+| `/abort` | Abort the current run |
+| `/setting` | One place for theme, sidebar position and Dashboard: `Enter` on the sidebar row flips and saves it in place, theme and Dashboard open their panels, `Esc` returns to the list (not Pi's `/settings`) |
+| `/theme` | Choose and save the UI theme |
+| `/dashboard` | Configure Dashboard widgets, order and welcome message |
+| `/sidebar [left\|right]` | Move the sidebar and save; without an argument, show/hide it |
+| `/help`, `/hotkeys` | Key and command reference |
+| `/quit` | Quit the client (the daemon and tasks keep running) |
+
+Other `/commands` (extensions, prompt templates, skills) are sent to Pi unchanged. Drafts and sessions that are not running only complete built-in commands.
+
+## Client settings `tui.json`
+
+Stored in the state directory of the client machine (default `~/.config/mogu/tui.json`) and only affects that client:
+
+```json
+{
+  "theme": "gradient-classic",
+  "sidebarPosition": "left",
+  "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
+  "dashboardWelcome": "",
+  "keybindings": {
+    "app.session.new": "ctrl+n",
+    "tui.input.newLine": ["ctrl+j"],
+    "app.thinking.toggle": []
+  }
+}
+```
+
+- `theme`: built-in theme name, default `gradient-classic`; saved by `/theme`.
+- `sidebarPosition`: `left` (default) or `right`; any other value is reported at startup and treated as left. Saved by `/sidebar left|right`.
+- `dashboard`: ordered widget list; known widgets that are not listed are appended in default order. `dashboardWelcome` sets the welcome message, `""` hides it. Also editable with `/dashboard`.
+- `keybindings`: action name → one key or a list of keys; an empty list unbinds. Action names and defaults are in [internal/tui/config/defaults.json](../internal/tui/config/defaults.json).
+
+Saving one setting keeps every other entry in the file.
+
+## Protocol overview
+
+To write your own client, start with the [protocol guide](protocol.md): it covers connecting, messages, the session flow, errors and compatibility. This section is a compact index. The authoritative definitions are [internal/proto/proto.go](../internal/proto/proto.go) (methods, events, parameters, error codes) and [internal/view/view.go](../internal/view/view.go) and [internal/view/dashboard.go](../internal/view/dashboard.go) (display data); this is only an index. The current protocol version is 1.
+
+- One WebSocket per client: `GET /ws`, JSON text frames, authentication as above.
+- Frames: request `{"id":N,"method":"...","params":{...}}`; response `{"id":N,"result":...}` or `{"id":N,"error":{"code","message"}}`; event `{"event":"...","data":...}`. Every request gets exactly one response; receivers ignore unknown fields and events.
+- `session.subscribe` returns a full `Snapshot`, followed by `session.patch` events with consecutive `Revision`s. Frames to one connection are totally ordered and the snapshot response precedes later patches. Clients apply patches with `proto.Snapshot.Apply`; on `ErrResync` (revision gap or mismatched item) they subscribe again. Connections that cannot keep up are dropped; reconnect and resubscribe.
+- Error codes: `bad_request`, `unknown_method`, `not_found` (the handle was reclaimed; `session.open` the file again), `busy`, `read_only`, `backend`, `unknown`, `internal`, `shutting_down`. **`unknown` means the outcome is unknown; clients must not retry automatically.**
+
+| Category | Methods |
+| --- | --- |
+| daemon | `daemon.info`, `daemon.shutdown` |
+| Session lists | `sessions.live` (running sessions), `sessions.list`, `sessions.dirs`, `sessions.rename`, `sessions.delete` |
+| Projects | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
+| No Pi needed | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` (`withLines:true` also returns worktree line counts) |
+| Codex Fastmode | `fast.get`, `fast.set` (the daemon's desired tier; a session's actual tier is `SessionMeta.fast`) |
+| Dashboard | `dashboard.subscribe` (returns the full current snapshot at once), `dashboard.unsubscribe`; per connection, independent of sessions, idempotent |
+| Plan usage | `usage.plans` (the daemon host's quotas, no session needed) |
+| Session handles | `session.new`, `session.open`, `session.close`, `session.subscribe`, `session.unsubscribe` |
+| Session actions | `session.prompt`, `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.setModel`, `session.thinkingLevels`, `session.setThinking`, `session.commands`, `session.dialog` |
+
+| Event | Sent to | Description |
+| --- | --- | --- |
+| `sessions.live` | all connections | Running sessions (full replacement) |
+| `sessions.changed` | all connections | History on disk changed; call `sessions.list` again |
+| `projects.changed` | all connections | Project list (full replacement) |
+| `fast.changed` | all connections | Desired Codex Fastmode tier and options |
+| `dashboard.changed` | Dashboard subscribers | Full snapshot replacement, not a delta. The subscribe response precedes later events. `revision` is only comparable within one daemon lifetime; resubscribe after reconnecting |
+| `usage.changed` | all connections | Plan quotas (full replacement) |
+| `session.patch` | subscribers | Session delta |
+| `session.notify` | subscribers | Extension notification |
+| `session.editor` | subscribers | Extension sets the input text |
+| `session.closed` | subscribers | The handle is gone (session deleted, or a session without conversation stopped) |
+
+## Development and testing
+
+See the [contributing guide](../CONTRIBUTING.md) for building, isolated testing, dependency rules and release checks. In short:
+
+- Tests must isolate `HOME`, `MOGU_STATE_DIR` and `PI_CODING_AGENT_DIR` and use a fake Pi instead of real models; development also needs `git` and `python3`.
+- `tests/fake_rpc.py`: a fake Pi with history, streaming replies, extension dialogs, plans, status/widget fixtures; it only writes under `$MOGU_TEST_DIR`.
+- `tests/fake_daemon_cases.py`: a fault-injection proxy around `fake_rpc.py` (event floods, identity drift, incomplete command catalogs, delayed stats).
+- `tests/fake_daemon_blank.py`: a minimal fake Pi without history that writes session files the way Pi does.
+- `tests/e2e-env.sh`: creates an isolated sandbox and provides `mogu_daemon_start` / `mogu_daemon_stop` (which only touch the sandbox daemon).
+- `tests/ptyshot`: runs a program in a PTY, injects keys and mouse events and prints plain-text screenshots (step syntax in its header comment). It is a development tool, not a release artifact.
+
+```sh
+. tests/e2e-env.sh                 # temporary HOME, state and agent directories
+go build -o bin/ ./cmd/... ./tests/ptyshot
+mogu_daemon_start               # starts bin/mogud in the background with the fake Pi
+cd "$MOGU_E2E/proj"
+"$MOGU_SRC/bin/ptyshot" -w 120 -h 36 -- "$MOGU_SRC/bin/mogu" -- \
+    wait:1200 text:hello key:enter wait:1500 shot
+mogu_daemon_stop
+```
+
+## Known limitations
+
+- Pi is the only backend; tested on Linux only.
+- Not implemented yet: embedded terminal, image attachments and previews, Worker panel and third-party tool cards, text selection and copy, tool detail inspector, external editor (`Ctrl+G`).
+- No built-in TLS; remote access needs your own tunnel or reverse proxy.
+- Plan usage depends on non-public endpoints and may break.
+
+## License and provenance
+
+MIT licensed; see [LICENSE](../LICENSE) (the original copyright notice is kept). Parts of the code are adapted from the MIT-licensed pi-goui project; its copyright notice is kept in `LICENSE`, and the affected source files say so in their comments.

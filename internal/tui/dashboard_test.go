@@ -1,0 +1,485 @@
+package tui
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// dashboardFixture is a daemon snapshot on the daemon's calendar: the window
+// starts Monday 2025-11-03 and ends Thursday 2026-04-30 (index 178).
+func dashboardFixture(rev uint64) view.Dashboard {
+	hit := 0.25
+	w := &view.ActivityWindow{Start: "2025-11-03", TodayIndex: 178, Zone: "Fixture/Zone", Stats: &view.DashboardStats{
+		ActivityTotals: &view.ActivityTotals{Sessions: 12, Projects: 3},
+		ByWeeks:        make([]view.ActivityTotals, view.ActivityWeeks),
+		TodaySessions:  2, TodayTurns: 8, TodayProjects: 2, TodayTools: 3,
+		Models:   []view.ActivityCount{{Name: "fixture-model", Count: 3}},
+		Projects: []view.ActivityCount{{Name: "/project", Count: 8}},
+		Input:    300, Output: 1000, CacheRead: 500, TokenKnown: 15, UsageRecorded: true, CacheHit: &hit,
+	}}
+	for i := range w.Stats.ByWeeks {
+		w.Stats.ByWeeks[i] = view.ActivityTotals{Sessions: 12, Projects: 3}
+	}
+	w.Counts[178] = 3
+	w.Counts[170] = 1
+	return view.Dashboard{Revision: rev, Window: w}
+}
+
+func onDashboard(d *fakeDaemon, data func() view.Dashboard) {
+	d.on(proto.MethodDashboardSubscribe, func(proto.Frame) (any, *proto.Error) { return data(), nil })
+}
+
+func onGit(d *fakeDaemon) {
+	d.on(proto.MethodFSGit, func(f proto.Frame) (any, *proto.Error) {
+		var p proto.FSGitParams
+		_ = json.Unmarshal(f.Params, &p)
+		g := &view.GitStatus{Branch: "main"}
+		if p.Cwd == "/other" {
+			g.Branch = "other-branch"
+		}
+		if p.WithLines {
+			g.ChangedFiles, g.Modified, g.LinesKnown, g.AddedLines, g.DeletedLines = 1, 1, true, 12, 3
+		}
+		return proto.FSGitResult{Git: g}, nil
+	})
+}
+
+// sync runs one reconciliation (Update does this after every message).
+func syncDashboard(t *testing.T, m *Model) {
+	t.Helper()
+	drain(t, m, m.ensureDashboard())
+}
+
+func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
+	m, d := modelFixture(t)
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	onGit(d)
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	var g proto.FSGitParams
+	expect(t, d, proto.MethodFSGit, &g)
+	if !g.WithLines || g.Cwd != "/project" {
+		t.Fatalf("worktree request %+v", g)
+	}
+	mustContain(t, m, "A quiet place to work.", "Thursday, April 30", "TODAY", "Turns", "main · 1 changed file", "+12", "fixture-model", "12 sessions · 3 active")
+	// Already subscribed, worktree fresh: nothing more.
+	syncDashboard(t, m)
+	noRequest(t, d)
+	// Whole replacements; an older revision never wins.
+	next := dashboardFixture(2)
+	next.Window.Stats.TodayTurns = 42
+	drain(t, m, event(m, proto.EventDashboardChanged, next))
+	mustContain(t, m, "42")
+	drain(t, m, event(m, proto.EventDashboardChanged, dashboardFixture(1)))
+	if m.dash.data.Revision != 2 {
+		t.Fatal("older revision replaced newer data")
+	}
+	// Leaving for a conversation unsubscribes; a late event is dropped.
+	focusLive(t, m, d, "a")
+	mustNotContain(t, m, "TODAY")
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
+	late := dashboardFixture(9)
+	drain(t, m, event(m, proto.EventDashboardChanged, late))
+	if m.dash.data.Revision != 2 {
+		t.Fatal("event after unsubscribe was applied")
+	}
+	syncDashboard(t, m)
+	noRequest(t, d)
+	// A new draft shows it again: one subscribe, the cached data at once.
+	drain(t, m, m.newDraft())
+	mustContain(t, m, "TODAY", "42")
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	syncDashboard(t, m)
+	noRequest(t, d)
+}
+
+func TestDashboardToggleKeepsOneRequestInFlight(t *testing.T) {
+	m, d := modelFixture(t)
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
+	sub := m.ensureDashboard() // subscribe requested, response not yet in
+	if sub == nil || !m.dash.inflight {
+		t.Fatal("no subscribe")
+	}
+	focusLive(t, m, d, "a")
+	if cmd := m.ensureDashboard(); cmd != nil {
+		t.Fatal("second dashboard request while one is in flight")
+	}
+	drain(t, m, sub)
+	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	syncDashboard(t, m) // now the unsubscribe, strictly after
+	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
+	if m.dash.active || m.dash.inflight {
+		t.Fatalf("state %+v", m.dash)
+	}
+}
+
+func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
+	m, d := modelFixture(t)
+	layout := config.DashboardLayout(nil).Normalized()
+	for i := range layout {
+		layout[i].Hidden = layout[i].ID != "keyboard-shortcuts" && layout[i].ID != "plan-usage"
+	}
+	m.opts.Dashboard = layout
+	syncDashboard(t, m)
+	noRequest(t, d)
+	mustContain(t, m, "SHORTCUTS", "PLAN USAGE", "Not signed in")
+	mustNotContain(t, m, "Loading history", "History unavailable")
+}
+
+func TestDashboardOlderDaemonDegradesQuietly(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodDashboardSubscribe, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
+	})
+	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
+	})
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	expect(t, d, proto.MethodFSGit, nil)
+	if m.conn == nil || m.toast.text != "" {
+		t.Fatalf("older daemon: conn %v toast %q", m.conn != nil, m.toast.text)
+	}
+	mustContain(t, m, "History unavailable", "Not a worktree", "SHORTCUTS")
+	mustNotContain(t, m, "Loading history")
+	syncDashboard(t, m)
+	noRequest(t, d) // no retry on this connection
+	if ok, _ := m.needsTick(time.Now()); ok {
+		t.Fatal("an unavailable dashboard animates")
+	}
+}
+
+func TestDashboardLoadingPulsesUntilData(t *testing.T) {
+	m, d := modelFixture(t)
+	loading := true
+	onDashboard(d, func() view.Dashboard {
+		if loading {
+			return view.Dashboard{Revision: 1, Loading: true}
+		}
+		return dashboardFixture(2)
+	})
+	syncDashboard(t, m)
+	mustContain(t, m, "Loading history…")
+	if ok, every := m.needsTick(time.Now()); !ok || every != frameEvery {
+		t.Fatal("loading skeleton does not pulse")
+	}
+	drain(t, m, event(m, proto.EventDashboardChanged, dashboardFixture(2)))
+	mustNotContain(t, m, "Loading history…")
+	if ok, _ := m.needsTick(time.Now()); ok {
+		t.Fatal("idle dashboard ticks")
+	}
+	// A failed rescan keeps the last window and its numbers, without pulsing.
+	failed := dashboardFixture(3)
+	failed.Failed = true
+	drain(t, m, event(m, proto.EventDashboardChanged, failed))
+	mustContain(t, m, "Turns", "12 sessions", "Thursday, April 30")
+	if ok, _ := m.needsTick(time.Now()); ok {
+		t.Fatal("failed dashboard ticks")
+	}
+	// A same-day cached snapshot (cold start) keeps the daemon's statistics.
+	stale := dashboardFixture(4)
+	stale.Stale = true
+	drain(t, m, event(m, proto.EventDashboardChanged, stale))
+	mustContain(t, m, "Turns", "12 sessions", "Thursday, April 30")
+	// A snapshot from a previous day: the daemon dropped its statistics.
+	yesterday := dashboardFixture(5)
+	yesterday.Stale, yesterday.Loading, yesterday.Window.Stats = true, true, nil
+	drain(t, m, event(m, proto.EventDashboardChanged, yesterday))
+	mustNotContain(t, m, "Turns", "12 sessions", "Thursday, April 30")
+	mustContain(t, m, "Loading history…")
+	// The same, but the rescan failed: unavailable, never an endless load.
+	yesterday.Revision, yesterday.Loading, yesterday.Failed = 6, false, true
+	drain(t, m, event(m, proto.EventDashboardChanged, yesterday))
+	mustNotContain(t, m, "Turns", "Loading history")
+	mustContain(t, m, "History unavailable")
+	if ok, _ := m.needsTick(time.Now()); ok {
+		t.Fatal("failed stale dashboard ticks")
+	}
+}
+
+// Without a connection and without data the dashboard says so and does not
+// animate; cached data stays visible.
+func TestDashboardDisconnectedIsNotLoading(t *testing.T) {
+	m, d := modelFixture(t)
+	onDashboard(d, func() view.Dashboard { return view.Dashboard{Revision: 1, Loading: true} })
+	syncDashboard(t, m)
+	mustContain(t, m, "Loading history…")
+	m.retry = time.Hour
+	m.update(wireMsg{gen: m.generation, closed: true})
+	if m.conn != nil {
+		t.Fatal("still connected")
+	}
+	mustContain(t, m, "Daemon disconnected")
+	mustNotContain(t, m, "Loading history")
+	if m.dashboardPulsing() {
+		t.Fatal("disconnected dashboard pulses")
+	}
+}
+
+func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
+	m, d := modelFixture(t)
+	rev := uint64(5)
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(rev) })
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	if m.dash.data.Revision != 5 {
+		t.Fatal("no data")
+	}
+	reconnect := func(edit func(*retryMsg)) {
+		m.retry = time.Millisecond
+		retry := m.update(wireMsg{gen: m.generation, closed: true})
+		if m.dash.data == nil {
+			t.Fatal("disconnect dropped the cached dashboard")
+		}
+		mustContain(t, m, "TODAY") // still shown, from the cache
+		msg := retry().(retryMsg)
+		if edit != nil {
+			edit(&msg)
+		}
+		drain(t, m, m.update(msg))
+	}
+	// Same daemon: subscribe again on the new connection.
+	rev = 6
+	reconnect(nil)
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	if m.dash.data.Revision != 6 {
+		t.Fatal("resubscribe did not refresh")
+	}
+	// Another daemon (restart): revisions start over, old data goes.
+	rev = 1
+	reconnect(func(v *retryMsg) { v.info.StartedAt = 2 })
+	if m.dash.data != nil {
+		t.Fatal("another daemon's dashboard kept")
+	}
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	if m.dash.data == nil || m.dash.data.Revision != 1 {
+		t.Fatal("new daemon's revision 1 rejected")
+	}
+}
+
+func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
+	m, d := modelFixture(t)
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	onGit(d)
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodFSGit, nil)
+	mustContain(t, m, "main · 1 changed file")
+	// Within five seconds nothing is re-read.
+	syncDashboard(t, m)
+	noRequest(t, d)
+	// Another project: no stale branch, then its own.
+	stale := request{method: proto.MethodFSGit, action: actDashGit, cwd: "/project", version: m.dash.gitVersion}
+	m.cur.cwd = "/other"
+	cmd := m.ensureDashboard()
+	mustContain(t, m, "Checking Git…")
+	mustNotContain(t, m, "main · 1 changed file")
+	m.worktreeReady(stale, &view.GitStatus{Branch: "stale"})
+	mustNotContain(t, m, "stale")
+	drain(t, m, cmd)
+	var g proto.FSGitParams
+	expect(t, d, proto.MethodFSGit, &g)
+	if g.Cwd != "/other" {
+		t.Fatal(g)
+	}
+	mustContain(t, m, "other-branch · 1 changed file")
+	// After the throttle it refreshes.
+	m.dash.gitChecked = time.Now().Add(-worktreeEvery)
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodFSGit, nil)
+}
+
+func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
+	m, d := modelFixture(t)
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	m.update(tea.WindowSizeMsg{Width: 100, Height: 18})
+	syncDashboard(t, m)
+	tb := m.cur
+	typeText(t, m, "draft text")
+	mustContain(t, m, "TODAY")
+	// Scrolling moves the dashboard, never a transcript.
+	screen(m)
+	if m.dash.doc.LineCount() <= m.lay.bodyHeight {
+		t.Fatal("fixture fits; cannot test scrolling")
+	}
+	m.wheel(tea.Mouse{X: m.lay.mainX + 5, Y: 2, Button: tea.MouseWheelDown})
+	screen(m)
+	if tb.dashOffset == 0 {
+		t.Fatal("wheel did not scroll the dashboard")
+	}
+	press(t, m, key(tea.KeyEnd, tea.ModCtrl))
+	screen(m)
+	if tb.dashOffset != m.dash.doc.LineCount()-m.lay.bodyHeight {
+		t.Fatalf("bottom: %d", tb.dashOffset)
+	}
+	press(t, m, key(tea.KeyHome, tea.ModCtrl))
+	if tb.dashOffset != 0 || m.lay.latest.w != 0 {
+		t.Fatal("top or latest button")
+	}
+	// A pending echo (just sent) replaces it, like pi-goui.
+	tb.echo = &echo{text: "hello"}
+	tb.dirty = true
+	mustNotContain(t, m, "TODAY")
+	mustContain(t, m, "hello")
+}
+
+func TestDashboardHeatmapHover(t *testing.T) { bothSides(t, testDashboardHeatmapHover) }
+
+func testDashboardHeatmapHover(t *testing.T, right bool) {
+	m, d := modelFixture(t)
+	m.opts.SidebarRight = right
+	m.update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	syncDashboard(t, m)
+	screen(m)
+	// Find today's tile (3 turns) in the laid-out document.
+	tb := m.cur
+	hx, hy := -1, -1
+	for y := 0; y < m.lay.bodyHeight && hx < 0; y++ {
+		for x := 0; x < m.lay.mainW; x++ {
+			if c, ok := m.dash.doc.ActivityAt(tb.dashOffset+y, x); ok && c.Count == 3 {
+				hx, hy = x, y
+				break
+			}
+		}
+	}
+	if hx < 0 {
+		t.Fatal("today's tile not found")
+	}
+	sx := hx + m.lay.mainX
+	m.update(tea.MouseMotionMsg{X: sx, Y: hy})
+	// The daemon's calendar day, not the client's.
+	mustContain(t, m, "2026-04-30", "3 turns")
+	if got := m.pointerShapeAt(sx, hy); got != pointerHand {
+		t.Fatalf("pointer on a tile: %q", got)
+	}
+	if got := m.pointerShapeAt(sx+1, hy); got != pointerText {
+		t.Fatalf("pointer on a gutter: %q", got)
+	}
+	// Its neighbour a week earlier has its own date.
+	m.update(tea.MouseMotionMsg{X: sx - 2, Y: hy})
+	mustContain(t, m, "2026-04-23", "0 turns")
+	// A popup owns the pointer: no tooltip, no tile target.
+	drain(t, m, m.openHelp())
+	m.update(tea.MouseMotionMsg{X: sx, Y: hy})
+	mustNotContain(t, m, "3 turns")
+	if _, ok := m.activityHoverAt(tb, hx, hy); ok {
+		t.Fatal("tile target under a popup")
+	}
+	m.modals = nil
+	for _, s := range [][2]int{{40, 12}, {80, 24}, {140, 40}} {
+		checkGeometry(t, m, s[0], s[1])
+	}
+}
+
+func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
+	m, d := modelFixture(t)
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	dir := os.Getenv(proto.EnvStateDir)
+	path := filepath.Join(dir, "tui.json")
+	if err := os.WriteFile(path, []byte(`{"theme":"gradient-classic","sidebarPosition":"right","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	syncDashboard(t, m)
+	drain(t, m, m.openDashboardSettings(""))
+	p := m.top()
+	if p == nil || p.tag != "dashboard" || len(p.options) != 11 || p.options[0].label != "[on]  Activity" {
+		t.Fatalf("settings %+v", p)
+	}
+	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
+	press(t, m, key(' '))
+	if p.options[0].label != "[off] Activity" || m.top() != p {
+		t.Fatal(p.options[0].label)
+	}
+	press(t, m, key(tea.KeyDown), key('['), key(']'), key('['))
+	layout, _ := config.DashboardPrefs()
+	if layout[0].ID != "today" || layout[1].ID != "activity" || !layout[1].Hidden {
+		t.Fatalf("saved layout %+v", layout)
+	}
+	mustNotContain(t, m, "■ ACTIVITY")
+	var prefs map[string]json.RawMessage
+	data, _ := os.ReadFile(path)
+	if json.Unmarshal(data, &prefs) != nil || string(prefs["sidebarPosition"]) != `"right"` || string(prefs["custom"]) != "1" || prefs["keybindings"] == nil || string(prefs["theme"]) != `"gradient-classic"` {
+		t.Fatalf("other preferences lost: %s", data)
+	}
+	// The welcome message: blank hides the heading.
+	p.selectValue(dashboardWelcomeID)
+	press(t, m, key(tea.KeyEnter))
+	ed := m.top()
+	if ed == nil || ed.kind != kindEditor || ed.edit.Value() != "A quiet place to work." {
+		t.Fatalf("welcome editor %+v", ed)
+	}
+	ed.edit.SetValue("  \n ")
+	press(t, m, key('s', tea.ModCtrl))
+	if m.top() != p {
+		t.Fatal("settings list not restored under the editor")
+	}
+	if _, w := config.DashboardPrefs(); w == nil || *w != "" {
+		t.Fatalf("welcome saved %v", w)
+	}
+	m.modals = nil
+	mustNotContain(t, m, "A quiet place to work.")
+	// Restore defaults keeps the welcome text.
+	drain(t, m, m.openDashboardSettings(dashboardRestoreID))
+	press(t, m, key(tea.KeyEnter))
+	if layout, w := config.DashboardPrefs(); layout[0].ID != "activity" || layout[0].Hidden || w == nil || *w != "" {
+		t.Fatalf("restore %+v %v", layout, w)
+	}
+	// Hiding every history widget releases the subscription.
+	layout = m.opts.Dashboard.Normalized()
+	for i := range layout {
+		layout[i].Hidden = layout[i].ID != "worktree"
+	}
+	m.opts.Dashboard = layout
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
+}
+
+func TestDashboardLayoutNeverOverflows(t *testing.T) {
+	m, d := modelFixture(t)
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	onGit(d)
+	d.on(proto.MethodUsagePlans, func(proto.Frame) (any, *proto.Error) { return fixturePlans(), nil })
+	drain(t, m, m.bootstrap())
+	syncDashboard(t, m)
+	sizes := [][2]int{{1, 1}, {20, 7}, {40, 12}, {80, 24}, {140, 40}}
+	for _, right := range []bool{false, true} {
+		m.opts.SidebarRight = right
+		for _, s := range sizes {
+			checkGeometry(t, m, s[0], s[1])
+			for y := 0; y < s[1]; y += 3 {
+				for x := 0; x < s[0]; x += 2 {
+					m.update(tea.MouseMotionMsg{X: x, Y: y})
+					rows := strings.Split(screen(m), "\n")
+					if len(rows) != s[1] {
+						t.Fatalf("%v rows", s)
+					}
+					for _, r := range rows {
+						if ansi.StringWidth(r) > s[0] {
+							t.Fatalf("%v hover at %d,%d: %q", s, x, y, r)
+						}
+					}
+				}
+			}
+		}
+		drain(t, m, m.openDashboardSettings(""))
+		for _, s := range sizes {
+			checkGeometry(t, m, s[0], s[1])
+		}
+		m.modals = nil
+	}
+}

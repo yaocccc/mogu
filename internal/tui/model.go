@@ -1,0 +1,279 @@
+// Package tui renders daemon snapshots. Tabs hold presentation state only
+// (draft, scroll, folds); every business operation goes through the daemon
+// protocol. The package never reads session files, the agent directory or
+// starts processes.
+//
+// The look follows pi-goui: its sidebar (render.Sidebar), transcript, status
+// row and framed editor with footer are ported, not imitated.
+//
+// File map: model.go (state, update loop, ticks) · conn.go (transport,
+// reconnect, ordered sequences) · receive.go (events and responses) · tab.go
+// (the client's own tabs: drafts, echo, history, plan expiry) · sessions.go
+// (open/focus/close tabs, rename/delete) · drafts.go (local drafts, staged
+// model/thinking via models.preview, create on first send) · projects.go
+// (named projects: sidebar dropdown, ⋯ menu, add/rename form) · keys.go
+// (central keymap, key dispatch, send) · commands.go (slash commands) ·
+// completion.go (slash and @file completion) · popup.go (modal layer) ·
+// dialogs.go (extension dialogs) · questionnaire.go (ask-question) ·
+// footer.go (model panel: models, thinking, Fastmode) · dashboard.go (the
+// empty-session dashboard and /dashboard settings) · fast.go (Codex
+// Fastmode) · pickers.go (model/thinking cycling, resume, theme, help) ·
+// sidebar.go, sidebar_tooltip.go, threads.go (sidebar glue) · git.go (branch
+// via fs.git) ·
+// view.go (layout, status row, editor footer) · mouse.go · toast.go · format.go.
+package tui
+
+import (
+	"context"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+type Options struct {
+	Cwd, File string
+	Continue  bool
+	Theme     config.Theme
+	ThemeName string
+	Keys      config.Bindings
+	// SidebarRight puts the sidebar on the right; Mogu's default (zero
+	// value) is the left, see tui.json "sidebarPosition".
+	SidebarRight bool
+	// Notice is shown as a warning once the TUI starts (e.g. a bad tui.json).
+	Notice string
+	// Dashboard and DashboardWelcome are the empty-session page's widget
+	// layout and welcome text (tui.json); nil means the defaults.
+	Dashboard        config.DashboardLayout
+	DashboardWelcome *string
+}
+
+// Dialer connects (or reconnects) to the daemon.
+type Dialer func(context.Context) (*client.Client, proto.DaemonInfo, error)
+
+type Model struct {
+	ctx  context.Context
+	dial Dialer
+	conn *client.Client
+	info proto.DaemonInfo
+	opts Options
+
+	// running lists the daemon's running sessions (sessions.live). It only
+	// marks RECENTS rows and lists fileless running sessions; the open tabs
+	// are the client's own.
+	running []proto.SessionInfo
+	recent  []proto.SessionSummary
+	tabs    []*tab // ordered; never empty
+	cur     *tab
+	nextID  int
+
+	// Projects (projects.*): the list is the daemon user's, shared with
+	// pi-goui; the selection is ours. opts.Cwd is the selected project's
+	// directory. Without projects support the directory alone is used.
+	projects      []proto.Project
+	selected      proto.ProjectRef // zero: none selected
+	projectsKnown bool             // the daemon answered projects.list
+	launchCwd     string
+	picker        *projectPicker
+	form          *projectForm
+	askedSetup    bool
+	// previews caches models.preview{cwd} for drafts, by directory.
+	previews map[string]*proto.ModelsPreviewResult
+	// fast is the daemon's Codex Fastmode (fast.go); fastSetting while a
+	// fast.set is in flight. footerVersion tags model-panel requests.
+	fast          proto.FastState
+	fastSetting   bool
+	footerVersion uint64
+
+	width, height int
+	lay           layout
+	// pointerShape is the last OSC 22 shape sent; empty before any.
+	pointerShape string
+	quitting     bool
+
+	sideHidden bool // user collapsed the sidebar on wide screens
+	sideFocus  bool // keyboard focus is in the sidebar
+	choice     int
+	side       sideState
+	dirs       []string // recent project directories (sessions.dirs)
+	git        gitState
+	skew       time.Duration // daemon clock minus local clock
+	// usage is the daemon host's plan quotas (usage.plans/usage.changed).
+	usage      []view.PlanQuota
+	usageHover usageHoverState
+	// dash is the dashboard feed, worktree card and layout (dashboard.go).
+	dash dashState
+
+	modals   []*popup
+	answered map[string]bool // dialog keys answered locally, awaiting the patch
+	toast    toast
+
+	retry    time.Duration
+	retryAt  time.Time
+	attempts int
+
+	generation, historyVersion, popupVersion uint64
+	startup                                  bool
+	frame                                    int
+	ticking                                  bool
+	lastClear                                time.Time
+	// manualPump: tests feed connection events themselves.
+	manualPump bool
+}
+
+func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dialer, opts Options) *Model {
+	if opts.ThemeName == "" {
+		opts.ThemeName = config.DefaultThemeName
+	}
+	m := &Model{
+		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd,
+		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
+		startup: true, retry: 250 * time.Millisecond,
+	}
+	m.opts.Dashboard = m.opts.Dashboard.Normalized()
+	m.setInfo(info)
+	m.cur = m.addTab(opts.Cwd) // the startup draft
+	if opts.Notice != "" {
+		m.warn(opts.Notice)
+	}
+	return m
+}
+
+// setInfo records the daemon identity and its clock offset.
+func (m *Model) setInfo(info proto.DaemonInfo) {
+	m.info = info
+	m.skew = 0
+	if info.Now > 0 {
+		m.skew = time.UnixMilli(info.Now).Sub(time.Now())
+	}
+}
+
+func (m *Model) current() *tab { return m.cur }
+
+func (m *Model) sideLeft() bool { return !m.opts.SidebarRight }
+
+// sid is the focused tab's daemon handle, "" for a draft.
+func (m *Model) sid() string { return m.cur.session }
+
+func (m *Model) Init() tea.Cmd { return m.bootstrap() }
+
+type tickMsg struct{}
+
+// frameEvery is pi-goui's animation tick (sweeps assume 80ms frames).
+const frameEvery = 80 * time.Millisecond
+
+// needsTick reports whether anything on screen changes with time. An idle
+// client does not wake up.
+func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
+	if m.conn == nil {
+		return true, 250 * time.Millisecond
+	}
+	for _, s := range m.running {
+		if s.Status == proto.StatusWorking || s.Phase == proto.PhaseStarting {
+			return true, frameEvery
+		}
+	}
+	if t := m.cur; t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting {
+		return true, frameEvery
+	}
+	if t := m.cur; m.lay.sideW > 0 {
+		for _, s := range m.visiblePlan(t) {
+			if s.Status == "in_progress" {
+				return true, frameEvery
+			}
+		}
+	}
+	if m.dashboardPulsing() {
+		return true, frameEvery
+	}
+	if m.toastActive(now) {
+		return true, 500 * time.Millisecond
+	}
+	for _, p := range m.modals {
+		if !p.deadline.IsZero() {
+			return true, 500 * time.Millisecond
+		}
+	}
+	return false, 0
+}
+
+func (m *Model) ensureTick() tea.Cmd {
+	if m.ticking {
+		return nil
+	}
+	ok, every := m.needsTick(time.Now())
+	if !ok {
+		return nil
+	}
+	m.ticking = true
+	return tea.Tick(every, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	cmd := m.update(msg)
+	// The dashboard subscription follows what is on screen after every
+	// message (dashboard.go); tests drive m.update and reconcile explicitly.
+	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.updatePointer())
+}
+
+// update handles one message, then loads what an open model panel lacks.
+func (m *Model) update(msg tea.Msg) tea.Cmd {
+	cmd := m.handle(msg)
+	return tea.Batch(cmd, m.ensureFooter())
+}
+
+func (m *Model) handle(msg tea.Msg) tea.Cmd {
+	switch v := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = v.Width, v.Height
+		for _, t := range m.tabs {
+			t.dirty = true
+		}
+	case tickMsg:
+		m.ticking = false
+		m.frame++
+		return m.expireDialogs()
+	case retryMsg:
+		return m.retried(v)
+	case wireMsg:
+		if v.gen != m.generation {
+			return nil
+		}
+		if v.closed {
+			return m.disconnected()
+		}
+		return tea.Batch(m.receive(v.Message), m.next())
+	case delayedHistory:
+		if v.gen == m.generation && v.version == m.historyVersion {
+			return tea.Batch(m.history(), m.requestDirs())
+		}
+	case fileQuery:
+		return m.queryFiles(v)
+	case localFailure:
+		if v.gen == m.generation {
+			m.fail(v.req.method + ": 结果未知，未自动重发 · " + v.err.Error())
+			return m.disconnected()
+		}
+	case tea.KeyPressMsg:
+		return m.key(v)
+	case tea.MouseClickMsg:
+		return m.click(v.Mouse())
+	case tea.MouseWheelMsg:
+		return m.wheel(v.Mouse())
+	case tea.MouseMotionMsg:
+		m.trackPointer(v.X, v.Y)
+		return m.trackUsageHover(v.X, v.Y)
+	case usageHoverMsg:
+		m.receiveUsageHover(v)
+	case planExpired:
+		if t := m.byID(v.tab); t != nil && t.planGen == v.gen {
+			t.planHidden = true
+		}
+	case tea.PasteMsg:
+		return m.paste(v.Content)
+	}
+	return nil
+}

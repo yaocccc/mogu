@@ -1,0 +1,52 @@
+package view
+
+// Dashboard is a complete, daemon-wide history summary, never a transcript.
+// Revision is monotonic within one daemon lifetime. A loading or failed
+// snapshot can also have a cached Window. Clients need not merge deltas.
+type Dashboard struct {
+	Revision uint64          `json:"revision"`
+	Window   *ActivityWindow `json:"window,omitempty"`
+	Loading  bool            `json:"loading,omitempty"`
+	Failed   bool            `json:"failed,omitempty"`
+	Stale    bool            `json:"stale,omitempty"`
+}
+
+const ActivityWeeks = 26
+const ActivityDays = ActivityWeeks * 7
+
+type ActivityWindow struct {
+	Start      string            `json:"start"` // YYYY-MM-DD, Monday, daemon-local calendar
+	TodayIndex int               `json:"todayIndex"`
+	Counts     [ActivityDays]int `json:"counts"` // oldest first; cells after TodayIndex are blank
+	AsOf       int64             `json:"asOf"`   // Unix milliseconds
+	Zone       string            `json:"zone"`   // daemon time zone, informational
+	Stats      *DashboardStats   `json:"stats,omitempty"`
+}
+
+type DashboardStats struct {
+	ActivityTotals *ActivityTotals  `json:"activityTotals,omitempty"` // legacy 16-week total
+	ByWeeks        []ActivityTotals `json:"byWeeks,omitempty"`        // cumulative unique totals, newest week first
+	TodaySessions  int              `json:"todaySessions"`
+	TodayTurns     int              `json:"todayTurns"`
+	TodayProjects  int              `json:"todayProjects"`
+	TodayTools     int              `json:"todayTools"`
+	Models         []ActivityCount  `json:"models,omitempty"`
+	Projects       []ActivityCount  `json:"projects,omitempty"`
+	Input          int64            `json:"input"`
+	Output         int64            `json:"output"`
+	CacheRead      int64            `json:"cacheRead"`
+	CacheWrite     int64            `json:"cacheWrite"`
+	UsageRecorded  bool             `json:"usageRecorded"`
+	TokenKnown     uint8            `json:"tokenKnown"`         // bits 0–3: input, output, cache read, cache write
+	CacheHit       *float64         `json:"cacheHit,omitempty"` // fraction, not percent
+}
+
+type ActivityTotals struct {
+	Sessions int `json:"sessions"`
+	Projects int `json:"projects"`
+}
+
+type ActivityCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}

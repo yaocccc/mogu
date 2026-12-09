@@ -1,0 +1,275 @@
+package tui
+
+import (
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/input"
+	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// tab is one entry of the client's own tab list. Which sessions are open is
+// client state: the daemon only knows handles. A tab without a handle is a
+// local draft; it becomes a session (session.new) on its first send, so an
+// unused draft never creates a session file. The snapshot is the daemon's;
+// everything else is local and survives reconnects.
+type tab struct {
+	id      int    // local, stable for the client's lifetime
+	session string // daemon handle; "" for a draft or while (re)opening
+	file    string // session file; a lost handle is reopened by it
+	cwd     string // project directory
+	// explicit: listed in the sidebar while still a draft (New session);
+	// the startup draft stays unlisted, like pi-goui.
+	explicit bool
+	staged   staged // model/thinking chosen offline, applied on first send
+	creating bool   // session.new in flight
+	opening  bool   // session.open in flight
+	unread   bool   // a run finished while unfocused
+	// preview caches models.preview{file} for a cold session.
+	preview *proto.ModelsPreviewResult
+	// footer is the model panel above the footer (footer.go).
+	footer footerPanel
+
+	snapshot                    proto.Snapshot
+	ready, subscribing, sending bool
+	editor                      input.Editor
+	cache                       render.TranscriptCache
+	doc                         render.Document
+	docWidth, offset            int
+	dashOffset                  int // dashboard scroll (dashboard.go)
+	follow, thinking, expanded  bool
+	folds                       map[string]bool
+	dirty                       bool
+
+	echo        *echo // local copy of a prompt awaiting the daemon
+	recall      int   // input-history position; -1 when not browsing
+	recallDraft string
+
+	comp            completion
+	commands        []proto.Command
+	commandsLoaded  bool
+	commandsLoading bool
+	phase           proto.Phase
+
+	// assistantStats freezes the finished run's metrics on its last block,
+	// like pi-goui ("助手 · ↓6 · 0s").
+	assistantStats map[string]string
+	wasWorking     bool
+	// Plan presentation: Todo scroll and pi-goui's completed-plan expiry.
+	todoScroll int
+	planKey    string
+	planHidden bool
+	planGen    uint64
+}
+
+// planExpiry is how long a fully completed plan stays in the sidebar.
+var planExpiry = 5 * time.Second
+
+type planExpired struct {
+	tab int
+	gen uint64
+}
+
+// planKey identifies a plan's content; a change restarts the expiry.
+func planKey(plan []view.PlanStep) string {
+	var b strings.Builder
+	for _, s := range plan {
+		b.WriteString(s.ID + "\x00" + s.Goal + "\x00" + s.Status + "\x01")
+	}
+	return b.String()
+}
+
+// syncPlan hides a fully completed plan five seconds after it appears.
+func (t *tab) syncPlan() tea.Cmd {
+	plan := t.meta().Plan
+	key := planKey(plan)
+	if key == t.planKey {
+		return nil
+	}
+	t.planKey, t.planHidden, t.todoScroll = key, false, 0
+	t.planGen++
+	if len(plan) == 0 {
+		return nil
+	}
+	for _, s := range plan {
+		if s.Status != "completed" {
+			return nil
+		}
+	}
+	gen := t.planGen
+	id := t.id
+	return tea.Tick(planExpiry, func(time.Time) tea.Msg { return planExpired{id, gen} })
+}
+
+// saveAssistantStats records the settled run's metrics on its last
+// assistant text or tool block (pi-goui working_line.go).
+func (t *tab) saveAssistantStats() {
+	wk := t.meta().Working
+	if wk.Active || !wk.Present {
+		return
+	}
+	items := t.snapshot.Items
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it.Role == "user" {
+			return
+		}
+		if (it.Role == "assistant" && strings.TrimSpace(it.Text) != "") || it.Role == "tool" || it.Role == "toolResult" {
+			if t.assistantStats == nil {
+				t.assistantStats = map[string]string{}
+			}
+			t.assistantStats[it.ID] = workingText(wk, wk.Ended, false)
+			t.dirty = true
+			return
+		}
+	}
+}
+
+// echo shows a just-sent prompt until the daemon's transcript or response
+// takes over. base counts matching user items present when it was sent.
+type echo struct {
+	text, draft string
+	base        int
+}
+
+const echoID = "mogu:local-echo"
+
+func newTab() *tab {
+	t := &tab{editor: input.New(), follow: true, folds: map[string]bool{}, dirty: true, recall: -1}
+	t.editor.Area.Focus()
+	t.editor.Area.Placeholder = editorPlaceholder
+	return t
+}
+
+func (t *tab) meta() proto.SessionMeta { return t.snapshot.Meta }
+
+// draftOnly: no session exists for this tab yet (pi-goui's draftOnly).
+func (t *tab) draftOnly() bool {
+	return t.session == "" && t.file == "" && !t.creating && !t.opening
+}
+
+// unlisted is the startup draft: hidden from the open cards until the user
+// asks for a New session or sends from it.
+func (t *tab) unlisted() bool { return !t.explicit && t.draftOnly() }
+
+// empty reports a draft nobody has typed into; opening a recent session
+// reuses it instead of adding a tab (pi-goui's openRecent).
+func (t *tab) empty() bool {
+	return t.draftOnly() && !t.explicit && t.editor.Value() == "" && t.staged.empty() && !t.sending
+}
+
+// offline reports a tab without a running Pi: a draft, or a cold or failed
+// session. Its pickers use models.preview and never start Pi.
+func (t *tab) offline() bool {
+	if t.session == "" || !t.ready {
+		return true
+	}
+	p := t.meta().Phase
+	return p == proto.PhaseCold || p == proto.PhaseFailed
+}
+
+// staged holds settings chosen while offline (pi-goui draft_settings.go).
+type staged struct {
+	model    view.ModelInfo
+	thinking string
+}
+
+func (s staged) empty() bool { return s.model.ID == "" && s.thinking == "" }
+
+// items returns the transcript plus the pending local echo.
+func (t *tab) items() []view.Item {
+	if t.echo == nil {
+		return t.snapshot.Items
+	}
+	items := make([]view.Item, len(t.snapshot.Items), len(t.snapshot.Items)+1)
+	copy(items, t.snapshot.Items)
+	return append(items, view.Item{ID: echoID, Role: "user", Text: t.echo.text})
+}
+
+func (t *tab) userCount(text string) int {
+	n := 0
+	for _, it := range t.snapshot.Items {
+		if it.Role == "user" && strings.TrimSpace(it.Text) == text {
+			n++
+		}
+	}
+	return n
+}
+
+// settleEcho drops the echo once the daemon shows the same message.
+func (t *tab) settleEcho() {
+	if t.echo != nil && t.userCount(t.echo.text) > t.echo.base {
+		t.echo = nil
+		t.dirty = true
+	}
+}
+
+// restoreDraft puts a failed prompt back without discarding newer typing.
+func (t *tab) restoreDraft(draft string) {
+	cur := t.editor.Value()
+	switch {
+	case strings.TrimSpace(draft) == "" || cur == draft:
+	case strings.TrimSpace(cur) == "":
+		t.editor.SetValue(draft)
+	default:
+		t.editor.SetValue(draft + "\n\n" + cur)
+	}
+}
+
+// history lists this session's sent user messages, newest first, unique.
+func (t *tab) history() []string {
+	var out []string
+	seen := map[string]bool{}
+	for i := len(t.snapshot.Items) - 1; i >= 0; i-- {
+		it := t.snapshot.Items[i]
+		text := strings.TrimSpace(it.Text)
+		if it.Role != "user" || text == "" || seen[text] {
+			continue
+		}
+		seen[text] = true
+		out = append(out, render.Clean(text))
+	}
+	return out
+}
+
+// recallStep moves through input history; it returns false when the key
+// should go to the editor instead.
+func (t *tab) recallStep(delta int) bool {
+	h := t.history()
+	browsing := t.recall >= 0 && t.recall < len(h) && t.editor.Value() == h[t.recall]
+	if !browsing {
+		if delta > 0 || strings.TrimSpace(t.editor.Value()) != "" || len(h) == 0 {
+			t.recall = -1
+			return false
+		}
+		t.recallDraft = t.editor.Value()
+		t.recall = 0
+		t.editor.SetValue(h[0])
+		return true
+	}
+	next := t.recall - delta // up (delta -1) goes older
+	switch {
+	case next >= len(h):
+		return true
+	case next < 0:
+		t.recall = -1
+		t.editor.SetValue(t.recallDraft)
+	default:
+		t.recall = next
+		t.editor.SetValue(h[next])
+	}
+	return true
+}
+
+// offlineCommands are Pi's commands, only while Pi runs: drafts and cold
+// sessions complete built-ins only.
+func (t *tab) offlineCommands() []proto.Command {
+	if t.offline() {
+		return nil
+	}
+	return t.commands
+}

@@ -1,0 +1,139 @@
+package tui
+
+import (
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+func dialogKey(session, id string) string { return session + "\x00" + id }
+
+// dialogDeadline converts the daemon-clock deadline of a dialog to the local
+// clock using the offset measured from DaemonInfo.Now.
+func (m *Model) dialogDeadline(d proto.Dialog) time.Time {
+	if d.TimeoutMS <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(d.Created + int64(d.TimeoutMS)).Add(-m.skew)
+}
+
+// syncDialogs makes the focused session's oldest pending extension dialog
+// the top popup, and closes popups whose dialog was answered elsewhere,
+// expired, or belongs to an unfocused session.
+func (m *Model) syncDialogs() {
+	t := m.cur
+	sid := t.session
+	pending := map[string]proto.Dialog{}
+	if sid != "" && t.ready {
+		for _, d := range t.meta().Dialogs {
+			pending[d.ID] = d
+		}
+	}
+	now := time.Now()
+	m.dropModals(func(p *popup) bool {
+		if p.dialog == "" {
+			return false
+		}
+		d, ok := pending[p.dialog]
+		return p.session != sid || !ok || (!m.dialogDeadline(d).IsZero() && now.After(m.dialogDeadline(d)))
+	})
+	if sid == "" || !t.ready {
+		return
+	}
+	// Forget answers once the daemon no longer lists the dialog.
+	prefix := sid + "\x00"
+	for k := range m.answered {
+		if id, ok := strings.CutPrefix(k, prefix); ok {
+			if _, still := pending[id]; !still {
+				delete(m.answered, k)
+			}
+		}
+	}
+	for _, d := range t.meta().Dialogs {
+		if m.answered[dialogKey(sid, d.ID)] {
+			continue
+		}
+		if dl := m.dialogDeadline(d); !dl.IsZero() && now.After(dl) {
+			continue
+		}
+		for _, p := range m.modals {
+			if p.dialog == d.ID && p.session == sid {
+				return
+			}
+		}
+		m.push(m.dialogPopup(sid, d))
+		return
+	}
+}
+
+func (m *Model) expireDialogs() tea.Cmd {
+	m.syncDialogs()
+	return nil
+}
+
+func (m *Model) answer(session, id string, r proto.DialogResponse) tea.Cmd {
+	m.answered[dialogKey(session, id)] = true
+	r.Session, r.Dialog = session, id
+	return m.call(request{method: proto.MethodSessionDialog, session: session, file: id}, r)
+}
+
+func (m *Model) answerValue(session, id, v string) tea.Cmd {
+	return m.answer(session, id, proto.DialogResponse{Value: &v})
+}
+
+func (m *Model) answerCancel(session, id string) tea.Cmd {
+	return m.answer(session, id, proto.DialogResponse{Cancelled: true})
+}
+
+// dialogPopup renders a Pi extension_ui_request; unknown enhanced titles
+// fall back to the standard method view.
+func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
+	if d.Method == "input" && d.Title == askQuestionTitle {
+		if p := m.questionnairePopup(session, d); p != nil {
+			return p
+		}
+	}
+	title := d.Title
+	if title == "" {
+		title = "扩展请求"
+	}
+	var p *popup
+	switch d.Method {
+	case "select":
+		p = newPopup(kindList, title)
+		for _, o := range d.Options {
+			p.options = append(p.options, option{label: o, value: o})
+		}
+		if len(d.Options) > 6 {
+			p.hasEdit, p.filter = true, true // pi-goui: "Type to filter…"
+		}
+		p.choose = func(m *Model, o option) tea.Cmd { return m.answerValue(session, d.ID, o.value) }
+	case "confirm":
+		p = newPopup(kindConfirm, title)
+		// pi-goui's order and labels; y/n remain shortcuts.
+		p.options = []option{{label: "No", value: "no"}, {label: "Yes", value: "yes"}}
+		p.choose = func(m *Model, o option) tea.Cmd {
+			ok := o.value == "yes"
+			return m.answer(session, d.ID, proto.DialogResponse{Confirmed: &ok})
+		}
+	case "editor":
+		p = newPopup(kindEditor, title)
+		p.hasEdit = true
+		p.edit.SetValue(d.Prefill)
+		p.help = m.compactKey("tui.input.newLine", "ctrl+j") + " 换行 · ^s confirm · " + m.keyLabel("tui.select.cancel") + " cancel"
+		p.submit = func(m *Model, text string) tea.Cmd { return m.answerValue(session, d.ID, text) }
+	default: // input
+		p = newPopup(kindInput, title)
+		p.hasEdit = true
+		p.edit.Area.Placeholder = line(d.Placeholder)
+		p.edit.SetValue(d.Prefill)
+		p.submit = func(m *Model, text string) tea.Cmd { return m.answerValue(session, d.ID, text) }
+	}
+	p.message = d.Message
+	p.session, p.dialog, p.tag = session, d.ID, "dialog"
+	p.deadline = m.dialogDeadline(d)
+	p.cancel = func(m *Model) tea.Cmd { return m.answerCancel(session, d.ID) }
+	return p
+}

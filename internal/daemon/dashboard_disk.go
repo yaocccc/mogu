@@ -1,0 +1,199 @@
+package daemon
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/session"
+)
+
+// The Dashboard's private cache, ported from pi-goui ui/activity_disk.go. It
+// stores only aggregates: no session file list, message IDs, prompts or
+// credentials. Unlike pi-goui (~/.pi/cache/pi-goui/dashboard-v1) it lives in
+// Mogu's own state directory:
+//
+//	<state>/dashboard/<sha256(agent dir)>.json    first-paint snapshot
+//	<state>/dashboard/<sha256(agent dir)>.ledger/ per-day event shards (session ledger)
+//
+// so Mogu never reads or rewrites pi-goui's files, and two agent
+// directories never share a ledger.
+const (
+	dashboardCacheDir   = "dashboard"
+	dashboardCacheLimit = 256 << 10
+)
+
+// dashboardDiskPath is the snapshot path for agentDir under stateDir; "" if
+// either is unusable.
+func dashboardDiskPath(stateDir, agentDir string) string {
+	if stateDir == "" || agentDir == "" {
+		return ""
+	}
+	state, err := filepath.Abs(stateDir)
+	if err != nil {
+		return ""
+	}
+	abs, err := filepath.Abs(agentDir)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(state, dashboardCacheDir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(abs))))
+}
+
+type storedActivity struct {
+	Day           string                  `json:"day"`
+	Counts        []int                   `json:"counts"`
+	AsOf          time.Time               `json:"asOf,omitzero"`
+	Zone          string                  `json:"zone,omitempty"`
+	Stats         *session.DashboardStats `json:"stats,omitempty"`
+	TokenCoverage bool                    `json:"tokenCoverage,omitempty"`
+	ModelDays     int                     `json:"modelDays,omitempty"`
+	TokenDays     int                     `json:"tokenDays,omitempty"`
+}
+
+// loadActivityWindow reads a snapshot; nil when absent, invalid or from the
+// future. Statistics are kept only for the same local day and zone.
+func loadActivityWindow(path string, now time.Time) *session.ActivityWindow {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > dashboardCacheLimit {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, dashboardCacheLimit+1))
+	if err != nil || len(raw) > dashboardCacheLimit {
+		return nil
+	}
+	var s storedActivity
+	if json.Unmarshal(raw, &s) != nil || len(s.Counts) != session.ActivityDays {
+		return nil
+	}
+	date, err := time.ParseInLocation(time.DateOnly, s.Day, now.Location())
+	if err != nil || s.Day > now.Format(time.DateOnly) {
+		return nil
+	}
+	window := session.NewActivityWindow(date)
+	total := 0
+	for i, n := range s.Counts {
+		if n < 0 || n > math.MaxInt-total || (i > window.TodayIndex && n != 0) {
+			return nil
+		}
+		total += n
+		window.Counts[i] = n
+	}
+	if !s.AsOf.IsZero() {
+		if s.AsOf.After(now) || s.Day != s.AsOf.Format(time.DateOnly) {
+			return nil
+		}
+		window.AsOf = s.AsOf.In(now.Location())
+		_, offset := s.AsOf.Zone()
+		_, localOffset := window.AsOf.Zone()
+		if s.Zone == now.Location().String() && offset == localOffset && sameActivityDate(window.AsOf, now) && s.TokenDays == session.TokenUsageDays && s.Stats != nil && validActivityStats(s.Stats) {
+			if s.ModelDays != session.TokenUsageDays {
+				s.Stats.Models = nil
+			}
+			if !s.TokenCoverage {
+				s.Stats.Input, s.Stats.Output, s.Stats.CacheRead, s.Stats.CacheWrite = 0, 0, 0, 0
+				s.Stats.TokenKnown, s.Stats.UsageRecorded, s.Stats.CacheHit = 0, false, nil
+			}
+			window.Stats = s.Stats
+		}
+	}
+	return &window
+}
+
+func validActivityStats(s *session.DashboardStats) bool {
+	if len(s.ByWeeks) != 0 && len(s.ByWeeks) != session.ActivityWeeks {
+		return false
+	}
+	for _, totals := range s.ByWeeks {
+		if totals.Sessions < 0 || totals.Projects < 0 {
+			return false
+		}
+	}
+	if totals := s.ActivityTotals; totals != nil && (totals.Sessions < 0 || totals.Projects < 0) {
+		return false
+	}
+	if r := s.CacheHit; r != nil && (math.IsNaN(*r) || *r < 0 || *r > 1) {
+		return false
+	}
+	if s.TokenKnown&^session.AllTokenFields != 0 || (s.TokenKnown != 0 && !s.UsageRecorded) {
+		return false
+	}
+	if s.TodaySessions < 0 || s.TodayTurns < 0 || s.TodayProjects < 0 || s.TodayTools < 0 ||
+		s.Input < 0 || s.Output < 0 || s.CacheRead < 0 || s.CacheWrite < 0 {
+		return false
+	}
+	nameBudget := dashboardCacheLimit
+	for _, list := range [][]session.ActivityCount{s.Models, s.Projects} {
+		total := 0
+		for _, entry := range list {
+			nameBudget -= len(entry.Name) + 1
+			if nameBudget < 0 || entry.Name == "" || entry.Count <= 0 || entry.Count > math.MaxInt-total {
+				return false
+			}
+			total += entry.Count
+		}
+	}
+	return true
+}
+
+// saveActivityWindow atomically replaces the snapshot (0600 in a 0700 dir).
+func saveActivityWindow(path string, w session.ActivityWindow) error {
+	data := storedActivity{
+		Day: w.Start.AddDate(0, 0, w.TodayIndex).Format(time.DateOnly), Counts: w.Counts[:], AsOf: w.AsOf,
+	}
+	if w.Stats != nil && !w.AsOf.IsZero() && validActivityStats(w.Stats) {
+		data.Zone = w.AsOf.Location().String()
+		data.Stats = w.Stats
+		data.TokenDays = session.TokenUsageDays
+		data.ModelDays = session.TokenUsageDays
+		data.TokenCoverage = true
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	if len(raw) > dashboardCacheLimit {
+		// Keep the heatmap useful even if the project/model list is too large.
+		data.Stats = nil
+		if raw, err = json.Marshal(data); err != nil {
+			return err
+		}
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".activity-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(raw)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func sameActivityDate(a, b time.Time) bool {
+	return !a.IsZero() && !b.IsZero() && a.Location().String() == b.Location().String() &&
+		a.Year() == b.Year() && a.YearDay() == b.YearDay()
+}

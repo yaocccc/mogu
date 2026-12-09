@@ -1,0 +1,98 @@
+package tui
+
+import (
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+func TestSlashCompletionAndDispatch(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodSessionCommands, func(proto.Frame) (any, *proto.Error) {
+		return proto.CommandsResult{Commands: []proto.Command{{Name: "review", Description: "Review code", Source: "prompt"}}}, nil
+	})
+	tb := focusLive(t, m, d, "a") // loads session.commands once live
+	typeText(t, m, "/rev")
+	mustContain(t, m, "/review", "[prompt] Review code")
+	typeText(t, m, "x")
+	if tb.comp.visible() {
+		t.Fatal("no match should hide completion")
+	}
+	press(t, m, key(tea.KeyBackspace), key(tea.KeyBackspace), key(tea.KeyBackspace), key(tea.KeyBackspace))
+	typeText(t, m, "mo")
+	mustContain(t, m, "/model")
+	press(t, m, key(tea.KeyTab))
+	if tb.editor.Value() != "/model " {
+		t.Fatalf("%q", tb.editor.Value())
+	}
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodSessionModels, nil)
+	if !tb.footer.pinned {
+		t.Fatal("/model did not open the model panel")
+	}
+	press(t, m, key(tea.KeyEscape)) // the panel takes Enter while open
+	// Unknown slash text goes to Pi verbatim.
+	typeText(t, m, "/review src please")
+	press(t, m, key(tea.KeyEnter))
+	var p proto.PromptParams
+	expect(t, d, proto.MethodSessionPrompt, &p)
+	if p.Text != "/review src please" {
+		t.Fatal(p)
+	}
+	// Esc dismisses until the text changes.
+	typeText(t, m, "/he")
+	press(t, m, key(tea.KeyEscape))
+	if tb.comp.visible() {
+		t.Fatal("escape did not dismiss")
+	}
+}
+
+func TestCommandsNotRequestedForColdSession(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) {
+		s := snapshot("a")
+		s.Meta.Phase = proto.PhaseCold
+		return s, nil
+	})
+	focusLive(t, m, d, "a")
+	typeText(t, m, "/")
+	noRequest(t, d)
+	mustContain(t, m, "/new", "/resume")
+}
+
+func TestFileCompletionDropsStaleResponses(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	for _, r := range "see @ma" { // no drain: debounce timers stay pending
+		m.update(key(r))
+	}
+	v1 := tb.comp.version
+	m.update(key('i'))
+	v2 := tb.comp.version
+	if v1 == v2 || tb.comp.kind != '@' || tb.comp.query != "mai" {
+		t.Fatal(tb.comp)
+	}
+	stale := client.Message{Tag: request{method: proto.MethodFSFiles, session: "a", version: v1}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"STALE.go"}})}}
+	m.receive(stale)
+	if len(tb.comp.items) != 0 {
+		t.Fatal("stale response applied")
+	}
+	// The debounce timer for the superseded version sends nothing.
+	if m.queryFiles(fileQuery{gen: m.generation, session: "a", version: v1, query: "ma"}) != nil {
+		t.Fatal("superseded query sent")
+	}
+	drain(t, m, m.queryFiles(fileQuery{gen: m.generation, session: "a", version: v2, query: "mai"}))
+	var q proto.FSFilesParams
+	expect(t, d, proto.MethodFSFiles, &q)
+	if q.Query != "mai" || q.Session != "a" {
+		t.Fatal(q)
+	}
+	m.receive(client.Message{Tag: request{method: proto.MethodFSFiles, session: "a", version: v2}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"src/main.go", "my dir/"}})}})
+	mustContain(t, m, "src/main.go", "my dir/")
+	press(t, m, key(tea.KeyTab))
+	if tb.editor.Value() != "see @src/main.go " {
+		t.Fatalf("%q", tb.editor.Value())
+	}
+}

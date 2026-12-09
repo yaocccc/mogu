@@ -1,0 +1,212 @@
+// Package archtest guards the dependency direction of the mogu module:
+// the TUI is a pure client of the daemon, and the daemon contains no client
+// code. It has only tests; it runs "go list" on the module.
+package archtest
+
+import (
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+const module = "github.com/yaocccc/mogu"
+
+// rule forbids packages in the dependency closure of every package matching
+// From. Allow, when set, is an allow-list for mogu packages instead: any
+// module package outside it (and outside From itself) is a violation.
+type rule struct {
+	From   string   // package path or "path/..." pattern
+	Deny   []string // forbidden package paths; each also covers its subpackages
+	Allow  []string // when non-nil: the only mogu packages the closure may contain
+	Reason string
+}
+
+var rules = []rule{
+	{From: "github.com/yaocccc/mogu/cmd/mogu", Deny: []string{"github.com/yaocccc/mogu/internal/daemon"},
+		Reason: "the TUI binary is a pure client of mogud"},
+	{From: "github.com/yaocccc/mogu/internal/tui/...", Deny: []string{"github.com/yaocccc/mogu/internal/daemon"},
+		Reason: "the TUI talks to the daemon only through internal/client and internal/proto"},
+	{From: "github.com/yaocccc/mogu/cmd/mogud", Deny: []string{"github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/client", "charm.land/bubbletea"},
+		Reason: "the daemon binary contains no client or terminal UI code"},
+	{From: "github.com/yaocccc/mogu/internal/daemon/...", Deny: []string{"github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/client", "charm.land/bubbletea"},
+		Reason: "the daemon contains no client or terminal UI code"},
+	{From: "github.com/yaocccc/mogu/internal/client", Deny: []string{"github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/daemon", "charm.land/bubbletea"},
+		Reason: "the client library is UI-independent so web/mobile ports can mirror it"},
+	{From: "github.com/yaocccc/mogu/internal/view", Allow: []string{},
+		Reason: "view is plain display data shared by every side"},
+	{From: "github.com/yaocccc/mogu/internal/proto", Allow: []string{"github.com/yaocccc/mogu/internal/view"},
+		Reason: "proto is the wire contract: data types over view only"},
+	{From: "github.com/yaocccc/mogu/internal/endpoint", Allow: []string{"github.com/yaocccc/mogu/internal/proto", "github.com/yaocccc/mogu/internal/view"},
+		Reason: "endpoint is shared by daemon and clients"},
+	{From: "github.com/yaocccc/mogu/examples/...", Allow: []string{},
+		Reason: "examples show that a client needs only the protocol, not this module's packages"},
+}
+
+// graph maps each package to its direct imports.
+type graph map[string][]string
+
+func covers(prefix, pkg string) bool {
+	return pkg == prefix || strings.HasPrefix(pkg, prefix+"/")
+}
+
+func matches(pattern, pkg string) bool {
+	if base, ok := strings.CutSuffix(pattern, "/..."); ok {
+		return covers(base, pkg)
+	}
+	return pkg == pattern
+}
+
+// forbidden reports why pkg may not appear in the closure of root under r,
+// or "" when it may.
+func (r rule) forbidden(root, pkg string) string {
+	if pkg == root {
+		return ""
+	}
+	for _, d := range r.Deny {
+		if covers(d, pkg) {
+			return "denied " + d
+		}
+	}
+	if r.Allow != nil && covers(module, pkg) && !matches(r.From, pkg) {
+		for _, a := range r.Allow {
+			if covers(a, pkg) {
+				return ""
+			}
+		}
+		return "not in allow-list " + fmt.Sprint(r.Allow)
+	}
+	return ""
+}
+
+// violations walks the closure of root breadth first and returns, for every
+// forbidden package, the shortest import chain that reaches it.
+func violations(g graph, root string, r rule) []string {
+	parent := map[string]string{root: ""}
+	queue := []string{root}
+	var out []string
+	for len(queue) > 0 {
+		pkg := queue[0]
+		queue = queue[1:]
+		if why := r.forbidden(root, pkg); why != "" {
+			chain := []string{pkg}
+			for p := parent[pkg]; p != ""; p = parent[p] {
+				chain = append([]string{p}, chain...)
+			}
+			out = append(out, fmt.Sprintf("%s (%s) via %s", pkg, why, strings.Join(chain, " -> ")))
+			continue // its own imports are reported through it
+		}
+		for _, imp := range g[pkg] {
+			if _, seen := parent[imp]; !seen {
+				parent[imp] = pkg
+				queue = append(queue, imp)
+			}
+		}
+	}
+	return out
+}
+
+// load lists every module package with the import edges of its whole
+// dependency closure. Test-only imports are not part of a binary and are
+// excluded.
+func load(t *testing.T) (graph, []string) {
+	t.Helper()
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go command not available")
+	}
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}{{range .Imports}} {{.}}{{end}}", "./...")
+	cmd.Dir = root
+	data, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			t.Fatalf("go list: %v\n%s", err, ee.Stderr)
+		}
+		t.Fatalf("go list: %v", err)
+	}
+	g := graph{}
+	var pkgs []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		g[fields[0]] = fields[1:]
+		if covers(module, fields[0]) {
+			pkgs = append(pkgs, fields[0])
+		}
+	}
+	sort.Strings(pkgs)
+	return g, pkgs
+}
+
+func TestDependencyDirection(t *testing.T) {
+	g, pkgs := load(t)
+	for _, r := range rules {
+		var roots []string
+		for _, p := range pkgs {
+			if matches(r.From, p) {
+				roots = append(roots, p)
+			}
+		}
+		if len(roots) == 0 {
+			t.Errorf("rule %s matches no package; update the rule", r.From)
+			continue
+		}
+		for _, root := range roots {
+			for _, v := range violations(g, root, r) {
+				t.Errorf("%s must not depend on %s\n  rule: %s", root, v, r.Reason)
+			}
+		}
+	}
+}
+
+// TestViolationsDetected proves the checker reports forbidden packages,
+// including transitive ones, with the chain that starts at the root.
+func TestViolationsDetected(t *testing.T) {
+	g := graph{
+		"github.com/yaocccc/mogu/cmd/mogud":                     {"github.com/yaocccc/mogu/internal/daemon", "fmt"},
+		"github.com/yaocccc/mogu/internal/daemon":               {"github.com/yaocccc/mogu/internal/daemon/runtime", "github.com/yaocccc/mogu/internal/proto"},
+		"github.com/yaocccc/mogu/internal/daemon/runtime":       {"github.com/yaocccc/mogu/internal/client"},
+		"github.com/yaocccc/mogu/internal/client":               {"github.com/yaocccc/mogu/internal/proto"},
+		"github.com/yaocccc/mogu/internal/proto":                {"github.com/yaocccc/mogu/internal/view", "github.com/yaocccc/mogu/internal/endpoint"},
+		"github.com/yaocccc/mogu/internal/view":                 {},
+		"github.com/yaocccc/mogu/internal/endpoint":             {},
+		"github.com/yaocccc/mogu/internal/tuix":                 {},
+		"charm.land/bubbletea/v2":                               {},
+		"github.com/yaocccc/mogu/internal/daemon/session":       {"charm.land/bubbletea/v2"},
+		"github.com/yaocccc/mogu/internal/daemon/runtime/extra": {},
+	}
+	g["github.com/yaocccc/mogu/internal/daemon"] = append(g["github.com/yaocccc/mogu/internal/daemon"], "github.com/yaocccc/mogu/internal/daemon/session", "github.com/yaocccc/mogu/internal/tuix")
+
+	got := violations(g, "github.com/yaocccc/mogu/cmd/mogud", rules[2])
+	want := []string{
+		"github.com/yaocccc/mogu/internal/client (denied github.com/yaocccc/mogu/internal/client) via github.com/yaocccc/mogu/cmd/mogud -> github.com/yaocccc/mogu/internal/daemon -> github.com/yaocccc/mogu/internal/daemon/runtime -> github.com/yaocccc/mogu/internal/client",
+		"charm.land/bubbletea/v2 (denied charm.land/bubbletea) via github.com/yaocccc/mogu/cmd/mogud -> github.com/yaocccc/mogu/internal/daemon -> github.com/yaocccc/mogu/internal/daemon/session -> charm.land/bubbletea/v2",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("violations:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Allow-list: proto may reach view but not endpoint.
+	var proto rule
+	for _, r := range rules {
+		if r.From == "github.com/yaocccc/mogu/internal/proto" {
+			proto = r
+		}
+	}
+	got = violations(g, "github.com/yaocccc/mogu/internal/proto", proto)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "github.com/yaocccc/mogu/internal/endpoint (not in allow-list") {
+		t.Fatalf("allow-list violations = %q", got)
+	}
+
+	// Prefixes are path components: internal/tuix is not internal/tui.
+	if covers("github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/tuix") || !covers("github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/tui/render") {
+		t.Fatal("covers must match whole path components")
+	}
+}

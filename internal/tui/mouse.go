@@ -1,0 +1,139 @@
+package tui
+
+import (
+	tea "charm.land/bubbletea/v2"
+)
+
+func (g popupGeom) contains(x, y int) bool {
+	return g.active && x >= g.x && x < g.x+g.w && y >= g.y && y < g.y+g.h
+}
+
+// click follows pi-goui's precedence: tooltip, popup, sidebar, toast, footer
+// and status targets, completion, then transcript folds.
+func (m *Model) click(v tea.Mouse) tea.Cmd {
+	if v.Button != tea.MouseLeft {
+		return nil
+	}
+	l := m.lay
+	if m.top() == nil && m.form != nil {
+		return m.formClick(v.X, v.Y)
+	}
+	if m.top() == nil && m.picker != nil {
+		return m.pickerClick(v.X, v.Y)
+	}
+	// The model panel: its rows and dropdowns; a click elsewhere closes it.
+	if cmd, handled := m.footerClick(m.current(), v.X-l.mainX, v.Y); handled {
+		return cmd
+	}
+	if cmd, handled := m.tooltipClick(v.X, v.Y); handled {
+		return cmd
+	}
+	if l.fullSide || m.inSide(v.X) {
+		// Pickers close; a pending extension dialog stays with its session.
+		m.dropModals(func(p *popup) bool { return p.dialog == "" })
+		return m.sidebarClick(v.X, v.Y)
+	}
+	x, y := v.X-l.mainX, v.Y
+	if p := m.top(); p != nil {
+		g := l.popup
+		if !g.contains(x, y) {
+			if p.dialog == "" {
+				return m.closePopup(p)
+			}
+			return nil
+		}
+		row := y - g.y - g.optionY
+		if row >= 0 && row < g.rows {
+			vis := p.visible()
+			i := g.first + row
+			if i < len(vis) {
+				p.moveTo(m, i)
+				if p.quest != nil {
+					if p.quest.multi() {
+						m.questToggle(p)
+						return nil
+					}
+					return m.questSubmit(p)
+				}
+				if o := p.options[vis[i]]; p.choose != nil && !o.disabled {
+					m.pop(p)
+					return p.choose(m, o)
+				}
+			}
+		}
+		return nil
+	}
+	m.sideFocus = false
+	t := m.current()
+	switch {
+	case l.toast.contains(x, y):
+		m.toast = toast{}
+		return nil
+	case l.model.contains(x, y) && !t.meta().ReadOnly:
+		return m.openFooter(t)
+	case l.latest.contains(x, y):
+		t.follow = true
+		return nil
+	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
+		t.comp.index = l.compFirst + y - l.compY
+		return m.acceptCompletion(t)
+	}
+	if y >= l.bodyTop && y < l.bodyTop+l.bodyHeight {
+		row := t.offset + y - l.bodyTop
+		for i := len(t.doc.Blocks) - 1; i >= 0; i-- {
+			b := t.doc.Blocks[i]
+			if b.Foldable && row >= b.Start && row < b.End {
+				t.folds[b.ID] = !b.Expanded
+				t.dirty = true
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Model) wheel(v tea.Mouse) tea.Cmd {
+	delta := 3
+	if v.Button == tea.MouseWheelUp {
+		delta = -3
+	}
+	if m.tooltipWheel(v.X, v.Y, delta) {
+		return nil
+	}
+	m.side.tooltip = nil
+	m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, v.X, v.Y
+	if m.top() == nil && m.form != nil {
+		return nil
+	}
+	if m.top() == nil && m.picker != nil {
+		if delta < 0 {
+			m.picker.selected = max(0, m.picker.selected-1)
+		} else {
+			m.picker.selected = min(len(m.projects), m.picker.selected+1)
+		}
+		m.picker.more = -1
+		return nil
+	}
+	if cmd, handled := m.footerWheel(m.current(), v.X-m.lay.mainX, v.Y, delta/3); handled {
+		return cmd
+	}
+	if p := m.top(); p != nil {
+		if p.kind == kindText {
+			p.top = max(0, p.top+delta)
+		} else if n := len(p.visible()); n > 0 {
+			p.moveTo(m, p.selected+delta/3)
+		}
+		return nil
+	}
+	if m.lay.fullSide || m.inSide(v.X) {
+		m.sidebarWheel(v.Y, delta)
+		m.trackPointer(v.X, v.Y) // anchor the newly visible row
+		return nil
+	}
+	if t := m.current(); m.lay.editorTop > 0 && v.Y >= m.lay.editorTop {
+		t.editor.Scroll(delta)
+		return nil
+	}
+	m.scroll(delta)
+	return nil
+}

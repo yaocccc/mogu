@@ -1,0 +1,613 @@
+// Package proto is the wire contract between the Mogu daemon (mogud) and
+// its clients (TUI today; web and Android later). It contains only data types
+// and names. It must not import daemon or client packages.
+//
+// # Transport
+//
+// One WebSocket per client at GET /ws, JSON text frames, one Frame per
+// message. Authentication happens at the HTTP upgrade with either an
+// "Authorization: Bearer <token>" header or a "?token=<token>" query
+// parameter; a missing or wrong token is rejected with HTTP 401. GET /healthz
+// is unauthenticated and returns {"ok":true,"protocol":N}.
+//
+// # Frames
+//
+//	client -> daemon  request   {"id":N,"method":"...","params":{...}}
+//	daemon -> client  response  {"id":N,"result":{...}} | {"id":N,"error":{...}}
+//	daemon -> client  event     {"event":"...","data":{...}}
+//
+// Request IDs are chosen by the client, start at 1 and are unique per
+// connection. Every request gets exactly one response. Unknown methods return
+// CodeUnknownMethod; unknown events and unknown JSON fields must be ignored by
+// the receiver, so the protocol can grow without breaking older peers.
+//
+// # Ordering
+//
+// Frames sent to one connection are totally ordered and consistent with the
+// daemon's state: a response carrying a Snapshot is enqueued before any
+// EventSessionPatch produced after that snapshot, and patches of one session
+// carry consecutive Revision numbers. A client that observes a gap must
+// resubscribe. A client too slow to drain its queue is disconnected; it
+// reconnects and resubscribes, which is always safe.
+//
+// # State ownership
+//
+// The daemon owns Pi processes, session writer locks, the projected
+// transcript, queues, pending extension dialogs, statuses and run statistics
+// of running sessions, and the project list. Clients own presentation state
+// (scroll position, folds, theme, layout), which sessions they have open,
+// the selected project and unsent drafts. See the method table for details.
+package proto
+
+import (
+	"encoding/json"
+
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+const (
+	// Version is bumped only for incompatible changes.
+	Version       = 1
+	DefaultListen = "127.0.0.1:8765"
+	WSPath        = "/ws"
+	HealthPath    = "/healthz"
+)
+
+// Frame is the single envelope for requests, responses and events.
+type Frame struct {
+	ID     uint64          `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *Error          `json:"error,omitempty"`
+	Event  string          `json:"event,omitempty"`
+	Data   json.RawMessage `json:"data,omitempty"`
+}
+
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *Error) Error() string { return e.Message }
+
+const (
+	CodeBadRequest    = "bad_request"
+	CodeUnknownMethod = "unknown_method"
+	CodeNotFound      = "not_found" // unknown session handle, dialog or file
+	CodeBusy          = "busy"      // the session is running; retry with Force or abort first
+	CodeReadOnly      = "read_only" // another process owns the session writer lock
+	CodeBackend       = "backend"   // Pi rejected the command or failed
+	CodeUnknown       = "unknown"   // outcome unknown (timeout/EOF); never retried automatically
+	CodeInternal      = "internal"
+	CodeShuttingDown  = "shutting_down"
+)
+
+// Methods. The comment names the params and result types; "-" means an empty
+// object. Session-scoped methods address a daemon handle (SessionInfo.Session).
+//
+// Ownership of state:
+//
+//   - The daemon owns running sessions: handles with a Pi instance. They are
+//     shared, so every client attached to one sees the same Snapshot and
+//     patches. sessions.live lists exactly these.
+//   - Which sessions a client shows as open (its tabs), and unsent drafts of
+//     sessions that do not exist yet, are client state. The daemon does not
+//     track or broadcast them.
+//   - A handle without a Pi instance (cold) is only a read-only view of a
+//     session file. It exists while at least one connection is subscribed to
+//     it and is dropped afterwards; clients re-open by File when a handle is
+//     gone (CodeNotFound) or after reconnecting.
+//   - When the last subscriber leaves a running session with
+//     session.unsubscribe, an idle session is stopped once the daemon has
+//     confirmed it is idle; a busy one keeps running in the background and
+//     stays in sessions.live until it has been idle for the daemon's idle
+//     timeout. A dropped connection is not an unsubscribe: its sessions only
+//     wait for that timeout, so a client can reconnect.
+const (
+	MethodDaemonInfo     = "daemon.info"     // - -> DaemonInfo
+	MethodDaemonShutdown = "daemon.shutdown" // - -> -   (graceful; stops every Pi instance)
+
+	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
+	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
+	MethodSessionsDirs   = "sessions.dirs"   // DirsParams -> DirsResult  (recent project directories)
+	MethodSessionsRename = "sessions.rename" // SessionsRenameParams -> - (open or closed session)
+	MethodSessionsDelete = "sessions.delete" // SessionsDeleteParams -> - (open or closed session)
+
+	// Projects are named directories on the daemon host: the daemon user's
+	// project list (projects.json in its state directory). Every mutation returns the new list
+	// and broadcasts EventProjectsChanged. The selected project is client state.
+	MethodProjectsList   = "projects.list"   // - -> ProjectsResult
+	MethodProjectsAdd    = "projects.add"    // ProjectAddParams -> ProjectsResult
+	MethodProjectsUse    = "projects.use"    // ProjectRef -> ProjectsResult (marks it most recently used)
+	MethodProjectsRename = "projects.rename" // ProjectRenameParams -> ProjectsResult
+	MethodProjectsPin    = "projects.pin"    // ProjectPinParams -> ProjectsResult
+	MethodProjectsDelete = "projects.delete" // ProjectRef -> ProjectsResult (forgets the project; files are untouched)
+
+	// MethodModelsPreview needs no Pi instance. It serves drafts and cold
+	// sessions; entries are hints until a running session confirms them.
+	MethodModelsPreview = "models.preview"
+
+	// MethodUsagePlans returns the current daemon-wide subscription quotas.
+	MethodUsagePlans = "usage.plans" // - -> UsagePlans
+
+	// Dashboard subscriptions are per connection, independent of sessions and cwd.
+	// subscribe is idempotent and returns the current view.Dashboard before any
+	// later full replacements. unsubscribe and disconnect release only this peer.
+	MethodDashboardSubscribe   = "dashboard.subscribe"   // - -> view.Dashboard
+	MethodDashboardUnsubscribe = "dashboard.unsubscribe" // - -> -
+
+	// Fast is the Codex mode shared by clients of this daemon.
+	MethodFastGet = "fast.get" // - -> FastState
+	MethodFastSet = "fast.set" // FastSetParams -> FastState
+
+	MethodFSDirs  = "fs.dirs"  // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
+	MethodFSFiles = "fs.files" // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
+	MethodFSGit   = "fs.git"   // FSGitParams -> FSGitResult     (work tree summary of a directory, no session needed)
+
+	MethodSessionNew         = "session.new"         // SessionNewParams -> SessionOpened
+	MethodSessionOpen        = "session.open"        // SessionOpenParams -> SessionOpened (idempotent per file)
+	MethodSessionClose       = "session.close"       // SessionCloseParams -> - (stops the Pi instance for every client)
+	MethodSessionSubscribe   = "session.subscribe"   // SessionRef -> Snapshot
+	MethodSessionUnsubscribe = "session.unsubscribe" // SessionRef -> - (a client closing its tab)
+
+	MethodSessionPrompt         = "session.prompt"         // PromptParams -> -
+	MethodSessionAbort          = "session.abort"          // SessionRef -> -
+	MethodSessionDequeue        = "session.dequeue"        // SessionRef -> DequeueResult
+	MethodSessionCompact        = "session.compact"        // CompactParams -> -
+	MethodSessionModels         = "session.models"         // SessionRef -> ModelsResult
+	MethodSessionSetModel       = "session.setModel"       // SetModelParams -> -
+	MethodSessionThinkingLevels = "session.thinkingLevels" // SessionRef -> ThinkingLevelsResult
+	MethodSessionSetThinking    = "session.setThinking"    // SetThinkingParams -> -
+	MethodSessionCommands       = "session.commands"       // SessionRef -> CommandsResult
+	MethodSessionDialog         = "session.dialog"         // DialogResponse -> -
+)
+
+// Events pushed by the daemon.
+const (
+	// EventSessionsLive replaces the client's list of running sessions. Sent
+	// to every connection whenever one starts, stops or changes a SessionInfo
+	// field.
+	EventSessionsLive = "sessions.live" // SessionsLive
+	// EventProjectsChanged replaces the client's project list.
+	EventProjectsChanged = "projects.changed"
+
+	// EventUsageChanged replaces the whole UsagePlans list.
+	EventUsageChanged     = "usage.changed"     // UsagePlans
+	EventFastChanged      = "fast.changed"      // FastState
+	EventDashboardChanged = "dashboard.changed" // view.Dashboard, subscribed peers only
+	// EventSessionsChanged hints that history on disk changed (created,
+	// renamed, deleted, new activity). Clients re-run sessions.list.
+	EventSessionsChanged = "sessions.changed" // -
+	// The following go only to connections subscribed to the session.
+	EventSessionPatch  = "session.patch"  // Patch
+	EventSessionNotify = "session.notify" // Notify
+	EventSessionEditor = "session.editor" // EditorText (extension set_editor_text)
+	// EventSessionClosed: the handle is gone (session deleted, or the Pi
+	// instance of a session without any user or assistant message stopped;
+	// the daemon removes such an empty session file). Stopping the Pi instance
+	// of a session with a conversation only moves its handle back to PhaseCold.
+	EventSessionClosed = "session.closed" // SessionClosed
+)
+
+type DaemonInfo struct {
+	Version    string `json:"version"`
+	Protocol   int    `json:"protocol"`
+	PID        int    `json:"pid"`
+	Hostname   string `json:"hostname"`
+	Home       string `json:"home"`       // daemon user's home, for "~" display
+	AgentDir   string `json:"agentDir"`   // Pi agent directory in use
+	DefaultCwd string `json:"defaultCwd"` // directory the daemon was started in
+	StartedAt  int64  `json:"startedAt"`  // Unix milliseconds
+	// Now is the daemon clock when the reply was built (Unix milliseconds).
+	// Clients derive their clock offset from it for Dialog countdowns.
+	Now int64 `json:"now"`
+}
+
+// Phase is the lifecycle of the Pi instance behind a handle.
+type Phase string
+
+const (
+	// PhaseCold: transcript loaded from disk, no Pi process, no writer lock.
+	// Any write-like method starts Pi on demand.
+	PhaseCold     Phase = "cold"
+	PhaseStarting Phase = "starting"
+	// PhaseLive: a Pi process owned by the daemon holds the writer lock.
+	PhaseLive     Phase = "live"
+	PhaseStopping Phase = "stopping"
+	// PhaseFailed: Pi failed to start or exited unexpectedly; SessionInfo.Error
+	// explains. The next write-like method retries from disk.
+	PhaseFailed Phase = "failed"
+)
+
+// Status is the user-facing activity summary of a handle.
+type Status string
+
+const (
+	StatusIdle    Status = "idle"
+	StatusWorking Status = "working" // a run or compaction is active
+	StatusWaiting Status = "waiting" // a dialog awaits an answer
+	StatusError   Status = "error"
+)
+
+// SessionInfo is the light summary used in lists.
+type SessionInfo struct {
+	Session  string `json:"session"`  // daemon handle, stable for the daemon's lifetime
+	NativeID string `json:"nativeId"` // Pi session id; empty until known
+	File     string `json:"file"`     // absolute session file on the daemon host; empty for unsaved
+	Name     string `json:"name"`     // user/auto assigned name; may be empty
+	Title    string `json:"title"`    // display title: name, else first user message, else "New session"
+	Cwd      string `json:"cwd"`
+	Phase    Phase  `json:"phase"`
+	Status   Status `json:"status"`
+	Error    string `json:"error,omitempty"`
+	// ReadOnly: another Mogu daemon owns the session write lock.
+	ReadOnly bool   `json:"readOnly,omitempty"`
+	Owner    string `json:"owner,omitempty"` // human readable owner, e.g. "PID 1234"
+	Modified int64  `json:"modified"`        // Unix milliseconds of last activity
+}
+
+// SessionMeta is everything about a session except its transcript items.
+// When present in a Patch it replaces the client's copy wholesale.
+type SessionMeta struct {
+	SessionInfo
+	Busy       bool              `json:"busy"`
+	Compacting bool              `json:"compacting"`
+	Model      view.ModelInfo    `json:"model"`
+	Thinking   string            `json:"thinking"`
+	Fast       string            `json:"fast,omitempty"` // effective mode on this live Pi; empty if unsupported
+	Stats      view.Stats        `json:"stats"`
+	Steering   []string          `json:"steering,omitempty"` // queued steering messages
+	FollowUp   []string          `json:"followUp,omitempty"` // queued follow-up messages
+	Working    view.Working      `json:"working"`
+	Dialogs    []Dialog          `json:"dialogs,omitempty"` // pending, oldest first
+	Statuses   map[string]string `json:"statuses,omitempty"`
+	Widgets    []Widget          `json:"widgets,omitempty"`
+	Plan       []view.PlanStep   `json:"plan,omitempty"`
+	// Git describes the work tree at Cwd; nil when Cwd is not inside a Git
+	// repository or the status is unknown. The daemon refreshes it when the
+	// session is opened or subscribed to and whenever a run settles.
+	Git          *view.GitStatus `json:"git,omitempty"`
+	MessageCount int             `json:"messageCount"`
+}
+
+// Dialog is a pending extension UI request (Pi "extension_ui_request" with a
+// dialog method). Any subscribed client may answer; the first answer wins and
+// the dialog disappears from SessionMeta.Dialogs for everyone.
+type Dialog struct {
+	ID          string   `json:"id"`
+	Method      string   `json:"method"` // select | confirm | input | editor
+	Title       string   `json:"title,omitempty"`
+	Message     string   `json:"message,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	Placeholder string   `json:"placeholder,omitempty"`
+	Prefill     string   `json:"prefill,omitempty"`
+	TimeoutMS   int      `json:"timeoutMs,omitempty"`
+	Created     int64    `json:"created"` // Unix milliseconds
+	// Raw is the original request, for clients that implement enhanced views
+	// of known third-party dialogs (for example title "pi-goui:ask-question:v1").
+	Raw json.RawMessage `json:"raw,omitempty"`
+}
+
+type Widget struct {
+	Key       string   `json:"key"`
+	Lines     []string `json:"lines"`
+	Placement string   `json:"placement,omitempty"` // aboveEditor (default) | belowEditor
+}
+
+type SessionRef struct {
+	Session string `json:"session"`
+}
+
+type SessionsLive struct {
+	Sessions []SessionInfo `json:"sessions"` // in open order
+}
+
+type SessionsListParams struct {
+	Cwd   string `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
+	Limit int    `json:"limit,omitempty"` // newest first; 0 = daemon default
+}
+
+// UsagePlans belongs to daemon-host logins, not a session. No credentials or
+// account identifiers are transmitted. Plans is empty when none are available.
+type UsagePlans struct {
+	Plans []view.PlanQuota `json:"plans"`
+}
+
+// Project is a named directory on the daemon host.
+type Project struct {
+	Name     string `json:"name"`
+	Cwd      string `json:"cwd"`
+	Pinned   bool   `json:"pinned,omitempty"`
+	LastUsed uint64 `json:"lastUsed,omitempty"` // larger = used more recently
+}
+
+// ProjectsResult is the whole list in stored order.
+type ProjectsResult struct {
+	Projects []Project `json:"projects"`
+}
+
+// ProjectAddParams: Cwd must be an existing directory on the daemon host.
+type ProjectAddParams struct {
+	Name string `json:"name"`
+	Cwd  string `json:"cwd"`
+}
+
+// ProjectRef addresses a project by the values the client last saw. A ref
+// that no longer matches any project returns CodeNotFound.
+type ProjectRef struct {
+	Name string `json:"name"`
+	Cwd  string `json:"cwd"`
+}
+
+type ProjectRenameParams struct {
+	ProjectRef
+	NewName string `json:"newName"`
+}
+
+type ProjectPinParams struct {
+	ProjectRef
+	Pinned bool `json:"pinned"`
+}
+
+// ModelsPreviewParams selects what to preview: the settings a new session in
+// Cwd would start with, or, when File is set, those recorded in that session.
+type ModelsPreviewParams struct {
+	Cwd  string `json:"cwd,omitempty"`
+	File string `json:"file,omitempty"`
+}
+
+type ModelPreview struct {
+	view.ModelInfo
+	Levels []string `json:"levels,omitempty"` // known thinking levels; empty = unknown
+}
+
+type ModelsPreviewResult struct {
+	Current   view.ModelInfo `json:"current"`  // zero when unknown
+	Thinking  string         `json:"thinking"` // empty when unknown
+	Models    []ModelPreview `json:"models"`
+	Available []ModelPreview `json:"available,omitempty"` // full catalog for the all-models view
+}
+
+// SessionSummary describes a session file on disk.
+type SessionSummary struct {
+	File         string `json:"file"`
+	NativeID     string `json:"nativeId"`
+	Name         string `json:"name,omitempty"`
+	FirstMessage string `json:"firstMessage,omitempty"`
+	Cwd          string `json:"cwd"`
+	Modified     int64  `json:"modified"` // Unix milliseconds
+	// ParentFile is the session file this one was forked from, if any. Clients
+	// use it to group a list into threads.
+	ParentFile string `json:"parentFile,omitempty"`
+	Session    string `json:"session,omitempty"` // handle of the running session, if any
+	Status     Status `json:"status,omitempty"`  // of the running session
+}
+
+type SessionsListResult struct {
+	Sessions []SessionSummary `json:"sessions"`
+}
+
+type DirsParams struct {
+	Limit int `json:"limit,omitempty"`
+}
+
+type DirsResult struct {
+	Dirs []string `json:"dirs"` // existing directories, most recent first
+}
+
+type SessionsRenameParams struct {
+	File string `json:"file"`
+	Name string `json:"name"`
+}
+
+type SessionsDeleteParams struct {
+	File string `json:"file"`
+	// Force also deletes a session whose handle is busy (the run is aborted).
+	Force bool `json:"force,omitempty"`
+}
+
+type FSDirsParams struct {
+	// Path is an absolute or "~"-prefixed partial path typed by the user.
+	Path string `json:"path"`
+}
+
+type FSDirsResult struct {
+	Dir     string   `json:"dir"`     // resolved absolute parent directory
+	Entries []string `json:"entries"` // names of sub-directories matching the typed prefix
+	Exists  bool     `json:"exists"`  // Path itself is an existing directory
+}
+
+type FSGitParams struct {
+	WithLines bool   `json:"withLines,omitempty"` // include worktree line counts for Dashboard
+	Cwd       string `json:"cwd"`                 // absolute directory on the daemon host; empty = DaemonInfo.DefaultCwd
+}
+
+type FSGitResult struct {
+	Git *view.GitStatus `json:"git,omitempty"` // nil when not a Git work tree
+}
+
+type FSFilesParams struct {
+	Session string `json:"session"`
+	Query   string `json:"query"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
+type FSFilesResult struct {
+	Files []string `json:"files"` // paths relative to the session cwd; directories end with "/"
+}
+
+// SessionNewParams creates a session and starts its Pi instance. Clients keep
+// a new session as a local draft and call this only when the user sends the
+// first message, so nothing is created for a draft that is never used. On
+// failure the method returns an error and no handle is left behind.
+type SessionNewParams struct {
+	Cwd string `json:"cwd"` // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
+	// Optional settings chosen while the session was a draft, applied before
+	// the method returns. Failing to apply them fails the method.
+	Provider string `json:"provider,omitempty"`
+	ModelID  string `json:"modelId,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+}
+
+type SessionOpenParams struct {
+	File string `json:"file"`
+}
+
+type SessionOpened struct {
+	Session SessionInfo `json:"session"`
+}
+
+type SessionCloseParams struct {
+	Session string `json:"session"`
+	// Force stops a busy Pi instance; without it a busy handle returns CodeBusy.
+	Force bool `json:"force,omitempty"`
+}
+
+// Snapshot is the complete state of one session at Revision.
+type Snapshot struct {
+	Revision uint64      `json:"revision"`
+	Meta     SessionMeta `json:"meta"`
+	Items    []view.Item `json:"items"`
+}
+
+// Patch moves a subscribed client from Revision-1 to Revision. Apply in this
+// order: Meta, then Items, then Deltas.
+type Patch struct {
+	Session  string       `json:"session"`
+	Revision uint64       `json:"revision"`
+	Meta     *SessionMeta `json:"meta,omitempty"`
+	Items    *ItemsPatch  `json:"items,omitempty"`
+	Deltas   []ItemDelta  `json:"deltas,omitempty"`
+}
+
+// ItemsPatch replaces the tail of the transcript: items[Start:] = Items.
+// An empty Items truncates. Start is never greater than the client's length.
+type ItemsPatch struct {
+	Start int         `json:"start"`
+	Items []view.Item `json:"items"`
+}
+
+// ItemDelta appends streamed text to an existing item. ID guards against
+// applying a delta to the wrong item; on mismatch the client resubscribes.
+type ItemDelta struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id"`
+	Text     string `json:"text,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+}
+
+type PromptParams struct {
+	Session string       `json:"session"`
+	Text    string       `json:"text"`
+	Images  []view.Image `json:"images,omitempty"`
+	// Behavior applies only while the session is busy: "steer" (default)
+	// interrupts at the next boundary, "followUp" waits for the run to end.
+	Behavior string `json:"behavior,omitempty"`
+}
+
+const (
+	BehaviorSteer    = "steer"
+	BehaviorFollowUp = "followUp"
+)
+
+type DequeueResult struct {
+	Steering []string `json:"steering,omitempty"`
+	FollowUp []string `json:"followUp,omitempty"`
+}
+
+type CompactParams struct {
+	Session      string `json:"session"`
+	Instructions string `json:"instructions,omitempty"`
+}
+
+// FastState contains the daemon instance's desired mode. Empty Levels means
+// unavailable. For a live session use SessionMeta.Fast for its actual mode.
+type FastState struct {
+	Level  string   `json:"level"`
+	Levels []string `json:"levels,omitempty"`
+}
+
+type FastSetParams struct {
+	Level string `json:"level"`
+}
+
+type ModelsResult struct {
+	Scoped  []view.ModelInfo `json:"scoped,omitempty"` // enabled subset, if configured
+	Models  []view.ModelInfo `json:"models"`
+	Current view.ModelInfo   `json:"current"`
+}
+
+type SetModelParams struct {
+	Session  string `json:"session"`
+	Provider string `json:"provider"`
+	ID       string `json:"id"`
+}
+
+type ThinkingLevelsResult struct {
+	Levels  []string `json:"levels"`
+	Current string   `json:"current"`
+}
+
+type SetThinkingParams struct {
+	Session string `json:"session"`
+	Level   string `json:"level"`
+}
+
+type Command struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Source      string `json:"source,omitempty"` // extension | prompt | skill
+}
+
+type CommandsResult struct {
+	Commands []Command `json:"commands"`
+}
+
+// DialogResponse answers a pending Dialog. Exactly one of Value, Confirmed or
+// Cancelled is meaningful, by dialog method: select/input/editor use Value,
+// confirm uses Confirmed, any dialog may be Cancelled.
+type DialogResponse struct {
+	Session   string  `json:"session"`
+	Dialog    string  `json:"dialog"`
+	Value     *string `json:"value,omitempty"`
+	Confirmed *bool   `json:"confirmed,omitempty"`
+	Cancelled bool    `json:"cancelled,omitempty"`
+}
+
+type Notify struct {
+	Session string `json:"session"`
+	Level   string `json:"level"` // info | warning | error
+	Message string `json:"message"`
+}
+
+type EditorText struct {
+	Session string `json:"session"`
+	Text    string `json:"text"`
+}
+
+type SessionClosed struct {
+	Session string `json:"session"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// Endpoint is the discovery record the daemon writes (mode 0600) to
+// <state dir>/daemon.json while it runs, so local clients can connect without
+// flags. The default state dir is ~/.config/mogu (override: MOGU_STATE_DIR).
+type Endpoint struct {
+	PID       int    `json:"pid"`
+	URL       string `json:"url"` // e.g. ws://127.0.0.1:8765/ws
+	Token     string `json:"token"`
+	AgentDir  string `json:"agentDir"`
+	StartedAt int64  `json:"startedAt"` // Unix milliseconds
+}
+
+const (
+	EndpointFile = "daemon.json"
+	// TokenFile persists the generated access token (mode 0600) across daemon
+	// restarts so remote clients keep working.
+	TokenFile   = "token"
+	EnvStateDir = "MOGU_STATE_DIR"
+	EnvURL      = "MOGU_URL"   // client: daemon WebSocket URL, overrides discovery
+	EnvToken    = "MOGU_TOKEN" // client and daemon: access token
+)

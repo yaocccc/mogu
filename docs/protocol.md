@@ -1,0 +1,210 @@
+# The Mogu Protocol: Write Your Own Client
+
+[简体中文](protocol.zh-CN.md) · [Back to README](../README.md) · [User guide](guide.md) · [Roadmap](roadmap.md)
+
+Mogu is **protocol-first**. The daemon `mogud` exposes everything it can do through one documented protocol: JSON messages over a WebSocket. Any program that speaks it is a full Mogu client: a terminal UI, a web page, a mobile app, an editor plugin, a script, a chat bot, or anything else you can think of.
+
+The official terminal client `mogu` is just one implementation. It has no private channel to the daemon: it uses exactly the methods and events described here, and it imports the same [`internal/proto`](../internal/proto/proto.go) definitions any Go client could copy. You do not need Go, an SDK or any code from this repository: a WebSocket library and a JSON parser are enough.
+
+> **Status:** protocol version **1**. The project is early, and the protocol will keep growing, but only in backward-compatible ways (see [Compatibility](#compatibility)). No SDKs or bindings for other languages exist yet.
+
+**Source of truth.** This page explains the protocol and how to use it. Exact field lists live in the source: [internal/proto/proto.go](../internal/proto/proto.go) (methods, events, parameters, results, error codes), [internal/proto/apply.go](../internal/proto/apply.go) (reference patch logic), and [internal/view/view.go](../internal/view/view.go) and [internal/view/dashboard.go](../internal/view/dashboard.go) (display data). JSON field names in those files are the wire names. A table of every method and event is in the [user guide](guide.md#protocol-overview).
+
+## A complete example
+
+[examples/minimal-client/main.go](../examples/minimal-client/main.go) is a working client in about a hundred lines. It imports nothing from this module, only the Go standard library and a WebSocket library. It connects, checks the protocol version and lists running sessions:
+
+```sh
+# terminal 1
+bin/mogud
+# terminal 2: take the URL and token from the daemon (see "Connecting")
+export MOGU_URL=ws://127.0.0.1:8765/ws
+export MOGU_TOKEN=...            # from ~/.config/mogu/token; keep it out of shell history
+go run ./examples/minimal-client
+```
+
+Example output:
+
+```text
+mogud 0.1.0 on myhost (protocol 1)
+1 running session(s)
+  X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
+```
+
+## Connecting
+
+| Endpoint | Auth | Purpose |
+| --- | --- | --- |
+| `GET /ws` | required | The protocol. One WebSocket per client connection |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":1}` |
+
+The daemon listens on `127.0.0.1:8765` by default (`mogud --listen`). Authenticate at the WebSocket upgrade with either:
+
+- an `Authorization: Bearer <token>` header (preferred), or
+- a `?token=<token>` query parameter, for environments that cannot set headers, such as browsers.
+
+A missing or wrong token gets HTTP `401`. There is no other handshake: once the WebSocket is open you can send requests.
+
+**Where the URL and token come from.**
+
+- The daemon reads the token from `--token` or `MOGU_TOKEN`; otherwise it generates one and keeps it in `<state dir>/token` (default `~/.config/mogu/token`, mode `0600`).
+- While it runs, the daemon writes a discovery record `<state dir>/daemon.json` (mode `0600`) so local clients can connect without configuration. Its fields are `pid`, `url`, `token`, `agentDir` and `startedAt` (Unix milliseconds); see `Endpoint` in [proto.go](../internal/proto/proto.go). The file is removed when the daemon exits cleanly.
+- A client on another machine needs the URL and the token from the user. The official client reads `MOGU_URL` and `MOGU_TOKEN`; doing the same keeps your client familiar. Reaching a remote daemon safely is covered under [Remote access](guide.md#remote-access).
+
+**Message size.** Snapshots of long sessions can be several megabytes; raise your WebSocket library's read limit (the official client allows 128 MiB). The daemon accepts incoming messages up to 16 MiB.
+
+## Messages
+
+Every message is one JSON text frame with one of three shapes (`Frame` in proto.go):
+
+```text
+client -> daemon   request    {"id":N,"method":"...","params":{...}}
+daemon -> client   response   {"id":N,"result":...}   or   {"id":N,"error":{"code":"...","message":"..."}}
+daemon -> client   event      {"event":"...","data":{...}}
+```
+
+- **Requests.** The client picks `id`s: start at 1 and keep them unique on the connection. Send `"params":{}` for methods without parameters.
+- **Responses.** Every request gets exactly one response with the same `id`, either `result` or `error`. A method with no result returns `"result":{}`. Responses are not necessarily in request order, and events may arrive between a request and its response, so match responses by `id`.
+- **Events.** Pushed by the daemon, never answered. Tell them apart from responses by the `event` field.
+
+A real exchange with a daemon (paths shortened):
+
+```json
+{"id":1,"method":"daemon.info","params":{}}
+{"id":1,"result":{"version":"0.1.0","protocol":1,"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+
+{"id":2,"method":"no.such","params":{}}
+{"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
+```
+
+### Ordering
+
+Frames sent to one connection are totally ordered and consistent with the daemon's state. A response that carries a snapshot is sent before any patch produced after that snapshot, and the patches of one session carry consecutive revision numbers. A client that falls too far behind is disconnected; reconnecting and subscribing again is always safe.
+
+## Version check
+
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `1`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+
+## Typical client flow
+
+### 1. Discover
+
+- `sessions.live`: sessions that are running on the daemon now (they have an agent process).
+- `sessions.list` `{"cwd":"...","limit":N}`: session history on disk, newest first; both fields optional.
+- `projects.list`: named project directories; `sessions.dirs`: recently used directories.
+
+Global events keep these lists fresh without polling: `sessions.live` (full replacement), `sessions.changed` (history changed; call `sessions.list` again) and `projects.changed` (full replacement).
+
+### 2. Get a session handle
+
+Sessions are addressed by a **handle** (`SessionInfo.session`), a string chosen by the daemon and valid for that daemon's lifetime.
+
+- `session.new` `{"cwd":"/abs/dir"}` starts a new session (optional `provider`, `modelId`, `thinking`). Clients usually keep a new session as a local draft and call this only when the user sends the first message.
+- `session.open` `{"file":"/abs/path.jsonl"}` opens a session from history; opening the same file twice returns the same handle.
+
+Both return `{"session":{...SessionInfo...}}`. A session opened from history is first a read-only view of the file (phase `cold`); the first write-like request starts the agent.
+
+### 3. Subscribe and follow
+
+`session.subscribe` `{"session":"<handle>"}` returns a **Snapshot**: the full state at one revision. Abbreviated (`…` marks omitted content):
+
+```text
+{"id":4,"result":{
+  "revision":3,
+  "meta":{"session":"X5ND…","title":"Fix the login bug","cwd":"/home/me/project","phase":"live","status":"idle","busy":false,
+          "model":{"id":"fixture-model","provider":"test","contextWindow":200000},"thinking":"medium",
+          "stats":{…},"working":{…},"messageCount":7, …},
+  "items":[{"id":"e0/0","role":"user","text":"Hello","messageIndex":1}, …]
+}}
+```
+
+`meta` is `SessionMeta` (status, model, queues, pending dialogs, plan, Git status and more); `items` is the transcript as display items (`view.Item`). After that, the daemon sends `session.patch` events, each moving the snapshot from `revision - 1` to `revision`. Apply a patch in this order:
+
+1. If `revision` is not your revision + 1, stop and **subscribe again**.
+2. `meta`, if present, replaces your meta wholesale.
+3. `items`, if present, replaces the tail of the transcript: `items[start:] = items.items` (an empty list truncates).
+4. `deltas` append streamed text to existing items: `items[index].text += text`, `items[index].thinking += thinking`. If the item at `index` does not have the given `id`, **subscribe again**.
+
+Patches seen during a streaming reply (from a real daemon, handle shortened):
+
+```json
+{"event":"session.patch","data":{"session":"X5ND…","revision":7,"deltas":[{"index":8,"id":"live-2/0","text":"prompt "}]}}
+{"event":"session.patch","data":{"session":"X5ND…","revision":9,"items":{"start":8,"items":[{"id":"live-2/0","role":"assistant","text":"Fixture prompt completed","messageIndex":8}]}}}
+```
+
+[`Snapshot.Apply`](../internal/proto/apply.go) is the reference implementation, about 40 lines you can port to any language. Resubscribing is always correct: it returns a fresh snapshot.
+
+Several clients can subscribe to the same session. They all receive the same snapshot and patches, so they always agree.
+
+### 4. Act
+
+| Method | Params | Effect |
+| --- | --- | --- |
+| `session.prompt` | `{"session","text","images"?,"behavior"?}` | Send a message. While the session is busy, `behavior` is `"steer"` (default, interrupt at the next boundary) or `"followUp"` (wait for the run to end) |
+| `session.abort` | `{"session"}` | Stop the current run |
+| `session.dequeue` | `{"session"}` | Take back queued steering and follow-up messages |
+| `session.compact` | `{"session","instructions"?}` | Compact the context |
+| `session.models` / `session.setModel` | `{"session"}` / `{"session","provider","id"}` | List / choose the model |
+| `session.thinkingLevels` / `session.setThinking` | `{"session"}` / `{"session","level"}` | List / choose the thinking level |
+| `session.commands` | `{"session"}` | Slash commands the agent offers |
+
+Progress is reported through patches, not through the response. Patches can arrive before the response to the request that caused them.
+
+### 5. Answer dialogs
+
+Extensions running in the agent can ask the user something. Pending questions appear in `meta.dialogs` (`Dialog`: `id`, `method` = `select` | `confirm` | `input` | `editor`, `title`, `message`, `options`, `timeoutMs`, …). Answer with `session.dialog`:
+
+```json
+{"id":9,"method":"session.dialog","params":{"session":"X5ND…","dialog":"<dialog id>","value":"Option A"}}
+```
+
+Use `value` for `select`, `input` and `editor`, `confirmed` (`true`/`false`) for `confirm`, or `"cancelled":true` for any dialog. Any subscribed client may answer; the first answer wins and the dialog disappears from everyone's `meta.dialogs`. `session.notify` and `session.editor` events carry extension notifications and "set the input text" requests.
+
+### 6. Leave
+
+- `session.unsubscribe` `{"session"}`: this client is done with the session (it closed its tab). When the last subscriber leaves, an idle session is stopped; a busy one keeps running in the background until it has been idle for the daemon's idle timeout.
+- `session.close` `{"session","force"?}`: stop the agent for **every** client. A busy session needs `"force":true`.
+- Dropping the connection is not an unsubscribe. Running sessions wait for the idle timeout, so a client can reconnect, call `session.open` again with the file, and subscribe.
+- The `session.closed` event means the handle is gone (for example the session was deleted). If a later request returns `not_found`, open the session again by its file.
+
+## Other subscriptions and data
+
+These do not need a session:
+
+- **Dashboard.** `dashboard.subscribe` returns the full current statistics (`view.Dashboard`) at once; after that, `dashboard.changed` events carry full replacements to subscribed connections only. `dashboard.unsubscribe` stops them. Both are idempotent, per connection. `revision` only compares within one daemon lifetime, so subscribe again after reconnecting.
+- **Plan usage.** `usage.plans` returns the daemon host's plan quotas; `usage.changed` is sent to all connections when they change.
+- **Codex fast mode.** `fast.get`, `fast.set` and the `fast.changed` event.
+- **Daemon host helpers.** `models.preview`, `fs.dirs` (directory completion), `fs.files` (`@file` completion inside a session), `fs.git` (work tree summary).
+- **Projects and history.** `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete`, `sessions.rename`, `sessions.delete`.
+
+Ignore any of these if your client does not need them. A script that only sends prompts can skip all of them.
+
+## Errors
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `bad_request` | Invalid parameters | Fix the request |
+| `unknown_method` | The daemon does not know the method | Treat the feature as unavailable (for example, an older daemon) |
+| `not_found` | Unknown handle, dialog or file | For a session handle: `session.open` the file again |
+| `busy` | The session is running | Retry with `force`, or abort first |
+| `read_only` | Another Mogu daemon holds the session's write lock | Show the session read-only |
+| `backend` | The agent rejected the command or failed | Show the message |
+| `unknown` | **The outcome is unknown** (timeout, agent exited) | **Never retry automatically**: the action may already have happened. Let the user decide |
+| `internal` | Daemon bug | Report it |
+| `shutting_down` | The daemon is stopping | Reconnect later |
+
+## Compatibility
+
+The protocol is a public contract for third-party clients:
+
+- **It only grows.** New methods, events and fields are added in backward-compatible ways. Existing names and meanings do not change within a protocol version.
+- **Ignore what you do not know.** Clients must ignore unknown fields and unknown events. That is what lets the daemon add features without breaking your client.
+- **Optional fields may be missing.** Many fields are omitted when empty; treat a missing field as its zero value.
+- **Incompatible changes bump the version.** Only then does `proto.Version` (and `protocol` in `daemon.info`) change.
+
+## What belongs to the client
+
+- **Presentation state is yours:** which sessions are open as tabs, drafts not sent yet, scroll positions, layout, theme and other preferences. The daemon does not track them.
+- **Everything else comes from the daemon over the protocol.** A client never reads files on the daemon host and never starts agents. It may run on a different machine, and the official client works the same way.
+- **The token is powerful.** Anyone holding it can make the daemon run the agent and its tools (read and write files, run commands) as the daemon user. Store it like a password, and do not log it or put it in URLs that end up in logs. Dashboard subscribers also see aggregate statistics for every project on the daemon host.
+- **No built-in TLS.** The daemon speaks plain `ws://` and listens on loopback by default. For remote use, put it behind an SSH tunnel or a TLS reverse proxy (then use `wss://`).

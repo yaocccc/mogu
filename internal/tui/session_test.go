@@ -1,0 +1,348 @@
+package tui
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
+	m, d := modelFixture(t)
+	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "a", Title: "Alpha"}, {Session: "b", Title: "Beta"}}}))
+	t1 := focusLive(t, m, d, "a")
+	t1.editor.SetValue("draft alpha")
+	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Deltas: []proto.ItemDelta{{Index: 0, ID: "block", Text: " continued"}}}))
+	mustContain(t, m, "Title a", "stream continued", "draft alpha", "fixture(medium)")
+	focusLive(t, m, d, "b")
+	mustContain(t, m, "Title a", "Title b")
+	mustNotContain(t, m, "draft alpha")
+	m.current().editor.SetValue("beta")
+	focusTab(m, "a")
+	if m.current().editor.Value() != "draft alpha" {
+		t.Fatal("lost draft")
+	}
+	resync := event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 6, Deltas: []proto.ItemDelta{{Index: 0, ID: "block", Text: "INVALID"}}})
+	if t1.ready || strings.Contains(screen(m), "INVALID") {
+		t.Fatal("applied corrupt patch")
+	}
+	drain(t, m, resync)
+	if expect(t, d, proto.MethodSessionSubscribe, nil); !t1.ready {
+		t.Fatal("not resubscribed")
+	}
+	// A session closed by the daemon closes its tab; unsent typing would
+	// have been kept as a draft.
+	t1.editor.SetValue("")
+	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "a"}))
+	if m.sid() != "b" || m.current().editor.Value() != "beta" || m.byHandle("a") != nil {
+		t.Fatal("close broke other tab")
+	}
+}
+
+func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.editor.SetValue("urgent")
+	cmd := m.update(key(tea.KeyEnter))
+	if tb.editor.Value() != "" || tb.echo == nil {
+		t.Fatal("editor not cleared or no echo")
+	}
+	mustContain(t, m, "urgent")
+	if !tb.sending {
+		t.Fatal("not marked as sending")
+	}
+	tb.editor.SetValue("edited while sending")
+	drain(t, m, cmd)
+	var p proto.PromptParams
+	expect(t, d, proto.MethodSessionPrompt, &p)
+	if p.Behavior != proto.BehaviorSteer || p.Text != "urgent" || tb.editor.Value() != "edited while sending" || tb.echo != nil {
+		t.Fatalf("%+v %q", p, tb.editor.Value())
+	}
+	press(t, m, key(tea.KeyEnter, tea.ModAlt))
+	expect(t, d, proto.MethodSessionPrompt, &p)
+	if p.Behavior != proto.BehaviorFollowUp || tb.editor.Value() != "" {
+		t.Fatal(p)
+	}
+	press(t, m, key(tea.KeyEscape))
+	expect(t, d, proto.MethodSessionAbort, nil)
+}
+
+func TestEchoSettlesWhenTranscriptShowsMessage(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.sending = true
+	tb.echo = &echo{text: "hi", draft: "hi"}
+	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Items: &proto.ItemsPatch{Start: 1, Items: []view.Item{{ID: "u", Role: "user", Text: "hi"}}}}))
+	if tb.echo != nil {
+		t.Fatal("echo not settled by transcript")
+	}
+}
+
+func TestPromptFailureRestoresDraftWithoutRetry(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeUnknown, Message: "outcome unknown"}
+	})
+	tb.editor.SetValue("draft")
+	cmd := m.update(key(tea.KeyEnter))
+	tb.editor.SetValue("newer")
+	drain(t, m, cmd)
+	expect(t, d, proto.MethodSessionPrompt, nil)
+	noRequest(t, d)
+	if tb.sending || tb.echo != nil || tb.editor.Value() != "draft\n\nnewer" {
+		t.Fatalf("%q", tb.editor.Value())
+	}
+	mustContain(t, m, "结果未知", "未自动重发")
+	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}
+	})
+	tb.editor.SetValue("again")
+	press(t, m, key(tea.KeyEnter))
+	if tb.editor.Value() != "again" {
+		t.Fatal("draft not restored into empty editor")
+	}
+}
+
+func TestReadOnlyAndFailedSessions(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Owner = true, "PID 42" })
+	tb.editor.SetValue("x")
+	press(t, m, key(tea.KeyEnter))
+	noRequest(t, d)
+	if tb.editor.Value() != "x" {
+		t.Fatal("read-only send cleared draft")
+	}
+	mustContain(t, m, "只读", "PID 42")
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
+		meta.ReadOnly, meta.Phase, meta.Error, meta.Busy = false, proto.PhaseFailed, "pi exited 7", false
+	})
+	mustContain(t, m, "pi exited 7", "发送消息以重试")
+}
+
+func TestFailedNewSessionShowsError(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeBackend, Message: "pi missing"}
+	})
+	drain(t, m, m.newDraft())
+	noRequest(t, d) // a draft is local
+	typeText(t, m, "hello")
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodSessionNew, nil)
+	if m.sid() != "" || m.toast.level != levelError || !strings.Contains(m.toast.text, "pi missing") {
+		t.Fatalf("no error toast or bound something: %q %+v", m.sid(), m.toast)
+	}
+	if m.cur.editor.Value() != "hello" || m.cur.sending || m.cur.creating || m.cur.echo != nil {
+		t.Fatalf("draft not restored: %q", m.cur.editor.Value())
+	}
+	// A failed handle broadcast later (another client's) never becomes a tab.
+	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "x", Cwd: "/project", Phase: proto.PhaseFailed, Status: proto.StatusError}}}))
+	if m.sid() != "" || m.byHandle("x") != nil {
+		t.Fatal("adopted a handle from the broadcast")
+	}
+}
+
+func TestReconnectReattachesTabsAndRestartReopensByFile(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	focusLive(t, m, d, "b")
+	drain(t, m, m.newDraft())
+	m.cur.editor.SetValue("draft text")
+	drain(t, m, focusTab(m, "b"))
+	m.current().editor.SetValue("keep")
+	order := func() []int {
+		var ids []int
+		for _, tb := range m.tabs {
+			ids = append(ids, tb.id)
+		}
+		return ids
+	}
+	before := order()
+	m.retry = time.Millisecond
+	retry := m.update(wireMsg{gen: m.generation, closed: true})
+	mustContain(t, m, "与 daemon 断开")
+	reconnect := func(info proto.DaemonInfo) map[string]int {
+		msg := retry().(retryMsg)
+		msg.info = info
+		drain(t, m, m.update(msg))
+		if m.conn == nil {
+			t.Fatal("did not reconnect")
+		}
+		seen := map[string]int{}
+		for {
+			select {
+			case f := <-d.requests:
+				seen[f.Method]++
+				continue
+			case <-time.After(50 * time.Millisecond):
+			}
+			return seen
+		}
+	}
+	// Same daemon: the handles are still valid; resubscribe both.
+	seen := reconnect(proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"})
+	if seen[proto.MethodSessionSubscribe] != 2 || seen[proto.MethodSessionOpen] != 0 {
+		t.Fatal(seen)
+	}
+	if m.sid() != "b" || !m.current().ready || m.current().editor.Value() != "keep" || !slices.Equal(order(), before) {
+		t.Fatal("focus, draft or order lost")
+	}
+	// A restarted daemon: tabs with a file are reopened by it, in order,
+	// keeping focus and typing; the draft stays a draft.
+	retry = m.update(wireMsg{gen: m.generation, closed: true})
+	seen = reconnect(proto.DaemonInfo{PID: 8, StartedAt: 2, Home: "/home/u"})
+	if seen[proto.MethodSessionOpen] != 2 || seen[proto.MethodSessionNew] != 0 {
+		t.Fatal(seen)
+	}
+	if m.sid() != "b" || m.current().editor.Value() != "keep" || !slices.Equal(order(), before) || m.tabs[2].editor.Value() != "draft text" || m.tabs[2].session != "" {
+		t.Fatal("restart lost tabs, focus or typing")
+	}
+}
+
+func TestReclaimedHandleIsReopenedByFile(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.editor.SetValue("typing")
+	// The daemon reclaimed the cold handle meanwhile: a resubscribe fails.
+	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
+		var ref proto.SessionRef
+		_ = json.Unmarshal(f.Params, &ref)
+		if ref.Session == "a" {
+			return nil, &proto.Error{Code: proto.CodeNotFound, Message: "unknown session"}
+		}
+		return snapshot(ref.Session), nil
+	})
+	d.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionOpened{Session: proto.SessionInfo{Session: "a2", File: "/sessions/a.jsonl", Cwd: "/project"}}, nil
+	})
+	drain(t, m, m.subscribe(tb))
+	var o proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &o)
+	expect(t, d, proto.MethodSessionSubscribe, nil)
+	if o.File != "/sessions/a.jsonl" || tb.session != "a2" || !tb.ready || tb.editor.Value() != "typing" || m.cur != tb {
+		t.Fatal(o, tb.session)
+	}
+}
+
+func TestCloseTabUnsubscribesAndKeepsBusyTaskRunning(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a") // the fixture snapshot is busy
+	tb.editor.SetValue("unsent")
+	press(t, m, key('d', tea.ModCtrl))
+	noRequest(t, d)
+	mustContain(t, m, "未发送的草稿")
+	press(t, m, key('y'))
+	var ref proto.SessionRef
+	f := expect(t, d, proto.MethodSessionUnsubscribe, &ref)
+	if ref.Session != "a" || f.Method == proto.MethodSessionClose {
+		t.Fatal(ref)
+	}
+	if m.byHandle("a") != nil || !strings.Contains(m.toast.text, "后台继续") {
+		t.Fatalf("tab kept or no background notice: %+v", m.toast)
+	}
+	// The last tab closing leaves an empty draft; Ctrl+D there quits.
+	if len(m.tabs) != 1 || !m.cur.unlisted() {
+		t.Fatal("no fresh draft")
+	}
+	if cmd := m.update(key('d', tea.ModCtrl)); cmd == nil {
+		t.Fatal("ctrl+d on the empty draft did not quit")
+	}
+}
+
+// The typed command is not a draft, so /close must not ask about one.
+func TestSlashCloseDoesNotTreatItselfAsDraft(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.editor.SetValue("/close")
+	drain(t, m, m.send(false))
+	var ref proto.SessionRef
+	expect(t, d, proto.MethodSessionUnsubscribe, &ref)
+	if ref.Session != "a" || m.byHandle("a") != nil {
+		t.Fatal(ref, len(m.tabs))
+	}
+}
+
+func TestSessionClosedEventClosesTab(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	focusLive(t, m, d, "b")
+	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "b"}))
+	if m.byHandle("b") != nil || m.sid() != "a" {
+		t.Fatalf("closed tab kept or focus lost: %q", m.sid())
+	}
+	for {
+		select {
+		case f := <-d.requests:
+			if f.Method == proto.MethodSessionUnsubscribe {
+				t.Fatal("unsubscribed a handle the daemon closed")
+			}
+			continue
+		case <-time.After(30 * time.Millisecond):
+		}
+		break
+	}
+}
+
+func TestExtensionEditorTextIsSessionBound(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	focusLive(t, m, d, "b")
+	m.current().editor.SetValue("draft")
+	drain(t, m, event(m, proto.EventSessionEditor, proto.EditorText{Session: "a", Text: "remote text"}))
+	if m.current().editor.Value() != "draft" {
+		t.Fatal("wrong session editor")
+	}
+	focusTab(m, "a")
+	if m.current().editor.Value() != "remote text" {
+		t.Fatal("missing extension text")
+	}
+}
+
+func TestInputHistoryRecall(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Items: &proto.ItemsPatch{Start: 1, Items: []view.Item{{ID: "u1", Role: "user", Text: "first"}, {ID: "u2", Role: "user", Text: "second"}}}}))
+	press(t, m, key(tea.KeyUp))
+	if tb.editor.Value() != "second" {
+		t.Fatal(tb.editor.Value())
+	}
+	press(t, m, key(tea.KeyUp))
+	if tb.editor.Value() != "first" {
+		t.Fatal(tb.editor.Value())
+	}
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
+	if tb.editor.Value() != "" {
+		t.Fatal(tb.editor.Value())
+	}
+}
+
+func TestSidebarStatusesAndKeyboard(t *testing.T) {
+	m, d := modelFixture(t)
+	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	focusLive(t, m, d, "a")
+	focusLive(t, m, d, "b")
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Status, meta.Busy, meta.Title = proto.StatusIdle, false, "Alpha" })
+	patchMeta(t, m, "b", func(meta *proto.SessionMeta) { meta.Status, meta.Title = proto.StatusWaiting, "Beta" })
+	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()}}
+	// pi-goui's sidebar: project header, RECENTS, + New session, cards.
+	mustContain(t, m, "󰉖 project", "Old talk", "+ New session", "1 idle", "Alpha", "2 waiting", "Beta")
+	press(t, m, key(tea.KeyTab))
+	if !m.sideFocus {
+		t.Fatal("tab did not focus sidebar")
+	}
+	// Focus starts on the current card; walk up past New session to RECENTS.
+	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyUp))
+	press(t, m, key(tea.KeyEnter))
+	var p proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &p)
+	if p.File != "/sessions/old.jsonl" {
+		t.Fatal(p)
+	}
+}

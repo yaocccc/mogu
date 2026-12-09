@@ -1,0 +1,486 @@
+// Package daemon owns the Pi processes, projected sessions and WS transport.
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+const Version = "0.1.0"
+
+type Config struct {
+	Token, AgentDir, Cwd, Pi string
+	PiArgs                   []string
+	IdleTimeout              time.Duration
+	// ColdGrace is how long a handle without a Pi instance and without
+	// subscribers survives (zero means DefaultColdGrace). It covers the gap
+	// between session.open and session.subscribe and a brief reconnect.
+	ColdGrace time.Duration
+	// NoPlanUsage disables subscription quotas: no credential reads and no
+	// requests to the providers; usage.plans returns an empty list.
+	NoPlanUsage bool
+	// StateDir is Mogu's private state directory. The Dashboard keeps its
+	// aggregate cache and history ledger in StateDir/dashboard; when empty
+	// they live in a temporary directory removed on Close. Plan usage keeps
+	// its fallback cache in StateDir/cache; when empty it has no disk cache.
+	// The project list is StateDir/projects.json; when empty it lives in a
+	// temporary directory removed on Close. Session write locks do not follow
+	// StateDir (see runtime.sessionRegistry).
+	StateDir string
+}
+
+// DefaultColdGrace keeps an unsubscribed read-only handle long enough for a
+// client to subscribe after opening it or to reconnect after a network blip.
+const DefaultColdGrace = 30 * time.Second
+
+type Server struct {
+	cfg        Config
+	info       proto.DaemonInfo
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex // serializes membership, published summaries and live broadcasts
+	peers      map[*peer]bool
+	handles    map[string]*handle
+	files      map[string]*handle
+	live       []proto.SessionInfo
+	disk       sync.Mutex // orders selection, closed-file mutations and creation
+	wg         sync.WaitGroup
+	cleanupErr error
+
+	pendingLeases []*rpc.SessionLease // mutation leases whose release is retried (under mu)
+	leaseRetrying bool
+	gitMu         sync.Mutex
+	gitFlights    map[string]*gitFlight
+	projectsMu    sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
+	projectsTemp  string     // private project list directory when no StateDir is configured (under projectsMu)
+	usage         *usage     // nil when plan usage is disabled
+	fast          *fastMode
+	dashboard     *dashboardFeed
+}
+
+func New(cfg Config) (*Server, error) {
+	if cfg.Token == "" {
+		return nil, errors.New("daemon authentication token is required")
+	}
+	if cfg.IdleTimeout < 0 || cfg.ColdGrace < 0 {
+		return nil, errors.New("negative idle timeout or cold grace")
+	}
+	if cfg.ColdGrace == 0 {
+		cfg.ColdGrace = DefaultColdGrace
+	}
+	var err error
+	cfg.AgentDir, err = rpc.SessionAgentDir(cfg.AgentDir)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Cwd == "" {
+		cfg.Cwd, err = os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+	}
+	cfg.Cwd, err = directory(cfg.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	host, _ := os.Hostname()
+	home, _ := os.UserHomeDir()
+	s := &Server{
+		cfg: cfg, ctx: ctx, cancel: cancel,
+		info: proto.DaemonInfo{Version: Version, Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
+			Home: home, AgentDir: cfg.AgentDir, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
+		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
+		live: []proto.SessionInfo{},
+	}
+	s.fast = newFastMode(s)
+	s.dashboard = newDashboard(s)
+	if !cfg.NoPlanUsage {
+		s.usage = newUsage(s)
+		s.usage.start()
+	}
+	return s, nil
+}
+func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
+
+// Close rejects new writers, waits for every owned process and reports a failed cleanup verdict.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	s.cancel()
+	s.mu.Unlock()
+	s.wg.Wait()
+	s.removeProjectsTemp()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cleanupErr
+}
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	switch r.URL.Path {
+	case proto.HealthPath:
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"ok":true,"protocol":%d}`, proto.Version)
+		return
+	case proto.WSPath:
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		token = r.URL.Query().Get("token")
+	}
+	a, b := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(s.cfg.Token))
+	if subtle.ConstantTimeCompare(a[:], b[:]) != 1 {
+		http.Error(w, "unauthorized", 401)
+		return
+	}
+	// Credentials are explicit bearer capabilities, not ambient browser cookies.
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	c.SetReadLimit(16 << 20)
+	ctx, cancel := context.WithCancel(s.ctx)
+	p := &peer{s: s, c: c, ctx: ctx, cancel: cancel, out: make(chan outgoing, 64)}
+	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		cancel()
+		c.CloseNow()
+		return
+	}
+	s.wg.Add(1)
+	s.peers[p] = true
+	s.mu.Unlock()
+	if s.usage != nil {
+		s.usage.connected()
+	}
+	defer s.wg.Done()
+	defer s.detach(p)
+	// Only the writer touches Write. Keep reading even while a request (e.g.
+	// compact) awaits a dialog response or another Pi command from this client.
+	q := make(chan proto.Frame, 32)
+	var loops sync.WaitGroup
+	loops.Add(2)
+	go func() { defer loops.Done(); p.writeLoop() }()
+	go func() {
+		defer loops.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case f := <-q:
+				s.dispatch(p, f)
+			}
+		}
+	}()
+	defer func() { cancel(); c.CloseNow(); loops.Wait() }()
+	for {
+		kind, data, err := c.Read(ctx)
+		if err != nil {
+			return
+		}
+		var f proto.Frame
+		if kind != websocket.MessageText || json.Unmarshal(data, &f) != nil || f.ID == 0 || f.Method == "" {
+			p.reply(f.ID, nil, problem(proto.CodeBadRequest, "invalid request frame"))
+			continue
+		}
+		select {
+		case q <- f:
+		case <-ctx.Done():
+			return
+		default:
+			return
+		}
+	}
+}
+
+type outgoing struct {
+	data  []byte
+	after func()
+}
+type peer struct {
+	s      *Server
+	c      *websocket.Conn
+	ctx    context.Context
+	cancel context.CancelFunc
+	out    chan outgoing
+}
+
+func (p *peer) writeLoop() {
+	defer p.cancel()
+	tick := time.NewTicker(25 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-tick.C:
+			ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
+			err := p.c.Ping(ctx)
+			cancel()
+			if err != nil {
+				return
+			}
+		case msg := <-p.out:
+			ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
+			err := p.c.Write(ctx, websocket.MessageText, msg.data)
+			cancel()
+			if msg.after != nil {
+				msg.after()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+}
+func (p *peer) send(msg outgoing) {
+	if msg.data == nil {
+		p.cancel()
+		return
+	} // Never skip an unencodable revision silently.
+	select {
+	case <-p.ctx.Done():
+	case p.out <- msg:
+	default:
+		p.cancel()
+	}
+}
+func marshal(v any) json.RawMessage {
+	b, _ := json.Marshal(v) // nil on invalid/unrepresentable backend data
+	return b
+}
+func event(name string, v any) outgoing {
+	data := marshal(v)
+	if data == nil {
+		return outgoing{}
+	}
+	return outgoing{data: marshal(proto.Frame{Event: name, Data: data})}
+}
+func problem(code, msg string) error { return &proto.Error{Code: code, Message: msg} }
+func wireErr(err error) *proto.Error {
+	if err == nil {
+		return nil
+	}
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		return pe
+	}
+	if errors.Is(err, rpc.ErrSessionBusy) {
+		return &proto.Error{Code: proto.CodeReadOnly, Message: err.Error()}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return &proto.Error{Code: proto.CodeNotFound, Message: err.Error()}
+	}
+	return &proto.Error{Code: proto.CodeBackend, Message: err.Error()}
+}
+func (p *peer) reply(id uint64, v any, err error) {
+	f := proto.Frame{ID: id, Error: wireErr(err)}
+	if err == nil {
+		if v == nil {
+			v = struct{}{}
+		}
+		f.Result = marshal(v)
+		if f.Result == nil {
+			f.Error = &proto.Error{Code: proto.CodeInternal, Message: "cannot encode daemon result"}
+		}
+	}
+	p.send(outgoing{data: marshal(f)})
+}
+func (s *Server) detach(p *peer) {
+	s.mu.Lock()
+	delete(s.peers, p)
+	s.dashboard.leave(p)
+	hs := make([]*handle, 0, len(s.handles))
+	for _, h := range s.handles {
+		hs = append(hs, h)
+	}
+	s.mu.Unlock()
+	for _, h := range hs {
+		h.post(func() {
+			if h.subs[p] {
+				delete(h.subs, p)
+				h.touch()
+			}
+		})
+	}
+}
+func (s *Server) broadcastLocked(msg outgoing) {
+	for p := range s.peers {
+		p.send(msg)
+	}
+}
+func (s *Server) changed() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.broadcastLocked(event(proto.EventSessionsChanged, struct{}{}))
+}
+
+// running reports whether a phase has a Pi instance. Only such handles are
+// daemon state shared by all clients; the rest are private read-only views.
+func running(p proto.Phase) bool {
+	return p == proto.PhaseStarting || p == proto.PhaseLive || p == proto.PhaseStopping
+}
+
+// update keeps sessions.live equal to the running handles. It broadcasts only
+// when the list changes, so opening or browsing history is silent.
+func (s *Server) update(h *handle, i proto.SessionInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handles[h.id] != h {
+		return
+	}
+	j := slices.IndexFunc(s.live, func(l proto.SessionInfo) bool { return l.Session == h.id })
+	switch {
+	case !running(i.Phase):
+		if j < 0 {
+			return
+		}
+		s.live = slices.Delete(s.live, j, j+1)
+	case j < 0:
+		s.live = append(s.live, i)
+	case s.live[j] == i:
+		return
+	default:
+		s.live[j] = i
+	}
+	s.broadcastLocked(event(proto.EventSessionsLive, proto.SessionsLive{Sessions: s.live}))
+}
+func (s *Server) remove(h *handle) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.handles, h.id)
+	if s.files[h.file] == h {
+		delete(s.files, h.file)
+	}
+	n := len(s.live)
+	s.live = slices.DeleteFunc(s.live, func(i proto.SessionInfo) bool { return i.Session == h.id })
+	if n != len(s.live) {
+		s.broadcastLocked(event(proto.EventSessionsLive, proto.SessionsLive{Sessions: s.live}))
+	}
+}
+func directory(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	i, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !i.IsDir() {
+		return "", problem(proto.CodeBadRequest, "not a directory")
+	}
+	return abs, nil
+}
+func decode(raw json.RawMessage, v any) error {
+	if len(raw) == 0 {
+		raw = json.RawMessage(`{}`)
+	}
+	if raw[0] != '{' || json.Unmarshal(raw, v) != nil {
+		return problem(proto.CodeBadRequest, "invalid request parameters")
+	}
+	return nil
+}
+func (s *Server) dispatch(p *peer, f proto.Frame) {
+	var result any
+	var err error
+	switch f.Method {
+	case proto.MethodDaemonInfo:
+		info := s.info
+		info.Now = time.Now().UnixMilli()
+		result = info
+	case proto.MethodFSGit:
+		var v proto.FSGitParams
+		var cwd string
+		if err = decode(f.Params, &v); err == nil {
+			cwd, err = s.gitDirectory(v.Cwd)
+		}
+		if err == nil {
+			// Answer from the query goroutine; this connection keeps reading.
+			s.gitStatusFor(cwd, v.WithLines, func(g *view.GitStatus) { p.reply(f.ID, proto.FSGitResult{Git: g}, nil) })
+			return
+		}
+	case proto.MethodDaemonShutdown: // attempt to flush the acknowledgement before cancellation
+		p.send(outgoing{marshal(proto.Frame{ID: f.ID, Result: json.RawMessage(`{}`)}), s.cancel})
+		time.AfterFunc(time.Second, s.cancel)
+		return
+	case proto.MethodSessionsLive:
+		s.mu.Lock()
+		p.reply(f.ID, proto.SessionsLive{Sessions: s.live}, nil)
+		s.mu.Unlock()
+		return
+	case proto.MethodSessionNew, proto.MethodSessionOpen:
+		s.open(p, f)
+		return
+	case proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodFSDirs:
+		result, err = s.diskQuery(f)
+	case proto.MethodSessionsRename, proto.MethodSessionsDelete:
+		s.mutate(p, f)
+		return
+	case proto.MethodProjectsList, proto.MethodProjectsAdd, proto.MethodProjectsUse, proto.MethodProjectsRename, proto.MethodProjectsPin, proto.MethodProjectsDelete:
+		result, err = s.projects(f)
+	case proto.MethodModelsPreview:
+		result, err = s.modelsPreview(f)
+	case proto.MethodUsagePlans:
+		if s.usage != nil {
+			s.usage.reply(p, f.ID)
+			return
+		}
+		result = proto.UsagePlans{Plans: []view.PlanQuota{}}
+	case proto.MethodDashboardSubscribe:
+		s.dashboard.subscribe(p, f.ID)
+		return
+	case proto.MethodDashboardUnsubscribe:
+		s.dashboard.unsubscribe(p, f.ID)
+		return
+	case proto.MethodFastGet:
+		s.fast.reply(p, f.ID)
+		return
+	case proto.MethodFastSet:
+		var v proto.FastSetParams
+		if err = decode(f.Params, &v); err == nil {
+			if !slices.Contains(codexFastLevels, v.Level) {
+				err = problem(proto.CodeBadRequest, "unknown Codex mode")
+			} else {
+				s.fast.set(p, f.ID, v.Level)
+				return
+			}
+		}
+	case proto.MethodSessionSubscribe, proto.MethodSessionUnsubscribe, proto.MethodSessionClose, proto.MethodFSFiles, proto.MethodSessionPrompt, proto.MethodSessionAbort, proto.MethodSessionDequeue, proto.MethodSessionCompact, proto.MethodSessionModels, proto.MethodSessionSetModel, proto.MethodSessionThinkingLevels, proto.MethodSessionSetThinking, proto.MethodSessionCommands, proto.MethodSessionDialog:
+		var ref proto.SessionRef
+		if err = decode(f.Params, &ref); err == nil {
+			s.mu.Lock()
+			h := s.handles[ref.Session]
+			s.mu.Unlock()
+			if h != nil && h.post(func() { h.request(p, f) }) {
+				return
+			}
+			err = problem(proto.CodeNotFound, "unknown session")
+		}
+	default:
+		err = problem(proto.CodeUnknownMethod, "unknown method")
+	}
+	p.reply(f.ID, result, err)
+}

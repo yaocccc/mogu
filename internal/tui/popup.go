@@ -1,0 +1,448 @@
+package tui
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/input"
+	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
+)
+
+// Popup kinds. A list may have a filter editor; input and editor collect
+// text; confirm offers yes/no; text only shows content (help).
+const (
+	kindList    = "list"
+	kindInput   = "input"
+	kindEditor  = "editor"
+	kindConfirm = "confirm"
+	kindText    = "text"
+)
+
+type option struct {
+	label, detail, value string
+	current, disabled    bool
+	color                string
+	data                 any
+}
+
+// popup is the single modal component: pickers, prompts, confirmations,
+// extension dialogs and the questionnaire are all configurations of it.
+type popup struct {
+	kind, tag       string
+	title, subtitle string
+	message         string
+	options         []option
+	edit            input.Editor
+	hasEdit         bool
+	filter          bool // edit text filters options
+	selected, top   int
+	help            string
+	session         string // bound session; "" for global popups
+	dialog          string // extension dialog id
+	deadline        time.Time
+	version         uint64
+	scopeAll        bool
+	stash           any
+	quest           *questionnaire
+
+	choose func(m *Model, o option) tea.Cmd
+	submit func(m *Model, text string) tea.Cmd
+	cancel func(m *Model) tea.Cmd
+	extra  func(m *Model, p *popup, chord string) (tea.Cmd, bool)
+	change func(m *Model, p *popup) tea.Cmd
+	move   func(m *Model, p *popup)
+}
+
+func newPopup(kind, title string) *popup {
+	p := &popup{kind: kind, title: title, edit: input.New()}
+	p.edit.Area.Focus()
+	return p
+}
+
+func (m *Model) push(p *popup) *popup {
+	m.sideFocus = false
+	m.modals = append(m.modals, p)
+	return p
+}
+
+func (m *Model) top() *popup {
+	if n := len(m.modals); n > 0 {
+		return m.modals[n-1]
+	}
+	return nil
+}
+
+func (m *Model) pop(p *popup) {
+	m.modals = slices.DeleteFunc(m.modals, func(q *popup) bool { return q == p })
+}
+
+func (m *Model) dropModals(drop func(*popup) bool) {
+	m.modals = slices.DeleteFunc(m.modals, drop)
+}
+
+func (m *Model) findPopup(tag string) *popup {
+	for _, p := range m.modals {
+		if p.tag == tag {
+			return p
+		}
+	}
+	return nil
+}
+
+// visible returns indices of options matching the filter text.
+func (p *popup) visible() []int {
+	q := strings.ToLower(strings.TrimSpace(p.edit.Value()))
+	out := make([]int, 0, len(p.options))
+	for i, o := range p.options {
+		if !p.filter || q == "" || strings.Contains(strings.ToLower(o.label+" "+o.detail+" "+o.value), q) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func (p *popup) chosen() (option, bool) {
+	vis := p.visible()
+	if p.selected < 0 || p.selected >= len(vis) {
+		return option{}, false
+	}
+	return p.options[vis[p.selected]], true
+}
+
+func (p *popup) moveTo(m *Model, i int) {
+	n := len(p.visible())
+	if n == 0 {
+		p.selected = 0
+		return
+	}
+	p.selected = min(max(0, i), n-1)
+	if p.move != nil {
+		p.move(m, p)
+	}
+}
+
+// selectValue preselects the option with the given value.
+func (p *popup) selectValue(v string) {
+	for i, idx := range p.visible() {
+		if p.options[idx].value == v {
+			p.selected = i
+			return
+		}
+	}
+}
+
+func (m *Model) confirm(session, title, message string, yes func(*Model) tea.Cmd) *popup {
+	p := newPopup(kindConfirm, title)
+	p.session, p.message, p.tag = session, message, "confirm"
+	p.options = []option{{label: "确定", value: "yes"}, {label: "取消", value: "no"}}
+	p.choose = func(m *Model, o option) tea.Cmd {
+		if o.value == "yes" {
+			return yes(m)
+		}
+		return nil
+	}
+	return m.push(p)
+}
+
+func (m *Model) prompt(session, title, placeholder, value string, submit func(*Model, string) tea.Cmd) *popup {
+	p := newPopup(kindInput, title)
+	p.session, p.hasEdit, p.tag = session, true, "prompt"
+	p.edit.Area.Placeholder = placeholder
+	p.edit.SetValue(value)
+	p.submit = submit
+	return m.push(p)
+}
+
+func (m *Model) closePopup(p *popup) tea.Cmd {
+	m.pop(p)
+	if p.cancel != nil {
+		return p.cancel(m)
+	}
+	return nil
+}
+
+func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
+	if p.quest != nil {
+		return m.questKey(p, k)
+	}
+	ch := config.KeyChord(k)
+	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
+	if p.extra != nil {
+		if cmd, ok := p.extra(m, p, ch); ok {
+			return cmd
+		}
+	}
+	vis := p.visible()
+	switch {
+	case match("tui.select.cancel"):
+		return m.closePopup(p)
+	case p.kind == kindConfirm && (ch == "y" || ch == "n"):
+		m.pop(p)
+		return p.choose(m, option{value: map[string]string{"y": "yes", "n": "no"}[ch]})
+	case p.kind == kindEditor && ch == "ctrl+s":
+		m.pop(p)
+		return p.submit(m, p.edit.Value())
+	case p.kind == kindEditor && (match("tui.input.submit") || match("tui.input.newLine")):
+		return p.edit.Update("tui.input.newLine", tea.KeyPressMsg{Code: tea.KeyEnter})
+	case p.kind != kindEditor && (match("tui.select.up") || match("tui.select.down")) && (len(vis) > 0 || p.kind == kindText):
+		d := 1
+		if match("tui.select.up") {
+			d = -1
+		}
+		if p.kind == kindText {
+			p.top = max(0, p.top+d)
+			return nil
+		}
+		p.moveTo(m, (p.selected+d+len(vis))%len(vis))
+		return nil
+	case match("tui.select.pageUp") || match("tui.select.pageDown"):
+		d := max(1, m.lay.popup.rows-1)
+		if match("tui.select.pageUp") {
+			d = -d
+		}
+		if p.kind == kindText {
+			p.top = max(0, p.top+d)
+		} else {
+			p.moveTo(m, p.selected+d)
+		}
+		return nil
+	case match("tui.select.confirm") || match("tui.input.submit"):
+		if p.kind == kindText {
+			m.pop(p)
+			return nil
+		}
+		if o, ok := p.chosen(); ok && p.choose != nil && p.kind != kindInput {
+			if o.disabled {
+				return nil
+			}
+			m.pop(p)
+			return p.choose(m, o)
+		}
+		if p.submit != nil {
+			m.pop(p)
+			return p.submit(m, strings.TrimSpace(p.edit.Value()))
+		}
+		return nil
+	}
+	if !p.hasEdit {
+		return nil
+	}
+	before := p.edit.Value()
+	var cmd tea.Cmd
+	handled := false
+	for _, a := range m.opts.Keys.Actions() {
+		if strings.HasPrefix(a, "tui.editor.") && match(a) {
+			cmd, handled = p.edit.Update(a, k), true
+			break
+		}
+	}
+	if !handled {
+		cmd = p.edit.Update("", k)
+	}
+	if p.edit.Value() != before {
+		return tea.Batch(cmd, m.popupChanged(p))
+	}
+	return cmd
+}
+
+func (m *Model) popupChanged(p *popup) tea.Cmd {
+	p.selected, p.top = 0, 0
+	if p.change != nil {
+		return p.change(m, p)
+	}
+	if p.move != nil {
+		p.move(m, p)
+	}
+	return nil
+}
+
+// popupGeom records the last drawn popup for mouse hit tests and the cursor.
+type popupGeom struct {
+	x, y, w, h       int
+	optionY, rows    int
+	first            int // first visible option ordinal
+	editX, editY     int
+	editRows, editW  int
+	active, editable bool
+}
+
+// renderPopup lays out p like pi-goui's popup (internal/core/ui/popup.go):
+// a gradient "popup" frame, bold title, muted message, filter/input rows,
+// "› " selection, a position hint and a help row. avail is the height above
+// the editor; the caller bottom-aligns the box there.
+func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
+	th := m.opts.Theme
+	p.edit.Area.SetStyles(m.editorStyles())
+	vis := p.visible()
+	if p.selected >= len(vis) {
+		p.selected = max(0, len(vis)-1)
+	}
+	if w < 12 || avail < 7 {
+		return m.compactPopup(p, w, avail, vis)
+	}
+	pw := min(72, max(1, w-4))
+	inner := pw - 4
+	maxH := avail
+	var head []string
+	head = append(head, bold(line(p.title), th.Text))
+	if p.subtitle != "" {
+		head = append(head, paint(clip(p.subtitle, inner), th.Accent))
+	}
+	var msg []string
+	if p.message != "" {
+		msg = wrapText(p.message, inner)
+	}
+	if !p.deadline.IsZero() {
+		left := max(0, time.Until(p.deadline))
+		msg = append(msg, paint(fmt.Sprintf("剩余 %ds", int(left.Round(time.Second)/time.Second)), th.Warning))
+	}
+	editRows := 0
+	if p.hasEdit {
+		editRows = 1
+		if p.kind == kindEditor {
+			editRows = min(10, max(3, maxH/3))
+		}
+		p.edit.Resize(inner, editRows)
+		if p.kind != kindEditor {
+			editRows = max(1, min(editRows, p.edit.Area.Height()))
+		}
+	}
+	listed := p.kind != kindText && p.kind != kindEditor && (p.kind != kindInput || len(p.options) > 0)
+	help := p.help
+	if help == "" {
+		switch p.kind {
+		case kindText:
+			help = "↑↓ scroll · " + m.keyLabel("tui.select.cancel") + " close"
+		default:
+			help = m.keyLabel("tui.select.confirm") + " confirm · " + m.keyLabel("tui.select.cancel") + " cancel"
+		}
+	}
+	// Border + head + editor + help, plus a hint row for lists.
+	fixed := 2 + len(head) + editRows + 1
+	if listed {
+		fixed++
+	}
+	msgBudget := max(0, maxH-fixed-1)
+	if p.kind == kindText {
+		msgBudget = max(0, maxH-fixed)
+	} else if listed {
+		msgBudget = min(msgBudget, max(1, maxH/3))
+	}
+	if len(msg) > msgBudget {
+		if p.kind == kindText {
+			p.top = min(p.top, len(msg)-msgBudget)
+			msg = msg[p.top : p.top+msgBudget]
+		} else if msgBudget > 0 {
+			msg = append(msg[:msgBudget-1], "…")
+		} else {
+			msg = nil
+		}
+	}
+	optRows := 0
+	if listed {
+		optRows = min(8, max(1, len(vis)), max(0, maxH-fixed-len(msg)))
+	}
+	if optRows > 0 {
+		p.top = max(0, min(p.selected-optRows/2, len(vis)-optRows))
+	}
+	var body []string
+	body = append(body, head...)
+	for _, s := range msg {
+		body = append(body, paint(s, th.Muted))
+	}
+	g := popupGeom{w: pw, active: true}
+	if p.hasEdit {
+		if p.filter && p.edit.Area.Placeholder == "" {
+			p.edit.Area.Placeholder = "Type to filter…"
+		}
+		g.editable, g.editY, g.editX, g.editRows, g.editW = true, 1+len(body), 2, editRows, inner
+		body = append(body, fitRows(strings.Split(p.edit.View(), "\n"), inner, editRows)...)
+	}
+	g.optionY, g.rows, g.first = 1+len(body), optRows, p.top
+	for i := 0; i < optRows; i++ {
+		n := p.top + i
+		if n >= len(vis) {
+			if len(vis) == 0 && i == 0 {
+				body = append(body, paint("No matches", th.Muted))
+			} else {
+				body = append(body, "")
+			}
+			continue
+		}
+		o := p.options[vis[n]]
+		mark, c := "  ", th.Text
+		if o.color != "" {
+			c = o.color
+		}
+		if o.disabled {
+			c = th.Muted
+		}
+		if n == p.selected {
+			mark, c = "› ", th.Accent
+		}
+		label := line(o.label)
+		if o.current {
+			label += " ✓"
+		}
+		if d := line(o.detail); d != "" {
+			label += " · " + d
+		}
+		body = append(body, paint(ansi.Truncate(mark+label, inner, "…"), c))
+	}
+	if listed {
+		hint := ""
+		if total := len(vis); total > 0 {
+			hint = fmt.Sprintf("%d–%d / %d", p.top+1, min(total, p.top+max(1, optRows)), total)
+			if p.top > 0 {
+				hint = "↑ " + hint
+			}
+			if p.top+optRows < total {
+				hint += " ↓"
+			}
+		}
+		body = append(body, paint(hint, th.Muted))
+	}
+	body = append(body, paint(clip(help, inner), th.Muted))
+	height := min(maxH, len(body)+2)
+	rows := []string{paint("╭"+strings.Repeat("─", pw-2)+"╮", th.Accent)}
+	for _, l := range fitRows(body, inner, height-2) {
+		rows = append(rows, paint("│", th.Accent)+" "+l+" "+paint("│", th.Accent))
+	}
+	rows = append(rows, paint("╰"+strings.Repeat("─", pw-2)+"╯", th.Accent))
+	rows = frames.Gradient("popup", rows, pw, th)
+	g.h = len(rows)
+	if g.editY+g.editRows > g.h-1 {
+		g.editRows = max(0, g.h-1-g.editY)
+		g.editable = g.editRows > 0
+	}
+	return rows, g
+}
+
+// compactPopup is pi-goui's unframed popup for tiny panes: the filter or
+// input, then the selected option (or the title).
+func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popupGeom) {
+	th := m.opts.Theme
+	h := min(avail, 3)
+	if w < 1 || h < 1 {
+		return nil, popupGeom{}
+	}
+	g := popupGeom{w: w, h: h, active: true}
+	var rows []string
+	if p.hasEdit {
+		p.edit.Resize(w, 1)
+		g.editable, g.editRows, g.editW = true, 1, w
+		rows = append(rows, fit(strings.Split(p.edit.View(), "\n")[0], w))
+	}
+	text := line(p.title)
+	if p.selected < len(vis) && p.kind != kindInput && p.kind != kindEditor && p.kind != kindText {
+		text = "› " + line(p.options[vis[p.selected]].label)
+		g.optionY, g.rows, g.first = len(rows), 1, p.selected
+	}
+	rows = append(rows, paint(clip(text, w), th.Accent))
+	return fitRows(rows, w, h), g
+}

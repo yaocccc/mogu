@@ -1,0 +1,74 @@
+package tui
+
+import (
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
+)
+
+const (
+	levelInfo    = "info"
+	levelWarning = "warning"
+	levelError   = "error"
+)
+
+type toast struct {
+	text, level string
+	until       time.Time
+}
+
+func (m *Model) notify(level, text string) {
+	text = strings.TrimSpace(strings.Join(wrapText(text, 1<<16), "\n"))
+	if len(text) > 4096 {
+		text = ansi.Truncate(text, 4096, "…")
+	}
+	life := 5 * time.Second
+	if level == levelError {
+		life = 9 * time.Second
+	}
+	m.toast = toast{text: text, level: level, until: time.Now().Add(life)}
+}
+func (m *Model) notice(s string) { m.notify(levelInfo, s) }
+func (m *Model) warn(s string)   { m.notify(levelWarning, s) }
+func (m *Model) fail(s string)   { m.notify(levelError, s) }
+
+func (m *Model) toastActive(now time.Time) bool {
+	return m.toast.text != "" && now.Before(m.toast.until)
+}
+
+// toastBox renders pi-goui's framed notification for the top right of the
+// main pane (internal/core/ui/toast.go); Mogu tints warnings and errors.
+func (m *Model) toastBox(width, height int) []string {
+	if !m.toastActive(time.Now()) || height < 3 {
+		return nil
+	}
+	width = min(42, width-2)
+	if width < 6 {
+		return nil
+	}
+	color := m.opts.Theme.Accent
+	switch m.toast.level {
+	case levelWarning:
+		color = m.opts.Theme.Warning
+	case levelError:
+		color = m.opts.Theme.Error
+	}
+	inner := width - 4
+	lines := strings.Split(ansi.Wrap(m.toast.text, inner, ""), "\n")
+	if len(lines) > height-2 {
+		lines = lines[:height-2]
+		last := len(lines) - 1
+		lines[last] = ansi.Truncate(lines[last]+"…", inner, "…")
+	}
+	cw := 0
+	for _, l := range lines {
+		cw = max(cw, ansi.StringWidth(l))
+	}
+	width = cw + 4
+	rows := []string{paint("╭"+strings.Repeat("─", width-2)+"╮", color)}
+	for _, l := range lines {
+		rows = append(rows, paint("│", color)+" "+paint(fit(l, cw), color)+" "+paint("│", color))
+	}
+	return append(rows, paint("╰"+strings.Repeat("─", width-2)+"╯", color))
+}

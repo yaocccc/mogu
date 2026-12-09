@@ -1,0 +1,297 @@
+# Mogu 使用与参考手册
+
+[English](guide.md) · [返回 README](../README.zh-CN.md) · [协议](protocol.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [路线图](roadmap.zh-CN.md)
+
+Mogu 是「daemon + 客户端」形态的编码 agent 界面，源码：<https://github.com/yaocccc/mogu>（Go 模块 `github.com/yaocccc/mogu`）。**目前只支持 [Pi](https://pi.dev/) 后端**。
+
+- **`mogud`**：常驻 daemon。管理运行中的 Pi 会话（进程、写锁、会话投影、排队消息、扩展对话框），通过 WebSocket 提供统一协议。
+- **`mogu`**：终端界面（Bubble Tea），**纯客户端**。不读会话文件、不启动 Pi、不访问 daemon 主机的文件系统，所有数据与操作都走协议，因此可以和 daemon 不在同一台机器上。
+
+Mogu 使用 Pi 原生 JSONL 会话文件。它的各个 daemon 共用 `~/.config/mogu/locks` 中按用户的会话写锁，因此两个 Mogu daemon 不会同时写同一个会话；其他程序（例如手动启动的 `pi`）不参与这把锁，不要让它们同时写 Mogu 正在打开的会话。项目列表是状态目录中的 `projects.json`。更多客户端、插件、后端与多机部署都在计划中，见[路线图](roadmap.zh-CN.md)。
+
+目录：[构建与启动](#构建与启动) · [状态目录与安全](#状态目录与安全) · [会话模型](#会话模型) · [使用](#使用) · [客户端配置](#客户端配置-tuijson) · [协议概览](#协议概览) · [开发与测试](#开发与测试) · [已知限制](#已知限制) · [许可与来源](#许可与来源)
+
+## 构建与启动
+
+需要 Go 1.26+，以及 daemon 主机上可执行的 `pi`。目前只在 Linux 上开发和测试。
+
+```sh
+git clone https://github.com/yaocccc/mogu.git
+cd mogu
+make build   # 生成 bin/mogu 和 bin/mogud；不启动或重启服务
+
+# 终端 1：手动启动 daemon（前台运行，Ctrl+C 结束）
+bin/mogud
+
+# 终端 2：启动界面；也可以在任意项目目录里运行
+bin/mogu
+```
+
+也可以用 `go install github.com/yaocccc/mogu/cmd/mogu@latest` 和 `go install github.com/yaocccc/mogu/cmd/mogud@latest` 把两个程序安装到 `$(go env GOPATH)/bin`，之后直接运行 `mogud`、`mogu`。
+
+daemon 必须手动启动，`mogu` 不会自动拉起它。daemon 未运行时 `mogu` 输出 `mogu: daemon 未运行，请先在另一个终端启动 mogud` 并以 1 退出。`bin/mogu --check` 只检查连接：成功时打印 `daemon.info` 的 JSON 并以 0 退出。
+
+### mogud 参数
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `--listen` | `127.0.0.1:8765` | 监听地址。默认只监听回环；端口 `0` 表示随机端口 |
+| `--token` | 空 | 访问凭据。同时设置时 `--token` 优先于 `MOGU_TOKEN`；推荐用环境变量，避免 token 出现在进程列表。都没有时读取或生成状态目录下的 `token` |
+| `--pi` | `$PI_BIN`，否则 `PATH` 中的 `pi` | Pi 可执行文件 |
+| `--agent-dir` | `$PI_CODING_AGENT_DIR`，否则 Pi 默认目录 | Pi agent 目录（会话、设置、模型目录） |
+| `--cwd` | daemon 启动时的当前目录 | 默认项目目录（`daemon.info` 的 `defaultCwd`） |
+| `--idle-timeout` | `10m` | 无订阅者的空闲会话在此时长后停止 Pi、释放写锁；`0` 关闭 |
+| `--no-plan-usage` | `false` | 禁用套餐额度：不读取额度凭据或缓存，也不请求额度接口 |
+| `--state-dir` | `$MOGU_STATE_DIR`，否则 `~/.config/mogu` | 私有状态目录 |
+| `--version` | | 打印版本 |
+
+`--` 之后的参数原样传给每个 Pi 实例，但只接受启动配置类选项（如 `--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline` 等，完整列表见 [cmd/mogud/args.go](../cmd/mogud/args.go)）；模式、会话类选项和位置参数会被拒绝：
+
+```sh
+bin/mogud -- --no-extensions --thinking high
+```
+
+### mogu 参数
+
+| 参数 | 说明 |
+| --- | --- |
+| `--url` | daemon 的 WebSocket 地址（如 `ws://host:8765/ws`）；未指定时用 `MOGU_URL`，再否则读本机状态目录的发现记录 |
+| `--token` | 访问凭据；同时设置时优先于 `MOGU_TOKEN`（推荐用环境变量）。显式指定地址时必须提供，发现记录里的 token 只在 URL 完全相同时使用 |
+| `--cwd` | daemon 主机上的项目目录。默认：本机发现时为当前目录，显式地址时为 daemon 的默认目录 |
+| `--session` | 打开 daemon 主机上的这个会话文件 |
+| `--continue`、`-c` | 打开当前项目最近的会话（不能与 `--session` 同用） |
+| `--check` | 只检查连接，不进入界面 |
+| `--version` | 打印协议版本 |
+
+### 远程连接
+
+远端 `mogud` 保持监听回环地址即可。在本机一个终端建立 SSH 隧道（替换 `user@host`）：
+
+```sh
+ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
+```
+
+在本机第二个终端，通过环境变量 `MOGU_TOKEN` 提供**远端 daemon 的 token**（例如由密码管理器注入），不要将它写入命令历史。先检查连接，再去掉 `--check` 进入界面：
+
+```sh
+bin/mogu --url ws://127.0.0.1:18765/ws --check
+```
+
+### 环境变量
+
+| 变量 | 作用于 | 说明 |
+| --- | --- | --- |
+| `MOGU_STATE_DIR` | 两者 | 状态目录，默认 `~/.config/mogu` |
+| `MOGU_TOKEN` | 两者 | 访问凭据 |
+| `MOGU_URL` | mogu | daemon 地址，覆盖本机发现 |
+| `PI_BIN` | mogud | Pi 可执行文件 |
+| `PI_CODING_AGENT_DIR` | mogud | Pi agent 目录 |
+
+## 状态目录与安全
+
+状态目录（默认 `~/.config/mogu`）权限必须为 `0700`，不能是符号链接：
+
+| 文件 | 说明 |
+| --- | --- |
+| `daemon.json` | 发现记录：PID、URL、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
+| `token` | 持久 token（未用 `--token`/`MOGU_TOKEN` 时生成），`0600` |
+| `daemon.lock` | 单实例锁：同一状态目录只能运行一个 daemon |
+| `projects.json`（及 `projects.json.lock`） | 该 daemon 用户的项目列表，`0600`；持锁后原子替换 |
+| `dashboard/` | daemon 按 agent 目录隔离的统计快照与去重账本；包含项目路径、模型名和用量，不保存对话原文 |
+| `tui.json` | 客户端偏好（见下文），只由 `mogu` 读写 |
+| `cache/quota-v1/`、`cache/claude-quota-v1/` | Codex 与 Claude 按账号的套餐额度缓存（24 小时内有效，可自动重建） |
+
+会话写锁位于 `~/.config/mogu/locks`（子目录 `locks/` 与 `claims/`）。这个路径按用户固定，**不随** `--state-dir` 或 `MOGU_STATE_DIR` 变化，因此用不同状态目录启动的 daemon 仍互斥。只有 Mogu 的 daemon 使用它，它不能阻止其他程序写会话文件。
+
+远程使用时，`tui.json` 在运行 `mogu` 的机器上，其余文件在运行 `mogud` 的机器上。
+
+- `GET /ws` 需要认证：`Authorization: Bearer <token>` 或 `?token=<token>`，失败返回 401。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":1}`。
+- token 不写日志、不进错误信息，`mogud --help` 也不会显示它。
+- **持有 token 就能以 daemon 用户的权限运行 Pi 及其工具（读写文件、执行命令）。Mogu 不是沙箱。**
+- daemon 没有内置 TLS，默认只监听回环。需要从其他机器访问时，请通过 SSH 隧道或带 TLS 的反向代理暴露，不要把明文 WebSocket 直接开放到网络上。
+
+### 套餐额度（对外请求）
+
+默认启用。有客户端连接时，daemon 读取本机 Pi 已配置的官方 OAuth 登录，最多每分钟向 `chatgpt.com`（Codex）和 `api.anthropic.com`（Claude）的额度接口各查询一次；只用 HTTPS、不走代理、不跟随重定向，也不刷新登录凭据。这些是非公开接口，随时可能变化。查询失败时回退到状态目录中自己的按账号缓存（`cache/quota-v1/`、`cache/claude-quota-v1/`，24 小时内有效）。客户端只收到额度展示数据，不接触 OAuth 凭据。不需要这项外联时，用 `mogud --no-plan-usage` 启动：不读凭据或缓存，也不发请求。
+
+## 会话模型
+
+- **daemon 只管理运行中的会话**（有 Pi 实例的会话）。`sessions.live` 只列出它们；多个客户端可同时连接同一运行中会话，看到的内容一致，扩展对话框先答先得。
+- **打开了哪些会话由客户端自己管理**：标签、草稿、滚动、折叠都是客户端状态，daemon 不记录。
+- **新会话先是本地草稿**：`Ctrl+N`、`+ New session`、`/new` 不创建 daemon 会话；第一次发送时才创建会话（启动 Pi、写出会话文件），草稿期间选的模型和思考档位随之生效。从未产生对话的会话文件会在其 Pi 停止时删除。
+- **历史会话先只读打开**：未运行的会话只是会话文件的只读预览，不启动 Pi、不持写锁；第一次写类操作（发送等）才争锁并启动 Pi。会话被另一个 Mogu daemon 占用时为只读，界面会说明占用者。Mogu 之外的程序（例如手动启动的 `pi`）无法被检测到，不要同时用它们写同一个会话。
+- **关闭标签 = 退订**：空闲会话在 daemon 确认空闲后立即停止；仍在运行的任务在后台继续，`RECENTS` 中带运行中图标，结束并空闲满 `--idle-timeout` 后回收。客户端断线不等于关闭，会话保留到空闲超时，重连后标签按会话文件恢复。
+- daemon 退出时停止它启动的全部 Pi 进程。结果未知的操作（超时、Pi 意外退出）会明确报告，从不自动重发。
+
+## 使用
+
+### Dashboard（空会话首页）
+
+空白草稿或已载入但没有消息的会话会显示 Dashboard；发送后立即切回对话。首页包含活动热力图、今日统计、当前项目 Git 工作区、最近 7 天的模型和 Token 用量、项目活动、每周活动、套餐额度和快捷键。宽屏并排、窄屏单列；滚动可看下面的卡片，悬停热力格可看日期和轮数。
+
+历史统计属于 **daemon 主机上的全部项目**，按 daemon 所在地的日历日计算；工作区卡片按该客户端选中的目录查询。多个客户端看首页时共用一次后台扫描和同一份快照，正常至多每分钟刷新一次。客户端切到对话、隐藏全部历史组件或断开连接即退订；最后一个订阅者离开后不再发起新扫描。只看 Dashboard 不会启动 Pi、创建会话或请求模型。持有 token 的客户端可以订阅这些跨项目统计，不应将 token 交给不受信任的客户端。
+
+用 `/dashboard` 打开本地设置：`Enter` / `Space` 切换组件，`[` 上移、`]` 下移。选择「欢迎语」可编辑并用 `Ctrl+S` 保存，留空则隐藏；「恢复默认布局」只恢复组件顺序与开关。不同设备可以使用不同布局，不影响其他客户端收到的数据。
+
+### 侧栏
+
+默认在左侧（`tui.json` 中 `sidebarPosition` 或 `/sidebar left|right` 可改）。从上到下：
+
+- **项目头**：当前项目名与会话数。点击（或 `/project`）在侧栏下方展开项目列表：`↑↓` 选择、`Enter` 切换、`→` 或点击 `⋯` 打开置顶/重命名/删除，最后一行添加项目（名称 + 路径）。项目保存在 daemon 状态目录的 `projects.json`；当前选中哪个项目是客户端状态。当前目录没有对应项目时，主区显示「Set up a project」表单。
+- **历史（RECENTS）**：当前项目的会话，按分支关系缩进。运行中（工作中或等待应答）的会话左侧显示进行中图标；悬停显示详情，可删除。
+- **+ New session** 与**打开的会话卡片**。
+- **Todo**：当前会话的计划步骤（`update_plan`），悬停看完整目标与状态；全部完成后自动隐藏。
+- **Plan Usage**：底行显示套餐的**剩余额度**（`Cx` 为 Codex，`Cl` 为 Claude），不随当前会话切换。悬停约 200 毫秒可看进度条和重置倒计时。没有受支持的登录或关闭查询时不占行；已登录但数值未知时显示 `—`。
+
+终端较窄时侧栏自动隐藏，`Tab` 可切换为全屏侧栏。
+
+### 模型面板
+
+- `Ctrl+L`、点击页脚模型名、`/model` 或无参数的 `/thinking` 打开。模型按提供方分组；`↑/↓` 选择、`Enter` 应用，`Tab` 切换已启用范围和全部模型。点击 `Thinking` 或 `Fastmode` 行可展开选项，也可在行上滚轮切换。面板内 `←/→` 切思考强度，`Alt+←/→` 切 Fastmode；`Esc` 先收起下拉，再关闭面板。
+- **Codex Fastmode**：`openai-codex` 可选 `normal`、`fast`、`ultrafast`。运行中的 Pi 需要 `codex-fast` 与 `pi-ui` 扩展支持，不支持时隐藏该行。页脚跟随实际档位显示倍率，`normal` 不加后缀；`ultrafast` 的实际服务档位取决于扩展和模型。该设置由同一 daemon 的所有客户端共享；没有可用 Pi 时只记在 daemon 内存中，不会为此启动 Pi，下一次由支持的 Pi 保存。并发保存可能返回 `busy`。
+- 没有本地模型目录（agent 目录下的 `models-store.json` 等）时，草稿与未运行会话的页脚可能显示 `select model(—)`，会话启动后显示实际模型。
+
+### 快捷键
+
+默认键位如下，`/help` 显示当前实际生效的键位。
+
+| 范围 | 键 | 动作 |
+| --- | --- | --- |
+| 输入 | `Enter` | 发送；运行中为 steer（插队） |
+| | `Alt+Enter` | 运行中追加 follow-up（本轮结束后发送） |
+| | `Ctrl+J`、`Shift+Enter` | 换行 |
+| | `Esc` | 中止运行（补全/浮层打开时先关闭它） |
+| | `Ctrl+C` | 清空输入；输入为空时连按两次退出客户端 |
+| | `Alt+↑` | 取回排队消息到输入框 |
+| | `↑`（输入为空） | 回溯已发送消息 |
+| 会话 | `Ctrl+N` | 在当前项目新建会话（首次发送时才创建） |
+| | `Ctrl+↑` / `Ctrl+↓` | 切换到上一个 / 下一个已打开会话 |
+| | `Ctrl+D` | 关闭当前标签（任务在后台继续）；只剩空草稿时退出客户端 |
+| | `F2` | 重命名当前会话或侧栏选中项 |
+| 模型 | `Ctrl+L` | 打开页脚模型面板（也可点页脚模型名） |
+| | `Ctrl+P` / `Shift+Ctrl+P` | 切换到下一个 / 上一个模型 |
+| | `Shift+Tab` | 循环思考档位 |
+| 视图 | `Ctrl+T` | 显示/隐藏思考内容 |
+| | `Ctrl+O` | 展开/折叠全部工具卡片 |
+| | `PgUp` / `PgDn` | 翻页 |
+| | `Ctrl+Home` / `Ctrl+End` | 跳到开头 / 回到最新并跟随 |
+| 侧栏 | `Tab` | 聚焦侧栏（`↑↓` 选择、`Enter` 打开、`Esc` 返回）；有补全时接受补全 |
+| | `Alt+S` | 显示/隐藏侧栏 |
+| | `Delete`、`Ctrl+D`、`Ctrl+Backspace` | 侧栏聚焦时删除选中会话（需确认） |
+| | `Ctrl+R` | 侧栏/恢复列表中重命名选中会话 |
+
+鼠标：点击侧栏各项、工具卡片、浮层选项和页脚模型；悬停历史与计划步骤查看详情；滚轮滚动。输入 `/` 弹出命令补全，`@` 补全当前会话目录中的文件（daemon 主机上）。
+
+### 斜杠命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `/new` | 新建会话（本地草稿） |
+| `/project`、`/cd` | 在侧栏选择、添加或管理项目 |
+| `/resume`、`/sessions` | 浏览并恢复历史会话 |
+| `/model` | 打开模型面板（模型、思考档位、Fastmode） |
+| `/thinking [档位]` | 打开模型面板；带参数时直接设置思考强度 |
+| `/name <名称>`、`/rename` | 重命名当前会话 |
+| `/delete` | 永久删除当前会话（需确认） |
+| `/close` | 关闭当前标签（运行中的任务在 daemon 后台继续） |
+| `/compact [说明]` | 压缩上下文 |
+| `/abort` | 中止当前运行 |
+| `/setting` | 统一设置主题、侧栏位置与 Dashboard：侧栏位置按 `Enter` 原地切换并保存，主题与 Dashboard 打开对应面板，`Esc` 返回设置列表（与 Pi 的 `/settings` 不同） |
+| `/theme` | 选择并保存界面主题 |
+| `/dashboard` | 设置 Dashboard 的组件、顺序与欢迎语 |
+| `/sidebar [left\|right]` | 切换侧栏位置并保存；无参数时显示/隐藏侧栏 |
+| `/help`、`/hotkeys` | 快捷键与命令速查 |
+| `/quit` | 退出客户端（daemon 与任务继续运行） |
+
+其他 `/命令`（扩展、提示词模板、技能）原样发送给 Pi。草稿与未运行的会话只补全内置命令。
+
+## 客户端配置 `tui.json`
+
+位于客户端机器的状态目录（默认 `~/.config/mogu/tui.json`），只影响本机客户端：
+
+```json
+{
+  "theme": "gradient-classic",
+  "sidebarPosition": "left",
+  "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
+  "dashboardWelcome": "",
+  "keybindings": {
+    "app.session.new": "ctrl+n",
+    "tui.input.newLine": ["ctrl+j"],
+    "app.thinking.toggle": []
+  }
+}
+```
+
+- `theme`：内置主题名，默认 `gradient-classic`；`/theme` 会保存到这里。
+- `sidebarPosition`：`left`（默认）或 `right`；其他值启动时提示并使用左侧。`/sidebar left|right` 会保存到这里。
+- `dashboard`：有序组件列表；未列出的已知组件按默认顺序追加。`dashboardWelcome` 设置欢迎语，`""` 隐藏。也可用 `/dashboard` 修改。
+- `keybindings`：动作名 → 一个键或键列表，空列表表示解绑。动作名与默认值见 [internal/tui/config/defaults.json](../internal/tui/config/defaults.json)。
+
+保存某一项时保留文件中的其他项。
+
+## 协议概览
+
+要编写自己的客户端，请先阅读[协议指南](protocol.zh-CN.md)：其中介绍连接、消息格式、会话流程、错误码与兼容性。本节只是简要索引。权威定义是 [internal/proto/proto.go](../internal/proto/proto.go)（方法、事件、参数与错误码）与 [internal/view/view.go](../internal/view/view.go)、[internal/view/dashboard.go](../internal/view/dashboard.go)（展示数据）；这里只做索引。当前协议版本为 1。
+
+- 每个客户端一条 WebSocket：`GET /ws`，JSON 文本帧，认证见上文。
+- 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code","message"}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
+- 订阅会话（`session.subscribe`）得到完整 `Snapshot`，之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
+- 错误码：`bad_request`、`unknown_method`、`not_found`（句柄已回收时按会话文件重新 `session.open`）、`busy`、`read_only`、`backend`、`unknown`、`internal`、`shutting_down`。**`unknown` 表示结果未知，客户端不得自动重发。**
+
+| 类别 | 方法 |
+| --- | --- |
+| daemon | `daemon.info`、`daemon.shutdown` |
+| 会话列表 | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
+| 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
+| 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`、`fs.git`（`withLines:true` 额外返回工作区行数） |
+| Codex Fastmode | `fast.get`、`fast.set`（daemon 期望档位；会话实际档位见 `SessionMeta.fast`） |
+| Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |
+| 套餐额度 | `usage.plans`（daemon 主机的额度列表，无需会话） |
+| 会话句柄 | `session.new`、`session.open`、`session.close`、`session.subscribe`、`session.unsubscribe` |
+| 会话操作 | `session.prompt`、`session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.setModel`、`session.thinkingLevels`、`session.setThinking`、`session.commands`、`session.dialog` |
+
+| 事件 | 发送对象 | 说明 |
+| --- | --- | --- |
+| `sessions.live` | 所有连接 | 运行中会话列表（整体替换） |
+| `sessions.changed` | 所有连接 | 磁盘上的历史有变化，重新 `sessions.list` |
+| `projects.changed` | 所有连接 | 项目列表（整体替换） |
+| `fast.changed` | 所有连接 | Codex Fastmode 期望档位及可选值 |
+| `dashboard.changed` | Dashboard 订阅者 | 完整替换快照，不是增量。订阅响应先于后续事件。`revision` 只在同一 daemon 生命周期内比较；重连后应重新订阅 |
+| `usage.changed` | 所有连接 | 套餐额度列表（整体替换） |
+| `session.patch` | 订阅者 | 会话增量 |
+| `session.notify` | 订阅者 | 扩展通知 |
+| `session.editor` | 订阅者 | 扩展设置输入框文本 |
+| `session.closed` | 订阅者 | 句柄已不存在（会话被删除，或无对话的会话已停止） |
+
+## 开发与测试
+
+构建、隔离测试、依赖方向和发布检查见 [贡献指南](../CONTRIBUTING.zh-CN.md)。要点：
+
+- 测试必须隔离 `HOME`、`MOGU_STATE_DIR` 与 `PI_CODING_AGENT_DIR`，用假 Pi 代替真实模型；开发还需要 `git` 与 `python3`。
+- `tests/fake_rpc.py`：带历史的假 Pi，支持流式回复、各类扩展对话框、计划、状态/小组件等夹具命令，数据只写在 `$MOGU_TEST_DIR` 内。
+- `tests/fake_daemon_cases.py`：包裹 `fake_rpc.py` 的故障注入代理（事件洪峰、身份漂移、残缺命令目录、统计延迟）。
+- `tests/fake_daemon_blank.py`：无历史、按 Pi 原生方式写会话文件的最小假 Pi。
+- `tests/e2e-env.sh`：建立隔离沙箱并提供 `mogu_daemon_start` / `mogu_daemon_stop`（只操作沙箱里的 daemon）。
+- `tests/ptyshot`：在 PTY 中运行程序、注入按键与鼠标并打印纯文本截图（步骤语法见其文件头注释）。它只是开发工具，不属于发布产物。
+
+```sh
+. tests/e2e-env.sh                 # 临时 HOME/状态目录/agent 目录
+go build -o bin/ ./cmd/... ./tests/ptyshot
+mogu_daemon_start               # 后台启动 bin/mogud，假 Pi
+cd "$MOGU_E2E/proj"
+"$MOGU_SRC/bin/ptyshot" -w 120 -h 36 -- "$MOGU_SRC/bin/mogu" -- \
+    wait:1200 text:hello key:enter wait:1500 shot
+mogu_daemon_stop
+```
+
+## 已知限制
+
+- 只支持 Pi 后端；只在 Linux 上测试过。
+- 尚未实现：内嵌终端、图片附件与图片预览、Worker 面板与第三方工具卡片、文本选择与复制、工具详情检查器、外部编辑器（`Ctrl+G`）。
+- 没有内置 TLS；远程访问需自行加隧道或反向代理。
+- 套餐额度依赖非公开接口，可能失效。
+
+## 许可与来源
+
+MIT 许可，见 [LICENSE](../LICENSE)（保留原版权声明）。部分代码改编自同为 MIT 许可的 pi-goui，其版权声明保留在 `LICENSE` 中，对应源文件注释注明了出处。

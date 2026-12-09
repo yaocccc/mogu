@@ -1,0 +1,214 @@
+package tui
+
+import (
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// Drafts and cold sessions have no running Pi. Like pi-goui's draft tabs,
+// their footer and pickers use metadata only (models.preview) and settings
+// chosen there are staged locally; the first send creates the session
+// (session.new carries them) or applies them before the prompt. Nothing here
+// starts Pi before the user actually sends.
+
+const (
+	actApplyStaged = "staged"
+	actCreate      = "create"
+)
+
+// requestPreview refreshes models.preview for new sessions in cwd.
+func (m *Model) requestPreview(cwd string) tea.Cmd {
+	if cwd == "" {
+		return nil
+	}
+	return m.call(request{method: proto.MethodModelsPreview, cwd: cwd}, proto.ModelsPreviewParams{Cwd: cwd})
+}
+
+// previewFor returns the cached preview for an offline tab.
+func (m *Model) previewFor(t *tab) *proto.ModelsPreviewResult {
+	if t.session != "" || t.file != "" {
+		return t.preview
+	}
+	return m.previews[t.cwd]
+}
+
+// fetchPreview asks for the tab's preview and runs action when it arrives.
+func (m *Model) fetchPreview(t *tab, action string, step int) tea.Cmd {
+	r := request{method: proto.MethodModelsPreview, tab: t.id, action: action, step: step}
+	p := proto.ModelsPreviewParams{Cwd: t.cwd}
+	if t.file != "" {
+		r.file, p = t.file, proto.ModelsPreviewParams{File: t.file}
+	} else {
+		r.cwd = t.cwd
+	}
+	return m.call(r, p)
+}
+
+func (m *Model) previewReady(r request, v proto.ModelsPreviewResult) tea.Cmd {
+	var t *tab
+	if r.tab != 0 {
+		t = m.byID(r.tab)
+	}
+	if t != nil && r.action == actFooter {
+		t.footer.previewing = false
+	}
+	if r.file != "" {
+		if t == nil || !sameFile(t.file, r.file) {
+			return nil
+		}
+		t.preview = &v
+	} else {
+		m.previews[r.cwd] = &v
+	}
+	if t == nil || r.action == "" || t != m.cur {
+		return nil
+	}
+	if r.action == actFooter {
+		m.focusFooterModel(t)
+		return nil
+	}
+	if r.method == proto.MethodModelsPreview && strings.HasPrefix(r.action, "thinking:") {
+		return m.offlineThinking(t, strings.TrimPrefix(r.action, "thinking:"))
+	}
+	return m.offlineModels(t, r.action, r.step)
+}
+
+// shownSettings is what the footer displays: staged values first, then the
+// session's own, then the preview's defaults.
+func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
+	meta := t.meta()
+	model, thinking := meta.Model, meta.Thinking
+	if pv := m.previewFor(t); pv != nil {
+		if model.ID == "" {
+			model = pv.Current
+		}
+		if thinking == "" {
+			thinking = pv.Thinking
+		}
+	}
+	if t.staged.model.ID != "" {
+		model = t.staged.model
+	}
+	if t.staged.thinking != "" {
+		thinking = t.staged.thinking
+	}
+	return model, thinking
+}
+
+// offlineModels cycles the staged model using metadata only. The enabled
+// scope (models.preview Models) is cycled, like pi-goui's cycleDraftModel.
+func (m *Model) offlineModels(t *tab, action string, step int) tea.Cmd {
+	pv := m.previewFor(t)
+	if pv == nil {
+		return m.fetchPreview(t, action, step)
+	}
+	current, _ := m.shownSettings(t)
+	models := make([]view.ModelInfo, 0, len(pv.Models))
+	for _, x := range pv.Models {
+		models = append(models, x.ModelInfo)
+	}
+	if len(models) == 0 && current.ID != "" {
+		models = []view.ModelInfo{current} // like pi-goui: only the session's model until Pi answers
+	}
+	if len(models) == 0 {
+		m.warn("模型列表在会话启动后可用（发送第一条消息后）")
+		return nil
+	}
+	i := slices.IndexFunc(models, func(x view.ModelInfo) bool { return modelKey(x) == modelKey(current) })
+	n := len(models)
+	m.stageModel(t, models[((i+step)%n+n)%n])
+	return nil
+}
+
+func (m *Model) stageModel(t *tab, x view.ModelInfo) {
+	t.staged.model = x
+	m.notice("已选择 " + x.ID + " · 首次发送时生效")
+}
+
+// levelOrder is pi-goui's footer order for thinking levels.
+var levelOrder = []string{"off", "minimal", "low", "medium", "high", "xhigh"}
+
+func sortLevels(levels []string) []string {
+	rank := func(l string) int {
+		if i := slices.Index(levelOrder, l); i >= 0 {
+			return i
+		}
+		return len(levelOrder)
+	}
+	slices.SortStableFunc(levels, func(a, b string) int {
+		if d := rank(a) - rank(b); d != 0 {
+			return d
+		}
+		return strings.Compare(a, b)
+	})
+	return slices.Compact(levels)
+}
+
+// offlineThinking cycles the staged level or sets arg directly.
+func (m *Model) offlineThinking(t *tab, action string) tea.Cmd {
+	if action != actCycle {
+		t.staged.thinking = action
+		m.notice("思考档位 " + action + " · 首次发送时生效")
+		return nil
+	}
+	if m.previewFor(t) == nil {
+		return m.fetchPreview(t, "thinking:"+action, 0)
+	}
+	_, current := m.shownSettings(t)
+	levels := m.thinkingLevels(t)
+	switch {
+	case len(levels) == 0:
+		m.warn("思考档位在会话启动后可选（发送第一条消息后）")
+		return nil
+	}
+	i := slices.Index(levels, current)
+	t.staged.thinking = levels[(i+1)%len(levels)]
+	m.notice("思考档位 " + t.staged.thinking + " · 首次发送时生效")
+	return nil
+}
+
+// stagedSteps applies offline choices to a session before its prompt.
+func (m *Model) stagedSteps(t *tab) []step {
+	var out []step
+	if x := t.staged.model; x.ID != "" {
+		out = append(out, step{request{method: proto.MethodSessionSetModel, session: t.session, tab: t.id, action: actApplyStaged}, proto.SetModelParams{Session: t.session, Provider: x.Provider, ID: x.ID}})
+	}
+	if l := t.staged.thinking; l != "" {
+		out = append(out, step{request{method: proto.MethodSessionSetThinking, session: t.session, tab: t.id, action: actApplyStaged}, proto.SetThinkingParams{Session: t.session, Level: l}})
+	}
+	return out
+}
+
+// create turns a draft into a session on its first send: session.new (with
+// staged settings), then subscribe and prompt in that order (see created).
+func (m *Model) create(t *tab, draft string) tea.Cmd {
+	t.creating, t.explicit = true, true
+	p := proto.SessionNewParams{Cwd: t.cwd, Provider: t.staged.model.Provider, ModelID: t.staged.model.ID, Thinking: t.staged.thinking}
+	return m.call(request{method: proto.MethodSessionNew, tab: t.id, draft: draft, cwd: t.cwd, action: actCreate}, p)
+}
+
+// created binds the new handle and sends the waiting prompt.
+func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
+	if t == nil || t.session != "" {
+		// The tab was closed meanwhile: nobody will use the session.
+		return m.stopSession(info.Session, false)
+	}
+	t.session, t.staged = info.Session, staged{}
+	if info.Cwd != "" {
+		t.cwd = info.Cwd
+	}
+	if t.echo == nil || !t.sending {
+		// Disconnected and reconnected meanwhile: just attach.
+		return m.subscribe(t)
+	}
+	text := t.echo.text
+	t.ready, t.subscribing = false, true
+	return tea.Batch(m.refreshLater(), m.seq(
+		step{request{method: proto.MethodSessionSubscribe, session: t.session, tab: t.id, action: actCreate, draft: r.draft}, proto.SessionRef{Session: t.session}},
+		step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: r.draft}, proto.PromptParams{Session: t.session, Text: text}},
+	))
+}
