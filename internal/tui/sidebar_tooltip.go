@@ -183,10 +183,10 @@ func (m *Model) detailFrame(itemY, width int, titleRows, detailRows []string) si
 }
 
 // overlayTooltip draws the tooltip over the composed screen rows.
-func (m *Model) overlayTooltip(rows []string) {
+func (m *Model) overlayTooltip(rows []string) sidebarTooltip {
 	box, ok := m.sidebarTooltipBox()
 	if !ok {
-		return
+		return sidebarTooltip{}
 	}
 	s := m.side
 	dx, dy, dw := box.deleteRect()
@@ -207,6 +207,7 @@ func (m *Model) overlayTooltip(rows []string) {
 		}
 		rows[y] = backdrop(rows[y], 0, box.x) + l + backdrop(rows[y], box.x+box.width, m.width)
 	}
+	return box
 }
 
 // tooltipClick handles a click while a tooltip is shown; handled reports

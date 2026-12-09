@@ -104,6 +104,7 @@ func (m *Model) View() tea.View {
 			rows[i] += detail[i]
 		}
 	}
+	var tip sidebarTooltip
 	if sideW > 0 {
 		side := m.sidebarView(sideW, h)
 		for i := range rows {
@@ -113,7 +114,7 @@ func (m *Model) View() tea.View {
 				rows[i] += side[i]
 			}
 		}
-		m.overlayTooltip(rows)
+		tip = m.overlayTooltip(rows)
 		m.overlayUsagePopup(rows)
 	}
 	formCursor := m.overlayProjects(rows)
@@ -124,7 +125,8 @@ func (m *Model) View() tea.View {
 	case m.picker != nil:
 	case cursor != nil && !m.sideFocus:
 		cursor.X += m.lay.mainX
-		if cursor.X >= 0 && cursor.X < w && cursor.Y >= 0 && cursor.Y < h {
+		// The terminal paints the hardware cursor after the composed frame.
+		if cursor.X >= 0 && cursor.X < w && cursor.Y >= 0 && cursor.Y < h && !tip.contains(cursor.X, cursor.Y) {
 			v.Cursor = cursor
 		}
 	}
