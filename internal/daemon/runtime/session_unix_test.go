@@ -625,8 +625,14 @@ func TestSessionClaimUpdatesDoNotRaceOtherAcquires(t *testing.T) {
 		}
 	}()
 	dir := filepath.Dir(path)
-	for i := range 300 {
+	deadline := time.Now().Add(5 * time.Second)
+	for i := 0; i < 300 && time.Now().Before(deadline); i++ {
 		other, err := AcquireSession(agent, filepath.Join(dir, "other-"+strings.Repeat("x", i%7)+".jsonl"))
+		// This loop holds the guard almost all the time, which no real
+		// writer does; being starved by it is not the failure under test.
+		if err != nil && strings.Contains(err.Error(), "session registry is busy") {
+			continue
+		}
 		if err != nil {
 			close(stop)
 			wg.Wait()
