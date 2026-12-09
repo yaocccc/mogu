@@ -468,6 +468,9 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 				return
 			}
 		}
+	case proto.MethodSessionFork:
+		s.forkSession(p, f)
+		return
 	case proto.MethodSessionWorkerTranscript:
 		// Polling a recording is not session activity: it neither touches
 		// the idle clock nor starts Pi.

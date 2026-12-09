@@ -277,6 +277,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 		rows = append(rows, "")
 	}
 	m.overlayToolInspect(rows)
+	m.overlayFork(rows)
 	return rows
 }
 

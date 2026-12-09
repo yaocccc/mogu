@@ -195,6 +195,26 @@ Failures use code `unavailable` and a machine-readable `reason` in the error obj
 | `invalid` | The descriptor, the reply or the records are malformed |
 | `failed` | The read failed or timed out; asking again retries after about 2 s |
 
+### 8. Fork from a turn
+
+`session.fork` copies a session's conversation up to the end of one turn into a new session file, the way pi-goui's "fork from this turn" does. Name the turn by its user message: `entry` is that message's item `id` from the transcript (the part before `/` is enough).
+
+```json
+{"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"e6/0"}}
+```
+
+The fork holds the current branch through the turn's reply and tool results, stopping before the next user message. It is written next to the source file (mode `0600`, never overwriting a file), its header has `parentSession` (the source path) and the `piGouiFork` mark, and it is named `[n]<source name>` with `n` counting up within the project. The source session is not changed: its file is only read, nothing is sent to its agent besides `get_entries`, and a running turn keeps running. No agent is started and no handle is returned. The result is `{"file","nativeId","name","cwd","parentFile","turn"}` (`turn` counts from 1); open it with `session.open`. Every connection also gets `sessions.changed`, and `sessions.list` shows the fork with `parentFile`.
+
+A running session is read through its agent, so earlier turns can be forked while a later one streams. A session without a running agent is read from its file under a short writer lease. A session written by another process fails with `read_only`. Other failures use code `unavailable` with a `reason`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `fork_busy_turn` | That turn is still running (the last turn can be forked once the session is idle) |
+| `fork_incomplete_reply` | The turn's reply did not finish: an error, an abort or a tool call without a result |
+| `fork_changed` | The conversation changed while reading; choose the turn again |
+| `fork_no_turn` | `entry` is not a user message of this session |
+| `fork_failed` | Reading the source or writing the new file failed; `message` has the detail |
+
 ## Other subscriptions and data
 
 These do not need a session:
@@ -220,7 +240,7 @@ Ignore any of these if your client does not need them. A script that only sends 
 | `unknown` | **The outcome is unknown** (timeout, agent exited) | **Never retry automatically**: the action may already have happened. Let the user decide |
 | `internal` | Daemon bug | Report it |
 | `shutting_down` | The daemon is stopping | Reconnect later |
-| `unavailable` | The requested data cannot be provided; the error's optional `reason` says why (see [Worker task conversations](#7-worker-task-conversations)) | Explain `reason`; do not treat it as a failed action |
+| `unavailable` | The requested data cannot be provided; the error's optional `reason` says why (see [Worker task conversations](#7-worker-task-conversations) and [Fork from a turn](#8-fork-from-a-turn)) | Explain `reason`; do not treat it as a failed action |
 
 ## Compatibility
 

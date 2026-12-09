@@ -155,6 +155,7 @@ func (m *Model) resetView(t *tab) {
 	t.preview, t.commands, t.commandsLoaded, t.commandsLoading = nil, nil, false, false
 	t.offset, t.follow, t.dirty, t.phase = 0, true, true, ""
 	t.assistantStats, t.planKey, t.planHidden = nil, "", false
+	t.forking = false // a reply for the previous session is dropped
 }
 
 // reopen binds a tab to a handle for its file (session.open is idempotent

@@ -469,6 +469,18 @@ try:
             BUSY = True
             (worker_broken_turn if c['message'] == '/mogu-worker-broken' else big_turn)(c['message'])
             data = {'disposition': 'handled'}
+        elif typ == 'prompt' and c['message'] == '/mogu-incomplete':
+            # A turn whose reply stops at a tool call with no result (as after
+            # a crash), so it cannot be forked; the run itself settles.
+            BUSY = True
+            user = entry('user', [{'type': 'text', 'text': c['message']}])
+            emit({'type': 'agent_start'})
+            emit({'type': 'message_end', 'message': user['message']})
+            call = entry('assistant', [{'type': 'toolCall', 'id': 'dangling-1', 'name': 'bash', 'arguments': {'command': 'fixture only'}}], stopReason='toolUse')
+            emit({'type': 'message_end', 'message': call['message']})
+            BUSY = False
+            emit({'type': 'agent_settled'})
+            data = {'disposition': 'handled'}
         elif typ == 'prompt' and SLOW.is_set() and c.get('streamingBehavior'):
             # Queued while the slow fixture runs; only acknowledged.
             data = {'disposition': 'queued'}

@@ -131,6 +131,7 @@ type Model struct {
 	attempts int
 
 	generation, historyVersion, popupVersion uint64
+	forkVersion                              uint64 // last session.fork request (fork.go)
 	startup                                  bool
 	frame                                    int
 	ticking                                  bool

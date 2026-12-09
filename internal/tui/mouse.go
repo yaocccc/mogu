@@ -81,6 +81,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		t.comp.index = l.compFirst + y - l.compY
 		return m.acceptCompletion(t)
 	}
+	if cmd, ok := m.forkClick(v.X, v.Y); ok {
+		return cmd
+	}
 	if cmd, ok := m.toolInspectClick(v.X, v.Y); ok {
 		return cmd
 	}

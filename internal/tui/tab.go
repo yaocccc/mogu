@@ -69,6 +69,9 @@ type tab struct {
 	planKey    string
 	planHidden bool
 	planGen    uint64
+	// forking: a session.fork request of version forkVersion is in flight.
+	forking     bool
+	forkVersion uint64
 }
 
 // planExpiry is how long a fully completed plan stays in the sidebar.

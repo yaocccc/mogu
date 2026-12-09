@@ -167,6 +167,9 @@ const (
 	MethodSessionDialog         = "session.dialog"         // DialogResponse -> -
 	// Read-only child conversation of one Worker task; never starts Pi.
 	MethodSessionWorkerTranscript = "session.workerTranscript" // WorkerTranscriptParams -> WorkerTranscript
+	// Copy the conversation up to the end of one turn into a new session
+	// file. The source session and its Pi are untouched; no Pi is started.
+	MethodSessionFork = "session.fork" // SessionForkParams -> SessionForked
 )
 
 // Events pushed by the daemon.
@@ -605,6 +608,36 @@ const (
 	WorkerTranscriptDenied      = "denied"       // the backend may not read the recording
 	WorkerTranscriptInvalid     = "invalid"      // malformed descriptor, response or records
 	WorkerTranscriptFailed      = "failed"       // the read failed or timed out
+)
+
+// SessionForkParams names the turn to fork from by its user message: Entry
+// is that message's item ID in the session's transcript (the part before
+// "/" is enough). The fork keeps everything up to the end of that turn's
+// reply and stops before the next user message.
+type SessionForkParams struct {
+	Session string `json:"session"`
+	Entry   string `json:"entry"`
+}
+
+// SessionForked describes the new session file. It is not opened: use
+// session.open with File. Every client also gets sessions.changed.
+type SessionForked struct {
+	File       string `json:"file"`
+	NativeID   string `json:"nativeId"`
+	Name       string `json:"name"`
+	Cwd        string `json:"cwd"`
+	ParentFile string `json:"parentFile"`
+	Turn       int    `json:"turn"` // 1-based number of the forked turn
+}
+
+// Error.Reason values of session.fork (Code CodeUnavailable). A session
+// written by another process fails with CodeReadOnly instead.
+const (
+	ForkBusyTurn        = "fork_busy_turn"        // that turn is still running
+	ForkIncompleteReply = "fork_incomplete_reply" // its reply did not finish (error, abort or open tool call)
+	ForkChanged         = "fork_changed"          // the conversation changed meanwhile; choose again
+	ForkNoTurn          = "fork_no_turn"          // Entry is not a user message of the current branch
+	ForkFailed          = "fork_failed"           // reading the source or writing the new file failed
 )
 
 type SetThinkingParams struct {

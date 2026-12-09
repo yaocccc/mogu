@@ -1,0 +1,290 @@
+package tui
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// forkFixture opens session "a" with two finished turns.
+func forkFixture(t *testing.T, right bool, lang i18n.Language) (*Model, *fakeDaemon, *tab) {
+	t.Helper()
+	m, d := wideFixture(t)
+	m.opts.SidebarRight = right
+	m.setLanguage(lang)
+	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
+		var ref proto.SessionRef
+		_ = json.Unmarshal(f.Params, &ref)
+		s := snapshot(ref.Session)
+		s.Meta.Busy, s.Meta.Status = false, proto.StatusIdle
+		s.Items = []view.Item{
+			{ID: "u1/0", Role: "user", Text: "first question"},
+			{ID: "a1", Role: "assistant", Text: "first answer"},
+			{ID: "u2/0", Role: "user", Text: "second question"},
+			{ID: "a2", Role: "assistant", Text: "second answer"},
+		}
+		return s, nil
+	})
+	tb := focusLive(t, m, d, "a")
+	return m, d, tb
+}
+
+// userHeader finds the screen cell of the user bubble title holding text
+// (the bubble's top border row).
+func userHeader(t *testing.T, m *Model, text string) (int, int) {
+	t.Helper()
+	rows := strings.Split(screen(m), "\n")
+	for y, row := range rows {
+		if !strings.Contains(row, text) {
+			continue
+		}
+		for h := y - 1; h >= 0; h-- {
+			if i := strings.Index(rows[h], "╭"); i >= 0 {
+				return ansi.StringWidth(rows[h][:i]) + 2, h
+			}
+		}
+	}
+	t.Fatalf("no bubble for %q:\n%s", text, screen(m))
+	return 0, 0
+}
+
+func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
+	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese} {
+		bothSides(t, func(t *testing.T, right bool) {
+			m, d, src := forkFixture(t, right, lang)
+			label := lang.Text("[Fork from here]", "[从此轮fork]")
+			mustNotContain(t, m, label)
+			x, y := userHeader(t, m, "first question")
+			// Hovering the message body (one row below the header) reveals it.
+			m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
+			id, rect, ok := m.forkTarget(x, y+1)
+			if !ok || id != "u1/0" || rect.y != y || rect.w != ansi.StringWidth(label) {
+				t.Fatalf("target %q %+v %v", id, rect, ok)
+			}
+			// Short bubble: the button sits in the empty gutter left of it,
+			// inside the main pane.
+			if rect.x+rect.w >= x || rect.x < m.lay.mainX {
+				t.Fatalf("button %+v not left of the bubble at %d (pane %d)", rect, x, m.lay.mainX)
+			}
+			row := strings.Split(screen(m), "\n")[y]
+			if got := ansi.Cut(row, rect.x, rect.x+rect.w); got != label {
+				t.Fatalf("drawn %q at %d in %q", got, rect.x, row)
+			}
+			if s := m.pointerShapeAt(rect.x, rect.y); s != pointerHand {
+				t.Fatal("pointer", s)
+			}
+			if s := m.pointerShapeAt(rect.x-1, rect.y); s == pointerHand {
+				t.Fatal("hand outside the label")
+			}
+			// The label is never part of the document (copy stays clean).
+			if strings.Contains(ansi.Strip(strings.Join(src.doc.Range(0, src.doc.LineCount()), "\n")), label) {
+				t.Fatal("button in the document text")
+			}
+			// Click forks at once; the request carries the user item ID.
+			src.editor.SetValue("my draft")
+			src.offset, src.follow = 0, false
+			cmd := m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
+			if !src.forking {
+				t.Fatal("not forking")
+			}
+			mustNotContain(t, m, label) // hidden while the fork is in flight
+			d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
+				return proto.SessionForked{File: "/sessions/f.jsonl", NativeID: "nf", Name: "[1]Title a", Cwd: "/project", ParentFile: "/sessions/a.jsonl", Turn: 1}, nil
+			})
+			drain(t, m, cmd)
+			var p proto.SessionForkParams
+			expect(t, d, proto.MethodSessionFork, &p)
+			if p.Session != "a" || p.Entry != "u1/0" {
+				t.Fatal(p)
+			}
+			// A new tab opens the fork cold (session.open) and is focused.
+			var o proto.SessionOpenParams
+			expect(t, d, proto.MethodSessionOpen, &o)
+			if o.File != "/sessions/f.jsonl" {
+				t.Fatal(o)
+			}
+			if m.cur == src || m.cur.file != "/sessions/f.jsonl" || m.cur.editor.Value() != "" {
+				t.Fatalf("fork tab: %+v", m.cur.file)
+			}
+			if src.forking || src.editor.Value() != "my draft" || src.offset != 0 || src.follow || src.session != "a" {
+				t.Fatal("source tab changed")
+			}
+			mustContain(t, m, lang.Text("Forked from turn 1", "已从第 1 轮创建分支"))
+		})
+	}
+}
+
+func TestForkButtonHiddenWhereCovered(t *testing.T) {
+	m, d, src := forkFixture(t, false, i18n.Chinese)
+	x, y := userHeader(t, m, "first question")
+	visible := func() bool {
+		m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
+		_, _, ok := m.forkTarget(x, y+1)
+		return ok
+	}
+	if !visible() {
+		t.Fatal("not shown")
+	}
+	// Assistant messages have no button.
+	ax, ay := userHeader(t, m, "first answer")
+	if _, _, ok := m.forkTarget(ax, ay+1); ok {
+		t.Fatal("button on an assistant message")
+	}
+	// A popup owns the screen.
+	drain(t, m, m.openHelp())
+	if visible() {
+		t.Fatal("shown under a popup")
+	}
+	press(t, m, key(tea.KeyEscape))
+	// The sidebar has focus.
+	m.sideFocus = true
+	if visible() {
+		t.Fatal("shown while the sidebar has focus")
+	}
+	m.sideFocus = false
+	// Too low a terminal.
+	m.update(tea.WindowSizeMsg{Width: 120, Height: 7})
+	if _, _, ok := m.forkTarget(x, y+1); ok {
+		t.Fatal("shown below 8 rows")
+	}
+	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	// Under a toast (laid over the hovered cell).
+	if !visible() {
+		t.Fatal("not shown after resizing back")
+	}
+	m.lay.toast = popupGeom{x: x - m.lay.mainX - 1, y: y + 1, w: 4, h: 1, active: true}
+	if _, _, ok := m.forkTarget(x, y+1); ok {
+		t.Fatal("shown under the toast")
+	}
+	m.lay.toast = popupGeom{}
+	// A pending fork hides it.
+	src.forking = true
+	if visible() {
+		t.Fatal("shown while forking")
+	}
+	src.forking = false
+	// A draft tab has nothing to fork.
+	drain(t, m, m.newDraft())
+	if _, _, ok := m.forkTarget(x, y+1); ok {
+		t.Fatal("shown on a draft")
+	}
+	_ = d
+}
+
+func TestForkStaleAndRefusedReplies(t *testing.T) {
+	m, d, src := forkFixture(t, false, i18n.Chinese)
+	x, y := userHeader(t, m, "first question")
+	m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
+	_, rect, _ := m.forkTarget(x, y+1)
+	tabs := len(m.tabs)
+	// A late reply for an older request is dropped.
+	cmd := m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
+	src.forkVersion++ // as if the tab had sent again since
+	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionForked{File: "/sessions/late.jsonl", Turn: 1}, nil
+	})
+	drain(t, m, cmd)
+	expect(t, d, proto.MethodSessionFork, nil)
+	noRequest(t, d)
+	if len(m.tabs) != tabs || m.byFile("/sessions/late.jsonl") != nil {
+		t.Fatal("stale reply opened a tab")
+	}
+	src.forking = false
+
+	cases := []struct {
+		err *proto.Error
+		en  string
+		zh  string
+	}{
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkBusyTurn}, "still running", "仍在运行"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkIncompleteReply}, "did not finish", "回复未完成"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkChanged}, "choose the turn again", "重新选择"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkNoTurn}, "not in the current conversation", "找不到该轮"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkFailed, Message: "disk full"}, "disk full", "disk full"},
+		{&proto.Error{Code: proto.CodeReadOnly, Message: "pi 42"}, "Another process", "其他进程"},
+		{&proto.Error{Code: proto.CodeUnknownMethod, Message: "x"}, "does not support forking", "不支持分叉"},
+		{&proto.Error{Code: proto.CodeUnknown, Message: "timeout"}, "not retried", "未自动重试"},
+		// not_found must not drop or reopen the tab.
+		{&proto.Error{Code: proto.CodeNotFound, Message: "gone"}, "Fork failed", "创建分支失败"},
+	}
+	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese} {
+		m.setLanguage(lang)
+		for _, c := range cases {
+			d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) { return nil, c.err })
+			m.toast = toast{}
+			drain(t, m, m.requestFork(src, "u1/0"))
+			expect(t, d, proto.MethodSessionFork, nil)
+			noRequest(t, d)
+			if src.forking || src.session != "a" || m.cur != src || len(m.tabs) != tabs {
+				t.Fatalf("%v: source tab disturbed", c.err)
+			}
+			if want := lang.Text(c.en, c.zh); !strings.Contains(m.toast.text, want) {
+				t.Fatalf("%s %v: toast %q lacks %q", lang, c.err, m.toast.text, want)
+			}
+		}
+	}
+}
+
+func TestForkLocalRefusals(t *testing.T) {
+	m, d, src := forkFixture(t, false, i18n.English)
+	// The running turn is refused locally without a request.
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Busy = true })
+	drain(t, m, m.requestFork(src, "u2/0"))
+	noRequest(t, d)
+	if src.forking || !strings.Contains(m.toast.text, "still running") {
+		t.Fatal(m.toast.text)
+	}
+	// Disconnecting forgets an in-flight fork and says the result is unknown.
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Busy = false })
+	src.forking = true
+	m.disconnected()
+	if src.forking || !strings.Contains(m.toast.text, "fork result is unknown") {
+		t.Fatal(m.toast.text)
+	}
+}
+
+func TestForkCommandListsTurns(t *testing.T) {
+	m, d, src := forkFixture(t, false, i18n.Chinese)
+	typeText(t, m, "/fork")
+	press(t, m, key(tea.KeyEnter))
+	p := m.top()
+	if p == nil || p.tag != "fork" || len(p.options) != 2 {
+		t.Fatalf("popup %+v", p)
+	}
+	if p.options[0].label != "第 2 轮 · second question" || p.options[0].detail != "回复：second answer" || p.options[1].value != "u1/0" {
+		t.Fatalf("%+v", p.options)
+	}
+	mustContain(t, m, "从某一轮分叉", "第 1 轮 · first question")
+	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionForked{File: "/sessions/f2.jsonl", Cwd: "/project", Turn: 2}, nil
+	})
+	press(t, m, key(tea.KeyEnter))
+	var fp proto.SessionForkParams
+	expect(t, d, proto.MethodSessionFork, &fp)
+	if fp.Entry != "u2/0" {
+		t.Fatal(fp)
+	}
+	expect(t, d, proto.MethodSessionOpen, nil)
+	if m.cur.file != "/sessions/f2.jsonl" || src.forking {
+		t.Fatal(m.cur.file)
+	}
+	// A draft says why instead of listing.
+	drain(t, m, m.newDraft())
+	typeText(t, m, "/fork")
+	press(t, m, key(tea.KeyEnter))
+	if m.top() != nil || !strings.Contains(m.toast.text, "草稿无法分叉") {
+		t.Fatal(m.toast.text)
+	}
+	// app.session.fork is unbound by default.
+	if len(m.opts.Keys.Keys("app.session.fork")) != 0 {
+		t.Fatal("bound by default")
+	}
+	_ = time.Second
+}

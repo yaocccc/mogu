@@ -195,6 +195,26 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 | `invalid` | 描述符、回复或记录格式无效 |
 | `failed` | 读取失败或超时；约 2 秒后再请求会重试 |
 
+### 8. 从某一轮分叉
+
+`session.fork` 把会话中截至某一轮结束的对话复制为一个新的会话文件，与 pi-goui 的“从此轮 fork”一致。用该轮的用户消息指定：`entry` 是该消息在转录中的条目 `id`（只给 `/` 之前的部分也可以）。
+
+```json
+{"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"e6/0"}}
+```
+
+分叉包含当前分支截至该轮回复与工具结果的全部内容，在下一条用户消息之前结束。新文件写在源文件旁（权限 `0600`，不会覆盖已有文件），头部带 `parentSession`（源文件路径）与 `piGouiFork` 标记，命名为 `[n]<源会话名>`，`n` 在同一项目内递增。源会话不受影响：文件只读不写，除 `get_entries` 外不向它的 agent 发送任何命令，正在运行的一轮照常运行。不会启动 agent，也不返回句柄。结果为 `{"file","nativeId","name","cwd","parentFile","turn"}`（`turn` 从 1 计）；用 `session.open` 打开。所有连接还会收到 `sessions.changed`，`sessions.list` 中该分叉带 `parentFile`。
+
+运行中的会话通过它的 agent 读取，因此后一轮还在流式输出时也能分叉之前的轮次。没有运行中 agent 的会话在短暂的写入租约下读取文件。正被其他进程写入的会话返回 `read_only`。其他失败的错误码为 `unavailable` 并带 `reason`：
+
+| `reason` | 含义 |
+| --- | --- |
+| `fork_busy_turn` | 该轮仍在运行（会话空闲后可以分叉最后一轮） |
+| `fork_incomplete_reply` | 该轮回复没有完成：出错、被中止，或有工具调用没有结果 |
+| `fork_changed` | 读取期间对话发生了变化，请重新选择 |
+| `fork_no_turn` | `entry` 不是该会话的用户消息 |
+| `fork_failed` | 读取源会话或写入新文件失败，详情见 `message` |
+
 ## 其他订阅与数据
 
 以下内容不需要会话：
@@ -220,7 +240,7 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 | `unknown` | **结果未知**（超时、agent 退出） | **绝不自动重试**：操作可能已经生效，交给用户决定 |
 | `internal` | daemon 内部错误 | 请报告问题 |
 | `shutting_down` | daemon 正在退出 | 稍后重连 |
-| `unavailable` | 无法提供请求的数据；错误对象中可选的 `reason` 说明原因（见 [Worker 任务会话](#7-worker-任务会话)） | 根据 `reason` 说明原因，不要当作操作失败 |
+| `unavailable` | 无法提供请求的数据；错误对象中可选的 `reason` 说明原因（见 [Worker 任务会话](#7-worker-任务会话) 与 [从某一轮分叉](#8-从某一轮分叉)） | 根据 `reason` 说明原因，不要当作操作失败 |
 
 ## 兼容性
 

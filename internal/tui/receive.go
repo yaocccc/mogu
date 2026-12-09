@@ -224,6 +224,12 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			return nil, nil
 		}
 		return m.recentReady(r, l), nil
+	case proto.MethodSessionFork:
+		v, e := decode[proto.SessionForked](res)
+		if e != nil {
+			return nil, e
+		}
+		return m.forkReady(r, v), nil
 	case proto.MethodSessionWorkerTranscript:
 		v, e := decode[proto.WorkerTranscript](res)
 		if e != nil {
@@ -463,6 +469,10 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.action == actWorker:
 		// The page explains it; not_found is about the recording, not the tab.
 		m.workerFailed(r, e)
+		return nil
+	case r.action == actFork:
+		// A refused fork leaves the source tab alone, whatever the code.
+		m.forkFailed(r, e)
 		return nil
 	case r.method == proto.MethodSessionPrompt || r.method == proto.MethodSessionNew ||
 		(t != nil && (r.action == actApplyStaged || (r.action == actCreate && r.method == proto.MethodSessionSubscribe))):

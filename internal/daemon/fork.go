@@ -1,0 +1,231 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+// session.fork copies one turn's history into a new session file, as
+// pi-goui's "fork from this turn" (core/ui/fork.go) does. The source session
+// and its Pi are never touched: no fork/switch_session/new_session is sent,
+// nothing is started, and the source file is only read. A running session
+// gives its authoritative branch through get_entries; a cold one is read
+// under a short writer lease. The copied prefix is checked against the
+// history the request was made on (ForkCheckpoint), not the revision, so
+// later streaming does not stop forking an earlier turn.
+
+var forkTimeout = 30 * time.Second
+
+func forkProblem(reason, msg string) *proto.Error {
+	return &proto.Error{Code: proto.CodeUnavailable, Message: msg, Reason: reason}
+}
+
+// forkRequest is what the actor captured when the request arrived.
+type forkRequest struct {
+	p                 *peer
+	id                uint64
+	selected          string
+	file, source, cwd string
+	name              string
+	rev               uint64
+	history           session.ForkCheckpoint
+	client            *rpc.Client // nil: read the file under a lease
+	entries           json.RawMessage
+	plan              *session.ForkPlan
+	review            session.ForkPreview
+	err               error
+}
+
+func (s *Server) forkSession(p *peer, f proto.Frame) {
+	var v proto.SessionForkParams
+	if err := decode(f.Params, &v); err != nil {
+		p.reply(f.ID, nil, err)
+		return
+	}
+	selected, _, _ := strings.Cut(v.Entry, "/")
+	if v.Session == "" || selected == "" {
+		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "session and entry are required"))
+		return
+	}
+	s.mu.Lock()
+	h := s.handles[v.Session]
+	s.mu.Unlock()
+	if h == nil || !h.post(func() { h.fork(p, f.ID, selected) }) {
+		p.reply(f.ID, nil, problem(proto.CodeNotFound, "unknown session"))
+	}
+}
+
+// lastUser is the native-or-alias record id of the branch's last user item.
+func lastUser(items []session.Item) string {
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Role == "user" {
+			id, _, _ := strings.Cut(items[i].ID, "/")
+			return id
+		}
+	}
+	return ""
+}
+
+func (h *handle) fork(p *peer, id uint64, selected string) {
+	switch {
+	case h.phase == proto.PhaseStarting:
+		// Fork from the branch Pi reports once it runs (or the file if it
+		// fails to start); a starting writer holds the lease.
+		h.startWaiters = append(h.startWaiters, func(error) { h.fork(p, id, selected) })
+		return
+	case h.owner != "":
+		// pi-goui does not fork a read-only session: another process writes it.
+		p.reply(id, nil, problem(proto.CodeReadOnly, "the session is written by another process"))
+		return
+	case h.state.File == "" || h.state.ID == "" || !h.saved():
+		p.reply(id, nil, problem(proto.CodeBadRequest, "the session has no saved history yet"))
+		return
+	case h.client != nil && h.phase != proto.PhaseLive:
+		p.reply(id, nil, forkProblem(proto.ForkFailed, "the session's Pi is not ready"))
+		return
+	}
+	known := false
+	for _, it := range h.state.Items {
+		if it.Role == "user" {
+			if rid, _, _ := strings.Cut(it.ID, "/"); rid == selected {
+				known = true
+				break
+			}
+		}
+	}
+	if !known {
+		p.reply(id, nil, forkProblem(proto.ForkNoTurn, "the entry is not a user message of this session"))
+		return
+	}
+	if h.runActive() && lastUser(h.state.Items) == selected {
+		p.reply(id, nil, forkProblem(proto.ForkBusyTurn, "that turn is still running"))
+		return
+	}
+	r := &forkRequest{p: p, id: id, selected: selected, file: h.file, source: h.state.ID, cwd: h.state.Cwd,
+		name: session.DisplayName(h.state), rev: h.rev, history: h.state.ForkCheckpoint()}
+	if h.client != nil {
+		r.client = h.client
+		h.inflight++ // busy, and never reclaimed, while Pi is asked
+	}
+	agentDir := h.s.cfg.AgentDir
+	h.ops.Go(func() {
+		ctx, cancel := context.WithTimeout(h.s.ctx, forkTimeout)
+		defer cancel()
+		if r.client != nil {
+			r.entries, r.err = r.client.Call(ctx, map[string]any{"type": "get_entries"})
+		} else {
+			r.entries, r.err = h.s.readLeased(agentDir, r.file)
+		}
+		r.prepare()
+		if !h.post(func() {
+			if r.client != nil {
+				h.inflight--
+			}
+			h.forkPrepared(r)
+		}) {
+			p.reply(id, nil, problem(proto.CodeNotFound, "session closed"))
+		}
+	})
+}
+
+// readLeased reads a cold session's file under a short writer lease, so it
+// is not read while another process writes it (rpc.ErrSessionBusy).
+func (s *Server) readLeased(agentDir, file string) (json.RawMessage, error) {
+	lease, err := rpc.AcquireSession(agentDir, file)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := session.ReadFile(file)
+	if cerr := leaseClose(lease); cerr != nil && !lease.Released() {
+		s.retryLease(lease) // the read itself is done; only the release is pending
+	}
+	return entries, err
+}
+
+// prepare runs off the actor: resolve the selection, build the plan and
+// verify its content against the request's history (pi-goui prepare).
+func (r *forkRequest) prepare() {
+	if r.err != nil {
+		if errors.Is(r.err, rpc.ErrSessionBusy) {
+			return // CodeReadOnly
+		}
+		r.err = forkProblem(proto.ForkFailed, "reading the session failed: "+r.err.Error())
+		return
+	}
+	selected, err := r.history.ResolveUserID(r.selected, r.entries)
+	if err == nil {
+		r.plan, err = session.PrepareFork(selected, r.entries)
+	}
+	r.entries = nil // the plan owns the prefix
+	if err != nil {
+		if strings.Contains(err.Error(), "no longer on the active branch") {
+			r.err = forkProblem(proto.ForkChanged, "the conversation changed; choose the turn again")
+		} else {
+			r.err = forkProblem(proto.ForkFailed, "reading the session failed: "+err.Error())
+		}
+		return
+	}
+	r.review = r.plan.Review()
+	if r.review.NextUserID == "" {
+		return // the last turn: the actor checks it is not running
+	}
+	if !r.review.ReplyCompleted {
+		r.err = forkProblem(proto.ForkIncompleteReply, "the turn's reply did not finish")
+		return
+	}
+	if !r.history.Matches(r.review) {
+		r.err = forkProblem(proto.ForkChanged, "the conversation changed; choose the turn again")
+	}
+}
+
+// forkPrepared runs on the actor with the prepared plan.
+func (h *handle) forkPrepared(r *forkRequest) {
+	if r.err != nil {
+		r.p.reply(r.id, nil, r.err)
+		return
+	}
+	if h.retired || h.file != r.file || h.state.ID != r.source || (r.client != nil && h.client != r.client) {
+		r.p.reply(r.id, nil, forkProblem(proto.ForkChanged, "the session changed; choose the turn again"))
+		return
+	}
+	if r.review.NextUserID == "" {
+		// The whole conversation: only while no run can extend it.
+		if h.runActive() || h.rev != r.rev {
+			r.p.reply(r.id, nil, forkProblem(proto.ForkBusyTurn, "that turn is still running"))
+			return
+		}
+		h.persistFork(r, nil)
+		return
+	}
+	// Later streaming changes the revision without touching this turn.
+	current := h.state.ForkCheckpoint()
+	if current.SamePrefix(r.history, r.review) {
+		h.persistFork(r, nil)
+		return
+	}
+	h.persistFork(r, &current) // revalidate its content off the actor
+}
+
+func (h *handle) persistFork(r *forkRequest, recheck *session.ForkCheckpoint) {
+	root := h.s.cfg.AgentDir
+	h.ops.Go(func() {
+		if recheck != nil && !recheck.Matches(r.review) {
+			r.p.reply(r.id, nil, forkProblem(proto.ForkChanged, "the conversation changed; choose the turn again"))
+			return
+		}
+		f, err := r.plan.PersistNumbered(root, r.file, r.source, r.cwd, r.name)
+		if err != nil {
+			r.p.reply(r.id, nil, forkProblem(proto.ForkFailed, "writing the fork failed: "+err.Error()))
+			return
+		}
+		h.s.changed()
+		r.p.reply(r.id, proto.SessionForked{File: f.Path, NativeID: f.ID, Name: f.Name, Cwd: f.Cwd, ParentFile: f.Origin.ParentSession, Turn: r.review.Turn}, nil)
+	})
+}

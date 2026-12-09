@@ -165,8 +165,10 @@ func (m *Model) disconnected() tea.Cmd {
 	m.answered = map[string]bool{}
 	m.fastSetting = false
 	m.workerDisconnected()
-	uncertain := false
+	uncertain, forking := false, false
 	for _, t := range m.tabs {
+		forking = forking || t.forking
+		t.forking = false // its reply never arrives; not resent
 		// Replies of the old connection never arrive: the panel starts over.
 		t.footer = footerPanel{}
 		uncertain = uncertain || t.sending
@@ -184,6 +186,8 @@ func (m *Model) disconnected() tea.Cmd {
 	}
 	if uncertain {
 		m.warn(m.tr("Disconnected from the daemon · the prompt result is unknown; the draft was kept and not resent", "与 daemon 断开 · 提示词结果未知，草稿已保留，未自动重发"))
+	} else if forking {
+		m.warn(m.tr("Disconnected from the daemon · the fork result is unknown and was not retried; check the history list", "与 daemon 断开 · 分叉结果未知，未自动重试；请查看历史列表"))
 	}
 	return m.reconnect()
 }

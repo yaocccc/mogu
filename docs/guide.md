@@ -159,6 +159,12 @@ Worker batches show each task’s status, activity, usage and result as updates 
 
 Reading a recording needs the session’s Pi to be running with the Worker and pi-ui extensions (the daemon reads it through Pi and never starts Pi for it). Otherwise, or when the task saved no recording or it is missing, unreadable or invalid, the page falls back to `Brief details · <task>`, built from the batch card, with the reason. Recordings of Worker tasks inside a recording only have the brief page.
 
+### Fork from a turn
+
+Hover one of your messages in a saved session and click `[Fork from here]` on its header (in the empty space left of a short bubble, otherwise over the right end of its top border). `/fork` lists the session's turns instead, newest first (`Turn N · <message>`, with the reply as detail); choose one with `Enter`. `app.session.fork` opens the same list but is unbound by default. There is no confirmation: the daemon copies the conversation up to the end of that turn's reply (it stops before your next message) into a new session file in the same directory, named `[n]<original name>`. The fork opens cold in a new, focused tab with an empty input; it is listed in the history under its source. The source tab, its running task, scroll position and draft stay as they were.
+
+The button is hidden while a popup, form or project picker is open, while the sidebar has focus, while a fork is being created, on drafts and the Dashboard, on terminals lower than 8 rows or too narrow, when the inspector fills the screen, and where a toast, the model panel, a sidebar tooltip or the inspector covers it. A fork is refused, with the reason, when the turn is still running, its reply did not finish, the conversation changed meanwhile (choose again), the message is not in the current conversation, another process writes the session, or the daemon is too old for forking. If the connection drops while a fork is being created, the result is unknown and it is not retried; check the history list.
+
 ### Key bindings
 
 Defaults are listed below; `/help` shows the bindings actually in effect.
@@ -176,6 +182,7 @@ Defaults are listed below; `/help` shows the bindings actually in effect.
 | | `Ctrl+↑` / `Ctrl+↓` | Previous / next open session |
 | | `Ctrl+D` | Close the current tab (tasks keep running); quits when only an empty draft is left |
 | | `F2` | Rename the current session or the selected sidebar item |
+| | (unbound) | `app.session.fork`: fork from a turn (same as `/fork`) |
 | Model | `Ctrl+L` | Open the footer model panel (or click the footer model name) |
 | | `Ctrl+P` / `Shift+Ctrl+P` | Next / previous model |
 | | `Shift+Tab` | Cycle thinking levels |
@@ -188,7 +195,7 @@ Defaults are listed below; `/help` shows the bindings actually in effect.
 | | `Delete`, `Ctrl+D`, `Ctrl+Backspace` | Delete the selected session while the sidebar is focused (with confirmation) |
 | | `Ctrl+R` | Rename the selected session in the sidebar or resume list |
 
-Mouse: click sidebar items, tool cards, overlay options and the footer model; hover history and plan steps for details; scroll with the wheel. Typing `/` opens command completion; `@` completes files in the current session's directory (on the daemon host).
+Mouse: click sidebar items, tool cards, overlay options and the footer model; hover your message to fork from it; hover history and plan steps for details; scroll with the wheel. Typing `/` opens command completion; `@` completes files in the current session's directory (on the daemon host).
 
 ### Slash commands
 
@@ -200,6 +207,7 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 | `/model` | Open the model panel (model, thinking level, Fastmode) |
 | `/thinking [level]` | Open the model panel; with an argument, set the thinking level directly |
 | `/name <name>`, `/rename` | Rename the current session |
+| `/fork` | Fork from a turn into a new session (opens in a new tab) |
 | `/delete` | Permanently delete the current session (with confirmation) |
 | `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact the context |

@@ -108,6 +108,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
 		return pointerHand
 	}
+	if _, rect, ok := m.forkTarget(x, y); ok && rect.contains(x, y) {
+		return pointerHand
+	}
 	if _, rect, ok := m.toolInspectBlock(x, y); ok && rect.contains(x, y) {
 		return pointerHand
 	}
