@@ -147,7 +147,7 @@ On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-sc
 
 ### Model panel
 
-- Open with `Ctrl+L`, a click on the footer model name, `/model`, or `/thinking` without arguments. Models are grouped by provider; `↑/↓` to select, `Enter` to apply, `Tab` switches between enabled and all models. Click the `Thinking` or `Fastmode` row to expand its options, or scroll on the row to cycle. Inside the panel, `←/→` change the thinking level and `Alt+←/→` the Fastmode tier; `Esc` first closes a dropdown, then the panel.
+- Open with `Ctrl+L`, a click on the footer model name, `/model`, or `/thinking` without arguments. Models are grouped by provider; `↑/↓` to select, `Enter` applies the model and closes the panel, `Tab` switches between enabled and all models. Click the `Thinking` or `Fastmode` row to expand its options, or scroll on the row to cycle. Inside the panel, `←/→` change the thinking level and `Alt+←/→` the Fastmode tier; `Esc` first closes a dropdown, then the panel.
 - **Codex Fastmode**: `openai-codex` offers `normal`, `fast` and `ultrafast`. The running Pi needs the `codex-fast` and `pi-ui` extensions; without them the row is hidden. The footer shows the multiplier of the actual tier, with no suffix for `normal`; the tier actually served for `ultrafast` depends on the extension and model. The setting is shared by every client of one daemon; with no suitable Pi it is only kept in daemon memory (no Pi is started for it) and the next supporting Pi saves it. Concurrent saves may return `busy`.
 - Without a local model catalog (such as `models-store.json` in the agent directory), drafts and sessions that are not running may show `select model(—)` in the footer; the real model appears once the session starts.
 

@@ -147,7 +147,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 ### 模型面板
 
-- `Ctrl+L`、点击页脚模型名、`/model` 或无参数的 `/thinking` 打开。模型按提供方分组；`↑/↓` 选择、`Enter` 应用，`Tab` 切换已启用范围和全部模型。点击 `Thinking` 或 `Fastmode` 行可展开选项，也可在行上滚轮切换。面板内 `←/→` 切思考强度，`Alt+←/→` 切 Fastmode；`Esc` 先收起下拉，再关闭面板。
+- `Ctrl+L`、点击页脚模型名、`/model` 或无参数的 `/thinking` 打开。模型按提供方分组；`↑/↓` 选择、`Enter` 应用并关闭面板，`Tab` 切换已启用范围和全部模型。点击 `Thinking` 或 `Fastmode` 行可展开选项，也可在行上滚轮切换。面板内 `←/→` 切思考强度，`Alt+←/→` 切 Fastmode；`Esc` 先收起下拉，再关闭面板。
 - **Codex Fastmode**：`openai-codex` 可选 `normal`、`fast`、`ultrafast`。运行中的 Pi 需要 `codex-fast` 与 `pi-ui` 扩展支持，不支持时隐藏该行。页脚跟随实际档位显示倍率，`normal` 不加后缀；`ultrafast` 的实际服务档位取决于扩展和模型。该设置由同一 daemon 的所有客户端共享；没有可用 Pi 时只记在 daemon 内存中，不会为此启动 Pi，下一次由支持的 Pi 保存。并发保存可能返回 `busy`。
 - 没有本地模型目录（agent 目录下的 `models-store.json` 等）时，草稿与未运行会话的页脚可能显示 `select model(—)`，会话启动后显示实际模型。
 

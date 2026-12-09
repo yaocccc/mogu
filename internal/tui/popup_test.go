@@ -160,20 +160,26 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	press(t, m, key(tea.KeyTab))
 	mustNotContain(t, m, "extra")
 	// Providers sort: other (big), test (fixture). ↓ at the end stays; ↑
-	// skips the "test" heading to "big". Enter on the current model is a no-op.
+	// skips the "test" heading to "big". Enter on the current model sends
+	// nothing; either way Enter closes the panel.
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noRequest(t, d)
-	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+	if m.cur.footer.pinned {
+		t.Fatal("Enter on the current model left the panel open")
+	}
+	mustNotContain(t, m, "Thinking")
+	press(t, m, key('l', tea.ModCtrl), key(tea.KeyUp), key(tea.KeyEnter))
 	var sm proto.SetModelParams
 	expect(t, d, proto.MethodSessionSetModel, &sm)
 	if sm.Provider != "other" || sm.ID != "big" || sm.Session != "a" {
 		t.Fatal(sm)
 	}
-	if !m.cur.footer.pinned || m.cur.footer.setting {
-		t.Fatal("panel closed or still applying after the reply")
+	if m.cur.footer.pinned || m.cur.footer.setting {
+		t.Fatal("panel open or still applying after the reply")
 	}
-	// ←/→ step the thinking level.
-	press(t, m, key(tea.KeyRight))
+	mustNotContain(t, m, "Thinking")
+	// ←/→ step the thinking level and keep the panel open.
+	press(t, m, key('l', tea.ModCtrl), key(tea.KeyRight))
 	var st proto.SetThinkingParams
 	expect(t, d, proto.MethodSessionSetThinking, &st)
 	if st.Level != "high" {

@@ -480,7 +480,8 @@ func (m *Model) toggleFooterScope(t *tab) tea.Cmd {
 	return nil
 }
 
-// footerMove moves the cursor (direction ±1) or applies it (0).
+// footerMove moves the cursor (direction ±1) or applies it and closes the
+// panel (0). A choice that cannot be applied right now keeps the panel open.
 func (m *Model) footerMove(t *tab, direction int) tea.Cmd {
 	f := &t.footer
 	if f.loading || f.setting {
@@ -493,7 +494,12 @@ func (m *Model) footerMove(t *tab, direction int) tea.Cmd {
 		return nil
 	}
 	if direction == 0 {
-		return m.applyModel(t, opts[i])
+		if t.sending || t.creating {
+			return nil
+		}
+		cmd := m.applyModel(t, opts[i])
+		m.dismissFooter(t)
+		return cmd
 	}
 	for i += direction; i >= 0 && i < len(opts); i += direction {
 		if opts[i].heading {
