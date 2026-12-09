@@ -113,7 +113,9 @@ func TestDirectLargeNativeBurstSurvivesSlowConsumer(t *testing.T) {
 	for _, mib := range []int{6, 20} {
 		t.Run(fmt.Sprint(mib), func(t *testing.T) {
 			c := largeNativeClient(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			// Generous: the race detector on a small CI runner needs well over
+			// ten seconds for the 20 MiB case. The test is about survival, not speed.
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
 			reply := make(chan error, 1)
 			go func() { _, err := c.Call(ctx, map[string]any{"type": "burst", "MiB": mib}); reply <- err }()
