@@ -66,7 +66,8 @@ func mention(text string, cursor int) (start int, query string, ok bool) {
 	for i > 0 && !unicode.IsSpace(r[i-1]) {
 		i--
 	}
-	if i >= len(r) || r[i] != '@' {
+	// i == cursor: the caret sits before the token ("a |@b"), not in it.
+	if i >= cursor || r[i] != '@' {
 		return 0, "", false
 	}
 	return i, string(r[i+1 : cursor]), true
