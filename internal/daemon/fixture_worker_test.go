@@ -46,12 +46,11 @@ func TestFixtureWorkerBatch(t *testing.T) {
 	a.events = nil
 	id := a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"})
 
+	// The fixture runs the batch in the background like a real Pi, so the
+	// prompt is acknowledged first; follow patches until the item finishes.
 	var running *workerDetails
-	applied := 0
-	for {
-		if _, done := a.replies[id]; done {
-			break
-		}
+	applied, finished := 0, false
+	for !finished {
 		a.read()
 		for ; applied < len(a.events); applied++ {
 			ev := a.events[applied]
@@ -71,6 +70,9 @@ func TestFixtureWorkerBatch(t *testing.T) {
 					t.Fatalf("running details: %v %s", err, it.Details)
 				}
 				running = &d
+			}
+			if it, ok := toolItem(s.Items, "worker"); ok && !it.Running && it.HasResult {
+				finished = true
 			}
 		}
 	}

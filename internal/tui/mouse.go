@@ -81,8 +81,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		t.comp.index = l.compFirst + y - l.compY
 		return m.acceptCompletion(t)
 	}
-	if m.toolInspectClick(v.X, v.Y) {
-		return nil
+	if cmd, ok := m.toolInspectClick(v.X, v.Y); ok {
+		return cmd
 	}
 	if y >= l.bodyTop && y < l.bodyTop+l.bodyHeight {
 		row := t.offset + y - l.bodyTop

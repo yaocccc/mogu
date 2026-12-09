@@ -167,6 +167,34 @@ Use `value` for `select`, `input` and `editor`, `confirmed` (`true`/`false`) for
 - Dropping the connection is not an unsubscribe. Running sessions wait for the idle timeout, so a client can reconnect, call `session.open` again with the file, and subscribe.
 - The `session.closed` event means the handle is gone (for example the session was deleted). If a later request returns `not_found`, open the session again by its file.
 
+### 7. Worker task conversations
+
+A Worker tool item (`toolName` `worker`, `details.kind` `worker-ui`) lists its tasks in `details.tasks`; a task that saved a recording has `transcript: {"version":1,"id":"<uuid>"}`. `session.workerTranscript` returns that task's own conversation as ordinary display items, the same `view.Item` blocks as the session transcript (the history the task inherited from its fork is left out). Address the task by recording id, or by the Worker item's `toolId` and the task's `index`:
+
+```json
+{"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
+{"id":11,"method":"session.workerTranscript","params":{"session":"X5ND…","toolId":"call_1","task":0,"revision":42}}
+```
+
+The result has `id`, `revision`, `items` (absent when empty), `omitted` (leading items left out to keep a reply below about 8 MiB), `model` (the task's model, such as `provider/id`), `busy` (the task is producing records), `ended` (no further records are expected), `status` (the recording's terminal status as Worker reports it) and `incomplete`, `reason`, `error` (see below).
+
+- **Polling.** While `ended` is `false`, ask again (for example every 500 ms) with the last `revision`. If nothing changed the reply is only `{"id","revision","unchanged":true}` plus the current `busy` and `ended`. Revisions are unique within one daemon run. All clients share one read of a recording, at most about four reads a second; a finished recording is not read again.
+- **Only the session's own recordings.** The daemon accepts only recording ids that a Worker item in the session's current transcript declares; any other id is `not_found`. Clients never send or receive file paths: the daemon reads recordings through the running agent's extension bridge (`worker.transcript` of the optional Worker and pi-ui extensions), never from disk.
+- **No agent is started.** Without a running agent the request fails, and a recording read earlier is dropped once its agent stops.
+- **Incomplete recordings.** `incomplete:true` means the recording ended without a complete terminal record, the task ended without one, or a read failed after content was shown. Only in the last case `reason` is set (one of the reasons below); `error` is the backend's untranslated detail, if any.
+
+Failures use code `unavailable` and a machine-readable `reason` in the error object, for example `{"code":"unavailable","message":"…","reason":"missing"}`. Use `reason` to explain the cause in your own language; `message` is an untranslated detail:
+
+| `reason` | Meaning |
+| --- | --- |
+| `not_live` | The session has no running agent; nothing was started |
+| `unsupported` | The agent lacks the extension bridge or the Worker reader |
+| `not_recorded` | The task saved no recording (only when addressed by `toolId` and `task`) |
+| `missing` | The recording is gone or was cleaned up |
+| `denied` | The agent may not read the recording |
+| `invalid` | The descriptor, the reply or the records are malformed |
+| `failed` | The read failed or timed out; asking again retries after about 2 s |
+
 ## Other subscriptions and data
 
 These do not need a session:
@@ -192,6 +220,7 @@ Ignore any of these if your client does not need them. A script that only sends 
 | `unknown` | **The outcome is unknown** (timeout, agent exited) | **Never retry automatically**: the action may already have happened. Let the user decide |
 | `internal` | Daemon bug | Report it |
 | `shutting_down` | The daemon is stopping | Reconnect later |
+| `unavailable` | The requested data cannot be provided; the error's optional `reason` says why (see [Worker task conversations](#7-worker-task-conversations)) | Explain `reason`; do not treat it as a failed action |
 
 ## Compatibility
 

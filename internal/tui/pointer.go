@@ -93,9 +93,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		}
 		return pointerText
 	}
-	// The tool inspector: only its close button is a target.
+	// The tool inspector: its buttons and, in a recording, its blocks.
 	if m.inspectorContains(x, y) {
-		if m.inspectorCloseTarget(x, y) {
+		if m.inspectorPointer(x, y) {
 			return pointerHand
 		}
 		return pointerText
@@ -109,6 +109,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerHand
 	}
 	if _, rect, ok := m.toolInspectBlock(x, y); ok && rect.contains(x, y) {
+		return pointerHand
+	}
+	if _, ok := m.taskRowAt(x, y); ok {
 		return pointerHand
 	}
 	if t := m.current(); m.showDashboard(t) {

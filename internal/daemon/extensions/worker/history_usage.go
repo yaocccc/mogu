@@ -1,6 +1,6 @@
-// Package worker reads the final statistics the optional Worker tool saved in
-// transcripts (ported from pi-goui internal/extensions/worker). Only the
-// history usage reader is ported; Mogu has no Worker panel.
+// Package worker reads what the optional Worker tool saved: the final
+// statistics in transcripts and, through the Pi extension bridge, each task's
+// own recording (ported from pi-goui internal/extensions/worker).
 package worker
 
 import (

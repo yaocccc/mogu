@@ -593,3 +593,49 @@ func TestSessionForcedCloseStaysUncertain(t *testing.T) {
 		t.Fatalf("shutdown diagnosis lost: %+v", v)
 	}
 }
+
+// A writer starting Pi republishes its claim while other sessions are being
+// acquired; their claim scans must never see the replacement mid-check and
+// reject the registry as unsafe.
+func TestSessionClaimUpdatesDoNotRaceOtherAcquires(t *testing.T) {
+	agent, path := sessionFixture(t)
+	l, err := AcquireSession(agent, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			l.mu.Lock()
+			err := l.republishLocked()
+			l.mu.Unlock()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	dir := filepath.Dir(path)
+	for i := range 300 {
+		other, err := AcquireSession(agent, filepath.Join(dir, "other-"+strings.Repeat("x", i%7)+".jsonl"))
+		if err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("acquire %d: %v", i, err)
+		}
+		if err = other.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+}

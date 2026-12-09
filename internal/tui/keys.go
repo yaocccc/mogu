@@ -110,9 +110,14 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if cmd, ok := m.footerKey(t, match, k.Code == tea.KeyEscape); ok {
 		return cmd
 	}
-	// Esc closes the tool inspector before any other use (pi-goui keys.go).
+	// Esc leaves the tool inspector (a nested page first) before any other
+	// use (pi-goui keys.go).
 	if k.Code == tea.KeyEscape && !m.sideFocus && m.inspectorOpen() {
-		m.closeInspector()
+		m.backInspector()
+		return nil
+	}
+	// Thinking and tool expansion act on an open recording under the pointer.
+	if !m.sideFocus && m.inspectorToggle(match) {
 		return nil
 	}
 	// Global keys work from the sidebar and the editor.

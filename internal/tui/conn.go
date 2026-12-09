@@ -164,6 +164,7 @@ func (m *Model) disconnected() tea.Cmd {
 	m.dropModals(func(p *popup) bool { return true })
 	m.answered = map[string]bool{}
 	m.fastSetting = false
+	m.workerDisconnected()
 	uncertain := false
 	for _, t := range m.tabs {
 		// Replies of the old connection never arrive: the panel starts over.

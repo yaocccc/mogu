@@ -48,6 +48,12 @@ func WorkerTask(item view.Item, key string) (view.Item, string, bool) {
 	return detail.WorkerTaskResult(item, key)
 }
 
+// WorkerTaskIndex is the index that addresses the recording of the task with
+// key (proto.WorkerTranscriptParams.Task); false for legacy batches.
+func WorkerTaskIndex(item view.Item, key string) (int, bool) {
+	return detail.WorkerTaskIndex(item, key)
+}
+
 // WorkerTaskSummary renders the brief detail page of one Worker task from the
 // batch item's details alone; reason says why no full transcript is shown.
 // item is a task resolved by WorkerTask.

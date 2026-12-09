@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -347,7 +348,7 @@ func TestToolInspectorWorkerTask(t *testing.T) {
 		t.Fatalf("task not inspected: %+v", m.inspector)
 	}
 	s = screen(m)
-	if !strings.Contains(s, m.workerTaskReason()) || !strings.Contains(s, "Port cards") {
+	if !strings.Contains(s, m.workerReasonText(proto.WorkerTranscriptNotRecorded)) || !strings.Contains(s, "Port cards") {
 		t.Fatalf("task summary:\n%s", s)
 	}
 	// The task vanishes with a reloaded batch: the pane closes.

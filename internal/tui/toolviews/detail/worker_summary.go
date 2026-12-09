@@ -67,3 +67,29 @@ func WorkerTaskSummaryRows(item view.Item, reason string, theme config.Theme, wi
 	rows = append(rows, line(clean(reason), theme.Muted, max(1, width))...)
 	return append(rows, renderResult(brief, theme, width)...)
 }
+
+// WorkerTaskIndex is the native index (details.tasks[].index) of the task
+// with key in an authoritative Worker batch, or its position when the task
+// has none; daemons address task recordings by it.
+func WorkerTaskIndex(item view.Item, key string) (int, bool) {
+	if key == "" || toolName(item.ToolName) != "worker" {
+		return 0, false
+	}
+	s := ReadWorkerSnapshot(item)
+	if !s.Authoritative {
+		return 0, false
+	}
+	s.ResolveKeys()
+	for _, slot := range s.Tasks {
+		if slot.Key != key {
+			continue
+		}
+		if n, ok := slot.Input["index"].(json.Number); ok {
+			if v, err := n.Int64(); err == nil && v >= 0 {
+				return int(v), true
+			}
+		}
+		return slot.Position, true
+	}
+	return 0, false
+}

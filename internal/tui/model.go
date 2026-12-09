@@ -120,6 +120,7 @@ type Model struct {
 	// the generic views. inspector is the open tool details pane.
 	tools     *render.ToolViews
 	inspector toolInspector
+	workerGen uint64 // last Worker task page (worker_page.go)
 
 	modals   []*popup
 	answered map[string]bool // dialog keys answered locally, awaiting the patch
@@ -205,6 +206,9 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 			}
 		}
 	}
+	if w := m.inspector.worker; w.conversation() && w.busy && len(w.doc.ActivityRows) > 0 && m.inspectorOpen() {
+		return true, frameEvery
+	}
 	if m.dashboardPulsing() {
 		return true, frameEvery
 	}
@@ -235,7 +239,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
 	// The dashboard subscription follows what is on screen after every
 	// message (dashboard.go); tests drive m.update and reconcile explicitly.
-	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.updatePointer())
+	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.ensureWorkerPoll(), m.updatePointer())
 }
 
 // update handles one message, then loads what an open model panel lacks.
@@ -253,6 +257,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		for _, t := range m.tabs {
 			t.dirty = true
 		}
+	case workerPollMsg:
+		return m.workerPoll(v)
 	case tickMsg:
 		m.ticking = false
 		m.frame++

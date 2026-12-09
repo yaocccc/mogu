@@ -1,0 +1,144 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+)
+
+const fixtureID = "00000000-0000-4000-8000-0000000000aa"
+
+func records(lines ...string) []json.RawMessage {
+	out := make([]json.RawMessage, len(lines))
+	for i, l := range lines {
+		out[i] = json.RawMessage(l)
+	}
+	return out
+}
+
+var (
+	header = `{"type":"worker_transcript_header","version":1,"id":"` + fixtureID + `","cwd":"/w","entries":[` +
+		`{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"INHERITED"}],"timestamp":1}}]}`
+	start = `{"type":"agent_start"}`
+	user  = `{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"CHILD_PROMPT"}],"timestamp":2}}`
+	delta = func(s string) string {
+		return `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"` + s + `"}}`
+	}
+	reply = `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"CHILD_DONE"}],"timestamp":3,"stopReason":"stop"}}`
+	end   = `{"type":"worker_transcript_end","status":"completed","complete":true}`
+)
+
+func text(r *Replay) string {
+	var b strings.Builder
+	for _, it := range r.View().Items {
+		b.WriteString(it.Role + ":" + it.Text + "|")
+	}
+	return b.String()
+}
+
+func TestReplayLiveAndEnd(t *testing.T) {
+	d := Transcript{Version: 1, ID: fixtureID}
+	var r Replay
+	r.Apply(ReplayRead{Descriptor: d, Batch: Batch{Reset: true, Records: records(header, start, user, delta("CHILD_"), delta("PART"))}})
+	if got := text(&r); strings.Contains(got, "INHERITED") || !strings.Contains(got, "user:CHILD_PROMPT") || !strings.Contains(got, "CHILD_PART") {
+		t.Fatalf("live view: %s", got)
+	}
+	if !r.Busy() || r.Stopped {
+		t.Fatal("live recording not busy")
+	}
+	r.Apply(ReplayRead{Descriptor: d, Batch: Batch{Records: records(reply, `{"type":"agent_end"}`, end)}})
+	if got := text(&r); !strings.Contains(got, "assistant:CHILD_DONE") || r.Busy() || !r.Stopped || r.Status != "completed" || r.Incomplete {
+		t.Fatalf("ended: %s %+v", got, r)
+	}
+}
+
+func TestReplayIncompleteAndInvalid(t *testing.T) {
+	d := Transcript{Version: 1, ID: fixtureID}
+	var r Replay
+	r.Apply(ReplayRead{Descriptor: d, Batch: Batch{Reset: true, Records: records(header, start, user, `{"type":"worker_transcript_end","status":"failed","complete":false,"error":"CRASH"}`)}})
+	if !r.Stopped || !r.Incomplete || r.Detail != "CRASH" || r.Status != "failed" {
+		t.Fatalf("incomplete end: %+v", r)
+	}
+
+	// A replacement without a header keeps the readable recording.
+	var k Replay
+	k.Apply(ReplayRead{Descriptor: d, Batch: Batch{Reset: true, Records: records(header, start, user)}})
+	k.Apply(ReplayRead{Descriptor: d, Batch: Batch{Reset: true, Records: records(user)}})
+	if !strings.Contains(text(&k), "CHILD_PROMPT") || !k.Incomplete || !errors.Is(k.Err, ErrInvalid) || k.Busy() {
+		t.Fatalf("bad replacement: %s %+v", text(&k), k)
+	}
+
+	// A task that ended without a terminal record stops as incomplete.
+	var e Replay
+	e.Apply(ReplayRead{Descriptor: d, Batch: Batch{Reset: true, Records: records(header, start, user)}})
+	e.Apply(ReplayRead{Descriptor: d, TaskEnded: true})
+	if !e.Stopped || !e.Incomplete || e.Busy() {
+		t.Fatalf("task ended: %+v", e)
+	}
+}
+
+func TestEventBatchCoalescesDeltas(t *testing.T) {
+	out := eventBatch(records(start, delta("a"), delta("b"), delta("c"), user, delta("d")))
+	if len(out) != 4 || !strings.Contains(string(out[1]), `"delta":"abc"`) || string(out[3]) != delta("d") {
+		t.Fatalf("%s", out)
+	}
+}
+
+type fakeClient struct {
+	raw json.RawMessage
+	err error
+	got any
+}
+
+func (f *fakeClient) CallExtension(_ context.Context, method string, params any) (json.RawMessage, error) {
+	if method != "worker.transcript" {
+		return nil, errors.New("unexpected method " + method)
+	}
+	f.got = params
+	return f.raw, f.err
+}
+
+func TestCursorReadValidatesAndClassifies(t *testing.T) {
+	d := Transcript{Version: 1, ID: fixtureID}
+	c := &fakeClient{raw: json.RawMessage(`{"cursor":"` + fixtureID + `","reset":true,"records":[` + header + `],"more":true,"partial":true}`)}
+	next, batch, err := Cursor{}.Read(t.Context(), c, d)
+	if err != nil || !batch.Reset || !batch.More || len(batch.Records) != 1 || !next.Partial() {
+		t.Fatalf("read: %+v %v", batch, err)
+	}
+	if b, _ := json.Marshal(c.got); strings.Contains(string(b), "/") {
+		t.Fatalf("request carries a path: %s", b)
+	}
+	for _, raw := range []string{`{"cursor":"x","records":[]}`, `{"cursor":"` + fixtureID + `","records":[{"no":"type"}]}`, `[]`} {
+		c.raw = json.RawMessage(raw)
+		if _, _, err := (Cursor{}).Read(t.Context(), c, d); Reason(err) != ReasonInvalid {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
+	if _, _, err := (Cursor{}).Read(t.Context(), c, Transcript{Version: 1, ID: "../x"}); Reason(err) != ReasonInvalid {
+		t.Fatal(err)
+	}
+	for code, want := range map[string]string{"transcript-not-found": ReasonMissing, "transcript-permission": ReasonDenied, "invalid-transcript": ReasonInvalid, "unavailable": ReasonUnsupported, "transcript-read-failed": ReasonFailed} {
+		c.raw, c.err = nil, &rpc.ExtensionError{Code: code, Message: code}
+		if _, _, err := (Cursor{}).Read(t.Context(), c, d); Reason(err) != want {
+			t.Fatalf("%s: %s", code, Reason(err))
+		}
+	}
+	if Reason(rpc.ErrExtensionUnavailable) != ReasonUnsupported || Reason(context.DeadlineExceeded) != ReasonFailed {
+		t.Fatal("bridge errors")
+	}
+}
+
+func TestTasks(t *testing.T) {
+	details := json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"status":"running","modelId":"p/m","transcript":{"version":1,"id":"` + fixtureID + `"}},{"index":1,"status":"completed"},{"index":2,"transcript":{"version":1,"id":"../../x"}}]}`)
+	ts := Tasks("worker", details)
+	if len(ts) != 3 || ts[0].Transcript == nil || ts[0].ModelID != "p/m" || ts[1].Transcript != nil || ts[1].Malformed || !ts[2].Malformed {
+		t.Fatalf("%+v", ts)
+	}
+	if Tasks("bash", details) != nil || Tasks("worker", json.RawMessage(`{"kind":"other","tasks":[{}]}`)) != nil {
+		t.Fatal("non-worker data")
+	}
+}

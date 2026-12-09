@@ -67,6 +67,9 @@ type Frame struct {
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Reason optionally refines Code with a machine-readable cause, so a
+	// client can explain it in its own language (e.g. WorkerTranscript*).
+	Reason string `json:"reason,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -81,6 +84,7 @@ const (
 	CodeUnknown       = "unknown"   // outcome unknown (timeout/EOF); never retried automatically
 	CodeInternal      = "internal"
 	CodeShuttingDown  = "shutting_down"
+	CodeUnavailable   = "unavailable" // the data cannot be provided; Error.Reason says why
 )
 
 // Methods. The comment names the params and result types; "-" means an empty
@@ -161,6 +165,8 @@ const (
 	MethodSessionSetThinking    = "session.setThinking"    // SetThinkingParams -> -
 	MethodSessionCommands       = "session.commands"       // SessionRef -> CommandsResult
 	MethodSessionDialog         = "session.dialog"         // DialogResponse -> -
+	// Read-only child conversation of one Worker task; never starts Pi.
+	MethodSessionWorkerTranscript = "session.workerTranscript" // WorkerTranscriptParams -> WorkerTranscript
 )
 
 // Events pushed by the daemon.
@@ -548,6 +554,58 @@ type ThinkingLevelsResult struct {
 	Levels  []string `json:"levels"`
 	Current string   `json:"current"`
 }
+
+// WorkerTranscriptParams addresses one Worker task recording of a running
+// session, either by its descriptor ID (details.tasks[].transcript.id of a
+// Worker tool item in the session's transcript) or by ToolID (the item's
+// ToolID) and Task (details.tasks[].index). Only recordings declared by the
+// session's current transcript are served; no path is ever accepted.
+type WorkerTranscriptParams struct {
+	Session string `json:"session"`
+	ID      string `json:"id,omitempty"`
+	ToolID  string `json:"toolId,omitempty"`
+	Task    *int   `json:"task,omitempty"`
+	// Revision is the last one the client holds; 0 asks for everything.
+	Revision uint64 `json:"revision,omitempty"`
+}
+
+// WorkerTranscript is the task's own conversation as display items (the
+// fork's inherited history is left out). Poll with the last Revision while
+// Ended is false; an unchanged recording replies only {id, revision,
+// unchanged:true} with the current Busy and Ended. Revisions are unique
+// within one daemon run.
+type WorkerTranscript struct {
+	ID        string `json:"id"`
+	Revision  uint64 `json:"revision"`
+	Unchanged bool   `json:"unchanged,omitempty"`
+	// Items is absent when unchanged or still empty. Omitted counts leading
+	// items left out to keep the reply bounded.
+	Items   []view.Item `json:"items,omitempty"`
+	Omitted int         `json:"omitted,omitempty"`
+	Model   string      `json:"model,omitempty"`  // task model, e.g. "provider/id"
+	Busy    bool        `json:"busy"`             // the task is producing records
+	Ended   bool        `json:"ended"`            // no further records are expected
+	Status  string      `json:"status,omitempty"` // terminal status of the recording, as Worker reports it
+	// Incomplete marks a recording without a complete terminal record or
+	// whose reading failed after content was shown; Reason (a
+	// WorkerTranscript* value) is set for a failed read, Error is the
+	// backend's untranslated detail.
+	Incomplete bool   `json:"incomplete,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// Error.Reason values of session.workerTranscript (Code CodeUnavailable),
+// also used in WorkerTranscript.Reason.
+const (
+	WorkerTranscriptNotLive     = "not_live"     // the session has no running Pi; nothing was started
+	WorkerTranscriptUnsupported = "unsupported"  // Pi lacks the extension bridge or the Worker reader
+	WorkerTranscriptNotRecorded = "not_recorded" // the task saved no recording
+	WorkerTranscriptMissing     = "missing"      // the recording is gone or was cleaned up
+	WorkerTranscriptDenied      = "denied"       // the backend may not read the recording
+	WorkerTranscriptInvalid     = "invalid"      // malformed descriptor, response or records
+	WorkerTranscriptFailed      = "failed"       // the read failed or timed out
+)
 
 type SetThinkingParams struct {
 	Session string `json:"session"`

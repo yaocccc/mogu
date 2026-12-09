@@ -145,11 +145,11 @@ func TestWorkerTaskReasonFollowsLanguage(t *testing.T) {
 	rect := inspectTarget(t, m, true)
 	move(m, rect.x, rect.y)
 	clickCell(m, rect.x, rect.y)
-	if !m.inspectorOpen() || !strings.Contains(screen(m), "child-session transcript not available yet") {
+	if !m.inspectorOpen() || !strings.Contains(screen(m), "This task saved no session recording") || !strings.Contains(screen(m), "Brief details · Port cards") {
 		t.Fatalf("en task page\n%s", screen(m))
 	}
 	m.setLanguage(i18n.Chinese)
-	if !strings.Contains(screen(m), "子会话记录暂不可用") {
+	if !strings.Contains(screen(m), "该任务未保存会话记录") || !strings.Contains(screen(m), "简要详情 · Port cards") {
 		t.Fatalf("zh task page\n%s", screen(m))
 	}
 }

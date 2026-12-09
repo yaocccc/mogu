@@ -155,7 +155,9 @@ On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-sc
 
 Expand a tool card (click its header, or press `Ctrl+O` for all cards), then hover just inside its upper-right corner and click `View ↗`. Scroll inside the inspector to read the full result without losing your place in the conversation. Press `Esc` or click `Close ×` to return. On narrow terminals the inspector uses the whole screen.
 
-Worker batches show each task’s status, activity, usage and result as updates arrive. Hover the right end of a **task row**, rather than the batch header, to inspect that task’s summary. Full child-session transcripts are not available here.
+Worker batches show each task’s status, activity, usage and result as updates arrive. Click a **task row** (anywhere on it, or `View ↗` at its right end; the batch header has no button) to open that task’s own conversation in the inspector, read-only: titled `Read-only · <task>`, rendered like the main session (Markdown, thinking, tool cards), with a status line such as `Live · read-only · <model>`. While the task runs it updates about every half second and follows the end; scroll up to stop following, scroll back to the end to follow again. With the pointer over the pane (or on a narrow screen), `Ctrl+O` and `Ctrl+T` expand tool cards and show thinking in the recording only, not in the main session; click a block to fold it. `View ↗` on a tool card in the recording opens it on a nested page: `Esc` or `← Back` returns, and `Esc` on the task page closes the inspector, leaving your place and draft in the main session as they were. Leading items of a very long recording are left out with a note; a recording without a complete end shows “Incomplete recording” with the original error at its end.
+
+Reading a recording needs the session’s Pi to be running with the Worker and pi-ui extensions (the daemon reads it through Pi and never starts Pi for it). Otherwise, or when the task saved no recording or it is missing, unreadable or invalid, the page falls back to `Brief details · <task>`, built from the batch card, with the reason. Recordings of Worker tasks inside a recording only have the brief page.
 
 ### Key bindings
 
@@ -296,7 +298,7 @@ mogu_daemon_stop
 ## Known limitations
 
 - Pi is the only backend; tested on Linux only.
-- Not implemented yet: embedded terminal, image attachments and previews, full Worker transcript panel and third-party card plugins, text selection and copy, external editor (`Ctrl+G`).
+- Not implemented yet: embedded terminal, image attachments and previews, third-party card plugins, text selection and copy, external editor (`Ctrl+G`).
 - No built-in TLS; remote access needs your own tunnel or reverse proxy.
 - Plan usage depends on non-public endpoints and may break.
 

@@ -527,7 +527,7 @@ func (l *SessionLease) attach(cmd *exec.Cmd) error {
 	defer l.mu.Unlock()
 	l.claim.Unclean = true
 	l.claim.Reason = ""
-	if err := publishSessionClaim(l.root, l.key, l.claim); err != nil {
+	if err := l.republishLocked(); err != nil {
 		return err
 	}
 	cmd.ExtraFiles = append(cmd.ExtraFiles, l.file)
@@ -538,6 +538,19 @@ func (l *SessionLease) started(pid int) error {
 	defer l.mu.Unlock()
 	l.spawned = true
 	l.claim.LauncherPID, l.claim.LauncherBirth = pid, processBirth(pid)
+	return l.republishLocked()
+}
+
+// republishLocked replaces the lease's claim under the registry guard, like
+// every other registry mutation. Readers (probeClaims of another session)
+// open a claim and then confirm the path still names that inode; an
+// unguarded rename in between made them reject the registry as unsafe.
+func (l *SessionLease) republishLocked() error {
+	guard, err := registryGuard(l.root)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
 	return publishSessionClaim(l.root, l.key, l.claim)
 }
 func (l *SessionLease) finish(clean bool, reason string) error {

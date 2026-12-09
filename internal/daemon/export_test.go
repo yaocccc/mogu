@@ -48,6 +48,13 @@ func SetUsage(rt http.RoundTripper, interval time.Duration) (restore func()) {
 	return func() { usageTransport, usagePollInterval = oldRT, oldInterval }
 }
 
+// SetWorkerTranscriptTimeout shortens Worker recording reads.
+func SetWorkerTranscriptTimeout(d time.Duration) (restore func()) {
+	old := workerTranscriptTimeout
+	workerTranscriptTimeout = d
+	return func() { workerTranscriptTimeout = old }
+}
+
 // SetFastTimeout shortens Codex mode calls (outcome-unknown tests).
 func SetFastTimeout(d time.Duration) (restore func()) {
 	old := fastTimeout

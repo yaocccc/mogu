@@ -65,6 +65,7 @@ type handle struct {
 	gitAsked     uint64 // requestGit sequence
 	gitSeen      uint64 // sequence of the applied git status
 	fast         handleFast
+	transcripts  map[string]*transcriptEntry // Worker recordings by descriptor id (worker_transcript.go)
 }
 
 type refreshWaiter struct {
@@ -210,6 +211,11 @@ func (h *handle) nextAlarm() time.Time {
 			at = t
 		}
 	}
+	for _, e := range h.transcripts {
+		if t := e.used.Add(workerTranscriptIdle); !e.reading && (at.IsZero() || t.Before(at)) {
+			at = t
+		}
+	}
 	return at
 }
 
@@ -335,6 +341,7 @@ func (h *handle) idleCandidate() bool {
 }
 func (h *handle) expire() {
 	now := time.Now()
+	h.pruneTranscripts(now)
 	n := len(h.dialogs)
 	h.dialogs = slices.DeleteFunc(h.dialogs, func(d proto.Dialog) bool { return d.TimeoutMS > 0 && d.Created+int64(d.TimeoutMS) <= now.UnixMilli() })
 	if n != len(h.dialogs) {
@@ -440,6 +447,7 @@ func (h *handle) retire(why string) {
 		return
 	}
 	h.discardEmpty()
+	h.transcripts = nil
 	h.emit(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: why})
 	h.s.remove(h)
 	h.retired = true
@@ -453,6 +461,7 @@ func (h *handle) resetLive() {
 	h.fastReset(problem(proto.CodeUnknown, "Pi stopped before the command was sent; not sent"))
 	h.batches = nil
 	h.lastWrite = nil
+	h.transcripts = nil // recordings are read through this Pi only
 	h.barrierErr = nil
 	h.dialogs = nil
 	h.statuses = nil

@@ -167,6 +167,34 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 - 断开连接不等于退订。运行中的会话会等待空闲时限，客户端可以重连，再用文件调用 `session.open` 并订阅。
 - `session.closed` 事件表示句柄已失效（例如会话被删除）。之后若请求返回 `not_found`，按文件重新打开会话。
 
+### 7. Worker 任务会话
+
+Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）在 `details.tasks` 中列出任务；保存了记录的任务带 `transcript: {"version":1,"id":"<uuid>"}`。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。可以用记录 id，或用 Worker 工具项的 `toolId` 加任务的 `index` 指定任务：
+
+```json
+{"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
+{"id":11,"method":"session.workerTranscript","params":{"session":"X5ND…","toolId":"call_1","task":0,"revision":42}}
+```
+
+结果包含 `id`、`revision`、`items`（为空时省略）、`omitted`（为使单次回复不超过约 8 MiB 而省略的开头项数）、`model`（任务模型，如 `provider/id`）、`busy`（任务仍在产生记录）、`ended`（不会再有新记录）、`status`（Worker 报告的记录终止状态），以及 `incomplete`、`reason`、`error`（见下文）。
+
+- **轮询**。`ended` 为 `false` 时，用上次的 `revision` 再次请求（例如每 500 ms）。没有变化时只回复 `{"id","revision","unchanged":true}` 以及当前的 `busy` 与 `ended`。`revision` 在同一次 daemon 运行内唯一。所有客户端共享同一份读取，每条记录每秒最多读约四次；已结束的记录不再重复读取。
+- **只限本会话的记录**。daemon 只接受本会话当前记录中某个 Worker 工具项声明过的记录 id，其他 id 返回 `not_found`。客户端不会发送也不会收到任何文件路径：daemon 通过运行中 agent 的扩展桥（可选 Worker 与 pi-ui 扩展提供的 `worker.transcript`）读取记录，从不直接读磁盘。
+- **不会启动 agent**。没有运行中的 agent 时请求失败；agent 停止后，之前读取的记录也会被丢弃。
+- **不完整的记录**。`incomplete:true` 表示记录结束时没有完整的终止记录、任务结束却没有终止记录，或已有内容后读取失败。只有最后一种情况会设置 `reason`（下表之一）；`error` 是后端未翻译的详情（如有）。
+
+失败时错误码为 `unavailable`，错误对象中带机器可读的 `reason`，例如 `{"code":"unavailable","message":"…","reason":"missing"}`。请根据 `reason` 用自己的语言说明原因；`message` 是未翻译的详情：
+
+| `reason` | 含义 |
+| --- | --- |
+| `not_live` | 会话没有运行中的 agent，未启动任何进程 |
+| `unsupported` | agent 缺少扩展桥或 Worker 读取能力 |
+| `not_recorded` | 该任务没有保存记录（仅在用 `toolId` 与 `task` 指定时出现） |
+| `missing` | 记录不存在或已被清理 |
+| `denied` | agent 无权读取该记录 |
+| `invalid` | 描述符、回复或记录格式无效 |
+| `failed` | 读取失败或超时；约 2 秒后再请求会重试 |
+
 ## 其他订阅与数据
 
 以下内容不需要会话：
@@ -192,6 +220,7 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 | `unknown` | **结果未知**（超时、agent 退出） | **绝不自动重试**：操作可能已经生效，交给用户决定 |
 | `internal` | daemon 内部错误 | 请报告问题 |
 | `shutting_down` | daemon 正在退出 | 稍后重连 |
+| `unavailable` | 无法提供请求的数据；错误对象中可选的 `reason` 说明原因（见 [Worker 任务会话](#7-worker-任务会话)） | 根据 `reason` 说明原因，不要当作操作失败 |
 
 ## 兼容性
 

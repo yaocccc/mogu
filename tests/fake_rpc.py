@@ -6,6 +6,7 @@ import pathlib
 import sys
 import threading
 import time
+import uuid
 
 ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 PID = os.getpid()
@@ -128,7 +129,7 @@ def slow_turn():
     SLOW.clear()
 
 
-def worker_task(index, title, status, preset, usage, activities, result=None, finished=None):
+def worker_task(index, title, status, preset, usage, activities, result=None, finished=None, transcript=None):
     # Field names follow pi-goui toolrender/cards/worker.go WorkerCardFrom and
     # cards/worker_test.go workerFixture (kind=worker-ui details).
     task = {'index': index, 'mode': 'implement', 'title': title, 'objective': title + ' objective',
@@ -138,7 +139,84 @@ def worker_task(index, title, status, preset, usage, activities, result=None, fi
         task['finishedAt'] = finished
     if result is not None:
         task['result'] = result
+    if transcript is not None:
+        task['transcript'] = {'version': 1, 'id': transcript}
     return task
+
+
+# Worker task recordings served through the bridge (worker.transcript, as the
+# pi-ui extension does). The ids are opaque; nothing is read from disk.
+# /mogu-worker: T_LIVE grows with the batch (WORKER_STAGE), T_DONE is complete.
+# /mogu-worker-broken: T_MISSING (transcript-not-found), T_INCOMPLETE (ends
+# without a complete terminal record), a task without a recording, T_INVALID
+# (invalid-transcript) and T_SLOW (replies after MOGU_TEST_TRANSCRIPT_DELAY s).
+T_LIVE = '00000000-0000-4000-8000-000000000001'
+T_DONE = '00000000-0000-4000-8000-000000000002'
+T_MISSING = '00000000-0000-4000-8000-000000000003'
+T_INCOMPLETE = '00000000-0000-4000-8000-000000000004'
+T_INVALID = '00000000-0000-4000-8000-000000000005'
+T_SLOW = '00000000-0000-4000-8000-000000000006'
+WORKER_STAGE = 0
+CURSORS = {}
+
+
+def t_msg(role, content, ts, **extra):
+    return {'role': role, 'content': content, 'timestamp': ts, **extra}
+
+
+def t_header(tid):
+    inherited = [
+        {'type': 'message', 'id': 'w0', 'parentId': None,
+         'message': t_msg('user', [{'type': 'text', 'text': 'INHERITED_PARENT_MARKER'}], 1)},
+        {'type': 'message', 'id': 'w1', 'parentId': 'w0',
+         'message': t_msg('assistant', [{'type': 'text', 'text': 'INHERITED_REPLY_MARKER'}], 2, stopReason='stop')}]
+    return {'type': 'worker_transcript_header', 'version': 1, 'id': tid, 'cwd': os.getcwd(), 'entries': inherited}
+
+
+def t_records(tid):
+    # Records available now for tid, or None when the recording does not exist.
+    head = [t_header(tid), {'type': 'agent_start'},
+            {'type': 'message_end', 'message': t_msg('user', [{'type': 'text', 'text': 'WORKER_CHILD_PROMPT ' + tid[-1]}], 10)}]
+    thinking = [{'type': 'message_update', 'assistantMessageEvent': {'type': 'thinking_delta', 'contentIndex': 0, 'delta': d}}
+                for d in ('WORKER_CHILD_', 'THINKING')]
+    call_args = {'path': 'cards.go'}
+    call = [{'type': 'message_end', 'message': t_msg('assistant', [
+                {'type': 'thinking', 'thinking': 'WORKER_CHILD_THINKING'},
+                {'type': 'text', 'text': 'WORKER_CHILD_READING'},
+                {'type': 'toolCall', 'id': 'child-read-1', 'name': 'read', 'arguments': call_args}], 11, stopReason='toolUse')},
+            {'type': 'tool_execution_start', 'toolCallId': 'child-read-1', 'toolName': 'read', 'args': call_args}]
+    result = [{'type': 'tool_execution_end', 'toolCallId': 'child-read-1', 'toolName': 'read',
+               'result': {'content': [{'type': 'text', 'text': 'WORKER_CHILD_TOOL_OUTPUT'}]}, 'isError': False},
+              {'type': 'message_end', 'message': t_msg('toolResult', [{'type': 'text', 'text': 'WORKER_CHILD_TOOL_OUTPUT'}], 12,
+                                                        toolCallId='child-read-1', toolName='read', isError=False)}]
+    final = [{'type': 'message_end', 'message': t_msg('assistant', [{'type': 'text', 'text': 'WORKER_CHILD_DONE ' + tid[-1]}], 13, stopReason='stop')},
+             {'type': 'agent_end'}]
+    if tid == T_LIVE:
+        stages = [head, head + thinking + call, head + thinking + call + result,
+                  head + thinking + call + result + final + [{'type': 'worker_transcript_end', 'status': 'completed', 'complete': True}]]
+        return stages[min(WORKER_STAGE, 3)]
+    if tid == T_DONE:
+        return head + thinking + call + result + final + [{'type': 'worker_transcript_end', 'status': 'completed', 'complete': True}]
+    if tid == T_INCOMPLETE:
+        return head + thinking + call + [{'type': 'worker_transcript_end', 'status': 'failed', 'complete': False, 'error': 'WORKER_CHILD_CRASHED'}]
+    if tid == T_SLOW:
+        return head + final + [{'type': 'worker_transcript_end', 'status': 'completed', 'complete': True}]
+    return None
+
+
+def transcript_reply(params):
+    descriptor = (params or {}).get('descriptor') or {}
+    tid = descriptor.get('id')
+    if descriptor.get('version') != 1 or tid == T_INVALID:
+        return {'error': {'code': 'invalid-transcript', 'message': 'Invalid Worker transcript header'}}
+    records = t_records(tid)
+    if records is None:
+        return {'error': {'code': 'transcript-not-found', 'message': 'Worker transcript is unavailable or expired'}}
+    previous = CURSORS.get(params.get('cursor') or '')
+    offset = previous[1] if previous and previous[0] == tid else 0
+    token = str(uuid.uuid4())
+    CURSORS[token] = (tid, len(records))
+    return {'result': {'cursor': token, 'reset': offset == 0, 'records': records[offset:], 'more': False, 'partial': False}}
 
 
 def worker_details(tasks, status, snapshot):
@@ -147,7 +225,7 @@ def worker_details(tasks, status, snapshot):
             'startedAt': 1000, 'total': len(tasks), 'completed': done, 'tasks': tasks}
 
 
-def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0):
+def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0, on_update=None, before_end=None):
     # One synthetic tool round trip: assistant tool call, execution events, a
     # persisted toolResult and a closing assistant reply.
     global BUSY
@@ -158,11 +236,15 @@ def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0)
     call = entry('assistant', [{'type': 'toolCall', 'id': call_id, 'name': name, 'arguments': args}], stopReason='toolUse')
     emit({'type': 'message_end', 'message': call['message']})
     emit({'type': 'tool_execution_start', 'toolCallId': call_id, 'toolName': name, 'args': args})
-    for partial in updates:
+    for i, partial in enumerate(updates):
+        if on_update:
+            on_update(i)
         emit({'type': 'tool_execution_update', 'toolCallId': call_id, 'toolName': name, 'args': args, 'partialResult': partial})
         time.sleep(.05)
     if pause:
         time.sleep(pause)
+    if before_end:
+        before_end()
     result = {'content': [{'type': 'text', 'text': final_text}]}
     if final_details is not None:
         result['details'] = final_details
@@ -179,22 +261,40 @@ def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0)
 
 
 def worker_turn(prompt):
+    global WORKER_STAGE
     args = {'tasks': [{'mode': 'implement', 'title': 'Port worker cards', 'objective': 'Port worker cards objective'},
                       {'mode': 'implement', 'title': 'Verify inspector', 'objective': 'Verify inspector objective'}]}
     reading = [{'id': 'read-1', 'type': 'tool', 'status': 'completed', 'label': 'read', 'detail': 'worker.go'}]
-    first = [worker_task(0, 'Port worker cards', 'running', 'normal', {'input': 10, 'lastInput': 1200, 'output': 300, 'turns': 1}, reading),
-             worker_task(1, 'Verify inspector', 'queued', 'fast', {'input': 0, 'lastInput': 0, 'output': 0, 'turns': 0}, [])]
+    first = [worker_task(0, 'Port worker cards', 'running', 'normal', {'input': 10, 'lastInput': 1200, 'output': 300, 'turns': 1}, reading, transcript=T_LIVE),
+             worker_task(1, 'Verify inspector', 'queued', 'fast', {'input': 0, 'lastInput': 0, 'output': 0, 'turns': 0}, [], transcript=T_DONE)]
     second = [worker_task(0, 'Port worker cards', 'running', 'normal', {'input': 20, 'lastInput': 2400, 'output': 650, 'turns': 2},
-                          reading + [{'id': 'edit-1', 'type': 'tool', 'status': 'running', 'label': 'edit', 'detail': 'cards.go'}]),
-              worker_task(1, 'Verify inspector', 'queued', 'fast', {'input': 0, 'lastInput': 0, 'output': 0, 'turns': 0}, [])]
+                          reading + [{'id': 'edit-1', 'type': 'tool', 'status': 'running', 'label': 'edit', 'detail': 'cards.go'}], transcript=T_LIVE),
+              worker_task(1, 'Verify inspector', 'queued', 'fast', {'input': 0, 'lastInput': 0, 'output': 0, 'turns': 0}, [], transcript=T_DONE)]
     done = [worker_task(0, 'Port worker cards', 'completed', 'normal', {'input': 30, 'lastInput': 3000, 'output': 900, 'turns': 3}, reading,
-                        {'status': 'completed', 'summary': ['WORKER_TASK_ONE_DONE'], 'changed_files': [{'path': 'cards.go', 'kind': 'modified'}]}, 5000),
+                        {'status': 'completed', 'summary': ['WORKER_TASK_ONE_DONE'], 'changed_files': [{'path': 'cards.go', 'kind': 'modified'}]}, 5000, transcript=T_LIVE),
             worker_task(1, 'Verify inspector', 'completed', 'fast', {'input': 15, 'lastInput': 800, 'output': 120, 'turns': 1}, [],
                         {'status': 'completed', 'summary': ['WORKER_TASK_TWO_DONE'],
-                         'validation': [{'command': 'go test ./...', 'result': 'passed', 'details': 'fixture'}]}, 6000)]
+                         'validation': [{'command': 'go test ./...', 'result': 'passed', 'details': 'fixture'}]}, 6000, transcript=T_DONE)]
     updates = [{'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(first, 'running', 2000)},
                {'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(second, 'running', 3000)}]
-    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000), pause=1.5)
+
+    def stage(n):
+        global WORKER_STAGE
+        WORKER_STAGE = n
+
+    WORKER_STAGE = 1
+    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000), pause=1.5,
+              on_update=lambda i: stage(2 if i else 1), before_end=lambda: stage(3))
+
+
+def worker_broken_turn(prompt):
+    # Finished tasks whose recordings cannot (fully) be read; see T_*.
+    tasks = [worker_task(i, title, 'completed', 'normal', {'input': 1, 'output': 1, 'turns': 1}, [],
+                         {'status': 'completed', 'summary': [title]}, 2000, transcript=tid)
+             for i, (title, tid) in enumerate([('Missing recording', T_MISSING), ('Incomplete recording', T_INCOMPLETE),
+                                               ('No recording', None), ('Invalid recording', T_INVALID), ('Slow recording', T_SLOW)])]
+    tool_turn(prompt, 'worker', {'tasks': [{'mode': 'implement', 'title': t['title'], 'objective': t['objective']} for t in tasks]},
+              [], 'WORKER_BROKEN_DONE', worker_details(tasks, 'completed', 2000))
 
 
 def big_turn(prompt):
@@ -281,6 +381,22 @@ try:
             mode = os.getenv('MOGU_TEST_BRIDGE')
             if mode == 'unavailable':
                 reply = {'error': {'code': 'unavailable', 'message': 'no activity certificate'}}
+            elif request.get('method') == 'worker.transcript':
+                reply = transcript_reply(request.get('params'))
+                if (request.get('params') or {}).get('descriptor', {}).get('id') == T_SLOW:
+                    # Answer late, after the caller gave up; never a user notice.
+                    def late(message=json.dumps(dict(id=request['id'], **reply))):
+                        time.sleep(float(os.getenv('MOGU_TEST_TRANSCRIPT_DELAY', '0')))
+                        emit({'type': 'extension_ui_request', 'method': 'notify', 'message': 'pi-ui:rpc:v1:' + message})
+                    threading.Thread(target=late, daemon=True).start()
+                    emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': {'disposition': 'handled'}})
+                    continue
+            elif mode == 'worker' and request.get('method') != 'session.activity':
+                # Like the real bridge: unregistered methods are unavailable.
+                reply = {'error': {'code': 'unavailable', 'message': 'Extension method unavailable: ' + str(request.get('method'))}}
+            elif mode == 'worker':
+                # A bridge that certifies the fixture's real activity.
+                reply = {'result': {'version': 1, 'idle': not BUSY, 'reasons': [] if not BUSY else ['fixture run']}}
             elif mode == 'malformed':
                 reply = {'result': {'version': 1, 'idle': True}}
             else:
@@ -340,11 +456,18 @@ try:
             emit({'type': 'message_end', 'message': user['message']})
             threading.Thread(target=slow_turn, daemon=True).start()
             data = {'disposition': 'handled'}
-        elif typ == 'prompt' and c['message'] in ('/mogu-worker', '/mogu-big'):
+        elif typ == 'prompt' and c['message'] == '/mogu-worker':
             # A Worker batch (two kind=worker-ui updates, ~1.5 s running, final
-            # snapshot) or a 300-line bash result; then a normal reply.
+            # snapshot), then a normal reply. It runs in a thread like a real
+            # Pi, so bridge calls (worker.transcript) are answered meanwhile.
             BUSY = True
-            (worker_turn if c['message'] == '/mogu-worker' else big_turn)(c['message'])
+            threading.Thread(target=worker_turn, args=(c['message'],), daemon=True).start()
+            data = {'disposition': 'handled'}
+        elif typ == 'prompt' and c['message'] in ('/mogu-worker-broken', '/mogu-big'):
+            # Finished Worker tasks with unreadable recordings, or a 300-line
+            # bash result; then a normal reply.
+            BUSY = True
+            (worker_broken_turn if c['message'] == '/mogu-worker-broken' else big_turn)(c['message'])
             data = {'disposition': 'handled'}
         elif typ == 'prompt' and SLOW.is_set() and c.get('streamingBehavior'):
             # Queued while the slow fixture runs; only acknowledged.
