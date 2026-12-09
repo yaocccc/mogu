@@ -29,7 +29,7 @@ bin/mogu
 
 Alternatively, `go install github.com/yaocccc/mogu/cmd/mogu@latest` and `go install github.com/yaocccc/mogu/cmd/mogud@latest` install both programs into `$(go env GOPATH)/bin`; run them as `mogud` and `mogu`.
 
-The daemon must be started manually; `mogu` never launches it. When no daemon is running, `mogu` prints `mogu: daemon 未运行，请先在另一个终端启动 mogud` ("daemon not running, start mogud in another terminal first") and exits with status 1. `bin/mogu --check` only checks the connection: on success it prints the `daemon.info` JSON and exits with 0.
+The daemon must be started manually; `mogu` never launches it. When no daemon is running, `mogu` asks you to start `mogud` in another terminal and exits with status 1. `bin/mogu --check` only checks the connection: on success it prints the `daemon.info` JSON and exits with 0.
 
 ### mogud flags
 
@@ -131,7 +131,7 @@ A blank draft, or a loaded session without messages, shows the Dashboard; sendin
 
 History statistics cover **all projects on the daemon host** and use the daemon's local calendar day; the worktree card queries the directory selected by that client. All clients looking at the Dashboard share one background scan and one snapshot, refreshed at most about once a minute. A client unsubscribes when it switches to a conversation, hides every history widget or disconnects; once the last subscriber leaves, no new scans start. Viewing the Dashboard never starts Pi, creates sessions or calls a model. Any client holding the token can subscribe to these cross-project statistics, so do not hand the token to untrusted clients.
 
-`/dashboard` opens the local settings: `Enter` / `Space` toggles a widget, `[` moves it up and `]` down. "欢迎语" (welcome message) is edited and saved with `Ctrl+S`; leave it empty to hide it. "恢复默认布局" (restore default layout) only resets widget order and visibility. Each device can have its own layout without changing what other clients receive.
+`/dashboard` opens the local settings: `Enter` / `Space` toggles a widget, `[` moves it up and `]` down. Edit “Welcome message…” and save it with `Ctrl+S`; leave it empty to hide it. “Restore default layout” only resets widget order and visibility. Each device can have its own layout without changing what other clients receive.
 
 ### Sidebar
 
@@ -153,7 +153,7 @@ On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-sc
 
 ### Inspect tool results
 
-Expand a tool card (click its header, or press `Ctrl+O` for all cards), then hover just inside its upper-right corner and click `查看 ↗`. Scroll inside the inspector to read the full result without losing your place in the conversation. Press `Esc` or click `关闭 ×` to return. On narrow terminals the inspector uses the whole screen.
+Expand a tool card (click its header, or press `Ctrl+O` for all cards), then hover just inside its upper-right corner and click `View ↗`. Scroll inside the inspector to read the full result without losing your place in the conversation. Press `Esc` or click `Close ×` to return. On narrow terminals the inspector uses the whole screen.
 
 Worker batches show each task’s status, activity, usage and result as updates arrive. Hover the right end of a **task row**, rather than the batch header, to inspect that task’s summary. Full child-session transcripts are not available here.
 
@@ -202,7 +202,7 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 | `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact the context |
 | `/abort` | Abort the current run |
-| `/setting` | One place for theme, sidebar position and Dashboard: `Enter` on the sidebar row flips and saves it in place, theme and Dashboard open their panels, `Esc` returns to the list (not Pi's `/settings`) |
+| `/setting` | One place for theme, sidebar position, Dashboard and language: `Enter` on the sidebar or language row switches and saves it in place (language: English ↔ 简体中文, applied at once), theme and Dashboard open their panels, `Esc` returns to the list (not Pi's `/settings`) |
 | `/theme` | Choose and save the UI theme |
 | `/dashboard` | Configure Dashboard widgets, order and welcome message |
 | `/sidebar [left\|right]` | Move the sidebar and save; without an argument, show/hide it |
@@ -221,6 +221,7 @@ Stored in the state directory of the client machine (default `~/.config/mogu/tui
   "sidebarPosition": "left",
   "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
   "dashboardWelcome": "",
+  "language": "en",
   "keybindings": {
     "app.session.new": "ctrl+n",
     "tui.input.newLine": ["ctrl+j"],
@@ -232,6 +233,7 @@ Stored in the state directory of the client machine (default `~/.config/mogu/tui
 - `theme`: built-in theme name, default `gradient-classic`; saved by `/theme`.
 - `sidebarPosition`: `left` (default) or `right`; any other value is reported at startup and treated as left. Saved by `/sidebar left|right`.
 - `dashboard`: ordered widget list; known widgets that are not listed are appended in default order. `dashboardWelcome` sets the welcome message, `""` hides it. Also editable with `/dashboard`.
+- `language`: UI language, `en` or `zh`; saved by `/setting`. When it is missing or not one of these values, the client's locale decides: the first non-empty of `LC_ALL`, `LC_MESSAGES`, `LANG` selects Chinese if its language part is `zh` (such as `zh_CN.UTF-8`), otherwise English; with none set, English. The language only changes Mogu's own client UI text. Your messages, model replies, tool output, session and project names, notices from the daemon or Pi extensions (except the known facts the daemon sends with a `code`, such as auto-naming, context compaction, hidden sensitive files and Worker/Codex settings, whose wording follows the language while names, paths and reasons stay as sent), and Pi's own command descriptions are shown as they are.
 - `keybindings`: action name → one key or a list of keys; an empty list unbinds. Action names and defaults are in [internal/tui/config/defaults.json](../internal/tui/config/defaults.json).
 
 Saving one setting keeps every other entry in the file.
@@ -266,7 +268,7 @@ To write your own client, start with the [protocol guide](protocol.md): it cover
 | `dashboard.changed` | Dashboard subscribers | Full snapshot replacement, not a delta. The subscribe response precedes later events. `revision` is only comparable within one daemon lifetime; resubscribe after reconnecting |
 | `usage.changed` | all connections | Plan quotas (full replacement) |
 | `session.patch` | subscribers | Session delta |
-| `session.notify` | subscribers | Extension notification |
+| `session.notify` | subscribers | Extension notification; known facts add optional `code`/`params` |
 | `session.editor` | subscribers | Extension sets the input text |
 | `session.closed` | subscribers | The handle is gone (session deleted, or a session without conversation stopped) |
 

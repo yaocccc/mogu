@@ -17,9 +17,9 @@ func (v *Renderer) UpdatePlan(item view.Item, args, details map[string]any) {
 		plan = args["steps"]
 	}
 	if recorded {
-		v.Heading("Plan")
+		v.Heading(v.L("Plan"))
 	} else {
-		v.Heading("Plan preview · not recorded")
+		v.Heading(v.L("Plan preview · not recorded"))
 	}
 	if steps, ok := plan.([]any); ok {
 		for i, value := range steps {
@@ -39,7 +39,7 @@ func (v *Renderer) UpdatePlan(item view.Item, args, details map[string]any) {
 			case "pending":
 				marker = "○"
 			}
-			v.Line(fmt.Sprintf("%s %d · %s", marker, i+1, status), color)
+			v.Line(fmt.Sprintf("%s %d · %s", marker, i+1, StatusLabel(v.Theme, status)), color)
 			if _, ok := step["status"].(string); ok {
 				delete(rest, "status")
 			}
@@ -56,7 +56,7 @@ func (v *Renderer) UpdatePlan(item view.Item, args, details map[string]any) {
 			}
 		}
 		if len(steps) == 0 {
-			v.Line("(empty plan)", v.Theme.Muted)
+			v.Line(v.L("(empty plan)"), v.Theme.Muted)
 		}
 	} else if recorded || plan != nil {
 		v.Value(plan, "")
@@ -69,19 +69,19 @@ func (v *Renderer) UpdatePlan(item view.Item, args, details map[string]any) {
 		delete(params, "steps")
 	}
 	if progress, ok := params["progress"]; ok {
-		v.Heading("Progress evidence · submitted")
+		v.Heading(v.L("Progress evidence · submitted"))
 		v.Value(progress, "")
 		delete(params, "progress")
 	}
 	if len(params) > 0 {
-		v.Heading("Parameters")
+		v.Heading(v.L("Parameters"))
 		v.Value(params, "")
 	}
 	activeSnapshot := details["task_status"] == "active"
-	v.Field(details, "task_status", "Task status")
-	v.Field(details, "boundary", "Completion boundary")
-	v.Field(details, "completed_step_ids", "Completed step IDs")
-	v.Field(details, "progress_recorded", "Progress recorded")
+	v.Field(details, "task_status", v.L("Task status"))
+	v.Field(details, "boundary", v.L("Completion boundary"))
+	v.Field(details, "completed_step_ids", v.L("Completed step IDs"))
+	v.Field(details, "progress_recorded", v.L("Progress recorded"))
 	// Only remove the exact machine snapshot already represented above. Advice
 	// after it, unfamiliar envelopes and extra snapshot fields stay visible.
 	text := item.Text

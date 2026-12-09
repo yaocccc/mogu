@@ -78,7 +78,7 @@ func (m *Model) dismissFooter(t *tab) {
 // and /thinking). Reopening retries a failed list and re-reads the preview.
 func (m *Model) openFooter(t *tab) tea.Cmd {
 	if t.meta().ReadOnly {
-		m.warn("只读：会话正被 " + line(t.meta().Owner) + " 写入，不能切换模型")
+		m.warn(m.tr("Read-only: "+line(t.meta().Owner)+" is writing this session; the model cannot be changed", "只读：会话正被 "+line(t.meta().Owner)+" 写入，不能切换模型"))
 		return nil
 	}
 	f := &t.footer
@@ -195,7 +195,7 @@ func (m *Model) footerFailed(r request, t *tab, e *proto.Error) {
 	case proto.MethodSessionSetModel, proto.MethodSessionSetThinking:
 		f.setting = false
 	}
-	m.fail(r.method + " 失败（" + e.Code + "）：" + e.Message)
+	m.fail(r.method + m.tr(" failed (", " 失败（") + e.Code + m.tr("): ", "）：") + e.Message)
 }
 
 // footerModels is the list the panel shows: the enabled scope by default,
@@ -644,15 +644,15 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 	loading := f.loading || (!ready && !f.failed && (f.previewing || !t.offline()))
 	switch {
 	case loading:
-		body = []string{"Loading…"}
+		body = []string{m.tr("Loading…", "正在加载…")}
 	case f.setting:
-		body = []string{"Applying selection…"}
+		body = []string{m.tr("Applying selection…", "正在应用…")}
 	case t.meta().Phase == proto.PhaseStarting:
-		body = []string{"Opening session…"}
+		body = []string{m.tr("Opening session…", "正在打开会话…")}
 	case f.failed && !t.offline():
-		body = []string{"Options unavailable"}
+		body = []string{m.tr("Options unavailable", "选项不可用")}
 	case t.offline() && len(opts) == 0:
-		body = []string{"No local model preview"}
+		body = []string{m.tr("No local model preview", "没有本地模型预览")}
 	default:
 		cursor := visibleModel(opts, f.cursor, start, count)
 		for row, o := range opts[start:min(len(opts), start+count)] {
@@ -665,7 +665,7 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 			body = append(body, prefix+ansi.Truncate(line(o.label), box.w-4-ansi.StringWidth(prefix), "…"))
 		}
 		if len(body) == 0 {
-			body = []string{"No available options"}
+			body = []string{m.tr("No available options", "没有可用选项")}
 		}
 	}
 	for len(body) < count {

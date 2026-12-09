@@ -11,7 +11,7 @@ import (
 
 func TestRoleFramesRemainCompactAndKeepOffsets(t *testing.T) {
 	items := []view.Item{{ID: "u", Role: "user", Text: "你好"}, {ID: "a", Role: "assistant", Text: "Hello"}, {ID: "s", Role: "system", Text: "Context compacted — earlier messages retained\nshort summary"}}
-	doc := Transcript(items, testTheme(), Options{Width: 60})
+	doc := Transcript(items, zhTheme(), Options{Width: 60})
 	rows := strings.Split(doc.FullText(), "\n")
 	roles := []string{"user", "assistant", "system"}
 	if len(doc.Blocks) != 3 {

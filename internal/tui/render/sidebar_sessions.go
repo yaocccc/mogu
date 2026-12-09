@@ -6,6 +6,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -149,8 +150,12 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMuted, false) }
 
 // SessionSectionTitle and NewSessionLabel use the workbench palette.
-func SessionSectionTitle() string               { return workbenchStyle("SESSIONS", workbenchText, true) }
-func NewSessionLabel(theme config.Theme) string { return SidebarHoverText("+ New session", theme) }
+func SessionSectionTitle(langs ...i18n.Language) string {
+	return workbenchStyle(optionalLanguage(langs).Text("SESSIONS", "会话"), workbenchText, true)
+}
+func NewSessionLabel(theme config.Theme) string {
+	return SidebarHoverText(tr(theme, "+ New session", "+ 新会话"), theme)
+}
 
 // Actions on the New session row.
 const (
@@ -177,8 +182,9 @@ func sidebarMoreStart(width int) int {
 
 // SidebarNewHit maps a 0-based column within the content width to the action
 // there on the New session row: "chat", "more" (the trailing cells around ⋯)
-// or "".
-func SidebarNewHit(width, column int) string {
+// or "". The hit areas are fixed cells, so the optional language (matching
+// the other sidebar layout helpers) does not move them.
+func SidebarNewHit(width, column int, _ ...i18n.Language) string {
 	if column < 0 || column >= width {
 		return ""
 	}
@@ -218,36 +224,39 @@ func sidebarHistoryRow(name string, width int, depths ...int) string {
 	return indent + workbenchStyle(fit(prefix+oneLine(name), max(0, width-len(indent))), workbenchText, false)
 }
 
-func workbenchStatus(state, accent string) (label, color string) {
+// workbenchStatus maps a session state to its label and color; unknown
+// states are shown as given.
+func workbenchStatus(state, accent string, lang i18n.Language) (label, color string) {
 	switch state {
 	case "", "idle":
-		return "idle", "116;192;133"
+		return lang.Text("idle", "空闲"), "116;192;133"
 	case ">_":
 		return state, accent
 	case "working", "running":
-		return "working", accent
+		return lang.Text("working", "运行中"), accent
 	case "blocked", "input", "ask", "waiting":
-		return "waiting", "221;190;112"
+		return lang.Text("waiting", "等待中"), "221;190;112"
 	case "done":
-		return "done", "113;181;166"
+		return lang.Text("done", "完成"), "113;181;166"
 	case "error", "fail":
-		return "error", "218;126;126"
+		return lang.Text("error", "出错"), "218;126;126"
 	default:
 		return state, workbenchMuted
 	}
 }
 
-const sessionCloseLabel = "关闭"
+func sessionCloseLabel(lang i18n.Language) string { return lang.Text("Close", "关闭") }
 
 // ActiveSessionCloseStart returns the first cell of the hover action, or -1.
-func ActiveSessionCloseStart(width int) int {
+// Pass the theme's language: the label width differs between languages.
+func ActiveSessionCloseStart(width int, langs ...i18n.Language) int {
 	if width < 10 {
 		return -1
 	}
-	return width - ansi.StringWidth(sessionCloseLabel)
+	return width - ansi.StringWidth(sessionCloseLabel(optionalLanguage(langs)))
 }
 
-func sidebarSessionCards(sessions []SessionRow, width, height int, accent string) []string {
+func sidebarSessionCards(sessions []SessionRow, width, height int, accent string, lang i18n.Language) []string {
 	if width <= 0 || height < SidebarSessionRows {
 		return nil
 	}
@@ -257,13 +266,13 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, accent string
 		gutter, gutterWidth := cardGutter(width, s.Selected, accent)
 		room := width - gutterWidth
 		headerRoom := room
-		closeAt := ActiveSessionCloseStart(width)
+		closeAt := ActiveSessionCloseStart(width, lang)
 		if s.Hovered && closeAt >= 0 {
 			headerRoom = closeAt - gutterWidth - 1
 		}
 		id := fit(oneLine(s.ID), headerRoom)
 		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
-		label, color := workbenchStatus(state, accent)
+		label, color := workbenchStatus(state, accent, lang)
 		if unread != "" {
 			label += " " + unread
 		}
@@ -272,7 +281,7 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, accent string
 		}
 		header := gutter + workbenchStyle(id, workbenchText, s.Selected) + workbenchStyle(fit(label, headerRoom-ansi.StringWidth(id)), color, false)
 		if s.Hovered && closeAt >= 0 {
-			header += strings.Repeat(" ", max(0, closeAt-ansi.StringWidth(header))) + workbenchStyle(sessionCloseLabel, workbenchMuted, false)
+			header += strings.Repeat(" ", max(0, closeAt-ansi.StringWidth(header))) + workbenchStyle(sessionCloseLabel(lang), workbenchMuted, false)
 		}
 		title := gutter + workbenchStyle(fit(oneLine(s.Name), room), workbenchText, s.Selected)
 		for _, line := range []string{header, title} {

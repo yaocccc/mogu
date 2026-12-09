@@ -12,12 +12,15 @@ func (v *renderer) line(text, color string) {
 }
 
 func (v *renderer) heading(text string) { v.line(text, v.theme.Accent) }
+
+// tr selects Mogu-owned inspector copy; tool data is never translated.
+func (v *renderer) tr(en, zh string) string { return v.theme.Language.Text(en, zh) }
 func (v *renderer) code(source, path, language string, start int) {
 	v.rows = append(v.rows, v.hooks.CodeRows(source, path, language, start, v.width, v.theme)...)
 }
 func (v *renderer) output(text string) {
 	if text != "" {
-		v.heading("Output")
+		v.heading(v.tr("Output", "输出"))
 		v.line(text, v.theme.Text)
 	}
 }
@@ -88,9 +91,9 @@ func (v *renderer) scalar(value any) string {
 		return v.hooks.Clean(x)
 	case bool:
 		if x {
-			return "yes"
+			return v.tr("yes", "是")
 		}
-		return "no"
+		return v.tr("no", "否")
 	case json.Number:
 		return string(x)
 	default:

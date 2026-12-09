@@ -8,6 +8,8 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -46,11 +48,27 @@ func TestCheckDoesNotOpenSession(t *testing.T) {
 func TestUnavailableFailsBeforeTerminal(t *testing.T) {
 	t.Setenv(proto.EnvURL, "")
 	t.Setenv(proto.EnvToken, "")
-	t.Setenv(proto.EnvStateDir, t.TempDir())
-	for _, args := range [][]string{nil, {"--check"}} {
-		var out bytes.Buffer
-		if err := run(args, &out, &out); err == nil || !strings.Contains(err.Error(), "启动 mogud") || out.Len() != 0 {
-			t.Fatal(args, err, out.String())
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_MESSAGES", "")
+	state := t.TempDir()
+	t.Setenv(proto.EnvStateDir, state)
+	expect := func(want string) {
+		t.Helper()
+		for _, args := range [][]string{nil, {"--check"}} {
+			var out bytes.Buffer
+			if err := run(args, &out, &out); err == nil || !strings.Contains(err.Error(), want) || out.Len() != 0 {
+				t.Fatal(args, err, out.String())
+			}
 		}
 	}
+	// Without a preference the client locale decides the language.
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	expect("请先在另一个终端启动 mogud")
+	t.Setenv("LANG", "en_US.UTF-8")
+	expect("start mogud in another terminal first")
+	// A saved preference wins over the locale.
+	if err := os.WriteFile(filepath.Join(state, "tui.json"), []byte(`{"language":"zh"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect("请先在另一个终端启动 mogud")
 }

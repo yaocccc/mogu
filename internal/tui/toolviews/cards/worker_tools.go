@@ -72,14 +72,14 @@ func (r *Renderer) WorkerToolRows(card WorkerCard, theme config.Theme, width int
 	indent := min(2, max(0, width-1))
 	prefix := strings.Repeat(" ", indent)
 	available := max(1, width-indent)
-	header := r.Paint("≡", theme.Muted) + " " + r.Paint("Activity", theme.Text)
+	header := r.Paint("≡", theme.Muted) + " " + r.Paint(tr(theme, "Activity", "活动"), theme.Text)
 	rows := []string{prefix + r.Fit(header, available)}
 	indent = min(4, max(0, width-1))
 	prefix = strings.Repeat(" ", indent)
 	available = min(60, max(1, width-indent))
 	shown := min(3, len(steps))
 	if hidden := total - shown; hidden > 0 {
-		rows = append(rows, prefix+r.Fit(r.Paint(fmt.Sprintf("… %d items (已折叠)", hidden), theme.Muted), available))
+		rows = append(rows, prefix+r.Fit(r.Paint(fmt.Sprintf(tr(theme, "… %d items (folded)", "… %d 项（已折叠）"), hidden), theme.Muted), available))
 	}
 	for _, step := range steps[len(steps)-shown:] {
 		if step.thinking != "" {
@@ -95,9 +95,9 @@ func (r *Renderer) WorkerToolRows(card WorkerCard, theme config.Theme, width int
 		var status string
 		switch r.String(activity, "status") {
 		case "running":
-			status = r.Paint(" (运行中…)", theme.Warning)
+			status = r.Paint(tr(theme, " (running…)", " (运行中…)"), theme.Warning)
 		case "failed":
-			status = r.Paint(" (失败)", theme.Error)
+			status = r.Paint(tr(theme, " (failed)", " (失败)"), theme.Error)
 		}
 		if contentWidth := available - ansi.StringWidth(status); contentWidth > 0 {
 			text = r.Fit(text, contentWidth) + status

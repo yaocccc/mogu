@@ -63,7 +63,7 @@ func WorkerTaskSummaryRows(item view.Item, reason string, theme config.Theme, wi
 	brief := item
 	brief.Arguments, brief.Text, brief.Images = nil, "", nil
 	brief.Details, _ = json.Marshal(map[string]any{"tasks": []any{selected}})
-	rows := line("简要详情 · 完整会话记录不可用", theme.Muted, max(1, width))
+	rows := line(Label(theme, "Brief details · full session record unavailable"), theme.Muted, max(1, width))
 	rows = append(rows, line(clean(reason), theme.Muted, max(1, width))...)
 	return append(rows, renderResult(brief, theme, width)...)
 }

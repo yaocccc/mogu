@@ -13,36 +13,40 @@ import (
 
 // keyHelp is the single list of user-facing actions; /help renders it with
 // the effective (possibly remapped) keys from tui.json.
-type keyHelp struct{ scope, action, help string }
+type keyHelp struct {
+	scope  text
+	action string
+	help   text
+}
 
 var keymap = []keyHelp{
-	{"输入", "tui.input.submit", "发送；运行中为 steer（插队）"},
-	{"输入", "app.message.followUp", "运行中追加 follow-up（本轮结束后发送）"},
-	{"输入", "tui.input.newLine", "换行"},
-	{"输入", "app.interrupt", "中止运行（补全/浮层打开时先关闭它）"},
-	{"输入", "app.clear", "清空输入；输入为空时连按两次退出客户端"},
-	{"输入", "app.message.dequeue", "取回排队消息到输入框"},
-	{"输入", "tui.select.up", "输入为空时回溯已发送消息"},
-	{"会话", "app.session.new", "在当前项目新建会话（首次发送时才创建）"},
-	{"会话", "app.session.previous", "切换到上一个已打开会话"},
-	{"会话", "app.session.next", "切换到下一个已打开会话"},
-	{"会话", "app.exit", "关闭当前标签（任务在后台继续）；只剩空草稿时退出客户端"},
-	{"会话", "mogu.session.rename", "重命名当前会话或侧栏选中项"},
-	{"模型", "app.model.select", "打开模型面板：↑↓ 选择 · Enter 应用 · Tab 启用/全部模型 · ←→ 思考档位 · Alt/Ctrl+←→ Fastmode · Esc 关闭"},
-	{"模型", "app.model.cycleForward", "切换到下一个模型"},
-	{"模型", "app.model.cycleBackward", "切换到上一个模型"},
-	{"模型", "app.thinking.cycle", "循环思考档位"},
-	{"视图", "app.thinking.toggle", "显示/隐藏思考内容"},
-	{"视图", "mogu.tools.toggle", "展开/折叠全部工具卡片"},
-	{"视图", "tui.altScreen.pageUp", "向上翻页"},
-	{"视图", "tui.altScreen.pageDown", "向下翻页"},
-	{"视图", "tui.altScreen.top", "跳到开头"},
-	{"视图", "tui.altScreen.bottom", "回到最新并跟随"},
-	{"侧栏", "mogu.sidebar.focus", "聚焦侧栏（↑↓ 选择、Enter 打开、Esc 返回）"},
-	{"侧栏", "mogu.sidebar.toggle", "显示/隐藏侧栏"},
-	{"侧栏", "mogu.session.delete", "侧栏聚焦时删除选中会话（需确认）"},
-	{"侧栏", "app.session.delete", "侧栏/恢复列表中删除选中会话"},
-	{"侧栏", "app.session.rename", "侧栏/恢复列表中重命名选中会话"},
+	{text{"Input", "输入"}, "tui.input.submit", text{"Send; while running, steer (jump the queue)", "发送；运行中为 steer（插队）"}},
+	{text{"Input", "输入"}, "app.message.followUp", text{"While running, queue a follow-up (sent after this turn)", "运行中追加 follow-up（本轮结束后发送）"}},
+	{text{"Input", "输入"}, "tui.input.newLine", text{"New line", "换行"}},
+	{text{"Input", "输入"}, "app.interrupt", text{"Abort the run (closes completion or an overlay first)", "中止运行（补全/浮层打开时先关闭它）"}},
+	{text{"Input", "输入"}, "app.clear", text{"Clear the input; press twice on an empty input to quit the client", "清空输入；输入为空时连按两次退出客户端"}},
+	{text{"Input", "输入"}, "app.message.dequeue", text{"Move queued messages back into the input", "取回排队消息到输入框"}},
+	{text{"Input", "输入"}, "tui.select.up", text{"Recall sent messages when the input is empty", "输入为空时回溯已发送消息"}},
+	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
+	{text{"Sessions", "会话"}, "app.session.previous", text{"Switch to the previous open session", "切换到上一个已打开会话"}},
+	{text{"Sessions", "会话"}, "app.session.next", text{"Switch to the next open session", "切换到下一个已打开会话"}},
+	{text{"Sessions", "会话"}, "app.exit", text{"Close the current tab (tasks continue in the background); quit when only an empty draft is left", "关闭当前标签（任务在后台继续）；只剩空草稿时退出客户端"}},
+	{text{"Sessions", "会话"}, "mogu.session.rename", text{"Rename the current session or the sidebar selection", "重命名当前会话或侧栏选中项"}},
+	{text{"Model", "模型"}, "app.model.select", text{"Open the model panel: ↑↓ select · Enter apply · Tab enabled/all models · ←→ thinking level · Alt/Ctrl+←→ Fastmode · Esc close", "打开模型面板：↑↓ 选择 · Enter 应用 · Tab 启用/全部模型 · ←→ 思考档位 · Alt/Ctrl+←→ Fastmode · Esc 关闭"}},
+	{text{"Model", "模型"}, "app.model.cycleForward", text{"Switch to the next model", "切换到下一个模型"}},
+	{text{"Model", "模型"}, "app.model.cycleBackward", text{"Switch to the previous model", "切换到上一个模型"}},
+	{text{"Model", "模型"}, "app.thinking.cycle", text{"Cycle the thinking level", "循环思考档位"}},
+	{text{"View", "视图"}, "app.thinking.toggle", text{"Show/hide thinking", "显示/隐藏思考内容"}},
+	{text{"View", "视图"}, "mogu.tools.toggle", text{"Expand/collapse all tool cards", "展开/折叠全部工具卡片"}},
+	{text{"View", "视图"}, "tui.altScreen.pageUp", text{"Page up", "向上翻页"}},
+	{text{"View", "视图"}, "tui.altScreen.pageDown", text{"Page down", "向下翻页"}},
+	{text{"View", "视图"}, "tui.altScreen.top", text{"Jump to the top", "跳到开头"}},
+	{text{"View", "视图"}, "tui.altScreen.bottom", text{"Jump to the latest and follow", "回到最新并跟随"}},
+	{text{"Sidebar", "侧栏"}, "mogu.sidebar.focus", text{"Focus the sidebar (↑↓ select, Enter open, Esc back)", "聚焦侧栏（↑↓ 选择、Enter 打开、Esc 返回）"}},
+	{text{"Sidebar", "侧栏"}, "mogu.sidebar.toggle", text{"Show/hide the sidebar", "显示/隐藏侧栏"}},
+	{text{"Sidebar", "侧栏"}, "mogu.session.delete", text{"Delete the selected session while the sidebar has focus (asks first)", "侧栏聚焦时删除选中会话（需确认）"}},
+	{text{"Sidebar", "侧栏"}, "app.session.delete", text{"Delete the selected session in the sidebar or resume list", "侧栏/恢复列表中删除选中会话"}},
+	{text{"Sidebar", "侧栏"}, "app.session.rename", text{"Rename the selected session in the sidebar or resume list", "侧栏/恢复列表中重命名选中会话"}},
 }
 
 // keyLabel shows the first effective key of an action.
@@ -58,20 +62,29 @@ func (m *Model) helpText() string {
 	var b strings.Builder
 	scope := ""
 	for _, k := range keymap {
-		if k.scope != scope {
+		if name := m.say(k.scope); name != scope {
 			if scope != "" {
 				b.WriteString("\n")
 			}
-			scope = k.scope
-			fmt.Fprintf(&b, "【%s】\n", scope)
+			scope = name
+			fmt.Fprintf(&b, m.tr("[%s]\n", "【%s】\n"), scope)
 		}
-		fmt.Fprintf(&b, "  %-16s %s\n", strings.Join(m.opts.Keys.Keys(k.action), " / "), k.help)
+		fmt.Fprintf(&b, "  %-16s %s\n", strings.Join(m.opts.Keys.Keys(k.action), " / "), m.say(k.help))
 	}
-	b.WriteString("\n【斜杠命令】\n")
+	b.WriteString(m.tr("\n[Slash commands]\n", "\n【斜杠命令】\n"))
 	for _, c := range builtins {
-		fmt.Fprintf(&b, "  /%-16s %s\n", strings.TrimSpace(c.name+" "+c.args), c.help)
+		fmt.Fprintf(&b, "  /%-16s %s\n", strings.TrimSpace(c.name+" "+m.say(c.args)), m.say(c.help))
 	}
-	b.WriteString("\n其余 /命令（扩展、提示词模板、技能）原样发送给 Pi；草稿与未运行的会话只补全内置命令。\n@ 引用 daemon 主机上当前会话目录中的文件。\n鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停“关闭/删除”）、工具卡片、浮层选项、页脚模型；悬停历史与计划步骤看详情；滚轮滚动。\n项目列表：↑↓ 选择 · Enter 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\nDashboard（空会话首页）：悬停热力图查看当天轮数；/dashboard 开关、排序组件（Enter/Space 开关 · [ ] 移动）并编辑欢迎语。")
+	b.WriteString(m.tr("\nOther /commands (extensions, prompt templates, skills) go to Pi unchanged; drafts and sessions that are not running complete built-in commands only.\n"+
+		"@ references files in the current session directory on the daemon host.\n"+
+		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover \"Close/Delete\"), tool cards, overlay options and the footer model; hover history and plan steps for details; the wheel scrolls.\n"+
+		"Project list: ↑↓ select · Enter switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
+		"Dashboard (empty-session home): hover the heatmap for a day's turns; /dashboard toggles and orders widgets (Enter/Space toggle · [ ] move) and edits the greeting.",
+		"\n其余 /命令（扩展、提示词模板、技能）原样发送给 Pi；草稿与未运行的会话只补全内置命令。\n"+
+			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
+			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停“关闭/删除”）、工具卡片、浮层选项、页脚模型；悬停历史与计划步骤看详情；滚轮滚动。\n"+
+			"项目列表：↑↓ 选择 · Enter 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
+			"Dashboard（空会话首页）：悬停热力图查看当天轮数；/dashboard 开关、排序组件（Enter/Space 开关 · [ ] 移动）并编辑欢迎语。"))
 	return b.String()
 }
 
@@ -142,7 +155,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			return m.quit()
 		}
 		m.lastClear = time.Now()
-		m.notice("再按一次 " + m.keyLabel("app.clear") + " 退出客户端（daemon 与任务继续运行）")
+		m.notice(fmt.Sprintf(m.tr("Press %s again to quit the client (the daemon and tasks keep running)", "再按一次 %s 退出客户端（daemon 与任务继续运行）"), m.keyLabel("app.clear")))
 		return nil
 	case match("mogu.sidebar.focus"):
 		m.sideFocus = true
@@ -292,19 +305,19 @@ func (m *Model) send(follow bool) tea.Cmd {
 	meta := t.meta()
 	switch {
 	case m.conn == nil:
-		m.warn("未连接 daemon · 草稿已保留")
+		m.warn(m.tr("Not connected to the daemon · draft kept", "未连接 daemon · 草稿已保留"))
 		return nil
 	case t.sending || t.creating:
-		m.warn("上一条消息仍在发送中")
+		m.warn(m.tr("The previous message is still being sent", "上一条消息仍在发送中"))
 		return nil
 	case t.session == "" && (t.opening || t.file != ""):
-		m.warn("正在打开会话，请稍候")
+		m.warn(m.tr("Opening the session, please wait", "正在打开会话，请稍候"))
 		return nil
 	case t.session != "" && !t.ready:
-		m.warn("正在同步会话，请稍候")
+		m.warn(m.tr("Syncing the session, please wait", "正在同步会话，请稍候"))
 		return nil
 	case meta.ReadOnly:
-		m.warn("只读：会话正被 " + line(meta.Owner) + " 写入，不能发送")
+		m.warn(fmt.Sprintf(m.tr("Read-only: %s is writing this session; cannot send", "只读：会话正被 %s 写入，不能发送"), line(meta.Owner)))
 		return nil
 	}
 	t.sending = true

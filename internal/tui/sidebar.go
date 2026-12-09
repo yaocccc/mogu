@@ -392,7 +392,7 @@ func (m *Model) tabName(t *tab) string {
 		}
 		return baseName(t.file)
 	}
-	return "New session"
+	return m.tr("New session", "新会话")
 }
 
 // cardHoverIndex is the open card under the pointer, or -1.
@@ -441,7 +441,7 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 		if len(list) > layout.OpenCount && cw >= 2 {
 			cw -= 2
 		}
-		close := render.ActiveSessionCloseStart(cw)
+		close := render.ActiveSessionCloseStart(cw, m.opts.Theme.Language)
 		if row%render.SidebarSessionRows == 0 && close >= 0 && x-start >= close && x-start < cw && hovered == i {
 			return m.requestClose(list[i])
 		}

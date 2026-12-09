@@ -12,6 +12,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -62,6 +64,7 @@ func syncDashboard(t *testing.T, m *Model) {
 
 func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	onGit(d)
 	syncDashboard(t, m)
@@ -72,6 +75,13 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 		t.Fatalf("worktree request %+v", g)
 	}
 	mustContain(t, m, "A quiet place to work.", "Thursday, April 30", "TODAY", "Turns", "main · 1 changed file", "+12", "fixture-model", "12 sessions · 3 active")
+	// Switching the language re-renders the same data in Chinese at once.
+	m.setLanguage(i18n.Chinese)
+	mustContain(t, m, render.DefaultDashboardWelcomeZh, "◷ 今日", "main · 1 个文件有改动", "fixture-model")
+	mustNotContain(t, m, "changed file")
+	mustNotContain(t, m, "A quiet place to work.", "TODAY")
+	m.setLanguage(i18n.English)
+	mustContain(t, m, "A quiet place to work.", "TODAY")
 	// Already subscribed, worktree fresh: nothing more.
 	syncDashboard(t, m)
 	noRequest(t, d)
@@ -128,6 +138,7 @@ func TestDashboardToggleKeepsOneRequestInFlight(t *testing.T) {
 
 func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
 	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // assertions below use the English copy
 	layout := config.DashboardLayout(nil).Normalized()
 	for i := range layout {
 		layout[i].Hidden = layout[i].ID != "keyboard-shortcuts" && layout[i].ID != "plan-usage"
@@ -141,6 +152,7 @@ func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
 
 func TestDashboardOlderDaemonDegradesQuietly(t *testing.T) {
 	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // assertions below use the English copy
 	d.on(proto.MethodDashboardSubscribe, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
 	})
@@ -164,6 +176,7 @@ func TestDashboardOlderDaemonDegradesQuietly(t *testing.T) {
 
 func TestDashboardLoadingPulsesUntilData(t *testing.T) {
 	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // assertions below use the English copy
 	loading := true
 	onDashboard(d, func() view.Dashboard {
 		if loading {
@@ -214,6 +227,7 @@ func TestDashboardLoadingPulsesUntilData(t *testing.T) {
 // animate; cached data stays visible.
 func TestDashboardDisconnectedIsNotLoading(t *testing.T) {
 	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return view.Dashboard{Revision: 1, Loading: true} })
 	syncDashboard(t, m)
 	mustContain(t, m, "Loading history…")
@@ -231,6 +245,7 @@ func TestDashboardDisconnectedIsNotLoading(t *testing.T) {
 
 func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // assertions below use the English copy
 	rev := uint64(5)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(rev) })
 	syncDashboard(t, m)
@@ -274,6 +289,7 @@ func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 
 func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
 	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	onGit(d)
 	syncDashboard(t, m)
@@ -305,6 +321,7 @@ func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
 
 func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	m.update(tea.WindowSizeMsg{Width: 100, Height: 18})
 	syncDashboard(t, m)
@@ -397,12 +414,12 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	syncDashboard(t, m)
 	drain(t, m, m.openDashboardSettings(""))
 	p := m.top()
-	if p == nil || p.tag != "dashboard" || len(p.options) != 11 || p.options[0].label != "[on]  Activity" {
+	if p == nil || p.tag != "dashboard" || len(p.options) != 11 || p.options[0].label != "[显示] 活动" {
 		t.Fatalf("settings %+v", p)
 	}
 	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
 	press(t, m, key(' '))
-	if p.options[0].label != "[off] Activity" || m.top() != p {
+	if p.options[0].label != "[隐藏] 活动" || m.top() != p {
 		t.Fatal(p.options[0].label)
 	}
 	press(t, m, key(tea.KeyDown), key('['), key(']'), key('['))
@@ -410,7 +427,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	if layout[0].ID != "today" || layout[1].ID != "activity" || !layout[1].Hidden {
 		t.Fatalf("saved layout %+v", layout)
 	}
-	mustNotContain(t, m, "■ ACTIVITY")
+	mustNotContain(t, m, "■ 活动")
 	var prefs map[string]json.RawMessage
 	data, _ := os.ReadFile(path)
 	if json.Unmarshal(data, &prefs) != nil || string(prefs["sidebarPosition"]) != `"right"` || string(prefs["custom"]) != "1" || prefs["keybindings"] == nil || string(prefs["theme"]) != `"gradient-classic"` {
@@ -420,7 +437,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	p.selectValue(dashboardWelcomeID)
 	press(t, m, key(tea.KeyEnter))
 	ed := m.top()
-	if ed == nil || ed.kind != kindEditor || ed.edit.Value() != "A quiet place to work." {
+	if ed == nil || ed.kind != kindEditor || ed.edit.Value() != render.DefaultDashboardWelcomeZh {
 		t.Fatalf("welcome editor %+v", ed)
 	}
 	ed.edit.SetValue("  \n ")
@@ -432,7 +449,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 		t.Fatalf("welcome saved %v", w)
 	}
 	m.modals = nil
-	mustNotContain(t, m, "A quiet place to work.")
+	mustNotContain(t, m, render.DefaultDashboardWelcomeZh, "A quiet place to work.")
 	// Restore defaults keeps the welcome text.
 	drain(t, m, m.openDashboardSettings(dashboardRestoreID))
 	press(t, m, key(tea.KeyEnter))

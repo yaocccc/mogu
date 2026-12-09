@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 
@@ -180,7 +181,7 @@ func (m *Model) lost(t *tab) tea.Cmd {
 	}
 	t.sending = false
 	t.snapshot = proto.Snapshot{}
-	m.warn("会话已不在 daemon 上运行且尚未保存，已保留为草稿")
+	m.warn(m.tr("The session no longer runs on the daemon and was never saved; kept as a draft", "会话已不在 daemon 上运行且尚未保存，已保留为草稿"))
 	return nil
 }
 
@@ -208,7 +209,7 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 	var cmd tea.Cmd
 	if t.session != "" {
 		if t.meta().Busy || t.meta().Compacting || t.sending {
-			m.notice("已关闭标签 · 任务将在 daemon 后台继续运行")
+			m.notice(m.tr("Tab closed · the task keeps running in the daemon", "已关闭标签 · 任务将在 daemon 后台继续运行"))
 		}
 		cmd = m.call(request{method: proto.MethodSessionUnsubscribe, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
 	}
@@ -233,7 +234,7 @@ func (m *Model) requestClose(t *tab) tea.Cmd {
 		return nil
 	}
 	if t.editor.Value() != "" {
-		m.confirm(t.session, "关闭会话", "输入框中有未发送的草稿，关闭后草稿会丢失。确定关闭？", func(m *Model) tea.Cmd {
+		m.confirm(t.session, m.tr("Close session", "关闭会话"), m.tr("The input has an unsent draft that will be lost. Close anyway?", "输入框中有未发送的草稿，关闭后草稿会丢失。确定关闭？"), func(m *Model) tea.Cmd {
 			return m.closeTab(t)
 		})
 		return nil
@@ -257,7 +258,7 @@ func (m *Model) currentTarget() target {
 
 func (m *Model) rename(tg target, name string) tea.Cmd {
 	if tg.file == "" {
-		m.warn("该会话尚未保存到磁盘（发送第一条消息后才有会话文件），暂不能重命名")
+		m.warn(m.tr("This session is not saved yet (the file appears after the first message); it cannot be renamed", "该会话尚未保存到磁盘（发送第一条消息后才有会话文件），暂不能重命名"))
 		return nil
 	}
 	return m.call(request{method: proto.MethodSessionsRename, file: tg.file, session: tg.session}, proto.SessionsRenameParams{File: tg.file, Name: name})
@@ -265,7 +266,7 @@ func (m *Model) rename(tg target, name string) tea.Cmd {
 
 func (m *Model) remove(tg target, force bool) tea.Cmd {
 	if tg.file == "" {
-		m.warn("该会话尚未保存到磁盘，无可删除的历史；可用 /close 关闭")
+		m.warn(m.tr("This session is not saved yet, so there is no history to delete; use /close to close it", "该会话尚未保存到磁盘，无可删除的历史；可用 /close 关闭"))
 		return nil
 	}
 	return m.call(request{method: proto.MethodSessionsDelete, file: tg.file, session: tg.session, force: force}, proto.SessionsDeleteParams{File: tg.file, Force: force})
@@ -279,7 +280,7 @@ func (m *Model) askRename(tg target) tea.Cmd {
 	if t := m.byHandle(tg.session); t != nil {
 		name = t.meta().Name
 	}
-	m.prompt("", "重命名会话", "", name, func(m *Model, text string) tea.Cmd {
+	m.prompt("", m.tr("Rename session", "重命名会话"), "", name, func(m *Model, text string) tea.Cmd {
 		return m.rename(tg, text)
 	})
 	return nil
@@ -293,7 +294,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 	if title == "" {
 		title = baseName(tg.file)
 	}
-	m.confirm("", "删除会话", "永久删除「"+line(title)+"」的历史记录？此操作不可撤销。", func(m *Model) tea.Cmd {
+	m.confirm("", m.tr("Delete session", "删除会话"), fmt.Sprintf(m.tr("Permanently delete the history of \"%s\"? This cannot be undone.", "永久删除「%s」的历史记录？此操作不可撤销。"), line(title)), func(m *Model) tea.Cmd {
 		return m.remove(tg, false)
 	})
 	return nil
@@ -306,7 +307,7 @@ func (m *Model) closedByDaemon(t *tab) tea.Cmd {
 		t.session, t.file, t.ready, t.subscribing = "", "", false, false
 		t.snapshot = proto.Snapshot{}
 		t.dirty = true
-		m.warn("会话已关闭 · 未发送的草稿已保留")
+		m.warn(m.tr("The session was closed · the unsent draft is kept", "会话已关闭 · 未发送的草稿已保留"))
 		return nil
 	}
 	t.session = "" // gone: nothing to unsubscribe

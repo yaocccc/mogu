@@ -88,13 +88,13 @@ func TestToolInspectorHoverOpenScrollClose(t *testing.T) { bothSides(t, testTool
 func testToolInspector(t *testing.T, right bool) {
 	m, tb := inspectorFixture(t, 160, 40, right, writeTool())
 	rect := inspectTarget(t, m, false)
-	if strings.Contains(screen(m), toolInspectButton) {
+	if strings.Contains(screen(m), m.toolInspectButton()) {
 		t.Fatal("button without hover")
 	}
 	before := rowsOf(m)
 	move(m, rect.x, rect.y)
 	rows := rowsOf(m)
-	if got := ansi.Cut(rows[rect.y], rect.x, rect.x+rect.w); got != toolInspectButton {
+	if got := ansi.Cut(rows[rect.y], rect.x, rect.x+rect.w); got != m.toolInspectButton() {
 		t.Fatalf("button geometry: %q in %q", got, rows[rect.y])
 	}
 	if rows[rect.y-1] != before[rect.y-1] {
@@ -105,11 +105,11 @@ func testToolInspector(t *testing.T, right bool) {
 	}
 	// Two cells before the label still reveal it; two rows away does not.
 	move(m, rect.x-2, rect.y+1)
-	if !strings.Contains(screen(m), toolInspectButton) {
+	if !strings.Contains(screen(m), m.toolInspectButton()) {
 		t.Fatal("not revealed next to the button")
 	}
 	move(m, rect.x, rect.y+2)
-	if strings.Contains(screen(m), toolInspectButton) {
+	if strings.Contains(screen(m), m.toolInspectButton()) {
 		t.Fatal("revealed two rows away")
 	}
 	move(m, 0, 0)
@@ -135,10 +135,10 @@ func testToolInspector(t *testing.T, right bool) {
 		t.Fatalf("detail pane at %d: %q", m.lay.detailX, rows[0])
 	}
 	title := ansi.Cut(rows[1], wantX, wantX+53)
-	if !strings.Contains(title, "write /tmp/inspect.go") || !strings.Contains(title, inspectorCloseButton) {
+	if !strings.Contains(title, "write /tmp/inspect.go") || !strings.Contains(title, m.inspectorCloseButton()) {
 		t.Fatalf("title row %q", title)
 	}
-	if !strings.Contains(ansi.Cut(rows[38], wantX, wantX+53), "1–36 / ") || !strings.Contains(rows[38], "· wheel · Esc") {
+	if !strings.Contains(ansi.Cut(rows[38], wantX, wantX+53), "1–36 / ") || !strings.Contains(rows[38], "· 滚轮 · Esc") {
 		t.Fatalf("status row %q", rows[38])
 	}
 	if !strings.Contains(screen(m), "line-01 long") {
@@ -161,7 +161,7 @@ func testToolInspector(t *testing.T, right bool) {
 	if m.inspector.offset != n-m.inspectorBodyHeight()-3 {
 		t.Fatal("wheel up")
 	}
-	if !strings.Contains(screen(m), fmt.Sprintf("/ %d · wheel · Esc", n)) {
+	if !strings.Contains(screen(m), fmt.Sprintf("/ %d · 滚轮 · Esc", n)) {
 		t.Fatal("status lacks the row count")
 	}
 
@@ -205,7 +205,7 @@ func TestToolInspectorSplitSizes(t *testing.T) {
 			t.Fatalf("%dx%d: side=%d main=%d detail=%d", c.w, c.h, m.lay.sideW, m.lay.mainW, m.lay.detailW)
 		}
 		checkGeometry(t, m, c.w, c.h)
-		if strings.Contains(screen(m), toolInspectButton) {
+		if strings.Contains(screen(m), m.toolInspectButton()) {
 			t.Fatalf("%dx%d: button left behind under the pointer", c.w, c.h)
 		}
 	}
@@ -224,7 +224,7 @@ func TestToolInspectorFullscreen(t *testing.T) {
 	if len(rows) != 24 || !strings.HasPrefix(rows[0], "┌") || !strings.HasSuffix(rows[0], "┐") || !strings.HasPrefix(rows[23], "└") {
 		t.Fatalf("full-screen frame:\n%s", strings.Join(rows, "\n"))
 	}
-	if strings.Contains(screen(m), "send") || m.View().Cursor != nil {
+	if strings.Contains(screen(m), "发送") || m.View().Cursor != nil {
 		t.Fatal("editor still visible")
 	}
 	if hasInspectTarget(m) {
@@ -244,7 +244,7 @@ func TestToolInspectorFullscreen(t *testing.T) {
 		t.Fatal("click closed the pane")
 	}
 	press(t, m, key(tea.KeyEscape))
-	if m.inspectorOpen() || !strings.Contains(screen(m), "send") {
+	if m.inspectorOpen() || !strings.Contains(screen(m), "发送") {
 		t.Fatal("Esc did not restore the conversation")
 	}
 }
@@ -272,7 +272,7 @@ func TestToolInspectorWithoutToolViews(t *testing.T) {
 		wheelAt(m, m.lay.detailX+3, 10, true)
 	}
 	// The transcript card stops at line 8; the details show every line.
-	if s := screen(m); !strings.Contains(s, "BIG_LINE_30") || !strings.Contains(s, "/ 34 · wheel · Esc") {
+	if s := screen(m); !strings.Contains(s, "BIG_LINE_30") || !strings.Contains(s, "/ 34 · 滚轮 · Esc") {
 		t.Fatalf("details lack the last line:\n%s", s)
 	}
 }
@@ -317,7 +317,7 @@ func TestToolInspectorButtonHidden(t *testing.T) {
 	}
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	move(m, rect.x, rect.y)
-	if !strings.Contains(screen(m), toolInspectButton) {
+	if !strings.Contains(screen(m), m.toolInspectButton()) {
 		t.Fatal("button gone after restoring")
 	}
 }
@@ -339,7 +339,7 @@ func TestToolInspectorWorkerTask(t *testing.T) {
 	}
 	rect := inspectTarget(t, m, true)
 	move(m, rect.x, rect.y)
-	if !strings.Contains(screen(m), toolInspectButton) {
+	if !strings.Contains(screen(m), m.toolInspectButton()) {
 		t.Fatal("task button not drawn")
 	}
 	clickCell(m, rect.x, rect.y)
@@ -347,7 +347,7 @@ func TestToolInspectorWorkerTask(t *testing.T) {
 		t.Fatalf("task not inspected: %+v", m.inspector)
 	}
 	s = screen(m)
-	if !strings.Contains(s, workerTaskReason) || !strings.Contains(s, "Port cards") {
+	if !strings.Contains(s, m.workerTaskReason()) || !strings.Contains(s, "Port cards") {
 		t.Fatalf("task summary:\n%s", s)
 	}
 	// The task vanishes with a reloaded batch: the pane closes.

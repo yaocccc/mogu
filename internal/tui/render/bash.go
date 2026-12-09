@@ -58,7 +58,7 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 	gap()
 	output := cleanCode(item.Text)
 	if strings.TrimSpace(output) == "" {
-		v.line("(no output)", visualDim(theme))
+		v.line(tr(theme, "(no output)", "（无输出）"), visualDim(theme))
 	} else {
 		color := theme.Text
 		if item.Error {
@@ -82,7 +82,7 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 			}
 		}
 		if truncated {
-			v.line("… (truncated)", theme.Muted)
+			v.line(tr(theme, "… (truncated)", "…（已截断）"), theme.Muted)
 		}
 	}
 	// Preserve useful saved exit/truncation metadata without a section heading.

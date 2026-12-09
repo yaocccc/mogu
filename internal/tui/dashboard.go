@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -208,11 +209,12 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 		}
 		return s
 	}
+	tr := m.tr
 	d := render.Dashboard{Welcome: m.opts.DashboardWelcome, Layout: m.opts.Dashboard, Shortcuts: []render.DashboardShortcut{
-		{Key: key("app.model.select", "ctrl+l", "/model"), Label: "Select model"},
-		{Key: key("app.thinking.cycle", "shift+tab", "Unbound"), Label: "Thinking level"},
-		{Key: key("app.session.resume", "ctrl+y", "/resume"), Label: "Resume session"},
-		{Key: "/hotkeys", Label: "All shortcuts"},
+		{Key: key("app.model.select", "ctrl+l", "/model"), Label: tr("Select model", "选择模型")},
+		{Key: key("app.thinking.cycle", "shift+tab", tr("Unbound", "未绑定")), Label: tr("Thinking level", "思考档位")},
+		{Key: key("app.session.resume", "ctrl+y", "/resume"), Label: tr("Resume session", "恢复会话")},
+		{Key: "/hotkeys", Label: tr("All shortcuts", "全部快捷键")},
 	}}
 	if quotas := m.displayQuota(); len(quotas) > 0 {
 		for i := range quotas {
@@ -364,7 +366,7 @@ func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []s
 func (m *Model) openDashboardSettings(selected string) tea.Cmd {
 	p := m.findPopup("dashboard")
 	if p == nil {
-		p = newPopup(kindList, "Dashboard 设置")
+		p = newPopup(kindList, m.tr("Dashboard settings", "Dashboard 设置"))
 		p.tag = "dashboard"
 		p.extra = dashboardSettingsKeys
 		p.move = func(m *Model, p *popup) { m.dashboardSettingsHelp(p) }
@@ -402,30 +404,48 @@ func (m *Model) refreshDashboardSettings(p *popup, selected string) {
 			selected = o.value
 		}
 	}
+	p.title = m.tr("Dashboard settings", "Dashboard 设置")
 	layout := m.opts.Dashboard.Normalized()
 	p.options = make([]option, 0, len(layout)+2)
 	for _, w := range layout {
-		state := "[on]  "
+		state := m.tr("[on]  ", "[显示] ")
 		if w.Hidden {
-			state = "[off] "
+			state = m.tr("[off] ", "[隐藏] ")
 		}
-		p.options = append(p.options, option{value: w.ID, label: state + config.DashboardWidgetName(w.ID)})
+		p.options = append(p.options, option{value: w.ID, label: state + m.dashboardWidgetName(w.ID)})
 	}
 	p.options = append(p.options,
-		option{value: dashboardWelcomeID, label: "欢迎语…", detail: "编辑文字"},
-		option{value: dashboardRestoreID, label: "恢复默认布局", detail: "组件顺序与开关"})
+		option{value: dashboardWelcomeID, label: m.tr("Welcome message…", "欢迎语…"), detail: m.tr("edit text", "编辑文字")},
+		option{value: dashboardRestoreID, label: m.tr("Restore default layout", "恢复默认布局"), detail: m.tr("widget order and visibility", "组件顺序与开关")})
 	p.selected = 0
 	p.selectValue(selected)
 	m.dashboardSettingsHelp(p)
 }
 
+// dashboardWidgetNamesZH are the Chinese widget names, matching the widget
+// titles in render/dashboard.go; the English ones come from
+// config.DashboardWidgetName.
+var dashboardWidgetNamesZH = map[string]string{
+	"activity": "活动", "today": "今日", "worktree": "工作区", "model-usage": "模型使用",
+	"token-usage": "Token 用量", "project-activity": "项目活动", "weekly-activity": "每周活动",
+	"plan-usage": "套餐用量", "keyboard-shortcuts": "快捷键",
+}
+
+// dashboardWidgetName names a widget in the UI language.
+func (m *Model) dashboardWidgetName(id string) string {
+	if name, ok := dashboardWidgetNamesZH[id]; ok && m.opts.Theme.Language == i18n.Chinese {
+		return name
+	}
+	return config.DashboardWidgetName(id)
+}
+
 func (m *Model) dashboardSettingsHelp(p *popup) {
 	cancel := m.keyLabel("tui.select.cancel")
-	p.help = "Enter/Space 开关 · [ ] 移动 · " + cancel + " 关闭"
+	p.help = m.tr("Enter/Space toggle · [ ] move · ", "Enter/Space 开关 · [ ] 移动 · ") + cancel + m.tr(" close", " 关闭")
 	if o, ok := p.chosen(); ok && o.value == dashboardWelcomeID {
-		p.help = "Enter 编辑 · " + cancel + " 关闭"
+		p.help = m.tr("Enter edit · ", "Enter 编辑 · ") + cancel + m.tr(" close", " 关闭")
 	} else if ok && o.value == dashboardRestoreID {
-		p.help = "Enter 恢复默认 · " + cancel + " 关闭"
+		p.help = m.tr("Enter restore defaults · ", "Enter 恢复默认 · ") + cancel + m.tr(" close", " 关闭")
 	}
 }
 
@@ -462,7 +482,7 @@ func (m *Model) editDashboard(p *popup, id string, move int) tea.Cmd {
 	}
 	m.opts.Dashboard = layout
 	if err := config.SaveDashboardLayout(layout); err != nil {
-		m.fail("Dashboard 布局已应用，但保存失败：" + err.Error())
+		m.fail(m.tr("Dashboard layout applied, but saving failed: ", "Dashboard 布局已应用，但保存失败：") + err.Error())
 	}
 	if p != nil {
 		m.refreshDashboardSettings(p, id)
@@ -472,18 +492,18 @@ func (m *Model) editDashboard(p *popup, id string, move int) tea.Cmd {
 
 // editDashboardWelcome edits the welcome message; blank hides it.
 func (m *Model) editDashboardWelcome() {
-	p := newPopup(kindEditor, "Dashboard 欢迎语")
+	p := newPopup(kindEditor, m.tr("Dashboard welcome message", "Dashboard 欢迎语"))
 	p.tag, p.hasEdit = "dashboard-welcome", true
-	p.edit.Area.Placeholder = "留空则隐藏欢迎语"
-	p.edit.SetValue(render.DashboardWelcomeText(m.opts.DashboardWelcome))
-	p.help = "Enter 换行 · ^s 保存 · " + m.keyLabel("tui.select.cancel") + " 取消"
+	p.edit.Area.Placeholder = m.tr("Leave empty to hide the welcome message", "留空则隐藏欢迎语")
+	p.edit.SetValue(render.DashboardWelcomeText(m.opts.DashboardWelcome, m.opts.Theme.Language))
+	p.help = m.tr("Enter newline · ^s save · ", "Enter 换行 · ^s 保存 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
 	p.submit = func(m *Model, text string) tea.Cmd {
-		value := render.DashboardWelcomeText(&text)
+		value := render.DashboardWelcomeText(&text, m.opts.Theme.Language)
 		m.opts.DashboardWelcome = &value
 		if err := config.SaveDashboardWelcome(value); err != nil {
-			m.fail("欢迎语已应用，但保存失败：" + err.Error())
+			m.fail(m.tr("Welcome message applied, but saving failed: ", "欢迎语已应用，但保存失败：") + err.Error())
 		} else {
-			m.notice("欢迎语已保存")
+			m.notice(m.tr("Welcome message saved", "欢迎语已保存"))
 		}
 		return nil
 	}

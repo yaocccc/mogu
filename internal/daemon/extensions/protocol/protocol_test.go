@@ -3,6 +3,8 @@ package protocol
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestUnknownExtensionsKeepStandardFallback(t *testing.T) {
@@ -26,5 +28,21 @@ func TestAdaptersOnlyFormatBusinessFacts(t *testing.T) {
 	}
 	if got := Notice(Event{Name: "worker.settings-saved", Data: json.RawMessage(`{}`)}); got != "Worker 设置已保存，后续任务立即生效" {
 		t.Fatalf("unexpected presentation: %q", got)
+	}
+}
+
+// Structured facts keep the legacy Chinese text and expose only safe params.
+func TestStructuredNoticeMatchesLegacyText(t *testing.T) {
+	event := Event{Name: "codex.settings-error", Data: json.RawMessage(`{"code":"invalid-level","message":"raw","path":"/x"}`)}
+	code, params, ok := Structured(event)
+	if !ok || code != "codex.settings-invalid-level" || params != (view.NoticeParams{}) || Notice(event) != "Codex 设置失败：无效的档位" {
+		t.Fatalf("invalid level: %q %+v %q", code, params, Notice(event))
+	}
+	if _, _, ok := Structured(Event{Name: "codex.settings-invalid-level", Data: json.RawMessage(`{}`)}); ok {
+		t.Fatal("internal code accepted as an extension event")
+	}
+	event = Event{Name: "codex.settings-error", Data: json.RawMessage(`{"message":"disk full","level":"fast"}`)}
+	if code, params, _ := Structured(event); code != "codex.settings-error" || params != (view.NoticeParams{Message: "disk full"}) || Notice(event) != "保存 Fast 配置失败：disk full" {
+		t.Fatalf("error: %q %+v", code, params)
 	}
 }

@@ -121,7 +121,7 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 		}
 	}
 	for _, c := range builtins {
-		add(c.name, strings.TrimSpace(c.args+"  "+c.help))
+		add(c.name, strings.TrimSpace(m.say(c.args)+"  "+m.say(c.help)))
 	}
 	for _, c := range t.offlineCommands() {
 		d := c.Description
@@ -169,9 +169,9 @@ func (m *Model) filesReady(r request, v proto.FSFilesResult) {
 		if strings.IndexFunc(f, unicode.IsSpace) >= 0 || strings.ContainsAny(f, "\"'\\") {
 			ref = "@\"" + strings.ReplaceAll(strings.ReplaceAll(f, "\\", "\\\\"), "\"", "\\\"") + "\""
 		}
-		detail := "file"
+		detail := m.tr("file", "文件")
 		if strings.HasSuffix(f, "/") {
-			detail = "directory"
+			detail = m.tr("directory", "目录")
 		} else {
 			ref += " "
 		}
@@ -233,5 +233,5 @@ func (m *Model) acceptCompletion(t *tab) tea.Cmd {
 
 func findCommandArgs(label string) string {
 	c, _ := findBuiltin(strings.TrimPrefix(label, "/"))
-	return c.args
+	return c.args.en
 }

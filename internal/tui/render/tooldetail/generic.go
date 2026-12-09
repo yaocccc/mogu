@@ -15,14 +15,14 @@ import (
 func (v *renderer) generic(item view.Item, args, details map[string]any) {
 	v.genericParameters(item.Arguments)
 	if item.Running {
-		v.line("● Running", v.theme.Warning)
+		v.line(v.tr("● Running", "● 运行中"), v.theme.Warning)
 	}
 	// Empty and whitespace-only output is text, not JSON null. Preserve its
 	// original blank lines instead of manufacturing a structured value.
 	if len(bytes.TrimSpace([]byte(item.Text))) != 0 {
 		if value, ok := decodeJSON([]byte(item.Text)); ok {
 			v.genericShape(value)
-			v.heading("Result")
+			v.heading(v.tr("Result", "结果"))
 			v.genericValue(value, "", "")
 			// Suppress only a complete object duplicate. Other details (including
 			// arrays and scalar values) remain owned by the shared fallback.
@@ -40,12 +40,12 @@ func (v *renderer) generic(item view.Item, args, details map[string]any) {
 	if item.Text != "" {
 		v.output(item.Text)
 	} else if item.Running {
-		v.line("Waiting for output…", v.theme.Muted)
+		v.line(v.tr("Waiting for output…", "等待输出…"), v.theme.Muted)
 	} else if len(details) == 0 && genericEmptyDetails(item.Details) && len(item.Images) == 0 {
 		if item.HasResult {
-			v.line("(empty result)", v.theme.Muted)
+			v.line(v.tr("(empty result)", "（结果为空）"), v.theme.Muted)
 		} else {
-			v.line("No result recorded", v.theme.Muted)
+			v.line(v.tr("No result recorded", "没有记录结果"), v.theme.Muted)
 		}
 	}
 }
@@ -67,7 +67,7 @@ func genericEmptyDetails(raw json.RawMessage) bool {
 func (v *renderer) genericParameters(raw json.RawMessage) {
 	value, valid := decodeJSON(raw)
 	if !valid {
-		v.line("Parameters unavailable · incomplete or invalid payload", v.theme.Warning)
+		v.line(v.tr("Parameters unavailable · incomplete or invalid payload", "参数不可用 · 数据不完整或无效"), v.theme.Warning)
 		v.line(string(raw), v.theme.Muted)
 		return
 	}
@@ -77,16 +77,16 @@ func (v *renderer) genericParameters(raw json.RawMessage) {
 	if object, ok := value.(map[string]any); ok && len(object) == 0 {
 		return
 	}
-	v.line("Parameters", v.theme.Muted)
+	v.line(v.tr("Parameters", "参数"), v.theme.Muted)
 	v.genericValue(value, "", v.theme.Muted)
 }
 
 func (v *renderer) genericShape(value any) {
 	switch x := value.(type) {
 	case map[string]any:
-		v.line(fmt.Sprintf("Object · %d fields", len(x)), v.theme.Muted)
+		v.line(fmt.Sprintf(v.tr("Object · %d fields", "对象 · %d 个字段"), len(x)), v.theme.Muted)
 	case []any:
-		v.line(fmt.Sprintf("List · %d items", len(x)), v.theme.Muted)
+		v.line(fmt.Sprintf(v.tr("List · %d items", "列表 · %d 项"), len(x)), v.theme.Muted)
 	}
 }
 

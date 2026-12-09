@@ -176,7 +176,7 @@ func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, conte
 	layout := SidebarGeometry(height, ctx)
 	name := oneLine(ctx.ProjectName)
 	if name == "" {
-		name = "Select…"
+		name = tr(theme, "Select…", "选择…")
 	}
 	suffix := fmt.Sprintf("%d ⌄", ctx.ProjectCount)
 	remaining := inner - ansi.StringWidth(suffix)
@@ -226,7 +226,7 @@ func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, conte
 	if scrollOpen {
 		openWidth -= 2
 	}
-	for i, card := range sidebarSessionCards(sessions[layout.OpenOffset:], openWidth, layout.OpenCount*SidebarSessionRows, accent) {
+	for i, card := range sidebarSessionCards(sessions[layout.OpenOffset:], openWidth, layout.OpenCount*SidebarSessionRows, accent, theme.Language) {
 		if scrollOpen {
 			thumb := max(1, layout.OpenCount*layout.OpenCount/len(sessions))
 			start := layout.OpenOffset * (layout.OpenCount - thumb) / (len(sessions) - layout.OpenCount)
@@ -343,7 +343,7 @@ var historySpinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "
 // historyStatusIcon is the one-cell marker of a running RECENTS session: a
 // spinner in the cards' "working" colour, or the "waiting" diamond.
 func historyStatusIcon(state string, frame int, accent string) string {
-	_, color := workbenchStatus(state, accent)
+	_, color := workbenchStatus(state, accent, "")
 	if state == "input" {
 		return workbenchStyle("◆", color, false)
 	}

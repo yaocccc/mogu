@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"slices"
 	"strings"
 	"testing"
@@ -325,6 +326,8 @@ func TestInputHistoryRecall(t *testing.T) {
 
 func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	m, d := modelFixture(t)
+	// The assertions below use the English sidebar copy.
+	m.setLanguage(i18n.English)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")

@@ -9,7 +9,7 @@ import (
 
 func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "当前会话", Status: "input +2"}, {ID: "2", Name: "other", Status: "idle"}}
-	rows := sidebarSessionCards(sessions, 28, 5, workbenchAccent(testTheme()))
+	rows := sidebarSessionCards(sessions, 28, 5, workbenchAccent(testTheme()), "")
 	if len(rows) != 4 {
 		t.Fatalf("expected two complete cards, got %d rows", len(rows))
 	}
@@ -56,7 +56,7 @@ func TestTwoLineCardSharedHighlight(t *testing.T) {
 	}{{false, false, ""}, {false, true, "57;64;66"}, {true, false, "57;64;66"}, {true, true, "57;64;66"}} {
 		s := SessionRow{ID: "1", Name: "Chat", Selected: state.selected, Hovered: state.hovered}
 		for _, rows := range [][]string{
-			sidebarSessionCards([]SessionRow{s}, 24, 2, workbenchAccent(theme)),
+			sidebarSessionCards([]SessionRow{s}, 24, 2, workbenchAccent(theme), ""),
 			ProjectCard("Project", "/project", 24, state.selected, false, state.hovered, false, theme),
 		} {
 			for _, row := range rows {
@@ -77,7 +77,7 @@ func TestSidebarSessionCapacityAndWidth(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "长名称 👩‍💻 session", Status: "working +12"}, {ID: "2", Name: "other", Status: "error"}}
 	for _, width := range []int{1, 12, 28} {
 		for _, height := range []int{0, 1, 2, 3, 4, 5} {
-			rows := sidebarSessionCards(sessions, width, height, workbenchAccent(testTheme()))
+			rows := sidebarSessionCards(sessions, width, height, workbenchAccent(testTheme()), "")
 			if len(rows) != min(len(sessions), height/SidebarSessionRows)*SidebarSessionRows {
 				t.Fatalf("width=%d height=%d: unexpected rows %d", width, height, len(rows))
 			}
@@ -88,13 +88,13 @@ func TestSidebarSessionCapacityAndWidth(t *testing.T) {
 			}
 		}
 	}
-	if got := ansi.Strip(sidebarSessionCards(sessions, 28, 2, workbenchAccent(testTheme()))[0]); got != "  1 working +12" {
+	if got := ansi.Strip(sidebarSessionCards(sessions, 28, 2, workbenchAccent(testTheme()), "")[0]); got != "  1 working +12" {
 		t.Fatalf("unexpected working row: %q", got)
 	}
 }
 
 func TestSelectedSessionCard(t *testing.T) {
-	rows := sidebarSessionCards([]SessionRow{{ID: "2", Name: "Title", Status: "working", Selected: true}}, 14, 2, workbenchAccent(testTheme()))
+	rows := sidebarSessionCards([]SessionRow{{ID: "2", Name: "Title", Status: "working", Selected: true}}, 14, 2, workbenchAccent(testTheme()), "")
 	for i, want := range []string{"▎ 2 working", "▎ Title"} {
 		if strings.TrimRight(ansi.Strip(rows[i]), " ") != want || !strings.HasPrefix(rows[i], "\x1b[48;2;57;64;66m") || !strings.HasSuffix(rows[i], "\x1b[49m") || !strings.Contains(rows[i], "\x1b[1m") || ansi.StringWidth(rows[i]) != 14 {
 			t.Fatalf("wrong selected row: %q", rows[i])

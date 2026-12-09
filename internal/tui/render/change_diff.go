@@ -19,7 +19,7 @@ func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 		}
 	}
 	if item.Error {
-		line("Change failed", theme.Error)
+		line(tr(theme, "Change failed", "修改失败"), theme.Error)
 		if strings.TrimSpace(item.Text) != "" {
 			line(item.Text, theme.Error)
 		}

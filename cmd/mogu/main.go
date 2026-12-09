@@ -44,6 +44,8 @@ func run(args []string, out, stderr io.Writer) error {
 	if f.NArg() != 0 || opts.File != "" && opts.Continue {
 		return errors.New("unexpected arguments (use --session or --continue, not both)")
 	}
+	// The UI language also covers the messages printed before the TUI starts.
+	lang := config.LoadLanguage()
 	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
 		var info proto.DaemonInfo
 		target, err := client.Discover(address, token)
@@ -56,7 +58,7 @@ func run(args []string, out, stderr io.Writer) error {
 		}
 		err = c.Call(ctx, proto.MethodDaemonInfo, nil, &info)
 		if err == nil && info.Protocol != proto.Version {
-			err = fmt.Errorf("unsupported daemon protocol %d (expected %d)", info.Protocol, proto.Version)
+			err = fmt.Errorf(lang.Text("unsupported daemon protocol %d (expected %d)", "不支持的 daemon 协议版本 %d（需要 %d）"), info.Protocol, proto.Version)
 		}
 		if err != nil {
 			c.Close()
@@ -70,10 +72,12 @@ func run(args []string, out, stderr io.Writer) error {
 	c, info, err := dial(connect)
 	done()
 	if errors.Is(err, endpoint.ErrNotRunning) {
-		return errors.New("daemon 未运行，请先在另一个终端启动 mogud")
+		return errors.New(lang.Text("daemon is not running; start mogud in another terminal first",
+			"daemon 未运行，请先在另一个终端启动 mogud"))
 	}
 	if err != nil {
-		return fmt.Errorf("无法连接 daemon，请确认 mogud 正在运行且地址和 token 正确: %w", err)
+		return fmt.Errorf(lang.Text("cannot connect to the daemon; check that mogud is running and the address and token are correct: %w",
+			"无法连接 daemon，请确认 mogud 正在运行且地址和 token 正确：%w"), err)
 	}
 	defer c.Close()
 	if check {
@@ -91,14 +95,15 @@ func run(args []string, out, stderr io.Writer) error {
 	}
 	opts.Theme, opts.Keys, err = config.Load()
 	if err != nil {
-		return fmt.Errorf("load client preferences: %w", err)
+		return fmt.Errorf(lang.Text("load client preferences: %w", "读取客户端偏好失败：%w"), err)
 	}
+	opts.Theme.Language = lang
 	opts.ThemeName = config.ThemeName()
 	opts.Dashboard, opts.DashboardWelcome = config.DashboardPrefs()
 	position, perr := config.SidebarPosition()
 	opts.SidebarRight = position == "right"
 	if perr != nil {
-		opts.Notice = perr.Error() + "；侧栏使用默认位置（左侧）"
+		opts.Notice = perr.Error() + lang.Text("; the sidebar uses the default position (left)", "；侧栏使用默认位置（左侧）")
 	}
 	m := tui.New(ctx, c, info, dial, opts)
 	// However the program ends, never leave the terminal with a hand pointer.

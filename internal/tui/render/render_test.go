@@ -39,7 +39,7 @@ func TestTranscriptBubblesMarkdownAndWidths(t *testing.T) {
 	items := []view.Item{{ID: "u", Role: "user", Text: "Please render **Markdown** and 中文 👩‍💻."}, {ID: "a", Role: "assistant", Text: "# Heading\n\n- a **strong** answer\n- a [link](https://example.com)\n\n```go\nfunc main() { println(\"a very very very long unbroken code string 中文👩‍💻\") }\n```\n\n| Key | Value |\n|---|---|\n| 中文 | aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa |"}}
 	for _, width := range []int{8, 16, 20, 40, 80, 132} {
 		t.Run(string(rune(width)), func(t *testing.T) {
-			doc := Transcript(items, testTheme(), Options{Width: width})
+			doc := Transcript(items, zhTheme(), Options{Width: width})
 			checkWidth(t, doc.FullText(), width)
 			if len(doc.Blocks) != 2 {
 				t.Fatalf("blocks=%+v", doc.Blocks)
@@ -57,7 +57,7 @@ func TestTranscriptBubblesMarkdownAndWidths(t *testing.T) {
 func TestToolsFoldOffsetsAndBashPreview(t *testing.T) {
 	output := strings.Repeat("line 中文 long output\n", 1200) + "FINAL_RESULT_MARKER"
 	items := []view.Item{{ID: "a", Role: "assistant", Text: "Before tool"}, {ID: "tool1", Role: "tool", ToolName: "bash", Arguments: json.RawMessage(`{"command":"ls -l"}`), Text: output}, {ID: "b", Role: "assistant", Text: "After tool"}}
-	collapsed := Transcript(items, testTheme(), Options{Width: 70})
+	collapsed := Transcript(items, zhTheme(), Options{Width: 70})
 	if strings.Contains(collapsed.FullText(), "FINAL_RESULT_MARKER") {
 		t.Fatal("default output not folded")
 	}
@@ -149,9 +149,9 @@ func TestCompleteHistoryAndCompactionBoundary(t *testing.T) {
 
 func TestLocalizedTitlesAndModelName(t *testing.T) {
 	items := []view.Item{{ID: "u", Role: "user", Text: "hi"}, {ID: "a", Role: "assistant", Text: "hello"}, {ID: "s", Role: "system", Text: "note"}}
-	doc := Transcript(items, testTheme(), Options{Width: 80, AssistantTitle: "Model 中文\x1b[2J"})
+	doc := Transcript(items, zhTheme(), Options{Width: 80, AssistantTitle: "Model 中文\x1b[2J"})
 	plain := ansi.Strip(doc.FullText())
-	for _, title := range []string{"╭─  你 ", "╭─ 󰧑 Model 中文 ", "╭─  system "} {
+	for _, title := range []string{"╭─  你 ", "╭─ 󰧑 Model 中文 ", "╭─  系统 "} {
 		if !strings.Contains(plain, title) {
 			t.Fatal(plain)
 		}

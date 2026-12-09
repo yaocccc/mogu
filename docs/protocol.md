@@ -158,7 +158,7 @@ Extensions running in the agent can ask the user something. Pending questions ap
 {"id":9,"method":"session.dialog","params":{"session":"X5ND…","dialog":"<dialog id>","value":"Option A"}}
 ```
 
-Use `value` for `select`, `input` and `editor`, `confirmed` (`true`/`false`) for `confirm`, or `"cancelled":true` for any dialog. Any subscribed client may answer; the first answer wins and the dialog disappears from everyone's `meta.dialogs`. `session.notify` and `session.editor` events carry extension notifications and "set the input text" requests.
+Use `value` for `select`, `input` and `editor`, `confirmed` (`true`/`false`) for `confirm`, or `"cancelled":true` for any dialog. Any subscribed client may answer; the first answer wins and the dialog disappears from everyone's `meta.dialogs`. `session.notify` and `session.editor` events carry extension notifications and "set the input text" requests. A `session.notify` (`session`, `level` = `info` | `warning` | `error`, `message`) for a known extension fact may also carry an optional `code` and `params` holding only the values that code needs (for example `{"code":"filter.redacted","params":{"path":"…"}}`), so a client can word it in its own language. `message` is always present (currently in Chinese) and is the fallback for a missing or unknown `code`; values inside `params` (names, paths, reasons, messages) are shown as they are. The codes are listed in `internal/view/notice.go`; new ones may be added without a protocol version change.
 
 ### 6. Leave
 

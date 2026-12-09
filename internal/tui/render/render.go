@@ -370,13 +370,14 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 	return append(out, detail...)
 }
 
-func systemSynopsis(text string) string {
+func systemSynopsis(text string, theme config.Theme) string {
 	text = Clean(text)
 	for _, prefix := range []string{"Context compacted — earlier messages retained", "Branch summary"} {
 		if strings.HasPrefix(text, prefix) {
-			label := prefix
+			// The prefixes are Pi's data; only the label is UI copy.
+			label := tr(theme, "Branch summary", "分支摘要")
 			if strings.HasPrefix(prefix, "Context") {
-				label = "Context compacted"
+				label = tr(theme, "Context compacted", "上下文已压缩")
 			}
 			rest := strings.TrimSpace(strings.TrimPrefix(text, prefix))
 			// Skip Markdown-only headings rather than spend the row on 'Summary'.
@@ -415,7 +416,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 	width := opts.Width
 	assistantTitle := oneLine(opts.AssistantTitle)
 	if assistantTitle == "" {
-		assistantTitle = "助手"
+		assistantTitle = tr(theme, "Assistant", "助手")
 	}
 	messageCount := opts.MessageCount
 	for _, item := range items {
@@ -561,7 +562,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 						rows = append(rows, md...)
 					}
 					if it.Error {
-						for _, r := range wrap("Response ended with an error", inner) {
+						for _, r := range wrap(tr(theme, "Response ended with an error", "回复因错误结束"), inner) {
 							rows = append(rows, paint(r, theme.Error))
 						}
 					}
@@ -618,7 +619,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 			}
 			row, cell := len(out), 0
 			if width >= 8 {
-				title := " 你"
+				title := " " + tr(theme, "You", "你")
 				body, bubbleWidth = compactBubble(body, title, bubbleWidth)
 				body, sectionContent = frameContent(body, title, bubbleWidth, "user", true, width, theme)
 				row, cell = row+1, width-bubbleWidth+2
@@ -632,7 +633,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 			body := systemRows(item, max(1, width-4), theme)
 			if width >= 8 {
 				var bubbleWidth int
-				title := " system"
+				title := " " + tr(theme, "system", "系统")
 				body, bubbleWidth = compactBubble(body, title, width)
 				body, sectionContent = frameContent(body, title, bubbleWidth, "system", false, width, theme)
 			} else {
@@ -642,7 +643,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 		} else {
 			title := oneLine(item.Role)
 			if title == "" {
-				title = "notice"
+				title = tr(theme, "notice", "通知")
 			}
 			body := wrap(paint("─ "+title+" ─", theme.Muted), width)
 			body = append(body, wrap(Clean(item.Text), width)...)

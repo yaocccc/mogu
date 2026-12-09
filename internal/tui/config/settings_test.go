@@ -2,6 +2,7 @@ package config
 
 import (
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,61 @@ func TestSidebarPositionDefaultsLeftAndSaves(t *testing.T) {
 	}
 	if SaveSidebarPosition("middle") == nil {
 		t.Fatal("invalid position saved")
+	}
+}
+
+func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	file := filepath.Join(dir, "tui.json")
+	env := func(vars map[string]string) func(string) string {
+		return func(k string) string { return vars[k] }
+	}
+	zh, en := env(map[string]string{"LANG": "zh_CN.UTF-8"}), env(map[string]string{"LANG": "en_US.UTF-8"})
+	// No file: the client's locale decides; English is the fallback.
+	if loadLanguage(zh) != i18n.Chinese || loadLanguage(en) != i18n.English || loadLanguage(env(nil)) != i18n.English {
+		t.Fatal("locale default")
+	}
+	// LC_ALL overrides LANG, as POSIX message lookup does.
+	if loadLanguage(env(map[string]string{"LC_ALL": "C", "LANG": "zh_CN.UTF-8"})) != i18n.English {
+		t.Fatal("LC_ALL ignored")
+	}
+	for body, want := range map[string]i18n.Language{`{"language":"en"}`: i18n.English, `{"Language":" ZH "}`: i18n.Chinese} {
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if loadLanguage(zh) != want || loadLanguage(en) != want {
+			t.Fatal(body, "saved preference must win over the locale")
+		}
+	}
+	// Invalid values and unreadable files fall back to the locale.
+	for _, body := range []string{`{"language":"fr"}`, `{"language":1}`, `not json`} {
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if loadLanguage(zh) != i18n.Chinese || loadLanguage(en) != i18n.English {
+			t.Fatal(body)
+		}
+	}
+	// Saving keeps every other preference and replaces any spelling of the key.
+	if err := os.WriteFile(file, []byte(`{"theme":"pi","Language":"en","keybindings":{"app.session.new":"ctrl+z"},"sidebarPosition":"right"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLanguage(i18n.Chinese); err != nil {
+		t.Fatal(err)
+	}
+	_, keys, err := Load()
+	if p, _ := SidebarPosition(); loadLanguage(en) != i18n.Chinese || err != nil || p != "right" || ThemeName() != CanonicalThemeName("pi") || !keys.Match("app.session.new", "ctrl+z") {
+		t.Fatal(p, err, ThemeName())
+	}
+	data, _ := os.ReadFile(file)
+	if strings.Count(strings.ToLower(string(data)), `"language"`) != 1 {
+		t.Fatalf("duplicate language keys: %s", data)
+	}
+	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal(info, err)
+	}
+	if SaveLanguage("fr") == nil {
+		t.Fatal("invalid language saved")
 	}
 }

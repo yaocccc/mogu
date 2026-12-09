@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -93,21 +94,22 @@ type widgetBody struct {
 	activity *dashboardActivity // optional hit geometry relative to this widget's body
 }
 
+// title and scope are English; titleZh and scopeZh are their Chinese copy.
 type dashboardWidget struct {
-	id, title, scope string
-	body             func(Dashboard, int, config.Theme) widgetBody
+	id, title, titleZh, scope, scopeZh string
+	body                               func(Dashboard, int, config.Theme) widgetBody
 }
 
 var dashboardWidgets = [...]dashboardWidget{
-	{"activity", "■ ACTIVITY", "", Dashboard.activityWidget},
-	{"today", "◷ TODAY", "", Dashboard.todayWidget},
-	{"worktree", "⑂ WORKTREE", "", Dashboard.worktreeWidget},
-	{"model-usage", "◆ MODEL USAGE", "7 days · responses", Dashboard.modelWidget},
-	{"token-usage", "◈ TOKEN USAGE", "7 days", Dashboard.tokenWidget},
-	{"project-activity", "▥ PROJECT ACTIVITY", "7 days · turns", Dashboard.projectWidget},
-	{"weekly-activity", "▦ WEEKLY ACTIVITY", "7 days · turns", Dashboard.weeklyWidget},
-	{"plan-usage", "󰑐 PLAN USAGE", "weekly · remaining", Dashboard.quotaWidget},
-	{"keyboard-shortcuts", "› SHORTCUTS", "", Dashboard.shortcutsWidget},
+	{"activity", "■ ACTIVITY", "■ 活动", "", "", Dashboard.activityWidget},
+	{"today", "◷ TODAY", "◷ 今日", "", "", Dashboard.todayWidget},
+	{"worktree", "⑂ WORKTREE", "⑂ 工作区", "", "", Dashboard.worktreeWidget},
+	{"model-usage", "◆ MODEL USAGE", "◆ 模型使用", "7 days · responses", "近 7 天 · 回复", Dashboard.modelWidget},
+	{"token-usage", "◈ TOKEN USAGE", "◈ Token 用量", "7 days", "近 7 天", Dashboard.tokenWidget},
+	{"project-activity", "▥ PROJECT ACTIVITY", "▥ 项目活动", "7 days · turns", "近 7 天 · 轮次", Dashboard.projectWidget},
+	{"weekly-activity", "▦ WEEKLY ACTIVITY", "▦ 每周活动", "7 days · turns", "近 7 天 · 轮次", Dashboard.weeklyWidget},
+	{"plan-usage", "󰑐 PLAN USAGE", "󰑐 套餐用量", "weekly · remaining", "每周 · 剩余", Dashboard.quotaWidget},
+	{"keyboard-shortcuts", "› SHORTCUTS", "› 快捷键", "", "", Dashboard.shortcutsWidget},
 }
 
 // HistoryWidgets are the widgets fed by the daemon's history scan; a layout
@@ -116,10 +118,15 @@ var HistoryWidgets = [...]string{"activity", "today", "model-usage", "token-usag
 
 const DefaultDashboardWelcome = "A quiet place to work."
 
-// DashboardWelcomeText keeps explicit line breaks (including empty lines), never terminal controls.
-func DashboardWelcomeText(value *string) string {
+// DefaultDashboardWelcomeZh is DefaultDashboardWelcome in Chinese.
+const DefaultDashboardWelcomeZh = "安静的工作空间。"
+
+// DashboardWelcomeText keeps explicit line breaks (including empty lines),
+// never terminal controls. nil uses the default welcome in the optional
+// language; a saved message is the user's own text and is never translated.
+func DashboardWelcomeText(value *string, langs ...i18n.Language) string {
 	if value == nil {
-		return DefaultDashboardWelcome
+		return optionalLanguage(langs).Text(DefaultDashboardWelcome, DefaultDashboardWelcomeZh)
 	}
 	s := Clean(strings.ReplaceAll(strings.ReplaceAll(*value, "\r\n", "\n"), "\r", "\n"))
 	if strings.TrimSpace(s) == "" {
@@ -156,11 +163,11 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 			rows = append(rows, margin+strings.Repeat(" ", (width-ansi.StringWidth(line))/2)+paint(line, color))
 		}
 	}
-	if welcome := DashboardWelcomeText(d.Welcome); welcome != "" {
+	if welcome := DashboardWelcomeText(d.Welcome, theme.Language); welcome != "" {
 		center(welcome, theme.Text)
 	}
 	if !d.Date.IsZero() {
-		center(d.Date.Format("Monday, January 2"), theme.Muted)
+		center(dashboardDate(d.Date, theme), theme.Muted)
 	}
 	if len(rows) > 0 && len(widgets) > 0 {
 		rows = append(rows, "")
@@ -252,8 +259,9 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 }
 
 func (widget dashboardWidget) header(w int, t config.Theme) []string {
+	widget.title, widget.scope = tr(t, widget.title, widget.titleZh), tr(t, widget.scope, widget.scopeZh)
 	if widget.id == "activity" {
-		widget.scope = countLabel(heatmapWeeks(w), "week")
+		widget.scope = countLabel(heatmapWeeks(w), "week", "周", t)
 	}
 	title := widgetLines(widget.title, w, t.Text)
 	for i := range title {
@@ -283,12 +291,12 @@ func wrapWidget(styled string, width int) []string {
 }
 
 func (d Dashboard) missing(w int, t config.Theme) widgetBody {
-	s := "History unavailable"
+	s := tr(t, "History unavailable", "历史不可用")
 	switch {
 	case d.ActivityLoading || d.StatsLoading:
-		s = "Loading history…"
+		s = tr(t, "Loading history…", "正在加载历史…")
 	case d.Disconnected:
-		s = "Daemon disconnected"
+		s = tr(t, "Daemon disconnected", "与 daemon 断开")
 	}
 	return widgetBody{rows: widgetLines(s, w, t.Muted)}
 }

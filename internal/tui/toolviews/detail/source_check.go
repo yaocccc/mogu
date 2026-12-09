@@ -7,9 +7,9 @@ import "github.com/yaocccc/mogu/internal/view"
 // sourceCheck follows the ResearchArtifact embedded in Details by the web
 // extension. It never invents a verdict from source counts or search success.
 func (v *Renderer) SourceCheck(item view.Item, args, details map[string]any) {
-	v.webState(item, "Source check")
+	v.webState(item, v.L("Source check"))
 	if claim, ok := args["claim"]; ok {
-		v.Heading("Claim")
+		v.Heading(v.L("Claim"))
 		v.Value(claim, "")
 	}
 	for _, f := range [][2]string{{"responseId", "Research ID"}, {"sourceCount", "Sources"}, {"passageCount", "Passages"}, {"searchCount", "Searches"}} {
@@ -21,12 +21,12 @@ func (v *Renderer) SourceCheck(item view.Item, args, details map[string]any) {
 			v.webMeta(artifact, f[0], f[1])
 		}
 		v.WebEntries(artifact, "claims", "Assessments", "claim", "")
-		v.Field(artifact, "summary", "Summary")
+		v.Field(artifact, "summary", v.L("Summary"))
 		v.WebEntries(artifact, "sources", "Sources", "title", "url")
 		v.WebEntries(artifact, "passages", "Cited passages", "passage_id", "source_url")
-		v.Field(artifact, "errors", "Research errors")
+		v.Field(artifact, "errors", v.L("Research errors"))
 		if len(artifact) > 0 {
-			v.Heading("Artifact metadata")
+			v.Heading(v.L("Artifact metadata"))
 			v.Value(artifact, "")
 		}
 		delete(details, "artifact")

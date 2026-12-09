@@ -17,7 +17,7 @@ var scriptEnvelope = regexp.MustCompile(`^Script (completed|failed)\nWall time (
 func (v *renderer) codemode(item view.Item, args, details map[string]any) {
 	code := stringField(args, "code", "script")
 	if code != "" {
-		v.heading("› Script")
+		v.heading("› " + v.tr("Script", "脚本"))
 		v.code(code, "", "javascript", 1)
 	}
 	parameters := copyMap(args)
@@ -28,34 +28,34 @@ func (v *renderer) codemode(item view.Item, args, details map[string]any) {
 		}
 	}
 	if len(parameters) > 0 {
-		v.line("Parameters", v.theme.Muted)
+		v.line(v.tr("Parameters", "参数"), v.theme.Muted)
 		v.value(parameters, "")
 	}
 	output := strings.ReplaceAll(item.Text, "\r\n", "\n")
 	match := scriptEnvelope.FindStringSubmatch(output)
 	switch {
 	case item.Running:
-		v.line("⋯ Running script…", v.theme.Warning)
+		v.line(v.tr("⋯ Running script…", "⋯ 脚本运行中…"), v.theme.Warning)
 	case match != nil && match[1] == "failed":
-		v.line("✗ Script failed", v.theme.Error)
+		v.line(v.tr("✗ Script failed", "✗ 脚本失败"), v.theme.Error)
 	case match != nil && match[1] == "completed":
-		v.line("✓ Script completed", v.theme.Success)
+		v.line(v.tr("✓ Script completed", "✓ 脚本已完成"), v.theme.Success)
 	case item.HasResult:
-		v.line("■ Script finished", v.theme.Muted)
+		v.line(v.tr("■ Script finished", "■ 脚本已结束"), v.theme.Muted)
 	default:
-		v.line("○ Preparing script", v.theme.Muted)
+		v.line(v.tr("○ Preparing script", "○ 正在准备脚本"), v.theme.Muted)
 	}
 	if match != nil {
-		v.line("Wall time · "+match[2]+" seconds", v.theme.Muted)
+		v.line(fmt.Sprintf(v.tr("Wall time · %s seconds", "耗时 · %s 秒"), match[2]), v.theme.Muted)
 		output = output[len(match[0]):]
 	}
 	v.calls(details)
 	v.output(output)
 	if output == "" {
 		if item.Running || !item.HasResult {
-			v.line("(waiting for output)", v.theme.Muted)
+			v.line(v.tr("(waiting for output)", "（等待输出）"), v.theme.Muted)
 		} else {
-			v.line("(no output)", v.theme.Muted)
+			v.line(v.tr("(no output)", "（无输出）"), v.theme.Muted)
 		}
 	}
 }
@@ -65,7 +65,7 @@ func (v *renderer) calls(details map[string]any) {
 	if !ok {
 		return
 	}
-	v.heading(fmt.Sprintf("Tool calls · %d", len(calls)))
+	v.heading(fmt.Sprintf(v.tr("Tool calls · %d", "工具调用 · %d"), len(calls)))
 	for i, value := range calls {
 		call, ok := value.(map[string]any)
 		if !ok {
@@ -95,7 +95,7 @@ func (v *renderer) calls(details map[string]any) {
 			delete(call, "status")
 		} else {
 			v.heading(title)
-			v.field(call, "status", "Status")
+			v.field(call, "status", v.tr("Status", "状态"))
 		}
 		if duration, ok := call["durationMs"].(json.Number); ok {
 			v.line("durationMs: "+duration.String()+" ms", v.theme.Muted)
@@ -106,15 +106,15 @@ func (v *renderer) calls(details map[string]any) {
 			v.line("cost: $"+cost.String(), v.theme.Muted)
 			delete(call, "cost")
 		}
-		v.callValue(call, "args", "Arguments")
+		v.callValue(call, "args", v.tr("Arguments", "调用参数"))
 		if failure, ok := call["error"].(string); ok {
-			v.line("Error", v.theme.Error)
+			v.line(v.tr("Error", "错误"), v.theme.Error)
 			v.line(failure, v.theme.Error)
 			delete(call, "error")
 		} else {
-			v.field(call, "error", "Error")
+			v.field(call, "error", v.tr("Error", "错误"))
 		}
-		v.callValue(call, "result", "Result")
+		v.callValue(call, "result", v.tr("Result", "结果"))
 		if len(call) > 0 {
 			v.value(call, "")
 		}

@@ -579,6 +579,11 @@ type Notify struct {
 	Session string `json:"session"`
 	Level   string `json:"level"` // info | warning | error
 	Message string `json:"message"`
+	// Code and Params, when present, name a known fact (view.Notice*) so a
+	// client can show it in its own language; Message stays the fallback
+	// for clients that do not know the code.
+	Code   string             `json:"code,omitempty"`
+	Params *view.NoticeParams `json:"params,omitempty"`
 }
 
 type EditorText struct {

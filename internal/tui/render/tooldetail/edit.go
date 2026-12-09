@@ -10,16 +10,16 @@ import (
 
 func (v *renderer) edit(item view.Item, args, details map[string]any) {
 	path := stringField(args, "path", "file_path", "filePath", "filename")
-	v.line("File · "+path, v.theme.Muted)
+	v.line(v.tr("File · ", "文件 · ")+path, v.theme.Muted)
 	diff := stringField(details, "diff", "patch")
 	if diff != "" {
 		if !item.HasResult || item.Running {
-			v.line("◌ Diff · completion not confirmed", v.theme.Warning)
+			v.line(v.tr("◌ Diff · completion not confirmed", "◌ 差异 · 尚未确认完成"), v.theme.Warning)
 		} else {
-			v.line("✓ Changes recorded", v.theme.Success)
+			v.line(v.tr("✓ Changes recorded", "✓ 已记录修改"), v.theme.Success)
 		}
 		added, removed := v.hooks.DiffCounts(diff)
-		v.heading(fmt.Sprintf("Diff · +%d −%d", added, removed))
+		v.heading(fmt.Sprintf(v.tr("Diff · +%d −%d", "差异 · +%d −%d"), added, removed))
 		v.line(strings.Repeat("─", v.width), v.theme.Muted)
 		v.editDiff(diff)
 		for _, key := range []string{"diff", "patch"} {
@@ -28,21 +28,21 @@ func (v *renderer) edit(item view.Item, args, details map[string]any) {
 			}
 		}
 	} else {
-		v.line("Replacement preview · not a recorded diff", v.theme.Warning)
+		v.line(v.tr("Replacement preview · not a recorded diff", "替换预览 · 不是已记录的差异"), v.theme.Warning)
 		edits := tooldata.EditArguments(args)
 		if len(edits) > 0 {
-			v.line("Line numbers are relative to each replacement", v.theme.Muted)
+			v.line(v.tr("Line numbers are relative to each replacement", "行号相对于每处替换"), v.theme.Muted)
 		}
 		for i, edit := range edits {
 			oldText, newText := stringField(edit, "oldText"), stringField(edit, "newText")
-			v.heading(fmt.Sprintf("Replacement %d", i+1))
-			v.line(fmt.Sprintf("− old · %d source lines", tooldata.SourceLineCount(oldText)), v.theme.Error)
+			v.heading(fmt.Sprintf(v.tr("Replacement %d", "替换 %d"), i+1))
+			v.line(fmt.Sprintf(v.tr("− old · %d source lines", "− 原文 · %d 行"), tooldata.SourceLineCount(oldText)), v.theme.Error)
 			v.editSource(oldText, path, v.theme.Error)
-			v.line(fmt.Sprintf("+ new · %d source lines", tooldata.SourceLineCount(newText)), v.theme.Success)
+			v.line(fmt.Sprintf(v.tr("+ new · %d source lines", "+ 新文 · %d 行"), tooldata.SourceLineCount(newText)), v.theme.Success)
 			v.editSource(newText, path, v.theme.Success)
 		}
 		if len(edits) == 0 {
-			v.line("(waiting for changes)", v.theme.Muted)
+			v.line(v.tr("(waiting for changes)", "（等待修改）"), v.theme.Muted)
 		}
 	}
 	v.output(item.Text)

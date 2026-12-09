@@ -26,7 +26,7 @@ func compactionStats(m *view.CompactionMetrics) string {
 }
 
 func systemRows(item view.Item, width int, theme config.Theme) []string {
-	rows := []string{paint(fit(systemSynopsis(item.Text), width), theme.Muted)}
+	rows := []string{paint(fit(systemSynopsis(item.Text, theme), width), theme.Muted)}
 	if stats := compactionStats(item.Compaction); stats != "" {
 		// Unlike the synopsis, never clip away the metrics on narrow terminals.
 		for _, line := range strings.Split(ansi.Wrap(stats, width, ""), "\n") {

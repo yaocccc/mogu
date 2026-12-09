@@ -97,7 +97,7 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 	}
 	title := d.Title
 	if title == "" {
-		title = "扩展请求"
+		title = m.tr("Extension request", "扩展请求")
 	}
 	var p *popup
 	switch d.Method {
@@ -113,7 +113,7 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 	case "confirm":
 		p = newPopup(kindConfirm, title)
 		// pi-goui's order and labels; y/n remain shortcuts.
-		p.options = []option{{label: "No", value: "no"}, {label: "Yes", value: "yes"}}
+		p.options = []option{{label: m.tr("No", "否"), value: "no"}, {label: m.tr("Yes", "是"), value: "yes"}}
 		p.choose = func(m *Model, o option) tea.Cmd {
 			ok := o.value == "yes"
 			return m.answer(session, d.ID, proto.DialogResponse{Confirmed: &ok})
@@ -122,7 +122,7 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 		p = newPopup(kindEditor, title)
 		p.hasEdit = true
 		p.edit.SetValue(d.Prefill)
-		p.help = m.compactKey("tui.input.newLine", "ctrl+j") + " 换行 · ^s confirm · " + m.keyLabel("tui.select.cancel") + " cancel"
+		p.help = m.compactKey("tui.input.newLine", "ctrl+j") + m.tr(" new line · ^s confirm · ", " 换行 · ^s 确认 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
 		p.submit = func(m *Model, text string) tea.Cmd { return m.answerValue(session, d.ID, text) }
 	default: // input
 		p = newPopup(kindInput, title)

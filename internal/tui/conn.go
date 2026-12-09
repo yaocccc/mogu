@@ -54,7 +54,7 @@ type step struct {
 // arrives through receive like any other).
 func (m *Model) seq(steps ...step) tea.Cmd {
 	if m.conn == nil {
-		m.warn("未连接 daemon · 请求未发送")
+		m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
 		return nil
 	}
 	c, gen, life := m.conn, m.generation, m.ctx
@@ -83,7 +83,7 @@ const (
 
 func (m *Model) call(r request, p any) tea.Cmd {
 	if m.conn == nil {
-		m.warn("未连接 daemon · 请求未发送")
+		m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
 		return nil
 	}
 	c, gen, life := m.conn, m.generation, m.ctx
@@ -182,7 +182,7 @@ func (m *Model) disconnected() tea.Cmd {
 		t.dirty = true
 	}
 	if uncertain {
-		m.warn("与 daemon 断开 · 提示词结果未知，草稿已保留，未自动重发")
+		m.warn(m.tr("Disconnected from the daemon · the prompt result is unknown; the draft was kept and not resent", "与 daemon 断开 · 提示词结果未知，草稿已保留，未自动重发"))
 	}
 	return m.reconnect()
 }
@@ -229,11 +229,11 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	}
 	switch {
 	case restarted && lostDrafts > 0:
-		m.warn("daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开")
+		m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
 	case restarted:
-		m.notice("daemon 已重启 · 已重新打开会话")
+		m.notice(m.tr("The daemon restarted · sessions reopened", "daemon 已重启 · 已重新打开会话"))
 	default:
-		m.notice("已重新连接 daemon")
+		m.notice(m.tr("Reconnected to the daemon", "已重新连接 daemon"))
 	}
 	return tea.Batch(append(cmds, m.bootstrap())...)
 }

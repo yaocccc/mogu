@@ -352,12 +352,12 @@ func TestHelpUsesEffectiveKeys(t *testing.T) {
 	mustContain(t, m, "快捷键与命令", "ctrl+n", "在当前项目新建会话")
 	text := m.helpText()
 	for _, k := range keymap {
-		if !strings.Contains(text, k.help) {
+		if !strings.Contains(text, k.help.zh) {
 			t.Fatal("help lacks", k.action)
 		}
 	}
 	for _, c := range builtins {
-		if !strings.Contains(text, "/"+c.name) {
+		if !strings.Contains(text, "/"+c.name) || !strings.Contains(text, c.help.zh) {
 			t.Fatal("help lacks", c.name)
 		}
 	}

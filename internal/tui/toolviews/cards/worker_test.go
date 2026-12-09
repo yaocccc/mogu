@@ -113,7 +113,7 @@ func TestWorkerStepsInterleaveToolsAndThinking(t *testing.T) {
 	opts := render.Options{Tools: toolviews.New(), Expanded: map[string]bool{cards.WorkerTaskID(item, 0, 0): false}}
 	rows, blocks := testCards().WorkerDetailRows(item, testTheme(), cards.Options{ExpandTools: opts.ExpandTools, Expanded: opts.Expanded}, 100)
 	text := ansi.Strip(strings.Join(rows, "\n"))
-	for _, want := range []string{"Inspect source", "≡ Activity", "⋯ read secret.go (运行中…)", "First explanation", "Second explanation"} {
+	for _, want := range []string{"Inspect source", "≡ Activity", "⋯ read secret.go (running…)", "First explanation", "Second explanation"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q: %s", want, text)
 		}
@@ -121,7 +121,7 @@ func TestWorkerStepsInterleaveToolsAndThinking(t *testing.T) {
 	if strings.Index(text, "First explanation") > strings.Index(text, "secret.go") || strings.Index(text, "secret.go") > strings.Index(text, "Second explanation") {
 		t.Fatal("reordered progress")
 	}
-	if strings.Count(text, "First explanation") != 1 || strings.Count(text, "Second explanation") != 1 || strings.Contains(text, "正在执行中") {
+	if strings.Count(text, "First explanation") != 1 || strings.Count(text, "Second explanation") != 1 || strings.Contains(text, "Running…") {
 		t.Fatal("thinking duplicated below steps")
 	}
 	for _, hidden := range []string{"hidden/model", "fork", "等待槽位", "已获得槽位"} {

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,8 @@ func nextOf(t *testing.T, d *fakeDaemon, methods ...string) proto.Frame {
 
 func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	m, d := modelFixture(t)
+	// The assertions below use the English sidebar copy.
+	m.setLanguage(i18n.English)
 	previewFixture(d)
 	drain(t, m, m.requestPreview("/project"))
 	expect(t, d, proto.MethodModelsPreview, nil)
@@ -82,7 +85,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	mustContain(t, m, "hello")
 	typeText(t, m, "again")
 	press(t, m, key(tea.KeyEnter))
-	if !strings.Contains(m.toast.text, "仍在发送") {
+	if m.toast.text != "The previous message is still being sent" {
 		t.Fatal("second send not refused")
 	}
 	drain(t, m, first)

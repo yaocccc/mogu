@@ -226,7 +226,7 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 	})
 	footer := func(width int) string { return ansi.Strip(m.inputFooter(tb, width, 0)) }
 	wide := footer(86)
-	if !strings.HasPrefix(wide, "↵ send  ^j 换行") || !strings.HasSuffix(wide, "12.4% 124.2K/1M ·  main · gpt-6-astra(high)") {
+	if !strings.HasPrefix(wide, "↵ 发送  ^j 换行") || !strings.HasSuffix(wide, "12.4% 124.2K/1M · main · gpt-6-astra(high)") {
 		t.Fatalf("wide footer: %q", wide)
 	}
 	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●"} {
@@ -363,11 +363,11 @@ func TestDeleteLabelIsNotRed(t *testing.T) {
 		dx, dy, _ := box.deleteRect()
 		th := m.opts.Theme
 		m.update(tea.MouseMotionMsg{X: dx - 1, Y: dy})
-		if v := m.View().Content; !strings.Contains(v, paint(recentDeleteLabel, th.Muted)) || strings.Contains(v, paint(recentDeleteLabel, th.Error)) {
+		if v := m.View().Content; !strings.Contains(v, paint(m.recentDeleteLabel(), th.Muted)) || strings.Contains(v, paint(m.recentDeleteLabel(), th.Error)) {
 			t.Fatal("delete label not muted near the button")
 		}
 		m.update(tea.MouseMotionMsg{X: dx + 1, Y: dy})
-		if v := m.View().Content; !strings.Contains(v, paint(recentDeleteLabel, th.Text)) || strings.Contains(v, paint(recentDeleteLabel, th.Error)) {
+		if v := m.View().Content; !strings.Contains(v, paint(m.recentDeleteLabel(), th.Text)) || strings.Contains(v, paint(m.recentDeleteLabel(), th.Error)) {
 			t.Fatal("delete label not text-coloured under the pointer")
 		}
 	})

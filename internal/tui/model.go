@@ -18,6 +18,7 @@
 // footer.go (model panel: models, thinking, Fastmode) · dashboard.go (the
 // empty-session dashboard and /dashboard settings) · fast.go (Codex
 // Fastmode) · pickers.go (model/thinking cycling, resume, theme, help) ·
+// settings.go (/setting) · language.go (per-Model UI language) ·
 // sidebar.go, sidebar_tooltip.go, threads.go (sidebar glue) · git.go (branch
 // via fs.git) ·
 // view.go (layout, status row, editor footer) · inspector.go (tool details
@@ -32,6 +33,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
 	"github.com/yaocccc/mogu/internal/view"
@@ -40,6 +42,8 @@ import (
 type Options struct {
 	Cwd, File string
 	Continue  bool
+	// Theme.Language is the UI language (config.LoadLanguage); an unset or
+	// invalid value means English.
 	Theme     config.Theme
 	ThemeName string
 	Keys      config.Bindings
@@ -63,6 +67,9 @@ type Model struct {
 	conn *client.Client
 	info proto.DaemonInfo
 	opts Options
+	// language is this client's UI language (language.go); opts.Theme
+	// carries a copy to the renderers.
+	language i18n.Language
 
 	// running lists the daemon's running sessions (sessions.live). It only
 	// marks RECENTS rows and lists fileless running sessions; the open tabs
@@ -141,6 +148,11 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 		startup: true, retry: 250 * time.Millisecond, tools: toolviews.New(),
 	}
 	m.opts.Dashboard = m.opts.Dashboard.Normalized()
+	m.language = i18n.English
+	if opts.Theme.Language.Valid() {
+		m.language = opts.Theme.Language
+	}
+	m.opts.Theme.Language = m.language
 	m.setInfo(info)
 	m.cur = m.addTab(opts.Cwd) // the startup draft
 	if opts.Notice != "" {
@@ -229,6 +241,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // update handles one message, then loads what an open model panel lacks.
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	cmd := m.handle(msg)
+	m.syncLanguage()
 	m.syncInspector()
 	return tea.Batch(cmd, m.ensureFooter())
 }
@@ -262,7 +275,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.queryFiles(v)
 	case localFailure:
 		if v.gen == m.generation {
-			m.fail(v.req.method + ": 结果未知，未自动重发 · " + v.err.Error())
+			m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())
 			return m.disconnected()
 		}
 	case tea.KeyPressMsg:

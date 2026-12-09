@@ -37,7 +37,7 @@ The protocol is at version 1 and still growing, in backward-compatible ways only
 - Several clients can follow one session and see the same state.
 - Model, thinking level, and (with the optional extension) Codex fast mode, plus extension dialogs and questionnaires.
 - An empty session shows a dashboard with activity, token and model usage, the Git worktree, and plan usage.
-- Projects, history, and sidebar Todo items. Display settings are local to each client (`/setting`).
+- Projects, history, and sidebar Todo items. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
 - Uses Pi's native JSONL session files. Mogu daemons take a per-user write lock (`~/.config/mogu/locks`), so two Mogu daemons never write the same session at once. Other programs (such as `pi` started by hand) do not take part in that lock; do not let them write a session Mogu has open.
 
 ## Requirements

@@ -20,12 +20,16 @@ import (
 // task rows carry the button and open a brief page built from the batch's
 // details. Not ported: child-session transcripts, text selection, resizing.
 
-const (
-	toolInspectButton    = " 查看 ↗ "
-	inspectorCloseButton = " 关闭 ×"
-	// workerTaskReason explains why a task page shows no child transcript.
-	workerTaskReason = "子会话记录暂不可用"
-)
+// toolInspectButton is the hover button; hit tests measure this label.
+func (m *Model) toolInspectButton() string { return m.tr(" View ↗ ", " 查看 ↗ ") }
+
+// inspectorCloseButton closes the pane; hit tests measure this label.
+func (m *Model) inspectorCloseButton() string { return m.tr(" Close ×", " 关闭 ×") }
+
+// workerTaskReason explains why a task page shows no child transcript.
+func (m *Model) workerTaskReason() string {
+	return m.tr("child-session transcript not available yet", "子会话记录暂不可用")
+}
 
 // toolInspector belongs to one tab and one tool (or Worker task), not to a
 // list position.
@@ -169,7 +173,7 @@ func (m *Model) inspectorRows() render.DocumentRows {
 		p.cache = inspectorKey{item.ToolName, item.Text, string(item.Arguments), string(item.Details), p.task,
 			item.Running, item.Error, item.HasResult, len(item.Images), bodyWidth, m.opts.Theme, m.tools}
 		if p.task != "" {
-			p.rows = render.PlainRows(toolviews.WorkerTaskSummary(item, workerTaskReason, m.opts.Theme, bodyWidth, m.tools))
+			p.rows = render.PlainRows(toolviews.WorkerTaskSummary(item, m.workerTaskReason(), m.opts.Theme, bodyWidth, m.tools))
 			p.title = title
 		} else {
 			p.rows = render.PlainRows(render.ToolResultRows(item, m.opts.Theme, bodyWidth, m.tools))
@@ -198,7 +202,7 @@ func (m *Model) inspectorView() []string {
 	th := m.opts.Theme
 	title := m.inspector.title
 	if rect, ok := m.inspectorCloseRect(); ok {
-		title = fit(title, rect.x-left-m.inspectorInset()) + paint(inspectorCloseButton, m.inspectorButtonColor(rect))
+		title = fit(title, rect.x-left-m.inspectorInset()) + paint(m.inspectorCloseButton(), m.inspectorButtonColor(rect))
 	}
 	out := []string{title}
 	for i := 0; i < m.inspectorBodyHeight(); i++ {
@@ -209,7 +213,7 @@ func (m *Model) inspectorView() []string {
 		out = append(out, line)
 	}
 	if h > 3 {
-		status := fmt.Sprintf("%d–%d / %d · wheel · Esc", min(count, m.inspector.offset+1), min(count, m.inspector.offset+m.inspectorBodyHeight()), count)
+		status := fmt.Sprintf(m.tr("%d–%d / %d · wheel · Esc", "%d–%d / %d · 滚轮 · Esc"), min(count, m.inspector.offset+1), min(count, m.inspector.offset+m.inspectorBodyHeight()), count)
 		out = append(out, paint(status, th.Muted))
 	}
 	if h < 3 {
@@ -236,7 +240,7 @@ func nearInspectorButton(r hitRect, x, y int) bool {
 func (m *Model) inspectorCloseRect() (hitRect, bool) {
 	left, width := m.inspectorBounds()
 	inset := m.inspectorInset()
-	w := ansi.StringWidth(inspectorCloseButton)
+	w := ansi.StringWidth(m.inspectorCloseButton())
 	if width-2*inset < w || m.height < 3 {
 		return hitRect{}, false
 	}
@@ -329,7 +333,7 @@ func (m *Model) toolInspectBlock(x, y int) (render.Block, hitRect, bool) {
 		return render.Block{}, hitRect{}, false
 	}
 	left, right := ansi.StringWidth(s[:lb]), ansi.StringWidth(s[:rb])
-	w := ansi.StringWidth(toolInspectButton)
+	w := ansi.StringWidth(m.toolInspectButton())
 	rect := hitRect{x: l.mainX + right - w, y: buttonRow - t.offset + l.bodyTop, w: w}
 	if right-left < 10 || mx < left || mx > right || right-left-1 < w || !nearInspectorButton(rect, x, y) {
 		return render.Block{}, hitRect{}, false
@@ -379,7 +383,7 @@ func (m *Model) overlayToolInspect(rows []string) {
 	}
 	x := rect.x - m.lay.mainX
 	row := rows[i]
-	rows[i] = backdrop(row, 0, x) + paint(toolInspectButton, m.inspectorButtonColor(rect)) + backdrop(row, x+rect.w, max(x+rect.w, ansi.StringWidth(row)))
+	rows[i] = backdrop(row, 0, x) + paint(m.toolInspectButton(), m.inspectorButtonColor(rect)) + backdrop(row, x+rect.w, max(x+rect.w, ansi.StringWidth(row)))
 }
 
 // inspectorBlocksKey reports whether k may operate the transcript editor

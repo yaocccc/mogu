@@ -165,9 +165,9 @@ func (r *Renderer) WorkerHeader(item view.Item, v WorkerView, expanded bool, the
 	icon, color := workerStatus(status, theme)
 	label := "worker"
 	if len(v.Cards) > 0 {
-		label += fmt.Sprintf(" · %d tasks", len(v.Cards))
+		label += fmt.Sprintf(tr(theme, " · %d tasks", " · %d 个任务"), len(v.Cards))
 	}
-	label += " · " + status
+	label += " · " + detailview.StatusLabel(theme, status)
 	if v.Batch != "" {
 		label += " · " + r.OneLine(v.Batch)
 	}
@@ -186,13 +186,19 @@ func workerTokens(n float64) string {
 	}
 	return fmt.Sprintf("%.0f", n)
 }
-func (r *Renderer) WorkerRuntime(c WorkerCard, now float64) string {
+
+// The optional theme selects the UI language; omitted means English.
+func (r *Renderer) WorkerRuntime(c WorkerCard, now float64, themes ...config.Theme) string {
+	var theme config.Theme
+	if len(themes) > 0 {
+		theme = themes[0]
+	}
 	var parts []string
 	if c.Preset != "" {
 		parts = append(parts, c.Preset)
 	}
 	if n := workerNumber(c.Usage, "turns"); n > 0 {
-		parts = append(parts, fmt.Sprintf("%.0f turns", n))
+		parts = append(parts, fmt.Sprintf(tr(theme, "%.0f turns", "%.0f 轮"), n))
 	}
 	var usage []string
 	if n := workerNumber(c.Usage, "lastInput"); n > 0 {
@@ -231,7 +237,7 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 	var separators []int
 	line := func(s, color string) { rows = append(rows, r.Wrap(r.Paint(r.Clean(s), color), width)...) }
 	for _, err := range v.Errors {
-		line("Control error: "+err, theme.Error)
+		line(tr(theme, "Control error: ", "控制错误：")+err, theme.Error)
 	}
 	for i, c := range v.Cards {
 		if i > 0 {
@@ -240,8 +246,8 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 		}
 		start := len(rows)
 		icon, color := workerStatus(c.Status, theme)
-		header := r.OneLine(workerFirst(c.Mode, "task"))
-		if info := r.WorkerRuntime(c, v.Now); info != "" {
+		header := r.OneLine(workerFirst(c.Mode, tr(theme, "task", "任务")))
+		if info := r.WorkerRuntime(c, v.Now, theme); info != "" {
 			header += " · " + info
 		}
 		rows = append(rows, r.Fit(r.Paint(icon, color)+" "+r.Paint(header, theme.Text), width))
@@ -279,10 +285,8 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 		rows = append(rows, steps...)
 		var conclusion []string
 		workerResult(map[string]any{"summary": c.Result["summary"]}, func(s, _ string) {
-			if s != "结果:" {
-				conclusion = append(conclusion, s)
-			}
-		}, theme)
+			conclusion = append(conclusion, s)
+		}, theme, false)
 		if len(conclusion) > 0 {
 			section("", theme.Text, conclusion)
 		} else {
@@ -309,16 +313,14 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 			if len(progress) == 0 && len(steps) == 0 && !WorkerSlotNotice(c.PhaseCode) {
 				switch c.Status {
 				case "running", "cancelling":
-					progress = append(progress, workerFirst(c.Phase, "正在执行中..."))
+					progress = append(progress, workerFirst(c.Phase, tr(theme, "Running…", "正在执行中...")))
 				case "queued":
-					progress = append(progress, workerFirst(c.Phase, "等待执行..."))
+					progress = append(progress, workerFirst(c.Phase, tr(theme, "Waiting to run…", "等待执行...")))
 				}
 			}
 			workerResult(map[string]any{"error": c.Result["error"]}, func(s, _ string) {
-				if s != "Error" {
-					progress = append(progress, s)
-				}
-			}, theme)
+				progress = append(progress, s)
+			}, theme, false)
 			section("", theme.Muted, progress)
 		}
 		block := Block{ID: WorkerTaskID(item, c.Index, i), Role: "workerTask", MessageIndex: item.MessageIndex, Start: start, End: len(rows), Expanded: true}
@@ -328,13 +330,13 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 		blocks = append(blocks, block)
 	}
 	if len(v.Cards) == 0 || v.Result["summary"] != nil || v.Result["error"] != nil || v.Result["validation_errors"] != nil {
-		workerResult(v.Result, line, theme)
+		workerResult(v.Result, line, theme, true)
 	}
 	if !v.Authoritative && v.Text != "" {
 		line(v.Text, theme.Text)
 	}
 	if len(rows) == 0 {
-		line("No task details available", theme.Muted)
+		line(tr(theme, "No task details available", "没有任务详情"), theme.Muted)
 	}
 	// Size separators from real content, so they never stretch the card.
 	contentWidth := 1
@@ -349,8 +351,11 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 	}
 	return rows, blocks
 }
-func workerResult(result map[string]any, line func(string, string), theme config.Theme) {
-	for _, field := range []struct{ key, label string }{{"summary", "结果:"}, {"changed_files", "Files"}, {"validation", "Verification"}, {"acceptance", "Acceptance"}, {"findings", "Findings"}, {"risks", "Risks"}, {"error", "Error"}, {"validation_errors", "Validation errors"}, {"message", "Message"}, {"reason", "Reason"}, {"recommended_next_action", "Next action"}, {"out_of_scope", "Out of scope"}} {
+
+// workerResult lists result fields in a fixed order; labels adds each
+// field's heading. Callers select fields by key, never by heading text.
+func workerResult(result map[string]any, line func(string, string), theme config.Theme, labels bool) {
+	for _, field := range []struct{ key, en, zh string }{{"summary", "Result:", "结果:"}, {"changed_files", "Files", "文件"}, {"validation", "Verification", "验证"}, {"acceptance", "Acceptance", "验收"}, {"findings", "Findings", "发现"}, {"risks", "Risks", "风险"}, {"error", "Error", "错误"}, {"validation_errors", "Validation errors", "校验错误"}, {"message", "Message", "消息"}, {"reason", "Reason", "原因"}, {"recommended_next_action", "Next action", "下一步"}, {"out_of_scope", "Out of scope", "范围外"}} {
 		value, ok := result[field.key]
 		if !ok || value == nil {
 			continue
@@ -362,7 +367,9 @@ func workerResult(result map[string]any, line func(string, string), theme config
 		if len(values) == 0 {
 			continue
 		}
-		line(field.label, theme.Accent)
+		if labels {
+			line(tr(theme, field.en, field.zh), theme.Accent)
+		}
 		for _, v := range values {
 			if m := workerMap(v); m != nil {
 				// Only meaningful result fields; never serialize arbitrary execution objects.

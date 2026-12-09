@@ -25,7 +25,7 @@ func (m *Model) receive(msg client.Message) tea.Cmd {
 		cmd, err = m.response(msg)
 	}
 	if err != nil {
-		m.fail("daemon 消息无效：" + err.Error())
+		m.fail(m.tr("Invalid daemon message: ", "daemon 消息无效：") + err.Error())
 		return m.disconnected()
 	}
 	return tea.Batch(cmd, m.ensureFooter())
@@ -87,7 +87,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		if e != nil {
 			return nil, e
 		}
-		text := v.Message
+		text := localizedNotice(v, m.language)
 		if v.Session != m.sid() {
 			if t := m.byHandle(v.Session); t != nil && t.meta().Title != "" {
 				text = "「" + t.meta().Title + "」" + text
@@ -382,11 +382,11 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			}
 		}
 	case proto.MethodSessionsRename:
-		m.notice("已重命名")
+		m.notice(m.tr("Renamed", "已重命名"))
 	case proto.MethodSessionsDelete:
-		m.notice("已删除会话")
+		m.notice(m.tr("Session deleted", "已删除会话"))
 	case proto.MethodSessionCompact:
-		m.notice("上下文已压缩")
+		m.notice(m.tr("Context compacted", "上下文已压缩"))
 	}
 	return nil, nil
 }
@@ -445,7 +445,7 @@ func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
 				s := l.Sessions[0]
 				return m.openRecent(recentTarget{file: s.File, cwd: s.Cwd})
 			}
-			m.notice("当前项目没有历史会话")
+			m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
 		}
 	}
 	return nil
@@ -466,16 +466,16 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			t.echo, t.dirty, t.sending = nil, true, false
 			t.restoreDraft(draft)
 		}
-		what := "发送"
+		en, zh := "Send", "发送"
 		if r.method == proto.MethodSessionNew {
-			what = "新建会话"
+			en, zh = "Creating the session", "新建会话"
 		} else if r.action == actApplyStaged {
-			what = "应用模型设置"
+			en, zh = "Applying model settings", "应用模型设置"
 		}
 		if e.Code == proto.CodeUnknown {
-			m.fail(what + "结果未知，未自动重发；草稿已恢复，请确认后再发送 · " + e.Message)
+			m.fail(m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ") + e.Message)
 		} else {
-			m.fail(what + "失败（" + e.Code + "）：" + e.Message + " · 草稿已恢复")
+			m.fail(m.tr(en+" failed ("+e.Code+"): "+e.Message+" · draft restored", zh+"失败（"+e.Code+"）："+e.Message+" · 草稿已恢复"))
 		}
 		if t != nil && e.Code == proto.CodeNotFound && r.session != "" && t.session == r.session {
 			return m.lost(t)
@@ -487,7 +487,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			m.syncDialogs()
 			return nil // answered elsewhere or expired
 		}
-		m.fail("应答失败：" + e.Message)
+		m.fail(m.tr("Reply failed: ", "应答失败：") + e.Message)
 		m.syncDialogs()
 		return nil
 	case r.method == proto.MethodSessionUnsubscribe:
@@ -499,17 +499,17 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return nil
 	case r.method == proto.MethodSessionOpen:
 		if t != nil && e.Code == proto.CodeNotFound && t.session == "" {
-			m.warn("会话文件已不存在 · " + e.Message)
+			m.warn(m.tr("Session file no longer exists · ", "会话文件已不存在 · ") + e.Message)
 			t.file = ""
 			return m.closedByDaemon(t)
 		}
-		m.fail("打开会话失败（" + e.Code + "）：" + e.Message)
+		m.fail(m.tr("Opening the session failed ("+e.Code+"): ", "打开会话失败（"+e.Code+"）：") + e.Message)
 		return nil
 	case r.method == proto.MethodSessionClose:
 		return nil // releasing an unused new session is best effort
 	case r.method == proto.MethodSessionsDelete && e.Code == proto.CodeBusy && !r.force:
 		tg := target{session: r.session, file: r.file}
-		m.confirm("", "会话正在运行", "删除会先中止正在运行的任务。确定强制删除？", func(m *Model) tea.Cmd {
+		m.confirm("", m.tr("Session is running", "会话正在运行"), m.tr("Deleting stops the running task first. Force delete?", "删除会先中止正在运行的任务。确定强制删除？"), func(m *Model) tea.Cmd {
 			return m.remove(tg, true)
 		})
 		return nil
@@ -560,10 +560,10 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return m.lost(t)
 	}
 	if e.Code == proto.CodeReadOnly {
-		m.warn("只读：" + e.Message)
+		m.warn(m.tr("Read-only: ", "只读：") + e.Message)
 		return nil
 	}
-	m.fail(fmt.Sprintf("%s 失败（%s）：%s", r.method, e.Code, e.Message))
+	m.fail(m.tr(fmt.Sprintf("%s failed (%s): %s", r.method, e.Code, e.Message), fmt.Sprintf("%s 失败（%s）：%s", r.method, e.Code, e.Message)))
 	return nil
 }
 

@@ -47,7 +47,7 @@ func TestNewInstallsCardsAndDetails(t *testing.T) {
 		"scout · deep · 4 turns · ↑125k ↓3k · 1m14s",
 		"executor · normal · 2 turns · ↑51k ↓900 · 12s",
 		"Inspect the parser", "Fix the lexer",
-		"Activity", "read parser.go", "bash go test ./parser", "(运行中…)",
+		"Activity", "read parser.go", "bash go test ./parser", "(running…)",
 		"LEXER_FIXED_CONCLUSION",
 	} {
 		if !strings.Contains(text, want) {
@@ -151,7 +151,7 @@ func TestWorkerTaskSummary(t *testing.T) {
 	}
 	rows := toolviews.WorkerTaskSummary(task, "子会话记录暂不可用", apiTheme(), 70, toolviews.New())
 	text := ansi.Strip(strings.Join(rows, "\n"))
-	if len(rows) < 3 || !strings.HasPrefix(text, "简要详情 · 完整会话记录不可用\n子会话记录暂不可用") {
+	if len(rows) < 3 || !strings.HasPrefix(text, "Brief details · full session record unavailable\n子会话记录暂不可用") {
 		t.Fatalf("summary header:\n%s", text)
 	}
 	for _, want := range []string{"Fix the lexer", "LEXER_FIXED_CONCLUSION"} {

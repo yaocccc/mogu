@@ -130,6 +130,8 @@ func (h *handle) uiRequest(raw json.RawMessage, now time.Time) {
 		if strings.HasPrefix(msg, "pi-ui:rpc:v1:") {
 			return
 		}
+		var code string
+		var params *view.NoticeParams
 		if ev, ok := protocol.DecodeEvent(msg); ok {
 			if ev.Name == "codex.settings-saved" {
 				h.fastSaved(ev.Data)
@@ -138,12 +140,15 @@ func (h *handle) uiRequest(raw json.RawMessage, now time.Time) {
 			if msg == "" {
 				return
 			}
+			if c, p, ok := protocol.Structured(ev); ok {
+				code, params = c, &p
+			}
 		}
 		level := e.NotifyType
 		if level != "warning" && level != "error" {
 			level = "info"
 		}
-		h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: level, Message: msg})
+		h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: level, Message: msg, Code: code, Params: params})
 	case "set_editor_text":
 		h.emit(proto.EventSessionEditor, proto.EditorText{Session: h.id, Text: e.Text})
 	}

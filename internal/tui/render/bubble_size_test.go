@@ -18,7 +18,7 @@ func TestShortBubbleFitsContentAndTitle(t *testing.T) {
 		{"assistant", "你好", "󰧑 助手", 12}, {"assistant", "**hi**", "󰧑 助手", 12},
 	} {
 		for _, available := range []int{16, 60, 132} {
-			d := Transcript([]view.Item{{ID: "short", Role: tc.role, Text: tc.text}}, testTheme(), Options{Width: available})
+			d := Transcript([]view.Item{{ID: "short", Role: tc.role, Text: tc.text}}, zhTheme(), Options{Width: available})
 			rows := strings.Split(ansi.Strip(d.FullText()), "\n")
 			if len(rows) != 3 {
 				t.Fatalf("%s %q got %d rows: %q", tc.role, tc.text, len(rows), rows)

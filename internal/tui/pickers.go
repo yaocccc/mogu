@@ -13,7 +13,7 @@ import (
 // requireSession reports a toast when the focused tab has no session yet.
 func (m *Model) requireSession() bool {
 	if m.sid() == "" {
-		m.warn("请先发送一条消息以创建会话，或选择一个已有会话")
+		m.warn(m.tr("Send a message to create a session first, or choose an existing one", "请先发送一条消息以创建会话，或选择一个已有会话"))
 		return false
 	}
 	return true
@@ -51,7 +51,7 @@ func (m *Model) modelsReady(r request, v proto.ModelsResult) tea.Cmd {
 		models = v.Models
 	}
 	if len(models) == 0 {
-		m.warn("没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）")
+		m.warn(m.tr("No models available (log in or configure models with pi on the daemon host)", "没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）"))
 		return nil
 	}
 	i := slices.IndexFunc(models, func(x view.ModelInfo) bool { return modelKey(x) == modelKey(v.Current) })
@@ -77,7 +77,7 @@ func (m *Model) setThinking(session, level string) tea.Cmd {
 
 func (m *Model) thinkingReady(r request, v proto.ThinkingLevelsResult) tea.Cmd {
 	if len(v.Levels) == 0 {
-		m.warn("当前模型不支持思考档位")
+		m.warn(m.tr("The current model has no thinking levels", "当前模型不支持思考档位"))
 		return nil
 	}
 	i := slices.Index(v.Levels, v.Current)
@@ -90,10 +90,10 @@ func (m *Model) openResume(all bool) tea.Cmd {
 	m.popupVersion++
 	p := m.findPopup("resume")
 	if p == nil {
-		p = newPopup(kindList, "恢复会话")
+		p = newPopup(kindList, m.tr("Resume session", "恢复会话"))
 		p.tag, p.hasEdit, p.filter = "resume", true, true
-		p.edit.Area.Placeholder = "筛选标题、目录…"
-		p.options = []option{{label: "加载中…", disabled: true}}
+		p.edit.Area.Placeholder = m.tr("Filter titles, directories…", "筛选标题、目录…")
+		p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 		p.extra = resumeKeys
 		p.choose = func(m *Model, o option) tea.Cmd {
 			s, ok := o.data.(proto.SessionSummary)
@@ -105,10 +105,10 @@ func (m *Model) openResume(all bool) tea.Cmd {
 		m.push(p)
 	}
 	p.scopeAll, p.version = all, m.popupVersion
-	p.subtitle = "当前项目 · " + m.displayPath(m.opts.Cwd) + "   (Tab 切换到全部项目)"
+	p.subtitle = m.tr("Current project · ", "当前项目 · ") + m.displayPath(m.opts.Cwd) + m.tr("   (Tab for all projects)", "   (Tab 切换到全部项目)")
 	cwd := m.opts.Cwd
 	if all {
-		p.subtitle, cwd = "全部项目   (Tab 切换到当前项目)", ""
+		p.subtitle, cwd = m.tr("All projects   (Tab for the current project)", "全部项目   (Tab 切换到当前项目)"), ""
 	}
 	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version}, proto.SessionsListParams{Cwd: cwd, Limit: 500})
 }
@@ -156,9 +156,9 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) {
 		p.options = append(p.options, option{label: summaryTitle(s), detail: detail, value: s.File, data: s})
 	}
 	if len(p.options) == 0 {
-		p.options = []option{{label: "没有历史会话", disabled: true}}
+		p.options = []option{{label: m.tr("No past sessions", "没有历史会话"), disabled: true}}
 	}
-	p.help = "Enter 打开 · Tab 范围 · F2/Ctrl+R 重命名 · Del/Ctrl+D 删除 · Esc 关闭"
+	p.help = m.tr("Enter open · Tab scope · F2/Ctrl+R rename · Del/Ctrl+D delete · Esc close", "Enter 打开 · Tab 范围 · F2/Ctrl+R 重命名 · Del/Ctrl+D 删除 · Esc 关闭")
 	p.moveTo(m, p.selected)
 }
 
@@ -166,13 +166,13 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) {
 
 func (m *Model) openThemes() tea.Cmd {
 	original, originalName := m.opts.Theme, m.opts.ThemeName
-	p := newPopup(kindList, "主题")
+	p := newPopup(kindList, m.tr("Theme", "主题"))
 	p.tag = "theme"
 	for _, n := range config.ThemeNames() {
 		p.options = append(p.options, option{label: n, value: n, current: n == originalName})
 	}
 	p.selectValue(originalName)
-	p.help = "↑↓ 预览 · Enter 保存 · Esc 还原"
+	p.help = m.tr("↑↓ preview · Enter save · Esc restore", "↑↓ 预览 · Enter 保存 · Esc 还原")
 	p.move = func(m *Model, p *popup) {
 		if o, ok := p.chosen(); ok {
 			if th, err := config.LoadTheme(o.value); err == nil {
@@ -189,9 +189,9 @@ func (m *Model) openThemes() tea.Cmd {
 		}
 		m.applyTheme(th, o.value)
 		if err = config.SaveTheme(o.value); err != nil {
-			m.fail("主题已应用，但保存失败：" + err.Error())
+			m.fail(m.tr("Theme applied, but saving failed: ", "主题已应用，但保存失败：") + err.Error())
 		} else {
-			m.notice("主题已保存：" + o.value)
+			m.notice(m.tr("Theme saved: ", "主题已保存：") + o.value)
 		}
 		return nil
 	}
@@ -199,17 +199,14 @@ func (m *Model) openThemes() tea.Cmd {
 	return nil
 }
 
-func (m *Model) applyTheme(th config.Theme, name string) {
-	m.opts.Theme, m.opts.ThemeName = th, name
-	for _, t := range m.tabs {
-		t.dirty = true
-	}
-}
+// applyTheme previews, saves or restores a theme; the UI language stays (a
+// theme loaded from disk carries none).
+func (m *Model) applyTheme(th config.Theme, name string) { m.setTheme(th, name) }
 
 // ---- help ----
 
 func (m *Model) openHelp() tea.Cmd {
-	p := newPopup(kindText, "快捷键与命令")
+	p := newPopup(kindText, m.tr("Key bindings and commands", "快捷键与命令"))
 	p.tag = "help"
 	p.message = m.helpText()
 	m.push(p)

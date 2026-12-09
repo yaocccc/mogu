@@ -40,6 +40,7 @@ type popup struct {
 	edit            input.Editor
 	hasEdit         bool
 	filter          bool // edit text filters options
+	defaultFilter   bool // the placeholder is the localized default hint
 	selected, top   int
 	help            string
 	session         string // bound session; "" for global popups
@@ -139,7 +140,7 @@ func (p *popup) selectValue(v string) {
 func (m *Model) confirm(session, title, message string, yes func(*Model) tea.Cmd) *popup {
 	p := newPopup(kindConfirm, title)
 	p.session, p.message, p.tag = session, message, "confirm"
-	p.options = []option{{label: "确定", value: "yes"}, {label: "取消", value: "no"}}
+	p.options = []option{{label: m.tr("OK", "确定"), value: "yes"}, {label: m.tr("Cancel", "取消"), value: "no"}}
 	p.choose = func(m *Model, o option) tea.Cmd {
 		if o.value == "yes" {
 			return yes(m)
@@ -299,7 +300,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	}
 	if !p.deadline.IsZero() {
 		left := max(0, time.Until(p.deadline))
-		msg = append(msg, paint(fmt.Sprintf("剩余 %ds", int(left.Round(time.Second)/time.Second)), th.Warning))
+		msg = append(msg, paint(fmt.Sprintf(m.tr("%ds left", "剩余 %ds"), int(left.Round(time.Second)/time.Second)), th.Warning))
 	}
 	editRows := 0
 	if p.hasEdit {
@@ -357,8 +358,9 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	}
 	g := popupGeom{w: pw, active: true}
 	if p.hasEdit {
-		if p.filter && p.edit.Area.Placeholder == "" {
-			p.edit.Area.Placeholder = "Type to filter…"
+		if p.filter && (p.edit.Area.Placeholder == "" || p.defaultFilter) {
+			// The default hint follows the language; a caller's hint stays.
+			p.edit.Area.Placeholder, p.defaultFilter = m.tr("Type to filter…", "输入以筛选…"), true
 		}
 		g.editable, g.editY, g.editX, g.editRows, g.editW = true, 1+len(body), 2, editRows, inner
 		body = append(body, fitRows(strings.Split(p.edit.View(), "\n"), inner, editRows)...)
@@ -368,7 +370,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		n := p.top + i
 		if n >= len(vis) {
 			if len(vis) == 0 && i == 0 {
-				body = append(body, paint("No matches", th.Muted))
+				body = append(body, paint(m.tr("No matches", "无匹配项"), th.Muted))
 			} else {
 				body = append(body, "")
 			}

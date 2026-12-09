@@ -11,12 +11,12 @@ import (
 // webEnable reflects activation results; availability is not inferred from the
 // requested tools, and activation does not imply a search or fetch occurred.
 func (v *Renderer) WebEnable(item view.Item, args, details map[string]any) {
-	v.Heading("Web access")
+	v.Heading(v.L("Web access"))
 	if item.Running {
-		v.Line("● Enabling configured tools", v.Theme.Warning)
+		v.Line(v.L("● Enabling configured tools"), v.Theme.Warning)
 	}
 	if len(args) > 0 {
-		v.Heading("Parameters")
+		v.Heading(v.L("Parameters"))
 		v.Value(args, "")
 	}
 	enabledNames := []string{}
@@ -30,7 +30,7 @@ func (v *Renderer) WebEnable(item view.Item, args, details map[string]any) {
 		if !exists {
 			continue
 		}
-		v.Heading(field.label)
+		v.Heading(v.L(field.label))
 		if list, ok := data.([]any); ok {
 			valid := true
 			for _, value := range list {
@@ -45,7 +45,7 @@ func (v *Renderer) WebEnable(item view.Item, args, details map[string]any) {
 				}
 			}
 			if len(list) == 0 {
-				v.Line("(none)", v.Theme.Muted)
+				v.Line(v.L("(none)"), v.Theme.Muted)
 			}
 			if field.key == "enabled" {
 				exactEnabled = valid
@@ -55,13 +55,13 @@ func (v *Renderer) WebEnable(item view.Item, args, details map[string]any) {
 		}
 		delete(details, field.key)
 	}
-	v.Field(details, "error", "Activation error")
+	v.Field(details, "error", v.L("Activation error"))
 	text := item.Text
 	if exactEnabled && text == "Enabled: "+strings.Join(enabledNames, ", ")+"." {
 		text = ""
 	}
 	v.Output(text)
 	if item.Text == "" && !item.HasResult && !item.Running && len(enabledNames) == 0 {
-		v.Line("No activation result recorded", v.Theme.Muted)
+		v.Line(v.L("No activation result recorded"), v.Theme.Muted)
 	}
 }

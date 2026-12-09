@@ -196,9 +196,9 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 		appendSection(v.rows)
 	}
 	if failed {
-		appendSection(visualWrap(paint("Script failed", theme.Error), width))
+		appendSection(visualWrap(paint(tr(theme, "Script failed", "脚本失败"), theme.Error), width))
 	} else if item.Running && len(details.Calls) == 0 {
-		appendSection(visualWrap(paint("Running…", theme.Warning), width))
+		appendSection(visualWrap(paint(tr(theme, "Running…", "运行中…"), theme.Warning), width))
 	}
 	if details.FullOutputPath != "" {
 		appendSection(visualWrap(paint("Full output: "+oneLine(details.FullOutputPath), theme.Muted), width))

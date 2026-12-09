@@ -29,7 +29,7 @@ func TestWorkerToolsRecentThreeWithoutFold(t *testing.T) {
 	if ansi.Strip(rows[0]) != "  ≡ Activity" {
 		t.Fatal("worker header includes outcome counts")
 	}
-	for _, want := range []string{"≡ Activity", "2 items (已折叠)", "✓ call2 path 中文", "✗ call3 path 中文", "⋯ call4 path 中文", "(失败)", "(运行中…)"} {
+	for _, want := range []string{"≡ Activity", "2 items (folded)", "✓ call2 path 中文", "✗ call3 path 中文", "⋯ call4 path 中文", "(failed)", "(running…)"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("missing %s: %s", want, plain)
 		}
@@ -55,7 +55,7 @@ func TestWorkerToolsRecentThreeWithoutFold(t *testing.T) {
 	}
 	card.ToolCalls = 12
 	plain = ansi.Strip(strings.Join(testCards().WorkerToolRows(card, testTheme(), 100), "\n"))
-	if !strings.Contains(plain, "≡ Activity") || !strings.Contains(plain, "9 items (已折叠)") {
+	if !strings.Contains(plain, "≡ Activity") || !strings.Contains(plain, "9 items (folded)") {
 		t.Fatal("invented outcomes for unrecorded calls: " + plain)
 	}
 }
@@ -68,7 +68,7 @@ func TestWorkerThinkingMergedIntoRecentSteps(t *testing.T) {
 		map[string]any{"type": "thinking", "detail": "**Implementing config fallback** **Refining mode popup**"},
 	}}
 	rows := testCards().WorkerToolRows(card, testTheme(), 100)
-	want := []string{"  ≡ Activity", "    … 2 items (已折叠)", "    ✓ edit new.go", "    ! Implementing config fallback", "    ! Refining mode popup"}
+	want := []string{"  ≡ Activity", "    … 2 items (folded)", "    ✓ edit new.go", "    ! Implementing config fallback", "    ! Refining mode popup"}
 	if len(rows) != len(want) {
 		t.Fatalf("expected only latest three steps: %v", rows)
 	}
@@ -110,7 +110,7 @@ func TestWorkerActivityItemTruncation(t *testing.T) {
 				t.Fatalf("missing truncation marker: %q", row)
 			}
 		}
-		if !strings.HasSuffix(ansi.Strip(rows[2]), " (运行中…)") || !strings.HasSuffix(ansi.Strip(rows[3]), " (失败)") {
+		if !strings.HasSuffix(ansi.Strip(rows[2]), " (running…)") || !strings.HasSuffix(ansi.Strip(rows[3]), " (failed)") {
 			t.Fatalf("truncation lost Status: %v", rows)
 		}
 	}

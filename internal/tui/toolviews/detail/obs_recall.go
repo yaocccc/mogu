@@ -12,7 +12,7 @@ import (
 )
 
 func (v *Renderer) ObsRecall(item view.Item, args, details map[string]any) {
-	v.Heading("Stored observation")
+	v.Heading(v.L("Stored observation"))
 	// Remove only a byte-for-byte matching generated header; never search or
 	// trim the excerpt itself, whose whitespace and trailing lines are data.
 	text := item.Text
@@ -36,7 +36,7 @@ func (v *Renderer) ObsRecall(item view.Item, args, details map[string]any) {
 		}
 	}
 	if len(params) > 0 {
-		v.Heading("Request")
+		v.Heading(v.L("Request"))
 		v.Value(params, "")
 	}
 	for _, field := range []struct{ key, label string }{
@@ -44,24 +44,24 @@ func (v *Renderer) ObsRecall(item view.Item, args, details map[string]any) {
 		{"bytes", "Chunk bytes"}, {"lines", "Chunk lines"},
 		{"nextOffset", "Next byte offset"},
 	} {
-		v.Field(details, field.key, field.label)
+		v.Field(details, field.key, v.L(field.label))
 	}
 	if eofOK {
 		if eof {
-			v.Line("✓ End of observation", v.Theme.Success)
+			v.Line(v.L("✓ End of observation"), v.Theme.Success)
 		} else {
-			v.Line("→ More available · continue at next byte offset", v.Theme.Muted)
+			v.Line(v.L("→ More available · continue at next byte offset"), v.Theme.Muted)
 		}
 		delete(details, "eof")
 	}
 	if text != "" {
-		v.Heading("Excerpt")
+		v.Heading(v.L("Excerpt"))
 		v.Line(text, v.Theme.Text)
 	} else if item.HasResult {
-		v.Line("(empty excerpt)", v.Theme.Muted)
+		v.Line(v.L("(empty excerpt)"), v.Theme.Muted)
 	} else if item.Running {
-		v.Line("● Reading stored observation", v.Theme.Warning)
+		v.Line(v.L("● Reading stored observation"), v.Theme.Warning)
 	} else {
-		v.Line("No excerpt recorded", v.Theme.Muted)
+		v.Line(v.L("No excerpt recorded"), v.Theme.Muted)
 	}
 }

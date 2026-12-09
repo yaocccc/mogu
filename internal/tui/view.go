@@ -21,8 +21,6 @@ import (
 // messages, completions, the working/status row and the framed editor.
 // Coordinates below are relative to the main pane unless noted.
 
-const editorPlaceholder = "Message pi…  /command  @file"
-
 // layout is the geometry of the last frame, used by mouse hit tests.
 type layout struct {
 	sideW, mainX, mainW int
@@ -150,11 +148,15 @@ func (m *Model) editorStyles() textarea.Styles {
 	return s
 }
 
+// editorPlaceholder is the initial input hint; mainView localizes it on
+// every render.
+const editorPlaceholder = "Message pi…  /command  @file"
+
 // mainView renders the conversation pane of width w and height h.
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	t := m.current()
 	t.editor.Area.SetStyles(m.editorStyles())
-	t.editor.Area.Placeholder = editorPlaceholder
+	t.editor.Area.Placeholder = m.tr("Message pi…  /command  @file", "给 pi 发消息…  /命令  @文件")
 	t.editor.Resize(max(1, w-4), max(1, min(5, h-6)))
 	if h < 8 {
 		// Keep the input reachable when there is no room for chrome.
@@ -301,19 +303,19 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 	var lines []string
 	switch {
 	case m.conn == nil && t.session == "" && t.file == "":
-		lines = []string{"正在连接 daemon…"}
+		lines = []string{m.tr("Connecting to the daemon…", "正在连接 daemon…")}
 	case t.session == "" && t.file == "":
 		lines = []string{
-			bold("A quiet place to work.", th.Text),
+			bold(m.tr("A quiet place to work.", "安静工作的地方。"), th.Text),
 			m.displayPath(t.cwd),
 			"",
-			"输入消息开始新会话 · /resume 恢复 · /help 帮助",
+			m.tr("Type a message to start a session · /resume to resume · /help for help", "输入消息开始新会话 · /resume 恢复 · /help 帮助"),
 		}
 	case !t.ready:
-		lines = []string{"正在同步会话…"}
+		lines = []string{m.tr("Syncing the session…", "正在同步会话…")}
 	case meta.Phase == proto.PhaseFailed:
-		lines = append([]string{bold("后端错误", th.Error)}, wrapText(meta.Error, max(10, w-8))...)
-		lines = append(lines, "", "发送消息以重试启动 Pi")
+		lines = append([]string{bold(m.tr("Backend error", "后端错误"), th.Error)}, wrapText(meta.Error, max(10, w-8))...)
+		lines = append(lines, "", m.tr("Send a message to start Pi again", "发送消息以重试启动 Pi"))
 	default:
 		return make([]string, h)
 	}
@@ -339,7 +341,7 @@ func (m *Model) extraLines(t *tab, w int) []string {
 		widgets = append(widgets, wd.Lines...)
 	}
 	if len(widgets) > 3 {
-		widgets = append(widgets[:2], fmt.Sprintf("… %d more widget lines", len(widgets)-2))
+		widgets = append(widgets[:2], fmt.Sprintf(m.tr("… %d more widget lines", "… 还有 %d 行组件内容"), len(widgets)-2))
 	}
 	for i, l := range widgets {
 		widgets[i] = paint(clip(" "+render.Clean(l), w), th.Muted)
@@ -357,7 +359,7 @@ func (m *Model) completionRows(t *tab, w int) []string {
 	}
 	th := m.opts.Theme
 	if len(c.items) == 0 {
-		return []string{paint(clip("  正在查找文件…", w), th.Muted)}
+		return []string{paint(clip("  "+m.tr("Finding files…", "正在查找文件…"), w), th.Muted)}
 	}
 	first := max(0, min(c.index-2, len(c.items)-4))
 	m.lay.compFirst = first
@@ -378,7 +380,7 @@ func (m *Model) latestButton(t *tab, w, y int) (string, hitRect, bool) {
 	if m.showDashboard(t) || t.follow || len(m.modals) > 0 || t.offset >= max(0, t.doc.LineCount()-m.lay.bodyHeight) {
 		return "", hitRect{}, false
 	}
-	label := "[↓ Latest]"
+	label := m.tr("[↓ Latest]", "[↓ 最新]")
 	if w < ansi.StringWidth(label)+2 {
 		label = "↓"
 	}
@@ -443,7 +445,7 @@ func (m *Model) workingLine(t *tab) string {
 	meta := t.meta()
 	if m.conn == nil {
 		wait := max(0, time.Until(m.retryAt))
-		return paint(fmt.Sprintf("⚠ 与 daemon 断开 · %.0fs 后重连（第 %d 次）· 草稿与滚动已保留", wait.Seconds(), m.attempts), th.Error)
+		return paint(fmt.Sprintf(m.tr("⚠ Disconnected from the daemon · reconnecting in %.0fs (attempt %d) · drafts and scroll kept", "⚠ 与 daemon 断开 · %.0fs 后重连（第 %d 次）· 草稿与滚动已保留"), wait.Seconds(), m.attempts), th.Error)
 	}
 	var out string
 	wk := meta.Working
@@ -452,7 +454,7 @@ func (m *Model) workingLine(t *tab) string {
 		out = render.AnimateWorkingLine("1 turns · 0s", th, m.frame)
 	case t.session == "" || !t.ready:
 	case meta.ReadOnly:
-		status := "Read-only · held by another instance"
+		status := m.tr("Read-only · held by another instance", "只读 · 由另一个实例写入")
 		if meta.Owner != "" {
 			status += " · " + line(meta.Owner)
 		}
@@ -462,13 +464,13 @@ func (m *Model) workingLine(t *tab) string {
 			out = paint(status, th.Muted)
 		}
 	case meta.Phase == proto.PhaseFailed:
-		out = paint("Pi 已退出："+line(meta.Error)+" · 发送消息以重试", th.Error)
+		out = paint(m.tr("Pi exited: ", "Pi 已退出：")+line(meta.Error)+m.tr(" · send a message to retry", " · 发送消息以重试"), th.Error)
 	case meta.Compacting:
-		out = render.AnimateWorkingLine("Compacting…", th, m.frame)
+		out = render.AnimateWorkingLine(m.tr("Compacting…", "正在压缩…"), th, m.frame)
 	case wk.Active:
 		out = render.AnimateWorkingLine(workingText(wk, time.Now(), true), th, m.frame)
 	case t.sending || meta.Busy || meta.Phase == proto.PhaseStarting:
-		label := "working"
+		label := m.tr("working", "运行中")
 		if t.sending {
 			label = "1 turns · 0s"
 		}
@@ -537,14 +539,14 @@ func (m *Model) compactKey(action, preferred string) string {
 func (m *Model) inputFooter(t *tab, width, y int) string {
 	th := m.opts.Theme
 	meta := t.meta()
-	help := m.compactKey("tui.input.submit", "") + " send  " + m.compactKey("tui.input.newLine", "ctrl+j") + " 换行"
+	help := m.compactKey("tui.input.submit", "") + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
 	shown, level := m.shownSettings(t)
 	model := shown.ID
 	if model == "" {
 		model = shown.Name
 	}
 	if model == "" {
-		model = "select model"
+		model = m.tr("select model", "选择模型")
 	}
 	model = line(model)
 	thinking := line(level)
@@ -560,7 +562,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	branch := ""
 	if git := m.branch(t); git != nil && budget >= 20 {
 		name := line(git.Branch)
-		label := ansi.Truncate(" "+name, min(24, budget/3), "…") + " · "
+		label := ansi.Truncate(name, min(24, budget/3), "…") + " · "
 		need := min(20, ansi.StringWidth(model)+ansi.StringWidth(thinking)+2)
 		if name != "" && budget-ansi.StringWidth(label) >= need {
 			branch = label

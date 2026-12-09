@@ -11,20 +11,20 @@ import (
 // webSearch uses Details from buildSearchReturn, not structuredContent (which
 // is not projected into view.Item). The provider's full text stays intact.
 func (v *Renderer) WebSearch(item view.Item, args, details map[string]any) {
-	v.webState(item, "Search")
+	v.webState(item, v.L("Search"))
 	if _, ok := details["queries"]; ok {
-		v.Field(details, "queries", "Queries")
+		v.Field(details, "queries", v.L("Queries"))
 	} else if queries, ok := args["queries"]; ok {
-		v.Heading("Queries")
+		v.Heading(v.L("Queries"))
 		v.Value(queries, "")
 	} else if query, ok := args["query"]; ok {
-		v.Heading("Query")
+		v.Heading(v.L("Query"))
 		v.Value(query, "")
 	}
 	for _, f := range [][2]string{{"queryCount", "Queries"}, {"successfulQueries", "Succeeded"}, {"totalResults", "Results"}, {"searchId", "Search ID"}, {"fetchId", "Content ID"}} {
 		v.webMeta(details, f[0], f[1])
 	}
-	v.Field(details, "queryProviders", "Providers by query")
+	v.Field(details, "queryProviders", v.L("Providers by query"))
 	v.WebEntries(details, "curatedQueries", "Curated queries", "query", "")
 	v.webTruncation(details)
 	v.Output(item.Text)
@@ -39,7 +39,7 @@ func (v *Renderer) webState(item view.Item, label string) {
 	} else if item.HasResult {
 		state = "returned" // Partial failures do not imply successful results.
 	}
-	v.Line(label+" · "+state, color)
+	v.Line(label+" · "+StatusLabel(v.Theme, state), color)
 }
 
 func (v *Renderer) webMeta(m map[string]any, key, label string) {
@@ -49,9 +49,9 @@ func (v *Renderer) webMeta(m map[string]any, key, label string) {
 	}
 	switch value.(type) {
 	case map[string]any, []any:
-		v.Field(m, key, label)
+		v.Field(m, key, v.L(label))
 	default:
-		v.Line(label+": "+v.Scalar(value), v.Theme.Muted)
+		v.Line(v.L(label)+": "+v.Scalar(value), v.Theme.Muted)
 		delete(m, key)
 	}
 }
@@ -59,9 +59,9 @@ func (v *Renderer) webMeta(m map[string]any, key, label string) {
 func (v *Renderer) webTruncation(m map[string]any) {
 	if truncated, ok := m["truncated"].(bool); ok {
 		if truncated {
-			v.Line("Upstream output truncated · retrieve stored content for more", v.Theme.Warning)
+			v.Line(v.L("Upstream output truncated · retrieve stored content for more"), v.Theme.Warning)
 		} else {
-			v.Line("Upstream output complete", v.Theme.Muted)
+			v.Line(v.L("Upstream output complete"), v.Theme.Muted)
 		}
 		delete(m, "truncated")
 	}
@@ -75,10 +75,10 @@ func (v *Renderer) webTruncation(m map[string]any) {
 func (v *Renderer) WebEntries(m map[string]any, key, label, titleKey, urlKey string) {
 	entries, ok := m[key].([]any)
 	if !ok {
-		v.Field(m, key, label)
+		v.Field(m, key, v.L(label))
 		return
 	}
-	v.Heading(label)
+	v.Heading(v.L(label))
 	if len(entries) == 0 {
 		v.Value(entries, "")
 	}

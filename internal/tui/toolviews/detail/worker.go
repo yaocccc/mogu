@@ -84,7 +84,7 @@ func (v *Renderer) Worker(item view.Item, args, details map[string]any) {
 	// Only omit exact semantic duplicates, never arbitrary messages.
 	if !sameJSON(item.Text, item.Details) && !sameJSON(item.Text, payload) {
 		if value, ok := decodeJSON([]byte(item.Text)); ok {
-			v.Heading("Output")
+			v.Heading(v.L("Output"))
 			v.Value(value, "")
 		} else {
 			v.Output(item.Text)
@@ -108,7 +108,7 @@ func (v *Renderer) workers(details map[string]any) {
 	if !ok {
 		return
 	}
-	v.Heading(fmt.Sprintf("Tasks · %d", len(tasks)))
+	v.Heading(fmt.Sprintf(v.L("Tasks · %d"), len(tasks)))
 	for i, value := range tasks {
 		task, ok := value.(map[string]any)
 		if !ok {
@@ -121,20 +121,20 @@ func (v *Renderer) workers(details map[string]any) {
 		}
 		status := taskStatus(task)
 		icon, color := WorkerStatusStyle(status, v.Theme)
-		v.Line(fmt.Sprintf("%s Task %d · %s", icon, i+1, status), color)
+		v.Line(fmt.Sprintf(v.L("%s Task %d · %s"), icon, i+1, StatusLabel(v.Theme, status)), color)
 		if task["status"] == status {
 			delete(task, "status")
 		}
 		if duration := taskDuration(task, WorkerNumber(details, "snapshotAt")); duration != "" {
-			v.Line("Duration · "+duration, v.Theme.Muted)
+			v.Line(v.L("Duration · ")+duration, v.Theme.Muted)
 		}
-		v.Field(task, "title", "◦ Title")
-		v.Field(task, "objective", "Objective")
+		v.Field(task, "title", v.L("◦ Title"))
+		v.Field(task, "objective", v.L("Objective"))
 		v.workerMetadata(task)
-		v.Field(task, "phase", "⋯ Progress")
+		v.Field(task, "phase", v.L("⋯ Progress"))
 		v.workerUsage(task)
 		if activities, ok := task["activities"].([]any); ok {
-			v.Heading(fmt.Sprintf("Activity · %d", len(activities)))
+			v.Heading(fmt.Sprintf(v.L("Activity · %d"), len(activities)))
 			for index, activity := range activities {
 				v.workerActivity(activity, index == len(activities)-1)
 			}
@@ -142,7 +142,7 @@ func (v *Renderer) workers(details map[string]any) {
 		}
 		v.workerResult(task)
 		if len(task) > 0 {
-			v.Heading("Task details")
+			v.Heading(v.L("Task details"))
 			v.Value(task, "")
 		}
 	}
@@ -161,7 +161,7 @@ func (v *Renderer) workers(details map[string]any) {
 					if task, ok := tasks[i].(map[string]any); ok {
 						if saved, ok := task["result"]; ok {
 							if repeatsSaved(value, saved) {
-								values[i] = fmt.Sprintf("See Task %d result above", i+1)
+								values[i] = fmt.Sprintf(v.L("See Task %d result above"), i+1)
 							}
 						}
 					}
@@ -215,11 +215,11 @@ func (v *Renderer) workerMetadata(task map[string]any) {
 func (v *Renderer) workerUsage(task map[string]any) {
 	usage, ok := task["usage"].(map[string]any)
 	if !ok {
-		v.Field(task, "usage", "Usage")
+		v.Field(task, "usage", v.L("Usage"))
 		return
 	}
 	usage = copyMap(usage)
-	v.Heading("Usage")
+	v.Heading(v.L("Usage"))
 	// Match the transcript's ↑/↓ token vocabulary, retaining exact values.
 	var parts []string
 	for _, key := range []string{"lastInput", "input", "output", "turns", "cacheRead", "cacheWrite", "contextTokens"} {
@@ -292,16 +292,16 @@ func (v *Renderer) workerActivity(value any, last bool) {
 func (v *Renderer) workerResult(task map[string]any) {
 	result, ok := task["result"].(map[string]any)
 	if !ok {
-		v.Field(task, "result", "Result")
+		v.Field(task, "result", v.L("Result"))
 		return
 	}
 	result = copyMap(result)
-	v.Heading("Result")
+	v.Heading(v.L("Result"))
 	for _, field := range [][2]string{{"summary", "Summary"}, {"validation", "Validation"}, {"acceptance", "Acceptance"}, {"changed_files", "Changed files"}, {"findings", "Findings"}, {"risks", "Risks"}, {"error", "Error"}} {
 		if field[0] == "validation" || field[0] == "acceptance" {
-			v.workerChecks(result, field[0], field[1])
+			v.workerChecks(result, field[0], v.L(field[1]))
 		} else {
-			v.Field(result, field[0], field[1])
+			v.Field(result, field[0], v.L(field[1]))
 		}
 	}
 	if len(result) > 0 || len(task["result"].(map[string]any)) == 0 {
@@ -345,7 +345,7 @@ func (v *Renderer) workerChecks(result map[string]any, key, label string) {
 		status := stringField(check, "result")
 		if status != "" {
 			icon, color := WorkerStatusStyle(status, v.Theme)
-			v.Line(icon+" "+status, color)
+			v.Line(icon+" "+StatusLabel(v.Theme, status), color)
 			delete(check, "result")
 		}
 		for _, key := range []string{"command", "criterion", "details", "evidence"} {

@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
 // askQuestionTitle marks the optional ask-question extension's RPC dialog:
@@ -41,6 +42,7 @@ type questionnaire struct {
 	note      string
 	session   string
 	dialog    string
+	lang      i18n.Language // UI language of the popup copy
 }
 
 func parseQuestionnaire(payload string) (*questionnaire, bool) {
@@ -84,7 +86,7 @@ func (q *questionnaire) tabs(width int) string {
 	for i, x := range q.Questions {
 		label := x.Label
 		if label == "" {
-			label = fmt.Sprintf("问题 %d", i+1)
+			label = fmt.Sprintf(q.lang.Text("Question %d", "问题 %d"), i+1)
 		}
 		label = ansi.Truncate(line(label), 14, "…")
 		if q.answers[i].Completed {
@@ -93,7 +95,7 @@ func (q *questionnaire) tabs(width int) string {
 		labels[i] = label
 	}
 	if q.Review || len(q.Questions) > 1 {
-		labels = append(labels, "总结确认")
+		labels = append(labels, q.lang.Text("Review", "总结确认"))
 	}
 	labels[q.active] = "[" + labels[q.active] + "]"
 	start := 0
@@ -112,12 +114,12 @@ func (m *Model) questionnairePopup(session string, d proto.Dialog) *popup {
 	if !ok {
 		return nil
 	}
-	q.session, q.dialog = session, d.ID
-	p := newPopup(kindList, "回答问题")
+	q.session, q.dialog, q.lang = session, d.ID, m.opts.Theme.Language
+	p := newPopup(kindList, m.tr("Answer questions", "回答问题"))
 	p.quest = q
 	p.session, p.dialog, p.tag = session, d.ID, "dialog"
 	p.deadline = m.dialogDeadline(d)
-	p.edit.Area.Placeholder = "请输入你的答案"
+	p.edit.Area.Placeholder = m.tr("Type your answer", "请输入你的答案")
 	p.cancel = func(m *Model) tea.Cmd { return m.answerCancel(session, d.ID) }
 	q.refresh(p)
 	return p
@@ -125,20 +127,21 @@ func (m *Model) questionnairePopup(session string, d proto.Dialog) *popup {
 
 // refresh rebuilds the popup content from questionnaire state.
 func (q *questionnaire) refresh(p *popup) {
+	l := q.lang
 	p.options = nil
 	p.subtitle = q.tabs(60)
 	p.kind, p.hasEdit = kindList, false
 	if q.active == len(q.Questions) {
-		p.message = "请检查答案；选择问题可返回修改，选择确认提交完成。"
+		p.message = l.Text("Check your answers; choose a question to change it, or Submit to finish.", "请检查答案；选择问题可返回修改，选择确认提交完成。")
 		for i, x := range q.Questions {
-			a := strings.Join(q.answers[i].Answers, "、")
+			a := strings.Join(q.answers[i].Answers, l.Text(", ", "、"))
 			if !q.answers[i].Completed {
-				a = "未提交"
+				a = l.Text("not submitted", "未提交")
 			}
-			p.options = append(p.options, option{label: fmt.Sprintf("%d. %s：%s", i+1, x.Question, a)})
+			p.options = append(p.options, option{label: fmt.Sprintf(l.Text("%d. %s: %s", "%d. %s：%s"), i+1, x.Question, a)})
 		}
-		p.options = append(p.options, option{label: "确认提交"})
-		p.help = "←→ 切题 · ↑↓ 选择 · Enter 确定 · Esc 取消"
+		p.options = append(p.options, option{label: l.Text("Submit", "确认提交")})
+		p.help = l.Text("←→ question · ↑↓ select · Enter confirm · Esc cancel", "←→ 切题 · ↑↓ 选择 · Enter 确定 · Esc 取消")
 		return
 	}
 	x := q.Questions[q.active]
@@ -148,7 +151,7 @@ func (q *questionnaire) refresh(p *popup) {
 	}
 	if q.input {
 		p.kind, p.hasEdit = kindInput, true
-		p.help = "Enter 保存答案 · Esc 返回"
+		p.help = l.Text("Enter save answer · Esc back", "Enter 保存答案 · Esc 返回")
 		return
 	}
 	for _, v := range x.Options {
@@ -161,19 +164,19 @@ func (q *questionnaire) refresh(p *popup) {
 		}
 		p.options = append(p.options, option{label: mark + v, value: v})
 	}
-	custom := "自己输入…"
+	custom := l.Text("Type your own…", "自己输入…")
 	if x.MultiSelect {
 		for _, v := range q.answers[q.active].CustomAnswers {
 			p.options = append(p.options, option{label: "[✓] " + v, value: v})
 		}
 	} else if len(q.answers[q.active].CustomAnswers) > 0 {
-		custom += "（" + strings.Join(q.answers[q.active].CustomAnswers, "、") + "）"
+		custom += l.Text(" (", "（") + strings.Join(q.answers[q.active].CustomAnswers, l.Text(", ", "、")) + l.Text(")", "）")
 	}
 	p.options = append(p.options, option{label: custom})
 	if x.MultiSelect {
-		p.help = "←→ 切题 · ↑↓ 移动 · 空格勾选 · Enter 提交"
+		p.help = l.Text("←→ question · ↑↓ move · Space check · Enter submit", "←→ 切题 · ↑↓ 移动 · 空格勾选 · Enter 提交")
 	} else {
-		p.help = "←→ 切题 · ↑↓ 选择 · Enter 提交 · Esc 取消"
+		p.help = l.Text("←→ question · ↑↓ select · Enter submit · Esc cancel", "←→ 切题 · ↑↓ 选择 · Enter 提交 · Esc 取消")
 	}
 }
 
@@ -268,7 +271,7 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 		for i, a := range q.answers {
 			if !a.Completed {
 				q.active, p.selected = i, 0
-				q.note = "（请先提交本题）"
+				q.note = q.lang.Text(" (submit this question first)", "（请先提交本题）")
 				q.refresh(p)
 				return nil
 			}
@@ -306,7 +309,7 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 		a.CustomAnswers = nil
 	}
 	if len(a.Answers) == 0 {
-		q.note = "（请至少选择一项）"
+		q.note = q.lang.Text(" (choose at least one)", "（请至少选择一项）")
 		q.refresh(p)
 		return nil
 	}

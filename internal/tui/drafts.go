@@ -115,7 +115,7 @@ func (m *Model) offlineModels(t *tab, action string, step int) tea.Cmd {
 		models = []view.ModelInfo{current} // like pi-goui: only the session's model until Pi answers
 	}
 	if len(models) == 0 {
-		m.warn("模型列表在会话启动后可用（发送第一条消息后）")
+		m.warn(m.tr("The model list is available once the session starts (after the first message)", "模型列表在会话启动后可用（发送第一条消息后）"))
 		return nil
 	}
 	i := slices.IndexFunc(models, func(x view.ModelInfo) bool { return modelKey(x) == modelKey(current) })
@@ -126,7 +126,7 @@ func (m *Model) offlineModels(t *tab, action string, step int) tea.Cmd {
 
 func (m *Model) stageModel(t *tab, x view.ModelInfo) {
 	t.staged.model = x
-	m.notice("已选择 " + x.ID + " · 首次发送时生效")
+	m.notice(m.tr("Selected ", "已选择 ") + x.ID + m.tr(" · applies on first send", " · 首次发送时生效"))
 }
 
 // levelOrder is pi-goui's footer order for thinking levels.
@@ -152,7 +152,7 @@ func sortLevels(levels []string) []string {
 func (m *Model) offlineThinking(t *tab, action string) tea.Cmd {
 	if action != actCycle {
 		t.staged.thinking = action
-		m.notice("思考档位 " + action + " · 首次发送时生效")
+		m.notice(m.tr("Thinking level ", "思考档位 ") + action + m.tr(" · applies on first send", " · 首次发送时生效"))
 		return nil
 	}
 	if m.previewFor(t) == nil {
@@ -162,12 +162,12 @@ func (m *Model) offlineThinking(t *tab, action string) tea.Cmd {
 	levels := m.thinkingLevels(t)
 	switch {
 	case len(levels) == 0:
-		m.warn("思考档位在会话启动后可选（发送第一条消息后）")
+		m.warn(m.tr("Thinking levels are available once the session starts (after the first message)", "思考档位在会话启动后可选（发送第一条消息后）"))
 		return nil
 	}
 	i := slices.Index(levels, current)
 	t.staged.thinking = levels[(i+1)%len(levels)]
-	m.notice("思考档位 " + t.staged.thinking + " · 首次发送时生效")
+	m.notice(m.tr("Thinking level ", "思考档位 ") + t.staged.thinking + m.tr(" · applies on first send", " · 首次发送时生效"))
 	return nil
 }
 

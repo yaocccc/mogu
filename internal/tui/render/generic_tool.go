@@ -22,7 +22,7 @@ func genericTool(name string, tools ...*ToolViews) bool {
 func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 	var rows []string
 	if args, valid := visualJSON(item.Arguments); !valid {
-		rows = append(rows, fit(paint("Parameters unavailable", theme.Warning), width))
+		rows = append(rows, fit(paint(tr(theme, "Parameters unavailable", "参数不可用"), theme.Warning), width))
 	} else if args != nil {
 		// Reuse the safe field renderer, then collapse parameters to one dim line.
 		// It omits binary image payloads and does not dump raw protocol JSON.
@@ -46,21 +46,21 @@ func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 			output.literal(item.Text)
 		}
 	} else if item.Running {
-		output.line("Waiting for output…", theme.Warning)
+		output.line(tr(theme, "Waiting for output…", "等待输出…"), theme.Warning)
 	} else if item.HasResult {
-		output.line("(empty result)", visualDim(theme))
+		output.line(tr(theme, "(empty result)", "（结果为空）"), visualDim(theme))
 	} else {
-		output.line("No result recorded", visualDim(theme))
+		output.line(tr(theme, "No result recorded", "没有记录结果"), visualDim(theme))
 	}
 	if item.Error {
-		rows = append(rows, fit(paint("Failed", theme.Error), width))
+		rows = append(rows, fit(paint(tr(theme, "Failed", "失败"), theme.Error), width))
 	}
 	if len(rows) > 0 {
 		rows = append(rows, "")
 	}
 	rows = append(rows, output.rows[:min(len(output.rows), genericOutputRows)]...)
 	if len(output.rows) > genericOutputRows {
-		rows = append(rows, fit(paint("… (truncated)", theme.Muted), width))
+		rows = append(rows, fit(paint(tr(theme, "… (truncated)", "…（已截断）"), theme.Muted), width))
 	}
 	return rows
 }

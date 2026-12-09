@@ -45,7 +45,7 @@ func TestWorkerTaskSummaryRowsAreIsolatedAndCompact(t *testing.T) {
 				continue
 			}
 			plain := ansi.Strip(strings.Join(rows, "\n"))
-			for _, want := range []string{"简要详情", "GOAL_END", "SUMMARY_END", "passed", "RISK_END", "deep"} {
+			for _, want := range []string{"Brief details", "GOAL_END", "SUMMARY_END", "passed", "RISK_END", "deep"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("missing %q: %s", want, plain)
 				}

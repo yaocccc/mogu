@@ -4,18 +4,20 @@ import (
 	"fmt"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
 // ---- settings (/setting) ----
 
 // openSettings gathers the client's display preferences (theme, sidebar
-// position, Dashboard) in one list. The theme and Dashboard entries open the
-// same panels as /theme and /dashboard; leaving those with Esc returns here.
-// The sidebar entry flips the side in place and saves it.
+// position, Dashboard, language) in one list. The theme and Dashboard entries
+// open the same panels as /theme and /dashboard; leaving those with Esc
+// returns here. The sidebar and language entries switch in place and save.
 func (m *Model) openSettings(selected string) tea.Cmd {
 	p := m.findPopup("setting")
 	if p == nil {
-		p = newPopup(kindList, "设置")
+		p = newPopup(kindList, "")
 		p.tag = "setting"
 		p.choose = func(m *Model, o option) tea.Cmd { return m.chooseSetting(p, o.value) }
 		m.push(p)
@@ -30,9 +32,9 @@ func (m *Model) refreshSettings(p *popup, selected string) {
 			selected = o.value
 		}
 	}
-	side := "左侧"
+	side := m.tr("Left", "左侧")
 	if m.opts.SidebarRight {
-		side = "右侧"
+		side = m.tr("Right", "右侧")
 	}
 	layout := m.opts.Dashboard.Normalized()
 	shown := 0
@@ -41,14 +43,16 @@ func (m *Model) refreshSettings(p *popup, selected string) {
 			shown++
 		}
 	}
+	p.title = m.tr("Settings", "设置")
 	p.options = []option{
-		{value: "theme", label: "主题", detail: m.opts.ThemeName},
-		{value: "sidebar", label: "侧栏位置", detail: side},
-		{value: "dashboard", label: "Dashboard", detail: fmt.Sprintf("显示 %d/%d 个组件", shown, len(layout))},
+		{value: "theme", label: m.tr("Theme", "主题"), detail: m.opts.ThemeName},
+		{value: "sidebar", label: m.tr("Sidebar position", "侧栏位置"), detail: side},
+		{value: "dashboard", label: "Dashboard", detail: fmt.Sprintf(m.tr("%d/%d widgets shown", "显示 %d/%d 个组件"), shown, len(layout))},
+		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.language)},
 	}
 	p.selected = 0
 	p.selectValue(selected)
-	p.help = "Enter 打开/切换 · " + m.keyLabel("tui.select.cancel") + " 关闭"
+	p.help = m.tr("Enter open/switch · ", "Enter 打开/切换 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 }
 
 func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
@@ -70,6 +74,20 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 		m.push(p) // choosing popped the list; stay on the same row
 		m.refreshSettings(p, value)
 		return cmd
+	case "language":
+		next := i18n.Chinese
+		if m.language == i18n.Chinese {
+			next = i18n.English
+		}
+		m.setLanguage(next)
+		if err := config.SaveLanguage(next); err != nil {
+			m.fail(m.tr("Language switched, but saving failed: ", "语言已切换，但保存失败：") + err.Error())
+		} else {
+			m.notice(m.tr("Language saved: ", "语言已保存：") + languageName(next))
+		}
+		m.push(p) // choosing popped the list; stay on the same row
+		m.refreshSettings(p, value)
+		return nil
 	case "dashboard":
 		cmd := m.openDashboardSettings("")
 		if d := m.findPopup("dashboard"); d != nil {

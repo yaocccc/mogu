@@ -104,8 +104,8 @@ func (m *Model) fastFailed(r request, e *proto.Error) {
 	m.fastSetting = false
 	if e.Code == proto.CodeUnknownMethod {
 		m.fast = proto.FastState{}
-		m.warn("daemon 不支持 Fastmode")
+		m.warn(m.tr("The daemon does not support Fastmode", "daemon 不支持 Fastmode"))
 		return
 	}
-	m.fail("Fastmode 设置失败（" + e.Code + "）：" + e.Message)
+	m.fail(m.tr("Fastmode failed (", "Fastmode 设置失败（") + e.Code + m.tr("): ", "）：") + e.Message)
 }

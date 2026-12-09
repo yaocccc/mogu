@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/yaocccc/mogu/internal/endpoint"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,6 +77,34 @@ func SaveTheme(name string) error {
 		return err
 	}
 	return savePref("theme", name)
+}
+
+// LoadLanguage returns the "language" preference in tui.json ("en" or "zh").
+// When it is missing or invalid, or the file cannot be read, the client's
+// locale decides (LC_ALL, LC_MESSAGES, LANG); English is the fallback.
+func LoadLanguage() i18n.Language { return loadLanguage(os.Getenv) }
+
+func loadLanguage(getenv func(string) string) i18n.Language {
+	if path, err := prefsPath(); err == nil {
+		if data, err := os.ReadFile(path); err == nil {
+			var prefs struct{ Language string }
+			if json.Unmarshal(data, &prefs) == nil {
+				if l := i18n.Language(strings.ToLower(strings.TrimSpace(prefs.Language))); l.Valid() {
+					return l
+				}
+			}
+		}
+	}
+	return i18n.Detect(getenv)
+}
+
+// SaveLanguage records the UI language in tui.json, preserving every other
+// preference.
+func SaveLanguage(l i18n.Language) error {
+	if !l.Valid() {
+		return fmt.Errorf("language must be \"en\" or \"zh\", not %q", l)
+	}
+	return savePref("language", string(l))
 }
 
 // SaveSidebarPosition records "left" or "right" in tui.json, preserving

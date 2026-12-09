@@ -31,7 +31,7 @@ type projectRow struct {
 func projectDistribution(counts []view.ActivityCount, w int, t config.Theme) widgetBody {
 	w = max(1, w)
 	if len(counts) == 0 {
-		return widgetBody{rows: widgetLines("No project activity", w, t.Muted)}
+		return widgetBody{rows: widgetLines(tr(t, "No project activity", "暂无项目活动"), w, t.Muted)}
 	}
 	top := counts[:min(4, len(counts))]
 	var items []projectRow
@@ -53,7 +53,7 @@ func projectDistribution(counts []view.ActivityCount, w int, t config.Theme) wid
 			rest.Add(&rest, term.SetInt64(int64(c.Count)))
 		}
 		n, _ := rest.Float64()
-		items = append(items, projectRow{name: "Other", turns: rest.String(), n: n, other: true})
+		items = append(items, projectRow{name: tr(t, "Other", "其他"), turns: rest.String(), n: n, other: true})
 	}
 	for _, item := range items {
 		total += item.n
@@ -138,7 +138,7 @@ func (d Dashboard) weeklyWidget(w int, t config.Theme) widgetBody {
 	var levels [7]int
 	var days, values [7]string
 	for i, n := range counts {
-		days[i] = a.Start.AddDate(0, 0, a.TodayIndex-6+i).Format("Mon")
+		days[i] = shortWeekday(a.Start.AddDate(0, 0, a.TodayIndex-6+i), t)
 		values[i] = strconv.Itoa(n)
 		if n > 0 {
 			levels[i] = max(1, min(height*8, int(math.Round(float64(n)/float64(peak)*(height*8)))))

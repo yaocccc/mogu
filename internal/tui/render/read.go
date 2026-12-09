@@ -37,9 +37,9 @@ func readDetailRows(item view.Item, theme config.Theme, width int) []string {
 	case strings.TrimSpace(item.Text) == "[image]" || strings.HasPrefix(item.Text, "Read image file"):
 		content = visualWrap(paint("Image attachment · "+oneLine(item.Text), theme.Muted), width)
 	case item.Text == "":
-		text := "(no output)"
+		text := tr(theme, "(no output)", "（无输出）")
 		if item.Running {
-			text = "Waiting for output…"
+			text = tr(theme, "Waiting for output…", "等待输出…")
 		}
 		content = visualWrap(paint(text, theme.Muted), width)
 	default:
@@ -63,7 +63,7 @@ func readDetailRows(item view.Item, theme config.Theme, width int) []string {
 	}
 	rows = append(rows, content...)
 	if truncated {
-		rows = append(rows, fit(paint("… (truncated)", theme.Muted), width))
+		rows = append(rows, fit(paint(tr(theme, "… (truncated)", "…（已截断）"), theme.Muted), width))
 	}
 	if note != "" && !item.Error {
 		rows = append(rows, fit(paint(oneLine(note), theme.Muted), width))

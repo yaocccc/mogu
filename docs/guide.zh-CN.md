@@ -202,7 +202,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。要看�
 | `/close` | 关闭当前标签（运行中的任务在 daemon 后台继续） |
 | `/compact [说明]` | 压缩上下文 |
 | `/abort` | 中止当前运行 |
-| `/setting` | 统一设置主题、侧栏位置与 Dashboard：侧栏位置按 `Enter` 原地切换并保存，主题与 Dashboard 打开对应面板，`Esc` 返回设置列表（与 Pi 的 `/settings` 不同） |
+| `/setting` | 统一设置主题、侧栏位置、Dashboard 与语言：侧栏位置和语言按 `Enter` 原地切换并保存（语言在 English 与简体中文之间切换，立即生效），主题与 Dashboard 打开对应面板，`Esc` 返回设置列表（与 Pi 的 `/settings` 不同） |
 | `/theme` | 选择并保存界面主题 |
 | `/dashboard` | 设置 Dashboard 的组件、顺序与欢迎语 |
 | `/sidebar [left\|right]` | 切换侧栏位置并保存；无参数时显示/隐藏侧栏 |
@@ -221,6 +221,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。要看�
   "sidebarPosition": "left",
   "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
   "dashboardWelcome": "",
+  "language": "en",
   "keybindings": {
     "app.session.new": "ctrl+n",
     "tui.input.newLine": ["ctrl+j"],
@@ -232,6 +233,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。要看�
 - `theme`：内置主题名，默认 `gradient-classic`；`/theme` 会保存到这里。
 - `sidebarPosition`：`left`（默认）或 `right`；其他值启动时提示并使用左侧。`/sidebar left|right` 会保存到这里。
 - `dashboard`：有序组件列表；未列出的已知组件按默认顺序追加。`dashboardWelcome` 设置欢迎语，`""` 隐藏。也可用 `/dashboard` 修改。
+- `language`：界面语言，`en` 或 `zh`；`/setting` 会保存到这里。未设置或取值无效时按客户端的 locale 判断：依次取 `LC_ALL`、`LC_MESSAGES`、`LANG` 中第一个非空值，语言部分为 `zh`（如 `zh_CN.UTF-8`）时用中文，否则用英文；都未设置时用英文。语言只影响 Mogu 客户端自身的界面文字；你的消息、模型回复、工具输出、会话与项目名、daemon 或 Pi 扩展发来的通知（daemon 带 `code` 发送的已知事实除外，如自动命名、上下文压缩、敏感文件隐藏和 Worker/Codex 设置，其措辞随语言切换，名称、路径和原因仍原样显示），以及 Pi 自身的命令说明都原样显示。
 - `keybindings`：动作名 → 一个键或键列表，空列表表示解绑。动作名与默认值见 [internal/tui/config/defaults.json](../internal/tui/config/defaults.json)。
 
 保存某一项时保留文件中的其他项。
@@ -266,7 +268,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。要看�
 | `dashboard.changed` | Dashboard 订阅者 | 完整替换快照，不是增量。订阅响应先于后续事件。`revision` 只在同一 daemon 生命周期内比较；重连后应重新订阅 |
 | `usage.changed` | 所有连接 | 套餐额度列表（整体替换） |
 | `session.patch` | 订阅者 | 会话增量 |
-| `session.notify` | 订阅者 | 扩展通知 |
+| `session.notify` | 订阅者 | 扩展通知；已知事实附带可选的 `code`/`params` |
 | `session.editor` | 订阅者 | 扩展设置输入框文本 |
 | `session.closed` | 订阅者 | 句柄已不存在（会话被删除，或无对话的会话已停止） |
 

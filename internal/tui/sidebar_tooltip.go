@@ -20,6 +20,7 @@ type sidebarTooltip struct {
 	rows                []string
 	entry               *sideEntry
 	plan                *planTooltip
+	deleteLabel         string // the RECENTS delete button in the UI language
 }
 
 // planTooltip keeps the wrapped goal while the pointer moves into the pane.
@@ -31,14 +32,15 @@ type planTooltip struct {
 	offset, maxOffset int
 }
 
-const recentDeleteLabel = " 删除 "
+// recentDeleteLabel is the delete button of a RECENTS tooltip.
+func (m *Model) recentDeleteLabel() string { return m.tr(" Delete ", " 删除 ") }
 
 func (b sidebarTooltip) contains(x, y int) bool {
 	return x >= b.x && x < b.x+b.width && y >= b.y && y < b.y+b.height
 }
 
 func (b sidebarTooltip) deleteRect() (x, y, w int) {
-	w = ansi.StringWidth(recentDeleteLabel)
+	w = ansi.StringWidth(b.deleteLabel)
 	return b.x + b.width - 1 - w, b.y + 1, w
 }
 
@@ -179,7 +181,7 @@ func (m *Model) detailFrame(itemY, width int, titleRows, detailRows []string) si
 	if m.sideLeft() {
 		x = m.lay.sideW - 3
 	}
-	return sidebarTooltip{x: x, y: min(max(1, itemY-1), m.height-1-len(rows)), width: width, height: len(rows), rows: rows}
+	return sidebarTooltip{x: x, y: min(max(1, itemY-1), m.height-1-len(rows)), width: width, height: len(rows), rows: rows, deleteLabel: m.recentDeleteLabel()}
 }
 
 // overlayTooltip draws the tooltip over the composed screen rows.
@@ -199,7 +201,7 @@ func (m *Model) overlayTooltip(rows []string) sidebarTooltip {
 	for i, l := range box.rows {
 		if box.y+i == dy && showDelete {
 			at := dx - box.x
-			l = backdrop(l, 0, at) + paint(recentDeleteLabel, color) + backdrop(l, at+dw, box.width)
+			l = backdrop(l, 0, at) + paint(box.deleteLabel, color) + backdrop(l, at+dw, box.width)
 		}
 		y := box.y + i
 		if y < 0 || y >= len(rows) {

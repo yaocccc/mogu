@@ -85,7 +85,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	if m.picker == nil || b.x < m.sideX() || b.x+b.width > m.sideX()+m.lay.sideW {
 		t.Fatalf("dropdown not in the sidebar: %+v side=%d", b, m.sideX())
 	}
-	mustContain(t, m, "alpha", "~/alpha", "+ Add Project…")
+	mustContain(t, m, "alpha", "~/alpha", "+ 添加项目…")
 	// Switch: RECENTS, branch and drafts follow; the project becomes recent.
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	var use proto.ProjectRef
@@ -179,7 +179,7 @@ func TestStartupAsksToNameTheProject(t *testing.T) {
 	if m.form == nil || !m.form.startup || m.form.name.Value() != "project" {
 		t.Fatal("no setup form for an unknown launch directory")
 	}
-	mustContain(t, m, "Set up a project", "No project for this directory.", "Enter / Esc: create project")
+	mustContain(t, m, "设置项目", "此目录还没有项目。", "Enter / Esc：创建项目")
 	press(t, m, key(tea.KeyEscape)) // like pi-goui, Esc creates it too
 	var add proto.ProjectAddParams
 	expect(t, d, proto.MethodProjectsAdd, &add)

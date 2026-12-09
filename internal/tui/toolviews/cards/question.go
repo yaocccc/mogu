@@ -38,6 +38,7 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 	if !grouped {
 		count = 1
 	}
+	// "用户取消" is the extension's result text (data), matched as-is.
 	cancelled := details["cancelled"] == true || strings.HasPrefix(strings.TrimSpace(item.Text), "用户取消")
 	var rows []string
 	line := func(marker, text, color string) {
@@ -55,10 +56,10 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 		}
 	}
 	if cancelled {
-		line("■", "已取消", theme.Warning)
+		line("■", tr(theme, "Cancelled", "已取消"), theme.Warning)
 	}
 	if item.Error {
-		line("✗", workerFirst(item.Text, "提问失败"), theme.Error)
+		line("✗", workerFirst(item.Text, tr(theme, "Question failed", "提问失败")), theme.Error)
 	}
 	renderedAnswer := false
 	for index := 0; index < count; index++ {
@@ -84,13 +85,13 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 		}
 		title := r.String(q, "question")
 		if title == "" {
-			title = "问题"
+			title = tr(theme, "Question", "问题")
 		}
 		if grouped {
 			title = fmt.Sprintf("%d. %s", index+1, title)
 		}
 		if q["multiSelect"] == true {
-			title += "（多选）"
+			title += tr(theme, " (multiple choice)", "（多选）")
 		}
 		line("◦", title, theme.Text)
 		selected := questionStrings(q["answer"])
@@ -125,7 +126,7 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 		// Iterate in answer order, not map order, and never duplicate selections.
 		for _, answer := range selected {
 			if chosen[answer] {
-				line("  ✓", "自定义："+answer, theme.Success)
+				line("  ✓", tr(theme, "Custom: ", "自定义：")+answer, theme.Success)
 				delete(chosen, answer)
 			}
 		}
@@ -133,7 +134,7 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 			renderedAnswer = true
 		}
 		if !cancelled && !item.Error && len(selected) == 0 && (item.Running || !item.HasResult || q["answer"] == nil && len(details) > 0) {
-			line("  ⋯", "等待回答", theme.Muted)
+			line("  ⋯", tr(theme, "Waiting for answer", "等待回答"), theme.Muted)
 		}
 	}
 	if !renderedAnswer && !cancelled && !item.Error && item.HasResult && item.Text != "" && len(details) == 0 {

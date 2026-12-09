@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"path"
 	"path/filepath"
 	"slices"
@@ -30,8 +31,11 @@ const (
 	actProjectDelete = "project-delete"
 )
 
-var projectActions = [...]string{"置顶", "重命名", "删除"}
+// projectActions is the ⋯ menu; Pin reads Unpin on a pinned project.
+var projectActions = [...]text{{"Pin", "置顶"}, {"Rename", "重命名"}, {"Delete", "删除"}}
 
+// projectAddLabel and projectCloseLabel identify the form's action labels;
+// formLabels gives their localized text.
 const projectAddLabel = "+ Add"
 const projectCloseLabel = "Close"
 
@@ -167,13 +171,13 @@ func (m *Model) projectsFailed(r request, e *proto.Error) tea.Cmd {
 	msg := line(e.Message)
 	if m.form != nil && (r.action == actProjectAdd || r.action == actProjectRename) {
 		m.form.busy = false
-		m.form.message = "Cannot save project: " + msg
+		m.form.message = m.tr("Cannot save project: ", "无法保存项目：") + msg
 		if r.action == actProjectRename {
-			m.form.message = "Cannot rename: " + msg
+			m.form.message = m.tr("Cannot rename: ", "无法重命名：") + msg
 		}
 		return nil
 	}
-	m.fail("项目操作失败（" + e.Code + "）：" + msg)
+	m.fail(fmt.Sprintf(m.tr("Project action failed (%s): ", "项目操作失败（%s）："), e.Code) + msg)
 	// The list may have changed under us (another client or daemon edited it).
 	return m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil)
 }
@@ -208,7 +212,7 @@ func (m *Model) setProject(cwd string) tea.Cmd {
 
 func (m *Model) openProjectPicker() tea.Cmd {
 	if !m.projectsKnown {
-		m.warn("该 daemon 不支持项目列表（projects.*）· 使用当前目录 " + m.displayPath(m.opts.Cwd))
+		m.warn(m.tr("This daemon has no project list (projects.*) · using the current directory ", "该 daemon 不支持项目列表（projects.*）· 使用当前目录 ") + m.displayPath(m.opts.Cwd))
 		return nil
 	}
 	m.dropModals(func(p *popup) bool { return p.dialog == "" })
@@ -322,7 +326,7 @@ func (m *Model) pickerRows(b projBox) []string {
 		p := m.projects[i]
 		body = append(body, render.ProjectCard(p.Name, render.DisplayPath(p.Cwd, m.info.Home), b.inner, i == current, i == d.selected, i == hovered, i == hovered && moreHovered, th)...)
 	}
-	action := render.SidebarHoverText("  + Add Project…", th)
+	action := render.SidebarHoverText(m.tr("  + Add Project…", "  + 添加项目…"), th)
 	if d.selected == len(m.projects) {
 		action = "\x1b[1m" + action + "\x1b[22m"
 	}
@@ -342,9 +346,10 @@ func (m *Model) paintProjectMore(b projBox, rows []string) {
 		return
 	}
 	x -= b.x
-	for i, label := range projectActions {
+	for i, action := range projectActions {
+		label := m.say(action)
 		if i == 0 && m.projects[d.more].Pinned {
-			label = "取消置顶"
+			label = m.tr("Unpin", "取消置顶")
 		}
 		row := y - b.y + i
 		if row >= len(rows) {
@@ -384,9 +389,9 @@ func (m *Model) chooseProjectAction(action int) tea.Cmd {
 		m.openProjectForm(false, &ref)
 		return nil
 	}
-	c := newPopup(kindConfirm, "删除项目？")
-	c.tag, c.message = "project-delete", "仅从列表中移除 "+line(p.Name)+"，不会删除目录或会话。"
-	c.options = []option{{label: "删除", value: "yes"}, {label: "取消", value: "no"}}
+	c := newPopup(kindConfirm, m.tr("Delete project?", "删除项目？"))
+	c.tag, c.message = "project-delete", fmt.Sprintf(m.tr("Only removes %s from the list; no directory or session is deleted.", "仅从列表中移除 %s，不会删除目录或会话。"), line(p.Name))
+	c.options = []option{{label: m.tr("Delete", "删除"), value: "yes"}, {label: m.tr("Cancel", "取消"), value: "no"}}
 	c.selected = 1
 	c.choose = func(m *Model, o option) tea.Cmd {
 		if o.value != "yes" {
@@ -507,12 +512,12 @@ func (m *Model) formBox() projBox {
 		b.width = min(40, max(1, mainW-2))
 		b.x = m.lay.mainX + (mainW-b.width)/2
 		if paneHeight >= 11 {
-			b.message = []string{"Set up a project", "No project for this directory."}
+			b.message = []string{m.tr("Set up a project", "设置项目"), m.tr("No project for this directory.", "此目录还没有项目。")}
 		}
 	} else {
 		b.x, b.width = m.projectDialogWidth(32)
 		if f.rename != nil {
-			b.message = []string{"重命名项目"}
+			b.message = []string{m.tr("Rename project", "重命名项目")}
 		}
 	}
 	b.framed = b.width >= 8 && paneHeight >= 9
@@ -542,11 +547,11 @@ func (b projBox) contentWidth() int { return max(1, b.inner-4) }
 func (m *Model) formLabels() (string, string) {
 	switch {
 	case m.form.rename != nil:
-		return "保存", "取消"
+		return m.tr("Save", "保存"), m.tr("Cancel", "取消")
 	case m.form.startup:
-		return "Create project", ""
+		return m.tr("Create project", "创建项目"), ""
 	}
-	return projectAddLabel, projectCloseLabel
+	return m.tr("+ Add", "+ 添加"), m.tr("Close", "关闭")
 }
 
 func (f *projectForm) editor(path bool) *input.Editor {
@@ -585,7 +590,7 @@ func (m *Model) formRows(b projBox) []string {
 		}
 		body = append(body, padded(paint(l, color)))
 	}
-	for i, label := range []string{"Name", "Path"} {
+	for i, label := range []string{m.tr("Name", "名称"), m.tr("Path", "路径")} {
 		path := i == 1
 		if path && f.rename != nil {
 			break
@@ -606,18 +611,18 @@ func (m *Model) formRows(b projBox) []string {
 	}
 	hint := f.message
 	if hint == "" {
-		hint = "Tab: next · Esc: close"
+		hint = m.tr("Tab: next · Esc: close", "Tab：下一项 · Esc：关闭")
 		if f.pathActive && f.candidate != "" {
 			hint = "Tab: " + f.candidate
 		}
 		if ansi.StringWidth(hint) > b.contentWidth() && !f.pathActive {
-			hint = "Tab next · Esc close"
+			hint = m.tr("Tab next · Esc close", "Tab 切换 · Esc 关闭")
 		}
 		if f.rename != nil {
-			hint = "Enter: 保存 · Esc: 取消"
+			hint = m.tr("Enter: save · Esc: cancel", "Enter：保存 · Esc：取消")
 		}
 		if f.startup {
-			hint = "Enter / Esc: create project"
+			hint = m.tr("Enter / Esc: create project", "Enter / Esc：创建项目")
 		}
 	}
 	add, closeLabel := m.formLabels()
@@ -811,7 +816,7 @@ func (m *Model) finishProject() tea.Cmd {
 	raw := f.name.Value()
 	name := strings.TrimSpace(raw)
 	if name == "" || strings.ContainsAny(raw, "\r\n") {
-		f.message = "Name required (one line)."
+		f.message = m.tr("Name required (one line).", "需要名称（单行）。")
 		m.focusField(false)
 		return nil
 	}
@@ -824,7 +829,7 @@ func (m *Model) finishProject() tea.Cmd {
 		cwd = m.resolvePath(f.path.Value())
 	}
 	if cwd == "" {
-		f.message = "Root directory required."
+		f.message = m.tr("Root directory required.", "需要根目录。")
 		m.focusField(true)
 		return nil
 	}

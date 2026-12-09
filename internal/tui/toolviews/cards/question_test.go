@@ -20,7 +20,7 @@ func TestQuestionCardHighlightsAnswerWithoutDuplication(t *testing.T) {
 			t.Fatalf("missing %q: %s", want, plain)
 		}
 	}
-	for _, bad := range []string{"Parameters", "Result", "Metadata", "Questions and choices", "用户选择：", "Multi select", "Was custom", "等待回答"} {
+	for _, bad := range []string{"Parameters", "Result", "Metadata", "Questions and choices", "用户选择：", "Multi select", "Was custom", "Waiting for answer"} {
 		if strings.Contains(plain, bad) {
 			t.Fatal("redundant detail: " + bad)
 		}
@@ -45,7 +45,7 @@ func TestQuestionCardMultipleCustomAndCancelled(t *testing.T) {
 	}}
 	item := visualItem("ask_question", args, details, "用户回答了 2 个问题")
 	plain := ansi.Strip(visualText(item, 100))
-	for _, want := range []string{"1. 选择项目（多选）", "○ A", "✓ B", "○ C", "✓ 自定义：自定义文本", "2. 下一步？", "✓ 结束"} {
+	for _, want := range []string{"1. 选择项目 (multiple choice)", "○ A", "✓ B", "○ C", "✓ Custom: 自定义文本", "2. 下一步？", "✓ 结束"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("missing %q: %s", want, plain)
 		}
@@ -59,7 +59,7 @@ func TestQuestionCardMultipleCustomAndCancelled(t *testing.T) {
 	details["cancelled"] = true
 	item = visualItem("ask_question", args, details, "用户取消了问卷。")
 	plain = ansi.Strip(visualText(item, 100))
-	if !strings.Contains(plain, "已取消") || strings.Contains(plain, "✓") {
+	if !strings.Contains(plain, "Cancelled") || strings.Contains(plain, "✓") {
 		t.Fatal("cancelled questionnaire retained selections")
 	}
 }
@@ -67,18 +67,18 @@ func TestQuestionCardMultipleCustomAndCancelled(t *testing.T) {
 func TestQuestionCardWaitingAndErrors(t *testing.T) {
 	item := visualItem("ask_question", map[string]any{"question": "Pick", "options": []string{"A", "B"}}, nil, "")
 	item.HasResult, item.Running = false, true
-	if !strings.Contains(ansi.Strip(visualText(item, 80)), "等待回答") {
+	if !strings.Contains(ansi.Strip(visualText(item, 80)), "Waiting for answer") {
 		t.Fatal("missing pending state")
 	}
 	item.Running, item.Error = false, true
 	item.Text = "Request failed"
 	plain := ansi.Strip(visualText(item, 80))
-	if !strings.Contains(plain, "Request failed") || strings.Contains(plain, "等待回答") {
+	if !strings.Contains(plain, "Request failed") || strings.Contains(plain, "Waiting for answer") {
 		t.Fatal("incorrect failed state")
 	}
 	item.Error, item.HasResult = false, true
 	item.Text = "用户取消了选择。"
-	if !strings.Contains(ansi.Strip(visualText(item, 80)), "已取消") {
+	if !strings.Contains(ansi.Strip(visualText(item, 80)), "Cancelled") {
 		t.Fatal("missing legacy cancellation state")
 	}
 	item = visualItem("ask_question", map[string]any{"question": "unsafe\u001b[2J", "options": []string{"safe"}}, map[string]any{"answer": "\u001b]52;c;SECRET\u0007custom", "wasCustom": true}, "")

@@ -22,10 +22,11 @@ func Queued(messages []string, hint string, width, maxRows int, theme config.The
 	if len(body) > budget {
 		body = append(body[:budget-1], paint(fit("…", contentWidth), theme.Muted))
 	}
-	body = append(body, paint(fit(hint+" · 编辑", contentWidth), theme.Muted))
+	body = append(body, paint(fit(hint+" · "+tr(theme, "edit", "编辑"), contentWidth), theme.Muted))
 	if width >= 8 {
-		body, bubbleWidth = compactBubble(body, "你 queued", bubbleWidth)
-		body, _ = frameContent(body, "你 queued", bubbleWidth, "user", true, width, theme)
+		title := tr(theme, "You · queued", "你 · 排队中")
+		body, bubbleWidth = compactBubble(body, title, bubbleWidth)
+		body, _ = frameContent(body, title, bubbleWidth, "user", true, width, theme)
 	}
 	return body
 }

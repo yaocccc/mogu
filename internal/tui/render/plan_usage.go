@@ -96,7 +96,7 @@ func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 func PlanUsageFrame(quotas []PlanQuota, width int, t config.Theme) []string {
 	width = max(5, width)
 	inner := width - 4
-	content := []string{"\x1b[1m" + paint(fit("󰑐 PLAN USAGE", inner), t.Text) + "\x1b[22m", ""}
+	content := []string{"\x1b[1m" + paint(fit("󰑐 "+tr(t, "PLAN USAGE", "套餐用量"), inner), t.Text) + "\x1b[22m", ""}
 	content = append(content, planUsageRows(quotas, inner, t)...)
 	rows := []string{"╭" + strings.Repeat("─", width-2) + "╮"}
 	for _, line := range content {
@@ -113,7 +113,7 @@ func PlanUsageFrame(quotas []PlanQuota, width int, t config.Theme) []string {
 func planUsageRows(quotas []PlanQuota, w int, t config.Theme) []string {
 	w = max(1, w)
 	if len(quotas) == 0 {
-		return widgetLines("Not signed in to Codex or Claude", w, t.Muted)
+		return widgetLines(tr(t, "Not signed in to Codex or Claude", "未登录 Codex 或 Claude"), w, t.Muted)
 	}
 	type row struct{ label, share, reset string }
 	items := make([]row, len(quotas))

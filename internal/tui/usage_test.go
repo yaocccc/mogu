@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -79,6 +80,7 @@ func TestPlanUsageOlderDaemonIsQuiet(t *testing.T) {
 func TestPlanUsageHoverDetail(t *testing.T) {
 	for _, right := range []bool{false, true} {
 		m, d := modelFixture(t)
+		m.setLanguage(i18n.English) // the popup title is asserted in English
 		m.opts.SidebarRight = right
 		m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 		focusLive(t, m, d, "a")
@@ -140,6 +142,12 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 		if !strings.Contains(rows[by+3], "3d2h") && !strings.Contains(rows[by+3], "3d1h") {
 			t.Fatalf("right=%v: countdown missing: %q", right, rows[by+3])
 		}
+		// The open detail follows a language switch.
+		m.setLanguage(i18n.Chinese)
+		if s := screen(m); !strings.Contains(s, "套餐用量") || strings.Contains(s, "PLAN USAGE") {
+			t.Fatalf("right=%v: detail not in Chinese:\n%s", right, s)
+		}
+		m.setLanguage(i18n.English)
 		// A popup owns the pointer: the detail closes and cannot reopen.
 		drain(t, m, m.openHelp())
 		if _, _, _, ok := m.usagePopup(); ok {

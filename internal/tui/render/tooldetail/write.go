@@ -9,9 +9,11 @@ import (
 
 func (v *renderer) write(item view.Item, args, details map[string]any) {
 	path := stringField(args, "path", "file_path", "filePath", "filename")
-	state, marker, color := "writing", "◌", v.theme.Warning
+	writing, marker, color := true, "◌", v.theme.Warning
+	state := v.tr("writing", "写入中")
 	if item.HasResult && !item.Running {
-		state, marker, color = "written", "✓", v.theme.Success
+		writing, marker, color = false, "✓", v.theme.Success
+		state = v.tr("written", "已写入")
 	}
 	v.line(marker+" "+state+" "+path, color)
 	if content, ok := args["content"].(string); ok {
@@ -20,14 +22,14 @@ func (v *renderer) write(item view.Item, args, details map[string]any) {
 			lines = strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1
 		}
 		qualifier := ""
-		if state == "writing" {
-			qualifier = " · preview"
+		if writing {
+			qualifier = " · " + v.tr("preview", "预览")
 		}
-		v.line(fmt.Sprintf("Content · %d lines · %d B%s", lines, len(content), qualifier), v.theme.Muted)
+		v.line(fmt.Sprintf(v.tr("Content · %d lines · %d B%s", "内容 · %d 行 · %d B%s"), lines, len(content), qualifier), v.theme.Muted)
 		v.line(strings.Repeat("─", v.width), v.theme.Muted)
 		v.writeGrid(content, path, color)
 	} else {
-		v.line("(waiting for content)", v.theme.Muted)
+		v.line(v.tr("(waiting for content)", "（等待内容）"), v.theme.Muted)
 	}
 	v.output(item.Text)
 }

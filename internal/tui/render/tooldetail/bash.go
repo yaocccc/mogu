@@ -14,21 +14,21 @@ func (v *renderer) bash(item view.Item, args, details map[string]any) {
 	if command {
 		switch {
 		case item.Running:
-			v.line("⋯ Running…", v.theme.Warning)
+			v.line(v.tr("⋯ Running…", "⋯ 运行中…"), v.theme.Warning)
 		case item.HasResult:
 			// A completed tool call does not by itself prove a zero exit code.
-			v.line("■ Finished", v.theme.Muted)
+			v.line(v.tr("■ Finished", "■ 已结束"), v.theme.Muted)
 		default:
-			v.line("○ Preparing command", v.theme.Muted)
+			v.line(v.tr("○ Preparing command", "○ 正在准备命令"), v.theme.Muted)
 		}
 	}
 	v.commandExit(details)
 	v.output(item.Text)
 	if command && item.Text == "" {
 		if item.Running || !item.HasResult {
-			v.line("(waiting for output)", v.theme.Muted)
+			v.line(v.tr("(waiting for output)", "（等待输出）"), v.theme.Muted)
 		} else {
-			v.line("(no output)", v.theme.Muted)
+			v.line(v.tr("(no output)", "（无输出）"), v.theme.Muted)
 		}
 	}
 }
@@ -47,7 +47,7 @@ func (v *renderer) commandInvocation(item view.Item, args map[string]any) bool {
 		language, prompt = "powershell", "PS>"
 	}
 	if command != "" {
-		v.line(prompt+" Command", v.theme.Accent)
+		v.line(prompt+" "+v.tr("Command", "命令"), v.theme.Accent)
 		v.code(command, "", language, 1)
 	}
 	// Transcript cards include timeout/cwd beside the command. Put them below
@@ -60,7 +60,7 @@ func (v *renderer) commandInvocation(item view.Item, args map[string]any) bool {
 		}
 	}
 	if len(parameters) > 0 {
-		v.line("Parameters", v.theme.Muted)
+		v.line(v.tr("Parameters", "参数"), v.theme.Muted)
 		v.value(parameters, "")
 	}
 	return command != ""
@@ -82,12 +82,12 @@ func (v *renderer) commandExit(details map[string]any) {
 	}
 	switch value.(type) {
 	case map[string]any, []any:
-		v.heading("Exit code")
+		v.heading(v.tr("Exit code", "退出码"))
 		v.value(value, "")
 	default:
 		// Exact values, including nonstandard values, remain available; no
 		// floating-point conversion or guessing success from a string value.
-		v.line(strings.Join([]string{mark, "Exit code ·", v.scalar(value)}, " "), color)
+		v.line(strings.Join([]string{mark, v.tr("Exit code", "退出码") + " ·", v.scalar(value)}, " "), color)
 	}
 	delete(details, "exitCode")
 }

@@ -37,7 +37,7 @@ func (v *renderer) tool(item view.Item) {
 	details := copyMap(decodeMap(item.Details))
 	name := toolName(item.ToolName)
 	if item.Error {
-		v.line("Tool failed", v.theme.Error)
+		v.line(v.tr("Tool failed", "工具失败"), v.theme.Error)
 		v.line(item.Text, v.theme.Error)
 		if name == "bash" || name == "shell" || name == "powershell" {
 			v.failedCommand(item, args, details)
@@ -61,10 +61,10 @@ func (v *renderer) tool(item view.Item) {
 		}
 	}
 	if len(details) > 0 {
-		v.heading("Details")
+		v.heading(v.tr("Details", "详情"))
 		v.value(details, "")
 	} else if len(item.Details) > 0 && decodeMap(item.Details) == nil && string(item.Details) != "null" {
-		v.heading("Details")
+		v.heading(v.tr("Details", "详情"))
 		if value, ok := decodeJSON(item.Details); ok {
 			v.value(value, "")
 		} else {
@@ -72,9 +72,9 @@ func (v *renderer) tool(item view.Item) {
 		}
 	}
 	for i := range item.Images {
-		v.line(fmt.Sprintf("[image attachment %d · open from transcript]", i+1), v.theme.Muted)
+		v.line(fmt.Sprintf(v.tr("[image attachment %d · open from transcript]", "[图片附件 %d · 请在对话中打开]"), i+1), v.theme.Muted)
 	}
 	if len(v.rows) == 0 {
-		v.line("(waiting for result)", v.theme.Muted)
+		v.line(v.tr("(waiting for result)", "（等待结果）"), v.theme.Muted)
 	}
 }

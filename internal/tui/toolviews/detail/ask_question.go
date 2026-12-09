@@ -11,11 +11,12 @@ import (
 )
 
 func (v *Renderer) AskQuestion(item view.Item, args, details map[string]any) {
+	// "用户取消" is the extension's result text (data), matched as-is.
 	cancelled := details["cancelled"] == true || strings.HasPrefix(strings.TrimSpace(item.Text), "用户取消")
 	if cancelled {
-		v.Line("■ Cancelled", v.Theme.Warning)
+		v.Line(v.L("■ Cancelled"), v.Theme.Warning)
 	} else if (item.Running || !item.HasResult) && details["answer"] == nil && details["questions"] == nil {
-		v.Line("⋯ Waiting for answer", v.Theme.Muted)
+		v.Line(v.L("⋯ Waiting for answer"), v.Theme.Muted)
 	}
 	prompts, grouped := args["questions"].([]any)
 	answers, answeredGroup := details["questions"].([]any)
@@ -23,9 +24,9 @@ func (v *Renderer) AskQuestion(item view.Item, args, details map[string]any) {
 		if !grouped && args["question"] != nil {
 			prompts = []any{args}
 		}
-		v.Heading("Questions")
+		v.Heading(v.L("Questions"))
 		if answeredGroup {
-			v.Line("Answers", v.Theme.Muted)
+			v.Line(v.L("Answers"), v.Theme.Muted)
 		}
 		for i := 0; i < max(len(prompts), len(answers)); i++ {
 			if i > 0 {
@@ -45,11 +46,11 @@ func (v *Renderer) AskQuestion(item view.Item, args, details map[string]any) {
 		}
 		// A malformed prompt collection is still useful evidence.
 		if _, exists := args["questions"]; exists && !grouped {
-			v.Heading("Prompt details")
+			v.Heading(v.L("Prompt details"))
 			v.Value(args["questions"], "")
 		}
 	} else {
-		v.Heading("Question")
+		v.Heading(v.L("Question"))
 		v.questionPair(args, details, -1, !cancelled)
 		for key := range details {
 			delete(details, key)
@@ -65,11 +66,11 @@ func (v *Renderer) questionPair(prompt, answer any, index int, active bool) {
 	p, pok := prompt.(map[string]any)
 	a, aok := answer.(map[string]any)
 	if !pok && prompt != nil {
-		v.Heading("Prompt details")
+		v.Heading(v.L("Prompt details"))
 		v.Value(prompt, "")
 	}
 	if !aok && answer != nil {
-		v.Heading("Answer details")
+		v.Heading(v.L("Answer details"))
 		v.Value(answer, "")
 	}
 	q := copyMap(p)
@@ -82,7 +83,7 @@ func (v *Renderer) questionPair(prompt, answer any, index int, active bool) {
 	}
 	v.question(q, index, active && aok)
 	if len(conflicts) > 0 {
-		v.Heading("Original prompt")
+		v.Heading(v.L("Original prompt"))
 		v.Value(conflicts, "")
 	}
 }
@@ -95,7 +96,7 @@ func (v *Renderer) question(value any, index int, answered bool) {
 	}
 	question = copyMap(question)
 	label := stringField(question, "label")
-	header := "◦ Question"
+	header := v.L("◦ Question")
 	if index >= 0 {
 		header += fmt.Sprintf(" %d", index+1)
 	}
@@ -111,9 +112,9 @@ func (v *Renderer) question(value any, index int, answered bool) {
 		delete(question, "question")
 	}
 	if multi, ok := question["multiSelect"].(bool); ok {
-		mode := "Single choice"
+		mode := v.L("Single choice")
 		if multi {
-			mode = "Multiple choices"
+			mode = v.L("Multiple choices")
 		}
 		v.Line(mode, v.Theme.Muted)
 		delete(question, "multiSelect")
@@ -146,21 +147,21 @@ func (v *Renderer) question(value any, index int, answered bool) {
 	if answered {
 		for _, text := range selected {
 			if chosen[text] {
-				v.questionOption("✓ ", "Custom · "+text, v.Theme.Success)
+				v.questionOption("✓ ", v.L("Custom · ")+text, v.Theme.Success)
 				delete(chosen, text)
 			}
 		}
 	}
 	if answer, exists := question["answer"]; exists {
 		if answer == nil {
-			v.Line("⋯ No answer recorded", v.Theme.Muted)
+			v.Line(v.L("⋯ No answer recorded"), v.Theme.Muted)
 		}
 		// Keep source fields (including malformed or cancelled answers) for
 		// complete inspection; never turn them into an inferred selection.
 		v.Value(map[string]any{"answer": answer}, "")
 		delete(question, "answer")
 	} else if answered {
-		v.Line("⋯ No answer recorded", v.Theme.Muted)
+		v.Line(v.L("⋯ No answer recorded"), v.Theme.Muted)
 	}
 	if len(question) > 0 {
 		v.Value(question, "")

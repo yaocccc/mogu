@@ -18,6 +18,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -119,6 +120,8 @@ func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
 	}
 	t.Cleanup(c.Close)
 	theme, _ := config.LoadTheme(config.DefaultThemeName)
+	// Fixtures pin the UI language so assertions do not follow the host locale.
+	theme.Language = i18n.Chinese
 	m := New(life, c, info, dial, Options{Keys: config.DefaultBindings(), Theme: theme, Cwd: "/project"})
 	m.manualPump = true
 	m.update(tea.WindowSizeMsg{Width: 100, Height: 30})

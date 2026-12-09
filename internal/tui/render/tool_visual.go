@@ -164,11 +164,11 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 	}
 }
 func (v *toolVisual) result(item view.Item) {
-	title := "Result"
+	title := tr(v.theme, "Result", "结果")
 	if item.Error {
-		title = "Error · completion not confirmed"
+		title = tr(v.theme, "Error · completion not confirmed", "错误 · 未确认完成")
 	} else if item.Running {
-		title = "Partial result"
+		title = tr(v.theme, "Partial result", "部分结果")
 	}
 	v.heading(title)
 	if item.Text != "" {
@@ -178,11 +178,11 @@ func (v *toolVisual) result(item view.Item) {
 			v.literal(item.Text)
 		}
 	} else if item.Running {
-		v.line("Waiting for output…", v.theme.Warning)
+		v.line(tr(v.theme, "Waiting for output…", "等待输出…"), v.theme.Warning)
 	} else if item.HasResult {
-		v.line("(empty result)", visualDim(v.theme))
+		v.line(tr(v.theme, "(empty result)", "（结果为空）"), visualDim(v.theme))
 	} else {
-		v.line("No result recorded", visualDim(v.theme))
+		v.line(tr(v.theme, "No result recorded", "没有记录结果"), visualDim(v.theme))
 	}
 }
 

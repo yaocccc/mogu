@@ -44,12 +44,12 @@ func (d Dashboard) tokenWidget(w int, t config.Theme) widgetBody {
 		}
 		rows = append(rows, tokenRow(label, value, w, t)...)
 	}
-	amount("Uncached input", s.Input, tokenInput)
-	amount("Output", s.Output, tokenOutput)
+	amount(tr(t, "Uncached input", "未缓存输入"), s.Input, tokenInput)
+	amount(tr(t, "Output", "输出"), s.Output, tokenOutput)
 
 	rows = append(rows, "")
-	amount("Reused input", s.CacheRead, tokenCacheRead)
-	const label = "Cache hit"
+	amount(tr(t, "Reused input", "复用输入"), s.CacheRead, tokenCacheRead)
+	label := tr(t, "Cache hit", "缓存命中")
 	if s.CacheHit == nil {
 		return widgetBody{rows: append(rows, tokenRow(label, "—", w, t)...)}
 	}
