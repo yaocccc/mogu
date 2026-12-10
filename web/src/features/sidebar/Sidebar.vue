@@ -270,7 +270,9 @@ function indent(e: RecentEntry): number {
   status, the connection dot) sit inside the gutter and never push the text.
   Sizes come from the design tokens: text-ui rows of h-row, text-caption
   headings and timestamps, rounded-control corners; the viewed session is
-  bg-selected with text-selected-fg in medium weight.
+  bg-selected with text-selected-fg in medium weight. "New session" is a
+  button, never drawn as selected: a page that has just loaded sits on the
+  new session and should not look as if something had been picked.
 -->
 <template>
   <div class="flex h-full flex-col" data-testid="sidebar">
@@ -278,8 +280,7 @@ function indent(e: RecentEntry): number {
 
     <div class="flex items-center gap-1 px-2 pt-2">
       <button
-        class="relative flex h-9 min-w-0 flex-1 items-center rounded-control pl-5 pr-2 text-left text-ui font-medium max-md:h-11"
-        :class="draftViewed ? 'bg-selected text-selected-fg' : 'text-fg hover:bg-hover'"
+        class="relative flex h-9 min-w-0 flex-1 items-center rounded-control pl-5 pr-2 text-left text-ui font-medium text-fg hover:bg-hover max-md:h-11"
         :aria-current="draftViewed ? 'page' : undefined"
         :data-active="draftViewed"
         data-testid="new-session"

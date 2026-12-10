@@ -321,6 +321,10 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   assert.ok((await page.getByTestId('new-session').boundingBox()).height >= 36)
   await page.getByTestId('new-session').click()
   assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'true')
+  // It is the current view, but the button is never drawn as selected (a fresh page starts here).
+  await page.mouse.move(700, 450) // off the button: only its hover has a background
+  const plain = await page.getByTestId('new-session').evaluate((el) => getComputedStyle(el).backgroundColor)
+  assert.ok(plain === 'rgba(0, 0, 0, 0)' || plain === 'transparent', 'New session looks selected: ' + plain)
   assert.equal(await page.locator(viewed).count(), 0)
   assert.equal(await page.locator('[data-testid="tab-close"], [data-testid="open-dot"], [data-testid="open-tab"], [data-testid="pinned-row"]').count(), 0)
   assert.doesNotMatch(await sidebar.innerText(), /标签|\btabs?\b/i)
