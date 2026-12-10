@@ -455,14 +455,15 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             <ModelControls :tab="tab" />
           </div>
           <template v-if="busy">
+            <!-- A round button with a solid square, the usual "stop generating" mark. -->
             <button
-              class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line px-3 text-meta font-medium text-fg hover:bg-hover"
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-fg/85 text-bg transition-colors hover:bg-fg"
               data-testid="stop"
               :title="t('Stop the run (Esc)', '中止运行（Esc）')"
+              :aria-label="t('Stop the run', '中止运行')"
               @click="stop"
             >
-              <Icon name="stop" :size="12" />
-              {{ t('Stop', '中止') }}
+              <span class="size-2.5 rounded-[3px] bg-current" aria-hidden="true" />
             </button>
           </template>
           <button

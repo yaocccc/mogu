@@ -137,8 +137,6 @@ function pickDir(d: string) {
         data-testid="project-setup"
         @click="openProjectForm({ setup: true })"
       >
-        <!-- In the left gutter, on the name's own line (py-1, leading-5), like the + of New session below. -->
-        <span class="absolute left-0 top-1 flex h-5 w-5 items-center justify-center text-muted" aria-hidden="true"><Icon name="layers" :size="14" /></span>
         <span class="min-w-0 flex-1">
           <span class="block text-ui font-semibold leading-5">{{ t('Set up a project', '设置项目') }}</span>
           <span class="block truncate text-left font-mono text-caption leading-4 text-dim [direction:rtl]"><bdi>{{ path }}</bdi></span>
@@ -147,15 +145,13 @@ function pickDir(d: string) {
       </button>
       <button
         v-else
-        class="relative flex w-full items-center gap-2 rounded-control py-1 pl-5 pr-2 text-left hover:bg-hover"
+        class="flex w-full items-center gap-2 rounded-control py-1 pl-5 pr-2 text-left hover:bg-hover"
         :class="sidebar.pickerOpen && 'bg-hover'"
         :aria-expanded="sidebar.pickerOpen"
         aria-controls="mg-project-list"
         data-testid="project-button"
         @click="toggle"
       >
-        <!-- In the left gutter, on the name's own line (py-1, leading-5), like the + of New session below. -->
-        <span class="absolute left-0 top-1 flex h-5 w-5 items-center justify-center text-muted" aria-hidden="true"><Icon name="layers" :size="14" /></span>
         <span class="min-w-0 flex-1">
           <span class="block truncate text-ui font-semibold leading-5" data-testid="project-name-label">{{ name }}</span>
           <!-- Long paths lose their start, keeping the project's own folder visible. -->
