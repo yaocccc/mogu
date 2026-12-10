@@ -270,6 +270,7 @@ Defaults are listed below; `/help` shows the bindings actually in effect.
 | Input | `Enter` | Send; steer while running |
 | | `Alt+Enter` | Queue a follow-up while running (sent after this turn) |
 | | `Ctrl+J`, `Shift+Enter` | New line |
+| | `Ctrl+G` | Edit the current draft on the machine running `mogu`. Mogu uses `$EDITOR`, then `$VISUAL` if unset, then `vi`. For a GUI editor, use its wait option (e.g. `EDITOR='code --wait'`). Save and close to return the text to the input without sending it. If editing fails, the original draft is kept. |
 | | `Esc` | Abort the run (closes completion/overlays first) |
 | | `Ctrl+V` (`Alt+V` on Windows/WSL) | Paste from the system clipboard: images attach as `[imageN]`, copied files become images or `@path` references, text is inserted |
 | | `Ctrl+C` | Clear input; press twice on empty input to quit the client |
@@ -414,7 +415,7 @@ mogu_daemon_stop
 ## Known limitations
 
 - Pi is the only backend; tested on Linux only.
-- Not implemented yet: embedded terminal, image previews, third-party card plugins, external editor (`Ctrl+G`).
+- Not implemented yet: embedded terminal, image previews, third-party card plugins.
 - No built-in TLS; remote access needs your own SSH tunnel or HTTPS/WSS reverse proxy, plus pairing.
 - Plan usage depends on non-public endpoints and may break.
 

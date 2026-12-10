@@ -23,6 +23,7 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "tui.input.submit", text{"Send; while running, steer (jump the queue)", "发送；运行中为 steer（插队）"}},
 	{text{"Input", "输入"}, "app.message.followUp", text{"While running, queue a follow-up (sent after this turn)", "运行中追加 follow-up（本轮结束后发送）"}},
 	{text{"Input", "输入"}, "tui.input.newLine", text{"New line", "换行"}},
+	{text{"Input", "输入"}, "app.editor.external", text{"Edit the draft in a local editor without sending it", "用本地编辑器修改草稿，不发送"}},
 	{text{"Input", "输入"}, "app.interrupt", text{"Abort the run (closes completion or an overlay first)", "中止运行（补全/浮层打开时先关闭它）"}},
 	{text{"Input", "输入"}, "app.clear", text{"Clear the input; press twice on an empty input to quit the client", "清空输入；输入为空时连按两次退出客户端"}},
 	{text{"Input", "输入"}, "app.clipboard.pasteImage", text{"Paste from the system clipboard: images attach as [imageN] (delete the marker to drop one), copied files become images or @path references, text is inserted", "从系统剪贴板粘贴：图片以 [imageN] 附加（删除标记即移除），复制的文件转为图片或 @路径 引用，文本直接插入"}},
@@ -230,6 +231,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		if t.recallStep(d) {
 			return nil
 		}
+	}
+	if match("app.editor.external") {
+		return m.editExternal(t)
 	}
 	return m.editKey(t, k, ch)
 }

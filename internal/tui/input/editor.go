@@ -623,6 +623,20 @@ func (m *Editor) Resize(width, heightLimit int) {
 }
 
 func (m *Editor) Value() string { return m.Area.Value() }
+
+// ReplaceDraft records an external edit as one undoable operation.
+func (m *Editor) ReplaceDraft(v string) {
+	before := m.snapshot()
+	s := &m.state
+	if s.seen && s.last.text != before.text {
+		s.undo = nil
+	}
+	s.pushUndo(before)
+	undo := s.undo
+	m.SetValue(v)
+	m.state.undo, m.state.seen, m.state.last = undo, true, m.snapshot()
+}
+
 func (m *Editor) SetValue(v string) {
 	m.scrollBrowsing = false
 	m.Area.SetValue(v)

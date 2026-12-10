@@ -281,11 +281,15 @@ func (m *Model) targetResolved(v targetResolved) tea.Cmd {
 	// The editor takes the terminal: no selection or hand pointer is left
 	// behind, and the shape is sent again once the TUI is back.
 	m.sel = mouseSelection{}
+	return m.runEditor(cmd, func(err error) tea.Msg { return targetDone{editor: true, err: err} })
+}
+
+func (m *Model) runEditor(cmd *exec.Cmd, done tea.ExecCallback) tea.Cmd {
 	start := m.target.exec
 	if start == nil {
 		start = tea.ExecProcess
 	}
-	open := start(cmd, func(err error) tea.Msg { return targetDone{editor: true, err: err} })
+	open := start(cmd, done)
 	if m.pointerShape == "" || m.pointerShape == pointerDefault {
 		return open
 	}

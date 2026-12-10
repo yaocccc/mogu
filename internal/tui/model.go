@@ -383,6 +383,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.release(v.Mouse())
 	case targetResolved:
 		return m.targetResolved(v)
+	case draftEdited:
+		return m.finishDraftEdit(v)
 	case targetDone:
 		m.targetDone(v)
 	case usageHoverMsg:
