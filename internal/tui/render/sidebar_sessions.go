@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -9,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rivo/uniseg"
 )
 
 // SidebarSessionRows is the number of terminal rows occupied by a session card.
@@ -223,38 +223,19 @@ func sidebarHistoryRow(name string, width, depth int, status string, frame int, 
 		_, color := workbenchStatus(status, accent, "")
 		indent = workbenchStyle("◆", color, false) + " "
 	}
-	if status == "working" && strings.HasPrefix(line, prefix) {
-		return indent + workbenchStyle(prefix, workbenchText, false) + historyTitleSweep(line[len(prefix):], frame, accent)
+	if status == "working" && width >= 4 {
+		indent = workingDot(accent, frame) + " "
 	}
 	return indent + workbenchStyle(line, workbenchText, false)
 }
 
-// A three-cell accent passes over the visible title, then rests until the
-// next three-second cycle. Color whole graphemes, never the indent or branch.
-func historyTitleSweep(title string, frame int, accent string) string {
-	const cycle, active, band = 40, 15, 3 // shared 80ms frames
-	phase := frame % cycle
-	if phase >= active {
-		return workbenchStyle(title, workbenchText, false)
-	}
-	start := phase*(ansi.StringWidth(title)+band)/(active-1) - band + 1
-	g := uniseg.NewGraphemes(title)
-	col, lo, hi := 0, 0, 0
-	for g.Next() {
-		next := col + g.Width()
-		if col >= start+band {
-			break
-		}
-		if next > start {
-			from, to := g.Positions()
-			if hi == 0 {
-				lo = from
-			}
-			hi = to
-		}
-		col = next
-	}
-	return workbenchStyle(title[:lo], workbenchText, false) + workbenchStyle(title[lo:hi], accent, false) + workbenchStyle(title[hi:], workbenchText, false)
+// Breathe between 55% and full accent brightness over 32 shared 80ms ticks.
+// Only the dot receives this foreground; it never disappears or moves.
+func workingDot(accent string, frame int) string {
+	r, g, b, _ := lipgloss.Color(accent).RGBA()
+	k := 0.775 - 0.225*math.Cos(2*math.Pi*float64(frame%32)/32)
+	rgb := fmt.Sprintf("%d;%d;%d", int(float64(r>>8)*k+0.5), int(float64(g>>8)*k+0.5), int(float64(b>>8)*k+0.5))
+	return workbenchStyle("•", rgb, false)
 }
 
 // workbenchStatus maps a session state to its label and color; unknown

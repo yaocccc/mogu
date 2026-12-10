@@ -13,7 +13,7 @@ import (
 // The sidebar is pi-goui's (render.Sidebar): project header, RECENTS of the
 // current project (threaded), + New session, the open-session cards and the
 // plan's Todo list. The cards are this client's own tabs; RECENTS rows of
-// active sessions have a title sweep or waiting marker. Glue here maps state onto
+// active sessions have a pulsing dot or waiting marker. Glue here maps state onto
 // render.SidebarContext and resolves pointer/keyboard targets with the same
 // geometry.
 

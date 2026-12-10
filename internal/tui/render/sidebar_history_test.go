@@ -221,31 +221,33 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 	}
 }
 
-func TestSidebarWorkingTitleSweep(t *testing.T) {
-	const accent = "180;140;250"
+func TestSidebarWorkingDot(t *testing.T) {
 	const title = "修复 👩‍💻 café 登录"
 	for _, width := range []int{1, 7, 12, 30} {
-		row := func(state string, frame int) string { return sidebarHistoryRow(title, width, 2, state, frame, accent) }
-		idle := ansi.Strip(row("", 0))
-		for frame := 0; frame < 40; frame++ {
-			if got := ansi.Strip(row("working", frame)); got != idle {
-				t.Fatalf("width %d frame %d shifted title: %q != %q", width, frame, got, idle)
+		row := func(state string, frame int) string {
+			return sidebarHistoryRow(title, width, 2, state, frame, "#b48cfa")
+		}
+		idle := row("", 0)
+		for frame := 0; frame <= 32; frame++ {
+			got := row("working", frame)
+			if width < 4 {
+				if got != idle {
+					t.Fatal("narrow row added a marker")
+				}
+				continue
 			}
-			if row("input", frame) != row("input", 0) {
-				t.Fatal("waiting marker animated")
+			dot := workingDot("#b48cfa", frame)
+			if got != dot+idle[1:] {
+				t.Fatalf("frame %d changed more than the first cell", frame)
+			}
+			if row("input", frame) != row("input", 0) || !strings.HasPrefix(ansi.Strip(row("input", frame)), "◆ ") {
+				t.Fatal("waiting diamond changed")
 			}
 		}
 	}
-	first := sidebarHistoryRow(title, 30, 2, "working", 0, accent)
-	later := sidebarHistoryRow(title, 30, 2, "working", 9, accent)
-	if first == later || !strings.Contains(first, workbenchStyle("修", accent, false)) {
-		t.Fatal("highlight did not move from the start of the title")
-	}
-	if rest := sidebarHistoryRow(title, 30, 2, "working", 20, accent); strings.Contains(rest, accent) {
-		t.Fatal("highlight did not pause")
-	}
-	if waiting := ansi.Strip(sidebarHistoryRow(title, 30, 2, "input", 0, accent)); !strings.HasPrefix(waiting, "◆ ") {
-		t.Fatal("waiting diamond missing")
+	low, mid, high := workingDot("#b48cfa", 0), workingDot("#b48cfa", 8), workingDot("#b48cfa", 16)
+	if low == mid || mid == high || high != workbenchStyle("•", "180;140;250", false) || workingDot("#b48cfa", 32) != low {
+		t.Fatal("dot does not breathe through the theme accent and repeat")
 	}
 }
 

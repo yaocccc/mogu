@@ -41,7 +41,7 @@ type SidebarContext struct {
 	HistoryHovered []bool
 	HistoryOffset  int
 	HistoryDepth   []int
-	// RECENTS: working titles sweep with TodoFrame; input keeps its diamond.
+	// RECENTS: working dots pulse with TodoFrame; input keeps its diamond.
 	HistoryStatus         []string
 	HistoryTabs           map[int]int
 	OpenCount, OpenOffset int
@@ -203,7 +203,7 @@ func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, conte
 		if i < len(ctx.HistoryStatus) {
 			status = ctx.HistoryStatus[i]
 		}
-		line := sidebarHistoryRow(ctx.History[i], contentWidth, depth, status, ctx.TodoFrame, accent)
+		line := sidebarHistoryRow(ctx.History[i], contentWidth, depth, status, ctx.TodoFrame, theme.Accent)
 
 		if scrollbar {
 			visibleRows := historyRows
