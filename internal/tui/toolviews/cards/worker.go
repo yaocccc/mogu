@@ -227,10 +227,18 @@ func WorkerSlotNotice(code string) bool {
 }
 
 func (r *Renderer) WorkerDetailRows(item view.Item, theme config.Theme, _ Options, width int) ([]string, []Block) {
-	return r.workerDetailRows(item, theme, width, r.WorkerData(item))
+	return r.workerDetailRows(item, theme, width, r.WorkerData(item), false)
 }
 
-func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width int, v WorkerView) ([]string, []Block) {
+// borderless reports the minimal transcript styles, whose host frame draws
+// no lines and whose cards keep at most two UI indent levels.
+func borderless(theme config.Theme) bool {
+	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3
+}
+
+// flat drops the card's own nested indents and separator lines; the host
+// tool row and its result already provide both indent levels.
+func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width int, v WorkerView, flat bool) ([]string, []Block) {
 	width = max(1, width)
 	var rows []string
 	var blocks []Block
@@ -258,9 +266,12 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 			first := true
 			for _, text := range lines {
 				// On tiny terminals omit decoration rather than losing content width.
-				prefixWidth := 2
+				prefixWidth, markerIndent := 2, "  "
+				if flat {
+					prefixWidth, markerIndent = 0, ""
+				}
 				if marker != "" {
-					prefixWidth = 4
+					prefixWidth += 2
 				}
 				if width <= prefixWidth {
 					prefixWidth = 0
@@ -270,7 +281,7 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 					if prefixWidth > 0 {
 						prefix = strings.Repeat(" ", prefixWidth)
 						if first && marker != "" {
-							prefix = "  " + r.Paint(marker, shade) + " "
+							prefix = markerIndent + r.Paint(marker, shade) + " "
 						}
 					}
 					rows = append(rows, prefix+row)
@@ -281,7 +292,7 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 		if description := workerFirst(strings.TrimSpace(r.Clean(c.Title)), c.Objective); description != "" {
 			section("◦", theme.Accent, []string{description})
 		}
-		steps := r.WorkerToolRows(c, theme, width)
+		steps := r.workerToolRows(c, theme, width, flat)
 		rows = append(rows, steps...)
 		var conclusion []string
 		workerResult(map[string]any{"summary": c.Result["summary"]}, func(s, _ string) {
@@ -347,6 +358,9 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 	c := corners[0]
 	separatorColor := fmt.Sprintf("#%02x%02x%02x", c[0], c[1], c[2])
 	for _, index := range separators {
+		if flat {
+			break // Whitespace, not a line, separates tasks.
+		}
 		rows[index] = r.Paint(strings.Repeat("─", min(width, contentWidth)), separatorColor)
 	}
 	return rows, blocks
@@ -409,11 +423,15 @@ func (r *Renderer) WorkerLayout(item view.Item, theme config.Theme, opts Options
 	}
 	contentWidth := width
 	offset := 1
+	// style1 results use a single gutter without a title row, like style2/3.
+	flat := borderless(theme) || theme.MessageStyle == config.MessageStyle1
 	if width >= 8 {
 		contentWidth = width - 4
-		offset++
+		if !flat {
+			offset++ // The bordered frame's title row.
+		}
 	}
-	detail, children := r.workerDetailRows(item, theme, contentWidth, v)
+	detail, children := r.workerDetailRows(item, theme, contentWidth, v, flat)
 	if width >= 8 {
 		title := "worker"
 		var cardWidth int

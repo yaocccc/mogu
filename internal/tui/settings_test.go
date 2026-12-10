@@ -64,6 +64,38 @@ func TestSettingMenuSidebarAndBack(t *testing.T) {
 	noRequest(t, d)
 }
 
+// The message style row cycles style1 → style2 → style3, saves, and survives
+// a theme switch.
+func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
+	m, d := wideFixture(t)
+	m.opts.Theme.MessageStyle = config.MessageStyle1
+	p := openSetting(t, m)
+	p.selectValue("messages")
+	for _, want := range []string{config.MessageStyle2, config.MessageStyle3, config.MessageStyle1, config.MessageStyle2} {
+		for _, tab := range m.tabs {
+			tab.dirty = false
+		}
+		press(t, m, key(tea.KeyEnter))
+		if got, err := config.MessageStyle(); m.opts.Theme.MessageStyle != want || got != want || err != nil {
+			t.Fatal(want, m.opts.Theme.MessageStyle, got, err)
+		}
+		for _, tab := range m.tabs {
+			if !tab.dirty {
+				t.Fatal("tab not invalidated")
+			}
+		}
+		if o, _ := p.chosen(); o.value != "messages" || o.detail != "style "+want[len("style"):] || m.findPopup("setting") != p || len(m.modals) != 1 {
+			t.Fatalf("row %+v", o)
+		}
+	}
+	th, _ := config.LoadTheme("pi")
+	m.setTheme(th, "pi")
+	if m.opts.Theme.MessageStyle != config.MessageStyle2 {
+		t.Fatal("theme switch dropped the message style")
+	}
+	noRequest(t, d)
+}
+
 // The standalone commands keep closing on Esc, not opening /setting.
 func TestStandaloneSettingCommandsUnchanged(t *testing.T) {
 	m, _ := modelFixture(t)

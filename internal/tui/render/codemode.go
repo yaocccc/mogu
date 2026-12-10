@@ -209,6 +209,9 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 // A dedicated, trusted styled title avoids relaxing frame's untrusted-title
 // sanitization for other tools. Only renderer-generated name/token SGR enters it.
 func codemodeFrame(body []string, item view.Item, theme config.Theme, width int) []string {
+	if minimalStyle(theme) || toolGutter(theme) {
+		return frame(body, "", width, "tool", false, width, theme)
+	}
 	border := theme.Border
 	if item.Error {
 		border = theme.Error

@@ -96,6 +96,39 @@ func TestLinkClickDefaultsOpenAndSaves(t *testing.T) {
 	}
 }
 
+func TestMessageStyleDefaultsStyle2AndSaves(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	file := filepath.Join(dir, "tui.json")
+	if v, err := MessageStyle(); v != MessageStyle2 || err != nil {
+		t.Fatal(v, err) // no file
+	}
+	for body, want := range map[string]string{`{"theme":"pi"}`: "style2", `{"messageStyle":"style1"}`: "style1", `{"MessageStyle":" Style3 "}`: "style3"} {
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := MessageStyle(); v != want || err != nil {
+			t.Fatal(body, v, err)
+		}
+	}
+	if err := os.WriteFile(file, []byte(`{"messageStyle":"fancy","theme":"pi"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := MessageStyle(); v != MessageStyle2 || err == nil || !strings.Contains(err.Error(), "style3") {
+		t.Fatal(v, err)
+	}
+	if err := SaveMessageStyle("fancy"); err == nil {
+		t.Fatal("saved an unknown style")
+	}
+	if err := SaveMessageStyle(MessageStyle3); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(file)
+	if v, err := MessageStyle(); v != MessageStyle3 || err != nil || !strings.Contains(string(data), `"theme": "pi"`) {
+		t.Fatal(v, err, string(data))
+	}
+}
+
 func TestSidebarPositionDefaultsLeftAndSaves(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(proto.EnvStateDir, dir)

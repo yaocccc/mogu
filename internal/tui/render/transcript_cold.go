@@ -19,16 +19,18 @@ type coldMarkdown struct {
 func prepareColdMarkdown(items []view.Item, width int, theme config.Theme) map[markdownKey]*coldMarkdown {
 	lookup := make(map[markdownKey]*coldMarkdown)
 	var work []*coldMarkdown
+	width = messageArea(width, theme) // The transcript's own layout width.
 	for _, item := range items {
-		w := width
+		var w int
 		switch item.Role {
 		case "user":
-			w = userBubbleWidth(width)
+			w = userBodyWidth(userBubbleWidth(width), theme)
 		case "assistant":
+			w = assistantInner(width, theme)
 		default:
 			continue
 		}
-		key := markdownKey{item.Text, markdownLayout{max(1, w-4), item.Role == "user"}}
+		key := markdownKey{item.Text, markdownLayout{w, item.Role == "user"}}
 		// Don't multiply the peak memory of huge individual replies. They
 		// still go through the normal serial path with no truncation.
 		if key.text == "" || len(key.text) > 64<<10 || lookup[key] != nil {

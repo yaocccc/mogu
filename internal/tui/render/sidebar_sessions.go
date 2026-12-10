@@ -52,15 +52,20 @@ const cardBackground = "\x1b[48;2;57;64;66m"
 // cardHighlight it survives SGR resets inside the line, so styled text keeps
 // its own foreground while the background spans the row.
 func rowHighlight(line string, width int) string {
+	return backgroundRow(line, width, cardBackground)
+}
+
+// backgroundRow paints bg (an SGR background sequence) across a full row.
+func backgroundRow(line string, width int, bg string) string {
 	var out strings.Builder
-	out.WriteString(cardBackground)
+	out.WriteString(bg)
 	var state byte
 	for rest := line; len(rest) > 0; {
 		seq, _, n, next := ansi.DecodeSequence(rest, state, nil)
 		rest, state = rest[n:], next
 		out.WriteString(seq)
 		if sgrResetsBackground(seq) {
-			out.WriteString(cardBackground)
+			out.WriteString(bg)
 		}
 	}
 	out.WriteString(strings.Repeat(" ", max(0, width-ansi.StringWidth(line))))

@@ -12,12 +12,17 @@ func Queued(messages []string, hint string, width, maxRows int, theme config.The
 		return nil
 	}
 	width = max(1, width)
+	outside := width
+	width = messageArea(width, theme) // Same margins as sent user messages.
 	bubbleWidth := width
 	if width >= 20 {
 		bubbleWidth = width * 4 / 5
 	}
-	contentWidth := max(1, bubbleWidth-4)
-	budget := max(1, maxRows-3) // frame and editing hint
+	contentWidth := userBodyWidth(bubbleWidth, theme)
+	budget := max(1, maxRows-3) // title, editing hint and closing row
+	if theme.MessageStyle == config.MessageStyle2 && width >= 8 {
+		budget = max(1, maxRows-2) // style2 bubbles have no closing row
+	}
 	body := markdown(strings.Join(messages, "\n\n"), contentWidth, theme, true)
 	if len(body) > budget {
 		body = append(body[:budget-1], paint(fit("…", contentWidth), theme.Muted))
@@ -25,8 +30,8 @@ func Queued(messages []string, hint string, width, maxRows int, theme config.The
 	body = append(body, paint(fit(hint+" · "+tr(theme, "edit", "编辑"), contentWidth), theme.Muted))
 	if width >= 8 {
 		title := tr(theme, "You · queued", "你 · 排队中")
-		body, bubbleWidth = compactBubble(body, title, bubbleWidth)
+		body, bubbleWidth = messageBubble(body, title, bubbleWidth, theme)
 		body, _ = frameContent(body, title, bubbleWidth, "user", true, width, theme)
 	}
-	return body
+	return withMargins(body, "user", outside, theme)
 }

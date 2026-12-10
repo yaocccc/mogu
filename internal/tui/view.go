@@ -24,6 +24,9 @@ import (
 // layout is the geometry of the last frame, used by mouse hit tests.
 type layout struct {
 	sideW, mainX, mainW int
+	// paneX/W is the whole main pane; mainX/W is the centered column
+	// sized by mainColumnWidth inside it (messages, input, popups).
+	paneX, paneW        int
 	fullSide            bool
 	bodyTop, bodyHeight int
 	editorTop           int
@@ -36,6 +39,19 @@ type layout struct {
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW int
 	model            hitRect // model(thinking) in the editor footer
+}
+
+const (
+	mainFullWidth = 110
+	maxMainWidth  = 180
+)
+
+// mainColumnWidth grows past mainFullWidth by 80% of the extra pane width.
+func mainColumnWidth(paneW int) int {
+	if paneW <= mainFullWidth {
+		return paneW
+	}
+	return min(maxMainWidth, mainFullWidth+(paneW-mainFullWidth)*4/5)
 }
 
 // hitRect is a one-row target in main-pane coordinates.
@@ -84,17 +100,26 @@ func (m *Model) View() tea.View {
 	// The inspector sits right of the transcript, or replaces it below 60
 	// columns (pi-goui paneWidths).
 	detailW := m.detailWidth(w, sideW)
-	mainW := w - sideW - detailW
-	m.lay.mainW = mainW
+	paneW := w - sideW - detailW
 	if m.sideLeft() {
-		m.lay.mainX = sideW
+		m.lay.paneX = sideW
 	}
-	m.lay.detailX, m.lay.detailW = m.lay.mainX+mainW, detailW
+	m.lay.paneW = paneW
+	mainW := mainColumnWidth(paneW)
+	pad := (paneW - mainW) / 2
+	m.lay.mainX, m.lay.mainW = m.lay.paneX+pad, mainW
+	m.lay.detailX, m.lay.detailW = m.lay.paneX+paneW, detailW
 	inspectFull := m.inspectorFullscreen()
 	if inspectFull {
 		m.lay.detailX, m.lay.detailW = 0, w
 	}
 	rows, cursor := m.mainView(mainW, h)
+	if pad > 0 || mainW < paneW {
+		left, right := strings.Repeat(" ", pad), strings.Repeat(" ", paneW-pad-mainW)
+		for i := range rows {
+			rows[i] = left + rows[i] + right
+		}
+	}
 	switch {
 	case inspectFull:
 		rows, cursor = m.fullscreenInspector(w, h)

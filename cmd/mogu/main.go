@@ -124,6 +124,14 @@ func run(args []string, out, stderr io.Writer) error {
 		}
 		opts.Notice = notice
 	}
+	var serr error
+	if opts.Theme.MessageStyle, serr = config.MessageStyle(); serr != nil {
+		notice := serr.Error() + lang.Text("; messages use style2", "；消息列表使用 style2")
+		if opts.Notice != "" {
+			notice = opts.Notice + " · " + notice
+		}
+		opts.Notice = notice
+	}
 	m := tui.New(ctx, c, info, dial, opts)
 	// However the program ends, never leave the terminal with a hand pointer.
 	defer fmt.Fprint(out, ansi.SetPointerShape("default"))

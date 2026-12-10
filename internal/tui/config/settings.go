@@ -163,6 +163,59 @@ func LinkClick() (string, error) {
 	return DefaultLinkClick, fmt.Errorf("tui.json: linkClick must be \"open\" or \"copy\", not %q", *prefs.LinkClick)
 }
 
+const (
+	MessageStyle1       = "style1" // bordered messages; tool results use a single gutter
+	MessageStyle2       = "style2" // minimal: no borders, soft theme-derived backgrounds
+	MessageStyle3       = "style3" // left ownership markers; only user bubbles use the selected-session background
+	DefaultMessageStyle = MessageStyle2
+)
+
+// MessageStyles lists the accepted message list styles in display order.
+func MessageStyles() []string { return []string{MessageStyle1, MessageStyle2, MessageStyle3} }
+
+func validMessageStyle(s string) bool {
+	return s == MessageStyle1 || s == MessageStyle2 || s == MessageStyle3
+}
+
+// SaveMessageStyle records the message list style in tui.json, preserving
+// every other preference.
+func SaveMessageStyle(style string) error {
+	if !validMessageStyle(style) {
+		return fmt.Errorf("messageStyle must be \"style1\", \"style2\" or \"style3\", not %q", style)
+	}
+	return savePref("messageStyle", style)
+}
+
+// MessageStyle returns the message list style from tui.json. A missing file
+// or key means the default; any other value is an error naming the accepted
+// values (the caller falls back to the default and tells the user).
+func MessageStyle() (string, error) {
+	path, err := prefsPath()
+	if err != nil {
+		return DefaultMessageStyle, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return DefaultMessageStyle, nil
+	}
+	if err != nil {
+		return DefaultMessageStyle, err
+	}
+	var prefs struct {
+		MessageStyle *string
+	}
+	if err = json.Unmarshal(data, &prefs); err != nil {
+		return DefaultMessageStyle, fmt.Errorf("tui.json: %w", err)
+	}
+	if prefs.MessageStyle == nil {
+		return DefaultMessageStyle, nil
+	}
+	if v := strings.ToLower(strings.TrimSpace(*prefs.MessageStyle)); validMessageStyle(v) {
+		return v, nil
+	}
+	return DefaultMessageStyle, fmt.Errorf("tui.json: messageStyle must be \"style1\", \"style2\" or \"style3\", not %q", *prefs.MessageStyle)
+}
+
 // savePref replaces one top-level key of tui.json (case-insensitively, the
 // way encoding/json reads it) and writes the file atomically.
 func savePref(key string, value any) error {

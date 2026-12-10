@@ -49,11 +49,23 @@ func (m *Model) refreshSettings(p *popup, selected string) {
 		{value: "sidebar", label: m.tr("Sidebar position", "侧栏位置"), detail: side},
 		{value: "dashboard", label: "Dashboard", detail: fmt.Sprintf(m.tr("%d/%d widgets shown", "显示 %d/%d 个组件"), shown, len(layout))},
 		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.language)},
+		{value: "messages", label: m.tr("Message style", "消息列表样式"), detail: m.messageStyleName()},
 		{value: "links", label: m.tr("Clicking files and links", "点击文件和链接"), detail: m.linkClickName()},
 	}
 	p.selected = 0
 	p.selectValue(selected)
 	p.help = m.tr("Enter open/switch · ", "Enter 打开/切换 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
+}
+
+// messageStyleName describes the message list style.
+func (m *Model) messageStyleName() string {
+	switch m.opts.Theme.MessageStyle {
+	case config.MessageStyle2:
+		return "style 2"
+	case config.MessageStyle3:
+		return "style 3"
+	}
+	return "style 1"
 }
 
 // linkClickName describes what clicking a file or link does.
@@ -107,6 +119,23 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 			m.fail(m.tr("Switched, but saving failed: ", "已切换，但保存失败：") + err.Error())
 		} else {
 			m.notice(m.tr("Clicking files and links: ", "点击文件和链接：") + m.linkClickName())
+		}
+		m.push(p) // choosing popped the list; stay on the same row
+		m.refreshSettings(p, value)
+		return nil
+	case "messages":
+		styles := config.MessageStyles()
+		next := styles[0]
+		for i, s := range styles {
+			if s == m.opts.Theme.MessageStyle {
+				next = styles[(i+1)%len(styles)]
+			}
+		}
+		m.setMessageStyle(next)
+		if err := config.SaveMessageStyle(next); err != nil {
+			m.fail(m.tr("Switched, but saving failed: ", "已切换，但保存失败：") + err.Error())
+		} else {
+			m.notice(m.tr("Message style: ", "消息列表样式：") + m.messageStyleName())
 		}
 		m.push(p) // choosing popped the list; stay on the same row
 		m.refreshSettings(p, value)

@@ -177,8 +177,8 @@ func testToolInspector(t *testing.T, right bool) {
 		t.Fatal("close button did not close")
 	}
 	screen(m)
-	if m.lay.detailW != 0 || m.lay.mainW != 130 {
-		t.Fatalf("main pane not restored: %d", m.lay.mainW)
+	if m.lay.detailW != 0 || m.lay.paneW != 130 || m.lay.mainW != mainColumnWidth(130) {
+		t.Fatalf("main pane not restored: %d %d", m.lay.paneW, m.lay.mainW)
 	}
 
 	// Esc closes too and does not reach the editor or the run.

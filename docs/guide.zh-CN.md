@@ -261,7 +261,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
 | `/close` | 关闭当前标签（运行中的任务在 daemon 后台继续） |
 | `/compact [说明]` | 压缩上下文 |
 | `/abort` | 中止当前运行 |
-| `/setting` | 统一设置主题、侧栏位置、Dashboard、语言以及点击文件和链接：侧栏位置、语言、点击文件和链接按 `Enter` 原地切换并保存（文件和链接：打开 ↔ 复制）（语言在 English 与简体中文之间切换，立即生效），主题与 Dashboard 打开对应面板，`Esc` 返回设置列表（与 Pi 的 `/settings` 不同） |
+| `/setting` | 统一设置主题、侧栏位置、Dashboard、语言、消息列表样式以及点击文件和链接：侧栏位置、语言、消息列表样式、点击文件和链接按 `Enter` 原地切换并保存（文件和链接：打开 ↔ 复制）（语言在 English 与简体中文之间切换，立即生效）（消息列表样式按 style1 → style2 → style3 循环，立即生效），主题与 Dashboard 打开对应面板，`Esc` 返回设置列表（与 Pi 的 `/settings` 不同） |
 | `/theme` | 选择并保存界面主题 |
 | `/dashboard` | 设置 Dashboard 的组件、顺序与欢迎语 |
 | `/sidebar [left\|right]` | 切换侧栏位置并保存；无参数时显示/隐藏侧栏 |
@@ -282,6 +282,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
   "dashboardWelcome": "",
   "language": "en",
   "linkClick": "open",
+  "messageStyle": "style2",
   "keybindings": {
     "app.session.new": "ctrl+n",
     "tui.input.newLine": ["ctrl+j"],
@@ -295,6 +296,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
 - `dashboard`：有序组件列表；未列出的已知组件按默认顺序追加。`dashboardWelcome` 设置欢迎语，`""` 隐藏。也可用 `/dashboard` 修改。
 - `language`：界面语言，`en` 或 `zh`；`/setting` 会保存到这里。未设置或取值无效时按客户端的 locale 判断：依次取 `LC_ALL`、`LC_MESSAGES`、`LANG` 中第一个非空值，语言部分为 `zh`（如 `zh_CN.UTF-8`）时用中文，否则用英文；都未设置时用英文。语言只影响 Mogu 客户端自身的界面文字；你的消息、模型回复、工具输出、会话与项目名、daemon 或 Pi 扩展发来的通知（daemon 带 `code` 发送的已知事实除外，如自动命名、上下文压缩、敏感文件隐藏和 Worker/Codex 设置，其措辞随语言切换，名称、路径和原因仍原样显示），以及 Pi 自身的命令说明都原样显示。
 - `linkClick`：点击消息中的文件或链接时的行为，`open`（默认）或 `copy`；其他取值会在启动时提示并按 `open` 处理。`/setting` 会保存到这里。
+- `messageStyle`：消息列表样式，`style1`（消息带边框；展开的工具结果不再套框，改为调用行下方的暗色树形引导线（每行 `│`，最后一行 `└`））、`style2`（默认；极简无边框，用户消息与工具结果带随主题生成的柔和底色）或 `style3`（用户消息使用侧栏选中会话的底色，助手回复不铺底色；左侧标记表示归属：Agent 回复在内容栏左侧，你的消息在右对齐气泡左侧；展开的工具结果与 `style1` 一样使用暗色 `│`/`└` 引导线）；其他取值会在启动时提示并按 `style2` 处理。`/setting` 会保存到这里。各样式下消息区与输入框共用居中的内容栏：主窗格不超过 110 列时占满，更宽时为 110 列加超出宽度的 80%，最多 180 列。
 - `keybindings`：动作名 → 一个键或键列表，空列表表示解绑。动作名与默认值见 [internal/tui/config/defaults.json](../internal/tui/config/defaults.json)。
 
 保存某一项时保留文件中的其他项。

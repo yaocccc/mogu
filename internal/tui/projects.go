@@ -335,7 +335,7 @@ func (m *Model) projectPane() (x, width int, sidebar bool) {
 	if m.lay.sideW > 0 {
 		return m.sideX(), m.lay.sideW, true
 	}
-	return m.lay.mainX, max(1, m.width-m.lay.sideW), false
+	return m.lay.paneX, max(1, m.width-m.lay.sideW), false
 }
 
 func (m *Model) projectDialogWidth(maxWidth int) (x, width int) {
@@ -614,7 +614,7 @@ func (m *Model) formBox() projBox {
 		paneHeight = max(1, m.lay.bodyHeight)
 		mainW := max(1, m.width-m.lay.sideW)
 		b.width = min(40, max(1, mainW-2))
-		b.x = m.lay.mainX + (mainW-b.width)/2
+		b.x = m.lay.paneX + (mainW-b.width)/2
 		if paneHeight >= 11 {
 			b.message = []string{m.tr("Set up a project", "设置项目"), m.tr("No project for this directory.", "此目录还没有项目。")}
 		}

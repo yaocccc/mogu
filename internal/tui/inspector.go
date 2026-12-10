@@ -395,7 +395,7 @@ func (m *Model) paneSurface() inspectSurface {
 			it, ok := w.item(id)
 			return ok && (it.Role == "tool" || it.Role == "toolResult"), toolviews.InspectableCollection(it)
 		},
-		frame: &w.frame, bottom: &w.bottom,
+		frame: &w.frame, bottom: &w.bottom, width: w.docWidth, theme: w.docTheme,
 	}
 }
 
@@ -566,6 +566,9 @@ type inspectSurface struct {
 	tool   func(id string) (exists, collection bool)
 	frame  **render.Block
 	bottom *int
+	// width and theme of the layout locate borderless (style2/style3) cards.
+	width int
+	theme config.Theme
 }
 
 // at returns the block whose button is revealed near document cell (col,
@@ -588,7 +591,16 @@ func (s inspectSurface) at(col, row, buttonW int) (render.Block, hitRect, bool) 
 		}
 		b, buttonRow = blocks[i], action.Start
 	}
+	left, right, minimal := render.MessageColumns(s.width, s.theme)
+	gutter := !minimal && render.ToolResultGutter(s.theme)
 	top := b.Start + 1
+	if (minimal || gutter) && action.InspectorTask == "" {
+		// Unboxed results start right under the call row.
+		buttonRow = top
+	}
+	if minimal || gutter {
+		top = b.Start
+	}
 	if !b.Expanded || (b.Role != "tool" && b.Role != "toolResult") || buttonRow <= top || row < top ||
 		row < buttonRow-1 || row > buttonRow+1 || buttonRow < s.top || buttonRow >= s.top+s.height {
 		return render.Block{}, hitRect{}, false
@@ -600,12 +612,27 @@ func (s inspectSurface) at(col, row, buttonW int) (render.Block, hitRect, bool) 
 	if top < 0 || max(row, buttonRow) >= min(b.End, s.doc.LineCount()) {
 		return render.Block{}, hitRect{}, false
 	}
+	if gutter {
+		// Rows inside the framed assistant message are padded to the frame
+		// width ("│ … │"); end the button one cell inside its inner edge.
+		left, right = 0, ansi.StringWidth(s.doc.Line(buttonRow))-2
+	}
+	if minimal || gutter {
+		// No frame to parse: the button sits at the right edge of the
+		// message area, on the result's first row.
+		right--
+		rect := hitRect{x: right - buttonW, y: buttonRow, w: buttonW}
+		if right-left < 10 || col < left || col > right || right-left-1 < buttonW || !nearInspectorButton(rect, col, row) {
+			return render.Block{}, hitRect{}, false
+		}
+		return action, rect, true
+	}
 	line := ansi.Strip(s.doc.Line(top))
 	lb, rb := strings.IndexAny(line, "╭┌"), strings.LastIndexAny(line, "╮┐")
 	if lb < 0 || rb < lb {
 		return render.Block{}, hitRect{}, false
 	}
-	left, right := ansi.StringWidth(line[:lb]), ansi.StringWidth(line[:rb])
+	left, right = ansi.StringWidth(line[:lb]), ansi.StringWidth(line[:rb])
 	rect := hitRect{x: right - buttonW, y: buttonRow, w: buttonW}
 	if right-left < 10 || col < left || col > right || right-left-1 < buttonW || !nearInspectorButton(rect, col, row) {
 		return render.Block{}, hitRect{}, false
@@ -660,6 +687,7 @@ func (m *Model) toolInspectBlock(x, y int) (render.Block, hitRect, bool) {
 		return render.Block{}, hitRect{}, false
 	}
 	surface := inspectSurface{doc: &t.doc, top: t.offset, height: l.bodyHeight, frame: &t.inspectFrame, bottom: &t.inspectBottom,
+		width: t.docWidth, theme: m.opts.Theme,
 		tool: func(id string) (bool, bool) {
 			idx, ok := t.toolIndex(id)
 			return ok, ok && toolviews.InspectableCollection(t.snapshot.Items[idx])

@@ -261,7 +261,7 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 | `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact the context |
 | `/abort` | Abort the current run |
-| `/setting` | One place for theme, sidebar position, Dashboard, language and clicking files and links: `Enter` on the sidebar, language or files-and-links row switches and saves it in place (files and links: open ↔ copy) (language: English ↔ 简体中文, applied at once), theme and Dashboard open their panels, `Esc` returns to the list (not Pi's `/settings`) |
+| `/setting` | One place for theme, sidebar position, Dashboard, language, message style and clicking files and links: `Enter` on the sidebar, language, message style or files-and-links row switches and saves it in place (files and links: open ↔ copy) (language: English ↔ 简体中文, applied at once) (message style: style1 → style2 → style3, applied at once), theme and Dashboard open their panels, `Esc` returns to the list (not Pi's `/settings`) |
 | `/theme` | Choose and save the UI theme |
 | `/dashboard` | Configure Dashboard widgets, order and welcome message |
 | `/sidebar [left\|right]` | Move the sidebar and save; without an argument, show/hide it |
@@ -282,6 +282,7 @@ Stored in the state directory of the client machine (default `~/.config/mogu/tui
   "dashboardWelcome": "",
   "language": "en",
   "linkClick": "open",
+  "messageStyle": "style2",
   "keybindings": {
     "app.session.new": "ctrl+n",
     "tui.input.newLine": ["ctrl+j"],
@@ -295,6 +296,7 @@ Stored in the state directory of the client machine (default `~/.config/mogu/tui
 - `dashboard`: ordered widget list; known widgets that are not listed are appended in default order. `dashboardWelcome` sets the welcome message, `""` hides it. Also editable with `/dashboard`.
 - `language`: UI language, `en` or `zh`; saved by `/setting`. When it is missing or not one of these values, the client's locale decides: the first non-empty of `LC_ALL`, `LC_MESSAGES`, `LANG` selects Chinese if its language part is `zh` (such as `zh_CN.UTF-8`), otherwise English; with none set, English. The language only changes Mogu's own client UI text. Your messages, model replies, tool output, session and project names, notices from the daemon or Pi extensions (except the known facts the daemon sends with a `code`, such as auto-naming, context compaction, hidden sensitive files and Worker/Codex settings, whose wording follows the language while names, paths and reasons stay as sent), and Pi's own command descriptions are shown as they are.
 - `linkClick`: what clicking a file or link in a message does, `open` (default) or `copy`; any other value is reported at startup and treated as `open`. Saved by `/setting`.
+- `messageStyle`: message list style, `style1` (bordered messages; expanded tool results drop their boxes for a dim tree guide under the call row (`│` on each row, `└` on the last)), `style2` (default; minimal, no borders, soft theme-derived backgrounds on user messages and tool results) or `style3` (user messages use the selected session card’s background, while assistant replies use the terminal background; left markers show ownership: at the column edge for agent replies and beside the right-aligned bubble for your messages; expanded tool results use the same dim `│`/`└` guide as `style1`); any other value is reported at startup and treated as `style2`. Saved by `/setting`. In every style the messages and input box share a centered column: full width up to 110 cells, then 110 plus 80% of the extra pane width, capped at 180.
 - `keybindings`: action name → one key or a list of keys; an empty list unbinds. Action names and defaults are in [internal/tui/config/defaults.json](../internal/tui/config/defaults.json).
 
 Saving one setting keeps every other entry in the file.

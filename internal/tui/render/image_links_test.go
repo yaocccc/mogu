@@ -1,10 +1,12 @@
 package render
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -45,6 +47,95 @@ func TestImageLinksFollowRenderedUnicodeGeometry(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			if got := cache.Transcript(items, testTheme(), opts); !equalDocuments(got, doc) {
 				t.Fatalf("cached link offsets differ at width %d", width)
+			}
+		}
+	}
+}
+
+// painted reports, per cell, whether background bg is active.
+func painted(line, bg string) []bool {
+	var cells []bool
+	on := false
+	var state byte
+	for len(line) > 0 {
+		seq, width, n, next := ansi.DecodeSequence(line, state, nil)
+		line, state = line[n:], next
+		if seq == bg {
+			on = true
+		} else if sgrResetsBackground(seq) {
+			on = false
+		}
+		for range width {
+			cells = append(cells, on)
+		}
+	}
+	return cells
+}
+
+// Image references inside minimal user bubbles keep the bubble background
+// on every cell, and their links still hit the blue reference text.
+func TestImageReferencesKeepBubbleBackground(t *testing.T) {
+	texts := []string{
+		"[image1]，添加daemon，应该需要填的信息更多，例如目标、token、名称。",
+		"对照 [image1] 和 [image2]，中文混排 mixed text [image1]",
+		"换行测试 " + strings.Repeat("很长的内容 ", 12) + "[image2] 结尾",
+	}
+	images := []view.Image{{MimeType: "image/png"}, {MimeType: "image/png"}}
+	for _, style := range []string{config.MessageStyle2, config.MessageStyle3} {
+		theme := styledTheme(style)
+		bg := messageBackground("user", theme)
+		if style == config.MessageStyle3 {
+			bg = cardBackground
+		}
+		for _, width := range []int{40, 100} {
+			for _, text := range texts {
+				items := []view.Item{{ID: "u", Role: "user", Text: text, Images: images}, {ID: "a", Role: "assistant", Text: "ok"}}
+				doc := Transcript(items, theme, Options{Width: width, AssistantTitle: "M"})
+				rows := strings.Split(doc.FullText(), "\n")
+				var user Block
+				for _, b := range doc.Blocks {
+					if b.ID == "u" {
+						user = b
+					}
+				}
+				start, end := -1, -1 // bubble columns, from the title row
+				for r := user.Start; r < user.End; r++ {
+					if strings.TrimSpace(rows[r]) == "" {
+						continue // the gap after the bubble
+					}
+					cells := painted(rows[r], bg)
+					first := slices.Index(cells, true)
+					last := len(cells) - 1
+					for last >= 0 && !cells[last] {
+						last--
+					}
+					if first < 0 {
+						t.Fatalf("%s %d %q: unpainted row %q", style, width, text, rows[r])
+					}
+					if start < 0 {
+						start, end = first, last
+					}
+					if first != start || last != end || slices.Contains(cells[first:last+1], false) {
+						t.Fatalf("%s %d %q: background broken on row %d (%d-%d, want %d-%d): %q", style, width, text, r, first, last, start, end, rows[r])
+					}
+				}
+				if len(doc.ImageLinks) == 0 {
+					t.Fatalf("%s %d %q: no image links", style, width, text)
+				}
+				for _, link := range doc.ImageLinks {
+					want := []string{"[image1]", "[image2]"}[link.ImageIndex]
+					row := rows[link.Row]
+					if got := ansi.Strip(ansi.Cut(row, link.Start, link.End)); got != want {
+						t.Fatalf("%s %d: link %+v hits %q", style, width, link, got)
+					}
+					if link.Start < start || link.End > end+1 || !strings.Contains(row, paint(want, imageReferenceColor)) {
+						t.Fatalf("%s %d: link %+v outside bubble %d-%d or not blue: %q", style, width, link, start, end, row)
+					}
+				}
+				var cache TranscriptCache
+				if !equalDocuments(cache.Transcript(items, theme, Options{Width: width, AssistantTitle: "M"}), doc) {
+					t.Fatalf("%s %d: cached document differs", style, width)
+				}
 			}
 		}
 	}

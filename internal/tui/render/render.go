@@ -4,6 +4,7 @@ package render
 import (
 	"html"
 	"maps"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -286,6 +287,15 @@ func frame(body []string, title string, width int, kind string, right bool, avai
 }
 
 func frameContent(body []string, title string, width int, kind string, right bool, available int, themes ...config.Theme) ([]string, []ContentSpan) {
+	if len(themes) > 0 && toolGutter(themes[0]) && kind != "user" && kind != "assistant" && kind != "system" {
+		return gutterFrame(body, width, themes[0])
+	}
+	if theme, ok := themeMinimal(themes); ok {
+		if kind == "tool" {
+			title = "" // The tool call row above already names it.
+		}
+		return minimalFrame(body, title, width, kind, right, available, theme)
+	}
 	width = max(4, width)
 	title = fit(oneLine(title), width-6)
 	middle := strings.Repeat("─", width-2)
@@ -413,7 +423,10 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 	if opts.Width <= 0 {
 		return Document{}
 	}
-	width := opts.Width
+	// Minimal styles lay messages out inside side margins; every column
+	// below is relative to the message area and shifted by margin.
+	margin := messageMargin(opts.Width, theme)
+	width := messageArea(opts.Width, theme)
 	assistantTitle := oneLine(opts.AssistantTitle)
 	if assistantTitle == "" {
 		assistantTitle = tr(theme, "Assistant", "助手")
@@ -435,7 +448,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 	var blocks []Block
 	var content []ContentSpan
 	var sectionContent []ContentSpan
-	appendSection := func(rows []string, sectionBlocks []Block) {
+	appendSection := func(rows []string, sectionBlocks []Block, owner string) {
 		if len(rows) == 0 {
 			return
 		}
@@ -444,6 +457,24 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 			for _, row := range rows {
 				sectionContent = append(sectionContent, ContentSpan{End: ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true})
 			}
+		}
+		rows = withMargins(rows, owner, opts.Width, theme)
+		shift := margin
+		if owner == "assistant" {
+			shift += assistantInset(width, theme)
+		}
+		if shift > 0 {
+			for n := range sectionContent {
+				sectionContent[n].Start += shift
+				sectionContent[n].End += shift
+			}
+		}
+		// Minimal styles separate messages by whitespace instead of borders.
+		// Each section owns its gap so cached sections stay independent; the
+		// gap is layout, never copied with a selection.
+		if minimalStyle(theme) && rows[len(rows)-1] != "" {
+			rows = append(rows, "")
+			sectionContent = append(sectionContent, ContentSpan{})
 		}
 		content = append(content, sectionContent...)
 		sectionContent = nil
@@ -458,18 +489,34 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 		item := items[i]
 		if item.Role == "assistant" || item.Role == "tool" || item.Role == "toolResult" || item.Role == "thinking" {
 			start := i
-			inner := max(1, width-4)
+			inner := assistantInner(width, theme)
 			var body []string
 			var bodyTargets []messageTarget
 			var group []Block
+			var gutterRows []int
+			toolIndent := min(2, max(0, inner-1))
+			var gutterPrefixes []string
+			if toolGutter(theme) && inner-toolIndent >= 8 {
+				indent := strings.Repeat(" ", toolIndent)
+				gutterPrefixes = []string{indent + toolGutterMarker(theme, false), indent + toolGutterMarker(theme, true)}
+			}
+			appendToolRows := func(rows []string) {
+				for _, row := range rows {
+					if slices.ContainsFunc(gutterPrefixes, func(p string) bool { return strings.HasPrefix(row, p) }) {
+						gutterRows = append(gutterRows, len(body))
+					}
+					body = append(body, row)
+				}
+			}
 			activityRow := -1
 			afterToolGroup := false
-			appendTool := func(it view.Item, available, indent int, childOpts Options) {
-				rows, childBlocks := toolLayout(it, theme, childOpts, available)
+			appendTool := func(it view.Item, childOpts Options) {
+				rows, childBlocks := toolLayout(it, theme, childOpts, inner-toolIndent)
 				offset := len(body)
-				for _, row := range rows {
-					body = append(body, strings.Repeat(" ", indent)+row)
+				for i := range rows {
+					rows[i] = strings.Repeat(" ", toolIndent) + rows[i]
 				}
+				appendToolRows(rows)
 				for _, b := range childBlocks {
 					b.Start += offset
 					b.End += offset
@@ -515,8 +562,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 								}
 								childOpts.Expanded[child.ID] = position >= len(run)-3
 							}
-							indent := min(2, max(0, inner-1))
-							appendTool(child, inner-indent, indent, childOpts)
+							appendTool(child, childOpts)
 						}
 					}
 					if activity {
@@ -528,7 +574,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 								block.End += len(body)
 								group = append(group, block)
 							}
-							body = append(body, rows...)
+							appendToolRows(rows)
 						}
 					}
 					afterToolGroup = true
@@ -582,18 +628,34 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 			}
 			if len(body) > 0 {
 				row, cell := len(out), 0
-				if width >= 8 {
-					row, cell = row+1, 2
+				stats := ""
+				for n := i - 1; n >= start; n-- {
+					if stats = oneLine(opts.AssistantStats[items[n].ID]); stats != "" {
+						break
+					}
+				}
+				framed := true
+				if minimalStyle(theme) {
+					// No border: a heading row and the body at full width. Width
+					// never follows streamed content.
+					body, sectionContent = assistantMinimal(body, assistantTitle, stats, inner, theme)
+					cell = assistantInset(width, theme)
+					skipToolGutters(sectionContent, gutterRows, toolIndent)
+				} else if width >= 8 {
+					cell = 2
 					var bubbleWidth int
 					title := "󰧑 " + assistantTitle
-					for n := i - 1; n >= start; n-- {
-						if stats := opts.AssistantStats[items[n].ID]; stats != "" {
-							title += " · " + oneLine(stats)
-							break
-						}
+					if stats != "" {
+						title += " · " + stats
 					}
 					body, bubbleWidth = compactBubble(body, title, width)
 					body, sectionContent = frameContent(body, title, bubbleWidth, "assistant", false, width, theme)
+					skipToolGutters(sectionContent, gutterRows, toolIndent)
+				} else {
+					framed = false
+				}
+				if framed { // Both layouts add exactly one row above the body.
+					row++
 					if activityRow >= 0 {
 						activityRow++
 					}
@@ -605,49 +667,75 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 				if activityRow >= 0 {
 					activityRows = append(activityRows, len(out)+activityRow)
 				}
-				targets = appendMessageTargets(targets, bodyTargets, row, cell)
-				appendSection(body, group)
+				targets = appendMessageTargets(targets, bodyTargets, row, cell+margin)
+				appendSection(body, group, "assistant")
 			}
 			continue
 		}
 		i++
 		if item.Role == "user" {
 			bubbleWidth := userBubbleWidth(width)
-			body, bodyTargets := messageRows(item.Text, renderMarkdown(item.Text, max(1, bubbleWidth-4), theme, true))
+			body, bodyTargets := messageRows(item.Text, renderMarkdown(item.Text, userBodyWidth(bubbleWidth, theme), theme, true))
 			if len(body) == 0 {
 				continue
 			}
+			// Color image references before framing, so the bubble background
+			// is applied over them like over any other styled text.
+			var links []ImageLink
+			body, links = imageRows(body, item.ID, len(item.Images), 0)
 			row, cell := len(out), 0
 			if width >= 8 {
-				title := " " + tr(theme, "You", "你")
-				body, bubbleWidth = compactBubble(body, title, bubbleWidth)
+				title := tr(theme, "You", "你")
+				if !minimalStyle(theme) {
+					title = " " + title
+				}
+				body, bubbleWidth = messageBubble(body, title, bubbleWidth, theme)
 				body, sectionContent = frameContent(body, title, bubbleWidth, "user", true, width, theme)
-				row, cell = row+1, width-bubbleWidth+2
+				row, cell = row+1, sectionContent[1].Start // first body row, after its rendered gutter
 			}
-			targets = appendMessageTargets(targets, bodyTargets, row, cell)
-			var links []ImageLink
-			body, links = imageRows(body, item.ID, len(item.Images), len(out))
+			targets = appendMessageTargets(targets, bodyTargets, row, cell+margin)
+			for n := range links { // same body-to-document shift as bodyTargets
+				links[n].Row += row
+				links[n].Start += cell + margin
+				links[n].End += cell + margin
+			}
 			imageLinks = append(imageLinks, links...)
-			appendSection(body, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(body)}})
+			appendSection(body, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(body)}}, "user")
 		} else if item.Role == "system" || item.Role == "compaction" || item.Role == "branch_summary" {
 			body := systemRows(item, max(1, width-4), theme)
 			if width >= 8 {
 				var bubbleWidth int
-				title := " " + tr(theme, "system", "系统")
+				title := tr(theme, "system", "系统")
+				if !minimalStyle(theme) {
+					title = " " + title
+				}
 				body, bubbleWidth = compactBubble(body, title, width)
 				body, sectionContent = frameContent(body, title, bubbleWidth, "system", false, width, theme)
 			} else {
 				body = systemRows(item, width, theme)
 			}
-			appendSection(body, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(body)}})
+			appendSection(body, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(body)}}, "")
 		} else {
 			title := oneLine(item.Role)
 			if title == "" {
 				title = tr(theme, "notice", "通知")
 			}
-			body := wrap(paint("─ "+title+" ─", theme.Muted), width)
-			body = append(body, wrap(Clean(item.Text), width)...)
-			appendSection(body, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(body)}})
+			heading := "─ " + title + " ─"
+			if minimalStyle(theme) {
+				heading = title
+			}
+			body := wrap(paint(heading, theme.Muted), width)
+			if minimalStyle(theme) { // The role heading is not copied.
+				sectionContent = make([]ContentSpan, len(body))
+			}
+			text := wrap(Clean(item.Text), width)
+			for _, row := range text {
+				if sectionContent != nil {
+					sectionContent = append(sectionContent, ContentSpan{End: ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true})
+				}
+			}
+			body = append(body, text...)
+			appendSection(body, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(body)}}, "")
 		}
 	}
 	return Document{messageTargets: targets, ActivityRows: activityRows, DocumentRows: RowsWithSpans(out, content), Blocks: blocks, ImageLinks: imageLinks, MessageCount: messageCount}

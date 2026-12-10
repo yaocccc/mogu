@@ -46,6 +46,11 @@ func (r *Renderer) WorkerThinkingSteps(text string) []string {
 // Tool totals are supplied by Worker. Thinking counts include only retained
 // snapshot text; discarded historical thinking is never guessed.
 func (r *Renderer) WorkerToolRows(card WorkerCard, theme config.Theme, width int) []string {
+	return r.workerToolRows(card, theme, width, false)
+}
+
+// workerToolRows with flat keeps the steps at the card's own indent level.
+func (r *Renderer) workerToolRows(card WorkerCard, theme config.Theme, width int, flat bool) []string {
 	type step struct {
 		activity map[string]any
 		thinking string
@@ -69,12 +74,15 @@ func (r *Renderer) WorkerToolRows(card WorkerCard, theme config.Theme, width int
 	if total == 0 {
 		return nil
 	}
-	indent := min(2, max(0, width-1))
+	indent, stepIndent := min(2, max(0, width-1)), min(4, max(0, width-1))
+	if flat {
+		indent, stepIndent = 0, 0
+	}
 	prefix := strings.Repeat(" ", indent)
 	available := max(1, width-indent)
 	header := r.Paint("≡", theme.Muted) + " " + r.Paint(tr(theme, "Activity", "活动"), theme.Text)
 	rows := []string{prefix + r.Fit(header, available)}
-	indent = min(4, max(0, width-1))
+	indent = stepIndent
 	prefix = strings.Repeat(" ", indent)
 	available = min(60, max(1, width-indent))
 	shown := min(3, len(steps))

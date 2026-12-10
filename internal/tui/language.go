@@ -18,6 +18,7 @@ func (m *Model) tr(en, zh string) string { return m.opts.Theme.Language.Text(en,
 // UI language.
 func (m *Model) setTheme(th config.Theme, name string) {
 	th.Language = m.language
+	th.MessageStyle = m.opts.Theme.MessageStyle // a client preference, not part of the palette
 	m.opts.Theme, m.opts.ThemeName = th, name
 	m.invalidateLanguageViews()
 }
@@ -29,6 +30,13 @@ func (m *Model) setLanguage(l i18n.Language) {
 	}
 	m.language = l
 	m.syncLanguage()
+	m.invalidateLanguageViews()
+}
+
+// setMessageStyle switches the message list style at once; the caller
+// persists it. Renderer caches key on the theme, so every tab reflows.
+func (m *Model) setMessageStyle(style string) {
+	m.opts.Theme.MessageStyle = style
 	m.invalidateLanguageViews()
 }
 

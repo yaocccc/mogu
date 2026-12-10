@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -57,10 +58,13 @@ func (m *Model) forkTarget(x, y int) (string, hitRect, bool) {
 	// The header is the bubble's top border (a narrow pane has none: the
 	// first row then carries the button).
 	header := b.Start
-	for r := b.Start; r < min(b.End, b.Start+2, t.doc.LineCount()); r++ {
-		if strings.ContainsAny(ansi.Strip(t.doc.Line(r)), "╭┌") {
-			header = r
-			break
+	_, _, minimal := render.MessageColumns(t.docWidth, m.opts.Theme)
+	if !minimal {
+		for r := b.Start; r < min(b.End, b.Start+2, t.doc.LineCount()); r++ {
+			if strings.ContainsAny(ansi.Strip(t.doc.Line(r)), "╭┌") {
+				header = r
+				break
+			}
 		}
 	}
 	if header < t.offset || header >= t.offset+l.bodyHeight || header >= t.doc.LineCount() {
@@ -68,11 +72,25 @@ func (m *Model) forkTarget(x, y int) (string, hitRect, bool) {
 	}
 	// On short (right-aligned) bubbles use the empty left gutter; otherwise
 	// cover the decorative top border right of the title.
-	line := ansi.Strip(t.doc.Line(header))
+	raw := t.doc.Line(header)
+	line := ansi.Strip(raw)
 	left := ansi.StringWidth(line) - ansi.StringWidth(strings.TrimLeft(line, " "))
+	if minimal {
+		// Borderless bubbles may start with painted padding spaces: only the
+		// unstyled spaces before the row's first escape are outside it.
+		left = len(raw) - len(strings.TrimLeft(raw, " "))
+	}
 	bx := l.mainW - w - 1
 	if left >= w+1 {
 		bx = left - w - 1
+	} else if minimal {
+		// No room outside: use the title row's free cells, keeping one cell
+		// to the title and to the bubble's right edge.
+		titleEnd := ansi.StringWidth(strings.TrimRight(line, " "))
+		bx = ansi.StringWidth(line) - w - 1
+		if bx <= titleEnd || bx < 0 {
+			return "", hitRect{}, false
+		}
 	}
 	rect := hitRect{x: l.mainX + bx, y: header - t.offset + l.bodyTop, w: w}
 	if m.inspectorContains(rect.x, rect.y) || m.inspectorContains(rect.x+w-1, rect.y) {
@@ -97,7 +115,13 @@ func (m *Model) overlayFork(rows []string) {
 	}
 	x := rect.x - m.lay.mainX
 	row := rows[i]
-	rows[i] = backdrop(row, 0, x) + paint(m.forkButton(), m.inspectorButtonColor(rect)) + backdrop(row, x+rect.w, max(x+rect.w, ansi.StringWidth(row)))
+	label := paint(m.forkButton(), m.inspectorButtonColor(rect))
+	// Over a painted bubble title row the covered cells are blank padding:
+	// keep their own styling (its background) and only swap in the text.
+	if cells := ansi.Cut(row, x, x+rect.w); ansi.Strip(cells) == strings.Repeat(" ", rect.w) && strings.Contains(cells, strings.Repeat(" ", rect.w)) {
+		label = strings.Replace(cells, strings.Repeat(" ", rect.w), label, 1)
+	}
+	rows[i] = backdrop(row, 0, x) + label + backdrop(row, x+rect.w, max(x+rect.w, ansi.StringWidth(row)))
 }
 
 // forkClick forks when the click is on a revealed button.
