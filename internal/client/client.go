@@ -48,7 +48,7 @@ func Dial(ctx context.Context, address, token string) (*Client, error) {
 	return c, err
 }
 
-var errDaemonURL = errors.New("invalid daemon URL (use wss://host/ws, or ws:// to a loopback address such as ws://127.0.0.1:8765/ws; supply credentials separately)")
+var errDaemonURL = errors.New("invalid daemon URL (use wss://host/ws, or ws:// to a loopback address such as ws://127.0.0.1:8765/ws or to an origin listed in " + PrivateOriginsFile + "; supply credentials separately)")
 
 // ErrNotPaired: the credential given for a TCP connection is not a paired
 // device credential (for example an old master token). It is never sent;
@@ -58,17 +58,17 @@ var ErrNotPaired = errors.New("this credential is not a paired device credential
 // dial is Dial that also reports the HTTP status of a refused upgrade (0
 // when there was no HTTP response). Over TCP only a paired device
 // credential is sent, and only to wss:// or to ws:// whose resolved peer is
-// loopback; no proxy, cookie jar or redirect is used. Both checks happen
+// loopback or the private IP:port listed in PrivateOriginsFile; no proxy, cookie jar or redirect is used. Both checks happen
 // before any network activity.
 func dial(ctx context.Context, address, token string) (*Client, int, error) {
-	u, loopback, err := checkedAddress(address)
+	u, peer, err := checkedAddress(address)
 	if err != nil {
 		return nil, 0, errDaemonURL
 	}
 	if !validCredential(token) {
 		return nil, 0, ErrNotPaired
 	}
-	return dialWith(ctx, u.String(), token, pairHTTPClient(loopback))
+	return dialWith(ctx, u.String(), token, pairHTTPClient(peer))
 }
 
 // dialWith performs the upgrade through hc, which must refuse redirects.

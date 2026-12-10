@@ -11,6 +11,12 @@
  *
  * Remote daemons are reached only over wss:// (TLS at a trusted proxy, or an
  * SSH tunnel to this computer's loopback, which may use ws://).
+ *
+ * One opt-in exception, fixed at build time: VITE_MOGU_PRIVATE_HTTP_ORIGIN
+ * (e.g. "http://10.147.83.2:8443", a literal RFC 1918 IPv4 origin). When the
+ * page itself is served from exactly that origin, it may use ws:// to the same
+ * host and port — meant for a private, already-encrypted overlay network such
+ * as EasyTier. No link or stored setting can enable it.
  */
 
 export const AUTH_VERSION = 1
@@ -54,15 +60,85 @@ export function isLiteralLoopback(hostname: string): boolean {
   return !!m && m.slice(1).every((x) => Number(x) <= 255)
 }
 
+/** isPrivateIPv4: a literal dotted IPv4 address in 10/8, 172.16/12 or 192.168/16. */
+export function isPrivateIPv4(hostname: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname)
+  if (!m) return false
+  const b = m.slice(1).map(Number)
+  if (b.some((x) => x > 255)) return false
+  return b[0] === 10 || (b[0] === 172 && b[1] >= 16 && b[1] <= 31) || (b[0] === 192 && b[1] === 168)
+}
+
+/**
+ * privateHTTPOrigin validates the build-time opt-in: an http:// origin on a
+ * literal RFC 1918 IPv4 address, without user info, path, query or fragment.
+ * Returns the canonical origin, or '' when unset or invalid.
+ */
+export function privateHTTPOrigin(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const s = raw.trim().replace(/\/$/, '')
+  const u = parse(s)
+  if (!u || u.protocol !== 'http:' || u.username || u.password || u.search || u.hash || u.pathname !== '/') return ''
+  if (!isPrivateIPv4(u.hostname) || u.origin !== s) return ''
+  return u.origin
+}
+
+const CONFIGURED_PRIVATE_ORIGIN = privateHTTPOrigin(import.meta.env.VITE_MOGU_PRIVATE_HTTP_ORIGIN)
+
+/**
+ * privateWSOrigins validates the build-time list of other daemons on the
+ * private network (VITE_MOGU_PRIVATE_WS_ORIGINS, comma separated): each item
+ * must be a canonical ws://IP:PORT origin on a literal RFC 1918 IPv4 address
+ * with an explicit port and nothing else. Invalid items are dropped.
+ */
+export function privateWSOrigins(raw: unknown): string[] {
+  if (typeof raw !== 'string') return []
+  const out: string[] = []
+  for (const item of raw.split(',')) {
+    const s = item.trim()
+    const u = parse(s)
+    if (!u || u.protocol !== 'ws:' || u.username || u.password || u.search || u.hash || u.pathname !== '/') continue
+    if (!isPrivateIPv4(u.hostname) || !u.port || u.origin !== s) continue
+    if (!out.includes(u.origin)) out.push(u.origin)
+  }
+  return out
+}
+
+const CONFIGURED_PRIVATE_WS = privateWSOrigins(import.meta.env.VITE_MOGU_PRIVATE_WS_ORIGINS)
+
+function pageOrigin(): string {
+  return typeof location === 'undefined' ? '' : location.origin
+}
+
+/**
+ * privatePageDaemonURL is the same-origin daemon address (ws://host:port/ws)
+ * when the page is served from the configured private HTTP origin, else ''.
+ */
+export function privatePageDaemonURL(page: string = pageOrigin(), configured: string = CONFIGURED_PRIVATE_ORIGIN): string {
+  if (!configured || page !== configured) return ''
+  return 'ws://' + new URL(configured).host + '/ws'
+}
+
 /**
  * isSecureDaemonURL: wss:// anywhere, or ws:// to this computer's literal
- * loopback; without user info, query or fragment.
+ * loopback; without user info, query or fragment. With the build-time private
+ * HTTP origin, also ws:// to the page's own host and port while the page is
+ * served from exactly that origin, and to the listed private ws origins
+ * (VITE_MOGU_PRIVATE_WS_ORIGINS) from that same page only.
  */
-export function isSecureDaemonURL(url: string): boolean {
+export function isSecureDaemonURL(
+  url: string,
+  page: string = pageOrigin(),
+  configured: string = CONFIGURED_PRIVATE_ORIGIN,
+  others: readonly string[] = CONFIGURED_PRIVATE_WS,
+): boolean {
   const u = parse(url)
   if (!u || u.username || u.password || u.search || u.hash) return false
   if (u.protocol === 'wss:') return !!u.hostname
-  return u.protocol === 'ws:' && isLiteralLoopback(u.hostname)
+  if (u.protocol !== 'ws:') return false
+  if (isLiteralLoopback(u.hostname)) return true
+  if (!configured || page !== configured) return false
+  return u.host === new URL(configured).host || others.includes(u.origin)
 }
 
 /**
@@ -70,8 +146,13 @@ export function isSecureDaemonURL(url: string): boolean {
  * segment becomes "pair" ("/ws" → "/pair", "/p/ws" → "/p/pair", "/" → "/pair").
  * It returns '' for an address that may not carry a PIN (see isSecureDaemonURL).
  */
-export function pairingURL(url: string): string {
-  if (!isSecureDaemonURL(url)) return ''
+export function pairingURL(
+  url: string,
+  page: string = pageOrigin(),
+  configured: string = CONFIGURED_PRIVATE_ORIGIN,
+  others: readonly string[] = CONFIGURED_PRIVATE_WS,
+): string {
+  if (!isSecureDaemonURL(url, page, configured, others)) return ''
   const u = new URL(url)
   const path = u.pathname.replace(/\/+$/, '')
   const i = path.lastIndexOf('/')

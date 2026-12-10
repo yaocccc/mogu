@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -356,4 +359,49 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 		t.Fatal("cancel button did not close")
 	}
 	noRequest(t, d)
+}
+
+// An origin listed in the client's private-ws-origins.json may be paired
+// over plain ws://.
+func TestDaemonPairPrivateOrigin(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage(i18n.English)
+	focusLive(t, m, d, "a")
+	dir, err := endpoint.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, client.PrivateOriginsFile), []byte(`["ws://10.0.0.2:7777"]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	calls := make(chan pairCall, 2)
+	steppedPairing(m)
+	m.pairDaemon = fakePair(calls, "", make(chan error))
+	m.openPairForm("ws://10.0.0.2:7778/ws", "")
+	f := pairForm(t, m)
+	f.pin = "1234567"
+	press(t, m, key(tea.KeyEnter))
+	if f.busy() || len(calls) != 0 || !strings.Contains(f.message, client.PrivateOriginsFile) {
+		t.Fatalf("unlisted port: %q", f.message)
+	}
+	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
+	m.openPairForm("ws://10.0.0.2:7777/ws", "")
+	f = pairForm(t, m)
+	f.pin = "1234567"
+	press(t, m, key(tea.KeyEnter))
+	if !f.busy() {
+		t.Fatalf("listed origin refused: %q", f.message)
+	}
+	select {
+	case c := <-calls:
+		if c.address != "ws://10.0.0.2:7777/ws" {
+			t.Fatalf("paired %q", c.address)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no pairing call")
+	}
+	press(t, m, key(tea.KeyEscape))
 }

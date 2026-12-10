@@ -114,11 +114,11 @@ func TestDialRefusesRedirect(t *testing.T) {
 // The TCP client ignores proxy settings, so a loopback or tunnel address is
 // never handed to a proxy.
 func TestDialTransportUsesNoProxy(t *testing.T) {
-	for _, loopback := range []bool{false, true} {
-		hc := pairHTTPClient(loopback)
+	for _, peer := range []peerRule{{}, {loopback: true}, {exact: "192.168.31.141:8888"}} {
+		hc := pairHTTPClient(peer)
 		tr, ok := hc.Transport.(*http.Transport)
 		if !ok || tr.Proxy != nil || hc.CheckRedirect == nil {
-			t.Fatalf("loopback=%v: proxy or redirects enabled", loopback)
+			t.Fatalf("peer=%+v: proxy or redirects enabled", peer)
 		}
 	}
 }

@@ -85,6 +85,16 @@ bin/mogud -- --no-extensions --thinking high
 3. 在设备上打开「+ 添加 daemon」（TUI 的 daemon 列表或 WebUI），粘贴链接或填写地址和 PIN，可选填写名称，确认目标地址后提交。
 4. 设备和主机会显示同一个 6 位校验码。核对一致后，在主机输入该码批准。只有这样设备才会收到凭据：PIN 只用于发起申请，本身不授予访问权限。
 
+**加密私网上的纯 HTTP**（如 EasyTier）。默认情况下设备需通过 TLS 代理使用 `wss://`/`https://`，或走 SSH 隧道。若 daemon 只在加密私网内可达、从不暴露到公网，也可以在同一个 RFC 1918 IPv4 地址和端口上提供 WebUI 并代理 `/ws`、`/pair`，用 `VITE_MOGU_PRIVATE_HTTP_ORIGIN=http://10.147.83.2:8080 npm run build` 构建 WebUI（只放开这一个 origin，其他限制不变），然后这样配对：
+
+```sh
+bin/mogud --pair --allow-private-http --public-url ws://10.147.83.2:8080/ws --web-url http://10.147.83.2:8080/
+```
+
+两个地址必须是同一个私网 IPv4 地址和端口（省略时为 80），否则在打开配对窗口前就会拒绝。Mogu 不会加密这部分流量，需由私网本身加密。请用手机系统相机扫码或粘贴链接：WebUI 页面内扫码需要 HTTPS。Go TUI 仍要求 `wss://` 或回环地址。
+
+**同一私网中的另一台 daemon**。若要不经隧道、直接用私网地址（如 `ws://192.168.31.141:8888/ws`）配对和连接另一台 daemon，需要在每个客户端上显式列出它，其他限制不变。WebUI 构建时同时设置两个变量，例如 `VITE_MOGU_PRIVATE_HTTP_ORIGIN=http://192.168.31.77:8888 VITE_MOGU_PRIVATE_WS_ORIGINS=ws://192.168.31.141:8888 npm run build`（逗号分隔；每项必须是 RFC 1918 IPv4 字面地址加显式端口，不含路径）。该列表只对 `VITE_MOGU_PRIVATE_HTTP_ORIGIN` 提供的页面生效，链接或已保存设置都无法扩展它。Go TUI 则在客户端状态目录（默认 `~/.config/mogu`）写入 `private-ws-origins.json`，内容为 JSON 列表，如 `["ws://192.168.31.141:8888"]`；文件须是本人所有、权限 `0600` 的普通文件，不能是符号链接，否则按默认拒绝处理。在 daemon 主机上用 `mogud --pair --allow-private-http` 加该主机自己的 `--public-url ws://…/ws` 和 `--web-url http://…/` 开启配对，再把打印的 `Link:` 粘贴到客户端。PIN 和设备凭据会明文经过网络：只在可信局域网或加密私网中使用，不要把 daemon 暴露到公网。WebUI 和 TUI 是两个独立设备，需要分别配对。
+
 在 `mogud --pair` 中按 `Esc` 或 `Ctrl+C` 只会取消本次配对窗口，daemon 继续运行。没有交互式终端时，可使用独立命令 `mogud pair open`、`mogud pair status`、`mogud pair approve 123456` 和 `mogud pair cancel`。
 
 「记住设备凭据」默认关闭。关闭时，daemon 会加入列表，但不保留凭据，以后连接需重新配对。开启时，TUI 将凭据保存在客户端机器的 `daemon-tokens.json`（`0600`），WebUI 保存在当前浏览器。添加 daemon 不会切换当前连接或会话。一个 TUI 只连接一个 daemon；要使用新 daemon，请另开 `mogu --url wss://…/ws`。

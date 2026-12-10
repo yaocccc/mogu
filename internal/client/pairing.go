@@ -47,7 +47,7 @@ const (
 var (
 	// ErrPairAddress: not wss://, or ws:// to a non-loopback host, or the
 	// address carries credentials, a query or a fragment.
-	ErrPairAddress = errors.New("pairing needs wss://, or ws:// to a loopback address, without credentials, query or fragment")
+	ErrPairAddress = errors.New("pairing needs wss://, or ws:// to a loopback address or to an origin listed in " + PrivateOriginsFile + ", without credentials, query or fragment")
 	// ErrPairInput: the invite or label is malformed, or no pending callback.
 	ErrPairInput = errors.New("invalid pairing invite or label")
 	// ErrPairUnreachable: no pairing WebSocket could be established
@@ -68,8 +68,9 @@ var pairRootCAs *x509.CertPool
 // PairingURL returns the pairing endpoint for a daemon address: the last
 // path segment is replaced by "pair" ("/ws" → "/pair", "/foo/ws" →
 // "/foo/pair", an empty or root path → "/pair"). It accepts only wss://, or
-// ws:// whose host is a literal loopback IP or "localhost", and rejects user
-// info, query, fragment, encoded paths and control characters.
+// ws:// whose host is a literal loopback IP or "localhost" or an origin
+// listed in PrivateOriginsFile, and rejects user info, query, fragment,
+// encoded paths and control characters.
 func PairingURL(address string) (string, error) {
 	u, _, err := pairingTarget(address)
 	if err != nil {
@@ -78,12 +79,12 @@ func PairingURL(address string) (string, error) {
 	return u, nil
 }
 
-// pairingTarget is PairingURL that also reports whether the connection must
-// be confined to loopback (plain ws://).
-func pairingTarget(address string) (string, bool, error) {
-	u, loopback, err := checkedAddress(address)
+// pairingTarget is PairingURL that also reports which peer a plain ws://
+// connection must reach.
+func pairingTarget(address string) (string, peerRule, error) {
+	u, peer, err := checkedAddress(address)
 	if err != nil {
-		return "", false, err
+		return "", peerRule{}, err
 	}
 	path := strings.TrimRight(u.Path, "/")
 	if i := strings.LastIndex(path, "/"); i >= 0 {
@@ -92,49 +93,52 @@ func pairingTarget(address string) (string, bool, error) {
 		path = "/" + pairSegment
 	}
 	u.Path = path
-	return u.String(), loopback, nil
+	return u.String(), peer, nil
 }
 
 // checkedAddress validates a daemon address for any TCP connection that
 // carries a secret: wss://, or ws:// to a literal loopback IP or
-// "localhost"; no user info, query, fragment, encoded path or control
-// characters. It returns the URL with scheme and host lower-cased and only
-// scheme, host and path set, and whether the peer must be loopback.
-func checkedAddress(address string) (*url.URL, bool, error) {
+// "localhost", or to an origin listed in PrivateOriginsFile; no user info,
+// query, fragment, encoded path or control characters. It returns the URL
+// with scheme and host lower-cased and only scheme, host and path set, and
+// the peer a plain ws:// connection must reach.
+func checkedAddress(address string) (*url.URL, peerRule, error) {
 	if address == "" || strings.ContainsAny(address, "?#@\\") {
-		return nil, false, ErrPairAddress
+		return nil, peerRule{}, ErrPairAddress
 	}
 	for _, r := range address {
 		if unicode.IsSpace(r) || unicode.IsControl(r) || r == utf8.RuneError {
-			return nil, false, ErrPairAddress
+			return nil, peerRule{}, ErrPairAddress
 		}
 	}
 	u, err := url.Parse(address)
 	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
-		return nil, false, ErrPairAddress
+		return nil, peerRule{}, ErrPairAddress
 	}
 	scheme := strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
 	if (scheme != "ws" && scheme != "wss") || host == "" || strings.HasSuffix(u.Host, ":") {
-		return nil, false, ErrPairAddress
+		return nil, peerRule{}, ErrPairAddress
 	}
 	if p := u.Port(); p != "" {
 		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
-			return nil, false, ErrPairAddress
+			return nil, peerRule{}, ErrPairAddress
 		}
 	}
-	loopback := scheme == "ws"
-	if loopback && host != "localhost" {
-		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-			return nil, false, ErrPairAddress
+	var peer peerRule
+	if scheme == "ws" {
+		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+			peer.loopback = true
+		} else if peer.exact = privateTarget(u); peer.exact == "" {
+			return nil, peerRule{}, ErrPairAddress
 		}
 	}
 	for _, r := range u.Path {
 		if unicode.IsControl(r) {
-			return nil, false, ErrPairAddress
+			return nil, peerRule{}, ErrPairAddress
 		}
 	}
-	return &url.URL{Scheme: scheme, Host: strings.ToLower(u.Host), Path: u.Path}, loopback, nil
+	return &url.URL{Scheme: scheme, Host: strings.ToLower(u.Host), Path: u.Path}, peer, nil
 }
 
 // pairRequest is the first and only client frame.
@@ -164,7 +168,7 @@ type pairReply struct {
 // Cancelling ctx returns ctx.Err() promptly. Redirects and proxies are never
 // followed, and the connection is always closed before PairDaemon returns.
 func PairDaemon(ctx context.Context, address, invite, label string, onPending func(check string)) (string, error) {
-	target, loopback, err := pairingTarget(address)
+	target, peer, err := pairingTarget(address)
 	if err != nil {
 		return "", ErrPairAddress
 	}
@@ -186,7 +190,7 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 
 	// The dial context outlives the handshake: setup time is bounded by the
 	// transport's own timeouts and the pending read below.
-	ws, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: pairHTTPClient(loopback), HTTPHeader: http.Header{}})
+	ws, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: pairHTTPClient(peer), HTTPHeader: http.Header{}})
 	if err != nil {
 		if resp != nil && resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			return fail(ErrPairRejected)
@@ -268,12 +272,16 @@ func isTimeout(err error) bool {
 }
 
 // pairHTTPClient never uses a proxy, a cookie jar, keep-alives or redirects.
-// For plain ws:// every connection must reach a loopback address, checked
-// on the resolved peer, so "localhost" cannot resolve elsewhere.
-func pairHTTPClient(loopback bool) *http.Client {
+// For plain ws:// every connection must reach a loopback address, or the
+// one listed private IP:port, checked on the resolved peer, so "localhost"
+// cannot resolve elsewhere.
+func pairHTTPClient(peer peerRule) *http.Client {
 	d := &net.Dialer{Timeout: pairSetupTimeout}
-	if loopback {
+	switch {
+	case peer.loopback:
 		d.Control = requireLoopback
+	case peer.exact != "":
+		d.Control = requireExact(peer.exact)
 	}
 	tr := &http.Transport{
 		Proxy:                  nil,

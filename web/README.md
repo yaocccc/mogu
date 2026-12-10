@@ -47,6 +47,27 @@ is your own daemon before pressing "Pair". Old `#url=…&token=…` links are
 removed from the address and ignored, and tokens saved by earlier versions
 are deleted unread: those daemons show "Not paired" until paired again.
 
+Remote daemons need `wss://` (a TLS proxy) or an SSH tunnel by default. On an
+encrypted private network such as EasyTier, with the daemon never exposed to
+the internet, a build may instead allow plain HTTP for one same-origin
+private IPv4 address: `VITE_MOGU_PRIVATE_HTTP_ORIGIN=http://10.147.83.2:8080
+npm run build`, serve `dist/` and proxy `/ws` and `/pair` on that origin, then
+pair with `mogud --pair --allow-private-http --public-url
+ws://10.147.83.2:8080/ws --web-url http://10.147.83.2:8080/`. Only that
+origin is relaxed, and it cannot be enabled by a link or saved setting. Mogu
+does not encrypt this traffic. Scan with the phone's camera app or paste the
+link: the in-page scanner needs HTTPS.
+
+Such a page may also reach other daemons on the same private network that
+are listed at build time, e.g.
+`VITE_MOGU_PRIVATE_WS_ORIGINS=ws://192.168.31.141:8888` (comma separated;
+literal RFC 1918 IPv4 with an explicit port, no path). The list takes effect
+only on the `VITE_MOGU_PRIVATE_HTTP_ORIGIN` page; links and saved settings
+cannot extend it. The PIN and credential travel in clear text, so use it only
+on a trusted LAN. The Go TUI has its own list (`private-ws-origins.json`, see
+the [guide](../docs/guide.md)); each client is a separate device and pairs on
+its own.
+
 **Security.** A paired browser can do everything the daemon user can. The
 page never holds the daemon's master token: it presents only its device
 credential, as the WebSocket subprotocol `mogu.auth.<credential>` next to
@@ -505,7 +526,7 @@ text.
 
 Mogu 的浏览器客户端，使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite。与终端客户端一样，它只是公开协议的一个客户端：通过 WebSocket 连接正在运行的 `mogud`，没有私有通道，不读取 daemon 的文件，也不启动 Pi。目前只在沙箱 daemon 和假 Pi 上验证过；真实 Pi、真实 Worker 扩展、真实登录的套餐用量、真实 Codex 模型的 Fastmode 和远端 `wss://` 尚未验证。
 
-- **运行**：`npm ci`，`npm run dev`（http://127.0.0.1:5174），`npm run build` 先做类型检查再生成静态站点。先在 daemon 主机运行 `mogud`，再用 `mogud --pair` 打开短时配对窗口：它显示 7 位 PIN、链接和二维码。页面中“添加 daemon”填写地址（或粘贴链接，PIN 会自动填入）、PIN、本设备名称和是否记住配对；页面通过独立的短连接（`…/pair`）发送 PIN，双方显示同一个 6 位校验码，宿主机确认后页面才获得自己的设备凭据（`mogu_dev_…`）。配对完成只保存到列表，不会切换正在使用的 daemon（未连接时可点“连接”）。`localhost` 只是默认地址，本机 daemon 同样需要配对。手机可用系统相机扫描二维码打开 `https://…/#daemon=<地址>&pin=<PIN>` 链接，或在表单中用“扫码配对”（浏览器 `BarcodeDetector`，只在本机识别，读到后立即关闭摄像头；不可用时提示改用系统相机或粘贴链接）。链接只预填表单，地址片段会立即从地址栏清除，确认目标后才配对。旧的 `#url=…&token=…` 链接被清除并忽略，旧版本保存的 token 会被直接删除，相应 daemon 显示“未配对”，需重新配对。
+- **运行**：`npm ci`，`npm run dev`（http://127.0.0.1:5174），`npm run build` 先做类型检查再生成静态站点。先在 daemon 主机运行 `mogud`，再用 `mogud --pair` 打开短时配对窗口：它显示 7 位 PIN、链接和二维码。页面中“添加 daemon”填写地址（或粘贴链接，PIN 会自动填入）、PIN、本设备名称和是否记住配对；页面通过独立的短连接（`…/pair`）发送 PIN，双方显示同一个 6 位校验码，宿主机确认后页面才获得自己的设备凭据（`mogu_dev_…`）。配对完成只保存到列表，不会切换正在使用的 daemon（未连接时可点“连接”）。`localhost` 只是默认地址，本机 daemon 同样需要配对。手机可用系统相机扫描二维码打开 `https://…/#daemon=<地址>&pin=<PIN>` 链接，或在表单中用“扫码配对”（浏览器 `BarcodeDetector`，只在本机识别，读到后立即关闭摄像头；不可用时提示改用系统相机或粘贴链接）。链接只预填表单，地址片段会立即从地址栏清除，确认目标后才配对。旧的 `#url=…&token=…` 链接被清除并忽略，旧版本保存的 token 会被直接删除，相应 daemon 显示“未配对”，需重新配对。远程 daemon 默认需要 `wss://`（TLS 代理）或 SSH 隧道；若在 EasyTier 等加密私网内且 daemon 从不暴露到公网，可用 `VITE_MOGU_PRIVATE_HTTP_ORIGIN=http://10.147.83.2:8080 npm run build` 只放开这一个同源私网 IPv4 origin（`/ws`、`/pair` 需由同一地址代理），并用 `mogud --pair --allow-private-http --public-url ws://10.147.83.2:8080/ws --web-url http://10.147.83.2:8080/` 配对；链接或已保存设置无法开启此模式。Mogu 不加密这部分流量；页面内扫码需要 HTTPS，请用系统相机扫码或粘贴链接。这样的页面还可以连接构建时列出的同一私网中的其他 daemon，如 `VITE_MOGU_PRIVATE_WS_ORIGINS=ws://192.168.31.141:8888`（逗号分隔；RFC 1918 IPv4 字面地址加显式端口，不含路径），列表只在 `VITE_MOGU_PRIVATE_HTTP_ORIGIN` 页面上生效，链接和已保存设置无法扩展它；PIN 和凭据明文传输，只在可信局域网中使用。Go TUI 另有自己的列表（`private-ws-origins.json`，见[手册](../docs/guide.zh-CN.md)）；每个客户端都是独立设备，需要分别配对。
 - **多个 daemon**：可保存多个 daemon，一次连接一个。点击侧栏左下角打开切换面板：列出名称、`host:port`、在线状态（离线、配对已失效、协议不兼容、未配对、需要 wss://）和运行中的会话数（`?` 表示等待应答），当前项另显示 mogud 版本、协议、主机和运行时长；可添加（配对）、重新配对、编辑（名称、地址；更换地址后需重新配对）和移除（清除本机配对；如需吊销请在 daemon 主机上操作）。切换时保存当前 daemon 的草稿、清空属于它的状态（包括“活跃”列表），目标 daemon 从新会话开始，草稿和项目按它自己的保存；离开的 daemon 上的任务照常运行。面板打开且页面可见时，约每 10 秒用独立的短连接（`daemon.info`、`sessions.live`，随即关闭）检测其他 daemon。刷新后回到上次的 daemon。命令 `/daemon [名称]`。列表存 localStorage（`mogu.web.v1:daemons`，不含任何秘密）。
 - **安全**：配对后的浏览器拥有 daemon 用户的全部权限。页面从不持有 daemon 的主 token，只以 WebSocket 子协议 `mogu.auth.<凭据>`（与 `mogu.v1` 一起）出示自己的设备凭据，不放进 URL、查询参数或日志；在 daemon 主机上吊销设备即可终止其访问。远程 daemon 只能通过 `wss://`（可信反向代理终止 TLS）或连到本机的 SSH 隧道（`ssh -L 8765:127.0.0.1:8765 host` 后用 `ws://127.0.0.1:8765/ws`）访问；页面拒绝对其他主机使用 `ws://`，也不会向其发送 PIN 或凭据。凭据默认只保存在当前标签页（sessionStorage），勾选“记住”才写入 localStorage。页面启用严格的 CSP（只加载自身脚本、无内联脚本、不加载远程图片和字体）；除了加载页面本身和 daemon 的 WebSocket（连接与配对），只在连接失败后请求 daemon 无需认证的 `/healthz`（不带凭据和 cookie，不读取响应），用来区分配对被拒和连不上。
 - **最近与活跃**：在“最近”点哪个会话就查看哪个（已保存的会话只读加载，发送前不启动 Pi）；“新会话”是每个项目一份草稿，首次发送前文字、附件和暂存的模型都保留。“最近”下方的“活跃”列出本页面查看过的会话和由新会话首次发送创建的会话，每个只出现一次，按加入先后排列，跨项目（其他项目的行以项目名开头）。它是纯客户端逻辑，只存内存：刷新或切换 daemon 后为空，并回到新会话。正在查看的会话只在“活跃”里高亮，“最近”里不高亮。行上的标记都是临时的：等待应答时显示 `?`，在你看别处时跑完的显示绿点（查看后消失）；运行中只有标题扫光，没有圆点。“最近”和“活跃”的标题悬停时出现箭头，点击可整个收起或展开，并会记住。悬停行右侧出现 ×，点击立即关闭、不需确认，只发 `session.unsubscribe`、从不 `session.close`：正在运行的任务照常继续，空闲的 Pi 由 daemon 自行回收；会话不会被删除，仍在“最近”里，草稿保留。关闭正在查看的会话后转到列表里的下一个（没有则上一个），列表空了就回到新会话。订阅另由客户端在后台自动管理：离开后，运行中、等待应答或尚未保存文件的会话保持订阅；空闲的会话再保留 `IDLE_KEEP_MS`（5 分钟），同时最多保留 `MAX_BACKGROUND`（8）个后台会话（先退最久没看的空闲会话），两个常量都在 `src/stores/sessions.ts`。这样退订的会话仍留在“活跃”里，再次查看时按文件重新加载，草稿、折叠和内嵌对话里未提交的内容都还在。草稿按 daemon、会话文件和项目保存。

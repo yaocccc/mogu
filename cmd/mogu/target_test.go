@@ -21,6 +21,7 @@ import (
 )
 
 func TestRemoteTransportPolicy(t *testing.T) {
+	t.Setenv(proto.EnvStateDir, t.TempDir())
 	for addr, want := range map[string]bool{
 		"wss://mogu.example/ws":     true,
 		"wss://mogu.example/a/ws":   true,
@@ -139,5 +140,33 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 	}
 	if tcpHits.Load() != 0 {
 		t.Fatal("the private token reached TCP")
+	}
+}
+
+// A ws:// origin listed in the client's private-ws-origins.json is allowed,
+// and only that exact IP and port.
+func TestRemoteTransportPrivateOrigin(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv(proto.EnvStateDir, state)
+	if err := os.Chmod(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, client.PrivateOriginsFile), []byte(`["ws://192.168.31.141:8888"]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for addr, want := range map[string]bool{
+		"ws://192.168.31.141:8888/ws":     true,
+		"ws://192.168.31.141:8889/ws":     false,
+		"ws://192.168.31.142:8888/ws":     false,
+		"ws://192.168.31.141/ws":          false,
+		"ws://u@192.168.31.141:8888/ws":   false,
+		"ws://192.168.31.141:8888/ws?x=1": false,
+	} {
+		if got := remoteTransportAllowed(addr); got != want {
+			t.Errorf("%s: %v, want %v", addr, got, want)
+		}
+	}
+	if _, err := resolveTarget("ws://192.168.31.141:8888/ws", "mogu_dev_a"); err == errRemoteTransport {
+		t.Fatal("listed origin refused")
 	}
 }

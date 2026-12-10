@@ -24,6 +24,7 @@ import (
 )
 
 const pairWaitUsage = `usage: mogud --pair [--state-dir DIR] [--public-url wss://HOST/ws] [--web-url https://WEBUI/]
+       mogud --pair --allow-private-http --public-url ws://PRIVATE-IP:PORT/ws --web-url http://PRIVATE-IP:PORT/
 
 Opens a pairing window on the running mogud (it does not start a daemon),
 prints a short-lived PIN, a share link and a QR code, and waits.
@@ -37,7 +38,14 @@ the daemon keeps running.
   --web-url     a trusted WebUI (https://; http:// only on loopback); the
                 QR code then opens the WebUI with the address and PIN
                 prefilled. The PIN stays in the link fragment, which
-                browsers do not send to the server.`
+                browsers do not send to the server.
+  --allow-private-http
+                share plain ws:// and http:// on one private IPv4 address
+                (10/8, 172.16/12, 192.168/16) with the same port for both.
+                Mogu does not encrypt this traffic: use it only inside an
+                encrypted private network (e.g. EasyTier) where the daemon
+                is not exposed to the internet. The WebUI must be built
+                with VITE_MOGU_PRIVATE_HTTP_ORIGIN=http://PRIVATE-IP:PORT.`
 
 // pairStatusEvery is how often the waiter polls the window (tests shorten it).
 var pairStatusEvery = 300 * time.Millisecond
@@ -86,6 +94,7 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	dir := flags.String("state-dir", "", "private mogu daemon state directory")
 	public := flags.String("public-url", "", "address devices reach mogud at (wss://, or ws:// on loopback)")
 	web := flags.String("web-url", "", "trusted WebUI address (https://)")
+	privateHTTP := flags.Bool("allow-private-http", false, "share plain ws:// and http:// on one private IPv4 address (encrypted private networks only)")
 	flags.Usage = func() { fmt.Fprintln(stderr, pairWaitUsage) }
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -105,20 +114,30 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 		local = e.URL
 	}
 	daemonURL := *public
-	if daemonURL == "" {
+	if daemonURL == "" && !*privateHTTP {
 		daemonURL = local
 	}
-	if daemonURL == "" {
+	if daemonURL == "" && !*privateHTTP {
 		return errors.New("cannot reach mogud on its private socket; is it running with this --state-dir?")
 	}
-	daemonURL, loopback, err := shareDaemonURL(daemonURL)
-	if err != nil {
-		return err
-	}
-	webURL := ""
-	if *web != "" {
-		if webURL, err = shareWebURL(*web); err != nil {
+	var (
+		loopback bool
+		webURL   string
+		err      error
+	)
+	if *privateHTTP {
+		// Checked before any window opens.
+		if daemonURL, webURL, err = sharePrivateHTTP(daemonURL, *web); err != nil {
 			return err
+		}
+	} else {
+		if daemonURL, loopback, err = shareDaemonURL(daemonURL); err != nil {
+			return err
+		}
+		if *web != "" {
+			if webURL, err = shareWebURL(*web); err != nil {
+				return err
+			}
 		}
 	}
 	c := pairClient(filepath.Join(*dir, proto.LocalSocketFile))
@@ -147,6 +166,10 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	if webURL != "" {
 		shared = webURL + "#daemon=" + url.QueryEscape(daemonURL) + "&pin=" + w.Invite
 		fmt.Fprintf(out, "WebUI: %s\n", shared)
+	}
+	if *privateHTTP {
+		fmt.Fprintln(out, "Plain HTTP on a private address: Mogu does not encrypt it. Use it only inside an encrypted private network (e.g. EasyTier); never expose the daemon to the internet.")
+		fmt.Fprintln(out, "Scan with the phone's camera app (the in-page scanner needs HTTPS), or paste the link.")
 	}
 	if loopback {
 		fmt.Fprintln(out, "This address is loopback: only this machine can use it. For a phone or another computer, pass --public-url wss://… of a trusted proxy or tunnel.")
@@ -319,6 +342,48 @@ func shareWebURL(raw string) (string, error) {
 		u.Path = "/"
 	}
 	return u.String(), nil
+}
+
+// sharePrivateHTTP validates the --allow-private-http pair: ws://IP[:PORT]/PATH
+// and http://IP[:PORT]/PATH on the same canonical RFC 1918 IPv4 address and
+// the same effective port (80 when omitted). Nothing else is allowed.
+func sharePrivateHTTP(rawDaemon, rawWeb string) (string, string, error) {
+	bad := errors.New("--allow-private-http needs --public-url ws://PRIVATE-IP[:PORT]/PATH and --web-url http://PRIVATE-IP[:PORT]/PATH on the same private IPv4 address (10/8, 172.16/12, 192.168/16) and port, without credentials, query or fragment")
+	d, err := strictURL(rawDaemon)
+	if err != nil || d.Scheme != "ws" {
+		return "", "", bad
+	}
+	w, err := strictURL(rawWeb)
+	if err != nil || w.Scheme != "http" {
+		return "", "", bad
+	}
+	if !privateIPv4(d.Hostname()) || d.Hostname() != w.Hostname() || effectivePort(d) != effectivePort(w) {
+		return "", "", bad
+	}
+	if d.Path == "" || d.Path == "/" {
+		d.Path = proto.WSPath
+	}
+	if w.Path == "" {
+		w.Path = "/"
+	}
+	return d.String(), w.String(), nil
+}
+
+// privateIPv4 reports a canonical dotted IPv4 literal in an RFC 1918 range.
+func privateIPv4(h string) bool {
+	ip := net.ParseIP(h)
+	if ip == nil || ip.To4() == nil || ip.To4().String() != h {
+		return false
+	}
+	return ip.IsPrivate()
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		n, _ := strconv.Atoi(p)
+		return strconv.Itoa(n)
+	}
+	return "80"
 }
 
 func strictURL(raw string) (*url.URL, error) {

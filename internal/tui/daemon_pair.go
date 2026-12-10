@@ -451,8 +451,8 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 			"这是本机 daemon：已通过本地私有通道连接，无需配对"))
 	}
 	if _, err := client.PairingURL(addr); err != nil {
-		return m.pairProblem(p, f, pairFieldAddress, m.tr("Use wss://, or ws:// only to this machine's loopback; no credentials, query or fragment",
-			"请使用 wss://（ws:// 仅限本机回环地址），不能含凭据、查询参数或片段"))
+		return m.pairProblem(p, f, pairFieldAddress, m.tr("Use wss://, or ws:// only to this machine's loopback or an origin listed in "+client.PrivateOriginsFile+"; no credentials, query or fragment",
+			"请使用 wss://（ws:// 仅限本机回环地址或 "+client.PrivateOriginsFile+" 中列出的地址），不能含凭据、查询参数或片段"))
 	}
 	if _, err := config.ValidateDaemonProfile(addr, "", "-"); err != nil {
 		return m.pairProblem(p, f, pairFieldAddress, m.tr("Invalid daemon address", "daemon 地址无效"))
@@ -495,7 +495,8 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 func (m *Model) pairErrorText(err error) string {
 	switch {
 	case errors.Is(err, client.ErrPairAddress):
-		return m.tr("Use wss://, or ws:// only to this machine's loopback", "请使用 wss://（ws:// 仅限本机回环地址）")
+		return m.tr("Use wss://, or ws:// only to this machine's loopback or an origin listed in "+client.PrivateOriginsFile,
+			"请使用 wss://（ws:// 仅限本机回环地址或 "+client.PrivateOriginsFile+" 中列出的地址）")
 	case errors.Is(err, client.ErrPairInput):
 		return m.tr("Invalid PIN or device name", "PIN 或设备名称无效")
 	case errors.Is(err, client.ErrPairUnreachable):

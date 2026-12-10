@@ -278,6 +278,81 @@ func TestPairWaitWebLinkAndQR(t *testing.T) {
 	}
 }
 
+func TestPairWaitPrivateHTTP(t *testing.T) {
+	f := &fakeControl{state: proto.PairIdle}
+	dir := pairFixture(t, f)
+	in, done := startWait(t, t.Context(), dir, "--allow-private-http", "--public-url", "ws://10.147.83.2:8080", "--web-url", "http://10.147.83.2:8080")
+	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
+	in.WriteString("\x1b")
+	res := finish(t, done)
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	wantWeb := "http://10.147.83.2:8080/#daemon=" + url.QueryEscape("ws://10.147.83.2:8080/ws") + "&pin=0142746"
+	for _, want := range []string{"Link: ws://10.147.83.2:8080/ws#pin=0142746", "WebUI: " + wantWeb, "encrypted private network", "camera app"} {
+		if !strings.Contains(res.out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, res.out)
+		}
+	}
+}
+
+func TestPairWaitPrivateHTTPRefusedBeforeOpening(t *testing.T) {
+	f := &fakeControl{state: proto.PairIdle}
+	dir := pairFixture(t, f)
+	for _, args := range [][]string{
+		{"--public-url", "ws://10.0.0.2:80/ws", "--web-url", "http://10.0.0.2/"}, // no opt-in
+		{"--allow-private-http"},
+		{"--allow-private-http", "--public-url", "ws://10.0.0.2/ws"},
+		{"--allow-private-http", "--public-url", "ws://10.0.0.2:8080/ws", "--web-url", "http://10.0.0.3:8080/"},
+		{"--allow-private-http", "--public-url", "ws://10.0.0.2:8080/ws", "--web-url", "http://10.0.0.2:8081/"},
+		{"--allow-private-http", "--public-url", "ws://8.8.8.8/ws", "--web-url", "http://8.8.8.8/"},
+		{"--allow-private-http", "--public-url", "wss://10.0.0.2/ws", "--web-url", "https://10.0.0.2/"},
+		{"--allow-private-http", "--public-url", "ws://10.0.0.2/ws?pin=1", "--web-url", "http://10.0.0.2/"},
+		{"--allow-private-http", "--public-url", "ws://u@10.0.0.2/ws", "--web-url", "http://10.0.0.2/"},
+	} {
+		err := runPairWait(t.Context(), append([]string{"--state-dir", dir}, args...), nil, io.Discard, io.Discard)
+		if err == nil {
+			t.Errorf("%v accepted", args)
+		}
+		f.mu.Lock()
+		opened := f.state != proto.PairIdle
+		f.mu.Unlock()
+		if opened {
+			t.Fatalf("%v opened a window", args)
+		}
+	}
+}
+
+func TestSharePrivateHTTP(t *testing.T) {
+	for _, c := range [][2]string{
+		{"ws://10.147.83.2/ws", "http://10.147.83.2:80/"}, // default port is 80 on both
+		{"ws://172.16.0.1:9000/x/ws", "http://172.16.0.1:9000/app"},
+		{"ws://192.168.1.2:1", "http://192.168.1.2:1"},
+	} {
+		if _, _, err := sharePrivateHTTP(c[0], c[1]); err != nil {
+			t.Errorf("%v: %v", c, err)
+		}
+	}
+	for _, c := range [][2]string{
+		{"ws://172.32.0.1/ws", "http://172.32.0.1/"},      // outside 172.16/12
+		{"ws://127.0.0.1/ws", "http://127.0.0.1/"},        // loopback is not private here
+		{"ws://100.64.0.1/ws", "http://100.64.0.1/"},      // CGNAT
+		{"ws://[fd00::1]/ws", "http://[fd00::1]/"},        // IPv6
+		{"ws://[::ffff:10.0.0.1]/ws", "http://10.0.0.1/"}, // mapped
+		{"ws://010.0.0.1/ws", "http://010.0.0.1/"},
+		{"ws://devbox/ws", "http://devbox/"},
+		{"ws://10.0.0.1:0/ws", "http://10.0.0.1:0/"},
+		{"ws://10.0.0.1:65536/ws", "http://10.0.0.1:65536/"},
+		{"ws://10.0.0.1/ws", "http://10.0.0.1/#x"},
+		{"ws://10.0.0.1/ws", "http://u:p@10.0.0.1/"},
+		{"ws://10.0.0.1/ws", ""},
+	} {
+		if _, _, err := sharePrivateHTTP(c[0], c[1]); err == nil {
+			t.Errorf("%v accepted", c)
+		}
+	}
+}
+
 func TestPairWaitRejectsUnsafeURLs(t *testing.T) {
 	for _, u := range []string{"ws://12.12.123.32:1234/ws", "ws://devbox/ws", "wss://h/ws?pin=1", "wss://u:p@h/ws", "wss://h/ws#pin=1", "http://h/ws", "wss://h:0/ws", "wss://h/%2e/ws"} {
 		if _, _, err := shareDaemonURL(u); err == nil {
