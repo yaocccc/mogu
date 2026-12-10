@@ -97,7 +97,7 @@ bin/mogud -- --thinking high
 
 Plans, not a schedule. Details: [docs/roadmap.md](docs/roadmap.md).
 
-0. **More clients**: official web UI, Android and other clients. They use the same public protocol as any third-party client, and you can write your own today.
+0. **More clients**: official web UI, Android and other clients. They use the same public protocol as any third-party client, and you can write your own today. An early browser client is in [web/](web/README.md): run it from source; it has only been tested against the fake Pi.
 1. **Plugin system**: move custom integrations such as Worker and Codex fast mode into plugins; dashboard content can come from plugins too.
 2. **More agent backends**: Codex, Claude, Antigravity and others beside Pi.
 3. **Multi-machine deployment**: daemons on several machines, one client connected to many daemons.

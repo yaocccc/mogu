@@ -1,0 +1,465 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { Methods } from '@/protocol/types'
+import type { Frame, SessionInfo, SessionSummary } from '@/protocol/types'
+import { FakeSocket, flush, info, snapshot } from '../../../tests/helpers'
+import {
+  daemonAddress,
+  daemonDisplayName,
+  dirCandidates,
+  isLoopback,
+  keepHighlight,
+  mergeRecents,
+  planVisible,
+  projectIndex,
+  ringDash,
+  RING_RADIUS,
+  stateOf,
+  stepTone,
+  threadRows,
+  unsavedLive,
+  visibleRings,
+} from './history'
+
+const sum = (file: string, over: Partial<SessionSummary> = {}): SessionSummary => ({ file, nativeId: 'n' + file, cwd: '/p', modified: 1, ...over })
+const live = (session: string, file: string, status: SessionInfo['status'], over: Partial<SessionInfo> = {}): SessionInfo => ({
+  session,
+  nativeId: '',
+  file,
+  name: '',
+  title: '',
+  cwd: '/p',
+  phase: 'live',
+  status,
+  modified: 0,
+  ...over,
+})
+
+describe('RECENTS threads', () => {
+  it('puts forks under their parent, keeps the daemon order and caps the indent', () => {
+    const list = [
+      sum('/s/c.jsonl', { parentFile: '/s/a.jsonl' }),
+      sum('/s/b.jsonl'),
+      sum('/s/a.jsonl'),
+      sum('/s/d.jsonl', { parentFile: '/s/c.jsonl' }),
+      sum('/s/orphan.jsonl', { parentFile: '/gone.jsonl' }),
+    ]
+    const rows = threadRows(list, [])
+    expect(rows.map((r) => [r.summary.file, r.depth])).toEqual([
+      ['/s/b.jsonl', 0],
+      ['/s/a.jsonl', 0],
+      ['/s/c.jsonl', 1],
+      ['/s/d.jsonl', 2],
+      ['/s/orphan.jsonl', 0],
+    ])
+    // A long chain stops indenting at 4; a cycle never loses a row.
+    const chain = Array.from({ length: 7 }, (_, i) => sum(`/c${i}`, i ? { parentFile: `/c${i - 1}` } : {}))
+    expect(threadRows(chain, []).map((r) => r.depth)).toEqual([0, 1, 2, 3, 4, 4, 4])
+    const cycle = [sum('/x', { parentFile: '/y' }), sum('/y', { parentFile: '/x' })]
+    expect(threadRows(cycle, []).map((r) => r.summary.file).sort()).toEqual(['/x', '/y'])
+  })
+
+  it('merges running state from sessions.live over the listed status', () => {
+    const list = [sum('/a', { status: 'idle' }), sum('/b', { status: 'working' }), sum('/c'), sum('/d')]
+    const rows = threadRows(list, [live('h1', '/a', 'working'), live('h2', '/b', 'idle'), live('h3', '/c', 'waiting')])
+    expect(rows.map((r) => [r.summary.file, r.state, r.session])).toEqual([
+      ['/a', 'working', 'h1'],
+      ['/b', '', 'h2'], // live says idle now: no marker
+      ['/c', 'waiting', 'h3'],
+      ['/d', '', ''],
+    ])
+    expect(stateOf('idle', 1)).toBe('waiting') // an open dialog means waiting
+    expect(stateOf('error')).toBe('')
+  })
+
+  it('merges open tabs, drafts and history into one list without duplicates', () => {
+    const rows = threadRows([sum('/s/b.jsonl'), sum('/s/a.jsonl'), sum('/s/c.jsonl', { parentFile: '/s/a.jsonl' })], [live('h9', '/s/c.jsonl', 'working')])
+    const tabs = [
+      { id: 't1', session: 'h1', file: '/s/a.jsonl' }, // saved, in history
+      { id: 't2', session: '', file: '' }, // a draft
+      { id: 't3', session: 'h9', file: '' }, // matched by handle (snapshot not loaded yet)
+      { id: 't4', session: 'h4', file: '/other/x.jsonl' }, // another project
+      { id: 't5', session: 'h5', file: '/s/a.jsonl' }, // a second tab of one file stays a tab
+    ]
+    const fresh = [live('h7', '', 'working', { title: 'Other page' }), live('h1', '', 'idle'), live('h7', '', 'working')]
+    const out = mergeRecents(tabs, rows, fresh)
+    expect(out.map((e) => [e.key, e.tab, e.row?.depth ?? null])).toEqual([
+      ['tab:t5', 't5', null],
+      ['tab:t4', 't4', null],
+      ['tab:t2', 't2', null], // pinned on top, newest first
+      ['live:h7', '', null], // another page's unsaved run, once
+      ['file:/s/b.jsonl', '', 0],
+      ['file:/s/a.jsonl', 't1', 0], // the open tab takes its history row
+      ['file:/s/c.jsonl', 't3', 1],
+    ])
+    const keys = out.map((e) => e.key)
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(out.filter((e) => e.tab).map((e) => e.tab).sort()).toEqual(['t1', 't2', 't3', 't4', 't5'])
+  })
+
+  it('lists running sessions without a file in the same directory only', () => {
+    const l = [live('h1', '', 'working', { cwd: '/p/' }), live('h2', '/f', 'working'), live('h3', '', 'idle', { cwd: '/other' })]
+    expect(unsavedLive(l, '/p').map((x) => x.session)).toEqual(['h1'])
+  })
+})
+
+describe('projects', () => {
+  it('keeps the highlighted project by name and directory when the list reorders', () => {
+    const a = { name: 'A', cwd: '/a' }
+    const b = { name: 'B', cwd: '/b' }
+    const c = { name: 'C', cwd: '/c' }
+    expect(keepHighlight([c, a, b], b, 0)).toBe(2)
+    // Same name in another directory is another project.
+    expect(projectIndex([{ name: 'B', cwd: '/x' }], b)).toBe(-1)
+    // Gone: the same position, clamped.
+    expect(keepHighlight([a], b, 3)).toBe(0)
+    expect(keepHighlight([], b, 3)).toBe(0)
+  })
+
+  it('completes typed paths from fs.dirs, hiding dot directories', () => {
+    expect(dirCandidates('~/co', '/home/u', ['code', 'conf'], '/home/u')).toEqual(['~/code/', '~/conf/'])
+    expect(dirCandidates('/srv/', '/srv', ['.git', 'app'])).toEqual(['/srv/app/'])
+    expect(dirCandidates('/srv/.c', '/srv', ['.cache'])).toEqual(['/srv/.cache/'])
+    expect(dirCandidates('/', '/', ['etc'])).toEqual(['/etc/'])
+  })
+})
+
+describe('Todo and plan usage', () => {
+  it('shows the plan until every step is done', () => {
+    expect(planVisible(undefined)).toBe(false)
+    expect(planVisible([])).toBe(false)
+    expect(planVisible([{ id: '1', goal: 'a', status: 'completed' }])).toBe(false)
+    expect(planVisible([{ id: '1', goal: 'a', status: 'completed' }, { id: '2', goal: 'b', status: 'pending' }])).toBe(true)
+  })
+})
+
+// ---- components on the real stores, driven by a scripted daemon ----
+
+async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}) {
+  vi.resetModules()
+  localStorage.clear()
+  sessionStorage.clear()
+  const connection = await import('@/stores/connection')
+  const daemonStore = await import('@/stores/daemon')
+  const workspace = await import('@/stores/workspace')
+  const sessions = await import('@/stores/sessions')
+  daemonStore.installDaemonStore()
+  workspace.installWorkspaceStore()
+  sessions.installSessionStore()
+  const sockets: FakeSocket[] = []
+  connection.setSocketFactory((url) => {
+    const s = new FakeSocket(url)
+    sockets.push(s)
+    return s
+  })
+  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', token: 'tok', remember: false })
+  const sock = () => sockets[sockets.length - 1]
+  sock().open()
+  sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))
+  await ready
+  await flush()
+  const answered = new Set<number>()
+  const pending = (method: string): Frame | undefined => sock().sent.find((f) => f.method === method && !answered.has(f.id!))
+  async function reply(method: string, result: unknown) {
+    const f = pending(method)
+    if (!f) throw new Error('no pending ' + method + ' in ' + sock().methods().join(','))
+    answered.add(f.id!)
+    sock().reply(f.id!, result)
+    await flush(10)
+    return f
+  }
+  await reply(Methods.SessionsLive, { sessions: [] })
+  await reply(Methods.ProjectsList, { projects })
+  return { daemonStore, workspace, sessions, sock, reply, pending }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  document.body.innerHTML = ''
+})
+
+describe('project selection', () => {
+  it('starts on the remembered project, else the first, and keeps it by identity on changes', async () => {
+    const a = { name: 'A', cwd: '/a', lastUsed: 2 }
+    const b = { name: 'B', cwd: '/b', lastUsed: 1 }
+    let env = await boot([a, b])
+    expect(env.workspace.workspace.project).toEqual({ name: 'A', cwd: '/a' })
+    env.workspace.selectProject(b)
+    // Another client uses A and renames nothing: the list reorders, we stay on B.
+    env.sock().event('projects.changed', { projects: [{ ...a, lastUsed: 3 }, b] })
+    await flush()
+    expect(env.workspace.workspace.project).toEqual({ name: 'B', cwd: '/b' })
+    expect(env.workspace.workspace.cwd).toBe('/b')
+    // Renamed elsewhere: the same directory is followed.
+    env.sock().event('projects.changed', { projects: [a, { name: 'B2', cwd: '/b' }] })
+    await flush()
+    expect(env.workspace.workspace.project).toEqual({ name: 'B2', cwd: '/b' })
+
+    // A new page of the same daemon remembers the last choice of this browser.
+    const remembered = JSON.parse(JSON.stringify(localStorage))
+    env = await boot([a, { name: 'B2', cwd: '/b' }])
+    expect(env.workspace.workspace.project).toEqual({ name: 'A', cwd: '/a' }) // storage was cleared by boot
+    for (const [k, v] of Object.entries(remembered)) localStorage.setItem(k, v as string)
+    env.workspace.workspace.project = null
+    env.workspace.reconcileWorkspace()
+    expect(env.workspace.workspace.project).toEqual({ name: 'B2', cwd: '/b' })
+  })
+
+  it('falls back to the daemon directory on an older daemon without projects.*', async () => {
+    vi.resetModules()
+    const env = await (async () => {
+      localStorage.clear()
+      const connection = await import('@/stores/connection')
+      const daemonStore = await import('@/stores/daemon')
+      const workspace = await import('@/stores/workspace')
+      daemonStore.installDaemonStore()
+      workspace.installWorkspaceStore()
+      const sockets: FakeSocket[] = []
+      connection.setSocketFactory((url) => {
+        const s = new FakeSocket(url)
+        sockets.push(s)
+        return s
+      })
+      const ready = connection.connect({ url: 'ws://x/ws', token: 'tok', remember: false })
+      sockets[0].open()
+      sockets[0].reply(sockets[0].request(Methods.DaemonInfo)!.id!, info())
+      await ready
+      await flush()
+      const f = sockets[0].request(Methods.ProjectsList)!
+      sockets[0].fail(f.id!, 'unknown_method')
+      await flush(10)
+      return { daemonStore, workspace }
+    })()
+    expect(env.daemonStore.daemon.projectsSupported).toBe(false)
+    expect(env.workspace.workspace.cwd).toBe('/home/u/proj')
+  })
+})
+
+describe('Sidebar component', () => {
+  it('renders threads with live state markers and reloads after sessions.changed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
+    const Sidebar = (await import('./Sidebar.vue')).default
+    const w = mount(Sidebar, { attachTo: document.body })
+    await vi.advanceTimersByTimeAsync(200)
+    const list = env.pending(Methods.SessionsList)!
+    expect(list.params).toMatchObject({ cwd: '/home/u/proj' })
+    env.sock().event('sessions.live', {
+      sessions: [live('h1', '/s/child.jsonl', 'working'), live('h2', '/s/root.jsonl', 'waiting'), live('h3', '', 'working', { cwd: '/home/u/proj', title: 'Fresh run' })],
+    })
+    await env.reply(Methods.SessionsList, {
+      sessions: [sum('/s/child.jsonl', { parentFile: '/s/root.jsonl', name: 'Child' }), sum('/s/root.jsonl', { name: 'Root' }), sum('/s/idle.jsonl', { name: 'Idle' })],
+    })
+    await nextTick()
+    const rows = w.findAll('[data-testid="history-row"]')
+    expect(rows.map((r) => [r.find('[data-testid="history-title"]').text(), r.attributes('data-depth'), r.attributes('data-state')])).toEqual([
+      ['Root', '0', 'waiting'],
+      ['Child', '1', 'working'],
+      ['Idle', '0', ''],
+    ])
+    expect(rows[0].text()).toContain('?')
+    expect(rows[1].find('.mg-sweep').exists()).toBe(true)
+    expect(rows[2].find('.mg-sweep').exists()).toBe(false)
+    expect(rows[2].text()).not.toContain('?')
+    expect(w.find('[data-testid="history-live"]').text()).toContain('Fresh run')
+    // One list: no separate "Open" group.
+    expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
+    expect(w.findAll('h2').map((h) => h.text())).toEqual(['Recent'])
+
+    // Opening Root puts its tab on Root's own row (same thread), never a second row.
+    env.sessions.openSession({ session: 'h2', file: '/s/root.jsonl', cwd: '/home/u/proj' })
+    await nextTick()
+    const merged = w.findAll('[data-testid="history-row"]')
+    expect(merged).toHaveLength(3)
+    expect(merged[0].find('[data-testid="open-tab"]').exists()).toBe(true)
+    expect(merged[0].find('[data-testid="open-tab"]').attributes('data-active')).toBe('true')
+    expect(merged[0].classes()).toContain('bg-selected')
+    expect(merged[0].attributes('data-state')).toBe('waiting')
+    expect(merged[1].find('[data-testid="open-tab"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="open-tab"]')).toHaveLength(env.sessions.sessions.tabs.length)
+    // Other open tabs (drafts) are pinned above the history; the open-but-not-active mark is a dot.
+    const pinned = w.findAll('[data-testid="pinned-row"]')
+    expect(pinned.length).toBe(env.sessions.sessions.tabs.length - 1)
+    for (const p of pinned) expect(p.find('[data-testid="open-dot"]').exists()).toBe(true)
+    expect(merged[0].find('[data-testid="open-dot"]').exists()).toBe(false)
+
+    // sessions.changed reloads once, debounced.
+    env.sock().event('sessions.changed', {})
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(200)
+    expect(env.sock().sent.filter((f) => f.method === Methods.SessionsList)).toHaveLength(2)
+    w.unmount()
+  })
+
+  it('draws one ring per known plan and shows the details on tap', async () => {
+    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
+    const PlanUsage = (await import('./PlanUsage.vue')).default
+    env.daemonStore.daemon.usage = [
+      { label: 'Codex', short: 'Cx', remainingPercent: 8, resetAt: env.daemonStore.daemonNow() + 3 * 3_600_000 },
+      { label: 'Claude', short: 'Cl' },
+      { label: 'Opus', short: 'Op', remainingPercent: 20 },
+      { label: 'Fable', remainingPercent: 60 },
+      { label: 'Empty', short: 'Em', remainingPercent: 0 },
+    ]
+    const w = mount(PlanUsage, { attachTo: document.body })
+    await nextTick()
+    const rings = w.findAll('[data-testid="plan-ring"]')
+    expect(rings.map((r) => [r.text(), r.attributes('data-tone')])).toEqual([
+      ['Cx', 'danger'],
+      ['Op', 'warning'],
+      ['Fb', 'ok'],
+      ['Em', 'danger'],
+    ])
+    expect(w.text()).not.toContain('Cl')
+    expect(w.text()).not.toContain('—')
+    const value = (i: number) => rings[i].find('[data-testid="plan-ring-value"]')
+    const c = 2 * Math.PI * RING_RADIUS
+    expect(Number(value(0).attributes('stroke-dashoffset'))).toBeCloseTo(c * 0.92, 5)
+    expect(value(0).classes()).toContain('stroke-danger')
+    expect(value(1).classes()).toContain('stroke-warning')
+    expect(value(2).classes()).toContain('stroke-accent')
+    expect(Number(value(2).attributes('stroke-dashoffset'))).toBeCloseTo(c * 0.4, 5)
+    expect(value(3).exists()).toBe(false) // 0% left: only the track
+    expect(w.find('button').attributes('aria-label')).toContain('Codex 8%')
+
+    await w.find('button').trigger('click')
+    await nextTick()
+    // The detail is a Popover teleported to <body>.
+    const detail = document.querySelector('[data-testid="plan-usage-detail"]')!
+    expect(detail.textContent).toContain('Codex')
+    expect(detail.textContent).toContain('8%')
+    expect(detail.textContent).toMatch(/[23]h\d+m/)
+    expect(detail.querySelector('.bg-danger')).not.toBeNull()
+    // No reset time known: no countdown line for that plan.
+    expect(detail.textContent!.match(/Resets in|重置倒计时/g)).toHaveLength(1)
+    // Nothing known: no block at all.
+    env.daemonStore.daemon.usage = [{ label: 'Claude', short: 'Cl' }]
+    await nextTick()
+    expect(w.find('[data-testid="plan-usage"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('maps the remaining share onto the ring and its warning colors', () => {
+    const c = 2 * Math.PI * RING_RADIUS
+    expect(ringDash(100)).toEqual({ length: c, offset: 0 })
+    expect(ringDash(25).offset).toBeCloseTo(c * 0.75, 10)
+    expect(ringDash(0).offset).toBeCloseTo(c, 10)
+    expect(ringDash(140).offset).toBe(0)
+    expect(ringDash(-5).offset).toBeCloseTo(c, 10)
+    expect(ringDash(Number.NaN).offset).toBeCloseTo(c, 10)
+  })
+
+  it('shows Todo for the active session on single lines with details on hover', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
+    const TodoPanel = (await import('./TodoPanel.vue')).default
+    const tab = env.sessions.openSession({ session: 'h1', cwd: '/home/u/proj' })!
+    const long = 'Port the worker cards and the inspector, keeping the read-only recording view and the brief fallback page'
+    const plan = [
+      { id: '1', goal: 'Read', status: 'completed' },
+      { id: '2', goal: long, status: 'in_progress' },
+      { id: '3', goal: 'Verify', status: 'pending' },
+    ]
+    await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], { plan }))
+    expect(tab.snapshot?.meta.plan).toHaveLength(3)
+    const w = mount(TodoPanel, { attachTo: document.body })
+    await nextTick()
+    const steps = w.findAll('[data-testid="todo-step"]')
+    expect(steps.map((s) => s.attributes('data-status'))).toEqual(['completed', 'in_progress', 'pending'])
+    expect(w.text()).toContain('1/3')
+    const goals = w.findAll('[data-testid="todo-goal"]')
+    for (const g of goals) {
+      expect(g.classes()).toContain('truncate')
+      expect(g.classes()).not.toContain('line-through')
+      expect(g.classes()).not.toContain('line-clamp-2')
+    }
+    expect(goals[0].classes()).toContain('text-dim') // done: faded only
+    expect(stepTone('completed')).not.toMatch(/line-through/)
+    expect(goals[2].classes()).toContain('text-muted')
+
+    // Hover shows the full goal and status; leaving hides it.
+    await steps[1].element.parentElement!.parentElement!.dispatchEvent(new Event('mouseenter'))
+    await vi.advanceTimersByTimeAsync(350)
+    await nextTick()
+    let detail = document.querySelector('[data-testid="todo-detail"]')
+    expect(detail?.textContent).toContain(long)
+    expect(detail?.textContent).toMatch(/In progress|进行中/)
+    steps[1].element.parentElement!.parentElement!.dispatchEvent(new Event('mouseleave'))
+    await nextTick()
+    expect(document.querySelector('[data-testid="todo-detail"]')).toBeNull()
+    // A tap pins it (touch screens).
+    await steps[2].trigger('click')
+    await nextTick()
+    detail = document.querySelector('[data-testid="todo-detail"]')
+    expect(detail?.textContent).toMatch(/Pending|待开始/)
+
+    env.sessions.sessions.tabs.find((x) => x.session === 'h1')!.snapshot = snapshot('h1', 2, [], { plan: plan.map((s) => ({ ...s, status: 'completed' })) })
+    await nextTick()
+    expect(w.find('[data-testid="todo"]').exists()).toBe(false)
+    w.unmount()
+  })
+})
+
+describe('sidebar footer', () => {
+  it('names a loopback daemon localhost and never shows more than host:port', () => {
+    for (const u of ['ws://127.0.0.1:8765/ws', 'ws://localhost:1/ws', 'ws://[::1]:8765/ws', 'ws://127.3.0.9/ws?token=s3cret']) expect(isLoopback(u)).toBe(true)
+    for (const u of ['ws://10.0.0.2:8765/ws', 'wss://mogu.example.com/ws', 'not a url', '']) expect(isLoopback(u)).toBe(false)
+    expect(daemonDisplayName('ws://127.0.0.1:8765/ws', 'devbox')).toBe('localhost')
+    expect(daemonDisplayName('wss://mogu.example.com/ws', 'devbox')).toBe('devbox')
+    expect(daemonDisplayName('wss://mogu.example.com/ws', '')).toBe('mogu.example.com')
+    expect(daemonAddress('ws://127.0.0.1:8765/ws?token=s3cret#x')).toBe('127.0.0.1:8765')
+    expect(daemonAddress('wss://user:pw@mogu.example.com/ws?token=s3cret')).toBe('mogu.example.com:443')
+    expect(daemonAddress('ws://[::1]:9/ws')).toBe('[::1]:9')
+    expect(daemonAddress('nope')).toBe('')
+  })
+
+  it('folds the plans that do not fit beside the daemon name into +N', () => {
+    expect(visibleRings(0, 288)).toBe(0)
+    expect(visibleRings(3, 288)).toBe(3)
+    expect(visibleRings(3, 220)).toBe(1) // two slots: one ring and "+2"
+    expect(visibleRings(2, 220)).toBe(2)
+    expect(visibleRings(10, 420)).toBe(8)
+    expect(visibleRings(4, 100)).toBe(0) // only "+4"
+  })
+
+  it('shows the short name inside each ring and a +N ring for the rest', async () => {
+    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
+    const PlanUsage = (await import('./PlanUsage.vue')).default
+    env.daemonStore.daemon.usage = [
+      { label: 'Codex', short: 'Cx', remainingPercent: 50 },
+      { label: 'Claude', short: 'Cl', remainingPercent: 40 },
+      { label: 'Opus', short: 'Op', remainingPercent: 30 },
+    ]
+    const w = mount(PlanUsage, { attachTo: document.body, props: { max: 1 } })
+    await nextTick()
+    const rings = w.findAll('[data-testid="plan-ring"]')
+    expect(rings.map((r) => r.text())).toEqual(['Cx'])
+    // The label is inside the ring: the ring element holds both the circle and the text.
+    expect(rings[0].find('svg').exists()).toBe(true)
+    expect(w.find('[data-testid="plan-ring-more"]').text()).toBe('+2')
+    // Outside the rings there is no text.
+    expect(w.find('button').text().replace(/\s+/g, '')).toBe('Cx+2')
+    await w.find('button').trigger('click')
+    await nextTick()
+    const detail = document.querySelector('[data-testid="plan-usage-detail"]')!
+    for (const l of ['Codex', 'Claude', 'Opus']) expect(detail.textContent).toContain(l)
+    w.unmount()
+  })
+})
+
+describe('commands', () => {
+  it('registers project, resume, name, delete and sidebar', async () => {
+    vi.resetModules()
+    const ext = await import('@/ext')
+    const { install } = await import('./index')
+    install()
+    const names = ext.commands().map((c) => c.name)
+    for (const n of ['project', 'resume', 'name', 'delete', 'sidebar']) expect(names).toContain(n)
+    const ui = await import('@/stores/ui')
+    expect(ext.runCommand('/sidebar right', null)).toBe(true)
+    expect(ui.ui.sidebarSide).toBe('right')
+    ext.runCommand('/sidebar left', null)
+    expect(ui.ui.sidebarSide).toBe('left')
+  })
+})

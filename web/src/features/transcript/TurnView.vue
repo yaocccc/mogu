@@ -1,0 +1,62 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { TurnBlock } from './blocks'
+import type { Tab } from '@/stores/sessions'
+import { t } from '@/lib/i18n'
+import { Icon, Markdown } from '@/ui'
+import ThinkingBlock from './ThinkingBlock.vue'
+import ToolGroup from './ToolGroup.vue'
+import MessageActions from './MessageActions.vue'
+
+/**
+ * One assistant turn: its thinking, replies and tool calls in order, the
+ * stats of the run that ended with it, and hover actions of its last reply.
+ */
+const props = defineProps<{ block: TurnBlock; tab: Tab | null; session: string; readonly: boolean; stats?: string }>()
+
+/** The last reply with text: the target of Copy and other actions. */
+const last = computed(() => {
+  for (let i = props.block.parts.length - 1; i >= 0; i--) {
+    const p = props.block.parts[i]
+    if (p.kind === 'text' && p.item.text) return p.item
+  }
+  return null
+})
+// Touch screens have no hover: a tap on the reply (not on a link or button) shows the actions.
+const revealed = ref(false)
+function tap(e: MouseEvent) {
+  if (!(e.target as HTMLElement | null)?.closest?.('a, button, pre, input, textarea')) revealed.value = !revealed.value
+}
+const lastIndex = computed(() => (last.value ? props.block.index + props.block.items.indexOf(last.value) : -1))
+</script>
+
+<template>
+  <div v-if="block.parts.length" class="group mb-3" data-role="assistant" :data-id="block.key" @click="tap">
+    <template v-for="part in block.parts" :key="part.key">
+      <ThinkingBlock v-if="part.kind === 'thinking'" :part="part" />
+      <ToolGroup v-else-if="part.kind === 'tools'" :id="part.key" :items="part.items" :tab="tab" :session="session" :readonly="readonly" />
+      <div v-else-if="part.item.error" class="my-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2" data-role="error">
+        <p class="mb-1 flex items-center gap-1.5 text-xs font-medium text-danger">
+          <Icon name="alert" :size="13" />{{ t('Response ended with an error', '回复因错误结束') }}
+        </p>
+        <Markdown v-if="part.item.text" :id="part.item.id" :text="part.item.text" :streaming="part.item.running" class="text-[13px]" />
+      </div>
+      <div v-else class="my-1" data-role="reply">
+        <Markdown :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running" />
+      </div>
+    </template>
+    <div class="flex h-6 items-center gap-2">
+      <span v-if="stats" class="font-mono text-[11px] text-dim tabular-nums" data-testid="turn-stats">{{ stats }}</span>
+      <MessageActions
+        v-if="last"
+        class="transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+        :class="revealed ? 'opacity-100' : 'opacity-0'"
+        :item="last"
+        :index="lastIndex"
+        :tab="tab"
+        :session="session"
+        :readonly="readonly"
+      />
+    </div>
+  </div>
+</template>

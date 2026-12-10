@@ -1,0 +1,796 @@
+// Wire types of the Mogu protocol, written by hand from
+// internal/proto/proto.go and internal/view/*.go (the source of truth).
+// tests/contract.test.ts reads those Go files and fails when a method,
+// event, error code or JSON field exists there but not here.
+//
+// Field names are the JSON wire names. Optional (`?`) marks fields the
+// daemon omits when empty (`omitempty`); clients must also ignore fields and
+// events they do not know.
+
+/** Raw JSON forwarded unchanged (Go json.RawMessage). */
+export type JSONValue = unknown
+
+export const PROTOCOL_VERSION = 1
+export const DEFAULT_LISTEN = '127.0.0.1:8765'
+export const WS_PATH = '/ws'
+export const HEALTH_PATH = '/healthz'
+
+export const Methods = {
+  DaemonInfo: 'daemon.info',
+  DaemonShutdown: 'daemon.shutdown',
+
+  SessionsLive: 'sessions.live',
+  SessionsList: 'sessions.list',
+  SessionsDirs: 'sessions.dirs',
+  SessionsRename: 'sessions.rename',
+  SessionsDelete: 'sessions.delete',
+
+  ProjectsList: 'projects.list',
+  ProjectsAdd: 'projects.add',
+  ProjectsUse: 'projects.use',
+  ProjectsRename: 'projects.rename',
+  ProjectsPin: 'projects.pin',
+  ProjectsDelete: 'projects.delete',
+
+  ModelsPreview: 'models.preview',
+  UsagePlans: 'usage.plans',
+  DashboardSubscribe: 'dashboard.subscribe',
+  DashboardUnsubscribe: 'dashboard.unsubscribe',
+  FastGet: 'fast.get',
+  FastSet: 'fast.set',
+
+  FSDirs: 'fs.dirs',
+  FSFiles: 'fs.files',
+  FSGit: 'fs.git',
+
+  SessionNew: 'session.new',
+  SessionOpen: 'session.open',
+  SessionClose: 'session.close',
+  SessionSubscribe: 'session.subscribe',
+  SessionUnsubscribe: 'session.unsubscribe',
+
+  SessionPrompt: 'session.prompt',
+  SessionAbort: 'session.abort',
+  SessionDequeue: 'session.dequeue',
+  SessionCompact: 'session.compact',
+  SessionModels: 'session.models',
+  SessionSetModel: 'session.setModel',
+  SessionThinkingLevels: 'session.thinkingLevels',
+  SessionSetThinking: 'session.setThinking',
+  SessionCommands: 'session.commands',
+  SessionDialog: 'session.dialog',
+  SessionWorkerTranscript: 'session.workerTranscript',
+  SessionFork: 'session.fork',
+} as const
+export type Method = (typeof Methods)[keyof typeof Methods]
+
+export const Events = {
+  SessionsLive: 'sessions.live',
+  ProjectsChanged: 'projects.changed',
+  UsageChanged: 'usage.changed',
+  FastChanged: 'fast.changed',
+  DashboardChanged: 'dashboard.changed',
+  SessionsChanged: 'sessions.changed',
+  SessionPatch: 'session.patch',
+  SessionNotify: 'session.notify',
+  SessionEditor: 'session.editor',
+  SessionClosed: 'session.closed',
+} as const
+export type EventName = (typeof Events)[keyof typeof Events]
+
+export const Codes = {
+  BadRequest: 'bad_request',
+  UnknownMethod: 'unknown_method',
+  NotFound: 'not_found',
+  Busy: 'busy',
+  ReadOnly: 'read_only',
+  Backend: 'backend',
+  /** The outcome is unknown (timeout, EOF, lost connection): never retry automatically. */
+  Unknown: 'unknown',
+  Internal: 'internal',
+  ShuttingDown: 'shutting_down',
+  Unavailable: 'unavailable',
+} as const
+export type Code = (typeof Codes)[keyof typeof Codes]
+
+export const Phases = {
+  Cold: 'cold',
+  Starting: 'starting',
+  Live: 'live',
+  Stopping: 'stopping',
+  Failed: 'failed',
+} as const
+export type Phase = (typeof Phases)[keyof typeof Phases]
+
+export const Statuses = {
+  Idle: 'idle',
+  Working: 'working',
+  Waiting: 'waiting',
+  Error: 'error',
+} as const
+export type Status = (typeof Statuses)[keyof typeof Statuses]
+
+export const Behaviors = {
+  Steer: 'steer',
+  FollowUp: 'followUp',
+} as const
+export type Behavior = (typeof Behaviors)[keyof typeof Behaviors]
+
+/** Error.reason values of session.workerTranscript (code `unavailable`). */
+export const WorkerTranscriptReasons = {
+  NotLive: 'not_live',
+  Unsupported: 'unsupported',
+  NotRecorded: 'not_recorded',
+  Missing: 'missing',
+  Denied: 'denied',
+  Invalid: 'invalid',
+  Failed: 'failed',
+} as const
+
+/** Error.reason values of session.fork (code `unavailable`). */
+export const ForkReasons = {
+  BusyTurn: 'fork_busy_turn',
+  IncompleteReply: 'fork_incomplete_reply',
+  Changed: 'fork_changed',
+  NoTurn: 'fork_no_turn',
+  Failed: 'fork_failed',
+} as const
+
+/** Known session.notify codes (internal/view/notice.go). */
+export const NoticeCodes = {
+  Autonamed: 'autoname.renamed',
+  Redacted: 'filter.redacted',
+  ContextReady: 'context.ready',
+  ContextApplied: 'context.applied',
+  ContextFailed: 'context.failed',
+  WorkerSettingsSaved: 'worker.settings-saved',
+  WorkerSettingsError: 'worker.settings-error',
+  CodexSettingsSaved: 'codex.settings-saved',
+  CodexInvalidLevel: 'codex.settings-invalid-level',
+  CodexSettingsError: 'codex.settings-error',
+} as const
+
+// ---- frames ----
+
+export interface Frame {
+  id?: number
+  method?: string
+  params?: JSONValue
+  result?: JSONValue
+  error?: Error
+  event?: string
+  data?: JSONValue
+}
+
+/** Wire error object (named after Go proto.Error). */
+export interface Error {
+  code: string
+  message: string
+  reason?: string
+}
+
+// ---- daemon ----
+
+export interface DaemonInfo {
+  version: string
+  protocol: number
+  pid: number
+  hostname: string
+  home: string
+  agentDir: string
+  defaultCwd: string
+  startedAt: number
+  now: number
+}
+
+export interface SessionInfo {
+  session: string
+  nativeId: string
+  file: string
+  name: string
+  title: string
+  cwd: string
+  phase: Phase
+  status: Status
+  error?: string
+  readOnly?: boolean
+  owner?: string
+  modified: number
+}
+
+export interface SessionMeta extends SessionInfo {
+  busy: boolean
+  compacting: boolean
+  model: ModelInfo
+  thinking: string
+  fast?: string
+  stats: Stats
+  steering?: string[]
+  followUp?: string[]
+  working: Working
+  dialogs?: Dialog[]
+  statuses?: Record<string, string>
+  widgets?: Widget[]
+  plan?: PlanStep[]
+  git?: GitStatus
+  messageCount: number
+}
+
+export interface Dialog {
+  id: string
+  method: 'select' | 'confirm' | 'input' | 'editor' | string
+  title?: string
+  message?: string
+  options?: string[]
+  placeholder?: string
+  prefill?: string
+  timeoutMs?: number
+  created: number
+  raw?: JSONValue
+}
+
+export interface Widget {
+  key: string
+  lines: string[]
+  placement?: 'aboveEditor' | 'belowEditor' | string
+}
+
+export interface SessionRef {
+  session: string
+}
+
+export interface SessionsLive {
+  sessions: SessionInfo[]
+}
+
+export interface SessionsListParams {
+  cwd?: string
+  limit?: number
+}
+
+export interface UsagePlans {
+  plans: PlanQuota[]
+}
+
+export interface Project {
+  name: string
+  cwd: string
+  pinned?: boolean
+  lastUsed?: number
+}
+
+export interface ProjectsResult {
+  projects: Project[]
+}
+
+export interface ProjectAddParams {
+  name: string
+  cwd: string
+}
+
+export interface ProjectRef {
+  name: string
+  cwd: string
+}
+
+export interface ProjectRenameParams extends ProjectRef {
+  newName: string
+}
+
+export interface ProjectPinParams extends ProjectRef {
+  pinned: boolean
+}
+
+export interface ModelsPreviewParams {
+  cwd?: string
+  file?: string
+}
+
+export interface ModelPreview extends ModelInfo {
+  levels?: string[]
+}
+
+export interface ModelsPreviewResult {
+  current: ModelInfo
+  thinking: string
+  models: ModelPreview[]
+  available?: ModelPreview[]
+}
+
+export interface SessionSummary {
+  file: string
+  nativeId: string
+  name?: string
+  firstMessage?: string
+  cwd: string
+  modified: number
+  parentFile?: string
+  session?: string
+  status?: Status
+}
+
+export interface SessionsListResult {
+  sessions: SessionSummary[]
+}
+
+export interface DirsParams {
+  limit?: number
+}
+
+export interface DirsResult {
+  dirs: string[]
+}
+
+export interface SessionsRenameParams {
+  file: string
+  name: string
+}
+
+export interface SessionsDeleteParams {
+  file: string
+  force?: boolean
+}
+
+export interface FSDirsParams {
+  path: string
+}
+
+export interface FSDirsResult {
+  dir: string
+  entries: string[]
+  exists: boolean
+}
+
+export interface FSGitParams {
+  withLines?: boolean
+  cwd: string
+}
+
+export interface FSGitResult {
+  git?: GitStatus
+}
+
+/**
+ * fs.files searches a session's cwd, or `cwd` when `session` is empty (a
+ * client draft; absolute or "~", empty = DaemonInfo.defaultCwd). Older
+ * daemons ignore `cwd` and fail without a session.
+ */
+export interface FSFilesParams {
+  session: string
+  cwd?: string
+  query: string
+  limit?: number
+}
+
+export interface FSFilesResult {
+  files: string[]
+}
+
+export interface SessionNewParams {
+  cwd: string
+  provider?: string
+  modelId?: string
+  thinking?: string
+}
+
+export interface SessionOpenParams {
+  file: string
+}
+
+export interface SessionOpened {
+  session: SessionInfo
+}
+
+export interface SessionCloseParams {
+  session: string
+  force?: boolean
+}
+
+export interface Snapshot {
+  revision: number
+  meta: SessionMeta
+  items: Item[]
+}
+
+export interface Patch {
+  session: string
+  revision: number
+  meta?: SessionMeta
+  items?: ItemsPatch
+  deltas?: ItemDelta[]
+}
+
+export interface ItemsPatch {
+  start: number
+  items: Item[] | null
+}
+
+export interface ItemDelta {
+  index: number
+  id: string
+  text?: string
+  thinking?: string
+}
+
+export interface PromptParams {
+  session: string
+  text: string
+  images?: Image[]
+  behavior?: Behavior
+}
+
+export interface DequeueResult {
+  steering?: string[]
+  followUp?: string[]
+}
+
+export interface CompactParams {
+  session: string
+  instructions?: string
+}
+
+export interface FastState {
+  level: string
+  levels?: string[]
+}
+
+export interface FastSetParams {
+  level: string
+}
+
+export interface ModelsResult {
+  scoped?: ModelInfo[]
+  models: ModelInfo[]
+  current: ModelInfo
+}
+
+export interface SetModelParams {
+  session: string
+  provider: string
+  id: string
+}
+
+export interface ThinkingLevelsResult {
+  levels: string[]
+  current: string
+}
+
+export interface WorkerTranscriptParams {
+  session: string
+  id?: string
+  toolId?: string
+  task?: number
+  revision?: number
+}
+
+export interface WorkerTranscript {
+  id: string
+  revision: number
+  unchanged?: boolean
+  items?: Item[]
+  omitted?: number
+  model?: string
+  busy: boolean
+  ended: boolean
+  status?: string
+  incomplete?: boolean
+  reason?: string
+  error?: string
+}
+
+export interface SessionForkParams {
+  session: string
+  entry: string
+}
+
+export interface SessionForked {
+  file: string
+  nativeId: string
+  name: string
+  cwd: string
+  parentFile: string
+  turn: number
+}
+
+export interface SetThinkingParams {
+  session: string
+  level: string
+}
+
+export interface Command {
+  name: string
+  description?: string
+  source?: 'extension' | 'prompt' | 'skill' | string
+}
+
+export interface CommandsResult {
+  commands: Command[]
+}
+
+export interface DialogResponse {
+  session: string
+  dialog: string
+  value?: string
+  confirmed?: boolean
+  cancelled?: boolean
+}
+
+export interface Notify {
+  session: string
+  level: 'info' | 'warning' | 'error' | string
+  message: string
+  code?: string
+  params?: NoticeParams
+}
+
+export interface EditorText {
+  session: string
+  text: string
+}
+
+export interface SessionClosed {
+  session: string
+  reason?: string
+}
+
+/** Discovery record of a local daemon (daemon.json). Browsers cannot read it. */
+export interface Endpoint {
+  pid: number
+  url: string
+  token: string
+  agentDir: string
+  startedAt: number
+}
+
+// ---- view: display data ----
+
+export interface ModelInfo {
+  id: string
+  name?: string
+  provider?: string
+  baseUrl?: string
+  contextWindow?: number
+}
+
+export interface Stats {
+  userMessages: number
+  assistantMessages: number
+  toolResults: number
+  toolCalls: number
+  totalMessages: number
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
+  cost: number
+  hasCost: boolean
+  contextTokens?: number
+  contextPercent?: number
+  contextWindow: number
+}
+
+export interface Image {
+  data: string
+  mimeType: string
+}
+
+export interface CompactionMetrics {
+  beforeTokens: number
+  afterTokens: number
+}
+
+export interface GitStatus {
+  branch: string
+  staged?: number
+  modified?: number
+  untracked?: number
+  conflicts?: number
+  truncated?: boolean
+  changedFiles?: number
+  addedLines?: number
+  deletedLines?: number
+  linesKnown?: boolean
+}
+
+export interface PlanQuota {
+  label: string
+  short?: string
+  remainingPercent?: number
+  resetAt?: number
+  credits?: number
+  unlimitedCredits?: boolean
+}
+
+export interface PlanStep {
+  id: string
+  goal: string
+  status: 'pending' | 'in_progress' | 'completed' | string
+}
+
+export interface Working {
+  active: boolean
+  present: boolean
+  /** RFC 3339 time (Go time.Time). */
+  started: string
+  ended: string
+  turn: number
+  input: number
+  output: number
+}
+
+/**
+ * One display block of a transcript. IDs stay stable while text streams, so
+ * renderers may key caches and folds by ID. Clients must render unknown roles
+ * with a generic fallback.
+ */
+export interface Item {
+  id: string
+  role: 'user' | 'assistant' | 'thinking' | 'tool' | 'bash' | 'compaction' | 'custom' | string
+  text?: string
+  thinking?: string
+  toolId?: string
+  toolName?: string
+  arguments?: JSONValue
+  details?: JSONValue
+  images?: Image[]
+  estimatedTokens?: number
+  compaction?: CompactionMetrics
+  messageIndex?: number
+  running?: boolean
+  error?: boolean
+  hasResult?: boolean
+}
+
+export interface Dashboard {
+  revision: number
+  window?: ActivityWindow
+  loading?: boolean
+  failed?: boolean
+  stale?: boolean
+}
+
+export const ACTIVITY_WEEKS = 26
+export const ACTIVITY_DAYS = ACTIVITY_WEEKS * 7
+
+export interface ActivityWindow {
+  start: string
+  todayIndex: number
+  counts: number[]
+  asOf: number
+  zone: string
+  stats?: DashboardStats
+}
+
+export interface DashboardStats {
+  activityTotals?: ActivityTotals
+  byWeeks?: ActivityTotals[]
+  todaySessions: number
+  todayTurns: number
+  todayProjects: number
+  todayTools: number
+  models?: ActivityCount[]
+  projects?: ActivityCount[]
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  usageRecorded: boolean
+  tokenKnown: number
+  cacheHit?: number
+}
+
+export interface ActivityTotals {
+  sessions: number
+  projects: number
+}
+
+export interface ActivityCount {
+  name: string
+  count: number
+}
+
+export interface NoticeParams {
+  name?: string
+  path?: string
+  reason?: string
+  message?: string
+  level?: string
+  contextTokens?: number
+  durationMs?: number
+  generationMs?: number
+  beforeTokens?: number
+  afterTokens?: number
+}
+
+/**
+ * Typed parameters of every method (proto.go's "Params -> Result" comments).
+ * `call` checks them, so a misspelt field fails to compile. `undefined`
+ * means the method takes no parameters.
+ */
+export interface MethodParams {
+  'daemon.info': undefined
+  'daemon.shutdown': undefined
+  'sessions.live': undefined
+  'sessions.list': SessionsListParams
+  'sessions.dirs': DirsParams
+  'sessions.rename': SessionsRenameParams
+  'sessions.delete': SessionsDeleteParams
+  'projects.list': undefined
+  'projects.add': ProjectAddParams
+  'projects.use': ProjectRef
+  'projects.rename': ProjectRenameParams
+  'projects.pin': ProjectPinParams
+  'projects.delete': ProjectRef
+  'models.preview': ModelsPreviewParams
+  'usage.plans': undefined
+  'dashboard.subscribe': undefined
+  'dashboard.unsubscribe': undefined
+  'fast.get': undefined
+  'fast.set': FastSetParams
+  'fs.dirs': FSDirsParams
+  'fs.files': FSFilesParams
+  'fs.git': FSGitParams
+  'session.new': SessionNewParams
+  'session.open': SessionOpenParams
+  'session.close': SessionCloseParams
+  'session.subscribe': SessionRef
+  'session.unsubscribe': SessionRef
+  'session.prompt': PromptParams
+  'session.abort': SessionRef
+  'session.dequeue': SessionRef
+  'session.compact': CompactParams
+  'session.models': SessionRef
+  'session.setModel': SetModelParams
+  'session.thinkingLevels': SessionRef
+  'session.setThinking': SetThinkingParams
+  'session.commands': SessionRef
+  'session.dialog': DialogResponse
+  'session.workerTranscript': WorkerTranscriptParams
+  'session.fork': SessionForkParams
+}
+
+/** Typed results of methods, for `call` overloads and documentation. */
+export interface MethodResults {
+  'daemon.info': DaemonInfo
+  'sessions.live': SessionsLive
+  'sessions.list': SessionsListResult
+  'sessions.dirs': DirsResult
+  'projects.list': ProjectsResult
+  'projects.add': ProjectsResult
+  'projects.use': ProjectsResult
+  'projects.rename': ProjectsResult
+  'projects.pin': ProjectsResult
+  'projects.delete': ProjectsResult
+  'models.preview': ModelsPreviewResult
+  'usage.plans': UsagePlans
+  'dashboard.subscribe': Dashboard
+  'fast.get': FastState
+  'fast.set': FastState
+  'fs.dirs': FSDirsResult
+  'fs.files': FSFilesResult
+  'fs.git': FSGitResult
+  'session.new': SessionOpened
+  'session.open': SessionOpened
+  'session.subscribe': Snapshot
+  'session.dequeue': DequeueResult
+  'session.models': ModelsResult
+  'session.thinkingLevels': ThinkingLevelsResult
+  'session.commands': CommandsResult
+  'session.workerTranscript': WorkerTranscript
+  'session.fork': SessionForked
+}
+
+/** Typed payloads of events. */
+export interface EventPayloads {
+  'sessions.live': SessionsLive
+  'projects.changed': ProjectsResult
+  'usage.changed': UsagePlans
+  'fast.changed': FastState
+  'dashboard.changed': Dashboard
+  'sessions.changed': Record<string, never>
+  'session.patch': Patch
+  'session.notify': Notify
+  'session.editor': EditorText
+  'session.closed': SessionClosed
+}

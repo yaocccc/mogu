@@ -1,0 +1,238 @@
+@import 'tailwindcss';
+@import './theme.css';
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg text-fg font-sans antialiased;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
+  :focus-visible {
+    outline: 2px solid var(--mg-accent);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--mg-selected);
+  }
+}
+
+/*
+ * Scrollbars, for every scrolling element: a thin rounded thumb in the
+ * theme's --mg-scroll color on a transparent track, a little darker on
+ * hover. Chromium and Safari use the ::-webkit-scrollbar styles (setting
+ * the standard properties there would switch those off); Firefox uses the
+ * standard ones. Touch screens keep their native overlay scrollbars.
+ */
+@supports selector(::-webkit-scrollbar) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--mg-scroll);
+    background-clip: padding-box;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    min-height: 28px;
+    min-width: 28px;
+  }
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--mg-scroll-hover);
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--mg-scroll) transparent;
+  }
+  *:hover {
+    scrollbar-color: var(--mg-scroll-hover) transparent;
+  }
+}
+
+@layer components {
+  /* Rendered Markdown (only HTML from src/lib/markdown.ts). */
+  .md {
+    overflow-wrap: anywhere;
+  }
+  .md > :first-child {
+    margin-top: 0;
+  }
+  .md > :last-child {
+    margin-bottom: 0;
+  }
+  .md p,
+  .md ul,
+  .md ol,
+  .md pre,
+  .md blockquote,
+  .md table {
+    margin: 0.55em 0;
+  }
+  .md ul {
+    list-style: disc;
+    padding-left: 1.4em;
+  }
+  .md ol {
+    list-style: decimal;
+    padding-left: 1.6em;
+  }
+  .md li + li {
+    margin-top: 0.15em;
+  }
+  .md h1,
+  .md h2,
+  .md h3,
+  .md h4 {
+    font-weight: 600;
+    margin: 0.9em 0 0.4em;
+    line-height: 1.3;
+  }
+  .md h1 {
+    font-size: 1.3em;
+  }
+  .md h2 {
+    font-size: 1.18em;
+  }
+  .md h3 {
+    font-size: 1.06em;
+  }
+  .md a {
+    color: var(--mg-accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .md code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    background: var(--mg-code);
+    border: 1px solid var(--mg-line);
+    border-radius: 0.3rem;
+    padding: 0.05em 0.3em;
+  }
+  .md pre {
+    background: var(--mg-code);
+    border: 1px solid var(--mg-line);
+    border-radius: 0.5rem;
+    padding: 0.7em 0.85em;
+    overflow-x: auto;
+    font-size: 0.86em;
+    line-height: 1.5;
+  }
+  .md pre code {
+    background: none;
+    border: 0;
+    padding: 0;
+    font-size: inherit;
+  }
+  .md blockquote {
+    border-left: 3px solid var(--mg-line-strong);
+    padding-left: 0.8em;
+    color: var(--mg-muted);
+  }
+  .md table {
+    border-collapse: collapse;
+    display: block;
+    overflow-x: auto;
+  }
+  .md th,
+  .md td {
+    border: 1px solid var(--mg-line);
+    padding: 0.3em 0.6em;
+  }
+  .md th {
+    background: var(--mg-panel);
+    font-weight: 600;
+  }
+  .md hr {
+    border: 0;
+    border-top: 1px solid var(--mg-line);
+    margin: 1em 0;
+  }
+
+  /* highlight.js tokens: each palette defines its --mg-hl-* colors. */
+  .hljs-comment,
+  .hljs-quote {
+    color: var(--mg-hl-comment);
+    font-style: italic;
+  }
+  .hljs-keyword,
+  .hljs-selector-tag,
+  .hljs-literal,
+  .hljs-doctag {
+    color: var(--mg-hl-keyword);
+  }
+  .hljs-string,
+  .hljs-regexp,
+  .hljs-addition {
+    color: var(--mg-hl-string);
+  }
+  .hljs-number,
+  .hljs-symbol,
+  .hljs-bullet {
+    color: var(--mg-hl-number);
+  }
+  .hljs-title,
+  .hljs-title.function_,
+  .hljs-section {
+    color: var(--mg-hl-title);
+  }
+  .hljs-type,
+  .hljs-built_in,
+  .hljs-attr,
+  .hljs-attribute {
+    color: var(--mg-hl-type);
+  }
+  .hljs-deletion {
+    color: var(--mg-danger);
+  }
+  .hljs-meta {
+    color: var(--mg-muted);
+  }
+
+  /* Working session titles: normal text with a dim band sweeping across. */
+  .mg-sweep {
+    background-image: linear-gradient(90deg, var(--mg-fg) 0%, var(--mg-fg) 40%, var(--mg-dim) 50%, var(--mg-fg) 60%, var(--mg-fg) 100%);
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: var(--animate-sweep);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mg-sweep {
+    animation: none;
+    color: var(--mg-fg);
+    background: none;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

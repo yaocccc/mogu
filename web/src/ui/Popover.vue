@@ -1,0 +1,127 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+
+defineOptions({ inheritAttrs: false })
+
+/**
+ * A floating panel anchored to its trigger slot. v-model:open controls it;
+ * outside presses and Esc close it.
+ *
+ * The panel is teleported to <body> with fixed positioning, so scrolling or
+ * overflow-hidden parents never clip it. It opens on the preferred side
+ * (placement) and flips when there is no room, and it is always clamped
+ * inside the window (8px margin). Attributes (class, data-*) go to the
+ * trigger wrapper; style the panel with panelClass.
+ */
+const props = withDefaults(
+  defineProps<{
+    open: boolean
+    placement?: 'top' | 'bottom'
+    align?: 'start' | 'end'
+    width?: string
+    panelClass?: string
+    /** Close on Esc here; false when the content handles Esc itself. */
+    escape?: boolean
+    /** Distance between trigger and panel, in px. */
+    gap?: number
+  }>(),
+  { placement: 'bottom', align: 'start', escape: true, gap: 6 },
+)
+const emit = defineEmits<{ 'update:open': [boolean] }>()
+const root = ref<HTMLElement | null>(null)
+const panel = ref<HTMLElement | null>(null)
+const pos = ref<Record<string, string>>({ left: '-9999px', top: '0px' })
+const side = ref<'top' | 'bottom'>(props.placement)
+const MARGIN = 8
+
+/** place positions the panel next to the trigger, inside the viewport. */
+function place() {
+  const r = root.value?.getBoundingClientRect()
+  if (!r) return
+  const vw = document.documentElement.clientWidth || window.innerWidth
+  const vh = window.innerHeight
+  const w = panel.value?.offsetWidth ?? 0
+  const h = panel.value?.offsetHeight ?? 0
+  const above = r.top - props.gap - MARGIN
+  const below = vh - r.bottom - props.gap - MARGIN
+  let s = props.placement
+  if (s === 'bottom' && h > below && above > below) s = 'top'
+  else if (s === 'top' && h > above && below > above) s = 'bottom'
+  side.value = s
+  let left = props.align === 'end' ? r.right - w : r.left
+  left = Math.max(MARGIN, Math.min(left, vw - w - MARGIN))
+  let top = s === 'bottom' ? r.bottom + props.gap : r.top - props.gap - h
+  top = Math.max(MARGIN, Math.min(top, vh - h - MARGIN))
+  pos.value = { left: left + 'px', top: top + 'px', maxHeight: vh - 2 * MARGIN + 'px' }
+}
+
+function onDown(e: Event) {
+  const n = e.target as Node
+  if (root.value?.contains(n) || panel.value?.contains(n)) return
+  emit('update:open', false)
+}
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && props.escape) {
+    e.stopPropagation()
+    emit('update:open', false)
+  }
+}
+function listen(on: boolean) {
+  const fn = on ? 'addEventListener' : 'removeEventListener'
+  document[fn]('mousedown', onDown, true)
+  document[fn]('touchstart', onDown, true)
+  window[fn]('keydown', onKey as EventListener, true)
+  window[fn]('resize', place)
+  // Follow the trigger when any parent scrolls.
+  document[fn]('scroll', place, true)
+}
+
+// Content that loads after opening (a model list, a menu) changes the
+// panel's size: place it again so it never runs past the window.
+let observer: ResizeObserver | null = null
+function observe(on: boolean) {
+  observer?.disconnect()
+  observer = null
+  if (on && panel.value && typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(() => place())
+    observer.observe(panel.value)
+  }
+}
+
+watch(
+  () => props.open,
+  async (open) => {
+    listen(open)
+    if (!open) return observe(false)
+    place()
+    await nextTick()
+    place()
+    observe(true)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  listen(false)
+  observe(false)
+})
+
+defineExpose({ panel, place })
+</script>
+
+<template>
+  <div ref="root" class="relative" v-bind="$attrs">
+    <slot name="trigger" />
+  </div>
+  <Teleport to="body">
+    <div
+      v-if="open"
+      ref="panel"
+      class="fixed z-50 overflow-auto rounded-xl border border-line bg-elevated text-fg shadow-pop"
+      :class="panelClass"
+      :data-side="side"
+      :style="{ ...pos, width: width ?? 'max-content', maxWidth: 'min(calc(100vw - 16px), 28rem)' }"
+    >
+      <slot />
+    </div>
+  </Teleport>
+</template>

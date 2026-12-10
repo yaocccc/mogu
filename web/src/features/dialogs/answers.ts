@@ -1,0 +1,74 @@
+import { shallowRef, watch } from 'vue'
+import { Codes, Methods } from '@/protocol/types'
+import type { DialogResponse } from '@/protocol/types'
+import { errorCode, errorMessage, isUnknownOutcome } from '@/protocol/errors'
+import { call, connection, onReset } from '@/stores/connection'
+import { sessions, tabMeta } from '@/stores/sessions'
+import { toast } from '@/stores/ui'
+import { t } from '@/lib/i18n'
+import { dialogKey, forgetAnswered } from './pending'
+
+/**
+ * Answers this client sent. A dialog hides as soon as it is answered here;
+ * the daemon removes it from meta.dialogs when Pi takes the answer. Whoever
+ * answers first wins: not_found means another client answered (or it
+ * expired), and the dialog just stays closed.
+ */
+export const answered = shallowRef<ReadonlySet<string>>(new Set())
+
+function mark(key: string, on: boolean): void {
+  const next = new Set(answered.value)
+  if (on) next.add(key)
+  else next.delete(key)
+  answered.value = next
+}
+
+export type AnswerResult = 'sent' | 'gone' | 'unknown' | 'failed'
+
+/** answerDialog sends one reply (never retried). */
+export async function answerDialog(session: string, dialog: string, reply: Omit<DialogResponse, 'session' | 'dialog'>): Promise<AnswerResult> {
+  if (!session || !dialog) return 'failed'
+  const key = dialogKey(session, dialog)
+  mark(key, true)
+  try {
+    await call(Methods.SessionDialog, { session, dialog, ...reply })
+    return 'sent'
+  } catch (e) {
+    if (errorCode(e) === Codes.NotFound) return 'gone' // answered elsewhere or expired
+    if (isUnknownOutcome(e)) {
+      // It may have arrived: do not ask again on this connection. After a
+      // reconnect the fresh snapshot shows it again if it is still pending.
+      toast('warning', t('The answer may not have reached the daemon; it was not sent again', '应答可能未送达 daemon，没有重新发送'))
+      return 'unknown'
+    }
+    mark(key, false)
+    toast('error', t('Reply failed: ', '应答失败：') + errorMessage(e))
+    return 'failed'
+  }
+}
+
+let installed = false
+
+/** installAnswers keeps the answered set small and resets it on reconnect. */
+export function installAnswers(): void {
+  if (installed) return
+  installed = true
+  // A new connection brings fresh snapshots: show whatever is still pending.
+  const clear = () => {
+    answered.value = new Set()
+  }
+  watch(() => connection.generation, clear)
+  onReset(clear)
+  watch(
+    () => sessions.tabs.map((tab) => [tab.session, tabMeta(tab)] as const),
+    (list) => {
+      let cur = answered.value
+      for (const [session, meta] of list) {
+        // Without a snapshot (resubscribing) nothing is known yet.
+        if (!session || !meta) continue
+        cur = forgetAnswered(cur, session, meta.dialogs) ?? cur
+      }
+      if (cur !== answered.value) answered.value = cur
+    },
+  )
+}

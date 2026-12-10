@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+// jsdom: Markdown goes through DOMPurify (see tests/markdown.test.ts).
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { defineComponent, h, nextTick } from 'vue'
+import { mount, type VueWrapper } from '@vue/test-utils'
+import type { Item } from '@/protocol/types'
+import { registerToolCard, type ToolCardProps, type Unregister } from '@/ext'
+import { language } from '@/lib/i18n'
+import { ui } from '@/stores/ui'
+import TranscriptView from './TranscriptView.vue'
+import { markdownStats } from '@/ui/markdownView'
+
+// A stand-in tool card: the real ones belong to the tools feature.
+const Stub = defineComponent({
+  props: ['item', 'tab', 'session', 'readonly'],
+  setup(p: ToolCardProps) {
+    return () => h('div', { 'data-stub': p.item.id, 'data-tool-name': p.item.toolName }, p.item.text ?? '')
+  },
+})
+
+let undo: Unregister[] = []
+let wrapper: VueWrapper | undefined
+beforeEach(() => {
+  language.value = 'en'
+  undo.push(registerToolCard('*', { card: Stub }))
+})
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  undo.forEach((u) => u())
+  undo = []
+  ui.layers.splice(0)
+})
+
+function view(items: Item[], readonly = true) {
+  wrapper = mount(TranscriptView, { props: { items, readonly, session: '' }, attachTo: document.body })
+  return wrapper
+}
+
+const XSS = '<script>alert(1)</script> <img src=x onerror=alert(1)> [x](javascript:alert(1)) <a href="javascript:alert(2)">y</a>'
+
+describe('TranscriptView', () => {
+  it('shows your text as written and model text as sanitized Markdown', () => {
+    const w = view([
+      { id: 'u1/0', role: 'user', text: 'run **this** ' + XSS },
+      { id: 'a1/0', role: 'assistant', text: '# Title\n\n' + XSS + '\n\n```js\nconst a = 1\n```', messageIndex: 2 },
+    ])
+    const el = w.element as HTMLElement
+    const userEl = el.querySelector('[data-role="user"]')!
+    expect(userEl.textContent).toContain('run **this** <script>')
+    expect(userEl.querySelector('strong')).toBeNull()
+    const md = el.querySelector('[data-testid="markdown"]')!
+    expect(md.querySelector('h1')?.textContent).toBe('Title')
+    expect(el.querySelector('script')).toBeNull()
+    expect(el.querySelector('img')).toBeNull()
+    expect(el.querySelector('[onerror]')).toBeNull()
+    for (const a of Array.from(el.querySelectorAll('a'))) expect(a.getAttribute('href') ?? '').not.toMatch(/^javascript:/i)
+    expect(md.querySelector('pre .hljs-keyword')?.textContent).toBe('const')
+  })
+
+  it('adds a Copy button to code blocks', async () => {
+    const w = view([{ id: 'a/0', role: 'assistant', text: '```\nline one\n```' }])
+    await nextTick()
+    await nextTick()
+    const button = w.element.querySelector('[data-testid="code-copy"]')
+    expect(button?.textContent).toBe('Copy')
+    expect(button?.closest('pre')?.querySelector('code')?.textContent).toBe('line one\n')
+  })
+
+  it('renders finished Markdown once', async () => {
+    const items: Item[] = [{ id: 'once/0', role: 'assistant', text: 'cached *text*' }]
+    const w = view(items)
+    const before = markdownStats.renders
+    await w.setProps({ items: [...items, { id: 'u/0', role: 'user', text: 'next' }] })
+    await w.setProps({ items: [...items, { id: 'u/0', role: 'user', text: 'next' }, { id: 'u2/0', role: 'user', text: 'more' }] })
+    expect(markdownStats.renders).toBe(before)
+  })
+
+  it('groups a run of tool calls and folds them', async () => {
+    const w = view([
+      { id: 'u/0', role: 'user', text: 'go' },
+      { id: 'tool:1', role: 'tool', toolName: 'read', messageIndex: 3, hasResult: true, estimatedTokens: 1200 },
+      { id: 'tool:2', role: 'tool', toolName: 'bash', messageIndex: 4, hasResult: true, error: true },
+      { id: 'tool:3', role: 'tool', toolName: 'read', messageIndex: 5, hasResult: true },
+      { id: 'a/0', role: 'assistant', text: 'between', messageIndex: 6 },
+      { id: 'tool:4', role: 'tool', toolName: 'read', messageIndex: 7, running: true },
+    ])
+    const groups = w.findAll('[data-testid="tool-group"]')
+    expect(groups.map((g) => g.attributes('data-count'))).toEqual(['3', '1'])
+    const header = groups[0].find('[data-testid="tool-group-toggle"]')
+    expect(header.text()).toContain('3 calls')
+    expect(header.text()).toContain('2 read · 1 bash')
+    expect(header.text()).toContain('1 failed')
+    expect(header.text()).toContain('≈1.2k')
+    // Finished groups start folded; a single call shows its card.
+    expect(groups[0].find('[data-stub]').exists()).toBe(false)
+    expect(groups[1].find('[data-stub="tool:4"]').exists()).toBe(true)
+    await header.trigger('click')
+    expect(w.findAll('[data-testid="tool-group"]')[0].findAll('[data-stub]').map((s) => s.attributes('data-stub'))).toEqual(['tool:1', 'tool:2', 'tool:3'])
+  })
+
+  it('keeps a running group folded unless it runs an edit, write or worker call', () => {
+    const w = view([
+      { id: 'tool:a', role: 'tool', toolName: 'read', messageIndex: 2, running: true },
+      { id: 'tool:b', role: 'tool', toolName: 'bash', messageIndex: 2, hasResult: true },
+    ])
+    expect(w.findAll('[data-stub]')).toHaveLength(0)
+  })
+
+  it('folds thinking and shows its latest line while it streams', async () => {
+    const w = view([{ id: 'th/0', role: 'assistant', thinking: 'first idea\nsecond idea', running: true }])
+    expect(w.find('[data-testid="thinking-text"]').exists()).toBe(false)
+    expect(w.find('[data-testid="thinking-toggle"]').text()).toContain('second idea')
+    await w.find('[data-testid="thinking-toggle"]').trigger('click')
+    expect(w.find('[data-testid="thinking-text"]').text()).toBe('first idea\nsecond idea')
+  })
+
+  it('shows images from data and opens them large', async () => {
+    const w = view([
+      {
+        id: 'img/0',
+        role: 'user',
+        text: 'see',
+        images: [
+          { data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+          { data: 'AAAA', mimeType: 'image/svg+xml' },
+        ],
+      },
+    ])
+    const imgs = w.findAll('[data-testid="image-thumb"] img')
+    expect(imgs).toHaveLength(1)
+    expect(imgs[0].attributes('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(w.text()).toContain('1 image(s) not shown')
+    await w.find('[data-testid="image-thumb"]').trigger('click')
+    expect(ui.layers).toHaveLength(1)
+    expect(ui.layers[0].props.src).toBe('data:image/png;base64,iVBORw0KGgo=')
+  })
+
+  it('summarizes compaction and unfolds the summary', async () => {
+    const w = view([
+      {
+        id: 'c',
+        role: 'system',
+        text: 'Context compacted — earlier messages retained\n## Goal\nFix the login bug\nmore',
+        compaction: { beforeTokens: 12000, afterTokens: 3000 },
+      },
+    ])
+    const toggle = w.find('[data-testid="summary-toggle"]')
+    expect(toggle.text()).toContain('Context compacted')
+    expect(toggle.text()).toContain('12k → 3k')
+    expect(toggle.text()).toContain('Fix the login bug')
+    await toggle.trigger('click')
+    expect(w.find('[data-testid="summary-text"] h2')?.text()).toBe('Goal')
+  })
+
+  it('marks errors and unknown roles', () => {
+    const w = view([
+      { id: 'e/error', role: 'assistant', text: 'rate limited', error: true },
+      { id: 'x', role: 'custom', text: '<b>plain</b>' },
+    ])
+    expect(w.find('[data-role="error"]').text()).toContain('Response ended with an error')
+    expect(w.find('[data-role="error"]').text()).toContain('rate limited')
+    expect(w.find('[data-role="custom"]').text()).toContain('<b>plain</b>')
+    expect(w.find('[data-role="custom"] b').exists()).toBe(false)
+  })
+
+  it('follows the language', async () => {
+    const w = view([
+      { id: 'tool:a', role: 'tool', toolName: 'read', messageIndex: 2, hasResult: true },
+      { id: 'tool:b', role: 'tool', toolName: 'read', messageIndex: 2, hasResult: true },
+    ])
+    language.value = 'zh'
+    await nextTick()
+    expect(w.find('[data-testid="tool-group-toggle"]').text()).toContain('2 次调用')
+  })
+})

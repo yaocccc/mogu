@@ -1,0 +1,482 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { COLUMN_CLASS, commands, runCommand } from '@/ext'
+import { Methods } from '@/protocol/types'
+import { call, connection } from '@/stores/connection'
+import { abort, isBusy, setDraft, tabMeta } from '@/stores/sessions'
+import type { Tab } from '@/stores/sessions'
+import { toast } from '@/stores/ui'
+import { workspace } from '@/stores/workspace'
+import { t } from '@/lib/i18n'
+import { Icon, Region, Spinner } from '@/ui'
+import { dequeue, submit } from './actions'
+import { fileItems, fileScope, mention, replaceRange, slashItems, slashQuery } from './completion'
+import type { CompletionItem, SlashSource } from './completion'
+import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
+import { isOnline } from './models'
+import { queued } from './queue'
+import { attachmentsOf, composer, loadCommands } from './state'
+
+/**
+ * The input box. Enter sends; Shift+Enter or Ctrl+J adds a line; Enter while
+ * an input method is composing never sends. While the session runs, Enter
+ * always steers it (there is no mode to choose); Esc stops the run and Alt+↑
+ * takes queued messages back. "/" completes commands, "@" files. Images can
+ * be pasted, dropped or attached.
+ */
+const props = defineProps<{ tab: Tab | null }>()
+const area = ref<HTMLTextAreaElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const caret = ref(0)
+const composing = ref(false)
+const dragging = ref(false)
+
+const text = computed({
+  get: () => props.tab?.draft ?? '',
+  set: (v: string) => props.tab && setDraft(props.tab.id, v),
+})
+const meta = computed(() => tabMeta(props.tab))
+const busy = computed(() => isBusy(props.tab))
+const readOnly = computed(() => !!meta.value?.readOnly)
+const offline = computed(() => connection.state !== 'open')
+const online = computed(() => isOnline(props.tab, meta.value?.phase))
+const attachments = computed(() => attachmentsOf(props.tab?.id))
+const queue = computed(() => queued(meta.value))
+const canSend = computed(
+  () => !!props.tab && (!!text.value.trim() || attachments.value.length > 0) && !props.tab.sending && !readOnly.value && !offline.value,
+)
+
+// ---- completion ----
+
+const dismissed = ref<string | null>(null)
+const selected = ref(0)
+const files = ref<{ key: string; items: CompletionItem[]; waiting: boolean }>({ key: '', items: [], waiting: false })
+let fileTimer: ReturnType<typeof setTimeout> | undefined
+let fileVersion = 0
+
+const slash = computed(() => slashQuery(text.value, caret.value))
+const at = computed(() => (slash.value === null ? mention(text.value, caret.value) : null))
+
+const slashSources = computed<SlashSource[]>(() => {
+  const ctx = { tab: props.tab, args: '' }
+  const own: SlashSource[] = commands()
+    .filter((c) => !c.available || c.available(ctx))
+    .map((c) => ({ name: c.name, description: c.description(), args: c.args, source: 'mogu', runnable: !c.args }))
+  const handle = props.tab?.session ?? ''
+  const pi: SlashSource[] = online.value ? (composer.commands[handle] ?? []).map((c) => ({ name: c.name, description: c.description ?? '', source: c.source })) : []
+  return [...own, ...pi]
+})
+
+const kind = computed<'slash' | 'file' | null>(() => {
+  if (dismissed.value === text.value) return null
+  if (slash.value !== null) return 'slash'
+  if (at.value && scope.value) return 'file'
+  return null
+})
+const items = computed<CompletionItem[]>(() => {
+  if (kind.value === 'slash') return slashItems(slashSources.value, slash.value ?? '')
+  if (kind.value === 'file') return files.value.key === fileKey() ? files.value.items : []
+  return []
+})
+const showList = computed(() => kind.value !== null && (items.value.length > 0 || (kind.value === 'file' && files.value.waiting)))
+
+const scope = computed(() => fileScope(props.tab, workspace.cwd))
+
+function fileKey() {
+  const m = at.value
+  const s = scope.value
+  return m && s ? [s.session, s.cwd ?? '', m.start, m.query].join('\u0000') : ''
+}
+
+watch([kind, () => slash.value, () => at.value?.query], () => (selected.value = 0))
+watch(text, (v) => {
+  if (dismissed.value !== null && dismissed.value !== v) dismissed.value = null
+})
+
+// Pi commands of a running session load when "/" is typed.
+watch(
+  () => [slash.value !== null, props.tab?.session, online.value] as const,
+  ([typing]) => {
+    if (typing) void loadCommands(props.tab)
+  },
+)
+
+watch(
+  () => (kind.value === 'file' ? fileKey() : ''),
+  (key) => {
+    clearTimeout(fileTimer)
+    if (!key || files.value.key === key) return
+    const m = at.value!
+    const where = scope.value!
+    const version = ++fileVersion
+    files.value = { key: files.value.key, items: files.value.items, waiting: true }
+    fileTimer = setTimeout(async () => {
+      try {
+        // An older daemon rejects a draft (no session): no completion then.
+        const v = await call(Methods.FSFiles, { ...where, query: m.query, limit: 50 })
+        if (version !== fileVersion) return
+        files.value = { key, items: fileItems(v?.files ?? [], { file: t('file', '文件'), dir: t('directory', '目录') }), waiting: false }
+      } catch {
+        if (version === fileVersion) files.value = { key, items: [], waiting: false }
+      }
+    }, 120)
+  },
+)
+onBeforeUnmount(() => clearTimeout(fileTimer))
+
+function syncCaret() {
+  const el = area.value
+  if (el) caret.value = el.selectionStart ?? el.value.length
+}
+
+function setCaret(pos: number) {
+  nextTick(() => {
+    const el = area.value
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(pos, pos)
+    caret.value = pos
+    resize()
+  })
+}
+
+function accept(item: CompletionItem) {
+  const value = text.value
+  let start: number, end: number
+  if (kind.value === 'slash') {
+    start = 0
+    const sp = value.search(/\s/)
+    end = sp < 0 ? value.length : sp
+    // Keep any text after the command name, without doubling the space.
+    const rest = value.slice(end)
+    const insert = rest.startsWith(' ') ? item.insert.trimEnd() : item.insert
+    const r = replaceRange(value, start, end, insert)
+    text.value = r.text
+    dismissed.value = r.text
+    setCaret(r.caret + (rest.startsWith(' ') ? 1 : 0))
+    return
+  }
+  const m = at.value
+  if (!m) return
+  start = m.start
+  end = caret.value
+  const r = replaceRange(value, start, end, item.insert)
+  text.value = r.text
+  if (!item.again) dismissed.value = r.text
+  setCaret(r.caret)
+}
+
+// ---- size and focus ----
+
+function resize() {
+  const el = area.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4)) + 'px'
+}
+watch(text, () => nextTick(resize))
+watch(
+  () => props.tab?.id,
+  () =>
+    nextTick(() => {
+      resize()
+      if (window.matchMedia?.('(pointer: fine)').matches) area.value?.focus()
+      syncCaret()
+    }),
+  { immediate: true },
+)
+// session.editor puts text in the box (the store sets the draft); focus it.
+watch(
+  () => composer.focus,
+  () => setCaret(text.value.length),
+)
+watch(
+  () => composer.panelTab,
+  (now, before) => {
+    if (!now && before && before === props.tab?.id) area.value?.focus()
+  },
+)
+
+// ---- sending ----
+
+async function send() {
+  const tab = props.tab
+  if (!tab || readOnly.value) return
+  const value = text.value
+  // Mogu's own commands send nothing, so they also run while a message is
+  // still on its way (for instance one waiting for a dialog's answer).
+  if (runCommand(value, tab)) {
+    if (props.tab?.id === tab.id && text.value === value) setDraft(tab.id, '')
+    return
+  }
+  if (!canSend.value) return
+  await submit(tab, value)
+}
+
+function stop() {
+  if (props.tab) void abort(props.tab.id)
+}
+
+function insertNewline(el: HTMLTextAreaElement) {
+  const s = el.selectionStart
+  const r = replaceRange(text.value, s, el.selectionEnd, '\n')
+  text.value = r.text
+  setCaret(r.caret)
+}
+
+function onKey(e: KeyboardEvent) {
+  const ime = e.isComposing || composing.value || e.keyCode === 229
+  if (showList.value && !ime) {
+    const n = items.value.length
+    if ((e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) && n) {
+      e.preventDefault()
+      selected.value = (selected.value + 1) % n
+      return
+    }
+    if ((e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) && n) {
+      e.preventDefault()
+      selected.value = (selected.value - 1 + n) % n
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      dismissed.value = text.value
+      return
+    }
+    const item = items.value[selected.value] ?? items.value[0]
+    if (e.key === 'Tab' && item) {
+      e.preventDefault()
+      accept(item)
+      return
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && item) {
+      // A typed client command without arguments runs at once.
+      const exact = kind.value === 'slash' && item.runnable && item.label === text.value.trim()
+      if (!exact) {
+        e.preventDefault()
+        accept(item)
+        return
+      }
+    }
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !ime) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return
+    e.preventDefault()
+    void send()
+    return
+  }
+  if (e.key === 'j' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !ime) {
+    e.preventDefault()
+    insertNewline(e.target as HTMLTextAreaElement)
+    return
+  }
+  if (e.key === 'ArrowUp' && e.altKey && !ime && queue.value.length && props.tab) {
+    e.preventDefault()
+    void dequeue(props.tab)
+    return
+  }
+  if (e.key === 'Escape' && !ime && props.tab && composer.panelTab === props.tab.id) {
+    e.preventDefault()
+    composer.panelTab = ''
+    return
+  }
+  if (e.key === 'Escape' && !ime && busy.value) {
+    e.preventDefault()
+    stop()
+  }
+}
+
+// ---- images ----
+
+async function addFiles(list: File[]) {
+  const tab = props.tab
+  if (!tab || readOnly.value || !list.length) return
+  for (const f of list) {
+    const cur = attachmentsOf(tab.id)
+    const r = await readImage(f, totalBytes(cur))
+    if (!r.ok) {
+      if (r.reason === 'size') toast('warning', t('Images are limited to 8 MiB in total', '图片总大小不能超过 8 MiB'))
+      else if (r.reason === 'type') toast('warning', t('Only PNG, JPEG, GIF and WebP images can be attached', '只能附加 PNG、JPEG、GIF 或 WebP 图片'))
+      else toast('error', t('Cannot read the image', '无法读取图片'))
+      if (r.reason === 'size') break
+      continue
+    }
+    composer.attachments[tab.id] = [...attachmentsOf(tab.id), r.attachment]
+  }
+}
+
+function onPaste(e: ClipboardEvent) {
+  const list = imageFiles(e.clipboardData)
+  if (!list.length) return
+  e.preventDefault()
+  void addFiles(list)
+}
+function onDrop(e: DragEvent) {
+  dragging.value = false
+  const list = imageFiles(e.dataTransfer)
+  if (!list.length) return
+  e.preventDefault()
+  void addFiles(list)
+}
+function onDragOver(e: DragEvent) {
+  if (readOnly.value || !props.tab) return
+  if (Array.from(e.dataTransfer?.items ?? []).some((i) => i.kind === 'file')) {
+    e.preventDefault()
+    dragging.value = true
+  }
+}
+function pickFiles(e: Event) {
+  const input = e.target as HTMLInputElement
+  void addFiles(Array.from(input.files ?? []))
+  input.value = ''
+}
+function removeImage(id: string) {
+  const tab = props.tab
+  if (!tab) return
+  composer.attachments[tab.id] = attachmentsOf(tab.id).filter((a) => a.id !== id)
+}
+function size(n: number) {
+  return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MiB' : Math.max(1, Math.round(n / 1024)) + ' KiB'
+}
+
+const placeholder = computed(() => {
+  if (readOnly.value) return t(`Read-only: ${meta.value?.owner || 'another process'} is writing this session`, `只读：会话正被 ${meta.value?.owner || '其他进程'} 写入`)
+  if (busy.value) return t('Steer the running task…', '引导正在运行的任务…')
+  return t('Message pi…  /command  @file', '给 pi 发消息…  /命令  @文件')
+})
+const hint = computed(() =>
+  busy.value
+    ? t('Enter steers · Esc stops · Shift+Enter new line', 'Enter 引导 · Esc 中止 · Shift+Enter 换行')
+    : t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行'),
+)
+const accept_ = IMAGE_TYPES.join(',')
+const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
+</script>
+
+<template>
+  <div class="shrink-0 pb-3 pt-1 sm:pb-4" data-testid="composer">
+    <div :class="COLUMN_CLASS">
+    <div class="relative" data-testid="composer-column">
+      <!-- completion -->
+      <div
+        v-if="showList"
+        class="absolute bottom-full left-0 right-0 z-20 mb-2 overflow-hidden rounded-xl border border-line bg-elevated shadow-pop"
+        data-testid="completion"
+        :data-kind="kind"
+      >
+        <div role="listbox" class="max-h-72 overflow-y-auto py-1">
+          <div v-if="kind === 'file' && files.waiting && !items.length" class="flex items-center gap-2 px-3 py-2 text-sm text-dim">
+            <Spinner />
+            {{ t('Searching files…', '正在搜索文件…') }}
+          </div>
+          <div
+            v-for="(item, i) in items"
+            :key="item.label + i"
+            role="option"
+            :aria-selected="i === selected"
+            :data-label="item.label"
+            class="mx-1 flex cursor-pointer items-baseline gap-2 rounded-md px-2.5 py-1.5 text-sm"
+            :class="i === selected ? 'bg-selected' : 'hover:bg-hover'"
+            @mouseenter="selected = i"
+            @mousedown.prevent="accept(item)"
+          >
+            <span class="shrink-0 font-mono text-[13px] text-fg">{{ item.label }}</span>
+            <span class="min-w-0 flex-1 truncate text-xs text-muted">{{ item.detail }}</span>
+            <span
+              v-if="item.source"
+              class="shrink-0 rounded px-1.5 py-px font-mono text-[10px]"
+              :class="item.source === 'mogu' ? 'bg-accent-soft text-accent' : 'bg-hover text-dim'"
+              >{{ item.source }}</span
+            >
+          </div>
+        </div>
+        <div class="hidden border-t border-line px-3 py-1 text-[11px] text-dim sm:block">
+          {{ t('↑↓ select · Tab or Enter insert · Esc close', '↑↓ 选择 · Tab 或 Enter 插入 · Esc 关闭') }}
+        </div>
+      </div>
+
+      <div
+        class="rounded-2xl border bg-surface shadow-sm transition-colors focus-within:border-line-strong"
+        :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-line']"
+        @dragover="onDragOver"
+        @dragleave="dragging = false"
+        @drop="onDrop"
+      >
+        <!-- attachments -->
+        <div v-if="attachments.length" class="flex flex-wrap gap-2 px-3 pt-3" data-testid="attachments">
+          <div v-for="a in attachments" :key="a.id" class="group relative overflow-hidden rounded-lg border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
+            <img :src="dataURL(a)" :alt="a.name" class="h-16 w-16 object-cover" draggable="false" />
+            <button
+              class="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-fg/80 text-bg opacity-90 hover:opacity-100"
+              :title="t('Remove', '移除')"
+              :aria-label="t('Remove image', '移除图片')"
+              data-testid="remove-image"
+              @click="removeImage(a.id)"
+            >
+              <Icon name="x" :size="11" :stroke="2.4" />
+            </button>
+          </div>
+        </div>
+
+        <textarea
+          ref="area"
+          v-model="text"
+          rows="1"
+          :disabled="!tab || readOnly"
+          :placeholder="placeholder"
+          spellcheck="false"
+          class="block max-h-[40vh] w-full resize-none bg-transparent px-4 pb-1 pt-3 text-[15px] leading-relaxed outline-none placeholder:text-dim"
+          data-testid="composer-input"
+          @keydown="onKey"
+          @keyup="syncCaret"
+          @click="syncCaret"
+          @input="syncCaret"
+          @select="syncCaret"
+          @paste="onPaste"
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
+        />
+        <div class="flex items-center gap-1.5 px-2 pb-2 pt-1 sm:gap-2 sm:px-3">
+          <button
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg disabled:opacity-40"
+            :disabled="!tab || readOnly"
+            :title="t(`Attach images (PNG, JPEG, GIF, WebP · ${maxMiB} MiB in total)`, `附加图片（PNG、JPEG、GIF、WebP · 共 ${maxMiB} MiB）`)"
+            :aria-label="t('Attach images', '附加图片')"
+            data-testid="attach"
+            @click="fileInput?.click()"
+          >
+            <Icon name="image" :size="16" />
+          </button>
+          <input ref="fileInput" type="file" class="hidden" multiple :accept="accept_" data-testid="file-input" @change="pickFiles" />
+          <div class="flex min-w-0 flex-1 items-center gap-2">
+            <Region id="composer.footer" :tab="tab" />
+          </div>
+          <template v-if="busy">
+            <button
+              class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line px-3 text-xs font-medium text-fg hover:bg-hover"
+              data-testid="stop"
+              :title="t('Stop the run (Esc)', '中止运行（Esc）')"
+              @click="stop"
+            >
+              <Icon name="stop" :size="12" />
+              {{ t('Stop', '中止') }}
+            </button>
+          </template>
+          <button
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-opacity disabled:opacity-30"
+            :disabled="!canSend"
+            :title="busy ? t('Steer (Enter)', '引导（Enter）') : t('Send (Enter)', '发送（Enter）')"
+            :aria-label="t('Send', '发送')"
+            data-testid="send"
+            @click="send()"
+          >
+            <Spinner v-if="tab?.sending" />
+            <Icon v-else name="send" :size="16" :stroke="2.2" />
+          </button>
+        </div>
+      </div>
+      <p class="mt-1.5 hidden text-center text-[11px] text-dim sm:block">{{ hint }}</p>
+    </div>
+    </div>
+  </div>
+</template>

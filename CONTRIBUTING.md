@@ -27,6 +27,7 @@ internal/client     WebSocket client library, no UI
 internal/tui/**     Bubble Tea UI, rendering, input, themes, tui.json
 internal/archtest   dependency direction tests
 examples/           example clients that depend only on the protocol
+web/                browser client (Vue 3, Tailwind CSS; its own npm project, see web/README.md)
 tests/              fake Pi, e2e-env.sh sandbox, ptyshot (PTY screenshot tool)
 ```
 
@@ -82,6 +83,25 @@ bin/ptyshot -w 110 -h 32 -- bin/mogu -- wait:1000 key:ctrl+n wait:1200 shot
 ```
 
 Check at least a small (80×24) and a large terminal, and report what you actually ran.
+
+### Web client
+
+`web/` is a separate npm project (Node 20.19 or newer); building `mogu` and `mogud` never needs Node. CI runs the first block on every push and pull request.
+
+```sh
+cd web
+npm ci
+npm test                 # unit tests, including the check of src/protocol/types.ts against the Go sources
+npm run build            # type check, then the static site
+```
+
+The browser tests start their own sandbox daemon with the fake Pi. They need a Chromium from the local Playwright cache and never download one, so they are not part of CI:
+
+```sh
+npm run e2e              # every e2e/*.spec.mjs; screenshots stay in the sandbox directory it prints
+```
+
+A protocol change must update `web/src/protocol/types.ts` in the same change; `npm test` fails when a Go method, event, error code or JSON field is missing there.
 
 ## Documentation
 

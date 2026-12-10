@@ -18,6 +18,7 @@ internal/client     WS 客户端库（发现、连接、请求/响应、事件�
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json。只有 TUI 可以导入
 internal/archtest   依赖方向测试（仅 _test.go）
 examples/           只依赖协议的示例客户端（不导入本模块任何包）
+web/                浏览器客户端（Vue 3 + Tailwind CSS，独立的 npm 工程；只通过公开协议连接 mogud，约定见 web/README.md）
 tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙箱、ptyshot PTY 截图工具
 ```
 

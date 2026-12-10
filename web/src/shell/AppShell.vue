@@ -1,0 +1,104 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { connection, retryNow } from '@/stores/connection'
+import { openDaemonPanel } from '@/stores/daemons'
+import { activeTab, isEmptyTab } from '@/stores/sessions'
+import { backInspector, closeLayer, setPaneWidth, ui } from '@/stores/ui'
+import { compact, narrow } from '@/lib/media'
+import { t } from '@/lib/i18n'
+import { Region } from '@/ui'
+import { GUTTER_VAR } from '@/ext'
+import PaneResizer from './PaneResizer.vue'
+import MainHeader from './MainHeader.vue'
+
+const tab = activeTab
+const empty = computed(() => isEmptyTab(tab.value))
+const items = computed(() => tab.value?.snapshot?.items ?? [])
+const showInspector = computed(() => ui.inspector.length > 0)
+const sidebarRight = computed(() => ui.sidebarSide === 'right')
+
+function onKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || e.defaultPrevented) return
+  if (ui.layers.length) {
+    closeLayer()
+    e.preventDefault()
+  } else if (narrow.value && ui.drawerOpen) {
+    ui.drawerOpen = false
+    e.preventDefault()
+  } else if (ui.inspector.length) {
+    backInspector()
+    e.preventDefault()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+</script>
+
+<template>
+  <div class="relative flex h-full overflow-hidden bg-bg text-fg" :class="sidebarRight && 'flex-row-reverse'">
+    <!-- Sidebar: a column on wide screens, a drawer on phones. -->
+    <template v-if="!narrow && !ui.sidebarHidden">
+      <aside class="h-full shrink-0 overflow-hidden border-line bg-panel" :class="sidebarRight ? 'border-l' : 'border-r'" :style="{ width: ui.sidebarWidth + 'px' }">
+        <Region id="sidebar" single />
+      </aside>
+      <PaneResizer :width="ui.sidebarWidth" :edge="sidebarRight ? 'left' : 'right'" @resize="(w) => setPaneWidth('sidebar', w)" />
+    </template>
+    <template v-else-if="narrow">
+      <Transition enter-from-class="opacity-0" leave-to-class="opacity-0" enter-active-class="transition-opacity" leave-active-class="transition-opacity">
+        <div v-if="ui.drawerOpen" class="fixed inset-0 z-30 bg-black/40" @click="ui.drawerOpen = false" />
+      </Transition>
+      <aside
+        class="fixed inset-y-0 z-40 w-[86vw] max-w-[22rem] bg-panel transition-[translate,visibility] duration-200"
+        :class="[
+          sidebarRight ? 'right-0' : 'left-0',
+          ui.drawerOpen ? 'visible translate-x-0 shadow-pop' : sidebarRight ? 'invisible translate-x-full' : 'invisible -translate-x-full',
+        ]"
+        :aria-hidden="!ui.drawerOpen"
+      >
+        <Region id="sidebar" single />
+      </aside>
+    </template>
+
+    <!-- Main column -->
+    <main class="flex min-w-0 flex-1 flex-col">
+      <MainHeader />
+      <div
+        v-if="connection.state === 'reconnecting'"
+        data-testid="reconnecting"
+        class="flex items-center justify-center gap-2 border-b border-line bg-warning-soft px-3 py-1.5 text-xs text-warning"
+        role="status"
+      >
+        {{ t('Connection lost · reconnecting…', '连接已断开 · 正在重连…') }}
+        <button class="underline" @click="retryNow">{{ t('Retry now', '立即重试') }}</button>
+        <button class="underline" data-testid="reconnecting-switch" @click="openDaemonPanel">{{ t('Switch daemon', '切换 daemon') }}</button>
+      </div>
+      <Region id="main.header" />
+      <div class="relative min-h-0 flex-1">
+        <Region v-if="empty" id="main.empty" single :tab="tab" />
+        <Region v-else id="transcript" single :items="items" :session="tab?.session ?? ''" :readonly="false" />
+      </div>
+      <!-- Under the transcript: centred on the same width as the messages. -->
+      <div class="shrink-0" :style="{ paddingRight: `var(${GUTTER_VAR}, 0px)` }" data-testid="under-transcript">
+        <Region id="composer.above" :tab="tab" />
+        <Region id="composer" single :tab="tab" />
+      </div>
+    </main>
+
+    <!-- Details pane -->
+    <template v-if="showInspector">
+      <template v-if="!compact">
+        <PaneResizer :width="ui.inspectorWidth" :edge="sidebarRight ? 'right' : 'left'" @resize="(w) => setPaneWidth('inspector', w)" />
+        <aside class="h-full shrink-0 overflow-hidden border-line bg-surface" :class="sidebarRight ? 'border-r' : 'border-l'" :style="{ width: ui.inspectorWidth + 'px' }">
+          <Region id="inspector" single />
+        </aside>
+      </template>
+      <aside v-else class="fixed inset-0 z-40 bg-surface">
+        <Region id="inspector" single />
+      </aside>
+    </template>
+
+    <Region id="overlay" />
+    <Region id="toasts" single />
+    <component :is="layer.component" v-for="layer in ui.layers" :key="layer.id" v-bind="layer.props" @close="closeLayer(layer.id)" />
+  </div>
+</template>

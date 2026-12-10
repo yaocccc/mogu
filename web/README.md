@@ -1,0 +1,382 @@
+# Mogu Web
+
+[简体中文说明见下文](#简体中文)
+
+A browser client for [Mogu](../README.md), built with Vue 3, Tailwind CSS v4,
+TypeScript and Vite. Like the terminal client it is just another client of the
+public protocol: it connects to a running `mogud` over its WebSocket
+([docs/protocol.md](../docs/protocol.md)), with no private channel, never reads
+daemon files and never starts Pi.
+
+Tested against the sandboxed daemon and the fake Pi (`../tests/fake_rpc.py`)
+only; a real Pi, a real Worker extension, plan usage from real logins,
+Fastmode against a real Codex model and a remote `wss://` daemon are not
+verified yet.
+
+## Use
+
+```sh
+npm ci
+npm run dev        # http://127.0.0.1:5174
+npm run build      # type check, then a static site in dist/ (serve it from anywhere)
+```
+
+Start `mogud` separately, then connect with its URL (default
+`ws://127.0.0.1:8765/ws`) and token (`~/.config/mogu/token`). You can also
+open `http://…/#url=ws://127.0.0.1:8765/ws&token=…`: the fragment is read and
+removed from the address at once (a known address gets the new token, an
+unknown one is added). Any number of daemons can be saved; one is connected
+at a time (see "Several daemons" below).
+
+**Security.** The token gives everything the daemon user can do. Use it on
+the same computer, through an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 host`)
+or behind a TLS reverse proxy; never expose `mogud` directly. By default the
+token is kept only for the browser tab (`sessionStorage`); tick "Remember" to
+keep it in `localStorage`. It never appears in the page, the address or the
+app's own console output; the saved list of daemons holds no token. (When a
+WebSocket fails, Chrome itself prints its URL, `?token=` included, in the
+developer console: browsers cannot authenticate a WebSocket any other way.)
+A page served over `https` cannot open a plain `ws://` connection to another
+host; use `wss://` then. The page has a strict Content Security Policy
+(scripts from its own origin only, no inline scripts, no remote images or
+fonts) and makes no network requests other than loading itself, the daemon
+WebSockets and, after a failed connection only, the daemon's unauthenticated
+`/healthz` (no token, no cookies, answer unread) to tell a refused token from
+a daemon that cannot be reached.
+
+## What it does
+
+- **Several daemons**: a list of saved daemons in the switcher at the bottom
+  left of the sidebar (click it): name, `host:port`, online or why not
+  (offline, token rejected, incompatible, needs a token, blocked by the
+  browser), sessions running there (`?` = waiting for an answer); the
+  current one also shows mogud's version, protocol, host and uptime. Add,
+  edit (name, address, token, remember) and remove; saving tries the daemon
+  first and offers "Save anyway" when it does not answer. Switching saves
+  this daemon's tabs and drafts, resets everything that belongs to it and
+  brings back the other's own tabs, drafts and project; runs go on on the
+  daemon you leave. Other daemons are probed with a short separate
+  connection (`daemon.info`, `sessions.live`, closed again) when the
+  switcher opens and every ~10 s while it stays open and the page is
+  visible. A reload returns to the last daemon. `/daemon [name]`.
+- **Connection**: connect screen and `#url=…&token=…`; reconnects with
+  backoff (a banner shows while it does); a restarted daemon reopens saved
+  sessions from their files and keeps unsaved ones as drafts. A request whose
+  outcome is unknown is never retried.
+- **Projects and sessions**: project picker (add with directory completion,
+  pin, rename, delete; most recently used first), open tabs, RECENTS with fork
+  threads and live state (a working title has a normal-to-dim sweep, a session
+  waiting for an answer shows `?`), resume, rename, delete, Todo of the
+  current plan, plan usage (only plans with a known remaining share). The
+  sidebar sits left or right, can be hidden on wide screens and is a drawer on
+  phones; the sidebar and the details pane can be resized by dragging.
+- **Conversation**: streaming Markdown with highlighted code and Copy, thinking
+  blocks, tool calls grouped per reply with cards for bash, read, edit, write,
+  codemode and a generic one, Worker batches, ask_question, update_plan and the
+  web tools; compaction summaries, images, per-turn statistics and the running
+  state; follows the end until you scroll up ("Latest" brings you back). The
+  run state ("Working… 3s", or the last run's statistics) sits right above
+  the input and does not scroll with the messages; the messages and the input
+  share one column, so their edges line up.
+- **Input**: one draft per tab (kept across reloads), `/` commands (Mogu's and
+  the session's), `@` files (also in a draft, by its directory), steering
+  while a run is busy (Enter always steers), queued messages with "take back", Stop,
+  images (paste, drop or attach; PNG, JPEG, GIF, WebP, 8 MiB in total), a
+  footer with context use, Git branch and model, and a model / thinking /
+  Fastmode panel (staged until the first send for drafts and cold sessions).
+- **Extension dialogs**: select, confirm, input, editor and the ask-question
+  questionnaire appear as cards at the end of their session's transcript, not
+  as pop-ups: you can leave one unanswered, scroll, switch to another session
+  and come back; what you chose or typed is kept. A countdown shows time
+  limits; the first answer from any client wins; while disconnected the
+  cards are disabled. Other sessions waiting for an answer are listed above
+  the transcript.
+  Notices are shown in the client's language when the daemon sends a known
+  code; statuses and widgets are plain text.
+- **Details pane**: "View ↗" on a tool card opens its details; a Worker task
+  row opens that task's conversation read-only (updated live, with a brief
+  page when it cannot be read); tool cards inside it open nested pages, and
+  Back or Esc returns.
+- **Fork**: "Fork from here" on your messages and `/fork` copy the
+  conversation up to that turn's reply into a new session, opened in a new tab;
+  the source tab and its draft are untouched.
+- **Dashboard** on empty tabs: activity heatmap, today, worktree, models and
+  tokens over 7 days, project and weekly activity, plan usage, shortcuts;
+  widgets can be hidden and reordered.
+- **Settings** (`/setting`): language (English, 简体中文), theme (system,
+  light, dark), sidebar side, dashboard layout and welcome text, connection.
+  Changes preview at once; Cancel rolls them back. `/help` lists the keys and
+  commands of this client.
+
+### Differences from the terminal client
+
+- Keys follow the browser: Enter sends (and steers while busy), Shift+Enter or Ctrl+J adds a line,
+  Esc stops a run (or closes the top
+  layer), Alt+↑ takes queued messages back. Terminal keys that browsers keep
+  for themselves are not bound.
+- Copying uses the browser (`navigator.clipboard` and ordinary text
+  selection), not OSC 52. Links in Markdown open in a new browser tab; file
+  paths are not opened in `$EDITOR`.
+- Scrolling and text selection are the browser's own (native scrollbars,
+  select and copy as on any page); there is no terminal-style overlay.
+- There is no embedded terminal.
+
+## Develop
+
+```sh
+npm test           # vitest: every tests/**/*.test.ts and src/**/*.test.ts
+npx vue-tsc --noEmit
+npm run e2e        # scripts/e2e.sh: real Chromium + sandboxed mogud + fake Pi
+```
+
+`scripts/e2e.sh` sources `../tests/e2e-env.sh` (an isolated `HOME`, state
+and agent directory under `/tmp/mogu-e2e.*`), builds `mogud` into that
+sandbox, starts it with the fake Pi and its Worker bridge
+(`MOGU_TEST_BRIDGE=worker`), builds the app and runs `e2e/*.spec.mjs` with
+`node --test` and `playwright-core`. Pass files to run only some specs. It
+never downloads a browser: it uses the local Playwright cache
+(`PLAYWRIGHT_BROWSERS_PATH`, default `~/.cache/ms-playwright`) or
+`MOGU_CHROMIUM`. Screenshots are written to `$MOGU_E2E/shots`. Pages opened
+with `e2e/helpers.mjs` use the `en-US` locale (pass `{ locale }` to change
+it) and fail on page errors, on the token in the console and on any request
+other than the app, the daemon WebSockets and their `/healthz` (pass
+`{ daemons: [url] }` for more daemons). `startDaemon(name)` in
+`e2e/helpers.mjs` starts another sandbox mogud with its own directories and
+token; `e2e/daemons.spec.mjs` uses it to switch between two daemons. `e2e/journey.spec.mjs` walks
+through every feature at desktop, tablet and phone sizes in both themes,
+with a second page on the same session and a daemon restart.
+
+`tests/contract.test.ts` reads `../internal/proto/proto.go` and
+`../internal/view/*.go` and fails when a method, event, error code, reason or
+JSON field exists there but not in `src/protocol/types.ts`. Update the types
+whenever the Go side changes. `tests/security.test.ts` fails when `v-html`
+is bound to anything but the sanitizing renderers (listed in the test), or
+when code writes HTML into the DOM or makes network requests of its own.
+
+## Layout
+
+```
+src/
+  protocol/   types.ts (wire types, MethodParams/MethodResults), client.ts,
+              apply.ts (patch semantics of internal/proto/apply.go), errors.ts
+  stores/     connection, daemons (saved daemons, switching), daemon,
+              workspace, sessions (tabs), ui, prefs
+  ext/        extension points (registries, settings preview context)
+  ui/         Button, Icon, Modal, Popover, ListBox, Tooltip, Spinner,
+              Region, Markdown (+ markdownView.ts)
+  lib/        i18n (t), format, markdown, highlight, quota, clipboard,
+              storage, media, id, daemonurl
+  styles/     theme.css (design tokens), main.css
+  shell/      App, ConnectScreen, AppShell, MainHeader, PaneResizer, Logo
+  features/   one folder per feature, installed automatically
+tests/        vitest unit, contract and security tests
+e2e/          browser tests (node --test + playwright-core)
+scripts/      e2e.sh
+```
+
+Each `src/features/<name>/index.ts` exports `install()`;
+`src/features/index.ts` imports every folder with `import.meta.glob` and calls
+it. A feature only uses `src/ext`, `src/stores`, `src/ui`, `src/lib` and
+`src/protocol`, **never another feature's files**. Shared helpers belong in
+`src/lib` (pure) or `src/ui` (components).
+
+| Folder | Provides | Commands |
+| --- | --- | --- |
+| `sidebar` | projects, New session, open tabs, RECENTS, resume, rename/delete, Todo, plan usage | `/project`, `/resume`, `/name`, `/delete`, `/sidebar` |
+| `transcript` | `TranscriptView` (region `transcript`), messages, tool groups, images, Copy action, run state above the composer | |
+| `tools` | cards and the details page of bash, read, edit, write, codemode and the generic `*` | |
+| `composer` | input, completion, steering, queue, images, footer, model panel | `/new`, `/close`, `/abort`, `/compact`, `/model`, `/thinking` |
+| `dialogs` | inline extension dialogs and questionnaire (region `transcript.after`), time limits, hint for other sessions | |
+| `notices` | toasts, localized `session.notify`, statuses and widgets | |
+| `dashboard` | home view of empty tabs, its settings section, help | `/dashboard`, `/help` |
+| `settings` | settings dialog: language, theme, sidebar, connection | `/setting`, `/theme`, `/language` |
+| `inspector` | details pane frame; cards and pages of ask_question, update_plan and the web tools | |
+| `worker` | Worker batch card, task conversation page, brief fallback | |
+| `fork` | "Fork from here", turn picker | `/fork` |
+| `daemons` | daemon switcher (region `sidebar.daemon`), connect screen card (region `connect`), add/edit/token forms, probes | `/daemon` |
+
+## Interfaces
+
+### Extension points (`src/ext`)
+
+Every `register*` returns an unregister function.
+
+```ts
+registerToolCard(name: string, spec: { card: Component; detail?: Component; match?: (item: Item) => boolean; order?: number })
+  // name = Item.toolName, or "*" for the fallback; matchers win over plain names.
+  // Cards and details get ToolCardProps { item, tab: Tab | null, session, readonly }.
+  // From a read-only recording without a tab, details open as a nested page.
+resolveToolCard(item: Item): ToolCardSpec | undefined
+
+registerMessageAction(role: string /* Item.role or "*" */, action: {
+  id: string; label: () => string; icon?: string; order?: number
+  when?: (ctx: MessageActionContext) => boolean
+  run: (ctx: MessageActionContext) => void | Promise<void>
+})  // ctx = { item, index, tab, session, readonly }
+
+registerRegion(id: RegionId, component: Component, opts?: { order?: number; when?: () => boolean })
+  // RegionId: 'sidebar' | 'main.empty' | 'main.header' | 'transcript' | 'transcript.after'
+  //   | 'composer' | 'composer.above' | 'composer.footer' | 'overlay' | 'inspector' | 'toasts'
+  //   | 'sidebar.daemon' | 'connect'
+  // Single regions (sidebar, main.empty, transcript, composer, inspector, toasts,
+  // sidebar.daemon, connect)
+  // show the last registration; the others show all, in order.
+  // Props: main.empty, composer, composer.above, composer.footer get { tab: Tab | null };
+  // transcript gets TranscriptProps; transcript.after gets TranscriptAfterProps
+  // { tab: Tab | null; session: string; readonly: boolean } and is rendered at the
+  // end of the active tab's scrolling transcript (never in read-only recordings).
+
+registerCommand({ name, description: () => string, args?, available?(ctx), run(ctx), order? })
+  // "/name args" typed in the composer; ctx = { tab, args }. Unregistered
+  // slash text is sent to Pi as a prompt. runCommand(text, tab), parseCommand(text).
+
+registerSettingsSection({ id, title: () => string, component, order? })
+useSettingsPreview(): { onCancel(restore: () => void) } | null
+  // In a settings section: register how to restore your own preferences;
+  // Cancel runs every restore step, Done drops them.
+```
+
+`TranscriptProps` (props of `TranscriptView`, region `transcript`):
+`{ items: Item[]; readonly?: boolean; session?: string }`. Render a read-only
+recording with `<Region id="transcript" single :items="…" readonly />`.
+
+Two more contracts between features (they may not import each other):
+
+- **Tool folding.** The transcript's tool group provides `'mogu:tool-fold'`
+  (`inject<ToolFold>('mogu:tool-fold')`, see `features/transcript/autofold.ts`):
+  every tool card starts folded; `edit`, `write` and `worker` open while they
+  run and fold about 3 s after they end; a fold chosen by the user wins and is
+  kept per session and tool ID. An open card shows a short preview only; the
+  full content is on its details page.
+- **`tool.codemode.detail`** (custom region, props `ToolCardProps`): drawn at
+  the end of a codemode call's details page by the tools feature; the worker
+  feature registers the formatted view of Worker calls made by the script.
+
+The main column: `COLUMN_CLASS` (from `src/ext`) is the width and side
+padding shared by the transcript, `composer.above` and the composer; put the
+content of anything shown in those places inside it. The transcript writes
+the width of its scroll bar to the CSS variable `GUTTER_VAR`
+(`--mg-transcript-gutter`), and the shell pads the area under the transcript
+by it, so both are centred on the same width.
+
+### Stores (`src/stores`)
+
+- `connection`: `connection` (state, error, generation, url),
+  `connect(target)`, `disconnect()`, `call(method, params, opts)`,
+  `onEvent(event, fn)`, `onReady(fn(info, { generation, restarted, first }))`,
+  `onLeave(fn)` (before onReset, while the old daemon's state is there),
+  `onReset(fn)`, `retryNow()`, `newClient(url, token)` (a separate client
+  for probes), `readHashTarget()`, `normalizeURL()`. Listeners survive
+  reconnects and switches; `generation` never repeats in a page. `call`
+  is typed per method: parameters are checked against `MethodParams` (so a
+  field name that is not on the wire does not compile) and results come from
+  `MethodResults`.
+- `daemons`: `daemons` (profiles, current, previous, switching, failure,
+  panel), `DaemonProfile` (id, url, name, remember, hostname, version,
+  lastUsed), `loadDaemons()` (migrates the single target of earlier
+  versions), `addProfile()`, `updateProfile()`, `removeProfile()`,
+  `importTarget()`, `tokenOf()`, `hasToken()`, `forgetToken(id)`,
+  `profileLabel()`, `sortedProfiles()`, `switchTo(id, { token?, remember? })`,
+  `disconnectDaemon(forget?)`, `checkDaemon(url, token)`, `classify()`,
+  `statusText()`, `statusHelp()`, `openDaemonPanel()`. Storage:
+  `mogu.web.v1:daemons` (localStorage; the list, never a token),
+  `mogu.web.v1:daemon-token:<id>` (sessionStorage always, localStorage only
+  when remembered), per-daemon preferences under
+  `mogu.web.v1:daemon:<url>:…` (moved with an edited address, dropped with
+  a removed daemon).
+- `daemon`: `daemon` (info, skew, live, projects, projectsLoaded,
+  projectsSupported, usage, usageSupported, fast, fastSupported,
+  historyVersion), `daemonNow()`, `liveSession()`, `liveByFile()`,
+  `refreshLive()`, `refreshProjects()`, `applyProjects()`.
+- `workspace`: `workspace` (project, cwd), `selectProject()`, `setCwd()`,
+  `reconcileWorkspace()`. The selection is per page, remembered per daemon.
+- `sessions`: `sessions` (tabs, activeId), `activeTab`, `Tab` (id, session,
+  file, cwd, phase `draft|opening|subscribing|ready`, snapshot, draft,
+  pending, sending, unread, staged), `newDraft()`, `openSession({ session?,
+  file?, cwd? })`, `activate()`, `closeTab()` (unsubscribe only), `send(id,
+  text, { behavior?, images? })`, `abort()`, `setDraft()`, `setStaged()`,
+  `resubscribe()`, `getTab()`, `tabBySession()`, `tabByFile()`, `tabMeta()`,
+  `isBusy()`, `isDraft()`, `isEmptyTab()`, `tabTitle()`.
+- `ui`: `ui` (theme, sidebarSide, sidebarHidden, sidebarWidth,
+  inspectorWidth, drawerOpen, toasts, layers, inspector pages),
+  `toast(level, text, { title?, ms? })`, `openLayer(component, props)` (the
+  component gets `@close`), `closeLayer()`, `openInspector({ key, title,
+  component, props })`, `pushInspector()`, `backInspector()`,
+  `closeInspector()`, `setLanguage()`, `setTheme()`, `setSidebarSide()`,
+  `setSidebarHidden()`, `setPaneWidth()`.
+- `prefs`: `loadPref(key, fallback, scope)`, `savePref()`, `usePref()`;
+  scope `global` or `daemon` (keyed by the daemon URL).
+
+Session rules the store enforces: drafts exist only in the client; the first
+send runs `session.new → session.subscribe → session.prompt` strictly in order
+(a model or thinking level staged on a draft goes with `session.new`, one
+staged on a saved session is applied with `session.setModel` /
+`session.setThinking` before the prompt); patches arriving while subscribing
+are buffered and applied after the snapshot; a revision gap resubscribes; a
+handle the daemon no longer knows (or a restarted daemon) is reopened by
+file, or kept as a draft when never saved; closing a tab unsubscribes and
+never stops a running task. The text being sent shows until the transcript
+has it. A send whose outcome is unknown is never retried; its text returns to
+the draft unless the transcript already has it.
+
+### Shared components and helpers
+
+- `Popover` (`src/ui`): a panel teleported to `<body>` with fixed position,
+  flipped when there is no room and kept inside the window, also when its
+  content grows. Props: `open` (v-model), `placement`, `align`, `width`,
+  `panelClass`, `escape` (false when the content handles Esc), `gap`.
+- `Markdown` (`src/ui`): sanitized Markdown with code Copy buttons and lazily
+  loaded code languages; with an `id` a finished text renders once from a
+  cache and a streaming one at most once per frame.
+- `src/lib/highlight.ts`: language of a file path, lazy highlight.js
+  languages for paths and Markdown fences.
+- `src/lib/quota.ts`: plan usage shown by the sidebar and the dashboard
+  (`knownQuotas`, `quotaShort`, `quotaTone`, `quotaCountdown`).
+- `src/lib/format.ts`: `oneLine`, `truncate`, `compactNumber`, `tokenBadge`,
+  `percent`, `duration`, `relativeTime`, `baseName`, `displayPath`,
+  `prettyJSON`.
+
+### Language
+
+`t(english, chinese)` from `src/lib/i18n` returns the text of the current
+language (`en` or `zh`; default from the browser, saved by Settings). Only
+Mogu's own interface text is translated. User input, model replies, tool
+output, paths, names, commands, key names and protocol values are shown as
+they are.
+
+### Design tokens (`src/styles/theme.css`)
+
+Use the utilities, never raw colors: `bg-bg`, `bg-panel`, `bg-surface`,
+`bg-elevated`, `bg-code`, `bg-user`, `bg-hover`, `bg-selected`,
+`border-line`, `border-line-strong`, `text-fg`, `text-muted`, `text-dim`,
+`bg-accent`/`text-accent`, `bg-accent-soft`, `text-on-accent`,
+`text-danger`/`bg-danger-soft`, `text-warning`/`bg-warning-soft`,
+`text-success`/`bg-success-soft`, `font-sans`, `font-mono`, `rounded-card`,
+`shadow-pop`, plus `.md` (rendered Markdown) and `.mg-sweep` (working
+title). `<html data-theme="system|light|dark">` switches the palette.
+Icons come from `src/ui/icons.ts` through `<Icon name>`; do not draw text
+glyphs or local SVGs instead.
+
+### Untrusted content
+
+Only `renderMarkdown()` / `renderCode()` from `src/lib/markdown.ts` may feed
+`v-html` (in `src/ui/Markdown.vue` and `src/features/tools/CodeView.vue`;
+`tests/security.test.ts` keeps it that way): raw HTML is escaped, output is
+sanitized with DOMPurify, links are limited to `http(s)` and `mailto` (new
+tab, no referrer) and images are never loaded. Everything else (model text
+outside Markdown, tool output, names, widgets, notices) is interpolated as
+text.
+
+---
+
+## 简体中文
+
+Mogu 的浏览器客户端，使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite。与终端客户端一样，它只是公开协议的一个客户端：通过 WebSocket 连接正在运行的 `mogud`，没有私有通道，不读取 daemon 的文件，也不启动 Pi。目前只在沙箱 daemon 和假 Pi 上验证过；真实 Pi、真实 Worker 扩展、真实登录的套餐用量、真实 Codex 模型的 Fastmode 和远端 `wss://` 尚未验证。
+
+- **运行**：`npm ci`，`npm run dev`（http://127.0.0.1:5174），`npm run build` 先做类型检查再生成静态站点。连接时填写 daemon 地址（默认 `ws://127.0.0.1:8765/ws`）和 token（`~/.config/mogu/token`）；也可以打开 `#url=…&token=…`，片段读取后会立即从地址栏移除。
+- **多个 daemon**：可保存多个 daemon，一次连接一个。点击侧栏左下角打开切换面板：列出名称、`host:port`、在线状态（离线、token 无效、协议不兼容、需要 token、被浏览器拦截）和运行中的会话数（`?` 表示等待应答），当前项另显示 mogud 版本、协议、主机和运行时长；可新建、编辑（名称、地址、token、是否记住）和移除。保存前先试连，连不上时可“仍然保存”。切换时保存当前 daemon 的标签和草稿、清空属于它的状态，再恢复目标 daemon 自己的标签、草稿和项目；离开的 daemon 上的任务照常运行。面板打开且页面可见时，约每 10 秒用独立的短连接（`daemon.info`、`sessions.live`，随即关闭）检测其他 daemon。刷新后回到上次的 daemon。命令 `/daemon [名称]`。列表存 localStorage（`mogu.web.v1:daemons`，不含 token）。
+- **安全**：token 等同于 daemon 用户的全部权限，只在本机、SSH 隧道或 TLS 反向代理之后使用。token 默认只保存在当前标签页（sessionStorage），勾选“记住”才写入 localStorage；它不会出现在页面、地址栏或应用自己的控制台输出中（WebSocket 连接失败时，Chrome 自己会在开发者控制台打印带 `?token=` 的地址，这是浏览器 WebSocket 只能这样认证所致）。`https` 页面不能连接其他主机的 `ws://`，请改用 `wss://`。页面启用严格的 CSP（只加载自身脚本、无内联脚本、不加载远程图片和字体）；除了加载页面本身和 daemon 的 WebSocket，只在连接失败后请求 daemon 无需认证的 `/healthz`（不带 token 和 cookie，不读取响应），用来区分 token 被拒和连不上。
+- **功能**：连接与自动重连（daemon 重启后按文件重新打开已保存的会话）；项目（按最近使用排序、置顶、目录补全）、已打开会话、带分支缩进和运行状态的 RECENTS（运行中的标题有一道暗带扫过，等待应答显示 `?`）、Todo、套餐用量（只显示剩余额度已知的套餐）；侧栏可左右切换、宽屏可隐藏、手机上为抽屉，侧栏和详情面板可拖动调宽；流式 Markdown、代码高亮、工具卡片与分组、Worker、图片和每轮统计；每个标签独立草稿、`/` 命令与 `@` 文件补全（草稿也可按目录补全）、引导与 follow-up、排队与取回、图片附件、模型/思考档位/Fastmode 面板；运行状态行固定在输入框上方、不随消息滚动，消息列与输入框等宽对齐；扩展对话与问卷以卡片形式显示在该会话消息列表末尾（不弹窗，可以先不回答、切到别的会话，回来时已选和已输入的内容仍在；断线时禁用）；详情面板与 Worker 子会话（只读、实时、读不到时显示简要页，内嵌工具详情可返回）；从此轮 fork；Dashboard；设置（语言、主题、侧栏、Dashboard、连接，可预览并取消）。
+- **与终端客户端的差异**：键位按浏览器习惯（Enter 发送、Shift+Enter 或 Ctrl+J 换行、忙时 Enter 即引导（steer）、Esc 中止或关闭弹层、Alt+↑ 取回）；复制用浏览器剪贴板和原生选择，不用 OSC 52；Markdown 链接在新标签打开，不用 `$EDITOR` 打开文件；滚动和文字选择使用浏览器原生方式；没有内嵌终端。
+- **测试**：`npm test`（`tests/**` 与 `src/**` 下的全部单元、契约和安全测试）、`npx vue-tsc --noEmit`、`npm run e2e`（真实 Chromium + 沙箱 mogud + 带 Worker 桥的假 Pi，不下载浏览器，截图在 `$MOGU_E2E/shots`；`e2e/journey.spec.mjs` 在桌面、平板、手机和明暗主题下走完全部功能，并覆盖第二个页面和 daemon 重启）。
+- **约定**：功能目录 `src/features/<名>/` 只通过 `src/ext`、`src/stores`、`src/ui`、`src/lib`、`src/protocol` 交互，不互相引用；共用的纯函数放 `src/lib`，组件放 `src/ui`。界面文案用 `t(英文, 中文)`；用户输入、模型回复、工具原文、路径、命令和协议值不翻译。`v-html` 只能绑定 `src/lib/markdown.ts` 的消毒结果，由 `tests/security.test.ts` 守护。

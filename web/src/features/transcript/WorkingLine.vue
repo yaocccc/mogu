@@ -1,0 +1,75 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { Tab } from '@/stores/sessions'
+import { tabMeta } from '@/stores/sessions'
+import { daemonNow } from '@/stores/daemon'
+import { COLUMN_CLASS } from '@/ext'
+import { t } from '@/lib/i18n'
+import { oneLine } from '@/lib/format'
+import { Icon, Spinner } from '@/ui'
+import { timeOf, workingText } from './stats'
+
+/**
+ * The state of the tab's run, like the terminal client's working line: live
+ * metrics while it works, the last run's metrics once it settles, read-only
+ * and failure states. It sits right above the composer (region
+ * composer.above), so it stays put while the transcript scrolls.
+ */
+const props = defineProps<{ tab: Tab | null }>()
+const meta = computed(() => tabMeta(props.tab))
+
+const now = ref(daemonNow())
+let timer: ReturnType<typeof setInterval> | undefined
+const ticking = computed(() => !!meta.value && (meta.value.working?.active || meta.value.busy))
+watch(
+  ticking,
+  (on) => {
+    clearInterval(timer)
+    timer = undefined
+    if (on) {
+      now.value = daemonNow()
+      timer = setInterval(() => (now.value = daemonNow()), 1000)
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clearInterval(timer))
+
+type Line = { kind: 'spin' | 'done' | 'error' | 'muted'; text: string } | null
+
+const line = computed<Line>(() => {
+  const m = meta.value
+  const tab = props.tab
+  if (!tab) return null
+  if (tab.sending && tab.phase !== 'ready') return { kind: 'spin', text: t('Starting…', '正在启动…') }
+  if (!m || tab.phase !== 'ready') return null
+  if (m.readOnly) {
+    const text = t('Read-only · held by another instance', '只读 · 由另一个实例写入') + (m.owner ? ' · ' + oneLine(m.owner) : '')
+    return { kind: m.busy ? 'spin' : 'muted', text }
+  }
+  if (m.phase === 'failed') return { kind: 'error', text: t('Pi exited: ', 'Pi 已退出：') + oneLine(m.error) + t(' · send a message to retry', ' · 发送消息以重试') }
+  if (m.compacting) return { kind: 'spin', text: t('Compacting context…', '正在压缩上下文…') }
+  const w = m.working
+  if (w?.active) return { kind: 'spin', text: workingText(w, now.value, true) }
+  if (tab.sending || m.busy || m.phase === 'starting') return { kind: 'spin', text: t('Working…', '运行中…') }
+  if (w?.present && timeOf(w.ended)) return { kind: 'done', text: workingText(w, timeOf(w.ended), true) }
+  return null
+})
+</script>
+
+<template>
+  <div v-if="line" class="shrink-0" :class="COLUMN_CLASS">
+    <div
+      class="flex min-h-7 min-w-0 items-center gap-2 pt-1 text-xs"
+      :class="line.kind === 'error' ? 'text-danger' : 'text-muted'"
+      data-testid="working"
+      :data-state="line.kind"
+      role="status"
+    >
+      <Spinner v-if="line.kind === 'spin'" class="shrink-0 text-accent" />
+      <Icon v-else-if="line.kind === 'done'" name="check" :size="13" class="shrink-0 text-success" />
+      <Icon v-else-if="line.kind === 'error'" name="alert" :size="13" class="shrink-0" />
+      <span class="min-w-0 truncate font-mono tabular-nums" :class="line.kind === 'spin' && 'mg-sweep'" :title="line.text">{{ line.text }}</span>
+    </div>
+  </div>
+</template>

@@ -27,6 +27,7 @@ internal/client     WebSocket 客户端库，不含界面
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json
 internal/archtest   依赖方向测试
 examples/           只依赖协议的示例客户端
+web/                浏览器客户端（Vue 3、Tailwind CSS；独立的 npm 工程，见 web/README.md）
 tests/              假 Pi、e2e-env.sh 沙箱、ptyshot（PTY 截图工具）
 ```
 
@@ -82,6 +83,25 @@ bin/ptyshot -w 110 -h 32 -- bin/mogu -- wait:1000 key:ctrl+n wait:1200 shot
 ```
 
 至少检查小终端（80×24）和大终端，并如实说明实际运行了哪些检查。
+
+### Web 客户端
+
+`web/` 是独立的 npm 工程（需要 Node 20.19 或更新版本）；构建 `mogu` 和 `mogud` 不需要 Node。CI 会在每次 push 和 pull request 时运行第一组命令。
+
+```sh
+cd web
+npm ci
+npm test                 # 单元测试，包括 src/protocol/types.ts 与 Go 源码的一致性检查
+npm run build            # 类型检查，然后构建静态站点
+```
+
+浏览器测试会自己启动带假 Pi 的沙箱 daemon。它们需要本机 Playwright 缓存里的 Chromium，且不会自动下载，所以不在 CI 中运行：
+
+```sh
+npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打印的沙箱目录里
+```
+
+修改协议时，必须在同一次改动中更新 `web/src/protocol/types.ts`；Go 侧的方法、事件、错误码或 JSON 字段在其中缺失时，`npm test` 会失败。
 
 ## 文档
 

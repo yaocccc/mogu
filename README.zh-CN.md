@@ -97,7 +97,7 @@ bin/mogud -- --thinking high
 
 以下是计划，不是时间表。详见 [docs/roadmap.zh-CN.md](docs/roadmap.zh-CN.md)。
 
-0. **更多客户端**：官方 WebUI、Android 等客户端。它们与第三方客户端地位相同、走同一份公开协议，你今天就可以自己写。
+0. **更多客户端**：官方 WebUI、Android 等客户端。它们与第三方客户端地位相同、走同一份公开协议，你今天就可以自己写。早期的浏览器客户端在 [web/](web/README.md)：从源码运行，目前只用假 Pi 测试过。
 1. **插件系统**：把 Worker、Codex Fastmode 等定制化对接迁移为插件；Dashboard 之类的内容也可以由插件提供。
 2. **更多 agent 后端**：在 Pi 之外接入 Codex、Claude、Antigravity 等。
 3. **多机部署**：daemon 部署在多台机器上，一个客户端同时连接多个 daemon。

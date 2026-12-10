@@ -1,0 +1,335 @@
+// Browser test of the transcript: messages, thinking, tool groups and cards,
+// summaries, images, the details page, following the end, and performance
+// with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { env, launch, open, send, serve, shot } from './helpers.mjs'
+
+let server
+let browser
+
+before(async () => {
+  server = await serve()
+  browser = await launch()
+})
+
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+// A second client of the sandbox daemon, for driving the session directly.
+class Wire {
+  constructor() {
+    this.next = 1
+    this.pending = new Map()
+  }
+  async connect() {
+    const url = new URL(env.url)
+    url.searchParams.set('token', env.token)
+    this.ws = new WebSocket(url)
+    await new Promise((resolve, reject) => {
+      this.ws.onopen = resolve
+      this.ws.onerror = reject
+    })
+    this.ws.onmessage = (e) => {
+      const f = JSON.parse(e.data)
+      if (f.id && this.pending.has(f.id)) {
+        const p = this.pending.get(f.id)
+        this.pending.delete(f.id)
+        if (f.error) p.reject(new Error(f.error.code + ': ' + f.error.message))
+        else p.resolve(f.result)
+      }
+    }
+  }
+  call(method, params) {
+    const id = this.next++
+    this.ws.send(JSON.stringify({ id, method, params }))
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }))
+  }
+  close() {
+    this.ws?.close()
+  }
+}
+
+// A 12×12 PNG (a purple gradient), base64.
+const PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAA90lEQVR42hXLIUJEIRQAwL3lP8hmMluxYsWKFStWrM+K2WxdhzBxbvfr73m/fvnhmy8++eCdN1554fG8JSEJSUhCEpKQhCQkIQlJSCdkIQtZyEIWspCFLGQhC1nIJxShCEUoQhGKUIQiFKEIRSgnVKEKVahCFapQhSpUoQpVqCc0oQlNaEITmtCEJjShCU1oJ3ShC13oQhe60IUudKELXegnDGEIQxjCEIYwhCEMYQhDGCdMYQpTmMIUpjCFKUxhClOYJyxhCUtYwhKWsIQlLGEJS1gnhBBCCCGEEEIIIYQQQghxwha2sIUtbGELW9jCFrawhX09nv8RcouARhB2DwAAAABJRU5ErkJggg=='
+
+const calls = /^\s*2\s*(calls|次调用)/
+
+test('transcript rendering, details, following and performance', async () => {
+  const wire = new Wire()
+  await wire.connect()
+  const { context, page, errors } = await open(browser, server.base)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.base })
+  const metrics = {}
+
+  // ---- a session with the fake Pi's initial history ----
+  const known = new Set((await wire.call('sessions.live', {})).sessions.map((s) => s.session))
+  await page.getByTestId('home').waitFor()
+  await send(page, 'hi')
+  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  let handle = ''
+  for (let i = 0; i < 50 && !handle; i++) {
+    handle = (await wire.call('sessions.live', {})).sessions.map((s) => s.session).find((s) => !known.has(s)) ?? ''
+    if (!handle) await page.waitForTimeout(100)
+  }
+  assert.ok(handle, 'no new session')
+
+  const transcript = page.getByTestId('transcript')
+  // Thinking is folded; it opens on click.
+  await transcript.getByTestId('thinking-toggle').first().click()
+  await transcript.getByText('THINKING_VISIBLE_MARKER').waitFor()
+  // The read and bash calls of one message form a folded group.
+  const group = transcript.locator('[data-testid="tool-group"][data-count="2"]').first()
+  assert.match(await group.getByTestId('tool-group-toggle').innerText(), calls)
+  assert.equal(await group.getByTestId('tool-card').count(), 0)
+  await group.getByTestId('tool-group-toggle').click()
+  assert.deepEqual(await group.getByTestId('tool-card').evaluateAll((els) => els.map((e) => e.dataset.tool + ':' + e.dataset.status)), ['read:done', 'bash:done'])
+  // The read card unfolds to the text it read.
+  await group.locator('[data-tool="read"]').getByTestId('tool-toggle').click()
+  await group.locator('[data-tool="read"] [data-testid="code-view"]', { hasText: 'TOOL_DEEP_LINE' }).waitFor()
+  await group.scrollIntoViewIfNeeded()
+  metrics.tools = await shot(page, 'transcript-tools')
+  // The compaction summary is one line until opened.
+  const summary = transcript.getByTestId('summary-toggle').first()
+  assert.match(await summary.innerText(), /COMPACTION_BOUNDARY/)
+  assert.equal(await transcript.getByText('HIDDEN_COMPACTION_BODY').count(), 0)
+  // Code blocks get a working Copy button.
+  const pre = transcript.locator('[data-testid="markdown"] pre', { hasText: 'SCROLL_LINE_0' }).first()
+  await pre.hover()
+  await pre.getByTestId('code-copy').click()
+  const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''))
+  assert.match(clip, /^SCROLL_LINE_0\nSCROLL_LINE_1\n/)
+  assert.ok(!clip.includes('Copy') && !clip.includes('复制'), 'the button label was copied')
+
+  // ---- a 300-line bash output ----
+  await send(page, '/mogu-big')
+  const big = transcript.locator('[data-testid="tool-card"][data-tool="bash"]', { hasText: 'fixture-big-output' }).last()
+  await big.locator('[data-testid="tool-status"]').waitFor({ timeout: 15000 })
+  await page.getByText('bash fixture done').waitFor({ timeout: 15000 })
+  // Every tool card starts folded to its one-line header.
+  assert.equal(await big.getAttribute('data-status'), 'done')
+  assert.equal(await big.getAttribute('data-open'), 'false')
+  assert.equal(await big.getByTestId('tool-body').count(), 0)
+  assert.match(await big.innerText(), /300 lines/)
+  await page.getByText('bash fixture done').waitFor()
+  await page.waitForTimeout(300)
+  metrics.lightDesktop = await shot(page, 'transcript-desktop-light')
+  // The details page shows the whole output.
+  let t0 = Date.now()
+  await big.getByTestId('tool-view').click()
+  const detail = page.getByTestId('tool-detail-output')
+  await detail.waitFor()
+  const detailText = await detail.innerText()
+  metrics.detailOpenMs = Date.now() - t0
+  assert.ok(detailText.startsWith('BIG_LINE_1\n') && detailText.trimEnd().endsWith('BIG_LINE_300'), 'details lost lines')
+  metrics.detail = await shot(page, 'transcript-detail')
+  await page.keyboard.press('Escape')
+  await detail.waitFor({ state: 'hidden' })
+  // Unfolding the card shows only a short preview: the last lines.
+  t0 = Date.now()
+  await big.getByTestId('tool-toggle').click()
+  await big.getByTestId('tool-body').getByText('BIG_LINE_300').waitFor()
+  metrics.bigUnfoldMs = Date.now() - t0
+  const preview = await big.getByTestId('tool-body').innerText()
+  assert.ok(!preview.includes('BIG_LINE_1\n') && /294 more lines/.test(preview), 'the preview is not short: ' + preview.slice(0, 200))
+  await big.getByTestId('tool-toggle').click()
+
+  // ---- a call left without a result ----
+  await send(page, '/mogu-incomplete')
+  await transcript.locator('[data-testid="tool-card"][data-status="interrupted"]').last().waitFor({ timeout: 15000 })
+
+  // ---- untrusted text stays text ----
+  await send(page, '<img src=x onerror="window.__xss=1"> **not bold** [x](javascript:window.__xss=2)')
+  await transcript.locator('[data-role="user"]', { hasText: '<img src=x' }).waitFor()
+  assert.equal(await page.evaluate(() => window.__xss), undefined)
+  assert.equal(await transcript.locator('img[src="x"]').count(), 0)
+  assert.equal(await transcript.locator('a[href^="javascript"]').count(), 0)
+
+  // ---- images: shown from data, opened large ----
+  await wire.call('session.prompt', { session: handle, text: 'IMAGE_MSG', images: [{ data: PNG, mimeType: 'image/png' }] })
+  const thumb = transcript.locator('[data-role="user"]', { hasText: 'IMAGE_MSG' }).getByTestId('image-thumb')
+  await thumb.waitFor({ timeout: 15000 })
+  assert.match((await thumb.locator('img').getAttribute('src')) ?? '', /^data:image\/png;base64,/)
+  await thumb.click()
+  await page.getByTestId('image-viewer').waitFor()
+  metrics.image = await shot(page, 'transcript-image')
+  await page.keyboard.press('Escape')
+  await page.getByTestId('image-viewer').waitFor({ state: 'hidden' })
+
+  // ---- 300+ messages ----
+  t0 = Date.now()
+  for (let i = 1; i <= 150; i++) await wire.call('session.prompt', { session: handle, text: 'BULK_' + i })
+  metrics.bulkSendMs = Date.now() - t0
+  // While following, the newest message is in view.
+  await transcript.getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
+  await page.waitForTimeout(400)
+  const atEnd = await transcript.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+  assert.ok(atEnd < 40, 'did not follow the end: ' + atEnd)
+  metrics.items = await page.evaluate(() => document.querySelectorAll('[data-role]').length)
+
+  // Opening the long session from scratch.
+  t0 = Date.now()
+  await page.reload()
+  await page.getByTestId('transcript').getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
+  metrics.reloadToLastMessageMs = Date.now() - t0
+  await page.waitForTimeout(500)
+  metrics.blocks = await page.evaluate(() => document.querySelectorAll('[data-testid="transcript"] [data-role]').length)
+
+  // Scrolling the whole conversation, one step per frame.
+  metrics.scroll = await page.evaluate(async () => {
+    const el = document.querySelector('[data-testid="transcript"]')
+    const steps = 120
+    const from = el.scrollTop
+    const deltas = []
+    let last = performance.now()
+    for (let i = 1; i <= steps; i++) {
+      await new Promise((r) => requestAnimationFrame(r))
+      const now = performance.now()
+      deltas.push(now - last)
+      last = now
+      el.scrollTop = from * (1 - i / steps)
+    }
+    deltas.sort((a, b) => a - b)
+    const avg = deltas.reduce((a, b) => a + b, 0) / deltas.length
+    return { from, avgFrameMs: +avg.toFixed(1), p95FrameMs: +deltas[Math.floor(deltas.length * 0.95)].toFixed(1), maxFrameMs: +deltas[deltas.length - 1].toFixed(1) }
+  })
+  assert.ok(metrics.scroll.p95FrameMs < 100, 'scrolling stalls: ' + JSON.stringify(metrics.scroll))
+
+  // ---- following: scrolling up stops it, "Latest" resumes ----
+  await transcript.hover()
+  await page.mouse.wheel(0, -600)
+  await page.getByTestId('latest').waitFor()
+  const top = await transcript.evaluate((el) => el.scrollTop)
+  await wire.call('session.prompt', { session: handle, text: 'AFTER_SCROLL' })
+  await page.waitForTimeout(800)
+  const still = await transcript.evaluate((el) => el.scrollTop)
+  assert.ok(Math.abs(still - top) < 4, `pulled to the end while reading (${top} → ${still})`)
+  assert.ok(await page.getByTestId('latest').isVisible())
+  await page.getByTestId('latest').click()
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="transcript"]')
+    return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30
+  })
+  await transcript.getByText('AFTER_SCROLL', { exact: true }).waitFor()
+  await page.getByTestId('latest').waitFor({ state: 'hidden' })
+  // Sending a message yourself returns to the end.
+  await transcript.hover()
+  await page.mouse.wheel(0, -900)
+  await page.getByTestId('latest').waitFor()
+  await send(page, 'BACK_DOWN')
+  await transcript.getByText('BACK_DOWN', { exact: true }).waitFor()
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="transcript"]')
+    return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30
+  })
+
+  // ---- themes and phone width ----
+  await page.waitForTimeout(300)
+  metrics.longDesktop = await shot(page, 'transcript-desktop-long')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  // Scroll to the big output for a representative dark screenshot.
+  await transcript.locator('[data-tool="bash"]', { hasText: 'fixture-big-output' }).last().scrollIntoViewIfNeeded()
+  await page.waitForTimeout(300)
+  metrics.darkDesktop = await shot(page, 'transcript-desktop-dark')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(300)
+  metrics.darkMobile = await shot(page, 'transcript-mobile-dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.getByTestId('latest').click().catch(() => {})
+  await page.waitForTimeout(300)
+  metrics.lightMobile = await shot(page, 'transcript-mobile-light')
+  // A wide code block scrolls inside itself, not the page.
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  assert.ok(overflow <= 0, 'page wider than a phone: ' + overflow)
+
+  assert.deepEqual(errors, [])
+  console.log('transcript metrics', JSON.stringify(metrics))
+  wire.close()
+  await context.close()
+})
+
+/** columns returns the edges of the message column and of the composer box. */
+async function columns(page) {
+  return page.evaluate(() => {
+    const box = (sel) => {
+      const r = document.querySelector(sel)?.getBoundingClientRect()
+      return r ? { left: r.left, right: r.right } : null
+    }
+    return { messages: box('[data-testid="transcript-column"]'), composer: box('[data-testid="composer-column"]'), working: box('[data-testid="working"]') }
+  })
+}
+
+function aligned(c, what) {
+  assert.ok(c.messages && c.composer, what + ': missing column ' + JSON.stringify(c))
+  assert.ok(Math.abs(c.messages.left - c.composer.left) <= 1 && Math.abs(c.messages.right - c.composer.right) <= 1, what + ': edges differ ' + JSON.stringify(c))
+}
+
+test('the composer lines up with the messages; the run state stays above it', async () => {
+  const { context, page, errors } = await open(browser, server.base)
+  const shots = []
+  const transcript = page.getByTestId('transcript')
+  await page.getByTestId('home').waitFor()
+  await send(page, 'hi')
+  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await send(page, '/mogu-big')
+  await page.getByText('bash fixture done').waitFor({ timeout: 15000 })
+  await page.waitForTimeout(300)
+  // The transcript overflows: its scroll bar is there.
+  assert.ok(await transcript.evaluate((el) => el.scrollHeight > el.clientHeight + 100), 'no overflow')
+
+  aligned(await columns(page), 'desktop')
+  // The idle run state is above the composer, in the same column.
+  const idle = await columns(page)
+  if (idle.working) assert.ok(Math.abs(idle.working.left - idle.composer.left) <= 1, 'run state not in the column ' + JSON.stringify(idle))
+  shots.push(await shot(page, 'layout-desktop'))
+
+  // With the details pane open.
+  const big = transcript.locator('[data-testid="tool-card"][data-tool="bash"]', { hasText: 'fixture-big-output' }).last()
+  await big.getByTestId('tool-view').click()
+  await page.getByTestId('tool-detail-output').waitFor()
+  await page.waitForTimeout(300)
+  aligned(await columns(page), 'details pane open')
+  shots.push(await shot(page, 'layout-desktop-details'))
+  await page.keyboard.press('Escape')
+  await page.getByTestId('tool-detail-output').waitFor({ state: 'hidden' })
+
+  // The run state does not scroll with the messages.
+  await send(page, '/mogu-slow')
+  const working = page.locator('[data-testid="working"][data-state="spin"]')
+  await working.waitFor({ timeout: 10000 })
+  await page.getByText('slow2').first().waitFor({ timeout: 10000 })
+  const before = await working.boundingBox()
+  const input = await page.getByTestId('composer-input').boundingBox()
+  assert.ok(before && input && before.y + before.height <= input.y, 'run state not above the input')
+  await transcript.hover()
+  await page.mouse.wheel(0, -800)
+  await page.getByTestId('latest').waitFor()
+  await page.waitForTimeout(200)
+  const after = await working.boundingBox()
+  assert.ok(after && Math.abs(after.y - before.y) < 1, `the run state moved: ${before.y} → ${after?.y}`)
+  aligned(await columns(page), 'while working')
+  shots.push(await shot(page, 'layout-desktop-working'))
+  await page.getByTestId('stop').click()
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
+
+  // A medium window and a phone, light and dark.
+  await page.setViewportSize({ width: 900, height: 800 })
+  await page.waitForTimeout(300)
+  aligned(await columns(page), '900 wide')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByTestId('latest').click().catch(() => {})
+  await page.waitForTimeout(400)
+  aligned(await columns(page), 'phone')
+  shots.push(await shot(page, 'layout-mobile-dark'))
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.waitForTimeout(200)
+  shots.push(await shot(page, 'layout-mobile-light'))
+
+  assert.deepEqual(errors, [])
+  console.log('screenshots', shots.join(' '))
+  await context.close()
+})

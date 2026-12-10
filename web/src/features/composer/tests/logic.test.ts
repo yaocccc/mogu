@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest'
+import { fileItems, fileRef, fileScope, fuzzyScore, mention, replaceRange, slashItems, slashQuery } from '../completion'
+import { mergeDraft, queued } from '../queue'
+import { codexFastLevels, fastRow, footerLabel, isOnline, previewLevels, shownSettings, sortLevels } from '../models'
+import { MAX_IMAGE_BYTES, dataURL, readImage, sniffType, totalBytes } from '../images'
+
+const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
+const blob = (bytes: Uint8Array, name = 'x.png', type = 'image/png') => Object.assign(new Blob([bytes as BlobPart], { type }), { name })
+
+describe('completion', () => {
+  it('finds a mention at any caret position without throwing (the TUI once crashed here)', () => {
+    const texts = ['', '@', 'a @b', 'a |@b'.replace('|', ''), '@src/x y', '中文 @文件', '👩‍💻@x', ' @ ', 'a@b']
+    for (const text of texts) {
+      for (let c = -2; c <= text.length + 2; c++) {
+        expect(() => mention(text, c)).not.toThrow()
+        const m = mention(text, c)
+        if (m) {
+          expect(text[m.start]).toBe('@')
+          expect(m.start).toBeLessThan(Math.min(Math.max(c, 0), text.length))
+        }
+      }
+      expect(() => mention(text, Number.NaN)).not.toThrow()
+    }
+    expect(mention('see @src/ma', 11)).toEqual({ start: 4, query: 'src/ma' })
+    expect(mention('see @src/ma', 4)).toBeNull() // caret just before "@"
+    expect(mention('a@b', 3)).toBeNull() // "@" inside a word is not a mention
+    expect(mention('@', 1)).toEqual({ start: 0, query: '' })
+  })
+
+  it('completes a command name only while the caret is in the first word', () => {
+    expect(slashQuery('/mo', 3)).toBe('mo')
+    expect(slashQuery('/model x', 2)).toBe('model')
+    expect(slashQuery('/model x', 7)).toBeNull()
+    expect(slashQuery('hi /x', 5)).toBeNull()
+    expect(slashQuery('/', 0)).toBeNull()
+    expect(slashQuery('/', 1)).toBe('')
+  })
+
+  it('ranks commands: exact, prefix, substring, fuzzy; ties keep client commands first', () => {
+    expect(fuzzyScore('model', 'model')).toBe(0)
+    expect(fuzzyScore('model', 'mo')).toBeLessThan(fuzzyScore('demo', 'mo') as number)
+    expect(fuzzyScore('demo', 'mo')).toBeLessThan(fuzzyScore('maxout', 'mo') as number)
+    expect(fuzzyScore('compact', 'cpt')).not.toBe(false)
+    expect(fuzzyScore('new', 'xyz')).toBe(false)
+    const items = slashItems(
+      [
+        { name: 'new', description: 'New', source: 'mogu', runnable: true },
+        { name: 'compact', description: 'Compact', args: '[instructions]', source: 'mogu' },
+        { name: 'new', description: 'dup from Pi', source: 'extension' },
+        { name: 'news', description: 'Pi command', source: 'prompt' },
+      ],
+      'new',
+    )
+    expect(items.map((i) => [i.label, i.source])).toEqual([
+      ['/new', 'mogu'],
+      ['/news', 'prompt'],
+    ])
+    expect(items[0]).toMatchObject({ insert: '/new ', runnable: true })
+    expect(slashItems([{ name: 'compact', description: 'Compact', args: '[i]' }], '')[0].detail).toBe('[i]  Compact')
+  })
+
+  it('quotes file references with spaces or quotes; directories keep completing', () => {
+    expect(fileRef('src/main.ts')).toBe('@src/main.ts ')
+    expect(fileRef('src/')).toBe('@src/')
+    expect(fileRef('my file.txt')).toBe('@"my file.txt" ')
+    expect(fileRef('a"b\\c')).toBe('@"a\\"b\\\\c" ')
+    const items = fileItems(['a.ts', 'dir/'], { file: 'file', dir: 'directory' })
+    expect(items).toEqual([
+      { insert: '@a.ts ', label: 'a.ts', detail: 'file', again: false },
+      { insert: '@dir/', label: 'dir/', detail: 'directory', again: true },
+    ])
+    expect(replaceRange('see @sr more', 4, 7, '@src/ ')).toEqual({ text: 'see @src/  more', caret: 10 })
+    expect(replaceRange('x', 5, 2, 'y')).toEqual({ text: 'xy', caret: 2 })
+  })
+})
+
+describe('file completion scope', () => {
+  it('uses the handle, else a draft directory, and never a saved session still opening', () => {
+    expect(fileScope({ session: 'h1', file: '/s/a.jsonl', cwd: '/w' }, '/p')).toEqual({ session: 'h1' })
+    expect(fileScope({ session: '', file: '', cwd: '/w' }, '/p')).toEqual({ session: '', cwd: '/w' })
+    expect(fileScope({ session: '', file: '', cwd: '' }, '/p')).toEqual({ session: '', cwd: '/p' })
+    expect(fileScope({ session: '', file: '', cwd: '' }, '')).toBeNull()
+    expect(fileScope({ session: '', file: '/s/a.jsonl', cwd: '/w' }, '/p')).toBeNull()
+    expect(fileScope(null, '/p')).toBeNull()
+  })
+})
+
+describe('queue', () => {
+  it('puts queued messages before the draft, steering first', () => {
+    expect(mergeDraft({ steering: ['s1'], followUp: ['f1', 'f2'] }, 'draft')).toBe('s1\n\nf1\n\nf2\n\ndraft')
+    expect(mergeDraft({}, 'draft')).toBe('draft')
+    expect(mergeDraft(null, '')).toBe('')
+    expect(queued({ steering: ['a', ' '], followUp: ['b'] })).toEqual(['a', 'b'])
+    expect(queued(null)).toEqual([])
+  })
+})
+
+describe('models', () => {
+  it('orders thinking levels from off to xhigh', () => {
+    expect(sortLevels(['high', 'zeta', 'off', 'medium', 'alpha', 'high'])).toEqual(['off', 'medium', 'high', 'alpha', 'zeta'])
+    expect(previewLevels([{ id: 'm', provider: 'p', levels: ['high', 'low'] }], { id: 'm', provider: 'p' })).toEqual(['low', 'high'])
+    expect(previewLevels([], { id: 'm' })).toEqual(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+  })
+
+  it('treats only a ready, live session as online', () => {
+    expect(isOnline({ session: 'h', phase: 'ready' }, 'live')).toBe(true)
+    expect(isOnline({ session: 'h', phase: 'ready' }, 'cold')).toBe(false)
+    expect(isOnline({ session: 'h', phase: 'subscribing' }, 'live')).toBe(false)
+    expect(isOnline({ session: '', phase: 'draft' }, undefined)).toBe(false)
+  })
+
+  it('shows staged choices first, then the session, then the preview', () => {
+    const preview = { current: { id: 'p1', provider: 'test' }, thinking: 'low' }
+    expect(shownSettings(null, preview, {})).toEqual({ model: preview.current, thinking: 'low' })
+    expect(shownSettings({ model: { id: 'm1', provider: 'x' }, thinking: 'high' }, preview, {})).toMatchObject({ model: { id: 'm1' }, thinking: 'high' })
+    expect(shownSettings(null, preview, { provider: 'test', modelId: 's1', thinking: 'off' })).toMatchObject({ model: { id: 's1', provider: 'test' }, thinking: 'off' })
+  })
+
+  it('shows Fastmode only for openai-codex with known levels', () => {
+    const daemonFast = { level: 'fast', levels: codexFastLevels }
+    expect(fastRow({ provider: 'test' }, daemonFast, false, undefined)).toBeNull()
+    expect(fastRow({ provider: 'openai-codex' }, null, false, undefined)).toBeNull()
+    expect(fastRow({ provider: 'openai-codex' }, daemonFast, false, undefined)).toEqual({ value: 'fast', levels: codexFastLevels })
+    // A running Pi reports its own mode; without the extension it has none.
+    expect(fastRow({ provider: 'openai-codex' }, daemonFast, true, 'ultrafast')).toEqual({ value: 'ultrafast', levels: codexFastLevels })
+    expect(fastRow({ provider: 'openai-codex' }, daemonFast, true, '')).toBeNull()
+    expect(fastRow({ provider: 'openai-codex' }, { level: 'weird', levels: ['weird'] }, false, undefined)).toBeNull()
+    expect(footerLabel({ model: { id: 'gpt' }, thinking: 'high' }, { value: 'fast', levels: codexFastLevels })).toBe('gpt(high) x2.5')
+    expect(footerLabel({ model: { id: 'gpt' }, thinking: '' }, { value: 'normal', levels: codexFastLevels })).toBe('gpt')
+    expect(footerLabel({ model: null, thinking: 'x' }, null)).toBe('')
+  })
+})
+
+describe('images', () => {
+  it('trusts the file content, not its name or type', async () => {
+    expect(sniffType(png)).toBe('image/png')
+    expect(sniffType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg')
+    expect(sniffType(new TextEncoder().encode('GIF89a...'))).toBe('image/gif')
+    expect(sniffType(new TextEncoder().encode('RIFF\0\0\0\0WEBPVP8 '))).toBe('image/webp')
+    expect(sniffType(new TextEncoder().encode('<svg onload=alert(1)>'))).toBe('')
+    const bad = await readImage(blob(new TextEncoder().encode('<svg/>'), 'x.png', 'image/png'), 0)
+    expect(bad).toEqual({ ok: false, reason: 'type' })
+    const good = await readImage(blob(png), 0)
+    expect(good.ok).toBe(true)
+    if (good.ok) {
+      expect(good.attachment).toMatchObject({ mimeType: 'image/png', size: png.length, name: 'x.png' })
+      expect(atob(good.attachment.data).length).toBe(png.length)
+      expect(dataURL(good.attachment)).toMatch(/^data:image\/png;base64,/)
+      expect(totalBytes([good.attachment, good.attachment])).toBe(png.length * 2)
+    }
+    expect(dataURL({ data: 'x', mimeType: 'image/svg+xml' })).toBe('')
+  })
+
+  it('limits attachments to 8 MiB in total', async () => {
+    expect(await readImage(blob(png), MAX_IMAGE_BYTES - 4)).toEqual({ ok: false, reason: 'size' })
+    expect((await readImage(blob(png), MAX_IMAGE_BYTES - png.length)).ok).toBe(true)
+  })
+})

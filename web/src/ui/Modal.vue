@@ -1,0 +1,59 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import Icon from './Icon.vue'
+import { t } from '@/lib/i18n'
+
+/**
+ * A centered dialog with a backdrop. Esc and the backdrop emit close (set
+ * :dismissable="false" for questions that need an answer).
+ */
+const props = withDefaults(defineProps<{ title?: string; width?: string; dismissable?: boolean }>(), { width: '32rem', dismissable: true })
+const emit = defineEmits<{ close: [] }>()
+const box = ref<HTMLElement | null>(null)
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && props.dismissable) {
+    e.stopPropagation()
+    emit('close')
+  }
+}
+onMounted(() => {
+  window.addEventListener('keydown', onKey, true)
+  const first = box.value?.querySelector<HTMLElement>('[autofocus], input, textarea, select, button:not([data-close])')
+  first?.focus()
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
+</script>
+
+<template>
+  <div class="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-6" @mousedown.self="dismissable && emit('close')">
+    <div
+      ref="box"
+      role="dialog"
+      aria-modal="true"
+      class="flex max-h-[90vh] w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-elevated shadow-pop sm:rounded-2xl"
+      :style="{ maxWidth: width }"
+    >
+      <header v-if="title || $slots.header" class="flex items-center gap-2 border-b border-line px-5 py-3.5">
+        <slot name="header">
+          <h2 class="min-w-0 flex-1 truncate text-[15px] font-semibold">{{ title }}</h2>
+        </slot>
+        <button
+          v-if="dismissable"
+          data-close
+          class="rounded-md p-1 text-muted hover:bg-hover hover:text-fg"
+          :title="t('Close', '关闭')"
+          @click="emit('close')"
+        >
+          <Icon name="x" />
+        </button>
+      </header>
+      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <slot />
+      </div>
+      <footer v-if="$slots.footer" class="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3">
+        <slot name="footer" />
+      </footer>
+    </div>
+  </div>
+</template>

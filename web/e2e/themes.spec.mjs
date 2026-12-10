@@ -1,0 +1,240 @@
+// Themes and scrollbars against the sandbox daemon (fake Pi): the compact
+// theme chooser in settings (preview, Cancel, Done, reload, "System" with its own light
+// and dark themes), /theme, one screenshot of the main screen per theme, and
+// the thin scrollbars of the transcript, the sidebar and a code block.
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { chromium } from 'playwright-core'
+import { env, launch, open, send, serve, shot } from './helpers.mjs'
+
+let server
+let browser
+
+before(async () => {
+  server = await serve()
+  browser = await launch()
+})
+
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+// Keep in step with src/styles/themes.ts.
+const THEMES = [
+  'light', 'dark', 'github-light', 'catppuccin-latte', 'solarized-light', 'gruvbox-light', 'rose-pine-dawn',
+  'tokyo-night', 'catppuccin-mocha', 'one-dark', 'github-dark', 'dracula', 'nord', 'gruvbox-dark', 'solarized-dark', 'rose-pine',
+]
+
+const html = (page) => page.evaluate(() => ({ theme: document.documentElement.dataset.theme, palette: document.documentElement.dataset.palette }))
+
+async function until(fn, ms, what) {
+  const end = Date.now() + ms
+  for (;;) {
+    if (await fn()) return
+    if (Date.now() > end) throw new Error('timed out: ' + what)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+async function useTheme(page, id) {
+  await send(page, '/theme ' + id)
+  await until(async () => (await html(page)).palette === id, 5000, 'palette ' + id)
+  await page.waitForTimeout(350) // let color transitions finish before a screenshot
+}
+
+async function openSettings(page) {
+  await send(page, '/setting appearance')
+  const grid = page.getByTestId('theme-grid')
+  await grid.waitFor({ timeout: 5000 })
+  return grid
+}
+
+/** chat sends a message and waits for the fixture reply. */
+async function chat(page, text) {
+  await send(page, text)
+  await page.locator('[data-role="user"]', { hasText: text }).first().waitFor({ timeout: 15000 })
+  await page.getByTestId('transcript').getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+}
+
+/** appearanceFits: the whole Appearance section is visible in the dialog without scrolling. */
+async function appearanceFits(page) {
+  return page.locator('[data-section="appearance"]').evaluate((sec) => {
+    let box = sec.parentElement
+    while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement
+    const r = sec.getBoundingClientRect()
+    const v = box ? box.getBoundingClientRect() : { top: 0, bottom: innerHeight }
+    return { ok: r.top >= v.top - 1 && r.bottom <= v.bottom + 1, top: r.top, bottom: r.bottom, viewTop: v.top, viewBottom: v.bottom }
+  })
+}
+
+test('the theme chooser is compact, previews, rolls back on Cancel, saves on Done, and System follows the OS', async () => {
+  const { context, page, errors } = await open(browser, server.base)
+  assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
+
+  let grid = await openSettings(page)
+  // Compact: the whole chooser stays short (it was 586px as a card grid)
+  // and the Appearance section fits in the dialog at 1440×900.
+  const size = await grid.boundingBox()
+  console.log('theme chooser height', Math.round(size.height))
+  assert.ok(size.height <= 400, 'theme chooser is ' + size.height + 'px tall')
+  // Every theme is laid out: the list has no scrolling of its own.
+  const list = await page.getByTestId('theme-list').evaluate((el) => ({ over: el.scrollHeight - el.clientHeight, flow: getComputedStyle(el).overflowY }))
+  assert.ok(list.over <= 0 && list.flow === 'visible', 'theme list scrolls: ' + JSON.stringify(list))
+  // Four to a row, no group headings, and no name is cut.
+  const cells = await page.getByTestId('theme-list').locator('[role="radio"]').evaluateAll((els) => els.map((el) => {
+    const r = el.getBoundingClientRect()
+    const n = el.querySelector('[data-testid="theme-name"]')
+    return { top: Math.round(r.top), cut: n.scrollWidth - n.clientWidth }
+  }))
+  assert.equal(cells.filter((c) => c.top === cells[0].top).length, 4, 'four themes per row')
+  assert.ok(cells.every((c) => c.cut <= 0), 'a theme name is cut: ' + JSON.stringify(cells))
+  assert.equal(await page.getByTestId('theme-list').locator('[role="group"]').count(), 0, 'no light/dark groups')
+  const fits = await appearanceFits(page)
+  assert.ok(fits.ok, 'appearance needs scrolling: ' + JSON.stringify(fits))
+  assert.equal(await grid.getByRole('radio').count(), THEMES.length + 1)
+  // One tab stop; arrow keys move and apply, Cancel still rolls back.
+  assert.equal(await grid.locator('[role="radio"][tabindex="0"]').count(), 1)
+  await grid.locator('[data-theme-option="system"]').focus()
+  await page.keyboard.press('ArrowRight')
+  assert.deepEqual(await html(page), { theme: 'light', palette: 'light' })
+  await page.keyboard.press('End')
+  assert.deepEqual(await html(page), { theme: THEMES[THEMES.length - 1], palette: THEMES[THEMES.length - 1] })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-theme-option')), THEMES[THEMES.length - 1])
+  await page.keyboard.press('Home')
+  assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
+  // Pointing at a theme never changes the colours; only a click or the keys do.
+  await grid.locator('[data-theme-option="gruvbox-light"]').hover()
+  await page.waitForTimeout(400)
+  assert.deepEqual(await html(page), { theme: 'system', palette: 'light' }, 'hover must not preview')
+  await page.mouse.move(5, 5)
+  for (const id of THEMES) assert.equal(await grid.locator(`[data-theme-option="${id}"] [data-palette="${id}"]`).count(), 1, 'swatch ' + id)
+  await grid.locator('[data-theme-option="nord"]').click()
+  assert.deepEqual(await html(page), { theme: 'nord', palette: 'nord' })
+  await page.waitForTimeout(350)
+  assert.equal(await grid.locator('[data-theme-option="nord"]').getAttribute('aria-checked'), 'true')
+  const nordGrid = await shot(page, 'themes-settings-nord')
+  await page.getByTestId('settings-cancel').click()
+  assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
+
+  grid = await openSettings(page)
+  const lightGrid = await shot(page, 'themes-settings-light')
+  await grid.locator('[data-theme-option="dracula"]').click()
+  await page.getByTestId('settings-done').click()
+  await page.reload()
+  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
+  assert.deepEqual(await html(page), { theme: 'dracula', palette: 'dracula' })
+
+  // /theme by name, and the list.
+  await useTheme(page, 'tokyo-night')
+  await send(page, '/theme Rosé Pine Dawn')
+  await until(async () => (await html(page)).palette === 'rose-pine-dawn', 5000, 'by name')
+  await send(page, '/theme list')
+  const toast = page.getByTestId('toasts').getByText(/catppuccin-mocha/)
+  await toast.waitFor({ timeout: 5000 })
+  assert.match(await toast.innerText(), /solarized-dark/)
+
+  // System, with its own light and dark themes.
+  grid = await openSettings(page)
+  await grid.locator('[data-theme-option="system"]').click()
+  await page.getByTestId('system-light').selectOption('github-light')
+  await page.getByTestId('system-dark').selectOption('gruvbox-dark')
+  assert.deepEqual(await html(page), { theme: 'system', palette: 'github-light' })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await until(async () => (await html(page)).palette === 'gruvbox-dark', 5000, 'OS dark')
+  await page.waitForTimeout(350)
+  const systemDark = await shot(page, 'themes-settings-system-dark')
+  await page.getByTestId('settings-done').click()
+  await page.reload()
+  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
+  assert.deepEqual(await html(page), { theme: 'system', palette: 'gruvbox-dark' })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await until(async () => (await html(page)).palette === 'github-light', 5000, 'OS light')
+
+  // Phone: two columns of chips, touch targets at least 36px tall, no sideways overflow.
+  await page.setViewportSize({ width: 390, height: 844 })
+  grid = await openSettings(page)
+  await grid.locator('[data-theme-option="catppuccin-mocha"]').scrollIntoViewIfNeeded()
+  const box = await page.getByTestId('settings').evaluate((el) => ({ scroll: el.scrollWidth - el.clientWidth }))
+  assert.ok(box.scroll <= 0, 'settings overflow sideways on a phone')
+  const heights = await grid.locator('[role="radio"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
+  assert.ok(heights.every((h) => h >= 36), 'touch targets: ' + heights.join(','))
+  const phoneSize = await grid.boundingBox()
+  console.log('theme chooser height on a phone', Math.round(phoneSize.height))
+  assert.ok(phoneSize.height <= 560, 'phone theme chooser is ' + phoneSize.height + 'px tall')
+  const phoneLight = await shot(page, 'themes-settings-phone-light')
+  await grid.locator('[data-theme-option="catppuccin-mocha"]').click()
+  await page.waitForTimeout(350)
+  const phone = await shot(page, 'themes-settings-phone-mocha')
+  await page.getByTestId('settings-cancel').click()
+  assert.deepEqual(errors, [])
+  console.log('screenshots', lightGrid, nordGrid, systemDark, phoneLight, phone)
+  await context.close()
+})
+
+test('every theme: the main screen', async () => {
+  const { context, page, errors } = await open(browser, server.base)
+  await chat(page, 'theme tour')
+  const backgrounds = new Set()
+  for (const id of THEMES) {
+    await useTheme(page, id)
+    const look = await page.evaluate(() => {
+      const s = getComputedStyle(document.documentElement)
+      return { bg: getComputedStyle(document.body).backgroundColor, hl: s.getPropertyValue('--mg-hl-keyword').trim(), scroll: s.getPropertyValue('--mg-scroll').trim() }
+    })
+    assert.ok(look.hl && look.scroll, id + ' tokens')
+    backgrounds.add(look.bg)
+    await shot(page, 'theme-' + id)
+  }
+  assert.equal(backgrounds.size, THEMES.length, 'each theme has its own background')
+  assert.deepEqual(errors, [])
+  console.log('screenshots', join(env.shots, 'theme-*.png'))
+  await context.close()
+})
+
+test('thin scrollbars: transcript, sidebar and a code block, light and dark, phone', async () => {
+  // Headless Chromium hides scrollbars by default; show them here.
+  const visible = await chromium.launch({ headless: true, executablePath: process.env.MOGU_CHROMIUM || undefined, ignoreDefaultArgs: ['--hide-scrollbars'] })
+  after(() => visible.close())
+  const { context, page, errors } = await open(visible, server.base, { width: 1280, height: 480 })
+  for (let i = 1; i <= 10; i++) {
+    if (i > 1) await page.getByTestId('new-session').first().click()
+    await chat(page, 'scroll ' + i)
+  }
+  // The fixture conversation has a code block; give it a line too long to
+  // fit (DOM only, for the picture) and scroll it a little sideways.
+  const pre = page.getByTestId('transcript').locator('.md pre').first()
+  await pre.evaluate((el) => {
+    const code = el.querySelector('code')
+    if (code) code.textContent = 'short line\n' + 'a_long_line_that_needs_scrolling '.repeat(12) + '\nend'
+    el.scrollLeft = 160
+    el.scrollIntoView({ block: 'center' })
+  })
+  const sizes = await page.evaluate(() => {
+    const transcript = document.querySelector('[data-testid="transcript"]')
+    const list = [...document.querySelectorAll('[data-testid="sidebar"] *')].find((el) => el.scrollHeight > el.clientHeight + 4 && getComputedStyle(el).overflowY === 'auto')
+    const code = document.querySelector('[data-testid="transcript"] .md pre')
+    return {
+      transcript: transcript.offsetWidth - transcript.clientWidth,
+      sidebar: list ? list.offsetWidth - list.clientWidth : -1,
+      code: code.offsetHeight - code.clientHeight - (parseFloat(getComputedStyle(code).borderTopWidth) + parseFloat(getComputedStyle(code).borderBottomWidth)),
+    }
+  })
+  assert.deepEqual(sizes, { transcript: 8, sidebar: 8, code: 8 }, 'scrollbars are 8px (a 6px thumb)')
+  const shots = []
+  for (const theme of ['light', 'dark', 'nord', 'gruvbox-light']) {
+    await useTheme(page, theme)
+    shots.push(await shot(page, 'scrollbars-' + theme))
+    if (env.shots) await pre.screenshot({ path: join(env.shots, 'scrollbars-code-' + theme + '.png') })
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (const theme of ['light', 'dark']) {
+    await useTheme(page, theme)
+    shots.push(await shot(page, 'scrollbars-phone-' + theme))
+  }
+  assert.deepEqual(errors, [])
+  console.log('screenshots', ...shots)
+  await context.close()
+})
+

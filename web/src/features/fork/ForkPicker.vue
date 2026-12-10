@@ -1,0 +1,56 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { getTab } from '@/stores/sessions'
+import { oneLine, truncate } from '@/lib/format'
+import { t } from '@/lib/i18n'
+import { ListBox, Modal } from '@/ui'
+import { forkChoices, requestFork, type ForkChoice } from './fork'
+
+/** /fork: the session's turns, newest first; choosing one forks it into a new tab. */
+const props = defineProps<{ tabId: string; session: string }>()
+const emit = defineEmits<{ close: [] }>()
+const filter = ref('')
+const list = ref<{ onKey: (e: KeyboardEvent) => boolean } | null>(null)
+const tab = computed(() => getTab(props.tabId))
+const all = computed(() => forkChoices(tab.value?.snapshot?.items ?? []))
+const choices = computed(() => {
+  const q = filter.value.trim().toLowerCase()
+  return q ? all.value.filter((c) => c.text.toLowerCase().includes(q) || c.reply.toLowerCase().includes(q)) : all.value
+})
+
+function choose(c: ForkChoice) {
+  const cur = tab.value
+  emit('close')
+  // The tab may have been closed or re-bound while the list was open.
+  if (cur && cur.session === props.session) void requestFork(cur, c.id)
+}
+function onKey(e: KeyboardEvent) {
+  list.value?.onKey(e)
+}
+</script>
+
+<template>
+  <Modal :title="t('Fork from a turn', '从某一轮分叉')" width="36rem" @close="emit('close')">
+    <input
+      v-model="filter"
+      autofocus
+      class="mb-2 w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
+      :placeholder="t('Filter turns…', '筛选轮次…')"
+      data-testid="fork-filter"
+      @keydown="onKey"
+    />
+    <ListBox ref="list" :items="choices" max-height="22rem" :empty="t('No matching turn', '没有匹配的轮次')" data-testid="fork-list" @choose="choose" @cancel="emit('close')">
+      <template #default="{ item }">
+        <div class="min-w-0" data-testid="fork-choice">
+          <div class="truncate">
+            <span class="mr-1.5 text-xs text-dim">{{ t('Turn ' + item.turn, '第 ' + item.turn + ' 轮') }}</span>{{ oneLine(item.text) || t('(no text)', '（无文本）') }}
+          </div>
+          <div class="truncate text-xs text-muted">{{ item.reply ? t('Reply: ', '回复：') + truncate(oneLine(item.reply), 160) : t('Reply: (no text)', '回复：（无文本）') }}</div>
+        </div>
+      </template>
+    </ListBox>
+    <template #footer>
+      <span class="mr-auto text-xs text-dim">{{ t('Enter fork into a new tab · Esc close', 'Enter 分叉到新标签 · Esc 关闭') }}</span>
+    </template>
+  </Modal>
+</template>

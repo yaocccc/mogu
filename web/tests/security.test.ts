@@ -1,0 +1,99 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+// Source guards: untrusted text (model replies, tool output, names, notices)
+// reaches the DOM as HTML only through the sanitizing renderers of
+// src/lib/markdown.ts. Everything else is interpolated as plain text.
+
+const SRC = join(__dirname, '..', 'src')
+
+function files(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name)
+    if (statSync(path).isDirectory()) files(path, out)
+    else if (/\.(vue|ts)$/.test(name) && !/\.test\.ts$/.test(name)) out.push(path)
+  }
+  return out
+}
+
+const sources = files(SRC).map((path) => ({ path: relative(SRC, path), text: readFileSync(path, 'utf8') }))
+
+/**
+ * Every v-html: the file and the expression it binds, and the sanitizing
+ * renderers its `html` value may come from.
+ */
+const ALLOWED_V_HTML: Record<string, { expr: string; renderers: string[] }> = {
+  'ui/Markdown.vue': { expr: 'html', renderers: ['renderMarkdown', 'cachedMarkdown'] },
+  'features/tools/CodeView.vue': { expr: 'html', renderers: ['renderCode'] },
+}
+
+describe('HTML sinks', () => {
+  it('uses v-html only in the allowed places, bound to sanitized output', () => {
+    const found: Record<string, string[]> = {}
+    for (const f of sources) {
+      for (const m of f.text.matchAll(/v-html="([^"]*)"/g)) (found[f.path] ??= []).push(m[1])
+    }
+    expect(Object.keys(found).sort()).toEqual(Object.keys(ALLOWED_V_HTML).sort())
+    for (const [path, exprs] of Object.entries(found)) {
+      const rule = ALLOWED_V_HTML[path]
+      expect(exprs, path).toEqual([rule.expr])
+      const file = sources.find((f) => f.path === path)!.text
+      const text = file.slice(0, file.indexOf('</script>')) // the script, not the template
+      // Every value the bound name gets comes straight from an allowed renderer.
+      const values: string[] = []
+      for (const m of text.matchAll(/\bhtml(?:\.value)?\s*=(?!=)\s*([^\n]+)/g)) {
+        const rhs = m[1].trim()
+        if (rhs === "ref('')") continue
+        if (rhs.startsWith('computed(')) {
+          const body = text.slice(m.index!, text.indexOf('\n})', m.index!))
+          const returns = [...body.matchAll(/return ([^\n]+)/g)].map((r) => r[1])
+          values.push(...(returns.length ? returns : [rhs]))
+        } else values.push(rhs)
+      }
+      expect(values.length, path + ': no assignment found').toBeGreaterThan(0)
+      // A conditional value needs a renderer in each branch.
+      const branches = values.flatMap((v) => (v.includes(' ? ') ? v.slice(v.indexOf(' ? ') + 3).split(' : ') : [v]))
+      for (const v of branches) expect(rule.renderers.some((r) => v.includes(r + '(')), path + ': ' + v).toBe(true)
+    }
+  })
+
+  it('never writes HTML strings into the DOM directly', () => {
+    const bad: string[] = []
+    for (const f of sources) {
+      for (const re of [/\.innerHTML\s*=/, /\.outerHTML\s*=/, /insertAdjacentHTML\(/, /document\.write\(/, /\beval\(/, /new Function\(/]) {
+        if (re.test(f.text)) bad.push(f.path + ' ' + re)
+      }
+    }
+    expect(bad).toEqual([])
+  })
+
+  it('makes no network requests besides the daemon WebSocket and its /healthz probe', () => {
+    const bad: string[] = []
+    for (const f of sources) {
+      for (const re of [/\bfetch\b/, /XMLHttpRequest/, /navigator\.sendBeacon/, /new EventSource\(/, /new WebSocket\(/]) {
+        // Only the protocol client opens the WebSocket and asks /healthz.
+        if (re.test(f.text) && f.path !== 'protocol/client.ts') bad.push(f.path + ' ' + re)
+      }
+    }
+    expect(bad).toEqual([])
+    // The one HTTP request: no credentials, no referrer, its answer never read.
+    const client = sources.find((f) => f.path === 'protocol/client.ts')!.text
+    const probe = client.slice(client.indexOf('export async function reachable'))
+    const body = probe.slice(0, probe.indexOf('\n}\n'))
+    expect(body).toMatch(/mode: 'no-cors'/)
+    expect(body).toMatch(/credentials: 'omit'/)
+    expect(body).toMatch(/referrerPolicy: 'no-referrer'/)
+    expect(body).not.toMatch(/token/i)
+    expect(client.match(/\bfetch\b/g)?.length ?? 0).toBeLessThanOrEqual(2) // the parameter type and its default
+  })
+
+  it('keeps every Markdown renderer behind the sanitizer', () => {
+    const md = sources.find((f) => f.path === 'lib/markdown.ts')!.text
+    expect(md).toMatch(/html:\s*false/)
+    for (const fn of ['renderMarkdown', 'renderCode']) {
+      const body = md.slice(md.indexOf('export function ' + fn))
+      expect(body.slice(0, body.indexOf('\n}\n')), fn).toContain('sanitizeHTML(')
+    }
+  })
+})

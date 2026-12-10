@@ -1,0 +1,316 @@
+// Dashboard, settings and help against the sandbox daemon (fake Pi).
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { launch, open, send, serve, shot } from './helpers.mjs'
+
+let server
+let browser
+
+before(async () => {
+  server = await serve()
+  browser = await launch()
+})
+
+after(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'plan-usage', 'keyboard-shortcuts']
+
+/** openSettings opens /setting through the composer (or the sidebar button). */
+async function openSettings(page) {
+  await send(page, '/setting')
+  const dialog = page.getByTestId('settings')
+  try {
+    await dialog.waitFor({ timeout: 3000 })
+  } catch {
+    await page.getByTestId('open-settings').first().click()
+    await dialog.waitFor()
+  }
+  return dialog
+}
+
+/** welcome waits for the dashboard heading. */
+function welcome(page, text) {
+  return page.getByTestId('dashboard-welcome').filter({ hasText: text }).waitFor()
+}
+
+async function columns(page) {
+  return page.getByTestId('dashboard-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').filter(Boolean).length)
+}
+
+test('the empty tab shows the dashboard with live history, and leaves it after the first message', async () => {
+  const { context, page, errors } = await open(browser, server.base)
+  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
+  for (const id of WIDGETS) assert.ok(await page.getByTestId('widget-' + id).isVisible(), id + ' missing')
+  // The daemon's first snapshot arrives through dashboard.subscribe.
+  await page.getByTestId('widget-today').getByText('Sessions').waitFor({ timeout: 20000 })
+  assert.ok((await page.locator('[data-testid="heatmap"] [data-day]').count()) > 150, 'heatmap cells')
+  await page.getByTestId('widget-worktree').getByText(/Not a worktree|clean|changed/).waitFor({ timeout: 10000 })
+  await page.getByTestId('widget-plan-usage').getByText('No plan usage available').waitFor()
+  // Hovering a day names its date and turns.
+  const cells = page.locator('[data-testid="heatmap"] [data-day]')
+  const last = cells.nth((await cells.count()) - 1)
+  const day = await last.getAttribute('data-day')
+  await last.hover()
+  const tip = page.getByTestId('heatmap-tooltip')
+  await tip.waitFor()
+  assert.match(await tip.innerText(), new RegExp(day + '.*turn'))
+  assert.ok((await columns(page)) >= 2, 'wide screens use several columns')
+  const desktop = await shot(page, 'dashboard-desktop-light')
+
+  await send(page, 'hi')
+  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  assert.equal(await page.getByTestId('dashboard').count(), 0, 'the dashboard stays after the first message')
+  await page.getByTestId('new-session').first().click()
+  await page.getByTestId('dashboard').waitFor()
+
+  // Help lists the web keys and the registered commands.
+  await send(page, '/help')
+  const help = page.getByTestId('help')
+  await help.waitFor()
+  const helpText = await help.innerText()
+  for (const s of ['Shift+Enter', '/setting', '/dashboard', '/theme', '/language', '/help']) assert.ok(helpText.includes(s), 'help lacks ' + s)
+  await page.keyboard.press('Escape')
+  await help.waitFor({ state: 'hidden' })
+  assert.deepEqual(errors, [])
+  console.log('screenshot', desktop)
+  await context.close()
+})
+
+test('language and theme apply at once, survive a reload, and Cancel rolls back', async () => {
+  const { context, page, errors } = await open(browser, server.base)
+  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
+  let dialog = await openSettings(page)
+  await dialog.getByRole('radio', { name: '简体中文' }).click()
+  await welcome(page, '安静的工作空间。') // previewed behind the dialog
+  await dialog.getByRole('radio', { name: 'Mogu Dark', exact: true }).click()
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  // Hide a widget and move Plan usage to the top.
+  const section = page.getByTestId('settings-dashboard')
+  await section.locator('[data-widget="token-usage"] input[type="checkbox"]').uncheck()
+  const up = section.locator('[data-widget="plan-usage"] [data-testid="move-up"]')
+  while (await up.isEnabled()) await up.click()
+  await page.getByTestId('settings-done').click()
+  await dialog.waitFor({ state: 'hidden' })
+
+  await page.reload()
+  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  await welcome(page, '安静的工作空间。')
+  assert.equal(await page.getByTestId('widget-token-usage').count(), 0)
+  const first = await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid')
+  assert.equal(first, 'widget-plan-usage')
+  await page.getByTestId('widget-today').getByText('会话').waitFor({ timeout: 20000 })
+  const dark = await shot(page, 'dashboard-desktop-dark')
+
+  // Cancel restores what was there when the dialog opened.
+  dialog = await openSettings(page)
+  await dialog.getByRole('radio', { name: 'English' }).click()
+  // Exact: other themes are named "GitHub Light", "Solarized Light" …
+  await dialog.getByRole('radio', { name: 'Mogu Light', exact: true }).click()
+  await welcome(page, 'A quiet place to work.')
+  await page.getByTestId('settings-cancel').click()
+  await welcome(page, '安静的工作空间。')
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  await page.reload()
+  await welcome(page, '安静的工作空间。')
+
+  // /language and /theme with arguments.
+  await send(page, '/language en')
+  await welcome(page, 'A quiet place to work.')
+  await send(page, '/theme light')
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
+  assert.deepEqual(errors, [])
+  console.log('screenshot', dark)
+  await context.close()
+})
+
+test('phone width: one column, light and dark', async () => {
+  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
+  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
+  await page.getByTestId('widget-today').getByText('Sessions').waitFor({ timeout: 20000 })
+  assert.equal(await columns(page), 1)
+  const overflow = await page.getByTestId('home').evaluate((el) => el.scrollWidth - el.clientWidth)
+  assert.ok(overflow <= 0, 'horizontal overflow: ' + overflow)
+  const light = await shot(page, 'dashboard-mobile-light')
+  await send(page, '/theme dark')
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  await page.getByTestId('home').evaluate((el) => el.scrollTo(0, 600))
+  const dark = await shot(page, 'dashboard-mobile-dark')
+  assert.deepEqual(errors, [])
+  console.log('screenshots', light, dark)
+  await context.close()
+})
+
+/** order reads the settings list's widget order. */
+function order(section) {
+  return section.locator('[data-widget]').evaluateAll((els) => els.map((el) => el.getAttribute('data-widget')))
+}
+
+/** centre of an element's box. */
+async function centre(loc) {
+  const b = await loc.boundingBox()
+  return { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+}
+
+test('settings: drag widgets to reorder with mouse and touch; Esc and Cancel undo', async () => {
+  const { context, page, errors } = await open(browser, server.base)
+  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
+  let dialog = await openSettings(page)
+  const section = page.getByTestId('settings-dashboard')
+  await section.scrollIntoViewIfNeeded()
+  assert.deepEqual(await order(section), WIDGETS)
+  const grip = (id) => section.locator(`[data-widget="${id}"] [data-testid="drag-handle"]`)
+
+  // Mouse: drag Plan usage above Today; mid-drag the row floats and a slot shows.
+  const from = await centre(grip('plan-usage'))
+  const to = await centre(section.locator('[data-widget="today"]'))
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  for (let i = 1; i <= 12; i++) await page.mouse.move(from.x, from.y + ((to.y - 8 - from.y) * i) / 12)
+  assert.equal(await section.locator('[data-dragging="true"]').getAttribute('data-widget'), 'plan-usage')
+  assert.equal(await page.getByTestId('drop-slot').count(), 1)
+  const selected = await page.evaluate(() => String(window.getSelection()))
+  assert.equal(selected, '', 'text got selected while dragging')
+  await page.waitForTimeout(250) // let the other rows finish moving
+  const midDrag = await shot(page, 'dashboard-drag-desktop-light')
+  await page.mouse.up()
+  const moved = await order(section)
+  assert.deepEqual(moved.slice(0, 3), ['activity', 'plan-usage', 'today'])
+  // The dashboard behind the dialog follows at once.
+  const first = await page.locator('[data-testid^="widget-"]').nth(1).getAttribute('data-testid')
+  assert.equal(first, 'widget-plan-usage')
+
+  // Esc cancels a drag in progress; the dialog stays open.
+  const a = await centre(grip('activity'))
+  await page.mouse.move(a.x, a.y)
+  await page.mouse.down()
+  for (let i = 1; i <= 8; i++) await page.mouse.move(a.x, a.y + i * 20)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  assert.deepEqual(await order(section), moved)
+  assert.ok(await dialog.isVisible(), 'Esc during a drag closed the settings')
+
+  // Touch (real touch events through CDP): move Shortcuts to the top.
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  const s = await centre(grip('keyboard-shortcuts'))
+  const top = await centre(section.locator('[data-widget="activity"]'))
+  const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: s.x, y }] })
+  await touch('touchStart', s.y)
+  for (let i = 1; i <= 20; i++) await touch('touchMove', s.y + ((top.y - 10 - s.y) * i) / 20)
+  await touch('touchEnd')
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  const touched = await order(section)
+  assert.equal(touched[0], 'keyboard-shortcuts', 'touch drag: ' + touched.join(','))
+
+  // Keyboard on the grip still works.
+  await grip('activity').focus()
+  await page.keyboard.press('Alt+ArrowDown')
+  assert.equal((await order(section)).indexOf('activity'), 2)
+  assert.match(await section.getByTestId('order-status').textContent(), /position 3/)
+
+  // Cancel rolls everything back.
+  await page.getByTestId('settings-cancel').click()
+  await dialog.waitFor({ state: 'hidden' })
+  dialog = await openSettings(page)
+  await page.getByTestId('settings-dashboard').locator('[data-widget]').first().waitFor()
+  assert.deepEqual(await order(page.getByTestId('settings-dashboard')), WIDGETS)
+
+  // Drag again, Done, reload: the order is kept.
+  const s2 = page.getByTestId('settings-dashboard')
+  await s2.scrollIntoViewIfNeeded()
+  const g = await centre(s2.locator('[data-widget="weekly-activity"] [data-testid="drag-handle"]'))
+  const t = await centre(s2.locator('[data-widget="activity"]'))
+  await page.mouse.move(g.x, g.y)
+  await page.mouse.down()
+  for (let i = 1; i <= 15; i++) await page.mouse.move(g.x, g.y + ((t.y - 8 - g.y) * i) / 15)
+  await page.mouse.up()
+  assert.equal((await order(s2))[0], 'weekly-activity')
+  await page.getByTestId('settings-done').click()
+  await dialog.waitFor({ state: 'hidden' })
+  await page.reload()
+  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
+  assert.equal(await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid'), 'widget-weekly-activity')
+  dialog = await openSettings(page)
+  await page.getByTestId('settings-dashboard').locator('[data-widget]').first().waitFor()
+  assert.equal((await order(page.getByTestId('settings-dashboard')))[0], 'weekly-activity')
+
+  // Dark theme and a phone, mid-drag.
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = 'dark'
+    document.documentElement.dataset.palette = 'dark'
+  })
+  const s3 = page.getByTestId('settings-dashboard')
+  await s3.scrollIntoViewIfNeeded()
+  const d = await centre(s3.locator('[data-widget="today"] [data-testid="drag-handle"]'))
+  await page.mouse.move(d.x, d.y)
+  await page.mouse.down()
+  for (let i = 1; i <= 6; i++) await page.mouse.move(d.x, d.y + i * 12)
+  await page.waitForTimeout(250) // let the other rows finish moving
+  const darkShot = await shot(page, 'dashboard-drag-desktop-dark')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await page.getByTestId('settings-cancel').click()
+  assert.deepEqual(errors, [])
+  console.log('screenshots', midDrag, darkShot)
+  await context.close()
+})
+
+test('settings on a phone: drag by touch, auto-scroll near the edge', async () => {
+  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
+  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
+  // The first Enter may only accept the "/" completion.
+  await send(page, '/setting')
+  const settings = page.getByTestId('settings')
+  if (!(await settings.isVisible())) await page.getByTestId('composer-input').press('Enter')
+  await settings.waitFor({ timeout: 15000 })
+  const section = page.getByTestId('settings-dashboard')
+  await section.locator('[data-widget]').first().waitFor()
+  const grip = section.locator('[data-widget="keyboard-shortcuts"] [data-testid="drag-handle"]')
+  await grip.scrollIntoViewIfNeeded()
+  const pane = await section.evaluateHandle((el) => {
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const o = getComputedStyle(p).overflowY
+      if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) return p
+    }
+    return null
+  })
+  const before = await pane.evaluate((p) => p?.scrollTop ?? 0)
+  const box = await pane.evaluate((p) => {
+    const r = p.getBoundingClientRect()
+    return { top: r.top, bottom: r.bottom }
+  })
+  const cdp = await context.newCDPSession(page)
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+  const s = await centre(grip)
+  const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: s.x, y }] })
+  await touch('touchStart', s.y)
+  for (let i = 1; i <= 10; i++) await touch('touchMove', s.y + ((box.top + 10 - s.y) * i) / 10)
+  // Hold near the top edge: the pane scrolls up by itself.
+  for (let i = 0; i < 30; i++) {
+    await touch('touchMove', box.top + 10 + (i % 2))
+    await page.waitForTimeout(16)
+  }
+  const during = await pane.evaluate((p) => p?.scrollTop ?? 0)
+  assert.ok(during < before, `pane did not auto-scroll (${before} → ${during})`)
+  await page.waitForTimeout(250) // let the other rows finish moving
+  const phoneShot = await shot(page, 'dashboard-drag-phone-light')
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = 'dark'
+    document.documentElement.dataset.palette = 'dark'
+  })
+  await page.waitForTimeout(100)
+  const phoneDark = await shot(page, 'dashboard-drag-phone-dark')
+  await touch('touchEnd')
+  const ids = await order(section)
+  assert.ok(ids.indexOf('keyboard-shortcuts') < WIDGETS.length - 1, 'touch drag on a phone: ' + ids.join(','))
+  const overflow = await page.getByTestId('settings').evaluate((el) => el.scrollWidth - el.clientWidth)
+  assert.ok(overflow <= 0, 'settings overflow sideways')
+  await page.getByTestId('settings-cancel').click()
+  assert.deepEqual(errors, [])
+  console.log('screenshots', phoneShot, phoneDark)
+  await context.close()
+})
