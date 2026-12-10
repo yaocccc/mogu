@@ -141,7 +141,7 @@ On the left by default (change with `sidebarPosition` in `tui.json` or `/sidebar
 - **RECENTS**: sessions of the current project, indented by branch. Running sessions (working or waiting for an answer) show a progress icon; hover for details; sessions can be deleted here.
 - **+ New session** and the **open session cards**.
 - **Todo**: plan steps of the current session (`update_plan`); hover for the full goal and status; hidden once everything is done.
-- **Plan Usage**: the bottom row shows **remaining** plan quota (`Cx` for Codex, `Cl` for Claude), independent of the current session. Hover for about 200 ms to see progress bars and reset countdowns. Takes no row without a supported login or when disabled; shows `—` when logged in but the value is unknown.
+- **Plan Usage**: the bottom row shows **remaining** plan quota (`Cx` for Codex, `Cl` for Claude), independent of the current session. Hover for about 200 ms to see progress bars and reset countdowns. Plans without a known remaining percentage are omitted. If none are available, the sidebar row is hidden; a missing reset time is omitted too.
 
 On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-screen sidebar.
 

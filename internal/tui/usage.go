@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"math"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -41,13 +42,18 @@ func (m *Model) displayQuota() []render.PlanQuota {
 		return nil
 	}
 	now := time.Now().Add(m.skew)
-	out := make([]render.PlanQuota, len(m.usage))
-	for i, q := range m.usage {
-		out[i] = render.PlanQuota{Label: q.Label, Short: q.Short, RemainingPercent: q.RemainingPercent,
+	var out []render.PlanQuota
+	for _, q := range m.usage {
+		p := q.RemainingPercent
+		if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
+			continue
+		}
+		plan := render.PlanQuota{Label: q.Label, Short: q.Short, RemainingPercent: *p,
 			Credits: q.Credits, UnlimitedCredits: q.UnlimitedCredits, Now: now}
 		if q.ResetAt > 0 {
-			out[i].ResetAt = time.UnixMilli(q.ResetAt)
+			plan.ResetAt = time.UnixMilli(q.ResetAt)
 		}
+		out = append(out, plan)
 	}
 	return out
 }

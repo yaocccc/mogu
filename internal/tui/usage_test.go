@@ -41,10 +41,16 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 	if got := lastRow(m); !strings.Contains(got, "󰑐") || !strings.Contains(got, "Cx 56%  Cl 25%") {
 		t.Fatalf("usage row %q", got)
 	}
-	// usage.changed replaces the whole list; an empty one frees the row.
-	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{Plans: []view.PlanQuota{{Label: "Codex", Short: "Cx", RemainingPercent: pct(9)}}}))
-	if got := lastRow(m); !strings.Contains(got, "Cx 9%") || strings.Contains(got, "Cl") {
+	// Unknown shares are omitted; a measured 0% is still useful.
+	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{Plans: []view.PlanQuota{
+		{Label: "Codex", Short: "Cx", RemainingPercent: pct(0)}, {Label: "Claude", Short: "Cl"},
+	}}))
+	if got := lastRow(m); !strings.Contains(got, "Cx 0%") || strings.Contains(got, "Cl") {
 		t.Fatalf("changed usage row %q", got)
+	}
+	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{Plans: []view.PlanQuota{{Label: "Claude"}}}))
+	if strings.Contains(lastRow(m), "󰑐") || m.usageRowAt(0, m.height-1) {
+		t.Fatal("unknown-only list kept a usage row or hover target")
 	}
 	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{}))
 	// The dashboard's PLAN USAGE widget stays; only the sidebar row goes.

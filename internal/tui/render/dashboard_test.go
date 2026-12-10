@@ -133,7 +133,7 @@ func dashboardFixture() Dashboard {
 func TestDashboardWidgetSnapshots(t *testing.T) {
 	d := dashboardFixture()
 	pct := 42.0
-	d.Quotas = []PlanQuota{{Label: "Codex", Short: "Cx", RemainingPercent: &pct}}
+	d.Quotas = []PlanQuota{{Label: "Codex", Short: "Cx", RemainingPercent: pct}}
 	doc := d.Document(90, 4, testTheme())
 	s := ansi.Strip(doc.Text())
 	for _, want := range []string{"A quiet place to work.", "Thursday, April 30", "12 sessions · 3 active projects", "Sessions 2", "Turns 8", "Active projects 2", "Tool calls 3", "main · 1 changed file", "+12 −3", "Alpha 75%", "Beta 25%", "TOKEN USAGE 7 days", "7 days · turns", "Output 1K", "Reused input 500", "50.0%", "8 100%", "0 0 0 0 0 0 8", "alt+r Resume session", "/hotkeys", "PLAN USAGE weekly · remaining", "42%"} {
@@ -145,7 +145,7 @@ func TestDashboardWidgetSnapshots(t *testing.T) {
 		t.Fatal("document cropped to viewport")
 	}
 	d.Quotas = nil
-	if s := ansi.Strip(d.Document(90, 4, testTheme()).Text()); !strings.Contains(s, "Not signed in to Codex or Claude") {
+	if s := ansi.Strip(d.Document(90, 4, testTheme()).Text()); !strings.Contains(s, "No plan usage available") {
 		t.Fatal(s)
 	}
 }

@@ -19,8 +19,8 @@ import (
 // daemon's clock); rendering never reads the clock, credentials or network.
 type PlanQuota struct {
 	Label            string
-	Short            string // Compact name for the sidebar status line; derived when empty.
-	RemainingPercent *float64
+	Short            string  // Compact name for the sidebar status line; derived when empty.
+	RemainingPercent float64 // Known, finite shares only.
 	ResetAt          time.Time
 	Credits          *float64
 	UnlimitedCredits bool
@@ -29,14 +29,11 @@ type PlanQuota struct {
 
 // quotaAlert is the color for a plan that is running out: the warning color at
 // 25% remaining or less, the error color at 10% or less. Otherwise it is empty.
-func quotaAlert(value *float64, t config.Theme) string {
-	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) {
-		return ""
-	}
+func quotaAlert(value float64, t config.Theme) string {
 	switch {
-	case *value <= 10:
+	case value <= 10:
 		return t.Error
-	case *value <= 25:
+	case value <= 25:
 		return t.Warning
 	}
 	return ""
@@ -70,8 +67,6 @@ func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 		color := t.Text
 		if alert := quotaAlert(q.RemainingPercent, t); alert != "" {
 			color = alert
-		} else if quotaPercent(q.RemainingPercent) == "—" {
-			color = t.Muted
 		}
 		parts[i] = paint(planShort(q)+" ", t.Muted) + paint(quotaPercent(q.RemainingPercent), color)
 	}
@@ -113,7 +108,7 @@ func PlanUsageFrame(quotas []PlanQuota, width int, t config.Theme) []string {
 func planUsageRows(quotas []PlanQuota, w int, t config.Theme) []string {
 	w = max(1, w)
 	if len(quotas) == 0 {
-		return widgetLines(tr(t, "Not signed in to Codex or Claude", "未登录 Codex 或 Claude"), w, t.Muted)
+		return widgetLines(tr(t, "No plan usage available", "暂无套餐用量数据"), w, t.Muted)
 	}
 	type row struct{ label, share, reset string }
 	items := make([]row, len(quotas))
@@ -126,46 +121,47 @@ func planUsageRows(quotas []PlanQuota, w int, t config.Theme) []string {
 		resetWidth = max(resetWidth, ansi.StringWidth(items[i].reset))
 	}
 	// Long names give way to the rail, but keep at least eight cells.
-	fixed := shareWidth + resetWidth + 4 // gutters: one after the name and rail, two before the reset
+	fixed := shareWidth + 2 // gutters: one after the name and one after the rail
+	if resetWidth > 0 {
+		fixed += resetWidth + 2 // two before the reset
+	}
 	labelWidth = min(labelWidth, max(min(labelWidth, 8), w-fixed-8))
 	cells := w - labelWidth - fixed
 	var rows []string
 	for i, item := range items {
 		value := quotas[i].RemainingPercent
-		known := value != nil && !math.IsNaN(*value) && !math.IsInf(*value, 0)
 		accent, shareColor := t.Accent, t.Text
 		if alert := quotaAlert(value, t); alert != "" {
 			accent, shareColor = alert, alert
-		} else if !known {
-			shareColor = t.Muted
 		}
 		if cells < 3 { // No room for a rail: keep the name and both values.
-			rows = append(rows, tokenRow(item.label, item.share+" "+item.reset, w, t)...)
+			rows = append(rows, tokenRow(item.label, strings.TrimSpace(item.share+" "+item.reset), w, t)...)
 			continue
 		}
 		label := ansi.Truncate(item.label, labelWidth, "…")
 		filled := 0
-		if known && *value > 0 {
-			filled = min(cells, max(1, int(math.Round(float64(cells)*min(100.0, *value)/100))))
+		if value > 0 {
+			filled = min(cells, max(1, int(math.Round(float64(cells)*min(100.0, value)/100))))
+		}
+		reset := ""
+		if resetWidth > 0 {
+			reset = strings.Repeat(" ", resetWidth-ansi.StringWidth(item.reset)+2) + paint(item.reset, t.Muted)
 		}
 		rows = append(rows, paint(label, t.Text)+strings.Repeat(" ", labelWidth-ansi.StringWidth(label)+1)+
 			paint(strings.Repeat("━", filled), accent)+paint(strings.Repeat("─", cells-filled), t.Border)+
-			strings.Repeat(" ", shareWidth-ansi.StringWidth(item.share)+1)+paint(item.share, shareColor)+
-			strings.Repeat(" ", resetWidth-ansi.StringWidth(item.reset)+2)+paint(item.reset, t.Muted))
+			strings.Repeat(" ", shareWidth-ansi.StringWidth(item.share)+1)+paint(item.share, shareColor)+reset)
 	}
 	return rows
 }
 
-func quotaPercent(value *float64) string {
-	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) {
-		return "—"
-	}
-	return fmt.Sprintf("%.0f%%", min(100.0, max(0.0, *value)))
+func quotaPercent(value float64) string {
+	return fmt.Sprintf("%.0f%%", min(100.0, max(0.0, value)))
 }
 
+// quotaCountdown is the time to reset, or empty when it is unknown.
 func quotaCountdown(q *PlanQuota) string {
 	if q.ResetAt.IsZero() || q.Now.IsZero() {
-		return "—"
+		return ""
 	}
 	minutes := int64(math.Ceil(q.ResetAt.Sub(q.Now).Minutes()))
 	if minutes < 0 {

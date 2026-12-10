@@ -146,7 +146,7 @@ func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
 	m.opts.Dashboard = layout
 	syncDashboard(t, m)
 	noRequest(t, d)
-	mustContain(t, m, "SHORTCUTS", "PLAN USAGE", "Not signed in")
+	mustContain(t, m, "SHORTCUTS", "PLAN USAGE", "No plan usage available")
 	mustNotContain(t, m, "Loading history", "History unavailable")
 }
 

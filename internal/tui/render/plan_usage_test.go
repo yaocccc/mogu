@@ -17,10 +17,10 @@ func TestPlanUsageRows(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	codex, claude, low := 62., 94.4, 4.
 	quotas := []PlanQuota{
-		{Label: "Codex", RemainingPercent: &codex, ResetAt: now.Add(84 * time.Hour), Now: now},
-		{Label: "Claude", RemainingPercent: &claude, ResetAt: now.Add(62 * time.Hour), Now: now},
-		{Label: "Fable\x1b[31m\n", RemainingPercent: &low, ResetAt: now.Add(30 * time.Minute), Now: now},
-		{Label: "Unknown"},
+		{Label: "Codex", RemainingPercent: codex, ResetAt: now.Add(84 * time.Hour), Now: now},
+		{Label: "Claude", RemainingPercent: claude, ResetAt: now.Add(62 * time.Hour), Now: now},
+		{Label: "Fable\x1b[31m\n", RemainingPercent: low, ResetAt: now.Add(30 * time.Minute), Now: now},
+		{Label: "NoReset", RemainingPercent: 0},
 	}
 	body := planUsageRows(quotas, 40, theme)
 	plain := strings.Split(ansi.Strip(strings.Join(body, "\n")), "\n")
@@ -28,7 +28,7 @@ func TestPlanUsageRows(t *testing.T) {
 		"Codex   " + strings.Repeat("━", 13) + strings.Repeat("─", 8) + " 62%  3d12h",
 		"Claude  " + strings.Repeat("━", 20) + strings.Repeat("─", 1) + " 94%  2d14h",
 		"Fable   " + strings.Repeat("━", 1) + strings.Repeat("─", 20) + "  4%    30m",
-		"Unknown " + strings.Repeat("─", 21) + "   —      —",
+		"NoReset " + strings.Repeat("─", 21) + "  0%       ",
 	}
 	if len(plain) != len(want) {
 		t.Fatalf("rows: %q", plain)
@@ -45,15 +45,9 @@ func TestPlanUsageRows(t *testing.T) {
 		percent float64
 		color   string
 	}{{100, ""}, {25.1, ""}, {25, theme.Warning}, {10.1, theme.Warning}, {10, theme.Error}, {0, theme.Error}} {
-		if got := quotaAlert(&tc.percent, theme); got != tc.color {
+		if got := quotaAlert(tc.percent, theme); got != tc.color {
 			t.Fatalf("%g%%: alert %q", tc.percent, got)
 		}
-	}
-	if quotaAlert(nil, theme) != "" {
-		t.Fatal("unknown plan raised an alert")
-	}
-	if !strings.Contains(body[3], paint("—", theme.Muted)) || strings.Contains(body[3], "━") {
-		t.Fatalf("unknown plan drew a value: %q", body[3])
 	}
 	for width := 1; width <= 60; width++ {
 		rows := planUsageRows(quotas, width, theme)
@@ -66,7 +60,7 @@ func TestPlanUsageRows(t *testing.T) {
 			t.Fatalf("width %d lost a value: %q", width, text)
 		}
 	}
-	if rows := planUsageRows(nil, 40, theme); len(rows) != 1 || ansi.Strip(rows[0]) != "Not signed in to Codex or Claude" {
+	if rows := planUsageRows(nil, 40, theme); len(rows) != 1 || ansi.Strip(rows[0]) != "No plan usage available" {
 		t.Fatalf("signed-out state: %q", rows)
 	}
 }
@@ -77,23 +71,23 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	codex, claude, fable := 56., 25., 9.5
 	quotas := []PlanQuota{
-		{Label: "Codex", Short: "Cx", RemainingPercent: &codex, ResetAt: now.Add(74 * time.Hour), Now: now},
-		{Label: "Claude", Short: "Cl", RemainingPercent: &claude, ResetAt: now.Add(45 * time.Hour), Now: now},
-		{Label: "Fable", RemainingPercent: &fable, ResetAt: now.Add(45 * time.Hour), Now: now},
-		{Label: "Opus"},
+		{Label: "Codex", Short: "Cx", RemainingPercent: codex, ResetAt: now.Add(74 * time.Hour), Now: now},
+		{Label: "Claude", Short: "Cl", RemainingPercent: claude, ResetAt: now.Add(45 * time.Hour), Now: now},
+		{Label: "Fable", RemainingPercent: fable, ResetAt: now.Add(45 * time.Hour), Now: now},
+		{Label: "Opus", RemainingPercent: 0},
 	}
 	line := PlanUsageLine(quotas, 40, theme)
-	if got := ansi.Strip(line); got != "󰑐"+strings.Repeat(" ", 11)+"Cx 56%  Cl 25%  Fb 10%  Op —" || ansi.StringWidth(got) != 40 {
+	if got := ansi.Strip(line); got != "󰑐"+strings.Repeat(" ", 10)+"Cx 56%  Cl 25%  Fb 10%  Op 0%" || ansi.StringWidth(got) != 40 {
 		t.Fatalf("status line %q", got)
 	}
-	for _, want := range []string{paint("󰑐", theme.Dim), paint("Cx ", theme.Muted) + paint("56%", theme.Text), paint("25%", theme.Warning), paint("10%", theme.Error), paint("Op ", theme.Muted) + paint("—", theme.Muted)} {
+	for _, want := range []string{paint("󰑐", theme.Dim), paint("Cx ", theme.Muted) + paint("56%", theme.Text), paint("25%", theme.Warning), paint("10%", theme.Error), paint("Op ", theme.Muted) + paint("0%", theme.Error)} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("status line lacks %q in %q", want, line)
 		}
 	}
-	wide := "󰑐 Cx 56%  Cl 25%  Fb 10%  Op —"
+	wide := "󰑐 Cx 56%  Cl 25%  Fb 10%  Op 0%"
 	cutoff := ansi.StringWidth(wide)
-	compact := "Cx 56% Cl 25% Fb 10% Op —"
+	compact := "Cx 56% Cl 25% Fb 10% Op 0%"
 	for width, want := range map[int]string{cutoff: wide, cutoff - 1: "󰑐   " + compact, cutoff - 3: "󰑐 " + compact} {
 		if got := ansi.Strip(PlanUsageLine(quotas, width, theme)); got != want {
 			t.Fatalf("width %d: got %q, want %q", width, got, want)
@@ -115,7 +109,7 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	for _, left := range []bool{true, false} {
 		ctx.OnLeft = left
 		raw := strings.Split(Sidebar(make([]SessionRow, 3), theme, 36, 30, ctx), "\n")
-		if !strings.Contains(ansi.Strip(raw[29]), "Cx 56%  Cl 25%  Fb 10%  Op — ") || strings.Contains(raw[29], "\x1b[48;") || len(raw) != 30 {
+		if !strings.Contains(ansi.Strip(raw[29]), "Cx 56%  Cl 25%  Fb 10%  Op 0% ") || strings.Contains(raw[29], "\x1b[48;") || len(raw) != 30 {
 			t.Fatalf("left=%v usage row %q", left, raw[29])
 		}
 		if !strings.Contains(ansi.Strip(raw[28]), strings.Repeat("─", 30)) {
@@ -134,7 +128,7 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	}
 	frame := PlanUsageFrame(quotas, 32, theme)
 	text := ansi.Strip(strings.Join(frame, "\n"))
-	for _, want := range []string{"╭", "󰑐 PLAN USAGE", "Codex  ━━━━━━──── 56%   3d2h", "Claude ━━━─────── 25%  1d21h", "Fable  ━───────── 10%  1d21h", "Opus   ──────────   —      —", "╰"} {
+	for _, want := range []string{"╭", "󰑐 PLAN USAGE", "Codex  ━━━━━━──── 56%   3d2h", "Claude ━━━─────── 25%  1d21h", "Fable  ━───────── 10%  1d21h", "Opus   ──────────  0%", "╰"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("detail lacks %q:\n%s", want, text)
 		}

@@ -150,7 +150,7 @@ func TestDashboardCopyFollowsLanguage(t *testing.T) {
 		t.Fatalf("English dashboard has Chinese copy:\n%s", en)
 	}
 	zh := ansi.Strip(strings.Join(d.Document(150, 60, zhTheme()).Rows, "\n"))
-	mustHave(t, zh, DefaultDashboardWelcomeZh, "■ 活动", "◷ 今日", "⑂ 工作区", "◆ 模型使用", "近 7 天", "会话", "轮次", "1 个文件有改动", "缓存命中", "套餐用量", "未登录 Codex 或 Claude", "星期", "周")
+	mustHave(t, zh, DefaultDashboardWelcomeZh, "■ 活动", "◷ 今日", "⑂ 工作区", "◆ 模型使用", "近 7 天", "会话", "轮次", "1 个文件有改动", "缓存命中", "套餐用量", "暂无套餐用量数据", "星期", "周")
 	for _, english := range []string{"ACTIVITY", "TODAY", "Sessions", "changed file", "7 days"} {
 		if strings.Contains(zh, english) {
 			t.Fatalf("Chinese dashboard kept %q:\n%s", english, zh)

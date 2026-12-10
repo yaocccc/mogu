@@ -70,7 +70,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	noRequest(t, d)
 	mustContain(t, m, "m2(medium)")
 	press(t, m, key(tea.KeyEscape))
-	mustNotContain(t, m, "Thinking")
+	mustNotContain(t, m, "> m1", "> m2")
 	press(t, m, key(tea.KeyTab, tea.ModShift)) // thinking cycle: off, medium, high
 	noRequest(t, d)
 	mustContain(t, m, "m2(high)")
