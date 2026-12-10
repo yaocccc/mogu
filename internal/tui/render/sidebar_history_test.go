@@ -221,43 +221,35 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 	}
 }
 
-func TestSidebarWorkingDot(t *testing.T) {
+func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 	const title = "修复 👩‍💻 café 登录"
 	for _, width := range []int{1, 7, 12, 30} {
-		row := func(state string, frame int) string {
-			return sidebarHistoryRow(title, width, 2, state, frame, "#b48cfa")
-		}
-		idle := row("", 0)
+		row := func(state string, frame int) string { return sidebarHistoryRow(title, width, 2, state, frame) }
+		idle := ansi.Strip(row("", 0))
 		for frame := 0; frame <= 32; frame++ {
-			got := row("working", frame)
-			if width < 4 {
-				if got != idle {
-					t.Fatal("narrow row added a marker")
-				}
-				continue
+			if got := ansi.Strip(row("working", frame)); got != idle {
+				t.Fatalf("working title shifted at width %d frame %d: %q", width, frame, got)
 			}
-			dot := workingDot("#b48cfa", frame)
-			if got != dot+idle[1:] {
-				t.Fatalf("frame %d changed more than the first cell", frame)
-			}
-			if row("input", frame) != row("input", 0) || !strings.HasPrefix(ansi.Strip(row("input", frame)), "◆ ") {
-				t.Fatal("waiting diamond changed")
+			if width >= 4 && (row("input", frame) != row("input", 0) || ansi.Strip(row("input", frame)) != "?"+idle[1:]) {
+				t.Fatal("waiting marker moved or changed the title")
 			}
 		}
 	}
-	low, mid, high := workingDot("#b48cfa", 0), workingDot("#b48cfa", 8), workingDot("#b48cfa", 16)
-	if low == mid || mid == high || high != workbenchStyle("•", "180;140;250", false) || workingDot("#b48cfa", 32) != low {
-		t.Fatal("dot does not breathe through the theme accent and repeat")
+	if got := workingTitle(title, 0); !strings.HasPrefix(got, workbenchStyle("修", workbenchText, false)) || got == workingTitle(title, 12) {
+		t.Fatal("normal-brightness band did not move")
+	}
+	if workingTitle(title, 25) != workbenchStyle(title, workbenchMuted, false) || workingTitle(title, 32) != workingTitle(title, 0) {
+		t.Fatal("sweep did not pause at dim and repeat")
 	}
 }
 
 func TestSidebarThreadIndentationBounded(t *testing.T) {
-	if got := ansi.Strip(sidebarHistoryRow("child", 30, 2, "", 0, "")); !strings.Contains(got, "  ↳ child") {
+	if got := ansi.Strip(sidebarHistoryRow("child", 30, 2, "", 0)); !strings.Contains(got, "  ↳ child") {
 		t.Fatalf("lost indentation: %q", got)
 	}
 	for width := 0; width <= 32; width++ {
 		for _, depth := range []int{0, 1, 4, 5000} {
-			got := sidebarHistoryRow("a long child title", width, depth, "", 0, "")
+			got := sidebarHistoryRow("a long child title", width, depth, "", 0)
 			if ansi.StringWidth(got) > width {
 				t.Fatalf("width %d depth %d: %q", width, depth, got)
 			}

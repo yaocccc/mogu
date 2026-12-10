@@ -2,7 +2,6 @@ package render
 
 import (
 	"fmt"
-	"math"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -215,27 +214,45 @@ func sidebarNewRow(width int, hover string, theme config.Theme) string {
 }
 
 // History titles share the open sessions' left edge. Status never shifts the title.
-func sidebarHistoryRow(name string, width, depth int, status string, frame int, accent string) string {
+func sidebarHistoryRow(name string, width, depth int, status string, frame int) string {
 	prefix := ThreadPrefix(depth)
 	indent := strings.Repeat(" ", min(2, max(0, width)))
 	line := fit(prefix+oneLine(name), max(0, width-len(indent)))
 	if status == "input" && width >= 4 {
-		_, color := workbenchStatus(status, accent, "")
-		indent = workbenchStyle("◆", color, false) + " "
+		_, color := workbenchStatus(status, "", "")
+		indent = workbenchStyle("?", color, false) + " "
 	}
-	if status == "working" && width >= 4 {
-		indent = workingDot(accent, frame) + " "
+	if status == "working" && strings.HasPrefix(line, prefix) {
+		return indent + workbenchStyle(prefix, workbenchText, false) + workingTitle(line[len(prefix):], frame)
 	}
 	return indent + workbenchStyle(line, workbenchText, false)
 }
 
-// Breathe between 55% and full accent brightness over 32 shared 80ms ticks.
-// Only the dot receives this foreground; it never disappears or moves.
-func workingDot(accent string, frame int) string {
-	r, g, b, _ := lipgloss.Color(accent).RGBA()
-	k := 0.775 - 0.225*math.Cos(2*math.Pi*float64(frame%32)/32)
-	rgb := fmt.Sprintf("%d;%d;%d", int(float64(r>>8)*k+0.5), int(float64(g>>8)*k+0.5), int(float64(b>>8)*k+0.5))
-	return workbenchStyle("•", rgb, false)
+// Move a narrow band of normal text across the dim title. Step by cells,
+// but style whole graphemes so wide characters and emoji stay intact.
+func workingTitle(title string, frame int) string {
+	const period, active = 32, 24 // 80ms ticks, with a short dim pause
+	phase := frame % period
+	if phase >= active {
+		return workbenchStyle(title, workbenchMuted, false)
+	}
+	center := phase*(ansi.StringWidth(title)+2)/(active-1) - 1
+	var out strings.Builder
+	var state byte
+	cell := 0
+	for len(title) > 0 {
+		ch, w, n, next := ansi.DecodeSequence(title, state, nil)
+		color := workbenchMuted
+		switch {
+		case cell <= center+1 && cell+w > center-1:
+			color = workbenchText
+		case cell <= center+2 && cell+w > center-2:
+			color = "177;179;184" // halfway between muted and normal
+		}
+		out.WriteString(workbenchStyle(ch, color, false))
+		cell, title, state = cell+w, title[n:], next
+	}
+	return out.String()
 }
 
 // workbenchStatus maps a session state to its label and color; unknown
