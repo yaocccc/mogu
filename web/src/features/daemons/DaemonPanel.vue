@@ -199,22 +199,23 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
                 <span v-if="p.id === daemons.current" class="shrink-0 rounded bg-accent-soft px-1 text-caption font-medium text-accent">{{ t('Current', '当前') }}</span>
                 <Spinner v-if="daemons.switching === p.id" class="shrink-0" />
               </span>
-              <span class="mt-0.5 flex min-w-0 items-center gap-1.5 text-caption tabular-nums text-dim">
-                <span class="min-w-0 truncate font-mono" data-testid="daemon-row-address">{{ hostPort(p.url) }}</span>
-                <span aria-hidden="true">·</span>
+              <!-- The address keeps its line; the status wraps under it when
+                   the panel is as narrow as the sidebar. -->
+              <span class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption tabular-nums text-dim">
+                <span class="max-w-full shrink-0 truncate font-mono" data-testid="daemon-row-address">{{ hostPort(p.url) }}</span>
                 <span
                   class="shrink-0"
                   :class="rowOf(p).status === 'online' ? 'text-muted' : rowOf(p).status === 'needs-token' || rowOf(p).status === 'checking' ? 'text-dim' : 'text-warning'"
                   data-testid="daemon-row-status"
                   >{{ rowOf(p).text }}</span
                 >
-                <span v-if="rowOf(p).status === 'online' && rowOf(p).working" class="shrink-0 text-muted" data-testid="daemon-row-working">· {{ t(`${rowOf(p).working} running`, `${rowOf(p).working} 个运行中`) }}</span>
+                <span v-if="rowOf(p).status === 'online' && rowOf(p).working" class="shrink-0 text-muted" data-testid="daemon-row-working">{{ t(`${rowOf(p).working} running`, `${rowOf(p).working} 个运行中`) }}</span>
                 <span
                   v-if="rowOf(p).status === 'online' && rowOf(p).waiting"
                   class="shrink-0 font-semibold text-warning"
                   :title="t('Waiting for an answer', '等待应答')"
                   data-testid="daemon-row-waiting"
-                  >· ? {{ rowOf(p).waiting }}</span
+                  >? {{ rowOf(p).waiting }}</span
                 >
               </span>
               <dl v-if="p.id === daemons.current && details.length" class="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-caption" data-testid="daemon-detail">

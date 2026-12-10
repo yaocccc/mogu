@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { currentProfile, daemons, profileLabel } from '@/stores/daemons'
+import { ui } from '@/stores/ui'
 import { autoName, hostPort } from '@/lib/daemonurl'
 import { narrow } from '@/lib/media'
 import { t } from '@/lib/i18n'
@@ -52,7 +53,7 @@ const open = computed({
 
 <template>
   <div class="min-w-0 flex-1" data-testid="daemon-info">
-    <Popover v-model:open="open" placement="top" :width="narrow ? 'calc(100vw - 16px)' : '21rem'" :escape="false" panel-class="!p-0" class="block min-w-0">
+    <Popover v-model:open="open" placement="top" :width="narrow ? 'calc(100vw - 16px)' : ui.sidebarWidth - 16 + 'px'" :escape="false" panel-class="!p-0" class="block min-w-0">
       <template #trigger>
         <button
           class="relative flex h-8 w-full min-w-0 items-center rounded-control pl-5 pr-2 text-left text-meta hover:bg-hover"

@@ -6,7 +6,7 @@ import { daemonNow } from '@/stores/daemon'
 import { COLUMN_CLASS } from '@/ext'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
-import { Icon, Spinner } from '@/ui'
+import { Icon } from '@/ui'
 import { timeOf, workingParts } from './stats'
 
 /**
@@ -71,9 +71,9 @@ const line = computed<Line>(() => {
       :data-state="line.kind"
       role="status"
     >
-      <Spinner v-if="line.kind === 'spin'" class="shrink-0 text-accent" />
-      <Icon v-else-if="line.kind === 'done'" name="check" :size="13" class="shrink-0 text-success" />
-      <Icon v-else-if="line.kind === 'error'" name="alert" :size="13" class="shrink-0" />
+      <!-- No spinner or tick in front: the line starts with "n turns" (a
+           running line sweeps instead). Only an error keeps its icon. -->
+      <Icon v-if="line.kind === 'error'" name="alert" :size="13" class="shrink-0" />
       <span class="min-w-0 truncate font-mono tabular-nums" :class="line.kind === 'spin' && 'mg-sweep'" :title="line.text"
         ><template v-if="line.parts"
           ><template v-for="(p, i) in line.parts" :key="i"
