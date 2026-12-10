@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -291,12 +292,23 @@ func (m *Model) workerRows(w *workerPage, width int) render.DocumentRows {
 	w.inputActions = workerInputTargets(&w.doc, actions)
 	w.frame = nil
 	var lines []string
+	var spans []render.ContentSpan // selection skips the cards' frames
 	if w.omitted > 0 {
 		lines = append(lines, paint(fmt.Sprintf(m.tr("%d earlier items omitted", "已省略较早的 %d 项内容"), w.omitted), th.Muted), "")
 	}
 	w.head = len(lines)
 	if n := w.doc.LineCount(); n > 0 && w.doc.ByteLen() > 0 {
+		for _, l := range lines {
+			spans = append(spans, render.ContentSpan{End: ansi.StringWidth(l), Content: true})
+		}
 		lines = append(lines, w.doc.Range(0, n)...)
+		for i := range n {
+			span, ok := w.doc.Span(i)
+			if !ok {
+				span = render.ContentSpan{End: ansi.StringWidth(lines[w.head+i]), Content: true}
+			}
+			spans = append(spans, span)
+		}
 	} else {
 		w.head = len(lines) // no document rows to map
 		lines = append(lines, paint(m.tr("No messages yet", "还没有消息"), th.Muted))
@@ -317,7 +329,7 @@ func (m *Model) workerRows(w *workerPage, width int) render.DocumentRows {
 			lines = append(lines, render.StyledLines(render.Clean(w.errText), th.Muted, width)...)
 		}
 	}
-	w.rows = render.PlainRows(lines)
+	w.rows = render.RowsWithSpans(lines, spans)
 	w.dirty, w.docWidth, w.docTheme, w.docTools = false, width, th, m.tools
 	return w.rows
 }

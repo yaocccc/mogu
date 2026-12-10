@@ -27,6 +27,7 @@ type layout struct {
 	fullSide            bool
 	bodyTop, bodyHeight int
 	editorTop           int
+	editorRows          int // visible text rows of the input box
 	toast               popupGeom
 	popup               popupGeom
 	compY, compRows     int
@@ -180,7 +181,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	contentH := max(1, t.editor.Area.Height())
 	frameH := contentH + 4
 	editorTop := h - frameH
-	m.lay.editorTop = editorTop
+	m.lay.editorTop, m.lay.editorRows = editorTop, contentH
 	extras := m.extraLines(t, w)
 	comp := m.completionRows(t, w)
 	body := max(1, h-1-frameH-len(extras)-len(comp))
@@ -245,7 +246,8 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 		return m.dashboardRows(t, w, h)
 	}
 	meta := t.meta()
-	if t.dirty || t.docWidth != w {
+	// The document under a held selection is frozen (selection.go).
+	if (t.dirty || t.docWidth != w) && !(m.freezing(selTranscript, t.id) && t.docWidth == w) {
 		title := meta.Model.Name
 		if title == "" {
 			title = meta.Model.ID
@@ -258,6 +260,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 		})
 		t.docWidth, t.dirty = w, false
 	}
+	m.adoptRows(selTranscript, t.doc.DocumentRows)
 	last := max(0, t.doc.LineCount()-h)
 	if t.follow {
 		t.offset = last
@@ -272,6 +275,9 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 		if r >= t.offset && r < t.offset+len(rows) {
 			rows[r-t.offset] = render.AnimateToolActivity(rows[r-t.offset], m.opts.Theme, m.frame)
 		}
+	}
+	for i := range rows {
+		rows[i] = m.docHighlight(selTranscript, t.doc.DocumentRows, t.offset+i, rows[i])
 	}
 	for len(rows) < h {
 		rows = append(rows, "")
@@ -494,6 +500,7 @@ func (m *Model) workingLine(t *tab) string {
 func (m *Model) editorFrame(t *tab, w, contentH, top int) []string {
 	inner := max(1, w-4)
 	body := fitRows(strings.Split(t.editor.View(), "\n"), inner, contentH)
+	m.editorHighlight(t, body)
 	body = append(body, "", m.inputFooter(t, inner, top+contentH+2))
 	rows := frames.Box("input", body, w, m.opts.Theme)
 	if offset, total, _ := t.editor.ScrollPosition(); total > contentH && w >= 4 {

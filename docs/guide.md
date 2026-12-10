@@ -176,6 +176,7 @@ Defaults are listed below; `/help` shows the bindings actually in effect.
 | | `Ctrl+J`, `Shift+Enter` | New line |
 | | `Esc` | Abort the run (closes completion/overlays first) |
 | | `Ctrl+C` | Clear input; press twice on empty input to quit the client |
+| | `Ctrl+C`, `Ctrl+X` (with a mouse selection) | Copy the selection again (before clearing or quitting) |
 | | `Alt+↑` | Pull queued messages back into the input |
 | | `↑` (empty input) | Recall sent messages |
 | Session | `Ctrl+N` | New session in the current project (created on first send) |
@@ -196,6 +197,8 @@ Defaults are listed below; `/help` shows the bindings actually in effect.
 | | `Ctrl+R` | Rename the selected session in the sidebar or resume list |
 
 Mouse: click sidebar items, tool cards, overlay options and the footer model; hover your message to fork from it; hover history and plan steps for details; scroll with the wheel. Typing `/` opens command completion; `@` completes files in the current session's directory (on the daemon host).
+
+**Select and copy.** Drag with the left button over the conversation, the inspector (including a Worker task's conversation) or your draft in the input box. The text is highlighted while you drag and copied when you release, with a "Copied" notice; `Ctrl+C` (or `Ctrl+X`) copies the selection again instead of clearing the input or quitting. Dragging past the bottom of the conversation or the inspector scrolls it. A click that does not move still folds a block or opens a task, on release, so a drag never folds a card. Selection copies only: the caret and the draft stay as they are, and any other key or click ends it. Copied conversation text is what is on screen: frames, padding at line ends and Mogu's buttons are left out, while text inside nested cards is copied as shown. A draft copies exactly as typed: soft wraps join, line breaks and trailing spaces stay, and the placeholder is never copied. The input box does not scroll while you drag. Copying uses OSC 52, so the terminal must allow it (over SSH and tmux it may need `set -g set-clipboard on`); hold `Shift` to use the terminal's own selection instead. Text selection is ported from pi-goui (MIT).
 
 ### Slash commands
 
@@ -306,7 +309,7 @@ mogu_daemon_stop
 ## Known limitations
 
 - Pi is the only backend; tested on Linux only.
-- Not implemented yet: embedded terminal, image attachments and previews, third-party card plugins, text selection and copy, external editor (`Ctrl+G`).
+- Not implemented yet: embedded terminal, image attachments and previews, third-party card plugins, external editor (`Ctrl+G`).
 - No built-in TLS; remote access needs your own tunnel or reverse proxy.
 - Plan usage depends on non-public endpoints and may break.
 

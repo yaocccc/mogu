@@ -14,6 +14,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if v.Button != tea.MouseLeft {
 		return nil
 	}
+	m.sel = mouseSelection{} // every press starts a new gesture
 	l := m.lay
 	if m.top() == nil && m.form != nil {
 		return m.formClick(v.X, v.Y)
@@ -86,6 +87,21 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	}
 	if cmd, ok := m.toolInspectClick(v.X, v.Y); ok {
 		return cmd
+	}
+	// Text starts a selection; a press that never moves acts on release,
+	// so a drag never folds a card or opens a task first (pi-goui).
+	if m.beginSelection(v, selTranscript) || m.beginSelection(v, selEditor) {
+		return nil
+	}
+	return m.transcriptTap(v.X, v.Y)
+}
+
+// transcriptTap is a completed click on the transcript: a Worker task row
+// opens its page, a foldable block folds or unfolds.
+func (m *Model) transcriptTap(x, y int) tea.Cmd {
+	t, l := m.current(), m.lay
+	if b, ok := m.taskRowAt(x, y); ok {
+		return m.openInspector(t, b)
 	}
 	if y >= l.bodyTop && y < l.bodyTop+l.bodyHeight {
 		row := t.offset + y - l.bodyTop

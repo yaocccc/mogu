@@ -99,7 +99,9 @@ func taskRowCell(t *testing.T, m *Model) (int, int) {
 
 func clickDrain(t *testing.T, m *Model, x, y int) {
 	t.Helper()
+	// A click is a press and a release; text targets act on the release.
 	drain(t, m, m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y}))
+	drain(t, m, m.update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x, Y: y}))
 }
 
 func pollPage(t *testing.T, m *Model) {

@@ -73,6 +73,7 @@ func hasInspectTarget(m *Model) bool {
 func move(m *Model, x, y int) { m.update(tea.MouseMotionMsg{X: x, Y: y}) }
 func clickCell(m *Model, x, y int) {
 	m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+	m.update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x, Y: y})
 }
 func wheelAt(m *Model, x, y int, down bool) {
 	b := tea.MouseWheelUp

@@ -209,6 +209,10 @@ func (m *Model) inspectorRows() render.DocumentRows {
 	_, width := m.inspectorBounds()
 	bodyWidth := max(1, width-2*m.inspectorInset())
 	p := &m.inspector
+	if m.freezing(selPane, m.cur.id) {
+		return p.rows // the held selection's snapshot (selection.go)
+	}
+	defer func() { m.adoptRows(selPane, p.rows) }()
 	if w := p.worker; w.conversation() {
 		p.cache, p.title = inspectorKey{}, title
 		p.rows = m.workerRows(w, bodyWidth)
@@ -295,6 +299,7 @@ func (m *Model) inspectorView() []string {
 			if activity[row] {
 				line = render.AnimateToolActivity(line, th, m.frame)
 			}
+			line = m.docHighlight(selPane, rows, row, line)
 			if showButton && button.y == i+2 {
 				x := button.x - left - m.inspectorInset()
 				line = backdrop(line, 0, x) + paint(m.toolInspectButton(), m.inspectorButtonColor(button)) + backdrop(line, x+button.w, max(x+button.w, ansi.StringWidth(line)))
@@ -394,7 +399,7 @@ func (m *Model) paneSurface() inspectSurface {
 // button of a tool card in the open recording, in screen coordinates.
 func (m *Model) paneInspectBlock(x, y int) (render.Block, hitRect, bool) {
 	col, row, ok := m.paneDocCell(x, y)
-	if !ok || !m.pointerInteractive() || m.top() != nil {
+	if !ok || m.sel.dragging || !m.pointerInteractive() || m.top() != nil {
 		return render.Block{}, hitRect{}, false
 	}
 	w := m.inspector.worker
@@ -456,19 +461,35 @@ func (m *Model) inspectorClick(v tea.Mouse) bool {
 	case m.inspectorBackTarget(v.X, v.Y):
 		m.backInspector()
 	default:
-		if key, ok := m.paneInputTarget(v.X, v.Y); ok {
-			m.inspector.worker.toggleInput(key)
+		if b, rect, ok := m.paneInspectBlock(v.X, v.Y); ok && rect.contains(v.X, v.Y) {
+			m.openNested(b) // a button acts at once
 			break
 		}
-		_, row, _ := m.paneDocCell(v.X, v.Y)
-		switch b, open, fold := m.paneTarget(v.X, v.Y); {
-		case open:
-			m.openNested(b)
-		case fold:
-			m.inspector.worker.toggleFold(row)
+		// Text starts a selection; an unmoved press acts on release.
+		if !m.beginSelection(v, selPane) {
+			m.paneTap(v.X, v.Y)
 		}
 	}
 	return true
+}
+
+// paneTap is a completed click in the pane's body: a list toggle, a task
+// row or a fold of the open recording.
+func (m *Model) paneTap(x, y int) {
+	if !m.inspectorContains(x, y) {
+		return
+	}
+	if key, ok := m.paneInputTarget(x, y); ok {
+		m.inspector.worker.toggleInput(key)
+		return
+	}
+	_, row, _ := m.paneDocCell(x, y)
+	switch b, open, fold := m.paneTarget(x, y); {
+	case open:
+		m.openNested(b)
+	case fold:
+		m.inspector.worker.toggleFold(row)
+	}
 }
 
 // inspectorWheel scrolls the pane by three rows. Scrolling up a live
@@ -615,7 +636,7 @@ func taskRowBlock(blocks []render.Block, row int) (render.Block, bool) {
 // cell (x, y) of the main transcript and the button in screen coordinates.
 func (m *Model) toolInspectBlock(x, y int) (render.Block, hitRect, bool) {
 	t, l := m.cur, m.lay
-	if t == nil || !m.pointerInteractive() || m.height < 8 || m.lay.fullSide || m.inspectorFullscreen() || m.showDashboard(t) {
+	if t == nil || m.sel.dragging || !m.pointerInteractive() || m.height < 8 || m.lay.fullSide || m.inspectorFullscreen() || m.showDashboard(t) {
 		return render.Block{}, hitRect{}, false
 	}
 	mx := x - l.mainX
@@ -653,14 +674,12 @@ func (m *Model) taskRowAt(x, y int) (render.Block, bool) {
 	return taskRowBlock(t.doc.Blocks, t.offset+y-l.bodyTop)
 }
 
-// toolInspectClick opens the details when the click is on a button or a
-// Worker task row.
+// toolInspectClick opens the details when the press is on a button. Task
+// rows are text and open on a completed click (transcriptTap).
 func (m *Model) toolInspectClick(x, y int) (tea.Cmd, bool) {
 	b, rect, ok := m.toolInspectBlock(x, y)
 	if !ok || !rect.contains(x, y) {
-		if b, ok = m.taskRowAt(x, y); !ok {
-			return nil, false
-		}
+		return nil, false
 	}
 	return m.openInspector(m.cur, b), true
 }

@@ -25,6 +25,8 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "tui.input.newLine", text{"New line", "换行"}},
 	{text{"Input", "输入"}, "app.interrupt", text{"Abort the run (closes completion or an overlay first)", "中止运行（补全/浮层打开时先关闭它）"}},
 	{text{"Input", "输入"}, "app.clear", text{"Clear the input; press twice on an empty input to quit the client", "清空输入；输入为空时连按两次退出客户端"}},
+	{text{"Input", "输入"}, "tui.input.copy", text{"With a mouse selection: copy it again (before clearing or quitting)", "有鼠标选区时：再次复制（优先于清空或退出）"}},
+	{text{"Input", "输入"}, "app.message.copy", text{"With a mouse selection: copy it again", "有鼠标选区时：再次复制"}},
 	{text{"Input", "输入"}, "app.message.dequeue", text{"Move queued messages back into the input", "取回排队消息到输入框"}},
 	{text{"Input", "输入"}, "tui.select.up", text{"Recall sent messages when the input is empty", "输入为空时回溯已发送消息"}},
 	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
@@ -78,12 +80,12 @@ func (m *Model) helpText() string {
 	}
 	b.WriteString(m.tr("\nOther /commands (extensions, prompt templates, skills) go to Pi unchanged; drafts and sessions that are not running complete built-in commands only.\n"+
 		"@ references files in the current session directory on the daemon host.\n"+
-		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover \"Close/Delete\"), tool cards, overlay options and the footer model; hover history and plan steps for details; the wheel scrolls.\n"+
+		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover \"Close/Delete\"), tool cards, overlay options and the footer model; hover history and plan steps for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, Ctrl+C copies it again.\n"+
 		"Project list: ↑↓ select · Enter switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
 		"Dashboard (empty-session home): hover the heatmap for a day's turns; /dashboard toggles and orders widgets (Enter/Space toggle · [ ] move) and edits the greeting.",
 		"\n其余 /命令（扩展、提示词模板、技能）原样发送给 Pi；草稿与未运行的会话只补全内置命令。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
-			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停“关闭/删除”）、工具卡片、浮层选项、页脚模型；悬停历史与计划步骤看详情；滚轮滚动。\n"+
+			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停“关闭/删除”）、工具卡片、浮层选项、页脚模型；悬停历史与计划步骤看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，Ctrl+C 再次复制。\n"+
 			"项目列表：↑↓ 选择 · Enter 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
 			"Dashboard（空会话首页）：悬停热力图查看当天轮数；/dashboard 开关、排序组件（Enter/Space 开关 · [ ] 移动）并编辑欢迎语。"))
 	return b.String()
@@ -105,6 +107,10 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.picker != nil {
 		return m.pickerKey(ch)
+	}
+	// The copy keys copy a mouse selection first; other keys end it.
+	if cmd, ok := m.selectionKey(match); ok {
+		return cmd
 	}
 	t := m.current()
 	// The model panel takes its keys first (pi-goui keys.go); others type.
@@ -253,6 +259,7 @@ func (m *Model) editKey(t *tab, k tea.KeyPressMsg, ch string) tea.Cmd {
 }
 
 func (m *Model) paste(content string) tea.Cmd {
+	m.sel = mouseSelection{} // copied text never replaces a draft
 	content = render.Clean(content)
 	if m.top() == nil && m.form != nil {
 		return m.formPaste(content)

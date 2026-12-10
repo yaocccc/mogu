@@ -29,7 +29,7 @@ func (m *Model) forkButton() string { return m.tr("[Fork from here]", "[从此�
 func (m *Model) forkTarget(x, y int) (string, hitRect, bool) {
 	t, l := m.cur, m.lay
 	w := ansi.StringWidth(m.forkButton())
-	if t == nil || t.session == "" || t.forking || !m.pointerInteractive() || m.height < 8 || l.mainW < w+8 ||
+	if t == nil || t.session == "" || t.forking || m.sel.dragging || !m.pointerInteractive() || m.height < 8 || l.mainW < w+8 ||
 		l.fullSide || m.inspectorFullscreen() || m.showDashboard(t) {
 		return "", hitRect{}, false
 	}

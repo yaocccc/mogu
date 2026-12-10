@@ -10,12 +10,17 @@
 // shotbg (lists every run of cells with a non-default background, as
 // "row N cols A-B bg #rrggbb" — "none" means the screen is transparent)
 // move:<x>,<y> (pointer motion)  click:<x>,<y>  wheel:<up|down>,<x>,<y>
+// press:<x>,<y> drag:<x>,<y> release:<x>,<y> (left button down, motion
+// with it held, up: a mouse selection)
+// clipboard (prints the last OSC 52 write, decoded and %q-quoted, as
+// "clipboard: "..." (N set)"; "clipboard: none" before any)
 // sh:<command> (runs "bash -c command" to completion, e.g. to stop a daemon)
 // pointer (prints the last OSC 22 pointer shape and how many were set, as
 // "pointer: <shape> (N set)"; "none" before any)
 package main
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -30,6 +35,9 @@ import (
 	"charm.land/cvt"
 	"github.com/creack/pty"
 )
+
+// maxClipboard bounds the recorded OSC 52 payload (base64 bytes).
+const maxClipboard = 1 << 20
 
 var keys = map[string]string{
 	"enter": "\r", "esc": "\x1b", "tab": "\t", "backspace": "\x7f", "space": " ",
@@ -70,6 +78,24 @@ func main() {
 	e.RegisterOscHandler(22, func(data []byte) bool {
 		_, shape, _ := strings.Cut(string(data), ";")
 		pointerShape, pointerSets = shape, pointerSets+1
+		return true
+	})
+	// OSC 52 writes the clipboard. The emulator reassembles sequences split
+	// across reads; only the latest bounded payload is kept.
+	clipboard, clipboardSets := "", 0
+	e.RegisterOscHandler(52, func(data []byte) bool {
+		parts := strings.SplitN(string(data), ";", 3)
+		if len(parts) != 3 || parts[2] == "?" {
+			return true // a query: nothing was copied
+		}
+		if len(parts[2]) > maxClipboard {
+			clipboard = fmt.Sprintf("<%d base64 bytes, over the %d limit>", len(parts[2]), maxClipboard)
+		} else if b, err := base64.StdEncoding.DecodeString(parts[2]); err != nil {
+			clipboard = "<invalid base64>"
+		} else {
+			clipboard = string(b)
+		}
+		clipboardSets++
 		return true
 	})
 	go io.Copy(tty, e) // terminal query replies
@@ -115,7 +141,15 @@ func main() {
 			if err := c.Run(); err != nil {
 				fmt.Fprintf(os.Stderr, "ptyshot: sh %q: %v\n", arg, err)
 			}
-		case "move", "click", "wheel":
+		case "clipboard":
+			mu.Lock()
+			if clipboardSets == 0 {
+				fmt.Println("clipboard: none")
+			} else {
+				fmt.Printf("clipboard: %q (%d set)\n", clipboard, clipboardSets)
+			}
+			mu.Unlock()
+		case "move", "click", "wheel", "press", "drag", "release":
 			_, _ = tty.WriteString(mouseSeq(kind, arg))
 		case "shotbg":
 			shot++
@@ -189,6 +223,8 @@ func mouseSeq(kind, arg string) string {
 	switch kind {
 	case "move":
 		button = "35"
+	case "drag":
+		button = "32" // left button held + motion
 	case "wheel":
 		button = "64"
 		if parts[0] == "down" {
@@ -202,6 +238,9 @@ func mouseSeq(kind, arg string) string {
 	}
 	x, _ := strconv.Atoi(parts[0])
 	y, _ := strconv.Atoi(parts[1])
+	if kind == "release" {
+		return fmt.Sprintf("\x1b[<0;%d;%dm", x+1, y+1)
+	}
 	seq := fmt.Sprintf("\x1b[<%s;%d;%dM", button, x+1, y+1)
 	if kind == "click" {
 		seq += fmt.Sprintf("\x1b[<0;%d;%dm", x+1, y+1)

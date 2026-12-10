@@ -121,6 +121,8 @@ type Model struct {
 	tools     *render.ToolViews
 	inspector toolInspector
 	workerGen uint64 // last Worker task page (worker_page.go)
+	// sel is the one mouse selection (selection.go).
+	sel mouseSelection
 
 	modals   []*popup
 	answered map[string]bool // dialog keys answered locally, awaiting the patch
@@ -248,6 +250,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	cmd := m.handle(msg)
 	m.syncLanguage()
 	m.syncInspector()
+	m.syncSelection()
 	return tea.Batch(cmd, m.ensureFooter())
 }
 
@@ -292,8 +295,11 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case tea.MouseWheelMsg:
 		return m.wheel(v.Mouse())
 	case tea.MouseMotionMsg:
+		m.drag(v.Mouse())
 		m.trackPointer(v.X, v.Y)
 		return m.trackUsageHover(v.X, v.Y)
+	case tea.MouseReleaseMsg:
+		return m.release(v.Mouse())
 	case usageHoverMsg:
 		m.receiveUsageHover(v)
 	case planExpired:
