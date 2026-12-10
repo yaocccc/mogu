@@ -231,7 +231,7 @@ func sidebarHistoryRow(name string, width, depth int, status string, frame int) 
 // Move a narrow band of normal text across the dim title. Step by cells,
 // but style whole graphemes so wide characters and emoji stay intact.
 func workingTitle(title string, frame int) string {
-	const period, active = 32, 24 // 80ms ticks, with a short dim pause
+	const period, active = 26, 19 // 80ms ticks, with a short dim pause
 	phase := frame % period
 	if phase >= active {
 		return workbenchStyle(title, workbenchMuted, false)
