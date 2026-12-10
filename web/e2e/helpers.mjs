@@ -1,5 +1,5 @@
 // Shared helpers of the browser e2e tests (run by scripts/e2e.sh).
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { spawn } from 'node:child_process'
 import { mkdirSync, openSync, readFileSync, chmodSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -8,12 +8,13 @@ import { chromium } from 'playwright-core'
 
 export const env = {
   url: process.env.MOGU_URL ?? '',
-  token: process.env.MOGU_TOKEN ?? '',
+  token: process.env.MOGU_TOKEN ?? '', // the master token: must never reach the browser
+  socket: process.env.MOGU_SOCKET ?? '',
   dist: process.env.WEB_DIST ?? '',
   shots: process.env.SHOT_DIR ?? '',
 }
 
-if (!env.url || !env.token || !env.dist) {
+if (!env.url || !env.token || !env.socket || !env.dist) {
   throw new Error('run the e2e tests through scripts/e2e.sh')
 }
 
@@ -51,9 +52,88 @@ export async function launch() {
   return chromium.launch({ headless: true, executablePath: process.env.MOGU_CHROMIUM || undefined })
 }
 
-/** connectURL opens the app and connects through the #url=…&token=… fragment. */
-export function connectURL(base) {
-  return base + '/#url=' + encodeURIComponent(env.url) + '&token=' + encodeURIComponent(env.token)
+/**
+ * control calls the daemon's host-only pairing control on its private Unix
+ * socket (what `mogud --pair` does on the daemon host).
+ */
+export function control(path, body, socket = env.socket) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? '' : JSON.stringify(body)
+    const req = request({ socketPath: socket, path, method: body === undefined && path.endsWith('/status') ? 'GET' : 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+      let text = ''
+      res.on('data', (c) => (text += c))
+      res.on('end', () => (res.statusCode >= 300 ? reject(new Error(path + ': HTTP ' + res.statusCode)) : resolve(text ? JSON.parse(text) : {})))
+    })
+    req.on('error', reject)
+    req.end(data)
+  })
+}
+
+/** pairingLink is the Web UI link `mogud --pair` hands out, for a fresh pairing window. */
+export async function pairingLink(base, daemon = { url: env.url, socket: env.socket }) {
+  const opened = await control('/pairing/open', {}, daemon.socket)
+  return { href: base + '/#daemon=' + encodeURIComponent(daemon.url) + '&pin=' + opened.invite, windowId: opened.windowId }
+}
+
+/**
+ * pairPage pairs a page through the real UI: the pairing link fills in the
+ * form, the page shows the check code and the host approves exactly that
+ * code. The pairing is remembered in the context (localStorage), so other
+ * pages of the context connect without pairing.
+ */
+export async function pairPage(page, base, daemon = { url: env.url, socket: env.socket }, opts = {}) {
+  const link = await pairingLink(base, daemon)
+  await page.goto(link.href)
+  await page.getByTestId('daemon-pair').waitFor({ timeout: 15000 })
+  if (opts.remember !== false) await page.getByTestId('connect-remember').check()
+  await page.getByTestId('connect-submit').click()
+  const check = (await page.getByTestId('pair-check').innerText({ timeout: 15000 })).trim()
+  await control('/pairing/approve', link.windowId ? { check, windowId: link.windowId } : { check }, daemon.socket)
+  await page.getByTestId('pair-done').waitFor({ timeout: 15000 })
+  if (opts.connect !== false) await page.getByTestId('pair-connect').click()
+}
+
+/**
+ * pairForm completes the pairing form already on the page (its address
+ * filled in): a fresh PIN from the daemon host, then the host approves the
+ * check code the page shows.
+ */
+export async function pairForm(page, daemon = { url: env.url, socket: env.socket }, opts = {}) {
+  const opened = await control('/pairing/open', {}, daemon.socket)
+  await page.getByTestId('pair-pin').fill(opened.invite)
+  if (opts.remember) await page.getByTestId('connect-remember').check()
+  await page.getByTestId('connect-submit').click()
+  const check = (await page.getByTestId('pair-check').innerText({ timeout: 15000 })).trim()
+  await control('/pairing/approve', opened.windowId ? { check, windowId: opened.windowId } : { check }, daemon.socket)
+  await page.getByTestId('pair-done').waitFor({ timeout: 15000 })
+}
+
+/**
+ * pairCredential pairs a Node-side client (no browser) and returns its
+ * device credential, for test clients that drive a session directly.
+ */
+export async function pairCredential(label = 'e2e', daemon = { url: env.url, socket: env.socket }) {
+  const opened = await control('/pairing/open', {}, daemon.socket)
+  const pairURL = new URL(daemon.url)
+  pairURL.pathname = pairURL.pathname.replace(/[^/]*$/, 'pair')
+  const ws = new WebSocket(pairURL)
+  return await new Promise((resolve, reject) => {
+    ws.onerror = () => reject(new Error('pairing socket failed'))
+    ws.onopen = () => ws.send(JSON.stringify({ version: 1, invite: opened.invite, label }))
+    ws.onmessage = async (e) => {
+      const m = JSON.parse(e.data)
+      if (m.state === 'pending') control('/pairing/approve', opened.windowId ? { check: m.check, windowId: opened.windowId } : { check: m.check }, daemon.socket).catch(reject)
+      else if (m.state === 'approved') {
+        ws.close()
+        resolve(m.credential)
+      } else reject(new Error('pairing failed'))
+    }
+  })
+}
+
+/** authProtocols is the subprotocol list a client offers with its credential. */
+export function authProtocols(credential) {
+  return ['mogu.v1', 'mogu.auth.' + credential]
 }
 
 /**
@@ -73,8 +153,9 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text())
-    // The token never reaches the console, whatever the level.
+    // The master token never reaches the console, whatever the level.
     if (env.token && m.text().includes(env.token)) errors.push('token in the console')
+    if (m.text().includes('mogu_dev_')) errors.push('credential in the console')
   })
   // Nothing is fetched except the app itself, the daemons' WebSockets and
   // their /healthz (asked only after a failed connection).
@@ -86,7 +167,7 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
     if (!local && !daemon) errors.push('unexpected request: ' + u.protocol + '//' + u.host + u.pathname)
     if (env.token && r.url().includes(encodeURIComponent(env.token)) && u.protocol.startsWith('http')) errors.push('token in an HTTP request')
   })
-  await page.goto(connectURL(base))
+  await pairPage(page, base)
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   return { context, page, errors }
 }
@@ -153,7 +234,7 @@ export async function startDaemon(name) {
   while (Date.now() < deadline) {
     try {
       found = JSON.parse(readFileSync(join(root, 'state', 'daemon.json'), 'utf8'))
-      if (found.url && found.token) break
+      if (found.url && found.socket) break
     } catch {
       /* not yet */
     }
@@ -166,6 +247,7 @@ export async function startDaemon(name) {
   return {
     url: found.url,
     token: found.token,
+    socket: found.socket,
     root,
     async stop() {
       if (child.exitCode !== null) return

@@ -31,7 +31,7 @@ async function setup() {
     sockets.push(s)
     return s
   })
-  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', token: 'tok', remember: false })
+  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
   const sock = () => sockets[sockets.length - 1]
   sock().open()
   sock().reply(sock().request(Methods.DaemonInfo)!.id!, info())

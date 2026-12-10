@@ -172,6 +172,12 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		return m.questKey(p, k)
 	}
 	ch := config.KeyChord(k)
+	if st, ok := p.stash.(*daemonMenu); ok && p.tag == "daemon" {
+		return m.daemonMenuKey(p, st, ch)
+	}
+	if f, ok := p.stash.(*daemonPairForm); ok && p.tag == pairTag {
+		return m.daemonPairKey(p, f, k, ch)
+	}
 	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
 	if p.extra != nil {
 		if cmd, ok := p.extra(m, p, ch); ok {
@@ -265,6 +271,7 @@ func (m *Model) popupChanged(p *popup) tea.Cmd {
 // popupGeom records the last drawn popup for mouse hit tests and the cursor.
 type popupGeom struct {
 	x, y, w, h       int
+	screen           bool // x, y are screen cells (anchored to the sidebar), not main-pane cells
 	optionY, rows    int
 	first            int // first visible option ordinal
 	editX, editY     int
@@ -278,6 +285,13 @@ type popupGeom struct {
 // the editor; the caller bottom-aligns the box there.
 func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	th := m.opts.Theme
+	if p.tag == "daemon" {
+		m.trackDaemonHover(p)
+		return m.renderDaemonMenu(p, daemonMenuWidth(w-4), avail)
+	}
+	if f, ok := p.stash.(*daemonPairForm); ok && p.tag == pairTag {
+		return m.renderPairForm(p, f, w, avail)
+	}
 	p.edit.Area.SetStyles(m.editorStyles())
 	vis := p.visible()
 	if p.selected >= len(vis) {

@@ -72,8 +72,10 @@ describe('HTML sinks', () => {
     const bad: string[] = []
     for (const f of sources) {
       for (const re of [/\bfetch\b/, /XMLHttpRequest/, /navigator\.sendBeacon/, /new EventSource\(/, /new WebSocket\(/]) {
-        // Only the protocol client opens the WebSocket and asks /healthz.
-        if (re.test(f.text) && f.path !== 'protocol/client.ts') bad.push(f.path + ' ' + re)
+        // Only the protocol client opens the WebSocket and asks /healthz;
+        // pairing opens its own short WebSocket (and nothing else).
+        const allowed = f.path === 'protocol/client.ts' || (f.path === 'lib/pairing.ts' && re.source === 'new WebSocket\\(')
+        if (re.test(f.text) && !allowed) bad.push(f.path + ' ' + re)
       }
     }
     expect(bad).toEqual([])

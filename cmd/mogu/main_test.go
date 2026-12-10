@@ -16,7 +16,7 @@ import (
 
 func TestCheckDoesNotOpenSession(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer fixture" {
+		if r.Header.Get("Authorization") != "Bearer mogu_dev_mainCheckCredential0001" {
 			http.Error(w, "bad token", 401)
 			return
 		}
@@ -40,7 +40,7 @@ func TestCheckDoesNotOpenSession(t *testing.T) {
 	}))
 	defer srv.Close()
 	var out, log bytes.Buffer
-	e := run([]string{"--url", "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws", "--token", "fixture", "--check"}, &out, &log)
+	e := run([]string{"--url", "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws", "--token", "mogu_dev_mainCheckCredential0001", "--check"}, &out, &log)
 	if e != nil || !strings.Contains(out.String(), `"hostname":"fixture"`) {
 		t.Fatal(e, out.String())
 	}

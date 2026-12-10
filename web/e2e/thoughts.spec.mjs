@@ -6,7 +6,7 @@
 // in the daemon or its files. Run with: bash scripts/e2e.sh e2e/thoughts.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { closeSettings, connectURL, env, launch, open, send, serve, shot } from './helpers.mjs'
+import { closeSettings, env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
 
 let server
 let browser
@@ -171,7 +171,7 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
-    await page.goto(connectURL(server.base))
+    await pairPage(page, server.base)
     await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
     await send(page, 'hi merge')
     await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })

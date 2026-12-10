@@ -178,7 +178,7 @@ async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}
     sockets.push(s)
     return s
   })
-  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', token: 'tok', remember: false })
+  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
   const sock = () => sockets[sockets.length - 1]
   sock().open()
   sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))
@@ -246,7 +246,7 @@ describe('project selection', () => {
         sockets.push(s)
         return s
       })
-      const ready = connection.connect({ url: 'ws://x/ws', token: 'tok', remember: false })
+      const ready = connection.connect({ url: 'wss://x/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
       sockets[0].open()
       sockets[0].reply(sockets[0].request(Methods.DaemonInfo)!.id!, info())
       await ready

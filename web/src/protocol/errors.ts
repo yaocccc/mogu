@@ -7,16 +7,20 @@ export const LocalCodes = {
   NotConnected: 'not_connected',
   /** The daemon speaks another protocol version. */
   Incompatible: 'incompatible',
-  /** The connection could not be opened (wrong URL, token or daemon down). */
+  /** The connection could not be opened (wrong URL, revoked credential or daemon down). */
   ConnectFailed: 'connect_failed',
   /** The reply could not be decoded. */
   BadReply: 'bad_reply',
+  /** Not attempted: a remote daemon needs wss:// (or ws:// to loopback). */
+  Insecure: 'insecure',
+  /** Not attempted: this browser has no device credential for the daemon. */
+  NotPaired: 'not_paired',
 } as const
 
 /**
  * MoguError is every failure of a call: a daemon error (`code`, `reason`
  * from the wire) or a local one (`local` is true). Messages never contain
- * the token.
+ * the credential.
  */
 export class MoguError extends Error {
   readonly code: string

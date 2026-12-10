@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -26,11 +27,15 @@ func lastRow(m *Model) string {
 	return rows[len(rows)-1]
 }
 
-// usageRow is the sidebar's plan-usage row and its first content column.
+// usageRow is the sidebar footer row and the first column of its plan-usage
+// cells (the content start when there are none).
 func usageRow(t *testing.T, m *Model) (x, y int) {
 	t.Helper()
 	screen(m) // lay out
-	x, _ = m.sideContent()
+	x, inner := m.sideContent()
+	if u := render.SidebarFooterGeometry(inner, m.displayQuota(), m.daemonName()).Usage; !u.Empty() {
+		x += u.Start
+	}
 	return x, m.height - 1
 }
 
@@ -38,23 +43,23 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 	m, d := modelFixture(t)
 	d.on(proto.MethodUsagePlans, func(proto.Frame) (any, *proto.Error) { return fixturePlans(), nil })
 	drain(t, m, m.bootstrap())
-	if got := lastRow(m); !strings.Contains(got, "󰑐") || !strings.Contains(got, "Cx 56%  Cl 25%") {
+	if got := lastRow(m); !strings.Contains(got, "56% | 25%") {
 		t.Fatalf("usage row %q", got)
 	}
 	// Unknown shares are omitted; a measured 0% is still useful.
 	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{Plans: []view.PlanQuota{
 		{Label: "Codex", Short: "Cx", RemainingPercent: pct(0)}, {Label: "Claude", Short: "Cl"},
 	}}))
-	if got := lastRow(m); !strings.Contains(got, "Cx 0%") || strings.Contains(got, "Cl") {
+	if got := lastRow(m); !strings.Contains(got, " 0% ") || strings.Contains(got, " | ") {
 		t.Fatalf("changed usage row %q", got)
 	}
 	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{Plans: []view.PlanQuota{{Label: "Claude"}}}))
-	if strings.Contains(lastRow(m), "󰑐") || m.usageRowAt(0, m.height-1) {
+	if strings.Contains(lastRow(m), "%") || m.usageRowAt(0, m.height-1) {
 		t.Fatal("unknown-only list kept a usage row or hover target")
 	}
 	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{}))
 	// The dashboard's PLAN USAGE widget stays; only the sidebar row goes.
-	if strings.Contains(lastRow(m), "󰑐") {
+	if strings.Contains(lastRow(m), "%") {
 		t.Fatal("empty plan list kept a usage row")
 	}
 	// Reconnecting asks again.
@@ -63,7 +68,7 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 	msg := retry().(retryMsg)
 	drain(t, m, m.update(msg))
 	expect(t, d, proto.MethodUsagePlans, nil)
-	if got := lastRow(m); !strings.Contains(got, "Cx 56%") {
+	if got := lastRow(m); !strings.Contains(got, "56% | 25%") {
 		t.Fatalf("usage row after reconnect %q", got)
 	}
 }
@@ -75,7 +80,7 @@ func TestPlanUsageOlderDaemonIsQuiet(t *testing.T) {
 		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
 	})
 	drain(t, m, m.bootstrap())
-	if m.usage != nil || strings.Contains(lastRow(m), "󰑐") || m.toast.text != "" {
+	if m.usage != nil || strings.Contains(lastRow(m), "%") || m.toast.text != "" {
 		t.Fatalf("older daemon: usage %v, toast %q", m.usage, m.toast.text)
 	}
 	if m.conn == nil {
@@ -217,7 +222,7 @@ func TestPlanUsageNeverOverflows(t *testing.T) {
 		// The full-screen sidebar (narrow terminals) keeps the row.
 		m.sideFocus = true
 		checkGeometry(t, m, 80, 24)
-		if !strings.Contains(lastRow(m), "Cx 4%") {
+		if !strings.Contains(lastRow(m), "4%") {
 			t.Fatalf("full-screen sidebar lacks the usage row: %q", lastRow(m))
 		}
 		m.sideFocus = false

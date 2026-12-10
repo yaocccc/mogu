@@ -1,0 +1,132 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { PairError, pairDaemon, parsePairLink, readPairLink } from '@/lib/pairing'
+import { isSecureDaemonURL, pairingURL } from '@/protocol/auth'
+import { FakeSocket, flush } from './helpers'
+
+const PIN = '0123456'
+const CRED = 'mogu_dev_' + 'q'.repeat(32)
+
+function run(over: Partial<Parameters<typeof pairDaemon>[0]> = {}) {
+  const sockets: FakeSocket[] = []
+  const pending: string[] = []
+  const p = pairDaemon({
+    url: 'wss://mogu.example/base/ws',
+    pin: PIN,
+    label: 'phone',
+    onPending: (c) => pending.push(c),
+    socket: (u) => {
+      const s = new FakeSocket(u)
+      sockets.push(s)
+      return s
+    },
+    ...over,
+  })
+  return { p, sockets, pending, s: () => sockets[0] }
+}
+
+afterEach(() => vi.useRealTimers())
+
+describe('pairing links', () => {
+  it('reads native, query and Web UI links; never keeps query or fragment in the address', () => {
+    expect(parsePairLink('wss://h.example/ws#pin=' + PIN)).toEqual({ daemon: 'wss://h.example/ws', pin: PIN })
+    expect(parsePairLink('ws://127.0.0.1:8765?pin=' + PIN)).toEqual({ daemon: 'ws://127.0.0.1:8765/ws', pin: PIN })
+    expect(parsePairLink('https://web.example/app/#daemon=' + encodeURIComponent('wss://h.example/p/ws') + '&pin=' + PIN)).toEqual({ daemon: 'wss://h.example/p/ws', pin: PIN })
+    expect(parsePairLink(PIN)).toEqual({ daemon: '', pin: '' + PIN })
+    expect(parsePairLink('wss://h.example/ws#pin=12')).toEqual({ daemon: 'wss://h.example/ws', pin: '' })
+    // Strangers: another page, other schemes, credentials in the address.
+    expect(parsePairLink('https://evil.example/login')).toBeNull()
+    expect(parsePairLink('javascript:alert(1)')).toBeNull()
+    expect(parsePairLink('wss://user:pw@h.example/ws#pin=' + PIN)).toBeNull()
+    expect(parsePairLink('https://web.example/#daemon=' + encodeURIComponent('https://h.example/') + '&pin=' + PIN)).toBeNull()
+  })
+
+  it('removes the fragment from the address at once and ignores old token links', () => {
+    const replace = vi.fn()
+    const hist = { state: null, replaceState: replace } as unknown as History
+    const loc = (hash: string) => ({ hash, pathname: '/app/', search: '' }) as Location
+    expect(readPairLink(loc('#daemon=' + encodeURIComponent('wss://h.example/ws') + '&pin=' + PIN), hist)).toEqual({ daemon: 'wss://h.example/ws', pin: PIN })
+    expect(replace).toHaveBeenLastCalledWith(null, '', '/app/')
+    expect(readPairLink(loc('#url=ws%3A%2F%2Fh%2Fws&token=secret'), hist)).toEqual({ daemon: '', pin: '', legacy: true })
+    expect(replace).toHaveBeenCalledTimes(2)
+    expect(readPairLink(loc('#section'), hist)).toBeNull()
+    expect(replace).toHaveBeenCalledTimes(2)
+  })
+
+  it('allows a PIN only over wss:// or ws:// to a literal loopback', () => {
+    expect(isSecureDaemonURL('wss://h.example/ws')).toBe(true)
+    expect(isSecureDaemonURL('ws://127.0.0.1:8765/ws')).toBe(true)
+    expect(isSecureDaemonURL('ws://[::1]:8765/ws')).toBe(true)
+    expect(isSecureDaemonURL('ws://localhost:8765/ws')).toBe(true)
+    expect(isSecureDaemonURL('ws://12.12.123.32:8765/ws')).toBe(false)
+    expect(isSecureDaemonURL('ws://evil.localhost/ws')).toBe(false)
+    expect(isSecureDaemonURL('wss://h.example/ws?pin=1')).toBe(false)
+    expect(pairingURL('wss://h.example/base/ws')).toBe('wss://h.example/base/pair')
+    expect(pairingURL('ws://127.0.0.1:8765/ws')).toBe('ws://127.0.0.1:8765/pair')
+    expect(pairingURL('ws://10.0.0.5:8765/ws')).toBe('')
+  })
+})
+
+describe('pairDaemon', () => {
+  it('sends the PIN in the first frame only and returns the credential after the check code', async () => {
+    const r = run()
+    expect(r.s().url).toBe('wss://mogu.example/base/pair')
+    r.s().open()
+    expect(r.s().sent).toEqual([{ version: 1, invite: PIN, label: 'phone' } as never])
+    r.s().push({ state: 'pending', check: '654321', expiresAt: 1 } as never)
+    expect(r.pending).toEqual(['654321'])
+    r.s().push({ state: 'approved', credential: CRED, deviceId: 'dev1' } as never)
+    await expect(r.p).resolves.toEqual({ credential: CRED, deviceId: 'dev1' })
+    expect(r.s().sent).toHaveLength(1)
+    expect(r.s().closed).toBe(true)
+  })
+
+  it('never accepts a credential before the check code, or a malformed one', async () => {
+    let r = run()
+    r.s().open()
+    r.s().push({ state: 'approved', credential: CRED, deviceId: 'x' } as never)
+    await expect(r.p).rejects.toMatchObject({ reason: 'protocol' })
+    r = run()
+    r.s().open()
+    r.s().push({ state: 'pending', check: '12345' } as never)
+    await expect(r.p).rejects.toMatchObject({ reason: 'protocol' })
+    r = run()
+    r.s().open()
+    r.s().push({ state: 'pending', check: '123456' } as never)
+    r.s().push({ state: 'approved', credential: 'master-token', deviceId: 'x' } as never)
+    await expect(r.p).rejects.toMatchObject({ reason: 'protocol' })
+  })
+
+  it('reports refusal, a lost socket, cancellation and timeouts with fixed text', async () => {
+    let r = run()
+    r.s().open()
+    r.s().push({ state: 'failed' } as never)
+    const e = await r.p.catch((x) => x)
+    expect(e).toBeInstanceOf(PairError)
+    expect(e.reason).toBe('rejected')
+    expect(String(e.message)).not.toContain(PIN)
+    r = run()
+    r.s().drop()
+    await expect(r.p).rejects.toMatchObject({ reason: 'unreachable' })
+    const ac = new AbortController()
+    r = run({ signal: ac.signal })
+    r.s().open()
+    ac.abort()
+    await expect(r.p).rejects.toMatchObject({ reason: 'cancelled' })
+    expect(r.s().closed).toBe(true)
+    vi.useFakeTimers()
+    r = run({ setupMs: 100 })
+    r.s().open()
+    vi.advanceTimersByTime(150)
+    await expect(r.p).rejects.toMatchObject({ reason: 'timeout' })
+    await flush()
+  })
+
+  it('refuses insecure addresses and bad PINs without opening a socket', async () => {
+    let r = run({ url: 'ws://12.12.123.32:8765/ws' })
+    await expect(r.p).rejects.toMatchObject({ reason: 'insecure' })
+    expect(r.sockets).toHaveLength(0)
+    r = run({ pin: '12345' })
+    await expect(r.p).rejects.toMatchObject({ reason: 'input' })
+    expect(r.sockets).toHaveLength(0)
+  })
+})

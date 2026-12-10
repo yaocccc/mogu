@@ -77,18 +77,17 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 		{Label: "Opus", RemainingPercent: 0},
 	}
 	line := PlanUsageLine(quotas, 40, theme)
-	if got := ansi.Strip(line); got != "󰑐"+strings.Repeat(" ", 10)+"Cx 56%  Cl 25%  Fb 10%  Op 0%" || ansi.StringWidth(got) != 40 {
+	full := "56% | 25% | 10% | 0%"
+	if got := ansi.Strip(line); got != full {
 		t.Fatalf("status line %q", got)
 	}
-	for _, want := range []string{paint("󰑐", theme.Dim), paint("Cx ", theme.Muted) + paint("56%", theme.Text), paint("25%", theme.Warning), paint("10%", theme.Error), paint("Op ", theme.Muted) + paint("0%", theme.Error)} {
+	for _, want := range []string{paint("56%", theme.Text), paint("25%", theme.Warning), paint("10%", theme.Error), paint("0%", theme.Error), paint(" | ", theme.Dim)} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("status line lacks %q in %q", want, line)
 		}
 	}
-	wide := "󰑐 Cx 56%  Cl 25%  Fb 10%  Op 0%"
-	cutoff := ansi.StringWidth(wide)
-	compact := "Cx 56% Cl 25% Fb 10% Op 0%"
-	for width, want := range map[int]string{cutoff: wide, cutoff - 1: "󰑐   " + compact, cutoff - 3: "󰑐 " + compact} {
+	cutoff := ansi.StringWidth(full)
+	for width, want := range map[int]string{cutoff: full, cutoff - 1: "56% | 25% | 10% | …", 15: "56% | 25% | …", 12: "56% | …", 7: "56% | …", 6: "56%", 2: ""} {
 		if got := ansi.Strip(PlanUsageLine(quotas, width, theme)); got != want {
 			t.Fatalf("width %d: got %q, want %q", width, got, want)
 		}
@@ -103,13 +102,13 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	plain := SidebarGeometry(30, ctx)
 	ctx.Usage = quotas
 	with := SidebarGeometry(30, ctx)
-	if plain.UsageRow != -1 || with.UsageRow != 29 || with.TodoStart+with.TodoCount != 28 || plain.TodoStart+plain.TodoCount != 30 || with.NewRow != plain.NewRow || with.HistoryStart != plain.HistoryStart {
+	if plain.UsageRow != 29 || with.UsageRow != 29 || with.TodoStart+with.TodoCount != 28 || plain.TodoStart+plain.TodoCount != 28 || with.NewRow != plain.NewRow || with.HistoryStart != plain.HistoryStart {
 		t.Fatalf("usage row geometry: %+v / %+v", plain, with)
 	}
 	for _, left := range []bool{true, false} {
 		ctx.OnLeft = left
 		raw := strings.Split(Sidebar(make([]SessionRow, 3), theme, 36, 30, ctx), "\n")
-		if !strings.Contains(ansi.Strip(raw[29]), "Cx 56%  Cl 25%  Fb 10%  Op 0% ") || strings.Contains(raw[29], "\x1b[48;") || len(raw) != 30 {
+		if !strings.HasSuffix(strings.TrimRight(ansi.Strip(raw[29]), " │"), full) || strings.Contains(raw[29], "\x1b[48;") || len(raw) != 30 {
 			t.Fatalf("left=%v usage row %q", left, raw[29])
 		}
 		if !strings.Contains(ansi.Strip(raw[28]), strings.Repeat("─", 30)) {
@@ -120,11 +119,11 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	ctx.Todo = nil
 	with = SidebarGeometry(30, ctx)
 	raw := strings.Split(Sidebar(make([]SessionRow, 3), theme, 36, 30, ctx), "\n")
-	if with.UsageRow != 29 || with.TodoCount != 0 || strings.Contains(ansi.Strip(raw[28]), "─") || !strings.Contains(ansi.Strip(raw[29]), "Cx 56%") {
+	if with.UsageRow != 29 || with.TodoCount != 0 || strings.Contains(ansi.Strip(raw[28]), "─") || !strings.Contains(ansi.Strip(raw[29]), "56% | 25%") {
 		t.Fatalf("usage row without steps: %+v, %q", with, raw[28])
 	}
 	if SidebarGeometry(4, ctx).UsageRow != -1 {
-		t.Fatal("tiny sidebar kept the usage row")
+		t.Fatal("tiny sidebar kept the footer row")
 	}
 	frame := PlanUsageFrame(quotas, 32, theme)
 	text := ansi.Strip(strings.Join(frame, "\n"))

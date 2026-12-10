@@ -46,7 +46,7 @@ async function setup() {
     sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))
     await flush(10)
   }
-  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', token: 'tok', remember: false })
+  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
   await open()
   await ready
   const count = (method: string) => sock().sent.filter((f) => f.method === method).length

@@ -5,7 +5,7 @@
 // stay on the last daemon after a reload.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, send, serve, shot, startDaemon } from './helpers.mjs'
+import { env, launch, open, pairForm, send, serve, shot, startDaemon } from './helpers.mjs'
 
 const browser = await launch()
 const server = await serve()
@@ -96,15 +96,21 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   const fileA = await activeFile(page, 1)
   await input(page).fill('UNSENT_ON_A')
 
-  // ---- add daemon B from the switcher; it is tested, saved and connected ----
+  // ---- add daemon B from the switcher: paired (PIN, check code approved on its host), saved, then connected ----
   await openSwitcher(page)
   await assertListRoom(page)
   shots.push(await shot(page, 'daemons-desktop-one'))
   await page.getByTestId('daemon-add').click()
   await page.getByTestId('connect-url').fill(b.url)
-  await page.getByTestId('connect-token').fill(b.token)
+  await pairForm(page, b)
+  await page.getByTestId('pair-connect').click()
+  await connectedTo(page, 'localhost:' + new URL(b.url).port)
+  // Name it in the switcher (a name of its own).
+  await openSwitcher(page)
+  await row(page, 'localhost:' + new URL(b.url).port).getByTestId('daemon-edit').click()
   await page.getByTestId('connect-name').fill('Daemon B')
   await page.getByTestId('connect-submit').click()
+  await page.keyboard.press('Escape')
   await connectedTo(page, 'Daemon B')
   await project(page)
   assert.notEqual(await input(page).inputValue(), 'UNSENT_ON_A', 'A’s draft does not follow to B')

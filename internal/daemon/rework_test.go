@@ -92,7 +92,7 @@ func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(s)
+	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
 	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
 	return f

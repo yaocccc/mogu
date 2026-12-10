@@ -2,18 +2,24 @@ package client
 
 import (
 	"errors"
+	"os"
+
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
-	"os"
 )
 
+// Target is where to connect. A Local target carries the private socket of
+// this machine's daemon and its private credential; a remote target carries
+// only the credential the caller supplied.
 type Target struct {
 	URL, Token string
 	Local      bool
+	Socket     string // private Unix socket of a Local target
 }
 
-// Discover resolves flags, environment and finally local discovery. Never
-// send a locally discovered token to a different explicit remote URL.
+// Discover resolves flags, environment and finally local discovery. The
+// locally discovered credential is used only through the private socket: an
+// explicit address never receives it, even when it equals the recorded URL.
 func Discover(address, token string) (Target, error) {
 	if address == "" {
 		address = os.Getenv(proto.EnvURL)
@@ -21,25 +27,23 @@ func Discover(address, token string) (Target, error) {
 	if token == "" {
 		token = os.Getenv(proto.EnvToken)
 	}
-	if address != "" && token != "" {
-		return Target{address, token, false}, nil
+	if address != "" {
+		if token == "" {
+			return Target{}, errors.New("explicit daemon URL requires a paired credential (--token, MOGU_TOKEN or a saved pairing)")
+		}
+		return Target{URL: address, Token: token}, nil
 	}
 	dir, err := endpoint.StateDir()
 	if err != nil {
 		return Target{}, err
 	}
 	e, err := endpoint.Read(dir)
-	if address != "" {
-		if err == nil && e.URL == address && e.Token != "" {
-			return Target{address, e.Token, false}, nil
-		}
-		return Target{}, errors.New("explicit daemon URL requires --token or MOGU_TOKEN")
-	}
 	if err != nil {
 		return Target{}, err
 	}
-	if token == "" {
-		token = e.Token
+	if e.Socket == "" {
+		return Target{}, ErrNoLocalSocket
 	}
-	return Target{e.URL, token, true}, nil
+	// The record's own credential: it belongs to the daemon behind Socket.
+	return Target{URL: e.URL, Token: e.Token, Local: true, Socket: e.Socket}, nil
 }

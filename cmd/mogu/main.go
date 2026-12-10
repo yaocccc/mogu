@@ -48,11 +48,16 @@ func run(args []string, out, stderr io.Writer) error {
 	lang := config.LoadLanguage()
 	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
 		var info proto.DaemonInfo
-		target, err := client.Discover(address, token)
+		target, err := resolveTarget(address, token)
 		if err != nil {
 			return nil, info, err
 		}
-		c, err := client.Dial(ctx, target.URL, target.Token)
+		var c *client.Client
+		if target.Local {
+			c, err = client.DialLocal(ctx, target.URL, target.Token, target.Socket)
+		} else {
+			c, err = client.Dial(ctx, target.URL, target.Token)
+		}
 		if err != nil {
 			return nil, info, err
 		}
@@ -80,6 +85,7 @@ func run(args []string, out, stderr io.Writer) error {
 			"无法连接 daemon，请确认 mogud 正在运行且地址和 token 正确：%w"), err)
 	}
 	defer c.Close()
+	opts.DaemonLocal = address == "" && os.Getenv(proto.EnvURL) == ""
 	if check {
 		return json.NewEncoder(out).Encode(info)
 	}

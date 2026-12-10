@@ -50,8 +50,8 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if e.Token == "" || e.AgentDir != filepath.Join(home, ".pi", "agent") {
-		t.Fatalf("invalid discovery identity or missing token")
+	if e.Token == "" || e.AgentDir != filepath.Join(home, ".pi", "agent") || e.Socket != filepath.Join(state, proto.LocalSocketFile) {
+		t.Fatalf("invalid discovery identity, missing token or socket")
 	}
 	for _, n := range []string{proto.TokenFile, proto.EndpointFile} {
 		st, err := os.Stat(filepath.Join(state, n))
@@ -87,6 +87,9 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 	}
 	if _, err = os.Stat(filepath.Join(state, proto.EndpointFile)); !os.IsNotExist(err) {
 		t.Fatal("stale endpoint after exit")
+	}
+	if _, err = os.Lstat(e.Socket); !os.IsNotExist(err) {
+		t.Fatal("private socket left after exit")
 	}
 	if strings.Contains(out.String(), token) {
 		t.Fatal("daemon printed token")

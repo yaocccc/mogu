@@ -86,11 +86,12 @@ bin/mogud -- --thinking high
 
 ## Security and data
 
-- `mogud` listens on `127.0.0.1:8765` by default. On first start, it creates a random access token. **Anyone with the token can run Pi and its tools (read and write files, run commands) as the daemon user.** Mogu is not a sandbox.
-- There is no built-in TLS. To use the daemon from another machine, use an SSH tunnel or a TLS reverse proxy. Do not expose the plain WebSocket port to a network.
-- Local clients find the daemon automatically. For a remote daemon, see the [SSH tunnel example](docs/guide.md#remote-access). Supply `MOGU_TOKEN` through the environment, not on the command line.
-- State lives in `~/.config/mogu` (override with `MOGU_STATE_DIR`): the discovery record, token, project list (`projects.json`), dashboard and plan usage caches, and client settings (`tui.json`). Session write locks are always in `~/.config/mogu/locks`, whatever the state directory. The directory is `0700`; secret files are `0600`. Pi's own data (settings, logins, models and sessions in the Pi agent directory) stays where Pi keeps it.
-- Dashboard subscribers see aggregate statistics for **every project** on the daemon host, so give the token only to trusted clients.
+- `mogud` listens on loopback only (`127.0.0.1:8765` by default) and refuses other listen addresses. **Anyone holding a credential can run Pi and its tools (read and write files, run commands) as the daemon user.** Mogu is not a sandbox.
+- The local TUI connects through a private Unix socket in the state directory and needs no pairing. The daemon's private token never travels over TCP.
+- Every other client (a remote TUI, the WebUI, scripts) must be **paired**: run `bin/mogud --pair` on the daemon host, enter the 7-digit PIN on the device, compare the 6-digit check code on both sides, and type it on the host to approve. Each device gets its own credential; list and revoke them with `mogud pair list` and `mogud pair revoke ID`. See [Pairing](docs/guide.md#pairing).
+- There is no built-in TLS. From another machine, use `wss://` through a trusted TLS reverse proxy, or an SSH tunnel to loopback. Plain `ws://` is accepted only to a loopback address.
+- State lives in `~/.config/mogu` (override with `MOGU_STATE_DIR`): the discovery record, private socket, token, project list (`projects.json`), dashboard and plan usage caches, and client settings (`tui.json`). Session write locks are always in `~/.config/mogu/locks`, whatever the state directory. Paired devices are recorded (as credential hashes) in `~/.config/mogud/pairing/<instance>/paired-devices.json`. The directory is `0700`; secret files are `0600`. Pi's own data (settings, logins, models and sessions in the Pi agent directory) stays where Pi keeps it.
+- Dashboard subscribers see aggregate statistics for **every project** on the daemon host, so pair only trusted devices.
 - Plan usage is on by default. While a client is connected, the daemon queries `chatgpt.com` and `api.anthropic.com` with existing Pi OAuth logins, at most once a minute each. Credentials never reach clients. Start with `mogud --no-plan-usage` to turn this off.
 
 ## Roadmap

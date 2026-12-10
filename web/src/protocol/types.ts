@@ -538,6 +538,8 @@ export interface Endpoint {
   pid: number
   url: string
   token: string
+  /** Private Unix socket for local clients (never used by the browser). */
+  socket?: string
   agentDir: string
   startedAt: number
 }

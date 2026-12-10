@@ -72,6 +72,7 @@ type Server struct {
 	usage         *usage     // nil when plan usage is disabled
 	fast          *fastMode
 	dashboard     *dashboardFeed
+	pairing       *pairing // paired devices and the host-opened pairing window
 }
 
 func New(cfg Config) (*Server, error) {
@@ -99,6 +100,10 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	paired, err := newPairing(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	host, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
@@ -107,7 +112,7 @@ func New(cfg Config) (*Server, error) {
 		info: proto.DaemonInfo{Version: Version, Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
 			Home: home, AgentDir: cfg.AgentDir, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
-		live: []proto.SessionInfo{},
+		live: []proto.SessionInfo{}, pairing: paired,
 	}
 	s.fast = newFastMode(s)
 	s.dashboard = newDashboard(s)
@@ -121,6 +126,7 @@ func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
 
 // Close rejects new writers, waits for every owned process and reports a failed cleanup verdict.
 func (s *Server) Close() error {
+	s.pairing.shutdown() // fail any waiting pairing client; no new windows
 	s.mu.Lock()
 	s.cancel()
 	s.mu.Unlock()
@@ -130,6 +136,10 @@ func (s *Server) Close() error {
 	defer s.mu.Unlock()
 	return s.cleanupErr
 }
+
+// ServeHTTP is the public (TCP) listener: health, paired-device WebSockets
+// and the pairing socket. It never accepts the master token, URL query
+// credentials or forwarded headers; see proto/pairing.go.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -137,33 +147,55 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case proto.HealthPath:
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"ok":true,"protocol":%d}`, proto.Version)
-		return
+		writeHealth(w)
 	case proto.WSPath:
+		credential, ok := deviceCredential(r)
+		id := ""
+		if ok {
+			id, ok = s.pairing.authenticate(credential)
+		}
+		if !ok {
+			http.Error(w, "unauthorized", 401)
+			return
+		}
+		s.serveWS(w, r, id, []string{proto.WSSubprotocol})
+	case proto.PairPath:
+		s.servePair(w, r)
 	default:
 		http.NotFound(w, r)
-		return
 	}
+}
+
+func writeHealth(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"ok":true,"protocol":%d,"auth":%d}`, proto.Version, proto.AuthVersion)
+}
+
+// masterAuthorized checks the private master token (local socket only).
+func (s *Server) masterAuthorized(r *http.Request) bool {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
-		token = r.URL.Query().Get("token")
+		return false
 	}
 	a, b := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(s.cfg.Token))
-	if subtle.ConstantTimeCompare(a[:], b[:]) != 1 {
-		http.Error(w, "unauthorized", 401)
-		return
-	}
-	// Credentials are explicit bearer capabilities, not ambient browser cookies.
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
+// serveWS runs an authenticated connection. device is the paired device ID,
+// or "" for the local master connection.
+func (s *Server) serveWS(w http.ResponseWriter, r *http.Request, device string, subprotocols []string) {
+	// Credentials are explicit capabilities, not ambient browser cookies.
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true, Subprotocols: subprotocols})
 	if err != nil {
 		return
 	}
 	c.SetReadLimit(16 << 20)
 	ctx, cancel := context.WithCancel(s.ctx)
-	p := &peer{s: s, c: c, ctx: ctx, cancel: cancel, out: make(chan outgoing, 64)}
+	p := &peer{s: s, c: c, ctx: ctx, cancel: cancel, out: make(chan outgoing, 64), device: device}
 	s.mu.Lock()
-	if s.ctx.Err() != nil {
+	// Re-check under mu: a revocation removes the device first and then
+	// closes its peers under mu, so no connection survives it.
+	if s.ctx.Err() != nil || (device != "" && !s.pairing.valid(device)) {
 		s.mu.Unlock()
 		cancel()
 		c.CloseNow()
@@ -225,6 +257,7 @@ type peer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	out    chan outgoing
+	device string // paired device ID; "" on the local socket
 }
 
 func (p *peer) writeLoop() {

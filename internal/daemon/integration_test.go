@@ -44,7 +44,7 @@ func setup(t *testing.T, idle time.Duration) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(s)
+	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
 	return fixture{root, agent, "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath, s}
 }

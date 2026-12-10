@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { connection } from '@/stores/connection'
-import { currentProfile, daemons, hasToken, profileById, profileLabel, statusHelp, statusText, switchTo } from '@/stores/daemons'
+import { currentProfile, daemons, isPaired, profileById, profileLabel, statusHelp, statusText, switchTo } from '@/stores/daemons'
 import { t } from '@/lib/i18n'
 import { Button, Icon, Spinner } from '@/ui'
 import DaemonPanel from './DaemonPanel.vue'
@@ -9,8 +9,8 @@ import DaemonPanel from './DaemonPanel.vue'
 /**
  * The connect screen's card: why the last daemon could not be reached
  * (with "Retry" and "Back to …"), then the saved daemons; the form for the
- * first one when none is saved. A current daemon without a token in this
- * browser opens on its token form.
+ * first one when none is saved. A current daemon this browser is not paired
+ * with opens on its pairing form.
  */
 const current = computed(() => (daemons.current ? currentProfile() : undefined))
 const previous = computed(() => (daemons.previous && daemons.previous !== daemons.current ? profileById(daemons.previous) : undefined))
@@ -21,10 +21,10 @@ const failure = computed(() => {
   return {
     name: profileLabel(p),
     status: f?.status ?? 'offline',
-    text: f ? statusText(f.status) + ' · ' + statusHelp(f.status) : connection.error || statusHelp('offline'),
+    text: f ? statusText(f.status) + ' · ' + statusHelp(f.status, p) : connection.error || statusHelp('offline'),
   }
 })
-const needsToken = computed(() => (current.value && !hasToken(current.value.id) ? current.value.id : ''))
+const needsPairing = computed(() => (current.value && !isPaired(current.value.id) ? current.value.id : ''))
 const busy = ref(false)
 
 async function go(id: string) {
@@ -58,7 +58,7 @@ async function go(id: string) {
       </div>
     </div>
     <div class="overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
-      <DaemonPanel inline :initial-token="needsToken || undefined" />
+      <DaemonPanel inline :pair-id="needsPairing || undefined" />
     </div>
   </div>
 </template>

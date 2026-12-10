@@ -86,11 +86,12 @@ bin/mogud -- --thinking high
 
 ## 安全与数据
 
-- `mogud` 默认监听 `127.0.0.1:8765`，首次启动时生成随机访问 token。**持有 token 的人可以用 daemon 用户的权限运行 Pi 及其工具（读写文件、执行命令）。** Mogu 不是沙箱。
-- 没有内置 TLS。要从其他机器使用，请走 SSH 隧道或带 TLS 的反向代理，不要把明文 WebSocket 端口直接暴露到网络上。
-- 本机客户端会自动找到 daemon。要连接远程 daemon，参见 [SSH 隧道示例](docs/guide.zh-CN.md#远程连接)。通过环境变量 `MOGU_TOKEN` 提供 token，不要写在命令行里。
-- 状态保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），包括发现记录、token、项目列表（`projects.json`）、Dashboard 与套餐额度缓存和客户端设置 `tui.json`。会话写锁始终在 `~/.config/mogu/locks`，不随状态目录变化。目录权限 `0700`，敏感文件 `0600`。Pi 自己的数据（Pi agent 目录中的设置、登录、模型和会话）仍由 Pi 保存在原处。
-- Dashboard 订阅者能看到 daemon 主机上**所有项目**的聚合统计，因此只把 token 交给可信的客户端。
+- `mogud` 只监听回环地址（默认 `127.0.0.1:8765`），拒绝其他监听地址。**持有凭据的人可以用 daemon 用户的权限运行 Pi 及其工具（读写文件、执行命令）。** Mogu 不是沙箱。
+- 本机 TUI 通过状态目录中的私有 Unix socket 连接，无需配对；daemon 的私有 token 不会经过 TCP。
+- 其他客户端（远程 TUI、WebUI、脚本）都必须**配对**：在 daemon 主机运行 `bin/mogud --pair`，在设备上输入 7 位 PIN，核对两边显示的 6 位校验码，并在主机输入该码批准。每台设备有独立凭据，可用 `mogud pair list` 查看、`mogud pair revoke ID` 撤销。详见[配对](docs/guide.zh-CN.md#配对)。
+- 没有内置 TLS。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或用 SSH 隧道转到回环地址。明文 `ws://` 只接受回环地址。
+- 状态保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），包括发现记录、私有 socket、token、项目列表（`projects.json`）、Dashboard 与套餐额度缓存和客户端设置 `tui.json`。会话写锁始终在 `~/.config/mogu/locks`，不随状态目录变化。已配对设备（仅凭据哈希）记录在 `~/.config/mogud/pairing/<instance>/paired-devices.json`。目录权限 `0700`，敏感文件 `0600`。Pi 自己的数据（Pi agent 目录中的设置、登录、模型和会话）仍由 Pi 保存在原处。
+- Dashboard 订阅者能看到 daemon 主机上**所有项目**的聚合统计，因此只配对可信设备。
 - 套餐额度默认开启。有客户端连接时，daemon 会用 Pi 已有的 OAuth 登录查询 `chatgpt.com` 和 `api.anthropic.com`，每个提供方最多每分钟一次；凭据不会发给客户端。启动时加 `mogud --no-plan-usage` 即可关闭。
 
 ## 路线图

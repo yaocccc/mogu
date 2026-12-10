@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { openSync } from 'node:fs'
 import { join } from 'node:path'
-import { closeSettings, env, launch, open, send, serve, shot } from './helpers.mjs'
+import { closeSettings, env, launch, open, send, serve, shot, pairForm } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
@@ -110,8 +110,8 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.getByTestId('connect-screen').waitFor()
   shots.push(await shot(page, 'journey-desktop-connect'))
   await page.getByTestId('connect-url').fill(env.url)
-  await page.getByTestId('connect-token').fill(env.token)
-  await page.getByTestId('connect-submit').click()
+  await pairForm(page, undefined, { remember: true })
+  await page.getByTestId('pair-connect').click()
   await input(page).waitFor({ timeout: 15000 })
 
   // ---- project (set up when this sandbox has none for the directory) ----

@@ -208,6 +208,7 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	restarted := m.info.PID != 0 && (v.info.StartedAt != m.info.StartedAt || v.info.PID != m.info.PID)
 	m.conn, m.retry, m.attempts = v.c, 250*time.Millisecond, 0
 	m.setInfo(v.info)
+	m.rememberDaemon(v.c)
 	if restarted {
 		m.dashboardForget() // another daemon: its revisions start over
 	}

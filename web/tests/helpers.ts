@@ -10,7 +10,10 @@ export class FakeSocket implements SocketLike {
   onclose: ((ev: unknown) => void) | null = null
   onerror: ((ev: unknown) => void) | null = null
   closed = false
-  constructor(readonly url: string) {}
+  constructor(
+    readonly url: string,
+    readonly protocols?: string[],
+  ) {}
   send(data: string) {
     if (this.readyState !== 1) throw new Error('not open')
     this.sent.push(JSON.parse(data))

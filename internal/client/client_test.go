@@ -17,7 +17,7 @@ import (
 func server(t *testing.T, h func(context.Context, *websocket.Conn)) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer test-secret" {
+		if r.Header.Get("Authorization") != "Bearer mogu_dev_clientTestCredential0001" {
 			http.Error(w, "unauthorized", 401)
 			return
 		}
@@ -51,7 +51,7 @@ func TestCorrelatedCallsOrderedResponseAndEvents(t *testing.T) {
 		wsjson.Write(ctx, c, proto.Frame{ID: q.ID, Error: &proto.Error{Code: proto.CodeReadOnly, Message: "owned"}})
 		wsjson.Read(ctx, c, &q)
 	})
-	c, e := Dial(ctx, address, "test-secret")
+	c, e := Dial(ctx, address, "mogu_dev_clientTestCredential0001")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -99,10 +99,10 @@ func TestAuthAndCancellation(t *testing.T) {
 		wsjson.Write(ctx, c, proto.Frame{ID: f.ID, Result: []byte(`true`)})
 		wsjson.Read(ctx, c, &f)
 	})
-	if _, e := Dial(ctx, address, "wrong"); e == nil || !strings.Contains(e.Error(), "401") {
+	if _, e := Dial(ctx, address, "mogu_dev_wrongTestCredential0001"); e == nil || !strings.Contains(e.Error(), "401") {
 		t.Fatal(e)
 	}
-	c, e := Dial(ctx, address, "test-secret")
+	c, e := Dial(ctx, address, "mogu_dev_clientTestCredential0001")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -132,11 +132,11 @@ func TestDiscoveryDoesNotLeakToken(t *testing.T) {
 	if _, e := Discover("", ""); !errors.Is(e, endpoint.ErrNotRunning) {
 		t.Fatal(e)
 	}
-	if e := endpoint.Write(dir, proto.Endpoint{URL: "ws://localhost/ws", Token: "private"}); e != nil {
+	if e := endpoint.Write(dir, proto.Endpoint{URL: "ws://localhost/ws", Token: "private", Socket: "/run/mogu/daemon.sock"}); e != nil {
 		t.Fatal(e)
 	}
 	local, e := Discover("", "")
-	if e != nil || !local.Local || local.Token != "private" {
+	if e != nil || !local.Local || local.Token != "private" || local.Socket == "" {
 		t.Fatal(e)
 	}
 	t.Setenv(proto.EnvURL, "wss://remote/ws")

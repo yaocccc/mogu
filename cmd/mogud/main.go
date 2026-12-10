@@ -32,17 +32,29 @@ func main() {
 	}
 }
 func run(ctx context.Context, args []string, out, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "pair" {
+		return runPair(ctx, args[1:], out, stderr)
+	}
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		if pairArg(a) {
+			return runPairWait(ctx, append(append([]string(nil), args[:i]...), args[i+1:]...), os.Stdin, out, stderr)
+		}
+	}
 	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	listen := flags.String("listen", proto.DefaultListen, "listen address (default is loopback)")
+	listen := flags.String("listen", proto.DefaultListen, "loopback listen address; remote clients pair through a trusted HTTPS/WSS proxy or SSH tunnel")
 	// Never use a secret as a flag default: usage output prints defaults.
-	token := flags.String("token", "", "bearer token (prefer the MOGU_TOKEN environment variable)")
+	token := flags.String("token", "", "private token for local clients on the private socket (prefer the MOGU_TOKEN environment variable)")
 	pi := flags.String("pi", os.Getenv("PI_BIN"), "Pi executable")
 	agent := flags.String("agent-dir", os.Getenv("PI_CODING_AGENT_DIR"), "Pi agent directory")
 	cwd := flags.String("cwd", "", "default project directory")
 	idle := flags.Duration("idle-timeout", 10*time.Minute, "release idle writers without subscribers (0 disables)")
 	dir := flags.String("state-dir", "", "private mogu daemon state directory")
 	version := flags.Bool("version", false, "show version")
+	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
 	noUsage := flags.Bool("no-plan-usage", false, "do not read OAuth logins or query Codex/Claude plan usage")
 	own, pass := args, []string(nil)
 	for i, a := range args {
@@ -66,6 +78,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	if flags.NArg() > 0 {
 		return errors.New("unexpected positional arguments (use -- for Pi options)")
+	}
+	if err := checkLoopbackListen(*listen); err != nil {
+		return err
 	}
 	pass, err := PiArgs(pass, "Pi")
 	if err != nil {
@@ -118,35 +133,39 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		return err
 	}
 	defer l.Close()
-	host, port, _ := net.SplitHostPort(l.Addr().String())
-	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-		if ip.To4() == nil {
-			host = "::1"
-		} else {
-			host = "127.0.0.1"
-		}
+	if err = boundLoopback(l.Addr()); err != nil {
+		return err
 	}
-	url := "ws://" + net.JoinHostPort(host, port) + proto.WSPath
-	e := proto.Endpoint{PID: os.Getpid(), URL: url, Token: *token, AgentDir: *agent, StartedAt: time.Now().UnixMilli()}
+	local, socket, err := listenPrivateSocket(*dir)
+	if err != nil {
+		return err
+	}
+	defer local.Close()
+	url := "ws://" + l.Addr().String() + proto.WSPath
+	e := proto.Endpoint{PID: os.Getpid(), URL: url, Token: *token, Socket: socket, AgentDir: *agent, StartedAt: time.Now().UnixMilli()}
 	if err = endpoint.Write(*dir, e); err != nil {
 		return err
 	}
 	defer endpoint.Remove(*dir, e.PID)
-	fmt.Fprintf(out, "Listening on %s (local URL %s)\n", l.Addr(), url)
+	fmt.Fprintf(out, "Listening on %s (local URL %s); private socket %s\n", l.Addr(), url, socket)
+	fmt.Fprintln(out, "Remote clients pair with: mogud pair open")
 	if generated {
 		fmt.Fprintln(out, "Token file:", tokenPath)
 	} else {
 		fmt.Fprintln(out, "Token supplied via environment/flag; private discovery record:", filepath.Join(*dir, proto.EndpointFile))
 	}
 	httpd := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-	finished := make(chan error, 1)
+	localHTTPD := &http.Server{Handler: s.LocalHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	finished := make(chan error, 2)
 	go func() { finished <- httpd.Serve(l) }()
+	go func() { finished <- localHTTPD.Serve(local) }()
 	select {
 	case err = <-finished:
 	case <-ctx.Done():
 	case <-s.Done():
 	}
 	_ = httpd.Close()
+	_ = localHTTPD.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}

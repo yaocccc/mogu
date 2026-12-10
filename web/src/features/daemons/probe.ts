@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import { connection } from '@/stores/connection'
-import { checkDaemon, daemons, profileById, tokenOf, type DaemonCheck } from '@/stores/daemons'
+import { checkDaemon, daemons, profileById, credentialOf, type DaemonCheck } from '@/stores/daemons'
 
 /**
  * Status of the saved daemons that are not the live connection, while the
@@ -15,12 +15,12 @@ const EVERY = 10_000
 const TIMEOUT = 3000
 const CONCURRENCY = 3
 
-type Checker = (url: string, token: string, timeoutMs: number, signal: AbortSignal) => Promise<DaemonCheck>
-let checker: Checker = (url, token, ms, signal) => checkDaemon(url, token, ms, { signal })
+type Checker = (url: string, credential: string, timeoutMs: number, signal: AbortSignal) => Promise<DaemonCheck>
+let checker: Checker = (url, credential, ms, signal) => checkDaemon(url, credential, ms, { signal })
 
 /** For tests: replaces the probe of one daemon. */
 export function setChecker(fn: Checker | null): void {
-  checker = fn ?? ((url, token, ms, signal) => checkDaemon(url, token, ms, { signal }))
+  checker = fn ?? ((url, credential, ms, signal) => checkDaemon(url, credential, ms, { signal }))
 }
 
 let active = false
@@ -53,7 +53,7 @@ async function runRound(only?: string): Promise<void> {
       const url = p.url
       let res: DaemonCheck
       try {
-        res = await checker(url, tokenOf(id), TIMEOUT, signal)
+        res = await checker(url, credentialOf(id), TIMEOUT, signal)
       } catch {
         res = { status: 'offline', working: 0, waiting: 0 }
       }

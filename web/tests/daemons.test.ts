@@ -21,8 +21,8 @@ async function setup() {
   workspace.installWorkspaceStore()
   sessions.installSessionStore()
   const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url) => {
-    const s = new FakeSocket(url)
+  connection.setSocketFactory((url, protocols) => {
+    const s = new FakeSocket(url, protocols)
     sockets.push(s)
     return s
   })
@@ -46,7 +46,9 @@ async function setup() {
   return { connection, daemonStore, sessions, ui, store, sockets, sock, open }
 }
 
-const tokenIn = (area: Storage, token: string) => JSON.stringify({ ...area }).includes(token)
+const secretIn = (area: Storage, v: string) => JSON.stringify({ ...area }).includes(v)
+const CA = 'mogu_dev_' + 'a'.repeat(32)
+const CB = 'mogu_dev_' + 'b'.repeat(32)
 
 afterEach(() => {
   vi.useRealTimers()
@@ -54,7 +56,7 @@ afterEach(() => {
 })
 
 describe('saved daemons', () => {
-  it('migrates the single target of earlier versions, token where it was', async () => {
+  it('migrates the address of earlier versions but never their token', async () => {
     const { store } = await setup()
     localStorage.setItem(`${NS}:target`, JSON.stringify('127.0.0.1:8765'))
     localStorage.setItem(`${NS}:token`, JSON.stringify('local-secret'))
@@ -63,73 +65,76 @@ describe('saved daemons', () => {
     expect(store.daemons.profiles).toHaveLength(1)
     const p = store.daemons.profiles[0]
     expect(p.url).toBe(A)
-    expect(p.remember).toBe(true)
+    expect(p.remember).toBe(false)
+    expect(p.legacy).toBe(true)
     expect(store.daemons.current).toBe(p.id)
-    expect(store.tokenOf(p.id)).toBe('tab-secret')
-    // Old token keys are gone; the list itself never holds a token.
-    expect(localStorage.getItem(`${NS}:token`)).toBeNull()
-    expect(sessionStorage.getItem(`${NS}:token`)).toBeNull()
-    expect(localStorage.getItem(`${NS}:daemons`)).not.toMatch(/secret/)
-    // Loading again changes nothing.
+    expect(store.isPaired(p.id)).toBe(false)
+    expect(secretIn(localStorage, 'secret')).toBe(false)
+    expect(secretIn(sessionStorage, 'secret')).toBe(false)
+    expect(store.statusHelp('needs-pairing', p)).toMatch(/mogud --pair/)
     store.loadDaemons()
     expect(store.daemons.profiles.map((q) => q.id)).toEqual([p.id])
   })
 
-  it('keeps a token that was not remembered out of localStorage', async () => {
+  it('deletes per-daemon tokens of earlier versions unread and asks to pair again', async () => {
     const { store } = await setup()
-    localStorage.setItem(`${NS}:target`, JSON.stringify(A))
-    sessionStorage.setItem(`${NS}:token`, JSON.stringify('tab-only'))
+    localStorage.setItem(`${NS}:daemons`, JSON.stringify({ v: 1, current: 'd1', profiles: [{ id: 'd1', url: A, name: '', remember: true }] }))
+    localStorage.setItem(`${NS}:daemon-token:d1`, JSON.stringify('master-secret'))
+    sessionStorage.setItem(`${NS}:daemon-token:d1`, JSON.stringify('master-secret'))
     store.loadDaemons()
-    const p = store.daemons.profiles[0]
+    const p = store.profileById('d1')!
+    expect(p.legacy).toBe(true)
     expect(p.remember).toBe(false)
-    expect(store.tokenOf(p.id)).toBe('tab-only')
-    expect(tokenIn(localStorage, 'tab-only')).toBe(false)
-    expect(tokenIn(sessionStorage, 'tab-only')).toBe(true)
+    expect(store.isPaired('d1')).toBe(false)
+    expect(secretIn(localStorage, 'master-secret')).toBe(false)
+    expect(secretIn(sessionStorage, 'master-secret')).toBe(false)
   })
 
-  it('adds, edits and removes; addresses are unique; tabs follow a new address', async () => {
+  it('keeps only paired device credentials, remembered on request', async () => {
     const { store } = await setup()
     store.loadDaemons()
-    const a = store.addProfile({ url: '127.0.0.1:8765', token: 'ta', remember: true })
+    const a = store.addPairedDaemon({ url: '127.0.0.1:8765', credential: CA, deviceId: 'dev-a', remember: true })
+    expect(a.url).toBe(A)
+    expect(store.credentialOf(a.id)).toBe(CA)
+    expect(secretIn(localStorage, CA)).toBe(true)
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'dev-b', remember: false })
+    expect(secretIn(localStorage, CB)).toBe(false)
+    expect(secretIn(sessionStorage, CB)).toBe(true)
+    expect(localStorage.getItem(`${NS}:daemons`)).not.toContain('mogu_dev_')
+    // Pairing again replaces the credential of the same address.
+    const again = store.addPairedDaemon({ url: B, credential: 'mogu_dev_' + 'c'.repeat(32), deviceId: 'dev-c', remember: false })
+    expect(again.id).toBe(b.id)
+    expect(store.daemons.profiles).toHaveLength(2)
+    // Not a device credential, or a remote ws://: refused.
+    expect(() => store.addPairedDaemon({ url: B, credential: 'master', deviceId: 'x', remember: false })).toThrow()
+    expect(() => store.addPairedDaemon({ url: 'ws://10.0.0.5:8765/ws', credential: CA, deviceId: 'x', remember: false })).toThrow()
+  })
+
+  it('adds, edits and removes; addresses are unique; a new address drops the pairing', async () => {
+    const { store } = await setup()
+    store.loadDaemons()
+    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: true })
     expect(() => store.addProfile({ url: A })).toThrow('duplicate')
-    const b = store.addProfile({ url: B, token: 'tb' })
-    expect(store.tokenOf(a.id)).toBe('ta')
-    expect(tokenIn(localStorage, 'ta')).toBe(true)
-    expect(tokenIn(localStorage, 'tb')).toBe(false)
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
     // Same automatic name: the port tells them apart; a name of its own wins.
     expect(store.profileLabel(a)).toBe('localhost:8765')
     expect(store.profileLabel(b)).toBe('localhost:9000')
     store.updateProfile(b.id, { url: B, name: 'build box' })
     expect(store.profileLabel(b)).toBe('build box')
+    expect(store.credentialOf(b.id)).toBe(CB) // a new name keeps the pairing
     expect(store.profileLabel(a)).toBe('localhost')
     expect(() => store.updateProfile(b.id, { url: A })).toThrow('duplicate')
-    // A new address moves the tabs kept for the old one.
+    // A new address moves the tabs kept for the old one, and forgets the credential.
     localStorage.setItem(`${NS}:daemon:${B}:tabs`, JSON.stringify({ tabs: [] }))
     store.updateProfile(b.id, { url: 'ws://127.0.0.1:9001/ws' })
     expect(localStorage.getItem(`${NS}:daemon:${B}:tabs`)).toBeNull()
     expect(localStorage.getItem(`${NS}:daemon:ws://127.0.0.1:9001/ws:tabs`)).not.toBeNull()
-    expect(store.tokenOf(b.id)).toBe('tb') // an empty token keeps the saved one
-    // Removing forgets the token and the tabs, nothing else.
-    store.removeProfile(b.id)
-    expect(store.daemons.profiles.map((p) => p.id)).toEqual([a.id])
-    expect(store.tokenOf(b.id)).toBe('')
-    expect(localStorage.getItem(`${NS}:daemon:ws://127.0.0.1:9001/ws:tabs`)).toBeNull()
-  })
-
-  it('imports #url=…&token=… into the list', async () => {
-    const { store } = await setup()
-    store.loadDaemons()
-    const a = store.addProfile({ url: A, token: 'old' })
-    expect(store.importTarget({ url: A, token: 'new' })).toBe(a.id)
-    expect(store.tokenOf(a.id)).toBe('new')
-    const id = store.importTarget({ url: B, token: 'fresh' })
-    expect(id).not.toBe(a.id)
-    expect(store.daemons.current).toBe(id)
-    expect(store.profileById(id)!.url).toBe(B)
-    expect(tokenIn(localStorage, 'fresh')).toBe(false)
-    // A token without an address goes to the current daemon.
-    expect(store.importTarget({ token: 'again' })).toBe(id)
-    expect(store.tokenOf(id)).toBe('again')
+    expect(store.credentialOf(b.id)).toBe('')
+    // Removing forgets the credential and the tabs, nothing else.
+    store.removeProfile(a.id)
+    expect(store.daemons.profiles.map((p) => p.id)).toEqual([b.id])
+    expect(store.credentialOf(a.id)).toBe('')
+    expect(secretIn(localStorage, CA)).toBe(false)
   })
 
   it('sorts the current one first, then by last use', async () => {
@@ -137,7 +142,7 @@ describe('saved daemons', () => {
     store.loadDaemons()
     const a = store.addProfile({ url: A })
     const b = store.addProfile({ url: B })
-    const c = store.addProfile({ url: 'ws://10.0.0.5:8765/ws' })
+    const c = store.addProfile({ url: 'wss://mogu.example/ws' })
     a.lastUsed = 1
     b.lastUsed = 3
     c.lastUsed = 2
@@ -151,8 +156,8 @@ describe('switching', () => {
     const env = await setup()
     const { store, sessions, sock, open, daemonStore, ui } = env
     store.loadDaemons()
-    const a = store.addProfile({ url: A, token: 'ta' })
-    const b = store.addProfile({ url: B, token: 'tb' })
+    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: false })
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
     let done = store.switchTo(a.id)
     await open({ hostname: 'alpha' }, [{ session: 'x', status: 'working', phase: 'live', cwd: '/p', file: '', nativeId: '', name: '', title: '', modified: 0 }])
     await done
@@ -174,6 +179,8 @@ describe('switching', () => {
     const sockB = await open({ hostname: 'beta', pid: 200, startedAt: 2000 })
     await done
     expect(sockB.url).toContain(':9000/')
+    expect(sockB.url).not.toContain('mogu_dev_')
+    expect(sockB.protocols).toEqual(['mogu.v1', 'mogu.auth.' + CB])
     expect(sockB.methods()).not.toContain(Methods.SessionSubscribe)
     expect(sessions.sessions.tabs.map((t) => t.draft)).toEqual([''])
     expect(sessions.activeTabs.value).toEqual([]) // the Active list belongs to A's visit
@@ -193,8 +200,8 @@ describe('switching', () => {
     const { store, sock } = await setup()
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('refused'))))
     store.loadDaemons()
-    const a = store.addProfile({ url: A, token: 'ta' })
-    const b = store.addProfile({ url: B, token: 'tb' })
+    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: false })
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
     store.daemons.current = a.id
     const done = store.switchTo(b.id)
     sock().drop() // never opened
@@ -205,20 +212,31 @@ describe('switching', () => {
     expect(store.daemons.failure).toMatchObject({ id: b.id, status: 'offline' })
   })
 
-  it('asks for a token instead of connecting without one', async () => {
+  it('asks to pair instead of connecting without a pairing, or to a remote ws://', async () => {
     const { store, sockets } = await setup()
     store.loadDaemons()
     const a = store.addProfile({ url: A })
     await store.switchTo(a.id)
     expect(sockets).toHaveLength(0)
-    expect(store.daemons.tokenRequest.id).toBe(a.id)
+    expect(store.daemons.pairRequest.id).toBe(a.id)
+    const r = store.addProfile({ url: 'ws://10.0.0.5:8765/ws' })
+    await store.switchTo(r.id)
+    expect(sockets).toHaveLength(0)
+    expect(store.daemons.pairRequest.id).toBe(r.id)
+  })
+
+  it('never opens a socket with a master token or to a remote ws://', async () => {
+    const { connection, sockets } = await setup()
+    await expect(connection.connect({ url: A, credential: 'master-token' })).rejects.toMatchObject({ code: 'not_paired' })
+    await expect(connection.connect({ url: 'ws://10.0.0.5:8765/ws', credential: CA })).rejects.toMatchObject({ code: 'insecure' })
+    expect(sockets).toHaveLength(0)
   })
 })
 
 describe('checking a daemon', () => {
   it('counts running sessions over a separate connection and closes it', async () => {
     const { store, sock, connection } = await setup()
-    const check = store.checkDaemon(A, 'tok', 3000)
+    const check = store.checkDaemon(A, CA, 3000)
     const s = sock()
     s.open()
     s.reply(s.request(Methods.DaemonInfo)!.id!, info())
@@ -240,29 +258,30 @@ describe('checking a daemon', () => {
     const { store, sock } = await setup()
     const fetcher = vi.fn(() => Promise.resolve(new Response(null)))
     vi.stubGlobal('fetch', fetcher)
-    let check = store.checkDaemon(A, 'bad', 3000)
+    let check = store.checkDaemon(A, CB, 3000)
     sock().drop()
     expect((await check).status).toBe('rejected')
     expect(String((fetcher.mock.calls[0] as unknown[])[0])).toBe('http://127.0.0.1:8765/healthz')
-    expect(JSON.stringify(fetcher.mock.calls)).not.toContain('bad')
+    expect(JSON.stringify(fetcher.mock.calls)).not.toContain(CB)
 
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('down'))))
-    check = store.checkDaemon(A, 'tok', 3000)
+    check = store.checkDaemon(A, CA, 3000)
     sock().drop()
     expect((await check).status).toBe('offline')
 
-    check = store.checkDaemon(A, 'tok', 3000)
+    check = store.checkDaemon(A, CA, 3000)
     sock().open()
     sock().reply(sock().request(Methods.DaemonInfo)!.id!, info({ protocol: 99 }))
     expect((await check).status).toBe('incompatible')
 
-    expect((await store.checkDaemon(A, '', 3000)).status).toBe('needs-token')
+    expect((await store.checkDaemon(A, '', 3000)).status).toBe('needs-pairing')
+    expect((await store.checkDaemon('ws://10.0.0.5:8765/ws', CA, 3000)).status).toBe('insecure')
   })
 
   it('gives up after the timeout', async () => {
     vi.useFakeTimers()
     const { store, sock } = await setup()
-    const check = store.checkDaemon(A, 'tok', 3000)
+    const check = store.checkDaemon(A, CA, 3000)
     expect(sock()).toBeDefined()
     await vi.advanceTimersByTimeAsync(3100)
     expect((await check).status).toBe('offline')
@@ -276,23 +295,23 @@ describe('probes of the switcher', () => {
     const { store, open } = env
     const probe = await import('@/features/daemons/probe')
     store.loadDaemons()
-    const a = store.addProfile({ url: A, token: 'ta' })
-    const b = store.addProfile({ url: B, token: 'tb' })
-    const c = store.addProfile({ url: 'ws://10.0.0.5:8765/ws' })
+    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: false })
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
+    const c = store.addProfile({ url: 'wss://mogu.example/ws' })
     const done = store.switchTo(a.id)
     await open()
     await done
     const calls: string[] = []
     let release: (v: { status: 'online'; working: number; waiting: number }) => void = () => {}
-    probe.setChecker((url, token) => {
-      calls.push(url + ' ' + (token ? 'token' : 'none'))
+    probe.setChecker((url, credential) => {
+      calls.push(url + ' ' + (credential ? 'paired' : 'none'))
       if (url === B) return new Promise((r) => (release = r))
-      return Promise.resolve({ status: token ? 'online' : 'needs-token', working: 0, waiting: 0 })
+      return Promise.resolve({ status: credential ? 'online' : 'needs-pairing', working: 0, waiting: 0 })
     })
     probe.startProbing()
     await flush(10)
-    expect(calls.sort()).toEqual([B + ' token', 'ws://10.0.0.5:8765/ws none'].sort())
-    expect(probe.probes[c.id].status).toBe('needs-token')
+    expect(calls.sort()).toEqual([B + ' paired', 'wss://mogu.example/ws none'].sort())
+    expect(probe.probes[c.id].status).toBe('needs-pairing')
     expect(probe.probes[b.id].status).toBe('checking')
     expect(probe.probes[a.id]).toBeUndefined()
     probe.stopProbing()
@@ -308,7 +327,7 @@ describe('probes of the switcher', () => {
     const env = await setup()
     const probe = await import('@/features/daemons/probe')
     env.store.loadDaemons()
-    env.store.addProfile({ url: B, token: 'tb' })
+    env.store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
     let n = 0
     probe.setChecker(() => {
       n++

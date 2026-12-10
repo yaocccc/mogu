@@ -29,6 +29,11 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if cmd, handled := m.tooltipClick(v.X, v.Y); handled {
 		return cmd
 	}
+	// The daemon menu anchored above the sidebar footer covers the sidebar:
+	// clicks never reach the rows under it, and any click outside closes it.
+	if p := m.top(); p != nil && l.popup.screen {
+		return m.popupClick(p, l.popup, v.X, v.Y)
+	}
 	// Dividers come before the panes they border (panel_resize.go).
 	if m.beginResize(v) {
 		return nil
@@ -40,33 +45,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	}
 	x, y := v.X-l.mainX, v.Y
 	if p := m.top(); p != nil {
-		g := l.popup
-		if !g.contains(x, y) {
-			if p.dialog == "" {
-				return m.closePopup(p)
-			}
-			return nil
-		}
-		row := y - g.y - g.optionY
-		if row >= 0 && row < g.rows {
-			vis := p.visible()
-			i := g.first + row
-			if i < len(vis) {
-				p.moveTo(m, i)
-				if p.quest != nil {
-					if p.quest.multi() {
-						m.questToggle(p)
-						return nil
-					}
-					return m.questSubmit(p)
-				}
-				if o := p.options[vis[i]]; p.choose != nil && !o.disabled {
-					m.pop(p)
-					return p.choose(m, o)
-				}
-			}
-		}
-		return nil
+		return m.popupClick(p, l.popup, x, y)
 	}
 	if cmd, ok := m.inspectorClick(v); ok {
 		return cmd
@@ -153,7 +132,9 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		return cmd
 	}
 	if p := m.top(); p != nil {
-		if p.kind == kindText {
+		if st, ok := p.stash.(*daemonMenu); ok && p.tag == "daemon" {
+			st.wheel(delta)
+		} else if p.kind == kindText {
 			p.top = max(0, p.top+delta)
 		} else if n := len(p.visible()); n > 0 {
 			p.moveTo(m, p.selected+delta/3)
@@ -173,5 +154,42 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		return nil
 	}
 	m.scroll(delta)
+	return nil
+}
+
+// popupClick handles a click at (x, y) in the coordinates of popup p's
+// geometry g: outside closes a picker, an option row chooses it.
+func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
+	if st, ok := p.stash.(*daemonMenu); ok && p.tag == "daemon" {
+		return m.daemonMenuClick(p, st, g, x, y)
+	}
+	if f, ok := p.stash.(*daemonPairForm); ok && p.tag == pairTag {
+		return m.daemonPairClick(p, f, g, x, y)
+	}
+	if !g.contains(x, y) {
+		if p.dialog == "" {
+			return m.closePopup(p)
+		}
+		return nil
+	}
+	row := y - g.y - g.optionY
+	if row >= 0 && row < g.rows {
+		vis := p.visible()
+		i := g.first + row
+		if i < len(vis) {
+			p.moveTo(m, i)
+			if p.quest != nil {
+				if p.quest.multi() {
+					m.questToggle(p)
+					return nil
+				}
+				return m.questSubmit(p)
+			}
+			if o := p.options[vis[i]]; p.choose != nil && !o.disabled {
+				m.pop(p)
+				return p.choose(m, o)
+			}
+		}
+	}
 	return nil
 }

@@ -32,8 +32,13 @@ type SessionRow struct {
 	Selected, Hovered bool
 }
 type SidebarContext struct {
-	OnLeft         bool
-	Usage          []PlanQuota // signed-in plans; empty hides the status row
+	OnLeft bool
+	Usage  []PlanQuota // signed-in plans; empty leaves the footer's middle blank
+	// Connected colors the footer's daemon dot: green when connected, the
+	// error color otherwise.
+	Connected bool
+	// DaemonName is the user's name for the daemon, shown as "● name ›".
+	DaemonName     string
 	ProjectName    string
 	ProjectCwd     string
 	ProjectCount   int
@@ -58,8 +63,10 @@ type SidebarContext struct {
 	Home string
 }
 type SidebarLayout struct {
-	ProjectRow                                            int
-	OpenStart, OpenCount, OpenOffset                      int
+	ProjectRow                       int
+	OpenStart, OpenCount, OpenOffset int
+	// UsageRow is the pinned footer row (daemon selector and plan usage; see
+	// SidebarFooterGeometry), or -1 when the sidebar is too low.
 	NewRow, Capacity, UsageRow                            int
 	HistoryRow, HistoryStart, HistoryCount, HistoryOffset int
 	TodoRow, TodoStart, TodoCount, TodoOffset             int
@@ -73,9 +80,9 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	}
 
 	bottom := max(0, height)
-	// Plan usage is pinned to the last row, outside every scrolling list.
+	// The footer is pinned to the last row, outside every scrolling list.
 	usageRow := -1
-	if len(context.Usage) > 0 && bottom-1 > SidebarNewRow+pathRows {
+	if bottom-1 > SidebarNewRow+pathRows {
 		bottom--
 		usageRow = bottom
 	}
@@ -297,7 +304,7 @@ func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, conte
 		if layout.TodoCount > 0 {
 			rows[layout.UsageRow-1] = separator()
 		}
-		rows[layout.UsageRow] = cell(PlanUsageLine(ctx.Usage, inner, theme))
+		rows[layout.UsageRow] = cell(SidebarFooterLine(ctx, inner, theme))
 	}
 	divider := make([]string, height)
 	mark := paint("│", theme.Border)

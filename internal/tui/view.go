@@ -116,6 +116,7 @@ func (m *Model) View() tea.View {
 		}
 		tip = m.overlayTooltip(rows)
 		m.overlayUsagePopup(rows)
+		m.overlayAnchoredPopup(rows)
 	}
 	formCursor := m.overlayProjects(rows)
 	v.SetContent(strings.Join(rows, "\n"))
@@ -217,6 +218,9 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 // placePopup draws p above the editor (bottom-aligned at row avail), centred
 // in the main pane like pi-goui, and returns the popup's input cursor.
 func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, *tea.Cursor) {
+	if m.anchoredPopup() {
+		return rows, nil // drawn over the whole screen by overlayAnchoredPopup
+	}
 	box, g := m.renderPopup(p, w, max(1, avail))
 	if len(box) == 0 {
 		return rows, nil
@@ -225,6 +229,9 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	g.y = max(0, avail-g.h)
 	overlay(rows, box, g.x, g.y, w)
 	m.lay.popup = g
+	if st, ok := p.stash.(*daemonMenu); ok {
+		st.geom = g // hover tracking of the next frame
+	}
 	if !g.editable {
 		return rows, nil
 	}

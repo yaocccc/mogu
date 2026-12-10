@@ -9,8 +9,8 @@ import type { DaemonInfo, EventPayloads, MethodParams, MethodResults } from '@/p
  * survive reconnects and a change of daemon, so stores and features register
  * once at start-up.
  *
- * Which daemons exist and where their tokens are kept is the daemons store
- * (stores/daemons.ts); this module only holds the live connection. The token
+ * Which daemons exist and where their device credentials are kept is the
+ * daemons store (stores/daemons.ts); this module only holds the live connection. The credential
  * never appears in state, logs or messages.
  */
 
@@ -18,14 +18,15 @@ export const DEFAULT_URL = 'ws://127.0.0.1:8765/ws'
 
 export interface ConnectionTarget {
   url: string
-  token: string
-  /** Unused here; kept so older callers compile (the daemons store saves tokens). */
+  /** This browser's device credential from pairing (protocol/auth.ts). */
+  credential: string
+  /** Unused here; kept so older callers compile (the daemons store saves credentials). */
   remember?: boolean
 }
 
 export const connection = reactive({
   state: 'idle' as ClientState,
-  /** Last error, safe to show (never contains the token). */
+  /** Last error, safe to show (never contains the credential). */
   error: '',
   errorCode: '',
   /**
@@ -33,7 +34,7 @@ export const connection = reactive({
    * never repeats, even across daemons, so it identifies one connection.
    */
   generation: 0,
-  /** URL of the current or last daemon (without token). */
+  /** URL of the current or last daemon (never with a credential). */
   url: '',
   retryAt: 0,
 })
@@ -60,8 +61,8 @@ export function setSocketFactory(f: SocketFactory | undefined): void {
  * newClient makes a separate, short-lived client (probes and connection
  * tests of other daemons). It shares nothing with the live connection.
  */
-export function newClient(url: string, token: string, opts: { callTimeout?: number } = {}): MoguClient {
-  return new MoguClient({ url, token, socket: socketFactory, callTimeout: opts.callTimeout })
+export function newClient(url: string, credential: string, opts: { callTimeout?: number } = {}): MoguClient {
+  return new MoguClient({ url, credential, socket: socketFactory, callTimeout: opts.callTimeout })
 }
 
 export function getClient(): MoguClient | null {
@@ -131,25 +132,6 @@ function dispatch(event: string, data: unknown) {
   }
 }
 
-/**
- * readHashTarget takes #url=…&token=… from the address, then removes the
- * fragment at once so the token is not kept in history or shown.
- */
-export function readHashTarget(loc: Location = window.location, history: History = window.history): Partial<ConnectionTarget> | null {
-  const hash = loc.hash.replace(/^#/, '')
-  if (!hash) return null
-  const p = new URLSearchParams(hash)
-  const url = p.get('url') ?? ''
-  const token = p.get('token') ?? ''
-  if (!url && !token) return null
-  try {
-    history.replaceState(history.state, '', loc.pathname + loc.search)
-  } catch {
-    /* ignore */
-  }
-  return { url, token }
-}
-
 /** normalizeURL accepts host:port, http(s) and ws(s) forms and adds /ws. */
 export function normalizeURL(input: string): string {
   let s = input.trim()
@@ -160,7 +142,9 @@ export function normalizeURL(input: string): string {
   if (u.protocol === 'https:') u.protocol = 'wss:'
   if (u.protocol !== 'ws:' && u.protocol !== 'wss:') throw new Error('unsupported scheme ' + u.protocol)
   if (u.pathname === '' || u.pathname === '/') u.pathname = '/ws'
-  u.searchParams.delete('token')
+  u.search = '' // never a credential or PIN in the address
+  u.username = ''
+  u.password = ''
   u.hash = ''
   return u.toString()
 }
@@ -176,7 +160,7 @@ export async function connect(target: ConnectionTarget): Promise<DaemonInfo> {
   connection.url = url
   connection.error = ''
   connection.errorCode = ''
-  const c = new MoguClient({ url, token: target.token, socket: socketFactory })
+  const c = new MoguClient({ url, credential: target.credential, socket: socketFactory })
   client = c
   c.on('*', (data, event) => {
     if (client === c) dispatch(event, data)

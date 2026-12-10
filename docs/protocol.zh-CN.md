@@ -17,9 +17,9 @@ Mogu 是**协议优先**的。daemon `mogud` 的全部能力都通过一份公�
 ```sh
 # 终端 1
 bin/mogud
-# 终端 2：从 daemon 获取地址和 token（见“连接”）
+# 终端 2：先为本客户端配对（见“配对”），再使用其设备凭据
 export MOGU_URL=ws://127.0.0.1:8765/ws
-export MOGU_TOKEN=...            # 取自 ~/.config/mogu/token；不要留在命令历史里
+export MOGU_TOKEN=mogu_dev_...   # 已配对设备凭据；不要留在命令历史里
 go run ./examples/minimal-client
 ```
 
@@ -35,21 +35,23 @@ mogud 0.1.0 on myhost (protocol 1)
 
 | 端点 | 认证 | 用途 |
 | --- | --- | --- |
-| `GET /ws` | 需要 | 协议本身。每个客户端连接一个 WebSocket |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":1}` |
+| `GET /ws` | 设备凭据 | 协议本身。每个客户端连接一个 WebSocket |
+| `GET /pair` | 首帧中的 PIN | 配对：获取设备凭据 |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":1,"auth":1}` |
 
-daemon 默认监听 `127.0.0.1:8765`（`mogud --listen`）。在 WebSocket 升级时用以下任一方式认证：
+daemon 只监听回环地址，默认 `127.0.0.1:8765`（`mogud --listen`）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；不要通过指向非回环地址的明文 `ws://` 发送 PIN 或凭据，也不要跟随重定向。在 WebSocket 升级时用已配对设备凭据（`mogu_dev_…`）认证，任选其一：
 
-- `Authorization: Bearer <token>` 请求头（推荐）；
-- `?token=<token>` 查询参数，用于浏览器等无法设置请求头的环境。
+- `Authorization: Bearer <凭据>` 请求头（推荐）；
+- 浏览器无法设置请求头时，使用 WebSocket 子协议列表 `mogu.v1, mogu.auth.<凭据>`；daemon 只选择 `mogu.v1`，不会回显凭据。
 
-缺少 token 或 token 错误时返回 HTTP `401`。没有其他握手步骤：WebSocket 建立后即可发送请求。
+不接受 URL 查询参数中的 token，也不接受 daemon 的私有 token。凭据缺失、错误或已撤销时返回 HTTP `401`；撤销设备也会关闭它已打开的连接。没有其他握手步骤：WebSocket 建立后即可发送请求。
 
-**地址和 token 从哪里来。**
+**配对**。主机打开配对窗口（`mogud --pair` 或 `mogud pair open`），显示一个 7 位、一次性、最长有效 2 分钟的 PIN。客户端打开 `GET /pair`（与 `/ws` 前缀相同，最后一段路径为 `pair`），发送一个文本帧 `{"version":1,"invite":"<PIN>","label":"<设备名称>"}`。PIN 正确时 daemon 回复 `{"version":1,"state":"pending","check":"123456","expiresAt":<毫秒>}`；把校验码展示给用户，由用户与主机核对并在主机上批准。之后同一连接会收到 `{"version":1,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`。其他结果（PIN 错误、累计输错 5 次、主机取消、过期、断开）均为 `{"state":"failed"}` 或直接关闭连接，不说明原因。只在同一连接先收到 `pending` 后才接受 `approved`。权威定义见 [internal/proto/pairing.go](../internal/proto/pairing.go)。
 
-- daemon 从 `--token` 或 `MOGU_TOKEN` 读取 token；都没有时自动生成，并保存在 `<状态目录>/token`（默认 `~/.config/mogu/token`，权限 `0600`）。
-- daemon 运行期间会写入发现记录 `<状态目录>/daemon.json`（权限 `0600`），本机客户端无需配置即可连接。字段为 `pid`、`url`、`token`、`agentDir` 和 `startedAt`（Unix 毫秒），见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`。daemon 正常退出时删除该文件。
-- 另一台机器上的客户端需要用户提供地址和 token。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`，你的客户端沿用同样的约定会更顺手。安全访问远程 daemon 的方法见[远程连接](guide.zh-CN.md#远程连接)。
+**地址和凭据从哪里来。**
+
+- 其他机器上的客户端（以及任何浏览器）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对](guide.zh-CN.md#配对)。
+- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
 
 **消息大小**。长会话的快照可能有好几 MB，请调高 WebSocket 库的读取上限（官方客户端为 128 MiB）。daemon 接收的单条消息上限为 16 MiB。
 
@@ -255,5 +257,5 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 
 - **展示状态归你**：打开了哪些会话标签、尚未发送的草稿、滚动位置、布局、主题等偏好。daemon 不记录这些。
 - **其余一切都通过协议从 daemon 获取**。客户端不读 daemon 主机上的文件，也不启动 agent。它可以运行在另一台机器上，官方客户端也是这样工作的。
-- **token 权限很大**。持有 token 的人可以让 daemon 以 daemon 用户的身份运行 agent 及其工具（读写文件、执行命令）。请像保管密码一样保管它，不要写进日志，也不要放进会被记录的 URL。Dashboard 订阅者还能看到 daemon 主机上所有项目的聚合统计。
-- **没有内置 TLS**。daemon 只提供明文 `ws://`，默认只监听回环地址。远程使用时请通过 SSH 隧道或 TLS 反向代理（此时用 `wss://`）。
+- **设备凭据权限很大**。持有凭据的人可以让 daemon 以 daemon 用户的身份运行 agent 及其工具（读写文件、执行命令）。请像保管密码一样保管它，不要写进日志，也不要放进会被记录的 URL。Dashboard 订阅者还能看到 daemon 主机上所有项目的聚合统计。
+- **没有内置 TLS**。daemon 只提供明文 `ws://`，且只监听回环地址。远程使用时请通过可信 TLS 反向代理（此时用 `wss://`）或 SSH 隧道，并为客户端配对。

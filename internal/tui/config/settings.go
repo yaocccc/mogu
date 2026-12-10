@@ -166,6 +166,11 @@ func LinkClick() (string, error) {
 // savePref replaces one top-level key of tui.json (case-insensitively, the
 // way encoding/json reads it) and writes the file atomically.
 func savePref(key string, value any) error {
+	return savePrefs(map[string]any{key: value})
+}
+
+// savePrefs replaces several top-level keys in one atomic file replacement.
+func savePrefs(values map[string]any) error {
 	path, err := prefsPath()
 	if err != nil {
 		return err
@@ -180,12 +185,16 @@ func savePref(key string, value any) error {
 			return fmt.Errorf("tui.json: %w", err)
 		}
 	}
-	for k := range prefs {
-		if strings.EqualFold(k, key) {
-			delete(prefs, k)
+	for key, value := range values {
+		for k := range prefs {
+			if strings.EqualFold(k, key) {
+				delete(prefs, k)
+			}
+		}
+		if prefs[key], err = json.Marshal(value); err != nil {
+			return err
 		}
 	}
-	prefs[key], _ = json.Marshal(value)
 	out, err := json.MarshalIndent(prefs, "", "  ")
 	if err != nil {
 		return err

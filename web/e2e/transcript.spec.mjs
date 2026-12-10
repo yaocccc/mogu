@@ -3,7 +3,7 @@
 // with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, send, serve, shot } from './helpers.mjs'
+import { env, launch, open, send, serve, shot, authProtocols, pairCredential } from './helpers.mjs'
 
 let server
 let browser
@@ -26,8 +26,8 @@ class Wire {
   }
   async connect() {
     const url = new URL(env.url)
-    url.searchParams.set('token', env.token)
-    this.ws = new WebSocket(url)
+    const credential = await pairCredential('wire')
+    this.ws = new WebSocket(url, authProtocols(credential))
     await new Promise((resolve, reject) => {
       this.ws.onopen = resolve
       this.ws.onerror = reject

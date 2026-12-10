@@ -40,32 +40,67 @@ type Client struct {
 	mu      sync.Mutex
 	next    uint64
 	pending map[uint64]pending
+	url     string
 }
 
 func Dial(ctx context.Context, address, token string) (*Client, error) {
+	c, _, err := dial(ctx, address, token)
+	return c, err
+}
+
+var errDaemonURL = errors.New("invalid daemon URL (use wss://host/ws, or ws:// to a loopback address such as ws://127.0.0.1:8765/ws; supply credentials separately)")
+
+// ErrNotPaired: the credential given for a TCP connection is not a paired
+// device credential (for example an old master token). It is never sent;
+// the client must be paired again with `mogud --pair`.
+var ErrNotPaired = errors.New("this credential is not a paired device credential; pair this client again (run mogud --pair on the daemon host)")
+
+// dial is Dial that also reports the HTTP status of a refused upgrade (0
+// when there was no HTTP response). Over TCP only a paired device
+// credential is sent, and only to wss:// or to ws:// whose resolved peer is
+// loopback; no proxy, cookie jar or redirect is used. Both checks happen
+// before any network activity.
+func dial(ctx context.Context, address, token string) (*Client, int, error) {
+	u, loopback, err := checkedAddress(address)
+	if err != nil {
+		return nil, 0, errDaemonURL
+	}
+	if !validCredential(token) {
+		return nil, 0, ErrNotPaired
+	}
+	return dialWith(ctx, u.String(), token, pairHTTPClient(loopback))
+}
+
+// dialWith performs the upgrade through hc, which must refuse redirects.
+func dialWith(ctx context.Context, address, token string, hc *http.Client) (*Client, int, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Host == "" || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("invalid daemon URL (use ws://host:port/ws or wss://host/ws; supply credentials separately)")
+		return nil, 0, errDaemonURL
 	}
 	if u.Path == "" || u.Path == "/" {
 		u.Path = proto.WSPath
 	}
-	opts := &websocket.DialOptions{HTTPHeader: make(http.Header), HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	opts := &websocket.DialOptions{HTTPHeader: make(http.Header), HTTPClient: hc}
 	opts.HTTPHeader.Set("Authorization", "Bearer "+token)
 	ws, resp, err := websocket.Dial(ctx, u.String(), opts)
 	if err != nil {
 		if resp != nil {
-			return nil, fmt.Errorf("daemon WebSocket upgrade: HTTP %d", resp.StatusCode)
+			return nil, resp.StatusCode, fmt.Errorf("daemon WebSocket upgrade: HTTP %d", resp.StatusCode)
 		}
-		return nil, fmt.Errorf("connect daemon: %w", err)
+		return nil, 0, fmt.Errorf("connect daemon: %w", err)
 	}
 	ws.SetReadLimit(128 << 20)
 	life, cancel := context.WithCancelCause(context.Background())
-	c := &Client{ws: ws, ctx: life, cancel: cancel, events: make(chan Message, 256), writes: make(chan outbound, 32), pending: make(map[uint64]pending)}
+	c := &Client{ws: ws, ctx: life, cancel: cancel, events: make(chan Message, 256), writes: make(chan outbound, 32), pending: make(map[uint64]pending), url: u.String()}
 	go c.writeLoop()
 	go c.readLoop()
-	return c, nil
+	return c, 0, nil
 }
+
+// URL is the validated endpoint this client dialed. It never contains
+// credentials: Dial rejects user info, query and fragment.
+func (c *Client) URL() string { return c.url }
+
 func (c *Client) Events() <-chan Message { return c.events }
 func (c *Client) Done() <-chan struct{}  { return c.ctx.Done() }
 func (c *Client) Err() error             { return context.Cause(c.ctx) }

@@ -11,7 +11,7 @@ import { Button } from '@/ui'
 /**
  * The connected daemon, and the way to the saved daemons (the switcher at
  * the bottom of the sidebar). Disconnecting keeps the daemon in the list;
- * "forget the token" drops its token from this browser.
+ * "forget the pairing" drops its device credential from this browser.
  */
 const profile = computed(() => (daemons.current ? currentProfile() : undefined))
 const state = computed(() => {
@@ -34,7 +34,7 @@ function manage() {
 
 function leave(forget: boolean) {
   disconnectDaemon(forget)
-  if (forget) toast('info', t('Token forgotten', '已忘记 token'))
+  if (forget) toast('info', t('Pairing forgotten', '已忘记配对'))
 }
 </script>
 
@@ -53,12 +53,12 @@ function leave(forget: boolean) {
       </template>
     </dl>
     <p class="text-[12px] text-dim">
-      {{ t('The token lets this page act as you on the daemon host. Forget it on shared computers.', '持有 token 即可在 daemon 主机上以你的身份执行操作。在共用电脑上请忘记它。') }}
+      {{ t('The pairing lets this page act as you on the daemon host. Forget it on shared computers.', '配对后此页面可在 daemon 主机上以你的身份执行操作。在共用电脑上请忘记它。') }}
     </p>
     <div class="flex flex-wrap gap-2">
       <Button size="sm" data-testid="manage-daemons" @click="manage">{{ t('Switch or add daemons…', '切换或添加 daemon…') }}</Button>
       <Button size="sm" data-testid="disconnect" @click="leave(false)">{{ t('Disconnect', '断开连接') }}</Button>
-      <Button size="sm" data-testid="forget-token" @click="leave(true)">{{ t('Disconnect and forget token', '断开并忘记 token') }}</Button>
+      <Button size="sm" data-testid="forget-token" @click="leave(true)">{{ t('Disconnect and forget the pairing', '断开并忘记配对') }}</Button>
     </div>
   </div>
 </template>

@@ -285,7 +285,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, []sideEntry) {
 		OnLeft: m.sideLeft() || m.lay.fullSide, Home: m.info.Home,
 		OpenCount: len(m.listedTabs()), OpenOffset: m.side.openOffset,
 		HistoryOffset: m.side.historyOffset, TodoFrame: m.frame,
-		Usage: m.displayQuota(),
+		Usage: m.displayQuota(), Connected: m.conn != nil, DaemonName: m.daemonName(),
 	}
 	if m.projectsKnown {
 		ctx.ProjectCount = len(m.projects)
@@ -423,6 +423,9 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	m.sideFocus = false
 	if !m.inSideContent(x) {
 		return nil
+	}
+	if cmd, ok := m.footerButtonClick(x, y); ok {
+		return cmd
 	}
 	start, width := m.sideContent()
 	switch {

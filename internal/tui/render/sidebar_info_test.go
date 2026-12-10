@@ -43,7 +43,7 @@ func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
 			}
 			checkWidth(t, raw, width)
 			{
-				if layout.ProjectRow != 0 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height || layout.NewRow >= height || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height || layout.TodoCount > 0 && layout.TodoStart+layout.TodoCount != height {
+				if layout.ProjectRow != 0 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height || layout.NewRow >= height || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height || layout.TodoCount > 0 && layout.TodoStart+layout.TodoCount != layout.UsageRow-1 || height >= 5 && layout.UsageRow != height-1 {
 					t.Fatalf("navigation overflows or moved: %+v", layout)
 				}
 			}

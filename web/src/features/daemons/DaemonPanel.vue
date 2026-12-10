@@ -4,7 +4,7 @@ import { connection } from '@/stores/connection'
 import { daemon, daemonNow } from '@/stores/daemon'
 import {
   daemons,
-  hasToken,
+  isPaired,
   liveCounts,
   profileById,
   profileLabel,
@@ -20,20 +20,23 @@ import { duration } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Button, Icon, Spinner } from '@/ui'
 import DaemonForm from './DaemonForm.vue'
+import DaemonPair from './DaemonPair.vue'
 import { liveId, probeNow, probes, startProbing, stopProbing } from './probe'
 
 /**
- * The saved daemons and "Add daemon": click one to switch to it. Each row
- * shows the name, host:port (never a token), whether it is online and how
+ * The saved daemons and "Add daemon" (pairing, DaemonPair.vue): click one to
+ * switch to it, or to pair it when this browser is not paired. Each row
+ * shows the name, host:port (never a secret), whether it is online and how
  * many sessions run there (? = waiting for an answer). The current one
  * also shows mogud's version, protocol, host and uptime. Edit and remove
  * sit at the end of each row.
  */
-const props = defineProps<{ inline?: boolean; initialToken?: string }>()
+const props = defineProps<{ inline?: boolean; pairId?: string }>()
 const emit = defineEmits<{ close: [] }>()
 
-type View = { kind: 'list' } | { kind: 'form'; mode: 'add' | 'edit' | 'token'; id?: string } | { kind: 'remove'; id: string }
-const view = ref<View>(props.initialToken ? { kind: 'form', mode: 'token', id: props.initialToken } : daemons.profiles.length ? { kind: 'list' } : { kind: 'form', mode: 'add' })
+type View = { kind: 'list' } | { kind: 'pair'; id?: string } | { kind: 'edit'; id: string } | { kind: 'remove'; id: string }
+// A pairing link names its own daemon; it wins over a profile that needs pairing.
+const view = ref<View>(daemons.pairLink ? { kind: 'pair' } : props.pairId || !daemons.profiles.length ? { kind: 'pair', id: props.pairId || undefined } : { kind: 'list' })
 const root = ref<HTMLElement | null>(null)
 const flash = ref('')
 const now = ref(daemonNow())
@@ -48,9 +51,9 @@ onBeforeUnmount(() => {
   stopProbing()
 })
 watch(
-  () => daemons.tokenRequest.n,
+  () => daemons.pairRequest.n,
   () => {
-    if (daemons.tokenRequest.id) view.value = { kind: 'form', mode: 'token', id: daemons.tokenRequest.id }
+    view.value = { kind: 'pair', id: daemons.pairRequest.id || undefined }
   },
 )
 
@@ -71,14 +74,14 @@ function rowOf(p: DaemonProfile): RowView {
   }
   const probe = probes[p.id]
   if (probe) return { status: probe.status, text: statusText(probe.status), working: probe.working, waiting: probe.waiting }
-  if (!hasToken(p.id)) return { status: 'needs-token', text: statusText('needs-token'), working: 0, waiting: 0 }
+  if (!isPaired(p.id)) return { status: 'needs-pairing', text: statusText('needs-pairing'), working: 0, waiting: 0 }
   return { status: 'checking', text: statusText('checking'), working: 0, waiting: 0 }
 }
 
 function dot(s: RowView['status']): string {
   if (s === 'online') return 'bg-success'
   if (s === 'checking' || s === 'connecting' || s === 'reconnecting') return 'bg-warning animate-pulse-soft'
-  if (s === 'needs-token') return 'bg-dim'
+  if (s === 'needs-pairing') return 'bg-dim'
   return 'bg-danger'
 }
 
@@ -100,8 +103,8 @@ async function choose(p: DaemonProfile) {
     daemons.panel = false
     return
   }
-  if (!hasToken(p.id)) {
-    view.value = { kind: 'form', mode: 'token', id: p.id }
+  if (!isPaired(p.id)) {
+    view.value = { kind: 'pair', id: p.id }
     return
   }
   try {
@@ -112,7 +115,7 @@ async function choose(p: DaemonProfile) {
 }
 
 function edit(p: DaemonProfile) {
-  view.value = { kind: 'form', mode: 'edit', id: p.id }
+  view.value = { kind: 'edit', id: p.id }
 }
 function askRemove(p: DaemonProfile) {
   view.value = { kind: 'remove', id: p.id }
@@ -130,8 +133,8 @@ async function focusRow(id: string) {
 
 function back(id = '') {
   const from = view.value
-  view.value = daemons.profiles.length ? { kind: 'list' } : { kind: 'form', mode: 'add' }
-  if (from.kind === 'form' && from.id) probeNow(from.id)
+  view.value = daemons.profiles.length ? { kind: 'list' } : { kind: 'pair' }
+  if ((from.kind === 'pair' || from.kind === 'edit') && from.id) probeNow(from.id)
   if (view.value.kind === 'list') void focusRow(id || ('id' in from && from.id) || daemons.current)
 }
 
@@ -205,7 +208,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
                 <span class="max-w-full shrink-0 truncate font-mono" data-testid="daemon-row-address">{{ hostPort(p.url) }}</span>
                 <span
                   class="shrink-0"
-                  :class="rowOf(p).status === 'online' ? 'text-muted' : rowOf(p).status === 'needs-token' || rowOf(p).status === 'checking' ? 'text-dim' : 'text-warning'"
+                  :class="rowOf(p).status === 'online' ? 'text-muted' : rowOf(p).status === 'needs-pairing' || rowOf(p).status === 'checking' ? 'text-dim' : 'text-warning'"
                   data-testid="daemon-row-status"
                   >{{ rowOf(p).text }}</span
                 >
@@ -252,7 +255,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
         <button
           class="flex h-9 w-full items-center gap-2 rounded-control px-2.5 text-ui text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-focus"
           data-testid="daemon-add"
-          @click="view = { kind: 'form', mode: 'add' }"
+          @click="view = { kind: 'pair' }"
         >
           <Icon name="plus" :size="14" />
           {{ t('Add daemon', '添加 daemon') }}
@@ -260,9 +263,14 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
       </div>
     </div>
 
-    <!-- add, edit, token -->
-    <div v-else-if="view.kind === 'form'" class="p-3">
-      <DaemonForm :key="view.mode + (view.id ?? '')" :mode="view.mode" :id="view.id" :inline="inline" @cancel="back()" @done="back(view.id)" @show="show" />
+    <!-- add or pair again -->
+    <div v-else-if="view.kind === 'pair'" class="p-3">
+      <DaemonPair :key="'pair' + (view.id ?? '') + daemons.pairRequest.n" :id="view.id" :inline="inline" @cancel="back(view.id)" @done="(id) => back(id)" />
+    </div>
+
+    <!-- rename or move -->
+    <div v-else-if="view.kind === 'edit'" class="p-3">
+      <DaemonForm :key="'edit' + view.id" :id="view.id" @cancel="back(view.id)" @done="back(view.id)" @show="show" />
     </div>
 
     <!-- remove -->
@@ -271,8 +279,8 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
       <p class="text-ui text-muted">
         {{
           t(
-            'Its token and the drafts kept for it in this browser are forgotten. Nothing changes on the daemon.',
-            '此浏览器中保存的 token 和草稿将被清除，daemon 上的内容不受影响。',
+            'Its pairing and the drafts kept for it in this browser are forgotten. Nothing changes on the daemon; revoke this device on the daemon host.',
+            '此浏览器中保存的配对凭据和草稿将被清除，daemon 上的内容不受影响；如需吊销该设备，请在 daemon 主机上操作。',
           )
         }}
       </p>

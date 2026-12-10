@@ -64,6 +64,9 @@ type Options struct {
 	// LinkClick is what clicking a file or link in a message does:
 	// config.LinkClickOpen (also the empty value) or config.LinkClickCopy.
 	LinkClick string
+	// DaemonLocal is true when the daemon came from local discovery (no
+	// --url and no MOGU_URL); its alias key is config.LocalDaemonAliasKey.
+	DaemonLocal bool
 }
 
 // Dialer connects (or reconnects) to the daemon.
@@ -83,10 +86,22 @@ type Model struct {
 	// marks RECENTS rows and lists fileless running sessions; the open tabs
 	// are the client's own.
 	running []proto.SessionInfo
-	recent  []proto.SessionSummary
-	tabs    []*tab // ordered; never empty
-	cur     *tab
-	nextID  int
+	// daemonURL is the credential-free address dialed last (kept while
+	// reconnecting); daemonAliases are the names from tui.json, read at
+	// startup, when the daemon menu opens and after a rename.
+	daemonURL     string
+	daemonAliases map[string]string
+	recent        []proto.SessionSummary
+	tabs          []*tab // ordered; never empty
+	cur           *tab
+	nextID        int
+
+	// pairing is the add-daemon form's running attempt (daemon_pair.go);
+	// pairDaemon and pairWait replace client.PairDaemon and the event
+	// reader in tests.
+	pairing    *daemonPairForm
+	pairDaemon pairFunc
+	pairWait   func(<-chan pairEvent) tea.Cmd
 
 	// Projects (projects.*): the list is the daemon user's, shared with
 	// pi-goui; the selection is ours. opts.Cwd is the selected project's
@@ -178,6 +193,8 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	}
 	m.opts.Theme.Language = m.language
 	m.setInfo(info)
+	m.rememberDaemon(c)
+	m.loadDaemonAliases()
 	m.cur = m.addTab(opts.Cwd) // the startup draft
 	if opts.Notice != "" {
 		m.warn(opts.Notice)
@@ -272,6 +289,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // update handles one message, then loads what an open model panel lacks.
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	cmd := m.handle(msg)
+	m.reapPairing()
 	m.syncLanguage()
 	m.syncInspector()
 	m.syncSelection()
@@ -354,6 +372,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.clipboardDone(v)
 	case tea.ClipboardMsg:
 		return m.terminalClipboard(v)
+	case pairEvent:
+		return m.pairDone(v)
 	}
 	return nil
 }

@@ -90,6 +90,12 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerHand
 	}
 	l := m.lay
+	if m.top() != nil && l.popup.screen {
+		if l.popup.contains(x, y) || m.footerTarget(x, y) == footerDaemon {
+			return pointerHand
+		}
+		return pointerText
+	}
 	if l.fullSide || m.inSide(x) {
 		return m.sidebarPointer(x, y)
 	}
@@ -156,8 +162,11 @@ func (m *Model) sidebarPointer(x, y int) string {
 	}
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
-	if y == layout.UsageRow && m.pointerInteractive() {
-		return pointerHand
+	if y == layout.UsageRow {
+		if m.pointerInteractive() && m.footerTarget(x, y) != "" {
+			return pointerHand
+		}
+		return pointerText
 	}
 	if !m.dialogPending() && (y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != "")) {
 		return pointerHand

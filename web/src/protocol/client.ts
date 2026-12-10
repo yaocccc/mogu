@@ -1,5 +1,6 @@
 import { MoguError, LocalCodes } from './errors'
 import { Codes, Methods, PROTOCOL_VERSION } from './types'
+import { authProtocols, isDeviceCredential, isSecureDaemonURL } from './auth'
 import type { DaemonInfo, EventPayloads, Frame, MethodResults } from './types'
 
 /** The subset of the browser WebSocket the client uses (tests pass fakes). */
@@ -12,7 +13,8 @@ export interface SocketLike {
   onclose: ((ev: unknown) => void) | null
   onerror: ((ev: unknown) => void) | null
 }
-export type SocketFactory = (url: string) => SocketLike
+/** Opens a WebSocket; `protocols` is the offered subprotocol list (auth.ts). */
+export type SocketFactory = (url: string, protocols?: string[]) => SocketLike
 
 export type ClientState =
   | 'idle' // not started
@@ -23,9 +25,10 @@ export type ClientState =
   | 'closed' // closed by the user
 
 export interface ClientOptions {
-  /** WebSocket URL without the token, e.g. ws://127.0.0.1:8765/ws */
+  /** WebSocket URL, e.g. wss://mogu.example/ws (never with a credential). */
   url: string
-  token: string
+  /** This browser's device credential from pairing (auth.ts). */
+  credential: string
   socket?: SocketFactory
   /** First and last reconnect delay; doubles in between (TUI: 250 ms → 8 s). */
   minDelay?: number
@@ -50,8 +53,8 @@ interface Pending {
 /**
  * reachable reports whether anything answers HTTP at a daemon's /healthz
  * (healthURL). Browsers hide why a WebSocket failed, so after a failed
- * connection this tells "refused" (wrong token, or not a Mogu daemon) from
- * "cannot reach". The request carries no token, cookie or referrer, and
+ * connection this tells "refused" (not paired, or not a Mogu daemon) from
+ * "cannot reach". The request carries no credential, cookie or referrer, and
  * no-cors means its answer is never read: only that one arrived.
  */
 export async function reachable(healthz: string, timeoutMs = 2000, fetcher: typeof fetch | undefined = globalThis.fetch): Promise<boolean> {
@@ -68,12 +71,6 @@ export async function reachable(healthz: string, timeoutMs = 2000, fetcher: type
   }
 }
 
-/** withToken adds ?token= for browsers, which cannot set headers on a WebSocket. */
-export function withToken(url: string, token: string): string {
-  if (!token) return url
-  return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token)
-}
-
 /**
  * MoguClient is one logical connection to a daemon. It verifies
  * daemon.info on every (re)connect, matches replies by id, and reconnects
@@ -86,7 +83,7 @@ export function withToken(url: string, token: string): string {
  */
 export class MoguClient {
   readonly url: string
-  private readonly token: string
+  private readonly credential: string
   private readonly makeSocket: SocketFactory
   private readonly minDelay: number
   private readonly maxDelay: number
@@ -114,8 +111,8 @@ export class MoguClient {
 
   constructor(opts: ClientOptions) {
     this.url = opts.url
-    this.token = opts.token
-    this.makeSocket = opts.socket ?? ((u) => new WebSocket(u) as unknown as SocketLike)
+    this.credential = opts.credential
+    this.makeSocket = opts.socket ?? ((u, protocols) => new WebSocket(u, protocols) as unknown as SocketLike)
     this.minDelay = opts.minDelay ?? 250
     this.maxDelay = opts.maxDelay ?? 8000
     this.callTimeout = opts.callTimeout ?? 45_000
@@ -125,6 +122,18 @@ export class MoguClient {
   /** connect opens the first connection. It rejects (state "failed") if that fails. */
   connect(): Promise<DaemonInfo> {
     if (this.state !== 'idle') return Promise.reject(new MoguError(LocalCodes.NotConnected, 'already started', { local: true }))
+    // Only a paired device credential, and only over a secure transport: a
+    // master token or a remote ws:// address is never sent anywhere.
+    const refused = !isSecureDaemonURL(this.url)
+      ? new MoguError(LocalCodes.Insecure, 'a remote daemon needs wss:// (TLS) or an SSH tunnel to localhost', { local: true })
+      : !isDeviceCredential(this.credential)
+        ? new MoguError(LocalCodes.NotPaired, 'this browser is not paired with the daemon', { local: true })
+        : null
+    if (refused) {
+      this.error = refused
+      this.setState('failed')
+      return Promise.reject(refused)
+    }
     return new Promise((resolve, reject) => {
       this.firstAttempt = { resolve, reject }
       this.setState('connecting')
@@ -200,7 +209,7 @@ export class MoguClient {
   private attempt() {
     let socket: SocketLike
     try {
-      socket = this.makeSocket(withToken(this.url, this.token))
+      socket = this.makeSocket(this.url, authProtocols(this.credential))
     } catch {
       this.lost(null, new MoguError(LocalCodes.ConnectFailed, 'cannot open a WebSocket to ' + this.url, { local: true }))
       return

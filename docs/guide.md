@@ -35,8 +35,8 @@ The daemon must be started manually; `mogu` never launches it. When no daemon is
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--listen` | `127.0.0.1:8765` | Listen address. Loopback only by default; port `0` picks a random port |
-| `--token` | empty | Access token. When both are set, `--token` wins over `MOGU_TOKEN`; the environment variable is recommended so the token does not show up in process lists. With neither, the `token` file in the state directory is read or generated |
+| `--listen` | `127.0.0.1:8765` | TCP listen address. Must be loopback (`127.0.0.1`, `::1`, `localhost`); other addresses are refused. Port `0` picks a random port |
+| `--token` | empty | Private token for local clients on the private socket only; never accepted over TCP. When both are set, `--token` wins over `MOGU_TOKEN`; the environment variable is recommended so the token does not show up in process lists. With neither, the `token` file in the state directory is read or generated |
 | `--pi` | `$PI_BIN`, otherwise `pi` on `PATH` | Pi executable |
 | `--agent-dir` | `$PI_CODING_AGENT_DIR`, otherwise Pi's default | Pi agent directory (sessions, settings, model catalog) |
 | `--cwd` | the daemon's working directory | Default project directory (`defaultCwd` in `daemon.info`) |
@@ -44,6 +44,9 @@ The daemon must be started manually; `mogu` never launches it. When no daemon is
 | `--no-plan-usage` | `false` | Disable plan usage: no quota credentials or caches are read and no quota endpoints are called |
 | `--state-dir` | `$MOGU_STATE_DIR`, otherwise `~/.config/mogu` | Private state directory |
 | `--version` | | Print the version |
+| `--pair` | | Pair a device with the **running** daemon and wait (see [Pairing](#pairing)); with `--public-url`, `--web-url` |
+
+`mogud pair open|status|approve CODE|cancel|list|revoke ID [--state-dir DIR]` are the same host-only controls as separate commands. They and `--pair` talk only to the private socket.
 
 Arguments after `--` are passed to every Pi instance, but only startup configuration options are accepted (such as `--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; see [cmd/mogud/args.go](../cmd/mogud/args.go) for the full list). Mode and session options and positional arguments are rejected:
 
@@ -55,23 +58,55 @@ bin/mogud -- --no-extensions --thinking high
 
 | Flag | Description |
 | --- | --- |
-| `--url` | Daemon WebSocket URL (e.g. `ws://host:8765/ws`). Falls back to `MOGU_URL`, then to the discovery record in the local state directory |
-| `--token` | Access token; wins over `MOGU_TOKEN` when both are set (the environment variable is recommended). Required with an explicit URL; a discovered token is only used when the URL matches exactly |
+| `--url` | Daemon WebSocket URL: `wss://` (trusted TLS proxy) or `ws://` to a loopback address (SSH tunnel). Falls back to `MOGU_URL`; without either, `mogu` uses this machine's daemon over its private socket |
+| `--token` | Paired device credential (`mogu_dev_…`) for an explicit URL; wins over `MOGU_TOKEN` (the environment variable is recommended). Without either, the credential remembered for exactly that URL is used. The local private token is never sent to an explicit URL |
 | `--cwd` | Project directory on the daemon host; when given, it alone picks the startup project. Default: the current directory with local discovery; with an address (`--url` or `MOGU_URL`), the daemon's default directory, but a registered project containing this client's current directory is preferred (see the project header below) |
 | `--session` | Open this session file on the daemon host |
 | `--continue`, `-c` | Open the most recent session of the current project (not with `--session`) |
 | `--check` | Check the connection without entering the UI |
 | `--version` | Print the protocol version |
 
-### Remote access
+### Pairing
 
-Leave `mogud` on the remote host's loopback interface. In one local terminal, forward a local port over SSH (replace `user@host`):
+The local TUI needs no setup: it reaches this machine's daemon through the private socket. Every other client — a TUI on another machine, the WebUI (even on the same machine) or a script — gets its own device credential by pairing. Pairing is always started on the daemon host and confirmed on both sides.
+
+1. Make the daemon reachable. `mogud` listens on loopback only, so put a trusted HTTPS/WSS reverse proxy in front of it (devices then use, for example, `wss://mogu.example.com/ws`), or use an [SSH tunnel](#ssh-tunnel). Clients accept plain `ws://` only to a loopback address.
+2. On the daemon host, with `mogud` already running:
+
+   ```sh
+   bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
+   ```
+
+   It prints a 7-digit PIN, a link and a QR code, then waits. The PIN is single-use and valid for at most 2 minutes; after 5 wrong PINs (from all devices together) the window closes.
+   - With `--web-url`, the link and the QR code open the WebUI with the address and PIN prefilled in the URL fragment (`#daemon=…&pin=…`), which browsers do not send to the server. Scan it with a phone's camera.
+   - Without `--web-url`, the link is the daemon address itself (`wss://…/ws#pin=…`). Paste it into the TUI or WebUI, or scan the QR code with the WebUI's built-in scanner; a phone's camera app cannot open it.
+   - Without `--public-url`, the link uses the local loopback address and works only on this machine.
+   - The QR code is drawn locally and never uploaded.
+3. On the device, open **+ Add daemon** (TUI daemon list or WebUI), paste the link or enter the address and PIN, optionally a name, check the target address, and submit.
+4. The device and the host show the same 6-digit check code. Compare them, then type the code on the host to approve. Only then does the device receive its credential: the PIN only requests pairing and never grants access by itself.
+
+`Esc` or `Ctrl+C` in `mogud --pair` cancels the pairing window only; the daemon keeps running. Without an interactive terminal, use the separate commands `mogud pair open`, `mogud pair status`, `mogud pair approve 123456` and `mogud pair cancel`.
+
+**Remember the credential** is off by default. When off, the daemon is added to the list but its credential is not kept, so you pair again to connect later. When on, the TUI keeps it in `daemon-tokens.json` (`0600`) on the client machine and the WebUI in this browser. Adding a daemon never switches the current connection or session. One TUI connects to one daemon; start another `mogu --url wss://…/ws` to use the new one.
+
+List and revoke paired devices on the host; revoking disconnects the device at once:
+
+```sh
+bin/mogud pair list
+bin/mogud pair revoke DEVICE_ID
+```
+
+Upgrading: clients that used the daemon token remotely must pair again. That token is now accepted only on the private socket.
+
+#### SSH tunnel
+
+Leave `mogud` on the remote host's loopback interface. In a local terminal, forward a local port (replace `user@host`):
 
 ```sh
 ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 ```
 
-In a second local terminal, supply the **remote daemon's** token via `MOGU_TOKEN` (for example, from your password manager). Keep it out of shell history. Check the tunnel, then omit `--check` to start the UI:
+On the remote host, run `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws` (the address as seen from your machine) and pair with that address. Then check the connection and omit `--check` to start the UI:
 
 ```sh
 bin/mogu --url ws://127.0.0.1:18765/ws --check
@@ -82,7 +117,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | Variable | Used by | Description |
 | --- | --- | --- |
 | `MOGU_STATE_DIR` | both | State directory, default `~/.config/mogu` |
-| `MOGU_TOKEN` | both | Access token |
+| `MOGU_TOKEN` | both | mogud: private token for the local socket; mogu: paired device credential for `MOGU_URL` |
 | `MOGU_URL` | mogu | Daemon URL, overrides local discovery |
 | `PI_BIN` | mogud | Pi executable |
 | `PI_CODING_AGENT_DIR` | mogud | Pi agent directory |
@@ -93,7 +128,8 @@ The state directory (default `~/.config/mogu`) must have mode `0700` and must no
 
 | File | Description |
 | --- | --- |
-| `daemon.json` | Discovery record: PID, URL, token, agent directory, start time. `0600`, removed when the daemon exits cleanly |
+| `daemon.json` | Discovery record: PID, URL, private socket path, token, agent directory, start time. `0600`, removed when the daemon exits cleanly |
+| `daemon.sock` | Private Unix socket (`0600`) for local clients and the host-only pairing controls |
 | `token` | Persistent token (generated when neither `--token` nor `MOGU_TOKEN` is given), `0600` |
 | `daemon.lock` | Single-instance lock: one daemon per state directory |
 | `projects.json` (+ `projects.json.lock`) | Project list of this daemon user, `0600`; replaced atomically under the lock |
@@ -105,10 +141,12 @@ Session write locks live in `~/.config/mogu/locks` (subdirectories `locks/` and 
 
 When used remotely, `tui.json` lives on the machine running `mogu`; everything else lives on the machine running `mogud`.
 
-- `GET /ws` requires authentication: `Authorization: Bearer <token>` or `?token=<token>`; failures get 401. `GET /healthz` needs no authentication and returns `{"ok":true,"protocol":1}`.
-- The token is never logged or included in error messages, and `mogud --help` does not show it.
-- **Anyone holding the token can run Pi and its tools (read and write files, run commands) with the daemon user's permissions. Mogu is not a sandbox.**
-- The daemon has no built-in TLS and listens on loopback by default. To reach it from another machine, use an SSH tunnel or a TLS reverse proxy; never expose the plain WebSocket to a network.
+Paired devices are stored per daemon instance on the daemon host in `~/.config/mogud/pairing/<instance>/paired-devices.json` (`<instance>` is derived from the absolute state directory; directories `0700`, file `0600`). It holds only each device's ID, label, approval time and a hash of its credential, never PINs, check codes or credentials.
+
+- On TCP, `GET /ws` accepts only paired device credentials: `Authorization: Bearer <credential>` or, from browsers, the WebSocket subprotocols `mogu.v1, mogu.auth.<credential>`. URL query tokens and the private token are refused; failures get 401. `GET /pair` is the pairing WebSocket. `GET /healthz` needs no authentication and returns `{"ok":true,"protocol":1,"auth":1}`.
+- The private token works only on `daemon.sock`. Tokens and credentials are never logged or included in error messages, and `mogud --help` does not show them.
+- **Anyone holding a credential can run Pi and its tools (read and write files, run commands) with the daemon user's permissions. Mogu is not a sandbox.** Pair only trusted devices and revoke lost ones.
+- The daemon has no built-in TLS and listens on loopback only. Reach it from another machine through a trusted HTTPS/WSS reverse proxy or an SSH tunnel.
 
 ### Plan usage (outbound requests)
 
@@ -141,7 +179,8 @@ On the left by default (change with `sidebarPosition` in `tui.json` or `/sidebar
 - **RECENTS**: sessions of the current project, indented by branch. Working titles stay at normal brightness except for a dim band moving left to right; a static `?` marks sessions waiting for an answer; hover for details; sessions can be deleted here.
 - **+ New session** and the **open session cards**.
 - **Todo**: plan steps of the current session (`update_plan`); hover for the full goal and status; hidden once everything is done.
-- **Plan Usage**: the bottom row shows **remaining** plan quota (`Cx` for Codex, `Cl` for Claude), independent of the current session. Hover for about 200 ms to see progress bars and reset countdowns. Plans without a known remaining percentage are omitted. If none are available, the sidebar row is hidden; a missing reset time is omitted too.
+- **Footer**: a fixed bottom row. On the left, a dot and right arrow (`● ›`, or `● name ›` once the daemon is named) show the connection (green when connected, the error color when disconnected) and open the `DAEMON` list, styled like the project list: each daemon takes two rows, its name and then its address and connection state. The `⋯` at the top right of an entry names it; a saved address can also be deleted there, after confirmation, which removes only this client's saved address and name and does not affect the daemon or its sessions. A separate `+ Add daemon` button sits at the bottom of the list. An empty name restores the default. Names are stored only in this client's `tui.json` under `daemonAliases` (at most 40 characters, keyed by `local` for local discovery or by the WebSocket address). `+ Add daemon` opens the pairing form ([Pairing](#pairing)): address or share link, 7-digit PIN (hidden), optional name and “Remember the device credential” (off by default). Once the host approves, the address is saved to `daemonBookmarks` in `tui.json` (and the credential to `daemon-tokens.json` only when remembered); nothing connects automatically and the current session is unchanged. A daemon saved without its credential can be paired again. One TUI still connects to one daemon at a time: to use a saved daemon, start another TUI with `--url`. Plan usage, when available, follows the selector and is right-aligned; the selector is shown even without plan usage. Open settings with `/setting`.
+- **Plan Usage**: the middle of the footer shows **remaining** plan quota right-aligned, independent of the current session, always as `12% | 42% | 12%` (dim separators; low quotas keep their warning colors). When it does not fit, the leading whole percentages remain and ` | …` marks the rest; numbers are never cut. Hover the middle for about 200 ms to see progress bars and reset countdowns. It appears only for plans with a known remaining percentage; a missing reset time is omitted.
 
 On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-screen sidebar.
 
@@ -264,7 +303,7 @@ Saving one setting keeps every other entry in the file.
 
 To write your own client, start with the [protocol guide](protocol.md): it covers connecting, messages, the session flow, errors and compatibility. This section is a compact index. The authoritative definitions are [internal/proto/proto.go](../internal/proto/proto.go) (methods, events, parameters, error codes) and [internal/view/view.go](../internal/view/view.go) and [internal/view/dashboard.go](../internal/view/dashboard.go) (display data); this is only an index. The current protocol version is 1.
 
-- One WebSocket per client: `GET /ws`, JSON text frames, authentication as above.
+- One WebSocket per client: `GET /ws`, JSON text frames, authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
 - Frames: request `{"id":N,"method":"...","params":{...}}`; response `{"id":N,"result":...}` or `{"id":N,"error":{"code","message"}}`; event `{"event":"...","data":...}`. Every request gets exactly one response; receivers ignore unknown fields and events.
 - `session.subscribe` returns a full `Snapshot`, followed by `session.patch` events with consecutive `Revision`s. Frames to one connection are totally ordered and the snapshot response precedes later patches. Clients apply patches with `proto.Snapshot.Apply`; on `ErrResync` (revision gap or mismatched item) they subscribe again. Connections that cannot keep up are dropped; reconnect and resubscribe.
 - Error codes: `bad_request`, `unknown_method`, `not_found` (the handle was reclaimed; `session.open` the file again), `busy`, `read_only`, `backend`, `unknown`, `internal`, `shutting_down`. **`unknown` means the outcome is unknown; clients must not retry automatically.**
@@ -319,7 +358,7 @@ mogu_daemon_stop
 
 - Pi is the only backend; tested on Linux only.
 - Not implemented yet: embedded terminal, image previews, third-party card plugins, external editor (`Ctrl+G`).
-- No built-in TLS; remote access needs your own tunnel or reverse proxy.
+- No built-in TLS; remote access needs your own SSH tunnel or HTTPS/WSS reverse proxy, plus pairing.
 - Plan usage depends on non-public endpoints and may break.
 
 ## License and provenance

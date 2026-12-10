@@ -39,51 +39,54 @@ func quotaAlert(value float64, t config.Theme) string {
 	return ""
 }
 
-// planShort is a two-letter name such as "Fb" for "Fable": the initial and the
-// first consonant after it.
-func planShort(q *PlanQuota) string {
-	if s := oneLine(q.Short); s != "" {
-		return s
-	}
-	letters := []rune(oneLine(q.Label))
-	if len(letters) < 2 {
-		return string(letters)
-	}
-	for _, r := range letters[1:] {
-		if !strings.ContainsRune("aeiouAEIOU -_.", r) {
-			return string(letters[0]) + strings.ToLower(string(r))
-		}
-	}
-	return string(letters[:2])
-}
-
-// PlanUsageLine is the one-row sidebar summary: the icon on the left and the
-// plans right-aligned. Prefer two cells between plans, or one on narrow rows.
+// PlanUsageLine is the sidebar summary: remaining percentages only, joined
+// by dim separators ("12% | 42% | 12%"). When they do not all fit, the
+// leading whole percentages are kept and " | …" marks the rest (only the
+// first share alone may appear without the mark when nothing more fits). Percentages
+// keep their alert colors and are never cut; it returns "" when not even one
+// fits. The caller aligns it.
 func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
-	const icon = "󰑐"
-	parts := make([]string, len(quotas))
-	for i := range quotas {
-		q := &quotas[i]
-		color := t.Text
-		if alert := quotaAlert(q.RemainingPercent, t); alert != "" {
-			color = alert
-		}
-		parts[i] = paint(planShort(q)+" ", t.Muted) + paint(quotaPercent(q.RemainingPercent), color)
+	if width <= 0 || len(quotas) == 0 {
+		return ""
 	}
 	dim := t.Dim
 	if dim == "" {
 		dim = t.Muted
 	}
-	items := strings.Join(parts, "  ")
-	available := width - ansi.StringWidth(icon)
-	if len(parts) > 1 && ansi.StringWidth(items)+1 > available { // Keep a cell after the icon.
-		items = strings.Join(parts, " ")
+	sep := paint(" | ", dim)
+	shares := make([]string, len(quotas))
+	for i := range quotas {
+		color := t.Text
+		if alert := quotaAlert(quotas[i].RemainingPercent, t); alert != "" {
+			color = alert
+		}
+		shares[i] = paint(quotaPercent(quotas[i].RemainingPercent), color)
 	}
-	gap := available - ansi.StringWidth(items)
-	if gap < 1 { // Too narrow to align: keep the leading plans.
-		return fit(paint(icon, dim)+" "+items, width)
+	if s := strings.Join(shares, sep); ansi.StringWidth(s) <= width {
+		return s
 	}
-	return paint(icon, dim) + strings.Repeat(" ", gap) + items
+	// Hidden shares are always marked, except when only the first one fits.
+	for n := len(shares) - 1; n > 0; n-- {
+		if s := strings.Join(shares[:n], sep) + sep + paint("…", dim); ansi.StringWidth(s) <= width {
+			return s
+		}
+	}
+	if ansi.StringWidth(shares[0]) <= width {
+		return shares[0]
+	}
+	return ""
+}
+
+// planUsageMinWidth is the width of the "12% | 42% | 12%" summary.
+func planUsageMinWidth(quotas []PlanQuota) int {
+	if len(quotas) == 0 {
+		return 0
+	}
+	w := 3 * (len(quotas) - 1)
+	for i := range quotas {
+		w += ansi.StringWidth(quotaPercent(quotas[i].RemainingPercent))
+	}
+	return w
 }
 
 // PlanUsageFrame is the framed detail shown for the sidebar summary: a title

@@ -111,7 +111,7 @@ func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
 	life, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
-		c, e := client.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", "fixture")
+		c, e := client.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", "mogu_dev_tuiHarnessCredential0001")
 		return c, proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"}, e
 	}
 	c, info, e := dial(life)

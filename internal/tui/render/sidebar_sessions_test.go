@@ -69,7 +69,7 @@ func TestTwoLineCardSharedHighlight(t *testing.T) {
 }
 
 func TestSidebarSessionCapacityAndWidth(t *testing.T) {
-	for _, tc := range []struct{ height, want int }{{0, 0}, {6, 0}, {7, 1}, {8, 1}, {9, 2}, {10, 2}, {36, 10}} {
+	for _, tc := range []struct{ height, want int }{{0, 0}, {7, 0}, {8, 1}, {9, 1}, {10, 2}, {11, 2}, {36, 10}} { // one row for the footer
 		if got := SidebarSessionCapacity(tc.height); got != tc.want {
 			t.Errorf("capacity(%d)=%d, want %d", tc.height, got, tc.want)
 		}

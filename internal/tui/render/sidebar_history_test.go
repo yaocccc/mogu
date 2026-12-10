@@ -155,7 +155,7 @@ func TestSidebarHistoryViewport(t *testing.T) {
 	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth", "sixth long session name"}, HistoryOffset: 99, HistoryHovered: []bool{false, false, false, false, false, true}}
 	for _, width := range []int{1, 4, 12, 32} {
 		layout := SidebarGeometry(9, ctx)
-		if layout.HistoryOffset != 1 || layout.HistoryCount != 5 {
+		if layout.HistoryOffset != 2 || layout.HistoryCount != 4 { // the footer takes the last row
 			t.Fatal("offset not clamped")
 		}
 		raw := Sidebar(nil, theme, width, 9, ctx)
@@ -166,14 +166,14 @@ func TestSidebarHistoryViewport(t *testing.T) {
 			}
 		}
 		if width == 32 {
-			if !strings.Contains(rows[layout.HistoryStart], "│   second") || !strings.Contains(rows[layout.HistoryStart+4*SidebarHistoryRows], "│   sixth") || strings.Contains(ansi.Strip(raw), "first") {
+			if !strings.Contains(rows[layout.HistoryStart], "│   third") || !strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "│   sixth") || strings.Contains(ansi.Strip(raw), "second") {
 				t.Fatal("viewport ordinal or offset mismatch")
 			}
-			if !strings.Contains(rows[layout.HistoryStart], "│") || !strings.Contains(rows[layout.HistoryStart+4*SidebarHistoryRows], "┃") {
+			if !strings.Contains(rows[layout.HistoryStart], "│") || !strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "┃") {
 				t.Fatal("scrollbar does not indicate bottom position")
 			}
 		}
-		if width == 12 && !strings.Contains(rows[layout.HistoryStart+4*SidebarHistoryRows], "…") {
+		if width == 12 && !strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "…") {
 			t.Fatal("long history name not truncated")
 		}
 	}

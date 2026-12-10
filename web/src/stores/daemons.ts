@@ -4,7 +4,8 @@ import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
 import { Methods, Phases, Statuses } from '@/protocol/types'
 import type { DaemonInfo, SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
-import { autoName, healthURL, isBlockedByPage, portOf } from '@/lib/daemonurl'
+import { autoName, healthURL, portOf } from '@/lib/daemonurl'
+import { isDeviceCredential, isSecureDaemonURL } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
 import { connect, connection, disconnect, newClient, normalizeURL } from './connection'
@@ -17,33 +18,44 @@ import { closeAllLayers, closeInspector, setSidebarHidden, ui } from './ui'
  * stores) and connects the other, whose own viewed session, drafts and project come
  * back from the preferences kept per daemon address (stores/prefs.ts).
  *
+ * A daemon is usable only after pairing (protocol/auth.ts, lib/pairing.ts):
+ * the daemon host opens a pairing window, this page presents its PIN and
+ * the host approves the check code both show. The page then holds its own
+ * device credential; it never holds the daemon's master token.
+ *
  * Storage (localStorage unless noted):
- *   mogu.web.v1:daemons            { v: 1, current, profiles: DaemonProfile[] } — never a token
- *   mogu.web.v1:daemon-token:<id>  the token, only when the profile says "remember"
- *   sessionStorage, same key        the token for this browser tab (always)
- *   mogu.web.v1:daemon:<url>:…     per-daemon preferences (views and drafts, project)
+ *   mogu.web.v1:daemons                 { v: 1, current, profiles: DaemonProfile[] } — never a secret
+ *   mogu.web.v1:daemon-credential:<id>  the device credential, only when the profile says "remember"
+ *   sessionStorage, same key             the device credential for this browser tab (always)
+ *   mogu.web.v1:daemon:<url>:…          per-daemon preferences (views and drafts, project)
+ * Tokens kept by earlier versions (daemon-token:<id>) are deleted unread;
+ * their profiles are marked `legacy` until paired again.
  */
 
 export interface DaemonProfile {
   id: string
-  /** Normalized WebSocket URL, without a token. Unique in the list. */
+  /** Normalized WebSocket URL, never with a secret. Unique in the list. */
   url: string
   /** The user's name for it; '' = automatic (autoName). */
   name: string
-  /** Keep the token in localStorage (else this browser tab only). */
+  /** Keep the device credential in localStorage (else this browser tab only). */
   remember: boolean
   /** Last known daemon.info host name and version. */
   hostname: string
   version: string
   /** Last switch to it (ms). */
   lastUsed: number
+  /** The daemon's id for this browser (not a secret), '' before pairing. */
+  deviceId: string
+  /** Saved by an earlier version with a token: must be paired again. */
+  legacy: boolean
 }
 
 /**
  * What is known about a daemon that is not the live connection (a probe),
  * or why the live connection failed.
  */
-export type DaemonStatus = 'checking' | 'online' | 'offline' | 'rejected' | 'incompatible' | 'needs-token' | 'blocked'
+export type DaemonStatus = 'checking' | 'online' | 'offline' | 'rejected' | 'incompatible' | 'needs-pairing' | 'insecure'
 
 export interface DaemonCheck {
   status: DaemonStatus
@@ -65,13 +77,22 @@ export const daemons = reactive({
   failure: null as { id: string; status: DaemonStatus; message: string } | null,
   /** The switcher panel is open. */
   panel: false,
-  /** Bumped to ask the panel to show a profile's token form. */
-  tokenRequest: { id: '', n: 0 },
+  /** Bumped to ask the panel to show the pairing form (for a profile, or a new daemon). */
+  pairRequest: { id: '', n: 0 },
+  /**
+   * A pairing link opened with this page (#daemon=…&pin=…), waiting for the
+   * user to confirm it in the pairing form. Memory only; taken by the form.
+   */
+  pairLink: null as { daemon: string; pin: string } | null,
+  /** The page was opened with an old #url=…&token=… link, which is ignored. */
+  legacyLink: false,
 })
 
 const LIST_KEY = storageKey('daemons')
-const tokenKey = (id: string) => storageKey('daemon-token', id)
-/** The single target of earlier versions (migrated into the list). */
+const credentialKey = (id: string) => storageKey('daemon-credential', id)
+/** Where earlier versions kept a master token per profile: deleted unread. */
+const OLD_PROFILE_TOKEN = (id: string) => storageKey('daemon-token', id)
+/** The single target of earlier versions (migrated into the list, without its token). */
 const OLD_TARGET = storageKey('target')
 const OLD_TOKEN = storageKey('token')
 
@@ -105,6 +126,8 @@ function clean(v: unknown): DaemonProfile | null {
     hostname: str(o.hostname),
     version: str(o.version),
     lastUsed: typeof o.lastUsed === 'number' && Number.isFinite(o.lastUsed) ? o.lastUsed : 0,
+    deviceId: str(o.deviceId),
+    legacy: o.legacy === true,
   }
 }
 
@@ -112,34 +135,36 @@ function save(): void {
   writeJSON(LIST_KEY, { v: 1, current: daemons.current, profiles: daemons.profiles })
 }
 
-// ---- tokens ----
+// ---- device credentials ----
 
-/** tokenOf is the profile's token: this tab's, else the remembered one. */
-export function tokenOf(id: string): string {
-  const s = readJSON<unknown>(tokenKey(id), '', 'session')
-  if (typeof s === 'string' && s) return s
-  const l = readJSON<unknown>(tokenKey(id), '')
-  return typeof l === 'string' ? l : ''
+/** credentialOf is the profile's device credential: this tab's, else the remembered one. */
+export function credentialOf(id: string): string {
+  const s = readJSON<unknown>(credentialKey(id), '', 'session')
+  if (isDeviceCredential(s)) return s
+  const l = readJSON<unknown>(credentialKey(id), '')
+  return isDeviceCredential(l) ? l : ''
 }
 
-export function hasToken(id: string): boolean {
-  return !!tokenOf(id)
+/** isPaired: this browser holds a device credential for the profile. */
+export function isPaired(id: string): boolean {
+  return !!credentialOf(id)
 }
 
-function storeToken(id: string, token: string, remember: boolean): void {
-  if (!token) return
-  writeJSON(tokenKey(id), token, 'session')
-  if (remember) writeJSON(tokenKey(id), token)
-  else removeKey(tokenKey(id))
+function storeCredential(id: string, credential: string, remember: boolean): void {
+  if (!isDeviceCredential(credential)) return
+  writeJSON(credentialKey(id), credential, 'session')
+  if (remember) writeJSON(credentialKey(id), credential)
+  else removeKey(credentialKey(id))
 }
 
-/** forgetToken drops the profile's token from both storages. */
-export function forgetToken(id: string): void {
-  removeKey(tokenKey(id))
-  removeKey(tokenKey(id), 'session')
+/** forgetCredential drops the profile's device credential from both storages. */
+export function forgetCredential(id: string): void {
+  removeKey(credentialKey(id))
+  removeKey(credentialKey(id), 'session')
   const p = profileById(id)
-  if (p && p.remember) {
+  if (p && (p.remember || p.deviceId)) {
     p.remember = false
+    p.deviceId = ''
     save()
   }
 }
@@ -183,8 +208,9 @@ export function profileLabel(p: DaemonProfile, all: readonly DaemonProfile[] = d
 }
 
 /**
- * loadDaemons reads the list. The single connection kept by earlier
- * versions becomes the first profile, with its token where it was.
+ * loadDaemons reads the list. The single address kept by earlier versions
+ * becomes the first profile. Tokens of earlier versions are deleted without
+ * being read; those profiles must be paired again.
  */
 export function loadDaemons(): void {
   const raw = readJSON<unknown>(LIST_KEY, null)
@@ -194,9 +220,8 @@ export function loadDaemons(): void {
   const cur = raw && typeof raw === 'object' ? (raw as { current?: unknown }).current : ''
   daemons.current = typeof cur === 'string' && profileById(cur) ? cur : ''
 
+  let changed = false
   const oldURL = readJSON<unknown>(OLD_TARGET, '')
-  const oldLocal = readJSON<unknown>(OLD_TOKEN, '')
-  const oldSession = readJSON<unknown>(OLD_TOKEN, '', 'session')
   if (!list && typeof oldURL === 'string' && oldURL) {
     let url = ''
     try {
@@ -205,45 +230,49 @@ export function loadDaemons(): void {
       /* not a daemon address: nothing to migrate */
     }
     if (url) {
-      const p: DaemonProfile = { id: newId(), url, name: '', remember: typeof oldLocal === 'string' && !!oldLocal, hostname: '', version: '', lastUsed: Date.now() }
+      const p: DaemonProfile = { id: newId(), url, name: '', remember: false, hostname: '', version: '', lastUsed: Date.now(), deviceId: '', legacy: true }
       daemons.profiles = [p]
       daemons.current = p.id
-      const token = (typeof oldSession === 'string' && oldSession) || (typeof oldLocal === 'string' && oldLocal) || ''
-      storeToken(p.id, token, p.remember)
     }
-    save()
+    changed = true
   }
-  // Another browser tab of the old version kept its token in this tab's
-  // sessionStorage: give it to the matching profile.
-  if (typeof oldSession === 'string' && oldSession && typeof oldURL === 'string' && oldURL) {
-    const p = profileByURL(oldURL)
-    if (p && !readJSON<unknown>(tokenKey(p.id), '', 'session')) writeJSON(tokenKey(p.id), oldSession, 'session')
+  for (const p of daemons.profiles) {
+    const had = readJSON<unknown>(OLD_PROFILE_TOKEN(p.id), '') || readJSON<unknown>(OLD_PROFILE_TOKEN(p.id), '', 'session')
+    if (had) {
+      removeKey(OLD_PROFILE_TOKEN(p.id))
+      removeKey(OLD_PROFILE_TOKEN(p.id), 'session')
+      if (!isPaired(p.id) && !p.legacy) {
+        p.legacy = true
+        p.remember = false
+        changed = true
+      }
+    }
   }
+  removeKey(OLD_TARGET)
   removeKey(OLD_TOKEN)
   removeKey(OLD_TOKEN, 'session')
+  if (changed) save()
 }
 
 export interface ProfileInput {
   url: string
   name?: string
-  token?: string
-  remember?: boolean
 }
 
-/** addProfile saves a new daemon; it fails when the address is already saved. */
+/** addProfile saves a daemon address (not yet paired); it fails when the address is already saved. */
 export function addProfile(input: ProfileInput): DaemonProfile {
   const url = normalizeURL(input.url)
   if (profileByURL(url)) throw new Error('duplicate')
-  const p: DaemonProfile = { id: newId(), url, name: (input.name ?? '').trim(), remember: !!input.remember, hostname: '', version: '', lastUsed: 0 }
+  const p: DaemonProfile = { id: newId(), url, name: (input.name ?? '').trim(), remember: false, hostname: '', version: '', lastUsed: 0, deviceId: '', legacy: false }
   daemons.profiles.push(p)
-  if (input.token) storeToken(p.id, input.token, p.remember)
   save()
   return p
 }
 
 /**
- * updateProfile changes a saved daemon. A new address moves its saved drafts
- * and project with it; an empty token keeps the saved one.
+ * updateProfile renames a saved daemon or changes its address. A new
+ * address moves its saved drafts and project with it, and drops the device
+ * credential: it belongs to the daemon at the old address.
  */
 export function updateProfile(id: string, input: ProfileInput): DaemonProfile {
   const p = profileById(id)
@@ -253,19 +282,46 @@ export function updateProfile(id: string, input: ProfileInput): DaemonProfile {
   if (other && other.id !== id) throw new Error('duplicate')
   if (url !== p.url) {
     renamePrefix(storageKey('daemon', p.url) + ':', storageKey('daemon', url) + ':')
+    if (daemons.current === id && connection.state !== 'idle') disconnect()
+    forgetCredential(id)
     p.url = url
     p.hostname = ''
     p.version = ''
   }
   if (input.name !== undefined) p.name = input.name.trim()
-  if (input.remember !== undefined) p.remember = input.remember
-  const token = input.token || tokenOf(id)
-  if (token) storeToken(id, token, p.remember)
   save()
   return p
 }
 
-/** removeProfile forgets a daemon, its token and the drafts saved for it here. */
+export interface PairedInput {
+  url: string
+  credential: string
+  deviceId: string
+  remember: boolean
+  /** Only for a new profile; an existing one keeps its name. */
+  name?: string
+}
+
+/**
+ * addPairedDaemon keeps the credential of a finished pairing: the profile
+ * with that address gets it (a new one is added). It does not connect or
+ * switch; the caller may switchTo the returned profile.
+ */
+export function addPairedDaemon(input: PairedInput): DaemonProfile {
+  if (!isDeviceCredential(input.credential)) throw new Error('invalid credential')
+  const url = normalizeURL(input.url)
+  if (!isSecureDaemonURL(url)) throw new Error('insecure address')
+  const p = profileByURL(url) ?? addProfile({ url, name: input.name })
+  p.remember = input.remember
+  p.deviceId = input.deviceId
+  p.legacy = false
+  storeCredential(p.id, input.credential, p.remember)
+  if (daemons.failure?.id === p.id) daemons.failure = null
+  save()
+  return p
+}
+
+/** removeProfile forgets a daemon, its credential and the drafts saved for it here. */
 export function removeProfile(id: string): void {
   const p = profileById(id)
   if (!p) return
@@ -275,31 +331,10 @@ export function removeProfile(id: string): void {
   }
   if (daemons.previous === id) daemons.previous = ''
   if (daemons.failure?.id === id) daemons.failure = null
-  forgetToken(id)
+  forgetCredential(id)
   renamePrefix(storageKey('daemon', p.url) + ':', '')
   daemons.profiles = daemons.profiles.filter((q) => q.id !== id)
   save()
-}
-
-/**
- * importTarget takes #url=…&token=… from the address: the profile with
- * that address gets the token (a new one is added). Without a URL the
- * token goes to the current profile. Returns the profile id, or ''.
- */
-export function importTarget(target: { url?: string; token?: string }): string {
-  let p = target.url ? profileByURL(target.url) : currentProfile()
-  if (!p && target.url) {
-    try {
-      p = addProfile({ url: target.url })
-    } catch {
-      return ''
-    }
-  }
-  if (!p) return ''
-  if (target.token) storeToken(p.id, target.token, p.remember)
-  daemons.current = p.id
-  save()
-  return p.id
 }
 
 // ---- checking a daemon ----
@@ -320,12 +355,15 @@ export function liveCounts(): { working: number; waiting: number } {
 }
 
 /**
- * classify explains a failed connection: the page blocks it, the protocol
- * differs, the daemon answers HTTP but refused the WebSocket (a wrong
- * token, most likely), or nothing answers.
+ * classify explains a failed connection: the address is not secure, this
+ * browser is not paired, the protocol differs, the daemon answers HTTP but
+ * refused the WebSocket (the credential was revoked or belongs to another
+ * daemon, most likely), or nothing answers.
  */
 export async function classify(url: string, err: unknown, timedOut = false): Promise<DaemonStatus> {
-  if (isBlockedByPage(url)) return 'blocked'
+  if (!isSecureDaemonURL(url)) return 'insecure'
+  if (err instanceof MoguError && err.code === LocalCodes.NotPaired) return 'needs-pairing'
+  if (err instanceof MoguError && err.code === LocalCodes.Insecure) return 'insecure'
   if (err instanceof MoguError && err.code === LocalCodes.Incompatible) return 'incompatible'
   if (timedOut) return 'offline'
   return (await reachable(healthURL(url))) ? 'rejected' : 'offline'
@@ -336,11 +374,11 @@ export async function classify(url: string, err: unknown, timedOut = false): Pro
  * is checked), then sessions.live; it is always closed again. It never
  * touches the live connection or any store.
  */
-export async function checkDaemon(url: string, token: string, timeoutMs = 3000, opts: { live?: boolean; signal?: AbortSignal } = {}): Promise<DaemonCheck> {
-  if (isBlockedByPage(url)) return { status: 'blocked', working: 0, waiting: 0 }
-  if (!token) return { status: 'needs-token', working: 0, waiting: 0 }
+export async function checkDaemon(url: string, credential: string, timeoutMs = 3000, opts: { live?: boolean; signal?: AbortSignal } = {}): Promise<DaemonCheck> {
+  if (!isSecureDaemonURL(url)) return { status: 'insecure', working: 0, waiting: 0 }
+  if (!isDeviceCredential(credential)) return { status: 'needs-pairing', working: 0, waiting: 0 }
   if (opts.signal?.aborted) return { status: 'checking', working: 0, waiting: 0 }
-  const c = newClient(url, token, { callTimeout: timeoutMs })
+  const c = newClient(url, credential, { callTimeout: timeoutMs })
   let timedOut = false
   const timer = setTimeout(() => {
     timedOut = true
@@ -373,34 +411,39 @@ export function statusText(s: DaemonStatus): string {
     case 'offline':
       return t('Offline', '离线')
     case 'rejected':
-      return t('Token rejected', 'token 无效')
+      return t('Pairing no longer valid', '配对已失效')
     case 'incompatible':
       return t('Incompatible', '协议不兼容')
-    case 'needs-token':
-      return t('Needs a token', '需要 token')
-    case 'blocked':
-      return t('Blocked by the browser', '被浏览器拦截')
+    case 'needs-pairing':
+      return t('Not paired', '未配对')
+    case 'insecure':
+      return t('Needs wss://', '需要 wss://')
   }
 }
 
 /** statusHelp explains a failure in a sentence. */
-export function statusHelp(s: DaemonStatus): string {
+export function statusHelp(s: DaemonStatus, p?: DaemonProfile): string {
   switch (s) {
     case 'offline':
       return t('Cannot reach the daemon. Check that mogud is running and the address is right.', '连不上 daemon。请确认 mogud 正在运行且地址正确。')
     case 'rejected':
       return t(
-        'The daemon is reachable but refused the connection: check the token (and the path of the address).',
-        'daemon 可以访问，但拒绝了连接：请检查 token（以及地址的路径）。',
+        'The daemon is reachable but refused this browser: its pairing was revoked or is for another daemon. Pair again.',
+        'daemon 可以访问，但拒绝了此浏览器：配对已被撤销或属于其他 daemon。请重新配对。',
       )
     case 'incompatible':
       return t('This daemon speaks another protocol version. Update Mogu Web or mogud.', '此 daemon 的协议版本不同，请更新 Mogu Web 或 mogud。')
-    case 'needs-token':
-      return t('This browser has no token for this daemon. Enter it to connect.', '此浏览器没有该 daemon 的 token，请输入后连接。')
-    case 'blocked':
+    case 'needs-pairing':
+      return p?.legacy
+        ? t(
+            'Tokens are no longer accepted. Run mogud --pair on the daemon host and pair this browser.',
+            '已不再接受 token。请在 daemon 主机上运行 mogud --pair，为此浏览器重新配对。',
+          )
+        : t('Run mogud --pair on the daemon host, then pair this browser with its PIN.', '请在 daemon 主机上运行 mogud --pair，再用显示的 PIN 为此浏览器配对。')
+    case 'insecure':
       return t(
-        'An https page cannot open ws:// to another computer. Use wss:// (TLS) or an SSH tunnel to localhost.',
-        'https 页面不能用 ws:// 连接其他电脑。请使用 wss://（TLS）或通过 SSH 隧道连到 localhost。',
+        'A remote daemon is reached only over wss:// (TLS at a trusted proxy) or an SSH tunnel to localhost.',
+        '远程 daemon 只能通过 wss://（可信代理终止 TLS）或连到 localhost 的 SSH 隧道访问。',
       )
     default:
       return ''
@@ -420,9 +463,9 @@ export function closeDaemonPanel(): void {
   daemons.panel = false
 }
 
-/** requestToken asks the switcher to show the token form of a profile. */
-export function requestToken(id: string): void {
-  daemons.tokenRequest = { id, n: daemons.tokenRequest.n + 1 }
+/** requestPairing asks the switcher to show the pairing form (of a profile, or a new daemon for ''). */
+export function requestPairing(id = ''): void {
+  daemons.pairRequest = { id, n: daemons.pairRequest.n + 1 }
 }
 
 /**
@@ -430,24 +473,19 @@ export function requestToken(id: string): void {
  * saved, every daemon store is reset and the other daemon's own state comes
  * back. Calls still waiting for a reply end as "outcome unknown" and are
  * never sent again; runs on the old daemon go on there. It rejects when the
- * daemon cannot be reached (daemons.failure says why). A profile without a
- * token is not connected: the token form is requested instead.
+ * daemon cannot be reached (daemons.failure says why). A profile this
+ * browser is not paired with is not connected: the pairing form is requested.
  */
-export async function switchTo(id: string, opts: { token?: string; remember?: boolean } = {}): Promise<void> {
+export async function switchTo(id: string): Promise<void> {
   const p = profileById(id)
   if (!p) return
-  if (opts.remember !== undefined && opts.remember !== p.remember) {
-    p.remember = opts.remember
-    save()
-  }
-  if (opts.token) storeToken(id, opts.token, p.remember)
-  const token = tokenOf(id)
-  if (!token) {
-    requestToken(id)
+  const credential = credentialOf(id)
+  if (!credential || !isSecureDaemonURL(p.url)) {
+    requestPairing(id)
     return
   }
   const live = connection.state === 'open' || connection.state === 'reconnecting' || connection.state === 'connecting'
-  if (daemons.current === id && live && connection.url === p.url && !opts.token) {
+  if (daemons.current === id && live && connection.url === p.url) {
     daemons.panel = false
     return
   }
@@ -462,7 +500,7 @@ export async function switchTo(id: string, opts: { token?: string; remember?: bo
   p.lastUsed = Date.now()
   save()
   try {
-    const info = await connect({ url: p.url, token })
+    const info = await connect({ url: p.url, credential })
     p.hostname = info.hostname
     p.version = info.version
     save()
@@ -479,7 +517,7 @@ export function disconnectDaemon(forget = false): void {
   closeAllLayers()
   closeInspector()
   disconnect()
-  if (forget && daemons.current) forgetToken(daemons.current)
+  if (forget && daemons.current) forgetCredential(daemons.current)
 }
 
 // ---- wiring ----

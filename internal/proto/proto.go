@@ -694,17 +694,20 @@ type SessionClosed struct {
 // <state dir>/daemon.json while it runs, so local clients can connect without
 // flags. The default state dir is ~/.config/mogu (override: MOGU_STATE_DIR).
 type Endpoint struct {
-	PID       int    `json:"pid"`
-	URL       string `json:"url"` // e.g. ws://127.0.0.1:8765/ws
-	Token     string `json:"token"`
+	PID   int    `json:"pid"`
+	URL   string `json:"url"` // e.g. ws://127.0.0.1:8765/ws (display; loopback only)
+	Token string `json:"token"`
+	// Socket is the private Unix socket (mode 0600) local clients use with
+	// Token. The TCP URL accepts only paired device credentials.
+	Socket    string `json:"socket,omitempty"`
 	AgentDir  string `json:"agentDir"`
 	StartedAt int64  `json:"startedAt"` // Unix milliseconds
 }
 
 const (
 	EndpointFile = "daemon.json"
-	// TokenFile persists the generated access token (mode 0600) across daemon
-	// restarts so remote clients keep working.
+	// TokenFile persists the generated private access token (mode 0600)
+	// across daemon restarts; it is used only over the local socket.
 	TokenFile   = "token"
 	EnvStateDir = "MOGU_STATE_DIR"
 	EnvURL      = "MOGU_URL"   // client: daemon WebSocket URL, overrides discovery

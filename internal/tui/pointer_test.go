@@ -92,8 +92,13 @@ func testPointerRules(t *testing.T, right bool) {
 	}
 	wantShape(t, m, sx, layout.OpenStart, pointerHand, "open card")
 	wantShape(t, m, sx, layout.NewRow, pointerHand, "+ New session")
-	// Blank sidebar rows are text; the sidebar border resizes it.
-	wantShape(t, m, sx, m.height-1, pointerText, "sidebar bottom")
+	// Blank sidebar rows are text; the sidebar border resizes it. On the
+	// footer only the daemon selector is a target; the old settings cell is text.
+	wantShape(t, m, sx, m.height-2, pointerText, "blank sidebar row")
+	start, inner := m.sideContent()
+	wantShape(t, m, start, m.height-1, pointerHand, "daemon button")
+	wantShape(t, m, start+inner-1, m.height-1, pointerText, "former settings cell")
+	wantShape(t, m, start+inner/2, m.height-1, pointerText, "footer gap")
 	border := m.sideX() + m.lay.sideW - 1
 	if right {
 		border = m.sideX()

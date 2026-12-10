@@ -83,7 +83,7 @@ func TestSidebarTodoWindowCapacity(t *testing.T) {
 		{"fits ten", 10, 40, 10},
 		{"fits fewer", 7, 40, 7},
 		{"over ten", 12, 40, 10},
-		{"short screen", 10, 21, 9},
+		{"short screen", 10, 21, 7}, // footer and its separator
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := SidebarContext{History: []string{"Recent"}}
@@ -117,8 +117,8 @@ func TestSidebarTodoLatestAndGeometry(t *testing.T) {
 		{ID: "6", Goal: "Sixth step", Status: "pending"},
 		{ID: "7", Goal: "Seventh step", Status: "pending"},
 	}}
-	layout := SidebarGeometry(18, ctx)
-	if layout.TodoCount != 6 || layout.TodoOffset != 1 || layout.TodoRow <= layout.HistoryStart || layout.TodoStart+layout.TodoCount != 18 {
+	layout := SidebarGeometry(20, ctx) // two rows for the footer and its separator
+	if layout.TodoCount != 6 || layout.TodoOffset != 1 || layout.TodoRow <= layout.HistoryStart || layout.TodoStart+layout.TodoCount != 18 || layout.UsageRow != 19 {
 		t.Fatalf("layout: %+v", layout)
 	}
 	theme := testTheme()
@@ -129,7 +129,7 @@ func TestSidebarTodoLatestAndGeometry(t *testing.T) {
 			if dimColor == "" {
 				dimColor = theme.Muted
 			}
-			rendered := Sidebar(nil, theme, 36, 18, ctx)
+			rendered := Sidebar(nil, theme, 36, 20, ctx)
 			for _, want := range []string{
 				paint("✓", theme.Success) + " " + paint("3.", theme.Muted) + " " + paint("Third step", theme.Muted),
 				paint("○ 4. ", dimColor) + animateTodoText("Fourth step", ctx.TodoFrame),
@@ -141,7 +141,7 @@ func TestSidebarTodoLatestAndGeometry(t *testing.T) {
 			}
 		}
 	}
-	plain := ansi.Strip(Sidebar(nil, testTheme(), 36, 18, ctx))
+	plain := ansi.Strip(Sidebar(nil, testTheme(), 36, 20, ctx))
 	for _, want := range []string{"✓ 3. Third step", "○ 4. Fourth step", "○ 5. Fifth step", "┃"} {
 		if !strings.Contains(plain, want) {
 			t.Fatal("missing", want)

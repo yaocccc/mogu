@@ -22,8 +22,8 @@ import Logo from './Logo.vue'
       <p class="mt-5 text-center text-xs leading-relaxed text-dim">
         {{
           t(
-            'The token gives full access as the daemon user. Use it on this computer, over an SSH tunnel or behind TLS only.',
-            'token 等同于 daemon 用户的全部权限。只在本机、SSH 隧道或 TLS 之后使用。',
+            'A paired browser acts as the daemon user. Pair only your own daemons, over wss:// or an SSH tunnel to localhost.',
+            '配对后的浏览器拥有 daemon 用户的全部权限。只与你自己的 daemon 配对，并通过 wss:// 或连到 localhost 的 SSH 隧道访问。',
           )
         }}
       </p>

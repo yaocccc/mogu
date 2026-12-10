@@ -3,7 +3,13 @@
 // module, only the standard library and a WebSocket library: any language
 // with WebSocket and JSON support can do the same.
 //
-//	MOGU_URL=ws://127.0.0.1:8765/ws MOGU_TOKEN=... go run ./examples/minimal-client
+// It authenticates with a paired device credential (mogu_dev_…, issued by
+// "mogud --pair"); the daemon's private token is never accepted over TCP.
+// Plain ws:// is allowed only to a loopback address (an SSH tunnel); use
+// wss:// through a trusted TLS proxy otherwise. Redirects and proxy
+// settings are ignored so the credential is never sent to another address.
+//
+//	MOGU_URL=wss://mogu.example.com/ws MOGU_TOKEN=mogu_dev_... go run ./examples/minimal-client
 package main
 
 import (
@@ -11,8 +17,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -63,14 +73,66 @@ func (c *conn) call(ctx context.Context, method string, result any) error {
 	}
 }
 
+// checkTransport accepts wss://, or ws:// to a literal loopback address or
+// localhost, without credentials, query or fragment in the URL. It reports
+// whether the connection must stay on loopback (plain ws://).
+func checkTransport(address string) (loopback bool, err error) {
+	u, err := url.Parse(address)
+	if err == nil && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" {
+		switch u.Scheme {
+		case "wss":
+			return false, nil
+		case "ws":
+			host := u.Hostname()
+			if strings.EqualFold(host, "localhost") {
+				return true, nil
+			}
+			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+				return true, nil
+			}
+		}
+	}
+	return false, errors.New("MOGU_URL must be wss://…, or ws:// to a loopback address (SSH tunnel), without query or fragment")
+}
+
+// httpClient never uses a proxy (which would carry a loopback or tunnel
+// connection elsewhere) or follows a redirect. For plain ws:// the resolved
+// peer must be loopback, so "localhost" cannot resolve to another host.
+func httpClient(loopback bool) *http.Client {
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	if loopback {
+		d.Control = func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+				return errors.New("ws:// must connect to a loopback address")
+			}
+			return nil
+		}
+	}
+	return &http.Client{
+		Transport: &http.Transport{Proxy: nil, DialContext: d.DialContext, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("redirect refused")
+		},
+	}
+}
+
 func run() error {
-	url, token := os.Getenv("MOGU_URL"), os.Getenv("MOGU_TOKEN")
-	if url == "" || token == "" {
-		return errors.New("set MOGU_URL (e.g. ws://127.0.0.1:8765/ws) and MOGU_TOKEN")
+	address, token := os.Getenv("MOGU_URL"), os.Getenv("MOGU_TOKEN")
+	if address == "" || token == "" {
+		return errors.New("set MOGU_URL (e.g. wss://mogu.example.com/ws) and MOGU_TOKEN (a paired device credential)")
+	}
+	loopback, err := checkTransport(address)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(token, "mogu_dev_") {
+		return errors.New("MOGU_TOKEN must be a paired device credential (mogu_dev_…); pair with mogud --pair")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+	ws, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{
+		HTTPClient: httpClient(loopback),
 		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
 	})
 	if err != nil {

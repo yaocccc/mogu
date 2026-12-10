@@ -49,7 +49,7 @@ async function setup() {
     sock().reply(sock().request('daemon.info')!.id!, info())
     await flush(10)
   }
-  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', token: 'tok', remember: false })
+  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
   await boot()
   await ready
   function pending(method: string): Frame | undefined {

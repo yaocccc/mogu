@@ -69,7 +69,7 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	c, _, err := websocket.Dial(ctx, e.URL+"?token="+e.Token, nil)
+	c, _, err := websocket.Dial(ctx, "ws://localhost/ws", &websocket.DialOptions{HTTPClient: socketClient(e.Socket), HTTPHeader: map[string][]string{"Authorization": {"Bearer " + e.Token}}})
 	if err != nil {
 		t.Fatal(err)
 	}

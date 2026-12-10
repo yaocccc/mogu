@@ -35,8 +35,8 @@ daemon 必须手动启动，`mogu` 不会自动拉起它。daemon 未运行时 `
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--listen` | `127.0.0.1:8765` | 监听地址。默认只监听回环；端口 `0` 表示随机端口 |
-| `--token` | 空 | 访问凭据。同时设置时 `--token` 优先于 `MOGU_TOKEN`；推荐用环境变量，避免 token 出现在进程列表。都没有时读取或生成状态目录下的 `token` |
+| `--listen` | `127.0.0.1:8765` | TCP 监听地址。必须是回环地址（`127.0.0.1`、`::1`、`localhost`），其他地址会被拒绝；端口 `0` 表示随机端口 |
+| `--token` | 空 | 本机客户端在私有 socket 上使用的私有 token，TCP 上不接受。同时设置时 `--token` 优先于 `MOGU_TOKEN`；推荐用环境变量，避免 token 出现在进程列表。都没有时读取或生成状态目录下的 `token` |
 | `--pi` | `$PI_BIN`，否则 `PATH` 中的 `pi` | Pi 可执行文件 |
 | `--agent-dir` | `$PI_CODING_AGENT_DIR`，否则 Pi 默认目录 | Pi agent 目录（会话、设置、模型目录） |
 | `--cwd` | daemon 启动时的当前目录 | 默认项目目录（`daemon.info` 的 `defaultCwd`） |
@@ -44,6 +44,9 @@ daemon 必须手动启动，`mogu` 不会自动拉起它。daemon 未运行时 `
 | `--no-plan-usage` | `false` | 禁用套餐额度：不读取额度凭据或缓存，也不请求额度接口 |
 | `--state-dir` | `$MOGU_STATE_DIR`，否则 `~/.config/mogu` | 私有状态目录 |
 | `--version` | | 打印版本 |
+| `--pair` | | 为**正在运行**的 daemon 配对设备并等待（见[配对](#配对)）；可配合 `--public-url`、`--web-url` |
+
+`mogud pair open|status|approve CODE|cancel|list|revoke ID [--state-dir DIR]` 以独立命令提供同样的主机端控制。它们和 `--pair` 都只通过私有 socket 通信。
 
 `--` 之后的参数原样传给每个 Pi 实例，但只接受启动配置类选项（如 `--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline` 等，完整列表见 [cmd/mogud/args.go](../cmd/mogud/args.go)）；模式、会话类选项和位置参数会被拒绝：
 
@@ -55,23 +58,55 @@ bin/mogud -- --no-extensions --thinking high
 
 | 参数 | 说明 |
 | --- | --- |
-| `--url` | daemon 的 WebSocket 地址（如 `ws://host:8765/ws`）；未指定时用 `MOGU_URL`，再否则读本机状态目录的发现记录 |
-| `--token` | 访问凭据；同时设置时优先于 `MOGU_TOKEN`（推荐用环境变量）。显式指定地址时必须提供，发现记录里的 token 只在 URL 完全相同时使用 |
+| `--url` | daemon 的 WebSocket 地址：`wss://`（可信 TLS 代理）或指向回环地址的 `ws://`（SSH 隧道）；未指定时用 `MOGU_URL`；都没有时通过私有 socket 连接本机 daemon |
+| `--token` | 显式地址使用的已配对设备凭据（`mogu_dev_…`）；同时设置时优先于 `MOGU_TOKEN`（推荐用环境变量）。都没有时使用为该地址精确记住的凭据。本机私有 token 不会发送到显式地址 |
 | `--cwd` | daemon 主机上的项目目录；指定后，启动项目只按它选择。默认：本机发现时为当前目录；指定地址（`--url` 或 `MOGU_URL`）时为 daemon 的默认目录，但如果已登记的项目包含本客户端的当前目录，则优先选它（见下方项目头说明） |
 | `--session` | 打开 daemon 主机上的这个会话文件 |
 | `--continue`、`-c` | 打开当前项目最近的会话（不能与 `--session` 同用） |
 | `--check` | 只检查连接，不进入界面 |
 | `--version` | 打印协议版本 |
 
-### 远程连接
+### 配对
 
-远端 `mogud` 保持监听回环地址即可。在本机一个终端建立 SSH 隧道（替换 `user@host`）：
+本机 TUI 无需设置：它通过私有 socket 连接本机 daemon。其他客户端——其他机器上的 TUI、WebUI（即使在同一台机器上）或脚本——都要通过配对获得自己的设备凭据。配对始终由 daemon 主机发起，并在两边确认。
+
+1. 让 daemon 可达。`mogud` 只监听回环地址，因此请在前面放一个可信的 HTTPS/WSS 反向代理（设备使用例如 `wss://mogu.example.com/ws`），或使用 [SSH 隧道](#ssh-隧道)。客户端只对回环地址接受明文 `ws://`。
+2. 在 `mogud` 已运行的 daemon 主机上执行：
+
+   ```sh
+   bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
+   ```
+
+   它会显示 7 位 PIN、链接和二维码，然后等待。PIN 只能使用一次，最长有效 2 分钟；所有设备合计输错 5 次后窗口关闭。
+   - 指定 `--web-url` 时，链接和二维码会打开 WebUI，并通过 URL 片段（`#daemon=…&pin=…`）预填地址和 PIN；浏览器不会把片段发给服务器。用手机相机扫码即可。
+   - 未指定 `--web-url` 时，链接就是 daemon 地址本身（`wss://…/ws#pin=…`）。可粘贴到 TUI 或 WebUI，或用 WebUI 内置的扫码功能扫描；手机系统相机无法直接打开它。
+   - 未指定 `--public-url` 时，链接使用本机回环地址，只能在本机使用。
+   - 二维码在本地绘制，不会上传。
+3. 在设备上打开「+ 添加 daemon」（TUI 的 daemon 列表或 WebUI），粘贴链接或填写地址和 PIN，可选填写名称，确认目标地址后提交。
+4. 设备和主机会显示同一个 6 位校验码。核对一致后，在主机输入该码批准。只有这样设备才会收到凭据：PIN 只用于发起申请，本身不授予访问权限。
+
+在 `mogud --pair` 中按 `Esc` 或 `Ctrl+C` 只会取消本次配对窗口，daemon 继续运行。没有交互式终端时，可使用独立命令 `mogud pair open`、`mogud pair status`、`mogud pair approve 123456` 和 `mogud pair cancel`。
+
+「记住设备凭据」默认关闭。关闭时，daemon 会加入列表，但不保留凭据，以后连接需重新配对。开启时，TUI 将凭据保存在客户端机器的 `daemon-tokens.json`（`0600`），WebUI 保存在当前浏览器。添加 daemon 不会切换当前连接或会话。一个 TUI 只连接一个 daemon；要使用新 daemon，请另开 `mogu --url wss://…/ws`。
+
+在主机上查看和撤销已配对设备；撤销后设备连接会立即断开：
+
+```sh
+bin/mogud pair list
+bin/mogud pair revoke DEVICE_ID
+```
+
+升级说明：以前远程使用 daemon token 的客户端需要重新配对。该 token 现在只在私有 socket 上有效。
+
+#### SSH 隧道
+
+让 `mogud` 留在远程主机的回环地址上。在本地终端转发一个本地端口（替换 `user@host`）：
 
 ```sh
 ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 ```
 
-在本机第二个终端，通过环境变量 `MOGU_TOKEN` 提供**远端 daemon 的 token**（例如由密码管理器注入），不要将它写入命令历史。先检查连接，再去掉 `--check` 进入界面：
+在远程主机运行 `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`（填写从你的机器看到的地址），用该地址完成配对。然后检查连接，去掉 `--check` 即可进入界面：
 
 ```sh
 bin/mogu --url ws://127.0.0.1:18765/ws --check
@@ -82,7 +117,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | 变量 | 作用于 | 说明 |
 | --- | --- | --- |
 | `MOGU_STATE_DIR` | 两者 | 状态目录，默认 `~/.config/mogu` |
-| `MOGU_TOKEN` | 两者 | 访问凭据 |
+| `MOGU_TOKEN` | 两者 | mogud：本机 socket 的私有 token；mogu：`MOGU_URL` 对应的已配对设备凭据 |
 | `MOGU_URL` | mogu | daemon 地址，覆盖本机发现 |
 | `PI_BIN` | mogud | Pi 可执行文件 |
 | `PI_CODING_AGENT_DIR` | mogud | Pi agent 目录 |
@@ -93,7 +128,8 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 | 文件 | 说明 |
 | --- | --- |
-| `daemon.json` | 发现记录：PID、URL、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
+| `daemon.json` | 发现记录：PID、URL、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
+| `daemon.sock` | 私有 Unix socket（`0600`），供本机客户端和主机端配对控制使用 |
 | `token` | 持久 token（未用 `--token`/`MOGU_TOKEN` 时生成），`0600` |
 | `daemon.lock` | 单实例锁：同一状态目录只能运行一个 daemon |
 | `projects.json`（及 `projects.json.lock`） | 该 daemon 用户的项目列表，`0600`；持锁后原子替换 |
@@ -105,10 +141,12 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 远程使用时，`tui.json` 在运行 `mogu` 的机器上，其余文件在运行 `mogud` 的机器上。
 
-- `GET /ws` 需要认证：`Authorization: Bearer <token>` 或 `?token=<token>`，失败返回 401。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":1}`。
-- token 不写日志、不进错误信息，`mogud --help` 也不会显示它。
-- **持有 token 就能以 daemon 用户的权限运行 Pi 及其工具（读写文件、执行命令）。Mogu 不是沙箱。**
-- daemon 没有内置 TLS，默认只监听回环。需要从其他机器访问时，请通过 SSH 隧道或带 TLS 的反向代理暴露，不要把明文 WebSocket 直接开放到网络上。
+已配对设备按 daemon 实例保存在 daemon 主机的 `~/.config/mogud/pairing/<instance>/paired-devices.json`（`<instance>` 由状态目录的绝对路径派生；目录 `0700`，文件 `0600`）。其中只有每台设备的 ID、名称、批准时间和凭据哈希，不保存 PIN、校验码或凭据。
+
+- 在 TCP 上，`GET /ws` 只接受已配对设备凭据：`Authorization: Bearer <凭据>`，或浏览器使用的 WebSocket 子协议 `mogu.v1, mogu.auth.<凭据>`。URL 查询参数中的 token 和私有 token 都会被拒绝，失败返回 401。`GET /pair` 是配对用 WebSocket。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":1,"auth":1}`。
+- 私有 token 只在 `daemon.sock` 上有效。token 和凭据不会写入日志或错误信息，`mogud --help` 也不显示。
+- **持有凭据的人可以用 daemon 用户的权限运行 Pi 及其工具（读写文件、执行命令）。Mogu 不是沙箱。** 只配对可信设备，丢失的设备请及时撤销。
+- daemon 没有内置 TLS，且只监听回环地址。从其他机器访问时，请通过可信的 HTTPS/WSS 反向代理或 SSH 隧道。
 
 ### 套餐额度（对外请求）
 
@@ -141,7 +179,8 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 - **历史（RECENTS）**：当前项目的会话，按分支关系缩进。工作中的会话标题保持正常亮度，一道暗带从左向右扫过；等待应答时，标题左侧显示静态 `?`；悬停显示详情，可删除。
 - **+ New session** 与**打开的会话卡片**。
 - **Todo**：当前会话的计划步骤（`update_plan`），悬停看完整目标与状态；全部完成后自动隐藏。
-- **Plan Usage**：底行显示套餐的**剩余额度**（`Cx` 为 Codex，`Cl` 为 Claude），不随当前会话切换。悬停约 200 毫秒可看进度条和重置倒计时。只显示剩余额度已知的套餐；全部未知时不占侧栏行。重置时间未知时也不显示倒计时。
+- **底栏**：固定在最下一行。左侧圆点加右箭头（`● ›`，命名后显示为 `● 名称 ›`）表示连接状态（已连接为绿色，断开时为错误色），点击后打开 `DAEMON` 列表，样式与项目列表一致：每个 daemon 占两行，第一行是名称，第二行是地址和连接状态。每个条目右上角的 `⋯` 可以命名；已保存的地址还可以删除，删除前需要确认，只移除本客户端保存的地址和名称，不影响 daemon 或其中的会话。列表底部有独立的「+ 添加 daemon」按钮。命名时留空恢复默认名称。名称只保存在本客户端 `tui.json` 的 `daemonAliases` 中（最多 40 个字符；本机自动发现的 daemon 以 `local` 为键，其余以 WebSocket 地址为键）。「+ 添加 daemon」会打开配对表单（见[配对](#配对)）：地址或分享链接、7 位 PIN（不回显）、可选名称和「在本机记住设备凭据」（默认关闭）。主机批准后，地址保存到 `tui.json` 的 `daemonBookmarks`（只有勾选记住时，凭据才保存到 `daemon-tokens.json`）；不会自动连接，当前会话不受影响。未记住凭据的 daemon 可以重新配对。目前一个 TUI 仍只连接一个 daemon：要使用已保存的 daemon，请另开一个 TUI，用 `--url` 连接。有套餐额度时，额度显示在选择器之后并靠右对齐；没有套餐额度时仍显示选择器。设置通过 `/setting` 打开。
+- **Plan Usage**：底栏中部右对齐显示各套餐的**剩余额度**，不随当前会话切换，统一为 `12% | 42% | 12%`（分隔符为暗色，百分比保留低额度的警示色）。放不下时只保留前面的完整百分比，并以 ` | …` 表示其余部分；数字不会被截断。悬停中部约 200 毫秒可看进度条和重置倒计时。只有剩余额度已知的套餐才会显示；重置时间未知时不显示倒计时。
 
 终端较窄时侧栏自动隐藏，`Tab` 可切换为全屏侧栏。
 
@@ -264,7 +303,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
 
 要编写自己的客户端，请先阅读[协议指南](protocol.zh-CN.md)：其中介绍连接、消息格式、会话流程、错误码与兼容性。本节只是简要索引。权威定义是 [internal/proto/proto.go](../internal/proto/proto.go)（方法、事件、参数与错误码）与 [internal/view/view.go](../internal/view/view.go)、[internal/view/dashboard.go](../internal/view/dashboard.go)（展示数据）；这里只做索引。当前协议版本为 1。
 
-- 每个客户端一条 WebSocket：`GET /ws`，JSON 文本帧，认证见上文。
+- 每个客户端一条 WebSocket：`GET /ws`，JSON 文本帧，认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
 - 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code","message"}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
 - 订阅会话（`session.subscribe`）得到完整 `Snapshot`，之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
 - 错误码：`bad_request`、`unknown_method`、`not_found`（句柄已回收时按会话文件重新 `session.open`）、`busy`、`read_only`、`backend`、`unknown`、`internal`、`shutting_down`。**`unknown` 表示结果未知，客户端不得自动重发。**
@@ -319,7 +358,7 @@ mogu_daemon_stop
 
 - 只支持 Pi 后端；只在 Linux 上测试过。
 - 尚未实现：内嵌终端、图片预览、第三方工具卡片插件、外部编辑器（`Ctrl+G`）。
-- 没有内置 TLS；远程访问需自行加隧道或反向代理。
+- 没有内置 TLS；远程访问需自行配置 SSH 隧道或 HTTPS/WSS 反向代理，并完成配对。
 - 套餐额度依赖非公开接口，可能失效。
 
 ## 许可与来源

@@ -1,0 +1,215 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/yaocccc/mogu/internal/endpoint"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+func TestLoopbackOnlyListen(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:0": true, "[::1]:0": true, "localhost:0": true, "LOCALHOST:8765": true, "127.9.9.9:1": true,
+		"0.0.0.0:8765": false, ":8765": false, "[::]:8765": false, "192.168.1.5:8765": false, "devbox:8765": false, "bad": false,
+	} {
+		if err := checkLoopbackListen(addr); (err == nil) != ok {
+			t.Errorf("%s: %v", addr, err)
+		}
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(proto.EnvStateDir, filepath.Join(home, "state"))
+	t.Setenv(proto.EnvToken, "")
+	err := run(t.Context(), []string{"--listen", "0.0.0.0:0"}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("non-loopback listen: %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(home, "state", proto.EndpointFile)); !os.IsNotExist(err) {
+		t.Fatal("refused daemon published a discovery record")
+	}
+}
+
+func TestPrivateSocketFile(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	path := filepath.Join(dir, proto.LocalSocketFile)
+	// A regular file (or anything not a socket) is never removed.
+	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := listenPrivateSocket(dir); err == nil {
+		t.Fatal("replaced a regular file")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "keep" {
+		t.Fatal("regular file changed")
+	}
+	os.Remove(path)
+	// A stale socket of a crashed daemon (the caller holds the lock) is replaced.
+	stale, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.(*net.UnixListener).SetUnlinkOnClose(false)
+	stale.Close()
+	l, got, err := listenPrivateSocket(dir)
+	if err != nil || got != path {
+		t.Fatal(got, err)
+	}
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm() != 0600 {
+		t.Fatalf("socket mode %v %v", st.Mode(), err)
+	}
+	l.Close()
+	if _, err = os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("socket not removed on close")
+	}
+	long := filepath.Join(dir, strings.Repeat("d", 120))
+	if _, _, err = listenPrivateSocket(long); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("long path: %v", err)
+	}
+}
+
+// socketClient dials the daemon's private socket.
+func socketClient(socket string) *http.Client {
+	var d net.Dialer
+	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return d.DialContext(ctx, "unix", socket)
+	}}}
+}
+
+// End to end: the host opens a window, a device presents the invite, both
+// see the same check code, and only "mogud pair approve CODE" releases the
+// credential. The private token is never printed or usable over TCP.
+func TestPairCommandsEndToEnd(t *testing.T) {
+	home, err := os.MkdirTemp("", "mogud-pair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	state := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv(proto.EnvStateDir, state)
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv(proto.EnvToken, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan error, 1)
+	var daemonOut bytes.Buffer
+	go func() {
+		finished <- run(ctx, []string{"--listen", "127.0.0.1:0", "--cwd", home}, &daemonOut, io.Discard)
+	}()
+	defer func() { cancel(); <-finished }()
+	var e proto.Endpoint
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		if e, err = endpoint.Read(state); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if e.Socket != filepath.Join(state, proto.LocalSocketFile) {
+		t.Fatalf("socket %q", e.Socket)
+	}
+	if st, err := os.Lstat(e.Socket); err != nil || st.Mode().Perm() != 0600 {
+		t.Fatal("socket not owner-only")
+	}
+	pair := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(t.Context(), append([]string{"pair"}, args...), &out, io.Discard)
+		return out.String(), err
+	}
+	// The private token is refused over TCP and accepted on the socket.
+	if _, resp, err := websocket.Dial(t.Context(), e.URL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.Token}}}); err == nil || resp == nil || resp.StatusCode != 401 {
+		t.Fatal("private token accepted over TCP")
+	}
+	c, _, err := websocket.Dial(t.Context(), "ws://localhost/ws", &websocket.DialOptions{HTTPClient: socketClient(e.Socket), HTTPHeader: http.Header{"Authorization": {"Bearer " + e.Token}}})
+	if err != nil {
+		t.Fatal("private socket:", err)
+	}
+	c.CloseNow()
+	if out, err := pair("status"); err != nil || !strings.Contains(out, "State: idle") {
+		t.Fatal(out, err)
+	}
+	if _, err := pair("approve", "12345x"); err == nil {
+		t.Fatal("malformed check accepted")
+	}
+	out, err := pair("open")
+	m := regexp.MustCompile(`Invite code: (\S+)`).FindStringSubmatch(out)
+	if err != nil || m == nil {
+		t.Fatal(out, err)
+	}
+	// The device side.
+	dev, _, err := websocket.Dial(t.Context(), strings.TrimSuffix(e.URL, proto.WSPath)+proto.PairPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dev.CloseNow()
+	read := func() proto.PairReply {
+		t.Helper()
+		_, b, err := dev.Read(t.Context())
+		var r proto.PairReply
+		if err != nil || json.Unmarshal(b, &r) != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	b, _ := json.Marshal(proto.PairRequest{Invite: m[1], Label: "laptop\x1b[2J\u202e"})
+	if err = dev.Write(t.Context(), websocket.MessageText, b); err != nil {
+		t.Fatal(err)
+	}
+	pending := read()
+	if pending.State != proto.PairPending || len(pending.Check) != 6 {
+		t.Fatalf("%+v", pending)
+	}
+	out, err = pair("status")
+	if err != nil || !strings.Contains(out, "Check code: "+pending.Check) || !strings.Contains(out, "laptop") || strings.ContainsAny(out, "\x1b\u202e") {
+		t.Fatalf("status %q %v", out, err)
+	}
+	wrong := "000000"
+	if pending.Check == wrong {
+		wrong = "111111"
+	}
+	if _, err = pair("approve", wrong); err == nil {
+		t.Fatal("wrong check approved")
+	}
+	if out, err = pair("approve", pending.Check); err != nil {
+		t.Fatal(out, err)
+	}
+	approved := read()
+	if approved.State != proto.PairApproved || !strings.HasPrefix(approved.Credential, proto.DeviceCredentialPrefix) {
+		t.Fatalf("%+v", approved)
+	}
+	out, err = pair("list")
+	if err != nil || !strings.Contains(out, approved.DeviceID) {
+		t.Fatal(out, err)
+	}
+	if out, err = pair("revoke", approved.DeviceID); err != nil {
+		t.Fatal(out, err)
+	}
+	if out, _ = pair("list"); !strings.Contains(out, "No paired devices") {
+		t.Fatal(out)
+	}
+	all := daemonOut.String()
+	if strings.Contains(all, e.Token) || strings.Contains(all, approved.Credential) {
+		t.Fatal("daemon printed a credential")
+	}
+	// Without a running daemon the commands say so.
+	if err = run(t.Context(), []string{"pair", "status", "--state-dir", t.TempDir()}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "private socket") {
+		t.Fatalf("no daemon: %v", err)
+	}
+}

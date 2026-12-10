@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { connectURL, env, launch, open, send, serve, shot } from './helpers.mjs'
+import { env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const projDir = join(sandbox, 'proj')
@@ -394,8 +394,8 @@ test('two pages choose projects independently', async () => {
   await chooseProject(a, 'proj')
   const b = await context.newPage()
   b.on('pageerror', (e) => errors.push(String(e)))
-  // The token lives in each tab's sessionStorage: the new page connects too.
-  await b.goto(connectURL(server.base))
+  // The pairing is remembered in the context: the new page connects too.
+  await b.goto(server.base)
   await b.getByTestId('sidebar').waitFor({ timeout: 15000 })
   await waitLabel(b, 'proj')
   await chooseProject(b, 'alpha')
@@ -479,7 +479,7 @@ async function usagePage(viewport, colorScheme, sidebarWidth) {
     if (m.type() === 'error') errors.push(m.text())
     if (env.token && m.text().includes(env.token)) errors.push('token in the console')
   })
-  await page.goto(connectURL(server.base))
+  await pairPage(page, server.base)
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   return { context, page, errors }
 }
@@ -827,7 +827,7 @@ test('Todo shows four whole rows and keeps the step in progress in sight', async
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
     try {
-      await page.goto(connectURL(server.base))
+      await pairPage(page, server.base)
       await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
       await send(page, '/mogu-plan')
       if (look.phone) {

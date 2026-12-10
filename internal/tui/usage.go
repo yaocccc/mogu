@@ -58,14 +58,13 @@ func (m *Model) displayQuota() []render.PlanQuota {
 	return out
 }
 
-// usageRowAt reports whether screen cell (x, y) is on the sidebar's
-// plan-usage row.
+// usageRowAt reports whether screen cell (x, y) is on the plan-usage cells
+// of the sidebar footer (not its daemon selector).
 func (m *Model) usageRowAt(x, y int) bool {
 	if len(m.usage) == 0 || m.lay.sideW <= 0 || !m.pointerInteractive() || !m.inSideContent(x) {
 		return false
 	}
-	ctx, _ := m.sidebarContext(m.height)
-	return y == render.SidebarGeometry(m.height, ctx).UsageRow // -1 without plans
+	return m.footerTarget(x, y) == footerUsage
 }
 
 // trackUsageHover restarts the delay whenever the pointer enters or leaves the

@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MoguClient, withToken } from '@/protocol/client'
+import { MoguClient } from '@/protocol/client'
 import { Codes, Methods } from '@/protocol/types'
 import { MoguError } from '@/protocol/errors'
 import { FakeSocket, flush, info } from './helpers'
 
+const CRED = 'mogu_dev_' + 'z'.repeat(32)
 let sockets: FakeSocket[]
 function client(opts: Partial<ConstructorParameters<typeof MoguClient>[0]> = {}) {
   return new MoguClient({
     url: 'ws://127.0.0.1:8765/ws',
-    token: 'secret-token',
-    socket: (url) => {
-      const s = new FakeSocket(url)
+    credential: CRED,
+    socket: (url, protocols) => {
+      const s = new FakeSocket(url, protocols)
       sockets.push(s)
       return s
     },
@@ -31,15 +32,28 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('MoguClient', () => {
-  it('adds the token as a query parameter', () => {
-    expect(withToken('ws://h:1/ws', 'a b')).toBe('ws://h:1/ws?token=a%20b')
+  it('offers the device credential as a subprotocol, never in the URL', () => {
+    const c = client()
+    void c.connect()
+    expect(sockets[0].url).toBe('ws://127.0.0.1:8765/ws')
+    expect(sockets[0].protocols).toEqual(['mogu.v1', 'mogu.auth.' + CRED])
+  })
+
+  it('refuses a master token and a remote ws:// without opening a socket', async () => {
+    await expect(client({ credential: 'secret' }).connect()).rejects.toMatchObject({ code: 'not_paired' })
+    await expect(client({ url: 'ws://10.0.0.5:8765/ws' }).connect()).rejects.toMatchObject({ code: 'insecure' })
+    await expect(client({ url: 'ws://127.0.0.1:8765/ws?x=1' }).connect()).rejects.toMatchObject({ code: 'insecure' })
+    expect(sockets).toHaveLength(0)
+    const c = client({ url: 'wss://mogu.example/ws' })
+    void c.connect()
+    expect(sockets).toHaveLength(1)
   })
 
   it('checks daemon.info and correlates replies by id, in any order', async () => {
     const c = client()
     const ready = c.connect()
     const s = sockets[0]
-    expect(s.url).toContain('token=secret-token')
+    expect(s.url).not.toContain('mogu_dev_')
     await opened(c, s)
     await expect(ready).resolves.toMatchObject({ protocol: 1 })
     expect(c.state).toBe('open')

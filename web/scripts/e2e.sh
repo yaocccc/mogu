@@ -59,7 +59,8 @@ fi
 
 MOGU_URL=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).url)' "$MOGU_STATE_DIR/daemon.json")
 MOGU_TOKEN=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).token)' "$MOGU_STATE_DIR/daemon.json")
-export MOGU_URL MOGU_TOKEN
+MOGU_SOCKET=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).socket || "")' "$MOGU_STATE_DIR/daemon.json")
+export MOGU_URL MOGU_TOKEN MOGU_SOCKET
 export WEB_DIST="$MOGU_E2E/dist" SHOT_DIR="$MOGU_E2E/shots" MOGU_DAEMON_PID="$daemon"
 mkdir -p "$SHOT_DIR"
 

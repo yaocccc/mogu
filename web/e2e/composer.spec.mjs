@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { connectURL, env, launch, open, send, serve, shot } from './helpers.mjs'
+import { env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
 
 let server
 let browser
@@ -279,7 +279,7 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
-  await page.goto(connectURL(server.base))
+  await pairPage(page, server.base)
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   await send(page, 'hi readonly')
   await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.disabled, null, { timeout: 15000 })
@@ -333,7 +333,7 @@ async function queuePage(viewport, colorScheme) {
     if (m.type() === 'error') errors.push(m.text())
     if (env.token && m.text().includes(env.token)) errors.push('token in the console')
   })
-  await page.goto(connectURL(server.base))
+  await pairPage(page, server.base)
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   await send(page, 'hi queue')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
