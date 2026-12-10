@@ -16,9 +16,9 @@ after(async () => {
   await server?.close()
 })
 
-test('connect, send, abort and restore after reload', async () => {
+test('connect, send, abort, and a reload starts on the New session', async () => {
   const { context, page, errors } = await open(browser, server.base)
-  // The token fragment is removed at once and only kept for this tab.
+  // The token fragment is removed at once and only kept for this browser tab.
   assert.ok(!page.url().includes('token'), 'token left in the address: ' + page.url())
   const storage = await page.evaluate(() => ({ local: JSON.stringify(localStorage), session: JSON.stringify(sessionStorage) }))
   assert.ok(!storage.local.includes(env.token), 'token in localStorage without "remember"')
@@ -43,9 +43,14 @@ test('connect, send, abort and restore after reload', async () => {
   assert.equal(await page.getByText('SLOW_DONE').count(), 0, 'the run was not aborted')
   const desktop = await shot(page, 'smoke-desktop')
 
+  // A reload starts on the New session (the Active list is memory only); the
+  // session is one click away in RECENTS.
   await page.reload()
+  await page.getByTestId('home').waitFor({ timeout: 15000 })
+  assert.equal(await page.getByTestId('active').count(), 0, 'the Active list is empty after a reload')
+  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
-  assert.ok(await page.getByText('/mogu-slow').first().isVisible(), 'the tab was not restored')
+  assert.ok(await page.getByText('/mogu-slow').first().isVisible(), 'the session did not load')
   assert.ok(!page.url().includes('token'))
   assert.deepEqual(errors, [])
   console.log('screenshot', desktop)

@@ -45,6 +45,9 @@
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   --radius-card: 0.75rem;
+  /* The "finished while you were away" dot (bg-status-done): the same green
+     in every theme, since it is a signal rather than text. */
+  --color-status-done: #22c55e;
   --animate-sweep: mg-sweep 1.5s linear infinite;
   --animate-pulse-soft: mg-pulse 1.6s ease-in-out infinite;
 }

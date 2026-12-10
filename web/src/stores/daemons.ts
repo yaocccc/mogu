@@ -14,14 +14,14 @@ import { closeAllLayers, closeInspector, setSidebarHidden, ui } from './ui'
 /**
  * The daemons this page knows. One is connected at a time; switching
  * disconnects the current one (its state is saved and reset by the other
- * stores) and connects the other, whose own tabs, drafts and project come
+ * stores) and connects the other, whose own viewed session, drafts and project come
  * back from the preferences kept per daemon address (stores/prefs.ts).
  *
  * Storage (localStorage unless noted):
  *   mogu.web.v1:daemons            { v: 1, current, profiles: DaemonProfile[] } — never a token
  *   mogu.web.v1:daemon-token:<id>  the token, only when the profile says "remember"
  *   sessionStorage, same key        the token for this browser tab (always)
- *   mogu.web.v1:daemon:<url>:…     per-daemon preferences (tabs, project)
+ *   mogu.web.v1:daemon:<url>:…     per-daemon preferences (views and drafts, project)
  */
 
 export interface DaemonProfile {
@@ -242,7 +242,7 @@ export function addProfile(input: ProfileInput): DaemonProfile {
 }
 
 /**
- * updateProfile changes a saved daemon. A new address moves its saved tabs
+ * updateProfile changes a saved daemon. A new address moves its saved drafts
  * and project with it; an empty token keeps the saved one.
  */
 export function updateProfile(id: string, input: ProfileInput): DaemonProfile {
@@ -265,7 +265,7 @@ export function updateProfile(id: string, input: ProfileInput): DaemonProfile {
   return p
 }
 
-/** removeProfile forgets a daemon, its token and the tabs saved for it here. */
+/** removeProfile forgets a daemon, its token and the drafts saved for it here. */
 export function removeProfile(id: string): void {
   const p = profileById(id)
   if (!p) return
@@ -426,7 +426,7 @@ export function requestToken(id: string): void {
 }
 
 /**
- * switchTo connects to a saved daemon. The current one's tabs and drafts are
+ * switchTo connects to a saved daemon. The current one's views and drafts are
  * saved, every daemon store is reset and the other daemon's own state comes
  * back. Calls still waiting for a reply end as "outcome unknown" and are
  * never sent again; runs on the old daemon go on there. It rejects when the

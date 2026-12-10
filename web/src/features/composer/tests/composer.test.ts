@@ -121,13 +121,13 @@ describe('composer keys', () => {
     expect(env.pending(Methods.SessionNew)).toBeDefined()
   })
 
-  it('keeps a separate draft per tab', async () => {
+  it('keeps a separate draft per session, and one New session per project', async () => {
     const env = await setup()
     const a = env.store.activeTab.value!
     const w = mountComposer(env, a)
     await type(w, 'draft A')
-    const b = env.store.newDraft() // an empty draft would be reused
-    expect(b.id).not.toBe(a.id)
+    expect(env.store.newDraft().id).toBe(a.id) // the project's one New session, text kept
+    const b = await liveTab(env, 'h-b')
     await w.setProps({ tab: b })
     await type(w, 'draft B')
     expect(env.store.getTab(a.id)!.draft).toBe('draft A')
@@ -277,7 +277,8 @@ describe('completion', () => {
     await env.reply(Methods.SessionCommands, { commands: [{ name: 'skill:review', description: 'Review code', source: 'skill' }] })
     await flush()
     const labels = () => w.findAll('[data-testid="completion"] [role="option"]').map((o) => o.attributes('data-label'))
-    expect(labels()).toEqual(expect.arrayContaining(['/new', '/model', '/thinking', '/compact', '/abort', '/close', '/project', '/skill:review']))
+    expect(labels()).toEqual(expect.arrayContaining(['/new', '/model', '/thinking', '/compact', '/abort', '/project', '/skill:review']))
+    expect(labels()).not.toContain('/close')
     expect(w.get('[data-label="/skill:review"]').text()).toContain('skill')
     await type(w, '/comp')
     expect(labels()[0]).toBe('/compact')
@@ -293,12 +294,12 @@ describe('completion', () => {
 
   it('runs a typed client command without arguments on Enter', async () => {
     const env = await setup()
-    const tab = env.store.activeTab.value!
+    const tab = await liveTab(env, 'h-new')
     const w = mountComposer(env, tab)
     await type(w, '/new')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
-    expect(env.store.sessions.tabs.length).toBe(2)
+    expect(env.store.isDraft(env.store.activeTab.value)).toBe(true) // the New session is viewed
     expect(env.sock().methods()).not.toContain(Methods.SessionNew)
   })
 

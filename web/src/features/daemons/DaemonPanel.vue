@@ -268,8 +268,8 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
       <p class="text-[13px] text-muted">
         {{
           t(
-            'Its token and the tabs kept for it in this browser are forgotten. Nothing changes on the daemon.',
-            '此浏览器中保存的 token 和标签将被清除，daemon 上的内容不受影响。',
+            'Its token and the drafts kept for it in this browser are forgotten. Nothing changes on the daemon.',
+            '此浏览器中保存的 token 和草稿将被清除，daemon 上的内容不受影响。',
           )
         }}
       </p>

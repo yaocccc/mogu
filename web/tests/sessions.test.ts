@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
 import type { Frame } from '@/protocol/types'
 import { FakeSocket, flush, info, items, snapshot } from './helpers'
+import { storageKey } from '@/lib/storage'
 
 // Fresh store modules per test: the stores are page singletons.
-async function setup(over: Record<string, unknown> = {}) {
+async function setup(over: Record<string, unknown> = {}, keepStorage = false) {
   vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
+  if (!keepStorage) {
+    localStorage.clear()
+    sessionStorage.clear()
+  }
   const connection = await import('@/stores/connection')
   const daemonStore = await import('@/stores/daemon')
   const workspace = await import('@/stores/workspace')
@@ -133,13 +136,17 @@ describe('session store', () => {
     expect(s2.methods()).not.toContain(Methods.SessionPrompt)
   })
 
-  it('after a daemon restart reopens saved sessions by file and keeps unsaved ones as drafts', async () => {
+  it('after a daemon restart reloads the viewed session by file, parks the others and moves unsaved text to New session', async () => {
     const { store, sock, reply, sockets, ui } = await setup()
     const saved = store.openSession({ session: 'h5' })!
     await reply(Methods.SessionSubscribe, snapshot('h5', 1, items('a'), { file: '/s/one.jsonl' }))
     expect(store.getTab(saved.id)!.file).toBe('/s/one.jsonl')
+    const other = store.openSession({ session: 'h12' })!
+    await reply(Methods.SessionSubscribe, snapshot('h12', 1, items('b'), { file: '/s/other.jsonl' }))
     const fresh = store.openSession({ session: 'h6' })!
     await reply(Methods.SessionSubscribe, snapshot('h6', 1, []))
+    store.setDraft(fresh.id, 'unsent')
+    store.activate(saved.id)
     sock().drop()
     await flush()
     await new Promise((r) => setTimeout(r, 300))
@@ -147,10 +154,17 @@ describe('session store', () => {
     s2.open()
     s2.reply(s2.request(Methods.DaemonInfo)!.id!, info({ pid: 200, startedAt: 2000 }))
     await flush(10)
-    expect(s2.request(Methods.SessionOpen)!.params).toEqual({ file: '/s/one.jsonl' })
-    expect(store.getTab(fresh.id)!.session).toBe('')
-    expect(store.isDraft(store.getTab(fresh.id))).toBe(true)
+    // Only the viewed session is reloaded; the other saved one waits, parked.
+    expect(s2.sent.filter((f) => f.method === Methods.SessionOpen).map((f) => f.params)).toEqual([{ file: '/s/one.jsonl' }])
+    expect(store.getTab(other.id)!.phase).toBe('parked')
+    // The never-saved session is gone; its text is in the project's New session.
+    expect(store.getTab(fresh.id)).toBeUndefined()
+    expect(store.sessions.tabs.find((t) => store.isDraft(t))!.draft).toBe('unsent')
     expect(ui.ui.toasts.some((t) => /restarted|重启/.test(t.text))).toBe(true)
+    // Viewing the parked one reopens it by file.
+    store.activate(other.id)
+    await flush()
+    expect(s2.sent.filter((f) => f.method === Methods.SessionOpen).map((f) => f.params)).toContainEqual({ file: '/s/other.jsonl' })
   })
 
   it('reopens by file when the handle is gone', async () => {
@@ -161,16 +175,6 @@ describe('session store', () => {
     await fail(Methods.SessionSubscribe, 'not_found')
     expect(sock().methods().filter((m) => m === Methods.SessionOpen).length).toBe(2)
     expect(store.getTab(tab.id)!.cwd).toBe('/w')
-  })
-
-  it('closing a tab unsubscribes and never closes the session', async () => {
-    const { store, sock, reply } = await setup()
-    const tab = store.openSession({ session: 'h8' })!
-    await reply(Methods.SessionSubscribe, snapshot('h8', 1, []))
-    store.closeTab(tab.id)
-    expect(sock().methods()).toContain(Methods.SessionUnsubscribe)
-    expect(sock().methods()).not.toContain(Methods.SessionClose)
-    expect(store.sessions.tabs.length).toBe(1) // a fresh draft
   })
 
   it('applies a staged model with the wire field names before prompting', async () => {
@@ -226,5 +230,264 @@ describe('session store', () => {
     await reply(Methods.SessionSubscribe, snapshot('h9', 1, []))
     const b = store.openSession({ session: 'h9' })!
     expect(b.id).toBe(a.id)
+  })
+})
+
+const URL = 'ws://127.0.0.1:8765/ws'
+const unsubscribed = (sock: FakeSocket) => sock.sent.filter((f) => f.method === Methods.SessionUnsubscribe).map((f) => (f.params as { session: string }).session)
+
+/** view loads a saved, idle session and views it. */
+async function view(env: Awaited<ReturnType<typeof setup>>, handle: string, over: Record<string, unknown> = {}) {
+  const tab = env.store.openSession({ session: handle })!
+  await env.reply(Methods.SessionSubscribe, snapshot(handle, 1, items('x'), { file: '/s/' + handle + '.jsonl', ...over }))
+  return env.store.getTab(tab.id)!
+}
+
+describe('background subscriptions (no tabs to close)', () => {
+  it('releases an idle session IDLE_KEEP_MS after it was left, keeps its draft, and reloads it when viewed again', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    const tab = await view(env, 'h20')
+    store.setDraft(tab.id, 'half written')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    store.newDraft()
+    await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS - 10_000)
+    expect(unsubscribed(sock())).toEqual([])
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(unsubscribed(sock())).toEqual(['h20'])
+    const parked = store.getTab(tab.id)!
+    expect(parked.phase).toBe('parked')
+    expect(parked.session).toBe('')
+    expect(parked.draft).toBe('half written')
+    store.activate(tab.id)
+    await flush()
+    expect(sock().request(Methods.SessionOpen)!.params).toEqual({ file: '/s/h20.jsonl' })
+    expect(sock().methods()).not.toContain(Methods.SessionClose)
+  })
+
+  it('keeps running and waiting sessions; the idle clock starts when the run ends', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    const run = await view(env, 'h21', { busy: true, working: { active: true, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } })
+    const ask = await view(env, 'h22', { dialogs: [{ id: 'd1', method: 'confirm', title: 'Sure?' }] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    store.newDraft()
+    await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS * 3)
+    expect(unsubscribed(sock())).toEqual([])
+    // The run ends while viewed elsewhere: marked unread, then kept IDLE_KEEP_MS more.
+    sock().event('session.patch', { session: 'h21', revision: 2, meta: { busy: false, working: { active: false, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } } })
+    await flush()
+    expect(store.getTab(run.id)!.unread).toBe(true)
+    await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS - 10_000)
+    expect(unsubscribed(sock())).toEqual([])
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(unsubscribed(sock())).toEqual(['h21'])
+    expect(store.getTab(ask.id)!.phase).toBe('ready')
+    expect(store.getTab(run.id)!.unread).toBe(true) // still marked until viewed
+    store.activate(run.id)
+    expect(store.getTab(run.id)!.unread).toBe(false)
+  })
+
+  it('marks a session that starts waiting for an answer while viewed elsewhere', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    const tab = await view(env, 'h23')
+    store.newDraft()
+    sock().event('session.patch', { session: 'h23', revision: 2, meta: { dialogs: [{ id: 'd1', method: 'confirm', title: 'Sure?' }] } })
+    await flush()
+    expect(store.getTab(tab.id)!.unread).toBe(true)
+  })
+
+  it('viewing a session again before IDLE_KEEP_MS keeps it subscribed', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    const tab = await view(env, 'h24')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    store.newDraft()
+    await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS - 60_000)
+    store.activate(tab.id)
+    await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS * 2)
+    expect(unsubscribed(sock())).toEqual([])
+    expect(store.getTab(tab.id)!.phase).toBe('ready')
+  })
+
+  it('keeps at most MAX_BACKGROUND loaded sessions: the idle one left longest ago goes first', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    const run = await view(env, 'h-run', { busy: true })
+    const handles: string[] = []
+    for (let i = 0; i < store.MAX_BACKGROUND + 1; i++) {
+      handles.push('h-' + i)
+      await view(env, 'h-' + i)
+      await new Promise((r) => setTimeout(r, 2)) // distinct leave times
+    }
+    await flush(10)
+    // MAX_BACKGROUND idle ones and the running one are left behind: the idle one left first goes; the running one stays.
+    expect(unsubscribed(sock())).toEqual(handles.slice(0, 1))
+    expect(store.getTab(run.id)!.phase).toBe('ready')
+    expect(sock().methods()).not.toContain(Methods.SessionClose)
+  })
+
+  it('stops checking while disconnected', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    await view(env, 'h25')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    store.newDraft()
+    const first = sock()
+    first.drop()
+    await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS * 2)
+    expect(unsubscribed(first)).toEqual([])
+  })
+
+  it('deleting the viewed session shows the New session; nothing is ever closed', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    const tab = await view(env, 'h26')
+    store.setDraft(tab.id, 'gone with it')
+    store.forgetSession({ file: '/s/h26.jsonl' })
+    expect(store.getTab(tab.id)).toBeUndefined()
+    expect(store.isDraft(store.activeTab.value)).toBe(true)
+    expect(sock().methods()).not.toContain(Methods.SessionClose)
+  })
+
+  it('has one New session per project that keeps its text, and a clean one after the first send', async () => {
+    const env = await setup()
+    const { store, reply } = env
+    const draft = store.activeTab.value!
+    store.setDraft(draft.id, 'plan')
+    await view(env, 'h27')
+    expect(store.newDraft().id).toBe(draft.id)
+    expect(store.activeTab.value!.draft).toBe('plan')
+    const sent = store.send(draft.id, 'plan')
+    await flush()
+    await reply(Methods.SessionNew, { session: { session: 'h28', cwd: '/home/u/proj' } })
+    await reply(Methods.SessionSubscribe, snapshot('h28', 1, []))
+    await reply(Methods.SessionPrompt, {})
+    await sent
+    const fresh = store.newDraft()
+    expect(fresh.id).not.toBe(draft.id)
+    expect(fresh.draft).toBe('')
+    expect(store.sessions.tabs.filter((t) => store.isDraft(t))).toHaveLength(1)
+  })
+})
+
+describe('the Active list (memory only)', () => {
+  it('lists each viewed or created session once, in joining order; New session drafts are not listed', async () => {
+    const env = await setup()
+    const { store, reply } = env
+    const draft = store.activeTab.value!
+    expect(store.activeTabs.value).toEqual([])
+    const a = await view(env, 'h40')
+    const b = await view(env, 'h41')
+    store.openSession({ session: 'h40' }) // viewed again: not moved, not repeated
+    store.newDraft()
+    expect(store.activeTabs.value.map((t) => t.id)).toEqual([a.id, b.id])
+    // The New session joins with its first send.
+    const sent = store.send(draft.id, 'hello')
+    await flush()
+    await reply(Methods.SessionNew, { session: { session: 'h42', cwd: '/home/u/proj' } })
+    expect(store.activeTabs.value.map((t) => t.id)).toEqual([a.id, b.id, draft.id])
+    await reply(Methods.SessionSubscribe, snapshot('h42', 1, []))
+    await reply(Methods.SessionPrompt, {})
+    await sent
+    expect(store.activeTabs.value.map((t) => t.session)).toEqual(['h40', 'h41', 'h42'])
+  })
+
+  it('closing unsubscribes only, keeps the draft by file, and shows the next, the previous, then New session', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    const a = await view(env, 'h43')
+    const b = await view(env, 'h44')
+    const c = await view(env, 'h45')
+    store.setDraft(b.id, 'keep me')
+    store.activate(b.id)
+    store.closeSession(b.id)
+    expect(store.activeTab.value!.id).toBe(c.id) // the next one
+    expect(store.getTab(b.id)).toBeUndefined()
+    expect(unsubscribed(sock())).toEqual(['h44'])
+    store.closeSession(c.id)
+    expect(store.activeTab.value!.id).toBe(a.id) // no next: the previous one
+    store.closeSession(a.id)
+    expect(store.isDraft(store.activeTab.value)).toBe(true) // the list is empty
+    expect(store.activeTabs.value).toEqual([])
+    expect(unsubscribed(sock())).toEqual(['h44', 'h45', 'h43'])
+    expect(sock().methods()).not.toContain(Methods.SessionClose)
+    // Closing a background one leaves the viewed session alone.
+    const d = await view(env, 'h46')
+    const e = await view(env, 'h47')
+    store.closeSession(d.id)
+    expect(store.activeTab.value!.id).toBe(e.id)
+    // The draft of a closed session comes back when it is viewed again.
+    const again = store.openSession({ file: '/s/h44.jsonl' })!
+    expect(again.draft).toBe('keep me')
+  })
+
+  it('a session released in the background stays on the list until closed', async () => {
+    const env = await setup()
+    const { store, sock } = env
+    const tab = await view(env, 'h48')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    store.newDraft()
+    await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS + 10_000)
+    expect(unsubscribed(sock())).toEqual(['h48'])
+    expect(store.getTab(tab.id)!.phase).toBe('parked')
+    expect(store.activeTabs.value.map((t) => t.id)).toEqual([tab.id])
+    store.closeSession(tab.id)
+    expect(store.activeTabs.value).toEqual([])
+    expect(unsubscribed(sock())).toEqual(['h48']) // nothing more to release
+  })
+})
+
+describe('saved views and drafts', () => {
+  it('a reload starts on the New session with an empty Active list, and brings back drafts by session and by project', async () => {
+    const env = await setup()
+    const { store } = env
+    const a = await view(env, 'h30')
+    store.setDraft(a.id, 'for h30')
+    store.newDraft()
+    store.setDraft(store.activeTab.value!.id, 'for the project')
+    const b = await view(env, 'h31')
+    store.setDraft(b.id, 'for h31')
+    expect(store.activeTabs.value.map((t) => t.id)).toEqual([a.id, b.id])
+    await new Promise((r) => setTimeout(r, 300)) // saved after 250 ms
+    // Reload: a new page on the same daemon (same pid and start time).
+    const env2 = await setup({}, true)
+    await flush(10)
+    expect(env2.store.activeTabs.value).toEqual([]) // memory only
+    const viewed = env2.store.activeTab.value!
+    expect(env2.store.isDraft(viewed)).toBe(true)
+    expect(viewed.draft).toBe('for the project')
+    expect(env2.store.sessions.tabs).toHaveLength(1) // nothing else is loaded
+    expect(env2.sock().methods()).not.toContain(Methods.SessionOpen)
+    expect(env2.store.openSession({ file: '/s/h31.jsonl' })!.draft).toBe('for h31')
+    expect(env2.store.openSession({ file: '/s/h30.jsonl' })!.draft).toBe('for h30')
+  })
+
+  it('migrates the saved tabs of the previous version without errors', async () => {
+    localStorage.clear()
+    sessionStorage.clear()
+    localStorage.setItem(
+      storageKey('daemon', URL, 'tabs'),
+      JSON.stringify({
+        daemon: { pid: 100, startedAt: 1000 },
+        active: 1,
+        tabs: [
+          { session: '', file: '/s/old.jsonl', cwd: '/home/u/proj', draft: 'old draft' },
+          { session: '', file: '', cwd: '/home/u/proj', draft: 'old new-session text' },
+          { session: 'gone', file: '', cwd: '/home/u/proj', draft: 'unsaved: dropped' },
+          'junk',
+          { session: 7, file: null, draft: 3 },
+        ],
+      }),
+    )
+    const env = await setup({}, true)
+    await flush(10)
+    const { store } = env
+    expect(store.isDraft(store.activeTab.value)).toBe(true)
+    expect(store.activeTab.value!.draft).toBe('old new-session text')
+    expect(store.openSession({ file: '/s/old.jsonl' })!.draft).toBe('old draft')
+    expect(localStorage.getItem(storageKey('daemon', URL, 'tabs'))).toBe('null')
+    expect(JSON.stringify(store.sessions.tabs)).not.toContain('unsaved: dropped')
   })
 })

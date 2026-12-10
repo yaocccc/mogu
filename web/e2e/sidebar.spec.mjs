@@ -1,5 +1,6 @@
-// Sidebar: projects (set up, add with path completion, pin, switch), the one
-// RECENTS list (open tabs, drafts and history threads with rename/delete),
+// Sidebar: projects (set up, add with path completion, pin, switch), RECENTS
+// (history threads with rename/delete and "Show more"), ACTIVE (sessions viewed
+// in this page, any project, with state dots and an instant close),
 // single-line Todo with hover details, the working sweep, plan usage rings,
 // two pages choosing projects independently, and the phone drawer.
 // Run: scripts/e2e.sh e2e/sidebar.spec.mjs
@@ -205,13 +206,16 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await page.getByTestId('new-session').hover()
   await todoDetail.waitFor({ state: 'detached', timeout: 3000 })
 
-  // One RECENTS list: no "Open" group; the open session sits on its own history row, once.
+  // RECENTS never marks the viewed session; its ACTIVE row is the highlighted one.
   const sidebar = page.getByTestId('sidebar')
   assert.equal(await sidebar.locator('h2').filter({ hasText: /^(Open|已打开)$/ }).count(), 0)
-  const activeTab = '[data-testid="open-tab"][data-active="true"]'
-  const mine = page.locator('[data-testid="history-row"][data-open="true"]').filter({ has: page.locator(activeTab) })
+  const viewed = '[data-testid="active-entry"][data-active="true"]'
+  await page.locator(viewed).waitFor({ timeout: 10000 })
+  assert.equal(await page.locator(viewed).count(), 1)
+  const viewedFile = await page.locator(viewed).getAttribute('title')
+  const mine = page.locator('[data-testid="history-row"]').filter({ has: page.locator(`[data-testid="session-entry"][title="${viewedFile}"]`) })
   await mine.waitFor({ timeout: 10000 })
-  assert.equal(await page.locator(activeTab).count(), 1)
+  assert.equal(await page.getByTestId('history').locator('[aria-current], .bg-selected').count(), 0, 'RECENTS has no highlighted row')
   await assertListedOnce(page)
 
   await send(page, '/mogu-fork')
@@ -230,7 +234,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
     ...(await textLeft(page, '[data-testid="new-session-label"]')),
     ...(await textLeft(page, '[data-testid="recent-heading"]')),
     ...(await textLeft(page, '[data-testid="history-row"][data-depth="0"] [data-testid="history-title"]')),
-    ...(await textLeft(page, '[data-testid="pinned-row"] [data-testid="entry-title"]')),
+    ...(await textLeft(page, '[data-testid="active-title"]')),
     ...(await textLeft(page, '[data-testid="todo-heading"]')),
     ...(await textLeft(page, '[data-testid="todo-goal"]')),
     ...(await textLeft(page, '[data-testid="daemon-name"]')),
@@ -279,7 +283,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
 
   // A running session sweeps its title (normal → dim band) on its RECENTS row.
   await send(page, '/mogu-slow')
-  const working = page.locator('[data-testid="open-tab"][data-state="working"] .mg-sweep')
+  const working = page.locator('[data-testid="session-entry"][data-state="working"] .mg-sweep')
   await working.first().waitFor({ timeout: 10000 })
   const sweepShot = await shot(page, 'sidebar-desktop-working')
   await page.getByTestId('stop').click().catch(() => {})
@@ -300,26 +304,73 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const resumeShot = await shot(page, 'sidebar-desktop-resume')
   await page.keyboard.press('Escape')
 
-  // A new draft is pinned on top; the other open session keeps a dot and closes with ×.
+  // ACTIVE below RECENTS: the sessions viewed in this page. New session is not a row.
+  const left = (await page.locator(viewed).getAttribute('title')) ?? ''
+  const activeList = page.getByTestId('active')
+  const order = await page.evaluate(() => document.querySelector('[data-testid="history"]').compareDocumentPosition(document.querySelector('[data-testid="active"]')) & Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.ok(order, 'ACTIVE sits below RECENTS')
+  assert.match(await page.getByTestId('active-heading').innerText(), /^(ACTIVE|Active|活跃)$/)
   await page.getByTestId('new-session').click()
-  const firstRow = page.getByTestId('history').locator('li').first()
-  assert.equal(await firstRow.getAttribute('data-testid'), 'pinned-row')
-  assert.equal(await firstRow.getByTestId('open-tab').getAttribute('data-active'), 'true')
-  const other = page.locator('[data-testid="history-row"][data-open="true"]').filter({ has: page.locator('[data-testid="open-tab"][data-active="false"]') }).first()
-  await other.getByTestId('open-dot').waitFor()
-  const file = await other.getByTestId('open-tab').getAttribute('title')
+  assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'true')
+  assert.equal(await page.locator(viewed).count(), 0)
+  assert.equal(await page.locator('[data-testid="tab-close"], [data-testid="open-dot"], [data-testid="open-tab"], [data-testid="pinned-row"]').count(), 0)
+  assert.doesNotMatch(await sidebar.innerText(), /标签|\btabs?\b/i)
+  const leftRow = page.locator('[data-testid="history-row"]').filter({ has: page.locator(`[data-testid="session-entry"][title="${left}"]`) })
+  await leftRow.waitFor({ timeout: 5000 })
+  const leftActive = activeList.locator('[data-testid="active-row"]').filter({ has: page.locator(`[data-testid="active-entry"][title="${left}"]`) })
+  await leftActive.waitFor({ timeout: 5000 })
   await assertListedOnce(page)
-  const tabsBefore = await page.getByTestId('open-tab').count()
-  await other.hover()
-  await other.getByTestId('tab-close').click()
-  await until(async () => (await page.getByTestId('open-tab').count()) === tabsBefore - 1, 5000, 'tab closed')
-  // Closed, it stays in the history as a plain row.
-  await page.locator('[data-testid="history-row"]:not([data-open])').filter({ has: page.locator(`button[title="${file}"]`) }).waitFor({ timeout: 5000 })
-  await assertListedOnce(page)
+  // The New session keeps its text while another session is viewed.
+  await page.getByTestId('composer-input').fill('NEW_SESSION_TEXT')
+  await leftActive.getByTestId('active-entry').click()
+  await until(async () => (await page.getByTestId('composer-input').inputValue()) !== 'NEW_SESSION_TEXT', 5000, 'the session is viewed')
+  const activeIds = async () => activeList.locator('[data-testid="active-entry"]').evaluateAll((els) => els.map((e) => e.getAttribute('title')))
+  const orderBefore = await activeIds()
+  assert.equal(new Set(orderBefore).size, orderBefore.length, 'listed once: ' + orderBefore)
+  // ACTIVE marks are temporary: a running session only sweeps its title; a run
+  // that ends while you look elsewhere gets a green dot until it is viewed.
+  await send(page, '/mogu-slow')
+  await page.getByTestId('stop').waitFor({ timeout: 10000 })
+  await page.getByTestId('new-session').click()
+  assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT')
+  assert.deepEqual(await activeIds(), orderBefore, 'viewing does not reorder ACTIVE')
+  const dot = (kind) => leftActive.locator(`[data-testid="state-dot"][data-dot="${kind}"]`)
+  await leftActive.locator('.mg-sweep').waitFor({ timeout: 5000 })
+  assert.equal(await page.getByTestId('sidebar').getByTestId('state-dot').count(), 0, 'no dot while it runs')
+  assert.equal(await leftRow.locator('.mg-sweep').count(), 1, 'RECENTS still sweeps a working title')
+  await shot(page, 'sidebar-desktop-running-dot')
+  await dot('done').waitFor({ timeout: 15000 })
+  const unreadShot = await shot(page, 'sidebar-desktop-unread')
+  assert.equal(await page.getByTestId('history').getByTestId('state-dot').count(), 0, 'no dots in RECENTS')
+  await leftActive.getByTestId('active-entry').click()
+  await dot('done').waitFor({ state: 'detached', timeout: 5000 })
+  // Hover shows ×; a click closes at once (no confirmation) and views the New session.
+  await leftActive.hover()
+  const close = leftActive.getByTestId('active-close')
+  await close.waitFor()
+  const hoverCloseShot = await shot(page, 'sidebar-desktop-active-close')
+  await close.click()
+  await leftActive.waitFor({ state: 'detached', timeout: 5000 })
+  assert.equal(await page.getByRole('dialog').count(), 0, 'no confirmation')
+  await leftRow.waitFor() // still in RECENTS: nothing was deleted
+  // ACTIVE lives in memory only: a reload starts on the New session, the list empty.
+  await leftRow.getByTestId('session-entry').click()
+  await leftActive.waitFor({ timeout: 5000 })
+  await page.reload()
+  await page.getByTestId('new-session').waitFor({ timeout: 15000 })
+  await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
+  assert.equal(await page.getByTestId('active').count(), 0, 'ACTIVE is empty after a reload')
+  assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT', 'the New session text is kept')
+  // (Closing it unsubscribed the last client, so the daemon stopped its idle Pi:
+  // viewed again it loads from its file, without a dot.)
+  await leftRow.getByTestId('session-entry').click()
+  await leftActive.waitFor({ timeout: 5000 })
+  await page.getByTestId('new-session').click()
+  await page.getByTestId('composer-input').fill('')
   const listShot = await shot(page, 'sidebar-desktop-recents')
 
   assert.deepEqual(errors, [])
-  console.log('screenshots', todoShot, todoHoverShot, daemonShot, sweepShot, resumeShot, listShot)
+  console.log('screenshots', todoShot, todoHoverShot, daemonShot, sweepShot, resumeShot, unreadShot, hoverCloseShot, listShot)
   await context.close()
 })
 
@@ -370,7 +421,7 @@ test('dark theme and the phone drawer', async () => {
   const drawerShot = await shot(page, 'sidebar-mobile-drawer')
   await page.keyboard.press('Escape')
   // Choosing a session closes the drawer.
-  await page.getByTestId('open-tab').first().click()
+  await page.getByTestId('session-entry').first().click()
   await page.waitForFunction(() => document.querySelector('aside[aria-hidden="true"]'), null, { timeout: 5000 })
   const closedShot = await shot(page, 'sidebar-mobile-closed')
   assert.deepEqual(errors, [])
@@ -516,7 +567,17 @@ test('plan usage rings and their details', async () => {
   await context.close()
 })
 
-/** rectsOf returns the visible boxes of the row's details and of its actions. */
+/** activeFileOf waits for the n-th ACTIVE row to have a saved file and returns it (rows are titled with their file). */
+async function activeFileOf(page, n) {
+  const entry = page.getByTestId('active-entry').nth(n - 1)
+  await entry.waitFor({ timeout: 15000 })
+  await until(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the session file of ACTIVE row ' + n)
+  return entry.getAttribute('title')
+}
+const activeRowOf = (page, file) => page.getByTestId('active-row').filter({ has: page.locator(`[data-testid="active-entry"][title="${file}"]`) })
+const recentRowOf = (page, file) => page.getByTestId('history-row').filter({ has: page.locator(`[data-testid="session-entry"][title="${file}"]`) })
+
+/** rowBoxes returns the visible boxes of the row's details and of its actions. */
 async function rowBoxes(li) {
   return li.evaluate((el) => {
     const box = (sel) =>
@@ -532,8 +593,8 @@ async function rowBoxes(li) {
           return { id: n.getAttribute('data-testid'), left: r.left, right: r.right, top: r.top, bottom: r.bottom }
         })
     return {
-      meta: box('[data-testid="row-project"], [data-testid="history-time"], [data-testid="open-dot"], [data-testid="unread-dot"]'),
-      actions: box('[data-testid="tab-close"], [data-testid="tab-more"], [data-testid="history-more"]'),
+      meta: box('[data-testid="row-project"], [data-testid="history-time"]'),
+      actions: box('[data-testid="active-close"], [data-testid="history-more"]'),
     }
   })
 }
@@ -546,32 +607,40 @@ function assertApart({ meta, actions }, what) {
     }
 }
 
-test("another project's session: its name never meets the row actions", async () => {
+test("another project's session stays on ACTIVE with its project's name; × never meets it", async () => {
   const { context, page, errors } = await open(browser, server.base)
   await ensureProjects(page)
   await chooseProject(page, 'alpha')
   await page.getByTestId('new-session').click()
   await send(page, 'elsewhere probe')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  // A new session joins ACTIVE with its first send.
+  const file = await activeFileOf(page, 1)
   await chooseProject(page, 'proj')
-  const li = page.getByTestId('history').locator(':scope > li').filter({ has: page.getByTestId('row-project') }).first()
+  // No "Other projects" section; RECENTS holds only this project; ACTIVE keeps it with "alpha /".
+  assert.equal(await page.getByTestId('elsewhere').count(), 0)
+  assert.equal(await page.getByTestId('history').getByTestId('row-project').count(), 0, 'RECENTS holds only this project')
+  const li = activeRowOf(page, file)
   await li.waitFor({ timeout: 10000 })
+  // Let RECENTS finish loading above it before measuring.
+  await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
+  await page.waitForTimeout(400)
   assert.equal((await li.getByTestId('row-project').innerText()).trim(), 'alpha')
-  const title = li.getByTestId('entry-title')
+  const title = li.getByTestId('active-title')
   const before = await title.boundingBox()
 
-  // At rest the project name shows and no action does.
+  // At rest the project name shows and × does not.
   await page.mouse.move(900, 450)
   await page.waitForTimeout(250)
   const rest = await rowBoxes(li)
   assert.equal(rest.meta.some((m) => m.id === 'row-project'), true, 'project name visible at rest')
   assert.deepEqual(rest.actions, [])
 
-  // Hover: the actions take the end, the details give way; the title stays put.
+  // Hover: × takes the row's end; the title stays put.
   await li.hover()
   await page.waitForTimeout(250)
   const hovered = await rowBoxes(li)
-  assert.ok(hovered.actions.length >= 2, 'close and menu shown on hover')
+  assert.ok(hovered.actions.length >= 1, '× shows on hover')
   assertApart(hovered, 'hover')
   assert.deepEqual(await title.boundingBox(), before, 'the title does not move on hover')
   const hoverShot = await shot(page, 'sidebar-elsewhere-hover')
@@ -582,17 +651,6 @@ test("another project's session: its name never meets the row actions", async ()
   await page.waitForTimeout(250)
   assertApart(await rowBoxes(li), 'focus')
 
-  // Menu open, pointer elsewhere.
-  await li.hover()
-  await li.getByTestId('tab-more').click()
-  await page.mouse.move(900, 450)
-  await page.waitForTimeout(250)
-  const menuOpen = await rowBoxes(li)
-  assert.ok(menuOpen.actions.length >= 1, 'actions stay while the menu is open')
-  assertApart(menuOpen, 'menu open')
-  const menuShot = await shot(page, 'sidebar-elsewhere-menu')
-  await page.keyboard.press('Escape')
-
   // Dark theme.
   await page.emulateMedia({ colorScheme: 'dark' })
   await li.hover()
@@ -600,7 +658,7 @@ test("another project's session: its name never meets the row actions", async ()
   assertApart(await rowBoxes(li), 'dark hover')
   const darkShot = await shot(page, 'sidebar-elsewhere-hover-dark')
 
-  // Phone: actions always show; the details stay clear of them.
+  // Phone: × always shows and stays clear of the name.
   await page.emulateMedia({ colorScheme: 'light' })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
@@ -608,11 +666,115 @@ test("another project's session: its name never meets the row actions", async ()
   await page.waitForTimeout(300)
   const phone = await rowBoxes(li)
   assert.equal(phone.meta.some((m) => m.id === 'row-project'), true, 'project name visible on phones')
-  assert.ok(phone.actions.length >= 1, 'menu always shown on phones')
+  assert.ok(phone.actions.length >= 1, '× always shown on phones')
   assertApart(phone, 'phone')
   const phoneShot = await shot(page, 'sidebar-elsewhere-phone')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const phoneDarkShot = await shot(page, 'sidebar-elsewhere-phone-dark')
 
   assert.deepEqual(errors, [])
-  console.log('screenshots', hoverShot, menuShot, darkShot, phoneShot)
+  console.log('screenshots', hoverShot, darkShot, phoneShot, phoneDarkShot)
+  await context.close()
+})
+
+test('RECENTS shows ten until "Show more"; ACTIVE shows every state and is gone after a reload', async () => {
+  const { context, page, errors } = await open(browser, server.base)
+  await ensureProjects(page)
+  await chooseProject(page, 'proj')
+  // Enough sessions for more than ten rows; each one joins ACTIVE with its first send.
+  const files = []
+  for (let i = 1; i <= 11; i++) {
+    await page.getByTestId('new-session').click()
+    await send(page, 'RECENT_' + i)
+    files.push(await activeFileOf(page, i))
+  }
+  assert.equal(new Set(files).size, 11, 'each new session joins ACTIVE once')
+  assert.equal(await page.getByTestId('active-row').count(), 11)
+  await page.getByTestId('recent-more').waitFor({ timeout: 15000 })
+  const shown = await page.getByTestId('history').locator(':scope > li').count()
+  assert.ok(shown <= 12, 'about ten rows until "Show more": ' + shown)
+  await page.getByTestId('recent-more').click()
+  assert.ok((await page.getByTestId('history').locator(':scope > li').count()) > shown, '"Show more" lists the rest')
+  await page.getByTestId('recent-more').click()
+  // A short window shows fewer recent rows, so ACTIVE stays in reach; a tall one shows ten again.
+  const recentCount = () => page.getByTestId('history').locator(':scope > li').count()
+  assert.equal(await recentCount(), 10)
+  await page.setViewportSize({ width: 1440, height: 560 })
+  await until(async () => (await recentCount()) < 10, 5000, 'fewer rows in a short window')
+  const short = await recentCount()
+  assert.ok(short >= 3 && short <= 6, 'rows in a 560px window: ' + short)
+  await shot(page, 'sidebar-short-window')
+  await page.setViewportSize({ width: 1440, height: 380 })
+  await until(async () => (await recentCount()) === 3, 5000, 'never fewer than three')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await until(async () => (await recentCount()) === 10, 5000, 'ten again in a tall window')
+
+  // A reload: ACTIVE starts empty (memory only), on the New session.
+  await page.reload()
+  await page.getByTestId('new-session').waitFor({ timeout: 15000 })
+  await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session')
+  assert.equal(await page.getByTestId('active').count(), 0)
+  const view = async (file) => {
+    if (!(await recentRowOf(page, file).count())) await page.getByTestId('recent-more').click()
+    await recentRowOf(page, file).getByTestId('session-entry').click()
+    await activeRowOf(page, file).waitFor({ timeout: 10000 })
+  }
+  const dotOf = async (file) => ((await activeRowOf(page, file).getByTestId('state-dot').count()) ? activeRowOf(page, file).getByTestId('state-dot').getAttribute('data-dot') : null)
+  const [s9, s10, s11] = files.slice(8)
+
+  // Another project's session: alpha's from the previous test.
+  await chooseProject(page, 'alpha')
+  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
+  await page.getByTestId('active-row').first().waitFor({ timeout: 10000 })
+  await chooseProject(page, 'proj')
+  // Idle: no mark at all.
+  await view(s11)
+  assert.equal(await dotOf(s11), null, 'an idle session has no dot')
+  // Done while you look elsewhere: a green dot until it is viewed.
+  await view(s10)
+  await send(page, '/mogu-slow')
+  await page.getByTestId('stop').waitFor({ timeout: 10000 })
+  // Working: only the title sweeps (/mogu-slow runs about four seconds).
+  await view(s9)
+  await send(page, '/mogu-slow')
+  await activeRowOf(page, s9).locator('.mg-sweep').waitFor({ timeout: 10000 })
+  assert.equal(await dotOf(s9), null, 'a running session has no dot')
+  await until(async () => (await dotOf(s10)) === 'done', 15000, 'a green dot on the one that finished elsewhere')
+  await activeRowOf(page, s11).hover()
+  await activeRowOf(page, s11).getByTestId('active-close').waitFor()
+  const shots = [await shot(page, 'sidebar-active-states-light')]
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await activeRowOf(page, s11).hover()
+  shots.push(await shot(page, 'sidebar-active-states-dark'))
+  assert.equal(await page.getByTestId('history').getByTestId('state-dot').count(), 0, 'no dots in RECENTS')
+  assert.equal(await page.getByTestId('active').getByTestId('row-project').first().innerText(), 'alpha')
+
+  // Closing the running, viewed one: no confirmation; its task goes on (RECENTS still sweeps it),
+  // and the next on the list (else the previous) is viewed.
+  // (Start a fresh run first, so it is certainly still going when it is closed.)
+  await page.getByTestId('stop').waitFor({ state: 'detached', timeout: 15000 })
+  await send(page, '/mogu-slow')
+  await page.getByTestId('stop').waitFor({ timeout: 10000 })
+  await activeRowOf(page, s9).hover()
+  await activeRowOf(page, s9).getByTestId('active-close').click()
+  await activeRowOf(page, s9).waitFor({ state: 'detached', timeout: 5000 })
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  assert.equal(await recentRowOf(page, s9).locator('.mg-sweep').count(), 1, 'the task still runs')
+  assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'false')
+  assert.equal(await activeRowOf(page, s10).getByTestId('active-entry').getAttribute('data-active'), 'true', 'the previous one is viewed')
+
+  // Phone: × always shows.
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
+  await page.getByTestId('new-session').waitFor()
+  await page.waitForTimeout(300)
+  assert.ok(await activeRowOf(page, s11).getByTestId('active-close').isVisible(), '× always shown on phones')
+  shots.push(await shot(page, 'sidebar-active-phone-light'))
+  await page.emulateMedia({ colorScheme: 'dark' })
+  shots.push(await shot(page, 'sidebar-active-phone-dark'))
+
+  assert.deepEqual(errors, [])
+  console.log('screenshots', ...shots)
   await context.close()
 })

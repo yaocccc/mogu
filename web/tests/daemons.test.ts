@@ -147,7 +147,7 @@ describe('saved daemons', () => {
 })
 
 describe('switching', () => {
-  it('saves and resets one daemon, then brings back the other one’s tabs and drafts', async () => {
+  it('saves and resets one daemon, then brings back the other one’s view and drafts', async () => {
     const env = await setup()
     const { store, sessions, sock, open, daemonStore, ui } = env
     store.loadDaemons()
@@ -176,17 +176,17 @@ describe('switching', () => {
     expect(sockB.url).toContain(':9000/')
     expect(sockB.methods()).not.toContain(Methods.SessionSubscribe)
     expect(sessions.sessions.tabs.map((t) => t.draft)).toEqual([''])
+    expect(sessions.activeTabs.value).toEqual([]) // the Active list belongs to A's visit
     sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on B')
     void pending
 
     done = store.switchTo(a.id)
     await open({ hostname: 'alpha' })
     await done
-    const drafts = sessions.sessions.tabs.map((t) => t.draft)
-    expect(drafts).toContain('draft on A')
-    expect(drafts).not.toContain('draft on B')
-    // And B's draft waits under B's address.
-    expect(localStorage.getItem(`${NS}:daemon:${B}:tabs`)).toContain('draft on B')
+    // A's New session keeps its text; B's draft waits under B's address.
+    expect(sessions.newDraft().draft).toBe('draft on A')
+    expect(sessions.sessions.tabs.map((t) => t.draft)).not.toContain('draft on B')
+    expect(localStorage.getItem(`${NS}:daemon:${B}:views`)).toContain('draft on B')
   })
 
   it('records why a switch failed and keeps the previous daemon for "back"', async () => {

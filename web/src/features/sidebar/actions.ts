@@ -4,7 +4,7 @@ import type { Project, ProjectRef } from '@/protocol/types'
 import { errorCode, errorMessage } from '@/protocol/errors'
 import { call } from '@/stores/connection'
 import { applyProjects, daemon } from '@/stores/daemon'
-import { closeTab, sessions } from '@/stores/sessions'
+import { forgetSession } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { selectProject, workspace } from '@/stores/workspace'
 import { openLayer, setSidebarHidden, toast, ui } from '@/stores/ui'
@@ -159,7 +159,7 @@ export async function deleteSession(target: SessionTarget, force: boolean): Prom
     toast('error', t('Delete failed: ', '删除失败：') + errorMessage(e))
     return
   }
-  for (const tab of [...sessions.tabs]) if (tab.file === target.file || (target.session && tab.session === target.session)) closeTab(tab.id)
+  forgetSession({ file: target.file, session: target.session })
   toast('success', t('Session deleted', '已删除会话'))
 }
 

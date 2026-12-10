@@ -10,8 +10,8 @@ import { now } from './clock'
 import { pendingDialogs } from './pending'
 
 /**
- * Other open sessions that wait for an answer (this tab shows its own
- * dialogs as cards at the end of its transcript). A click switches there.
+ * Other sessions of this page that wait for an answer (the viewed one shows
+ * its own dialogs as cards at the end of its transcript). A click views it.
  */
 const waiting = computed(() => {
   if (connection.state !== 'open') return []

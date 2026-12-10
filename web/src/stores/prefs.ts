@@ -5,7 +5,7 @@ import { connection } from './connection'
 /**
  * Persistent client preferences in localStorage. "global" preferences
  * (language, theme, layout) apply to every daemon; "daemon" ones (selected
- * project, open tabs, drafts) are keyed by the daemon URL.
+ * project, viewed session, drafts) are keyed by the daemon URL.
  */
 export type PrefScope = 'global' | 'daemon'
 

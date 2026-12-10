@@ -8,7 +8,7 @@ import ForkPicker from './ForkPicker.vue'
 /**
  * "Fork from here" on your messages and /fork (a list of the session's
  * turns): the daemon copies the conversation up to that turn's reply into a
- * new session, which opens cold in a new tab (session.fork).
+ * new session, which is then viewed, loaded cold (session.fork).
  */
 export function install(): void {
   registerMessageAction('user', {
@@ -24,7 +24,7 @@ export function install(): void {
   })
   registerCommand({
     name: 'fork',
-    description: () => t('Fork a new session from one of this session’s turns', '从本会话的某一轮分叉出新会话（新标签打开）'),
+    description: () => t('Fork a new session from one of this session’s turns', '从本会话的某一轮分叉出新会话并查看它'),
     order: 60,
     run: ({ tab }) => {
       const cur = tab ?? activeTab.value

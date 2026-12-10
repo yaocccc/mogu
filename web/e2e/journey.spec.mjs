@@ -2,7 +2,7 @@
 // fake Pi (scripts/e2e.sh runs it with the Worker bridge):
 // connect → project → dashboard → messages and tool cards → details pane →
 // Worker task conversation → nested tool details → extension dialog → fork →
-// drafts per tab → language and theme → reload; a second page on the same
+// drafts per session → language and theme → reload; a second page on the same
 // session; the daemon going away and coming back. Screenshots: desktop
 // 1440×900, tablet 900×1100 and phone 390×844, light and dark.
 import { after, before, test } from 'node:test'
@@ -184,14 +184,14 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await dialog.waitFor({ state: 'detached' })
   await page.getByText('ANSWER {"value": "banana"}').first().waitFor({ timeout: 10000 })
 
-  // ---- fork from the first turn: a new tab, the source untouched ----
-  const tabs = page.getByTestId('open-tab')
-  const before = await tabs.count()
+  // ---- fork from the first turn: the fork is viewed, the source untouched ----
+  const entries = page.getByTestId('session-entry')
+  const viewedTitle = () => page.locator('[data-testid="active-entry"][data-active="true"] [data-testid="active-title"]').innerText().catch(() => '')
   await input(page).fill('SOURCE_DRAFT')
   const hello = userMessage(page, 'JOURNEY_HELLO')
   await hello.hover()
   await hello.locator('[data-action="fork"]').click()
-  await until(async () => (await tabs.count()) > before, 10000, 'the fork tab')
+  await until(async () => (await viewedTitle()).includes('[1]Journey source'), 10000, 'the fork is viewed')
   await transcript(page).getByText('JOURNEY_HELLO').waitFor({ timeout: 10000 })
   await page.waitForTimeout(400)
   assert.equal(await userMessage(page, '/mogu-big').count(), 0, 'the fork stops before the next turn')
@@ -199,13 +199,14 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await input(page).fill('FORK_DRAFT')
   shots.push(await shot(page, 'journey-desktop-fork'))
 
-  // ---- drafts stay with their tabs ----
-  await tabs.filter({ hasText: 'Journey source' }).first().click()
+  // ---- drafts stay with their sessions ----
+  const source = entries.filter({ hasText: 'Journey source' }).filter({ hasNotText: '[1]' }).first()
+  await source.click()
   await userMessage(page, '/mogu-big').waitFor({ timeout: 10000 })
   assert.equal(await input(page).inputValue(), 'SOURCE_DRAFT')
-  await tabs.last().click()
+  await entries.filter({ hasText: '[1]Journey source' }).first().click()
   await until(async () => (await input(page).inputValue()) === 'FORK_DRAFT', 5000, 'the fork draft')
-  await tabs.filter({ hasText: 'Journey source' }).first().click()
+  await source.click()
   await until(async () => (await input(page).inputValue()) === 'SOURCE_DRAFT', 5000, 'the source draft')
   await input(page).fill('')
 
@@ -218,13 +219,28 @@ test('a whole session across every feature, at three sizes, through a daemon res
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await page.waitForTimeout(350) // the settings dialog fades out
   shots.push(await shot(page, 'journey-desktop-dark-zh'))
-  const tabCount = await tabs.count()
   await page.reload()
   await input(page).waitFor({ timeout: 15000 })
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await page.getByTestId('new-session').getByText('新会话').waitFor()
-  await until(async () => (await tabs.count()) === tabCount, 10000, 'tabs restored')
+  // A reload starts on the New session; the Active list (memory only) is empty.
+  await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
+  assert.equal(await page.getByTestId('active').count(), 0)
+  await entries.filter({ hasText: 'Journey source' }).filter({ hasNotText: '[1]' }).first().click()
   await userMessage(page, '/mogu-big').waitFor({ timeout: 15000 })
+  await until(async () => (await viewedTitle()).includes('Journey source') && !(await viewedTitle()).includes('[1]'), 10000, 'the source is viewed')
+  // No tabs: nothing to open or close, on the page or in the help.
+  const noTabs = /标签|\btabs\b|\b(close|open|new) tab\b|关闭会话|关闭标签/i
+  assert.doesNotMatch(await page.evaluate(() => document.body.innerText), noTabs)
+  assert.equal(await page.locator('[data-testid="tab-close"], [data-testid="open-dot"], [data-testid="open-tab"]').count(), 0)
+  await input(page).fill('/help')
+  await input(page).press('Enter')
+  const help = page.getByRole('dialog')
+  await help.waitFor({ timeout: 5000 })
+  assert.doesNotMatch(await help.innerText(), noTabs)
+  assert.doesNotMatch(await help.innerText(), /\/close\b/)
+  await page.keyboard.press('Escape')
+  await help.waitFor({ state: 'hidden' })
 
   // The token is only in this tab's sessionStorage: never in the address,
   // the page, localStorage or the console.

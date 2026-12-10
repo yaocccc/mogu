@@ -15,7 +15,7 @@ import {
   projectIndex,
   ringDash,
   RING_RADIUS,
-  stateOf,
+  recentLimit, stateOf,
   stepTone,
   threadRows,
   unsavedLive,
@@ -73,29 +73,34 @@ describe('RECENTS threads', () => {
     expect(stateOf('error')).toBe('')
   })
 
-  it('merges open tabs, drafts and history into one list without duplicates', () => {
+  it('lists only the project: views are matched onto its rows, never added', () => {
     const rows = threadRows([sum('/s/b.jsonl'), sum('/s/a.jsonl'), sum('/s/c.jsonl', { parentFile: '/s/a.jsonl' })], [live('h9', '/s/c.jsonl', 'working')])
     const tabs = [
       { id: 't1', session: 'h1', file: '/s/a.jsonl' }, // saved, in history
-      { id: 't2', session: '', file: '' }, // a draft
       { id: 't3', session: 'h9', file: '' }, // matched by handle (snapshot not loaded yet)
-      { id: 't4', session: 'h4', file: '/other/x.jsonl' }, // another project
-      { id: 't5', session: 'h5', file: '/s/a.jsonl' }, // a second tab of one file stays a tab
+      { id: 't4', session: 'h4', file: '/other/x.jsonl' }, // another project: not in RECENTS
+      { id: 't5', session: 'h5', file: '/s/a.jsonl' }, // a second view of one file: not added
+      { id: 't7', session: 'h7', file: '' }, // this page's unsaved run of the project
     ]
-    const fresh = [live('h7', '', 'working', { title: 'Other page' }), live('h1', '', 'idle'), live('h7', '', 'working')]
+    const fresh = [live('h7', '', 'working', { title: 'Unsaved run' }), live('h1', '', 'idle'), live('h7', '', 'working')]
     const out = mergeRecents(tabs, rows, fresh)
     expect(out.map((e) => [e.key, e.tab, e.row?.depth ?? null])).toEqual([
-      ['tab:t5', 't5', null],
-      ['tab:t4', 't4', null],
-      ['tab:t2', 't2', null], // pinned on top, newest first
-      ['live:h7', '', null], // another page's unsaved run, once
+      ['live:h7', 't7', null], // the project's unsaved run, once, matched to its view
       ['file:/s/b.jsonl', '', 0],
-      ['file:/s/a.jsonl', 't1', 0], // the open tab takes its history row
+      ['file:/s/a.jsonl', 't1', 0], // the view takes its history row
       ['file:/s/c.jsonl', 't3', 1],
     ])
     const keys = out.map((e) => e.key)
     expect(new Set(keys).size).toBe(keys.length)
-    expect(out.filter((e) => e.tab).map((e) => e.tab).sort()).toEqual(['t1', 't2', 't3', 't4', 't5'])
+  })
+
+  it('shows fewer recent rows in a short window, between three and ten', () => {
+    expect(recentLimit(0, 33)).toBe(10) // height unknown
+    expect(recentLimit(750, 33)).toBe(10) // a 900px window
+    expect(recentLimit(450, 33)).toBe(6) // a 600px window
+    expect(recentLimit(380, 33)).toBe(4)
+    expect(recentLimit(250, 33)).toBe(3) // never fewer than three
+    expect(recentLimit(600, 41)).toBe(8) // taller rows on phones
   })
 
   it('lists running sessions without a file in the same directory only', () => {
@@ -267,28 +272,133 @@ describe('Sidebar component', () => {
     expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
     expect(w.findAll('h2').map((h) => h.text())).toEqual(['Recent'])
 
-    // Opening Root puts its tab on Root's own row (same thread), never a second row.
+    // Viewing Root adds no second row to RECENTS, and RECENTS never marks the
+    // viewed session: only its ACTIVE row is highlighted.
+    expect(w.get('[data-testid="new-session"]').attributes('data-active')).toBe('true')
     env.sessions.openSession({ session: 'h2', file: '/s/root.jsonl', cwd: '/home/u/proj' })
     await nextTick()
     const merged = w.findAll('[data-testid="history-row"]')
     expect(merged).toHaveLength(3)
-    expect(merged[0].find('[data-testid="open-tab"]').exists()).toBe(true)
-    expect(merged[0].find('[data-testid="open-tab"]').attributes('data-active')).toBe('true')
-    expect(merged[0].classes()).toContain('bg-selected')
+    expect(merged.some((r) => r.classes().includes('bg-selected'))).toBe(false)
+    expect(w.get('[data-testid="history"]').find('[aria-current]').exists()).toBe(false)
     expect(merged[0].attributes('data-state')).toBe('waiting')
-    expect(merged[1].find('[data-testid="open-tab"]').exists()).toBe(false)
-    expect(w.findAll('[data-testid="open-tab"]')).toHaveLength(env.sessions.sessions.tabs.length)
-    // Other open tabs (drafts) are pinned above the history; the open-but-not-active mark is a dot.
-    const pinned = w.findAll('[data-testid="pinned-row"]')
-    expect(pinned.length).toBe(env.sessions.sessions.tabs.length - 1)
-    for (const p of pinned) expect(p.find('[data-testid="open-dot"]').exists()).toBe(true)
-    expect(merged[0].find('[data-testid="open-dot"]').exists()).toBe(false)
+    expect(w.get('[data-testid="active-entry"]').attributes('data-active')).toBe('true')
+    expect(w.get('[data-testid="active-row"]').classes()).toContain('bg-selected')
+    expect(w.get('[data-testid="new-session"]').attributes('data-active')).toBe('false')
+    // The New session draft is not a row; nothing can be opened or closed.
+    expect(w.findAll('[data-testid="pinned-row"]')).toHaveLength(0)
+    expect(w.findAll('[data-testid="tab-close"], [data-testid="open-dot"], [data-testid="open-tab"]')).toHaveLength(0)
+    expect(w.text()).not.toMatch(/\btabs?\b|标签/i)
 
     // sessions.changed reloads once, debounced.
     env.sock().event('sessions.changed', {})
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(200)
     expect(env.sock().sent.filter((f) => f.method === Methods.SessionsList)).toHaveLength(2)
+    w.unmount()
+  })
+
+  it('lists ten recent sessions until "Show more", keeping the viewed and busy ones in sight', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
+    const Sidebar = (await import('./Sidebar.vue')).default
+    const w = mount(Sidebar, { attachTo: document.body })
+    await vi.advanceTimersByTimeAsync(200)
+    const names = Array.from({ length: 14 }, (_, i) => 'S' + (i + 1))
+    env.sock().event('sessions.live', { sessions: [live('h13', '/s/S13.jsonl', 'working')] })
+    await env.reply(Methods.SessionsList, { sessions: names.map((n) => sum('/s/' + n + '.jsonl', { name: n })) })
+    await nextTick()
+    const titles = () => w.findAll('[data-testid="history-title"]').map((r) => r.text())
+    // The first ten, plus the one that is working further down.
+    expect(titles()).toEqual([...names.slice(0, 10), 'S13'])
+    const more = w.get('[data-testid="recent-more"]')
+    expect(more.text()).toBe('Show more')
+    // Viewing one beyond the first ten does not pull it into RECENTS: it is in ACTIVE.
+    env.sessions.openSession({ session: '', file: '/s/S12.jsonl', cwd: '/home/u/proj' })
+    await nextTick()
+    expect(titles()).toEqual([...names.slice(0, 10), 'S13'])
+    await more.trigger('click')
+    expect(titles()).toEqual(names)
+    expect(w.get('[data-testid="recent-more"]').text()).toBe('Show less')
+    await w.get('[data-testid="recent-more"]').trigger('click')
+    expect(titles()).toHaveLength(11)
+    // Each section folds from its heading and remembers it.
+    await w.get('[data-testid="recent-fold"]').trigger('click')
+    expect(w.find('[data-testid="history"]').exists()).toBe(false)
+    expect(w.find('[data-testid="recent-more"]').exists()).toBe(false)
+    expect(w.get('[data-testid="recent-fold"]').attributes('aria-expanded')).toBe('false')
+    expect(w.findAll('[data-testid="active-row"]')).toHaveLength(1)
+    await w.get('[data-testid="active-fold"]').trigger('click')
+    expect(w.find('[data-testid="active"]').exists()).toBe(false)
+    expect(w.get('[data-testid="active-fold"]').text()).toContain('1') // the count while folded
+    await w.get('[data-testid="active-fold"]').trigger('click')
+    await w.get('[data-testid="recent-fold"]').trigger('click')
+    expect(titles()).toHaveLength(11)
+    // Ten or fewer: no button.
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(400)
+    await env.reply(Methods.SessionsList, { sessions: names.slice(0, 10).map((n) => sum('/s/' + n + '.jsonl', { name: n })) })
+    await nextTick()
+    expect(w.findAll('[data-testid="session-entry"]')).toHaveLength(10)
+    expect(w.find('[data-testid="recent-more"]').exists()).toBe(false)
+    // The viewed S12 left the history but stays on the Active list below.
+    expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['S12'])
+    w.unmount()
+    vi.useRealTimers()
+  })
+
+  it('ACTIVE lists viewed sessions below RECENTS with temporary marks and project prefixes; × closes at once', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([
+      { name: 'P', cwd: '/home/u/proj', lastUsed: 2 },
+      { name: 'alpha', cwd: '/home/u/alpha', lastUsed: 1 },
+    ])
+    const Sidebar = (await import('./Sidebar.vue')).default
+    const w = mount(Sidebar, { attachTo: document.body })
+    await vi.advanceTimersByTimeAsync(200)
+    env.sock().event('sessions.live', { sessions: [live('h1', '/s/run.jsonl', 'working', { cwd: '/home/u/proj' }), live('h2', '/a/idle.jsonl', 'idle', { cwd: '/home/u/alpha' })] })
+    await env.reply(Methods.SessionsList, { sessions: [sum('/s/run.jsonl', { name: 'Run', cwd: '/home/u/proj' })] })
+    await nextTick()
+    expect(w.find('[data-testid="active"]').exists()).toBe(false) // empty: no section
+    env.sessions.openSession({ session: 'h1' })
+    await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', name: 'Run', busy: true, status: 'working', working: { active: true, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } }))
+    env.sessions.openSession({ session: 'h2' })
+    await env.reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { file: '/a/idle.jsonl', cwd: '/home/u/alpha', name: 'Elsewhere' }))
+    await nextTick()
+    expect(w.findAll('h2').map((h) => h.text())).toEqual(['Recent', 'Active'])
+    const rows = w.findAll('[data-testid="active-row"]')
+    expect(rows.map((r) => r.get('[data-testid="active-title"]').text())).toEqual(['Run', 'Elsewhere'])
+    // Running only sweeps its title; an idle one has no mark at all.
+    expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
+    expect(rows[0].get('[data-testid="active-title"]').classes()).toContain('mg-sweep')
+    expect(rows[1].get('[data-testid="active-title"]').classes()).not.toContain('mg-sweep')
+    // A run that ends while another session is viewed gets a green dot until it is viewed.
+    env.sock().event('session.patch', { session: 'h1', revision: 2, meta: { ...snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', name: 'Run' }).meta, busy: false, status: 'idle', working: { active: false, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } } })
+    await nextTick()
+    await nextTick()
+    expect(rows[0].find('[data-testid="state-dot"]').attributes('data-dot')).toBe('done')
+    expect(rows[1].find('[data-testid="state-dot"]').exists()).toBe(false)
+    await rows[0].get('[data-testid="active-entry"]').trigger('click')
+    await nextTick()
+    expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
+    await rows[1].get('[data-testid="active-entry"]').trigger('click')
+    await nextTick()
+    expect(rows[0].find('[data-testid="row-project"]').exists()).toBe(false)
+    expect(rows[1].get('[data-testid="row-project"]').text()).toBe('alpha')
+    expect(rows[1].get('[data-testid="active-entry"]').attributes('data-active')).toBe('true')
+    // RECENTS has no dots and no other project's session.
+    const recent = w.get('[data-testid="history"]')
+    expect(recent.findAll('[data-testid="state-dot"]')).toHaveLength(0)
+    expect(recent.text()).not.toContain('Elsewhere')
+    // × closes at once: no dialog, only an unsubscribe.
+    await rows[1].get('[data-testid="active-close"]').trigger('click')
+    await nextTick()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['Run'])
+    const sent = env.sock().sent.map((f) => f.method)
+    expect(sent).toContain(Methods.SessionUnsubscribe)
+    expect(sent).not.toContain(Methods.SessionClose)
+    expect(env.sessions.activeTab.value!.session).toBe('h1') // the closed one was viewed: the previous one now
     w.unmount()
   })
 

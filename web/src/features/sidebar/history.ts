@@ -37,6 +37,24 @@ export function stateOf(status: string | undefined, dialogs = 0): RowState {
   return ''
 }
 
+/** RECENTS shows at most this many rows until "Show more" is used… */
+export const RECENT_LIMIT = 10
+/** …and never fewer than this, however short the window. */
+export const RECENT_MIN = 3
+
+/**
+ * recentLimit is how many RECENTS rows a list area of the given height shows
+ * before "Show more": what fits beside the heading, the "Show more" row and
+ * room for the ACTIVE heading with three rows, between RECENT_MIN and
+ * RECENT_LIMIT. An unknown height (0) gives RECENT_LIMIT.
+ */
+export function recentLimit(height: number, rowHeight: number): number {
+  if (!(height > 0) || !(rowHeight > 0)) return RECENT_LIMIT
+  const heading = 40
+  const room = height - heading - rowHeight - (heading + 3 * rowHeight) - 12
+  return Math.max(RECENT_MIN, Math.min(RECENT_LIMIT, Math.floor(room / rowHeight)))
+}
+
 /**
  * threadRows orders a project's history so forks follow their parent
  * (indented by depth, at most MAX_DEPTH), keeping the daemon's order (most
@@ -84,54 +102,52 @@ export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
   return live.filter((l) => !l.file && l.session && l.cwd.replace(/\/+$/, '') === dir)
 }
 
-/** The part of an open tab the RECENTS list needs (no store access here). */
+/** The part of a session view of this page the RECENTS list needs (no store access here). */
 export interface OpenTabRef {
   id: string
   session: string
-  /** Session file, from the snapshot or the tab; empty for drafts. */
+  /** Session file, from the snapshot or the view; empty while unsaved. */
   file: string
 }
 
 /**
- * One row of the unified RECENTS list: an open tab, a history row, or both
- * (a saved session open here), or a running session of another client that
- * has no file yet.
+ * One row of RECENTS: a history row of the project, or a running session of
+ * the project that has no file yet; `tab` is this page's view of it, if any.
  */
 export interface RecentEntry {
   key: string
-  /** Local id of the open tab showing this session, or "". */
+  /** Local id of this page's view of the session, or "". */
   tab: string
   row: HistoryRow | null
   live: SessionInfo | null
 }
 
 /**
- * mergeRecents builds the single RECENTS list. A tab whose session is in
- * the project's history takes that row's place (same thread and indent);
- * the other tabs (drafts, sessions not saved yet, sessions of other
- * projects) are pinned on top, newest first; running sessions of other
- * clients without a file follow them. A session never appears twice.
+ * mergeRecents builds RECENTS: the project's running sessions that have no
+ * file yet, then its history rows. Views of this page are only matched onto
+ * them (for the highlight and the live state); nothing else is added, and a
+ * session never appears twice.
  */
 export function mergeRecents(tabs: OpenTabRef[], rows: HistoryRow[], fresh: SessionInfo[]): RecentEntry[] {
   const byFile = new Map(rows.map((r) => [r.summary.file, r]))
   const bySession = new Map(rows.filter((r) => r.session).map((r) => [r.session, r]))
   const tabOf = new Map<HistoryRow, string>()
-  const pinned: RecentEntry[] = []
+  const tabBySession = new Map<string, string>()
+  const seen = new Set<string>() // handles already shown by a history row
   for (const tab of tabs) {
     const row = (tab.file && byFile.get(tab.file)) || (tab.session && bySession.get(tab.session)) || null
+    if (row && tab.session) seen.add(tab.session)
+    else if (tab.session) tabBySession.set(tab.session, tab.id)
     if (row && !tabOf.has(row)) tabOf.set(row, tab.id)
-    else pinned.push({ key: 'tab:' + tab.id, tab: tab.id, row: null, live: null })
   }
-  pinned.reverse()
-  const taken = new Set(tabs.map((x) => x.session).filter(Boolean))
   const others: RecentEntry[] = []
   for (const l of fresh) {
-    if (!l.session || taken.has(l.session) || bySession.has(l.session)) continue
-    taken.add(l.session)
-    others.push({ key: 'live:' + l.session, tab: '', row: null, live: l })
+    if (!l.session || seen.has(l.session) || bySession.has(l.session)) continue
+    seen.add(l.session)
+    others.push({ key: 'live:' + l.session, tab: tabBySession.get(l.session) ?? '', row: null, live: l })
   }
   const listed = rows.map<RecentEntry>((r) => ({ key: 'file:' + r.summary.file, tab: tabOf.get(r) ?? '', row: r, live: null }))
-  return [...pinned, ...others, ...listed]
+  return [...others, ...listed]
 }
 
 export function summaryTitle(s: SessionSummary): string {

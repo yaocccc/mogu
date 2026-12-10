@@ -344,11 +344,6 @@ const placeholder = computed(() => {
   if (busy.value) return t('Steer the running task…', '引导正在运行的任务…')
   return t('Message pi…  /command  @file', '给 pi 发消息…  /命令  @文件')
 })
-const hint = computed(() =>
-  busy.value
-    ? t('Enter steers · Esc stops · Shift+Enter new line', 'Enter 引导 · Esc 中止 · Shift+Enter 换行')
-    : t('Enter to send · Shift+Enter for a new line', 'Enter 发送 · Shift+Enter 换行'),
-)
 const accept_ = IMAGE_TYPES.join(',')
 const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
 </script>
@@ -475,7 +470,6 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           </button>
         </div>
       </div>
-      <p class="mt-1.5 hidden text-center text-[11px] text-dim sm:block">{{ hint }}</p>
     </div>
     </div>
   </div>

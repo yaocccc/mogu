@@ -21,7 +21,7 @@ const choices = computed(() => {
 function choose(c: ForkChoice) {
   const cur = tab.value
   emit('close')
-  // The tab may have been closed or re-bound while the list was open.
+  // The session may have been released or re-bound while the list was open.
   if (cur && cur.session === props.session) void requestFork(cur, c.id)
 }
 function onKey(e: KeyboardEvent) {
@@ -50,7 +50,7 @@ function onKey(e: KeyboardEvent) {
       </template>
     </ListBox>
     <template #footer>
-      <span class="mr-auto text-xs text-dim">{{ t('Enter fork into a new tab · Esc close', 'Enter 分叉到新标签 · Esc 关闭') }}</span>
+      <span class="mr-auto text-xs text-dim">{{ t('Enter fork and view the new session · Esc close', 'Enter 分叉并查看新会话 · Esc 关闭') }}</span>
     </template>
   </Modal>
 </template>

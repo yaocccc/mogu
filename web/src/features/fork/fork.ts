@@ -11,13 +11,14 @@ import { t } from '@/lib/i18n'
 
 /**
  * The daemon copies the conversation up to the end of the chosen turn's
- * reply into a new session file (session.fork); the fork then opens cold in
- * a new tab. The source tab, its Pi and its draft are untouched. There is no
- * confirmation; one fork per tab is in flight at a time, and a fork whose
- * result is unknown is never retried automatically.
+ * reply into a new session file (session.fork); the new session is then
+ * viewed (loaded cold, no Pi started). The source session, its Pi and its
+ * draft are untouched. There is no confirmation; one fork per session view
+ * is in flight at a time, and a fork whose result is unknown is never
+ * retried automatically.
  */
 
-/** Tabs (by local id) with a fork in flight. */
+/** Session views (by local id) with a fork in flight. */
 export const forking = reactive<Record<string, boolean>>({})
 
 /** lastUserId is the newest user item of a transcript. */
@@ -61,7 +62,7 @@ export function failureText(e: unknown): ['warning' | 'error', string] {
   return ['error', t('Fork failed (' + code + '): ', '创建分支失败（' + code + '）：') + message]
 }
 
-/** canFork: why the tab cannot fork now ('' when it can). */
+/** canFork: why the session cannot fork now ('' when it can). */
 export function cannotFork(tab: Tab | null | undefined): string {
   if (!tab || !tab.session) return t('A draft cannot be forked; send a message to create the session first', '草稿无法分叉，请先发送消息创建会话')
   if (!tab.file && !tabMeta(tab)?.file) return t('This session is not saved yet and cannot be forked', '当前会话尚未保存，无法创建分支')
@@ -83,9 +84,9 @@ const realDeps: ForkDeps = {
 }
 
 /**
- * requestFork forks tab at the user item `entry`. On success the fork opens
- * in a new tab; a reply for a tab closed or re-bound meanwhile only leaves
- * the file in the history (no tab opens for a stale source).
+ * requestFork forks the session at the user item `entry`. On success the
+ * new session is viewed at once (listed under its source); a reply for a
+ * view released or re-bound meanwhile only leaves the file in the history.
  */
 export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = realDeps): Promise<SessionForked | null> {
   if (forking[tab.id]) {

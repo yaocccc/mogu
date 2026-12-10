@@ -96,6 +96,8 @@ test('/thoughts and the setting hide thinking, persist, and keep labels on one l
     // A reload keeps it.
     await page.reload()
     await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
+    // A reload starts on the New session: open the session from RECENTS.
+    await page.getByTestId('history-row').first().getByTestId('session-entry').click()
     await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
     assert.equal(await thinkingCount(page), 0)
 
@@ -176,6 +178,7 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     await page.waitForTimeout(500)
     armed = true
     await page.reload()
+    await page.getByTestId('history-row').first().getByTestId('session-entry').click()
     await page.getByText('MERGE_REPLY_END').first().waitFor({ timeout: 15000 })
     const transcript = page.getByTestId('transcript')
     const before = await groupCounts(page)

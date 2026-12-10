@@ -173,6 +173,8 @@ test('transcript rendering, details, following and performance', async () => {
   // Opening the long session from scratch.
   t0 = Date.now()
   await page.reload()
+  // A reload starts on the New session: open the long one from RECENTS.
+  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
   await page.getByTestId('transcript').getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
   metrics.reloadToLastMessageMs = Date.now() - t0
   await page.waitForTimeout(500)

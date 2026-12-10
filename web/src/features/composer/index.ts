@@ -1,7 +1,7 @@
 import { registerCommand, registerRegion } from '@/ext'
 import { Events } from '@/protocol/types'
 import { onEvent } from '@/stores/connection'
-import { abort, activeTab, closeTab, newDraft, sessions, tabBySession, tabMeta } from '@/stores/sessions'
+import { abort, activeTab, newDraft, sessions, tabBySession, tabMeta } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import Composer from './Composer.vue'
 import FooterInfo from './FooterInfo.vue'
@@ -68,14 +68,5 @@ export function install(): void {
       if (ctx.tab) void dequeue(ctx.tab)
     },
     order: 55,
-  })
-  registerCommand({
-    name: 'close',
-    description: () => t('Close this tab (a running task continues in the daemon)', '关闭此标签（运行中的任务在 daemon 后台继续）'),
-    available: (ctx) => !!ctx.tab,
-    run: (ctx) => {
-      if (ctx.tab) closeTab(ctx.tab.id)
-    },
-    order: 60,
   })
 }

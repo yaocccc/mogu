@@ -166,8 +166,10 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   await page.waitForFunction(() => document.querySelectorAll('[data-role="user"]').length >= 2)
   await page.waitForTimeout(800)
   await page.getByTestId('composer-input').fill('source draft')
-  const tabs = page.getByTestId('open-tab')
-  const before = await tabs.count()
+  // The viewed session's entry in ACTIVE carries its file as the title.
+  const viewed = '[data-testid="active-entry"][data-active="true"]'
+  await page.waitForFunction((sel) => !!document.querySelector(sel)?.getAttribute('title'), viewed, { timeout: 10000 })
+  const sourceFile = await page.locator(viewed).getAttribute('title')
 
   // /fork lists the turns, newest first.
   await page.getByTestId('composer-input').fill('/fork')
@@ -184,7 +186,8 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   const first = page.locator('[data-role="user"]', { hasText: 'FORK_FIRST_TURN' })
   await first.hover()
   await first.locator('[data-action="fork"]').click()
-  await page.waitForFunction((n) => document.querySelectorAll('[data-testid="open-tab"]').length > n, before, { timeout: 10000 })
+  // The fork is viewed at once, listed under its source.
+  await page.waitForFunction(([sel, src]) => document.querySelector(sel)?.getAttribute('title') !== src, [viewed, sourceFile], { timeout: 10000 })
   const main = page.getByTestId('transcript')
   await main.getByText('FORK_FIRST_TURN').waitFor({ timeout: 10000 })
   await page.waitForTimeout(500)
@@ -192,8 +195,8 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   assert.equal(await page.getByTestId('composer-input').inputValue(), '', 'the fork has no draft')
   const forked = await shot(page, 'worker-desktop-forked')
 
-  // The source tab is unchanged: its turns and its draft.
-  await tabs.nth(0).click()
+  // The source session is unchanged: its turns and its draft.
+  await page.locator(`[data-testid="session-entry"][title="${sourceFile}"]`).click()
   await main.getByText('FORK_SECOND_TURN').waitFor({ timeout: 10000 })
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'source draft')
   assert.deepEqual(errors, [])
