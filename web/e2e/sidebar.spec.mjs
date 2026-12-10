@@ -128,6 +128,17 @@ async function ensureProjects(page) {
     await page.getByTestId('project-add').click()
     await page.getByTestId('project-form').waitFor()
     const path = page.getByTestId('project-path')
+    // The dialog leaves room for the candidates: at least three are fully visible.
+    await path.fill(projDir.replace(/[^/]+\/?$/, ''))
+    const options = page.getByTestId('project-dirs').getByRole('option')
+    await until(async () => (await options.count()) >= 3, 10000, 'three directory candidates')
+    const seen = await options.evaluateAll((els) =>
+      els.slice(0, 3).map((el) => {
+        const r = el.getBoundingClientRect()
+        return [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)))
+      }),
+    )
+    assert.deepEqual(seen, [true, true, true], 'the first three candidates are not clipped')
     await path.fill(join(projDir, 'al'))
     // fs.dirs completes the typed name on the daemon host; Tab accepts it.
     await page.getByTestId('project-dirs').getByText('alpha/').waitFor({ timeout: 10000 })

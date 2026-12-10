@@ -120,7 +120,7 @@ async function save() {
 </script>
 
 <template>
-  <Modal :title="title" width="30rem" @close="emit('close')">
+  <Modal :title="title" :width="rename ? '30rem' : '34rem'" @close="emit('close')">
     <form class="space-y-4" data-testid="project-form" @submit.prevent="save">
       <p v-if="setup" class="text-sm text-muted">
         {{ t('Projects name the directories you work in. Sessions, history and new drafts follow the selected project.', '项目为常用目录命名。会话、历史和新草稿都跟随所选项目。') }}
@@ -137,44 +137,51 @@ async function save() {
           @input="nameTouched = true"
         />
       </div>
-      <div v-if="!rename" class="relative space-y-1.5">
+      <div v-if="!rename" class="space-y-1.5">
         <label class="block text-xs font-medium text-muted" for="mg-project-path">{{ t('Path on the daemon host', 'daemon 主机上的路径') }}</label>
-        <input
-          id="mg-project-path"
-          v-model="path"
-          autofocus
-          spellcheck="false"
-          autocomplete="off"
-          class="w-full rounded-lg border border-line bg-surface px-3 py-2 font-mono text-[13px] outline-none focus:border-accent"
-          data-testid="project-path"
-          role="combobox"
-          :aria-expanded="pathFocused && candidates.length > 0"
-          aria-controls="mg-project-dirs"
-          @keydown="onPathKey"
-          @focus="pathFocused = true"
-          @blur="pathFocused = false"
-        />
-        <ul
-          v-if="pathFocused && candidates.length"
-          id="mg-project-dirs"
-          role="listbox"
-          class="absolute inset-x-0 top-full z-10 mt-1 max-h-48 overflow-y-auto rounded-lg border border-line bg-elevated py-1 shadow-pop"
-          data-testid="project-dirs"
-        >
-          <li
-            v-for="(c, i) in candidates"
-            :key="c"
-            role="option"
-            :aria-selected="i === active"
-            class="cursor-pointer truncate px-3 py-1 font-mono text-xs"
-            :class="i === active ? 'bg-selected text-fg' : 'text-muted hover:bg-hover'"
-            @mouseenter="active = i"
-            @mousedown.prevent="accept(c)"
+        <!-- The candidates hang right under the input, over the hint and the
+             room kept below it. -->
+        <div class="relative">
+          <input
+            id="mg-project-path"
+            v-model="path"
+            autofocus
+            spellcheck="false"
+            autocomplete="off"
+            class="w-full rounded-lg border border-line bg-surface px-3 py-2 font-mono text-[13px] outline-none focus:border-accent"
+            data-testid="project-path"
+            role="combobox"
+            :aria-expanded="pathFocused && candidates.length > 0"
+            aria-controls="mg-project-dirs"
+            @keydown="onPathKey"
+            @focus="pathFocused = true"
+            @blur="pathFocused = false"
+          />
+          <ul
+            v-if="pathFocused && candidates.length"
+            id="mg-project-dirs"
+            role="listbox"
+            class="absolute inset-x-0 top-full z-10 mt-1 max-h-32 overflow-y-auto rounded-lg border border-line bg-elevated py-1 shadow-pop"
+            data-testid="project-dirs"
           >
-            {{ c }}
-          </li>
-        </ul>
+            <li
+              v-for="(c, i) in candidates"
+              :key="c"
+              role="option"
+              :aria-selected="i === active"
+              class="cursor-pointer truncate px-3 py-1 font-mono text-xs"
+              :class="i === active ? 'bg-selected text-fg' : 'text-muted hover:bg-hover'"
+              @mouseenter="active = i"
+              @mousedown.prevent="accept(c)"
+            >
+              {{ c }}
+            </li>
+          </ul>
+        </div>
         <p class="text-[11px] text-dim">{{ t('Tab completes · relative paths start at the current project', 'Tab 补全 · 相对路径从当前项目开始') }}</p>
+        <!-- The dialog clips what hangs below it: keep room for about five
+             candidates (the list scrolls beyond that). -->
+        <div class="h-24" aria-hidden="true" />
       </div>
       <p v-if="error" class="text-xs text-danger" role="alert" data-testid="project-error">{{ error }}</p>
       <button type="submit" class="hidden" />
