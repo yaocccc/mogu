@@ -200,7 +200,9 @@ test('controls in the box, the environment under it, metrics above it, at every 
     assert.equal(await status.getByTestId(id).count(), 1, id + ' not under the box')
   }
   assert.equal(await status.locator('button').count(), 0, 'a control in the status line')
-  assert.equal(await page.getByTestId('footer-ctx').locator('svg circle').count(), 2, 'the context ring')
+  // Context usage: an icon and the numbers, no progress ring.
+  assert.equal(await page.getByTestId('footer-ctx').locator('svg').count(), 1, 'one context icon')
+  assert.equal(await page.getByTestId('footer-ctx').locator('svg circle').count(), 0, 'no progress ring')
   assert.equal(await page.getByTestId('footer-ctx').getAttribute('data-level'), 'ok')
   assert.match(await page.getByTestId('footer-hint').innerText(), /Enter/)
   // The working line and the status line share one look.

@@ -48,8 +48,9 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
         <Markdown :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running" />
       </div>
     </template>
-    <!-- Always laid out (so nothing moves); the actions only fade in. -->
-    <div class="flex h-6 items-center gap-2">
+    <!-- Always laid out (so nothing moves); the actions only fade in. Pulled
+         up a little so they sit close to the reply they belong to. -->
+    <div class="-mt-1 flex h-6 items-center gap-2">
       <span v-if="stats" class="font-mono text-caption text-dim tabular-nums" data-testid="turn-stats">{{ stats }}</span>
       <MessageActions
         v-if="last"

@@ -46,5 +46,7 @@ export const icons: Record<string, string[]> = {
   cpu: ['M7 7h10v10H7z', 'M10 10h4v4h-4z', 'M9 3v4', 'M15 3v4', 'M9 17v4', 'M15 17v4', 'M3 9h4', 'M3 15h4', 'M17 9h4', 'M17 15h4'],
   coins: ['M9 11a6 3 0 1 0 0-6 6 3 0 0 0 0 6z', 'M3 8v4c0 1.7 2.7 3 6 3s6-1.3 6-3V8', 'M9 15c0 1.7 2.7 3 6 3s6-1.3 6-3v-4', 'M15 12c3.3 0 6-1.3 6-3'],
   chart: ['M4 20V10', 'M10 20V4', 'M16 20v-7', 'M22 20H2'],
+  // Stacked layers: what the model currently holds in its context.
+  layers: ['M12 3 3 7.5l9 4.5 9-4.5z', 'M3 12l9 4.5 9-4.5', 'M3 16.5 12 21l9-4.5'],
   question: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z', 'M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3', 'M12 17h.01'],
 }

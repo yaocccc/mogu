@@ -10,7 +10,7 @@ import { contextLevel, gitChanges } from './status'
 
 /**
  * The status line under the input box: the environment of the session on the
- * left (context use as a small ring, the Git branch and its changes, then any
+ * left (context use behind a layers icon, the Git branch and its changes, then any
  * extension widgets of region composer.footer), keyboard hints on the right.
  * It holds no controls; those stay inside the box.
  */
@@ -40,16 +40,6 @@ const ctx = computed(() => {
       t('tokens', 'tokens'),
   }
 })
-// A 14px ring: r 5.5, stroke 2.
-const R = 5.5
-const CIRC = 2 * Math.PI * R
-const dash = computed(() => {
-  const v = ctx.value?.value ?? 0
-  const on = v > 0 ? Math.max(CIRC * 0.04, (CIRC * v) / 100) : 0
-  return on.toFixed(2) + ' ' + CIRC.toFixed(2)
-})
-const ringClass = computed(() => (ctx.value?.level === 'danger' ? 'stroke-danger' : ctx.value?.level === 'warning' ? 'stroke-warning' : 'stroke-meter'))
-
 const git = computed(() => meta.value?.git ?? null)
 const changes = computed(() => gitChanges(git.value))
 const gitTitle = computed(() => {
@@ -80,21 +70,7 @@ const hint = computed(() => {
           data-testid="footer-ctx"
           :data-level="ctx.level"
         >
-          <svg width="14" height="14" viewBox="0 0 14 14" class="shrink-0 -rotate-90" aria-hidden="true">
-            <circle cx="7" cy="7" :r="R" fill="none" class="stroke-meter-track" stroke-width="2" />
-            <circle
-              v-if="ctx.value > 0"
-              cx="7"
-              cy="7"
-              :r="R"
-              fill="none"
-              :class="ringClass"
-              stroke-width="2"
-              stroke-linecap="round"
-              :stroke-dasharray="dash"
-              data-testid="footer-ctx-ring"
-            />
-          </svg>
+          <Icon name="layers" :size="12" class="shrink-0" />
           <span>{{ ctx.pct }}</span>
           <span class="hidden text-dim sm:inline">{{ ctx.used }}</span>
         </span>

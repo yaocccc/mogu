@@ -157,7 +157,7 @@ describe('images', () => {
 })
 
 describe('status line', () => {
-  it('colours the context ring only near the limit', () => {
+  it('colours the context usage only near the limit', () => {
     expect([0, 50, 74.9, 75, 89.9, 90, 100, NaN, undefined].map((v) => contextLevel(v as number))).toEqual(['ok', 'ok', 'ok', 'warning', 'warning', 'danger', 'danger', 'ok', 'ok'])
   })
 

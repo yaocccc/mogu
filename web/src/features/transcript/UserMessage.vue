@@ -23,7 +23,7 @@ const touch = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: no
       @click="touch && (revealed = !revealed)"
     >{{ block.item.text }}</div>
     <MessageActions
-      class="absolute top-full right-0 z-10 mt-0.5 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+      class="absolute top-full right-0 z-10 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
       :class="revealed ? 'opacity-100' : 'pointer-events-none opacity-0'"
       :item="block.item"
       :index="block.index"
