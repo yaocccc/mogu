@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { openSync } from 'node:fs'
 import { join } from 'node:path'
-import { env, launch, open, send, serve, shot } from './helpers.mjs'
+import { closeSettings, env, launch, open, send, serve, shot } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
@@ -214,8 +214,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   const settings = page.getByRole('dialog')
   await settings.getByRole('radio', { name: '简体中文' }).click()
   await settings.getByRole('radio', { name: 'Mogu Dark' }).click()
-  await page.getByTestId('settings-done').click()
-  await settings.waitFor({ state: 'hidden' })
+  await closeSettings(page)
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await page.waitForTimeout(350) // the settings dialog fades out
   shots.push(await shot(page, 'journey-desktop-dark-zh'))

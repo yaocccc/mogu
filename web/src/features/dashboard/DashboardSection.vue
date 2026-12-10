@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useSettingsPreview } from '@/ext'
 import { t } from '@/lib/i18n'
 import { Button, Icon } from '@/ui'
 import {
@@ -10,9 +9,7 @@ import {
   moveWidget,
   placeWidget,
   resetDashboardPrefs,
-  restorePrefs,
   setWelcome,
-  snapshotPrefs,
   toggleWidget,
   widgetName,
   type WidgetId,
@@ -20,8 +17,8 @@ import {
 
 /**
  * Settings section: which dashboard widgets show, their order and the
- * welcome heading. Changes preview at once; Cancel in the settings dialog
- * restores what was there when it opened.
+ * welcome heading. Every change applies and is saved at once (a drop, a
+ * button, a key, each edit of the welcome text); there is nothing to undo.
  *
  * Order: drag a row by its grip (pointer events, so mouse, pen and touch
  * alike); the row lifts, the others make room and it drops where released.
@@ -30,10 +27,6 @@ import {
  * Space/Enter picks it up, ↑↓ move it, Space/Enter drops and Esc puts it
  * back. The up/down buttons stay too.
  */
-const settings = useSettingsPreview()
-const before = snapshotPrefs()
-settings?.onCancel(() => restorePrefs(before))
-
 const layout = computed(() => dashPrefs.layout)
 const custom = ref(dashPrefs.welcome !== null)
 const text = computed({

@@ -1,4 +1,4 @@
-import { inject, markRaw, provide, shallowReactive, type Component, type InjectionKey } from 'vue'
+import { markRaw, shallowReactive, type Component } from 'vue'
 import type { Item } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
 
@@ -283,25 +283,4 @@ export function settingsSections(): SettingsSection[] {
   const byId = new Map<string, SettingsSection>()
   for (const s of settingsList) byId.set(s.id, s)
   return ordered([...byId.values()])
-}
-
-/**
- * The settings dialog previews every change at once. A section that keeps
- * its own preferences registers how to restore them: Cancel runs every
- * restore step (newest first); Done drops them.
- */
-export interface SettingsPreviewContext {
-  onCancel(restore: () => void): void
-}
-
-const settingsPreviewKey: InjectionKey<SettingsPreviewContext> = Symbol('mogu.settingsPreview')
-
-/** provideSettingsPreview is called by the settings dialog. */
-export function provideSettingsPreview(ctx: SettingsPreviewContext): void {
-  provide(settingsPreviewKey, ctx)
-}
-
-/** useSettingsPreview returns the open dialog's context, or null outside it. */
-export function useSettingsPreview(): SettingsPreviewContext | null {
-  return inject(settingsPreviewKey, null)
 }

@@ -4,7 +4,7 @@ import { openLayer, setLanguage, setTheme, toast, ui } from '@/stores/ui'
 import SettingsModal from './SettingsModal.vue'
 import AppearanceSection from './AppearanceSection.vue'
 import ConnectionSection from './ConnectionSection.vue'
-import { parseLanguage, parseTheme } from './preview'
+import { parseLanguage, parseTheme } from './args'
 import { THEMES } from '@/styles/themes'
 
 /** Opens the settings dialog, optionally scrolled to one section. */

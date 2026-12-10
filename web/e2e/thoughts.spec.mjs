@@ -6,7 +6,7 @@
 // in the daemon or its files. Run with: bash scripts/e2e.sh e2e/thoughts.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { connectURL, env, launch, open, send, serve, shot } from './helpers.mjs'
+import { closeSettings, connectURL, env, launch, open, send, serve, shot } from './helpers.mjs'
 
 let server
 let browser
@@ -99,19 +99,16 @@ test('/thoughts and the setting hide thinking, persist, and keep labels on one l
     await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
     assert.equal(await thinkingCount(page), 0)
 
-    // The setting shows the same state; Cancel rolls back, Done keeps.
+    // The setting shows the same state; a click saves at once and closing keeps it.
     await page.getByTestId('open-settings').click()
     const row = page.getByTestId('setting-thinking')
     await row.waitFor()
     assert.equal(await row.getByRole('radio', { name: 'Hide' }).getAttribute('aria-checked'), 'true')
     await row.getByRole('radio', { name: 'Show' }).click()
     await until(async () => (await thinkingCount(page)) >= 1, 4000, 'the setting to show thinking')
-    await page.getByTestId('settings-cancel').click()
-    await until(async () => (await thinkingCount(page)) === 0, 4000, 'Cancel to hide thinking again')
-    await page.getByTestId('open-settings').click()
-    await page.getByTestId('setting-thinking').getByRole('radio', { name: 'Show' }).click()
-    await page.getByTestId('settings-done').click()
-    await until(async () => (await thinkingCount(page)) >= 1, 4000, 'Done to keep thinking shown')
+    assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:showThinking')), 'true')
+    await closeSettings(page)
+    assert.ok((await thinkingCount(page)) >= 1, 'closing the settings kept thinking shown')
     // Without an argument it toggles. (Enter first accepts the completion,
     // as for every command; the second Enter runs it.)
     const bare = async () => {

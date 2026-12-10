@@ -99,6 +99,16 @@ export async function send(page, text) {
   await input.press('Enter')
 }
 
+/**
+ * closeSettings closes the settings dialog with its ×. Settings have no
+ * Cancel or Done: every choice is already saved, so closing changes nothing.
+ */
+export async function closeSettings(page) {
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('[data-close]').click()
+  await dialog.waitFor({ state: 'hidden' })
+}
+
 export async function shot(page, name) {
   if (!env.shots) return ''
   const path = join(env.shots, name + '.png')

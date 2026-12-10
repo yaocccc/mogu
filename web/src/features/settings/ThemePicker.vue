@@ -9,7 +9,7 @@ import ThemeSwatch from './ThemeSwatch.vue'
  * A compact theme chooser: "System" on one row (with its light and dark
  * themes beside it while chosen), then every theme as a one-line chip in
  * one grid, four to a row (two on phones), all laid out: no groups and no
- * scrolling. A click or the arrow keys apply a theme at once (the settings dialog rolls back on Cancel).
+ * scrolling. A click or the arrow keys apply and save a theme at once.
  * Pointing at a theme never changes the colours.
  */
 const name = (th: ThemeInfo) => (language.value === 'zh' ? th.name[1] : th.name[0])

@@ -9,60 +9,69 @@ async function setup() {
   const ui = await import('@/stores/ui')
   const prefs = await import('@/stores/prefs')
   const ext = await import('@/ext')
-  const preview = await import('./preview')
+  const args = await import('./args')
   const settings = await import('./index')
   i18n.language.value = 'en'
   ui.loadUIPrefs()
   settings.install()
-  return { i18n, ui, prefs, ext, preview }
+  return { i18n, ui, prefs, ext, args }
 }
 
 beforeEach(() => vi.useRealTimers())
 
-describe('settings preview', () => {
-  it('applies and saves changes at once; Cancel restores them and the saved values', async () => {
-    const { i18n, ui, prefs, preview } = await setup()
-    ui.setTheme('light')
-    const p = preview.startPreview()
-    let restored = 0
-    p.onCancel(() => restored++)
-    ui.setLanguage('zh')
-    ui.setTheme('dark')
-    ui.setSidebarSide('right')
-    ui.setShowThinking(false)
-    expect(prefs.loadPref('language', null)).toBe('zh')
-    expect(prefs.loadPref('showThinking', null)).toBe(false)
-    expect(document.documentElement.dataset.theme).toBe('dark')
-    p.cancel()
-    expect(i18n.language.value).toBe('en')
-    expect(ui.ui.theme).toBe('light')
-    expect(ui.ui.sidebarSide).toBe('left')
-    expect(prefs.loadPref('language', null)).toBe('en')
-    expect(prefs.loadPref('theme', null)).toBe('light')
-    expect(prefs.loadPref('sidebarSide', null)).toBe('left')
-    expect(ui.ui.showThinking).toBe(true)
-    expect(prefs.loadPref('showThinking', null)).toBe(true)
-    expect(restored).toBe(1)
-    p.cancel() // only once
-    expect(restored).toBe(1)
-  })
+describe('settings dialog', () => {
+  async function dialog() {
+    const env = await setup()
+    const { mount } = await import('@vue/test-utils')
+    const Modal = (await import('./SettingsModal.vue')).default
+    const w = mount(Modal, { attachTo: document.body })
+    await flush()
+    const option = (row: string, label: string) =>
+      w.findAll(row + ' [role="radio"]').find((b) => b.text() === label)!
+    return { ...env, w, option }
+  }
 
-  it('keeps everything on Done, and a reload reads the saved values', async () => {
-    const { ui, preview } = await setup()
-    const p = preview.startPreview()
-    ui.setLanguage('zh')
-    ui.setTheme('dark')
-    p.commit()
-    p.cancel()
-    expect(ui.ui.theme).toBe('dark')
-    // A fresh page load.
+  it('saves each choice the moment it is clicked; closing keeps it', async () => {
+    const { i18n, ui, prefs, w, option } = await dialog()
+    expect(w.find('[data-testid="settings-cancel"]').exists()).toBe(false)
+    expect(w.find('[data-testid="settings-done"]').exists()).toBe(false)
+    expect(w.findAll('footer')).toHaveLength(0)
+
+    await option('[data-testid="setting-thinking"]', 'Hide').trigger('click')
+    expect(ui.ui.showThinking).toBe(false)
+    expect(prefs.loadPref('showThinking', null)).toBe(false)
+    await option('', 'Right').trigger('click')
+    expect(prefs.loadPref('sidebarSide', null)).toBe('right')
+    await w.find('[data-theme-option="nord"]').trigger('click')
+    expect(prefs.loadPref('theme', null)).toBe('nord')
+    expect(document.documentElement.dataset.palette).toBe('nord')
+    await option('', '简体中文').trigger('click')
+    expect(i18n.language.value).toBe('zh')
+    expect(prefs.loadPref('language', null)).toBe('zh')
+
+    // The × (like Esc and the backdrop) only closes.
+    await w.find('[data-close]').trigger('click')
+    expect(w.emitted('close')).toHaveLength(1)
+    w.unmount()
+    expect([i18n.language.value, ui.ui.theme, ui.ui.sidebarSide, ui.ui.showThinking]).toEqual(['zh', 'nord', 'right', false])
+
+    // A fresh page load reads the saved values.
     vi.resetModules()
     const i18n2 = await import('@/lib/i18n')
     const ui2 = await import('@/stores/ui')
     i18n2.language.value = 'en'
     ui2.loadUIPrefs()
-    expect(i18n2.language.value).toBe('zh')
-    expect(ui2.ui.theme).toBe('dark')
+    expect([i18n2.language.value, ui2.ui.theme, ui2.ui.sidebarSide, ui2.ui.showThinking]).toEqual(['zh', 'nord', 'right', false])
+  })
+
+  it('Esc closes without undoing anything', async () => {
+    const { ui, prefs, w } = await dialog()
+    await w.find('[data-theme-option="dracula"]').trigger('click')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(w.emitted('close')).toHaveLength(1)
+    w.unmount()
+    expect(ui.ui.theme).toBe('dracula')
+    expect(prefs.loadPref('theme', null)).toBe('dracula')
   })
 
   it('defaults the language to the browser language', async () => {
@@ -100,10 +109,10 @@ describe('settings commands', () => {
   })
 
   it('parses theme and language names', async () => {
-    const { preview } = await setup()
-    expect(['light', 'DARK', 'auto', '跟随系统', 'x'].map(preview.parseTheme)).toEqual(['light', 'dark', 'system', 'system', null])
-    expect(['nord', 'Tokyo Night', 'rose_pine', '深色'].map(preview.parseTheme)).toEqual(['nord', 'tokyo-night', 'rose-pine', 'dark'])
-    expect(['en', 'English', '中文', 'zh-CN', 'fr'].map(preview.parseLanguage)).toEqual(['en', 'en', 'zh', 'zh', null])
+    const { args } = await setup()
+    expect(['light', 'DARK', 'auto', '跟随系统', 'x'].map(args.parseTheme)).toEqual(['light', 'dark', 'system', 'system', null])
+    expect(['nord', 'Tokyo Night', 'rose_pine', '深色'].map(args.parseTheme)).toEqual(['nord', 'tokyo-night', 'rose-pine', 'dark'])
+    expect(['en', 'English', '中文', 'zh-CN', 'fr'].map(args.parseLanguage)).toEqual(['en', 'en', 'zh', 'zh', null])
   })
 
   it('/theme switches to any theme and lists them all', async () => {
@@ -136,7 +145,7 @@ describe('system theme', () => {
 
   it('resolves to the chosen light and dark themes and follows the OS', async () => {
     const os = fakeOS(false)
-    const { ui, preview } = await setup()
+    const { ui } = await setup()
     ui.setTheme('system')
     expect(document.documentElement.dataset.theme).toBe('system')
     expect(document.documentElement.dataset.palette).toBe('light')
@@ -148,11 +157,7 @@ describe('system theme', () => {
     // A dark theme is not accepted for the light side, and the reverse.
     ui.setSystemThemes('nord', 'solarized-light')
     expect([ui.ui.systemLight, ui.ui.systemDark]).toEqual(['github-light', 'tokyo-night'])
-    // Cancel restores the pair; a reload reads it.
-    const p = preview.startPreview()
-    ui.setSystemThemes('catppuccin-latte', 'dracula')
-    p.cancel()
-    expect([ui.ui.systemLight, ui.ui.systemDark]).toEqual(['github-light', 'tokyo-night'])
+    // The pair is saved at once; a reload reads it.
     vi.resetModules()
     const ui2 = await import('@/stores/ui')
     ui2.loadUIPrefs()

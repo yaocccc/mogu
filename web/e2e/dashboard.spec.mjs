@@ -1,7 +1,7 @@
 // Dashboard, settings and help against the sandbox daemon (fake Pi).
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { launch, open, send, serve, shot } from './helpers.mjs'
+import { closeSettings, launch, open, send, serve, shot } from './helpers.mjs'
 
 let server
 let browser
@@ -79,7 +79,7 @@ test('the empty tab shows the dashboard with live history, and leaves it after t
   await context.close()
 })
 
-test('language and theme apply at once, survive a reload, and Cancel rolls back', async () => {
+test('language and theme apply and save at once, closing keeps them, a reload too', async () => {
   const { context, page, errors } = await open(browser, server.base)
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   let dialog = await openSettings(page)
@@ -92,8 +92,11 @@ test('language and theme apply at once, survive a reload, and Cancel rolls back'
   await section.locator('[data-widget="token-usage"] input[type="checkbox"]').uncheck()
   const up = section.locator('[data-widget="plan-usage"] [data-testid="move-up"]')
   while (await up.isEnabled()) await up.click()
-  await page.getByTestId('settings-done').click()
-  await dialog.waitFor({ state: 'hidden' })
+  // Nothing to confirm: no Cancel or Done, the × only closes.
+  assert.equal(await dialog.getByTestId('settings-cancel').count(), 0)
+  assert.equal(await dialog.getByTestId('settings-done').count(), 0)
+  assert.equal(await dialog.getByRole('button', { name: /^(Cancel|Done|取消|完成)$/ }).count(), 0)
+  await closeSettings(page)
 
   await page.reload()
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
@@ -105,17 +108,19 @@ test('language and theme apply at once, survive a reload, and Cancel rolls back'
   await page.getByTestId('widget-today').getByText('会话').waitFor({ timeout: 20000 })
   const dark = await shot(page, 'dashboard-desktop-dark')
 
-  // Cancel restores what was there when the dialog opened.
+  // Esc closes too, and keeps what was just chosen.
   dialog = await openSettings(page)
   await dialog.getByRole('radio', { name: 'English' }).click()
   // Exact: other themes are named "GitHub Light", "Solarized Light" …
   await dialog.getByRole('radio', { name: 'Mogu Light', exact: true }).click()
   await welcome(page, 'A quiet place to work.')
-  await page.getByTestId('settings-cancel').click()
-  await welcome(page, '安静的工作空间。')
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  await welcome(page, 'A quiet place to work.')
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
   await page.reload()
-  await welcome(page, '安静的工作空间。')
+  await welcome(page, 'A quiet place to work.')
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
 
   // /language and /theme with arguments.
   await send(page, '/language en')
@@ -155,7 +160,7 @@ async function centre(loc) {
   return { x: b.x + b.width / 2, y: b.y + b.height / 2 }
 }
 
-test('settings: drag widgets to reorder with mouse and touch; Esc and Cancel undo', async () => {
+test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag, every drop is saved', async () => {
   const { context, page, errors } = await open(browser, server.base)
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   let dialog = await openSettings(page)
@@ -212,25 +217,25 @@ test('settings: drag widgets to reorder with mouse and touch; Esc and Cancel und
   assert.equal((await order(section)).indexOf('activity'), 2)
   assert.match(await section.getByTestId('order-status').textContent(), /position 3/)
 
-  // Cancel rolls everything back.
-  await page.getByTestId('settings-cancel').click()
-  await dialog.waitFor({ state: 'hidden' })
+  // Every move above was saved at once: closing and reopening keeps the order.
+  const kept = await order(section)
+  await closeSettings(page)
   dialog = await openSettings(page)
   await page.getByTestId('settings-dashboard').locator('[data-widget]').first().waitFor()
-  assert.deepEqual(await order(page.getByTestId('settings-dashboard')), WIDGETS)
+  assert.deepEqual(await order(page.getByTestId('settings-dashboard')), kept)
 
-  // Drag again, Done, reload: the order is kept.
+  // Drag again, close, reload: the order is kept.
   const s2 = page.getByTestId('settings-dashboard')
   await s2.scrollIntoViewIfNeeded()
   const g = await centre(s2.locator('[data-widget="weekly-activity"] [data-testid="drag-handle"]'))
-  const t = await centre(s2.locator('[data-widget="activity"]'))
+  // The order from above was kept, so drop it on whatever row is first now.
+  const t = await centre(s2.locator('[data-widget]').first())
   await page.mouse.move(g.x, g.y)
   await page.mouse.down()
   for (let i = 1; i <= 15; i++) await page.mouse.move(g.x, g.y + ((t.y - 8 - g.y) * i) / 15)
   await page.mouse.up()
   assert.equal((await order(s2))[0], 'weekly-activity')
-  await page.getByTestId('settings-done').click()
-  await dialog.waitFor({ state: 'hidden' })
+  await closeSettings(page)
   await page.reload()
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   assert.equal(await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid'), 'widget-weekly-activity')
@@ -253,7 +258,7 @@ test('settings: drag widgets to reorder with mouse and touch; Esc and Cancel und
   const darkShot = await shot(page, 'dashboard-drag-desktop-dark')
   await page.keyboard.press('Escape')
   await page.mouse.up()
-  await page.getByTestId('settings-cancel').click()
+  await closeSettings(page)
   assert.deepEqual(errors, [])
   console.log('screenshots', midDrag, darkShot)
   await context.close()
@@ -309,7 +314,7 @@ test('settings on a phone: drag by touch, auto-scroll near the edge', async () =
   assert.ok(ids.indexOf('keyboard-shortcuts') < WIDGETS.length - 1, 'touch drag on a phone: ' + ids.join(','))
   const overflow = await page.getByTestId('settings').evaluate((el) => el.scrollWidth - el.clientWidth)
   assert.ok(overflow <= 0, 'settings overflow sideways')
-  await page.getByTestId('settings-cancel').click()
+  await closeSettings(page)
   assert.deepEqual(errors, [])
   console.log('screenshots', phoneShot, phoneDark)
   await context.close()

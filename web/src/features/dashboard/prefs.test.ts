@@ -53,8 +53,8 @@ describe('dashboard preferences', () => {
 })
 
 describe('dashboard settings section', () => {
-  it('previews changes and rolls them back on Cancel', async () => {
-    const { layout } = await setup()
+  it('saves each change at once; closing the dialog keeps it', async () => {
+    const { layout, prefs } = await setup()
     const ext = await import('@/ext')
     ;(await import('../settings/index')).install()
     ;(await import('./index')).install()
@@ -64,23 +64,21 @@ describe('dashboard settings section', () => {
     const Modal = ui.ui.layers[0].component
     ui.closeAllLayers()
 
-    const open = () => mount(Modal, { props: { section: 'dashboard' }, attachTo: document.body })
-    let w = open()
+    const w = mount(Modal, { props: { section: 'dashboard' }, attachTo: document.body })
     await flush()
-    const row = () => w.find('[data-widget="today"] input[type="checkbox"]')
-    await row().setValue(false)
-    expect(layout.enabled('today')).toBe(false) // preview at once
-    await w.find('[data-testid="settings-cancel"]').trigger('click')
-    expect(layout.enabled('today')).toBe(true)
+    expect(w.find('[data-testid="settings-cancel"]').exists()).toBe(false)
+    expect(w.find('[data-testid="settings-done"]').exists()).toBe(false)
+    await w.find('[data-widget="today"] input[type="checkbox"]').setValue(false)
+    expect(layout.enabled('today')).toBe(false)
+    const saved = () => prefs.loadPref<{ id: string; hidden?: boolean }[]>('dashboard', [])
+    expect(saved().find((x) => x.id === 'today')?.hidden).toBe(true)
+    await w.find('[data-widget="today"] [data-testid="move-down"]').trigger('click')
+    expect(saved().map((x) => x.id).indexOf('today')).toBe(layout.dashPrefs.layout.findIndex((x) => x.id === 'today'))
+    await w.find('[data-close]').trigger('click')
     expect(w.emitted('close')).toHaveLength(1)
     w.unmount()
-
-    w = open()
-    await flush()
-    await row().setValue(false)
-    await w.find('[data-testid="settings-done"]').trigger('click')
-    w.unmount()
     expect(layout.enabled('today')).toBe(false)
+    expect(saved().find((x) => x.id === 'today')?.hidden).toBe(true)
   })
 })
 

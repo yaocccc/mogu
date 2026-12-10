@@ -1,12 +1,13 @@
 // Themes and scrollbars against the sandbox daemon (fake Pi): the compact
-// theme chooser in settings (preview, Cancel, Done, reload, "System" with its own light
-// and dark themes), /theme, one screenshot of the main screen per theme, and
-// the thin scrollbars of the transcript, the sidebar and a code block.
+// theme chooser in settings (a click saves at once, closing keeps it, reload,
+// "System" with its own light and dark themes), /theme, one screenshot of the
+// main screen per theme, and the thin scrollbars of the transcript, the
+// sidebar and a code block.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { env, launch, open, send, serve, shot } from './helpers.mjs'
+import { closeSettings, env, launch, open, send, serve, shot } from './helpers.mjs'
 
 let server
 let browser
@@ -69,7 +70,7 @@ async function appearanceFits(page) {
   })
 }
 
-test('the theme chooser is compact, previews, rolls back on Cancel, saves on Done, and System follows the OS', async () => {
+test('the theme chooser is compact, saves each click at once, and System follows the OS', async () => {
   const { context, page, errors } = await open(browser, server.base)
   assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
 
@@ -94,7 +95,7 @@ test('the theme chooser is compact, previews, rolls back on Cancel, saves on Don
   const fits = await appearanceFits(page)
   assert.ok(fits.ok, 'appearance needs scrolling: ' + JSON.stringify(fits))
   assert.equal(await grid.getByRole('radio').count(), THEMES.length + 1)
-  // One tab stop; arrow keys move and apply, Cancel still rolls back.
+  // One tab stop; arrow keys move and apply.
   assert.equal(await grid.locator('[role="radio"][tabindex="0"]').count(), 1)
   await grid.locator('[data-theme-option="system"]').focus()
   await page.keyboard.press('ArrowRight')
@@ -115,13 +116,19 @@ test('the theme chooser is compact, previews, rolls back on Cancel, saves on Don
   await page.waitForTimeout(350)
   assert.equal(await grid.locator('[data-theme-option="nord"]').getAttribute('aria-checked'), 'true')
   const nordGrid = await shot(page, 'themes-settings-nord')
-  await page.getByTestId('settings-cancel').click()
-  assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
+  // A click saves at once: there is no Cancel or Done, and closing keeps it.
+  assert.equal(await page.getByTestId('settings-cancel').count(), 0)
+  assert.equal(await page.getByTestId('settings-done').count(), 0)
+  assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:theme')), '"nord"')
+  await closeSettings(page)
+  assert.deepEqual(await html(page), { theme: 'nord', palette: 'nord' })
 
   grid = await openSettings(page)
+  await grid.locator('[data-theme-option="light"]').click()
+  await page.waitForTimeout(350)
   const lightGrid = await shot(page, 'themes-settings-light')
   await grid.locator('[data-theme-option="dracula"]').click()
-  await page.getByTestId('settings-done').click()
+  await closeSettings(page)
   await page.reload()
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   assert.deepEqual(await html(page), { theme: 'dracula', palette: 'dracula' })
@@ -145,7 +152,7 @@ test('the theme chooser is compact, previews, rolls back on Cancel, saves on Don
   await until(async () => (await html(page)).palette === 'gruvbox-dark', 5000, 'OS dark')
   await page.waitForTimeout(350)
   const systemDark = await shot(page, 'themes-settings-system-dark')
-  await page.getByTestId('settings-done').click()
+  await closeSettings(page)
   await page.reload()
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   assert.deepEqual(await html(page), { theme: 'system', palette: 'gruvbox-dark' })
@@ -167,7 +174,8 @@ test('the theme chooser is compact, previews, rolls back on Cancel, saves on Don
   await grid.locator('[data-theme-option="catppuccin-mocha"]').click()
   await page.waitForTimeout(350)
   const phone = await shot(page, 'themes-settings-phone-mocha')
-  await page.getByTestId('settings-cancel').click()
+  await closeSettings(page)
+  assert.deepEqual(await html(page), { theme: 'catppuccin-mocha', palette: 'catppuccin-mocha' })
   assert.deepEqual(errors, [])
   console.log('screenshots', lightGrid, nordGrid, systemDark, phoneLight, phone)
   await context.close()

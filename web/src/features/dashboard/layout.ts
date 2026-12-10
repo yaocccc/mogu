@@ -174,13 +174,3 @@ export function dropIndex(heights: readonly number[], from: number, center: numb
   }
   return to
 }
-
-/** snapshotPrefs / restorePrefs back the settings preview (Cancel rolls back). */
-export function snapshotPrefs(): { layout: WidgetPref[]; welcome: string | null } {
-  return { layout: dashPrefs.layout.map((w) => ({ ...w })), welcome: dashPrefs.welcome }
-}
-
-export function restorePrefs(s: { layout: WidgetPref[]; welcome: string | null }): void {
-  setLayout(s.layout)
-  setWelcome(s.welcome)
-}
