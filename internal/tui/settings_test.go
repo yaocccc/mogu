@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
@@ -16,6 +18,59 @@ func openSetting(t *testing.T, m *Model) *popup {
 		t.Fatal("no settings popup")
 	}
 	return p
+}
+
+func TestSettingPanelAdaptsAndHitsBothLines(t *testing.T) {
+	m, _ := wideFixture(t)
+	p := openSetting(t, m)
+	for _, size := range [][2]int{{120, 32}, {80, 16}, {50, 11}, {32, 9}, {10, 3}} {
+		w, h := size[0], size[1]
+		p.selectValue("links")
+		box, g := m.renderPopup(p, w, h)
+		if g.h != len(box) || g.w > w || g.h > h || p.selected < g.first || p.selected >= g.first+g.rows {
+			t.Fatalf("%dx%d: selected row outside visible panel: %+v", w, h, g)
+		}
+		for _, row := range box {
+			if ansi.StringWidth(row) != g.w {
+				t.Fatalf("%dx%d: wrong cell width: %q", w, h, row)
+			}
+		}
+		text := ansi.Strip(strings.Join(box, "\n"))
+		if w == 120 && (g.optionRight == 0 || g.optionStride != 2 || !strings.Contains(text, "所选设置") || !strings.Contains(text, "选择单击时打开还是复制") || strings.Contains(text, "浏览配色方案")) {
+			t.Fatal("wide settings did not show the selected item's detail pane")
+		}
+		if w == 80 && (g.optionRight != 0 || strings.Contains(text, "所选设置") || !strings.Contains(text, "当前值")) {
+			t.Fatal("medium terminal did not keep values inline")
+		}
+	}
+	box, g := m.renderPopup(p, 120, 32)
+	if !strings.Contains(ansi.Strip(box[g.optionY+3]), "左侧") {
+		t.Fatal("sidebar current value missing")
+	}
+	before := m.opts.SidebarRight
+	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY+3))
+	if m.opts.SidebarRight != before || p.selected != 5 {
+		t.Fatal("click in read-only detail pane changed a preference")
+	}
+	drain(t, m, m.popupClick(p, g, 5, g.optionY+3))
+	if m.opts.SidebarRight == before || p.selected != 1 {
+		t.Fatal("clicking the value did not activate the sidebar setting")
+	}
+}
+
+func TestSettingPanelActionFollowsFocus(t *testing.T) {
+	m, _ := wideFixture(t)
+	p := openSetting(t, m)
+	for _, tc := range []struct{ value, action, hint string }{
+		{"theme", "打开", "浏览配色方案"}, {"sidebar", "切换", "切换侧栏停靠方向"},
+	} {
+		p.selectValue(tc.value)
+		rows, g := m.renderPopup(p, 92, 20)
+		text := ansi.Strip(strings.Join(rows, "\n"))
+		if len(rows) > 20 || g.rows != len(p.options) || !strings.Contains(text, tc.hint) || !strings.Contains(ansi.Strip(rows[g.h-2]), tc.action) {
+			t.Fatalf("detail or action missing for %s:\n%s", tc.value, text)
+		}
+	}
 }
 
 func TestSettingMenuSidebarAndBack(t *testing.T) {
@@ -37,8 +92,8 @@ func TestSettingMenuSidebarAndBack(t *testing.T) {
 
 	// Dashboard opens its panel; Esc returns to the settings list.
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	if m.findPopup("dashboard") == nil || m.findPopup("setting") != nil {
-		t.Fatal("dashboard panel not opened")
+	if m.findPopup("dashboard") != nil || m.top() != p || p.title != "设置 / Dashboard" || len(m.modals) != 1 {
+		t.Fatal("dashboard page not opened inside settings")
 	}
 	press(t, m, key(tea.KeyEscape))
 	if q := m.findPopup("setting"); q == nil || len(m.modals) != 1 {
@@ -50,7 +105,7 @@ func TestSettingMenuSidebarAndBack(t *testing.T) {
 	// Theme: Esc restores the theme and returns too.
 	original := m.opts.ThemeName
 	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown))
-	if m.findPopup("theme") == nil || m.opts.ThemeName == original {
+	if m.top().tag != "setting" || m.top().title != "设置 / 主题" || m.opts.ThemeName != original {
 		t.Fatal("theme preview not opened")
 	}
 	press(t, m, key(tea.KeyEscape))
@@ -96,14 +151,21 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 	noRequest(t, d)
 }
 
-// The standalone commands keep closing on Esc, not opening /setting.
-func TestStandaloneSettingCommandsUnchanged(t *testing.T) {
+func TestSettingsOnlyPreferenceCommand(t *testing.T) {
 	m, _ := modelFixture(t)
-	for _, c := range []string{"/theme", "/dashboard"} {
-		typeText(t, m, c)
-		press(t, m, key(tea.KeyEnter), key(tea.KeyEscape))
-		if len(m.modals) != 0 {
-			t.Fatal(c, "esc left a popup")
+	for _, name := range []string{"theme", "dashboard", "sidebar", "setting"} {
+		want := name == "setting"
+		if _, ok := findBuiltin(name); ok != want {
+			t.Fatalf("builtin %s: %v", name, ok)
+		}
+		found := false
+		for _, item := range m.slashItems(m.cur, name) {
+			if item.label == "/"+name {
+				found = true
+			}
+		}
+		if found != want {
+			t.Fatalf("completion %s: %v", name, found)
 		}
 	}
 }

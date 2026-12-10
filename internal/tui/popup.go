@@ -25,6 +25,7 @@ const (
 
 type option struct {
 	label, detail, value string
+	hint                 string // optional second line in the settings panel
 	current, disabled    bool
 	color                string
 	data                 any
@@ -273,6 +274,8 @@ type popupGeom struct {
 	x, y, w, h       int
 	screen           bool // x, y are screen cells (anchored to the sidebar), not main-pane cells
 	optionY, rows    int
+	optionStride     int // screen lines per option; zero means one
+	optionRight      int // exclusive right edge relative to x; zero uses the full box
 	first            int // first visible option ordinal
 	editX, editY     int
 	editRows, editW  int
@@ -284,6 +287,15 @@ type popupGeom struct {
 // "› " selection, a position hint and a help row. avail is the height above
 // the editor; the caller bottom-aligns the box there.
 func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
+	if page, ok := p.stash.(*dashboardPage); ok {
+		return m.renderDashboardPage(p, page, w, avail)
+	}
+	if page, ok := p.stash.(*themePage); ok {
+		return m.renderThemePage(p, page, w, avail)
+	}
+	if p.tag == "setting" && w >= 50 && avail >= 11 {
+		return m.renderSettings(p, w, avail)
+	}
 	th := m.opts.Theme
 	if p.tag == "daemon" {
 		m.trackDaemonHover(p)

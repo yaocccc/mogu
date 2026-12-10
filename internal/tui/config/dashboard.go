@@ -100,12 +100,19 @@ func DashboardPrefs() (DashboardLayout, *string) {
 	}
 	var welcome *string
 	if len(prefs.DashboardWelcome) != 0 {
-		var s string
-		if json.Unmarshal(prefs.DashboardWelcome, &s) == nil {
-			welcome = &s
+		// Unmarshalling null into a string would turn the language default
+		// into an explicitly blank heading. Decode the optional string itself.
+		if json.Unmarshal(prefs.DashboardWelcome, &welcome) != nil {
+			welcome = nil
 		}
 	}
 	return layout.Normalized(), welcome
+}
+
+// SaveDashboardPrefs commits both draft preferences in one file replacement.
+// A nil welcome keeps the language-dependent default rather than its translation.
+func SaveDashboardPrefs(layout DashboardLayout, welcome *string) error {
+	return savePrefs(map[string]any{"dashboard": layout.Normalized(), "dashboardWelcome": welcome})
 }
 
 // SaveDashboardLayout records the layout in tui.json, preserving every other

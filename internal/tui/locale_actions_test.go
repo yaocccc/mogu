@@ -112,8 +112,8 @@ func TestToastsFollowLanguage(t *testing.T) {
 	if m.toast.text != "Send a message to create a session first, or choose an existing one" {
 		t.Fatal(m.toast.text)
 	}
-	m.sidebarCommand("up")
-	if !strings.HasPrefix(m.toast.text, "Usage: /sidebar") {
+	m.sidebarCommand("right")
+	if m.toast.text != "Sidebar position saved: right" {
 		t.Fatal(m.toast.text)
 	}
 	m.cur.editor.SetValue("")
@@ -314,21 +314,19 @@ func TestPickersFollowLanguageAndThemesKeepIt(t *testing.T) {
 	m, _ := modelFixture(t)
 	m.setLanguage(i18n.English)
 	original := m.opts.ThemeName
-	typeText(t, m, "/theme")
+	p := openSetting(t, m)
 	press(t, m, key(tea.KeyEnter))
-	p := m.findPopup("theme")
-	if p == nil || p.title != "Theme" || p.help != "↑↓ preview · Enter save · Esc restore" {
+	if m.top() != p || p.title != "Settings / Theme" || !strings.Contains(p.help, "apply") || !strings.Contains(p.help, "back") {
 		t.Fatalf("theme picker %+v", p)
 	}
 	press(t, m, key(tea.KeyDown)) // preview a theme loaded from disk
-	if m.opts.ThemeName == original || m.opts.Theme.Language != i18n.English {
+	if m.opts.ThemeName != original || m.opts.Theme.Language != i18n.English {
 		t.Fatal("preview lost the language", m.opts.ThemeName, m.opts.Theme.Language)
 	}
 	press(t, m, key(tea.KeyEscape)) // restore
 	if m.opts.ThemeName != original || m.opts.Theme.Language != i18n.English {
 		t.Fatal("restore lost the language", m.opts.Theme.Language)
 	}
-	typeText(t, m, "/theme")
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
 	if m.opts.Theme.Language != i18n.English || !strings.HasPrefix(m.toast.text, "Theme saved: ") {
 		t.Fatal("save", m.opts.Theme.Language, m.toast.text)

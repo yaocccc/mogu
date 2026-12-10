@@ -71,7 +71,7 @@ func TestThemeChangesKeepLanguage(t *testing.T) {
 	original := m.opts.ThemeName
 
 	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown))
-	if m.findPopup("theme") == nil || m.opts.ThemeName == original || m.opts.Theme.Language != i18n.English {
+	if m.top() != p || p.title != "Settings / Theme" || m.opts.ThemeName != original || m.opts.Theme.Language != i18n.English {
 		t.Fatal("preview lost the language", m.opts.ThemeName, m.opts.Theme.Language)
 	}
 	press(t, m, key(tea.KeyEscape))

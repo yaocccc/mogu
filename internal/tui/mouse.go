@@ -173,11 +173,15 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		return nil
 	}
 	row := y - g.y - g.optionY
-	if row >= 0 && row < g.rows {
+	stride := max(1, g.optionStride)
+	if row >= 0 && row < g.rows*stride && (g.optionRight == 0 || x-g.x < g.optionRight) {
 		vis := p.visible()
-		i := g.first + row
+		i := g.first + row/stride
 		if i < len(vis) {
 			p.moveTo(m, i)
+			if _, preview := p.stash.(*themePage); preview {
+				return nil // clicking a swatch previews; only confirmation saves
+			}
 			if p.quest != nil {
 				if p.quest.multi() {
 					m.questToggle(p)

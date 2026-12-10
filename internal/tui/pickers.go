@@ -6,7 +6,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -161,47 +160,6 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) {
 	p.help = m.tr("Enter open · Tab scope · F2/Ctrl+R rename · Del/Ctrl+D delete · Esc close", "Enter 打开 · Tab 范围 · F2/Ctrl+R 重命名 · Del/Ctrl+D 删除 · Esc 关闭")
 	p.moveTo(m, p.selected)
 }
-
-// ---- theme ----
-
-func (m *Model) openThemes() tea.Cmd {
-	original, originalName := m.opts.Theme, m.opts.ThemeName
-	p := newPopup(kindList, m.tr("Theme", "主题"))
-	p.tag = "theme"
-	for _, n := range config.ThemeNames() {
-		p.options = append(p.options, option{label: n, value: n, current: n == originalName})
-	}
-	p.selectValue(originalName)
-	p.help = m.tr("↑↓ preview · Enter save · Esc restore", "↑↓ 预览 · Enter 保存 · Esc 还原")
-	p.move = func(m *Model, p *popup) {
-		if o, ok := p.chosen(); ok {
-			if th, err := config.LoadTheme(o.value); err == nil {
-				m.applyTheme(th, o.value)
-			}
-		}
-	}
-	p.cancel = func(m *Model) tea.Cmd { m.applyTheme(original, originalName); return nil }
-	p.choose = func(m *Model, o option) tea.Cmd {
-		th, err := config.LoadTheme(o.value)
-		if err != nil {
-			m.fail(err.Error())
-			return nil
-		}
-		m.applyTheme(th, o.value)
-		if err = config.SaveTheme(o.value); err != nil {
-			m.fail(m.tr("Theme applied, but saving failed: ", "主题已应用，但保存失败：") + err.Error())
-		} else {
-			m.notice(m.tr("Theme saved: ", "主题已保存：") + o.value)
-		}
-		return nil
-	}
-	m.push(p)
-	return nil
-}
-
-// applyTheme previews, saves or restores a theme; the UI language stays (a
-// theme loaded from disk carries none).
-func (m *Model) applyTheme(th config.Theme, name string) { m.setTheme(th, name) }
 
 // ---- help ----
 

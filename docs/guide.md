@@ -224,11 +224,11 @@ A blank draft, or a loaded session without messages, shows the Dashboard; sendin
 
 History statistics cover **all projects on the daemon host** and use the daemon's local calendar day; the worktree card queries the directory selected by that client. All clients looking at the Dashboard share one background scan and one snapshot, refreshed at most about once a minute. A client unsubscribes when it switches to a conversation, hides every history widget or disconnects; once the last subscriber leaves, no new scans start. Viewing the Dashboard never starts Pi, creates sessions or calls a model. Any client holding the token can subscribe to these cross-project statistics, so do not hand the token to untrusted clients.
 
-`/dashboard` opens the local settings: `Enter` / `Space` toggles a widget, `[` moves it up and `]` down. Edit “Welcome message…” and save it with `Ctrl+S`; leave it empty to hide it. “Restore default layout” only resets widget order and visibility. Each device can have its own layout without changing what other clients receive.
+Choose **Dashboard** in `/setting` to preview a local layout. `Enter` or `Space` toggles a widget; `[` moves it up and `]` moves it down. In “Welcome message…”, `Ctrl+S` keeps the text in the draft; leave it blank to hide the heading. “Restore default layout” resets the draft’s widget order and visibility, not its welcome message. Back on the Dashboard page, choose **Apply and save** or press `Ctrl+S` to save all changes together. `Esc` discards the draft and returns to Settings. None of these preferences change what other clients receive.
 
 ### Sidebar
 
-On the left by default (change with `sidebarPosition` in `tui.json` or `/sidebar left|right`). From top to bottom:
+On the left by default (change with `sidebarPosition` in `tui.json` or **Sidebar position** in `/setting`). From top to bottom:
 
 - **Project header**: current project name and session count. Click it (or `/project`) to open the project list below: `↑↓` to select, `Enter` to switch, `→` or click `⋯` for pin/rename/delete, and the last row adds a project (name + path). Projects are stored in `projects.json` in the daemon's state directory; which project is selected is client state. At startup the client selects the project of its workspace: the one whose directory is the launch directory or its deepest parent (compared by whole path components, e.g. `/a/foo` does not contain `/a/foobar`; nothing is resolved on either machine), the most recently used one if several share that directory. The project's own directory is then used, also when you start in a subdirectory. With an address and no `--cwd`, this client's current directory is tried first and the daemon's default directory second; a local path is never registered on the daemon by itself. This selection belongs to this client: it does not mark the project as used or change other clients. If no project contains the directory, the main pane shows a "Set up a project" form for the launch directory (`--cwd`, the local directory, or the daemon's default with an address). `--continue` waits for this choice. While the list is open, a reorder from another client keeps the highlighted row and the `⋯` menu on the same project.
 - **RECENTS**: sessions of the current project, indented by branch. Working titles stay at normal brightness except for a dim band moving left to right; a static `?` marks sessions waiting for an answer; hover for details; sessions can be deleted here.
@@ -317,10 +317,7 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 | `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact the context |
 | `/abort` | Abort the current run |
-| `/setting` | One place for theme, sidebar position, Dashboard, language, message style and clicking files and links: `Enter` on the sidebar, language, message style or files-and-links row switches and saves it in place (files and links: open ↔ copy) (language: English ↔ 简体中文, applied at once) (message style: style1 → style2 → style3, applied at once), theme and Dashboard open their panels, `Esc` returns to the list (not Pi's `/settings`) |
-| `/theme` | Choose and save the UI theme |
-| `/dashboard` | Configure Dashboard widgets, order and welcome message |
-| `/sidebar [left\|right]` | Move the sidebar and save; without an argument, show/hide it |
+| `/setting` | Open client preferences (not Pi's `/settings`). Under **Theme**, browsing only previews colors; `Enter` applies and saves, `Esc` returns without applying. Under **Dashboard**, preview the layout and greeting; `Ctrl+S` applies both, `Esc` discards the draft. `Enter` on sidebar position, language, message style or link clicks switches and saves in place. |
 | `/help`, `/hotkeys` | Key and command reference |
 | `/quit` | Quit the client (the daemon and tasks keep running) |
 
@@ -347,9 +344,9 @@ Stored in the state directory of the client machine (default `~/.config/mogu/tui
 }
 ```
 
-- `theme`: built-in theme name, default `gradient-classic`; saved by `/theme`.
-- `sidebarPosition`: `left` (default) or `right`; any other value is reported at startup and treated as left. Saved by `/sidebar left|right`.
-- `dashboard`: ordered widget list; known widgets that are not listed are appended in default order. `dashboardWelcome` sets the welcome message, `""` hides it. Also editable with `/dashboard`.
+- `theme`: built-in theme name, default `gradient-classic`; saved under **Theme** in `/setting`.
+- `sidebarPosition`: `left` (default) or `right`; any other value is reported at startup and treated as left. Saved under **Sidebar position** in `/setting`.
+- `dashboard`: ordered widget list; known widgets that are not listed are appended in default order. `dashboardWelcome` sets the welcome message, `""` hides it. Also editable under **Dashboard** in `/setting`.
 - `language`: UI language, `en` or `zh`; saved by `/setting`. When it is missing or not one of these values, the client's locale decides: the first non-empty of `LC_ALL`, `LC_MESSAGES`, `LANG` selects Chinese if its language part is `zh` (such as `zh_CN.UTF-8`), otherwise English; with none set, English. The language only changes Mogu's own client UI text. Your messages, model replies, tool output, session and project names, notices from the daemon or Pi extensions (except the known facts the daemon sends with a `code`, such as auto-naming, context compaction, hidden sensitive files and Worker/Codex settings, whose wording follows the language while names, paths and reasons stay as sent), and Pi's own command descriptions are shown as they are.
 - `linkClick`: what clicking a file or link in a message does, `open` (default) or `copy`; any other value is reported at startup and treated as `open`. Saved by `/setting`.
 - `messageStyle`: message list style, `style1` (bordered messages; expanded tool results drop their boxes for a dim tree guide under the call row (`│` on each row, `└` on the last)), `style2` (default; minimal, no borders, soft theme-derived backgrounds on user messages and tool results) or `style3` (user messages use the selected session card’s background, while assistant replies use the terminal background; left markers show ownership: at the column edge for agent replies and beside the right-aligned bubble for your messages; expanded tool results use the same dim `│`/`└` guide as `style1`); any other value is reported at startup and treated as `style2`. Saved by `/setting`. In every style the messages and input box share a centered column: full width up to 110 cells, then 110 plus 80% of the extra pane width, capped at 180.

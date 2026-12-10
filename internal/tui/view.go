@@ -252,6 +252,9 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	}
 	g.x = max(0, (w-g.w)/2)
 	g.y = max(0, avail-g.h)
+	if p.tag == "setting" {
+		g.y /= 2 // center the preferences panel above the editor
+	}
 	overlay(rows, box, g.x, g.y, w)
 	m.lay.popup = g
 	if st, ok := p.stash.(*daemonMenu); ok {

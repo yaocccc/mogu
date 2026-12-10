@@ -84,12 +84,12 @@ func (m *Model) helpText() string {
 		"@ references files in the current session directory on the daemon host.\n"+
 		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover \"Close/Delete\"), tool cards, overlay options and the footer model; hover history and plan steps for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, Ctrl+C copies it again.\n"+
 		"Project list: ↑↓ select · Enter switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
-		"Dashboard (empty-session home): hover the heatmap for a day's turns; /dashboard toggles and orders widgets (Enter/Space toggle · [ ] move) and edits the greeting.",
+		"Dashboard (empty-session home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (Enter/Space toggle · [ ] move) and edits the greeting.",
 		"\n其余 /命令（扩展、提示词模板、技能）原样发送给 Pi；草稿与未运行的会话只补全内置命令。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
 			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停“关闭/删除”）、工具卡片、浮层选项、页脚模型；悬停历史与计划步骤看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，Ctrl+C 再次复制。\n"+
 			"项目列表：↑↓ 选择 · Enter 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
-			"Dashboard（空会话首页）：悬停热力图查看当天轮数；/dashboard 开关、排序组件（Enter/Space 开关 · [ ] 移动）并编辑欢迎语。"))
+			"Dashboard（空会话首页）：悬停热力图查看当天轮数；/setting → Dashboard 开关、排序组件（Enter/Space 开关 · [ ] 移动）并编辑欢迎语。"))
 	return b.String()
 }
 

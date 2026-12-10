@@ -65,9 +65,6 @@ func init() {
 		}},
 		{"abort", text{}, text{"Abort the current run", "中止当前运行"}, func(m *Model, _ string) tea.Cmd { return m.abort() }},
 		{"setting", text{}, text{"Settings: theme, sidebar position, Dashboard and language", "统一设置主题、侧栏位置、Dashboard 与语言"}, func(m *Model, _ string) tea.Cmd { return m.openSettings("") }},
-		{"theme", text{}, text{"Choose and save the UI theme", "选择并保存界面主题"}, func(m *Model, _ string) tea.Cmd { return m.openThemes() }},
-		{"dashboard", text{}, text{"Set the empty-session Dashboard widgets, order and greeting", "设置空会话 Dashboard 的组件、顺序与欢迎语"}, func(m *Model, _ string) tea.Cmd { return m.openDashboardSettings("") }},
-		{"sidebar", text{"[left|right]", "[left|right]"}, text{"Move the sidebar and save; without an argument, show/hide it", "切换侧栏位置并保存；无参数时显示/隐藏侧栏"}, func(m *Model, arg string) tea.Cmd { return m.sidebarCommand(arg) }},
 		{"help", text{}, text{"Key bindings and commands", "快捷键与命令速查"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"hotkeys", text{}, text{"Same as /help", "同 /help"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"quit", text{}, text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}, func(m *Model, _ string) tea.Cmd { return m.quit() }},
@@ -107,22 +104,14 @@ func (m *Model) abort() tea.Cmd {
 	return m.call(request{method: proto.MethodSessionAbort, session: m.sid()}, proto.SessionRef{Session: m.sid()})
 }
 
-// sidebarCommand moves the sidebar (and saves it in tui.json) or toggles it.
-func (m *Model) sidebarCommand(arg string) tea.Cmd {
-	switch strings.ToLower(arg) {
-	case "":
-		m.sideHidden = !m.sideHidden
-		return nil
-	case "left", "right":
-		m.opts.SidebarRight = strings.EqualFold(arg, "right")
-		m.side.tooltip = nil
-		if err := config.SaveSidebarPosition(strings.ToLower(arg)); err != nil {
-			m.fail(fmt.Sprintf(m.tr("Sidebar moved %s, but saving failed: ", "侧栏已移到 %s，但保存失败："), strings.ToLower(arg)) + err.Error())
-		} else {
-			m.notice(m.tr("Sidebar position saved: ", "侧栏位置已保存：") + strings.ToLower(arg))
-		}
-		return nil
+// sidebarCommand saves the position chosen in Settings.
+func (m *Model) sidebarCommand(position string) tea.Cmd {
+	m.opts.SidebarRight = position == "right"
+	m.side.tooltip = nil
+	if err := config.SaveSidebarPosition(position); err != nil {
+		m.fail(fmt.Sprintf(m.tr("Sidebar moved %s, but saving failed: ", "侧栏已移到 %s，但保存失败："), position) + err.Error())
+	} else {
+		m.notice(m.tr("Sidebar position saved: ", "侧栏位置已保存：") + position)
 	}
-	m.warn(m.tr("Usage: /sidebar left|right (no argument shows/hides it)", "用法：/sidebar left|right（无参数时显示/隐藏）"))
 	return nil
 }

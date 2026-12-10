@@ -327,10 +327,11 @@ func TestAssistantStatsFrozenAfterRun(t *testing.T) {
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
 
-func TestSidebarCommandMovesAndSaves(t *testing.T) {
+func TestSidebarSettingMovesAndSaves(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
-	typeText(t, m, "/sidebar right")
+	p := openSetting(t, m)
+	p.selectValue("sidebar")
 	press(t, m, key(tea.KeyEnter))
 	if !m.opts.SidebarRight || m.sideX() != m.width-m.lay.sideW {
 		t.Fatal("sidebar not moved right")
@@ -338,7 +339,6 @@ func TestSidebarCommandMovesAndSaves(t *testing.T) {
 	if p, err := config.SidebarPosition(); p != "right" || err != nil {
 		t.Fatal(p, err)
 	}
-	typeText(t, m, "/sidebar left")
 	press(t, m, key(tea.KeyEnter))
 	if p, _ := config.SidebarPosition(); m.opts.SidebarRight || m.sideX() != 0 || p != "left" {
 		t.Fatal("sidebar not moved left")

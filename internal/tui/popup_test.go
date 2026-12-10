@@ -332,22 +332,70 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 
 func TestThemePreviewSaveAndRestore(t *testing.T) {
 	m, _ := modelFixture(t)
-	original := m.opts.Theme
-	typeText(t, m, "/theme")
-	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
-	if m.opts.Theme == original {
-		t.Fatal("no preview")
+	m.setMessageStyle(config.MessageStyle3)
+	orig := m.opts.Theme
+	name := m.opts.ThemeName
+	if err := config.SaveTheme(name); err != nil {
+		t.Fatal(err)
 	}
+	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	disk := func() string {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	initial := disk()
+	p := openSetting(t, m)
+	press(t, m, key(tea.KeyEnter))
+	untouched := func() {
+		t.Helper()
+		if m.top() != p || len(m.modals) != 1 || m.opts.Theme != orig || m.opts.ThemeName != name || disk() != initial {
+			t.Fatal("preview changed applied preferences or popup")
+		}
+	}
+	a, _ := m.renderPopup(p, 100, 28)
+	press(t, m, key(tea.KeyDown))
+	untouched()
+	b, g := m.renderPopup(p, 100, 28)
+	// The first sample line contains only its colored border, not the candidate name.
+	sampleBorder := func(rows []string) string {
+		_, s, ok := strings.Cut(rows[g.optionY], " │ ")
+		if !ok {
+			t.Fatal("preview column missing")
+		}
+		return s
+	}
+	if !strings.Contains(sampleBorder(a), "\x1b[38;2;") || sampleBorder(a) == sampleBorder(b) {
+		t.Fatal("preview border did not change palette")
+	}
+	prev := p.selected
+	drain(t, m, m.wheel(tea.Mouse{Button: tea.MouseWheelDown}))
+	if p.selected == prev {
+		t.Fatal("wheel did not browse")
+	}
+	untouched()
+	drain(t, m, m.popupClick(p, g, 3, g.optionY+2))
+	if p.selected != 2 {
+		t.Fatal("click did not browse")
+	}
+	untouched()
+	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY))
+	if p.selected != 2 {
+		t.Fatal("sample click moved selection")
+	}
+	untouched()
 	press(t, m, key(tea.KeyEscape))
-	if m.opts.Theme != original {
-		t.Fatal("escape did not restore")
+	untouched()
+	if o, _ := p.chosen(); o.value != "theme" {
+		t.Fatal("cancel did not return to theme row")
 	}
-	typeText(t, m, "/theme")
-	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	dir, _ := os.LookupEnv(proto.EnvStateDir)
-	data, err := os.ReadFile(filepath.Join(dir, "tui.json"))
-	if err != nil || !strings.Contains(string(data), config.ThemeNames()[1]) || m.opts.ThemeName != config.ThemeNames()[1] {
-		t.Fatal(string(data), err)
+	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
+	candidate, _ := p.chosen()
+	press(t, m, key(tea.KeyEnter))
+	if m.top() != p || m.opts.ThemeName != candidate.value || config.ThemeName() != candidate.value || disk() == initial || m.opts.Theme.MessageStyle != config.MessageStyle3 {
+		t.Fatal("confirmation did not apply and persist selection independently of message style")
 	}
 }
 

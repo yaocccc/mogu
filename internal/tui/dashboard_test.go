@@ -403,6 +403,17 @@ func testDashboardHeatmapHover(t *testing.T, right bool) {
 	}
 }
 
+func enterDashboardPage(t *testing.T, m *Model) *popup {
+	t.Helper()
+	drain(t, m, m.openSettings("dashboard"))
+	p := m.top()
+	press(t, m, key(tea.KeyEnter))
+	if m.top() != p || p.tag != "setting" {
+		t.Fatal("Dashboard opened outside settings")
+	}
+	return p
+}
+
 func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	m, d := modelFixture(t)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
@@ -412,9 +423,8 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	syncDashboard(t, m)
-	drain(t, m, m.openDashboardSettings(""))
-	p := m.top()
-	if p == nil || p.tag != "dashboard" || len(p.options) != 11 || p.options[0].label != "[显示] 活动" {
+	p := enterDashboardPage(t, m)
+	if p == nil || p.tag != "setting" || len(p.options) != 12 || p.options[0].label != "[显示] 活动" {
 		t.Fatalf("settings %+v", p)
 	}
 	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
@@ -423,11 +433,13 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 		t.Fatal(p.options[0].label)
 	}
 	press(t, m, key(tea.KeyDown), key('['), key(']'), key('['))
-	layout, _ := config.DashboardPrefs()
-	if layout[0].ID != "today" || layout[1].ID != "activity" || !layout[1].Hidden {
-		t.Fatalf("saved layout %+v", layout)
+	draft := p.stash.(*dashboardPage)
+	if draft.layout[0].ID != "today" || draft.layout[1].ID != "activity" || !draft.layout[1].Hidden {
+		t.Fatalf("draft layout %+v", draft.layout)
 	}
-	mustNotContain(t, m, "■ 活动")
+	if layout, welcome := config.DashboardPrefs(); layout[0].ID != "activity" || layout[0].Hidden || welcome != nil || m.opts.Dashboard.Normalized()[0].Hidden {
+		t.Fatal("layout applied before confirmation")
+	}
 	var prefs map[string]json.RawMessage
 	data, _ := os.ReadFile(path)
 	if json.Unmarshal(data, &prefs) != nil || string(prefs["sidebarPosition"]) != `"right"` || string(prefs["custom"]) != "1" || prefs["keybindings"] == nil || string(prefs["theme"]) != `"gradient-classic"` {
@@ -445,25 +457,99 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	if m.top() != p {
 		t.Fatal("settings list not restored under the editor")
 	}
-	if _, w := config.DashboardPrefs(); w == nil || *w != "" {
-		t.Fatalf("welcome saved %v", w)
+	if _, w := config.DashboardPrefs(); w != nil || m.opts.DashboardWelcome != nil || draft.welcome == nil || *draft.welcome != "" {
+		t.Fatal("welcome edit did not stay in draft")
+	}
+	press(t, m, key('s', tea.ModCtrl))
+	layout, w := config.DashboardPrefs()
+	if w == nil || *w != "" || layout[0].ID != "today" || !layout[1].Hidden || !m.opts.Dashboard[1].Hidden || m.top() != p || p.stash != nil {
+		t.Fatalf("save %+v %v", layout, w)
 	}
 	m.modals = nil
+	mustNotContain(t, m, "■ 活动")
 	mustNotContain(t, m, render.DefaultDashboardWelcomeZh, "A quiet place to work.")
 	// Restore defaults keeps the welcome text.
-	drain(t, m, m.openDashboardSettings(dashboardRestoreID))
+	p = enterDashboardPage(t, m)
+	p.selectValue(dashboardRestoreID)
+	press(t, m, key(tea.KeyEnter))
+	p.selectValue(dashboardApplyID)
 	press(t, m, key(tea.KeyEnter))
 	if layout, w := config.DashboardPrefs(); layout[0].ID != "activity" || layout[0].Hidden || w == nil || *w != "" {
 		t.Fatalf("restore %+v %v", layout, w)
 	}
-	// Hiding every history widget releases the subscription.
-	layout = m.opts.Dashboard.Normalized()
-	for i := range layout {
-		layout[i].Hidden = layout[i].ID != "worktree"
+	// Hiding the history widgets releases the subscription only on apply.
+	p = enterDashboardPage(t, m)
+	for _, widget := range m.opts.Dashboard.Normalized() {
+		if widget.ID != "worktree" {
+			p.selectValue(widget.ID)
+			press(t, m, key(' '))
+		}
 	}
-	m.opts.Dashboard = layout
+	if cmd := m.ensureDashboard(); cmd != nil {
+		t.Fatal("layout preview requested a subscription change")
+	}
+	press(t, m, key('s', tea.ModCtrl))
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
+}
+
+func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
+	m, d := modelFixture(t)
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	syncDashboard(t, m)
+	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	original := []byte(`{"custom":1}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := enterDashboardPage(t, m)
+	rows, g := m.renderPopup(p, 100, 30)
+	if g.optionRight == 0 || !strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "布局预览") {
+		t.Fatal("missing preview")
+	}
+	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY))
+	if p.stash.(*dashboardPage).layout[0].Hidden {
+		t.Fatal("clicking preview toggled widget")
+	}
+	drain(t, m, m.popupClick(p, g, 3, g.optionY))
+	if !p.stash.(*dashboardPage).layout[0].Hidden {
+		t.Fatal("clicking row did not toggle")
+	}
+	rows, _ = m.renderPopup(p, 100, 30)
+	preview := strings.SplitN(ansi.Strip(rows[g.optionY+1]), " │ ", 2)
+	if len(preview) != 2 || !strings.Contains(preview[1], "今日") || strings.Contains(preview[1], "活动") {
+		t.Fatalf("preview not updated: %q", preview)
+	}
+	p.selectValue(dashboardWelcomeID)
+	press(t, m, key(tea.KeyEnter))
+	m.top().edit.SetValue("discard")
+	press(t, m, key(tea.KeyEscape))
+	if m.top() != p || p.stash.(*dashboardPage).welcome != nil {
+		t.Fatal("welcome cancel lost draft")
+	}
+	press(t, m, key(tea.KeyEscape))
+	data, _ := os.ReadFile(path)
+	if string(data) != string(original) || m.opts.Dashboard.Normalized()[0].Hidden || m.top() != p {
+		t.Fatal("cancel changed preferences")
+	}
+	press(t, m, key(tea.KeyEnter), key(' '))
+	if err := os.WriteFile(path, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	press(t, m, key('s', tea.ModCtrl))
+	data, _ = os.ReadFile(path)
+	if string(data) != "broken" || m.top() != p || !p.stash.(*dashboardPage).layout[0].Hidden || m.opts.Dashboard.Normalized()[0].Hidden {
+		t.Fatal("failed save applied or dropped draft")
+	}
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	press(t, m, key('s', tea.ModCtrl))
+	layout, w := config.DashboardPrefs()
+	data, _ = os.ReadFile(path)
+	if !layout[0].Hidden || w != nil || !strings.Contains(string(data), `"custom": 1`) {
+		t.Fatal("retry did not preserve default welcome and unrelated prefs")
+	}
 }
 
 func TestDashboardLayoutNeverOverflows(t *testing.T) {
@@ -493,7 +579,7 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 				}
 			}
 		}
-		drain(t, m, m.openDashboardSettings(""))
+		enterDashboardPage(t, m)
 		for _, s := range sizes {
 			checkGeometry(t, m, s[0], s[1])
 		}
