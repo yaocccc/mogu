@@ -2,12 +2,13 @@
 import { computed } from 'vue'
 import { language, t } from '@/lib/i18n'
 import type { Language } from '@/lib/i18n'
-import { setLanguage, setSidebarSide, ui } from '@/stores/ui'
+import { setLanguage, setShowThinking, setSidebarSide, ui } from '@/stores/ui'
 import Segmented from './Segmented.vue'
 import ThemePicker from './ThemePicker.vue'
 
 const lang = computed({ get: () => language.value, set: (v: Language) => setLanguage(v) })
 const side = computed({ get: () => ui.sidebarSide, set: (v: 'left' | 'right') => setSidebarSide(v) })
+const thinking = computed({ get: () => (ui.showThinking ? 'show' : 'hide'), set: (v: 'show' | 'hide') => setShowThinking(v === 'show') })
 </script>
 
 <template>
@@ -23,6 +24,16 @@ const side = computed({ get: () => ui.sidebarSide, set: (v: 'left' | 'right') =>
         :options="[
           { value: 'left', label: t('Left', '左侧') },
           { value: 'right', label: t('Right', '右侧') },
+        ]"
+      />
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2" data-testid="setting-thinking">
+      <span :title="t('Show the model\'s thinking in conversations (/thoughts)', '在对话中显示模型的思考过程（/thoughts）')">{{ t('Thinking process', '思考过程') }}</span>
+      <Segmented
+        v-model="thinking"
+        :options="[
+          { value: 'show', label: t('Show', '显示') },
+          { value: 'hide', label: t('Hide', '隐藏') },
         ]"
       />
     </div>

@@ -56,13 +56,13 @@ provide(TOOL_FOLD_KEY, fold)
         :data-failed="state.failed ? 'true' : undefined"
         @click="setExpanded(key, !open)"
       >
-        <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="13" class="text-dim" />
-        <Icon name="tool" :size="13" :class="state.failed ? 'text-danger' : 'text-muted'" />
-        <span class="shrink-0 font-medium">{{ t(items.length + ' calls', items.length + ' 次调用') }}</span>
-        <span class="min-w-0 flex-1 truncate font-mono text-dim">
+        <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="13" class="shrink-0 text-dim" />
+        <Icon name="tool" :size="13" class="shrink-0" :class="state.failed ? 'text-danger' : 'text-muted'" />
+        <span class="shrink-0 whitespace-nowrap font-medium">{{ t(items.length + ' calls', items.length + ' 次调用') }}</span>
+        <span class="min-w-0 flex-1 truncate font-mono text-dim" data-testid="tool-group-counts">
           <template v-for="([name, n], i) in counts" :key="name"><template v-if="i"> · </template>{{ n }} {{ name }}</template>
         </span>
-        <span v-if="state.failed" class="shrink-0 font-medium text-danger">{{ t(state.failed + ' failed', state.failed + ' 个失败') }}</span>
+        <span v-if="state.failed" class="shrink-0 whitespace-nowrap font-medium text-danger">{{ t(state.failed + ' failed', state.failed + ' 个失败') }}</span>
         <span v-if="tokenBadge(state.tokens)" class="hidden shrink-0 font-mono text-[11px] text-dim sm:inline">{{ tokenBadge(state.tokens) }}</span>
         <Spinner v-if="state.running" class="shrink-0 text-accent" />
         <Icon v-else-if="state.failed" name="alert" :size="13" class="shrink-0 text-danger" />

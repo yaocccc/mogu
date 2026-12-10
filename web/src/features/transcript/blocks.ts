@@ -10,6 +10,12 @@ import type { Item } from '@/protocol/types'
  * - system items (compaction and branch summaries) and any other role are
  *   blocks of their own.
  *
+ * With thinking hidden (LayoutOptions.thinking false) a turn has no thinking
+ * parts, and tool runs that only thinking separated (an assistant item with
+ * thinking but no text and no error) join one tool group. Visible text, an
+ * error or anything outside the turn still splits them. This only changes
+ * the display; the items are untouched.
+ *
  * buildBlocks reuses the previous Block objects (and their part objects)
  * when the items they cover are the same objects as before, so components
  * keep their props and only blocks whose items changed re-render.
@@ -32,6 +38,11 @@ export interface ToolsPart {
   items: Item[]
 }
 export type Part = TextPart | ThinkingPart | ToolsPart
+
+export interface LayoutOptions {
+  /** Show thinking (default). When false, thinking is dropped and tools separated only by it are merged. */
+  thinking?: boolean
+}
 
 export interface UserBlock {
   kind: 'user'
@@ -80,7 +91,13 @@ export function groupTools(items: Item[]): Item[][] {
   return items.length ? [items] : []
 }
 
-function partsOf(items: Item[]): Part[] {
+/** hasVisibleText: the item shows text or an error of its own (thinking aside). */
+function hasVisibleText(it: Item): boolean {
+  return it.role !== 'thinking' && !!(it.text?.trim() || it.error)
+}
+
+export function partsOf(items: Item[], opts: LayoutOptions = {}): Part[] {
+  const showThinking = opts.thinking !== false
   const parts: Part[] = []
   let i = 0
   while (i < items.length) {
@@ -88,14 +105,20 @@ function partsOf(items: Item[]): Part[] {
     if (isToolItem(it)) {
       let end = i
       while (end < items.length && isToolItem(items[end])) end++
-      for (const g of groupTools(items.slice(i, end))) parts.push({ kind: 'tools', key: 'tools:' + g[0].id, items: g })
+      const run = items.slice(i, end)
+      // Hidden thinking: join this run to the previous tool group when
+      // nothing visible came between them (the key, from the group's first
+      // call, stays the same while later calls join it).
+      const last = parts[parts.length - 1]
+      if (!showThinking && last?.kind === 'tools') last.items = [...last.items, ...run]
+      else for (const g of groupTools(run)) parts.push({ kind: 'tools', key: 'tools:' + g[0].id, items: g })
       i = end
       continue
     }
     i++
     const thinking = it.role === 'thinking' ? (it.text ?? it.thinking ?? '') : (it.thinking ?? '')
-    if (thinking.trim()) parts.push({ kind: 'thinking', key: 'thinking:' + it.id, item: it, text: thinking })
-    if (it.role !== 'thinking' && (it.text?.trim() || it.error)) parts.push({ kind: 'text', key: 'text:' + it.id, item: it })
+    if (showThinking && thinking.trim()) parts.push({ kind: 'thinking', key: 'thinking:' + it.id, item: it, text: thinking })
+    if (hasVisibleText(it)) parts.push({ kind: 'text', key: 'text:' + it.id, item: it })
   }
   return parts
 }
@@ -113,15 +136,19 @@ function samePart(a: Part, b: Part): boolean {
   return a.item === (b as TextPart).item
 }
 
-export type BlockCache = Map<string, Block>
+export type BlockCache = Map<string, Block> & { thinking?: boolean }
 
 /**
  * buildBlocks lays out items. Pass the cache returned by the previous call
- * (it is replaced, not mutated) to reuse unchanged blocks.
+ * (it is replaced, not mutated) to reuse unchanged blocks; a cache made with
+ * other options is ignored.
  */
-export function buildBlocks(items: readonly Item[], prev?: BlockCache): { blocks: Block[]; cache: BlockCache } {
+export function buildBlocks(items: readonly Item[], prev?: BlockCache, opts: LayoutOptions = {}): { blocks: Block[]; cache: BlockCache } {
+  const showThinking = opts.thinking !== false
+  if (prev && (prev.thinking ?? true) !== showThinking) prev = undefined
   const blocks: Block[] = []
   const cache: BlockCache = new Map()
+  cache.thinking = showThinking
   const keep = <B extends Block>(b: B, same: (old: B) => boolean): B => {
     const old = prev?.get(b.key) as B | undefined
     const out = old && old.kind === b.kind && same(old) ? old : b
@@ -142,7 +169,7 @@ export function buildBlocks(items: readonly Item[], prev?: BlockCache): { blocks
         keep(old, () => true)
         continue
       }
-      const parts = partsOf(run)
+      const parts = partsOf(run, opts)
       // Reuse unchanged parts so their components keep their props.
       if (old && old.kind === 'turn') {
         const byKey = new Map(old.parts.map((p) => [p.key, p]))

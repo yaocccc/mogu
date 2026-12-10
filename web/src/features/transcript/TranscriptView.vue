@@ -4,6 +4,7 @@ import { COLUMN_CLASS, GUTTER_VAR, type TranscriptProps } from '@/ext'
 import { activeTab, tabBySession, tabMeta } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { Icon, Region } from '@/ui'
+import { ui } from '@/stores/ui'
 import { buildBlocks, type Block, type BlockCache } from './blocks'
 import { recordRun, runStatsFor } from './stats'
 import UserMessage from './UserMessage.vue'
@@ -32,7 +33,7 @@ const pending = computed(() => tab.value?.pending ?? '')
 
 let cache: BlockCache | undefined
 const blocks = computed<Block[]>(() => {
-  const r = buildBlocks(props.items ?? [], cache)
+  const r = buildBlocks(props.items ?? [], cache, { thinking: ui.showThinking })
   cache = r.cache
   return r.blocks
 })
@@ -162,6 +163,33 @@ function snapshot() {
   const found = firstInView(top)
   anchor = found ? { el: found, top: found.getBoundingClientRect().top - top } : null
 }
+
+// Showing or hiding thinking (/thoughts) removes elements above and inside
+// the view. Keep the text on screen still: when the anchor sits in a
+// thinking block that is about to go, anchor on what follows it instead,
+// at the place the thinking block started.
+watch(
+  () => ui.showThinking,
+  () => {
+    snapshot()
+    const el = scroller.value
+    const think = anchor?.el.closest('[data-role="thinking"]')
+    if (!el || !anchor || !think) return
+    let next: Element | null = null
+    for (let cur: Element | null = think; cur && cur !== content.value && !next; cur = cur.parentElement) {
+      let sib = cur.nextElementSibling
+      while (sib?.matches('[data-role="thinking"]')) sib = sib.nextElementSibling
+      next = sib
+    }
+    if (next) anchor = { el: next, top: think.getBoundingClientRect().top - el.getBoundingClientRect().top }
+  },
+  { flush: 'pre' },
+)
+watch(
+  () => ui.showThinking,
+  () => nextTick(() => (following.value ? toBottom() : restore())),
+  { flush: 'post' },
+)
 
 /** After content changed height: put the anchor back where it was. */
 function restore() {

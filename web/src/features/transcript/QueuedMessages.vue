@@ -26,8 +26,8 @@ function takeBack() {
 <template>
   <div v-if="queued.length" class="mb-5 flex flex-col items-end gap-1" data-testid="queued">
     <div class="mb-0.5 flex items-center gap-1.5 pr-1 text-[11px] text-dim">
-      <Icon name="clock" :size="12" />
-      <span data-testid="queued-label">{{ t('Queued', '排队中') }}<template v-if="queued.length > 1"> · {{ queued.length }}</template></span>
+      <Icon name="clock" :size="12" class="shrink-0" />
+      <span class="whitespace-nowrap" data-testid="queued-label">{{ t('Queued', '排队中') }}<template v-if="queued.length > 1"> · {{ queued.length }}</template></span>
       <template v-if="canTakeBack">
         <span aria-hidden="true">·</span>
         <button

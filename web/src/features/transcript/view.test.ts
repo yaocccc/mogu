@@ -107,6 +107,38 @@ describe('TranscriptView', () => {
     expect(w.findAll('[data-stub]')).toHaveLength(0)
   })
 
+  it('hides thinking and merges the calls it separated when /thoughts is off', async () => {
+    const items: Item[] = [
+      { id: 'u/0', role: 'user', text: 'go' },
+      { id: 'a/1', role: 'assistant', thinking: 'THINK_ONE', messageIndex: 1 },
+      { id: 'tool:1', role: 'tool', toolName: 'read', messageIndex: 1, hasResult: true },
+      { id: 'a/2', role: 'assistant', thinking: 'THINK_TWO', messageIndex: 2 },
+      { id: 'tool:2', role: 'tool', toolName: 'bash', messageIndex: 2, hasResult: true },
+      { id: 'a/3', role: 'assistant', thinking: 'THINK_STREAM', messageIndex: 3, running: true },
+    ]
+    try {
+      const w = view(items)
+      expect(w.findAll('[data-role="thinking"]')).toHaveLength(3)
+      expect(w.findAll('[data-testid="tool-group"]').map((g) => g.attributes('data-count'))).toEqual(['1', '1'])
+      ui.showThinking = false
+      await nextTick()
+      expect(w.findAll('[data-role="thinking"]')).toHaveLength(0)
+      expect(w.text()).not.toContain('THINK_')
+      expect(w.text()).not.toContain('Thinking')
+      const groups = w.findAll('[data-testid="tool-group"]')
+      expect(groups.map((g) => g.attributes('data-count'))).toEqual(['2'])
+      expect(groups[0].text()).toContain('2 calls')
+      // A turn with nothing visible left takes no room.
+      const only = view([{ id: 'u/1', role: 'user', text: 'hi' }, { id: 'a/9', role: 'assistant', thinking: 'only thinking', running: true }])
+      expect(only.find('[data-role="assistant"]').exists()).toBe(false)
+      ui.showThinking = true
+      await nextTick()
+      expect(only.find('[data-role="thinking"]').exists()).toBe(true)
+    } finally {
+      ui.showThinking = true
+    }
+  })
+
   it('folds thinking and shows its latest line while it streams', async () => {
     const w = view([{ id: 'th/0', role: 'assistant', thinking: 'first idea\nsecond idea', running: true }])
     expect(w.find('[data-testid="thinking-text"]').exists()).toBe(false)

@@ -79,14 +79,14 @@ const statusTitle = computed(() => {
         data-testid="tool-toggle"
         @click="fold.toggle"
       >
-        <Icon :name="fold.open.value ? 'chevron-down' : 'chevron-right'" :size="13" class="text-dim" />
-        <Icon :name="icon" :size="14" :class="status === 'error' ? 'text-danger' : 'text-muted'" />
-        <span class="shrink-0 font-mono text-[13px] font-medium" :class="status === 'error' && 'text-danger'">{{ item.toolName || t('tool', '工具') }}</span>
+        <Icon :name="fold.open.value ? 'chevron-down' : 'chevron-right'" :size="13" class="shrink-0 text-dim" />
+        <Icon :name="icon" :size="14" class="shrink-0" :class="status === 'error' ? 'text-danger' : 'text-muted'" />
+        <span class="shrink-0 whitespace-nowrap font-mono text-[13px] font-medium" :class="status === 'error' && 'text-danger'">{{ item.toolName || t('tool', '工具') }}</span>
         <span v-if="summary" class="min-w-0 flex-1 truncate font-mono text-xs text-muted" :title="summary">{{ summary }}</span>
         <span v-else class="flex-1" />
       </button>
       <span v-if="meta" class="hidden shrink-0 font-mono text-[11px] text-dim tabular-nums sm:inline">{{ meta }}</span>
-      <span v-if="status === 'error'" class="shrink-0 text-[11px] font-medium text-danger" data-testid="tool-failed">{{ t('Failed', '失败') }}</span>
+      <span v-if="status === 'error'" class="shrink-0 whitespace-nowrap text-[11px] font-medium text-danger" data-testid="tool-failed">{{ t('Failed', '失败') }}</span>
       <span class="flex w-4 shrink-0 justify-center" :title="statusTitle" data-testid="tool-status">
         <Spinner v-if="status === 'running'" class="text-accent" />
         <Icon v-else-if="status === 'error'" name="alert" :size="14" class="text-danger" />
@@ -99,7 +99,7 @@ const statusTitle = computed(() => {
         data-testid="tool-view"
         @click="view"
       >
-        <span class="hidden sm:inline">{{ t('View', '查看') }}</span>
+        <span class="hidden whitespace-nowrap sm:inline">{{ t('View', '查看') }}</span>
         <Icon name="external" :size="12" />
       </button>
     </div>

@@ -31,7 +31,7 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
 </script>
 
 <template>
-  <div v-if="block.parts.length" class="group mb-3" data-role="assistant" :data-id="block.key" @click="tap">
+  <div v-if="block.parts.length || stats" class="group mb-3" data-role="assistant" :data-id="block.key" @click="tap">
     <template v-for="part in block.parts" :key="part.key">
       <ThinkingBlock v-if="part.kind === 'thinking'" :part="part" />
       <ToolGroup v-else-if="part.kind === 'tools'" :id="part.key" :items="part.items" :tab="tab" :session="session" :readonly="readonly" />

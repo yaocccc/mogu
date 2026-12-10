@@ -77,7 +77,13 @@ a daemon that cannot be reached.
   state; follows the end until you scroll up ("Latest" brings you back). The
   run state ("Working… 3s", or the last run's statistics) sits right above
   the input and does not scroll with the messages; the messages and the input
-  share one column, so their edges line up.
+  share one column, so their edges line up. `/thoughts [on|off]` (or the
+  "Thinking process" setting) hides the model's thinking in every
+  transcript, Worker recordings included; it is a global preference, shown by
+  default. While hidden, tool calls that only thinking separated (in one run,
+  with no visible text, error, user message or summary between them) form one
+  group; the group keeps the key of its first call, so folding choices
+  survive. It is not `/thinking`, which sets the model's thinking level.
 - **Input**: one draft per tab (kept across reloads), `/` commands (Mogu's and
   the session's), `@` files (also in a draft, by its directory), steering
   while a run is busy (Enter always steers), queued messages with "take back", Stop,
@@ -183,13 +189,13 @@ it. A feature only uses `src/ext`, `src/stores`, `src/ui`, `src/lib` and
 | Folder | Provides | Commands |
 | --- | --- | --- |
 | `sidebar` | projects, New session, open tabs, RECENTS, resume, rename/delete, Todo, plan usage | `/project`, `/resume`, `/name`, `/delete`, `/sidebar` |
-| `transcript` | `TranscriptView` (region `transcript`), messages, tool groups, images, Copy action, run state above the composer | |
+| `transcript` | `TranscriptView` (region `transcript`), messages, tool groups, images, Copy action, run state above the composer | `/thoughts` |
 | `tools` | cards and the details page of bash, read, edit, write, codemode and the generic `*` | |
 | `composer` | input, completion, steering, queue, images, footer, model panel | `/new`, `/close`, `/abort`, `/compact`, `/model`, `/thinking` |
 | `dialogs` | inline extension dialogs and questionnaire (region `transcript.after`), time limits, hint for other sessions | |
 | `notices` | toasts, localized `session.notify`, statuses and widgets | |
 | `dashboard` | home view of empty tabs, its settings section, help | `/dashboard`, `/help` |
-| `settings` | settings dialog: language, theme, sidebar, connection | `/setting`, `/theme`, `/language` |
+| `settings` | settings dialog: language, sidebar, thinking process, theme, connection | `/setting`, `/theme`, `/language` |
 | `inspector` | details pane frame; cards and pages of ask_question, update_plan and the web tools | |
 | `worker` | Worker batch card, task conversation page, brief fallback | |
 | `fork` | "Fork from here", turn picker | `/fork` |
@@ -376,7 +382,7 @@ Mogu 的浏览器客户端，使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vit
 - **运行**：`npm ci`，`npm run dev`（http://127.0.0.1:5174），`npm run build` 先做类型检查再生成静态站点。连接时填写 daemon 地址（默认 `ws://127.0.0.1:8765/ws`）和 token（`~/.config/mogu/token`）；也可以打开 `#url=…&token=…`，片段读取后会立即从地址栏移除。
 - **多个 daemon**：可保存多个 daemon，一次连接一个。点击侧栏左下角打开切换面板：列出名称、`host:port`、在线状态（离线、token 无效、协议不兼容、需要 token、被浏览器拦截）和运行中的会话数（`?` 表示等待应答），当前项另显示 mogud 版本、协议、主机和运行时长；可新建、编辑（名称、地址、token、是否记住）和移除。保存前先试连，连不上时可“仍然保存”。切换时保存当前 daemon 的标签和草稿、清空属于它的状态，再恢复目标 daemon 自己的标签、草稿和项目；离开的 daemon 上的任务照常运行。面板打开且页面可见时，约每 10 秒用独立的短连接（`daemon.info`、`sessions.live`，随即关闭）检测其他 daemon。刷新后回到上次的 daemon。命令 `/daemon [名称]`。列表存 localStorage（`mogu.web.v1:daemons`，不含 token）。
 - **安全**：token 等同于 daemon 用户的全部权限，只在本机、SSH 隧道或 TLS 反向代理之后使用。token 默认只保存在当前标签页（sessionStorage），勾选“记住”才写入 localStorage；它不会出现在页面、地址栏或应用自己的控制台输出中（WebSocket 连接失败时，Chrome 自己会在开发者控制台打印带 `?token=` 的地址，这是浏览器 WebSocket 只能这样认证所致）。`https` 页面不能连接其他主机的 `ws://`，请改用 `wss://`。页面启用严格的 CSP（只加载自身脚本、无内联脚本、不加载远程图片和字体）；除了加载页面本身和 daemon 的 WebSocket，只在连接失败后请求 daemon 无需认证的 `/healthz`（不带 token 和 cookie，不读取响应），用来区分 token 被拒和连不上。
-- **功能**：连接与自动重连（daemon 重启后按文件重新打开已保存的会话）；项目（按最近使用排序、置顶、目录补全）、已打开会话、带分支缩进和运行状态的 RECENTS（运行中的标题有一道暗带扫过，等待应答显示 `?`）、Todo、套餐用量（只显示剩余额度已知的套餐）；侧栏可左右切换、宽屏可隐藏、手机上为抽屉，侧栏和详情面板可拖动调宽；流式 Markdown、代码高亮、工具卡片与分组、Worker、图片和每轮统计；每个标签独立草稿、`/` 命令与 `@` 文件补全（草稿也可按目录补全）、引导与 follow-up、排队与取回、图片附件、模型/思考档位/Fastmode 面板；运行状态行固定在输入框上方、不随消息滚动，消息列与输入框等宽对齐；扩展对话与问卷以卡片形式显示在该会话消息列表末尾（不弹窗，可以先不回答、切到别的会话，回来时已选和已输入的内容仍在；断线时禁用）；详情面板与 Worker 子会话（只读、实时、读不到时显示简要页，内嵌工具详情可返回）；从此轮 fork；Dashboard；设置（语言、主题、侧栏、Dashboard、连接，可预览并取消）。
+- **功能**：连接与自动重连（daemon 重启后按文件重新打开已保存的会话）；项目（按最近使用排序、置顶、目录补全）、已打开会话、带分支缩进和运行状态的 RECENTS（运行中的标题有一道暗带扫过，等待应答显示 `?`）、Todo、套餐用量（只显示剩余额度已知的套餐）；侧栏可左右切换、宽屏可隐藏、手机上为抽屉，侧栏和详情面板可拖动调宽；流式 Markdown、代码高亮、工具卡片与分组、Worker、图片和每轮统计；每个标签独立草稿、`/` 命令与 `@` 文件补全（草稿也可按目录补全）、引导与 follow-up、排队与取回、图片附件、模型/思考档位/Fastmode 面板；运行状态行固定在输入框上方、不随消息滚动，消息列与输入框等宽对齐；`/thoughts [on|off]`（或设置里的“思考过程”）在所有对话（包括 Worker 子会话）中显示或隐藏模型的思考过程，是全局偏好，默认显示；隐藏时，同一轮里只隔着思考（中间没有可见正文、错误、用户消息或摘要）的工具调用合并为一组，分组沿用第一次调用的标识，折叠选择不会丢失；它不同于设置模型思考档位的 `/thinking`；扩展对话与问卷以卡片形式显示在该会话消息列表末尾（不弹窗，可以先不回答、切到别的会话，回来时已选和已输入的内容仍在；断线时禁用）；详情面板与 Worker 子会话（只读、实时、读不到时显示简要页，内嵌工具详情可返回）；从此轮 fork；Dashboard；设置（语言、侧栏、思考过程、主题、Dashboard、连接，可预览并取消）。
 - **与终端客户端的差异**：键位按浏览器习惯（Enter 发送、Shift+Enter 或 Ctrl+J 换行、忙时 Enter 即引导（steer）、Esc 中止或关闭弹层、Alt+↑ 取回）；复制用浏览器剪贴板和原生选择，不用 OSC 52；Markdown 链接在新标签打开，不用 `$EDITOR` 打开文件；滚动和文字选择使用浏览器原生方式；没有内嵌终端。
 - **测试**：`npm test`（`tests/**` 与 `src/**` 下的全部单元、契约和安全测试）、`npx vue-tsc --noEmit`、`npm run e2e`（真实 Chromium + 沙箱 mogud + 带 Worker 桥的假 Pi，不下载浏览器，截图在 `$MOGU_E2E/shots`；`e2e/journey.spec.mjs` 在桌面、平板、手机和明暗主题下走完全部功能，并覆盖第二个页面和 daemon 重启）。
 - **约定**：功能目录 `src/features/<名>/` 只通过 `src/ext`、`src/stores`、`src/ui`、`src/lib`、`src/protocol` 交互，不互相引用；共用的纯函数放 `src/lib`，组件放 `src/ui`。界面文案用 `t(英文, 中文)`；用户输入、模型回复、工具原文、路径、命令和协议值不翻译。`v-html` 只能绑定 `src/lib/markdown.ts` 的消毒结果，由 `tests/security.test.ts` 守护。

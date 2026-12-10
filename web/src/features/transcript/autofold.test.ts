@@ -85,6 +85,22 @@ describe('tool cards open by themselves', () => {
     expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(false)
   })
 
+  it('still opens a merged group while an edit in it runs', async () => {
+    // With thinking hidden, calls of several messages form one group.
+    const items: Item[] = [
+      { id: 'm1', role: 'tool', toolName: 'read', messageIndex: 1, hasResult: true },
+      { id: 'm2', role: 'tool', toolName: 'bash', messageIndex: 2, hasResult: true },
+      { id: 'm3', role: 'tool', toolName: 'edit', messageIndex: 3, running: true },
+    ]
+    group(items)
+    expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(true)
+    expect(auto('m3')).toBe('true')
+    await w!.setProps({ items: [items[0], items[1], { ...items[2], running: false, hasResult: true }] })
+    vi.advanceTimersByTime(AUTO_CLOSE_MS + 1)
+    await nextTick()
+    expect(w!.find('[data-testid="tool-group-body"]').exists()).toBe(false)
+  })
+
   it('keeps a fold choice made while the call runs', async () => {
     const items: Item[] = [
       { id: 'r2', role: 'tool', toolName: 'read', messageIndex: 1, hasResult: true },

@@ -29,7 +29,9 @@ describe('settings preview', () => {
     ui.setLanguage('zh')
     ui.setTheme('dark')
     ui.setSidebarSide('right')
+    ui.setShowThinking(false)
     expect(prefs.loadPref('language', null)).toBe('zh')
+    expect(prefs.loadPref('showThinking', null)).toBe(false)
     expect(document.documentElement.dataset.theme).toBe('dark')
     p.cancel()
     expect(i18n.language.value).toBe('en')
@@ -38,6 +40,8 @@ describe('settings preview', () => {
     expect(prefs.loadPref('language', null)).toBe('en')
     expect(prefs.loadPref('theme', null)).toBe('light')
     expect(prefs.loadPref('sidebarSide', null)).toBe('left')
+    expect(ui.ui.showThinking).toBe(true)
+    expect(prefs.loadPref('showThinking', null)).toBe(true)
     expect(restored).toBe(1)
     p.cancel() // only once
     expect(restored).toBe(1)

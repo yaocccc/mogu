@@ -47,6 +47,8 @@ export const ui = reactive({
   /** Wide screens: the sidebar column is hidden (saved). */
   sidebarHidden: false,
   sidebarWidth: 288,
+  /** Show the model's thinking in transcripts (saved; /thoughts). */
+  showThinking: true,
   inspectorWidth: 440,
   /** Narrow screens: the sidebar drawer is open. */
   drawerOpen: false,
@@ -115,6 +117,12 @@ export function setSidebarHidden(hidden: boolean): void {
   savePref('sidebarHidden', hidden)
 }
 
+/** setShowThinking shows or hides thinking in every transcript (saved). */
+export function setShowThinking(show: boolean): void {
+  ui.showThinking = show
+  savePref('showThinking', show)
+}
+
 /** loadUIPrefs reads saved presentation preferences (call once at start). */
 export function loadUIPrefs(): void {
   const l = loadPref<unknown>('language', null)
@@ -126,6 +134,7 @@ export function loadUIPrefs(): void {
   ui.systemDark = isThemeId(sys?.dark) && themeInfo(sys.dark)?.dark === true ? sys.dark : 'dark'
   ui.sidebarSide = loadPref<unknown>('sidebarSide', 'left') === 'right' ? 'right' : 'left'
   ui.sidebarHidden = loadPref<unknown>('sidebarHidden', false) === true
+  ui.showThinking = loadPref<unknown>('showThinking', true) !== false
   const sw = Number(loadPref('sidebarWidth', 288))
   ui.sidebarWidth = Number.isFinite(sw) ? Math.min(520, Math.max(220, sw)) : 288
   const iw = Number(loadPref('inspectorWidth', 440))

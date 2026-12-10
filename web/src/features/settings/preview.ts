@@ -1,5 +1,5 @@
 import { language, type Language } from '@/lib/i18n'
-import { setLanguage, setSidebarSide, setSystemThemes, setTheme, ui, type ThemeName } from '@/stores/ui'
+import { setLanguage, setShowThinking, setSidebarSide, setSystemThemes, setTheme, ui, type ThemeName } from '@/stores/ui'
 import { findTheme } from '@/styles/themes'
 
 /**
@@ -18,12 +18,13 @@ export interface SettingsPreview {
 }
 
 export function startPreview(): SettingsPreview {
-  const before: { language: Language; theme: ThemeName; systemLight: string; systemDark: string; side: 'left' | 'right' } = {
+  const before: { language: Language; theme: ThemeName; systemLight: string; systemDark: string; side: 'left' | 'right'; thinking: boolean } = {
     language: language.value,
     theme: ui.theme,
     systemLight: ui.systemLight,
     systemDark: ui.systemDark,
     side: ui.sidebarSide,
+    thinking: ui.showThinking,
   }
   const restores: (() => void)[] = []
   let settled = false
@@ -45,6 +46,7 @@ export function startPreview(): SettingsPreview {
       if (ui.systemLight !== before.systemLight || ui.systemDark !== before.systemDark) setSystemThemes(before.systemLight, before.systemDark)
       if (ui.theme !== before.theme) setTheme(before.theme)
       if (ui.sidebarSide !== before.side) setSidebarSide(before.side)
+      if (ui.showThinking !== before.thinking) setShowThinking(before.thinking)
     },
     commit() {
       settled = true

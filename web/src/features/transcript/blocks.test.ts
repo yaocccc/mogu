@@ -1,10 +1,85 @@
 import { describe, expect, it } from 'vitest'
 import type { Item } from '@/protocol/types'
-import { buildBlocks, groupState, groupTools, toolCounts, type TurnBlock } from './blocks'
+import { buildBlocks, groupState, groupTools, partsOf, toolCounts, type TurnBlock } from './blocks'
 
 const user = (id: string, text = id): Item => ({ id, role: 'user', text })
 const reply = (id: string, text = id, mi = 0): Item => ({ id, role: 'assistant', text, messageIndex: mi })
 const tool = (id: string, name: string, mi: number, over: Partial<Item> = {}): Item => ({ id, role: 'tool', toolName: name, messageIndex: mi, ...over })
+
+const think = (id: string, text = 'hmm ' + id, over: Partial<Item> = {}): Item => ({ id, role: 'assistant', thinking: text, ...over })
+const groupsOf = (b: TurnBlock) => b.parts.map((p) => (p.kind === 'tools' ? p.key + '=' + p.items.map((i) => i.id).join(',') : p.kind))
+
+describe('hidden thinking', () => {
+  // Several assistant messages of one run: thinking, a call, thinking, more calls.
+  const run: Item[] = [
+    user('u1'),
+    think('a1'),
+    tool('t1', 'read', 1),
+    think('a2'),
+    tool('t2', 'bash', 2),
+    tool('t3', 'read', 3),
+    { id: 'th', role: 'thinking', text: 'a thinking-role item' },
+    tool('t4', 'edit', 4),
+  ]
+
+  it('groups calls by message while thinking is shown', () => {
+    const turn = buildBlocks(run).blocks[1] as TurnBlock
+    expect(groupsOf(turn)).toEqual(['thinking', 'tools:t1=t1', 'thinking', 'tools:t2=t2,t3', 'thinking', 'tools:t4=t4'])
+  })
+
+  it('drops thinking and joins the calls it separated into one group', () => {
+    const turn = buildBlocks(run, undefined, { thinking: false }).blocks[1] as TurnBlock
+    expect(groupsOf(turn)).toEqual(['tools:t1=t1,t2,t3,t4'])
+    // The data is untouched.
+    expect(turn.items.map((i) => i.id)).toEqual(['a1', 't1', 'a2', 't2', 't3', 'th', 't4'])
+  })
+
+  it('splits merged calls at visible text, an error, a user message or a summary', () => {
+    const items: Item[] = [
+      think('a1'),
+      tool('t1', 'read', 1),
+      { id: 'a2', role: 'assistant', thinking: 'x', text: 'Visible reply', messageIndex: 2 },
+      tool('t2', 'read', 2),
+      think('a3'),
+      tool('t3', 'bash', 3),
+      { id: 'a4', role: 'assistant', error: true, messageIndex: 4 },
+      tool('t4', 'read', 4),
+      user('u2'),
+      think('a5'),
+      tool('t5', 'read', 5),
+      { id: 's', role: 'compaction', text: 'Context compacted' },
+      tool('t6', 'read', 6),
+    ]
+    const { blocks } = buildBlocks(items, undefined, { thinking: false })
+    expect(blocks.map((b) => b.kind)).toEqual(['turn', 'user', 'turn', 'system', 'turn'])
+    expect(groupsOf(blocks[0] as TurnBlock)).toEqual(['tools:t1=t1', 'text', 'tools:t2=t2,t3', 'text', 'tools:t4=t4'])
+    expect(groupsOf(blocks[2] as TurnBlock)).toEqual(['tools:t5=t5'])
+    expect(groupsOf(blocks[4] as TurnBlock)).toEqual(['tools:t6=t6'])
+  })
+
+  it('leaves a message with only thinking out', () => {
+    const { blocks } = buildBlocks([user('u'), think('a1'), { id: 'th', role: 'thinking', text: 'more' }], undefined, { thinking: false })
+    expect((blocks[1] as TurnBlock).parts).toEqual([])
+    expect(partsOf([think('x', 'idea', { text: '' })], { thinking: false })).toEqual([])
+  })
+
+  it('keeps the merged group key while calls stream in, and reuses blocks only under the same option', () => {
+    const items: Item[] = [user('u'), think('a1'), tool('t1', 'read', 1, { hasResult: true })]
+    const one = buildBlocks(items, undefined, { thinking: false })
+    expect(groupsOf(one.blocks[1] as TurnBlock)).toEqual(['tools:t1=t1'])
+    const more = [...items, think('a2'), tool('t2', 'edit', 2, { running: true })]
+    const two = buildBlocks(more, one.cache, { thinking: false })
+    expect(groupsOf(two.blocks[1] as TurnBlock)).toEqual(['tools:t1=t1,t2'])
+    const three = buildBlocks([...more, think('a3'), tool('t3', 'bash', 3)], two.cache, { thinking: false })
+    expect(groupsOf(three.blocks[1] as TurnBlock)).toEqual(['tools:t1=t1,t2,t3'])
+    // Unchanged items under the same option: the very same block.
+    expect(buildBlocks(items, one.cache, { thinking: false }).blocks[1]).toBe(one.blocks[1])
+    // Switching the option lays the turn out again (the first group keeps its key).
+    const shown = buildBlocks(items, one.cache)
+    expect(shown.blocks[1]).not.toBe(one.blocks[1])
+    expect(groupsOf(shown.blocks[1] as TurnBlock)).toEqual(['thinking', 'tools:t1=t1'])
+  })
+})
 
 describe('buildBlocks', () => {
   it('lays out users, turns, summaries and unknown roles', () => {
