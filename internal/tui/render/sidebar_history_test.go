@@ -221,13 +221,41 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 	}
 }
 
+func TestSidebarWorkingTitleSweep(t *testing.T) {
+	const accent = "180;140;250"
+	const title = "修复 👩‍💻 café 登录"
+	for _, width := range []int{1, 7, 12, 30} {
+		row := func(state string, frame int) string { return sidebarHistoryRow(title, width, 2, state, frame, accent) }
+		idle := ansi.Strip(row("", 0))
+		for frame := 0; frame < 40; frame++ {
+			if got := ansi.Strip(row("working", frame)); got != idle {
+				t.Fatalf("width %d frame %d shifted title: %q != %q", width, frame, got, idle)
+			}
+			if row("input", frame) != row("input", 0) {
+				t.Fatal("waiting marker animated")
+			}
+		}
+	}
+	first := sidebarHistoryRow(title, 30, 2, "working", 0, accent)
+	later := sidebarHistoryRow(title, 30, 2, "working", 9, accent)
+	if first == later || !strings.Contains(first, workbenchStyle("修", accent, false)) {
+		t.Fatal("highlight did not move from the start of the title")
+	}
+	if rest := sidebarHistoryRow(title, 30, 2, "working", 20, accent); strings.Contains(rest, accent) {
+		t.Fatal("highlight did not pause")
+	}
+	if waiting := ansi.Strip(sidebarHistoryRow(title, 30, 2, "input", 0, accent)); !strings.HasPrefix(waiting, "◆ ") {
+		t.Fatal("waiting diamond missing")
+	}
+}
+
 func TestSidebarThreadIndentationBounded(t *testing.T) {
-	if got := ansi.Strip(sidebarHistoryRow("child", 30, 2)); !strings.Contains(got, "  ↳ child") {
+	if got := ansi.Strip(sidebarHistoryRow("child", 30, 2, "", 0, "")); !strings.Contains(got, "  ↳ child") {
 		t.Fatalf("lost indentation: %q", got)
 	}
 	for width := 0; width <= 32; width++ {
 		for _, depth := range []int{0, 1, 4, 5000} {
-			got := sidebarHistoryRow("a long child title", width, depth)
+			got := sidebarHistoryRow("a long child title", width, depth, "", 0, "")
 			if ansi.StringWidth(got) > width {
 				t.Fatalf("width %d depth %d: %q", width, depth, got)
 			}

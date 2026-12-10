@@ -9,6 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
 )
 
 // SidebarSessionRows is the number of terminal rows occupied by a session card.
@@ -213,15 +214,47 @@ func sidebarNewRow(width int, hover string, theme config.Theme) string {
 	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
 }
 
-// History titles share the open sessions' left edge. Hover only adds the
-// row background; the title keeps its normal style.
-func sidebarHistoryRow(name string, width int, depths ...int) string {
-	prefix := ""
-	if len(depths) > 0 {
-		prefix = ThreadPrefix(depths[0])
-	}
+// History titles share the open sessions' left edge. Status never shifts the title.
+func sidebarHistoryRow(name string, width, depth int, status string, frame int, accent string) string {
+	prefix := ThreadPrefix(depth)
 	indent := strings.Repeat(" ", min(2, max(0, width)))
-	return indent + workbenchStyle(fit(prefix+oneLine(name), max(0, width-len(indent))), workbenchText, false)
+	line := fit(prefix+oneLine(name), max(0, width-len(indent)))
+	if status == "input" && width >= 4 {
+		_, color := workbenchStatus(status, accent, "")
+		indent = workbenchStyle("◆", color, false) + " "
+	}
+	if status == "working" && strings.HasPrefix(line, prefix) {
+		return indent + workbenchStyle(prefix, workbenchText, false) + historyTitleSweep(line[len(prefix):], frame, accent)
+	}
+	return indent + workbenchStyle(line, workbenchText, false)
+}
+
+// A three-cell accent passes over the visible title, then rests until the
+// next three-second cycle. Color whole graphemes, never the indent or branch.
+func historyTitleSweep(title string, frame int, accent string) string {
+	const cycle, active, band = 40, 15, 3 // shared 80ms frames
+	phase := frame % cycle
+	if phase >= active {
+		return workbenchStyle(title, workbenchText, false)
+	}
+	start := phase*(ansi.StringWidth(title)+band)/(active-1) - band + 1
+	g := uniseg.NewGraphemes(title)
+	col, lo, hi := 0, 0, 0
+	for g.Next() {
+		next := col + g.Width()
+		if col >= start+band {
+			break
+		}
+		if next > start {
+			from, to := g.Positions()
+			if hi == 0 {
+				lo = from
+			}
+			hi = to
+		}
+		col = next
+	}
+	return workbenchStyle(title[:lo], workbenchText, false) + workbenchStyle(title[lo:hi], accent, false) + workbenchStyle(title[hi:], workbenchText, false)
 }
 
 // workbenchStatus maps a session state to its label and color; unknown

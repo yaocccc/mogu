@@ -192,8 +192,8 @@ func TestRecentsMarkRunningSessionsAndNeverAddTabs(t *testing.T) {
 		t.Fatalf("%q not in RECENTS:\n%s", name, strings.Join(rows, "\n"))
 		return ""
 	}
-	if !strings.ContainsAny(icon("One busy"), strings.Join(spinner, "")) || !strings.HasSuffix(icon("Fresh run"), "◆") {
-		t.Fatalf("running rows lack icons: %q %q", icon("One busy"), icon("Fresh run"))
+	if icon("One busy") != icon("Two idle") || !strings.HasSuffix(icon("Fresh run"), "◆") {
+		t.Fatalf("only the waiting title should have a marker: %q %q", icon("One busy"), icon("Fresh run"))
 	}
 	if s := icon("Two idle"); strings.ContainsAny(s, "◆"+strings.Join(spinner, "")) {
 		t.Fatalf("idle row has an icon: %q", s)

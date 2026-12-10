@@ -120,7 +120,7 @@ Enabled by default. While a client is connected, the daemon reads the official O
 - **Each client manages which sessions it has open**: tabs, drafts, scrolling and folding are client state that the daemon does not record.
 - **A new session starts as a local draft**: `Ctrl+N`, `+ New session` and `/new` do not create a daemon session. The first send creates it (starts Pi, writes the session file) and applies the model and thinking level chosen while drafting. Session files that never got a conversation are removed when their Pi stops.
 - **History opens read-only**: a session that is not running is a read-only preview of its file; no Pi, no write lock. The first write action (such as sending) takes the lock and starts Pi. A session held by another Mogu daemon stays read-only and the UI names the holder. Programs outside Mogu (such as `pi` started by hand) are not detected; do not write the same session from them at the same time.
-- **Closing a tab means unsubscribing**: an idle session stops as soon as the daemon confirms it is idle; a running task continues in the background, shows a running icon in `RECENTS`, and is reclaimed after it finishes and stays idle for `--idle-timeout`. A disconnect is not a close: the session stays until the idle timeout, and tabs are restored from session files on reconnect.
+- **Closing a tab means unsubscribing**: an idle session stops as soon as the daemon confirms it is idle; a running task continues in the background, shows a sweep across its title in `RECENTS`, and is reclaimed after it finishes and stays idle for `--idle-timeout`. A disconnect is not a close: the session stays until the idle timeout, and tabs are restored from session files on reconnect.
 - When the daemon exits it stops every Pi process it started. Operations with an unknown outcome (timeouts, Pi exiting unexpectedly) are reported explicitly and never retried automatically.
 
 ## Usage
@@ -138,7 +138,7 @@ History statistics cover **all projects on the daemon host** and use the daemon'
 On the left by default (change with `sidebarPosition` in `tui.json` or `/sidebar left|right`). From top to bottom:
 
 - **Project header**: current project name and session count. Click it (or `/project`) to open the project list below: `↑↓` to select, `Enter` to switch, `→` or click `⋯` for pin/rename/delete, and the last row adds a project (name + path). Projects are stored in `projects.json` in the daemon's state directory; which project is selected is client state. If the current directory has no project, the main pane shows a "Set up a project" form.
-- **RECENTS**: sessions of the current project, indented by branch. Running sessions (working or waiting for an answer) show a progress icon; hover for details; sessions can be deleted here.
+- **RECENTS**: sessions of the current project, indented by branch. A highlight sweeps across working session titles; a diamond marks sessions waiting for an answer; hover for details; sessions can be deleted here.
 - **+ New session** and the **open session cards**.
 - **Todo**: plan steps of the current session (`update_plan`); hover for the full goal and status; hidden once everything is done.
 - **Plan Usage**: the bottom row shows **remaining** plan quota (`Cx` for Codex, `Cl` for Claude), independent of the current session. Hover for about 200 ms to see progress bars and reset countdowns. Plans without a known remaining percentage are omitted. If none are available, the sidebar row is hidden; a missing reset time is omitted too.

@@ -41,8 +41,7 @@ type SidebarContext struct {
 	HistoryHovered []bool
 	HistoryOffset  int
 	HistoryDepth   []int
-	// Mogu: RECENTS rows of running sessions show a status icon on the
-	// left ("working" animates with TodoFrame, "input" waits for an answer).
+	// RECENTS: working titles sweep with TodoFrame; input keeps its diamond.
 	HistoryStatus         []string
 	HistoryTabs           map[int]int
 	OpenCount, OpenOffset int
@@ -200,10 +199,11 @@ func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, conte
 		if i < len(ctx.HistoryDepth) {
 			depth = ctx.HistoryDepth[i]
 		}
-		line := sidebarHistoryRow(ctx.History[i], contentWidth, depth)
-		if i < len(ctx.HistoryStatus) && ctx.HistoryStatus[i] != "" && contentWidth >= 4 {
-			line = historyStatusIcon(ctx.HistoryStatus[i], ctx.TodoFrame, accent) + ansi.Cut(line, 1, contentWidth)
+		status := ""
+		if i < len(ctx.HistoryStatus) {
+			status = ctx.HistoryStatus[i]
 		}
+		line := sidebarHistoryRow(ctx.History[i], contentWidth, depth, status, ctx.TodoFrame, accent)
 
 		if scrollbar {
 			visibleRows := historyRows
@@ -336,17 +336,4 @@ func SidebarDetailFrame(nameRows, detailRows []string, width int, theme config.T
 	}
 	rows = append(rows, "╰"+strings.Repeat("─", max(0, width-2))+"╯")
 	return frames.Gradient("sidebar", rows, width, theme)
-}
-
-var historySpinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
-// historyStatusIcon is the one-cell marker of a running RECENTS session: a
-// spinner in the cards' "working" colour, or the "waiting" diamond.
-func historyStatusIcon(state string, frame int, accent string) string {
-	_, color := workbenchStatus(state, accent, "")
-	if state == "input" {
-		return workbenchStyle("◆", color, false)
-	}
-	n := len(historySpinner)
-	return workbenchStyle(historySpinner[(frame%n+n)%n], color, false)
 }
