@@ -231,6 +231,25 @@ func (s *Server) diskQuery(f proto.Frame) (any, error) {
 		return r, nil
 	}
 }
+
+// draftFiles answers fs.files for a client draft (no session): it searches
+// params.cwd without starting Pi, off the connection's read loop.
+func (s *Server) draftFiles(p *peer, f proto.Frame) {
+	var v proto.FSFilesParams
+	if err := decode(f.Params, &v); err != nil {
+		p.reply(f.ID, nil, err)
+		return
+	}
+	go func() {
+		cwd, err := s.gitDirectory(v.Cwd)
+		var out any
+		if err == nil {
+			out, err = filesIn(cwd, v)
+		}
+		p.reply(f.ID, out, err)
+	}()
+}
+
 func filesIn(cwd string, v proto.FSFilesParams) (any, error) {
 	out := proto.FSFilesResult{Files: []string{}}
 	count := 0

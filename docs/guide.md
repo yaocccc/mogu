@@ -177,6 +177,7 @@ Defaults are listed below; `/help` shows the bindings actually in effect.
 | | `Alt+Enter` | Queue a follow-up while running (sent after this turn) |
 | | `Ctrl+J`, `Shift+Enter` | New line |
 | | `Esc` | Abort the run (closes completion/overlays first) |
+| | `Ctrl+V` (`Alt+V` on Windows/WSL) | Paste from the system clipboard: images attach as `[imageN]`, copied files become images or `@path` references, text is inserted |
 | | `Ctrl+C` | Clear input; press twice on empty input to quit the client |
 | | `Ctrl+C`, `Ctrl+X` (with a mouse selection) | Copy the selection again (before clearing or quitting) |
 | | `Alt+↑` | Pull queued messages back into the input |
@@ -198,7 +199,9 @@ Defaults are listed below; `/help` shows the bindings actually in effect.
 | | `Delete`, `Ctrl+D`, `Ctrl+Backspace` | Delete the selected session while the sidebar is focused (with confirmation) |
 | | `Ctrl+R` | Rename the selected session in the sidebar or resume list |
 
-Mouse: click sidebar items, tool cards, overlay options and the footer model; hover your message to fork from it; hover history and plan steps for details; scroll with the wheel. While the conversation overflows, scrolling it (wheel, `PgUp`/`PgDn`, jumping to the top or the latest, or dragging a selection past its edge) shows a scrollbar in its last column for under a second; it is not a click target and is never copied. Scrollbar and divider dragging are ported from pi-goui (MIT). Typing `/` opens command completion; `@` completes files in the current session's directory (on the daemon host).
+Mouse: click sidebar items, tool cards, overlay options and the footer model; hover your message to fork from it; hover history and plan steps for details; scroll with the wheel. While the conversation overflows, scrolling it (wheel, `PgUp`/`PgDn`, jumping to the top or the latest, or dragging a selection past its edge) shows a scrollbar in its last column for under a second; it is not a click target and is never copied. Scrollbar and divider dragging are ported from pi-goui (MIT). Typing `/` opens command completion; `@` completes files in the current session's directory, or a new draft's project directory (on the daemon host).
+
+**Paste images and files.** `Ctrl+V` (`app.clipboard.pasteImage`) reads the system clipboard with `wl-paste` (Wayland) or `xclip` (X11), so images and file-manager copies work in any terminal. An image attaches as an `[imageN]` marker at the caret; only images whose marker is still in the text are sent (renumbered in order), so deleting a marker drops the image, and `Ctrl+C` clears them all. Copied image files attach the same way; other copied files become `@path` references to paths on this machine, which a daemon on another host may not see. Without a helper the terminal's clipboard (OSC 52) is asked for text. Sending waits for a clipboard read in flight; a message with its images must stay under the daemon's 16 MiB frame limit, otherwise the image is not attached or the draft is kept. A failed send returns the images along with the text. Ported from pi-goui (MIT).
 
 **Select and copy.** Drag with the left button over the conversation, the inspector (including a Worker task's conversation) or your draft in the input box. The text is highlighted while you drag and copied when you release, with a "Copied" notice; `Ctrl+C` (or `Ctrl+X`) copies the selection again instead of clearing the input or quitting. Dragging past the bottom of the conversation or the inspector scrolls it. A click that does not move still folds a block or opens a task, on release, so a drag never folds a card. Selection copies only: the caret and the draft stay as they are, and any other key or click ends it. Copied conversation text is what is on screen: frames, padding at line ends and Mogu's buttons are left out, while text inside nested cards is copied as shown. A draft copies exactly as typed: soft wraps join, line breaks and trailing spaces stay, and the placeholder is never copied. The input box does not scroll while you drag. Copying uses OSC 52, so the terminal must allow it (over SSH and tmux it may need `set -g set-clipboard on`); hold `Shift` to use the terminal's own selection instead. Text selection is ported from pi-goui (MIT).
 
@@ -315,7 +318,7 @@ mogu_daemon_stop
 ## Known limitations
 
 - Pi is the only backend; tested on Linux only.
-- Not implemented yet: embedded terminal, image attachments and previews, third-party card plugins, external editor (`Ctrl+G`).
+- Not implemented yet: embedded terminal, image previews, third-party card plugins, external editor (`Ctrl+G`).
 - No built-in TLS; remote access needs your own tunnel or reverse proxy.
 - Plan usage depends on non-public endpoints and may break.
 

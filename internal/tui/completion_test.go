@@ -80,10 +80,10 @@ func TestFileCompletionDropsStaleResponses(t *testing.T) {
 		t.Fatal("stale response applied")
 	}
 	// The debounce timer for the superseded version sends nothing.
-	if m.queryFiles(fileQuery{gen: m.generation, session: "a", version: v1, query: "ma"}) != nil {
+	if m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, session: "a", version: v1, query: "ma"}) != nil {
 		t.Fatal("superseded query sent")
 	}
-	drain(t, m, m.queryFiles(fileQuery{gen: m.generation, session: "a", version: v2, query: "mai"}))
+	drain(t, m, m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, session: "a", version: v2, query: "mai"}))
 	var q proto.FSFilesParams
 	expect(t, d, proto.MethodFSFiles, &q)
 	if q.Query != "mai" || q.Session != "a" {
@@ -93,6 +93,32 @@ func TestFileCompletionDropsStaleResponses(t *testing.T) {
 	mustContain(t, m, "src/main.go", "my dir/")
 	press(t, m, key(tea.KeyTab))
 	if tb.editor.Value() != "see @src/main.go " {
+		t.Fatalf("%q", tb.editor.Value())
+	}
+}
+
+func TestDraftFileCompletionQueriesCwd(t *testing.T) {
+	m, d := modelFixture(t)
+	drain(t, m, m.newDraft())
+	syncDashboard(t, m)
+	tb := m.cur
+	tb.cwd = "/work/proj"
+	for _, r := range "see @ma" {
+		m.update(key(r))
+	}
+	if tb.session != "" || tb.comp.kind != '@' {
+		t.Fatal(tb.session, tb.comp)
+	}
+	drain(t, m, m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, cwd: tb.cwd, version: tb.comp.version, query: "ma"}))
+	var q proto.FSFilesParams
+	expect(t, d, proto.MethodFSFiles, &q)
+	if q.Session != "" || q.Cwd != "/work/proj" || q.Query != "ma" {
+		t.Fatal(q)
+	}
+	noRequest(t, d) // no session.new just for completion
+	m.receive(client.Message{Tag: request{method: proto.MethodFSFiles, tab: tb.id, version: tb.comp.version}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"main.go"}})}})
+	press(t, m, key(tea.KeyTab))
+	if tb.editor.Value() != "see @main.go " {
 		t.Fatalf("%q", tb.editor.Value())
 	}
 }

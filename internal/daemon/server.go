@@ -486,7 +486,11 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		}
 	case proto.MethodSessionSubscribe, proto.MethodSessionUnsubscribe, proto.MethodSessionClose, proto.MethodFSFiles, proto.MethodSessionPrompt, proto.MethodSessionAbort, proto.MethodSessionDequeue, proto.MethodSessionCompact, proto.MethodSessionModels, proto.MethodSessionSetModel, proto.MethodSessionThinkingLevels, proto.MethodSessionSetThinking, proto.MethodSessionCommands, proto.MethodSessionDialog:
 		var ref proto.SessionRef
-		if err = decode(f.Params, &ref); err == nil {
+		if err = decode(f.Params, &ref); err == nil && f.Method == proto.MethodFSFiles && ref.Session == "" {
+			s.draftFiles(p, f)
+			return
+		}
+		if err == nil {
 			s.mu.Lock()
 			h := s.handles[ref.Session]
 			s.mu.Unlock()

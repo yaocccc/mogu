@@ -222,7 +222,7 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 - **Dashboard**。`dashboard.subscribe` 立即返回当前完整统计（`view.Dashboard`）；之后 `dashboard.changed` 事件只向已订阅的连接发送完整替换。`dashboard.unsubscribe` 停止推送。两者均可重复调用，按连接生效。`revision` 只在同一 daemon 生命周期内可比较，重连后请重新订阅。
 - **套餐额度**。`usage.plans` 返回 daemon 主机的套餐额度；额度变化时向所有连接发送 `usage.changed`。
 - **Codex 快速模式**。`fast.get`、`fast.set` 与 `fast.changed` 事件。
-- **daemon 主机辅助功能**。`models.preview`、`fs.dirs`（目录补全）、`fs.files`（会话内的 `@文件` 补全）、`fs.git`（工作区摘要）。
+- **daemon 主机辅助功能**。`models.preview`、`fs.dirs`（目录补全）、`fs.files`（`@文件` 补全：按 `session`，或 `session` 为空时按草稿的 `cwd`，不会启动 Pi）、`fs.git`（工作区摘要）。
 - **项目与历史**。`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete`、`sessions.rename`、`sessions.delete`。
 
 客户端用不到的可以全部忽略。只想发送消息的脚本完全可以跳过这些。

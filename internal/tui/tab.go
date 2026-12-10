@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -75,6 +76,12 @@ type tab struct {
 	// forking: a session.fork request of version forkVersion is in flight.
 	forking     bool
 	forkVersion uint64
+	// images are pasted attachments, referenced as [imageN] in the editor;
+	// pasting counts native clipboard reads in flight, pasteGen discards
+	// them after a clear (attach.go).
+	images   []view.Image
+	pasting  int
+	pasteGen uint64
 }
 
 // planExpiry is how long a fully completed plan stays in the sidebar.
@@ -145,6 +152,7 @@ func (t *tab) saveAssistantStats() {
 type echo struct {
 	text, draft string
 	base        int
+	images      []view.Image // attachments, numbered as in draft
 }
 
 const echoID = "mogu:local-echo"
@@ -170,7 +178,7 @@ func (t *tab) unlisted() bool { return !t.explicit && t.draftOnly() }
 // empty reports a draft nobody has typed into; opening a recent session
 // reuses it instead of adding a tab (pi-goui's openRecent).
 func (t *tab) empty() bool {
-	return t.draftOnly() && !t.explicit && t.editor.Value() == "" && t.staged.empty() && !t.sending
+	return t.draftOnly() && !t.explicit && t.editor.Value() == "" && t.staged.empty() && !t.sending && t.pasting == 0
 }
 
 // offline reports a tab without a running Pi: a draft, or a cold or failed
@@ -198,7 +206,7 @@ func (t *tab) items() []view.Item {
 	}
 	items := make([]view.Item, len(t.snapshot.Items), len(t.snapshot.Items)+1)
 	copy(items, t.snapshot.Items)
-	return append(items, view.Item{ID: echoID, Role: "user", Text: t.echo.text})
+	return append(items, view.Item{ID: echoID, Role: "user", Text: t.echo.text, Images: t.echo.images})
 }
 
 func (t *tab) userCount(text string) int {
@@ -219,16 +227,32 @@ func (t *tab) settleEcho() {
 	}
 }
 
-// restoreDraft puts a failed prompt back without discarding newer typing.
-func (t *tab) restoreDraft(draft string) {
+// restoreDraft puts a failed prompt and its images back without discarding
+// newer typing; the newer text's markers are renumbered after them.
+func (t *tab) restoreDraft(draft string, images []view.Image) {
 	cur := t.editor.Value()
 	switch {
-	case strings.TrimSpace(draft) == "" || cur == draft:
+	case strings.TrimSpace(draft) == "":
+	case cur == draft && len(t.images) == 0:
+		t.images = images
+	case cur == draft && sameImages(cur, t.images, images):
+		// Already restored (or never cleared): nothing to add.
 	case strings.TrimSpace(cur) == "":
 		t.editor.SetValue(draft)
+		t.images = images
 	default:
+		cur = shiftImages(cur, len(t.images), len(images))
+		t.images = append(append([]view.Image(nil), images...), t.images...)
 		t.editor.SetValue(draft + "\n\n" + cur)
 	}
+}
+
+// sameImages reports whether text over current refers to the same images,
+// in order, as the draft's images do.
+func sameImages(text string, current, images []view.Image) bool {
+	_, a := referencedImages(text, current)
+	_, b := referencedImages(text, images)
+	return slices.Equal(a, b)
 }
 
 // history lists this session's sent user messages, newest first, unique.

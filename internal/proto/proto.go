@@ -436,14 +436,17 @@ type FSGitResult struct {
 	Git *view.GitStatus `json:"git,omitempty"` // nil when not a Git work tree
 }
 
+// FSFilesParams searches a session's cwd, or Cwd when Session is empty (a
+// client draft): absolute or "~"; empty = DaemonInfo.DefaultCwd.
 type FSFilesParams struct {
 	Session string `json:"session"`
+	Cwd     string `json:"cwd,omitempty"`
 	Query   string `json:"query"`
 	Limit   int    `json:"limit,omitempty"`
 }
 
 type FSFilesResult struct {
-	Files []string `json:"files"` // paths relative to the session cwd; directories end with "/"
+	Files []string `json:"files"` // paths relative to the searched cwd; directories end with "/"
 }
 
 // SessionNewParams creates a session and starts its Pi instance. Clients keep

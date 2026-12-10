@@ -175,7 +175,7 @@ func (m *Model) disconnected() tea.Cmd {
 		t.ready = false
 		t.subscribing, t.opening = false, false
 		if t.sending && t.echo != nil {
-			t.restoreDraft(t.echo.draft)
+			t.restoreDraft(t.echo.draft, t.echo.images)
 		}
 		if t.creating {
 			t.creating = false // no handle was bound; still a draft

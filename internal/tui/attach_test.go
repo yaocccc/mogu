@@ -1,0 +1,239 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+var (
+	imgA = view.Image{Data: "QUFB", MimeType: "image/png"}
+	imgB = view.Image{Data: "QkJC", MimeType: "image/jpeg"}
+)
+
+// pasteKey is the effective app.clipboard.pasteImage key (Alt+V on WSL).
+func pasteKey(m *Model) tea.KeyPressMsg {
+	if m.keyLabel("app.clipboard.pasteImage") == "alt+v" {
+		return key('v', tea.ModAlt)
+	}
+	return key('v', tea.ModCtrl)
+}
+
+// stubClipboard makes each read return the next result.
+func stubClipboard(m *Model, results ...ClipboardContent) {
+	m.readClipboard = func(context.Context) (ClipboardContent, error) {
+		if len(results) == 0 {
+			return ClipboardContent{}, ErrClipboardEmpty
+		}
+		r := results[0]
+		results = results[1:]
+		return r, nil
+	}
+}
+
+func TestPasteImageOnDraftFirstSend(t *testing.T) {
+	m, d := modelFixture(t)
+	drain(t, m, m.newDraft())
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Text: "@\"/tmp/my notes.txt\" "})
+	typeText(t, m, "see ")
+	press(t, m, pasteKey(m))
+	typeText(t, m, " and ")
+	press(t, m, pasteKey(m))
+	tb := m.cur
+	if tb.editor.Value() != "see [image1] and @\"/tmp/my notes.txt\" " || len(tb.images) != 1 || tb.session != "" {
+		t.Fatalf("%q %d", tb.editor.Value(), len(tb.images))
+	}
+	noRequest(t, d) // pasting starts nothing
+	press(t, m, key(tea.KeyEnter))
+	nextOf(t, d, proto.MethodSessionNew)
+	if f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionPrompt); f.Method != proto.MethodSessionSubscribe {
+		t.Fatal("prompt before subscribe")
+	}
+	var p proto.PromptParams
+	_ = json.Unmarshal(nextOf(t, d, proto.MethodSessionPrompt).Params, &p)
+	if p.Session != "n" || p.Text != "see [image1] and @\"/tmp/my notes.txt\"" || len(p.Images) != 1 || p.Images[0] != imgA {
+		t.Fatalf("%+v", p)
+	}
+	if tb.images != nil || tb.editor.Value() != "" {
+		t.Fatal("attachments kept after send")
+	}
+}
+
+func TestPastedImagesFollowMarkers(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a") // busy: Enter steers
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
+	press(t, m, pasteKey(m), pasteKey(m))
+	if tb.editor.Value() != "[image1][image2]" {
+		t.Fatalf("%q", tb.editor.Value())
+	}
+	// Deleting a marker drops its image; the rest is renumbered.
+	tb.editor.SetValue("x [image2] y [image2] [image9]")
+	press(t, m, key(tea.KeyEnter))
+	var p proto.PromptParams
+	expect(t, d, proto.MethodSessionPrompt, &p)
+	if p.Behavior != proto.BehaviorSteer || p.Text != "x [image1] y [image1] [image9]" || len(p.Images) != 1 || p.Images[0] != imgB {
+		t.Fatalf("%+v", p)
+	}
+	// Follow-up carries images too.
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
+	press(t, m, pasteKey(m), key(tea.KeyEnter, tea.ModAlt))
+	expect(t, d, proto.MethodSessionPrompt, &p)
+	if p.Behavior != proto.BehaviorFollowUp || p.Text != "[image1]" || len(p.Images) != 1 || p.Images[0] != imgA {
+		t.Fatalf("%+v", p)
+	}
+	// Without a marker nothing is attached.
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
+	press(t, m, pasteKey(m))
+	tb.editor.SetValue("plain")
+	press(t, m, key(tea.KeyEnter))
+	p = proto.PromptParams{}
+	expect(t, d, proto.MethodSessionPrompt, &p)
+	if len(p.Images) != 0 || p.Text != "plain" {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}
+	})
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
+	press(t, m, pasteKey(m))
+	typeText(t, m, " old")
+	cmd := m.update(key(tea.KeyEnter))
+	// Newer typing with its own image while the prompt is in flight.
+	press(t, m, pasteKey(m))
+	typeText(t, m, " new")
+	drain(t, m, cmd)
+	expect(t, d, proto.MethodSessionPrompt, nil)
+	if tb.editor.Value() != "[image1] old\n\n[image2] new" || len(tb.images) != 2 || tb.images[0] != imgA || tb.images[1] != imgB {
+		t.Fatalf("%q %v", tb.editor.Value(), tb.images)
+	}
+	// A disconnect while sending keeps the images as well.
+	d.on(proto.MethodSessionPrompt, nil)
+	tb.editor.SetValue("[image2] only")
+	cmd = m.update(key(tea.KeyEnter))
+	m.disconnected()
+	if tb.editor.Value() != "[image1] only" || len(tb.images) != 1 || tb.images[0] != imgB {
+		t.Fatalf("%q %v", tb.editor.Value(), tb.images)
+	}
+	_ = cmd
+}
+
+func TestPromptFailureKeepsBothImageOnlyDrafts(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}
+	})
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
+	press(t, m, pasteKey(m))
+	cmd := m.update(key(tea.KeyEnter))
+	// Same marker text, different image, while the prompt is in flight.
+	press(t, m, pasteKey(m))
+	drain(t, m, cmd)
+	expect(t, d, proto.MethodSessionPrompt, nil)
+	text, sent := referencedImages(tb.editor.Value(), tb.images)
+	if text != "[image1]\n\n[image2]" || len(sent) != 2 || sent[0] != imgA || sent[1] != imgB {
+		t.Fatalf("%q %v", tb.editor.Value(), tb.images)
+	}
+	// A plain-text draft already back in the editor is not duplicated.
+	tb.editor.SetValue("same")
+	tb.clearImages()
+	tb.restoreDraft("same", nil)
+	if tb.editor.Value() != "same" {
+		t.Fatalf("%q", tb.editor.Value())
+	}
+}
+
+func TestPasteWaitsAndClearDiscards(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
+	read := m.update(pasteKey(m))
+	typeText(t, m, "hi")
+	press(t, m, key(tea.KeyEnter))
+	noRequest(t, d)
+	if tb.editor.Value() != "hi" || !strings.Contains(m.toast.text, "剪贴板") {
+		t.Fatal(tb.editor.Value(), m.toast)
+	}
+	// The read lands at the caret of Ctrl+V; the caret stays after newer typing.
+	drain(t, m, read)
+	if tb.editor.Value() != "[image1]hi" || tb.editor.CursorOffset() != len("[image1]hi") || tb.pasting != 0 {
+		t.Fatalf("%q %d", tb.editor.Value(), tb.editor.CursorOffset())
+	}
+	// Clearing drops the attachments and a read still in flight.
+	read = m.update(pasteKey(m))
+	press(t, m, key('c', tea.ModCtrl))
+	drain(t, m, read)
+	if tb.editor.Value() != "" || len(tb.images) != 0 || tb.pasting != 0 {
+		t.Fatalf("%q %d", tb.editor.Value(), len(tb.images))
+	}
+}
+
+func TestTerminalClipboardFallbackTargetsAskingTab(t *testing.T) {
+	m, d := modelFixture(t)
+	a := focusLive(t, m, d, "a")
+	m.readClipboard = func(context.Context) (ClipboardContent, error) { return ClipboardContent{}, ErrClipboardUnavailable }
+	typeText(t, m, "x")
+	press(t, m, pasteKey(m))
+	if m.termPaste == nil || a.pasting != 0 {
+		t.Fatal("no OSC 52 fallback, or send blocked by it")
+	}
+	b := focusLive(t, m, d, "b")
+	drain(t, m, m.update(tea.ClipboardMsg{Content: "pasted\x1b[31m", Selection: 'c'}))
+	if a.editor.Value() != "xpasted" {
+		t.Fatalf("%q", a.editor.Value())
+	}
+	if b.editor.Value() != "" {
+		t.Fatal("pasted into the wrong tab")
+	}
+	// An answer nobody waits for, or a late one, is dropped.
+	drain(t, m, m.update(tea.ClipboardMsg{Content: "stray"}))
+	press(t, m, pasteKey(m))
+	m.termPaste.until = time.Now().Add(-time.Second)
+	drain(t, m, m.update(tea.ClipboardMsg{Content: "late"}))
+	if b.editor.Value() != "" || strings.Contains(a.editor.Value(), "stray") {
+		t.Fatal(a.editor.Value(), b.editor.Value())
+	}
+}
+
+func TestImagesStayUnderFrameLimit(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	big := view.Image{Data: strings.Repeat("A", 9<<20), MimeType: "image/png"}
+	stubClipboard(m, ClipboardContent{Images: []view.Image{big}}, ClipboardContent{Images: []view.Image{big}})
+	press(t, m, pasteKey(m), pasteKey(m))
+	if tb.editor.Value() != "[image1]" || len(tb.images) != 1 || !strings.Contains(m.toast.text, "16 MiB") {
+		t.Fatalf("%q %d %q", tb.editor.Value(), len(tb.images), m.toast.text)
+	}
+	// Deleting the big image's marker frees its budget for another image.
+	other := view.Image{Data: strings.Repeat("B", 9<<20), MimeType: "image/png"}
+	tb.editor.SetValue("")
+	stubClipboard(m, ClipboardContent{Images: []view.Image{other}})
+	press(t, m, pasteKey(m))
+	if v := tb.editor.Value(); v != "[image2]" {
+		t.Fatalf("%q", v)
+	}
+	if text, sent := referencedImages(tb.editor.Value(), tb.images); text != "[image1]" || len(sent) != 1 || sent[0].Data != other.Data {
+		t.Fatalf("%q %d", text, len(sent))
+	}
+	tb.images = []view.Image{big}
+	// Markers typed by hand can still exceed the limit: the send is refused.
+	tb.images = append(tb.images, big)
+	tb.editor.SetValue("[image1] [image2]")
+	press(t, m, key(tea.KeyEnter))
+	noRequest(t, d)
+	if tb.editor.Value() != "[image1] [image2]" || len(tb.images) != 2 || tb.sending {
+		t.Fatal("oversized draft not kept")
+	}
+}

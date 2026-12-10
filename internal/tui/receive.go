@@ -502,12 +502,12 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		// A failed first send (create, apply staged settings or prompt):
 		// the input comes back and nothing is retried.
 		if t != nil {
-			draft := r.draft
+			draft, images := r.draft, []view.Image(nil)
 			if t.echo != nil {
-				draft = t.echo.draft
+				draft, images = t.echo.draft, t.echo.images
 			}
 			t.echo, t.dirty, t.sending = nil, true, false
-			t.restoreDraft(draft)
+			t.restoreDraft(draft, images)
 		}
 		en, zh := "Send", "发送"
 		if r.method == proto.MethodSessionNew {

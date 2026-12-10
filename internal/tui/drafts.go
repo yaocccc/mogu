@@ -209,6 +209,6 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	t.ready, t.subscribing = false, true
 	return tea.Batch(m.refreshLater(), m.seq(
 		step{request{method: proto.MethodSessionSubscribe, session: t.session, tab: t.id, action: actCreate, draft: r.draft}, proto.SessionRef{Session: t.session}},
-		step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: r.draft}, proto.PromptParams{Session: t.session, Text: text}},
+		step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: r.draft}, proto.PromptParams{Session: t.session, Text: text, Images: t.echo.images}},
 	))
 }

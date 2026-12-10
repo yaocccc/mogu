@@ -177,7 +177,7 @@ func (m *Model) lost(t *tab) tea.Cmd {
 		return m.reopen(t)
 	}
 	if t.echo != nil {
-		t.restoreDraft(t.echo.draft)
+		t.restoreDraft(t.echo.draft, t.echo.images)
 		t.echo = nil
 	}
 	t.sending = false

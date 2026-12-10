@@ -25,6 +25,7 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "tui.input.newLine", text{"New line", "换行"}},
 	{text{"Input", "输入"}, "app.interrupt", text{"Abort the run (closes completion or an overlay first)", "中止运行（补全/浮层打开时先关闭它）"}},
 	{text{"Input", "输入"}, "app.clear", text{"Clear the input; press twice on an empty input to quit the client", "清空输入；输入为空时连按两次退出客户端"}},
+	{text{"Input", "输入"}, "app.clipboard.pasteImage", text{"Paste from the system clipboard: images attach as [imageN] (delete the marker to drop one), copied files become images or @path references, text is inserted", "从系统剪贴板粘贴：图片以 [imageN] 附加（删除标记即移除），复制的文件转为图片或 @路径 引用，文本直接插入"}},
 	{text{"Input", "输入"}, "tui.input.copy", text{"With a mouse selection: copy it again (before clearing or quitting)", "有鼠标选区时：再次复制（优先于清空或退出）"}},
 	{text{"Input", "输入"}, "app.message.copy", text{"With a mouse selection: copy it again", "有鼠标选区时：再次复制"}},
 	{text{"Input", "输入"}, "app.message.dequeue", text{"Move queued messages back into the input", "取回排队消息到输入框"}},
@@ -158,8 +159,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.requestClose(t)
 	case match("app.clear"):
-		if t.editor.Value() != "" {
+		if t.editor.Value() != "" || t.pasting > 0 {
 			t.editor.SetValue("")
+			t.clearImages()
 			m.updateCompletion(t)
 			return nil
 		}
@@ -177,6 +179,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.askRename(m.currentTarget())
 	case match("app.session.fork"):
 		return m.openForkPicker()
+	case match("app.clipboard.pasteImage"):
+		return m.pasteClipboard(t)
 	case match("tui.input.submit"):
 		return m.send(false)
 	case match("app.message.followUp"):
@@ -317,6 +321,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 	}
 	if cmd, ok := m.slash(text); ok {
 		t.editor.SetValue("")
+		t.clearImages()
 		t.comp = completion{}
 		return cmd
 	}
@@ -324,6 +329,9 @@ func (m *Model) send(follow bool) tea.Cmd {
 	switch {
 	case m.conn == nil:
 		m.warn(m.tr("Not connected to the daemon · draft kept", "未连接 daemon · 草稿已保留"))
+		return nil
+	case t.pasting > 0:
+		m.warn(m.tr("Reading the clipboard, send again in a moment", "正在读取剪贴板，请稍后再发送"))
 		return nil
 	case t.sending || t.creating:
 		m.warn(m.tr("The previous message is still being sent", "上一条消息仍在发送中"))
@@ -338,9 +346,24 @@ func (m *Model) send(follow bool) tea.Cmd {
 		m.warn(fmt.Sprintf(m.tr("Read-only: %s is writing this session; cannot send", "只读：会话正被 %s 写入，不能发送"), line(meta.Owner)))
 		return nil
 	}
+	// Only images the text still refers to are sent, renumbered from 1.
+	draft, images := referencedImages(draft, t.images)
+	text = strings.TrimSpace(draft)
+	behavior := ""
+	if follow {
+		behavior = proto.BehaviorFollowUp
+	} else if meta.Busy {
+		behavior = proto.BehaviorSteer
+	}
+	params := proto.PromptParams{Session: t.session, Text: text, Behavior: behavior, Images: images}
+	if promptTooLarge(params) {
+		m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
+		return nil
+	}
 	t.sending = true
-	t.echo = &echo{text: text, draft: draft, base: t.userCount(text)}
+	t.echo = &echo{text: text, draft: draft, base: t.userCount(text), images: images}
 	t.editor.SetValue("")
+	t.images = nil
 	t.comp = completion{}
 	t.recall = -1
 	t.follow = true
@@ -348,13 +371,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if t.session == "" {
 		return m.create(t, draft)
 	}
-	behavior := ""
-	if follow {
-		behavior = proto.BehaviorFollowUp
-	} else if meta.Busy {
-		behavior = proto.BehaviorSteer
-	}
-	prompt := step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: draft}, proto.PromptParams{Session: t.session, Text: text, Behavior: behavior}}
+	prompt := step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: draft}, params}
 	steps := m.stagedSteps(t)
 	if len(steps) == 0 {
 		return m.call(prompt.r, prompt.p)

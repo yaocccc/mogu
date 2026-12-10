@@ -324,6 +324,11 @@ func TestColdOpenLockMutationAndMethods(t *testing.T) {
 	if !reflect.DeepEqual(files.Files, []string{"wire.jsonl"}) {
 		t.Fatal(files)
 	}
+	var draft proto.FSFilesResult // a draft: by cwd, no session
+	a.call(proto.MethodFSFiles, proto.FSFilesParams{Cwd: f.root, Query: "wire.jsonl", Limit: 1}, &draft)
+	if !reflect.DeepEqual(draft.Files, []string{"wire.jsonl"}) {
+		t.Fatal(draft)
+	}
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: ref.Session}, nil)
 	link := filepath.Join(filepath.Dir(i.File), "link.jsonl")
 	if err := os.Symlink(i.File, link); err != nil {

@@ -156,6 +156,10 @@ type Model struct {
 	lastClear      time.Time
 	// manualPump: tests feed connection events themselves.
 	manualPump bool
+	// readClipboard reads the system clipboard (ReadClipboard; tests stub
+	// it); termPaste waits for an OSC 52 fallback answer (attach.go).
+	readClipboard func(context.Context) (ClipboardContent, error)
+	termPaste     *terminalPaste
 }
 
 func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dialer, opts Options) *Model {
@@ -346,6 +350,10 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 	case tea.PasteMsg:
 		return m.paste(v.Content)
+	case clipboardRead:
+		return m.clipboardDone(v)
+	case tea.ClipboardMsg:
+		return m.terminalClipboard(v)
 	}
 	return nil
 }

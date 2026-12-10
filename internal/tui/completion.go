@@ -11,8 +11,8 @@ import (
 )
 
 // completion is the inline popup above the editor for "/command" and
-// "@file". File candidates come from the daemon (fs.files); responses for a
-// superseded query are dropped by version.
+// "@file". File candidates come from the daemon (fs.files: by session, or by
+// cwd for a draft); responses for a superseded query are dropped by version.
 type completion struct {
 	kind       byte // '/', '@' or 0
 	start, end int  // rune range replaced on accept
@@ -28,7 +28,9 @@ type compItem struct{ insert, label, detail string }
 
 type fileQuery struct {
 	gen     uint64
-	session string
+	tab     int
+	session string // "" for a draft, which queries by cwd
+	cwd     string
 	version uint64
 	query   string
 }
@@ -91,14 +93,14 @@ func (m *Model) updateCompletion(t *tab) tea.Cmd {
 		t.comp = completion{kind: '/', start: 0, end: end, query: query, items: m.slashItems(t, query)}
 		return m.loadCommands(t)
 	}
-	if start, query, ok := mention(value, cursor); ok && t.session != "" {
+	if start, query, ok := mention(value, cursor); ok {
 		if t.comp.kind == '@' && t.comp.query == query && t.comp.start == start {
 			t.comp.end = cursor
 			return nil
 		}
 		m.popupVersion++ // model-wide, so a reset tab can never reuse a version
 		t.comp = completion{kind: '@', start: start, end: cursor, query: query, items: t.comp.items, version: m.popupVersion, waiting: true}
-		q := fileQuery{gen: m.generation, session: t.session, version: t.comp.version, query: query}
+		q := fileQuery{gen: m.generation, tab: t.id, session: t.session, cwd: t.cwd, version: t.comp.version, query: query}
 		return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return q })
 	}
 	t.comp = completion{}
@@ -151,16 +153,22 @@ func (m *Model) loadCommands(t *tab) tea.Cmd {
 }
 
 func (m *Model) queryFiles(q fileQuery) tea.Cmd {
-	t := m.byHandle(q.session)
-	if q.gen != m.generation || t == nil || t.comp.kind != '@' || t.comp.version != q.version {
+	t := m.byID(q.tab)
+	if q.gen != m.generation || t == nil || t.session != q.session || t.comp.kind != '@' || t.comp.version != q.version {
 		return nil
 	}
-	return m.call(request{method: proto.MethodFSFiles, session: q.session, version: q.version}, proto.FSFilesParams{Session: q.session, Query: q.query, Limit: 50})
+	// A draft has no session yet: search its project directory instead of
+	// creating a session just for completion.
+	p := proto.FSFilesParams{Session: q.session, Query: q.query, Limit: 50}
+	if q.session == "" {
+		p.Cwd = q.cwd
+	}
+	return m.call(request{method: proto.MethodFSFiles, session: q.session, tab: q.tab, version: q.version}, p)
 }
 
 func (m *Model) filesReady(r request, v proto.FSFilesResult) {
-	t := m.byHandle(r.session)
-	if t == nil || t.comp.kind != '@' || t.comp.version != r.version {
+	t := m.requestTab(r)
+	if t == nil || t.session != r.session || t.comp.kind != '@' || t.comp.version != r.version {
 		return // superseded by newer typing
 	}
 	t.comp.waiting = false
