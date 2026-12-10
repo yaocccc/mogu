@@ -124,6 +124,11 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if _, ok := m.taskRowAt(x, y); ok {
 		return pointerHand
 	}
+	// Files and links: no disk access while hovering, so every target shows
+	// the hand; a click on a missing file copies it.
+	if _, ok := m.transcriptTargetAt(x, y); ok {
+		return pointerHand
+	}
 	if t := m.current(); m.showDashboard(t) {
 		// A heatmap day shows its tooltip (pi-goui activityHoverAt).
 		if _, ok := m.activityHoverAt(t, mx, y); ok {

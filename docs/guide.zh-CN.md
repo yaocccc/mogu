@@ -202,6 +202,8 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
 
 **划选复制**：在对话区、检查器（包括 Worker 任务的会话）或输入框中的草稿上按住左键拖动。拖动时文字高亮，松开即复制，并提示“已复制”；有选区时按 `Ctrl+C`（或 `Ctrl+X`）会再次复制，而不是清空输入或退出。拖过对话区或检查器底部会向下滚动。没有移动的点击仍在松开时折叠内容块或打开任务，因此拖动不会折叠卡片。选区只用于复制：光标和草稿保持不变，按其他键或再次点击即取消。复制的对话内容与屏幕显示一致：外框、行尾填充和 Mogu 的按钮不会复制，嵌套卡片中的文字按显示复制。草稿按原样复制：自动换行会接回原行，手动换行和行尾空格保留，占位提示不会被复制。拖动时输入框不会滚动。复制通过 OSC 52 完成，需要终端允许（经 SSH 和 tmux 时可能需要 `set -g set-clipboard on`）；按住 `Shift` 可改用终端自身的选择。文本选择移植自 pi-goui（MIT）。
 
+**文件和链接**：消息中的链接和文件路径（对话区以及 Worker 任务的会话中；工具详情中没有）在悬停时显示手型指针。点击（按下后不移动就松开；拖动或按住 `Shift` 点击都不算）后的行为由 `/setting` 中的**点击文件和链接**决定（`tui.json` 的 `linkClick`）。**打开**（默认）：`http`/`https` 链接用浏览器打开（Linux 与 BSD 用 `xdg-open`，macOS 用 `open`，其他系统会提示不支持）；普通文件用 `$EDITOR` 打开，未设置时用 `$VISUAL`，再没有则用 `vi`，编辑器退出前占用整个终端。相对路径按会话目录解析，`:行[:列]` 后缀会被忽略。变量可以是程序名，也可以是 `code --wait` 这样的简单命令行：引号用于分组，不做任何展开，也不经过 shell。其他协议、网络路径（`//host/…`）和目录一律拒绝。**复制**：通过 OSC 52 复制链接或路径。打开操作只在运行 `mogu` 的这台机器上进行。使用远端 daemon 时，同路径打开的是**本机**文件，不是远端文件。本机找不到时，Mogu 会复制路径并提示，不会让 daemon 打开文件。移植自 pi-goui（MIT）。
+
 ### 斜杠命令
 
 | 命令 | 说明 |
@@ -217,7 +219,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
 | `/close` | 关闭当前标签（运行中的任务在 daemon 后台继续） |
 | `/compact [说明]` | 压缩上下文 |
 | `/abort` | 中止当前运行 |
-| `/setting` | 统一设置主题、侧栏位置、Dashboard 与语言：侧栏位置和语言按 `Enter` 原地切换并保存（语言在 English 与简体中文之间切换，立即生效），主题与 Dashboard 打开对应面板，`Esc` 返回设置列表（与 Pi 的 `/settings` 不同） |
+| `/setting` | 统一设置主题、侧栏位置、Dashboard、语言以及点击文件和链接：侧栏位置、语言、点击文件和链接按 `Enter` 原地切换并保存（文件和链接：打开 ↔ 复制）（语言在 English 与简体中文之间切换，立即生效），主题与 Dashboard 打开对应面板，`Esc` 返回设置列表（与 Pi 的 `/settings` 不同） |
 | `/theme` | 选择并保存界面主题 |
 | `/dashboard` | 设置 Dashboard 的组件、顺序与欢迎语 |
 | `/sidebar [left\|right]` | 切换侧栏位置并保存；无参数时显示/隐藏侧栏 |
@@ -237,6 +239,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
   "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
   "dashboardWelcome": "",
   "language": "en",
+  "linkClick": "open",
   "keybindings": {
     "app.session.new": "ctrl+n",
     "tui.input.newLine": ["ctrl+j"],
@@ -249,6 +252,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
 - `sidebarPosition`：`left`（默认）或 `right`；其他值启动时提示并使用左侧。`/sidebar left|right` 会保存到这里。
 - `dashboard`：有序组件列表；未列出的已知组件按默认顺序追加。`dashboardWelcome` 设置欢迎语，`""` 隐藏。也可用 `/dashboard` 修改。
 - `language`：界面语言，`en` 或 `zh`；`/setting` 会保存到这里。未设置或取值无效时按客户端的 locale 判断：依次取 `LC_ALL`、`LC_MESSAGES`、`LANG` 中第一个非空值，语言部分为 `zh`（如 `zh_CN.UTF-8`）时用中文，否则用英文；都未设置时用英文。语言只影响 Mogu 客户端自身的界面文字；你的消息、模型回复、工具输出、会话与项目名、daemon 或 Pi 扩展发来的通知（daemon 带 `code` 发送的已知事实除外，如自动命名、上下文压缩、敏感文件隐藏和 Worker/Codex 设置，其措辞随语言切换，名称、路径和原因仍原样显示），以及 Pi 自身的命令说明都原样显示。
+- `linkClick`：点击消息中的文件或链接时的行为，`open`（默认）或 `copy`；其他取值会在启动时提示并按 `open` 处理。`/setting` 会保存到这里。
 - `keybindings`：动作名 → 一个键或键列表，空列表表示解绑。动作名与默认值见 [internal/tui/config/defaults.json](../internal/tui/config/defaults.json)。
 
 保存某一项时保留文件中的其他项。

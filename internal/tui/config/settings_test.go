@@ -63,6 +63,39 @@ func TestSaveThemePreservesOtherPreferences(t *testing.T) {
 	}
 }
 
+func TestLinkClickDefaultsOpenAndSaves(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	file := filepath.Join(dir, "tui.json")
+	if v, err := LinkClick(); v != LinkClickOpen || err != nil {
+		t.Fatal(v, err) // no file
+	}
+	for body, want := range map[string]string{`{"theme":"pi"}`: "open", `{"linkClick":"copy"}`: "copy", `{"LinkClick":" Open "}`: "open"} {
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := LinkClick(); v != want || err != nil {
+			t.Fatal(body, v, err)
+		}
+	}
+	if err := os.WriteFile(file, []byte(`{"linkClick":"run","theme":"pi"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := LinkClick(); v != LinkClickOpen || err == nil || !strings.Contains(err.Error(), `"open" or "copy"`) {
+		t.Fatal(v, err)
+	}
+	if err := SaveLinkClick("run"); err == nil {
+		t.Fatal("saved an unknown mode")
+	}
+	if err := SaveLinkClick(LinkClickCopy); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(file)
+	if v, err := LinkClick(); v != LinkClickCopy || err != nil || !strings.Contains(string(data), `"theme": "pi"`) {
+		t.Fatal(v, err, string(data))
+	}
+}
+
 func TestSidebarPositionDefaultsLeftAndSaves(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(proto.EnvStateDir, dir)

@@ -1,0 +1,370 @@
+package tui
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// fakeFS stats only the listed paths: true for a regular file, false for a
+// directory.
+func fakeFS(files map[string]bool) func(string) (fs.FileInfo, error) {
+	return func(p string) (fs.FileInfo, error) {
+		regular, ok := files[p]
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		if regular {
+			return os.Stat(os.Args[0]) // any regular file
+		}
+		return os.Stat(os.TempDir())
+	}
+}
+
+func TestResolveMessageTarget(t *testing.T) {
+	e := targetEnv{stat: fakeFS(map[string]bool{"/p/a.go": true, "/p/dir": false, "/abs/x.md": true})}
+	for _, tc := range []struct {
+		cwd, raw, dest string
+		file           bool
+		err            string // "missing" for errTargetMissing
+	}{
+		{"/p", "https://example.com/a?b=1", "https://example.com/a?b=1", false, ""},
+		{"/p", "http://example.com", "http://example.com", false, ""},
+		{"/p", "ftp://example.com/a", "", false, "only http"},
+		{"/p", "https:///nohost", "", false, "only http"},
+		{"/p", "javascript://x%0aalert(1)", "", false, "only http"},
+		{"/p", "a.go", "/p/a.go", true, ""},
+		{"/p", "./a.go:12:3", "/p/a.go", true, ""},
+		{"/p", "a.go:7", "/p/a.go", true, ""},
+		{"/x", "/abs/x.md", "/abs/x.md", true, ""},
+		{"/p", "dir", "", false, "not a regular file"},
+		{"/p", "missing.go", "", false, "missing"},
+		{"", "a.go", "", false, "missing"},
+		{"relative", "a.go", "", false, "missing"},
+		{"/p", "//server/share/a.go", "", false, "network"},
+		{"/p", `\\server\share`, "", false, "network"},
+		{"/p", "a\x1b.go", "", false, "not a link"},
+		{"/p", "", "", false, "not a link"},
+	} {
+		dest, file, err := e.resolveTarget(tc.cwd, tc.raw)
+		switch {
+		case tc.err == "missing":
+			if !errors.Is(err, errTargetMissing) {
+				t.Errorf("%q: want missing, got %v", tc.raw, err)
+			}
+		case tc.err != "":
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: want %q, got %v", tc.raw, tc.err, err)
+			}
+		case err != nil || dest != tc.dest || file != tc.file:
+			t.Errorf("%q: got %q %v %v", tc.raw, dest, file, err)
+		}
+	}
+}
+
+func TestEditorAndBrowserCommands(t *testing.T) {
+	bins := map[string]string{"nvim": "/bin/nvim", "code": "/opt/code", "vi": "/bin/vi", "/Apps/My Editor": "/Apps/My Editor", "xdg-open": "/bin/xdg-open", "open": "/usr/bin/open"}
+	look := func(name string) (string, error) {
+		if p, ok := bins[name]; ok {
+			return p, nil
+		}
+		return "", exec.ErrNotFound
+	}
+	for _, tc := range []struct {
+		editor, visual string
+		want           []string
+		err            string
+	}{
+		{"nvim", "", []string{"/bin/nvim", "/f"}, ""},
+		{"code --wait -n", "", []string{"/opt/code", "--wait", "-n", "/f"}, ""},
+		{`code '--user-data-dir=/a b' "x\"y" $HOME`, "", []string{"/opt/code", "--user-data-dir=/a b", `x"y`, "$HOME", "/f"}, ""},
+		{"/Apps/My Editor", "", []string{"/Apps/My Editor", "/f"}, ""},
+		{"", "code -w", []string{"/opt/code", "-w", "/f"}, ""},
+		{"nvim", "code", []string{"/bin/nvim", "/f"}, ""}, // EDITOR wins
+		{"", "", []string{"/bin/vi", "/f"}, ""},
+		{"code 'open", "", nil, "unterminated"},
+		{"nope -x", "", nil, "nope not found"},
+	} {
+		e := targetEnv{lookPath: look, getenv: func(k string) string {
+			return map[string]string{"EDITOR": tc.editor, "VISUAL": tc.visual}[k]
+		}}
+		got, err := e.editorArgv("/f")
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: want error %q, got %v %v", tc.editor, tc.err, got, err)
+			}
+			continue
+		}
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q/%q: got %q %v", tc.editor, tc.visual, got, err)
+		}
+	}
+	none := targetEnv{lookPath: func(string) (string, error) { return "", exec.ErrNotFound }, getenv: func(string) string { return "" }}
+	if _, err := none.editorArgv("/f"); err == nil || !strings.Contains(err.Error(), "EDITOR") {
+		t.Fatalf("no editor: %v", err)
+	}
+	for goos, want := range map[string][]string{"linux": {"/bin/xdg-open", "https://e.x"}, "freebsd": {"/bin/xdg-open", "https://e.x"}, "darwin": {"/usr/bin/open", "https://e.x"}} {
+		if got, err := (targetEnv{goos: goos, lookPath: look}).browserArgv("https://e.x"); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %q %v", goos, got, err)
+		}
+	}
+	if _, err := (targetEnv{goos: "windows", lookPath: look}).browserArgv("https://e.x"); err == nil || !strings.Contains(err.Error(), "not supported") {
+		t.Fatalf("windows: %v", err)
+	}
+	if _, err := (targetEnv{goos: "linux", lookPath: func(string) (string, error) { return "", exec.ErrNotFound }}).browserArgv("https://e.x"); err == nil {
+		t.Fatal("missing xdg-open accepted")
+	}
+}
+
+// settle runs cmd like Bubble Tea: every message goes back into the model.
+// It returns the clipboard writes and the raw terminal writes.
+func settle(t *testing.T, m *Model, cmd tea.Cmd) (clips, raws []string) {
+	t.Helper()
+	var walk func(tea.Cmd, int)
+	walk = func(c tea.Cmd, depth int) {
+		if c == nil {
+			return
+		}
+		if depth > 20 {
+			t.Fatal("command loop")
+		}
+		msg := c()
+		switch v := msg.(type) {
+		case nil:
+		case tea.BatchMsg:
+			for _, x := range v {
+				walk(x, depth+1)
+			}
+		default:
+			r := reflect.ValueOf(v)
+			switch reflect.TypeOf(v).Name() {
+			case "setClipboardMsg":
+				clips = append(clips, r.String())
+			case "RawMsg":
+				raws = append(raws, strings.TrimSpace(r.FieldByName("Msg").Interface().(string)))
+			case "sequenceMsg":
+				for i := range r.Len() {
+					walk(r.Index(i).Interface().(tea.Cmd), depth+1)
+				}
+			default:
+				walk(m.update(v), depth+1)
+			}
+		}
+	}
+	walk(cmd, 0)
+	return clips, raws
+}
+
+// script writes a fake program that records its arguments, one per line.
+func script(t *testing.T, dir, name, log string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	body := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '" + log + "'\n"
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readLog(t *testing.T, path string) []string {
+	t.Helper()
+	for range 100 {
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s was never written", path)
+	return nil
+}
+
+const targetText = "See [the docs](https://example.com/docs?a=1) and notes/plan.md or gone.md now"
+
+// targetFixture is a conversation with a link and two paths, the session
+// directory holding notes/plan.md, and fake opener and editor programs.
+func targetFixture(t *testing.T) (m *Model, tb *tab, project, browserLog, editorLog string) {
+	t.Helper()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs sh for the fake programs")
+	}
+	project, bin := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "notes", "plan.md"), []byte("plan"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	browserLog, editorLog = filepath.Join(bin, "browser.log"), filepath.Join(bin, "editor.log")
+	script(t, bin, "xdg-open", browserLog)
+	script(t, bin, "open", browserLog)
+	editor := script(t, bin, "fake editor", editorLog)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("EDITOR", "'"+editor+"' --wait")
+	m, tb = inspectorFixture(t, 120, 30, false,
+		view.Item{ID: "u", Role: "user", Text: "question"},
+		view.Item{ID: "a", Role: "assistant", Text: targetText})
+	tb.cwd = project
+	if goos := m.target.env().goos; goos != "linux" && goos != "darwin" {
+		t.Skip("no URL opener on " + goos)
+	}
+	// Run the editor here instead of handing it the terminal.
+	m.target.exec = func(cmd *exec.Cmd, cb tea.ExecCallback) tea.Cmd {
+		return func() tea.Msg { return cb(cmd.Run()) }
+	}
+	screen(m)
+	return m, tb, project, browserLog, editorLog
+}
+
+func TestClickOpensLinksAndFiles(t *testing.T) {
+	m, tb, project, browserLog, editorLog := targetFixture(t)
+	x, y := cellOf(t, m, "the docs")
+	if m.pointerShapeAt(x+2, y) != pointerHand {
+		t.Fatal("no hand over the link")
+	}
+	if pressAt(m, x+2, y) != nil {
+		t.Fatal("a press acted at once")
+	}
+	clips, _ := settle(t, m, releaseAt(m, x+2, y))
+	if len(clips) != 0 || !reflect.DeepEqual(readLog(t, browserLog), []string{"https://example.com/docs?a=1"}) {
+		t.Fatalf("link: clips %q", clips)
+	}
+	// A file opens in $EDITOR with its arguments, as an absolute path; the
+	// hand pointer is reset first and sent again afterwards.
+	fx, fy := cellOf(t, m, "notes/plan.md")
+	m.Update(tea.MouseMotionMsg{X: fx, Y: fy}) // sends the hand (OSC 22)
+	if m.pointerShape != pointerHand {
+		t.Fatalf("pointer %q over a file", m.pointerShape)
+	}
+	pressAt(m, fx+3, fy)
+	clips, raws := settle(t, m, releaseAt(m, fx+3, fy))
+	want := []string{"--wait", filepath.Join(project, "notes", "plan.md")}
+	if got := readLog(t, editorLog); len(clips) != 0 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("editor args %q, clips %q", got, clips)
+	}
+	if len(raws) != 1 || !strings.Contains(raws[0], "default") || m.pointerShape != "" {
+		t.Fatalf("pointer not reset around the editor: %q / %q", raws, m.pointerShape)
+	}
+	if tb.editor.Value() != "" || m.sel.active() {
+		t.Fatal("opening changed the draft or kept a selection")
+	}
+	// A path that does not exist here is copied, with a notice.
+	gx, gy := cellOf(t, m, "gone.md")
+	pressAt(m, gx+1, gy)
+	clips, _ = settle(t, m, releaseAt(m, gx+1, gy))
+	if !reflect.DeepEqual(clips, []string{"gone.md"}) {
+		t.Fatalf("missing file: clips %q", clips)
+	}
+	mustContain(t, m, "本机没有此文件")
+	// A drag across a link copies the selection and opens nothing.
+	os.Remove(browserLog)
+	pressAt(m, x, y)
+	dragAt(m, x+8, y)
+	clips, _ = settle(t, m, releaseAt(m, x+8, y))
+	if !reflect.DeepEqual(clips, []string{"the docs"}) {
+		t.Fatalf("drag over a link copied %q", clips)
+	}
+	// Shift is the terminal's own selection; a popup takes the click.
+	settle(t, m, m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x + 2, Y: y, Mod: tea.ModShift}))
+	settle(t, m, releaseAt(m, x+2, y))
+	time.Sleep(50 * time.Millisecond)
+	if _, err := os.Stat(browserLog); err == nil {
+		t.Fatal("a drag or Shift click opened the link")
+	}
+}
+
+func TestLateTargetAnswerIsDropped(t *testing.T) {
+	m, _, _, browserLog, _ := targetFixture(t)
+	x, y := cellOf(t, m, "the docs")
+	pressAt(m, x+2, y)
+	first := releaseAt(m, x+2, y)
+	pressAt(m, x+2, y)
+	second := releaseAt(m, x+2, y)
+	if cmd := m.update(first()); cmd != nil {
+		t.Fatal("an older click was acted on")
+	}
+	settle(t, m, second)
+	if got := readLog(t, browserLog); len(got) != 1 {
+		t.Fatalf("browser ran %q", got)
+	}
+}
+
+func TestCopyModeAndSetting(t *testing.T) {
+	t.Setenv("MOGU_STATE_DIR", t.TempDir())
+	m, _, _, browserLog, editorLog := targetFixture(t)
+	if err := os.WriteFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json"), []byte(`{"theme":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, m, m.openSettings(""))
+	p := m.findPopup("setting")
+	p.selectValue("links")
+	mustContain(t, m, "点击文件和链接", "打开（浏览器 / $EDITOR）")
+	drain(t, m, m.update(key(tea.KeyEnter)))
+	if m.opts.LinkClick != config.LinkClickCopy {
+		t.Fatalf("mode %q", m.opts.LinkClick)
+	}
+	mustContain(t, m, "复制到剪贴板")
+	if mode, err := config.LinkClick(); err != nil || mode != config.LinkClickCopy {
+		t.Fatalf("saved %q %v", mode, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json")); !strings.Contains(string(data), `"theme": "x"`) {
+		t.Fatalf("other preferences lost: %s", data)
+	}
+	m.update(key(tea.KeyEscape))
+	for _, c := range []struct{ text, want string }{{"the docs", "https://example.com/docs?a=1"}, {"notes/plan.md", "notes/plan.md"}} {
+		x, y := cellOf(t, m, c.text)
+		pressAt(m, x+1, y)
+		if clips, _ := settle(t, m, releaseAt(m, x+1, y)); !reflect.DeepEqual(clips, []string{c.want}) {
+			t.Fatalf("%s copied %q", c.text, clips)
+		}
+	}
+	for _, log := range []string{browserLog, editorLog} {
+		if _, err := os.Stat(log); err == nil {
+			t.Fatal("copy mode started a program")
+		}
+	}
+	// Switching back opens again.
+	drain(t, m, m.openSettings("links"))
+	drain(t, m, m.update(key(tea.KeyEnter)))
+	if mode, _ := config.LinkClick(); mode != config.LinkClickOpen || m.opts.LinkClick != config.LinkClickOpen {
+		t.Fatalf("switch back: %q", mode)
+	}
+}
+
+func TestWorkerConversationTargets(t *testing.T) {
+	m, _, _, script := workerSession(t, 160, 40)
+	m.opts.LinkClick = config.LinkClickCopy
+	items := append(childItems(1), view.Item{ID: "a9", Role: "assistant", Text: "Child wrote pkg/child.go here", MessageIndex: 9})
+	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Model: "test/fixture-worker", Ended: true}))
+	x, y := taskRowCell(t, m)
+	clickDrain(t, m, x, y)
+	screen(m)
+	left, _ := m.inspectorBounds()
+	var cx, cy int
+	for i, row := range rowsOf(m) {
+		if j := strings.Index(row, "pkg/child.go"); j >= 0 && ansi.StringWidth(row[:j]) > left {
+			cx, cy = ansi.StringWidth(row[:j])+2, i
+		}
+	}
+	if cy == 0 {
+		t.Fatalf("no child path:\n%s", screen(m))
+	}
+	if !m.inspectorPointer(cx, cy) {
+		t.Fatal("no hand over the child's path")
+	}
+	pressAt(m, cx, cy)
+	if clips, _ := settle(t, m, releaseAt(m, cx, cy)); !reflect.DeepEqual(clips, []string{"pkg/child.go"}) {
+		t.Fatalf("child path copied %q", clips)
+	}
+}

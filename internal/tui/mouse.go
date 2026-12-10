@@ -68,8 +68,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		}
 		return nil
 	}
-	if m.inspectorClick(v) {
-		return nil
+	if cmd, ok := m.inspectorClick(v); ok {
+		return cmd
 	}
 	m.sideFocus = false
 	t := m.current()
@@ -98,15 +98,20 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if m.beginSelection(v, selTranscript) || m.beginSelection(v, selEditor) {
 		return nil
 	}
-	return m.transcriptTap(v.X, v.Y)
+	return m.transcriptTap(v.X, v.Y, false)
 }
 
-// transcriptTap is a completed click on the transcript: a Worker task row
-// opens its page, a foldable block folds or unfolds.
-func (m *Model) transcriptTap(x, y int) tea.Cmd {
+// transcriptTap is a click on the transcript: a Worker task row opens its
+// page, a file or link opens or is copied (only on the release of a press
+// that did not move: never on a Shift press), a foldable block folds or
+// unfolds.
+func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
 	t, l := m.current(), m.lay
 	if b, ok := m.taskRowAt(x, y); ok {
 		return m.openInspector(t, b)
+	}
+	if raw, ok := m.transcriptTargetAt(x, y); ok && released {
+		return m.clickTarget(raw, t.cwd)
 	}
 	if y >= l.bodyTop && y < l.bodyTop+l.bodyHeight {
 		row := t.offset + y - l.bodyTop

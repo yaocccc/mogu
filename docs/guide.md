@@ -202,6 +202,8 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 
 **Select and copy.** Drag with the left button over the conversation, the inspector (including a Worker task's conversation) or your draft in the input box. The text is highlighted while you drag and copied when you release, with a "Copied" notice; `Ctrl+C` (or `Ctrl+X`) copies the selection again instead of clearing the input or quitting. Dragging past the bottom of the conversation or the inspector scrolls it. A click that does not move still folds a block or opens a task, on release, so a drag never folds a card. Selection copies only: the caret and the draft stay as they are, and any other key or click ends it. Copied conversation text is what is on screen: frames, padding at line ends and Mogu's buttons are left out, while text inside nested cards is copied as shown. A draft copies exactly as typed: soft wraps join, line breaks and trailing spaces stay, and the placeholder is never copied. The input box does not scroll while you drag. Copying uses OSC 52, so the terminal must allow it (over SSH and tmux it may need `set -g set-clipboard on`); hold `Shift` to use the terminal's own selection instead. Text selection is ported from pi-goui (MIT).
 
+**Files and links.** Links and file paths in messages, in the conversation and in a Worker task's conversation, show a hand pointer; tool details have none. A click (a press and release without moving; never a drag or a `Shift` click) acts on them, as chosen under **Clicking files and links** in `/setting` (`linkClick` in `tui.json`). **Open** (the default): an `http`/`https` link opens in the browser (`xdg-open` on Linux and the BSDs, `open` on macOS; other systems show an error), and a regular file opens in `$EDITOR`, else `$VISUAL`, else `vi`, which takes over the terminal until you quit it. Relative paths are taken from the session's directory and a `:line[:column]` suffix is ignored. The variable may name a program or a simple command line such as `code --wait`; quotes group words, nothing is expanded, and no shell runs. Other schemes, network paths (`//host/…`) and directories are refused. **Copy**: the link or path is copied with OSC 52. Everything opens on the machine running `mogu`. With a remote daemon, a matching path opens the **local** file, not the remote one. If the file is missing locally, Mogu copies the path and tells you; it never asks the daemon to open anything. Ported from pi-goui (MIT).
+
 ### Slash commands
 
 | Command | Description |
@@ -217,7 +219,7 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 | `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact the context |
 | `/abort` | Abort the current run |
-| `/setting` | One place for theme, sidebar position, Dashboard and language: `Enter` on the sidebar or language row switches and saves it in place (language: English ↔ 简体中文, applied at once), theme and Dashboard open their panels, `Esc` returns to the list (not Pi's `/settings`) |
+| `/setting` | One place for theme, sidebar position, Dashboard, language and clicking files and links: `Enter` on the sidebar, language or files-and-links row switches and saves it in place (files and links: open ↔ copy) (language: English ↔ 简体中文, applied at once), theme and Dashboard open their panels, `Esc` returns to the list (not Pi's `/settings`) |
 | `/theme` | Choose and save the UI theme |
 | `/dashboard` | Configure Dashboard widgets, order and welcome message |
 | `/sidebar [left\|right]` | Move the sidebar and save; without an argument, show/hide it |
@@ -237,6 +239,7 @@ Stored in the state directory of the client machine (default `~/.config/mogu/tui
   "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
   "dashboardWelcome": "",
   "language": "en",
+  "linkClick": "open",
   "keybindings": {
     "app.session.new": "ctrl+n",
     "tui.input.newLine": ["ctrl+j"],
@@ -249,6 +252,7 @@ Stored in the state directory of the client machine (default `~/.config/mogu/tui
 - `sidebarPosition`: `left` (default) or `right`; any other value is reported at startup and treated as left. Saved by `/sidebar left|right`.
 - `dashboard`: ordered widget list; known widgets that are not listed are appended in default order. `dashboardWelcome` sets the welcome message, `""` hides it. Also editable with `/dashboard`.
 - `language`: UI language, `en` or `zh`; saved by `/setting`. When it is missing or not one of these values, the client's locale decides: the first non-empty of `LC_ALL`, `LC_MESSAGES`, `LANG` selects Chinese if its language part is `zh` (such as `zh_CN.UTF-8`), otherwise English; with none set, English. The language only changes Mogu's own client UI text. Your messages, model replies, tool output, session and project names, notices from the daemon or Pi extensions (except the known facts the daemon sends with a `code`, such as auto-naming, context compaction, hidden sensitive files and Worker/Codex settings, whose wording follows the language while names, paths and reasons stay as sent), and Pi's own command descriptions are shown as they are.
+- `linkClick`: what clicking a file or link in a message does, `open` (default) or `copy`; any other value is reported at startup and treated as `open`. Saved by `/setting`.
 - `keybindings`: action name → one key or a list of keys; an empty list unbinds. Action names and defaults are in [internal/tui/config/defaults.json](../internal/tui/config/defaults.json).
 
 Saving one setting keeps every other entry in the file.

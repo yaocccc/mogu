@@ -56,6 +56,9 @@ type Options struct {
 	// layout and welcome text (tui.json); nil means the defaults.
 	Dashboard        config.DashboardLayout
 	DashboardWelcome *string
+	// LinkClick is what clicking a file or link in a message does:
+	// config.LinkClickOpen (also the empty value) or config.LinkClickCopy.
+	LinkClick string
 }
 
 // Dialer connects (or reconnects) to the daemon.
@@ -123,6 +126,8 @@ type Model struct {
 	workerGen uint64 // last Worker task page (worker_page.go)
 	// sel is the one mouse selection (selection.go).
 	sel mouseSelection
+	// target opens clicked files and links (message_target.go).
+	target targetLauncher
 	// resize is the dragged divider and the panes' widths (panel_resize.go).
 	resize panelResize
 
@@ -320,6 +325,10 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		return m.release(v.Mouse())
+	case targetResolved:
+		return m.targetResolved(v)
+	case targetDone:
+		m.targetDone(v)
 	case usageHoverMsg:
 		m.receiveUsageHover(v)
 	case planExpired:

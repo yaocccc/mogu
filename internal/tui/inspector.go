@@ -454,9 +454,9 @@ func (m *Model) paneTarget(x, y int) (b render.Block, open, fold bool) {
 
 // inspectorClick handles a click inside the pane; it reports whether the
 // click belonged to the pane.
-func (m *Model) inspectorClick(v tea.Mouse) bool {
+func (m *Model) inspectorClick(v tea.Mouse) (tea.Cmd, bool) {
 	if m.top() != nil || !m.inspectorContains(v.X, v.Y) {
-		return false
+		return nil, false
 	}
 	m.sideFocus = false
 	switch {
@@ -471,29 +471,35 @@ func (m *Model) inspectorClick(v tea.Mouse) bool {
 		}
 		// Text starts a selection; an unmoved press acts on release.
 		if !m.beginSelection(v, selPane) {
-			m.paneTap(v.X, v.Y)
+			return m.paneTap(v.X, v.Y, false), true
 		}
 	}
-	return true
+	return nil, true
 }
 
-// paneTap is a completed click in the pane's body: a list toggle, a task
-// row or a fold of the open recording.
-func (m *Model) paneTap(x, y int) {
+// paneTap is a click in the pane's body: a list toggle, a task row, a file
+// or link (released only) or a fold of the open recording.
+func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
 	if !m.inspectorContains(x, y) {
-		return
+		return nil
 	}
 	if key, ok := m.paneInputTarget(x, y); ok {
 		m.inspector.worker.toggleInput(key)
-		return
+		return nil
 	}
 	_, row, _ := m.paneDocCell(x, y)
-	switch b, open, fold := m.paneTarget(x, y); {
-	case open:
+	b, open, fold := m.paneTarget(x, y)
+	if open {
 		m.openNested(b)
-	case fold:
+		return nil
+	}
+	if raw, ok := m.paneTargetAt(x, y); ok && released {
+		return m.clickTarget(raw, m.current().cwd)
+	}
+	if fold {
 		m.inspector.worker.toggleFold(row)
 	}
+	return nil
 }
 
 // inspectorWheel scrolls the pane by three rows. Scrolling up a live
@@ -517,6 +523,9 @@ func (m *Model) inspectorPointer(x, y int) bool {
 		return true
 	}
 	if _, ok := m.paneInputTarget(x, y); ok {
+		return true
+	}
+	if _, ok := m.paneTargetAt(x, y); ok {
 		return true
 	}
 	_, open, fold := m.paneTarget(x, y)

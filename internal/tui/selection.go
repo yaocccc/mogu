@@ -320,9 +320,9 @@ func (m *Model) release(v tea.Mouse) tea.Cmd {
 		m.sel = mouseSelection{}
 		switch area {
 		case selTranscript:
-			return m.transcriptTap(press.X, press.Y)
+			return m.transcriptTap(press.X, press.Y, true)
 		case selPane:
-			m.paneTap(press.X, press.Y)
+			return m.paneTap(press.X, press.Y, true)
 		}
 		return nil
 	}

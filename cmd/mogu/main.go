@@ -105,6 +105,14 @@ func run(args []string, out, stderr io.Writer) error {
 	if perr != nil {
 		opts.Notice = perr.Error() + lang.Text("; the sidebar uses the default position (left)", "；侧栏使用默认位置（左侧）")
 	}
+	var lerr error
+	if opts.LinkClick, lerr = config.LinkClick(); lerr != nil {
+		notice := lerr.Error() + lang.Text("; clicking files and links opens them", "；点击文件和链接时打开")
+		if opts.Notice != "" {
+			notice = opts.Notice + " · " + notice
+		}
+		opts.Notice = notice
+	}
 	m := tui.New(ctx, c, info, dial, opts)
 	// However the program ends, never leave the terminal with a hand pointer.
 	defer fmt.Fprint(out, ansi.SetPointerShape("default"))

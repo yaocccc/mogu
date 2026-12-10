@@ -116,6 +116,53 @@ func SaveSidebarPosition(position string) error {
 	return savePref("sidebarPosition", position)
 }
 
+// Click behaviour for files and links in messages (tui.json "linkClick").
+const (
+	LinkClickOpen    = "open" // links in the browser, local files in the editor
+	LinkClickCopy    = "copy" // copy the link or path to the clipboard
+	DefaultLinkClick = LinkClickOpen
+)
+
+// SaveLinkClick records "open" or "copy" in tui.json, preserving every other
+// preference.
+func SaveLinkClick(mode string) error {
+	if mode != LinkClickOpen && mode != LinkClickCopy {
+		return fmt.Errorf("linkClick must be \"open\" or \"copy\", not %q", mode)
+	}
+	return savePref("linkClick", mode)
+}
+
+// LinkClick returns "open" or "copy" from tui.json. A missing file or key
+// means the default; any other value is an error naming the accepted values
+// (the caller falls back to the default and tells the user).
+func LinkClick() (string, error) {
+	path, err := prefsPath()
+	if err != nil {
+		return DefaultLinkClick, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return DefaultLinkClick, nil
+	}
+	if err != nil {
+		return DefaultLinkClick, err
+	}
+	var prefs struct {
+		LinkClick *string
+	}
+	if err = json.Unmarshal(data, &prefs); err != nil {
+		return DefaultLinkClick, fmt.Errorf("tui.json: %w", err)
+	}
+	if prefs.LinkClick == nil {
+		return DefaultLinkClick, nil
+	}
+	switch v := strings.ToLower(strings.TrimSpace(*prefs.LinkClick)); v {
+	case LinkClickOpen, LinkClickCopy:
+		return v, nil
+	}
+	return DefaultLinkClick, fmt.Errorf("tui.json: linkClick must be \"open\" or \"copy\", not %q", *prefs.LinkClick)
+}
+
 // savePref replaces one top-level key of tui.json (case-insensitively, the
 // way encoding/json reads it) and writes the file atomically.
 func savePref(key string, value any) error {
