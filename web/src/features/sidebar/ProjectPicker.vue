@@ -137,6 +137,8 @@ function pickDir(d: string) {
         data-testid="project-setup"
         @click="openProjectForm({ setup: true })"
       >
+        <!-- In the left gutter, like the other leading marks: the name stays on the sidebar's text line. -->
+        <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center text-muted" aria-hidden="true"><Icon name="repo" :size="14" /></span>
         <span class="min-w-0 flex-1">
           <span class="block text-ui font-semibold leading-5">{{ t('Set up a project', '设置项目') }}</span>
           <span class="block truncate text-left font-mono text-caption leading-4 text-dim [direction:rtl]"><bdi>{{ path }}</bdi></span>
@@ -145,13 +147,15 @@ function pickDir(d: string) {
       </button>
       <button
         v-else
-        class="flex w-full items-center gap-2 rounded-control py-1 pl-5 pr-2 text-left hover:bg-hover"
+        class="relative flex w-full items-center gap-2 rounded-control py-1 pl-5 pr-2 text-left hover:bg-hover"
         :class="sidebar.pickerOpen && 'bg-hover'"
         :aria-expanded="sidebar.pickerOpen"
         aria-controls="mg-project-list"
         data-testid="project-button"
         @click="toggle"
       >
+        <!-- In the left gutter, like the other leading marks: the name stays on the sidebar's text line. -->
+        <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center text-muted" aria-hidden="true"><Icon name="repo" :size="14" /></span>
         <span class="min-w-0 flex-1">
           <span class="block truncate text-ui font-semibold leading-5" data-testid="project-name-label">{{ name }}</span>
           <!-- Long paths lose their start, keeping the project's own folder visible. -->
