@@ -235,11 +235,11 @@ func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 			}
 		}
 	}
-	if got := workingTitle(title, 0); !strings.HasPrefix(got, workbenchStyle("修", workbenchText, false)) || got == workingTitle(title, 12) {
-		t.Fatal("normal-brightness band did not move")
+	if got := workingTitle(title, 0); !strings.HasPrefix(got, workbenchStyle("修", workbenchMuted, false)) || got == workingTitle(title, 12) {
+		t.Fatal("dim band did not move")
 	}
-	if workingTitle(title, 19) != workbenchStyle(title, workbenchMuted, false) || workingTitle(title, 26) != workingTitle(title, 0) {
-		t.Fatal("sweep did not pause at dim and repeat")
+	if workingTitle(title, 19) != workbenchStyle(title, workbenchText, false) || workingTitle(title, 26) != workingTitle(title, 0) {
+		t.Fatal("sweep did not pause at normal brightness and repeat")
 	}
 }
 
