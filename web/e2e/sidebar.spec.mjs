@@ -241,6 +241,10 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   ]
   assert.ok(column.length >= 8 && column.every(Number.isFinite), 'column measured: ' + column)
   assert.ok(Math.max(...column) - Math.min(...column) <= 1, 'one text column: ' + column.map(Math.round).join(', '))
+  // The project icon sits on the project name's own line, like the + of New session.
+  const mid = (sel) => page.locator(sel).first().evaluate((e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2 })
+  assert.ok(Math.abs((await mid('[data-testid="project-button"] svg')) - (await mid('[data-testid="project-name-label"]'))) <= 1, 'project icon on the name line')
+  assert.ok(Math.abs((await mid('[data-testid="new-session"] svg')) - (await mid('[data-testid="new-session-label"]'))) <= 1, 'plus on the label line')
   // Children are indented under their parent.
   const [childLeft] = await textLeft(page, '[data-testid="history-row"][data-depth="1"] [data-testid="history-title"]')
   assert.ok(childLeft > column[0] + 8, 'child indented: ' + childLeft)
