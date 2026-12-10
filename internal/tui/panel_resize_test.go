@@ -1,0 +1,367 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// rowsFit checks the frame without sending a window size (which would end
+// a held gesture).
+func rowsFit(t *testing.T, m *Model) {
+	t.Helper()
+	rows := rowsOf(m)
+	if len(rows) != m.height {
+		t.Fatalf("%d rows, want %d", len(rows), m.height)
+	}
+	for i, r := range rows {
+		if ansi.StringWidth(r) != m.width {
+			t.Fatalf("row %d is %d wide, want %d: %q", i, ansi.StringWidth(r), m.width, r)
+		}
+	}
+}
+
+// sideDivider is the sidebar's divider column on screen.
+func sideDivider(m *Model) int {
+	screen(m)
+	if m.sideLeft() {
+		return m.lay.sideW - 1
+	}
+	return m.sideX()
+}
+
+func TestSidebarDividerResizes(t *testing.T) { bothSides(t, testSidebarDivider) }
+
+func testSidebarDivider(t *testing.T, right bool) {
+	m, d := wideFixture(t)
+	m.opts.SidebarRight = right
+	tb := focusLive(t, m, d, "a")
+	typeText(t, m, "keep this draft")
+	screen(m)
+	if m.lay.sideW != 30 || m.lay.mainW != 90 {
+		t.Fatalf("default split: side=%d main=%d", m.lay.sideW, m.lay.mainW)
+	}
+	x := sideDivider(m)
+	if m.pointerShapeAt(x, 5) != pointerResize || m.pointerShapeAt(x, m.height-1) != pointerResize {
+		t.Fatal("divider is not a resize target")
+	}
+	// Wider by ten: the pointer moves into the main pane.
+	to := x + 10
+	if right {
+		to = x - 10
+	}
+	if pressAt(m, x, 5) != nil || !m.resizing() || m.sel.active() {
+		t.Fatal("press on the divider did not start a resize")
+	}
+	dragAt(m, to, 7)
+	if m.pointerShapeAt(to, 7) != pointerResize {
+		t.Fatal("pointer lost its resize shape while dragging")
+	}
+	if m.sel.active() {
+		t.Fatal("dragging a divider selected text")
+	}
+	cmd := releaseAt(m, to, 7)
+	if _, copied := clipboard(t, cmd); copied || m.resizing() || m.sel.active() {
+		t.Fatal("releasing the divider copied or kept the gesture")
+	}
+	screen(m)
+	if m.lay.sideW != 40 || m.lay.mainW != 80 {
+		t.Fatalf("after drag: side=%d main=%d", m.lay.sideW, m.lay.mainW)
+	}
+	if tb.editor.Value() != "keep this draft" {
+		t.Fatalf("draft changed: %q", tb.editor.Value())
+	}
+	checkGeometry(t, m, 120, 36)
+
+	// The main pane keeps 40 columns; the sidebar at least 24.
+	x = sideDivider(m)
+	pressAt(m, x, 3)
+	far := m.width - 1
+	if right {
+		far = 0
+	}
+	dragAt(m, far, 3)
+	releaseAt(m, far, 3)
+	screen(m)
+	if m.lay.mainW != minMain || m.lay.sideW != 80 {
+		t.Fatalf("widest: side=%d main=%d", m.lay.sideW, m.lay.mainW)
+	}
+	x = sideDivider(m)
+	pressAt(m, x, 3)
+	near := 0
+	if right {
+		near = m.width - 1
+	}
+	dragAt(m, near, 3)
+	releaseAt(m, near, 3)
+	screen(m)
+	if m.lay.sideW != minSidebar {
+		t.Fatalf("narrowest: side=%d", m.lay.sideW)
+	}
+	checkGeometry(t, m, 120, 36)
+
+	// A smaller terminal clamps the width without forgetting it.
+	m.resize.sidebar = 70
+	m.update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	screen(m)
+	if m.lay.sideW != 60 || m.lay.mainW != 40 {
+		t.Fatalf("clamped: side=%d main=%d", m.lay.sideW, m.lay.mainW)
+	}
+	m.update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	screen(m)
+	if m.lay.sideW != 70 {
+		t.Fatalf("restored: side=%d", m.lay.sideW)
+	}
+	checkGeometry(t, m, 160, 40)
+}
+
+func TestDividerGestureGuards(t *testing.T) {
+	m, d := wideFixture(t)
+	focusLive(t, m, d, "a")
+	x := sideDivider(m)
+	// Shift is the terminal's own selection.
+	m.update(tea.MouseClickMsg{Button: tea.MouseLeft, Mod: tea.ModShift, X: x, Y: 4})
+	if m.resizing() {
+		t.Fatal("shift-press started a resize")
+	}
+	releaseAt(m, x, 4)
+	// A popup owns the mouse.
+	m.push(m.confirm("", "title", "body", func(*Model) tea.Cmd { return nil }))
+	screen(m)
+	if _, ok := m.resizeEdge(x, 4); ok || m.pointerShapeAt(x, 4) == pointerResize {
+		t.Fatal("divider is a target under a popup")
+	}
+	pressAt(m, x, 4)
+	if m.resizing() {
+		t.Fatal("press under a popup started a resize")
+	}
+	m.modals = nil
+	// Opening a new tab mid-gesture ends it; the width set so far stays.
+	screen(m)
+	pressAt(m, x, 4)
+	dragAt(m, x+5, 4)
+	m.update(key('n', tea.ModCtrl))
+	if m.resizing() {
+		t.Fatal("tab switch kept the gesture")
+	}
+	screen(m)
+	if m.lay.sideW != 35 {
+		t.Fatalf("width after interrupted drag: %d", m.lay.sideW)
+	}
+	// A motion without the button ends it too.
+	x = sideDivider(m)
+	pressAt(m, x, 4)
+	m.update(tea.MouseMotionMsg{X: x + 3, Y: 4})
+	if m.resizing() || m.resize.sidebar != 35 {
+		t.Fatalf("buttonless motion: resizing=%v width=%d", m.resizing(), m.resize.sidebar)
+	}
+	// A window resize lets go.
+	pressAt(m, x, 4)
+	m.update(tea.WindowSizeMsg{Width: 130, Height: 36})
+	if m.resizing() {
+		t.Fatal("window resize kept the gesture")
+	}
+	// The full-screen sidebar of a small terminal has no divider.
+	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.sideFocus = true
+	screen(m)
+	if !m.lay.fullSide {
+		t.Fatal("expected the full-screen sidebar")
+	}
+	for x := 0; x < m.width; x++ {
+		if _, ok := m.resizeEdge(x, 3); ok {
+			t.Fatalf("full-screen sidebar has a divider at %d", x)
+		}
+	}
+}
+
+func TestDetailDividerResizes(t *testing.T) { bothSides(t, testDetailDivider) }
+
+func testDetailDivider(t *testing.T, right bool) {
+	m, tb := inspectorFixture(t, 160, 40, right, writeTool())
+	rect := inspectTarget(t, m, false)
+	move(m, rect.x, rect.y)
+	clickCell(m, rect.x, rect.y)
+	screen(m)
+	if !m.inspectorOpen() || m.lay.detailW != 53 || m.lay.sideW != 30 {
+		t.Fatalf("open: side=%d main=%d detail=%d", m.lay.sideW, m.lay.mainW, m.lay.detailW)
+	}
+	x := m.lay.detailX
+	if m.pointerShapeAt(x, 10) != pointerResize {
+		t.Fatal("details border is not a resize target")
+	}
+	// The sidebar's divider stays a separate target.
+	if detail, ok := m.resizeEdge(sideDivider(m), 10); !ok || detail {
+		t.Fatal("sidebar divider lost with the details open")
+	}
+	docWidth := tb.docWidth
+	pressAt(m, x, 10)
+	if !m.resize.isDetail {
+		t.Fatal("details border started a sidebar resize")
+	}
+	dragAt(m, x-7, 12)
+	screen(m)
+	// While held, the transcript is not rebuilt; its rows are clipped.
+	if tb.docWidth != docWidth || m.lay.detailW != 60 {
+		t.Fatalf("while held: docWidth=%d (was %d) detail=%d", tb.docWidth, docWidth, m.lay.detailW)
+	}
+	rowsFit(t, m)
+	if _, copied := clipboard(t, releaseAt(m, x-7, 12)); copied {
+		t.Fatal("resize copied text")
+	}
+	screen(m)
+	if tb.docWidth != m.lay.mainW || m.lay.mainW != 70 {
+		t.Fatalf("after release: docWidth=%d main=%d", tb.docWidth, m.lay.mainW)
+	}
+	// At most down to a 40-column conversation, at least 20 columns.
+	x = m.lay.detailX
+	pressAt(m, x, 10)
+	dragAt(m, 0, 10)
+	releaseAt(m, 0, 10)
+	screen(m)
+	if m.lay.mainW != minMain || m.lay.detailW != 90 {
+		t.Fatalf("widest details: main=%d detail=%d", m.lay.mainW, m.lay.detailW)
+	}
+	x = m.lay.detailX
+	pressAt(m, x, 10)
+	dragAt(m, m.width-1, 10)
+	releaseAt(m, m.width-1, 10)
+	screen(m)
+	if m.lay.detailW != minDetail {
+		t.Fatalf("narrowest details: %d", m.lay.detailW)
+	}
+	checkGeometry(t, m, 160, 40)
+
+	// Closing the details mid-gesture ends it; reopening keeps the width.
+	x = m.lay.detailX
+	pressAt(m, x, 10)
+	press(t, m, key(tea.KeyEscape))
+	if m.resizing() {
+		t.Fatal("closing the details kept the gesture")
+	}
+	rect = inspectTarget(t, m, false)
+	move(m, rect.x, rect.y)
+	clickCell(m, rect.x, rect.y)
+	screen(m)
+	if m.lay.detailW != minDetail {
+		t.Fatalf("reopened width %d", m.lay.detailW)
+	}
+
+	// Full-screen details (below 60 columns) have no divider.
+	m.update(tea.WindowSizeMsg{Width: 56, Height: 30})
+	screen(m)
+	if !m.inspectorFullscreen() {
+		t.Fatal("expected full-screen details")
+	}
+	for x := 0; x < m.width; x++ {
+		if _, ok := m.resizeEdge(x, 5); ok {
+			t.Fatalf("full-screen details have a divider at %d", x)
+		}
+	}
+}
+
+// Text in the details pane is still selected by dragging next to the border.
+func TestDetailTextSelectionBesideTheDivider(t *testing.T) {
+	m, _ := inspectorFixture(t, 160, 40, false, writeTool())
+	rect := inspectTarget(t, m, false)
+	move(m, rect.x, rect.y)
+	clickCell(m, rect.x, rect.y)
+	screen(m)
+	left, width := m.inspectorBounds()
+	inset := m.inspectorInset()
+	pressAt(m, left+inset, 2)
+	if m.resizing() || !m.sel.dragging {
+		t.Fatal("press inside the details did not select")
+	}
+	dragAt(m, left+width-inset-1, 3)
+	got, ok := clipboard(t, releaseAt(m, left+width-inset-1, 3))
+	if !ok || got == "" || strings.ContainsAny(got, "│┃") {
+		t.Fatalf("details copy %q", got)
+	}
+	if m.resize.detail != 0 {
+		t.Fatal("selection changed the width")
+	}
+}
+
+func TestTranscriptScrollbar(t *testing.T) {
+	var long []string
+	for i := range 80 {
+		long = append(long, "row "+itoa(i))
+	}
+	m, tb := inspectorFixture(t, 120, 30, false, view.Item{ID: "a", Role: "assistant", Text: strings.Join(long, "\n\n")})
+	tb.follow = true
+	lastColumn := func() string {
+		rows := rowsOf(m)
+		col := m.lay.mainX + m.lay.mainW - 1
+		var b strings.Builder
+		for y := m.lay.bodyTop; y < m.lay.bodyTop+m.lay.bodyHeight; y++ {
+			b.WriteString(ansi.Cut(rows[y], col, col+1))
+		}
+		return b.String()
+	}
+	// Following the end shows no bar.
+	if strings.ContainsAny(lastColumn(), "│┃") {
+		t.Fatalf("bar without a scroll: %q", lastColumn())
+	}
+	wheelAt(m, m.lay.mainX+10, 5, false)
+	bar := lastColumn()
+	if tb.follow || !strings.Contains(bar, "┃") || strings.Count(bar, "┃")+strings.Count(bar, "│") != m.lay.bodyHeight {
+		t.Fatalf("bar after a wheel: %q", bar)
+	}
+	start, size := transcriptThumb(tb.doc.LineCount(), m.lay.bodyHeight, tb.offset)
+	if want := strings.Repeat("│", start) + strings.Repeat("┃", size) + strings.Repeat("│", m.lay.bodyHeight-start-size); bar != want {
+		t.Fatalf("thumb %q, want %q", bar, want)
+	}
+	if ok, _ := m.needsTick(time.Now()); !ok {
+		t.Fatal("no frame scheduled to hide the bar")
+	}
+	// A copy never includes it.
+	x, y := cellOf(t, m, "row "+itoa(tb.offset/2+1))
+	pressAt(m, x, y)
+	dragAt(m, m.lay.mainX+m.lay.mainW-1, y+2)
+	got, ok := clipboard(t, releaseAt(m, m.lay.mainX+m.lay.mainW-1, y+2))
+	if !ok || strings.ContainsAny(got, "│┃") {
+		t.Fatalf("copy with the bar: %q", got)
+	}
+	// It hides after a short while.
+	tb.scrollbarUntil = time.Now().Add(-1)
+	if strings.ContainsAny(lastColumn(), "│┃") {
+		t.Fatal("bar did not hide")
+	}
+	// Paging shows it again.
+	press(t, m, key(tea.KeyPgUp))
+	if !tb.scrollbarVisible(time.Now()) || !strings.Contains(lastColumn(), "┃") {
+		t.Fatal("keys did not show the bar")
+	}
+	// A short conversation never shows it.
+	short, sb := inspectorFixture(t, 120, 30, false, view.Item{ID: "a", Role: "assistant", Text: "short"})
+	wheelAt(short, short.lay.mainX+10, 3, false)
+	if !sb.scrollbarVisible(time.Now()) {
+		t.Fatal("wheel did not note the scroll")
+	}
+	for _, r := range rowsOf(short)[:short.lay.bodyHeight] {
+		if strings.ContainsAny(r, "┃") {
+			t.Fatal("bar on a conversation that fits")
+		}
+	}
+}
+
+func TestTranscriptThumb(t *testing.T) {
+	for _, c := range []struct{ total, height, offset, start, size int }{
+		{10, 10, 0, 0, 0},
+		{5, 10, 0, 0, 0},
+		{100, 10, 0, 0, 1},
+		{100, 10, 90, 9, 1},
+		{100, 10, 200, 9, 1},
+		{20, 10, 5, 2, 5},
+		{20, 10, 10, 5, 5},
+	} {
+		if start, size := transcriptThumb(c.total, c.height, c.offset); start != c.start || size != c.size {
+			t.Fatalf("%+v: start=%d size=%d", c, start, size)
+		}
+	}
+}

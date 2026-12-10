@@ -43,10 +43,11 @@ type hitRect struct{ x, y, w int }
 
 func (r hitRect) contains(x, y int) bool { return r.w > 0 && y == r.y && x >= r.x && x < r.x+r.w }
 
-// sideWidth matches pi-goui's paneWidths: a 30-cell sidebar once the
-// terminal is at least 96×20 (144 wide while the tool inspector is open,
-// which then also needs its 20 columns). Mogu adds a toggle and, on small
-// terminals, a full-screen sidebar while it has keyboard focus.
+// sideWidth matches pi-goui's paneWidths: a 30-cell sidebar (or the width
+// it was dragged to, panel_resize.go) once the terminal is at least 96×20
+// (144 wide while the tool inspector is open, which then also needs its 20
+// columns). Mogu adds a toggle and, on small terminals, a full-screen
+// sidebar while it has keyboard focus.
 func (m *Model) sideWidth(w, h int) (int, bool) {
 	open := m.inspectorOpen()
 	wide := w >= 96 && h >= 20 && (!open || w >= 144)
@@ -56,7 +57,7 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 	}
 	switch {
 	case wide && (!m.sideHidden || m.sideFocus):
-		return min(30, w-reserved), false
+		return min(m.sidebarPreferred(), w-reserved), false
 	case m.sideFocus:
 		return w, true
 	}
@@ -246,8 +247,11 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 		return m.dashboardRows(t, w, h)
 	}
 	meta := t.meta()
-	// The document under a held selection is frozen (selection.go).
-	if (t.dirty || t.docWidth != w) && !(m.freezing(selTranscript, t.id) && t.docWidth == w) {
+	// The document under a held selection is frozen (selection.go); while a
+	// divider is dragged the built document is clipped or padded and
+	// reflows on release (panel_resize.go).
+	frozen := (m.freezing(selTranscript, t.id) && t.docWidth == w) || (m.resizing() && t.docWidth > 0)
+	if (t.dirty || t.docWidth != w) && !frozen {
 		title := meta.Model.Name
 		if title == "" {
 			title = meta.Model.ID
@@ -282,6 +286,8 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	for len(rows) < h {
 		rows = append(rows, "")
 	}
+	// Buttons are drawn after the scrollbar, so it never covers them.
+	m.overlayScrollbar(t, rows, w, time.Now())
 	m.overlayToolInspect(rows)
 	m.overlayFork(rows)
 	return rows

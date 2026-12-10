@@ -211,9 +211,11 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case match("tui.altScreen.top"):
 		t.follow, t.offset, t.dashOffset = false, 0, 0
+		t.noteScroll()
 		return nil
 	case match("tui.altScreen.bottom"):
 		t.follow = true
+		t.noteScroll()
 		t.dashOffset = m.dash.doc.LineCount() // clamped when drawn
 		return nil
 	case (match("tui.select.up") || match("tui.select.down")) && m.atEditorEdge(t, match("tui.select.up")):
@@ -293,6 +295,7 @@ func (m *Model) scroll(delta int) {
 		t.dashOffset = max(0, min(t.dashOffset+delta, m.dash.doc.LineCount()-m.lay.bodyHeight))
 		return
 	}
+	t.noteScroll()
 	last := max(0, t.doc.LineCount()-m.lay.bodyHeight)
 	if t.follow {
 		t.offset = last

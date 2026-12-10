@@ -78,6 +78,13 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if m.footerPointer(m.current(), x-m.lay.mainX, y) {
 		return pointerHand
 	}
+	// A divider being dragged keeps its shape off the column.
+	if m.resizing() {
+		return pointerResize
+	}
+	if _, ok := m.resizeEdge(x, y); ok {
+		return pointerResize
+	}
 	// The whole tooltip is a target in pi-goui; its " 删除 " button deletes.
 	if box, ok := m.sidebarTooltipBox(); ok && box.contains(x, y) {
 		return pointerHand

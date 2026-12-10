@@ -41,9 +41,12 @@ type tab struct {
 	doc                         render.Document
 	docWidth, offset            int
 	dashOffset                  int // dashboard scroll (dashboard.go)
-	follow, thinking, expanded  bool
-	folds                       map[string]bool
-	dirty                       bool
+	// scrollbarUntil shows the transcript scrollbar after a manual scroll
+	// (transcript_scrollbar.go).
+	scrollbarUntil             time.Time
+	follow, thinking, expanded bool
+	folds                      map[string]bool
+	dirty                      bool
 	// inspectIDs caches tool positions by ID; inspectFrame/inspectBottom
 	// cache the result frame under the inspector button (inspector.go).
 	inspectIDs    map[string]int

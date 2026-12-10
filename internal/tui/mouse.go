@@ -29,6 +29,10 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if cmd, handled := m.tooltipClick(v.X, v.Y); handled {
 		return cmd
 	}
+	// Dividers come before the panes they border (panel_resize.go).
+	if m.beginResize(v) {
+		return nil
+	}
 	if l.fullSide || m.inSide(v.X) {
 		// Pickers close; a pending extension dialog stays with its session.
 		m.dropModals(func(p *popup) bool { return p.dialog == "" })
@@ -77,6 +81,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return m.openFooter(t)
 	case l.latest.contains(x, y):
 		t.follow = true
+		t.noteScroll()
 		return nil
 	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
 		t.comp.index = l.compFirst + y - l.compY

@@ -123,6 +123,8 @@ type Model struct {
 	workerGen uint64 // last Worker task page (worker_page.go)
 	// sel is the one mouse selection (selection.go).
 	sel mouseSelection
+	// resize is the dragged divider and the panes' widths (panel_resize.go).
+	resize panelResize
 
 	modals   []*popup
 	answered map[string]bool // dialog keys answered locally, awaiting the patch
@@ -202,6 +204,10 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 	if t := m.cur; t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting {
 		return true, frameEvery
 	}
+	// A frame after the transcript scrollbar expires hides it.
+	if t := m.cur; t.scrollbarVisible(now) {
+		return true, frameEvery
+	}
 	if t := m.cur; m.lay.sideW > 0 {
 		for _, s := range m.visiblePlan(t) {
 			if s.Status == "in_progress" {
@@ -251,12 +257,16 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	m.syncLanguage()
 	m.syncInspector()
 	m.syncSelection()
+	if m.resizing() && !m.resizeValid() {
+		m.finishResize()
+	}
 	return tea.Batch(cmd, m.ensureFooter())
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
+		m.finishResize() // the widths are clamped afresh; a held divider is let go
 		m.width, m.height = v.Width, v.Height
 		for _, t := range m.tabs {
 			t.dirty = true
@@ -295,10 +305,20 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case tea.MouseWheelMsg:
 		return m.wheel(v.Mouse())
 	case tea.MouseMotionMsg:
+		if m.moveResize(v.Mouse()) {
+			m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, v.X, v.Y
+			return nil
+		}
 		m.drag(v.Mouse())
 		m.trackPointer(v.X, v.Y)
 		return m.trackUsageHover(v.X, v.Y)
 	case tea.MouseReleaseMsg:
+		if m.resizing() {
+			// A divider gesture never copies (panel_resize.go).
+			m.moveResize(tea.Mouse{X: v.X, Y: v.Y, Button: tea.MouseLeft})
+			m.finishResize()
+			return nil
+		}
 		return m.release(v.Mouse())
 	case usageHoverMsg:
 		m.receiveUsageHover(v)

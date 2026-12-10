@@ -120,13 +120,14 @@ func (m *Model) inspectorOpen() bool { _, _, ok := m.inspectedTool(); return ok 
 // inspectorFullscreen: below 60 columns the details replace the main pane.
 func (m *Model) inspectorFullscreen() bool { return m.width < 60 && m.inspectorOpen() }
 
-// detailWidth is pi-goui's split detail pane: min(60, w/3), leaving the
-// transcript at least 40 columns.
+// detailWidth is pi-goui's split detail pane: min(60, w/3), or the width it
+// was dragged to (panel_resize.go), leaving the transcript at least 40
+// columns.
 func (m *Model) detailWidth(w, side int) int {
 	if w < 60 || !m.inspectorOpen() {
 		return 0
 	}
-	return max(0, min(60, w/3, w-side-40))
+	return max(0, min(m.detailPreferred(w), w-side-minMain))
 }
 
 // inspectorBounds is the pane in screen columns, from the last frame.
@@ -211,6 +212,9 @@ func (m *Model) inspectorRows() render.DocumentRows {
 	p := &m.inspector
 	if m.freezing(selPane, m.cur.id) {
 		return p.rows // the held selection's snapshot (selection.go)
+	}
+	if m.resizing() && inspectorRowCount(p.rows) > 0 && p.title != "" {
+		return p.rows // clipped by the frame until the divider is let go
 	}
 	defer func() { m.adoptRows(selPane, p.rows) }()
 	if w := p.worker; w.conversation() {

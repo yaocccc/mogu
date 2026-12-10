@@ -92,13 +92,13 @@ func testPointerRules(t *testing.T, right bool) {
 	}
 	wantShape(t, m, sx, layout.OpenStart, pointerHand, "open card")
 	wantShape(t, m, sx, layout.NewRow, pointerHand, "+ New session")
-	// Blank sidebar rows and the sidebar border are text.
+	// Blank sidebar rows are text; the sidebar border resizes it.
 	wantShape(t, m, sx, m.height-1, pointerText, "sidebar bottom")
 	border := m.sideX() + m.lay.sideW - 1
 	if right {
 		border = m.sideX()
 	}
-	wantShape(t, m, border, layout.ProjectRow, pointerText, "sidebar border")
+	wantShape(t, m, border, layout.ProjectRow, pointerResize, "sidebar border")
 	// Main pane: transcript blank space and the editor are text, the footer
 	// model is a target.
 	mx := m.lay.mainX
