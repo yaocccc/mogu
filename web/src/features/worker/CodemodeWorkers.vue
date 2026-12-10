@@ -73,27 +73,27 @@ function headIcon(c: CodemodeWorkerCall): { icon: string; tone: string } {
 
 <template>
   <section v-if="view.calls.length" class="space-y-2" data-testid="codemode-workers">
-    <h3 class="text-xs font-semibold uppercase tracking-wider text-dim">Worker</h3>
-    <p v-if="view.skipped" class="text-xs text-dim">
+    <h3 class="text-caption font-semibold uppercase tracking-wider text-dim">Worker</h3>
+    <p v-if="view.skipped" class="text-meta text-dim">
       {{ t('The output is over ' + MAX_SCAN / 1e6 + ' MB, so it was not searched for Worker results; it is shown as is below.', '输出超过 ' + MAX_SCAN / 1e6 + ' MB，未查找 Worker 结果；原文见下方输出。') }}
     </p>
     <div
       v-for="c in view.calls"
       :key="c.position"
-      class="overflow-hidden rounded-lg border border-line bg-surface"
+      class="overflow-hidden rounded-control border border-line bg-surface"
       data-testid="codemode-worker"
       :data-status="callState(c)"
     >
-      <div class="flex min-w-0 items-center gap-2 border-b border-line bg-panel/60 px-3 py-1.5 text-xs">
+      <div class="flex min-w-0 items-center gap-2 border-b border-line bg-panel/60 px-3 py-1.5 text-meta">
         <Spinner v-if="callState(c) === 'running'" class="text-warning" />
         <span v-else class="w-3 shrink-0 text-center font-mono" :class="TONE[headIcon(c).tone]">{{ headIcon(c).icon }}</span>
         <span class="shrink-0 font-mono font-medium">worker</span>
         <span class="min-w-0 flex-1 truncate text-muted">{{ callLabel(c) }}</span>
-        <span v-if="seconds(c.durationMs)" class="shrink-0 font-mono text-[11px] text-dim tabular-nums">{{ seconds(c.durationMs) }}</span>
-        <span class="flex shrink-0 overflow-hidden rounded-md border border-line text-[11px]" role="group" :aria-label="t('View', '视图')">
+        <span v-if="seconds(c.durationMs)" class="shrink-0 font-mono text-caption text-dim tabular-nums">{{ seconds(c.durationMs) }}</span>
+        <span class="flex shrink-0 overflow-hidden rounded-control border border-line text-caption" role="group" :aria-label="t('View', '视图')">
           <button
             class="px-1.5 py-0.5"
-            :class="!raw[c.position] ? 'bg-selected text-fg' : 'text-dim hover:bg-hover'"
+            :class="!raw[c.position] ? 'bg-selected text-selected-fg font-medium' : 'text-dim hover:bg-hover'"
             :aria-pressed="!raw[c.position]"
             data-testid="worker-formatted"
             @click="raw[c.position] = false"
@@ -102,7 +102,7 @@ function headIcon(c: CodemodeWorkerCall): { icon: string; tone: string } {
           </button>
           <button
             class="border-l border-line px-1.5 py-0.5"
-            :class="raw[c.position] ? 'bg-selected text-fg' : 'text-dim hover:bg-hover'"
+            :class="raw[c.position] ? 'bg-selected text-selected-fg font-medium' : 'text-dim hover:bg-hover'"
             :aria-pressed="!!raw[c.position]"
             data-testid="worker-raw"
             @click="raw[c.position] = true"
@@ -111,34 +111,34 @@ function headIcon(c: CodemodeWorkerCall): { icon: string; tone: string } {
           </button>
         </span>
       </div>
-      <p v-if="c.error" class="whitespace-pre-wrap break-words px-3 py-1.5 font-mono text-xs text-danger">{{ c.error }}</p>
+      <p v-if="c.error" class="whitespace-pre-wrap break-words px-3 py-1.5 font-mono text-meta text-danger">{{ c.error }}</p>
 
       <template v-if="!raw[c.position]">
-        <p v-if="c.cut" class="px-3 pt-1.5 text-[11px] text-dim" data-testid="worker-args-cut">
+        <p v-if="c.cut" class="px-3 pt-1.5 text-caption text-dim" data-testid="worker-args-cut">
           <Icon name="alert" :size="11" class="mr-0.5 inline align-[-1px]" />
           {{ t('Pi records only the first 200 characters of the arguments; what could be read is shown.', 'Pi 只记录参数的前 200 个字符，这里显示能读出的部分。') }}
         </p>
         <ContractPanel v-for="(k, i) in c.contracts" :key="'k' + i" :contract="k" />
         <WorkerBatchReport v-if="c.result" :result="c.result" :titles="c.contracts.map(titleOf)" />
-        <p v-else-if="callState(c) === 'done'" class="px-3 py-2 text-xs text-dim" data-testid="worker-no-result">
+        <p v-else-if="callState(c) === 'done'" class="px-3 py-2 text-meta text-dim" data-testid="worker-no-result">
           {{ t('The script output has no result of this call.', '脚本输出里没有这次调用的结果。') }}
         </p>
       </template>
       <div v-else class="space-y-2 p-3" data-testid="worker-raw-view">
         <div>
-          <h4 class="mb-1 text-[11px] font-medium text-dim">{{ t('Arguments (as recorded)', '参数（按记录）') }}</h4>
-          <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-code p-2 font-mono text-xs">{{ prettyArgs(c) || '—' }}</pre>
+          <h4 class="mb-1 text-caption font-medium text-dim">{{ t('Arguments (as recorded)', '参数（按记录）') }}</h4>
+          <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-control bg-code p-2 font-mono text-meta">{{ prettyArgs(c) || '—' }}</pre>
         </div>
         <div>
-          <h4 class="mb-1 text-[11px] font-medium text-dim">{{ t('Result (from the output)', '结果（取自输出）') }}</h4>
-          <pre class="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-code p-2 font-mono text-xs">{{ c.result?.raw || '—' }}</pre>
+          <h4 class="mb-1 text-caption font-medium text-dim">{{ t('Result (from the output)', '结果（取自输出）') }}</h4>
+          <pre class="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-control bg-code p-2 font-mono text-meta">{{ c.result?.raw || '—' }}</pre>
         </div>
       </div>
     </div>
 
     <template v-if="view.left.length">
-      <h4 class="pt-1 text-xs font-medium text-muted">{{ t('Other Worker results in the output', '输出中的其他 Worker 结果') }}</h4>
-      <div v-for="(r, i) in view.left" :key="'left' + i" class="overflow-hidden rounded-lg border border-line bg-surface" data-testid="worker-unpaired">
+      <h4 class="pt-1 text-meta font-medium text-muted">{{ t('Other Worker results in the output', '输出中的其他 Worker 结果') }}</h4>
+      <div v-for="(r, i) in view.left" :key="'left' + i" class="overflow-hidden rounded-control border border-line bg-surface" data-testid="worker-unpaired">
         <WorkerBatchReport :result="r" />
       </div>
     </template>

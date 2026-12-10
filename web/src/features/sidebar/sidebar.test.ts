@@ -18,6 +18,9 @@ import {
   recentLimit, stateOf,
   stepTone,
   threadRows,
+  TODO_ROWS,
+  todoFocus,
+  todoScrollRow,
   unsavedLive,
   visibleRings,
 } from './history'
@@ -136,6 +139,23 @@ describe('Todo and plan usage', () => {
     expect(planVisible([])).toBe(false)
     expect(planVisible([{ id: '1', goal: 'a', status: 'completed' }])).toBe(false)
     expect(planVisible([{ id: '1', goal: 'a', status: 'completed' }, { id: '2', goal: 'b', status: 'pending' }])).toBe(true)
+  })
+
+  it('keeps the step in progress in sight, else the first not done', () => {
+    const step = (status: string, i: number) => ({ id: String(i), goal: 'g' + i, status })
+    const plan = (...st: string[]) => st.map(step)
+    expect(todoFocus([])).toBe(-1)
+    expect(todoFocus(plan('completed', 'completed', 'in_progress', 'pending'))).toBe(2)
+    expect(todoFocus(plan('completed', 'pending', 'pending'))).toBe(1)
+    expect(todoFocus(plan('completed', 'completed'))).toBe(1)
+    expect(TODO_ROWS).toBe(4)
+    // The first row shown: the step before the focus, within the list.
+    expect(todoScrollRow(0, 8)).toBe(0)
+    expect(todoScrollRow(1, 8)).toBe(0)
+    expect(todoScrollRow(4, 8)).toBe(3)
+    expect(todoScrollRow(7, 8)).toBe(4) // never past the last whole page
+    expect(todoScrollRow(5, 4)).toBe(0) // fits: no scrolling
+    expect(todoScrollRow(-1, 8)).toBe(0)
   })
 })
 
@@ -270,7 +290,9 @@ describe('Sidebar component', () => {
     expect(w.find('[data-testid="history-live"]').text()).toContain('Fresh run')
     // One list: no separate "Open" group.
     expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
-    expect(w.findAll('h2').map((h) => h.text())).toEqual(['Recent'])
+    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Recent'])
+    // The heading counts the section's rows on its right.
+    expect(w.get('[data-testid="recent-count"]').text()).toBe(String(w.findAll('[data-testid="session-entry"]').length))
 
     // Viewing Root adds no second row to RECENTS, and RECENTS never marks the
     // viewed session: only its ACTIVE row is highlighted.
@@ -347,7 +369,7 @@ describe('Sidebar component', () => {
     vi.useRealTimers()
   })
 
-  it('ACTIVE lists viewed sessions below RECENTS with temporary marks and project prefixes; × closes at once', async () => {
+  it('ACTIVE lists viewed sessions above RECENTS with temporary marks and project prefixes; × closes at once', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([
       { name: 'P', cwd: '/home/u/proj', lastUsed: 2 },
@@ -365,7 +387,9 @@ describe('Sidebar component', () => {
     env.sessions.openSession({ session: 'h2' })
     await env.reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { file: '/a/idle.jsonl', cwd: '/home/u/alpha', name: 'Elsewhere' }))
     await nextTick()
-    expect(w.findAll('h2').map((h) => h.text())).toEqual(['Recent', 'Active'])
+    // ACTIVE comes first, above RECENTS; each heading counts its rows.
+    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Active', 'Recent'])
+    expect(w.get('[data-testid="active-count"]').text()).toBe('2')
     const rows = w.findAll('[data-testid="active-row"]')
     expect(rows.map((r) => r.get('[data-testid="active-title"]').text())).toEqual(['Run', 'Elsewhere'])
     // Running only sweeps its title; an idle one has no mark at all.
@@ -428,7 +452,9 @@ describe('Sidebar component', () => {
     expect(Number(value(0).attributes('stroke-dashoffset'))).toBeCloseTo(c * 0.92, 5)
     expect(value(0).classes()).toContain('stroke-danger')
     expect(value(1).classes()).toContain('stroke-warning')
-    expect(value(2).classes()).toContain('stroke-accent')
+    // Quiet until a plan runs low: the neutral meter color, not the accent.
+    expect(value(2).classes()).toContain('stroke-meter')
+    expect(w.html()).not.toContain('stroke-accent')
     expect(Number(value(2).attributes('stroke-dashoffset'))).toBeCloseTo(c * 0.4, 5)
     expect(value(3).exists()).toBe(false) // 0% left: only the track
     expect(w.find('button').attributes('aria-label')).toContain('Codex 8%')

@@ -30,11 +30,11 @@ const meta = computed(() => {
 </script>
 
 <template>
-  <ToolShell v-bind="props" icon="search" :summary="path" :meta="meta">
+  <ToolShell v-bind="props" icon="search" :summary="path" path :meta="meta">
     <OutputView v-if="item.error || !item.hasResult" :text="item.text" :error="item.error" :tail="4" :empty="item.running ? t('Reading…', '读取中…') : ''" />
     <template v-else>
       <CodeView :code="head.text" :lang="languageForPath(path)" :start="Math.max(1, offset)" />
-      <p v-if="head.hidden" class="border-t border-line px-3 py-1 font-mono text-[11px] text-dim" data-testid="more-lines">
+      <p v-if="head.hidden" class="border-t border-line px-3 py-1 font-mono text-caption text-dim" data-testid="more-lines">
         … {{ t(head.hidden + ' more lines', '还有 ' + head.hidden + ' 行') }}
       </p>
     </template>

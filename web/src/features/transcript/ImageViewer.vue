@@ -10,7 +10,7 @@ const emit = defineEmits<{ close: [] }>()
 <template>
   <Modal :title="label || t('Image', '图片')" width="min(92vw, 960px)" @close="emit('close')">
     <div class="flex items-center justify-center" data-testid="image-viewer">
-      <img :src="src" :alt="label || t('Image', '图片')" class="max-h-[78vh] w-auto min-w-[min(100%,16rem)] max-w-full rounded-lg object-contain [image-rendering:auto]" />
+      <img :src="src" :alt="label || t('Image', '图片')" class="max-h-[78vh] w-auto min-w-[min(100%,16rem)] max-w-full rounded-control object-contain [image-rendering:auto]" />
     </div>
   </Modal>
 </template>

@@ -30,7 +30,7 @@ const empty = computed(() => (props.item.hasResult ? t('(no output)', '（无输
 <template>
   <ToolShell v-bind="props" icon="terminal" :summary="oneLine(command)" :meta="meta">
     <div v-if="command" class="border-b border-line px-3 py-1.5">
-      <pre class="whitespace-pre-wrap break-words font-mono text-xs"><span class="select-none text-dim">$ </span>{{ cmd.text }}<span v-if="cmd.hidden" class="text-dim"> …</span></pre>
+      <pre class="mg-log"><span class="select-none text-dim">$ </span>{{ cmd.text }}<span v-if="cmd.hidden" class="text-dim"> …</span></pre>
     </div>
     <OutputView :text="item.text" :error="item.error" :empty="empty" :tail="6" />
   </ToolShell>

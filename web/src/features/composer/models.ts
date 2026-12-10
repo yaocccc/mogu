@@ -45,7 +45,7 @@ export function codexMultiplier(mode: string): string {
   return ''
 }
 
-/** fastSuffix is the footer's multiplier; normal has none. */
+/** fastSuffix is the multiplier shown on the model control; normal has none. */
 export function fastSuffix(mode: string): string {
   return mode === 'normal' ? '' : codexMultiplier(mode)
 }
@@ -98,13 +98,4 @@ export function shownSettings(
 export function previewLevels(models: readonly ModelPreview[] | undefined, model: ModelInfo | null): string[] {
   const m = models?.find((x) => modelKey(x) === modelKey(model))
   return sortLevels(m?.levels?.length ? m.levels : levelOrder)
-}
-
-/** footerLabel is "model(thinking)" plus the Fastmode multiplier. */
-export function footerLabel(shown: Shown, fast: FastRow | null): string {
-  if (!shown.model?.id) return ''
-  let s = shown.model.id
-  if (shown.thinking) s += '(' + shown.thinking + ')'
-  const x = fast ? fastSuffix(fast.value) : ''
-  return x ? s + ' ' + x : s
 }

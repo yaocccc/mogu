@@ -4,6 +4,14 @@
  * text-muted, text-dim, bg-accent, text-accent, bg-accent-soft,
  * text-on-accent, text-danger, text-warning, text-success, bg-code,
  * bg-user, font-mono, rounded-card …). Never hard-code colors in features.
+ * The full list, with when to use what, is in web/README.md ("Design
+ * tokens").
+ *
+ * One accent family. The accent (links, the send button, focus), the user
+ * bubble (bg-user: the accent washed into the page) and selection
+ * (bg-selected: a quiet, mostly neutral overlay with a hint of the accent)
+ * come from the same hue in every theme. A selected row is told apart by
+ * its text (text-selected-fg + font-medium), not by a strong background.
  *
  * Themes. <html data-theme> is the user's choice ("system" or a theme id,
  * see src/styles/themes.ts); <html data-palette> is the concrete palette
@@ -38,13 +46,52 @@
   --color-user: var(--mg-user);
   --color-hover: var(--mg-hover);
   --color-selected: var(--mg-selected);
+  /* Derived (see the shared block below). */
+  --color-selected-fg: var(--mg-selected-fg);
+  --color-focus: var(--mg-focus);
+  --color-meter: var(--mg-meter);
+  --color-meter-track: var(--mg-meter-track);
+  --color-log: var(--mg-log);
   --shadow-pop: 0 12px 32px -8px var(--mg-shadow), 0 2px 6px -2px var(--mg-shadow);
+  --shadow-soft: 0 1px 2px 0 var(--mg-shadow);
 }
 
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  /*
+   * Type scale (text-caption … text-body, text-mono). Sizes are fixed px so the dense
+   * UI does not drift with the browser's root size.
+   *   caption 11  section headings, badges, timestamps
+   *   meta    12  secondary lines, status rows, stats
+   *   ui      13  lists, menus, tool headers, most controls
+   *   control 14  inputs, dialogs, the composer
+   *   body    15  reading text (Markdown, messages)
+   *   mono    13  code blocks, tool output, logs (with font-mono)
+   */
+  --text-caption: 11px;
+  --text-caption--line-height: 16px;
+  --text-meta: 12px;
+  --text-meta--line-height: 18px;
+  --text-ui: 13px;
+  --text-ui--line-height: 20px;
+  --text-control: 14px;
+  --text-control--line-height: 22px;
+  --text-body: 15px;
+  --text-body--line-height: 1.7;
+  --text-mono: 13px;
+  --text-mono--line-height: 1.6;
+  /*
+   * Spacing follows Tailwind's 4px grid (p-1 = 4px …). Named sizes:
+   * h-bar is the top bar and the sidebar's project head (they line up),
+   * h-row a list row or a small control.
+   */
+  --spacing-bar: 3rem;
+  --spacing-row: 2rem;
+  /* Radii: controls and rows, cards and code, message bubbles. */
+  --radius-control: 0.375rem;
   --radius-card: 0.75rem;
+  --radius-bubble: 1.125rem;
   /* The "finished while you were away" dot (bg-status-done): the same green
      in every theme, since it is a signal rather than text. */
   --color-status-done: #22c55e;
@@ -54,12 +101,28 @@
 
 /*
  * Tokens derived from each palette (declared wherever a palette is, so a
- * preview element gets its own): scrollbar thumbs.
+ * preview element gets its own): scrollbar thumbs, selected text, the
+ * focus ring, quiet meters (plan usage: neutral until a warning or danger
+ * level takes over) and the text of logs and tool output.
  */
 :root,
 [data-palette] {
   --mg-scroll: color-mix(in srgb, var(--mg-fg) 20%, transparent);
   --mg-scroll-hover: color-mix(in srgb, var(--mg-fg) 36%, transparent);
+  --mg-selected-fg: var(--mg-fg);
+  --mg-focus: color-mix(in srgb, var(--mg-accent) 70%, transparent);
+  --mg-meter: var(--mg-muted);
+  --mg-meter-track: var(--mg-line);
+  --mg-log: color-mix(in srgb, var(--mg-fg) 86%, var(--mg-code));
+}
+
+/*
+ * Layout variables (not colors): --mg-column is the widest the conversation
+ * column's text gets; src/stores/ui.ts sets it on <html> from the /width
+ * preference (760, 900 or 1200px).
+ */
+:root {
+  --mg-column: 900px;
 }
 
 /* @palettes:start (one block per theme of src/styles/themes.ts) */
@@ -85,9 +148,9 @@
   --mg-success: #1f7d48;
   --mg-success-soft: rgb(31 125 72 / 0.1);
   --mg-code: #f3f2ee;
-  --mg-user: #efebff;
+  --mg-user: #eae6f9;
   --mg-hover: rgb(0 0 0 / 0.045);
-  --mg-selected: rgb(109 80 240 / 0.13);
+  --mg-selected: rgb(53 44 94 / 0.085);
   --mg-shadow: rgb(0 0 0 / 0.14);
   --mg-hl-keyword: #9a3fc8;
   --mg-hl-string: #257a3e;
@@ -119,9 +182,9 @@
   --mg-success: #6fcf94;
   --mg-success-soft: rgb(111 207 148 / 0.13);
   --mg-code: #18181c;
-  --mg-user: #262139;
+  --mg-user: #29263b;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(160 140 255 / 0.18);
+  --mg-selected: rgb(211 205 242 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #d29cf5;
   --mg-hl-string: #8fd19e;
@@ -154,9 +217,9 @@
     --mg-success: #6fcf94;
     --mg-success-soft: rgb(111 207 148 / 0.13);
     --mg-code: #18181c;
-    --mg-user: #262139;
+    --mg-user: #29263b;
     --mg-hover: rgb(255 255 255 / 0.05);
-    --mg-selected: rgb(160 140 255 / 0.18);
+    --mg-selected: rgb(211 205 242 / 0.12);
     --mg-shadow: rgb(0 0 0 / 0.45);
     --mg-hl-keyword: #d29cf5;
     --mg-hl-string: #8fd19e;
@@ -189,9 +252,9 @@
   --mg-success: #2f7f1f;
   --mg-success-soft: rgb(47 127 31 / 0.1);
   --mg-code: #e6e9ef;
-  --mg-user: #e7dcfa;
+  --mg-user: #e3dbf4;
   --mg-hover: rgb(0 0 0 / 0.045);
-  --mg-selected: rgb(136 57 239 / 0.13);
+  --mg-selected: rgb(94 72 145 / 0.085);
   --mg-shadow: rgb(0 0 0 / 0.14);
   --mg-hl-keyword: #8337e5;
   --mg-hl-string: #2b751d;
@@ -223,9 +286,9 @@
   --mg-success: #6a6509;
   --mg-success-soft: rgb(106 101 9 / 0.1);
   --mg-code: #f2e5bc;
-  --mg-user: #f0dfae;
+  --mg-user: #f2dbaf;
   --mg-hover: rgb(0 0 0 / 0.045);
-  --mg-selected: rgb(175 58 3 / 0.13);
+  --mg-selected: rgb(95 57 39 / 0.085);
   --mg-shadow: rgb(0 0 0 / 0.14);
   --mg-hl-keyword: #9d0006;
   --mg-hl-string: #6a6509;
@@ -257,9 +320,9 @@
   --mg-success: #5f6d00;
   --mg-success-soft: rgb(95 109 0 / 0.1);
   --mg-code: #eee8d5;
-  --mg-user: #e3ecef;
+  --mg-user: #e2e6dc;
   --mg-hover: rgb(0 0 0 / 0.045);
-  --mg-selected: rgb(31 111 168 / 0.13);
+  --mg-selected: rgb(51 87 109 / 0.085);
   --mg-shadow: rgb(0 0 0 / 0.14);
   --mg-hl-keyword: #5f6d00;
   --mg-hl-string: #18746d;
@@ -291,9 +354,9 @@
   --mg-success: #286983;
   --mg-success-soft: rgb(40 105 131 / 0.1);
   --mg-code: #f2e9e1;
-  --mg-user: #ece4f2;
+  --mg-user: #ebe3e3;
   --mg-hover: rgb(0 0 0 / 0.045);
-  --mg-selected: rgb(122 99 153 / 0.13);
+  --mg-selected: rgb(98 87 131 / 0.085);
   --mg-shadow: rgb(0 0 0 / 0.14);
   --mg-hl-keyword: #286983;
   --mg-hl-string: #95590f;
@@ -325,9 +388,9 @@
   --mg-success: #1a7f37;
   --mg-success-soft: rgb(26 127 55 / 0.1);
   --mg-code: #f6f8fa;
-  --mg-user: #ddf4ff;
+  --mg-user: #e1edfb;
   --mg-hover: rgb(0 0 0 / 0.045);
-  --mg-selected: rgb(9 105 218 / 0.13);
+  --mg-selected: rgb(24 56 93 / 0.085);
   --mg-shadow: rgb(0 0 0 / 0.14);
   --mg-hl-keyword: #cf222e;
   --mg-hl-string: #0a3069;
@@ -359,9 +422,9 @@
   --mg-success: #9ece6a;
   --mg-success-soft: rgb(158 206 106 / 0.13);
   --mg-code: #16161e;
-  --mg-user: #283457;
+  --mg-user: #2a324a;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(122 162 247 / 0.18);
+  --mg-selected: rgb(171 190 246 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #bb9af7;
   --mg-hl-string: #9ece6a;
@@ -393,9 +456,9 @@
   --mg-success: #a6e3a1;
   --mg-success-soft: rgb(166 227 161 / 0.13);
   --mg-code: #181825;
-  --mg-user: #302a47;
+  --mg-user: #3b3550;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(203 166 247 / 0.18);
+  --mg-selected: rgb(204 200 245 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #cba6f7;
   --mg-hl-string: #a6e3a1;
@@ -427,9 +490,9 @@
   --mg-success: #a3be8c;
   --mg-success-soft: rgb(163 190 140 / 0.13);
   --mg-code: #292e39;
-  --mg-user: #3b4558;
+  --mg-user: #3d4c58;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(136 192 208 / 0.18);
+  --mg-selected: rgb(206 225 233 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #81a1c1;
   --mg-hl-string: #a3be8c;
@@ -461,9 +524,9 @@
   --mg-success: #50fa7b;
   --mg-success-soft: rgb(80 250 123 / 0.13);
   --mg-code: #21222c;
-  --mg-user: #3b3552;
+  --mg-user: #413c57;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(189 147 249 / 0.18);
+  --mg-selected: rgb(230 218 244 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #ff79c6;
   --mg-hl-string: #f1fa8c;
@@ -495,9 +558,9 @@
   --mg-success: #b8bb26;
   --mg-success-soft: rgb(184 187 38 / 0.13);
   --mg-code: #1d2021;
-  --mg-user: #3c3836;
+  --mg-user: #4c3725;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(254 128 25 / 0.18);
+  --mg-selected: rgb(241 192 132 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #fb4934;
   --mg-hl-string: #b8bb26;
@@ -529,9 +592,9 @@
   --mg-success: #92ae20;
   --mg-success-soft: rgb(146 174 32 / 0.13);
   --mg-code: #00252e;
-  --mg-user: #0b4351;
+  --mg-user: #073f47;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(42 161 152 / 0.18);
+  --mg-selected: rgb(169 210 202 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #92a400;
   --mg-hl-string: #2aa198;
@@ -563,9 +626,9 @@
   --mg-success: #98c379;
   --mg-success-soft: rgb(152 195 121 / 0.13);
   --mg-code: #21252b;
-  --mg-user: #2f3a4d;
+  --mg-user: #324254;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(97 175 239 / 0.18);
+  --mg-selected: rgb(180 205 229 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #c678dd;
   --mg-hl-string: #98c379;
@@ -597,9 +660,9 @@
   --mg-success: #9ccfd8;
   --mg-success-soft: rgb(156 207 216 / 0.13);
   --mg-code: #1f1d2e;
-  --mg-user: #2a2540;
+  --mg-user: #362f45;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(196 167 231 / 0.18);
+  --mg-selected: rgb(216 205 240 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #c4a7e7;
   --mg-hl-string: #f6c177;
@@ -631,9 +694,9 @@
   --mg-success: #3fb950;
   --mg-success-soft: rgb(63 185 80 / 0.13);
   --mg-code: #161b22;
-  --mg-user: #1c2d41;
+  --mg-user: #1a2a3e;
   --mg-hover: rgb(255 255 255 / 0.05);
-  --mg-selected: rgb(88 166 255 / 0.18);
+  --mg-selected: rgb(187 216 247 / 0.12);
   --mg-shadow: rgb(0 0 0 / 0.45);
   --mg-hl-keyword: #ff7b72;
   --mg-hl-string: #a5d6ff;

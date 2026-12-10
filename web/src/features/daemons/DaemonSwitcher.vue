@@ -55,7 +55,7 @@ const open = computed({
     <Popover v-model:open="open" placement="top" :width="narrow ? 'calc(100vw - 16px)' : '21rem'" :escape="false" panel-class="!p-0" class="block min-w-0">
       <template #trigger>
         <button
-          class="relative flex h-8 w-full min-w-0 items-center rounded-lg pl-5 pr-2 text-left text-xs hover:bg-hover"
+          class="relative flex h-8 w-full min-w-0 items-center rounded-control pl-5 pr-2 text-left text-meta hover:bg-hover"
           :class="open && 'bg-hover'"
           :aria-expanded="open"
           aria-haspopup="listbox"

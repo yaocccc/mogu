@@ -304,12 +304,21 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const resumeShot = await shot(page, 'sidebar-desktop-resume')
   await page.keyboard.press('Escape')
 
-  // ACTIVE below RECENTS: the sessions viewed in this page. New session is not a row.
+  // ACTIVE above RECENTS: the sessions viewed in this page. New session is not a row.
   const left = (await page.locator(viewed).getAttribute('title')) ?? ''
   const activeList = page.getByTestId('active')
-  const order = await page.evaluate(() => document.querySelector('[data-testid="history"]').compareDocumentPosition(document.querySelector('[data-testid="active"]')) & Node.DOCUMENT_POSITION_FOLLOWING)
-  assert.ok(order, 'ACTIVE sits below RECENTS')
-  assert.match(await page.getByTestId('active-heading').innerText(), /^(ACTIVE|Active|活跃)$/)
+  const order = await page.evaluate(() => document.querySelector('[data-testid="active"]').compareDocumentPosition(document.querySelector('[data-testid="history"]')) & Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.ok(order, 'ACTIVE sits above RECENTS')
+  assert.match(await page.getByTestId('active-label').innerText(), /^(ACTIVE|Active|活跃)$/)
+  // Each heading counts its rows; the whole heading row folds the list.
+  assert.equal(await page.getByTestId('active-count').innerText(), String(await page.getByTestId('active-row').count()))
+  // RECENTS counts every row, also those behind "Show more".
+  assert.ok(Number(await page.getByTestId('recent-count').innerText()) >= (await page.getByTestId('session-entry').count()))
+  // The viewed row: a quiet background, its title in medium weight.
+  const viewedTitle = await page.locator('[data-testid="active-row"]:has([data-active="true"]) [data-testid="active-title"]').evaluate((e) => getComputedStyle(e).fontWeight)
+  assert.ok(Number(viewedTitle) >= 500, 'the viewed title is not emphasized: ' + viewedTitle)
+  // New session is a whole row of at least 36px.
+  assert.ok((await page.getByTestId('new-session').boundingBox()).height >= 36)
   await page.getByTestId('new-session').click()
   assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'true')
   assert.equal(await page.locator(viewed).count(), 0)
@@ -777,4 +786,112 @@ test('RECENTS shows ten until "Show more"; ACTIVE shows every state and is gone 
   assert.deepEqual(errors, [])
   console.log('screenshots', ...shots)
   await context.close()
+})
+
+test('Todo shows four whole rows and keeps the step in progress in sight', async () => {
+  // The fixture's plan has three steps: make it eight, the step in progress
+  // moving from 6 to 7 when `stage` changes (rewritten in every snapshot and
+  // patch the page gets).
+  let stage = 0
+  const goal = (i) => `Step ${i + 1} of the long plan, written out long enough to be cut on one line`
+  const longPlan = () =>
+    Array.from({ length: 8 }, (_, i) => ({ id: 'L' + i, goal: goal(i), status: i < 5 + stage ? 'completed' : i === 5 + stage ? 'in_progress' : 'pending' }))
+  const shots = []
+  for (const look of [
+    { name: 'desktop-light', viewport: { width: 1440, height: 900 }, colorScheme: 'light' },
+    { name: 'desktop-dark', viewport: { width: 1440, height: 900 }, colorScheme: 'dark' },
+    { name: 'phone-light', viewport: { width: 390, height: 844 }, colorScheme: 'light', phone: true },
+  ]) {
+    stage = 0
+    const context = await browser.newContext({ viewport: look.viewport, deviceScaleFactor: 1, colorScheme: look.colorScheme, locale: 'en-US' })
+    await context.routeWebSocket(/\/ws/, (ws) => {
+      const upstream = ws.connectToServer()
+      ws.onMessage((m) => upstream.send(m))
+      upstream.onMessage((m) => {
+        try {
+          const f = JSON.parse(String(m))
+          const meta = f.result?.meta ?? f.data?.meta
+          if (meta && Array.isArray(meta.plan) && meta.plan.length === 3) {
+            meta.plan = longPlan()
+            return ws.send(JSON.stringify(f))
+          }
+        } catch {}
+        ws.send(m)
+      })
+    })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(String(e)))
+    try {
+      await page.goto(connectURL(server.base))
+      await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
+      await send(page, '/mogu-plan')
+      if (look.phone) {
+        await page.getByText('Plan ready').first().waitFor({ timeout: 15000 }).catch(() => {})
+        await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
+        await page.getByTestId('new-session').waitFor()
+        await page.waitForTimeout(400) // the drawer slides in
+      }
+      const list = page.getByTestId('todo-list')
+      await list.waitFor({ timeout: 15000 })
+      const geometry = () =>
+        list.evaluate((el) => {
+          const rows = [...el.querySelectorAll('[data-testid="todo-step"]')]
+          const box = el.getBoundingClientRect()
+          const row = rows[0].getBoundingClientRect().height
+          const visible = rows.map((r) => r.getBoundingClientRect()).filter((r) => r.bottom > box.top + 0.5 && r.top < box.bottom - 0.5)
+          const running = rows.findIndex((r) => r.getAttribute('data-status') === 'in_progress')
+          const rr = rows[running].getBoundingClientRect()
+          return {
+            row,
+            height: el.clientHeight,
+            scrollTop: el.scrollTop,
+            canScroll: el.scrollHeight > el.clientHeight,
+            whole: visible.every((r) => r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5),
+            count: visible.length,
+            running,
+            runningInSight: rr.top >= box.top - 0.5 && rr.bottom <= box.bottom + 0.5,
+          }
+        })
+      await until(async () => (await geometry()).runningInSight, 5000, 'the step in progress in sight')
+      let g = await geometry()
+      assert.equal(g.row, look.phone ? 36 : 28, 'one step is one row')
+      assert.equal(g.height, 4 * g.row, 'four whole rows: ' + JSON.stringify(g))
+      assert.ok(g.canScroll && g.whole && g.count === 4, 'no half row: ' + JSON.stringify(g))
+      assert.equal(g.running, 5)
+      assert.equal(g.scrollTop % g.row, 0)
+      shots.push(await shot(page, 'sidebar-todo-' + look.name))
+      if (look.phone) {
+        await context.close()
+        continue
+      }
+
+      // Scrolled by hand: it stops on a whole row and stays there.
+      await list.hover()
+      await page.mouse.wheel(0, -40)
+      await page.waitForTimeout(700)
+      g = await geometry()
+      assert.ok(g.whole && g.scrollTop % g.row === 0, 'a wheel stops on a whole row: ' + JSON.stringify(g))
+      await list.evaluate((el) => (el.scrollTop = 0))
+      await page.waitForTimeout(1200)
+      g = await geometry()
+      assert.equal(g.scrollTop, 0, 'a list scrolled by hand is not pulled back')
+      assert.ok(!g.runningInSight)
+
+      // The step in progress moves on: the list follows it again.
+      stage = 1
+      await page.getByTestId('new-session').hover()
+      await send(page, 'next step')
+      await until(async () => {
+        const x = await geometry()
+        return x.running === 6 && x.runningInSight
+      }, 15000, 'the next step in sight')
+      g = await geometry()
+      assert.ok(g.whole && g.scrollTop % g.row === 0, JSON.stringify(g))
+      assert.deepEqual(errors, [])
+    } finally {
+      await context.close().catch(() => {})
+    }
+  }
+  console.log('screenshots', ...shots)
 })

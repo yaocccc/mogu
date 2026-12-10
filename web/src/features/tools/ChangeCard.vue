@@ -35,23 +35,23 @@ const meta = computed(() => {
 </script>
 
 <template>
-  <ToolShell v-bind="props" :icon="write ? 'plus' : 'edit'" :summary="path" :meta="meta">
+  <ToolShell v-bind="props" :icon="write ? 'plus' : 'edit'" :summary="path" path :meta="meta">
     <OutputView v-if="item.error" :text="item.text || t('Change failed', '修改失败')" error :tail="4" />
     <template v-else>
-      <p v-if="change && !change.recorded && !write" class="border-b border-line px-3 py-1 text-[11px] text-dim" data-testid="diff-preview-note">
+      <p v-if="change && !change.recorded && !write" class="border-b border-line px-3 py-1 text-caption text-dim" data-testid="diff-preview-note">
         {{ t('Preview from the call · not a recorded diff', '根据调用参数预览 · 不是记录的差异') }}
       </p>
-      <p v-if="write && (item.running || !item.hasResult)" class="border-b border-line px-3 py-1 text-[11px] text-dim">
+      <p v-if="write && (item.running || !item.hasResult)" class="border-b border-line px-3 py-1 text-caption text-dim">
         {{ item.running ? t('Writing…', '写入中…') : t('Not confirmed', '未确认写入') }}
       </p>
       <DiffView v-if="change && (change.recorded || !write)" :rows="change.rows" :limit="PREVIEW_LINES" />
       <template v-else-if="write && content">
         <CodeView :code="head.text" :lang="languageForPath(path)" />
-        <p v-if="head.hidden" class="border-t border-line px-3 py-1 font-mono text-[11px] text-dim" data-testid="more-lines">
+        <p v-if="head.hidden" class="border-t border-line px-3 py-1 font-mono text-caption text-dim" data-testid="more-lines">
           … {{ t(head.hidden + ' more lines', '还有 ' + head.hidden + ' 行') }}
         </p>
       </template>
-      <p v-else class="px-3 py-2 font-mono text-xs text-dim">{{ t('(no recorded diff)', '（没有记录的差异）') }}</p>
+      <p v-else class="px-3 py-2 font-mono text-meta text-dim">{{ t('(no recorded diff)', '（没有记录的差异）') }}</p>
     </template>
   </ToolShell>
 </template>

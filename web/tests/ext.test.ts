@@ -65,7 +65,7 @@ describe('extension registries', () => {
     undo.push(registerRegion('transcript.after', A))
     expect(regionComponents('transcript.after')).toEqual([A, B])
     // The shared column and the gutter variable are part of the contract.
-    expect(COLUMN_CLASS).toMatch(/\bmax-w-3xl\b/)
+    expect(COLUMN_CLASS).toContain('var(--mg-column')
     expect(GUTTER_VAR).toMatch(/^--/)
   })
 

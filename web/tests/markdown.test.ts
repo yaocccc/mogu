@@ -56,4 +56,18 @@ describe('renderMarkdown', () => {
     expect(d.querySelector('strong')?.textContent).toBe('b')
     expect(d.querySelector('table')).not.toBeNull()
   })
+
+  it('draws task list markers without form controls', () => {
+    const d = dom(renderMarkdown('- [ ] todo\n- [x] done\n- plain [ ] text\n\n[ ] not a list'))
+    const items = [...d.querySelectorAll('li')]
+    expect(items.map((li) => li.className)).toEqual(['md-task-item', 'md-task-item', ''])
+    expect(items[0].querySelector('.md-task:not(.md-task-done)')).not.toBeNull()
+    expect(items[1].querySelector('.md-task.md-task-done')).not.toBeNull()
+    expect(items.map((li) => li.textContent)).toEqual(['todo', 'done', 'plain [ ] text'])
+    expect(d.querySelector('input')).toBeNull()
+    expect(d.querySelector('p:not(li p)')?.textContent).toBe('[ ] not a list')
+    // Raw markup typed as a task stays text.
+    const raw = dom(renderMarkdown('- [ ] <span class="md-task">x</span>'))
+    expect(raw.querySelectorAll('.md-task').length).toBe(1)
+  })
 })

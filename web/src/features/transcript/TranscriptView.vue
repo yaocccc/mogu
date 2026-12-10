@@ -295,7 +295,7 @@ watch(
         </template>
         <template v-if="tab && !readonly">
           <div v-if="pending" class="mb-5 flex justify-end" data-testid="pending">
-            <div class="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-user px-4 py-2.5 opacity-70 sm:max-w-[80%]">{{ pending }}</div>
+            <div class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble rounded-br-control bg-user px-4 py-2 text-body opacity-70 sm:max-w-[80%]">{{ pending }}</div>
           </div>
           <QueuedMessages :tab="tab" />
           <Region id="transcript.after" :tab="tab" :session="tab.session" :readonly="false" />
@@ -306,7 +306,7 @@ watch(
     <Transition enter-from-class="opacity-0 translate-y-1" leave-to-class="opacity-0 translate-y-1" enter-active-class="transition" leave-active-class="transition">
       <button
         v-if="!following"
-        class="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-elevated px-3 py-1 text-xs text-muted shadow-pop hover:text-fg"
+        class="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-elevated px-3 py-1 text-meta text-muted shadow-soft hover:text-fg"
         data-testid="latest"
         @click="toBottom(true)"
       >

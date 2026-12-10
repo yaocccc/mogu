@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { fileItems, fileRef, fileScope, fuzzyScore, mention, replaceRange, slashItems, slashQuery } from '../completion'
 import { mergeDraft, queued } from '../queue'
-import { codexFastLevels, fastRow, footerLabel, isOnline, previewLevels, shownSettings, sortLevels } from '../models'
+import { codexFastLevels, fastRow, fastSuffix, isOnline, previewLevels, shownSettings, sortLevels } from '../models'
+import { contextLevel, gitChanges } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, readImage, sniffType, totalBytes } from '../images'
 
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
@@ -125,9 +126,7 @@ describe('models', () => {
     expect(fastRow({ provider: 'openai-codex' }, daemonFast, true, 'ultrafast')).toEqual({ value: 'ultrafast', levels: codexFastLevels })
     expect(fastRow({ provider: 'openai-codex' }, daemonFast, true, '')).toBeNull()
     expect(fastRow({ provider: 'openai-codex' }, { level: 'weird', levels: ['weird'] }, false, undefined)).toBeNull()
-    expect(footerLabel({ model: { id: 'gpt' }, thinking: 'high' }, { value: 'fast', levels: codexFastLevels })).toBe('gpt(high) x2.5')
-    expect(footerLabel({ model: { id: 'gpt' }, thinking: '' }, { value: 'normal', levels: codexFastLevels })).toBe('gpt')
-    expect(footerLabel({ model: null, thinking: 'x' }, null)).toBe('')
+    expect(['normal', 'fast', 'ultrafast', 'x'].map(fastSuffix)).toEqual(['', 'x2.5', 'x8', ''])
   })
 })
 
@@ -156,3 +155,18 @@ describe('images', () => {
     expect((await readImage(blob(png), MAX_IMAGE_BYTES - png.length)).ok).toBe(true)
   })
 })
+
+describe('status line', () => {
+  it('colours the context ring only near the limit', () => {
+    expect([0, 50, 74.9, 75, 89.9, 90, 100, NaN, undefined].map((v) => contextLevel(v as number))).toEqual(['ok', 'ok', 'ok', 'warning', 'warning', 'danger', 'danger', 'ok', 'ok'])
+  })
+
+  it('summarises Git changes, with line counts only when known', () => {
+    expect(gitChanges(null)).toBeNull()
+    expect(gitChanges({ branch: 'main' })).toBeNull()
+    expect(gitChanges({ branch: 'main', modified: 2, untracked: 1 })).toEqual({ files: 3, added: 0, deleted: 0, lines: '' })
+    expect(gitChanges({ branch: 'main', changedFiles: 2, addedLines: 9, deletedLines: 1, linesKnown: false })).toEqual({ files: 2, added: 0, deleted: 0, lines: '' })
+    expect(gitChanges({ branch: 'main', changedFiles: 2, addedLines: 9, deletedLines: 1, linesKnown: true })).toEqual({ files: 2, added: 9, deleted: 1, lines: '+9 −1' })
+  })
+})
+

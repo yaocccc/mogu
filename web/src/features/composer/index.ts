@@ -4,16 +4,18 @@ import { onEvent } from '@/stores/connection'
 import { abort, activeTab, newDraft, sessions, tabBySession, tabMeta } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import Composer from './Composer.vue'
-import FooterInfo from './FooterInfo.vue'
 import { chooseThinking, compact, dequeue } from './actions'
 import { queued } from './queue'
 import { composer, installComposerState, openPanel } from './state'
 
-/** The input area, its footer and model panel, and the basic session commands. */
+/**
+ * The input area (with its model controls and status line) and the basic
+ * session commands. Region composer.footer is drawn in the status line under
+ * the box, for extension widgets.
+ */
 export function install(): void {
   installComposerState()
   registerRegion('composer', Composer)
-  registerRegion('composer.footer', FooterInfo, { order: 100 })
 
   // session.editor: the session store puts the text in the draft; bring the
   // caret there once it has.

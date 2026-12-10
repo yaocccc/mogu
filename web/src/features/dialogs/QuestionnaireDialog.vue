@@ -172,9 +172,9 @@ function submitReview() {
   <DialogCard ref="card" :label="t('Answer questions', '回答问题')" :disabled="disabled" data-testid="questionnaire" @keydown="onKey">
     <template #header>
       <Icon name="question" :size="15" class="shrink-0 text-accent" />
-      <h2 class="min-w-0 flex-1 truncate text-sm font-semibold">{{ t('Answer questions', '回答问题') }}</h2>
+      <h2 class="min-w-0 flex-1 truncate text-control font-semibold">{{ t('Answer questions', '回答问题') }}</h2>
       <Countdown :dialog="dialog" :now="now" />
-      <button data-close type="button" class="rounded-md p-1 text-muted hover:bg-hover hover:text-fg" :title="t('Cancel', '取消')" @click="cancel">
+      <button data-close type="button" class="rounded-control p-1 text-muted hover:bg-hover hover:text-fg" :title="t('Cancel', '取消')" @click="cancel">
         <Icon name="x" />
       </button>
     </template>
@@ -185,8 +185,8 @@ function submitReview() {
         :key="i"
         role="tab"
         :aria-selected="i === q.active"
-        class="flex max-w-[11rem] shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs transition-colors"
-        :class="i === q.active ? 'border-accent bg-accent-soft text-fg' : 'border-line text-muted hover:bg-hover hover:text-fg'"
+        class="flex max-w-[11rem] shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-meta transition-colors"
+        :class="i === q.active ? 'border-accent bg-selected text-selected-fg font-medium' : 'border-line text-muted hover:bg-hover hover:text-fg'"
         :data-testid="'quest-tab-' + i"
         @click="q.go(i)"
       >
@@ -197,17 +197,17 @@ function submitReview() {
 
     <!-- Review page -->
     <template v-if="q.onReview">
-      <p class="mb-3 text-sm text-muted">{{ t('Check your answers; choose a question to change it, or Submit to finish.', '请检查答案；选择问题可返回修改，选择确认提交完成。') }}</p>
+      <p class="mb-3 text-control text-muted">{{ t('Check your answers; choose a question to change it, or Submit to finish.', '请检查答案；选择问题可返回修改，选择确认提交完成。') }}</p>
       <ol class="space-y-1.5">
         <li v-for="(x, i) in q.questions" :key="i">
           <button
-            class="flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left text-sm transition-colors"
-            :class="i === q.selected ? 'border-accent bg-selected' : 'border-line hover:bg-hover'"
+            class="flex w-full items-start gap-3 rounded-control border px-3 py-2.5 text-left text-control transition-colors"
+            :class="i === q.selected ? 'border-accent bg-selected text-selected-fg font-medium' : 'border-line hover:bg-hover'"
             :data-testid="'review-row-' + i"
             @mouseenter="q.selected = i"
             @click="q.choose(i)"
           >
-            <span class="mt-px w-5 shrink-0 text-xs tabular-nums text-dim">{{ i + 1 }}.</span>
+            <span class="mt-px w-5 shrink-0 text-meta tabular-nums text-dim">{{ i + 1 }}.</span>
             <span class="min-w-0 flex-1">
               <span class="block whitespace-pre-wrap break-words text-fg">{{ x.question }}</span>
               <span v-if="q.answers[i].completed" class="mt-0.5 block whitespace-pre-wrap break-words text-accent">{{ join(q.answers[i].answers) }}</span>
@@ -221,16 +221,16 @@ function submitReview() {
 
     <!-- A question -->
     <template v-else-if="question">
-      <p class="whitespace-pre-wrap break-words text-[15px] font-medium leading-relaxed text-fg" data-testid="quest-question">{{ question.question }}</p>
-      <p v-if="question.multiSelect" class="mt-0.5 text-xs text-dim">{{ t('Choose one or more', '可多选') }}</p>
-      <p v-if="note" class="mt-1.5 text-xs font-medium text-warning" role="alert">{{ note }}</p>
+      <p class="whitespace-pre-wrap break-words text-body font-medium text-fg" data-testid="quest-question">{{ question.question }}</p>
+      <p v-if="question.multiSelect" class="mt-0.5 text-meta text-dim">{{ t('Choose one or more', '可多选') }}</p>
+      <p v-if="note" class="mt-1.5 text-meta font-medium text-warning" role="alert">{{ note }}</p>
 
       <form v-if="q.input" class="mt-3 flex gap-2" @submit.prevent="saveInput">
         <input
           ref="field"
           v-model="text"
           :placeholder="t('Type your answer', '请输入你的答案')"
-          class="h-10 min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-sm outline-none placeholder:text-dim focus:border-accent"
+          class="h-10 min-w-0 flex-1 rounded-control border border-line bg-bg px-3 text-control outline-none placeholder:text-dim focus:border-accent"
           data-testid="quest-input"
           @keydown.enter.prevent="!$event.isComposing && saveInput()"
         />
@@ -244,7 +244,7 @@ function submitReview() {
           :key="i"
           role="option"
           :aria-selected="row.checked"
-          class="flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-sm transition-colors"
+          class="flex w-full items-center gap-2.5 rounded-control border px-3 py-2 text-left text-control transition-colors"
           :class="[i === q.selected ? 'border-accent' : 'border-line', row.checked ? 'bg-selected' : 'hover:bg-hover']"
           :data-testid="'quest-row-' + i"
           @mouseenter="q.selected = i"
@@ -264,7 +264,7 @@ function submitReview() {
     </template>
 
     <template #footer>
-      <span class="mr-auto hidden min-w-0 truncate text-xs text-dim lg:inline">
+      <span class="mr-auto hidden min-w-0 truncate text-meta text-dim lg:inline">
         {{ q.input ? t('Enter save · Esc back', 'Enter 保存 · Esc 返回') : t('←→ question · ↑↓ move · Enter choose · Esc cancel', '←→ 切题 · ↑↓ 移动 · Enter 选择 · Esc 取消') }}
       </span>
       <Button data-testid="quest-cancel" @click="cancel">{{ t('Cancel', '取消') }}</Button>

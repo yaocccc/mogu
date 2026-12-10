@@ -17,7 +17,7 @@ defineExpose({ root })
     role="group"
     :aria-label="label"
     :aria-disabled="disabled || undefined"
-    class="mb-5 overflow-hidden rounded-2xl border border-accent/40 bg-elevated shadow-sm transition-opacity"
+    class="mb-5 overflow-hidden rounded-card border border-accent/40 bg-elevated shadow-soft transition-opacity"
     :class="disabled && 'opacity-60'"
   >
     <fieldset :disabled="disabled" class="m-0 min-w-0 border-0 p-0">

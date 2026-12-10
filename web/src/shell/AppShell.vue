@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { connection, retryNow } from '@/stores/connection'
 import { openDaemonPanel } from '@/stores/daemons'
 import { activeTab, isEmptyTab } from '@/stores/sessions'
-import { backInspector, closeLayer, setPaneWidth, ui } from '@/stores/ui'
+import { PANE, backInspector, closeLayer, resetPaneWidth, setPaneWidth, ui } from '@/stores/ui'
 import { compact, narrow } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { Region } from '@/ui'
@@ -41,7 +41,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       <aside class="h-full shrink-0 overflow-hidden border-line bg-panel" :class="sidebarRight ? 'border-l' : 'border-r'" :style="{ width: ui.sidebarWidth + 'px' }">
         <Region id="sidebar" single />
       </aside>
-      <PaneResizer :width="ui.sidebarWidth" :edge="sidebarRight ? 'left' : 'right'" @resize="(w) => setPaneWidth('sidebar', w)" />
+      <PaneResizer
+        :width="ui.sidebarWidth"
+        :min="PANE.sidebar.min"
+        :max="PANE.sidebar.max"
+        :edge="sidebarRight ? 'left' : 'right'"
+        :label="t('Sidebar width', '侧栏宽度')"
+        data-pane="sidebar"
+        @resize="(w) => setPaneWidth('sidebar', w)"
+        @reset="resetPaneWidth('sidebar')"
+      />
     </template>
     <template v-else-if="narrow">
       <Transition enter-from-class="opacity-0" leave-to-class="opacity-0" enter-active-class="transition-opacity" leave-active-class="transition-opacity">
@@ -87,7 +96,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <!-- Details pane -->
     <template v-if="showInspector">
       <template v-if="!compact">
-        <PaneResizer :width="ui.inspectorWidth" :edge="sidebarRight ? 'right' : 'left'" @resize="(w) => setPaneWidth('inspector', w)" />
+        <PaneResizer
+          :width="ui.inspectorWidth"
+          :min="PANE.inspector.min"
+          :max="PANE.inspector.max"
+          :edge="sidebarRight ? 'right' : 'left'"
+          :label="t('Details width', '详情面板宽度')"
+          data-pane="inspector"
+          @resize="(w) => setPaneWidth('inspector', w)"
+          @reset="resetPaneWidth('inspector')"
+        />
         <aside class="h-full shrink-0 overflow-hidden border-line bg-surface" :class="sidebarRight ? 'border-r' : 'border-l'" :style="{ width: ui.inspectorWidth + 'px' }">
           <Region id="inspector" single />
         </aside>

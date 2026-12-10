@@ -133,19 +133,19 @@ function pickDir(d: string) {
     <div class="flex h-12 items-center border-b border-line px-2">
       <button
         v-if="needsSetup"
-        class="relative flex w-full items-center gap-2 rounded-lg border border-dashed border-line py-1 pl-5 pr-2 text-left hover:bg-hover"
+        class="relative flex w-full items-center gap-2 rounded-control border border-dashed border-line py-1 pl-5 pr-2 text-left hover:bg-hover"
         data-testid="project-setup"
         @click="openProjectForm({ setup: true })"
       >
         <span class="min-w-0 flex-1">
-          <span class="block text-[13px] font-semibold leading-5">{{ t('Set up a project', '设置项目') }}</span>
-          <span class="block truncate text-left font-mono text-[11px] leading-4 text-dim [direction:rtl]"><bdi>{{ path }}</bdi></span>
+          <span class="block text-ui font-semibold leading-5">{{ t('Set up a project', '设置项目') }}</span>
+          <span class="block truncate text-left font-mono text-caption leading-4 text-dim [direction:rtl]"><bdi>{{ path }}</bdi></span>
         </span>
         <Icon name="plus" :size="14" class="shrink-0 text-dim" />
       </button>
       <button
         v-else
-        class="flex w-full items-center gap-2 rounded-lg py-1 pl-5 pr-2 text-left hover:bg-hover"
+        class="flex w-full items-center gap-2 rounded-control py-1 pl-5 pr-2 text-left hover:bg-hover"
         :class="sidebar.pickerOpen && 'bg-hover'"
         :aria-expanded="sidebar.pickerOpen"
         aria-controls="mg-project-list"
@@ -153,9 +153,9 @@ function pickDir(d: string) {
         @click="toggle"
       >
         <span class="min-w-0 flex-1">
-          <span class="block truncate text-[13px] font-semibold leading-5" data-testid="project-name-label">{{ name }}</span>
+          <span class="block truncate text-ui font-semibold leading-5" data-testid="project-name-label">{{ name }}</span>
           <!-- Long paths lose their start, keeping the project's own folder visible. -->
-          <span class="block truncate text-left font-mono text-[11px] leading-4 text-dim [direction:rtl]" :title="workspace.cwd" data-testid="project-header-path"
+          <span class="block truncate text-left font-mono text-caption leading-4 text-dim [direction:rtl]" :title="workspace.cwd" data-testid="project-header-path"
             ><bdi>{{ path }}</bdi></span
           >
         </span>
@@ -181,7 +181,7 @@ function pickDir(d: string) {
           role="option"
           :data-index="i"
           :aria-selected="i === cursor"
-          class="group relative mx-1 flex cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-5 pr-1.5"
+          class="group relative mx-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-5 pr-1.5"
           :class="i === cursor ? 'bg-hover' : ''"
           data-testid="project-row"
           @mouseenter="setCursor(i)"
@@ -192,10 +192,10 @@ function pickDir(d: string) {
           </span>
           <span class="min-w-0 flex-1">
             <span class="flex items-center gap-1.5">
-              <span class="truncate text-[13px]">{{ p.name }}</span>
-              <span v-if="p.pinned" class="shrink-0 rounded bg-hover px-1 text-[10px] text-muted" data-testid="project-pinned">{{ t('pinned', '置顶') }}</span>
+              <span class="truncate text-ui">{{ p.name }}</span>
+              <span v-if="p.pinned" class="shrink-0 rounded bg-hover px-1 text-caption text-muted" data-testid="project-pinned">{{ t('pinned', '置顶') }}</span>
             </span>
-            <span class="block truncate text-left font-mono text-[11px] text-dim [direction:rtl]" :title="p.cwd"><bdi>{{ displayPath(p.cwd, home) }}</bdi></span>
+            <span class="block truncate text-left font-mono text-caption text-dim [direction:rtl]" :title="p.cwd"><bdi>{{ displayPath(p.cwd, home) }}</bdi></span>
           </span>
           <RowMenu :entries="menu(p)" :label="t('Project actions', '项目操作')" testid="project-more" />
         </div>
@@ -203,7 +203,7 @@ function pickDir(d: string) {
           role="option"
           :data-index="projects.length"
           :aria-selected="cursor === projects.length"
-          class="relative mx-1 mt-1 flex cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-5 pr-2 text-[13px] text-muted"
+          class="relative mx-1 mt-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-5 pr-2 text-ui text-muted"
           :class="cursor === projects.length ? 'bg-hover text-fg' : ''"
           data-testid="project-add"
           @mouseenter="setCursor(projects.length)"
@@ -214,14 +214,14 @@ function pickDir(d: string) {
         </div>
       </template>
       <template v-else>
-        <p class="px-3 pb-1 pt-1.5 text-[11px] text-dim">{{ t('Recent directories (this daemon has no project list)', '最近目录（该 daemon 不支持项目列表）') }}</p>
+        <p class="px-3 pb-1 pt-1.5 text-caption text-dim">{{ t('Recent directories (this daemon has no project list)', '最近目录（该 daemon 不支持项目列表）') }}</p>
         <div
           v-for="(d, i) in dirs"
           :key="d"
           role="option"
           :data-index="i"
           :aria-selected="i === cursor"
-          class="mx-1 cursor-pointer truncate rounded-lg px-2 py-1.5 font-mono text-xs"
+          class="mx-1 cursor-pointer truncate rounded-control px-2 py-1.5 font-mono text-xs"
           :class="i === cursor ? 'bg-hover text-fg' : 'text-muted'"
           @mouseenter="cursor = i"
           @click="pickDir(d)"

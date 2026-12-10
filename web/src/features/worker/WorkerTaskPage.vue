@@ -70,7 +70,7 @@ const live = computed(() => s.loaded && !s.ended && !s.incomplete && !s.fallback
 <template>
   <BriefPage v-if="s.fallback" :task="task" :reason="s.fallback" />
   <div v-else class="flex h-full min-h-0 flex-col" data-testid="worker-page" :data-ended="s.ended" :data-incomplete="s.incomplete">
-    <div class="flex shrink-0 items-center gap-2 border-b border-line px-4 py-1.5 text-xs text-muted" data-testid="worker-status">
+    <div class="flex shrink-0 items-center gap-2 border-b border-line px-4 py-1.5 text-meta text-muted" data-testid="worker-status">
       <span v-if="live" class="relative flex size-2">
         <span class="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60 motion-reduce:animate-none" />
         <span class="relative inline-flex size-2 rounded-full bg-success" />
@@ -79,17 +79,17 @@ const live = computed(() => s.loaded && !s.ended && !s.incomplete && !s.fallback
       <span class="min-w-0 truncate">{{ status }}</span>
       <span v-if="s.paused && !s.ended && !s.failed && s.loaded" class="ml-auto shrink-0 text-dim">{{ t('Paused', '已暂停') }}</span>
     </div>
-    <div v-if="!s.loaded" class="p-4 text-sm text-muted">{{ t('Reading the Worker session…', '正在读取 Worker 会话…') }}</div>
+    <div v-if="!s.loaded" class="p-4 text-control text-muted">{{ t('Reading the Worker session…', '正在读取 Worker 会话…') }}</div>
     <template v-else>
       <ContractPanel v-if="view.contract" :contract="view.contract" />
-      <p v-if="s.omitted > 0" class="shrink-0 border-b border-line px-4 py-1.5 text-xs text-dim" data-testid="worker-omitted">
+      <p v-if="s.omitted > 0" class="shrink-0 border-b border-line px-4 py-1.5 text-meta text-dim" data-testid="worker-omitted">
         {{ t(s.omitted + ' earlier items omitted', '已省略较早的 ' + s.omitted + ' 项内容') }}
       </p>
       <div class="relative min-h-0 flex-1">
-        <div v-if="!view.items.length" class="p-4 text-sm text-dim">{{ t('No messages yet', '还没有消息') }}</div>
+        <div v-if="!view.items.length" class="p-4 text-control text-dim">{{ t('No messages yet', '还没有消息') }}</div>
         <Region v-else id="transcript" single :items="view.items" readonly session="" />
       </div>
-      <div v-if="s.incomplete" class="max-h-[30%] shrink-0 overflow-y-auto border-t border-warning/30 bg-warning-soft px-4 py-2 text-xs select-text" data-testid="worker-incomplete">
+      <div v-if="s.incomplete" class="max-h-[30%] shrink-0 overflow-y-auto border-t border-warning/30 bg-warning-soft px-4 py-2 text-meta select-text" data-testid="worker-incomplete">
         <p class="text-warning">{{ incompleteNote(s) }}</p>
         <pre v-if="s.error" class="mt-1 whitespace-pre-wrap break-words font-mono text-muted">{{ s.error }}</pre>
       </div>

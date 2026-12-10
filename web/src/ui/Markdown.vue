@@ -10,8 +10,10 @@ import { addCopyButtons, cachedMarkdown, nextFrame, onCodeCopyClick, streamDelay
  * With an `id` a finished text renders once from the cache; while it
  * streams it renders at most once per frame, and less often when it grows
  * large. Code blocks get a Copy button; rarer fence languages load on demand.
+ * Reading text is 15px / 1.7 (.md); `compact` uses 14px / 1.6 for narrow
+ * panes (details, Worker reports).
  */
-const props = defineProps<{ text: string; id?: string; streaming?: boolean }>()
+const props = defineProps<{ text: string; id?: string; streaming?: boolean; compact?: boolean }>()
 
 const html = ref('')
 const root = ref<HTMLElement | null>(null)
@@ -42,7 +44,7 @@ watch(() => [props.text, props.streaming, languageVersion.value], schedule, { im
 watch(html, () => nextTick(() => addCopyButtons(root.value)), { flush: 'post', immediate: true })
 watch(language, () => {
   // Relabel the code Copy buttons.
-  root.value?.querySelectorAll('[data-code-copy]').forEach((b) => b.remove())
+  root.value?.querySelectorAll('[data-code-bar]').forEach((b) => b.remove())
   addCopyButtons(root.value)
 })
 onBeforeUnmount(() => cancel?.())
@@ -50,5 +52,5 @@ onBeforeUnmount(() => cancel?.())
 
 <template>
   <!-- eslint-disable-next-line vue/no-v-html -- sanitized by renderMarkdown -->
-  <div ref="root" class="md min-w-0 break-words leading-relaxed" data-testid="markdown" @click="onCodeCopyClick" v-html="html" />
+  <div ref="root" class="md min-w-0" :class="compact && 'md-compact'" data-testid="markdown" @click="onCodeCopyClick" v-html="html" />
 </template>

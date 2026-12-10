@@ -19,7 +19,8 @@ async function setup() {
   const state = await import('../state')
   const actions = await import('../actions')
   const Composer = (await import('../Composer.vue')).default
-  const FooterInfo = (await import('../FooterInfo.vue')).default
+  const ModelControls = (await import('../ModelControls.vue')).default
+  const StatusBar = (await import('../StatusBar.vue')).default
   daemonStore.installDaemonStore()
   workspace.installWorkspaceStore()
   store.installSessionStore()
@@ -58,7 +59,7 @@ async function setup() {
   await reply(Methods.ProjectsList, { projects: [] })
   // Previews, usage and Fastmode are not needed unless a test asks.
   for (const m of [Methods.UsagePlans, Methods.FastGet]) if (pending(m)) await reply(m, m === Methods.FastGet ? { level: 'normal', levels: ['normal', 'fast', 'ultrafast'] } : { plans: [] })
-  return { connection, daemonStore, store, ext, state, actions, Composer, FooterInfo, sock, reply, fail, pending }
+  return { connection, daemonStore, store, ext, state, actions, Composer, ModelControls, StatusBar, sock, reply, fail, pending }
 }
 
 type Env = Awaited<ReturnType<typeof setup>>
@@ -383,9 +384,10 @@ describe('session.editor and the model panel', () => {
   it('switches a running session’s model and thinking level from the panel', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h9', { model: { id: 'fixture-model', provider: 'test' }, thinking: 'medium' })
-    const w = mount(env.FooterInfo, { props: { tab }, attachTo: document.body })
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
-    expect(w.get('[data-testid="model-button"]').text()).toContain('fixture-model(medium)')
+    expect(w.get('[data-testid="model-name"]').text()).toBe('fixture-model')
+    expect(w.get('[data-testid="thinking-button"]').text()).toBe('medium')
     await w.get('[data-testid="model-button"]').trigger('click')
     await flush()
     await env.reply(Methods.SessionModels, { models: [{ id: 'fixture-model', provider: 'test' }, { id: 'fixture-second', provider: 'test' }], current: { id: 'fixture-model', provider: 'test' } })
@@ -405,11 +407,12 @@ describe('session.editor and the model panel', () => {
   it('stages choices for a draft from models.preview and hides Fastmode for other providers', async () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
-    const w = mount(env.FooterInfo, { props: { tab }, attachTo: document.body })
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     const preview = { current: { id: 'p1', provider: 'test' }, thinking: 'low', models: [{ id: 'p1', provider: 'test', levels: ['off', 'low'] }, { id: 'p2', provider: 'test' }] }
     await env.reply(Methods.ModelsPreview, preview)
-    expect(w.get('[data-testid="model-button"]').text()).toContain('p1(low)')
+    expect(w.get('[data-testid="model-name"]').text()).toBe('p1')
+    expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
     env.state.openPanel(tab)
     await flush()
     await env.reply(Methods.ModelsPreview, preview)
@@ -418,15 +421,18 @@ describe('session.editor and the model panel', () => {
     await flush()
     expect(env.store.getTab(tab.id)!.staged).toMatchObject({ provider: 'test', modelId: 'p2' })
     expect(env.sock().methods()).not.toContain(Methods.SessionSetModel)
-    expect(w.get('[data-testid="model-button"]').text()).toContain('p2(low)')
+    expect(w.get('[data-testid="model-name"]').text()).toBe('p2')
+    expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
   })
 
   it('shows Fastmode for openai-codex and hides it on an older daemon', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h10', { model: { id: 'gpt-x', provider: 'openai-codex' }, thinking: 'high', fast: 'fast' })
-    const w = mount(env.FooterInfo, { props: { tab }, attachTo: document.body })
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
-    expect(w.get('[data-testid="model-button"]').text()).toContain('gpt-x(high) x2.5')
+    expect(w.get('[data-testid="model-name"]').text()).toBe('gpt-x')
+    expect(w.get('[data-testid="model-fast"]').text()).toBe('x2.5')
+    expect(w.get('[data-testid="thinking-button"]').text()).toBe('high')
     env.state.openPanel(tab)
     await flush()
     await env.reply(Methods.SessionModels, { models: [{ id: 'gpt-x', provider: 'openai-codex' }], current: { id: 'gpt-x', provider: 'openai-codex' } })
@@ -439,3 +445,42 @@ describe('session.editor and the model panel', () => {
     expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
   })
 })
+
+describe('controls inside the box, state under it', () => {
+  it('keeps the environment out of the box and shows it in the status line', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h20', {
+      model: { id: 'fixture-model', provider: 'test' },
+      thinking: 'medium',
+      git: { branch: 'main', changedFiles: 3, addedLines: 12, deletedLines: 4, linesKnown: true },
+      stats: { contextTokens: 160000, contextPercent: 80, contextWindow: 200000 } as never,
+    })
+    const w = mountComposer(env, tab)
+    const box = w.get('[data-testid="composer-box"]')
+    for (const id of ['attach', 'model-button', 'thinking-button', 'send']) expect(box.find(`[data-testid="${id}"]`).exists()).toBe(true)
+    for (const id of ['footer-ctx', 'footer-branch', 'footer-hint']) expect(box.find(`[data-testid="${id}"]`).exists()).toBe(false)
+    const status = w.get('[data-testid="composer-status"]')
+    expect(status.findAll('button')).toHaveLength(0)
+    const ctx = status.get('[data-testid="footer-ctx"]')
+    expect(ctx.attributes('data-level')).toBe('warning')
+    expect(ctx.text()).toContain('80.0%')
+    expect(ctx.attributes('aria-label')).toContain('160,000 / 200,000')
+    expect(status.get('[data-testid="footer-branch"]').text()).toContain('main')
+    expect(status.get('[data-testid="footer-git-changes"]').text().replace(/\s+/g, ' ')).toBe('+12 −4')
+    expect(status.get('[data-testid="footer-hint"]').text()).toContain('Enter')
+    // The thinking level opens the same model panel.
+    await w.get('[data-testid="thinking-button"]').trigger('click')
+    expect(env.state.composer.panelTab).toBe(tab.id)
+  })
+
+  it('hides unknown context use and changes the hints while a run works', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h21', { busy: true, status: 'working', git: { branch: 'dev' } })
+    const w = mountComposer(env, tab)
+    const status = w.get('[data-testid="composer-status"]')
+    expect(status.find('[data-testid="footer-ctx"]').exists()).toBe(false)
+    expect(status.find('[data-testid="footer-git-changes"]').exists()).toBe(false)
+    expect(status.get('[data-testid="footer-hint"]').text()).toMatch(/Esc/)
+  })
+})
+

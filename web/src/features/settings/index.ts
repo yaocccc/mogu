@@ -1,6 +1,6 @@
 import { registerCommand, registerSettingsSection } from '@/ext'
 import { language, t } from '@/lib/i18n'
-import { openLayer, setLanguage, setTheme, toast, ui } from '@/stores/ui'
+import { COLUMN_WIDTHS, isColumnWidth, openLayer, setColumnWidth, setLanguage, setTheme, toast, ui } from '@/stores/ui'
 import SettingsModal from './SettingsModal.vue'
 import AppearanceSection from './AppearanceSection.vue'
 import ConnectionSection from './ConnectionSection.vue'
@@ -16,7 +16,8 @@ function openSettings(section = ''): void {
 /**
  * Settings: language, theme, sidebar side and the daemon connection, plus
  * the sections other features register (the dashboard adds its own).
- * Commands: /setting [section], /theme [system|<theme>|list], /language [en|zh].
+ * Commands: /setting [section], /theme [system|<theme>|list], /language [en|zh],
+ * /width [760|900|1200].
  */
 export function install(): void {
   registerCommand({
@@ -49,6 +50,24 @@ export function install(): void {
       const l = parseLanguage(ctx.args)
       if (!l) return void toast('warning', t('Unknown language: ', '未知语言：') + ctx.args)
       setLanguage(l)
+    },
+  })
+  registerCommand({
+    name: 'width',
+    args: '[760|900|1200]',
+    description: () => t('Widest the conversation gets: 760, 900 or 1200 px (saved)', '对话区最大宽度：760、900 或 1200 px（会保存）'),
+    run: (ctx) => {
+      const n = ctx.args ? Number(ctx.args.replace(/px$/i, '')) : NaN
+      if (!ctx.args) {
+        // No argument: the next width, round.
+        const i = COLUMN_WIDTHS.indexOf(ui.columnWidth)
+        setColumnWidth(COLUMN_WIDTHS[(i + 1) % COLUMN_WIDTHS.length])
+      } else if (isColumnWidth(n)) {
+        setColumnWidth(n)
+      } else {
+        return void toast('warning', t('Usage: /width 760|900|1200', '用法：/width 760|900|1200'))
+      }
+      toast('info', t('Content width: ', '内容宽度：') + ui.columnWidth + 'px', { ms: 1800 })
     },
   })
   registerSettingsSection({ id: 'appearance', title: () => t('Appearance', '外观'), component: AppearanceSection, order: 0 })

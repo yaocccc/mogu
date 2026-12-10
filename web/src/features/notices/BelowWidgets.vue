@@ -11,5 +11,5 @@ const text = computed(() => lines.value.join(' · '))
 </script>
 
 <template>
-  <span v-if="text" class="min-w-0 max-w-[45%] truncate text-xs text-dim" :title="lines.join('\n')" data-testid="extension-below">{{ text }}</span>
+  <span v-if="text" class="min-w-0 max-w-[45%] truncate text-meta text-dim" :title="lines.join('\n')" data-testid="extension-below">{{ text }}</span>
 </template>

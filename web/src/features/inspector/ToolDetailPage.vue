@@ -28,20 +28,20 @@ async function copy(text: string) {
 
 <template>
   <div class="space-y-4 p-4" data-testid="tool-detail" :data-tool="cur.toolName">
-    <div class="flex items-center gap-2 text-xs">
-      <span class="rounded-md bg-hover px-1.5 py-0.5 font-mono font-medium">{{ cur.toolName }}</span>
+    <div class="flex items-center gap-2 text-meta">
+      <span class="rounded-control bg-hover px-1.5 py-0.5 font-mono font-medium">{{ cur.toolName }}</span>
       <span v-if="cur.error" class="flex items-center gap-1 text-danger"><Icon name="alert" :size="12" />{{ t('Failed', '失败') }}</span>
     </div>
     <SectionList :sections="sections" />
     <div class="border-t border-line pt-3">
-      <button class="flex items-center gap-1 text-xs text-muted hover:text-fg" :aria-expanded="raw" @click="raw = !raw">
+      <button class="flex items-center gap-1 text-meta text-muted hover:text-fg" :aria-expanded="raw" @click="raw = !raw">
         <Icon :name="raw ? 'chevron-down' : 'chevron-right'" :size="12" />{{ t('Raw arguments and details', '原始参数与详情') }}
       </button>
       <div v-if="raw" class="mt-2 space-y-2">
         <div class="flex justify-end">
           <Button size="sm" variant="ghost" icon="copy" @click="copy(prettyJSON({ arguments: cur.arguments, details: cur.details }))">{{ t('Copy', '复制') }}</Button>
         </div>
-        <pre class="max-h-96 overflow-auto rounded-lg border border-line bg-code px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words">{{ prettyJSON({ arguments: cur.arguments, details: cur.details }) }}</pre>
+        <pre class="max-h-96 overflow-auto rounded-control border border-line bg-code px-3 py-2 font-mono text-meta whitespace-pre-wrap break-words">{{ prettyJSON({ arguments: cur.arguments, details: cur.details }) }}</pre>
       </div>
     </div>
   </div>

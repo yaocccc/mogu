@@ -19,7 +19,7 @@ function run(a: MessageAction) {
     <button
       v-for="a in actions"
       :key="a.id"
-      class="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-dim hover:bg-hover hover:text-fg"
+      class="flex items-center gap-1 rounded-control px-1.5 py-0.5 text-meta text-dim hover:bg-hover hover:text-fg"
       :data-action="a.id"
       @click="run(a)"
     >

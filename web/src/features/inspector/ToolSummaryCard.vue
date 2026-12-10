@@ -50,46 +50,54 @@ const folds = reactive<Record<string, boolean>>({})
 
 <template>
   <div
-    class="overflow-hidden rounded-xl border bg-surface"
-    :class="status === 'error' ? 'border-danger/40' : 'border-line'"
+    class="overflow-hidden rounded-card border bg-surface"
+    :class="status === 'error' ? 'border-danger/50' : 'border-line'"
     :data-tool="item.toolName"
     :data-status="status"
+    :data-open="steps.length ? (open ? 'true' : 'false') : undefined"
     data-testid="tool-card"
   >
-    <div class="flex items-center gap-2 px-3 py-1.5 text-[13px]">
+    <!-- The shared tool header line (see tools/ToolShell.vue). A plan folds
+         from anywhere on the line; the other cards open their details. -->
+    <div class="relative flex h-row items-center gap-2 bg-hover/40 px-2.5 text-ui transition-colors hover:bg-hover" data-testid="tool-head">
       <button
-        v-if="steps.length"
-        class="-ml-1 flex shrink-0 items-center rounded p-0.5 text-dim hover:bg-hover hover:text-fg"
-        :aria-expanded="open"
-        :aria-label="open ? t('Fold', '折叠') : t('Unfold', '展开')"
-        data-testid="tool-toggle"
-        @click="folds[foldKey] = !open"
+        class="flex min-w-0 flex-1 items-center gap-2 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-focus"
+        :aria-expanded="steps.length ? open : undefined"
+        :title="steps.length ? (open ? t('Fold', '折叠') : t('Unfold', '展开')) : t('View details', '查看详情')"
+        :data-testid="steps.length ? 'tool-toggle' : undefined"
+        @click="steps.length ? (folds[foldKey] = !open) : view()"
       >
-        <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="13" />
+        <Icon v-if="steps.length" :name="open ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0 text-dim" />
+        <span v-else class="w-3 shrink-0" />
+        <Icon :name="ICONS[item.toolName ?? ''] ?? 'tool'" :size="14" class="shrink-0" :class="status === 'error' ? 'text-danger' : 'text-muted'" />
+        <span class="shrink-0 whitespace-nowrap font-mono font-medium" :class="status === 'error' && 'text-danger'">{{ item.toolName }}</span>
+        <span v-if="text" class="min-w-0 flex-1 truncate text-meta text-muted">{{ text }}</span>
+        <span v-else class="flex-1" />
       </button>
-      <Icon :name="ICONS[item.toolName ?? ''] ?? 'tool'" :size="14" class="shrink-0" :class="status === 'error' ? 'text-danger' : 'text-dim'" />
-      <span class="shrink-0 font-mono font-medium">{{ item.toolName }}</span>
-      <span v-if="text" class="min-w-0 truncate text-muted">{{ text }}</span>
-      <span class="ml-auto flex shrink-0 items-center gap-1.5">
-        <span v-if="status === 'error'" class="text-[11px] font-medium text-danger" data-testid="tool-failed">{{ t('Failed', '失败') }}</span>
-        <Spinner v-if="status === 'running'" class="text-warning" />
-        <Icon v-else-if="status === 'error'" name="alert" :size="13" class="text-danger" :title="t('Failed', '失败')" />
-        <Icon v-else-if="status === 'done'" name="check" :size="13" class="text-success" />
-        <button
-          class="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-dim hover:bg-hover hover:text-fg"
-          :title="t('View details', '查看详情')"
-          data-testid="tool-view"
-          @click="view"
-        >
-          {{ t('View', '查看') }} <Icon name="external" :size="12" />
-        </button>
+      <span v-if="status === 'error'" class="shrink-0 whitespace-nowrap text-caption font-medium text-danger" data-testid="tool-failed">{{ t('Failed', '失败') }}</span>
+      <span class="flex w-4 shrink-0 justify-center">
+        <Spinner v-if="status === 'running'" class="text-accent" />
+        <Icon v-else-if="status === 'error'" name="alert" :size="14" class="text-danger" :title="t('Failed', '失败')" />
+        <Icon v-else-if="status === 'done'" name="check" :size="14" class="text-success" />
+        <Icon v-else name="stop" :size="12" class="text-dim" />
       </span>
+      <button
+        class="relative z-10 -mr-1 flex shrink-0 items-center gap-0.5 rounded-control px-1.5 py-0.5 text-meta text-dim hover:bg-hover hover:text-fg"
+        :title="t('View details', '查看详情')"
+        data-testid="tool-view"
+        @click.stop="view"
+      >
+        <span class="hidden whitespace-nowrap sm:inline">{{ t('View', '查看') }}</span>
+        <Icon name="external" :size="12" />
+      </button>
     </div>
-    <ul v-if="steps.length && open" class="space-y-0.5 border-t border-line px-3 py-2 text-xs" data-testid="tool-body">
-      <li v-for="(s, i) in steps" :key="i" class="flex min-w-0 gap-2">
-        <span :class="s.status === 'completed' ? 'text-success' : s.status === 'in_progress' ? 'text-warning' : 'text-dim'">{{
-          s.status === 'completed' ? '✓' : s.status === 'in_progress' ? '●' : '○'
-        }}</span>
+    <ul v-if="steps.length && open" class="space-y-0.5 border-t border-line px-3 py-2 text-meta" data-testid="tool-body">
+      <li v-for="(s, i) in steps" :key="i" class="flex min-w-0 items-center gap-2">
+        <span class="flex w-4 shrink-0 justify-center" :data-step="s.status">
+          <Icon v-if="s.status === 'completed'" name="check" :size="12" class="text-success" />
+          <span v-else-if="s.status === 'in_progress'" class="size-1.5 rounded-full bg-accent" />
+          <span v-else class="size-1.5 rounded-full border border-dim" />
+        </span>
         <span class="min-w-0 truncate" :class="s.status === 'completed' && 'text-dim'">{{ s.goal }}</span>
       </li>
     </ul>

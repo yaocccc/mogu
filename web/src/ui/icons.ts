@@ -6,6 +6,7 @@ export const icons: Record<string, string[]> = {
   plus: ['M12 5v14', 'M5 12h14'],
   x: ['M18 6 6 18', 'M6 6l12 12'],
   menu: ['M4 6h16', 'M4 12h16', 'M4 18h16'],
+  sidebar: ['M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z', 'M9.5 4v16'],
   send: ['M5 12h14', 'M13 6l6 6-6 6'],
   stop: ['M7 7h10v10H7z'],
   'chevron-down': ['M6 9l6 6 6-6'],

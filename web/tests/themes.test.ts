@@ -17,7 +17,9 @@ const TOKENS = [
   'hl-keyword', 'hl-string', 'hl-number', 'hl-title', 'hl-type', 'hl-comment',
 ]
 /** Tokens every palette inherits from the shared block (derived from it). */
-const DERIVED = ['scroll', 'scroll-hover']
+const DERIVED = ['scroll', 'scroll-hover', 'selected-fg', 'focus', 'meter', 'meter-track', 'log']
+/** Layout variables (not colors), declared once on :root. */
+const LAYOUT = ['column']
 
 type Block = { selector: string; decls: Record<string, string> }
 
@@ -91,6 +93,8 @@ describe('themes', () => {
     // The derived tokens are declared for every palette element.
     const shared = all.find((b) => b.selector === ':root, [data-palette]')
     for (const k of DERIVED) expect(shared?.decls['--mg-' + k], k).toBeTruthy()
+    const layout = all.find((b) => b.selector === ':root')
+    for (const k of LAYOUT) expect(layout?.decls['--mg-' + k], k).toBeTruthy()
   })
 
   it('keeps text readable on every background of every theme', () => {
@@ -111,8 +115,35 @@ describe('themes', () => {
     expect(failures).toEqual([])
   })
 
+  it('keeps the user bubble and selection in the accent family of each theme', () => {
+    const hue = ([r, g, b]: [number, number, number]) => {
+      const max = Math.max(r, g, b)
+      const min = Math.min(r, g, b)
+      if (max === min) return null
+      const d = max - min
+      const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4
+      return (h * 60 + 360) % 360
+    }
+    const off: string[] = []
+    for (const t of THEMES) {
+      const v = (k: string) => palette(t.id)!.decls['--mg-' + k]
+      const accent = rgb(v('accent'))!
+      const bg = rgb(v('bg'))!
+      const user = rgb(v('user'))!
+      // The bubble is the accent washed into the background: removing the
+      // background leaves (about) the accent's hue.
+      const lifted = user.map((c, i) => c - bg[i] * 0.85) as [number, number, number]
+      const a = hue(accent)
+      const u = hue(lifted.map((c) => Math.max(0, c)) as [number, number, number])
+      if (a !== null && u !== null && Math.min(Math.abs(a - u), 360 - Math.abs(a - u)) > 25) off.push(`${t.id}: user hue ${u.toFixed(0)} vs accent ${a.toFixed(0)}`)
+      // Selection is a translucent overlay, never an opaque block of color.
+      if (!/^rgb\(\d+ \d+ \d+ \/ 0\.\d+\)$/.test(v('selected'))) off.push(`${t.id}: selected ${v('selected')}`)
+    }
+    expect(off).toEqual([])
+  })
+
   it('leaves no --mg-* variable used in src undefined', () => {
-    const defined = new Set([...TOKENS, ...DERIVED])
+    const defined = new Set([...TOKENS, ...DERIVED, ...LAYOUT])
     const used = new Map<string, string>()
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {

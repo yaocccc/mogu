@@ -7,13 +7,16 @@ import { COLUMN_CLASS } from '@/ext'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { Icon, Spinner } from '@/ui'
-import { timeOf, workingText } from './stats'
+import { timeOf, workingParts } from './stats'
 
 /**
  * The state of the tab's run, like the terminal client's working line: live
  * metrics while it works, the last run's metrics once it settles, read-only
  * and failure states. It sits right above the composer (region
- * composer.above), so it stays put while the transcript scrolls.
+ * composer.above), so it stays put while the transcript scrolls. It shares
+ * the look of the status line under the input box: 12px, monospaced
+ * figures, dim "·" separators (no colours of their own while the text
+ * sweeps, so the sweep runs through them).
  */
 const props = defineProps<{ tab: Tab | null }>()
 const meta = computed(() => tabMeta(props.tab))
@@ -35,7 +38,9 @@ watch(
 )
 onBeforeUnmount(() => clearInterval(timer))
 
-type Line = { kind: 'spin' | 'done' | 'error' | 'muted'; text: string } | null
+type Line = { kind: 'spin' | 'done' | 'error' | 'muted'; text: string; parts?: string[] } | null
+
+const metrics = (kind: 'spin' | 'done', parts: string[]): Line => ({ kind, text: parts.join(' · '), parts })
 
 const line = computed<Line>(() => {
   const m = meta.value
@@ -50,9 +55,9 @@ const line = computed<Line>(() => {
   if (m.phase === 'failed') return { kind: 'error', text: t('Pi exited: ', 'Pi 已退出：') + oneLine(m.error) + t(' · send a message to retry', ' · 发送消息以重试') }
   if (m.compacting) return { kind: 'spin', text: t('Compacting context…', '正在压缩上下文…') }
   const w = m.working
-  if (w?.active) return { kind: 'spin', text: workingText(w, now.value, true) }
+  if (w?.active) return metrics('spin', workingParts(w, now.value, true))
   if (tab.sending || m.busy || m.phase === 'starting') return { kind: 'spin', text: t('Working…', '运行中…') }
-  if (w?.present && timeOf(w.ended)) return { kind: 'done', text: workingText(w, timeOf(w.ended), true) }
+  if (w?.present && timeOf(w.ended)) return metrics('done', workingParts(w, timeOf(w.ended), true))
   return null
 })
 </script>
@@ -60,7 +65,7 @@ const line = computed<Line>(() => {
 <template>
   <div v-if="line" class="shrink-0" :class="COLUMN_CLASS">
     <div
-      class="flex min-h-7 min-w-0 items-center gap-2 pt-1 text-xs"
+      class="flex min-h-7 min-w-0 items-center gap-2 px-1 pt-1 text-meta"
       :class="line.kind === 'error' ? 'text-danger' : 'text-muted'"
       data-testid="working"
       :data-state="line.kind"
@@ -69,7 +74,14 @@ const line = computed<Line>(() => {
       <Spinner v-if="line.kind === 'spin'" class="shrink-0 text-accent" />
       <Icon v-else-if="line.kind === 'done'" name="check" :size="13" class="shrink-0 text-success" />
       <Icon v-else-if="line.kind === 'error'" name="alert" :size="13" class="shrink-0" />
-      <span class="min-w-0 truncate font-mono tabular-nums" :class="line.kind === 'spin' && 'mg-sweep'" :title="line.text">{{ line.text }}</span>
+      <span class="min-w-0 truncate font-mono tabular-nums" :class="line.kind === 'spin' && 'mg-sweep'" :title="line.text"
+        ><template v-if="line.parts"
+          ><template v-for="(p, i) in line.parts" :key="i"
+            ><span v-if="i" class="px-1.5" :class="line.kind !== 'spin' && 'text-dim'" aria-hidden="true">·</span
+            ><span :class="line.kind !== 'spin' && i === 0 && 'text-fg/80'">{{ p }}</span></template
+          ></template
+        ><template v-else>{{ line.text }}</template></span
+      >
     </div>
   </div>
 </template>

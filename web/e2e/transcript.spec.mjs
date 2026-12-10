@@ -58,6 +58,14 @@ const PNG =
 
 const calls = /^\s*2\s*(calls|次调用)/
 
+async function until(fn, ms, what) {
+  const end = Date.now() + ms
+  while (!(await fn())) {
+    if (Date.now() > end) throw new Error('timed out: ' + what)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
 test('transcript rendering, details, following and performance', async () => {
   const wire = new Wire()
   await wire.connect()
@@ -90,8 +98,39 @@ test('transcript rendering, details, following and performance', async () => {
   // The read card unfolds to the text it read.
   await group.locator('[data-tool="read"]').getByTestId('tool-toggle').click()
   await group.locator('[data-tool="read"] [data-testid="code-view"]', { hasText: 'TOOL_DEEP_LINE' }).waitFor()
+  // The whole header line folds: a click on its empty right part (by the
+  // status icon) folds and unfolds the card; "View" opens details only.
+  const bash = group.locator('[data-tool="bash"]')
+  const head = bash.getByTestId('tool-head')
+  const headBg = await head.evaluate((el) => getComputedStyle(el).backgroundColor)
+  assert.notEqual(headBg, 'rgba(0, 0, 0, 0)', 'the header line has a faint wash')
+  const statusBox = await bash.getByTestId('tool-status').boundingBox()
+  assert.equal(await bash.getAttribute('data-open'), 'false')
+  await page.mouse.click(statusBox.x - 12, statusBox.y + statusBox.height / 2)
+  await until(async () => (await bash.getAttribute('data-open')) === 'true', 3000, 'a click on the header line unfolds')
+  assert.equal(await bash.getByTestId('tool-toggle').getAttribute('aria-expanded'), 'true')
+  await page.mouse.click(statusBox.x + statusBox.width / 2, statusBox.y + statusBox.height / 2)
+  await until(async () => (await bash.getAttribute('data-open')) === 'false', 3000, 'a second click folds it')
+  await bash.getByTestId('tool-view').click()
+  await page.getByTestId('inspector').waitFor()
+  assert.equal(await bash.getAttribute('data-open'), 'false', 'View does not fold or unfold')
+  await page.getByTestId('inspector-close').click()
   await group.scrollIntoViewIfNeeded()
   metrics.tools = await shot(page, 'transcript-tools')
+  // Message actions (Copy, Fork…) only show on hover, keep their place and
+  // are never part of a text selection.
+  const turn = transcript.locator('[data-role="assistant"]', { has: page.getByTestId('message-actions') }).first()
+  const actions = turn.getByTestId('message-actions')
+  await page.mouse.move(2, 2)
+  await page.waitForTimeout(250)
+  const restBox = await actions.boundingBox()
+  const rest = await actions.evaluate((el) => ({ opacity: getComputedStyle(el).opacity, select: getComputedStyle(el).userSelect, events: getComputedStyle(el).pointerEvents }))
+  assert.deepEqual(rest, { opacity: '0', select: 'none', events: 'none' }, 'actions are hidden until hovered')
+  await turn.locator('[data-role="reply"]').first().hover()
+  await until(async () => (await actions.evaluate((el) => getComputedStyle(el).opacity)) === '1', 2000, 'hover shows the actions')
+  const hoverBox = await actions.boundingBox()
+  assert.deepEqual([hoverBox.x, hoverBox.y], [restBox.x, restBox.y], 'showing the actions moves nothing')
+  metrics.hoverActions = await shot(page, 'transcript-hover-actions')
   // The compaction summary is one line until opened.
   const summary = transcript.getByTestId('summary-toggle').first()
   assert.match(await summary.innerText(), /COMPACTION_BOUNDARY/)

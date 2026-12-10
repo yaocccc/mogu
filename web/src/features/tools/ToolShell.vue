@@ -17,6 +17,14 @@ import GenericToolDetail from './GenericToolDetail.vue'
  * adds the card's short preview (the default slot); the full content is
  * only on the details page. edit and write open by themselves while they run
  * (see the tool group). Tool text is always interpolated as plain text.
+ *
+ * The header line is the one every tool header follows (tool groups, Worker
+ * batches and the one-line cards draw the same): a faint wash that deepens on
+ * hover, 32px high (h-row), and the whole line folds: the toggle's ::after
+ * covers it, and "View" sits above that. Slots, left to right: chevron 12,
+ * icon 14, name (mono, text-ui, medium), summary (mono, text-meta, muted,
+ * cut with an ellipsis), then meta (mono, text-caption, dim, tabular), the
+ * failure label, the status icon (w-4) and View.
  */
 const props = withDefaults(
   defineProps<
@@ -26,9 +34,11 @@ const props = withDefaults(
       summary?: string
       /** Small plain text before the status (line counts, +/-…). */
       meta?: string
+      /** The summary is a path: cut its start, so the file name stays. */
+      path?: boolean
     }
   >(),
-  { icon: 'tool', summary: '', meta: '' },
+  { icon: 'tool', summary: '', meta: '', path: false },
 )
 
 const status = computed(() => toolStatus(props.item))
@@ -65,28 +75,30 @@ const statusTitle = computed(() => {
 
 <template>
   <div
-    class="overflow-hidden rounded-xl border bg-surface transition-colors"
+    class="overflow-hidden rounded-card border bg-surface"
     :class="status === 'error' ? 'border-danger/50' : 'border-line'"
     :data-tool="item.toolName"
     :data-status="status"
     :data-open="fold.open.value ? 'true' : 'false'"
     data-testid="tool-card"
   >
-    <div class="flex items-center gap-2 px-3 py-1.5">
+    <div class="relative flex h-row items-center gap-2 bg-hover/40 px-2.5 text-ui transition-colors hover:bg-hover" data-testid="tool-head">
       <button
-        class="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
+        class="flex min-w-0 flex-1 items-center gap-2 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-focus"
         :aria-expanded="fold.open.value"
+        :title="summary || undefined"
         data-testid="tool-toggle"
         @click="fold.toggle"
       >
-        <Icon :name="fold.open.value ? 'chevron-down' : 'chevron-right'" :size="13" class="shrink-0 text-dim" />
+        <Icon :name="fold.open.value ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0 text-dim" />
         <Icon :name="icon" :size="14" class="shrink-0" :class="status === 'error' ? 'text-danger' : 'text-muted'" />
-        <span class="shrink-0 whitespace-nowrap font-mono text-[13px] font-medium" :class="status === 'error' && 'text-danger'">{{ item.toolName || t('tool', '工具') }}</span>
-        <span v-if="summary" class="min-w-0 flex-1 truncate font-mono text-xs text-muted" :title="summary">{{ summary }}</span>
+        <span class="shrink-0 whitespace-nowrap font-mono font-medium" :class="status === 'error' && 'text-danger'">{{ item.toolName || t('tool', '工具') }}</span>
+        <span v-if="summary && path" class="min-w-0 flex-1 truncate text-left font-mono text-meta text-muted [direction:rtl]" data-testid="tool-summary"><bdi>{{ summary }}</bdi></span>
+        <span v-else-if="summary" class="min-w-0 flex-1 truncate font-mono text-meta text-muted" data-testid="tool-summary">{{ summary }}</span>
         <span v-else class="flex-1" />
       </button>
-      <span v-if="meta" class="hidden shrink-0 font-mono text-[11px] text-dim tabular-nums sm:inline">{{ meta }}</span>
-      <span v-if="status === 'error'" class="shrink-0 whitespace-nowrap text-[11px] font-medium text-danger" data-testid="tool-failed">{{ t('Failed', '失败') }}</span>
+      <span v-if="meta" class="hidden shrink-0 whitespace-nowrap font-mono text-caption text-dim tabular-nums sm:inline">{{ meta }}</span>
+      <span v-if="status === 'error'" class="shrink-0 whitespace-nowrap text-caption font-medium text-danger" data-testid="tool-failed">{{ t('Failed', '失败') }}</span>
       <span class="flex w-4 shrink-0 justify-center" :title="statusTitle" data-testid="tool-status">
         <Spinner v-if="status === 'running'" class="text-accent" />
         <Icon v-else-if="status === 'error'" name="alert" :size="14" class="text-danger" />
@@ -94,10 +106,10 @@ const statusTitle = computed(() => {
         <Icon v-else name="stop" :size="12" class="text-dim" />
       </span>
       <button
-        class="flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-xs text-dim hover:bg-hover hover:text-fg"
+        class="relative z-10 -mr-1 flex shrink-0 items-center gap-0.5 rounded-control px-1.5 py-0.5 text-meta text-dim hover:bg-hover hover:text-fg"
         :title="t('View details', '查看详情')"
         data-testid="tool-view"
-        @click="view"
+        @click.stop="view"
       >
         <span class="hidden whitespace-nowrap sm:inline">{{ t('View', '查看') }}</span>
         <Icon name="external" :size="12" />

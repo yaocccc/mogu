@@ -8,7 +8,7 @@ import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { workspace } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
-import { Icon, Region, Spinner } from '@/ui'
+import { Icon, Spinner } from '@/ui'
 import { dequeue, submit } from './actions'
 import { fileItems, fileScope, mention, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
@@ -16,6 +16,8 @@ import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalByte
 import { isOnline } from './models'
 import { queued } from './queue'
 import { attachmentsOf, composer, loadCommands } from './state'
+import ModelControls from './ModelControls.vue'
+import StatusBar from './StatusBar.vue'
 
 /**
  * The input box. Enter sends; Shift+Enter or Ctrl+J adds a line; Enter while
@@ -23,6 +25,11 @@ import { attachmentsOf, composer, loadCommands } from './state'
  * always steers it (there is no mode to choose); Esc stops the run and Alt+↑
  * takes queued messages back. "/" completes commands, "@" files. Images can
  * be pasted, dropped or attached.
+ *
+ * Controls and state are kept apart: inside the box only things you act on
+ * (attach, model, thinking level, Stop, Send); the environment (context use,
+ * Git) and key hints go in the status line under it (StatusBar), and run
+ * metrics in the working line above it (transcript feature, composer.above).
  */
 const props = defineProps<{ tab: Tab | null }>()
 const area = ref<HTMLTextAreaElement | null>(null)
@@ -355,12 +362,12 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
       <!-- completion -->
       <div
         v-if="showList"
-        class="absolute bottom-full left-0 right-0 z-20 mb-2 overflow-hidden rounded-xl border border-line bg-elevated shadow-pop"
+        class="absolute bottom-full left-0 right-0 z-20 mb-2 overflow-hidden rounded-card border border-line bg-elevated shadow-pop"
         data-testid="completion"
         :data-kind="kind"
       >
         <div role="listbox" class="max-h-72 overflow-y-auto py-1">
-          <div v-if="kind === 'file' && files.waiting && !items.length" class="flex items-center gap-2 px-3 py-2 text-sm text-dim">
+          <div v-if="kind === 'file' && files.waiting && !items.length" class="flex items-center gap-2 px-3 py-2 text-ui text-dim">
             <Spinner />
             {{ t('Searching files…', '正在搜索文件…') }}
           </div>
@@ -370,36 +377,37 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             role="option"
             :aria-selected="i === selected"
             :data-label="item.label"
-            class="mx-1 flex cursor-pointer items-baseline gap-2 rounded-md px-2.5 py-1.5 text-sm"
-            :class="i === selected ? 'bg-selected' : 'hover:bg-hover'"
+            class="mx-1 flex cursor-pointer items-baseline gap-2 rounded-control px-2.5 py-1.5 text-ui"
+            :class="i === selected ? 'bg-selected text-selected-fg' : 'hover:bg-hover'"
             @mouseenter="selected = i"
             @mousedown.prevent="accept(item)"
           >
-            <span class="shrink-0 font-mono text-[13px] text-fg">{{ item.label }}</span>
-            <span class="min-w-0 flex-1 truncate text-xs text-muted">{{ item.detail }}</span>
+            <span class="shrink-0 font-mono text-mono" :class="i === selected ? 'font-medium' : 'text-fg'">{{ item.label }}</span>
+            <span class="min-w-0 flex-1 truncate text-meta text-muted">{{ item.detail }}</span>
             <span
               v-if="item.source"
-              class="shrink-0 rounded px-1.5 py-px font-mono text-[10px]"
+              class="shrink-0 rounded-control px-1.5 font-mono text-caption"
               :class="item.source === 'mogu' ? 'bg-accent-soft text-accent' : 'bg-hover text-dim'"
               >{{ item.source }}</span
             >
           </div>
         </div>
-        <div class="hidden border-t border-line px-3 py-1 text-[11px] text-dim sm:block">
+        <div class="hidden border-t border-line px-3 py-1 text-caption text-dim sm:block">
           {{ t('↑↓ select · Tab or Enter insert · Esc close', '↑↓ 选择 · Tab 或 Enter 插入 · Esc 关闭') }}
         </div>
       </div>
 
       <div
-        class="rounded-2xl border bg-surface shadow-sm transition-colors focus-within:border-line-strong"
-        :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-line']"
+        class="rounded-bubble border bg-surface shadow-soft transition-colors"
+        :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-line focus-within:border-focus/60']"
+        data-testid="composer-box"
         @dragover="onDragOver"
         @dragleave="dragging = false"
         @drop="onDrop"
       >
         <!-- attachments -->
         <div v-if="attachments.length" class="flex flex-wrap gap-2 px-3 pt-3" data-testid="attachments">
-          <div v-for="a in attachments" :key="a.id" class="group relative overflow-hidden rounded-lg border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
+          <div v-for="a in attachments" :key="a.id" class="group relative overflow-hidden rounded-control border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
             <img :src="dataURL(a)" :alt="a.name" class="h-16 w-16 object-cover" draggable="false" />
             <button
               class="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-fg/80 text-bg opacity-90 hover:opacity-100"
@@ -420,7 +428,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           :disabled="!tab || readOnly"
           :placeholder="placeholder"
           spellcheck="false"
-          class="block max-h-[40vh] w-full resize-none bg-transparent px-4 pb-1 pt-3 text-[15px] leading-relaxed outline-none placeholder:text-dim"
+          class="block max-h-[40vh] w-full resize-none bg-transparent px-4 pb-1 pt-3 text-body outline-none placeholder:text-dim"
           data-testid="composer-input"
           @keydown="onKey"
           @keyup="syncCaret"
@@ -431,9 +439,9 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           @compositionstart="composing = true"
           @compositionend="composing = false"
         />
-        <div class="flex items-center gap-1.5 px-2 pb-2 pt-1 sm:gap-2 sm:px-3">
+        <div class="flex items-center gap-1 px-2 pb-2 pt-1 sm:px-2.5">
           <button
-            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg disabled:opacity-40"
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg"
             :disabled="!tab || readOnly"
             :title="t(`Attach images (PNG, JPEG, GIF, WebP · ${maxMiB} MiB in total)`, `附加图片（PNG、JPEG、GIF、WebP · 共 ${maxMiB} MiB）`)"
             :aria-label="t('Attach images', '附加图片')"
@@ -443,12 +451,12 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             <Icon name="image" :size="16" />
           </button>
           <input ref="fileInput" type="file" class="hidden" multiple :accept="accept_" data-testid="file-input" @change="pickFiles" />
-          <div class="flex min-w-0 flex-1 items-center gap-2">
-            <Region id="composer.footer" :tab="tab" />
+          <div class="flex min-w-0 flex-1 items-center">
+            <ModelControls :tab="tab" />
           </div>
           <template v-if="busy">
             <button
-              class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line px-3 text-xs font-medium text-fg hover:bg-hover"
+              class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line px-3 text-meta font-medium text-fg hover:bg-hover"
               data-testid="stop"
               :title="t('Stop the run (Esc)', '中止运行（Esc）')"
               @click="stop"
@@ -458,7 +466,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             </button>
           </template>
           <button
-            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-opacity disabled:opacity-30"
+            class="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-opacity hover:opacity-90"
             :disabled="!canSend"
             :title="busy ? t('Steer (Enter)', '引导（Enter）') : t('Send (Enter)', '发送（Enter）')"
             :aria-label="t('Send', '发送')"
@@ -470,6 +478,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           </button>
         </div>
       </div>
+      <StatusBar :tab="tab" />
     </div>
     </div>
   </div>

@@ -50,8 +50,8 @@ function statusText(c: CodemodeCall): string {
 </script>
 
 <template>
-  <ul class="space-y-0.5 px-3 py-2 font-mono text-xs" data-testid="call-list">
-    <li v-if="hidden" class="text-[11px] text-dim">… {{ t(hidden + ' earlier calls', '更早的 ' + hidden + ' 次调用') }}</li>
+  <ul class="space-y-0.5 px-3 py-2 font-mono text-meta" data-testid="call-list">
+    <li v-if="hidden" class="text-caption text-dim">… {{ t(hidden + ' earlier calls', '更早的 ' + hidden + ' 次调用') }}</li>
     <li
       v-for="(c, i) in shown"
       :key="i"
@@ -59,21 +59,23 @@ function statusText(c: CodemodeCall): string {
       :data-testid="isWorkerCall(c.name) ? 'call-worker' : undefined"
       :data-status="state(c)"
     >
-      <Spinner v-if="state(c) === 'running'" class="text-accent" />
-      <Icon v-else-if="state(c) === 'error'" name="alert" :size="12" class="text-danger" />
-      <Icon v-else-if="state(c) === 'cancelled'" name="stop" :size="11" class="text-dim" />
-      <Icon v-else name="check" :size="12" class="text-success" />
+      <span class="flex w-4 shrink-0 justify-center">
+        <Spinner v-if="state(c) === 'running'" class="text-accent" />
+        <Icon v-else-if="state(c) === 'error'" name="alert" :size="12" class="text-danger" />
+        <Icon v-else-if="state(c) === 'cancelled'" name="stop" :size="11" class="text-dim" />
+        <Icon v-else name="check" :size="12" class="text-success" />
+      </span>
       <template v-if="isWorkerCall(c.name)">
         <span class="shrink-0 rounded bg-accent-soft px-1 font-medium text-accent">worker</span>
         <span class="min-w-0 flex-1 truncate font-sans text-fg" :title="c.args">{{ truncate(oneLine(workerLabel(c)), 160) }}</span>
-        <span class="shrink-0 font-sans text-[11px]" :class="state(c) === 'error' ? 'text-danger' : 'text-dim'">{{ statusText(c) }}</span>
+        <span class="shrink-0 font-sans text-caption" :class="state(c) === 'error' ? 'text-danger' : 'text-dim'">{{ statusText(c) }}</span>
       </template>
       <template v-else>
         <span class="shrink-0 font-medium">{{ c.name }}</span>
         <span class="min-w-0 flex-1 truncate text-muted" :title="c.args">{{ truncate(oneLine(c.args), 160) }}</span>
       </template>
       <span v-if="c.error" class="max-w-[40%] truncate text-danger" :title="c.error">{{ oneLine(c.error) }}</span>
-      <span v-if="seconds(c.durationMs)" class="shrink-0 text-dim tabular-nums">{{ seconds(c.durationMs) }}</span>
+      <span v-if="seconds(c.durationMs)" class="shrink-0 text-caption text-dim tabular-nums">{{ seconds(c.durationMs) }}</span>
     </li>
   </ul>
 </template>

@@ -23,7 +23,7 @@ const latest = computed(() => {
 <template>
   <div class="mb-2" data-role="thinking">
     <button
-      class="flex max-w-full items-center gap-1.5 rounded-md py-0.5 pr-1 text-xs text-dim hover:text-muted"
+      class="flex max-w-full items-center gap-1.5 rounded-control py-0.5 pr-1 text-meta text-dim hover:text-muted"
       :aria-expanded="open"
       data-testid="thinking-toggle"
       @click="setExpanded(part.key, !open)"
@@ -35,7 +35,7 @@ const latest = computed(() => {
     </button>
     <div
       v-if="open"
-      class="mt-1.5 max-h-[32rem] overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-line pl-3 text-[13px] leading-relaxed text-muted"
+      class="mt-1.5 max-h-[32rem] overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-line pl-3 text-ui leading-relaxed text-muted"
       data-testid="thinking-text"
     >{{ part.text }}</div>
   </div>

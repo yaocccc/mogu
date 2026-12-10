@@ -69,16 +69,30 @@ const COPY_ATTR = 'data-code-copy'
 export function addCopyButtons(root: HTMLElement | null): void {
   if (!root) return
   for (const pre of Array.from(root.querySelectorAll('pre'))) {
-    if (pre.querySelector('[' + COPY_ATTR + ']')) continue
+    if (pre.querySelector('[data-code-bar]')) continue
+    // A quiet corner: the fence language and Copy, shown on hover or focus.
+    const bar = document.createElement('div')
+    bar.setAttribute('data-code-bar', '')
+    bar.className =
+      'pointer-events-none absolute top-1.5 right-1.5 flex items-center gap-1.5 opacity-0 transition-opacity group-hover/code:opacity-100 focus-within:opacity-100'
+    const lang = /(?:^|\s)language-([a-z0-9+#-]+)/.exec(pre.querySelector('code')?.className ?? '')?.[1]
+    if (lang) {
+      const label = document.createElement('span')
+      label.className = 'font-sans text-caption text-dim'
+      label.setAttribute('aria-hidden', 'true')
+      label.textContent = lang
+      bar.appendChild(label)
+    }
     const button = document.createElement('button')
     button.type = 'button'
     button.setAttribute(COPY_ATTR, '')
     button.setAttribute('data-testid', 'code-copy')
     button.className =
-      'absolute top-1.5 right-1.5 rounded-md border border-line bg-elevated px-1.5 py-0.5 font-sans text-[11px] text-muted opacity-0 shadow-sm transition-opacity hover:text-fg group-hover/code:opacity-100 focus:opacity-100'
+      'pointer-events-auto rounded-control border border-line bg-elevated px-1.5 py-0.5 font-sans text-caption text-muted hover:text-fg'
     button.textContent = t('Copy', '复制')
+    bar.appendChild(button)
     pre.classList.add('relative', 'group/code')
-    pre.appendChild(button)
+    pre.appendChild(bar)
   }
 }
 
@@ -88,8 +102,8 @@ export async function onCodeCopyClick(e: MouseEvent): Promise<void> {
   const button = target?.closest?.('[' + COPY_ATTR + ']')
   if (!button) return
   e.preventDefault()
-  const code = button.parentElement?.querySelector('code')
-  const text = (code ?? button.parentElement)?.textContent ?? ''
-  const ok = await copyText(code ? text : text.replace(button.textContent ?? '', ''))
+  const pre = button.closest('pre')
+  const code = pre?.querySelector('code')
+  const ok = await copyText(code?.textContent ?? '')
   toast(ok ? 'success' : 'error', ok ? t('Copied', '已复制') : t('Copy failed', '复制失败'), { ms: 1500 })
 }

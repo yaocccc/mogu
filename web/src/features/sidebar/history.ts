@@ -224,6 +224,30 @@ export function stepTone(status: string): string {
   return 'text-muted'
 }
 
+/** The Todo list shows at most this many whole rows; the rest scrolls. */
+export const TODO_ROWS = 4
+
+/**
+ * todoFocus is the step the Todo list keeps in sight: the one in progress,
+ * else the first not done yet, else the last. -1 for an empty plan.
+ */
+export function todoFocus(plan: readonly PlanStep[]): number {
+  if (!plan.length) return -1
+  const running = plan.findIndex((s) => s.status === 'in_progress')
+  if (running >= 0) return running
+  const open = plan.findIndex((s) => s.status !== 'completed')
+  return open >= 0 ? open : plan.length - 1
+}
+
+/**
+ * todoScrollRow is the first row to show so that row `focus` is in sight
+ * with the step before it above (for context), within the list's bounds.
+ */
+export function todoScrollRow(focus: number, count: number, rows = TODO_ROWS): number {
+  if (focus < 0 || count <= rows) return 0
+  return Math.max(0, Math.min(focus - 1, count - rows))
+}
+
 // ---- daemon footer ----
 
 /** isLoopback reports a daemon reached on this machine (127.0.0.0/8, ::1, localhost). */

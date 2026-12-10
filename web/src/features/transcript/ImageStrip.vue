@@ -21,13 +21,13 @@ function open(src: string, n: number) {
     <button
       v-for="img in shown"
       :key="img.index"
-      class="overflow-hidden rounded-lg border border-line bg-code transition hover:border-line-strong focus-visible:border-accent"
+      class="overflow-hidden rounded-control border border-line bg-code transition hover:border-line-strong focus-visible:border-accent"
       :title="t('Open image', '查看图片')"
       data-testid="image-thumb"
       @click="open(img.src, img.index + 1)"
     >
       <img :src="img.src" :alt="t('Image ' + (img.index + 1), '图片 ' + (img.index + 1))" class="block h-28 max-w-[14rem] object-cover" loading="lazy" />
     </button>
-    <span v-if="skipped > 0" class="self-center text-xs text-dim">{{ t(skipped + ' image(s) not shown', skipped + ' 张图片无法显示') }}</span>
+    <span v-if="skipped > 0" class="self-center text-meta text-dim">{{ t(skipped + ' image(s) not shown', skipped + ' 张图片无法显示') }}</span>
   </div>
 </template>

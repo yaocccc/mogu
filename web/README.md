@@ -97,7 +97,15 @@ a daemon that cannot be reached.
   ten rows until "Show more" (running and waiting ones stay in sight), ACTIVE (above), resume, rename, delete, Todo of the
   current plan, plan usage (only plans with a known remaining share). The
   sidebar sits left or right, can be hidden on wide screens and is a drawer on
-  phones; the sidebar and the details pane can be resized by dragging.
+  phones; the sidebar and the details pane can be resized by dragging their
+  edge (a double click, or Enter on the focused edge, puts the default width
+  back; ←/→ resize from the keyboard).
+- **Top bar**: the sidebar toggle, the viewed session's title and working
+  directory (`~` for home; a long path loses its start, the full path is in
+  the hover hint), its run state, the daemon connection (the dot says what it
+  means on hover and opens the daemon switcher) and a ⋯ menu with existing
+  actions: rename, fork from a turn, copy the directory or the session file
+  path, close, delete.
 - **Conversation**: streaming Markdown with highlighted code and Copy, thinking
   blocks, tool calls grouped per reply with cards for bash, read, edit, write,
   codemode and a generic one, Worker batches, ask_question, update_plan and the
@@ -105,7 +113,12 @@ a daemon that cannot be reached.
   state; follows the end until you scroll up ("Latest" brings you back). The
   run state ("Working… 3s", or the last run's statistics) sits right above
   the input and does not scroll with the messages; the messages and the input
-  share one column, so their edges line up. `/thoughts [on|off]` (or the
+  share one column, so their edges line up. The column's text is at most
+  900px wide by default; `/width 760|900|1200` (or "Content width" in the
+  settings) changes it for every daemon, and it narrows with the window.
+  Markdown is set for reading (15px, line height 1.7): long paths and URLs
+  wrap, code blocks and wide tables scroll inside themselves, `- [ ]` task
+  items show a box. `/thoughts [on|off]` (or the
   "Thinking process" setting) hides the model's thinking in every
   transcript, Worker recordings included; it is a global preference, shown by
   default. While hidden, tool calls that only thinking separated (in one run,
@@ -231,7 +244,7 @@ it. A feature only uses `src/ext`, `src/stores`, `src/ui`, `src/lib` and
 | `dialogs` | inline extension dialogs and questionnaire (region `transcript.after`), time limits, hint for other sessions | |
 | `notices` | toasts, localized `session.notify`, statuses and widgets | |
 | `dashboard` | home view of New session and empty sessions, its settings section, help | `/dashboard`, `/help` |
-| `settings` | settings dialog: language, sidebar, thinking process, theme, connection | `/setting`, `/theme`, `/language` |
+| `settings` | settings dialog: language, sidebar, content width, thinking process, theme, connection | `/setting`, `/theme`, `/language`, `/width` |
 | `inspector` | details pane frame; cards and pages of ask_question, update_plan and the web tools | |
 | `worker` | Worker batch card, task conversation page, brief fallback | |
 | `fork` | "Fork from here", turn picker | `/fork` |
@@ -295,7 +308,9 @@ Two more contracts between features (they may not import each other):
 
 The main column: `COLUMN_CLASS` (from `src/ext`) is the width and side
 padding shared by the transcript, `composer.above` and the composer; put the
-content of anything shown in those places inside it. The transcript writes
+content of anything shown in those places inside it. Its text is at most
+`--mg-column` wide (set on `<html>` from `ui.columnWidth`: 760, 900 or
+1200px), plus `px-4 sm:px-6`. The transcript writes
 the width of its scroll bar to the CSS variable `GUTTER_VAR`
 (`--mg-transcript-gutter`), and the shell pads the area under the transcript
 by it, so both are centred on the same width.
@@ -345,7 +360,9 @@ by it, so both are centred on the same width.
   `resubscribe()`, `getTab()`, `tabBySession()`, `tabByFile()`, `tabMeta()`,
   `isBusy()`, `isDraft()`, `isEmptyTab()`, `tabTitle()`.
 - `ui`: `ui` (theme, sidebarSide, sidebarHidden, sidebarWidth,
-  inspectorWidth, drawerOpen, toasts, layers, inspector pages),
+  inspectorWidth, columnWidth, drawerOpen, toasts, layers, inspector pages),
+  `setColumnWidth(760 | 900 | 1200)`, `setPaneWidth()`, `resetPaneWidth()`,
+  `PANE` (default, min and max of the sidebar and details widths),
   `toast(level, text, { title?, ms? })`, `openLayer(component, props)` (the
   component gets `@close`), `closeLayer()`, `openInspector({ key, title,
   component, props })`, `pushInspector()`, `backInspector()`,
@@ -395,14 +412,54 @@ they are.
 
 ### Design tokens (`src/styles/theme.css`)
 
-Use the utilities, never raw colors: `bg-bg`, `bg-panel`, `bg-surface`,
-`bg-elevated`, `bg-code`, `bg-user`, `bg-hover`, `bg-selected`,
-`border-line`, `border-line-strong`, `text-fg`, `text-muted`, `text-dim`,
-`bg-accent`/`text-accent`, `bg-accent-soft`, `text-on-accent`,
-`text-danger`/`bg-danger-soft`, `text-warning`/`bg-warning-soft`,
-`text-success`/`bg-success-soft`, `font-sans`, `font-mono`, `rounded-card`,
-`shadow-pop`, plus `.md` (rendered Markdown) and `.mg-sweep` (working
-title). `<html data-theme="system|light|dark">` switches the palette.
+Use the utilities, never raw colors or ad-hoc sizes. `<html data-theme>` is
+the choice (`system` or a theme id), `data-palette` the palette in use; every
+palette defines every color token (`tests/themes.test.ts` checks that, the
+contrast of text on each background, and that the user bubble and selection
+belong to the accent's family).
+
+**Surfaces and text.** `bg-bg` (page), `bg-panel` (sidebar), `bg-surface`
+(cards, inputs), `bg-elevated` (menus, popovers, dialogs), `bg-code`;
+`border-line` (default), `border-line-strong` (emphasis); `text-fg`,
+`text-muted` (secondary), `text-dim` (tertiary: timestamps, hints).
+
+**One accent family.** `bg-accent`/`text-accent` for the primary action (the
+send button), links, focus and progress; `bg-accent-soft` for small accent
+badges; `bg-user` for your message bubbles (the accent washed into the
+page); `text-on-accent` on `bg-accent`. Do not use other blues or teals.
+
+**States.** `hover:bg-hover`; selected rows and options use `bg-selected`
+(a quiet, mostly neutral overlay) with `text-selected-fg font-medium` (the
+text carries the selection, not a strong background); keyboard focus is the
+global `:focus-visible` ring (`--mg-focus`; `outline-focus`/`ring-focus` if a
+component draws its own); disabled controls are dimmed globally (opacity
+0.45), not recolored. Status colors: `text-danger`/`bg-danger-soft`,
+`text-warning`/`bg-warning-soft`, `text-success`/`bg-success-soft`,
+`bg-status-done` (the "finished while away" dot).
+
+**Meters** (plan usage rings and bars): `stroke-meter`/`bg-meter` on
+`stroke-meter-track`/`bg-meter-track`, neutral by default; switch to warning
+or danger only when the level calls for it.
+
+**Type scale** (px, fixed): `text-caption` 11 (section headings, badges,
+timestamps), `text-meta` 12 (secondary lines, status rows, stats), `text-ui`
+13 (lists, menus, tool headers, most controls), `text-control` 14 (inputs,
+dialogs, the composer), `text-body` 15 / 1.7 (reading text), `text-mono` 13 /
+1.6 with `font-mono` (code, output, logs). Each sets its own line height.
+
+**Spacing and shape.** Tailwind's 4px grid (`p-1` = 4px …); `h-bar` (48px:
+the top bar and the sidebar's project head, which line up), `h-row` (32px: a
+list row or small control). Radii: `rounded-control` (6px: buttons, rows,
+inputs), `rounded-card` (12px: cards, code blocks, panels), `rounded-bubble`
+(18px: message bubbles). Shadows: `shadow-soft` (a hairline lift) and
+`shadow-pop` (menus, popovers, dialogs only).
+
+**Text helpers** (`src/styles/main.css`): `.md` rendered Markdown at 15px /
+1.7 (`<Markdown compact>` adds `.md-compact`, 14px / 1.6, for narrow panes);
+`.mg-log` monospace output and logs at 13px / 1.6 that wrap at the edge
+(`.mg-log-scroll` to scroll sideways instead); `.mg-path` paths that wrap at
+any character; `.mg-sweep` the working title.
+
 Icons come from `src/ui/icons.ts` through `<Icon name>`; do not draw text
 glyphs or local SVGs instead.
 
@@ -426,7 +483,7 @@ Mogu 的浏览器客户端，使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vit
 - **多个 daemon**：可保存多个 daemon，一次连接一个。点击侧栏左下角打开切换面板：列出名称、`host:port`、在线状态（离线、token 无效、协议不兼容、需要 token、被浏览器拦截）和运行中的会话数（`?` 表示等待应答），当前项另显示 mogud 版本、协议、主机和运行时长；可新建、编辑（名称、地址、token、是否记住）和移除。保存前先试连，连不上时可“仍然保存”。切换时保存当前 daemon 的草稿、清空属于它的状态（包括“活跃”列表），目标 daemon 从新会话开始，草稿和项目按它自己的保存；离开的 daemon 上的任务照常运行。面板打开且页面可见时，约每 10 秒用独立的短连接（`daemon.info`、`sessions.live`，随即关闭）检测其他 daemon。刷新后回到上次的 daemon。命令 `/daemon [名称]`。列表存 localStorage（`mogu.web.v1:daemons`，不含 token）。
 - **安全**：token 等同于 daemon 用户的全部权限，只在本机、SSH 隧道或 TLS 反向代理之后使用。token 默认只保存在当前标签页（sessionStorage），勾选“记住”才写入 localStorage；它不会出现在页面、地址栏或应用自己的控制台输出中（WebSocket 连接失败时，Chrome 自己会在开发者控制台打印带 `?token=` 的地址，这是浏览器 WebSocket 只能这样认证所致）。`https` 页面不能连接其他主机的 `ws://`，请改用 `wss://`。页面启用严格的 CSP（只加载自身脚本、无内联脚本、不加载远程图片和字体）；除了加载页面本身和 daemon 的 WebSocket，只在连接失败后请求 daemon 无需认证的 `/healthz`（不带 token 和 cookie，不读取响应），用来区分 token 被拒和连不上。
 - **最近与活跃**：在“最近”点哪个会话就查看哪个（已保存的会话只读加载，发送前不启动 Pi）；“新会话”是每个项目一份草稿，首次发送前文字、附件和暂存的模型都保留。“最近”下方的“活跃”列出本页面查看过的会话和由新会话首次发送创建的会话，每个只出现一次，按加入先后排列，跨项目（其他项目的行以项目名开头）。它是纯客户端逻辑，只存内存：刷新或切换 daemon 后为空，并回到新会话。正在查看的会话只在“活跃”里高亮，“最近”里不高亮。行上的标记都是临时的：等待应答时显示 `?`，在你看别处时跑完的显示绿点（查看后消失）；运行中只有标题扫光，没有圆点。“最近”和“活跃”的标题悬停时出现箭头，点击可整个收起或展开，并会记住。悬停行右侧出现 ×，点击立即关闭、不需确认，只发 `session.unsubscribe`、从不 `session.close`：正在运行的任务照常继续，空闲的 Pi 由 daemon 自行回收；会话不会被删除，仍在“最近”里，草稿保留。关闭正在查看的会话后转到列表里的下一个（没有则上一个），列表空了就回到新会话。订阅另由客户端在后台自动管理：离开后，运行中、等待应答或尚未保存文件的会话保持订阅；空闲的会话再保留 `IDLE_KEEP_MS`（5 分钟），同时最多保留 `MAX_BACKGROUND`（8）个后台会话（先退最久没看的空闲会话），两个常量都在 `src/stores/sessions.ts`。这样退订的会话仍留在“活跃”里，再次查看时按文件重新加载，草稿、折叠和内嵌对话里未提交的内容都还在。草稿按 daemon、会话文件和项目保存。
-- **功能**：连接与自动重连（daemon 重启后按文件重新加载正在查看的会话，从未保存的会话已不存在，其未发送的文字移到新会话）；项目（按最近使用排序、置顶、目录补全）、只含当前项目、带分支缩进和运行状态的“最近”（运行中的标题有一道暗带扫过，等待应答显示 `?`，没有圆点；默认显示 10 条，“展开显示”看其余，正在查看、运行或等待中的行始终可见）、“活跃”列表、Todo、套餐用量（只显示剩余额度已知的套餐）；侧栏可左右切换、宽屏可隐藏、手机上为抽屉，侧栏和详情面板可拖动调宽；流式 Markdown、代码高亮、工具卡片与分组、Worker、图片和每轮统计；每个会话独立草稿、每个项目一个新会话草稿、`/` 命令与 `@` 文件补全（草稿也可按目录补全）、引导与 follow-up、排队与取回、图片附件、模型/思考档位/Fastmode 面板；运行状态行固定在输入框上方、不随消息滚动，消息列与输入框等宽对齐；`/thoughts [on|off]`（或设置里的“思考过程”）在所有对话（包括 Worker 子会话）中显示或隐藏模型的思考过程，是全局偏好，默认显示；隐藏时，同一轮里只隔着思考（中间没有可见正文、错误、用户消息或摘要）的工具调用合并为一组，分组沿用第一次调用的标识，折叠选择不会丢失；它不同于设置模型思考档位的 `/thinking`；扩展对话与问卷以卡片形式显示在该会话消息列表末尾（不弹窗，可以先不回答、切到别的会话，回来时已选和已输入的内容仍在；断线时禁用）；详情面板与 Worker 子会话（只读、实时、读不到时显示简要页，内嵌工具详情可返回）；从此轮 fork；Dashboard；设置（语言、侧栏、思考过程、主题、Dashboard、连接；每次点击或输入都立即生效并保存，没有“取消/完成”，关闭弹窗不会撤销）。
+- **功能**：连接与自动重连（daemon 重启后按文件重新加载正在查看的会话，从未保存的会话已不存在，其未发送的文字移到新会话）；项目（按最近使用排序、置顶、目录补全）、只含当前项目、带分支缩进和运行状态的“最近”（运行中的标题有一道暗带扫过，等待应答显示 `?`，没有圆点；默认显示 10 条，“展开显示”看其余，正在查看、运行或等待中的行始终可见）、“活跃”列表、Todo、套餐用量（只显示剩余额度已知的套餐）；侧栏可左右切换、宽屏可隐藏、手机上为抽屉，侧栏和详情面板可拖动边缘调宽（双击或在聚焦的边缘上按 Enter 恢复默认宽度，←/→ 用键盘调整）；顶部栏有侧栏开关、当前会话标题与工作目录（悬停看完整路径）、运行状态、daemon 连接状态（悬停说明含义，点击打开 daemon 切换）和 ⋯ 会话菜单（重命名、从某一轮分叉、复制工作目录或会话文件路径、关闭、删除）；流式 Markdown、代码高亮、工具卡片与分组、Worker、图片和每轮统计；每个会话独立草稿、每个项目一个新会话草稿、`/` 命令与 `@` 文件补全（草稿也可按目录补全）、引导与 follow-up、排队与取回、图片附件、模型/思考档位/Fastmode 面板；运行状态行固定在输入框上方、不随消息滚动，消息列与输入框等宽对齐；正文区最大宽度默认 900px，可用 `/width 760|900|1200` 或设置里的“内容宽度”切换（对所有 daemon 生效），窗口较窄时自动收窄；Markdown 按阅读排版（15px、行高 1.7），长路径和 URL 自动换行，代码块与超宽表格在自身内横向滚动，`- [ ]` 任务项显示为方框；`/thoughts [on|off]`（或设置里的“思考过程”）在所有对话（包括 Worker 子会话）中显示或隐藏模型的思考过程，是全局偏好，默认显示；隐藏时，同一轮里只隔着思考（中间没有可见正文、错误、用户消息或摘要）的工具调用合并为一组，分组沿用第一次调用的标识，折叠选择不会丢失；它不同于设置模型思考档位的 `/thinking`；扩展对话与问卷以卡片形式显示在该会话消息列表末尾（不弹窗，可以先不回答、切到别的会话，回来时已选和已输入的内容仍在；断线时禁用）；详情面板与 Worker 子会话（只读、实时、读不到时显示简要页，内嵌工具详情可返回）；从此轮 fork；Dashboard；设置（语言、侧栏、内容宽度、思考过程、主题、Dashboard、连接；每次点击或输入都立即生效并保存，没有“取消/完成”，关闭弹窗不会撤销）。
 - **与终端客户端的差异**：没有标签（终端客户端有标签，Web 端点哪个看哪个，“活跃”列表只在本页面内存中，订阅自动管理）；键位按浏览器习惯（Enter 发送、Shift+Enter 或 Ctrl+J 换行、忙时 Enter 即引导（steer）、Esc 中止或关闭弹层、Alt+↑ 取回）；复制用浏览器剪贴板和原生选择，不用 OSC 52；Markdown 链接在浏览器新标签页打开，不用 `$EDITOR` 打开文件；滚动和文字选择使用浏览器原生方式；没有内嵌终端。
 - **测试**：`npm test`（`tests/**` 与 `src/**` 下的全部单元、契约和安全测试）、`npx vue-tsc --noEmit`、`npm run e2e`（真实 Chromium + 沙箱 mogud + 带 Worker 桥的假 Pi，不下载浏览器，截图在 `$MOGU_E2E/shots`；`e2e/journey.spec.mjs` 在桌面、平板、手机和明暗主题下走完全部功能，并覆盖第二个页面和 daemon 重启）。
 - **约定**：功能目录 `src/features/<名>/` 只通过 `src/ext`、`src/stores`、`src/ui`、`src/lib`、`src/protocol` 交互，不互相引用；共用的纯函数放 `src/lib`，组件放 `src/ui`。界面文案用 `t(英文, 中文)`；用户输入、模型回复、工具原文、路径、命令和协议值不翻译。`v-html` 只能绑定 `src/lib/markdown.ts` 的消毒结果，由 `tests/security.test.ts` 守护。

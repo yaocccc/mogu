@@ -21,7 +21,8 @@ const md: MarkdownItInstance = new MarkdownIt({
   highlight(code: string, lang: string): string {
     try {
       if (lang && hljs.getLanguage(lang)) {
-        return '<pre class="hljs"><code>' + hljs.highlight(code, { language: lang, ignoreIllegals: true }).value + '</code></pre>'
+        const name = lang.toLowerCase().replace(/[^a-z0-9+#-]/g, '')
+        return '<pre class="hljs"><code class="language-' + name + '">' + hljs.highlight(code, { language: lang, ignoreIllegals: true }).value + '</code></pre>'
       }
     } catch {
       /* plain below */
@@ -43,6 +44,24 @@ const imageRule: RendererRule = (tokens, idx) => {
   return '<a href="' + md.utils.escapeHtml(src) + '">' + alt + '</a>'
 }
 md.renderer.rules.image = imageRule
+
+// Task lists ("- [ ] todo", "- [x] done"): the marker becomes a small box
+// drawn by CSS (.md-task), never a form control.
+md.core.ruler.after('inline', 'mogu_tasks', (state) => {
+  const tokens = state.tokens
+  for (let i = 2; i < tokens.length; i++) {
+    const inline = tokens[i]
+    if (inline.type !== 'inline' || tokens[i - 1].type !== 'paragraph_open' || tokens[i - 2].type !== 'list_item_open') continue
+    const first = inline.children?.[0]
+    const m = first?.type === 'text' ? /^\[([ xX])\]\s+/.exec(first.content) : null
+    if (!first || !m) continue
+    first.content = first.content.slice(m[0].length)
+    const box = new state.Token('html_inline', '', 0)
+    box.content = m[1] === ' ' ? '<span class="md-task"></span>' : '<span class="md-task md-task-done"></span>'
+    inline.children!.unshift(box)
+    tokens[i - 2].attrJoin('class', 'md-task-item')
+  }
+})
 
 let hooked = false
 function hook() {

@@ -45,6 +45,10 @@ describe('settings dialog', () => {
     await w.find('[data-theme-option="nord"]').trigger('click')
     expect(prefs.loadPref('theme', null)).toBe('nord')
     expect(document.documentElement.dataset.palette).toBe('nord')
+    expect(ui.ui.columnWidth).toBe(900)
+    await option('[data-testid="setting-width"]', '1200').trigger('click')
+    expect(prefs.loadPref('columnWidth', null)).toBe(1200)
+    expect(document.documentElement.style.getPropertyValue('--mg-column')).toBe('1200px')
     await option('', '简体中文').trigger('click')
     expect(i18n.language.value).toBe('zh')
     expect(prefs.loadPref('language', null)).toBe('zh')
@@ -61,7 +65,7 @@ describe('settings dialog', () => {
     const ui2 = await import('@/stores/ui')
     i18n2.language.value = 'en'
     ui2.loadUIPrefs()
-    expect([i18n2.language.value, ui2.ui.theme, ui2.ui.sidebarSide, ui2.ui.showThinking]).toEqual(['zh', 'nord', 'right', false])
+    expect([i18n2.language.value, ui2.ui.theme, ui2.ui.sidebarSide, ui2.ui.showThinking, ui2.ui.columnWidth]).toEqual(['zh', 'nord', 'right', false, 1200])
   })
 
   it('Esc closes without undoing anything', async () => {
@@ -94,6 +98,24 @@ describe('settings commands', () => {
     expect(i18n.language.value).toBe('zh')
     ext.runCommand('/language', null)
     expect(i18n.language.value).toBe('en')
+  })
+
+  it('/width sets 760, 900 or 1200; without an argument it steps through them', async () => {
+    const { ext, ui, prefs } = await setup()
+    expect(ext.runCommand('/width 760', null)).toBe(true)
+    expect(ui.ui.columnWidth).toBe(760)
+    expect(prefs.loadPref('columnWidth', null)).toBe(760)
+    ext.runCommand('/width 1200px', null)
+    expect(ui.ui.columnWidth).toBe(1200)
+    ext.runCommand('/width', null)
+    expect(ui.ui.columnWidth).toBe(760)
+    ext.runCommand('/width 1000', null)
+    expect(ui.ui.columnWidth).toBe(760)
+    expect(ui.ui.toasts.some((t) => t.level === 'warning')).toBe(true)
+    // A broken saved value falls back to the default.
+    localStorage.setItem(prefs.prefKey('columnWidth'), '123')
+    ui.loadUIPrefs()
+    expect(ui.ui.columnWidth).toBe(900)
   })
 
   it('/setting opens one dialog, scrolled to a section; /theme without arguments opens it at appearance', async () => {

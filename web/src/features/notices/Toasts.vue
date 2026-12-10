@@ -11,7 +11,7 @@ const icon = { info: 'info', success: 'check', warning: 'alert', error: 'alert' 
       <div
         v-for="t in ui.toasts"
         :key="t.id"
-        class="pointer-events-auto flex max-w-lg items-start gap-2 rounded-xl border border-line bg-elevated px-3.5 py-2.5 text-sm shadow-pop"
+        class="pointer-events-auto flex max-w-lg items-start gap-2 rounded-card border border-line bg-elevated px-3.5 py-2.5 text-control shadow-pop"
         :role="t.level === 'error' ? 'alert' : 'status'"
         :data-level="t.level"
       >

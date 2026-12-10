@@ -46,33 +46,38 @@ provide(TOOL_FOLD_KEY, fold)
   <div class="my-2" data-testid="tool-group" :data-count="items.length">
     <template v-if="items.length === 1">
       <component :is="resolveToolCard(items[0])?.card" v-if="resolveToolCard(items[0])" :item="items[0]" :tab="tab" :session="session" :readonly="readonly" />
-      <div v-else class="rounded-lg border border-line px-3 py-2 font-mono text-xs text-muted">{{ items[0].toolName }}</div>
+      <div v-else class="rounded-card border border-line px-3 py-2 font-mono text-meta text-muted">{{ items[0].toolName }}</div>
     </template>
     <template v-else>
+      <!-- The same header line as a tool card (see tools/ToolShell.vue): the
+           whole line folds; a failure stays visible while folded. -->
       <button
-        class="flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-xs hover:bg-hover"
+        class="flex h-row w-full min-w-0 items-center gap-2 overflow-hidden rounded-card border bg-hover/40 px-2.5 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+        :class="state.failed ? 'border-danger/50' : 'border-line'"
         :aria-expanded="open"
         data-testid="tool-group-toggle"
         :data-failed="state.failed ? 'true' : undefined"
         @click="setExpanded(key, !open)"
       >
-        <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="13" class="shrink-0 text-dim" />
-        <Icon name="tool" :size="13" class="shrink-0" :class="state.failed ? 'text-danger' : 'text-muted'" />
+        <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0 text-dim" />
+        <Icon name="tool" :size="14" class="shrink-0" :class="state.failed ? 'text-danger' : 'text-muted'" />
         <span class="shrink-0 whitespace-nowrap font-medium">{{ t(items.length + ' calls', items.length + ' 次调用') }}</span>
-        <span class="min-w-0 flex-1 truncate font-mono text-dim" data-testid="tool-group-counts">
+        <span class="min-w-0 flex-1 truncate font-mono text-meta text-muted" data-testid="tool-group-counts">
           <template v-for="([name, n], i) in counts" :key="name"><template v-if="i"> · </template>{{ n }} {{ name }}</template>
         </span>
-        <span v-if="state.failed" class="shrink-0 whitespace-nowrap font-medium text-danger">{{ t(state.failed + ' failed', state.failed + ' 个失败') }}</span>
-        <span v-if="tokenBadge(state.tokens)" class="hidden shrink-0 font-mono text-[11px] text-dim sm:inline">{{ tokenBadge(state.tokens) }}</span>
-        <Spinner v-if="state.running" class="shrink-0 text-accent" />
-        <Icon v-else-if="state.failed" name="alert" :size="13" class="shrink-0 text-danger" />
-        <Icon v-else-if="state.interrupted" name="stop" :size="12" class="shrink-0 text-dim" />
-        <Icon v-else name="check" :size="13" class="shrink-0 text-success" />
+        <span v-if="tokenBadge(state.tokens)" class="hidden shrink-0 whitespace-nowrap font-mono text-caption text-dim tabular-nums sm:inline">{{ tokenBadge(state.tokens) }}</span>
+        <span v-if="state.failed" class="shrink-0 whitespace-nowrap text-caption font-medium text-danger">{{ t(state.failed + ' failed', state.failed + ' 个失败') }}</span>
+        <span class="flex w-4 shrink-0 justify-center">
+          <Spinner v-if="state.running" class="text-accent" />
+          <Icon v-else-if="state.failed" name="alert" :size="14" class="text-danger" />
+          <Icon v-else-if="state.interrupted" name="stop" :size="12" class="text-dim" />
+          <Icon v-else name="check" :size="14" class="text-success" />
+        </span>
       </button>
-      <div v-if="open" class="mt-1.5 space-y-1.5 border-l border-line pl-3" data-testid="tool-group-body">
+      <div v-if="open" class="mt-1.5 ml-2 space-y-1.5 border-l border-line pl-3" data-testid="tool-group-body">
         <template v-for="it in items" :key="it.id">
           <component :is="resolveToolCard(it)?.card" v-if="resolveToolCard(it)" :item="it" :tab="tab" :session="session" :readonly="readonly" />
-          <div v-else class="rounded-lg border border-line px-3 py-2 font-mono text-xs text-muted">{{ it.toolName }}</div>
+          <div v-else class="rounded-card border border-line px-3 py-2 font-mono text-meta text-muted">{{ it.toolName }}</div>
         </template>
       </div>
     </template>

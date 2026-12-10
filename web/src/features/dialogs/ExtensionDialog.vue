@@ -103,14 +103,14 @@ onMounted(() => {
   <DialogCard ref="card" :label="title" :disabled="disabled" data-testid="extension-dialog" :data-method="method" @keydown="onKey">
     <template #header>
       <Icon name="question" :size="15" class="shrink-0 text-accent" />
-      <h2 class="min-w-0 flex-1 truncate text-sm font-semibold" :title="title">{{ title }}</h2>
+      <h2 class="min-w-0 flex-1 truncate text-control font-semibold" :title="title">{{ title }}</h2>
       <Countdown :dialog="dialog" :now="now" />
-      <button data-close type="button" class="rounded-md p-1 text-muted hover:bg-hover hover:text-fg" :title="t('Cancel', '取消')" @click="cancel">
+      <button data-close type="button" class="rounded-control p-1 text-muted hover:bg-hover hover:text-fg" :title="t('Cancel', '取消')" @click="cancel">
         <Icon name="x" />
       </button>
     </template>
 
-    <p v-if="dialog.message" class="mb-3 whitespace-pre-wrap break-words text-sm text-muted">{{ dialog.message }}</p>
+    <p v-if="dialog.message" class="mb-3 whitespace-pre-wrap break-words text-control text-muted">{{ dialog.message }}</p>
 
     <template v-if="method === 'select'">
       <input
@@ -118,7 +118,7 @@ onMounted(() => {
         v-model="draft.filter"
         data-autofocus
         :placeholder="t('Type to filter…', '输入以筛选…')"
-        class="mb-2 h-9 w-full rounded-lg border border-line bg-bg px-3 text-sm outline-none placeholder:text-dim focus:border-accent"
+        class="mb-2 h-9 w-full rounded-control border border-line bg-bg px-3 text-control outline-none placeholder:text-dim focus:border-accent"
         @input="draft.choice = 0"
       />
       <div ref="list" role="listbox" class="max-h-80 space-y-1 overflow-y-auto">
@@ -129,8 +129,8 @@ onMounted(() => {
           role="option"
           :data-index="i"
           :aria-selected="i === draft.choice"
-          class="flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm outline-none transition-colors"
-          :class="i === draft.choice ? 'border-accent bg-selected text-fg' : 'border-line text-fg hover:bg-hover'"
+          class="flex w-full items-center gap-2 rounded-control border px-3 py-2 text-left text-control outline-none transition-colors"
+          :class="i === draft.choice ? 'border-accent bg-selected text-selected-fg font-medium' : 'border-line text-fg hover:bg-hover'"
           @mouseenter="draft.choice = i"
           @focus="draft.choice = i"
           @click="choose(i)"
@@ -138,7 +138,7 @@ onMounted(() => {
           <span class="min-w-0 flex-1 whitespace-pre-wrap break-words">{{ o.label }}</span>
           <Icon v-if="i === draft.choice" name="chevron-right" :size="14" class="text-accent" />
         </button>
-        <p v-if="!shown.length" class="px-1 py-2 text-sm text-dim">{{ t('No matching option', '没有匹配的选项') }}</p>
+        <p v-if="!shown.length" class="px-1 py-2 text-control text-dim">{{ t('No matching option', '没有匹配的选项') }}</p>
       </div>
     </template>
 
@@ -147,7 +147,7 @@ onMounted(() => {
       v-model="draft.value"
       data-autofocus
       :placeholder="dialog.placeholder"
-      class="h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm outline-none placeholder:text-dim focus:border-accent"
+      class="h-10 w-full rounded-control border border-line bg-bg px-3 text-control outline-none placeholder:text-dim focus:border-accent"
       data-testid="dialog-input"
     />
 
@@ -157,14 +157,14 @@ onMounted(() => {
         data-autofocus
         rows="8"
         spellcheck="false"
-        class="block w-full resize-y rounded-lg border border-line bg-bg p-3 font-mono text-[13px] leading-relaxed outline-none focus:border-accent"
+        class="block w-full resize-y rounded-control border border-line bg-bg p-3 font-mono text-ui leading-relaxed outline-none focus:border-accent"
         data-testid="dialog-editor"
       />
-      <p class="mt-1.5 text-xs text-dim">{{ t('Ctrl+Enter to submit · Enter for a new line', 'Ctrl+Enter 提交 · Enter 换行') }}</p>
+      <p class="mt-1.5 text-meta text-dim">{{ t('Ctrl+Enter to submit · Enter for a new line', 'Ctrl+Enter 提交 · Enter 换行') }}</p>
     </template>
 
     <template #footer>
-      <span v-if="!dialog.timeoutMs" class="mr-auto hidden min-w-0 truncate text-xs text-dim sm:inline">{{ t('You can answer later; the session waits.', '可以稍后回答，会话会一直等待。') }}</span>
+      <span v-if="!dialog.timeoutMs" class="mr-auto hidden min-w-0 truncate text-meta text-dim sm:inline">{{ t('You can answer later; the session waits.', '可以稍后回答，会话会一直等待。') }}</span>
       <template v-if="method === 'confirm'">
         <Button data-testid="dialog-no" @click="reply({ confirmed: false })">{{ t('No', '否') }}</Button>
         <Button variant="primary" data-testid="dialog-yes" @click="reply({ confirmed: true })">{{ t('Yes', '是') }}</Button>

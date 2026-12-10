@@ -23,6 +23,14 @@ function seconds(ms: number): string {
 
 /** workingText formats run metrics; `end` is now (active) or the end time. */
 export function workingText(w: Working, end: number, detailed: boolean): string {
+  return workingParts(w, end, detailed).join(' · ')
+}
+
+/**
+ * workingParts are the pieces of workingText (turns, tokens, TPS, time), for
+ * views that draw their own separators.
+ */
+export function workingParts(w: Working, end: number, detailed: boolean): string[] {
   const started = timeOf(w.started)
   const elapsed = started && end > started ? end - started : 0
   const parts: string[] = []
@@ -33,7 +41,7 @@ export function workingText(w: Working, end: number, detailed: boolean): string 
   if (usage.length) parts.push(usage.join(' '))
   if (detailed && elapsed > 0 && w.output > 0) parts.push((w.output / (elapsed / 1000)).toFixed(1) + ' TPS')
   parts.push(seconds(elapsed))
-  return parts.join(' · ')
+  return parts
 }
 
 /**

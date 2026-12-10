@@ -14,7 +14,7 @@ const share = computed(() => fractionLeft(props.dialog, props.now))
 <template>
   <div v-if="left !== null" class="flex shrink-0 items-center gap-2" data-testid="dialog-countdown">
     <span
-      class="flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums"
+      class="flex items-center gap-1 rounded-full px-2 py-0.5 text-meta font-medium tabular-nums"
       :class="left <= 5 ? 'bg-warning-soft text-warning' : 'bg-hover text-muted'"
       :title="t('Time left to answer', '剩余作答时间')"
     >

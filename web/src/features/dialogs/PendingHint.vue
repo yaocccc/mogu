@@ -30,7 +30,7 @@ function go(tab: Tab) {
 
 <template>
   <div v-if="shown.length" class="border-b border-line bg-warning-soft px-3 py-1.5 sm:px-4" data-testid="dialog-waiting">
-    <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+    <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-3 gap-y-1 text-meta">
       <span class="flex items-center gap-1.5 font-medium text-warning">
         <Icon name="question" :size="14" />
         {{ t('Waiting for your answer', '等待你的回答') }}

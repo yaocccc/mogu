@@ -21,6 +21,18 @@ const input = (page) => page.getByTestId('composer-input')
 const userMessage = (page, text) => page.locator('[data-role="user"]', { hasText: text })
 const row = (page, name) => page.getByTestId('daemon-row').filter({ hasText: name })
 
+/** The list keeps the same room above its first row and below its last one. */
+async function assertListRoom(page) {
+  const room = await page.getByTestId('daemon-panel').evaluate((panel) => {
+    const rows = [...panel.querySelectorAll('[data-testid="daemon-row"]')]
+    const head = panel.querySelector('[data-testid="daemon-list"]').previousElementSibling.querySelector('h3').getBoundingClientRect()
+    const add = panel.querySelector('[data-testid="daemon-add"]').parentElement.getBoundingClientRect()
+    return { above: rows[0].getBoundingClientRect().top - head.bottom, below: add.top - rows[rows.length - 1].getBoundingClientRect().bottom }
+  })
+  assert.ok(room.below >= 4, 'the last daemon touches the line above "Add daemon": ' + JSON.stringify(room))
+  assert.ok(Math.abs(room.below - room.above) <= 1, 'room above and below the list differ: ' + JSON.stringify(room))
+}
+
 async function until(fn, ms, what) {
   const end = Date.now() + ms
   while (Date.now() < end) {
@@ -86,6 +98,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
 
   // ---- add daemon B from the switcher; it is tested, saved and connected ----
   await openSwitcher(page)
+  await assertListRoom(page)
   shots.push(await shot(page, 'daemons-desktop-one'))
   await page.getByTestId('daemon-add').click()
   await page.getByTestId('connect-url').fill(b.url)
@@ -119,6 +132,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   assert.match(await rowB.getByTestId('daemon-row-working').innerText(), /1/)
   assert.match(await rowB.getByTestId('daemon-row-waiting').innerText(), /\? 1/)
   assert.equal(await row(page, 'localhost').getAttribute('data-current'), 'true')
+  await assertListRoom(page)
   shots.push(await shot(page, 'daemons-desktop-light'))
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.waitForTimeout(150)

@@ -29,32 +29,32 @@ const TONE: Record<string, string> = { success: 'text-success', warning: 'text-w
 </script>
 
 <template>
-  <div class="space-y-4 p-4 text-sm select-text" data-testid="worker-brief">
-    <div class="rounded-lg border border-warning/30 bg-warning-soft px-3 py-2">
-      <div class="flex items-center gap-1.5 text-xs font-medium text-warning">
+  <div class="space-y-4 p-4 text-control select-text" data-testid="worker-brief">
+    <div class="rounded-control border border-warning/30 bg-warning-soft px-3 py-2">
+      <div class="flex items-center gap-1.5 text-meta font-medium text-warning">
         <Icon name="info" :size="13" /> {{ t('Brief details · full session record unavailable', '简要详情 · 完整会话记录不可用') }}
       </div>
-      <p class="mt-1 text-xs text-muted" data-testid="worker-reason">{{ reasonText(reason) }}</p>
+      <p class="mt-1 text-meta text-muted" data-testid="worker-reason">{{ reasonText(reason) }}</p>
     </div>
 
     <template v-if="task">
       <section v-if="task.title" class="space-y-1">
-        <h3 class="text-xs font-semibold tracking-wider text-dim uppercase">{{ t('Task', '任务') }}</h3>
+        <h3 class="text-caption font-semibold tracking-wider text-dim uppercase">{{ t('Task', '任务') }}</h3>
         <p class="break-words">{{ task.title }}</p>
       </section>
       <section v-if="task.objective" class="space-y-1">
-        <h3 class="text-xs font-semibold tracking-wider text-dim uppercase">{{ t('Objective', '目标') }}</h3>
-        <Markdown :text="task.objective" />
+        <h3 class="text-caption font-semibold tracking-wider text-dim uppercase">{{ t('Objective', '目标') }}</h3>
+        <Markdown compact :text="task.objective" />
       </section>
-      <dl v-if="fields.length" class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+      <dl v-if="fields.length" class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-meta">
         <template v-for="f in fields" :key="f.label">
           <dt class="text-dim">{{ f.label }}</dt>
           <dd class="min-w-0 break-words font-mono">{{ f.value }}</dd>
         </template>
       </dl>
       <section v-if="steps && steps.steps.length" class="space-y-1">
-        <h3 class="text-xs font-semibold tracking-wider text-dim uppercase">{{ t('Activity', '活动') }}</h3>
-        <ul class="space-y-0.5 text-xs">
+        <h3 class="text-caption font-semibold tracking-wider text-dim uppercase">{{ t('Activity', '活动') }}</h3>
+        <ul class="space-y-0.5 text-meta">
           <li v-for="(s, i) in steps.steps" :key="i" class="flex min-w-0 gap-1.5">
             <template v-if="s.kind === 'thinking'">
               <span class="text-warning">!</span><span class="break-words text-muted">{{ s.text }}</span>
@@ -68,10 +68,10 @@ const TONE: Record<string, string> = { success: 'text-success', warning: 'text-w
         </ul>
       </section>
       <section v-if="result" class="space-y-1">
-        <h3 class="text-xs font-semibold tracking-wider text-dim uppercase">{{ t('Result', '结果') }}</h3>
-        <Markdown :text="result" />
+        <h3 class="text-caption font-semibold tracking-wider text-dim uppercase">{{ t('Result', '结果') }}</h3>
+        <Markdown compact :text="result" />
       </section>
     </template>
-    <p v-else class="text-xs text-dim">{{ t('This task is no longer in the batch', '批次中已没有该任务') }}</p>
+    <p v-else class="text-meta text-dim">{{ t('This task is no longer in the batch', '批次中已没有该任务') }}</p>
   </div>
 </template>

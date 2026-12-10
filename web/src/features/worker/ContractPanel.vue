@@ -21,26 +21,26 @@ function preview(): string {
 
 <template>
   <section class="border-b border-line bg-panel/60" data-testid="worker-contract">
-    <button class="flex w-full items-center gap-2 px-4 py-2 text-left text-xs hover:bg-hover/60" :aria-expanded="open" @click="open = !open">
+    <button class="flex w-full items-center gap-2 px-4 py-2 text-left text-meta hover:bg-hover/60" :aria-expanded="open" @click="open = !open">
       <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="13" class="text-dim" />
       <span class="shrink-0 font-medium">{{ t('Task contract', '任务契约') }}</span>
       <span v-if="!open" class="min-w-0 truncate text-muted">{{ preview() }}</span>
     </button>
-    <div v-if="open" class="max-h-[45vh] space-y-1 overflow-y-auto px-4 pb-3 text-sm select-text">
-      <p v-if="contract.prefix" class="text-xs text-muted">{{ contract.prefix }}</p>
+    <div v-if="open" class="max-h-[45vh] space-y-1 overflow-y-auto px-4 pb-3 text-control select-text">
+      <p v-if="contract.prefix" class="text-meta text-muted">{{ contract.prefix }}</p>
       <template v-for="f in contract.fields" :key="f.key">
-        <Markdown :text="fieldMarkdown(f, foldable(f) && !expanded[f.key] ? FOLD_KEEP : undefined)" />
+        <Markdown compact :text="fieldMarkdown(f, foldable(f) && !expanded[f.key] ? FOLD_KEEP : undefined)" />
         <button
           v-if="foldable(f) && f.kind === 'list'"
-          class="mb-1 ml-5 text-xs text-accent hover:underline"
+          class="mb-1 ml-5 text-meta text-accent hover:underline"
           data-testid="contract-fold"
           @click="expanded[f.key] = !expanded[f.key]"
         >
           {{ expanded[f.key] ? t('Collapse list', '收起列表') : t('Show ' + (f.items.length - FOLD_KEEP) + ' more', '展开剩余 ' + (f.items.length - FOLD_KEEP) + ' 项') }}
         </button>
       </template>
-      <Markdown v-if="contract.remainder" :text="contract.remainder" />
-      <Markdown v-if="contract.schema" :text="fenced(contract.schema, 'json')" />
+      <Markdown v-if="contract.remainder" compact :text="contract.remainder" />
+      <Markdown v-if="contract.schema" compact :text="fenced(contract.schema, 'json')" />
     </div>
   </section>
 </template>

@@ -13,6 +13,20 @@ import { loadPref, savePref } from './prefs'
 export type ThemeName = 'system' | ThemeId
 export type ToastLevel = 'info' | 'success' | 'warning' | 'error'
 
+/** The conversation column's widths (its text; padding comes on top). */
+export const COLUMN_WIDTHS = [760, 900, 1200] as const
+export type ColumnWidth = (typeof COLUMN_WIDTHS)[number]
+export const DEFAULT_COLUMN_WIDTH: ColumnWidth = 900
+export function isColumnWidth(v: unknown): v is ColumnWidth {
+  return (COLUMN_WIDTHS as readonly unknown[]).includes(v)
+}
+
+/** Default and limits of the resizable panes, in px. */
+export const PANE = {
+  sidebar: { default: 288, min: 220, max: 520 },
+  inspector: { default: 440, min: 320, max: 900 },
+} as const
+
 export interface Toast {
   id: string
   level: ToastLevel
@@ -49,6 +63,8 @@ export const ui = reactive({
   sidebarWidth: 288,
   /** Show the model's thinking in transcripts (saved; /thoughts). */
   showThinking: true,
+  /** Widest the conversation column gets, in px (saved; /width). */
+  columnWidth: 900 as ColumnWidth,
   inspectorWidth: 440,
   /** Narrow screens: the sidebar drawer is open. */
   drawerOpen: false,
@@ -117,6 +133,20 @@ export function setSidebarHidden(hidden: boolean): void {
   savePref('sidebarHidden', hidden)
 }
 
+/**
+ * setColumnWidth sets the widest the conversation column gets (saved). The
+ * column follows --mg-column on <html> (see COLUMN_CLASS in src/ext).
+ */
+export function setColumnWidth(px: ColumnWidth): void {
+  ui.columnWidth = px
+  savePref('columnWidth', px)
+  applyColumnWidth()
+}
+
+export function applyColumnWidth(): void {
+  if (typeof document !== 'undefined') document.documentElement.style.setProperty('--mg-column', ui.columnWidth + 'px')
+}
+
 /** setShowThinking shows or hides thinking in every transcript (saved). */
 export function setShowThinking(show: boolean): void {
   ui.showThinking = show
@@ -135,11 +165,14 @@ export function loadUIPrefs(): void {
   ui.sidebarSide = loadPref<unknown>('sidebarSide', 'left') === 'right' ? 'right' : 'left'
   ui.sidebarHidden = loadPref<unknown>('sidebarHidden', false) === true
   ui.showThinking = loadPref<unknown>('showThinking', true) !== false
-  const sw = Number(loadPref('sidebarWidth', 288))
-  ui.sidebarWidth = Number.isFinite(sw) ? Math.min(520, Math.max(220, sw)) : 288
-  const iw = Number(loadPref('inspectorWidth', 440))
-  ui.inspectorWidth = Number.isFinite(iw) ? Math.min(900, Math.max(320, iw)) : 440
+  const cw = loadPref<unknown>('columnWidth', DEFAULT_COLUMN_WIDTH)
+  ui.columnWidth = isColumnWidth(cw) ? cw : DEFAULT_COLUMN_WIDTH
+  const sw = Number(loadPref('sidebarWidth', PANE.sidebar.default))
+  ui.sidebarWidth = Number.isFinite(sw) ? clampPane('sidebar', sw) : PANE.sidebar.default
+  const iw = Number(loadPref('inspectorWidth', PANE.inspector.default))
+  ui.inspectorWidth = Number.isFinite(iw) ? clampPane('inspector', iw) : PANE.inspector.default
   applyTheme()
+  applyColumnWidth()
   if (typeof document !== 'undefined') document.documentElement.lang = language.value === 'zh' ? 'zh-CN' : 'en'
 }
 
@@ -210,12 +243,21 @@ export function closeInspector(): void {
   ui.inspector.splice(0)
 }
 
+function clampPane(which: keyof typeof PANE, px: number): number {
+  return Math.round(Math.min(PANE[which].max, Math.max(PANE[which].min, px)))
+}
+
+/** resetPaneWidth puts a pane back to its default width (saved). */
+export function resetPaneWidth(which: keyof typeof PANE): void {
+  setPaneWidth(which, PANE[which].default)
+}
+
 export function setPaneWidth(which: 'sidebar' | 'inspector', px: number): void {
   if (which === 'sidebar') {
-    ui.sidebarWidth = Math.round(Math.min(520, Math.max(220, px)))
+    ui.sidebarWidth = clampPane('sidebar', px)
     savePref('sidebarWidth', ui.sidebarWidth)
   } else {
-    ui.inspectorWidth = Math.round(Math.min(900, Math.max(320, px)))
+    ui.inspectorWidth = clampPane('inspector', px)
     savePref('inspectorWidth', ui.inspectorWidth)
   }
 }

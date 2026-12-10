@@ -25,24 +25,24 @@ function title(i: number): string {
 
 <template>
   <div data-testid="worker-batch-report">
-    <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-xs text-muted">
+    <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-meta text-muted">
       <span v-if="result.status" :class="TONE[statusStyle(result.status).tone]">{{ statusStyle(result.status).icon }} {{ statusLabel(result.status) }}</span>
       <span v-if="result.batchId" class="font-mono text-dim">{{ result.batchId }}</span>
       <span v-if="result.truncated" class="text-warning">{{ t('Cut by the worker output limit', '已被 Worker 输出上限截断') }}</span>
     </p>
-    <p v-if="result.note" class="px-3 pb-1.5 text-xs whitespace-pre-wrap break-words text-dim">{{ result.note }}</p>
+    <p v-if="result.note" class="px-3 pb-1.5 text-meta whitespace-pre-wrap break-words text-dim">{{ result.note }}</p>
     <div v-for="(r, i) in result.tasks" :key="i" class="border-t border-line" data-testid="worker-task-report" :data-status="r.status">
-      <button class="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-hover/60" :aria-expanded="isOpen(i)" @click="shown[i] = !isOpen(i)">
+      <button class="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-meta hover:bg-hover/60" :aria-expanded="isOpen(i)" @click="shown[i] = !isOpen(i)">
         <Icon :name="isOpen(i) ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0 text-dim" />
         <span v-if="r.status" class="w-3 shrink-0 text-center font-mono" :class="TONE[statusStyle(r.status).tone]">{{ statusStyle(r.status).icon }}</span>
         <span class="min-w-0 flex-1 truncate font-medium">{{ title(i) }}</span>
         <span v-if="r.status" class="shrink-0 text-dim">{{ statusLabel(r.status) }}</span>
-        <span v-if="r.execution" class="hidden max-w-[45%] shrink-0 truncate font-mono text-[11px] text-dim sm:inline" :title="r.execution">{{ r.execution }}</span>
+        <span v-if="r.execution" class="hidden max-w-[45%] shrink-0 truncate font-mono text-caption text-dim sm:inline" :title="r.execution">{{ r.execution }}</span>
       </button>
-      <div v-if="isOpen(i) && r.markdown" class="px-4 pb-3 text-sm select-text">
-        <Markdown :text="r.markdown" />
+      <div v-if="isOpen(i) && r.markdown" class="px-4 pb-3 text-control select-text">
+        <Markdown compact :text="r.markdown" />
       </div>
-      <p v-else-if="isOpen(i)" class="px-4 pb-2 text-xs text-dim">{{ t('No report yet', '还没有报告') }}</p>
+      <p v-else-if="isOpen(i)" class="px-4 pb-2 text-meta text-dim">{{ t('No report yet', '还没有报告') }}</p>
     </div>
   </div>
 </template>

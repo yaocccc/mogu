@@ -34,7 +34,7 @@ function onKey(e: KeyboardEvent) {
     <input
       v-model="filter"
       autofocus
-      class="mb-2 w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
+      class="mb-2 w-full rounded-control border border-line bg-surface px-3 py-2 text-control outline-none focus:border-accent"
       :placeholder="t('Filter turns…', '筛选轮次…')"
       data-testid="fork-filter"
       @keydown="onKey"
@@ -43,14 +43,14 @@ function onKey(e: KeyboardEvent) {
       <template #default="{ item }">
         <div class="min-w-0" data-testid="fork-choice">
           <div class="truncate">
-            <span class="mr-1.5 text-xs text-dim">{{ t('Turn ' + item.turn, '第 ' + item.turn + ' 轮') }}</span>{{ oneLine(item.text) || t('(no text)', '（无文本）') }}
+            <span class="mr-1.5 text-meta text-dim">{{ t('Turn ' + item.turn, '第 ' + item.turn + ' 轮') }}</span>{{ oneLine(item.text) || t('(no text)', '（无文本）') }}
           </div>
-          <div class="truncate text-xs text-muted">{{ item.reply ? t('Reply: ', '回复：') + truncate(oneLine(item.reply), 160) : t('Reply: (no text)', '回复：（无文本）') }}</div>
+          <div class="truncate text-meta text-muted">{{ item.reply ? t('Reply: ', '回复：') + truncate(oneLine(item.reply), 160) : t('Reply: (no text)', '回复：（无文本）') }}</div>
         </div>
       </template>
     </ListBox>
     <template #footer>
-      <span class="mr-auto text-xs text-dim">{{ t('Enter fork and view the new session · Esc close', 'Enter 分叉并查看新会话 · Esc 关闭') }}</span>
+      <span class="mr-auto text-meta text-dim">{{ t('Enter fork and view the new session · Esc close', 'Enter 分叉并查看新会话 · Esc 关闭') }}</span>
     </template>
   </Modal>
 </template>

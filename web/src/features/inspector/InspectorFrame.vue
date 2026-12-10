@@ -18,19 +18,19 @@ const depth = computed(() => ui.inspector.length)
 
 <template>
   <div v-if="top" class="flex h-full flex-col" data-testid="inspector" :data-depth="depth">
-    <header class="flex h-12 shrink-0 items-center gap-1 border-b border-line px-2">
+    <header class="flex h-bar shrink-0 items-center gap-1 border-b border-line px-2">
       <button
         v-if="depth > 1"
-        class="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted hover:bg-hover hover:text-fg"
+        class="flex shrink-0 items-center gap-1 rounded-control px-2 py-1 text-meta text-muted hover:bg-hover hover:text-fg"
         :title="t('Back (Esc)', '返回（Esc）')"
         data-testid="inspector-back"
         @click="backInspector"
       >
         <Icon name="back" :size="14" /> {{ t('Back', '返回') }}
       </button>
-      <h2 class="min-w-0 flex-1 truncate px-2 text-[13px] font-medium" :title="top.title" data-testid="inspector-title">{{ top.title }}</h2>
+      <h2 class="min-w-0 flex-1 truncate px-2 text-ui font-medium" :title="top.title" data-testid="inspector-title">{{ top.title }}</h2>
       <button
-        class="shrink-0 rounded-md p-1.5 text-muted hover:bg-hover hover:text-fg"
+        class="shrink-0 rounded-control p-1.5 text-muted hover:bg-hover hover:text-fg"
         :title="depth > 1 ? t('Close all', '全部关闭') : t('Close (Esc)', '关闭（Esc）')"
         data-testid="inspector-close"
         @click="closeInspector"

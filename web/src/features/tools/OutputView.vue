@@ -25,14 +25,14 @@ const clipped = computed(() => props.tail > 0 || props.head > 0)
 
 <template>
   <div class="px-3 py-2" data-testid="tool-output">
-    <p v-if="view.hidden && !view.below" class="mb-0.5 font-mono text-[11px] text-dim" data-testid="more-lines">… {{ more }}</p>
+    <p v-if="view.hidden && !view.below" class="mb-0.5 font-mono text-caption text-dim" data-testid="more-lines">… {{ more }}</p>
     <pre
       v-if="view.text"
-      class="overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5"
-      :class="error ? 'text-danger' : 'text-fg'"
+      class="mg-log overflow-y-auto"
+      :class="error && 'text-danger'"
       :style="clipped ? undefined : { maxHeight }"
     >{{ view.text }}</pre>
-    <p v-else-if="empty" class="font-mono text-xs text-dim">{{ empty }}</p>
-    <p v-if="view.hidden && view.below" class="mt-0.5 font-mono text-[11px] text-dim" data-testid="more-lines">… {{ more }}</p>
+    <p v-else-if="empty" class="font-mono text-meta text-dim">{{ empty }}</p>
+    <p v-if="view.hidden && view.below" class="mt-0.5 font-mono text-caption text-dim" data-testid="more-lines">… {{ more }}</p>
   </div>
 </template>

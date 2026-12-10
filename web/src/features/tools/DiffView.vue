@@ -17,7 +17,7 @@ function number(r: DiffRow): string {
 </script>
 
 <template>
-  <div class="overflow-auto font-mono text-xs leading-5" :style="maxHeight ? { maxHeight } : undefined" data-testid="diff-view">
+  <div class="overflow-auto font-mono text-mono" :style="maxHeight ? { maxHeight } : undefined" data-testid="diff-view">
     <div class="min-w-max py-1.5">
       <div
         v-for="(r, i) in shown"
@@ -34,9 +34,9 @@ function number(r: DiffRow): string {
           class="w-5 shrink-0 select-none text-center"
           :class="r.kind === '+' ? 'text-success' : r.kind === '-' ? 'text-danger' : 'text-dim'"
         >{{ r.kind === '@' ? '' : r.kind }}</span>
-        <span class="pr-3" :class="r.kind === '@' ? 'italic text-dim' : 'text-fg'">{{ r.text }}</span>
+        <span class="pr-3" :class="r.kind === '@' ? 'italic text-dim' : 'text-log'">{{ r.text }}</span>
       </div>
-      <div v-if="hidden > 0" class="px-3 pt-1 text-[11px] text-dim" data-testid="more-lines">… {{ t(hidden + ' more lines', '还有 ' + hidden + ' 行') }}</div>
+      <div v-if="hidden > 0" class="px-3 pt-1 text-caption text-dim" data-testid="more-lines">… {{ t(hidden + ' more lines', '还有 ' + hidden + ' 行') }}</div>
     </div>
   </div>
 </template>

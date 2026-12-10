@@ -48,7 +48,7 @@ function onKey(e: KeyboardEvent) {
     <template #trigger>
       <button
         ref="button"
-        class="rounded-md p-1 text-dim hover:bg-line hover:text-fg focus-visible:opacity-100"
+        class="rounded-control p-1 text-dim hover:bg-line hover:text-fg focus-visible:opacity-100"
         :class="open ? 'bg-line text-fg opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100'"
         :title="label ?? t('More', '更多')"
         :aria-label="label ?? t('More', '更多')"
@@ -65,7 +65,7 @@ function onKey(e: KeyboardEvent) {
         v-for="e in entries"
         :key="e.id"
         role="menuitem"
-        class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-fg outline-none hover:bg-hover focus:bg-hover"
+        class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-ui text-fg outline-none hover:bg-hover focus:bg-hover"
         :data-testid="'menu-' + e.id"
         @click.stop="run(e)"
       >

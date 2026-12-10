@@ -18,15 +18,16 @@ import { Icon, Region, Spinner } from '@/ui'
 import PlanUsage from './PlanUsage.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import RowMenu from './RowMenu.vue'
+import SectionHeading from './SectionHeading.vue'
 import TodoPanel from './TodoPanel.vue'
 import { askDelete, askRename, openResume, tabTarget, type SessionTarget } from './actions'
 import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type MenuEntry, type RecentEntry, type RowState } from './history'
 
 /**
- * The sidebar: project, New session, RECENTS (the project's history,
- * threaded by fork, with its running sessions not saved yet), ACTIVE (the
- * sessions viewed or created in this page, any project, memory only), Todo
- * and plan usage. A click views a session; an Active row's × takes it off
+ * The sidebar: project, New session, ACTIVE (the sessions viewed or created
+ * in this page, any project, memory only; listed first), RECENTS (the
+ * project's history, threaded by fork, with its running sessions not saved
+ * yet), Todo and plan usage. A click views a session; an Active row's × takes it off
  * the list at once. On phones it is a drawer that closes once one is chosen.
  */
 const history = ref<SessionSummary[]>([])
@@ -265,8 +266,11 @@ function indent(e: RecentEntry): number {
   Layout: every row is inset 8px from the sidebar's edges and keeps a 20px
   gutter on its left, so headings, the project name, "New session", session
   titles, Todo steps and the daemon name all start on one line (28px).
-  Leading markers (+, ?, the opening spinner, Todo status, the connection
-  dot) sit inside the gutter and never push the text.
+  Leading markers (+, ?, the opening spinner, the section chevrons, Todo
+  status, the connection dot) sit inside the gutter and never push the text.
+  Sizes come from the design tokens: text-ui rows of h-row, text-caption
+  headings and timestamps, rounded-control corners; the viewed session is
+  bg-selected with text-selected-fg in medium weight.
 -->
 <template>
   <div class="flex h-full flex-col" data-testid="sidebar">
@@ -274,8 +278,8 @@ function indent(e: RecentEntry): number {
 
     <div class="flex items-center gap-1 px-2 pt-2">
       <button
-        class="relative flex h-8 min-w-0 flex-1 items-center rounded-lg pl-5 pr-2 text-left text-[13px] font-medium text-fg max-md:h-10"
-        :class="draftViewed ? 'bg-selected' : 'hover:bg-hover'"
+        class="relative flex h-9 min-w-0 flex-1 items-center rounded-control pl-5 pr-2 text-left text-ui font-medium max-md:h-11"
+        :class="draftViewed ? 'bg-selected text-selected-fg' : 'text-fg hover:bg-hover'"
         :aria-current="draftViewed ? 'page' : undefined"
         :data-active="draftViewed"
         data-testid="new-session"
@@ -285,7 +289,7 @@ function indent(e: RecentEntry): number {
         <span class="truncate" data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
       </button>
       <button
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg max-md:h-10 max-md:w-10"
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-11 max-md:w-11"
         :title="t('Resume a session', '恢复会话')"
         :aria-label="t('Resume a session', '恢复会话')"
         data-testid="open-resume"
@@ -296,127 +300,20 @@ function indent(e: RecentEntry): number {
     </div>
 
     <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-testid="sidebar-list">
-      <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
-      <h2 class="pt-3" data-testid="recent-heading">
-        <button
-          class="group/h flex h-7 w-full items-center gap-1 rounded-lg pl-5 pr-2 text-left text-[11px] font-semibold uppercase tracking-wider text-dim hover:text-muted"
-          :aria-expanded="!folded.recent"
-          :title="folded.recent ? t('Expand', '展开') : t('Collapse', '收起')"
-          data-testid="recent-fold"
-          @click="fold('recent')"
-        >
-          <span>{{ t('Recent', '最近') }}</span>
-          <span v-if="folded.recent && entries.length" class="font-normal tabular-nums normal-case tracking-normal">{{ entries.length }}</span>
-          <Icon
-            :name="folded.recent ? 'chevron-right' : 'chevron-down'"
-            :size="12"
-            class="ml-auto transition-opacity max-md:opacity-100"
-            :class="folded.recent ? 'opacity-100' : 'opacity-0 group-hover/h:opacity-100 group-focus-visible/h:opacity-100'"
-          />
-        </button>
-      </h2>
-      <template v-if="!folded.recent">
-      <ul class="space-y-px" data-testid="history">
-        <li
-          v-for="e in recentShown"
-          :key="e.key"
-          class="group relative rounded-lg hover:bg-hover"
-          :data-testid="e.row ? 'history-row' : 'history-live'"
-          :data-state="entryState(e)"
-          :data-depth="e.row?.depth ?? 0"
-        >
-          <button
-            class="relative flex h-8 w-full min-w-0 items-center gap-1.5 pr-2.5 text-left text-[13px] max-md:h-10"
-            :class="entryMenu(e).length ? 'max-md:pr-10' : ''"
-            :style="{ paddingLeft: 20 + indent(e) + 'px' }"
-            :title="entryHint(e)"
-            data-testid="session-entry"
-            :data-state="entryState(e)"
-            @click="openEntry(e)"
-          >
-            <span class="absolute inset-y-0 flex w-5 items-center justify-center" :style="{ left: indent(e) + 'px' }" aria-hidden="true">
-              <span v-if="entryState(e) === 'waiting'" class="text-[13px] font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
-            </span>
-            <span v-if="e.row?.depth" class="w-3 shrink-0 text-dim" aria-hidden="true">↳</span>
-            <span
-              class="min-w-0 flex-1 truncate"
-              :class="entryState(e) === 'working' && 'mg-sweep'"
-              :data-testid="e.row ? 'history-title' : 'entry-title'"
-              >{{ entryTitle(e) }}</span
-            >
-            <!-- The time gives way to the row actions while hovered, focused or
-                 its menu is open; it keeps its width so the title never moves.
-                 On phones the actions always show and the button's right
-                 padding keeps the time clear of them. -->
-            <span
-              v-if="e.row"
-              class="flex min-w-0 shrink-0 items-center gap-1.5 md:group-focus-within:invisible md:group-hover:invisible md:group-has-[[aria-expanded=true]]:invisible"
-              data-testid="row-meta"
-            >
-              <span class="shrink-0 text-[11px] tabular-nums text-dim max-md:hidden" data-testid="history-time">{{ relativeTime(e.row.summary.modified, now) }}</span>
-            </span>
-          </button>
-          <!-- Actions float over the row's end while it is hovered or focused:
-               the title keeps its place and width (no jump). -->
-          <span
-            v-if="entryMenu(e).length"
-            class="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
-            data-testid="row-actions"
-          >
-            <!-- The row's color is translucent over the panel: paint both, opaque,
-                 and fade them in over the title's end. -->
-            <span class="absolute inset-y-0 -left-6 right-0 rounded-r-lg bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
-              <span class="absolute inset-0 rounded-r-lg bg-hover" />
-            </span>
-            <RowMenu class="relative" :entries="entryMenu(e)" :label="t('Session actions', '会话操作')" testid="history-more" />
-          </span>
-        </li>
-      </ul>
-      <button
-        v-if="entries.length > limit"
-        class="flex h-8 w-full items-center rounded-lg pl-5 pr-2.5 text-left text-[13px] text-dim hover:bg-hover hover:text-fg max-md:h-10"
-        :aria-expanded="showAll"
-        data-testid="recent-more"
-        @click="showAll = !showAll"
-      >
-        {{ showAll ? t('Show less', '收起') : t('Show more', '展开显示') }}
-      </button>
-      <p v-if="historyState === 'failed'" class="px-5 py-1.5 text-xs text-dim">{{ t('History unavailable', '历史不可用') }}</p>
-      <p v-else-if="historyState === 'loading' && !rows.length" class="px-5 py-1.5 text-xs text-dim">{{ t('Loading…', '正在加载…') }}</p>
-      <p v-else-if="!rows.length && !fresh.length" class="px-5 py-1.5 text-xs text-dim">{{ t('No sessions in this project yet', '此项目还没有会话') }}</p>
-      </template>
-
-      <!-- ACTIVE: sessions viewed or created in this page (any project; memory only). -->
+      <!-- ACTIVE first: sessions viewed or created in this page (any project; memory only). -->
       <template v-if="activeTabs.length">
-        <h2 class="pt-3" data-testid="active-heading">
-          <button
-            class="group/h flex h-7 w-full items-center gap-1 rounded-lg pl-5 pr-2 text-left text-[11px] font-semibold uppercase tracking-wider text-dim hover:text-muted"
-            :aria-expanded="!folded.active"
-            :title="folded.active ? t('Expand', '展开') : t('Collapse', '收起')"
-            data-testid="active-fold"
-            @click="fold('active')"
-          >
-            <span>{{ t('Active', '活跃') }}</span>
-            <span v-if="folded.active" class="font-normal tabular-nums normal-case tracking-normal">{{ activeTabs.length }}</span>
-            <Icon
-              :name="folded.active ? 'chevron-right' : 'chevron-down'"
-              :size="12"
-              class="ml-auto transition-opacity max-md:opacity-100"
-              :class="folded.active ? 'opacity-100' : 'opacity-0 group-hover/h:opacity-100 group-focus-visible/h:opacity-100'"
-            />
-          </button>
-        </h2>
+        <SectionHeading id="active" :label="t('Active', '活跃')" :count="activeTabs.length" :folded="folded.active" @toggle="fold('active')" />
         <ul v-if="!folded.active" class="space-y-px" data-testid="active">
           <li
             v-for="tab in activeTabs"
             :key="tab.id"
-            class="group relative rounded-lg"
+            class="group relative rounded-control"
             :class="tab.id === sessions.activeId ? 'bg-selected' : 'hover:bg-hover'"
             data-testid="active-row"
             :data-state="tabState(tab)"
           >
             <button
-              class="relative flex h-8 w-full min-w-0 items-center gap-1.5 pl-5 pr-2.5 text-left text-[13px] max-md:h-10 max-md:pr-10"
+              class="relative flex h-row w-full min-w-0 items-center gap-1.5 pl-5 pr-2.5 text-left text-ui max-md:h-10 max-md:pr-10"
               :title="tabFile(tab) || tabCwd(tab)"
               :aria-current="tab.id === sessions.activeId ? 'page' : undefined"
               data-testid="active-entry"
@@ -424,7 +321,7 @@ function indent(e: RecentEntry): number {
               @click="pick(() => activate(tab.id))"
             >
               <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center" aria-hidden="true">
-                <span v-if="tabState(tab) === 'waiting'" class="text-[13px] font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
+                <span v-if="tabState(tab) === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
                 <Spinner v-else-if="tabOpening(tab)" class="h-3 w-3" />
                 <span
                   v-else-if="finishedUnseen(tab)"
@@ -441,7 +338,7 @@ function indent(e: RecentEntry): number {
               </span>
               <span
                 class="min-w-0 flex-1 truncate"
-                :class="[tabState(tab) === 'working' && 'mg-sweep', tab.id === sessions.activeId ? 'font-medium text-fg' : 'text-fg']"
+                :class="[tabState(tab) === 'working' && 'mg-sweep', tab.id === sessions.activeId ? 'font-medium text-selected-fg' : 'text-fg']"
                 data-testid="active-title"
                 >{{ activeTitle(tab) }}</span
               >
@@ -451,11 +348,11 @@ function indent(e: RecentEntry): number {
               class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
               data-testid="active-actions"
             >
-              <span class="absolute inset-y-0 -left-6 right-0 rounded-r-lg bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
-                <span class="absolute inset-0 rounded-r-lg" :class="tab.id === sessions.activeId ? 'bg-selected' : 'bg-hover'" />
+              <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
+                <span class="absolute inset-0 rounded-r-control" :class="tab.id === sessions.activeId ? 'bg-selected' : 'bg-hover'" />
               </span>
               <button
-                class="relative flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg max-md:h-8 max-md:w-8"
+                class="relative flex h-6 w-6 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-8 max-md:w-8"
                 :title="t('Close', '关闭')"
                 :aria-label="t('Close', '关闭') + ' · ' + activeTitle(tab)"
                 data-testid="active-close"
@@ -467,6 +364,79 @@ function indent(e: RecentEntry): number {
           </li>
         </ul>
       </template>
+
+      <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
+      <SectionHeading id="recent" :label="t('Recent', '最近')" :count="entries.length" :folded="folded.recent" @toggle="fold('recent')" />
+      <template v-if="!folded.recent">
+        <ul class="space-y-px" data-testid="history">
+          <li
+            v-for="e in recentShown"
+            :key="e.key"
+            class="group relative rounded-control hover:bg-hover"
+            :data-testid="e.row ? 'history-row' : 'history-live'"
+            :data-state="entryState(e)"
+            :data-depth="e.row?.depth ?? 0"
+          >
+            <button
+              class="relative flex h-row w-full min-w-0 items-center gap-1.5 pr-2.5 text-left text-ui text-fg max-md:h-10"
+              :class="entryMenu(e).length ? 'max-md:pr-10' : ''"
+              :style="{ paddingLeft: 20 + indent(e) + 'px' }"
+              :title="entryHint(e)"
+              data-testid="session-entry"
+              :data-state="entryState(e)"
+              @click="openEntry(e)"
+            >
+              <span class="absolute inset-y-0 flex w-5 items-center justify-center" :style="{ left: indent(e) + 'px' }" aria-hidden="true">
+                <span v-if="entryState(e) === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
+              </span>
+              <span v-if="e.row?.depth" class="w-3 shrink-0 text-dim" aria-hidden="true">↳</span>
+              <span
+                class="min-w-0 flex-1 truncate"
+                :class="entryState(e) === 'working' && 'mg-sweep'"
+                :data-testid="e.row ? 'history-title' : 'entry-title'"
+                >{{ entryTitle(e) }}</span
+              >
+              <!-- The time gives way to the row actions while hovered, focused or
+                   its menu is open; it keeps its width so the title never moves.
+                   On phones the actions always show and the button's right
+                   padding keeps the time clear of them. -->
+              <span
+                v-if="e.row"
+                class="flex min-w-0 shrink-0 items-center gap-1.5 md:group-focus-within:invisible md:group-hover:invisible md:group-has-[[aria-expanded=true]]:invisible"
+                data-testid="row-meta"
+              >
+                <span class="shrink-0 text-caption tabular-nums text-dim/75 max-md:hidden" data-testid="history-time">{{ relativeTime(e.row.summary.modified, now) }}</span>
+              </span>
+            </button>
+            <!-- Actions float over the row's end while it is hovered or focused:
+                 the title keeps its place and width (no jump). -->
+            <span
+              v-if="entryMenu(e).length"
+              class="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
+              data-testid="row-actions"
+            >
+              <!-- The row's color is translucent over the panel: paint both, opaque,
+                   and fade them in over the title's end. -->
+              <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
+                <span class="absolute inset-0 rounded-r-control bg-hover" />
+              </span>
+              <RowMenu class="relative" :entries="entryMenu(e)" :label="t('Session actions', '会话操作')" testid="history-more" />
+            </span>
+          </li>
+        </ul>
+        <button
+          v-if="entries.length > limit"
+          class="flex h-row w-full items-center rounded-control pl-5 pr-2.5 text-left text-ui text-dim hover:bg-hover hover:text-fg max-md:h-10"
+          :aria-expanded="showAll"
+          data-testid="recent-more"
+          @click="showAll = !showAll"
+        >
+          {{ showAll ? t('Show less', '收起') : t('Show more', '展开显示') }}
+        </button>
+        <p v-if="historyState === 'failed'" class="px-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
+        <p v-else-if="historyState === 'loading' && !rows.length" class="px-5 py-1.5 text-meta text-dim">{{ t('Loading…', '正在加载…') }}</p>
+        <p v-else-if="!rows.length && !fresh.length" class="px-5 py-1.5 text-meta text-dim">{{ t('No sessions in this project yet', '此项目还没有会话') }}</p>
+      </template>
     </div>
 
     <TodoPanel />
@@ -477,7 +447,7 @@ function indent(e: RecentEntry): number {
       <PlanUsage :max="ringMax" />
       <button
         v-if="canSettings"
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-fg"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg"
         :title="t('Settings', '设置')"
         :aria-label="t('Settings', '设置')"
         data-testid="open-settings"

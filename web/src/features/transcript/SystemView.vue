@@ -40,7 +40,7 @@ const metrics = computed(() => {
 <template>
   <div class="my-6" data-role="system" :data-id="block.item.id">
     <button
-      class="flex w-full items-center gap-3 text-xs text-dim hover:text-muted"
+      class="flex w-full items-center gap-3 text-meta text-dim hover:text-muted"
       :aria-expanded="open"
       data-testid="summary-toggle"
       @click="setExpanded(block.key, !open)"
@@ -54,8 +54,8 @@ const metrics = computed(() => {
       </span>
       <span class="h-px flex-1 bg-line" />
     </button>
-    <div v-if="open && text" class="mt-3 max-h-[28rem] overflow-y-auto rounded-xl border border-line bg-surface px-4 py-3 text-[13px]" data-testid="summary-text">
-      <Markdown :id="block.item.id" :text="text" />
+    <div v-if="open && text" class="mt-3 max-h-[28rem] overflow-y-auto rounded-card border border-line bg-surface px-4 py-3 text-ui" data-testid="summary-text">
+      <Markdown :id="block.item.id" :text="text" compact />
     </div>
   </div>
 </template>

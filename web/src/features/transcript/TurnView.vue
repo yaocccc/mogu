@@ -22,9 +22,12 @@ const last = computed(() => {
   }
   return null
 })
-// Touch screens have no hover: a tap on the reply (not on a link or button) shows the actions.
+// The actions show on hover or keyboard focus. Touch screens have no hover:
+// there a tap on the reply (not on a link or button) shows them.
 const revealed = ref(false)
+const touch = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: none)').matches
 function tap(e: MouseEvent) {
+  if (!touch) return
   if (!(e.target as HTMLElement | null)?.closest?.('a, button, pre, input, textarea')) revealed.value = !revealed.value
 }
 const lastIndex = computed(() => (last.value ? props.block.index + props.block.items.indexOf(last.value) : -1))
@@ -35,22 +38,23 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
     <template v-for="part in block.parts" :key="part.key">
       <ThinkingBlock v-if="part.kind === 'thinking'" :part="part" />
       <ToolGroup v-else-if="part.kind === 'tools'" :id="part.key" :items="part.items" :tab="tab" :session="session" :readonly="readonly" />
-      <div v-else-if="part.item.error" class="my-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2" data-role="error">
-        <p class="mb-1 flex items-center gap-1.5 text-xs font-medium text-danger">
+      <div v-else-if="part.item.error" class="my-2 rounded-card border border-danger/30 bg-danger-soft px-3 py-2" data-role="error">
+        <p class="mb-1 flex items-center gap-1.5 text-meta font-medium text-danger">
           <Icon name="alert" :size="13" />{{ t('Response ended with an error', '回复因错误结束') }}
         </p>
-        <Markdown v-if="part.item.text" :id="part.item.id" :text="part.item.text" :streaming="part.item.running" class="text-[13px]" />
+        <Markdown v-if="part.item.text" :id="part.item.id" :text="part.item.text" :streaming="part.item.running" compact />
       </div>
       <div v-else class="my-1" data-role="reply">
         <Markdown :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running" />
       </div>
     </template>
+    <!-- Always laid out (so nothing moves); the actions only fade in. -->
     <div class="flex h-6 items-center gap-2">
-      <span v-if="stats" class="font-mono text-[11px] text-dim tabular-nums" data-testid="turn-stats">{{ stats }}</span>
+      <span v-if="stats" class="font-mono text-caption text-dim tabular-nums" data-testid="turn-stats">{{ stats }}</span>
       <MessageActions
         v-if="last"
-        class="transition-opacity group-hover:opacity-100 focus-within:opacity-100"
-        :class="revealed ? 'opacity-100' : 'opacity-0'"
+        class="-ml-1.5 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+        :class="revealed ? 'opacity-100' : 'pointer-events-none opacity-0'"
         :item="last"
         :index="lastIndex"
         :tab="tab"

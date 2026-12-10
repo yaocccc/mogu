@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { PlanStep } from '@/protocol/types'
 import { activeTab, tabMeta } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
-import { planVisible, stepTone } from './history'
+import { TODO_ROWS, planVisible, stepTone, todoFocus, todoScrollRow } from './history'
 
 /**
  * Todo: the current session's plan steps (update_plan, SessionMeta.plan).
@@ -12,6 +12,12 @@ import { planVisible, stepTone } from './history'
  * tapping) a step shows its full goal and status. Completed steps are
  * faded, not struck through. Hidden when there is none or every step is
  * done.
+ *
+ * The list shows at most TODO_ROWS whole rows: its height is a whole number
+ * of rows and scrolling snaps to rows, so no half line ever shows. It keeps
+ * the step in progress in sight (else the first one not done), with the
+ * step before it above; it follows again only when that step changes, so a
+ * list scrolled by hand stays where it was put.
  */
 const plan = computed<PlanStep[]>(() => tabMeta(activeTab.value)?.plan ?? [])
 const visible = computed(() => planVisible(plan.value))
@@ -48,6 +54,20 @@ function setOpen(i: number, open: boolean) {
   }
 }
 
+// ---- keep the current step in sight ----
+const list = ref<HTMLElement | null>(null)
+const focus = computed(() => todoFocus(plan.value))
+const followKey = computed(() => (visible.value ? `${activeTab.value?.id ?? ''}:${focus.value}:${plan.value.length}` : ''))
+const maxHeight = `calc(var(--todo-row) * ${TODO_ROWS})`
+async function follow() {
+  await nextTick()
+  const el = list.value
+  const row = (el?.firstElementChild as HTMLElement | null)?.offsetHeight ?? 0
+  if (!el || !row) return
+  el.scrollTop = todoScrollRow(focus.value, plan.value.length) * row
+}
+watch(followKey, (k) => k && void follow(), { immediate: true, flush: 'post' })
+
 function statusText(s: PlanStep): string {
   if (s.status === 'completed') return t('Done', '已完成')
   if (s.status === 'in_progress') return t('In progress', '进行中')
@@ -62,17 +82,19 @@ function statusTone(s: PlanStep): string {
 </script>
 
 <template>
-  <section v-if="visible" class="border-t border-line px-2 pb-2 pt-3" data-testid="todo">
-    <h2 class="flex items-center pb-1 pl-5 pr-2.5 text-[11px] font-semibold uppercase tracking-wider text-dim" data-testid="todo-heading">
+  <!-- --todo-row is the height of one step (taller on phones); the list is
+       at most TODO_ROWS of them and snaps to rows. -->
+  <section v-if="visible" class="border-t border-line px-2 pb-2 pt-2.5 [--todo-row:28px] max-md:[--todo-row:36px]" data-testid="todo">
+    <h2 class="flex h-6 items-center pl-5 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim" data-testid="todo-heading">
       <span class="flex-1">{{ t('Todo', '待办') }}</span>
-      <span class="font-mono normal-case tracking-normal tabular-nums">{{ done }}/{{ plan.length }}</span>
+      <span class="font-normal normal-case tracking-normal tabular-nums">{{ done }}/{{ plan.length }}</span>
     </h2>
-    <ol class="max-h-[30vh] space-y-px overflow-y-auto">
-      <li v-for="(s, i) in plan" :key="s.id || i" @mouseenter="enter(i)" @mouseleave="leave">
+    <ol ref="list" class="snap-y snap-mandatory overflow-y-auto overscroll-contain" :style="{ maxHeight }" data-testid="todo-list">
+      <li v-for="(s, i) in plan" :key="s.id || i" class="snap-start" @mouseenter="enter(i)" @mouseleave="leave">
         <Popover :open="shown === i" placement="top" width="18rem" @update:open="(o: boolean) => setOpen(i, o)">
           <template #trigger>
             <button
-              class="relative flex h-7 w-full min-w-0 items-center rounded-lg pl-5 pr-2.5 text-left text-[13px] leading-5 hover:bg-hover max-md:h-9"
+              class="relative flex h-[var(--todo-row)] w-full min-w-0 items-center rounded-control pl-5 pr-2.5 text-left text-ui hover:bg-hover"
               :class="shown === i && 'bg-hover'"
               :aria-expanded="shown === i"
               :aria-label="i + 1 + '. ' + s.goal + ' · ' + statusText(s)"
@@ -88,12 +110,12 @@ function statusTone(s: PlanStep): string {
               <span class="min-w-0 flex-1 truncate" :class="stepTone(s.status)" data-testid="todo-goal">{{ i + 1 }}. {{ s.goal }}</span>
             </button>
           </template>
-          <div class="p-3 text-xs" data-testid="todo-detail">
+          <div class="p-3 text-meta" data-testid="todo-detail">
             <div class="flex items-center gap-2 pb-1.5">
               <span class="font-mono text-dim">#{{ i + 1 }}</span>
               <span class="font-medium" :class="statusTone(s)">{{ statusText(s) }}</span>
             </div>
-            <p class="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-fg">{{ s.goal }}</p>
+            <p class="whitespace-pre-wrap break-words text-ui text-fg">{{ s.goal }}</p>
           </div>
         </Popover>
       </li>

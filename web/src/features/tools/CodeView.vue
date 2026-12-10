@@ -32,7 +32,7 @@ const numbers = computed(() => {
 </script>
 
 <template>
-  <div class="flex min-w-0 overflow-auto font-mono text-xs leading-5" :style="maxHeight ? { maxHeight } : undefined" data-testid="code-view">
+  <div class="flex min-w-0 overflow-auto font-mono text-mono" :style="maxHeight ? { maxHeight } : undefined" data-testid="code-view">
     <pre
       v-if="numbers"
       class="sticky left-0 shrink-0 select-none border-r border-line bg-code py-2 pr-2 pl-3 text-right text-dim tabular-nums"

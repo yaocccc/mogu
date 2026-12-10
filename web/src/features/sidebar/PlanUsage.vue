@@ -13,7 +13,9 @@ import { RING_RADIUS, RING_SIZE, ringDash } from './history'
  * without any the block is hidden. When the footer is narrow, the plans
  * that do not fit collapse into one "+N" ring. Hover (about 200 ms) or tap
  * shows the details of every plan: full name, share, a thin bar and the
- * reset countdown on the daemon's clock (left out when unknown).
+ * reset countdown on the daemon's clock (left out when unknown). The rings
+ * are quiet (the neutral meter color) until a plan runs low: warning at 25%
+ * left or less, danger at 10% or less.
  */
 const props = withDefaults(defineProps<{ max?: number }>(), { max: 6 })
 const quotas = computed(() => knownQuotas(daemon.usage))
@@ -58,7 +60,7 @@ function tap() {
 
 function stroke(remaining: number): string {
   const l = quotaTone(remaining)
-  return l === 'danger' ? 'stroke-danger' : l === 'warning' ? 'stroke-warning' : 'stroke-accent'
+  return l === 'danger' ? 'stroke-danger' : l === 'warning' ? 'stroke-warning' : 'stroke-meter'
 }
 function tone(remaining: number): string {
   const l = quotaTone(remaining)
@@ -70,7 +72,7 @@ function label(remaining: number): string {
 }
 function bar(remaining: number): string {
   const l = quotaTone(remaining)
-  return l === 'danger' ? 'bg-danger' : l === 'warning' ? 'bg-warning' : 'bg-accent'
+  return l === 'danger' ? 'bg-danger' : l === 'warning' ? 'bg-warning' : 'bg-meter'
 }
 const pct = (v: number) => Math.round(v) + '%'
 const summary = computed(() => t('Plan usage', '套餐用量') + ': ' + quotas.value.map((q) => q.label + ' ' + pct(q.remaining)).join(', '))
@@ -82,7 +84,7 @@ const c = RING_SIZE / 2
     <Popover v-model:open="open" placement="top" align="end" width="16rem">
       <template #trigger>
         <button
-          class="flex items-center gap-1 rounded-lg p-0.5 hover:bg-hover"
+          class="flex items-center gap-1 rounded-control p-0.5 hover:bg-hover"
           :class="open && 'bg-hover'"
           :aria-expanded="open"
           :aria-label="summary"
@@ -97,7 +99,7 @@ const c = RING_SIZE / 2
             :data-tone="quotaTone(q.remaining) || 'ok'"
           >
             <svg :viewBox="`0 0 ${RING_SIZE} ${RING_SIZE}`" class="absolute inset-0 h-full w-full -rotate-90" aria-hidden="true">
-              <circle :cx="c" :cy="c" :r="RING_RADIUS" fill="none" class="stroke-line" stroke-width="2.5" />
+              <circle :cx="c" :cy="c" :r="RING_RADIUS" fill="none" class="stroke-meter-track" stroke-width="2.5" />
               <circle
                 v-if="q.remaining >= 0.5"
                 :cx="c"
@@ -118,7 +120,7 @@ const c = RING_SIZE / 2
           </span>
           <span
             v-if="hidden > 0"
-            class="flex shrink-0 items-center justify-center rounded-full border-[2.5px] border-line text-[9.5px] font-semibold leading-none text-muted"
+            class="flex shrink-0 items-center justify-center rounded-full border-[2.5px] border-meter-track text-[9.5px] font-semibold leading-none text-muted"
             :style="{ width: RING_SIZE + 'px', height: RING_SIZE + 'px' }"
             data-testid="plan-ring-more"
             >+{{ hidden }}</span
@@ -126,17 +128,17 @@ const c = RING_SIZE / 2
         </button>
       </template>
       <div class="p-3" data-testid="plan-usage-detail">
-        <h3 class="pb-2.5 text-[11px] font-semibold uppercase tracking-wider text-dim">{{ t('Plan usage · remaining', '套餐用量 · 剩余') }}</h3>
+        <h3 class="pb-2.5 text-caption font-semibold uppercase tracking-wider text-dim">{{ t('Plan usage · remaining', '套餐用量 · 剩余') }}</h3>
         <ul class="space-y-3">
-          <li v-for="q in quotas" :key="q.label" class="text-xs">
+          <li v-for="q in quotas" :key="q.label" class="text-meta">
             <div class="flex items-baseline gap-2">
               <span class="min-w-0 flex-1 truncate text-fg">{{ q.label }}</span>
               <span class="font-mono font-medium tabular-nums" :class="tone(q.remaining)">{{ pct(q.remaining) }}</span>
             </div>
-            <div class="mt-1.5 h-1 overflow-hidden rounded-full bg-hover">
+            <div class="mt-1.5 h-1 overflow-hidden rounded-full bg-meter-track">
               <div class="h-full rounded-full" :class="bar(q.remaining)" :style="{ width: q.remaining + '%' }" />
             </div>
-            <div v-if="quotaCountdown(q.resetAt, now)" class="mt-1 text-[11px] text-dim">
+            <div v-if="quotaCountdown(q.resetAt, now)" class="mt-1 text-caption text-dim">
               {{ t('Resets in', '重置倒计时') }} <span class="font-mono tabular-nums">{{ quotaCountdown(q.resetAt, now) }}</span>
             </div>
           </li>
