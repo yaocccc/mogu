@@ -10,7 +10,7 @@ import { contextLevel, gitChanges } from './status'
 
 /**
  * The status line under the input box: the environment of the session on the
- * left (context use behind a layers icon, the Git branch and its changes, then any
+ * left (context use behind its icon, the Git branch and its changes, then any
  * extension widgets of region composer.footer), keyboard hints on the right.
  * It holds no controls; those stay inside the box.
  */
@@ -70,7 +70,7 @@ const hint = computed(() => {
           data-testid="footer-ctx"
           :data-level="ctx.level"
         >
-          <Icon name="layers" :size="12" class="shrink-0" />
+          <Icon name="context" :size="12" class="shrink-0" />
           <span>{{ ctx.pct }}</span>
           <span class="hidden text-dim sm:inline">{{ ctx.used }}</span>
         </span>
