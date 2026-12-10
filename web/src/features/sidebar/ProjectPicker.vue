@@ -127,7 +127,9 @@ function pickDir(d: string) {
 </script>
 
 <template>
-  <div ref="root">
+  <!-- The list floats over the sidebar below the header: opening it never
+       pushes the sessions down. -->
+  <div ref="root" class="relative">
     <div class="flex h-12 items-center border-b border-line px-2">
       <button
         v-if="needsSetup"
@@ -168,7 +170,7 @@ function pickDir(d: string) {
       tabindex="-1"
       role="listbox"
       :aria-label="t('Projects', '项目')"
-      class="mx-2 mt-2 max-h-[55vh] overflow-y-auto rounded-xl border border-line bg-surface py-1 outline-none"
+      class="absolute inset-x-2 top-full z-30 mt-1 max-h-[55vh] overflow-y-auto rounded-xl border border-line bg-elevated py-1 shadow-pop outline-none"
       data-testid="project-list"
       @keydown="onKey"
     >

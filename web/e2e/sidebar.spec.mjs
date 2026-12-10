@@ -117,7 +117,12 @@ async function ensureProjects(page) {
     await form.waitFor({ state: 'detached' })
     await waitLabel(page, 'proj')
   }
+  // The project list floats over the sidebar: opening it moves nothing below.
+  const newTop = () => page.getByTestId('new-session').evaluate((el) => el.getBoundingClientRect().top)
+  const topBefore = await newTop()
   await page.getByTestId('project-button').click()
+  await page.getByTestId('project-list').waitFor()
+  assert.equal(await newTop(), topBefore, 'opening the project list pushed the sidebar down')
   const hasAlpha = await page.getByTestId('project-row').filter({ hasText: 'alpha' }).count()
   if (!hasAlpha) {
     await page.getByTestId('project-add').click()
