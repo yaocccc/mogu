@@ -91,7 +91,7 @@ Call `daemon.info` first and compare `protocol` with the version you implement (
 
 - `sessions.live`: sessions that are running on the daemon now (they have an agent process).
 - `sessions.list` `{"cwd":"...","limit":N}`: session history on disk, newest first; both fields optional.
-- `projects.list`: named project directories; `sessions.dirs`: recently used directories.
+- `projects.list`: named project directories, pinned projects first, then most recently used first (`lastUsed` descending; equal values keep the stored order). Every `projects.*` reply and `projects.changed` uses this order; it is only the order of the list sent, not of the stored file. `sessions.dirs`: recently used directories.
 
 Global events keep these lists fresh without polling: `sessions.live` (full replacement), `sessions.changed` (history changed; call `sessions.list` again) and `projects.changed` (full replacement).
 

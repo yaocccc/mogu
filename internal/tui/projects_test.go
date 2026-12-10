@@ -2,8 +2,11 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -222,4 +225,185 @@ func TestProjectDropdownFitsSmallScreens(t *testing.T) {
 		checkGeometry(t, m, s[0], s[1])
 	}
 	_ = tea.Quit
+}
+
+// methods drains the requests the daemon has seen so far.
+func methods(d *fakeDaemon) []string {
+	var out []string
+	for {
+		select {
+		case f := <-d.requests:
+			out = append(out, f.Method)
+		case <-time.After(60 * time.Millisecond):
+			return out
+		}
+	}
+}
+
+func TestWorkspaceProjectMatching(t *testing.T) {
+	projects := []proto.Project{
+		{Name: "root", Cwd: "/", LastUsed: 9},
+		{Name: "app", Cwd: "/srv/app/", LastUsed: 1},
+		{Name: "apple", Cwd: "/srv/apple", LastUsed: 5},
+		{Name: "app-new", Cwd: "/srv/app", LastUsed: 4},
+		{Name: "app-tie", Cwd: "/srv/app", LastUsed: 4},
+		{Name: "pkg", Cwd: "/srv/app/pkg", LastUsed: 2},
+		{Name: "relative", Cwd: "srv/app", LastUsed: 99},
+		{Name: "blank", LastUsed: 99},
+	}
+	name := func(i int) string {
+		if i < 0 {
+			return ""
+		}
+		return projects[i].Name
+	}
+	for dir, want := range map[string]string{
+		"/srv/app":            "app-new", // same directory: most recent, a tie keeps list order
+		"/srv/app/pkg/x/../y": "pkg",     // deepest ancestor, after cleaning
+		"/srv/app/cmd":        "app-new",
+		"/srv/apple/x":        "apple", // whole components: not app
+		"/srv/applesauce":     "root",  // only the root contains it
+		"/":                   "root",
+		"srv/app/x":           "relative",
+		"":                    "",
+	} {
+		if got := name(workspaceProject(projects, dir)); got != want {
+			t.Errorf("%q: got %q, want %q", dir, got, want)
+		}
+	}
+	if got := name(workspaceProject(projects[1:6], "/home/u")); got != "" {
+		t.Errorf("no ancestor: got %q", got)
+	}
+	// The local hint wins over the launch directory; then the most recent.
+	if i, local := preferredProject(projects[1:6], "/srv/apple/a", "/srv/app"); !local || name(i+1) != "apple" {
+		t.Fatal(name(i+1), local)
+	}
+	if i, local := preferredProject(projects[1:6], "/elsewhere", "/nowhere"); local || name(i+1) != "apple" {
+		t.Fatal(name(i+1), local)
+	}
+}
+
+// Starting in a project's subdirectory selects it for this client only.
+func TestStartupSelectsWorkspaceProjectWithoutUse(t *testing.T) {
+	m, d := wideFixture(t)
+	m.launchCwd, m.opts.Cwd, m.cur.cwd = "/srv/app/pkg", "/srv/app/pkg", "/srv/app/pkg"
+	projectDaemon(d, []proto.Project{{Name: "other", Cwd: "/other", LastUsed: 9}, {Name: "srv", Cwd: "/srv", LastUsed: 8}, {Name: "app", Cwd: "/srv/app", LastUsed: 1}})
+	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
+	if m.selected.Name != "app" || m.opts.Cwd != "/srv/app" || m.cur.cwd != "/srv/app" || m.form != nil {
+		t.Fatalf("selected %+v cwd %s", m.selected, m.opts.Cwd)
+	}
+	if got := methods(d); slices.Contains(got, proto.MethodProjectsUse) {
+		t.Fatalf("startup told other clients: %v", got)
+	}
+	mustContain(t, m, "󰉖 app")
+	// Another client using a project reorders the list; this client keeps
+	// its own selection and says nothing.
+	drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: []proto.Project{{Name: "other", Cwd: "/other", LastUsed: 10}, {Name: "app", Cwd: "/srv/app", LastUsed: 1}, {Name: "srv", Cwd: "/srv", LastUsed: 8}}}))
+	if m.selected.Name != "app" || m.opts.Cwd != "/srv/app" {
+		t.Fatal(m.selected)
+	}
+	noRequest(t, d)
+}
+
+// With a daemon address, the client's own directory is tried first, then
+// the daemon's default directory; an unknown local path is never offered.
+func TestStartupWithAddressPrefersLocalWorkspace(t *testing.T) {
+	for _, tc := range []struct{ local, want, cwd string }{
+		{"/home/u/work/x", "work", "/home/u/work"},
+		{"/home/u/elsewhere", "project", "/project"},
+	} {
+		m, d := wideFixture(t)
+		m.localCwd = tc.local // m.launchCwd is the daemon default, /project
+		projectDaemon(d, []proto.Project{{Name: "project", Cwd: "/project", LastUsed: 5}, {Name: "work", Cwd: "/home/u/work", LastUsed: 1}})
+		drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
+		if m.selected.Name != tc.want || m.opts.Cwd != tc.cwd || slices.Contains(methods(d), proto.MethodProjectsUse) {
+			t.Fatalf("%s: selected %+v cwd %s", tc.local, m.selected, m.opts.Cwd)
+		}
+	}
+	m, d := wideFixture(t)
+	m.localCwd = "/home/u/laptop-only"
+	projectDaemon(d, []proto.Project{{Name: "work", Cwd: "/home/u/work"}})
+	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
+	if m.form == nil || !m.form.startup || m.form.path.Value() != "/project" || m.form.name.Value() != "project" {
+		t.Fatal("the setup form must offer the daemon's directory, not the local one")
+	}
+}
+
+// --continue waits for the first project list: the project may move.
+func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
+	for _, tc := range []struct{ launch, want string }{{"/project", "/project/a.jsonl"}, {"/project/sub", "/project/a.jsonl"}} {
+		m, d := wideFixture(t)
+		m.opts.Continue = true
+		m.launchCwd, m.opts.Cwd, m.cur.cwd = tc.launch, tc.launch, tc.launch
+		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+			var p proto.SessionsListParams
+			_ = json.Unmarshal(f.Params, &p)
+			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{File: p.Cwd + "/a.jsonl", Cwd: p.Cwd, Name: "a"}}}, nil
+		})
+		drain(t, m, m.history())
+		if !m.startup || m.cur.file != "" || slices.Contains(methods(d), proto.MethodSessionOpen) {
+			t.Fatal("opened a session before the project was known")
+		}
+		projectDaemon(d, []proto.Project{{Name: "project", Cwd: "/project"}})
+		drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
+		var open proto.SessionOpenParams
+		expect(t, d, proto.MethodSessionOpen, &open)
+		if m.startup || open.File != tc.want {
+			t.Fatalf("%s: opened %q", tc.launch, open.File)
+		}
+	}
+}
+
+// A reordered or edited list keeps the dropdown on the same rows.
+func TestProjectPickerKeepsRowsAcrossReorder(t *testing.T) {
+	m, d := wideFixture(t)
+	list := projectDaemon(d, []proto.Project{{Name: "project", Cwd: "/project", LastUsed: 3}, {Name: "beta", Cwd: "/b", LastUsed: 2}, {Name: "gamma", Cwd: "/g", LastUsed: 1}})
+	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
+	drain(t, m, m.openProjectPicker())
+	m.picker.selected, m.picker.more = 1, 2 // beta highlighted, gamma's ⋯ open
+	reorder := func(p ...proto.Project) {
+		drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: p}))
+	}
+	reorder(proto.Project{Name: "gamma", Cwd: "/g"}, proto.Project{Name: "beta", Cwd: "/b"}, proto.Project{Name: "project", Cwd: "/project"})
+	if m.picker.selected != 1 || m.picker.more != 0 {
+		t.Fatalf("rows moved: %+v", *m.picker)
+	}
+	reorder(proto.Project{Name: "beta", Cwd: "/b"}, proto.Project{Name: "gamma", Cwd: "/g"}, proto.Project{Name: "project", Cwd: "/project"})
+	if m.picker.selected != 0 || m.picker.more != 1 {
+		t.Fatalf("rows moved: %+v", *m.picker)
+	}
+	// The ⋯ action acts on gamma, wherever it now is.
+	*list = m.projects
+	press(t, m, key(tea.KeyEnter))
+	var pin proto.ProjectPinParams
+	expect(t, d, proto.MethodProjectsPin, &pin)
+	if pin.Name != "gamma" || !pin.Pinned {
+		t.Fatal(pin)
+	}
+	// The Add row stays the Add row; a deleted highlight falls back in range.
+	m.picker.selected = len(m.projects)
+	reorder(proto.Project{Name: "project", Cwd: "/project"}, proto.Project{Name: "gamma", Cwd: "/g"})
+	if m.picker.selected != 2 {
+		t.Fatal(m.picker.selected)
+	}
+	m.picker.selected = 1
+	reorder(proto.Project{Name: "project", Cwd: "/project"})
+	if m.picker.selected != 1 || m.picker.more != -1 {
+		t.Fatalf("%+v", *m.picker)
+	}
+	// Many projects: the highlight stays inside the visible window.
+	var many []proto.Project
+	for i := range 20 {
+		many = append(many, proto.Project{Name: fmt.Sprintf("p%02d", i), Cwd: fmt.Sprintf("/p/%02d", i)})
+	}
+	reorder(many...)
+	m.picker.selected = 15
+	reorder(append([]proto.Project{many[15]}, append(many[:15:15], many[16:]...)...)...)
+	if b := m.pickerBox(); m.picker.selected != 0 || b.start != 0 {
+		t.Fatalf("%d %+v", m.picker.selected, b)
+	}
+	reorder(append(append(many[:15:15], many[16:]...), many[15])...)
+	if b := m.pickerBox(); m.picker.selected != 19 || 19 < b.start || 19 >= b.start+b.count {
+		t.Fatalf("%d %+v", m.picker.selected, b)
+	}
 }

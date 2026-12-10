@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,7 +58,8 @@ func TestProjectsInStateDir(t *testing.T) {
 	r = proto.ProjectsResult{}
 	a.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Name: "  Gamma ", Cwd: "~/gamma/"}, &r)
 	gamma := proto.Project{Name: "Gamma", Cwd: filepath.Join(home, "gamma"), LastUsed: 8}
-	if len(r.Projects) != 3 || r.Projects[2] != gamma {
+	// Replies are sorted: pinned first, then most recently used.
+	if len(r.Projects) != 3 || r.Projects[1] != gamma || r.Projects[0].Name != "Alpha" {
 		t.Fatalf("add: %+v", r.Projects)
 	}
 	for !hasEvent(b.events, proto.EventProjectsChanged) {
@@ -84,7 +86,8 @@ func TestProjectsInStateDir(t *testing.T) {
 	gref.Name = "Gamma 2"
 	r = proto.ProjectsResult{}
 	a.call(proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: gref, Pinned: true}, &r)
-	if names := []string{r.Projects[0].Name, r.Projects[1].Name, r.Projects[2].Name}; !reflect.DeepEqual(names, []string{"Alpha", "Gamma 2", "Beta"}) || !r.Projects[1].Pinned {
+	// Gamma 2 (used at 8) now sorts before Alpha (3) among the pinned.
+	if names := []string{r.Projects[0].Name, r.Projects[1].Name, r.Projects[2].Name}; !reflect.DeepEqual(names, []string{"Gamma 2", "Alpha", "Beta"}) || !r.Projects[0].Pinned {
 		t.Fatalf("pin moves across the pinned boundary: %+v", r.Projects)
 	}
 	r = proto.ProjectsResult{}
@@ -127,6 +130,127 @@ func TestProjectsInStateDir(t *testing.T) {
 	}
 	if _, err := os.Stat(decoy + ".lock"); !os.IsNotExist(err) {
 		t.Fatal("lock taken beside the decoy: ", err)
+	}
+}
+
+// Every reply and projects.changed use one stable order (pinned first, then
+// LastUsed descending, ties in file order) while projects.json keeps its own.
+func TestProjectsSortedByRecentUse(t *testing.T) {
+	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = filepath.Join(c.Cwd, "state") })
+	path := filepath.Join(f.root, "state", "projects.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	seed := []fileProject{
+		{Name: "Zero1", Cwd: "/z1"},
+		{Name: "Old", Cwd: "/old", LastUsed: 2},
+		{Name: "PinLow", Cwd: "/pl", Pinned: true, LastUsed: 1},
+		{Name: "Zero2", Cwd: "/z2"},
+		{Name: "TieA", Cwd: "/ta", LastUsed: 5},
+		{Name: "PinHigh", Cwd: "/ph", Pinned: true, LastUsed: 6},
+		{Name: "TieB", Cwd: "/tb", LastUsed: 5},
+	}
+	raw, _ := json.MarshalIndent(seed, "", "  ")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	names := func(ps []proto.Project) []string {
+		out := make([]string, len(ps))
+		for i, p := range ps {
+			out[i] = p.Name
+		}
+		return out
+	}
+	onDisk := func() []fileProject {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back []fileProject
+		if err = json.Unmarshal(data, &back); err != nil {
+			t.Fatal(err)
+		}
+		return back
+	}
+	lastPushed := func(c *wire, want int) proto.ProjectsResult {
+		t.Helper()
+		for {
+			var got proto.ProjectsResult
+			n := 0
+			for _, ev := range c.events {
+				if ev.Event == proto.EventProjectsChanged {
+					n++
+					got = proto.ProjectsResult{}
+					_ = json.Unmarshal(ev.Data, &got)
+				}
+			}
+			if n >= want {
+				return got
+			}
+			c.read()
+		}
+	}
+	a, b := f.connect(t), f.connect(t)
+	b.call(proto.MethodDaemonInfo, nil, nil)
+	var r proto.ProjectsResult
+	a.call(proto.MethodProjectsList, nil, &r)
+	want := []string{"PinHigh", "PinLow", "TieA", "TieB", "Old", "Zero1", "Zero2"}
+	if got := names(r.Projects); !reflect.DeepEqual(got, want) {
+		t.Fatalf("list order %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(onDisk(), seed) {
+		t.Fatal("listing changed the file")
+	}
+
+	// use: the project moves to the front of its group in both clients;
+	// only its LastUsed changes on disk, not the file's order.
+	r = proto.ProjectsResult{}
+	a.call(proto.MethodProjectsUse, proto.ProjectRef{Name: "Zero2", Cwd: "/z2"}, &r)
+	want = []string{"PinHigh", "PinLow", "Zero2", "TieA", "TieB", "Old", "Zero1"}
+	if got := names(r.Projects); !reflect.DeepEqual(got, want) || r.Projects[2].LastUsed != 7 {
+		t.Fatalf("use order %v, want %v (%+v)", got, want, r.Projects)
+	}
+	if pushed := lastPushed(b, 1); !reflect.DeepEqual(pushed, r) {
+		t.Fatalf("other client got %v", names(pushed.Projects))
+	}
+	disk := slices.Clone(seed)
+	disk[3].LastUsed = 7
+	if !reflect.DeepEqual(onDisk(), disk) {
+		t.Fatalf("use reordered the file: %+v", onDisk())
+	}
+
+	// use on a pinned project keeps the pinned group first.
+	r = proto.ProjectsResult{}
+	a.call(proto.MethodProjectsUse, proto.ProjectRef{Name: "PinLow", Cwd: "/pl"}, &r)
+	want = []string{"PinLow", "PinHigh", "Zero2", "TieA", "TieB", "Old", "Zero1"}
+	if got := names(r.Projects); !reflect.DeepEqual(got, want) {
+		t.Fatalf("pinned use order %v, want %v", got, want)
+	}
+	if pushed := lastPushed(b, 2); !reflect.DeepEqual(pushed, r) {
+		t.Fatalf("other client got %v", names(pushed.Projects))
+	}
+
+	// pin: an unpinned project joins the pinned group by its LastUsed.
+	r = proto.ProjectsResult{}
+	a.call(proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Name: "Old", Cwd: "/old"}, Pinned: true}, &r)
+	want = []string{"PinLow", "PinHigh", "Old", "Zero2", "TieA", "TieB", "Zero1"}
+	if got := names(r.Projects); !reflect.DeepEqual(got, want) {
+		t.Fatalf("pin order %v, want %v", got, want)
+	}
+	// unpin: back among the unpinned, by LastUsed.
+	r = proto.ProjectsResult{}
+	a.call(proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Name: "PinHigh", Cwd: "/ph"}, Pinned: false}, &r)
+	want = []string{"PinLow", "Old", "Zero2", "PinHigh", "TieA", "TieB", "Zero1"}
+	if got := names(r.Projects); !reflect.DeepEqual(got, want) {
+		t.Fatalf("unpin order %v, want %v", got, want)
+	}
+	if pushed := lastPushed(b, 4); !reflect.DeepEqual(pushed, r) {
+		t.Fatalf("other client got %v", names(pushed.Projects))
+	}
+	var list proto.ProjectsResult
+	b.call(proto.MethodProjectsList, nil, &list)
+	if !reflect.DeepEqual(list, r) {
+		t.Fatalf("list after edits %v, reply %v", names(list.Projects), names(r.Projects))
 	}
 }
 

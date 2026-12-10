@@ -80,28 +80,126 @@ func (m *Model) projectIndex() int {
 	})
 }
 
-// preferredProject is pi-goui's PreferredProject: the launch directory
-// first, then the most recent (ties favour the last entry). -1 when empty.
-func preferredProject(projects []proto.Project, cwd string) (int, bool) {
-	best, local := -1, false
+// workspaceProject is the project containing dir: the same directory, else
+// its deepest ancestor. Paths are compared lexically by whole components
+// (/a/foo never contains /a/foobar); nothing is resolved on either host.
+// Projects of the same directory go by most recent use, then list order.
+// -1 when none contains dir.
+func workspaceProject(projects []proto.Project, dir string) int {
+	if dir == "" {
+		return -1
+	}
+	dir = filepath.Clean(dir)
+	best, depth := -1, -1
 	for i, p := range projects {
-		match := filepath.Clean(p.Cwd) == filepath.Clean(cwd)
-		if best < 0 || (match && !local) || (match == local && p.LastUsed >= projects[best].LastUsed) {
-			best, local = i, match
+		if p.Cwd == "" {
+			continue
+		}
+		root := filepath.Clean(p.Cwd)
+		if !pathWithin(dir, root) {
+			continue
+		}
+		if len(root) > depth || len(root) == depth && p.LastUsed > projects[best].LastUsed {
+			best, depth = i, len(root)
 		}
 	}
-	return best, local
+	return best
+}
+
+// pathWithin reports whether the clean path dir is root or below it.
+func pathWithin(dir, root string) bool {
+	if dir == root {
+		return true
+	}
+	if filepath.IsAbs(dir) != filepath.IsAbs(root) || root == "." {
+		return false
+	}
+	if !strings.HasSuffix(root, string(filepath.Separator)) {
+		root += string(filepath.Separator)
+	}
+	return strings.HasPrefix(dir, root)
+}
+
+// preferredProject picks the project for the first of dirs that one
+// contains (workspaceProject), else the most recently used (ties keep list
+// order); local reports a workspace match. -1 when the list is empty.
+func preferredProject(projects []proto.Project, dirs ...string) (int, bool) {
+	for _, dir := range dirs {
+		if i := workspaceProject(projects, dir); i >= 0 {
+			return i, true
+		}
+	}
+	best := -1
+	for i, p := range projects {
+		if best < 0 || p.LastUsed > projects[best].LastUsed {
+			best = i
+		}
+	}
+	return best, false
+}
+
+// launchDirs are the directories a starting client looks for in the list:
+// the client's own working directory when it talks to a daemon by address
+// without --cwd, then the launch directory (--cwd, the local working
+// directory, or the daemon's default).
+func (m *Model) launchDirs() []string {
+	if m.localCwd != "" && m.localCwd != m.launchCwd {
+		return []string{m.localCwd, m.launchCwd}
+	}
+	return []string{m.launchCwd}
+}
+
+// pickerRef identifies the dropdown row: a project, or the Add row.
+type pickerRef struct {
+	ref proto.ProjectRef
+	add bool
+	ok  bool
+}
+
+func (m *Model) pickerRef(i int) pickerRef {
+	switch {
+	case i == len(m.projects):
+		return pickerRef{add: true, ok: true}
+	case i >= 0 && i < len(m.projects):
+		return pickerRef{ref: refOf(m.projects[i]), ok: true}
+	}
+	return pickerRef{}
+}
+
+// pickerIndex finds r in the current list, or -1.
+func (m *Model) pickerIndex(r pickerRef) int {
+	switch {
+	case !r.ok:
+		return -1
+	case r.add:
+		return len(m.projects)
+	}
+	return slices.IndexFunc(m.projects, func(p proto.Project) bool {
+		return p.Name == r.ref.Name && filepath.Clean(p.Cwd) == filepath.Clean(r.ref.Cwd)
+	})
 }
 
 // projectsReady applies a new list (response or projects.changed), keeping
 // the selection by name and directory.
 func (m *Model) projectsReady(v proto.ProjectsResult) tea.Cmd {
 	m.projectsKnown = true
+	var selected, more pickerRef
+	if d := m.picker; d != nil {
+		selected, more = m.pickerRef(d.selected), m.pickerRef(d.more)
+	}
 	m.projects = v.Projects
-	if m.picker != nil {
-		m.picker.selected = min(m.picker.selected, len(m.projects))
-		if m.picker.more >= len(m.projects) {
-			m.picker.more = -1
+	if d := m.picker; d != nil {
+		// The list may be reordered or edited: keep the highlighted row and
+		// the ⋯ menu on the same project, never on whatever took its place.
+		if i := m.pickerIndex(selected); i >= 0 {
+			d.selected = i
+		} else {
+			d.selected = min(max(0, d.selected), len(m.projects))
+		}
+		if i := m.pickerIndex(more); i >= 0 && !more.add {
+			d.more = i
+		} else {
+			d.more = -1
 		}
 	}
 	if m.selected.Cwd != "" && m.projectIndex() < 0 {
@@ -124,13 +222,18 @@ func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
 			return cmd
 		}
 		m.askedSetup = true
-		i, local := preferredProject(m.projects, m.launchCwd)
-		if local {
+		// Select the project of this client's workspace for this client only:
+		// no projects.use, so other clients and the shared order are kept.
+		if i, local := preferredProject(m.projects, m.launchDirs()...); local {
 			m.selected = refOf(m.projects[i])
-			return tea.Batch(cmd, m.setProject(m.projects[i].Cwd))
+			if switched := m.setProject(m.projects[i].Cwd); switched != nil {
+				return tea.Batch(cmd, switched)
+			}
+			return tea.Batch(cmd, m.settleStartup())
 		}
 		// pi-goui asks to name a project for an unknown launch directory.
 		m.openProjectForm(true, nil)
+		return tea.Batch(cmd, m.settleStartup())
 	case actProjectAdd:
 		m.form = nil
 		ref := proto.ProjectRef{Name: r.draft, Cwd: r.cwd}
@@ -153,7 +256,7 @@ func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
 		}
 	case actProjectDelete:
 		if m.selected.Cwd == "" || m.projectIndex() < 0 {
-			if i, _ := preferredProject(m.projects, m.launchCwd); i >= 0 {
+			if i, _ := preferredProject(m.projects, m.launchDirs()...); i >= 0 {
 				return tea.Batch(cmd, m.switchProject(refOf(m.projects[i])))
 			}
 		}
@@ -162,9 +265,10 @@ func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
 }
 
 // projectsUnsupported: an older daemon. The directory alone is the project.
-func (m *Model) projectsUnsupported(e *proto.Error) {
+func (m *Model) projectsUnsupported(e *proto.Error) tea.Cmd {
 	m.projectsKnown = false
 	m.askedSetup = true
+	return m.settleStartup()
 }
 
 func (m *Model) projectsFailed(r request, e *proto.Error) tea.Cmd {

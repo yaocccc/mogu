@@ -56,6 +56,11 @@ type Options struct {
 	// layout and welcome text (tui.json); nil means the defaults.
 	Dashboard        config.DashboardLayout
 	DashboardWelcome *string
+	// LocalCwd is the client's own working directory when it talks to a
+	// daemon by address without --cwd. It is only a hint: a registered
+	// project containing it is selected; it is never used as a directory
+	// on the daemon host otherwise.
+	LocalCwd string
 	// LinkClick is what clicking a file or link in a message does:
 	// config.LinkClickOpen (also the empty value) or config.LinkClickCopy.
 	LinkClick string
@@ -89,7 +94,8 @@ type Model struct {
 	projects      []proto.Project
 	selected      proto.ProjectRef // zero: none selected
 	projectsKnown bool             // the daemon answered projects.list
-	launchCwd     string
+	launchCwd     string           // --cwd, the local working directory or the daemon's default
+	localCwd      string           // Options.LocalCwd: only a hint to find a project
 	picker        *projectPicker
 	form          *projectForm
 	askedSetup    bool
@@ -142,9 +148,12 @@ type Model struct {
 	generation, historyVersion, popupVersion uint64
 	forkVersion                              uint64 // last session.fork request (fork.go)
 	startup                                  bool
-	frame                                    int
-	ticking                                  bool
-	lastClear                                time.Time
+	// startupHistory: the startup history arrived before the first project
+	// list and waits for it (continueStartup).
+	startupHistory bool
+	frame          int
+	ticking        bool
+	lastClear      time.Time
 	// manualPump: tests feed connection events themselves.
 	manualPump bool
 }
@@ -154,7 +163,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 		opts.ThemeName = config.DefaultThemeName
 	}
 	m := &Model{
-		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd,
+		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd, localCwd: opts.LocalCwd,
 		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
 		startup: true, retry: 250 * time.Millisecond, tools: toolviews.New(),
 	}

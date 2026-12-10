@@ -91,6 +91,11 @@ func run(args []string, out, stderr io.Writer) error {
 			}
 		} else {
 			opts.Cwd = info.DefaultCwd
+			// The daemon may be on this machine: a registered project
+			// containing our directory is preferred to its default.
+			if wd, werr := os.Getwd(); werr == nil {
+				opts.LocalCwd = wd
+			}
 		}
 	}
 	opts.Theme, opts.Keys, err = config.Load()

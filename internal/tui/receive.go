@@ -451,14 +451,37 @@ func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
 	m.recent = l.Sessions
 	m.choice = min(m.choice, len(m.picks())-1)
 	if m.startup {
-		m.startup = false
-		if m.opts.Continue {
-			if len(l.Sessions) > 0 {
-				s := l.Sessions[0]
-				return m.openRecent(recentTarget{file: s.File, cwd: s.Cwd})
-			}
-			m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
+		if !m.askedSetup {
+			// The project may still move to this client's workspace; decide
+			// once the list has answered (settleStartup).
+			m.startupHistory = true
+			return nil
 		}
+		return m.continueStartup()
+	}
+	return nil
+}
+
+// continueStartup ends startup on the current project's history: with
+// --continue it opens the most recent session.
+func (m *Model) continueStartup() tea.Cmd {
+	m.startup, m.startupHistory = false, false
+	if !m.opts.Continue {
+		return nil
+	}
+	if len(m.recent) > 0 {
+		s := m.recent[0]
+		return m.openRecent(recentTarget{file: s.File, cwd: s.Cwd})
+	}
+	m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
+	return nil
+}
+
+// settleStartup runs after the first project list when the directory did
+// not change: a history that arrived meanwhile is the right one.
+func (m *Model) settleStartup() tea.Cmd {
+	if m.startup && m.startupHistory {
+		return m.continueStartup()
 	}
 	return nil
 }
@@ -560,8 +583,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 		return nil
 	case r.method == proto.MethodProjectsList && r.action == "":
-		m.projectsUnsupported(e)
-		return nil
+		return m.projectsUnsupported(e)
 	case strings.HasPrefix(r.method, "projects."):
 		return m.projectsFailed(r, e)
 	case r.method == proto.MethodFSDirs && r.action == actProjectPath:

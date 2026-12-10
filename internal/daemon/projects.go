@@ -145,10 +145,44 @@ func (s *Server) editProjects(edit func([]proto.Project) ([]proto.Project, bool,
 		return nil, err
 	}
 	projects, write, err := edit(projects)
-	if err != nil || !write {
-		return projects, err
+	if err == nil && write {
+		err = writeProjects(path, projects)
 	}
-	return projects, writeProjects(path, projects)
+	if err != nil {
+		return nil, err
+	}
+	// Announce while still holding projectsMu: two edits in this daemon are
+	// then broadcast in the order they were written, never older-last.
+	projects = sortedProjects(projects)
+	s.mu.Lock()
+	s.broadcastLocked(event(proto.EventProjectsChanged, proto.ProjectsResult{Projects: projects}))
+	s.mu.Unlock()
+	return projects, nil
+}
+
+// sortedProjects is the order every reply and projects.changed use: pinned
+// projects first, then most recently used first; equal LastUsed values keep
+// the file's order. It sorts a copy, so projects.json keeps its own order.
+func sortedProjects(projects []proto.Project) []proto.Project {
+	out := slices.Clone(projects)
+	if out == nil {
+		out = []proto.Project{}
+	}
+	slices.SortStableFunc(out, func(a, b proto.Project) int {
+		switch {
+		case a.Pinned != b.Pinned:
+			if a.Pinned {
+				return -1
+			}
+			return 1
+		case a.LastUsed > b.LastUsed:
+			return -1
+		case a.LastUsed < b.LastUsed:
+			return 1
+		}
+		return 0
+	})
+	return out
 }
 
 // touchProject gives index the next LastUsed sequence, as pi-goui does.
@@ -218,7 +252,7 @@ func (s *Server) projects(f proto.Frame) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return proto.ProjectsResult{Projects: projects}, nil
+		return proto.ProjectsResult{Projects: sortedProjects(projects)}, nil
 	case proto.MethodProjectsAdd:
 		var v proto.ProjectAddParams
 		if err = decode(f.Params, &v); err != nil {
@@ -296,9 +330,5 @@ func (s *Server) projects(f proto.Frame) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := proto.ProjectsResult{Projects: projects}
-	s.mu.Lock()
-	s.broadcastLocked(event(proto.EventProjectsChanged, result))
-	s.mu.Unlock()
-	return result, nil
+	return proto.ProjectsResult{Projects: projects}, nil // sorted and announced by editProjects
 }

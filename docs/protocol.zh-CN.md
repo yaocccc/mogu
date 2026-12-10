@@ -91,7 +91,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 - `sessions.live`：daemon 上当前正在运行的会话（有 agent 进程）。
 - `sessions.list` `{"cwd":"...","limit":N}`：磁盘上的会话历史，最新的在前；两个字段都可省略。
-- `projects.list`：命名的项目目录；`sessions.dirs`：最近使用的目录。
+- `projects.list`：命名的项目目录。置顶项目在前，其余按最近使用排在前（`lastUsed` 降序；相同值保持存储顺序）。所有 `projects.*` 回复和 `projects.changed` 都用这个顺序；它只是发送列表的顺序，不改变存储文件中的顺序。`sessions.dirs`：最近使用的目录。
 
 全局事件会让这些列表保持最新，无需轮询：`sessions.live`（整体替换）、`sessions.changed`（历史有变化，重新调用 `sessions.list`）和 `projects.changed`（整体替换）。
 
