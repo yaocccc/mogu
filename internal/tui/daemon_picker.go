@@ -88,7 +88,7 @@ func (m *Model) paintDaemonMore(st *daemonMenu, rows []string, w int) {
 	if st.more < 0 {
 		return
 	}
-	actions := m.daemonActions(st.more)
+	actions := m.daemonActions(st, st.more)
 	x, y, width := st.moreRect(st.more, len(actions))
 	if width == 0 {
 		return
@@ -117,8 +117,8 @@ type daemonHit struct {
 func (m *Model) daemonHitAt(st *daemonMenu, col, row int) daemonHit {
 	h := daemonHit{entry: -1, action: -1}
 	if st.more >= 0 {
-		x, y, width := st.moreRect(st.more, len(m.daemonActions(st.more)))
-		if width > 0 && col >= x && col < x+width && row >= y && row < y+len(m.daemonActions(st.more)) {
+		x, y, width := st.moreRect(st.more, len(m.daemonActions(st, st.more)))
+		if width > 0 && col >= x && col < x+width && row >= y && row < y+len(m.daemonActions(st, st.more)) {
 			h.action = row - y
 			return h
 		}
@@ -191,7 +191,7 @@ func (m *Model) daemonMenuKey(p *popup, st *daemonMenu, ch string) tea.Cmd {
 	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
 	n := st.entries()
 	if st.more >= 0 {
-		actions := len(m.daemonActions(st.more))
+		actions := len(m.daemonActions(st, st.more))
 		switch {
 		case match("tui.select.cancel") || ch == "left":
 			st.more = -1

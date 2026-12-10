@@ -25,8 +25,8 @@ var (
 
 // ProbeDaemon checks once that address is a reachable mogud accepting token
 // and speaking proto.Version. Like Dial it sends only a paired device
-// credential (otherwise ErrNotPaired, nothing sent) to wss:// or loopback
-// ws:// (otherwise ErrDaemonAddress). It uses exactly the given address and token:
+// credential (otherwise ErrNotPaired, nothing sent) to wss://, or ws:// to
+// loopback or a private IPv4 address (otherwise ErrDaemonAddress). It uses exactly the given address and token:
 // never discovery, environment or locally stored credentials, never
 // redirects, fallbacks or retries. The connection is always closed before it
 // returns. Cancelling ctx returns ctx.Err() promptly.

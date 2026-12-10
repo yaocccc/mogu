@@ -1,4 +1,4 @@
-import { AUTH_VERSION, CHECK_RE, PIN_RE, isDeviceCredential, isSecureDaemonURL, pairingURL } from '@/protocol/auth'
+import { AUTH_VERSION, CHECK_RE, PIN_RE, isAllowedDaemonURL, isDeviceCredential, pairingURL } from '@/protocol/auth'
 import type { SocketFactory, SocketLike } from '@/protocol/client'
 
 /**
@@ -7,6 +7,7 @@ import type { SocketFactory, SocketLike } from '@/protocol/client'
  * Links handed out by `mogud --pair`:
  *   - native:  wss://host/ws#pin=1234567 (also ?pin=…, which is never sent)
  *   - Web UI:  https://web.example/path/#daemon=<encoded ws(s) URL>&pin=1234567
+ *              (or http://192.168.1.5:8080/#daemon=ws%3A%2F%2F192.168.1.5%3A8765%2Fws&pin=…)
  * A link only fills in the form; nothing connects before the user confirms
  * the target. The PIN is never stored, logged or put in a URL that is opened.
  */
@@ -98,7 +99,7 @@ export function readPairLink(loc: Location = window.location, history: History =
 // ---- the pairing exchange ----
 
 export type PairFailure =
-  | 'insecure' // not wss://, nor ws:// to loopback
+  | 'insecure' // not ws(s):// this page may use (protocol/auth.ts)
   | 'input' // bad PIN or label
   | 'unreachable' // no pairing socket
   | 'rejected' // wrong or expired PIN, host cancelled, or the connection ended
@@ -252,7 +253,7 @@ export function pairDaemon(opts: PairOptions): Promise<PairResult> {
   })
 }
 
-/** isPairable: the address may receive a PIN (wss://, or ws:// to loopback). */
+/** isPairable: the address may receive a PIN (protocol/auth.ts isAllowedDaemonURL). */
 export function isPairable(url: string): boolean {
-  return isSecureDaemonURL(url)
+  return isAllowedDaemonURL(url)
 }

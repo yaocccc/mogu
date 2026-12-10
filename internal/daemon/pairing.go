@@ -95,32 +95,9 @@ func newPairing(stateDir string) (*pairing, error) {
 		return nil, err
 	}
 	p.path = path
-	st, err := os.Lstat(p.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return p, nil
-	}
-	if err != nil {
+	if err := p.loadDevices(stateDir); err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() || !ownedByUser(st) || st.Mode().Perm()&0077 != 0 || st.Size() > 1<<20 {
-		return nil, errors.New("unsafe paired devices file (require a private regular file)")
-	}
-	data, err := os.ReadFile(p.path)
-	if err != nil {
-		return nil, err
-	}
-	var file struct {
-		Devices []deviceRecord `json:"devices"`
-	}
-	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, errors.New("malformed paired devices file")
-	}
-	for _, d := range file.Devices {
-		if b, err := hex.DecodeString(d.Hash); err != nil || len(b) != sha256.Size || d.ID == "" {
-			return nil, errors.New("malformed paired devices file")
-		}
-	}
-	p.devices = file.Devices
 	return p, nil
 }
 

@@ -1,6 +1,6 @@
 import { MoguError, LocalCodes } from './errors'
 import { Codes, Methods, PROTOCOL_VERSION } from './types'
-import { authProtocols, isDeviceCredential, isSecureDaemonURL } from './auth'
+import { authProtocols, isAllowedDaemonURL, isDeviceCredential } from './auth'
 import type { DaemonInfo, EventPayloads, Frame, MethodResults } from './types'
 
 /** The subset of the browser WebSocket the client uses (tests pass fakes). */
@@ -122,10 +122,11 @@ export class MoguClient {
   /** connect opens the first connection. It rejects (state "failed") if that fails. */
   connect(): Promise<DaemonInfo> {
     if (this.state !== 'idle') return Promise.reject(new MoguError(LocalCodes.NotConnected, 'already started', { local: true }))
-    // Only a paired device credential, and only over a secure transport: a
-    // master token or a remote ws:// address is never sent anywhere.
-    const refused = !isSecureDaemonURL(this.url)
-      ? new MoguError(LocalCodes.Insecure, 'a remote daemon needs wss:// (TLS) or an SSH tunnel to localhost', { local: true })
+    // Only a paired device credential, and only over an allowed transport
+    // (protocol/auth.ts): never a master token, and from an https:// page
+    // never plain ws:// to another computer.
+    const refused = !isAllowedDaemonURL(this.url)
+      ? new MoguError(LocalCodes.Insecure, 'an https:// page needs wss:// (or open Mogu Web over http://)', { local: true })
       : !isDeviceCredential(this.credential)
         ? new MoguError(LocalCodes.NotPaired, 'this browser is not paired with the daemon', { local: true })
         : null

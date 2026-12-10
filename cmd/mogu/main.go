@@ -46,13 +46,11 @@ func run(args []string, out, stderr io.Writer) error {
 	}
 	// The UI language also covers the messages printed before the TUI starts.
 	lang := config.LoadLanguage()
-	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
+	// connectTarget dials one resolved target and checks its protocol.
+	connectTarget := func(ctx context.Context, target client.Target) (*client.Client, proto.DaemonInfo, error) {
 		var info proto.DaemonInfo
-		target, err := resolveTarget(address, token)
-		if err != nil {
-			return nil, info, err
-		}
 		var c *client.Client
+		var err error
 		if target.Local {
 			c, err = client.DialLocal(ctx, target.URL, target.Token, target.Socket)
 		} else {
@@ -71,6 +69,40 @@ func run(args []string, out, stderr io.Writer) error {
 		}
 		return c, info, nil
 	}
+	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
+		target, err := resolveTarget(address, token)
+		if err != nil {
+			return nil, proto.DaemonInfo{}, err
+		}
+		return connectTarget(ctx, target)
+	}
+	// opts.Connect builds the dialer of a daemon chosen in the TUI's daemon
+	// menu: this machine's daemon by local discovery (never MOGU_URL), or a
+	// remote address with its paired device credential.
+	opts.Connect = func(t tui.DaemonTarget) tui.Dialer {
+		return func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
+			if t.Local {
+				target, err := client.DiscoverLocal()
+				if err != nil {
+					return nil, proto.DaemonInfo{}, err
+				}
+				return connectTarget(ctx, target)
+			}
+			if !remoteTransportAllowed(t.URL) {
+				return nil, proto.DaemonInfo{}, errRemoteTransport
+			}
+			return connectTarget(ctx, client.Target{URL: t.URL, Token: t.Token})
+		}
+	}
+	opts.LocalAvailable = func() bool {
+		dir, err := endpoint.StateDir()
+		if err != nil {
+			return false
+		}
+		_, err = endpoint.Read(dir)
+		return err == nil
+	}
+	opts.WorkDir, _ = os.Getwd()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	connect, done := context.WithTimeout(ctx, 8*time.Second)

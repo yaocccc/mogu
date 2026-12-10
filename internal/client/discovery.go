@@ -33,6 +33,12 @@ func Discover(address, token string) (Target, error) {
 		}
 		return Target{URL: address, Token: token}, nil
 	}
+	return DiscoverLocal()
+}
+
+// DiscoverLocal is this machine's daemon from its discovery record, ignoring
+// MOGU_URL and MOGU_TOKEN: its private socket and private credential.
+func DiscoverLocal() (Target, error) {
 	dir, err := endpoint.StateDir()
 	if err != nil {
 		return Target{}, err

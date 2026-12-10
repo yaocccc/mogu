@@ -6,42 +6,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // maxSocketPath stays below the smallest sun_path limit (104 on BSDs).
 const maxSocketPath = 100
-
-var errRemoteListen = errors.New("mogud listens on loopback only (127.0.0.1, ::1 or localhost); " +
-	"for remote access put a trusted HTTPS/WSS reverse proxy or an SSH tunnel in front of it")
-
-// checkLoopbackListen refuses any listen address that is not loopback. Host
-// names other than "localhost" are refused: they may resolve anywhere.
-func checkLoopbackListen(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return fmt.Errorf("invalid --listen address: %w", err)
-	}
-	if strings.EqualFold(host, "localhost") {
-		return nil
-	}
-	host, _, _ = strings.Cut(host, "%")
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		return nil
-	}
-	return errRemoteListen
-}
-
-// boundLoopback checks the address actually bound, after resolution.
-func boundLoopback(a net.Addr) error {
-	t, ok := a.(*net.TCPAddr)
-	if !ok || !t.IP.IsLoopback() {
-		return errRemoteListen
-	}
-	return nil
-}
 
 // listenPrivateSocket creates dir/daemon.sock with owner-only access. dir is
 // the private (0700) state directory whose lock the caller holds, so a

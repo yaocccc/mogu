@@ -105,9 +105,13 @@ describe('saved daemons', () => {
     const again = store.addPairedDaemon({ url: B, credential: 'mogu_dev_' + 'c'.repeat(32), deviceId: 'dev-c', remember: false })
     expect(again.id).toBe(b.id)
     expect(store.daemons.profiles).toHaveLength(2)
-    // Not a device credential, or a remote ws://: refused.
+    // Not a device credential, or not a ws(s):// address: refused.
     expect(() => store.addPairedDaemon({ url: B, credential: 'master', deviceId: 'x', remember: false })).toThrow()
-    expect(() => store.addPairedDaemon({ url: 'ws://10.0.0.5:8765/ws', credential: CA, deviceId: 'x', remember: false })).toThrow()
+    expect(() => store.addPairedDaemon({ url: 'ftp://12.12.123.32:8765/ws', credential: CA, deviceId: 'x', remember: false })).toThrow()
+    // From an https:// page, plain ws:// to another computer is refused too.
+    vi.stubGlobal('location', new URL('https://mogu.example/'))
+    expect(() => store.addPairedDaemon({ url: 'ws://12.12.123.32:8765/ws', credential: CA, deviceId: 'x', remember: false })).toThrow()
+    vi.unstubAllGlobals()
   })
 
   it('adds, edits and removes; addresses are unique; a new address drops the pairing', async () => {
@@ -212,24 +216,79 @@ describe('switching', () => {
     expect(store.daemons.failure).toMatchObject({ id: b.id, status: 'offline' })
   })
 
-  it('asks to pair instead of connecting without a pairing, or to a remote ws://', async () => {
+  it('asks to pair instead of connecting without a pairing, or to ws:// on a public address', async () => {
     const { store, sockets } = await setup()
     store.loadDaemons()
     const a = store.addProfile({ url: A })
     await store.switchTo(a.id)
     expect(sockets).toHaveLength(0)
     expect(store.daemons.pairRequest.id).toBe(a.id)
-    const r = store.addProfile({ url: 'ws://10.0.0.5:8765/ws' })
+    const r = store.addProfile({ url: 'ws://12.12.123.32:8765/ws' })
     await store.switchTo(r.id)
     expect(sockets).toHaveLength(0)
     expect(store.daemons.pairRequest.id).toBe(r.id)
   })
 
-  it('never opens a socket with a master token or to a remote ws://', async () => {
+  it('never opens a socket with a master token, or from an https:// page to plain ws:// on another computer', async () => {
     const { connection, sockets } = await setup()
     await expect(connection.connect({ url: A, credential: 'master-token' })).rejects.toMatchObject({ code: 'not_paired' })
-    await expect(connection.connect({ url: 'ws://10.0.0.5:8765/ws', credential: CA })).rejects.toMatchObject({ code: 'insecure' })
+    vi.stubGlobal('location', new URL('https://mogu.example/'))
+    await expect(connection.connect({ url: 'ws://12.12.123.32:8765/ws', credential: CA })).rejects.toMatchObject({ code: 'insecure' })
+    await expect(connection.connect({ url: 'ws://nas.lan:8765/ws', credential: CA })).rejects.toMatchObject({ code: 'insecure' })
+    await expect(connection.connect({ url: 'ws://172.32.0.1:8765/ws', credential: CA })).rejects.toMatchObject({ code: 'insecure' })
+    await expect(connection.connect({ url: 'ws://192.168.31.141:8765/ws', credential: CA })).rejects.toMatchObject({ code: 'insecure' })
+    vi.unstubAllGlobals()
     expect(sockets).toHaveLength(0)
+  })
+
+  it('switches between daemons on the private network over plain ws://, one connection at a time', async () => {
+    const { store, sessions, sockets, sock, open } = await setup()
+    const P1 = 'ws://192.168.31.141:8765/ws'
+    const P2 = 'ws://10.147.83.2:9000/ws'
+    store.loadDaemons()
+    const a = store.addPairedDaemon({ url: P1, credential: CA, deviceId: 'a', remember: false })
+    const b = store.addPairedDaemon({ url: P2, credential: CB, deviceId: 'b', remember: true })
+    let done = store.switchTo(a.id)
+    const sockA = await open({ hostname: 'lan-a' })
+    await done
+    expect(sockA.url).toBe(P1)
+    expect(sockA.protocols).toEqual(['mogu.v1', 'mogu.auth.' + CA])
+    sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on lan A')
+
+    done = store.switchTo(b.id)
+    expect(sockA.closed).toBe(true)
+    const sockB = await open({ hostname: 'lan-b', pid: 300, startedAt: 3000 })
+    await done
+    expect(sockB.url).toBe(P2)
+    expect(sockB.protocols).toEqual(['mogu.v1', 'mogu.auth.' + CB])
+    expect(sockets.filter((s) => !s.closed)).toEqual([sockB])
+    expect(sessions.sessions.tabs.map((t) => t.draft)).toEqual([''])
+    sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on lan B')
+
+    done = store.switchTo(a.id)
+    expect(sockB.closed).toBe(true)
+    await open({ hostname: 'lan-a' })
+    await done
+    expect(sock().url).toBe(P1)
+    expect(sessions.newDraft().draft).toBe('draft on lan A')
+    expect(sessions.sessions.tabs.map((t) => t.draft)).not.toContain('draft on lan B')
+    expect(store.daemons.current).toBe(a.id)
+  })
+
+  it('reports that an https page cannot reach a private ws:// daemon', async () => {
+    const { store, sockets } = await setup()
+    store.loadDaemons()
+    const p = store.addPairedDaemon({ url: 'ws://192.168.31.141:8765/ws', credential: CA, deviceId: 'a', remember: false })
+    vi.stubGlobal('location', new URL('https://mogu.example/'))
+    expect(await store.checkDaemon(p.url, CA)).toMatchObject({ status: 'insecure' })
+    expect(sockets).toHaveLength(0)
+    expect(store.statusHelp('insecure', p)).toContain('https://')
+    expect(store.insecureHelp('ws://12.12.123.32:8765/ws')).toContain('wss://')
+    expect(store.insecureHelp('ws://12.12.123.32:8765/ws')).toContain('http://')
+    // Loopback stays usable from https://; wss:// to any host too.
+    // Loopback stays usable from https://.
+    expect(store.insecureHelp('ws://127.0.0.1:8765/ws')).not.toContain('https')
+    vi.unstubAllGlobals()
   })
 })
 
@@ -275,7 +334,9 @@ describe('checking a daemon', () => {
     expect((await check).status).toBe('incompatible')
 
     expect((await store.checkDaemon(A, '', 3000)).status).toBe('needs-pairing')
-    expect((await store.checkDaemon('ws://10.0.0.5:8765/ws', CA, 3000)).status).toBe('insecure')
+    vi.stubGlobal('location', new URL('https://mogu.example/'))
+    expect((await store.checkDaemon('ws://12.12.123.32:8765/ws', CA, 3000)).status).toBe('insecure')
+    vi.unstubAllGlobals()
   })
 
   it('gives up after the timeout', async () => {

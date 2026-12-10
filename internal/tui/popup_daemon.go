@@ -15,18 +15,18 @@ import (
 // list: two-line cards (name, then address and status), a "⋯" on the
 // focused or hovered card for Name and Delete, and a separate "+ Add daemon"
 // button below the list, which opens the pairing form (daemon_pair.go).
-// Mogu connects one daemon per TUI: saved addresses are never dialed from
-// this menu and the current connection's credential is never read. Names live in
-// tui.json ("daemonAliases"), read when the client starts, when the menu
-// opens and after a change, never per frame. Drawing, hits and keys are in
-// daemon_picker.go.
+// Choosing another daemon switches to it (daemon_switch.go): one connection
+// at a time. A daemon without a credential here opens the pairing form
+// instead. Names live in tui.json ("daemonAliases"), read when the client
+// starts, when the menu opens and after a change, never per frame. Drawing,
+// hits and keys are in daemon_picker.go.
 
 // daemonMenu is the menu's state. Entry 0 is the current daemon, entries
-// 1..len(saved) the saved addresses; selected == entries() is the add
+// 1..len(items) the other daemons; selected == entries() is the add
 // button. top, count and inner describe the last drawn card window, which
 // clicks map against.
 type daemonMenu struct {
-	saved                []string
+	items                []daemonItem
 	selected             int
 	more, moreAction     int // entry whose ⋯ actions are open (-1 none)
 	top, count, inner    int
@@ -34,7 +34,7 @@ type daemonMenu struct {
 	geom                 popupGeom // where the last frame placed the box
 }
 
-func (st *daemonMenu) entries() int { return 1 + len(st.saved) }
+func (st *daemonMenu) entries() int { return 1 + len(st.items) }
 
 // rememberDaemon records the credential-free address this client dialed. It
 // survives disconnects, so the menu and the name stay while reconnecting.
@@ -66,14 +66,6 @@ func (m *Model) daemonKey() string {
 // daemonName is the user's name for the current daemon, or "".
 func (m *Model) daemonName() string {
 	if k := m.daemonKey(); k != "" {
-		return line(m.daemonAliases[k])
-	}
-	return ""
-}
-
-// savedName is the user's name for a saved address, or "".
-func (m *Model) savedName(u string) string {
-	if k := config.DaemonAliasKey(u, false); k != "" {
 		return line(m.daemonAliases[k])
 	}
 	return ""
@@ -113,23 +105,40 @@ func (m *Model) daemonCard(st *daemonMenu, i int) (name, detail string) {
 			addr = m.tr("local", "本机")
 		}
 		status := m.tr("online", "在线")
-		if m.conn == nil {
+		switch {
+		case m.conn != nil:
+		case m.link.authFailed:
+			status = m.tr("pair again", "需重新配对")
+		case m.link.switching:
+			status = m.tr("connecting", "连接中")
+		default:
 			status = m.tr("offline", "离线")
 		}
 		return name, withStatus(addr, status)
 	}
-	u := st.saved[i-1]
-	name = m.savedName(u)
-	if name == "" {
-		name = hostPort(u)
+	it := st.items[i-1]
+	name = line(m.daemonAliases[it.key])
+	addr := line(strings.TrimPrefix(it.url, "ws://"))
+	if it.local {
+		addr = m.tr("local", "本机")
+		if name == "" {
+			name = m.tr("This machine", "本机")
+		}
 	}
-	return name, withStatus(line(strings.TrimPrefix(u, "ws://")), m.tr("not connected", "未连接"))
+	if name == "" {
+		name = hostPort(it.url)
+	}
+	status := m.tr("not connected", "未连接")
+	if !it.ready {
+		status = m.tr("needs pairing", "需配对")
+	}
+	return name, withStatus(addr, status)
 }
 
-// daemonActions is the ⋯ menu of entry i: the current daemon can only be
-// named; a saved address can also be deleted.
-func (m *Model) daemonActions(i int) []string {
-	if i == 0 {
+// daemonActions is the ⋯ menu of entry i: a saved address can be named and
+// deleted, any other daemon only named.
+func (m *Model) daemonActions(st *daemonMenu, i int) []string {
+	if i <= 0 || i > len(st.items) || !st.items[i-1].saved {
 		return []string{m.tr("Name", "命名")}
 	}
 	return []string{m.tr("Name", "命名"), m.tr("Delete", "删除")}
@@ -150,12 +159,7 @@ func (m *Model) openDaemonMenuAt(sel int) {
 		// The error may quote the file; keep the toast fixed.
 		m.warn(m.tr("Saved daemon addresses or names could not be read (tui.json)", "无法读取已保存的 daemon 地址或名称（tui.json）"))
 	}
-	st := &daemonMenu{more: -1, hovered: -1, moreHovered: -1}
-	for _, u := range saved {
-		if !m.sameEndpoint(u) {
-			st.saved = append(st.saved, u)
-		}
-	}
+	st := &daemonMenu{more: -1, hovered: -1, moreHovered: -1, items: m.daemonItems(saved)}
 	st.selected = min(max(0, sel), st.entries())
 	p := newPopup(kindList, "DAEMON")
 	p.tag, p.stash = "daemon", st
@@ -183,7 +187,11 @@ func (m *Model) chooseDaemon(st *daemonMenu, i int) tea.Cmd {
 	case i >= st.entries():
 		m.openPairForm("", "")
 	case i > 0:
-		m.openSavedDaemon(st.saved[i-1])
+		return m.useDaemon(st.items[i-1])
+	case m.conn == nil && m.link.authFailed && !m.opts.DaemonLocal:
+		// The current daemon refused its credential: pair again.
+		m.openPairForm(m.daemonURL, m.tr("This device's pairing was refused: run mogud --pair on the host and pair again.",
+			"配对已失效：请在主机运行 mogud --pair 后重新配对。"))
 	}
 	return nil // the current daemon: just close
 }
@@ -192,19 +200,19 @@ func (m *Model) chooseDaemon(st *daemonMenu, i int) tea.Cmd {
 func (m *Model) chooseDaemonAction(st *daemonMenu, a int) tea.Cmd {
 	i := st.more
 	st.more = -1
-	if i < 0 || i >= st.entries() || a < 0 || a >= len(m.daemonActions(i)) {
+	if i < 0 || i >= st.entries() || a < 0 || a >= len(m.daemonActions(st, i)) {
 		return nil
 	}
 	m.closeDaemonMenu()
 	if a == 0 {
 		key := m.daemonKey()
 		if i > 0 {
-			key = config.DaemonAliasKey(st.saved[i-1], false)
+			key = st.items[i-1].key
 		}
 		m.promptDaemonName(key, i)
 		return nil
 	}
-	u := st.saved[i-1]
+	u := st.items[i-1].url
 	c := newPopup(kindConfirm, m.tr("Delete saved daemon?", "删除已保存的 daemon？"))
 	c.tag = "daemon-delete"
 	c.message = fmt.Sprintf(m.tr("Only removes %s and its name from this client; the daemon and its sessions are not affected.",

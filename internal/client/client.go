@@ -48,7 +48,22 @@ func Dial(ctx context.Context, address, token string) (*Client, error) {
 	return c, err
 }
 
-var errDaemonURL = errors.New("invalid daemon URL (use wss://host/ws, or ws:// to a loopback address such as ws://127.0.0.1:8765/ws or to an origin listed in " + PrivateOriginsFile + "; supply credentials separately)")
+var errDaemonURL = errors.New("invalid daemon URL (use wss://host/ws, or ws:// to a loopback or private IPv4 address such as ws://127.0.0.1:8765/ws or ws://192.168.1.10:8765/ws; supply credentials separately)")
+
+// ErrUnauthorized: the daemon refused the credential (HTTP 401), for
+// example a revoked pairing. The client must be paired again.
+var ErrUnauthorized = errors.New("the daemon refused this device credential")
+
+// upgradeError is a refused WebSocket upgrade. It never quotes the response.
+type upgradeError struct{ status int }
+
+func (e upgradeError) Error() string {
+	return fmt.Sprintf("daemon WebSocket upgrade: HTTP %d", e.status)
+}
+
+func (e upgradeError) Is(target error) bool {
+	return target == ErrUnauthorized && e.status == http.StatusUnauthorized
+}
 
 // ErrNotPaired: the credential given for a TCP connection is not a paired
 // device credential (for example an old master token). It is never sent;
@@ -58,8 +73,9 @@ var ErrNotPaired = errors.New("this credential is not a paired device credential
 // dial is Dial that also reports the HTTP status of a refused upgrade (0
 // when there was no HTTP response). Over TCP only a paired device
 // credential is sent, and only to wss:// or to ws:// whose resolved peer is
-// loopback or the private IP:port listed in PrivateOriginsFile; no proxy, cookie jar or redirect is used. Both checks happen
-// before any network activity.
+// loopback or exactly the private IPv4 address and port of the URL; no
+// proxy, cookie jar or redirect is used. Both checks happen before any
+// network activity.
 func dial(ctx context.Context, address, token string) (*Client, int, error) {
 	u, peer, err := checkedAddress(address)
 	if err != nil {
@@ -85,7 +101,7 @@ func dialWith(ctx context.Context, address, token string, hc *http.Client) (*Cli
 	ws, resp, err := websocket.Dial(ctx, u.String(), opts)
 	if err != nil {
 		if resp != nil {
-			return nil, resp.StatusCode, fmt.Errorf("daemon WebSocket upgrade: HTTP %d", resp.StatusCode)
+			return nil, resp.StatusCode, upgradeError{resp.StatusCode}
 		}
 		return nil, 0, fmt.Errorf("connect daemon: %w", err)
 	}

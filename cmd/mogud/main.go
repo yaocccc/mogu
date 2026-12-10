@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -45,7 +44,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	listen := flags.String("listen", proto.DefaultListen, "loopback listen address; remote clients pair through a trusted HTTPS/WSS proxy or SSH tunnel")
+	listen := flags.String("listen", proto.DefaultListen, "comma-separated listen addresses: loopback or literal private IPv4 (10/8, 172.16/12, 192.168/16), e.g. 127.0.0.1:8765,192.168.1.5:8765 (plain ws://: trusted private networks only); default: listen in mogud.json, else "+proto.DefaultListen)
 	// Never use a secret as a flag default: usage output prints defaults.
 	token := flags.String("token", "", "private token for local clients on the private socket (prefer the MOGU_TOKEN environment variable)")
 	pi := flags.String("pi", os.Getenv("PI_BIN"), "Pi executable")
@@ -79,8 +78,14 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if flags.NArg() > 0 {
 		return errors.New("unexpected positional arguments (use -- for Pi options)")
 	}
-	if err := checkLoopbackListen(*listen); err != nil {
-		return err
+	listenSet := false
+	flags.Visit(func(f *flag.Flag) { listenSet = listenSet || f.Name == "listen" })
+	var addrs []string
+	if listenSet {
+		var err error
+		if addrs, err = parseListen(*listen); err != nil {
+			return err
+		}
 	}
 	pass, err := PiArgs(pass, "Pi")
 	if err != nil {
@@ -106,6 +111,22 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
 		return errors.New("state directory must be private (0700), not a symlink")
 	}
+	conf, err := loadConfig(*dir)
+	if err != nil {
+		return err
+	}
+	if !listenSet {
+		source := []string{proto.DefaultListen}
+		if len(conf.Listen) > 0 {
+			source = conf.Listen
+		}
+		if addrs, err = parseListen(source...); err != nil {
+			if len(conf.Listen) > 0 {
+				return fmt.Errorf("%s: %w", filepath.Join(*dir, proto.DaemonConfigFile), err)
+			}
+			return err
+		}
+	}
 	unlock, err := lockState(*dir)
 	if err != nil {
 		return err
@@ -128,27 +149,39 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		return err
 	}
 	defer s.Close()
-	l, err := net.Listen("tcp", *listen)
+	ls, err := listenAll(addrs)
 	if err != nil {
 		return err
 	}
-	defer l.Close()
-	if err = boundLoopback(l.Addr()); err != nil {
-		return err
-	}
+	defer func() {
+		for _, l := range ls {
+			_ = l.Close()
+		}
+	}()
 	local, socket, err := listenPrivateSocket(*dir)
 	if err != nil {
 		return err
 	}
 	defer local.Close()
-	url := "ws://" + l.Addr().String() + proto.WSPath
-	e := proto.Endpoint{PID: os.Getpid(), URL: url, Token: *token, Socket: socket, AgentDir: *agent, StartedAt: time.Now().UnixMilli()}
+	urls := make([]string, len(ls))
+	private := false
+	for i, l := range ls {
+		urls[i] = l.url
+		private = private || !l.loopback
+	}
+	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Token: *token, Socket: socket, AgentDir: *agent, StartedAt: time.Now().UnixMilli()}
 	if err = endpoint.Write(*dir, e); err != nil {
 		return err
 	}
 	defer endpoint.Remove(*dir, e.PID)
-	fmt.Fprintf(out, "Listening on %s (local URL %s); private socket %s\n", l.Addr(), url, socket)
-	fmt.Fprintln(out, "Remote clients pair with: mogud pair open")
+	for _, u := range urls {
+		fmt.Fprintln(out, "Listening on", u)
+	}
+	fmt.Fprintln(out, "Private socket", socket)
+	if private {
+		fmt.Fprintln(out, plainPrivateNote)
+	}
+	fmt.Fprintln(out, "Devices pair with: mogud --pair")
 	if generated {
 		fmt.Fprintln(out, "Token file:", tokenPath)
 	} else {
@@ -156,8 +189,10 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	httpd := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	localHTTPD := &http.Server{Handler: s.LocalHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-	finished := make(chan error, 2)
-	go func() { finished <- httpd.Serve(l) }()
+	finished := make(chan error, len(ls)+1)
+	for _, l := range ls {
+		go func() { finished <- httpd.Serve(l.Listener) }()
+	}
 	go func() { finished <- localHTTPD.Serve(local) }()
 	select {
 	case err = <-finished:

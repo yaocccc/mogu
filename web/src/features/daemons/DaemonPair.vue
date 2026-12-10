@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { DEFAULT_URL, connection, normalizeURL } from '@/stores/connection'
-import { addPairedDaemon, daemons, profileById, profileByURL, profileLabel, statusHelp, switchTo } from '@/stores/daemons'
-import { PIN_RE } from '@/protocol/auth'
+import { addPairedDaemon, daemons, insecureHelp, profileById, profileByURL, profileLabel, switchTo } from '@/stores/daemons'
+import { PIN_RE, isPlainRemoteURL } from '@/protocol/auth'
 import { PairError, defaultLabel, isPairable, pairDaemon, parsePairLink, type PairFailure } from '@/lib/pairing'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
@@ -91,6 +91,8 @@ const target = computed(() => {
     return ''
   }
 })
+/** Plain ws:// to another computer: allowed (not from https://), but not encrypted. */
+const plain = computed(() => !!target.value && isPlainRemoteURL(target.value))
 const remaining = computed(() => Math.max(0, Math.round((expiresAt.value - now.value) / 1000)))
 const title = computed(() => {
   if (profile.value) return t('Pair again: ', '重新配对：') + profileLabel(profile.value)
@@ -102,7 +104,7 @@ const connected = computed(() => connection.state === 'open' || connection.state
 function failText(r: PairFailure): string {
   switch (r) {
     case 'insecure':
-      return statusHelp('insecure')
+      return insecureHelp(target.value)
     case 'input':
       return t('Enter the seven-digit PIN shown by mogud --pair.', '请输入 mogud --pair 显示的 7 位 PIN。')
     case 'unreachable':
@@ -126,11 +128,14 @@ async function submit() {
   error.value = ''
   const url = target.value
   if (!url) {
-    error.value = t('Enter a wss:// address, ws:// on this computer, or the pairing link.', '请输入 wss:// 地址、本机的 ws:// 地址或配对链接。')
+    error.value = t(
+      'Enter a ws:// or wss:// address, or the pairing link.',
+      '请输入 ws:// 或 wss:// 地址，或配对链接。',
+    )
     return
   }
   if (!isPairable(url)) {
-    error.value = failText('insecure')
+    error.value = insecureHelp(url)
     return
   }
   const code = pin.value.trim()
@@ -289,7 +294,10 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
       <p v-if="fromLink && target" class="rounded-lg bg-warning-soft px-3 py-2 text-[13px] text-warning" data-testid="pair-confirm-target">
         {{ t('From a pairing link: pair only if ', '来自配对链接：仅当 ') }}<span class="font-mono">{{ hostPort(target) }}</span>{{ t(' is your own daemon.', ' 是你自己的 daemon 时才配对。') }}
       </p>
-      <p v-else-if="existing" class="text-xs text-dim">{{ t('Already saved as ', '已保存为 ') + profileLabel(existing) + t('; pairing replaces its credential.', '，配对将替换它的凭据。') }}</p>
+      <p v-if="plain" class="text-xs text-dim" data-testid="pair-plain-warning">
+        {{ t('Plain ws:// is not encrypted: use it only on a trusted network.', '明文连接（ws:// 不加密）：仅在可信网络使用。') }}
+      </p>
+      <p v-if="existing && !(fromLink && target)" class="text-xs text-dim">{{ t('Already saved as ', '已保存为 ') + profileLabel(existing) + t('; pairing replaces its credential.', '，配对将替换它的凭据。') }}</p>
       <label class="block">
         <span class="mb-1 block text-xs font-medium text-muted">PIN</span>
         <input

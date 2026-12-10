@@ -488,6 +488,12 @@ func (m *Model) statusLine(t *tab, w, y int) string {
 func (m *Model) workingLine(t *tab) string {
 	th := m.opts.Theme
 	meta := t.meta()
+	if m.conn == nil && m.link.authFailed {
+		return paint(m.tr("⚠ This device's pairing was refused · pair again, or switch daemons from the bottom-left menu · drafts kept", "⚠ 配对已失效 · 请重新配对，或从左下角切换 daemon · 草稿已保留"), th.Error)
+	}
+	if m.conn == nil && m.link.switching {
+		return paint(fmt.Sprintf(m.tr("Connecting to %s… (attempt %d)", "正在连接 %s…（第 %d 次）"), m.daemonLabel(), m.attempts), th.Muted)
+	}
 	if m.conn == nil {
 		wait := max(0, time.Until(m.retryAt))
 		return paint(fmt.Sprintf(m.tr("⚠ Disconnected from the daemon · reconnecting in %.0fs (attempt %d) · drafts and scroll kept", "⚠ 与 daemon 断开 · %.0fs 后重连（第 %d 次）· 草稿与滚动已保留"), wait.Seconds(), m.attempts), th.Error)

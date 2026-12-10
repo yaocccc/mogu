@@ -22,8 +22,8 @@ import Logo from './Logo.vue'
       <p class="mt-5 text-center text-xs leading-relaxed text-dim">
         {{
           t(
-            'A paired browser acts as the daemon user. Pair only your own daemons, over wss:// or an SSH tunnel to localhost.',
-            '配对后的浏览器拥有 daemon 用户的全部权限。只与你自己的 daemon 配对，并通过 wss:// 或连到 localhost 的 SSH 隧道访问。',
+            'A paired browser acts as the daemon user. Pair only your own daemons, over wss://, an SSH tunnel to localhost, or plain ws:// only on a trusted network.',
+            '配对后的浏览器拥有 daemon 用户的全部权限。只与你自己的 daemon 配对，并通过 wss://、连到 localhost 的 SSH 隧道，或仅在可信网络内使用明文 ws:// 访问。',
           )
         }}
       </p>

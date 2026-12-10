@@ -11,7 +11,7 @@ export const LocalCodes = {
   ConnectFailed: 'connect_failed',
   /** The reply could not be decoded. */
   BadReply: 'bad_reply',
-  /** Not attempted: a remote daemon needs wss:// (or ws:// to loopback). */
+  /** Not attempted: an https:// page needs wss:// (ws:// only to this computer). */
   Insecure: 'insecure',
   /** Not attempted: this browser has no device credential for the daemon. */
   NotPaired: 'not_paired',

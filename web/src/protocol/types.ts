@@ -536,7 +536,10 @@ export interface SessionClosed {
 /** Discovery record of a local daemon (daemon.json). Browsers cannot read it. */
 export interface Endpoint {
   pid: number
+  /** First loopback listen address, else the first one (display). */
   url: string
+  /** Every TCP listen address (loopback or private IPv4); absent in older records. */
+  urls?: string[]
   token: string
   /** Private Unix socket for local clients (never used by the browser). */
   socket?: string

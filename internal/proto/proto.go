@@ -694,9 +694,14 @@ type SessionClosed struct {
 // <state dir>/daemon.json while it runs, so local clients can connect without
 // flags. The default state dir is ~/.config/mogu (override: MOGU_STATE_DIR).
 type Endpoint struct {
-	PID   int    `json:"pid"`
-	URL   string `json:"url"` // e.g. ws://127.0.0.1:8765/ws (display; loopback only)
-	Token string `json:"token"`
+	PID int `json:"pid"`
+	// URL is the first loopback listen address (e.g. ws://127.0.0.1:8765/ws),
+	// or the first listen address when none is loopback (display).
+	URL string `json:"url"`
+	// URLs lists every TCP listen address (loopback or private IPv4) in
+	// --listen order. Records of older daemons omit it; URL is then the only one.
+	URLs  []string `json:"urls,omitempty"`
+	Token string   `json:"token"`
 	// Socket is the private Unix socket (mode 0600) local clients use with
 	// Token. The TCP URL accepts only paired device credentials.
 	Socket    string `json:"socket,omitempty"`
@@ -708,8 +713,11 @@ const (
 	EndpointFile = "daemon.json"
 	// TokenFile persists the generated private access token (mode 0600)
 	// across daemon restarts; it is used only over the local socket.
-	TokenFile   = "token"
-	EnvStateDir = "MOGU_STATE_DIR"
-	EnvURL      = "MOGU_URL"   // client: daemon WebSocket URL, overrides discovery
-	EnvToken    = "MOGU_TOKEN" // client and daemon: access token
+	TokenFile = "token"
+	// DaemonConfigFile is the optional daemon configuration in the state
+	// directory: listen addresses and the addresses "mogud --pair" shares.
+	DaemonConfigFile = "mogud.json"
+	EnvStateDir      = "MOGU_STATE_DIR"
+	EnvURL           = "MOGU_URL"   // client: daemon WebSocket URL, overrides discovery
+	EnvToken         = "MOGU_TOKEN" // client and daemon: access token
 )

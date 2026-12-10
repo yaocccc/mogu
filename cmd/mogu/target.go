@@ -2,8 +2,6 @@ package main
 
 import (
 	"errors"
-	"net"
-	"net/url"
 	"os"
 	"strings"
 
@@ -13,7 +11,7 @@ import (
 )
 
 var (
-	errRemoteTransport = errors.New("remote daemons need wss:// (a trusted HTTPS/WSS proxy), ws:// to a loopback address (an SSH tunnel), or ws:// to an origin listed in " + client.PrivateOriginsFile + " in the state directory")
+	errRemoteTransport = errors.New("remote daemons need wss:// (a trusted HTTPS/WSS proxy), ws:// to a loopback address (an SSH tunnel), or ws:// to a private IPv4 address (10/8, 172.16/12, 192.168/16; not encrypted, trusted networks only)")
 	errRemoteToken     = errors.New("remote daemons accept only a paired device credential; pair this client first (on the daemon host: mogud pair open)")
 )
 
@@ -51,25 +49,8 @@ func resolveTarget(address, token string) (client.Target, error) {
 }
 
 // remoteTransportAllowed accepts wss://, and ws:// only to a literal
-// loopback address or "localhost" (an SSH tunnel's local end) or to an
-// origin listed in client.PrivateOriginsFile (the same check as the client).
+// loopback address or "localhost" (an SSH tunnel's local end) or to a private
+// IPv4 literal: the same check as the client.
 func remoteTransportAllowed(address string) bool {
-	u, err := url.Parse(address)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	switch u.Scheme {
-	case "wss":
-		return true
-	case "ws":
-		host := u.Hostname()
-		if strings.EqualFold(host, "localhost") {
-			return true
-		}
-		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-			return true
-		}
-		return client.AllowedPrivateOrigin(address)
-	}
-	return false
+	return client.AddressAllowed(address)
 }

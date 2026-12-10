@@ -67,6 +67,15 @@ type Options struct {
 	// DaemonLocal is true when the daemon came from local discovery (no
 	// --url and no MOGU_URL); its alias key is config.LocalDaemonAliasKey.
 	DaemonLocal bool
+	// Connect builds the dialer of a daemon chosen in the daemon menu
+	// (daemon_switch.go); nil disables switching.
+	Connect func(DaemonTarget) Dialer
+	// LocalAvailable reports whether this machine has a daemon record, so
+	// the menu offers it; nil means no.
+	LocalAvailable func() bool
+	// WorkDir is the client's working directory: the project directory on
+	// a local daemon switched to, and a hint on a remote one (LocalCwd).
+	WorkDir string
 }
 
 // Dialer connects (or reconnects) to the daemon.
@@ -102,6 +111,20 @@ type Model struct {
 	pairing    *daemonPairForm
 	pairDaemon pairFunc
 	pairWait   func(<-chan pairEvent) tea.Cmd
+
+	// Daemon switching (daemon_switch.go): one connection at a time; the
+	// other daemons' tabs and project state wait in parked, by alias key.
+	// startDial is the daemon the client started with (it may carry a
+	// --token credential); memCreds are device credentials paired in this
+	// run without "remember", by alias key. They are never drawn or logged.
+	parked    map[string]*daemonScope
+	startDial Dialer
+	startKey  string
+	startURL  string
+	memCreds  map[string]string
+	link      daemonLink
+	needCwd   bool // the current daemon's project directory waits for daemon.info
+	viaStart  bool // the current daemon is dialed with startDial
 
 	// Projects (projects.*): the list is the daemon user's, shared with
 	// pi-goui; the selection is ours. opts.Cwd is the selected project's
@@ -195,6 +218,8 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.setInfo(info)
 	m.rememberDaemon(c)
 	m.loadDaemonAliases()
+	m.parked, m.memCreds = map[string]*daemonScope{}, map[string]string{}
+	m.startDial, m.startKey, m.startURL, m.viaStart = dial, m.daemonKey(), m.daemonURL, true
 	m.cur = m.addTab(opts.Cwd) // the startup draft
 	if opts.Notice != "" {
 		m.warn(opts.Notice)

@@ -21,20 +21,33 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-func TestLoopbackOnlyListen(t *testing.T) {
+func TestListenAddresses(t *testing.T) {
 	for addr, ok := range map[string]bool{
 		"127.0.0.1:0": true, "[::1]:0": true, "localhost:0": true, "LOCALHOST:8765": true, "127.9.9.9:1": true,
-		"0.0.0.0:8765": false, ":8765": false, "[::]:8765": false, "192.168.1.5:8765": false, "devbox:8765": false, "bad": false,
+		"192.168.1.5:8765": true, "10.0.0.1:1": true, "172.16.0.1:8888": true, "172.31.255.254:8888": true,
+		"0.0.0.0:8765": false, ":8765": false, "[::]:8765": false, "devbox:8765": false, "bad": false,
+		"8.8.8.8:8765": false, "172.32.0.1:1": false, "100.64.0.1:1": false, "169.254.1.1:1": false,
+		"010.0.0.1:1": false, "[fd00::1]:1": false, "[::ffff:10.0.0.1]:1": false, "10.0.0.1:65536": false, "10.0.0.1:x": false,
 	} {
-		if err := checkLoopbackListen(addr); (err == nil) != ok {
+		if err := checkListen(addr); (err == nil) != ok {
 			t.Errorf("%s: %v", addr, err)
+		}
+	}
+	got, err := parseListen(" 192.168.31.141:8888 , 10.147.83.2:8888,192.168.31.141:8888,", "127.0.0.1:8765")
+	if err != nil || strings.Join(got, "|") != "192.168.31.141:8888|10.147.83.2:8888|127.0.0.1:8765" {
+		t.Fatalf("parsed %q %v", got, err)
+	}
+	for _, bad := range []string{"", " , ", "127.0.0.1:1,0.0.0.0:2", "127.0.0.1:1,8.8.8.8:2", "127.0.0.1:1,devbox:2",
+		"127.0.0.1:1,127.0.0.1:2,127.0.0.1:3,127.0.0.1:4,127.0.0.1:5,127.0.0.1:6,127.0.0.1:7,127.0.0.1:8,127.0.0.1:9"} {
+		if _, err := parseListen(bad); err == nil {
+			t.Errorf("%q accepted", bad)
 		}
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(proto.EnvStateDir, filepath.Join(home, "state"))
 	t.Setenv(proto.EnvToken, "")
-	err := run(t.Context(), []string{"--listen", "0.0.0.0:0"}, io.Discard, io.Discard)
+	err = run(t.Context(), []string{"--listen", "0.0.0.0:0"}, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("non-loopback listen: %v", err)
 	}

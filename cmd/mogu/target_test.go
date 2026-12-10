@@ -28,7 +28,10 @@ func TestRemoteTransportPolicy(t *testing.T) {
 		"ws://127.0.0.1:9000/ws":    true,
 		"ws://[::1]:9000/ws":        true,
 		"ws://localhost:9000/ws":    true,
-		"ws://192.168.1.2:8765/ws":  false,
+		"ws://192.168.1.2:8765/ws":  true,
+		"ws://10.0.0.5/ws":          true,
+		"ws://8.8.8.8:8765/ws":      false,
+		"ws://172.32.0.1:8765/ws":   false,
 		"ws://mogu.example/ws":      false,
 		"http://127.0.0.1/ws":       false,
 		"wss://u:p@mogu.example/ws": false,
@@ -143,30 +146,24 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 	}
 }
 
-// A ws:// origin listed in the client's private-ws-origins.json is allowed,
-// and only that exact IP and port.
-func TestRemoteTransportPrivateOrigin(t *testing.T) {
-	state := t.TempDir()
-	t.Setenv(proto.EnvStateDir, state)
-	if err := os.Chmod(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(state, client.PrivateOriginsFile), []byte(`["ws://192.168.31.141:8888"]`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+// A ws:// address on a private IPv4 network is allowed without any list:
+// any RFC 1918 literal and port, never a name or a public address.
+func TestRemoteTransportPrivateNetwork(t *testing.T) {
+	t.Setenv(proto.EnvStateDir, t.TempDir())
 	for addr, want := range map[string]bool{
 		"ws://192.168.31.141:8888/ws":     true,
-		"ws://192.168.31.141:8889/ws":     false,
-		"ws://192.168.31.142:8888/ws":     false,
-		"ws://192.168.31.141/ws":          false,
+		"ws://192.168.31.142:8765/ws":     true,
+		"ws://172.20.0.3/ws":              true,
 		"ws://u@192.168.31.141:8888/ws":   false,
 		"ws://192.168.31.141:8888/ws?x=1": false,
+		"ws://box.lan:8888/ws":            false,
+		"ws://100.64.0.1:8888/ws":         false,
 	} {
 		if got := remoteTransportAllowed(addr); got != want {
 			t.Errorf("%s: %v, want %v", addr, got, want)
 		}
 	}
 	if _, err := resolveTarget("ws://192.168.31.141:8888/ws", "mogu_dev_a"); err == errRemoteTransport {
-		t.Fatal("listed origin refused")
+		t.Fatal("private address refused")
 	}
 }

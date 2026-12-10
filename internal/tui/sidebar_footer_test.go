@@ -540,7 +540,7 @@ func TestSidebarDaemonNameSavedMouse(t *testing.T) {
 	typeText(t, m, "box")
 	press(t, m, key(tea.KeyEnter))
 	_, st, rows = daemonBox(t, m)
-	if !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rows[cardRow(st, 1)]), "│")), "box") || !strings.Contains(rows[cardRow(st, 1)+1], "box:7777 · not connected") {
+	if !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rows[cardRow(st, 1)]), "│")), "box") || !strings.Contains(rows[cardRow(st, 1)+1], "box:7777 · needs pairing") {
 		t.Fatalf("saved name not shown: %q", rows)
 	}
 	if m.daemonName() != "" {

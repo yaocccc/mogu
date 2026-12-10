@@ -3,24 +3,33 @@ package daemon
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Paired devices live outside the daemon's state directory, in the host
-// user's ~/.config/mogud/pairing/<instance>/paired-devices.json. The
-// instance ID is derived from the absolute state directory, so each daemon
-// instance has its own list and never reads or changes another's. Every
-// level below ~/.config must be a private real directory (0700, owned by
-// this user, not a symlink); anything else stops the daemon (fail closed).
+// Paired devices live in the daemon's private state directory, in
+// paired-devices.json (mode 0600), so each daemon instance has its own list.
+// The state directory must be a real directory of this user that others
+// cannot write (mogud itself requires 0700); anything unsafe stops the daemon
+// (fail closed).
+//
+// Earlier versions kept the list in the host user's
+// ~/.config/mogud/pairing/<instance>/paired-devices.json, where <instance>
+// is derived from the absolute state directory. A daemon whose state
+// directory has no devices file moves that file in once: it is checked,
+// written atomically to the new place and only then removed. A legacy file
+// that is unsafe or malformed stops the daemon instead of losing devices.
 
 var errUnsafePairingDir = errors.New("unsafe paired devices directory (require private directories owned by this user, not symlinks)")
 
-// pairingInstanceID is the stable directory name for a state directory.
+// pairingInstanceID is the legacy directory name for a state directory.
 func pairingInstanceID(stateDir string) (string, error) {
 	abs, err := filepath.Abs(stateDir)
 	if err != nil {
@@ -30,23 +39,52 @@ func pairingInstanceID(stateDir string) (string, error) {
 	return hex.EncodeToString(sum[:])[:32], nil
 }
 
-// pairingDevicesPath returns the devices file for stateDir, creating the
-// private directories it needs and checking every existing one.
+// pairingDevicesPath returns the devices file in stateDir, creating the
+// directory (0700) if needed and checking that it is a real directory of
+// this user that others cannot write.
 func pairingDevicesPath(stateDir string) (string, error) {
+	abs, err := filepath.Abs(stateDir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(abs, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	st, err := os.Lstat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() || st.Mode()&fs.ModeSymlink != 0 || !ownedByUser(st) || st.Mode().Perm()&0o022 != 0 {
+		return "", errors.New("unsafe state directory for paired devices (require a directory owned by this user that others cannot write, not a symlink)")
+	}
+	return filepath.Join(abs, proto.DevicesFile), nil
+}
+
+// legacyDevicesPath returns the pre-state-directory devices file of
+// stateDir, or "" when there is none. Nothing is created. When the file
+// exists, every directory above it must be safe: ~/.config a directory of
+// this user that others cannot write, the levels below private real
+// directories.
+func legacyDevicesPath(stateDir string) (string, error) {
 	id, err := pairingInstanceID(stateDir)
 	if err != nil {
 		return "", err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" || !filepath.IsAbs(home) {
-		return "", errors.New("cannot resolve the home directory for paired devices")
+		return "", nil
 	}
 	config := filepath.Join(home, ".config")
-	// ~/.config itself may be a symlink (dotfile managers); it must still be
-	// a directory of this user that others cannot write.
-	if err := os.Mkdir(config, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	dirs := []string{filepath.Join(config, proto.PairingConfigDir)}
+	dirs = append(dirs, filepath.Join(dirs[0], proto.PairingDevicesDir))
+	dirs = append(dirs, filepath.Join(dirs[1], id))
+	path := filepath.Join(dirs[2], proto.DevicesFile)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return "", nil
+	} else if err != nil {
 		return "", err
 	}
+	// ~/.config itself may be a symlink (dotfile managers).
 	st, err := os.Stat(config)
 	if err != nil {
 		return "", err
@@ -54,28 +92,87 @@ func pairingDevicesPath(stateDir string) (string, error) {
 	if !st.IsDir() || !ownedByUser(st) || st.Mode().Perm()&0o022 != 0 {
 		return "", errUnsafePairingDir
 	}
-	dir := config
-	for _, name := range []string{proto.PairingConfigDir, proto.PairingDevicesDir, id} {
-		dir = filepath.Join(dir, name)
-		if err := privateDir(dir); err != nil {
+	for _, dir := range dirs {
+		st, err := os.Lstat(dir)
+		if err != nil {
 			return "", err
 		}
+		if !st.IsDir() || st.Mode()&fs.ModeSymlink != 0 || !ownedByUser(st) || st.Mode().Perm()&0o077 != 0 {
+			return "", errUnsafePairingDir
+		}
 	}
-	return filepath.Join(dir, proto.DevicesFile), nil
+	return path, nil
 }
 
-// privateDir creates dir with 0700 or checks that an existing one is a
-// private real directory of this user.
-func privateDir(dir string) error {
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+// readDevices loads a devices file; found is false when it does not exist.
+// It must be a private regular file of this user with well-formed records.
+func readDevices(path string) (devices []deviceRecord, found bool, err error) {
+	st, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
 	}
-	st, err := os.Lstat(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	if !st.Mode().IsRegular() || !ownedByUser(st) || st.Mode().Perm()&0o077 != 0 || st.Size() > 1<<20 {
+		return nil, false, errors.New("unsafe paired devices file (require a private regular file)")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	var file struct {
+		Devices []deviceRecord `json:"devices"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, false, errors.New("malformed paired devices file")
+	}
+	for _, d := range file.Devices {
+		if b, err := hex.DecodeString(d.Hash); err != nil || len(b) != sha256.Size || d.ID == "" {
+			return nil, false, errors.New("malformed paired devices file")
+		}
+	}
+	return file.Devices, true, nil
+}
+
+// loadDevices reads the devices of stateDir into p, moving a legacy file
+// into the state directory first if there is no file there yet.
+func (p *pairing) loadDevices(stateDir string) error {
+	devices, found, err := readDevices(p.path)
 	if err != nil {
 		return err
 	}
-	if !st.IsDir() || st.Mode()&fs.ModeSymlink != 0 || !ownedByUser(st) || st.Mode().Perm()&0o077 != 0 {
-		return errUnsafePairingDir
+	if !found {
+		legacy, err := legacyDevicesPath(stateDir)
+		if err != nil {
+			return fmt.Errorf("legacy paired devices (~/.config/%s): %w", proto.PairingConfigDir, err)
+		}
+		if legacy != "" {
+			if devices, _, err = readDevices(legacy); err != nil {
+				return fmt.Errorf("legacy paired devices %s: %w", legacy, err)
+			}
+			if err = p.save(devices); err != nil {
+				return fmt.Errorf("move paired devices into the state directory: %w", err)
+			}
+			removeLegacyDevices(legacy)
+		}
 	}
+	p.devices = devices
 	return nil
+}
+
+// removeLegacyDevices deletes a migrated legacy file and, if they are now
+// empty, its instance, pairing and mogud directories. Failures are ignored:
+// the state directory's file is authoritative from now on.
+func removeLegacyDevices(path string) {
+	if os.Remove(path) != nil {
+		return
+	}
+	dir := filepath.Dir(path)
+	for range 3 {
+		if os.Remove(dir) != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
 }

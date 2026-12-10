@@ -278,77 +278,158 @@ func TestPairWaitWebLinkAndQR(t *testing.T) {
 	}
 }
 
+// Plain ws:// and http:// on private addresses: different hosts and ports
+// are fine; the output warns that nothing is encrypted.
 func TestPairWaitPrivateHTTP(t *testing.T) {
 	f := &fakeControl{state: proto.PairIdle}
 	dir := pairFixture(t, f)
-	in, done := startWait(t, t.Context(), dir, "--allow-private-http", "--public-url", "ws://10.147.83.2:8080", "--web-url", "http://10.147.83.2:8080")
+	in, done := startWait(t, t.Context(), dir, "--public-url", "ws://10.147.83.2:8765", "--web-url", "http://192.168.31.141:8888")
 	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
 	in.WriteString("\x1b")
 	res := finish(t, done)
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
-	wantWeb := "http://10.147.83.2:8080/#daemon=" + url.QueryEscape("ws://10.147.83.2:8080/ws") + "&pin=0142746"
-	for _, want := range []string{"Link: ws://10.147.83.2:8080/ws#pin=0142746", "WebUI: " + wantWeb, "encrypted private network", "camera app"} {
+	wantWeb := "http://192.168.31.141:8888/#daemon=" + url.QueryEscape("ws://10.147.83.2:8765/ws") + "&pin=0142746"
+	for _, want := range []string{"Link: ws://10.147.83.2:8765/ws#pin=0142746", "WebUI: " + wantWeb, "does not encrypt", "camera app"} {
 		if !strings.Contains(res.out, want) {
 			t.Fatalf("output lacks %q:\n%s", want, res.out)
 		}
 	}
+	if strings.Contains(res.out, "loopback") {
+		t.Fatalf("loopback note for a private address:\n%s", res.out)
+	}
 }
 
-func TestPairWaitPrivateHTTPRefusedBeforeOpening(t *testing.T) {
+// Without --public-url, the daemon's first private listen address is
+// shared and the others are listed; mogud.json supplies defaults, and flags
+// win over it.
+func TestPairWaitDefaults(t *testing.T) {
+	// share runs a waiter against a daemon listening on urls, with an
+	// optional mogud.json, cancels it and returns the output.
+	share := func(t *testing.T, urls []string, config string, args ...string) string {
+		t.Helper()
+		f := &fakeControl{state: proto.PairIdle}
+		dir := pairFixture(t, f)
+		if err := endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: urls, Token: "MASTER-SECRET"}); err != nil {
+			t.Fatal(err)
+		}
+		if config != "" {
+			writeConfigFile(t, dir, config)
+		}
+		in, done := startWait(t, t.Context(), dir, args...)
+		waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
+		in.WriteString("\x1b")
+		res := finish(t, done)
+		if res.err != nil {
+			t.Fatal(res.err)
+		}
+		return res.out
+	}
+
+	out := share(t, []string{"ws://127.0.0.1:8765/ws", "ws://192.168.31.141:8765/ws", "ws://10.147.83.2:8765/ws"}, "")
+	for _, want := range []string{"Link: ws://192.168.31.141:8765/ws#pin=", "Also reachable at: ws://10.147.83.2:8765/ws", "does not encrypt"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Also reachable at: ws://127.0.0.1") || strings.Contains(out, "camera app") || strings.Contains(out, "MASTER-SECRET") {
+		t.Fatalf("unexpected:\n%s", out)
+	}
+
+	// Only loopback (an older record without urls): shared with the note.
+	out = share(t, nil, "")
+	if !strings.Contains(out, "Link: ws://127.0.0.1:8765/ws#pin=") || !strings.Contains(out, "loopback") {
+		t.Fatalf("loopback:\n%s", out)
+	}
+
+	// mogud.json supplies both addresses.
+	const conf = `{"publicUrl":"wss://mogu.example/ws","webUrl":"https://web.example/"}`
+	out = share(t, []string{"ws://192.168.31.141:8765/ws"}, conf)
+	if !strings.Contains(out, "Link: wss://mogu.example/ws#pin=") || !strings.Contains(out, "WebUI: https://web.example/#daemon=") || strings.Contains(out, "does not encrypt") {
+		t.Fatalf("config:\n%s", out)
+	}
+	// Flags win over mogud.json.
+	out = share(t, nil, conf, "--public-url", "ws://10.0.0.9:1/ws", "--web-url", "http://10.0.0.9:2/")
+	if !strings.Contains(out, "Link: ws://10.0.0.9:1/ws#pin=") || !strings.Contains(out, "WebUI: http://10.0.0.9:2/#daemon=") {
+		t.Fatalf("flags:\n%s", out)
+	}
+}
+
+func writeConfigFile(t *testing.T, dir, data string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Bad addresses, from flags or mogud.json, are refused before a window opens.
+func TestPairWaitRefusedBeforeOpening(t *testing.T) {
 	f := &fakeControl{state: proto.PairIdle}
 	dir := pairFixture(t, f)
-	for _, args := range [][]string{
-		{"--public-url", "ws://10.0.0.2:80/ws", "--web-url", "http://10.0.0.2/"}, // no opt-in
-		{"--allow-private-http"},
-		{"--allow-private-http", "--public-url", "ws://10.0.0.2/ws"},
-		{"--allow-private-http", "--public-url", "ws://10.0.0.2:8080/ws", "--web-url", "http://10.0.0.3:8080/"},
-		{"--allow-private-http", "--public-url", "ws://10.0.0.2:8080/ws", "--web-url", "http://10.0.0.2:8081/"},
-		{"--allow-private-http", "--public-url", "ws://8.8.8.8/ws", "--web-url", "http://8.8.8.8/"},
-		{"--allow-private-http", "--public-url", "wss://10.0.0.2/ws", "--web-url", "https://10.0.0.2/"},
-		{"--allow-private-http", "--public-url", "ws://10.0.0.2/ws?pin=1", "--web-url", "http://10.0.0.2/"},
-		{"--allow-private-http", "--public-url", "ws://u@10.0.0.2/ws", "--web-url", "http://10.0.0.2/"},
-	} {
+	check := func(args []string, config string) {
+		t.Helper()
+		os.Remove(filepath.Join(dir, proto.DaemonConfigFile))
+		if config != "" {
+			writeConfigFile(t, dir, config)
+		}
 		err := runPairWait(t.Context(), append([]string{"--state-dir", dir}, args...), nil, io.Discard, io.Discard)
 		if err == nil {
-			t.Errorf("%v accepted", args)
+			t.Errorf("%v %s accepted", args, config)
 		}
 		f.mu.Lock()
 		opened := f.state != proto.PairIdle
 		f.mu.Unlock()
 		if opened {
-			t.Fatalf("%v opened a window", args)
+			t.Fatalf("%v %s opened a window", args, config)
 		}
+	}
+	for _, args := range [][]string{
+		{"--public-url", "ws://8.8.8.8/ws"},
+		{"--public-url", "ws://172.32.0.1/ws"},
+		{"--public-url", "ws://devbox/ws"},
+		{"--public-url", "ws://10.0.0.2/ws?pin=1"},
+		{"--public-url", "ws://u@10.0.0.2/ws"},
+		{"--web-url", "http://8.8.8.8/"},
+		{"--web-url", "http://devbox/"},
+		// An https page cannot open plain ws:// on another host.
+		{"--public-url", "ws://10.0.0.2:8765/ws", "--web-url", "https://web.example/"},
+		{"--allow-private-http"},
+	} {
+		check(args, "")
+	}
+	for _, config := range []string{
+		`{"publicUrl":"ws://8.8.8.8/ws"}`,
+		`{"webUrl":"http://8.8.8.8/"}`,
+		`{"publicUrl":"ws://10.0.0.2/ws","unknown":1}`,
+		`{`,
+	} {
+		check(nil, config)
 	}
 }
 
-func TestSharePrivateHTTP(t *testing.T) {
-	for _, c := range [][2]string{
-		{"ws://10.147.83.2/ws", "http://10.147.83.2:80/"}, // default port is 80 on both
-		{"ws://172.16.0.1:9000/x/ws", "http://172.16.0.1:9000/app"},
-		{"ws://192.168.1.2:1", "http://192.168.1.2:1"},
+func TestShareURLs(t *testing.T) {
+	for raw, want := range map[string]shareKind{
+		"wss://h": shareTLS, "ws://127.0.0.1:8765/ws": shareLoopback, "ws://[::1]:1/x/ws": shareLoopback, "ws://localhost:1": shareLoopback,
+		"ws://10.147.83.2/ws": sharePrivate, "ws://172.16.0.1:9000/x/ws": sharePrivate, "ws://192.168.1.2:1": sharePrivate,
 	} {
-		if _, _, err := sharePrivateHTTP(c[0], c[1]); err != nil {
-			t.Errorf("%v: %v", c, err)
+		if _, got, err := shareDaemonURL(raw); err != nil || got != want {
+			t.Errorf("daemon URL %q: %v %v", raw, got, err)
 		}
 	}
-	for _, c := range [][2]string{
-		{"ws://172.32.0.1/ws", "http://172.32.0.1/"},      // outside 172.16/12
-		{"ws://127.0.0.1/ws", "http://127.0.0.1/"},        // loopback is not private here
-		{"ws://100.64.0.1/ws", "http://100.64.0.1/"},      // CGNAT
-		{"ws://[fd00::1]/ws", "http://[fd00::1]/"},        // IPv6
-		{"ws://[::ffff:10.0.0.1]/ws", "http://10.0.0.1/"}, // mapped
-		{"ws://010.0.0.1/ws", "http://010.0.0.1/"},
-		{"ws://devbox/ws", "http://devbox/"},
-		{"ws://10.0.0.1:0/ws", "http://10.0.0.1:0/"},
-		{"ws://10.0.0.1:65536/ws", "http://10.0.0.1:65536/"},
-		{"ws://10.0.0.1/ws", "http://10.0.0.1/#x"},
-		{"ws://10.0.0.1/ws", "http://u:p@10.0.0.1/"},
-		{"ws://10.0.0.1/ws", ""},
-	} {
-		if _, _, err := sharePrivateHTTP(c[0], c[1]); err == nil {
-			t.Errorf("%v accepted", c)
+	for _, raw := range []string{"ws://172.32.0.1/ws", "ws://100.64.0.1/ws", "ws://[fd00::1]/ws", "ws://[::ffff:10.0.0.1]/ws", "ws://010.0.0.1/ws", "ws://devbox/ws", "ws://10.0.0.1:0/ws", "ws://10.0.0.1:65536/ws"} {
+		if _, _, err := shareDaemonURL(raw); err == nil {
+			t.Errorf("daemon URL %q accepted", raw)
+		}
+	}
+	for raw, want := range map[string]shareKind{"https://web.example": shareTLS, "http://127.0.0.1:5173/": shareLoopback, "http://192.168.31.141:8888": sharePrivate} {
+		if _, got, err := shareWebURL(raw); err != nil || got != want {
+			t.Errorf("web URL %q: %v %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"http://10.0.0.1/#x", "http://u:p@10.0.0.1/", "http://172.32.0.1/", ""} {
+		if _, _, err := shareWebURL(raw); err == nil {
+			t.Errorf("web URL %q accepted", raw)
 		}
 	}
 }
@@ -359,19 +440,9 @@ func TestPairWaitRejectsUnsafeURLs(t *testing.T) {
 			t.Errorf("daemon URL %q accepted", u)
 		}
 	}
-	for u, loop := range map[string]bool{"wss://h": false, "ws://127.0.0.1:8765/ws": true, "ws://[::1]:1/x/ws": true, "ws://localhost:1": true} {
-		if _, got, err := shareDaemonURL(u); err != nil || got != loop {
-			t.Errorf("daemon URL %q: %v %v", u, got, err)
-		}
-	}
 	for _, u := range []string{"http://web.example/", "https://web.example/?x=1", "https://web.example/#a", "ftp://web.example/"} {
-		if _, err := shareWebURL(u); err == nil {
+		if _, _, err := shareWebURL(u); err == nil {
 			t.Errorf("web URL %q accepted", u)
-		}
-	}
-	for _, u := range []string{"https://web.example", "http://127.0.0.1:5173/"} {
-		if _, err := shareWebURL(u); err != nil {
-			t.Errorf("web URL %q: %v", u, err)
 		}
 	}
 	// No daemon on the socket: refused, nothing waits.

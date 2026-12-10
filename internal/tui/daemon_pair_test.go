@@ -3,8 +3,6 @@ package tui
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
-	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -299,7 +296,8 @@ func TestDaemonPairRefusedLocally(t *testing.T) {
 	m.opts.DaemonLocal, m.daemonURL = true, "ws://127.0.0.1:8765/ws"
 	for _, tc := range []struct{ addr, pin, want string }{
 		{"", "1234567", "Enter the daemon"},
-		{"ws://10.0.0.2:7777/ws", "1234567", "wss://"},
+		{"ws://8.8.8.8:7777/ws", "1234567", "wss://"},
+		{"ws://box.lan:7777/ws", "1234567", "wss://"},
 		{"ws://127.0.0.1:8765/ws", "1234567", "local daemon"},
 		{"wss://remote.example/ws", "123", "7-digit"},
 	} {
@@ -361,39 +359,24 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	noRequest(t, d)
 }
 
-// An origin listed in the client's private-ws-origins.json may be paired
-// over plain ws://.
-func TestDaemonPairPrivateOrigin(t *testing.T) {
+// A private IPv4 address may be paired over plain ws:// without any list;
+// the form says the link is not encrypted.
+func TestDaemonPairPrivateAddress(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	focusLive(t, m, d, "a")
-	dir, err := endpoint.StateDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, client.PrivateOriginsFile), []byte(`["ws://10.0.0.2:7777"]`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	calls := make(chan pairCall, 2)
 	steppedPairing(m)
 	m.pairDaemon = fakePair(calls, "", make(chan error))
-	m.openPairForm("ws://10.0.0.2:7778/ws", "")
+	m.openPairForm("ws://10.0.0.2:7777/ws", "")
+	if !strings.Contains(screen(m), "not encrypted") {
+		t.Fatalf("no plain-text hint:\n%s", screen(m))
+	}
 	f := pairForm(t, m)
 	f.pin = "1234567"
 	press(t, m, key(tea.KeyEnter))
-	if f.busy() || len(calls) != 0 || !strings.Contains(f.message, client.PrivateOriginsFile) {
-		t.Fatalf("unlisted port: %q", f.message)
-	}
-	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
-	m.openPairForm("ws://10.0.0.2:7777/ws", "")
-	f = pairForm(t, m)
-	f.pin = "1234567"
-	press(t, m, key(tea.KeyEnter))
 	if !f.busy() {
-		t.Fatalf("listed origin refused: %q", f.message)
+		t.Fatalf("private address refused: %q", f.message)
 	}
 	select {
 	case c := <-calls:
@@ -404,4 +387,5 @@ func TestDaemonPairPrivateOrigin(t *testing.T) {
 		t.Fatal("no pairing call")
 	}
 	press(t, m, key(tea.KeyEscape))
+	noRequest(t, d)
 }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PairError, pairDaemon, parsePairLink, readPairLink } from '@/lib/pairing'
-import { isSecureDaemonURL, pairingURL } from '@/protocol/auth'
+import { isAllowedDaemonURL, pairingURL } from '@/protocol/auth'
 import { FakeSocket, flush } from './helpers'
 
 const PIN = '0123456'
@@ -52,17 +52,19 @@ describe('pairing links', () => {
     expect(replace).toHaveBeenCalledTimes(2)
   })
 
-  it('allows a PIN only over wss:// or ws:// to a literal loopback', () => {
-    expect(isSecureDaemonURL('wss://h.example/ws')).toBe(true)
-    expect(isSecureDaemonURL('ws://127.0.0.1:8765/ws')).toBe(true)
-    expect(isSecureDaemonURL('ws://[::1]:8765/ws')).toBe(true)
-    expect(isSecureDaemonURL('ws://localhost:8765/ws')).toBe(true)
-    expect(isSecureDaemonURL('ws://12.12.123.32:8765/ws')).toBe(false)
-    expect(isSecureDaemonURL('ws://evil.localhost/ws')).toBe(false)
-    expect(isSecureDaemonURL('wss://h.example/ws?pin=1')).toBe(false)
-    expect(pairingURL('wss://h.example/base/ws')).toBe('wss://h.example/base/pair')
-    expect(pairingURL('ws://127.0.0.1:8765/ws')).toBe('ws://127.0.0.1:8765/pair')
-    expect(pairingURL('ws://10.0.0.5:8765/ws')).toBe('')
+  it('from an https:// page allows a PIN only over wss://, or ws:// to a literal loopback', () => {
+    expect(isAllowedDaemonURL('wss://h.example/ws', 'https:')).toBe(true)
+    expect(isAllowedDaemonURL('ws://127.0.0.1:8765/ws', 'https:')).toBe(true)
+    expect(isAllowedDaemonURL('ws://[::1]:8765/ws', 'https:')).toBe(true)
+    expect(isAllowedDaemonURL('ws://localhost:8765/ws', 'https:')).toBe(true)
+    expect(isAllowedDaemonURL('ws://12.12.123.32:8765/ws', 'https:')).toBe(false)
+    expect(isAllowedDaemonURL('ws://evil.localhost/ws', 'https:')).toBe(false)
+    expect(isAllowedDaemonURL('wss://h.example/ws?pin=1', 'https:')).toBe(false)
+    expect(pairingURL('wss://h.example/base/ws', 'https:')).toBe('wss://h.example/base/pair')
+    expect(pairingURL('ws://127.0.0.1:8765/ws', 'https:')).toBe('ws://127.0.0.1:8765/pair')
+    expect(pairingURL('ws://10.0.0.5:8765/ws', 'https:')).toBe('')
+    expect(pairingURL('ws://10.0.0.5:8765/ws', 'http:')).toBe('ws://10.0.0.5:8765/pair')
+    expect(pairingURL('ws://12.12.123.32:8765/ws', 'http:')).toBe('ws://12.12.123.32:8765/pair')
   })
 })
 
@@ -122,9 +124,14 @@ describe('pairDaemon', () => {
   })
 
   it('refuses insecure addresses and bad PINs without opening a socket', async () => {
+    vi.stubGlobal('location', new URL('https://web.example/'))
     let r = run({ url: 'ws://12.12.123.32:8765/ws' })
     await expect(r.p).rejects.toMatchObject({ reason: 'insecure' })
     expect(r.sockets).toHaveLength(0)
+    r = run({ url: 'ws://user:pw@12.12.123.32:8765/ws' })
+    await expect(r.p).rejects.toMatchObject({ reason: 'insecure' })
+    expect(r.sockets).toHaveLength(0)
+    vi.unstubAllGlobals()
     r = run({ pin: '12345' })
     await expect(r.p).rejects.toMatchObject({ reason: 'input' })
     expect(r.sockets).toHaveLength(0)

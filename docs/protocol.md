@@ -39,7 +39,7 @@ mogud 0.1.0 on myhost (protocol 1)
 | `GET /pair` | PIN in the first frame | Pairing: obtain a device credential |
 | `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":1,"auth":1}` |
 
-The daemon listens on loopback only, `127.0.0.1:8765` by default (`mogud --listen`). From another machine, connect with `wss://` through a trusted TLS reverse proxy, or with `ws://` through an SSH tunnel to a loopback address; never send a PIN or credential over plain `ws://` to a non-loopback address, and do not follow redirects. Authenticate at the WebSocket upgrade with a paired device credential (`mogu_dev_…`), either:
+The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a trusted private network only, with plain `ws://` to the daemon's private IPv4 address (unencrypted: the PIN, the credential and all traffic can be read or altered on that network). Never send a PIN or credential over plain `ws://` to a public address or a host name, and do not follow redirects. Authenticate at the WebSocket upgrade with a paired device credential (`mogu_dev_…`), either:
 
 - an `Authorization: Bearer <credential>` header (preferred), or
 - from browsers, which cannot set headers, the WebSocket subprotocol list `mogu.v1, mogu.auth.<credential>`; the daemon selects only `mogu.v1` and never echoes the credential.
@@ -51,7 +51,7 @@ URL query tokens are not accepted, and neither is the daemon's private token. A 
 **Where the URL and credential come from.**
 
 - A client on another machine (and any browser) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing](guide.md#pairing).
-- Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url`, `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
+- Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listen address), `urls` (all listen addresses; absent in records of older daemons), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
 
 **Message size.** Snapshots of long sessions can be several megabytes; raise your WebSocket library's read limit (the official client allows 128 MiB). The daemon accepts incoming messages up to 16 MiB.
 
@@ -258,4 +258,4 @@ The protocol is a public contract for third-party clients:
 - **Presentation state is yours:** which sessions are open as tabs, drafts not sent yet, scroll positions, layout, theme and other preferences. The daemon does not track them.
 - **Everything else comes from the daemon over the protocol.** A client never reads files on the daemon host and never starts agents. It may run on a different machine, and the official client works the same way.
 - **A device credential is powerful.** Anyone holding it can make the daemon run the agent and its tools (read and write files, run commands) as the daemon user. Store it like a password, and do not log it or put it in URLs that end up in logs. Dashboard subscribers also see aggregate statistics for every project on the daemon host.
-- **No built-in TLS.** The daemon speaks plain `ws://` and listens on loopback only. For remote use, put it behind a trusted TLS reverse proxy (then use `wss://`) or an SSH tunnel, and pair the client.
+- **No built-in TLS.** The daemon speaks plain `ws://` on loopback and, optionally, on literal private IPv4 addresses (trusted private networks only). For other remote use, put it behind a trusted TLS reverse proxy (then use `wss://`) or an SSH tunnel, and pair the client.

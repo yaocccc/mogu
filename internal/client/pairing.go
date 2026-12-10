@@ -24,8 +24,9 @@ import (
 // dedicated WebSocket (".../pair") and receives a six-digit check code that
 // both sides display. Only after the host approves that code does the same
 // connection carry the device credential. No bearer, query or cookie is sent:
-// the invite travels only in the first frame, and only over wss:// or over
-// ws:// to this machine's loopback interface.
+// the invite travels only in the first frame, and only over wss://, or over
+// ws:// to this machine's loopback interface or to a private IPv4 address
+// (private.go).
 
 // CredentialPrefix starts every device credential issued by pairing.
 const CredentialPrefix = "mogu_dev_"
@@ -45,9 +46,10 @@ const (
 // Errors returned by PairDaemon and PairingURL. Their text is fixed: it never
 // quotes the address, the invite, the label or anything the peer sent.
 var (
-	// ErrPairAddress: not wss://, or ws:// to a non-loopback host, or the
-	// address carries credentials, a query or a fragment.
-	ErrPairAddress = errors.New("pairing needs wss://, or ws:// to a loopback address or to an origin listed in " + PrivateOriginsFile + ", without credentials, query or fragment")
+	// ErrPairAddress: not wss://, or ws:// to a host that is neither
+	// loopback nor a private IPv4 literal, or the address carries
+	// credentials, a query or a fragment.
+	ErrPairAddress = errors.New("pairing needs wss://, or ws:// to a loopback or private IPv4 address (10/8, 172.16/12, 192.168/16), without credentials, query or fragment")
 	// ErrPairInput: the invite or label is malformed, or no pending callback.
 	ErrPairInput = errors.New("invalid pairing invite or label")
 	// ErrPairUnreachable: no pairing WebSocket could be established
@@ -68,9 +70,9 @@ var pairRootCAs *x509.CertPool
 // PairingURL returns the pairing endpoint for a daemon address: the last
 // path segment is replaced by "pair" ("/ws" → "/pair", "/foo/ws" →
 // "/foo/pair", an empty or root path → "/pair"). It accepts only wss://, or
-// ws:// whose host is a literal loopback IP or "localhost" or an origin
-// listed in PrivateOriginsFile, and rejects user info, query, fragment,
-// encoded paths and control characters.
+// ws:// whose host is a literal loopback IP, "localhost" or a private IPv4
+// literal, and rejects user info, query, fragment, encoded paths and control
+// characters.
 func PairingURL(address string) (string, error) {
 	u, _, err := pairingTarget(address)
 	if err != nil {
@@ -98,7 +100,7 @@ func pairingTarget(address string) (string, peerRule, error) {
 
 // checkedAddress validates a daemon address for any TCP connection that
 // carries a secret: wss://, or ws:// to a literal loopback IP or
-// "localhost", or to an origin listed in PrivateOriginsFile; no user info,
+// "localhost", or to a private IPv4 literal (private.go); no user info,
 // query, fragment, encoded path or control characters. It returns the URL
 // with scheme and host lower-cased and only scheme, host and path set, and
 // the peer a plain ws:// connection must reach.
@@ -272,9 +274,9 @@ func isTimeout(err error) bool {
 }
 
 // pairHTTPClient never uses a proxy, a cookie jar, keep-alives or redirects.
-// For plain ws:// every connection must reach a loopback address, or the
-// one listed private IP:port, checked on the resolved peer, so "localhost"
-// cannot resolve elsewhere.
+// For plain ws:// every connection must reach a loopback address, or exactly
+// the private IP:port of the address, checked on the resolved peer, so
+// "localhost" cannot resolve elsewhere.
 func pairHTTPClient(peer peerRule) *http.Client {
 	d := &net.Dialer{Timeout: pairSetupTimeout}
 	switch {

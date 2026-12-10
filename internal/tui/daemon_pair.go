@@ -451,8 +451,8 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 			"这是本机 daemon：已通过本地私有通道连接，无需配对"))
 	}
 	if _, err := client.PairingURL(addr); err != nil {
-		return m.pairProblem(p, f, pairFieldAddress, m.tr("Use wss://, or ws:// only to this machine's loopback or an origin listed in "+client.PrivateOriginsFile+"; no credentials, query or fragment",
-			"请使用 wss://（ws:// 仅限本机回环地址或 "+client.PrivateOriginsFile+" 中列出的地址），不能含凭据、查询参数或片段"))
+		return m.pairProblem(p, f, pairFieldAddress, m.tr("Use wss://, or ws:// only to this machine's loopback or a private IPv4 address (10/8, 172.16/12, 192.168/16); no credentials, query or fragment",
+			"请使用 wss://（ws:// 仅限本机回环地址或私网 IPv4 地址：10/8、172.16/12、192.168/16），不能含凭据、查询参数或片段"))
 	}
 	if _, err := config.ValidateDaemonProfile(addr, "", "-"); err != nil {
 		return m.pairProblem(p, f, pairFieldAddress, m.tr("Invalid daemon address", "daemon 地址无效"))
@@ -495,8 +495,8 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 func (m *Model) pairErrorText(err error) string {
 	switch {
 	case errors.Is(err, client.ErrPairAddress):
-		return m.tr("Use wss://, or ws:// only to this machine's loopback or an origin listed in "+client.PrivateOriginsFile,
-			"请使用 wss://（ws:// 仅限本机回环地址或 "+client.PrivateOriginsFile+" 中列出的地址）")
+		return m.tr("Use wss://, or ws:// only to this machine's loopback or a private IPv4 address (10/8, 172.16/12, 192.168/16)",
+			"请使用 wss://（ws:// 仅限本机回环地址或私网 IPv4 地址：10/8、172.16/12、192.168/16）")
 	case errors.Is(err, client.ErrPairInput):
 		return m.tr("Invalid PIN or device name", "PIN 或设备名称无效")
 	case errors.Is(err, client.ErrPairUnreachable):
@@ -549,40 +549,36 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 		return nil
 	}
 	addr := f.address
+	key := config.DaemonAliasKey(addr, false)
+	if f.remember {
+		delete(m.memCreds, key)
+	} else if key != "" {
+		// Kept in memory for this run only, so the daemon can be switched to.
+		m.memCreds[key] = v.credential
+	}
 	m.pop(p)
-	what := m.tr("Daemon paired and saved; the current session is unchanged", "已配对并保存 daemon；当前会话不受影响")
+	if key != "" && key == m.daemonKey() && m.conn == nil && m.link.authFailed && m.opts.Connect != nil {
+		// Paired again with the current daemon, which had refused this
+		// device: reconnect with the new credential (not a switch).
+		m.notice(m.tr("Paired again; reconnecting", "已重新配对，正在重新连接"))
+		return m.switchDaemon(key, false, addr, m.opts.Connect(DaemonTarget{URL: addr, Token: v.credential}), false)
+	}
+	what := m.tr("Daemon paired and saved; the current session is unchanged · choose it in this menu to switch", "已配对并保存 daemon；当前会话不受影响 · 在此菜单中选择即可切换")
 	if !f.remember {
-		what += m.tr(" (credential not remembered: pair again to connect later)", "（未记住设备凭据：以后连接需重新配对）")
+		what += m.tr(" (credential not remembered: usable until this client exits)", "（未记住设备凭据：仅本次运行可用，退出后需重新配对）")
 	}
 	m.notice(what)
 	m.openDaemonMenuAt(0)
 	if mp := m.findPopup("daemon"); mp != nil {
 		if st, ok := mp.stash.(*daemonMenu); ok {
-			key := config.DaemonAliasKey(addr, false)
-			for i, u := range st.saved {
-				if config.DaemonAliasKey(u, false) == key {
+			for i, it := range st.items {
+				if it.key == key {
 					st.selected = i + 1
 				}
 			}
 		}
 	}
 	return nil
-}
-
-// openSavedDaemon explains a saved card: with a remembered credential it can
-// be used from another mogu; otherwise it must be paired again.
-func (m *Model) openSavedDaemon(u string) {
-	token, err := config.SavedDaemonToken(u)
-	switch {
-	case err != nil:
-		m.warn(m.tr("Saved device credentials could not be read", "无法读取已保存的设备凭据"))
-	case token != "":
-		m.notice(m.tr("Paired. One TUI connects one daemon: start another mogu with --url set to this address.",
-			"已配对。一个 TUI 只连接一个 daemon：另开 mogu 并用 --url 指向该地址即可连接。"))
-	default:
-		m.openPairForm(u, m.tr("No device credential remembered here: run mogud --pair on the host and pair again.",
-			"本机未记住该 daemon 的设备凭据：请在主机运行 mogud --pair 后重新配对。"))
-	}
 }
 
 // renderPairForm draws the form; geometry is box-relative.
@@ -646,6 +642,16 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 		f.rows[pairFieldRemember] = 1 + len(body)
 		body = append(body, label(box+" "+m.tr("Remember the device credential on this machine", "在本机记住设备凭据"), pairFieldRemember))
 		body = append(body, paint(strings.Repeat("─", inner), th.Border))
+		addr := f.address
+		if !f.busy() {
+			addr = strings.TrimSpace(f.value(p, pairFieldAddress))
+		}
+		if client.PlainPrivateAddress(addr) {
+			for _, l := range wrapText(m.tr("Plain ws:// on a private network: not encrypted, use only on a trusted network",
+				"私网明文 ws://：不加密，仅用于可信网络"), inner) {
+				body = append(body, paint(l, th.Warning))
+			}
+		}
 		switch f.phase {
 		case pairConnecting:
 			body = append(body, paint(clip(m.tr("Connecting to the pairing endpoint…", "正在连接配对入口…"), inner), th.Muted))

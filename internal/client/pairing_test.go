@@ -105,6 +105,9 @@ func TestPairingURL(t *testing.T) {
 		"wss://Mogu.Example.com/foo/ws": "wss://mogu.example.com/foo/pair",
 		"wss://h.example/":              "wss://h.example/pair",
 		"WSS://h.example:443/a/b/ws":    "wss://h.example:443/a/b/pair",
+		"ws://10.0.0.1/ws":              "ws://10.0.0.1/pair",
+		"ws://192.168.1.2:8765/ws":      "ws://192.168.1.2:8765/pair",
+		"ws://172.31.0.9:1/a/ws":        "ws://172.31.0.9:1/a/pair",
 	} {
 		got, err := PairingURL(in)
 		if err != nil || got != want {
@@ -113,7 +116,8 @@ func TestPairingURL(t *testing.T) {
 	}
 	for _, in := range []string{
 		"", "http://127.0.0.1/ws", "https://h/ws",
-		"ws://example.com/ws", "ws://10.0.0.1/ws", "ws://192.168.1.2:8765/ws", "ws://localhost.example/ws", "ws://0.0.0.0/ws",
+		"ws://example.com/ws", "ws://8.8.8.8/ws", "ws://172.32.0.1/ws", "ws://100.64.0.1/ws", "ws://010.0.0.1/ws",
+		"ws://[::ffff:10.0.0.1]/ws", "ws://[fd00::1]/ws", "ws://box.lan/ws", "ws://localhost.example/ws", "ws://0.0.0.0/ws",
 		"wss://user:pw@h/ws", "wss://h/ws?token=x", "wss://h/ws?", "wss://h/ws#f", "wss://h/a%2Fb/ws",
 		"wss://h:0/ws", "wss://h:99999/ws", "wss://h:/ws", "wss:///ws", "wss://h/w s", "wss://h/\x01", "wss:h",
 	} {
@@ -256,10 +260,10 @@ func TestPairDaemonCancelWhileWaiting(t *testing.T) {
 	}
 }
 
-// Plain ws:// never leaves this machine: literal non-loopback hosts are
+// Plain ws:// stays on loopback or a private IPv4 literal: other hosts are
 // refused before dialing, and the resolved peer of every connection is checked.
 func TestPairDaemonRefusesNonLoopback(t *testing.T) {
-	for _, addr := range []string{"ws://example.com/ws", "ws://10.1.2.3:8765/ws", "ws://localhost.example/ws", "http://127.0.0.1/ws"} {
+	for _, addr := range []string{"ws://example.com/ws", "ws://8.8.8.8:8765/ws", "ws://localhost.example/ws", "http://127.0.0.1/ws"} {
 		called := false
 		cred, err := PairDaemon(t.Context(), addr, testInvite, "", func(string) { called = true })
 		if cred != "" || !errors.Is(err, ErrPairAddress) || called {

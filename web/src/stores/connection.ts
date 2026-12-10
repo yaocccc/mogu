@@ -2,7 +2,7 @@ import { reactive } from 'vue'
 import { MoguClient } from '@/protocol/client'
 import type { CallOptions, ClientState, SocketFactory } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
-import { privatePageDaemonURL } from '@/protocol/auth'
+import { pageDaemonURL } from '@/protocol/auth'
 import type { DaemonInfo, EventPayloads, MethodParams, MethodResults } from '@/protocol/types'
 
 /**
@@ -16,10 +16,12 @@ import type { DaemonInfo, EventPayloads, MethodParams, MethodResults } from '@/p
  */
 
 /**
- * The local daemon, or — on a page served from the build-time private HTTP
- * origin (protocol/auth.ts) — the daemon behind that same origin.
+ * The suggested daemon address: the local daemon, or — on a page served over
+ * http:// from another computer — the daemon's default port on that machine
+ * (protocol/auth.ts pageDaemonURL). Only a prefill; links, saved daemons and
+ * the user's input take precedence.
  */
-export const DEFAULT_URL = privatePageDaemonURL() || 'ws://127.0.0.1:8765/ws'
+export const DEFAULT_URL = pageDaemonURL()
 
 export interface ConnectionTarget {
   url: string

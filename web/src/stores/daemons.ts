@@ -4,8 +4,8 @@ import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
 import { Methods, Phases, Statuses } from '@/protocol/types'
 import type { DaemonInfo, SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
-import { autoName, healthURL, portOf } from '@/lib/daemonurl'
-import { isDeviceCredential, isSecureDaemonURL } from '@/protocol/auth'
+import { autoName, healthURL, isBlockedByPage, portOf } from '@/lib/daemonurl'
+import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
 import { connect, connection, disconnect, newClient, normalizeURL } from './connection'
@@ -310,7 +310,7 @@ export interface PairedInput {
 export function addPairedDaemon(input: PairedInput): DaemonProfile {
   if (!isDeviceCredential(input.credential)) throw new Error('invalid credential')
   const url = normalizeURL(input.url)
-  if (!isSecureDaemonURL(url)) throw new Error('insecure address')
+  if (!isAllowedDaemonURL(url)) throw new Error('insecure address')
   const p = profileByURL(url) ?? addProfile({ url, name: input.name })
   p.remember = input.remember
   p.deviceId = input.deviceId
@@ -361,7 +361,7 @@ export function liveCounts(): { working: number; waiting: number } {
  * daemon, most likely), or nothing answers.
  */
 export async function classify(url: string, err: unknown, timedOut = false): Promise<DaemonStatus> {
-  if (!isSecureDaemonURL(url)) return 'insecure'
+  if (!isAllowedDaemonURL(url)) return 'insecure'
   if (err instanceof MoguError && err.code === LocalCodes.NotPaired) return 'needs-pairing'
   if (err instanceof MoguError && err.code === LocalCodes.Insecure) return 'insecure'
   if (err instanceof MoguError && err.code === LocalCodes.Incompatible) return 'incompatible'
@@ -375,7 +375,7 @@ export async function classify(url: string, err: unknown, timedOut = false): Pro
  * touches the live connection or any store.
  */
 export async function checkDaemon(url: string, credential: string, timeoutMs = 3000, opts: { live?: boolean; signal?: AbortSignal } = {}): Promise<DaemonCheck> {
-  if (!isSecureDaemonURL(url)) return { status: 'insecure', working: 0, waiting: 0 }
+  if (!isAllowedDaemonURL(url)) return { status: 'insecure', working: 0, waiting: 0 }
   if (!isDeviceCredential(credential)) return { status: 'needs-pairing', working: 0, waiting: 0 }
   if (opts.signal?.aborted) return { status: 'checking', working: 0, waiting: 0 }
   const c = newClient(url, credential, { callTimeout: timeoutMs })
@@ -441,13 +441,28 @@ export function statusHelp(s: DaemonStatus, p?: DaemonProfile): string {
           )
         : t('Run mogud --pair on the daemon host, then pair this browser with its PIN.', '请在 daemon 主机上运行 mogud --pair，再用显示的 PIN 为此浏览器配对。')
     case 'insecure':
-      return t(
-        'A remote daemon is reached only over wss:// (TLS at a trusted proxy) or an SSH tunnel to localhost.',
-        '远程 daemon 只能通过 wss://（可信代理终止 TLS）或连到 localhost 的 SSH 隧道访问。',
-      )
+      return insecureHelp(p?.url ?? '')
     default:
       return ''
   }
+}
+
+/**
+ * insecureHelp explains why an address is not used: an https:// page needs
+ * wss:// for another computer (mixed content); otherwise the address is not
+ * a plain ws:// or wss:// address (no user info, query or fragment).
+ */
+export function insecureHelp(url: string): string {
+  if (url && isBlockedByPage(url)) {
+    return t(
+      'An https:// page needs wss://. Use wss://, or open Mogu Web over http://.',
+      'https 页面需要 wss://。请改用 wss://，或改用 http:// 打开 Mogu Web。',
+    )
+  }
+  return t(
+    'Enter a ws:// or wss:// address without user name, query or fragment, e.g. ws://192.168.1.10:8765/ws.',
+    '请输入不带用户名、查询参数或片段的 ws:// 或 wss:// 地址，例如 ws://192.168.1.10:8765/ws。',
+  )
 }
 
 // ---- switching ----
@@ -480,7 +495,7 @@ export async function switchTo(id: string): Promise<void> {
   const p = profileById(id)
   if (!p) return
   const credential = credentialOf(id)
-  if (!credential || !isSecureDaemonURL(p.url)) {
+  if (!credential || !isAllowedDaemonURL(p.url)) {
     requestPairing(id)
     return
   }

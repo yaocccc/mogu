@@ -4,6 +4,8 @@
  * the query of the URL actually opened.
  */
 
+import { isPlainRemoteURL } from '@/protocol/auth'
+
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
 
 /** parseURL parses a daemon URL; null when it is not one. */
@@ -49,10 +51,11 @@ export function autoName(url: string, hostname: string | undefined): string {
 
 /**
  * isBlockedByPage: an https page may not open ws:// to another computer
- * (mixed content). Loopback addresses are allowed by browsers.
+ * (mixed content); ws:// to a literal loopback stays allowed. The one rule
+ * for which addresses are used is protocol/auth.ts (isAllowedDaemonURL).
  */
 export function isBlockedByPage(url: string, pageProtocol: string = typeof location === 'undefined' ? 'http:' : location.protocol): boolean {
-  return pageProtocol === 'https:' && /^ws:/i.test(url) && !isLoopbackURL(url)
+  return pageProtocol === 'https:' && isPlainRemoteURL(url)
 }
 
 /**

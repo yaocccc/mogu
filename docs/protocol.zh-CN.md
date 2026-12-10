@@ -39,7 +39,7 @@ mogud 0.1.0 on myhost (protocol 1)
 | `GET /pair` | 首帧中的 PIN | 配对：获取设备凭据 |
 | `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":1,"auth":1}` |
 
-daemon 只监听回环地址，默认 `127.0.0.1:8765`（`mogud --listen`）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；不要通过指向非回环地址的明文 `ws://` 发送 PIN 或凭据，也不要跟随重定向。在 WebSocket 升级时用已配对设备凭据（`mogu_dev_…`）认证，任选其一：
+daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；仅在可信私网中，也可以用明文 `ws://` 直连 daemon 的私网 IPv4 地址（不加密：PIN、凭据和全部流量在该网络上可被读取或篡改）。不要通过指向公网地址或主机名的明文 `ws://` 发送 PIN 或凭据，也不要跟随重定向。在 WebSocket 升级时用已配对设备凭据（`mogu_dev_…`）认证，任选其一：
 
 - `Authorization: Bearer <凭据>` 请求头（推荐）；
 - 浏览器无法设置请求头时，使用 WebSocket 子协议列表 `mogu.v1, mogu.auth.<凭据>`；daemon 只选择 `mogu.v1`，不会回显凭据。
@@ -51,7 +51,7 @@ daemon 只监听回环地址，默认 `127.0.0.1:8765`（`mogud --listen`）。�
 **地址和凭据从哪里来。**
 
 - 其他机器上的客户端（以及任何浏览器）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对](guide.zh-CN.md#配对)。
-- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
+- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（第一个回环监听地址）、`urls`（全部监听地址；旧版 daemon 的记录没有此字段）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
 
 **消息大小**。长会话的快照可能有好几 MB，请调高 WebSocket 库的读取上限（官方客户端为 128 MiB）。daemon 接收的单条消息上限为 16 MiB。
 
@@ -258,4 +258,4 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 - **展示状态归你**：打开了哪些会话标签、尚未发送的草稿、滚动位置、布局、主题等偏好。daemon 不记录这些。
 - **其余一切都通过协议从 daemon 获取**。客户端不读 daemon 主机上的文件，也不启动 agent。它可以运行在另一台机器上，官方客户端也是这样工作的。
 - **设备凭据权限很大**。持有凭据的人可以让 daemon 以 daemon 用户的身份运行 agent 及其工具（读写文件、执行命令）。请像保管密码一样保管它，不要写进日志，也不要放进会被记录的 URL。Dashboard 订阅者还能看到 daemon 主机上所有项目的聚合统计。
-- **没有内置 TLS**。daemon 只提供明文 `ws://`，且只监听回环地址。远程使用时请通过可信 TLS 反向代理（此时用 `wss://`）或 SSH 隧道，并为客户端配对。
+- **没有内置 TLS**。daemon 只提供明文 `ws://`，监听回环地址，也可选择监听私网 IPv4 字面地址（仅限可信私网）。其他远程使用请通过可信 TLS 反向代理（此时用 `wss://`）或 SSH 隧道，并为客户端配对。

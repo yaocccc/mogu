@@ -59,11 +59,13 @@ func TestDialRefusesNonDeviceCredentialWithoutSending(t *testing.T) {
 	}
 }
 
-// Plain ws:// is allowed only to loopback; addresses with credentials,
-// query or fragment are refused before dialing, without quoting them.
+// Plain ws:// is allowed only to loopback or a private IPv4 literal;
+// addresses with credentials, query or fragment are refused before dialing,
+// without quoting them.
 func TestDialRefusesUnsafeAddressWithoutDialing(t *testing.T) {
 	for _, a := range []string{
-		"ws://10.0.0.1:8765/ws", "ws://example.com/ws", "ws://127.0.0.1.example.com/ws",
+		"ws://8.8.8.8:8765/ws", "ws://172.32.0.1/ws", "ws://100.64.0.1/ws", "ws://box.lan/ws", "ws://example.com/ws",
+		"ws://u:SECRET@10.0.0.1/ws", "ws://10.0.0.1/ws?token=SECRET", "ws://127.0.0.1.example.com/ws",
 		"http://127.0.0.1/ws", "ws://u:SECRET@127.0.0.1/ws", "ws://127.0.0.1/ws?token=SECRET",
 		"ws://127.0.0.1/ws#pin=SECRET", "ws://127.0.0.1/%2Fws", "SECRET",
 	} {

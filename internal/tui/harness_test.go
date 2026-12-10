@@ -86,11 +86,19 @@ func (d *fakeDaemon) reply(f proto.Frame) proto.Frame {
 	return proto.Frame{ID: f.ID, Result: raw(res)}
 }
 
-func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
+// newFakeDaemon serves a fakeDaemon on loopback and returns its ws:// address.
+func newFakeDaemon(t *testing.T) (*fakeDaemon, string) { return newGuardedDaemon(t, nil) }
+
+// newGuardedDaemon is newFakeDaemon whose upgrades allow decides (HTTP 401
+// otherwise); nil allows all.
+func newGuardedDaemon(t *testing.T, allow func(*http.Request) bool) (*fakeDaemon, string) {
 	t.Helper()
-	t.Setenv(proto.EnvStateDir, t.TempDir())
 	d := &fakeDaemon{requests: make(chan proto.Frame, 256), handlers: map[string]handler{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if allow != nil && !allow(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
 		c, e := websocket.Accept(w, r, nil)
 		if e != nil {
 			return
@@ -108,10 +116,17 @@ func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
 		}
 	}))
 	t.Cleanup(srv.Close)
+	return d, "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+}
+
+func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
+	t.Setenv(proto.EnvStateDir, t.TempDir())
+	d, address := newFakeDaemon(t)
 	life, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
-		c, e := client.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", "mogu_dev_tuiHarnessCredential0001")
+		c, e := client.Dial(ctx, address, "mogu_dev_tuiHarnessCredential0001")
 		return c, proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"}, e
 	}
 	c, info, e := dial(life)

@@ -35,7 +35,7 @@ daemon 必须手动启动，`mogu` 不会自动拉起它。daemon 未运行时 `
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--listen` | `127.0.0.1:8765` | TCP 监听地址。必须是回环地址（`127.0.0.1`、`::1`、`localhost`），其他地址会被拒绝；端口 `0` 表示随机端口 |
+| `--listen` | `mogud.json` 的 `listen`，否则 `127.0.0.1:8765` | 一个或多个 TCP 监听地址，逗号分隔（最多 8 个，自动去重），例如 `127.0.0.1:8765,192.168.31.141:8765`。主机必须是回环地址（`127.0.0.1`、`::1`、`localhost`）或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；通配地址（`0.0.0.0`、`::`）、公网地址和主机名都会被拒绝；任一地址绑定失败时 daemon 不会启动。端口 `0` 表示随机端口。私网地址上的监听使用明文 `ws://`，见[私网直连](#私网直连明文-ws) |
 | `--token` | 空 | 本机客户端在私有 socket 上使用的私有 token，TCP 上不接受。同时设置时 `--token` 优先于 `MOGU_TOKEN`；推荐用环境变量，避免 token 出现在进程列表。都没有时读取或生成状态目录下的 `token` |
 | `--pi` | `$PI_BIN`，否则 `PATH` 中的 `pi` | Pi 可执行文件 |
 | `--agent-dir` | `$PI_CODING_AGENT_DIR`，否则 Pi 默认目录 | Pi agent 目录（会话、设置、模型目录） |
@@ -48,6 +48,23 @@ daemon 必须手动启动，`mogu` 不会自动拉起它。daemon 未运行时 `
 
 `mogud pair open|status|approve CODE|cancel|list|revoke ID [--state-dir DIR]` 以独立命令提供同样的主机端控制。它们和 `--pair` 都只通过私有 socket 通信。
 
+daemon 只提供 WebSocket 接口（`/ws`、`/pair`）和 `/healthz`，不提供 WebUI 网页。WebUI 的静态文件（`web/dist`）请用任意 Web 服务器在**另一个端口**提供（见 [web/README.md](../web/README.md)）。
+
+#### mogud.json
+
+状态目录中的可选配置（默认 `~/.config/mogu/mogud.json`）。命令行参数优先于它，它优先于默认值。出现未知字段、JSON 格式错误、符号链接或他人可写的文件时，`mogud` 会报错并指出该文件：
+
+```json
+{
+  "listen": ["127.0.0.1:8765", "192.168.31.141:8765", "10.147.83.2:8765"],
+  "publicUrl": "ws://192.168.31.141:8765/ws",
+  "webUrl": "http://192.168.31.141:8080/"
+}
+```
+
+- `listen`：同 `--listen`（数组，或一个逗号分隔的字符串）。
+- `publicUrl`、`webUrl`：`mogud --pair` 的 `--public-url`、`--web-url` 默认值。
+
 `--` 之后的参数原样传给每个 Pi 实例，但只接受启动配置类选项（如 `--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline` 等，完整列表见 [cmd/mogud/args.go](../cmd/mogud/args.go)）；模式、会话类选项和位置参数会被拒绝：
 
 ```sh
@@ -58,7 +75,7 @@ bin/mogud -- --no-extensions --thinking high
 
 | 参数 | 说明 |
 | --- | --- |
-| `--url` | daemon 的 WebSocket 地址：`wss://`（可信 TLS 代理）或指向回环地址的 `ws://`（SSH 隧道）；未指定时用 `MOGU_URL`；都没有时通过私有 socket 连接本机 daemon |
+| `--url` | daemon 的 WebSocket 地址：`wss://`（可信 TLS 代理），或指向回环地址（SSH 隧道）或私网 IPv4 字面地址（[私网直连](#私网直连明文-ws)）的 `ws://`；未指定时用 `MOGU_URL`；都没有时通过私有 socket 连接本机 daemon |
 | `--token` | 显式地址使用的已配对设备凭据（`mogu_dev_…`）；同时设置时优先于 `MOGU_TOKEN`（推荐用环境变量）。都没有时使用为该地址精确记住的凭据。本机私有 token 不会发送到显式地址 |
 | `--cwd` | daemon 主机上的项目目录；指定后，启动项目只按它选择。默认：本机发现时为当前目录；指定地址（`--url` 或 `MOGU_URL`）时为 daemon 的默认目录，但如果已登记的项目包含本客户端的当前目录，则优先选它（见下方项目头说明） |
 | `--session` | 打开 daemon 主机上的这个会话文件 |
@@ -70,7 +87,7 @@ bin/mogud -- --no-extensions --thinking high
 
 本机 TUI 无需设置：它通过私有 socket 连接本机 daemon。其他客户端——其他机器上的 TUI、WebUI（即使在同一台机器上）或脚本——都要通过配对获得自己的设备凭据。配对始终由 daemon 主机发起，并在两边确认。
 
-1. 让 daemon 可达。`mogud` 只监听回环地址，因此请在前面放一个可信的 HTTPS/WSS 反向代理（设备使用例如 `wss://mogu.example.com/ws`），或使用 [SSH 隧道](#ssh-隧道)。客户端只对回环地址接受明文 `ws://`。
+1. 让 daemon 可达：在前面放一个可信的 HTTPS/WSS 反向代理（设备使用例如 `wss://mogu.example.com/ws`），或使用 [SSH 隧道](#ssh-隧道)；在可信私网中也可以让它直接监听私网地址（见[私网直连](#私网直连明文-ws)）。客户端只对回环地址或私网 IPv4 字面地址接受明文 `ws://`。
 2. 在 `mogud` 已运行的 daemon 主机上执行：
 
    ```sh
@@ -80,24 +97,31 @@ bin/mogud -- --no-extensions --thinking high
    它会显示 7 位 PIN、链接和二维码，然后等待。PIN 只能使用一次，最长有效 2 分钟；所有设备合计输错 5 次后窗口关闭。
    - 指定 `--web-url` 时，链接和二维码会打开 WebUI，并通过 URL 片段（`#daemon=…&pin=…`）预填地址和 PIN；浏览器不会把片段发给服务器。用手机相机扫码即可。
    - 未指定 `--web-url` 时，链接就是 daemon 地址本身（`wss://…/ws#pin=…`）。可粘贴到 TUI 或 WebUI，或用 WebUI 内置的扫码功能扫描；手机系统相机无法直接打开它。
-   - 未指定 `--public-url` 时，链接使用本机回环地址，只能在本机使用。
+   - 未指定 `--public-url` 时，使用 `mogud.json` 的 `publicUrl`；没有时使用 daemon 的第一个私网监听地址（其余私网地址以「Also reachable at」列出）；仍没有时使用回环地址，只能在本机使用。未指定 `--web-url` 时使用 `mogud.json` 的 `webUrl`。
+   - 无效地址（来自参数或 `mogud.json`）会在打开配对窗口前被拒绝。
    - 二维码在本地绘制，不会上传。
 3. 在设备上打开「+ 添加 daemon」（TUI 的 daemon 列表或 WebUI），粘贴链接或填写地址和 PIN，可选填写名称，确认目标地址后提交。
 4. 设备和主机会显示同一个 6 位校验码。核对一致后，在主机输入该码批准。只有这样设备才会收到凭据：PIN 只用于发起申请，本身不授予访问权限。
 
-**加密私网上的纯 HTTP**（如 EasyTier）。默认情况下设备需通过 TLS 代理使用 `wss://`/`https://`，或走 SSH 隧道。若 daemon 只在加密私网内可达、从不暴露到公网，也可以在同一个 RFC 1918 IPv4 地址和端口上提供 WebUI 并代理 `/ws`、`/pair`，用 `VITE_MOGU_PRIVATE_HTTP_ORIGIN=http://10.147.83.2:8080 npm run build` 构建 WebUI（只放开这一个 origin，其他限制不变），然后这样配对：
+#### 私网直连（明文 ws://）
+
+在可信局域网或加密的覆盖网络（如 EasyTier）中，daemon 可以直接监听私网地址，不需要代理或隧道，用明文 `ws://` 服务设备：
 
 ```sh
-bin/mogud --pair --allow-private-http --public-url ws://10.147.83.2:8080/ws --web-url http://10.147.83.2:8080/
+bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765
+# WebUI 静态文件放在另一个端口，例如：
+python3 -m http.server 8080 --bind 192.168.31.141 --directory web/dist
+# 配对（默认分享 daemon 的第一个私网地址）：
+bin/mogud --pair --web-url http://192.168.31.141:8080/
 ```
 
-两个地址必须是同一个私网 IPv4 地址和端口（省略时为 80），否则在打开配对窗口前就会拒绝。Mogu 不会加密这部分流量，需由私网本身加密。请用手机系统相机扫码或粘贴链接：WebUI 页面内扫码需要 HTTPS。Go TUI 仍要求 `wss://` 或回环地址。
+Go 客户端和 TUI 接受指向任意主机的 `wss://`，而 `ws://` 只接受回环地址或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；不需要白名单。指向公网地址或主机名的明文 `ws://` 会被拒绝；连接私网地址时不走代理、拒绝重定向，并校验实际连接的对端正是 URL 中的地址。WebUI 只看页面自身的协议：`https://` 页面必须使用 `wss://`（回环地址的 `ws://` 除外）；`http://` 页面可以使用指向任意主机的 `ws://` 或 `wss://`，对非回环的 `ws://` 只显示明文提示，是否可信由你判断。网页和 daemon 使用不同端口。`mogud --pair` 接受 `--public-url ws://私网IP:端口/ws` 和 `--web-url http://私网IP:端口/`。通过 `https://` 提供的网页无法打开其他主机上的明文 `ws://` daemon（浏览器会拦截混合内容）：请在私网内使用 `http://` 的 WebUI，或改用 `wss://`。请用手机系统相机扫码或粘贴链接：WebUI 页面内扫码需要 HTTPS。
 
-**同一私网中的另一台 daemon**。若要不经隧道、直接用私网地址（如 `ws://192.168.31.141:8888/ws`）配对和连接另一台 daemon，需要在每个客户端上显式列出它，其他限制不变。WebUI 构建时同时设置两个变量，例如 `VITE_MOGU_PRIVATE_HTTP_ORIGIN=http://192.168.31.77:8888 VITE_MOGU_PRIVATE_WS_ORIGINS=ws://192.168.31.141:8888 npm run build`（逗号分隔；每项必须是 RFC 1918 IPv4 字面地址加显式端口，不含路径）。该列表只对 `VITE_MOGU_PRIVATE_HTTP_ORIGIN` 提供的页面生效，链接或已保存设置都无法扩展它。Go TUI 则在客户端状态目录（默认 `~/.config/mogu`）写入 `private-ws-origins.json`，内容为 JSON 列表，如 `["ws://192.168.31.141:8888"]`；文件须是本人所有、权限 `0600` 的普通文件，不能是符号链接，否则按默认拒绝处理。在 daemon 主机上用 `mogud --pair --allow-private-http` 加该主机自己的 `--public-url ws://…/ws` 和 `--web-url http://…/` 开启配对，再把打印的 `Link:` 粘贴到客户端。PIN 和设备凭据会明文经过网络：只在可信局域网或加密私网中使用，不要把 daemon 暴露到公网。WebUI 和 TUI 是两个独立设备，需要分别配对。
+**安全性**：Mogu 不会加密明文 `ws://`/`http://`。能看到或劫持该网段流量的人，可以读取 PIN、设备凭据和会话中的全部内容，也可以在配对时冒充 daemon。TCP 上仍只接受已配对设备凭据，每台设备都需要主机批准。只在可信网络或端到端加密的网络中使用（EasyTier 这类覆盖网络只加密其节点之间的流量，不保护节点背后的局域网）；在公网或任何不可信网络上，请使用 `wss://` 或 SSH 隧道。不要把这些端口转发到公网。
 
 在 `mogud --pair` 中按 `Esc` 或 `Ctrl+C` 只会取消本次配对窗口，daemon 继续运行。没有交互式终端时，可使用独立命令 `mogud pair open`、`mogud pair status`、`mogud pair approve 123456` 和 `mogud pair cancel`。
 
-「记住设备凭据」默认关闭。关闭时，daemon 会加入列表，但不保留凭据，以后连接需重新配对。开启时，TUI 将凭据保存在客户端机器的 `daemon-tokens.json`（`0600`），WebUI 保存在当前浏览器。添加 daemon 不会切换当前连接或会话。一个 TUI 只连接一个 daemon；要使用新 daemon，请另开 `mogu --url wss://…/ws`。
+「记住设备凭据」默认关闭。关闭时，daemon 会加入列表，TUI 只在内存中保留凭据，直到退出，以后需重新配对。开启时，TUI 将凭据保存在客户端机器的 `daemon-tokens.json`（`0600`），WebUI 保存在当前浏览器。添加 daemon 不会切换当前连接或会话；可在左下角的 daemon 列表中切换（TUI 与 WebUI 相同）。一个 TUI 或 WebUI 标签页同一时刻只保持一个 daemon 连接：切换时断开旧连接、连上新连接，旧 daemon 继续运行其会话和后台任务；切回时恢复该 daemon 的标签和草稿。
 
 在主机上查看和撤销已配对设备；撤销后设备连接会立即断开：
 
@@ -107,6 +131,25 @@ bin/mogud pair revoke DEVICE_ID
 ```
 
 升级说明：以前远程使用 daemon token 的客户端需要重新配对。该 token 现在只在私有 socket 上有效。
+
+#### 手机：EasyTier 无 TUN 模式
+
+假设主机的组网 IP 是 `10.147.83.2`。Nginx 用 **8888** 提供 `web/dist` 静态文件；`mogud` 用 **8765** 提供 `/ws`、`/pair`。防火墙在 EasyTier 接口上只需放行这两个 TCP 端口，不必开放公网端口。Nginx 的配置可放在 `~/.config/mogu/web/nginx.conf`，不要把 `~/.config/mogu` 当作网页根目录。
+
+无 TUN 模式下，手机浏览器不直接访问组网 IP。在手机 EasyTier 中建立**两条 TCP 转发**：
+
+| 手机监听 | 转发到 | 用途 |
+| --- | --- | --- |
+| `127.0.0.1:65535` | `10.147.83.2:8888` | 网页 |
+| `127.0.0.1:8765` | `10.147.83.2:8765` | daemon |
+
+在手机打开 `http://127.0.0.1:65535/`。要扫码配对，在**主机**执行下面的命令；两个地址都从**手机浏览器的角度**填写：
+
+```sh
+bin/mogud --pair --public-url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:65535/
+```
+
+从旧的单端口部署升级时，已批准的设备记录会迁移；已保存的客户端地址不会自动改端口。将 daemon 地址从网页端口改到新 WS 端口；若客户端提示凭据不适用于新地址，就重新配对。两条转发都只绑定手机回环，不要把它们监听在 `0.0.0.0` 上。
 
 #### SSH 隧道
 
@@ -138,7 +181,9 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 | 文件 | 说明 |
 | --- | --- |
-| `daemon.json` | 发现记录：PID、URL、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
+| `daemon.json` | 发现记录：PID、URL（第一个回环监听地址）与 URLs（全部监听地址）、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
+| `mogud.json` | 可选的 daemon 配置（见 [mogud.json](#mogudjson)） |
+| `paired-devices.json` | 本 daemon 的已配对设备（只有哈希），`0600` |
 | `daemon.sock` | 私有 Unix socket（`0600`），供本机客户端和主机端配对控制使用 |
 | `token` | 持久 token（未用 `--token`/`MOGU_TOKEN` 时生成），`0600` |
 | `daemon.lock` | 单实例锁：同一状态目录只能运行一个 daemon |
@@ -151,12 +196,12 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 远程使用时，`tui.json` 在运行 `mogu` 的机器上，其余文件在运行 `mogud` 的机器上。
 
-已配对设备按 daemon 实例保存在 daemon 主机的 `~/.config/mogud/pairing/<instance>/paired-devices.json`（`<instance>` 由状态目录的绝对路径派生；目录 `0700`，文件 `0600`）。其中只有每台设备的 ID、名称、批准时间和凭据哈希，不保存 PIN、校验码或凭据。
+已配对设备按 daemon 实例保存在其状态目录的 `paired-devices.json`（`0600`）。其中只有每台设备的 ID、名称、批准时间和凭据哈希，不保存 PIN、校验码或凭据。旧版本保存在 `~/.config/mogud/pairing/<instance>/paired-devices.json`；状态目录中没有 `paired-devices.json` 时，`mogud` 会校验旧文件，原子写入新位置，然后删除旧文件及其空目录。旧文件不安全或格式错误时，daemon 会拒绝启动，而不是悄悄丢掉设备。
 
 - 在 TCP 上，`GET /ws` 只接受已配对设备凭据：`Authorization: Bearer <凭据>`，或浏览器使用的 WebSocket 子协议 `mogu.v1, mogu.auth.<凭据>`。URL 查询参数中的 token 和私有 token 都会被拒绝，失败返回 401。`GET /pair` 是配对用 WebSocket。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":1,"auth":1}`。
 - 私有 token 只在 `daemon.sock` 上有效。token 和凭据不会写入日志或错误信息，`mogud --help` 也不显示。
 - **持有凭据的人可以用 daemon 用户的权限运行 Pi 及其工具（读写文件、执行命令）。Mogu 不是沙箱。** 只配对可信设备，丢失的设备请及时撤销。
-- daemon 没有内置 TLS，且只监听回环地址。从其他机器访问时，请通过可信的 HTTPS/WSS 反向代理或 SSH 隧道。
+- daemon 没有内置 TLS。它监听回环地址，也可选择用明文 `ws://` 监听私网 IPv4 字面地址（见[私网直连](#私网直连明文-ws)），后者只应在可信或加密的私网中使用。其他情况下，从其他机器访问请通过可信的 HTTPS/WSS 反向代理或 SSH 隧道。
 
 ### 套餐额度（对外请求）
 
@@ -189,7 +234,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 - **历史（RECENTS）**：当前项目的会话，按分支关系缩进。工作中的会话标题保持正常亮度，一道暗带从左向右扫过；等待应答时，标题左侧显示静态 `?`；悬停显示详情，可删除。
 - **+ New session** 与**打开的会话卡片**。
 - **Todo**：当前会话的计划步骤（`update_plan`），悬停看完整目标与状态；全部完成后自动隐藏。
-- **底栏**：固定在最下一行。左侧圆点加右箭头（`● ›`，命名后显示为 `● 名称 ›`）表示连接状态（已连接为绿色，断开时为错误色），点击后打开 `DAEMON` 列表，样式与项目列表一致：每个 daemon 占两行，第一行是名称，第二行是地址和连接状态。每个条目右上角的 `⋯` 可以命名；已保存的地址还可以删除，删除前需要确认，只移除本客户端保存的地址和名称，不影响 daemon 或其中的会话。列表底部有独立的「+ 添加 daemon」按钮。命名时留空恢复默认名称。名称只保存在本客户端 `tui.json` 的 `daemonAliases` 中（最多 40 个字符；本机自动发现的 daemon 以 `local` 为键，其余以 WebSocket 地址为键）。「+ 添加 daemon」会打开配对表单（见[配对](#配对)）：地址或分享链接、7 位 PIN（不回显）、可选名称和「在本机记住设备凭据」（默认关闭）。主机批准后，地址保存到 `tui.json` 的 `daemonBookmarks`（只有勾选记住时，凭据才保存到 `daemon-tokens.json`）；不会自动连接，当前会话不受影响。未记住凭据的 daemon 可以重新配对。目前一个 TUI 仍只连接一个 daemon：要使用已保存的 daemon，请另开一个 TUI，用 `--url` 连接。有套餐额度时，额度显示在选择器之后并靠右对齐；没有套餐额度时仍显示选择器。设置通过 `/setting` 打开。
+- **底栏**：固定在最下一行。左侧圆点加右箭头（`● ›`，命名后显示为 `● 名称 ›`）表示连接状态（已连接为绿色，断开时为错误色），点击后打开 `DAEMON` 列表，样式与项目列表一致：每个 daemon 占两行，第一行是名称，第二行是地址和连接状态。每个条目右上角的 `⋯` 可以命名；已保存的地址还可以删除，删除前需要确认，只移除本客户端保存的地址和名称，不影响 daemon 或其中的会话。列表底部有独立的「+ 添加 daemon」按钮。命名时留空恢复默认名称。名称只保存在本客户端 `tui.json` 的 `daemonAliases` 中（最多 40 个字符；本机自动发现的 daemon 以 `local` 为键，其余以 WebSocket 地址为键）。「+ 添加 daemon」会打开配对表单（见[配对](#配对)）：地址或分享链接、7 位 PIN（不回显）、可选名称和「在本机记住设备凭据」（默认关闭）。主机批准后，地址保存到 `tui.json` 的 `daemonBookmarks`（只有勾选记住时，凭据才保存到 `daemon-tokens.json`）；不会自动连接，当前会话不受影响。未记住凭据的 daemon 可以重新配对。在列表中选择其他 daemon 即可切换（本机 daemon 始终列出）：TUI 同一时刻只保持一个连接，切换时断开旧连接、连上新连接；旧 daemon 继续运行其会话，切回时恢复其标签和草稿。没有可用凭据的 daemon 会改为打开配对表单；凭据被拒绝时会提示重新配对。有套餐额度时，额度显示在选择器之后并靠右对齐；没有套餐额度时仍显示选择器。设置通过 `/setting` 打开。
 - **Plan Usage**：底栏中部右对齐显示各套餐的**剩余额度**，不随当前会话切换，统一为 `12% | 42% | 12%`（分隔符为暗色，百分比保留低额度的警示色）。放不下时只保留前面的完整百分比，并以 ` | …` 表示其余部分；数字不会被截断。悬停中部约 200 毫秒可看进度条和重置倒计时。只有剩余额度已知的套餐才会显示；重置时间未知时不显示倒计时。
 
 终端较窄时侧栏自动隐藏，`Tab` 可切换为全屏侧栏。

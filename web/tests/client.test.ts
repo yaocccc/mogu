@@ -39,9 +39,11 @@ describe('MoguClient', () => {
     expect(sockets[0].protocols).toEqual(['mogu.v1', 'mogu.auth.' + CRED])
   })
 
-  it('refuses a master token and a remote ws:// without opening a socket', async () => {
+  it('refuses a master token, and plain ws:// to another computer from an https:// page, without opening a socket', async () => {
     await expect(client({ credential: 'secret' }).connect()).rejects.toMatchObject({ code: 'not_paired' })
-    await expect(client({ url: 'ws://10.0.0.5:8765/ws' }).connect()).rejects.toMatchObject({ code: 'insecure' })
+    vi.stubGlobal('location', new URL('https://web.example/'))
+    await expect(client({ url: 'ws://12.12.123.32:8765/ws' }).connect()).rejects.toMatchObject({ code: 'insecure' })
+    vi.unstubAllGlobals()
     await expect(client({ url: 'ws://127.0.0.1:8765/ws?x=1' }).connect()).rejects.toMatchObject({ code: 'insecure' })
     expect(sockets).toHaveLength(0)
     const c = client({ url: 'wss://mogu.example/ws' })

@@ -25,8 +25,8 @@ type pairFixture struct {
 	public, local string // http base URLs
 }
 
-// pairHome points HOME at a fresh temporary directory: paired devices are
-// stored under ~/.config/mogud, never in the real home.
+// pairHome points HOME at a fresh temporary directory, so the legacy
+// ~/.config/mogud location is never looked up in the real home.
 func pairHome(t *testing.T) string {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "home")
@@ -308,10 +308,10 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 		t.Fatalf("window left open %+v", st)
 	}
 
-	// Only a hash is stored, privately, outside the state directory.
-	path := devicesPath(t, home, state)
-	if _, err := os.Lstat(filepath.Join(state, proto.DevicesFile)); err == nil {
-		t.Fatal("devices stored in the state directory")
+	// Only a hash is stored, privately, in the state directory.
+	path := devicesPath(state)
+	if _, err := os.Lstat(filepath.Join(home, ".config", "mogud")); err == nil {
+		t.Fatal("devices stored under ~/.config/mogud")
 	}
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode().Perm() != 0o600 {
@@ -452,9 +452,12 @@ func TestPairingUnauthenticatedLimit(t *testing.T) {
 }
 
 // devicesPath is where a daemon with state directory state keeps its
-// paired devices: ~/.config/mogud/pairing/<sha256(state)[:32]>/paired-devices.json.
-func devicesPath(t *testing.T, home, state string) string {
-	t.Helper()
+// paired devices.
+func devicesPath(state string) string { return filepath.Join(state, "paired-devices.json") }
+
+// legacyDevicesFile is where earlier versions kept them:
+// ~/.config/mogud/pairing/<sha256(state)[:32]>/paired-devices.json.
+func legacyDevicesFile(home, state string) string {
 	sum := sha256.Sum256([]byte(filepath.Clean(state)))
 	return filepath.Join(home, ".config", "mogud", "pairing", hex.EncodeToString(sum[:])[:32], "paired-devices.json")
 }
@@ -472,99 +475,205 @@ func newDaemonErr(t *testing.T, state string) error {
 }
 
 // Unsafe or malformed device files and directories stop the daemon (fail
-// closed) and are left as they were.
+// closed) and are left as they were: in the state directory, and at the
+// legacy ~/.config/mogud location when the state directory has no file.
 func TestDevicesFileFailsClosed(t *testing.T) {
 	pairHome(t)
 	if err := newDaemonErr(t, t.TempDir()); err != nil {
 		t.Fatalf("clean home: %v", err) // control: only the setups below fail
 	}
 	mkdirs := func(p string) error { return os.MkdirAll(filepath.Dir(p), 0o700) }
-	for name, setup := range map[string]func(string) error{
-		"public": func(p string) error {
-			_ = mkdirs(p)
-			return os.WriteFile(p, []byte(`{"devices":[]}`), 0o644)
-		},
-		"malformed": func(p string) error {
-			_ = mkdirs(p)
-			return os.WriteFile(p, []byte(`{"devices":[{"id":"a","hash":"zz"}]}`), 0o600)
-		},
+	write := func(p, data string, mode os.FileMode) error {
+		if err := mkdirs(p); err != nil {
+			return err
+		}
+		return os.WriteFile(p, []byte(data), mode)
+	}
+	const empty = `{"devices":[]}`
+	unsafeFile := map[string]func(string) error{
+		"public":    func(p string) error { return write(p, empty, 0o644) },
+		"malformed": func(p string) error { return write(p, `{"devices":[{"id":"a","hash":"zz"}]}`, 0o600) },
 		"symlink file": func(p string) error {
-			_ = mkdirs(p)
-			target := p + ".real"
-			if err := os.WriteFile(target, []byte(`{"devices":[]}`), 0o600); err != nil {
+			if err := write(p+".real", empty, 0o600); err != nil {
 				return err
 			}
-			return os.Symlink(target, p)
+			return os.Symlink(p+".real", p)
 		},
-		"symlink instance": func(p string) error {
-			other := t.TempDir()
-			if err := os.MkdirAll(filepath.Dir(filepath.Dir(p)), 0o700); err != nil {
-				return err
-			}
-			return os.Symlink(other, filepath.Dir(p))
-		},
-		"symlink pairing": func(p string) error {
-			other := t.TempDir()
-			pairing := filepath.Dir(filepath.Dir(p))
-			if err := os.MkdirAll(filepath.Dir(pairing), 0o700); err != nil {
-				return err
-			}
-			return os.Symlink(other, pairing)
-		},
-		"open instance": func(p string) error {
-			if err := mkdirs(p); err != nil {
-				return err
-			}
-			return os.Chmod(filepath.Dir(p), 0o755)
-		},
-		"open mogud": func(p string) error {
-			if err := mkdirs(p); err != nil {
-				return err
-			}
-			return os.Chmod(filepath.Dir(filepath.Dir(filepath.Dir(p))), 0o750)
-		},
-		"writable config": func(p string) error {
-			config := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(p))))
-			if err := os.MkdirAll(config, 0o700); err != nil {
-				return err
-			}
-			return os.Chmod(config, 0o777)
-		},
-	} {
-		home := pairHome(t)
+	}
+	// In the state directory.
+	for name, setup := range unsafeFile {
+		pairHome(t)
 		state := t.TempDir()
-		path := devicesPath(t, home, state)
+		path := devicesPath(state)
 		if err := setup(path); err != nil {
 			t.Fatal(name, err)
 		}
 		before, _ := os.ReadFile(path)
 		if err := newDaemonErr(t, state); err == nil {
-			t.Fatalf("%s: daemon started", name)
+			t.Fatalf("state %s: daemon started", name)
 		}
 		if after, _ := os.ReadFile(path); string(after) != string(before) {
-			t.Fatalf("%s: devices file changed", name)
+			t.Fatalf("state %s: devices file changed", name)
 		}
+	}
+	// A state directory others can write.
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := newDaemonErr(t, open); err == nil {
+		t.Fatal("open state directory: daemon started")
+	}
+
+	// At the legacy location: not migrated, nothing created in the state
+	// directory, the legacy file left as it was.
+	legacy := map[string]func(string) error{
+		"symlink instance": func(p string) error {
+			other := t.TempDir()
+			if err := write(filepath.Join(other, "paired-devices.json"), empty, 0o600); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(filepath.Dir(p)), 0o700); err != nil {
+				return err
+			}
+			return os.Symlink(other, filepath.Dir(p))
+		},
+		"open instance": func(p string) error {
+			if err := write(p, empty, 0o600); err != nil {
+				return err
+			}
+			return os.Chmod(filepath.Dir(p), 0o755)
+		},
+		"open mogud": func(p string) error {
+			if err := write(p, empty, 0o600); err != nil {
+				return err
+			}
+			return os.Chmod(filepath.Dir(filepath.Dir(filepath.Dir(p))), 0o750)
+		},
+		"writable config": func(p string) error {
+			if err := write(p, empty, 0o600); err != nil {
+				return err
+			}
+			return os.Chmod(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(p)))), 0o777)
+		},
+	}
+	for name, setup := range unsafeFile {
+		legacy[name] = setup
+	}
+	for name, setup := range legacy {
+		home := pairHome(t)
+		state := t.TempDir()
+		path := legacyDevicesFile(home, state)
+		if err := setup(path); err != nil {
+			t.Fatal(name, err)
+		}
+		before, _ := os.ReadFile(path)
+		if err := newDaemonErr(t, state); err == nil {
+			t.Fatalf("legacy %s: daemon started", name)
+		}
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Fatalf("legacy %s: devices file changed", name)
+		}
+		if _, err := os.Lstat(devicesPath(state)); !os.IsNotExist(err) {
+			t.Fatalf("legacy %s: state file created: %v", name, err)
+		}
+	}
+	// Without a legacy file, an unsafe ~/.config does not matter.
+	home := pairHome(t)
+	config := filepath.Join(home, ".config")
+	if err := os.MkdirAll(config, 0o777); err != nil || os.Chmod(config, 0o777) != nil {
+		t.Fatal(err)
+	}
+	if err := newDaemonErr(t, t.TempDir()); err != nil {
+		t.Fatalf("no legacy file: %v", err)
+	}
+}
+
+// A devices file at the legacy location moves into the state directory
+// once: credentials keep working, the legacy file and its now empty
+// directories are removed, and a file already in the state directory wins.
+func TestPairingDevicesMigrate(t *testing.T) {
+	home := pairHome(t)
+	// Pair with an in-memory daemon to get a real record and credential.
+	f := newPairFixture(t, "")
+	t.Setenv("HOME", home)
+	cred, id := f.pair(t, "phone")
+	f.s.pairing.mu.Lock()
+	records := append([]deviceRecord(nil), f.s.pairing.devices...)
+	f.s.pairing.mu.Unlock()
+	data, _ := json.Marshal(struct {
+		Devices []deviceRecord `json:"devices"`
+	}{records})
+
+	state := t.TempDir()
+	legacy := legacyDevicesFile(home, state)
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Another instance's legacy directory is left alone.
+	other := legacyDevicesFile(home, t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newPairFixture(t, state)
+	if !a.s.pairing.valid(id) {
+		t.Fatal("migrated device not paired")
+	}
+	if code := dialStatus(t, wsURL(a.public, proto.WSPath), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 101 {
+		t.Fatalf("migrated credential refused: %d", code)
+	}
+	st, err := os.Lstat(devicesPath(state))
+	if err != nil || st.Mode().Perm() != 0o600 || !st.Mode().IsRegular() {
+		t.Fatalf("state file %v %v", st, err)
+	}
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy file left: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Dir(legacy)); !os.IsNotExist(err) {
+		t.Fatalf("empty legacy directory left: %v", err)
+	}
+	if b, err := os.ReadFile(other); err != nil || string(b) != string(data) {
+		t.Fatal("another instance's legacy file changed")
+	}
+
+	// The state directory's file wins over a legacy one.
+	state2 := t.TempDir()
+	if err := os.WriteFile(devicesPath(state2), []byte(`{"devices":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy2 := legacyDevicesFile(home, state2)
+	if err := os.MkdirAll(filepath.Dir(legacy2), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy2, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := newPairFixture(t, state2)
+	if b.s.pairing.valid(id) {
+		t.Fatal("legacy file read although the state directory has one")
+	}
+	if _, err := os.Lstat(legacy2); err != nil {
+		t.Fatal("legacy file removed although not migrated")
 	}
 }
 
 // Each state directory is its own instance: devices are stored per
 // instance with private permissions and never shared.
 func TestPairingDevicesPerInstance(t *testing.T) {
-	home := pairHome(t)
+	pairHome(t)
 	stateA, stateB := t.TempDir(), t.TempDir()
 	a := newPairFixture(t, stateA)
 	cred, id := a.pair(t, "phone")
-	path := devicesPath(t, home, stateA)
-	for dir, want := range map[string]os.FileMode{
-		filepath.Join(home, ".config", "mogud"):            0o700,
-		filepath.Join(home, ".config", "mogud", "pairing"): 0o700,
-		filepath.Dir(path):                                 0o700,
-		path:                                               0o600,
-	} {
-		st, err := os.Lstat(dir)
-		if err != nil || st.Mode().Perm() != want || st.Mode()&os.ModeSymlink != 0 {
-			t.Fatalf("%s: %v %v", dir, st, err)
-		}
+	path := devicesPath(stateA)
+	if st, err := os.Lstat(path); err != nil || st.Mode().Perm() != 0o600 || !st.Mode().IsRegular() {
+		t.Fatalf("%s: %v %v", path, st, err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -592,7 +701,7 @@ func TestPairingDevicesPerInstance(t *testing.T) {
 	if after, _ := os.ReadFile(path); string(after) != string(data) {
 		t.Fatal("another instance changed the devices file")
 	}
-	if devicesPath(t, home, stateB) == path {
+	if devicesPath(stateB) == path {
 		t.Fatal("instances share a path")
 	}
 }

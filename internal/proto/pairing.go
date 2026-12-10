@@ -10,7 +10,8 @@ package proto
 //     0600) serves WSPath with the daemon's master token and the host-only
 //     pairing control endpoints (Pairing*Path). Only the daemon host's user
 //     can reach it.
-//   - The public TCP listener serves HealthPath, WSPath and PairPath. WSPath
+//   - The public TCP listeners (loopback or private IPv4 addresses, see
+//     Endpoint.URLs) serve HealthPath, WSPath and PairPath. WSPath
 //     accepts only paired device credentials, presented either as
 //     "Authorization: Bearer <credential>" or, from browsers, as the
 //     WebSocket subprotocol list "mogu.v1, mogu.auth.<credential>" (the
@@ -37,14 +38,14 @@ package proto
 // host tool waiting on an old window cannot approve or cancel a newer one.
 // Without it they act on the current window (older host tools).
 //
-// Paired devices are stored per daemon instance in the host user's
+// Paired devices are stored per daemon instance in its private state
+// directory, as DevicesFile (mode 0600). It holds only each device's ID,
+// label, approval time and a SHA-256 hash of its credential, never PINs,
+// check codes or credentials. Earlier versions kept the file in
 // ~/.config/PairingConfigDir/PairingDevicesDir/<instance>/DevicesFile, where
 // <instance> is the first 32 hex digits of SHA-256 of the absolute state
-// directory. Directories are 0700, the file 0600; it holds only each
-// device's ID, label, approval time and a SHA-256 hash of its credential,
-// never PINs, check codes or credentials. The state directory still holds
-// the local discovery record and socket. Without a state directory (tests)
-// devices are kept in memory.
+// directory; a daemon without DevicesFile in its state directory moves that
+// file in once. Without a state directory (tests) devices are kept in memory.
 const (
 	// AuthVersion is the version of this transport authentication and
 	// pairing scheme. It is reported by HealthPath and in pairing replies.
@@ -54,10 +55,12 @@ const (
 
 	// LocalSocketFile is the private Unix socket in the state directory.
 	LocalSocketFile = "daemon.sock"
-	// Paired devices: ~/.config/PairingConfigDir/PairingDevicesDir/<instance>/DevicesFile.
+	// Legacy location of paired devices, migrated into the state directory:
+	// ~/.config/PairingConfigDir/PairingDevicesDir/<instance>/DevicesFile.
 	PairingConfigDir  = "mogud"
 	PairingDevicesDir = "pairing"
-	// DevicesFile stores hashes of paired device credentials (mode 0600).
+	// DevicesFile stores hashes of paired device credentials (mode 0600) in
+	// the state directory.
 	DevicesFile = "paired-devices.json"
 
 	// DeviceCredentialPrefix starts every paired device credential.

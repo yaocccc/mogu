@@ -42,10 +42,28 @@ func Read(stateDir string) (proto.Endpoint, error) {
 	if err = json.Unmarshal(data, &e); err != nil {
 		return e, err
 	}
+	if all := URLs(e); e.URL == "" && len(all) > 0 {
+		e.URL = all[0]
+	}
 	if e.URL == "" {
 		return e, ErrNotRunning
 	}
 	return e, nil
+}
+
+// URLs returns every TCP listen address of the record: URLs, or URL alone
+// for records written by older daemons. Empty entries are dropped.
+func URLs(e proto.Endpoint) []string {
+	var out []string
+	for _, u := range e.URLs {
+		if u != "" {
+			out = append(out, u)
+		}
+	}
+	if len(out) == 0 && e.URL != "" {
+		out = []string{e.URL}
+	}
+	return out
 }
 
 // Write atomically publishes the discovery record with owner-only access.

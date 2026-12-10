@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -133,7 +134,7 @@ func (m *Model) refreshLater() tea.Cmd {
 
 func (m *Model) reconnect() tea.Cmd {
 	g, dial, life, delay := m.generation, m.dial, m.ctx, m.retry
-	m.retry = min(8*time.Second, m.retry*2)
+	m.retry = min(8*time.Second, max(250*time.Millisecond, m.retry*2))
 	m.retryAt = time.Now().Add(delay)
 	m.attempts++
 	return func() tea.Msg {
@@ -156,6 +157,14 @@ func (m *Model) reconnect() tea.Cmd {
 }
 
 func (m *Model) disconnected() tea.Cmd {
+	m.dropConnection()
+	return m.reconnect()
+}
+
+// dropConnection closes the connection and forgets what its replies would
+// have answered: from here on every message of it is stale (generation).
+// Drafts of prompts whose result is unknown are restored and said so.
+func (m *Model) dropConnection() {
 	if m.conn != nil {
 		m.conn.Close()
 	}
@@ -189,7 +198,6 @@ func (m *Model) disconnected() tea.Cmd {
 	} else if forking {
 		m.warn(m.tr("Disconnected from the daemon · the fork result is unknown and was not retried; check the history list", "与 daemon 断开 · 分叉结果未知，未自动重试；请查看历史列表"))
 	}
-	return m.reconnect()
 }
 
 // retried reattaches every tab. After a daemon restart all handles are gone:
@@ -203,12 +211,15 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		return nil
 	}
 	if v.err != nil {
-		return m.reconnect()
+		return m.connectFailed(v.err)
 	}
 	restarted := m.info.PID != 0 && (v.info.StartedAt != m.info.StartedAt || v.info.PID != m.info.PID)
 	m.conn, m.retry, m.attempts = v.c, 250*time.Millisecond, 0
 	m.setInfo(v.info)
 	m.rememberDaemon(v.c)
+	m.adoptCwd()
+	switched := m.link.switching
+	m.link = daemonLink{}
 	if restarted {
 		m.dashboardForget() // another daemon: its revisions start over
 	}
@@ -234,6 +245,11 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		cmds = append(cmds, m.lostQuiet(t))
 	}
 	switch {
+	case switched:
+		m.notice(fmt.Sprintf(m.tr("Switched to %s", "已切换到 %s"), m.daemonLabel()))
+		if lostDrafts > 0 {
+			m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
+		}
 	case restarted && lostDrafts > 0:
 		m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
 	case restarted:
