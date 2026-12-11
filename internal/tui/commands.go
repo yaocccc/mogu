@@ -36,6 +36,7 @@ func init() {
 		{"project", text{}, text{"Choose, add or manage projects in the sidebar", "在侧栏选择、添加或管理项目"}, func(m *Model, _ string) tea.Cmd { return m.openProjectPicker() }},
 		{"cd", text{}, text{"Same as /project", "同 /project"}, func(m *Model, _ string) tea.Cmd { return m.openProjectPicker() }},
 		{"resume", text{}, text{"Browse and resume past sessions", "浏览并恢复历史会话"}, func(m *Model, _ string) tea.Cmd { return m.openResume(false) }},
+		{"load-item", text{"<number>", "<编号>"}, text{"Load a large item from its numbered placeholder", "按占位提示的编号加载大条目"}, (*Model).loadHistoryItem},
 		{"sessions", text{}, text{"Same as /resume", "同 /resume"}, func(m *Model, _ string) tea.Cmd { return m.openResume(false) }},
 		{"model", text{}, text{"Open the model panel (model, thinking level, Fastmode)", "打开模型面板（模型、思考档位、Fastmode）"}, func(m *Model, _ string) tea.Cmd { return m.openFooter(m.cur) }},
 		{"thinking", text{"[level]", "[档位]"}, text{"Open the model panel; with an argument, set the thinking level", "打开模型面板；带参数时直接设置思考档位"}, func(m *Model, arg string) tea.Cmd {

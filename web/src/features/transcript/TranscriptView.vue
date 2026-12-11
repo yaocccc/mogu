@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { COLUMN_CLASS, GUTTER_VAR, type TranscriptProps } from '@/ext'
 import { activeTab, tabBySession, tabMeta } from '@/stores/sessions'
+import { historyRead, loadDeferred, loadOlder } from '@/stores/sessionHistory'
 import { t } from '@/lib/i18n'
 import { Icon, Region } from '@/ui'
 import { ui } from '@/stores/ui'
@@ -31,9 +32,15 @@ const pending = computed(() => tab.value?.pending ?? '')
 
 // ---- layout ----
 
+const itemBase = computed(() => tab.value?.snapshot?.itemBase ?? 0)
+const loading = computed(() => !!historyRead.value && historyRead.value.tab === tab.value?.id)
+function older() {
+  if (itemBase.value > 0 && tab.value) void loadOlder(tab.value)
+}
+
 let cache: BlockCache | undefined
 const blocks = computed<Block[]>(() => {
-  const r = buildBlocks(props.items ?? [], cache, { thinking: ui.showThinking })
+  const r = buildBlocks(props.items ?? [], cache, { thinking: ui.showThinking, itemBase: itemBase.value })
   cache = r.cache
   return r.blocks
 })
@@ -93,15 +100,38 @@ function intent() {
 }
 function onWheel(e: WheelEvent) {
   intent()
-  if (e.deltaY < 0) following.value = false
+  if (e.deltaY < 0) {
+    following.value = false
+    if ((scroller.value?.scrollTop ?? 0) <= 1) older()
+  }
+}
+// At the top (especially if the page fits onscreen), overscroll on a
+// touch device need not produce a scroll event. Accept one pull per gesture.
+let touchY: number | undefined
+function touchStart(e: TouchEvent) {
+  intent()
+  touchY = e.touches.length === 1 ? e.touches[0].clientY : undefined
+}
+function touchMove(e: TouchEvent) {
+  intent()
+  if (touchY !== undefined && e.touches.length === 1 && e.touches[0].clientY - touchY > 24 && (scroller.value?.scrollTop ?? 0) <= 1) {
+    touchY = undefined
+    older()
+  }
 }
 function onKey(e: KeyboardEvent) {
   intent()
-  if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) following.value = false
+  if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) {
+    following.value = false
+    if ((scroller.value?.scrollTop ?? 0) <= 1) older()
+  }
 }
+let lastScrollTop = 0
 function onScroll() {
   const el = scroller.value
   if (!el) return
+  if (intentAt && performance.now() - intentAt < 600 && el.scrollTop <= 1 && el.scrollTop < lastScrollTop) older()
+  lastScrollTop = el.scrollTop
   if (distance(el) < 24) {
     following.value = true
     unseen.value = false
@@ -134,6 +164,7 @@ function firstInView(top: number): Element | null {
     } else lo = mid + 1
   }
   if (at < 0) return null
+  if (blocks[at].hasAttribute('data-history-control') && at + 1 < blocks.length) at++
   let el: Element = blocks[at]
   for (let depth = 0; depth < 8; depth++) {
     if (el.getBoundingClientRect().top >= top - 0.5) return el
@@ -248,6 +279,27 @@ watch(viewKey, (key) =>
   }),
 )
 
+// Measure just before a prepend, not when its request starts: scrolling
+// while the network is slow must not move the reader back on reply.
+watch(() => tab.value?.snapshot, (next, prev) => {
+  const el = scroller.value
+  if (!el || !next || !prev || next.meta.session !== prev.meta.session || next.revision !== prev.revision || (next.itemBase ?? 0) >= (prev.itemBase ?? 0)) return
+  if (following.value && el.scrollTop > 1 && distance(el) < 24) return
+  const key = viewKey.value
+  const height = el.scrollHeight
+  const top = el.scrollTop
+  following.value = false
+  snapshot()
+  const saved = anchor
+  nextTick(() => {
+    if (key !== viewKey.value || !el.isConnected || following.value) return
+    // Prepending may merge the first assistant turn and replace its DOM.
+    if (saved?.el.isConnected) { anchor = saved; restore() }
+    else { el.scrollTop = top + el.scrollHeight - height; snapshot() }
+    lastScrollTop = el.scrollTop
+  })
+}, { flush: 'pre' })
+
 // Sending a message from here returns to the end.
 watch(pending, (text, old) => {
   if (text && !old) nextTick(() => toBottom())
@@ -257,11 +309,12 @@ watch(pending, (text, old) => {
 const tail = computed(() => {
   const items = props.items ?? []
   const last = items[items.length - 1]
-  return [items.length, last?.id, last?.text?.length ?? 0, pending.value, meta.value?.busy] as const
+  return [itemBase.value + items.length, last?.id, last?.text?.length ?? 0, pending.value, meta.value?.busy] as const
 })
 watch(
   tail,
-  () => {
+  (next, prev) => {
+    if (prev && next.every((v, i) => v === prev[i])) return
     if (following.value) nextTick(() => toBottom())
     else unseen.value = true
   },
@@ -278,16 +331,22 @@ watch(
       data-testid="transcript"
       @scroll.passive="onScroll"
       @wheel.passive="onWheel"
-      @touchstart.passive="intent"
-      @touchmove.passive="intent"
+      @touchstart.passive="touchStart"
+      @touchmove.passive="touchMove"
       @pointerdown="intent"
       @keydown="onKey"
     >
       <div ref="content" class="pt-6 pb-4" :class="COLUMN_CLASS">
         <div data-testid="transcript-column">
+        <button v-if="itemBase > 0 && tab" type="button" data-history-control data-testid="history-older" :disabled="loading" class="mb-4 w-full text-meta text-muted hover:text-fg" @click="older">
+          {{ loading && historyRead?.index == null ? t('Loading earlier messages…', '正在加载更早的消息…') : t('Load earlier messages', '加载更早的消息') }}
+        </button>
         <template v-for="(block, i) in blocks" :key="block.key">
           <div :class="lazyClass(i)">
-            <UserMessage v-if="block.kind === 'user'" :block="block" :tab="tab" :session="session" :readonly="readonly" />
+            <button v-if="block.kind === 'deferred'" type="button" :disabled="loading || !tab" data-testid="history-deferred" data-role="deferred" :data-id="block.key" class="mb-4 rounded-card border border-line px-3 py-2 text-ui text-muted hover:text-fg" @click="tab && loadDeferred(tab, block.index)">
+              {{ loading && historyRead?.index === block.index ? t('Loading…', '加载中…') : t('Load large message', '加载大消息') }} · {{ Math.ceil((block.item.deferredBytes ?? 0) / 1024) }} KiB
+            </button>
+            <UserMessage v-else-if="block.kind === 'user'" :block="block" :tab="tab" :session="session" :readonly="readonly" />
             <TurnView v-else-if="block.kind === 'turn'" :block="block" :tab="tab" :session="session" :readonly="readonly" :stats="statsOf(block)" />
             <SystemView v-else-if="block.kind === 'system'" :block="block" />
             <OtherView v-else :block="block" />

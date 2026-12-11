@@ -136,7 +136,11 @@ Patches seen during a streaming reply (from a real daemon, handle shortened):
 
 [`Snapshot.Apply`](../internal/proto/apply.go) is the reference implementation, about 40 lines you can port to any language. Resubscribing is always correct: it returns a fresh snapshot.
 
-Several clients can subscribe to the same session. They all receive the same snapshot and patches, so they always agree.
+**Paged history.** Without `maxBytes`, subscriptions still return the full snapshot. To fetch just the latest items, send e.g. `{"session":"X","maxBytes":65536}`. This budgets encoded transcript items, not metadata or the entire WebSocket message. Snapshot `itemBase` is the absolute index of the first returned item (default 0). An older daemon may return the full snapshot instead.
+
+- At the top of the loaded history, call `session.history` with `{session,before,revision,maxBytes}`, using the current base as the exclusive `before`. The result `{revision,itemBase,items}` covers exactly `[itemBase,before)`. Prepend it only if the session, revision and boundary still match. A stale revision conflicts: discard the page rather than mixing revisions. At base 0 there is no earlier page.
+- An item too large for a page is represented by a placeholder with `deferredBytes`. To load it on demand, call `session.itemChunk` with `{session,index,revision,offset}` (absolute item index; start at byte offset 0). Each reply is `{revision,data,next,done}`. Base64-decode each `data` separately, append the bytes and use `next` as the next offset until `done`. Parse the assembled item JSON only then; never combine chunks from different revisions.
+- Patch indices remain absolute; for a loaded item subtract the current base before indexing the local array. On `windowReset: true`, resubscribe with the same byte budget instead of applying the patch. Clients may hold different amounts of history at the same revision.
 
 ### 4. Act
 

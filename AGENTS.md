@@ -37,7 +37,7 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 - **项目列表**由 daemon 读写状态目录中的 `projects.json`（flock `projects.json.lock`、原子替换）；选中哪个项目是客户端状态。
 - **客户端拥有展示状态与自己的标签**：打开了哪些会话、新会话草稿（首次发送才 `session.new`）、滚动、折叠、主题、侧栏位置（`tui.json`）。客户端不读会话文件、不启动 Pi、不访问 daemon 主机的文件系统；需要的数据一律走协议方法（例如 `sessions.list`、`fs.dirs`、`models.preview`）。TUI 可能与 daemon 不在同一台机器上。
 - 关闭标签 = `session.unsubscribe`：最后一个订阅者离开时，空闲会话确认后停止，忙碌会话后台继续、空闲超时后回收。断线不等于退订，只等空闲超时。`session.close` 为所有客户端停止 Pi。从未产生对话的会话文件在其 Pi 停止时删除。
-- 订阅会话得到完整 `Snapshot`，之后是 `Revision` 连续的 `Patch`。客户端发现缺口就重新订阅；断线重连后重新打开并订阅即可恢复，草稿保留在本地。
+- 订阅会话默认得到完整 `Snapshot`；TUI 和 Web 请求有字节预算的最近条目，按需向前翻页。后续 `Patch` 的条目索引仍是绝对索引，`Revision` 必须连续；客户端发现缺口或收到窗口重置信号就重新订阅；断线重连后重新打开并订阅即可恢复，草稿保留在本地。
 - 多个客户端可同时订阅同一运行中会话，看到的内容一致；对话框先答先得。
 
 ## 修改约束

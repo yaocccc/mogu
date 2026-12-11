@@ -153,8 +153,7 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		t.editor.Scroll(delta)
 		return nil
 	}
-	m.scroll(delta)
-	return nil
+	return m.scrollTranscript(delta)
 }
 
 // popupClick handles a click at (x, y) in the coordinates of popup p's

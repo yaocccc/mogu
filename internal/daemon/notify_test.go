@@ -15,7 +15,7 @@ import (
 func TestNotifyCarriesStructuredKnownFacts(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
-	h.subs[p] = true
+	h.subs[p] = nil // full subscription
 	next := func(message string) map[string]json.RawMessage {
 		raw, _ := json.Marshal(map[string]string{"method": "notify", "message": message, "notifyType": "warning"})
 		h.uiRequest(raw, time.Now())

@@ -282,9 +282,10 @@ func (h *handle) publish() {
 	if p.Items == nil && len(p.Deltas) == 0 && p.Meta == nil {
 		return
 	}
+	h.advanceItemSizes(p, len(old.Items), next)
 	h.snapshot = proto.Snapshot{Revision: p.Revision, Meta: m, Items: next}
 	if old.Meta.SessionInfo != m.SessionInfo {
 		h.s.update(h, m.SessionInfo)
 	}
-	h.emit(proto.EventSessionPatch, p)
+	h.emitPatch(p)
 }

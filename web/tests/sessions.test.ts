@@ -86,6 +86,81 @@ describe('session store', () => {
     expect(store.getTab(tab.id)!.pending).toBe('')
   })
 
+  it('subscribes to a bounded window, loads one adjacent page on request, and resubscribes on reset', async () => {
+    const { store, sock, reply, pending } = await setup()
+    const { loadOlder } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    const sub = await reply(Methods.SessionSubscribe, { ...snapshot('h', 2, items('c')), itemBase: 2 })
+    expect(sub.params).toEqual({ session: 'h', maxBytes: 65536 })
+    expect(pending(Methods.SessionHistory)).toBeUndefined()
+    const page = loadOlder(tab)
+    expect(await loadOlder(tab)).toBe(false)
+    expect((await reply(Methods.SessionHistory, { revision: 2, itemBase: 1, items: items('b') })).params).toEqual({ session: 'h', before: 2, revision: 2, maxBytes: 65536 })
+    expect(await page).toBe(true)
+    expect(tab.snapshot?.items.map(i => i.id)).toEqual(['b', 'c'])
+    sock().event('session.patch', { session: 'h', revision: 3, deltas: [{ index: 2, id: 'c', text: '!' }] })
+    expect(tab.snapshot?.items[1].text).toBe('c!')
+    sock().event('session.patch', { session: 'h', revision: 4, windowReset: true })
+    expect(pending(Methods.SessionSubscribe)?.params).toEqual({ session: 'h', maxBytes: 65536 })
+    // A legacy daemon ignores maxBytes and supplies all items without itemBase.
+    await reply(Methods.SessionSubscribe, snapshot('h', 4, items('a', 'b', 'c')))
+    expect(await loadOlder(tab)).toBe(false)
+    expect(pending(Methods.SessionHistory)).toBeUndefined()
+  })
+
+  it('discards stale or noncontiguous pages without losing the loaded window', async () => {
+    const { store, sock, reply } = await setup()
+    const { loadOlder } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, items('b')), itemBase: 2 })
+    for (const mode of ['changed', 'left', 'gap']) {
+      const rev = tab.snapshot!.revision
+      const waiting = loadOlder(tab)
+      if (mode === 'changed') sock().event('session.patch', { session: 'h', revision: rev + 1 })
+      if (mode === 'left') { store.newDraft(); store.activate(tab.id) }
+      await reply(Methods.SessionHistory, { revision: rev, itemBase: mode === 'gap' ? 0 : 1, items: items('a') })
+      expect(await waiting).toBe(false)
+      expect(tab.snapshot!.items.map(i => i.id)).toEqual(['b'])
+    }
+  })
+
+  it('only reads a deferred item on demand in ordered byte chunks (split UTF-8)', async () => {
+    const { store, reply, pending } = await setup()
+    const { loadDeferred } = await import('@/stores/sessionHistory')
+    const item = { id: 'a', role: 'assistant', text: '很大' }
+    const bytes = new TextEncoder().encode(JSON.stringify(item))
+    const stub = { id: item.id, role: item.role, deferredBytes: bytes.length }
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, { ...snapshot('h', 5, [stub]), itemBase: 9 })
+    expect(pending(Methods.SessionItemChunk)).toBeUndefined()
+    const split = bytes.findIndex(b => b > 127) + 1
+    const loading = loadDeferred(tab, 9)
+    let offset = 0
+    for (const end of [split, bytes.length]) {
+      expect(pending(Methods.SessionItemChunk)?.params).toEqual({ session: 'h', index: 9, revision: 5, offset })
+      await reply(Methods.SessionItemChunk, { revision: 5, next: end, done: end === bytes.length, data: btoa(String.fromCharCode(...bytes.slice(offset, end))) })
+      offset = end
+    }
+    expect(await loading).toBe(true)
+    expect(tab.snapshot!.items).toEqual([item])
+  })
+
+  it('stops an item download on disconnect or a wrong chunk offset, preserving the placeholder', async () => {
+    const { store, connection, reply, pending } = await setup()
+    const { loadDeferred } = await import('@/stores/sessionHistory')
+    const stub = { id: 'a', role: 'user', deferredBytes: 8 }
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, [stub]))
+    const broken = loadDeferred(tab, 0)
+    await reply(Methods.SessionItemChunk, { revision: 1, data: 'YQ==', next: 2, done: false })
+    expect(await broken).toBe(false)
+    const waiting = loadDeferred(tab, 0)
+    expect(pending(Methods.SessionItemChunk)).toBeTruthy()
+    connection.disconnect()
+    expect(await waiting).toBe(false)
+    expect(tab.snapshot!.items).toEqual([stub])
+  })
+
   it('buffers patches that arrive while subscribing and applies the newer ones', async () => {
     const { store, sock, reply } = await setup()
     const tab = store.openSession({ session: 'h2' })!

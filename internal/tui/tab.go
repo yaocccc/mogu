@@ -35,6 +35,11 @@ type tab struct {
 	// footer is the model panel above the footer (footer.go).
 	footer footerPanel
 
+	historyRead    *historyRead
+	historyVersion uint64
+	historyPadding int
+	historyAnchor  *historyAnchor
+
 	snapshot                    proto.Snapshot
 	ready, subscribing, sending bool
 	editor                      input.Editor

@@ -19,14 +19,29 @@ func (h *handle) request(p *peer, f proto.Frame) {
 	switch f.Method {
 	case proto.MethodSessionSubscribe:
 		if p.ctx.Err() == nil {
-			h.subs[p] = true
-			p.reply(f.ID, h.snapshot, nil)
+			var opts proto.SessionRef
+			if err := decode(f.Params, &opts); err != nil || opts.MaxBytes < 0 {
+				ref(problem(proto.CodeBadRequest, "invalid subscription budget"))
+				return
+			}
+			snap := h.snapshot
+			var w *transcriptWindow
+			if opts.MaxBytes > 0 {
+				w = &transcriptWindow{budget: pageBudget(opts.MaxBytes)}
+				page := h.historyPage(len(snap.Items), w.budget)
+				snap.ItemBase, snap.Items = page.ItemBase, page.Items
+			}
+			h.subs[p] = w
+			p.reply(f.ID, snap, nil)
 			h.probeOwner()
 			h.requestGit()
 		}
 		return
+	case proto.MethodSessionHistory, proto.MethodSessionItemChunk:
+		h.historyRequest(p, f)
+		return
 	case proto.MethodSessionUnsubscribe:
-		was := h.subs[p]
+		_, was := h.subs[p]
 		delete(h.subs, p)
 		ref(nil)
 		if was && len(h.subs) == 0 {

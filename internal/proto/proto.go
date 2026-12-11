@@ -76,6 +76,7 @@ func (e *Error) Error() string { return e.Message }
 
 const (
 	CodeBadRequest    = "bad_request"
+	CodeConflict      = "conflict" // requested transcript revision is no longer current
 	CodeUnknownMethod = "unknown_method"
 	CodeNotFound      = "not_found" // unknown session handle, dialog or file
 	CodeBusy          = "busy"      // the session is running; retry with Force or abort first
@@ -153,6 +154,8 @@ const (
 	MethodSessionOpen        = "session.open"        // SessionOpenParams -> SessionOpened (idempotent per file)
 	MethodSessionClose       = "session.close"       // SessionCloseParams -> - (stops the Pi instance for every client)
 	MethodSessionSubscribe   = "session.subscribe"   // SessionRef -> Snapshot
+	MethodSessionHistory     = "session.history"     // SessionHistoryParams -> SessionHistoryPage
+	MethodSessionItemChunk   = "session.itemChunk"   // SessionItemChunkParams -> SessionItemChunk
 	MethodSessionUnsubscribe = "session.unsubscribe" // SessionRef -> - (a client closing its tab)
 
 	MethodSessionPrompt         = "session.prompt"         // PromptParams -> -
@@ -305,7 +308,35 @@ type Widget struct {
 }
 
 type SessionRef struct {
-	Session string `json:"session"`
+	Session  string `json:"session"`
+	MaxBytes int    `json:"maxBytes,omitempty"` // subscribe only: opt in to a bounded transcript suffix
+}
+
+type SessionHistoryParams struct {
+	Session  string `json:"session"`
+	Before   int    `json:"before"` // exclusive absolute item index
+	Revision uint64 `json:"revision"`
+	MaxBytes int    `json:"maxBytes,omitempty"`
+}
+
+type SessionHistoryPage struct {
+	Revision uint64      `json:"revision"`
+	ItemBase int         `json:"itemBase"`
+	Items    []view.Item `json:"items"`
+}
+
+type SessionItemChunkParams struct {
+	Session  string `json:"session"`
+	Index    int    `json:"index"`
+	Revision uint64 `json:"revision"`
+	Offset   int    `json:"offset"` // bytes of the original encoded item
+}
+
+type SessionItemChunk struct {
+	Revision uint64 `json:"revision"`
+	Data     []byte `json:"data"` // base64 on the wire
+	Next     int    `json:"next"` // byte offset
+	Done     bool   `json:"done"`
 }
 
 type SessionsLive struct {
@@ -478,6 +509,7 @@ type SessionCloseParams struct {
 
 // Snapshot is the complete state of one session at Revision.
 type Snapshot struct {
+	ItemBase int         `json:"itemBase,omitempty"` // absolute index of Items[0]
 	Revision uint64      `json:"revision"`
 	Meta     SessionMeta `json:"meta"`
 	Items    []view.Item `json:"items"`
@@ -486,11 +518,12 @@ type Snapshot struct {
 // Patch moves a subscribed client from Revision-1 to Revision. Apply in this
 // order: Meta, then Items, then Deltas.
 type Patch struct {
-	Session  string       `json:"session"`
-	Revision uint64       `json:"revision"`
-	Meta     *SessionMeta `json:"meta,omitempty"`
-	Items    *ItemsPatch  `json:"items,omitempty"`
-	Deltas   []ItemDelta  `json:"deltas,omitempty"`
+	WindowReset bool         `json:"windowReset,omitempty"` // replace a window via subscribe instead of applying this patch
+	Session     string       `json:"session"`
+	Revision    uint64       `json:"revision"`
+	Meta        *SessionMeta `json:"meta,omitempty"`
+	Items       *ItemsPatch  `json:"items,omitempty"`
+	Deltas      []ItemDelta  `json:"deltas,omitempty"`
 }
 
 // ItemsPatch replaces the tail of the transcript: items[Start:] = Items.

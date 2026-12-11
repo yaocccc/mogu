@@ -47,6 +47,8 @@ export const Methods = {
   SessionOpen: 'session.open',
   SessionClose: 'session.close',
   SessionSubscribe: 'session.subscribe',
+  SessionHistory: 'session.history',
+  SessionItemChunk: 'session.itemChunk',
   SessionUnsubscribe: 'session.unsubscribe',
 
   SessionPrompt: 'session.prompt',
@@ -83,6 +85,7 @@ export const Codes = {
   UnknownMethod: 'unknown_method',
   NotFound: 'not_found',
   Busy: 'busy',
+  Conflict: 'conflict',
   ReadOnly: 'read_only',
   Backend: 'backend',
   /** The outcome is unknown (timeout, EOF, lost connection): never retry automatically. */
@@ -237,6 +240,34 @@ export interface Widget {
 
 export interface SessionRef {
   session: string
+  maxBytes?: number // subscribe only
+}
+
+export interface SessionHistoryParams {
+  session: string
+  before: number
+  revision: number
+  maxBytes?: number
+}
+
+export interface SessionHistoryPage {
+  revision: number
+  itemBase: number
+  items: Item[]
+}
+
+export interface SessionItemChunkParams {
+  session: string
+  index: number
+  revision: number
+  offset: number
+}
+
+export interface SessionItemChunk {
+  revision: number
+  data: string // base64 of original item JSON bytes
+  next: number
+  done: boolean
 }
 
 export interface SessionsLive {
@@ -387,12 +418,15 @@ export interface SessionCloseParams {
 }
 
 export interface Snapshot {
+  /** First loaded absolute item index (older daemons send a complete snapshot). */
+  itemBase?: number
   revision: number
   meta: SessionMeta
   items: Item[]
 }
 
 export interface Patch {
+  windowReset?: boolean
   session: string
   revision: number
   meta?: SessionMeta
@@ -630,6 +664,7 @@ export interface Working {
  * with a generic fallback.
  */
 export interface Item {
+  deferredBytes?: number
   id: string
   role: 'user' | 'assistant' | 'thinking' | 'tool' | 'bash' | 'compaction' | 'custom' | string
   text?: string
@@ -740,6 +775,8 @@ export interface MethodParams {
   'session.open': SessionOpenParams
   'session.close': SessionCloseParams
   'session.subscribe': SessionRef
+  'session.history': SessionHistoryParams
+  'session.itemChunk': SessionItemChunkParams
   'session.unsubscribe': SessionRef
   'session.prompt': PromptParams
   'session.abort': SessionRef
@@ -778,6 +815,8 @@ export interface MethodResults {
   'session.new': SessionOpened
   'session.open': SessionOpened
   'session.subscribe': Snapshot
+  'session.history': SessionHistoryPage
+  'session.itemChunk': SessionItemChunk
   'session.dequeue': DequeueResult
   'session.models': ModelsResult
   'session.thinkingLevels': ThinkingLevelsResult

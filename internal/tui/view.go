@@ -291,20 +291,21 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 		if title == "" {
 			title = meta.Model.ID
 		}
-		t.doc = t.cache.Transcript(t.items(), m.opts.Theme, render.Options{
+		t.doc = t.cache.Transcript(m.historyDisplayItems(t), m.opts.Theme, render.Options{
 			Width: w, MessageCount: meta.MessageCount, AssistantTitle: line(title),
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
 			Tools: m.tools,
 		})
+		t.restoreHistoryAnchor(h)
 		t.docWidth, t.dirty = w, false
 	}
 	m.adoptRows(selTranscript, t.doc.DocumentRows)
 	last := max(0, t.doc.LineCount()-h)
 	if t.follow {
-		t.offset = last
+		t.offset, t.historyPadding = last, 0
 	} else {
-		t.offset = min(t.offset, last)
+		t.offset = min(t.offset, last+t.historyPadding, max(0, t.doc.LineCount()-1))
 	}
 	if len(t.items()) == 0 || t.doc.ByteLen() == 0 {
 		return m.welcome(t, w, h)

@@ -136,7 +136,11 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 [`Snapshot.Apply`](../internal/proto/apply.go) 是参考实现，约 40 行，可以移植到任何语言。重新订阅永远是正确的：它会返回一份新的快照。
 
-多个客户端可以订阅同一个会话。它们收到相同的快照和补丁，因此状态始终一致。
+**历史分页。** 不传 `maxBytes` 仍返回完整快照。若只需最近的条目，可发送 `{"session":"X","maxBytes":65536}`。预算针对编码后的对话条目，不包括元数据，也不是整条 WebSocket 消息的大小上限。快照的 `itemBase` 是首个返回条目的绝对索引，缺省为 0。旧 daemon 可能仍返回完整快照。
+
+- 滚动到已加载历史的顶部时，以当前起点作为右开边界 `before`，调用 `session.history`，参数为 `{session,before,revision,maxBytes}`。结果 `{revision,itemBase,items}` 覆盖紧邻的区间 `[itemBase,before)`。仅当会话、版本和边界仍匹配时才把这一页插到前面；版本过期会产生冲突，应丢弃旧页，不能混合版本。起点为 0 即已到头。
+- 单条数据超过页预算时，用带 `deferredBytes` 的占位条目表示。需要查看原文时调用 `session.itemChunk`，传 `{session,index,revision,offset}`（条目绝对索引，字节偏移从 0 开始）。每次响应为 `{revision,data,next,done}`。将每块 `data` 分别按 Base64 解码并拼接字节，以下一个偏移量 `next` 继续；直到 `done` 才把完整字节解析为原条目的 JSON。不能拼接不同版本的分块。
+- 补丁索引始终是绝对索引；访问本地已加载条目时需减去当前起点。若收到 `windowReset: true`，不要应用补丁，而应带相同预算重新订阅。同一版本的各客户端可以加载不同长度的历史。
 
 ### 4. 操作
 

@@ -42,6 +42,8 @@ export type Part = TextPart | ThinkingPart | ToolsPart
 export interface LayoutOptions {
   /** Show thinking (default). When false, thinking is dropped and tools separated only by it are merged. */
   thinking?: boolean
+  /** Absolute index of the first item in a windowed transcript. */
+  itemBase?: number
 }
 
 export interface UserBlock {
@@ -71,7 +73,13 @@ export interface OtherBlock {
   item: Item
   index: number
 }
-export type Block = UserBlock | TurnBlock | SystemBlock | OtherBlock
+export interface DeferredBlock {
+  kind: 'deferred'
+  key: string
+  item: Item
+  index: number
+}
+export type Block = UserBlock | TurnBlock | SystemBlock | OtherBlock | DeferredBlock
 
 export function isToolItem(item: Item): boolean {
   return item.role === 'tool' || item.role === 'toolResult'
@@ -159,13 +167,19 @@ export function buildBlocks(items: readonly Item[], prev?: BlockCache, opts: Lay
   let i = 0
   while (i < items.length) {
     const it = items[i]
+    const base = opts.itemBase ?? 0
+    if (it.deferredBytes) {
+      const index = base + i++
+      keep<DeferredBlock>({ kind: 'deferred', key: 'deferred:' + index, item: it, index }, (o) => o.item === it)
+      continue
+    }
     if (isTurnItem(it)) {
       const start = i
-      while (i < items.length && isTurnItem(items[i])) i++
+      while (i < items.length && !items[i].deferredBytes && isTurnItem(items[i])) i++
       const run = items.slice(start, i)
-      const fresh: TurnBlock = { kind: 'turn', key: 'turn:' + it.id, items: run, parts: [], index: start }
+      const fresh: TurnBlock = { kind: 'turn', key: 'turn:' + it.id, items: run, parts: [], index: base + start }
       const old = prev?.get(fresh.key)
-      if (old && old.kind === 'turn' && old.index === start && sameItems(old.items, run)) {
+      if (old && old.kind === 'turn' && old.index === fresh.index && sameItems(old.items, run)) {
         keep(old, () => true)
         continue
       }
@@ -183,7 +197,7 @@ export function buildBlocks(items: readonly Item[], prev?: BlockCache, opts: Lay
       continue
     }
     i++
-    const index = i - 1
+    const index = base + i - 1
     if (it.role === 'user') keep({ kind: 'user', key: 'user:' + it.id, item: it, index }, (o) => o.item === it && o.index === index)
     else if (it.role === 'system' || it.role === 'compaction' || it.role === 'branch_summary')
       keep({ kind: 'system', key: 'system:' + it.id, item: it, index }, (o) => o.item === it && o.index === index)

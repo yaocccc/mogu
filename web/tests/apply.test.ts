@@ -38,6 +38,15 @@ describe('applyPatch', () => {
     expect(r.ok && r.snapshot.meta).toBe(s.meta)
   })
 
+  it('slices a crossing absolute tail and ignores only deltas before the loaded base', () => {
+    const s: Snapshot = { revision: 1, itemBase: 4, meta: meta('s'), items: items('b', 'c') }
+    const r = applyPatch(s, { session: 's', revision: 2, items: { start: 3, items: items('hidden', 'new') }, deltas: [{ index: 3, id: 'hidden', text: '?' }, { index: 4, id: 'new', text: '!' }] })
+    expect(r.ok && r.snapshot.itemBase).toBe(4)
+    expect(r.ok && r.snapshot.items.map(i => i.text)).toEqual(['new!'])
+    expect(applyPatch(s, { session: 's', revision: 2, items: { start: 2, items: [] } }).ok).toBe(false)
+    expect(applyPatch({ ...s, items: [{ ...s.items[0], deferredBytes: 100000 }] }, { session: 's', revision: 2, deltas: [{ index: 4, id: 'b', text: '!' }] }).ok).toBe(false)
+  })
+
   it('truncates', () => {
     const s: Snapshot = { revision: 0, meta: meta('s'), items: items('a', 'b') }
     const r = applyPatch(s, { session: 's', revision: 1, items: { start: 0, items: null } })

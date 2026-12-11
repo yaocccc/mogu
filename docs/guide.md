@@ -308,7 +308,7 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 | --- | --- |
 | `/new` | New session (local draft) |
 | `/project`, `/cd` | Choose, add or manage projects in the sidebar |
-| `/resume`, `/sessions` | Browse and resume past sessions |
+| `/resume`, `/sessions` | Browse and resume past sessions. The TUI and Web client load recent messages first; scroll up to fetch older pages. An oversized item is shown as a placeholder until you request its contents. Older daemons still send the full transcript. |
 | `/model` | Open the model panel (model, thinking level, Fastmode) |
 | `/thinking [level]` | Open the model panel; with an argument, set the thinking level directly |
 | `/name <name>`, `/rename` | Rename the current session |
@@ -360,7 +360,7 @@ To write your own client, start with the [protocol guide](protocol.md): it cover
 
 - One WebSocket per client: `GET /ws`, JSON text frames, authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
 - Frames: request `{"id":N,"method":"...","params":{...}}`; response `{"id":N,"result":...}` or `{"id":N,"error":{"code","message"}}`; event `{"event":"...","data":...}`. Every request gets exactly one response; receivers ignore unknown fields and events.
-- `session.subscribe` returns a full `Snapshot`, followed by `session.patch` events with consecutive `Revision`s. Frames to one connection are totally ordered and the snapshot response precedes later patches. Clients apply patches with `proto.Snapshot.Apply`; on `ErrResync` (revision gap or mismatched item) they subscribe again. Connections that cannot keep up are dropped; reconnect and resubscribe.
+- `session.subscribe` returns a `Snapshot` (full by default, recent items only when a byte budget is requested and supported), followed by `session.patch` events with consecutive `Revision`s. Frames to one connection are totally ordered and the snapshot response precedes later patches. Clients apply patches with `proto.Snapshot.Apply`; on `ErrResync` (revision gap or mismatched item) they subscribe again. Connections that cannot keep up are dropped; reconnect and resubscribe.
 - Error codes: `bad_request`, `unknown_method`, `not_found` (the handle was reclaimed; `session.open` the file again), `busy`, `read_only`, `backend`, `unknown`, `internal`, `shutting_down`. **`unknown` means the outcome is unknown; clients must not retry automatically.**
 
 | Category | Methods |

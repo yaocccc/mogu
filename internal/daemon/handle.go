@@ -36,10 +36,11 @@ type handle struct {
 	batches                       <-chan []rpc.Event
 	phase                         proto.Phase
 	failure, owner                string
-	barrierErr                    error          // a bridge that wasn't primed before work can't prove deferred work ended
-	selected                      os.FileInfo    // opened inode, checked again under the writer lease
-	projected                     []session.Item // immutable native projection underlying snapshot.Items
-	subs                          map[*peer]bool
+	barrierErr                    error                       // a bridge that wasn't primed before work can't prove deferred work ended
+	selected                      os.FileInfo                 // opened inode, checked again under the writer lease
+	projected                     []session.Item              // immutable native projection underlying snapshot.Items
+	subs                          map[*peer]*transcriptWindow // nil value: legacy full subscription
+	itemSizes                     map[int]int                 // encoded sizes of items measured for window subscribers
 	snapshot                      proto.Snapshot
 	working                       rpc.WorkingState
 	dialogs                       []proto.Dialog
@@ -74,7 +75,7 @@ type refreshWaiter struct {
 }
 
 func newHandle(s *Server, file, cwd string) *handle {
-	h := &handle{s: s, id: rand.Text(), file: file, jobs: make(chan func()), done: make(chan struct{}), phase: proto.PhaseCold, subs: map[*peer]bool{}, last: time.Now(), modified: time.Now().UnixMilli()}
+	h := &handle{s: s, id: rand.Text(), file: file, jobs: make(chan func()), done: make(chan struct{}), phase: proto.PhaseCold, subs: map[*peer]*transcriptWindow{}, last: time.Now(), modified: time.Now().UnixMilli()}
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
 	h.state.SetExtensionProjection(&sessionview.State{})

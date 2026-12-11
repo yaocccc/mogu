@@ -79,9 +79,10 @@ func (m *Model) subscribe(t *tab) tea.Cmd {
 	if t == nil || t.session == "" || t.subscribing || m.conn == nil {
 		return nil
 	}
+	t.historyRead = nil
 	t.ready = false
 	t.subscribing = true
-	return m.call(request{method: proto.MethodSessionSubscribe, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
+	return m.call(request{method: proto.MethodSessionSubscribe, session: t.session, tab: t.id}, windowSubscription(t.session))
 }
 
 // activate focuses a tab. Popups bound to other sessions are dropped; their
@@ -89,6 +90,9 @@ func (m *Model) subscribe(t *tab) tea.Cmd {
 func (m *Model) activate(t *tab) tea.Cmd {
 	if t == nil {
 		return nil
+	}
+	if m.cur != nil && m.cur != t {
+		m.cur.historyRead = nil
 	}
 	m.cur = t
 	t.unread = false
@@ -151,6 +155,7 @@ func (m *Model) openRecent(r recentTarget) tea.Cmd {
 
 // resetView forgets the previous session's snapshot when a tab is rebound.
 func (m *Model) resetView(t *tab) {
+	t.historyRead, t.historyAnchor, t.historyPadding = nil, nil, 0
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
 	t.preview, t.commands, t.commandsLoaded, t.commandsLoading = nil, nil, false, false
 	t.offset, t.follow, t.dirty, t.phase = 0, true, true, ""

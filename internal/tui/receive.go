@@ -111,6 +111,10 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		if t == nil || !t.ready {
 			return nil, nil
 		}
+		if t.historyRead != nil && t.historyRead.before == 0 {
+			m.warn(m.tr("Session changed during download; retry /load-item", "下载期间会话已更新，请重新使用 /load-item"))
+		}
+		t.historyRead = nil // a new revision invalidates any in-flight page or chunk
 		if e = t.snapshot.Apply(p); e != nil {
 			return m.subscribe(t), nil
 		}
@@ -324,6 +328,8 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			t.cwd = v.Session.Cwd
 		}
 		return m.subscribe(t), nil
+	case proto.MethodSessionHistory, proto.MethodSessionItemChunk:
+		return m.historyReply(r, t, res), nil
 	case proto.MethodSessionSubscribe:
 		if t == nil {
 			break
@@ -489,6 +495,12 @@ func (m *Model) settleStartup() tea.Cmd {
 // failed handles a daemon error response.
 func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	switch {
+	case r.method == proto.MethodSessionHistory || r.method == proto.MethodSessionItemChunk:
+		if m.historyOwner(r, t) {
+			t.historyRead = nil
+			m.warn(m.tr("Could not load history: ", "无法加载历史：") + e.Message)
+		}
+		return nil
 	case r.action == actWorker:
 		// The page explains it; not_found is about the recording, not the tab.
 		m.workerFailed(r, e)

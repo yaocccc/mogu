@@ -352,7 +352,7 @@ func (s *Server) detach(p *peer) {
 	s.mu.Unlock()
 	for _, h := range hs {
 		h.post(func() {
-			if h.subs[p] {
+			if _, ok := h.subs[p]; ok {
 				delete(h.subs, p)
 				h.touch()
 			}
@@ -517,7 +517,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			}
 			err = problem(proto.CodeNotFound, "unknown session")
 		}
-	case proto.MethodSessionSubscribe, proto.MethodSessionUnsubscribe, proto.MethodSessionClose, proto.MethodFSFiles, proto.MethodSessionPrompt, proto.MethodSessionAbort, proto.MethodSessionDequeue, proto.MethodSessionCompact, proto.MethodSessionModels, proto.MethodSessionSetModel, proto.MethodSessionThinkingLevels, proto.MethodSessionSetThinking, proto.MethodSessionCommands, proto.MethodSessionDialog:
+	case proto.MethodSessionSubscribe, proto.MethodSessionHistory, proto.MethodSessionItemChunk, proto.MethodSessionUnsubscribe, proto.MethodSessionClose, proto.MethodFSFiles, proto.MethodSessionPrompt, proto.MethodSessionAbort, proto.MethodSessionDequeue, proto.MethodSessionCompact, proto.MethodSessionModels, proto.MethodSessionSetModel, proto.MethodSessionThinkingLevels, proto.MethodSessionSetThinking, proto.MethodSessionCommands, proto.MethodSessionDialog:
 		var ref proto.SessionRef
 		if err = decode(f.Params, &ref); err == nil && f.Method == proto.MethodFSFiles && ref.Session == "" {
 			s.draftFiles(p, f)

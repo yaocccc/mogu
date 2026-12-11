@@ -1,0 +1,37 @@
+package proto
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func TestWindowPatchGlobalIndices(t *testing.T) {
+	s := Snapshot{Revision: 1, ItemBase: 4, Items: []view.Item{{ID: "4", Text: "old"}, {ID: "5", Text: "tail"}}}
+	// A replacement may straddle and precede the visible window.
+	if err := s.Apply(Patch{Revision: 2, Items: &ItemsPatch{Start: 3, Items: []view.Item{{ID: "3"}, {ID: "new4"}}}, Deltas: []ItemDelta{{Index: 2, ID: "not loaded", Text: "ignored"}, {Index: 4, ID: "new4", Text: "kept"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Items) != 1 || s.Items[0].Text != "kept" || s.ItemBase != 4 {
+		t.Fatal(s)
+	}
+	// A delta must never append to a placeholder.
+	s.Items[0].DeferredBytes = 90000
+	for _, p := range []Patch{
+		{Revision: 3, WindowReset: true},
+		{Revision: 3, Items: &ItemsPatch{Start: 2}},
+		{Revision: 3, Deltas: []ItemDelta{{Index: 4, ID: "new4", Text: "bad"}}},
+		{Revision: 3, Items: &ItemsPatch{Start: 5, Items: []view.Item{{ID: "x"}}}, Deltas: []ItemDelta{{Index: 5, ID: "wrong"}}},
+	} {
+		before := s
+		before.Items = append([]view.Item(nil), s.Items...)
+		if err := s.Apply(p); !errors.Is(err, ErrResync) {
+			t.Fatalf("accepted %v", p)
+		}
+		if !reflect.DeepEqual(s, before) {
+			t.Fatal("partially applied rejected revision")
+		}
+	}
+}

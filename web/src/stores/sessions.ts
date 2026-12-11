@@ -52,6 +52,7 @@ import { workspace } from './workspace'
 export const IDLE_KEEP_MS = 5 * 60_000
 /** At most this many loaded sessions stay subscribed besides the viewed one. */
 export const MAX_BACKGROUND = 8
+export const HISTORY_BYTES = 64 * 1024
 
 /** parked: released in the background; viewing it reopens it by file. */
 export type TabPhase = 'draft' | 'opening' | 'subscribing' | 'ready' | 'parked'
@@ -108,12 +109,12 @@ interface Runtime {
   buffer: Patch[]
   wasWorking: boolean
   /**
-   * User messages in the transcript when the pending text was sent; -1 while
-   * unknown. The pending bubble goes once the transcript has one more, so
+   * Absolute transcript end when the pending text was sent; -1 while
+   * unknown. Only a new user item (not prepended history) confirms delivery, so
    * the message is never shown twice while the prompt reply is on its way;
    * `delivered` then records that the text is in the session already.
    */
-  pendingUsers: number
+  pendingFrom: number
   delivered: boolean
   /** Waiting for an answer in the last snapshot. */
   wasWaiting: boolean
@@ -128,7 +129,7 @@ const runtime = new Map<string, Runtime>()
 function rt(tab: Tab): Runtime {
   let r = runtime.get(tab.id)
   if (!r) {
-    r = { subToken: 0, openToken: 0, buffer: [], wasWorking: false, pendingUsers: -1, delivered: false, wasWaiting: false, primed: false, leftAt: 0, calmSince: 0 }
+    r = { subToken: 0, openToken: 0, buffer: [], wasWorking: false, pendingFrom: -1, delivered: false, wasWaiting: false, primed: false, leftAt: 0, calmSince: 0 }
     runtime.set(tab.id, r)
   }
   return r
@@ -166,7 +167,7 @@ export function isEmptyTab(tab: Tab | null | undefined): boolean {
   if (!tab) return true
   if (tab.pending) return false
   if (isDraft(tab)) return true
-  return tab.phase === 'ready' && (tab.snapshot?.items.length ?? 0) === 0
+  return tab.phase === 'ready' && transcriptEnd(tab.snapshot) === 0
 }
 
 export function tabTitle(tab: Tab): string {
@@ -182,8 +183,8 @@ export function tabTitle(tab: Tab): string {
   return t('New session', '新会话')
 }
 
-function userCount(s: Snapshot | null): number {
-  return s ? s.items.reduce((n, i) => n + (i.role === 'user' ? 1 : 0), 0) : 0
+function transcriptEnd(s: Snapshot | null): number {
+  return (s?.itemBase ?? 0) + (s?.items.length ?? 0)
 }
 
 // ---- views ----
@@ -450,7 +451,7 @@ async function subscribeTab(tab: Tab): Promise<void> {
   const token = ++r.subToken
   r.buffer = []
   tab.phase = 'subscribing'
-  const raw = await call(Methods.SessionSubscribe, { session: handle })
+  const raw = await call(Methods.SessionSubscribe, { session: handle, maxBytes: HISTORY_BYTES })
   const cur = getTab(tab.id)
   if (!cur || r.subToken !== token || cur.session !== handle) {
     // Released, removed or rebound meanwhile: nobody shows this handle now.
@@ -567,9 +568,9 @@ function setSnapshot(tab: Tab, snap: Snapshot): void {
     r.calmSince = Date.now()
     queueSweep()
   }
-  if (tab.pending && r.pendingUsers >= 0 && userCount(snap) > r.pendingUsers) {
+  if (tab.pending && r.pendingFrom >= 0 && snap.items.some((it, i) => i + (snap.itemBase ?? 0) >= r.pendingFrom && it.role === 'user')) {
     tab.pending = ''
-    r.pendingUsers = -1
+    r.pendingFrom = -1
     r.delivered = true
   }
 }
@@ -651,7 +652,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   tab.sending = true
   tab.pending = text
   tab.draft = ''
-  rt(tab).pendingUsers = tab.session ? userCount(tab.snapshot) : -1
+  rt(tab).pendingFrom = tab.session ? transcriptEnd(tab.snapshot) : -1
   rt(tab).delivered = false
   if (!tab.session) return create(tab, text, images)
   const handle = tab.session
@@ -711,7 +712,7 @@ async function create(tab: Tab, text: string, images: Image[] | undefined): Prom
   try {
     await subscribeTab(cur)
     if (getTab(id)?.session !== info.session) return false
-    rt(cur).pendingUsers = userCount(cur.snapshot)
+    rt(cur).pendingFrom = transcriptEnd(cur.snapshot)
     await call(Methods.SessionPrompt, { session: info.session, text, images })
     const done = getTab(id)
     if (done) {
@@ -1041,5 +1042,3 @@ export function _bufferedPatches(id: string): Patch[] {
 export function snapshotOf(tab: Tab | null | undefined): Snapshot | null {
   return tab?.snapshot ?? null
 }
-
-export { userCount as _userCount }

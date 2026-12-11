@@ -20,11 +20,14 @@ export interface Applied {
  * renderers may use for caching).
  */
 export function applyPatch(s: Snapshot, p: Patch): Applied | ResyncNeeded {
+  if (p.windowReset) return { ok: false, reason: 'new transcript window required' }
+  const base = s.itemBase ?? 0
+  if (!Number.isSafeInteger(base) || base < 0) return { ok: false, reason: 'invalid snapshot base' }
   if (p.revision !== s.revision + 1) {
     return { ok: false, reason: `revision ${p.revision} after ${s.revision}` }
   }
   const items = s.items ?? []
-  let size = items.length
+  let size = base + items.length
   const replaced = p.items ? (p.items.items ?? []) : null
   if (p.items) {
     const start = p.items.start
@@ -32,32 +35,36 @@ export function applyPatch(s: Snapshot, p: Patch): Applied | ResyncNeeded {
       return { ok: false, reason: `items start ${start} of ${size}` }
     }
     size = start + replaced!.length
+    if (size < base) return { ok: false, reason: 'patch truncates before the loaded window' }
   }
   for (const d of p.deltas ?? []) {
     if (!Number.isInteger(d.index) || d.index < 0 || d.index >= size) {
       return { ok: false, reason: `delta index ${d.index} of ${size}` }
     }
-    const id = p.items && d.index >= p.items.start ? replaced![d.index - p.items.start].id : items[d.index].id
-    if (id !== d.id) {
-      return { ok: false, reason: `delta for item ${JSON.stringify(d.id)} found ${JSON.stringify(id)}` }
+    if (d.index < base) continue
+    const item = p.items && d.index >= p.items.start ? replaced![d.index - p.items.start] : items[d.index - base]
+    if (item.deferredBytes || item.id !== d.id) {
+      return { ok: false, reason: `delta for item ${JSON.stringify(d.id)} does not match` }
     }
   }
-  let next: Item[] = p.items ? items.slice(0, p.items.start).concat(replaced!) : items.slice()
+  const next: Item[] = p.items
+    ? items.slice(0, Math.max(0, p.items.start - base)).concat(replaced!.slice(Math.max(0, base - p.items.start)))
+    : items.slice()
   for (const d of p.deltas ?? []) {
-    if (!d.text && !d.thinking) continue
-    const old = next[d.index]
+    if (d.index < base || (!d.text && !d.thinking)) continue
+    const old = next[d.index - base]
     const item: Item = { ...old }
     if (d.text) item.text = (old.text ?? '') + d.text
     if (d.thinking) item.thinking = (old.thinking ?? '') + d.thinking
-    next[d.index] = item
+    next[d.index - base] = item
   }
   return {
     ok: true,
-    snapshot: { revision: p.revision, meta: p.meta ?? s.meta, items: next },
+    snapshot: { ...s, revision: p.revision, meta: p.meta ?? s.meta, items: next },
   }
 }
 
 /** normalizeSnapshot fills arrays the daemon may send as null. */
 export function normalizeSnapshot(s: Snapshot): Snapshot {
-  return { revision: s.revision ?? 0, meta: s.meta, items: s.items ?? [] }
+  return { ...s, revision: s.revision ?? 0, meta: s.meta, items: s.items ?? [] }
 }

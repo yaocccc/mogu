@@ -3,55 +3,73 @@ package proto
 import (
 	"errors"
 	"fmt"
+
+	"github.com/yaocccc/mogu/internal/view"
 )
 
-// ErrResync means a patch cannot be applied to this snapshot (revision gap or
-// mismatched item). The snapshot is left unchanged; the client resubscribes.
+// ErrResync means the client must replace the snapshot by resubscribing.
 var ErrResync = errors.New("patch does not apply; resubscribe")
 
-// Apply advances the snapshot by one patch. It is the reference
-// implementation of the patch semantics for every client. Replaced items are
-// frozen for layout caching. On error the snapshot is unchanged.
+// Apply a patch's absolute indices to a full snapshot or its loaded suffix.
+// Invalid patches leave the snapshot unchanged; the caller must resubscribe.
 func (s *Snapshot) Apply(p Patch) error {
-	if p.Revision != s.Revision+1 {
-		return fmt.Errorf("%w: revision %d after %d", ErrResync, p.Revision, s.Revision)
+	if p.WindowReset || p.Revision != s.Revision+1 {
+		return fmt.Errorf("%w: patch requires a fresh snapshot", ErrResync)
 	}
-	size := len(s.Items)
-	if p.Items != nil {
-		if p.Items.Start < 0 || p.Items.Start > size {
-			return fmt.Errorf("%w: items start %d of %d", ErrResync, p.Items.Start, size)
+	if s.ItemBase < 0 {
+		return fmt.Errorf("%w: invalid snapshot base", ErrResync)
+	}
+	keep := len(s.Items)
+	var tail []view.Item
+	if a := p.Items; a != nil {
+		if a.Start < 0 || a.Start-s.ItemBase > keep {
+			return fmt.Errorf("%w: invalid items patch start", ErrResync)
 		}
-		size = p.Items.Start + len(p.Items.Items)
+		keep = max(0, a.Start-s.ItemBase)
+		skip := max(0, s.ItemBase-a.Start)
+		if skip > len(a.Items) {
+			return fmt.Errorf("%w: patch truncates before the loaded window", ErrResync)
+		}
+		tail = a.Items[skip:]
 	}
+	// Validate before mutating the backing slice or metadata.
 	for _, d := range p.Deltas {
-		if d.Index < 0 || d.Index >= size {
-			return fmt.Errorf("%w: delta index %d of %d", ErrResync, d.Index, size)
+		i := d.Index - s.ItemBase
+		if d.Index < 0 || (i >= keep && i-keep >= len(tail)) {
+			return fmt.Errorf("%w: invalid delta index", ErrResync)
 		}
-		id := ""
-		if p.Items != nil && d.Index >= p.Items.Start {
-			id = p.Items.Items[d.Index-p.Items.Start].ID
+		if i < 0 {
+			continue
+		}
+		var item *view.Item
+		if i < keep {
+			item = &s.Items[i]
 		} else {
-			id = s.Items[d.Index].ID
+			item = &tail[i-keep]
 		}
-		if id != d.ID {
-			return fmt.Errorf("%w: delta for item %q found %q", ErrResync, d.ID, id)
+		if item.ID != d.ID || item.DeferredBytes != 0 {
+			return fmt.Errorf("%w: delta item mismatch", ErrResync)
 		}
 	}
 	if p.Meta != nil {
 		s.Meta = *p.Meta
 	}
 	if p.Items != nil {
-		// Never write into the shared backing array of a previous snapshot copy.
-		items := append(s.Items[:p.Items.Start:p.Items.Start], p.Items.Items...)
-		for i := p.Items.Start; i < len(items); i++ {
-			items[i].Freeze()
+		// Do not overwrite the tail of an earlier snapshot copy.
+		s.Items = append(s.Items[:keep:keep], tail...)
+		for i := keep; i < len(s.Items); i++ {
+			s.Items[i].Freeze()
 		}
-		s.Items = items
 	}
 	for _, d := range p.Deltas {
-		s.Items[d.Index].Text += d.Text
-		s.Items[d.Index].Thinking += d.Thinking
+		if i := d.Index - s.ItemBase; i >= 0 {
+			s.Items[i].Text += d.Text
+			s.Items[i].Thinking += d.Thinking
+		}
 	}
 	s.Revision = p.Revision
 	return nil
 }
+
+// ApplyPatch reports whether the client can continue without resubscribing.
+func ApplyPatch(s *Snapshot, p Patch) bool { return s.Apply(p) == nil }

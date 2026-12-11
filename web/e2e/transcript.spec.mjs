@@ -66,8 +66,9 @@ async function until(fn, ms, what) {
   }
 }
 
-test('transcript rendering, details, following and performance', async () => {
+test('transcript rendering, details, following and performance', async (t) => {
   const wire = new Wire()
+  t.after(() => wire.close())
   await wire.connect()
   const { context, page, errors } = await open(browser, server.base)
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.base })
@@ -219,6 +220,38 @@ test('transcript rendering, details, following and performance', async () => {
   await page.waitForTimeout(500)
   metrics.blocks = await page.evaluate(() => document.querySelectorAll('[data-testid="transcript"] [data-role]').length)
 
+  // The initial window excludes the oldest message. Reaching its top loads
+  // another page while keeping the same text at the same screen position.
+  assert.equal(await transcript.getByText('BULK_1', { exact: true }).count(), 0)
+  await transcript.getByTestId('history-older').waitFor()
+  const firstUser = transcript.locator('[data-role="user"]').first()
+  const { anchorId, anchorY } = await transcript.evaluate(el => {
+    el.scrollTop = 0
+    const a = el.querySelector('[data-role="user"]')
+    const position = { anchorId: a.getAttribute('data-id'), anchorY: a.getBoundingClientRect().top }
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }))
+    return position
+  })
+  const atAnchor = transcript.locator(`[data-role="user"][data-id=${JSON.stringify(anchorId)}]`)
+  await until(async () => await firstUser.getAttribute('data-id') !== anchorId, 5000, 'the preceding history page')
+  await page.waitForTimeout(150)
+  assert.ok(Math.abs((await atAnchor.boundingBox()).y - anchorY) < 5, 'history prepend moved the reading anchor')
+  // Explicitly request the rest before measuring the full-list scroll. Its
+  // scrollTop must not be compared across a still-in-flight prepend.
+  const older = transcript.getByTestId('history-older')
+  async function loadRemaining() {
+    for (let pages = 0; await older.count(); pages++) {
+      assert.ok(pages < 20, 'history cursor did not finish')
+      const oldFirst = await firstUser.getAttribute('data-id')
+      await older.click()
+      await until(async () => !(await older.count()) || await firstUser.getAttribute('data-id') !== oldFirst, 5000, 'next earlier messages')
+    }
+  }
+  await loadRemaining()
+  assert.equal(await transcript.getByText('BULK_1', { exact: true }).count(), 1)
+  await page.getByTestId('latest').click()
+  await page.waitForFunction(() => { const el = document.querySelector('[data-testid="transcript"]'); return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30 })
+
   // Scrolling the whole conversation, one step per frame.
   metrics.scroll = await page.evaluate(async () => {
     const el = document.querySelector('[data-testid="transcript"]')
@@ -271,6 +304,8 @@ test('transcript rendering, details, following and performance', async () => {
   await page.waitForTimeout(300)
   metrics.longDesktop = await shot(page, 'transcript-desktop-long')
   await page.emulateMedia({ colorScheme: 'dark' })
+  // A revision reset may have replaced the window since the follow test.
+  await loadRemaining()
   // Scroll to the big output for a representative dark screenshot.
   await transcript.locator('[data-tool="bash"]', { hasText: 'fixture-big-output' }).last().scrollIntoViewIfNeeded()
   await page.waitForTimeout(300)
@@ -285,6 +320,16 @@ test('transcript rendering, details, following and performance', async () => {
   // A wide code block scrolls inside itself, not the page.
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   assert.ok(overflow <= 0, 'page wider than a phone: ' + overflow)
+
+  // One oversized item must remain readable, without sending its body in
+  // the initial window. Also exercise the real daemon's chunk byte offsets.
+  const huge = 'chunk '.repeat(12000) + '最后一行'
+  await wire.call('session.prompt', { session: handle, text: huge })
+  const deferred = transcript.getByTestId('history-deferred').first()
+  await deferred.waitFor()
+  assert.equal(await transcript.locator('[data-role="user"]', { hasText: '最后一行' }).count(), 0)
+  await deferred.click()
+  await transcript.locator('[data-role="user"]', { hasText: '最后一行' }).waitFor()
 
   assert.deepEqual(errors, [])
   console.log('transcript metrics', JSON.stringify(metrics))

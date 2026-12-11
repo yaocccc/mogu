@@ -209,15 +209,14 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		t.dirty = true
 		return nil
 	case match("tui.altScreen.pageUp"):
-		m.scroll(-max(1, m.lay.bodyHeight-1))
-		return nil
+		return m.scrollTranscript(-max(1, m.lay.bodyHeight-1))
 	case match("tui.altScreen.pageDown"):
 		m.scroll(max(1, m.lay.bodyHeight-1))
 		return nil
 	case match("tui.altScreen.top"):
 		t.follow, t.offset, t.dashOffset = false, 0, 0
 		t.noteScroll()
-		return nil
+		return m.previousHistory(t)
 	case match("tui.altScreen.bottom"):
 		t.follow = true
 		t.noteScroll()
@@ -308,7 +307,11 @@ func (m *Model) scroll(delta int) {
 	if t.follow {
 		t.offset = last
 	}
-	t.offset = max(0, min(last, t.offset+delta))
+	limit := last
+	if delta < 0 {
+		limit += t.historyPadding
+	}
+	t.offset = max(0, min(limit, t.offset+delta))
 	t.follow = t.offset == last
 }
 

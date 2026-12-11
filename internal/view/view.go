@@ -99,12 +99,13 @@ type Working struct {
 // "assistant", "thinking", "tool", "bash", "compaction", "custom"); clients
 // must render unknown roles with a generic fallback.
 type Item struct {
-	ID       string `json:"id"`
-	Role     string `json:"role"`
-	Text     string `json:"text,omitempty"`
-	Thinking string `json:"thinking,omitempty"`
-	ToolID   string `json:"toolId,omitempty"`
-	ToolName string `json:"toolName,omitempty"`
+	DeferredBytes int    `json:"deferredBytes,omitempty"` // size of original JSON when a paged transcript omits the payload
+	ID            string `json:"id"`
+	Role          string `json:"role"`
+	Text          string `json:"text,omitempty"`
+	Thinking      string `json:"thinking,omitempty"`
+	ToolID        string `json:"toolId,omitempty"`
+	ToolName      string `json:"toolName,omitempty"`
 	// Arguments and Details are the tool's raw JSON payloads, forwarded unchanged.
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Details   json.RawMessage `json:"details,omitempty"`

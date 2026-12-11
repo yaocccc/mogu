@@ -308,7 +308,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
 | --- | --- |
 | `/new` | 新建会话（本地草稿） |
 | `/project`、`/cd` | 在侧栏选择、添加或管理项目 |
-| `/resume`、`/sessions` | 浏览并恢复历史会话 |
+| `/resume`、`/sessions` | 浏览并恢复历史会话。TUI 和 Web 先加载最近的消息，向上滚动才加载更早的记录。超大条目先显示占位，按需读取全文。旧 daemon 仍会发送完整记录。 |
 | `/model` | 打开模型面板（模型、思考档位、Fastmode） |
 | `/thinking [档位]` | 打开模型面板；带参数时直接设置思考强度 |
 | `/name <名称>`、`/rename` | 重命名当前会话 |
@@ -360,7 +360,7 @@ Worker 卡片会随任务进展更新状态、活动、用量和结果。点击*
 
 - 每个客户端一条 WebSocket：`GET /ws`，JSON 文本帧，认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
 - 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code","message"}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
-- 订阅会话（`session.subscribe`）得到完整 `Snapshot`，之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
+- 订阅会话（`session.subscribe`）得到 `Snapshot`（默认完整；请求字节预算且 daemon 支持时只返回最近条目），之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
 - 错误码：`bad_request`、`unknown_method`、`not_found`（句柄已回收时按会话文件重新 `session.open`）、`busy`、`read_only`、`backend`、`unknown`、`internal`、`shutting_down`。**`unknown` 表示结果未知，客户端不得自动重发。**
 
 | 类别 | 方法 |

@@ -13,7 +13,7 @@ func TestMixedDeltaTailAndTruncation(t *testing.T) {
 	s := &Server{}
 	h := newHandle(s, "", "/fixture")
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
-	h.subs[p] = true
+	h.subs[p] = nil // full subscription
 	var receiver proto.Snapshot
 	for step, items := range [][]session.Item{
 		{{ID: "a", Text: "A"}, {ID: "b", Text: "B"}, {ID: "c", Text: "C"}},
