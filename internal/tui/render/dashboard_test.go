@@ -369,6 +369,18 @@ func TestDashboardNumberPromotion(t *testing.T) {
 	}
 }
 
+func TestDashboardChineseCacheHitRightAligned(t *testing.T) {
+	hit := 0.951
+	d := Dashboard{Activity: &ActivityWindow{Stats: &view.DashboardStats{CacheHit: &hit}}}
+	for _, w := range []int{16, 46} { // one-cell rail and a normal two-column dashboard
+		rows := d.tokenWidget(w, zhTheme()).rows
+		last := ansi.Strip(rows[len(rows)-1])
+		if !strings.HasPrefix(last, "缓存命中 ") || !strings.HasSuffix(last, " 95.1%") || ansi.StringWidth(last) != w {
+			t.Errorf("width %d: cache hit row %q occupies %d cells", w, last, ansi.StringWidth(last))
+		}
+	}
+}
+
 func TestDashboardTokenRailAndCoverage(t *testing.T) {
 	s := view.DashboardStats{Input: 9, CacheWrite: 1, TokenKnown: allTokenFields, UsageRecorded: true}
 	d := Dashboard{Activity: &ActivityWindow{Stats: &s}}

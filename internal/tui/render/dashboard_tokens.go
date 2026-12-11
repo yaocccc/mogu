@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
@@ -55,7 +56,7 @@ func (d Dashboard) tokenWidget(w int, t config.Theme) widgetBody {
 	}
 	share := *s.CacheHit
 	pct := fmt.Sprintf("%.1f%%", 100*share)
-	cells := w - len(label) - len(pct) - 2
+	cells := w - ansi.StringWidth(label) - ansi.StringWidth(pct) - 2
 	if cells < 1 {
 		return widgetBody{rows: append(rows, tokenRow(label, pct, w, t)...)}
 	}
