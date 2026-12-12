@@ -286,9 +286,10 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 
 // Pi reports a failed/aborted assistant separately from its run boundary.
 // Preserve that outcome through agent_end/agent_settled without forwarding
-// the optional native error text. Only the next run can reset it.
+// the optional native error text. A retry or a new run resets it.
 type runEvents struct {
 	failed, active bool
+	outcome        driver.TurnOutcome
 	run, item      uint64
 	text           strings.Builder
 }
@@ -324,14 +325,21 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	// user-run start/end pair; neither signal certifies a safe idle writer.
 	case "agent_start":
 		run.failed, run.active = false, true
+		run.outcome = driver.NoTurnEvidence
 		run.run++
 		run.item = 1
 		run.text.Reset()
 		e.Kind = driver.TurnStarted
+	case "auto_retry_start":
+		run.failed, run.outcome = false, driver.NoTurnEvidence
+		return e, false
 	// agent_end can precede queued input and other post-processing. Only
 	// agent_settled closes the unkeyed run; the actor still verifies idle.
 	case "agent_settled":
-		e.Kind = driver.TurnEnded
+		e.Kind, e.Outcome = driver.TurnEnded, run.outcome
+		if m.Aborted {
+			e.Outcome = driver.TurnInterrupted
+		}
 		run.active = false
 		run.text.Reset()
 		if run.failed || m.Aborted {
@@ -347,7 +355,8 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if m.Message.Role != "assistant" {
 			return e, false
 		}
-		if m.Message.Role == "assistant" && (m.Message.StopReason == "error" || m.Message.StopReason == "aborted") {
+		run.outcome = pirpc.AssistantOutcome(m.Message.StopReason)
+		if run.outcome == driver.TurnFailed || run.outcome == driver.TurnInterrupted {
 			run.failed = true
 		}
 		if !run.active {

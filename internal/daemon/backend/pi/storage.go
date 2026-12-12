@@ -160,6 +160,15 @@ type message struct {
 	Content json.RawMessage
 }
 
+// AssistantText extracts only text blocks from a live assistant message_end.
+func AssistantText(raw json.RawMessage) string {
+	var e struct{ Message message }
+	if json.Unmarshal(raw, &e) != nil || e.Message.Role != "assistant" {
+		return ""
+	}
+	return visible(e.Message)
+}
+
 // Only native user / assistant text is returned to generic consumers. Other
 // records still authenticate the chain but never become handoff plaintext.
 func visible(m message) string {

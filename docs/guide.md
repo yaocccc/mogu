@@ -106,6 +106,7 @@ Optional settings in the state directory (`~/.config/mogu/mogud.json` by default
 
 - `listen`: as `--listen` (an array, or one comma-separated string).
 - `publicUrl`, `webUrl`: defaults of `mogud --pair --public-url` and `--web-url`.
+- `notify.webhook`: optional. `url` receives an HTTP `POST` with a JSON event when a turn completes, fails or is cancelled, or when the agent waits for an answer or approval; `headers` (string to string) are added to each request, e.g. `{"Authorization": "Bearer …"}`. Omitted means notifications are off. Events contain session content (input, final reply, questions), so configure only a trusted service. See [Notifications](notifications.md).
 
 Arguments after `--` are passed to every Pi instance, but only startup configuration options are accepted (such as `--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; see [cmd/mogud/args.go](../cmd/mogud/args.go) for the full list). Mode and session options and positional arguments are rejected:
 

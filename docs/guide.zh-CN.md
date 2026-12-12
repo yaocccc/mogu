@@ -106,6 +106,7 @@ daemon 只提供 WebSocket 接口（`/ws`、`/pair`）和 `/healthz`，不提供
 
 - `listen`：同 `--listen`（数组，或一个逗号分隔的字符串）。
 - `publicUrl`、`webUrl`：`mogud --pair` 的 `--public-url`、`--web-url` 默认值。
+- `notify.webhook`：可选。一轮执行完成、失败或被中止，或 agent 等待回答、审批时，向 `url` 发送 HTTP `POST`（JSON 事件）；`headers`（字符串到字符串）会加到每个请求上，例如 `{"Authorization": "Bearer …"}`。不配置即关闭通知。事件包含会话正文（输入、最终回复、问题），只应配置可信服务。详见[通知](notifications.zh-CN.md)。
 
 `--` 之后的参数原样传给每个 Pi 实例，但只接受启动配置类选项（如 `--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline` 等，完整列表见 [cmd/mogud/args.go](../cmd/mogud/args.go)）；模式、会话类选项和位置参数会被拒绝：
 

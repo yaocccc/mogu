@@ -80,6 +80,7 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 	}
 	r := &routeDialog{writer: w, key: key, view: proto.Dialog{BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message, Options: slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill, TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli()}}
 	h.showRouteDialog(r)
+	h.notifyDialog(&r.view, d.ApprovalType, d.Reason)
 }
 func (h *handle) showRouteDialog(r *routeDialog) {
 	r.claimed = false

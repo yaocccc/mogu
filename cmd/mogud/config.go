@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -36,6 +37,8 @@ type daemonConfig struct {
 	Handoff        struct {
 		MaxBytes *int `json:"maxBytes,omitempty"`
 	} `json:"handoff,omitempty"`
+	// Notify: optional notification targets (notify.webhook).
+	Notify notify.Config `json:"notify,omitempty"`
 }
 
 // listenList accepts an array of addresses or one comma-separated string.
@@ -144,6 +147,9 @@ func loadConfig(dir string) (daemonConfig, error) {
 	}
 	if b := c.Handoff.MaxBytes; b != nil && (*b < 1 || *b > 16<<20) {
 		return c, fmt.Errorf("%s: handoff.maxBytes must be positive and within the protocol frame limit", path)
+	}
+	if err := c.Notify.Validate(); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil
 }

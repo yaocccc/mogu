@@ -16,6 +16,7 @@ import (
 // a broader session grant. Unsupported requests must be denied at source.
 type Dialog struct {
 	ID, Method, Title, Message string
+	ApprovalType, Reason       string // optional approval summary, never the original command
 	Options                    []string
 	Placeholder, Prefill       string
 	TimeoutMS                  int // optional remaining time; adapter enforces the real deadline

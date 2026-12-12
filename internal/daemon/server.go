@@ -21,6 +21,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/daemon/notify"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -56,6 +57,8 @@ type Config struct {
 	// temporary directory removed on Close. Session write locks do not follow
 	// StateDir (see runtime.sessionRegistry).
 	StateDir string
+	// Notify configures daemon-owned notifications; zero disables them.
+	Notify notify.Config
 }
 
 // DefaultColdGrace keeps an unsubscribed read-only handle long enough for a
@@ -95,7 +98,8 @@ type Server struct {
 	usage         *usage     // nil when plan usage is disabled
 	fast          *fastMode
 	dashboard     *dashboardFeed
-	pairing       *pairing // paired devices and the host-opened pairing window
+	pairing       *pairing           // paired devices and the host-opened pairing window
+	notifier      *notify.Dispatcher // nil when notifications are not configured
 }
 
 func New(cfg Config) (*Server, error) {
@@ -104,6 +108,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.IdleTimeout < 0 || cfg.ColdGrace < 0 {
 		return nil, errors.New("negative idle timeout or cold grace")
+	}
+	if err := cfg.Notify.Validate(); err != nil {
+		return nil, err
 	}
 	if cfg.ColdGrace == 0 {
 		cfg.ColdGrace = DefaultColdGrace
@@ -168,6 +175,7 @@ func New(cfg Config) (*Server, error) {
 	s.legacyBlocked = make(map[string]bool)
 	s.scanner = catalog.NewScanner(backends, s.index, s.discoveryChanged)
 	s.scanner.Start(ctx)
+	s.notifier = notify.New(ctx, cfg.Notify, host)
 	s.fast = newFastMode(s)
 	s.dashboard = newDashboard(s)
 	if cfg.AgentDir != "" && !cfg.NoPlanUsage {
@@ -192,6 +200,7 @@ func (s *Server) Close() error {
 			writersErr = errors.Join(writersErr, e)
 		}
 	}
+	s.notifier.Wait()
 	s.contexts.save(s.cfg.StateDir)
 	indexErr := s.index.Close()
 	s.removeProjectsTemp()

@@ -39,9 +39,15 @@ func (h *handle) apply(batch []rpc.Event) {
 			h.observeWorkerReports(r.ToolID, r.Details)
 		}
 		h.contextStatsEvent(e)
+		if n := h.routes.notice; n != nil {
+			n.observePi(e, raw)
+		}
 		switch {
 		case e.UI:
 			h.uiRequest(raw, now)
+		case e.RetryStarted:
+			h.routes.piRunFailed = false
+			h.clearPiSettlement()
 		case e.RunStarted:
 			h.routes.piRunFailed = false
 			h.clearPiSettlement()
@@ -51,7 +57,7 @@ func (h *handle) apply(batch []rpc.Event) {
 			h.pendingRun = false
 			h.settled++
 			h.clearPiSettlement()
-			if h.client != nil && h.routes.hasWork() {
+			if h.client != nil && (h.routes.hasWork() || h.routes.notice != nil) {
 				h.routes.piSettlement = &piSettlement{client: h.client, failed: h.routes.piRunFailed || e.RunFailed}
 			}
 			changed = true
@@ -110,6 +116,7 @@ func (h *handle) uiRequest(raw json.RawMessage, now time.Time) {
 				u.Dialog.BindingEpoch = h.routes.epoch
 			}
 			h.dialogs = append(h.dialogs, *u.Dialog)
+			h.notifyDialog(u.Dialog, "", "")
 			h.notifySubmitter(h.routes.sending)
 		}
 	case u.Status != nil:

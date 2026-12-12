@@ -148,7 +148,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if conf.Handoff.MaxBytes != nil {
 		budget = *conf.Handoff.MaxBytes
 	}
-	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir})
+	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir, Notify: conf.Notify})
 	if err != nil {
 		return err
 	}

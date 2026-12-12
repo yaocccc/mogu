@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/protocol"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -17,12 +18,28 @@ type Event struct {
 	UI, RunStarted, RunFailed, Settled, MetadataChanged bool
 	InvalidateStats, RequestStats                       bool
 	ErrorMessage                                        string
+	AssistantEnded, RetryStarted                        bool
+	Outcome                                             driver.TurnOutcome
 	WorkerReport                                        *WorkerReport
 }
 
 type WorkerReport struct {
 	ToolID  string
 	Details json.RawMessage
+}
+
+// AssistantOutcome only recognizes terminal assistant messages. A tool
+// request or an unknown stop reason is not a confirmed final reply.
+func AssistantOutcome(stop string) driver.TurnOutcome {
+	switch stop {
+	case "stop", "length":
+		return driver.TurnCompleted
+	case "error":
+		return driver.TurnFailed
+	case "aborted":
+		return driver.TurnInterrupted
+	}
+	return driver.NoTurnEvidence
 }
 
 func DecodeEvent(raw json.RawMessage) (Event, bool) {
@@ -40,9 +57,14 @@ func DecodeEvent(raw json.RawMessage) (Event, bool) {
 	case "agent_start":
 		e.RunStarted = true
 		e.InvalidateStats = true
+	case "auto_retry_start":
+		e.RetryStarted = true
 	case "agent_settled":
 		e.Settled = true
 		e.RunFailed = header.Aborted
+		if header.Aborted {
+			e.Outcome = driver.TurnInterrupted
+		}
 		e.InvalidateStats = true
 	case "tool_execution_update", "tool_execution_end":
 		if header.ToolName != "worker" {
@@ -73,6 +95,8 @@ func DecodeEvent(raw json.RawMessage) (Event, bool) {
 			Message struct{ Role, StopReason, ErrorMessage string }
 		}
 		if json.Unmarshal(raw, &m) == nil && m.Message.Role == "assistant" {
+			e.AssistantEnded = true
+			e.Outcome = AssistantOutcome(m.Message.StopReason)
 			switch m.Message.StopReason {
 			case "error":
 				e.ErrorMessage = m.Message.ErrorMessage

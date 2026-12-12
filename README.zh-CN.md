@@ -110,6 +110,7 @@ bin/mogud -- --thinking high
 
 - [使用手册](docs/guide.zh-CN.md)（[English](docs/guide.md)）：全部参数、环境变量、会话生命周期、界面、设置，以及方法/事件索引。
 - [协议](docs/protocol.zh-CN.md)（[English](docs/protocol.md)）：如何编写自己的客户端。
+- [通知](docs/notifications.zh-CN.md)（[English](docs/notifications.md)）：`mogud.json` 中可选的 `notify.webhook` 配置及 Webhook 事件格式。事件包含会话正文，只应发给可信服务。转发到 Telegram 的 Cloudflare Worker 示例见 [examples/cloudflare-worker](examples/cloudflare-worker/README.zh-CN.md)。
 - [路线图](docs/roadmap.zh-CN.md)（[English](docs/roadmap.md)）：计划中的方向。
 - [贡献指南](CONTRIBUTING.zh-CN.md)（[English](CONTRIBUTING.md)）：开发、隔离测试和发布检查。
 

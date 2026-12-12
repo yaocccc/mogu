@@ -32,7 +32,7 @@ type edgeFixture struct {
 
 func queueEdgeFixture(t *testing.T) edgeFixture       { return edgeBackendFixture(t, false) }
 func legacyQueueEdgeFixture(t *testing.T) edgeFixture { return edgeBackendFixture(t, true) }
-func edgeBackendFixture(t *testing.T, legacy bool) edgeFixture {
+func edgeBackendFixture(t *testing.T, legacy bool, configure ...func(*daemon.Config)) edgeFixture {
 	t.Helper()
 	root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
 	require.NoError(t, e)
@@ -65,6 +65,9 @@ func edgeBackendFixture(t *testing.T, legacy bool) edgeFixture {
 	}
 	if legacy {
 		cfg = daemon.LegacyTransfers(cfg)
+	}
+	for _, setup := range configure {
+		setup(&cfg)
 	}
 	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)

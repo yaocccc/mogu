@@ -29,6 +29,10 @@ func (c Command) WriteNotified(ctx context.Context, client *rpc.Client, notify f
 	return client.CallNotified(ctx, c.payload, notify)
 }
 
+func (c Command) PromptText() string {
+	text, _ := c.payload["message"].(string)
+	return text
+}
 func (c Command) IsAbort() bool  { return c.payload["type"] == "abort" }
 func (c Command) IsPrompt() bool { return c.payload["type"] == "prompt" }
 func (c Command) IsRename() bool { return c.payload["type"] == "set_session_name" }

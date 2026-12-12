@@ -1,0 +1,154 @@
+// Package notify delivers mogud's standard notification events to the
+// configured webhook. It only owns the event schema and delivery; channel
+// specific formatting and filtering belong to the receiving service.
+package notify
+
+import (
+	"encoding/json"
+	"strings"
+	"unicode/utf8"
+)
+
+// Version is the webhook event schema version.
+const Version = 1
+
+// Event is one notification. Optional fields are omitted when the backend
+// cannot provide them.
+type Event struct {
+	Version   int        `json:"version"`
+	ID        string     `json:"id"`
+	Event     string     `json:"event"`
+	Timestamp int64      `json:"timestamp"` // Unix milliseconds
+	Source    Source     `json:"source"`
+	Backend   string     `json:"backend,omitempty"`
+	Session   Session    `json:"session"`
+	Model     *Model     `json:"model,omitempty"`
+	Turn      *Turn      `json:"turn,omitempty"`
+	Questions []Question `json:"questions,omitempty"`
+	Approval  *Approval  `json:"approval,omitempty"`
+	Error     *Error     `json:"error,omitempty"`
+}
+
+type Source struct {
+	Name string `json:"name"`
+}
+
+type Session struct {
+	LogicalID string `json:"logicalId,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Project   string `json:"project,omitempty"`
+	CWD       string `json:"cwd,omitempty"`
+}
+
+type Model struct {
+	Provider string `json:"provider,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
+}
+
+type Turn struct {
+	Input      string `json:"input,omitempty"`
+	Output     string `json:"output,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+type Question struct {
+	Question    string   `json:"question"`
+	Options     []string `json:"options,omitempty"`
+	MultiSelect bool     `json:"multiSelect,omitempty"`
+}
+
+type Approval struct {
+	Type        string `json:"type,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+type Error struct {
+	Type    string `json:"type,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+const (
+	// MaxField bounds one text field (user input, final reply, ...).
+	MaxField = 32 << 10
+	// MaxBody bounds one encoded webhook request body.
+	MaxBody = 256 << 10
+)
+
+const ellipsis = "…"
+
+// Clip limits s to MaxField bytes of valid UTF-8, marking a cut with an
+// ellipsis. A clipped result never shares memory with s.
+func Clip(s string) string { return clip(s, MaxField) }
+
+func clip(s string, n int) string {
+	if len(s) <= n && utf8.ValidString(s) {
+		return s
+	}
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= n {
+		return s
+	}
+	cut := max(n-len(ellipsis), 0)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + ellipsis
+}
+
+// encode returns e as JSON no larger than MaxBody, shrinking the largest free
+// text fields first and dropping trailing questions only as a last resort.
+func encode(e Event) ([]byte, error) {
+	for _, n := range []int{MaxField, 8 << 10, 2 << 10, 512, 128} {
+		shrink(&e, n)
+		b, err := json.Marshal(e)
+		if err != nil || len(b) <= MaxBody {
+			return b, err
+		}
+	}
+	for len(e.Questions) > 1 {
+		e.Questions = e.Questions[:len(e.Questions)/2]
+		if b, err := json.Marshal(e); err != nil || len(b) <= MaxBody {
+			return b, err
+		}
+	}
+	// A single question can still contain a very large option list.
+	if len(e.Questions) == 1 {
+		e.Questions[0].Options = nil
+	}
+	return json.Marshal(e)
+}
+
+func shrink(e *Event, n int) {
+	small := min(n, 1<<10) // identifiers and titles are never large
+	e.ID, e.Event, e.Backend = clip(e.ID, small), clip(e.Event, small), clip(e.Backend, small)
+	e.Source.Name = clip(e.Source.Name, small)
+	s := &e.Session
+	s.LogicalID, s.Title, s.Project, s.CWD = clip(s.LogicalID, small), clip(s.Title, small), clip(s.Project, small), clip(s.CWD, small)
+	if m := e.Model; m != nil {
+		e.Model = &Model{Provider: clip(m.Provider, small), ID: clip(m.ID, small), Thinking: clip(m.Thinking, small)}
+	}
+	if t := e.Turn; t != nil {
+		e.Turn = &Turn{Input: clip(t.Input, n), Output: clip(t.Output, n), DurationMs: t.DurationMs}
+	}
+	if a := e.Approval; a != nil {
+		e.Approval = &Approval{Type: clip(a.Type, small), Title: clip(a.Title, small), Description: clip(a.Description, n)}
+	}
+	if x := e.Error; x != nil {
+		e.Error = &Error{Type: clip(x.Type, small), Message: clip(x.Message, n)}
+	}
+	if len(e.Questions) > 0 {
+		qs := make([]Question, len(e.Questions))
+		for i, q := range e.Questions {
+			qs[i] = Question{Question: clip(q.Question, n), MultiSelect: q.MultiSelect}
+			if len(q.Options) > 0 {
+				qs[i].Options = make([]string, len(q.Options))
+				for j, o := range q.Options {
+					qs[i].Options[j] = clip(o, small)
+				}
+			}
+		}
+		e.Questions = qs
+	}
+}

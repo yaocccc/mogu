@@ -48,6 +48,23 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 	require.That(t, len(b.events) == 0, "leaked transfer or unrelated turn")
 }
 
+func TestCodexCompletedAnswer(t *testing.T) {
+	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
+	for _, phase := range []string{"commentary", "final_answer"} {
+		body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"` + phase + `","text":"answer","phase":"` + phase + `"}}`)
+		for _, method := range []string{"item/started", "item/completed"} {
+			require.That(t, b.event(rpc.Event{Method: method, Params: body}), method)
+			select {
+			case e := <-b.events:
+				want := phase == "final_answer" && method == "item/completed"
+				require.That(t, e.Kind == driver.MessageUpdated && e.Display != nil && e.Display.Finished == want, e)
+			default:
+				t.Fatal("missing agent message")
+			}
+		}
+	}
+}
+
 func TestCodexRunUsage(t *testing.T) {
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "a", events: make(chan driver.Event, 8)}
 	send := func(turn, usage string) *driver.DisplayUpdate {

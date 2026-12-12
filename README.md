@@ -110,6 +110,7 @@ Plans, not a schedule. Details: [docs/roadmap.md](docs/roadmap.md).
 
 - [User guide](docs/guide.md) ([简体中文](docs/guide.zh-CN.md)): all options, environment variables, session lifecycle, UI, settings, and a method/event index.
 - [Protocol](docs/protocol.md) ([简体中文](docs/protocol.zh-CN.md)): how to write your own client.
+- [Notifications](docs/notifications.md) ([简体中文](docs/notifications.zh-CN.md)): optional `notify.webhook` in `mogud.json` and the webhook event format. Events contain session content; send them only to a trusted service. A Telegram forwarder for Cloudflare Workers is in [examples/cloudflare-worker](examples/cloudflare-worker/README.md).
 - [Roadmap](docs/roadmap.md) ([简体中文](docs/roadmap.zh-CN.md)): planned directions.
 - [Contributing](CONTRIBUTING.md) ([简体中文](CONTRIBUTING.zh-CN.md)): development, isolated testing, and release checks.
 

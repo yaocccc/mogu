@@ -155,8 +155,9 @@ type Event struct {
 	Seq                  uint64
 	Kind                 EventKind
 	TurnID, ItemID, Text string
-	HistoryFingerprint   string  // optional verified prefix for HistoryStable
-	Dialog               *Dialog // ApprovalRequested / ApprovalEnded only
+	Outcome              TurnOutcome // native evidence at TurnEnded; empty if unknown
+	HistoryFingerprint   string      // optional verified prefix for HistoryStable
+	Dialog               *Dialog     // ApprovalRequested / ApprovalEnded only
 	Display              *DisplayUpdate
 }
 

@@ -25,7 +25,7 @@ type notification struct {
 	Turn                            struct{ ID, Status string }
 	Item                            struct {
 		Type, ID, Text, Command, Status, Tool, Server string
-		Delivery                                      string
+		Delivery, Phase                               string
 		Questions                                     []struct {
 			Title   string
 			Options []string
@@ -237,7 +237,10 @@ func (b *binding) event(ev rpc.Event) bool {
 			if !started && !seen && len(questions) == 0 {
 				return true
 			}
-			e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{Questions: questions}
+			e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{
+				Questions: questions,
+				Finished:  !started && p.Item.Delivery != "async" && (p.Item.Phase == "" || p.Item.Phase == "final_answer"),
+			}
 		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
 			if p.Item.Type == "fileChange" {
 				var scope *fileScope
@@ -351,7 +354,7 @@ func (b *binding) event(ev rpc.Event) bool {
 				return false
 			}
 		}
-		e.Kind = driver.TurnEnded
+		e.Kind, e.Outcome = driver.TurnEnded, driver.TurnOutcome(p.Turn.Status)
 	case "error":
 		if p.WillRetry == nil {
 			return false

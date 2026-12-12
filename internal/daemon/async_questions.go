@@ -32,6 +32,7 @@ func (h *handle) flushQuestions() {
 		}
 		d := proto.Dialog{ID: rand.Text(), BindingEpoch: s.source.Epoch, Method: "input", Title: driver.QuestionnaireTitle, Placeholder: payload, Created: time.Now().UnixMilli()}
 		h.routes.questions = append(h.routes.questions, asyncQuestion{source: s.source, turn: s.turn, form: form, view: d})
+		h.notifyDialog(&d, "", "")
 	}
 	s.questions = nil
 }

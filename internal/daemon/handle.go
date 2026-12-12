@@ -315,7 +315,7 @@ func (h *handle) saved() bool {
 // idleness is confirmed; a busy one keeps running and the idle timeout
 // reclaims it after it settles. A dropped connection never gets here.
 func (h *handle) lastLeft() {
-	if h.routes.hasDebt() || h.routes.hasWork() {
+	if h.routes.hasDebt() || h.routes.hasWork() || h.routes.notice != nil && h.routes.piSettlement != nil {
 		return
 	}
 	if h.routes.writer != nil {
@@ -426,7 +426,7 @@ func (h *handle) busy() bool {
 	return h.dialogOrRunActive() || len(h.fast.waiters)+h.inflight > 0
 }
 func (h *handle) idleCandidate() bool {
-	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && !h.checking
+	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && (h.routes.notice == nil || h.routes.piSettlement == nil) && h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && !h.checking
 }
 func (h *handle) expire() {
 	now := time.Now()
@@ -515,6 +515,7 @@ func (h *handle) retire(why string) {
 	h.retired = true
 }
 func (h *handle) resetLive() {
+	h.routes.notice = nil
 	h.clearPiSettlement()
 	if h.routes.selected != "" {
 		_ = h.interruptRouteOperations()

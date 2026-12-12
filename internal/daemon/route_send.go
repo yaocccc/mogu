@@ -58,6 +58,7 @@ type routeState struct {
 	deliveryChecked, deliveryBlocked           bool
 	piRunFailed, wasBusy                       bool
 	piSettlement                               *piSettlement
+	notice                                     *turnNotice
 	piRetry                                    <-chan time.Time
 	catalog                                    []proto.ModelRoute
 	catalogClient                              *rpc.Client
@@ -88,15 +89,16 @@ const (
 )
 
 type routeInput struct {
-	sender     *peer
-	redirected bool
-	admitted   chan struct{}
-	op         catalog.Operation
-	member     catalog.Member
-	route      proto.ModelRoute
-	v          proto.SubmitParams
-	bytes      int64
-	reply      func(any, error)
+	sender      *peer
+	redirected  bool
+	admitted    chan struct{}
+	op          catalog.Operation
+	member      catalog.Member
+	route       proto.ModelRoute
+	v           proto.SubmitParams
+	publicInput string // original input before any handoff prefix
+	bytes       int64
+	reply       func(any, error)
 }
 
 // Publish only a small display excerpt to session subscribers. Keep original
@@ -195,7 +197,7 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 	// Handle IDs are transient; they are excluded from the durable fingerprint.
 	v.Session = ""
 	raw, _ := json.Marshal(v)
-	j := &routeInput{sender: p, v: v, bytes: int64(len(raw)), op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: h.routes.thinking, Version: *v.ExpectedSelectionVersion, Intent: v.Intent, Kind: "submit"}, reply: reply}
+	j := &routeInput{sender: p, v: v, publicInput: v.Text, bytes: int64(len(raw)), op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: h.routes.thinking, Version: *v.ExpectedSelectionVersion, Intent: v.Intent, Kind: "submit"}, reply: reply}
 	if v.LocalRoute {
 		j.op.LocalRoute = true
 		j.op.Thinking = v.Thinking
@@ -490,6 +492,7 @@ func (h *handle) attemptRoute(j *routeInput) bool {
 		h.publish()
 		return false
 	}
+	h.beginRouteNotice(j)
 	h.publish()
 	return true
 }
@@ -593,6 +596,9 @@ func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
 		if c == h.client {
 			if e == nil {
 				r.State = driver.Accepted
+				if pirpc.PromptHandled(raw) && h.settled == settled && !h.state.Busy {
+					h.dropNotice(j.op.ID)
+				}
 				if pirpc.PromptStarted(raw) && h.settled == settled {
 					h.pendingRun = true
 				}
@@ -620,6 +626,9 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		return
 	}
 	h.routes.sending = nil
+	if r.State != driver.Accepted || pi.PromptHandled(r) {
+		h.dropNotice(j.op.ID)
+	}
 	state := "unknown"
 	switch r.State {
 	case driver.NotWritten, driver.Rejected:
@@ -685,6 +694,9 @@ func (h *handle) finishTurn(turn string, ok bool) {
 	h.finishRouteOps(turn, ok, ops, nil)
 }
 func (h *handle) finishRouteOps(turn string, ok bool, ops, remaining []catalog.Operation) {
+	for _, op := range ops {
+		h.finishNotice(op.ID, turn, ok)
+	}
 	if len(remaining) == 0 {
 		delete(h.routes.turns, turn)
 		if len(h.routes.turns) == 0 {
@@ -735,7 +747,7 @@ func (h *handle) checkPiSettlement() {
 		return
 	}
 	h.routes.piRetry = nil
-	if p.client != h.client || h.client == nil || h.routes.acceptedDebt == nil && !h.routes.hasWork() {
+	if p.client != h.client || h.client == nil || h.routes.acceptedDebt == nil && !h.routes.hasWork() && h.routes.notice == nil {
 		h.clearPiSettlement()
 		return
 	}
@@ -766,6 +778,7 @@ func (h *handle) checkPiSettlement() {
 			h.clearPiSettlement()
 			h.detachLegacyRouteReaders()
 			if !p.queueOnly {
+				h.finishNotice("", "", !p.failed) // legacy prompt has no operation receipt
 				h.finishTurn("", !p.failed)
 			}
 			h.pumpRoute()
@@ -797,6 +810,9 @@ func (h *handle) watchRoute(w *execution.Session) {
 				}
 				if ev.Kind != driver.IdentityReady {
 					h.routes.activity++
+				}
+				if n := h.routes.notice; n != nil {
+					n.observe(ev)
 				}
 				if ev.Display != nil {
 					h.displayUpdate(w, ev)
@@ -879,6 +895,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 // Losing a binding after the dispatch boundary is never a negative receipt.
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
+	h.routes.notice = nil
 	h.clearRouteSettlement()
 	if d := h.routes.acceptedDebt; d != nil {
 		d.lost = true

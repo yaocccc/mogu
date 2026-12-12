@@ -261,8 +261,18 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 		return
 	}
 	c, settled := h.client, h.settled
+	var notice *turnNotice
+	if cmd.IsPrompt() && h.s.notifier != nil && h.routes.notice == nil && !h.dialogOrRunActive() {
+		notice = &turnNotice{input: noticeText("user", cmd.PromptText()), started: time.Now()}
+		h.routes.notice = notice
+	}
 	h.touch()
 	h.call(cmd, 2*time.Minute, func(raw json.RawMessage, err error) {
+		// A synchronous Pi may answer "handled" after emitting a complete run.
+		// Without run evidence this is just an extension acknowledgement.
+		if notice != nil && notice == h.routes.notice && (err != nil || pirpc.PromptHandled(raw) && h.settled == settled && !h.state.Busy) {
+			h.routes.notice = nil
+		}
 		if s := h.routes.piSettlement; s != nil && s.waitingLocal && h.inflight == 0 && c == h.client && h.phase == proto.PhaseLive {
 			defer h.checkPiSettlement()
 		}
