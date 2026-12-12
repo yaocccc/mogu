@@ -41,10 +41,10 @@ tests/              模拟 Pi 和 Codex、e2e-env.sh 沙箱、ptyshot（PTY 截�
 - `cmd/mogud` 与 `internal/daemon/**` 不依赖 `client`、`tui` 和 Bubble Tea。
 - `internal/client` 不依赖 `tui`、`daemon` 和 Bubble Tea；`cmd/mogu` 与 `internal/tui/**` 不依赖 `internal/daemon`。
 - `examples/**` 不导入本模块任何包：示例客户端只依赖协议。
-- `driver`、`execution` 和 `catalog` 不依赖原生适配器。SQLite 只由 [daemon 索引](internal/daemon/catalog/README.md)使用，协议、展示模型、driver 和客户端不引入 SQLite。
-- 会话正文由原生后端保存，索引记录身份、别名和操作收据。跨实例发送会新建独立会话。改动派发逻辑前请读[原生会话与跨实例发送](docs/multi-backend/README.md)。
+- `driver`、`execution` 和 `catalog` 不依赖原生适配器。只有 `internal/daemon/catalog` 使用 SQLite，协议、展示模型、driver 和客户端不引入 SQLite。
+- 会话正文由原生后端保存，索引记录身份、别名和操作收据。跨实例发送会新建独立会话。改动派发逻辑前请读[交接摘要](docs/protocol.zh-CN.md#交接摘要)。
 
-协议只增不改：新增方法、事件、字段须向后兼容，接收方忽略未知内容。只有不兼容变更才提升 `proto.Version`。协议是面向第三方客户端的公开契约：改协议必须在同一次改动中同步 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)、[docs/protocol.md](docs/protocol.md)（以及使用手册中的索引），[examples/minimal-client](examples/minimal-client/main.go) 也必须保持不引用本模块的任何包。更多设计约束见 [AGENTS.md](AGENTS.md)。
+公开协议只增不改。新增方法、事件和字段须向后兼容，客户端忽略未知字段与事件。只有不兼容变更才提升 `proto.Version`。修改协议时，在同一次改动中更新[中文协议](docs/protocol.zh-CN.md)、[英文协议](docs/protocol.md)和[使用手册中的索引](docs/guide.zh-CN.md#协议概览)。[最小客户端](examples/minimal-client/main.go)须保持独立，不引用本模块的任何包。
 
 ## 构建
 
@@ -107,7 +107,7 @@ mogu_daemon_stop
 
 ### Web 客户端
 
-`web/` 是独立的 npm 工程（需要 Node 20.19 或更新版本）；构建 `mogu` 和 `mogud` 不需要 Node。CI 会在每次 push 和 pull request 时运行第一组命令。请在仓库根目录另开 shell，详见 [Web 开发说明](web/README.md#develop)。
+`web/` 是独立的 npm 工程，需要 Node 20.19 或更新版本。构建 `mogu` 和 `mogud` 不需要 Node。CI 会在每次 push 和 pull request 时运行第一组命令。请在仓库根目录另开 shell，详见 [Web 开发与验证](web/README.md#开发与验证)。
 
 ```sh
 cd web
@@ -128,7 +128,7 @@ npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打�
 
 项目 README、贡献指南、[文档导航](docs/README.zh-CN.md)、使用手册、协议、通知和 [Cloudflare Worker 示例](examples/cloudflare-worker/README.zh-CN.md) 都需同步更新中英文。Web README 在同一文件内维护中文说明。功能落地后按首次提交日期（北京时间）在两份 README 的路线图中记录，未排期的方向不填日期。新增文档时补充导航并核对相对路径、标题锚点与示例。
 
-协议名称以 [proto.go](internal/proto/proto.go)、[routes.go](internal/proto/routes.go) 和 [pairing.go](internal/proto/pairing.go) 为准。当前说明与[历史验收记录](docs/multi-backend/README.md#历史档案)分开维护。
+协议名称以 [proto.go](internal/proto/proto.go)、[routes.go](internal/proto/routes.go) 和 [pairing.go](internal/proto/pairing.go) 为准。
 
 ## 源码发布检查单
 

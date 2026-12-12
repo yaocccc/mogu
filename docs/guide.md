@@ -221,7 +221,7 @@ The state directory (default `~/.config/mogu`) must have mode `0700` and must no
 | `daemon.sock` | Private Unix socket (`0600`) for local clients and the host-only pairing controls |
 | `token` | Persistent token (generated when neither `--token` nor `MOGU_TOKEN` is given), `0600` |
 | `daemon.lock` | Single-instance lock: one daemon per state directory |
-| `sessions/index.sqlite` | Native references, user metadata, operation receipts and legacy mixed history evidence. Back up offline with the entire state. |
+| `sessions/index.sqlite` | Native session identities, user metadata, receipts and legacy history references. The daemon user must own `sessions/` (`0700`) and its index, journals and backups (`0600`). [Back up the complete state directory offline](#stop-back-up-and-restore). |
 | `projects.json` (+ `projects.json.lock`) | Project list of this daemon user, `0600`; replaced atomically under the lock |
 | `dashboard/` | Dashboard snapshots and dedup ledgers, separated per agent directory; contains project paths, model names and usage, never conversation text |
 | `tui.json` | Client preferences (see below), read and written only by `mogu` |
@@ -422,11 +422,16 @@ The TUI restores input automatically only when it knows it was not written. An `
 
 ### Stop, back up and restore
 
-Stop taking input, let active work settle (record any unresolved IDs), then stop the daemon and confirm its writers have exited. Keep other clients and native CLIs from writing. Under an owner-only backup root, copy the **entire stopped state directory**, including config, device state, `sessions/index.sqlite` and any matching journal files; back up native Pi and Codex histories separately. Protect backups like credentials. A standalone SQLite backup must be consistent (SQLite backup API or the synced pre-migration snapshot; see [interrupted backup publication](../internal/daemon/catalog/README.md#backup-and-restore-offline)), not a copy of a live database file. The index contains ownership, names, paths, segment boundaries and receipts, not transcripts. Keep state and native backup generations matched.
+The index stores session identities, names, paths and receipts. Pi and Codex store the conversations. **Back up both at the same point in time.**
+
+1. Stop sending input, wait for active work to finish and record any unresolved operation IDs. Stop the daemon and confirm its writers have exited. Keep other clients and native CLIs from writing during the backup.
+2. Copy the **entire state directory** to a private location, preserving permissions. Keep `sessions/index.sqlite` with its matching journal files, configuration and device state. Back up the Pi and Codex histories separately. Protect all copies like credentials.
+3. To restore, leave the original directory intact and use a separate private directory (`0700`). Restore the complete offline backup there. If using a standalone pre-upgrade snapshot, copy it to `sessions/index.sqlite` (`0600`) without any other database’s journal files. Never use a temporary `.backup-v*` file or a copy of a running database’s main file alone.
+4. With a compatible daemon and the matching native histories, check the session IDs, conversation history and operation receipts in isolation before resuming writes.
 
 - To disable one backend, keep the current binary and index. Set that instance's `enabled` to false, choose an enabled `defaultBackend` (or omit the field), and restart. Its unavailable parts remain attached to their logical sessions. Don't expose their Pi members as standalone histories. A cooperative Mogu lock is **not** a lock against standalone `pi` or `codex`.
 - Changing only an instance ID can leave a verified single-member conversation readable under its old ID; choose the send route again. The old selection is not migrated.
-- The index uses schema 8. Before upgrading a supported older index, the daemon saves a consistent `sessions/backup-v<version>-*.sqlite`. A daemon that supports only an older schema cannot open the upgraded index: restore a compatible pre-upgrade backup separately. If the main index is missing but a backup remains, startup refuses to create an empty index. A clean installation creates one normally.
+- The index uses schema 8. Before upgrading a supported older index, the daemon saves a consistent `sessions/backup-v<version>-*.sqlite` snapshot. To roll back, restore a compatible pre-upgrade backup separately. If the index is missing but a backup, temporary snapshot or journal remains, the daemon refuses to create an empty index.
 - A damaged, unrecognized or newer index must not be deleted, downgraded in place, or replaced with an empty one. Preserve the damaged copy and use a **separate** private restore location. If the index is lost, rediscovery cannot recover original logical IDs, segment order, coverage, aliases, receipts or no-resend fences.
 - An old Pi-only binary rejects the new configuration and cannot enforce mixed ownership. Only after restoring a known old config, in a separate state directory, may it access an independently verified **pure-Pi copy**. Never run it with the mixed agent directory, even just to browse. To return to the new version: stop the old copy, restore a compatible binary first, then matched state/config and native stores at their trusted paths. Check logical IDs, gaps, ordered histories and operation receipts **read-only before enabling writes**. See the [offline rehearsal script](../tests/multi-backend/rollback.sh).
 

@@ -41,10 +41,10 @@ tests/              fake Pi and Codex, e2e-env.sh sandbox, ptyshot (PTY screensh
 - `cmd/mogud` and `internal/daemon/**` never depend on `client`, `tui` or Bubble Tea.
 - `internal/client` never depends on `tui`, `daemon` or Bubble Tea; `cmd/mogu` and `internal/tui/**` never depend on `internal/daemon`.
 - `examples/**` imports no package of this module: an example client depends only on the protocol.
-- `driver`, `execution` and `catalog` stay independent of the native adapters. Keep SQLite in the [daemon catalog](internal/daemon/catalog/README.md). The protocol, display model, drivers and clients have no SQLite dependency.
+- `driver`, `execution` and `catalog` stay independent of the native adapters. Keep SQLite in `internal/daemon/catalog`. The protocol, display model, drivers and clients have no SQLite dependency.
 - The native backend stores the conversation. The catalog tracks identities, aliases and operation receipts. A cross-instance send creates an independent session. See [handoff and recovery](docs/protocol.md#handoff-disclosure) before changing dispatch.
 
-The protocol only grows: new methods, events and fields must stay backward compatible, and receivers ignore unknown ones. Bump `proto.Version` only for incompatible changes. The protocol is a public contract for third-party clients: a change to it must update [docs/protocol.md](docs/protocol.md) and [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md) (and the index in the guide) in the same change, and [examples/minimal-client](examples/minimal-client/main.go) must keep importing nothing from this module. More design constraints are in [AGENTS.md](AGENTS.md).
+Keep additions to the public protocol backward compatible. Clients ignore unknown fields and events. Bump `proto.Version` only for incompatible changes. When changing the protocol, update the [English](docs/protocol.md) and [Chinese](docs/protocol.zh-CN.md) specifications and the [user guide index](docs/guide.md#protocol-overview) in the same change. Keep the [minimal client](examples/minimal-client/main.go) independent of this module.
 
 ## Build
 
@@ -128,7 +128,7 @@ A protocol change must update `web/src/protocol/types.ts` in the same change; `n
 
 Update both languages together for the project README, this guide, the [documentation index](docs/README.md), user guide, protocol, notifications and [Cloudflare Worker example](examples/cloudflare-worker/README.md). The Web README includes a Chinese section. Record new features in both README timelines using the first commit date in Beijing time. Leave unscheduled plans undated. Link new pages from the index and verify local paths, heading anchors and examples.
 
-Check protocol names against [proto.go](internal/proto/proto.go), [routes.go](internal/proto/routes.go) and [pairing.go](internal/proto/pairing.go). Keep current guidance separate from [historical acceptance records](docs/multi-backend/README.md#历史档案).
+Check protocol names against [proto.go](internal/proto/proto.go), [routes.go](internal/proto/routes.go) and [pairing.go](internal/proto/pairing.go).
 
 ## Source release checklist
 

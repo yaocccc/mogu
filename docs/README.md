@@ -21,7 +21,7 @@ Start with [Build and run](../README.md#build-and-run) to launch `mogud` and che
 
 - **Connection failed?** Run `bin/mogu --check` on the daemon host. Remote devices and local browsers each need [pairing](guide.md#pairing). The web server serves static files. The daemon handles `/ws` and `/pair` on its own port.
 - **Lost a reply?** Keep the operation ID and input. Follow the [recovery steps](guide.md#the-message-ended-but-writes-are-still-blocked) to check the receipt. Never resend automatically.
-- **Upgrading, rolling back or moving data?** Check the [state directory and permissions](guide.md#state-directory-and-security) and [back up both Mogu state and native histories](guide.md#stop-back-up-and-restore). If the index fails to open, preserve it and follow the [offline restore procedure](../internal/daemon/catalog/README.md#backup-and-restore-offline).
+- **Upgrading, rolling back or moving data?** Check the [state directory and permissions](guide.md#state-directory-and-security) and [back up both Mogu state and native histories](guide.md#stop-back-up-and-restore). If the index fails to open, preserve the original directory and restore a backup in a separate location.
 
 ## Build a client or contribute
 
@@ -30,7 +30,6 @@ Start with [Build and run](../README.md#build-and-run) to launch `mogud` and che
 | Write your first client | [Protocol guide](protocol.md) · [Minimal client source](../examples/minimal-client/main.go) · [Method, event and error index](guide.md#protocol-overview) |
 | Implement sessions and streaming | [Feature negotiation](protocol.md#logical-session-negotiation) · [Subscriptions, paging and patches](protocol.md#3-subscribe-and-follow) · [Routing and receipts](protocol.md#routed-submissions) · [Errors](protocol.md#errors) |
 | Check the public contract | [Protocol definitions](../internal/proto/proto.go) · [Routes](../internal/proto/routes.go) · [Pairing](../internal/proto/pairing.go) · [Patch application](../internal/proto/apply.go) · [Display data](../internal/view/) |
-| Change, test or release Mogu | [Contributing](../CONTRIBUTING.md) · [Repository instructions (Chinese)](../AGENTS.md) · [Web development](../web/README.md#develop) · [MIT license](../LICENSE) |
-| Understand the backend architecture | [Native sessions and cross-instance sends (Chinese)](multi-backend/README.md) · [Index design](../internal/daemon/catalog/README.md) · [Legacy mixed-session archive](multi-backend/README.md#历史档案) |
+| Change, test or release Mogu | [Contributing](../CONTRIBUTING.md) · [Web development](../web/README.md#develop) · [MIT license](../LICENSE) |
 
-The [user guide](guide.md) covers current behavior and known limitations. The [roadmap](../README.md#roadmap) covers implementation dates and future plans. Archived reports preserve the original test conditions, results and limitations. Use the contributing guide to verify the current version.
+See the [user guide](guide.md) for current behavior and known limitations, and the [roadmap](../README.md#roadmap) for implementation dates and future plans.
