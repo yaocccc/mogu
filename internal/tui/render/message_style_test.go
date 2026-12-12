@@ -89,7 +89,7 @@ func TestMinimalStylesDrawNoLines(t *testing.T) {
 			require.Thatf(t, strings.Contains(plain, want), "%s missing %q:\n%s", style, want, plain)
 		}
 		// Code indentation survives; UI indent is at most two levels of two cells.
-		require.Thatf(t, strings.Contains(plain, "\n  return"), "%s lost code indentation:\n%s", style, plain)
+		require.Thatf(t, strings.Contains(plain, "\n        return"), "%s lost code indentation:\n%s", style, plain)
 		rows := strings.Split(plain, "\n")
 		for _, row := range rows {
 			require.Thatf(t, !strings.Contains(row, "检查完成") || strings.HasPrefix(row, "检查完成"), "%s indents prose: %q", style, row)

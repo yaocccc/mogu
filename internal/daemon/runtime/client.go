@@ -3,7 +3,6 @@
 package runtime
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -509,44 +508,42 @@ func decodeReply(raw []byte, expected string) reply {
 	return reply{data: v.Data}
 }
 
+func (c *Client) handleFrame(raw []byte) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	var envelope struct {
+		Type, ID string
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		c.emit(Event{Err: fmt.Errorf("invalid pi JSONL: %w", err)})
+		return
+	}
+	if envelope.Type == "extension_ui_request" && c.extensionReply(raw) {
+		return
+	}
+	if envelope.Type == "response" && envelope.ID != "" {
+		c.mu.Lock()
+		call, ok := c.pending[envelope.ID]
+		c.mu.Unlock()
+		if ok {
+			r := decodeReply(raw, call.command)
+			select {
+			case call.ch <- r:
+			default:
+			}
+		}
+		return
+	}
+	c.emit(Event{Data: raw})
+}
+
 func (c *Client) readLoop() {
 	// Publish the terminal state before eventLoop can close Events.
 	defer close(c.incoming)
 	defer close(c.readDone)
 	defer c.stdout.Close()
-	scanner := bufio.NewScanner(c.stdout)
-	scanner.Buffer(make([]byte, 64*1024), nativeFrameLimit)
-	for scanner.Scan() {
-		raw := bytes.TrimSuffix(scanner.Bytes(), []byte{'\r'})
-		if len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var envelope struct {
-			Type, ID string
-		}
-		if err := json.Unmarshal(raw, &envelope); err != nil {
-			c.emit(Event{Err: fmt.Errorf("invalid pi JSONL: %w", err)})
-			continue
-		}
-		if envelope.Type == "extension_ui_request" && c.extensionReply(raw) {
-			continue
-		}
-		if envelope.Type == "response" && envelope.ID != "" {
-			c.mu.Lock()
-			call, ok := c.pending[envelope.ID]
-			c.mu.Unlock()
-			if ok {
-				r := decodeReply(raw, call.command)
-				select {
-				case call.ch <- r:
-				default:
-				}
-			}
-			continue
-		}
-		c.emit(Event{Data: bytes.Clone(raw)})
-	}
-	if err := scanner.Err(); err != nil && !c.closing.Load() {
+	if err := c.readFrames(nativeFrameLimit); err != nil && !c.closing.Load() {
 		c.setFailure(fmt.Errorf("read pi stdout: %w", err))
 		c.forcedShutdown.Store(true)
 		c.kill()

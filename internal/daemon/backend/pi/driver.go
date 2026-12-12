@@ -302,10 +302,10 @@ func initialState(ctx context.Context, c *rpc.Client, events *runEvents) (json.R
 			if !ok {
 				return nil, nil, errors.New("Pi exited during identity check")
 			}
-			if raw.Err != nil {
-				return nil, nil, raw.Err
+			e, ok, err := events.translateFrame(raw)
+			if err != nil {
+				return nil, nil, err
 			}
-			e, ok := events.translate(raw.Data)
 			if !ok {
 				continue
 			}

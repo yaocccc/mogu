@@ -8,7 +8,6 @@ const (
 	// Covers queue slots, retained slice/string headers and growth overhead even
 	// for empty events; tiny frames cannot bypass the memory bound by count.
 	backlogEventOverhead = 256
-	nativeFrameLimit     = 64 * 1024 * 1024
 )
 
 type backlogItem[T any] struct {

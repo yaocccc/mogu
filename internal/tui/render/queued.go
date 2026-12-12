@@ -43,7 +43,7 @@ func queuedBubble(messages []string, entries []QueueEntry, hint string, width, m
 	}
 	var body []string
 	if len(entries) == 0 {
-		body = markdown(strings.Join(messages, "\n\n"), contentWidth, theme, true)
+		body = markdown(strings.Join(messages, "\n\n"), contentWidth, theme, true).rows
 		if len(body) > budget {
 			body = append(body[:budget-1], paint(fit("…", contentWidth), theme.Muted))
 		}

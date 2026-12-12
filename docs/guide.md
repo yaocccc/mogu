@@ -419,13 +419,21 @@ Reopen the logical conversation and query the original operation or creation ID 
 
 If the browser cannot find a receipt, use **Retrieve input without sending** to copy the saved input into the draft. Verify delivery in native history before sending again. Images are available only while the page stays open.
 
-After the writer exits, the daemon can unblock an acknowledged send if it can hold the session idle and reread the native history. Only legacy mixed sessions need segment and prefix verification. Pi checks that the nearest user message on the active branch is recent enough for this send and that the terminal reply is no earlier than that message; an interrupted result can mean there was no timely evidence, not that the input never ran. Codex checks the recorded turn ID; a missing turn does not settle an accepted send. An unreadable history (including a Pi file over 64 MiB), changed identity, unresolved handoff or create fence can still block writing. If `mogud` dies while holding a Codex writer, the marker in `~/.config/mogu/locks/codex` prevents idle verification. History can still be browsed; do not remove the marker. A normal shutdown clears it after confirming process exit, but the daemon never automatically clears a crash marker.
+After the writer exits, the daemon can unblock an acknowledged send if it can hold the session idle and reread the native history. Only legacy mixed sessions need segment and prefix verification. Pi checks that the nearest user message on the active branch is recent enough for this send and that the terminal reply is no earlier than that message; an interrupted result can mean there was no timely evidence, not that the input never ran. Codex checks the recorded turn ID; a missing turn does not settle an accepted send. An unreadable history (including a Pi file over 512 MiB or a single JSONL record over 256 MiB during recovery checks), changed identity, unresolved handoff or create fence can still block writing. If `mogud` dies while holding a Codex writer, the marker in `~/.config/mogu/locks/codex` prevents idle verification. History can still be browsed; do not remove the marker. A normal shutdown clears it after confirming process exit, but the daemon never automatically clears a crash marker.
 
 On an already bound session, old receipts are checked in the background; use the current daemon status and submit reply, not a cached receipt, to judge readiness. A fresh subscription replaces the pending list. Resume or cancel paused entries explicitly; if writable with an empty queue, send new input normally. The TUI does not need a local model list to send plain text on a selected route.
 
 For routed sends, a recognized refusal before registration (such as `history_checkpoint_unverified`), cancellation before dispatch, or a failed receipt known to mean no write (such as `source_tail_unverified`) can return the text and any attachments still in memory. Neither client resends them automatically. If the browser cannot resubscribe after a revision gap, use **Retry sync**.
 
 The TUI restores input automatically only when it knows it was not written. An `unknown` receipt, a disconnect after sending but before acceptance, a submit refusal with `reconciliation_required`, or an unrecognized failure keeps the text and attachments separate from the editor, by ID in this tab’s memory. Use `/recover-input [ID]` to retrieve without sending. **Check delivery before sending again.**
+
+### Large Pi sessions or incomplete history
+
+`mogud` supports 256 MiB Pi session files. This is not a hard limit on total file size. Strict reads allow up to 256 MiB per JSONL record. Session lists and activity statistics may skip lines over 64 MiB.
+
+Pi stdout has a 272 MiB limit per line. If a line exceeds it, `mogud` discards the line through the next newline and continues processing subsequent messages. If it identifies an oversized `get_entries` response, it keeps the existing view and continues showing live events, but history may be incomplete. Display refreshes stop requesting full history for this Pi process and retry the next time Pi starts.
+
+Forking and restoring write access still require complete evidence. **Do not resend input if the outcome is uncertain.** If a single record on disk exceeds the limit, keep the original file and start a new session with a short manual summary. Do not truncate the JSONL file.
 
 ### Stop, back up and restore
 

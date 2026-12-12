@@ -122,21 +122,39 @@ type snapshotResult struct {
 	err      error
 }
 
-func querySnapshot(ctx context.Context, c *rpc.Client, file, id string, prep session.SnapshotPreparation) snapshotResult {
-	prepared, err := pirpc.QuerySnapshot(ctx, c, file, id, prep)
+func querySnapshot(ctx context.Context, c *rpc.Client, file, id string, prep session.SnapshotPreparation, metadataOnly bool) snapshotResult {
+	prepared, err := pirpc.QuerySnapshot(ctx, c, file, id, prep, metadataOnly)
 	return snapshotResult{prepared: prepared, err: err}
+}
+
+// The size limit belongs to the writer, even if newer events overtook this
+// snapshot. Only the current client may disable further display history calls.
+func (h *handle) observePiHistoryLimit(p *session.PreparedSnapshot) {
+	if !p.HasEntries() && !h.skipEntries {
+		h.skipEntries = true
+		h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "warning", Message: rpc.ErrFrameTooLarge.Error() + "; full history refresh disabled for this Pi process. Existing history and live updates may be incomplete."})
+	}
+}
+
+func (h *handle) applyStartSnapshot(fresh session.State, id string, p *session.PreparedSnapshot) {
+	// Only reuse a preview authenticated by the same get_state identity.
+	if p.HasEntries() || id == "" || h.state.ID != id || h.state.File != h.file {
+		h.state = fresh
+	}
+	h.state.ApplySnapshot(p)
 }
 
 // fastDone: the writer's Codex mode was already prepared by an earlier
 // attempt; a persistent save is never repeated because of a stale snapshot.
 func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fastDone bool) {
 	rev, file, id, cwd := h.rev, h.file, h.state.ID, h.state.Cwd
+	metadataOnly := h.skipEntries
 	h.ops.Go(func() {
 		ctx, cancel := context.WithDeadline(h.s.ctx, deadline)
 		defer cancel()
 		fresh := session.State{Cwd: cwd}
 		fresh.SetExtensionProjection(&sessionview.State{})
-		r := querySnapshot(ctx, c, file, id, fresh.SnapshotPreparation())
+		r := querySnapshot(ctx, c, file, id, fresh.SnapshotPreparation(), metadataOnly)
 		var primeErr error
 		var snap fastSnapshot
 		var fast fastResult
@@ -168,13 +186,13 @@ func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fast
 					h.notify(err)
 				}
 			}
+			h.observePiHistoryLimit(r.prepared)
 			stale := rev != h.rev
 			if stale && attempt < startAttempts && time.Now().Before(deadline) {
 				h.startQuery(c, deadline, attempt+1, fastDone)
 				return
 			}
-			fresh.ApplySnapshot(r.prepared)
-			h.state = fresh
+			h.applyStartSnapshot(fresh, id, r.prepared)
 			if err := h.confirmCreation(); err != nil {
 				h.failed(err)
 				return
@@ -225,9 +243,9 @@ func (h *handle) startRefresh() {
 	h.refreshSeq++
 	h.refreshing, h.refreshAgain = h.refreshSeq, false
 	seq, c, rev, file, id := h.refreshSeq, h.client, h.rev, h.file, h.state.ID
-	prep := h.state.SnapshotPreparation()
+	prep, metadataOnly := h.state.SnapshotPreparation(), h.skipEntries
 	h.goWithTimeout(h.s.ctx, refreshTimeout, func(ctx context.Context) {
-		r := querySnapshot(ctx, c, file, id, prep)
+		r := querySnapshot(ctx, c, file, id, prep, metadataOnly)
 		h.post(func() { h.finishRefresh(seq, c, rev, r) })
 	})
 }
@@ -237,6 +255,9 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 		return // resetLive already released this refresh's waiters
 	}
 	h.refreshing = 0
+	if r.err == nil {
+		h.observePiHistoryLimit(r.prepared)
+	}
 	if r.err == nil && (h.routes.legacySetting || h.routes.sending != nil) {
 		h.routes.piObservation = piObservation{}
 		provider, model, thinking, ok := r.prepared.LiveSettings()

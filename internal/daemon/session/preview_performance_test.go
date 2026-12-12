@@ -1,8 +1,11 @@
 package session
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -98,23 +101,25 @@ func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
 	}
 }
 
-func TestPrepareFileRejectsOversizedRecord(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "oversized.jsonl")
-	f, err := os.Create(path)
-	require.NoError(t, err)
-	if _, err := f.WriteString(previewHeader); err != nil {
-		f.Close()
-		t.Fatal(err)
+func TestHistoryRecordLimit(t *testing.T) {
+	if recordLimit != 256<<20 {
+		t.Fatalf("unexpected history budget: %d", recordLimit)
 	}
-	// A sparse record exercises the shared reader limit without retaining a
-	// second 64 MiB fixture string in the test process.
-	err = f.Truncate(int64(len(previewHeader)) + 64*1024*1024 + 1)
-	f.Close()
-	require.NoError(t, err)
-	var state State
-	_, prepared, err := state.SnapshotPreparation().PrepareFile(path)
-	if err == nil || !strings.Contains(err.Error(), "record exceeds 64 MiB") || prepared != nil {
-		t.Fatalf("oversized record: snapshot=%v err=%v", prepared != nil, err)
+	// Exercise the exact boundary with small fragments, including a newline
+	// arriving in a separate read after the last allowed byte.
+	const limit = 1 << 20
+	line := strings.Repeat("x", limit)
+	for _, suffix := range []string{"", "\n"} {
+		r := bufio.NewReader(strings.NewReader(line + suffix))
+		got, err := readLine(r, nil, limit, false)
+		if string(got) != line || (suffix == "" && !errors.Is(err, io.EOF)) || (suffix != "" && err != nil) {
+			t.Fatalf("at limit: n=%d err=%v", len(got), err)
+		}
+		r = bufio.NewReader(strings.NewReader(line + "x" + suffix))
+		got, err = readLine(r, nil, limit, false)
+		if got != nil || err == nil || !strings.Contains(err.Error(), "record exceeds 1 MiB") {
+			t.Fatalf("over limit: n=%d err=%v", len(got), err)
+		}
 	}
 }
 

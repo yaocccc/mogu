@@ -73,6 +73,7 @@ type handle struct {
 	refreshing    uint64        // sequence of the refresh in flight, zero when none
 	refreshAgain  bool          // a refresh was requested or overtaken while one was in flight
 	refreshAfter  []refreshWaiter
+	skipEntries   bool // this Pi's get_entries exceeded the stdout frame limit
 	ctxStats      contextStats
 	git           *view.GitStatus
 	gitAsked      uint64 // requestGit sequence
@@ -530,6 +531,7 @@ func (h *handle) resetLive() {
 	// Late results of the old client are ignored by their client check. Release
 	// commands awaiting its refresh now: their acknowledgements are settled.
 	h.refreshing, h.refreshAgain = 0, false
+	h.skipEntries = false
 	h.flushRefreshWaiters(^uint64(0))
 	h.ctxStats.client, h.ctxStats.pending = nil, false
 	h.fastReset(problem(proto.CodeUnknown, "Pi stopped before the command was sent; not sent"))
@@ -546,10 +548,7 @@ func (h *handle) resetLive() {
 	if h.working.Active {
 		h.working.Dismiss()
 	} // retain settled statistics across idle reclamation
-	h.state.Busy = false
-	h.state.Compacting = false
-	h.state.Steering = nil
-	h.state.FollowUp = nil
+	h.state.WriterStopped()
 }
 func (h *handle) stop() error {
 	if h.client == nil {

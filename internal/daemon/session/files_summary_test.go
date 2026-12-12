@@ -58,18 +58,22 @@ func TestListSummaryFastPathMetadata(t *testing.T) {
 	}
 }
 
-// One record beyond the 64 MiB limit, followed by ordinary records. The sparse
-// region avoids holding a second copy of the oversized record in the test.
+// A valid record beyond the background scan budget but below the strict
+// history limit. Pad with whitespace so decoded metadata stays small.
 func oversizedRecordFixture(t *testing.T, root, name string, before, after []string) string {
 	t.Helper()
 	header := `{"type":"session","version":3,"id":"big","cwd":"/big"}` + "\n" + strings.Join(before, "\n") + "\n"
 	path := writeSessionFixture(t, root, name, []byte(header))
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	require.NoError(t, err)
 	defer f.Close()
-	if _, err = f.WriteAt([]byte("\n"+strings.Join(after, "\n")+"\n"), int64(len(header))+64*1024*1024+1); err != nil {
-		t.Fatal(err)
+	padding := strings.Repeat(" ", 64<<10)
+	for range (64 << 20) / len(padding) {
+		_, err = f.WriteString(padding)
+		require.NoError(t, err)
 	}
+	_, err = f.WriteString(`{"type":"custom","id":"large"}` + "\n" + strings.Join(after, "\n") + "\n")
+	require.NoError(t, err)
 	return path
 }
 
@@ -103,13 +107,19 @@ func TestScansIsolateOversizedRecordToItsFile(t *testing.T) {
 		t.Fatalf("activity around the oversized record: turns=%d stats=%+v", window.Counts[window.TodayIndex], window.Stats)
 	}
 
-	// Loading that one session remains strict.
-	if _, err = ReadFile(big); err == nil || !strings.Contains(err.Error(), "record exceeds 64 MiB") {
-		t.Fatalf("single-session load accepted an oversized record: %v", err)
+	// The same file must be readable in full when selected.
+	raw, err := ReadFile(big)
+	require.NoError(t, err)
+	if !strings.Contains(string(raw), `"id":"large"`) {
+		t.Fatal("large record missing from history")
 	}
-	if _, err = InspectMutationFile(big, "big"); err == nil || !strings.Contains(err.Error(), "record exceeds 64 MiB") {
-		t.Fatalf("mutation validation accepted an oversized record: %v", err)
-	}
+	_, err = InspectMutationFile(big, "big")
+	require.NoError(t, err)
+	var state State
+	_, _, err = state.SnapshotPreparation().PrepareFile(big)
+	require.NoError(t, err)
+	_, err = UnfinishedFile(big)
+	require.NoError(t, err)
 }
 
 func TestScansSkipFileWithOversizedHeader(t *testing.T) {

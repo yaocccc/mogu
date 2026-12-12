@@ -10,9 +10,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"charm.land/glamour/v2"
-	gansi "charm.land/glamour/v2/ansi"
-	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -241,65 +238,6 @@ func wrap(s string, width int) []string {
 	return lines(ansi.Hardwrap(s, max(1, width), true))
 }
 
-func newMarkdownRenderer(width int, theme config.Theme, preserveLines bool) (*glamour.TermRenderer, error) {
-	style := styles.DarkStyleConfig
-	zero := uint(0)
-	style.Document.Margin = &zero
-	style.Document.BlockPrefix, style.Document.BlockSuffix = "", ""
-	style.Document.Color = &theme.Text
-	style.CodeBlock.Margin = &zero
-	style.CodeBlock.Theme = ""
-	style.CodeBlock.Chroma = &gansi.Chroma{
-		Text:          gansi.StylePrimitive{Color: &theme.Text},
-		Comment:       gansi.StylePrimitive{Color: &theme.Muted},
-		Keyword:       gansi.StylePrimitive{Color: &theme.Warning},
-		NameFunction:  gansi.StylePrimitive{Color: &theme.Accent},
-		LiteralString: gansi.StylePrimitive{Color: &theme.Success},
-		LiteralNumber: gansi.StylePrimitive{Color: &theme.Accent},
-	}
-	style.Heading.Color, style.Link.Color, style.LinkText.Color = &theme.Accent, &theme.Muted, &theme.Accent
-	style.H1.BackgroundColor, style.H1.Color = nil, &theme.Accent
-	style.Code.BackgroundColor, style.Code.Color = nil, &theme.Accent
-	opts := []glamour.TermRendererOption{glamour.WithStyles(style), glamour.WithWordWrap(max(1, width)), glamour.WithTableWrap(true)}
-	if preserveLines {
-		opts = append(opts, glamour.WithPreservedNewLines())
-	}
-	return glamour.NewTermRenderer(opts...)
-}
-
-type markdownRenderer struct {
-	width         int
-	theme         config.Theme
-	term          *glamour.TermRenderer
-	preserveLines bool
-}
-
-func markdown(text string, width int, theme config.Theme, preserveLines bool) []string {
-	r := markdownRenderer{width: width, theme: theme, preserveLines: preserveLines}
-	return r.render(text)
-}
-
-func (r *markdownRenderer) render(text string) []string {
-	text = Clean(text)
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	if r.term == nil {
-		r.term, _ = newMarkdownRenderer(r.width, r.theme, r.preserveLines)
-		if r.term == nil {
-			return visualWrap(text, r.width)
-		}
-	}
-	rendered, err := r.term.Render(guardEntities(text))
-	if err != nil {
-		r.term = nil // Don't reuse partially rendered parser state.
-		return visualWrap(text, r.width)
-	}
-	// A second, ANSI-aware hard wrap handles unbroken code, URLs, wide tables,
-	// and graphemes that the Markdown renderer cannot soft-wrap.
-	return visualWrap(cleanRendered(strings.Trim(rendered, "\n")), r.width)
-}
-
 // compactBubble removes only end-of-row layout padding (not leading/code
 // indentation). ANSI-aware truncation retains generated colors and resets.
 func compactBubble(body []string, title string, available int) ([]string, int) {
@@ -453,7 +391,7 @@ func Transcript(items []view.Item, theme config.Theme, opts Options) Document {
 	return transcript(items, theme, opts, markdown)
 }
 
-type markdownFunc func(string, int, config.Theme, bool) []string
+type markdownFunc func(string, int, config.Theme, bool) markdownBody
 
 func transcript(items []view.Item, theme config.Theme, opts Options, md markdownFunc) Document {
 	if opts.Width <= 0 {
@@ -484,15 +422,17 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	var doc Document
 	var rows []string
 	var spans []ContentSpan
+	var labels []int
 	switch {
 	case assistantItem(it):
 		owner = "assistant"
 		margin += assistantInset(width, theme)
-		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md)
+		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md, &labels)
 	case it.Role == "user":
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)
-		body, targets := messageRows(it.Text, md(it.Text, userBodyWidth(bubbleWidth, theme), theme, true))
+		rendered := md(it.Text, userBodyWidth(bubbleWidth, theme), theme, true)
+		body, targets := messageRows(it.Text, rendered.rows)
 		if len(body) == 0 {
 			return Document{}
 		}
@@ -505,6 +445,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 			rows, spans = frameContent(rows, title, bubbleWidth, "user", true, width, theme)
 			row, cell = 1, cell+spans[1].Start
 		}
+		labels = rendered.appendLabels(labels, row)
 		doc.messageTargets = appendMessageTargets(nil, targets, row, cell)
 		for i := range doc.ImageLinks {
 			link := &doc.ImageLinks[i]
@@ -542,6 +483,9 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	for _, row := range rows[len(spans):] {
 		spans = append(spans, contentSpan(row, 0))
 	}
+	for _, y := range labels {
+		spans[y] = ContentSpan{}
+	}
 	rows = withMargins(rows, owner, opts.Width, theme)
 	if margin > 0 {
 		for i := range spans {
@@ -558,7 +502,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	return doc
 }
 
-func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opts Options, width, margin int, md markdownFunc) ([]string, []ContentSpan) {
+func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opts Options, width, margin int, md markdownFunc, labels *[]int) ([]string, []ContentSpan) {
 	inner := assistantInner(width, theme)
 	toolIndent := min(2, max(0, inner-1))
 	var body []string
@@ -632,8 +576,10 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			if len(rows) > 0 && it.Text != "" {
 				rows = append(rows, "")
 			}
-			lines, links := messageRows(it.Text, md(it.Text, inner, theme, false))
+			rendered := md(it.Text, inner, theme, false)
+			lines, links := messageRows(it.Text, rendered.rows)
 			offset := top + len(body) + len(rows) + Variant(afterTools, 1, 0)
+			*labels = rendered.appendLabels(*labels, offset)
 			doc.messageTargets = appendMessageTargets(doc.messageTargets, links, offset, cell)
 			rows = append(rows, lines...)
 		}

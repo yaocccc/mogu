@@ -78,7 +78,7 @@ func inspectBranchTail(path string, strict bool) (tail inspectionMessage, err er
 	return inspectBranchReader(f, path, strict)
 }
 func inspectBranchReader(src io.Reader, path string, strict bool) (tail inspectionMessage, err error) {
-	const limit = 64 * 1024 * 1024
+	const limit = 512 << 20
 	limited := &io.LimitedReader{R: src, N: limit + 1}
 	reader := bufio.NewReaderSize(limited, 64*1024)
 	// Sending needs branch topology and completion status, not message bodies,
@@ -95,7 +95,7 @@ func inspectBranchReader(src io.Reader, path string, strict bool) (tail inspecti
 	for line := 1; ; line++ {
 		raw, readErr := readRecord(reader)
 		if limited.N == 0 {
-			return tail, fmt.Errorf("session exceeds 64 MiB inspection limit")
+			return tail, fmt.Errorf("session exceeds %d MiB inspection limit", limit>>20)
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return tail, readErr

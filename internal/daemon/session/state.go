@@ -127,6 +127,15 @@ func (s *State) init() {
 		s.aliases = map[string]string{}
 	}
 }
+
+// WriterStopped clears activity owned by the departed process. A replacement
+// may only supply metadata, leaving this State's visible history in place.
+func (s *State) WriterStopped() {
+	s.runActive, s.Busy, s.Compacting = false, false, false
+	s.Steering, s.FollowUp = nil, nil
+	s.active = ""
+}
+
 func (s *State) LoadState(raw json.RawMessage) error {
 	var v struct {
 		SessionID, SessionFile, SessionName, Cwd, ThinkingLevel string

@@ -170,7 +170,7 @@ func readHistory(r *bufio.Reader, path string, firstLine int, visit func([]byte)
 	var raw []byte
 	var err error
 	for line := firstLine; ; line++ {
-		raw, err = readLine(r, raw[:0], false)
+		raw, err = readLine(r, raw[:0], recordLimit, false)
 		if len(bytes.TrimSpace(raw)) > 0 {
 			if parseErr := visit(raw); parseErr != nil {
 				if errors.Is(err, io.EOF) && strings.Contains(parseErr.Error(), "unexpected end") {
@@ -189,27 +189,37 @@ func readHistory(r *bufio.Reader, path string, firstLine int, visit func([]byte)
 }
 
 func readRecord(r *bufio.Reader) ([]byte, error) {
-	return readLine(r, nil, false)
+	return readLine(r, nil, recordLimit, false)
 }
 
-const recordLimit = 64 * 1024 * 1024
+const (
+	recordLimit     = 256 << 20
+	scanRecordLimit = 64 << 20
+)
 
 // readScanRecord serves cross-session scans (listing, activity). One oversized
 // record must not hide every other session: it is consumed through its newline
 // and returned empty, which no scan can decode, so the scan resumes at the next
 // record. Loading or mutating a single session keeps the strict reader above.
 func readScanRecord(r *bufio.Reader, out []byte) ([]byte, error) {
-	return readLine(r, out, true)
+	return readLine(r, out, scanRecordLimit, true)
 }
 
 // JSON decoders copy retained raw messages so the caller can reuse out.
-func readLine(r *bufio.Reader, out []byte, skipOversized bool) ([]byte, error) {
+// The LF delimiter is not part of the record or its byte budget.
+func readLine(r *bufio.Reader, out []byte, limit int, skipOversized bool) ([]byte, error) {
+	if cap(out) > 1<<20 {
+		out = nil // Don't pin an exceptional buffer for the rest of the scan.
+	}
 	oversized := false
 	for {
 		part, err := r.ReadSlice('\n')
-		if oversized || len(out)+len(part) > recordLimit {
+		if err == nil {
+			part = part[:len(part)-1]
+		}
+		if oversized || len(out)+len(part) > limit {
 			if !skipOversized {
-				return nil, fmt.Errorf("session JSONL record exceeds 64 MiB")
+				return nil, fmt.Errorf("session JSONL record exceeds %d MiB", limit>>20)
 			}
 			oversized, out = true, nil
 		} else {

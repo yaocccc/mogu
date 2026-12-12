@@ -10,7 +10,7 @@ import (
 
 type coldMarkdown struct {
 	key  markdownKey
-	rows []string
+	rows markdownBody
 }
 
 // Format independent Markdown bodies before assembling a large cold document.

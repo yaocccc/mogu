@@ -24,7 +24,7 @@ type TranscriptCache struct {
 type cachedSection struct {
 	items    []transcriptItemKey
 	doc      Document
-	markdown map[markdownKey][]string
+	markdown map[markdownKey]markdownBody
 }
 
 type markdownKey struct {
@@ -162,8 +162,8 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 	doc, c.sections = assemble(items, opts.MessageCount, c.sections, func(chunk []view.Item, section cachedSection) cachedSection {
 		keys, itemsChanged := itemKeys(chunk, opts, section.items)
 		if itemsChanged || (foldsChanged && sectionFoldsChanged(section.doc.Blocks, previousFolds, opts.Expanded)) {
-			used := make(map[markdownKey][]string)
-			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) []string {
+			used := make(map[markdownKey]markdownBody)
+			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) markdownBody {
 				key := markdownKey{body, markdownLayout{width, preserveLines}}
 				rows, ok := used[key]
 				if !ok {

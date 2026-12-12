@@ -172,8 +172,8 @@ func TestWorkerPageFormatsContractAndReport(t *testing.T) {
 	w := m.inspector.worker
 	require.That(t, w.items[0].Text == items[0].Text && w.items[1].Text == reportFixture, "recorded items changed")
 	// The report is at the end, shown first while following.
-	mustContain(t, m, "## 风险", "未进行真实终端验收", "## 其他字段")
-	mustNotContain(t, m, `"risks":`)
+	mustContain(t, m, "风险", "未进行真实终端验收", "其他字段")
+	mustNotContain(t, m, "## 风险", "## 其他字段", `"risks":`)
 	// Scroll to the contract at the top.
 	left, _ := m.inspectorBounds()
 	for range 40 {

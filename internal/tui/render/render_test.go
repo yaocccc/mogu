@@ -158,7 +158,7 @@ func TestMarkdownEntitiesCannotReintroduceControls(t *testing.T) {
 		"html":        "<div>" + hostile + "</div>",
 		"link":        "[" + hostile + "](https://example.org/&#27;x \"&#27;[2J\")",
 	} {
-		out := strings.Join(markdown(text, 400, testTheme(), false), "\n")
+		out := strings.Join(markdown(text, 400, testTheme(), false).rows, "\n")
 		check(name, out)
 		// The reference stays visible as written instead of vanishing.
 		if name != "link" && !strings.Contains(ansi.Strip(out), "&#27;[2J") {
@@ -175,7 +175,7 @@ func TestMarkdownEntitiesCannotReintroduceControls(t *testing.T) {
 		}
 	}
 
-	normal := strings.Join(markdown("**bold** [link](https://example.com/a?x=1&y=2) `R&D` AT&T &amp; &lt;b&gt; &copy; &#x4e2d;&#9;tab", 400, testTheme(), false), "\n")
+	normal := strings.Join(markdown("**bold** [link](https://example.com/a?x=1&y=2) `R&D` AT&T &amp; &lt;b&gt; &copy; &#x4e2d;&#9;tab", 400, testTheme(), false).rows, "\n")
 	plain := ansi.Strip(normal)
 	if !strings.Contains(normal, ";1mbold\x1b[m") || !strings.Contains(normal, ";https://example.com/a?x=1&y=2\a") || strings.Count(normal, "\x1b]8;;\a") != 2 {
 		t.Errorf("renderer styles or links changed: %q", normal)

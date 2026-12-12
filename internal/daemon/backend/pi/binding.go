@@ -254,14 +254,15 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 				emit(driver.Event{Kind: driver.BindingExited})
 				return
 			}
-			if raw.Err != nil {
+			e, ok, err := events.translateFrame(raw)
+			if err != nil {
 				b.dialogs.clear()
 				if !emit(driver.Event{Kind: driver.BindingError, Text: "Pi RPC stream error"}) {
 					return
 				}
 				continue
 			}
-			if e, ok := events.translate(raw.Data); ok {
+			if ok {
 				if e.Kind == driver.TurnEnded {
 					for _, end := range b.dialogs.clear() {
 						if !emit(end) {
@@ -296,6 +297,18 @@ type runEvents struct {
 
 func (r *runEvents) displayTurn() string { return fmt.Sprintf("pi:display:%d", r.run) }
 func (r *runEvents) displayItem() string { return fmt.Sprintf("%s:%d", r.displayTurn(), r.item) }
+
+// A skipped frame is not evidence of a turn boundary or a dead binding.
+func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) {
+	if errors.Is(raw.Err, rpc.ErrFrameTooLarge) {
+		return driver.Event{Kind: driver.TurnDiagnostic, Text: rpc.ErrFrameTooLarge.Error()}, true, nil
+	}
+	if raw.Err != nil {
+		return driver.Event{}, false, raw.Err
+	}
+	e, ok := run.translate(raw.Data)
+	return e, ok, nil
+}
 
 func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	var envelope struct{ Type string }

@@ -111,7 +111,7 @@ func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) 
 	doc := cache.Transcript(items, testTheme(), opts)
 	history := &cache.sections[1].doc.Blocks[0]
 	key := markdownKey{items[3].Text, markdownLayout{76, false}}
-	stable := &cache.sections[3].markdown[key][0]
+	stable := &cache.sections[3].markdown[key].rows[0]
 	// Returned navigation blocks must not expose mutable cache storage.
 	doc.Blocks[0].Start = 999
 	assertCachedTranscript(t, &cache, items, testTheme(), opts)
@@ -119,7 +119,7 @@ func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) 
 		items[4].Text = fmt.Sprintf("Streaming version %d", i)
 		assertCachedTranscript(t, &cache, items, testTheme(), opts)
 		require.That(t, history == &cache.sections[1].doc.Blocks[0], "unchanged history was rendered again")
-		require.That(t, stable == &cache.sections[3].markdown[key][0], "stable Markdown in active bubble was rendered again")
+		require.That(t, stable == &cache.sections[3].markdown[key].rows[0], "stable Markdown in active bubble was rendered again")
 		require.That(t, len(cache.sections) == 4 && len(cache.sections[3].markdown) == 2, "old streaming versions retained")
 	}
 	opts.MessageCount = 99

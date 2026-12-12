@@ -2,6 +2,7 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -212,16 +213,21 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 	if len(spans) == 0 {
 		return nil, nil
 	}
-	scan := bufio.NewScanner(body)
-	scan.Buffer(make([]byte, 32<<10), recordLimit)
+	reader := bufio.NewReaderSize(body, 32<<10)
+	var raw []byte
+	var readErr error
 	var entries []entry
 	var sums [][sha256.Size]byte
 	leaf := ""
-	for scan.Scan() {
+	for !errors.Is(readErr, io.EOF) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		raw := scan.Bytes()
+		raw, readErr = readLine(reader, raw[:0], recordLimit, false)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return nil, errors.Join(driver.ErrHistory, readErr)
+		}
+		raw = bytes.TrimSuffix(raw, []byte{'\r'}) // Match ScanLines for range fingerprints.
 		if len(raw) == 0 {
 			continue
 		}
@@ -237,9 +243,6 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		entries = append(entries, e)
 		sums = append(sums, sha256.Sum256(raw))
 		leaf = e.ID
-	}
-	if err := scan.Err(); err != nil {
-		return nil, errors.Join(driver.ErrHistory, err)
 	}
 	idx, err := entryIndex(entries)
 	if err != nil {
