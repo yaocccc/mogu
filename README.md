@@ -148,6 +148,7 @@ Features are grouped by the date of their first commit in this repository, in Be
 - **[Webhooks](docs/notifications.md)** can notify a receiver of completion, failure, cancellation, input and approval requests. The [Worker example](examples/cloudflare-worker/README.md) forwards these notifications to Telegram.
 - **Fuzzy `@` file completion** gained ranking and caching in both clients. The TUI keeps focus when opening live tabs in the background and shows backend names when tabs use different instances. Web preserves drafts and unresolved input during restore and improves running indicators and mobile project switching.
 - **Sending messages** in the TUI and Web keeps a prompt visible while the native transcript catches up. Both clients remember Codex speed per model and check that the selected route still supports it.
+- **[Codex approvals](docs/protocol.md#5-answer-dialogs)** support one-time and scoped command or host decisions. Choosing **Trust this session** approves pending and future supported requests from all clients until the session stops.
 
 ### Future directions
 

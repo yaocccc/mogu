@@ -179,7 +179,9 @@ def finish(t, turn, status='completed'):
 
 REQUESTS = {'command': 'item/commandExecution/requestApproval',
             'file': 'item/fileChange/requestApproval', 'input': 'item/tool/requestUserInput',
-            'permissions': 'item/permissions/requestApproval'}
+            'permissions': 'item/permissions/requestApproval',
+            # Managed-network host approval offering only one-time accept.
+            'network': 'item/commandExecution/requestApproval'}
 
 
 def requested_permissions(t):
@@ -262,6 +264,29 @@ def ask(t, turn, kinds):
             params['command'] = item['command']
         if kind == 'permissions':
             params['permissions'] = requested_permissions(t)
+        if kind == 'network':
+            params.update(kind='command', environmentId='local', reason='Connect to packages.example.org',
+                          networkApprovalContext=dict(host='packages.example.org', protocol='https'),
+                          availableDecisions=['accept', 'cancel'])
+        if cfg().get('localDecisions') and kind in ('command', 'permissions'):
+            # Codex 0.177.1 local approval shape (no decline offered).
+            params['environmentId'] = 'local'
+            if kind == 'command':
+                amendment = item['command'].split()
+                params.update(kind='command', commandActions=[dict(type='unknown', command=item['command'])],
+                              proposedExecpolicyAmendment=amendment,
+                              availableDecisions=['accept', dict(acceptWithExecpolicyAmendment=dict(execpolicy_amendment=amendment)), 'cancel'])
+        if kind == 'command' and (scope := cfg().get('sessionApproval')):
+            params.update(kind='command', environmentId='local', availableDecisions=['accept', 'acceptForSession', 'decline'])
+            if scope == 'host':
+                del params['command'], params['cwd']
+                host = 'packages.example.org'
+                amendment = dict(host=host, action='allow')
+                params.update(approvalId=uid(), reason='Connect to ' + host,
+                              networkApprovalContext=dict(host=host, protocol='https'),
+                              proposedNetworkPolicyAmendments=[amendment],
+                              availableDecisions=['accept', 'acceptForSession',
+                                                  dict(applyNetworkPolicyAmendment=dict(network_policy_amendment=amendment)), 'cancel'])
     if cfg().get('unsupportedRequest'):
         if kind == 'input':
             params['questions'][0]['isSecret'] = True
@@ -292,9 +317,15 @@ def answer(frame):
     ok = (kind == 'input' and isinstance(choices, list) and len(choices) == 1 and
           ('expectedInput' not in cfg() or choices == [cfg()['expectedInput']]) and r == {'answers': {'choice': {'answers': choices}}} or
           kind == 'permissions' and r == {'permissions': perms, 'scope': 'turn'} or
-          kind in ('command', 'file') and r == {'decision': 'accept'})
-    if 'error' not in frame and not ok and r != ({'answers': {}} if kind == 'input' else
-            {'permissions': {}, 'scope': 'turn'} if kind == 'permissions' else {'decision': 'decline'}):
+          kind in ('command', 'file', 'network') and r == {'decision': 'accept'})
+    if kind == 'command' and cfg().get('sessionApproval') and r == {'decision': 'acceptForSession'}:
+        count('command-session', tid, turnid)
+        ok = True
+    deny = 'cancel' if kind == 'network' or kind == 'command' and (cfg().get('localDecisions') or cfg().get('sessionApproval') == 'host') else 'decline'
+    if 'error' in frame:
+        count(kind + '-rpc-error', tid, turnid)
+    elif not ok and r != ({'answers': {}} if kind == 'input' else
+            {'permissions': {}, 'scope': 'turn'} if kind == 'permissions' else {'decision': deny}):
         count('invalid-answer')
     count(kind + ('-accepted' if ok else '-denied'), tid, turnid)
     if turnid in turn_acks:

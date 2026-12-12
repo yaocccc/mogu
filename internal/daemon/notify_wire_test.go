@@ -184,6 +184,29 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	events.quiet(t)
 }
 
+func TestNotifyCodexSessionApproval(t *testing.T) {
+	for _, scope := range []string{"command", "host"} {
+		t.Run(scope, func(t *testing.T) {
+			e, events := notifyFixture(t)
+			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "sessionApproval": scope})
+			var o proto.SessionOpened
+			e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx}, &o)
+			m := e.w.snapshot(o.Session.Session).Meta
+			e.submit(m.Session, e.cx, "test", "hello", m.SelectionVersion, "accepted")
+			v := events.next(t, "approval.required")
+			require.That(t, v.Approval != nil && v.Approval.Type == "commandExecution" && len(v.Questions) == 0, v)
+			raw, _ := json.Marshal(v)
+			require.That(t, !strings.Contains(string(raw), "fixture action") && !strings.Contains(string(raw), "packages.example.org"), v)
+			view := e.w.until(m.Session, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
+			d := view.Meta.Dialogs[0]
+			require.That(t, d.Method == "select" && len(d.Options) == 3, d)
+			e.w.call("session.dialog", proto.DialogResponse{Session: m.Session, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: &d.Options[2]}, nil)
+			events.next(t, "turn.completed")
+			events.quiet(t)
+		})
+	}
+}
+
 func TestNotifyCodexTerminal(t *testing.T) {
 	for _, test := range []struct{ option, kind string }{{"failTurn", "turn.failed"}, {"holdTurn", "turn.cancelled"}} {
 		t.Run(test.kind, func(t *testing.T) {

@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -39,7 +40,7 @@ func decodeRequest(method string, raw json.RawMessage, p *params) bool {
 	if len(raw) > 64<<10 {
 		return false
 	}
-	fields := map[string]string{"item/commandExecution/requestApproval": "approvalId command commandActions cwd environmentId kind networkApprovalContext proposedExecpolicyAmendment proposedNetworkPolicyAmendments reason startedAtMs", "item/fileChange/requestApproval": "grantRoot reason startedAtMs", "item/permissions/requestApproval": "cwd environmentId permissions reason startedAtMs", "item/tool/requestUserInput": "autoResolutionMs isBlocking questions"}
+	fields := map[string]string{"item/commandExecution/requestApproval": "approvalId availableDecisions command commandActions cwd environmentId kind networkApprovalContext proposedExecpolicyAmendment proposedNetworkPolicyAmendments reason startedAtMs", "item/fileChange/requestApproval": "grantRoot reason startedAtMs", "item/permissions/requestApproval": "cwd environmentId permissions reason startedAtMs", "item/tool/requestUserInput": "autoResolutionMs isBlocking questions"}
 	known, ok := fields[method]
 	if !ok {
 		return false
@@ -54,11 +55,24 @@ func decodeRequest(method string, raw json.RawMessage, p *params) bool {
 			return false
 		}
 	}
+	// Native managed-network requests omit (or null) all command fields.
+	if raw := obj["networkApprovalContext"]; raw != nil && string(raw) != "null" {
+		for _, key := range []string{"command", "cwd", "commandActions", "proposedExecpolicyAmendment"} {
+			if field := obj[key]; field != nil && string(field) != "null" {
+				return false
+			}
+		}
+	}
 	if method == "item/tool/requestUserInput" {
 		return decodeStrict(raw, p)
 	}
 	return json.Unmarshal(raw, p) == nil
 }
+
+func (q question) canTrustSession() bool {
+	return q.method == "confirm" || q.method == "select" && q.deny != "" && len(q.options) == 3
+}
+
 func (b *binding) request(ev rpc.Event) bool {
 	var p params
 	id := rand.Text() // never expose/reuse the JSON-RPC request identifier
@@ -115,10 +129,10 @@ func (b *binding) request(ev rpc.Event) bool {
 		placeholder = q.form.Payload()
 	}
 	var approval string
-	if q.method == "confirm" {
+	if q.canTrustSession() {
 		approval = strings.TrimSuffix(strings.TrimPrefix(ev.Method, "item/"), "/requestApproval")
 	}
-	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, ApprovalType: approval, Reason: p.Reason, Title: q.title, Placeholder: placeholder, Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
+	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, CanTrustSession: q.canTrustSession(), ApprovalType: approval, Reason: p.Reason, Title: q.title, Placeholder: placeholder, Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
 }
 func (b *binding) resolved(nativeID json.RawMessage) bool {
 	b.mu.Lock()
@@ -143,6 +157,16 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	}
 	value, confirmed, cancelled := a.Value, a.Confirmed, a.Cancelled
 	q := d.q
+	// Writer trust never requests a native policy change or session grant.
+	// Use the same payload and scope checks as an explicit one-time answer.
+	invalidGrant := a.ApproveOnce && (!q.canTrustSession() || value != nil || confirmed != nil || cancelled)
+	if a.ApproveOnce && !invalidGrant {
+		if q.method == "confirm" {
+			confirmed = &a.ApproveOnce
+		} else {
+			value = &q.options[1] // commandApproval's one-time option
+		}
+	}
 	var result any
 	var invalid bool
 	switch q.method {
@@ -156,7 +180,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 			}
 			result = map[string]any{"permissions": p, "scope": "turn"}
 		} else {
-			dec := "decline"
+			dec := cmp.Or(q.deny, "decline")
 			if yes {
 				dec = "accept"
 			}
@@ -164,6 +188,24 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		}
 	case "input", "select":
 		invalid = confirmed != nil || cancelled != (value == nil)
+		if q.deny != "" {
+			// Only commandApproval constructs these server-side choices.
+			// A timeout or cancellation can only send the native denial.
+			decision := q.deny
+			if !invalid && !cancelled {
+				switch slices.Index(q.options, *value) {
+				case 0: // deny
+				case 1:
+					decision = "accept"
+				case 2:
+					decision = "acceptForSession"
+				default:
+					invalid = true
+				}
+			}
+			result = map[string]any{"decision": decision}
+			break
+		}
 		answers := map[string]any{}
 		if !invalid && !cancelled {
 			switch {
@@ -190,7 +232,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		defer b.mu.Unlock()
 		return !b.closed && b.dialogs[a.ID] == d && (cancelled || !b.unknown && b.active == d.turn && time.Now().Before(d.deadline) && (d.scope == nil || b.files[d.item] == d.scope))
 	}
-	if invalid {
+	if invalid || invalidGrant {
 		// Local validation precedes the write gate. Keep the occurrence
 		// actionable if the user can still supply a corrected answer.
 		if current() && d.req.Pending() {

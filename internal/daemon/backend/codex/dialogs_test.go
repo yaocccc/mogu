@@ -66,6 +66,12 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 				default:
 				}
 				a := keyFor(ev)
+				require.That(t, ev.Dialog.CanTrustSession == (nativeKind != "input"), ev.Dialog)
+				if nativeKind == "input" {
+					forged := a
+					forged.ApproveOnce = true
+					require.That(t, errors.Is(b.Answer(t.Context(), forged), driver.ErrAnswerNotWritten), "trusted a user question")
+				}
 				switch kind {
 				case "command":
 					require.That(t, strings.Contains(ev.Dialog.Message, r.cwd+"\nfixture action"), ev.Dialog)
@@ -131,6 +137,99 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 		}
 	}
 }
+
+// Codex 0.177 local requests: accept once, or deny with the offered cancel,
+// never with a JSON-RPC error.
+func TestLocalCommandDecisionsWire(t *testing.T) {
+	for _, kind := range []string{"command", "permissions"} {
+		for _, yes := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/%v", kind, yes), func(t *testing.T) {
+				r := setup(t)
+				r.config(t, fmt.Sprintf(`{"requests":[%q],"localDecisions":true}`, kind))
+				b := r.open(t, nil)
+				ev, ack := pending(t, b)
+				a := keyFor(ev)
+				a.Confirmed = &yes
+				require.NoError(t, b.Answer(t.Context(), a))
+				checkEnded(t, b, ev)
+				checkACK(t, ack)
+				turn := waitKind(t, b, driver.TurnEnded)
+				require.That(t, (turn.Text == "interrupted") != yes, turn)
+				action := "-denied"
+				if yes {
+					action = "-accepted"
+				}
+				if r.count(t, kind+action) != 1 || r.count(t, kind+"-rpc-error") != 0 || r.count(t, "invalid-answer") != 0 {
+					t.Fatal("incorrect native local decision")
+				}
+			})
+		}
+	}
+}
+
+func TestSessionApprovalWire(t *testing.T) {
+	for _, scope := range []string{"command", "host"} {
+		for choice, action := range []string{"deny", "once", "session", "cancel", "trusted"} {
+			t.Run(scope+"/"+action, func(t *testing.T) {
+				r := setup(t)
+				r.config(t, fmt.Sprintf(`{"requests":["command"],"approvalBeforeAck":true,"sessionApproval":%q}`, scope))
+				b := r.open(t, nil)
+				ev, ack := pending(t, b)
+				d := ev.Dialog
+				require.That(t, d.Method == "select" && d.CanTrustSession && d.ApprovalType == "commandExecution" && len(d.Options) == 3, d)
+				deny, detail := "Decline", r.cwd+"\nfixture action"
+				if scope == "host" {
+					deny, detail = "Cancel turn", "Host: packages.example.org\nProtocol: https"
+				}
+				require.That(t, strings.HasPrefix(d.Message, detail) && d.Options[0] == deny && d.Options[1] == "Allow once" && d.Options[2] == "Allow this "+scope+" for this session", d)
+				a := keyFor(ev)
+				stale := a
+				stale.Source.Epoch++
+				stale.Value = &d.Options[2]
+				require.That(t, errors.Is(b.Answer(t.Context(), stale), driver.ErrNotFound), "wrong epoch accepted")
+				yes, forged := true, "acceptForSession"
+				for _, bad := range []driver.Answer{{Confirmed: &yes}, {Value: &forged}, {Cancelled: true, Value: &d.Options[2]}, {ApproveOnce: true, Value: &d.Options[2]}, {}} {
+					bad.ID, bad.Source, bad.TurnID, bad.ItemID = a.ID, a.Source, a.TurnID, a.ItemID
+					require.That(t, errors.Is(b.Answer(t.Context(), bad), driver.ErrAnswerNotWritten), "invalid choice consumed approval")
+				}
+				switch action {
+				case "trusted":
+					a.ApproveOnce = true
+				case "cancel":
+					a.Cancelled = true
+				default:
+					a.Value = &d.Options[choice]
+				}
+				require.NoError(t, b.Answer(t.Context(), a))
+				checkEnded(t, b, ev)
+				checkACK(t, ack)
+				turn := waitKind(t, b, driver.TurnEnded)
+				granted := action == "session" || action == "once" || action == "trusted"
+				require.That(t, (turn.Text == "interrupted") != granted && (r.count(t, "command-session") == 1) == (action == "session"), turn)
+				require.That(t, r.count(t, "invalid-answer") == 0 && r.count(t, "command-rpc-error") == 0, "wrong native reply")
+				a.Cancelled, a.Value = false, &d.Options[2]
+				require.That(t, errors.Is(b.Answer(t.Context(), a), driver.ErrNotFound), "stale approval accepted")
+			})
+		}
+	}
+}
+
+func TestWriterTrustRejectsChangedFileScope(t *testing.T) {
+	r := setup(t)
+	r.config(t, `{"approvalBeforeAck":true,"requests":["file"]}`)
+	b := r.open(t, nil)
+	ev, ack := pending(t, b)
+	_, err := b.c.Call(t.Context(), "fixture/patch", map[string]string{"threadId": ev.Source.Key.ID, "itemId": ev.ItemID, "path": "replaced.txt"}, nil)
+	require.NoError(t, err)
+	a := keyFor(ev)
+	a.ApproveOnce = true
+	require.That(t, errors.Is(b.Answer(t.Context(), a), driver.ErrNotFound), "granted a changed file scope")
+	checkEnded(t, b, ev)
+	checkACK(t, ack)
+	waitKind(t, b, driver.TurnEnded)
+	require.That(t, r.count(t, "file-accepted") == 0 && r.count(t, "file-denied") == 1, "stale grant")
+}
+
 func TestNativeResponderExpiry(t *testing.T) {
 	r := setup(t)
 	r.config(t, `{"approvalBeforeAck":true,"requests":["input"],"answerTimeoutMs":150}`)

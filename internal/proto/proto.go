@@ -1,14 +1,15 @@
 // Package proto is the wire contract between the Mogu daemon (mogud) and
-// its clients (TUI today; web and Android later). It contains only data types
+// its clients, including the TUI and Web UI. It contains only data types
 // and names. It must not import daemon or client packages.
 //
 // # Transport
 //
 // One WebSocket per client at GET /ws, JSON text frames, one Frame per
-// message. Authentication happens at the HTTP upgrade with either an
-// "Authorization: Bearer <token>" header or a "?token=<token>" query
-// parameter; a missing or wrong token is rejected with HTTP 401. GET /healthz
-// is unauthenticated and returns {"ok":true,"protocol":N}.
+// message. TCP clients pair via /pair and present their device credential
+// at upgrade via Authorization: Bearer or the WebSocket subprotocols in
+// pairing.go. The daemon's private token works only on its Unix socket.
+// URL query tokens are rejected. GET /healthz is unauthenticated and
+// reports the protocol and authentication versions.
 //
 // # Frames
 //
@@ -32,7 +33,7 @@
 //
 // # State ownership
 //
-// The daemon owns Pi processes, session writer locks, the projected
+// The daemon owns backend processes, session writer locks, the projected
 // transcript, queues, pending extension dialogs, statuses and run statistics
 // of running sessions, and the project list. Clients own presentation state
 // (scroll position, folds, theme, layout), which sessions they have open,
@@ -79,9 +80,9 @@ const (
 	CodeConflict      = "conflict" // requested transcript revision is no longer current
 	CodeUnknownMethod = "unknown_method"
 	CodeNotFound      = "not_found" // unknown session handle, dialog or file
-	CodeBusy          = "busy"      // the session is running; retry with Force or abort first
+	CodeBusy          = "busy"      // the session is busy; only some methods support Force
 	CodeReadOnly      = "read_only" // another process owns the session writer lock
-	CodeBackend       = "backend"   // Pi rejected the command or failed
+	CodeBackend       = "backend"   // the backend rejected the command or failed
 	CodeUnknown       = "unknown"   // outcome unknown (timeout/EOF); never retried automatically
 	CodeInternal      = "internal"
 	CodeShuttingDown  = "shutting_down"
@@ -93,16 +94,16 @@ const (
 //
 // Ownership of state:
 //
-//   - The daemon owns running sessions: handles with a Pi instance. They are
+//   - The daemon owns running sessions: handles with a writer. They are
 //     shared, so every client attached to one sees the same Snapshot and
 //     patches. sessions.live lists exactly these.
 //   - Which sessions a client shows as open (its tabs), and unsent drafts of
 //     sessions that do not exist yet, are client state. The daemon does not
 //     track or broadcast them.
-//   - A handle without a Pi instance (cold) is only a read-only view of a
-//     session file. It exists while at least one connection is subscribed to
-//     it and is dropped afterwards; clients re-open by File when a handle is
-//     gone (CodeNotFound) or after reconnecting.
+//   - A cold handle presents native history without taking a writer lock.
+//     After CodeNotFound or reconnect, negotiate features again on a new
+//     connection and reopen by LogicalID. File is a fallback only for
+//     compatible Pi file sessions.
 //   - When the last subscriber leaves a running session with
 //     session.unsubscribe, an idle session is stopped once the daemon has
 //     confirmed it is idle; a busy one keeps running in the background and
@@ -114,7 +115,7 @@ const (
 	MethodSessionsHide         = "sessions.hide"
 	MethodSessionsRestore      = "sessions.restore"
 	MethodDaemonInfo           = "daemon.info"     // - -> DaemonInfo
-	MethodDaemonShutdown       = "daemon.shutdown" // - -> -   (graceful; stops every Pi instance)
+	MethodDaemonShutdown       = "daemon.shutdown" // - -> -   (graceful; stops all writers)
 
 	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
 	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
@@ -145,7 +146,7 @@ const (
 	MethodDashboardSubscribe   = "dashboard.subscribe"   // - -> view.Dashboard
 	MethodDashboardUnsubscribe = "dashboard.unsubscribe" // - -> -
 
-	// Fast is the Codex mode shared by clients of this daemon.
+	// Fast controls Pi's shared Fastmode extension. Native Codex uses SubmitParams.Speed.
 	MethodFastGet = "fast.get" // - -> FastState
 	MethodFastSet = "fast.set" // FastSetParams -> FastState
 
@@ -155,7 +156,7 @@ const (
 
 	MethodSessionNew         = "session.new"         // SessionNewParams -> SessionOpened
 	MethodSessionOpen        = "session.open"        // SessionOpenParams -> SessionOpened (idempotent per file)
-	MethodSessionClose       = "session.close"       // SessionCloseParams -> - (stops the Pi instance for every client)
+	MethodSessionClose       = "session.close"       // SessionCloseParams -> - (stops the writer for every client)
 	MethodSessionSubscribe   = "session.subscribe"   // SessionRef -> Snapshot
 	MethodSessionHistory     = "session.history"     // SessionHistoryParams -> SessionHistoryPage
 	MethodSessionItemChunk   = "session.itemChunk"   // SessionItemChunkParams -> SessionItemChunk
@@ -241,19 +242,19 @@ type DaemonInfo struct {
 	Now int64 `json:"now"`
 }
 
-// Phase is the lifecycle of the Pi instance behind a handle.
+// Phase is the lifecycle of the backend writer behind a handle.
 type Phase string
 
 const (
-	// PhaseCold: transcript loaded from disk, no Pi process, no writer lock.
-	// Any write-like method starts Pi on demand.
+	// PhaseCold: native history loaded without a writer lock.
+	// A backend may use a separate metadata process for reads.
 	PhaseCold     Phase = "cold"
 	PhaseStarting Phase = "starting"
-	// PhaseLive: a Pi process owned by the daemon holds the writer lock.
+	// PhaseLive: the daemon holds the session writer lock.
 	PhaseLive     Phase = "live"
 	PhaseStopping Phase = "stopping"
-	// PhaseFailed: Pi failed to start or exited unexpectedly; SessionInfo.Error
-	// explains. The next write-like method retries from disk.
+	// PhaseFailed: the writer failed to start or exited unexpectedly.
+	// See SessionInfo.Error. Never replay an input with an unknown outcome.
 	PhaseFailed Phase = "failed"
 )
 
@@ -353,6 +354,10 @@ type QueuedPreview struct {
 // only negotiated subscribers see the dialog; answers must echo its epoch
 // and opaque id. The first valid answer claims this occurrence.
 type Dialog struct {
+	// CanTrustSession offers to approve all pending and future supported
+	// approvals on this live writer, including other clients' turns.
+	CanTrustSession bool `json:"canTrustSession,omitempty"`
+
 	BindingEpoch uint64   `json:"bindingEpoch,omitempty"`
 	ID           string   `json:"id"`
 	Method       string   `json:"method"` // select | confirm | input | editor
@@ -597,10 +602,9 @@ type FSFilesResult struct {
 	Fuzzy bool `json:"fuzzy,omitempty"`
 }
 
-// SessionNewParams creates a session and starts its Pi instance. Clients keep
-// a new session as a local draft and call this only when the user sends the
-// first message, so nothing is created for a draft that is never used. On
-// failure the method returns an error and no handle is left behind.
+// SessionNewParams creates a native session. Clients keep a draft locally
+// until the first send. If routed creation has an uncertain outcome, query
+// operations.get with the original CreationID before taking further action.
 type SessionNewParams struct {
 	CreationID string `json:"creationId,omitempty"`
 	RouteID    string `json:"routeId,omitempty"`
@@ -623,7 +627,7 @@ type SessionOpened struct {
 
 type SessionCloseParams struct {
 	Session string `json:"session"`
-	// Force stops a busy Pi instance; without it a busy handle returns CodeBusy.
+	// Force stops a busy writer; without it a busy handle returns CodeBusy.
 	Force bool `json:"force,omitempty"`
 	// BindingEpoch is optional: the writer generation the client showed. A
 	// forced close whose generation is no longer current stops nothing and
@@ -824,6 +828,9 @@ type CommandsResult struct {
 // Cancelled is meaningful, by dialog method: select/input/editor use Value,
 // confirm uses Confirmed, any dialog may be Cancelled.
 type DialogResponse struct {
+	// TrustSession is an alternative to value, confirmed and cancelled.
+	// Only valid for a pending dialog advertising CanTrustSession.
+	TrustSession bool    `json:"trustSession,omitempty"`
 	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
 	Session      string  `json:"session"`
 	Dialog       string  `json:"dialog"`
@@ -878,7 +885,7 @@ const (
 	// across daemon restarts; it is used only over the local socket.
 	TokenFile = "token"
 	// DaemonConfigFile is the optional daemon configuration in the state
-	// directory: listen addresses and the addresses "mogud --pair" shares.
+	// directory for listeners, pairing links, backends, handoff and notifications.
 	DaemonConfigFile = "mogud.json"
 	EnvStateDir      = "MOGU_STATE_DIR"
 	EnvURL           = "MOGU_URL"   // client: daemon WebSocket URL, overrides discovery

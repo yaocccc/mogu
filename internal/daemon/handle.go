@@ -283,6 +283,13 @@ func (h *handle) nextAlarm() time.Time {
 			consider(time.UnixMilli(d.Created + int64(d.TimeoutMS)))
 		}
 	}
+	// Approvals racing a trust reply are not in h.dialogs yet, but their
+	// original deadlines still apply while the reply is in flight.
+	for _, r := range h.routes.dialogs {
+		if r.waiting && r.view.TimeoutMS > 0 {
+			consider(time.UnixMilli(r.view.Created + int64(r.view.TimeoutMS)))
+		}
+	}
 	if h.idleCandidate() || (h.s.cfg.IdleTimeout > 0 && h.neutralIdleCandidate()) {
 		consider(h.last.Add(h.s.cfg.IdleTimeout))
 	}

@@ -274,6 +274,7 @@ export interface SessionMeta extends SessionInfo {
 }
 
 export interface Dialog {
+  canTrustSession?: boolean
   bindingEpoch?: number
   id: string
   method: 'select' | 'confirm' | 'input' | 'editor' | string
@@ -646,6 +647,7 @@ export interface CommandsResult {
 }
 
 export interface DialogResponse extends SessionHandle {
+  trustSession?: boolean
   bindingEpoch?: number
   dialog: string
   value?: string

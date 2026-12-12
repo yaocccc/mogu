@@ -93,7 +93,7 @@ Each request contains one JSON object. See [event.go](../internal/daemon/notify/
 
 Optional fields are left out when the backend cannot provide them; Mogu does not fill in guesses. Text fields are kept whole where possible; very long values are cut with an ellipsis so that one event stays bounded (roughly 32 KiB per text field, 256 KiB per request). If the payload still exceeds the limit after clipping, trailing questions may be omitted. Use a connected client to review the full request.
 
-The daemon excludes thinking text, tool payloads and results, authentication headers, system prompts and the history prefix added during handoff. Codex approvals use the reason when available, not the full command. A missing `multiSelect` means false.
+The daemon excludes thinking text, tool payloads and results, authentication headers, system prompts and the history prefix added during handoff. For Codex confirmation dialogs, the description uses the supplied reason when available. For multiple-choice approvals, the daemon leaves it empty because the reason could include a command or host. A missing `multiSelect` means false.
 
 ### Compatibility
 
@@ -113,7 +113,7 @@ When events are raised:
 
 - A turn event is sent once, after the whole turn has settled, not for each tool call, internal model step, automatic retry or steering message. Worker subtasks are part of the main agent's turn and produce no notification of their own.
 - A result that cannot be confirmed (for example the backend exits unexpectedly) does not generate a terminal notification.
-- `input.required` and `approval.required` are sent once for each real request. Settings dialogs and internal UI interactions do not notify. Several clients, reconnects and reopening a session do not repeat events.
+- `input.required` and `approval.required` are sent once when a request needs a manual answer. Approvals handled automatically under [session trust](protocol.md#5-answer-dialogs), settings dialogs and internal UI interactions do not notify. Several clients, reconnects and reopening a session do not repeat events.
 
 ### turn.completed
 

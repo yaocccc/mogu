@@ -91,6 +91,9 @@ func (m *Model) answerValue(session, id, v string) tea.Cmd {
 	return m.answer(session, id, proto.DialogResponse{Value: &v})
 }
 
+// trustChoice marks the explicit whole-writer grant; it never carries a value.
+type trustChoice struct{}
+
 func (m *Model) answerCancel(session, id string) tea.Cmd {
 	return m.answer(session, id, proto.DialogResponse{Cancelled: true})
 }
@@ -136,6 +139,20 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 		p.submit = func(m *Model, text string) tea.Cmd { return m.answerValue(session, d.ID, text) }
 	}
 	p.message = d.Message
+	if d.CanTrustSession && (d.Method == "select" || d.Method == "confirm") {
+		// Last, never default and without a shortcut: a deliberate choice only.
+		p.options = append(p.options, option{label: m.tr("Trust this session", "信任(本会话)"), data: trustChoice{}})
+		choose := p.choose
+		p.choose = func(m *Model, o option) tea.Cmd {
+			if _, ok := o.data.(trustChoice); ok {
+				return m.answer(session, d.ID, proto.DialogResponse{TrustSession: true})
+			}
+			return choose(m, o)
+		}
+		note := m.tr("Trust approves all pending and future commands, network access, file changes and permissions for all clients until this session stops.",
+			"信任将自动批准所有客户端待处理和后续的命令、网络访问、文件修改及权限请求，直到本会话停止。")
+		p.message = strings.TrimSpace(p.message + "\n" + note)
+	}
 	p.session, p.dialog, p.tag = session, d.ID, "dialog"
 	p.deadline = m.dialogDeadline(d)
 	p.cancel = func(m *Model) tea.Cmd { return m.answerCancel(session, d.ID) }

@@ -35,6 +35,9 @@ const shown = computed(() => {
 })
 
 const submit = () => reply({ value: draft.value })
+/** Offered by the daemon for supported approvals only; never a shortcut or the default. */
+const trustable = computed(() => props.dialog.canTrustSession === true && (method.value === 'confirm' || method.value === 'select'))
+const trust = () => reply({ trustSession: true })
 function choose(i: number) {
   const o = shown.value[i]
   if (o) reply({ value: o.label })
@@ -114,6 +117,10 @@ function takeFocus() {
       </div>
     </template>
 
+    <p v-if="trustable" class="mt-3 text-meta text-dim" data-testid="dialog-trust-note">
+      {{ t('Trust approves all pending and future commands, network access, file changes and permissions for all clients until this session stops.', '信任将自动批准所有客户端待处理和后续的命令、网络访问、文件修改及权限请求，直到本会话停止。') }}
+    </p>
+
     <input
       v-else-if="method === 'input'"
       v-model="draft.value"
@@ -137,6 +144,7 @@ function takeFocus() {
 
     <template #footer>
       <span v-if="!dialog.timeoutMs" class="mr-auto hidden min-w-0 truncate text-meta text-dim sm:inline">{{ t('You can answer later; the session waits.', '可以稍后回答，会话会一直等待。') }}</span>
+      <Button v-if="trustable" variant="danger" data-testid="dialog-trust" @click="trust">{{ t('Trust this session', '信任(本会话)') }}</Button>
       <template v-if="method === 'confirm'">
         <Button data-testid="dialog-no" @click="reply({ confirmed: false })">{{ t('No', '否') }}</Button>
         <Button variant="primary" data-testid="dialog-yes" @click="reply({ confirmed: true })">{{ t('Yes', '是') }}</Button>

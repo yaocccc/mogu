@@ -285,6 +285,7 @@ daemon 有 Pi agent 目录时默认启用。仅配置原生 Codex 时不查询�
 - **思考档位**：切换模型或新建草稿时，优先恢复该后端、该模型上次手动选择的档位。没有记录或档位已不支持时，依次尝试 `high`、`medium`、`xhigh`，都不支持则不指定。TUI 和 WebUI 按 daemon 分开记忆，分别保存在 `tui.json` 和浏览器本地存储中。
 - 活跃列表可从其他项目单独补查标题。打开历史会话时会显示原生记录中的模型和思考档位。已有的模型选择优先。未选择过模型时，只有原后端、提供方、模型及已记录的思考档位都能匹配，才会在首次发送时沿用该路由。否则请在模型面板手动选择。
 - **原生 Codex 速度**在模型面板选择。可用档位由当前模型报告，`auto` 沿用当前 Codex 线程的速度设置，`normal` 使用标准速度。`/fast` 和 `/ultrafast` 切换相应档位，再次输入同一命令恢复标准速度。与思考档位一样，选择按 daemon、后端实例、提供方和模型分别记忆，TUI 存在 `tui.json`，WebUI 存在浏览器本地存储，互不共享。客户端重启、重新打开会话或新建会话后仍然生效，但只作用于新轮次，不影响转向和追加消息。`normal` 也会作为明确选择保存。选择 `auto` 会清除记录，重新沿用线程设置。模型已不支持的已存档位会被忽略。
+- **Codex 审批**除拒绝和允许一次外，可能提供「信任(本会话)」。无论从哪类审批选择信任，都会批准当前请求，并自动批准本会话中所有客户端尚未答复和后续发起的命令、网络访问、文件修改及权限请求。普通提问仍需手动回答。信任在会话停止或 daemon 重启后失效，不写入项目设置。
 - **Codex 异步提问**在对话区显示，支持选择或自由填写。提交答案会向同一模型发送输入，取消则关闭问题。
 - **Pi Fastmode**：`openai-codex` 可选 `normal`、`fast`、`ultrafast`。在同一 Pi 后端切换模型时，TUI 仍显示该 Pi 的实际档位。运行中的 Pi 需要 `codex-fast` 与 `pi-ui` 扩展支持，不支持时隐藏该行。草稿或从原生 Codex 切回 Pi 时，TUI 显示 daemon 的期望档位；若有多个 Pi 后端都提供 `openai-codex`，无法确认设置归属时则隐藏。页脚跟随实际档位显示倍率，`normal` 不加后缀；`ultrafast` 的实际服务档位取决于扩展和模型。该设置由同一 daemon 的所有客户端共享；没有可用 Pi 时只记在 daemon 内存中，不会为此启动 Pi，下一次由支持的 Pi 保存。并发保存可能返回 `busy`。
 - 修改 Pi 设置后，重新打开 TUI 或 Web 的模型面板即可刷新路由列表。Pi 尚未启动时，Mogu 根据本地目录（`models-store.json` 和 `models.json`）及设置中明确指定的 `defaultProvider` 和 `defaultModel` 预览模型，并按 `enabledModels` 筛选。重启 `mogud` 不会更新 Pi 的本地目录。实际可用模型由运行中的 Pi 确认。若新草稿没有可用的默认路由，请手动选择后端和模型。
@@ -449,6 +450,7 @@ TUI 只在明确未写入时才自动把输入放回编辑框。回执为 `unkno
 | 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 额外返回工作区行数） |
 | 原生 Codex 速度 | `routes[].speeds`、`session.submit.speed` |
+| [Codex 审批](protocol.zh-CN.md#5-回答对话框) | `session.dialog`，仅在对话框声明 `canTrustSession` 时可选择 `trustSession` |
 | Pi Fastmode | `fast.get`、`fast.set`（daemon 期望档位；会话实际档位见 `SessionMeta.fast`） |
 | Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |
 | 套餐额度 | `usage.plans`（daemon 主机的额度列表，无需会话） |

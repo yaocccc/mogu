@@ -27,9 +27,12 @@ func (h *handle) notifyDialog(d *proto.Dialog, approval, reason string) {
 		e.Questions = form.Questions
 	case strings.HasPrefix(d.Title, "pi-goui:"):
 		return // settings and internal extension UI
-	case d.Method == "confirm" && (approval != "" || h.routes.notice != nil):
+	case d.Method == "confirm" && (approval != "" || h.routes.notice != nil), d.Method == "select" && approval != "":
 		e.Event = "approval.required"
-		if approval == "" {
+		if d.Method == "select" {
+			// The native reason may itself name the host or command.
+			reason = ""
+		} else if approval == "" {
 			approval, reason = "confirm", d.Message
 		}
 		// A native approval's message can be the entire shell command,

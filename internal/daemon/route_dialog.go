@@ -18,10 +18,20 @@ import (
 // Only the actor mutates occurrences. The random public id is never used as a
 // native request id; it also separates reconnect/reopen and retry generations.
 type routeDialog struct {
+	writer           *execution.Session
+	key              driver.Answer // immutable identity only
+	view             proto.Dialog
+	approval, reason string
+	claimed, waiting bool
+	notified         bool // approval webhook already sent for this occurrence
+}
+
+// A native resolution may precede the responder callback. Track explicit
+// trust attempts independently of the lifetime of the initiating dialogs.
+type routeTrust struct {
 	writer  *execution.Session
-	key     driver.Answer // immutable identity only
-	view    proto.Dialog
-	claimed bool
+	pending int
+	granted bool
 }
 
 func dialogText(s string) bool {
@@ -78,14 +88,70 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 	if h.routes.dialogs == nil {
 		h.routes.dialogs = make(map[string]*routeDialog)
 	}
-	r := &routeDialog{writer: w, key: key, view: proto.Dialog{BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message, Options: slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill, TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli()}}
-	h.showRouteDialog(r)
-	h.notifyDialog(&r.view, d.ApprovalType, d.Reason)
-}
-func (h *handle) showRouteDialog(r *routeDialog) {
-	r.claimed = false
-	r.view.ID = rand.Text()
+	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, view: proto.Dialog{
+		ID: rand.Text(), BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message,
+		CanTrustSession: d.CanTrustSession && (d.Method == "confirm" || d.Method == "select"),
+		Options:         slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill,
+		TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli(),
+	}}
 	h.routes.dialogs[r.view.ID] = r
+	h.dispatchRouteDialog(r)
+}
+
+func (h *handle) dispatchRouteDialog(r *routeDialog) {
+	if t := h.routes.trust; r.view.CanTrustSession && t != nil && t.writer == r.writer {
+		if !t.granted {
+			// This request raced the reply. Keep it subject to withdrawal
+			// and expiry, but neither grant nor notify before the outcome.
+			r.waiting = true
+			return
+		}
+		a := r.key
+		a.ApproveOnce = true
+		h.submitRouteAnswer(r, a, nil)
+		return
+	}
+	h.showRouteDialog(r)
+	r.notified = true
+	h.notifyDialog(&r.view, r.approval, r.reason)
+}
+
+func (h *handle) finishRouteTrust(t *routeTrust, success bool) {
+	if h.routes.trust != t || h.routes.writer != t.writer {
+		return // dropped or replaced while the answer was in flight
+	}
+	t.pending--
+	if t.granted || !success && t.pending > 0 {
+		return
+	}
+	t.granted = success
+	if !success {
+		h.routes.trust = nil
+	}
+	h.expireRouteDialogs(time.Now())
+	hidden := false
+	for _, r := range h.routes.dialogs {
+		if r.writer != t.writer {
+			continue
+		}
+		switch {
+		case r.waiting:
+			r.waiting = false
+			h.dispatchRouteDialog(r)
+		case success && r.view.CanTrustSession && !r.claimed:
+			// Trust covers approvals already on screen, whatever their
+			// type. Claimed ones (including refusals) keep their answer.
+			h.hideRouteDialog(r.view.ID)
+			hidden = true
+			h.dispatchRouteDialog(r)
+		}
+	}
+	if hidden {
+		h.publish()
+	}
+}
+
+func (h *handle) showRouteDialog(r *routeDialog) {
 	h.dialogs = append(h.dialogs, r.view)
 	h.notifySubmitter(h.routes.sending)
 	h.publish()
@@ -107,6 +173,9 @@ func (h *handle) removeRouteDialog(id string) {
 	h.hideRouteDialog(id)
 }
 func (h *handle) dropRouteDialogs(w *execution.Session) {
+	if t := h.routes.trust; t != nil && t.writer == w {
+		h.routes.trust = nil
+	}
 	changed := false
 	if w != nil && len(h.routes.questions) > 0 && h.routes.questions[0].source == w.Source() {
 		h.routes.questions = nil
@@ -163,13 +232,19 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 		reply(logicalUnavailable("stale_binding"))
 		return
 	}
-	if r.claimed || r.expired(time.Now()) {
+	if r.claimed || r.waiting || r.expired(time.Now()) {
 		h.expireRouteDialogs(time.Now())
 		reply(problem(proto.CodeNotFound, "dialog no longer pending"))
 		return
 	}
 	a := r.key
 	switch {
+	case v.TrustSession:
+		if !r.view.CanTrustSession || v.Cancelled || v.Confirmed != nil || v.Value != nil {
+			reply(problem(proto.CodeBadRequest, "invalid trust response"))
+			return
+		}
+		a.ApproveOnce = true
 	case v.Cancelled && v.Confirmed == nil && v.Value == nil:
 		a.Cancelled = true
 	case !v.Cancelled && v.Confirmed != nil && v.Value == nil && r.view.Method == "confirm":
@@ -180,11 +255,32 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 		reply(problem(proto.CodeBadRequest, "invalid dialog response"))
 		return
 	}
-	r.claimed = true
 	h.hideRouteDialog(v.Dialog)
 	h.publish()
+	h.submitRouteAnswer(r, a, reply)
+}
+
+// Both manual and trusted replies pass through the identical native gate.
+// A nil reply marks an automatic answer with no client RPC to complete.
+func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(error)) {
+	r.claimed = true
+	id := r.view.ID
+	automatic := reply == nil
+	var attempt *routeTrust
+	if automatic {
+		reply = func(error) {}
+	} else if a.ApproveOnce {
+		if h.routes.trust == nil || h.routes.trust.writer != r.writer {
+			h.routes.trust = &routeTrust{writer: r.writer}
+		}
+		attempt = h.routes.trust
+		attempt.pending++
+	}
 	h.invokeRouteAnswer(r.writer, a, func(err error) {
-		pending := h.routes.dialogs[v.Dialog] == r && h.routes.writer == r.writer
+		if attempt != nil {
+			h.finishRouteTrust(attempt, err == nil)
+		}
+		pending := h.routes.dialogs[id] == r && h.routes.writer == r.writer
 		unknown := errors.Is(err, driver.ErrDeliveryUnknown)
 		notWritten := !unknown && errors.Is(err, driver.ErrAnswerNotWritten)
 		expired := r.expired(time.Now())
@@ -193,14 +289,21 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 		// still hold the native tool. Keep it busy until exact withdrawal or
 		// writer loss; a turn-level notification is not request resolution.
 		if pending && (err == nil || notWritten || ended) {
-			delete(h.routes.dialogs, v.Dialog)
+			delete(h.routes.dialogs, id)
 			if !notWritten {
 				h.publish()
 			}
 		}
 		switch {
 		case pending && notWritten && !expired:
+			r.claimed = false
+			r.view.ID = rand.Text()
+			h.routes.dialogs[r.view.ID] = r
 			h.showRouteDialog(r)
+			if automatic && !r.notified {
+				r.notified = true
+				h.notifyDialog(&r.view, r.approval, r.reason)
+			}
 			reply(logicalUnavailable("answer_not_written"))
 		case err == nil:
 			reply(nil)

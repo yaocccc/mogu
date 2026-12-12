@@ -238,6 +238,10 @@ The browser negotiates `modelRoutesV1` on each connection when available.
   The browser remembers the choice per daemon, backend instance, provider
   and model. It applies only to `next` when the route still offers that speed.
   Choose `auto` to clear the preference and inherit backend settings.
+- **Codex approvals.** When offered, **Trust this session** approves all
+  pending and future supported requests from every client on this running
+  session. It covers commands, network access, file changes and permissions.
+  Ordinary questions still need an answer. Trust ends when the session stops.
 - **While running.** Enter uses the advertised intents. Without them it steers
   only a matching pure Pi file session without a queued next turn. Otherwise
   it requests **Next**. On a matching route the Steer button requests steering
@@ -593,6 +597,7 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 - **刷新页面。** 支持逻辑会话时，按 daemon 和 `logicalId` 恢复「活跃」列表，兼容的旧 Pi 会话可按文件重开。后台批量查标题，完整查询确认记录已消失时才移除对应空闲行，并保留草稿。查询失败、分页不完整或输入未决时保留该行。无文件的逻辑会话或有待查交接收据的视图可自动重开，其余情况从新会话开始。
 - **草稿与发送。** 每个会话和每个项目的新会话都有独立草稿，首次发送才创建会话。输入 `/` 查命令，`@` 模糊补全项目文件，文件名优先。粘贴、拖放或选择图片可附加 PNG、JPEG、GIF、WebP，合计最多 8 MiB。图片只留在当前页面内存。按 Enter 发送，忙时按能力插话或排队，Shift+Enter 或 Ctrl+J 换行，Esc 关闭浮层或中止，Alt+↑ 取回队列消息。
 - **模型与速度。** `/model` 中用 Tab 或 Shift+Tab 切换后端筛选，↑↓ 与 Enter 选模，←→ 调整思考档位。原生 Codex 可用 `/fast`、`/ultrafast` 切换速度。浏览器按 daemon、后端实例、提供方和模型记住思考档位与速度。速度仅在路由仍支持该档位时对 `next` 生效。选择 `auto` 清除速度偏好，沿用后端设置。Pi Fastmode 由扩展提供。
+- **Codex 审批。** 选择「信任(本会话)」后，同一运行中会话的所有客户端待处理和后续发起的命令、网络访问、文件修改及权限审批都会自动通过。普通提问仍需手动回答。会话停止后信任失效。
 - **跨实例发送。** 支持 `nativeHandoff` 时，选模只影响本视图。同实例继续原会话，跨实例或切回时新建会话，只有发起视图跟随。目标首条消息包含公开对话节选与本次请求，可能包含代码和敏感内容。历史图片、工具输出和内部推理不复制。运行中切换目标后输入会排队，派发前可撤销。审批与停止针对实际目标。
 - **结果不明。** 按原操作 ID 查询回执。查不到时可「取回输入，不发送」，先核对原生历史。确认知悉仅结束等待。同步失败可点「重新同步」。参见[恢复步骤](../docs/guide.zh-CN.md#消息结束后仍提示写入被阻止怎么办)。
 - **隐藏与删除。** 隐藏会保留原生历史与草稿，从恢复列表的「已隐藏」可还原。永久删除会清除草稿，删除 Codex 或旧版混合会话时一次确认涵盖全部原生成员和 Codex 派生子线程。只有按文件删除才提供强制删除。

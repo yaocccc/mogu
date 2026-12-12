@@ -41,6 +41,7 @@ type routeState struct {
 	timelineVersion                            uint64
 	activity                                   uint64                  // event fence for an in-progress live seal
 	dialogs                                    map[string]*routeDialog // public token -> exact native occurrence
+	trust                                      *routeTrust             // live writer only, never persisted
 	declining                                  int                     // bounded fallback native cancellations
 	tail, readNext                             string
 	stableN                                    int

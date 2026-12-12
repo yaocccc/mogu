@@ -334,6 +334,10 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 // response is written, so a concurrent answer gets not_found.
 func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 	if i := h.asyncIndex(v.Dialog); i >= 0 {
+		if v.TrustSession {
+			p.reply(id, nil, problem(proto.CodeBadRequest, "trust not offered"))
+			return
+		}
 		h.answerAsync(p, id, v, i)
 		return
 	}
@@ -344,6 +348,10 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 	i := slices.IndexFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == v.Dialog })
 	if h.client == nil || i < 0 {
 		p.reply(id, nil, problem(proto.CodeNotFound, "dialog no longer pending"))
+		return
+	}
+	if v.TrustSession {
+		p.reply(id, nil, problem(proto.CodeBadRequest, "trust not offered"))
 		return
 	}
 	d := h.dialogs[i]

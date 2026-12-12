@@ -63,6 +63,49 @@ func TestExtensionDialogAnswers(t *testing.T) {
 	}
 }
 
+func TestDialogTrustSession(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "a")
+	now := time.Now().UnixMilli()
+	trusted := func(r proto.DialogResponse) bool {
+		return r.TrustSession && r.Value == nil && r.Confirmed == nil && !r.Cancelled && r.BindingEpoch != nil && *r.BindingEpoch == 7
+	}
+	cases := []struct {
+		dialog proto.Dialog
+		keys   []tea.KeyPressMsg
+		check  func(proto.DialogResponse) bool
+	}{
+		// Default stays on refusal.
+		{proto.Dialog{ID: "c0", Method: "confirm", Title: "Run?", CanTrustSession: true, BindingEpoch: 7, Created: now},
+			[]tea.KeyPressMsg{key(tea.KeyEnter)},
+			func(r proto.DialogResponse) bool { return r.Confirmed != nil && !*r.Confirmed && !r.TrustSession }},
+		{proto.Dialog{ID: "c1", Method: "confirm", Title: "Run?", CanTrustSession: true, BindingEpoch: 7, Created: now},
+			[]tea.KeyPressMsg{key('y')},
+			func(r proto.DialogResponse) bool { return r.Confirmed != nil && *r.Confirmed && !r.TrustSession }},
+		{proto.Dialog{ID: "c2", Method: "confirm", Title: "Run?", CanTrustSession: true, BindingEpoch: 7, Created: now},
+			[]tea.KeyPressMsg{key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter)}, trusted},
+		{proto.Dialog{ID: "s0", Method: "select", Title: "Net?", Options: []string{"Decline", "Allow once"}, CanTrustSession: true, BindingEpoch: 7, Created: now},
+			[]tea.KeyPressMsg{key(tea.KeyEnter)},
+			func(r proto.DialogResponse) bool { return r.Value != nil && *r.Value == "Decline" && !r.TrustSession }},
+		{proto.Dialog{ID: "s1", Method: "select", Title: "Net?", Options: []string{"Decline", "Allow once"}, CanTrustSession: true, BindingEpoch: 7, Created: now},
+			[]tea.KeyPressMsg{key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter)}, trusted},
+	}
+	for _, c := range cases {
+		withDialogs(t, m, "a", c.dialog)
+		mustContain(t, m, "信任(本会话)", "自动批准")
+		press(t, m, c.keys...)
+		var r proto.DialogResponse
+		expect(t, d, proto.MethodSessionDialog, &r)
+		require.That(t, r.Session == "a" && r.Dialog == c.dialog.ID && c.check(r), c.dialog.ID, r)
+		withDialogs(t, m, "a")
+	}
+	// Not advertised: no trust action.
+	withDialogs(t, m, "a", proto.Dialog{ID: "n", Method: "confirm", Title: "Plain", Created: now})
+	require.That(t, len(m.cur.ask.options) == 2, m.cur.ask.options)
+	withDialogs(t, m, "a", proto.Dialog{ID: "i", Method: "input", Title: "Name", CanTrustSession: true, Created: now})
+	require.That(t, len(m.cur.ask.options) == 0, m.cur.ask.options)
+}
+
 func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")

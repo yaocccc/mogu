@@ -253,6 +253,8 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 
 原生后端请求须先协商 `logicalSessionsV1` 与 `modelRoutesV1` 并订阅会话。回答须显式给出选项，同时回传所见的 `bindingEpoch` 和不透明对话框 ID；它们不是原生 RPC ID。仅订阅历史的客户端不会收到原生动作、权限范围或答复令牌。断线重连后以新订阅的快照为准，不重放旧答案。撤销、超时或换代后的请求不能批准。仅当能证明答复未写出且请求仍待答时，才用新 ID 再次展示。收到 `unknown` 不得重试。路由 Pi 的错误只暴露固定分类，应答及 `session.notify` 不含原生错误原文。
 
+受支持的原生 Codex 审批（`confirm` 或 `select`）可能带 `canTrustSession:true`。客户端此时另提供非默认的「信任(本会话)」操作，发送 `trustSession:true` 及会话、对话框和 `bindingEpoch`，不带 `value`、`confirmed` 或 `cancelled`。对未声明该字段的对话框（包括普通输入和提问）daemon 一律拒绝。当前请求的一次性批准成功后，daemon 自动批准同一活动 writer 上已在等待答复和后续到达的所有有效审批（命令、网络、文件修改和权限），不区分发起客户端或首次信任的操作类型。已有人答复、已撤回或已过期的请求不会再次提交。它不同于原生的窄范围选项，例如“本会话允许该命令”。信任只保存在内存中，writer 释放或 daemon 重启后失效；仅客户端重连不会撤销。不写入持久策略或项目配置。
+
 Codex 的异步问题以 `input` 对话框展示，标题为 `pi-goui:ask-question:v1`。`placeholder` 包含 JSON 编码的 `questions`，每题含 `question` 和可选的 `options`。用 `session.dialog` 回传答案，例如 `value` 为 JSON 字符串 `{"answers":[{"completed":true,"answers":["A"]}],"cancelled":false}`。按原顺序每题提交一个答案。取消用 `cancelled:true`。异步助手消息的显式回答会成为用户输入，当前轮运行时转向该轮，已结束时开启下一轮。取消不会发送输入。
 
 ### 6. 离开
