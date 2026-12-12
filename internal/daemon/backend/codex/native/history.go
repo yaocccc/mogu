@@ -107,7 +107,7 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 			}
 			i := wireItem{Type: tag.Type, ID: tag.ID}
 			switch i.Type {
-			case "userMessage", "agentMessage", "plan", "reasoning", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "functionCallOutput", "webSearch":
+			case "userMessage", "agentMessage", "plan", "reasoning", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "functionCallOutput", "webSearch", "collabAgentToolCall":
 				if json.Unmarshal(raw, &i) != nil {
 					return nil, driver.ErrHistory
 				}

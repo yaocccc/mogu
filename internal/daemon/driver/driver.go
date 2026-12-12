@@ -5,6 +5,7 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -141,6 +142,7 @@ const (
 type DisplayUpdate struct {
 	Questions                    Questions // optional nonblocking questions carried by a live assistant item
 	ToolName, Command, Model     string
+	Arguments, Details           json.RawMessage // projected tool fields only, never a native envelope
 	Finished, Failed             bool
 	ContextTokens, ContextWindow *int
 	InputTokens, OutputTokens    *int

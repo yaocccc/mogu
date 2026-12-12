@@ -24,6 +24,7 @@ type notification struct {
 	RequestID                       json.RawMessage
 	Turn                            struct{ ID, Status string }
 	Item                            struct {
+		native.CollabFields
 		Type, ID, Text, Command, Status, Tool, Server string
 		Delivery, Phase                               string
 		Questions                                     []struct {
@@ -241,6 +242,9 @@ func (b *binding) event(ev rpc.Event) bool {
 				Questions: questions,
 				Finished:  !started && p.Item.Delivery != "async" && (p.Item.Phase == "" || p.Item.Phase == "final_answer"),
 			}
+		case "collabAgentToolCall":
+			e.Kind = driver.ToolUpdated
+			e.Display = p.Item.WorkerDisplay(p.Item.Tool, p.Item.Status, started)
 		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
 			if p.Item.Type == "fileChange" {
 				var scope *fileScope
@@ -368,7 +372,7 @@ func (b *binding) event(ev rpc.Event) bool {
 	}
 	if e.Display != nil && cursor != "" && (e.Kind == driver.MessageUpdated || e.Kind == driver.ToolUpdated || e.Kind == driver.UserUpdated) {
 		v := b.items[cursor]
-		size := len(e.Text)
+		size := len(e.Text) + len(e.Display.Arguments) + len(e.Display.Details)
 		for _, im := range e.Display.Images {
 			size += len(im.Data)
 		}

@@ -44,6 +44,27 @@ func TestCodexContextBeforeReply(t *testing.T) {
 	require.That(t, cold.ContextTokens != nil && *cold.ContextTokens == used, "missing verified reading")
 }
 
+func TestCodexWorkerStream(t *testing.T) {
+	h := codexDisplayHandle(t)
+	w := h.routes.writer
+	h.routes.sending = nil
+	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
+	for _, status := range []string{"running", "completed"} {
+		done := status == "completed"
+		details := `{"kind":"worker-ui","tasks":[{"status":"` + status + `"}]}`
+		d := &driver.DisplayUpdate{ToolName: "worker", Arguments: []byte(`{"title":"spawnAgent"}`), Details: []byte(details), Finished: done}
+		h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", ItemID: "call", Kind: driver.ToolUpdated, Display: d})
+		require.That(t, len(h.snapshot.Items) == 1 && h.routes.stream.bytes == len(details)+len(d.Arguments), h.routes.stream)
+		it := h.snapshot.Items[0]
+		require.That(t, it.ID == "call" && it.Role == "tool" && it.ToolName == "worker" && it.ToolID == "" && it.Running != done && it.HasResult == done, it)
+		require.That(t, string(it.Details) == details && string(it.Arguments) == string(d.Arguments), it)
+		if done {
+			summary, _ := h.windowItem(0, defaultHistoryBytes, true)
+			require.That(t, summary.ToolSummary && summary.ToolHint == "spawnAgent", summary)
+		}
+	}
+}
+
 func TestCodexLiveProjection(t *testing.T) {
 	h := codexDisplayHandle(t)
 	w := h.routes.writer

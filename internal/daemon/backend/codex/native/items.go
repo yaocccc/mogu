@@ -13,6 +13,7 @@ import (
 // Decode only display fields. Do not reflect raw native envelopes, hidden
 // reasoning, hook prompts, opaque MCP metadata or unknown future variants.
 type wireItem struct {
+	CollabFields
 	singleText                                  bool // exact user input shape, independent of the display projection
 	ID, Type, Name, Status, Tool, Server, Query string
 	Text, Command, AggregatedOutput             *string
@@ -134,6 +135,11 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 		if i.AggregatedOutput != nil {
 			v.Text = *i.AggregatedOutput
 		}
+	case "collabAgentToolCall":
+		d := i.WorkerDisplay(i.Tool, i.Status, false)
+		v.Role, role = "tool", "tool"
+		v.ToolName, v.Arguments, v.Details = d.ToolName, d.Arguments, d.Details
+		v.HasResult, v.Error = i.Status == "completed" || d.Failed, d.Failed
 	case "fileChange":
 		if i.Changes == nil || i.Status == "" {
 			return bad()

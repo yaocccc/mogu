@@ -53,7 +53,7 @@ func (h *handle) endRouteWork() {
 }
 
 func displayBytes(e driver.Event) int {
-	n := len(e.Text) + len(e.Display.Command)
+	n := len(e.Text) + len(e.Display.Command) + len(e.Display.Arguments) + len(e.Display.Details)
 	for _, im := range e.Display.Images {
 		n += len(im.Data)
 	}
@@ -227,6 +227,11 @@ func (h *handle) streamItem(e driver.Event) {
 	if e.Kind == driver.ToolUpdated {
 		d := e.Display
 		v.Role, v.ToolName, v.ToolID = "tool", d.ToolName, e.ItemID
+		v.Arguments, v.Details = d.Arguments, d.Details
+		if d.ToolName == "worker" && e.Source.Key.Kind == "codex" && len(d.Details) != 0 {
+			// Native collaboration calls have no Pi Worker recording to poll.
+			v.ToolID = ""
+		}
 		v.Running, v.HasResult, v.Error = !d.Finished, d.Finished, d.Failed
 		if d.Command != "" {
 			v.Arguments, _ = json.Marshal(map[string]string{"command": d.Command})
