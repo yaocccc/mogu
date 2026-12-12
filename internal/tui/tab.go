@@ -24,7 +24,6 @@ type tab struct {
 	localRoute, localThinking                        string // next choice in this tab, independent of shared snapshots
 	switchOp, oldSession                             string // first delivery awaiting a receipt, previous subscription
 	listTitle                                        string // session-list fallback, scoped to this tab
-	speedRoute, speed                                string // local per-route override for new turns
 	epoch                                            uint64
 	sendingOp                                        string
 	operations                                       map[string]proto.OperationStatus

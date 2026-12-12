@@ -126,6 +126,7 @@ type Model struct {
 	link                         daemonLink
 	logical, routes, negotiating bool
 	routeThinking                map[string]string
+	routeSpeed                   map[string]string // tui.json "routeSpeed": explicit native Codex speed
 	reattach                     bool
 	needCwd                      bool // the current daemon's project directory waits for daemon.info
 	viaStart                     bool // the current daemon is dialed with startDial

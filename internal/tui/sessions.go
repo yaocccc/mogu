@@ -215,7 +215,7 @@ func (m *Model) switchNative(t *tab, target string) tea.Cmd {
 	*t = tab{
 		id: t.id, cwd: t.cwd, explicit: true, logicalID: target, oldSession: t.session, switchOp: t.switchOp,
 		editor: t.editor, images: t.images, pasting: t.pasting, pasteGen: t.pasteGen,
-		localRoute: t.localRoute, localThinking: t.localThinking, speedRoute: t.speedRoute, speed: t.speed,
+		localRoute: t.localRoute, localThinking: t.localThinking,
 		operations: t.operations, latest: t.latest, unsent: t.unsent, uncertain: t.uncertain,
 		thinking: t.thinking, expanded: t.expanded, folds: map[string]bool{}, follow: true, dirty: true, recall: -1,
 		planGen: t.planGen + 1,

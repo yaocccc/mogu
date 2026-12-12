@@ -61,8 +61,8 @@ export function historyRoute(meta: SessionMeta, routes?: ModelRoute[]) {
 }
 
 // The same model can be served by multiple instances with different levels.
-function thinkingKey(route: ModelRoute) {
-  return prefKey('routeThinking:' + JSON.stringify([route.backendId, route.provider, route.model]), 'daemon')
+function routePrefKey(name: 'routeThinking' | 'routeSpeed', route: ModelRoute) {
+  return prefKey(name + ':' + JSON.stringify([route.backendId, route.provider, route.model]), 'daemon')
 }
 
 // Keep open drafts in sync even if browser storage is unavailable.
@@ -70,14 +70,32 @@ const thinkingChoices = reactive(new Map<string, string>())
 export function preferredThinking(route: ModelRoute) {
   const levels = route.thinking
   if (!levels?.length) return ''
-  const key = thinkingKey(route)
+  const key = routePrefKey('routeThinking', route)
   const saved = thinkingChoices.get(key) ?? readJSON<string>(key, '')
   return [saved, 'high', 'medium', 'xhigh'].find(level => level && levels.includes(level)) || ''
 }
 
+// Native speeds are per-turn overrides, not part of a draft or a receipt.
+// A known tier must also be advertised by the current route.
+export const nativeSpeeds = ['normal', 'fast', 'ultrafast']
+const speedChoices = reactive(new Map<string, string>())
+export function preferredSpeed(route: ModelRoute) {
+  if (!route.speeds?.length) return
+  const key = routePrefKey('routeSpeed', route)
+  const level = speedChoices.get(key) ?? readJSON<string>(key, '')
+  return nativeSpeeds.includes(level) && route.speeds.includes(level) ? level : undefined
+}
+
+export function rememberSpeed(route: ModelRoute, level: string) {
+  if (level !== 'auto' && (!nativeSpeeds.includes(level) || !route.speeds?.includes(level))) return
+  const key = routePrefKey('routeSpeed', route)
+  writeJSON(key, level === 'auto' ? undefined : level)
+  speedChoices.set(key, level === 'auto' ? '' : level)
+}
+
 export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
   if ((!tab.session && tab.sending) || !routed() || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
-  const key = thinking && thinkingKey(route)
+  const key = thinking && routePrefKey('routeThinking', route)
   thinking ||= preferredThinking(route)
   const meta = tab.snapshot?.meta
   if (identity(tab) || tab.session) {

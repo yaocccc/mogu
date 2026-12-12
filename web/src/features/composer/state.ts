@@ -1,13 +1,14 @@
 import { reactive, watch } from 'vue'
 import { once } from '@/lib/once'
-import { Methods, type Command, type ModelsPreviewResult } from '@/protocol/types'
+import { Methods, type Command } from '@/protocol/types'
 import { call, connection, onReset } from '@/stores/connection'
 import { getTab, sessions, tabMeta, type Tab } from '@/stores/sessions'
 import { attachmentKey, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
-import { bindingKey, historyRoute, initialRoute, nextRoute, routed } from '@/stores/routes'
-import { codexFastLevels, isOnline, type FastRow } from './models'
+import { bindingKey, historyRoute, initialRoute, nativeSpeeds, nextRoute, preferredSpeed, rememberSpeed, routed } from '@/stores/routes'
+import { loadPreview, previewKey, previews } from '@/stores/modelPreviews'
+import { isOnline, type FastRow } from './models'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 
@@ -21,8 +22,7 @@ export const composer = reactive({
   attachments: {} as Record<string, Attachment[]>,
   /** session.commands per session handle (running sessions only). */
   commands: {} as Record<string, Command[]>,
-  /** models.preview by "file:<path>" or "cwd:<dir>". */
-  previews: {} as Record<string, ModelsPreviewResult>,
+  previews,
 })
 
 const loading = new Set<string>()
@@ -31,7 +31,7 @@ export function attachmentsOf(id: string | undefined): Attachment[] {
   return (id && composer.attachments[id]) || []
 }
 
-export { attachmentKey, forgetSessionImages }
+export { attachmentKey, forgetSessionImages, loadPreview, previewKey }
 
 export function updateImages(tab: Tab, list: Attachment[]) {
   composer.attachments[tab.id] = list
@@ -53,16 +53,17 @@ export function selectedModelRoute(tab: Tab | null) {
 export function nativeSpeedRow(tab: Tab | null): FastRow | null {
   const route = selectedModelRoute(tab)
   if (!tab || !route?.speeds?.length) return null
-  const levels = ['auto', ...codexFastLevels.filter(l => route.speeds?.includes(l))]
+  const levels = ['auto', ...nativeSpeeds.filter(l => route.speeds?.includes(l))]
   return {
-    value: tab.speed?.routeId === route.routeId && levels.includes(tab.speed.level) ? tab.speed.level : 'auto',
+    value: preferredSpeed(route) ?? 'auto',
     levels,
     chooseNative(level) {
       if (tab.sending || !route.available || tabMeta(tab)?.readOnly || !levels.includes(level)) {
         toast('warning', t('Speed unavailable for this model', '当前模型不支持该速度档位'))
         return
       }
-      tab.speed = level === 'auto' ? undefined : { routeId: route.routeId, level }
+      rememberSpeed(route, level)
+      if (tab.speed?.routeId === route.routeId) tab.speed = undefined // old per-draft override
     },
   }
 }
@@ -91,34 +92,6 @@ export async function loadCommands(tab: Tab | null): Promise<void> {
     // An older Pi, or the session went away: no Pi commands in completion.
   } finally {
     loading.delete('c:' + epoch)
-  }
-}
-
-export function previewKey(tab: Tab | null): string {
-  if (!tab) return ''
-  if (routed()) return bindingKey(tab) + ':' + (tab.logicalId || tab.cwd)
-  return tab.file ? 'file:' + tab.file : 'cwd:' + tab.cwd
-}
-
-/** loadPreview fetches models.preview for a draft (by cwd) or a saved session (by file). */
-export async function loadPreview(tab: Tab | null, force = false): Promise<ModelsPreviewResult | null> {
-  const key = previewKey(tab)
-  if (!tab || !key || key === 'cwd:') return null
-  if (!force && composer.previews[key]) return composer.previews[key]
-  if (loading.has(key)) return null
-  loading.add(key)
-  const gen = connection.generation
-  try {
-    const v = routed() && tab.session && tab.phase === 'ready'
-      ? await call(Methods.SessionModels, { session: tab.session }).then(m => ({ current: m.current, models: m.models ?? [], thinking: '', routes: m.routes }))
-      : await call(Methods.ModelsPreview, tab.file && !routed() ? { file: tab.file } : { cwd: tab.cwd })
-    if (gen !== connection.generation || key !== previewKey(tab)) return null
-    composer.previews[key] = v
-    return v
-  } catch {
-    return null
-  } finally {
-    loading.delete(key)
   }
 }
 

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 )
 
 func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
+	t.Setenv(proto.EnvStateDir, t.TempDir())
 	x := newTab()
 	x.id, x.session, x.logicalID, x.ready = 1, "h", "l", true
 	x.snapshot.Meta.SelectedRoute = "r"
@@ -19,8 +21,8 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	if row := m.settingRow(x, true); len(row.values) != 4 || row.labels[3] != "ultrafast" {
 		t.Fatal(row)
 	}
-	if _, ok := m.slash("/ultrafast"); !ok || x.speed != "ultrafast" {
-		t.Fatal(x.speed)
+	if _, ok := m.slash("/ultrafast"); !ok || m.preferredSpeed(m.previews[""].Routes[0]) != "ultrafast" {
+		t.Fatal(m.routeSpeed)
 	}
 	x.echo = &echo{text: "hello", draft: "hello"}
 	x.sending = true
@@ -38,6 +40,63 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	if p := m.submitStep(x, "r", 1, "steer", "other", "other", nil).p.(proto.SubmitParams); p.Speed != "" {
 		t.Fatal("speed on steer")
 	}
+}
+
+func TestCodexNativeSpeedPersists(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv(proto.EnvStateDir, state)
+	fast := proto.ModelRoute{RouteID: "r", BackendID: "cx", Provider: "codex", Model: "m", Available: true, Speeds: []string{"normal", "fast"}}
+	other := proto.ModelRoute{RouteID: "o", BackendID: "cx2", Provider: "codex", Model: "m", Available: true, Speeds: []string{"normal", "fast"}}
+	plain := proto.ModelRoute{RouteID: "p", BackendID: "cx", Provider: "codex", Model: "m2", Available: true}
+	preview := map[string]*proto.ModelsPreviewResult{"/w": {DefaultRoute: "r", Routes: []proto.ModelRoute{fast, other, plain}}}
+	session := func() (*Model, *tab) {
+		x := newTab()
+		x.id, x.cwd, x.session, x.logicalID, x.ready = 1, "/w", "h", "l", true
+		x.snapshot.Meta.SelectedRoute = "r"
+		return &Model{routes: true, cur: x, tabs: []*tab{x}, previews: preview}, x
+	}
+	m, x := session()
+	if row, ok := m.fastRow(x); !ok || row.value != "auto" {
+		t.Fatal(row)
+	}
+	m.slash("/fast")
+
+	// A restarted client reads tui.json: existing sessions and new drafts.
+	m, x = session()
+	row, _ := m.fastRow(x)
+	require.That(t, row.value == "fast" && m.submitStep(x, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", row)
+	require.That(t, m.submitStep(x, "r", 1, "followUp", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "speed on followUp")
+	draft := newTab()
+	draft.id, draft.cwd = 2, "/w"
+	row, _ = m.fastRow(draft)
+	require.That(t, row.value == "fast", row)
+	// First send of a new session: no session catalog yet, only the preview.
+	draft.session, draft.logicalID, draft.ready = "h2", "l2", true
+	require.That(t, m.submitStep(draft, "r", 0, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", "first turn")
+	// Once loaded, the live catalog takes precedence over an older preview.
+	draft.footer.modelsFor, draft.footer.models.Routes = draft.session, []proto.ModelRoute{other}
+	require.That(t, m.submitSpeed(draft, "r", "next") == "", "route missing from live catalog")
+	// Other instance and a model without tiers are unaffected.
+	require.That(t, m.submitStep(x, "o", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "other instance")
+	require.That(t, m.submitStep(x, "p", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "no speed tier")
+	// A saved level the model no longer offers is ignored.
+	m.speedPrefs()[m.thinkingKey(fast)] = "ultrafast"
+	require.That(t, m.submitStep(x, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "unsupported level")
+
+	// Choosing auto clears the saved choice on disk.
+	m, x = session()
+	m.setNativeSpeed(x, "normal")
+	m, x = session()
+	require.That(t, m.submitStep(x, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "normal", "explicit normal")
+	m.setNativeSpeed(x, "auto")
+	m, x = session()
+	row, _ = m.fastRow(x)
+	require.That(t, row.value == "auto" && len(m.speedPrefs()) == 0 && m.submitStep(x, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", m.routeSpeed)
+
+	// A broken state path must not lose the choice or mask the warning.
+	t.Setenv(proto.EnvStateDir, filepath.Join(state, "tui.json"))
+	m.setNativeSpeed(x, "fast")
+	require.That(t, m.toast.level == levelWarning && m.preferredSpeed(fast) == "fast", m.toast)
 }
 
 func TestWorkingTurnLabel(t *testing.T) {

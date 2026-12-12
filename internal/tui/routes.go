@@ -151,6 +151,50 @@ func (m *Model) rememberThinking(key, level string) {
 	}
 }
 
+func (m *Model) speedPrefs() map[string]string {
+	if m.routeSpeed == nil {
+		m.routeSpeed, _ = config.RouteSpeed()
+		if m.routeSpeed == nil {
+			m.routeSpeed = map[string]string{}
+		}
+	}
+	return m.routeSpeed
+}
+
+// preferredSpeed is this client's saved native speed for the route, or ""
+// (auto) when none is saved or the model no longer offers it.
+func (m *Model) preferredSpeed(r proto.ModelRoute) string {
+	if r.RouteID == "" || len(r.Speeds) == 0 {
+		return ""
+	}
+	if level := m.speedPrefs()[m.thinkingKey(r)]; slices.Contains(codexFastLevels, level) && slices.Contains(r.Speeds, level) {
+		return level
+	}
+	return ""
+}
+
+// rememberSpeed saves an explicit level; "" (auto) clears the choice.
+func (m *Model) rememberSpeed(r proto.ModelRoute, level string) error {
+	key := m.thinkingKey(r)
+	if level == "" {
+		delete(m.speedPrefs(), key)
+	} else {
+		m.speedPrefs()[key] = level
+	}
+	return config.SaveRouteSpeed(key, level)
+}
+
+// submitSpeed validates the saved speed against the catalog route being sent.
+func (m *Model) submitSpeed(t *tab, id, intent string) string {
+	if intent != "next" {
+		return ""
+	}
+	// routeRows already uses the workspace preview until the session's
+	// own catalog is available. Never override a narrower live catalog.
+	r, _ := routeByID(m.routeRows(t), id)
+	return m.preferredSpeed(r)
+}
+
 func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 	rows := m.routeRows(t)
 	id, level := t.meta().SelectedRoute, t.meta().SelectedThinking
@@ -415,10 +459,7 @@ func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft stri
 	}
 	t.unsent[op] = echo{source: t.logicalID, draft: draft, images: images}
 	t.operations[op] = proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"}
-	speed := ""
-	if intent == "next" && t.speedRoute == id {
-		speed = t.speed
-	}
+	speed := m.submitSpeed(t, id, intent)
 	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}
 	if m.nativeHandoff() {
 		p.LocalRoute = true

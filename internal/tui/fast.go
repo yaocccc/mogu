@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -47,7 +48,7 @@ func (m *Model) fastRow(t *tab) (fastState, bool) {
 					levels = append(levels, level)
 				}
 			}
-			value := render.Variant(t.speedRoute == r.RouteID && t.speed != "", t.speed, "auto")
+			value := cmp.Or(m.preferredSpeed(r), "auto")
 			return fastState{native: true, value: value, levels: levels, editable: r.Available && !t.sending}, true
 		}
 		if r.RouteID == "" || r.Provider != "openai-codex" {
@@ -105,9 +106,8 @@ func (m *Model) setNativeSpeed(t *tab, level string) tea.Cmd {
 	if !r.Available || t.sending || len(r.Speeds) == 0 || level != "auto" && !slices.Contains(r.Speeds, level) {
 		return m.warn(m.tr("Speed unavailable for this model", "当前模型不支持该速度档位"))
 	}
-	t.speedRoute, t.speed = r.RouteID, level
-	if level == "auto" {
-		t.speed = ""
+	if err := m.rememberSpeed(r, render.Variant(level == "auto", "", level)); err != nil {
+		return m.warn(m.tr("Speed changed but could not be saved", "速度已更改，但偏好保存失败"))
 	}
 	return m.notice(m.tr("Next turns · ", "后续轮次 · ") + level)
 }

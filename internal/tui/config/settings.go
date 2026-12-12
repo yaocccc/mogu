@@ -217,6 +217,34 @@ func SaveRouteThinking(key, level string) error {
 	return savePref("routeThinking", levels)
 }
 
+// RouteSpeed returns explicit native speed choices; "auto" is never stored.
+func RouteSpeed() (map[string]string, error) {
+	var prefs struct {
+		RouteSpeed map[string]string `json:"routeSpeed"`
+	}
+	if err := readPrefs(&prefs); err != nil {
+		return nil, err
+	}
+	if prefs.RouteSpeed == nil {
+		prefs.RouteSpeed = map[string]string{}
+	}
+	return prefs.RouteSpeed, nil
+}
+
+// SaveRouteSpeed records level for key; an empty level removes the choice.
+func SaveRouteSpeed(key, level string) error {
+	levels, err := RouteSpeed()
+	if err != nil {
+		return err
+	}
+	if level == "" {
+		delete(levels, key)
+	} else {
+		levels[key] = level
+	}
+	return savePref("routeSpeed", levels)
+}
+
 // savePref replaces one top-level key of tui.json (case-insensitively, the
 // way encoding/json reads it) and writes the file atomically.
 func savePref(key string, value any) error {

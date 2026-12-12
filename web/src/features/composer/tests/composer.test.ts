@@ -6,9 +6,9 @@ import type { Frame, SessionMeta } from '@/protocol/types'
 import { FakeSocket, flush, info, snapshot } from '../../../../tests/helpers'
 
 // Fresh page singletons per test, as in tests/sessions.test.ts.
-async function setup() {
+async function setup(keepLocal = false) {
   vi.resetModules()
-  localStorage.clear()
+  if (!keepLocal) localStorage.clear()
   sessionStorage.clear()
   const connection = await import('@/stores/connection')
   const daemonStore = await import('@/stores/daemon')
@@ -586,9 +586,106 @@ describe('route panel', () => {
     expect(document.querySelector('[data-speed="auto"]')?.textContent).toMatch(/thread setting|跟随会话/)
     expect(document.querySelector('[data-speed="ultrafast"]')).toBeNull()
     click('[data-speed="normal"]')
-    expect(tab.speed?.level).toBe('normal')
+    expect(env.state.nativeSpeedRow(tab)?.value).toBe('normal')
     click('[data-speed="auto"]')
-    expect(tab.speed).toBeUndefined()
+    expect(env.state.nativeSpeedRow(tab)?.value).toBe('auto')
+  })
+
+  it('restores native speed on a fresh page, including a new first turn and a reopened session before opening the model panel', async () => {
+    const features = ['logicalSessionsV1', 'modelRoutesV1', 'nativeHandoff']
+    const model = { routeId: 'old', provider: 'codex', model: 'm', backendId: 'cx', available: true, speeds: ['normal', 'fast'] }
+    const before = await setup()
+    before.daemonStore.daemon.info = { ...before.daemonStore.daemon.info!, features }
+    const draft = before.store.newDraft('/p')
+    const loading = before.state.loadPreview(draft)
+    await before.reply(Methods.ModelsPreview, { defaultRoute: 'old', routes: [model] })
+    await loading
+    expect(before.ext.runCommand('/fast', draft)).toBe(true)
+    expect(before.state.nativeSpeedRow(draft)?.value).toBe('fast')
+
+    // New sessionStorage owner and route ID; no model panel to stage a speed.
+    const env = await setup(true)
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features }
+    const route = { ...model, routeId: 'r', thinking: ['medium'] }
+    const submit = async (logicalId: string, speed?: string) => {
+      const params = env.pending(Methods.SessionSubmit)!.params as { operationId: string; speed?: string }
+      expect(params.speed).toBe(speed)
+      await env.reply(Methods.SessionSubmit, { operationId: params.operationId, logicalId, state: 'completed' })
+    }
+    const fresh = env.store.newDraft('/other')
+    const first = env.store.send(fresh.id, 'first')
+    await env.reply(Methods.ModelsPreview, { defaultRoute: 'r', routes: [route] })
+    await env.reply(Methods.SessionNew, { session: { session: 'new', logicalId: 'N', selectedRoute: 'r' } })
+    await env.reply(Methods.SessionSubscribe, snapshot('new', 1, [], { logicalId: 'N', selectedRoute: 'r' }))
+    await submit('N', 'fast')
+    expect(await first).toBe(true)
+
+    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
+    const w = mount(env.ModelControls, { props: { tab } })
+    wrappers.push(w)
+    const second = env.store.send(tab.id, 'second')
+    await env.reply(Methods.SessionModels, { routes: [route] })
+    expect(w.get('[data-testid="model-fast"]').text()).toBe('fast')
+    await submit('L', 'fast')
+    expect(await second).toBe(true)
+    for (const behavior of ['steer', 'followUp'] as const) {
+      const sent = env.store.send(tab.id, 'continue', { behavior })
+      await submit('L')
+      expect(await sent).toBe(true)
+    }
+    expect(env.ext.runCommand('/fast', tab)).toBe(true)
+    expect(env.state.nativeSpeedRow(tab)?.value).toBe('normal')
+    const standard = env.store.send(tab.id, 'standard')
+    await submit('L', 'normal')
+    expect(await standard).toBe(true)
+    expect(env.sock().methods().filter(m => m === Methods.SessionModels)).toHaveLength(1)
+
+    // Imported history has no selected route. Use the exact backend
+    // authenticated by the existing send-time model lookup.
+    const page = await setup(true)
+    page.daemonStore.daemon.info = { ...page.daemonStore.daemon.info!, features }
+    const history = await liveTab(page, 'history', {
+      logicalId: 'H', source: 'cx', model: { provider: 'codex', id: 'm' }, phase: 'cold',
+    })
+    const resume = page.store.send(history.id, 'resume')
+    await page.reply(Methods.SessionModels, { routes: [{ ...route, routeId: 'wrong', backendId: 'other' }, route] })
+    const params = page.pending(Methods.SessionSubmit)!.params as { operationId: string }
+    expect(params).toMatchObject({ routeId: 'r', speed: 'normal' })
+    await page.reply(Methods.SessionSubmit, { operationId: params.operationId, logicalId: 'H', state: 'completed' })
+    expect(await resume).toBe(true)
+  })
+
+  it('isolates speed by daemon, backend, provider and model, ignores unsupported tiers and clears on auto', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['logicalSessionsV1', 'modelRoutesV1', 'nativeHandoff'] }
+    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
+    const route = { routeId: 'r', provider: 'codex', model: 'm', backendId: 'cx', backendName: 'Codex', name: 'M', images: false, available: true, speeds: ['normal', 'fast', 'ultrafast'] }
+    const { chooseRoute, preferredSpeed } = await import('@/stores/routes')
+    const other = { ...route, backendId: 'other', routeId: 'b' }
+    const key = env.state.previewKey(tab)
+    env.state.composer.previews[key] = { current: { id: 'm' }, models: [], thinking: '', routes: [route, other] }
+    env.state.nativeSpeedRow(tab)!.chooseNative!('ultrafast')
+    expect(preferredSpeed(route)).toBe('ultrafast')
+    expect(preferredSpeed({ ...route, provider: 'another' })).toBeUndefined()
+    expect(preferredSpeed({ ...route, model: 'another' })).toBeUndefined()
+    await chooseRoute(tab, other)
+    expect(env.state.nativeSpeedRow(tab)?.value).toBe('auto')
+    await chooseRoute(tab, route)
+    expect(env.state.nativeSpeedRow(tab)?.value).toBe('ultrafast')
+    const url = env.connection.connection.url
+    env.connection.connection.url = 'ws://127.0.0.1:8766/ws'
+    expect(preferredSpeed(route)).toBeUndefined()
+    env.connection.connection.url = url
+    env.state.composer.previews[key].routes = [{ ...route, speeds: ['normal', 'fast'] }]
+    expect(env.state.nativeSpeedRow(tab)?.value).toBe('auto')
+    const sent = env.store.send(tab.id, 'test')
+    const params = env.pending(Methods.SessionSubmit)!.params as { operationId: string; speed?: string }
+    expect(params.speed).toBeUndefined()
+    await env.reply(Methods.SessionSubmit, { operationId: params.operationId, logicalId: 'L', state: 'completed' })
+    expect(await sent).toBe(true)
+    env.state.nativeSpeedRow(tab)!.chooseNative!('auto')
+    await setup(true)
+    expect((await import('@/stores/routes')).preferredSpeed(route)).toBeUndefined()
   })
 
   it('uses the advertised native speed for the next Codex request without calling Pi', async () => {
@@ -604,7 +701,7 @@ describe('route panel', () => {
     await env.reply(Methods.SessionModels, catalog)
     click('[data-speed="fast"]')
     await flush()
-    expect(tab.speed?.level).toBe('fast')
+    expect(env.state.nativeSpeedRow(tab)?.value).toBe('fast')
     expect(env.ext.runCommand('/ultrafast', tab)).toBe(true)
     await flush()
     expect(w.get('[data-testid="model-fast"]').text()).toBe('ultrafast')

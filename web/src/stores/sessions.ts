@@ -3,8 +3,9 @@ import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Statuses } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
-import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, newOperationId, nextRoute, preferredThinking, routeOwner, routed, uncertain } from './routes'
-import type { OperationStatus, Behavior, Image, Patch, SessionInfo, SessionMeta, SessionNewParams, Snapshot } from '@/protocol/types'
+import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, nativeSpeeds, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, routed, uncertain } from './routes'
+import { pendingPreview, previewKey, previews } from './modelPreviews'
+import type { ModelRoute, OperationStatus, Behavior, Image, Patch, SessionInfo, SessionMeta, SessionNewParams, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle, oneLine } from '@/lib/format'
@@ -67,6 +68,7 @@ const stagedFields = ['routeId', 'provider', 'modelId', 'thinking'] as const
 export interface Staged extends Pick<SessionNewParams, typeof stagedFields[number]> {}
 
 export interface Tab {
+  /** Legacy per-draft hint. New choices are route preferences. */
   speed?: { routeId: string; level: string }
   operations?: Map<string, OperationStatus>
   /** Current membership is distinct from the per-ID receipt high-water marks. */
@@ -1019,6 +1021,7 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
   }
   let attempting = false
   let submitted = ''
+  let model: ModelRoute | undefined
   try {
     if (!tab.session) {
       const cwd = creationCwd(tab)
@@ -1028,6 +1031,7 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
       const route = initialRoute(catalog, { staged })
       if (!route) throw new Error(t('Choose an available backend and model first', '请先选择可用的后端和模型'))
       if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
+      model = route
       const creationId = newOperationId()
       tab.creationReleased = false
       tab.creationId = creationId
@@ -1066,6 +1070,7 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
           historyRoute(now, routes)?.routeId !== route.routeId || (now.selectionVersion ?? 0) !== version) {
         throw new Error(t('Select an available model before sending', '请先选择可用模型再发送'))
       }
+      model = route
       routeId = route.routeId
       thinking = m.thinking
       if (!nativeHandoff()) {
@@ -1078,8 +1083,30 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
       }
     }
     if (!routeId || !m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') throw new Error(t('Choose a route before sending', '发送前请选择路由'))
-    const operationId = newOperationId()
     const intent = behavior === 'steer' ? 'steer' : behavior === 'followUp' ? 'followUp' : 'next'
+    let speed: string | undefined
+    if (intent === 'next') {
+      if (!model) {
+        const key = previewKey(tab)
+        let catalog = previews.value[key]
+        const pending = pendingPreview(tab)
+        if (!catalog && pending) {
+          await pending
+          check()
+          if (key !== previewKey(tab) || tab.phase !== 'ready' || nextRoute(tab).routeId !== routeId) {
+            throw new Error(t('Selection changed before sending', '发送前选择已改变'))
+          }
+          catalog = previews.value[key]
+        }
+        model = catalog?.routes?.find(r => r.routeId === routeId)
+        // Pre-handoff daemons also support restoring a route-bound draft
+        // without the composer. Never override a missing or rejected tier
+        // from an actual catalog with that legacy hint.
+        if (!nativeHandoff() && !catalog && !pending && tab.speed?.routeId === routeId) speed = speedOf(tab.speed)?.level
+      }
+      if (model?.routeId === routeId) speed = preferredSpeed(model)
+    }
+    const operationId = newOperationId()
     tab.receipt = { operationId, logicalId: m.logicalId, routeId, state: 'send_attempting' }
     submitted = operationId
     rt(tab).submittingId = operationId
@@ -1090,7 +1117,6 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const speed = intent === 'next' && tab.speed?.routeId === routeId ? tab.speed.level : undefined
     const local = nativeHandoff() ? { localRoute: true, thinking: thinking ?? '' } : {}
     const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, ...local, expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
     check()
@@ -1220,7 +1246,7 @@ function stagedOf(v: unknown): Staged | undefined {
 function speedOf(v: unknown): SavedDraft['speed'] {
   if (!storedObject(v)) return
   const routeId = str(v.routeId), level = str(v.level)
-  return routeId && level ? { routeId, level } : undefined
+  return routeId && nativeSpeeds.includes(level) ? { routeId, level } : undefined
 }
 
 function draftOf(o: unknown): SavedDraft | undefined {
