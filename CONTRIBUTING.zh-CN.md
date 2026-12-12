@@ -54,6 +54,19 @@ make build          # 生成 bin/mogu 和 bin/mogud
 
 ## 隔离测试
 
+日常开发直接在仓库根目录运行，`make` 会自动创建和清理测试沙箱：
+
+```bash
+make test PKG=./internal/daemon RUN=Compact  # 按包和测试名正则筛选
+make test PKG=./internal/tui/...            # 运行一个目录下的所有包
+make test                                   # 全量 Go 测试
+make test-race                              # 全量竞态检查，也支持 PKG 和 RUN
+```
+
+不带筛选时，`internal/daemon` 的顶层测试默认分到 4 个独立沙箱并行运行，其他包由 Go 调度。资源有限时可用 `JOBS=2`；排查测试顺序问题时用 `make test JOBS=1` 关闭分片。
+
+### 复现 CI 检查
+
 在仓库根目录打开**独立的 Bash**，在同一 shell 内执行下面的命令。[tests/e2e-env.sh](tests/e2e-env.sh) 会重设导出的环境变量，保留 Go 缓存，清除客户端地址和凭据，将 `PI_BIN` 指向假 Pi，并隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 和 `CODEX_HOME`。Codex 目录只由需要它的夹具创建，防止纯 Pi 测试意外发现本机 Codex。
 
 [CI](.github/workflows/ci.yml) 在 push 和 pull request 时检查格式、构建二进制并运行 vet、普通测试与竞态测试。测试需要本地套接字，并需要能核验沙箱和上级目录属主的 Linux 文件系统。

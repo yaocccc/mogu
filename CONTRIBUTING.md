@@ -54,6 +54,19 @@ make build          # bin/mogu and bin/mogud
 
 ## Test in isolation
 
+For local iteration, run these commands at the repository root. `make` creates and cleans up the test sandboxes automatically.
+
+```bash
+make test PKG=./internal/daemon RUN=Compact  # Filter by package and test name regex
+make test PKG=./internal/tui/...            # Run a package subtree
+make test                                   # All Go tests
+make test-race                              # All race tests; also accepts PKG and RUN
+```
+
+Without filters, the top-level tests in `internal/daemon` run in four independent sandboxes in parallel. Go schedules the remaining packages. Use `JOBS=2` to reduce resource usage or `make test JOBS=1` to disable sharding when investigating order-dependent failures.
+
+### Reproduce CI checks
+
 Run from the repository root in a **dedicated Bash shell**. [tests/e2e-env.sh](tests/e2e-env.sh) replaces the exported environment, preserves Go caches, clears client addresses and credentials and sets `PI_BIN` to the fake Pi. It isolates `HOME`, `MOGU_STATE_DIR`, `PI_CODING_AGENT_DIR` and `CODEX_HOME`. The Codex directory stays absent until a fixture creates it, so Pi tests cannot accidentally discover a local Codex installation.
 
 [CI](.github/workflows/ci.yml) checks formatting, builds the binaries and runs vet and both test modes on pushes and pull requests. The tests need local sockets and a Linux filesystem with verifiable ownership of the sandbox and its ancestors.
