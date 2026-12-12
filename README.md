@@ -7,11 +7,11 @@ English | [简体中文](README.zh-CN.md)
 
 Mogu aims to be an open-source agent orchestrator that is easy to use, lightweight and flexible. A daemon runs your coding agents and keeps their sessions alive. Clients connect to it over one open protocol, so you can close a terminal and pick up later, follow the same session from several places at once, or write a client of your own.
 
-> **Status:** early and under active development. Today Mogu ships a daemon (`mogud`) and a terminal client (`mogu`), and Pi is the only backend. Everything listed under [Roadmap](#roadmap) is planned, not built yet. Feedback and contributions are welcome.
+> **Status:** early and under active development. The daemon (`mogud`), TUI (`mogu`) and WebUI support Pi and native Codex App Server. Pi is the default. The daemon automatically discovers local Codex at startup. See the [setup and recovery guide](docs/guide.md#choosing-backends). Feedback and contributions are welcome.
 
 Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`). It builds two programs:
 
-- **`mogud`**: the daemon. It starts and stops [Pi](https://pi.dev/) processes, holds session write locks, keeps the live session state, and serves one WebSocket protocol.
+- **`mogud`**: the daemon. It manages [Pi](https://pi.dev/) RPC and native Codex App Server processes, holds session write locks, keeps the live session state, and serves one WebSocket protocol.
 - **`mogu`**: the terminal UI. It is a pure client: it never reads session files or starts Pi itself. Everything goes through the protocol, so it can also connect to a daemon on another machine.
 
 ## Philosophy
@@ -38,12 +38,12 @@ The protocol is at version 1 and still growing, in backward-compatible ways only
 - Model, thinking level, and (with the optional extension) Codex fast mode, plus extension dialogs and questionnaires.
 - An empty session shows a dashboard with activity, token and model usage, the Git worktree, and plan usage.
 - Projects, history, and sidebar Todo items. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
-- Uses Pi's native JSONL session files. Mogu daemons take a per-user write lock (`~/.config/mogu/locks`), so two Mogu daemons never write the same session at once. Other programs (such as `pi` started by hand) do not take part in that lock; do not let them write a session Mogu has open.
+- Switch the next submission between backends in the same logical session. Pi JSONL and Codex threads remain the sources of history; a private SQLite index records ownership, segment boundaries and operation receipts, not transcripts. Mogu daemons take a per-user write lock (`~/.config/mogu/locks`), so two Mogu daemons never write the same session at once. Other programs (such as `pi` started by hand) do not take part in that lock; do not let them write a session Mogu has open.
 
 ## Requirements
 
 - Go 1.26 or newer and `make`, to build from source.
-- The `pi` executable on the daemon host, already set up with your models and logins.
+- On the daemon host, install and configure the CLI for each enabled backend: `pi`, `codex`, or both. Mogu does not log in for you.
 - Linux. Development and testing happen on Linux; other platforms are untested.
 
 ## Build and run
@@ -69,6 +69,8 @@ Start the daemon in one terminal. It runs in the foreground; stop it with `Ctrl+
 bin/mogud
 ```
 
+When `backends` is omitted, `bin/mogud` detects local Codex and scans its history for paired clients. Use `--auto-backends=false` for Pi alone. An explicit `backends` list takes precedence.
+
 From the repository root in a second terminal, check the connection and open the UI:
 
 ```sh
@@ -86,7 +88,7 @@ bin/mogud -- --thinking high
 
 ## Security and data
 
-- `mogud` listens on loopback (`127.0.0.1:8765` by default). `--listen` (or `listen` in `mogud.json`) may add literal private IPv4 addresses (`10/8`, `172.16/12`, `192.168/16`) for plain `ws://` on a trusted private network; wildcards, public addresses and host names are refused. **Anyone holding a credential can run Pi and its tools (read and write files, run commands) as the daemon user.** Mogu is not a sandbox.
+- `mogud` listens on loopback (`127.0.0.1:8765` by default). `--listen` (or `listen` in `mogud.json`) may add literal private IPv4 addresses (`10/8`, `172.16/12`, `192.168/16`) for plain `ws://` on a trusted private network; wildcards, public addresses and host names are refused. **Anyone holding a credential can run the enabled agents and their tools (read and write files, run commands) as the daemon user.** Mogu is not a sandbox.
 - The local TUI connects through a private Unix socket in the state directory and needs no pairing. The daemon's private token never travels over TCP.
 - Every other client (a remote TUI, the WebUI, scripts) must be **paired**: run `bin/mogud --pair` on the daemon host, enter the 7-digit PIN on the device, compare the 6-digit check code on both sides, and type it on the host to approve. Each device gets its own credential; list and revoke them with `mogud pair list` and `mogud pair revoke ID`. See [Pairing](docs/guide.md#pairing).
 - There is no built-in TLS. From another machine, use `wss://` through a trusted TLS reverse proxy, or an SSH tunnel to loopback. The Go client and TUI accept plain `ws://` only to a loopback or literal private IPv4 address, and the WebUI accepts it from an `http://` page; on such a network the PIN, device credentials and sessions are not encrypted, so use it only on a LAN or overlay network you trust ([Private network](docs/guide.md#private-network-plain-ws)). The daemon does not serve the WebUI: serve `web/dist` on another port.
@@ -98,9 +100,9 @@ bin/mogud -- --thinking high
 
 Plans, not a schedule. Details: [docs/roadmap.md](docs/roadmap.md).
 
-0. **More clients**: official web UI, Android and other clients. They use the same public protocol as any third-party client, and you can write your own today. An early browser client is in [web/](web/README.md): run it from source; it has only been tested against the fake Pi.
+0. **More clients**: official web UI, Android and other clients. They use the same public protocol as any third-party client, and you can write your own today. An early browser client is in [web/](web/README.md): run it from source; its cross-backend tests use a real browser and daemon with simulated native processes.
 1. **Plugin system**: move custom integrations such as Worker and Codex fast mode into plugins; dashboard content can come from plugins too.
-2. **More agent backends**: Codex, Claude, Antigravity and others beside Pi.
+2. **More agent backends**: additional backends beyond Pi and Codex. Claude Code and ACP are not implemented.
 3. **Multi-machine deployment**: daemons on several machines, one client connected to many daemons.
 4. **Relay**: reach a daemon without a direct connection.
 

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -49,6 +48,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	token := flags.String("token", "", "private token for local clients on the private socket (prefer the MOGU_TOKEN environment variable)")
 	pi := flags.String("pi", os.Getenv("PI_BIN"), "Pi executable")
 	agent := flags.String("agent-dir", os.Getenv("PI_CODING_AGENT_DIR"), "Pi agent directory")
+	autoBackends := flags.Bool("auto-backends", true, "also discover local Codex at startup when mogud.json omits backends (includes history scanning)")
 	cwd := flags.String("cwd", "", "default project directory")
 	idle := flags.Duration("idle-timeout", 10*time.Minute, "release idle writers without subscribers (0 disables)")
 	dir := flags.String("state-dir", "", "private mogu daemon state directory")
@@ -78,8 +78,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if flags.NArg() > 0 {
 		return errors.New("unexpected positional arguments (use -- for Pi options)")
 	}
-	listenSet := false
-	flags.Visit(func(f *flag.Flag) { listenSet = listenSet || f.Name == "listen" })
+	explicit := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	listenSet := explicit["listen"]
 	var addrs []string
 	if listenSet {
 		var err error
@@ -140,11 +141,11 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 			return err
 		}
 	}
-	*agent, err = rpc.SessionAgentDir(*agent)
-	if err != nil {
-		return err
+	budget := 0 // an explicit maxBytes remains a hard cap
+	if conf.Handoff.MaxBytes != nil {
+		budget = *conf.Handoff.MaxBytes
 	}
-	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: *dir})
+	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: *dir})
 	if err != nil {
 		return err
 	}
@@ -169,7 +170,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		urls[i] = l.url
 		private = private || !l.loopback
 	}
-	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Token: *token, Socket: socket, AgentDir: *agent, StartedAt: time.Now().UnixMilli()}
+	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Token: *token, Socket: socket, AgentDir: s.PiAgentDir(), StartedAt: time.Now().UnixMilli()}
 	if err = endpoint.Write(*dir, e); err != nil {
 		return err
 	}

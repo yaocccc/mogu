@@ -35,6 +35,7 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 	}
 	t.Setenv("MOGU_DAEMON_TEST_PROCESS", "yes")
 	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "agent"))
 	t.Setenv("PI_BIN", bin)
 	t.Setenv("MOGU_TEST_DIR", home)

@@ -266,6 +266,14 @@ describe('running sessions', () => {
     expect(ta.attributes('disabled')).toBeDefined()
     expect(ta.attributes('placeholder')).toContain('pi (pid 42)')
   })
+
+  it('does not blame another process when a read-only session has no owner', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h8', { readOnly: true, owner: '' })
+    const ta = mountComposer(env, tab).get('textarea')
+    expect(ta.attributes('disabled')).toBeDefined()
+    expect(ta.attributes('placeholder')).toBe('Read-only')
+  })
 })
 
 describe('completion', () => {
@@ -446,6 +454,173 @@ describe('session.editor and the model panel', () => {
   })
 })
 
+describe('route panel', () => {
+  it('labels inherited speed and only offers the tiers in the Codex catalog', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    const tab = env.store.newDraft()
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
+    wrappers.push(w)
+    const model = { routeId: 'r', provider: 'codex', model: 'gpt-6.3-astra', backendId: 'cx', available: true, speeds: ['normal', 'fast'] }
+    await env.reply(Methods.ModelsPreview, { routes: [model], defaultRoute: 'r' })
+    await w.get('[data-testid="model-button"]').trigger('click')
+    expect(document.querySelector('[data-speed="auto"]')?.textContent).toMatch(/thread setting|跟随会话/)
+    expect(document.querySelector('[data-speed="ultrafast"]')).toBeNull()
+    click('[data-speed="normal"]')
+    expect(tab.speed?.level).toBe('normal')
+    click('[data-speed="auto"]')
+    expect(tab.speed).toBeUndefined()
+  })
+
+  it('uses the advertised native speed for the next Codex request without calling Pi', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['logicalSessionsV1', 'modelRoutesV1'] }
+    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
+    wrappers.push(w)
+    const model = { routeId: 'r', provider: 'codex', model: 'test', backendId: 'cx', available: true, speeds: ['normal','fast','ultrafast'] }
+    const catalog = { routes: [model], models: [], current: {} }
+    await env.reply(Methods.SessionModels, catalog)
+    await w.get('[data-testid="model-button"]').trigger('click')
+    await env.reply(Methods.SessionModels, catalog)
+    click('[data-speed="fast"]')
+    await flush()
+    expect(tab.speed?.level).toBe('fast')
+    expect(env.ext.runCommand('/ultrafast', tab)).toBe(true)
+    await flush()
+    expect(w.get('[data-testid="model-fast"]').text()).toBe('ultrafast')
+    expect(env.pending(Methods.FastSet)).toBeUndefined()
+    const sent = env.store.send(tab.id, 'hello')
+    const req = env.pending(Methods.SessionSubmit)?.params as {operationId:string;speed:string}
+    expect(req.speed).toBe('ultrafast')
+    await env.reply(Methods.SessionSubmit, { operationId: req.operationId, logicalId: 'L', state: 'accepted' })
+    expect(await sent).toBe(true)
+  })
+
+
+  it('refreshes cached Pi models when the panel opens without staging a choice', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    const tab = env.store.newDraft()
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
+    wrappers.push(w)
+    const route = (model: string) => ({ routeId: model, backendId: 'pi', provider: 'p', model, available: true })
+    await env.reply(Methods.ModelsPreview, { routes: [route('old')], defaultRoute: 'old' })
+    await w.get('[data-testid="model-button"]').trigger('click')
+    expect(document.querySelector('[data-model="old"]')).not.toBeNull()
+    await env.reply(Methods.ModelsPreview, { routes: [route('new')], defaultRoute: 'new' })
+    expect(document.querySelector('[data-model="old"]')).toBeNull()
+    expect(document.querySelector('[data-model="new"]')).not.toBeNull()
+    expect(tab.staged.routeId).toBeUndefined()
+  })
+
+  it('highlights the authoritative thinking and Codex Fastmode pills and multiplier on a routed draft', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    env.daemonStore.daemon.fast = { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] }
+    const tab = env.store.newDraft()
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
+    wrappers.push(w)
+    const codex = { routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', name: 'M', model: 'm', provider: 'openai-codex', available: true, thinking: ['low', 'high'] }
+    const pi = { ...codex, routeId: 'pi:m', backendId: 'pi', backendName: 'Pi', provider: 'other' }
+    await env.reply(Methods.ModelsPreview, { routes: [codex, pi], defaultRoute: codex.routeId, thinking: 'low' })
+    await w.get('[data-testid="model-button"]').trigger('click')
+    expect(w.get('[data-testid="model-fast"]').text()).toBe('x2.5')
+    const selected = (selector: string) => document.querySelector(selector + ' [aria-pressed="true"]')!
+    expect(selected('[data-testid="fastmode"]').textContent?.trim()).toBe('fast x2.5')
+    expect(selected('[data-testid="fastmode"]').classList.contains('border-accent')).toBe(true)
+    expect(selected('[data-testid="thinking-levels"]').classList.contains('border-accent')).toBe(true)
+    expect(selected('[data-testid="thinking-levels"]').textContent?.trim()).toBe('high')
+    click('[data-level="low"]'); await flush()
+    expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
+    click('[data-filter="pi"]'); await flush(); click('[data-backend="pi"]'); await flush()
+    await w.get('[data-testid="model-button"]').trigger('click')
+    expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
+    expect(w.find('[data-testid="model-fast"]').exists()).toBe(false)
+    expect(tab.staged.thinking).toBe('high')
+    click('[data-filter="cx"]'); await flush(); click('[data-backend="cx"]'); await flush()
+    expect(tab.staged.thinking).toBe('low')
+    expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
+  })
+
+  it('restores only successful choices on routed sessions and checks current support', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
+    const { chooseRoute, preferredThinking } = await import('@/stores/routes')
+    const route = { routeId: 'r', backendId: 'cx', backendName: 'Codex', name: 'M', model: 'm', provider: 'p', available: true, images: false, thinking: ['low', 'xhigh', 'medium', 'high'] }
+    const first = chooseRoute(tab, route)
+    expect((await env.reply(Methods.SessionSelectRoute, {})).params).toMatchObject({ thinking: 'high' })
+    expect(await first).toBe(true)
+    const manual = chooseRoute(tab, route, 'low')
+    await env.reply(Methods.SessionSelectRoute, {})
+    expect(await manual).toBe(true)
+    const failed = chooseRoute(tab, route, 'high')
+    await env.fail(Methods.SessionSelectRoute, 'bad_request')
+    expect(await failed).toBe(false)
+    const restored = chooseRoute(tab, { ...route, routeId: 'new-id' })
+    expect((await env.reply(Methods.SessionSelectRoute, {})).params).toMatchObject({ thinking: 'low' })
+    expect(await restored).toBe(true)
+    expect(preferredThinking({ ...route, thinking: ['xhigh', 'medium'] })).toBe('medium')
+    expect(preferredThinking({ ...route, thinking: ['xhigh'] })).toBe('xhigh')
+    expect(preferredThinking({ ...route, thinking: [] })).toBe('')
+    const url = env.connection.connection.url
+    env.connection.connection.url = 'ws://127.0.0.1:8766/ws'
+    expect(preferredThinking(route)).toBe('high')
+    vi.resetModules()
+    const { connection } = await import('@/stores/connection')
+    connection.url = url
+    const reloaded = await import('@/stores/routes')
+    expect(reloaded.preferredThinking(route)).toBe('low')
+  })
+
+  it('filters by backend, resets the cursor, and cycles without applying a route', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    const tab = env.store.newDraft()
+    const route = (id: string, backendId: string) => ({
+      routeId: id, name: id, model: id, backendId, backendName: '\u001b[31mTwin\u001b[0m', provider: 'fixture',
+      available: true, images: false, thinking: ['low', 'high'],
+    })
+    const routes = [route('first', 'pi'), route('current', 'pi'), route('other', 'cx'), { ...route('offline', 'cx'), available: false, reason: 'offline\nfixture' }]
+    const panel = mount((await import('../RoutePanel.vue')).default, {
+      props: { tab, routes, thinking: 'low', fast: null }, attachTo: document.body,
+    })
+    wrappers.push(panel)
+    const filter = () => panel.get('[data-filter][aria-pressed="true"]').attributes('data-filter')
+    const focused = () => panel.get('[role="option"].bg-selected').attributes('data-model')
+    expect(filter()).toBe('')
+    expect(panel.get('[data-filter="pi"]').text()).toBe('Twin (pi)')
+    expect(panel.get('[data-model="offline"]').attributes('disabled')).toBeDefined()
+    expect(panel.get('[data-model="offline"]').text()).toContain('offline fixture')
+    await panel.setProps({ selected: routes[1] })
+    expect([filter(), focused()]).toEqual(['pi', 'current'])
+    await panel.trigger('keydown', { key: 'Tab' })
+    expect([filter(), focused()]).toEqual(['cx', 'other'])
+    expect(panel.find('[data-model="current"]').exists()).toBe(false)
+    await panel.trigger('keydown', { key: 'Tab' })
+    expect([filter(), focused()]).toEqual(['', 'current'])
+    await panel.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect([filter(), focused()]).toEqual(['cx', 'other'])
+    expect(tab.staged.routeId).toBeUndefined()
+    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
+    await panel.trigger('keydown', { key: 'ArrowUp' })
+    expect(focused()).toBe('offline')
+    await panel.setProps({ routes: [...routes] })
+    expect(focused()).toBe('offline')
+    await panel.trigger('keydown', { key: 'Enter' })
+    expect(panel.emitted('close')).toBeUndefined()
+    await panel.trigger('keydown', { key: 'ArrowDown' })
+    await panel.trigger('keydown', { key: 'Enter' })
+    expect(tab.staged.routeId).toBe('other')
+    expect(panel.emitted('close')).toHaveLength(1)
+    await panel.setProps({ selected: routes[0], routes: routes.slice(0, 2) })
+    expect(panel.find('[data-testid="backend-filters"]').exists()).toBe(false)
+    await panel.trigger('keydown', { key: 'ArrowRight' })
+    expect(tab.staged.thinking).toBe('high')
+  })
+})
+
 describe('controls inside the box, state under it', () => {
   it('keeps the environment out of the box and shows it in the status line', async () => {
     const env = await setup()
@@ -471,6 +646,19 @@ describe('controls inside the box, state under it', () => {
     // The thinking level opens the same model panel.
     await w.get('[data-testid="thinking-button"]').trigger('click')
     expect(env.state.composer.panelTab).toBe(tab.id)
+  })
+
+  it.each([
+    [160000, 200000, '80.0%', 'warning'],
+    [0, 200000, '0.0%', 'ok'],
+    [1234, 0, '1.2k tokens', 'ok'],
+  ] as const)('shows Codex context with %i used and window %i without a supplied percentage', async (contextTokens, contextWindow, label, level) => {
+    const env = await setup()
+    const tab = await liveTab(env, 'cx', { source: 'codex', stats: { contextTokens, contextWindow } as never })
+    const ctx = mountComposer(env, tab).get('[data-testid="footer-ctx"]')
+    expect(ctx.text()).toContain(label)
+    expect(ctx.attributes('data-level')).toBe(level)
+    expect(ctx.attributes('aria-label')).not.toMatch(/—|\/ 0 tokens/)
   })
 
   it('hides unknown context use and changes the hints while a run works', async () => {

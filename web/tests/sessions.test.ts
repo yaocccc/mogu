@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
-import type { Frame } from '@/protocol/types'
+import type { Frame, SessionMeta } from '@/protocol/types'
 import { FakeSocket, flush, info, items, snapshot } from './helpers'
 import { storageKey } from '@/lib/storage'
 
 // Fresh store modules per test: the stores are page singletons.
-async function setup(over: Record<string, unknown> = {}, keepStorage = false) {
+async function setup(over: Record<string, unknown> = {}, keepStorage = false, live: unknown[] = []) {
   vi.resetModules()
   if (!keepStorage) {
     localStorage.clear()
@@ -29,6 +29,9 @@ async function setup(over: Record<string, unknown> = {}, keepStorage = false) {
   const sock = () => sockets[sockets.length - 1]
   sock().open()
   sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))
+  await flush()
+  const enable = sock().request(Methods.ClientEnableFeatures)
+  if (enable) sock().reply(enable.id!, enable.params)
   await ready
   await flush()
   /** answer the newest unanswered request of a method on the current socket. */
@@ -45,24 +48,834 @@ async function setup(over: Record<string, unknown> = {}, keepStorage = false) {
     await flush(10)
     return f
   }
-  async function fail(method: string, code: string) {
+  async function fail(method: string, code: string, reason = '', message = code) {
     const f = pending(method)
     if (!f) throw new Error('no pending ' + method)
     answered.add(sockets.indexOf(sock()) + ':' + f.id)
-    sock().fail(f.id!, code)
+    sock().push({id:f.id!, error:{code, message, reason}})
     await flush(10)
     return f
   }
   // Bootstrap calls of the daemon store.
-  await reply(Methods.SessionsLive, { sessions: [] })
+  await reply(Methods.SessionsLive, { sessions: live })
   await reply(Methods.ProjectsList, { projects: [] })
   return { connection, store, ui, sockets, sock, reply, fail, pending }
 }
 
+const features = ['logicalSessionsV1','modelRoutesV1']
+async function routeSetup(meta: Partial<SessionMeta> = {}, keepStorage = false) {
+  const env = await setup({features},keepStorage)
+  const tab = env.store.openSession({session:'h',logicalId:'L',cwd:'/p'})!
+  await env.reply(Methods.SessionSubscribe, snapshot('h',1,[],{logicalId:'L', selectedRoute:'r', activeRoute:'r', ...meta}))
+  const submitId = () => (env.pending(Methods.SessionSubmit)?.params as {operationId:string}).operationId
+  const count = () => env.sock().methods().filter(m=>m===Methods.SessionSubmit).length
+  return {...env,tab,submitId,count}
+}
+
+describe('routed operation recovery', () => {
+  // Each setup represents a new page. Do not let a discarded page's debounced
+  // storage write race a later test on the same fake daemon URL.
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.clearAllTimers())
+
+  it('drops a persisted acknowledged receipt and submits a fresh ID', async () => {
+    localStorage.clear()
+    localStorage.setItem(storageKey('daemon',URL,'views'),JSON.stringify({v:2,fresh:{},drafts:{
+      'logical:L':{draft:'new',at:1,receipt:{operationId:'old',logicalId:'L',state:'acknowledged'}}
+    }}))
+    const {tab,store,reply,submitId} = await routeSetup({},true)
+    expect(tab.receipt).toBeUndefined()
+    expect(tab.draft).toBe('new')
+    const sent = store.send(tab.id,tab.draft)
+    const id = submitId()
+    expect(id).not.toBe('old')
+    await reply(Methods.SessionSubmit,{operationId:id,logicalId:'L',state:'completed'})
+    expect(await sent).toBe(true)
+  })
+
+  it.each([['r',true],['absent',false],[undefined,false]])('uses only an available catalog default in a multi-backend draft (%s)',async (preferred,creates) => {
+    const env = await setup({features})
+    const tab = env.store.newDraft('/p')
+    const sent = env.store.send(tab.id,'first')
+    await env.reply(Methods.ModelsPreview,{defaultRoute:preferred,routes:[
+      {backendId:'pi',routeId:'a',available:true},{backendId:'cx',routeId:'r',available:true,thinking:['low','high']}
+    ]})
+    if (creates) {
+      expect(env.pending(Methods.SessionNew)?.params).toMatchObject({routeId:'r',thinking:'high'})
+      await env.fail(Methods.SessionNew,'bad_request')
+    } else expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    await sent
+  })
+
+  it('keeps the draft when only a non-default backend answered preview', async () => {
+    const env = await setup({features})
+    const tab = env.store.newDraft('/p')
+    const sent = env.store.send(tab.id,'private draft')
+    await env.reply(Methods.ModelsPreview, {
+      current: {provider:'p', id:'m'},
+      routes: [{backendId:'pi',routeId:'a',provider:'p',model:'m',available:true}],
+    })
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('private draft')
+  })
+
+  it('preserves draft age across unrelated saves and removes terminal-only records',async () => {
+    vi.useFakeTimers()
+    const {tab,store,reply,submitId} = await routeSetup()
+    const draft = store.newDraft('/draft')
+    store.setDraft(draft.id,'keep me')
+    await vi.advanceTimersByTimeAsync(300)
+    const views = () => JSON.parse(localStorage.getItem(storageKey('daemon',URL,'views'))!)
+    const at = views().fresh['/draft'].at
+    const sent = store.send(tab.id,'other')
+    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'completed'})
+    await sent
+    expect(views().fresh['/draft'].at).toBe(at)
+    expect(views().drafts['logical:L']).toBeUndefined()
+  })
+
+  it('retains per-instance discovery across pages and localizes unavailable rows',async () => {
+    const env = await setup({features})
+    const {sessionRows,availability} = await import('@/features/sidebar/list')
+    const list = sessionRows('/p',1)
+    await env.reply(Methods.SessionsList,{sessions:[{availability:'missing'}],next:'next',discovery:[{instance:'pi',state:'scanning',scanning:true}]})
+    await env.reply(Methods.SessionsList,{sessions:[],discovery:[{instance:'cx',state:'error',complete:false}]})
+    const result = await list
+    expect(result.discovery.map(s=>s.instance)).toEqual(['pi','cx'])
+    expect(result.discovery[1].complete).toBe(false)
+    expect(availability(result.sessions[0].availability)).toMatch(/Native history missing|缺少原生历史/)
+  })
+
+  it.each([false,true])('refreshes a cold history picker in place and ignores stale pages (hidden=%s)',async hidden => {
+    const {reply,sock,pending} = await setup({features}) // no live sessions
+    const {mount} = await import('@vue/test-utils')
+    const {default:Dialog} = await import('@/features/sidebar/ResumeDialog.vue')
+    const w = mount(Dialog,{props:{cwd:'/p'}})
+    const row = {name:'\u001b[32mCold\u001b[0m\u202eCodex\u0085test',logicalId:'logical-\u202eopaque',file:'',cwd:'/p'}
+    try {
+      if (hidden) {
+        await reply(Methods.SessionsList,{sessions:[]})
+        await w.get('input[type=checkbox]').setValue(true)
+      }
+      await reply(Methods.SessionsList,{sessions:[row]})
+      await w.get('[data-testid=resume-filter]').setValue('cold')
+      expect(w.get('[role=option]').text()).toContain('Cold Codex test')
+      // Another client removes the row from this scope, then restores it.
+      sock().event('sessions.changed',{})
+      await flush()
+      const params = {cwd:'/p',limit:500,...(hidden?{hidden:true}:{})}
+      expect(pending(Methods.SessionsList)?.params).toEqual(params)
+      await reply(Methods.SessionsList,{sessions:[]})
+      expect(w.find('[role=option]').exists()).toBe(false)
+      sock().event('sessions.changed',{})
+      await flush()
+      sock().event('sessions.changed',{})
+      await flush()
+      const reqs = sock().sent.filter(f=>f.method===Methods.SessionsList).slice(-2)
+      expect(reqs.map(f=>f.params)).toEqual([params,params])
+      sock().reply(reqs[1].id!,{sessions:[row,{...row,logicalId:'other',name:'unrelated'}]})
+      sock().reply(reqs[0].id!,{sessions:[]})
+      await flush(10)
+      expect(w.findAll('[role=option]')).toHaveLength(1)
+      expect(w.get('[role=option]').text()).toContain('Cold Codex test')
+      await w.get('[role=option]').trigger('mousedown')
+      expect(pending(hidden?Methods.SessionsRestore:Methods.SessionOpen)?.params).toEqual({logicalId:row.logicalId})
+    } finally { w.unmount() }
+  })
+
+  it.each(['', 'high'])('avoids a spurious current level for Codex with reported effort %s', async thinking => {
+    const { tab, reply } = await routeSetup({ busy: true, thinking, selectedThinking: 'high' })
+    const { mount } = await import('@vue/test-utils')
+    const { default: Controls } = await import('@/features/composer/ModelControls.vue')
+    const w = mount(Controls, { props: { tab } })
+    try {
+      const route = { routeId: 'r', model: 'gpt-6.3-astra', provider: 'codex', backendName: 'Codex', available: true }
+      await reply(Methods.SessionModels, { current: {}, routes: [route] })
+      expect(w.get('[data-testid="thinking-button"]').text()).toBe('high')
+      expect(w.text()).not.toMatch(/当前|now:|档位未知|unknown level/)
+    } finally { w.unmount() }
+  })
+
+  it('explains a blocked history transfer and restores the draft without retry', async () => {
+    const { store, tab, ui, reply, submitId, count } = await routeSetup()
+    const sent = store.send(tab.id, 'continue')
+    await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', state: 'failed', reason: 'handoff_credential_material' })
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('continue')
+    expect(ui.ui.toasts.at(-1)?.text).toMatch(/sensitive data|敏感信息/)
+    expect(ui.ui.toasts.at(-1)?.text).toMatch(/Switch back|切回原后端/)
+    expect(count()).toBe(1)
+  })
+
+  it.each([
+    ['unsupported_images', /accepts images|支持图片/],
+    ['handoff_unextractable_text', /usable text|无法提取/],
+    ['source_tail_unverified', /source history|原会话末尾/],
+    ['target_unverified', /target session|目标会话/],
+    ['handoff_unverified', /verify the handoff|交接准备/],
+  ] as const)('explains the handoff failure %s without retrying', async (reason, message) => {
+    const { store, tab, ui, reply, submitId, count } = await routeSetup()
+    const sent = store.send(tab.id, 'continue')
+    await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', state: 'failed', reason })
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('continue')
+    expect(ui.ui.toasts.at(-1)?.text).toMatch(message)
+    expect(count()).toBe(1)
+  })
+
+  it('shows both thinking levels when only the next level changed',async () => {
+    const {tab,reply} = await routeSetup({busy:true,thinking:'low',selectedThinking:'high'})
+    const {mount} = await import('@vue/test-utils')
+    const {default:Controls} = await import('@/features/composer/ModelControls.vue')
+    const w = mount(Controls,{props:{tab}})
+    try {
+      await reply(Methods.SessionModels,{current:{id:'m'},routes:[{routeId:'r',model:'m',backendName:'Pi',available:true}]})
+      expect(w.text()).toContain('low')
+      expect(w.text()).toContain('high')
+    } finally {w.unmount()}
+  })
+
+  it('does not seed hidden live rows into ordinary Active or Recents',async () => {
+    const row = {session:'h',logicalId:'hidden-L',file:'',cwd:'/p',hidden:true}
+    const {store} = await setup({features},false,[row])
+    expect(store.activeTabs.value).toEqual([])
+    const {threadRows,unsavedLive} = await import('@/features/sidebar/history')
+    const {daemon} = await import('@/stores/daemon')
+    expect(unsavedLive(daemon.live,'/p')).toEqual([])
+    expect(threadRows(daemon.live,daemon.live)).toEqual([])
+    expect(threadRows(daemon.live,daemon.live,true)[0].summary.logicalId).toBe('hidden-L')
+  })
+
+  it('shows queued Codex input in the transcript and retires each bubble by operation ID', async () => {
+    const { tab, store, reply, submitId, sock, count } = await routeSetup({ busy: true, source: 'codex' })
+    const { mount } = await import('@vue/test-utils')
+    const { default: Transcript } = await import('@/features/transcript/TranscriptView.vue')
+    const w = mount(Transcript, { props: { session: tab.session, items: [] } })
+    const bubbles = () => w.findAll('[data-testid="queued-message"]').map(b => b.text())
+    const queue = async (withImage: boolean) => {
+      const images = withImage ? [{ mimeType: 'image/png', data: 'AAAA' }] : undefined
+      const sending = store.send(tab.id, 'same text', { images })
+      const op = { logicalId: 'L', operationId: submitId(), state: 'queued', seq: 2 }
+      sock().event('session.operationChanged', op)
+      await reply(Methods.SessionSubmit, op)
+      expect(await sending).toBe(true)
+      return op
+    }
+    try {
+      const first = await queue(true)
+      const second = await queue(false)
+      expect(store.isEmptyTab(tab)).toBe(false)
+      expect(bubbles()).toEqual(['same text', 'same text'])
+      expect(w.find('[data-testid="image-thumb"]').exists()).toBe(true)
+      expect(w.find('[data-testid="queued-take-back"]').exists()).toBe(false)
+      sock().event('session.operationChanged', { ...first, state: 'accepted', seq: 5 })
+      await reply(Methods.OperationsGet, first) // stale queued reply
+      await w.setProps({ items: [{ role: 'user', id: 'u', text: 'same text' }] })
+      expect(w.findAll('[data-role="user"]')).toHaveLength(1)
+      expect(bubbles()).toEqual(['same text'])
+      expect(w.find('[data-testid="image-thumb"]').exists()).toBe(false)
+      sock().event('session.operationChanged', { ...second, state: 'cancelled', seq: 7 })
+      await flush()
+      expect(bubbles()).toEqual([])
+      expect(tab.draft).toBe('same text')
+      expect(count()).toBe(2)
+    } finally { w.unmount() }
+  })
+
+  it('reads queued text after reload only for the matching session and pending IDs', async () => {
+    localStorage.clear()
+    localStorage.setItem(storageKey('daemon', URL, 'queued-input'), JSON.stringify({
+      mine: { logicalId: 'L', text: 'saved message' },
+      other: { logicalId: 'other', text: 'wrong session' },
+      old: { logicalId: 'L', text: 'stale message' },
+    }))
+    const pendingOperations = ['mine', 'other'].map(operationId => ({ logicalId: 'L', operationId, state: 'queued' }))
+    const queuedPreviews = { mine: { text: 'short…' }, other: { text: 'from TUI', imageCount: 1 } }
+    const { tab, reply } = await routeSetup({ pendingOperations, queuedPreviews, queuePaused: true }, true)
+    const { mount } = await import('@vue/test-utils')
+    const { default: Queued } = await import('@/features/transcript/QueuedMessages.vue')
+    const w = mount(Queued, { props: { tab } })
+    try {
+      expect(w.findAll('[data-testid="queued-message"]')).toHaveLength(2)
+      expect(w.text()).toContain('saved message')
+      expect(w.text()).toContain('from TUI')
+      expect(w.text()).toMatch(/1 image|1 张图片/)
+      expect(w.text()).not.toMatch(/wrong session|stale message|short…/)
+      await w.findAll('[data-testid="queue-cancel"]')[1].trigger('click')
+      expect((await reply(Methods.SessionCancelPending, {})).params).toEqual({session:'h',operationId:'other'})
+      await w.get('[data-testid="queue-resume"]').trigger('click')
+      expect((await reply(Methods.SessionResumePending, {})).params).toEqual({session:'h'})
+    } finally { w.unmount() }
+  })
+
+  it('keeps routine receipts out of the composer without losing stop or cancel state',async () => {
+    const ops = ['accepted','send_attempting','registered','queued'].map(state => ({logicalId:'L',operationId:'id-'+state,state}))
+    const {tab,store} = await routeSetup({busy:true,switchState:'waiting',pendingOperations:ops})
+    const {mount} = await import('@vue/test-utils')
+    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
+    const w = mount(Status,{props:{tab}})
+    try {
+      expect(w.text()).not.toMatch(/id-|Check receipt|查询回执|Pending|待结算/)
+      expect(w.text()).toBe('')
+      expect(store.pendingOperations(tab)).toHaveLength(4)
+    } finally {w.unmount()}
+  })
+
+  it.each(['transferring',undefined])('shows optional switch progress and queries the clicked pending ID (%s)',async switchState => {
+    const a = {logicalId:'L',operationId:'A',state:'unknown'}
+    const b = {...a,operationId:'B'}
+    const {tab,pending,reply} = await routeSetup({switchState,pendingOperations:[a,b]})
+    const {mount} = await import('@vue/test-utils')
+    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
+    const w = mount(Status,{props:{tab}})
+    try {
+      expect(/Route switch|路由切换/.test(w.text())).toBe(!!switchState)
+      const buttons = w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))
+      await buttons[1].trigger('click')
+      expect(pending(Methods.OperationsGet)?.params).toEqual({operationId:'B'})
+      await reply(Methods.OperationsGet,{...b,state:'completed'})
+      expect(w.text()).not.toMatch(/ · B/)
+      expect(w.text()).toMatch(/ · A/)
+    } finally {w.unmount()}
+  })
+
+  it('explains unsupported image input and keeps the draft without retrying', async () => {
+    const { tab, store, fail, count, ui } = await routeSetup()
+    const sent = store.send(tab.id, 'look', { images: [{ mimeType: 'image/png', data: 'eA==' }] })
+    await fail(Methods.SessionSubmit, 'unavailable', 'unsupported_images')
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('look')
+    expect(ui.ui.toasts.at(-1)?.text).toMatch(/accepts images|支持图片/)
+    expect(count()).toBe(1)
+  })
+
+  it('restores a pre-registration rejection and permits another explicit submit',async () => {
+    const {tab,store,fail,reply,submitId,count,ui} = await routeSetup()
+    const first = store.send(tab.id,'fresh')
+    const old = submitId()
+    await fail(Methods.SessionSubmit,'unavailable','reconciliation_required')
+    expect(await first).toBe(false)
+    expect(tab.receipt).toBeUndefined()
+    expect(tab.draft).toBe('fresh')
+    expect(ui.ui.toasts.at(-1)?.text).toMatch(/Write blocked|写入被阻止/)
+    const retry = store.send(tab.id,tab.draft)
+    expect(submitId()).not.toBe(old)
+    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'accepted'})
+    expect(await retry).toBe(true)
+    expect(count()).toBe(2)
+  })
+
+  it.each(['timeout','not_found','backend'])('sends a fresh input independently of an old receipt lookup (%s)', async outcome => {
+    const {store,tab,reply,fail,submitId,pending,sock} = await routeSetup()
+    const first = store.send(tab.id,'old body')
+    const old = submitId()
+    await fail(Methods.SessionSubmit,'unknown')
+    await first
+    const sent = store.send(tab.id,'new body')
+    expect(pending(Methods.OperationsGet)?.params).toEqual({operationId:old})
+    expect(submitId()).not.toBe(old)
+    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'completed'})
+    expect(await sent).toBe(true)
+    if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(46_000)
+    else await fail(Methods.OperationsGet,outcome)
+    expect(sock().sent.filter(f=>f.method===Methods.SessionSubmit).map(f=>(f.params as {text:string}).text)).toEqual(['old body','new body'])
+    expect(tab.draft).toBe('')
+  })
+
+  it('replaces pending membership on resubscribe; a late lookup cannot resurrect a row', async () => {
+    const remote = {operationId:'remote',logicalId:'L',state:'accepted',reason:'terminal_unknown',seq:5}
+    const {tab,store,reply,submitId,sock} = await routeSetup({pendingOperations:[remote]})
+    const {mount} = await import('@vue/test-utils')
+    const {default:Status} = await import('@/features/composer/RouteStatus.vue')
+    const w = mount(Status,{props:{tab}})
+    try {
+      expect(w.text()).toMatch(/Check receipt|查询回执/)
+      const check = store.queryReceipt(tab,remote.operationId)
+      const sync = store.resubscribe(tab)
+      await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',selectedRoute:'r'}))
+      await sync
+      await reply(Methods.OperationsGet,remote)
+      await check
+      sock().event('session.operationChanged',{...remote,state:'queued',seq:2})
+      sock().event('session.operationChanged',remote)
+      await flush()
+      expect(w.text()).not.toMatch(/Check receipt|查询回执/)
+      expect(store.pendingOperations(tab)).toEqual([])
+      const sent = store.send(tab.id,'after sync')
+      await reply(Methods.SessionSubmit,{...remote,reason:undefined,operationId:submitId()})
+      expect(await sent).toBe(true)
+    } finally { w.unmount() }
+  })
+
+  it.each(['timeout','overflow'])('offers a read-only retry after gap sync %s',async outcome => {
+    const {tab,store,reply,sock,count} = await routeSetup()
+    const {mount} = await import('@vue/test-utils')
+    const {default:Header} = await import('@/shell/MainHeader.vue')
+    const w = mount(Header,{global:{stubs:{HeaderMenu:true}}})
+    try {
+      sock().event('session.patch',{session:'h',revision:8})
+      expect(tab.phase).toBe('subscribing')
+      if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(46_000)
+      else for (let i=0; i<200; i++) sock().event('session.patch',{session:'h',revision:9+i})
+      await flush()
+      expect(store._bufferedPatches(tab.id)).toHaveLength(0)
+      expect(tab.phase).toBe('sync-failed')
+      // Account for the stale request in the fake server's reply queue.
+      await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L'}))
+      await w.findAll('button').find(b=>/Retry sync|重新同步/.test(b.text()))!.trigger('click')
+      await reply(Methods.SessionSubscribe,snapshot('h',210,[],{logicalId:'L'}))
+      expect(tab.phase).toBe('ready')
+      expect(count()).toBe(0)
+    } finally { w.unmount() }
+  })
+
+  it('acknowledges only the confirmed ID and does not submit or resume',async () => {
+    const op = {operationId:'uncertain',logicalId:'L',state:'unknown'}
+    const {store,tab,reply,count,connection,sock} = await routeSetup({pendingOperations:[op]})
+    tab.receipt = op
+    const ack = store.acknowledgeReceipt(tab,op.operationId,connection.connection.generation)
+    expect((await reply(Methods.OperationsAcknowledge,{...op,state:'acknowledged'})).params).toEqual({operationId:'uncertain'})
+    await ack
+    expect(tab.receipt).toBeUndefined()
+    expect(store.pendingOperations(tab)).toEqual([])
+    expect(count()).toBe(0)
+    expect(sock().methods()).not.toContain(Methods.SessionResumePending)
+  })
+
+  it.each(['binding_closing','unlocated_cwd','identity_pending','history_unavailable','binding_changed','model_catalog_timeout','history_checkpoint_unverified','negotiation_required'])('returns body and RAM images on explicit admission refusal: %s',async reason => {
+    const {tab,store,fail,count,pending} = await routeSetup()
+    const images = [{mimeType:'image/png',data:'AAAA'}]
+    const sent = store.send(tab.id,'my message',{images})
+    await fail(Methods.SessionSubmit,'unavailable',reason)
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('my message')
+    expect((await import('@/stores/queuedInput')).returned[tab.id]).toEqual(images)
+    expect(pending(Methods.OperationsGet)).toBeUndefined()
+    expect(count()).toBe(1)
+  })
+
+  it.each(['no such session','session closed'])('restores on a missing submit handle: %s',async message => {
+    const {tab,store,fail,count,pending} = await routeSetup()
+    const sent = store.send(tab.id,'not dispatched')
+    await fail(Methods.SessionSubmit,'not_found','',message)
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('not dispatched')
+    expect(pending(Methods.OperationsGet)).toBeUndefined()
+    expect(count()).toBe(1)
+  })
+
+  it('does not restore on an opaque submit not_found and lookup miss', async () => {
+    const {tab,store,fail,count,submitId} = await routeSetup()
+    const sent = store.send(tab.id,'ambiguous',{images:[{mimeType:'image/png',data:'AAAA'}]})
+    const id = submitId()
+    await fail(Methods.SessionSubmit,'not_found')
+    expect(await sent).toBe(false)
+    await fail(Methods.OperationsGet,'not_found')
+    expect(tab.draft).toBe('')
+    expect((await import('@/stores/queuedInput')).returned[tab.id]).toBeUndefined()
+    const queue = await import('@/stores/queuedInput')
+    expect(queue.queuedIds('L')).toEqual([id])
+    tab.draft = 'later'
+    queue.recoverMissingInput(tab, id)
+    queue.recoverMissingInput(tab, id)
+    expect(tab.draft).toBe('ambiguous\nlater')
+    expect(queue.returned[tab.id]).toEqual([{mimeType:'image/png',data:'AAAA'}])
+    expect(queue.queuedIds('L')).toEqual([])
+    expect(count()).toBe(1)
+  })
+
+  it.each(['not_written', 'discarded_empty'])('releases a draft after definitive creation result %s', async state => {
+    const env = await setup({features})
+    const tab = env.store.newDraft('/p')
+    const sent = env.store.send(tab.id,'first')
+    await env.reply(Methods.ModelsPreview,{routes:[{routeId:'r',available:true}],defaultRoute:'r'})
+    await env.fail(Methods.SessionNew,'unknown')
+    await sent
+    const lookup = env.store.queryReceipt(tab)
+    await env.reply(Methods.OperationsGet,{operationId:tab.creationId, logicalId:'L', state, seq:8})
+    await lookup
+    expect(tab.creationId).toBeUndefined()
+    expect(tab.receipt).toBeUndefined()
+    expect(tab.draft).toBe('first')
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+  })
+
+  it('keeps both drafts across reload when a separate draft predates a no-write receipt', async () => {
+    const env = await setup({features})
+    const first = env.store.newDraft('/p')
+    const sent = env.store.send(first.id,'first')
+    const preview = {routes:[{routeId:'r',available:true}],defaultRoute:'r'}
+    await env.reply(Methods.ModelsPreview,preview)
+    await env.fail(Methods.SessionNew,'unknown')
+    await sent
+    const id = first.creationId
+    env.store.newDraft('/p').draft = 'second'
+    const lookup = env.store.queryReceipt(first)
+    await env.reply(Methods.OperationsGet,{operationId:id,logicalId:'L',state:'not_written'})
+    await lookup
+    const page = await setup({features},true)
+    expect(page.store.newDraft('/p').draft).toBe('second')
+    const recovered = page.store.sessions.tabs.find(t => t.draft === 'first')!
+    const retry = page.store.send(recovered.id,recovered.draft)
+    await page.reply(Methods.ModelsPreview,preview)
+    expect(page.pending(Methods.SessionNew)?.params).not.toMatchObject({creationId:id})
+    await page.fail(Methods.SessionNew,'bad_request')
+    await retry
+  })
+
+  it('withdraws manual retrieval when delivery is confirmed after a lookup miss', async () => {
+    const {tab,store,fail,reply,submitId} = await routeSetup()
+    const sent = store.send(tab.id,'original')
+    const id = submitId()
+    await fail(Methods.SessionSubmit,'not_found')
+    await sent
+    await fail(Methods.OperationsGet,'not_found')
+    expect(tab.missingReceipts?.has(id)).toBe(true)
+    const lookup = store.queryReceipt(tab,id)
+    await reply(Methods.OperationsGet,{operationId:id,logicalId:'L',state:'accepted'})
+    await lookup
+    expect(tab.missingReceipts?.has(id)).toBe(false)
+    const queue = await import('@/stores/queuedInput')
+    queue.recoverMissingInput(tab,id)
+    expect(tab.draft).toBe('')
+    expect(queue.queuedIds('L')).toEqual([])
+  })
+
+  it('explicit busy Steer remains strict when only next is offered',async () => {
+    const {tab,pending,fail,count} = await routeSetup({busy:true,intents:['next']})
+    const {submit} = await import('@/features/composer/actions')
+    const sent = submit(tab,'steer',false,true)
+    expect(pending(Methods.SessionSubmit)?.params).toMatchObject({intent:'steer'})
+    await fail(Methods.SessionSubmit,'unavailable','unsupported_intent')
+    expect(await sent).toBe(false)
+    expect(count()).toBe(1)
+    expect(tab.draft).toBe('steer')
+  })
+
+  it.each(['accepted','completed'])('settles lost reply by ID (%s), without editing a later identical draft',async state => {
+    const {store,tab,reply,fail,count,submitId} = await routeSetup()
+    const sent = store.send(tab.id,'original')
+    const id = submitId()
+    await fail(Methods.SessionSubmit,'unknown')
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('')
+    store.setDraft(tab.id,'original')
+    const check = store.queryReceipt(tab,id)
+    await reply(Methods.OperationsGet,{operationId:id,logicalId:'L',state})
+    await check
+    expect(tab.draft).toBe('original')
+    expect((await import('@/stores/queuedInput')).queuedIds('L')).toEqual([])
+    expect(count()).toBe(1)
+  })
+
+  it('applies a late query for A without replacing B or restoring A as a draft',async () => {
+    const {tab,store,submitId,reply} = await routeSetup()
+    const first = store.send(tab.id,'one')
+    const a = {operationId:submitId(),logicalId:'L',state:'accepted'}
+    await reply(Methods.SessionSubmit,a)
+    await first
+    const checkA = store.queryReceipt(tab,a.operationId)
+    const second = store.send(tab.id,'two')
+    const b = {...a,operationId:submitId()}
+    await reply(Methods.SessionSubmit,b)
+    await second
+    await reply(Methods.OperationsGet,{...a,state:'completed'})
+    await checkA
+    expect(tab.receipt?.operationId).toBe(b.operationId)
+    expect(store.pendingOperations(tab).map(o=>o.operationId)).toEqual([b.operationId])
+    expect(tab.draft).toBe('')
+  })
+
+  it('ignores an early lookup miss while the submit can still register',async () => {
+    const {tab,store,submitId,reply,fail} = await routeSetup()
+    const sent = store.send(tab.id,'in flight')
+    const id = submitId()
+    const check = store.queryReceipt(tab,id)
+    await fail(Methods.OperationsGet,'not_found')
+    await check
+    await reply(Methods.SessionSubmit,{operationId:id,logicalId:'L',state:'cancelled'})
+    await sent
+    expect(tab.draft).toBe('in flight')
+    expect(tab.receipt).toBeUndefined()
+  })
+
+  it.each([true,false])('does not regress a terminal event with late query and submit replies (seq: %s)',async seq => {
+    const {store,tab,reply,sock,submitId} = await routeSetup()
+    const sent = store.send(tab.id,'one')
+    const op = {operationId:submitId(),logicalId:'L'}
+    const check = store.queryReceipt(tab,op.operationId)
+    sock().event('session.operationChanged',{...op,state:'completed',seq:seq?3:undefined})
+    await reply(Methods.OperationsGet,{...op,state:'accepted',seq:seq?2:undefined})
+    await reply(Methods.SessionSubmit,{...op,state:'queued',seq:seq?1:undefined})
+    await Promise.all([check,sent])
+    expect(tab.receipt).toBeUndefined()
+    expect(tab.operations?.get(op.operationId)?.state).toBe('completed')
+    expect(tab.draft).toBe('')
+  })
+
+  it.each(['writer_closed','target_receipt_missing'])('does not restore an unknown receipt with reason %s',async reason => {
+    const {store,tab,reply,submitId,count} = await routeSetup()
+    const sent = store.send(tab.id,'body',{images:[{mimeType:'image/png',data:'AAAA'}]})
+    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'unknown',reason})
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('')
+    expect((await import('@/stores/queuedInput')).returned[tab.id]).toBeUndefined()
+    expect(count()).toBe(1)
+  })
+
+  const unsentOutcomes = ['cancelled','interrupted_unsent','writer_unavailable','not_dispatched','dispatch_fenced','settings_unconfirmed','not_accepted',
+    'source_tail_unverified','writer_closed','handoff_budget','handoff_credential_material','handoff_unextractable_text',
+    'handoff_model_unconfirmed','handoff_model_window_unconfirmed','handoff_model_text_input_unconfirmed','handoff_image_readback_unsupported']
+  it.each([...unsentOutcomes,'turn_failed','interrupted','unrecognized'])('recovers only unsent RAM input when storage fails (%s)',async outcome => {
+    const {store,tab,reply,submitId,sock,count} = await routeSetup()
+    const disk = window.localStorage
+    const spy = vi.spyOn(window,'localStorage','get').mockImplementation(()=>{throw new Error('private mode')})
+    try {
+      const images = [{mimeType:'image/png',data:'AAAA'}]
+      const sent = store.send(tab.id,'body',{images})
+      const op = {operationId:submitId(),logicalId:'L'}
+      await reply(Methods.SessionSubmit,{...op,state:'queued'})
+      await sent
+      const cancelled = ['cancelled','interrupted_unsent'].includes(outcome)
+      const unsent = unsentOutcomes.includes(outcome)
+      sock().event('session.operationChanged',{...op,state:cancelled?outcome:'failed',reason:cancelled?'':outcome})
+      await flush()
+      const { returned } = await import('@/stores/queuedInput')
+      expect(spy).toHaveBeenCalled()
+      expect(disk.getItem(storageKey('daemon',URL,'queued-input'))).toBeNull()
+      expect(returned[tab.id] ?? []).toEqual(unsent?images:[])
+      expect(tab.draft).toBe(unsent?'body':'')
+      expect(count()).toBe(1)
+      expect(tab.receipt).toBeUndefined()
+    } finally {spy.mockRestore()}
+  })
+
+  it('keeps one first user echo from the Dashboard through creation and delayed history', async () => {
+    const {store, reply, pending, sock} = await setup({features})
+    const tab = store.newDraft('/p')
+    expect(store.isEmptyTab(tab)).toBe(true)
+    const sent = store.send(tab.id, 'hello')
+    const check = () => {
+      expect(store.isEmptyTab(tab)).toBe(false)
+      expect(tab.firstEcho?.text).toBe('hello')
+    }
+    check()
+    await reply(Methods.ModelsPreview,{defaultRoute:'r',routes:[{routeId:'r',available:true}]})
+    check()
+    await reply(Methods.SessionNew,{session:{session:'h',logicalId:'L',selectedRoute:'r'}})
+    check()
+    await reply(Methods.SessionSubscribe,snapshot('h',1,[],{logicalId:'L',selectedRoute:'r'}))
+    check()
+    const operationId = (pending(Methods.SessionSubmit)!.params as {operationId:string}).operationId
+    await reply(Methods.SessionSubmit,{operationId,logicalId:'L',state:'accepted',seq:5})
+    await sent
+    check()
+    sock().event('session.patch',{session:'h',revision:2,items:{start:0,items:[{id:'u',role:'user',text:'hello'}]}})
+    await flush()
+    expect(tab.firstEcho).toBeUndefined()
+    expect(tab.snapshot?.items).toHaveLength(1)
+    expect(store.isEmptyTab(tab)).toBe(false)
+  })
+
+  it('restores parked titles from another project without opening or mixing sessions', async () => {
+    localStorage.clear()
+    localStorage.setItem(storageKey('daemon',URL,'views'), JSON.stringify({
+      v: 2, drafts: {}, fresh: {}, logicalTabs: [{ logicalId: 'a', cwd: '/agent' }, { logicalId: 'b', cwd: '/agent' }],
+    }))
+    const { store, pending, reply } = await setup({ features }, true)
+    await vi.advanceTimersByTimeAsync(160)
+    expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['a','b'] })
+    await reply(Methods.SessionsList, { sessions: [
+      { logicalId: 'b', firstMessage: 'Second task' }, { logicalId: 'a', name: 'First task' },
+      { logicalId: 'unrelated', name: 'Do not use this' },
+    ] })
+    expect(store.activeTabs.value.map(store.tabTitle)).toEqual(['First task','Second task'])
+    expect(pending(Methods.SessionOpen)).toBeUndefined()
+    expect(pending(Methods.SessionSubscribe)).toBeUndefined()
+  })
+
+  it('shows the imported model before preview and binds only its exact route on send', async () => {
+    const { tab, store, pending, reply, sock, submitId } = await routeSetup({
+      source:'cx', phase:'cold', selectedRoute:undefined, activeRoute:undefined, model:{ provider:'codex', id:'native' }, thinking:'high',
+    })
+    const { mount } = await import('@vue/test-utils')
+    const { default: Controls } = await import('@/features/composer/ModelControls.vue')
+    const w = mount(Controls, { props:{tab} })
+    try {
+      expect(w.get('[data-testid="model-name"]').text()).toBe('native')
+      const model = { backendId:'cx', backendName:'Original', provider:'codex', model:'native', thinking:['high'], available:true, routeId:'match' }
+      const routes = [{ ...model, backendId:'other', backendName:'Other', routeId:'wrong' }, model]
+      await reply(Methods.SessionModels, { routes })
+      expect(w.get('[data-testid="model-name"]').text()).toBe('Original · native')
+      expect(pending(Methods.SessionSelectRoute)).toBeUndefined()
+      const sending = store.send(tab.id,'continue')
+      await reply(Methods.SessionModels, { routes })
+      expect(pending(Methods.SessionSelectRoute)?.params).toMatchObject({ routeId:'match', thinking:'high', expectedSelectionVersion:0 })
+      sock().event('session.patch',{session:'h', revision:2, meta:{...tab.snapshot!.meta,selectedRoute:'match',selectedThinking:'high',selectionVersion:1}})
+      await reply(Methods.SessionSelectRoute, { selectionVersion:1 })
+      expect(pending(Methods.SessionSubmit)?.params).toMatchObject({routeId:'match', expectedSelectionVersion:1})
+      await reply(Methods.SessionSubmit, { operationId:submitId(),logicalId:'L',state:'accepted' })
+      expect(await sending).toBe(true)
+    } finally { w.unmount() }
+  })
+
+  it('never substitutes another instance for a missing historical route', async () => {
+    const {tab,store,pending,reply} = await routeSetup({
+      source:'cx', phase:'cold', selectedRoute:undefined, activeRoute:undefined, model:{ provider:'codex', id:'same' }, thinking:'high',
+    })
+    const sending = store.send(tab.id,'keep this')
+    await reply(Methods.SessionModels, { routes: [
+      {backendId:'other',provider:'codex',model:'same',available:true,thinking:['high'],routeId:'wrong'},
+    ] })
+    expect(await sending).toBe(false)
+    expect(tab.draft).toBe('keep this')
+    expect(pending(Methods.SessionSelectRoute)).toBeUndefined()
+    expect(pending(Methods.SessionSubmit)).toBeUndefined()
+  })
+
+  it('uses the live title while a logical session is opening instead of exposing its ID', async () => {
+    const {store} = await setup({features},false,[{logicalId:'opaque',session:'h',title:'A real title',file:'',cwd:'/p'}])
+    const {summaryTitle} = await import('@/features/sidebar/history')
+    const tab = store.activeTabs.value[0]
+    expect(store.tabTitle(tab)).toBe('A real title')
+    expect(summaryTitle({logicalId:'opaque',file:'',nativeId:'native',cwd:'/p',modified:0})).not.toMatch(/opaque|native/)
+  })
+
+  it('keeps a first-turn approval visible before any transcript item', async () => {
+    const { tab, store } = await routeSetup({ dialogs: [{ id: 'approval', method: 'confirm', created: 1 }] })
+    expect(tab.pending).toBe('')
+    expect(tab.snapshot?.items).toEqual([])
+    expect(store.isEmptyTab(tab)).toBe(false)
+  })
+
+  it.each([
+    [{intents:['steer','next']}, 'steer'],
+    [{file:'/pi',intents:['next']}, 'next'],
+    [{intents:['followUp']}, 'followUp'],
+    [{}, 'next'],
+    [{file:'/pi'}, 'steer'],
+    [{file:'/pi',selectedRoute:'other'}, 'next'],
+    [{file:'/pi',bindingEpoch:2,thinking:'medium'}, 'steer'], // a later binding epoch is not a route change
+    [{file:'/pi',selectedThinking:'high'}, 'steer'], // absent intents: compare route identities
+    [{file:'/pi',activeRoute:''}, 'next'],
+    [{file:'/pi',pendingOperations:[{logicalId:'L',operationId:'q',state:'queued',intent:'next'}]}, 'next'],
+  ] as const)('chooses busy Enter intent from the snapshot %j',async (fields,intent) => {
+    const {tab,reply,submitId,pending} = await routeSetup({busy:true,...JSON.parse(JSON.stringify(fields))})
+    const {submit} = await import('@/features/composer/actions')
+    const sent = submit(tab,'input')
+    expect(pending(Methods.SessionSubmit)?.params).toMatchObject({intent})
+    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'accepted'})
+    await sent
+  })
+
+  it('keeps uncertain creation separate from a new blank session; reload does not replay either',async () => {
+    vi.useFakeTimers()
+    const env = await setup({features})
+    const first = env.store.newDraft('/p')
+    const sent = env.store.send(first.id,'first')
+    await env.reply(Methods.ModelsPreview,{routes:[{routeId:'r',backendId:'pi',available:true}],defaultRoute:'r'})
+    await env.fail(Methods.SessionNew,'unknown')
+    await sent
+    const blank = env.store.newDraft('/p')
+    expect(blank.id).not.toBe(first.id)
+    expect(blank.draft).toBe('')
+    env.store.setDraft(blank.id,'separate')
+    await flush()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(JSON.parse(localStorage.getItem(storageKey('daemon',URL,'views'))!).fresh['/p'].draft).toBe('separate')
+    const reloaded = await setup({features},true)
+    expect(reloaded.store.newDraft('/p').draft).toBe('separate')
+    expect(reloaded.store.sessions.tabs.find(t=>t.creationId===first.creationId)?.draft).toBe('first')
+    expect(reloaded.sock().methods()).not.toContain(Methods.SessionNew)
+    expect(reloaded.sock().methods()).not.toContain(Methods.SessionSubmit)
+  })
+})
+
 beforeEach(() => vi.useRealTimers())
 afterEach(() => vi.useRealTimers())
 
+describe('guarded session stop', () => {
+  const running = { logicalId: 'L', operationId: 'run', state: 'accepted' }
+  const queued = { ...running, operationId: 'later', state: 'queued' }
+  it('sends the observed epoch and unique accepted operation only on routed abort, and the epoch on forced close', async () => {
+    const {store, tab, pending, reply} = await routeSetup({bindingEpoch: 0, pendingOperations: [running, queued]})
+    tab.receipt = running // duplicate evidence for the same run
+    const abort = store.abort(tab.id)
+    expect(pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 0, operation: 'run'})
+    await reply(Methods.SessionAbort, {}); await abort
+    const close = store.forceCloseSession(tab.id)
+    expect(pending(Methods.SessionClose)?.params).toEqual({session: 'h', force: true, bindingEpoch: 0})
+    await reply(Methods.SessionClose, {}); await close
+  })
+  it('chooses an abort target only from current daemon evidence', async () => {
+    const {store, tab, pending, reply, sock} = await routeSetup()
+    let revision = 1
+    for (const ops of [[], [running], [{...running, reason:'terminal_unknown'}], [running, {...running,operationId:'other'}]]) {
+      sock().event('session.patch',{session:'h',revision:++revision,meta:{...tab.snapshot!.meta,pendingOperations:ops}})
+      tab.receipt = running // stale local copy is not membership evidence
+      const abort = store.abort(tab.id)
+      expect(pending(Methods.SessionAbort)?.params).toEqual(ops.length === 1 && ops[0] === running ? {session: 'h', operation:'run'} : {session: 'h'})
+      await reply(Methods.SessionAbort, {}); await abort
+    }
+  })
+  it('omits stop guards on an unnegotiated daemon even with local evidence', async () => {
+    const {store, pending, reply} = await setup()
+    const tab = store.openSession({session: 'h', cwd: '/p'})!
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, [], {bindingEpoch: 2}))
+    tab.receipt = running
+    const abort = store.abort(tab.id)
+    expect(pending(Methods.SessionAbort)?.params).toEqual({session: 'h'})
+    await reply(Methods.SessionAbort, {}); await abort
+    const close = store.forceCloseSession(tab.id)
+    expect(pending(Methods.SessionClose)?.params).toEqual({session: 'h', force: true})
+    await reply(Methods.SessionClose, {}); await close
+  })
+  it.each([[Methods.SessionAbort, 'stale_operation'], [Methods.SessionClose, 'stale_binding']])('handles %s %s without retry or draft/queue changes', async (method, reason) => {
+    const {store, tab, sock, fail, ui} = await routeSetup({bindingEpoch: 2, pendingOperations: [running, queued]})
+    store.setDraft(tab.id, 'unsent')
+    const before = store.pendingOperations(tab)
+    const done = method === Methods.SessionAbort ? store.abort(tab.id) : store.forceCloseSession(tab.id)
+    const frames = sock().sent.length
+    await fail(method, 'unavailable', reason); await done
+    expect(sock().sent).toHaveLength(frames)
+    expect(tab.draft).toBe('unsent')
+    expect(store.pendingOperations(tab)).toEqual(before)
+    expect(ui.ui.toasts.at(-1)).toMatchObject({level: 'info', text: expect.stringMatching(/nothing was stopped|未停止任何内容/)})
+  })
+})
+
 describe('session store', () => {
+  it('seeds Active from the first live list per daemon without leaving the draft', async () => {
+    const remote = { session: 'a', file: '/x/a', cwd: '/x', status: 'idle' }
+    const local = { session: 'b', cwd: '/p', status: 'working' }
+    const { store, connection, sock } = await setup({}, false, [remote, { ...remote, session: 'alias' }, local])
+    const handles = () => store.activeTabs.value.map(t => t.session)
+    expect(handles()).toEqual(['a', 'b'])
+    expect(store.activeTabs.value[0].cwd).toBe('/x')
+    expect(sock().sent.filter(f => f.method === Methods.SessionSubscribe).map(f => f.params)).toEqual([
+      { session: 'a', maxBytes: 65536, lazyToolDetails: true }, { session: 'b', maxBytes: 65536, lazyToolDetails: true },
+    ])
+    const draft = store.activeTab.value!
+    expect(store.isDraft(draft)).toBe(true)
+    store.closeSession(store.activeTabs.value[0].id)
+    const reconnect = async (url: string) => {
+      const ready = connection.connect({ url, credential: 'mogu_dev_testcredential00000000', remember: false })
+      sock().open()
+      sock().reply(sock().request(Methods.DaemonInfo)!.id!, info())
+      await ready
+      sock().event('sessions.live', { sessions: [remote] })
+      await flush()
+    }
+    await reconnect('ws://127.0.0.1:8765/ws')
+    expect(handles()).toEqual(['b'])
+    expect(store.activeTab.value!.id).toBe(draft.id)
+    await reconnect('ws://127.0.0.1:8766/ws')
+    expect(handles()).toEqual(['a'])
+    expect(store.isDraft(store.activeTab.value!)).toBe(true)
+  })
+
   it('turns a draft into a session strictly in order: new → subscribe → prompt', async () => {
     const { store, sock, reply } = await setup()
     const tab = store.activeTab.value!
@@ -91,20 +904,39 @@ describe('session store', () => {
     const { loadOlder } = await import('@/stores/sessionHistory')
     const tab = store.openSession({ session: 'h' })!
     const sub = await reply(Methods.SessionSubscribe, { ...snapshot('h', 2, items('c')), itemBase: 2 })
-    expect(sub.params).toEqual({ session: 'h', maxBytes: 65536 })
+    expect(sub.params).toEqual({ session: 'h', maxBytes: 65536, lazyToolDetails: true })
     expect(pending(Methods.SessionHistory)).toBeUndefined()
     const page = loadOlder(tab)
     expect(await loadOlder(tab)).toBe(false)
-    expect((await reply(Methods.SessionHistory, { revision: 2, itemBase: 1, items: items('b') })).params).toEqual({ session: 'h', before: 2, revision: 2, maxBytes: 65536 })
+    expect((await reply(Methods.SessionHistory, { revision: 2, itemBase: 1, items: items('b') })).params).toEqual({ session: 'h', before: 2, revision: 2, maxBytes: 262144 })
     expect(await page).toBe(true)
     expect(tab.snapshot?.items.map(i => i.id)).toEqual(['b', 'c'])
     sock().event('session.patch', { session: 'h', revision: 3, deltas: [{ index: 2, id: 'c', text: '!' }] })
     expect(tab.snapshot?.items[1].text).toBe('c!')
     sock().event('session.patch', { session: 'h', revision: 4, windowReset: true })
-    expect(pending(Methods.SessionSubscribe)?.params).toEqual({ session: 'h', maxBytes: 65536 })
+    expect(pending(Methods.SessionSubscribe)?.params).toEqual({ session: 'h', maxBytes: 65536, lazyToolDetails: true })
     // A legacy daemon ignores maxBytes and supplies all items without itemBase.
     await reply(Methods.SessionSubscribe, snapshot('h', 4, items('a', 'b', 'c')))
     expect(await loadOlder(tab)).toBe(false)
+    expect(pending(Methods.SessionHistory)).toBeUndefined()
+  })
+
+  it('prefetches a larger contiguous history page and keeps absolute patch indices', async () => {
+    const { store, reply, pending, sock } = await setup()
+    vi.useFakeTimers()
+    const { historyViewport } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, { ...snapshot('h', 3, items('tail')), itemBase: 300 })
+    historyViewport(tab, [], true)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(pending(Methods.SessionHistory)?.params).toEqual({ session: 'h', before: 300, revision: 3, maxBytes: 262144 })
+    const older = items(...Array.from({length: 256}, (_, i) => String(i + 44)))
+    await reply(Methods.SessionHistory, { revision: 3, itemBase: 44, items: older })
+    expect(tab.snapshot?.items.map(i => i.id)).toEqual([...older.map(i => i.id), 'tail'])
+    sock().event('session.patch', { session: 'h', revision: 4, deltas: [{ index: 300, id: 'tail', text: '!' }] })
+    await flush()
+    expect(tab.snapshot?.items[256].text).toBe('tail!')
+    await vi.advanceTimersByTimeAsync(1000)
     expect(pending(Methods.SessionHistory)).toBeUndefined()
   })
 
@@ -124,14 +956,48 @@ describe('session store', () => {
     }
   })
 
-  it('only reads a deferred item on demand in ordered byte chunks (split UTF-8)', async () => {
+  it('discards stale tool reads, decodes through done, and only caches a matching immutable prefix', async () => {
+    const { store, sock, reply, pending } = await setup()
+    const { loadToolDetails, toolContent } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    const base = { id: 'r', role: 'tool', toolName: 'read', hasResult: true }
+    const stub = { ...base, toolSummary: true, toolHint: 'file.txt' }
+    const full = { ...base, arguments: { path: 'file.txt' }, text: '很大', images: [{ mimeType: 'image/png', data: 'YWJj' }] }
+    const bytes = new TextEncoder().encode(JSON.stringify(full))
+    const split = bytes.findIndex(b => b > 127) + 1
+    const chunk = (revision: number, start: number, next: number) => ({
+      revision, next, done: next === bytes.length, data: btoa(String.fromCharCode(...bytes.slice(start, next))),
+    })
+    await reply(Methods.SessionSubscribe, { ...snapshot('h', 1, [stub]), itemBase: 33 })
+    const first = tab.snapshot!.items[0]
+    const stale = loadToolDetails(tab, first)
+    await reply(Methods.SessionItemChunk, chunk(1, 0, split))
+    sock().event('session.patch', { session: 'h', revision: 2, items: { start: 33, items: [stub] } })
+    await reply(Methods.SessionItemChunk, chunk(1, split, bytes.length))
+    expect(await stale).toBe('failed')
+    const second = tab.snapshot!.items[0]
+    expect(toolContent(second)).toEqual(stub)
+    const fresh = loadToolDetails(tab, second)
+    expect(pending(Methods.SessionItemChunk)?.params).toEqual({ session: 'h', revision: 2, index: 33, offset: 0 })
+    await reply(Methods.SessionItemChunk, chunk(2, 0, split))
+    expect(pending(Methods.SessionItemChunk)?.params).toEqual({ session: 'h', revision: 2, index: 33, offset: split })
+    await reply(Methods.SessionItemChunk, chunk(2, split, bytes.length))
+    expect(await fresh).toBe('loaded')
+    sock().event('session.patch', { session: 'h', revision: 3, items: { start: 34, items: items('tail') } })
+    expect(toolContent(tab.snapshot!.items[0])).toEqual(full)
+    sock().event('session.patch', { session: 'h', revision: 4, windowReset: true })
+    await reply(Methods.SessionSubscribe, { ...snapshot('h', 4, [stub]), itemBase: 33 })
+    expect(toolContent(tab.snapshot!.items[0])).toEqual(stub)
+  })
+
+  it('reads an older deferred item on demand in ordered byte chunks (split UTF-8)', async () => {
     const { store, reply, pending } = await setup()
     const { loadDeferred } = await import('@/stores/sessionHistory')
     const item = { id: 'a', role: 'assistant', text: '很大' }
     const bytes = new TextEncoder().encode(JSON.stringify(item))
     const stub = { id: item.id, role: item.role, deferredBytes: bytes.length }
     const tab = store.openSession({ session: 'h' })!
-    await reply(Methods.SessionSubscribe, { ...snapshot('h', 5, [stub]), itemBase: 9 })
+    await reply(Methods.SessionSubscribe, { ...snapshot('h', 5, [stub, ...items('tail')]), itemBase: 9 })
     expect(pending(Methods.SessionItemChunk)).toBeUndefined()
     const split = bytes.findIndex(b => b > 127) + 1
     const loading = loadDeferred(tab, 9)
@@ -142,7 +1008,86 @@ describe('session store', () => {
       offset = end
     }
     expect(await loading).toBe(true)
-    expect(tab.snapshot!.items).toEqual([item])
+    expect(tab.snapshot!.items).toEqual([item, ...items('tail')])
+  })
+
+  it.each(['automatic tail', 'manual older'])('restarts %s after a quiet revision, never mixing chunk bytes', async mode => {
+    const { store, sock, reply, pending } = await setup()
+    vi.useFakeTimers()
+    const { loadDeferred } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    const item = { id: 'large', role: 'assistant', text: 'new'.repeat(35000) }
+    const bytes = new TextEncoder().encode(JSON.stringify(item))
+    const stub = { id: item.id, role: item.role, deferredBytes: bytes.length }
+    const tail = mode === 'manual older' ? items('tail') : []
+    await reply(Methods.SessionSubscribe, { ...snapshot('h', 5, [stub, ...tail]), itemBase: 207 })
+    if (tail.length) void loadDeferred(tab, 207)
+    else {
+      const { historyViewport } = await import('@/stores/sessionHistory')
+      historyViewport(tab, [207], false)
+      await vi.advanceTimersByTimeAsync(350)
+    }
+    expect(pending(Methods.SessionItemChunk)?.params).toEqual({ session: 'h', revision: 5, index: 207, offset: 0 })
+    await reply(Methods.SessionItemChunk, { revision: 5, next: 32768, done: false, data: btoa('x'.repeat(32768)) })
+    sock().event('session.patch', { session: 'h', revision: 6 })
+    await reply(Methods.SessionItemChunk, { revision: 5, next: 65536, done: false, data: btoa('x'.repeat(32768)) })
+    await vi.advanceTimersByTimeAsync(300)
+    sock().event('session.patch', { session: 'h', revision: 7 })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(pending(Methods.SessionItemChunk)).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(50)
+    for (let offset = 0; offset < bytes.length; offset += 32768) {
+      expect(pending(Methods.SessionItemChunk)?.params).toEqual({ session: 'h', revision: 7, index: 207, offset })
+      const end = Math.min(offset + 32768, bytes.length)
+      await reply(Methods.SessionItemChunk, { revision: 7, next: end, done: end === bytes.length, data: btoa(String.fromCharCode(...bytes.slice(offset, end))) })
+    }
+    sock().event('session.patch', { session: 'h', revision: 8, items: { start: 208 + tail.length, items: items('next') } })
+    expect(tab.snapshot!.items).toEqual([item, ...tail, ...items('next')])
+  })
+
+  it.each(['older', 'over limit', 'switch', 'close', 'disconnect', 'reset', 'replacement'])('does not auto-fetch a %s placeholder', async mode => {
+    const { store, connection, sock, reply, pending } = await setup()
+    vi.useFakeTimers()
+    const { historyViewport } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    const stub = { id: 'big', role: 'assistant', deferredBytes: mode === 'over limit' ? 5 << 20 : 90000 }
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, mode === 'older' ? [stub, ...items('tail')] : [stub]))
+    if (mode !== 'older' && mode !== 'over limit') historyViewport(tab, [0], false)
+    if (mode === 'switch') store.newDraft()
+    if (mode === 'disconnect') connection.disconnect()
+    if (mode === 'close') store.closeSession(tab.id)
+    if (mode === 'reset') sock().event('session.patch', { session: 'h', revision: 2, windowReset: true })
+    if (mode === 'replacement') sock().event('session.patch', { session: 'h', revision: 2, items: { start: 0, items: items('other') } })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(pending(Methods.SessionItemChunk)).toBeUndefined()
+    if (mode === 'over limit') {
+      historyViewport(tab, [0], false)
+      await vi.advanceTimersByTimeAsync(350)
+      expect(pending(Methods.SessionItemChunk)).toBeTruthy()
+      connection.disconnect()
+    }
+  })
+
+  it('caps interrupted downloads but lets the reader explicitly try again', async () => {
+    const { store, sock, reply, pending, connection } = await setup()
+    vi.useFakeTimers()
+    const { loadDeferred } = await import('@/stores/sessionHistory')
+    const tab = store.openSession({ session: 'h' })!
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, [{ id: 'big', role: 'user', deferredBytes: 100000 }]))
+    const { historyViewport, historyFailed } = await import('@/stores/sessionHistory')
+    historyViewport(tab, [0], false)
+    for (let revision = 1; revision <= 4; revision++) {
+      await vi.advanceTimersByTimeAsync(350)
+      expect(pending(Methods.SessionItemChunk)?.params).toEqual({ session: 'h', index: 0, revision, offset: 0 })
+      sock().event('session.patch', { session: 'h', revision: revision + 1 })
+      await reply(Methods.SessionItemChunk, { revision, data: 'YQ==', next: 1, done: false })
+    }
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(pending(Methods.SessionItemChunk)).toBeUndefined()
+    expect(historyFailed(tab, 0)).toBe(true)
+    void loadDeferred(tab, 0)
+    expect(pending(Methods.SessionItemChunk)).toBeTruthy()
+    connection.disconnect()
   })
 
   it('stops an item download on disconnect or a wrong chunk offset, preserving the placeholder', async () => {

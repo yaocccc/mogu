@@ -182,6 +182,9 @@ async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}
   const sock = () => sockets[sockets.length - 1]
   sock().open()
   sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))
+  await flush()
+  const enable = sock().request(Methods.ClientEnableFeatures)
+  if (enable) sock().reply(enable.id!, enable.params)
   await ready
   await flush()
   const answered = new Set<number>()
@@ -202,6 +205,199 @@ async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}
 afterEach(() => {
   vi.useRealTimers()
   document.body.innerHTML = ''
+})
+
+it('drops both the stale status and handle once the live list is authoritative', () => {
+  const list = [sum('/a', { session: 'h', status: 'working' })]
+  for (const [snapshot, state, handle] of [
+    [null, 'working', 'h'], [[live('h', '/a', 'working')], 'working', 'h'],
+    [[live('h', '/a', 'idle')], '', 'h'], [[], '', ''],
+  ] as const) {
+    const [row] = threadRows(list, snapshot && [...snapshot])
+    expect([row.state, row.session]).toEqual([state, handle])
+  }
+})
+
+it.each(['cancel', 'confirm', 'noId', 'other', 'reconnect'])('logical delete refusal: %s', async (action) => {
+  const env = await boot()
+  env.daemonStore.daemon.info!.features = ['logicalSessionsV1']
+  const { deleteSession } = await import('./actions')
+  const { closeLayer, ui } = await import('@/stores/ui')
+  const { connection } = await import('@/stores/connection')
+  const before = env.daemonStore.daemon.historyVersion
+  const done = deleteSession({ logicalId: action === 'noId' ? undefined : 'logical-A', file: '/history', title: 'A' }, false)
+  const req = env.sock().request(Methods.SessionsDelete)!
+  expect(req.params).toEqual({ file: '/history' })
+  env.sock().push({ id: req.id, error: { code: 'unavailable', reason: action === 'other' ? 'unverified_identity' : 'logical_session_required', message: 'refused' } })
+  await done
+  if (action === 'other' || action === 'noId') {
+    expect(ui.layers).toHaveLength(0)
+    expect(env.daemonStore.daemon.historyVersion).toBe(before + Number(action === 'noId'))
+  } else {
+    expect(ui.layers).toHaveLength(1)
+    const run = ui.layers[0].props.run as () => Promise<void>
+    closeLayer()
+    if (action === 'confirm') {
+      const hiding = run()
+      expect(env.sock().request(Methods.SessionsHide)?.params).toEqual({ logicalId: 'logical-A' })
+      await env.reply(Methods.SessionsHide, {})
+      await hiding
+    } else if (action === 'reconnect') {
+      connection.generation++
+      await run()
+    }
+  }
+  expect(env.sock().methods().filter(m => m === Methods.SessionsHide)).toHaveLength(Number(action === 'confirm'))
+})
+
+it.each([
+  ['file', '/p/A', true, Methods.SessionsDelete],
+  ['fileless native Pi', '', true, Methods.SessionsDelete],
+  ['hide-only logical', '', undefined, Methods.SessionsHide],
+] as const)('confirms and addresses the selected row: %s', async (_, file, nativeDelete, method) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+  const { ui } = await import('@/stores/ui')
+  const logicalId = 'logical-A'
+  const sidebar = mount((await import('./Sidebar.vue')).default, { attachTo: document.body })
+  await vi.advanceTimersByTimeAsync(200)
+  await env.reply(Methods.SessionsList, { sessions: [sum(file, { logicalId, nativeDelete, name: 'A' })] })
+  await sidebar.get('[data-testid="history-more"]').trigger('click')
+  document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!.click()
+  const tab = env.sessions.openSession({ logicalId, file, cwd: '/p' })!
+  const dialog = ui.layers[0].props
+  const hiding = method === Methods.SessionsHide
+  expect([dialog.title, dialog.message, dialog.confirm]).toEqual(hiding
+    ? ['Hide this session?', 'The native history is kept.', 'Hide']
+    : ['Delete session?', '“A” and its file are deleted permanently.', 'Delete'])
+  expect(env.sock().methods()).not.toContain(method)
+  const done = (dialog.run as () => Promise<void>)()
+  expect(env.pending(method)?.params).toEqual(file ? { file } : { logicalId })
+  await env.reply(method, {})
+  await done
+  expect(env.sessions.getTab(tab.id)).toBeUndefined()
+  sidebar.unmount()
+})
+
+it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers hiding separately for %s', async (reason) => {
+  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const { askDelete, tabTarget } = await import('./actions')
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const { daemon } = await import('@/stores/daemon')
+  const logicalId = 'mixed'
+  const tab = env.sessions.openSession({ logicalId, file: '', cwd: '/p' })!
+  daemon.live = [live('handle', '', 'idle', { logicalId, deleteAll: 'members' })]
+  askDelete(tabTarget(tab, 'A'))
+  const layer = ui.layers[0]
+  expect(layer.props.message).toContain('all native histories')
+  expect(layer.props.message).toContain('subthreads')
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  closeLayer()
+  const deleting = (layer.props.run as () => Promise<void>)()
+  const request = env.pending(Methods.SessionsDelete)!
+  expect(request.params).toEqual({ logicalId, deleteAll: 'members' })
+  env.sock().push({ id: request.id, error: { code: 'unavailable', reason, message: 'refused' } })
+  await deleting
+  if (reason === 'delete_referenced') expect(ui.layers[0].props.message).toContain('fork')
+  expect(ui.layers[0].props.confirm).toBe('Hide')
+  expect(env.sock().methods()).not.toContain(Methods.SessionsHide)
+  expect(env.sessions.getTab(tab.id)).toBeDefined()
+})
+
+it('keeps the logical draft through hide and restore; permanent deletion clears it', async () => {
+  const env = await boot([], {features:['logicalSessionsV1']})
+  const { askDelete, deleteSession } = await import('./actions')
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const { installComposerState, updateImages, attachmentsOf } = await import('@/features/composer/state')
+  installComposerState()
+  const logicalId = 'logical-A'
+  const target = {logicalId, cwd:'/p', file:'', title:'A'}
+  const tab = env.sessions.openSession(target)!
+  tab.draft = 'unsent edit'
+  const images = [{id:'img',name:'sample',size:3,mimeType:'image/png',data:'AAAA'}]
+  updateImages(tab, images)
+  askDelete(target)
+  const confirm = ui.layers[0].props.run as () => Promise<void>
+  closeLayer()
+  const hiding = confirm()
+  await env.reply(Methods.SessionsHide, {})
+  await hiding
+  expect(env.sessions.getTab(tab.id)).toBeUndefined()
+
+  const picker = mount((await import('./ResumeDialog.vue')).default, { props:{cwd:'/p'} })
+  await env.reply(Methods.SessionsList, {sessions:[]})
+  expect(picker.find('[role="option"]').exists()).toBe(false)
+  await picker.get('input[type="checkbox"]').setValue(true)
+  expect(env.pending(Methods.SessionsList)?.params).toMatchObject({hidden:true})
+  await env.reply(Methods.SessionsList, {sessions:[sum('', {logicalId, name:'A'})]})
+  await picker.get('[role="option"]').trigger('mousedown')
+  expect(env.pending(Methods.SessionsRestore)?.params).toEqual({logicalId})
+  await env.reply(Methods.SessionsRestore, {})
+  const reopened = env.sessions.activeTab.value!
+  expect(reopened.logicalId).toBe(logicalId)
+  expect(reopened.draft).toBe('unsent edit')
+  expect(attachmentsOf(reopened.id)).toEqual(images)
+  picker.unmount()
+
+  env.sessions.closeSession(reopened.id)
+  const deleting = deleteSession({...target, nativeDelete:true}, false)
+  await env.reply(Methods.SessionsDelete, {})
+  await deleting
+  const fresh = env.sessions.openSession(target)!
+  await nextTick()
+  expect(fresh.draft).toBe('')
+  expect(attachmentsOf(fresh.id)).toEqual([])
+})
+
+it.each(['','/p/file'])('offers force after busy only for a file address (%s)', async file => {
+  const env = await boot([], {features:['logicalSessionsV1']})
+  const { deleteSession } = await import('./actions')
+  const { ui } = await import('@/stores/ui')
+  const target = {logicalId:'logical-A', file, nativeDelete:true, title:'A'}
+  const deleting = deleteSession(target,false)
+  const req = env.pending(Methods.SessionsDelete)!
+  env.sock().push({id:req.id,error:{code:'busy',message:'writer busy'}})
+  await deleting
+  if (!file) {
+    expect(ui.layers).toHaveLength(0)
+    expect(ui.toasts.at(-1)?.text).toContain('writer busy')
+    await deleteSession(target,true)
+    expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
+  } else {
+    expect(ui.layers[0].props.confirm).toBe('Force delete')
+    const forced = (ui.layers[0].props.run as () => Promise<void>)()
+    const retry = env.sock().sent.at(-1)!
+    expect(retry.params).toEqual({file,force:true})
+    env.sock().reply(retry.id!, {})
+    await forced
+  }
+})
+
+it('reports hide_only in the current language without hiding or closing the tab', async () => {
+  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const { deleteSession } = await import('./actions')
+  const { ui } = await import('@/stores/ui')
+  const { language } = await import('@/lib/i18n')
+  language.value = 'zh'
+  const target = { logicalId: 'logical-A', file: '', nativeDelete: true, title: 'A' }
+  const tab = env.sessions.openSession(target)!
+  const done = deleteSession(target, false)
+  env.sock().push({ id: env.pending(Methods.SessionsDelete)!.id, error: { code: 'unavailable', reason: 'hide_only', message: 'refused' } })
+  await done
+  expect(ui.toasts.at(-1)?.text).toBe('该会话只能隐藏。')
+  expect(env.sessions.getTab(tab.id)).toBeDefined()
+  expect(env.sock().methods()).not.toContain(Methods.SessionsHide)
+})
+
+it('does not offer or send logical deletion to a legacy daemon', async () => {
+  const env = await boot()
+  const { askDelete, deleteSession } = await import('./actions')
+  const { ui } = await import('@/stores/ui')
+  const target = { logicalId: 'logical-A', file: '', nativeDelete: true, title: 'A' }
+  askDelete(target)
+  expect(ui.layers).toHaveLength(0)
+  await deleteSession(target, false)
+  expect(env.sock().methods()).not.toContain(Methods.SessionsDelete)
 })
 
 describe('project selection', () => {
@@ -288,7 +484,7 @@ describe('Sidebar component', () => {
     expect(rows[2].find('.mg-sweep').exists()).toBe(false)
     expect(rows[2].text()).not.toContain('?')
     expect(w.find('[data-testid="history-live"]').text()).toContain('Fresh run')
-    // One list: no separate "Open" group.
+    // No separate "Open" group; no active rows yet, only the project's Recent list.
     expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
     expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Recent'])
     // The heading counts the section's rows on its right.
@@ -369,7 +565,7 @@ describe('Sidebar component', () => {
     vi.useRealTimers()
   })
 
-  it('ACTIVE lists viewed sessions above RECENTS with temporary marks and project prefixes; × closes at once', async () => {
+  it('ACTIVE lists viewed sessions below RECENTS with temporary marks and project prefixes; × closes at once', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([
       { name: 'P', cwd: '/home/u/proj', lastUsed: 2 },
@@ -387,8 +583,8 @@ describe('Sidebar component', () => {
     env.sessions.openSession({ session: 'h2' })
     await env.reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { file: '/a/idle.jsonl', cwd: '/home/u/alpha', name: 'Elsewhere' }))
     await nextTick()
-    // ACTIVE comes first, above RECENTS; each heading counts its rows.
-    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Active', 'Recent'])
+    // RECENTS comes first, above ACTIVE; each heading counts its rows.
+    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Recent', 'Active'])
     expect(w.get('[data-testid="active-count"]').text()).toBe('2')
     const rows = w.findAll('[data-testid="active-row"]')
     expect(rows.map((r) => r.get('[data-testid="active-title"]').text())).toEqual(['Run', 'Elsewhere'])
@@ -407,7 +603,7 @@ describe('Sidebar component', () => {
     expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
     await rows[1].get('[data-testid="active-entry"]').trigger('click')
     await nextTick()
-    expect(rows[0].find('[data-testid="row-project"]').exists()).toBe(false)
+    expect(rows[0].get('[data-testid="row-project"]').text()).toBe('P')
     expect(rows[1].get('[data-testid="row-project"]').text()).toBe('alpha')
     expect(rows[1].get('[data-testid="active-entry"]').attributes('data-active')).toBe('true')
     // RECENTS has no dots and no other project's session.

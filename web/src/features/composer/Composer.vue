@@ -8,6 +8,7 @@ import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { workspace } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
+import { oneLine } from '@/lib/format'
 import { Icon, Spinner } from '@/ui'
 import { dequeue, submit } from './actions'
 import { fileItems, fileScope, mention, replaceRange, slashItems, slashQuery } from './completion'
@@ -15,14 +16,16 @@ import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
 import { isOnline } from './models'
 import { queued } from './queue'
-import { attachmentsOf, composer, loadCommands } from './state'
+import { attachmentsOf, composer, loadCommands, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
+import { bindingKey, routed } from '@/stores/routes'
+import RouteStatus from './RouteStatus.vue'
 import StatusBar from './StatusBar.vue'
 
 /**
  * The input box. Enter sends; Shift+Enter or Ctrl+J adds a line; Enter while
  * an input method is composing never sends. While the session runs, Enter
- * always steers it (there is no mode to choose); Esc stops the run and Alt+↑
+ * uses the daemon's available intents; Esc stops the run and Alt+↑
  * takes queued messages back. "/" completes commands, "@" files. Images can
  * be pasted, dropped or attached.
  *
@@ -92,7 +95,7 @@ const scope = computed(() => fileScope(props.tab, workspace.cwd))
 function fileKey() {
   const m = at.value
   const s = scope.value
-  return m && s ? [s.session, s.cwd ?? '', m.start, m.query].join('\u0000') : ''
+  return m && s ? [bindingKey(props.tab), s.session, s.cwd ?? '', m.start, m.query].join('\u0000') : ''
 }
 
 watch([kind, () => slash.value, () => at.value?.query], () => (selected.value = 0))
@@ -102,7 +105,7 @@ watch(text, (v) => {
 
 // Pi commands of a running session load when "/" is typed.
 watch(
-  () => [slash.value !== null, props.tab?.session, online.value] as const,
+  () => [slash.value !== null, bindingKey(props.tab), online.value] as const,
   ([typing]) => {
     if (typing) void loadCommands(props.tab)
   },
@@ -206,7 +209,7 @@ watch(
 
 // ---- sending ----
 
-async function send() {
+async function send(next = false, explicitSteer = false) {
   const tab = props.tab
   if (!tab || readOnly.value) return
   const value = text.value
@@ -217,7 +220,7 @@ async function send() {
     return
   }
   if (!canSend.value) return
-  await submit(tab, value)
+  await submit(tab, value, next, explicitSteer)
 }
 
 function stop() {
@@ -308,7 +311,7 @@ async function addFiles(list: File[]) {
       if (r.reason === 'size') break
       continue
     }
-    composer.attachments[tab.id] = [...attachmentsOf(tab.id), r.attachment]
+    updateImages(tab, [...attachmentsOf(tab.id), r.attachment])
   }
 }
 
@@ -340,14 +343,17 @@ function pickFiles(e: Event) {
 function removeImage(id: string) {
   const tab = props.tab
   if (!tab) return
-  composer.attachments[tab.id] = attachmentsOf(tab.id).filter((a) => a.id !== id)
+  updateImages(tab, attachmentsOf(tab.id).filter((a) => a.id !== id))
 }
 function size(n: number) {
   return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MiB' : Math.max(1, Math.round(n / 1024)) + ' KiB'
 }
 
 const placeholder = computed(() => {
-  if (readOnly.value) return t(`Read-only: ${meta.value?.owner || 'another process'} is writing this session`, `只读：会话正被 ${meta.value?.owner || '其他进程'} 写入`)
+  if (readOnly.value) {
+    const owner = oneLine(meta.value?.owner)
+    return owner ? t(`Read-only: ${owner} is writing this session`, `只读：会话正被 ${owner} 写入`) : t('Read-only', '只读')
+  }
   if (busy.value) return t('Steer the running task…', '引导正在运行的任务…')
   return t('Message pi…  /command  @file', '给 pi 发消息…  /命令  @文件')
 })
@@ -454,6 +460,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           <div class="flex min-w-0 flex-1 items-center">
             <ModelControls :tab="tab" />
           </div>
+          <button v-if="busy && routed()" :disabled="!canSend" class="shrink-0 p-1 text-meta" @click="send(true)">{{ t('Next', '下轮') }}</button>
           <template v-if="busy">
             <!-- A round button with a solid square, the usual "stop generating" mark. -->
             <button
@@ -469,16 +476,17 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           <button
             class="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-opacity hover:opacity-90"
             :disabled="!canSend"
-            :title="busy ? t('Steer (Enter)', '引导（Enter）') : t('Send (Enter)', '发送（Enter）')"
+            :title="busy ? t('Steer the active turn', '引导当前轮次') : t('Send (Enter)', '发送（Enter）')"
             :aria-label="t('Send', '发送')"
             data-testid="send"
-            @click="send()"
+            @click="send(false, busy)"
           >
             <Spinner v-if="tab?.sending" />
             <Icon v-else name="send" :size="16" :stroke="2.2" />
           </button>
         </div>
       </div>
+      <RouteStatus v-if="tab && routed()" :tab="tab" />
       <StatusBar :tab="tab" />
     </div>
     </div>

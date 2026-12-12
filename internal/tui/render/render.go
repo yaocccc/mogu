@@ -701,6 +701,9 @@ func transcript(items []view.Item, theme config.Theme, opts Options, renderMarkd
 			}
 			imageLinks = append(imageLinks, links...)
 			appendSection(body, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(body)}}, "user")
+		} else if item.Role == "historyMarker" {
+			body := []string{paint(ansi.Truncate(oneLine(item.Text), width, "…"), theme.Muted)}
+			appendSection(body, []Block{{ID: item.ID, Role: item.Role, Start: 0, End: 1}}, "")
 		} else if item.Role == "system" || item.Role == "compaction" || item.Role == "branch_summary" {
 			body := systemRows(item, max(1, width-4), theme)
 			if width >= 8 {

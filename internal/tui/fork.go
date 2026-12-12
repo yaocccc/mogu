@@ -147,6 +147,10 @@ func lastUserID(items []view.Item) string {
 // confirmation (pi-goui); one request per tab is in flight at a time and a
 // result that never arrives is not retried.
 func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
+	if m.routes && t != nil && (t.meta().File == "" || t.meta().ActiveRoute != "" && t.meta().ActiveRoute != t.meta().SelectedRoute) {
+		m.warn(m.tr("This binding does not support Pi fork", "当前绑定不支持 Pi 分叉"))
+		return nil
+	}
 	if t == nil || t.forking {
 		return nil
 	}

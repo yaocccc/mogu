@@ -1,0 +1,105 @@
+import { reactive } from 'vue'
+import { readJSON, writeJSON } from '@/lib/storage'
+import { prefKey } from './prefs'
+import type { ModelRoute, ModelsPreviewResult, OperationStatus, SessionMeta } from '@/protocol/types'
+import { Methods } from '@/protocol/types'
+import { oneLine } from '@/lib/format'
+import { t } from '@/lib/i18n'
+import { errorMessage } from '@/protocol/errors'
+import { call, connection } from './connection'
+import { daemon } from './daemon'
+import { toast } from './ui'
+import type { Tab } from './sessions'
+
+// Render protocol labels as inert single-line text. Never transform the
+// opaque IDs used for RPCs or the original submitted message.
+export const routeLabel = oneLine
+export const routed = () => daemon.info?.features?.includes('modelRoutesV1') === true
+export const identity = (s: { logicalId?: string; file?: string }) => s.logicalId ? 'logical:' + s.logicalId : s.file || ''
+export function newOperationId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+}
+export function initialRoute(catalog: ModelsPreviewResult, tab: Pick<Tab, 'staged'>): ModelRoute | undefined {
+  const list = catalog.routes ?? []
+  // A partial directory may contain only an unrelated backend. Legacy
+  // provider/model hints cannot identify an instance on this connection.
+  const id = tab.staged.routeId || (!tab.staged.modelId && !tab.staged.provider && catalog.defaultRoute)
+  return id ? list.find(r => r.available && r.routeId === id) : undefined
+}
+// History can identify a route only on its exact native instance.
+export function historyRoute(meta: SessionMeta, routes?: ModelRoute[]) {
+  const model = meta.model
+  if (meta.selectedRoute || !meta.source || meta.source === 'mixed' || !model?.id || !model.provider) return
+  const matches = routes?.filter(r => r.available && r.backendId === meta.source &&
+    r.provider === model.provider && r.model === model.id && (!meta.thinking || r.thinking?.includes(meta.thinking)))
+  return matches?.length === 1 ? matches[0] : undefined
+}
+
+// The same model can be served by multiple instances with different levels.
+function thinkingKey(route: ModelRoute) {
+  return prefKey('routeThinking:' + JSON.stringify([route.backendId, route.provider, route.model]), 'daemon')
+}
+
+// Keep open drafts in sync even if browser storage is unavailable.
+const thinkingChoices = reactive(new Map<string, string>())
+export function preferredThinking(route: ModelRoute) {
+  const levels = route.thinking
+  if (!levels?.length) return ''
+  const key = thinkingKey(route)
+  const saved = thinkingChoices.get(key) ?? readJSON<string>(key, '')
+  return [saved, 'high', 'medium', 'xhigh'].find(level => level && levels.includes(level)) || ''
+}
+
+export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
+  if ((!tab.session && tab.sending) || !routed() || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
+  const key = thinking && thinkingKey(route)
+  thinking ||= preferredThinking(route)
+  if (!tab.session && !identity(tab)) {
+    tab.staged = { routeId: route.routeId, modelId: route.model, provider: route.provider, thinking }
+  } else {
+    const meta = tab.snapshot?.meta
+    if (!tab.session || tab.phase !== 'ready' || !meta || meta.readOnly || !meta.logicalId) return false
+    try {
+      // The authoritative selection still comes from the subscription.
+      await call(Methods.SessionSelectRoute, { session: tab.session, routeId: route.routeId, thinking, expectedSelectionVersion: meta.selectionVersion ?? 0 })
+    } catch(e) {
+      toast('error', t('Selection not applied: ', '选择未应用：') + errorMessage(e))
+      return false
+    }
+  }
+  if (key) {
+    writeJSON(key, thinking)
+    thinkingChoices.set(key, thinking)
+  }
+  return true
+}
+export function canAcknowledge(s: OperationStatus) {
+  return s.state === 'unknown' || s.state === 'create_unknown' || (s.state === 'accepted' && s.reason === 'terminal_unknown')
+}
+export function uncertain(s: OperationStatus) {
+  if (s.state === 'acknowledged') return false
+  return ['unknown','send_attempting','creating','create_unknown','terminal_unknown'].includes(s.state) || s.reason === 'terminal_unknown'
+}
+export function terminal(s: OperationStatus) {
+  return ['bound','not_written','discarded_empty','settled','completed','failed','acknowledged','interrupted_unsent','cancelled'].includes(s.state)
+}
+
+// Old daemons omit seq. Never roll back a final or natively accepted state.
+export function advances(old: OperationStatus | undefined, op: OperationStatus) {
+  if (!old) return true
+  if (old.seq && op.seq && old.seq !== op.seq) return op.seq > old.seq
+  if (terminal(old)) return false
+  if (terminal(op)) return true
+  if (old.state === op.state) return old.reason !== 'terminal_unknown' || op.reason === 'terminal_unknown'
+  switch (old.state) {
+    case 'creating': return op.state === 'create_unknown'
+    case 'queued': return ['send_attempting','unknown','accepted'].includes(op.state)
+    case 'send_attempting': return op.state === 'unknown' || op.state === 'accepted'
+    case 'unknown': return op.state === 'accepted'
+    default: return false
+  }
+}
+
+export function bindingKey(tab: Tab | null) {
+  return [connection.generation, tab?.session, tab?.snapshot?.meta.bindingEpoch ?? 0].join(':')
+}

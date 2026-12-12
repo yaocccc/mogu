@@ -268,6 +268,9 @@ func toolDetailRows(item view.Item, theme config.Theme, width int, providers ...
 // toolPreview is a plain, compact description. It never includes object JSON;
 // its caller is responsible for clipping and per-role coloring.
 func toolPreview(item view.Item) string {
+	if item.ToolSummary {
+		return item.ToolHint
+	}
 	args := visualMap(item.Arguments)
 	details := visualMap(item.Details)
 	target := visualString(args, "path", "file_path", "filePath", "filename", "command", "cmd", "query", "pattern", "url", "code")

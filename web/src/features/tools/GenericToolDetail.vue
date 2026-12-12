@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ToolCardProps } from '@/ext'
+import { currentTool } from '@/stores/sessionHistory'
+import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { copyText } from '@/lib/clipboard'
 import { t } from '@/lib/i18n'
 import { prettyJSON } from '@/lib/format'
@@ -20,7 +22,7 @@ import CallList from './CallList.vue'
  * details. Everything is plain text except highlighted code from renderCode.
  */
 const props = defineProps<ToolCardProps>()
-const cur = computed(() => props.tab?.snapshot?.items.find((i) => i.id === props.item.id) ?? props.item)
+const cur = computed(() => currentTool(props.tab, props.item))
 const kind = computed(() => toolKind(cur.value.toolName))
 const status = computed(() => toolStatus(cur.value))
 const args = computed(() => prettyJSON(cur.value.arguments))
@@ -42,7 +44,8 @@ async function copy(text: string) {
 </script>
 
 <template>
-  <div class="space-y-4 p-4 text-control" data-testid="tool-detail">
+  <ToolDetailLoad v-if="cur.toolSummary" :item="cur" :tab="tab" />
+  <div v-else class="space-y-4 p-4 text-control" data-testid="tool-detail">
     <div class="flex flex-wrap items-center gap-2 text-meta">
       <span class="rounded-control bg-hover px-1.5 py-0.5 font-mono font-medium">{{ cur.toolName }}</span>
       <span class="flex items-center gap-1" :class="status === 'error' ? 'text-danger' : status === 'done' ? 'text-success' : 'text-muted'">

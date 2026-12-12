@@ -295,7 +295,16 @@ func recoverSessionClaim(root, key string, c sessionClaim, lock *os.File) (Sessi
 // Caller holds the registry guard. Only active/unclean claims are enumerated,
 // never the accumulated lock files. Restatting the owner's original path
 // recognizes first persistence; its initial inode still covers old hardlinks.
+// Read-only probes may discount an exact local observation. Writer admission
+// must still treat it like every other exclusive lease.
+var localObservations sync.Map // token -> sessionClaim
+
 func probeClaims(root, path string, identity fileIdentity) (SessionStatus, error) {
+	return probeSessionClaims(root, path, identity, false)
+}
+
+func probeSessionClaims(root, path string, identity fileIdentity, readOnly bool) (SessionStatus, error) {
+	localPathLock := false
 	entries, err := os.ReadDir(filepath.Join(root, "claims"))
 	if err != nil {
 		return SessionStatus{}, err
@@ -340,6 +349,12 @@ func probeClaims(root, path string, identity fileIdentity) (SessionStatus, error
 			if c.Reason != "" {
 				return claimStatus(c, true, c.Reason), nil
 			}
+			if readOnly {
+				if local, ok := localObservations.Load(c.Token); ok && local == c {
+					localPathLock = localPathLock || c.Path == path
+					continue
+				}
+			}
 			return claimStatus(c, false, "another instance owns the session"), nil
 		}
 		if err != nil {
@@ -348,6 +363,9 @@ func probeClaims(root, path string, identity fileIdentity) (SessionStatus, error
 		if status, err := recoverSessionClaim(root, key, c, f); err != nil || status.Busy {
 			return status, err
 		}
+	}
+	if localPathLock {
+		return SessionStatus{SessionFile: path}, nil
 	}
 	// A missing claim cannot override a held OS lock for this known path.
 	f, err := lockSessionFile(filepath.Join(root, "locks", sessionHash(path)+".lock"), false)
@@ -393,13 +411,23 @@ func ProbeSession(agentDir, path string) (SessionStatus, error) {
 		return SessionStatus{}, err
 	}
 	defer guard.Close()
-	return probeClaims(root, path, identity)
+	return probeSessionClaims(root, path, identity, true)
 }
 
 // AcquireSession atomically claims a native session for either one Pi lifetime
 // or a short file mutation. The session lock is nonblocking, including when the
 // competing instance was started with a different agent configuration.
 func AcquireSession(agentDir, path string) (*SessionLease, error) {
+	return acquireSession(agentDir, path, false)
+}
+
+// AcquireSessionObservation acquires a short evidence lease. Never attach a
+// process; release it with CloseObservation after consuming the evidence.
+func AcquireSessionObservation(agentDir, path string) (*SessionLease, error) {
+	return acquireSession(agentDir, path, true)
+}
+
+func acquireSession(agentDir, path string, observation bool) (*SessionLease, error) {
 	path, err := sessionPath(path)
 	if err != nil {
 		return nil, err
@@ -448,6 +476,9 @@ func AcquireSession(agentDir, path string) (*SessionLease, error) {
 	if err = publishSessionClaim(root, key, c); err != nil {
 		f.Close()
 		return nil, err
+	}
+	if observation {
+		localObservations.Store(c.Token, c) // publish under the registry guard
 	}
 	return &SessionLease{root: root, key: key, file: f, claim: c}, nil
 }
@@ -507,6 +538,44 @@ func (l *SessionLease) abortStart() error {
 		}
 	}
 	return l.finishLocked(true, "")
+}
+
+// CheckIdentity authenticates a still-held short claim, including its lock inode.
+func (l *SessionLease) CheckIdentity() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.claim.Unclean {
+		return errors.New("invalid short session claim")
+	}
+	for path, expected := range map[string]fileIdentity{l.claim.Path: l.claim.Identity, filepath.Join(l.root, "locks", l.key+".lock"): l.claim.LockIdentity} {
+		got, err := sessionIdentity(path)
+		if err != nil || !sameIdentity(got, expected) {
+			return errors.New("session identity changed")
+		}
+	}
+	return nil
+}
+
+// CloseObservation releases a short, read-only claim. Unlike a writer's
+// cleanup verdict it can never leave an inherited fd or an orphan process.
+func (l *SessionLease) CloseObservation() error {
+	l.mu.Lock()
+	defer localObservations.Delete(l.claim.Token)
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil
+	}
+	if l.claim.Unclean || l.spawned {
+		return errors.New("observation attached to a writer")
+	}
+	err := l.finishLocked(true, "")
+	if !l.closed {
+		// If registry metadata itself is damaged, leave the claim conservative,
+		// but do not leak the proof fd while this daemon stays alive.
+		l.closed, l.pending = true, nil
+		err = errors.Join(err, l.file.Close())
+	}
+	return err
 }
 
 // Close ends a short mutation. A lease attached to Pi is released only by the

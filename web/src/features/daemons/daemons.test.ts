@@ -73,6 +73,32 @@ afterEach(() => {
 })
 
 describe('the daemon switcher', () => {
+  it('restores only verified targets and invalidates a remembered address when edited', async () => {
+    const env = await setup()
+    const { store, a, b } = env
+    const saved = () => JSON.parse(localStorage.getItem('mogu.web.v1:daemons')!).current
+    const rejected = store.switchTo(b.id)
+    const sock = env.sock()
+    sock.open()
+    sock.reply(sock.request(Methods.DaemonInfo)!.id!, info({ protocol: 999 }))
+    await expect(rejected).rejects.toThrow()
+    expect(saved()).toBe(a.id)
+    const pending = store.switchTo(b.id)
+    expect(store.daemons.current).toBe(b.id)
+    store.updateProfile(b.id, { url: B, name: 'pending' })
+    expect(saved()).toBe(a.id)
+    await env.open()
+    await pending
+    expect(saved()).toBe(b.id)
+    env.connection.disconnect()
+    sessionStorage.clear()
+    store.loadDaemons()
+    expect(store.daemons.current).toBe(b.id)
+    expect(store.isPaired(b.id)).toBe(false)
+    store.updateProfile(b.id, { url: 'ws://localhost:9002/ws' })
+    expect(saved()).toBe('')
+  })
+
   it('lists every daemon with its address, state and running sessions, never a secret', async () => {
     const env = await setup()
     const w = mount(env.Panel, { attachTo: document.body })

@@ -43,17 +43,6 @@ func (m *Model) quit() tea.Cmd {
 	return tea.Sequence(tea.Raw(ansi.SetPointerShape(pointerDefault)), tea.Quit)
 }
 
-// dialogPending reports whether an extension dialog popup is open; like
-// pi-goui, the project selector is then not a target.
-func (m *Model) dialogPending() bool {
-	for _, p := range m.modals {
-		if p.dialog != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // pointerShapeAt is the shape for screen cell (x, y), in the precedence of
 // click(): project form, project dropdown, sidebar tooltip, sidebar, popup,
 // then the main pane's toast, footer, status, completion and folds.
@@ -114,7 +103,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerText
 	}
 	switch {
-	case l.model.contains(mx, y) && !m.current().meta().ReadOnly:
+	case m.askHit(mx, y):
+		return pointerHand
+	case l.model.contains(mx, y) && (!m.current().meta().ReadOnly || m.canSelectUnbound(m.current())):
 		return pointerHand
 	case l.toast.contains(mx, y), l.latest.contains(mx, y):
 		return pointerHand
@@ -168,7 +159,7 @@ func (m *Model) sidebarPointer(x, y int) string {
 		}
 		return pointerText
 	}
-	if !m.dialogPending() && (y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != "")) {
+	if y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != "") {
 		return pointerHand
 	}
 	open := y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows

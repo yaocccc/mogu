@@ -49,7 +49,10 @@ const line = computed<Line>(() => {
   if (tab.sending && tab.phase !== 'ready') return { kind: 'spin', text: t('Starting…', '正在启动…') }
   if (!m || tab.phase !== 'ready') return null
   if (m.readOnly) {
-    const text = t('Read-only · held by another instance', '只读 · 由另一个实例写入') + (m.owner ? ' · ' + oneLine(m.owner) : '')
+    // Only a named owner means another instance holds the writer lock; other
+    // read-only causes (e.g. an unverified handoff) are reported elsewhere.
+    const owner = oneLine(m.owner)
+    const text = owner ? t('Read-only · held by another instance', '只读 · 由另一个实例写入') + ' · ' + owner : t('Read-only', '只读')
     return { kind: m.busy ? 'spin' : 'muted', text }
   }
   if (m.phase === 'failed') return { kind: 'error', text: t('Pi exited: ', 'Pi 已退出：') + oneLine(m.error) + t(' · send a message to retry', ' · 发送消息以重试') }

@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 type retryMsg struct {
@@ -31,14 +32,19 @@ type delayedHistory struct{ gen, version uint64 }
 // request tags an ordered call; its response is handled in receive.go in
 // wire order with patches. Fields beyond method/session are follow-up context.
 type request struct {
-	method, session, draft string
-	tab                    int // local tab the request belongs to, if any
-	version                uint64
-	action                 string // follow-up behaviour, e.g. "picker", "cycle"
-	file, cwd              string
-	model                  string // model panel: session and model the levels are for
-	step                   int
-	force                  bool
+	titleTabs                map[string]int      // logical ID -> requesting tab
+	cursor                   string              // history page requested by the resume picker
+	input                    *proto.PromptParams // frozen input while binding an imported Pi selection
+	method, session, draft   string
+	tab                      int // local tab the request belongs to, if any
+	version                  uint64
+	action                   string // follow-up behaviour, e.g. "picker", "cycle"
+	file, cwd, logicalID, op string
+	epoch                    uint64
+	model                    string // selected route for the model list, or session/model key for levels
+	thinkingKey, thinking    string // explicit choice to remember after successful route selection
+	step                     int
+	force, deleteAll         bool
 }
 
 // sentMsg reports how many ordered responses a sequence produced.
@@ -87,6 +93,9 @@ func (m *Model) call(r request, p any) tea.Cmd {
 		m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
 		return nil
 	}
+	if t := m.requestTab(r); t != nil {
+		r.epoch = t.epoch
+	}
 	c, gen, life := m.conn, m.generation, m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 45*time.Second)
@@ -114,7 +123,14 @@ func (m *Model) next() tea.Cmd {
 }
 
 func (m *Model) bootstrap() tea.Cmd {
-	return tea.Batch(m.next(), m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestUsage(), m.requestFast())
+	if m.beginNegotiation() {
+		return tea.Batch(m.next(), m.negotiate())
+	}
+	return tea.Batch(m.next(), m.bootRequests())
+}
+
+func (m *Model) bootRequests() tea.Cmd {
+	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestUsage(), m.requestFast())
 }
 
 // requestDirs refreshes the recent project directories (project count).
@@ -163,13 +179,15 @@ func (m *Model) disconnected() tea.Cmd {
 
 // dropConnection closes the connection and forgets what its replies would
 // have answered: from here on every message of it is stale (generation).
-// Drafts of prompts whose result is unknown are restored and said so.
+// An unacknowledged send is kept apart from subsequent typing.
 func (m *Model) dropConnection() {
 	if m.conn != nil {
 		m.conn.Close()
 	}
 	m.conn = nil
+	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++
+	m.hidden = nil
 	m.dropModals(func(p *popup) bool { return true })
 	m.answered = map[string]bool{}
 	m.fastSetting = false
@@ -180,22 +198,16 @@ func (m *Model) dropConnection() {
 		t.forking = false // its reply never arrives; not resent
 		// Replies of the old connection never arrive: the panel starts over.
 		t.footer = footerPanel{}
-		t.historyRead, t.historyAnchor = nil, nil
+		t.historyRead, t.deferred, t.historyAnchor = nil, nil, nil
 		uncertain = uncertain || t.sending
 		t.ready = false
 		t.subscribing, t.opening = false, false
-		if t.sending && t.echo != nil {
-			t.restoreDraft(t.echo.draft, t.echo.images)
-		}
-		if t.creating {
-			t.creating = false // no handle was bound; still a draft
-		}
-		t.sending = false
-		t.echo = nil
+		m.detachInput(t)
 		t.dirty = true
 	}
+	m.logical, m.routes, m.negotiating, m.reattach = false, false, false, false
 	if uncertain {
-		m.warn(m.tr("Disconnected from the daemon · the prompt result is unknown; the draft was kept and not resent", "与 daemon 断开 · 提示词结果未知，草稿已保留，未自动重发"))
+		m.warn(m.tr("Disconnected before receipt · not resent; /recover-input for uncertain input", "回执前断线 · 未自动重发；可用 /recover-input 取回结果未知的输入"))
 	} else if forking {
 		m.warn(m.tr("Disconnected from the daemon · the fork result is unknown and was not retried; check the history list", "与 daemon 断开 · 分叉结果未知，未自动重试；请查看历史列表"))
 	}
@@ -225,6 +237,22 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		m.dashboardForget() // another daemon: its revisions start over
 	}
 	m.running = nil
+	if m.beginNegotiation() {
+		if switched {
+			m.notice(fmt.Sprintf(m.tr("Switched to %s", "已切换到 %s"), m.daemonLabel()))
+			if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
+				m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
+			}
+		}
+		m.reattach = true
+		for _, t := range m.tabs {
+			if restarted || t.logicalID != "" {
+				t.session = ""
+				t.ready = false
+			}
+		}
+		return tea.Batch(m.next(), m.negotiate())
+	}
 	var cmds []tea.Cmd
 	lostDrafts := 0
 	for _, t := range m.tabs {
@@ -251,6 +279,9 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		if lostDrafts > 0 {
 			m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
 		}
+		if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
+			m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
+		}
 	case restarted && lostDrafts > 0:
 		m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
 	case restarted:
@@ -263,7 +294,9 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 
 // lostQuiet is lost without the per-tab toast.
 func (m *Model) lostQuiet(t *tab) tea.Cmd {
-	if t.file != "" {
+	t.inlineDialog = inlineDialog{}
+	m.detachInput(t)
+	if t.file != "" || t.logicalID != "" {
 		t.session, t.ready, t.subscribing, t.dirty = "", false, false, true
 		return m.reopen(t)
 	}

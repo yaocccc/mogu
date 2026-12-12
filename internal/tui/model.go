@@ -94,7 +94,8 @@ type Model struct {
 	// running lists the daemon's running sessions (sessions.live). It only
 	// marks RECENTS rows and lists fileless running sessions; the open tabs
 	// are the client's own.
-	running []proto.SessionInfo
+	running    []proto.SessionInfo
+	openedLive bool
 	// daemonURL is the credential-free address dialed last (kept while
 	// reconnecting); daemonAliases are the names from tui.json, read at
 	// startup, when the daemon menu opens and after a rename.
@@ -117,14 +118,17 @@ type Model struct {
 	// startDial is the daemon the client started with (it may carry a
 	// --token credential); memCreds are device credentials paired in this
 	// run without "remember", by alias key. They are never drawn or logged.
-	parked    map[string]*daemonScope
-	startDial Dialer
-	startKey  string
-	startURL  string
-	memCreds  map[string]string
-	link      daemonLink
-	needCwd   bool // the current daemon's project directory waits for daemon.info
-	viaStart  bool // the current daemon is dialed with startDial
+	parked                       map[string]*daemonScope
+	startDial                    Dialer
+	startKey                     string
+	startURL                     string
+	memCreds                     map[string]string
+	link                         daemonLink
+	logical, routes, negotiating bool
+	routeThinking                map[string]string
+	reattach                     bool
+	needCwd                      bool // the current daemon's project directory waits for daemon.info
+	viaStart                     bool // the current daemon is dialed with startDial
 
 	// Projects (projects.*): the list is the daemon user's, shared with
 	// pi-goui; the selection is ours. opts.Cwd is the selected project's
@@ -163,6 +167,8 @@ type Model struct {
 	usageHover usageHoverState
 	// dash is the dashboard feed, worktree card and layout (dashboard.go).
 	dash dashState
+	// themePreview is the open theme page while it previews palettes.
+	themePreview *themePage
 	// tools renders specific tools' cards and details (Worker, …); nil keeps
 	// the generic views. inspector is the open tool details pane.
 	tools     *render.ToolViews
@@ -183,6 +189,7 @@ type Model struct {
 	retryAt  time.Time
 	attempts int
 
+	hidden                                   map[string]bool // successful hides on this connection, including pre-hidden-field daemons
 	generation, historyVersion, popupVersion uint64
 	forkVersion                              uint64 // last session.fork request (fork.go)
 	startup                                  bool
@@ -284,10 +291,21 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 	if m.toastActive(now) {
 		return true, 500 * time.Millisecond
 	}
+	for _, t := range m.tabs {
+		if t.ask != nil && !t.ask.deadline.IsZero() {
+			return true, 500 * time.Millisecond
+		}
+	}
 	for _, p := range m.modals {
 		if !p.deadline.IsZero() {
 			return true, 500 * time.Millisecond
 		}
+	}
+	if t := m.cur; t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
+		return true, frameEvery
+	}
+	if t := m.cur; t.historyRead == nil && t.deferred != nil && !t.deferred.due.IsZero() {
+		return true, max(time.Millisecond, t.deferred.due.Sub(now))
 	}
 	return false, 0
 }
@@ -315,13 +333,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	cmd := m.handle(msg)
 	m.reapPairing()
+	m.settleThemePreview()
 	m.syncLanguage()
 	m.syncInspector()
 	m.syncSelection()
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()
 	}
-	return tea.Batch(cmd, m.ensureFooter())
+	return tea.Batch(cmd, m.ensureFooter(), m.pollDeferred(time.Now()))
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {

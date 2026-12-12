@@ -1,0 +1,11 @@
+{
+  "backends": [
+    {
+      "id": "codex",
+      "driver": "codex",
+      "name": "Codex App Server",
+      "enabled": true
+    }
+  ],
+  "defaultBackend": "codex"
+}

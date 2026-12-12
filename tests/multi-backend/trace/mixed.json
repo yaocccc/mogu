@@ -1,0 +1,822 @@
+{
+  "final": {
+    "items": [
+      {
+        "id": "ref-001",
+        "messageIndex": 1,
+        "role": "user",
+        "segmentId": "ref-002",
+        "source": "pi",
+        "text": "first task\nline for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. "
+      },
+      {
+        "id": "ref-003",
+        "messageIndex": 2,
+        "role": "assistant",
+        "segmentId": "ref-002",
+        "source": "pi",
+        "text": "Fixture prompt completed"
+      },
+      {
+        "details": {
+          "handoff": {
+            "included": {
+              "ranges": [
+                [
+                  1,
+                  2
+                ]
+              ],
+              "records": 2
+            },
+            "status": "complete",
+            "target": "first"
+          }
+        },
+        "id": "ref-004",
+        "messageIndex": 3,
+        "role": "user",
+        "segmentId": "ref-005",
+        "source": "cx",
+        "text": "second task"
+      },
+      {
+        "arguments": {
+          "command": "fixture action"
+        },
+        "hasResult": true,
+        "id": "ref-006",
+        "messageIndex": 4,
+        "role": "tool",
+        "segmentId": "ref-005",
+        "source": "cx",
+        "text": "fixture output",
+        "toolId": "ref-007",
+        "toolName": "bash"
+      },
+      {
+        "id": "ref-008",
+        "messageIndex": 5,
+        "role": "assistant",
+        "segmentId": "ref-005",
+        "source": "cx",
+        "text": "fixture answer"
+      },
+      {
+        "details": {
+          "handoff": {
+            "included": {
+              "ranges": [
+                [
+                  3,
+                  3
+                ],
+                [
+                  5,
+                  5
+                ]
+              ],
+              "records": 2
+            },
+            "omitted": {
+              "ranges": [
+                [
+                  4,
+                  4
+                ]
+              ],
+              "records": 1
+            },
+            "status": "excerpted",
+            "target": "reused"
+          }
+        },
+        "id": "ref-009",
+        "messageIndex": 6,
+        "role": "user",
+        "segmentId": "ref-010",
+        "source": "pi",
+        "text": "third task"
+      },
+      {
+        "id": "ref-011",
+        "messageIndex": 7,
+        "role": "assistant",
+        "segmentId": "ref-010",
+        "source": "pi",
+        "text": "Fixture prompt completed"
+      }
+    ],
+    "meta": {
+      "activeRoute": "ref-012",
+      "availability": "available",
+      "bindingEpoch": 3,
+      "busy": false,
+      "compacting": false,
+      "cwd": "/fixture",
+      "file": "",
+      "logicalId": "ref-013",
+      "messageCount": 7,
+      "model": {
+        "id": ""
+      },
+      "modified": 1,
+      "name": "",
+      "nativeId": "ref-014",
+      "phase": "live",
+      "selectedRoute": "ref-012",
+      "selectionVersion": 3,
+      "session": "ref-015",
+      "source": "pi",
+      "stats": {
+        "assistantMessages": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "contextWindow": 0,
+        "cost": 0,
+        "hasCost": false,
+        "input": 0,
+        "output": 0,
+        "toolCalls": 0,
+        "toolResults": 0,
+        "total": 0,
+        "totalMessages": 0,
+        "userMessages": 0
+      },
+      "status": "idle",
+      "thinking": "",
+      "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+      "working": {
+        "active": false,
+        "ended": "1970-01-01T00:00:00.091623642Z",
+        "input": 0,
+        "output": 6,
+        "present": true,
+        "started": "1970-01-01T00:00:00Z",
+        "turn": 1
+      }
+    },
+    "revision": 35
+  },
+  "initial": {
+    "items": [
+      {
+        "id": "ref-001",
+        "messageIndex": 1,
+        "role": "user",
+        "segmentId": "ref-002",
+        "source": "pi",
+        "text": "first task\nline for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. line for the reading anchor. "
+      },
+      {
+        "id": "ref-003",
+        "messageIndex": 2,
+        "role": "assistant",
+        "segmentId": "ref-002",
+        "source": "pi",
+        "text": "Fixture prompt completed"
+      },
+      {
+        "details": {
+          "handoff": {
+            "included": {
+              "ranges": [
+                [
+                  1,
+                  2
+                ]
+              ],
+              "records": 2
+            },
+            "status": "complete",
+            "target": "first"
+          }
+        },
+        "id": "ref-004",
+        "messageIndex": 3,
+        "role": "user",
+        "segmentId": "ref-005",
+        "source": "cx",
+        "text": "second task"
+      },
+      {
+        "arguments": {
+          "command": "fixture action"
+        },
+        "id": "ref-006",
+        "messageIndex": 4,
+        "role": "tool",
+        "running": true,
+        "segmentId": "ref-005",
+        "source": "cx",
+        "toolId": "ref-007",
+        "toolName": "bash"
+      }
+    ],
+    "meta": {
+      "activeRoute": "ref-016",
+      "availability": "available",
+      "bindingEpoch": 2,
+      "busy": true,
+      "compacting": false,
+      "cwd": "/fixture",
+      "dialogs": [
+        {
+          "bindingEpoch": 2,
+          "created": 2,
+          "id": "ref-017",
+          "message": "/fixture\nfixture action",
+          "method": "confirm",
+          "timeoutMs": 300000,
+          "title": "Run command once"
+        }
+      ],
+      "file": "",
+      "logicalId": "ref-013",
+      "messageCount": 4,
+      "model": {
+        "id": ""
+      },
+      "modified": 1,
+      "name": "",
+      "nativeId": "ref-018",
+      "pendingOperations": [
+        {
+          "intent": "next",
+          "logicalId": "ref-013",
+          "nativeReceipt": "ref-019",
+          "operationId": "trace-b",
+          "routeId": "ref-016",
+          "selectionVersion": 2,
+          "state": "accepted"
+        }
+      ],
+      "phase": "live",
+      "selectedRoute": "ref-016",
+      "selectionVersion": 2,
+      "session": "ref-015",
+      "source": "cx",
+      "stats": {
+        "assistantMessages": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "contextWindow": 0,
+        "cost": 0,
+        "hasCost": false,
+        "input": 0,
+        "output": 0,
+        "toolCalls": 0,
+        "toolResults": 0,
+        "total": 0,
+        "totalMessages": 0,
+        "userMessages": 0
+      },
+      "status": "waiting",
+      "thinking": "",
+      "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+      "working": {
+        "active": false,
+        "ended": "1970-01-01T00:00:00.091623642Z",
+        "input": 0,
+        "output": 6,
+        "present": true,
+        "started": "1970-01-01T00:00:00Z",
+        "turn": 1
+      }
+    },
+    "revision": 23
+  },
+  "patches": [
+    {
+      "meta": {
+        "activeRoute": "ref-016",
+        "availability": "available",
+        "bindingEpoch": 2,
+        "busy": true,
+        "compacting": false,
+        "cwd": "/fixture",
+        "file": "",
+        "logicalId": "ref-013",
+        "messageCount": 4,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-018",
+        "pendingOperations": [
+          {
+            "intent": "next",
+            "logicalId": "ref-013",
+            "nativeReceipt": "ref-019",
+            "operationId": "trace-b",
+            "routeId": "ref-016",
+            "selectionVersion": 2,
+            "state": "accepted"
+          }
+        ],
+        "phase": "live",
+        "selectedRoute": "ref-016",
+        "selectionVersion": 2,
+        "session": "ref-015",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "working",
+        "thinking": "",
+        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.091623642Z",
+          "input": 0,
+          "output": 6,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 24,
+      "session": "ref-015"
+    },
+    {
+      "deltas": [
+        {
+          "id": "ref-006",
+          "index": 3,
+          "text": "fixture output"
+        }
+      ],
+      "revision": 25,
+      "session": "ref-015"
+    },
+    {
+      "items": {
+        "items": [
+          {
+            "arguments": {
+              "command": "fixture action"
+            },
+            "hasResult": true,
+            "id": "ref-006",
+            "messageIndex": 4,
+            "role": "tool",
+            "segmentId": "ref-005",
+            "source": "cx",
+            "text": "fixture output",
+            "toolId": "ref-007",
+            "toolName": "bash"
+          }
+        ],
+        "start": 3
+      },
+      "revision": 26,
+      "session": "ref-015"
+    },
+    {
+      "items": {
+        "items": [
+          {
+            "id": "ref-008",
+            "role": "assistant",
+            "segmentId": "ref-005",
+            "source": "cx"
+          }
+        ],
+        "start": 4
+      },
+      "revision": 27,
+      "session": "ref-015"
+    },
+    {
+      "deltas": [
+        {
+          "id": "ref-008",
+          "index": 4,
+          "text": "fixture "
+        }
+      ],
+      "revision": 28,
+      "session": "ref-015"
+    },
+    {
+      "deltas": [
+        {
+          "id": "ref-008",
+          "index": 4,
+          "text": "answer"
+        }
+      ],
+      "revision": 29,
+      "session": "ref-015"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-016",
+        "availability": "available",
+        "bindingEpoch": 2,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "file": "",
+        "logicalId": "ref-013",
+        "messageCount": 4,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-018",
+        "phase": "live",
+        "selectedRoute": "ref-016",
+        "selectionVersion": 2,
+        "session": "ref-015",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "idle",
+        "thinking": "",
+        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.091623642Z",
+          "input": 0,
+          "output": 6,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 30,
+      "session": "ref-015"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-016",
+        "availability": "available",
+        "bindingEpoch": 2,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "file": "",
+        "logicalId": "ref-013",
+        "messageCount": 4,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-018",
+        "phase": "live",
+        "selectedRoute": "ref-012",
+        "selectionVersion": 3,
+        "session": "ref-015",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "idle",
+        "thinking": "",
+        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.091623642Z",
+          "input": 0,
+          "output": 6,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 31,
+      "session": "ref-015"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-016",
+        "availability": "available",
+        "bindingEpoch": 3,
+        "busy": true,
+        "compacting": false,
+        "cwd": "/fixture",
+        "file": "",
+        "logicalId": "ref-013",
+        "messageCount": 4,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-018",
+        "pendingOperations": [
+          {
+            "intent": "next",
+            "logicalId": "ref-013",
+            "operationId": "trace-c",
+            "routeId": "ref-012",
+            "selectionVersion": 3,
+            "state": "send_attempting"
+          }
+        ],
+        "phase": "live",
+        "selectedRoute": "ref-012",
+        "selectionVersion": 3,
+        "session": "ref-015",
+        "source": "cx",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "working",
+        "thinking": "",
+        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.091623642Z",
+          "input": 0,
+          "output": 6,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 32,
+      "session": "ref-015"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-012",
+        "availability": "available",
+        "bindingEpoch": 3,
+        "busy": true,
+        "compacting": false,
+        "cwd": "/fixture",
+        "file": "",
+        "logicalId": "ref-013",
+        "messageCount": 4,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-014",
+        "pendingOperations": [
+          {
+            "intent": "next",
+            "logicalId": "ref-013",
+            "nativeReceipt": "ref-020",
+            "operationId": "trace-c",
+            "routeId": "ref-012",
+            "selectionVersion": 3,
+            "state": "accepted"
+          }
+        ],
+        "phase": "live",
+        "selectedRoute": "ref-012",
+        "selectionVersion": 3,
+        "session": "ref-015",
+        "source": "pi",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "working",
+        "thinking": "",
+        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.091623642Z",
+          "input": 0,
+          "output": 6,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 33,
+      "session": "ref-015"
+    },
+    {
+      "meta": {
+        "activeRoute": "ref-012",
+        "availability": "available",
+        "bindingEpoch": 3,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "file": "",
+        "logicalId": "ref-013",
+        "messageCount": 4,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-014",
+        "phase": "live",
+        "selectedRoute": "ref-012",
+        "selectionVersion": 3,
+        "session": "ref-015",
+        "source": "pi",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "idle",
+        "thinking": "",
+        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.091623642Z",
+          "input": 0,
+          "output": 6,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 34,
+      "session": "ref-015"
+    },
+    {
+      "items": {
+        "items": [
+          {
+            "id": "ref-008",
+            "messageIndex": 5,
+            "role": "assistant",
+            "segmentId": "ref-005",
+            "source": "cx",
+            "text": "fixture answer"
+          },
+          {
+            "details": {
+              "handoff": {
+                "included": {
+                  "ranges": [
+                    [
+                      3,
+                      3
+                    ],
+                    [
+                      5,
+                      5
+                    ]
+                  ],
+                  "records": 2
+                },
+                "omitted": {
+                  "ranges": [
+                    [
+                      4,
+                      4
+                    ]
+                  ],
+                  "records": 1
+                },
+                "status": "excerpted",
+                "target": "reused"
+              }
+            },
+            "id": "ref-009",
+            "messageIndex": 6,
+            "role": "user",
+            "segmentId": "ref-010",
+            "source": "pi",
+            "text": "third task"
+          },
+          {
+            "id": "ref-011",
+            "messageIndex": 7,
+            "role": "assistant",
+            "segmentId": "ref-010",
+            "source": "pi",
+            "text": "Fixture prompt completed"
+          }
+        ],
+        "start": 4
+      },
+      "meta": {
+        "activeRoute": "ref-012",
+        "availability": "available",
+        "bindingEpoch": 3,
+        "busy": false,
+        "compacting": false,
+        "cwd": "/fixture",
+        "file": "",
+        "logicalId": "ref-013",
+        "messageCount": 7,
+        "model": {
+          "id": ""
+        },
+        "modified": 1,
+        "name": "",
+        "nativeId": "ref-014",
+        "phase": "live",
+        "selectedRoute": "ref-012",
+        "selectionVersion": 3,
+        "session": "ref-015",
+        "source": "pi",
+        "stats": {
+          "assistantMessages": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "contextWindow": 0,
+          "cost": 0,
+          "hasCost": false,
+          "input": 0,
+          "output": 0,
+          "toolCalls": 0,
+          "toolResults": 0,
+          "total": 0,
+          "totalMessages": 0,
+          "userMessages": 0
+        },
+        "status": "idle",
+        "thinking": "",
+        "title": "first task line for the reading anchor. line for the reading anchor. line for the reading anchor. l…",
+        "working": {
+          "active": false,
+          "ended": "1970-01-01T00:00:00.091623642Z",
+          "input": 0,
+          "output": 6,
+          "present": true,
+          "started": "1970-01-01T00:00:00Z",
+          "turn": 1
+        }
+      },
+      "revision": 35,
+      "session": "ref-015"
+    }
+  ]
+}

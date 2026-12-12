@@ -1,0 +1,809 @@
+package tui
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func operationID() string { var id [16]byte; rand.Read(id[:]); return hex.EncodeToString(id[:]) }
+func historyKey(id, file string) string {
+	if id != "" {
+		return "logical:" + id
+	}
+	if file != "" {
+		return filepath.Clean(file)
+	}
+	return ""
+}
+func (m *Model) byLogical(id string) *tab {
+	if id != "" {
+		for _, t := range m.tabs {
+			if t.logicalID == id {
+				return t
+			}
+		}
+	}
+	return nil
+}
+func (m *Model) beginNegotiation() bool {
+	m.negotiating = slices.Contains(m.info.Features, proto.FeatureLogicalSessions)
+	return m.negotiating
+}
+func (m *Model) negotiate() tea.Cmd {
+	f := []string{proto.FeatureLogicalSessions}
+	if slices.Contains(m.info.Features, proto.FeatureModelRoutes) {
+		f = append(f, proto.FeatureModelRoutes)
+	}
+	return m.call(request{method: proto.MethodClientEnableFeatures}, proto.ClientFeatures{Features: f})
+}
+func (m *Model) negotiated(f proto.ClientFeatures) tea.Cmd {
+	m.negotiating = false
+	m.logical = slices.Contains(f.Features, proto.FeatureLogicalSessions)
+	m.routes = m.logical && slices.Contains(f.Features, proto.FeatureModelRoutes)
+	cmds := []tea.Cmd{m.bootRequests()}
+	if m.reattach {
+		m.reattach = false
+		for _, t := range m.tabs {
+			if t.session != "" {
+				cmds = append(cmds, m.subscribe(t))
+			} else {
+				cmds = append(cmds, m.reopen(t))
+			}
+			if m.routes {
+				cmds = append(cmds, m.queryOperations(t, false))
+			}
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+const actInspectReceipt = "inspect-receipt"
+
+func (m *Model) queryOperation(t *tab, id string, inspect bool) tea.Cmd {
+	r := request{method: proto.MethodOperationsGet, tab: t.id, op: id}
+	if inspect {
+		r.action = actInspectReceipt
+	}
+	return m.call(r, proto.OperationRef{OperationID: id})
+}
+
+func (m *Model) queryOperations(t *tab, inspect bool) tea.Cmd {
+	ids := map[string]bool{}
+	if t.creationID != "" {
+		ids[t.creationID] = true
+	}
+	for id, op := range t.operations {
+		if !inspect || operationOutstanding(t.pendingStatus(op)) {
+			ids[id] = true
+		}
+	}
+	if !inspect {
+		for id := range t.unsent {
+			ids[id] = true
+		}
+	}
+	for id := range t.uncertain {
+		if t.needsReceipt(id) {
+			ids[id] = true
+		}
+	}
+	if inspect {
+		for _, o := range t.meta().PendingOperations {
+			if operationUnknown(t.pendingStatus(o)) {
+				ids[o.OperationID] = true
+			}
+		}
+	}
+	var cmds []tea.Cmd
+	for id := range ids {
+		cmds = append(cmds, m.queryOperation(t, id, inspect))
+	}
+	return tea.Batch(cmds...)
+}
+func (m *Model) routeRows(t *tab) []proto.ModelRoute {
+	if t.session != "" && t.footer.modelsFor == t.session {
+		return t.footer.models.Routes
+	}
+	if pv := m.previews[t.cwd]; pv != nil {
+		return pv.Routes
+	}
+	return nil
+}
+func routeByID(rows []proto.ModelRoute, id string) (proto.ModelRoute, bool) {
+	for _, r := range rows {
+		if r.RouteID == id && id != "" {
+			return r, true
+		}
+	}
+	return proto.ModelRoute{}, false
+}
+func (m *Model) thinkingKey(r proto.ModelRoute) string {
+	return strings.Join([]string{m.daemonKey(), r.BackendID, r.Provider, r.Model}, "\x00")
+}
+
+func (m *Model) thinkingPrefs() map[string]string {
+	if m.routeThinking == nil {
+		m.routeThinking, _ = config.RouteThinking()
+		if m.routeThinking == nil {
+			m.routeThinking = map[string]string{}
+		}
+	}
+	return m.routeThinking
+}
+
+func (m *Model) preferredThinking(r proto.ModelRoute) string {
+	if len(r.Thinking) == 0 {
+		return ""
+	}
+	saved := m.thinkingPrefs()[m.thinkingKey(r)]
+	for _, level := range []string{saved, "high", "medium", "xhigh"} {
+		if level != "" && slices.Contains(r.Thinking, level) {
+			return level
+		}
+	}
+	return ""
+}
+
+func (m *Model) rememberThinking(key, level string) {
+	m.thinkingPrefs()[key] = level
+	if err := config.SaveRouteThinking(key, level); err != nil {
+		m.warn(m.tr("Could not save thinking preference", "思考档位偏好保存失败"))
+	}
+}
+
+func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
+	rows := m.routeRows(t)
+	id, level := t.meta().SelectedRoute, t.meta().SelectedThinking
+	if t.session == "" {
+		id, level = t.draftRoute, t.staged.thinking
+		if id == "" && t.staged.model.ID != "" {
+			return proto.ModelRoute{}, level
+		} // A legacy provider/model pair cannot authenticate an instance.
+		if id == "" {
+			// A partial preview can contain only a different instance.
+			// Current is a legacy Pi hint, not authority to replace a default.
+			if pv := m.previews[t.cwd]; pv != nil {
+				id = pv.DefaultRoute
+			}
+		}
+	}
+	if t.session != "" && id == "" {
+		// Imported sessions may have no Mogu selection. Only a unique route
+		// on the original instance can inherit the recorded native model.
+		meta := t.meta()
+		var match proto.ModelRoute
+		if meta.Source == "" || meta.Source == "mixed" || meta.Model.ID == "" || meta.Model.Provider == "" {
+			return match, ""
+		}
+		for _, r := range rows {
+			if r.Available && r.BackendID == meta.Source && r.Provider == meta.Model.Provider && r.Model == meta.Model.ID && (meta.Thinking == "" || slices.Contains(r.Thinking, meta.Thinking)) {
+				if match.RouteID != "" {
+					return proto.ModelRoute{}, ""
+				}
+				match = r
+			}
+		}
+		return match, meta.Thinking
+	}
+	r, _ := routeByID(rows, id)
+	if t.session == "" && t.draftRoute == "" && !r.Available {
+		return proto.ModelRoute{}, level
+	}
+	if t.session == "" && level == "" {
+		level = m.preferredThinking(r)
+	}
+	return r, level
+}
+func (m *Model) routeLabel(t *tab, id string) string {
+	if r, ok := routeByID(m.routeRows(t), id); ok {
+		key := routeLabelKey(r)
+		for _, other := range m.routeRows(t) {
+			if other.RouteID != id && routeLabelKey(other) == key {
+				return key[0] + " · " + key[1] + " · " + line(r.Provider)
+			}
+		}
+		return key[0] + " · " + key[1]
+	}
+	return line(id)
+}
+func routeLabelKey(r proto.ModelRoute) [2]string { return [2]string{line(r.BackendID), line(r.Model)} }
+func routeModel(r proto.ModelRoute) view.ModelInfo {
+	return view.ModelInfo{Provider: r.Provider, ID: r.Model, Name: r.Name}
+}
+
+type backendFilter struct{ id, label string }
+
+func backendName(r proto.ModelRoute) string {
+	if name := line(r.BackendName); name != "" {
+		return name
+	}
+	return line(r.BackendID)
+}
+
+// The footer follows the next selection, not the writer of the current turn.
+func (m *Model) footerBackend(t *tab) string {
+	if !m.routes {
+		return ""
+	}
+	r, _ := m.selectedRoute(t)
+	if r.RouteID == "" || r.BackendID == "" {
+		return ""
+	}
+	for _, b := range m.backendFilters(t) {
+		if b.id == r.BackendID {
+			return b.label
+		}
+	}
+	return backendName(r)
+}
+
+// Display names can collide (including after terminal sanitization). The key
+// used for filtering and selecting always remains the original wire identity.
+func (m *Model) backendFilters(t *tab) []backendFilter {
+	if !m.routes {
+		return nil
+	}
+	seen := map[string]bool{}
+	count := map[string]int{}
+	var filters []backendFilter
+	for _, r := range m.routeRows(t) {
+		if seen[r.BackendID] {
+			continue
+		}
+		seen[r.BackendID] = true
+		label := backendName(r)
+		count[label]++
+		filters = append(filters, backendFilter{r.BackendID, label})
+	}
+	if len(filters) < 2 {
+		return nil
+	}
+	for i, b := range filters {
+		if count[b.label] > 1 {
+			filters[i].label += " (" + line(b.id) + ")"
+		}
+	}
+	return append([]backendFilter{{label: m.tr("All", "全部")}}, filters...)
+}
+
+func (m *Model) routeOptions(t *tab) ([]footerOption, int, bool) {
+	rows := m.routeRows(t)
+	filters := m.backendFilters(t)
+	grouped := len(filters) > 0 && t.footer.backend == ""
+	var groups map[string][]footerOption
+	if grouped {
+		groups = make(map[string][]footerOption, len(filters)-1)
+	}
+	selected, _ := m.selectedRoute(t)
+	counts := map[[2]string]int{}
+	for _, r := range rows {
+		counts[routeLabelKey(r)]++
+	}
+	opts := make([]footerOption, 0, len(rows))
+	w := 0
+	for _, r := range rows {
+		if len(filters) > 0 && t.footer.backend != "" && t.footer.backend != r.BackendID {
+			continue
+		}
+		o := footerOption{label: line(r.Model), model: routeModel(r), route: r.RouteID, selected: selected.RouteID == r.RouteID, disabled: !r.Available}
+		if counts[routeLabelKey(r)] > 1 {
+			o.label += " · " + line(r.Provider)
+		}
+		if !r.Available {
+			o.detail = line(r.Reason)
+			if o.detail == "" {
+				o.detail = m.tr("unavailable", "不可用")
+			}
+		}
+		if grouped {
+			groups[r.BackendID] = append(groups[r.BackendID], o)
+		} else {
+			opts = append(opts, o)
+		}
+		w = max(w, ansi.StringWidth(o.label)+ansi.StringWidth(o.detail)+3)
+	}
+	if grouped {
+		// Match the tab order even if the catalog interleaves backends.
+		for _, b := range filters[1:] {
+			opts = append(opts, footerOption{label: b.label, heading: true})
+			opts = append(opts, groups[b.id]...)
+			w = max(w, ansi.StringWidth(b.label))
+		}
+	}
+	return opts, w, rows != nil
+}
+func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
+	r, ok := routeByID(m.routeRows(t), id)
+	if !ok || !r.Available {
+		m.warn(m.tr("Route unavailable", "路由不可用"))
+		return nil
+	}
+	explicit := level != ""
+	if !explicit {
+		level = m.preferredThinking(r)
+	} else if !slices.Contains(r.Thinking, level) {
+		m.warn(m.tr("Unsupported thinking level", "不支持该思考档位"))
+		return nil
+	}
+	if t.session == "" {
+		if !t.draftOnly() {
+			return nil
+		}
+		t.draftRoute = id
+		t.staged = staged{thinking: level}
+		m.notice(line(r.BackendName) + " · " + line(r.Model))
+		if explicit {
+			m.rememberThinking(m.thinkingKey(r), level)
+		}
+		return nil
+	}
+	if !t.ready || t.footer.setting {
+		return nil
+	}
+	if source := t.meta().Source; source != "" && source != r.BackendID {
+		m.notice(m.tr("Next send may share a history excerpt with ", "下次发送可能会把历史节选交给 ") + line(r.BackendID) + m.tr(" · /model to change", " · 使用 /model 更改"))
+	}
+	v := t.meta().SelectionVersion
+	t.footer.setting = true
+	req := request{method: proto.MethodSessionSelectRoute, tab: t.id, session: t.session, action: actFooter}
+	if explicit {
+		req.thinkingKey, req.thinking = m.thinkingKey(r), level
+	}
+	return m.call(req, proto.SelectRouteParams{Session: t.session, RouteID: id, Thinking: level, ExpectedSelectionVersion: &v})
+}
+func (m *Model) cycleRoute(t *tab, step int) tea.Cmd {
+	rows := m.routeRows(t)
+	if len(rows) == 0 {
+		return m.openFooter(t)
+	}
+	r, _ := m.selectedRoute(t)
+	i := slices.IndexFunc(rows, func(x proto.ModelRoute) bool { return x.RouteID == r.RouteID })
+	for k := 1; k <= len(rows); k++ {
+		x := rows[((i+k*step)%len(rows)+len(rows))%len(rows)]
+		if x.Available {
+			return m.chooseRoute(t, x.RouteID, "")
+		}
+	}
+	return nil
+}
+func (m *Model) routeLevel(t *tab, level string) tea.Cmd {
+	r, cur := m.selectedRoute(t)
+	if level == actCycle {
+		if len(r.Thinking) == 0 {
+			return nil
+		}
+		level = r.Thinking[(slices.Index(r.Thinking, cur)+1)%len(r.Thinking)]
+	}
+	return m.chooseRoute(t, r.RouteID, level)
+}
+func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft string, images []view.Image) step {
+	op := operationID()
+	t.sendingOp = op
+	if t.operations == nil {
+		t.operations = map[string]proto.OperationStatus{}
+	}
+	if t.unsent == nil {
+		t.unsent = map[string]echo{}
+	}
+	t.unsent[op] = echo{draft: draft, images: images}
+	t.operations[op] = proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"}
+	speed := ""
+	if intent == "next" && t.speedRoute == id {
+		speed = t.speed
+	}
+	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}}
+}
+func inputRejectedBeforeWrite(e *proto.Error) bool {
+	if e.Code == proto.CodeUnavailable {
+		switch e.Reason {
+		case "history_checkpoint_unverified", "logical_session_required", "negotiation_required",
+			"unverified_identity", "not_legacy_pi", "cwd_changed", "read_only":
+			return true
+		}
+	}
+	return commonAdmissionRefusal(e)
+}
+
+func commonAdmissionRefusal(e *proto.Error) bool {
+	if e.Code == proto.CodeBadRequest || e.Code == proto.CodeReadOnly || e.Code == proto.CodeNotFound {
+		return true
+	}
+	if e.Code != proto.CodeUnavailable {
+		return false
+	}
+	switch e.Reason {
+	case "binding_closing", "identity_pending", "history_unavailable", "binding_changed", "cleanup_pending",
+		"selection_conflict", "unsupported_images", "queue_limit", "active_route_mismatch", "unsupported_intent",
+		"handoff_required", "unlocated_cwd", "settings_pending", "unsupported_thinking", "route_unavailable",
+		"model_catalog_timeout", "model_catalog_unavailable":
+		return true
+	}
+	return false
+}
+
+// A failed turn can follow delivery. Only reasons proved before the
+// dispatch permit (or a definite negative write receipt) return the body.
+func failedBeforeWrite(reason string) bool {
+	switch reason {
+	case "not_accepted", "writer_unavailable", "writer_closed", "preparation_failed", "writer_busy", "settings_unconfirmed",
+		"route_unavailable", "unsupported_images", "unsupported_thinking", "binding_changed", "history_unavailable", "cleanup_pending",
+		"model_catalog_timeout", "model_catalog_unavailable", "handoff_unavailable", "handoff_budget",
+		"handoff_credential_material", "handoff_unextractable_text", "handoff_unverified",
+		"handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported",
+		"source_unavailable", "source_unverified", "source_tail_unverified", "target_unverified",
+		"dispatch_fenced", "dispatch_paused", "target_receipt_missing":
+		return true
+	}
+	return false
+}
+
+func (m *Model) receiptNotice(s proto.OperationStatus) bool {
+	switch {
+	case s.State == "acknowledged":
+		m.notice(m.tr("Uncertainty acknowledged · waiting ended, not resent", "已知悉不确定结果 · 等待已结束，未重发"))
+	case s.State == "failed" && s.Reason == "interrupted":
+		m.warn(m.tr("Turn interrupted (input delivered, not resent)", "轮次被中断（输入已送达，未重发）"))
+	default:
+		return false
+	}
+	return true
+}
+func operationUnknown(s proto.OperationStatus) bool {
+	return s.State == "unknown" || s.State == "accepted" && s.Reason == "terminal_unknown"
+}
+
+func operationOutstanding(s proto.OperationStatus) bool {
+	return operationUnknown(s) || s.State == "send_attempting" || s.State == "submitting"
+}
+func (t *tab) orderedStatus(s proto.OperationStatus) proto.OperationStatus {
+	if prev := t.latest[s.OperationID]; s.Seq != 0 && prev.Seq > s.Seq {
+		return prev
+	}
+	return s
+}
+
+// PendingOperations belongs to the last meta frame. An acknowledge reply
+// can arrive before that snapshot is replaced, even on a peer without seq.
+func (t *tab) pendingStatus(s proto.OperationStatus) proto.OperationStatus {
+	if prev := t.latest[s.OperationID]; prev.State == "acknowledged" && (s.Seq == 0 || prev.Seq == 0) {
+		return prev
+	}
+	return t.orderedStatus(s)
+}
+
+func (t *tab) hasQueuedNext() bool {
+	return slices.ContainsFunc(t.meta().PendingOperations, func(op proto.OperationStatus) bool {
+		return t.pendingStatus(op).State == "queued"
+	})
+}
+
+// Copy the displayed generation: the command may run after another patch.
+func (t *tab) stopEpoch() *uint64 {
+	if epoch := t.meta().BindingEpoch; epoch != 0 {
+		return &epoch
+	}
+	return nil
+}
+
+func (t *tab) runningOperation() string {
+	states := make(map[string]proto.OperationStatus)
+	for _, s := range t.meta().PendingOperations {
+		states[s.OperationID] = t.pendingStatus(s)
+	}
+	for id, local := range t.operations {
+		local = t.pendingStatus(local)
+		if s, ok := states[id]; ok && s.State != local.State {
+			if s.Seq == 0 || local.Seq == 0 || s.Seq == local.Seq {
+				if s.State == "accepted" || local.State == "accepted" {
+					return "" // Conflicting receipts with no ordering evidence.
+				}
+			} else if s.Seq > local.Seq {
+				continue
+			}
+		}
+		states[id] = local
+	}
+	var running string
+	for id, s := range states {
+		if s.State == "accepted" {
+			if running != "" || id == "" {
+				return ""
+			}
+			running = id
+		}
+	}
+	return running
+}
+
+func (t *tab) rememberStatus(s proto.OperationStatus) {
+	if s.Seq != 0 || s.State == "acknowledged" {
+		if t.latest == nil {
+			t.latest = map[string]proto.OperationStatus{}
+		}
+		t.latest[s.OperationID] = s
+	} else {
+		delete(t.latest, s.OperationID)
+	}
+}
+
+// Reconcile only on replacement meta. Transcript-only patches say nothing
+// about pending inputs. A live submit may not have reached admission yet.
+func (m *Model) reconcileOperations(t *tab) tea.Cmd {
+	pending := make(map[string]bool, len(t.meta().PendingOperations))
+	for _, o := range t.meta().PendingOperations {
+		pending[o.OperationID] = true
+		m.operationUpdate(t, t.pendingStatus(o))
+	}
+	if id := t.sendingOp; id != "" && !pending[id] && t.operations[id].State != "submitting" {
+		// This input was observed by the daemon and is no longer pending.
+		// Its late reply must not own the editor for another operation.
+		t.sending, t.sendingOp, t.echo = false, "", nil
+	}
+	var cmds []tea.Cmd
+	for id := range t.operations {
+		if pending[id] || id == t.sendingOp {
+			continue
+		}
+		delete(t.operations, id)
+		// Absence settles the pending UI, not the delivery outcome. A
+		// delayed terminal receipt can still return a held draft once.
+		_, held := t.unsent[id]
+		_, uncertain := t.uncertain[id]
+		if held || uncertain {
+			cmds = append(cmds, m.queryOperation(t, id, false))
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *Model) unsentReason(reason string) string {
+	switch reason {
+	case "unsupported_images":
+		return m.tr("Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。")
+	case "handoff_credential_material":
+		return m.tr("Required history may contain sensitive data. Switch back to continue or start a new session on the target backend.", "必要历史可能含敏感信息。可切回原后端继续，或在目标后端新建会话。")
+	case "handoff_budget":
+		return m.tr("Required history exceeds the handoff limit. Choose a larger context or start a new session.", "必要历史超出交接容量，请选择上下文更大的模型或新建会话。")
+	case "handoff_model_window_unconfirmed":
+		return m.tr("Check the target model's context size.", "无法确认目标模型的上下文大小，请检查模型配置。")
+	case "handoff_model_unconfirmed", "handoff_model_text_input_unconfirmed":
+		return m.tr("Check the target model in /model.", "无法确认目标模型可用，请在 /model 中检查。")
+	case "handoff_image_readback_unsupported":
+		return m.tr("Cannot verify images during handoff. Send text first.", "交接时无法核验图片附件，请先发送纯文字。")
+	case "handoff_unextractable_text":
+		return m.tr("Required history has no usable text. Switch back or start a new session with the necessary context.", "必要历史中有无法提取的文字。可切回原后端，或新建会话补充上下文。")
+	case "source_tail_unverified":
+		return m.tr("The source history may have changed. Check its latest messages before sending again.", "原会话末尾可能有变化，请核对最新消息后再发送。")
+	case "target_unverified":
+		return m.tr("Cannot confirm the target session is ready. Switch back or start a new session on the target backend.", "无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。")
+	case "handoff_unverified":
+		return m.tr("Cannot verify the handoff. Reopen the source session and check its history.", "交接准备未通过核验，请重新打开原会话并检查历史。")
+	default:
+		return line(reason)
+	}
+}
+
+func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) {
+	if t == nil || t.logicalID != s.LogicalID || t.orderedStatus(s).Seq != s.Seq {
+		return
+	}
+	t.rememberStatus(s)
+	if t.echo != nil && t.echo.firstOp != "" && t.echo.firstOp == s.OperationID && s.State != "accepted" {
+		t.echo, t.dirty = nil, true
+	}
+	_, tracked := t.operations[s.OperationID]
+	body, held := t.unsent[s.OperationID]
+	saved, uncertain := t.uncertain[s.OperationID]
+	if !tracked && !held && !uncertain {
+		return
+	}
+	switch {
+	case s.State == "cancelled" || s.State == "interrupted_unsent" || s.State == "failed" && failedBeforeWrite(s.Reason):
+		if held || uncertain {
+			if uncertain {
+				body = saved
+			}
+			t.restoreDraft(body.draft, body.images)
+			delete(t.unsent, s.OperationID)
+			delete(t.uncertain, s.OperationID)
+			m.warn(m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(s.Reason))
+		}
+	case s.State == "accepted" || s.State == "completed" || s.State == "settled" || s.State == "failed" && (s.Reason == "interrupted" || s.Reason == "turn_failed"):
+		delete(t.unsent, s.OperationID)
+		delete(t.uncertain, s.OperationID)
+	case s.State == "unknown" || s.State == "failed" || s.State == "acknowledged":
+		m.holdOperation(t, s.OperationID)
+	}
+	switch s.State {
+	case "failed", "cancelled", "interrupted_unsent", "completed", "settled", "acknowledged":
+		delete(t.operations, s.OperationID)
+	default:
+		if tracked {
+			t.operations[s.OperationID] = s
+		}
+	}
+}
+func (m *Model) canSelectUnbound(t *tab) bool {
+	s := t.meta()
+	return m.routes && t.ready && t.logicalID != "" && s.SelectedRoute == "" && s.Owner == "" && s.Availability == "available"
+}
+
+// A file-backed, unsegmented Pi binding has the legacy steer/followUp
+// capabilities. For other bindings the wire does not certify followUp or
+// steer; use next rather than guessing a capability from an instance label.
+func routedIntent(t *tab, follow bool) string {
+	s := t.meta()
+	if s.Intents != nil {
+		intent := "next"
+		if follow {
+			intent = "followUp"
+		} else if s.Busy {
+			intent = "steer"
+		}
+		if slices.Contains(s.Intents, intent) {
+			return intent
+		}
+		if slices.Contains(s.Intents, "next") {
+			return "next"
+		}
+		return ""
+	}
+	if !s.Busy || s.SwitchState != "" || s.QueuePaused || s.SelectedRoute == "" || s.ActiveRoute != s.SelectedRoute || s.Source == "" || s.File == "" {
+		return "next"
+	}
+	levelMatches := s.SelectedThinking == s.Thinking
+	for _, o := range s.PendingOperations {
+		o = t.pendingStatus(o)
+		if o.State == "queued" {
+			return "next"
+		}
+		if o.State == "accepted" && o.RouteID == s.ActiveRoute {
+			if o.Thinking != s.SelectedThinking {
+				return "next"
+			}
+			levelMatches = true
+		}
+	}
+	if !levelMatches {
+		return "next"
+	}
+	for _, o := range t.operations {
+		if o.State == "queued" {
+			return "next"
+		}
+	}
+	if slices.ContainsFunc(t.snapshot.Items, func(i view.Item) bool { return i.SegmentID != "" }) {
+		return "next"
+	}
+	if follow {
+		return "followUp"
+	}
+	return "steer"
+}
+func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
+	if t.creationID != "" {
+		m.warn(m.tr("Creation result unresolved · check receipt", "创建结果未核实，请查询回执"))
+		return false
+	}
+	if t.meta().Availability != "" && t.meta().Availability != "available" {
+		m.warn(m.tr("Session unavailable or unresolved · draft kept", "会话不可用或结果待核实 · 草稿已保留"))
+		return false
+	}
+	if t.footer.setting {
+		m.warn(m.tr("Waiting for route settings · draft kept", "正在等待路由设置 · 草稿已保留"))
+		return false
+	}
+	// The directory describes choices and capabilities, not write permission
+	// for plain text on an already selected route.
+	if t.session != "" && t.meta().SelectedRoute != "" && len(images) == 0 {
+		return true
+	}
+	r, _ := m.selectedRoute(t)
+	if !r.Available || len(images) > 0 && !r.Images {
+		m.warn(m.tr("Select an available route supporting this input in /model · draft kept", "请在 /model 选择支持此输入的可用路由 · 草稿已保留"))
+		return false
+	}
+	return true
+}
+func (m *Model) routeCommand(t *tab, name, arg string) tea.Cmd {
+	if !m.routes {
+		return nil
+	}
+	if name == "ack-operation" {
+		s, ok := t.operations[arg]
+		if arg != "" && arg == t.creationID && t.creationState == "create_unknown" {
+			s.State = "create_unknown"
+			ok = true
+		}
+		if !ok {
+			for _, o := range t.meta().PendingOperations {
+				if o.OperationID == arg {
+					s = o
+					ok = true
+					break
+				}
+			}
+		}
+		s = t.pendingStatus(s)
+		if !ok || (s.State != "create_unknown" && !operationUnknown(s)) {
+			m.warn(m.tr("Select an unresolved operation", "请选择结果不确定的操作"))
+			return nil
+		}
+		m.confirm(t.session, m.tr("Acknowledge uncertainty", "确认知悉不确定结果"), m.tr("No resend. Writing resumes after the native history tail is verified.", "不会重发；写入在原生历史尾部通过核验后恢复。"), func(m *Model) tea.Cmd {
+			return m.call(request{method: proto.MethodOperationsAcknowledge, tab: t.id, op: arg}, proto.OperationRef{OperationID: arg})
+		})
+		return nil
+	}
+	if name != "cancel-next" {
+		return nil
+	}
+	for _, o := range t.meta().PendingOperations {
+		o = t.pendingStatus(o)
+		if o.State != "queued" || arg != "" && arg != o.OperationID {
+			continue
+		}
+		return m.call(request{method: proto.MethodSessionCancelPending, session: t.session, op: o.OperationID}, proto.OperationRef{Session: t.session, OperationID: o.OperationID})
+	}
+	m.warn(m.tr("No matching unsent operation", "没有匹配的未发送操作"))
+	return nil
+}
+
+const (
+	pendingInspect = "inspect"
+	pendingResume  = "resume"
+)
+
+func (t *tab) needsReceipt(id string) bool {
+	o, ok := t.latest[id]
+	if !ok {
+		o = t.operations[id]
+	}
+	return o.State == "" || operationOutstanding(o)
+}
+
+// Never let a receipt query resume a queue. Both actions require a user
+// gesture and the current tab still has to own the displayed state.
+func (m *Model) pendingAction(t *tab) string {
+	if !m.routes || m.conn == nil || t == nil {
+		return ""
+	}
+	if t.creationID != "" && !t.creating {
+		return pendingInspect
+	}
+	if !t.ready || t.session == "" {
+		return ""
+	}
+	for _, o := range t.meta().PendingOperations {
+		if operationUnknown(t.pendingStatus(o)) {
+			return pendingInspect
+		}
+	}
+	for id := range t.uncertain {
+		if t.needsReceipt(id) {
+			return pendingInspect
+		}
+	}
+	if t.meta().QueuePaused && t.hasQueuedNext() && !t.meta().Busy && !t.meta().ReadOnly {
+		return pendingResume
+	}
+	return ""
+}
+
+func (m *Model) runPendingAction(t *tab) tea.Cmd {
+	switch m.pendingAction(t) {
+	case pendingInspect:
+		return m.queryOperations(t, true)
+	case pendingResume:
+		return m.call(request{method: proto.MethodSessionResumePending, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
+	}
+	return nil
+}

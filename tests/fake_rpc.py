@@ -12,9 +12,14 @@ ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 PID = os.getpid()
 LOCK = threading.Lock()
 STOP = threading.Event()
+ABORT_BARRIER = os.getenv('MOGU_TEST_ABORT_BARRIER') == '1'
+abort_settled = threading.Event()
 THINKING = 'medium'
 BUSY = False
-MODELS = [{'id': id, 'name': id, 'provider': 'test', 'contextWindow': 200000}
+LEVELS = ['off', 'low', 'medium', 'high']
+MODELS = [{'id': id, 'name': id, 'provider': 'test', 'contextWindow': 200000,
+           'input': ['text', 'image'],
+           'thinkingLevelMap': {level: level for level in LEVELS}}
           for id in ('fixture-model', 'fixture-second')]
 MODEL = MODELS[0]
 ENTRIES = []
@@ -85,8 +90,29 @@ else:
     initial_history()
 
 
+def record_setting(kind, **fields):
+    if os.getenv('MOGU_TEST_PI_SETTINGS') != '1':
+        return
+    row = dict(type=kind, id=f'setting-{len(ENTRIES)}',
+               parentId=ENTRIES[-1]['id'] if ENTRIES else None, **fields)
+    persist(row)
+    ENTRIES.append(row)
+
+
+if not ENTRIES:
+    record_setting('model_change', provider=MODEL['provider'], modelId=MODEL['id'])
+    record_setting('thinking_level_change', thinkingLevel=THINKING)
+
+
+# Only the explicit held-turn fixture uses this native queue. The test can
+# release it after approval without relying on timers or simulated WS patches.
+held_turn = False
+native_followup = []
+queue_approved = threading.Event()
+
+
 def controls():
-    global BUSY
+    global BUSY, held_turn
     path = ROOT / f'control-{PID}.jsonl'
     path.touch()
     with path.open() as source:
@@ -96,10 +122,20 @@ def controls():
                 STOP.wait(.02)
                 continue
             action = json.loads(line)
+            if action.get('type') == 'fixture_drain_followup':
+                assert held_turn and native_followup and queue_approved.wait(timeout=5)
+                text = native_followup.pop(0)
+                emit({'type': 'queue_update', 'steering': [], 'followUp': list(native_followup)})
+                for role, body in [('user', text), ('assistant', 'late native followup answer')]:
+                    item = entry(role, [{'type': 'text', 'text': body}], **({'stopReason': 'stop'} if role == 'assistant' else {}))
+                    emit({'type': 'message_end', 'message': item['message']})
+                BUSY = held_turn = False
+                emit({'type': 'agent_settled'})
+                continue
             if action.get('type') == 'agent_start':
                 BUSY = True
             elif action.get('type') == 'agent_settled':
-                BUSY = False
+                BUSY = held_turn = False
             elif action.get('type') == 'message_end':
                 message = dict(action['message'])
                 if message['role'] == 'assistant':
@@ -317,6 +353,29 @@ MOGU_DIALOGS = {
                              {'label': 'Pets', 'question': 'Which pets?', 'options': ['cat', 'dog'], 'multiSelect': True}]})},
 }
 pending_prompt = None
+started_queue = []
+started_lock = threading.Lock()
+
+def run_started(message, images):
+    global BUSY
+    emit({'type': 'agent_start'})
+    while True:
+        user = entry('user', [{'type': 'text', 'text': message}] + images)
+        emit({'type': 'message_end', 'message': user['message']})
+        for delta in ('Fixture ', 'prompt ', 'completed'):
+            emit({'type': 'message_update', 'assistantMessageEvent': {
+                'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
+            time.sleep(.15)
+        assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop')
+        emit({'type': 'message_end', 'message': assistant['message']})
+        with started_lock:
+            if not started_queue:
+                emit({'type': 'agent_end', 'messages': []})
+                BUSY = False
+                emit({'type': 'agent_settled'})
+                return
+            message, images = started_queue.pop(0)
+
 log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
 threading.Thread(target=controls, daemon=True).start()
 try:
@@ -326,7 +385,9 @@ try:
         typ = c['type']
         data = {}
         if typ == 'extension_ui_response':
-            if pending_prompt and c['id'] == 'fixture-dialog':
+            if c['id'] == 'queue-approval' and c.get('confirmed') is True:
+                queue_approved.set()
+            elif pending_prompt and c['id'] == 'fixture-dialog':
                 emit({'type': 'response', 'command': 'prompt', 'id': pending_prompt,
                       'success': True, 'data': {'disposition': 'handled'}})
                 pending_prompt = None
@@ -342,7 +403,7 @@ try:
                 pending_prompt = None
             continue
         if typ == 'get_state':
-            data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME, 'isStreaming': BUSY, 'isCompacting': False, 'pendingMessageCount': 0, 'sessionFile': str(SESSION_FILE)}
+            data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME, 'isStreaming': BUSY, 'isCompacting': False, 'pendingMessageCount': len(native_followup), 'sessionFile': str(SESSION_FILE)}
         elif typ == 'get_entries':
             with STATE_LOCK:
                 data = {'entries': list(ENTRIES), 'leafId': ENTRIES[-1]['id'] if ENTRIES else None}
@@ -354,15 +415,23 @@ try:
         elif typ == 'get_available_models':
             data = {'models': MODELS}
         elif typ == 'get_available_thinking_levels':
-            data = {'levels': ['off', 'low', 'medium', 'high']}
+            data = {'levels': list(MODEL['thinkingLevelMap'])}
         elif typ == 'set_thinking_level':
+            # The first fixture model also accepts synthetic order markers
+            # in the legacy pipelining test; they are not selectable levels.
+            if MODEL['id'] == 'fixture-second' and c['level'] not in MODEL['thinkingLevelMap']:
+                emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False,
+                      'error': 'unsupported thinking level'})
+                continue
             THINKING = c['level']
+            record_setting('thinking_level_change', thinkingLevel=THINKING)
             data = {'level': THINKING}
         elif typ == 'cycle_thinking_level':
             THINKING = 'high' if THINKING == 'medium' else 'medium'
             data = {'level': THINKING}
         elif typ == 'set_model':
             MODEL = next(model for model in MODELS if model['provider'] == c['provider'] and model['id'] == c['modelId'])
+            record_setting('model_change', provider=MODEL['provider'], modelId=MODEL['id'])
             data = {'model': MODEL, 'thinkingLevel': THINKING}
         elif typ == 'cycle_model':
             MODEL = MODELS[1 if MODEL == MODELS[0] else 0]
@@ -396,7 +465,14 @@ try:
                 reply = {'error': {'code': 'unavailable', 'message': 'Extension method unavailable: ' + str(request.get('method'))}}
             elif mode == 'worker':
                 # A bridge that certifies the fixture's real activity.
-                reply = {'result': {'version': 1, 'idle': not BUSY, 'reasons': [] if not BUSY else ['fixture run']}}
+                busy = BUSY
+                if (ROOT / 'hold-controller-idle').exists():
+                    busy = True
+                    (ROOT / 'controller-idle-probed').touch()
+                if ABORT_BARRIER and abort_settled.is_set():
+                    busy = not (ROOT / 'allow-abort-idle').exists()
+                    (ROOT / 'abort-idle-probed').touch()
+                reply = {'result': {'version': 1, 'idle': not busy, 'reasons': ['fixture run'] if busy else []}}
             elif mode == 'malformed':
                 reply = {'result': {'version': 1, 'idle': True}}
             else:
@@ -433,13 +509,26 @@ try:
         elif typ == 'prompt' and c['message'] == '/mogu-fork':
             # Writes a child session file (parentSession -> this one) so the
             # sidebar shows a threaded RECENTS row; this session is unchanged.
-            child = SESSION_FILE.with_name(SESSION_FILE.stem + '-child.jsonl')
+            # The authenticated locator is the cold display fallback. Do not
+            # rely on discovery parsing the child's first message for a title.
+            child = SESSION_FILE.with_name(SESSION_FILE.stem + '-FORKED_CHILD.jsonl')
+            with STATE_LOCK:
+                first = next(i for i, e in enumerate(ENTRIES) if e.get('message', {}).get('role') == 'user')
+                end = next((i for i in range(first + 1, len(ENTRIES))
+                            if ENTRIES[i].get('message', {}).get('role') == 'user'), len(ENTRIES))
+                prefix = ENTRIES[:end]
             with child.open('w', encoding='utf-8') as target:
                 target.write(json.dumps({'type': 'session', 'version': 3, 'id': SESSION_ID + '-child', 'cwd': os.getcwd(),
                                          'parentSession': str(SESSION_FILE),
+                                         'piGouiFork': {'version': 1, 'sourceId': SESSION_ID, 'turn': 1,
+                                                        'userEntryId': prefix[first]['id'], 'cutoffEntryId': prefix[-1]['id']},
                                          'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
-                target.write(json.dumps({'type': 'message', 'id': 'c0', 'parentId': None,
-                                         'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'FORKED_CHILD'}], 'timestamp': 1}}) + '\n')
+                for e in prefix:
+                    target.write(json.dumps(e) + '\n')
+                target.write(json.dumps({'type': 'message', 'id': 'c0', 'parentId': prefix[-1]['id'],
+                                         'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'Child conversation'}], 'timestamp': 1}}) + '\n')
+                target.write(json.dumps({'type': 'session_info', 'id': 'c1', 'parentId': 'c0',
+                                         'name': 'FORKED_CHILD'}) + '\n')
             data = {'disposition': 'handled'}
         elif typ == 'prompt' and c['message'] == '/mogu-ui':
             # Status, widget, plan-free UI updates and a notify, then a normal reply.
@@ -447,6 +536,21 @@ try:
             emit({'type': 'extension_ui_request', 'id': 'mogu-widget', 'method': 'setWidget', 'widgetKey': 'fixture', 'widgetLines': ['FIXTURE_WIDGET_LINE']})
             emit({'type': 'extension_ui_request', 'id': 'mogu-notify', 'method': 'notify', 'message': 'FIXTURE_NOTICE', 'notifyType': 'warning'})
             data = {'disposition': 'handled'}
+        elif typ == 'prompt' and c['message'] == '/reject-steer':
+            emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
+            continue
+        elif typ == 'prompt' and c['message'] in ('/fixture-hold', '/controller-hold'):
+            BUSY = held_turn = True
+            queue_approved.clear()
+            user = entry('user', [{'type': 'text', 'text': c['message']}])
+            emit({'type': 'agent_start'})
+            emit({'type': 'message_end', 'message': user['message']})
+            data = {'disposition': 'started' if c['message'] == '/controller-hold' else 'handled'}
+        elif typ == 'prompt' and held_turn and c.get('streamingBehavior') == 'followUp':
+            native_followup.append(c['message'])
+            emit({'type': 'queue_update', 'steering': [], 'followUp': list(native_followup)})
+            emit({'type': 'extension_ui_request', 'id': 'queue-approval', 'method': 'confirm', 'title': 'Continue native followup?'})
+            data = {'disposition': 'queued'}
         elif typ == 'prompt' and c['message'] == '/mogu-slow':
             # A long streaming turn in a thread, to exercise busy state and abort.
             BUSY = True
@@ -488,6 +592,22 @@ try:
             pending_prompt = c['id']
             emit({'type': 'extension_ui_request', 'id': 'fixture-dialog', 'method': 'confirm', 'title': 'Continue?'})
             continue
+        elif typ == 'prompt' and (c['message'] == '/fixture-handled' or
+                                  os.environ.get('MOGU_TEST_HANDLED_TRANSFER') == '1' and c['message'].endswith('/fixture-handled')):
+            data = {'disposition': 'handled'}
+        elif typ == 'prompt' and os.getenv('MOGU_TEST_PI_ACK') == 'started':
+            with started_lock:
+                args = (c['message'], c.get('images', []))
+                if BUSY:
+                    if c.get('streamingBehavior') not in ('steer', 'followUp'):
+                        raise ValueError('busy prompt requires explicit behavior')
+                    started_queue.append(args)
+                    data = {'disposition': 'queued'}
+                else:
+                    BUSY = True
+                    emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': {'disposition': 'started'}})
+                    threading.Thread(target=run_started, args=args, daemon=True).start()
+                    continue
         elif typ == 'prompt':
             # Persist and publish a complete synthetic turn; never execute text.
             log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING)
@@ -505,9 +625,23 @@ try:
             BUSY = False
             emit({'type': 'agent_settled'})
             data = {'disposition': 'handled'}
+        elif typ == 'abort' and (ROOT / 'reject-abort').exists():
+            emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
+            continue
         elif typ == 'abort':
-            BUSY = False
-            emit({'type': 'agent_settled'})
+            BUSY = held_turn = False
+            if ABORT_BARRIER:
+                abort_settled.set()
+            emit({'type': 'agent_settled', 'aborted': True})
+            if ABORT_BARRIER:
+                # Keep serving activity requests while withholding ACK.
+                def abort_ack(request=c['id']):
+                    while not (ROOT / 'allow-abort-ack').exists():
+                        if STOP.wait(.01):
+                            return
+                    emit({'type': 'response', 'command': 'abort', 'id': request, 'success': True})
+                threading.Thread(target=abort_ack, daemon=True).start()
+                continue
         elif typ == 'clear_queue':
             data = {'steering': [], 'followUp': []}
         else:

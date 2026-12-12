@@ -33,7 +33,7 @@ export function install(): void {
     run: async ({ tab, args }) => {
       const target = tabTarget(tab, tab ? tabTitle(tab) : '')
       if (!target) return
-      if (!args || !target.file) return askRename(target)
+      if (!args || (!target.file && !target.logicalId)) return askRename(target)
       try {
         await renameSession(target, args.replace(/\s+/g, ' '))
       } catch (e) {

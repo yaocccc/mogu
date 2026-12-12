@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { t } from '@/lib/i18n'
-import { oneLine, truncate } from '@/lib/format'
+import { countByKind, oneLine, truncate } from '@/lib/format'
 import { Icon, Spinner } from '@/ui'
 import type { CodemodeCall } from './util'
 import { isWorkerCall, workerCallInfo } from './workercall'
@@ -30,12 +30,12 @@ function seconds(ms?: number): string {
 /** The plain-text label of a worker() call. */
 function workerLabel(c: CodemodeCall): string {
   const w = workerCallInfo(c.args)
-  if (w.cancel) return t('cancel batch', '取消批次') + (w.batchId ? ' ' + w.batchId : '')
-  if (w.batchId && !w.tasks) return t('wait for batch', '等待批次') + ' ' + w.batchId
+  if (w.cancel) return t('cancel batch', '取消批次')
+  if (w.batchId && !w.tasks) return t('wait for batch', '等待批次')
   const parts: string[] = []
   if (w.tasks) {
     const n = (w.atLeast ? '≥' : '') + w.tasks
-    parts.push(t(n + (w.tasks === 1 && !w.atLeast ? ' task' : ' tasks'), n + ' 个任务'))
+    parts.push(countByKind(w.modes.map(oneLine)) || t(n + (w.tasks === 1 && !w.atLeast ? ' task' : ' tasks'), n + ' 个任务'))
   } else if (w.atLeast) parts.push(t('tasks', '任务'))
   if (w.titles.length) parts.push(w.titles[0] + (w.titles.length > 1 ? ' …' : ''))
   return parts.join(' · ')

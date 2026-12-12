@@ -239,7 +239,7 @@ func TestPlanUsageEmptyWhenLoggedOutOrDisabled(t *testing.T) {
 	})
 	t.Run("disabled", func(t *testing.T) {
 		q := newFakeQuota(t)
-		state := t.TempDir()
+		state := filepath.Join(t.TempDir(), "state")
 		f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.NoPlanUsage, c.StateDir = true, state })
 		writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 		w := f.connect(t)
@@ -269,7 +269,7 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	state := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state")
 	q := newFakeQuota(t)
 	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir = state })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))

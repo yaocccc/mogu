@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 import type { Item } from '@/protocol/types'
 import { language } from '@/lib/i18n'
 import WorkerCard from './WorkerCard.vue'
+import WorkerBatchReport from './WorkerBatchReport.vue'
 
 const item = (running: boolean): Item => ({
   id: 'wk1',
@@ -14,6 +15,7 @@ const item = (running: boolean): Item => ({
   arguments: { tasks: [{ mode: 'executor', title: 'Port cards', objective: 'o' }] },
   details: {
     kind: 'worker-ui',
+    batchId: 'fixture-batch',
     status: running ? 'running' : 'completed',
     tasks: [
       {
@@ -45,11 +47,20 @@ describe('Worker card', () => {
     const w = mount(host(item(false), auto))
     expect(w.find('[data-testid="worker-card"]').attributes('data-open')).toBe('false')
     expect(w.find('[data-testid="worker-task"]').exists()).toBe(false)
-    expect(w.text()).toContain('1 tasks')
+    expect(w.text()).toContain('1 executor · ') // named by mode, not "1 tasks"
+    expect(w.get('[data-testid="worker-toggle"]').text()).not.toContain('fixture-batch')
     await w.find('[data-testid="worker-toggle"]').trigger('click')
     const row = w.find('[data-testid="worker-task"]')
     expect(row.text()).toContain('Port cards')
     expect(w.find('[data-testid="worker-task-line"]').text()).toBe('Cards ported second line')
+  })
+
+  it('shows the batch report status without its identifier', () => {
+    language.value = 'en'
+    const result = { batchId: 'fixture-batch', status: 'completed', tasks: [], note: '', truncated: false, raw: '' }
+    const w = mount(WorkerBatchReport, { props: { result } })
+    expect(w.text()).toMatch(/completed/i)
+    expect(w.text()).not.toContain(result.batchId)
   })
 
   it('opens by itself while running, showing what each task does now', async () => {

@@ -36,14 +36,11 @@ func (m *Model) footerTarget(x, y int) string {
 	return ""
 }
 
-// footerButtonClick acts on a footer button; it reports false off the buttons. A
-// pending extension dialog is never covered by a footer popup.
+// footerButtonClick reports false off the buttons.
 func (m *Model) footerButtonClick(x, y int) (tea.Cmd, bool) {
 	switch m.footerTarget(x, y) {
 	case footerDaemon:
-		if !m.dialogPending() {
-			m.openDaemonMenu()
-		}
+		m.openDaemonMenu()
 		return nil, true
 	}
 	return nil, false

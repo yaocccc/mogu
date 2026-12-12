@@ -5,6 +5,7 @@
 // fields a page does not know are kept and shown as data, never dropped.
 import type { Item } from '@/protocol/types'
 import { t } from '@/lib/i18n'
+import { toolPreview } from '@/lib/format'
 
 export type Tone = 'text' | 'muted' | 'accent' | 'success' | 'warning' | 'danger'
 
@@ -484,6 +485,7 @@ export const DETAIL_PAGES: Record<string, (item: Item) => Section[]> = {
 
 /** summary is the one-line description a card shows next to the tool name. */
 export function summary(item: Item): string {
+  if (item.toolSummary) return toolPreview(item)
   const a = copy(item.arguments)
   const d = copy(item.details)
   const first = (v: unknown): string => (Array.isArray(v) ? (v.length ? scalar(v[0]) + (v.length > 1 ? ' +' + (v.length - 1) : '') : '') : v == null ? '' : scalar(v))

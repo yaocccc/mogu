@@ -99,6 +99,9 @@ type Working struct {
 // "assistant", "thinking", "tool", "bash", "compaction", "custom"); clients
 // must render unknown roles with a generic fallback.
 type Item struct {
+	Source        string `json:"source,omitempty"`
+	SegmentID     string `json:"segmentId,omitempty"`
+	HistoryGap    string `json:"historyGap,omitempty"`
 	DeferredBytes int    `json:"deferredBytes,omitempty"` // size of original JSON when a paged transcript omits the payload
 	ID            string `json:"id"`
 	Role          string `json:"role"`
@@ -106,7 +109,13 @@ type Item struct {
 	Thinking      string `json:"thinking,omitempty"`
 	ToolID        string `json:"toolId,omitempty"`
 	ToolName      string `json:"toolName,omitempty"`
-	// Arguments and Details are the tool's raw JSON payloads, forwarded unchanged.
+	// ToolSummary marks a completed tool with only an argument hint and
+	// output preview (Text). Unlike DeferredBytes, load only on user action.
+	ToolSummary bool   `json:"toolSummary,omitempty"`
+	ToolHint    string `json:"toolHint,omitempty"`
+	// Tool Arguments and Details are raw native payloads. On a segmented
+	// leading user/history_gap item Details may instead be daemon-authored
+	// SegmentDetails; a tool cannot issue a handoff disclosure.
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Details   json.RawMessage `json:"details,omitempty"`
 	Images    []Image         `json:"images,omitempty"`

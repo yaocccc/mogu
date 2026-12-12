@@ -4,7 +4,8 @@ import type { ToolCardProps } from '@/ext'
 import { resolveToolCard } from '@/ext'
 import { openInspector, pushInspector } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { truncate } from '@/lib/format'
+import { toolPreview, truncate } from '@/lib/format'
+import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { Icon, Spinner } from '@/ui'
 import { useCardFold } from './state'
 import { toolStatus } from './util'
@@ -43,6 +44,7 @@ const props = withDefaults(
 
 const status = computed(() => toolStatus(props.item))
 const fold = useCardFold(props)
+const label = computed(() => props.item.toolSummary ? toolPreview(props.item) : props.summary)
 
 // From a read-only recording without a tab (a Worker task page) the details
 // open on top of it, so Back returns to the recording; from a session they
@@ -53,7 +55,7 @@ function view() {
   const show = props.readonly && !props.tab ? pushInspector : openInspector
   show({
     key: 'tool:' + props.item.id,
-    title: props.summary ? name + ' · ' + truncate(props.summary, 60) : name,
+    title: label.value ? name + ' · ' + truncate(label.value, 60) : name,
     component: spec?.detail ?? GenericToolDetail,
     props: { item: props.item, tab: props.tab, session: props.session, readonly: props.readonly },
   })
@@ -86,18 +88,18 @@ const statusTitle = computed(() => {
       <button
         class="flex min-w-0 flex-1 items-center gap-2 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-focus"
         :aria-expanded="fold.open.value"
-        :title="summary || undefined"
+        :title="label || undefined"
         data-testid="tool-toggle"
         @click="fold.toggle"
       >
         <Icon :name="fold.open.value ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0 text-dim" />
         <Icon :name="icon" :size="14" class="shrink-0" :class="status === 'error' ? 'text-danger' : 'text-muted'" />
         <span class="shrink-0 whitespace-nowrap font-mono font-medium" :class="status === 'error' && 'text-danger'">{{ item.toolName || t('tool', '工具') }}</span>
-        <span v-if="summary && path" class="min-w-0 flex-1 truncate text-left font-mono text-meta text-muted [direction:rtl]" data-testid="tool-summary"><bdi>{{ summary }}</bdi></span>
-        <span v-else-if="summary" class="min-w-0 flex-1 truncate font-mono text-meta text-muted" data-testid="tool-summary">{{ summary }}</span>
+        <span v-if="label && path && !item.toolSummary" class="min-w-0 flex-1 truncate text-left font-mono text-meta text-muted [direction:rtl]" data-testid="tool-summary"><bdi>{{ summary }}</bdi></span>
+        <span v-else-if="label" class="min-w-0 flex-1 truncate font-mono text-meta text-muted" data-testid="tool-summary">{{ label }}</span>
         <span v-else class="flex-1" />
       </button>
-      <span v-if="meta" class="hidden shrink-0 whitespace-nowrap font-mono text-caption text-dim tabular-nums sm:inline">{{ meta }}</span>
+      <span v-if="meta && !item.toolSummary" class="hidden shrink-0 whitespace-nowrap font-mono text-caption text-dim tabular-nums sm:inline">{{ meta }}</span>
       <span v-if="status === 'error'" class="shrink-0 whitespace-nowrap text-caption font-medium text-danger" data-testid="tool-failed">{{ t('Failed', '失败') }}</span>
       <span class="flex w-4 shrink-0 justify-center" :title="statusTitle" data-testid="tool-status">
         <Spinner v-if="status === 'running'" class="text-accent" />
@@ -116,7 +118,8 @@ const statusTitle = computed(() => {
       </button>
     </div>
     <div v-if="fold.open.value" class="border-t border-line bg-code" data-testid="tool-body">
-      <slot />
+      <ToolDetailLoad v-if="item.toolSummary" :item="item" :tab="tab" :automatic="fold.automatic.value" />
+      <slot v-else />
     </div>
   </div>
 </template>

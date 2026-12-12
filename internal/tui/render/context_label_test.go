@@ -20,7 +20,7 @@ func TestContextLabel(t *testing.T) {
 		{"percent only", proto.SessionMeta{Stats: view.Stats{ContextPercent: &percent}}, "12.3%"},
 		{"percent and window", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextPercent: &percent}}, "12.3%"},
 		{"window only", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}}, ""},
-		{"tokens without window", proto.SessionMeta{Stats: view.Stats{ContextTokens: &tokens}}, ""},
+		{"tokens without window", proto.SessionMeta{Stats: view.Stats{ContextTokens: &tokens}}, "132K tokens"},
 		{"unknown", proto.SessionMeta{}, ""},
 	} {
 		if got := ContextLabel(tc.state); got != tc.want {

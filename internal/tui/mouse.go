@@ -39,8 +39,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if l.fullSide || m.inSide(v.X) {
-		// Pickers close; a pending extension dialog stays with its session.
-		m.dropModals(func(p *popup) bool { return p.dialog == "" })
+		m.modals = nil
 		return m.sidebarClick(v.X, v.Y)
 	}
 	x, y := v.X-l.mainX, v.Y
@@ -56,8 +55,13 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.toast.contains(x, y):
 		m.toast = toast{}
 		return nil
-	case l.model.contains(x, y) && !t.meta().ReadOnly:
+	case m.askHit(x, y):
+		t.focusAsk()
+		return m.popupClick(t.ask, l.ask, x, y)
+	case l.model.contains(x, y) && (!t.meta().ReadOnly || m.canSelectUnbound(t)):
 		return m.openFooter(t)
+	case l.pending.contains(x, y) && l.pendingKind == m.pendingAction(t):
+		return m.runPendingAction(t)
 	case l.latest.contains(x, y):
 		t.follow = true
 		t.noteScroll()
@@ -65,6 +69,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
 		t.comp.index = l.compFirst + y - l.compY
 		return m.acceptCompletion(t)
+	}
+	if y >= l.editorTop {
+		t.askFocus = false
 	}
 	if cmd, ok := m.forkClick(v.X, v.Y); ok {
 		return cmd
@@ -99,6 +106,9 @@ func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
 			if b.Foldable && row >= b.Start && row < b.End {
 				t.folds[b.ID] = !b.Expanded
 				t.dirty = true
+				if !b.Expanded && (b.Role == "tool" || b.Role == "toolResult") {
+					return m.loadToolDetails(t, b.ID)
+				}
 				break
 			}
 		}
@@ -166,16 +176,20 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		return m.daemonPairClick(p, f, g, x, y)
 	}
 	if !g.contains(x, y) {
-		if p.dialog == "" {
-			return m.closePopup(p)
-		}
-		return nil
+		return m.closePopup(p)
 	}
 	row := y - g.y - g.optionY
 	stride := max(1, g.optionStride)
-	if row >= 0 && row < g.rows*stride && (g.optionRight == 0 || x-g.x < g.optionRight) {
+	lineCount := g.rows * stride
+	if g.optionLines != nil {
+		lineCount = len(g.optionLines)
+	}
+	if row >= 0 && row < lineCount && (g.optionRight == 0 || x-g.x < g.optionRight) {
 		vis := p.visible()
 		i := g.first + row/stride
+		if g.optionLines != nil {
+			i = g.optionLines[row]
+		}
 		if i < len(vis) {
 			p.moveTo(m, i)
 			if _, preview := p.stash.(*themePage); preview {

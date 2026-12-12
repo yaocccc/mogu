@@ -60,13 +60,13 @@ type inspectorKey struct {
 // are rebuilt after a history reload.
 func (t *tab) toolIndex(id string) (int, bool) {
 	items := t.snapshot.Items
-	if i, ok := t.inspectIDs[id]; ok && i < len(items) && items[i].ID == id {
+	if i, ok := t.inspectIDs[id]; ok && i < len(items) && summaryID(items[i].ID, t.snapshot.ItemBase+i) == id {
 		return i, items[i].Role == "tool" || items[i].Role == "toolResult"
 	}
 	t.inspectIDs = make(map[string]int)
 	for i := range items {
 		if items[i].Role == "tool" || items[i].Role == "toolResult" {
-			t.inspectIDs[items[i].ID] = i
+			t.inspectIDs[summaryID(items[i].ID, t.snapshot.ItemBase+i)] = i
 		}
 	}
 	i, ok := t.inspectIDs[id]
@@ -109,7 +109,7 @@ func (m *Model) inspectorItem(p *toolInspector) (view.Item, string, bool) {
 	if it.Role != "tool" && it.Role != "toolResult" {
 		return view.Item{}, "", false
 	}
-	if p.task == "" {
+	if p.task == "" || it.ToolSummary {
 		return it, "", true
 	}
 	return toolviews.WorkerTask(it, p.task)
@@ -160,6 +160,9 @@ func (m *Model) openInspector(t *tab, b render.Block) tea.Cmd {
 	m.dismissFooter(t)
 	m.side.tooltip = nil
 	t.dirty = true // the transcript reflows to the narrower pane
+	if cmd := m.loadToolDetails(t, m.inspector.itemID); cmd != nil {
+		return cmd
+	}
 	return m.requestWorker(m.inspector.worker)
 }
 
@@ -225,6 +228,15 @@ func (m *Model) inspectorRows() render.DocumentRows {
 			p.offset = bottom
 		}
 		p.offset = min(max(0, p.offset), bottom)
+		return p.rows
+	}
+	if item.ToolSummary {
+		p.cache, p.title, p.offset = inspectorKey{}, item.ToolName, 0
+		status := m.tr("Loading…", "加载中…")
+		if m.cur.historyFailed[historyTarget{m.cur.snapshot.ItemBase + p.sourceIndex, item.ID}] {
+			status = m.tr("Load failed · click to retry", "加载失败 · 点击重试")
+		}
+		p.rows = render.PlainRows([]string{clip(status, bodyWidth)})
 		return p.rows
 	}
 	reason := ""
@@ -482,6 +494,9 @@ func (m *Model) inspectorClick(v tea.Mouse) (tea.Cmd, bool) {
 func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
 	if !m.inspectorContains(x, y) {
 		return nil
+	}
+	if item, _, ok := m.inspectedTool(); ok && item.ToolSummary {
+		return m.loadToolDetails(m.cur, m.inspector.itemID)
 	}
 	if key, ok := m.paneInputTarget(x, y); ok {
 		m.inspector.worker.toggleInput(key)

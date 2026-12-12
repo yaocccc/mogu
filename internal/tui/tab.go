@@ -19,10 +19,20 @@ import (
 // unused draft never creates a session file. The snapshot is the daemon's;
 // everything else is local and survives reconnects.
 type tab struct {
-	id      int    // local, stable for the client's lifetime
-	session string // daemon handle; "" for a draft or while (re)opening
-	file    string // session file; a lost handle is reopened by it
-	cwd     string // project directory
+	inlineDialog
+	logicalID, draftRoute, creationID, creationState string
+	listTitle                                        string // session-list fallback, scoped to this tab
+	speedRoute, speed                                string // local per-route override for new turns
+	epoch                                            uint64
+	sendingOp                                        string
+	operations                                       map[string]proto.OperationStatus
+	latest                                           map[string]proto.OperationStatus // ordered receipts, including terminal states
+	unsent                                           map[string]echo                  // local only; discarded on native acceptance
+	uncertain                                        map[string]echo                  // manual recovery only, separate from the active draft
+	id                                               int                              // local, stable for the client's lifetime
+	session                                          string                           // daemon handle; "" for a draft or while (re)opening
+	file                                             string                           // session file; a lost handle is reopened by it
+	cwd                                              string                           // project directory
 	// explicit: listed in the sidebar while still a draft (New session);
 	// the startup draft stays unlisted, like pi-goui.
 	explicit bool
@@ -35,10 +45,14 @@ type tab struct {
 	// footer is the model panel above the footer (footer.go).
 	footer footerPanel
 
-	historyRead    *historyRead
-	historyVersion uint64
-	historyPadding int
-	historyAnchor  *historyAnchor
+	historyRead       *historyRead
+	deferred          *deferredIntent
+	hasHistoryMarkers bool
+	historyMarkers    []historyMarker
+	historyFailed     map[historyTarget]bool
+	historyVersion    uint64
+	historyPadding    int
+	historyAnchor     *historyAnchor
 
 	snapshot                    proto.Snapshot
 	ready, subscribing, sending bool
@@ -155,6 +169,7 @@ func (t *tab) saveAssistantStats() {
 // echo shows a just-sent prompt until the daemon's transcript or response
 // takes over. base counts matching user items present when it was sent.
 type echo struct {
+	firstOp     string // accepted first send waiting for native user history
 	text, draft string
 	base        int
 	images      []view.Image // attachments, numbered as in draft
@@ -173,7 +188,7 @@ func (t *tab) meta() proto.SessionMeta { return t.snapshot.Meta }
 
 // draftOnly: no session exists for this tab yet (pi-goui's draftOnly).
 func (t *tab) draftOnly() bool {
-	return t.session == "" && t.file == "" && !t.creating && !t.opening
+	return t.logicalID == "" && t.creationID == "" && t.session == "" && t.file == "" && !t.creating && !t.opening
 }
 
 // unlisted is the startup draft: hidden from the open cards until the user
@@ -183,7 +198,7 @@ func (t *tab) unlisted() bool { return !t.explicit && t.draftOnly() }
 // empty reports a draft nobody has typed into; opening a recent session
 // reuses it instead of adding a tab (pi-goui's openRecent).
 func (t *tab) empty() bool {
-	return t.draftOnly() && !t.explicit && t.editor.Value() == "" && t.staged.empty() && !t.sending && t.pasting == 0
+	return t.draftOnly() && !t.explicit && t.editor.Value() == "" && t.staged.empty() && t.draftRoute == "" && t.creationID == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
 }
 
 // offline reports a tab without a running Pi: a draft, or a cold or failed
@@ -226,7 +241,7 @@ func (t *tab) userCount(text string) int {
 
 // settleEcho drops the echo once the daemon shows the same message.
 func (t *tab) settleEcho() {
-	if t.echo != nil && t.userCount(t.echo.text) > t.echo.base {
+	if t.echo != nil && (t.userCount(t.echo.text) > t.echo.base || t.echo.firstOp != "" && (t.snapshot.ItemBase > 0 || slices.ContainsFunc(t.snapshot.Items, func(it view.Item) bool { return it.Role == "user" }))) {
 		t.echo = nil
 		t.dirty = true
 	}

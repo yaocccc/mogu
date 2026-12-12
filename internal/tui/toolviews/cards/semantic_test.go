@@ -14,7 +14,7 @@ func TestSemanticCommonAndUnknownTools(t *testing.T) {
 		item   view.Item
 		wanted []string
 	}{
-		{visualItem("worker", map[string]any{"tasks": []any{map[string]any{"objective": "Run unit tests", "mode": "test"}}}, nil, `{"status":"completed","results":[{"task":"Unit tests","status":"passed"}]}`), []string{"✓ test", "Run unit tests"}},
+		{visualItem("worker", map[string]any{"tasks": []any{map[string]any{"objective": "Run unit tests", "mode": "test"}}}, nil, `{"status":"completed","results":[{"task":"Unit tests","status":"passed"}]}`), []string{"✓ Run unit tests"}},
 		{visualItem("ask_question", map[string]any{"question": "Pick one", "options": []string{"Alpha", "Beta"}}, nil, `{"value":"Beta"}`), []string{"◦ Pick one", "○ Alpha", "✓ Beta"}},
 	}
 	for _, fixture := range fixtures {

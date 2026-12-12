@@ -107,15 +107,47 @@ func TestFixtureBigToolResult(t *testing.T) {
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := a.create()
-	a.snapshot(i.Session)
-	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-big"}, nil)
-	it, ok := toolItem(a.snapshot(i.Session).Items, "bash")
-	if !ok || !it.HasResult {
-		t.Fatalf("no bash result: %+v", it)
+	s := a.snapshot(i.Session)
+	oldCalls := make(map[string]bool)
+	for _, it := range s.Items {
+		oldCalls[it.ToolID] = true
 	}
-	for n := 1; n <= 300; n++ {
-		if !strings.Contains(it.Text, fmt.Sprintf("BIG_LINE_%d\n", n)) && !strings.HasSuffix(it.Text, fmt.Sprintf("BIG_LINE_%d", n)) {
-			t.Fatalf("line %d missing from %d bytes", n, len(it.Text))
+	a.events = nil
+	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-big"}, nil)
+	// wait may already have buffered patches while waiting for the prompt ACK.
+	var result view.Item
+	for next := 0; !result.HasResult; {
+		if next == len(a.events) {
+			a.read()
+			continue
 		}
+		ev := a.events[next]
+		next++
+		if ev.Event != proto.EventSessionPatch {
+			continue
+		}
+		var p proto.Patch
+		if err := json.Unmarshal(ev.Data, &p); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Apply(p); err != nil {
+			t.Fatal(err)
+		}
+		if it, ok := toolItem(s.Items, "bash"); ok && it.ToolID != "" && !oldCalls[it.ToolID] && !it.Running && it.HasResult {
+			result = it
+		}
+	}
+	lines := strings.Split(result.Text, "\n")
+	if len(lines) != 300 || result.Error {
+		t.Fatalf("bash result: lines=%d error=%t", len(lines), result.Error)
+	}
+	for i, line := range lines {
+		if line != fmt.Sprintf("BIG_LINE_%d", i+1) {
+			t.Fatalf("unexpected line %d: %q", i+1, line)
+		}
+	}
+	it, ok := toolItem(a.snapshot(i.Session).Items, "bash")
+	if !ok || it.ToolID != result.ToolID || it.Running || it.Error || !it.HasResult || it.Text != result.Text {
+		t.Fatalf("resubscribed bash result differs for %s", result.ToolID)
 	}
 }

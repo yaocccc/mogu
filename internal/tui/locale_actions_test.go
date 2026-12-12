@@ -171,7 +171,7 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 	now := time.Now().UnixMilli()
 	m.setLanguage(i18n.English)
 	withDialogs(t, m, "a", proto.Dialog{ID: "c", Method: "confirm", Created: now, TimeoutMS: 30000})
-	p := m.top()
+	p := m.cur.ask
 	if p == nil || p.title != "Extension request" || p.options[0].label != "No" || p.options[1].label != "Yes" {
 		t.Fatalf("English confirm %+v", p)
 	}
@@ -180,7 +180,7 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 	withDialogs(t, m, "a")
 	m.setLanguage(i18n.Chinese)
 	withDialogs(t, m, "a", proto.Dialog{ID: "c2", Method: "confirm", Title: "Sure?", Created: now})
-	if p := m.top(); p == nil || p.title != "Sure?" || p.options[0].label != "否" || p.options[1].label != "是" {
+	if p := m.cur.ask; p == nil || p.title != "Sure?" || p.options[0].label != "否" || p.options[1].label != "是" {
 		t.Fatalf("Chinese confirm %+v", p)
 	}
 	press(t, m, key('y')) // the shortcuts do not depend on the labels
@@ -195,12 +195,12 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 	opts := []string{"1", "2", "3", "4", "5", "6", "7"}
 	withDialogs(t, m, "a", proto.Dialog{ID: "s", Method: "select", Title: "Pick", Options: opts, Created: now})
 	screen(m)
-	if p := m.top(); p.edit.Area.Placeholder != "Type to filter…" {
+	if p := m.cur.ask; p.edit.Area.Placeholder != "Type to filter…" {
 		t.Fatal(p.edit.Area.Placeholder)
 	}
 	m.setLanguage(i18n.Chinese)
 	screen(m)
-	if p := m.top(); p.edit.Area.Placeholder != "输入以筛选…" {
+	if p := m.cur.ask; p.edit.Area.Placeholder != "输入以筛选…" {
 		t.Fatal("the default filter hint did not follow the language:", p.edit.Area.Placeholder)
 	}
 	typeText(t, m, "zz")
@@ -208,7 +208,7 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 	withDialogs(t, m, "a")
 	m.setLanguage(i18n.English)
 	withDialogs(t, m, "a", proto.Dialog{ID: "e", Method: "editor", Title: "Notes", Created: now})
-	if p := m.top(); !strings.Contains(p.help, " new line · ^s confirm · ") || !strings.HasSuffix(p.help, " cancel") {
+	if p := m.cur.ask; !strings.Contains(p.help, " new line · ^s confirm · ") || !strings.HasSuffix(p.help, " cancel") {
 		t.Fatal(p.help)
 	}
 }
@@ -222,7 +222,7 @@ func TestQuestionnaireFollowsLanguage(t *testing.T) {
 		{"label": "Pets", "question": "Which pets?", "options": []string{"cat", "dog"}, "multiSelect": true},
 	}})
 	withDialogs(t, m, "a", proto.Dialog{ID: "qq", Method: "input", Title: askQuestionTitle, Placeholder: string(payload), Created: time.Now().UnixMilli()})
-	p := m.top()
+	p := m.cur.ask
 	if p == nil || p.quest == nil || p.title != "Answer questions" {
 		t.Fatalf("questionnaire %+v", p)
 	}
@@ -320,7 +320,7 @@ func TestPickersFollowLanguageAndThemesKeepIt(t *testing.T) {
 		t.Fatalf("theme picker %+v", p)
 	}
 	press(t, m, key(tea.KeyDown)) // preview a theme loaded from disk
-	if m.opts.ThemeName != original || m.opts.Theme.Language != i18n.English {
+	if m.opts.ThemeName == original || m.opts.Theme.Language != i18n.English {
 		t.Fatal("preview lost the language", m.opts.ThemeName, m.opts.Theme.Language)
 	}
 	press(t, m, key(tea.KeyEscape)) // restore
@@ -347,7 +347,7 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 		e    proto.Error
 		want string
 	}{
-		{request{method: proto.MethodSessionPrompt}, proto.Error{Code: proto.CodeUnknown, Message: "lost"}, "Send result unknown; not retried. Draft restored, check before sending again · lost"},
+		{request{method: proto.MethodSessionPrompt}, proto.Error{Code: proto.CodeUnknown, Message: "lost"}, "Input outcome unknown · not resent · /recover-input · lost"},
 		{request{method: proto.MethodSessionNew}, proto.Error{Code: "internal", Message: "boom"}, "Creating the session failed (internal): boom · draft restored"},
 		{request{method: proto.MethodSessionDialog}, proto.Error{Code: "internal", Message: "x"}, "Reply failed: x"},
 		{request{method: proto.MethodSessionOpen}, proto.Error{Code: "internal", Message: "x"}, "Opening the session failed (internal): x"},
@@ -362,7 +362,7 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 		}
 	}
 	e := proto.Error{Code: proto.CodeBusy}
-	m.failed(request{method: proto.MethodSessionsDelete, session: "s"}, nil, &e)
+	m.failed(request{method: proto.MethodSessionsDelete, session: "s", file: "/project/session.jsonl"}, nil, &e)
 	c := m.top()
 	if c == nil || c.title != "Session is running" || c.message != "Deleting stops the running task first. Force delete?" {
 		t.Fatalf("busy delete %+v", c)
@@ -373,7 +373,7 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 	m.setLanguage(i18n.Chinese)
 	e = proto.Error{Code: "internal", Message: "boom"}
 	m.failed(request{method: proto.MethodSessionPrompt}, nil, &e)
-	if m.toast.text != "发送失败（internal）：boom · 草稿已恢复" {
+	if m.toast.text != "输入结果未知 · 未自动重发 · /recover-input · boom" {
 		t.Fatal(m.toast.text)
 	}
 }

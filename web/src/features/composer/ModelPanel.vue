@@ -9,8 +9,9 @@ import { tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
-import { chooseFast, chooseModel, chooseThinking } from './actions'
-import { codexMultiplier, fastRow, isOnline, modelKey, previewLevels, shownSettings, sortLevels } from './models'
+import ModelOptions from './ModelOptions.vue'
+import { chooseModel, chooseThinking } from './actions'
+import { fastRow, isOnline, modelKey, previewLevels, shownSettings, sortLevels } from './models'
 import { composer, loadPreview, previewKey } from './state'
 
 /**
@@ -195,43 +196,6 @@ function label(m: ModelInfo) {
       </button>
     </div>
 
-    <div class="border-t border-line px-3 py-2">
-      <div class="mb-1.5 text-caption font-medium uppercase tracking-wide text-muted">{{ t('Thinking', '思考档位') }}</div>
-      <div class="flex flex-wrap gap-1" data-testid="thinking-levels">
-        <button
-          v-for="l in levels"
-          :key="l"
-          class="rounded-full border px-2.5 py-0.5 font-mono text-meta transition-colors"
-          :class="l === shown.thinking ? 'border-accent bg-accent-soft text-fg' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
-          :disabled="busySetting"
-          :aria-pressed="l === shown.thinking"
-          :data-level="l"
-          @click="level(l)"
-        >
-          {{ l }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="fast" class="border-t border-line px-3 py-2" data-testid="fastmode">
-      <div class="mb-1.5 text-caption font-medium uppercase tracking-wide text-muted">Fastmode</div>
-      <div class="flex flex-wrap gap-1">
-        <button
-          v-for="l in fast.levels"
-          :key="l"
-          class="rounded-full border px-2.5 py-0.5 font-mono text-meta transition-colors"
-          :class="l === fast.value ? 'border-accent bg-accent-soft text-fg' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
-          :aria-pressed="l === fast.value"
-          @click="chooseFast(l)"
-        >
-          {{ l }} {{ codexMultiplier(l) }}
-        </button>
-      </div>
-    </div>
-
-    <div class="border-t border-line px-3 py-1.5 text-caption text-dim">
-      <span v-if="staged">{{ t('Applies on first send', '首次发送时生效') }} · </span>
-      <span class="hidden sm:inline">{{ t('↑↓ model · Enter apply · ←→ thinking', '↑↓ 模型 · Enter 应用 · ←→ 思考档位') }}<template v-if="hasScope"> · {{ t('Tab scope', 'Tab 切换范围') }}</template></span>
-    </div>
+    <ModelOptions :levels="levels" :thinking="shown.thinking" :fast="fast" :busy="busySetting" :staged="staged" :scope-hint="hasScope ? t('Tab scope', 'Tab 切换范围') : ''" @level="level" />
   </div>
 </template>

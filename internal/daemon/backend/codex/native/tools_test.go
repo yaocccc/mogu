@@ -1,0 +1,45 @@
+//go:build unix
+
+package native
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+func TestMultiBackendCodexNativeToolContent(t *testing.T) {
+	s, k := scopeForTest(t)
+	for _, tc := range []struct {
+		name, row, text string
+		running, failed bool
+	}{
+		{"mcp", `{"type":"mcpToolCall","id":"i","server":"local","tool":"example","arguments":{"param":1},"result":{"content":[{"type":"text","text":"returned"}],"_meta":{"opaque":"not-for-display"}},"status":"completed"}`, "returned", false, false},
+		{"dynamic", `{"type":"dynamicToolCall","id":"i","tool":"test","arguments":{},"contentItems":[{"type":"inputText","text":"returned"}],"status":"completed"}`, "returned", false, false},
+		{"output", `{"type":"functionCallOutput","id":"i","name":"public","output":[{"type":"input_text","text":"returned"},{"type":"encrypted_content","encrypted_content":"not-for-display"}]}`, "returned\n[tool output]", false, false},
+		{"mcp error", `{"type":"mcpToolCall","id":"i","server":"local","tool":"example","arguments":{},"error":{"message":"declined"},"status":"failed"}`, "MCP tool failed", false, true},
+		{"running", `{"type":"commandExecution","id":"i","command":"pwd","cwd":"/work","commandActions":[],"status":"inProgress"}`, "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := `{"thread":{"id":"th","cwd":"/work","sessionId":"s","turns":[{"id":"t","status":"inProgress","items":[` + tc.row + `]}]}}`
+			h, e := DecodeRead(t.Context(), s, k, "/work", []byte(wire))
+			if e != nil {
+				t.Fatal(e)
+			}
+			p, e := h.Project(driver.Span{})
+			if e != nil || len(p.Items) != 1 {
+				t.Fatal(e)
+			}
+			v := p.Items[0]
+			if v.Role != "tool" || v.Text != tc.text || v.Running != tc.running || v.Error != tc.failed || p.History.Records[0].Text != "" {
+				t.Fatalf("wrong tool projection: %+v", v)
+			}
+			out, _ := json.Marshal(p)
+			if strings.Contains(string(out), "not-for-display") {
+				t.Fatal("returned hidden tool data")
+			}
+		})
+	}
+}

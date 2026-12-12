@@ -19,52 +19,47 @@ func (m *Model) dialogDeadline(d proto.Dialog) time.Time {
 	return time.UnixMilli(d.Created + int64(d.TimeoutMS)).Add(-m.skew)
 }
 
-// syncDialogs makes the focused session's oldest pending extension dialog
-// the top popup, and closes popups whose dialog was answered elsewhere,
-// expired, or belongs to an unfocused session.
+// Each tab keeps its own answer draft until the daemon removes the request.
 func (m *Model) syncDialogs() {
-	t := m.cur
-	sid := t.session
-	pending := map[string]proto.Dialog{}
-	if sid != "" && t.ready {
-		for _, d := range t.meta().Dialogs {
-			pending[d.ID] = d
-		}
-	}
 	now := time.Now()
-	m.dropModals(func(p *popup) bool {
-		if p.dialog == "" {
-			return false
+	for _, t := range m.tabs {
+		if p := t.ask; p != nil && (p.session != t.session || (!p.deadline.IsZero() && !now.Before(p.deadline))) {
+			t.inlineDialog = inlineDialog{}
 		}
-		d, ok := pending[p.dialog]
-		return p.session != sid || !ok || (!m.dialogDeadline(d).IsZero() && now.After(m.dialogDeadline(d)))
-	})
-	if sid == "" || !t.ready {
-		return
-	}
-	// Forget answers once the daemon no longer lists the dialog.
-	prefix := sid + "\x00"
-	for k := range m.answered {
-		if id, ok := strings.CutPrefix(k, prefix); ok {
-			if _, still := pending[id]; !still {
+		if t.session == "" || !t.ready {
+			continue
+		}
+		var first *proto.Dialog
+		dialogs := t.meta().Dialogs
+		pending := make(map[string]bool, len(dialogs))
+		count := 0
+		for i, d := range dialogs {
+			pending[d.ID] = true
+			dl := m.dialogDeadline(d)
+			if m.answered[dialogKey(t.session, d.ID)] || (!dl.IsZero() && !now.Before(dl)) {
+				continue
+			}
+			if first == nil || d.Created < first.Created {
+				first = &dialogs[i]
+			}
+			count++
+		}
+		for k := range m.answered {
+			if id, ok := strings.CutPrefix(k, t.session+"\x00"); ok && !pending[id] {
 				delete(m.answered, k)
 			}
 		}
-	}
-	for _, d := range t.meta().Dialogs {
-		if m.answered[dialogKey(sid, d.ID)] {
+		if first == nil {
+			t.inlineDialog = inlineDialog{}
 			continue
 		}
-		if dl := m.dialogDeadline(d); !dl.IsZero() && now.After(dl) {
-			continue
-		}
-		for _, p := range m.modals {
-			if p.dialog == d.ID && p.session == sid {
-				return
+		if t.ask == nil || t.ask.dialog != first.ID {
+			t.inlineDialog = inlineDialog{ask: m.dialogPopup(t.session, *first)}
+			if t.editor.Value() == "" {
+				t.focusAsk()
 			}
 		}
-		m.push(m.dialogPopup(sid, d))
-		return
+		t.askExtra = count - 1
 	}
 }
 
@@ -74,7 +69,17 @@ func (m *Model) expireDialogs() tea.Cmd {
 }
 
 func (m *Model) answer(session, id string, r proto.DialogResponse) tea.Cmd {
+	if t := m.byHandle(session); t != nil {
+		for _, d := range t.meta().Dialogs {
+			if d.ID == id && d.BindingEpoch != 0 {
+				epoch := d.BindingEpoch
+				r.BindingEpoch = &epoch
+				break
+			}
+		}
+	}
 	m.answered[dialogKey(session, id)] = true
+	m.syncDialogs()
 	r.Session, r.Dialog = session, id
 	return m.call(request{method: proto.MethodSessionDialog, session: session, file: id}, r)
 }

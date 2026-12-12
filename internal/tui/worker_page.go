@@ -39,7 +39,8 @@ type workerPage struct {
 	session string
 	toolID  string
 	task    int
-	connGen uint64 // connection generation of the pending request
+	connGen uint64 // connection that opened the inspector
+	epoch   uint64 // original writer, never refreshed by polls
 
 	pending, ticking bool
 	loaded           bool // a first reply arrived
@@ -85,13 +86,13 @@ func (w *workerPage) conversation() bool { return w != nil && w.fallback == "" }
 // newWorkerPage starts the page for task key of the Worker batch item on tab t.
 func (m *Model) newWorkerPage(t *tab, item view.Item, key string) *workerPage {
 	m.workerGen++
-	w := &workerPage{gen: m.workerGen, tab: t.id, session: t.session, toolID: item.ToolID,
+	w := &workerPage{gen: m.workerGen, tab: t.id, session: t.session, toolID: item.ToolID, connGen: m.generation, epoch: t.epoch,
 		thinking: t.thinking, folds: map[string]bool{}, follow: true, dirty: true}
 	index, ok := toolviews.WorkerTaskIndex(item, key)
 	switch {
 	case !ok || item.ToolID == "":
 		w.fallback = proto.WorkerTranscriptNotRecorded
-	case t.session == "":
+	case t.session == "" || item.SegmentID != "" || item.Source != "" && item.Source != t.meta().Source:
 		w.fallback = proto.WorkerTranscriptNotLive
 	}
 	w.task = index
@@ -122,19 +123,28 @@ func (m *Model) pollingPage() *workerPage {
 	return nil
 }
 
+// workerCurrent fences both outbound polls and late replies to the original writer.
+func (m *Model) workerCurrent(w *workerPage) bool {
+	t := m.byID(w.tab)
+	if t == nil || t.session != w.session || t.epoch != w.epoch || m.generation != w.connGen {
+		w.halted = true
+		return false
+	}
+	return true
+}
+
 // requestWorker asks for what changed since the page's revision.
 func (m *Model) requestWorker(w *workerPage) tea.Cmd {
 	if w == nil || w.pending || w.done() || m.conn == nil {
 		return nil
 	}
-	if t := m.byID(w.tab); t == nil || t.session != w.session {
-		w.halted = true
+	if !m.workerCurrent(w) {
 		return nil
 	}
-	w.pending, w.connGen = true, m.generation
+	w.pending = true
 	task := w.task
 	return m.call(request{method: proto.MethodSessionWorkerTranscript, session: w.session, tab: w.tab, action: actWorker, version: w.gen},
-		proto.WorkerTranscriptParams{Session: w.session, ToolID: w.toolID, Task: &task, Revision: w.revision})
+		proto.WorkerTranscriptParams{Session: w.session, ToolID: w.toolID, Task: &task, Revision: w.revision, BindingEpoch: &w.epoch})
 }
 
 // ensureWorkerPoll schedules the next read of a live page (Update).
@@ -173,7 +183,7 @@ func (m *Model) workerReady(r request, v proto.WorkerTranscript) {
 		return
 	}
 	w.pending = false
-	if w.done() {
+	if !m.workerCurrent(w) || w.done() {
 		return
 	}
 	if v.Unchanged {
@@ -195,6 +205,9 @@ func (m *Model) workerFailed(r request, e *proto.Error) {
 		return
 	}
 	w.pending = false
+	if !m.workerCurrent(w) || w.done() {
+		return
+	}
 	reason := e.Reason
 	switch {
 	case e.Code == proto.CodeUnknownMethod:

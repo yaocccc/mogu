@@ -19,18 +19,17 @@ const SidebarHistoryStart = 2
 
 // Ported from pi-goui internal/core/render/sidebar.go. Mogu differences: no
 // Git fields (the editor footer shows the branch), paths
-// are abbreviated with the daemon host's home, and FocusRow highlights the
-// project/New rows for keyboard navigation.
+// are abbreviated with the daemon host's home, and the running picker
+// shows live sessions from every project.
 
 // Each history entry occupies one row.
 const SidebarHistoryRows = 1
 
-const projectIcon = "󰉖"
-
 type SessionRow struct {
-	ID, Name, Status  string
-	Selected, Hovered bool
+	ID, Name, Status, Project string
+	Selected, Hovered         bool
 }
+
 type SidebarContext struct {
 	OnLeft bool
 	Usage  []PlanQuota // signed-in plans; empty leaves the footer's middle blank
@@ -38,10 +37,11 @@ type SidebarContext struct {
 	// error color otherwise.
 	Connected bool
 	// DaemonName is the user's name for the daemon, shown as "● name ›".
-	DaemonName     string
-	ProjectName    string
-	ProjectCwd     string
-	ProjectCount   int
+	DaemonName   string
+	ProjectName  string
+	ProjectCwd   string
+	ProjectCount int
+
 	History        []string
 	HistoryHovered []bool
 	HistoryOffset  int
@@ -55,9 +55,8 @@ type SidebarContext struct {
 	TodoFrame             int    // Shared working-message animation frame.
 	TodoHovered           int    // Hovered step's absolute index plus one; zero for none.
 	NewHover              string // Pointer on the New session row: "chat", "more" or "".
-	// Mogu: keyboard focus on the project or New session row, as the
-	// absolute row plus one; zero for none. History rows and cards use their
-	// hover flags instead.
+	// Navigation row to highlight (absolute row plus one; zero for none).
+	// History rows and cards use their hover flags instead.
 	FocusRow int
 	// Mogu: the daemon host's home directory, for "~" abbreviation.
 	Home string
@@ -93,20 +92,24 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	}
 	// Plan steps are divided from the usage row below them; without steps no
 	// divider is drawn.
-	if usageRow >= 0 && todoFor(bottom-1) > 0 {
-		bottom--
-	}
 	todoRow, todoCount := -1, todoFor(bottom)
+	if usageRow >= 0 {
+		todoCount = todoFor(bottom - 1)
+		if todoCount > 0 {
+			bottom--
+		}
+	}
 	end := bottom
 	if todoCount > 0 {
 		todoRow = end - todoCount - 1 // Separator followed immediately by steps.
 		end = todoRow
 	}
 	firstNewRow := SidebarNewRow + pathRows
-	capacity := min(10, max(0, end-firstNewRow-1))
+	available := max(0, end-firstNewRow-1)
 	if context.OpenCount > 0 {
-		capacity = min(capacity, max(0, end-firstNewRow-2-SidebarSessionRows))
+		available = max(0, end-firstNewRow-2-SidebarSessionRows)
 	}
+	capacity := min(10, available)
 	historyCount := min(len(context.History), capacity)
 	newRow := firstNewRow + historyCount*SidebarHistoryRows
 	openStart := newRow + 2
@@ -150,6 +153,21 @@ func SidebarContentBounds(width int, onLeft bool) (start, length int) {
 	return start, max(0, width-3)
 }
 
+// sidebarListScroll appends the scroll gutter for a clipped single-row list.
+func sidebarListScroll(line string, width, row, offset, visible, total int) string {
+	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))+1) + sidebarScrollMark(row, offset, visible, total)
+}
+
+func sidebarScrollMark(row, offset, visible, total int) string {
+	thumb := max(1, visible*visible/total)
+	start := offset * (visible - thumb) / (total - visible)
+	mark := "│"
+	if row >= start && row < start+thumb {
+		mark = "┃"
+	}
+	return ScrollbarMark(mark)
+}
+
 // Sidebar draws its divider on the edge facing the main pane.
 func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, contexts ...SidebarContext) string {
 	if width <= 0 || height <= 0 {
@@ -165,160 +183,176 @@ func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, conte
 	if !ctx.OnLeft {
 		padding-- // The leading divider is added after laying out the cells.
 	}
-	cells := 0 // rows emitted so far, for the keyboard focus highlight
-	cell := func(s string) string {
-		s = fit(s, inner)
-		if cells+1 == ctx.FocusRow && s != "" {
-			s = rowHighlight(s, inner)
-		}
-		cells++
-		return strings.Repeat(" ", padding) + s + strings.Repeat(" ", max(0, width-1-padding-ansi.StringWidth(s)))
+	v := sidebarView{ctx: ctx, theme: theme, layout: SidebarGeometry(height, ctx), inner: inner, width: width, height: height, padding: padding, rows: make([]string, 0, height)}
+	v.project()
+	v.history()
+	v.open(sessions)
+	v.todo()
+	return v.finish()
+}
+
+type sidebarView struct {
+	ctx                                  SidebarContext
+	theme                                config.Theme
+	layout                               SidebarLayout
+	inner, width, height, padding, cells int
+	rows                                 []string
+}
+
+func (v *sidebarView) cell(s string) string {
+	s = fit(s, v.inner)
+	if v.cells+1 == v.ctx.FocusRow && s != "" {
+		s = rowHighlight(s, v.inner)
 	}
-	separator := func() string { return cell(paint(strings.Repeat("─", inner), theme.Border)) }
+	v.cells++
+	return strings.Repeat(" ", v.padding) + s + strings.Repeat(" ", max(0, v.width-1-v.padding-ansi.StringWidth(s)))
+}
+func (v *sidebarView) separator() string {
+	return v.cell(paint(strings.Repeat("─", v.inner), v.theme.Border))
+}
+
+func (v *sidebarView) project() {
 	title := func(s string) string {
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Text)).Bold(true).Render(s)
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(v.theme.Text)).Bold(true).Render(s)
 	}
-	var rows []string
-	layout := SidebarGeometry(height, ctx)
-	name := oneLine(ctx.ProjectName)
+	name := oneLine(v.ctx.ProjectName)
 	if name == "" {
-		name = tr(theme, "Select…", "选择…")
+		name = tr(v.theme, "Select…", "选择…")
 	}
-	suffix := fmt.Sprintf("%d ⌄", ctx.ProjectCount)
-	remaining := inner - ansi.StringWidth(suffix)
-	label := fit(title(projectIcon)+" "+paint(name, theme.Text), max(0, remaining-1))
-	rows = append(rows, cell(label+strings.Repeat(" ", max(0, remaining-ansi.StringWidth(label)))+paint(suffix, theme.Dim)))
-	rows = append(rows, cell(paint(oneLine(DisplayPath(ctx.ProjectCwd, ctx.Home)), theme.Dim)))
-	if ctx.ProjectCwd != "" {
-		rows = append(rows, cell(""))
+	suffix := fmt.Sprintf("%d ⌄", v.ctx.ProjectCount)
+	remaining := v.inner - ansi.StringWidth(suffix)
+	label := title(fit(name, remaining-1))
+	v.rows = append(v.rows, v.cell(label+strings.Repeat(" ", max(0, remaining-ansi.StringWidth(label)))+paint(suffix, v.theme.Dim)))
+	if v.ctx.ProjectCwd != "" {
+		v.rows = append(v.rows, v.cell(paint(oneLine(DisplayPath(v.ctx.ProjectCwd, v.ctx.Home)), v.theme.Dim)))
 	}
-	accent := workbenchAccent(theme)
-	historyRows := layout.HistoryCount * SidebarHistoryRows
+}
+
+func (v *sidebarView) padTo(row int) {
+	for len(v.rows) < row {
+		v.rows = append(v.rows, v.cell(""))
+	}
+}
+
+func (v *sidebarView) history() {
+	v.padTo(v.layout.HistoryStart)
+	historyRows := v.layout.HistoryCount * SidebarHistoryRows
+	contentWidth := v.inner
+	scrollbar := len(v.ctx.History) > v.layout.HistoryCount && v.inner >= 2
+	if scrollbar {
+		contentWidth -= 2
+	}
 	for row := 0; row < historyRows; row++ {
-		i := layout.HistoryOffset + row/SidebarHistoryRows
-		hovered := i < len(ctx.HistoryHovered) && ctx.HistoryHovered[i]
-		contentWidth := inner
-		scrollbar := len(ctx.History) > layout.HistoryCount && inner >= 2
-		if scrollbar {
-			contentWidth -= 2
-		}
+		i := v.layout.HistoryOffset + row/SidebarHistoryRows
+		hovered := i < len(v.ctx.HistoryHovered) && v.ctx.HistoryHovered[i]
 		depth := 0
-		if i < len(ctx.HistoryDepth) {
-			depth = ctx.HistoryDepth[i]
+		if i < len(v.ctx.HistoryDepth) {
+			depth = v.ctx.HistoryDepth[i]
 		}
 		status := ""
-		if i < len(ctx.HistoryStatus) {
-			status = ctx.HistoryStatus[i]
+		if i < len(v.ctx.HistoryStatus) {
+			status = v.ctx.HistoryStatus[i]
 		}
-		line := sidebarHistoryRow(ctx.History[i], contentWidth, depth, status, ctx.TodoFrame)
+		line := sidebarHistoryRow(v.ctx.History[i], contentWidth, depth, status, v.ctx.TodoFrame)
 
 		if scrollbar {
-			visibleRows := historyRows
-			thumbSize := max(1, visibleRows*layout.HistoryCount/len(ctx.History))
-			thumbStart := layout.HistoryOffset * (visibleRows - thumbSize) / (len(ctx.History) - layout.HistoryCount)
-			mark := "│"
-			if row >= thumbStart && row < thumbStart+thumbSize {
-				mark = "┃"
-			}
-			line += strings.Repeat(" ", max(0, contentWidth-ansi.StringWidth(line))+1) + ScrollbarMark(mark)
+			line = sidebarListScroll(line, contentWidth, row, v.layout.HistoryOffset, v.layout.HistoryCount, len(v.ctx.History))
 		}
 		if hovered {
-			line = rowHighlight(line, inner)
+			line = rowHighlight(line, v.inner)
 		}
-		rows = append(rows, cell(line))
+		v.rows = append(v.rows, v.cell(line))
 	}
-	rows = append(rows, cell(""), cell(sidebarNewRow(inner, ctx.NewHover, theme)), cell(""))
-	openWidth := inner
-	scrollOpen := len(sessions) > layout.OpenCount && inner >= 2
+}
+
+func (v *sidebarView) open(sessions []SessionRow) {
+	if v.layout.NewRow != len(v.rows) {
+		v.rows = append(v.rows, v.cell(""))
+	}
+	v.rows = append(v.rows, v.cell(sidebarNewRow(v.inner, v.ctx.NewHover, v.theme)), v.cell(""))
+	openWidth := v.inner
+	scrollOpen := len(sessions) > v.layout.OpenCount && v.inner >= 2
 	if scrollOpen {
 		openWidth -= 2
 	}
-	for i, card := range sidebarSessionCards(sessions[layout.OpenOffset:], openWidth, layout.OpenCount*SidebarSessionRows, accent, theme.Language) {
+	for i, card := range sidebarSessionCards(sessions[v.layout.OpenOffset:], openWidth, v.layout.OpenCount*SidebarSessionRows, workbenchAccent(v.theme), v.theme.Language) {
 		if scrollOpen {
-			thumb := max(1, layout.OpenCount*layout.OpenCount/len(sessions))
-			start := layout.OpenOffset * (layout.OpenCount - thumb) / (len(sessions) - layout.OpenCount)
-			mark := "│"
-			if i/SidebarSessionRows >= start && i/SidebarSessionRows < start+thumb {
-				mark = "┃"
-			}
-			gutter := " " + ScrollbarMark(mark)
-			s := sessions[layout.OpenOffset+i/SidebarSessionRows]
-			gutter = cardHighlight(gutter, 2, s.Selected, s.Hovered)
+			gutter := " " + sidebarScrollMark(i/SidebarSessionRows, v.layout.OpenOffset, v.layout.OpenCount, len(sessions))
+			s := sessions[v.layout.OpenOffset+i/SidebarSessionRows]
+			gutter = cardHighlight(gutter, 2, false, s.Hovered)
 			card += strings.Repeat(" ", max(0, openWidth-ansi.StringWidth(card))) + gutter
 		}
-		rows = append(rows, cell(card))
+		v.rows = append(v.rows, v.cell(card))
 	}
+}
 
-	if layout.TodoCount > 0 {
-		for len(rows) < layout.TodoRow {
-			rows = append(rows, cell(""))
+func (v *sidebarView) todo() {
+	if v.layout.TodoCount > 0 {
+		v.padTo(v.layout.TodoRow)
+		v.rows = append(v.rows, v.separator())
+		contentWidth := v.inner
+		scrollbar := len(v.ctx.Todo) > v.layout.TodoCount && v.inner >= 2
+		if scrollbar {
+			contentWidth -= 2
 		}
-		rows = append(rows, separator())
-		for row := 0; row < layout.TodoCount; row++ {
-			step := ctx.Todo[layout.TodoOffset+row]
-			mark, markColor, textColor := "○", theme.Muted, theme.Text
+		digits := len(fmt.Sprint(len(v.ctx.Todo)))
+		for row := 0; row < v.layout.TodoCount; row++ {
+			step := v.ctx.Todo[v.layout.TodoOffset+row]
+			mark, markColor, textColor := "○", v.theme.Muted, v.theme.Text
 			switch step.Status {
 			case "completed":
-				mark, markColor, textColor = "✓", theme.Success, theme.Muted
+				mark, markColor, textColor = "✓", v.theme.Success, v.theme.Muted
 			}
-			contentWidth := inner
-			scrollbar := len(ctx.Todo) > layout.TodoCount && inner >= 2
-			if scrollbar {
-				contentWidth -= 2
-			}
-			number := fmt.Sprintf("%*d.", len(fmt.Sprint(len(ctx.Todo))), layout.TodoOffset+row+1)
-			body := paint(number, theme.Muted) + " " + paint(oneLine(step.Goal), textColor)
+			number := fmt.Sprintf("%*d.", digits, v.layout.TodoOffset+row+1)
+			body := paint(number, v.theme.Muted) + " " + paint(oneLine(step.Goal), textColor)
 			line := paint(mark, markColor) + " " + body
 			if step.Status == "in_progress" || step.Status == "pending" {
-				dim := theme.Dim
+				dim := v.theme.Dim
 				if dim == "" {
-					dim = theme.Muted
+					dim = v.theme.Muted
 				}
 				line = paint(mark+" "+number+" "+oneLine(step.Goal), dim)
 				if step.Status == "in_progress" {
 					// Keep the marker and number dim; sweep only the task text.
-					line = paint(mark+" "+number+" ", dim) + animateTodoText(oneLine(step.Goal), ctx.TodoFrame)
+					line = paint(mark+" "+number+" ", dim) + animateTodoText(oneLine(step.Goal), v.ctx.TodoFrame)
 				}
 			}
 			line = fit(line, contentWidth)
 			if scrollbar {
-				thumbSize := max(1, layout.TodoCount*layout.TodoCount/len(ctx.Todo))
-				thumbStart := layout.TodoOffset * (layout.TodoCount - thumbSize) / (len(ctx.Todo) - layout.TodoCount)
-				bar := "│"
-				if row >= thumbStart && row < thumbStart+thumbSize {
-					bar = "┃"
-				}
-				line += strings.Repeat(" ", max(0, contentWidth-ansi.StringWidth(line))+1) + ScrollbarMark(bar)
+				line = sidebarListScroll(line, contentWidth, row, v.layout.TodoOffset, v.layout.TodoCount, len(v.ctx.Todo))
 			}
-			if ctx.TodoHovered == layout.TodoOffset+row+1 {
-				line = rowHighlight(line, inner)
+			if v.ctx.TodoHovered == v.layout.TodoOffset+row+1 {
+				line = rowHighlight(line, v.inner)
 			}
-			rows = append(rows, cell(line))
+			v.rows = append(v.rows, v.cell(line))
 		}
 	}
-	for len(rows) < height {
-		rows = append(rows, cell(""))
+}
+
+func (v *sidebarView) finish() string {
+	for len(v.rows) < v.height {
+		v.rows = append(v.rows, v.cell(""))
 	}
-	rows = rows[:height]
-	if layout.UsageRow >= 0 {
-		if layout.TodoCount > 0 {
-			rows[layout.UsageRow-1] = separator()
+	v.rows = v.rows[:v.height]
+	if v.layout.UsageRow >= 0 {
+		if v.layout.TodoCount > 0 {
+			v.rows[v.layout.UsageRow-1] = v.separator()
 		}
-		rows[layout.UsageRow] = cell(SidebarFooterLine(ctx, inner, theme))
+		v.rows[v.layout.UsageRow] = v.cell(SidebarFooterLine(v.ctx, v.inner, v.theme))
 	}
-	divider := make([]string, height)
-	mark := paint("│", theme.Border)
+	divider := make([]string, v.height)
+	mark := paint("│", v.theme.Border)
 	for i := range divider {
 		divider[i] = mark
 	}
-	for i, line := range frames.Gradient("sidebar", divider, 1, theme) {
-		if ctx.OnLeft {
-			rows[i] = rows[i] + line
+	for i, line := range frames.Gradient("sidebar", divider, 1, v.theme) {
+		if v.ctx.OnLeft {
+			v.rows[i] = v.rows[i] + line
 		} else {
-			rows[i] = line + rows[i]
+			v.rows[i] = line + v.rows[i]
 		}
 	}
-	return strings.Join(rows, "\n")
+	return strings.Join(v.rows, "\n")
 }
 
 // SidebarHoverText shares the RECENTS hover palette with sidebar-style popups.

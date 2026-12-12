@@ -104,7 +104,7 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 	for _, tc := range []struct {
 		lang         i18n.Language
 		close, state string
-	}{{"", "Close", "waiting 2"}, {i18n.Chinese, "关闭", "等待中 2"}} {
+	}{{"", "Close", "● My title 2"}, {i18n.Chinese, "关闭", "● My title 2"}} {
 		rows := sidebarSessionCards([]SessionRow{session}, width, 2, workbenchAccent(testTheme()), tc.lang)
 		header := ansi.Strip(rows[0])
 		if !strings.HasSuffix(header, tc.close) || !strings.Contains(header, tc.state) || ansi.StringWidth(header) != width {
@@ -114,8 +114,8 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 		if got := ansi.Cut(header, ActiveSessionCloseStart(width, tc.lang), width); got != tc.close {
 			t.Fatalf("%q close at the wrong cell: %q", tc.lang, got)
 		}
-		if !strings.Contains(ansi.Strip(rows[1]), "My title") {
-			t.Fatal("session name must stay as written")
+		if len(rows) != 1 {
+			t.Fatal("expected a single session row")
 		}
 	}
 	for _, col := range []int{0, 10, 23, 24, 27, 28} {

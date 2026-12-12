@@ -104,7 +104,7 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}
+		return nil, &proto.Error{Code: proto.CodeBadRequest, Message: "nope"}
 	})
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
 	press(t, m, pasteKey(m))
@@ -122,18 +122,25 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	d.on(proto.MethodSessionPrompt, nil)
 	tb.editor.SetValue("[image2] only")
 	cmd = m.update(key(tea.KeyEnter))
+	cmd() // peer received it, but the client hasn't processed its reply
+	expect(t, d, proto.MethodSessionPrompt, nil)
 	m.disconnected()
+	if tb.editor.Value() != "" || len(tb.images) != 0 {
+		t.Fatal("unacknowledged prompt in editor")
+	}
+	tb.editor.SetValue("/recover-input")
+	drain(t, m, m.send(false))
 	if tb.editor.Value() != "[image1] only" || len(tb.images) != 1 || tb.images[0] != imgB {
 		t.Fatalf("%q %v", tb.editor.Value(), tb.images)
 	}
-	_ = cmd
+	noRequest(t, d)
 }
 
 func TestPromptFailureKeepsBothImageOnlyDrafts(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}
+		return nil, &proto.Error{Code: proto.CodeBadRequest, Message: "nope"}
 	})
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
 	press(t, m, pasteKey(m))

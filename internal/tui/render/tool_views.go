@@ -44,6 +44,16 @@ func cardLayout(item view.Item, theme config.Theme, opts Options, width int) ([]
 	return nil, nil, false
 }
 func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]string, []Block) {
+	if item.ToolSummary {
+		// A summary is not valid input to Worker or other detail renderers.
+		expanded := isExpanded(item.ID, opts)
+		rows := []string{toolCallHeader(item, expanded, theme, width)}
+		// Folded summaries show only the header; the second line carries load state when open.
+		if preview := oneLine(item.Text); expanded && preview != "" {
+			rows = append(rows, paint(fit("  "+preview, width), theme.Muted))
+		}
+		return rows, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, End: len(rows), Foldable: true, Expanded: expanded}}
+	}
 	if rows, blocks, ok := cardLayout(item, theme, opts, width); ok {
 		return rows, blocks
 	}

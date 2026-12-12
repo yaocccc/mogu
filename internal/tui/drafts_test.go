@@ -65,12 +65,12 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	// The model panel uses the preview and only stages choices.
 	press(t, m, key('l', tea.ModCtrl))
 	noRequest(t, d)
-	mustContain(t, m, "> m1", "m2", "Thinking")
+	mustContain(t, m, "▎ m1", "m2", "Thinking")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noRequest(t, d)
 	mustContain(t, m, "m2(medium)")
 	press(t, m, key(tea.KeyEscape))
-	mustNotContain(t, m, "> m1", "> m2")
+	mustNotContain(t, m, "▎ m1", "▎ m2")
 	press(t, m, key(tea.KeyTab, tea.ModShift)) // thinking cycle: off, medium, high
 	noRequest(t, d)
 	mustContain(t, m, "m2(high)")
@@ -165,8 +165,9 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	}
 }
 
-func TestRecentsMarkRunningSessionsAndNeverAddTabs(t *testing.T) {
+func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 	m, d := wideFixture(t)
+	m.acceptLive(nil) // The startup list was empty.
 	focusLive(t, m, d, "a")
 	recent := []proto.SessionSummary{
 		{File: "/s/one.jsonl", Name: "One busy", Cwd: "/project", Modified: time.Now().UnixMilli()},

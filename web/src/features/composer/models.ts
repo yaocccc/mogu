@@ -51,6 +51,7 @@ export function fastSuffix(mode: string): string {
 }
 
 export interface FastRow {
+  chooseNative?: (level: string) => void
   value: string
   levels: string[]
 }

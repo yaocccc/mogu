@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"path/filepath"
 	"reflect"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -24,15 +25,21 @@ const (
 	startAttempts = 3
 )
 
-// errIdentity means Pi reports a different session than the one whose writer
-// lock this handle holds. It is never treated like an ordinary refresh error.
-type errIdentity struct{ reason string }
-
-func (e *errIdentity) Error() string { return "unexpected Pi session identity: " + e.reason }
-
 // ensureLive calls then once the handle is live or starting failed. Only
 // spawning Pi happens on the actor; the initial queries run outside it.
 func (h *handle) ensureLive(then func(error)) {
+	if h.routes.piClosing != nil || h.routes.cleanupFenced {
+		then(logicalUnavailable("binding_closing"))
+		return
+	}
+	if h.usesController() {
+		then(logicalUnavailable("read_only"))
+		return
+	}
+	if h.phase == proto.PhaseCold && !filepath.IsAbs(h.state.Cwd) {
+		then(logicalUnavailable("unlocated_cwd"))
+		return
+	}
 	switch h.phase {
 	case proto.PhaseLive:
 		then(nil)
@@ -43,6 +50,16 @@ func (h *handle) ensureLive(then func(error)) {
 	}
 	if h.client != nil { // a failed writer whose cleanup is still pending
 		if err := h.stop(); err != nil {
+			then(err)
+			return
+		}
+	}
+	if h.logicalID != "" && h.state.ID != "" {
+		v, m, err := h.s.fileMember(h.s.ctx, h.file, false)
+		if err == nil && (v.ID != h.logicalID || m.Key.ID != h.state.ID) {
+			err = logicalUnavailable("unverified_identity")
+		}
+		if err != nil {
 			then(err)
 			return
 		}
@@ -58,22 +75,7 @@ func (h *handle) ensureLive(then func(error)) {
 	h.publish()
 	_, err := h.s.sessionPath(h.file, h.state.ID == "")
 	if err == nil {
-		h.client, err = rpc.Start(rpc.Config{Bin: h.s.cfg.Pi, Cwd: h.state.Cwd, AgentDir: h.s.cfg.AgentDir, SessionFile: h.file, Args: h.s.cfg.PiArgs, ResumeThinking: func(file string) (string, error) {
-			st, e := os.Lstat(file)
-			if e != nil {
-				return "", e
-			}
-			if h.selected != nil && (!os.SameFile(h.selected, st) || st.Size() < h.selected.Size()) {
-				return "", errors.New("selected session file replaced or truncated")
-			}
-			if h.state.ID != "" && st.Size() > 0 {
-				if _, e = session.ReadHeader(file, h.state.ID); e != nil {
-					return "", e
-				}
-			}
-			h.selected = st
-			return session.BlankSessionThinking(file)
-		}})
+		h.client, h.selected, err = pirpc.Start(h.s.cfg.Pi, h.state.Cwd, h.s.cfg.AgentDir, h.file, h.state.ID, h.s.cfg.PiArgs, h.selected)
 	}
 	if err != nil {
 		var busy *rpc.SessionBusyError
@@ -88,6 +90,19 @@ func (h *handle) ensureLive(then func(error)) {
 		}
 		return
 	}
+	if c := h.creation; c != nil {
+		// The lease has now created and selected the empty inode, but Pi has
+		// not returned get_state. Also quarantine it under a renamed locator.
+		if h.selected == nil || h.selected.Size() != 0 || !singleNativeLink(h.selected) {
+			h.failed(logicalUnavailable("unverified_identity"))
+			return
+		}
+		if err := h.s.index.RecordCreateLease(h.s.ctx, c.op, c.rel, legacyInode(h.selected)); err != nil {
+			h.failed(err)
+			return
+		}
+	}
+	h.routes.epoch++ // even an initially unselected Pi writer is a distinct generation
 	h.batches = h.client.EventBatches()
 	h.startQuery(h.client, time.Now().Add(startTimeout), 1, false)
 }
@@ -109,34 +124,9 @@ type snapshotResult struct {
 	err      error
 }
 
-// querySnapshot runs outside the actor. expectID is the native id the handle
-// is bound to; empty accepts the id of a session Pi has just created.
-func querySnapshot(ctx context.Context, c *rpc.Client, file, expectID string, prep session.SnapshotPreparation) snapshotResult {
-	get := func(typ string) (json.RawMessage, error) { return c.Call(ctx, map[string]any{"type": typ}) }
-	st, err := get("get_state")
-	if err != nil {
-		return snapshotResult{err: err}
-	}
-	var check struct{ SessionID, SessionFile string }
-	if json.Unmarshal(st, &check) != nil || check.SessionID == "" {
-		return snapshotResult{err: &errIdentity{"missing session id"}}
-	}
-	if check.SessionFile != file {
-		return snapshotResult{err: &errIdentity{"Pi switched to another session file"}}
-	}
-	if expectID != "" && check.SessionID != expectID {
-		return snapshotResult{err: &errIdentity{"session id changed"}}
-	}
-	en, err := get("get_entries")
-	if err != nil {
-		return snapshotResult{err: err}
-	}
-	stats, err := get("get_session_stats")
-	if err != nil {
-		return snapshotResult{err: err}
-	}
-	p, err := prep.Prepare(st, en, stats)
-	return snapshotResult{prepared: p, err: err}
+func querySnapshot(ctx context.Context, c *rpc.Client, file, id string, prep session.SnapshotPreparation) snapshotResult {
+	prepared, err := pirpc.QuerySnapshot(ctx, c, file, id, prep)
+	return snapshotResult{prepared: prepared, err: err}
 }
 
 // fastDone: the writer's Codex mode was already prepared by an earlier
@@ -155,7 +145,7 @@ func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fast
 		if r.err == nil {
 			// Register pi-ui's activity barrier before any prompt can start.
 			// Unknown background activity must never become an automatic stop.
-			if _, primeErr = bridgeIdle(ctx, c); primeErr != nil && bridgeAbsent(primeErr) {
+			if _, primeErr = pirpc.BridgeIdle(ctx, c); primeErr != nil && pirpc.BridgeAbsent(primeErr) {
 				primeErr = nil
 			}
 			// Run at the daemon's Codex mode before the first prompt. A missing
@@ -187,12 +177,20 @@ func (h *handle) startQuery(c *rpc.Client, deadline time.Time, attempt int, fast
 			}
 			fresh.ApplySnapshot(r.prepared)
 			h.state = fresh
+			if err := h.confirmCreation(); err != nil {
+				h.failed(err)
+				return
+			}
 			if primeErr != nil {
 				h.barrierErr = primeErr
 				h.failure = "automatic release disabled: " + primeErr.Error()
 				h.notify(primeErr)
 			}
 			h.phase = proto.PhaseLive
+			if err := h.checkAppliedPi(r.prepared); err != nil {
+				h.failed(err)
+				return
+			}
 			h.touch()
 			h.publish()
 			if stale {
@@ -243,7 +241,14 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 		return // resetLive already released this refresh's waiters
 	}
 	h.refreshing = 0
-	var identity *errIdentity
+	if r.err == nil && (h.routes.legacySetting || h.routes.sending != nil) {
+		h.routes.piObservation = piObservation{}
+		provider, model, thinking, ok := r.prepared.LiveSettings()
+		if ok {
+			h.routes.piObservation = piObservation{seq, provider, model, thinking}
+		}
+	}
+	var identity *pirpc.IdentityError
 	switch {
 	case errors.As(r.err, &identity):
 		// The writer lock no longer describes what Pi writes. Stop accepting
@@ -254,6 +259,15 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 		h.notify(r.err)
 	case rev == h.rev:
 		h.state.ApplySnapshot(r.prepared)
+		h.routes.lastVerified = seq
+		if err := h.checkAppliedPi(r.prepared); err != nil {
+			h.failed(err)
+			return
+		}
+		if err := h.confirmCreation(); err != nil {
+			h.failed(err)
+			return
+		}
 		h.publish()
 	default:
 		// Events overtook the query. During a run, keep consuming them; the
@@ -284,6 +298,28 @@ func (h *handle) flushRefreshWaiters(seq uint64) {
 
 // mayClose calls then(nil) when the handle may be stopped without losing work.
 func (h *handle) mayClose(force bool, then func(error)) {
+	// A normal close can race Pi's first append and the final refresh. Ask
+	// the same live process for fresh identity before releasing its lease;
+	// never claim its file from stale state at Close or after process exit.
+	if !force && h.creation != nil && h.phase == proto.PhaseLive && !h.busy() {
+		c := h.client
+		h.requestRefresh(func() {
+			if h.client != c {
+				then(logicalUnavailable("identity_pending"))
+				return
+			}
+			h.mayCloseChecked(false, then)
+		})
+		return
+	}
+	h.mayCloseChecked(force, then)
+}
+
+func (h *handle) mayCloseChecked(force bool, then func(error)) {
+	if h.routes.piClosing != nil {
+		then(logicalUnavailable("binding_closing"))
+		return
+	}
 	if force {
 		then(nil)
 		return
@@ -300,15 +336,16 @@ func (h *handle) mayClose(force bool, then func(error)) {
 		then(nil)
 		return
 	}
-	c := h.client
+	c, epoch := h.client, h.routes.epoch
 	h.inflight++ // busy, and never reclaimed, while the check runs
 	h.ops.Go(func() {
 		ok, err := h.confirmIdle(c)
 		if !h.post(func() {
 			h.inflight--
 			switch {
-			case c != h.client || h.phase != proto.PhaseLive:
-				then(nil) // the writer already stopped
+			case c != h.client || epoch != h.routes.epoch || h.phase != proto.PhaseLive || h.routes.piClosing != nil:
+				// Nil would let the caller stop a generation it no longer owns.
+				then(logicalUnavailable("stale_binding"))
 			case err != nil:
 				then(problem(proto.CodeBusy, "cannot confirm session is idle: "+err.Error()))
 			case !ok || h.busy() || !h.drainBeforeStop():
@@ -332,16 +369,15 @@ type contextStats struct {
 	epoch   uint64
 }
 
-func (h *handle) contextStatsEvent(typ string) {
-	switch typ {
-	case "turn_end":
-		h.requestContextStats()
-	case "compaction_end":
+func (h *handle) contextStatsEvent(e pirpc.Event) {
+	if e.InvalidateStats {
 		h.ctxStats.epoch++
+		if !e.RequestStats {
+			h.ctxStats.pending = false
+		}
+	}
+	if e.RequestStats {
 		h.requestContextStats()
-	case "agent_start", "agent_settled", "compaction_start":
-		h.ctxStats.epoch++
-		h.ctxStats.pending = false
 	}
 }
 
@@ -358,7 +394,7 @@ func (h *handle) requestContextStats() {
 	h.ops.Go(func() {
 		ctx, cancel := context.WithTimeout(h.s.ctx, 15*time.Second)
 		defer cancel()
-		raw, err := c.Call(ctx, map[string]any{"type": "get_session_stats"})
+		raw, err := pirpc.Stats(ctx, c)
 		h.post(func() { h.applyContextStats(c, epoch, id, raw, err) })
 	})
 }
@@ -373,21 +409,7 @@ func (h *handle) applyContextStats(c *rpc.Client, epoch uint64, id string, raw j
 		return
 	}
 	if err == nil && epoch == h.ctxStats.epoch && h.state.ID == id && len(raw) > 0 {
-		var usage struct {
-			ContextUsage *struct {
-				Tokens        *int
-				Percent       *float64
-				ContextWindow int
-			}
-		}
-		// Absent usage is unknown, not zero; an explicit null token count is
-		// Pi's own "unknown until the next response" and is kept as such.
-		if json.Unmarshal(raw, &usage) == nil && usage.ContextUsage != nil {
-			s := &h.state.Stats
-			s.ContextTokens, s.ContextPercent = usage.ContextUsage.Tokens, usage.ContextUsage.Percent
-			if usage.ContextUsage.ContextWindow > 0 {
-				s.ContextWindow = usage.ContextUsage.ContextWindow
-			}
+		if pirpc.ApplyContextStats(&h.state.Stats, raw) {
 			h.publish()
 		}
 	}
@@ -399,7 +421,7 @@ func (h *handle) applyContextStats(c *rpc.Client, epoch uint64, id string, raw j
 // requestGit refreshes Meta.Git outside the actor; only a change publishes.
 func (h *handle) requestGit() {
 	cwd := h.state.Cwd
-	if cwd == "" || h.s.ctx == nil {
+	if !filepath.IsAbs(cwd) || h.s.ctx == nil {
 		return
 	}
 	h.gitAsked++

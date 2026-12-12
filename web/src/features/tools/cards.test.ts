@@ -161,9 +161,10 @@ describe('built-in tool cards', () => {
     await w.find('[data-testid="tool-toggle"]').trigger('click')
     const rows = w.findAll('[data-testid="call-worker"]')
     expect(rows.map((r) => r.attributes('data-status'))).toEqual(['done', 'running', 'error'])
-    expect(rows[0].text()).toContain('2 tasks · Check A …')
+    expect(rows[0].text()).toContain('1 review, 1 executor · Check A …')
     expect(rows[1].text()).toContain('≥1 tasks · Long one')
-    expect(rows[2].text()).toContain('wait for batch b-1')
+    expect(rows[2].text()).toContain('wait for batch')
+    expect(rows[2].text()).not.toContain('b-1')
     expect(rows[2].text()).toContain('boom')
   })
 

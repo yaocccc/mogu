@@ -1,0 +1,183 @@
+// Package driver defines the native execution and read-only contracts used by
+// Mogu's backend adapters. It knows nothing about actor handles, wire messages,
+// on-disk indexes or any one backend's RPCs.
+package driver
+
+import (
+	"context"
+	"errors"
+)
+
+var (
+	ErrNotFound = errors.New("native session not found")
+	ErrBusy     = errors.New("native writer already held")
+	ErrClosed   = errors.New("binding closed")
+	// ErrCreateNotWritten is positive evidence from Open that no native
+	// creation was attempted. A timeout or missing reply alone cannot prove it.
+	ErrCreateNotWritten = errors.New("native creation not written")
+	// ErrDeliveryUnknown marks the loss of a definitive reply after a possible
+	// native write. Preserve the underlying cancellation/transport error too.
+	ErrDeliveryUnknown = errors.New("native delivery unknown")
+	ErrHistory         = errors.New("native history boundary cannot be verified")
+)
+
+// NativeKey identifies storage, not a configured instance or a display name.
+type NativeKey struct{ Kind, Namespace, ID, Discriminator string }
+type Model struct{ Provider, ID, Name string }
+
+// RouteModel describes a selectable native model. Absent input capabilities
+// are unknown and cannot authorize sending an image or a thinking override.
+type RouteModel struct {
+	SpeedTiers map[string]string // public level -> native service tier
+	Model
+	Default  bool // preferred model for new drafts in this instance and cwd
+	Thinking []string
+	Images   bool
+}
+type RouteCatalog interface {
+	RouteModels(context.Context, string) ([]RouteModel, error)
+}
+
+// LiveCatalog queries an already-owned binding; it must not start a process.
+type LiveCatalog interface {
+	LiveModels(context.Context) ([]RouteModel, error)
+}
+type Metadata struct {
+	Key NativeKey
+	CWD string
+}
+type Page struct {
+	Entries []Metadata
+	Next    string
+}
+
+// Span selects (After, Through] on a native parent chain. Empty Through
+// selects the current leaf. Cursors here are stable IDs, not page tokens.
+// Fingerprint, when nonempty, authenticates the prefix through a fixed Through.
+type Span struct{ After, Through, Fingerprint string }
+type Record struct{ ID, Parent, Role, Text string }
+type History struct {
+	Records              []Record
+	Through, Fingerprint string
+	// Settings describes consecutive native model/thinking changes at
+	// the start of this span. They still contribute to the fingerprint.
+	Settings SettingsPrefix
+	// Native context may have discarded part of this prefix despite readable history.
+	Compacted bool
+}
+type HistoryReader interface {
+	ReadHistory(context.Context, NativeKey, Span) (History, error)
+}
+type Driver interface {
+	HistoryReader
+	Models(ctx context.Context, cwd string) ([]Model, error)
+	Discover(ctx context.Context, cursor string) (Page, error)
+	Open(context.Context, OpenRequest) (Binding, error)
+}
+
+type OpenRequest struct {
+	CWD    string
+	Resume *NativeKey
+	// CreatePath is a trusted, adapter-reserved relative locator, never a client path.
+	CreatePath string
+	Epoch      uint64
+}
+type Source struct {
+	Key   NativeKey
+	Epoch uint64
+}
+type Image struct{ MIMEType, Data string }
+type Input struct {
+	Speed                                                string
+	OperationID, Text, Model, Provider, Thinking, Intent string
+	Images                                               []Image
+	// PrefixStart is the authenticated pre-write anchor, not a lookup hint.
+	PrefixStart *Span
+}
+
+// Delivery is the strength of the adapter's evidence, not an instruction to
+// retry. Zero is deliberately uncertain. An error alone (including timeout or
+// cancellation) never establishes that a write did not reach native storage.
+type Delivery uint8
+
+const (
+	Unknown Delivery = iota
+	NotWritten
+	Rejected
+	Accepted
+)
+
+type Receipt struct {
+	State             Delivery
+	TurnID, MessageID string
+	AckID             string // correlated native acknowledgement when a backend has no turn ID
+}
+
+// Event source is fixed at acquisition. Consumers must still filter by source,
+// sequence and turn when processing buffered events after a writer is replaced.
+type EventKind string
+
+const (
+	IdentityReady     EventKind = "identityReady"
+	TurnStarted       EventKind = "turnStarted"
+	UserUpdated       EventKind = "userUpdated"
+	MessageUpdated    EventKind = "messageUpdated"
+	ToolUpdated       EventKind = "toolUpdated"
+	ApprovalRequested EventKind = "approvalRequested"
+	ApprovalEnded     EventKind = "approvalEnded"
+	StatsUpdated      EventKind = "statsUpdated"
+	TurnEnded         EventKind = "turnEnded"
+	HistoryStable     EventKind = "historyStable"
+	TurnDiagnostic    EventKind = "turnDiagnostic" // not terminal evidence and not a binding failure
+	BindingError      EventKind = "error"
+	BindingExited     EventKind = "exit"
+)
+
+// DisplayUpdate contains only typed, native-attributed output for this event's
+// source and turn. Item events describe cumulative presentation, not history or
+// a receipt. Missing attribution must leave Display nil (never forward an echo).
+// Token fields are native snapshots, never additive deltas. User images
+// are validated inline data only, never paths.
+type DisplayUpdate struct {
+	Questions                    Questions // optional nonblocking questions carried by a live assistant item
+	ToolName, Command, Model     string
+	Finished, Failed             bool
+	ContextTokens, ContextWindow *int
+	InputTokens, OutputTokens    *int
+	// ModelCalls counts completed model calls within this native turn.
+	// When present, OutputTokens covers those calls, not the whole thread.
+	ModelCalls int
+	Images     []Image
+}
+
+type Event struct {
+	Source               Source
+	Seq                  uint64
+	Kind                 EventKind
+	TurnID, ItemID, Text string
+	HistoryFingerprint   string  // optional verified prefix for HistoryStable
+	Dialog               *Dialog // ApprovalRequested / ApprovalEnded only
+	Display              *DisplayUpdate
+}
+
+// WriteBarrier is an optional Binding capability. SendWritten closes a non-nil
+// written channel once the native write attempt is complete (or ruled out),
+// before waiting for its acknowledgement. The signal orders later writes;
+// it is not a delivery receipt. A nil channel is equivalent to ordinary Send.
+type WriteBarrier interface {
+	SendWritten(ctx context.Context, in Input, written chan<- struct{}) (Receipt, error)
+}
+
+type Binding interface {
+	Source() Source
+	// Send waits for native evidence or an error. Call outside the actor. On
+	// error, Receipt.State distinguishes definitely not written / rejected
+	// from unknown delivery. Implementations must not replay unknown sends.
+	Send(context.Context, Input) (Receipt, error)
+	// Stop requests interruption; it does not relinquish the writer.
+	Stop(context.Context) error
+	Events() <-chan Event
+	// Close releases ownership, interrupts pending calls and ends Events.
+	// A second Close is safe.
+	Close() error
+}

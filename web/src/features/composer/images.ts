@@ -1,8 +1,18 @@
 import type { Image } from '@/protocol/types'
+import { localId } from '@/lib/id'
 
 /** Image attachments of a prompt: PNG, JPEG, GIF or WebP, 8 MiB in total. */
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+// Do not open the legacy database to inspect its contents or wait for other
+// tabs to release it. New attachments never leave memory for local storage.
+export function discardLegacyImageDatabase(): void {
+  try {
+    const request = globalThis.indexedDB?.deleteDatabase('mogu-input-images')
+    if (request) request.onerror = (event) => event.preventDefault()
+  } catch { /* storage may be disabled */ }
+}
 
 export interface Attachment extends Image {
   id: string
@@ -30,8 +40,6 @@ export function toBase64(b: Uint8Array): string {
 
 export type AddResult = { ok: true; attachment: Attachment } | { ok: false; reason: 'type' | 'size' | 'read' }
 
-let seq = 0
-
 /**
  * readImage validates one file against the allowed types and the space left
  * (`used` bytes are already attached) and reads it as base64.
@@ -47,7 +55,7 @@ export async function readImage(file: Blob & { name?: string }, used: number): P
   const mimeType = sniffType(bytes)
   if (!mimeType) return { ok: false, reason: 'type' }
   if (bytes.length + used > MAX_IMAGE_BYTES) return { ok: false, reason: 'size' }
-  return { ok: true, attachment: { id: 'img' + ++seq, name: file.name || 'image', size: bytes.length, mimeType, data: toBase64(bytes) } }
+  return { ok: true, attachment: { id: localId('img'), name: file.name || 'image', size: bytes.length, mimeType, data: toBase64(bytes) } }
 }
 
 /** totalBytes is the decoded size of the attachments. */

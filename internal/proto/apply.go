@@ -47,7 +47,7 @@ func (s *Snapshot) Apply(p Patch) error {
 		} else {
 			item = &tail[i-keep]
 		}
-		if item.ID != d.ID || item.DeferredBytes != 0 {
+		if item.ID != d.ID || item.DeferredBytes != 0 || item.ToolSummary {
 			return fmt.Errorf("%w: delta item mismatch", ErrResync)
 		}
 	}

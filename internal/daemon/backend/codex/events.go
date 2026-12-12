@@ -1,0 +1,401 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+type streamItem struct {
+	asked                     bool
+	kind, text, tool, command string
+	done                      bool
+	size                      int
+}
+
+type notification struct {
+	ThreadID, TurnID, ItemID, Delta string
+	Changes                         []fileChange
+	RequestID                       json.RawMessage
+	Turn                            struct{ ID, Status string }
+	Item                            struct {
+		Type, ID, Text, Command, Status, Tool, Server string
+		Delivery                                      string
+		Questions                                     []struct {
+			Title   string
+			Options []string
+		}
+		AggregatedOutput *string
+		Content          json.RawMessage
+		Changes          []fileChange
+	}
+	Status             struct{ Type string }
+	WillRetry          *bool
+	FromModel, ToModel string
+	TokenUsage         struct {
+		Last, Total        tokenCounts
+		ModelContextWindow *int
+	}
+}
+
+// Only the event pump publishes to events. Saturation poisons this binding;
+// dropping a terminal or permission event while staying writable is unsafe.
+func (b *binding) publish(e driver.Event) bool {
+	b.seq++
+	e.Source = b.src
+	e.Seq = b.seq
+	select {
+	case <-b.done:
+		return false
+	case b.events <- e:
+		return true
+	default:
+		return false
+	}
+}
+func (b *binding) pump() {
+	defer close(b.events)
+	defer func() {
+		b.mu.Lock()
+		b.unknown = true
+		for _, d := range b.dialogs {
+			d.timer.Stop()
+		}
+		clear(b.dialogs)
+		b.signal()
+		b.mu.Unlock()
+		_ = b.c.Close()
+	}()
+	for ev := range b.c.Events() {
+		if !b.event(ev) {
+			return
+		}
+		b.mu.Lock()
+		b.processed++
+		b.signal()
+		b.mu.Unlock()
+	}
+}
+
+// turn/completed can precede visibility in thread/read. Retry only the read,
+// within the original I/O deadline, and never accept a different session or tail.
+func (b *binding) completedTail(turn, status string) driver.Span {
+	ctx, cancel := ioctx()
+	defer cancel()
+	for _, delay := range []time.Duration{0, 50 * time.Millisecond, 150 * time.Millisecond} {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return driver.Span{}
+			case <-b.done:
+				return driver.Span{}
+			case <-time.After(delay):
+			}
+		}
+		s, err := b.d.load(ctx, b.c, b.src.Key, b.cwd)
+		if errors.Is(err, driver.ErrHistory) {
+			continue
+		}
+		if err != nil || s.header.SessionID != b.sessionID {
+			return driver.Span{}
+		}
+		turns := s.header.Turns
+		var last struct{ ID, Status string }
+		if len(turns) == 0 || json.Unmarshal(turns[len(turns)-1], &last) != nil || last.ID != turn || last.Status != status {
+			continue
+		}
+		h, err := s.projection.Project(driver.Span{})
+		if err == nil && h.History.Through != "" {
+			return driver.Span{Through: h.History.Through, Fingerprint: h.History.Fingerprint}
+		}
+	}
+	return driver.Span{}
+}
+
+func (b *binding) event(ev rpc.Event) bool {
+	if ev.Request != nil {
+		return b.request(ev)
+	}
+	// App-server also publishes process-wide notifications (for example,
+	// remoteControl/status/changed has a string status, not a thread status).
+	// Only interpret payloads for methods consumed by this binding.
+	switch ev.Method {
+	case "serverRequest/resolved", "thread/status/changed", "thread/tokenUsage/updated",
+		"turn/started", "turn/completed", "item/started", "item/completed",
+		"item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta",
+		"item/fileChange/patchUpdated", "model/rerouted", "error":
+	default:
+		return true
+	}
+	var p notification
+	if native.DecodeUnique(context.Background(), ev.Params, &p) != nil {
+		return false
+	}
+	if p.ThreadID != b.src.Key.ID {
+		return true
+	}
+	if ev.Method == "serverRequest/resolved" {
+		return b.resolved(p.RequestID)
+	}
+	if ev.Method == "thread/status/changed" {
+		if p.Status.Type == "systemError" {
+			return false
+		}
+		return true
+	}
+	if p.TurnID != "" && p.Turn.ID != "" && p.TurnID != p.Turn.ID || p.ItemID != "" && p.Item.ID != "" && p.ItemID != p.Item.ID {
+		return false
+	}
+	turn := p.TurnID
+	if ev.Method == "turn/started" || ev.Method == "turn/completed" {
+		turn = p.Turn.ID
+	}
+	if !valid(turn) {
+		return true
+	}
+	b.mu.Lock()
+	if ev.Method == "turn/started" && b.sending && b.active == "" && b.ended != turn {
+		b.active = turn
+		b.signal()
+	}
+	current := b.active == turn
+	prefixed := b.prefixedTurn
+	b.mu.Unlock()
+	if !current {
+		return true
+	}
+	id := p.ItemID
+	if ev.Method == "item/started" || ev.Method == "item/completed" {
+		id = p.Item.ID
+	}
+	cursor := ""
+	if id != "" {
+		var e error
+		cursor, e = native.Cursor(b.src.Key, turn, id)
+		if e != nil {
+			return false
+		}
+	}
+	e := driver.Event{TurnID: turn, ItemID: cursor}
+	switch ev.Method {
+	case "item/fileChange/patchUpdated":
+		if cursor == "" {
+			return false
+		} // ambiguous current-turn scope
+		prior, seen := b.items[cursor]
+		if !seen || prior.done || prior.kind != "fileChange" {
+			return true
+		}
+		return b.setFile(turn, id, &fileScope{fileSummary(p.Changes, b.cwd)})
+	case "turn/started":
+		e.Kind = driver.TurnStarted
+	case "item/started", "item/completed":
+		if cursor == "" {
+			return false
+		}
+		started := ev.Method == "item/started"
+		prior, seen := b.items[cursor]
+		if started && seen || seen && (prior.done || prior.kind != p.Item.Type) {
+			return false
+		}
+		if !seen && len(b.items) >= 1024 {
+			return false
+		}
+		prior.kind = p.Item.Type
+		prior.done = !started
+		b.items[cursor] = prior // remember even non-displayable and completed IDs
+		switch p.Item.Type {
+		case "userMessage":
+			// A handoff input contains a private history prefix. Its verified
+			// timeline projection is the only source of user-visible text.
+			if prefixed {
+				return true
+			}
+			v, err := native.LiveUser(p.Item.Content)
+			if err != nil || len(v.Text) > 1<<20 {
+				return true
+			}
+			e.Kind, e.Text, e.Display = driver.UserUpdated, v.Text, &driver.DisplayUpdate{}
+			for _, im := range v.Images {
+				e.Display.Images = append(e.Display.Images, driver.Image{MIMEType: im.MimeType, Data: im.Data})
+			}
+		case "agentMessage":
+			// An async question is an assistant item, not a JSON-RPC request.
+			// Some servers deliver the complete item without a started event.
+			var questions driver.Questions
+			if p.Item.Delivery == "async" && !prior.asked && len(p.Item.Questions) > 0 && len(p.Item.Questions) <= 16 {
+				for _, x := range p.Item.Questions {
+					if !validQuestion(x.Title, x.Options) {
+						questions = nil
+						break
+					}
+					questions = append(questions, driver.Question{Text: x.Title, Options: x.Options})
+				}
+				if len(questions) > 0 && len(questions.Payload()) > 16<<10 {
+					questions = nil
+				}
+				prior.asked = len(questions) > 0
+			}
+			if !started && !seen && len(questions) == 0 {
+				return true
+			}
+			e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{Questions: questions}
+		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
+			if p.Item.Type == "fileChange" {
+				if ev.Method == "item/completed" {
+					if !b.setFile(turn, id, nil) {
+						return false
+					}
+				} else {
+					// The displayed paths authorize a later native file request.
+					// Ambiguous native evidence must not become an actionable grant.
+					if _, duplicate := b.files[id]; duplicate || len(b.files) >= 32 {
+						return false
+					}
+					if !b.setFile(turn, id, &fileScope{fileSummary(p.Item.Changes, b.cwd)}) {
+						return false
+					}
+				}
+			}
+			e.Kind = driver.ToolUpdated
+			if !started && !seen {
+				return true
+			}
+			if started && p.Item.Status != "inProgress" || !started && p.Item.Status != "completed" && p.Item.Status != "failed" && p.Item.Status != "declined" && p.Item.Status != "interrupted" {
+				return true
+			}
+			switch p.Item.Type {
+			case "commandExecution":
+				prior.tool, prior.command = "bash", p.Item.Command
+			case "fileChange":
+				prior.tool = "fileChange"
+			case "dynamicToolCall":
+				if !valid(p.Item.Tool) {
+					return true
+				}
+				prior.tool = p.Item.Tool
+			case "mcpToolCall":
+				if !valid(p.Item.Server) || !valid(p.Item.Tool) {
+					return true
+				}
+				prior.tool = p.Item.Server + "/" + p.Item.Tool
+			}
+			if len(prior.command) > 16384 {
+				return false
+			}
+			e.Text = prior.text
+			if p.Item.Type == "commandExecution" && p.Item.AggregatedOutput != nil {
+				e.Text = *p.Item.AggregatedOutput
+			}
+			e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Finished: !started, Failed: p.Item.Status == "failed" || p.Item.Status == "declined" || p.Item.Status == "interrupted"}
+		default:
+			return true
+		}
+		b.items[cursor] = prior
+	case "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
+		prior, ok := b.items[cursor]
+		if !ok || prior.done {
+			return true
+		}
+		switch {
+		case prior.kind == "agentMessage" && ev.Method == "item/agentMessage/delta":
+			e.Kind, e.Display = driver.MessageUpdated, &driver.DisplayUpdate{}
+		case prior.kind == "commandExecution" && ev.Method == "item/commandExecution/outputDelta", prior.kind == "fileChange" && ev.Method == "item/fileChange/outputDelta":
+			e.Kind, e.Display = driver.ToolUpdated, &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command}
+		default:
+			return true
+		}
+		if len(prior.text)+len(p.Delta) > 1<<20 {
+			return false
+		}
+		e.Text = prior.text + p.Delta
+	case "thread/tokenUsage/updated":
+		if p.TokenUsage.Last.TotalTokens == nil || *p.TokenUsage.Last.TotalTokens < 0 || b.usage.stale(turn, p.TokenUsage.Total) {
+			return true
+		}
+		e.Kind = driver.StatsUpdated
+		e.Display = &driver.DisplayUpdate{ContextTokens: p.TokenUsage.Last.TotalTokens}
+		if n := p.TokenUsage.Last.InputTokens; n != nil && *n >= 0 {
+			e.Display.InputTokens = n
+		}
+		b.usage.apply(turn, p.TokenUsage.Last, p.TokenUsage.Total, e.Display)
+		if n := p.TokenUsage.ModelContextWindow; n != nil && *n > 0 {
+			e.Display.ContextWindow = n
+		}
+	case "model/rerouted":
+		if !valid(p.FromModel) || !valid(p.ToModel) {
+			return false
+		}
+		b.mu.Lock()
+		if b.model != p.FromModel {
+			b.mu.Unlock()
+			return false
+		}
+		b.model = p.ToModel
+		b.mu.Unlock()
+		e.Kind = driver.StatsUpdated
+		e.Display = &driver.DisplayUpdate{Model: p.ToModel}
+	case "turn/completed":
+		switch p.Turn.Status {
+		case "completed":
+		case "failed", "interrupted":
+			e.Text = p.Turn.Status
+		default:
+			return false
+		}
+		b.mu.Lock()
+		b.ended, b.active = turn, ""
+		b.signal()
+		b.mu.Unlock()
+		clear(b.items)
+		b.streamBytes = 0
+		b.mu.Lock()
+		clear(b.files)
+		b.mu.Unlock()
+		if tail := b.completedTail(turn, p.Turn.Status); tail.Through != "" {
+			if !b.publish(driver.Event{Kind: driver.HistoryStable, ItemID: tail.Through, HistoryFingerprint: tail.Fingerprint, TurnID: turn}) {
+				return false
+			}
+		}
+		e.Kind = driver.TurnEnded
+	case "error":
+		if p.WillRetry != nil && *p.WillRetry {
+			return true
+		}
+		if p.WillRetry == nil {
+			return false
+		}
+		e.Kind, e.Text = driver.TurnDiagnostic, "Codex turn error"
+	default:
+		return true
+	}
+	if e.Display != nil && cursor != "" && (e.Kind == driver.MessageUpdated || e.Kind == driver.ToolUpdated || e.Kind == driver.UserUpdated) {
+		v := b.items[cursor]
+		size := len(e.Text)
+		for _, im := range e.Display.Images {
+			size += len(im.Data)
+		}
+		if e.Kind == driver.UserUpdated && size > 1<<20 {
+			// Leave large attachments to the bounded native history reader.
+			e.Display.Images = nil
+			e.Text += " [image]"
+			size = len(e.Text)
+		}
+		if e.Kind == driver.UserUpdated && (size > 1<<20 || b.streamBytes+size-v.size > 4<<20) {
+			return true
+		}
+		b.streamBytes += size - v.size
+		v.size = size
+		if len(e.Text) > 1<<20 || b.streamBytes > 4<<20 {
+			return false
+		}
+		v.text = e.Text
+		b.items[cursor] = v
+	}
+	return b.publish(e)
+}

@@ -34,23 +34,24 @@ type option struct {
 // popup is the single modal component: pickers, prompts, confirmations,
 // extension dialogs and the questionnaire are all configurations of it.
 type popup struct {
-	kind, tag       string
-	title, subtitle string
-	message         string
-	options         []option
-	edit            input.Editor
-	hasEdit         bool
-	filter          bool // edit text filters options
-	defaultFilter   bool // the placeholder is the localized default hint
-	selected, top   int
-	help            string
-	session         string // bound session; "" for global popups
-	dialog          string // extension dialog id
-	deadline        time.Time
-	version         uint64
-	scopeAll        bool
-	stash           any
-	quest           *questionnaire
+	kind, tag           string
+	title, subtitle     string
+	message             string
+	options             []option
+	edit                input.Editor
+	hasEdit             bool
+	filter              bool // edit text filters options
+	defaultFilter       bool // the placeholder is the localized default hint
+	selected, top       int
+	help                string
+	session             string // bound session; "" for global popups
+	dialog              string // extension dialog id
+	deadline            time.Time
+	version             uint64
+	scopeAll, hidden    bool
+	resumeCwd, nextPage string
+	stash               any
+	quest               *questionnaire
 
 	choose func(m *Model, o option) tea.Cmd
 	submit func(m *Model, text string) tea.Cmd
@@ -209,7 +210,11 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		p.moveTo(m, (p.selected+d+len(vis))%len(vis))
 		return nil
 	case match("tui.select.pageUp") || match("tui.select.pageDown"):
-		d := max(1, m.lay.popup.rows-1)
+		rows := m.lay.popup.rows
+		if m.cur.ask == p {
+			rows = m.lay.ask.rows
+		}
+		d := max(1, rows-1)
 		if match("tui.select.pageUp") {
 			d = -d
 		}
@@ -274,9 +279,10 @@ type popupGeom struct {
 	x, y, w, h       int
 	screen           bool // x, y are screen cells (anchored to the sidebar), not main-pane cells
 	optionY, rows    int
-	optionStride     int // screen lines per option; zero means one
-	optionRight      int // exclusive right edge relative to x; zero uses the full box
-	first            int // first visible option ordinal
+	optionLines      []int // wrapped screen row to visible option ordinal (inline cards)
+	optionStride     int   // screen lines per option; zero means one
+	optionRight      int   // exclusive right edge relative to x; zero uses the full box
+	first            int   // first visible option ordinal
 	editX, editY     int
 	editRows, editW  int
 	active, editable bool
@@ -312,12 +318,21 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if w < 12 || avail < 7 {
 		return m.compactPopup(p, w, avail, vis)
 	}
-	pw := min(72, max(1, w-4))
+	inline := m.cur.ask == p
+	maxWidth := 72
+	if inline {
+		maxWidth = 100
+	}
+	pw := min(maxWidth, max(1, w-4))
 	inner := pw - 4
 	maxH := avail
 	var head []string
-	head = append(head, bold(line(p.title), th.Text))
-	if p.subtitle != "" {
+	head = append(head, bold(m.askTitle(p), th.Text))
+	if inline && p.subtitle != "" {
+		for _, s := range wrapText(p.subtitle, inner) {
+			head = append(head, paint(s, th.Accent))
+		}
+	} else if p.subtitle != "" {
 		head = append(head, paint(clip(p.subtitle, inner), th.Accent))
 	}
 	var msg []string
@@ -355,7 +370,26 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		fixed++
 	}
 	msgBudget := max(0, maxH-fixed-1)
-	if p.kind == kindText {
+	var wrapped [][]string
+	if inline {
+		reserve := 0
+		if listed {
+			reserve = 1
+			for _, idx := range vis {
+				wrapped = append(wrapped, wrapText(p.options[idx].displayLabel(), inner-2))
+			}
+			if len(wrapped) > 0 {
+				reserve = len(wrapped[p.selected])
+			}
+		}
+		// Preserve the selected option when the combined text exceeds the viewport.
+		keep := max(1, len(head)+maxH-fixed-reserve)
+		if keep < len(head) {
+			fixed -= len(head) - keep
+			head = head[:keep]
+		}
+		msgBudget = max(0, maxH-fixed-reserve)
+	} else if p.kind == kindText {
 		msgBudget = max(0, maxH-fixed)
 	} else if listed {
 		msgBudget = min(msgBudget, max(1, maxH/3))
@@ -374,7 +408,10 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if listed {
 		optRows = min(8, max(1, len(vis)), max(0, maxH-fixed-len(msg)))
 	}
-	if optRows > 0 {
+	budget := max(0, maxH-fixed-len(msg))
+	if len(wrapped) > 0 && budget > 0 {
+		p.top, optRows = optionWindow(wrapped, p.selected, p.top, budget)
+	} else if optRows > 0 {
 		p.top = max(0, min(p.selected-optRows/2, len(vis)-optRows))
 	}
 	var body []string
@@ -413,14 +450,18 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		if n == p.selected {
 			mark, c = "› ", th.Accent
 		}
-		label := line(o.label)
-		if o.current {
-			label += " ✓"
+		if inline {
+			for j, s := range wrapped[n][:min(budget, len(wrapped[n]))] {
+				if j == budget-1 && len(wrapped[n]) > budget {
+					s = ansi.Truncate(s, inner-3, "") + "…"
+				}
+				body = append(body, paint(mark+s, c))
+				g.optionLines = append(g.optionLines, n)
+				mark = "  "
+			}
+		} else {
+			body = append(body, paint(ansi.Truncate(mark+o.displayLabel(), inner, "…"), c))
 		}
-		if d := line(o.detail); d != "" {
-			label += " · " + d
-		}
-		body = append(body, paint(ansi.Truncate(mark+label, inner, "…"), c))
 	}
 	if listed {
 		hint := ""
@@ -435,7 +476,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		}
 		body = append(body, paint(hint, th.Muted))
 	}
-	body = append(body, paint(clip(help, inner), th.Muted))
+	body = append(body, paint(clip(m.askHelp(p, help), inner), th.Muted))
 	height := min(maxH, len(body)+2)
 	rows := []string{paint("╭"+strings.Repeat("─", pw-2)+"╮", th.Accent)}
 	for _, l := range fitRows(body, inner, height-2) {
@@ -451,11 +492,46 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	return rows, g
 }
 
+func (o option) displayLabel() string {
+	label := line(o.label)
+	if o.current {
+		label += " ✓"
+	}
+	if d := line(o.detail); d != "" {
+		label += " · " + d
+	}
+	return label
+}
+
+// optionWindow keeps whole options around the selection, retaining the scroll
+// position until the selection would leave the viewport.
+func optionWindow(lines [][]string, selected, top, budget int) (first, count int) {
+	first, end := selected, selected+1
+	left := budget - len(lines[selected])
+	for first > top && first > 0 && len(lines[first-1]) <= left {
+		first--
+		left -= len(lines[first])
+	}
+	for end < len(lines) && len(lines[end]) <= left {
+		left -= len(lines[end])
+		end++
+	}
+	for first > 0 && len(lines[first-1]) <= left {
+		first--
+		left -= len(lines[first])
+	}
+	return first, end - first
+}
+
 // compactPopup is pi-goui's unframed popup for tiny panes: the filter or
 // input, then the selected option (or the title).
 func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popupGeom) {
 	th := m.opts.Theme
 	h := min(avail, 3)
+	inline := m.cur.ask == p
+	if inline {
+		h = avail
+	}
 	if w < 1 || h < 1 {
 		return nil, popupGeom{}
 	}
@@ -466,11 +542,34 @@ func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popup
 		g.editable, g.editRows, g.editW = true, 1, w
 		rows = append(rows, fit(strings.Split(p.edit.View(), "\n")[0], w))
 	}
-	text := line(p.title)
+	text := m.askTitle(p)
 	if p.selected < len(vis) && p.kind != kindInput && p.kind != kindEditor && p.kind != kindText {
 		text = "› " + line(p.options[vis[p.selected]].label)
 		g.optionY, g.rows, g.first = len(rows), 1, p.selected
 	}
-	rows = append(rows, paint(clip(text, w), th.Accent))
+	if inline && g.rows == 1 && w > 2 && len(rows) < h {
+		parts := wrapText(p.options[vis[p.selected]].displayLabel(), w-2)
+		n := min(len(parts), max(1, h-len(rows)-1))
+		for j, s := range parts[:n] {
+			mark := "  "
+			if j == 0 {
+				mark = "› "
+			}
+			if j+1 == n && n < len(parts) {
+				s = ansi.Truncate(s, w-3, "") + "…"
+			}
+			rows = append(rows, paint(mark+s, th.Accent))
+			g.optionLines = append(g.optionLines, p.selected)
+		}
+	} else {
+		rows = append(rows, paint(clip(text, w), th.Accent))
+	}
+	if inline && len(rows) < h {
+		rows = append(rows, paint(clip(m.askHelp(p, ""), w), th.Muted))
+	}
+	if inline {
+		h = min(h, len(rows))
+		g.h = h
+	}
 	return fitRows(rows, w, h), g
 }

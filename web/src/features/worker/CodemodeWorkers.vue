@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import type { ToolCardProps } from '@/ext'
+import { countByKind, oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
 import { MAX_SCAN, findWorkerResults, pairResults, scriptOutput, workerCalls, type CodemodeWorkerCall } from './codemode'
@@ -35,13 +36,18 @@ function callState(c: CodemodeWorkerCall): 'running' | 'error' | 'cancelled' | '
   if (s === 'running' || s === 'pending') return 'running'
   return 'done'
 }
+function contractMode(c: Contract): string {
+  const f = c.fields.find((x) => x.key === 'mode')
+  return f && 'text' in f ? oneLine(f.text) : ''
+}
 function callLabel(c: CodemodeWorkerCall): string {
-  if (c.cancel) return t('Cancel batch', '取消批次') + (c.batchId ? ' ' + c.batchId : '')
-  if (c.batchId && !c.contracts.length) return t('Wait for batch', '等待批次') + ' ' + c.batchId
+  if (c.cancel) return t('Cancel batch', '取消批次')
+  if (c.batchId && !c.contracts.length) return t('Wait for batch', '等待批次')
   const n = c.contracts.length
   if (!n) return c.cut ? t('Tasks (arguments cut)', '任务（参数已截断）') : ''
+  const modes = c.cut ? [] : c.contracts.map((x) => contractMode(x))
   const count = (c.cut ? '≥' : '') + n
-  return t(count + (n === 1 && !c.cut ? ' task' : ' tasks'), count + ' 个任务')
+  return countByKind(modes) || t(count + (n === 1 && !c.cut ? ' task' : ' tasks'), count + ' 个任务')
 }
 function seconds(ms?: number): string {
   if (ms === undefined || ms < 0) return ''

@@ -9,7 +9,14 @@ import (
 // SnapshotPreparation owns detached containers and immutable record versions.
 // It never contains an extension capability and can be used outside the UI loop.
 // Capturing it must happen on the State's owning goroutine.
-type SnapshotPreparation struct{ base State }
+type SnapshotPreparation struct {
+	base         State
+	intervalGaps bool // only an explicitly read-only, multi-segment projection may omit a failed interval
+}
+
+// TimelinePreparation requests per-interval errors. Identity, input scanning,
+// duplicate IDs, cancellation and file-version failures still reject the batch.
+func TimelinePreparation() SnapshotPreparation { return SnapshotPreparation{intervalGaps: true} }
 
 // PreparedSnapshot is a single snapshot result, not a cache. Its internals are
 // private so callers cannot mutate records while another goroutine applies it.
@@ -19,6 +26,19 @@ type PreparedSnapshot struct {
 	stateData, statsData        json.RawMessage
 	hasEntries, reset, branched bool
 	preview                     *previewMetadata
+}
+
+// LiveSettings reads only fields explicitly supplied by get_state, never
+// inherited metadata from the previous projection or a disk preview.
+func (p *PreparedSnapshot) LiveSettings() (provider, model, thinking string, ok bool) {
+	var v struct {
+		Model         struct{ Provider, ID string }
+		ThinkingLevel *string
+	}
+	if json.Unmarshal(p.stateData, &v) != nil || v.Model.ID == "" || v.ThinkingLevel == nil {
+		return
+	}
+	return v.Model.Provider, v.Model.ID, *v.ThinkingLevel, true
 }
 
 func (p *PreparedSnapshot) HasEntries() bool { return p.hasEntries }

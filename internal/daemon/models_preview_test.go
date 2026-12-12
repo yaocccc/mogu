@@ -23,6 +23,25 @@ func writeJSON(t *testing.T, path string, v any) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if filepath.Base(path) == "fixture.json" {
+		f, err := os.CreateTemp(filepath.Dir(path), ".fixture-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(f.Name())
+		_, err = f.Write(b)
+		closeErr := f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err := os.Rename(f.Name(), path); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if err = os.WriteFile(path, b, 0600); err != nil {
 		t.Fatal(err)
 	}

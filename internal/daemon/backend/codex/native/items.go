@@ -1,0 +1,216 @@
+package native
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+)
+
+// Decode only display fields. Do not reflect raw native envelopes, hidden
+// reasoning, hook prompts, opaque MCP metadata or unknown future variants.
+type wireItem struct {
+	ID, Type, Name, Status, Tool, Server, Query string
+	Text, Command, AggregatedOutput             *string
+	Content, Arguments, Changes, Output         json.RawMessage
+	Summary                                     []string
+	Questions                                   []struct {
+		Title   string
+		Options []string
+	}
+	Result       *json.RawMessage
+	Error        *struct{ Message string }
+	ContentItems []struct{ Type, Text string }
+}
+type inputPart struct {
+	Type string
+	Text *string
+	URL  string
+}
+
+func imageURL(url string) (session.Image, bool) {
+	for _, mime := range []string{"image/png", "image/jpeg", "image/gif", "image/webp"} {
+		data, ok := strings.CutPrefix(url, "data:"+mime+";base64,")
+		if !ok || data == "" || len(data) > 16<<20 {
+			continue
+		}
+		if _, e := base64.StdEncoding.Strict().DecodeString(data); e == nil {
+			return session.Image{MimeType: mime, Data: data}, true
+		}
+	}
+	return session.Image{}, false
+}
+
+// LiveUser uses the same display whitelist as the durable projection.
+// The caller must exclude handoff turns before forwarding any native input.
+func LiveUser(content json.RawMessage) (session.Item, error) {
+	v, _, _, err := project(wireItem{Type: "userMessage", Content: content}, "")
+	return v, err
+}
+
+func project(i wireItem, id string) (v session.Item, role, text string, err error) {
+	v = session.Item{ID: id, Role: "custom"}
+	role = "other"
+	bad := func() (session.Item, string, string, error) { return session.Item{}, "", "", driver.ErrHistory }
+	tool := func(name string) {
+		v.Role = "tool"
+		v.ToolID = id
+		v.ToolName = name
+		switch i.Status {
+		case "inProgress":
+			v.Running = true
+		case "completed":
+			v.HasResult = true
+		case "failed", "declined", "interrupted":
+			v.HasResult = true
+			v.Error = true
+		}
+		role = "tool"
+	}
+	switch i.Type {
+	case "userMessage":
+		var blocks []inputPart
+		if json.Unmarshal(i.Content, &blocks) != nil || blocks == nil {
+			return bad()
+		}
+		var plain, display []string
+		for _, b := range blocks {
+			switch b.Type {
+			case "text":
+				if b.Text == nil {
+					return bad()
+				}
+				plain = append(plain, *b.Text)
+				display = append(display, *b.Text)
+			case "image":
+				if im, ok := imageURL(b.URL); ok {
+					v.Images = append(v.Images, im)
+				} else {
+					display = append(display, "[image unavailable]")
+				}
+			case "localImage":
+				display = append(display, "[local image]")
+			default:
+				display = append(display, "[unsupported input]")
+			}
+		}
+		v.Role = "user"
+		v.Text = strings.Join(display, "\n")
+		role = "user"
+		text = strings.Join(plain, "\n")
+	case "agentMessage", "plan":
+		if i.Text == nil {
+			return bad()
+		}
+		v.Text = *i.Text
+		if i.Type == "agentMessage" {
+			v.Role = "assistant"
+			role, text = "assistant", *i.Text
+			for _, q := range i.Questions {
+				v.Text += "\n" + q.Title
+				for _, option := range q.Options {
+					v.Text += "\n- " + option
+				}
+			}
+		} else {
+			role = "plan"
+		}
+	case "reasoning":
+		v.Role = "thinking"
+		v.Thinking = strings.Join(i.Summary, "\n")
+		if v.Thinking == "" {
+			v.Thinking = "[reasoning]"
+		}
+		role = "thinking"
+	case "commandExecution":
+		if i.Command == nil || i.Status == "" {
+			return bad()
+		}
+		tool("bash")
+		v.Arguments, _ = json.Marshal(map[string]string{"command": *i.Command})
+		if i.AggregatedOutput != nil {
+			v.Text = *i.AggregatedOutput
+		}
+	case "fileChange":
+		if i.Changes == nil || i.Status == "" {
+			return bad()
+		}
+		tool("fileChange")
+		var changes []struct {
+			Path string `json:"path"`
+			Diff string `json:"diff"`
+		}
+		if json.Unmarshal(i.Changes, &changes) != nil || changes == nil {
+			return bad()
+		}
+		v.Arguments, _ = json.Marshal(changes)
+	case "mcpToolCall", "dynamicToolCall":
+		if !token(i.Tool) || i.Arguments == nil || i.Status == "" {
+			return bad()
+		}
+		name := i.Tool
+		if i.Type == "mcpToolCall" {
+			if !token(i.Server) {
+				return bad()
+			}
+			name = i.Server + "/" + i.Tool
+		}
+		tool(name)
+		v.Arguments = i.Arguments
+		var out []string
+		if i.Result != nil {
+			var res struct{ Content []struct{ Type, Text string } }
+			if json.Unmarshal(*i.Result, &res) != nil {
+				return bad()
+			}
+			for _, c := range res.Content {
+				if c.Type == "text" {
+					out = append(out, c.Text)
+				}
+			}
+		}
+		for _, c := range i.ContentItems {
+			if c.Type == "inputText" {
+				out = append(out, c.Text)
+			}
+		}
+		if i.Error != nil {
+			v.Error = true
+			out = append(out, "MCP tool failed")
+		}
+		v.Text = strings.Join(out, "\n")
+	case "functionCallOutput":
+		if i.Output == nil || !token(i.Name) {
+			return bad()
+		}
+		tool(i.Name)
+		v.HasResult = true
+		if json.Unmarshal(i.Output, &v.Text) != nil {
+			var out []struct{ Type, Text string }
+			if json.Unmarshal(i.Output, &out) != nil || out == nil {
+				return bad()
+			}
+			var data []string
+			for _, x := range out {
+				if x.Type == "input_text" {
+					data = append(data, x.Text)
+				} else {
+					data = append(data, "[tool output]")
+				}
+			}
+			v.Text = strings.Join(data, "\n")
+		}
+	case "webSearch":
+		tool("webSearch")
+		v.Text = i.Query
+	case "contextCompaction":
+		v.Role = "compaction"
+		v.Text = "[context compacted]"
+		role = "compaction"
+	default:
+		v.Text = "[unsupported Codex item]"
+	}
+	return
+}

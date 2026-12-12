@@ -35,6 +35,11 @@ type reply struct {
 	data json.RawMessage
 	err  error
 }
+type pendingCall struct {
+	command string
+	ch      chan reply
+}
+
 type writeRequest struct {
 	ctx     context.Context
 	data    []byte
@@ -67,7 +72,7 @@ type Client struct {
 	writeDone            chan struct{}
 	stderrDone           chan struct{}
 	mu                   sync.Mutex
-	pending              map[string]chan reply
+	pending              map[string]pendingCall
 	extensionPending     map[string]chan reply
 	exitErr              error
 	stderrTail           []byte
@@ -77,7 +82,14 @@ type Client struct {
 	closeDone            chan struct{}
 }
 
+// Start can return a shutdown-only client together with an error if a
+// spawned writer's cleanup could not be confirmed. Keep it and retry Close;
+// do not acquire another writer for that slot.
 func Start(cfg Config) (*Client, error) {
+	return startSession(cfg, (*SessionLease).started)
+}
+
+func startSession(cfg Config, started func(*SessionLease, int) error) (*Client, error) {
 	cfg, err := prepareSessionConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -108,7 +120,15 @@ func Start(cfg Config) (*Client, error) {
 	}
 	c, err := startLeased(cfg, lease)
 	if err != nil {
-		_ = lease.abortStart()
+		return nil, errors.Join(err, lease.abortStart())
+	}
+	// From this point a process inherited the lease. abortStart is not a
+	// substitute for the process shutdown verdict.
+	if err := started(lease, c.PID()); err != nil {
+		c.setFailure(err)
+		if cleanup := c.Close(); cleanup != nil {
+			return c, errors.Join(err, cleanup)
+		}
 		return nil, err
 	}
 	return c, nil
@@ -162,7 +182,7 @@ func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
 	cmd.Stdin = inR
 	cmd.Stdout = outW
 	cmd.Stderr = errW
-	c := &Client{cmd: cmd, lease: lease, sessionFile: cfg.SessionFile, stdin: inW, stdout: outR, stderr: errR, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]chan reply)}
+	c := &Client{cmd: cmd, lease: lease, sessionFile: cfg.SessionFile, stdin: inW, stdout: outR, stderr: errR, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
 	if lease != nil {
 		if err = lease.attach(cmd); err != nil {
 			for _, f := range []*os.File{inR, inW, outR, outW, errR, errW} {
@@ -204,13 +224,6 @@ func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
 		c.stdin.Close()
 		c.kill()
 	}()
-	if lease != nil {
-		if err := lease.started(cmd.Process.Pid); err != nil {
-			c.setFailure(err)
-			_ = c.Close()
-			return nil, err
-		}
-	}
 	return c, nil
 }
 
@@ -307,7 +320,18 @@ func (c *Client) Call(ctx context.Context, command map[string]any) (json.RawMess
 // acknowledgement. The actor can order admissions without serializing long
 // running replies (which may themselves wait for another command).
 func (c *Client) CallWritten(ctx context.Context, command map[string]any, written chan<- struct{}) (json.RawMessage, error) {
+	data, _, err := c.CallWrittenID(ctx, command, written)
+	return data, err
+}
+
+// CallWrittenID exposes the native request correlation ID along with the
+// validated response. The ID on its own is never a delivery receipt.
+func (c *Client) CallWrittenID(ctx context.Context, command map[string]any, written chan<- struct{}) (json.RawMessage, string, error) {
 	id := fmt.Sprintf("mogu-%d", c.next.Add(1))
+	data, err := c.callWritten(ctx, id, command, written)
+	return data, id, err
+}
+func (c *Client) callWritten(ctx context.Context, id string, command map[string]any, written chan<- struct{}) (json.RawMessage, error) {
 	request := make(map[string]any, len(command)+1)
 	for k, v := range command {
 		request[k] = v
@@ -315,7 +339,8 @@ func (c *Client) CallWritten(ctx context.Context, command map[string]any, writte
 	request["id"] = id
 	ch := make(chan reply, 1)
 	c.mu.Lock()
-	c.pending[id] = ch
+	typ, _ := command["type"].(string)
+	c.pending[id] = pendingCall{command: typ, ch: ch}
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
 	err := c.Send(ctx, request)
@@ -461,6 +486,30 @@ func (c *Client) failWrite(err error) {
 	c.kill()
 }
 
+// A matching ID alone is not a receipt. Only a well-formed explicit negative
+// acknowledgement to this command is a ResponseError (safe native rejection).
+func decodeReply(raw []byte, expected string) reply {
+	var v struct {
+		Command json.RawMessage
+		Success *bool
+		Data    json.RawMessage
+		Error   string
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Success == nil {
+		return reply{err: errors.New("malformed pi acknowledgement")}
+	}
+	if v.Command != nil {
+		var cmd *string
+		if json.Unmarshal(v.Command, &cmd) != nil || cmd == nil || *cmd != expected {
+			return reply{err: errors.New("pi acknowledgement command mismatch")}
+		}
+	}
+	if !*v.Success {
+		return reply{err: &ResponseError{Command: expected, Message: v.Error}}
+	}
+	return reply{data: v.Data}
+}
+
 func (c *Client) readLoop() {
 	// Publish the terminal state before eventLoop can close Events.
 	defer close(c.incoming)
@@ -474,12 +523,7 @@ func (c *Client) readLoop() {
 			continue
 		}
 		var envelope struct {
-			Type, ID, Command string
-			Message           json.RawMessage
-			Success           bool
-			Fatal             bool
-			Data              json.RawMessage
-			Error             string
+			Type, ID string
 		}
 		if err := json.Unmarshal(raw, &envelope); err != nil {
 			if !c.emit(Event{Err: fmt.Errorf("invalid pi JSONL: %w", err)}) {
@@ -492,15 +536,12 @@ func (c *Client) readLoop() {
 		}
 		if envelope.Type == "response" && envelope.ID != "" {
 			c.mu.Lock()
-			ch := c.pending[envelope.ID]
+			call, ok := c.pending[envelope.ID]
 			c.mu.Unlock()
-			if ch != nil {
-				r := reply{data: envelope.Data}
-				if !envelope.Success {
-					r.err = &ResponseError{Command: envelope.Command, Message: envelope.Error}
-				}
+			if ok {
+				r := decodeReply(raw, call.command)
 				select {
-				case ch <- r:
+				case call.ch <- r:
 				default:
 				}
 			}

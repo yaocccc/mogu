@@ -51,6 +51,7 @@ export function useCardFold(p: { item: Item; tab: Tab | null; session: string; r
   const opened = computed(() => isOpen(key.value, ctx.auto(p.item.id)))
   return {
     open: opened,
+    automatic: computed(() => !open.has(key.value)),
     toggle: () => setOpen(key.value, !opened.value),
   }
 }

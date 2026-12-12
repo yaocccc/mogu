@@ -26,6 +26,9 @@ func (m *Model) requireSession() bool {
 // requestModels cycles the model by step. A tab without a running Pi uses
 // models.preview and never starts Pi.
 func (m *Model) requestModels(step int) tea.Cmd {
+	if m.routes {
+		return m.cycleRoute(m.cur, step)
+	}
 	t := m.cur
 	if t.meta().ReadOnly {
 		return nil
@@ -60,6 +63,9 @@ func (m *Model) modelsReady(r request, v proto.ModelsResult) tea.Cmd {
 
 // requestThinking cycles the thinking level.
 func (m *Model) requestThinking() tea.Cmd {
+	if m.routes {
+		return m.routeLevel(m.cur, actCycle)
+	}
 	t := m.cur
 	if t.meta().ReadOnly {
 		return nil
@@ -86,39 +92,78 @@ func (m *Model) thinkingReady(r request, v proto.ThinkingLevelsResult) tea.Cmd {
 // ---- resume ----
 
 func (m *Model) openResume(all bool) tea.Cmd {
+	return m.resumeScope(all, false)
+}
+
+func (m *Model) resumeScope(all, hidden bool) tea.Cmd {
 	m.popupVersion++
 	p := m.findPopup("resume")
 	if p == nil {
 		p = newPopup(kindList, m.tr("Resume session", "恢复会话"))
 		p.tag, p.hasEdit, p.filter = "resume", true, true
 		p.edit.Area.Placeholder = m.tr("Filter titles, directories…", "筛选标题、目录…")
-		p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 		p.extra = resumeKeys
 		p.choose = func(m *Model, o option) tea.Cmd {
 			s, ok := o.data.(proto.SessionSummary)
 			if !ok {
 				return nil
 			}
-			return m.openRecent(recentTarget{file: s.File, session: s.Session, cwd: s.Cwd})
+			if p.hidden {
+				if s.LogicalID == "" || !m.logical {
+					return nil
+				}
+				return m.call(request{method: proto.MethodSessionsRestore, logicalID: s.LogicalID, cwd: s.Cwd}, proto.LogicalRef{LogicalID: s.LogicalID})
+			}
+			return m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd})
 		}
 		m.push(p)
 	}
-	p.scopeAll, p.version = all, m.popupVersion
+	p.scopeAll, p.hidden, p.version = all, hidden, m.popupVersion
+	p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
+	p.nextPage, p.help = "", ""
 	p.subtitle = m.tr("Current project · ", "当前项目 · ") + m.displayPath(m.opts.Cwd) + m.tr("   (Tab for all projects)", "   (Tab 切换到全部项目)")
 	cwd := m.opts.Cwd
 	if all {
 		p.subtitle, cwd = m.tr("All projects   (Tab for the current project)", "全部项目   (Tab 切换到当前项目)"), ""
 	}
-	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version}, proto.SessionsListParams{Cwd: cwd, Limit: 500})
+	if all && m.logical {
+		p.subtitle = m.tr("All projects   (Tab for hidden sessions)", "全部项目   (Tab 切换到已隐藏)")
+	}
+	if hidden {
+		p.subtitle = m.tr("Hidden   (Tab for current project)", "已隐藏   (Tab 切换到当前项目)")
+	}
+	p.resumeCwd = cwd
+	return m.resumePage(p, "")
+}
+
+func (m *Model) resumePage(p *popup, cursor string) tea.Cmd {
+	p.nextPage = "" // only one outstanding page per picker version
+	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor}, proto.SessionsListParams{Cwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: 500})
+}
+
+func (m *Model) refreshResume() tea.Cmd {
+	if p := m.findPopup("resume"); p != nil {
+		m.popupVersion++
+		p.version = m.popupVersion
+		return m.resumePage(p, "")
+	}
+	return nil
 }
 
 func resumeKeys(m *Model, p *popup, ch string) (tea.Cmd, bool) {
 	o, ok := p.chosen()
 	s, isSession := o.data.(proto.SessionSummary)
-	tg := target{session: s.Session, file: s.File, title: summaryTitle(s)}
+	tg := target{nativeDelete: s.NativeDelete, deleteAll: s.DeleteAll, logicalID: s.LogicalID, session: s.Session, file: s.File, title: m.summaryTitle(s)}
 	switch {
 	case m.opts.Keys.Match("tui.input.tab", ch):
+		if m.logical && p.scopeAll && !p.hidden {
+			return m.resumeScope(true, true), true
+		}
 		return m.openResume(!p.scopeAll), true
+	case ch == "ctrl+l" && p.nextPage != "":
+		return m.resumePage(p, p.nextPage), true
+	case p.hidden:
+		return nil, false
 	case ok && isSession && (m.opts.Keys.Match("app.session.rename", ch) || m.opts.Keys.Match("mogu.session.rename", ch)):
 		return m.askRename(tg), true
 	case ok && isSession && (m.opts.Keys.Match("app.session.delete", ch) || m.opts.Keys.Match("mogu.session.delete", ch)):
@@ -127,14 +172,22 @@ func resumeKeys(m *Model, p *popup, ch string) (tea.Cmd, bool) {
 	return nil, false
 }
 
-func summaryTitle(s proto.SessionSummary) string {
-	switch {
-	case s.Name != "":
-		return s.Name
-	case s.FirstMessage != "":
-		return s.FirstMessage
+func summaryText(s proto.SessionSummary) string {
+	for _, text := range []string{s.Name, s.FirstMessage} {
+		if text != "" && text != s.NativeID && text != s.LogicalID && text != s.Session && text != "New session" {
+			return text
+		}
 	}
-	return baseName(s.File)
+	return ""
+}
+func (m *Model) summaryTitle(s proto.SessionSummary) string {
+	if text := summaryText(s); text != "" {
+		return text
+	}
+	if s.LogicalID == "" && s.File != "" {
+		return baseName(s.File)
+	}
+	return m.tr("Untitled session", "未命名会话")
 }
 
 func (m *Model) resumeReady(r request, v proto.SessionsListResult) {
@@ -142,8 +195,15 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) {
 	if p == nil || p.version != r.version {
 		return
 	}
+	selected, _ := p.chosen()
 	now := time.Now()
-	p.options = nil
+	if !p.hidden {
+		m.listedVisible(v.Sessions)
+	}
+	if r.cursor == "" {
+		p.options = nil
+	}
+	p.nextPage = v.Next
 	for _, s := range v.Sessions {
 		detail := relTime(s.Modified, now)
 		if p.scopeAll {
@@ -152,13 +212,28 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) {
 		if s.Session != "" {
 			detail = "● " + string(s.Status) + "  " + detail
 		}
-		p.options = append(p.options, option{label: summaryTitle(s), detail: detail, value: s.File, data: s})
+		p.options = append(p.options, option{label: m.summaryTitle(s), detail: detail, value: historyKey(s.LogicalID, s.File), data: s})
 	}
 	if len(p.options) == 0 {
 		p.options = []option{{label: m.tr("No past sessions", "没有历史会话"), disabled: true}}
 	}
 	p.help = m.tr("Enter open · Tab scope · F2/Ctrl+R rename · Del/Ctrl+D delete · Esc close", "Enter 打开 · Tab 范围 · F2/Ctrl+R 重命名 · Del/Ctrl+D 删除 · Esc 关闭")
-	p.moveTo(m, p.selected)
+	if p.hidden {
+		p.help = m.tr("Enter restore and open · Tab scope · Esc close", "Enter 恢复并打开 · Tab 范围 · Esc 关闭")
+	}
+	if p.nextPage != "" {
+		p.help = m.tr("Ctrl+L load more · ", "Ctrl+L 加载更多 · ") + p.help
+	}
+	index := p.selected
+	if selected.value != "" {
+		for i, row := range p.visible() {
+			if p.options[row].value == selected.value {
+				index = i
+				break
+			}
+		}
+	}
+	p.moveTo(m, index)
 }
 
 // ---- help ----

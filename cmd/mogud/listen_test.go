@@ -30,6 +30,7 @@ func daemonHome(t *testing.T) string {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv(proto.EnvStateDir, state)
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv(proto.EnvToken, "")
 	return state

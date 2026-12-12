@@ -66,6 +66,14 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 // Native files already contain decoded entries. Sharing branch validation and
 // message preparation avoids manufacturing and reparsing an RPC envelope.
 func (s *State) snapshotFromEntries(entries []entry, leaf string) (*snapshotCache, error) {
+	index, err := entryIndex(entries)
+	if err != nil {
+		return nil, err
+	}
+	return s.snapshotFromIndex(entries, leaf, index, nil, "", true)
+}
+
+func entryIndex(entries []entry) (map[string]int, error) {
 	index := make(map[string]int, len(entries))
 	for i, e := range entries {
 		if e.ID != "" {
@@ -75,7 +83,12 @@ func (s *State) snapshotFromEntries(entries []entry, leaf string) (*snapshotCach
 			index[e.ID] = i
 		}
 	}
+	return index, nil
+}
+
+func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string]int, memo map[string]cachedMessage, after string, presentation bool) (*snapshotCache, error) {
 	c := &snapshotCache{id: s.ID, file: s.File, leaf: leaf, pathIDs: make(map[string]bool), messages: make(map[string]cachedMessage)}
+	include := true
 	for id := c.leaf; id != ""; {
 		if c.pathIDs[id] {
 			return nil, fmt.Errorf("cycle in session branch at %s", id)
@@ -86,12 +99,25 @@ func (s *State) snapshotFromEntries(entries []entry, leaf string) (*snapshotCach
 			return nil, fmt.Errorf("missing session entry %s", id)
 		}
 		e := entries[i]
-		if e.Type == "message" {
-			var m message
-			if err := json.Unmarshal(e.Message, &m); err != nil {
-				return nil, fmt.Errorf("entry %s: %w", e.ID, err)
+		if id == after {
+			include = false
+		} // Authenticate ancestors, but do not prepare their bodies.
+		if include && e.Type == "message" {
+			msg, ok := memo[id]
+			if !ok {
+				var m message
+				if err := json.Unmarshal(e.Message, &m); err != nil {
+					return nil, fmt.Errorf("entry %s: %w", e.ID, err)
+				}
+				msg = cachedMessage{message: m}
+				if presentation {
+					msg.key = keyOf(m)
+				}
+				if memo != nil {
+					memo[id] = msg
+				}
 			}
-			c.messages[id] = cachedMessage{message: m, key: keyOf(m)}
+			c.messages[id] = msg
 		}
 		e.Message = nil
 		c.path = append(c.path, e)

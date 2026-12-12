@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -123,7 +124,16 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 			found = append(found, scored{compItem{insert: "/" + name + " ", label: "/" + name, detail: detail}, s})
 		}
 	}
-	for _, c := range builtins {
+	for _, c := range allBuiltins {
+		if !m.routes && routeOnlyCommand(c.name) {
+			continue
+		}
+		if c.name == "fast" || c.name == "ultrafast" {
+			r, _ := m.selectedRoute(t)
+			if !slices.Contains(r.Speeds, c.name) {
+				continue
+			}
+		}
 		add(c.name, strings.TrimSpace(m.say(c.args)+"  "+m.say(c.help)))
 	}
 	for _, c := range t.offlineCommands() {
@@ -145,6 +155,9 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 // loadCommands fetches session.commands once per live session. It never
 // starts Pi for a cold session: the daemon would treat it as a write.
 func (m *Model) loadCommands(t *tab) tea.Cmd {
+	if m.routes && (t.meta().File == "" || t.meta().ActiveRoute != "" && t.meta().SelectedRoute != t.meta().ActiveRoute) {
+		return nil
+	}
 	if t.session == "" || t != m.cur || !t.ready || t.commandsLoaded || t.commandsLoading || t.meta().Phase != proto.PhaseLive {
 		return nil
 	}

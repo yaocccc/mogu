@@ -102,6 +102,7 @@
   "app.message.copy": "ctrl+x",
   "app.message.followUp": "alt+enter",
   "app.message.dequeue": "alt+up",
+  "mogu.session.pending": "alt+r",
   "app.clipboard.pasteImage": "ctrl+v",
   "app.session.new": "ctrl+n",
   "app.session.previous": "ctrl+up",

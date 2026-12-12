@@ -75,7 +75,7 @@ type dashKey struct {
 // showDashboard is pi-goui's showStartupInfo: a tab without any transcript
 // item and without a pending echo, either a draft or a synced session.
 func (m *Model) showDashboard(t *tab) bool {
-	if t == nil || t.echo != nil || t.sending || t.creating || len(t.snapshot.Items) > 0 {
+	if t == nil || t.echo != nil || t.sending || t.creating || t.meta().Busy || len(t.meta().Dialogs) > 0 || t.hasQueuedNext() || len(t.snapshot.Items) > 0 {
 		return false
 	}
 	if t.draftOnly() {
@@ -293,7 +293,7 @@ func (m *Model) dashboardRows(t *tab, w, h int) []string {
 func (m *Model) activityHoverAt(t *tab, x, y int) (render.ActivityCell, bool) {
 	l := m.lay
 	if !m.showDashboard(t) || !m.dash.built || m.dash.docTab != t.id || !m.pointerInteractive() || m.top() != nil ||
-		y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || x < 0 || x >= l.mainW {
+		y < l.bodyTop || y >= l.bodyTop+l.bodyHeight-t.askHeight || x < 0 || x >= l.mainW {
 		return render.ActivityCell{}, false
 	}
 	return m.dash.doc.ActivityAt(t.dashOffset+y-l.bodyTop, x)

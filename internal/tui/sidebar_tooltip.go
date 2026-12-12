@@ -192,7 +192,7 @@ func (m *Model) overlayTooltip(rows []string) sidebarTooltip {
 	}
 	s := m.side
 	dx, dy, dw := box.deleteRect()
-	showDelete := box.entry != nil && box.entry.sum.File != "" && box.contains(s.pointerX, s.pointerY) && nearButton(dx, dy, dw, s.pointerX, s.pointerY)
+	showDelete := box.entry != nil && (box.entry.sum.File != "" || box.entry.sum.LogicalID != "") && box.contains(s.pointerX, s.pointerY) && nearButton(dx, dy, dw, s.pointerX, s.pointerY)
 	// pi-goui's inspector button colours: muted, text while pointed at.
 	color := m.opts.Theme.Muted
 	if s.pointerY == dy && s.pointerX >= dx && s.pointerX < dx+dw {
@@ -220,10 +220,10 @@ func (m *Model) tooltipClick(x, y int) (tea.Cmd, bool) {
 		return nil, false
 	}
 	dx, dy, dw := box.deleteRect()
-	if box.entry != nil && box.entry.sum.File != "" && y == dy && x >= dx && x < dx+dw {
+	if box.entry != nil && (box.entry.sum.File != "" || box.entry.sum.LogicalID != "") && y == dy && x >= dx && x < dx+dw {
 		m.side.tooltip = nil
 		e := box.entry
-		return m.askDelete(target{session: e.session, file: e.sum.File, title: e.name}), true
+		return m.askDelete(target{nativeDelete: e.sum.NativeDelete, deleteAll: e.sum.DeleteAll, logicalID: e.sum.LogicalID, session: e.session, file: e.sum.File, title: e.name}), true
 	}
 	return nil, true
 }

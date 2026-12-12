@@ -1,0 +1,206 @@
+package native
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"path/filepath"
+	"slices"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+)
+
+// Thread is an in-memory projection of one complete correlated read. An
+// observed leaf is not an idle certificate or an acknowledgement of a write.
+type Thread struct {
+	branch, root string
+	rows         []entry
+	positions    map[string]int
+}
+type entry struct {
+	record      driver.Record
+	item        session.Item
+	fingerprint string
+	compacted   bool
+}
+
+type turn struct {
+	ID, Status string
+	ItemsView  json.RawMessage
+	Items      []json.RawMessage
+	Error      *struct{ Message string }
+}
+type readResult struct {
+	Thread struct {
+		ID, CWD, SessionID, ForkedFromID, ParentThreadID, HistoryMode string
+		Turns                                                         []turn
+	}
+}
+
+// DecodeRead requires the result (NOT envelope) of thread/read(includeTurns:
+// true). A metadata-only read with turns:[] cannot be distinguished here.
+func DecodeRead(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result json.RawMessage) (*Thread, error) {
+	return decode(ctx, s, k, cwd, result, false)
+}
+
+// DecodeHydrated is for a caller that has authenticated ALL turns and items
+// of a paginated thread at one version and assembled the same result shape.
+// An unversioned concatenation of separate pages is not such evidence.
+func DecodeHydrated(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result json.RawMessage) (*Thread, error) {
+	return decode(ctx, s, k, cwd, result, true)
+}
+func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result json.RawMessage, hydrated bool) (*Thread, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.Check(k); err != nil {
+		return nil, err
+	}
+	var r readResult
+	if len(result) > 64<<20 {
+		return nil, driver.ErrHistory
+	}
+	if err := uniqueObjects(ctx, result); err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(result, &r) != nil {
+		return nil, driver.ErrHistory
+	}
+	t := r.Thread
+	if t.ID != k.ID || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || t.CWD != cwd || !token(t.SessionID) || t.Turns == nil || t.HistoryMode != "" && t.HistoryMode != "legacy" && !(hydrated && t.HistoryMode == "paginated") {
+		return nil, driver.ErrHistory
+	}
+	branch := digest("branch.v1", k.Namespace, k.ID, t.SessionID, t.ForkedFromID, t.ParentThreadID, cwd)
+	h := &Thread{branch: branch, root: digest("root.v1", branch), positions: map[string]int{"": 0}}
+	seen := map[string]bool{}
+	for _, turn := range t.Turns {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var coverage string
+		if turn.ItemsView != nil && (json.Unmarshal(turn.ItemsView, &coverage) != nil || coverage != "full") {
+			return nil, driver.ErrHistory
+		}
+		if !token(turn.ID) || seen[turn.ID] || turn.Items == nil {
+			return nil, driver.ErrHistory
+		}
+		seen[turn.ID] = true
+		switch turn.Status {
+		case "completed", "failed", "interrupted", "inProgress":
+		default:
+			return nil, driver.ErrHistory
+		}
+		for _, raw := range turn.Items {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var tag struct{ Type, ID string }
+			if json.Unmarshal(raw, &tag) != nil || !token(tag.Type) {
+				return nil, driver.ErrHistory
+			}
+			i := wireItem{Type: tag.Type, ID: tag.ID}
+			switch i.Type {
+			case "userMessage", "agentMessage", "plan", "reasoning", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "functionCallOutput", "webSearch":
+				if json.Unmarshal(raw, &i) != nil {
+					return nil, driver.ErrHistory
+				}
+			}
+			id, err := Cursor(k, turn.ID, i.ID)
+			if err != nil {
+				return nil, driver.ErrHistory
+			}
+			item, role, txt, err := project(i, id)
+			if err != nil {
+				return nil, err
+			}
+			if err = h.add(raw, id, item, role, txt, i.Type == "contextCompaction"); err != nil {
+				return nil, err
+			}
+		}
+		if turn.Status == "failed" || turn.Status == "interrupted" || turn.Error != nil {
+			msg := turn.Status
+			detail := msg
+			if turn.Error != nil {
+				// Hash the original for history integrity; only expose the class.
+				detail = turn.Error.Message
+				msg = "Codex turn error"
+			}
+			id := digest("turn-outcome.v1", k.Namespace, k.ID, turn.ID)
+			raw, _ := json.Marshal([]string{turn.Status, detail})
+			if err := h.add(raw, id, session.Item{ID: id, Role: "custom", Text: msg, Error: turn.Status == "failed" || turn.Error != nil}, "outcome", "", false); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return h, nil
+}
+func (h *Thread) Branch() string          { return h.branch }
+func (h *Thread) RootFingerprint() string { return h.root }
+func (h *Thread) add(raw json.RawMessage, id string, v session.Item, role, text string, compact bool) error {
+	if _, ok := h.positions[id]; ok {
+		return driver.ErrHistory
+	}
+	parent, prev := "", h.root
+	if len(h.rows) > 0 {
+		p := h.rows[len(h.rows)-1]
+		parent, prev, compact = p.record.ID, p.fingerprint, compact || p.compacted
+	}
+	// Ignore JSON member order/whitespace, not unknown fields. In particular a
+	// rewritten tool result invalidates the prefix even when not exported.
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var value any
+	if e := d.Decode(&value); e != nil {
+		return driver.ErrHistory
+	}
+	b, e := json.Marshal(value)
+	if e != nil {
+		return driver.ErrHistory
+	}
+	sum := sha256.Sum256(b)
+	fp := digest("chain.v1", prev, id, hex.EncodeToString(sum[:]))
+	h.rows = append(h.rows, entry{driver.Record{ID: id, Parent: parent, Role: role, Text: text}, v, fp, compact})
+	h.positions[id] = len(h.rows)
+	return nil
+}
+func (h *Thread) Project(span driver.Span) (session.ProjectedSpan, error) {
+	bad := func() (session.ProjectedSpan, error) { return session.ProjectedSpan{}, driver.ErrHistory }
+	a, ok := h.positions[span.After]
+	if !ok {
+		return bad()
+	}
+	b := len(h.rows)
+	if span.Through != "" {
+		b, ok = h.positions[span.Through]
+		if !ok {
+			return bad()
+		}
+	} else if span.Fingerprint != "" {
+		return bad()
+	}
+	if a > b {
+		return bad()
+	}
+	p := session.ProjectedSpan{History: driver.History{Fingerprint: h.root}, MessageCount: b - a}
+	if b > 0 {
+		last := h.rows[b-1]
+		p.History.Through, p.History.Fingerprint, p.History.Compacted = last.record.ID, last.fingerprint, last.compacted
+	}
+	if span.Fingerprint != "" && span.Fingerprint != p.History.Fingerprint {
+		return bad()
+	}
+	for j, e := range h.rows[a:b] {
+		p.History.Records = append(p.History.Records, e.record)
+		v := e.item
+		v.Arguments = slices.Clone(v.Arguments)
+		v.Details = slices.Clone(v.Details)
+		v.Images = slices.Clone(v.Images)
+		v.MessageIndex = j + 1
+		p.Items = append(p.Items, v)
+		p.ItemEntries = append(p.ItemEntries, e.record.ID)
+	}
+	return p, nil
+}

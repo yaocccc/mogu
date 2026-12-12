@@ -229,6 +229,16 @@ const TUI_VECTOR =
   '{"answers":[{"answers":["blue"],"wasCustom":false,"completed":true},{"answers":["cat","hamster"],"customAnswers":["hamster"],"wasCustom":false,"completed":true}],"cancelled":false}'
 
 describe('questionnaire card', () => {
+  it('sends the native binding epoch and selected answer for a Codex async question', async () => {
+    const { host, open, sock } = await setup()
+    const placeholder = JSON.stringify({ questions: [{ question: 'Where?', options: ['A', 'B'] }] })
+    await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', bindingEpoch: 3, placeholder, created: 1 }])
+    await host.get('[data-testid="quest-row-1"]').trigger('click')
+    const reply = sock().request('session.dialog')!.params as {value:string}
+    expect(reply).toMatchObject({ session: 'h1', dialog: 'q', bindingEpoch: 3 })
+    expect(JSON.parse(reply.value).answers[0].answers).toEqual(['B'])
+  })
+
   it('answers the TUI fixture with the TUI encoding', async () => {
     const { host, open, sock } = await setup()
     await open('h1', [{ id: 'q', method: 'input', title: 'pi-goui:ask-question:v1', placeholder: colours, created: 1 }])

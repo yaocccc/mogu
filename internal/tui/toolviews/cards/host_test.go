@@ -41,16 +41,3 @@ func TestCardHostPrimitivesAreInstanceLocal(t *testing.T) {
 		}
 	}
 }
-
-func TestStableSlotCodesDoNotDependOnDisplayText(t *testing.T) {
-	for _, code := range []string{"waiting_slot", "slot_acquired"} {
-		if !WorkerSlotNotice(code) {
-			t.Fatal(code)
-		}
-	}
-	for _, code := range []string{"", "等待执行槽位", "已获得槽位", "slot_timeout", "failed"} {
-		if WorkerSlotNotice(code) {
-			t.Fatal(code)
-		}
-	}
-}

@@ -8,7 +8,7 @@ import { autoName, healthURL, isBlockedByPage, portOf } from '@/lib/daemonurl'
 import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
-import { connect, connection, disconnect, newClient, normalizeURL } from './connection'
+import { connect, connection, disconnect, newClient, normalizeURL, onReady } from './connection'
 import { daemon } from './daemon'
 import { closeAllLayers, closeInspector, setSidebarHidden, ui } from './ui'
 
@@ -131,8 +131,11 @@ function clean(v: unknown): DaemonProfile | null {
   }
 }
 
-function save(): void {
-  writeJSON(LIST_KEY, { v: 1, current: daemons.current, profiles: daemons.profiles })
+// On disk `current` is the last verified target, not this tab's pending selection.
+function save(verified?: string, invalidated?: string): void {
+  const previous = readJSON<{ current?: string } | null>(LIST_KEY, null)?.current
+  const current = verified ?? (previous && previous !== invalidated && profileById(previous) ? previous : '')
+  writeJSON(LIST_KEY, { v: 1, current, profiles: daemons.profiles })
 }
 
 // ---- device credentials ----
@@ -213,6 +216,7 @@ export function profileLabel(p: DaemonProfile, all: readonly DaemonProfile[] = d
  * being read; those profiles must be paired again.
  */
 export function loadDaemons(): void {
+  installReadyHook()
   const raw = readJSON<unknown>(LIST_KEY, null)
   const list = raw && typeof raw === 'object' && Array.isArray((raw as { profiles?: unknown }).profiles) ? ((raw as { profiles: unknown[] }).profiles.map(clean).filter(Boolean) as DaemonProfile[]) : null
   const seen = new Set<string>()
@@ -251,7 +255,7 @@ export function loadDaemons(): void {
   removeKey(OLD_TARGET)
   removeKey(OLD_TOKEN)
   removeKey(OLD_TOKEN, 'session')
-  if (changed) save()
+  if (changed) save(!list ? daemons.current : undefined)
 }
 
 export interface ProfileInput {
@@ -280,7 +284,8 @@ export function updateProfile(id: string, input: ProfileInput): DaemonProfile {
   const url = normalizeURL(input.url)
   const other = profileByURL(url)
   if (other && other.id !== id) throw new Error('duplicate')
-  if (url !== p.url) {
+  const moved = url !== p.url
+  if (moved) {
     renamePrefix(storageKey('daemon', p.url) + ':', storageKey('daemon', url) + ':')
     if (daemons.current === id && connection.state !== 'idle') disconnect()
     forgetCredential(id)
@@ -289,7 +294,7 @@ export function updateProfile(id: string, input: ProfileInput): DaemonProfile {
     p.version = ''
   }
   if (input.name !== undefined) p.name = input.name.trim()
-  save()
+  save(undefined, moved ? id : undefined)
   return p
 }
 
@@ -512,13 +517,8 @@ export async function switchTo(id: string): Promise<void> {
   daemons.current = id
   daemons.failure = null
   daemons.switching = id
-  p.lastUsed = Date.now()
-  save()
   try {
-    const info = await connect({ url: p.url, credential })
-    p.hostname = info.hostname
-    p.version = info.version
-    save()
+    await connect({ url: p.url, credential })
   } catch (e) {
     if (daemons.current === id) daemons.failure = { id, status: await classify(p.url, e), message: errorMessage(e) }
     throw e
@@ -536,6 +536,22 @@ export function disconnectDaemon(forget = false): void {
 }
 
 // ---- wiring ----
+
+let readyInstalled = false
+function installReadyHook(): void {
+  if (readyInstalled) return
+  readyInstalled = true
+  // Only the live client emits this hook, after daemon.info, including reconnects.
+  onReady((info) => {
+    const p = profileByURL(connection.url)
+    if (!p) return
+    daemons.current = p.id
+    p.lastUsed = Date.now()
+    p.hostname = info.hostname
+    p.version = info.version
+    save(p.id)
+  })
+}
 
 let installed = false
 

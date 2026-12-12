@@ -1,0 +1,148 @@
+package pirpc
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/extensions/protocol"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// Event describes the effect on actor state of a single native record. The
+// transcript and working projections still consume the original records in
+// batches; an unrecognized event must not get dropped by this classifier.
+type Event struct {
+	UI, RunStarted, RunFailed, Settled, MetadataChanged bool
+	InvalidateStats, RequestStats                       bool
+	ErrorMessage                                        string
+	WorkerReport                                        *WorkerReport
+}
+
+type WorkerReport struct {
+	ToolID  string
+	Details json.RawMessage
+}
+
+func DecodeEvent(raw json.RawMessage) (Event, bool) {
+	var header struct {
+		Type, ToolName string
+		Aborted        bool
+	}
+	if json.Unmarshal(raw, &header) != nil {
+		return Event{}, false
+	}
+	var e Event
+	switch header.Type {
+	case "extension_ui_request":
+		e.UI = true
+	case "agent_start":
+		e.RunStarted = true
+		e.InvalidateStats = true
+	case "agent_settled":
+		e.Settled = true
+		e.RunFailed = header.Aborted
+		e.InvalidateStats = true
+	case "tool_execution_update", "tool_execution_end":
+		if header.ToolName != "worker" {
+			break
+		}
+		var t struct {
+			ToolCallID            string
+			PartialResult, Result struct{ Details json.RawMessage }
+		}
+		if json.Unmarshal(raw, &t) == nil {
+			details := t.PartialResult.Details
+			if header.Type == "tool_execution_end" {
+				details = t.Result.Details
+			}
+			e.WorkerReport = &WorkerReport{t.ToolCallID, details}
+		}
+	case "session_info_changed":
+		e.MetadataChanged = true
+	case "turn_end":
+		e.RequestStats = true
+	case "compaction_start":
+		e.InvalidateStats = true
+	case "compaction_end":
+		e.InvalidateStats = true
+		e.RequestStats = true
+	case "message_end":
+		var m struct {
+			Message struct{ Role, StopReason, ErrorMessage string }
+		}
+		if json.Unmarshal(raw, &m) == nil && m.Message.Role == "assistant" {
+			switch m.Message.StopReason {
+			case "error":
+				e.ErrorMessage = m.Message.ErrorMessage
+				fallthrough
+			case "aborted":
+				e.RunFailed = true
+			}
+		}
+	}
+	return e, true
+}
+
+type Status struct{ Key, Text string }
+type UIUpdate struct {
+	Dialog       *proto.Dialog
+	Status       *Status
+	Widget       *proto.Widget // nil Lines means delete
+	Notice       *proto.Notify
+	Editor       *proto.EditorText
+	FastSaved    json.RawMessage
+	HasFastSaved bool
+}
+
+// DecodeUI translates pi-goui compatible extension requests into display
+// changes. Membership checks and publication are left to the owning actor.
+func DecodeUI(raw json.RawMessage, now time.Time) (out UIUpdate) {
+	var e struct {
+		ID, Method, Title, Message, Placeholder, Prefill, Text, StatusKey, StatusText, WidgetKey, WidgetPlacement, NotifyType string
+		Options, WidgetLines                                                                                                  []string
+		Timeout                                                                                                               int
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return
+	}
+	switch e.Method {
+	case "select", "confirm", "input", "editor":
+		if e.ID != "" {
+			out.Dialog = &proto.Dialog{ID: e.ID, Method: e.Method, Title: e.Title, Message: e.Message, Placeholder: e.Placeholder, Prefill: e.Prefill, Options: e.Options, Created: now.UnixMilli(), TimeoutMS: e.Timeout, Raw: raw}
+		}
+	case "setStatus":
+		out.Status = &Status{e.StatusKey, e.StatusText}
+	case "setWidget":
+		out.Widget = &proto.Widget{Key: e.WidgetKey, Lines: e.WidgetLines, Placement: e.WidgetPlacement}
+	case "notify":
+		msg := e.Message
+		if strings.HasPrefix(msg, "pi-ui:rpc:v1:") {
+			return
+		}
+		var code string
+		var params *view.NoticeParams
+		if ev, ok := protocol.DecodeEvent(msg); ok {
+			if ev.Name == "codex.settings-saved" {
+				out.FastSaved = ev.Data
+				out.HasFastSaved = true
+			}
+			msg = protocol.Notice(ev)
+			if msg == "" {
+				return
+			}
+			if c, p, ok := protocol.Structured(ev); ok {
+				code, params = c, &p
+			}
+		}
+		level := e.NotifyType
+		if level != "warning" && level != "error" {
+			level = "info"
+		}
+		out.Notice = &proto.Notify{Level: level, Message: msg, Code: code, Params: params}
+	case "set_editor_text":
+		out.Editor = &proto.EditorText{Text: e.Text}
+	}
+	return
+}

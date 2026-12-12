@@ -1,0 +1,50 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"sync/atomic"
+)
+
+type reviewFaultLedger struct {
+	routeLedger
+	state, id string
+	failed    atomic.Bool
+}
+
+func (l *reviewFaultLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
+	if id == l.id && to == l.state && l.failed.CompareAndSwap(false, true) {
+		return catalog.Operation{}, errors.New("fixture write failed")
+	}
+	return l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason)
+}
+func InstallReviewFault(s *Server, id, state string) {
+	s.ledger = &reviewFaultLedger{routeLedger: s.ledger, id: id, state: state}
+}
+
+func PresentationBurst(s *Server, session string) (bool, uint64) {
+	s.mu.Lock()
+	h := s.handles[session]
+	s.mu.Unlock()
+	if h == nil {
+		return false, 0
+	}
+	var ready bool
+	var reads uint64
+	done := make(chan struct{})
+	if !h.post(func() {
+		c := &h.routes.presentation
+		ready = c.ready && !c.loading && h.routes.deliveryChecked
+		n := c.reads
+		for range 200 {
+			h.publish()
+		}
+		reads = c.reads - n
+		close(done)
+	}) {
+		return false, 0
+	}
+	<-done
+	return ready, reads
+}

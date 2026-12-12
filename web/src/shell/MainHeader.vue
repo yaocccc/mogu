@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { activeTab, isBusy, tabMeta, tabTitle } from '@/stores/sessions'
+import { activeTab, isBusy, resubscribe, tabMeta, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { currentProfile, openDaemonPanel, profileLabel } from '@/stores/daemons'
@@ -95,7 +95,8 @@ const dotClass = computed(() =>
         ><bdi>{{ where }}</bdi></span
       >
     </div>
-    <span v-if="state" class="flex shrink-0 items-center gap-1.5 text-meta text-muted" data-testid="tab-state">
+    <button v-if="tab?.phase === 'sync-failed' && connection.state === 'open'" class="text-meta underline" @click="resubscribe(tab)">{{ t('Retry sync', '重新同步') }}</button>
+    <span v-else-if="state" class="flex shrink-0 items-center gap-1.5 text-meta text-muted" data-testid="tab-state">
       <Spinner v-if="spinning" />
       {{ state }}
     </span>

@@ -32,9 +32,11 @@ type layout struct {
 	editorTop           int
 	editorRows          int // visible text rows of the input box
 	toast               popupGeom
-	popup               popupGeom
+	popup, ask          popupGeom
 	compY, compRows     int
 	compFirst           int
+	pending             hitRect // explicit queue or receipt action
+	pendingKind         string
 	latest              hitRect // [↓ Latest] on the status row
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW int
@@ -185,12 +187,19 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	t := m.current()
 	t.editor.Area.SetStyles(m.editorStyles())
 	t.editor.Area.Placeholder = m.tr("Message pi…  /command  @file", "给 pi 发消息…  /命令  @文件")
+	if m.routes {
+		t.editor.Area.Placeholder = m.tr("Message…  /command  @file", "输入消息…  /命令  @文件")
+	}
 	t.editor.Resize(max(1, w-4), max(1, min(5, h-6)))
 	if h < 8 {
 		// Keep the input reachable when there is no room for chrome.
 		t.editor.Resize(max(1, w), max(1, h-1))
 		body := strings.Split(t.editor.View(), "\n")
-		rows := append([]string{" " + m.workingLine(t)}, body...)
+		status := m.workingLine(t)
+		if t.ask != nil {
+			status = m.tr("? Pending question", "? 待答提问")
+		}
+		rows := append([]string{" " + status}, body...)
 		drop := max(0, len(rows)-h)
 		rows = fitRows(rows[drop:], w, h)
 		var cursor *tea.Cursor
@@ -210,11 +219,25 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	editorTop := h - frameH
 	m.lay.editorTop, m.lay.editorRows = editorTop, contentH
 	extras := m.extraLines(t, w)
+	if action := m.pendingAction(t); action != "" {
+		label := m.tr("Check unconfirmed receipt", "查询未决回执")
+		if action == pendingResume {
+			label = m.tr("Resume unsent queue", "继续未发送队列")
+		}
+		label = "[" + m.keyLabel("mogu.session.pending") + " · " + label + "]"
+		m.lay.pendingKind = action
+		m.lay.pending = hitRect{x: 1, w: min(w-1, ansi.StringWidth(label))}
+		extras = append(extras, paint(clip(" "+label, w), m.opts.Theme.Accent))
+	}
 	comp := m.completionRows(t, w)
 	body := max(1, h-1-frameH-len(extras)-len(comp))
 	m.lay.bodyTop, m.lay.bodyHeight = 0, body
 	rows := m.transcript(t, w, body)
 	rows = append(rows, extras...)
+	m.lay.pending.y = len(rows) - 1
+	if m.lay.pending.y >= editorTop-1 {
+		m.lay.pending = hitRect{}
+	}
 	m.lay.compY, m.lay.compRows = len(rows), len(comp)
 	rows = append(rows, comp...)
 	rows = fitRows(rows, w, max(0, editorTop-1))
@@ -230,6 +253,19 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	}
 	if p := m.top(); p != nil {
 		return m.placePopup(rows, p, w, h, editorTop)
+	}
+	if t.canAnswer() && t.askFocus {
+		g := m.lay.ask
+		if g.editable {
+			if c := t.ask.edit.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < g.editRows && c.X < g.editW {
+				c.X += g.x + g.editX
+				c.Y += g.y + g.editY
+				if c.Y >= 0 && c.Y < body {
+					return rows, c
+				}
+			}
+		}
+		return rows, nil
 	}
 	var cursor *tea.Cursor
 	if c := t.editor.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < contentH && c.X < max(1, w-4) {
@@ -278,8 +314,21 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	if h <= 0 {
 		return nil
 	}
-	if m.showDashboard(t) {
-		return m.dashboardRows(t, w, h)
+	card := m.askRows(t, w, h)
+	t.askHeight = len(card)
+	dashboard := m.showDashboard(t)
+	if dashboard || (len(t.items()) == 0 && len(card) > 0) {
+		content := h - len(card)
+		var rows []string
+		if content > 0 {
+			if dashboard {
+				rows = m.dashboardRows(t, w, content)
+			} else {
+				rows = m.welcome(t, w, content)
+			}
+		}
+		m.lay.ask.y = content
+		return append(rows, card...)
 	}
 	meta := t.meta()
 	// The document under a held selection is frozen (selection.go); while a
@@ -287,30 +336,30 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	// reflows on release (panel_resize.go).
 	frozen := (m.freezing(selTranscript, t.id) && t.docWidth == w) || (m.resizing() && t.docWidth > 0)
 	if (t.dirty || t.docWidth != w) && !frozen {
-		title := meta.Model.Name
-		if title == "" {
-			title = meta.Model.ID
-		}
+		// The current model does not identify the author of a historical item.
+		// historyDisplayItems already shows authenticated segment sources.
 		t.doc = t.cache.Transcript(m.historyDisplayItems(t), m.opts.Theme, render.Options{
-			Width: w, MessageCount: meta.MessageCount, AssistantTitle: line(title),
+			Width: w, MessageCount: meta.MessageCount,
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
 			Tools: m.tools,
 		})
+		t.indexHistoryMarkers()
 		t.restoreHistoryAnchor(h)
 		t.docWidth, t.dirty = w, false
 	}
 	m.adoptRows(selTranscript, t.doc.DocumentRows)
-	last := max(0, t.doc.LineCount()-h)
+	last := max(0, t.transcriptLines()-h)
 	if t.follow {
 		t.offset, t.historyPadding = last, 0
 	} else {
-		t.offset = min(t.offset, last+t.historyPadding, max(0, t.doc.LineCount()-1))
+		t.offset = min(t.offset, last+t.historyPadding, max(0, t.transcriptLines()-1))
 	}
-	if len(t.items()) == 0 || t.doc.ByteLen() == 0 {
+	if (len(t.items()) == 0 || t.doc.ByteLen() == 0) && len(card) == 0 {
 		return m.welcome(t, w, h)
 	}
-	rows := t.doc.Range(t.offset, min(t.offset+h, t.doc.LineCount()))
+	docEnd := t.doc.LineCount()
+	rows := t.doc.Range(min(t.offset, docEnd), min(t.offset+h, docEnd))
 	for _, r := range t.doc.ActivityRows {
 		if r >= t.offset && r < t.offset+len(rows) {
 			rows[r-t.offset] = render.AnimateToolActivity(rows[r-t.offset], m.opts.Theme, m.frame)
@@ -318,6 +367,18 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	}
 	for i := range rows {
 		rows[i] = m.docHighlight(selTranscript, t.doc.DocumentRows, t.offset+i, rows[i])
+	}
+	if len(card) > 0 {
+		m.lay.ask.y = docEnd - t.offset
+		if t.transcriptLines() < h {
+			m.lay.ask.y = h - len(card)
+		}
+		for len(rows) < min(h, m.lay.ask.y) {
+			rows = append(rows, "")
+		}
+		for i := max(0, -m.lay.ask.y); i < len(card) && len(rows) < h; i++ {
+			rows = append(rows, card[i])
+		}
 	}
 	for len(rows) < h {
 		rows = append(rows, "")
@@ -351,9 +412,9 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 	meta := t.meta()
 	var lines []string
 	switch {
-	case m.conn == nil && t.session == "" && t.file == "":
+	case m.conn == nil && t.draftOnly():
 		lines = []string{m.tr("Connecting to the daemon…", "正在连接 daemon…")}
-	case t.session == "" && t.file == "":
+	case t.draftOnly():
 		lines = []string{
 			bold(m.tr("A quiet place to work.", "安静工作的地方。"), th.Text),
 			m.displayPath(t.cwd),
@@ -364,7 +425,11 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 		lines = []string{m.tr("Syncing the session…", "正在同步会话…")}
 	case meta.Phase == proto.PhaseFailed:
 		lines = append([]string{bold(m.tr("Backend error", "后端错误"), th.Error)}, wrapText(meta.Error, max(10, w-8))...)
-		lines = append(lines, "", m.tr("Send a message to start Pi again", "发送消息以重试启动 Pi"))
+		if m.routes {
+			lines = append(lines, "", m.tr("Check delivery and the selected route before sending", "发送前请核对送达状态和所选路由"))
+		} else {
+			lines = append(lines, "", m.tr("Send a message to start Pi again", "发送消息以重试启动 Pi"))
+		}
 	default:
 		return make([]string, h)
 	}
@@ -378,6 +443,68 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 		out[top+i] = strings.Repeat(" ", pad) + paint(l, th.Muted)
 	}
 	return out
+}
+
+// A receipt alone has no body. Prefer the author's copy, including on
+// older daemons, then the subscribed preview for another client's input.
+func (m *Model) queueLines(t *tab, w int) []string {
+	meta := t.meta()
+	native := append(append([]string{}, meta.Steering...), meta.FollowUp...)
+	key := m.keyLabel("app.message.dequeue")
+	height := max(4, min(9, m.height/3))
+	var entries []render.QueueEntry
+	hint := ""
+	if m.routes {
+		for _, op := range meta.PendingOperations {
+			op = t.pendingStatus(op)
+			if op.LogicalID != "" && op.LogicalID != t.logicalID {
+				continue
+			}
+			if op.State != "queued" {
+				continue
+			}
+			preview := meta.QueuedPreviews[op.OperationID]
+			text := preview.Text
+			body, own := t.unsent[op.OperationID]
+			if !own {
+				body, own = t.uncertain[op.OperationID]
+			}
+			if own {
+				text = body.draft
+			}
+			if !own && preview.ImageCount > 0 {
+				text += fmt.Sprintf(m.tr(" [%d image(s)]", " [%d 张图片]"), preview.ImageCount)
+			}
+			if text == "" {
+				text = m.tr("Message preview unavailable", "暂无消息预览")
+			}
+			if hint == "" {
+				hint = key + m.tr(" · cancel first", " · 撤回首条")
+				if own {
+					hint = key + m.tr(" · edit first", " · 编辑首条")
+				}
+			}
+			detail := line(op.Thinking)
+			if _, known := routeByID(m.routeRows(t), op.RouteID); known {
+				detail = m.routeLabel(t, op.RouteID) + " " + detail
+			}
+			entries = append(entries, render.QueueEntry{Text: text, Detail: detail})
+		}
+	}
+	if len(entries) == 0 {
+		return render.Queued(native, key, w, height, m.opts.Theme)
+	}
+	if len(native) > 0 {
+		first := make([]render.QueueEntry, len(native), len(native)+len(entries))
+		for i, text := range native {
+			first[i].Text = text
+		}
+		entries = append(first, entries...)
+		if hint != "" {
+			hint = key + m.tr(" · cancel first next turn", " · 撤回首条下轮输入")
+		}
+	}
+	return render.QueuedInputs(entries, hint, w, height, m.opts.Theme)
 }
 
 // extraLines are pi-goui's rows between transcript and status: queued
@@ -395,8 +522,28 @@ func (m *Model) extraLines(t *tab, w int) []string {
 	for i, l := range widgets {
 		widgets[i] = paint(clip(" "+render.Clean(l), w), th.Muted)
 	}
-	queued := append(append([]string{}, meta.Steering...), meta.FollowUp...)
-	out := render.Queued(queued, m.keyLabel("app.message.dequeue"), w, max(4, min(9, m.height/3)), th)
+	out := m.queueLines(t, w)
+	if meta.SwitchState != "" && !(meta.SwitchState == "blocked" && meta.QueuePaused && t.hasQueuedNext()) {
+		var state string
+		switch meta.SwitchState {
+		case "waiting":
+			state = m.tr("waiting", "等待")
+		case "preparing":
+			state = m.tr("preparing", "准备中")
+		case "transferring":
+			state = m.tr("transferring", "移交中")
+		case "dispatching":
+			state = m.tr("dispatching", "派发中")
+		case "blocked":
+			state = m.tr("blocked", "受阻")
+		default:
+			state = m.tr("unknown", "未知")
+		}
+		out = append(out, paint(clip(m.tr("Route switch: ", "路由切换：")+state, w), th.Muted))
+	}
+	if m.routes && meta.ActiveRoute != "" && meta.SelectedRoute != "" && (meta.ActiveRoute != meta.SelectedRoute || meta.Thinking != "" && meta.SelectedThinking != "" && meta.Thinking != meta.SelectedThinking) {
+		out = append(out, paint(clip(m.tr("Current: ", "本轮：")+m.routeLabel(t, meta.ActiveRoute)+" "+line(meta.Thinking)+m.tr(" · Next: ", " · 下轮：")+m.routeLabel(t, meta.SelectedRoute)+" "+line(meta.SelectedThinking), w), th.Muted))
+	}
 	return append(out, widgets...)
 }
 
@@ -426,7 +573,7 @@ func (m *Model) completionRows(t *tab, w int) []string {
 
 // latestButton is pi-goui's [↓ Latest] target while scrolled back.
 func (m *Model) latestButton(t *tab, w, y int) (string, hitRect, bool) {
-	if m.showDashboard(t) || t.follow || len(m.modals) > 0 || t.offset >= max(0, t.doc.LineCount()-m.lay.bodyHeight) {
+	if m.showDashboard(t) || t.follow || len(m.modals) > 0 || t.offset >= max(0, t.transcriptLines()-m.lay.bodyHeight) {
 		return "", hitRect{}, false
 	}
 	label := m.tr("[↓ Latest]", "[↓ 最新]")
@@ -463,6 +610,9 @@ func (m *Model) scrollProgress(t *tab) string {
 // statusLine is the working row, with the Latest button when scrolled.
 func (m *Model) statusLine(t *tab, w, y int) string {
 	status := m.workingLine(t)
+	if t.canAnswer() && !t.askFocus && (m.lay.ask.y >= m.lay.bodyHeight || m.lay.ask.y+m.lay.ask.h <= 0) {
+		status = paint(m.tr("? Pending question", "? 待答提问")+" · "+m.askHint(t), "#ddbe70")
+	}
 	label, rect, visible := m.latestButton(t, w, y)
 	if !visible {
 		return clip(" "+status, w)
@@ -506,12 +656,16 @@ func (m *Model) workingLine(t *tab) string {
 	wk := meta.Working
 	switch {
 	case t.creating || (t.sending && !t.ready):
-		out = render.AnimateWorkingLine("1 turns · 0s", th, m.frame)
+		out = render.AnimateWorkingLine("1 turn · 0s", th, m.frame)
 	case t.session == "" || !t.ready:
+	case meta.ReadOnly && m.canSelectUnbound(t):
+		return paint(m.tr("Choose a route · /model", "选择路由 · /model"), th.Muted)
 	case meta.ReadOnly:
 		status := m.tr("Read-only · held by another instance", "只读 · 由另一个实例写入")
 		if meta.Owner != "" {
 			status += " · " + line(meta.Owner)
+		} else if m.routes {
+			status = m.tr("Read-only · ", "只读 · ") + line(meta.Availability)
 		}
 		if meta.Busy {
 			out = render.AnimateWorkingLine(status, th, m.frame)
@@ -527,7 +681,7 @@ func (m *Model) workingLine(t *tab) string {
 	case t.sending || meta.Busy || meta.Phase == proto.PhaseStarting:
 		label := m.tr("working", "运行中")
 		if t.sending {
-			label = "1 turns · 0s"
+			label = "1 turn · 0s"
 		}
 		out = render.AnimateWorkingLine(label, th, m.frame)
 	case wk.Present:
@@ -602,16 +756,31 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 		model = shown.Name
 	}
 	if model == "" {
-		model = m.tr("select model", "选择模型")
+		switch {
+		case m.routes && (t.subscribing || meta.SelectedRoute != "" && (t.footer.loading || t.footer.previewing)):
+			model = m.tr("loading model…", "加载模型中…")
+		case m.routes && meta.SelectedRoute != "":
+			model = m.tr("model unknown", "模型未知")
+		default:
+			model = m.tr("select model", "选择模型")
+		}
 	}
 	model = line(model)
-	thinking := line(level)
-	if thinking == "" {
+	thinking := line(m.displayThinking(t, level))
+	if thinking == "" && !m.routes {
 		thinking = "—"
 	}
 	budget := max(1, width-min(24, width/2)-1)
+	backend := m.footerBackend(t)
+	reserve := 20
+	if backend != "" {
+		backend += " · "
+		// Drop secondary metadata before squeezing the backend and model.
+		reserve = max(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
+		budget = max(budget, width-ansi.StringWidth(help)-1)
+	}
 	usage := ""
-	if label := render.ContextLabel(meta); label != "" && budget-ansi.StringWidth(label)-3 >= 20 {
+	if label := render.ContextLabel(meta); label != "" && budget-ansi.StringWidth(label)-3 >= reserve {
 		usage = label + " · "
 		budget -= ansi.StringWidth(usage)
 	}
@@ -619,7 +788,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	if git := m.branch(t); git != nil && budget >= 20 {
 		name := line(git.Branch)
 		label := ansi.Truncate(name, min(24, budget/3), "…") + " · "
-		need := min(20, ansi.StringWidth(model)+ansi.StringWidth(thinking)+2)
+		need := min(reserve, ansi.StringWidth(backend+model)+ansi.StringWidth(thinking)+2)
 		if name != "" && budget-ansi.StringWidth(label) >= need {
 			branch = label
 			budget -= ansi.StringWidth(branch)
@@ -630,12 +799,22 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 		thinking = ansi.Truncate(thinking, min(8, max(1, budget/3)), "…")
 		// The Fastmode multiplier follows the level when it fits (pi-goui).
 		if r, ok := m.fastRow(t); ok {
-			if suffix := fastSuffix(r.value); suffix != "" && ansi.StringWidth(thinking)+ansi.StringWidth(suffix)+4 <= budget {
-				thinking += " " + suffix
+			suffix := fastSuffix(r.value)
+			if r.native && suffix != "" {
+				suffix = r.value
+			}
+			if suffix != "" && ansi.StringWidth(thinking)+ansi.StringWidth(suffix)+4 <= budget {
+				thinking = strings.TrimSpace(thinking + " " + suffix)
 			}
 		}
-		model = ansi.Truncate(model, max(1, budget-ansi.StringWidth(thinking)-2), "…")
-		right = model + "(" + thinking + ")"
+		if thinking != "" {
+			thinking = "(" + thinking + ")"
+		}
+		available := max(1, budget-ansi.StringWidth(thinking))
+		if backend != "" && ansi.StringWidth(backend)+min(8, ansi.StringWidth(model)) <= available {
+			model = backend + model
+		}
+		right = ansi.Truncate(model, available, "…") + thinking
 	} else {
 		right = ansi.Truncate(model, budget, "…")
 	}
@@ -656,7 +835,11 @@ func workingText(v view.Working, end time.Time, detailed bool) string {
 	}
 	var parts []string
 	if detailed {
-		parts = append(parts, fmt.Sprintf("%d turns", max(1, v.Turn)))
+		turns := "1 turn"
+		if v.Turn > 1 {
+			turns = fmt.Sprintf("%d turns", v.Turn)
+		}
+		parts = append(parts, turns)
 	}
 	var usage []string
 	if v.Input > 0 {

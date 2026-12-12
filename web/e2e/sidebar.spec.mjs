@@ -29,6 +29,7 @@ after(async () => {
   await server?.close()
 })
 
+const viewed = '[data-testid="active-entry"][data-active="true"]'
 const label = (page) => page.getByTestId('project-name-label')
 
 /** No session file is listed twice (each row's button is titled with its file). */
@@ -176,6 +177,22 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await page.getByTestId('new-session').click()
   await send(page, 'hi sidebar')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  const layout = await page.getByTestId('active-entry').first().evaluate((row) => {
+    // Measure an off-screen copy at a fixed sidebar width, without mutating Vue's DOM.
+    const copy = row.cloneNode(true)
+    copy.style.cssText = 'position:absolute;left:-2000px;width:240px'
+    row.parentElement.append(copy)
+    const project = copy.querySelector('[data-testid="row-project"]')
+    const session = copy.querySelector('[data-testid="active-title"]')
+    project.textContent = '数据分析'
+    session.textContent = '一段很长的会话标题'.repeat(10)
+    const ordinary = project.scrollWidth === project.clientWidth && session.scrollWidth > session.clientWidth
+    project.textContent = project.textContent.repeat(30)
+    const oversized = project.scrollWidth > project.clientWidth && copy.scrollWidth === copy.clientWidth
+    copy.remove()
+    return { ordinary, oversized }
+  })
+  assert.deepEqual(layout, { ordinary: true, oversized: true })
   await send(page, '/mogu-plan')
   await page.getByTestId('todo').waitFor({ timeout: 15000 })
   assert.deepEqual(
@@ -209,7 +226,6 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   // RECENTS never marks the viewed session; its ACTIVE row is the highlighted one.
   const sidebar = page.getByTestId('sidebar')
   assert.equal(await sidebar.locator('h2').filter({ hasText: /^(Open|已打开)$/ }).count(), 0)
-  const viewed = '[data-testid="active-entry"][data-active="true"]'
   await page.locator(viewed).waitFor({ timeout: 10000 })
   assert.equal(await page.locator(viewed).count(), 1)
   const viewedFile = await page.locator(viewed).getAttribute('title')
@@ -224,6 +240,11 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await send(page, 'after fork')
   const child = page.getByTestId('history-row').filter({ hasText: 'FORKED_CHILD' })
   await child.waitFor({ timeout: 15000 })
+  const childFile = await child.getByTestId('session-entry').getAttribute('title')
+  assert.match(childFile, /-FORKED_CHILD\.jsonl$/)
+  // Unopened Pi rows may show the authenticated locator rather than a native
+  // display name. Neither is the child prompt or text copied from the parent.
+  assert.ok(['FORKED_CHILD', childFile.split('/').at(-1)].includes((await child.getByTestId('history-title').innerText()).trim()))
   assert.equal(await child.getAttribute('data-depth'), '1')
   const todoShot = await shot(page, 'sidebar-desktop-todo')
 
@@ -234,7 +255,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
     ...(await textLeft(page, '[data-testid="new-session-label"]')),
     ...(await textLeft(page, '[data-testid="recent-heading"]')),
     ...(await textLeft(page, '[data-testid="history-row"][data-depth="0"] [data-testid="history-title"]')),
-    ...(await textLeft(page, '[data-testid="active-title"]')),
+    ...(await textLeft(page, '[data-testid="row-project"]')),
     ...(await textLeft(page, '[data-testid="todo-heading"]')),
     ...(await textLeft(page, '[data-testid="todo-goal"]')),
     ...(await textLeft(page, '[data-testid="daemon-name"]')),
@@ -286,7 +307,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const working = page.locator('[data-testid="session-entry"][data-state="working"] .mg-sweep')
   await working.first().waitFor({ timeout: 10000 })
   const sweepShot = await shot(page, 'sidebar-desktop-working')
-  await page.getByTestId('stop').click().catch(() => {})
+  await page.getByTestId('stop').click()
 
   // Switching projects moves RECENTS: alpha has no sessions yet.
   await chooseProject(page, 'alpha')
@@ -304,19 +325,19 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const resumeShot = await shot(page, 'sidebar-desktop-resume')
   await page.keyboard.press('Escape')
 
-  // ACTIVE above RECENTS: the sessions viewed in this page. New session is not a row.
+  // ACTIVE below RECENTS: the sessions viewed in this page. New session is not a row.
   const left = (await page.locator(viewed).getAttribute('title')) ?? ''
   const activeList = page.getByTestId('active')
-  const order = await page.evaluate(() => document.querySelector('[data-testid="active"]').compareDocumentPosition(document.querySelector('[data-testid="history"]')) & Node.DOCUMENT_POSITION_FOLLOWING)
-  assert.ok(order, 'ACTIVE sits above RECENTS')
+  const order = await page.evaluate(() => document.querySelector('[data-testid="active"]').compareDocumentPosition(document.querySelector('[data-testid="history"]')) & Node.DOCUMENT_POSITION_PRECEDING)
+  assert.ok(order, 'ACTIVE sits below RECENTS')
   assert.match(await page.getByTestId('active-label').innerText(), /^(ACTIVE|Active|活跃)$/)
   // Each heading counts its rows; the whole heading row folds the list.
   assert.equal(await page.getByTestId('active-count').innerText(), String(await page.getByTestId('active-row').count()))
   // RECENTS counts every row, also those behind "Show more".
   assert.ok(Number(await page.getByTestId('recent-count').innerText()) >= (await page.getByTestId('session-entry').count()))
-  // The viewed row: a quiet background, its title in medium weight.
+  // The viewed row: a quiet background; its title keeps the normal weight.
   const viewedTitle = await page.locator('[data-testid="active-row"]:has([data-active="true"]) [data-testid="active-title"]').evaluate((e) => getComputedStyle(e).fontWeight)
-  assert.ok(Number(viewedTitle) >= 500, 'the viewed title is not emphasized: ' + viewedTitle)
+  assert.ok(Number(viewedTitle) < 500, 'the viewed title is bold: ' + viewedTitle)
   // New session is a whole row of at least 36px.
   assert.ok((await page.getByTestId('new-session').boundingBox()).height >= 36)
   await page.getByTestId('new-session').click()
@@ -343,12 +364,20 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   // ACTIVE marks are temporary: a running session only sweeps its title; a run
   // that ends while you look elsewhere gets a green dot until it is viewed.
   await send(page, '/mogu-slow')
+  // Abort pauses inputs that were already queued, not a new next on an idle,
+  // empty queue. This prompt must reach Pi without a resume action.
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await page.getByTestId('new-session').click()
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT')
   assert.deepEqual(await activeIds(), orderBefore, 'viewing does not reorder ACTIVE')
   const dot = (kind) => leftActive.locator(`[data-testid="state-dot"][data-dot="${kind}"]`)
   await leftActive.locator('.mg-sweep').waitFor({ timeout: 5000 })
+  // A text color on the title itself would paint over the sweep.
+  for (const title of [leftActive.locator('.mg-sweep'), leftRow.locator('.mg-sweep')]) {
+    assert.equal(await title.evaluate((e) => getComputedStyle(e).color), 'rgba(0, 0, 0, 0)', 'the sweep is hidden by a text color')
+    // Every sweep runs on the same beat, whenever its session started working.
+    assert.equal(await title.evaluate((e) => e.getAnimations()[0].startTime), 0, 'the sweeps are out of phase')
+  }
   assert.equal(await page.getByTestId('sidebar').getByTestId('state-dot').count(), 0, 'no dot while it runs')
   assert.equal(await leftRow.locator('.mg-sweep').count(), 1, 'RECENTS still sweeps a working title')
   await shot(page, 'sidebar-desktop-running-dot')
@@ -366,13 +395,13 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await leftActive.waitFor({ state: 'detached', timeout: 5000 })
   assert.equal(await page.getByRole('dialog').count(), 0, 'no confirmation')
   await leftRow.waitFor() // still in RECENTS: nothing was deleted
-  // ACTIVE lives in memory only: a reload starts on the New session, the list empty.
+  // A reload seeds ACTIVE in the background and keeps the draft in view.
   await leftRow.getByTestId('session-entry').click()
   await leftActive.waitFor({ timeout: 5000 })
   await page.reload()
   await page.getByTestId('new-session').waitFor({ timeout: 15000 })
   await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
-  assert.equal(await page.getByTestId('active').count(), 0, 'ACTIVE is empty after a reload')
+  assert.equal(await page.locator(viewed).count(), 0, 'no background session takes focus')
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT', 'the New session text is kept')
   // (Closing it unsubscribed the last client, so the daemon stopped its idle Pi:
   // viewed again it loads from its file, without a dot.)
@@ -580,11 +609,11 @@ test('plan usage rings and their details', async () => {
   await context.close()
 })
 
-/** activeFileOf waits for the n-th ACTIVE row to have a saved file and returns it (rows are titled with their file). */
-async function activeFileOf(page, n) {
-  const entry = page.getByTestId('active-entry').nth(n - 1)
+/** Wait for the viewed row to have a saved file. */
+async function activeFileOf(page) {
+  const entry = page.locator(viewed)
   await entry.waitFor({ timeout: 15000 })
-  await until(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the session file of ACTIVE row ' + n)
+  await until(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the viewed session file')
   return entry.getAttribute('title')
 }
 const activeRowOf = (page, file) => page.getByTestId('active-row').filter({ has: page.locator(`[data-testid="active-entry"][title="${file}"]`) })
@@ -628,7 +657,7 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   await send(page, 'elsewhere probe')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   // A new session joins ACTIVE with its first send.
-  const file = await activeFileOf(page, 1)
+  const file = await activeFileOf(page)
   await chooseProject(page, 'proj')
   // No "Other projects" section; RECENTS holds only this project; ACTIVE keeps it with "alpha /".
   assert.equal(await page.getByTestId('elsewhere').count(), 0)
@@ -640,6 +669,12 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   await page.waitForTimeout(400)
   assert.equal((await li.getByTestId('row-project').innerText()).trim(), 'alpha')
   const title = li.getByTestId('active-title')
+  // This row may be clipped in a long ACTIVE list. Scroll deliberately *before*
+  // taking the baseline. Locator.hover() otherwise scrolls it between samples,
+  // which measures Playwright's scrolling instead of the actual pointer hover.
+  await li.scrollIntoViewIfNeeded()
+  const list = page.getByTestId('sidebar-list')
+  const scroll = await list.evaluate(el => el.scrollTop)
   const before = await title.boundingBox()
 
   // At rest the project name shows and × does not.
@@ -650,8 +685,9 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   assert.deepEqual(rest.actions, [])
 
   // Hover: × takes the row's end; the title stays put.
-  await li.hover()
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
   await page.waitForTimeout(250)
+  assert.equal(await list.evaluate(el => el.scrollTop), scroll, 'real pointer hover scrolled the sidebar')
   const hovered = await rowBoxes(li)
   assert.ok(hovered.actions.length >= 1, '× shows on hover')
   assertApart(hovered, 'hover')
@@ -690,43 +726,45 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   await context.close()
 })
 
-test('RECENTS shows ten until "Show more"; ACTIVE shows every state and is gone after a reload', async () => {
+test('RECENTS shows ten until "Show more"; ACTIVE shows every state without taking focus after a reload', async () => {
   const { context, page, errors } = await open(browser, server.base)
   await ensureProjects(page)
   await chooseProject(page, 'proj')
   // Enough sessions for more than ten rows; each one joins ACTIVE with its first send.
   const files = []
+  const initial = await page.getByTestId('active-row').count()
   for (let i = 1; i <= 11; i++) {
     await page.getByTestId('new-session').click()
     await send(page, 'RECENT_' + i)
-    files.push(await activeFileOf(page, i))
+    files.push(await activeFileOf(page))
   }
   assert.equal(new Set(files).size, 11, 'each new session joins ACTIVE once')
-  assert.equal(await page.getByTestId('active-row').count(), 11)
+  assert.equal(await page.getByTestId('active-row').count(), initial + 11)
   await page.getByTestId('recent-more').waitFor({ timeout: 15000 })
   const shown = await page.getByTestId('history').locator(':scope > li').count()
   assert.ok(shown <= 12, 'about ten rows until "Show more": ' + shown)
   await page.getByTestId('recent-more').click()
   assert.ok((await page.getByTestId('history').locator(':scope > li').count()) > shown, '"Show more" lists the rest')
   await page.getByTestId('recent-more').click()
-  // A short window shows fewer recent rows, so ACTIVE stays in reach; a tall one shows ten again.
+  // A short window shows fewer recent rows, so ACTIVE stays in reach; a tall one restores its limit.
   const recentCount = () => page.getByTestId('history').locator(':scope > li').count()
-  assert.equal(await recentCount(), 10)
+  const tall = await recentCount()
+  assert.ok(tall > 3 && tall <= 10)
   await page.setViewportSize({ width: 1440, height: 560 })
-  await until(async () => (await recentCount()) < 10, 5000, 'fewer rows in a short window')
+  await until(async () => (await recentCount()) < tall, 5000, 'fewer rows in a short window')
   const short = await recentCount()
   assert.ok(short >= 3 && short <= 6, 'rows in a 560px window: ' + short)
   await shot(page, 'sidebar-short-window')
   await page.setViewportSize({ width: 1440, height: 380 })
   await until(async () => (await recentCount()) === 3, 5000, 'never fewer than three')
   await page.setViewportSize({ width: 1440, height: 900 })
-  await until(async () => (await recentCount()) === 10, 5000, 'ten again in a tall window')
+  await until(async () => (await recentCount()) === tall, 5000, 'the taller viewport restores its limit')
 
-  // A reload: ACTIVE starts empty (memory only), on the New session.
+  // A reload starts on the New session, even with background views.
   await page.reload()
   await page.getByTestId('new-session').waitFor({ timeout: 15000 })
   await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session')
-  assert.equal(await page.getByTestId('active').count(), 0)
+  assert.equal(await page.locator(viewed).count(), 0)
   const view = async (file) => {
     if (!(await recentRowOf(page, file).count())) await page.getByTestId('recent-more').click()
     await recentRowOf(page, file).getByTestId('session-entry').click()
@@ -760,7 +798,7 @@ test('RECENTS shows ten until "Show more"; ACTIVE shows every state and is gone 
   await activeRowOf(page, s11).hover()
   shots.push(await shot(page, 'sidebar-active-states-dark'))
   assert.equal(await page.getByTestId('history').getByTestId('state-dot').count(), 0, 'no dots in RECENTS')
-  assert.equal(await page.getByTestId('active').getByTestId('row-project').first().innerText(), 'alpha')
+  assert.ok(await page.getByTestId('active').getByTestId('row-project').filter({ hasText: /^alpha$/ }).count())
 
   // Closing the running, viewed one: no confirmation; its task goes on (RECENTS still sweeps it),
   // and the next on the list (else the previous) is viewed.
@@ -769,12 +807,15 @@ test('RECENTS shows ten until "Show more"; ACTIVE shows every state and is gone 
   await send(page, '/mogu-slow')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await activeRowOf(page, s9).hover()
+  const order = await page.getByTestId('active-entry').evaluateAll(rows => rows.map(row => row.title))
+  const i = order.indexOf(s9)
+  const next = order[i + 1] ?? order[i - 1]
   await activeRowOf(page, s9).getByTestId('active-close').click()
   await activeRowOf(page, s9).waitFor({ state: 'detached', timeout: 5000 })
   assert.equal(await page.getByRole('dialog').count(), 0)
   assert.equal(await recentRowOf(page, s9).locator('.mg-sweep').count(), 1, 'the task still runs')
   assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'false')
-  assert.equal(await activeRowOf(page, s10).getByTestId('active-entry').getAttribute('data-active'), 'true', 'the previous one is viewed')
+  assert.equal(await activeRowOf(page, next).getByTestId('active-entry').getAttribute('data-active'), 'true', 'the neighboring session is viewed')
 
   // Phone: × always shows.
   await page.emulateMedia({ colorScheme: 'light' })

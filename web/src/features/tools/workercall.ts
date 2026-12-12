@@ -17,6 +17,8 @@ export interface WorkerCallInfo {
   cancel: boolean
   /** Titles (or objectives) of the tasks seen, in order. */
   titles: string[]
+  /** Mode of every task, in order; empty when the preview was cut. */
+  modes: string[]
 }
 
 export function isWorkerCall(name: string): boolean {
@@ -50,7 +52,7 @@ function strings(text: string, key: string): string[] {
 }
 
 export function workerCallInfo(args: string): WorkerCallInfo {
-  const info: WorkerCallInfo = { tasks: 0, atLeast: false, batchId: '', cancel: false, titles: [] }
+  const info: WorkerCallInfo = { tasks: 0, atLeast: false, batchId: '', cancel: false, titles: [], modes: [] }
   let parsed: unknown
   try {
     parsed = JSON.parse(args)
@@ -63,6 +65,7 @@ export function workerCallInfo(args: string): WorkerCallInfo {
     if (!tasks.length && plain(root.task)) tasks = [root.task]
     info.tasks = tasks.length
     info.titles = tasks.map((x) => stringField(plain(x), 'title', 'objective')).filter(Boolean)
+    info.modes = tasks.map((x) => stringField(plain(x), 'mode'))
     info.batchId = stringField(root, 'batchId')
     info.cancel = root.cancel === true
     return info

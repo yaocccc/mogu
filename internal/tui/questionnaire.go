@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
@@ -81,14 +80,14 @@ func (q *questionnaire) inputRow() int {
 	return n
 }
 
-func (q *questionnaire) tabs(width int) string {
+func (q *questionnaire) tabs() string {
 	labels := make([]string, len(q.Questions))
 	for i, x := range q.Questions {
 		label := x.Label
 		if label == "" {
 			label = fmt.Sprintf(q.lang.Text("Question %d", "问题 %d"), i+1)
 		}
-		label = ansi.Truncate(line(label), 14, "…")
+		label = line(label)
 		if q.answers[i].Completed {
 			label += " ✓"
 		}
@@ -98,15 +97,7 @@ func (q *questionnaire) tabs(width int) string {
 		labels = append(labels, q.lang.Text("Review", "总结确认"))
 	}
 	labels[q.active] = "[" + labels[q.active] + "]"
-	start := 0
-	for start < q.active && ansi.StringWidth(strings.Join(labels[start:q.active+1], " | ")) > width {
-		start++
-	}
-	title := strings.Join(labels[start:], " | ")
-	if start > 0 {
-		title = "‹ " + title
-	}
-	return ansi.Truncate(title, max(1, width), "…")
+	return strings.Join(labels, " | ")
 }
 
 func (m *Model) questionnairePopup(session string, d proto.Dialog) *popup {
@@ -129,7 +120,7 @@ func (m *Model) questionnairePopup(session string, d proto.Dialog) *popup {
 func (q *questionnaire) refresh(p *popup) {
 	l := q.lang
 	p.options = nil
-	p.subtitle = q.tabs(60)
+	p.subtitle = q.tabs()
 	p.kind, p.hasEdit = kindList, false
 	if q.active == len(q.Questions) {
 		p.message = l.Text("Check your answers; choose a question to change it, or Submit to finish.", "请检查答案；选择问题可返回修改，选择确认提交完成。")
@@ -151,7 +142,7 @@ func (q *questionnaire) refresh(p *popup) {
 	}
 	if q.input {
 		p.kind, p.hasEdit = kindInput, true
-		p.help = l.Text("Enter save answer · Esc back", "Enter 保存答案 · Esc 返回")
+		p.help = l.Text("Enter save answer · Esc cancel", "Enter 保存答案 · Esc 取消")
 		return
 	}
 	for _, v := range x.Options {
@@ -186,12 +177,6 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
 	submit := match("tui.select.confirm") || match("tui.input.submit")
 	if match("tui.select.cancel") {
-		if q.input {
-			q.input = false
-			p.edit.SetValue("")
-			q.refresh(p)
-			return nil
-		}
 		return m.closePopup(p)
 	}
 	if q.input {
@@ -210,6 +195,10 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		p.selected = max(0, p.selected-1)
 	case match("tui.select.down"):
 		p.selected = min(len(p.options)-1, p.selected+1)
+	case match("tui.select.pageUp"):
+		p.selected = max(0, p.selected-max(1, m.lay.ask.rows-1))
+	case match("tui.select.pageDown"):
+		p.selected = min(len(p.options)-1, p.selected+max(1, m.lay.ask.rows-1))
 	case submit:
 		return m.questSubmit(p)
 	case ch == "left" || ch == "right":

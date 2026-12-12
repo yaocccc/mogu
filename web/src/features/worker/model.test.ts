@@ -38,7 +38,6 @@ describe('worker view', () => {
   test('reads an authoritative batch', () => {
     const v = workerView(batch([task(0, 'running'), task(3, 'queued', { result: { status: 'failed', summary: 'nope' } })]))
     expect(v.authoritative).toBe(true)
-    expect(v.batch).toBe('fixture-batch')
     expect(v.tasks.map((c) => [c.index, c.position, c.status, c.recorded])).toEqual([
       [0, 0, 'running', true],
       [3, 1, 'failed', true],

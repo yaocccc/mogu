@@ -159,18 +159,17 @@ func TestSidebarFooterFullScreen(t *testing.T) {
 	}
 }
 
-// A pending extension dialog is never covered by footer popups.
+// The footer stays usable without dismissing a pending request.
 func TestSidebarFooterKeepsDialog(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
-	q := newPopup(kindConfirm, "Continue?")
-	q.dialog = "fixture-dialog"
-	m.push(q)
+	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Continue?"})
+	q := m.cur.ask
 	y, daemon, _, end := footerCells(t, m)
 	clickAt(t, m, end, y)
 	clickAt(t, m, daemon, y)
-	if m.top() != q {
-		t.Fatalf("dialog covered by %+v", m.top())
+	if p := m.top(); p == nil || p.tag != "daemon" || q == nil || m.cur.ask != q {
+		t.Fatal("footer menu should open without discarding the answer draft")
 	}
 }
 

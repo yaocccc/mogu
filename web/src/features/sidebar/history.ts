@@ -1,5 +1,6 @@
 import type { PlanStep, Project, ProjectRef, SessionInfo, SessionSummary } from '@/protocol/types'
-import { oneLine } from '@/lib/format'
+import { t } from '@/lib/i18n'
+import { oneLine, knownSummaryTitle } from '@/lib/format'
 import { autoName, hostPort, isLoopbackURL } from '@/lib/daemonurl'
 
 /**
@@ -62,31 +63,37 @@ export function recentLimit(height: number, rowHeight: number): number {
  * parent missing from the list makes its child a root; cycles never drop a
  * row.
  */
-export function threadRows(list: SessionSummary[], live: SessionInfo[]): HistoryRow[] {
-  const byFile = new Map(list.map((s) => [s.file, s]))
-  const liveByFile = new Map(live.filter((l) => l.file).map((l) => [l.file, l]))
+const keyOf = (s: { logicalId?: string; file: string }) => s.logicalId ? 'id:' + s.logicalId : s.file
+
+export function threadRows(list: SessionSummary[], live: SessionInfo[] | null, hidden = false): HistoryRow[] {
+  const hiddenKeys = new Set(live?.filter(x => x.hidden).map(keyOf))
+  if (!hidden && hiddenKeys.size) list = list.filter(x => !hiddenKeys.has(keyOf(x)))
+  const byFile = new Map(list.map((s) => [keyOf(s), s]))
+  const liveByFile = new Map((live ?? []).filter(keyOf).map((l) => [keyOf(l), l]))
   const children = new Map<string, SessionSummary[]>()
   const roots: SessionSummary[] = []
   for (const s of list) {
-    if (s.parentFile && s.parentFile !== s.file && byFile.has(s.parentFile)) {
-      const arr = children.get(s.parentFile) ?? []
+    const parent = s.parentLogicalId ? 'id:' + s.parentLogicalId : s.parentFile
+    if (parent && parent !== keyOf(s) && byFile.has(parent)) {
+      const arr = children.get(parent) ?? []
       arr.push(s)
-      children.set(s.parentFile, arr)
+      children.set(parent, arr)
     } else roots.push(s)
   }
   const out: HistoryRow[] = []
   const seen = new Set<string>()
   const walk = (s: SessionSummary, depth: number) => {
-    if (seen.has(s.file)) return
-    seen.add(s.file)
-    const l = liveByFile.get(s.file)
+    const key = keyOf(s)
+    if (seen.has(key)) return
+    seen.add(key)
+    const l = liveByFile.get(key)
     out.push({
       summary: s,
       depth: Math.min(depth, MAX_DEPTH),
-      state: stateOf(l ? l.status : s.status),
-      session: l?.session ?? s.session ?? '',
+      state: stateOf(l?.status ?? (live === null ? s.status : undefined)),
+      session: l?.session ?? (live === null ? s.session : '') ?? '',
     })
-    for (const c of children.get(s.file) ?? []) walk(c, depth + 1)
+    for (const c of children.get(key) ?? []) walk(c, depth + 1)
   }
   for (const r of roots) walk(r, 0)
   for (const s of list) walk(s, 0) // cycles: never lose a row
@@ -99,11 +106,12 @@ export function threadRows(list: SessionSummary[], live: SessionInfo[]): History
  */
 export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
   const dir = cwd.replace(/\/+$/, '')
-  return live.filter((l) => !l.file && l.session && l.cwd.replace(/\/+$/, '') === dir)
+  return live.filter((l) => !l.hidden && !l.file && l.session && l.cwd.replace(/\/+$/, '') === dir)
 }
 
 /** The part of a session view of this page the RECENTS list needs (no store access here). */
 export interface OpenTabRef {
+  logicalId?: string
   id: string
   session: string
   /** Session file, from the snapshot or the view; empty while unsaved. */
@@ -129,13 +137,13 @@ export interface RecentEntry {
  * session never appears twice.
  */
 export function mergeRecents(tabs: OpenTabRef[], rows: HistoryRow[], fresh: SessionInfo[]): RecentEntry[] {
-  const byFile = new Map(rows.map((r) => [r.summary.file, r]))
+  const byFile = new Map(rows.map((r) => [keyOf(r.summary), r]))
   const bySession = new Map(rows.filter((r) => r.session).map((r) => [r.session, r]))
   const tabOf = new Map<HistoryRow, string>()
   const tabBySession = new Map<string, string>()
   const seen = new Set<string>() // handles already shown by a history row
   for (const tab of tabs) {
-    const row = (tab.file && byFile.get(tab.file)) || (tab.session && bySession.get(tab.session)) || null
+    const row = (keyOf(tab) && byFile.get(keyOf(tab))) || (tab.session && bySession.get(tab.session)) || null
     if (row && tab.session) seen.add(tab.session)
     else if (tab.session) tabBySession.set(tab.session, tab.id)
     if (row && !tabOf.has(row)) tabOf.set(row, tab.id)
@@ -146,14 +154,13 @@ export function mergeRecents(tabs: OpenTabRef[], rows: HistoryRow[], fresh: Sess
     seen.add(l.session)
     others.push({ key: 'live:' + l.session, tab: tabBySession.get(l.session) ?? '', row: null, live: l })
   }
-  const listed = rows.map<RecentEntry>((r) => ({ key: 'file:' + r.summary.file, tab: tabOf.get(r) ?? '', row: r, live: null }))
+  const listed = rows.map<RecentEntry>((r) => ({ key: r.summary.logicalId ? keyOf(r.summary) : 'file:' + r.summary.file, tab: tabOf.get(r) ?? '', row: r, live: null }))
   return [...others, ...listed]
 }
 
 export function summaryTitle(s: SessionSummary): string {
-  return oneLine(s.name || s.firstMessage || s.file.replace(/^.*[\\/]/, ''))
+  return knownSummaryTitle(s) || (!s.logicalId && oneLine(s.file.replace(/^.*[\\/]/, ''))) || t('Untitled session', '未命名会话')
 }
-
 
 // ---- projects ----
 

@@ -20,7 +20,7 @@ describe('working line', () => {
   it('formats run metrics like the terminal client', () => {
     expect(workingText(w(), timeOf(w().ended), true)).toBe('3 turns · ↑4.1k ↓650 · 54.2 TPS · 12s')
     expect(workingText(w(), timeOf(w().ended), false)).toBe('↑4.1k ↓650 · 12s')
-    expect(workingText(w({ input: 0, output: 0, turn: 0 }), timeOf('2026-01-01T00:01:05Z'), true)).toBe('1 turns · 1m5s')
+    expect(workingText(w({ input: 0, output: 0, turn: 0 }), timeOf('2026-01-01T00:01:05Z'), true)).toBe('1 turn · 1m5s')
   })
 
   it('gives the same metrics as parts, for views that draw their own separators', () => {

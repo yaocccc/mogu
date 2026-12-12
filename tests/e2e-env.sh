@@ -1,37 +1,54 @@
-#!/bin/sh
-# Source this file to get an isolated Mogu sandbox driven by the fake Pi:
-#
-#   . tests/e2e-env.sh              # creates a temp root, exports the env
-#   mogu_daemon_start            # starts bin/mogud in the background
-#   bin/ptyshot -w 110 -h 32 -- bin/mogu -- wait:1000 key:ctrl+n wait:1200 shot
-#   mogu_daemon_stop
-#
-# Nothing here touches the real HOME, agent directory, sessions or models, and
-# the helpers only ever start or stop the sandbox daemon, never the user's own.
-MOGU_SRC=$(cd "$(dirname "${BASH_SOURCE:-$0}")/.." && pwd)
-MOGU_E2E=${MOGU_E2E:-$(mktemp -d /tmp/mogu-e2e.XXXXXX)}
-mkdir -p "$MOGU_E2E/home" "$MOGU_E2E/state" "$MOGU_E2E/agent" "$MOGU_E2E/proj"
-chmod 700 "$MOGU_E2E/state"
-export MOGU_SRC MOGU_E2E
-# Keep the Go caches of the real user so builds still work under the fake HOME.
-GOCACHE=$(go env GOCACHE) GOMODCACHE=$(go env GOMODCACHE) GOPATH=$(go env GOPATH)
-export GOCACHE GOMODCACHE GOPATH
-export HOME="$MOGU_E2E/home" MOGU_STATE_DIR="$MOGU_E2E/state"
-export PI_CODING_AGENT_DIR="$MOGU_E2E/agent" MOGU_TEST_DIR="$MOGU_E2E"
-unset MOGU_URL MOGU_TOKEN PI_BIN
+#!/usr/bin/env bash
+# Source in a dedicated bash (the caller's exported environment is sanitized).
+# . tests/e2e-env.sh; mogu_daemon_start; ...; mogu_daemon_stop
+# Never reuse an inherited state root, discovery record or daemon PID.
+MOGU_SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || return 1
+MOGU_E2E=$(mktemp -d /tmp/mogu-e2e.XXXXXX) || return 1
+# Preserve build caches, not agent homes, tokens, proxies or client endpoints.
+GOCACHE=$(go env GOCACHE) && GOMODCACHE=$(go env GOMODCACHE) || return 1
+while IFS= read -r _mogu_key; do
+	case $_mogu_key in
+	PATH|PWD|SHLVL|_|LANG|TERM|HOME|GOCACHE|GOMODCACHE|MOGU_SRC|MOGU_E2E|MOGU_CHROMIUM|PLAYWRIGHT_BROWSERS_PATH|PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD|MOGU_TEST_BRIDGE) ;;
+	*) unset "$_mogu_key" || return 1 ;;
+	esac
+done < <(compgen -e)
+unset _mogu_key _mogu_daemon_pid
+export MOGU_SRC MOGU_E2E GOCACHE GOMODCACHE
+export HOME="$MOGU_E2E/home" MOGU_STATE_DIR="$MOGU_E2E/state" GOPATH="$MOGU_E2E/go"
+export PI_CODING_AGENT_DIR="$MOGU_E2E/agent" MOGU_TEST_DIR="$MOGU_E2E" PI_BIN="$MOGU_SRC/tests/fake_rpc.py"
+export CODEX_HOME="$MOGU_E2E/codex" CLAUDE_CONFIG_DIR="$MOGU_E2E/claude"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+export XDG_RUNTIME_DIR="$MOGU_E2E/run" XDG_STATE_HOME="$HOME/.local/state"
+# Leave CODEX_HOME absent so Pi-only tests cannot auto-start a host codex.
+# Tests with a Codex fixture create its private directory explicitly.
+mkdir -m 700 -p "$MOGU_STATE_DIR" "$PI_CODING_AGENT_DIR" "$CLAUDE_CONFIG_DIR" \
+	"$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$MOGU_E2E/proj" || return 1
 
 mogu_daemon_start() {
-	(cd "$MOGU_E2E/proj" && nohup "$MOGU_SRC/bin/mogud" --listen 127.0.0.1:0 \
-		--pi "$MOGU_SRC/tests/fake_rpc.py" "$@" >"$MOGU_E2E/daemon.out" 2>"$MOGU_E2E/daemon.err" &)
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		[ -f "$MOGU_STATE_DIR/daemon.json" ] && return 0
-		sleep 0.2
+	[[ -z ${_mogu_daemon_pid:-} && ! -e $MOGU_STATE_DIR/daemon.json ]] || return 1
+	# Never forward arbitrary daemon flags (or `--` Pi arguments).
+	[[ $# == 0 || ( $# == 1 && $1 == --no-plan-usage ) ]] || return 1
+	python3 "$MOGU_SRC/tests/e2e-stop.py" --check || return 1
+	if [[ ! -e $MOGU_E2E/mogud ]]; then
+		cp "$MOGU_SRC/bin/mogud" "$MOGU_E2E/mogud" || return 1
+	fi
+	(cd "$MOGU_E2E/proj" && exec "$MOGU_E2E/mogud" --state-dir "$MOGU_STATE_DIR" --listen 127.0.0.1:0 \
+		--no-plan-usage --pi "$PI_BIN") >"$MOGU_E2E/daemon.out" 2>"$MOGU_E2E/daemon.err" &
+	_mogu_daemon_pid=$!
+	for _ in {1..50}; do
+		[[ -s $MOGU_STATE_DIR/daemon.json ]] && return 0
+		kill -0 "$_mogu_daemon_pid" 2>/dev/null || break
+		sleep 0.1
 	done
-	cat "$MOGU_E2E/daemon.err" >&2
+	mogu_daemon_stop
 	return 1
 }
 
 mogu_daemon_stop() {
-	[ -f "$MOGU_STATE_DIR/daemon.json" ] || return 0
-	kill -TERM "$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$MOGU_STATE_DIR/daemon.json")"
+	[[ -n ${_mogu_daemon_pid:-} ]] || return 0
+	# Pin the process before checking identity: PID reuse after a crash must
+	# never signal another daemon. Never take a PID from discovery metadata.
+	python3 "$MOGU_SRC/tests/e2e-stop.py" "$_mogu_daemon_pid" "$MOGU_E2E" "$BASHPID" || return 1
+	wait "$_mogu_daemon_pid" || :
+	unset _mogu_daemon_pid
 }

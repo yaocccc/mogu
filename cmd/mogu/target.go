@@ -27,11 +27,17 @@ func resolveTarget(address, token string) (client.Target, error) {
 	if address == "" {
 		return client.Discover("", "")
 	}
-	if !remoteTransportAllowed(address) {
-		return client.Target{}, errRemoteTransport
-	}
 	if token == "" {
 		token = os.Getenv(proto.EnvToken)
+	}
+	return remoteTarget(address, token)
+}
+
+// An empty credential here means only the saved pairing for this exact URL.
+// Never consult the environment or local discovery for a restored address.
+func remoteTarget(address, token string) (client.Target, error) {
+	if !remoteTransportAllowed(address) {
+		return client.Target{}, errRemoteTransport
 	}
 	if token == "" {
 		saved, err := config.SavedDaemonToken(address)
@@ -45,7 +51,7 @@ func resolveTarget(address, token string) (client.Target, error) {
 	if !strings.HasPrefix(token, proto.DeviceCredentialPrefix) || len(token) == len(proto.DeviceCredentialPrefix) {
 		return client.Target{}, errRemoteToken
 	}
-	return client.Discover(address, token)
+	return client.Target{URL: address, Token: token}, nil
 }
 
 // remoteTransportAllowed accepts wss://, and ws:// only to a literal

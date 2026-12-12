@@ -7,6 +7,7 @@
 //
 // Steps: wait:<ms>  text:<literal>  key:<enter|esc|tab|up|down|left|right|
 // pgup|pgdn|home|end|backspace|ctrl+x|alt+enter|alt+up|f2>  raw:<hex>  shot
+// shot-on:<text> (capture the first frame containing text, or fail after 8s)
 // shotbg (lists every run of cells with a non-default background, as
 // "row N cols A-B bg #rrggbb" — "none" means the screen is transparent)
 // move:<x>,<y> (pointer motion)  click:<x>,<y>  wheel:<up|down>,<x>,<y>
@@ -188,25 +189,38 @@ func main() {
 			mu.Lock()
 			fmt.Printf("pointer: %s (%d set)\n", pointerShape, pointerSets)
 			mu.Unlock()
-		case "shot":
-			shot++
-			mu.Lock()
-			fmt.Printf("===== shot %d =====\n", shot)
-			for y := 0; y < e.Height(); y++ {
-				var row strings.Builder
-				for x := 0; x < e.Width(); {
-					c := e.CellAt(x, y)
-					if c == nil || c.Width <= 0 {
-						row.WriteByte(' ')
-						x++
-						continue
+		case "shot", "shot-on":
+			deadline := time.Now().Add(8 * time.Second)
+			for {
+				mu.Lock()
+				var frame strings.Builder
+				for y := 0; y < e.Height(); y++ {
+					var row strings.Builder
+					for x := 0; x < e.Width(); {
+						c := e.CellAt(x, y)
+						if c == nil || c.Width <= 0 {
+							row.WriteByte(' ')
+							x++
+							continue
+						}
+						row.WriteString(c.Content)
+						x += c.Width
 					}
-					row.WriteString(c.Content)
-					x += c.Width
+					frame.WriteString(strings.TrimRight(row.String(), " "))
+					frame.WriteByte('\n')
 				}
-				fmt.Println(strings.TrimRight(row.String(), " "))
+				mu.Unlock()
+				if kind == "shot" || strings.Contains(frame.String(), arg) {
+					shot++
+					fmt.Printf("===== shot %d =====\n%s", shot, frame.String())
+					break
+				}
+				if time.Now().After(deadline) {
+					fmt.Fprintf(os.Stderr, "ptyshot: missing %q\n%s", arg, frame.String())
+					os.Exit(1)
+				}
+				time.Sleep(15 * time.Millisecond)
 			}
-			mu.Unlock()
 		default:
 			fmt.Fprintln(os.Stderr, "ptyshot: unknown step", step)
 			os.Exit(2)

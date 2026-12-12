@@ -24,23 +24,31 @@ type rule struct {
 	Reason string
 }
 
+var driverRule = rule{From: module + "/internal/daemon/driver/...", Deny: []string{module + "/internal/daemon/catalog", "modernc.org/sqlite"},
+	Reason: "the driver contract is independent of catalog storage"}
+
+var sqliteRule = rule{Deny: []string{"modernc.org/sqlite"}, Reason: "SQLite belongs to the catalog, not its peers or clients"}
+
 var rules = []rule{
-	{From: "github.com/yaocccc/mogu/cmd/mogu", Deny: []string{"github.com/yaocccc/mogu/internal/daemon"},
+	{From: "github.com/yaocccc/mogu/cmd/mogu", Deny: []string{"github.com/yaocccc/mogu/internal/daemon", "modernc.org/sqlite"},
 		Reason: "the TUI binary is a pure client of mogud"},
-	{From: "github.com/yaocccc/mogu/internal/tui/...", Deny: []string{"github.com/yaocccc/mogu/internal/daemon"},
+	{From: "github.com/yaocccc/mogu/internal/tui/...", Deny: []string{"github.com/yaocccc/mogu/internal/daemon", "modernc.org/sqlite"},
 		Reason: "the TUI talks to the daemon only through internal/client and internal/proto"},
 	{From: "github.com/yaocccc/mogu/cmd/mogud", Deny: []string{"github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/client", "charm.land/bubbletea"},
 		Reason: "the daemon binary contains no client or terminal UI code"},
 	{From: "github.com/yaocccc/mogu/internal/daemon/...", Deny: []string{"github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/client", "charm.land/bubbletea"},
 		Reason: "the daemon contains no client or terminal UI code"},
-	{From: "github.com/yaocccc/mogu/internal/client", Deny: []string{"github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/daemon", "charm.land/bubbletea"},
+	{From: "github.com/yaocccc/mogu/internal/client", Deny: []string{"modernc.org/sqlite", "github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/daemon", "charm.land/bubbletea"},
 		Reason: "the client library is UI-independent so web/mobile ports can mirror it"},
-	{From: "github.com/yaocccc/mogu/internal/view", Allow: []string{},
+	{From: "github.com/yaocccc/mogu/internal/view", Deny: []string{"modernc.org/sqlite"}, Allow: []string{},
 		Reason: "view is plain display data shared by every side"},
-	{From: "github.com/yaocccc/mogu/internal/proto", Allow: []string{"github.com/yaocccc/mogu/internal/view"},
+	{From: "github.com/yaocccc/mogu/internal/proto", Deny: []string{"modernc.org/sqlite"}, Allow: []string{"github.com/yaocccc/mogu/internal/view"},
 		Reason: "proto is the wire contract: data types over view only"},
 	{From: "github.com/yaocccc/mogu/internal/endpoint", Allow: []string{"github.com/yaocccc/mogu/internal/proto", "github.com/yaocccc/mogu/internal/view"},
 		Reason: "endpoint is shared by daemon and clients"},
+	driverRule,
+	{From: module + "/internal/daemon/handoff", Allow: []string{}, Deny: []string{"modernc.org/sqlite"},
+		Reason: "handoff selection and prefix verification are independent of adapters and storage"},
 	{From: "github.com/yaocccc/mogu/examples/...", Allow: []string{},
 		Reason: "examples show that a client needs only the protocol, not this module's packages"},
 }
@@ -147,6 +155,20 @@ func load(t *testing.T) (graph, []string) {
 
 func TestDependencyDirection(t *testing.T) {
 	g, pkgs := load(t)
+	for _, pkg := range pkgs {
+		if !covers(module+"/internal/daemon/catalog", pkg) && pkg != module+"/internal/daemon" && pkg != module+"/cmd/mogud" {
+			for _, v := range violations(g, pkg, sqliteRule) {
+				t.Errorf("%s must not depend on %s\n  rule: %s", pkg, v, sqliteRule.Reason)
+			}
+		}
+		// catalog is guarded as soon as its first package is added. Walk
+		// transitive edges too, so wrapping a native adapter isn't a bypass.
+		if neutralPackage(pkg) {
+			for _, v := range violations(g, pkg, neutralRule) {
+				t.Errorf("%s must not depend on %s\n  rule: %s", pkg, v, neutralRule.Reason)
+			}
+		}
+	}
 	for _, r := range rules {
 		var roots []string
 		for _, p := range pkgs {
@@ -162,6 +184,17 @@ func TestDependencyDirection(t *testing.T) {
 			for _, v := range violations(g, root, r) {
 				t.Errorf("%s must not depend on %s\n  rule: %s", root, v, r.Reason)
 			}
+		}
+	}
+}
+
+func TestDriverRejectsStorageThroughWrapper(t *testing.T) {
+	root := module + "/internal/daemon/driver/drivertest"
+	for _, dep := range []string{module + "/internal/daemon/catalog", "modernc.org/sqlite"} {
+		g := graph{root: {"wrapper"}, "wrapper": {dep}}
+		got := violations(g, root, driverRule)
+		if !matches(driverRule.From, root) || len(got) != 1 || !strings.HasSuffix(got[0], root+" -> wrapper -> "+dep) {
+			t.Errorf("driver closure should reject %s via wrapper; got %q", dep, got)
 		}
 	}
 }

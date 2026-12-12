@@ -10,10 +10,10 @@ import (
 func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "当前会话", Status: "input +2"}, {ID: "2", Name: "other", Status: "idle"}}
 	rows := sidebarSessionCards(sessions, 28, 5, workbenchAccent(testTheme()), "")
-	if len(rows) != 4 {
+	if len(rows) != 2 {
 		t.Fatalf("expected two complete cards, got %d rows", len(rows))
 	}
-	for i, want := range []string{"  1 waiting +2", "  当前会话", "  2 idle", "  other"} {
+	for i, want := range []string{"  ● 当前会话 +2", "  ○ other"} {
 		if got := ansi.Strip(rows[i]); got != want {
 			t.Fatalf("row %d: %q, want %q", i, got, want)
 		}
@@ -48,7 +48,7 @@ func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 	}
 }
 
-func TestTwoLineCardSharedHighlight(t *testing.T) {
+func TestCardFocus(t *testing.T) {
 	theme := testTheme()
 	for _, state := range []struct {
 		selected, hovered bool
@@ -60,7 +60,8 @@ func TestTwoLineCardSharedHighlight(t *testing.T) {
 			ProjectCard("Project", "/project", 24, state.selected, false, state.hovered, false, theme),
 		} {
 			for _, row := range rows {
-				if state.bg == "" && strings.Contains(row, "\x1b[48;") || state.bg != "" && !strings.HasPrefix(row, "\x1b[48;2;"+state.bg+"m") {
+				bg := state.bg
+				if bg == "" && strings.Contains(row, "\x1b[48;") || bg != "" && !strings.HasPrefix(row, "\x1b[48;2;"+bg+"m") {
 					t.Fatalf("card state %+v, row %q", state, row)
 				}
 			}
@@ -69,7 +70,7 @@ func TestTwoLineCardSharedHighlight(t *testing.T) {
 }
 
 func TestSidebarSessionCapacityAndWidth(t *testing.T) {
-	for _, tc := range []struct{ height, want int }{{0, 0}, {7, 0}, {8, 1}, {9, 1}, {10, 2}, {11, 2}, {36, 10}} { // one row for the footer
+	for _, tc := range []struct{ height, want int }{{0, 0}, {6, 0}, {7, 1}, {8, 2}, {9, 3}, {10, 4}, {11, 5}, {36, 10}} { // one row for the footer
 		if got := SidebarSessionCapacity(tc.height); got != tc.want {
 			t.Errorf("capacity(%d)=%d, want %d", tc.height, got, tc.want)
 		}
@@ -88,19 +89,17 @@ func TestSidebarSessionCapacityAndWidth(t *testing.T) {
 			}
 		}
 	}
-	if got := ansi.Strip(sidebarSessionCards(sessions, 28, 2, workbenchAccent(testTheme()), "")[0]); got != "  1 working +12" {
+	if got := ansi.Strip(sidebarSessionCards(sessions, 28, 2, workbenchAccent(testTheme()), "")[0]); got != "  ● 长名称 👩‍💻 session +12" {
 		t.Fatalf("unexpected working row: %q", got)
 	}
 }
 
 func TestSelectedSessionCard(t *testing.T) {
-	rows := sidebarSessionCards([]SessionRow{{ID: "2", Name: "Title", Status: "working", Selected: true}}, 14, 2, workbenchAccent(testTheme()), "")
-	for i, want := range []string{"▎ 2 working", "▎ Title"} {
-		if strings.TrimRight(ansi.Strip(rows[i]), " ") != want || !strings.HasPrefix(rows[i], "\x1b[48;2;57;64;66m") || !strings.HasSuffix(rows[i], "\x1b[49m") || !strings.Contains(rows[i], "\x1b[1m") || ansi.StringWidth(rows[i]) != 14 {
-			t.Fatalf("wrong selected row: %q", rows[i])
-		}
-	}
-	if !strings.Contains(rows[0], workbenchStyle("working", workbenchAccent(testTheme()), false)) {
-		t.Fatal("working must use the static purple label")
+	theme := testTheme()
+	rows := sidebarSessionCards([]SessionRow{{Project: "mogu", Name: "会话故障修复", Status: "idle", Selected: true}}, 26, 1, workbenchAccent(theme), "")
+	if len(rows) != 1 || strings.TrimRight(ansi.Strip(rows[0]), " ") != "▎ ○ mogu 会话故障修复" ||
+		!strings.HasPrefix(rows[0], cardBackground) || ansi.StringWidth(rows[0]) != 26 ||
+		!strings.Contains(rows[0], workbenchStyle("▎ ", workbenchAccent(theme), false)) {
+		t.Fatalf("wrong selected row: %q", rows)
 	}
 }

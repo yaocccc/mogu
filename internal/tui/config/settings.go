@@ -216,6 +216,40 @@ func MessageStyle() (string, error) {
 	return DefaultMessageStyle, fmt.Errorf("tui.json: messageStyle must be \"style1\", \"style2\" or \"style3\", not %q", *prefs.MessageStyle)
 }
 
+// RouteThinking returns only explicit choices, never automatic fallbacks.
+func RouteThinking() (map[string]string, error) {
+	path, err := prefsPath()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var prefs struct {
+		RouteThinking map[string]string `json:"routeThinking"`
+	}
+	if err := json.Unmarshal(data, &prefs); err != nil {
+		return nil, err
+	}
+	if prefs.RouteThinking == nil {
+		prefs.RouteThinking = map[string]string{}
+	}
+	return prefs.RouteThinking, nil
+}
+
+func SaveRouteThinking(key, level string) error {
+	levels, err := RouteThinking()
+	if err != nil {
+		return err
+	}
+	levels[key] = level
+	return savePref("routeThinking", levels)
+}
+
 // savePref replaces one top-level key of tui.json (case-insensitively, the
 // way encoding/json reads it) and writes the file atomically.
 func savePref(key string, value any) error {
@@ -236,6 +270,9 @@ func savePrefs(values map[string]any) error {
 	if err == nil {
 		if err = json.Unmarshal(data, &prefs); err != nil {
 			return fmt.Errorf("tui.json: %w", err)
+		}
+		if prefs == nil { // JSON null is not a preferences object
+			return errors.New("tui.json: expected an object")
 		}
 	}
 	for key, value := range values {

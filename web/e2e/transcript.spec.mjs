@@ -3,7 +3,7 @@
 // with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, send, serve, shot, authProtocols, pairCredential } from './helpers.mjs'
+import { env, launch, open, send, serve, shot, pairPage, authProtocols, pairCredential } from './helpers.mjs'
 
 let server
 let browser
@@ -41,6 +41,27 @@ class Wire {
         else p.resolve(f.result)
       }
     }
+    const features = ['logicalSessionsV1', 'modelRoutesV1']
+    const info = await this.call('daemon.info', {})
+    assert.ok(features.every(f => info.features?.includes(f)), 'sandbox must advertise routed writes')
+    const enabled = await this.call('client.enableFeatures', { features })
+    assert.ok(features.every(f => enabled.features.includes(f)))
+  }
+  async bind(session) {
+    const { meta } = await this.call('session.subscribe', { session, maxBytes: 64 * 1024 })
+    assert.ok(meta.logicalId && meta.selectedRoute, 'browser writer has no selected logical route')
+    this.target = { session, routeId: meta.selectedRoute, expectedSelectionVersion: meta.selectionVersion ?? 0 }
+  }
+  async submit(text, images) {
+    const operationId = crypto.randomUUID()
+    const op = await this.call('session.submit', { ...this.target, operationId, intent: 'next', text, images })
+    assert.equal(op.operationId, operationId)
+    // Don't fill the bounded next queue: a native ACK is not a terminal event.
+    await until(async () => {
+      const saved = await this.call('operations.get', { operationId })
+      assert.ok(['registered','queued','send_attempting','accepted','completed'].includes(saved.state), saved.state)
+      return saved.state === 'completed'
+    }, 10000, 'settlement of ' + operationId)
   }
   call(method, params) {
     const id = this.next++
@@ -70,7 +91,10 @@ test('transcript rendering, details, following and performance', async (t) => {
   const wire = new Wire()
   t.after(() => wire.close())
   await wire.connect()
-  const { context, page, errors } = await open(browser, server.base)
+  let chunks = 0
+  const { context, page, errors } = await open(browser, server.base, undefined, { onSocket(ws) {
+    ws.on('framesent', e => { if (JSON.parse(e.payload).method === 'session.itemChunk') chunks++ })
+  } })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.base })
   const metrics = {}
 
@@ -85,6 +109,7 @@ test('transcript rendering, details, following and performance', async (t) => {
     if (!handle) await page.waitForTimeout(100)
   }
   assert.ok(handle, 'no new session')
+  await wire.bind(handle)
 
   const transcript = page.getByTestId('transcript')
   // Thinking is folded; it opens on click.
@@ -145,6 +170,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.ok(!clip.includes('Copy') && !clip.includes('复制'), 'the button label was copied')
 
   // ---- a 300-line bash output ----
+  const beforeBig = chunks
   await send(page, '/mogu-big')
   const big = transcript.locator('[data-testid="tool-card"][data-tool="bash"]', { hasText: 'fixture-big-output' }).last()
   await big.locator('[data-testid="tool-status"]').waitFor({ timeout: 15000 })
@@ -153,10 +179,12 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.equal(await big.getAttribute('data-status'), 'done')
   assert.equal(await big.getAttribute('data-open'), 'false')
   assert.equal(await big.getByTestId('tool-body').count(), 0)
-  assert.match(await big.innerText(), /300 lines/)
+  assert.match(await big.innerText(), /BIG_LINE_1\b/)
+  assert.doesNotMatch(await big.innerText(), /BIG_LINE_300/)
   await page.getByText('bash fixture done').waitFor()
   await page.waitForTimeout(300)
   metrics.lightDesktop = await shot(page, 'transcript-desktop-light')
+  assert.equal(chunks, beforeBig, 'a visible folded tool must not request its output')
   // The details page shows the whole output.
   let t0 = Date.now()
   await big.getByTestId('tool-view').click()
@@ -164,6 +192,9 @@ test('transcript rendering, details, following and performance', async (t) => {
   await detail.waitFor()
   const detailText = await detail.innerText()
   metrics.detailOpenMs = Date.now() - t0
+  assert.ok(chunks > beforeBig, 'the detail page reads the full item')
+  const afterBig = chunks
+  assert.match(await big.innerText(), /300 lines/)
   assert.ok(detailText.startsWith('BIG_LINE_1\n') && detailText.trimEnd().endsWith('BIG_LINE_300'), 'details lost lines')
   metrics.detail = await shot(page, 'transcript-detail')
   await page.keyboard.press('Escape')
@@ -173,6 +204,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   await big.getByTestId('tool-toggle').click()
   await big.getByTestId('tool-body').getByText('BIG_LINE_300').waitFor()
   metrics.bigUnfoldMs = Date.now() - t0
+  assert.equal(chunks, afterBig, 'the card reuses the detail page read')
   const preview = await big.getByTestId('tool-body').innerText()
   assert.ok(!preview.includes('BIG_LINE_1\n') && /294 more lines/.test(preview), 'the preview is not short: ' + preview.slice(0, 200))
   await big.getByTestId('tool-toggle').click()
@@ -188,20 +220,23 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.equal(await transcript.locator('img[src="x"]').count(), 0)
   assert.equal(await transcript.locator('a[href^="javascript"]').count(), 0)
 
-  // ---- images: shown from data, opened large ----
-  await wire.call('session.prompt', { session: handle, text: 'IMAGE_MSG', images: [{ data: PNG, mimeType: 'image/png' }] })
-  const thumb = transcript.locator('[data-role="user"]', { hasText: 'IMAGE_MSG' }).getByTestId('image-thumb')
-  await thumb.waitFor({ timeout: 15000 })
-  assert.match((await thumb.locator('img').getAttribute('src')) ?? '', /^data:image\/png;base64,/)
-  await thumb.click()
-  await page.getByTestId('image-viewer').waitFor()
-  metrics.image = await shot(page, 'transcript-image')
-  await page.keyboard.press('Escape')
-  await page.getByTestId('image-viewer').waitFor({ state: 'hidden' })
+  // A failure to send/render an image still fails this suite, but must not
+  // prevent measuring the independent bulk-history and scrolling invariants.
+  await t.test('routed images are shown from data and can be opened large', async () => {
+    await wire.submit('IMAGE_MSG', [{ data: PNG, mimeType: 'image/png' }])
+    const thumb = transcript.locator('[data-role="user"]', { hasText: 'IMAGE_MSG' }).getByTestId('image-thumb')
+    await thumb.waitFor({ timeout: 15000 })
+    assert.match((await thumb.locator('img').getAttribute('src')) ?? '', /^data:image\/png;base64,/)
+    await thumb.click()
+    await page.getByTestId('image-viewer').waitFor()
+    metrics.image = await shot(page, 'transcript-image')
+    await page.keyboard.press('Escape')
+    await page.getByTestId('image-viewer').waitFor({ state: 'hidden' })
+  })
 
   // ---- 300+ messages ----
   t0 = Date.now()
-  for (let i = 1; i <= 150; i++) await wire.call('session.prompt', { session: handle, text: 'BULK_' + i })
+  for (let i = 1; i <= 150; i++) await wire.submit('BULK_' + i)
   metrics.bulkSendMs = Date.now() - t0
   // While following, the newest message is in view.
   await transcript.getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
@@ -223,7 +258,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   // The initial window excludes the oldest message. Reaching its top loads
   // another page while keeping the same text at the same screen position.
   assert.equal(await transcript.getByText('BULK_1', { exact: true }).count(), 0)
-  await transcript.getByTestId('history-older').waitFor()
+  await transcript.getByTestId('history-top').waitFor()
   const firstUser = transcript.locator('[data-role="user"]').first()
   const { anchorId, anchorY } = await transcript.evaluate(el => {
     el.scrollTop = 0
@@ -238,12 +273,15 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.ok(Math.abs((await atAnchor.boundingBox()).y - anchorY) < 5, 'history prepend moved the reading anchor')
   // Explicitly request the rest before measuring the full-list scroll. Its
   // scrollTop must not be compared across a still-in-flight prepend.
-  const older = transcript.getByTestId('history-older')
+  const older = transcript.getByTestId('history-top')
   async function loadRemaining() {
     for (let pages = 0; await older.count(); pages++) {
       assert.ok(pages < 20, 'history cursor did not finish')
       const oldFirst = await firstUser.getAttribute('data-id')
-      await older.click()
+      await transcript.evaluate(el => {
+        el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }))
+        el.scrollTop = 0
+      })
       await until(async () => !(await older.count()) || await firstUser.getAttribute('data-id') !== oldFirst, 5000, 'next earlier messages')
     }
   }
@@ -273,14 +311,24 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.ok(metrics.scroll.p95FrameMs < 100, 'scrolling stalls: ' + JSON.stringify(metrics.scroll))
 
   // ---- following: scrolling up stops it, "Latest" resumes ----
+  // Start with the same bounded window the daemon will publish on reset,
+  // rather than comparing scrollTop across eviction of multiple old pages.
+  await page.reload()
+  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
+  await transcript.getByText('BULK_150', { exact: true }).waitFor()
+  await page.waitForFunction(() => { const el = document.querySelector('[data-testid="transcript"]'); return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30 })
   await transcript.hover()
   await page.mouse.wheel(0, -600)
   await page.getByTestId('latest').waitFor()
-  const top = await transcript.evaluate((el) => el.scrollTop)
-  await wire.call('session.prompt', { session: handle, text: 'AFTER_SCROLL' })
+  const readLine = await transcript.evaluate(el => {
+    const top = el.getBoundingClientRect().top
+    const row = Array.from(el.querySelectorAll('[data-role="user"]')).find(n => n.getBoundingClientRect().top >= top && n.getBoundingClientRect().top < top + el.clientHeight)
+    return { id: row.dataset.id, y: row.getBoundingClientRect().top }
+  })
+  await wire.submit('AFTER_SCROLL')
   await page.waitForTimeout(800)
-  const still = await transcript.evaluate((el) => el.scrollTop)
-  assert.ok(Math.abs(still - top) < 4, `pulled to the end while reading (${top} → ${still})`)
+  const still = (await transcript.locator(`[data-role="user"][data-id=${JSON.stringify(readLine.id)}]`).boundingBox()).y
+  assert.ok(Math.abs(still - readLine.y) < 4, `reading line moved on new output (${readLine.y} → ${still})`)
   assert.ok(await page.getByTestId('latest').isVisible())
   await page.getByTestId('latest').click()
   await page.waitForFunction(() => {
@@ -324,17 +372,97 @@ test('transcript rendering, details, following and performance', async (t) => {
   // One oversized item must remain readable, without sending its body in
   // the initial window. Also exercise the real daemon's chunk byte offsets.
   const huge = 'chunk '.repeat(12000) + '最后一行'
-  await wire.call('session.prompt', { session: handle, text: huge })
+  await wire.submit(huge)
   const deferred = transcript.getByTestId('history-deferred').first()
   await deferred.waitFor()
   assert.equal(await transcript.locator('[data-role="user"]', { hasText: '最后一行' }).count(), 0)
-  await deferred.click()
+  await deferred.scrollIntoViewIfNeeded()
   await transcript.locator('[data-role="user"]', { hasText: '最后一行' }).waitFor()
 
   assert.deepEqual(errors, [])
   console.log('transcript metrics', JSON.stringify(metrics))
   wire.close()
   await context.close()
+})
+
+// Keep wire timing deterministic while exercising the actual scroll container,
+// lazy wrappers, byte decoder and Vue DOM replacement.
+test('nearby history reads are serial, anchored and retry only on request', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 760 }, locale: 'en-US' })
+  try {
+    const reads = []
+    const inputs = [20, 21].map(i => ({ id: 'big-' + i, role: 'user', text: 'expanded line\n'.repeat(60) }))
+    const bytes = inputs.map(item => Buffer.from(JSON.stringify(item)))
+    let armed = false
+    await context.routeWebSocket(/\/ws/, ws => {
+      const upstream = ws.connectToServer()
+      ws.onMessage(m => {
+        const f = JSON.parse(String(m))
+        if (armed && f.method === 'session.itemChunk') {
+          const { index, revision } = f.params
+          const b = bytes[index - 20]
+          reads.push({ index, answer: ok => ws.send(JSON.stringify(ok
+            ? { id: f.id, result: { revision, data: b.toString('base64'), next: b.length, done: true } }
+            : { id: f.id, error: { code: 'unavailable', message: 'fixture failure' } })) })
+        } else upstream.send(m)
+      })
+      upstream.onMessage(m => {
+        const f = JSON.parse(String(m))
+        if (armed && f.result?.meta && Array.isArray(f.result.items)) {
+          f.result.itemBase = 0
+          f.result.items = Array.from({ length: 100 }, (_, i) => [20, 21].includes(i)
+            ? { id: inputs[i - 20].id, role: 'user', deferredBytes: bytes[i - 20].length }
+            : { id: 'anchor-' + i, role: 'user', text: 'Reading line ' + i })
+          ws.send(JSON.stringify(f))
+        } else ws.send(m)
+      })
+    })
+    const page = await context.newPage()
+    await pairPage(page, server.base)
+    await send(page, 'Viewport history fixture')
+    await page.getByText('Fixture prompt completed').first().waitFor()
+    await page.waitForTimeout(500)
+    armed = true
+    await page.reload()
+    await page.getByTestId('history-row').first().getByTestId('session-entry').click()
+    const transcript = page.getByTestId('transcript')
+    await transcript.getByText('Reading line 99').waitFor()
+    await page.waitForTimeout(750)
+    assert.deepEqual(reads, [], 'offscreen stubs were fetched')
+    const anchor = transcript.locator('[data-id="anchor-22"]')
+    const align = async (el, offset) => {
+      const root = el.closest('[data-testid="transcript"]')
+      root.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true }))
+      root.scrollTop += el.getBoundingClientRect().top - root.getBoundingClientRect().top - offset
+    }
+    await anchor.evaluate(align, 180)
+    await until(() => reads.length === 1, 5000, 'first visible stub')
+    assert.equal(reads[0].index, 21, 'nearest to viewport center first')
+    await shot(page, 'transcript-history-skeleton')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.waitForTimeout(250)
+    await shot(page, 'transcript-history-skeleton-dark')
+    await anchor.evaluate(align, -2)
+    await page.waitForTimeout(500)
+    assert.equal(reads.length, 1, 'parallel chunk requests')
+    const y = (await anchor.boundingBox()).y
+    reads[0].answer(true)
+    await transcript.locator('[data-role="user"][data-id="big-21"]').waitFor({ state: 'attached' })
+    await page.waitForTimeout(120)
+    assert.ok(Math.abs((await anchor.boundingBox()).y - y) < 4, 'chunk replacement moved the reading line')
+    await transcript.locator('[data-history-index="20"]').evaluate(align, 100)
+    await until(() => reads.length === 2, 5000, 'second nearby stub')
+    assert.equal(reads[1].index, 20)
+    reads[1].answer(false)
+    const retry = transcript.getByRole('button', { name: 'Retry loading message' })
+    await retry.waitFor()
+    await page.waitForTimeout(750)
+    assert.equal(reads.length, 2, 'failed stub retried without a click')
+    await retry.click()
+    await until(() => reads.length === 3, 5000, 'explicit retry')
+    reads[2].answer(true)
+    await transcript.getByTestId('history-deferred').waitFor({ state: 'detached' })
+  } finally { await context.close() }
 })
 
 /** columns returns the edges of the message column and of the composer box. */

@@ -3,6 +3,7 @@ import { tokenBadge } from '@/lib/format'
 import { computed, provide } from 'vue'
 import type { Item } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
+import { toolContent } from '@/stores/sessionHistory'
 import { resolveToolCard } from '@/ext'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
@@ -19,6 +20,7 @@ import { TOOL_FOLD_KEY, useAutoOpen, type ToolFold } from './autofold'
  * open anything by themselves.
  */
 const props = defineProps<{ id: string; items: Item[]; tab: Tab | null; session: string; readonly: boolean }>()
+const cards = computed(() => props.items.map(toolContent))
 const state = computed(() => groupState(props.items))
 const counts = computed(() => toolCounts(props.items))
 
@@ -45,7 +47,7 @@ provide(TOOL_FOLD_KEY, fold)
 <template>
   <div class="my-2" data-testid="tool-group" :data-count="items.length">
     <template v-if="items.length === 1">
-      <component :is="resolveToolCard(items[0])?.card" v-if="resolveToolCard(items[0])" :item="items[0]" :tab="tab" :session="session" :readonly="readonly" />
+      <component :is="resolveToolCard(cards[0])?.card" v-if="resolveToolCard(cards[0])" :item="cards[0]" :tab="tab" :session="session" :readonly="readonly" />
       <div v-else class="rounded-card border border-line px-3 py-2 font-mono text-meta text-muted">{{ items[0].toolName }}</div>
     </template>
     <template v-else>
@@ -75,7 +77,7 @@ provide(TOOL_FOLD_KEY, fold)
         </span>
       </button>
       <div v-if="open" class="mt-1.5 ml-2 space-y-1.5 border-l border-line pl-3" data-testid="tool-group-body">
-        <template v-for="it in items" :key="it.id">
+        <template v-for="it in cards" :key="it.id">
           <component :is="resolveToolCard(it)?.card" v-if="resolveToolCard(it)" :item="it" :tab="tab" :session="session" :readonly="readonly" />
           <div v-else class="rounded-card border border-line px-3 py-2 font-mono text-meta text-muted">{{ it.toolName }}</div>
         </template>

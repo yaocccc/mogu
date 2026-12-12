@@ -103,6 +103,7 @@ func (m *Model) freshScope(local bool, url string) {
 // Version counters stay monotonic so no late reply matches.
 func (m *Model) resetDaemonViews() {
 	m.running, m.dirs, m.usage = nil, nil, nil
+	m.openedLive = false
 	m.git = gitState{version: m.git.version}
 	m.usageHover = usageHoverState{seq: m.usageHover.seq}
 	m.fast, m.fastSetting = proto.FastState{}, false

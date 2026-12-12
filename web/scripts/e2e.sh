@@ -21,41 +21,38 @@ export MOGU_TEST_BRIDGE="${MOGU_TEST_BRIDGE:-worker}"
 
 # shellcheck source=../../tests/e2e-env.sh
 . "$ROOT/tests/e2e-env.sh"
+[[ $HOME == /tmp/mogu-e2e.* && $CODEX_HOME == "$MOGU_E2E/codex" ]]
 echo "e2e sandbox: $MOGU_E2E"
+# The ordinary Pi fixture and the handoff fixture expose different native models.
+printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000,"input":["text","image"]},{"id":"fixture-second","contextWindow":200000,"input":["text","image"]}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
+run_routes_after=false
+if [[ $# == 0 ]]; then run_routes_after=true; fi
+if [[ ${1:-} == --routes || ${1:-} == *e2e/multi-backend.spec.mjs ]]; then
+  [[ $# == 1 ]] || { echo 'Run the multi-backend suite in its own sandbox.' >&2; exit 2; }
+  set -- "$WEB/e2e/multi-backend.spec.mjs"
+  mkdir -m 700 "$CODEX_HOME"
+  export PI_BIN="$MOGU_SRC/internal/daemon/testdata/handoff_pi.py"
+  printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"}],"defaultBackend":"cx"}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
+  chmod 600 "$MOGU_STATE_DIR/mogud.json"
+fi
 
 (cd "$ROOT" && go build -o "$MOGU_E2E/mogud" ./cmd/mogud)
 (cd "$WEB" && "$NODE_BIN" node_modules/vite/bin/vite.js build --outDir "$MOGU_E2E/dist" --emptyOutDir --logLevel warn)
 
-daemon=""
 cleanup() {
-	if [ -n "$daemon" ] && kill -0 "$daemon" 2>/dev/null; then
-		kill -TERM "$daemon" 2>/dev/null || true
-		wait "$daemon" 2>/dev/null || true
+	local status=$?
+	trap - EXIT
+	mogu_daemon_stop || status=1
+	if [[ -s $MOGU_E2E/restarted.pid ]]; then
+		python3 "$ROOT/tests/e2e-stop.py" "$(<"$MOGU_E2E/restarted.pid")" "$MOGU_E2E" - || status=1
 	fi
-	# A spec may restart the sandbox daemon (journey.spec.mjs): stop that one too.
-	local pid
-	pid=$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$MOGU_STATE_DIR/daemon.json" 2>/dev/null || true)
-	if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && grep -q "$MOGU_E2E/mogud" "/proc/$pid/cmdline" 2>/dev/null; then
-		kill -TERM "$pid" 2>/dev/null || true
-		for _ in $(seq 1 50); do
-			kill -0 "$pid" 2>/dev/null || break
-			sleep 0.1
-		done
-	fi
+	exit "$status"
 }
-trap cleanup EXIT INT TERM
-
-(cd "$MOGU_E2E/proj" && exec "$MOGU_E2E/mogud" --listen 127.0.0.1:0 --pi "$ROOT/tests/fake_rpc.py" --no-plan-usage) \
-	>"$MOGU_E2E/daemon.out" 2>"$MOGU_E2E/daemon.err" &
-daemon=$!
-for _ in $(seq 1 50); do
-	[ -s "$MOGU_STATE_DIR/daemon.json" ] && break
-	sleep 0.1
-done
-if [ ! -s "$MOGU_STATE_DIR/daemon.json" ]; then
-	cat "$MOGU_E2E/daemon.err" >&2
-	exit 1
-fi
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mogu_daemon_start
+daemon=$_mogu_daemon_pid
 
 MOGU_URL=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).url)' "$MOGU_STATE_DIR/daemon.json")
 MOGU_TOKEN=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).token)' "$MOGU_STATE_DIR/daemon.json")
@@ -68,9 +65,12 @@ if [ $# -gt 0 ]; then
 	files=("$@")
 else
 	files=()
-	for f in "$WEB"/e2e/*.spec.mjs; do files+=("$f"); done
+	for f in "$WEB"/e2e/*.spec.mjs; do
+		[[ $f == "$WEB/e2e/multi-backend.spec.mjs" ]] || files+=("$f")
+	done
 fi
 status=0
 "$NODE_BIN" --test --test-concurrency=1 "${files[@]}" || status=$?
 echo "screenshots: $SHOT_DIR"
+if $run_routes_after; then bash "$WEB/scripts/e2e.sh" --routes || status=$?; fi
 exit $status

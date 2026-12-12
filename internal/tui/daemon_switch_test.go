@@ -89,6 +89,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	rev := a.snapshot.Revision
 
 	dB, urlB := newFakeDaemon(t)
+	dB.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
 	dB.on(proto.MethodProjectsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.ProjectsResult{Projects: []proto.Project{{Name: "bee", Cwd: "/b", LastUsed: 1}}}, nil
 	})
@@ -100,6 +101,9 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	keyB := config.DaemonAliasKey(urlB, false)
 
 	drain(t, m, chooseKey(t, m, keyB))
+	if got, err := config.LastDaemon(); err != nil || got != keyB {
+		t.Fatalf("successful switch not remembered: %q %v", got, err)
+	}
 	if m.daemonKey() != keyB || m.conn == nil || m.conn == connA || connA.Err() == nil {
 		t.Fatalf("not switched: key %q conn %v old err %v", m.daemonKey(), m.conn, connA.Err())
 	}
@@ -173,8 +177,14 @@ func TestDaemonSwitchFailureAndBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	keyB := config.DaemonAliasKey(urlB, false)
+	if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
+		t.Fatal(err)
+	}
 	cmd := chooseKey(t, m, keyB)
 	retry := m.update(cmd()) // the immediate dial fails
+	if got, err := config.LastDaemon(); err != nil || got != keyA {
+		t.Fatalf("failed switch replaced last daemon: %q %v", got, err)
+	}
 	if retry == nil || m.conn != nil || !m.link.switching || !strings.Contains(m.toast.text, "Cannot connect") {
 		t.Fatalf("failure not reported: conn %v link %+v toast %q", m.conn, m.link, m.toast.text)
 	}
@@ -331,6 +341,9 @@ func TestDaemonSwitchLocal(t *testing.T) {
 	drain(t, m, chooseKey(t, m, config.LocalDaemonAliasKey))
 	if len(targets) != 1 || !targets[0].Local || targets[0].Token != "" || m.daemonKey() != config.LocalDaemonAliasKey || m.launchCwd != "/home/u/work" {
 		t.Fatalf("targets %+v key %q launch %q", targets, m.daemonKey(), m.launchCwd)
+	}
+	if got, err := config.LastDaemon(); err != nil || got != config.LocalDaemonAliasKey {
+		t.Fatalf("local discovery not remembered: %q %v", got, err)
 	}
 	expect(t, dL, proto.MethodSessionsLive, nil)
 	noRequest(t, dA)

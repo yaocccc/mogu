@@ -34,6 +34,9 @@ func toolActivityGroup(items []view.Item, opts Options) string {
 }
 
 func toolActivityDefaultExpanded(item view.Item, tools ...*ToolViews) bool {
+	if item.ToolSummary {
+		return false // activity alone must never request details
+	}
 	switch visualName(item.ToolName) {
 	case "write", "edit":
 		return true

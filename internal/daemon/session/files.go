@@ -339,6 +339,15 @@ func listSessions(dir, cwd string, previous, next map[string]cachedSummary) ([]S
 	return result, nil
 }
 
+// ReadFileSummary scans one already opened native file, not its directory.
+func ReadFileSummary(f *os.File, path, cwd string, opened os.FileInfo) (Summary, error) {
+	v, e := readSessionSummary(f, path, cwd, opened, cachedSummary{})
+	if e == nil {
+		e = checkSessionFileVersion(path, opened)
+	}
+	return v, e
+}
+
 func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo, cached cachedSummary) (Summary, error) {
 	if cached.info != nil && (cwd == "" || filepath.Clean(cached.summary.Cwd) == cwd) &&
 		sameSessionFileVersion(cached.info, opened) && checkSessionFileVersion(path, opened) == nil {

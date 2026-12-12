@@ -81,7 +81,6 @@ export interface WorkerTask {
 export interface WorkerView {
   tasks: WorkerTask[]
   status: string
-  batch: string
   /** Snapshot time (ms) that freezes durations of saved batches; 0 = live. */
   now: number
   errors: string[]
@@ -134,7 +133,6 @@ export function workerView(item: Item): WorkerView {
   const v: WorkerView = {
     tasks: [],
     status: str(details, 'status'),
-    batch: first(str(details, 'batchId'), str(args, 'batchId')),
     now: 0,
     errors: [],
     authoritative: str(details, 'kind') === 'worker-ui',
@@ -158,7 +156,6 @@ export function workerView(item: Item): WorkerView {
   const root = parse(item.text)
   v.result = root
   v.status = first(v.status, str(root, 'status'))
-  v.batch = first(v.batch, str(root, 'batchId'))
   if (!root) v.text = item.text ?? ''
   let inputs = arr(args?.tasks)
   if (!inputs.length && obj(args?.task)) inputs = [args!.task]

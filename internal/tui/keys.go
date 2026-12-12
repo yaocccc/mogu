@@ -29,6 +29,7 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "app.clipboard.pasteImage", text{"Paste from the system clipboard: images attach as [imageN] (delete the marker to drop one), copied files become images or @path references, text is inserted", "从系统剪贴板粘贴：图片以 [imageN] 附加（删除标记即移除），复制的文件转为图片或 @路径 引用，文本直接插入"}},
 	{text{"Input", "输入"}, "tui.input.copy", text{"With a mouse selection: copy it again (before clearing or quitting)", "有鼠标选区时：再次复制（优先于清空或退出）"}},
 	{text{"Input", "输入"}, "app.message.copy", text{"With a mouse selection: copy it again", "有鼠标选区时：再次复制"}},
+	{text{"Input", "输入"}, "mogu.session.pending", text{"Check an unresolved receipt or resume a paused queue", "核对未决回执或继续暂停的队列"}},
 	{text{"Input", "输入"}, "app.message.dequeue", text{"Move queued messages back into the input", "取回排队消息到输入框"}},
 	{text{"Input", "输入"}, "tui.select.up", text{"Recall sent messages when the input is empty", "输入为空时回溯已发送消息"}},
 	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
@@ -77,7 +78,10 @@ func (m *Model) helpText() string {
 		fmt.Fprintf(&b, "  %-16s %s\n", strings.Join(m.opts.Keys.Keys(k.action), " / "), m.say(k.help))
 	}
 	b.WriteString(m.tr("\n[Slash commands]\n", "\n【斜杠命令】\n"))
-	for _, c := range builtins {
+	for _, c := range allBuiltins {
+		if !m.routes && routeOnlyCommand(c.name) {
+			continue
+		}
 		fmt.Fprintf(&b, "  /%-16s %s\n", strings.TrimSpace(c.name+" "+m.say(c.args)), m.say(c.help))
 	}
 	b.WriteString(m.tr("\nOther /commands (extensions, prompt templates, skills) go to Pi unchanged; drafts and sessions that are not running complete built-in commands only.\n"+
@@ -97,11 +101,6 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	ch := config.KeyChord(k)
 	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
 	if p := m.top(); p != nil {
-		// Switching sessions leaves a pending extension dialog unanswered; it
-		// pops up again when its session is focused.
-		if p.dialog != "" && (match("app.session.previous") || match("app.session.next")) {
-			return m.cycle(map[bool]int{true: -1, false: 1}[match("app.session.previous")])
-		}
 		return m.popupKey(p, k)
 	}
 	if m.form != nil {
@@ -116,7 +115,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	t := m.current()
 	// The model panel takes its keys first (pi-goui keys.go); others type.
-	if cmd, ok := m.footerKey(t, match, k.Code == tea.KeyEscape); ok {
+	if cmd, ok := m.footerKey(t, match, ch, k.Code == tea.KeyEscape); ok {
 		return cmd
 	}
 	// Esc leaves the tool inspector (a nested page first) before any other
@@ -149,6 +148,27 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	// Only the details are visible: never edit or send the hidden draft.
 	if m.inspectorBlocksKey(k, match) {
 		return nil
+	}
+	if t.canAnswer() && m.height >= 8 {
+		if ch == "f6" {
+			if t.askFocus {
+				t.askFocus = false
+			} else {
+				t.focusAsk()
+			}
+			return nil
+		}
+		if t.askFocus {
+			if ch == "tab" {
+				t.askFocus = false
+				return nil
+			}
+			return m.popupKey(t.ask, k)
+		}
+		if t.editor.Value() == "" && match("tui.input.submit") {
+			t.focusAsk()
+			return nil
+		}
 	}
 	if cmd, ok := m.completionKey(t, ch); ok {
 		return cmd
@@ -191,7 +211,12 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			return m.abort()
 		}
 		return nil
+	case match("mogu.session.pending") && m.pendingAction(t) != "":
+		return m.runPendingAction(t)
 	case match("app.message.dequeue") && t.ready && t.session != "":
+		if m.routes && (t.hasQueuedNext() || t.meta().File == "") {
+			return m.routeCommand(t, "cancel-next", "")
+		}
 		return m.call(request{method: proto.MethodSessionDequeue, session: t.session}, proto.SessionRef{Session: t.session})
 	case match("app.model.cycleForward"):
 		return m.requestModels(1)
@@ -276,7 +301,11 @@ func (m *Model) paste(content string) tea.Cmd {
 	if m.top() == nil && m.picker != nil {
 		return nil
 	}
-	if p := m.top(); p != nil {
+	p := m.top()
+	if t := m.cur; p == nil && !m.sideFocus && !m.inspectorFullscreen() && t.canAnswer() && t.askFocus {
+		p = t.ask
+	}
+	if p != nil {
 		if p.hasEdit {
 			before := p.edit.Value()
 			cmd := p.edit.Update("", tea.PasteMsg{Content: content})
@@ -299,11 +328,11 @@ func (m *Model) scroll(delta int) {
 	t := m.current()
 	if m.showDashboard(t) {
 		// The dashboard scrolls on its own; clamped when drawn.
-		t.dashOffset = max(0, min(t.dashOffset+delta, m.dash.doc.LineCount()-m.lay.bodyHeight))
+		t.dashOffset = max(0, min(t.dashOffset+delta, m.dash.doc.LineCount()-max(0, m.lay.bodyHeight-t.askHeight)))
 		return
 	}
 	t.noteScroll()
-	last := max(0, t.doc.LineCount()-m.lay.bodyHeight)
+	last := max(0, t.transcriptLines()-m.lay.bodyHeight)
 	if t.follow {
 		t.offset = last
 	}
@@ -313,6 +342,9 @@ func (m *Model) scroll(delta int) {
 	}
 	t.offset = max(0, min(limit, t.offset+delta))
 	t.follow = t.offset == last
+	if !t.follow {
+		t.askFocus = false
+	}
 }
 
 // send submits the draft. The editor clears at once and a local echo shows
@@ -327,9 +359,10 @@ func (m *Model) send(follow bool) tea.Cmd {
 		return nil
 	}
 	if cmd, ok := m.slash(text); ok {
-		t.editor.SetValue("")
-		t.clearImages()
-		t.comp = completion{}
+		// A recovery command can populate the editor with its own images.
+		if t.editor.Value() == "" {
+			t.clearImages()
+		}
 		return cmd
 	}
 	meta := t.meta()
@@ -337,17 +370,23 @@ func (m *Model) send(follow bool) tea.Cmd {
 	case m.conn == nil:
 		m.warn(m.tr("Not connected to the daemon · draft kept", "未连接 daemon · 草稿已保留"))
 		return nil
+	case !m.routes && (t.draftRoute != "" || t.creationID != "" || len(t.operations) > 0 || len(t.unsent) > 0):
+		m.warn(m.tr("Routes unavailable · reselect the model or start a new draft; input kept", "路由不可用 · 请重新选择模型或新建草稿；输入已保留"))
+		return nil
 	case t.pasting > 0:
 		m.warn(m.tr("Reading the clipboard, send again in a moment", "正在读取剪贴板，请稍后再发送"))
 		return nil
-	case t.sending || t.creating:
+	case m.negotiating || t.sending || t.creating:
 		m.warn(m.tr("The previous message is still being sent", "上一条消息仍在发送中"))
 		return nil
-	case t.session == "" && (t.opening || t.file != ""):
+	case t.session == "" && (t.opening || t.file != "" || t.logicalID != ""):
 		m.warn(m.tr("Opening the session, please wait", "正在打开会话，请稍候"))
 		return nil
 	case t.session != "" && !t.ready:
 		m.warn(m.tr("Syncing the session, please wait", "正在同步会话，请稍候"))
+		return nil
+	case meta.ReadOnly && m.canSelectUnbound(t):
+		m.warn(m.tr("Select a route in /model before the first send · draft kept", "首发前请先在 /model 选择路由 · 草稿已保留"))
 		return nil
 	case meta.ReadOnly:
 		m.warn(fmt.Sprintf(m.tr("Read-only: %s is writing this session; cannot send", "只读：会话正被 %s 写入，不能发送"), line(meta.Owner)))
@@ -367,6 +406,17 @@ func (m *Model) send(follow bool) tea.Cmd {
 		m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
 		return nil
 	}
+	if m.routes && !m.checkRouteSend(t, images) {
+		return nil
+	}
+	intent := ""
+	if m.routes && t.session != "" && meta.SelectedRoute != "" {
+		intent = routedIntent(t, follow)
+		if intent == "" {
+			m.warn(m.tr("Requested input intent unavailable · draft kept", "当前不支持此输入意图 · 草稿已保留"))
+			return nil
+		}
+	}
 	t.sending = true
 	t.echo = &echo{text: text, draft: draft, base: t.userCount(text), images: images}
 	t.editor.SetValue("")
@@ -377,6 +427,18 @@ func (m *Model) send(follow bool) tea.Cmd {
 	t.dirty = true
 	if t.session == "" {
 		return m.create(t, draft)
+	}
+	if m.routes {
+		if meta.SelectedRoute == "" {
+			r, level := m.selectedRoute(t)
+			v := meta.SelectionVersion
+			return m.call(request{method: proto.MethodSessionSelectRoute, tab: t.id, session: t.session, action: "bind-first", model: r.RouteID, draft: draft, input: &params}, proto.SelectRouteParams{Session: t.session, RouteID: r.RouteID, Thinking: level, ExpectedSelectionVersion: &v})
+		}
+		if intent == "next" && meta.Busy {
+			m.notice(m.tr("Submitting for the next turn · frozen route: ", "正在提交下轮输入 · 冻结路由：") + m.routeLabel(t, meta.SelectedRoute))
+		}
+		s := m.submitStep(t, meta.SelectedRoute, meta.SelectionVersion, intent, text, draft, images)
+		return m.call(s.r, s.p)
 	}
 	prompt := step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: draft}, params}
 	steps := m.stagedSteps(t)

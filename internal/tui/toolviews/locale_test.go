@@ -36,17 +36,17 @@ func questionItem() view.Item {
 }
 
 // The cards switch between English and Chinese copy; the tool data shown in
-// them (titles, objectives, conclusions, batch IDs, options) never changes.
+// them (titles, modes, options) never changes.
 func TestCardsFollowThemeLanguage(t *testing.T) {
-	data := []string{"batch-7f3a", "Inspect the parser", "Fix the lexer", "LEXER_FIXED_CONCLUSION", "read parser.go", "bash go test ./parser", "Pick one"}
+	data := []string{"Inspect the parser", "Fix the lexer", "Pick one"}
 	en := renderIn(i18n.English, runningWorker(), questionItem())
 	zh := renderIn(i18n.Chinese, runningWorker(), questionItem())
-	for _, want := range append([]string{"worker · 2 tasks · running · batch-7f3a", "4 turns", "≡ Activity", "(running…)", "Pick one (multiple choice)", "Waiting for answer"}, data...) {
+	for _, want := range append([]string{"worker · 1 scout, 1 executor · running", "4 turns", "Pick one (multiple choice)", "Waiting for answer"}, data...) {
 		if !strings.Contains(en, want) {
 			t.Fatalf("English card lacks %q:\n%s", want, en)
 		}
 	}
-	for _, want := range append([]string{"worker · 2 个任务 · 运行中 · batch-7f3a", "4 轮", "≡ 活动", "(运行中…)", "Pick one（多选）", "等待回答"}, data...) {
+	for _, want := range append([]string{"worker · 1 scout, 1 executor · 运行中", "4 轮", "Pick one（多选）", "等待回答"}, data...) {
 		if !strings.Contains(zh, want) {
 			t.Fatalf("Chinese card lacks %q:\n%s", want, zh)
 		}

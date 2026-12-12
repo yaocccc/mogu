@@ -9,14 +9,19 @@ import (
 
 type SessionLease struct{}
 
-func (*SessionLease) pendingFinish() bool { return false }
-func (*SessionLease) Released() bool      { return true }
+func (*SessionLease) pendingFinish() bool       { return false }
+func (*SessionLease) CheckIdentity() error      { return errors.New("session claim unsupported") }
+func (l *SessionLease) CloseObservation() error { return l.Close() }
+func (*SessionLease) Released() bool            { return true }
 
 func ProbeSession(agentDir, path string) (SessionStatus, error) {
 	if path == "" {
 		return SessionStatus{}, nil
 	}
 	return SessionStatus{}, errors.New("persistent sessions require Unix file locking on this platform")
+}
+func AcquireSessionObservation(agentDir, path string) (*SessionLease, error) {
+	return AcquireSession(agentDir, path)
 }
 func AcquireSession(agentDir, path string) (*SessionLease, error) {
 	return nil, errors.New("persistent sessions require Unix file locking on this platform")

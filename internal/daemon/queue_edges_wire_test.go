@@ -1,0 +1,423 @@
+//go:build linux
+
+package daemon_test
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// Both native peers are subprocesses. Their command journals and native
+// session files are independent of Mogu's operation ledger and projections.
+type edgeFixture struct {
+	fixture
+	pi, cx, cxHome string
+	w              *wire
+	cfg            daemon.Config
+	stop           func()
+}
+
+func queueEdgeFixture(t *testing.T) edgeFixture {
+	t.Helper()
+	root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	home, agent, cx := filepath.Join(root, "home"), filepath.Join(root, "agent"), filepath.Join(root, "cx")
+	for _, p := range []string{home, agent, cx} {
+		if e = os.Mkdir(p, 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", cx)
+	t.Setenv("MOGU_TEST_DIR", root)
+	t.Setenv("PI_CODING_AGENT_DIR", agent)
+	bin, e := filepath.Abs("testdata/queue_edge_peer.py")
+	if e != nil {
+		t.Fatal(e)
+	}
+	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
+	cfg := daemon.Config{
+		Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, AgentDir: agent, NoPlanUsage: true, DefaultBackend: "pi",
+		BackendConfigs: []daemon.BackendConfig{
+			{ID: "pi", Driver: "pi", Enabled: true, Root: agent, Bin: bin},
+			{ID: "cx", Driver: "codex", Enabled: true, Root: cx, Bin: bin},
+		},
+	}
+	f, stop := recoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
+	var pv proto.ModelsPreviewResult
+	w.call("models.preview", proto.ModelsPreviewParams{Cwd: root}, &pv)
+	ef := edgeFixture{fixture: f, cxHome: cx, w: w, cfg: cfg, stop: stop}
+	for _, r := range pv.Routes {
+		switch r.Model {
+		case "fixture-model":
+			ef.pi = r.RouteID
+		case "codex-fixture":
+			ef.cx = r.RouteID
+		}
+	}
+	if ef.pi == "" || ef.cx == "" {
+		t.Fatal(pv.Routes)
+	}
+	return ef
+}
+func (e edgeFixture) pick(h, r string, v uint64) uint64 {
+	var res proto.SelectionResult
+	e.w.call("session.selectRoute", proto.SelectRouteParams{Session: h, RouteID: r, ExpectedSelectionVersion: &v}, &res)
+	return res.SelectionVersion
+}
+func (e edgeFixture) submit(h, r, id, text string, v uint64, want string) {
+	e.w.t.Helper()
+	var op proto.OperationStatus
+	e.w.call("session.submit", proto.SubmitParams{Session: h, RouteID: r, ExpectedSelectionVersion: &v, OperationID: id, Text: text, Intent: "next"}, &op)
+	if op.State != want || op.RouteID != r {
+		e.w.t.Fatal(id, op)
+	}
+}
+func (e edgeFixture) op(id string) proto.OperationStatus {
+	var op proto.OperationStatus
+	e.w.call("operations.get", proto.OperationRef{OperationID: id}, &op)
+	return op
+}
+func (e edgeFixture) await(t *testing.T, id, state string) proto.OperationStatus {
+	t.Helper()
+	var op proto.OperationStatus
+	waitFor(t, 5*time.Second, id+" "+state, func() bool {
+		op = e.op(id)
+		if op.State == "failed" && state != "failed" || op.State == "completed" && state == "failed" {
+			t.Fatal(id, op)
+		}
+		return op.State == state
+	})
+	return op
+}
+func edgeRows(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		var r map[string]any
+		if err = json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, r)
+	}
+	return rows
+}
+func (e edgeFixture) piCalls(t *testing.T) (pid int, inputs []string) {
+	for _, r := range edgeRows(t, filepath.Join(e.root, "wire.jsonl")) {
+		if r["kind"] == "start" {
+			pid = int(r["pid"].(float64))
+		}
+		if c, ok := r["command"].(map[string]any); ok && c["type"] == "prompt" {
+			text := c["message"].(string)
+			if !strings.HasPrefix(text, "/pi-ui-rpc ") {
+				inputs = append(inputs, text)
+			}
+		}
+	}
+	return
+}
+func (e edgeFixture) cxCount(t *testing.T, act string) int {
+	n := 0
+	for _, r := range edgeRows(t, filepath.Join(e.cxHome, "fixture-counts.jsonl")) {
+		if r["action"] == act {
+			n++
+		}
+	}
+	return n
+}
+func edgeFileSet(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, p)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+func edgeAnswer(w *wire, h string, d proto.Dialog) {
+	yes := true
+	w.call("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Confirmed: &yes}, nil)
+}
+
+// The Pi preview omits input. Only the live peer can confirm image support.
+func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
+	t.Helper()
+	e := queueEdgeFixture(t)
+	var o proto.SessionOpened
+	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "new-pi", RouteID: e.pi}, &o)
+	e.submit(o.Session.Session, e.pi, "text", "hello", o.Session.SelectionVersion, "accepted")
+	e.await(t, "text", "completed")
+	e.await(t, "new-pi", "bound")
+	e.stop()
+	restartEdge(t, &e)
+	return e, coldEdge(t, e, o.Session.LogicalID)
+}
+
+func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
+	e, m := reopenPiAfterText(t)
+	img := view.Image{MimeType: "image/png", Data: journeyPNG}
+	var op proto.OperationStatus
+	e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "image", Text: "see attached", Images: []view.Image{img}, Intent: "next"}, &op)
+	e.await(t, "image", "completed")
+	e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		return slices.ContainsFunc(s.Items, func(i view.Item) bool {
+			return i.Role == "user" && i.Text == "see attached [image1]" && slices.Equal(i.Images, []view.Image{img})
+		})
+	})
+}
+
+func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
+	t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
+	e, m := reopenPiAfterText(t)
+	var op proto.OperationStatus
+	e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "image", Text: "do not send", Images: []view.Image{{MimeType: "image/png", Data: journeyPNG}}, Intent: "next"}, &op)
+	if _, prompts := e.piCalls(t); op.State != "failed" || op.Reason != "unsupported_images" || !slices.Equal(prompts, []string{"hello"}) {
+		t.Fatal(op, prompts)
+	}
+}
+
+func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
+	e := queueEdgeFixture(t)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
+	old := e.connect(t)
+	original := old.create()
+	h := original.Session
+	old.call("session.prompt", proto.PromptParams{Session: h, Text: "prior question"}, nil)
+	prior := usersUntil(old, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })[0]
+	var opened proto.SessionOpened
+	// The prompt reply and the first authenticated native identity are
+	// separate publications. Wait for adoption without retrying any write.
+	waitFor(t, 3*time.Second, "old Pi file adoption", func() bool {
+		err := e.w.wait(e.w.send("session.open", proto.SessionOpenParams{File: original.File}), &opened)
+		if err != nil && !(err.Code == proto.CodeUnavailable && err.Reason == "identity_pending") {
+			t.Fatal(err)
+		}
+		return err == nil
+	})
+	if opened.Session.Session != h {
+		t.Fatal("not the old live handle")
+	}
+	old.call("session.prompt", proto.PromptParams{Session: h, Text: "/fixture-hold"}, nil)
+	old.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
+	old.call("session.prompt", proto.PromptParams{Session: h, Text: "native followup", Behavior: "followUp"}, nil)
+	s := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return len(s.Meta.Dialogs) == 1 && slices.Equal(s.Meta.FollowUp, []string{"native followup"})
+	})
+	srcPID, initial := e.piCalls(t)
+	if !slices.Equal(initial, []string{"prior question", "/fixture-hold", "native followup"}) {
+		t.Fatal(initial)
+	}
+	v := e.pick(h, e.cx, s.Meta.SelectionVersion)
+	e.submit(h, e.cx, "m1", "message one", v, "queued")
+	v = e.pick(h, e.pi, v)
+	e.submit(h, e.pi, "m2", "message two", v, "queued")
+	checkHeld := func() {
+		t.Helper()
+		if _, got := e.piCalls(t); !slices.Equal(initial, got) || e.cxCount(t, "create") != 0 || e.cxCount(t, "turn/start") != 0 || e.op("m1").State != "queued" || e.op("m2").State != "queued" {
+			t.Fatal("queue escaped native barrier", got)
+		}
+	}
+	checkHeld()
+	edgeAnswer(e.w, h, s.Meta.Dialogs[0])
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 && len(s.Meta.FollowUp) == 1 })
+	checkHeld()
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(srcPID)}, `{"type":"fixture_drain_followup"}`)
+	e.await(t, "m1", "accepted")
+	s = e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
+	if e.op("m2").State != "queued" || alive(srcPID) || starts(t, e.root) != 1 || e.cxCount(t, "turn/start") != 1 {
+		t.Fatal("handoff before source exit or overtaken")
+	}
+	edgeAnswer(e.w, h, s.Meta.Dialogs[0])
+	e.await(t, "m1", "completed")
+	e.await(t, "m2", "completed")
+	piDir, cxDir := filepath.Join(e.agent, "sessions"), filepath.Join(e.cxHome, "fixture-threads")
+	before, files := edgeFileSet(t, piDir), edgeFileSet(t, cxDir)
+	if !slices.Equal(before, []string{original.File}) || len(files) != 1 {
+		t.Fatal(before, files)
+	}
+	old.forkFails(proto.CodeUnavailable, "logical_session_required", h, prior)
+	if !slices.Equal(before, edgeFileSet(t, piDir)) || !slices.Equal(files, edgeFileSet(t, cxDir)) || starts(t, e.root) != 2 {
+		t.Fatal("stale fork wrote a file or started Pi")
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "late native followup answer") || !strings.Contains(string(raw), "message one") || strings.Contains(string(raw), "message two") {
+		t.Fatal("wrong frozen input or missing final source response")
+	}
+	_, got := e.piCalls(t)
+	if len(got) != 4 || !strings.HasSuffix(got[3], "message two") || !strings.Contains(got[3], "fixture answer") || e.cxCount(t, "turn/start") != 1 || starts(t, e.root) != 2 {
+		t.Fatal("wrong return delta or extra native dispatch", got)
+	}
+	writers, err := os.ReadFile(filepath.Join(e.root, "writers"))
+	if err != nil || !slices.Equal(strings.Fields(string(writers)), []string{"pi", "codex", "pi"}) {
+		t.Fatalf("native writer intervals: %q (%v)", writers, err)
+	}
+	// The resumed Pi uses the neutral binding rather than the original Pi
+	// actor. Its unkeyed agent_settled must not erase a native failure.
+	e.submit(h, e.pi, "resumed", "/fixture-hold", v, "accepted")
+	v = e.pick(h, e.cx, v)
+	e.submit(h, e.cx, "tail", "dependent on resumed writer", v, "queued")
+	pid, _ := e.piCalls(t)
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`, `{"type":"agent_end"}`, `{"type":"agent_settled"}`)
+	e.await(t, "resumed", "failed")
+	if e.op("tail").State != "queued" || !e.w.snapshot(h).Meta.QueuePaused {
+		t.Fatal("resumed Pi failed to pause dependent work")
+	}
+	e.w.call("session.cancelPending", proto.OperationRef{Session: h, OperationID: "tail"}, nil)
+	if e.op("tail").State != "cancelled" || e.cxCount(t, "turn/start") != 1 {
+		t.Fatal("resumed writer dispatched after failure")
+	}
+}
+
+func TestPiAbortSettledBeforeAck(t *testing.T) {
+	for _, earlyIdle := range []bool{true, false} {
+		t.Run("early-idle-"+strconv.FormatBool(earlyIdle), func(t *testing.T) { piAbortBarrier(t, earlyIdle) })
+	}
+}
+
+func piAbortBarrier(t *testing.T, earlyIdle bool) {
+	t.Helper()
+	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
+	t.Setenv("MOGU_TEST_BRIDGE", "worker")
+	e := queueEdgeFixture(t)
+	var o proto.SessionOpened
+	e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi}, &o)
+	h := o.Session.Session
+	v := e.w.snapshot(h).Meta.SelectionVersion
+	e.submit(h, e.pi, "active", "/fixture-hold", v, "accepted")
+	e.submit(h, e.pi, "dependent", "must not send", v, "queued")
+	allow := func(name string) {
+		if err := os.WriteFile(filepath.Join(e.root, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if earlyIdle {
+		allow("allow-abort-idle")
+	}
+	id := e.w.send("session.abort", proto.SessionRef{Session: h})
+	waitFor(t, 3*time.Second, "activity probe while abort ACK withheld", func() bool {
+		_, err := os.Stat(filepath.Join(e.root, "abort-idle-probed"))
+		return err == nil
+	})
+	if e.op("active").State != "accepted" {
+		t.Fatal("settled turn while abort was still in flight")
+	}
+	allow("allow-abort-ack")
+	if err := e.w.wait(id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !earlyIdle {
+		if e.op("active").State != "accepted" || !e.w.snapshot(h).Meta.Busy {
+			t.Fatal("ACK without independent idle proof settled the turn")
+		}
+		allow("allow-abort-idle")
+	}
+	e.await(t, "active", "failed")
+	if m := e.w.snapshot(h).Meta; m.Busy || m.Status != proto.StatusIdle || !m.QueuePaused {
+		t.Fatal("aborted turn did not leave an idle, paused session", m)
+	}
+	if rows := liveList(e.w); len(rows) != 1 || rows[0].Session != h || rows[0].Status != proto.StatusIdle {
+		t.Fatal("sessions.live still working", rows)
+	}
+	_, calls := e.piCalls(t)
+	if e.op("dependent").State != "queued" || !slices.Equal(calls, []string{"/fixture-hold"}) || e.cxCount(t, "turn/start") != 0 {
+		t.Fatal("dependent input dispatched after abort", calls)
+	}
+}
+
+func TestMultiBackendQueueStopEdges(t *testing.T) {
+	for _, mode := range []string{"failed", "native_aborted", "settled_aborted", "abort", "force_close"} {
+		t.Run(mode, func(t *testing.T) {
+			e := queueEdgeFixture(t)
+			var o proto.SessionOpened
+			e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi}, &o)
+			h := o.Session.Session
+			s := e.w.snapshot(h)
+			v, id := s.Meta.SelectionVersion, s.Meta.LogicalID
+			e.submit(h, e.pi, "prior", "already confirmed", v, "accepted")
+			e.await(t, "prior", "completed")
+			prior := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) == 2 && s.Items[1].Text == "Fixture prompt completed" }).Items
+			prefix, err := os.ReadFile(o.Session.File)
+			if err != nil || !strings.Contains(string(prefix), "already confirmed") || !strings.Contains(string(prefix), "Fixture prompt completed") {
+				t.Fatal("initial native history not confirmed", err)
+			}
+			e.submit(h, e.pi, "active", "/fixture-hold", v, "accepted")
+			pid, _ := e.piCalls(t)
+			v = e.pick(h, e.cx, v)
+			e.submit(h, e.cx, "dependent", "must not send", v, "queued")
+			switch mode {
+			case "failed":
+				e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error"}}`, `{"type":"agent_settled"}`)
+			case "settled_aborted":
+				e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled","aborted":true}`)
+			case "native_aborted":
+				e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"aborted"}}`, `{"type":"agent_settled"}`)
+			case "abort":
+				e.w.call("session.abort", proto.SessionRef{Session: h}, nil)
+			case "force_close":
+				e.w.call("session.close", proto.SessionCloseParams{Session: h, Force: true}, nil)
+			}
+			if mode == "force_close" {
+				op := e.await(t, "active", "failed")
+				if op.Reason != "interrupted" {
+					t.Fatal(op)
+				}
+			} else {
+				e.await(t, "active", "failed")
+				if !e.w.snapshot(h).Meta.QueuePaused || e.op("dependent").State != "queued" {
+					t.Fatal("dependency escaped queue fence", e.op("dependent"))
+				}
+				e.w.call("session.cancelPending", proto.OperationRef{Session: h, OperationID: "dependent"}, nil)
+			}
+			e.await(t, "dependent", "cancelled")
+			if mode != "force_close" {
+				e.w.call("session.close", proto.SessionCloseParams{Session: h, Force: true}, nil)
+			}
+			e.w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
+			cold := e.w.snapshot(o.Session.Session)
+			if len(cold.Items) < 2 || cold.Items[0].Text != prior[0].Text || cold.Items[1].Text != prior[1].Text || e.op("prior").State != "completed" {
+				t.Fatal("confirmed history changed")
+			}
+			disk, err := os.ReadFile(o.Session.File)
+			if err != nil || !strings.HasPrefix(string(disk), string(prefix)) {
+				t.Fatal("confirmed native prefix changed", err)
+			}
+			_, calls := e.piCalls(t)
+			if !slices.Equal(calls, []string{"already confirmed", "/fixture-hold"}) || e.cxCount(t, "create") != 0 || e.cxCount(t, "turn/start") != 0 {
+				t.Fatal("extra native dispatch", calls)
+			}
+		})
+	}
+}

@@ -1,0 +1,268 @@
+package daemon
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+)
+
+// Latest bounded typed updates, never raw envelopes, transfer prefixes or a
+// durable transcript. Notifications can run ahead of both the correlated ACK
+// and installation of the independently verified handoff projection.
+type routeStream struct {
+	questions      []driver.Questions
+	fingerprint    string
+	source         driver.Source
+	turn           string
+	rows           []driver.Event
+	bytes          int
+	model          string
+	tokens, window *int
+	input, output  *int
+	modelCalls     int
+	outputChars    int
+}
+
+// Start only after a correlated acceptance. Steers share the original
+// turn's clock. The actor owns the same working line as the Pi projection.
+func (h *handle) beginRouteWork(turn string) {
+	w := h.routes.writer
+	if w == nil || w.Source().Key.Kind != "codex" || turn == "" || len(h.routes.turns[turn]) != 1 {
+		return
+	}
+	// Codex accepts effort with turn/start but has no Pi-style thinking
+	// change event. A later selection applies only to the next submission.
+	h.state.Thinking = h.routes.activeThinking
+	h.routes.questions = nil
+	h.working.Reset()
+	h.working.Active, h.working.Present = true, true
+	h.working.Started, h.working.Turn = time.Now(), 1
+}
+
+func (h *handle) endRouteWork() {
+	if w := h.routes.writer; w != nil && w.Source().Key.Kind == "codex" && h.working.Active {
+		h.working.Active = false
+		h.working.Ended = time.Now()
+	}
+}
+
+func displayBytes(e driver.Event) int {
+	n := len(e.Text) + len(e.Display.Command)
+	for _, im := range e.Display.Images {
+		n += len(im.Data)
+	}
+	return n
+}
+
+func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
+	if e.TurnID == "" || w.Source() != e.Source || h.routes.writer != w || (!h.hasDisplayTurn(e.Source, e.TurnID) && h.routes.sending == nil) {
+		return
+	}
+	s := &h.routes.stream
+	if s.turn != e.TurnID || s.source != e.Source {
+		*s = routeStream{source: e.Source, turn: e.TurnID}
+	}
+	d := e.Display
+	switch e.Kind {
+	case driver.StatsUpdated:
+		if d.Model != "" {
+			s.model = d.Model
+		}
+		if d.ContextTokens != nil {
+			s.tokens, s.window = d.ContextTokens, d.ContextWindow
+		}
+		if d.InputTokens != nil {
+			s.input = d.InputTokens
+		}
+		if d.OutputTokens != nil {
+			s.output = d.OutputTokens
+		}
+		s.modelCalls = max(s.modelCalls, d.ModelCalls)
+	case driver.UserUpdated, driver.MessageUpdated, driver.ToolUpdated:
+		if e.ItemID == "" || e.Kind == driver.ToolUpdated && d.ToolName == "" {
+			return
+		}
+		i := slices.IndexFunc(s.rows, func(prior driver.Event) bool { return e.ItemID == prior.ItemID })
+		cost := displayBytes(e)
+		if i >= 0 {
+			if e.Kind != s.rows[i].Kind {
+				return
+			}
+			cost -= displayBytes(s.rows[i])
+		}
+		if s.bytes+cost > 4<<20 || i < 0 && len(s.rows) >= 256 {
+			return
+		}
+		// Before native usage arrives, estimate only visible assistant text.
+		// Count the added suffix on deltas and replace the old contribution
+		// when a final message corrects a streamed preview.
+		if e.Source.Key.Kind == "codex" && e.Kind == driver.MessageUpdated && s.output == nil {
+			var old string
+			if i >= 0 {
+				old = s.rows[i].Text
+			}
+			if added, ok := strings.CutPrefix(e.Text, old); ok {
+				s.outputChars += utf8.RuneCountInString(added)
+			} else {
+				s.outputChars += utf8.RuneCountInString(e.Text) - utf8.RuneCountInString(old)
+			}
+		}
+		if e.Kind == driver.MessageUpdated && len(d.Questions) > 0 && len(s.questions) < 16 {
+			s.questions = append(s.questions, d.Questions)
+		}
+		s.bytes += cost
+		if i < 0 {
+			s.rows = append(s.rows, e)
+		} else {
+			s.rows[i] = e
+		}
+	default:
+		return
+	}
+	if h.canDisplay() {
+		h.flushQuestions()
+		if e.Kind == driver.StatsUpdated || e.Kind == driver.MessageUpdated {
+			h.streamStats()
+		}
+		if e.Kind != driver.StatsUpdated {
+			h.streamItem(e)
+		}
+		h.publish()
+	}
+}
+
+func (h *handle) hasDisplayTurn(src driver.Source, turn string) bool {
+	if src.Key.Kind == "pi" {
+		return h.routes.unkeyedStarted && len(h.routes.turns[""]) > 0
+	}
+	return len(h.routes.turns[turn]) > 0
+}
+func (h *handle) canDisplay() bool {
+	s := &h.routes.stream
+	if s.turn == "" || h.routes.writer == nil || s.source != h.routes.writer.Source() || s.source.Epoch != h.routes.epoch || !h.hasDisplayTurn(s.source, s.turn) || h.routes.transition.Load() {
+		return false
+	}
+	// Only loadTimeline can grant a current segment ID. An accepted but
+	// unverified handoff instead installs a gap with no display grant.
+	return !h.segmented() || h.routes.displayKey == s.source.Key && h.routes.displaySegment != ""
+}
+
+// A fast turn can settle before its submit reply or verified segment is
+// installed. Drop provisional rows immediately, but retain the counters until
+// the same source and turn pass the normal display gate in replayDisplay.
+func (h *handle) finishDisplay(ev driver.Event) {
+	s := &h.routes.stream
+	if s.turn != ev.TurnID || s.source != ev.Source {
+		return
+	}
+	if (s.tokens != nil || len(s.questions) > 0) && s.source.Key.Kind == "codex" {
+		if ev.Kind == driver.HistoryStable {
+			s.fingerprint = ev.HistoryFingerprint
+		}
+		if !h.canDisplay() {
+			s.rows, s.bytes = nil, 0
+			return
+		}
+		h.streamStats()
+	}
+	*s = routeStream{}
+}
+
+func (h *handle) replayDisplay() {
+	if !h.canDisplay() {
+		return
+	}
+	h.flushQuestions()
+	h.streamStats()
+	for _, e := range h.routes.stream.rows {
+		h.streamItem(e)
+	}
+}
+func (h *handle) streamStats() {
+	s := &h.routes.stream
+	if s.source.Key.Kind == "codex" && h.working.Active {
+		// Replaying the buffered stream must not count any call twice.
+		h.working.Turn = max(1, s.modelCalls)
+		if s.input != nil {
+			h.working.Total.Input = float64(*s.input)
+		}
+		if s.output != nil {
+			h.working.Total.Output = float64(*s.output)
+		} else {
+			h.working.Total.Output = float64((s.outputChars + 3) / 4)
+		}
+	}
+	if s.model != "" {
+		h.state.Model = session.ModelInfo{ID: s.model, Name: s.model}
+	}
+	if s.tokens != nil {
+		window := 0
+		if s.window != nil {
+			window = *s.window
+		}
+		setContextUsage(&h.state.Stats, *s.tokens, window)
+		if s.fingerprint != "" {
+			h.s.contexts.remember(s.source.Key, s.fingerprint, *s.tokens, window)
+			s.fingerprint = ""
+		}
+	}
+}
+func (h *handle) streamItem(e driver.Event) {
+	if len(e.Display.Questions) > 0 && e.Text == "" {
+		return
+	}
+	v := session.Item{ID: e.ItemID, Role: "assistant", Text: e.Text}
+	if e.Kind == driver.UserUpdated {
+		v.Role = "user"
+		for _, im := range e.Display.Images {
+			v.Images = append(v.Images, session.Image{MimeType: im.MIMEType, Data: im.Data})
+		}
+	}
+	if e.Kind == driver.ToolUpdated {
+		d := e.Display
+		v.Role, v.ToolName, v.ToolID = "tool", d.ToolName, e.ItemID
+		v.Running, v.HasResult, v.Error = !d.Finished, d.Finished, d.Failed
+		if d.Command != "" {
+			v.Arguments, _ = json.Marshal(map[string]string{"command": d.Command})
+		}
+	}
+	if h.segmented() {
+		v.Source, v.SegmentID = h.routes.writerInstance, h.routes.displaySegment
+		v.ID = timelineID(v.SegmentID, "item", v.ID)
+		if v.ToolID != "" {
+			v.ToolID = timelineID(v.SegmentID, "tool", v.ToolID)
+		}
+	}
+	base := 0
+	if h.segmented() && h.routes.prefix != nil {
+		base = len(h.routes.prefix.items)
+	}
+	if base > len(h.state.Items) {
+		return
+	}
+	i := slices.IndexFunc(h.state.Items[base:], func(p session.Item) bool { return p.ID == v.ID })
+	if i < 0 {
+		h.state.Items = append(h.state.Items, v)
+		return
+	}
+	i += base
+	if !h.segmented() && i < h.routes.stableN {
+		return
+	}
+	prev := h.state.Items[i]
+	if prev.Role != v.Role || prev.SegmentID != v.SegmentID || prev.ToolID != v.ToolID {
+		return
+	}
+	v.MessageIndex = prev.MessageIndex
+	if v.Arguments == nil {
+		v.Arguments = prev.Arguments
+	}
+	h.state.Items = slices.Clone(h.state.Items)
+	h.state.Items[i] = v
+}

@@ -41,7 +41,7 @@ func (m *Model) overlayScrollbar(t *tab, rows []string, w int, now time.Time) {
 	if w < 2 || !t.scrollbarVisible(now) {
 		return
 	}
-	start, size := transcriptThumb(t.doc.LineCount(), len(rows), t.offset)
+	start, size := transcriptThumb(t.transcriptLines(), len(rows), t.offset)
 	if size == 0 {
 		return
 	}

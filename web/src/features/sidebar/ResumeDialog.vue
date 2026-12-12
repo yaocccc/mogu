@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { sessionRows, availability } from './list'
+import { call, connection } from '@/stores/connection'
 import { Methods } from '@/protocol/types'
+import { computed, watch, ref } from 'vue'
 import type { SessionSummary } from '@/protocol/types'
+import { routeLabel } from '@/stores/routes'
 import { errorMessage } from '@/protocol/errors'
-import { call } from '@/stores/connection'
-import { daemon } from '@/stores/daemon'
+import { daemon, initialLive } from '@/stores/daemon'
 import { openSession } from '@/stores/sessions'
 import { ui } from '@/stores/ui'
 import { narrow } from '@/lib/media'
@@ -24,25 +26,43 @@ const filter = ref('')
 const list = ref<{ onKey: (e: KeyboardEvent) => boolean } | null>(null)
 const now = Date.now()
 
-onMounted(async () => {
+const hidden = ref(false)
+let request = 0
+watch([hidden, () => props.cwd, () => daemon.historyVersion], async ([v, cwd]) => {
+  const seq = ++request
+  loading.value = true
+  error.value = ''
   try {
-    const v = await call(Methods.SessionsList, { cwd: props.cwd, limit: 500 })
-    all.value = v.sessions ?? []
+    const rows = await sessionRows(cwd, 500, v)
+    if (seq === request) all.value = rows.sessions
   } catch (e) {
-    error.value = errorMessage(e)
+    if (seq === request) error.value = routeLabel(errorMessage(e))
   } finally {
-    loading.value = false
+    if (seq === request) loading.value = false
   }
-})
+}, { immediate: true })
 
 const rows = computed<HistoryRow[]>(() => {
   const q = filter.value.trim().toLowerCase()
-  const r = threadRows(all.value, daemon.live)
+  const list = [...all.value]
+  if (hidden.value) {
+    const ids = new Set(list.map(x => x.logicalId))
+    for (const l of daemon.live) if (l.hidden && l.logicalId && !ids.has(l.logicalId) && l.cwd === props.cwd) list.push(l)
+  }
+  const r = threadRows(list, initialLive.value === null ? null : daemon.live, hidden.value)
   return q ? r.filter((x) => summaryTitle(x.summary).toLowerCase().includes(q)) : r
 })
 
-function choose(row: HistoryRow) {
-  openSession({ file: row.summary.file, cwd: row.summary.cwd })
+async function choose(row: HistoryRow) {
+  if (hidden.value) {
+    const gen = connection.generation
+    const logicalId = row.summary.logicalId
+    if (!logicalId) return
+    try { await call(Methods.SessionsRestore, { logicalId }) }
+    catch(e) { error.value = routeLabel(errorMessage(e)); return }
+    if (gen !== connection.generation) return
+  }
+  openSession({ ...row.summary, session: row.session || undefined })
   if (narrow.value) ui.drawerOpen = false
   emit('close')
 }
@@ -55,6 +75,7 @@ function onKey(e: KeyboardEvent) {
 
 <template>
   <Modal :title="t('Resume a session', '恢复会话')" width="34rem" @close="emit('close')">
+    <label v-if="daemon.info?.features?.includes('logicalSessionsV1')" class="mb-2 flex gap-2 text-meta text-muted"><input v-model="hidden" type="checkbox" />{{ t('Hidden sessions · choose to restore', '隐藏的会话 · 选择以恢复') }}</label>
     <input
       v-model="filter"
       autofocus
@@ -70,7 +91,7 @@ function onKey(e: KeyboardEvent) {
       ref="list"
       :items="rows"
       max-height="55vh"
-      :empty="filter ? t('No matching sessions', '没有匹配的会话') : t('No saved sessions in this project', '当前项目没有历史会话')"
+      :empty="filter ? t('No matching sessions', '没有匹配的会话') : t('No saved sessions found in this project', '当前项目暂未找到历史会话')"
       @choose="choose"
       @cancel="emit('close')"
     >
@@ -78,7 +99,7 @@ function onKey(e: KeyboardEvent) {
         <div class="flex items-center gap-2" :style="{ paddingLeft: item.depth * 12 + 'px' }">
           <span v-if="item.depth" class="text-dim">↳</span>
           <span v-if="item.state === 'waiting'" class="font-semibold text-warning">?</span>
-          <span class="min-w-0 flex-1 truncate" :class="item.state === 'working' && 'mg-sweep'">{{ summaryTitle(item.summary) }}</span>
+          <span class="min-w-0 flex-1 truncate" :class="item.state === 'working' && 'mg-sweep'">{{ summaryTitle(item.summary) }} {{ availability(item.summary.availability) }}</span>
           <span class="shrink-0 text-[11px] text-dim">{{ relativeTime(item.summary.modified, now) }}</span>
         </div>
       </template>

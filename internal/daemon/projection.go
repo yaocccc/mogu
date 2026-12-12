@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/yaocccc/mogu/internal/daemon/extensions/protocol"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -28,40 +28,55 @@ func (h *handle) apply(batch []rpc.Event) {
 			continue
 		}
 		raw := ev.Data
-		var e struct{ Type string }
-		if json.Unmarshal(raw, &e) != nil {
+		e, ok := pirpc.DecodeEvent(raw)
+		if !ok {
 			continue
 		}
-		if e.Type != "extension_ui_request" {
-			h.rev++ // overtakes snapshot queries started before this event
+		if !e.UI {
+			h.rev++
+		} // overtakes snapshot queries started before this event
+		if r := e.WorkerReport; r != nil {
+			h.observeWorkerReports(r.ToolID, r.Details)
 		}
-		h.contextStatsEvent(e.Type)
-		switch e.Type {
-		case "extension_ui_request":
+		h.contextStatsEvent(e)
+		switch {
+		case e.UI:
 			h.uiRequest(raw, now)
-		case "agent_start":
+		case e.RunStarted:
+			h.routes.piRunFailed = false
+			h.clearPiSettlement()
 			h.pendingRun = false
 			h.modified = now.UnixMilli()
-		case "agent_settled":
+		case e.Settled:
 			h.pendingRun = false
 			h.settled++
+			h.clearPiSettlement()
+			if h.client != nil && (h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0) {
+				h.routes.piSettlement = &piSettlement{client: h.client, failed: h.routes.piRunFailed || e.RunFailed}
+			}
 			changed = true
 			settled = true
-		case "session_info_changed":
+		case e.MetadataChanged:
 			changed = true
 		}
-		if e.Type == "message_end" {
-			var m struct {
-				Message struct{ Role, StopReason, ErrorMessage string }
-			}
-			if json.Unmarshal(raw, &m) == nil && m.Message.Role == "assistant" && m.Message.StopReason == "error" && m.Message.ErrorMessage != "" {
-				h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "error", Message: m.Message.ErrorMessage})
-			}
+		// The native stop reason is authoritative; the error description is
+		// optional. A queued next may also depend on an old client's Pi run.
+		if e.RunFailed {
+			h.routes.piRunFailed = true
+		}
+		if e.RunFailed && (h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0) {
+			h.routes.paused = true
+		}
+		if e.ErrorMessage != "" {
+			h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "error", Message: e.ErrorMessage})
 		}
 		records = append(records, raw)
 		h.working.Apply(raw, now)
 	}
 	refresh := h.state.ApplyBatch(records)
+	if settled && failure == nil {
+		h.checkPiSettlement()
+	}
 	if len(records) > 0 {
 		h.touch()
 		if changed {
@@ -84,73 +99,45 @@ func (h *handle) apply(batch []rpc.Event) {
 	}
 }
 func (h *handle) uiRequest(raw json.RawMessage, now time.Time) {
-	var e struct {
-		ID, Method, Title, Message, Placeholder, Prefill, Text, StatusKey, StatusText, WidgetKey, WidgetPlacement, NotifyType string
-		Options, WidgetLines                                                                                                  []string
-		Timeout                                                                                                               int
+	u := pirpc.DecodeUI(raw, now)
+	if u.HasFastSaved {
+		h.fastSaved(u.FastSaved)
 	}
-	if json.Unmarshal(raw, &e) != nil {
-		return
-	}
-	switch e.Method {
-	case "select", "confirm", "input", "editor":
-		if e.ID == "" || slices.ContainsFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == e.ID }) {
-			return
+	switch {
+	case u.Dialog != nil:
+		if !slices.ContainsFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == u.Dialog.ID }) {
+			if h.routes.selected != "" {
+				u.Dialog.BindingEpoch = h.routes.epoch
+			}
+			h.dialogs = append(h.dialogs, *u.Dialog)
 		}
-		h.dialogs = append(h.dialogs, proto.Dialog{
-			ID: e.ID, Method: e.Method, Title: e.Title, Message: e.Message,
-			Placeholder: e.Placeholder, Prefill: e.Prefill, Options: e.Options,
-			Created: now.UnixMilli(), TimeoutMS: e.Timeout, Raw: raw,
-		})
-	case "setStatus":
+	case u.Status != nil:
 		if h.statuses == nil {
 			h.statuses = map[string]string{}
 		}
-		if e.StatusText == "" {
-			delete(h.statuses, e.StatusKey)
+		if u.Status.Text == "" {
+			delete(h.statuses, u.Status.Key)
 		} else {
-			h.statuses[e.StatusKey] = e.StatusText
+			h.statuses[u.Status.Key] = u.Status.Text
 		}
-	case "setWidget":
-		i := slices.IndexFunc(h.widgets, func(w proto.Widget) bool { return w.Key == e.WidgetKey })
-		if e.WidgetLines == nil {
+	case u.Widget != nil:
+		w := *u.Widget
+		i := slices.IndexFunc(h.widgets, func(v proto.Widget) bool { return v.Key == w.Key })
+		if w.Lines == nil {
 			if i >= 0 {
 				h.widgets = slices.Delete(h.widgets, i, i+1)
 			}
-			return
-		}
-		w := proto.Widget{Key: e.WidgetKey, Lines: e.WidgetLines, Placement: e.WidgetPlacement}
-		if i < 0 {
+		} else if i < 0 {
 			h.widgets = append(h.widgets, w)
 		} else {
 			h.widgets[i] = w
 		}
-	case "notify":
-		msg := e.Message
-		if strings.HasPrefix(msg, "pi-ui:rpc:v1:") {
-			return
-		}
-		var code string
-		var params *view.NoticeParams
-		if ev, ok := protocol.DecodeEvent(msg); ok {
-			if ev.Name == "codex.settings-saved" {
-				h.fastSaved(ev.Data)
-			}
-			msg = protocol.Notice(ev)
-			if msg == "" {
-				return
-			}
-			if c, p, ok := protocol.Structured(ev); ok {
-				code, params = c, &p
-			}
-		}
-		level := e.NotifyType
-		if level != "warning" && level != "error" {
-			level = "info"
-		}
-		h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: level, Message: msg, Code: code, Params: params})
-	case "set_editor_text":
-		h.emit(proto.EventSessionEditor, proto.EditorText{Session: h.id, Text: e.Text})
+	case u.Notice != nil:
+		u.Notice.Session = h.id
+		h.emit(proto.EventSessionNotify, *u.Notice)
+	case u.Editor != nil:
+		u.Editor.Session = h.id
+		h.emit(proto.EventSessionEditor, *u.Editor)
 	}
 }
 func titleOf(s *session.State) string {
@@ -184,28 +171,39 @@ func titleOf(s *session.State) string {
 }
 func (h *handle) meta() proto.SessionMeta {
 	s := &h.state
+	routeBusy := h.routes.sending != nil || len(h.routes.turns) > 0
 	status := proto.StatusIdle
 	switch {
 	case len(h.dialogs) > 0:
 		status = proto.StatusWaiting
-	case s.Busy || h.pendingRun || s.Compacting:
+	case s.Busy || h.pendingRun || s.Compacting || routeBusy:
 		status = proto.StatusWorking
 	case h.phase == proto.PhaseFailed:
 		status = proto.StatusError
 	}
-	m := proto.SessionMeta{
-		SessionInfo: proto.SessionInfo{
+	sw, intents := h.routePresentation()
+	m := proto.SessionMeta{SwitchState: sw, Intents: intents,
+		PendingOperations: h.routePending(), QueuedPreviews: h.queuedPreviews(), QueuePaused: h.routes.paused,
+		SessionInfo: proto.SessionInfo{SelectedRoute: h.routes.selected, SelectedThinking: h.routes.thinking, SelectionVersion: h.routes.version, ActiveRoute: h.routes.active, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd,
+			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
 			Name: s.Name, Title: titleOf(s), Phase: h.phase, Status: status,
-			Modified: h.modified, ReadOnly: h.owner != "", Owner: h.owner, Error: h.failure,
+			Modified: h.modified, ReadOnly: h.owner != "" || h.usesController() && (h.routes.historyGap || !h.presentationWriterAvailable() || h.timelineMembers != nil && h.routes.writer == nil && sw == "unknown" || h.availability != "available"), Owner: h.owner, Error: h.failure,
 		},
-		Busy: s.Busy || h.pendingRun, Compacting: s.Compacting,
+		Busy: s.Busy || h.pendingRun || routeBusy, Compacting: s.Compacting,
 		Model: view.ModelInfo(s.Model), Stats: view.Stats(s.Stats), Thinking: s.Thinking, Fast: h.fastEffective(),
 		Steering: slices.Clone(s.Steering), FollowUp: slices.Clone(s.FollowUp),
 		Working: view.Working(h.working.View()), MessageCount: s.MessageCount,
 		Dialogs: slices.Clone(h.dialogs), Statuses: maps.Clone(h.statuses), Widgets: slices.Clone(h.widgets),
 		Git: h.git, // replaced on change, never mutated
 	}
+	if h.segmented() {
+		m.File = ""
+	}
+	for _, q := range h.routes.questions {
+		m.Dialogs = append(m.Dialogs, q.view)
+	}
+	m.NativeDelete, m.DeleteAll = h.nativeDeleteHint(m.File)
 	for _, p := range s.Plan {
 		m.Plan = append(m.Plan, view.PlanStep(p))
 	}
@@ -214,6 +212,7 @@ func (h *handle) meta() proto.SessionMeta {
 func item(a session.Item) view.Item {
 	v := view.Item{
 		ID: a.ID, Role: a.Role, Text: a.Text, Thinking: a.Thinking,
+		Source: a.Source, SegmentID: a.SegmentID, HistoryGap: a.HistoryGap,
 		ToolID: a.ToolID, ToolName: a.ToolName, Arguments: a.Arguments, Details: a.Details,
 		EstimatedTokens: a.EstimatedTokens, MessageIndex: a.MessageIndex,
 		Running: a.Running, Error: a.Error, HasResult: a.HasResult,
@@ -228,13 +227,23 @@ func item(a session.Item) view.Item {
 	return v
 }
 func sameNonText(a, b view.Item) bool {
-	return a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
+	return a.Source == b.Source && a.SegmentID == b.SegmentID && a.HistoryGap == b.HistoryGap && a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
 		a.MessageIndex == b.MessageIndex && a.EstimatedTokens == b.EstimatedTokens &&
 		a.Running == b.Running && a.HasResult == b.HasResult && a.Error == b.Error &&
 		bytes.Equal(a.Arguments, b.Arguments) && bytes.Equal(a.Details, b.Details) && slices.Equal(a.Images, b.Images) &&
 		(a.Compaction == b.Compaction || a.Compaction != nil && b.Compaction != nil && *a.Compaction == *b.Compaction)
 }
 func (h *handle) publish() {
+	busy := h.busy()
+	wasBusy := h.routes.wasBusy
+	h.routes.wasBusy = busy
+	if wasBusy && !busy && h.client != nil && !h.routes.paused && h.routes.piSettlement == nil && h.routes.sending == nil && len(h.routes.turns) == 0 && len(h.routes.queue) > 0 {
+		h.routes.piSettlement = &piSettlement{client: h.client, queueOnly: true}
+		h.checkPiSettlement()
+	}
+	if wasBusy && !busy && h.routes.writer != nil && h.routes.settle == nil && !h.routes.paused && h.routes.sending == nil && len(h.routes.turns) == 0 && len(h.routes.queue) > 0 {
+		h.beginRouteSettlement(h.routes.writer, "", true, true, false)
+	}
 	old := h.snapshot
 	m := h.meta()
 	p := proto.Patch{Session: h.id, Revision: old.Revision + 1}

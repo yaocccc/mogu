@@ -40,3 +40,25 @@ func TestQueuedBubble(t *testing.T) {
 		t.Fatal("long queues should be compressed")
 	}
 }
+
+func TestQueueEntryLayout(t *testing.T) {
+	entries := []QueueEntry{
+		{Text: "A " + strings.Repeat("长", 1024), Detail: "codex · m"},
+		{Text: "B second", Detail: "codex · m"},
+	}
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
+		for _, w := range []int{1, 8, 20, 50, 80} {
+			for _, limit := range []int{4, 6, 9} {
+				rows := QueuedInputs(entries, "alt+up · edit first", w, limit, styledTheme(style))
+				if len(rows) > limit {
+					t.Fatalf("style %s width %d height %d: got %d rows", style, w, limit, len(rows))
+				}
+				text := strings.Join(rows, "\n")
+				checkWidth(t, text, w)
+				if limit >= 6 && w >= 50 {
+					mustHave(t, ansi.Strip(text), "A ", "B second", "alt+up")
+				}
+			}
+		}
+	}
+}

@@ -43,7 +43,7 @@ export function applyPatch(s: Snapshot, p: Patch): Applied | ResyncNeeded {
     }
     if (d.index < base) continue
     const item = p.items && d.index >= p.items.start ? replaced![d.index - p.items.start] : items[d.index - base]
-    if (item.deferredBytes || item.id !== d.id) {
+    if (item.deferredBytes || item.toolSummary || item.id !== d.id) {
       return { ok: false, reason: `delta for item ${JSON.stringify(d.id)} does not match` }
     }
   }

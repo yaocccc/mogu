@@ -50,14 +50,14 @@ func setup(t *testing.T, idle time.Duration) fixture {
 }
 
 type wire struct {
-	t       *testing.T
+	t       testing.TB
 	c       *websocket.Conn
 	next    uint64
 	events  []proto.Frame
 	replies map[uint64]proto.Frame
 }
 
-func (f fixture) connect(t *testing.T) *wire {
+func (f fixture) connect(t testing.TB) *wire {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()

@@ -44,6 +44,7 @@ describe('applyPatch', () => {
     expect(r.ok && r.snapshot.itemBase).toBe(4)
     expect(r.ok && r.snapshot.items.map(i => i.text)).toEqual(['new!'])
     expect(applyPatch(s, { session: 's', revision: 2, items: { start: 2, items: [] } }).ok).toBe(false)
+    expect(applyPatch({ ...s, items: [{ ...s.items[0], toolSummary: true }] }, { session: 's', revision: 2, deltas: [{ index: 4, id: 'b', text: '!' }] }).ok).toBe(false)
     expect(applyPatch({ ...s, items: [{ ...s.items[0], deferredBytes: 100000 }] }, { session: 's', revision: 2, deltas: [{ index: 4, id: 'b', text: '!' }] }).ok).toBe(false)
   })
 

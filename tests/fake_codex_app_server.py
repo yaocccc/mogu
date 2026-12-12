@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""Offline Codex 0.153.2 JSONL peer. Never spawns tools or performs network IO."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+import threading
+import uuid
+
+# Refuse to persist even fixture data in a personal home or real worktree.
+ROOT = next((d for d in Path.home().resolve(strict=True).parents
+             if d.parent == Path('/tmp') and d.name.startswith('mogu-e2e.')), None)
+if ROOT is None:
+    sys.exit(2)
+HOME = Path(os.environ['CODEX_HOME']).resolve(strict=True)
+if not (ROOT.parent == Path('/tmp') and re.fullmatch(r'mogu-e2e\.[\w-]+', ROOT.name)
+        and HOME.is_relative_to(ROOT) and Path.home().resolve().is_relative_to(ROOT)
+        and Path.cwd().is_relative_to(ROOT) and sys.argv[1:] == ['app-server']):
+    sys.exit(2)
+os.umask(0o077)
+DB = HOME / 'fixture-threads'
+DB.mkdir(exist_ok=True)
+assert DB.resolve() == DB
+LOG = HOME / 'fixture-counts.jsonl'
+CONFIG = HOME / 'fixture.json'
+loaded = set()
+stale_reads = set()
+local_runs = set()  # Optional volatile activity distinct from durable turn history.
+pending = {}
+turn_acks = {}  # Optional proof that a native approval can precede the start ACK.
+held = []
+initialized = 0
+
+
+def cfg():
+    if CONFIG.is_symlink():
+        raise ValueError()
+    return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+
+
+output_lock = threading.Lock()
+
+
+def emit(msg):
+    with output_lock:
+        print(json.dumps(msg, separators=(',', ':')), flush=True)
+
+
+def ack(i, **result):
+    emit({'id': i, 'result': result})
+
+
+def reject(i, code=-32602):
+    if i is not None:
+        emit({'id': i, 'error': {'code': code, 'message': 'fixture request rejected'}})
+
+
+def note(method, **params):
+    emit({'method': method, 'params': params})
+
+
+def count(action, thread=None, turn=None, **settings):
+    # Independent side effects, no prompts, paths, credentials, or raw frames.
+    fd = os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'a') as f:
+        f.write(json.dumps(dict(action=action, thread=thread, turn=turn, **settings)) + '\n')
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def uid():
+    return str(uuid.uuid4())
+
+
+def path(tid):
+    if str(uuid.UUID(tid)) != tid:
+        raise ValueError()
+    p = DB / (tid + '.json')
+    if p.is_symlink():
+        raise ValueError()
+    return p
+
+
+def save(t):
+    p = path(t['id'])
+    tmp = p.with_suffix('.' + uid())
+    with tmp.open('x') as f:
+        json.dump(t, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, p)
+
+
+def read(tid):
+    t = json.loads(path(tid).read_text())
+    if t.get('_processLocalRun') and tid not in local_runs:
+        t['status'] = dict(type='idle')
+    return t
+
+
+def cwd(v):
+    p = Path(v).resolve(strict=True)
+    if not p.is_dir() or not p.is_relative_to(ROOT):
+        raise ValueError()
+    return str(p)
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+def public(t, turns):
+    return {k: (v if turns else []) if k == 'turns' else v
+            for k, v in t.items() if not k.startswith('_')}
+
+
+def page(rows, p):
+    cursor = p.get('cursor')
+    if cursor and not re.fullmatch('page:[0-9]+', cursor):
+        raise ValueError()
+    n = int(cursor[5:]) if cursor else 0
+    limit = min(p.get('limit') or 100, cfg().get('pageSize', 100))
+    if limit < 1 or n > len(rows):
+        raise ValueError()
+    end = n + limit
+    return dict(data=rows[n:end], nextCursor=f'page:{end}' if end < len(rows) else None)
+
+
+def models():
+    for i, name in enumerate(['codex-fixture', 'codex-fixture-mini']):
+        yield dict(id=name, model=name, displayName=name, description='offline fixture',
+                   isDefault=i == 0, hidden=False, inputModalities=['text', 'image'],
+                   defaultReasoningEffort='medium', supportedReasoningEfforts=[
+                       dict(reasoningEffort=e, description=e) for e in ('low', 'medium', 'high')])
+
+
+def item_event(t, turn, item, started=False):
+    key = 'startedAtMs' if started else 'completedAtMs'
+    note('item/started' if started else 'item/completed', threadId=t['id'],
+         turnId=turn['id'], item=item, **{key: now()})
+
+
+def user_item(p):
+    parts = p['input']
+    if not isinstance(parts, list) or not parts:
+        raise ValueError()
+    for part in parts:
+        if part.get('type') == 'text':
+            if not isinstance(part.get('text'), str):
+                raise ValueError()
+        elif part.get('type') != 'image' or not isinstance(part.get('url'), str):
+            raise ValueError()
+    # The app server is not an idempotency service. Assign native IDs.
+    return dict(id=uid(), type='userMessage', content=parts)
+
+
+def finish(t, turn, status='completed'):
+    if status == 'completed':
+        msg = dict(id=uid(), type='agentMessage', text='')
+        item_event(t, turn, msg, True)
+        for delta in ['fixture ', 'answer']:
+            note('item/agentMessage/delta', threadId=t['id'], turnId=turn['id'],
+                 itemId=msg['id'], delta=delta)
+            msg['text'] += delta
+        turn['items'].append(msg)
+        item_event(t, turn, msg)
+    turn['status'] = status
+    t['status'] = dict(type='idle')
+    t['updatedAt'] = now() // 1000
+    save(t)
+    if cfg().get('withholdTerminal'):
+        # Durable native result, no terminal frame delivered before shutdown.
+        return
+    note('turn/completed', threadId=t['id'], turn=turn)
+    note('thread/status/changed', threadId=t['id'], status=t['status'])
+
+
+REQUESTS = {'command': 'item/commandExecution/requestApproval',
+            'file': 'item/fileChange/requestApproval', 'input': 'item/tool/requestUserInput',
+            'permissions': 'item/permissions/requestApproval'}
+
+
+def requested_permissions(t):
+    perms = {'network': {'enabled': True}}
+    if cfg().get('pathPermissions'):
+        perms['fileSystem'] = {'read': [t['cwd'] + '/a'], 'write': [t['cwd'] + '/b'],
+                               'entries': [{'access': 'deny', 'path': {'type': 'path', 'path': t['cwd'] + '/b/private'}}]}
+    return perms
+
+
+def patch_update(t, turn, item, path):
+    item['changes'] = [dict(kind=dict(type='update'), path=path, diff='-fixture\n+updated')]
+    save(t)
+    note('item/fileChange/patchUpdated', threadId=t['id'], turnId=turn['id'],
+         itemId=item['id'], changes=item['changes'])
+
+
+def failed_turn(t, turn):
+    # Raw diagnostics may be long and sensitive, both on the wire and at rest.
+    message = 'SYNTHETIC_PRIVATE_DIAGNOSTIC' * 512
+    item = dict(id=uid(), type='mcpToolCall', server='fixture', tool='example',
+                arguments={}, status='inProgress')
+    item_event(t, turn, item, True)
+    item.update(error={'message': message}, status='failed')
+    turn['items'].append(item)
+    item_event(t, turn, item)
+    turn['error'] = {'message': message, 'codexErrorInfo': None, 'additionalDetails': None}
+    note('error', error=turn['error'], threadId=t['id'], turnId=turn['id'], willRetry=False)
+    finish(t, turn, 'failed')
+
+
+def ask(t, turn, kinds):
+    if not kinds:
+        if cfg().get('failTurn'):
+            failed_turn(t, turn)
+        elif not cfg().get('holdTurn'):
+            finish(t, turn)
+        return
+    kind, *rest = kinds
+    rid = cfg().get('serverID', 'server:' + uid())  # numeric collision / illegal reuse fixture
+    item = dict(id=uid(), type='commandExecution', command='fixture action', cwd=t['cwd'],
+                commandActions=[], status='inProgress') if kind == 'command' else None
+    if kind == 'file':
+        item = dict(id=uid(), type='fileChange', changes=[dict(kind=dict(type='add'), path='example.txt', diff='+fixture')], status='inProgress')
+    if item:
+        turn['items'].append(item)
+        save(t)
+        item_event(t, turn, item, True)
+    if kind == 'command' and cfg().get('streamWhilePending'):
+        # Until this request is answered, thread/read cannot supply the assistant
+        # or tool output. Deliver deliberately misattributed deltas alongside them.
+        msg = dict(id=uid(), type='agentMessage', text='')
+        item_event(t, turn, msg, True)
+        coords = dict(threadId=t['id'], turnId=turn['id'])
+        for bad in [dict(coords, itemId=turn['items'][0]['id']),
+                    dict(coords, itemId=msg['id'], threadId=uid()),
+                    dict(coords, itemId=msg['id'], turnId=uid())]:
+            note('item/agentMessage/delta', **bad, delta='UNATTRIBUTED_STREAM_SENTINEL')
+        preview = dict(id=uid(), type='agentMessage', text='ephemeral progress')
+        item_event(t, turn, preview, True)  # Intentionally absent from settled history.
+        note('item/agentMessage/delta', **coords, itemId=msg['id'], delta='provisional answer')
+        note('item/commandExecution/outputDelta', **coords, itemId=item['id'], delta='progress output')
+        note('thread/tokenUsage/updated', **coords, tokenUsage={'last': {'totalTokens': 321, 'inputTokens': 298, 'outputTokens': 23}, 'modelContextWindow': 8192})
+        note('model/rerouted', **coords, fromModel='codex-fixture', toModel='codex-fixture-mini')
+        msg['text'] = 'provisional answer'
+        t['_streamItem'] = msg
+        save(t)
+    params = dict(threadId=t['id'], turnId=turn['id'], itemId=item['id'] if item else uid())
+    if kind == 'input':
+        params.update(isBlocking=True, questions=[dict(id='choice', header='Fixture', question='Which?')])
+        if 'answerTimeoutMs' in cfg():
+            params['autoResolutionMs'] = cfg()['answerTimeoutMs']
+        if cfg().get('choiceOptions'):
+            params['questions'][0]['options'] = [dict(label=x, description='') for x in ('one', 'two')]
+    else:
+        params['startedAtMs'] = now()
+        if kind in ('command', 'permissions'):
+            params['cwd'] = t['cwd']
+        if kind == 'command':
+            params['command'] = item['command']
+        if kind == 'permissions':
+            params['permissions'] = requested_permissions(t)
+    if cfg().get('unsupportedRequest'):
+        if kind == 'input':
+            params['questions'][0]['isSecret'] = True
+        elif kind == 'file':
+            params['grantRoot'] = 'ambiguous-relative-root'
+        else:
+            params['environmentId'] = 'remote-environment'
+    if kind == 'file' and cfg().get('patchBeforeRequest'):
+        patch_update(t, turn, item, 'updated.txt')
+    pending[rid] = (t['id'], turn['id'], kind, params['itemId'], rest)
+    emit(dict(id=rid, method=REQUESTS[kind], params=params))
+
+
+def answer(frame):
+    rid = frame['id']
+    if rid not in pending:
+        count('unexpected-answer')
+        return
+    tid, turnid, kind, itemid, rest = pending.pop(rid)
+    t = read(tid)
+    turn = t['turns'][-1]
+    if turn['id'] != turnid or turn['status'] != 'inProgress':
+        return
+    r = frame.get('result') or {}
+    # Count exact wire replies, not just a truthy decision. Never log answer bodies.
+    perms = requested_permissions(t)
+    choices = (r.get('answers') or {}).get('choice', {}).get('answers')
+    ok = (kind == 'input' and isinstance(choices, list) and len(choices) == 1 and
+          ('expectedInput' not in cfg() or choices == [cfg()['expectedInput']]) and r == {'answers': {'choice': {'answers': choices}}} or
+          kind == 'permissions' and r == {'permissions': perms, 'scope': 'turn'} or
+          kind in ('command', 'file') and r == {'decision': 'accept'})
+    if 'error' not in frame and not ok and r != ({'answers': {}} if kind == 'input' else
+            {'permissions': {}, 'scope': 'turn'} if kind == 'permissions' else {'decision': 'decline'}):
+        count('invalid-answer')
+    count(kind + ('-accepted' if ok else '-denied'), tid, turnid)
+    if turnid in turn_acks:
+        ack(turn_acks.pop(turnid), turn=dict(turn, items=[], itemsView='notLoaded'))
+    note('serverRequest/resolved', requestId=rid, threadId=tid)
+    if kind in ('command', 'file'):
+        item = next(i for i in turn['items'] if i['id'] == itemid)
+        item['status'] = 'completed' if ok else 'declined'
+        if msg := t.pop('_streamItem', None):
+            turn['items'].extend([msg, dict(id=uid(), type='reasoning', summary=['visible summary'], content=['PRIVATE_REASONING_SENTINEL'])])
+            item_event(t, turn, msg)
+        if kind == 'command' and ok:
+            item['aggregatedOutput'] = 'fixture output'
+            note('item/commandExecution/outputDelta', threadId=tid, turnId=turnid,
+                 itemId=itemid, delta=item['aggregatedOutput'])
+        item_event(t, turn, item)
+        save(t)
+    if ok:
+        ask(t, turn, rest)
+    else:
+        finish(t, turn, 'interrupted')
+
+
+def handle(frame):
+    global initialized
+    m = frame.get('method')
+    i = frame.get('id')
+    p = frame.get('params') or {}
+    if m is None:
+        return answer(frame)
+    conf = cfg()
+    if m == 'initialize' and initialized == 0 and p['clientInfo']['name']:
+        initialized = 1
+        return ack(i, codexHome='/' if conf.get('wrongHome') else str(HOME), platformFamily='unix', platformOs='linux', userAgent='fixture/0.153.2')
+    if m == 'initialized' and initialized == 1 and i is None:
+        initialized = 2
+        return
+    if initialized != 2:
+        return reject(i)
+    if m in ('model/list', 'thread/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list'):
+        count(m)
+    if m in conf.get('unavailable', []):
+        return reject(i, -32601)
+    if m == 'model/list':
+        if delay := conf.get('modelListDelay'):
+            time.sleep(delay)
+        return ack(i, **page([r for r in models() if r['model'] != conf.get('removedModel')], p))
+    if m == 'config/read':
+        cwd(p['cwd'])
+        return ack(i, config={'model': 'codex-fixture', 'model_context_window': conf.get('contextWindow', 65536)}, origins={})
+    if m == 'thread/list':
+        rows = []
+        for file in DB.glob('*.json'):
+            t = read(file.stem)
+            cwds = p.get('cwd')
+            if cwds and t['cwd'] not in (cwds if isinstance(cwds, list) else [cwds]):
+                continue
+            if bool(t['_archived']) != bool(p.get('archived')):
+                continue
+            if p.get('sourceKinds') and t['source'] not in p['sourceKinds']:
+                continue
+            if p.get('modelProviders') and t['modelProvider'] not in p['modelProviders']:
+                continue
+            rows.append(public(t, False))
+        rows.sort(key=lambda t: (t['createdAt'], t['id']), reverse=p.get('sortDirection') != 'asc')
+        return ack(i, **page(rows, p))
+    if m == 'thread/start':
+        if p.get('model') and p['model'] not in [x['model'] for x in models()]:
+            return reject(i)
+        tid = uid()
+        t = dict(id=tid, sessionId=tid, projectId=None, cliVersion='0.153.2', preview='',
+                 createdAt=now() // 1000, updatedAt=now() // 1000, cwd=cwd(p.get('cwd') or os.getcwd()),
+                 source=conf.get('source', 'appServer'), status=dict(type='idle'), ephemeral=False,
+                 turns=[], historyMode=conf.get('historyMode', 'legacy'), modelProvider='openai', _archived=bool(conf.get('archived')), _model=p.get('model') or 'codex-fixture')
+        save(t)
+        count('create', tid)
+        if conf.get('remoteControlStatus'):
+            note('remoteControl/status/changed', status='disabled')
+    elif m == 'fixture/patch':
+        t = read(p['threadId'])
+        turn = t['turns'][-1]
+        item = next(it for it in turn['items'] if it['id'] == p['itemId'])
+        patch_update(t, turn, item, p['path'])
+        return ack(i)
+    elif m == 'fixture/hold':
+        held.append((i, p))
+        return
+    elif m == 'fixture/release':
+        while held:
+            h, value = held.pop()
+            ack(h, value=value)
+        return ack(i)
+    elif m == 'fixture/flood':
+        for _ in range(300):
+            note('fixture/event')
+        return ack(i)
+    elif m == 'fixture/oversize':
+        print('x' * (17 << 20), flush=True)
+        return
+    elif m == 'fixture/block':
+        ack(i)
+        time.sleep(300)  # Test blocked pipe cancellation; harness owns this process.
+        return
+    elif m == 'fixture/wrongId':
+        return ack(i + 10000)
+    elif m == 'fixture/bad':
+        print('{"id":99999999,"result":{},"result":{}}', flush=True)
+        return
+    elif m == 'fixture/remoteError':
+        print('sensitive stderr', file=sys.stderr, flush=True)
+        return emit({'id': i, 'error': {'code': -32601, 'message': 'sensitive error', 'data': 'sensitive data'}})
+    elif not m.startswith(('thread/', 'turn/')):
+        return reject(i, -32601)
+    else:
+        t = read(p['threadId'])
+        tid = t['id']
+    if m in ('thread/start', 'thread/resume'):
+        loaded.add(tid)
+        return ack(i, thread=public(t, m == 'thread/resume'), cwd=t['cwd'], model=t['_model'],
+                   modelProvider=t['modelProvider'], approvalPolicy='on-request', approvalsReviewer='user',
+                   sandbox={'type': 'readOnly'}, reasoningEffort='medium')
+    if m == 'thread/delete':
+        count(m, tid)
+        if failure := conf.get('deleteError'):
+            return emit({'id': i, 'error': failure})
+        while (HOME / 'hold-delete').exists():
+            time.sleep(0.01)
+        path(tid).unlink()
+        if conf.get('dropDeleteReply'):
+            sys.exit(0)
+        ack(i)
+        return note('thread/deleted', threadId=tid)
+    if m == 'thread/read':
+        if conf.get('staleTerminalOnce') and tid in loaded and p.get('includeTurns') and t['turns']:
+            last = t['turns'][-1]
+            if last['status'] == 'completed' and last['id'] not in stale_reads:
+                stale_reads.add(last['id'])
+                last['status'] = 'inProgress'
+        if conf.get('mismatchedStreamInput') and p.get('includeTurns') and t['turns']:
+            # Readback does not match the acknowledged bytes. The correlated
+            # assistant and tool notifications still arrive, but cannot unlock display.
+            t['turns'][0]['items'][0]['content'] = [{'type': 'text', 'text': 'UNVERIFIED_INPUT_SENTINEL'}]
+        return ack(i, thread=public(t, p.get('includeTurns')))
+    if m in ('thread/turns/list', 'thread/items/list'):
+        turns = t['turns']
+        if m == 'thread/items/list':
+            rows = [dict(turnId=u['id'], item=v) for u in turns if not p.get('turnId') or u['id'] == p['turnId'] for v in u['items']]
+        else:
+            view = 'summary' if conf.get('partialTurns') else p.get('itemsView') or 'summary'
+            rows = [dict(u, itemsView=view, items=(u['items'] if view == 'full' else
+                        [it for it in u['items'] if it['type'] == 'agentMessage'] if view == 'summary' else []))
+                    for u in turns]
+        if p.get('sortDirection', 'desc' if m == 'thread/turns/list' else 'asc') == 'desc':
+            rows = rows[::-1]
+        return ack(i, **page(rows, p))
+    if tid not in loaded:
+        return reject(i)
+    if m == 'thread/inject_items':
+        if conf.get('injection', 'unsupported') == 'unsupported':
+            return reject(i, -32601)
+        # ACK is always empty. Only the explicit 'readable' variant models
+        # a server exposing an appended injection in a subsequent native read.
+        if conf.get('injection') == 'readable':
+            items = []
+            for raw in p['items']:
+                if raw.get('type') != 'message' or raw.get('role') != 'user':
+                    return reject(i)
+                parts = raw['content']
+                if not parts or any(x.get('type') != 'input_text' or not isinstance(x.get('text'), str) for x in parts):
+                    return reject(i)
+                items.append(dict(id=uid(), type='userMessage', content=[dict(type='text', text=x['text']) for x in parts]))
+            t['turns'].append(dict(id=uid(), items=items, itemsView='full', status='completed'))
+        else:
+            t.setdefault('_injected', []).extend(p['items'])
+        save(t)
+        count('inject', tid)
+        if conf.get('injection') == 'lostAck':
+            os._exit(42)
+        return ack(i)
+    turn = (t['turns'] or [{}])[-1]
+    if m == 'turn/start' and t['status']['type'] == 'idle':
+        if p.get('model') and p['model'] not in [x['model'] for x in models()]:
+            return reject(i)
+        u = user_item(p)
+        turn = dict(id=uid(), status='inProgress', items=[u], itemsView='full')
+        t['turns'].append(turn)
+        local_runs.add(tid)
+        t['_processLocalRun'] = bool(conf.get('processLocalRun'))
+        t['status'] = dict(type='active', activeFlags=[])
+        save(t)
+        count('turn/start', tid, turn['id'], model=p.get('model') or t['_model'],
+              effort=p.get('effort') if p.get('effort') in ('low', 'medium', 'high') else None)
+        if conf.get('lostTurnAck'):
+            os._exit(43)
+        if conf.get('approvalBeforeAck') and conf.get('requests'):
+            turn_acks[turn['id']] = i
+        else:
+            ack(i, turn=dict(turn, items=[], itemsView='notLoaded'))  # Not a user item receipt.
+        note('thread/status/changed', threadId=tid, status=t['status'])
+        note('turn/started', threadId=tid, turn=turn)
+        item_event(t, turn, u, True)
+        item_event(t, turn, u)
+        return ask(t, turn, conf.get('requests', []))
+    if m == 'turn/steer' and turn.get('status') == 'inProgress' and p['expectedTurnId'] == turn['id']:
+        u = user_item(p)
+        turn['items'].append(u)
+        save(t)
+        count('turn/steer', tid, turn['id'])
+        if conf.get('completeBeforeSteerAck'):
+            finish(t, turn)
+            if conf.get('holdSteerAck'):
+                # The event reader confirms the terminal turn via thread/read
+                # before publishing it. Keep serving reads while withholding ACK.
+                def release_ack():
+                    until = time.monotonic() + 8
+                    while not (HOME / 'release-steer-ack').exists() and time.monotonic() < until:
+                        time.sleep(0.01)
+                    ack(i, turnId=turn['id'])
+                threading.Thread(target=release_ack, daemon=True).start()
+                return
+            return ack(i, turnId=turn['id'])
+        ack(i, turnId=turn['id'])
+        item_event(t, turn, u, True)
+        return item_event(t, turn, u)
+    if m == 'turn/interrupt' and turn.get('status') == 'inProgress' and p['turnId'] == turn['id']:
+        count('turn/interrupt', tid, turn['id'])
+        ack(i)
+        for rid, q in list(pending.items()):
+            if q[:2] == (tid, turn['id']):
+                del pending[rid]
+                note('serverRequest/resolved', requestId=rid, threadId=tid)
+        if conf.get('ackOnWithdrawal') and turn['id'] in turn_acks:
+            ack(turn_acks.pop(turn['id']), turn=dict(turn, items=[], itemsView='notLoaded'))
+        return finish(t, turn, 'interrupted')
+    reject(i)
+
+
+for line in sys.stdin:
+    try:
+        frame = json.loads(line)
+    except ValueError:
+        continue
+    try:
+        handle(frame)
+    except (ValueError, TypeError, KeyError, FileNotFoundError):
+        reject(frame.get('id'))

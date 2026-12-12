@@ -55,7 +55,7 @@ func TestExtensionDialogAnswers(t *testing.T) {
 		if r.Session != "a" || r.Dialog != c.dialog.ID || !c.check(r) {
 			t.Fatalf("%s: %+v", c.dialog.ID, r)
 		}
-		if m.top() != nil {
+		if m.cur.ask != nil || m.top() != nil {
 			t.Fatalf("%s: popup still open", c.dialog.ID)
 		}
 		withDialogs(t, m, "a") // daemon removes it
@@ -67,15 +67,15 @@ func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Approve?", Created: time.Now().UnixMilli()})
-	if m.top() != nil {
+	if m.top() != nil || m.cur.ask != nil {
 		t.Fatal("unfocused session's dialog popped up")
 	}
 	focusTab(m, "a")
-	if p := m.top(); p == nil || p.dialog != "q" {
+	if p := m.cur.ask; p == nil || p.dialog != "q" {
 		t.Fatal("dialog not shown on focus")
 	}
 	withDialogs(t, m, "a") // another client answered
-	if m.top() != nil {
+	if m.cur.ask != nil {
 		t.Fatal("stale dialog stayed open")
 	}
 	// A not-found reply is silent.
@@ -94,7 +94,7 @@ func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 	mustContain(t, m, "剩余")
 	time.Sleep(80 * time.Millisecond)
 	m.update(tickMsg{})
-	if m.top() != nil {
+	if m.cur.ask != nil {
 		t.Fatal("expired dialog still open")
 	}
 }
@@ -134,7 +134,7 @@ func TestQuestionnaireEncodesAnswers(t *testing.T) {
 	// Malformed payload falls back to the plain input dialog.
 	withDialogs(t, m, "a")
 	withDialogs(t, m, "a", proto.Dialog{ID: "bad", Method: "input", Title: askQuestionTitle, Placeholder: "{", Created: time.Now().UnixMilli()})
-	if p := m.top(); p == nil || p.quest != nil || p.kind != kindInput {
+	if p := m.cur.ask; p == nil || p.quest != nil || p.kind != kindInput {
 		t.Fatal("malformed questionnaire did not fall back")
 	}
 }
@@ -153,7 +153,7 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	expect(t, d, proto.MethodSessionModels, nil)
 	expect(t, d, proto.MethodSessionThinkingLevels, nil)
 	// Grouped by provider, the enabled scope first; the headings are rows.
-	mustContain(t, m, "> fixture", "big", "Thinking", "medium ▾")
+	mustContain(t, m, "▎ fixture", "big", "Thinking", "medium ▾")
 	mustNotContain(t, m, "extra", "选择模型")
 	press(t, m, key(tea.KeyTab))
 	mustContain(t, m, "extra")
@@ -297,6 +297,58 @@ func TestResumeRenameDelete(t *testing.T) {
 	}
 }
 
+func TestDeleteLogicalRefusal(t *testing.T) {
+	for _, action := range []string{"cancel", "confirm", "force", "noID", "other"} {
+		t.Run(action, func(t *testing.T) {
+			m, d := modelFixture(t)
+			m.logical = true
+			id := "logical-A"
+			if action == "noID" {
+				id = ""
+			}
+			d.on(proto.MethodSessionsDelete, func(f proto.Frame) (any, *proto.Error) {
+				var p proto.SessionsDeleteParams
+				_ = json.Unmarshal(f.Params, &p)
+				if action == "force" && !p.Force {
+					return nil, &proto.Error{Code: proto.CodeBusy}
+				}
+				reason := "logical_session_required"
+				if action == "other" {
+					reason = "unverified_identity"
+				}
+				return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: reason}
+			})
+			drain(t, m, m.remove(target{file: "/history", logicalID: id}, false))
+			expect(t, d, proto.MethodSessionsDelete, nil)
+			if action == "noID" {
+				expect(t, d, proto.MethodSessionsList, nil)
+			} else if action == "other" {
+				if m.toast.level != levelError || !strings.Contains(m.toast.text, "unverified_identity") {
+					t.Fatal(m.toast)
+				}
+			} else {
+				if action == "force" {
+					press(t, m, key('y'))
+					expect(t, d, proto.MethodSessionsDelete, nil)
+				}
+				mustContain(t, m, "保留原生历史")
+				if action == "cancel" {
+					press(t, m, key('n'))
+				} else {
+					press(t, m, key('y'))
+					var ref proto.LogicalRef
+					expect(t, d, proto.MethodSessionsHide, &ref)
+					expect(t, d, proto.MethodSessionsList, nil)
+					if ref.LogicalID != id {
+						t.Fatal(ref)
+					}
+				}
+			}
+			noRequest(t, d)
+		})
+	}
+}
+
 func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
@@ -355,37 +407,28 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 			t.Fatal("preview changed applied preferences or popup")
 		}
 	}
-	a, _ := m.renderPopup(p, 100, 28)
-	press(t, m, key(tea.KeyDown))
-	untouched()
-	b, g := m.renderPopup(p, 100, 28)
-	// The first sample line contains only its colored border, not the candidate name.
-	sampleBorder := func(rows []string) string {
-		_, s, ok := strings.Cut(rows[g.optionY], " │ ")
-		if !ok {
-			t.Fatal("preview column missing")
+	// Browsing previews on the whole client, never on disk.
+	previewing := func(i int) {
+		t.Helper()
+		o := p.options[p.visible()[i]]
+		if p.selected != i || m.top() != p || m.opts.ThemeName != o.value || m.opts.Theme == orig || disk() != initial || m.opts.Theme.MessageStyle != config.MessageStyle3 {
+			t.Fatalf("not previewing %q: %q", o.value, m.opts.ThemeName)
 		}
-		return s
 	}
-	if !strings.Contains(sampleBorder(a), "\x1b[38;2;") || sampleBorder(a) == sampleBorder(b) {
-		t.Fatal("preview border did not change palette")
+	_, g := m.renderPopup(p, 100, 28)
+	press(t, m, key(tea.KeyDown))
+	previewing(1)
+	if rows, _ := m.renderPopup(p, 100, 28); !strings.Contains(rows[0], "\x1b[38;2;") {
+		t.Fatal("the list is not drawn in the previewed palette")
 	}
-	prev := p.selected
 	drain(t, m, m.wheel(tea.Mouse{Button: tea.MouseWheelDown}))
-	if p.selected == prev {
+	if p.selected == 1 {
 		t.Fatal("wheel did not browse")
 	}
-	untouched()
 	drain(t, m, m.popupClick(p, g, 3, g.optionY+2))
-	if p.selected != 2 {
-		t.Fatal("click did not browse")
-	}
-	untouched()
+	previewing(2)
 	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY))
-	if p.selected != 2 {
-		t.Fatal("sample click moved selection")
-	}
-	untouched()
+	previewing(2) // the sample column is not a list row
 	press(t, m, key(tea.KeyEscape))
 	untouched()
 	if o, _ := p.chosen(); o.value != "theme" {

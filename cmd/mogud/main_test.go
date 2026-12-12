@@ -24,6 +24,7 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 	state := filepath.Join(home, "state")
 	t.Setenv("HOME", home)
 	t.Setenv(proto.EnvStateDir, state)
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv(proto.EnvToken, "")
 	ctx, cancel := context.WithCancel(context.Background())

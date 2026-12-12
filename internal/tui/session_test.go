@@ -84,7 +84,7 @@ func TestEchoSettlesWhenTranscriptShowsMessage(t *testing.T) {
 	}
 }
 
-func TestPromptFailureRestoresDraftWithoutRetry(t *testing.T) {
+func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
@@ -96,7 +96,7 @@ func TestPromptFailureRestoresDraftWithoutRetry(t *testing.T) {
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionPrompt, nil)
 	noRequest(t, d)
-	if tb.sending || tb.echo != nil || tb.editor.Value() != "draft\n\nnewer" {
+	if tb.sending || tb.echo != nil || tb.editor.Value() != "newer" || len(tb.uncertain) != 1 {
 		t.Fatalf("%q", tb.editor.Value())
 	}
 	mustContain(t, m, "结果未知", "未自动重发")
@@ -105,8 +105,8 @@ func TestPromptFailureRestoresDraftWithoutRetry(t *testing.T) {
 	})
 	tb.editor.SetValue("again")
 	press(t, m, key(tea.KeyEnter))
-	if tb.editor.Value() != "again" {
-		t.Fatal("draft not restored into empty editor")
+	if tb.editor.Value() != "" || len(tb.uncertain) != 2 {
+		t.Fatal("ambiguous backend error must not insert or overwrite uncertain input")
 	}
 }
 
@@ -143,6 +143,7 @@ func TestFailedNewSessionShowsError(t *testing.T) {
 	if m.cur.editor.Value() != "hello" || m.cur.sending || m.cur.creating || m.cur.echo != nil {
 		t.Fatalf("draft not restored: %q", m.cur.editor.Value())
 	}
+	m.acceptLive(nil) // The initial list was empty.
 	// A failed handle broadcast later (another client's) never becomes a tab.
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "x", Cwd: "/project", Phase: proto.PhaseFailed, Status: proto.StatusError}}}))
 	if m.sid() != "" || m.byHandle("x") != nil {
@@ -335,7 +336,8 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	patchMeta(t, m, "b", func(meta *proto.SessionMeta) { meta.Status, meta.Title = proto.StatusWaiting, "Beta" })
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()}}
 	// pi-goui's sidebar: project header, RECENTS, + New session, cards.
-	mustContain(t, m, "󰉖 project", "Old talk", "+ New session", "1 idle", "Alpha", "2 waiting", "Beta")
+	mustProjectHeading(t, m, "project")
+	mustContain(t, m, "Old talk", "+ New session", "○ project Alpha", "▎ ● project Beta")
 	press(t, m, key(tea.KeyTab))
 	if !m.sideFocus {
 		t.Fatal("tab did not focus sidebar")

@@ -37,7 +37,12 @@ async function pinWorker(page) {
 }
 
 test('a Worker task conversation grows live to completed, read-only', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const reads = []
+  const { context, page, errors } = await open(browser, server.base, undefined, { onSocket(ws) {
+    const ids = new Set()
+    ws.on('framesent', e => { const f=JSON.parse(e.payload); if (f.method === 'session.workerTranscript') ids.add(f.id) })
+    ws.on('framereceived', e => { const f=JSON.parse(e.payload); if (ids.delete(f.id)) reads.push(f.error?.reason || f.error?.code || 'ok') })
+  } })
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker')
   const row = page.getByTestId('worker-task').first()
@@ -51,7 +56,9 @@ test('a Worker task conversation grows live to completed, read-only', async () =
   const pane = inspector(page)
   await pane.waitFor()
   assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
-  await pane.getByText('WORKER_CHILD_PROMPT 1').waitFor({ timeout: 10000 })
+  await pane.getByText('WORKER_CHILD_PROMPT 1').waitFor({ timeout: 10000 }).catch(async err => {
+    throw new Error(`Expected the live child transcript; native bridge reads: ${JSON.stringify(reads)}; pane: ${(await pane.innerText()).slice(0, 100)}`, {cause:err})
+  })
   // While the task runs the page is live and grows.
   const seen = new Set()
   for (let i = 0; i < 100; i++) {

@@ -8,12 +8,38 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 func (h *handle) request(p *peer, f proto.Frame) {
+	if e := h.stopFrameTarget(f); e != nil {
+		p.reply(f.ID, nil, e)
+		return
+	}
+	if h.routes.piClosing != nil && f.Method != proto.MethodSessionSubscribe && f.Method != proto.MethodSessionHistory && f.Method != proto.MethodSessionItemChunk && f.Method != proto.MethodSessionUnsubscribe {
+		p.reply(f.ID, nil, logicalUnavailable("binding_closing"))
+		return
+	}
+	if c := h.creation; c != nil && f.Method != proto.MethodSessionClose && f.Method != proto.MethodSessionUnsubscribe {
+		// Only the live writer that received the create receipt may act on a
+		// not-yet-published file. Do not restart it after ambiguous failure.
+		if h.phase != proto.PhaseLive || p != c.creator && f.Method != proto.MethodSessionSubscribe {
+			p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
+			return
+		}
+		m, _, err := c.reader.CreatedMetadata(p.ctx, c.rel, h.state.ID, c.cwd, h.selected)
+		if err != nil {
+			p.reply(f.ID, nil, err)
+			return
+		}
+		if p != c.creator && m.Key.ID != h.state.ID {
+			p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
+			return
+		}
+	}
 	h.touch()
 	ref := func(e error) { p.reply(f.ID, nil, e) }
 	switch f.Method {
@@ -25,15 +51,22 @@ func (h *handle) request(p *peer, f proto.Frame) {
 				return
 			}
 			snap := h.snapshot
+			if !p.nativeDialogsEnabled() {
+				snap.Meta = h.withoutRouteDialogs(snap.Meta)
+			}
 			var w *transcriptWindow
+			if opts.MaxBytes == 0 && h.segmented() && !h.fullTimelineFits() {
+				ref(logicalUnavailable("history_too_large"))
+				return
+			}
 			if opts.MaxBytes > 0 {
-				w = &transcriptWindow{budget: pageBudget(opts.MaxBytes)}
-				page := h.historyPage(len(snap.Items), w.budget)
-				snap.ItemBase, snap.Items = page.ItemBase, page.Items
+				w = h.subscribeWindow(&snap, opts.MaxBytes, opts.LazyToolDetails)
 			}
 			h.subs[p] = w
 			p.reply(f.ID, snap, nil)
-			h.probeOwner()
+			if !h.usesController() {
+				h.probeOwner()
+			}
 			h.requestGit()
 		}
 		return
@@ -54,8 +87,29 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			ref(err)
 			return
 		}
+		if h.usesController() {
+			if h.routes.writer != nil || h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0 {
+				ref(logicalUnavailable("negotiation_required"))
+				return
+			}
+			// No writer to close. A saved native history need not have a Pi
+			// file; leave its read-only view alive for the other subscribers.
+			if len(h.subs) == 0 {
+				h.retire("closed")
+			}
+			ref(nil)
+			return
+		}
 		// Stops Pi for every client. A saved session stays a read-only view
 		// for its subscribers; an unsaved one is gone (session.closed).
+		if v.Force && h.client != nil {
+			if err := h.interruptRouteOperations(); err != nil {
+				ref(routeError(err))
+				return
+			}
+			h.forceClosePi(ref)
+			return
+		}
 		h.mayClose(v.Force, func(err error) {
 			if err == nil {
 				err = h.stop()
@@ -84,7 +138,8 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		h.answer(p, f.ID, v)
 		return
 	}
-	cmd := map[string]any{}
+	var cmd pirpc.Command
+	var verifySetter func(piObservation) bool
 	refresh := false
 	var convert func(json.RawMessage) (any, error)
 	switch f.Method {
@@ -98,26 +153,15 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			ref(problem(proto.CodeBadRequest, "invalid prompt or streaming behavior"))
 			return
 		}
-		cmd["type"], cmd["message"] = "prompt", v.Text
-		if len(v.Images) > 0 {
-			images := make([]map[string]string, 0, len(v.Images))
-			for _, i := range v.Images {
-				images = append(images, map[string]string{"type": "image", "data": i.Data, "mimeType": i.MimeType})
-			}
-			cmd["images"] = images
-		}
-		if v.Behavior == "" {
-			v.Behavior = proto.BehaviorSteer
-		}
-		cmd["streamingBehavior"] = v.Behavior
+		cmd = pirpc.Prompt(v)
 	case proto.MethodSessionAbort:
 		if h.client == nil {
 			ref(nil)
 			return
 		}
-		cmd["type"] = "abort"
+		cmd = pirpc.Abort()
 	case proto.MethodSessionDequeue:
-		cmd["type"] = "clear_queue"
+		cmd = pirpc.Dequeue()
 		convert = func(raw json.RawMessage) (any, error) {
 			var v proto.DequeueResult
 			err := json.Unmarshal(raw, &v)
@@ -130,13 +174,10 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			ref(err)
 			return
 		}
-		cmd["type"] = "compact"
-		if v.Instructions != "" {
-			cmd["customInstructions"] = v.Instructions
-		}
+		cmd = pirpc.Compact(v.Instructions)
 		refresh = true
 	case proto.MethodSessionModels:
-		cmd["type"] = "get_available_models"
+		cmd = pirpc.Models()
 		convert = func(raw json.RawMessage) (any, error) {
 			var v proto.ModelsResult
 			err := json.Unmarshal(raw, &v)
@@ -157,10 +198,11 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			ref(problem(proto.CodeBadRequest, "model provider and id required"))
 			return
 		}
-		cmd["type"], cmd["provider"], cmd["modelId"] = "set_model", v.Provider, v.ID
+		cmd = pirpc.SetModel(v.Provider, v.ID)
+		verifySetter = func(s piObservation) bool { return s.provider == v.Provider && s.model == v.ID }
 		refresh = true
 	case proto.MethodSessionThinkingLevels:
-		cmd["type"] = "get_available_thinking_levels"
+		cmd = pirpc.ThinkingLevels()
 		convert = func(raw json.RawMessage) (any, error) {
 			var v proto.ThinkingLevelsResult
 			err := json.Unmarshal(raw, &v)
@@ -177,10 +219,11 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			ref(problem(proto.CodeBadRequest, "thinking level required"))
 			return
 		}
-		cmd["type"], cmd["level"] = "set_thinking_level", v.Level
+		cmd = pirpc.SetThinking(v.Level)
+		verifySetter = func(s piObservation) bool { return s.thinking == v.Level }
 		refresh = true
 	case proto.MethodSessionCommands:
-		cmd["type"] = "get_commands"
+		cmd = pirpc.Commands()
 		convert = func(raw json.RawMessage) (any, error) {
 			var v proto.CommandsResult
 			err := json.Unmarshal(raw, &v)
@@ -194,9 +237,17 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		}
 		// A prompt never runs at a stale Codex mode; later commands keep
 		// their order behind it.
-		h.fastReady(cmd["type"] == "prompt", func(err error) {
+		h.fastReady(cmd.IsPrompt(), func(err error) {
 			if err != nil {
 				ref(err)
+				return
+			}
+			if (!p.routes.Load() || cmd.IsPrompt() || verifySetter != nil) && h.legacyRestricted() {
+				ref(logicalUnavailable("logical_session_required"))
+				return
+			}
+			if verifySetter != nil && h.logicalID != "" && h.creation == nil {
+				h.legacySetter(p, f, cmd, verifySetter)
 				return
 			}
 			h.command(p, f.ID, cmd, refresh, convert)
@@ -213,8 +264,8 @@ func callErr(err error) error {
 	}
 	return problem(proto.CodeUnknown, "Pi command outcome unknown; not retried: "+err.Error())
 }
-func (h *handle) command(p *peer, id uint64, cmd map[string]any, refresh bool, convert func(json.RawMessage) (any, error)) {
-	if h.inflight >= 33 || h.inflight >= 32 && cmd["type"] != "abort" {
+func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, convert func(json.RawMessage) (any, error)) {
+	if h.inflight >= 33 || h.inflight >= 32 && !cmd.IsAbort() {
 		p.reply(id, nil, problem(proto.CodeBusy, "too many pending Pi requests"))
 		return
 	}
@@ -230,7 +281,7 @@ func (h *handle) command(p *peer, id uint64, cmd map[string]any, refresh bool, c
 		if prev != nil {
 			<-prev
 		} // prompt then abort must reach Pi in that order
-		raw, err := c.CallWritten(ctx, cmd, written)
+		raw, err := cmd.Write(ctx, c, written)
 		err = callErr(err)
 		if !h.post(func() {
 			h.inflight--
@@ -239,23 +290,25 @@ func (h *handle) command(p *peer, id uint64, cmd map[string]any, refresh bool, c
 				p.reply(id, nil, problem(proto.CodeUnknown, "Pi instance stopped; command not retried"))
 				return
 			}
+			if s := h.routes.piSettlement; s != nil && s.waitingLocal && h.inflight == 0 {
+				defer h.checkPiSettlement()
+			}
 			if err != nil {
 				p.reply(id, nil, err)
 				return
 			}
-			var out any
-			if convert != nil {
-				out, err = convert(raw)
-			}
-			if cmd["type"] == "prompt" {
-				var ack struct{ Disposition string }
-				if json.Unmarshal(raw, &ack) == nil && ack.Disposition == "started" && h.settled == settled {
+			if cmd.IsPrompt() {
+				if pirpc.PromptStarted(raw) && h.settled == settled {
 					h.pendingRun = true
 				}
 				h.modified = time.Now().UnixMilli()
 			}
 			done := func() {
-				if cmd["type"] == "set_session_name" {
+				var out any
+				if convert != nil {
+					out, err = convert(raw)
+				}
+				if cmd.IsRename() {
 					h.s.changed()
 				}
 				h.publish()
@@ -276,32 +329,33 @@ func (h *handle) command(p *peer, id uint64, cmd map[string]any, refresh bool, c
 // answer is first-come-first-served: the dialog leaves Meta.Dialogs before the
 // response is written, so a concurrent answer gets not_found.
 func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
+	if i := h.asyncIndex(v.Dialog); i >= 0 {
+		h.answerAsync(p, id, v, i)
+		return
+	}
+	if r := h.routes.dialogs[v.Dialog]; r != nil {
+		h.answerRouteDialog(p, id, v, r)
+		return
+	}
 	i := slices.IndexFunc(h.dialogs, func(d proto.Dialog) bool { return d.ID == v.Dialog })
 	if h.client == nil || i < 0 {
 		p.reply(id, nil, problem(proto.CodeNotFound, "dialog no longer pending"))
 		return
 	}
 	d := h.dialogs[i]
+	if v.BindingEpoch != nil && *v.BindingEpoch != d.BindingEpoch || d.BindingEpoch != 0 && p.routes.Load() && v.BindingEpoch == nil {
+		p.reply(id, nil, logicalUnavailable("stale_binding"))
+		return
+	}
 	if d.TimeoutMS > 0 && time.Now().UnixMilli()-d.Created >= int64(d.TimeoutMS) {
 		h.dialogs = slices.Delete(h.dialogs, i, i+1)
 		h.publish()
 		p.reply(id, nil, problem(proto.CodeNotFound, "dialog expired"))
 		return
 	}
-	cmd := map[string]any{"type": "extension_ui_response", "id": d.ID}
-	switch {
-	case v.Cancelled && v.Value == nil && v.Confirmed == nil:
-		cmd["cancelled"] = true
-	case !v.Cancelled && d.Method == "confirm" && v.Confirmed != nil && v.Value == nil:
-		cmd["confirmed"] = *v.Confirmed
-	case !v.Cancelled && d.Method != "confirm" && v.Value != nil && v.Confirmed == nil:
-		if d.Method == "select" && !slices.Contains(d.Options, *v.Value) {
-			p.reply(id, nil, problem(proto.CodeBadRequest, "invalid selection"))
-			return
-		}
-		cmd["value"] = *v.Value
-	default:
-		p.reply(id, nil, problem(proto.CodeBadRequest, "invalid dialog response"))
+	reply, err := pirpc.Answer(d, v)
+	if err != nil {
+		p.reply(id, nil, problem(proto.CodeBadRequest, err.Error()))
 		return
 	}
 	h.dialogs = slices.Delete(h.dialogs, i, i+1)
@@ -316,7 +370,7 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 		if prev != nil {
 			<-prev
 		}
-		err := callErr(c.Send(ctx, cmd))
+		err := callErr(reply.Send(ctx, c))
 		close(written)
 		if !h.post(func() { h.inflight--; p.reply(id, nil, err) }) {
 			p.reply(id, nil, err)
@@ -326,16 +380,16 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 
 // draftSettings turns the settings a client chose for a draft into the Pi
 // commands applied before session.new returns.
-func draftSettings(v proto.SessionNewParams) ([]map[string]any, error) {
+func draftSettings(v proto.SessionNewParams) ([]pirpc.Command, error) {
 	if (v.Provider == "") != (v.ModelID == "") {
 		return nil, problem(proto.CodeBadRequest, "model provider and id must be given together")
 	}
-	var cmds []map[string]any
+	var cmds []pirpc.Command
 	if v.Provider != "" {
-		cmds = append(cmds, map[string]any{"type": "set_model", "provider": v.Provider, "modelId": v.ModelID})
+		cmds = append(cmds, pirpc.SetModel(v.Provider, v.ModelID))
 	}
 	if v.Thinking != "" {
-		cmds = append(cmds, map[string]any{"type": "set_thinking_level", "level": v.Thinking})
+		cmds = append(cmds, pirpc.SetThinking(v.Thinking))
 	}
 	return cmds, nil
 }
@@ -343,7 +397,7 @@ func draftSettings(v proto.SessionNewParams) ([]map[string]any, error) {
 // applySettings sends cmds one after another, then waits for the refreshed
 // state to be published, so the caller's reply and later snapshots show the
 // result. then gets the first error; lost runs instead if the handle is gone.
-func (h *handle) applySettings(cmds []map[string]any, then func(error), lost func()) {
+func (h *handle) applySettings(cmds []pirpc.Command, then func(error), lost func()) {
 	if len(cmds) == 0 {
 		then(nil)
 		return
@@ -351,8 +405,9 @@ func (h *handle) applySettings(cmds []map[string]any, then func(error), lost fun
 	var next func(i int)
 	next = func(i int) {
 		if i == len(cmds) {
+			seq := h.refreshSeq + 1
 			h.requestRefresh(func() {
-				if h.client == nil || h.phase != proto.PhaseLive {
+				if h.client == nil || h.phase != proto.PhaseLive || h.routes.lastVerified < seq {
 					then(problem(proto.CodeUnknown, "Pi stopped while applying settings"))
 					return
 				}
@@ -374,7 +429,7 @@ func (h *handle) applySettings(cmds []map[string]any, then func(error), lost fun
 // call sends one command in the handle's write order without blocking the
 // actor and runs then on the actor with its result. A command whose Pi
 // instance went away is reported as unknown; lost runs if the actor is gone.
-func (h *handle) call(cmd map[string]any, then func(json.RawMessage, error), lost func()) {
+func (h *handle) call(cmd pirpc.Command, then func(json.RawMessage, error), lost func()) {
 	c := h.client
 	prev, written := h.lastWrite, make(chan struct{})
 	h.lastWrite = written
@@ -385,7 +440,7 @@ func (h *handle) call(cmd map[string]any, then func(json.RawMessage, error), los
 		if prev != nil {
 			<-prev
 		}
-		raw, err := c.CallWritten(ctx, cmd, written)
+		raw, err := cmd.Write(ctx, c, written)
 		err = callErr(err)
 		if !h.post(func() {
 			h.inflight--

@@ -4,6 +4,8 @@ import type { Item, WorkerTranscriptParams } from '@/protocol/types'
 import { Methods, WorkerTranscriptReasons } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { activeTab, tabBySession } from '@/stores/sessions'
+import { currentTool } from '@/stores/sessionHistory'
+import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { t } from '@/lib/i18n'
 import { Region, Spinner } from '@/ui'
 import { workerView } from './model'
@@ -35,23 +37,26 @@ const props = defineProps<{
 
 const sourceTab = computed(() => (props.session ? tabBySession(props.session) : undefined))
 /** The batch item as the session shows it now (the card may have been opened from an older snapshot). */
-const item = computed(() => sourceTab.value?.snapshot?.items.find((i) => i.id === props.item.id) ?? props.item)
+const item = computed(() => currentTool(sourceTab.value, props.item))
 const task = computed(() => workerView(item.value).tasks.find((c) => c.position === props.position) ?? null)
 
+const epoch = sourceTab.value?.snapshot?.meta.bindingEpoch
+const generation = connection.generation
+const compatible = computed(() => !props.item.segmentId && sourceTab.value?.snapshot?.meta.bindingEpoch === epoch && connection.generation === generation)
 const poller = new TranscriptPoller({
   session: props.session,
   toolId: props.item.toolId ?? '',
   task: props.index,
-  call: (p: WorkerTranscriptParams) => call(Methods.SessionWorkerTranscript, p),
+  call: (p: WorkerTranscriptParams) => call(Methods.SessionWorkerTranscript, { ...p, bindingEpoch: epoch }),
 })
 const s = poller.state
 
 if (props.nested) poller.fallBack(NESTED)
 else if (!props.item.toolId || !workerView(props.item).authoritative) poller.fallBack(WorkerTranscriptReasons.NotRecorded)
-else if (!props.session) poller.fallBack(WorkerTranscriptReasons.NotLive)
+else if (!props.session || !compatible.value) poller.fallBack(WorkerTranscriptReasons.NotLive)
 
 /** Read only while connected and the task's tab is the one in front. */
-const active = computed(() => connection.state === 'open' && !!sourceTab.value && activeTab.value?.id === sourceTab.value.id)
+const active = computed(() => compatible.value && connection.state === 'open' && !!sourceTab.value && activeTab.value?.id === sourceTab.value.id)
 watch(
   active,
   (on) => {
@@ -68,7 +73,8 @@ const live = computed(() => s.loaded && !s.ended && !s.incomplete && !s.fallback
 </script>
 
 <template>
-  <BriefPage v-if="s.fallback" :task="task" :reason="s.fallback" />
+  <ToolDetailLoad v-if="s.fallback && item.toolSummary" :item="item" :tab="sourceTab" />
+  <BriefPage v-else-if="s.fallback" :task="task" :reason="s.fallback" />
   <div v-else class="flex h-full min-h-0 flex-col" data-testid="worker-page" :data-ended="s.ended" :data-incomplete="s.incomplete">
     <div class="flex shrink-0 items-center gap-2 border-b border-line px-4 py-1.5 text-meta text-muted" data-testid="worker-status">
       <span v-if="live" class="relative flex size-2">

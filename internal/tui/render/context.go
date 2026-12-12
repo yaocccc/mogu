@@ -2,9 +2,10 @@ package render
 
 import (
 	"fmt"
-	"github.com/yaocccc/mogu/internal/proto"
 	"math"
 	"strings"
+
+	"github.com/yaocccc/mogu/internal/proto"
 )
 
 func contextSummary(state proto.SessionMeta) (float64, string) {
@@ -32,12 +33,13 @@ func contextSummary(state proto.SessionMeta) (float64, string) {
 	return percent, used + "/" + total
 }
 
-// ContextLabel is the context-window usage, e.g. "12.3% 132K/1M". It is empty
-// unless the percentage is known; unknown token counts are left out rather
-// than shown as placeholders.
+// ContextLabel includes the used count even if the backend omits its limit.
 func ContextLabel(state proto.SessionMeta) string {
 	percent, tokens := contextSummary(state)
 	if percent < 0 {
+		if n := state.Stats.ContextTokens; n != nil && *n >= 0 {
+			return number(*n) + " tokens"
+		}
 		return ""
 	}
 	label := fmt.Sprintf("%.1f%%", percent)

@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fileItems, fileRef, fileScope, fuzzyScore, mention, replaceRange, slashItems, slashQuery } from '../completion'
 import { mergeDraft, queued } from '../queue'
 import { codexFastLevels, fastRow, fastSuffix, isOnline, previewLevels, shownSettings, sortLevels } from '../models'
 import { contextLevel, gitChanges } from '../status'
-import { MAX_IMAGE_BYTES, dataURL, readImage, sniffType, totalBytes } from '../images'
+import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'
 
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
 const blob = (bytes: Uint8Array, name = 'x.png', type = 'image/png') => Object.assign(new Blob([bytes as BlobPart], { type }), { name })
@@ -131,6 +131,21 @@ describe('models', () => {
 })
 
 describe('images', () => {
+  it('requests deletion of only the legacy image database without waiting for storage', () => {
+    const request = { onerror: null as ((event: Event) => void) | null }
+    const deleteDatabase = vi.fn(() => request)
+    vi.stubGlobal('indexedDB', { deleteDatabase })
+    try {
+      expect(discardLegacyImageDatabase()).toBeUndefined()
+      expect(deleteDatabase.mock.calls).toEqual([['mogu-input-images']])
+      const event = new Event('error', { cancelable: true })
+      request.onerror!(event)
+      expect(event.defaultPrevented).toBe(true)
+      deleteDatabase.mockImplementation(() => { throw new Error('Storage disabled') })
+      expect(discardLegacyImageDatabase).not.toThrow()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('trusts the file content, not its name or type', async () => {
     expect(sniffType(png)).toBe('image/png')
     expect(sniffType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg')

@@ -79,7 +79,7 @@ func (m *Model) subscribe(t *tab) tea.Cmd {
 	if t == nil || t.session == "" || t.subscribing || m.conn == nil {
 		return nil
 	}
-	t.historyRead = nil
+	t.historyRead, t.deferred, t.historyFailed = nil, nil, nil
 	t.ready = false
 	t.subscribing = true
 	return m.call(request{method: proto.MethodSessionSubscribe, session: t.session, tab: t.id}, windowSubscription(t.session))
@@ -92,7 +92,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		return nil
 	}
 	if m.cur != nil && m.cur != t {
-		m.cur.historyRead = nil
+		m.cur.historyRead, m.cur.deferred = nil, nil
 	}
 	m.cur = t
 	t.unread = false
@@ -103,7 +103,30 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	if t.session != "" && !t.ready {
 		return m.subscribe(t)
 	}
-	return m.loadCommands(t)
+	return tea.Batch(m.loadCommands(t), m.sessionPreview(t))
+}
+
+// The first live tab can belong to a different project than the startup
+// draft. Its snapshot may identify the selected model only by route ID.
+func (m *Model) sessionPreview(t *tab) tea.Cmd {
+	if !m.routes || t != m.cur || m.conn == nil || !t.ready || t.session == "" {
+		return nil
+	}
+	meta := t.meta()
+	if meta.SelectedRoute == "" {
+		// Imported history can inherit an exact native model match.
+		if meta.Model.ID != "" && meta.Source != "" && m.previews[t.cwd] == nil {
+			return m.requestPreview(t.cwd)
+		}
+		return nil
+	}
+	if _, ok := routeByID(m.routeRows(t), meta.SelectedRoute); ok || t.footer.loading || t.footer.previewing {
+		return nil
+	}
+	if t.offline() {
+		return m.fallbackRoutePreview(t)
+	}
+	return m.fetchFooterModels(t)
 }
 
 // newDraft is New session: no request, no Pi, no file. An existing draft is
@@ -124,27 +147,45 @@ func (m *Model) newDraft() tea.Cmd {
 // recentTarget is a RECENTS row: a saved file, or a running session that
 // has none yet.
 type recentTarget struct {
-	file, session, cwd string
+	file, session, cwd, logicalID string
 }
 
 // openRecent focuses the tab already showing the session, else reuses an
 // empty startup draft (pi-goui's openRecent) or adds a tab, then attaches.
 func (m *Model) openRecent(r recentTarget) tea.Cmd {
-	if t := m.byFile(r.file); t != nil {
-		return m.activate(t)
+	return m.openTarget(r, true)
+}
+
+func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
+	t := m.byLogical(r.logicalID)
+	if r.logicalID == "" {
+		t = m.byFile(r.file)
+		if m.logical && t != nil && t.logicalID != "" {
+			t = nil
+		}
 	}
-	if t := m.byHandle(r.session); t != nil {
-		return m.activate(t)
+	if t == nil {
+		t = m.byHandle(r.session)
 	}
-	t := m.cur
-	if !t.empty() {
+	if t != nil {
+		if focus {
+			return m.activate(t)
+		}
+		return nil
+	}
+	t = m.cur
+	if !focus || !t.empty() {
 		t = m.addTab(r.cwd)
 	}
-	t.cwd, t.file, t.explicit = r.cwd, r.file, true
+	t.cwd, t.file, t.explicit, t.logicalID = r.cwd, r.file, true, r.logicalID
 	if t.cwd == "" {
 		t.cwd = m.opts.Cwd
 	}
 	m.resetView(t)
+	if !focus {
+		t.session = r.session
+		return m.subscribe(t)
+	}
 	if r.session != "" && r.file == "" {
 		t.session = r.session
 		return m.activate(t)
@@ -155,7 +196,9 @@ func (m *Model) openRecent(r recentTarget) tea.Cmd {
 
 // resetView forgets the previous session's snapshot when a tab is rebound.
 func (m *Model) resetView(t *tab) {
-	t.historyRead, t.historyAnchor, t.historyPadding = nil, nil, 0
+	t.inlineDialog = inlineDialog{}
+	t.historyRead, t.deferred, t.historyAnchor, t.historyPadding = nil, nil, nil, 0
+	t.listTitle = ""
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
 	t.preview, t.commands, t.commandsLoaded, t.commandsLoading = nil, nil, false, false
 	t.offset, t.follow, t.dirty, t.phase = 0, true, true, ""
@@ -166,8 +209,15 @@ func (m *Model) resetView(t *tab) {
 // reopen binds a tab to a handle for its file (session.open is idempotent
 // per file, so every client shares one handle).
 func (m *Model) reopen(t *tab) tea.Cmd {
-	if t.file == "" || t.opening || m.conn == nil {
+	if (t.file == "" && t.logicalID == "") || t.opening || m.conn == nil {
 		return nil
+	}
+	if t.logicalID != "" {
+		if !m.logical {
+			return nil
+		}
+		t.opening = true
+		return m.call(request{method: proto.MethodSessionOpen, tab: t.id, logicalID: t.logicalID}, proto.SessionOpenParams{LogicalID: t.logicalID})
 	}
 	t.opening = true
 	return m.call(request{method: proto.MethodSessionOpen, tab: t.id, file: t.file}, proto.SessionOpenParams{File: t.file})
@@ -176,16 +226,13 @@ func (m *Model) reopen(t *tab) tea.Cmd {
 // lost handles a handle the daemon no longer knows (reclaimed cold handle,
 // daemon restart): reopen by file, or keep the tab as a draft.
 func (m *Model) lost(t *tab) tea.Cmd {
+	t.inlineDialog = inlineDialog{}
 	t.session, t.ready, t.subscribing = "", false, false
+	m.detachInput(t)
 	t.dirty = true
-	if t.file != "" {
+	if t.file != "" || t.logicalID != "" {
 		return m.reopen(t)
 	}
-	if t.echo != nil {
-		t.restoreDraft(t.echo.draft, t.echo.images)
-		t.echo = nil
-	}
-	t.sending = false
 	t.snapshot = proto.Snapshot{}
 	m.warn(m.tr("The session no longer runs on the daemon and was never saved; kept as a draft", "会话已不在 daemon 上运行且尚未保存，已保留为草稿"))
 	return nil
@@ -239,8 +286,16 @@ func (m *Model) requestClose(t *tab) tea.Cmd {
 	if t == nil {
 		return nil
 	}
-	if t.editor.Value() != "" {
-		m.confirm(t.session, m.tr("Close session", "关闭会话"), m.tr("The input has an unsent draft that will be lost. Close anyway?", "输入框中有未发送的草稿，关闭后草稿会丢失。确定关闭？"), func(m *Model) tea.Cmd {
+	pending := t.sending || len(t.uncertain) > 0 || len(t.unsent) > 0 || t.creationID != ""
+	for _, o := range t.operations {
+		pending = pending || operationOutstanding(o)
+	}
+	if t.editor.Value() != "" || len(t.images) > 0 || pending {
+		message := m.tr("The input has an unsent draft that will be lost. Close anyway?", "输入框中有未发送的草稿，关闭后草稿会丢失。确定关闭？")
+		if pending {
+			message = m.tr("Closing discards local copies of pending input and drafts; it does not cancel queued sends. Close anyway?", "关闭将丢弃待决输入和草稿的本地副本，不会取消排队发送。确定关闭？")
+		}
+		m.confirm(t.session, m.tr("Close session", "关闭会话"), message, func(m *Model) tea.Cmd {
 			return m.closeTab(t)
 		})
 		return nil
@@ -250,7 +305,9 @@ func (m *Model) requestClose(t *tab) tea.Cmd {
 
 // target describes a session for rename/delete, open or not.
 type target struct {
-	session, file, title string
+	session, file, title, logicalID, deleteAll string
+	nativeDelete                               bool
+	tabID                                      int // tab targeted when delete/hide started
 }
 
 func (m *Model) currentTarget() target {
@@ -259,10 +316,13 @@ func (m *Model) currentTarget() target {
 	if file == "" {
 		file = m.cur.file
 	}
-	return target{session: m.cur.session, file: file, title: meta.Title}
+	return target{nativeDelete: meta.NativeDelete, deleteAll: meta.DeleteAll, logicalID: m.cur.logicalID, session: m.cur.session, file: file, title: meta.Title}
 }
 
 func (m *Model) rename(tg target, name string) tea.Cmd {
+	if m.logical && tg.logicalID != "" {
+		return m.call(request{method: proto.MethodSessionsRename, logicalID: tg.logicalID}, proto.SessionsRenameParams{LogicalID: tg.logicalID, Name: name})
+	}
 	if tg.file == "" {
 		m.warn(m.tr("This session is not saved yet (the file appears after the first message); it cannot be renamed", "该会话尚未保存到磁盘（发送第一条消息后才有会话文件），暂不能重命名"))
 		return nil
@@ -271,15 +331,21 @@ func (m *Model) rename(tg target, name string) tea.Cmd {
 }
 
 func (m *Model) remove(tg target, force bool) tea.Cmd {
-	if tg.file == "" {
+	params := proto.SessionsDeleteParams{File: tg.file, Force: force}
+	if tg.deleteAll != "" && m.logical && tg.logicalID != "" {
+		params = proto.SessionsDeleteParams{LogicalID: tg.logicalID, DeleteAll: tg.deleteAll}
+		tg.file = ""
+	} else if tg.file == "" && m.logical && tg.nativeDelete && tg.logicalID != "" {
+		params.LogicalID = tg.logicalID
+	} else if tg.file == "" {
 		m.warn(m.tr("This session is not saved yet, so there is no history to delete; use /close to close it", "该会话尚未保存到磁盘，无可删除的历史；可用 /close 关闭"))
 		return nil
 	}
-	return m.call(request{method: proto.MethodSessionsDelete, file: tg.file, session: tg.session, force: force}, proto.SessionsDeleteParams{File: tg.file, Force: force})
+	return m.call(request{method: proto.MethodSessionsDelete, deleteAll: params.DeleteAll != "", tab: tg.tabID, logicalID: tg.logicalID, file: tg.file, session: tg.session, force: force}, params)
 }
 
 func (m *Model) askRename(tg target) tea.Cmd {
-	if tg.file == "" {
+	if tg.file == "" && tg.logicalID == "" {
 		return m.rename(tg, "")
 	}
 	name := tg.title
@@ -292,8 +358,36 @@ func (m *Model) askRename(tg target) tea.Cmd {
 	return nil
 }
 
+func (m *Model) askHide(id string, tabID int, message string) tea.Cmd {
+	gen := m.generation
+	m.confirm("", m.tr("Hide session", "隐藏会话"), message, func(m *Model) tea.Cmd {
+		if gen != m.generation || !m.logical {
+			return nil
+		}
+		return m.call(request{method: proto.MethodSessionsHide, logicalID: id, tab: tabID}, proto.LogicalRef{LogicalID: id})
+	})
+	return nil
+}
+
 func (m *Model) askDelete(tg target) tea.Cmd {
-	if tg.file == "" {
+	if t := m.byLogical(tg.logicalID); t != nil {
+		tg.tabID = t.id
+	}
+	if m.logical && tg.logicalID != "" && tg.deleteAll != "" {
+		gen := m.generation
+		message := m.tr("Permanently delete all native histories for “%s”, including all Codex-spawned subthreads? This cannot be undone.", "永久删除「%s」的全部原生会话及 Codex 派生的所有子线程？此操作不可撤销。")
+		m.confirm("", m.tr("Delete all session history", "删除全部会话历史"), fmt.Sprintf(message, line(tg.title)), func(m *Model) tea.Cmd {
+			if gen != m.generation || !m.logical {
+				return nil
+			}
+			return m.remove(tg, false)
+		})
+		return nil
+	}
+	if m.logical && tg.logicalID != "" && tg.file == "" && !tg.nativeDelete {
+		return m.askHide(tg.logicalID, tg.tabID, m.tr("Hide from the list and keep native history? Restore under Hidden in /resume.", "从列表隐藏，保留原生历史；可在 /resume 的已隐藏中恢复。确定隐藏？"))
+	}
+	if tg.file == "" && !(m.logical && tg.logicalID != "" && tg.nativeDelete) {
 		return m.remove(tg, false)
 	}
 	title := tg.title
@@ -309,8 +403,12 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 // closedByDaemon drops a tab whose handle is gone for good (deleted, or an
 // unsaved session stopped). Unsent typing is kept in a draft.
 func (m *Model) closedByDaemon(t *tab) tea.Cmd {
-	if t.editor.Value() != "" {
-		t.session, t.file, t.ready, t.subscribing = "", "", false, false
+	m.detachInput(t)
+	for id := range t.unsent {
+		m.holdOperation(t, id)
+	}
+	if t.editor.Value() != "" || len(t.images) > 0 || len(t.uncertain) > 0 {
+		t.session, t.file, t.logicalID, t.ready, t.subscribing = "", "", "", false, false
 		t.snapshot = proto.Snapshot{}
 		t.dirty = true
 		m.warn(m.tr("The session was closed · the unsent draft is kept", "会话已关闭 · 未发送的草稿已保留"))

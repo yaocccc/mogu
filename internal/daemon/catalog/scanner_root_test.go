@@ -1,0 +1,66 @@
+package catalog
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+type rootedTestDriver struct {
+	*scanDriver
+	fingerprint string
+}
+
+func (d *rootedTestDriver) DiscoveryNamespace() string { return "ns" }
+func (d *rootedTestDriver) DiscoveryFingerprint(context.Context) (string, error) {
+	return d.fingerprint, nil
+}
+func TestMultiBackendScannerReplacedRoot(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "private-state")
+	m := native("ns", "one", "/cwd")
+	d := &rootedTestDriver{scanDriver: &scanDriver{}, fingerprint: "original"}
+	d.page = func(context.Context, string) (driver.Page, error) {
+		return driver.Page{Entries: []driver.Metadata{m}}, nil
+	}
+	i := driver.Instance{ID: "test", Kind: "test", Driver: d}
+	r, e := driver.NewRegistry(i)
+	if e != nil {
+		t.Fatal(e)
+	}
+	s, e := Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	scan := NewScanner(r, s, nil)
+	e = scan.scan(ctx, i, nil, func() {})
+	if ce := s.Close(); e != nil || ce != nil {
+		t.Fatal(e, ce)
+	}
+	s = testStore(t, path)
+	scan = NewScanner(r, s, nil)
+	d.page = func(context.Context, string) (driver.Page, error) { return driver.Page{}, nil }
+	probes := 0
+	d.probe = func(context.Context, driver.NativeKey) error { probes++; return driver.ErrNotFound }
+	for _, other := range []string{"", "different"} {
+		d.fingerprint = other
+		if e := scan.scan(ctx, i, nil, func() { t.Fatal("replacement mutated the list") }); !errors.Is(e, driver.ErrHistory) || probes != 0 {
+			t.Fatal(other, probes, e)
+		}
+	}
+	l, e := s.Resolve(ctx, m.Key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ms, e := s.Members(ctx, l.ID)
+	if e != nil || len(ms) != 1 || ms[0].Availability != "available" {
+		t.Fatal(ms, e)
+	}
+	d.fingerprint = "original"
+	if e := scan.scan(ctx, i, nil, func() {}); e != nil || probes != 1 {
+		t.Fatal("confirmed absence after restoration", probes, e)
+	}
+}

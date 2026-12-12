@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -61,6 +62,16 @@ func projectDaemon(d *fakeDaemon, projects []proto.Project) *[]proto.Project {
 	return list
 }
 
+func mustProjectHeading(t *testing.T, m *Model, name string) {
+	t.Helper()
+	first, _, _ := strings.Cut(screen(m), "\n")
+	start, w := m.sideContent()
+	row := ansi.Cut(first, start, start+w)
+	if !strings.HasPrefix(row, name+" ") || !strings.HasSuffix(row, " ⌄") {
+		t.Fatalf("expected project selector for %q, got %q", name, row)
+	}
+}
+
 func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 	bothSides(t, testProjectDropdown)
 }
@@ -79,7 +90,8 @@ func testProjectDropdown(t *testing.T, right bool) {
 	if m.selected.Name != "project" || m.form != nil {
 		t.Fatalf("launch project not selected: %+v", m.selected)
 	}
-	mustContain(t, m, "󰉖 project", "2 ⌄")
+	mustProjectHeading(t, m, "project")
+	mustContain(t, m, "2 ⌄")
 	// /project opens the dropdown under the sidebar header, not centred.
 	typeText(t, m, "/project")
 	press(t, m, key(tea.KeyEnter))
@@ -98,7 +110,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	if use.Name != "alpha" || m.opts.Cwd != "/home/u/alpha" || list.Cwd != "/home/u/alpha" || m.cur.cwd != "/home/u/alpha" || m.picker != nil {
 		t.Fatal(use, m.opts.Cwd, list)
 	}
-	mustContain(t, m, "󰉖 alpha")
+	mustProjectHeading(t, m, "alpha")
 	// Add Project: Name + Path with fs.dirs completion (hidden folders skipped).
 	drain(t, m, m.openProjectPicker())
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
@@ -200,7 +212,8 @@ func TestOlderDaemonWithoutProjects(t *testing.T) {
 	if m.projectsKnown || m.form != nil || m.toast.level == levelError {
 		t.Fatal("projects fallback failed")
 	}
-	mustContain(t, m, "󰉖 project", "/project")
+	mustProjectHeading(t, m, "project")
+	mustContain(t, m, "/project")
 	drain(t, m, m.openProjectPicker())
 	if m.picker != nil || !strings.Contains(m.toast.text, "不支持项目列表") {
 		t.Fatal("dropdown opened without projects support")
@@ -295,7 +308,7 @@ func TestStartupSelectsWorkspaceProjectWithoutUse(t *testing.T) {
 	if got := methods(d); slices.Contains(got, proto.MethodProjectsUse) {
 		t.Fatalf("startup told other clients: %v", got)
 	}
-	mustContain(t, m, "󰉖 app")
+	mustProjectHeading(t, m, "app")
 	// Another client using a project reorders the list; this client keeps
 	// its own selection and says nothing.
 	drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: []proto.Project{{Name: "other", Cwd: "/other", LastUsed: 10}, {Name: "app", Cwd: "/srv/app", LastUsed: 1}, {Name: "srv", Cwd: "/srv", LastUsed: 8}}}))

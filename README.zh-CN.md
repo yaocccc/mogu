@@ -7,11 +7,11 @@
 
 Mogu 的目标是成为一个开源、好用、轻量、灵活的 agent 编排器。daemon 负责运行编程 agent 并让会话保持存活；客户端通过一份开放的协议连接到 daemon，因此关掉终端后可以再接回来，可以在多个地方同时查看同一个会话，也可以自己编写客户端。
 
-> **现状：** 项目处于早期，正在持续迭代。目前提供 daemon（`mogud`）和终端客户端（`mogu`），后端只有 Pi。[路线图](#路线图)里的内容都是计划，尚未实现。欢迎反馈和参与。
+> **现状：** 项目处于早期，正在持续迭代。daemon（`mogud`）、TUI（`mogu`）和 WebUI 支持 Pi 和原生 Codex App Server。默认使用 Pi，启动时自动发现本机 Codex。详见[配置与恢复说明](docs/guide.zh-CN.md#选择后端)。欢迎反馈和参与。
 
 源码：<https://github.com/yaocccc/mogu>（Go 模块 `github.com/yaocccc/mogu`），构建出两个程序：
 
-- **`mogud`**：daemon。负责启动和停止 [Pi](https://pi.dev/) 进程、持有会话写锁、维护运行中会话的状态，并对外提供统一的 WebSocket 协议。
+- **`mogud`**：daemon。负责管理 [Pi](https://pi.dev/) RPC 和原生 Codex App Server 进程、持有会话写锁、维护运行中会话的状态，并对外提供统一的 WebSocket 协议。
 - **`mogu`**：终端界面，纯客户端。它不读会话文件，也不自己启动 Pi。所有数据和操作都通过协议完成，因此也能连接另一台机器上的 daemon。
 
 ## 理念
@@ -38,12 +38,12 @@ Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、
 - 支持切换模型、思考强度，以及（安装可选扩展时的）Codex Fastmode；支持扩展对话框和问卷。
 - 空会话显示 Dashboard：活动热力图、Token 与模型用量、Git 工作区和套餐额度。
 - 项目、历史和侧栏 Todo；显示设置（包括界面语言：English 或简体中文）只保存在各自的客户端（`/setting`）。
-- 使用 Pi 原生 JSONL 会话文件。Mogu 的各个 daemon 共用一份按用户的写锁（`~/.config/mogu/locks`），因此两个 Mogu daemon 不会同时写同一个会话。其他程序（例如手动启动的 `pi`）不参与这把锁，不要让它们同时写 Mogu 正在打开的会话。
+- 在同一逻辑会话中为下一条输入切换后端。正文仍在 Pi 原生 JSONL 或 Codex 线程里；私有 SQLite 索引只记录归属、分段边界及操作收据，不保存转录副本。Mogu 的各个 daemon 共用一份按用户的写锁（`~/.config/mogu/locks`），因此两个 Mogu daemon 不会同时写同一个会话。其他程序（例如手动启动的 `pi`）不参与这把锁，不要让它们同时写 Mogu 正在打开的会话。
 
 ## 环境要求
 
 - 从源码构建需要 Go 1.26 或更新版本，以及 `make`。
-- daemon 主机上要有 `pi` 可执行文件，并已配置好模型和登录。
+- 在 daemon 主机上安装并配置要启用的 `pi`、`codex` 或两者；Mogu 不代为登录。
 - Linux。开发和测试都在 Linux 上进行，其他平台未经测试。
 
 ## 构建与运行
@@ -69,6 +69,8 @@ go install github.com/yaocccc/mogu/cmd/mogud@latest
 bin/mogud
 ```
 
+未配置 `backends` 时，`bin/mogud` 会自动发现本机 Codex 并扫描其历史。已配对客户端可浏览这些记录。只用 Pi 可加 `--auto-backends=false`。显式配置的 `backends` 列表优先。
+
 在第二个终端进入同一仓库根目录，检查连接并打开界面：
 
 ```sh
@@ -86,7 +88,7 @@ bin/mogud -- --thinking high
 
 ## 安全与数据
 
-- `mogud` 监听回环地址（默认 `127.0.0.1:8765`）。`--listen`（或 `mogud.json` 的 `listen`）可以再加上私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`），在可信私网中提供明文 `ws://`；通配地址、公网地址和主机名都会被拒绝。**持有凭据的人可以用 daemon 用户的权限运行 Pi 及其工具（读写文件、执行命令）。** Mogu 不是沙箱。
+- `mogud` 监听回环地址（默认 `127.0.0.1:8765`）。`--listen`（或 `mogud.json` 的 `listen`）可以再加上私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`），在可信私网中提供明文 `ws://`；通配地址、公网地址和主机名都会被拒绝。**持有凭据的人可以用 daemon 用户的权限运行启用的 agent 及其工具（读写文件、执行命令）。** Mogu 不是沙箱。
 - 本机 TUI 通过状态目录中的私有 Unix socket 连接，无需配对；daemon 的私有 token 不会经过 TCP。
 - 其他客户端（远程 TUI、WebUI、脚本）都必须**配对**：在 daemon 主机运行 `bin/mogud --pair`，在设备上输入 7 位 PIN，核对两边显示的 6 位校验码，并在主机输入该码批准。每台设备有独立凭据，可用 `mogud pair list` 查看、`mogud pair revoke ID` 撤销。详见[配对](docs/guide.zh-CN.md#配对)。
 - 没有内置 TLS。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或用 SSH 隧道转到回环地址。Go 客户端和 TUI 只对回环地址或私网 IPv4 字面地址接受明文 `ws://`，WebUI 在 `http://` 页面下接受明文 `ws://`；此时 PIN、设备凭据和会话内容都不加密，只应在你信任的局域网或覆盖网络中使用（见[私网直连](docs/guide.zh-CN.md#私网直连明文-ws)）。daemon 不提供 WebUI 网页：请在另一个端口提供 `web/dist`。
@@ -98,9 +100,9 @@ bin/mogud -- --thinking high
 
 以下是计划，不是时间表。详见 [docs/roadmap.zh-CN.md](docs/roadmap.zh-CN.md)。
 
-0. **更多客户端**：官方 WebUI、Android 等客户端。它们与第三方客户端地位相同、走同一份公开协议，你今天就可以自己写。早期的浏览器客户端在 [web/](web/README.md)：从源码运行，目前只用假 Pi 测试过。
+0. **更多客户端**：官方 WebUI、Android 等客户端。它们与第三方客户端地位相同、走同一份公开协议，你今天就可以自己写。早期的浏览器客户端在 [web/](web/README.md)：从源码运行，跨后端测试使用真实浏览器和 daemon、模拟原生子进程。
 1. **插件系统**：把 Worker、Codex Fastmode 等定制化对接迁移为插件；Dashboard 之类的内容也可以由插件提供。
-2. **更多 agent 后端**：在 Pi 之外接入 Codex、Claude、Antigravity 等。
+2. **更多 agent 后端**：在 Pi 和 Codex 之外扩展；尚未实现 Claude Code 或 ACP。
 3. **多机部署**：daemon 部署在多台机器上，一个客户端同时连接多个 daemon。
 4. **中继**：无需直连即可访问 daemon。
 

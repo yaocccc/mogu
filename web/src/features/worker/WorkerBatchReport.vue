@@ -27,7 +27,6 @@ function title(i: number): string {
   <div data-testid="worker-batch-report">
     <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-meta text-muted">
       <span v-if="result.status" :class="TONE[statusStyle(result.status).tone]">{{ statusStyle(result.status).icon }} {{ statusLabel(result.status) }}</span>
-      <span v-if="result.batchId" class="font-mono text-dim">{{ result.batchId }}</span>
       <span v-if="result.truncated" class="text-warning">{{ t('Cut by the worker output limit', '已被 Worker 输出上限截断') }}</span>
     </p>
     <p v-if="result.note" class="px-3 pb-1.5 text-meta whitespace-pre-wrap break-words text-dim">{{ result.note }}</p>

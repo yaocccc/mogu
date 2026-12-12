@@ -110,8 +110,11 @@ const (
 //     timeout. A dropped connection is not an unsubscribe: its sessions only
 //     wait for that timeout, so a client can reconnect.
 const (
-	MethodDaemonInfo     = "daemon.info"     // - -> DaemonInfo
-	MethodDaemonShutdown = "daemon.shutdown" // - -> -   (graceful; stops every Pi instance)
+	MethodClientEnableFeatures = "client.enableFeatures"
+	MethodSessionsHide         = "sessions.hide"
+	MethodSessionsRestore      = "sessions.restore"
+	MethodDaemonInfo           = "daemon.info"     // - -> DaemonInfo
+	MethodDaemonShutdown       = "daemon.shutdown" // - -> -   (graceful; stops every Pi instance)
 
 	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
 	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
@@ -202,15 +205,34 @@ const (
 	EventSessionClosed = "session.closed" // SessionClosed
 )
 
+const FeatureModelRoutes = "modelRoutesV1"
+const FeatureLogicalSessions = "logicalSessionsV1"
+
+type ClientFeatures struct {
+	Features []string `json:"features"`
+}
+
+type LogicalRef struct {
+	LogicalID string `json:"logicalId"`
+}
+
+type ScanStatus struct {
+	Instance string `json:"instance"`
+	State    string `json:"state"`
+	Scanning bool   `json:"scanning"`
+	Complete bool   `json:"complete"`
+}
+
 type DaemonInfo struct {
-	Version    string `json:"version"`
-	Protocol   int    `json:"protocol"`
-	PID        int    `json:"pid"`
-	Hostname   string `json:"hostname"`
-	Home       string `json:"home"`       // daemon user's home, for "~" display
-	AgentDir   string `json:"agentDir"`   // Pi agent directory in use
-	DefaultCwd string `json:"defaultCwd"` // directory the daemon was started in
-	StartedAt  int64  `json:"startedAt"`  // Unix milliseconds
+	Features   []string `json:"features,omitempty"`
+	Version    string   `json:"version"`
+	Protocol   int      `json:"protocol"`
+	PID        int      `json:"pid"`
+	Hostname   string   `json:"hostname"`
+	Home       string   `json:"home"`       // daemon user's home, for "~" display
+	AgentDir   string   `json:"agentDir"`   // Pi agent directory in use
+	DefaultCwd string   `json:"defaultCwd"` // directory the daemon was started in
+	StartedAt  int64    `json:"startedAt"`  // Unix milliseconds
 	// Now is the daemon clock when the reply was built (Unix milliseconds).
 	// Clients derive their clock offset from it for Dialog countdowns.
 	Now int64 `json:"now"`
@@ -244,15 +266,35 @@ const (
 
 // SessionInfo is the light summary used in lists.
 type SessionInfo struct {
-	Session  string `json:"session"`  // daemon handle, stable for the daemon's lifetime
-	NativeID string `json:"nativeId"` // Pi session id; empty until known
-	File     string `json:"file"`     // absolute session file on the daemon host; empty for unsaved
-	Name     string `json:"name"`     // user/auto assigned name; may be empty
-	Title    string `json:"title"`    // display title: name, else first user message, else "New session"
-	Cwd      string `json:"cwd"`
-	Phase    Phase  `json:"phase"`
-	Status   Status `json:"status"`
-	Error    string `json:"error,omitempty"`
+	SelectedRoute    string `json:"selectedRoute,omitempty"`
+	SelectedThinking string `json:"selectedThinking,omitempty"`
+	ActiveRoute      string `json:"activeRoute,omitempty"`
+	SelectionVersion uint64 `json:"selectionVersion,omitempty"`
+	BindingEpoch     uint64 `json:"bindingEpoch,omitempty"`
+	LogicalID        string `json:"logicalId,omitempty"`
+	ParentLogicalID  string `json:"parentLogicalId,omitempty"`
+	Source           string `json:"source,omitempty"`
+	Availability     string `json:"availability,omitempty"`
+	// Hidden: the logical session is hidden (sessions.hide). A running hidden
+	// session still appears in sessions.live; clients list it only with the
+	// hidden sessions.
+	Hidden bool `json:"hidden,omitempty"`
+	// NativeDelete: the session has no File for this daemon, yet
+	// sessions.delete with its LogicalID removes its native history (a single
+	// native Pi history). See also DeleteAll for other native histories.
+	NativeDelete bool `json:"nativeDelete,omitempty"`
+	// DeleteAll is an opaque confirmation value for permanent deletion of
+	// all native members, including Codex-spawned descendant threads.
+	DeleteAll string `json:"deleteAll,omitempty"`
+	Session   string `json:"session"`  // daemon handle, stable for the daemon's lifetime
+	NativeID  string `json:"nativeId"` // Pi session id; empty until known
+	File      string `json:"file"`     // absolute session file on the daemon host; empty for unsaved
+	Name      string `json:"name"`     // user/auto assigned name; may be empty
+	Title     string `json:"title"`    // display title: name, else first user message, else "New session"
+	Cwd       string `json:"cwd"`
+	Phase     Phase  `json:"phase"`
+	Status    Status `json:"status"`
+	Error     string `json:"error,omitempty"`
 	// ReadOnly: another Mogu daemon owns the session write lock.
 	ReadOnly bool   `json:"readOnly,omitempty"`
 	Owner    string `json:"owner,omitempty"` // human readable owner, e.g. "PID 1234"
@@ -262,6 +304,22 @@ type SessionInfo struct {
 // SessionMeta is everything about a session except its transcript items.
 // When present in a Patch it replaces the client's copy wholesale.
 type SessionMeta struct {
+	PendingOperations []OperationStatus `json:"pendingOperations,omitempty"`
+	// QueuedPreviews is display-only, keyed by operation ID for next-turn
+	// inputs still in this session's in-memory queue. Never replay a preview.
+	QueuedPreviews map[string]QueuedPreview `json:"queuedPreviews,omitempty"`
+	QueuePaused    bool                     `json:"queuePaused,omitempty"`
+	// SwitchState is the short-lived routing state of the logical session:
+	// "waiting" (a queued input waits for the current turn), "preparing"
+	// (the target binding is being prepared), "transferring" (a handoff is in
+	// flight), "dispatching" (an input is being sent), "blocked" (the queue
+	// is paused or writes are refused) or "unknown" (an operation's outcome
+	// is unconfirmed). Empty when none applies.
+	SwitchState string `json:"switchState,omitempty"`
+	// Intents lists what a plain input may be submitted as right now, a
+	// subset of "steer", "followUp" and "next". Absent when unknown: a
+	// client then submits "next".
+	Intents []string `json:"intents,omitempty"`
 	SessionInfo
 	Busy       bool              `json:"busy"`
 	Compacting bool              `json:"compacting"`
@@ -283,19 +341,25 @@ type SessionMeta struct {
 	MessageCount int             `json:"messageCount"`
 }
 
-// Dialog is a pending extension UI request (Pi "extension_ui_request" with a
-// dialog method). Any subscribed client may answer; the first answer wins and
-// the dialog disappears from SessionMeta.Dialogs for everyone.
+type QueuedPreview struct {
+	Text       string `json:"text,omitempty"` // bounded excerpt, may end in an ellipsis
+	ImageCount int    `json:"imageCount,omitempty"`
+}
+
+// Dialog is a pending extension or native UI request. For native requests
+// only negotiated subscribers see the dialog; answers must echo its epoch
+// and opaque id. The first valid answer claims this occurrence.
 type Dialog struct {
-	ID          string   `json:"id"`
-	Method      string   `json:"method"` // select | confirm | input | editor
-	Title       string   `json:"title,omitempty"`
-	Message     string   `json:"message,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	Placeholder string   `json:"placeholder,omitempty"`
-	Prefill     string   `json:"prefill,omitempty"`
-	TimeoutMS   int      `json:"timeoutMs,omitempty"`
-	Created     int64    `json:"created"` // Unix milliseconds
+	BindingEpoch uint64   `json:"bindingEpoch,omitempty"`
+	ID           string   `json:"id"`
+	Method       string   `json:"method"` // select | confirm | input | editor
+	Title        string   `json:"title,omitempty"`
+	Message      string   `json:"message,omitempty"`
+	Options      []string `json:"options,omitempty"`
+	Placeholder  string   `json:"placeholder,omitempty"`
+	Prefill      string   `json:"prefill,omitempty"`
+	TimeoutMS    int      `json:"timeoutMs,omitempty"`
+	Created      int64    `json:"created"` // Unix milliseconds
 	// Raw is the original request, for clients that implement enhanced views
 	// of known third-party dialogs (for example title "pi-goui:ask-question:v1").
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -310,6 +374,17 @@ type Widget struct {
 type SessionRef struct {
 	Session  string `json:"session"`
 	MaxBytes int    `json:"maxBytes,omitempty"` // subscribe only: opt in to a bounded transcript suffix
+	// LazyToolDetails only applies to subscriptions with MaxBytes > 0.
+	// Fetch the originals of toolSummary items explicitly via session.itemChunk.
+	LazyToolDetails bool `json:"lazyToolDetails,omitempty"`
+	// BindingEpoch and Operation are for session.abort only, both optional:
+	// the writer generation (SessionInfo.BindingEpoch) and the running
+	// operation the client showed when the user asked to stop. When either
+	// no longer matches, the daemon stops nothing and answers unavailable
+	// with reason "stale_binding" or "stale_operation". Absent: the request
+	// applies to whatever is running.
+	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
+	Operation    string  `json:"operation,omitempty"`
 }
 
 type SessionHistoryParams struct {
@@ -344,8 +419,14 @@ type SessionsLive struct {
 }
 
 type SessionsListParams struct {
-	Cwd   string `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
-	Limit int    `json:"limit,omitempty"` // newest first; 0 = daemon default
+	// LogicalIDs requests up to 200 visible summaries across projects.
+	// Use alone, after logicalSessionsV1 negotiation. Match by ID, not order.
+	LogicalIDs []string `json:"logicalIds,omitempty"`
+	Hidden     bool     `json:"hidden,omitempty"`
+	Cursor     string   `json:"cursor,omitempty"`
+	Refresh    bool     `json:"refresh,omitempty"`
+	Cwd        string   `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
+	Limit      int      `json:"limit,omitempty"` // newest first; 0 = daemon default
 }
 
 // UsagePlans belongs to daemon-host logins, not a session. No credentials or
@@ -403,14 +484,29 @@ type ModelPreview struct {
 }
 
 type ModelsPreviewResult struct {
-	Current   view.ModelInfo `json:"current"`  // zero when unknown
-	Thinking  string         `json:"thinking"` // empty when unknown
-	Models    []ModelPreview `json:"models"`
-	Available []ModelPreview `json:"available,omitempty"` // full catalog for the all-models view
+	Routes []ModelRoute `json:"routes,omitempty"`
+	// DefaultRoute is the route a new draft starts with when the user has
+	// not chosen one (from the daemon's defaultBackend); empty when none.
+	DefaultRoute string         `json:"defaultRoute,omitempty"`
+	Current      view.ModelInfo `json:"current"`  // zero when unknown
+	Thinking     string         `json:"thinking"` // empty when unknown
+	Models       []ModelPreview `json:"models"`
+	Available    []ModelPreview `json:"available,omitempty"` // full catalog for the all-models view
 }
 
 // SessionSummary describes a session file on disk.
 type SessionSummary struct {
+	SelectedRoute    string `json:"selectedRoute,omitempty"`
+	SelectionVersion uint64 `json:"selectionVersion,omitempty"`
+	LogicalID        string `json:"logicalId,omitempty"`
+	ParentLogicalID  string `json:"parentLogicalId,omitempty"`
+	Source           string `json:"source,omitempty"`
+	Availability     string `json:"availability,omitempty"`
+	// NativeDelete has the meaning of SessionInfo.NativeDelete.
+	NativeDelete bool `json:"nativeDelete,omitempty"`
+	// DeleteAll is an opaque confirmation value for permanent deletion of
+	// all native members, including Codex-spawned descendant threads.
+	DeleteAll    string `json:"deleteAll,omitempty"`
 	File         string `json:"file"`
 	NativeID     string `json:"nativeId"`
 	Name         string `json:"name,omitempty"`
@@ -425,7 +521,9 @@ type SessionSummary struct {
 }
 
 type SessionsListResult struct {
-	Sessions []SessionSummary `json:"sessions"`
+	Next      string           `json:"next,omitempty"`
+	Discovery []ScanStatus     `json:"discovery,omitempty"`
+	Sessions  []SessionSummary `json:"sessions"`
 }
 
 type DirsParams struct {
@@ -433,17 +531,26 @@ type DirsParams struct {
 }
 
 type DirsResult struct {
-	Dirs []string `json:"dirs"` // existing directories, most recent first
+	Discovery []ScanStatus `json:"discovery,omitempty"`
+	Dirs      []string     `json:"dirs"` // existing directories, most recent first
 }
 
 type SessionsRenameParams struct {
-	File string `json:"file"`
-	Name string `json:"name"`
+	LogicalID string `json:"logicalId,omitempty"`
+	File      string `json:"file"`
+	Name      string `json:"name"`
 }
 
 type SessionsDeleteParams struct {
-	File string `json:"file"`
-	// Force also deletes a session whose handle is busy (the run is aborted).
+	// LogicalID names a logical session instead of File (give exactly one;
+	// needs the logical-session feature). Without DeleteAll only a single
+	// native Pi history can be deleted by ID.
+	LogicalID string `json:"logicalId,omitempty"`
+	File      string `json:"file"`
+	// DeleteAll echoes the selected row's value after explicit confirmation.
+	// Never send with File. A changed member set requires fresh confirmation.
+	DeleteAll string `json:"deleteAll,omitempty"`
+	// Force applies only to deletion by file (a busy legacy run is aborted).
 	Force bool `json:"force,omitempty"`
 }
 
@@ -485,7 +592,9 @@ type FSFilesResult struct {
 // first message, so nothing is created for a draft that is never used. On
 // failure the method returns an error and no handle is left behind.
 type SessionNewParams struct {
-	Cwd string `json:"cwd"` // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
+	CreationID string `json:"creationId,omitempty"`
+	RouteID    string `json:"routeId,omitempty"`
+	Cwd        string `json:"cwd"` // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
 	// Optional settings chosen while the session was a draft, applied before
 	// the method returns. Failing to apply them fails the method.
 	Provider string `json:"provider,omitempty"`
@@ -494,7 +603,8 @@ type SessionNewParams struct {
 }
 
 type SessionOpenParams struct {
-	File string `json:"file"`
+	LogicalID string `json:"logicalId,omitempty"`
+	File      string `json:"file"`
 }
 
 type SessionOpened struct {
@@ -505,14 +615,20 @@ type SessionCloseParams struct {
 	Session string `json:"session"`
 	// Force stops a busy Pi instance; without it a busy handle returns CodeBusy.
 	Force bool `json:"force,omitempty"`
+	// BindingEpoch is optional: the writer generation the client showed. A
+	// forced close whose generation is no longer current stops nothing and
+	// answers unavailable with reason "stale_binding".
+	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
 }
 
-// Snapshot is the complete state of one session at Revision.
+// Snapshot is the state of one session at Revision. A segmented user or gap
+// block at a handoff boundary may carry view.SegmentDetails in Item.Details.
+// A window beginning later in that segment need not include its boundary.
 type Snapshot struct {
 	ItemBase int         `json:"itemBase,omitempty"` // absolute index of Items[0]
 	Revision uint64      `json:"revision"`
 	Meta     SessionMeta `json:"meta"`
-	Items    []view.Item `json:"items"`
+	Items    []view.Item `json:"items"` // logical ordering includes any explicit history-gap blocks
 }
 
 // Patch moves a subscribed client from Revision-1 to Revision. Apply in this
@@ -578,6 +694,7 @@ type FastSetParams struct {
 }
 
 type ModelsResult struct {
+	Routes  []ModelRoute     `json:"routes,omitempty"`
 	Scoped  []view.ModelInfo `json:"scoped,omitempty"` // enabled subset, if configured
 	Models  []view.ModelInfo `json:"models"`
 	Current view.ModelInfo   `json:"current"`
@@ -604,6 +721,8 @@ type WorkerTranscriptParams struct {
 	ID      string `json:"id,omitempty"`
 	ToolID  string `json:"toolId,omitempty"`
 	Task    *int   `json:"task,omitempty"`
+	// BindingEpoch identifies the writer displayed by a routed client. Required after rebinding.
+	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
 	// Revision is the last one the client holds; 0 asks for everything.
 	Revision uint64 `json:"revision,omitempty"`
 }
@@ -695,11 +814,12 @@ type CommandsResult struct {
 // Cancelled is meaningful, by dialog method: select/input/editor use Value,
 // confirm uses Confirmed, any dialog may be Cancelled.
 type DialogResponse struct {
-	Session   string  `json:"session"`
-	Dialog    string  `json:"dialog"`
-	Value     *string `json:"value,omitempty"`
-	Confirmed *bool   `json:"confirmed,omitempty"`
-	Cancelled bool    `json:"cancelled,omitempty"`
+	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
+	Session      string  `json:"session"`
+	Dialog       string  `json:"dialog"`
+	Value        *string `json:"value,omitempty"`
+	Confirmed    *bool   `json:"confirmed,omitempty"`
+	Cancelled    bool    `json:"cancelled,omitempty"`
 }
 
 type Notify struct {

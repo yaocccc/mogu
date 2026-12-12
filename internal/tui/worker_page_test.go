@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
@@ -114,6 +115,44 @@ func pollPage(t *testing.T, m *Model) {
 		t.Fatal("no poll scheduled")
 	}
 	drain(t, m, m.update(workerPollMsg{w.gen}))
+}
+
+func TestHistoryAssistantUsesOnlySource(t *testing.T) {
+	m, _, tb, _ := workerSession(t, 160, 40)
+	tb.snapshot.Meta.Model.Name = "WRONG_CURRENT_MODEL"
+	tb.snapshot.Items = []view.Item{{ID: "a", Role: "assistant", SegmentID: "s2", Source: "cx", Text: "OLD_ANSWER"}}
+	tb.dirty = true
+	screen(m)
+	text := ansi.Strip(tb.doc.FullText())
+	if !strings.Contains(text, "cx") || !strings.Contains(text, "OLD_ANSWER") || strings.Contains(text, "WRONG_CURRENT_MODEL") {
+		t.Fatal(text)
+	}
+}
+
+func TestWorkerPageBindingFence(t *testing.T) {
+	m, d, tb, s := workerSession(t, 160, 40)
+	tb.epoch = 7
+	s.then(reply(proto.WorkerTranscript{Revision: 1, Busy: true}))
+	x, y := taskRowCell(t, m)
+	clickDrain(t, m, x, y)
+	for i := 0; i < 2; i++ {
+		if i > 0 {
+			pollPage(t, m)
+		}
+		var p proto.WorkerTranscriptParams
+		expect(t, d, proto.MethodSessionWorkerTranscript, &p)
+		if p.BindingEpoch == nil || *p.BindingEpoch != 7 {
+			t.Fatalf("poll epoch: %+v", p)
+		}
+	}
+	w := m.inspector.worker
+	w.pending = true
+	tb.epoch++
+	m.workerReady(request{version: w.gen, session: w.session}, proto.WorkerTranscript{Revision: 99})
+	if !w.halted || w.revision == 99 || m.requestWorker(w) != nil {
+		t.Fatal("late reply or poll crossed binding")
+	}
+	noRequest(t, d)
 }
 
 func TestWorkerPageLiveFollowAndBack(t *testing.T) {

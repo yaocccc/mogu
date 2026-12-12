@@ -30,7 +30,7 @@ func (m *Model) requestPreview(cwd string) tea.Cmd {
 
 // previewFor returns the cached preview for an offline tab.
 func (m *Model) previewFor(t *tab) *proto.ModelsPreviewResult {
-	if t.session != "" || t.file != "" {
+	if (t.session != "" || t.file != "") && !m.routes {
 		return t.preview
 	}
 	return m.previews[t.cwd]
@@ -40,7 +40,7 @@ func (m *Model) previewFor(t *tab) *proto.ModelsPreviewResult {
 func (m *Model) fetchPreview(t *tab, action string, step int) tea.Cmd {
 	r := request{method: proto.MethodModelsPreview, tab: t.id, action: action, step: step}
 	p := proto.ModelsPreviewParams{Cwd: t.cwd}
-	if t.file != "" {
+	if t.file != "" && !m.routes {
 		r.file, p = t.file, proto.ModelsPreviewParams{File: t.file}
 	} else {
 		r.cwd = t.cwd
@@ -53,8 +53,16 @@ func (m *Model) previewReady(r request, v proto.ModelsPreviewResult) tea.Cmd {
 	if r.tab != 0 {
 		t = m.byID(r.tab)
 	}
+	var cursorRoute string
 	if t != nil && r.action == actFooter {
 		t.footer.previewing = false
+		// The draft panel stays interactive while its catalog refreshes.
+		if m.routes && t.footer.pinned {
+			opts, _, _ := m.routeOptions(t)
+			if i := t.footer.cursor; i >= 0 && i < len(opts) && !opts[i].selected {
+				cursorRoute = opts[i].route
+			}
+		}
 	}
 	if r.file != "" {
 		if t == nil || !sameFile(t.file, r.file) {
@@ -68,7 +76,9 @@ func (m *Model) previewReady(r request, v proto.ModelsPreviewResult) tea.Cmd {
 		return nil
 	}
 	if r.action == actFooter {
-		m.focusFooterModel(t)
+		if t.footer.pinned {
+			m.focusFooterRoute(t, cursorRoute)
+		}
 		return nil
 	}
 	if r.method == proto.MethodModelsPreview && strings.HasPrefix(r.action, "thinking:") {
@@ -80,8 +90,16 @@ func (m *Model) previewReady(r request, v proto.ModelsPreviewResult) tea.Cmd {
 // shownSettings is what the footer displays: staged values first, then the
 // session's own, then the preview's defaults.
 func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
+	if m.routes {
+		if r, level := m.selectedRoute(t); r.RouteID != "" {
+			return routeModel(r), level
+		}
+	}
 	meta := t.meta()
 	model, thinking := meta.Model, meta.Thinking
+	if m.routes && (t.session != "" || t.logicalID != "") {
+		return model, thinking // a project's draft preview may belong to another backend
+	}
 	if pv := m.previewFor(t); pv != nil {
 		if model.ID == "" {
 			model = pv.Current
@@ -125,6 +143,7 @@ func (m *Model) offlineModels(t *tab, action string, step int) tea.Cmd {
 }
 
 func (m *Model) stageModel(t *tab, x view.ModelInfo) {
+	t.draftRoute = "" // explicit legacy reselection replaces the route
 	t.staged.model = x
 	m.notice(m.tr("Selected ", "已选择 ") + x.ID + m.tr(" · applies on first send", " · 首次发送时生效"))
 }
@@ -187,17 +206,26 @@ func (m *Model) stagedSteps(t *tab) []step {
 // staged settings), then subscribe and prompt in that order (see created).
 func (m *Model) create(t *tab, draft string) tea.Cmd {
 	t.creating, t.explicit = true, true
+	if m.routes {
+		r, level := m.selectedRoute(t)
+		t.creationID = operationID()
+		return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID})
+	}
 	p := proto.SessionNewParams{Cwd: t.cwd, Provider: t.staged.model.Provider, ModelID: t.staged.model.ID, Thinking: t.staged.thinking}
 	return m.call(request{method: proto.MethodSessionNew, tab: t.id, draft: draft, cwd: t.cwd, action: actCreate}, p)
 }
 
 // created binds the new handle and sends the waiting prompt.
 func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
+	if r.op != "" && t != nil && t.creationID != r.op {
+		return nil
+	}
 	if t == nil || t.session != "" {
 		// The tab was closed meanwhile: nobody will use the session.
 		return m.stopSession(info.Session, false)
 	}
-	t.session, t.staged = info.Session, staged{}
+	t.session, t.logicalID, t.creationID, t.staged = info.Session, info.LogicalID, "", staged{}
+	t.draftRoute = ""
 	if info.Cwd != "" {
 		t.cwd = info.Cwd
 	}
@@ -207,6 +235,16 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	}
 	text := t.echo.text
 	t.ready, t.subscribing = false, true
+	if m.routes {
+		if info.SelectedRoute == "" || info.SelectedRoute != r.model {
+			t.restoreDraft(r.draft, t.echo.images)
+			t.echo = nil
+			t.sending = false
+			t.subscribing = false
+			return m.subscribe(t)
+		}
+		return tea.Batch(m.refreshLater(), m.call(request{method: proto.MethodSessionSubscribe, session: t.session, logicalID: info.LogicalID, tab: t.id, model: info.SelectedRoute, version: info.SelectionVersion, action: actCreate, draft: r.draft, input: &proto.PromptParams{Text: text, Images: t.echo.images}}, windowSubscription(t.session)))
+	}
 	return tea.Batch(m.refreshLater(), m.seq(
 		step{request{method: proto.MethodSessionSubscribe, session: t.session, tab: t.id, action: actCreate, draft: r.draft}, windowSubscription(t.session)},
 		step{request{method: proto.MethodSessionPrompt, session: t.session, tab: t.id, draft: r.draft}, proto.PromptParams{Session: t.session, Text: text, Images: t.echo.images}},

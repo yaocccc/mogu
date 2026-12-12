@@ -2,20 +2,55 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+func TestOlderHistoryPrefetchAndAnchor(t *testing.T) {
+	tb := newTab()
+	tb.session, tb.ready, tb.follow = "h", true, false
+	tb.snapshot = proto.Snapshot{Revision: 7, ItemBase: 256, Items: []view.Item{{ID: "anchor", Role: "user", Text: strings.Repeat("line\n", 50)}}}
+	m := &Model{cur: tb, width: 80, height: 24}
+	m.lay.bodyHeight = 12
+	draw := func() {
+		tb.doc = render.Transcript(tb.items(), m.opts.Theme, render.Options{Width: 80})
+		tb.restoreHistoryAnchor(m.lay.bodyHeight)
+	}
+	draw()
+	tb.offset = 25
+	if _, ok := m.nearHistory(tb); ok {
+		t.Fatal("read more than two screens ahead")
+	}
+	tb.offset = 23
+	if target, ok := m.nearHistory(tb); !ok || target.index != -256 {
+		t.Fatal("missing prefetch within two screens")
+	}
+	before := tb.doc.Blocks[0].Start - tb.offset
+	tb.historyRead = &historyRead{revision: 7, before: 256}
+	page := proto.SessionHistoryPage{Revision: 7}
+	for i := range 256 {
+		page.Items = append(page.Items, view.Item{ID: fmt.Sprint(i), Role: "user", Text: "older"})
+	}
+	m.historyReply(request{method: proto.MethodSessionHistory, session: tb.session}, tb, raw(page))
+	draw()
+	if tb.snapshot.ItemBase != 0 || len(tb.snapshot.Items) != 257 || tb.doc.Blocks[256].Start-tb.offset != before {
+		t.Fatal("large prepend moved the reading anchor")
+	}
+}
 
 func TestHistoryWindowPageAndAnchor(t *testing.T) {
 	m, d := modelFixture(t)
 	item := view.Item{ID: "last", Role: "user", Text: "latest message"}
 	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SessionRef](f.Params)
-		if p.MaxBytes != historyBytes {
+		if p.MaxBytes != historyBytes || !p.LazyToolDetails {
 			return nil, &proto.Error{Message: "expected bounded subscription"}
 		}
 		s := snapshot(p.Session)
@@ -41,7 +76,8 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 		return -1
 	}
 	before := row()
-	cmd := m.update(key(tea.KeyPgUp))
+	m.update(key(tea.KeyPgUp))
+	cmd := m.pollDeferred(time.Now().Add(deferredQuiet))
 	if cmd == nil {
 		t.Fatal("upward gesture in short transcript did not fetch")
 	}
@@ -51,7 +87,7 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 	drain(t, m, cmd)
 	var p proto.SessionHistoryParams
 	expect(t, d, proto.MethodSessionHistory, &p)
-	if p.Before != 1 || p.MaxBytes != historyBytes || p.Revision != tb.snapshot.Revision || p.Session != "a" || tb.snapshot.ItemBase != 0 || len(tb.snapshot.Items) != 2 {
+	if p.Before != 1 || p.MaxBytes != olderPageBytes || p.Revision != tb.snapshot.Revision || p.Session != "a" || tb.snapshot.ItemBase != 0 || len(tb.snapshot.Items) != 2 {
 		t.Fatalf("bad page: %+v", p)
 	}
 	_ = screen(m)
@@ -67,15 +103,27 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 	}
 }
 
-func TestHistoryWindowChunksOnlyOnRequest(t *testing.T) {
+func TestHistoryWindowManualFallback(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	full := view.Item{ID: "big", Role: "user", Text: strings.Repeat("猫", 25000)}
 	data, _ := json.Marshal(full)
 	tb.snapshot.ItemBase = 8
-	tb.snapshot.Items = []view.Item{{ID: full.ID, Role: full.Role, DeferredBytes: len(data)}}
+	tb.snapshot.Items = []view.Item{{ID: full.ID, Role: full.Role, DeferredBytes: len(data)}, {ID: "tail", Role: "assistant", Text: "later"}}
 	tb.dirty = true
+	mustContain(t, m, "加载中…")
+	mustNotContain(t, m, "/load-item")
+	d.on(proto.MethodSessionItemChunk, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "unavailable"}
+	})
+	now := time.Now()
+	m.pollDeferred(now)
+	drain(t, m, m.pollDeferred(now.Add(deferredQuiet)))
+	expect(t, d, proto.MethodSessionItemChunk, nil)
 	mustContain(t, m, "/load-item 9")
+	if strings.Count(screen(m), "/load-item 9") != 1 {
+		t.Fatal("duplicate hint")
+	}
 	noRequest(t, d)
 	d.on(proto.MethodSessionItemChunk, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SessionItemChunkParams](f.Params)
@@ -95,6 +143,247 @@ func TestHistoryWindowChunksOnlyOnRequest(t *testing.T) {
 		t.Fatal("item was not reassembled")
 	}
 	noRequest(t, d)
+}
+
+func TestHistoryWindowRestartsDeferredAtQuietRevision(t *testing.T) {
+	for _, mode := range []string{"auto tail", "manual older"} {
+		t.Run(mode, func(t *testing.T) {
+			m, d := modelFixture(t)
+			tb := focusLive(t, m, d, "a")
+			full := view.Item{ID: "big", Role: "assistant", Text: strings.Repeat("new", 35000)}
+			fresh, _ := json.Marshal(full)
+			old, _ := json.Marshal(view.Item{ID: full.ID, Role: full.Role, Text: strings.Repeat("old", 35000)})
+			rev := tb.snapshot.Revision
+			tb.snapshot.ItemBase = 207
+			tb.snapshot.Items = []view.Item{{ID: full.ID, Role: full.Role, DeferredBytes: len(fresh)}}
+			d.on(proto.MethodSessionItemChunk, func(f proto.Frame) (any, *proto.Error) {
+				p, _ := decode[proto.SessionItemChunkParams](f.Params)
+				data := fresh
+				if p.Revision == rev {
+					data = old
+				}
+				end := min(p.Offset+32768, len(data))
+				return proto.SessionItemChunk{Revision: p.Revision, Data: data[p.Offset:end], Next: end, Done: end == len(data)}, nil
+			})
+			var first tea.Cmd
+			now := time.Now()
+			if mode == "auto tail" {
+				tb.dirty = true
+				_ = screen(m)
+				if m.pollDeferred(now) != nil {
+					t.Fatal("started before quiet period")
+				}
+				first = m.pollDeferred(now.Add(deferredQuiet))
+			} else {
+				tb.snapshot.Items = append(tb.snapshot.Items, view.Item{ID: "later", Role: "user"})
+				first = m.loadHistoryItem("208")
+			}
+			if first == nil || first() != nil {
+				t.Fatal("first chunk not requested")
+			}
+			var p proto.SessionItemChunkParams
+			expect(t, d, proto.MethodSessionItemChunk, &p)
+			next := m.receive(<-m.conn.Events())
+			if p.Offset != 0 || len(tb.historyRead.data) != 32768 || next == nil {
+				t.Fatal("first chunk not buffered")
+			}
+			drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 1}))
+			drain(t, m, next) // old revision response must not launch another chunk
+			expect(t, d, proto.MethodSessionItemChunk, &p)
+			if p.Revision != rev || p.Offset != 32768 {
+				t.Fatalf("old request %+v", p)
+			}
+			now = time.Now()
+			_ = screen(m)
+			if m.pollDeferred(now) != nil {
+				t.Fatal("retried immediately")
+			}
+			// Another patch just before the quiet timer expires postpones the retry.
+			drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 2}))
+			_ = screen(m)
+			now = now.Add(deferredQuiet)
+			if m.pollDeferred(now) != nil {
+				t.Fatal("retried during stream")
+			}
+			drain(t, m, m.pollDeferred(now.Add(deferredQuiet)))
+			for off := 0; off < len(fresh); off += 32768 {
+				expect(t, d, proto.MethodSessionItemChunk, &p)
+				if p.Offset != off || p.Index != 207 || p.Revision != rev+2 {
+					t.Fatalf("bad retry %+v", p)
+				}
+			}
+			if tb.snapshot.Items[0].Text != full.Text {
+				t.Fatal("mixed or incomplete content")
+			}
+			end := tb.snapshot.ItemBase + len(tb.snapshot.Items)
+			drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 3, Items: &proto.ItemsPatch{Start: end, Items: []view.Item{{ID: "next", Role: "user"}}}}))
+			if tb.snapshot.Items[end-207].ID != "next" {
+				t.Fatal("subsequent item lost")
+			}
+		})
+	}
+}
+
+func TestHistoryWindowCancellation(t *testing.T) {
+	for _, mode := range []string{"switch", "close", "disconnect", "resubscribe", "replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			m, d := modelFixture(t)
+			tb := focusLive(t, m, d, "a")
+			tb.snapshot.Items = []view.Item{{ID: "big", Role: "assistant", DeferredBytes: 90000}}
+			now := time.Now()
+			tb.dirty = true
+			_ = screen(m)
+			m.pollDeferred(now)
+			switch mode {
+			case "switch":
+				m.newDraft()
+			case "close":
+				m.closeTab(tb)
+			case "disconnect":
+				m.disconnected()
+			case "resubscribe":
+				m.subscribe(tb)
+			case "replacement":
+				tb.snapshot.Items[0] = view.Item{ID: "other", Role: "user"}
+				tb.dirty = true
+				_ = screen(m)
+			}
+			if m.pollDeferred(now.Add(time.Hour)) != nil || tb.deferred != nil {
+				t.Fatal("stale or out-of-scope download")
+			}
+		})
+	}
+}
+
+// A non-tail marker above the reading line grows in place. A second (over
+// 4 MiB) marker is eligible too, but only after the reader approaches it.
+func TestHistoryWindowViewportPriorityAndAnchor(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	full := view.Item{ID: "near", Role: "user", Text: strings.Repeat("expanded line\n", 150)}
+	data, _ := json.Marshal(full)
+	tb.snapshot.Items = []view.Item{{ID: "large", Role: "user", DeferredBytes: 5 << 20}, {ID: "near", Role: "user", DeferredBytes: len(data)}}
+	for i := 0; i < 80; i++ {
+		tb.snapshot.Items = append(tb.snapshot.Items, view.Item{ID: fmt.Sprint(i), Role: "user", Text: "reading line"})
+	}
+	tb.dirty, tb.follow = true, true
+	_ = screen(m)
+	now := time.Now()
+	if m.pollDeferred(now) != nil || tb.deferred != nil {
+		t.Fatal("far off-screen marker scheduled")
+	}
+	row := func(id string) int {
+		for _, b := range tb.doc.Blocks {
+			if b.ID == id {
+				return b.Start
+			}
+		}
+		t.Fatalf("missing %q", id)
+		return -1
+	}
+	tb.follow, tb.offset = false, row("0")
+	_ = screen(m)
+	d.on(proto.MethodSessionItemChunk, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SessionItemChunkParams](f.Params)
+		return proto.SessionItemChunk{Revision: p.Revision, Data: data, Next: len(data), Done: true}, nil
+	})
+	m.pollDeferred(now)
+	cmd := m.pollDeferred(now.Add(deferredQuiet))
+	if cmd == nil || tb.historyRead.index != 1 {
+		t.Fatal("nearest marker not requested")
+	}
+	if m.pollDeferred(now.Add(time.Hour)) != nil {
+		t.Fatal("overlapping reads")
+	}
+	drain(t, m, cmd)
+	_ = screen(m)
+	if tb.snapshot.Items[1].Text != full.Text || row("0") != tb.offset {
+		t.Fatal("substitution moved the reading line")
+	}
+	m.scroll(-tb.offset)
+	m.pollDeferred(now)
+	cmd = m.pollDeferred(now.Add(deferredQuiet))
+	if cmd == nil || tb.historyRead.index != 0 {
+		t.Fatal("large non-tail marker excluded")
+	}
+}
+
+func TestHistoryWindowScrollAwayStopsChunks(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Items = []view.Item{{ID: "large", Role: "user", DeferredBytes: 5 << 20}, {ID: "last", Role: "user", Text: strings.Repeat("more\n", 100)}}
+	tb.dirty, tb.follow = true, false
+	tb.offset = 0
+	_ = screen(m)
+	now := time.Now()
+	m.pollDeferred(now)
+	cmd := m.pollDeferred(now.Add(deferredQuiet))
+	if cmd == nil {
+		t.Fatal("missing automatic read")
+	}
+	d.on(proto.MethodSessionItemChunk, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SessionItemChunkParams](f.Params)
+		return proto.SessionItemChunk{Revision: p.Revision, Data: []byte("{"), Next: 1}, nil
+	})
+	tb.follow = true
+	_ = screen(m)
+	drain(t, m, cmd)
+	expect(t, d, proto.MethodSessionItemChunk, nil)
+	if tb.historyRead != nil || tb.deferred != nil {
+		t.Fatal("off-screen download continued")
+	}
+	noRequest(t, d)
+}
+
+func TestHistoryWindowAutoPageNearTop(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.ItemBase = 9
+	tb.snapshot.Items = []view.Item{{ID: "read", Role: "user", Text: strings.Repeat("history line\n", 100)}}
+	tb.dirty, tb.follow = true, false
+	tb.offset = 5
+	_ = screen(m)
+	if tb.offset == 0 {
+		t.Fatal("fixture at absolute top")
+	}
+	now := time.Now()
+	m.pollDeferred(now)
+	cmd := m.pollDeferred(now.Add(deferredQuiet))
+	if cmd == nil || tb.historyRead.before != 9 || tb.follow {
+		t.Fatal("no automatic page approaching top")
+	}
+}
+
+func TestHistoryWindowCapsInterruptedAttempts(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Items = []view.Item{{ID: "big", Role: "assistant", DeferredBytes: 100000}}
+	now := time.Now()
+	tb.dirty = true
+	_ = screen(m)
+	// Production Update arms the idle UI clock for the first automatic read.
+	m.Update(tickMsg{})
+	if tb.deferred == nil || !m.ticking {
+		t.Fatal("idle download not scheduled")
+	}
+	for i := 0; i < maxDeferredAttempts; i++ {
+		now = now.Add(time.Second)
+		if m.pollDeferred(now) == nil {
+			t.Fatalf("attempt %d not started", i+1)
+		}
+		drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: tb.snapshot.Revision + 1}))
+		_ = screen(m)
+		if m.pollDeferred(now) != nil {
+			t.Fatal("no quiet period")
+		}
+	}
+	if m.pollDeferred(now.Add(time.Hour)) != nil {
+		t.Fatal("automatic retry cap ignored")
+	}
+	mustContain(t, m, "/load-item 1")
+	if m.loadHistoryItem("1") == nil {
+		t.Fatal("manual retry blocked")
+	}
 }
 
 func TestHistoryWindowIgnoresStaleOrInvalidPage(t *testing.T) {

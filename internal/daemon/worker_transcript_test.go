@@ -70,8 +70,9 @@ func transcriptReads(t *testing.T, root, id string) int {
 func workerToolID(t *testing.T, w *wire, session string) string {
 	t.Helper()
 	s := w.until(session, 5*time.Second, func(s proto.Snapshot) bool {
+		// The tasks are declared by the details, which follow the tool start.
 		it, ok := toolItem(s.Items, "worker")
-		return ok && it.ToolID != ""
+		return ok && it.ToolID != "" && len(it.Details) > 0
 	})
 	it, _ := toolItem(s.Items, "worker")
 	return it.ToolID

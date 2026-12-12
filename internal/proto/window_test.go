@@ -8,6 +8,14 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestWindowRejectsToolSummaryDelta(t *testing.T) {
+	s := Snapshot{Revision: 1, Items: []view.Item{{ID: "tool", ToolSummary: true, Text: "preview"}}}
+	p := Patch{Revision: 2, Deltas: []ItemDelta{{ID: "tool", Text: "more"}}}
+	if !errors.Is(s.Apply(p), ErrResync) || s.Revision != 1 || s.Items[0].Text != "preview" {
+		t.Fatal("appended to a tool preview")
+	}
+}
+
 func TestWindowPatchGlobalIndices(t *testing.T) {
 	s := Snapshot{Revision: 1, ItemBase: 4, Items: []view.Item{{ID: "4", Text: "old"}, {ID: "5", Text: "tail"}}}
 	// A replacement may straddle and precede the visible window.

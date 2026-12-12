@@ -126,17 +126,18 @@ func TestIdleClientDoesNotTick(t *testing.T) {
 
 func TestSwitchingSessionsKeepsDialogPending(t *testing.T) {
 	m, d := modelFixture(t)
+	m.acceptLive(nil)
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "a"}, {Session: "b"}}}))
 	focusLive(t, m, d, "b")
 	focusLive(t, m, d, "a")
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Approve?", Created: time.Now().UnixMilli()})
-	press(t, m, key(tea.KeyDown, tea.ModCtrl))
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown, tea.ModCtrl))
 	noRequest(t, d) // no answer was sent
-	if m.sid() != "b" || m.top() != nil {
+	if m.sid() != "b" || m.top() != nil || m.cur.ask != nil {
 		t.Fatal("did not switch away from the dialog")
 	}
 	press(t, m, key(tea.KeyUp, tea.ModCtrl))
-	if p := m.top(); m.sid() != "a" || p == nil || p.dialog != "q" {
+	if p := m.cur.ask; m.sid() != "a" || p == nil || p.dialog != "q" || p.selected != 1 {
 		t.Fatal("dialog not restored")
 	}
 }

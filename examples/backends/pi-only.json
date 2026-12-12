@@ -1,0 +1,11 @@
+{
+  "backends": [
+    {
+      "id": "pi",
+      "driver": "pi",
+      "name": "Pi",
+      "enabled": true
+    }
+  ],
+  "defaultBackend": "pi"
+}

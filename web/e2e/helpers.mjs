@@ -1,7 +1,7 @@
 // Shared helpers of the browser e2e tests (run by scripts/e2e.sh).
 import { createServer, request } from 'node:http'
 import { spawn } from 'node:child_process'
-import { mkdirSync, openSync, readFileSync, chmodSync } from 'node:fs'
+import { mkdirSync, openSync, readFileSync, chmodSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -150,6 +150,7 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   })
   const page = await context.newPage()
   const errors = []
+  if (opts.onSocket) page.on('websocket', opts.onSocket)
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text())
@@ -215,6 +216,8 @@ export async function startDaemon(name) {
   const root = join(sandbox, 'daemon-' + name)
   for (const d of ['state', 'agent', 'home', 'proj']) mkdirSync(join(root, d), { recursive: true })
   chmodSync(join(root, 'state'), 0o700)
+  // A routed draft must select an advertised native model before starting.
+  writeFileSync(join(root,'agent','models.json'), JSON.stringify({providers:{test:{models:[{id:'fixture-model'}, {id:'fixture-second'}]}}}), {mode:0o600})
   const child = spawn(join(sandbox, 'mogud'), ['--listen', '127.0.0.1:0', '--pi', join(source, 'tests/fake_rpc.py'), '--no-plan-usage'], {
     cwd: join(root, 'proj'),
     // Its own token: MOGU_TOKEN (the first daemon's, for the tests) is not passed on.

@@ -1,0 +1,397 @@
+// Package execution owns one actor's native writer. It does not own durable
+// selection, operations or the UI projection. Call blocking methods off-actor;
+// post their results with the Session they used, not the current Session.
+package execution
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+var (
+	ErrStaleOperation = errors.New("stop target changed")
+	ErrEpoch          = errors.New("binding epoch must increase")
+	ErrIdentity       = errors.New("unexpected native binding identity")
+)
+
+// Controller's zero value is ready to use. Keep one per execution owner,
+// across replacements. Native-store locking across controllers is the adapter's
+// responsibility. Even a failed Close keeps this writer slot reserved.
+type Controller struct {
+	mu      sync.Mutex
+	current *Session
+	epoch   uint64
+}
+
+// Open reserves before calling the adapter, without holding a lock across IO.
+// Each acquisition attempt consumes its epoch. ctx bounds the acquisition, not
+// the lifetime of a successful binding. On failure with a non-nil Session,
+// cleanup was not confirmed: retry Close on that Session (no sends allowed).
+func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance string, req driver.OpenRequest) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	i, err := r.Writer(instance)
+	if err != nil {
+		return nil, err
+	}
+	if req.Resume != nil && req.Resume.Kind != i.Kind {
+		return nil, ErrIdentity
+	}
+	c.mu.Lock()
+	if c.current != nil {
+		c.mu.Unlock()
+		return nil, driver.ErrBusy
+	}
+	if req.Epoch <= c.epoch {
+		c.mu.Unlock()
+		return nil, ErrEpoch
+	}
+	s := &Session{owner: c, done: make(chan struct{}), pumpDone: make(chan struct{}), events: make(chan driver.Event, 32)}
+	c.current, c.epoch = s, req.Epoch
+	c.mu.Unlock()
+
+	b, err := i.Driver.Open(ctx, req)
+	if b == nil {
+		c.release(s)
+		if err == nil {
+			err = errors.New("driver opened without returning a binding")
+		}
+		return nil, err
+	}
+	s.binding = b
+	var in <-chan driver.Event
+	if err == nil {
+		s.source, in = b.Source(), b.Events()
+		key := s.source.Key
+		switch {
+		case s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace == "" || key.ID == "":
+			err = ErrIdentity
+		case req.Resume != nil && key != *req.Resume:
+			err = ErrIdentity
+		case in == nil:
+			err = errors.New("driver binding has no event stream")
+		default:
+			err = ctx.Err()
+		}
+	}
+	if err != nil {
+		close(s.events)
+		close(s.pumpDone)
+		if closeErr := s.Close(); closeErr != nil {
+			return s, errors.Join(err, closeErr)
+		}
+		return nil, err
+	}
+	go s.forward(in)
+	return s, nil
+}
+
+func (c *Controller) release(s *Session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.current == s {
+		c.current = nil
+	}
+}
+
+// Session is a generation-specific handle. A stale handle can never submit to
+// or release its replacement. Events has one reader (the actor), not one
+// reader per client; queued events retain their Source after Close.
+type Session struct {
+	owner          *Controller
+	binding        driver.Binding
+	source         driver.Source
+	events         chan driver.Event
+	done, pumpDone chan struct{}
+
+	closeMu                  sync.Mutex // serialize cleanup attempts, allowing retry on failure
+	mu                       sync.Mutex
+	closing, released, ended bool
+	sending, stopping        bool
+	writeDone                chan struct{} // admitted Send's write barrier; nil if unsupported
+	ops                      sync.WaitGroup
+}
+
+// IdleEvidence is optional. A terminal event or an empty local queue alone
+// does not certify that a binding has no detached/background activity.
+type idleEvidence interface {
+	ConfirmIdle(context.Context) (bool, error)
+}
+
+func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(idleEvidence); return ok }
+func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
+	s.mu.Lock()
+	if s.closing || s.ended {
+		s.mu.Unlock()
+		return false, driver.ErrClosed
+	}
+	s.ops.Add(1)
+	s.mu.Unlock()
+	defer s.ops.Done()
+	p, ok := s.binding.(idleEvidence)
+	if !ok {
+		return false, driver.ErrUnavailable
+	}
+	return p.ConfirmIdle(ctx)
+}
+
+// ReadLiveHistory authenticates the selected leaf while this generation owns
+// its writer. Do not substitute a cold "latest" read if unsupported.
+func (s *Session) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
+	s.mu.Lock()
+	if s.closing || s.ended {
+		s.mu.Unlock()
+		return driver.History{}, driver.ErrClosed
+	}
+	s.ops.Add(1)
+	s.mu.Unlock()
+	defer s.ops.Done()
+	r, ok := s.binding.(driver.LiveHistoryReader)
+	if !ok {
+		return driver.History{}, driver.ErrUnavailable
+	}
+	return r.ReadLiveHistory(ctx, after)
+}
+
+// LiveModels consults only the currently owned binding. It is not a reason to acquire a writer.
+func (s *Session) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
+	s.mu.Lock()
+	if s.ended || s.closing {
+		s.mu.Unlock()
+		return nil, driver.ErrClosed
+	}
+	s.ops.Add(1)
+	s.mu.Unlock()
+	defer s.ops.Done()
+	c, ok := s.binding.(driver.LiveCatalog)
+	if !ok {
+		return nil, driver.ErrUnavailable
+	}
+	return c.LiveModels(ctx)
+}
+
+// Answer is generation-scoped but deliberately independent of Send's ACK
+// and write barrier: a native server may ask for a decision before its ACK.
+func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
+	s.mu.Lock()
+	if s.ended || s.closing || a.Source != s.source {
+		s.mu.Unlock()
+		return driver.ErrClosed
+	}
+	s.ops.Add(1)
+	s.mu.Unlock()
+	defer s.ops.Done()
+	r, ok := s.binding.(driver.Responder)
+	if !ok {
+		return driver.ErrUnavailable
+	}
+	return r.Answer(ctx, a)
+}
+func (s *Session) Source() driver.Source       { return s.source }
+func (s *Session) Events() <-chan driver.Event { return s.events }
+
+func (s *Session) markEnded() {
+	s.mu.Lock()
+	s.ended = true
+	s.mu.Unlock()
+}
+
+func (s *Session) forward(in <-chan driver.Event) {
+	defer close(s.pumpDone)
+	defer close(s.events)
+	defer s.markEnded()
+	var last uint64
+	for {
+		select {
+		case <-s.done:
+			return
+		case e, ok := <-in:
+			if !ok {
+				return
+			}
+			if e.Source != s.source || e.Seq <= last {
+				continue
+			}
+			last = e.Seq
+			if e.Kind == driver.BindingExited {
+				s.markEnded()
+			}
+			select {
+			case <-s.done:
+				return
+			case s.events <- e:
+			}
+			if e.Kind == driver.BindingExited {
+				return
+			}
+		}
+	}
+}
+
+// Admission order is set under mu. Stop snapshots the admitted Send's gate;
+// a later Send must not race a Stop that is already admitted.
+func (s *Session) begin(ctx context.Context, active *bool, written chan struct{}) (<-chan struct{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.ended {
+		return nil, driver.ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.stopping {
+		return nil, driver.ErrBusy
+	}
+	var wait <-chan struct{}
+	if active == &s.sending {
+		if s.sending {
+			return nil, driver.ErrBusy
+		}
+		s.writeDone = written
+	} else if s.sending {
+		if s.writeDone == nil {
+			// No safe interruption point exposed by this binding.
+			return nil, driver.ErrBusy
+		}
+		wait = s.writeDone
+	}
+	*active = true
+	s.ops.Add(1)
+	return wait, nil
+}
+
+func (s *Session) end(active *bool) {
+	s.mu.Lock()
+	*active = false
+	s.mu.Unlock()
+	s.ops.Done()
+}
+
+// Send attempts exactly one native invocation. An ambiguous write, including
+// a transport failure without any delivery evidence, is never replayed.
+func (s *Session) Send(ctx context.Context, in driver.Input) (driver.Receipt, error) {
+	return s.SendAdmitted(ctx, in, nil)
+}
+
+// SendAdmitted signals when the controller has installed its write barrier, or
+// rejected admission. A caller racing Stop need not wait for a native ACK.
+func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<- struct{}) (driver.Receipt, error) {
+	signal := func() {
+		if ready != nil {
+			close(ready)
+			ready = nil
+		}
+	}
+	defer signal()
+	if in.OperationID == "" {
+		return driver.Receipt{State: driver.NotWritten}, errors.New("missing operation ID")
+	}
+	barrier, ok := s.binding.(driver.WriteBarrier)
+	var written chan struct{}
+	if ok {
+		written = make(chan struct{})
+	}
+	if _, err := s.begin(ctx, &s.sending, written); err != nil {
+		return driver.Receipt{State: driver.NotWritten}, err
+	}
+	signal()
+	defer s.end(&s.sending)
+	var r driver.Receipt
+	var err error
+	if ok {
+		r, err = barrier.SendWritten(ctx, in, written)
+	} else {
+		r, err = s.binding.Send(ctx, in)
+	}
+	switch r.State {
+	case driver.Accepted:
+	case driver.Rejected, driver.NotWritten:
+		if err == nil {
+			err = errors.New("input was not accepted")
+		}
+	default:
+		r.State = driver.Unknown
+		if !errors.Is(err, driver.ErrDeliveryUnknown) {
+			err = errors.Join(driver.ErrDeliveryUnknown, err)
+		}
+	}
+	return r, err
+}
+
+// Stop requests interruption. A successful Stop does not release ownership.
+func (s *Session) Stop(ctx context.Context) error {
+	return s.StopChecked(ctx, nil)
+}
+
+// StopTarget identifies the admitted operation even when its first ACK (and
+// therefore its native turn ID) is still outstanding.
+type StopTarget struct{ Operation, Turn string }
+
+// StopChecked excludes subsequent sends while validating the actor's original
+// operation after the admitted send crosses its write barrier.
+func (s *Session) StopChecked(ctx context.Context, check func() (StopTarget, error)) error {
+	wait, err := s.begin(ctx, &s.stopping, nil)
+	if err != nil {
+		return err
+	}
+	defer s.end(&s.stopping)
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-s.done:
+			return driver.ErrClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if check != nil {
+		target, e := check()
+		if e != nil {
+			return e
+		}
+		if b, ok := s.binding.(interface {
+			StopOperation(context.Context, string, string) error
+		}); ok {
+			err := b.StopOperation(ctx, target.Operation, target.Turn)
+			if errors.Is(err, driver.ErrBusy) {
+				return ErrStaleOperation
+			}
+			return err
+		}
+	}
+	return s.binding.Stop(ctx)
+}
+
+// Close refuses further writes, cancels event forwarding even under
+// backpressure, and releases the slot only after native cleanup and all local
+// operations are complete. Stream EOF or a terminal turn alone is not proof
+// of release. The caller decides when it is safe to close a busy writer.
+func (s *Session) Close() error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	s.mu.Lock()
+	if s.released {
+		s.mu.Unlock()
+		return nil
+	}
+	if !s.closing {
+		s.closing = true
+		close(s.done)
+	}
+	s.mu.Unlock()
+	err := s.binding.Close()
+	<-s.pumpDone
+	if err != nil {
+		return err
+	}
+	s.ops.Wait()
+	s.mu.Lock()
+	s.released = true
+	s.mu.Unlock()
+	s.owner.release(s)
+	return nil
+}

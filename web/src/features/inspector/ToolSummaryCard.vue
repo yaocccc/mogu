@@ -4,6 +4,7 @@ import type { ToolCardProps } from '@/ext'
 import { openToolPage } from './open'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
+import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { summary } from './sections'
 
 /**
@@ -38,6 +39,8 @@ const steps = computed(() => {
   })
 })
 
+const foldable = computed(() => steps.value.length > 0 || (props.item.toolSummary && props.item.toolName === 'update_plan'))
+
 function view() {
   openToolPage(props)
 }
@@ -54,7 +57,7 @@ const folds = reactive<Record<string, boolean>>({})
     :class="status === 'error' ? 'border-danger/50' : 'border-line'"
     :data-tool="item.toolName"
     :data-status="status"
-    :data-open="steps.length ? (open ? 'true' : 'false') : undefined"
+    :data-open="foldable ? (open ? 'true' : 'false') : undefined"
     data-testid="tool-card"
   >
     <!-- The shared tool header line (see tools/ToolShell.vue). A plan folds
@@ -62,12 +65,12 @@ const folds = reactive<Record<string, boolean>>({})
     <div class="relative flex h-row items-center gap-2 bg-hover/40 px-2.5 text-ui transition-colors hover:bg-hover" data-testid="tool-head">
       <button
         class="flex min-w-0 flex-1 items-center gap-2 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-focus"
-        :aria-expanded="steps.length ? open : undefined"
-        :title="steps.length ? (open ? t('Fold', '折叠') : t('Unfold', '展开')) : t('View details', '查看详情')"
-        :data-testid="steps.length ? 'tool-toggle' : undefined"
-        @click="steps.length ? (folds[foldKey] = !open) : view()"
+        :aria-expanded="foldable ? open : undefined"
+        :title="foldable ? (open ? t('Fold', '折叠') : t('Unfold', '展开')) : t('View details', '查看详情')"
+        :data-testid="foldable ? 'tool-toggle' : undefined"
+        @click="foldable ? (folds[foldKey] = !open) : view()"
       >
-        <Icon v-if="steps.length" :name="open ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0 text-dim" />
+        <Icon v-if="foldable" :name="open ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0 text-dim" />
         <span v-else class="w-3 shrink-0" />
         <Icon :name="ICONS[item.toolName ?? ''] ?? 'tool'" :size="14" class="shrink-0" :class="status === 'error' ? 'text-danger' : 'text-muted'" />
         <span class="shrink-0 whitespace-nowrap font-mono font-medium" :class="status === 'error' && 'text-danger'">{{ item.toolName }}</span>
@@ -91,7 +94,8 @@ const folds = reactive<Record<string, boolean>>({})
         <Icon name="external" :size="12" />
       </button>
     </div>
-    <ul v-if="steps.length && open" class="space-y-0.5 border-t border-line px-3 py-2 text-meta" data-testid="tool-body">
+    <ToolDetailLoad v-if="open && foldable && item.toolSummary" :item="item" :tab="tab" />
+    <ul v-else-if="steps.length && open" class="space-y-0.5 border-t border-line px-3 py-2 text-meta" data-testid="tool-body">
       <li v-for="(s, i) in steps" :key="i" class="flex min-w-0 items-center gap-2">
         <span class="flex w-4 shrink-0 justify-center" :data-step="s.status">
           <Icon v-if="s.status === 'completed'" name="check" :size="12" class="text-success" />

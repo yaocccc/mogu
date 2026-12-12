@@ -1,0 +1,220 @@
+package daemon
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+)
+
+// BackendConfig is read from the daemon owner's configuration only. Root is
+// the Pi agent directory or CODEX_HOME, not a cwd-relative project setting.
+type BackendConfig struct {
+	ID      string `json:"id"`
+	Driver  string `json:"driver"`
+	Name    string `json:"name,omitempty"`
+	Enabled bool   `json:"enabled"`
+	Bin     string `json:"bin,omitempty"`
+	Root    string `json:"root,omitempty"`
+}
+
+const DefaultHandoffBytes = 256 << 10 // hard ceiling for adaptive planning
+
+var backendID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+
+func configuredBackends(cfg Config) (*driver.Registry, error) { return configureBackends(&cfg) }
+
+// Keep the legacy Pi reader and default even when its executable is offline.
+// Only probe known commands on the host PATH. A relative PATH entry must
+// never allow a project to supply the executable for a metadata scan.
+func backendEntries(cfg Config) []BackendConfig {
+	if cfg.BackendConfigs != nil {
+		return cfg.BackendConfigs
+	}
+	entries := []BackendConfig{{ID: "pi", Driver: "pi", Name: "Pi", Enabled: true}}
+	if cfg.AutoBackends {
+		if bin, err := exec.LookPath("codex"); err == nil && filepath.IsAbs(bin) {
+			entries = append(entries, BackendConfig{ID: "codex", Driver: "codex", Name: "Codex App Server", Enabled: true, Bin: bin})
+		}
+	}
+	return entries
+}
+
+// configureBackends also pins the single legacy Pi path to its configured
+// instance, so old RPCs cannot launch one binary against another's store.
+func configureBackends(cfg *Config) (*driver.Registry, error) {
+	if cfg.HandoffBytes == 0 {
+		cfg.HandoffBytes = DefaultHandoffBytes
+		cfg.autoHandoff = true
+	}
+	if cfg.HandoffBytes < 1 || cfg.HandoffBytes > 16<<20 {
+		return nil, errors.New("handoff.maxBytes must be positive and within the protocol frame limit")
+	}
+	if cfg.Backends != nil {
+		if cfg.BackendConfigs != nil {
+			return nil, errors.New("cannot combine injected registry with backends configuration")
+		}
+		// An injected registry does not implicitly enable a personal Pi store.
+		cfg.AgentDir = ""
+		for _, i := range cfg.Backends.Instances() {
+			if cfg.DefaultBackend == "" {
+				cfg.DefaultBackend = i.ID
+			}
+			if d, ok := i.Driver.(*pi.Driver); ok && cfg.AgentDir == "" {
+				p := d.LegacyConfig()
+				cfg.AgentDir, cfg.Pi, cfg.PiArgs = p.AgentDir, p.Bin, p.Args
+			}
+		}
+		if _, ok := cfg.Backends.Lookup(cfg.DefaultBackend); cfg.DefaultBackend != "" && !ok {
+			return nil, errors.New("defaultBackend: not an enabled instance")
+		}
+		return cfg.Backends, nil
+	}
+	entries := backendEntries(*cfg)
+	baseAgent, baseBin := cfg.AgentDir, cfg.Pi
+	cfg.AgentDir = ""
+	cfg.Pi = ""
+	used := map[string]bool{}
+	stores := map[string]string{}
+	labels := map[string]int{}
+	var instances []driver.Instance
+	for n, b := range entries {
+		loc := fmt.Sprintf("backends[%d]", n)
+		if !backendID.MatchString(b.ID) || used[b.ID] {
+			return nil, fmt.Errorf("%s.id: invalid or duplicate instance ID", loc)
+		}
+		used[b.ID] = true
+		if b.Driver != "pi" && b.Driver != "codex" {
+			return nil, fmt.Errorf("%s.driver: unsupported driver", loc)
+		}
+		if b.Root != "" && !filepath.IsAbs(b.Root) {
+			return nil, fmt.Errorf("%s.root: absolute native directory required", loc)
+		}
+		if b.Bin != "" && strings.ContainsAny(b.Bin, `/\`) && !filepath.IsAbs(b.Bin) {
+			return nil, fmt.Errorf("%s.bin: use an executable name or absolute path", loc)
+		}
+		if !b.Enabled {
+			continue
+		}
+		if cfg.DefaultBackend == "" {
+			cfg.DefaultBackend = b.ID
+		}
+		label := strings.TrimSpace(b.Name)
+		if label == "" {
+			label = b.ID
+		}
+		labels[label]++
+		i := driver.Instance{ID: b.ID, Kind: b.Driver, Label: label, Health: driver.Unavailable}
+		bin, root := b.Bin, b.Root
+		autoCodex := cfg.BackendConfigs == nil && b.Driver == "codex"
+		switch b.Driver {
+		case "pi":
+			if cfg.PiFlag || bin == "" {
+				if baseBin != "" {
+					bin = baseBin
+				}
+			}
+			if bin == "" {
+				bin = os.Getenv("PI_BIN")
+			}
+			if bin == "" {
+				bin = "pi"
+			}
+			if cfg.AgentDirFlag || root == "" {
+				root = baseAgent
+			}
+			canonical, err := rpc.SessionAgentDir(root)
+			if err != nil {
+				i.HealthReason = "Pi storage unavailable"
+				break
+			}
+			root = canonical
+			d, err := pi.New(pi.Config{Bin: bin, AgentDir: root, Args: cfg.PiArgs})
+			if err != nil {
+				i.HealthReason = "Pi storage unavailable"
+				break
+			}
+			i.Driver = d
+			i.Capabilities = driver.Capabilities{SetModel: true, SetThinking: true, Steer: true, FollowUp: true, Images: true}
+			if _, err = exec.LookPath(bin); err != nil {
+				i.HealthReason = "Pi executable not available"
+			} else {
+				i.Health = driver.Ready
+			}
+			if cfg.AgentDir == "" {
+				cfg.AgentDir = root
+				cfg.Pi = bin
+			}
+		case "codex":
+			if root == "" {
+				root = os.Getenv("CODEX_HOME")
+				if root == "" {
+					home, err := os.UserHomeDir()
+					if err != nil {
+						i.HealthReason = "Codex storage unavailable"
+						break
+					}
+					root = filepath.Join(home, ".codex")
+				}
+			}
+			if !filepath.IsAbs(root) {
+				if autoCodex {
+					continue
+				}
+				return nil, fmt.Errorf("%s.root: absolute Codex directory required", loc)
+			}
+			if bin == "" {
+				bin = "codex"
+			}
+			// Validate the configured path (including symlink ownership) in
+			// the native adapter, before canonicalizing for duplicate detection.
+			d, err := codex.New(codex.Config{Bin: bin, Home: root})
+			if err != nil {
+				i.HealthReason = "Codex storage unavailable"
+				break
+			}
+			root, err = filepath.EvalSymlinks(root)
+			if err != nil {
+				i.HealthReason = "Codex storage unavailable"
+				break
+			}
+			if _, err := exec.LookPath(bin); err != nil {
+				i.HealthReason = "Codex executable not available"
+				break
+			}
+			i.Driver, i.Health = d, driver.Ready
+			i.Capabilities = driver.Capabilities{SetModel: true, SetThinking: true, Images: true, Steer: true, Approval: true}
+		}
+		if autoCodex && (i.Health != driver.Ready || stores[root] != "") {
+			continue
+		}
+		if prev, ok := stores[root]; root != "" && ok {
+			return nil, fmt.Errorf("%s.root: native store already assigned to %q", loc, prev)
+		}
+		stores[root] = b.ID
+		instances = append(instances, i)
+	}
+	validDefault := cfg.DefaultBackend == ""
+	for n, i := range instances {
+		if labels[i.Label] > 1 {
+			instances[n].Label = fmt.Sprintf("%s (%s)", i.Label, i.ID)
+		}
+		validDefault = validDefault || i.ID == cfg.DefaultBackend
+	}
+	if !validDefault {
+		return nil, errors.New("defaultBackend: not an enabled instance")
+	}
+	return driver.NewRegistry(instances...)
+}
+
+// PiAgentDir is the legacy compatibility store advertised in private discovery.
+// No enabled Pi means no Pi path, even when PI_CODING_AGENT_DIR is set.
+func (s *Server) PiAgentDir() string { return s.cfg.AgentDir }

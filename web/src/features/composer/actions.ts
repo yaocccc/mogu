@@ -1,34 +1,50 @@
 import { Methods } from '@/protocol/types'
 import type { ModelInfo } from '@/protocol/types'
 import { errorCode, errorMessage, isUnknownMethod } from '@/protocol/errors'
-import { call } from '@/stores/connection'
+import { call, connection } from '@/stores/connection'
+import { bindingKey, chooseRoute, routed } from '@/stores/routes'
 import { daemon } from '@/stores/daemon'
-import { getTab, isBusy, send, setDraft, setStaged, tabMeta } from '@/stores/sessions'
+import { getTab, isBusy, pendingOperations, send, setDraft, setStaged, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { attachmentsOf, composer } from './state'
+import { attachmentsOf, composer, loadPreview, selectedModelRoute, updateImages } from './state'
 import { isOnline } from './models'
 import { mergeDraft } from './queue'
 
 /**
- * submit sends the tab's text and attachments. While the session runs the
- * message always steers it. A model staged while
- * the session had no running Pi is applied by send() first. Attachments stay
- * until the send succeeds; a failed or unknown send keeps the draft and
- * never retries.
+ * A plain busy Enter uses the daemon's intents; the Steer button is strict.
+ * Routed input belongs to its operation once submitted, not to the editable
+ * draft. Receipt recovery never sends it.
  */
-export async function submit(tab: Tab, text: string): Promise<boolean> {
+export async function submit(tab: Tab, text: string, next = false, explicitSteer = false): Promise<boolean> {
   const id = tab.id
-  const images = attachmentsOf(id).map(({ data, mimeType }) => ({ data, mimeType }))
+  const attachments = attachmentsOf(id)
+  const images = attachments.map(({ data, mimeType }) => ({ data, mimeType }))
   if (!text.trim() && !images.length) return false
   if (tab.sending) {
     toast('warning', t('The previous message is still being sent', '上一条消息仍在发送'))
     return false
   }
-  const behavior = isBusy(tab) ? 'steer' : undefined
-  const ok = await send(id, text, { images: images.length ? images : undefined, behavior })
-  if (ok) delete composer.attachments[id]
+  const meta = tabMeta(tab)
+  let behavior: 'steer' | 'followUp' | undefined
+  if (isBusy(tab) && !next) {
+    if (explicitSteer || !routed()) behavior = 'steer'
+    else if (meta?.intents) {
+      if (meta.intents.includes('steer')) behavior = 'steer'
+      else if (!meta.intents.includes('next')) {
+        if (meta.intents.includes('followUp')) behavior = 'followUp'
+        else { toast('warning', t('No input intent available', '当前不能提交输入')); return false }
+      }
+    } else if (meta?.file && meta.activeRoute && meta.activeRoute === meta.selectedRoute &&
+      !pendingOperations(tab).some(o => o.state === 'queued' && (!o.intent || o.intent === 'next'))) behavior = 'steer'
+  }
+  // Remove only these attachments, not later edits or returned queue entries.
+  const detach = () => {
+    if (images.length) updateImages(tab, attachmentsOf(id).filter(a => !attachments.some(sent => sent.id === a.id)))
+  }
+  const ok = await send(id, text, { images: images.length ? images : undefined, behavior, onSubmit: detach })
+  if (ok && !routed()) detach()
   return ok
 }
 
@@ -65,6 +81,16 @@ export async function chooseModel(tab: Tab, model: ModelInfo): Promise<boolean> 
 
 /** chooseThinking sets a running session's thinking level, or stages it. */
 export async function chooseThinking(tab: Tab, level: string): Promise<boolean> {
+  if (routed()) {
+    const key = bindingKey(tab)
+    await loadPreview(tab)
+    const r = selectedModelRoute(tab)
+    if (key !== bindingKey(tab) || !r || !r.thinking?.includes(level)) {
+      toast('warning',t('Cannot confirm this thinking level for the selected route', '所选路由未确认支持该思考档位'))
+      return false
+    }
+    return chooseRoute(tab,r,level)
+  }
   if (isOnline(tab, tabMeta(tab)?.phase)) {
     try {
       await call(Methods.SessionSetThinking, { session: tab.session, level })
@@ -86,7 +112,10 @@ export async function chooseFast(level: string): Promise<boolean> {
   if (fastSetting) return false
   fastSetting = true
   try {
-    daemon.fast = await call(Methods.FastSet, { level })
+    const gen = connection.generation
+    const value = await call(Methods.FastSet, { level })
+    if (gen !== connection.generation) return false
+    daemon.fast = value
     return true
   } catch (e) {
     if (isUnknownMethod(e)) {

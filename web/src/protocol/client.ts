@@ -219,7 +219,21 @@ export class MoguClient {
     socket.onopen = () => {
       if (this.socket !== socket) return
       this.send(socket, Methods.DaemonInfo, {}, this.callTimeout, true).then(
-        (v) => this.opened(socket, v as DaemonInfo),
+        async (v) => {
+          const info = v as DaemonInfo
+          const features = ['logicalSessionsV1', 'modelRoutesV1'].filter(f => info?.features?.includes(f))
+          if (info?.protocol !== PROTOCOL_VERSION || !features.length) return this.opened(socket, info)
+          try {
+            const ack = await this.send(socket, Methods.ClientEnableFeatures, { features }, this.callTimeout, true) as { features: string[] }
+            if (!features.every(f => ack.features?.includes(f))) throw new Error('incomplete feature negotiation')
+            this.opened(socket, { ...info, features })
+          } catch {
+            if (this.socket === socket) {
+              this.lost(socket, new MoguError(LocalCodes.ConnectFailed, 'feature negotiation failed', { local: true }))
+              socket.close()
+            }
+          }
+        },
         () => {
           /* the close handler reports it */
         },

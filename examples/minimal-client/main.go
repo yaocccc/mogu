@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -48,9 +49,16 @@ type conn struct {
 
 // call sends one request and waits for its response, skipping events
 // (a real client would dispatch them; unknown events must be ignored).
-func (c *conn) call(ctx context.Context, method string, result any) error {
+func (c *conn) call(ctx context.Context, method string, params, result any) error {
 	c.next++
-	req, _ := json.Marshal(frame{ID: c.next, Method: method, Params: json.RawMessage(`{}`)})
+	p, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	req, err := json.Marshal(frame{ID: c.next, Method: method, Params: p})
+	if err != nil {
+		return err
+	}
 	if err := c.ws.Write(ctx, websocket.MessageText, req); err != nil {
 		return err
 	}
@@ -143,17 +151,22 @@ func run() error {
 	c := &conn{ws: ws}
 
 	var info struct {
-		Version  string `json:"version"`
-		Protocol int    `json:"protocol"`
-		Hostname string `json:"hostname"`
+		Version  string   `json:"version"`
+		Protocol int      `json:"protocol"`
+		Hostname string   `json:"hostname"`
+		Features []string `json:"features"`
 	}
-	if err := c.call(ctx, "daemon.info", &info); err != nil {
+	if err := c.call(ctx, "daemon.info", struct{}{}, &info); err != nil {
 		return err
 	}
 	if info.Protocol != 1 {
 		return fmt.Errorf("unsupported protocol %d", info.Protocol)
 	}
 	fmt.Printf("mogud %s on %s (protocol %d)\n", info.Version, info.Hostname, info.Protocol)
+
+	if err := inspectOperation(ctx, c, info.Features, os.Getenv("MOGU_OPERATION_ID")); err != nil {
+		return err
+	}
 
 	var live struct {
 		Sessions []struct {
@@ -163,7 +176,7 @@ func run() error {
 			Cwd     string `json:"cwd"`
 		} `json:"sessions"`
 	}
-	if err := c.call(ctx, "sessions.live", &live); err != nil {
+	if err := c.call(ctx, "sessions.live", struct{}{}, &live); err != nil {
 		return err
 	}
 	fmt.Printf("%d running session(s)\n", len(live.Sessions))
@@ -171,6 +184,45 @@ func run() error {
 		fmt.Printf("  %s  %-8s %s  (%s)\n", s.Session, s.Status, s.Title, s.Cwd)
 	}
 	return ws.Close(websocket.StatusNormalClosure, "")
+}
+
+// The optional lookup is read-only even after a timeout, disconnection or
+// not_found. Never infer non-delivery or generate a replacement operation ID.
+func inspectOperation(ctx context.Context, c *conn, offered []string, id string) error {
+	type features struct {
+		Features []string `json:"features"`
+	}
+	want := features{}
+	for _, name := range []string{"logicalSessionsV1", "modelRoutesV1"} {
+		if !slices.Contains(offered, name) {
+			break // model routes depend on logical sessions
+		}
+		want.Features = append(want.Features, name)
+	}
+	var enabled features
+	if len(want.Features) > 0 {
+		if err := c.call(ctx, "client.enableFeatures", want, &enabled); err != nil {
+			return err
+		}
+	}
+	if id == "" {
+		return nil
+	}
+	if len(want.Features) != 2 || !slices.Contains(enabled.Features, "modelRoutesV1") || !slices.Contains(enabled.Features, "logicalSessionsV1") {
+		return errors.New("operation lookup not negotiated on this connection")
+	}
+	var op struct {
+		ID    string `json:"operationId"`
+		State string `json:"state"`
+	}
+	if err := c.call(ctx, "operations.get", map[string]string{"operationId": id}, &op); err != nil {
+		return err
+	}
+	if op.ID != id || op.State == "" {
+		return errors.New("invalid operation response")
+	}
+	fmt.Printf("Operation %q: %q (no send attempted)\n", op.ID, op.State)
+	return nil
 }
 
 func main() {

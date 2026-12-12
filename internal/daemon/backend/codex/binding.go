@@ -1,0 +1,434 @@
+package codex
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+type binding struct {
+	d                            *Driver
+	c                            *rpc.Client
+	lease                        *native.Lease
+	src                          driver.Source
+	cwd, sessionID, defaultModel string
+	events                       chan driver.Event
+	done                         chan struct{}
+	mu                           sync.Mutex
+	closeMu                      sync.Mutex
+	closed, sending, unknown     bool
+	prefixedTurn                 bool // only verified history may show a transfer input
+	active, ended, model, effort string
+	operation, endedBeforeSend   string // scope a targeted stop before the native ACK
+	wake                         chan struct{}
+	processed                    uint64
+	seq                          uint64
+	files                        map[string]*fileScope // immutable occurrence, guarded by mu
+	ackWait                      time.Duration
+	ackCtx                       context.Context // non-nil only while waiting for a receipt
+	ackBase                      time.Time
+	items                        map[string]streamItem // confined to notification pump
+	usage                        runUsage              // confined to notification pump
+	streamBytes                  int
+	dialogs                      map[string]*pendingDialog
+}
+
+func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if r.Epoch == 0 || !filepath.IsAbs(r.CWD) || filepath.Clean(r.CWD) != r.CWD || r.CreatePath != "" {
+		return nil, native.ErrOwnership
+	}
+	b := &binding{d: d, src: driver.Source{Epoch: r.Epoch}, cwd: r.CWD, events: make(chan driver.Event, 128), done: make(chan struct{}), wake: make(chan struct{}), items: map[string]streamItem{}, files: map[string]*fileScope{}, ackWait: 30 * time.Second, dialogs: map[string]*pendingDialog{}}
+	failed := func(e error) (driver.Binding, error) {
+		if cleanup := b.Close(); cleanup != nil {
+			return b, errors.Join(e, cleanup)
+		}
+		return nil, e
+	}
+	var e error
+	if r.Resume != nil {
+		b.src.Key = *r.Resume
+		b.lease, e = d.scope.Acquire(*r.Resume)
+		if e != nil {
+			return nil, e
+		}
+	}
+	b.c, e = d.start(ctx, r.CWD)
+	if e != nil {
+		if r.Resume == nil {
+			// Initialization has no thread side effects, even if its reply was lost.
+			e = errors.Join(driver.ErrCreateNotWritten, e)
+		}
+		return failed(e)
+	}
+	p := map[string]any{"cwd": r.CWD}
+	method := "thread/start"
+	var expectedSession string
+	if r.Resume != nil {
+		ok, e := listed(ctx, b.c, r.Resume.ID, r.CWD, false)
+		if e != nil {
+			return failed(e)
+		}
+		if !ok {
+			return failed(driver.ErrNotFound)
+		}
+		method = "thread/resume"
+		p["threadId"] = r.Resume.ID
+		_, h, e := readThread(ctx, b.c, r.Resume.ID, r.CWD, false)
+		if e != nil {
+			return failed(e)
+		}
+		if h.Status.Type != "notLoaded" && h.Status.Type != "idle" {
+			return failed(driver.ErrBusy)
+		}
+		expectedSession = h.SessionID
+		if e = b.lease.Check(); e != nil {
+			return failed(e)
+		}
+	}
+	var result struct {
+		Thread     thread
+		Cwd, Model string
+	}
+	var receipt json.RawMessage
+	w, e := b.c.Call(ctx, method, p, &receipt)
+	if e == nil {
+		e = native.DecodeUnique(ctx, receipt, &result)
+	}
+	if e != nil {
+		if w || errors.Is(e, rpc.ErrUnknown) {
+			e = errors.Join(driver.ErrDeliveryUnknown, e)
+		} else if r.Resume == nil {
+			e = errors.Join(driver.ErrCreateNotWritten, e)
+		}
+		return failed(e)
+	}
+	h := result.Thread
+	k, e := d.scope.Key(h.ID)
+	if e != nil || h.check(h.ID, r.CWD) != nil || result.Cwd != r.CWD || r.Resume != nil && (k != *r.Resume || h.SessionID != expectedSession) {
+		return failed(native.ErrOwnership)
+	}
+	if r.Resume == nil {
+		b.src.Key = k
+		b.lease, e = d.scope.Acquire(k)
+		if e != nil {
+			return failed(e)
+		}
+	}
+	if h.Status.Type != "idle" && h.Status.Type != "notLoaded" {
+		return failed(driver.ErrBusy)
+	}
+	b.sessionID, b.defaultModel = h.SessionID, result.Model
+	b.events <- driver.Event{Source: b.src, Kind: driver.IdentityReady, Seq: 1}
+	b.seq = 1
+	go b.pump()
+	return b, nil
+}
+func (b *binding) Source() driver.Source       { return b.src }
+func (b *binding) Events() <-chan driver.Event { return b.events }
+func (b *binding) signal()                     { close(b.wake); b.wake = make(chan struct{}) }
+func (b *binding) Close() error {
+	b.closeMu.Lock()
+	defer b.closeMu.Unlock()
+	b.mu.Lock()
+	if !b.closed {
+		b.closed = true
+		close(b.done)
+		b.signal()
+	}
+	b.mu.Unlock()
+	if b.c != nil {
+		if e := b.c.Close(); e != nil {
+			return e
+		}
+	}
+	if b.lease != nil {
+		return b.lease.Close()
+	}
+	return nil
+}
+func (b *binding) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
+	return models(ctx, b.c)
+}
+func (b *binding) owned(ctx context.Context) (hdr thread, err error) {
+	defer func() {
+		if errors.Is(err, native.ErrOwnership) {
+			b.mu.Lock()
+			b.unknown = true
+			b.signal()
+			b.mu.Unlock()
+		}
+	}()
+	if e := b.lease.Check(); e != nil {
+		return thread{}, e
+	}
+	_, h, e := readThread(ctx, b.c, b.src.Key.ID, b.cwd, false)
+	if e != nil {
+		return h, e
+	}
+	if h.SessionID != b.sessionID {
+		return h, native.ErrOwnership
+	}
+	return h, nil
+}
+func (b *binding) drain(ctx context.Context) error {
+	target := b.c.Received()
+	for {
+		b.mu.Lock()
+		done := b.processed >= target
+		w := b.wake
+		b.mu.Unlock()
+		if done {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-b.c.Done():
+			return driver.ErrClosed
+		case <-w:
+		}
+	}
+}
+func (b *binding) localIdle() bool {
+	return !b.closed && !b.unknown && !b.sending && b.active == "" && len(b.dialogs) == 0 && b.c.Drained(b.processed)
+}
+func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
+	h, e := b.owned(ctx)
+	if e != nil {
+		return false, e
+	}
+	if e := b.drain(ctx); e != nil {
+		return false, e
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return h.Status.Type == "idle" && b.localIdle(), nil
+}
+func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
+	if e := b.lease.Check(); e != nil {
+		return driver.History{}, e
+	}
+	s, e := b.d.load(ctx, b.c, b.src.Key, b.cwd)
+	if e != nil {
+		return driver.History{}, e
+	}
+	if s.header.SessionID != b.sessionID {
+		return driver.History{}, native.ErrOwnership
+	}
+	p, e := s.projection.Project(driver.Span{After: after})
+	return p.History, e
+}
+func (b *binding) Send(ctx context.Context, in driver.Input) (driver.Receipt, error) {
+	return b.SendWritten(ctx, in, nil)
+}
+func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan<- struct{}) (driver.Receipt, error) {
+	pre := func(e error) (driver.Receipt, error) {
+		if written != nil {
+			close(written)
+		}
+		return driver.Receipt{State: driver.NotWritten}, e
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return pre(driver.ErrClosed)
+	}
+	// A direct Driver caller may ask for the native default. Never repair a
+	// partially specified route or substitute a missing catalog model.
+	if in.Intent == "" && in.Model == "" && in.Thinking == "" && in.Provider == "" && in.PrefixStart == nil {
+		in.Intent, in.Provider, in.Model = "next", provider, b.defaultModel
+	}
+	if in.Intent != "next" && in.Intent != "steer" || in.Provider != provider {
+		return pre(driver.ErrUnavailable)
+	}
+	ms, e := b.LiveModels(ctx)
+	if e != nil {
+		return pre(e)
+	}
+	i := slices.IndexFunc(ms, func(m driver.RouteModel) bool { return m.ID == in.Model })
+	if i < 0 || in.Thinking != "" && !slices.Contains(ms[i].Thinking, in.Thinking) || len(in.Images) > 0 && !ms[i].Images {
+		return pre(driver.ErrUnavailable)
+	}
+	tier := ms[i].SpeedTiers[in.Speed]
+	if in.Speed != "" && (in.Intent != "next" || tier == "") {
+		return pre(driver.ErrUnavailable)
+	}
+	parts := []map[string]any{{"type": "text", "text": in.Text}}
+	for _, im := range in.Images {
+		if !slices.Contains([]string{"image/jpeg", "image/png", "image/webp", "image/gif"}, im.MIMEType) || len(im.Data) > 16<<20 {
+			return pre(driver.ErrUnavailable)
+		}
+		if _, e := base64.StdEncoding.Strict().DecodeString(im.Data); e != nil {
+			return pre(driver.ErrUnavailable)
+		}
+		parts = append(parts, map[string]any{"type": "image", "url": "data:" + im.MIMEType + ";base64," + im.Data})
+	}
+	if in.PrefixStart != nil {
+		if e := b.checkPrefix(ctx, in); e != nil {
+			return pre(e)
+		}
+	}
+	h, e := b.owned(ctx)
+	if e != nil {
+		return pre(e)
+	}
+	if e := b.drain(ctx); e != nil {
+		return pre(e)
+	}
+	p := map[string]any{"threadId": b.src.Key.ID, "input": parts}
+	method := "turn/start"
+	b.mu.Lock()
+	active := b.active
+	canStart := h.Status.Type == "idle" && b.localIdle()
+	canSteer := h.Status.Type == "active" && active != "" && b.model == in.Model && b.effort == in.Thinking && len(b.dialogs) == 0
+	if b.closed || b.unknown || b.sending || in.Intent == "next" && !canStart || in.Intent == "steer" && !canSteer {
+		b.mu.Unlock()
+		return pre(driver.ErrBusy)
+	}
+	if in.Intent == "steer" {
+		method = "turn/steer"
+		p["expectedTurnId"] = active
+	} else {
+		p["model"] = in.Model
+		if tier != "" {
+			p["serviceTierForTurn"] = tier
+		}
+		if in.Thinking != "" {
+			p["effort"] = in.Thinking
+		}
+		b.model, b.effort = in.Model, in.Thinking
+		b.prefixedTurn = in.PrefixStart != nil
+	}
+	b.operation, b.endedBeforeSend = in.OperationID, b.ended
+	b.sending = true
+	ackCtx, stopAck := context.WithCancel(ctx)
+	b.ackCtx = ackCtx
+	b.ackBase = time.Now().Add(b.ackWait)
+	b.mu.Unlock()
+	var res struct {
+		TurnID string
+		Turn   struct{ ID, Status string }
+	}
+	var raw json.RawMessage
+	go b.watchACK(ackCtx, stopAck)
+	w, e := b.c.CallTurnWritten(ackCtx, method, p, &raw, written)
+	if e == nil {
+		e = native.DecodeUnique(ctx, raw, &res)
+	}
+	r := driver.Receipt{State: driver.Unknown}
+	if e != nil {
+		var re *rpc.RemoteError
+		switch {
+		case errors.As(e, &re) && (re.Code == -32602 || re.Code == -32601):
+			r.State = driver.Rejected
+		case !w && !errors.Is(e, rpc.ErrUnknown):
+			r.State = driver.NotWritten
+		default:
+			e = errors.Join(driver.ErrDeliveryUnknown, e)
+		}
+	} else {
+		if method == "turn/start" {
+			r.TurnID = res.Turn.ID
+			if !valid(r.TurnID) || !slices.Contains([]string{"inProgress", "completed", "failed", "interrupted"}, res.Turn.Status) {
+				e = driver.ErrDeliveryUnknown
+			}
+		} else {
+			r.TurnID = res.TurnID
+			if r.TurnID != active {
+				e = driver.ErrDeliveryUnknown
+			}
+		}
+		if e == nil {
+			r.State = driver.Accepted
+		}
+	}
+	b.mu.Lock()
+	if r.State == driver.Unknown {
+		r = driver.Receipt{State: driver.Unknown}
+		b.unknown = true
+	}
+	if r.State == driver.Accepted && b.ended != r.TurnID {
+		if b.active != "" && b.active != r.TurnID {
+			b.unknown = true
+			r = driver.Receipt{State: driver.Unknown}
+			e = driver.ErrDeliveryUnknown
+		} else {
+			b.active = r.TurnID
+		}
+	}
+	b.sending = false
+	b.ackCtx = nil
+	stopAck()
+	b.signal()
+	b.mu.Unlock()
+	if r.State == driver.Accepted && in.PrefixStart != nil {
+		// Wait only for the accepted turn to become readable. The ACK
+		// remains accepted if readback fails; it is never a fresh send.
+		_ = driver.AwaitReadback(ctx, func() error {
+			s, err := b.d.load(ctx, b.c, b.src.Key, b.cwd)
+			if err != nil {
+				return err
+			}
+			if s.header.SessionID != b.sessionID {
+				return driver.ErrHistory
+			}
+			r.MessageID, err = s.firstUser(b.src.Key, r.TurnID)
+			return err
+		})
+	}
+	return r, e
+}
+func (b *binding) Stop(ctx context.Context) error { return b.StopOperation(ctx, "", "") }
+func (b *binding) StopOperation(ctx context.Context, operation, turn string) error {
+	for {
+		b.mu.Lock()
+		id, wait, sending, closed := b.active, b.wake, b.sending, b.closed
+		stale := operation != "" && turn == "" && (b.operation != operation || b.ended != b.endedBeforeSend)
+		b.mu.Unlock()
+		if stale {
+			return driver.ErrBusy
+		}
+		if closed {
+			return driver.ErrClosed
+		}
+		if turn != "" && id != turn {
+			return driver.ErrBusy
+		}
+		if id != "" {
+			if e := b.lease.Check(); e != nil {
+				return e
+			}
+			_, e := b.c.Call(ctx, "turn/interrupt", map[string]any{"threadId": b.src.Key.ID, "turnId": id}, &struct{}{})
+			var rejected *rpc.RemoteError
+			if operation != "" && errors.As(e, &rejected) && rejected.Code == -32602 {
+				return driver.ErrBusy
+			}
+			return e
+		}
+		if !sending {
+			return driver.ErrBusy
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wait:
+		}
+	}
+}
+func ioctx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}

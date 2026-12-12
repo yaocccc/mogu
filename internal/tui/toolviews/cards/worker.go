@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
-	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	detailview "github.com/yaocccc/mogu/internal/tui/toolviews/detail"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -17,21 +16,19 @@ import (
 // Worker cards consume saved WorkerUiDetails, never the extension's live registry.
 // A captured snapshot time freezes historical durations; missing metrics stay absent.
 type WorkerCard struct {
-	inspectKey                                                                   string
-	Index                                                                        int
-	Mode, Title, Objective, Status, Preset, Model, SessionMode, Phase, PhaseCode string
-	Started, Finished                                                            float64
-	Usage, Result                                                                map[string]any
-	Activities                                                                   []any
-	ToolCalls                                                                    int
+	inspectKey                             string
+	Index                                  int
+	Mode, Title, Objective, Status, Preset string
+	Started, Finished                      float64
+	Usage                                  map[string]any
 }
 type WorkerView struct {
-	Cards               []WorkerCard
-	Status, Batch, Text string
-	Now                 float64
-	Errors              []string
-	Authoritative       bool
-	Result              map[string]any
+	Cards         []WorkerCard
+	Status, Text  string
+	Now           float64
+	Errors        []string
+	Authoritative bool
+	Result        map[string]any
 }
 
 func workerMap(v any) map[string]any { m, _ := v.(map[string]any); return m }
@@ -48,16 +45,16 @@ func workerFirst(values ...string) string {
 	return ""
 }
 func (r *Renderer) WorkerCardFrom(m map[string]any, position int) WorkerCard {
-	c := WorkerCard{ToolCalls: int(workerNumber(m, "toolCalls")), Index: position, Mode: r.String(m, "mode"), Title: r.String(m, "title"), Objective: r.String(m, "objective"), Status: r.String(m, "status"), Preset: r.String(m, "resolvedPreset", "requestedPreset", "preset"), Model: r.String(m, "modelId"), SessionMode: r.String(m, "sessionMode"), Phase: r.String(m, "phase"), PhaseCode: r.String(m, "phaseCode"), Started: workerNumber(m, "startedAt"), Finished: workerNumber(m, "finishedAt"), Usage: workerMap(m["usage"]), Result: workerMap(m["result"]), Activities: workerArray(m["activities"])}
+	result := workerMap(m["result"])
+	c := WorkerCard{Index: position, Mode: r.String(m, "mode"), Title: r.String(m, "title"), Objective: r.String(m, "objective"), Status: r.String(m, "status"), Preset: r.String(m, "resolvedPreset", "requestedPreset", "preset"), Started: workerNumber(m, "startedAt"), Finished: workerNumber(m, "finishedAt"), Usage: workerMap(m["usage"])}
 	if _, ok := m["index"]; ok {
 		c.Index = int(workerNumber(m, "index"))
 	}
-	execution := workerMap(c.Result["execution"])
-	c.Model = workerFirst(r.String(execution, "actual_model_id"), c.Model)
+	execution := workerMap(result["execution"])
 	if c.Usage == nil {
 		c.Usage = workerMap(execution["usage"])
 	}
-	if status := r.String(c.Result, "status"); status == "blocked" || status == "failed" || status == "cancelled" {
+	if status := r.String(result, "status"); status == "blocked" || status == "failed" || status == "cancelled" {
 		c.Status = status
 	}
 	return c
@@ -67,8 +64,8 @@ func (r *Renderer) WorkerData(item view.Item) WorkerView {
 }
 
 func (r *Renderer) workerData(item view.Item, snapshot detailview.WorkerSnapshot) WorkerView {
-	args, details := snapshot.Args, snapshot.Details
-	v := WorkerView{Batch: workerFirst(r.String(details, "batchId"), r.String(args, "batchId")), Status: r.String(details, "status")}
+	details := snapshot.Details
+	v := WorkerView{Status: r.String(details, "status")}
 	if snapshot.Authoritative {
 		// Do not decode content at all when authoritative UI details are available.
 		v.Authoritative = true
@@ -93,7 +90,6 @@ func (r *Renderer) workerData(item view.Item, snapshot detailview.WorkerSnapshot
 	root := snapshot.Root
 	v.Result = root
 	v.Status = workerFirst(v.Status, r.String(root, "status"))
-	v.Batch = workerFirst(v.Batch, r.String(root, "batchId"))
 	if root == nil {
 		v.Text = item.Text
 	}
@@ -101,7 +97,6 @@ func (r *Renderer) workerData(item view.Item, snapshot detailview.WorkerSnapshot
 		state, res := slot.State, workerMap(slot.Result)
 		c := r.WorkerCardFrom(slot.Input, slot.Position)
 		c.inspectKey = slot.Key
-		c.Result = res
 		c.Status = workerFirst(r.String(res, "status"), r.String(state, "status"), v.Status)
 		if c.Status == "" {
 			if item.Error {
@@ -114,8 +109,6 @@ func (r *Renderer) workerData(item view.Item, snapshot detailview.WorkerSnapshot
 		}
 		execution := workerMap(res["execution"])
 		c.Preset = workerFirst(r.String(execution, "resolved_preset", "requested_preset"), c.Preset)
-		c.Model = r.String(execution, "actual_model_id", "resolved_model_id")
-		c.SessionMode = workerFirst(r.String(execution, "session_mode"), c.SessionMode)
 		c.Usage = workerMap(execution["usage"])
 		v.Cards = append(v.Cards, c)
 	}
@@ -165,12 +158,29 @@ func (r *Renderer) WorkerHeader(item view.Item, v WorkerView, expanded bool, the
 	icon, color := workerStatus(status, theme)
 	label := "worker"
 	if len(v.Cards) > 0 {
-		label += fmt.Sprintf(tr(theme, " · %d tasks", " · %d 个任务"), len(v.Cards))
+		counts := make(map[string]int)
+		var modes []string
+		for _, card := range v.Cards {
+			mode := strings.TrimSpace(r.OneLine(card.Mode))
+			if mode == "" {
+				modes = nil
+				break
+			}
+			if counts[mode] == 0 {
+				modes = append(modes, mode)
+			}
+			counts[mode]++
+		}
+		if len(modes) == 0 {
+			label += fmt.Sprintf(tr(theme, " · %d tasks", " · %d 个任务"), len(v.Cards))
+		} else {
+			for i, mode := range modes {
+				modes[i] = fmt.Sprintf("%d %s", counts[mode], mode)
+			}
+			label += " · " + strings.Join(modes, ", ")
+		}
 	}
 	label += " · " + detailview.StatusLabel(theme, status)
-	if v.Batch != "" {
-		label += " · " + r.OneLine(v.Batch)
-	}
 	header := r.Paint(arrow, theme.Muted) + " " + r.Paint(icon, color) + " " + r.Paint(label, theme.Text)
 	return r.Badge(header, r.Tokens(item.EstimatedTokens, theme), width, 24, false)
 }
@@ -221,13 +231,8 @@ func WorkerTaskID(item view.Item, index int, position int) string {
 	return fmt.Sprintf("worker-task:%s:%d:%d", item.ID, index, position)
 }
 
-// Unknown/legacy phases remain visible; display text is never a protocol.
-func WorkerSlotNotice(code string) bool {
-	return code == "waiting_slot" || code == "slot_acquired"
-}
-
 func (r *Renderer) WorkerDetailRows(item view.Item, theme config.Theme, _ Options, width int) ([]string, []Block) {
-	return r.workerDetailRows(item, theme, width, r.WorkerData(item), false)
+	return r.workerDetailRows(item, theme, width, r.WorkerData(item))
 }
 
 // borderless reports the minimal transcript styles, whose host frame draws
@@ -236,104 +241,37 @@ func borderless(theme config.Theme) bool {
 	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3
 }
 
-// flat drops the card's own nested indents and separator lines; the host
-// tool row and its result already provide both indent levels.
-func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width int, v WorkerView, flat bool) ([]string, []Block) {
+func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width int, v WorkerView) ([]string, []Block) {
 	width = max(1, width)
 	var rows []string
 	var blocks []Block
-	var separators []int
 	line := func(s, color string) { rows = append(rows, r.Wrap(r.Paint(r.Clean(s), color), width)...) }
 	for _, err := range v.Errors {
 		line(tr(theme, "Control error: ", "控制错误：")+err, theme.Error)
 	}
+	// Tasks form a table: titles on the left, runtime right-aligned in one
+	// column. Runtime keeps its width; long titles are clipped.
+	titles, infos := make([]string, len(v.Cards)), make([]string, len(v.Cards))
+	titleWidth, infoWidth := 0, 0
 	for i, c := range v.Cards {
-		if i > 0 {
-			separators = append(separators, len(rows))
-			rows = append(rows, "")
-		}
+		titles[i] = workerFirst(strings.TrimSpace(r.OneLine(c.Title)), strings.TrimSpace(r.OneLine(c.Objective)), r.OneLine(c.Mode), tr(theme, "task", "任务"))
+		infos[i] = r.WorkerRuntime(c, v.Now, theme)
+		titleWidth, infoWidth = max(titleWidth, ansi.StringWidth(titles[i])), max(infoWidth, ansi.StringWidth(infos[i]))
+	}
+	const gap = 2
+	if infoWidth > 0 {
+		titleWidth = min(titleWidth, max(0, width-2-gap-infoWidth)) // icon and its space
+	}
+	for i, c := range v.Cards {
 		start := len(rows)
 		icon, color := workerStatus(c.Status, theme)
-		header := r.OneLine(workerFirst(c.Mode, tr(theme, "task", "任务")))
-		if info := r.WorkerRuntime(c, v.Now, theme); info != "" {
-			header += " · " + info
+		title, info := r.Fit(titles[i], titleWidth), infos[i]
+		row := r.Paint(icon, color) + " " + r.Paint(title, theme.Text)
+		if info != "" {
+			pad := titleWidth - ansi.StringWidth(title) + gap + infoWidth - ansi.StringWidth(info)
+			row += strings.Repeat(" ", pad) + r.Paint(info, theme.Muted)
 		}
-		rows = append(rows, r.Fit(r.Paint(icon, color)+" "+r.Paint(header, theme.Text), width))
-		section := func(marker, shade string, lines []string) {
-			if len(lines) == 0 {
-				return
-			}
-			first := true
-			for _, text := range lines {
-				// On tiny terminals omit decoration rather than losing content width.
-				prefixWidth, markerIndent := 2, "  "
-				if flat {
-					prefixWidth, markerIndent = 0, ""
-				}
-				if marker != "" {
-					prefixWidth += 2
-				}
-				if width <= prefixWidth {
-					prefixWidth = 0
-				}
-				for _, row := range r.Wrap(r.Paint(r.Clean(text), theme.Text), width-prefixWidth) {
-					prefix := ""
-					if prefixWidth > 0 {
-						prefix = strings.Repeat(" ", prefixWidth)
-						if first && marker != "" {
-							prefix = markerIndent + r.Paint(marker, shade) + " "
-						}
-					}
-					rows = append(rows, prefix+row)
-					first = false
-				}
-			}
-		}
-		if description := workerFirst(strings.TrimSpace(r.Clean(c.Title)), c.Objective); description != "" {
-			section("◦", theme.Accent, []string{description})
-		}
-		steps := r.workerToolRows(c, theme, width, flat)
-		rows = append(rows, steps...)
-		var conclusion []string
-		workerResult(map[string]any{"summary": c.Result["summary"]}, func(s, _ string) {
-			conclusion = append(conclusion, s)
-		}, theme, false)
-		if len(conclusion) > 0 {
-			section("", theme.Text, conclusion)
-		} else {
-			// Tool and thinking activities already appear in the steps list.
-			var progress []string
-			for _, value := range c.Activities {
-				a := workerMap(value)
-				kind := r.String(a, "type")
-				if kind != "text" && kind != "message" && kind != "phase" {
-					continue
-				}
-				text := r.String(a, "detail")
-				if kind == "phase" {
-					label := r.String(a, "label")
-					if r.String(a, "status") != "failed" && WorkerSlotNotice(r.String(a, "phaseCode")) {
-						continue
-					}
-					text = workerFirst(text, label)
-				}
-				if strings.TrimSpace(text) != "" {
-					progress = append(progress, text)
-				}
-			}
-			if len(progress) == 0 && len(steps) == 0 && !WorkerSlotNotice(c.PhaseCode) {
-				switch c.Status {
-				case "running", "cancelling":
-					progress = append(progress, workerFirst(c.Phase, tr(theme, "Running…", "正在执行中...")))
-				case "queued":
-					progress = append(progress, workerFirst(c.Phase, tr(theme, "Waiting to run…", "等待执行...")))
-				}
-			}
-			workerResult(map[string]any{"error": c.Result["error"]}, func(s, _ string) {
-				progress = append(progress, s)
-			}, theme, false)
-			section("", theme.Muted, progress)
-		}
+		rows = append(rows, r.Fit(row, width))
 		block := Block{ID: WorkerTaskID(item, c.Index, i), Role: "workerTask", MessageIndex: item.MessageIndex, Start: start, End: len(rows), Expanded: true}
 		if c.inspectKey != "" {
 			block.InspectorParent, block.InspectorTask = item.ID, c.inspectKey
@@ -341,7 +279,7 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 		blocks = append(blocks, block)
 	}
 	if len(v.Cards) == 0 || v.Result["summary"] != nil || v.Result["error"] != nil || v.Result["validation_errors"] != nil {
-		workerResult(v.Result, line, theme, true)
+		workerResult(v.Result, line, theme)
 	}
 	if !v.Authoritative && v.Text != "" {
 		line(v.Text, theme.Text)
@@ -349,26 +287,11 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 	if len(rows) == 0 {
 		line(tr(theme, "No task details available", "没有任务详情"), theme.Muted)
 	}
-	// Size separators from real content, so they never stretch the card.
-	contentWidth := 1
-	for _, row := range rows {
-		contentWidth = max(contentWidth, ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " \t")))
-	}
-	corners, _ := frames.Palette(theme.FramePreset, "worker")
-	c := corners[0]
-	separatorColor := fmt.Sprintf("#%02x%02x%02x", c[0], c[1], c[2])
-	for _, index := range separators {
-		if flat {
-			break // Whitespace, not a line, separates tasks.
-		}
-		rows[index] = r.Paint(strings.Repeat("─", min(width, contentWidth)), separatorColor)
-	}
 	return rows, blocks
 }
 
-// workerResult lists result fields in a fixed order; labels adds each
-// field's heading. Callers select fields by key, never by heading text.
-func workerResult(result map[string]any, line func(string, string), theme config.Theme, labels bool) {
+// workerResult lists batch result fields in a fixed order.
+func workerResult(result map[string]any, line func(string, string), theme config.Theme) {
 	for _, field := range []struct{ key, en, zh string }{{"summary", "Result:", "结果:"}, {"changed_files", "Files", "文件"}, {"validation", "Verification", "验证"}, {"acceptance", "Acceptance", "验收"}, {"findings", "Findings", "发现"}, {"risks", "Risks", "风险"}, {"error", "Error", "错误"}, {"validation_errors", "Validation errors", "校验错误"}, {"message", "Message", "消息"}, {"reason", "Reason", "原因"}, {"recommended_next_action", "Next action", "下一步"}, {"out_of_scope", "Out of scope", "范围外"}} {
 		value, ok := result[field.key]
 		if !ok || value == nil {
@@ -381,9 +304,7 @@ func workerResult(result map[string]any, line func(string, string), theme config
 		if len(values) == 0 {
 			continue
 		}
-		if labels {
-			line(tr(theme, field.en, field.zh), theme.Accent)
-		}
+		line(tr(theme, field.en, field.zh), theme.Accent)
 		for _, v := range values {
 			if m := workerMap(v); m != nil {
 				// Only meaningful result fields; never serialize arbitrary execution objects.
@@ -431,7 +352,7 @@ func (r *Renderer) WorkerLayout(item view.Item, theme config.Theme, opts Options
 			offset++ // The bordered frame's title row.
 		}
 	}
-	detail, children := r.workerDetailRows(item, theme, contentWidth, v, flat)
+	detail, children := r.workerDetailRows(item, theme, contentWidth, v)
 	if width >= 8 {
 		title := "worker"
 		var cardWidth int

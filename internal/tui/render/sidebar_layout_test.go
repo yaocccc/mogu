@@ -1,0 +1,60 @@
+package render
+
+import (
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/view"
+	"strings"
+	"testing"
+)
+
+func TestSidebarViewportRows(t *testing.T) {
+	sessions := []SessionRow{{ID: "1", Name: "Tab"}}
+	ctx := SidebarContext{OnLeft: true, ProjectCwd: "/project", OpenCount: 1, History: []string{"Old"}}
+	for mode := 0; mode < 3; mode++ {
+		switch mode {
+		case 1:
+			for range 12 {
+				ctx.History = append(ctx.History, "Old")
+			}
+			ctx.Todo = make([]view.PlanStep, 4)
+		case 2:
+			ctx.OnLeft = false
+		}
+		for h := 1; h <= 60; h++ {
+			l := SidebarGeometry(h, ctx)
+			for _, w := range []int{1, 6, 12, 24, 36} {
+				rows := strings.Split(ansi.Strip(Sidebar(sessions, testTheme(), w, h, ctx)), "\n")
+				if len(rows) != h {
+					t.Fatal(h, len(rows))
+				}
+				for _, row := range rows {
+					if ansi.StringWidth(row) != w {
+						t.Fatalf("w=%d row=%q", w, row)
+					}
+				}
+				if w < 24 {
+					continue
+				}
+				check := func(row int, label string) {
+					t.Helper()
+					if row < 0 || row >= h || !strings.Contains(rows[row], label) {
+						t.Fatalf("%dx%d mode %d row %d want %q: %v %+v", w, h, mode, row, label, rows, l)
+					}
+				}
+				if l.HistoryCount > 0 {
+					check(l.HistoryStart, "Old")
+					check(l.HistoryStart+l.HistoryCount-1, "Old")
+				}
+				if l.NewRow >= 0 {
+					check(l.NewRow, "+ New")
+				}
+				if l.OpenCount > 0 {
+					check(l.OpenStart, "Tab")
+				}
+				if l.TodoCount > 0 {
+					check(l.TodoStart, ".")
+				}
+			}
+		}
+	}
+}

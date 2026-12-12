@@ -4,12 +4,12 @@
 
 Mogu 的目标是成为一个开源、好用、轻量、灵活的 agent 编排器：核心小而清晰，给用户留出定制空间。本页列出计划推进的方向。**这些是计划，不是时间表或承诺。** 除非“现状”一行另有说明，下列内容都尚未实现，顺序也可能随项目演进调整。涉及这些方向的较大改动，请先开 issue 讨论，见[贡献指南](../CONTRIBUTING.zh-CN.md)。
 
-目前 Mogu 提供 daemon（`mogud`）、终端客户端（`mogu`）和早期的浏览器客户端（`web/`），后端只有 Pi。内嵌终端、图片预览等现有缺口列在使用手册的[已知限制](guide.zh-CN.md#已知限制)中，不在这里。
+目前 Mogu 提供 daemon（`mogud`）、终端客户端（`mogu`）和早期的浏览器客户端（`web/`），支持 Pi 和原生 Codex App Server。内嵌终端、图片预览等现有缺口列在使用手册的[已知限制](guide.zh-CN.md#已知限制)中，不在这里。
 
 ## 0. 更多客户端
 
 - **目标：** 官方 WebUI、Android 应用等客户端。它们与第三方客户端地位相同：走同一份公开协议，没有私有通道。
-- **现状：** 终端客户端，以及 [web/](../web/README.md) 中早期的浏览器客户端（Vue 3 与 Tailwind CSS；从源码运行，只用假 Pi 测试过，尚无发布版本）。还没有 Android 应用。任何人现在就可以按[协议](protocol.zh-CN.md)编写任意形式的客户端，[examples/minimal-client](../examples/minimal-client/main.go) 展示了一个客户端可以多小。
+- **现状：** 终端客户端，以及 [web/](../web/README.md) 中早期的浏览器客户端（Vue 3 与 Tailwind CSS；从源码运行，端到端测试使用模拟 Pi 与 Codex 子进程，尚无发布版本）。还没有 Android 应用。任何人现在就可以按[协议](protocol.zh-CN.md)编写任意形式的客户端，[examples/minimal-client](../examples/minimal-client/main.go) 展示了一个客户端可以多小。
 - **衔接点：** 终端客户端已经是纯客户端，不读 daemon 主机上的文件，也不自己启动 agent，因此任何实现该协议的客户端都能获得同样的能力。协议只做向后兼容的新增，显示偏好由各客户端自己保存。
 
 ## 1. 插件系统
@@ -20,8 +20,8 @@ Mogu 的目标是成为一个开源、好用、轻量、灵活的 agent 编排�
 
 ## 2. 更多 agent 后端
 
-- **目标：** daemon 在 Pi 之外驱动其他 agent，例如 Codex、Claude、Antigravity，对外保持同一协议。
-- **现状：** 后端只有 Pi。
+- **目标：** daemon 在 Pi、Codex 之外驱动更多 agent，对外保持同一协议。
+- **现状：** 已接入 Pi 和原生 Codex App Server。Claude Code 和 ACP 为独立后续方向，不是可用配置项。
 - **衔接点：** 客户端只通过协议和展示数据看到会话，不接触后端的文件或进程，因此后端相关的细节可以留在 daemon 内部，已有客户端无需修改即可使用新后端。
 
 ## 3. 多机部署

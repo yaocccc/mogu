@@ -27,7 +27,8 @@ const (
 // pick is one keyboard-selectable sidebar entry.
 type pick struct {
 	kind  int
-	index int // into m.listedTabs() or m.sideEntries()
+	index int    // into m.listedTabs() or m.sideEntries()
+	key   string // stable within kind across sessions.live updates
 }
 
 // sideState is the sidebar's presentation state (pointer and scrolling).
@@ -67,8 +68,8 @@ func runningStatus(s proto.SessionInfo) string {
 func (m *Model) sideEntries() []sideEntry {
 	running := map[string]proto.SessionInfo{}
 	for _, s := range m.running {
-		if s.File != "" {
-			running[filepath.Clean(s.File)] = s
+		if key := historyKey(s.LogicalID, s.File); key != "" {
+			running[key] = s
 		}
 	}
 	seen := map[string]bool{}
@@ -78,24 +79,26 @@ func (m *Model) sideEntries() []sideEntry {
 		e.sum.Modified = max(e.sum.Modified, s.Modified)
 	}
 	for _, s := range m.recent {
-		if s.File == "" || seen[filepath.Clean(s.File)] {
+		key := historyKey(s.LogicalID, s.File)
+		if key == "" || seen[key] || m.hidden[s.LogicalID] || running[key].Hidden {
 			continue
 		}
-		seen[filepath.Clean(s.File)] = true
+		seen[key] = true
 		e := sideEntry{sum: s}
-		if r, ok := running[filepath.Clean(s.File)]; ok {
+		if r, ok := running[key]; ok {
 			attach(&e, r)
 		}
 		list = append(list, e)
 	}
 	for _, s := range m.running {
-		if filepath.Clean(s.Cwd) != filepath.Clean(m.opts.Cwd) || (s.File != "" && seen[filepath.Clean(s.File)]) {
+		key := historyKey(s.LogicalID, s.File)
+		if s.Hidden || m.hidden[s.LogicalID] || filepath.Clean(s.Cwd) != filepath.Clean(m.opts.Cwd) || (key != "" && seen[key]) {
 			continue
 		}
-		if s.File != "" {
-			seen[filepath.Clean(s.File)] = true
+		if key != "" {
+			seen[key] = true
 		}
-		e := sideEntry{sum: proto.SessionSummary{File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, Modified: s.Modified}}
+		e := sideEntry{sum: proto.SessionSummary{NativeDelete: s.NativeDelete, DeleteAll: s.DeleteAll, LogicalID: s.LogicalID, ParentLogicalID: s.ParentLogicalID, File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, Modified: s.Modified}}
 		if s.Title != "New session" {
 			e.sum.FirstMessage = s.Title
 		}
@@ -106,7 +109,7 @@ func (m *Model) sideEntries() []sideEntry {
 	parents := make([]string, len(list))
 	modified := make([]int64, len(list))
 	for i, e := range list {
-		paths[i], parents[i], modified[i] = e.sum.File, e.sum.ParentFile, e.sum.Modified
+		paths[i], parents[i], modified[i] = historyKey(e.sum.LogicalID, e.sum.File), historyKey(e.sum.ParentLogicalID, e.sum.ParentFile), e.sum.Modified
 	}
 	out := make([]sideEntry, 0, len(list))
 	for _, row := range threadRows(paths, parents, modified) {
@@ -122,28 +125,57 @@ func (m *Model) entryName(e sideEntry) string {
 	if t := m.byFile(e.sum.File); t != nil && t.meta().Name != "" {
 		return t.meta().Name
 	}
-	if s, ok := m.runningInfo(e.session); ok && s.Name != "" {
-		return s.Name
-	}
-	for _, s := range []string{e.sum.Name, e.sum.FirstMessage, e.sum.NativeID} {
-		if s != "" {
-			return s
+	if live, ok := m.runningInfo(e.session); ok && e.session != "" {
+		if name := liveTitle(live); name != "" && (live.Name != "" || e.sum.Name == "") {
+			return name
 		}
 	}
-	return baseName(e.sum.File)
+	return m.summaryTitle(e.sum)
+}
+
+func liveTitle(s proto.SessionInfo) string {
+	for _, text := range []string{s.Name, s.Title} {
+		if text != "" && text != "New session" && text != s.LogicalID && text != s.NativeID && text != s.Session {
+			return text
+		}
+	}
+	return ""
 }
 
 // picks lists keyboard targets in the sidebar's visual order.
 func (m *Model) picks() []pick {
 	out := []pick{{kind: pickProject}}
-	for i := range m.sideEntries() {
-		out = append(out, pick{kind: pickRecent, index: i})
+	for i, e := range m.sideEntries() {
+		key := historyKey(e.sum.LogicalID, e.sum.File)
+		if key == "" {
+			key = e.session
+		}
+		out = append(out, pick{kind: pickRecent, index: i, key: key})
 	}
 	out = append(out, pick{kind: pickNew})
-	for i := range m.listedTabs() {
-		out = append(out, pick{kind: pickOpen, index: i})
+	for i, t := range m.listedTabs() {
+		out = append(out, pick{kind: pickOpen, index: i, key: itoa(t.id)})
 	}
 	return out
+}
+
+// Keep Enter aimed at the same target if a live update moves rows while
+// the sidebar has focus. If the selected session disappeared, focus New session.
+func (m *Model) setSideRunning(live []proto.SessionInfo) {
+	var old pick
+	if m.sideFocus {
+		before := m.picks()
+		old = before[min(max(0, m.choice), len(before)-1)]
+	}
+	m.running = live
+	if !m.sideFocus {
+		return
+	}
+	ps := m.picks()
+	m.choice = slices.IndexFunc(ps, func(p pick) bool { return p.kind == old.kind && p.key == old.key })
+	if m.choice < 0 {
+		m.choice = max(0, slices.IndexFunc(ps, func(p pick) bool { return p.kind == pickNew }))
+	}
 }
 
 func (m *Model) activeChoice() int {
@@ -172,16 +204,16 @@ func (m *Model) choiceTarget() (target, bool) {
 		if file == "" {
 			file = t.file
 		}
-		return target{session: t.session, file: file, title: t.meta().Title}, true
+		return target{nativeDelete: t.meta().NativeDelete, deleteAll: t.meta().DeleteAll, logicalID: t.logicalID, session: t.session, file: file, title: t.meta().Title}, true
 	case pickRecent:
 		e := m.sideEntries()[p.index]
-		return target{session: e.session, file: e.sum.File, title: e.name}, true
+		return target{nativeDelete: e.sum.NativeDelete, deleteAll: e.sum.DeleteAll, logicalID: e.sum.LogicalID, session: e.session, file: e.sum.File, title: e.name}, true
 	}
 	return target{}, false
 }
 
 func (m *Model) selectEntry(e sideEntry) tea.Cmd {
-	return m.openRecent(recentTarget{file: e.sum.File, session: e.session, cwd: e.sum.Cwd})
+	return m.openRecent(recentTarget{logicalID: e.sum.LogicalID, file: e.sum.File, session: e.session, cwd: e.sum.Cwd})
 }
 
 func (m *Model) activateChoice() tea.Cmd {
@@ -370,25 +402,53 @@ func (m *Model) sessionRows(ctx render.SidebarContext, layout render.SidebarLayo
 	list := m.listedTabs()
 	rows := make([]render.SessionRow, len(list))
 	for i, t := range list {
-		rows[i] = render.SessionRow{ID: itoa(i + 1), Name: m.tabName(t), Status: m.cardStatus(t), Selected: t == m.cur, Hovered: i == hovered || i == focused}
+		rows[i] = render.SessionRow{ID: itoa(i + 1), Name: m.tabName(t), Project: baseName(t.cwd), Status: m.cardStatus(t), Selected: t == m.cur, Hovered: i == hovered || i == focused}
 	}
 	return rows
 }
 
-// tabName is a card's title.
-func (m *Model) tabName(t *tab) string {
-	meta := t.meta()
-	for _, s := range []string{meta.Name, meta.Title} {
-		if s != "" && s != "New session" {
-			return s
+func (m *Model) openTitle(t *tab) string {
+	if name := liveTitle(t.meta().SessionInfo); name != "" {
+		return name
+	}
+	for _, live := range m.running {
+		if t.logicalID != "" && live.LogicalID == t.logicalID || t.session != "" && t.session == live.Session {
+			if name := liveTitle(live); name != "" {
+				return name
+			}
+		}
+	}
+	if t.snapshot.ItemBase == 0 {
+		for _, item := range t.snapshot.Items {
+			if item.Role == "user" && item.Text != "" {
+				return line(item.Text)
+			}
 		}
 	}
 	if t.echo != nil && len(t.snapshot.Items) == 0 {
 		return t.echo.text // the first message, while the session is created
 	}
-	if t.file != "" {
-		if i := slices.IndexFunc(m.recent, func(s proto.SessionSummary) bool { return sameFile(s.File, t.file) }); i >= 0 {
-			return summaryTitle(m.recent[i])
+	return ""
+}
+
+// tabName is a card's title.
+func (m *Model) tabName(t *tab) string {
+	if title := m.openTitle(t); title != "" {
+		return title
+	}
+	if t.logicalID != "" || t.file != "" {
+		if i := slices.IndexFunc(m.recent, func(s proto.SessionSummary) bool {
+			return (t.logicalID != "" && t.logicalID == s.LogicalID) || (t.logicalID == "" && sameFile(s.File, t.file))
+		}); i >= 0 {
+			if text := summaryText(m.recent[i]); text != "" {
+				return text
+			}
+		}
+		if t.listTitle != "" {
+			return t.listTitle
+		}
+		if t.logicalID != "" {
+			return m.tr("Untitled session", "未命名会话")
 		}
 		return baseName(t.file)
 	}
@@ -469,7 +529,7 @@ func (m *Model) sidebarWheel(y, delta int) {
 		t.todoScroll = max(0, len(ctx.Todo)-layout.TodoCount-offset)
 	case y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows:
 		m.side.openOffset = min(max(0, layout.OpenOffset+delta), max(0, len(m.listedTabs())-layout.OpenCount))
-	case y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows:
+	case layout.HistoryCount > 0 && y >= layout.HistoryRow && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows:
 		m.side.historyOffset = min(max(0, layout.HistoryOffset+delta), max(0, len(entries)-layout.HistoryCount))
 	}
 }

@@ -16,6 +16,9 @@ export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
 
 export const Methods = {
+  ClientEnableFeatures: 'client.enableFeatures',
+  SessionsHide: 'sessions.hide',
+  SessionsRestore: 'sessions.restore',
   DaemonInfo: 'daemon.info',
   DaemonShutdown: 'daemon.shutdown',
 
@@ -51,6 +54,12 @@ export const Methods = {
   SessionItemChunk: 'session.itemChunk',
   SessionUnsubscribe: 'session.unsubscribe',
 
+  SessionSelectRoute: 'session.selectRoute',
+  SessionSubmit: 'session.submit',
+  SessionCancelPending: 'session.cancelPending',
+  SessionResumePending: 'session.resumePending',
+  OperationsGet: 'operations.get',
+  OperationsAcknowledge: 'operations.acknowledge',
   SessionPrompt: 'session.prompt',
   SessionAbort: 'session.abort',
   SessionDequeue: 'session.dequeue',
@@ -73,6 +82,7 @@ export const Events = {
   FastChanged: 'fast.changed',
   DashboardChanged: 'dashboard.changed',
   SessionsChanged: 'sessions.changed',
+  SessionOperationChanged: 'session.operationChanged',
   SessionPatch: 'session.patch',
   SessionNotify: 'session.notify',
   SessionEditor: 'session.editor',
@@ -174,7 +184,23 @@ export interface Error {
 
 // ---- daemon ----
 
+export interface ClientFeatures {
+  features: string[]
+}
+
+export interface ScanStatus {
+  instance: string
+  state: string
+  scanning: boolean
+  complete: boolean
+}
+
+export interface LogicalRef {
+  logicalId: string
+}
+
 export interface DaemonInfo {
+  features?: string[]
   version: string
   protocol: number
   pid: number
@@ -187,6 +213,18 @@ export interface DaemonInfo {
 }
 
 export interface SessionInfo {
+  nativeDelete?: boolean
+  deleteAll?: string
+  hidden?: boolean
+  selectedRoute?: string
+  selectedThinking?: string
+  selectionVersion?: number
+  activeRoute?: string
+  bindingEpoch?: number
+  logicalId?: string
+  parentLogicalId?: string
+  source?: string
+  availability?: string
   session: string
   nativeId: string
   file: string
@@ -201,7 +239,17 @@ export interface SessionInfo {
   modified: number
 }
 
+export interface QueuedPreview {
+  text?: string
+  imageCount?: number
+}
+
 export interface SessionMeta extends SessionInfo {
+  switchState?: string
+  intents?: string[]
+  pendingOperations?: OperationStatus[]
+  queuedPreviews?: Record<string, QueuedPreview>
+  queuePaused?: boolean
   busy: boolean
   compacting: boolean
   model: ModelInfo
@@ -220,6 +268,7 @@ export interface SessionMeta extends SessionInfo {
 }
 
 export interface Dialog {
+  bindingEpoch?: number
   id: string
   method: 'select' | 'confirm' | 'input' | 'editor' | string
   title?: string
@@ -241,6 +290,9 @@ export interface Widget {
 export interface SessionRef {
   session: string
   maxBytes?: number // subscribe only
+  lazyToolDetails?: boolean // window subscriptions only
+  bindingEpoch?: number // abort only: observed writer generation
+  operation?: string // abort only: observed running operation
 }
 
 export interface SessionHistoryParams {
@@ -275,6 +327,10 @@ export interface SessionsLive {
 }
 
 export interface SessionsListParams {
+  logicalIds?: string[]
+  hidden?: boolean
+  cursor?: string
+  refresh?: boolean
   cwd?: string
   limit?: number
 }
@@ -321,7 +377,55 @@ export interface ModelPreview extends ModelInfo {
   levels?: string[]
 }
 
+export interface ModelRoute {
+  speeds?: string[]
+  routeId: string
+  backendId: string
+  backendName: string
+  provider: string
+  model: string
+  name: string
+  available: boolean
+  images: boolean
+  reason?: string
+  thinking?: string[]
+}
+export interface SelectionResult {
+  selectionVersion: number
+}
+export interface OperationRef {
+  operationId: string
+  session?: string
+}
+export interface OperationStatus {
+  seq?: number
+  intent?: string
+  nativeReceipt?: string
+  selectionVersion?: number
+  operationId: string
+  logicalId: string
+  state: string
+  routeId?: string
+  thinking?: string
+  reason?: string
+}
+export interface SelectRouteParams extends SessionRef {
+  routeId: string
+  expectedSelectionVersion: number
+  thinking?: string
+}
+export interface SubmitParams extends SessionRef {
+  speed?: string
+  routeId: string
+  expectedSelectionVersion: number
+  operationId: string
+  intent: 'next' | 'steer' | 'followUp'
+  text: string
+  images?: Image[]
+}
 export interface ModelsPreviewResult {
+  defaultRoute?: string
+  routes?: ModelRoute[]
   current: ModelInfo
   thinking: string
   models: ModelPreview[]
@@ -329,6 +433,14 @@ export interface ModelsPreviewResult {
 }
 
 export interface SessionSummary {
+  nativeDelete?: boolean
+  deleteAll?: string
+  selectedRoute?: string
+  selectionVersion?: number
+  logicalId?: string
+  parentLogicalId?: string
+  source?: string
+  availability?: string
   file: string
   nativeId: string
   name?: string
@@ -341,6 +453,8 @@ export interface SessionSummary {
 }
 
 export interface SessionsListResult {
+  next?: string
+  discovery?: ScanStatus[]
   sessions: SessionSummary[]
 }
 
@@ -349,16 +463,20 @@ export interface DirsParams {
 }
 
 export interface DirsResult {
+  discovery?: ScanStatus[]
   dirs: string[]
 }
 
 export interface SessionsRenameParams {
-  file: string
+  logicalId?: string
+  file?: string
   name: string
 }
 
 export interface SessionsDeleteParams {
-  file: string
+  deleteAll?: string
+  logicalId?: string
+  file?: string
   force?: boolean
 }
 
@@ -398,6 +516,8 @@ export interface FSFilesResult {
 }
 
 export interface SessionNewParams {
+  creationId?: string
+  routeId?: string
   cwd: string
   provider?: string
   modelId?: string
@@ -405,7 +525,8 @@ export interface SessionNewParams {
 }
 
 export interface SessionOpenParams {
-  file: string
+  logicalId?: string
+  file?: string
 }
 
 export interface SessionOpened {
@@ -415,6 +536,7 @@ export interface SessionOpened {
 export interface SessionCloseParams {
   session: string
   force?: boolean
+  bindingEpoch?: number // forced close only
 }
 
 export interface Snapshot {
@@ -473,6 +595,7 @@ export interface FastSetParams {
 }
 
 export interface ModelsResult {
+  routes?: ModelRoute[]
   scoped?: ModelInfo[]
   models: ModelInfo[]
   current: ModelInfo
@@ -494,6 +617,7 @@ export interface WorkerTranscriptParams {
   id?: string
   toolId?: string
   task?: number
+  bindingEpoch?: number
   revision?: number
 }
 
@@ -542,6 +666,7 @@ export interface CommandsResult {
 }
 
 export interface DialogResponse {
+  bindingEpoch?: number
   session: string
   dialog: string
   value?: string
@@ -664,7 +789,12 @@ export interface Working {
  * with a generic fallback.
  */
 export interface Item {
+  source?: string
+  segmentId?: string
+  historyGap?: string
   deferredBytes?: number
+  toolSummary?: boolean // explicit itemChunk read, never an automatic deferred load
+  toolHint?: string
   id: string
   role: 'user' | 'assistant' | 'thinking' | 'tool' | 'bash' | 'compaction' | 'custom' | string
   text?: string
@@ -680,6 +810,22 @@ export interface Item {
   running?: boolean
   error?: boolean
   hasResult?: boolean
+}
+
+/** Only daemon-authored details on the leading segmented user/history_gap block. */
+export interface SegmentDetails {
+  handoff?: HandoffSummary
+}
+export interface HandoffSummary {
+  status: 'unverified' | 'complete' | 'excerpted'
+  target?: 'first' | 'reused'
+  included?: RangeSummary
+  omitted?: RangeSummary
+}
+export interface RangeSummary {
+  records: number
+  ranges: [number, number][]
+  more?: number
 }
 
 export interface Dashboard {
@@ -752,6 +898,9 @@ export interface MethodParams {
   'daemon.info': undefined
   'daemon.shutdown': undefined
   'sessions.live': undefined
+  'client.enableFeatures': ClientFeatures
+  'sessions.hide': LogicalRef
+  'sessions.restore': LogicalRef
   'sessions.list': SessionsListParams
   'sessions.dirs': DirsParams
   'sessions.rename': SessionsRenameParams
@@ -778,6 +927,12 @@ export interface MethodParams {
   'session.history': SessionHistoryParams
   'session.itemChunk': SessionItemChunkParams
   'session.unsubscribe': SessionRef
+  'session.selectRoute': SelectRouteParams
+  'session.submit': SubmitParams
+  'session.cancelPending': SessionRef & { operationId: string }
+  'session.resumePending': SessionRef
+  'operations.get': OperationRef
+  'operations.acknowledge': OperationRef
   'session.prompt': PromptParams
   'session.abort': SessionRef
   'session.dequeue': SessionRef
@@ -796,6 +951,7 @@ export interface MethodParams {
 export interface MethodResults {
   'daemon.info': DaemonInfo
   'sessions.live': SessionsLive
+  'client.enableFeatures': ClientFeatures
   'sessions.list': SessionsListResult
   'sessions.dirs': DirsResult
   'projects.list': ProjectsResult
@@ -818,6 +974,11 @@ export interface MethodResults {
   'session.history': SessionHistoryPage
   'session.itemChunk': SessionItemChunk
   'session.dequeue': DequeueResult
+  'session.selectRoute': SelectionResult
+  'session.submit': OperationStatus
+  'session.cancelPending': OperationStatus
+  'operations.get': OperationStatus
+  'operations.acknowledge': OperationStatus
   'session.models': ModelsResult
   'session.thinkingLevels': ThinkingLevelsResult
   'session.commands': CommandsResult
@@ -833,6 +994,7 @@ export interface EventPayloads {
   'fast.changed': FastState
   'dashboard.changed': Dashboard
   'sessions.changed': Record<string, never>
+  'session.operationChanged': OperationStatus
   'session.patch': Patch
   'session.notify': Notify
   'session.editor': EditorText

@@ -1,0 +1,358 @@
+package pi
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+)
+
+func (d *Driver) DiscoveryNamespace() string { return d.root }
+
+// A new or offline agent may not have a sessions directory. Empty is a
+// valid first scan, but does not match a previously authenticated root.
+func (d *Driver) DiscoveryFingerprint(ctx context.Context) (string, error) {
+	if e := ctx.Err(); e != nil {
+		return "", e
+	}
+	var st os.FileInfo
+	for _, p := range []string{d.cfg.AgentDir, d.root} {
+		var e error
+		st, e = os.Lstat(p)
+		if errors.Is(e, fs.ErrNotExist) {
+			return "", nil
+		}
+		if e != nil {
+			return "", e
+		}
+		if !st.IsDir() {
+			return "", driver.ErrHistory
+		}
+	}
+	return fileIdentity(st)
+}
+
+type discovered struct {
+	info  os.FileInfo
+	hdr   session.Header
+	meta  driver.Metadata
+	shell bool
+}
+
+// A header is bounded, and discovery never decodes the first prompt or scans
+// the tail. Keep read-ahead small even if the session has a huge first item.
+func (d *Driver) inspectDiscovery(rel string) (discovered, error) {
+	return d.inspectMetadata(rel, false)
+}
+
+func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
+	f, st, e := d.openFile(rel)
+	if e != nil {
+		return discovered{}, e
+	}
+	defer f.Close()
+	v := discovered{info: st}
+	if st.Size() == 0 {
+		v.shell = true
+		return v, nil
+	}
+	r := bufio.NewReaderSize(f, 512)
+	v.hdr, e = header(r)
+	if v.hdr.Type == "worker_transcript_header" { // a Worker recording, not a native CLI session
+		v.shell = true
+	} else {
+		if e != nil {
+			return discovered{}, e
+		}
+		pos, e := f.Seek(0, io.SeekCurrent)
+		if e != nil {
+			return discovered{}, e
+		}
+		v.shell = pos-int64(r.Buffered()) >= st.Size()
+		k, e := d.key(rel, v.hdr.ID, st)
+		if e != nil {
+			return discovered{}, e
+		}
+		v.meta = driver.Metadata{Key: k, CWD: v.hdr.Cwd}
+	}
+	current, e := os.Lstat(filepath.Join(d.root, rel))
+	if e != nil {
+		return discovered{}, e
+	}
+	// Discovery caches an exact stamp. A live creator authenticates only
+	// the inode and header: an append by the leased writer isn't drift.
+	if !current.Mode().IsRegular() || !os.SameFile(st, current) || current.Size() < st.Size() || !live && (current.Size() != st.Size() || !current.ModTime().Equal(st.ModTime())) {
+		return discovered{}, driver.ErrHistory
+	}
+	if live && st.Size() == 0 && current.Size() != 0 {
+		return discovered{}, errors.Join(driver.ErrHistory, io.ErrUnexpectedEOF)
+	}
+	v.info = current
+	return v, nil
+}
+
+// CreatedMetadata checks the inode captured by the writer under its lease,
+// the live get_state receipt and the durable header on that very file. A blank
+// file (Pi has not saved yet) or a header-only shell is not publishable.
+func (d *Driver) CreatedMetadata(ctx context.Context, rel, liveID, cwd string, selected os.FileInfo) (driver.Metadata, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return driver.Metadata{}, false, err
+	}
+	if selected == nil || selected.Size() != 0 || liveID == "" || !validRelative(rel) {
+		return driver.Metadata{}, false, driver.ErrHistory
+	}
+	v, err := d.inspectMetadata(rel, true)
+	if err != nil {
+		return driver.Metadata{}, false, err
+	}
+	if !singleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
+		return driver.Metadata{}, false, driver.ErrHistory
+	}
+	return v.meta, !v.shell, nil
+}
+
+// ProbeMetadata authenticates a specific locator without opening an execution
+// binding or loading history. Loss of the entire root or inode replacement is
+// not affirmative evidence that this individual native session was deleted.
+func (d *Driver) ProbeMetadata(ctx context.Context, k driver.NativeKey) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	rel, e := d.relative(k)
+	if e != nil {
+		return e
+	}
+	// Check the chain from the trusted root outwards. If openFile returns
+	// ENOENT below a dangling ancestor link that is NOT proof of absence.
+	before, e := d.probeRoot(rel)
+	if e != nil {
+		return e
+	}
+	h, st, e := d.inspect(rel)
+	after, rootErr := d.probeRoot(rel)
+	if rootErr != nil || !os.SameFile(before, after) {
+		return driver.ErrHistory
+	}
+	if e != nil {
+		return e
+	}
+	if !d.matches(k, rel, h.ID, st) {
+		return driver.ErrHistory
+	}
+	return nil
+}
+
+func (d *Driver) probeRoot(rel string) (os.FileInfo, error) {
+	agent, e := os.Lstat(d.cfg.AgentDir)
+	if e != nil {
+		return nil, errors.Join(driver.ErrHistory, e)
+	}
+	if !agent.IsDir() {
+		return nil, driver.ErrHistory
+	}
+	root, e := os.Lstat(d.root)
+	if e != nil {
+		return nil, errors.Join(driver.ErrHistory, e)
+	}
+	if !root.IsDir() {
+		return nil, driver.ErrHistory
+	}
+	p := d.root
+	for _, v := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
+		p = filepath.Join(p, v)
+		st, e := os.Lstat(p)
+		if errors.Is(e, fs.ErrNotExist) {
+			break
+		}
+		if e != nil {
+			return nil, e
+		}
+		if !st.IsDir() {
+			return nil, driver.ErrHistory
+		}
+	}
+	return root, nil
+}
+
+// walkFiles enumerates only the configured root, never follows archive links,
+// and verifies root identity. Stateless Discover can skip entire subtrees up
+// to its cursor. The daemon's incremental walker does not walk a prefix twice.
+func (d *Driver) walkFiles(ctx context.Context, cursor string, visit func(string, fs.DirEntry) error) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	if cursor != "" && !validRelative(cursor) {
+		return errors.New("invalid Pi discovery cursor")
+	}
+	agent, e := os.Lstat(d.cfg.AgentDir)
+	if errors.Is(e, fs.ErrNotExist) && cursor == "" {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	if !agent.IsDir() {
+		return driver.ErrHistory
+	}
+	st, e := os.Lstat(d.root)
+	if errors.Is(e, fs.ErrNotExist) && cursor == "" {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	if !st.IsDir() {
+		return driver.ErrHistory
+	}
+	root, e := os.OpenRoot(d.root)
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	opened, e := root.Stat(".")
+	if e != nil || !os.SameFile(st, opened) {
+		return driver.ErrHistory
+	}
+	target := filepath.ToSlash(cursor)
+	resume := cursor == ""
+	var partial error
+	e = fs.WalkDir(root.FS(), ".", func(path string, de fs.DirEntry, walkErr error) error {
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		if walkErr != nil {
+			if partial == nil {
+				partial = walkErr
+			}
+			return nil
+		}
+		if !resume {
+			if path == target {
+				resume = de.Type().IsRegular()
+				return nil
+			}
+			if de.IsDir() && path != "." && !strings.HasPrefix(target, path+"/") {
+				// While seeking we only need the cursor's ancestors. A
+				// disappeared cursor is an incomplete scan, not end of list.
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if de.IsDir() || !de.Type().IsRegular() || filepath.Ext(path) != ".jsonl" {
+			return nil
+		}
+		// sol-pi stores observation records alongside native session logs.
+		// Exclude only its ledger, before opening any extension-owned data.
+		if de.Name() == "ledger.jsonl" {
+			parts := strings.Split(path, "/") // fs.WalkDir uses slash paths
+			if len(parts) == 5 && parts[1] == "sol-pi" && parts[3] == "observation-pack" {
+				return nil
+			}
+		}
+		return visit(filepath.FromSlash(path), de)
+	})
+	if e != nil {
+		return e
+	}
+	if partial != nil {
+		return partial
+	}
+	after, e := os.Lstat(d.root)
+	if e != nil || !os.SameFile(st, after) || !resume {
+		return driver.ErrHistory
+	}
+	return nil
+}
+func (d *Driver) discoveryPage(ctx context.Context, cursor string) (driver.Page, error) {
+	var out driver.Page
+	last := ""
+	e := d.walkFiles(ctx, cursor, func(rel string, _ fs.DirEntry) error {
+		if len(out.Entries) == pageSize {
+			out.Next = last
+			return fs.SkipAll
+		}
+		v, e := d.inspectDiscovery(rel)
+		if e != nil {
+			return e
+		}
+		if !v.shell {
+			out.Entries = append(out.Entries, v.meta)
+			last = rel
+		}
+		return nil
+	})
+	return out, e
+}
+
+// NewMetadataWalk returns an incremental reader owned by one discovery worker.
+// No process-global cache, page leases, open descriptors or disk cache; the
+// only cached payload is header metadata. A canceled/failed pass cannot evict
+// previously verified headers. The cache is never used to authorize a writer.
+func (d *Driver) NewMetadataWalk() func(context.Context, func(driver.Metadata, int64, *driver.NativeKey) error) error {
+	return d.metadataWalk(d.inspectDiscovery)
+}
+func (d *Driver) metadataWalk(inspect func(string) (discovered, error)) func(context.Context, func(driver.Metadata, int64, *driver.NativeKey) error) error {
+	var cache map[string]discovered
+	return func(ctx context.Context, visit func(driver.Metadata, int64, *driver.NativeKey) error) error {
+		next := make(map[string]discovered, len(cache))
+		var forks []discovered
+		var partial error
+		e := d.walkFiles(ctx, "", func(rel string, de fs.DirEntry) error {
+			st, e := de.Info()
+			if e == nil {
+				v, ok := cache[rel]
+				if !ok || !os.SameFile(st, v.info) || st.Size() != v.info.Size() || !st.ModTime().Equal(v.info.ModTime()) || !reflect.DeepEqual(st.Sys(), v.info.Sys()) {
+					v, e = inspect(rel)
+					if e == nil && !os.SameFile(st, v.info) {
+						e = driver.ErrHistory
+					}
+				}
+				if e == nil {
+					next[rel] = v
+					if v.shell {
+						return nil
+					}
+					if v.hdr.Fork != nil && v.hdr.Fork.Version == 1 && v.hdr.Fork.SourceID != "" && filepath.IsAbs(v.hdr.ParentSession) && filepath.Clean(v.hdr.ParentSession) == v.hdr.ParentSession {
+						forks = append(forks, v)
+						return nil
+					}
+					return visit(v.meta, v.info.ModTime().UnixMilli(), nil)
+				}
+			}
+			if partial == nil {
+				partial = e
+			}
+			return nil
+		})
+		if e != nil {
+			return e
+		}
+		for _, v := range forks {
+			if e = ctx.Err(); e != nil {
+				return e
+			}
+			var parent *driver.NativeKey
+			if rel, e := filepath.Rel(d.root, v.hdr.ParentSession); e == nil && validRelative(rel) {
+				p, ok := next[rel]
+				if ok && !p.shell && p.meta.Key.ID == v.hdr.Fork.SourceID && p.meta.Key != v.meta.Key {
+					parent = &p.meta.Key
+				}
+			}
+			if e = visit(v.meta, v.info.ModTime().UnixMilli(), parent); e != nil {
+				return e
+			}
+		}
+		if partial == nil {
+			cache = next
+		}
+		return partial
+	}
+}

@@ -52,85 +52,21 @@ func TestWorkerTitleAndObjectiveFallback(t *testing.T) {
 	}
 }
 
-func TestWorkerTaskSectionIndentation(t *testing.T) {
-	item := view.Item{ID: "w", Role: "tool", ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"mode":"scout","status":"completed","objective":"Read directory only","result":{"summary":["Directory checked","No changes"]}},{"index":1,"mode":"scout","status":"completed","objective":"Check status","result":{"summary":["Clean"]}}]}`)}
-	rows, blocks := testCards().WorkerDetailRows(item, testTheme(), cards.Options{}, 80)
-	want := []string{"✓ scout", "  ◦ Read directory only", "  • Directory checked", "  • No changes", strings.Repeat("─", 23), "✓ scout", "  ◦ Check status", "  • Clean"}
-	if len(rows) != len(want) {
-		t.Fatalf("unexpected rows: %v", rows)
+func TestWorkerTaskRows(t *testing.T) {
+	item := view.Item{ID: "w", Role: "tool", ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","batchId":"hidden-id","controlErrors":[{"message":"error"}],"tasks":[{"title":"这是很长的任务名称","mode":"executor","status":"completed","requestedPreset":"normal","result":{"summary":["HIDDEN"]}},{"mode":"executor","status":"running"}]}`)}
+	renderer := testCards()
+	rows, blocks := renderer.WorkerDetailRows(item, testTheme(), cards.Options{}, 20)
+	if len(rows) != 3 || len(blocks) != 2 || !strings.Contains(ansi.Strip(rows[1]), "…") || !strings.HasSuffix(ansi.Strip(rows[1]), "  normal") || ansi.StringWidth(rows[1]) != 20 || ansi.Strip(rows[2]) != "⋯ executor" {
+		t.Fatalf("compact task rows: %q", rows)
 	}
-	for i := range rows {
-		if got := ansi.Strip(rows[i]); got != want[i] {
-			t.Fatalf("row %d: %q, want %q", i, got, want[i])
+	for i, b := range blocks {
+		if b.Start != i+1 || b.End != i+2 || b.Foldable || !b.Expanded {
+			t.Fatal(b)
 		}
 	}
-	if len(blocks) != 2 || blocks[0].End != 4 || blocks[1].Start != 5 || blocks[0].Foldable || blocks[1].Foldable {
-		t.Fatalf("task ranges changed: %+v", blocks)
-	}
-}
-
-func TestWorkerSlotNoticesHidden(t *testing.T) {
-	for _, code := range []string{"waiting_slot", "slot_acquired"} {
-		phase := "arbitrary translated slot message"
-		for _, status := range []string{"queued", "running"} {
-			details, _ := json.Marshal(map[string]any{"kind": "worker-ui", "tasks": []any{map[string]any{
-				"mode": "scout", "objective": "Inspect", "status": status, "phase": phase, "phaseCode": code,
-				"activities": []any{map[string]any{"type": "phase", "phaseCode": code, "label": phase, "status": "running"}},
-			}}})
-			item := view.Item{ID: "w", Role: "tool", ToolName: "worker", Running: true, Details: details}
-			rows, _ := testCards().WorkerDetailRows(item, testTheme(), cards.Options{}, 80)
-			if strings.Contains(ansi.Strip(strings.Join(rows, "\n")), phase) {
-				t.Fatal("slot notice leaked")
-			}
-		}
-	}
-	for _, failure := range []string{"等待执行槽位超时", "Worker 在等待执行槽位时已取消"} {
-		if cards.WorkerSlotNotice(failure) {
-			t.Fatal("failure must not be hidden")
-		}
-	}
-}
-
-func TestWorkerPhaseTextIsNotAProtocol(t *testing.T) {
-	for _, code := range []string{"", "running", "timed_out", "cancelled", "future_phase"} {
-		for _, withActivity := range []bool{false, true} {
-			phase := "等待执行槽位"
-			task := map[string]any{"status": "running", "objective": "Inspect", "phase": phase, "phaseCode": code}
-			if withActivity {
-				task["activities"] = []any{map[string]any{"type": "phase", "phaseCode": code, "label": phase, "status": "running"}}
-			}
-			details, _ := json.Marshal(map[string]any{"kind": "worker-ui", "tasks": []any{task}})
-			rows, _ := testCards().WorkerDetailRows(view.Item{ID: "w", Role: "tool", ToolName: "worker", Running: true, Details: details}, testTheme(), cards.Options{}, 100)
-			if !strings.Contains(ansi.Strip(strings.Join(rows, "\n")), phase) {
-				t.Fatalf("legacy/non-slot phase hidden: code=%q activity=%v", code, withActivity)
-			}
-		}
-	}
-}
-
-func TestWorkerStepsInterleaveToolsAndThinking(t *testing.T) {
-	item := view.Item{ID: "w", Role: "tool", ToolName: "worker", Running: true, Details: json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"status":"running","mode":"scout","objective":"Inspect source","modelId":"hidden/model","sessionMode":"fork","activities":[{"type":"thinking","label":"思考","detail":"First explanation"},{"type":"tool","status":"running","label":"read","detail":"secret.go"},{"type":"thinking","label":"思考","detail":"Second explanation"},{"type":"phase","phaseCode":"waiting_slot","label":"等待槽位"},{"type":"phase","phaseCode":"slot_acquired","label":"已获得槽位"}]}]}`)}
-	opts := render.Options{Tools: toolviews.New(), Expanded: map[string]bool{cards.WorkerTaskID(item, 0, 0): false}}
-	rows, blocks := testCards().WorkerDetailRows(item, testTheme(), cards.Options{ExpandTools: opts.ExpandTools, Expanded: opts.Expanded}, 100)
-	text := ansi.Strip(strings.Join(rows, "\n"))
-	for _, want := range []string{"Inspect source", "≡ Activity", "⋯ read secret.go (running…)", "First explanation", "Second explanation"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q: %s", want, text)
-		}
-	}
-	if strings.Index(text, "First explanation") > strings.Index(text, "secret.go") || strings.Index(text, "secret.go") > strings.Index(text, "Second explanation") {
-		t.Fatal("reordered progress")
-	}
-	if strings.Count(text, "First explanation") != 1 || strings.Count(text, "Second explanation") != 1 || strings.Contains(text, "Running…") {
-		t.Fatal("thinking duplicated below steps")
-	}
-	for _, hidden := range []string{"hidden/model", "fork", "等待槽位", "已获得槽位"} {
-		if strings.Contains(text, hidden) {
-			t.Fatalf("unexpected %q: %s", hidden, text)
-		}
-	}
-	if len(blocks) != 1 || blocks[0].Foldable || !blocks[0].Expanded {
-		t.Fatalf("task can fold: %+v", blocks)
+	header := ansi.Strip(render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true}).FullText())
+	if !strings.Contains(header, "worker · 2 executor · running") || strings.Contains(header, "hidden-id") {
+		t.Fatal(header)
 	}
 }
 
@@ -157,12 +93,12 @@ func TestWorkerDetailsAuthoritativeAndTaskFolds(t *testing.T) {
 	opts := render.Options{Tools: toolviews.New(), Width: 120, Expanded: map[string]bool{"tool-group:" + item.ID: true, item.ID: true}}
 	doc := render.Transcript([]view.Item{item}, testTheme(), opts)
 	plain := ansi.Strip(doc.FullText())
-	for _, want := range []string{"worker · 2 tasks · blocked", "implement · normal · 2 turns", "test · fast", "• Implemented task cards", "Implemented task cards", "Missing fixture", "↑125k ↓32k", "10s", "2s", "Improve worker cards"} {
+	for _, want := range []string{"worker · 1 implement, 1 test · blocked", "Improve worker cards  normal · 2 turns · ↑125k ↓32k · 10s │", "Verify widths 中文                              fast · 2s │", "↑125k ↓32k", "10s", "2s", "Improve worker cards"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("missing %q:\n%s", want, plain)
 		}
 	}
-	for _, hidden := range []string{"CONTENT MUST NOT", "HIDDEN ROUTING", "Fixture unavailable", "provider/actual", "fixture/model", "fork", "new"} {
+	for _, hidden := range []string{"Implemented task cards", "Missing fixture", "batch-demo", "CONTENT MUST NOT", "HIDDEN ROUTING", "Fixture unavailable", "provider/actual", "fixture/model", "fork", "new"} {
 		if strings.Contains(plain, hidden) {
 			t.Fatalf("fold/detail leak: %s", hidden)
 		}
@@ -183,7 +119,7 @@ func TestWorkerDetailsAuthoritativeAndTaskFolds(t *testing.T) {
 	}
 	opts.Expanded[item.ID] = false
 	collapsed := render.Transcript([]view.Item{item}, testTheme(), opts)
-	if blockByID(t, collapsed, item.ID).Expanded || strings.Contains(ansi.Strip(collapsed.FullText()), "Implemented task cards") {
+	if blockByID(t, collapsed, item.ID).Expanded || strings.Contains(ansi.Strip(collapsed.FullText()), "Improve worker cards") {
 		t.Fatal("card did not collapse")
 	}
 }
@@ -203,7 +139,7 @@ func TestWorkerPartialSnapshotAndCompactPreview(t *testing.T) {
 	if first.FullText() != second.FullText() {
 		t.Fatal("history snapshot duration drifted")
 	}
-	for _, s := range []string{"scout · fast · 4s", "Cancel was rejected", "≡ Activity"} {
+	for _, s := range []string{"Inspect source  fast · 4s", "Cancel was rejected"} {
 		if !strings.Contains(ansi.Strip(first.FullText()), s) {
 			t.Fatal(s)
 		}
@@ -214,7 +150,7 @@ func TestWorkerFallbackEnvelopesAndUnavailableMetrics(t *testing.T) {
 	item := view.Item{ID: "legacy", Role: "tool", ToolName: "worker", HasResult: true, Arguments: json.RawMessage(`{"batchId":"saved-batch"}`), Text: `{"batchId":"saved-batch","status":"completed","tasks":[{"taskId":"a","status":"blocked"}],"result":{"results":[{"status":"blocked","summary":["Need authorization"],"execution":{"resolved_preset":"deep","actual_model_id":"fixture/model","usage":{"input":42,"output":17,"turns":1}}}]}}`}
 	doc := render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true})
 	plain := ansi.Strip(doc.FullText())
-	for _, s := range []string{"blocked", "saved-batch", "deep", "↓17", "Need authorization"} {
+	for _, s := range []string{"worker · 1 tasks · blocked", "task  deep", "↓17"} {
 		if !strings.Contains(plain, s) {
 			t.Fatalf("missing %q:\n%s", s, plain)
 		}

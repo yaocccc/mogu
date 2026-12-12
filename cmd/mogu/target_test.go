@@ -130,9 +130,16 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 	if err = endpoint.Write(state, proto.Endpoint{URL: public, Token: "private", Socket: socket}); err != nil {
 		t.Fatal(err)
 	}
+	const remembered = "wss://remembered.example/ws"
+	if err = config.SaveLastDaemon(remembered, false); err != nil {
+		t.Fatal(err)
+	}
 	var out, log bytes.Buffer
 	if err = run([]string{"--check"}, &out, &log); err != nil || !strings.Contains(out.String(), "local-fixture") {
 		t.Fatal(err, out.String())
+	}
+	if got, err := config.LastDaemon(); err != nil || got != remembered {
+		t.Fatalf("--check changed the preference: %q %v", got, err)
 	}
 	if err = endpoint.Write(state, proto.Endpoint{URL: public, Token: "private"}); err != nil {
 		t.Fatal(err)

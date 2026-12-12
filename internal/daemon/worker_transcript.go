@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/worker"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -58,9 +61,64 @@ func transcriptProblem(reason, msg string) *proto.Error {
 	return &proto.Error{Code: proto.CodeUnavailable, Message: msg, Reason: reason}
 }
 
+// Native tool reports, unlike cold snapshot entries, belong to the Pi that
+// actually emitted them. Keep identifiers only and discard them on release.
+func (h *handle) observeWorkerReports(tool string, details json.RawMessage) {
+	if tool == "" || h.client == nil {
+		return
+	}
+	var reported map[int]string
+	for _, t := range worker.Tasks("worker", details) {
+		if t.Transcript != nil && !t.Malformed {
+			if reported == nil {
+				reported = make(map[int]string)
+			}
+			reported[t.Index] = t.Transcript.ID
+		}
+	}
+	if len(reported) == 0 {
+		delete(h.workerReports, tool)
+		return
+	}
+	if h.workerReports == nil {
+		h.workerReports = make(map[string]map[int]string)
+	}
+	h.workerReports[tool] = reported
+}
+
+func (h *handle) workerAccess(p *peer, v proto.WorkerTranscriptParams) error {
+	if err := h.s.handleAccess(p, h, proto.MethodSessionWorkerTranscript); err != nil {
+		return err
+	}
+	if h.routes.transition.Load() || h.segmented() || h.usesController() || (v.BindingEpoch != nil && *v.BindingEpoch != h.routes.epoch) {
+		return logicalUnavailable("binding_changed")
+	}
+	if !p.routes.Load() {
+		return nil // compatible pure Pi only, checked above
+	}
+	if _, subscribed := h.subs[p]; !subscribed || (v.BindingEpoch == nil && h.routes.epoch > 1) {
+		return logicalUnavailable("binding_changed")
+	}
+	if h.client == nil || h.phase != proto.PhaseLive {
+		return transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no running Pi")
+	}
+	if h.logicalID == "" || h.creation != nil || h.selected == nil {
+		return logicalUnavailable("identity_pending")
+	}
+	m, err := h.routeMember(p)
+	if err != nil {
+		return err
+	}
+	inode, _, _ := strings.Cut(m.Key.Discriminator, ":")
+	if m.Key.ID != h.state.ID || inode != legacyInode(h.selected) || h.s.legacyPath(m) != h.file {
+		return logicalUnavailable("binding_changed")
+	}
+	return nil
+}
+
 // workerTask finds the addressed task among the Worker items of the current
 // transcript. Only declared recordings are accepted.
-func (h *handle) workerTask(v proto.WorkerTranscriptParams) (worker.Task, *proto.Error) {
+func (h *handle) workerTask(v proto.WorkerTranscriptParams, liveOnly bool) (worker.Task, *proto.Error) {
 	byID := v.ID != ""
 	if byID == (v.ToolID != "" || v.Task != nil) || !byID && (v.ToolID == "" || v.Task == nil) {
 		return worker.Task{}, &proto.Error{Code: proto.CodeBadRequest, Message: "give either id or toolId and task"}
@@ -76,6 +134,9 @@ func (h *handle) workerTask(v proto.WorkerTranscriptParams) (worker.Task, *proto
 			continue
 		}
 		for _, t := range worker.Tasks(it.ToolName, it.Details) {
+			if liveOnly && t.Transcript != nil && (it.SegmentID != "" || h.workerReports[it.ToolID][t.Index] != t.Transcript.ID) {
+				continue
+			}
 			switch {
 			case byID && t.Transcript != nil && t.Transcript.ID == v.ID:
 				return t, nil
@@ -99,7 +160,12 @@ func (h *handle) workerTranscript(p *peer, id uint64, raw json.RawMessage) {
 		p.reply(id, nil, err)
 		return
 	}
-	task, perr := h.workerTask(v)
+	if err := h.workerAccess(p, v); err != nil {
+		p.reply(id, nil, err)
+		return
+	}
+	liveOnly := p.routes.Load() || h.routes.epoch > 1
+	task, perr := h.workerTask(v, liveOnly)
 	if perr != nil {
 		p.reply(id, nil, perr)
 		return
@@ -128,17 +194,31 @@ func (h *handle) workerTranscript(p *peer, id uint64, raw json.RawMessage) {
 	} else if e.settled.IsZero() {
 		e.settled = now
 	}
-	reply := func() { e.reply(p, id, v.Revision) }
-	if e.reading {
-		e.waiters = append(e.waiters, reply)
+	if !e.reading && (h.phase != proto.PhaseLive || h.client == nil || !e.stale(now)) {
+		e.reply(p, id, v.Revision)
 		return
 	}
-	if h.phase != proto.PhaseLive || h.client == nil || !e.stale(now) {
-		reply()
-		return
+	c, epoch := h.client, h.routes.epoch
+	reply := func() {
+		if c != h.client || epoch != h.routes.epoch || h.transcripts[task.Transcript.ID] != e {
+			p.reply(id, nil, logicalUnavailable("binding_changed"))
+			return
+		}
+		if err := h.workerAccess(p, v); err != nil {
+			p.reply(id, nil, err)
+			return
+		}
+		current, perr := h.workerTask(v, liveOnly)
+		if perr != nil || current.Transcript.ID != task.Transcript.ID {
+			p.reply(id, nil, logicalUnavailable("binding_changed"))
+			return
+		}
+		e.reply(p, id, v.Revision)
 	}
 	e.waiters = append(e.waiters, reply)
-	h.readTranscript(e, now)
+	if !e.reading {
+		h.readTranscript(e, now)
+	}
 }
 
 // stale reports whether a poll needs a new read.
@@ -202,14 +282,42 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 		e.client, e.cursor = c, worker.Cursor{}
 	}
 	cursor, d := e.cursor, e.d
+	file, nativeID := h.file, h.state.ID
 	prepared := e.replay.Detached()
 	taskEnded := !e.settled.IsZero() && now.Sub(e.settled) > workerTranscriptGrace
 	model, shown := e.model, e.shown
 	e.reading = true
 	h.ops.Go(func() {
 		ctx, cancel := context.WithTimeout(h.s.ctx, workerTranscriptTimeout)
-		next, batch, err := cursor.Read(ctx, c, d)
-		cancel()
+		defer cancel()
+		identityErr := pirpc.VerifyIdentity(ctx, c, file, nativeID)
+		var next worker.Cursor
+		var batch worker.Batch
+		var err error
+		if identityErr == nil {
+			next, batch, err = cursor.Read(ctx, c, d)
+			if err == nil {
+				identityErr = pirpc.VerifyIdentity(ctx, c, file, nativeID)
+			}
+		}
+		if identityErr != nil {
+			h.post(func() {
+				if c == h.client {
+					var drift *pirpc.IdentityError
+					if errors.As(identityErr, &drift) {
+						h.failed(identityErr)
+					}
+				}
+				if h.transcripts[d.ID] == e {
+					delete(h.transcripts, d.ID)
+				}
+				for _, reply := range e.waiters {
+					reply()
+				}
+				e.waiters = nil
+			})
+			return
+		}
 		var items []view.Item
 		if err == nil || shown {
 			prepared.Apply(worker.ReplayRead{Batch: batch, Descriptor: d, Err: err, Partial: next.Partial(), TaskEnded: taskEnded})

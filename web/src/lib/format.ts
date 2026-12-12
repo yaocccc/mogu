@@ -1,8 +1,34 @@
 import { t } from './i18n'
+import type { Item, SessionSummary } from '@/protocol/types'
+
+/** Hints and output previews are untrusted plain text, not full arguments or results. */
+export function toolPreview(item: Item): string {
+  return [oneLine(item.toolHint), oneLine(item.text)].filter(Boolean).join(' · ')
+}
+
+export function knownSummaryTitle(s: SessionSummary): string {
+  return oneLine([s.name, s.firstMessage].find(text => text && text !== 'New session' && text !== s.nativeId && text !== s.logicalId && text !== s.session))
+}
 
 /** Collapses whitespace and control characters into one line of plain text. */
 export function oneLine(s: string | undefined | null): string {
-  return (s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return (s ?? '')
+    .replace(/(?:\x1b[P\]X^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/g, '') // control strings (e.g. OSC titles/links)
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '') // CSI
+    .replace(/\x1b[ -/]*[0-~]/g, '') // other ESC sequences
+    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/g, ' ').trim()
+}
+
+/**
+ * countByKind names a batch by what it holds: "2 executor", or
+ * "1 scout, 2 executor" in first-seen order. '' when a kind is missing, so
+ * the caller falls back to a plain count.
+ */
+export function countByKind(kinds: string[]): string {
+  if (!kinds.length || kinds.some((k) => !k.trim())) return ''
+  const counts = new Map<string, number>()
+  for (const k of kinds) counts.set(k.trim(), (counts.get(k.trim()) ?? 0) + 1)
+  return [...counts].map(([k, n]) => n + ' ' + k).join(', ')
 }
 
 export function truncate(s: string, n: number): string {

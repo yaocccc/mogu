@@ -1,0 +1,151 @@
+package tui
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
+	for _, tc := range []struct{ state, reason string }{
+		{"unknown", "target_receipt_missing"}, {"error", "reconciliation_required"}, {"failed", "unrecognized_failure"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			m, d, x := boundFixture(t)
+			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+			d.on(proto.MethodSessionSubmit, replyToSubmit(tc.state, tc.reason))
+			if tc.state == "error" {
+				d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
+					return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: tc.reason}
+				})
+			}
+			x.editor.SetValue("  A [image1]  ")
+			x.images = []view.Image{imgA}
+			cmd := m.send(false)
+			x.editor.SetValue("B [image1]")
+			x.images = []view.Image{imgB}
+			drain(t, m, cmd)
+			var a, b proto.SubmitParams
+			expect(t, d, proto.MethodSessionSubmit, &a)
+			if x.editor.Value() != "B [image1]" || !slices.Equal(x.images, []view.Image{imgB}) || !strings.Contains(m.toast.text, "/recover-input") {
+				t.Fatal("unknown delivery changed the editor or lacked a recovery hint", m.toast)
+			}
+			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
+			drain(t, m, m.send(false))
+			expect(t, d, proto.MethodSessionSubmit, &b)
+			if b.Text != "B [image1]" || !slices.Equal(b.Images, []view.Image{imgB}) || b.OperationID == a.OperationID {
+				t.Fatal("old input appeared in next request", b.Text)
+			}
+			x.editor.SetValue("/recover-input " + a.OperationID)
+			drain(t, m, m.send(false))
+			if x.editor.Value() != "  A [image1]  " || !slices.Equal(x.images, a.Images) || len(x.uncertain) != 0 {
+				t.Fatal("explicit recovery lost the exact draft or attachment")
+			}
+			noRequest(t, d)
+		})
+	}
+}
+
+func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
+	for _, tc := range []struct {
+		state, reason string
+		restore       bool
+	}{
+		{"failed", "writer_unavailable", true}, {"failed", "target_receipt_missing", true},
+		{"failed", "turn_failed", false}, {"failed", "interrupted", false}, {"accepted", "terminal_unknown", false},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			m, d, x := boundFixture(t)
+			d.on(proto.MethodSessionSubmit, replyToSubmit("unknown", ""))
+			x.editor.SetValue("A")
+			cmd := m.send(false)
+			x.editor.SetValue("B")
+			drain(t, m, cmd)
+			var p proto.SubmitParams
+			expect(t, d, proto.MethodSessionSubmit, &p)
+			status := proto.OperationStatus{OperationID: p.OperationID, LogicalID: x.logicalID, State: tc.state, Reason: tc.reason}
+			for range 2 {
+				drain(t, m, event(m, proto.EventSessionOperationChanged, status))
+			}
+			want := "B"
+			if tc.restore {
+				want = "A\n\nB"
+			}
+			if x.editor.Value() != want || len(x.uncertain) != 0 {
+				t.Fatal("late or duplicate receipt mishandled", x.editor.Value())
+			}
+			noRequest(t, d)
+		})
+	}
+}
+
+func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
+	for _, reason := range []string{"history_checkpoint_unverified", "source_tail_unverified", "handoff_budget", "handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported"} {
+		t.Run(reason, func(t *testing.T) {
+			m, d, x := boundFixture(t)
+			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+			if reason == "history_checkpoint_unverified" {
+				d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
+					return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason}
+				})
+			} else {
+				d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason))
+			}
+			x.editor.SetValue("A [image1]")
+			x.images = []view.Image{imgA}
+			cmd := m.send(false)
+			x.editor.SetValue("B [image1]")
+			x.images = []view.Image{imgB}
+			drain(t, m, cmd)
+			expect(t, d, proto.MethodSessionSubmit, nil)
+			if x.editor.Value() != "A [image1]\n\nB [image2]" || !slices.Equal(x.images, []view.Image{imgA, imgB}) || len(x.operations)+len(x.uncertain)+len(x.unsent) != 0 {
+				t.Fatal("refusal lost a draft or left a phantom operation", x.editor.Value())
+			}
+			noRequest(t, d)
+		})
+	}
+}
+
+func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
+	m, d, x := boundFixture(t)
+	x.editor.SetValue("A")
+	cmd := m.send(false)
+	cmd() // receipt not yet consumed
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	x.editor.SetValue("B")
+	_ = event(m, proto.EventSessionClosed, proto.SessionClosed{Session: x.session, Reason: "stopped"})
+	if x.editor.Value() != "B" || x.uncertain[p.OperationID].draft != "A" || x.sending {
+		t.Fatal("lost handle mixed the in-flight echo into the draft")
+	}
+	noRequest(t, d)
+}
+
+func TestHideDirtyAndBusyFilelessDelete(t *testing.T) {
+	m, d, x := boundFixture(t)
+	x.editor.SetValue("unsent [image1]")
+	x.images = []view.Image{imgA}
+	m.askDelete(target{logicalID: x.logicalID})
+	press(t, m, key('y'))
+	var ref proto.LogicalRef
+	expect(t, d, proto.MethodSessionsHide, &ref)
+	if ref.LogicalID != x.logicalID || !m.hidden[x.logicalID] || m.top() == nil {
+		t.Fatal("hide did not protect the dirty tab")
+	}
+	press(t, m, key('n'))
+	if m.byLogical(ref.LogicalID) != x || x.editor.Value() != "unsent [image1]" || !slices.Equal(x.images, []view.Image{imgA}) {
+		t.Fatal("hide lost the draft")
+	}
+	d.on(proto.MethodSessionsDelete, func(proto.Frame) (any, *proto.Error) { return nil, &proto.Error{Code: proto.CodeBusy} })
+	m.askDelete(target{logicalID: x.logicalID, nativeDelete: true})
+	press(t, m, key('y'))
+	var p proto.SessionsDeleteParams
+	expect(t, d, proto.MethodSessionsDelete, &p)
+	if p.LogicalID != ref.LogicalID || p.File != "" || p.Force || m.top() != nil {
+		t.Fatal("busy logical delete offered force", p)
+	}
+	noRequest(t, d)
+}

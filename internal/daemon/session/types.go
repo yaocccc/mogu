@@ -31,10 +31,11 @@ type Image struct {
 
 // Item is a display block; IDs remain stable while tools/messages stream.
 type Item struct {
-	ID, Role, Text, Thinking string
-	ToolID, ToolName         string
-	Arguments, Details       json.RawMessage
-	Images                   []Image
+	ID, Role, Text, Thinking      string
+	Source, SegmentID, HistoryGap string // negotiated logical timeline only
+	ToolID, ToolName              string
+	Arguments, Details            json.RawMessage
+	Images                        []Image
 	// EstimatedTokens counts historical call/result payload, not billed usage.
 	EstimatedTokens int
 	Compaction      *CompactionMetrics

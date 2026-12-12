@@ -75,15 +75,15 @@ test('switch between two daemons, each with its own sessions and drafts', async 
     await row.waitFor({ timeout: 10000 })
     await row.getByTestId('session-entry').click()
   }
-  const activeFile = async (page, n) => {
-    const entry = page.getByTestId('active-entry').nth(n - 1)
+  const activeFile = async (page) => {
+    const entry = page.locator('[data-testid="active-entry"][data-active="true"]')
     await entry.waitFor({ timeout: 15000 })
     await until(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the session file')
     return entry.getAttribute('title')
   }
   const freshStart = async (page) => {
     await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session')
-    assert.equal(await page.getByTestId('active').count(), 0, 'the Active list starts empty on each daemon')
+    assert.equal(await page.locator('[data-testid="active-entry"][data-active="true"]').count(), 0, 'background sessions do not take focus')
   }
   const shots = []
   const { context, page, errors } = await open(browser, server.base, { width: 1440, height: 900 }, { daemons: [b.url] })
@@ -93,7 +93,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   // ---- daemon A: a message, then an unsent draft ----
   await send(page, 'HELLO_FROM_A')
   await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
-  const fileA = await activeFile(page, 1)
+  const fileA = await activeFile(page)
   await input(page).fill('UNSENT_ON_A')
 
   // ---- add daemon B from the switcher: paired (PIN, check code approved on its host), saved, then connected ----
@@ -122,9 +122,9 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByTestId('new-session').click()
   await send(page, '/mogu-slow')
   await page.getByText('slow0').waitFor({ timeout: 10000 })
-  const fileB = await activeFile(page, 2)
+  const fileB = await activeFile(page)
 
-  // ---- back to A: the New session, an empty Active list; the draft waits on its session; the list shows B busy ----
+  // ---- back to A: the New session, live sessions opened in the background; the draft waits on its session; the list shows B busy ----
   await openSwitcher(page)
   await row(page, 'localhost').locator('[data-daemon-row]').click()
   await connectedTo(page, 'localhost')

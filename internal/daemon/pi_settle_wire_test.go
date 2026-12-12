@@ -1,0 +1,79 @@
+package daemon_test
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+func openEdgePi(e edgeFixture) proto.SessionMeta {
+	var o proto.SessionOpened
+	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "pi-create"}, &o)
+	return e.w.snapshot(o.Session.Session).Meta
+}
+
+func TestRoutedPiHandledPromptCompletes(t *testing.T) {
+	e := queueEdgeFixture(t)
+	h := openEdgePi(e)
+	v := h.SelectionVersion
+	for _, x := range []struct{ id, text string }{{"extension", "/fixture-handled"}, {"normal", "plain"}} {
+		e.submit(h.Session, e.pi, x.id, x.text, v, "accepted")
+		e.await(t, x.id, "completed")
+	}
+	if m := e.w.snapshot(h.Session).Meta; m.Busy || m.QueuePaused || len(m.PendingOperations) != 0 {
+		t.Fatal(m)
+	}
+}
+
+func TestRoutedPiStartedAckOrdering(t *testing.T) {
+	for _, bridge := range []string{"", "worker"} {
+		t.Run("bridge_"+bridge, func(t *testing.T) { t.Setenv("MOGU_TEST_BRIDGE", bridge); testPiStartedAckOrdering(t) })
+	}
+}
+func testPiStartedAckOrdering(t *testing.T) {
+	t.Setenv("MOGU_TEST_PI_ACK", "started")
+	e := queueEdgeFixture(t)
+	h := openEdgePi(e)
+	v := h.SelectionVersion
+	for _, intent := range []string{"next", "steer", "followUp"} {
+		var op proto.OperationStatus
+		e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: intent, ExpectedSelectionVersion: &v, Text: intent, Intent: intent}, &op)
+		if op.State != "accepted" {
+			t.Fatal(op)
+		}
+	}
+	for _, id := range []string{"next", "steer", "followUp"} {
+		e.await(t, id, "completed")
+	}
+	e.submit(h.Session, e.pi, "again", "again", v, "accepted")
+	e.await(t, "again", "completed")
+	seen := map[string]bool{}
+	for _, row := range edgeRows(t, filepath.Join(e.root, "wire.jsonl")) {
+		cmd, ok := row["command"].(map[string]any)
+		if !ok || cmd["type"] != "prompt" {
+			continue
+		}
+		message, _ := cmd["message"].(string)
+		behavior, present := cmd["streamingBehavior"]
+		switch message {
+		case "next", "again":
+			if present {
+				t.Fatal(message, behavior)
+			}
+		case "steer", "followUp":
+			if behavior != message {
+				t.Fatal(message, behavior)
+			}
+		default:
+			continue
+		}
+		seen[message] = true
+	}
+	if len(seen) != 4 {
+		t.Fatal(seen)
+	}
+	if m := e.w.snapshot(h.Session).Meta; len(m.PendingOperations) != 0 {
+		t.Fatal(m)
+	}
+}

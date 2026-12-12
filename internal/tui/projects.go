@@ -319,7 +319,7 @@ func (m *Model) openProjectPicker() tea.Cmd {
 		m.warn(m.tr("This daemon has no project list (projects.*) · using the current directory ", "该 daemon 不支持项目列表（projects.*）· 使用当前目录 ") + m.displayPath(m.opts.Cwd))
 		return nil
 	}
-	m.dropModals(func(p *popup) bool { return p.dialog == "" })
+	m.modals = nil
 	m.sideFocus = false
 	sel := m.projectIndex()
 	if sel < 0 {

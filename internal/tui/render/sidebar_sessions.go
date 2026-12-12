@@ -12,7 +12,7 @@ import (
 )
 
 // SidebarSessionRows is the number of terminal rows occupied by a session card.
-const SidebarSessionRows = 2
+const SidebarSessionRows = 1
 
 // SidebarSessionCapacity reports how many complete cards fit in the sidebar.
 func SidebarSessionCapacity(height int, contexts ...SidebarContext) int {
@@ -53,6 +53,18 @@ const cardBackground = "\x1b[48;2;57;64;66m"
 // its own foreground while the background spans the row.
 func rowHighlight(line string, width int) string {
 	return backgroundRow(line, width, cardBackground)
+}
+
+// SidebarHoverRow keeps the row's foreground colors while highlighting it.
+func SidebarHoverRow(line string, width int) string {
+	return rowHighlight(line, width)
+}
+
+// ActiveSessionRow gives a popup selection the same gutter and continuous
+// background as a selected session, even when its content resets styles.
+func ActiveSessionRow(line string, width int, theme config.Theme) string {
+	gutter, _ := cardGutter(width, true, workbenchAccent(theme))
+	return rowHighlight(gutter+line, width)
 }
 
 // backgroundRow paints bg (an SGR background sequence) across a full row.
@@ -100,7 +112,7 @@ func sgrResetsBackground(seq string) bool {
 	return false
 }
 
-// Selected and hovered cards share one two-line treatment in both sidebar lists.
+// Fill the full width of selected and hovered cards.
 func cardHighlight(line string, width int, selected, hovered bool) string {
 	if !selected && !hovered {
 		return line
@@ -159,7 +171,7 @@ func SessionSectionTitle(langs ...i18n.Language) string {
 	return workbenchStyle(optionalLanguage(langs).Text("SESSIONS", "会话"), workbenchText, true)
 }
 func NewSessionLabel(theme config.Theme) string {
-	return SidebarHoverText(tr(theme, "+ New session", "+ 新会话"), theme)
+	return workbenchStyle("+", workbenchAccent(theme), false) + " " + workbenchStyle(tr(theme, "New session", "新会话"), workbenchMuted, false)
 }
 
 // Actions on the New session row.
@@ -218,13 +230,13 @@ func sidebarNewRow(width int, hover string, theme config.Theme) string {
 	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
 }
 
-// History titles share the open sessions' left edge. Status never shifts the title.
+// Status never shifts a history title.
 func sidebarHistoryRow(name string, width, depth int, status string, frame int) string {
 	prefix := ThreadPrefix(depth)
 	indent := strings.Repeat(" ", min(2, max(0, width)))
 	line := fit(prefix+oneLine(name), max(0, width-len(indent)))
 	if status == "input" && width >= 4 {
-		_, color := workbenchStatus(status, "", "")
+		_, color := sessionMarker(status, "")
 		indent = workbenchStyle("?", color, false) + " "
 	}
 	if status == "working" && strings.HasPrefix(line, prefix) {
@@ -260,24 +272,20 @@ func workingTitle(title string, frame int) string {
 	return out.String()
 }
 
-// workbenchStatus maps a session state to its label and color; unknown
-// states are shown as given.
-func workbenchStatus(state, accent string, lang i18n.Language) (label, color string) {
+func sessionMarker(state, accent string) (mark, color string) {
 	switch state {
 	case "", "idle":
-		return lang.Text("idle", "空闲"), "116;192;133"
-	case ">_":
-		return state, accent
-	case "working", "running":
-		return lang.Text("working", "运行中"), accent
+		return "○", workbenchMuted
+	case ">_", "working", "running":
+		return "●", accent
 	case "blocked", "input", "ask", "waiting":
-		return lang.Text("waiting", "等待中"), "221;190;112"
+		return "●", "221;190;112"
 	case "done":
-		return lang.Text("done", "完成"), "113;181;166"
+		return "●", "113;181;166"
 	case "error", "fail":
-		return lang.Text("error", "出错"), "218;126;126"
+		return "●", "218;126;126"
 	default:
-		return state, workbenchMuted
+		return "●", workbenchMuted
 	}
 }
 
@@ -299,30 +307,42 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, accent string
 	count := min(len(sessions), height/SidebarSessionRows)
 	rows := make([]string, 0, count*SidebarSessionRows)
 	for _, s := range sessions[:count] {
-		gutter, gutterWidth := cardGutter(width, s.Selected, accent)
-		room := width - gutterWidth
-		headerRoom := room
+		line, used := cardGutter(width, s.Selected, accent)
+		room := width - used
 		closeAt := ActiveSessionCloseStart(width, lang)
-		if s.Hovered && closeAt >= 0 {
-			headerRoom = closeAt - gutterWidth - 1
+		showClose := s.Hovered && closeAt >= 0
+		if showClose {
+			room = closeAt - used - 1
 		}
-		id := fit(oneLine(s.ID), headerRoom)
 		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
-		label, color := workbenchStatus(state, accent, lang)
+		mark, color := sessionMarker(state, accent)
+		if room > 0 {
+			line += workbenchStyle(mark, color, false)
+			room--
+		}
+		if room > 0 {
+			line += " "
+			room--
+		}
+		if unread != "" && ansi.StringWidth(unread)+2 <= room {
+			room -= ansi.StringWidth(unread) + 1
+		} else {
+			unread = ""
+		}
+		// Leave at least half of the remaining space for the title.
+		if w := (room - 1) / 2; w >= 3 && s.Project != "" {
+			project := fit(oneLine(s.Project), w)
+			line += workbenchStyle(project, workbenchMuted, false) + " "
+			room -= ansi.StringWidth(project) + 1
+		}
+		line += workbenchStyle(fit(oneLine(s.Name), room), workbenchText, false)
 		if unread != "" {
-			label += " " + unread
+			line += " " + workbenchStyle(unread, color, false)
 		}
-		if id != "" && ansi.StringWidth(id) < headerRoom {
-			id += " "
+		if showClose {
+			line += strings.Repeat(" ", closeAt-ansi.StringWidth(line)) + workbenchStyle(sessionCloseLabel(lang), workbenchMuted, false)
 		}
-		header := gutter + workbenchStyle(id, workbenchText, s.Selected) + workbenchStyle(fit(label, headerRoom-ansi.StringWidth(id)), color, false)
-		if s.Hovered && closeAt >= 0 {
-			header += strings.Repeat(" ", max(0, closeAt-ansi.StringWidth(header))) + workbenchStyle(sessionCloseLabel(lang), workbenchMuted, false)
-		}
-		title := gutter + workbenchStyle(fit(oneLine(s.Name), room), workbenchText, s.Selected)
-		for _, line := range []string{header, title} {
-			rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered))
-		}
+		rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered))
 	}
 	return rows
 }

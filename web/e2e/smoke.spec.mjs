@@ -47,7 +47,7 @@ test('connect, send, abort, and a reload starts on the New session', async () =>
   // session is one click away in RECENTS.
   await page.reload()
   await page.getByTestId('home').waitFor({ timeout: 15000 })
-  assert.equal(await page.getByTestId('active').count(), 0, 'the Active list is empty after a reload')
+  assert.equal(await page.locator('[data-testid="active-entry"][data-active="true"]').count(), 0, 'background sessions do not take focus')
   await page.getByTestId('history-row').first().getByTestId('session-entry').click()
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   assert.ok(await page.getByText('/mogu-slow').first().isVisible(), 'the session did not load')

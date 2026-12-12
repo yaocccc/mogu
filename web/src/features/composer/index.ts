@@ -2,11 +2,13 @@ import { registerCommand, registerRegion } from '@/ext'
 import { Events } from '@/protocol/types'
 import { onEvent } from '@/stores/connection'
 import { abort, activeTab, newDraft, sessions, tabBySession, tabMeta } from '@/stores/sessions'
+import { routed } from '@/stores/routes'
+import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import Composer from './Composer.vue'
 import { chooseThinking, compact, dequeue } from './actions'
 import { queued } from './queue'
-import { composer, installComposerState, openPanel } from './state'
+import { composer, installComposerState, openPanel, nativeSpeedRow, selectedModelRoute } from './state'
 
 /**
  * The input area (with its model controls and status line) and the basic
@@ -32,6 +34,22 @@ export function install(): void {
     available: (ctx) => !!ctx.tab,
     run: (ctx) => openPanel(ctx.tab ?? activeTab.value),
     order: 20,
+  })
+  for (const name of ['fast', 'ultrafast']) registerCommand({
+    name, args: '[on|off]', order: 25,
+    description: () => t('Toggle Codex ' + name + ' speed', '切换 Codex ' + name + ' 档位'),
+    available: ({ tab }) => {
+      const route = selectedModelRoute(tab)
+      return !!tab && routed() && (!route || route.provider === 'codex')
+    },
+    run: ({ tab, args }) => {
+      const row = nativeSpeedRow(tab)
+      if (!row?.chooseNative || !['', 'on', 'off'].includes(args)) {
+        toast('warning', t('Check available speeds in /model', '请在 /model 查看当前模型支持的档位'))
+        return
+      }
+      row.chooseNative(args === 'off' || (!args && row.value === name) ? 'normal' : name)
+    },
   })
   registerCommand({
     name: 'thinking',

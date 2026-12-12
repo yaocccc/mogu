@@ -1,10 +1,10 @@
 <script setup lang="ts">
+import { sessionRows, availability } from './list'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Methods } from '@/protocol/types'
 import type { SessionInfo, SessionSummary } from '@/protocol/types'
-import { call, connection } from '@/stores/connection'
-import { daemon, liveSession } from '@/stores/daemon'
-import { activate, activeTab, activeTabs, closeSession, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle } from '@/stores/sessions'
+import { connection } from '@/stores/connection'
+import { daemon, initialLive, liveSession } from '@/stores/daemon'
+import { activate, activeTab, activeTabs, closeSession, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { workspace } from '@/stores/workspace'
 import { usePref } from '@/stores/prefs'
@@ -12,7 +12,7 @@ import { ui } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
 import { narrow } from '@/lib/media'
 import { t } from '@/lib/i18n'
-import { oneLine, relativeTime } from '@/lib/format'
+import { oneLine, relativeTime, knownSummaryTitle } from '@/lib/format'
 import { knownQuotas } from '@/lib/quota'
 import { Icon, Region, Spinner } from '@/ui'
 import PlanUsage from './PlanUsage.vue'
@@ -24,25 +24,26 @@ import { askDelete, askRename, openResume, tabTarget, type SessionTarget } from 
 import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type MenuEntry, type RecentEntry, type RowState } from './history'
 
 /**
- * The sidebar: project, New session, ACTIVE (the sessions viewed or created
- * in this page, any project, memory only; listed first), RECENTS (the
- * project's history, threaded by fork, with its running sessions not saved
- * yet), Todo and plan usage. A click views a session; an Active row's × takes it off
+ * RECENTS lists the project's threaded history (including unsaved sessions).
+ * ACTIVE stays below it. A click views a session; an Active row's × takes it off
  * the list at once. On phones it is a drawer that closes once one is chosen.
  */
 const history = ref<SessionSummary[]>([])
+const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
+const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
+const shownActive = computed(() => activeTabs.value.filter(visible))
 const historyState = ref<'loading' | 'ready' | 'failed'>('loading')
 const now = ref(Date.now())
 const clock = setInterval(() => (now.value = Date.now()), 30_000)
 onBeforeUnmount(() => clearInterval(clock))
 
-const rows = computed<HistoryRow[]>(() => threadRows(history.value, daemon.live))
+const rows = computed<HistoryRow[]>(() => threadRows(history.value, initialLive.value === null ? null : daemon.live))
 const fresh = computed<SessionInfo[]>(() => unsavedLive(daemon.live, workspace.cwd))
 const tabFile = (x: Tab) => x.snapshot?.meta.file || x.file
 const trimDir = (d: string) => d.replace(/\/+$/, '')
 const entries = computed<RecentEntry[]>(() =>
   mergeRecents(
-    sessions.tabs.filter((x) => !isDraft(x)).map((x) => ({ id: x.id, session: x.session, file: tabFile(x) })),
+    sessions.tabs.filter((x) => !isDraft(x) && visible(x)).map((x) => ({ id: x.id, logicalId: x.logicalId, session: x.session, file: tabFile(x) })),
     rows.value,
     fresh.value,
   ),
@@ -57,9 +58,9 @@ async function loadHistory() {
   if (!cwd || connection.state !== 'open') return
   const seq = ++loadSeq
   try {
-    const v = await call(Methods.SessionsList, { cwd, limit: 200 })
+    const v = await sessionRows(cwd, 200)
     if (seq !== loadSeq || cwd !== workspace.cwd) return
-    history.value = v.sessions ?? []
+    history.value = v.sessions
     historyState.value = 'ready'
   } catch {
     if (seq === loadSeq) historyState.value = 'failed'
@@ -97,10 +98,11 @@ function tabState(tab: Tab): RowState {
   return isBusy(tab) || tab.sending ? 'working' : ''
 }
 
-function tabMenu(tab: Tab): MenuEntry[] {
-  const target = tabTarget(tab, tabTitle(tab))
+function tabMenu(tab: Tab, row: HistoryRow | null): MenuEntry[] {
+  const tabSession = tabTarget(tab, tabTitle(tab))
+  const target = tabSession?.file || !row ? tabSession : rowTarget(row)
   const entries: MenuEntry[] = []
-  if (target?.file) {
+  if (target && (target.file || target.logicalId)) {
     entries.push({ id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => askRename(target) })
     entries.push({ id: 'delete', label: t('Delete…', '删除…'), icon: 'trash', run: () => askDelete(target) })
   }
@@ -120,9 +122,9 @@ function entryState(e: RecentEntry): RowState {
 }
 function entryTitle(e: RecentEntry): string {
   const tab = tabOf(e)
-  if (tab && (tab.snapshot || !e.row)) return oneLine(tabTitle(tab))
+  if (tab && (knownTabTitle(tab) || !e.row)) return oneLine(tabTitle(tab))
   if (e.row) return summaryTitle(e.row.summary)
-  return oneLine(e.live?.name || e.live?.title || '') || t('New session', '新会话')
+  return oneLine(liveTitle(e.live)) || t('New session', '新会话')
 }
 function entryCwd(e: RecentEntry): string {
   const tab = tabOf(e)
@@ -133,7 +135,6 @@ function entryCwd(e: RecentEntry): string {
 function projectName(cwd: string): string {
   return daemon.projects.find((p) => trimDir(p.cwd) === trimDir(cwd))?.name || dirName(cwd)
 }
-/** Both sections fold from their headings; the choice is remembered. */
 const folded = usePref<{ recent: boolean; active: boolean }>('sidebar.folded', { recent: false, active: false }, (v) => !!v && typeof v === 'object')
 function fold(id: 'recent' | 'active') {
   folded.value = { ...folded.value, [id]: !folded.value[id] }
@@ -167,7 +168,7 @@ const recentShown = computed(() => {
   return all.filter((e, i) => i < limit.value || entryState(e) !== '')
 })
 function entryHint(e: RecentEntry): string {
-  if (e.row) return e.row.summary.file
+  if (e.row) return e.row.summary.file || e.row.summary.logicalId || ''
   if (e.live) return t('Running, not saved yet', '运行中，尚未保存')
   const tab = tabOf(e)
   return (tab && tabFile(tab)) || entryCwd(e)
@@ -175,10 +176,7 @@ function entryHint(e: RecentEntry): string {
 function entryMenu(e: RecentEntry): MenuEntry[] {
   const tab = tabOf(e)
   if (tab) {
-    const entries = tabMenu(tab)
-    // A saved session listed in history but not loaded yet: rename and delete by its file.
-    if (e.row && !entries.some((m) => m.id === 'rename')) return [...rowMenu(e.row), ...entries]
-    return entries
+    return tabMenu(tab, e.row)
   }
   return e.row ? rowMenu(e.row) : []
 }
@@ -195,16 +193,11 @@ function finishedUnseen(tab: Tab): boolean {
 function tabCwd(tab: Tab): string {
   return tabMeta(tab)?.cwd || tab.cwd || ''
 }
-/** A session of another project: its project leads the title. */
-function otherProject(tab: Tab): boolean {
-  const cwd = tabCwd(tab)
-  return !!cwd && !!workspace.cwd && trimDir(cwd) !== trimDir(workspace.cwd)
-}
 /** Titles survive a background release (which drops the snapshot). */
 const titles = new Map<string, string>()
-const historyTitles = computed(() => new Map(history.value.map((h) => [h.file, summaryTitle(h)])))
+const historyTitles = computed(() => new Map(history.value.map((h) => [h.logicalId || h.file, knownSummaryTitle(h)])))
 function activeTitle(tab: Tab): string {
-  const known = tab.snapshot ? oneLine(tabTitle(tab)) : historyTitles.value.get(tabFile(tab))
+  const known = oneLine(knownTabTitle(tab)) || historyTitles.value.get(tab.logicalId || tabFile(tab))
   if (known) titles.set(tab.id, known)
   return known || titles.get(tab.id) || oneLine(tabTitle(tab))
 }
@@ -217,12 +210,12 @@ function openEntry(e: RecentEntry) {
   if (e.row) return openRow(e.row)
   if (e.live) {
     const l = e.live
-    pick(() => openSession({ session: l.session, cwd: l.cwd }))
+    pick(() => openSession(l))
   }
 }
 
 function rowTarget(row: HistoryRow): SessionTarget {
-  return { file: row.summary.file, session: row.session, title: summaryTitle(row.summary) }
+  return { logicalId: row.summary.logicalId, nativeDelete: row.summary.nativeDelete, deleteAll: row.summary.deleteAll, file: row.summary.file, session: row.session, title: summaryTitle(row.summary) }
 }
 function rowMenu(row: HistoryRow): MenuEntry[] {
   const target = rowTarget(row)
@@ -233,7 +226,7 @@ function rowMenu(row: HistoryRow): MenuEntry[] {
 }
 
 function openRow(row: HistoryRow) {
-  pick(() => openSession({ session: row.session || undefined, file: row.summary.file, cwd: row.summary.cwd }))
+  pick(() => openSession({ ...row.summary, session: row.session || undefined }))
 }
 
 const canSettings = computed(() => !!findCommand('setting'))
@@ -301,71 +294,6 @@ function indent(e: RecentEntry): number {
     </div>
 
     <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-testid="sidebar-list">
-      <!-- ACTIVE first: sessions viewed or created in this page (any project; memory only). -->
-      <template v-if="activeTabs.length">
-        <SectionHeading id="active" :label="t('Active', '活跃')" :count="activeTabs.length" :folded="folded.active" @toggle="fold('active')" />
-        <ul v-if="!folded.active" class="space-y-px" data-testid="active">
-          <li
-            v-for="tab in activeTabs"
-            :key="tab.id"
-            class="group relative rounded-control"
-            :class="tab.id === sessions.activeId ? 'bg-selected' : 'hover:bg-hover'"
-            data-testid="active-row"
-            :data-state="tabState(tab)"
-          >
-            <button
-              class="relative flex h-row w-full min-w-0 items-center gap-1.5 pl-5 pr-2.5 text-left text-ui max-md:h-10 max-md:pr-10"
-              :title="tabFile(tab) || tabCwd(tab)"
-              :aria-current="tab.id === sessions.activeId ? 'page' : undefined"
-              data-testid="active-entry"
-              :data-active="tab.id === sessions.activeId"
-              @click="pick(() => activate(tab.id))"
-            >
-              <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center" aria-hidden="true">
-                <span v-if="tabState(tab) === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
-                <Spinner v-else-if="tabOpening(tab)" class="h-3 w-3" />
-                <span
-                  v-else-if="finishedUnseen(tab)"
-                  class="h-2 w-2 rounded-full bg-status-done"
-                  :title="t('Finished while you were away', '在你离开时已完成')"
-                  data-testid="state-dot"
-                  data-dot="done"
-                />
-              </span>
-              <!-- Another project's session: its project leads the title. -->
-              <span v-if="otherProject(tab)" class="flex max-w-[45%] shrink-0 items-center gap-1 text-dim" :title="tabCwd(tab)">
-                <span class="truncate" data-testid="row-project">{{ projectName(tabCwd(tab)) }}</span>
-                <span aria-hidden="true">/</span>
-              </span>
-              <span
-                class="min-w-0 flex-1 truncate"
-                :class="[tabState(tab) === 'working' && 'mg-sweep', tab.id === sessions.activeId ? 'font-medium text-selected-fg' : 'text-fg']"
-                data-testid="active-title"
-                >{{ activeTitle(tab) }}</span
-              >
-            </button>
-            <!-- Close floats over the row's end while hovered or focused (always on phones). -->
-            <span
-              class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
-              data-testid="active-actions"
-            >
-              <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
-                <span class="absolute inset-0 rounded-r-control" :class="tab.id === sessions.activeId ? 'bg-selected' : 'bg-hover'" />
-              </span>
-              <button
-                class="relative flex h-6 w-6 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-8 max-md:w-8"
-                :title="t('Close', '关闭')"
-                :aria-label="t('Close', '关闭') + ' · ' + activeTitle(tab)"
-                data-testid="active-close"
-                @click.stop="closeSession(tab.id)"
-              >
-                <Icon name="x" :size="13" />
-              </button>
-            </span>
-          </li>
-        </ul>
-      </template>
-
       <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
       <SectionHeading id="recent" :label="t('Recent', '最近')" :count="entries.length" :folded="folded.recent" @toggle="fold('recent')" />
       <template v-if="!folded.recent">
@@ -395,7 +323,7 @@ function indent(e: RecentEntry): number {
                 class="min-w-0 flex-1 truncate"
                 :class="entryState(e) === 'working' && 'mg-sweep'"
                 :data-testid="e.row ? 'history-title' : 'entry-title'"
-                >{{ entryTitle(e) }}</span
+                >{{ entryTitle(e) }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span
               >
               <!-- The time gives way to the row actions while hovered, focused or
                    its menu is open; it keeps its width so the title never moves.
@@ -436,7 +364,72 @@ function indent(e: RecentEntry): number {
         </button>
         <p v-if="historyState === 'failed'" class="px-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
         <p v-else-if="historyState === 'loading' && !rows.length" class="px-5 py-1.5 text-meta text-dim">{{ t('Loading…', '正在加载…') }}</p>
-        <p v-else-if="!rows.length && !fresh.length" class="px-5 py-1.5 text-meta text-dim">{{ t('No sessions in this project yet', '此项目还没有会话') }}</p>
+        <p v-else-if="!rows.length && !fresh.length" class="px-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
+      </template>
+
+      <!-- ACTIVE: sessions viewed or created in this page (any project; memory only). -->
+      <template v-if="shownActive.length">
+        <SectionHeading id="active" :label="t('Active', '活跃')" :count="shownActive.length" :folded="folded.active" @toggle="fold('active')" />
+        <ul v-if="!folded.active" class="space-y-px" data-testid="active">
+          <li
+            v-for="tab in shownActive"
+            :key="tab.id"
+            class="group relative rounded-control"
+            :class="tab.id === sessions.activeId ? 'bg-selected' : 'hover:bg-hover'"
+            data-testid="active-row"
+            :data-state="tabState(tab)"
+          >
+            <button
+              class="relative flex h-row w-full min-w-0 items-center gap-1.5 pl-5 pr-2.5 text-left text-ui max-md:h-10 max-md:pr-10"
+              :title="tabFile(tab) || tabCwd(tab)"
+              :aria-current="tab.id === sessions.activeId ? 'page' : undefined"
+              data-testid="active-entry"
+              :data-active="tab.id === sessions.activeId"
+              @click="pick(() => activate(tab.id))"
+            >
+              <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center" aria-hidden="true">
+                <span v-if="tabState(tab) === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
+                <Spinner v-else-if="tabOpening(tab)" class="h-3 w-3" />
+                <span
+                  v-else-if="finishedUnseen(tab)"
+                  class="h-2 w-2 rounded-full bg-status-done"
+                  :title="t('Finished while you were away', '在你离开时已完成')"
+                  data-testid="state-dot"
+                  data-dot="done"
+                />
+              </span>
+              <!-- The project leads the title, including for local sessions. -->
+              <span v-if="tabCwd(tab)" class="flex max-w-[45%] shrink-0 items-center gap-1 text-dim" :title="tabCwd(tab)">
+                <span class="truncate" data-testid="row-project">{{ projectName(tabCwd(tab)) }}</span>
+                <span aria-hidden="true">/</span>
+              </span>
+              <span
+                class="min-w-0 flex-1 truncate"
+                :class="tabState(tab) === 'working' ? 'mg-sweep' : tab.id === sessions.activeId ? 'text-selected-fg' : 'text-fg'"
+                data-testid="active-title"
+                >{{ activeTitle(tab) }}</span
+              >
+            </button>
+            <!-- Close floats over the row's end while hovered or focused (always on phones). -->
+            <span
+              class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
+              data-testid="active-actions"
+            >
+              <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
+                <span class="absolute inset-0 rounded-r-control" :class="tab.id === sessions.activeId ? 'bg-selected' : 'bg-hover'" />
+              </span>
+              <button
+                class="relative flex h-6 w-6 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-8 max-md:w-8"
+                :title="t('Close', '关闭')"
+                :aria-label="t('Close', '关闭') + ' · ' + activeTitle(tab)"
+                data-testid="active-close"
+                @click.stop="closeSession(tab.id)"
+              >
+                <Icon name="x" :size="13" />
+              </button>
+            </span>
+          </li>
+        </ul>
       </template>
     </div>
 

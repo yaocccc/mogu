@@ -262,7 +262,7 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 
 func TestPairingFlowAndRevoke(t *testing.T) {
 	home := pairHome(t)
-	state := t.TempDir()
+	state := privateStateDir(t)
 	f := newPairFixture(t, state)
 	var st proto.PairingStatus
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
@@ -479,7 +479,7 @@ func newDaemonErr(t *testing.T, state string) error {
 // legacy ~/.config/mogud location when the state directory has no file.
 func TestDevicesFileFailsClosed(t *testing.T) {
 	pairHome(t)
-	if err := newDaemonErr(t, t.TempDir()); err != nil {
+	if err := newDaemonErr(t, privateStateDir(t)); err != nil {
 		t.Fatalf("clean home: %v", err) // control: only the setups below fail
 	}
 	mkdirs := func(p string) error { return os.MkdirAll(filepath.Dir(p), 0o700) }
@@ -503,7 +503,7 @@ func TestDevicesFileFailsClosed(t *testing.T) {
 	// In the state directory.
 	for name, setup := range unsafeFile {
 		pairHome(t)
-		state := t.TempDir()
+		state := privateStateDir(t)
 		path := devicesPath(state)
 		if err := setup(path); err != nil {
 			t.Fatal(name, err)
@@ -562,7 +562,7 @@ func TestDevicesFileFailsClosed(t *testing.T) {
 	}
 	for name, setup := range legacy {
 		home := pairHome(t)
-		state := t.TempDir()
+		state := privateStateDir(t)
 		path := legacyDevicesFile(home, state)
 		if err := setup(path); err != nil {
 			t.Fatal(name, err)
@@ -584,7 +584,7 @@ func TestDevicesFileFailsClosed(t *testing.T) {
 	if err := os.MkdirAll(config, 0o777); err != nil || os.Chmod(config, 0o777) != nil {
 		t.Fatal(err)
 	}
-	if err := newDaemonErr(t, t.TempDir()); err != nil {
+	if err := newDaemonErr(t, privateStateDir(t)); err != nil {
 		t.Fatalf("no legacy file: %v", err)
 	}
 }
@@ -605,7 +605,7 @@ func TestPairingDevicesMigrate(t *testing.T) {
 		Devices []deviceRecord `json:"devices"`
 	}{records})
 
-	state := t.TempDir()
+	state := privateStateDir(t)
 	legacy := legacyDevicesFile(home, state)
 	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
 		t.Fatal(err)
@@ -644,7 +644,7 @@ func TestPairingDevicesMigrate(t *testing.T) {
 	}
 
 	// The state directory's file wins over a legacy one.
-	state2 := t.TempDir()
+	state2 := privateStateDir(t)
 	if err := os.WriteFile(devicesPath(state2), []byte(`{"devices":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestPairingDevicesMigrate(t *testing.T) {
 // instance with private permissions and never shared.
 func TestPairingDevicesPerInstance(t *testing.T) {
 	pairHome(t)
-	stateA, stateB := t.TempDir(), t.TempDir()
+	stateA, stateB := privateStateDir(t), privateStateDir(t)
 	a := newPairFixture(t, stateA)
 	cred, id := a.pair(t, "phone")
 	path := devicesPath(stateA)

@@ -246,6 +246,8 @@ func TestDashboardDisconnectedIsNotLoading(t *testing.T) {
 func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
+	// No live sessions: the view stays on the draft's Dashboard after reconnecting.
+	d.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
 	rev := uint64(5)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(rev) })
 	syncDashboard(t, m)

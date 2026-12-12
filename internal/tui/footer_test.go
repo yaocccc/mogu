@@ -60,7 +60,7 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	}
 	rows := strings.Split(screen(m), "\n")
 	cell := func(y int) string { return ansi.Cut(rows[y], m.lay.mainX+box.x, m.lay.mainX+box.x+box.w) }
-	if !strings.Contains(cell(box.y+1), "other") || !strings.Contains(cell(box.y+2), "big") || !strings.Contains(cell(box.y+4), "> fixture") {
+	if !strings.Contains(cell(box.y+1), "other") || !strings.Contains(cell(box.y+2), "big") || !strings.Contains(cell(box.y+4), "▎ fixture") {
 		t.Fatalf("panel rows:\n%s\n%s\n%s", cell(box.y+1), cell(box.y+2), cell(box.y+4))
 	}
 	// Rows and the open dropdown are pointer targets; the transcript is not.
@@ -197,7 +197,7 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	mustContain(t, m, "gpt-x(high x2.5)")
 	press(t, m, key('l', tea.ModCtrl))
 	noRequest(t, d)
-	mustContain(t, m, "Fastmode", "fast x2.5 ▾", "> gpt-x")
+	mustContain(t, m, "Fastmode", "fast x2.5 ▾", "▎ gpt-x")
 	mustNotContain(t, m, "other")
 	press(t, m, key(tea.KeyTab)) // every available model
 	mustContain(t, m, "other")
@@ -216,6 +216,78 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	noRequest(t, d) // nothing else: no session, no Pi
 	drain(t, m, event(m, proto.EventFastChanged, proto.FastState{Level: "ultrafast", Levels: levels}))
 	mustContain(t, m, "gpt-x(low x8)")
+}
+
+func TestPiFastmodeWithNativeCodexInCatalog(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	m.fast = proto.FastState{Level: "fast", Levels: codexFastLevels}
+	pi := proto.ModelRoute{RouteID: "p", BackendID: "work", Provider: "openai-codex", Model: "gpt-x", Available: true, Thinking: []string{"high"}}
+	native := proto.ModelRoute{RouteID: "c", BackendID: "cx", Provider: "codex", Model: "gpt-x", Available: true, Speeds: []string{"normal", "fast"}}
+	pv := proto.ModelsPreviewResult{Routes: []proto.ModelRoute{pi, native}, DefaultRoute: pi.RouteID, Models: []proto.ModelPreview{{ModelInfo: routeModel(pi)}}}
+	d.on(proto.MethodModelsPreview, func(proto.Frame) (any, *proto.Error) { return pv, nil })
+	d.on(proto.MethodFastSet, func(proto.Frame) (any, *proto.Error) {
+		return proto.FastState{Level: "ultrafast", Levels: codexFastLevels}, nil
+	})
+	openPanel(t, m)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	mustContain(t, m, "Fastmode", "fast x2.5", "gpt-x(high x2.5)")
+	press(t, m, key(tea.KeyRight, tea.ModAlt))
+	var p proto.FastSetParams
+	expect(t, d, proto.MethodFastSet, &p)
+	if p.Level != "ultrafast" {
+		t.Fatal(p)
+	}
+	mustContain(t, m, "ultrafast x8")
+	noRequest(t, d)
+
+	m.chooseRoute(m.cur, native.RouteID, "")
+	if row, ok := m.fastRow(m.cur); !ok || !row.native || row.value != "auto" {
+		t.Fatal(row)
+	}
+	press(t, m, key(tea.KeyRight, tea.ModAlt))
+	noRequest(t, d)
+	m.chooseRoute(m.cur, pi.RouteID, "")
+	other := pi
+	other.RouteID, other.BackendID = "other", "second-pi"
+	catalog := m.previews[m.cur.cwd]
+	catalog.Routes = append(catalog.Routes, other)
+	mustNotContain(t, m, "Fastmode")
+	press(t, m, key(tea.KeyRight, tea.ModAlt))
+	noRequest(t, d)
+}
+
+func TestPiFastmodeFollowsSelectedBackend(t *testing.T) {
+	m, _ := modelFixture(t)
+	m.routes = true
+	m.fast = proto.FastState{Level: "fast", Levels: codexFastLevels}
+	x := m.cur
+	x.session, x.ready = "h", true
+	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", SelectedRoute: "next", ActiveRoute: "current", Phase: proto.PhaseLive}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{RouteID: "next", BackendID: "work", Provider: "openai-codex", Model: "gpt-next", Available: true},
+		{RouteID: "current", BackendID: "work", Provider: "openai-codex", Model: "gpt-old", Available: true},
+		{RouteID: "native", BackendID: "cx", Provider: "codex", Model: "gpt-old", Available: true},
+	}}
+	check := func(want string) {
+		t.Helper()
+		if row, ok := m.fastRow(x); ok != (want != "") || row.value != want || row.native {
+			t.Fatalf("want Pi Fastmode %q, got %+v visible=%v", want, row, ok)
+		}
+	}
+	x.snapshot.Meta.Fast = "ultrafast"
+	check("ultrafast") // same writer, different model
+	x.snapshot.Meta.Fast = ""
+	check("") // live Pi without the extension
+	x.snapshot.Meta.ActiveRoute = "native"
+	check("fast") // the current writer cannot report the next Pi's level
+	x.snapshot.Meta.ActiveRoute = ""
+	check("fast")
+	x.snapshot.Meta.Source = "work"
+	x.snapshot.Meta.Fast = "normal"
+	check("normal")
+	x.snapshot.Meta.Phase = proto.PhaseCold
+	check("fast")
 }
 
 func TestFastmodeQuietOnOlderDaemon(t *testing.T) {

@@ -1,0 +1,300 @@
+// Package codex implements the native App Server stdio backend. A metadata
+// connection never loads, creates, or resumes a thread.
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+type Config struct {
+	Bin, Home, Account string
+	Args               []string
+}
+type Driver struct {
+	bin    string
+	scope  native.Scope
+	titles driver.TitleCache
+}
+
+func New(cfg Config) (*Driver, error) {
+	if len(cfg.Args) != 0 {
+		return nil, errors.New("codex app-server arguments not supported")
+	}
+	if cfg.Bin == "" {
+		cfg.Bin = "codex"
+	}
+	if !filepath.IsAbs(cfg.Bin) && filepath.Base(cfg.Bin) != cfg.Bin {
+		return nil, driver.ErrUnavailable
+	}
+	if cfg.Home == "" {
+		cfg.Home = os.Getenv("CODEX_HOME")
+		if cfg.Home == "" {
+			h, e := os.UserHomeDir()
+			if e != nil {
+				return nil, e
+			}
+			cfg.Home = filepath.Join(h, ".codex")
+		}
+	}
+	scope, e := native.NewScope(cfg.Home, cfg.Account)
+	if e != nil {
+		return nil, e
+	}
+	return &Driver{bin: cfg.Bin, scope: scope}, nil
+}
+func (d *Driver) DiscoveryNamespace() string { return d.scope.Namespace() }
+func (d *Driver) DiscoveryFingerprint(ctx context.Context) (string, error) {
+	if _, e := d.scope.Key("probe"); e != nil {
+		return "", e
+	}
+	return d.scope.Namespace(), ctx.Err()
+}
+func (d *Driver) start(ctx context.Context, cwd string) (*rpc.Client, error) {
+	if _, e := d.DiscoveryFingerprint(ctx); e != nil {
+		return nil, e
+	}
+	if cwd == "" {
+		cwd = d.scope.Root()
+	}
+	if !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd {
+		return nil, native.ErrOwnership
+	}
+	return rpc.Start(ctx, rpc.Config{Bin: d.bin, Dir: cwd, Home: d.scope.Root()})
+}
+func meta[T any](ctx context.Context, d *Driver, cwd string, f func(context.Context, *rpc.Client) (T, error)) (v T, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c, e := d.start(ctx, cwd)
+	if e != nil {
+		return v, e
+	}
+	defer func() { err = errors.Join(err, c.Close()) }()
+	go rejectRequests(ctx, c)
+	return f(ctx, c)
+}
+
+func rejectRequests(ctx context.Context, c *rpc.Client) {
+	for ev := range c.Events() {
+		if ev.Request != nil {
+			_ = ev.Request.Reject(ctx, -32601)
+		}
+	}
+}
+
+func valid(s string) bool {
+	return s != "" && len(s) <= 1024 && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+type page[T any] struct {
+	Data       []T
+	NextCursor string
+}
+
+func pages[T any](ctx context.Context, c *rpc.Client, method string, p map[string]any, visit func(T) error) error {
+	seen := map[string]bool{}
+	for n := 0; n < 4096; n++ {
+		var r page[T]
+		if _, e := c.Call(ctx, method, p, &r); e != nil {
+			return e
+		}
+		if r.Data == nil {
+			return rpc.ErrProtocol
+		}
+		for _, v := range r.Data {
+			if e := visit(v); e != nil {
+				return e
+			}
+		}
+		if r.NextCursor == "" {
+			return nil
+		}
+		if !valid(r.NextCursor) || seen[r.NextCursor] {
+			return rpc.ErrProtocol
+		}
+		seen[r.NextCursor] = true
+		p["cursor"] = r.NextCursor
+	}
+	return rpc.ErrLimit
+}
+
+type model struct {
+	ServiceTiers              []struct{ ID, Name string }
+	AdditionalSpeedTiers      []string
+	Model, DisplayName        string
+	Hidden, IsDefault         bool
+	InputModalities           []string
+	SupportedReasoningEfforts []struct{ ReasoningEffort string }
+}
+
+var tierSpelling = strings.NewReplacer(" ", "", "_", "", "-", "")
+
+// Only offer speeds advertised by this model. Keep opaque native tier IDs
+// inside the adapter, including the priority spelling used by some catalogs.
+func (m model) speeds() map[string]string {
+	tiers := map[string]string{}
+	add := func(id, name string) {
+		if !valid(id) || id == "default" {
+			return
+		}
+		for _, label := range []string{id, name} {
+			switch strings.ToLower(tierSpelling.Replace(label)) {
+			case "fast", "priority":
+				tiers["fast"] = id
+				return
+			case "ultrafast":
+				tiers["ultrafast"] = id
+				return
+			}
+		}
+	}
+	for _, tier := range m.ServiceTiers {
+		add(tier.ID, tier.Name)
+	}
+	if len(m.ServiceTiers) == 0 {
+		for _, id := range m.AdditionalSpeedTiers {
+			add(id, "")
+		}
+	}
+	if len(tiers) == 0 {
+		return nil
+	}
+	tiers["normal"] = "default"
+	return tiers
+}
+
+// model/list has no per-model provider field. The route provider is the native
+// catalog, not a fabricated API provider to pass to turn/start.
+const provider = "codex"
+
+func models(ctx context.Context, c *rpc.Client) ([]driver.RouteModel, error) {
+	rows := []driver.RouteModel{}
+	seen := map[string]bool{}
+	e := pages(ctx, c, "model/list", map[string]any{"limit": 100}, func(m model) error {
+		if m.Hidden {
+			return nil
+		}
+		if !valid(m.Model) || seen[m.Model] || len(rows) >= 8192 {
+			return rpc.ErrProtocol
+		}
+		seen[m.Model] = true
+		name := m.DisplayName
+		if !valid(name) {
+			name = m.Model
+		}
+		r := driver.RouteModel{SpeedTiers: m.speeds(), Default: m.IsDefault, Model: driver.Model{Provider: provider, ID: m.Model, Name: name}, Images: slices.Contains(m.InputModalities, "image")}
+		for _, l := range m.SupportedReasoningEfforts {
+			if !valid(l.ReasoningEffort) {
+				return rpc.ErrProtocol
+			}
+			r.Thinking = append(r.Thinking, l.ReasoningEffort)
+		}
+		rows = append(rows, r)
+		return nil
+	})
+	return rows, e
+}
+func (d *Driver) RouteModels(ctx context.Context, cwd string) ([]driver.RouteModel, error) {
+	return meta(ctx, d, cwd, func(ctx context.Context, c *rpc.Client) ([]driver.RouteModel, error) { return models(ctx, c) })
+}
+func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.Model, error) {
+	rows, e := d.RouteModels(ctx, cwd)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]driver.Model, len(rows))
+	for j, m := range rows {
+		out[j] = m.Model
+	}
+	return out, nil
+}
+
+type thread struct {
+	Name, Model, ReasoningEffort                  string
+	ID, SessionID, Cwd, HistoryMode, ForkedFromID string
+	UpdatedAt                                     int64
+	Source                                        json.RawMessage
+	Ephemeral                                     *bool
+	Status                                        struct{ Type string }
+	Turns                                         []json.RawMessage
+}
+
+func (t thread) main() bool {
+	s := string(t.Source)
+	return t.Ephemeral != nil && !*t.Ephemeral && (s == `"appServer"` || s == `"cli"` || s == `"vscode"` || s == `"exec"`)
+}
+func (t thread) check(id, cwd string) error {
+	if !t.main() || !valid(t.ID) || !valid(t.SessionID) || t.ID != id || !filepath.IsAbs(t.Cwd) || filepath.Clean(t.Cwd) != t.Cwd || cwd != "" && cwd != t.Cwd {
+		return native.ErrOwnership
+	}
+	return nil
+}
+func listFilter(archived bool) map[string]any {
+	return map[string]any{"limit": 100, "modelProviders": []string{}, "sourceKinds": []string{"appServer", "cli", "vscode", "exec"}, "archived": archived}
+}
+
+// Exclusion is evidence only after the end of the accessible native catalog.
+func listed(ctx context.Context, c *rpc.Client, id, cwd string, archived bool) (bool, error) {
+	found := errors.New("thread found")
+	p := listFilter(archived)
+	if cwd != "" {
+		p["cwd"] = cwd
+	}
+	err := pages(ctx, c, "thread/list", p, func(t thread) error {
+		if t.ID != id {
+			return nil
+		}
+		if e := t.check(id, cwd); e != nil {
+			return e
+		}
+		return found
+	})
+	if errors.Is(err, found) {
+		return true, nil
+	}
+	return false, err
+}
+func (d *Driver) Discover(ctx context.Context, cursor string) (driver.Page, error) {
+	return meta(ctx, d, "", func(ctx context.Context, c *rpc.Client) (driver.Page, error) {
+		p := listFilter(false)
+		if cursor != "" {
+			if !valid(cursor) {
+				return driver.Page{}, rpc.ErrProtocol
+			}
+			p["cursor"] = cursor
+		}
+		var r page[listedThread]
+		if _, e := c.Call(ctx, "thread/list", p, &r); e != nil {
+			return driver.Page{}, e
+		}
+		if r.Data == nil || r.NextCursor != "" && (!valid(r.NextCursor) || r.NextCursor == cursor) {
+			return driver.Page{}, rpc.ErrProtocol
+		}
+		out := driver.Page{Next: r.NextCursor}
+		for _, t := range r.Data {
+			if !t.main() {
+				continue
+			}
+			m, e := d.discovered(t.thread)
+			if e != nil {
+				return driver.Page{}, e
+			}
+			out.Entries = append(out.Entries, m)
+		}
+		return out, nil
+	})
+}
+
+var _ driver.Driver = (*Driver)(nil)
+var _ driver.RouteCatalog = (*Driver)(nil)

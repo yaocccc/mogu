@@ -36,15 +36,15 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
 <template>
   <div v-if="block.parts.length || stats" class="group mb-3" data-role="assistant" :data-id="block.key" @click="tap">
     <template v-for="part in block.parts" :key="part.key">
-      <ThinkingBlock v-if="part.kind === 'thinking'" :part="part" />
-      <ToolGroup v-else-if="part.kind === 'tools'" :id="part.key" :items="part.items" :tab="tab" :session="session" :readonly="readonly" />
-      <div v-else-if="part.item.error" class="my-2 rounded-card border border-danger/30 bg-danger-soft px-3 py-2" data-role="error">
+      <ThinkingBlock v-if="part.kind === 'thinking'" :part="part" :data-history-part="part.key" />
+      <ToolGroup v-else-if="part.kind === 'tools'" :id="part.key" :data-history-part="part.key" :items="part.items" :tab="tab" :session="session" :readonly="readonly" />
+      <div v-else-if="part.item.error" class="my-2 rounded-card border border-danger/30 bg-danger-soft px-3 py-2" data-role="error" :data-history-part="part.key">
         <p class="mb-1 flex items-center gap-1.5 text-meta font-medium text-danger">
           <Icon name="alert" :size="13" />{{ t('Response ended with an error', '回复因错误结束') }}
         </p>
         <Markdown v-if="part.item.text" :id="part.item.id" :text="part.item.text" :streaming="part.item.running" compact />
       </div>
-      <div v-else class="my-1" data-role="reply">
+      <div v-else class="my-1" data-role="reply" :data-history-part="part.key">
         <Markdown :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running" />
       </div>
     </template>

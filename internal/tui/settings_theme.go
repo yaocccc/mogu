@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -8,12 +9,16 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
-// Only the sample uses these palettes. The rest of the client keeps its
-// applied theme until the user confirms a selection.
-type themePage struct{ palettes map[string]config.Theme }
+// Moving through the list previews each palette on the whole client; only
+// confirming saves it, and leaving restores the theme the page opened with.
+type themePage struct {
+	palettes map[string]config.Theme
+	theme    config.Theme
+	name     string
+}
 
 func (m *Model) settingsThemes(p *popup) tea.Cmd {
-	page := &themePage{palettes: map[string]config.Theme{}}
+	page := &themePage{palettes: map[string]config.Theme{}, theme: m.opts.Theme, name: m.opts.ThemeName}
 	p.options = nil
 	for _, name := range config.ThemeNames() {
 		palette, err := config.LoadTheme(name)
@@ -26,20 +31,29 @@ func (m *Model) settingsThemes(p *popup) tea.Cmd {
 		page.palettes[name] = palette
 		p.options = append(p.options, option{label: name, value: name, current: name == m.opts.ThemeName})
 	}
-	p.stash = page
+	p.stash, m.themePreview = page, page
 	p.title = m.tr("Settings / Theme", "设置 / 主题")
 	p.help = m.keyLabel("tui.select.confirm") + m.tr(" apply · ", " 应用 · ") + m.keyLabel("tui.select.cancel") + m.tr(" back", " 返回")
 	p.selected, p.top = 0, 0
 	p.selectValue(m.opts.ThemeName)
 	originalChoose := p.choose
+	p.move = func(m *Model, p *popup) {
+		if o, ok := p.chosen(); ok && o.value != m.opts.ThemeName {
+			m.setTheme(page.palettes[o.value], o.value)
+		}
+	}
 	back := func(m *Model) tea.Cmd {
-		p.stash, p.cancel, p.choose = nil, nil, originalChoose
+		p.stash, p.cancel, p.choose, p.move = nil, nil, originalChoose, nil
+		m.themePreview = nil
 		p.top = 0
 		m.refreshSettings(p, "theme")
 		m.push(p)
 		return nil
 	}
-	p.cancel = back
+	p.cancel = func(m *Model) tea.Cmd {
+		m.setTheme(page.theme, page.name)
+		return back(m)
+	}
 	p.choose = func(m *Model, o option) tea.Cmd {
 		if err := config.SaveTheme(o.value); err != nil {
 			m.fail(m.tr("Could not save theme: ", "保存主题失败：") + err.Error())
@@ -52,6 +66,17 @@ func (m *Model) settingsThemes(p *popup) tea.Cmd {
 	}
 	m.push(p)
 	return nil
+}
+
+// settleThemePreview restores the theme when the page went away without
+// Enter or Esc (a click elsewhere, a disconnect), so a preview never sticks.
+func (m *Model) settleThemePreview() {
+	page := m.themePreview
+	if page == nil || slices.ContainsFunc(m.modals, func(p *popup) bool { return p.stash == page }) {
+		return
+	}
+	m.themePreview = nil
+	m.setTheme(page.theme, page.name)
 }
 
 func (m *Model) renderThemePage(p *popup, page *themePage, w, h int) ([]string, popupGeom) {

@@ -7,8 +7,8 @@
 // 1440×900, tablet 900×1100 and phone 390×844, light and dark.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { openSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { closeSettings, env, launch, open, send, serve, shot, pairForm } from './helpers.mjs'
 
@@ -39,16 +39,6 @@ const input = (page) => page.getByTestId('composer-input')
 const pane = (page) => page.getByTestId('inspector')
 const transcript = (page) => page.getByTestId('transcript')
 
-/** alive reports whether a process exists. */
-function alive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
 async function until(fn, ms = 10000, what = 'condition') {
   const end = Date.now() + ms
   while (Date.now() < end) {
@@ -62,8 +52,7 @@ async function until(fn, ms = 10000, what = 'condition') {
 async function stopDaemon() {
   const pid = Number(process.env.MOGU_DAEMON_PID)
   assert.ok(pid > 0, 'MOGU_DAEMON_PID')
-  process.kill(pid, 'SIGTERM')
-  await until(() => !alive(pid), 15000, 'mogud to exit')
+  execFileSync('python3', [join(source, 'tests/e2e-stop.py'), String(pid), sandbox, '-'])
 }
 
 function startDaemon() {
@@ -75,7 +64,8 @@ function startDaemon() {
     detached: true,
     stdio: ['ignore', out, err],
   })
-  child.unref() // scripts/e2e.sh stops it through daemon.json
+  writeFileSync(join(sandbox, 'restarted.pid'), String(child.pid), { flag: 'wx', mode: 0o600 })
+  child.unref() // later specs still need it; the runner verifies it before stopping
   return child.pid
 }
 
@@ -223,9 +213,9 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await input(page).waitFor({ timeout: 15000 })
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await page.getByTestId('new-session').getByText('新会话').waitFor()
-  // A reload starts on the New session; the Active list (memory only) is empty.
+  // A reload starts on the New session; live sessions join Active in the background.
   await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
-  assert.equal(await page.getByTestId('active').count(), 0)
+  assert.equal(await page.locator('[data-testid="active-entry"][data-active="true"]').count(), 0, 'background sessions do not take focus')
   await entries.filter({ hasText: 'Journey source' }).filter({ hasNotText: '[1]' }).first().click()
   await userMessage(page, '/mogu-big').waitFor({ timeout: 15000 })
   await until(async () => (await viewedTitle()).includes('Journey source') && !(await viewedTitle()).includes('[1]'), 10000, 'the source is viewed')

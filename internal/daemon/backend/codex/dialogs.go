@@ -1,0 +1,280 @@
+package codex
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+type fileScope struct{ summary string }
+
+type pendingDialog struct {
+	scope      *fileScope
+	answered   bool // guarded by mu; receipt grace replaces UI deadline after reply
+	req        *rpc.Request
+	q          question
+	turn, item string
+	deadline   time.Time
+	timer      *time.Timer
+}
+
+// A future approval envelope may carry additional scope or grant semantics.
+// It must not look like an understood, narrower prompt.
+func decodeRequest(method string, raw json.RawMessage, p *params) bool {
+	if len(raw) > 64<<10 {
+		return false
+	}
+	fields := map[string]string{"item/commandExecution/requestApproval": "approvalId command commandActions cwd environmentId kind networkApprovalContext proposedExecpolicyAmendment proposedNetworkPolicyAmendments reason startedAtMs", "item/fileChange/requestApproval": "grantRoot reason startedAtMs", "item/permissions/requestApproval": "cwd environmentId permissions reason startedAtMs", "item/tool/requestUserInput": "autoResolutionMs isBlocking questions"}
+	known, ok := fields[method]
+	if !ok {
+		return false
+	}
+	allow := strings.Fields("threadId turnId itemId " + known)
+	var obj map[string]json.RawMessage
+	if native.DecodeUnique(context.Background(), raw, &obj) != nil {
+		return false
+	}
+	for k := range obj {
+		if !slices.Contains(allow, k) {
+			return false
+		}
+	}
+	if method == "item/tool/requestUserInput" {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		return dec.Decode(p) == nil
+	}
+	return json.Unmarshal(raw, p) == nil
+}
+func (b *binding) request(ev rpc.Event) bool {
+	var p params
+	id := rand.Text() // never expose/reuse the JSON-RPC request identifier
+	q, e := question{}, unsupported
+	b.mu.Lock()
+	var scope *fileScope
+	if decodeRequest(ev.Method, ev.Params, &p) {
+		var summary string
+		if ev.Method == "item/fileChange/requestApproval" {
+			scope = b.files[p.ItemID]
+			if scope != nil {
+				summary = scope.summary
+			}
+		}
+		q, e = ask(ev.Method, p, summary)
+	}
+	good := e == nil && !b.closed && !b.unknown && p.ThreadID == b.src.Key.ID && b.active == p.TurnID && len(b.dialogs) < 32
+	ttl := 5 * time.Minute
+	if ms := p.AutoResolutionMS; ms != nil && *ms < uint64(ttl.Milliseconds()) {
+		ttl = time.Duration(*ms) * time.Millisecond
+	}
+	d := &pendingDialog{req: ev.Request, q: q, turn: p.TurnID, item: p.ItemID, deadline: ev.Request.ReceivedAt().Add(ttl), scope: scope}
+	if b.ackCtx != nil {
+		good = good && b.ackCtx.Err() == nil
+		sendLimit, _ := b.ackCtx.Deadline()
+		// Leave time to decline at expiry and receive the correlated ACK even
+		// when the caller supplied a deadline shorter than the native dialog.
+		reserve := min(b.ackWait, 5*time.Second, time.Until(sendLimit)/4)
+		if limit := sendLimit.Add(-reserve); limit.Before(d.deadline) {
+			d.deadline = limit
+		}
+	}
+	remaining := time.Until(d.deadline)
+	good = good && remaining > 0 && d.req.Pending()
+	if good {
+		b.dialogs[id] = d
+		b.signal()
+		a := driver.Answer{Source: b.src, ID: id, TurnID: d.turn, ItemID: d.item, Cancelled: true}
+		d.timer = time.AfterFunc(remaining, func() {
+			ctx, cancel := ioctx()
+			defer cancel()
+			_ = b.Answer(ctx, a) // never an implicit grant
+		})
+	}
+	b.mu.Unlock()
+	if !good {
+		ctx, cancel := ioctx()
+		defer cancel()
+		e = ev.Request.Reject(ctx, -32601)
+		return e == nil || errors.Is(e, rpc.ErrStale)
+	}
+	placeholder := ""
+	if len(q.form) > 0 {
+		placeholder = q.form.Payload()
+	}
+	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, Title: q.title, Placeholder: placeholder, Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
+}
+func (b *binding) resolved(nativeID json.RawMessage) bool {
+	b.mu.Lock()
+	for id, d := range b.dialogs {
+		if d.req.MatchesID(nativeID) {
+			d.timer.Stop()
+			delete(b.dialogs, id)
+			b.replyGrace()
+			b.mu.Unlock()
+			return b.publish(driver.Event{Kind: driver.ApprovalEnded, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id}})
+		}
+	}
+	b.mu.Unlock()
+	return true
+}
+func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
+	b.mu.Lock()
+	d := b.dialogs[a.ID]
+	b.mu.Unlock()
+	if d == nil || a.Source != b.src || d.turn != a.TurnID || d.item != a.ItemID {
+		return driver.ErrNotFound
+	}
+	value, confirmed, cancelled := a.Value, a.Confirmed, a.Cancelled
+	q := d.q
+	var result any
+	var invalid bool
+	switch q.method {
+	case "confirm":
+		invalid = value != nil || !cancelled && confirmed == nil || cancelled && confirmed != nil
+		yes := !cancelled && confirmed != nil && *confirmed
+		if q.permission != nil {
+			var p any = map[string]any{}
+			if yes {
+				p = q.permission
+			}
+			result = map[string]any{"permissions": p, "scope": "turn"}
+		} else {
+			dec := "decline"
+			if yes {
+				dec = "accept"
+			}
+			result = map[string]any{"decision": dec}
+		}
+	case "input", "select":
+		invalid = confirmed != nil || !cancelled && (value == nil || len(q.form) == 0 && len(*value) > 8192 || q.method == "select" && !slices.Contains(q.options, *value)) || cancelled && value != nil
+		answers := map[string]any{}
+		if !invalid && !cancelled && len(q.form) > 0 {
+			values, ok := q.form.Answers(*value)
+			invalid = !ok
+			for i, v := range values {
+				answers[q.keys[i]] = map[string]any{"answers": []string{v}}
+			}
+		} else if !invalid && !cancelled {
+			answers[q.key] = map[string]any{"answers": []string{*value}}
+		}
+		result = map[string]any{"answers": answers}
+	default:
+		invalid = true
+	}
+	current := func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return !b.closed && b.dialogs[a.ID] == d && (cancelled || !b.unknown && b.active == d.turn && time.Now().Before(d.deadline) && (d.scope == nil || b.files[d.item] == d.scope))
+	}
+	if invalid {
+		// Local validation precedes the write gate. Keep the occurrence
+		// actionable if the user can still supply a corrected answer.
+		if current() && d.req.Pending() {
+			return errors.Join(driver.ErrAnswerNotWritten, unsupported)
+		}
+		return driver.ErrNotFound
+	}
+	check := func() error {
+		if !current() {
+			return driver.ErrNotFound
+		}
+		if err := b.lease.Check(); err != nil {
+			return err
+		}
+		// Lease validation can block on the filesystem. Recheck the deadline
+		// before the transport atomically consumes the native occurrence.
+		if !current() {
+			return driver.ErrNotFound
+		}
+		return nil
+	}
+	var e error
+	if d.scope != nil && !cancelled && confirmed != nil && *confirmed {
+		for {
+			if e = b.drain(ctx); e != nil {
+				// No attempt has consumed this occurrence (even after a
+				// previous fence mismatch). Cancellation isn't ambiguous.
+				if ctx.Err() != nil {
+					if !current() || !d.req.Pending() {
+						return driver.ErrNotFound
+					}
+					return errors.Join(driver.ErrAnswerNotWritten, ctx.Err())
+				}
+				break
+			}
+			b.mu.Lock()
+			fence := b.processed
+			b.mu.Unlock()
+			e = d.req.ReplyAtFence(ctx, result, check, fence)
+			if !errors.Is(e, rpc.ErrEventsPending) {
+				break
+			}
+		}
+	} else {
+		e = d.req.ReplyChecked(ctx, result, check)
+	}
+	if errors.Is(e, rpc.ErrStale) || errors.Is(e, driver.ErrNotFound) {
+		return driver.ErrNotFound
+	}
+	if e != nil && ctx.Err() != nil && errors.Is(e, ctx.Err()) && current() && d.req.Pending() && time.Now().Before(d.deadline) {
+		return errors.Join(driver.ErrAnswerNotWritten, e)
+	}
+	if e != nil {
+		b.mu.Lock()
+		b.unknown = true
+		b.signal()
+		b.mu.Unlock()
+		return errors.Join(driver.ErrDeliveryUnknown, e)
+	}
+	b.mu.Lock()
+	d.answered = true
+	b.replyGrace()
+	b.mu.Unlock()
+	return nil
+}
+
+// Called only by the event pump. Every update is a new version, including
+// edits to diff content that leave the displayed path list unchanged.
+func (b *binding) setFile(turn, item string, scope *fileScope) bool {
+	b.mu.Lock()
+	if scope == nil {
+		delete(b.files, item)
+	} else {
+		b.files[item] = scope
+	}
+	stale := make(map[string]*pendingDialog)
+	for id, d := range b.dialogs {
+		if d.scope != nil && d.turn == turn && d.item == item {
+			stale[id] = d
+		}
+	}
+	b.mu.Unlock()
+	for id, d := range stale {
+		ctx, cancel := ioctx()
+		err := b.Answer(ctx, driver.Answer{Source: b.src, ID: id, TurnID: turn, ItemID: item, Cancelled: true})
+		cancel()
+		if err != nil && !errors.Is(err, driver.ErrNotFound) {
+			return false
+		}
+		b.mu.Lock()
+		d.timer.Stop()
+		delete(b.dialogs, id)
+		b.replyGrace()
+		b.mu.Unlock()
+		if !b.publish(driver.Event{Kind: driver.ApprovalEnded, TurnID: turn, ItemID: item, Dialog: &driver.Dialog{ID: id}}) {
+			return false
+		}
+	}
+	return true
+}
+
+var _ driver.Responder = (*binding)(nil)

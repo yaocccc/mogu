@@ -34,10 +34,10 @@ func TestMinimalWorkerCardIsFlat(t *testing.T) {
 		lines := plain
 		if style == config.MessageStyle3 {
 			// style3 results carry the dim "│ … └ " guide; only it may draw lines.
-			if strings.Count(plain, "└ ") != 1 || !strings.Contains(plain, "  └ • RESULT_TWO") || !strings.Contains(plain, "  │ ✓ executor") {
+			if strings.Count(plain, "└ ") != 1 || !strings.Contains(plain, "  └ ✓ Second task") || !strings.Contains(plain, "  │ ✓ First task") {
 				t.Fatalf("style3 worker guide:\n%s", plain)
 			}
-			lines = strings.Replace(plain, "  └ • RESULT_TWO", "    • RESULT_TWO", 1)
+			lines = strings.Replace(plain, "  └ ✓ Second task", "    ✓ Second task", 1)
 		}
 		if strings.ContainsAny(lines, boxRunes) {
 			t.Fatalf("%s worker drew lines:\n%s", style, plain)
@@ -52,15 +52,8 @@ func TestMinimalWorkerCardIsFlat(t *testing.T) {
 			switch b.Role {
 			case "workerTask":
 				tasks++
-				want := map[string]string{"First task": "RESULT_ONE", "Second task": "RESULT_TWO"}
-				body := strings.Join(rows[b.Start:b.End], "\n")
-				found := false
-				for title, result := range want {
-					if strings.Contains(rows[b.Start], "executor") || strings.Contains(rows[b.Start], "scout") {
-						found = found || strings.Contains(body, title) && strings.Contains(body, result)
-					}
-				}
-				if !found {
+				want := []string{"First task", "Second task"}
+				if tasks > len(want) || b.End != b.Start+1 || !strings.Contains(rows[b.Start], want[tasks-1]) {
 					t.Fatalf("%s task block %+v maps to %q", style, b, rows[b.Start:b.End])
 				}
 				for _, row := range rows[b.Start:b.End] {
@@ -109,7 +102,7 @@ func TestStyle1WorkerCardUsesGutter(t *testing.T) {
 			}
 		case b.Role == "workerTask":
 			tasks++
-			if body := strings.Join(rows[b.Start:b.End], "\n"); !strings.Contains(body, "RESULT_ONE") && !strings.Contains(body, "RESULT_TWO") {
+			if b.End != b.Start+1 || !strings.Contains(rows[b.Start], []string{"First task", "Second task"}[tasks-1]) {
 				t.Fatalf("task block %+v maps to %q", b, rows[b.Start:b.End])
 			}
 		}

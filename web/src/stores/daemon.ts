@@ -1,8 +1,8 @@
-import { reactive } from 'vue'
+import { reactive, shallowRef } from 'vue'
 import { Events, Methods } from '@/protocol/types'
 import type { DaemonInfo, FastState, PlanQuota, Project, ProjectsResult, SessionInfo, UsagePlans } from '@/protocol/types'
 import { isUnknownMethod } from '@/protocol/errors'
-import { call, onEvent, onReady, onReset } from './connection'
+import { call, connection, onEvent, onReady, onReset } from './connection'
 
 /**
  * Daemon-wide shared state: info and clock skew, running sessions, the
@@ -39,10 +39,18 @@ export function liveByFile(file: string): SessionInfo | undefined {
   return file ? daemon.live.find((s) => s.file === file) : undefined
 }
 
+// Keep the first snapshot distinct from later replacements, even an empty one.
+export const initialLive = shallowRef<SessionInfo[] | null>(null)
+function applyLive(list: SessionInfo[]) {
+  daemon.live = list
+  initialLive.value ??= list
+}
+
 export async function refreshLive(): Promise<void> {
+  const gen = connection.generation
   try {
     const v = await call(Methods.SessionsLive)
-    daemon.live = v.sessions ?? []
+    if (gen === connection.generation) applyLive(v.sessions ?? [])
   } catch {
     /* the next sessions.live event replaces it */
   }
@@ -97,6 +105,7 @@ export function installDaemonStore(): void {
   if (installed) return
   installed = true
   onReady((info) => {
+    if (info.features?.includes('logicalSessionsV1')) initialLive.value = null // discard pre-negotiation legacy handles
     daemon.info = info
     daemon.skew = info.now ? info.now - Date.now() : 0
     void refreshLive()
@@ -109,6 +118,7 @@ export function installDaemonStore(): void {
     daemon.info = null
     daemon.skew = 0
     daemon.live = []
+    initialLive.value = null
     daemon.projects = []
     daemon.projectsLoaded = false
     daemon.projectsSupported = true
@@ -117,7 +127,7 @@ export function installDaemonStore(): void {
     daemon.historyVersion++
   })
   onEvent(Events.SessionsLive, (v) => {
-    daemon.live = v?.sessions ?? []
+    applyLive(v?.sessions ?? [])
   })
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))
   onEvent(Events.UsageChanged, (v: UsagePlans) => {

@@ -8,7 +8,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -27,8 +29,13 @@ type daemonConfig struct {
 	// Listen: the daemon's listen addresses (as --listen).
 	Listen listenList `json:"listen,omitempty"`
 	// PublicURL and WebURL: defaults of "mogud --pair --public-url/--web-url".
-	PublicURL string `json:"publicUrl,omitempty"`
-	WebURL    string `json:"webUrl,omitempty"`
+	PublicURL      string                 `json:"publicUrl,omitempty"`
+	WebURL         string                 `json:"webUrl,omitempty"`
+	Backends       []daemon.BackendConfig `json:"backends,omitempty"`
+	DefaultBackend string                 `json:"defaultBackend,omitempty"`
+	Handoff        struct {
+		MaxBytes *int `json:"maxBytes,omitempty"`
+	} `json:"handoff,omitempty"`
 }
 
 // listenList accepts an array of addresses or one comma-separated string.
@@ -45,6 +52,58 @@ func (l *listenList) UnmarshalJSON(b []byte) error {
 		return errors.New(`"listen" must be a string or an array of strings`)
 	}
 	*l = a
+	return nil
+}
+
+// Reject null or ambiguous duplicate keys (including case aliases accepted
+// by encoding/json). Otherwise an explicit disabled list could silently be
+// replaced by nil, activating automatic backend discovery.
+func configShape(d *json.Decoder, depth int) error {
+	if depth > 8 {
+		return errors.New("config nested too deeply")
+	}
+	v, err := d.Token()
+	if err != nil {
+		return err
+	}
+	if v == nil {
+		return errors.New("config values cannot be null")
+	}
+	if depth == 0 && v != json.Delim('{') {
+		return errors.New("expected JSON object")
+	}
+	switch v {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for d.More() {
+			key, err := d.Token()
+			if err != nil {
+				return err
+			}
+			k, ok := key.(string)
+			if !ok {
+				return errors.New("expected config key")
+			}
+			k = strings.ToLower(k)
+			if seen[k] {
+				return errors.New("duplicate config key: " + k)
+			}
+			seen[k] = true
+			if err := configShape(d, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err = d.Token()
+		return err
+	case json.Delim('['):
+		for d.More() {
+			if err := configShape(d, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err = d.Token()
+		return err
+	}
 	return nil
 }
 
@@ -65,8 +124,20 @@ func loadConfig(dir string) (daemonConfig, error) {
 	if !st.Mode().IsRegular() || !ownedByUs(st) || st.Mode().Perm()&0o022 != 0 || st.Size() > maxConfigBytes {
 		return c, fmt.Errorf("%s: must be a regular file owned by this user, not writable by others, at most 64 KiB", path)
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	defer f.Close()
+	now, err := f.Stat()
+	if err != nil || !os.SameFile(st, now) || now.Mode().Perm()&0022 != 0 || !ownedByUs(now) {
+		return c, fmt.Errorf("%s: config changed during read", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil || len(data) > maxConfigBytes {
+		return c, fmt.Errorf("%s: cannot read bounded config", path)
+	}
+	if err := configShape(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -76,6 +147,9 @@ func loadConfig(dir string) (daemonConfig, error) {
 	}
 	if _, err = dec.Token(); err != io.EOF {
 		return daemonConfig{}, fmt.Errorf("%s: unexpected data after the JSON object", path)
+	}
+	if b := c.Handoff.MaxBytes; b != nil && (*b < 1 || *b > 16<<20) {
+		return c, fmt.Errorf("%s: handoff.maxBytes must be positive and within the protocol frame limit", path)
 	}
 	return c, nil
 }

@@ -14,9 +14,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -27,7 +32,15 @@ const Version = "0.1.0"
 type Config struct {
 	Token, AgentDir, Cwd, Pi string
 	PiArgs                   []string
-	IdleTimeout              time.Duration
+	// An explicit registry or instance list is never augmented.
+	Backends             *driver.Registry
+	BackendConfigs       []BackendConfig
+	AutoBackends         bool // detect Codex alongside Pi when BackendConfigs is nil
+	DefaultBackend       string
+	HandoffBytes         int // explicit byte cap, zero selects the adaptive default
+	autoHandoff          bool
+	PiFlag, AgentDirFlag bool // explicit CLI flags take precedence over instance configuration
+	IdleTimeout          time.Duration
 	// ColdGrace is how long a handle without a Pi instance and without
 	// subscribers survives (zero means DefaultColdGrace). It covers the gap
 	// between session.open and session.subscribe and a brief reconnect.
@@ -50,18 +63,28 @@ type Config struct {
 const DefaultColdGrace = 30 * time.Second
 
 type Server struct {
-	cfg        Config
-	info       proto.DaemonInfo
-	ctx        context.Context
-	cancel     context.CancelFunc
-	mu         sync.Mutex // serializes membership, published summaries and live broadcasts
-	peers      map[*peer]bool
-	handles    map[string]*handle
-	files      map[string]*handle
-	live       []proto.SessionInfo
-	disk       sync.Mutex // orders selection, closed-file mutations and creation
-	wg         sync.WaitGroup
-	cleanupErr error
+	queueMemory   atomic.Int64
+	contexts      contextCache
+	routeCleanup  map[*execution.Session]string
+	cfg           Config
+	backends      *driver.Registry
+	index         *catalog.Store
+	ledger        routeLedger
+	scanner       *catalog.Scanner
+	byLogical     map[string]*handle
+	opening       map[string]chan struct{}
+	legacyBlocked map[string]bool // guarded by mu; suppress stale file/handle aliases
+	info          proto.DaemonInfo
+	ctx           context.Context
+	cancel        context.CancelFunc
+	mu            sync.Mutex // serializes membership, published summaries and live broadcasts
+	peers         map[*peer]bool
+	handles       map[string]*handle
+	files         map[string]*handle
+	live          []proto.SessionInfo
+	disk          sync.Mutex // orders selection, closed-file mutations and creation
+	wg            sync.WaitGroup
+	cleanupErr    error
 
 	pendingLeases []*rpc.SessionLease // mutation leases whose release is retried (under mu)
 	leaseRetrying bool
@@ -86,10 +109,6 @@ func New(cfg Config) (*Server, error) {
 		cfg.ColdGrace = DefaultColdGrace
 	}
 	var err error
-	cfg.AgentDir, err = rpc.SessionAgentDir(cfg.AgentDir)
-	if err != nil {
-		return nil, err
-	}
 	if cfg.Cwd == "" {
 		cfg.Cwd, err = os.Getwd()
 		if err != nil {
@@ -97,6 +116,10 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	cfg.Cwd, err = directory(cfg.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	backends, err := configureBackends(&cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -108,15 +131,46 @@ func New(cfg Config) (*Server, error) {
 	host, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
 	s := &Server{
-		cfg: cfg, ctx: ctx, cancel: cancel,
+		cfg: cfg, backends: backends, ctx: ctx, cancel: cancel,
 		info: proto.DaemonInfo{Version: Version, Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
 			Home: home, AgentDir: cfg.AgentDir, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
 	}
+	s.index, err = catalog.Open(cfg.StateDir)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	s.ledger = s.index
+	s.contexts.load(cfg.StateDir)
+	// mogud owns the state-directory lock at this point. Recover outstanding
+	// creates before the first discovery publication, never by dispatching
+	// them again or by treating a matching directory as a create receipt.
+	if err := s.recoverCreates(ctx); err != nil {
+		cancel()
+		return nil, errors.Join(err, s.index.Close())
+	}
+	if err := s.index.RecoverOperations(ctx); err != nil {
+		cancel()
+		s.index.Close()
+		return nil, err
+	}
+	s.info.Features = []string{proto.FeatureLogicalSessions}
+	for _, instance := range backends.Instances() {
+		if instance.Health == driver.Ready {
+			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes)
+			break
+		}
+	}
+	s.byLogical = make(map[string]*handle)
+	s.opening = make(map[string]chan struct{})
+	s.legacyBlocked = make(map[string]bool)
+	s.scanner = catalog.NewScanner(backends, s.index, s.discoveryChanged)
+	s.scanner.Start(ctx)
 	s.fast = newFastMode(s)
 	s.dashboard = newDashboard(s)
-	if !cfg.NoPlanUsage {
+	if cfg.AgentDir != "" && !cfg.NoPlanUsage {
 		s.usage = newUsage(s)
 		s.usage.start()
 	}
@@ -131,10 +185,19 @@ func (s *Server) Close() error {
 	s.cancel()
 	s.mu.Unlock()
 	s.wg.Wait()
+	s.scanner.Close()
+	var writersErr error
+	for w := range s.routeCleanup {
+		if e := w.Close(); e != nil {
+			writersErr = errors.Join(writersErr, e)
+		}
+	}
+	s.contexts.save(s.cfg.StateDir)
+	indexErr := s.index.Close()
 	s.removeProjectsTemp()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cleanupErr
+	return errors.Join(indexErr, writersErr, s.cleanupErr)
 }
 
 // ServeHTTP is the public (TCP) listener: health, paired-device WebSockets
@@ -252,12 +315,14 @@ type outgoing struct {
 	after func()
 }
 type peer struct {
-	s      *Server
-	c      *websocket.Conn
-	ctx    context.Context
-	cancel context.CancelFunc
-	out    chan outgoing
-	device string // paired device ID; "" on the local socket
+	s       *Server
+	c       *websocket.Conn
+	ctx     context.Context
+	cancel  context.CancelFunc
+	out     chan outgoing
+	logical atomic.Bool
+	routes  atomic.Bool
+	device  string // paired device ID; "" on the local socket
 }
 
 func (p *peer) writeLoop() {
@@ -365,6 +430,9 @@ func (s *Server) broadcastLocked(msg outgoing) {
 	}
 }
 func (s *Server) changed() {
+	if s.scanner != nil {
+		s.scanner.Refresh()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.broadcastLocked(event(proto.EventSessionsChanged, struct{}{}))
@@ -384,6 +452,7 @@ func (s *Server) update(h *handle, i proto.SessionInfo) {
 	if s.handles[h.id] != h {
 		return
 	}
+	h.listed = i
 	j := slices.IndexFunc(s.live, func(l proto.SessionInfo) bool { return l.Session == h.id })
 	switch {
 	case !running(i.Phase):
@@ -398,19 +467,23 @@ func (s *Server) update(h *handle, i proto.SessionInfo) {
 	default:
 		s.live[j] = i
 	}
-	s.broadcastLocked(event(proto.EventSessionsLive, proto.SessionsLive{Sessions: s.live}))
+	s.broadcastLiveLocked()
 }
 func (s *Server) remove(h *handle) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.handles, h.id)
+	delete(s.legacyBlocked, h.id)
+	if s.byLogical[h.logicalID] == h {
+		delete(s.byLogical, h.logicalID)
+	}
 	if s.files[h.file] == h {
 		delete(s.files, h.file)
 	}
 	n := len(s.live)
 	s.live = slices.DeleteFunc(s.live, func(i proto.SessionInfo) bool { return i.Session == h.id })
 	if n != len(s.live) {
-		s.broadcastLocked(event(proto.EventSessionsLive, proto.SessionsLive{Sessions: s.live}))
+		s.broadcastLiveLocked()
 	}
 }
 func directory(path string) (string, error) {
@@ -437,6 +510,9 @@ func decode(raw json.RawMessage, v any) error {
 	return nil
 }
 func (s *Server) dispatch(p *peer, f proto.Frame) {
+	if s.routeDispatch(p, f) || s.logicalDispatch(p, f) {
+		return
+	}
 	var result any
 	var err error
 	switch f.Method {
@@ -461,7 +537,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		return
 	case proto.MethodSessionsLive:
 		s.mu.Lock()
-		p.reply(f.ID, proto.SessionsLive{Sessions: s.live}, nil)
+		p.reply(f.ID, s.liveForLocked(p.logical.Load()), nil)
 		s.mu.Unlock()
 		return
 	case proto.MethodSessionNew, proto.MethodSessionOpen:
@@ -470,7 +546,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 	case proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodFSDirs:
 		result, err = s.diskQuery(f)
 	case proto.MethodSessionsRename, proto.MethodSessionsDelete:
-		s.mutate(p, f)
+		s.mutate(p, f, "")
 		return
 	case proto.MethodProjectsList, proto.MethodProjectsAdd, proto.MethodProjectsUse, proto.MethodProjectsRename, proto.MethodProjectsPin, proto.MethodProjectsDelete:
 		result, err = s.projects(f)
@@ -483,6 +559,10 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		}
 		result = proto.UsagePlans{Plans: []view.PlanQuota{}}
 	case proto.MethodDashboardSubscribe:
+		if s.cfg.AgentDir == "" {
+			err = logicalUnavailable("no_pi_history")
+			break
+		}
 		s.dashboard.subscribe(p, f.ID)
 		return
 	case proto.MethodDashboardUnsubscribe:
@@ -492,6 +572,10 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		s.fast.reply(p, f.ID)
 		return
 	case proto.MethodFastSet:
+		if s.cfg.AgentDir == "" {
+			err = logicalUnavailable("no_pi_instance")
+			break
+		}
 		var v proto.FastSetParams
 		if err = decode(f.Params, &v); err == nil {
 			if !slices.Contains(codexFastLevels, v.Level) {
@@ -527,7 +611,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			s.mu.Lock()
 			h := s.handles[ref.Session]
 			s.mu.Unlock()
-			if h != nil && h.post(func() { h.request(p, f) }) {
+			if h != nil && h.post(func() { h.compatRequest(p, f) }) {
 				return
 			}
 			err = problem(proto.CodeNotFound, "unknown session")

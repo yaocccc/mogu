@@ -141,7 +141,7 @@ describe('codemode details page: worker calls', () => {
     }
     const w = page(item)
     const call = w.find('[data-testid="codemode-worker"]')
-    expect(call.text()).toContain('2 tasks')
+    expect(call.text()).toContain('1 executor, 1 review')
     expect(call.text()).toContain('61.0s')
     expect(w.findAll('[data-testid="worker-contract"]')).toHaveLength(2)
     const reports = w.findAll('[data-testid="worker-task-report"]')

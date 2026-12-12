@@ -8,15 +8,16 @@ import (
 )
 
 func TestSidebarSessionHoverKeepsNameAndStatus(t *testing.T) {
-	for _, width := range []int{4, 7, 8, 10, 28} {
-		session := SessionRow{ID: "1", Name: "long session title", Status: "working +3"}
-		plain := sidebarSessionCards([]SessionRow{session}, width, 2, workbenchAccent(testTheme()), "")[1]
-		session.Hovered = true
-		card := sidebarSessionCards([]SessionRow{session}, width, 2, workbenchAccent(testTheme()), "")
-		if card[1] != cardHighlight(plain, width, false, true) || !strings.Contains(card[0], "\x1b[48;2;57;64;66m") {
-			t.Fatalf("hover must only change title background: %q", card)
+	for width := 1; width <= 36; width++ {
+		session := SessionRow{Name: "long session title", Project: "mogu", Status: "working", Hovered: true}
+		row := sidebarSessionCards([]SessionRow{session}, width, 1, workbenchAccent(testTheme()), "")[0]
+		if !strings.HasPrefix(row, cardBackground) || ansi.StringWidth(row) != width {
+			t.Fatalf("width %d: %q", width, row)
 		}
-		if strings.HasSuffix(ansi.Strip(card[0]), "Close") != (ActiveSessionCloseStart(width) >= 0) {
+		if width >= 3 && !strings.Contains(row, workbenchStyle("●", workbenchAccent(testTheme()), false)) {
+			t.Fatalf("missing working marker: %q", row)
+		}
+		if strings.HasSuffix(ansi.Strip(row), "Close") != (ActiveSessionCloseStart(width) >= 0) {
 			t.Fatal("wrong close label visibility")
 		}
 	}

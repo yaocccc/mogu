@@ -37,7 +37,7 @@ function questionnaire(d: Dialog): Questionnaire | null {
 
 function answer(d: Dialog, reply: Omit<DialogResponse, 'session' | 'dialog'>) {
   const s = session.value
-  void answerDialog(s, d.id, reply).then((r) => {
+  void answerDialog(s, d.id, d.bindingEpoch === undefined ? reply : { ...reply, bindingEpoch: d.bindingEpoch }).then((r) => {
     if (r === 'sent' || r === 'gone') dropDialogDraft(dialogKey(s, d.id))
   })
 }

@@ -45,7 +45,7 @@ func TestSidebarIsOnTheLeftByDefaultAndRightOnRequest(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	rows := strings.Split(screen(m), "\n")
-	if c := strings.Index(rows[0], "󰉖"); c < 0 || ansi.StringWidth(rows[0][:c]) > 2 {
+	if c := strings.Index(rows[0], "project"); c < 0 || ansi.StringWidth(rows[0][:c]) > 2 {
 		t.Fatalf("project header not in a left sidebar: %q", rows[0])
 	}
 	if last := rows[len(rows)-1]; !strings.HasSuffix(strings.TrimRight(ansi.Strip(last), " "), "┘") {
@@ -53,7 +53,7 @@ func TestSidebarIsOnTheLeftByDefaultAndRightOnRequest(t *testing.T) {
 	}
 	m.opts.SidebarRight = true
 	rows = strings.Split(screen(m), "\n")
-	if c := strings.Index(rows[0], "󰉖"); c < 0 || ansi.StringWidth(rows[0][:c]) < 90 {
+	if c := strings.Index(rows[0], "project"); c < 0 || ansi.StringWidth(rows[0][:c]) < 90 {
 		t.Fatalf("project header not in a right sidebar: %q", rows[0])
 	}
 	if !strings.Contains(rows[len(rows)-1], "┘") || strings.Index(rows[len(rows)-1], "└") != 0 {
@@ -65,6 +65,7 @@ func TestSidebarTargets(t *testing.T) { bothSides(t, testSidebarTargets) }
 
 func testSidebarTargets(t *testing.T, right bool) {
 	m, d := wideFixture(t)
+	m.acceptLive(nil) // These sessions are started after connecting.
 	m.opts.SidebarRight = right
 	focusLive(t, m, d, "a")
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{
@@ -123,9 +124,9 @@ func testSidebarTargets(t *testing.T, right bool) {
 	}
 	cs, cw := m.sideContent()
 	closeX := cs + cw - 1
-	m.update(tea.MouseMotionMsg{X: closeX, Y: layout.OpenStart + 2})
+	m.update(tea.MouseMotionMsg{X: closeX, Y: layout.OpenStart + render.SidebarSessionRows})
 	mustContain(t, m, "关闭")
-	drain(t, m, m.update(tea.MouseClickMsg{X: closeX, Y: layout.OpenStart + 2, Button: tea.MouseLeft}))
+	drain(t, m, m.update(tea.MouseClickMsg{X: closeX, Y: layout.OpenStart + render.SidebarSessionRows, Button: tea.MouseLeft}))
 	var ref proto.SessionRef
 	for {
 		f := req(t, d)
@@ -322,7 +323,7 @@ func TestAssistantStatsFrozenAfterRun(t *testing.T) {
 	if tb.assistantStats["block"] != "↓6 · 3s" {
 		t.Fatalf("%+v", tb.assistantStats)
 	}
-	mustContain(t, m, "↓6 · 3s", "✓ 1 turns")
+	mustContain(t, m, "↓6 · 3s", "✓ 1 turn")
 }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }

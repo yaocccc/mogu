@@ -30,5 +30,5 @@ export function useWorkerFold(p: { item: Item; tab: Tab | null; session: string;
       if (first !== undefined) choices.delete(first)
     }
   }
-  return { open, toggle }
+  return { open, toggle, automatic: computed(() => !choices.has(key.value)) }
 }

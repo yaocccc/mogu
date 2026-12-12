@@ -5,7 +5,7 @@
 // conversation only) with Take back.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
 
@@ -73,11 +73,16 @@ test('completion, model panel, steering and stopping', async () => {
   for (let i = 0; i < 20; i++) await input.press('ArrowRight')
   await input.fill('')
 
-  // /model opens the panel; thinking and model apply to the running session.
+  // Selecting in the routed picker stages a model/effort; it is not a native send.
+  const nativeSettings = async () => (await readFile(join(process.env.MOGU_E2E, 'wire.jsonl'), 'utf8'))
+    .trimEnd().split('\n').map(line => JSON.parse(line)).filter(r => r.kind === 'settings_at_prompt')
+  const initial = await nativeSettings()
   await input.fill('/model')
   await input.press('Enter')
   await page.getByTestId('model-panel').waitFor()
   await page.locator('[data-model="fixture-second"]').waitFor({ timeout: 5000 })
+  assert.equal(await page.getByTestId('backend-filters').count(), 0, 'single backend needs no filter')
+  assert.equal(await page.locator('[role="option"][aria-selected="true"]').getAttribute('data-model'), 'fixture-model')
   await page.locator('[data-level="high"]').click()
   await page.waitForFunction(() => document.querySelector('[data-testid="thinking-button"]')?.textContent?.trim() === 'high', null, { timeout: 10000 })
   await page.waitForFunction(() => document.querySelector('[data-level="high"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 })
@@ -86,6 +91,13 @@ test('completion, model panel, steering and stopping', async () => {
   await page.locator('[data-model="fixture-second"]').click()
   await page.getByTestId('model-panel').waitFor({ state: 'hidden' })
   await modelIs(page, 'fixture-second', 'high')
+  assert.deepEqual(await nativeSettings(), initial, 'selection executed a prompt')
+  await send(page, 'check the staged model and effort')
+  await page.getByText('Fixture prompt completed', { exact: true }).nth(1).waitFor({ timeout: 10000 })
+  const settings = (await nativeSettings()).slice(initial.length)
+  assert.equal(settings.length, 1)
+  assert.equal(settings[0].model, 'fixture-second')
+  assert.equal(settings[0].thinking, 'high')
 
   // Keyboard: Enter applies the highlighted model and closes the panel.
   await footer(page).click()
@@ -254,6 +266,33 @@ test('controls in the box, the environment under it, metrics above it, at every 
   assert.deepEqual(phone.errors, [])
   await phone.context.close()
   console.log('screenshots', ...shots)
+})
+
+test('a routed draft shows the selected thinking and Fastmode multipliers', async () => {
+  const context = await browser.newContext({ viewport: { width: 960, height: 720 }, colorScheme: 'light' })
+  try {
+    // The normal fixture has no openai-codex catalog entry. Supply only the
+    // two discovery replies; no selection, setting or prompt is sent upstream.
+    await context.routeWebSocket(/\/ws/, ws => {
+      const upstream = ws.connectToServer()
+      ws.onMessage(m => {
+        const f = JSON.parse(String(m))
+        if (f.method === 'fast.get') ws.send(JSON.stringify({ id: f.id, result: { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] } }))
+        else if (f.method === 'models.preview') ws.send(JSON.stringify({ id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }))
+        else upstream.send(m)
+      })
+      upstream.onMessage(m => ws.send(m))
+    })
+    const page = await context.newPage()
+    await pairPage(page, server.base)
+    await page.getByTestId('model-fast').filter({ hasText: 'x2.5' }).waitFor()
+    await footer(page).click()
+    const fast = page.getByTestId('fastmode').locator('[aria-pressed="true"]')
+    assert.equal((await fast.textContent()).trim(), 'fast x2.5')
+    assert.equal(await page.locator('[data-level="medium"]').getAttribute('aria-pressed'), 'true')
+    assert.equal(await page.getByTestId('backend-filters').count(), 0)
+    await shot(page, 'route-single-fast')
+  } finally { await context.close() }
 })
 
 test('a read-only session: controls are off, the reason is shown', async () => {

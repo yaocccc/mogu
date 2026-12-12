@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -57,6 +58,12 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 	s.mu.Lock()
 	h := s.handles[v.Session]
 	s.mu.Unlock()
+	if h != nil {
+		if err := s.handleAccess(p, h, f.Method); err != nil {
+			p.reply(f.ID, nil, err)
+			return
+		}
+	}
 	if h == nil || !h.post(func() { h.fork(p, f.ID, selected) }) {
 		p.reply(f.ID, nil, problem(proto.CodeNotFound, "unknown session"))
 	}
@@ -74,6 +81,10 @@ func lastUser(items []session.Item) string {
 }
 
 func (h *handle) fork(p *peer, id uint64, selected string) {
+	if !p.routes.Load() && h.legacyRestricted() {
+		p.reply(id, nil, logicalUnavailable("logical_session_required"))
+		return
+	}
 	switch {
 	case h.phase == proto.PhaseStarting:
 		// Fork from the branch Pi reports once it runs (or the file if it
@@ -119,7 +130,7 @@ func (h *handle) fork(p *peer, id uint64, selected string) {
 		ctx, cancel := context.WithTimeout(h.s.ctx, forkTimeout)
 		defer cancel()
 		if r.client != nil {
-			r.entries, r.err = r.client.Call(ctx, map[string]any{"type": "get_entries"})
+			r.entries, r.err = pirpc.Entries(ctx, r.client)
 		} else {
 			r.entries, r.err = h.s.readLeased(agentDir, r.file)
 		}
@@ -187,6 +198,10 @@ func (r *forkRequest) prepare() {
 
 // forkPrepared runs on the actor with the prepared plan.
 func (h *handle) forkPrepared(r *forkRequest) {
+	if !r.p.routes.Load() && h.legacyRestricted() {
+		r.p.reply(r.id, nil, logicalUnavailable("logical_session_required"))
+		return
+	}
 	if r.err != nil {
 		r.p.reply(r.id, nil, r.err)
 		return

@@ -5,6 +5,7 @@ import { Codes, ForkReasons, Methods } from '@/protocol/types'
 import type { Item, SessionForkParams, SessionForked } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
+import { bindingKey } from '@/stores/routes'
 import { getTab, isBusy, openSession, tabMeta, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -65,6 +66,7 @@ export function failureText(e: unknown): ['warning' | 'error', string] {
 /** canFork: why the session cannot fork now ('' when it can). */
 export function cannotFork(tab: Tab | null | undefined): string {
   if (!tab || !tab.session) return t('A draft cannot be forked; send a message to create the session first', '草稿无法分叉，请先发送消息创建会话')
+  if (tab.snapshot?.items.some(i => i.segmentId)) return t('Cannot fork a segmented native history', '不能分叉分段原生历史')
   if (!tab.file && !tabMeta(tab)?.file) return t('This session is not saved yet and cannot be forked', '当前会话尚未保存，无法创建分支')
   return ''
 }
@@ -109,17 +111,18 @@ export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = real
   }
   const id = tab.id
   const session = tab.session
+  const binding = bindingKey(tab)
   forking[id] = true
   try {
     const v = await deps.call(Methods.SessionFork, { session, entry })
     const owner = getTab(id)
-    if (!owner || owner.session !== session || !v.file) return v
+    if (!owner || owner.session !== session || bindingKey(owner) !== binding || !v.file) return v
     if (v.turn > 0) deps.notify('success', t('Forked from turn ' + v.turn, '已从第 ' + v.turn + ' 轮创建分支'))
     deps.open({ file: v.file, cwd: v.cwd || owner.cwd })
     return v
   } catch (e) {
     const owner = getTab(id)
-    if (owner && owner.session === session) {
+    if (owner && owner.session === session && bindingKey(owner) === binding) {
       const [level, text] = failureText(e)
       deps.notify(level, text)
     }

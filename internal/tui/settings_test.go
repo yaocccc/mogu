@@ -102,16 +102,28 @@ func TestSettingMenuSidebarAndBack(t *testing.T) {
 		t.Fatalf("row %+v", o)
 	}
 
-	// Theme: Esc restores the theme and returns too.
-	original := m.opts.ThemeName
+	// Theme: moving previews the palette on the whole client; Esc restores it and returns.
+	original, accent := m.opts.ThemeName, m.opts.Theme.Accent
 	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown))
-	if m.top().tag != "setting" || m.top().title != "设置 / 主题" || m.opts.ThemeName != original {
-		t.Fatal("theme preview not opened")
+	if m.top().tag != "setting" || m.top().title != "设置 / 主题" || m.opts.ThemeName == original || m.opts.Theme.Accent == accent {
+		t.Fatal("theme preview not applied to the client")
+	}
+	if config.ThemeName() == m.opts.ThemeName {
+		t.Fatal("preview saved the theme")
 	}
 	press(t, m, key(tea.KeyEscape))
 	if m.opts.ThemeName != original || m.findPopup("setting") == nil || len(m.modals) != 1 {
 		t.Fatal("theme esc did not restore and return")
 	}
+	// Leaving the page any other way restores the theme too.
+	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
+	m.modals = nil
+	m.update(nil)
+	if m.opts.ThemeName != original || m.themePreview != nil {
+		t.Fatal("a dropped theme page left its preview")
+	}
+	typeText(t, m, "/setting")
+	press(t, m, key(tea.KeyEnter))
 	press(t, m, key(tea.KeyEscape))
 	if len(m.modals) != 0 {
 		t.Fatal("settings not closed")

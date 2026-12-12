@@ -15,7 +15,7 @@ const TYPES = join(WEB, 'src/protocol/types.ts')
 
 function goSources(): string {
   const view = join(ROOT, 'internal/view')
-  const files = [join(ROOT, 'internal/proto/proto.go'), ...readdirSync(view).filter((f) => f.endsWith('.go') && !f.endsWith('_test.go')).map((f) => join(view, f))]
+  const files = [join(ROOT, 'internal/proto/proto.go'), join(ROOT, 'internal/proto/routes.go'), ...readdirSync(view).filter((f) => f.endsWith('.go') && !f.endsWith('_test.go')).map((f) => join(view, f))]
   return files.map((f) => readFileSync(f, 'utf8')).join('\n')
 }
 
@@ -111,6 +111,11 @@ describe('wire contract with the Go definitions', () => {
 
   it('has every Go constant and JSON field in types.ts', () => {
     expect(missing(go, ts, tables)).toEqual([])
+  })
+
+  it('checks route fields on their own DTO, not a namesake on another DTO', () => {
+    const broken = ts.replace(/(export interface OperationStatus \{[^}]+?)  routeId\?: string/, '$1')
+    expect(missing(go, broken, tables)).toEqual(['OperationStatus.routeId'])
   })
 
   it('protocol version matches', () => {

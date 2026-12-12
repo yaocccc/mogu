@@ -44,7 +44,8 @@ type markdownLayout struct {
 // affect tool rendering and navigation, even when the visible text is unchanged.
 type transcriptItemKey struct {
 	id, role, text, thinking, toolID, toolName, arguments, details string
-	running, failed, hasResult                                     bool
+	toolHint                                                       string
+	toolSummary, running, failed, hasResult                        bool
 	estimatedTokens, messageIndex, imageCount                      int
 	compaction                                                     view.CompactionMetrics
 	hasCompaction                                                  bool
@@ -66,6 +67,7 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 		args, details := it.LayoutJSONKeys(prev.arguments, prev.details)
 		key := transcriptItemKey{
 			id: it.ID, role: it.Role, text: it.Text, thinking: it.Thinking, toolID: it.ToolID, toolName: it.ToolName,
+			toolSummary: it.ToolSummary, toolHint: it.ToolHint,
 			arguments: args, details: details, running: it.Running, failed: it.Error, hasResult: it.HasResult,
 			estimatedTokens: it.EstimatedTokens, messageIndex: it.MessageIndex, imageCount: len(it.Images), hasCompaction: it.Compaction != nil,
 			// Both are local to a bubble: do not flush history when the latest

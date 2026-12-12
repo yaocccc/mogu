@@ -3,15 +3,15 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/worker"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
@@ -27,46 +27,58 @@ import (
 // event revision/epoch was overtaken, is discarded. The actor therefore keeps
 // draining Pi events, so a burst can never stall the response it awaits.
 type handle struct {
-	s                             *Server
-	id, file                      string
-	jobs                          chan func()
-	done                          chan struct{}
-	state                         session.State
-	client                        *rpc.Client
-	batches                       <-chan []rpc.Event
-	phase                         proto.Phase
-	failure, owner                string
-	barrierErr                    error                       // a bridge that wasn't primed before work can't prove deferred work ended
-	selected                      os.FileInfo                 // opened inode, checked again under the writer lease
-	projected                     []session.Item              // immutable native projection underlying snapshot.Items
-	subs                          map[*peer]*transcriptWindow // nil value: legacy full subscription
-	itemSizes                     map[int]int                 // encoded sizes of items measured for window subscribers
-	snapshot                      proto.Snapshot
-	working                       rpc.WorkingState
-	dialogs                       []proto.Dialog
-	statuses                      map[string]string
-	widgets                       []proto.Widget
-	inflight                      int
-	retired, pendingRun, checking bool
-	created                       bool // made by session.new: an empty file is discarded, not left behind
-	settled                       uint64
-	last                          time.Time
-	modified                      int64
-	ops                           sync.WaitGroup
-	lastWrite                     <-chan struct{}
+	routes                                    routeState
+	s                                         *Server
+	id, file                                  string
+	logicalID, parentID, source, availability string
+	logicalOnly                               bool
+	timelineMembers                           []catalog.Member  // immutable for the lifetime of this segmented reader
+	coldMember                                catalog.Member    // immutable native identity for a single fileless reader
+	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
+	jobs                                      chan func()
+	done                                      chan struct{}
+	state                                     session.State
+	client                                    *rpc.Client
+	batches                                   <-chan []rpc.Event
+	phase                                     proto.Phase
+	failure, owner                            string
+	barrierErr                                error // a bridge that wasn't primed before work can't prove deferred work ended
+	hidden, reconciling                       bool
+	selected                                  os.FileInfo                 // opened inode, checked again under the writer lease
+	projected                                 []session.Item              // immutable native projection underlying snapshot.Items
+	subs                                      map[*peer]*transcriptWindow // nil value: legacy full subscription
+	encodedItems                              int
+	sizeRevision                              uint64
+	sizeTracked                               bool
+	itemSizes                                 map[int]int // encoded sizes of items measured for window subscribers
+	snapshot                                  proto.Snapshot
+	working                                   rpc.WorkingState
+	dialogs                                   []proto.Dialog
+	statuses                                  map[string]string
+	widgets                                   []proto.Widget
+	inflight                                  int
+	retired, pendingRun, checking             bool
+	creation                                  *piCreation // actor-owned; pointer publication/removal under s.mu
+	created                                   bool        // made by session.new: an empty file is discarded, not left behind
+	settled                                   uint64
+	last                                      time.Time
+	modified                                  int64
+	ops                                       sync.WaitGroup
+	lastWrite                                 <-chan struct{}
 
-	rev          uint64        // counts applied non-UI events; snapshot queries must not be overtaken
-	startWaiters []func(error) // requests waiting for PhaseStarting to end
-	refreshSeq   uint64        // last started snapshot refresh
-	refreshing   uint64        // sequence of the refresh in flight, zero when none
-	refreshAgain bool          // a refresh was requested or overtaken while one was in flight
-	refreshAfter []refreshWaiter
-	ctxStats     contextStats
-	git          *view.GitStatus
-	gitAsked     uint64 // requestGit sequence
-	gitSeen      uint64 // sequence of the applied git status
-	fast         handleFast
-	transcripts  map[string]*transcriptEntry // Worker recordings by descriptor id (worker_transcript.go)
+	rev           uint64        // counts applied non-UI events; snapshot queries must not be overtaken
+	startWaiters  []func(error) // requests waiting for PhaseStarting to end
+	refreshSeq    uint64        // last started snapshot refresh
+	refreshing    uint64        // sequence of the refresh in flight, zero when none
+	refreshAgain  bool          // a refresh was requested or overtaken while one was in flight
+	refreshAfter  []refreshWaiter
+	ctxStats      contextStats
+	git           *view.GitStatus
+	gitAsked      uint64 // requestGit sequence
+	gitSeen       uint64 // sequence of the applied git status
+	fast          handleFast
+	transcripts   map[string]*transcriptEntry // Worker recordings by descriptor id (worker_transcript.go)
+	workerReports map[string]map[int]string   // live Pi tool -> task index -> recording ID; not restored from history
 }
 
 type refreshWaiter struct {
@@ -132,6 +144,7 @@ func (h *handle) notify(err error) {
 func (h *handle) loop() {
 	defer h.s.wg.Done()
 	defer h.ops.Wait()
+	defer h.endRoutes()
 	defer close(h.done)
 	defer h.finishStart(problem(proto.CodeShuttingDown, "session closed while Pi was starting"))
 	defer func() {
@@ -182,6 +195,14 @@ func (h *handle) loop() {
 			} else {
 				h.apply(batch)
 			}
+		case <-h.routes.terminalRetry:
+			h.retryTerminal()
+		case <-h.routes.acceptedRetry:
+			h.retryAccepted()
+		case <-h.routes.settleRetry:
+			h.probeRouteSettlement()
+		case <-h.routes.piRetry:
+			h.checkPiSettlement()
 		case <-tick:
 			h.expire()
 		}
@@ -192,6 +213,9 @@ func (h *handle) loop() {
 }
 func (h *handle) nextAlarm() time.Time {
 	var at time.Time
+	if h.creation != nil && h.phase == proto.PhaseLive {
+		at = h.creation.nextProbe
+	}
 	for _, d := range h.dialogs {
 		if d.TimeoutMS > 0 {
 			t := time.UnixMilli(d.Created + int64(d.TimeoutMS))
@@ -200,7 +224,7 @@ func (h *handle) nextAlarm() time.Time {
 			}
 		}
 	}
-	if h.idleCandidate() {
+	if h.idleCandidate() || (h.s.cfg.IdleTimeout > 0 && h.neutralIdleCandidate()) {
 		t := h.last.Add(h.s.cfg.IdleTimeout)
 		if at.IsZero() || t.Before(at) {
 			at = t
@@ -224,7 +248,7 @@ func (h *handle) nextAlarm() time.Time {
 // outlives its last subscriber only by ColdGrace (open-to-subscribe gap,
 // reconnects); later requests get not_found and clients re-open by file.
 func (h *handle) coldCandidate() bool {
-	return h.client == nil && !running(h.phase) && len(h.subs) == 0 && len(h.startWaiters) == 0
+	return len(h.routes.terminalDebt) == 0 && h.routes.acceptedDebt == nil && h.routes.writer == nil && h.routes.sending == nil && len(h.routes.queue)+len(h.routes.turns) == 0 && h.client == nil && !running(h.phase) && len(h.subs) == 0 && len(h.startWaiters) == 0
 }
 
 // saved reports whether the session file exists on disk.
@@ -238,6 +262,13 @@ func (h *handle) saved() bool {
 // idleness is confirmed; a busy one keeps running and the idle timeout
 // reclaims it after it settles. A dropped connection never gets here.
 func (h *handle) lastLeft() {
+	if len(h.routes.terminalDebt) > 0 || h.routes.acceptedDebt != nil || h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0 {
+		return
+	}
+	if h.routes.writer != nil {
+		h.confirmNeutralIdle()
+		return
+	}
 	switch {
 	case h.coldCandidate():
 		h.retire("")
@@ -279,70 +310,75 @@ func (h *handle) discardEmpty() bool {
 	if errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	if err != nil || !st.Mode().IsRegular() || st.Size() > emptySessionLimit || hasConversation(h.file) {
+	if err != nil || h.selected == nil || !os.SameFile(st, h.selected) || !singleNativeLink(st) || !st.Mode().IsRegular() || st.Size() > emptySessionLimit || pirpc.HasConversation(h.file) || !h.removeEmptyFile(st) {
 		return false
 	}
-	if st.Size() == 0 {
-		// Pi never initialized it; it has no native id to check.
-		if h.selected != nil && os.SameFile(st, h.selected) && os.Remove(h.file) == nil {
-			h.s.changed()
-			return true
-		}
+	h.emptyRemoved()
+	return true
+}
+
+// Recheck under the lease: a delayed-header writer may have appended a
+// turn between the initial emptiness probe and acquisition.
+func (h *handle) removeEmptyFile(observed os.FileInfo) bool {
+	if _, err := h.s.sessionPath(h.file, false); err != nil {
 		return false
 	}
-	identity, err := session.CaptureMutationIdentity(h.file)
-	if err == nil {
-		identity, err = h.selectedIdentity(identity)
-	}
-	if err == nil {
-		err = h.s.mutateFile(h.file, h.state.ID, identity, false, "")
-	}
+	lease, err := rpc.AcquireSession(h.s.cfg.AgentDir, h.file)
 	if err != nil {
 		return false
 	}
+	defer func() {
+		if err := leaseClose(lease); err != nil && !lease.Released() {
+			h.s.retryLease(lease)
+		}
+	}()
+	st, err := os.Lstat(h.file)
+	if err != nil || !st.Mode().IsRegular() || st.Size() != observed.Size() || !singleNativeLink(st) || !os.SameFile(st, observed) {
+		return false
+	}
+	if st.Size() == 0 {
+		return os.Remove(h.file) == nil
+	}
+	if h.state.ID == "" || pirpc.HasConversation(h.file) {
+		return false
+	}
+	m, err := session.InspectSelectedMutationFile(h.file, h.state.ID, session.SelectedMutationIdentity(h.file, st))
+	return err == nil && m.Delete() == nil
+}
+
+func (h *handle) emptyRemoved() {
+	if c := h.creation; c != nil {
+		// Shutdown cancels the server context before actors clean up. The
+		// private index remains open until all actors have joined.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(h.s.ctx), time.Second)
+		err := h.s.index.DiscardEmptyCreate(ctx, c.op)
+		cancel()
+		if err != nil {
+			h.s.mu.Lock()
+			h.s.cleanupErr = errors.Join(h.s.cleanupErr, err)
+			h.s.mu.Unlock()
+		}
+	}
 	h.s.changed()
-	return true
 }
 
 // A header plus settings entries is small; anything larger is kept untouched.
 const emptySessionLimit = 256 << 10
 
-// hasConversation reports whether a session log holds a user or assistant
-// message (Pi's own rule for when a session is worth a file). Unreadable or
-// malformed content counts as a conversation, so it is never removed.
-func hasConversation(path string) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return true
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var e struct {
-			Type    string
-			Message *struct{ Role string }
-		}
-		if json.Unmarshal([]byte(line), &e) != nil || e.Type == "" {
-			return true
-		}
-		if e.Type == "message" {
-			if e.Message == nil || e.Message.Role == "user" || e.Message.Role == "assistant" {
-				return true
-			}
-		}
-	}
-	return false
-}
 func (h *handle) busy() bool {
-	return h.pendingRun || h.state.Busy || h.state.Compacting || len(h.state.Steering)+len(h.state.FollowUp)+len(h.dialogs)+len(h.fast.waiters)+h.inflight > 0
+	return len(h.routes.dialogs) != 0 || h.pendingRun || h.state.Busy || h.state.Compacting || len(h.state.Steering)+len(h.state.FollowUp)+len(h.dialogs)+len(h.fast.waiters)+h.inflight > 0
 }
 func (h *handle) idleCandidate() bool {
-	return h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && !h.checking
+	return len(h.routes.terminalDebt) == 0 && h.routes.acceptedDebt == nil && h.routes.writer == nil && h.routes.sending == nil && len(h.routes.turns)+len(h.routes.queue) == 0 && h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && !h.checking
 }
 func (h *handle) expire() {
 	now := time.Now()
+	h.pollCreation(now)
+	if h.neutralIdleCandidate() && h.s.cfg.IdleTimeout > 0 && now.Sub(h.last) >= h.s.cfg.IdleTimeout {
+		h.confirmNeutralIdle()
+	}
 	h.pruneTranscripts(now)
+	h.expireRouteDialogs(now)
 	n := len(h.dialogs)
 	h.dialogs = slices.DeleteFunc(h.dialogs, func(d proto.Dialog) bool { return d.TimeoutMS > 0 && d.Created+int64(d.TimeoutMS) <= now.UnixMilli() })
 	if n != len(h.dialogs) {
@@ -378,49 +414,10 @@ func (h *handle) expire() {
 		})
 	})
 }
-func bridgeIdle(ctx context.Context, c *rpc.Client) (bool, error) {
-	raw, err := c.CallExtension(ctx, "session.activity", nil)
-	if err == nil {
-		var v struct {
-			Version int
-			Idle    *bool
-			Reasons []string
-		}
-		if json.Unmarshal(raw, &v) != nil || v.Version != 1 || v.Idle == nil || v.Reasons == nil || len(v.Reasons) > 64 || *v.Idle != (len(v.Reasons) == 0) {
-			return false, errors.New("invalid activity response")
-		}
-		for _, r := range v.Reasons {
-			if strings.TrimSpace(r) == "" || len(r) > 2048 {
-				return false, errors.New("invalid activity reason")
-			}
-		}
-		return *v.Idle, nil
-	}
-	return false, err
-}
-func bridgeAbsent(err error) bool {
-	var remote *rpc.ExtensionError
-	return !errors.As(err, &remote) && errors.Is(err, rpc.ErrExtensionUnavailable)
-}
 func (h *handle) confirmIdle(c *rpc.Client) (bool, error) {
 	ctx, cancel := context.WithTimeout(h.s.ctx, 10*time.Second)
 	defer cancel()
-	ok, err := bridgeIdle(ctx, c)
-	if !bridgeAbsent(err) {
-		return ok, err
-	}
-	raw, err := c.Call(ctx, map[string]any{"type": "get_state"})
-	if err != nil {
-		return false, err
-	}
-	var v struct {
-		IsStreaming, IsCompacting *bool
-		PendingMessageCount       *int
-	}
-	if json.Unmarshal(raw, &v) != nil || v.IsStreaming == nil || v.IsCompacting == nil || v.PendingMessageCount == nil || *v.PendingMessageCount < 0 {
-		return false, errors.New("native idle state unconfirmed")
-	}
-	return !*v.IsStreaming && !*v.IsCompacting && *v.PendingMessageCount == 0, nil
+	return pirpc.ConfirmIdle(ctx, c)
 }
 
 // Native responses and event batches have independent delivery paths. Apply
@@ -444,8 +441,15 @@ func (h *handle) drainBeforeStop() bool {
 	return false
 }
 func (h *handle) retire(why string) {
-	if h.retired {
+	if h.retired || len(h.routes.terminalDebt) != 0 || h.routes.checkpoint != nil && h.routes.writer != nil {
 		return
+	}
+	if d := h.routes.acceptedDebt; d != nil {
+		d.lost = true
+		h.retryAccepted()
+		if h.routes.acceptedDebt != nil || len(h.routes.terminalDebt) > 0 {
+			return
+		}
 	}
 	h.discardEmpty()
 	h.transcripts = nil
@@ -454,6 +458,10 @@ func (h *handle) retire(why string) {
 	h.retired = true
 }
 func (h *handle) resetLive() {
+	h.clearPiSettlement()
+	if h.routes.selected != "" {
+		_ = h.interruptRouteOperations()
+	}
 	// Late results of the old client are ignored by their client check. Release
 	// commands awaiting its refresh now: their acknowledgements are settled.
 	h.refreshing, h.refreshAgain = 0, false
@@ -463,6 +471,7 @@ func (h *handle) resetLive() {
 	h.batches = nil
 	h.lastWrite = nil
 	h.transcripts = nil // recordings are read through this Pi only
+	h.workerReports = nil
 	h.barrierErr = nil
 	h.dialogs = nil
 	h.statuses = nil
@@ -479,6 +488,7 @@ func (h *handle) resetLive() {
 }
 func (h *handle) stop() error {
 	if h.client == nil {
+		h.reconcilePiTail()
 		return nil
 	}
 	h.phase = proto.PhaseStopping
@@ -495,6 +505,7 @@ func (h *handle) stop() error {
 		h.failure = ""
 	}
 	h.publish()
+	h.reconcilePiTail()
 	return err
 }
 func (h *handle) closeWriter() error {
@@ -502,11 +513,14 @@ func (h *handle) closeWriter() error {
 	if !h.client.CleanupPending() {
 		h.client = nil
 	}
+	h.refreshClosedFile()
+	return err
+}
+func (h *handle) refreshClosedFile() {
 	// Bind subsequent starts to the same append-only history after Pi flushes.
 	if st, e := os.Lstat(h.file); e == nil && h.selected != nil && os.SameFile(st, h.selected) && st.Size() >= h.selected.Size() {
 		h.selected = st
 	}
-	return err
 }
 func (h *handle) failed(err error) {
 	if h.client != nil {
@@ -518,4 +532,5 @@ func (h *handle) failed(err error) {
 	h.publish()
 	h.notify(err)
 	h.finishStart(err)
+	h.reconcilePiTail()
 }

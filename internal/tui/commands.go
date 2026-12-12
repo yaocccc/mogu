@@ -28,7 +28,7 @@ func (s text) in(l i18n.Language) string { return l.Text(s.en, s.zh) }
 func (m *Model) say(s text) string { return s.in(m.opts.Theme.Language) }
 
 // builtins is filled in init to break the initialization cycle with /help.
-var builtins []command
+var builtins, allBuiltins []command
 
 func init() {
 	builtins = []command{
@@ -42,6 +42,9 @@ func init() {
 		{"thinking", text{"[level]", "[档位]"}, text{"Open the model panel; with an argument, set the thinking level", "打开模型面板；带参数时直接设置思考档位"}, func(m *Model, arg string) tea.Cmd {
 			if arg == "" {
 				return m.openFooter(m.cur)
+			}
+			if m.routes {
+				return m.routeLevel(m.cur, arg)
 			}
 			if m.cur.offline() {
 				return m.offlineThinking(m.cur, arg)
@@ -70,10 +73,24 @@ func init() {
 		{"hotkeys", text{}, text{"Same as /help", "同 /help"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"quit", text{}, text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}, func(m *Model, _ string) tea.Cmd { return m.quit() }},
 	}
+	allBuiltins = append(builtins[:len(builtins):len(builtins)], []command{
+		{"fast", text{"[on|off]", "[on|off]"}, text{"Toggle Codex fast speed", "切换 Codex 快速档"}, func(m *Model, arg string) tea.Cmd { return m.speedCommand("fast", arg) }},
+		{"ultrafast", text{"[on|off]", "[on|off]"}, text{"Toggle Codex ultrafast speed", "切换 Codex 超快速档"}, func(m *Model, arg string) tea.Cmd { return m.speedCommand("ultrafast", arg) }},
+		{"recover-input", text{"[ID]", "[ID]"}, text{"Retrieve uncertain input without sending", "取回结果未知的输入，不发送"}, func(m *Model, arg string) tea.Cmd { return m.recoverInput(arg) }},
+		{"cancel-next", text{"[ID]", "[ID]"}, text{"Cancel a queued input", "撤回排队输入"}, func(m *Model, arg string) tea.Cmd { return m.routeCommand(m.cur, "cancel-next", arg) }},
+		{"ack-operation", text{"ID", "ID"}, text{"Acknowledge uncertainty without resending", "确认已知悉不确定结果（不重发）"}, func(m *Model, arg string) tea.Cmd { return m.routeCommand(m.cur, "ack-operation", arg) }},
+	}...)
 }
 
+func routeOnlyCommand(name string) bool {
+	switch name {
+	case "fast", "ultrafast", "cancel-next", "ack-operation":
+		return true
+	}
+	return false
+}
 func findBuiltin(name string) (command, bool) {
-	for _, c := range builtins {
+	for _, c := range allBuiltins {
 		if c.name == name {
 			return c, true
 		}
@@ -88,8 +105,13 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 	}
 	name, arg, _ := strings.Cut(strings.TrimPrefix(text, "/"), " ")
 	c, ok := findBuiltin(name)
-	if !ok {
+	if !ok || !m.routes && routeOnlyCommand(name) {
 		return nil, false
+	}
+	if name == "fast" || name == "ultrafast" {
+		if r, _ := m.selectedRoute(m.cur); r.RouteID != "" && r.Provider != "codex" && len(r.Speeds) == 0 {
+			return nil, false
+		}
 	}
 	// The command text is not a draft: clear it first, so a command that
 	// looks at the input (/close asks before discarding one) sees it empty.
@@ -102,7 +124,12 @@ func (m *Model) abort() tea.Cmd {
 	if !m.requireSession() {
 		return nil
 	}
-	return m.call(request{method: proto.MethodSessionAbort, session: m.sid()}, proto.SessionRef{Session: m.sid()})
+	p := proto.SessionRef{Session: m.sid()}
+	if m.routes {
+		p.BindingEpoch = m.cur.stopEpoch()
+		p.Operation = m.cur.runningOperation()
+	}
+	return m.call(request{method: proto.MethodSessionAbort, session: p.Session}, p)
 }
 
 // sidebarCommand saves the position chosen in Settings.

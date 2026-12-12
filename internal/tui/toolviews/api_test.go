@@ -43,12 +43,10 @@ func TestNewInstallsCardsAndDetails(t *testing.T) {
 	doc := render.Transcript([]view.Item{item}, apiTheme(), render.Options{Tools: tools, Width: 110, ExpandTools: true})
 	text := ansi.Strip(doc.FullText())
 	for _, want := range []string{
-		"worker · 2 tasks · running · batch-7f3a",
-		"scout · deep · 4 turns · ↑125k ↓3k · 1m14s",
-		"executor · normal · 2 turns · ↑51k ↓900 · 12s",
-		"Inspect the parser", "Fix the lexer",
-		"Activity", "read parser.go", "bash go test ./parser", "(running…)",
-		"LEXER_FIXED_CONCLUSION",
+		"worker · 1 scout, 1 executor · running",
+		// Titles on the left, runtime right-aligned in one column.
+		"⋯ Inspect the parser  deep · 4 turns · ↑125k ↓3k · 1m14s │",
+		"✓ Fix the lexer       normal · 2 turns · ↑51k ↓900 · 12s │",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in\n%s", want, text)
@@ -69,7 +67,7 @@ func TestNewInstallsCardsAndDetails(t *testing.T) {
 	}
 	// Without the provider the same item is a generic tool card.
 	plain := ansi.Strip(render.Transcript([]view.Item{item}, apiTheme(), render.Options{Width: 110, ExpandTools: true}).FullText())
-	if strings.Contains(plain, "2 tasks") {
+	if strings.Contains(plain, "1 scout, 1 executor") {
 		t.Fatal("worker card rendered without the provider")
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -26,7 +25,7 @@ func run(args []string, out, stderr io.Writer) error {
 	var address, token string
 	var opts tui.Options
 	var check, version bool
-	f.StringVar(&address, "url", "", "daemon WebSocket URL (MOGU_URL or local discovery)")
+	f.StringVar(&address, "url", "", "daemon WebSocket URL (MOGU_URL or, interactively, the last connected daemon; otherwise local discovery)")
 	f.StringVar(&token, "token", "", "daemon access token (prefer MOGU_TOKEN)")
 	f.StringVar(&opts.Cwd, "cwd", "", "project directory on the daemon host")
 	f.StringVar(&opts.File, "session", "", "open this session on the daemon host")
@@ -69,13 +68,6 @@ func run(args []string, out, stderr io.Writer) error {
 		}
 		return c, info, nil
 	}
-	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
-		target, err := resolveTarget(address, token)
-		if err != nil {
-			return nil, proto.DaemonInfo{}, err
-		}
-		return connectTarget(ctx, target)
-	}
 	// opts.Connect builds the dialer of a daemon chosen in the TUI's daemon
 	// menu: this machine's daemon by local discovery (never MOGU_URL), or a
 	// remote address with its paired device credential.
@@ -105,9 +97,10 @@ func run(args []string, out, stderr io.Writer) error {
 	opts.WorkDir, _ = os.Getwd()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	connect, done := context.WithTimeout(ctx, 8*time.Second)
-	c, info, err := dial(connect)
-	done()
+	start, err := connectStartup(ctx, address, token, check, opts.File != "" || opts.Continue, lang, connectTarget)
+	if err != nil && start.notice != "" {
+		return fmt.Errorf("%s: %w", start.notice, err)
+	}
 	if errors.Is(err, endpoint.ErrNotRunning) {
 		return errors.New(lang.Text("daemon is not running; start mogud in another terminal first",
 			"daemon 未运行，请先在另一个终端启动 mogud"))
@@ -116,13 +109,14 @@ func run(args []string, out, stderr io.Writer) error {
 		return fmt.Errorf(lang.Text("cannot connect to the daemon; check that mogud is running and the address and token are correct: %w",
 			"无法连接 daemon，请确认 mogud 正在运行且地址和 token 正确：%w"), err)
 	}
+	c, info := start.c, start.info
 	defer c.Close()
-	opts.DaemonLocal = address == "" && os.Getenv(proto.EnvURL) == ""
+	opts.DaemonLocal = start.local
 	if check {
 		return json.NewEncoder(out).Encode(info)
 	}
 	if opts.Cwd == "" {
-		if address == "" && os.Getenv(proto.EnvURL) == "" {
+		if opts.DaemonLocal {
 			opts.Cwd, err = os.Getwd()
 			if err != nil {
 				return err
@@ -164,7 +158,19 @@ func run(args []string, out, stderr io.Writer) error {
 		}
 		opts.Notice = notice
 	}
-	m := tui.New(ctx, c, info, dial, opts)
+	notice := start.notice
+	if notice == "" {
+		if err := config.SaveLastDaemon(c.URL(), opts.DaemonLocal); err != nil {
+			notice = lang.Text("Could not remember this daemon", "无法记住此 daemon")
+		}
+	}
+	if notice != "" {
+		if opts.Notice != "" {
+			notice += " · " + opts.Notice
+		}
+		opts.Notice = notice
+	}
+	m := tui.New(ctx, c, info, start.dial, opts)
 	// However the program ends, never leave the terminal with a hand pointer.
 	defer fmt.Fprint(out, ansi.SetPointerShape("default"))
 	_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithOutput(out)).Run()

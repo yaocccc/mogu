@@ -6,9 +6,11 @@ import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
+import { bindingKey, preferredThinking, routed, routeLabel as oneLine } from '@/stores/routes'
+import RoutePanel from './RoutePanel.vue'
 import ModelPanel from './ModelPanel.vue'
 import { fastRow, fastSuffix, isOnline, shownSettings } from './models'
-import { closePanel, composer, loadPreview, openPanel, previewKey } from './state'
+import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey, selectedModelRoute } from './state'
 
 /**
  * The model controls inside the input box: the model (with its Fastmode
@@ -22,18 +24,48 @@ const online = computed(() => isOnline(props.tab, meta.value?.phase))
 const preview = computed(() => composer.previews[previewKey(props.tab)] ?? null)
 
 watch(
-  () => [props.tab?.id, previewKey(props.tab), online.value, connection.generation, connection.state] as const,
+  () => [props.tab?.id, previewKey(props.tab), online.value, bindingKey(props.tab), routed(), connection.generation, connection.state] as const,
   () => {
-    if (props.tab && !online.value && connection.state === 'open' && !meta.value?.model?.id) void loadPreview(props.tab)
+    if (props.tab && connection.state === 'open' && (routed() || (!online.value && !meta.value?.model?.id))) void loadPreview(props.tab)
   },
   { immediate: true },
 )
 
 const shown = computed(() => shownSettings(meta.value, preview.value, props.tab?.staged))
-const fast = computed(() => fastRow(shown.value.model, daemon.fast, online.value, meta.value?.fast))
-const modelId = computed(() => shown.value.model?.id ?? '')
-const multiplier = computed(() => (fast.value ? fastSuffix(fast.value.value) : ''))
-const thinking = computed(() => (modelId.value ? shown.value.thinking : ''))
+const fast = computed(() => routed()
+  ? nativeSpeedRow(props.tab) ?? fastRow(selected.value, daemon.fast, false, undefined)
+  : fastRow(shown.value.model, daemon.fast, online.value, meta.value?.fast))
+const routes = computed(() => preview.value?.routes ?? [])
+const selected = computed(() => selectedModelRoute(props.tab))
+const switched = computed(() => !!meta.value?.activeRoute && !!meta.value.selectedRoute &&
+  meta.value.activeRoute !== meta.value.selectedRoute)
+const currentLabel = computed(() => {
+  const m = meta.value
+  if (!m?.activeRoute || !m.selectedRoute) return ''
+  const level = oneLine(m.thinking)
+  if (!switched.value) return m.selectedThinking && level !== m.selectedThinking ? level : ''
+  const r = routes.value.find(r => r.routeId === m.activeRoute)
+  return [r ? oneLine(r.backendName) : oneLine(m.source), oneLine(r?.model), level].filter(Boolean).join(' · ')
+})
+const modelId = computed(() => {
+  if (!routed()) return oneLine(shown.value.model?.id)
+  if (selected.value) return oneLine(selected.value.model)
+  return oneLine(meta.value?.model?.id || meta.value?.model?.name)
+})
+const selectedLabel = computed(() => selected.value && new Set(routes.value.map(r => r.backendId)).size > 1 ? oneLine(selected.value.backendName) + ' · ' + modelId.value : modelId.value)
+const multiplier = computed(() => {
+  const row = fast.value
+  if (!row || !fastSuffix(row.value)) return ''
+  return row.chooseNative ? row.value : fastSuffix(row.value)
+})
+const thinking = computed(() => {
+  if (!modelId.value) return ''
+  if (!routed()) return shown.value.thinking
+  if (!props.tab?.session && selected.value) {
+    return props.tab?.staged.thinking || preferredThinking(selected.value)
+  }
+  return meta.value?.selectedThinking ?? (switched.value ? '' : meta.value?.thinking || '')
+})
 const readOnly = computed(() => !!meta.value?.readOnly)
 const open = computed(() => !!props.tab && composer.panelTab === props.tab.id && !readOnly.value)
 
@@ -74,7 +106,8 @@ const control =
           @click="toggle"
         >
           <Icon name="sparkles" :size="13" class="shrink-0" />
-          <span class="min-w-0 truncate font-mono" data-testid="model-name">{{ modelId || t('Select model', '选择模型') }}</span>
+          <span class="min-w-0 truncate font-mono" data-testid="model-name">{{ selectedLabel || t('Select model', '选择模型') }}</span>
+          <span v-if="currentLabel" class="min-w-0 truncate text-caption text-dim" :title="t('Current settings', '当前设置') + ': ' + currentLabel">({{ t('now', '当前') }}: {{ currentLabel }})</span>
           <span v-if="multiplier" class="shrink-0 rounded-control bg-accent-soft px-1 font-mono text-caption text-accent" data-testid="model-fast">{{ multiplier }}</span>
           <Icon v-if="!readOnly" name="chevron-down" :size="11" class="shrink-0 text-dim" />
         </button>
@@ -90,10 +123,11 @@ const control =
           @click="toggle"
         >
           <Icon name="brain" :size="13" class="shrink-0" />
-          <span class="font-mono">{{ thinking }}</span>
+          <span class="font-mono">{{ oneLine(thinking) }}</span>
         </button>
       </div>
     </template>
-    <ModelPanel :tab="tab" @close="closed" />
+    <RoutePanel v-if="routed()" :tab="tab" :routes="routes" :selected="selected" :thinking="thinking" :fast="fast" @close="closed" />
+    <ModelPanel v-else :tab="tab" @close="closed" />
   </Popover>
 </template>

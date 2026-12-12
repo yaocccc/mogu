@@ -48,6 +48,7 @@ func fastSuffix(mode string) string {
 }
 
 type fastState struct {
+	native   bool
 	value    string
 	levels   []string
 	editable bool
@@ -55,12 +56,51 @@ type fastState struct {
 
 // fastRow is the Fastmode setting for the tab's shown model, if any.
 func (m *Model) fastRow(t *tab) (fastState, bool) {
-	model, _ := m.shownSettings(t)
-	if model.Provider != "openai-codex" {
+	useLive := !t.offline()
+	if m.routes {
+		r, _ := m.selectedRoute(t)
+		if len(r.Speeds) > 0 {
+			levels := []string{"auto"}
+			for _, level := range codexFastLevels {
+				if slices.Contains(r.Speeds, level) {
+					levels = append(levels, level)
+				}
+			}
+			value := "auto"
+			if t.speedRoute == r.RouteID && t.speed != "" {
+				value = t.speed
+			}
+			return fastState{native: true, value: value, levels: levels, editable: r.Available && !t.sending}, true
+		}
+		if r.RouteID == "" || r.Provider != "openai-codex" {
+			return fastState{}, false
+		}
+
+		// Fastmode belongs to a Pi instance, not a particular model. While
+		// switching backends the active writer may still be native Codex.
+		meta := t.meta()
+		rows := m.routeRows(t)
+		backend := meta.Source
+		if active, ok := routeByID(rows, meta.ActiveRoute); ok {
+			backend = active.BackendID
+		}
+		useLive = useLive && meta.Phase == proto.PhaseLive && backend == r.BackendID
+		if !useLive {
+			// fast.set targets the primary Pi, never a second Pi instance.
+			if !t.offline() && meta.Fast != "" && backend != "" && backend != r.BackendID {
+				return fastState{}, false
+			}
+			for _, other := range rows {
+				if other.BackendID != r.BackendID && other.Provider == r.Provider {
+					return fastState{}, false
+				}
+			}
+		}
+	} else if model, _ := m.shownSettings(t); model.Provider != "openai-codex" {
 		return fastState{}, false
 	}
 	value, levels := m.fast.Level, m.fast.Levels
-	if !t.offline() {
+	if useLive {
 		// A running Pi reports its own mode; without the extension it has none.
 		value = t.meta().Fast
 		if !slices.Contains(levels, value) {
@@ -80,6 +120,35 @@ func (m *Model) fastRow(t *tab) (fastState, bool) {
 
 func (m *Model) requestFast() tea.Cmd {
 	return m.call(request{method: proto.MethodFastGet}, nil)
+}
+
+func (m *Model) setNativeSpeed(t *tab, level string) tea.Cmd {
+	r, _ := m.selectedRoute(t)
+	if !r.Available || t.sending || len(r.Speeds) == 0 || level != "auto" && !slices.Contains(r.Speeds, level) {
+		m.warn(m.tr("Speed unavailable for this model", "当前模型不支持该速度档位"))
+		return nil
+	}
+	t.speedRoute, t.speed = r.RouteID, level
+	if level == "auto" {
+		t.speed = ""
+	}
+	m.notice(m.tr("Next turns · ", "后续轮次 · ") + level)
+	return nil
+}
+
+func (m *Model) speedCommand(level, arg string) tea.Cmd {
+	switch arg {
+	case "off":
+		level = "normal"
+	case "", "on":
+		if row, ok := m.fastRow(m.cur); ok && row.value == level && arg == "" {
+			level = "normal"
+		}
+	default:
+		m.warn(m.tr("Use on or off", "请使用 on 或 off"))
+		return nil
+	}
+	return m.setNativeSpeed(m.cur, level)
 }
 
 // setFast asks the daemon to change the mode for every client; it starts no Pi.

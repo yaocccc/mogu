@@ -2,15 +2,15 @@
 import { computed } from 'vue'
 import type { ToolCardProps } from '@/ext'
 import { t } from '@/lib/i18n'
-import { compactNumber, oneLine } from '@/lib/format'
+import { compactNumber, countByKind, oneLine, toolPreview } from '@/lib/format'
+import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { Icon, Spinner } from '@/ui'
 import { activitySteps, batchResult, overallStatus, runtimeLine, statusLabel, statusStyle, taskOutcome, workerView, type WorkerTask } from './model'
 import { openTask } from './open'
 import { useWorkerFold } from './fold'
 
 /**
- * A Worker batch. Folded (the default) it is one line: status, task count,
- * batch id. It opens by itself while the batch runs and folds again a few
+ * A Worker batch. Folded (the default) it is one line: the tasks by mode ("2 executor") and the status. It opens by itself while the batch runs and folds again a few
  * seconds after it ends. Unfolded, every task is one line: status, title,
  * what it is doing now (or the first line of its result) and its usage; a
  * row opens the task's own conversation, read-only, in the details pane.
@@ -18,7 +18,10 @@ import { useWorkerFold } from './fold'
  */
 const props = defineProps<ToolCardProps>()
 const view = computed(() => workerView(props.item))
-const overall = computed(() => overallStatus(props.item, view.value))
+const overall = computed(() => {
+  if (props.item.toolSummary) return props.item.error ? 'failed' : props.item.hasResult ? 'completed' : 'unknown'
+  return overallStatus(props.item, view.value)
+})
 const head = computed(() => statusStyle(overall.value))
 const fold = useWorkerFold(props)
 const results = computed(() => {
@@ -78,7 +81,8 @@ function open(task: WorkerTask) {
       <Icon name="cpu" :size="14" class="shrink-0" :class="failed ? 'text-danger' : 'text-muted'" />
       <span class="shrink-0 whitespace-nowrap font-mono font-medium" :class="failed && 'text-danger'">worker</span>
       <span class="min-w-0 flex-1 truncate font-mono text-meta text-muted">
-        <template v-if="view.tasks.length">{{ t(view.tasks.length + ' tasks', view.tasks.length + ' 个任务') }} · </template><span :class="failed && 'font-medium text-danger'">{{ statusLabel(overall) }}</span><template v-if="view.batch"> · {{ view.batch }}</template>
+        <template v-if="item.toolSummary">{{ toolPreview(item) }} · </template>
+        <template v-else-if="view.tasks.length">{{ countByKind(view.tasks.map((x) => oneLine(x.mode))) || t(view.tasks.length + ' tasks', view.tasks.length + ' 个任务') }} · </template><span :class="failed && 'font-medium text-danger'">{{ statusLabel(overall) }}</span>
       </span>
       <span v-if="item.estimatedTokens" class="hidden shrink-0 whitespace-nowrap font-mono text-caption text-dim tabular-nums sm:inline">≈{{ compactNumber(item.estimatedTokens) }}</span>
       <span class="flex w-4 shrink-0 justify-center" :title="statusLabel(overall)">
@@ -87,7 +91,8 @@ function open(task: WorkerTask) {
       </span>
     </button>
 
-    <div v-if="fold.open.value" class="border-t border-line" data-testid="worker-body">
+    <ToolDetailLoad v-if="fold.open.value && item.toolSummary" :item="item" :tab="tab" :automatic="fold.automatic.value" />
+    <div v-else-if="fold.open.value" class="border-t border-line" data-testid="worker-body">
       <p v-for="(e, i) in view.errors" :key="'e' + i" class="truncate px-3 pt-2 text-meta text-danger" :title="e">{{ t('Control error: ', '控制错误：') }}{{ e }}</p>
       <ul class="divide-y divide-line">
         <li v-for="{ task, line, runtime, style } in taskRows" :key="task.position">

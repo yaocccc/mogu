@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ToolCardProps } from '@/ext'
+import { currentTool } from '@/stores/sessionHistory'
+import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { tabBySession } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { copyText } from '@/lib/clipboard'
@@ -16,7 +18,8 @@ import SectionList from './SectionList.vue'
  * raw arguments and details one click away.
  */
 const props = defineProps<ToolCardProps>()
-const cur = computed(() => (props.tab ?? (props.session ? tabBySession(props.session) : null))?.snapshot?.items.find((i) => i.id === props.item.id) ?? props.item)
+const sourceTab = computed(() => props.tab ?? (props.session ? tabBySession(props.session) : null))
+const cur = computed(() => currentTool(sourceTab.value, props.item))
 const sections = computed(() => (DETAIL_PAGES[cur.value.toolName ?? ''] ?? (() => []))(cur.value))
 const raw = ref(false)
 
@@ -27,7 +30,8 @@ async function copy(text: string) {
 </script>
 
 <template>
-  <div class="space-y-4 p-4" data-testid="tool-detail" :data-tool="cur.toolName">
+  <ToolDetailLoad v-if="cur.toolSummary" :item="cur" :tab="sourceTab" />
+  <div v-else class="space-y-4 p-4" data-testid="tool-detail" :data-tool="cur.toolName">
     <div class="flex items-center gap-2 text-meta">
       <span class="rounded-control bg-hover px-1.5 py-0.5 font-mono font-medium">{{ cur.toolName }}</span>
       <span v-if="cur.error" class="flex items-center gap-1 text-danger"><Icon name="alert" :size="12" />{{ t('Failed', '失败') }}</span>
