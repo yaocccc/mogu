@@ -190,7 +190,11 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	if m.routes {
 		t.editor.Area.Placeholder = m.tr("Message…  /command  @file", "输入消息…  /命令  @文件")
 	}
-	t.editor.Resize(max(1, w-4), max(1, min(5, h-6)))
+	var hint []string
+	if text := m.handoffHint(t); text != "" {
+		hint = []string{paint(clip(" "+text, w), m.opts.Theme.Muted)}
+	}
+	t.editor.Resize(max(1, w-4), max(1, min(5, h-6-len(hint))))
 	if h < 8 {
 		// Keep the input reachable when there is no room for chrome.
 		t.editor.Resize(max(1, w), max(1, h-1))
@@ -199,12 +203,13 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		if t.ask != nil {
 			status = m.tr("? Pending question", "? 待答提问")
 		}
-		rows := append([]string{" " + status}, body...)
+		rows := append(hint, " "+status)
+		rows = append(rows, body...)
 		drop := max(0, len(rows)-h)
 		rows = fitRows(rows[drop:], w, h)
 		var cursor *tea.Cursor
 		if c := t.editor.Area.Cursor(); c != nil && m.top() == nil {
-			c.Y += 1 - drop
+			c.Y += len(hint) + 1 - drop
 			if c.Y >= 0 && c.Y < h && c.X < w {
 				cursor = c
 			}
@@ -230,17 +235,19 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		extras = append(extras, paint(clip(" "+label, w), m.opts.Theme.Accent))
 	}
 	comp := m.completionRows(t, w)
-	body := max(1, h-1-frameH-len(extras)-len(comp))
+	aboveHint := editorTop - 1 - len(hint)
+	body := max(1, aboveHint-len(extras)-len(comp))
 	m.lay.bodyTop, m.lay.bodyHeight = 0, body
 	rows := m.transcript(t, w, body)
 	rows = append(rows, extras...)
 	m.lay.pending.y = len(rows) - 1
-	if m.lay.pending.y >= editorTop-1 {
+	if m.lay.pending.y >= aboveHint {
 		m.lay.pending = hitRect{}
 	}
-	m.lay.compY, m.lay.compRows = len(rows), len(comp)
+	m.lay.compY, m.lay.compRows = len(rows), min(len(comp), max(0, aboveHint-len(rows)))
 	rows = append(rows, comp...)
-	rows = fitRows(rows, w, max(0, editorTop-1))
+	rows = fitRows(rows, w, aboveHint)
+	rows = append(rows, hint...)
 	rows = append(rows, m.statusLine(t, w, editorTop-1))
 	rows = append(rows, m.editorFrame(t, w, contentH, editorTop)...)
 	rows = fitRows(rows, w, h)
@@ -457,7 +464,7 @@ func (m *Model) queueLines(t *tab, w int) []string {
 	if m.routes {
 		for _, op := range meta.PendingOperations {
 			op = t.pendingStatus(op)
-			if op.LogicalID != "" && op.LogicalID != t.logicalID {
+			if op.LogicalID != "" && !t.matchesOperation(op) {
 				continue
 			}
 			if op.State != "queued" {
@@ -539,10 +546,10 @@ func (m *Model) extraLines(t *tab, w int) []string {
 		default:
 			state = m.tr("unknown", "未知")
 		}
-		out = append(out, paint(clip(m.tr("Route switch: ", "路由切换：")+state, w), th.Muted))
+		out = append(out, paint(clip(" "+m.tr("Route switch: ", "路由切换：")+state, w), th.Muted))
 	}
 	if m.routes && meta.ActiveRoute != "" && meta.SelectedRoute != "" && (meta.ActiveRoute != meta.SelectedRoute || meta.Thinking != "" && meta.SelectedThinking != "" && meta.Thinking != meta.SelectedThinking) {
-		out = append(out, paint(clip(m.tr("Current: ", "本轮：")+m.routeLabel(t, meta.ActiveRoute)+" "+line(meta.Thinking)+m.tr(" · Next: ", " · 下轮：")+m.routeLabel(t, meta.SelectedRoute)+" "+line(meta.SelectedThinking), w), th.Muted))
+		out = append(out, paint(clip(" "+m.tr("Current: ", "本轮：")+m.routeLabel(t, meta.ActiveRoute)+" "+line(meta.Thinking)+m.tr(" · Next: ", " · 下轮：")+m.routeLabel(t, meta.SelectedRoute)+" "+line(meta.SelectedThinking), w), th.Muted))
 	}
 	return append(out, widgets...)
 }

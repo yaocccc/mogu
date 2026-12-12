@@ -4,7 +4,9 @@ package pi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -47,5 +49,27 @@ func TestMultiBackendPiIdleEvidence(t *testing.T) {
 			}).ConfirmIdle(t.Context())
 			require.That(t, ok == tc.idle && (e != nil) == tc.invalid, ok, e)
 		})
+	}
+}
+
+func TestPiPublicBranchForHandoff(t *testing.T) {
+	f := setup(t)
+	write(t, f.file, hdr(f.k.ID, f.cwd),
+		json.RawMessage(`{"type":"message","id":"u","message":{"role":"user","content":[{"type":"text","text":"question"},{"type":"image","mimeType":"image/png","data":"YWJj"}]}}`),
+		rec("sibling", "u", "different branch"),
+		json.RawMessage(`{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"toolCall","id":"t","name":"worker","arguments":{"prompt":"private"}}]}}`),
+		json.RawMessage(`{"type":"message","id":"t","parentId":"a","message":{"role":"toolResult","toolName":"worker","toolCallId":"t","details":{"tasks":[{"objective":"private"}]},"content":[{"type":"text","text":"private"}]}}`),
+		json.RawMessage(`{"type":"compaction","id":"c","parentId":"t","summary":"private"}`),
+		json.RawMessage(`{"type":"message","id":"answer","parentId":"c","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}`))
+	h, err := f.d.ReadHistory(t.Context(), f.k, driver.Span{})
+	require.NoError(t, err)
+	var public []string
+	for _, r := range h.Records {
+		if ok, _ := f.d.ExportRecord(f.k, r); ok {
+			public = append(public, r.Text)
+		}
+	}
+	if !slices.Equal(public, []string{"question", "answer"}) {
+		t.Fatal("unexpected Pi handoff records", public)
 	}
 }

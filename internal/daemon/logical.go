@@ -453,6 +453,28 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		return err
 	}
 	if len(ms) == 0 {
+		// Pi may acknowledge a prompt before publishing its first JSONL
+		// entry. Only its creator can follow that live reservation.
+		if h := s.recoveryHandle(row.ID); h != nil && h.post(func() {
+			if c := h.creation; c != nil && !c.handoff {
+				p.reply(request, nil, logicalUnavailable("identity_pending"))
+				return
+			} else if c != nil && c.creator != p {
+				if c.creator.ctx.Err() == nil || c.creator.device != p.device {
+					p.reply(request, nil, logicalUnavailable("identity_pending"))
+					return
+				}
+				next := *c
+				next.creator = p
+				s.mu.Lock()
+				h.creation = &next
+				s.mu.Unlock()
+			}
+			h.touch()
+			p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
+		}) {
+			return nil
+		}
 		return logicalUnavailable("identity_pending")
 	}
 	if !slices.ContainsFunc(ms, func(m catalog.Member) bool { return m.Availability != "deleted" }) {

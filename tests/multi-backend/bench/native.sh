@@ -27,9 +27,11 @@ done
 python3 - "$MOGU_E2E" <<'PY'
 import collections,json,pathlib,sqlite3,sys
 root=pathlib.Path(sys.argv[1]); pi,cx=[collections.Counter(json.loads(x)[key] for x in (root/file).read_text().splitlines()) for file,key in [('wire.jsonl','kind'),('codex/fixture-counts.jsonl','action')]]
-assert (pi['settings_at_prompt'], cx['turn/start'], pi['start'], cx['create'],cx['thread/resume'])==(16,15,16,1,14),(pi,cx)
+assert (pi['settings_at_prompt'], cx['turn/start'], pi['start'], cx['create'],cx['thread/resume'])==(16,15,16,15,0),(pi,cx)
 db=sqlite3.connect((root/'state/sessions/index.sqlite').as_uri()+'?mode=ro',uri=True)
-assert db.execute('select count(*) from segments').fetchone()==(31,)
-assert db.execute("select count(*) from transfers where result='verified'").fetchone()==(30,)
-print('31 native sends, 30 verified handoffs, Pi starts=16, Codex create/resume=1/14; sandbox',root)
+assert db.execute('select count(*),count(distinct logical_id) from native_sessions').fetchone()==(31,31)
+for table in ('segments','transfers','turn_targets'):
+    assert db.execute(f'select count(*) from {table}').fetchone()==(0,),table
+assert db.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(30,)
+print('31 native sends in 31 sessions, with 16 Pi starts, 15 Codex creates and zero resumes in', root)
 PY

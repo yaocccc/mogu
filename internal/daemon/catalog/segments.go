@@ -71,10 +71,12 @@ func (s *Store) SegmentScans(ctx context.Context, id string) ([]ScanToken, error
 	return out, rows.Err()
 }
 
-// CurrentMember is selected by the open segment, never member ordering or the
-// next selected route. No open segment returns sql.ErrNoRows.
+// A native session has exactly one reference. Only legacy mixed histories
+// need the old segment ledger to disambiguate the active member.
 func (s *Store) CurrentMember(ctx context.Context, id string) (m Member, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT instance,driver,namespace,native_id,discriminator,availability FROM segments JOIN native_sessions USING(logical_id,native_key) WHERE logical_id=? AND state='open'`, id).Scan(&m.Instance, &m.Key.Kind, &m.Key.Namespace, &m.Key.ID, &m.Key.Discriminator, &m.Availability)
+	err = s.db.QueryRowContext(ctx, `SELECT instance,driver,namespace,native_id,discriminator,availability FROM native_sessions n WHERE n.logical_id=? AND
+	((SELECT count(*) FROM native_sessions WHERE logical_id=n.logical_id)=1 OR
+	EXISTS(SELECT 1 FROM segments g WHERE g.logical_id=n.logical_id AND g.native_key=n.native_key AND g.state='open'))`, id).Scan(&m.Instance, &m.Key.Kind, &m.Key.Namespace, &m.Key.ID, &m.Key.Discriminator, &m.Availability)
 	return
 }
 

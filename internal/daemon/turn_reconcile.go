@@ -25,11 +25,21 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 	if err != nil || (m.Key.Kind != "pi" && m.Key.Kind != "codex") || m.Availability != "available" {
 		return nil
 	}
-	seg, err := s.index.OpenSegment(ctx, id)
-	if err != nil || seg.Key != m.Key {
+	members, err := s.index.Members(ctx, id)
+	if err != nil {
 		return nil
 	}
-	ops, err := s.index.SegmentTurnCandidates(ctx, seg)
+	seg := catalog.Segment{Key: m.Key}
+	var ops []catalog.Operation
+	if len(members) == 1 {
+		ops, err = s.index.TurnCandidates(ctx, id)
+	} else {
+		seg, err = s.index.OpenSegment(ctx, id)
+		if err != nil || seg.Key != m.Key {
+			return nil
+		}
+		ops, err = s.index.SegmentTurnCandidates(ctx, seg)
+	}
 	if err != nil || len(ops) == 0 {
 		return nil
 	}
@@ -135,7 +145,13 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 		if ev.proof.Check() != nil {
 			break
 		}
-		n, err := s.index.ResolveSegmentTurn(ctx, ev.owner, ev.seg, ev.progress, op, out)
+		var n catalog.Operation
+		var err error
+		if ev.seg.ID == "" {
+			n, err = s.index.ResolveTurn(ctx, ev.seg.Key, op, out)
+		} else {
+			n, err = s.index.ResolveSegmentTurn(ctx, ev.owner, ev.seg, ev.progress, op, out)
+		}
 		if err == nil {
 			ev.seg = ev.progress
 			changed = append(changed, n)

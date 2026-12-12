@@ -75,7 +75,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			b := &settlementReader{captureRouteFake: mk("b"), release: make(chan struct{}), stillMissing: tc.missing}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b})
 			require.NoError(t, err)
-			f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
+			f, _ := legacyRecoveryDaemon(t, daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
 			release := sync.OnceFunc(func() { close(b.release) })
 			defer release()
 			w := recoveryPeer(t, f)
@@ -152,7 +152,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 // rich journey without using transcript visibility as an admission barrier.
 func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 	cfg := richJourneyConfig(t, "pi")
-	f, _ := recoveryDaemon(t, cfg)
+	f, _ := legacyRecoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
 	var models proto.ModelsPreviewResult

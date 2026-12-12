@@ -35,6 +35,11 @@ func planFor(t *testing.T, s *Store, id, op string, target driver.NativeKey, sou
 	require.NoError(t, e)
 	_, fresh, e := s.RegisterOperation(ctx, Operation{ID: op, LogicalID: id, Route: l.SelectedRoute, Intent: "next", Version: l.SelectionVersion}, []byte(testInput))
 	require.That(t, e == nil && fresh, fresh, e)
+	// A legacy index has an initial open segment even before a transfer.
+	_, e = s.db.Exec(`INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state)
+		SELECT 'root-'||logical_id,logical_id,0,native_key,'open' FROM native_sessions
+		WHERE logical_id=? AND NOT EXISTS(SELECT 1 FROM segments WHERE logical_id=?) ORDER BY rowid LIMIT 1`, id, id)
+	require.NoError(t, e)
 	gs := segmentList(t, s, id)
 	g := gs[len(gs)-1]
 	return TransferPlan{OperationID: op, Source: g, SourceTail: boundary(source), SourceEnd: end, Target: target, TargetStart: boundary(after), Included: []SeqRange{{g.SeqStart + 1, end}}, Budget: 32768, PrefixBytes: len(testPrefix), PrefixMAC: [32]byte(s.Digest([]byte("prefix\x00" + testPrefix))), InputMAC: [32]byte(s.Digest([]byte("input\x00" + testInput)))}

@@ -48,7 +48,7 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			must(e)
 			reg, e := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Health: driver.Ready, Driver: cd, Capabilities: driver.Capabilities{SetModel: true}}, driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: pd, Capabilities: driver.Capabilities{SetModel: true}})
 			must(e)
-			f, _ := recoveryDaemon(t, daemon.Config{Cwd: root, StateDir: state, AgentDir: agent, Pi: pb, Token: "secret", Backends: reg, NoPlanUsage: true})
+			f, _ := legacyRecoveryDaemon(t, daemon.Config{Cwd: root, StateDir: state, AgentDir: agent, Pi: pb, Token: "secret", Backends: reg, NoPlanUsage: true})
 			w := recoveryPeer(t, f)
 			var pv proto.ModelsPreviewResult
 			w.call("models.preview", map[string]string{"cwd": root}, &pv)

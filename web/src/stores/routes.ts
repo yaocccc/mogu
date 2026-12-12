@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { readJSON, writeJSON } from '@/lib/storage'
+import { readJSON, storageKey, writeJSON } from '@/lib/storage'
 import { prefKey } from './prefs'
 import type { ModelRoute, ModelsPreviewResult, OperationStatus, SessionMeta } from '@/protocol/types'
 import { Methods } from '@/protocol/types'
@@ -15,9 +15,34 @@ import type { Tab } from './sessions'
 // opaque IDs used for RPCs or the original submitted message.
 export const routeLabel = oneLine
 export const routed = () => daemon.info?.features?.includes('modelRoutesV1') === true
+export const nativeHandoff = () => routed() && daemon.info?.features?.includes('nativeHandoff') === true
+
+// Keep the subscribed metadata intact. Only the next submission uses the
+// choice made in this view, even as other clients change the active model.
+export function nextRoute(tab: Tab | null) {
+  const meta = tab?.snapshot?.meta
+  if (tab?.staged.routeId && (!tab.logicalId || nativeHandoff())) return tab.staged
+  return { routeId: meta?.selectedRoute, thinking: meta?.selectedThinking }
+}
+
+export function needsNextTurn(tab: Tab | null) {
+  const meta = tab?.snapshot?.meta
+  const route = nextRoute(tab)
+  return nativeHandoff() && !!meta && !!route.routeId && (route.routeId !== meta.activeRoute ||
+    (route.thinking || '') !== (meta.selectedThinking || ''))
+}
 export const identity = (s: { logicalId?: string; file?: string }) => s.logicalId ? 'logical:' + s.logicalId : s.file || ''
 export function newOperationId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+}
+// localStorage is shared by other open browser tabs. Only the tab which
+// submitted the operation may follow a handoff, including after reload.
+const ownerKey = storageKey('routeOwner')
+export const routeOwner = readJSON<string>(ownerKey, '', 'session') || newOperationId()
+writeJSON(ownerKey, routeOwner, 'session')
+
+export function matchesSession(op: OperationStatus, id: string) {
+  return op.logicalId === id || (!!id && op.targetLogicalId === id)
 }
 export function initialRoute(catalog: ModelsPreviewResult, tab: Pick<Tab, 'staged'>): ModelRoute | undefined {
   const list = catalog.routes ?? []
@@ -54,14 +79,16 @@ export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
   if ((!tab.session && tab.sending) || !routed() || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
   const key = thinking && thinkingKey(route)
   thinking ||= preferredThinking(route)
-  if (!tab.session && !identity(tab)) {
+  const meta = tab.snapshot?.meta
+  if (identity(tab) || tab.session) {
+    if (!tab.session || tab.phase !== 'ready' || !meta || meta.readOnly || !meta.logicalId) return false
+  }
+  if (!tab.session || nativeHandoff()) {
     tab.staged = { routeId: route.routeId, modelId: route.model, provider: route.provider, thinking }
   } else {
-    const meta = tab.snapshot?.meta
-    if (!tab.session || tab.phase !== 'ready' || !meta || meta.readOnly || !meta.logicalId) return false
     try {
       // The authoritative selection still comes from the subscription.
-      await call(Methods.SessionSelectRoute, { session: tab.session, routeId: route.routeId, thinking, expectedSelectionVersion: meta.selectionVersion ?? 0 })
+      await call(Methods.SessionSelectRoute, { session: tab.session, routeId: route.routeId, thinking, expectedSelectionVersion: meta?.selectionVersion ?? 0 })
     } catch(e) {
       toast('error', t('Selection not applied: ', '选择未应用：') + errorMessage(e))
       return false

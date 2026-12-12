@@ -67,56 +67,73 @@ func main() {
 	var enabled proto.ClientFeatures
 	must(p.Call(ctx, "client.enableFeatures", proto.ClientFeatures{Features: both}, &enabled))
 	assert(slices.Contains(enabled.Features, proto.FeatureLogicalSessions) && slices.Contains(enabled.Features, proto.FeatureModelRoutes), "not negotiated")
+	var want []struct {
+		ID, NativeID, Source string
+		Items                []string
+	}
+	b, err := os.ReadFile(r + "/hot.json")
+	must(err)
+	must(json.Unmarshal(b, &want))
+	assert(len(want) == 6, "expected six independent sessions")
 	if os.Args[1] == "receipts" {
 		out := json.NewEncoder(os.Stdout)
-		for _, first := range []string{"cx", "pi"} {
+		for journey, first := range []string{"cx", "pi"} {
+			sessions := want[journey*3 : journey*3+3]
+			current := 0
 			for n := 1; n <= 18; n++ {
 				id := fmt.Sprintf("%s-turn-%d", first, n)
 				var op proto.OperationStatus
 				must(p.Call(ctx, "operations.get", map[string]string{"operationId": id}, &op))
 				assert(op.OperationID == id && op.State == "completed" && op.LogicalID != "" && op.RouteID != "", "missing operation outcome")
+				assert(op.LogicalID == sessions[current].ID, "wrong receipt origin")
+				if n == 11 || n == 16 {
+					current++
+					assert(op.TargetLogicalID == sessions[current].ID, "incorrect receipt destination")
+				} else {
+					assert(op.TargetLogicalID == "", "unexpected redirection")
+				}
 				must(out.Encode(op))
 			}
 		}
 		return
 	}
-	var want []struct{ ID string }
-	b, err := os.ReadFile(r + "/hot.json")
-	must(err)
-	must(json.Unmarshal(b, &want))
 	var rows proto.SessionsListResult
 	must(p.Call(ctx, "sessions.list", proto.SessionsListParams{Cwd: r + "/proj"}, &rows))
-	assert(len(rows.Sessions) == len(want) && len(want) == 2, "members leaked")
-	for _, id := range want {
-		assert(slices.ContainsFunc(rows.Sessions, func(s proto.SessionSummary) bool { return s.LogicalID == id.ID && s.Source == "mixed" && s.File == "" }), "lost mixed ownership")
+	assert(len(rows.Sessions) == len(want), "disabled backend changed the list")
+	piFiles := map[string]string{}
+	for _, saved := range want {
+		i := slices.IndexFunc(rows.Sessions, func(row proto.SessionSummary) bool { return row.LogicalID == saved.ID })
+		assert(i >= 0, "lost session")
+		row := rows.Sessions[i]
+		assert(row.NativeID == saved.NativeID && row.Source == saved.Source && row.ParentLogicalID == "", "native ownership changed")
 		var o proto.SessionOpened
-		must(p.Call(ctx, "session.open", map[string]string{"logicalId": id.ID}, &o))
+		must(p.Call(ctx, "session.open", map[string]string{"logicalId": saved.ID}, &o))
 		var s proto.Snapshot
-		must(p.Call(ctx, "session.subscribe", map[string]string{"session": o.Session.Session}, &s))
-		gap, readable := false, false
-		for _, i := range s.Items {
-			gap = gap || i.HistoryGap != ""
-			readable = readable || (i.Source == "pi" && i.Role == "user" && i.Text != "")
+		assert(o.Session.LogicalID == saved.ID && o.Session.Source == saved.Source, "wrong handle identity")
+		err := p.Call(ctx, "session.subscribe", map[string]string{"session": o.Session.Session}, &s)
+		if saved.Source == "cx" {
+			problem, ok := err.(*proto.Error)
+			assert(row.Availability == "disabled" && o.Session.ReadOnly && row.File == "" && ok && problem.Code == proto.CodeUnavailable && problem.Reason == "disabled", "disabled Codex exposed readable history")
+			continue
 		}
-		assert(gap && readable, "disabled segment not represented as a gap alongside readable Pi")
+		must(err)
+		assert(saved.Source == "pi" && row.Availability == "available" && row.File != "" && len(s.Items) == len(saved.Items), "Pi history missing")
+		for j, item := range s.Items {
+			assert(item.HistoryGap == "" && item.SegmentID == "" && item.Text == saved.Items[j], "Pi history changed")
+		}
+		piFiles[row.File] = o.Session.Session
 	}
 	legacy := dial()
 	defer legacy.Close()
 	var oldRows proto.SessionsListResult
 	must(legacy.Call(ctx, "sessions.list", proto.SessionsListParams{Cwd: r + "/proj"}, &oldRows))
-	assert(len(oldRows.Sessions) == 0, "legacy list revealed mixed members")
-	n := 0
-	must(filepath.WalkDir(os.Getenv("PI_CODING_AGENT_DIR")+"/sessions", func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() && filepath.Ext(path) == ".jsonl" {
-			n++
-			err := legacy.Call(ctx, "session.open", map[string]string{"file": path}, nil)
-			assert(err != nil && strings.Contains(err.Error(), "logical_session_required"), "legacy file alias not rejected for logical ownership")
-		}
-		return nil
-	}))
-	assert(n == 2, "wrong mixed Pi member count")
-	fmt.Println("disabled Codex: both logical IDs retained, missing segments explicit, both Pi file aliases refused")
+	assert(len(piFiles) == 3 && len(oldRows.Sessions) == 3, "wrong number of confirmed Pi files")
+	for _, row := range oldRows.Sessions {
+		assert(piFiles[row.File] != "", "legacy list exposed another backend")
+		var opened proto.SessionOpened
+		must(legacy.Call(ctx, "session.open", map[string]string{"file": row.File}, &opened))
+		assert(opened.Session.Session == piFiles[row.File], "legacy alias did not join the same native session")
+		delete(piFiles, row.File)
+	}
+	fmt.Println("disabled Codex retained three read-only identities and all three Pi histories remained independently readable")
 }

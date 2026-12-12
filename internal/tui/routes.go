@@ -38,6 +38,9 @@ func (m *Model) beginNegotiation() bool {
 	m.negotiating = slices.Contains(m.info.Features, proto.FeatureLogicalSessions)
 	return m.negotiating
 }
+func (m *Model) nativeHandoff() bool {
+	return m.routes && slices.Contains(m.info.Features, proto.FeatureNativeHandoff)
+}
 func (m *Model) negotiate() tea.Cmd {
 	f := []string{proto.FeatureLogicalSessions}
 	if slices.Contains(m.info.Features, proto.FeatureModelRoutes) {
@@ -163,7 +166,7 @@ func (m *Model) rememberThinking(key, level string) {
 func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 	rows := m.routeRows(t)
 	id, level := t.meta().SelectedRoute, t.meta().SelectedThinking
-	if t.session == "" {
+	if t.session == "" && t.logicalID == "" {
 		id, level = t.draftRoute, t.staged.thinking
 		if id == "" && t.staged.model.ID != "" {
 			return proto.ModelRoute{}, level
@@ -349,9 +352,14 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	if !t.ready || t.footer.setting {
 		return nil
 	}
-	if source := t.meta().Source; source != "" && source != r.BackendID {
-		m.notice(m.tr("Next send may share a history excerpt with ", "下次发送可能会把历史节选交给 ") + line(r.BackendID) + m.tr(" · /model to change", " · 使用 /model 更改"))
+	if m.nativeHandoff() {
+		t.localRoute, t.localThinking = id, level
+		if explicit {
+			m.rememberThinking(m.thinkingKey(r), level)
+		}
+		return nil
 	}
+	t.localRoute, t.localThinking = "", ""
 	v := t.meta().SelectionVersion
 	t.footer.setting = true
 	req := request{method: proto.MethodSessionSelectRoute, tab: t.id, session: t.session, action: actFooter}
@@ -360,6 +368,31 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	}
 	return m.call(req, proto.SelectRouteParams{Session: t.session, RouteID: id, Thinking: level, ExpectedSelectionVersion: &v})
 }
+
+// Derive the hint from this tab's next route so it disappears on a switch
+// back or when the tab follows the destination receipt.
+func (m *Model) handoffHint(t *tab) string {
+	if !m.routes || !t.ready || t.session == "" {
+		return ""
+	}
+	meta := t.meta()
+	rows := m.routeRows(t)
+	source := meta.Source
+	if source == "mixed" {
+		active, _ := routeByID(rows, meta.ActiveRoute)
+		source = active.BackendID
+	}
+	next, ok := routeByID(rows, meta.SelectedRoute)
+	if !ok || !next.Available || source == "" || next.BackendID == "" || next.BackendID == source {
+		return ""
+	}
+	target := line(next.BackendID)
+	if !m.nativeHandoff() {
+		return m.tr("Next send may share a history excerpt with ", "下次发送可能会把历史节选交给 ") + target
+	}
+	return m.tr("Next send → ", "下次发送 → ") + target + m.tr(" · New session with a history excerpt", " · 新建会话并带上历史节选")
+}
+
 func (m *Model) cycleRoute(t *tab, step int) tea.Cmd {
 	rows := m.routeRows(t)
 	if len(rows) == 0 {
@@ -394,13 +427,18 @@ func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft stri
 	if t.unsent == nil {
 		t.unsent = map[string]echo{}
 	}
-	t.unsent[op] = echo{draft: draft, images: images}
+	t.unsent[op] = echo{source: t.logicalID, draft: draft, images: images}
 	t.operations[op] = proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"}
 	speed := ""
 	if intent == "next" && t.speedRoute == id {
 		speed = t.speed
 	}
-	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}}
+	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}
+	if m.nativeHandoff() {
+		p.LocalRoute = true
+		_, p.Thinking = m.selectedRoute(t)
+	}
+	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, p}
 }
 func inputRejectedBeforeWrite(e *proto.Error) bool {
 	if e.Code == proto.CodeUnavailable {
@@ -514,6 +552,13 @@ func (t *tab) runningOperation() string {
 	}
 	var running string
 	for id, s := range states {
+		owner := s.TargetLogicalID
+		if owner == "" {
+			owner = s.LogicalID
+		}
+		if owner != "" && owner != t.logicalID {
+			continue
+		}
 		if s.State == "accepted" {
 			if running != "" || id == "" {
 				return ""
@@ -538,19 +583,28 @@ func (t *tab) rememberStatus(s proto.OperationStatus) {
 // Reconcile only on replacement meta. Transcript-only patches say nothing
 // about pending inputs. A live submit may not have reached admission yet.
 func (m *Model) reconcileOperations(t *tab) tea.Cmd {
+	var cmds []tea.Cmd
 	pending := make(map[string]bool, len(t.meta().PendingOperations))
 	for _, o := range t.meta().PendingOperations {
 		pending[o.OperationID] = true
-		m.operationUpdate(t, t.pendingStatus(o))
+		if cmd := m.operationUpdate(t, t.pendingStatus(o)); cmd != nil {
+			if !t.ready {
+				return cmd // the remaining metadata belongs to the previous session
+			}
+			cmds = append(cmds, cmd)
+		}
 	}
 	if id := t.sendingOp; id != "" && !pending[id] && t.operations[id].State != "submitting" {
 		// This input was observed by the daemon and is no longer pending.
 		// Its late reply must not own the editor for another operation.
 		t.sending, t.sendingOp, t.echo = false, "", nil
 	}
-	var cmds []tea.Cmd
-	for id := range t.operations {
+	for id, op := range t.operations {
 		if pending[id] || id == t.sendingOp {
+			continue
+		}
+		if t.switchOp != "" && op.State == "queued" && op.LogicalID != t.logicalID && op.TargetLogicalID == "" {
+			// The source still holds this queue until the first prompt is accepted.
 			continue
 		}
 		delete(t.operations, id)
@@ -592,9 +646,19 @@ func (m *Model) unsentReason(reason string) string {
 	}
 }
 
-func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) {
-	if t == nil || t.logicalID != s.LogicalID || t.orderedStatus(s).Seq != s.Seq {
-		return
+// An input queued on the old handle can be cancelled while the target
+// asks for approval. Its original tab still owns the draft and attachments.
+func (t *tab) ownsInput(s proto.OperationStatus) bool {
+	return s.LogicalID != "" && (t.unsent[s.OperationID].source == s.LogicalID || t.uncertain[s.OperationID].source == s.LogicalID)
+}
+
+func (t *tab) matchesOperation(s proto.OperationStatus) bool {
+	return t.logicalID == s.LogicalID || s.TargetLogicalID != "" && t.logicalID == s.TargetLogicalID || t.ownsInput(s)
+}
+
+func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
+	if t == nil || s.OperationID == "" || !t.matchesOperation(s) || t.orderedStatus(s).Seq != s.Seq {
+		return nil
 	}
 	t.rememberStatus(s)
 	if t.echo != nil && t.echo.firstOp != "" && t.echo.firstOp == s.OperationID && s.State != "accepted" {
@@ -603,11 +667,13 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) {
 	_, tracked := t.operations[s.OperationID]
 	body, held := t.unsent[s.OperationID]
 	saved, uncertain := t.uncertain[s.OperationID]
-	if !tracked && !held && !uncertain {
-		return
+	if !tracked && !held && !uncertain && t.switchOp != s.OperationID {
+		return nil
 	}
+	unsent := s.State == "cancelled" || s.State == "interrupted_unsent" || s.State == "failed" && failedBeforeWrite(s.Reason)
+	delivered := s.State == "accepted" || s.State == "completed" || s.State == "settled" || s.State == "failed" && (s.Reason == "interrupted" || s.Reason == "turn_failed")
 	switch {
-	case s.State == "cancelled" || s.State == "interrupted_unsent" || s.State == "failed" && failedBeforeWrite(s.Reason):
+	case unsent:
 		if held || uncertain {
 			if uncertain {
 				body = saved
@@ -617,7 +683,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) {
 			delete(t.uncertain, s.OperationID)
 			m.warn(m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(s.Reason))
 		}
-	case s.State == "accepted" || s.State == "completed" || s.State == "settled" || s.State == "failed" && (s.Reason == "interrupted" || s.Reason == "turn_failed"):
+	case delivered:
 		delete(t.unsent, s.OperationID)
 		delete(t.uncertain, s.OperationID)
 	case s.State == "unknown" || s.State == "failed" || s.State == "acknowledged":
@@ -631,9 +697,30 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) {
 			t.operations[s.OperationID] = s
 		}
 	}
+	if !m.nativeHandoff() || s.TargetLogicalID == "" || s.TargetLogicalID == s.LogicalID {
+		return nil
+	}
+	if t.switchOp == s.OperationID && (unsent || delivered || s.State == "acknowledged") {
+		t.switchOp = ""
+		if unsent {
+			return m.switchNative(t, s.LogicalID)
+		}
+		if t.ready {
+			return m.releasePrevious(t)
+		}
+	}
+	if t.logicalID == s.LogicalID && (delivered || s.State == "send_attempting") && m.byLogical(s.TargetLogicalID) == nil {
+		// Codex can require an approval before acknowledging the first
+		// message. Open its actual session, then roll back on proven refusal.
+		if !delivered {
+			t.switchOp = s.OperationID
+		}
+		return m.switchNative(t, s.TargetLogicalID)
+	}
+	return nil
 }
 func (m *Model) canSelectUnbound(t *tab) bool {
-	s := t.meta()
+	s := t.snapshot.Meta
 	return m.routes && t.ready && t.logicalID != "" && s.SelectedRoute == "" && s.Owner == "" && s.Availability == "available"
 }
 
@@ -642,6 +729,11 @@ func (m *Model) canSelectUnbound(t *tab) bool {
 // steer; use next rather than guessing a capability from an instance label.
 func routedIntent(t *tab, follow bool) string {
 	s := t.meta()
+	// Advertised steering and follow-up capabilities concern the active
+	// selection only. A different local model or effort must wait its turn.
+	if t.localRoute != "" && (s.ActiveRoute != t.localRoute || t.localThinking != t.snapshot.Meta.SelectedThinking) {
+		return "next"
+	}
 	if s.Intents != nil {
 		intent := "next"
 		if follow {

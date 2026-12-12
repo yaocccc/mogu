@@ -66,12 +66,13 @@ const settled = async (id) => until(async () => {
       ['completed', 'registered', 'queued', 'accepted', 'send_attempting'].includes(v.state), v.state);
   return v.state;
 }, v => v === 'completed', 'turn settlement');
-async function submit(session, text, finish = true) {
+async function submit(session, text, finish = true, routeId) {
   const m = await meta(session), operationId = randomUUID();
   await call('session.submit', {
     session,
     operationId,
-    routeId: m.selectedRoute,
+    routeId: routeId ?? m.selectedRoute,
+    localRoute: true,
     expectedSelectionVersion: m.selectionVersion ?? 0,
     text,
     intent: 'next'
@@ -79,10 +80,25 @@ async function submit(session, text, finish = true) {
   if (finish) await settled(operationId);
   return operationId;
 }
-const pick = async (session, routeId) => {
-  const m = await meta(session);
-  await call('session.selectRoute', {session, routeId, expectedSelectionVersion: m.selectionVersion ?? 0});
-};
+const targetOf = async id => {
+  const {logicalId,targetLogicalId} = await call('operations.get', {operationId:id})
+  assert.ok(targetLogicalId && targetLogicalId !== logicalId)
+  return targetLogicalId
+}
+function checkTurns(snapshot, d, n, texts) {
+  const [start,end] = [[0,10],[10,15],[15,18]][n]
+  const users = snapshot.items.filter(i => i.role === 'user').map(i => i.text)
+  assert.equal(users.length,end-start)
+  if (n === 0) {
+    assert.deepEqual(users,displayTexts(d,texts.slice(start,end)))
+    return
+  }
+  assert.equal(users[0].match(/# Conversation Handoff/g)?.length,1)
+  assert.ok(users[0].endsWith('## Current Request\n\n'+texts[start]))
+  for (const prior of texts.slice(0,start)) assert.ok(users[0].includes(prior),'missing public input')
+  assert.deepEqual(users.slice(1),texts.slice(start+1,end))
+  assert.ok(!snapshot.items.some(i=>i.segmentId))
+}
 let ui, server, browser;
 try {
   const features = ['logicalSessionsV1', 'modelRoutesV1'];
@@ -93,32 +109,30 @@ try {
   assert.ok(rt.cx && rt.pi && rt.cx !== rt.pi);
   if (process.argv[2] === 'cold') {
     const before = activity(), saved = read('journey-state.json');
-    const visible = await until(list, v => v.length === 4, 'cold list');
+    const visible = await until(list, v => v.length === 8, 'cold list');
     assert.deepEqual(visible.map(v => v.logicalId).sort(), saved.list);
-    for (const d of ['p', 'c']) {
-      const id = saved.ids[d], h = await opened(id), v = await snap(h);
-      assert.equal(v.meta.logicalId, id);
-      assert.equal(v.meta.selectedRoute, rt[d === 'p' ? 'pi' : 'cx']);
-      assert.deepEqual(
-          v.items.filter(i => i.role === 'user').map(i => i.text), displayTexts(d, saved.texts[d]));
-      assert.equal(hash(v.items), saved.items[d]);
+    for (const d of ['p','c']) for (const [n,id] of saved.ids[d].entries()) {
+      const h = await opened(id), v = await snap(h)
+      assert.equal(v.meta.logicalId,id)
+      assert.equal(v.meta.selectedRoute,rt[(d==='p') !== (n===1) ? 'pi':'cx'])
+      checkTurns(v,d,n,saved.texts[d])
+      assert.equal(hash(v.items), saved.items[id])
     }
     server = await serve();
     browser = await launch();
     const {page, errors} = await open(browser, server.base);
     page.setDefaultTimeout(15000);
-    const row = page.getByTestId('session-entry').and(page.locator(`[title="${saved.ids.p}"]`));
+    const dest = visible.find(v=>v.logicalId===saved.ids.p[2])
+    const row = page.getByTestId('session-entry').and(page.locator(`[title="${dest.file || dest.logicalId}"]`));
     await row.click();
     await page.locator('[data-role="user"]').filter({hasText: 'p round 18'}).waitFor();
-    assert.deepEqual(
-        (await page.getByTestId('segment-source').allTextContents())
-            .map(v => v.match(/\b(pi|cx)\b/i)?.[1]?.toLowerCase()),
-        ['pi', 'cx', 'pi']);
+    assert.equal(await page.getByTestId('segment-source').count(),0)
+    assert.equal(await page.locator('[data-role="user"]').count(),3)
     assert.deepEqual(errors, []);
     await shot(page, 'p7-cold');
     assert.deepEqual(activity(), before);
     console.log(
-        'restart: directory, 2 x 18-turn timelines, sources, selection, and writer counters verified');
+        'restart: directory, 2 x (10 + 5 + 3) native histories, sources, selection, and writer counters verified');
   } else {
     const initial = await until(list, v => v.length === 3, 'two Pi + one Codex history'), ids = {
       p: initial.find(v => v.nativeId === s.p)?.logicalId,
@@ -170,8 +184,7 @@ try {
     await page.getByTestId('session-entry').and(page.locator(`[title="${seedFile}"]`)).first().click();
     await page.locator('[data-role="user"]').filter({hasText: 'orchard task'}).waitFor();
     const h = await opened(ids.p);
-    await pick(h, rt.pi);
-    for (let i = 1; i < 9; i++) await submit(h, texts.p[i]);
+    for (let i = 1; i < 9; i++) await submit(h, texts.p[i],true,rt.pi);
     const slow = await submit(h, texts.p[9], false);
     await page.getByTestId('stop').waitFor();
     const before = activity();
@@ -182,7 +195,8 @@ try {
     assert.ok((await twins.allTextContents()).every(v => v.includes('fixture-model')));
     await page.locator('[data-filter="cx"]').click()
     await page.locator('[data-backend="cx"][data-model="fixture-model"]').click();
-    await ui.wait(/Current: pi · fixture-model[^\n]*Next: cx · fixture-model/i);
+    assert.doesNotMatch(await ui.screen(),/Next: cx · fixture-model/i)
+    assert.equal((await meta(h)).selectedRoute,rt.pi)
     assert.match(await page.getByTestId('model-controls').innerText(), /now: pi · fixture-model/i);
     assert.match(await page.getByTestId('model-name').innerText(), /cx · fixture-model/i);
     assert.deepEqual(activity(), before);
@@ -196,45 +210,53 @@ try {
     assert.equal(queued.state, 'queued');
     await settled(queued.id);
     await settled(slow);
-    for (let i = 11; i < 15; i++) await submit(h, texts.p[i]);
-    await ui.select('pi · fixture-model');
-    await until(() => meta(h), m => m.selectedRoute === rt.pi, 'TUI selection persisted');
-    if ((await ui.screen()).includes('> pi · fixture-model')) await ui.keys('\x1b');
-    await until(ui.screen, v => !v.includes('> pi · fixture-model'), 'picker dismissed');
-    await ui.keys(texts.p[15]);
-    await ui.wait(/p round 16/);
-    await ui.keys('\r');
-    try {
-      await until(
-          async () => (await snap(h)).items.some(i => i.text === texts.p[15]), Boolean,
-          'TUI return submit');
-    } catch (e) {
-      await ui.save('p7-return-failure');
-      throw e;
+    const middle = await targetOf(queued.id)
+    const mid = await opened(middle)
+    await page.locator('[data-role="user"]').filter({hasText:texts.p[10]}).waitFor()
+    assert.equal((await snap(h)).items.filter(i=>i.role==='user').length,10)
+    assert.doesNotMatch(await ui.screen(),/把前面的改动补齐测试/)
+    for (let i = 11; i < 15; i++) await submit(mid,texts.p[i])
+    await ui.resume(middle)
+    await ui.wait(/p round 15/)
+    await ui.select('pi · fixture-model')
+    assert.equal((await meta(mid)).selectedRoute,rt.cx)
+    await ui.keys(texts.p[15]+'\r')
+    const lastPi = await until(async () => (await list()).find(v=>v.logicalId!==middle && !firstList.includes(v.logicalId)),
+      v=>v?.logicalId,'fresh return session')
+    const last = await opened(lastPi.logicalId)
+    await until(async () => {
+      const {items,meta} = await snap(last)
+      return !meta.busy && !meta.pendingOperations?.length && items.some(i=>i.role==='user' && i.text.endsWith(texts.p[15]))
+    },Boolean,'TUI return submit')
+    for (let i = 16; i < 18; i++) await submit(last,texts.p[i])
+    await ui.wait(/p round 18/)
+    await shot(page,'p7-return')
+    await ui.save('p7-return')
+    ids.p = [ids.p,middle,lastPi.logicalId]
+    assert.deepEqual((await list()).map(v=>v.logicalId).sort(),[...firstList,...ids.p.slice(1)].sort())
+    assert.equal(activity()[0],1,'one new Codex thread')
+    assert.equal(activity()[3],2,'one Pi resume and one fresh Pi')
+    assert.equal(readdirSync(join(root,'agent/sessions'),{recursive:true}).filter(p=>p.endsWith('.jsonl')).length,3)
+    assert.equal(readdirSync(join(root,'codex/fixture-threads')).filter(p=>p.endsWith('.json')).length,2)
+    assert.equal(activity()[2],5,'exactly five target turns')
+    let ch = await opened(ids.c)
+    ids.c = [ids.c]
+    for (let i=1;i<18;i++) {
+      const op = await submit(ch,texts.c[i],true,i>=10 && i<15 ? rt.pi : rt.cx)
+      if (i===10 || i===15) {
+        const id = await targetOf(op)
+        ids.c.push(id)
+        ch = await opened(id)
+      }
     }
-    for (let i = 16; i < 18; i++) await submit(h, texts.p[i]);
-    await shot(page, 'p7-return');
-    await ui.save('p7-return');
-    assert.deepEqual((await list()).map(v => v.logicalId).sort(), firstList);
-    assert.equal(activity()[0], 1, 'one new internal Codex thread');
-    assert.equal(activity()[3], 2, 'original Pi resumed');
-    assert.equal(readdirSync(join(root, 'agent/sessions'), {recursive: true}).filter(p => p.endsWith('.jsonl')).length, 2);
-    assert.equal(readdirSync(join(root, 'codex/fixture-threads')).filter(p => p.endsWith('.json')).length, 2);
-    assert.equal(
-        rows('codex/fixture-counts.jsonl').filter(v => v.action === 'turn/start').length, 5,
-        'exactly five target turns');
-    const ch = await opened(ids.c);
-    await pick(ch, rt.cx);
-    for (let i = 1; i < 18; i++) {
-      if (i === 10 || i === 15) await pick(ch, rt[i === 10 ? 'pi' : 'cx']);
-      await submit(ch, texts.c[i]);
+    for (const d of ['p','c']) for (const [n,id] of ids[d].entries()) {
+      const v = await snap(await opened(id))
+      checkTurns(v,d,n,texts[d])
+      items[id] = hash(v.items)
     }
-    for (const [d, session] of [['c', ch], ['p', h]]) {
-      const v = await snap(session);
-      assert.deepEqual(v.items.filter(i => i.role === 'user').map(i => i.text), displayTexts(d, texts[d]));
-      items[d] = hash(v.items);
-    }
-    assert.deepEqual((await list()).map(v => v.logicalId).sort(), firstList);
+    const beforeDraft = [...firstList,...ids.p.slice(1),...ids.c.slice(1)].sort()
+    assert.equal(new Set(beforeDraft).size,7)
+    assert.deepEqual((await list()).map(v=>v.logicalId).sort(),beforeDraft)
     // Fresh fileless draft must not take a detour through a Pi writer.
     const pc = activity().slice(3);
     await page.getByTestId('new-session').click();
@@ -246,10 +268,10 @@ try {
         () => frames.find(v => v.text === 'direct citrus draft')?.id, Boolean, 'direct browser draft')
         .then(settled);
     assert.deepEqual(activity().slice(3), pc);
-    const draft = (await list()).find(v => !firstList.includes(v.logicalId));
+    const draft = (await list()).find(v => !beforeDraft.includes(v.logicalId));
     assert.ok(draft.logicalId && !draft.file);
     const final = (await list()).map(v => v.logicalId).sort();
-    assert.equal(final.length, 4);
+    assert.equal(final.length, 8);
     assert.deepEqual(errors, []);
     writeFileSync(
         join(root, 'journey-state.json'), JSON.stringify({ids, texts, items, list: final}), {mode: 0o600});

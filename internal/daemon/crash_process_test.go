@@ -84,7 +84,11 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	require.NoError(t, e)
 	reg, e := driver.NewRegistry(driver.Instance{ID: "source", Kind: "fake", Health: driver.Ready, Driver: src}, driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: pd})
 	require.NoError(t, e)
-	s, e := daemon.New(daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: state, Pi: bin, Backends: reg, NoPlanUsage: true})
+	makeServer := daemon.NewLegacyFixture
+	if os.Getenv("NATIVE_HANDOFF") == "1" {
+		makeServer = daemon.New
+	}
+	s, e := makeServer(daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: state, Pi: bin, Backends: reg, NoPlanUsage: true})
 	require.NoError(t, e)
 	point := os.Getenv("CRASH_POINT")
 	daemon.InstallCrashBarrier(s, func(p string) {
@@ -125,11 +129,18 @@ type crashProcess struct {
 
 func startCrashProcess(t *testing.T, root, point string) (*crashProcess, *wire) {
 	t.Helper()
+	return startCrashServer(t, root, point, false)
+}
+func startCrashServer(t *testing.T, root, point string, native bool) (*crashProcess, *wire) {
+	t.Helper()
 	bin, e := os.Executable()
 	require.NoError(t, e)
 	cmd := exec.Command(bin, "-test.run=^TestCrashMatrixDaemon$")
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root + "/home", "XDG_CONFIG_HOME=" + root + "/home/config", "XDG_DATA_HOME=" + root + "/home/data", "XDG_CACHE_HOME=" + root + "/home/cache", "XDG_STATE_HOME=" + root + "/home/state", "XDG_RUNTIME_DIR=" + root + "/run", "MOGU_TEST_DIR=" + root, "PI_CODING_AGENT_DIR=" + root + "/agent", "MOGU_STATE_DIR=" + root + "/state", "CODEX_HOME=" + root + "/codex", "TMPDIR=" + root + "/tmp", "CRASH_MATRIX_HELPER=1", "CRASH_POINT=" + point, fmt.Sprintf("CRASH_PARENT=%d", os.Getpid()), "GORACE=atexit_sleep_ms=0"}
+	if native {
+		cmd.Env = append(cmd.Env, "NATIVE_HANDOFF=1")
+	}
 	p := &crashProcess{done: make(chan struct{}), log: filepath.Join(root, "daemon-"+point+".log")}
 	log, e := os.OpenFile(p.log, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	require.NoError(t, e)

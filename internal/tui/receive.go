@@ -57,11 +57,21 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		if e != nil {
 			return nil, e
 		}
-		if t := m.byLogical(s.LogicalID); t != nil {
+		t := m.byLogical(s.TargetLogicalID)
+		if t == nil {
+			t = m.byLogical(s.LogicalID)
+		}
+		for _, tab := range m.tabs {
+			if tab.ownsInput(s) {
+				t = tab
+				break
+			}
+		}
+		if t != nil {
 			if s.Seq == t.orderedStatus(s).Seq {
 				m.receiptNotice(s)
 			}
-			m.operationUpdate(t, s)
+			return m.operationUpdate(t, s), nil
 		}
 	case proto.EventSessionsLive:
 		if m.negotiating {
@@ -170,6 +180,9 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	var receipts tea.Cmd
 	if metaReplaced {
 		receipts = m.reconcileOperations(t)
+		if !t.ready && t.logicalID != meta.LogicalID {
+			return receipts
+		}
 	}
 	t.settleEcho()
 	if active := meta.Working.Active; t.wasWorking && !active {
@@ -202,6 +215,16 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 func (m *Model) requestTab(r request) *tab {
 	if r.tab != 0 {
 		t := m.byID(r.tab)
+		// A submit sent through the source handle may be acknowledged
+		// after a pre-acceptance approval opened the target in this tab.
+		if t != nil && r.method == proto.MethodSessionSubmit && r.op != "" {
+			if _, held := t.unsent[r.op]; held || t.switchOp == r.op {
+				return t
+			}
+		}
+		if t != nil && r.method == proto.MethodSessionOpen && r.logicalID != "" && t.logicalID != r.logicalID {
+			return nil
+		}
 		if t == nil || (r.session != "" && t.session != r.session) {
 			return nil
 		}
@@ -226,6 +249,18 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	// arrives. Such a reply is a receipt, not an answer to today's send.
 	staleSubmit := r.method == proto.MethodSessionSubmit && t != nil && t.sendingOp != r.op
 	if staleSubmit && msg.Error != nil {
+		// A second submit can still be awaiting admission when the first
+		// one moves this tab. Restore only the rejected input by operation ID.
+		if body, held := t.unsent[r.op]; held {
+			if inputRejectedBeforeWrite(msg.Error) {
+				t.restoreDraft(body.draft, body.images)
+				delete(t.unsent, r.op)
+				delete(t.operations, r.op)
+				m.warn(m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(msg.Error.Reason))
+			} else {
+				m.holdOperation(t, r.op)
+			}
+		}
 		return nil, nil
 	}
 	if t != nil {
@@ -285,7 +320,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		if t == nil || v.OperationID != r.op {
 			return nil, nil
 		}
-		if v.LogicalID != t.logicalID && r.op != t.creationID {
+		if !t.matchesOperation(v) && r.op != t.creationID {
 			return nil, nil
 		}
 		v = t.orderedStatus(v)
@@ -301,7 +336,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			t.logicalID = v.LogicalID
 			return m.reopen(t), nil
 		}
-		m.operationUpdate(t, v)
+		if cmd := m.operationUpdate(t, v); cmd != nil {
+			return cmd, nil
+		}
 		if staleSubmit || r.method == proto.MethodOperationsGet && r.action != actInspectReceipt {
 			return nil, nil
 		}
@@ -422,7 +459,11 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			s.Items[i].Freeze()
 		}
 		t.snapshot, t.ready, t.dirty = s, true, true
-		cmd := tea.Batch(m.snapshotChanged(t, true), m.sessionPreview(t))
+		var release tea.Cmd
+		if t.switchOp == "" {
+			release = m.releasePrevious(t)
+		}
+		cmd := tea.Batch(release, m.snapshotChanged(t, true), m.sessionPreview(t))
 		if r.action == actCreate && r.input != nil && t.sending {
 			if !m.routes || r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version {
 				t.restoreDraft(r.draft, r.input.Images)
@@ -740,8 +781,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return nil
 	case r.method == proto.MethodSessionOpen:
 		if t != nil && r.logicalID != "" {
-			m.warn(m.tr("Logical session unavailable · tab and draft retained", "逻辑会话不可用 · 已保留标签和草稿"))
-			return nil
+			m.warn(m.tr("Session unavailable · tab and draft retained", "会话不可用 · 已保留标签和草稿"))
+			return m.releasePrevious(t)
 		}
 		if t != nil && e.Code == proto.CodeNotFound && t.session == "" {
 			m.warn(m.tr("Session file no longer exists · ", "会话文件已不存在 · ") + e.Message)

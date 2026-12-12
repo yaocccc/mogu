@@ -398,6 +398,7 @@ export interface OperationRef {
   session?: string
 }
 export interface OperationStatus {
+  targetLogicalId?: string
   seq?: number
   intent?: string
   nativeReceipt?: string
@@ -415,6 +416,8 @@ export interface SelectRouteParams extends SessionRef {
   thinking?: string
 }
 export interface SubmitParams extends SessionRef {
+  localRoute?: boolean
+  thinking?: string
   speed?: string
   routeId: string
   expectedSelectionVersion: number

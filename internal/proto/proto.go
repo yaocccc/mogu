@@ -205,6 +205,9 @@ const (
 	EventSessionClosed = "session.closed" // SessionClosed
 )
 
+// FeatureNativeHandoff advertises tab-local route selection and independent
+// destination sessions. It requires the normal modelRoutesV1 negotiation.
+const FeatureNativeHandoff = "nativeHandoff"
 const FeatureModelRoutes = "modelRoutesV1"
 const FeatureLogicalSessions = "logicalSessionsV1"
 

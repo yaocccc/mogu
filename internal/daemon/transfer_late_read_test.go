@@ -49,7 +49,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 	reg, e := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready}, driver.Instance{ID: "src", Kind: "fake", Driver: src, Health: driver.Ready})
 	require.NoError(t, e)
 	cfg := daemon.Config{Cwd: cwd, StateDir: filepath.Join(root, "state"), AgentDir: filepath.Join(home, "agent"), Token: "secret", Backends: reg, NoPlanUsage: true}
-	f, stop := recoveryDaemon(t, cfg)
+	f, stop := legacyRecoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	var preview proto.ModelsPreviewResult
 	w.call("models.preview", map[string]string{"cwd": cwd}, &preview)
@@ -140,7 +140,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 	check(state)
 	for _, m := range modes {
 		configure(m)
-		f, stop = recoveryDaemon(t, cfg)
+		f, stop = legacyRecoveryDaemon(t, cfg)
 		w = recoveryPeer(t, f)
 		w.call("session.open", map[string]string{"logicalId": id}, &o)
 		snap := w.snapshot(o.Session.Session)

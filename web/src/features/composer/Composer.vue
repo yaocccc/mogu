@@ -18,7 +18,7 @@ import { isOnline } from './models'
 import { queued } from './queue'
 import { attachmentsOf, composer, loadCommands, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
-import { bindingKey, routed } from '@/stores/routes'
+import { bindingKey, needsNextTurn, routed } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
 import StatusBar from './StatusBar.vue'
 
@@ -476,7 +476,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           <button
             class="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-opacity hover:opacity-90"
             :disabled="!canSend"
-            :title="busy ? t('Steer the active turn', '引导当前轮次') : t('Send (Enter)', '发送（Enter）')"
+            :title="busy && !needsNextTurn(tab) ? t('Steer the active turn', '引导当前轮次') : t('Send (Enter)', '发送（Enter）')"
             :aria-label="t('Send', '发送')"
             data-testid="send"
             @click="send(false, busy)"

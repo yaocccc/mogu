@@ -7,6 +7,11 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
+func (f *Fake) PublicRecord(k driver.NativeKey, r driver.Record) bool {
+	ok, _ := f.ExportRecord(k, r)
+	return ok
+}
+
 func (f *Fake) ExportRecord(k driver.NativeKey, r driver.Record) (bool, bool) {
 	return k.Kind == f.cfg.Kind && k.Namespace == f.cfg.Namespace && slices.Contains(f.cfg.PublicHistory, r.Text), false
 }

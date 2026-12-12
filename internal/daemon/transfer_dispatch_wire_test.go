@@ -41,7 +41,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	reg, e := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b})
 	require.NoError(t, e)
 	cfg := daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true}
-	s, e := daemon.New(cfg)
+	s, e := daemon.NewLegacyFixture(cfg)
 	require.NoError(t, e)
 	defer func() {
 		if s != nil {
@@ -167,7 +167,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	if e = store.Close(); e != nil {
 		t.Fatal(e)
 	}
-	s, e = daemon.New(cfg)
+	s, e = daemon.NewLegacyFixture(cfg)
 	require.NoError(t, e)
 	srv2 := httptest.NewServer(s.LocalHandler())
 	defer srv2.Close()

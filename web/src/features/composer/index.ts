@@ -6,6 +6,7 @@ import { routed } from '@/stores/routes'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import Composer from './Composer.vue'
+import HandoffHint from './HandoffHint.vue'
 import { chooseThinking, compact, dequeue } from './actions'
 import { queued } from './queue'
 import { composer, installComposerState, openPanel, nativeSpeedRow, selectedModelRoute } from './state'
@@ -18,6 +19,7 @@ import { composer, installComposerState, openPanel, nativeSpeedRow, selectedMode
 export function install(): void {
   installComposerState()
   registerRegion('composer', Composer)
+  registerRegion('composer.above', HandoffHint, { order: 190 }) // directly above WorkingLine
 
   // session.editor: the session store puts the text in the draft; bring the
   // caret there once it has.

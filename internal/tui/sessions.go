@@ -206,6 +206,41 @@ func (m *Model) resetView(t *tab) {
 	t.forking = false // a reply for the previous session is dropped
 }
 
+// Follow only the submitting tab. Keep its editor, attachments and receipts,
+// but start with a clean transcript, stop target, dialogs and model catalog.
+func (m *Model) switchNative(t *tab, target string) tea.Cmd {
+	if target == "" || target == t.logicalID || m.byLogical(target) != nil {
+		return nil
+	}
+	if t.session != "" {
+		m.dropModals(func(p *popup) bool { return p.session == t.session })
+	}
+	if m.sel.tab == t.id {
+		m.sel = mouseSelection{}
+	}
+	*t = tab{
+		id: t.id, cwd: t.cwd, explicit: true, logicalID: target, oldSession: t.session, switchOp: t.switchOp,
+		editor: t.editor, images: t.images, pasting: t.pasting, pasteGen: t.pasteGen,
+		localRoute: t.localRoute, localThinking: t.localThinking, speedRoute: t.speedRoute, speed: t.speed,
+		operations: t.operations, latest: t.latest, unsent: t.unsent, uncertain: t.uncertain,
+		thinking: t.thinking, expanded: t.expanded, folds: map[string]bool{}, follow: true, dirty: true, recall: -1,
+		planGen: t.planGen + 1,
+	}
+	m.syncInspector()
+	return tea.Batch(m.reopen(t), m.refreshLater())
+}
+
+// Keep the previous subscription until the new snapshot covers events
+// emitted during session.open, including requests for pre-acceptance approval.
+func (m *Model) releasePrevious(t *tab) tea.Cmd {
+	old := t.oldSession
+	t.oldSession = ""
+	if old == "" || m.byHandle(old) != nil {
+		return nil
+	}
+	return m.call(request{method: proto.MethodSessionUnsubscribe, session: old}, proto.SessionRef{Session: old})
+}
+
 // reopen binds a tab to a handle for its file (session.open is idempotent
 // per file, so every client shares one handle).
 func (m *Model) reopen(t *tab) tea.Cmd {
@@ -278,7 +313,7 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 		}
 		cmd = tea.Batch(cmd, m.activate(next))
 	}
-	return cmd
+	return tea.Batch(cmd, m.releasePrevious(t))
 }
 
 // requestClose asks before discarding unsent typing.
@@ -409,6 +444,7 @@ func (m *Model) closedByDaemon(t *tab) tea.Cmd {
 	}
 	if t.editor.Value() != "" || len(t.images) > 0 || len(t.uncertain) > 0 {
 		t.session, t.file, t.logicalID, t.ready, t.subscribing = "", "", "", false, false
+		t.localRoute, t.localThinking, t.switchOp = "", "", ""
 		t.snapshot = proto.Snapshot{}
 		t.dirty = true
 		m.warn(m.tr("The session was closed · the unsent draft is kept", "会话已关闭 · 未发送的草稿已保留"))

@@ -24,6 +24,7 @@ import (
 // All fields except the controller are confined to the handle's actor. An
 // operation keeps the submitted route and thinking, not a pointer to selection.
 type routeState struct {
+	first                                      string // first operation reserved while publishing a new destination
 	questions                                  []asyncQuestion
 	transferCleaning, cleanupFenced            bool
 	membership                                 atomic.Pointer[[]catalog.Member] // immutable snapshots for concurrent opens
@@ -80,13 +81,15 @@ type routeState struct {
 	queueBytes                                 int64
 }
 type routeInput struct {
-	admitted chan struct{}
-	op       catalog.Operation
-	member   catalog.Member
-	route    proto.ModelRoute
-	v        proto.SubmitParams
-	bytes    int64
-	reply    func(any, error)
+	sender     *peer
+	redirected bool
+	admitted   chan struct{}
+	op         catalog.Operation
+	member     catalog.Member
+	route      proto.ModelRoute
+	v          proto.SubmitParams
+	bytes      int64
+	reply      func(any, error)
 }
 
 func (h *handle) routePending() []proto.OperationStatus {
@@ -149,8 +152,29 @@ func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
 	if e == nil {
 		j.op = o
 		h.notifyOperation(o)
+		if o.State != "send_attempting" {
+			h.notifySubmitter(j)
+		}
 	}
 	return e
+}
+
+// Usually the tab stays on the source until acceptance. A native request
+// before ACK is the exception: the submitter needs the target handle now.
+func (h *handle) notifySubmitter(j *routeInput) {
+	if j == nil || j.sender == nil || j.op.OriginID == "" && j.op.State != "cancelled" {
+		return
+	}
+	if j.op.State == "send_attempting" && j.sender.ctx.Err() != nil {
+		if source := h.s.recoveryHandle(j.op.OriginID); source != nil {
+			sender, status := j.sender, statusOf(j.op)
+			h.ops.Go(func() { source.post(func() { source.notifyReconnected(sender, status) }) })
+		}
+		return
+	}
+	if _, subscribed := h.subs[j.sender]; !subscribed {
+		j.sender.send(event(proto.EventSessionOperationChanged, statusOf(j.op)))
+	}
 }
 func (h *handle) submitRoute(p *peer, f proto.Frame) error {
 	var v proto.SubmitParams
@@ -175,7 +199,11 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 	// Handle IDs are transient; they are excluded from the durable fingerprint.
 	v.Session = ""
 	raw, _ := json.Marshal(v)
-	j := &routeInput{v: v, bytes: int64(len(raw)), op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: h.routes.thinking, Version: *v.ExpectedSelectionVersion, Intent: v.Intent, Kind: "submit"}, reply: reply}
+	j := &routeInput{sender: p, v: v, bytes: int64(len(raw)), op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: h.routes.thinking, Version: *v.ExpectedSelectionVersion, Intent: v.Intent, Kind: "submit"}, reply: reply}
+	if v.LocalRoute {
+		j.op.LocalRoute = true
+		j.op.Thinking = v.Thinking
+	}
 	if prev, e := h.s.index.Operation(p.ctx, v.OperationID); e == nil {
 		j.op.Thinking = prev.Thinking
 		o, _, e := h.s.index.RegisterOperation(p.ctx, j.op, raw)
@@ -200,7 +228,7 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 	if h.routes.legacySetting {
 		return logicalUnavailable("settings_pending")
 	}
-	if *v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected {
+	if !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected) {
 		return catalog.ErrSelectionConflict
 	}
 	if h.file != "" && h.client == nil && h.routes.writer == nil && !h.routes.transition.Load() {
@@ -231,7 +259,7 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 	if e != nil {
 		return e
 	}
-	if !transition && j.member.Instance != j.route.BackendID && (v.Intent != "next" || h.creation != nil || !h.canTransfer(j)) {
+	if !transition && j.member.Instance != j.route.BackendID && (v.Intent != "next" || h.creation != nil && !h.routeAdmissionBusy() || !h.canTransfer(j)) {
 		return logicalUnavailable("handoff_required")
 	}
 	if v.Speed != "" && (v.Intent != "next" || !slices.Contains(j.route.Speeds, v.Speed)) {
@@ -346,7 +374,7 @@ func (h *handle) sendRoute(j *routeInput) {
 			h.reloadTransferTimeline()
 			return
 		}
-		// The operation freezes the destination, not the source at enqueue time.
+		// A draft may have acquired its permanent native ID since admission.
 		j.member = m
 	}
 	if r.BackendID != j.member.Instance {
@@ -355,6 +383,17 @@ func (h *handle) sendRoute(j *routeInput) {
 			h.publish()
 		}
 		return
+	}
+	// Publish same-instance settings only at dispatch, after queueing. A
+	// cross-instance choice never changes the source session's selection.
+	if j.v.LocalRoute && j.op.Intent == "next" && (h.routes.selected != r.RouteID || h.routes.thinking != j.op.Thinking) {
+		row, err := h.s.index.SelectRoute(h.s.ctx, h.logicalID, r.RouteID, j.op.Thinking, h.routes.version)
+		if err != nil {
+			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "settings_unconfirmed")
+			return
+		}
+		h.setSelection(row)
+		h.publish()
 	}
 	if !h.usesController() {
 		h.sendPiRoute(j)
@@ -393,16 +432,16 @@ func (h *handle) sendRoute(j *routeInput) {
 				h.state.ID = j.member.Key.ID
 				h.phase = proto.PhaseLive
 				h.watchRoute(w)
-				h.dispatchBound(j, r)
+				h.dispatchBound(j)
 			}) && w != nil {
 				h.releaseRouteInstance(w, j.member.Instance)
 			}
 		})
 		return
 	}
-	h.dispatchBound(j, r)
+	h.dispatchBound(j)
 }
-func (h *handle) dispatchBound(j *routeInput, r proto.ModelRoute) {
+func (h *handle) dispatchBound(j *routeInput) {
 	w := h.routes.writer
 	if w.Source().Key != j.member.Key {
 		h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "binding_changed")
@@ -418,18 +457,23 @@ func (h *handle) dispatchBound(j *routeInput, r proto.ModelRoute) {
 			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "unsupported_images")
 			return
 		}
-		h.writeBound(j, w, r)
+		h.writeBound(j, w)
 	})
 }
-func (h *handle) writeBound(j *routeInput, w *execution.Session, r proto.ModelRoute) {
+func nativeInput(j *routeInput) driver.Input {
+	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.v.Intent}
+	for _, i := range j.v.Images {
+		in.Images = append(in.Images, driver.Image{Data: i.Data, MIMEType: i.MimeType})
+	}
+	return in
+}
+
+func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	if h.routes.writer != w || !h.attemptRoute(j) {
 		return
 	}
 	j.admitted = make(chan struct{})
-	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: r.Model, Provider: r.Provider, Thinking: j.op.Thinking, Intent: j.v.Intent}
-	for _, i := range j.v.Images {
-		in.Images = append(in.Images, driver.Image{Data: i.Data, MIMEType: i.MimeType})
-	}
+	in := nativeInput(j)
 	h.ops.Go(func() {
 		ctx, cancel := context.WithTimeout(h.s.ctx, 2*time.Minute)
 		defer cancel()
@@ -536,8 +580,8 @@ func (h *handle) writePiRoute(j *routeInput) {
 		h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "settings_unconfirmed")
 		return
 	}
-	if j.member.Key.ID != "" && h.routes.version == j.op.Version {
-		if _, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, h.state.Thinking, j.op.Version, false); e != nil {
+	if j.member.Key.ID != "" && (j.v.LocalRoute || h.routes.version == j.op.Version) {
+		if _, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, h.state.Thinking, h.routes.version, false); e != nil {
 			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "settings_unconfirmed")
 			return
 		}
@@ -891,7 +935,7 @@ func (h *handle) interruptRouteOperations() error {
 	if len(h.routes.terminalDebt) > 0 {
 		return catalog.ErrUnresolved
 	}
-	if j := h.routes.sending; j != nil {
+	if j := h.routes.sending; j != nil && !j.redirected {
 		to := "failed"
 		if j.op.State == "send_attempting" {
 			to = "unknown"

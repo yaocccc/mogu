@@ -10,7 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-const dropListClock = `DROP TABLE turn_targets;DROP TRIGGER list_insert;DROP TRIGGER list_delete;DROP TRIGGER list_move;DROP TABLE list_clock;`
+const dropListClock = `DROP TABLE native_dispatch;DROP TABLE turn_targets;DROP TRIGGER list_insert;DROP TRIGGER list_delete;DROP TRIGGER list_move;DROP TABLE list_clock;`
 
 func TestReviewListCursor(t *testing.T) {
 	for _, change := range []string{"scan", "activity", "hide", "restore", "cwd", "filter", "stable"} {

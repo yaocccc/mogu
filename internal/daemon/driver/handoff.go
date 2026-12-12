@@ -33,8 +33,13 @@ func (h History) FirstUserAt(cursor, fingerprint string) bool {
 		fingerprint != "" && s.BaseFingerprint == fingerprint
 }
 
-// HandoffExport classifies native, branch-authenticated text for disclosure to
-// a different backend. An ordinary display reader does not authorize export.
+// PublicHistory authorizes only branch-authenticated conversation text.
+// The Markdown formatter masks credential values before copying any text.
+type PublicHistory interface {
+	PublicRecord(NativeKey, Record) bool
+}
+
+// HandoffExport preserves the previous segmented transfer policy for legacy fixtures.
 // Required is independent of Allowed: an unexportable required constraint
 // must stop the transfer rather than be silently omitted.
 type HandoffExport interface {

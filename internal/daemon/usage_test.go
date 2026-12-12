@@ -255,7 +255,14 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir = state })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
-	want := usageEvents(w, 2)[1].Plans
+	// The providers load and refresh independently. A startup cache read
+	// can publish a partial list before both fake fetches have completed.
+	usageEvents(w, 2)
+	var want []view.PlanQuota
+	eventually(t, func() bool {
+		want = plans(w)
+		return len(want) == 3 && float(want[0].RemainingPercent) == 80.2 && float(want[1].RemainingPercent) == 70 && float(want[2].RemainingPercent) == 50
+	})
 	f.s.Close()
 	for _, dir := range []string{"quota-v1", "claude-quota-v1"} {
 		if m, _ := filepath.Glob(filepath.Join(state, "cache", dir, "*.json")); len(m) != 1 {

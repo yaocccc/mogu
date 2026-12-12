@@ -309,10 +309,6 @@ func attach(ctx context.Context, tx *sql.Tx, id, instance string, m driver.Metad
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state) SELECT ?,?,0,?,'open' WHERE NOT EXISTS (SELECT 1 FROM segments WHERE logical_id=?)`, rand.Text(), id, key, id)
-	if err != nil {
-		return err
-	}
 	_, err = tx.ExecContext(ctx, `UPDATE logical_sessions SET state='visible' WHERE logical_id=?`, id)
 	if err != nil {
 		return err
@@ -399,6 +395,8 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 	return
 }
 
+// Claim is only used to construct legacy mixed-session fixtures. New sessions
+// are always observed or committed under a separate index ID.
 // Claim explicitly attaches an authenticated native key. It cannot steal a
 // published reference, steal an intent, or add a new timeline interval when
 // merely registering another member of an existing logical history.
@@ -413,6 +411,11 @@ func (s *Store) Claim(ctx context.Context, id, instance string, m driver.Metadat
 		}
 		if b {
 			return ErrPending
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state)
+			SELECT ?,logical_id,0,native_key,'open' FROM native_sessions WHERE logical_id=?
+			AND NOT EXISTS(SELECT 1 FROM segments WHERE logical_id=?)`, rand.Text(), id, id); err != nil {
+			return err
 		}
 		return attach(ctx, tx, id, instance, m, "claimed")
 	})

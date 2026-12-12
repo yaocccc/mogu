@@ -115,6 +115,8 @@ func crashAt(t *testing.T, c cut) {
 	src := driver.NativeKey{Kind: "fake", Namespace: "source", ID: "stable"}
 	row, _, e := idx.Observe(t.Context(), "source", driver.Metadata{Key: src, CWD: root})
 	require.NoError(t, e)
+	// The old schema already had an open segment before registration.
+	require.NoError(t, idx.Claim(t.Context(), row.ID, "source", driver.Metadata{Key: src, CWD: root}))
 	if e = idx.Close(); e != nil {
 		t.Fatal(e)
 	}

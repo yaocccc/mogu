@@ -201,6 +201,7 @@ func (m *Model) dropConnection() {
 		t.historyRead, t.deferred, t.historyAnchor = nil, nil, nil
 		uncertain = uncertain || t.sending
 		t.ready = false
+		t.oldSession = ""
 		t.subscribing, t.opening = false, false
 		m.detachInput(t)
 		t.dirty = true

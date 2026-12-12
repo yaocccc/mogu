@@ -1,0 +1,253 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"slices"
+	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/daemon/handoff"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+// A new destination needs only a model budget. No injection, prefix
+// readback, branch mapping or persistent relationship is required.
+type historyBudget interface {
+	PrefixBudget(context.Context, string, driver.Input) (int, error)
+}
+
+func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *execution.Session, c *rpc.Client) (string, error) {
+	src, _ := s.backends.Lookup(j.member.Instance)
+	dst, _ := s.backends.Lookup(j.route.BackendID)
+	key := j.member.Key
+	var hist driver.History
+	var err error
+	switch {
+	case w != nil:
+		if err = checkWriterIdle(ctx, w); err == nil {
+			hist, err = w.ReadLiveHistory(ctx, "")
+		}
+	case c != nil:
+		idle, e := pirpc.ConfirmIdle(ctx, c)
+		if e != nil || !idle {
+			return "", driver.ErrBusy
+		}
+		hist, err = src.Driver.(ownedBranchReader).ReadOwnedBranch(ctx, c, key, cwd, "")
+	default:
+		// A cold handoff is a read. Do not start or resume the source.
+		if d, ok := src.Driver.(driver.IdleProver); ok {
+			proof, e := d.AcquireIdle(ctx, key)
+			if e != nil || proof == nil {
+				return "", driver.ErrBusy
+			}
+			hist, err = src.Driver.ReadHistory(ctx, key, driver.Span{})
+			if err == nil {
+				err = proof.Check()
+			}
+			if e = proof.Close(); e != nil {
+				return "", e
+			}
+		} else {
+			hist, err = src.Driver.ReadHistory(ctx, key, driver.Span{})
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	export := src.Driver.(driver.PublicHistory)
+	var records []handoff.Record
+	for _, r := range hist.Records {
+		if (r.Role != "user" && r.Role != "assistant") || strings.TrimSpace(r.Text) == "" {
+			continue
+		}
+		if export.PublicRecord(key, r) {
+			records = append(records, handoff.Record{Role: r.Role, Text: r.Text, PublicText: true, Required: r.Role == "user"})
+		}
+	}
+	// Reserve the actual attachments in the transport envelope. They go through
+	// ordinary model/image checks, never through the historical text exporter.
+	in := nativeInput(j)
+	in.Images = nil
+	room, err := dst.Driver.(historyBudget).PrefixBudget(ctx, cwd, in)
+	if err != nil {
+		return "", err
+	}
+	budget := min(room, s.cfg.HandoffBytes, ((16<<20)-int(j.bytes)-4096)/6)
+	if s.cfg.autoHandoff {
+		budget = min(budget, handoff.DefaultBudget)
+	}
+	return handoff.Markdown(records, j.v.Text, budget)
+}
+
+func (h *handle) startTransfer(j *routeInput) {
+	if legacy := h.s.cfg.legacyDispatch; legacy != nil {
+		legacy(h, j)
+		return
+	}
+	w, c := h.routes.writer, h.client
+	if h.creation != nil || j.op.Intent != "next" || !h.canTransfer(j) || h.busy() || len(h.routes.turns) > 0 || w != nil && w.Source().Key != j.member.Key {
+		h.transferFailed(j, "handoff_unavailable")
+		return
+	}
+	if h.s.index.CheckTail(h.s.ctx, h.logicalID) != nil {
+		h.transferFailed(j, "handoff_unverified")
+		return
+	}
+	cwd, stamp, activity := h.state.Cwd, h.settled, h.routes.activity
+	frozen := *j
+	h.ops.Go(func() {
+		ctx, cancel := context.WithTimeout(h.s.ctx, startTimeout)
+		defer cancel()
+		text, err := h.s.handoffText(ctx, cwd, &frozen, w, c)
+		h.post(func() {
+			if h.routes.sending != j {
+				return
+			}
+			if err != nil || h.busy() || w != h.routes.writer || c != h.client || h.routes.activity != activity || h.routes.paused || c != nil && (!h.drainBeforeStop() || stamp != h.settled || h.barrierErr != nil) {
+				h.transferFailed(j, transferReason(err))
+				return
+			}
+			h.createDestination(j, cwd, text)
+		})
+	})
+}
+
+// The source retains its writer and queue until the first send is decided.
+// Only the destination actor can advance the operation after Redirect.
+func (h *handle) createDestination(j *routeInput, cwd, text string) {
+	v := proto.SessionNewParams{Cwd: cwd, RouteID: j.op.Route, Thinking: j.op.Thinking, CreationID: rand.Text()}
+	sender, r, id := j.sender, j.route, j.op.ID
+	h.ops.Go(func() {
+		opened, err := h.s.newNative(sender, v, r, id)
+		var dst *handle
+		var target string
+		if err == nil {
+			target = opened.Session.LogicalID
+			dst = h.s.recoveryHandle(target)
+		}
+		h.post(func() {
+			if dst == nil {
+				h.transferFailed(j, "target_unverified")
+				return
+			}
+			if h.routes.sending != j || h.s.index.Redirect(h.s.ctx, h.logicalID, target, []catalog.Operation{j.op}) != nil {
+				dst.post(func() { dst.routes.first = "" })
+				h.transferFailed(j, "dispatch_fenced")
+				return
+			}
+			j.redirected = true
+			next := *j
+			next.redirected = false
+			next.v.Text = text
+			next.v.LocalRoute = true
+			next.op.OriginID, next.op.LogicalID = h.logicalID, target
+			next.member = catalog.Member{Instance: r.BackendID}
+			next.reply = func(a any, e error) {
+				h.post(func() { h.destinationResult(j, dst, target, a, e) })
+			}
+			if !dst.post(func() {
+				if dst.routes.first != id || dst.logicalID != target || dst.phase != proto.PhaseLive {
+					saved, e := dst.s.index.AdvanceOperation(dst.s.ctx, id, next.op.State, "failed", "", "writer_closed")
+					next.reply(statusOf(saved), e)
+					return
+				}
+				dst.routes.first = ""
+				dst.sendRoute(&next)
+			}) {
+				saved, e := h.s.index.AdvanceOperation(h.s.ctx, id, j.op.State, "failed", "", "writer_closed")
+				h.destinationResult(j, dst, target, statusOf(saved), e)
+			}
+		})
+	})
+}
+
+func (h *handle) forgetPending(id string) {
+	h.routes.pending = slices.DeleteFunc(slices.Clone(h.routes.pending), func(o proto.OperationStatus) bool { return o.OperationID == id })
+}
+
+// Move only this sender's consecutive submissions to the same instance.
+// Other clients' operations remain on the original actor. Do not copy the
+// envelope to the rest of the batch, including after an interrupted send.
+func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a any, err error) {
+	if h.routes.sending != j {
+		return
+	}
+	h.routes.sending = nil
+	h.forgetPending(j.op.ID)
+	status, _ := a.(proto.OperationStatus)
+	if status.OperationID == j.op.ID {
+		h.notifyReconnected(j.sender, status)
+	}
+	accepted := err == nil && (status.State == "accepted" || status.State == "completed")
+	var batch []*routeInput
+	var ops []catalog.Operation
+	for _, q := range h.routes.queue {
+		if q.sender != j.sender {
+			continue
+		}
+		if q.route.BackendID != j.route.BackendID {
+			break
+		}
+		batch = append(batch, q)
+		ops = append(ops, q.op)
+	}
+	if len(batch) > 0 {
+		if !accepted || h.s.index.Redirect(h.s.ctx, h.logicalID, target, ops) != nil {
+			for _, q := range batch {
+				_, _ = h.cancelRoute(q.op.ID)
+			}
+		} else {
+			for _, q := range batch {
+				n := slices.Index(h.routes.queue, q)
+				h.routes.queue = slices.Delete(h.routes.queue, n, n+1)
+				h.routes.queueBytes -= q.bytes
+				h.forgetPending(q.op.ID)
+				q.op.OriginID, q.op.LogicalID = h.logicalID, target
+				q.member = catalog.Member{Instance: q.route.BackendID}
+				q.v.LocalRoute = true
+			}
+			if !dst.post(func() {
+				for _, q := range batch {
+					dst.routes.queue = append(dst.routes.queue, q)
+					dst.routes.queueBytes += q.bytes
+					dst.notifyOperation(q.op)
+				}
+				dst.publish()
+				dst.pumpRoute()
+			}) {
+				for _, q := range batch {
+					h.s.queueMemory.Add(-q.bytes)
+					h.writeTerminal(q, "failed", "", "writer_closed")
+				}
+			}
+		}
+	}
+	if j.reply != nil {
+		j.reply(a, err)
+		j.reply = nil
+	}
+	h.publish()
+	h.pumpRoute()
+	if len(h.subs) == 0 {
+		h.lastLeft()
+	}
+}
+
+// A client may have checked its queued receipt after reconnecting but
+// before a target existed. Deliver only operation metadata to that device.
+// Approval content still requires an explicit destination subscription.
+func (h *handle) notifyReconnected(sender *peer, status proto.OperationStatus) {
+	if sender.ctx.Err() == nil {
+		return
+	}
+	for p := range h.subs {
+		if p.routes.Load() && p.device == sender.device {
+			p.send(event(proto.EventSessionOperationChanged, status))
+		}
+	}
+}

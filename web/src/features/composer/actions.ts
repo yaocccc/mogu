@@ -2,7 +2,7 @@ import { Methods } from '@/protocol/types'
 import type { ModelInfo } from '@/protocol/types'
 import { errorCode, errorMessage, isUnknownMethod } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
-import { bindingKey, chooseRoute, routed } from '@/stores/routes'
+import { bindingKey, chooseRoute, needsNextTurn, routed } from '@/stores/routes'
 import { daemon } from '@/stores/daemon'
 import { getTab, isBusy, pendingOperations, send, setDraft, setStaged, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
@@ -28,7 +28,7 @@ export async function submit(tab: Tab, text: string, next = false, explicitSteer
   }
   const meta = tabMeta(tab)
   let behavior: 'steer' | 'followUp' | undefined
-  if (isBusy(tab) && !next) {
+  if (isBusy(tab) && !next && !needsNextTurn(tab)) {
     if (explicitSteer || !routed()) behavior = 'steer'
     else if (meta?.intents) {
       if (meta.intents.includes('steer')) behavior = 'steer'

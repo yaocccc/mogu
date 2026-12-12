@@ -1,8 +1,8 @@
 import { computed, markRaw, reactive, watch } from 'vue'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Statuses } from '@/protocol/types'
-import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
-import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, newOperationId, preferredThinking, routed, uncertain } from './routes'
+import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
+import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, newOperationId, nextRoute, preferredThinking, routeOwner, routed, uncertain } from './routes'
 import type { OperationStatus, Behavior, Image, Patch, SessionInfo, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage } from '@/protocol/errors'
 import { t } from '@/lib/i18n'
@@ -60,7 +60,7 @@ export const HISTORY_BYTES = 64 * 1024
 /** parked: released in the background; viewing it reopens it by file. */
 export type TabPhase = 'draft' | 'opening' | 'subscribing' | 'sync-failed' | 'ready' | 'parked'
 
-/** Model settings chosen for a draft, applied by its first send. */
+/** The next model and thinking level for a draft or a native session. */
 export interface Staged {
   routeId?: string
   provider?: string
@@ -123,6 +123,7 @@ export const activeTabs = computed<Tab[]>(() => sessions.active.map((id) => getT
 
 // Per-tab bookkeeping that the UI never renders.
 interface Runtime {
+  provisional?: string
   subToken: number
   openToken: number
   buffer: Patch[]
@@ -150,6 +151,9 @@ function rt(tab: Tab): Runtime {
   let r = runtime.get(tab.id)
   if (!r) {
     r = { subToken: 0, openToken: 0, buffer: [], wasWorking: false, pendingFrom: -1, delivered: false, wasWaiting: false, primed: false, leftAt: 0, calmSince: 0 }
+    if (tab.receipt?.state === 'send_attempting' && tab.receipt.targetLogicalId === tab.logicalId) {
+      r.provisional = tab.receipt.operationId
+    }
     runtime.set(tab.id, r)
   }
   return r
@@ -437,6 +441,7 @@ export function forgetSession(target: { logicalId?: string; file?: string; sessi
 /** held: a view that must stay subscribed while it is in the background. */
 function held(tab: Tab): boolean {
   if (tab.id === sessions.activeId || tab.sending || tab.pending || !identity(tab)) return true
+  if (pendingOperations(tab).some(op => op.state === 'queued' || op.state === 'send_attempting')) return true
   const m = tabMeta(tab)
   if (m && (m.busy || m.compacting || m.working?.active || (m.dialogs?.length ?? 0) > 0)) return true
   const live = daemon.live.find((x) => x.session === tab.session)
@@ -563,7 +568,13 @@ async function loadSubscription(tab: Tab, handle: string, gen: number, token: nu
   r.primed = true
   setSnapshot(cur, snap)
   cur.phase = 'ready'
-  if (routed() && cur.logicalId) for (const id of queuedIds(cur.logicalId)) void queryReceipt(cur, id)
+  if (routed() && cur.logicalId) {
+    const ids = new Set(queuedIds(cur.logicalId))
+    for (const op of cur.operations?.values() ?? []) {
+      if (op.state === 'queued' && !matchesSession(op, cur.logicalId)) ids.add(op.operationId)
+    }
+    for (const id of ids) void queryReceipt(cur, id)
+  }
   queueSweep()
 }
 
@@ -654,7 +665,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, fullMeta = true): void {
   if (m?.logicalId) {
     tab.logicalId = m.logicalId
     if (fullMeta) {
-      const rows = (m.pendingOperations ?? []).filter(op => op.logicalId === m.logicalId)
+      const rows = (m.pendingOperations ?? []).filter(op => matchesSession(op, m.logicalId!))
       tab.pendingIds = new Set(rows.map(op => op.operationId))
       for (const op of rows) mergeOperation(tab, op, false)
       if (tab.receipt && !tab.pendingIds.has(tab.receipt.operationId) && rt(tab).submittingId !== tab.receipt.operationId) tab.receipt = undefined
@@ -821,10 +832,65 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   }
 }
 
+// Keep the same local tab (including edits and attachments). Reopen by ID
+// with a new subscription so no source history or dialog crosses the boundary.
+function followSubmission(tab: Tab, op: OperationStatus) {
+  const target = op.targetLogicalId
+  if (!target || !nativeHandoff() || !ownsSubmission(op)) return
+  const r = rt(tab)
+  const rollback = unsent(op) && r.provisional === op.operationId
+  const delivered = op.state === 'failed' && (op.reason === 'turn_failed' || op.reason === 'interrupted')
+  if (!rollback && !delivered && !['send_attempting', 'accepted', 'completed', 'unknown'].includes(op.state)) return
+  // Codex can ask for approval before acknowledging the first message.
+  // A definite refusal at that point returns this tab to the source.
+  if (op.state === 'send_attempting' && tab.logicalId === op.logicalId) r.provisional = op.operationId
+  if (r.provisional === op.operationId && op.state !== 'send_attempting') r.provisional = undefined
+  const destination = rollback ? op.logicalId : target
+  if (tab.logicalId === destination) return
+  // A receipt can be nested in a snapshot. Finish installing that snapshot
+  // before detaching its handle, and ignore any superseded receipt.
+  queueMicrotask(() => {
+    if (getTab(tab.id) !== tab || tab.operations?.get(op.operationId)?.state !== op.state ||
+        !tab.logicalId || !matchesSession(op, tab.logicalId) || tab.logicalId === destination) return
+    const other = sessions.tabs.find(t => t.logicalId === destination)
+    if (other) {
+      // A reload may have seeded the new live handle before the receipt.
+      if (other.id === sessions.activeId || other.draft || other.sending) {
+        if (tab.id === sessions.activeId) activate(other.id)
+        return
+      }
+      removeTab(other.id)
+    }
+    release(tab)
+    tab.logicalId = destination
+    tab.file = ''
+    tab.listTitle = undefined
+    tab.unread = false
+    // Keep receipt IDs of this author's waiting messages until the daemon
+    // either moves them or confirms cancellation. Do not show them as pending
+    // on the new handle until its own snapshot or event confirms membership.
+    const waiting = [...tab.operations?.values() ?? []].filter(o => o.state === 'queued' && ownsSubmission(o))
+    tab.operations = new Map(waiting.map(o => [o.operationId, o]))
+    tab.operations.set(op.operationId, op)
+    tab.receipt = terminal(op) ? undefined : op
+    tab.pendingIds = new Set(tab.receipt ? [op.operationId] : [])
+    tab.missingReceipts = undefined
+    persist()
+    wake(tab)
+  })
+}
+
 // Keep a per-ID high-water mark even after a terminal receipt leaves the UI:
 // a slower RPC response may arrive after the subscription event.
 function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) {
-  if (tab.logicalId && tab.logicalId !== op.logicalId) return
+  if (tab.logicalId && !matchesSession(op, tab.logicalId)) {
+    restoreFollower(tab, op)
+    return
+  }
+  if (op.targetLogicalId && tab.logicalId !== op.targetLogicalId && !ownsSubmission(op)) {
+    tab.pendingIds?.delete(op.operationId)
+    return
+  }
   tab.missingReceipts?.delete(op.operationId)
   const known = tab.operations ??= new Map()
   const own = tab.receipt?.operationId === op.operationId
@@ -843,6 +909,7 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (!op.seq && previous?.seq) op = {...op, seq:previous.seq}
   known.set(op.operationId, op)
   if (own) tab.receipt = terminal(op) ? undefined : op
+  followSubmission(tab, op)
   resolveQueued(tab, op)
   if (op.state === 'failed') toast('warning', failureMessage(op.reason))
   return op
@@ -892,7 +959,7 @@ export async function acknowledgeReceipt(tab: Tab, id: string, generation: numbe
   const match = () => generation === connection.generation && getTab(tab.id) === tab && routed() && isOpen()
   if (!match() || (tab.receipt?.operationId === id && tab.receipt.state === 'acknowledged')) return
   const op = pendingOperations(tab).find(o => o?.operationId === id && canAcknowledge(o))
-  if (!op || (tab.logicalId && op.logicalId !== tab.logicalId)) return
+  if (!op || (tab.logicalId && !matchesSession(op, tab.logicalId))) return
   try {
     const result = await call(Methods.OperationsAcknowledge, { operationId:id })
     if (!match() || result.operationId !== id || result.logicalId !== op.logicalId || result.state !== 'acknowledged') return
@@ -909,7 +976,7 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
   const match = () => gen === connection.generation && getTab(tab.id) === tab
   try {
     const op = await call(Methods.OperationsGet, { operationId: id })
-    if (!match() || op.operationId !== id || (tab.logicalId && op.logicalId !== tab.logicalId)) return
+    if (!match() || op.operationId !== id) return
     const latest = mergeOperation(tab, op, false) // a lookup settles a body; it is not a pending list
     if (tab.creationId === id && !tab.logicalId && (latest?.state === 'not_written' || latest?.state === 'discarded_empty')) {
       releaseCreation(tab)
@@ -994,9 +1061,10 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
       if (tab.snapshot?.meta.selectedRoute !== route.routeId || (info.selectionVersion ?? 0) !== (tab.snapshot.meta.selectionVersion ?? 0)) throw new Error(t('Selection changed before the first send', '首发前选择已改变'))
     }
     let m = tab.snapshot?.meta
-    // Selection is a write. Defer it until the user actually sends, then
-    // verify the same binding, native model and selection version at each step.
-    if (m && !m.selectedRoute && m.logicalId && m.logicalId === tab.logicalId && m.model?.id && !behavior) {
+    let { routeId, thinking } = nextRoute(tab)
+    // For imported sessions, authenticate the native route at send time.
+    // Older daemons require a shared selection before the first submit.
+    if (m && !routeId && m.logicalId && m.logicalId === tab.logicalId && m.model?.id && !behavior) {
       const session = tab.session
       const epoch = m.bindingEpoch
       const version = m.selectionVersion ?? 0
@@ -1009,17 +1077,21 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
           historyRoute(now, routes)?.routeId !== route.routeId || (now.selectionVersion ?? 0) !== version) {
         throw new Error(t('Select an available model before sending', '请先选择可用模型再发送'))
       }
-      const result = await call(Methods.SessionSelectRoute, { session, routeId: route.routeId, thinking: m.thinking, expectedSelectionVersion: version })
-      check()
-      m = tab.snapshot?.meta
-      if (tab.session !== session || m?.selectedRoute !== route.routeId || m.bindingEpoch !== epoch || m.selectionVersion !== result.selectionVersion) {
-        throw new Error(t('Selection changed before sending', '发送前选择已改变'))
+      routeId = route.routeId
+      thinking = m.thinking
+      if (!nativeHandoff()) {
+        const result = await call(Methods.SessionSelectRoute, { session, routeId, thinking, expectedSelectionVersion: version })
+        check()
+        m = tab.snapshot?.meta
+        if (tab.session !== session || m?.selectedRoute !== routeId || m.bindingEpoch !== epoch || m.selectionVersion !== result.selectionVersion) {
+          throw new Error(t('Selection changed before sending', '发送前选择已改变'))
+        }
       }
     }
-    if (!m?.selectedRoute || !m.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') throw new Error(t('Choose a route before sending', '发送前请选择路由'))
+    if (!routeId || !m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') throw new Error(t('Choose a route before sending', '发送前请选择路由'))
     const operationId = newOperationId()
     const intent = behavior === 'steer' ? 'steer' : behavior === 'followUp' ? 'followUp' : 'next'
-    tab.receipt = { operationId, logicalId: m.logicalId, routeId: m.selectedRoute, state: 'send_attempting' }
+    tab.receipt = { operationId, logicalId: m.logicalId, routeId, state: 'send_attempting' }
     submitted = operationId
     rt(tab).submittingId = operationId
     if (tab.firstEcho?.operationId === '') tab.firstEcho.operationId = operationId
@@ -1029,10 +1101,11 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const speed = intent === 'next' && tab.speed?.routeId === m.selectedRoute ? tab.speed.level : undefined
-    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId: m.selectedRoute, expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
+    const speed = intent === 'next' && tab.speed?.routeId === routeId ? tab.speed.level : undefined
+    const local = nativeHandoff() ? { localRoute: true, thinking: thinking ?? '' } : {}
+    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, ...local, expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
     check()
-    if (op.logicalId !== tab.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
+    if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false
     const latest = mergeOperation(tab, op, membership === tab.pendingIds)
     if (latest?.state === 'queued') {
@@ -1150,6 +1223,7 @@ export const forceCloseSession = (id: string) => stopRun(id, true)
 
 /** A draft kept for a session not loaded now, or for a project's New session. */
 interface SavedDraft {
+  owner?: string
   receipt?: OperationStatus
   draft: string
   staged?: Staged
@@ -1212,11 +1286,12 @@ function draftsOf(v: unknown): Record<string, SavedDraft> {
     if (!d || typeof d !== 'object') continue
     const o = d as Record<string, unknown>
     const draft = str(o.draft)
-    const staged = stagedOf(o.staged)
+    const mine = !o.owner || o.owner === routeOwner
+    const staged = mine ? stagedOf(o.staged) : undefined
     const r = o.receipt as OperationStatus | undefined
-    const receipt = r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
+    const receipt = mine && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
     if (!draft.trim() && !staged && !receipt) continue
-    out[k] = { draft, staged, receipt, at: typeof o.at === 'number' ? o.at : 0 }
+    out[k] = { draft, staged, receipt, owner: str(o.owner) || undefined, at: typeof o.at === 'number' ? o.at : 0 }
   }
   return out
 }
@@ -1293,7 +1368,8 @@ let previousViews: SavedViews | null = null
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
   const draft = textOf(tab), staged = stagedOf(tab.staged), receipt = tab.receipt && !terminal(tab.receipt) ? tab.receipt : undefined
   const same = previous && previous.draft === draft && JSON.stringify(previous.staged) === JSON.stringify(staged)
-  return { draft, staged, receipt, at: same ? previous.at : Date.now() }
+  const owner = nativeHandoff() && tab.logicalId ? routeOwner : undefined
+  return { draft, staged, receipt, owner, at: same ? previous.at : Date.now() }
 }
 
 function persist(): void {
@@ -1324,8 +1400,8 @@ function persist(): void {
     // The viewed session is not kept: a reload starts on the New session.
     active: null,
     logicalTabs: activeTabs.value.filter(x => x.logicalId).map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
-    // Pure-file Pi retains its established reload landing page.
-    viewed: !activeTab.value?.file ? activeTab.value?.logicalId : undefined,
+    // Reopen a Pi source too when a native handoff may still be pending.
+    viewed: !activeTab.value?.file || (nativeHandoff() && activeTab.value.receipt) ? activeTab.value?.logicalId : undefined,
     creations,
     drafts: newest(drafts),
     fresh: newest(fresh),
@@ -1394,7 +1470,9 @@ export function installSessionStore(): void {
     for (const s of list ?? []) if (!s.hidden) openSession(s, true)
   })
   onEvent(Events.SessionOperationChanged, op => {
-    const tab = sessions.tabs.find(x => x.logicalId === op.logicalId)
+    const tab = (op.targetLogicalId && sessions.tabs.find(x => x.logicalId === op.targetLogicalId))
+      || sessions.tabs.find(x => x.logicalId === op.logicalId)
+      || sessions.tabs.find(x => x.operations?.has(op.operationId))
     if (!tab) return
     mergeOperation(tab, op)
   })

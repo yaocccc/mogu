@@ -48,7 +48,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 			reg, e := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Driver: source, Health: driver.Ready}, driver.Instance{ID: "b", Kind: "fake", Driver: target, Health: driver.Ready})
 			require.NoError(t, e)
 			cfg := daemon.Config{Token: "secret", Backends: reg, Cwd: cwd, StateDir: cwd + "/state", NoPlanUsage: true}
-			s, e := daemon.New(cfg)
+			s, e := daemon.NewLegacyFixture(cfg)
 			require.NoError(t, e)
 			defer func() {
 				if s != nil {
@@ -185,7 +185,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 					t.Fatal(e)
 				}
 				s = nil
-				s, e = daemon.New(cfg)
+				s, e = daemon.NewLegacyFixture(cfg)
 				require.NoError(t, e)
 				next := httptest.NewServer(s.LocalHandler())
 				defer next.Close()

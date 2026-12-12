@@ -73,7 +73,7 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = db.Exec(`UPDATE operations SET stage='accepted',error_category='' WHERE operation_id='ordinary'; DROP TABLE turn_targets; PRAGMA user_version=6`); err != nil {
+	if _, err = db.Exec(`UPDATE operations SET stage='accepted',error_category='' WHERE operation_id='ordinary'; DROP TABLE native_dispatch; DROP TABLE turn_targets; PRAGMA user_version=6`); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Close(); err != nil {
@@ -178,7 +178,7 @@ func checkReconcileBlockedSecondary(t *testing.T, e edgeFixture, m proto.Session
 func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 	for _, target := range []string{"codex", "pi"} {
 		t.Run(target, func(t *testing.T) {
-			e := queueEdgeFixture(t)
+			e := legacyQueueEdgeFixture(t)
 			m := openEdgePi(e)
 			e.submit(m.Session, e.pi, "warm", "warm", m.SelectionVersion, "accepted")
 			e.await(t, "warm", "completed")

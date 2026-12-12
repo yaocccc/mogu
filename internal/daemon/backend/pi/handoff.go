@@ -81,6 +81,10 @@ func (d *Driver) emptyInode(k driver.NativeKey, rel string) bool {
 	defer f.Close()
 	return info.Size() == 0 && d.matches(k, rel, k.ID, info)
 }
+func (d *Driver) PublicRecord(k driver.NativeKey, r driver.Record) bool {
+	return k.Kind == "pi" && k.Namespace == d.root && (r.Role == "user" || r.Role == "assistant")
+}
+
 func (d *Driver) ExportRecord(k driver.NativeKey, r driver.Record) (bool, bool) {
 	a, req, _ := d.ExportRecordReason(k, r)
 	return a, req
@@ -88,10 +92,10 @@ func (d *Driver) ExportRecord(k driver.NativeKey, r driver.Record) (bool, bool) 
 
 // ExportRecordReason adds a body-free explanation to the legacy two-bit policy.
 func (d *Driver) ExportRecordReason(k driver.NativeKey, r driver.Record) (bool, bool, error) {
-	if k.Kind != "pi" || k.Namespace != d.root || (r.Role != "user" && r.Role != "assistant") {
+	if !d.PublicRecord(k, r) {
 		return false, false, nil
 	}
-	_, allowed, required, reason := handoff.ExportText(r.Role, r.Text)
+	_, allowed, required, reason := handoff.LegacyExportText(r.Role, r.Text)
 	return allowed, required, reason
 }
 

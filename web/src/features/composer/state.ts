@@ -7,7 +7,7 @@ import type { Tab } from '@/stores/sessions'
 import type { Attachment } from './images'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
-import { bindingKey, historyRoute, initialRoute, routed } from '@/stores/routes'
+import { bindingKey, historyRoute, initialRoute, nextRoute, routed } from '@/stores/routes'
 import { codexFastLevels, isOnline, type FastRow } from './models'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -56,8 +56,8 @@ export function selectedModelRoute(tab: Tab | null) {
   const catalog = composer.previews[previewKey(tab)]
   if (!catalog) return
   const meta = tabMeta(tab)
-  if (tab.session && meta && !meta.selectedRoute) return historyRoute(meta, catalog.routes)
-  const id = meta?.selectedRoute || tab.staged.routeId
+  const id = nextRoute(tab).routeId
+  if (tab.session && meta && !id) return historyRoute(meta, catalog.routes)
   return catalog.routes?.find(r => r.routeId === id) ?? (!tab.session && !tab.logicalId ? initialRoute(catalog, tab) : undefined)
 }
 

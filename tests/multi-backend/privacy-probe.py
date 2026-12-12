@@ -111,27 +111,35 @@ def audit():
     assert all(s[k].encode() in separate for k in ('other','key'))
     assert s['cxnote'] in all_users[s['c']][0]
     evidence=[]
-    for direction,logical in state['ids'].items():
-        segs=list(db.execute('select segment_id,driver,native_id from segments join native_sessions using(native_key,logical_id) where logical_id=? order by ordinal',(logical,)))
+    for direction,ids in state['ids'].items():
+        assert len(ids)==len(set(ids))==3
+        refs=[]
+        for logical in ids:
+            native=list(db.execute('select logical_id,driver,native_id from native_sessions where logical_id=?',(logical,)))
+            assert len(native)==1
+            refs.extend(native)
+            for table in ('segments','transfers'):
+                assert db.execute('select count(*) from '+table+' where logical_id=?',(logical,)).fetchone()[0]==0
         ds=['pi','codex','pi'] if direction=='p' else ['codex','pi','codex']
-        assert [r[1] for r in segs]==ds and segs[0][2]==segs[2][2] and len({r[0] for r in segs})==3
-        assert db.execute("select count(*) from transfers where logical_id=? and result='verified'",(logical,)).fetchone()[0]==2
+        assert [r[1] for r in refs]==ds and len({r[2] for r in refs})==3
         expected=state['texts'][direction]
         natives={}
-        for _,backend,nid in segs[:2]:
+        for (_,backend,nid),length in zip(refs,[10,5,3]):
             if backend=='codex': native=all_users[nid]
             else:
                 candidates=[rows(p) for p in pi.glob('*.jsonl')]; rec=next(r for r in candidates if r[0]['id']==nid)
                 native=[''.join(v.get('text','') for v in r['message']['content'] if v['type']=='text') for r in rec if r.get('message',{}).get('role')=='user']
-            assert len(native)==(13 if nid==segs[0][2] else 5), 'unexpected native turn count'
+            assert len(native)==length, 'unexpected native turn count'
             natives[nid]=native
         for beg,end,i in [(0,10,0),(10,15,1),(15,18,2)]:
-            nid=segs[i][2]; block=natives[nid][10:] if i==2 else natives[nid][:end-beg]
+            nid=refs[i][2]; block=natives[nid]
             assert len(block)==end-beg
             for n,msg in enumerate(block,beg):
                 assert msg.endswith(expected[n]), 'actual native user order/input'
                 if n in (10,15):
-                    assert msg!=expected[n]
+                    assert msg.count('# Conversation Handoff')==1
+                    assert msg.endswith('## Current Request\n\n'+expected[n])
+                    assert all(previous in msg for previous in expected[:n])
                     other_scope=[s['cxnote']] if direction=='p' else [s['include'],s['middle']]
                     clean(msg.encode(),banned+other_scope,'handoff')
                     if n==10:
@@ -140,10 +148,10 @@ def audit():
                         if direction=='p': assert 'SLOW_DONE' in msg, 'handoff missed the settled source tail'
                     else:
                         assert expected[14] in msg, 'return skipped intervening work'
-                        assert s['include' if direction=='p' else 'cxnote'] not in msg,'duplicated already-covered context'
+                        assert s['include' if direction=='p' else 'cxnote'] in msg,'lost the original task on return'
                 else: assert msg==expected[n], 'unexpected wrapper'
         digest=lambda v: hashlib.sha256(v.encode()).hexdigest()[:12]
-        evidence.append({'logical':digest(logical),'segments':[{'segment':digest(seg),'native':digest(ni),'driver':kind,'turns':n} for (seg,kind,ni),n in zip(segs,[10,5,3])]})
+        evidence.append({'direction':direction,'sessions':[{'id':digest(lid),'native':digest(ni),'driver':kind,'turns':n} for (lid,kind,ni),n in zip(refs,[10,5,3])]})
     # 2 imported first turns aren't sends by this daemon. 17 new per run,
     # plus a direct Codex draft. Count Pi prompt request and matching ACK in
     # the peer tap, using (process,id) rather than timestamps or prompt text.

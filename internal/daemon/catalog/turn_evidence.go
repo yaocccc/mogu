@@ -72,24 +72,31 @@ func (s *Store) resolveTurn(ctx context.Context, key driver.NativeKey, op Operat
 		if !match {
 			return ErrConflict
 		}
-		seg, e := currentSegment(ctx, tx, op.LogicalID)
-		if e != nil || seg.Key != key || expected != nil && seg != *expected {
-			return ErrConflict
-		}
-		var eligible bool
-		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=? AND `+eligibleSegmentTurn+`)`, op.ID, seg.ID).Scan(&eligible); e != nil {
-			return e
-		}
-		if !eligible || expected == nil && seg.Ordinal != 0 {
-			return ErrConflict
+		if expected == nil {
+			var sole bool
+			if err := tx.QueryRowContext(ctx, `SELECT count(*)=1 FROM native_sessions WHERE logical_id=?`, op.LogicalID).Scan(&sole); err != nil || !sole {
+				return ErrConflict
+			}
+		} else {
+			seg, e := currentSegment(ctx, tx, op.LogicalID)
+			if e != nil || seg.Key != key || seg != *expected {
+				return ErrConflict
+			}
+			var eligible bool
+			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=? AND `+eligibleSegmentTurn+`)`, op.ID, seg.ID).Scan(&eligible); e != nil {
+				return e
+			}
+			if !eligible {
+				return ErrConflict
+			}
+			if seg.Ordinal > 0 && progress != nil && *progress != seg {
+				if e := writeCheckpoint(ctx, tx, seg, progress.Tail, progress.SeqEnd, "open"); e != nil {
+					return e
+				}
+			}
 		}
 		if e := transferBlocked(ctx, tx, op.LogicalID); e != nil {
 			return e
-		}
-		if expected != nil && seg.Ordinal > 0 && progress != nil && *progress != seg {
-			if e := writeCheckpoint(ctx, tx, seg, progress.Tail, progress.SeqEnd, "open"); e != nil {
-				return e
-			}
 		}
 		if op.State == "accepted" {
 			if e := updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage=?,error_category=?,updated=? WHERE operation_id=? AND stage='accepted'`, to, reason, time.Now().UnixMilli(), op.ID)); e != nil {

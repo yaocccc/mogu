@@ -44,7 +44,7 @@ func TestReviewDefaultRouteWire(t *testing.T) {
 
 func TestReviewMixedSessionList(t *testing.T) {
 	cfg := richJourneyConfig(t, "pi")
-	f, _ := recoveryDaemon(t, cfg)
+	f, _ := legacyRecoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
 	var pv proto.ModelsPreviewResult

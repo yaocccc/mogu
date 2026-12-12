@@ -111,15 +111,13 @@ func TestResolvePiTail(t *testing.T) {
 					out = driver.TurnInterrupted
 				}
 			}
-			g, e := s.OpenSegment(ctx, l.ID)
-			require.NoError(t, e)
-			g.Key = key
+
 			for i := 0; i < 2; i++ {
-				ops, e := s.SegmentTurnCandidates(ctx, g)
+				ops, e := s.TurnCandidates(ctx, l.ID)
 				require.NoError(t, e)
 				var resolved int
 				for _, op := range ops {
-					saved, e := s.ResolveSegmentTurn(ctx, "p", g, g, op, out)
+					saved, e := s.ResolveTurn(ctx, key, op, out)
 					if !eligible {
 						require.That(t, e != nil, "unauthenticated commit", saved)
 						continue

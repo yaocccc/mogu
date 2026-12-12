@@ -55,7 +55,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 			reg, err := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: ad}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b}, driver.Instance{ID: "c", Kind: "fake", Health: driver.Ready, Driver: c})
 			require.NoError(t, err)
 			cfg := daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true}
-			f, stop := recoveryDaemon(t, cfg)
+			f, stop := legacyRecoveryDaemon(t, cfg)
 			peer := recoveryPeer(t, f)
 			defer slow.unblock()
 			var preview proto.ModelsPreviewResult
@@ -144,7 +144,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 				require.That(t, op.State == "unknown", op)
 				appendOutside(b, bb.Source().Key, "external suffix after lost ACK")
 				stop()
-				f, _ = recoveryDaemon(t, cfg)
+				f, _ = legacyRecoveryDaemon(t, cfg)
 				peer = recoveryPeer(t, f)
 				peer.call("session.open", map[string]string{"logicalId": opened.Session.LogicalID}, &opened)
 				raw := stringify(peer.snapshot(opened.Session.Session).Items)

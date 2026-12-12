@@ -19,6 +19,7 @@ type createdReader interface {
 	CreatedMetadata(context.Context, string, string, string, os.FileInfo) (driver.Metadata, bool, error)
 }
 type piCreation struct {
+	handoff                bool // only this path needs to follow a provisional Pi ID without a client creationId
 	op, rel, instance, cwd string
 	creator                *peer
 	reader                 createdReader
@@ -29,12 +30,12 @@ type piCreation struct {
 // Routed creation must complete the actual Pi start/settings result before
 // releasing the per-creationId slot. The legacy actor (and its native lease)
 // remains the writer. Do not hold the filesystem mutex across native RPC.
-func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams) (opened proto.SessionOpened, resultErr error) {
+func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string) (opened proto.SessionOpened, resultErr error) {
 	cmds, err := draftSettings(v)
 	if err != nil {
 		return proto.SessionOpened{}, err
 	}
-	h, err := s.reserveRoutedPi(p, v)
+	h, err := s.reserveRoutedPi(p, v, first)
 	if err != nil {
 		return proto.SessionOpened{}, err
 	}
@@ -74,7 +75,7 @@ func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams) (opened proto
 	}
 }
 
-func (s *Server) reserveRoutedPi(p *peer, v proto.SessionNewParams) (*handle, error) {
+func (s *Server) reserveRoutedPi(p *peer, v proto.SessionNewParams, first string) (*handle, error) {
 	s.disk.Lock()
 	defer s.disk.Unlock()
 	file, err := rpc.NewSessionPath(s.cfg.AgentDir, v.Cwd)
@@ -86,6 +87,7 @@ func (s *Server) reserveRoutedPi(p *peer, v proto.SessionNewParams) (*handle, er
 		return nil, err
 	}
 	h := newHandle(s, file, v.Cwd)
+	h.routes.first = first
 	h.created = true
 	if err := h.reserveCreation(p, v); err != nil {
 		return nil, err
@@ -121,14 +123,18 @@ func (h *handle) reserveCreation(p *peer, v proto.SessionNewParams) error {
 	if err != nil {
 		return err
 	}
-	c := &piCreation{op: rand.Text(), rel: rel, instance: i.ID, cwd: h.state.Cwd, creator: p, reader: r}
+	c := &piCreation{handoff: h.routes.first != "", op: rand.Text(), rel: rel, instance: i.ID, cwd: h.state.Cwd, creator: p, reader: r}
 	if v.CreationID != "" {
 		c.op = v.CreationID
 	}
 	intent := catalog.Intent{OperationID: c.op, Instance: c.instance, Kind: "pi", Namespace: l.DiscoveryNamespace(), CWD: c.cwd, ReservedPath: rel}
 	var d catalog.CreateDecision
 	if v.CreationID != "" {
-		d, err = h.s.index.BeginClientCreate(p.ctx, intent, clientCreateRequest(v))
+		ctx := p.ctx
+		if h.routes.first != "" {
+			ctx = h.s.ctx
+		}
+		d, err = h.s.index.BeginClientCreate(ctx, intent, clientCreateRequest(v))
 	} else {
 		d, err = h.s.index.BeginCreate(p.ctx, intent)
 	}
@@ -140,7 +146,7 @@ func (h *handle) reserveCreation(p *peer, v proto.SessionNewParams) error {
 	}
 	h.creation = c
 	if v.RouteID != "" {
-		row, e := h.s.index.SelectRoute(p.ctx, d.ID, v.RouteID, v.Thinking, d.SelectionVersion)
+		row, e := h.s.index.SelectRoute(h.s.ctx, d.ID, v.RouteID, v.Thinking, d.SelectionVersion)
 		if e != nil {
 			h.creationNotDispatched()
 			return e

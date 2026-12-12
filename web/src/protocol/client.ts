@@ -226,6 +226,8 @@ export class MoguClient {
           try {
             const ack = await this.send(socket, Methods.ClientEnableFeatures, { features }, this.callTimeout, true) as { features: string[] }
             if (!features.every(f => ack.features?.includes(f))) throw new Error('incomplete feature negotiation')
+            // Native handoff is advertised, without an additional negotiation.
+            if (info.features?.includes('nativeHandoff')) features.push('nativeHandoff')
             this.opened(socket, { ...info, features })
           } catch {
             if (this.socket === socket) {

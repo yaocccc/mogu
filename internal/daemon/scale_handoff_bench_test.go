@@ -60,7 +60,7 @@ func BenchmarkMultiBackendColdOpenMixed(b *testing.B) {
 	b.StopTimer()
 	cfg, id := switch30(b, false)
 	for range b.N {
-		f, stop := recoveryDaemon(b, cfg)
+		f, stop := legacyRecoveryDaemon(b, cfg)
 		w := f.connect(b)
 		enableLogical(w)
 		var opened proto.SessionOpened
@@ -100,7 +100,7 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 		b.Fatal(err)
 	}
 	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", Backends: reg, NoPlanUsage: true}
-	f, stop := recoveryDaemon(b, cfg)
+	f, stop := legacyRecoveryDaemon(b, cfg)
 	w := f.connect(b)
 	defer w.c.CloseNow()
 	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)

@@ -380,6 +380,38 @@ describe('completion', () => {
 })
 
 describe('session.editor and the model panel', () => {
+  it('stages a local model in the same panel and sends the chosen level without a shared selection', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features:['logicalSessionsV1','modelRoutesV1','nativeHandoff'] }
+    const tab = await liveTab(env, 'pi-a', {logicalId:'A', selectedRoute:'pi', activeRoute:'pi',busy:true,intents:['steer','next']})
+    const w = mountComposer(env,tab)
+    const model = {routeId:'pi',model:'m',backendId:'pi',backendName:'Pi',available:true,thinking:['low','high']}
+    const catalog = {routes:[model,{...model,routeId:'cx',backendId:'cx',backendName:'Codex'}]}
+    await env.reply(Methods.SessionModels,catalog)
+    await w.get('[data-testid=model-button]').trigger('click')
+    await env.reply(Methods.SessionModels,catalog)
+    click('[data-filter="cx"]')
+    await flush()
+    click('[data-backend="cx"]')
+    await flush()
+    expect(w.get('[data-testid=model-name]').text()).toBe('Codex · m')
+    expect(w.get('[data-testid=model-controls]').text()).toContain('Pi · m')
+    await w.get('[data-testid=thinking-button]').trigger('click')
+    await env.reply(Methods.SessionModels,catalog)
+    click('[data-level="low"]')
+    await flush()
+    expect(w.get('[data-testid=thinking-button]').text()).toBe('low')
+    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    await type(w,'next request')
+    await w.get('[data-testid=send]').trigger('click')
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({
+      session:'pi-a',text:'next request',routeId:'cx',thinking:'low',intent:'next',localRoute:true,
+    })
+    await env.fail(Methods.SessionSubmit,'bad_request')
+    expect(tab.draft).toBe('next request')
+  })
+
   it('puts editor text into the draft of its tab', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h8')

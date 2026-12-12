@@ -16,6 +16,10 @@ import (
 // Existing Codex dialog-display predicate. History export uses the shared policy below.
 var sensitive = regexp.MustCompile(`(?i)(password|passphrase|passwd|credential|api[ _-]?key|private[ _-]?key|secret|authorization|bearer|\btoken\s*[:=]|access[ _-]?token|refresh[ _-]?token|session[ _-]?cookie|ssh-(?:rsa|ed25519)|seed phrase|mnemonic|-----BEGIN|://[^\s/]+@|[A-Za-z0-9+/=_-]{32,}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|密码|密钥|口令|助记词|凭据)`)
 
+func (d *Driver) PublicRecord(k driver.NativeKey, r driver.Record) bool {
+	return k.Kind == "codex" && k.Namespace == d.DiscoveryNamespace() && (r.Role == "user" || r.Role == "assistant")
+}
+
 func (d *Driver) ExportRecord(k driver.NativeKey, r driver.Record) (bool, bool) {
 	a, req, _ := d.ExportRecordReason(k, r)
 	return a, req
@@ -23,10 +27,10 @@ func (d *Driver) ExportRecord(k driver.NativeKey, r driver.Record) (bool, bool) 
 
 // ExportRecordReason adds a body-free explanation to the legacy two-bit policy.
 func (d *Driver) ExportRecordReason(k driver.NativeKey, r driver.Record) (bool, bool, error) {
-	if k.Namespace != d.DiscoveryNamespace() || k.Kind != "codex" || (r.Role != "user" && r.Role != "assistant") {
+	if !d.PublicRecord(k, r) {
 		return false, false, nil
 	}
-	_, allowed, required, reason := handoff.ExportText(r.Role, r.Text)
+	_, allowed, required, reason := handoff.LegacyExportText(r.Role, r.Text)
 	return allowed, required, reason
 }
 

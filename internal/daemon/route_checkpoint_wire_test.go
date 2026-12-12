@@ -12,7 +12,7 @@ import (
 )
 
 func TestTerminalCheckpointFailurePausesNext(t *testing.T) {
-	e := queueEdgeFixture(t)
+	e := legacyQueueEdgeFixture(t)
 	arm := daemon.InstallCheckpointFailure(e.s)
 	m := openEdgePi(e)
 	h := m.Session

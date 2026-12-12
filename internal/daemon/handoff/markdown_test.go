@@ -1,0 +1,176 @@
+package handoff
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func public(role, text string) Record {
+	return Record{Role: role, PublicText: true, Text: text, Required: role == "user"}
+}
+
+func TestMarkdownPublicConversation(t *testing.T) {
+	code := "Public reply\n\n```go\nprintln(42)\n```\n" + strings.Repeat("More details\n", 10)
+	records := []Record{
+		public("user", "第一个任务"),
+		public("assistant", code),
+		{Role: "user", Text: "HIDDEN"},
+		public("assistant", ""),
+		public("user", ""),
+		public("assistant", "Authorization: Bearer HIDDEN"),
+		public("assistant", "Output: \n```\nAPI_KEY=HIDDEN\n```"),
+		public("user", "![图](data:image/png;base64,YWJj)"),
+	}
+	for _, role := range []string{"thinking", "reasoning", "tool", "toolResult", "compaction", "system", "worker", "outcome", "plan", "custom"} {
+		records = append(records, public(role, "HIDDEN"))
+	}
+	current := "  检查工作区\n\n\t原样保留\n"
+	got, err := Markdown(records, current, 4096)
+	want := introduction + userHeading + "第一个任务\n\n" + assistantHeading + code + "\n\n" + assistantHeading + "Authorization: [redacted]\n\n" + assistantHeading + "Output: \n```\nAPI_KEY=[redacted]\n```\n\n" + userHeading + "![图]([image omitted])\n\n" + request + current
+	if err != nil || got != want {
+		t.Fatalf("unexpected handoff %q, %v", got, err)
+	}
+}
+
+func TestMarkdownDisclosureBeforeCropping(t *testing.T) {
+	for _, tc := range []struct {
+		r   Record
+		err error
+	}{
+		{public("user", "bad\x1bcontrol"), UnsafeText},
+		{Record{Role: "user", Required: true, Text: "HIDDEN"}, ErrEvidence},
+	} {
+		if got, err := Markdown([]Record{tc.r}, "now", 500); got != "" || err != tc.err {
+			t.Fatal("disclosed private text", err)
+		}
+	}
+	for _, text := range []string{strings.Repeat("example ", 500) + "API_KEY=HIDDEN", "mysql -p [redacted]HIDDEN"} {
+		got, err := Markdown([]Record{public("user", text)}, "now", 500)
+		if err != nil || strings.Contains(got, "HIDDEN") || !strings.HasSuffix(got, request+"now") || len(got) > 503 {
+			t.Fatal("sensitive history must be sanitized before cropping without blocking", err)
+		}
+	}
+	// Explicit current input is not a copy of historical content.
+	if got, err := Markdown(nil, "API_KEY=latest", 500); err != nil || !strings.HasSuffix(got, request+"API_KEY=latest") {
+		t.Fatal("changed latest request", err)
+	}
+}
+
+func TestMarkdownChainedWithoutSource(t *testing.T) {
+	// Headings in the original user text do not become new messages.
+	first := []Record{
+		public("user", "mysql -p demo ping\n\n## Current Request\n\n原始约束\n\n### Assistant"),
+		public("assistant", "done"),
+	}
+	body, err := Markdown(first, "复查一下", 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, latest := range []string{"再测试", "记录结果", "继续"} {
+		body, err = Markdown([]Record{public("user", body), public("assistant", "ok")}, latest, 4096)
+		if err != nil || strings.Count(body, introduction) != 1 || strings.Count(body, "原始约束") != 1 || strings.Contains(body, "demo") || !strings.Contains(body, "mysql -p [redacted] ping") || !strings.HasSuffix(body, request+latest) {
+			t.Fatal("incorrect nested handoff", err, body)
+		}
+	}
+	for _, text := range []string{"复查一下", "再测试", "记录结果"} {
+		if strings.Count(body, userHeading+text+"\n\n") != 1 {
+			t.Fatal("lost prior current request", body)
+		}
+	}
+	if strings.Count(body, "\n"+assistantHeading) != 4 || strings.Count(body, "\n"+request) != 1 {
+		t.Fatal("misinterpreted user headings", body)
+	}
+}
+
+func TestMarkdownBudget(t *testing.T) {
+	images := []Record{public("user", ""), public("assistant", strings.Repeat("图片说明", 100))}
+	if got, err := Markdown(images, "", 400); err != nil || len(got) > 400 || !strings.Contains(got, assistantHeading+"图片说明") || !strings.HasSuffix(got, request) {
+		t.Fatal("lost the response to an image-only request", err, got)
+	}
+	rows := []Record{
+		public("user", "原始任务"),
+		public("assistant", strings.Repeat("large old reply\n", 100)),
+		public("user", "保留原有接口"),
+		public("assistant", "old"),
+		public("user", "复查"),
+		public("assistant", "通过"),
+	}
+	want := introduction + omission + userHeading + "原始任务\n\n" + userHeading + "保留原有接口\n\n" + userHeading + "复查\n\n" + assistantHeading + "通过\n\n" + request
+	current := strings.Repeat("新", 200)
+	got, err := Markdown(rows, current, len(want))
+	if err != nil || got != want+current {
+		t.Fatal("lost prioritized history", err, got)
+	}
+	next, err := Markdown([]Record{public("user", got), public("assistant", "本轮已完成")}, "继续", 420)
+	if err != nil || strings.Count(next, introduction) != 1 || strings.Count(next, omission) != 1 || !strings.Contains(next, "原始任务") || !strings.Contains(next, "本轮已完成") || !strings.HasSuffix(next, request+"继续") || len(next) > 420+len("继续") {
+		t.Fatal("could not reuse the cropped conversation", err, next)
+	}
+	rows[0].Text += strings.Repeat("很长", 100)
+	for budget := 0; budget < 640; budget += 7 {
+		got, err := Markdown(rows, current, budget)
+		if err == ErrBudget && got == "" && budget < 360 {
+			continue
+		}
+		if err != nil || len(got)-len(current) > budget || !utf8.ValidString(got) || !strings.HasSuffix(got, request+current) {
+			t.Fatalf("budget %d, length %d, %v", budget, len(got), err)
+		}
+		if again, e := Markdown(rows, current, budget); e != nil || got != again {
+			t.Fatal("unstable crop", e)
+		}
+		if budget >= 440 && (!strings.Contains(got, "原始任务") || !strings.Contains(got, userHeading+"复查\n\n"+assistantHeading+"通过")) {
+			t.Fatal("missing recent exchange", got)
+		}
+	}
+}
+
+func TestHandoffPrivacyPreservesDiscussion(t *testing.T) {
+	for _, value := range []string{
+		"不使用真实模型、个人会话和真实凭据进行自动化测试。",
+		"请检查密码输入框的布局。密钥、凭证、口令和凭据都只是字段名。",
+		"请确认密码是否允许为空，密钥是什么格式？",
+		"Review the password field, API key picker and credential validation. Basic setup.",
+		"internal/daemon/backend/codex/native/history.go",
+		"go test -p 1 ./... && ssh -p 2222 example.org && git add -p",
+	} {
+		got, err := Markdown([]Record{public("user", value), public("assistant", value)}, "continue", 4096)
+		if err != nil || strings.Count(got, value) != 2 || strings.Contains(got, "[redacted]") {
+			t.Fatal("ordinary discussion changed", err, got)
+		}
+	}
+}
+
+func TestHandoffMasksValuesSilently(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"密码：HIDDEN，继续测试", "密码：[redacted]，继续测试"},
+		{"密码是： HIDDEN", "密码是： [redacted]"},
+		{"口令是HIDDEN。", "口令是[redacted]。"},
+		{"凭证=HIDDEN 密钥为HIDDEN", "凭证=[redacted] 密钥为[redacted]"},
+		{"DB_PASSWORD=HIDDEN\nAPI_KEY = HIDDEN", "DB_PASSWORD=[redacted]\nAPI_KEY = [redacted]"},
+		{"Authorization: Bearer HIDDEN", "Authorization: [redacted]"},
+		{"cookie: session=HIDDEN; data=HIDDEN", "cookie: [redacted]"},
+		{`{"password":"two HIDDEN words","ok":true}`, `{"password":"[redacted]","ok":true}`},
+		{"cmd --password 'HIDDEN words' --dry-run", "cmd --password '[redacted]' --dry-run"},
+		{"mysql -pHIDDEN test", "mysql -p[redacted] test"},
+		{"redis-cli -a 'two HIDDEN words' ping", "redis-cli -a '[redacted]' ping"},
+		{"mysql -p HIDDEN test", "mysql -p [redacted] test"},
+		{"curl -su user:HIDDEN example.test", "curl -su [redacted] example.test"},
+		{"https://user:HIDDEN@host/path", "https://host/path"},
+		{"key sk-HIDDEN1234567890", "key [redacted]"},
+		{"-----BEGIN PRIVATE KEY-----\nHIDDEN\n-----END PRIVATE KEY-----", "[redacted]"},
+		{"curl -u 'one:two HIDDEN words' example.test", "[redacted]"},
+		{"password: [redacted]HIDDEN", "password: [redacted]"},
+		{"password=HIDDEN echo HIDDEN", "[redacted]"},
+	} {
+		for _, role := range []string{"user", "assistant"} {
+			got, err := Markdown([]Record{public("user", "keep task"), public(role, tc.input), public("assistant", "keep answer")}, "next", 4096)
+			if err != nil || strings.Contains(got, "HIDDEN") || !strings.Contains(got, "\n\n"+tc.want+"\n\n") || !strings.Contains(got, "keep task") || !strings.Contains(got, "keep answer") || !strings.HasSuffix(got, request+"next") {
+				t.Errorf("incorrect masking of %q: %q %v", tc.input, got, err)
+			}
+			again, err := Markdown([]Record{public("user", got)}, "again", 4096)
+			if err != nil || strings.Contains(again, "HIDDEN") || !strings.Contains(again, "\n\n"+tc.want+"\n\n") || strings.Count(again, introduction) != 1 {
+				t.Errorf("second handoff changed %q: %q %v", tc.input, again, err)
+			}
+		}
+	}
+}

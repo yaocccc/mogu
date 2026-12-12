@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +41,7 @@ func (w peer) negotiate(want bool) {
 	var d proto.DaemonInfo
 	w.call("daemon.info", nil, &d)
 	check(slices.Contains(d.Features, proto.FeatureModelRoutes) == want, d.Features)
+	check(slices.Contains(d.Features, proto.FeatureNativeHandoff) == want, d.Features)
 	var f proto.ClientFeatures
 	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, &f)
 	check(slices.Contains(f.Features, proto.FeatureModelRoutes) == want, f)
@@ -70,8 +70,8 @@ func save(path string, data any) {
 }
 
 type saved struct {
-	ID    string
-	Items []string
+	ID, NativeID, Source string
+	Items                []string
 }
 
 func texts(s proto.Snapshot) []string {
@@ -81,6 +81,45 @@ func texts(s proto.Snapshot) []string {
 	}
 	return t
 }
+func (w peer) reopen(id string) proto.Snapshot {
+	var o proto.SessionOpened
+	w.call("session.open", args{"logicalId": id}, &o)
+	s := w.snap(o.Session.Session)
+	check(s.Meta.LogicalID == id && s.Meta.ParentLogicalID == "" && s.Meta.NativeID != "", "missing independent native identity")
+	return s
+}
+
+func (w peer) verify(s saved) {
+	snap := w.reopen(s.ID)
+	check(snap.Meta.Source == s.Source && snap.Meta.NativeID == s.NativeID && slices.Equal(texts(snap), s.Items), "reopened native history differs")
+	for _, item := range snap.Items {
+		check(item.SegmentID == "" && item.HistoryGap == "", "unexpected segmented history")
+	}
+}
+
+func reply(source string) string {
+	if source == "cx" {
+		return "fixture answer"
+	}
+	return "Fixture prompt completed"
+}
+
+func checkHandoff(body, first, other string, n int) {
+	check(strings.HasPrefix(body, "# Conversation Handoff\n") && strings.Count(body, "# Conversation Handoff") == 1, "absent or nested handoff")
+	_, rest, ok := strings.Cut(body, "## Previous Conversation\n\n")
+	check(ok, "missing conversation section")
+	for i := 1; i < n; i++ {
+		src := first
+		if i > 10 {
+			src = other
+		}
+		part := fmt.Sprintf("### User\n\n%s-turn-%d\n\n### Assistant\n\n%s\n\n", first, i, reply(src))
+		rest, ok = strings.CutPrefix(rest, part)
+		check(ok, fmt.Sprint("missing or unordered handoff pair ", i))
+	}
+	check(rest == fmt.Sprintf("## Current Request\n\n%s-turn-%d", first, n), "wrong latest request")
+}
+
 func count(path, k, v string) int {
 	b, e := os.ReadFile(path)
 	if os.IsNotExist(e) {
@@ -234,20 +273,18 @@ func main() {
 				break
 			}
 		}
-		check(len(seen) == len(sessions), "mixed native members appeared independently")
+		check(len(seen) == 6 && len(sessions) == 6, "expected two journeys with three native sessions each")
 		for _, s := range sessions {
-			check(seen[s.ID], "missing mixed conversation")
-			var o proto.SessionOpened
-			w.call("session.open", args{"logicalId": s.ID}, &o)
-			check(reflect.DeepEqual(texts(w.snap(o.Session.Session)), s.Items), "cold history differs")
+			check(seen[s.ID], "missing native conversation")
+			w.verify(s)
 		}
-		check(reflect.DeepEqual(before, writers()), "cold read started writer")
+		check(slices.Equal(before, writers()), "cold read started writer")
 		fmt.Println("cold reopen:", len(sessions), "histories; writer counts unchanged", before)
 		return
 	}
 	check(phase == "hot", phase)
 	check(count(cxLog, "action", "model/list") >= 2, "no model pagination")
-	check(reflect.DeepEqual(writers(), []int{0, 0, 0, 0, 0}), "preview started writer")
+	check(slices.Equal(writers(), []int{0, 0, 0, 0, 0}), "preview started writer")
 	for _, first := range []string{"cx", "pi"} {
 		other := "cx"
 		if first == other {
@@ -255,52 +292,72 @@ func main() {
 		}
 		var o proto.SessionOpened
 		w.call("session.new", args{"cwd": root + "/proj", "creationId": first + "-first", "routeId": rs[first]}, &o)
-		h := o.Session.Session
-		s := w.snap(h)
-		v := s.Meta.SelectionVersion
+		s := w.snap(o.Session.Session)
+		from := 1
 		for n := 1; n <= 18; n++ {
 			backend := first
 			if n >= 11 && n <= 15 {
 				backend = other
 			}
-			if n == 11 || n == 16 {
-				var pick proto.SelectionResult
+			h, v := s.Meta.Session, s.Meta.SelectionVersion
+			// A compatibility client can select another backend then switch
+			// back without creating anything or changing the next send's owner.
+			if n == 10 || n == 15 {
 				b := writers()
-				w.call("session.selectRoute", args{"session": h, "routeId": rs[backend], "expectedSelectionVersion": v}, &pick)
-				check(reflect.DeepEqual(b, writers()), "selection started writer")
-				v = pick.SelectionVersion
+				away := other
+				if backend == other {
+					away = first
+				}
+				for _, to := range []string{away, backend} {
+					var pick proto.SelectionResult
+					w.call("session.selectRoute", args{"session": h, "routeId": rs[to], "expectedSelectionVersion": v}, &pick)
+					v = pick.SelectionVersion
+					check(slices.Equal(b, writers()), "selection started writer")
+				}
 			}
 			id := fmt.Sprintf("%s-turn-%d", first, n)
 			var op proto.OperationStatus
-			w.call("session.submit", args{"session": h, "routeId": rs[backend], "operationId": id, "intent": "next", "text": id, "expectedSelectionVersion": v}, &op)
-			for {
-				w.call("operations.get", args{"operationId": id}, &op)
-				if op.State == "completed" {
-					break
-				}
+			w.call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, RouteID: rs[backend], OperationID: id, Intent: "next", Text: id, ExpectedSelectionVersion: &v}, &op)
+			for op.State != "completed" {
 				check(slices.Contains([]string{"accepted", "send_attempting", "queued"}, op.State), op)
 				time.Sleep(10 * time.Millisecond)
+				w.call("operations.get", args{"operationId": id}, &op)
+			}
+			check(op.LogicalID == s.Meta.LogicalID && op.RouteID == rs[backend], "wrong receipt origin")
+			if n == 11 || n == 16 {
+				check(op.TargetLogicalID != "" && op.TargetLogicalID != op.LogicalID, "missing new receipt destination")
+				s = w.reopen(op.TargetLogicalID)
+				from = n
+			} else {
+				check(op.TargetLogicalID == "", "unexpected new session")
+				s = w.snap(h)
+			}
+			// Native history can lag the terminal receipt.
+			for deadline := time.Now().Add(5 * time.Second); len(s.Items) < 2*(n-from+1) && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+				s = w.snap(s.Meta.Session)
+			}
+			check(s.Meta.Source == backend && len(s.Items) == 2*(n-from+1), "wrong native conversation size or owner")
+			user, answer := s.Items[len(s.Items)-2], s.Items[len(s.Items)-1]
+			check(user.Role == "user" && answer.Role == "assistant" && answer.Text == reply(backend), "missing native question or answer")
+			if n == 11 || n == 16 {
+				checkHandoff(user.Text, first, other, n)
+			} else {
+				check(user.Text == id, "unnecessary history in ordinary input")
+			}
+			if n == 10 || n == 15 || n == 18 {
+				for _, prev := range sessions {
+					check(prev.ID != s.Meta.LogicalID && (prev.Source != backend || prev.NativeID != s.Meta.NativeID), "reused native session")
+				}
+				sessions = append(sessions, saved{s.Meta.LogicalID, s.Meta.NativeID, backend, texts(s)})
 			}
 		}
-		w.call("session.open", args{"logicalId": s.Meta.LogicalID}, &o)
-		// Reopening a handle that owns a writer joins its live projection; the
-		// last finished turn is confirmed from native history asynchronously.
-		var items []string
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-			s = w.snap(h)
-			if items = texts(s); len(items) >= 36 || time.Now().After(deadline) {
-				break
-			}
-		}
-		check(len(items) == 36, fmt.Sprint("item count ", len(items)))
-		for n := 0; n < 18; n++ {
-			check(items[2*n] == fmt.Sprintf("%s-turn-%d", first, n+1), fmt.Sprintf("%s: input %d", first, n+1))
-			check(items[2*n+1] == "fixture answer" || items[2*n+1] == "Fixture prompt completed", "missing answer")
-		}
-		sessions = append(sessions, saved{s.Meta.LogicalID, items})
-		fmt.Println(first, "10+5+3 verified")
+		fmt.Println(first, "10+5+3 verified in three independent sessions")
 	}
-	check(reflect.DeepEqual(writers(), []int{2, 1, 18, 3, 18}), writers())
+	for _, s := range sessions {
+		w.verify(s)
+	}
+	check(slices.Equal(writers(), []int{3, 0, 18, 3, 18}), writers())
 	save(root+"/hot.json", sessions)
 	fmt.Println("native writer counts:", writers())
 }

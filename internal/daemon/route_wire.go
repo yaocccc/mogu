@@ -53,7 +53,11 @@ func statusOf(o catalog.Operation) proto.OperationStatus {
 	case "acknowledged":
 		seq = 7
 	}
-	return proto.OperationStatus{Seq: seq, Intent: o.Intent, NativeReceipt: receipt, SelectionVersion: o.Version, OperationID: o.ID, LogicalID: o.LogicalID, State: o.State, RouteID: o.Route, Thinking: o.Thinking, Reason: o.Reason}
+	target := ""
+	if o.OriginID != "" {
+		target = o.LogicalID
+	}
+	return proto.OperationStatus{TargetLogicalID: target, Seq: seq, Intent: o.Intent, NativeReceipt: receipt, SelectionVersion: o.Version, OperationID: o.ID, LogicalID: o.SubmittedID(), State: o.State, RouteID: o.Route, Thinking: o.Thinking, Reason: o.Reason}
 }
 func (s *Server) findRoute(ctx context.Context, cwd, id, thinking string) (proto.ModelRoute, error) {
 	only := ""
@@ -193,13 +197,13 @@ func (s *Server) recordFailedOpen(id string, w *execution.Session, err error) {
 	_ = s.index.MarkCreateUnknown(s.ctx, id)
 }
 
-func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute) (result any, resultErr error) {
+func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute, first string) (result proto.SessionOpened, resultErr error) {
 	i, e := s.backends.Writer(r.BackendID)
 	if e != nil {
-		return nil, e
+		return proto.SessionOpened{}, e
 	}
 	if s.blockedRouteWriter(i.ID, driver.NativeKey{}) {
-		return nil, logicalUnavailable("cleanup_pending")
+		return proto.SessionOpened{}, logicalUnavailable("cleanup_pending")
 	}
 	ns := ""
 	switch scope := i.Driver.(type) {
@@ -209,21 +213,26 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		ns = scope.RouteScope()
 	}
 	if ns == "" {
-		return nil, logicalUnavailable("unverified_identity")
+		return proto.SessionOpened{}, logicalUnavailable("unverified_identity")
 	}
 	path, e := reserveNativePath(i, v.Cwd)
 	if e != nil {
-		return nil, e
+		return proto.SessionOpened{}, e
 	}
-	d, e := s.index.BeginClientCreate(p.ctx, catalog.Intent{OperationID: v.CreationID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ReservedPath: path}, clientCreateRequest(v))
+	ctx := p.ctx
+	if first != "" {
+		ctx = s.ctx
+	}
+	d, e := s.index.BeginClientCreate(ctx, catalog.Intent{OperationID: v.CreationID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ReservedPath: path}, clientCreateRequest(v))
 	if e != nil {
-		return nil, e
+		return proto.SessionOpened{}, e
 	}
 	if !d.Dispatch {
-		return nil, logicalUnavailable("query_creation_operation")
+		return proto.SessionOpened{}, logicalUnavailable("query_creation_operation")
 	}
 	defer func() { resultErr = s.recordCreateResult(v, resultErr) }()
 	h := newHandle(s, "", v.Cwd)
+	h.routes.first = first
 	h.logicalID = d.ID
 	h.logicalOnly = true
 	h.source = i.ID
@@ -232,7 +241,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	row, e := s.index.SelectRoute(s.ctx, d.ID, r.RouteID, v.Thinking, d.SelectionVersion)
 	if e != nil {
 		_ = s.index.EndUnsentCreate(s.ctx, v.CreationID)
-		return nil, e
+		return proto.SessionOpened{}, e
 	}
 	h.setSelection(row)
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
@@ -243,7 +252,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		if w != nil {
 			h.releaseRoute(w)
 		}
-		return nil, e
+		return proto.SessionOpened{}, e
 	}
 	h.routes.writer = w
 	// Reserve this logical actor across publication of the newly allocated key.
@@ -251,7 +260,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if e != nil {
 		_ = s.index.MarkCreateUnknown(s.ctx, v.CreationID)
 		h.releaseRoute(w)
-		return nil, e
+		return proto.SessionOpened{}, e
 	}
 	defer release()
 	key := w.Source().Key
@@ -262,7 +271,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if e != nil {
 		_ = s.index.MarkCreateUnknown(s.ctx, v.CreationID)
 		h.releaseRoute(w)
-		return nil, e
+		return proto.SessionOpened{}, e
 	}
 	h.coldMember = catalog.Member{Instance: i.ID, Key: key, Availability: "available"}
 	h.state.ID = key.ID
@@ -271,7 +280,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if s.ctx.Err() != nil {
 		s.mu.Unlock()
 		h.releaseRoute(w)
-		return nil, s.ctx.Err()
+		return proto.SessionOpened{}, s.ctx.Err()
 	}
 	s.wg.Add(1)
 	s.byLogical[d.ID] = h
@@ -280,14 +289,14 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	go h.loop()
 	ch := make(chan proto.SessionInfo, 1)
 	if !h.post(func() { h.watchRoute(w); h.publish(); ch <- h.snapshot.Meta.SessionInfo }) {
-		return nil, logicalUnavailable("writer_closed")
+		return proto.SessionOpened{}, logicalUnavailable("writer_closed")
 	}
 	select {
 	case info := <-ch:
 		s.changed()
 		return proto.SessionOpened{Session: info}, nil
 	case <-s.ctx.Done():
-		return nil, s.ctx.Err()
+		return proto.SessionOpened{}, s.ctx.Err()
 	}
 }
 func (h *handle) setSelection(v catalog.Logical) {
@@ -350,9 +359,10 @@ func (h *handle) deferRouteLookup(p *peer, f proto.Frame) bool {
 	}
 	var v struct {
 		RouteID, OperationID     string
+		LocalRoute               bool
 		ExpectedSelectionVersion *uint64
 	}
-	if decode(f.Params, &v) != nil || v.ExpectedSelectionVersion == nil || *v.ExpectedSelectionVersion != h.routes.version || v.RouteID == "" {
+	if decode(f.Params, &v) != nil || v.ExpectedSelectionVersion == nil || !v.LocalRoute && *v.ExpectedSelectionVersion != h.routes.version || v.RouteID == "" {
 		return false
 	}
 	if h.routes.catalogClient == h.client && h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
@@ -365,7 +375,7 @@ func (h *handle) deferRouteLookup(p *peer, f proto.Frame) bool {
 		_, e := h.s.index.Operation(p.ctx, v.OperationID)
 		return !errors.Is(e, sql.ErrNoRows)
 	}
-	if !validExecutionCWD(h.state.Cwd) || f.Method == proto.MethodSessionSubmit && v.RouteID != h.routes.selected || replay() {
+	if !validExecutionCWD(h.state.Cwd) || f.Method == proto.MethodSessionSubmit && !v.LocalRoute && v.RouteID != h.routes.selected || replay() {
 		return false
 	}
 	only := h.s.scanner.RouteInstance(v.RouteID)
@@ -377,7 +387,7 @@ func (h *handle) deferRouteLookup(p *peer, f proto.Frame) bool {
 			h.routeRequestReady(p, f)
 			return
 		}
-		if e == nil && h.routes.version != *v.ExpectedSelectionVersion {
+		if e == nil && !v.LocalRoute && h.routes.version != *v.ExpectedSelectionVersion {
 			e = catalog.ErrSelectionConflict
 		}
 		if e == nil {
@@ -402,6 +412,10 @@ func (h *handle) rememberModelDirectory(only string, rows []proto.ModelRoute) {
 	h.routes.catalogClient, h.routes.catalogWriter = h.client, h.routes.writer
 }
 func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
+	if h.routes.first != "" && f.Method != proto.MethodSessionModels {
+		p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
+		return
+	}
 	if (h.routes.closing != nil || h.routes.piClosing != nil || h.routes.cleanupFenced) && (f.Method == proto.MethodSessionSelectRoute || f.Method == proto.MethodSessionResumePending) {
 		p.reply(f.ID, nil, logicalUnavailable("binding_closing"))
 		return

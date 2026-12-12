@@ -38,7 +38,7 @@ The protocol is at version 1 and still growing, in backward-compatible ways only
 - Model, thinking level, and (with the optional extension) Codex fast mode, plus extension dialogs and questionnaires.
 - An empty session shows a dashboard with activity, token and model usage, the Git worktree, and plan usage.
 - Projects, history, and sidebar Todo items. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
-- Switch the next submission between backends in the same logical session. Pi JSONL and Codex threads remain the sources of history; a private SQLite index records ownership, segment boundaries and operation receipts, not transcripts. Mogu daemons take a per-user write lock (`~/.config/mogu/locks`), so two Mogu daemons never write the same session at once. Other programs (such as `pi` started by hand) do not take part in that lock; do not let them write a session Mogu has open.
+- Choose a model in the usual picker. Sending within the same backend instance continues the native session. Sending across instances creates a new session in the same tab with a visible Markdown copy of public conversation text and your new request. Switching back creates another independent session. Pi JSONL and Codex threads store the history. A private SQLite index holds references and receipts. Mogu daemons take a per-user write lock (`~/.config/mogu/locks`), so two Mogu daemons never write the same session at once. Other programs (such as `pi` started by hand) do not take part in that lock; do not let them write a session Mogu has open.
 
 ## Requirements
 

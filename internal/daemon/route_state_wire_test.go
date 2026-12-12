@@ -68,7 +68,7 @@ func TestCompactionEndPumpsNext(t *testing.T) {
 	e.await(t, "next", "completed")
 }
 func TestHandoffAdmission(t *testing.T) {
-	e := queueEdgeFixture(t)
+	e := legacyQueueEdgeFixture(t)
 	m := openEdgePi(e)
 	h := m.Session
 	e.submit(h, e.pi, "warm", "warm", m.SelectionVersion, "accepted")

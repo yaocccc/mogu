@@ -12,7 +12,7 @@ cmd/mogu        TUI 入口（纯客户端）
 internal/proto      WebSocket 线协议契约：方法、事件、数据类型（纯数据）
 internal/view       展示模型（Item/Stats/Model…），daemon 产出、客户端渲染（纯数据）
 internal/endpoint   状态目录与发现记录 daemon.json 的读写
-internal/daemon/**  driver 中立契约、backend/{pi,codex} 原生适配、execution 执行控制、catalog SQLite 逻辑归属、会话写锁、状态投影、项目列表、模型预览、git 摘要、WS 服务。只有 daemon 可以导入
+internal/daemon/**  driver 中立契约、backend/{pi,codex} 原生适配、execution 执行控制、catalog SQLite 原生索引和操作收据、会话写锁、状态投影、项目列表、模型预览、git 摘要、WS 服务。只有 daemon 可以导入
                     （runtime/、session/ 中部分文件移植自 pi-goui，保留源码注释中的来源说明）
 internal/client     WS 客户端库（发现、连接、请求/响应、事件），不含界面
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json。只有 TUI 可以导入
@@ -31,7 +31,7 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 
 ## 状态归属
 
-- **正文在原生后端，归属在 daemon**：Pi JSONL、Codex 线程为正文来源；`<state-dir>/sessions/index.sqlite` 保存逻辑身份、原生成员、分段边界、意图和收据，不保存正文。协议、客户端和 driver 不得引入 SQLite。冷读可用 Codex 元数据进程，但不能取得 writer、start 或 resume。临时句柄回收后按 daemon + `logicalId` 重开；旧端只按文件重开已证实兼容的纯 Pi。
+- **会话归属原生后端**。Pi JSONL 文件和 Codex 线程各自独立，首次创建的实例永久拥有该会话。daemon 按工作目录聚合发现结果。`<state-dir>/sessions/index.sqlite` 保存一对一身份引用、别名、隐藏状态、创建意图和操作收据，不保存正文。仅旧版混合历史保留原有成员和分段核验，禁止为新会话写分段、覆盖区间或拼接历史。协议、客户端和 driver 不得引入 SQLite。冷读可用 Codex 元数据进程，但不能取得 writer、start 或 resume。临时句柄回收后按 daemon + `logicalId` 重开；旧端只按文件重开已证实兼容的纯 Pi。
 - **Dashboard** 的历史统计由 daemon 按连接订阅、单次扫描供所有订阅者复用；不要把它绑到会话 actor、让 TUI 扫描文件，或广播给未订阅的连接。工作区 Git 仍按 cwd 隔离。热力图按 daemon 的日历日解释，偏好保存在客户端。缓存或测试不得写进其他程序的目录或真实 agent 目录。
 - **套餐额度**属于 daemon 主机的登录，不属于会话；`usage.plans` / `usage.changed` 只传展示数据。OAuth 凭据不进协议和日志；额度测试用假 transport、临时凭据和缓存，不访问真实服务。
 - **项目列表**由 daemon 读写状态目录中的 `projects.json`（flock `projects.json.lock`、原子替换）；选中哪个项目是客户端状态。
@@ -45,7 +45,7 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 - 协议只增不改：新增方法/事件/字段保持向后兼容，接收方忽略未知字段与未知事件。不兼容变更才提升 `proto.Version`。协议字段的权威定义是 [internal/proto/proto.go](internal/proto/proto.go)，不要在别处复制一份字段说明。
 - 协议优先：协议是面向第三方客户端的公开契约，官方 TUI 只是其中一个客户端，不得为它开私有通道或依赖协议之外的 daemon 状态。改协议必须同步 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)、[docs/protocol.md](docs/protocol.md) 与使用手册中的索引；`examples/minimal-client` 不得导入本模块任何包（由 `internal/archtest` 守护）。
 - 会话写锁注册表固定在每用户的 `~/.config/mogu/locks`（`runtime.sessionRegistry`），故意不跟随 `MOGU_STATE_DIR`/`--state-dir`，让同一用户的所有 mogud 互斥写同一会话。它只约束使用该注册表的 Mogu daemon，不能阻止手动启动的 `pi` 等其他程序；文档不得作出超出此范围的承诺。改动注册表路径或格式会让新旧 daemon 互不可见，需同步考虑。归属未知时 fail-closed，不强删锁、不自动重发结果未知的操作。
-- 切换选择不是派发。每个逻辑会话最多一个 writer；跨绑定先确认源已空闲并封段、释放写锁，再按冻结路由发送；超时不证明未送达。连接/绑定代次和操作收据不可混用。
+- 模型选择留在当前标签。每个原生会话最多一个 writer。同实例继续当前会话。跨实例 next 到达队首且前序已结束时，仅读取当前有效分支的公开用户及助手文本，按容量脱敏裁剪，与本次请求合并为新会话的普通首条消息。禁止跨实例复用、同步、注入或额外推理。只有发起标签跟随操作收据中的目标，审批、停止、流式事件按目标句柄隔离。超时不证明未送达。连接代次与操作收据不可混用。
 - 冷会话（`cold`）只读原生历史；首次写类操作才争锁。被其他进程占用时返回 `read_only`，不抢占。
 - 空闲回收只在确认无运行、无队列、无待答对话框、无订阅者且超过空闲时限后进行；活动状态未知（含后台活动桥的能力目录残缺）时保留。daemon 退出时回收自己启动的全部 Pi 进程组。
 - daemon 的会话 actor 不同步等待 Pi 的 RPC 应答：查询放到 actor 之外，结果回投时按客户端代次与事件序号丢弃过期结果。

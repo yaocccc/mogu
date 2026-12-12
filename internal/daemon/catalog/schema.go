@@ -17,7 +17,11 @@ import (
 
 // MOGU. Never upgrade an arbitrary SQLite database found at the index path.
 const appID = 0x4d4f4755
-const schemaVersion = 7
+const schemaVersion = 8
+
+// The source ID is receipt metadata only. A target never needs a source
+// session to be present, readable, or even still indexed.
+const nativeDispatch = `CREATE TABLE native_dispatch(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, origin_id TEXT NOT NULL DEFAULT '', dispatched INTEGER)`
 
 // The schema text is part of the format, checked before use or upgrade. This
 // catches missing constraints and foreign tables/triggers as well as bad pages.
@@ -98,6 +102,9 @@ func checkSchema(ctx context.Context, q querier, version int) error {
 	}
 	if version >= 7 {
 		expected[turnTargets] = true
+	}
+	if version >= 8 {
+		expected[nativeDispatch] = true
 	}
 	rows, err := q.QueryContext(ctx, `SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'`)
 	if err != nil {
@@ -233,7 +240,10 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 				upgrade = append(upgrade, schema6...)
 				upgrade = append(upgrade, `INSERT INTO list_clock VALUES(1,1)`)
 			}
-			upgrade = append(upgrade, turnTargets)
+			if version < 7 {
+				upgrade = append(upgrade, turnTargets)
+			}
+			upgrade = append(upgrade, nativeDispatch)
 			for _, stmt := range upgrade {
 				if _, err := tx.ExecContext(ctx, stmt); err != nil {
 					return err

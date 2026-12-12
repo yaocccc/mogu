@@ -60,6 +60,16 @@ export function terminal() {
     screen,
     wait: (pattern, name) => until(screen, s => pattern.test(s), name || pattern),
     save: async name => writeFileSync(join(root, `${name}.pty.txt`), await screen()),
+    async resume(logicalId) {
+      assert.ok(logicalId)
+      await keys('/resume\r')
+      await until(screen, s => /Resume session/.test(s) && !s.includes('Loading…'), 'resume list')
+      const prefix = logicalId.slice(0, 16)
+      await keys(prefix)
+      await until(screen, s => s.includes(prefix), 'filter by native session index ID')
+      await keys('\r')
+      await until(screen, s => !/Resume session/.test(s), 'resume picker dismissed')
+    },
     selectCodex() { return this.select('cx · codex-fixture') },
     async select(label) {
       const [backend, model] = label.split(' · ')

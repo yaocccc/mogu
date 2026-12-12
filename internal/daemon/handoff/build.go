@@ -1,4 +1,5 @@
-// Package handoff selects whole, disclosure-approved records from a verified logical branch.
+// Package handoff formats disclosure-approved text from a native conversation.
+// Markdown is stateless. The range and prefix APIs support the old segmented format.
 package handoff
 
 import (
@@ -46,7 +47,7 @@ func extend(rs []Range, seq int64) []Range {
 	return append(rs, Range{seq, seq})
 }
 
-// Build never infers disclosure safety from native role names. Covered must be sorted,
+// Build is the legacy range-based formatter. Covered must be sorted,
 // verified ranges for this target. Callers supply the effective byte budget.
 func Build(records []Record, covered []Range, budget int) (Plan, error) {
 	if budget <= 0 {
@@ -99,7 +100,7 @@ func Build(records []Record, covered []Range, budget int) (Plan, error) {
 			}
 			continue
 		}
-		text, allowed, _, reason := ExportText(r.Role, r.Text)
+		text, allowed, _, reason := LegacyExportText(r.Role, r.Text)
 		if !allowed {
 			if r.CanOmitPrivateText(reason) {
 				continue

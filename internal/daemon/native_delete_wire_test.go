@@ -141,7 +141,7 @@ func TestDeleteAllMixed(t *testing.T) {
 }
 
 func deleteMixed(t *testing.T, partial bool) {
-	e := queueEdgeFixture(t)
+	e := legacyQueueEdgeFixture(t)
 	var o proto.SessionOpened
 	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx", RouteID: e.cx}, &o)
 	h := o.Session.Session
@@ -213,7 +213,7 @@ func TestDeleteAllUnverifiedHandoff(t *testing.T) {
 	for _, mode := range []string{"live", "restart", "checkpoint_failure"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("MOGU_TEST_PI_SYSTEM", "unverified")
-			e := queueEdgeFixture(t)
+			e := legacyQueueEdgeFixture(t)
 			arm := daemon.InstallCheckpointFailure(e.s)
 			var o proto.SessionOpened
 			e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx", RouteID: e.cx}, &o)
@@ -282,7 +282,7 @@ func TestDeleteAllCodexBusyAndLostReply(t *testing.T) {
 
 func TestDeleteAllMixedReusedMember(t *testing.T) {
 	cfg := richJourneyConfig(t, "pi")
-	f, _ := recoveryDaemon(t, cfg)
+	f, _ := legacyRecoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	e := edgeFixture{fixture: f, w: w, cxHome: cfg.BackendConfigs[1].Root}
 	var models proto.ModelsPreviewResult

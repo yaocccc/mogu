@@ -6,7 +6,7 @@ import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
-import { bindingKey, preferredThinking, routed, routeLabel as oneLine } from '@/stores/routes'
+import { bindingKey, nextRoute, preferredThinking, routed, routeLabel as oneLine } from '@/stores/routes'
 import RoutePanel from './RoutePanel.vue'
 import ModelPanel from './ModelPanel.vue'
 import { fastRow, fastSuffix, isOnline, shownSettings } from './models'
@@ -37,13 +37,14 @@ const fast = computed(() => routed()
   : fastRow(shown.value.model, daemon.fast, online.value, meta.value?.fast))
 const routes = computed(() => preview.value?.routes ?? [])
 const selected = computed(() => selectedModelRoute(props.tab))
-const switched = computed(() => !!meta.value?.activeRoute && !!meta.value.selectedRoute &&
-  meta.value.activeRoute !== meta.value.selectedRoute)
+const next = computed(() => nextRoute(props.tab))
+const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeId &&
+  meta.value.activeRoute !== next.value.routeId)
 const currentLabel = computed(() => {
   const m = meta.value
-  if (!m?.activeRoute || !m.selectedRoute) return ''
+  if (!m?.activeRoute || !next.value.routeId) return ''
   const level = oneLine(m.thinking)
-  if (!switched.value) return m.selectedThinking && level !== m.selectedThinking ? level : ''
+  if (!switched.value) return next.value.thinking && level !== next.value.thinking ? level : ''
   const r = routes.value.find(r => r.routeId === m.activeRoute)
   return [r ? oneLine(r.backendName) : oneLine(m.source), oneLine(r?.model), level].filter(Boolean).join(' · ')
 })
@@ -64,7 +65,7 @@ const thinking = computed(() => {
   if (!props.tab?.session && selected.value) {
     return props.tab?.staged.thinking || preferredThinking(selected.value)
   }
-  return meta.value?.selectedThinking ?? (switched.value ? '' : meta.value?.thinking || '')
+  return next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
 })
 const readOnly = computed(() => !!meta.value?.readOnly)
 const open = computed(() => !!props.tab && composer.panelTab === props.tab.id && !readOnly.value)

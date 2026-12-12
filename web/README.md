@@ -8,7 +8,7 @@ public protocol: it connects to a running `mogud` over its WebSocket
 ([docs/protocol.md](../docs/protocol.md)), with no private channel, never reads
 daemon files and never starts Pi.
 
-Chromium and terminal tests exercise the same sandbox daemon with simulated Pi and Codex App Server subprocesses. They do not use real models or logins. In the model menu choose the backend instance for the next input. After a lost reply, reopen the same logical session and check the original operation; reloading must not resend. Changing backends can disclose a history excerpt to the target. See [setup, privacy and rollback](../docs/guide.md#choosing-backends). Real Worker extensions, real plan usage, real-model Fastmode and remote `wss://` are not verified by these tests.
+Chromium and terminal tests exercise the same sandbox daemon with simulated Pi and Codex App Server subprocesses. They do not use real models or logins. In the model menu choose the backend instance for the next input. After a lost reply, check the original operation. Reloading only queries the receipt and reopens the session. Changing backends can disclose a history excerpt to the target. See [setup, privacy and rollback](../docs/guide.md#choosing-backends). Real Worker extensions, real plan usage, real-model Fastmode and remote `wss://` are not verified by these tests.
 
 ## Use
 
@@ -152,14 +152,14 @@ be reached.
   means on hover and opens the daemon switcher) and a ⋯ menu with existing
   actions: rename, fork from a turn, copy the directory or the session file
   path, close, delete.
-  Deletion uses the session file when present. Without a file, a logical session can be
+  Deletion uses the session file when present. Without a file, a session can be
   permanently deleted when the daemon identifies the native histories to remove.
-  For Codex and mixed sessions one confirmation covers all native members and
+  For Codex and legacy mixed sessions one confirmation covers all native members and
   all Codex-spawned descendant threads. This cannot be undone. If an older Codex
   lacks this operation, the browser asks separately before hiding. After a partial
   deletion, review the remaining members before confirming again. If the result is
   unknown, check native history before retrying. Hiding closes the
-  tab but keeps its draft by logical ID; restoring and reopening it brings the draft back.
+  tab but keeps its draft by `logicalId`; restoring and reopening it brings the draft back.
   Permanent deletion clears the draft. Only file-based deletion can offer Force delete.
 - **Conversation**: streaming Markdown with highlighted code and Copy, thinking
   blocks, tool calls grouped per reply with cards for bash, read, edit, write,
@@ -218,16 +218,20 @@ be reached.
 
 The transcript starts with up to 64 KiB of recent items. Scrolling within two screens of the top prefetches up to 256 KiB and 256 older items. Large deferred messages load about one screen ahead, one read at a time. Placeholders are replaced in place; only a failed read shows a retry link.
 
-On a daemon offering `modelRoutesV1`, the browser negotiates features on each connection. The composer’s model menu selects a backend/model **for the next turn**; opening the menu does not start a writer. With several backends the menu opens on the selected backend (or All if none is selected). Tab / Shift+Tab cycles filters without changing the selection; ↑↓ and Enter choose a model, ←→ adjusts thinking. Switching models or starting a fresh draft restores the last manual thinking level saved in this browser for that daemon, backend and model. If it is missing or unsupported, the browser tries `high`, `medium`, then `xhigh` and leaves the level unset if none is available. Pi Fastmode levels show their multipliers. For native Codex the model panel and `/fast` or `/ultrafast` use the model’s advertised service tiers. New drafts use the staged choice or the daemon’s available default route. If neither is available, explicitly select a backend and model. During a run, Enter uses advertised intents; without them it steers only a matching pure Pi file session without a queued next turn. Otherwise it requests **Next**. Clicking Steer explicitly never falls back. Queued inputs and their Cancel buttons appear in the transcript. Cancel withdraws only an unsent entry. A lost reply is not permission to send again: use **Check receipt**. If no receipt is found, **Retrieve input without sending** puts the local copy into the draft. Check native history before sending again. Images survive only on the current page. Reload queries operations and reopens by logical ID, never by an empty file or by replaying a prompt.
+When the daemon advertises `nativeHandoff`, choosing a model changes only this view. A send to the same backend instance continues the current native session. A send to another instance creates an independent session, even on a return trip. The daemon copies public conversation text into the first ordinary user message. The target may receive code and other sensitive information from the conversation. Earlier images, tool output and private reasoning are excluded. The original session stays in Recents and can be continued or deleted separately.
 
-Unsent text and route choices belong to this daemon and logical session (or the project draft before creation). Attachments stay in page memory only. On startup the app requests deletion of the legacy `mogu-input-images` IndexedDB database without waiting for it. An ambiguous submit keeps its input separate from editable drafts until its ID is checked. Acknowledging uncertainty ends waiting, not the daemon’s history check: only the daemon decides whether a new input may be written. An unresolved creation can be reviewed separately while starting a new blank session. A cancelled or interrupted unsent queue entry can return its text; its in-memory image bytes cannot be recovered after the page is lost. Browser storage is local to this browser profile and subject to its quota. Native approval dialogs display the requested action; declining does not grant permission.
+Only the sending view follows its operation to the new session. If a native approval is needed before acceptance, the view subscribes early to display that dialog. A definite pre-delivery failure returns the input and any in-memory attachments. While the source runs, a changed route queues the input for the next turn. Cancelling it before dispatch prevents the handoff.
+
+On a daemon offering `modelRoutesV1`, the browser negotiates features on each connection. The composer’s model menu selects a backend/model **for the next turn**; opening the menu does not start a writer. With several backends the menu opens on the selected backend (or All if none is selected). Tab / Shift+Tab cycles filters without changing the selection; ↑↓ and Enter choose a model, ←→ adjusts thinking. Switching models or starting a fresh draft restores the last manual thinking level saved in this browser for that daemon, backend and model. If it is missing or unsupported, the browser tries `high`, `medium`, then `xhigh` and leaves the level unset if none is available. Pi Fastmode levels show their multipliers. For native Codex the model panel and `/fast` or `/ultrafast` use the model’s advertised service tiers. New drafts use the staged choice or the daemon’s available default route. If neither is available, explicitly select a backend and model. During a run on a matching route, Enter uses advertised intents. Without them it steers only a matching pure Pi file session without a queued next turn. Otherwise it requests **Next**. On a matching route the Steer button requests steering explicitly. Queued inputs and their Cancel buttons appear in the transcript. Cancel withdraws only an unsent entry. A lost reply is not permission to send again: use **Check receipt**. If no receipt is found, **Retrieve input without sending** puts the local copy into the draft. Check native history before sending again. Images survive only on the current page. Reload queries operations and reopens by `logicalId`, never by an empty file or by replaying a prompt.
+
+The browser keeps unsent text by daemon and native session (or project draft before creation). It tracks which browser tab chose the route and submitted each pending request. Attachments stay in page memory only. On startup the app requests deletion of the legacy `mogu-input-images` IndexedDB database without waiting for it. An ambiguous submit keeps its input separate from editable drafts until its ID is checked. Acknowledging uncertainty ends waiting, not the daemon’s history check: only the daemon decides whether a new input may be written. An unresolved creation can be reviewed separately while starting a new blank session. A cancelled or interrupted unsent queue entry can return its text; its in-memory image bytes cannot be recovered after the page is lost. Browser storage is local to this browser profile and subject to its quota. Native approval dialogs display the requested action; declining does not grant permission.
 
 When the active and next selections differ, the controls show both configurations. Route status also shows switch progress when the daemon reports it. The pending list follows the latest daemon metadata. A receipt lookup for an earlier input does not delay a new explicit submit on a bound session; an unresolved creation is checked without starting another session. A definite refusal before dispatch restores the text and any attachments still in memory. A lookup miss, turn failure or interruption **after delivery** is not proof of non-delivery. Nothing is resent automatically. If transcript sync fails, **Retry sync** reloads only the subscription. The history lists show backend scan progress and availability. Hidden live sessions stay out of Recents and Active; choose **Hidden sessions** in Resume to restore one. An open picker refreshes its current scope without clearing the title filter when another client hides or restores a session.
 
 ### Differences from the terminal client
 
 - No tabs: the terminal client keeps open tabs; here you choose which
-  session to view, logical ACTIVE entries can reopen without a file, and
+  session to view, ACTIVE entries with a session ID can reopen without a file, and
   subscriptions are managed for you (see **RECENTS and ACTIVE** above).
 - Keys follow the browser: Enter sends (steers or queues while busy), Shift+Enter or Ctrl+J adds a line,
   Esc stops a run (or closes the top
@@ -418,11 +422,11 @@ by it, so both are centred on the same width.
 - `sessions`: `sessions` (tabs: this page's session views, not shown as tabs;
   activeId: the viewed one; active: the Active list, ids in joining order,
   memory only), `activeTab`, `activeTabs`, `closeSession(id)` (off the Active
-  list: unsubscribe only, keeps the draft by logical ID or, without one, by file, views the neighbour or New
+  list: unsubscribe only, keeps the draft by `logicalId` or, without one, by file, views the neighbour or New
   session), `Tab` (id, session, file, cwd, phase
   `draft|opening|subscribing|ready|parked`, snapshot, draft, pending, sending,
   unread, staged), `newDraft(cwd?)` (the project's one New session),
-  `openSession({ session?, file?, cwd? })` and `activate()` (view a session;
+  `openSession({ logicalId?, session?, file?, cwd? })` and `activate()` (view a session;
   a parked one reloads by file), `forgetSession({ file?, session? })` (after
   a delete), `IDLE_KEEP_MS`, `MAX_BACKGROUND`, `sweep()`, `send(id,
   text, { behavior?, images? })`, `abort()`, `setDraft()`, `setStaged()`,
@@ -440,20 +444,9 @@ by it, so both are centred on the same width.
 - `prefs`: `loadPref(key, fallback, scope)`, `savePref()`, `usePref()`;
   scope `global` or `daemon` (keyed by the daemon URL).
 
-Session rules the store enforces: drafts exist only in the client; the first
-send runs `session.new → session.subscribe → session.prompt` strictly in order
-(a model or thinking level staged on a draft goes with `session.new`, one
-staged on a saved session is applied with `session.setModel` /
-`session.setThinking` before the prompt); patches arriving while subscribing
-are buffered and applied after the snapshot; a revision gap resubscribes; a
-handle the daemon no longer knows (or a restarted daemon) is reopened by
-file when viewed (parked otherwise), and a session never saved is gone, its
-unsent text moving to New session; background subscriptions are released
-with `session.unsubscribe` only, never `session.close`, so a running task
-never stops. The text being sent shows until the transcript
-has it. A legacy prompt whose reply is lost is not retried; its text returns to
-the draft unless the transcript already has it. A routed submit with an unknown
-outcome stays separate from the draft while the receipt is checked.
+Drafts stay local until the first send. Routed creation uses `session.new`, `session.subscribe`, then `session.submit`. On daemons advertising `nativeHandoff` the browser includes the chosen route and thinking level in each submit. Older route-aware daemons still use `session.selectRoute`. Legacy file clients use `session.prompt`.
+
+The store buffers patches while subscribing and resubscribes on a revision gap. It reopens by `logicalId` or by file for legacy Pi sessions. A background release uses `session.unsubscribe`, leaving running tasks alone. The browser keeps a routed input with an unknown outcome separate from editable drafts until its receipt is checked. No message is automatically resent.
 
 ### Shared components and helpers
 
@@ -552,8 +545,9 @@ text.
 
 ## 简体中文
 
-Mogu 的浏览器客户端，使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite。与终端客户端一样，它只是公开协议的一个客户端：通过 WebSocket 连接正在运行的 `mogud`，没有私有通道，不读取 daemon 的文件，也不启动 Pi。Chromium 与终端联动测试使用同一沙箱 daemon 和模拟 Pi/Codex App Server 子进程，未调用真实模型或登录服务。模型菜单选择下一条输入的后端；丢回执后重开同一逻辑会话，查询原操作，不因刷新重发。切换可能向目标披露历史节选，见[配置、隐私与回滚](../docs/guide.zh-CN.md#选择后端)。真实 Worker 扩展、套餐用量、真实模型 Fastmode 和远端 `wss://` 不在这些测试的验证范围。
+Mogu 的浏览器客户端，使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite。与终端客户端一样，它只是公开协议的一个客户端：通过 WebSocket 连接正在运行的 `mogud`，没有私有通道，不读取 daemon 的文件，也不启动 Pi。Chromium 与终端联动测试使用同一沙箱 daemon 和模拟 Pi/Codex App Server 子进程，未调用真实模型或登录服务。模型菜单选择下一条输入的后端。丢回执后按原操作 ID 查询，刷新不会重发。切换可能向目标披露历史节选，见[配置、隐私与回滚](../docs/guide.zh-CN.md#选择后端)。真实 Worker 扩展、套餐用量、真实模型 Fastmode 和远端 `wss://` 不在这些测试的验证范围。
 
+- **跨后端发送**：daemon 声明 `nativeHandoff` 时，选模只改变本页面当前会话的下次发送目标。同一后端实例继续原生会话。跨实例发送时，daemon 将公开对话和本次请求合成新会话的第一条普通用户消息。代码和其他敏感信息可能随文本发给目标后端，历史图片、工具输出和内部推理不随之发送。只有发起操作的视图会切换，提前到达的审批也可在此处理。原会话仍在“最近”中，可以独立继续或删除。再次切回也会新建会话。运行中切换目标后发送会排队，派发前取消不会交接。
 - **运行**：`npm ci`，`npm run dev`（http://127.0.0.1:5174），`npm run build` 先做类型检查再生成静态站点。先在 daemon 主机运行 `mogud`，再用 `mogud --pair` 打开短时配对窗口：它显示 7 位 PIN、链接和二维码。页面中“添加 daemon”填写地址（或粘贴链接，PIN 会自动填入）、PIN、本设备名称和是否记住配对；页面通过独立的短连接（`…/pair`）发送 PIN，双方显示同一个 6 位校验码，宿主机确认后页面才获得自己的设备凭据（`mogu_dev_…`）。配对完成只保存到列表，不会切换正在使用的 daemon（未连接时可点“连接”）。`localhost` 只是默认地址，本机 daemon 同样需要配对。手机可用系统相机扫描二维码打开 `https://…/#daemon=<地址>&pin=<PIN>` 链接，或在表单中用“扫码配对”（浏览器 `BarcodeDetector`，只在本机识别，读到后立即关闭摄像头；不可用时提示改用系统相机或粘贴链接）。链接只预填表单，地址片段会立即从地址栏清除，确认目标后才配对。旧的 `#url=…&token=…` 链接被清除并忽略，旧版本保存的 token 会被直接删除，相应 daemon 显示“未配对”，需重新配对。页面可用的地址只取决于页面自身的协议：通过 `https://` 打开的页面使用 `wss://`（以及本机 `localhost`、`127.0.0.1`、`::1` 的 `ws://`，如 SSH 隧道）；其他 `ws://` 会被浏览器按混合内容拦截，页面提示「https 页面需要 wss://，或改用 http:// 打开 Mogu Web」。通过 `http://` 打开的页面可以对任意主机使用 `ws://` 或 `wss://`，例如用 `mogud --listen 192.168.31.141:8765` 启动的 daemon。地址一律不能带用户名、查询参数或片段。无需任何构建期配置；daemon 通常与页面不在同一端口（或主机）：daemon 只提供 WebSocket，`dist/` 由任意静态 Web 服务器在自己的端口提供。页面从其他电脑通过 `http://` 打开时，地址栏默认建议 `ws://<该主机>:8765/ws`。明文 `ws://` 不加密：所经网络上的任何人都能读取（甚至篡改）PIN、设备凭据和全部会话内容，只在可信网络（家庭局域网、EasyTier 等加密组网）内使用，跨公网请用 `wss://`；配对表单对任何连到其他电脑的 `ws://` 都会给出提示。`http://` 页面内无法扫码，请用系统相机扫码或粘贴链接。每个客户端都是独立设备，需要分别配对。
 - **多个 daemon**：可保存多个 daemon，一次连接一个。点击侧栏左下角打开切换面板：列出名称、`host:port`、在线状态（离线、配对已失效、协议不兼容、未配对、需要 wss://——`https://` 页面上连到其他电脑的 `ws://`）和运行中的会话数（`?` 表示等待应答），当前项另显示 mogud 版本、协议、主机和运行时长；可添加（配对）、重新配对、编辑（名称、地址；更换地址后需重新配对）和移除（清除本机配对；如需吊销请在 daemon 主机上操作）。切换时保存当前 daemon 的草稿、清空属于它的状态（包括“活跃”列表），目标 daemon 从新会话开始，草稿和项目按它自己的保存；离开的 daemon 上的任务照常运行。面板打开且页面可见时，约每 10 秒用独立的短连接（`daemon.info`、`sessions.live`，随即关闭）检测其他 daemon。刷新后会连接上次成功连接的 daemon（需仍有配对凭据）；仅配对、探测或切换失败不会覆盖该记录。命令 `/daemon [名称]`。列表存 localStorage（`mogu.web.v1:daemons`，不含任何秘密）。
 - **安全**：配对后的浏览器拥有 daemon 用户的全部权限。页面从不持有 daemon 的主 token，只以 WebSocket 子协议 `mogu.auth.<凭据>`（与 `mogu.v1` 一起）出示自己的设备凭据，不放进 URL、查询参数或日志；在 daemon 主机上吊销设备即可终止其访问。远程 daemon 通过 `wss://`（可信反向代理终止 TLS）、连到本机的 SSH 隧道（`ssh -L 8765:127.0.0.1:8765 host` 后用 `ws://127.0.0.1:8765/ws`），或在可信网络内从 `http://` 页面使用明文 `ws://`（不加密，见上）访问；`https://` 页面拒绝连到其他电脑的明文 `ws://`，也不会向其发送 PIN 或凭据。凭据默认只保存在当前标签页（sessionStorage），勾选“记住”才写入 localStorage。页面启用严格的 CSP（只加载自身脚本、无内联脚本、不加载远程图片和字体）；除了加载页面本身和 daemon 的 WebSocket（连接与配对），只在连接失败后请求 daemon 无需认证的 `/healthz`（不带凭据和 cookie，不读取响应），用来区分配对被拒和连不上。

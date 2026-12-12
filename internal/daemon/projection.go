@@ -110,6 +110,7 @@ func (h *handle) uiRequest(raw json.RawMessage, now time.Time) {
 				u.Dialog.BindingEpoch = h.routes.epoch
 			}
 			h.dialogs = append(h.dialogs, *u.Dialog)
+			h.notifySubmitter(h.routes.sending)
 		}
 	case u.Status != nil:
 		if h.statuses == nil {

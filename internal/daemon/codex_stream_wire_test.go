@@ -50,7 +50,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			reg, e := driver.NewRegistry(instances...)
 			require.NoError(t, e)
 			cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: cwd, AgentDir: filepath.Join(home, "agent"), Backends: reg, NoPlanUsage: true}
-			f, stop := recoveryDaemon(t, cfg)
+			f, stop := legacyRecoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			var preview proto.ModelsPreviewResult
 			w.call("models.preview", map[string]string{"cwd": cwd}, &preview)
@@ -202,7 +202,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				t.Fatalf("patch replay differs from fresh subscription: %s / %s", stringify(final), stringify(fresh.Items))
 			}
 			stop()
-			f, _ = recoveryDaemon(t, cfg)
+			f, _ = legacyRecoveryDaemon(t, cfg)
 			w = recoveryPeer(t, f)
 			w.call("session.open", map[string]string{"logicalId": id}, &o)
 			cold := w.snapshot(o.Session.Session)

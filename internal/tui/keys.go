@@ -370,7 +370,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 	case m.conn == nil:
 		m.warn(m.tr("Not connected to the daemon · draft kept", "未连接 daemon · 草稿已保留"))
 		return nil
-	case !m.routes && (t.draftRoute != "" || t.creationID != "" || len(t.operations) > 0 || len(t.unsent) > 0):
+	case !m.nativeHandoff() && t.localRoute != "" || !m.routes && (t.draftRoute != "" || t.creationID != "" || len(t.operations) > 0 || len(t.unsent) > 0):
 		m.warn(m.tr("Routes unavailable · reselect the model or start a new draft; input kept", "路由不可用 · 请重新选择模型或新建草稿；输入已保留"))
 		return nil
 	case t.pasting > 0:
@@ -385,10 +385,10 @@ func (m *Model) send(follow bool) tea.Cmd {
 	case t.session != "" && !t.ready:
 		m.warn(m.tr("Syncing the session, please wait", "正在同步会话，请稍候"))
 		return nil
-	case meta.ReadOnly && m.canSelectUnbound(t):
+	case meta.ReadOnly && m.canSelectUnbound(t) && meta.SelectedRoute == "":
 		m.warn(m.tr("Select a route in /model before the first send · draft kept", "首发前请先在 /model 选择路由 · 草稿已保留"))
 		return nil
-	case meta.ReadOnly:
+	case meta.ReadOnly && !m.canSelectUnbound(t):
 		m.warn(fmt.Sprintf(m.tr("Read-only: %s is writing this session; cannot send", "只读：会话正被 %s 写入，不能发送"), line(meta.Owner)))
 		return nil
 	}
@@ -432,6 +432,10 @@ func (m *Model) send(follow bool) tea.Cmd {
 		if meta.SelectedRoute == "" {
 			r, level := m.selectedRoute(t)
 			v := meta.SelectionVersion
+			if m.nativeHandoff() {
+				s := m.submitStep(t, r.RouteID, v, "next", text, draft, images)
+				return m.call(s.r, s.p)
+			}
 			return m.call(request{method: proto.MethodSessionSelectRoute, tab: t.id, session: t.session, action: "bind-first", model: r.RouteID, draft: draft, input: &params}, proto.SelectRouteParams{Session: t.session, RouteID: r.RouteID, Thinking: level, ExpectedSelectionVersion: &v})
 		}
 		if intent == "next" && meta.Busy {

@@ -102,7 +102,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			reg, e := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Health: driver.Ready, Driver: cd, Capabilities: driver.Capabilities{SetModel: true, Steer: true}}, driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: p, Capabilities: driver.Capabilities{SetModel: true, Steer: true}})
 			must(e)
 			cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: state, AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true}
-			f, stop := recoveryDaemon(t, cfg)
+			f, stop := legacyRecoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			other := recoveryPeer(t, f)
 			var list proto.ModelsPreviewResult
@@ -228,7 +228,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				}
 				stop()
 				p.unavailable.Store(false)
-				f, _ = recoveryDaemon(t, cfg)
+				f, _ = legacyRecoveryDaemon(t, cfg)
 				w = recoveryPeer(t, f)
 				w.call("session.open", map[string]string{"logicalId": lid}, &open)
 				ts, e = idx.Transfers(t.Context(), lid)

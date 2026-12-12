@@ -39,6 +39,8 @@ var receiptID = regexp.MustCompile(`(?m)(·[ \t]+)[0-9a-f]{32}([ \t]+(?:查询�
 // a standalone diagnostic, never a longer identifier or an assignment.
 var credentialDiagnostic = regexp.MustCompile("(?m)(^|[ \\t：:`（(])" + string(UnsafeCredentials) + "($|[ \\t\\r`。！？，,.;）)])")
 
+var inlineImage = regexp.MustCompile(`(?i)data:image/[a-z0-9.+-]+;base64,[a-z0-9+/=_-]+`)
+
 var sensitive = regexp.MustCompile(`(?i)(--(?:pass|auth|token|cookie)\b|password|passphrase|passwd|credential|api[ _-]?key|private[ _-]?key|secret|authorization|bearer|\b(?:[\w-]*[_-])?(?:token|key|pwd|auth)\s*[:=]|access[ _-]?token|refresh[ _-]?token|session[ _-]?cookie|ssh-(?:rsa|ed25519)|seed phrase|mnemonic|-----BEGIN|://[^\s/]+@|[A-Za-z0-9+/=_-]{32,}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|(?:^|\s)-(?:p|a)[^\s=]+|密码|密钥|口令|助记词|凭据)`)
 
 // Bound one shell argument without evaluating it. In particular the colon
@@ -132,25 +134,46 @@ func redactCurl(s string, removed *[]string) (string, error) {
 	return b.String(), nil
 }
 
-// ExportText classifies verified message text, independent of the byte budget.
-// Both adapters use this policy; Build applies it again at serialization time
-// so a redactable value never appears in a serialized historical record.
-func ExportText(role, value string) (text string, allowed, required bool, err error) {
+// LegacyExportText retains the strict classification used for raw records and
+// legacy prefixes. Native Markdown copies use ExportText instead.
+func LegacyExportText(role, value string) (text string, allowed, required bool, err error) {
 	if role != "user" && role != "assistant" {
 		return "", false, false, nil
 	}
 	// A failed disclosure check forbids exporting this record. It does
 	// not make an otherwise optional assistant reply a required constraint.
 	required = role == "user"
-	// Omit verbose assistant logs and fenced code in full before inspecting
-	// export candidates. Nothing from these records enters the prefix.
+	// Keep public explanations and code blocks. Omit standalone console
+	// dumps and continue treating unsafe verbose output as a private log.
 	if !required && (strings.Contains(value, "```") || strings.Count(value, "\n") >= 8) {
+		if !isOutputBlock(strings.TrimSpace(value)) {
+			if clean, ok, _, _ := exportText(role, value, false); ok {
+				return clean, true, false, nil
+			}
+		}
 		return "", false, false, nil
 	}
+	return exportText(role, value, false)
+}
+
+func isOutputBlock(s string) bool {
+	tag, _, _ := strings.Cut(s, "\n")
+	switch strings.TrimSpace(tag) {
+	case "```text", "```log", "```console":
+		return strings.HasSuffix(s, "\n```") && strings.Count(s, "```") == 2
+	}
+	return false
+}
+
+func exportText(role, value string, native bool) (text string, allowed, required bool, err error) {
+	required = role == "user"
 	if strings.TrimSpace(value) == "" || !utf8.ValidString(value) || strings.ContainsFunc(value, func(c rune) bool {
 		return unicode.Is(unicode.Cf, c) || unicode.IsControl(c) && c != '\n' && c != '\r' && c != '\t'
 	}) {
 		return "", false, required, UnsafeText
+	}
+	if strings.Contains(value, ";") {
+		value = inlineImage.ReplaceAllString(value, "[image omitted]")
 	}
 	var removed []string
 	// Only redact complete plain literals. Do not interpret shell quoting,
@@ -172,13 +195,30 @@ func ExportText(role, value string) (text string, allowed, required bool, err er
 	if strings.Contains(value, "查询回执") || strings.Contains(value, "Check receipt") {
 		value = receiptID.ReplaceAllString(value, "${1}[redacted]${2}")
 	}
-	check := value
-	if strings.Contains(check, string(UnsafeCredentials)) {
-		check = credentialDiagnostic.ReplaceAllString(check, "${1}handoff_error${2}")
+	if native {
+		value, err = maskValues(value, &removed)
+	} else {
+		check := value
+		if strings.Contains(check, string(UnsafeCredentials)) {
+			check = credentialDiagnostic.ReplaceAllString(check, "${1}handoff_error${2}")
+		}
+		if sensitive.MatchString(check) {
+			return "", false, required, UnsafeCredentials
+		}
+		value, err = maskLegacyFlags(value, &removed)
 	}
-	if sensitive.MatchString(check) {
-		return "", false, required, UnsafeCredentials
+	if err != nil {
+		return "", false, required, err
 	}
+	for _, v := range removed {
+		if strings.Contains(value, v) {
+			return "", false, required, UnsafeCredentials
+		}
+	}
+	return value, true, required, nil
+}
+
+func maskLegacyFlags(value string, removed *[]string) (string, error) {
 	var b strings.Builder
 	rest := value
 	for {
@@ -186,29 +226,29 @@ func ExportText(role, value string) (text string, allowed, required bool, err er
 		if idx == nil {
 			break
 		}
+		// A previous handoff may already contain this exact placeholder.
+		if tail, ok := strings.CutPrefix(rest[idx[1]:], "[redacted]"); ok && (tail == "" || strings.ContainsAny(tail[:1], " \t\r\n")) {
+			b.WriteString(rest[:len(rest)-len(tail)])
+			rest = tail
+			continue
+		}
 		end := literal.FindStringIndex(rest[idx[1]:])
 		if end == nil {
-			return "", false, required, UnsafeCredentials
+			return "", UnsafeCredentials
 		}
 		n := len(strings.TrimSpace(rest[idx[1] : idx[1]+end[1]]))
 		secret := rest[idx[1] : idx[1]+n]
-		if strings.HasPrefix(secret, "-") || len(removed) >= 32 {
-			return "", false, required, UnsafeCredentials
+		if strings.HasPrefix(secret, "-") || len(*removed) >= 32 {
+			return "", UnsafeCredentials
 		}
-		removed = append(removed, secret)
+		*removed = append(*removed, secret)
 		b.WriteString(rest[:idx[1]])
 		b.WriteString("[redacted]")
 		rest = rest[idx[1]+n:]
 	}
-	if b.Len() == 0 && len(removed) == 0 {
-		return value, true, required, nil
+	if b.Len() == 0 {
+		return value, nil
 	}
 	b.WriteString(rest)
-	safe := b.String()
-	for _, v := range removed {
-		if strings.Contains(safe, v) {
-			return "", false, required, UnsafeCredentials
-		}
-	}
-	return safe, true, required, nil
+	return b.String(), nil
 }

@@ -49,6 +49,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			dst := &r5Target{entered: make(chan struct{}), proceed: make(chan struct{})}
 			var src *pi.Driver
 			f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
+				*c = daemon.LegacyTransfers(*c)
 				c.NoPlanUsage = true
 				c.StateDir = c.Cwd + "/state"
 				targetDir := c.Cwd + "/other-pi"
@@ -100,6 +101,9 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			idx, err := catalog.Open(f.root + "/state")
 			must(err)
 			defer idx.Close()
+			m, err := idx.CurrentMember(ctx, meta.LogicalID)
+			must(err)
+			must(idx.Claim(ctx, meta.LogicalID, m.Instance, driver.Metadata{Key: m.Key, CWD: f.root}))
 			seg, err := idx.OpenSegment(ctx, meta.LogicalID)
 			must(err)
 			history, err := src.ReadHistory(ctx, seg.Key, driver.Span{})

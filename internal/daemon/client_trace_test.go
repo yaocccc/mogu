@@ -59,7 +59,7 @@ func checkClientTrace(t *testing.T, tr clientTrace) {
 }
 
 func TestMultiBackendClientTrace(t *testing.T) {
-	e := queueEdgeFixture(t)
+	e := legacyQueueEdgeFixture(t)
 	w := e.w
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	var o proto.SessionOpened

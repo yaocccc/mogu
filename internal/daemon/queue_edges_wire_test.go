@@ -30,7 +30,9 @@ type edgeFixture struct {
 	stop           func()
 }
 
-func queueEdgeFixture(t *testing.T) edgeFixture {
+func queueEdgeFixture(t *testing.T) edgeFixture       { return edgeBackendFixture(t, false) }
+func legacyQueueEdgeFixture(t *testing.T) edgeFixture { return edgeBackendFixture(t, true) }
+func edgeBackendFixture(t *testing.T, legacy bool) edgeFixture {
 	t.Helper()
 	root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
 	require.NoError(t, e)
@@ -54,6 +56,15 @@ func queueEdgeFixture(t *testing.T) edgeFixture {
 			{ID: "pi", Driver: "pi", Enabled: true, Root: agent, Bin: bin},
 			{ID: "cx", Driver: "codex", Enabled: true, Root: cx, Bin: bin},
 		},
+	}
+	if !legacy {
+		cfg.BackendConfigs[0].Bin, e = filepath.Abs("testdata/handoff_pi.py")
+		require.NoError(t, e)
+		cfg.BackendConfigs[1].Bin, e = filepath.Abs("../../tests/fake_codex_app_server.py")
+		require.NoError(t, e)
+	}
+	if legacy {
+		cfg = daemon.LegacyTransfers(cfg)
 	}
 	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
@@ -196,7 +207,7 @@ func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
 }
 
 func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
-	e := queueEdgeFixture(t)
+	e := legacyQueueEdgeFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	old := e.connect(t)
 	original := old.create()

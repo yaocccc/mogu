@@ -24,6 +24,10 @@ func recoveryPeer(t *testing.T, f fixture) *wire {
 	return w
 }
 
+func legacyRecoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {
+	return recoveryDaemon(t, daemon.LegacyTransfers(cfg))
+}
+
 func recoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {
 	t.Helper()
 	s, err := daemon.New(cfg)

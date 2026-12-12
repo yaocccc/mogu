@@ -36,6 +36,9 @@ type SelectionResult struct {
 	SelectionVersion uint64 `json:"selectionVersion"`
 }
 type SubmitParams struct {
+	// A local selection is frozen by this request, independent of other tabs.
+	LocalRoute bool   `json:"localRoute,omitempty"`
+	Thinking   string `json:"thinking,omitempty"`
 	// Speed applies only to this next turn. Empty inherits backend settings.
 	Speed                    string       `json:"speed,omitempty"`
 	Session                  string       `json:"session"`
@@ -51,6 +54,9 @@ type OperationRef struct {
 	OperationID string `json:"operationId"`
 }
 type OperationStatus struct {
+	// LogicalID identifies the submitted session. Only the initiating tab
+	// follows TargetLogicalID when the operation runs on a new session.
+	TargetLogicalID string `json:"targetLogicalId,omitempty"`
 	// Seq orders the states of one operation: it never decreases as the
 	// operation advances. A receiver keeps the status with the larger Seq and
 	// ignores an older reply or event; 0 means the sender does not report it.

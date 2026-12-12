@@ -48,7 +48,7 @@ const seed = 'cross-seed',
   forward = 'cross-browser',
   reverse = 'cross-terminal'
 
-test('PTY and browser select for each other, approve, queue and reopen one logical conversation', async () => {
+test('PTY and browser isolate selections, approve, queue and reopen three native sessions', async () => {
   const server = await serve()
   let tui, browser
   const frames = []
@@ -81,109 +81,96 @@ test('PTY and browser select for each other, approve, queue and reopen one logic
     await tui.keys(`\x1b[<0;9;${row+1}M\x1b[<0;9;${row+1}m`)
     await tui.wait(/Fixture prompt completed/);
     await tui.save('01-shared')
-    // TUI picks the target for the Web author; Web has not selected Codex.
-    config({
-      approvalBeforeAck: true,
-      requests: ['command']
-    })
+    // The picker changes only this TUI. The browser stays on Pi until
+    // the browser author explicitly chooses Codex too.
+    config({ approvalBeforeAck: true, requests: ['command'] })
     await tui.selectCodex()
-    await until(() => page.getByTestId('model-name').innerText(), s => s.includes('codex-fixture'), 'browser saw PTY selection')
-    assert.deepEqual(calls(), {
-      cx: 0,
-      pi: 1,
-      approvals: 0
-    })
+    assert.match(await page.getByTestId('model-name').innerText(), /fixture-model/)
+    await route(page, 'cx', 'codex-fixture')
+    assert.deepEqual(calls(), { cx: 0, pi: 1, approvals: 0 })
+    assert.equal(frames.filter(q => q.method === 'session.selectRoute').length, 0)
     await send(page, forward)
-    await page.getByTestId('extension-dialog').filter({
-      hasText: 'fixture action'
-    }).waitFor()
-    await tui.wait(/fixture action/);
-    await tui.save('02-approval');
-    await shot(page, '02-approval');
+    await page.getByTestId('extension-dialog').filter({hasText:'fixture action'}).waitFor()
+    assert.doesNotMatch(await tui.screen(), /fixture action|cross-browser/)
+    const codex = frames.find(q => q.method === 'session.open')?.params.logicalId
+    await tui.resume(codex)
+    await tui.wait(/fixture action/)
+    await tui.save('02-approval')
+    await shot(page,'02-approval')
     await tui.keys('y')
-    await text(page, forward);
+    await text(page, forward)
     await tui.wait(/fixture answer/)
-    assert.deepEqual(calls(), {
-      cx: 1,
-      pi: 1,
-      approvals: 1
-    })
-    // The reverse submit is typed in the terminal. A stale TUI selection
-    // version cannot receive a dispatch permit for the newly selected route.
-    await route(page, 'pi', 'fixture-model')
-    await tui.wait(/next[^\n]*fixture-model/i, 'PTY saw Web selection')
-    await tui.keys(reverse + '\r');
-    await text(page, reverse);
-    await tui.wait(/cross-terminal[\s\S]+Fixture prompt completed/)
-    const screen = await tui.screen();
-    assert.match(screen, /cross-seed[\s\S]+cross-browser[\s\S]+cross-terminal/)
-    await tui.save('03-reverse');
-    await shot(page, '03-reverse')
-    assert.deepEqual(await page.locator('[data-role="user"]').allTextContents().then(v => v.map(s => [seed, forward, reverse].find(x => s.includes(x)))), [seed, forward, reverse])
-    assert.deepEqual((await page.getByTestId('segment-source').allTextContents()).map(s => s.match(/\b(pi|cx)\b/i)?.[1].toLowerCase()), ['pi', 'cx', 'pi'])
-    assert.match(screen, /Source · pi[\s\S]+Source · cx[\s\S]+Source · pi/)
-    config({
-      holdTurn: true
-    });
-    await route(page, 'cx', 'codex-fixture');
-    await send(page, 'cross-hold');
+    assert.deepEqual(calls(), { cx: 1, pi: 1, approvals: 1 })
+    // A TUI send back to Pi opens a third session. The Web view on Codex
+    // must see neither a change of selection nor the new native stream.
+    await tui.select('pi · fixture-model')
+    assert.match(await page.getByTestId('model-name').innerText(), /codex-fixture/)
+    await tui.keys(reverse+'\r')
+    const screen = await tui.wait(/cross-terminal[\s\S]+Fixture prompt completed/)
+    assert.match(screen,/cross-seed[\s\S]+cross-browser[\s\S]+cross-terminal/)
+    assert.doesNotMatch(screen,/Source · (cx|pi)/)
+    await tui.save('03-reverse')
+    await shot(page,'03-reverse')
+    const user = page.locator('[data-role="user"]')
+    assert.equal(await user.count(),1)
+    assert.match(await user.innerText(),/^# Conversation Handoff[\s\S]*cross-seed[\s\S]*## Current Request\s+cross-browser/)
+    assert.doesNotMatch(await user.innerText(),/cross-terminal/)
+    assert.equal(await page.getByTestId('segment-source').count(),0)
+    assert.deepEqual(calls(), { cx: 1, pi: 2, approvals: 1 })
+    config({ holdTurn:true })
+    await send(page,'cross-hold')
     await page.getByTestId('stop').waitFor()
-    await page.getByTestId('composer-input').fill('cross-never-sent');
-    await page.getByRole('button', {
-      name: 'Next',
-      exact: true
-    }).click()
-    await page.getByText(/Queued · cx · codex-fixture/).first().waitFor();
-    await tui.wait(/Queued · cx · codex-fixture/)
-    await route(page, 'pi', 'fixture-model');
-    await tui.wait(/next[^\n]*fixture-model/i, 'new selection while queue is frozen')
-    await page.getByText(/Queued · cx · codex-fixture/).first().waitFor();
-    await tui.wait(/Queued · cx · codex-fixture/)
-    await tui.save('04-queue');
-    await shot(page, '04-queue');
-    await page.getByRole('button', {
-      name: 'Cancel',
-      exact: true
-    }).click();
+    await tui.resume(codex)
+    await tui.wait(/cross-hold/)
+    await page.getByTestId('composer-input').fill('cross-never-sent')
+    await page.getByRole('button',{name:'Next',exact:true}).click()
+    const queued = page.getByTestId('queued-message').filter({hasText:'cross-never-sent'})
+    await queued.waitFor()
+    await tui.wait(/cross-never-sent/)
+    await route(page,'pi','fixture-model')
+    await queued.waitFor()
+    await tui.wait(/cross-never-sent/)
+    await tui.save('04-queue')
+    await shot(page,'04-queue')
+    await page.getByTestId('queue-cancel').click()
     await page.getByTestId('stop').click()
-    await page.getByTestId('stop').waitFor({
-      state: 'hidden'
-    });
-    await until(() => tui.screen(), s => !s.includes('Queued ·'), 'PTY saw cancellation')
-    const before = calls();
-    assert.deepEqual(before, {
-      cx: 2,
-      pi: 2,
-      approvals: 1
-    })
-    const boundary = frames.length;
-    await page.reload();
-    await text(page, reverse);
-    await tui.close();
-    tui = terminal();
-    await tui.wait(/cross-terminal/)
-    await tui.save('05-reopen');
-    await shot(page, '05-reopen')
-    assert.ok(frames.slice(boundary).some(q => q.method === 'session.open' && q.params.logicalId));
+    await page.getByTestId('stop').waitFor({state:'hidden'})
+    await until(tui.screen,s=>!s.includes('cross-never-sent'),'PTY saw cancellation')
+    const before = calls()
+    assert.deepEqual(before, { cx: 2, pi: 2, approvals: 1 })
+    const boundary = frames.length
+    await page.reload()
+    await text(page,forward)
+    await text(page,'cross-hold')
+    assert.equal(await user.count(),2)
+    assert.doesNotMatch((await user.allTextContents()).join('\n'),/cross-terminal|cross-never-sent/)
+    assert.ok(frames.slice(boundary).some(q => q.method === 'session.open' && q.params.logicalId === codex))
     assert.ok(!frames.slice(boundary).some(q => q.method === 'session.submit'))
-    assert.deepEqual(calls(), before);
-    assert.deepEqual(errors, [])
+    assert.deepEqual(calls(),before)
+    assert.deepEqual(errors,[])
     const op = frames.find(q => q.method === 'session.submit' && q.params.text === forward).params
-    const change = frames.find(q => q.method === 'session.selectRoute' && q.params.expectedSelectionVersion === op.expectedSelectionVersion).params
+    assert.equal(op.localRoute,true)
     // Read-only inspection of sandbox evidence. No test-side WS writes.
-    const id = frames.slice(boundary).find(q => q.method === 'session.open').params.logicalId
-    const ledger = JSON.parse(execFileSync('python3', ['-c', `import sys, json, sqlite3\ndb=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)\nprint(json.dumps(db.execute("select route,expected_version,stage from operations where kind like 'submit:%' and logical_id=? order by rowid", (sys.argv[2],)).fetchall()))`, join(root, 'state/sessions/index.sqlite'), id], {
-      encoding: 'utf8'
-    }))
-    assert.equal(ledger.length, 5);
-    assert.deepEqual(ledger[1], [op.routeId, op.expectedSelectionVersion, 'completed']);
-    assert.deepEqual(ledger[2], [change.routeId, change.expectedSelectionVersion + 1, 'completed']);
-    assert.deepEqual(ledger[4], [op.routeId, change.expectedSelectionVersion + 2, 'cancelled'])
-    writeFileSync(join(root, 'evidence.json'), JSON.stringify({
-      logicalId: id,
-      ledger,
-      calls: before
-    }, null, 2))
+    const ledger = JSON.parse(execFileSync('python3', ['-c', `import sys, json, sqlite3
+db=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
+print(json.dumps(db.execute("select logical_id,route,expected_version,stage from operations where kind like 'submit:%' order by rowid").fetchall()))`, join(root,'state/sessions/index.sqlite')], {encoding:'utf8'}))
+    assert.equal(ledger.length,5)
+    assert.equal(new Set(ledger.map(v=>v[0])).size,3)
+    assert.deepEqual(ledger[1],[codex,op.routeId,op.expectedSelectionVersion,'completed'])
+    assert.equal(ledger[0][3],'completed')
+    assert.equal(ledger[2][3],'completed')
+    assert.equal(ledger[2][1],ledger[0][1])
+    assert.deepEqual(ledger[4].slice(0,2),[codex,op.routeId])
+    assert.equal(ledger[4][3],'cancelled')
+    await tui.close()
+    tui = terminal()
+    await tui.wait(/cross-seed|Conversation Handoff/)
+    await tui.resume(ledger[2][0])
+    await tui.wait(/cross-terminal/)
+    await tui.save('05-reopen')
+    await shot(page,'05-reopen')
+    assert.deepEqual(calls(),before)
+    writeFileSync(join(root,'evidence.json'),JSON.stringify({ledger,calls:before},null,2))
   } finally {
     if (tui) await tui.close();
     if (browser) await browser.close()

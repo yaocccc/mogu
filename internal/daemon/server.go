@@ -30,6 +30,7 @@ import (
 const Version = "0.1.0"
 
 type Config struct {
+	legacyDispatch           func(*handle, *routeInput) // populated only by pre-v8 test fixtures
 	Token, AgentDir, Cwd, Pi string
 	PiArgs                   []string
 	// An explicit registry or instance list is never augmented.
@@ -159,7 +160,7 @@ func New(cfg Config) (*Server, error) {
 	s.info.Features = []string{proto.FeatureLogicalSessions}
 	for _, instance := range backends.Instances() {
 		if instance.Health == driver.Ready {
-			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes)
+			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes, proto.FeatureNativeHandoff)
 			break
 		}
 	}

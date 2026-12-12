@@ -43,14 +43,17 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 		r, err = s.findRoute(p.ctx, v.Cwd, v.RouteID, v.Thinking)
 	}
 	if err == nil {
-		if i, _, ok := s.legacyInstance(); ok && i.ID == r.BackendID {
-			v.Provider, v.ModelID = r.Provider, r.Model
-			result, err = s.createRoutedPi(p, v)
-		} else {
-			result, err = s.createRoute(p, v, r)
-		}
+		result, err = s.newNative(p, v, r, "")
 	}
 	p.reply(id, result, routeError(err))
+}
+
+func (s *Server) newNative(p *peer, v proto.SessionNewParams, r proto.ModelRoute, first string) (proto.SessionOpened, error) {
+	if i, _, ok := s.legacyInstance(); ok && i.ID == r.BackendID {
+		v.Provider, v.ModelID = r.Provider, r.Model
+		return s.createRoutedPi(p, v, first)
+	}
+	return s.createRoute(p, v, r, first)
 }
 
 func (s *Server) recordCreateResult(v proto.SessionNewParams, cause error) error {

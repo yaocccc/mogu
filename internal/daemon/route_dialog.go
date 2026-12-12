@@ -86,6 +86,7 @@ func (h *handle) showRouteDialog(r *routeDialog) {
 	r.view.ID = rand.Text()
 	h.routes.dialogs[r.view.ID] = r
 	h.dialogs = append(h.dialogs, r.view)
+	h.notifySubmitter(h.routes.sending)
 	h.publish()
 }
 

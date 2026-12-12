@@ -20,7 +20,7 @@ import (
 
 func TestCodexToPiSystemSettingsWire(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_SYSTEM", "1")
-	e := queueEdgeFixture(t)
+	e := legacyQueueEdgeFixture(t)
 	var opened proto.SessionOpened
 	e.w.call("session.new", map[string]string{"creationId": "source", "routeId": e.cx, "cwd": e.root}, &opened)
 	m := opened.Session
@@ -52,6 +52,7 @@ func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 	}
 	a := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "local", PublicHistory: pub, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
 	f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
+		*c = daemon.LegacyTransfers(*c)
 		p, e := pi.New(pi.Config{Bin: c.Pi, AgentDir: c.AgentDir})
 		require.NoError(t, e)
 		c.Backends, e = driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "pi", Kind: "pi", Driver: p, Health: driver.Ready})
@@ -118,6 +119,7 @@ func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 	}
 	b := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "test-B", PublicHistory: pub, ContextBytes: 65536, Models: []driver.Model{{Provider: "local", ID: "B"}}}), make(chan driver.Binding, 2)}
 	f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
+		*c = daemon.LegacyTransfers(*c)
 		p, e := pi.New(pi.Config{Bin: c.Pi, AgentDir: c.AgentDir})
 		require.NoError(t, e)
 		c.Backends, e = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: p, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true, SetThinking: true}}, driver.Instance{ID: "b", Kind: "fake", Driver: b, Health: driver.Ready})

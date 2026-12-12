@@ -28,11 +28,11 @@ func (s *Store) Aliases(ctx context.Context, k driver.NativeKey) ([]string, erro
 }
 
 // CheckPiMutation admits a logical native mutation only for an authenticated
-// sole member/segment, without pending delivery or transfer work. The daemon
+// sole native reference, without pending delivery or transfer work. The daemon
 // serializes the check with local opens and the member's actor and file lease.
 func (s *Store) CheckPiMutation(ctx context.Context, id string, k driver.NativeKey) error {
 	var ok bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` AND (SELECT count(*) FROM segments WHERE logical_id=l.logical_id)=1 AND NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k)).Scan(&ok)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` AND (SELECT count(*) FROM segments WHERE logical_id=l.logical_id)<=1 AND NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k)).Scan(&ok)
 	if err != nil {
 		return err
 	}

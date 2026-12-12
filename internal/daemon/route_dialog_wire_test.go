@@ -69,7 +69,7 @@ func dialogFixture(t *testing.T, cwd string, instances ...driver.Instance) fixtu
 	t.Helper()
 	reg, err := driver.NewRegistry(instances...)
 	require.NoError(t, err)
-	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
+	s, err := daemon.NewLegacyFixture(daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
 	require.NoError(t, err)
 	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })

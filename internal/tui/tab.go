@@ -21,6 +21,8 @@ import (
 type tab struct {
 	inlineDialog
 	logicalID, draftRoute, creationID, creationState string
+	localRoute, localThinking                        string // next choice in this tab, independent of shared snapshots
+	switchOp, oldSession                             string // first delivery awaiting a receipt, previous subscription
 	listTitle                                        string // session-list fallback, scoped to this tab
 	speedRoute, speed                                string // local per-route override for new turns
 	epoch                                            uint64
@@ -169,6 +171,7 @@ func (t *tab) saveAssistantStats() {
 // echo shows a just-sent prompt until the daemon's transcript or response
 // takes over. base counts matching user items present when it was sent.
 type echo struct {
+	source      string // submitted session, retained for delayed queue cancellations
 	firstOp     string // accepted first send waiting for native user history
 	text, draft string
 	base        int
@@ -184,7 +187,13 @@ func newTab() *tab {
 	return t
 }
 
-func (t *tab) meta() proto.SessionMeta { return t.snapshot.Meta }
+func (t *tab) meta() proto.SessionMeta {
+	m := t.snapshot.Meta
+	if t.localRoute != "" {
+		m.SelectedRoute, m.SelectedThinking = t.localRoute, t.localThinking
+	}
+	return m
+}
 
 // draftOnly: no session exists for this tab yet (pi-goui's draftOnly).
 func (t *tab) draftOnly() bool {

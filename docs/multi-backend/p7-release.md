@@ -1,5 +1,7 @@
 # P7 · Stopped-state recovery rehearsal
 
+> Historical results for the segmented implementation. See [native sessions](README.md) for the current design and checks.
+
 This is release-preparation evidence, not a deployment or an assertion that all of P7 passed. For operator instructions see [Choosing backends / Stop, back up and restore](../guide.md#choosing-backends) or [选择后端 / 停写、备份与恢复](../guide.zh-CN.md#选择后端)。
 
 ## Artifacts and reproduction

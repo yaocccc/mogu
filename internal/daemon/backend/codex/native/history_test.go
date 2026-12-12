@@ -152,3 +152,30 @@ func TestScopeIdentity(t *testing.T) {
 		t.Fatal("unsafe native root accepted")
 	}
 }
+
+func TestCodexPublicTextForHandoff(t *testing.T) {
+	const body = `[{"type":"text","text":"question"},{"type":"image","url":"data:image/png;base64,YWJj"},{"type":"localImage","path":"/not-read"},{"type":"unknown","text":"private"}]`
+	_, role, text, err := project(wireItem{Type: "userMessage", Content: json.RawMessage(body)}, "user")
+	if err != nil || role != "user" || text != "question" {
+		t.Fatal("unexpected user history", role, text, err)
+	}
+	answer, private := "answer", "private"
+	var reply wireItem
+	require.NoError(t, json.Unmarshal([]byte(`{"type":"agentMessage","text":"answer","questions":[{"title":"private","options":["private"]}]}`), &reply))
+	_, role, text, err = project(reply, "assistant")
+	if err != nil || role != "assistant" || text != answer {
+		t.Fatal("unexpected assistant history", role, text, err)
+	}
+	for _, item := range []wireItem{
+		{Type: "reasoning", Summary: []string{private}},
+		{Type: "commandExecution", Command: &private, AggregatedOutput: &private, Status: "completed"},
+		{Type: "collabAgentToolCall", Text: &private},
+		{Type: "contextCompaction", Text: &private},
+		{Type: "plan", Text: &private},
+	} {
+		_, role, text, err = project(item, "other")
+		if err != nil || role == "user" || role == "assistant" || text != "" {
+			t.Fatal("unexpected public text", item.Type, role, text, err)
+		}
+	}
+}

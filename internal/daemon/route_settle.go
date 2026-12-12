@@ -156,7 +156,7 @@ func (h *handle) retryAccepted() {
 	h.publish()
 }
 func (h *handle) currentRouteOperation(id string) bool {
-	if j := h.routes.sending; j != nil && j.op.ID == id {
+	if j := h.routes.sending; j != nil && !j.redirected && j.op.ID == id {
 		return true
 	}
 	for _, ops := range h.routes.turns {

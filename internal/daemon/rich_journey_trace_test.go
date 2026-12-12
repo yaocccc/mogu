@@ -73,7 +73,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 	for _, origin := range []string{"pi", "cx"} {
 		t.Run(origin, func(t *testing.T) {
 			cfg := richJourneyConfig(t, origin)
-			f, stop := recoveryDaemon(t, cfg)
+			f, stop := legacyRecoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
 			var pv proto.ModelsPreviewResult
@@ -149,7 +149,13 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 					return slices.Equal(visible, users)
 				})
 			}
-			hot := w.until(h, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Items) > 1 && s.Items[len(s.Items)-2].Text == "turn 18" })
+			// Codex may have published the last text as a streaming delta.
+			// Wait for native readback (including its message index) before
+			// comparing every field with the post-restart projection.
+			hot := w.until(h, 4*time.Second, func(s proto.Snapshot) bool {
+				n := len(s.Items)
+				return n > 1 && s.Items[n-2].Text == "turn 18" && s.Items[n-2].MessageIndex > 0 && s.Items[n-1].MessageIndex > 0
+			})
 			var got, src, segments []string
 			tools := map[string]view.Item{}
 			var compact bool
@@ -198,7 +204,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 				t.Fatal("extra writer/send", before)
 			}
 			stop()
-			f, _ = recoveryDaemon(t, cfg)
+			f, _ = legacyRecoveryDaemon(t, cfg)
 			w = recoveryPeer(t, f)
 			w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
 			cold := w.snapshot(o.Session.Session)

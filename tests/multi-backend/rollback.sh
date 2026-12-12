@@ -17,7 +17,7 @@ use_binary() { [[ -z ${_mogu_daemon_pid:-} && ! -e $S/daemon.json ]]; cp "$1" "$
 use_binary "$R/mogud.new"; ln -s "$MOGU_SRC/tests/fake_codex_app_server.py" "$R/bin/codex"; export PATH="$R/bin:$PATH"
 trap mogu_daemon_stop EXIT
 printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
-# Pre-upgrade CFG and one known pure Pi archive, created before any mixed data exists.
+# Pre-upgrade CFG and one known pure Pi archive, created before either handoff journey.
 printf '{}\n' > "$S/mogud.json"; cp -a "$S/mogud.json" "$R/backup/pre-upgrade.json"
 mogu_daemon_start; "$R/wire" pi-only; mogu_daemon_stop
 cp -a "$PI_CODING_AGENT_DIR" "$R/backup/pure-pi"; mv "$PI_CODING_AGENT_DIR" "$R/initial-agent"; mkdir "$PI_CODING_AGENT_DIR"; cp "$R/initial-agent/models.json" "$PI_CODING_AGENT_DIR/"
@@ -33,14 +33,18 @@ PY
 mogu_daemon_start; "$R/wire" hot; "$R/probe" receipts > "$R/before.receipts"; mogu_daemon_stop
 [[ ! -e "$S/daemon.json" ]]
 # No live writers: preserve full stopped state incl. any journal; also make a standalone snapshot.
-cp -a "$S" "$R/backup/state"; cp -a "$PI_CODING_AGENT_DIR" "$R/backup/mixed-pi"; cp -a "$CODEX_HOME" "$R/backup/mixed-codex"
+cp -a "$S" "$R/backup/state"; cp -a "$PI_CODING_AGENT_DIR" "$R/backup/native-pi"; cp -a "$CODEX_HOME" "$R/backup/native-codex"
 python3 - "$R" <<'PY'
 import sqlite3,sys,os,pathlib
 r=pathlib.Path(sys.argv[1]);src=r/'backup/state/sessions/index.sqlite'; dst=r/'backup/offline.sqlite'
 assert src.stat().st_mode & 0o777 == 0o600 and src.parent.stat().st_mode & 0o777 == 0o700
 with sqlite3.connect(src.as_uri()+'?mode=ro', uri=True) as s,sqlite3.connect(dst) as t:
  s.backup(t); assert t.execute('pragma integrity_check').fetchone()==('ok',) and not t.execute('pragma foreign_key_check').fetchall()
- assert t.execute('select count(*) from segments').fetchone()==(6,) and t.execute('select count(*) from transfers').fetchone()==(4,)
+ assert t.execute('select count(*),count(distinct logical_id) from native_sessions').fetchone()==(6,6)
+ assert t.execute('select count(*) from logical_sessions where parent_logical_id is null').fetchone()==(6,)
+ for table in ('segments','transfers','turn_targets'):
+  assert t.execute(f'select count(*) from {table}').fetchone()==(0,),table
+ assert t.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(4,)
 assert dst.stat().st_mode & 0o777 == 0o600
 PY
 manifest() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum); }
@@ -65,7 +69,7 @@ PY
  before=$(sha256sum "$S/sessions/index.sqlite"); if [[ $damage == corrupt ]]; then reason='open logical index'; else reason='unsupported index (schema 999)'; fi
  refuses "$damage" "$reason"; [[ $(sha256sum "$S/sessions/index.sqlite") == "$before" ]]; mv "$S" "$R/$damage-state"
 done
-# Keep mixed data and index OUT of the old binary's scope; old readers cannot enforce its ownership.
+# Keep native histories and index OUT of the old binary's scope; old readers cannot enforce its ownership.
 cp -a "$R/backup/pure-pi" "$R/revert-agent"; export PI_CODING_AGENT_DIR="$R/revert-agent" CODEX_HOME="$R/revert-codex"; mkdir "$CODEX_HOME" "$S"
 manifest "$PI_CODING_AGENT_DIR/sessions" > "$R/pure.before"; use_binary "$R/mogud.old"; install -m600 "$templates/pi-and-codex.json" "$S/mogud.json"
 refuses old-config 'unknown field "backends"'; install -m600 "$R/backup/pre-upgrade.json" "$S/mogud.json"

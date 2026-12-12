@@ -49,23 +49,57 @@ func main() {
 	if !slices.Contains(enabled.Features, proto.FeatureModelRoutes) {
 		panic("routes unavailable")
 	}
+	// Each crossing must allocate a distinct native session. On restart,
+	// recover those identities solely from receipts, then check each history.
+	verify := func(cold bool) {
+		seen := map[string]bool{}
+		var creation proto.OperationStatus
+		call("operations.get", proto.OperationRef{OperationID: "scale"}, &creation)
+		current := creation.LogicalID
+		for i := range 31 {
+			var op proto.OperationStatus
+			call("operations.get", proto.OperationRef{OperationID: turnID(i)}, &op)
+			if op.State != "completed" || op.LogicalID != current || (i == 0) != (op.TargetLogicalID == "") {
+				panic("unexpected native operation receipt")
+			}
+			if i > 0 {
+				current = op.TargetLogicalID
+			}
+			if current == "" || seen[current] {
+				panic("duplicated native session")
+			}
+			seen[current] = true
+			var opened proto.SessionOpened
+			call("session.open", proto.SessionOpenParams{LogicalID: current}, &opened)
+			var snap proto.Snapshot
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				snap = proto.Snapshot{}
+				call("session.subscribe", proto.SessionRef{Session: opened.Session.Session}, &snap)
+				if cold || len(snap.Items) >= 2 || time.Now().After(deadline) {
+					break
+				}
+			}
+			if snap.Meta.LogicalID != current || snap.Meta.NativeID == "" || snap.Meta.ParentLogicalID != "" || cold && snap.Meta.Phase != proto.PhaseCold {
+				panic("changed session identity or acquired a writer on cold read")
+			}
+			checkPair(i, snap)
+		}
+		var page proto.SessionsListResult
+		call("sessions.list", proto.SessionsListParams{Cwd: root + "/proj"}, &page)
+		if len(page.Sessions) != len(seen) || page.Next != "" {
+			panic("missing independent sessions")
+		}
+		for _, row := range page.Sessions {
+			if !seen[row.LogicalID] {
+				panic("unrecognized or duplicate session")
+			}
+			delete(seen, row.LogicalID)
+		}
+	}
 	if len(os.Args) == 2 && os.Args[1] == "cold" {
-		var op proto.OperationStatus
-		call("operations.get", proto.OperationRef{OperationID: "scale"}, &op)
-		if op.LogicalID == "" {
-			panic("missing durable creation identity")
-		}
-		var opened proto.SessionOpened
-		var snap proto.Snapshot
 		start := time.Now()
-		call("session.open", proto.SessionOpenParams{LogicalID: op.LogicalID}, &opened)
-		call("session.subscribe", proto.SessionRef{Session: opened.Session.Session}, &snap)
-		took := time.Since(start)
-		if opened.Session.LogicalID != op.LogicalID || snap.Meta.Phase != proto.PhaseCold {
-			panic("cold projection changed identity or acquired a writer")
-		}
-		checkPairs(snap)
-		fmt.Printf("cold mixed open + subscribe: %d ns, 31 ordered pairs\n", took.Nanoseconds())
+		verify(true)
+		fmt.Printf("Cold receipt lookup, open, subscribe and list for 31 native sessions took %d ns\n", time.Since(start).Nanoseconds())
 		return
 	}
 	var p proto.ModelsPreviewResult
@@ -99,12 +133,9 @@ func main() {
 	start = time.Now()
 	for i := range 31 {
 		n := i % 2
-		if i > 0 {
-			selectRoute(n)
-		}
-		id := fmt.Sprintf("scale-turn-%02d", i)
+		id := turnID(i)
 		var op proto.OperationStatus
-		call("session.submit", proto.SubmitParams{Session: h, OperationID: id, RouteID: r[n], ExpectedSelectionVersion: &v, Intent: "next", Text: id}, &op)
+		call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, OperationID: id, RouteID: r[n], ExpectedSelectionVersion: &v, Intent: "next", Text: id}, &op)
 		for op.State != "completed" {
 			if !slices.Contains([]string{"accepted", "queued", "send_attempting"}, op.State) {
 				panic(fmt.Sprintf("turn %d: %s/%s", i, op.State, op.Reason))
@@ -114,29 +145,55 @@ func main() {
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
+		if i > 0 {
+			if op.TargetLogicalID == "" {
+				panic("missing new session")
+			}
+			call("session.open", proto.SessionOpenParams{LogicalID: op.TargetLogicalID}, &opened)
+			h, v = opened.Session.Session, opened.Session.SelectionVersion
+		}
 	}
 	dispatched := time.Since(start)
-	var snap proto.Snapshot
-	call("session.open", proto.SessionOpenParams{LogicalID: opened.Session.LogicalID}, &opened)
-	call("session.subscribe", proto.SessionRef{Session: h}, &snap)
-	if opened.Session.Session != h || len(snap.Items) != 62 {
-		panic("timeline changed identity or lost items")
-	}
-	checkPairs(snap)
-	fmt.Printf("100 selections: %d ns; 31 terminal turns including 30 handoffs: %d ns; stable handle and 31 ordered pairs\n", selected.Nanoseconds(), dispatched.Nanoseconds())
+	verify(false)
+	fmt.Printf("100 selections took %d ns. 31 terminal turns with 30 handoffs took %d ns. Verified 31 independent sessions.\n", selected.Nanoseconds(), dispatched.Nanoseconds())
 }
 
-func checkPairs(snap proto.Snapshot) {
-	if len(snap.Items) != 62 {
-		panic("wrong number of projected items")
+func turnID(i int) string { return fmt.Sprintf("scale-turn-%02d", i) }
+
+func owner(i int) (string, string) {
+	if i%2 == 0 {
+		return "pi", "Fixture prompt completed"
 	}
-	for i := range 31 {
-		expected := "Fixture prompt completed"
-		if i%2 != 0 {
-			expected = "fixture answer"
+	return "cx", "fixture answer"
+}
+
+func checkPair(i int, snap proto.Snapshot) {
+	source, answer := owner(i)
+	if snap.Meta.Source != source || len(snap.Items) != 2 || snap.Items[0].Role != "user" || snap.Items[1].Role != "assistant" || snap.Items[1].Text != answer {
+		panic(fmt.Sprintf("wrong native history at turn %d", i))
+	}
+	body := snap.Items[0].Text
+	if i == 0 {
+		if body != turnID(0) {
+			panic("first turn had unexpected history")
 		}
-		if snap.Items[2*i].Text != fmt.Sprintf("scale-turn-%02d", i) || snap.Items[2*i+1].Text != expected {
-			panic(fmt.Sprintf("wrong native history at turn %d", i))
+		return
+	}
+	if !strings.HasPrefix(body, "# Conversation Handoff\n") || strings.Count(body, "# Conversation Handoff") != 1 {
+		panic("missing or nested handoff")
+	}
+	_, body, ok := strings.Cut(body, "## Previous Conversation\n\n")
+	if !ok {
+		panic("missing conversation section")
+	}
+	for prior := range i {
+		_, reply := owner(prior)
+		body, ok = strings.CutPrefix(body, "### User\n\n"+turnID(prior)+"\n\n### Assistant\n\n"+reply+"\n\n")
+		if !ok {
+			panic(fmt.Sprintf("lost prior pair %d in turn %d", prior, i))
 		}
+	}
+	if body != "## Current Request\n\n"+turnID(i) {
+		panic("wrong current request")
 	}
 }

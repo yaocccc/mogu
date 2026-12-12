@@ -29,7 +29,7 @@ func reviewHandoff(t *testing.T, e edgeFixture) (proto.SessionMeta, uint64) {
 	return m, v
 }
 func TestCodexSteerCompletionBeforeAck(t *testing.T) {
-	e := queueEdgeFixture(t)
+	e := legacyQueueEdgeFixture(t)
 	m, v := reviewHandoff(t, e)
 	path := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true})
@@ -71,7 +71,7 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "duplicate send")
 }
 func TestColdVerifiedTimelineSubmit(t *testing.T) {
-	e := queueEdgeFixture(t)
+	e := legacyQueueEdgeFixture(t)
 	m, v := reviewHandoff(t, e)
 	e.stop()
 	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
@@ -119,7 +119,7 @@ func TestColdVerifiedTimelineSubmit(t *testing.T) {
 func TestCheckpointBarrierReverification(t *testing.T) {
 	for _, queued := range []bool{false, true} {
 		t.Run(map[bool]string{true: "resume", false: "empty"}[queued], func(t *testing.T) {
-			e := queueEdgeFixture(t)
+			e := legacyQueueEdgeFixture(t)
 			arm := daemon.InstallCheckpointFailure(e.s)
 			m, v := reviewHandoff(t, e)
 			path := filepath.Join(e.cxHome, "fixture.json")
