@@ -347,7 +347,7 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 | | `Delete`、`Ctrl+D`、`Ctrl+Backspace` | 侧栏聚焦时删除选中会话（需确认） |
 | | `Ctrl+R` | 侧栏/恢复列表中重命名选中会话 |
 
-鼠标：点击侧栏各项、工具卡片、浮层选项和页脚模型；悬停自己的消息可从该轮分叉；悬停历史与计划步骤查看详情；滚轮滚动。对话内容超出一屏时，滚动（滚轮、`PgUp`/`PgDn`、跳到开头或回到最新、拖动选区越过边缘）会在对话区最右一列短暂显示滚动条，不到一秒后自动隐藏；滚动条不可点击，也不会被复制。滚动条与分隔线拖动移植自 pi-goui（MIT）。输入 `/` 弹出命令补全，`@` 补全当前会话或新草稿项目目录中的文件（daemon 主机上）。
+鼠标：点击侧栏各项、工具卡片、浮层选项和页脚模型；悬停自己的消息可从该轮分叉；悬停历史与计划步骤查看详情；滚轮滚动。对话内容超出一屏时，滚动（滚轮、`PgUp`/`PgDn`、跳到开头或回到最新、拖动选区越过边缘）会在对话区最右一列短暂显示滚动条，不到一秒后自动隐藏；滚动条不可点击，也不会被复制。滚动条与分隔线拖动移植自 pi-goui（MIT）。输入 `/` 弹出命令补全，`@` 补全当前会话或新草稿项目目录中的文件（daemon 主机上）。文件补全支持模糊匹配：`@gitn` 可找到 `.gitignore`，文件名匹配排在完整路径匹配之前；旧版 daemon 回退为子串匹配。
 
 **粘贴图片和文件**：`Ctrl+V`（`app.clipboard.pasteImage`）通过 `wl-paste`（Wayland）或 `xclip`（X11）读取系统剪贴板，因此在任意终端里都能粘贴图片和文件管理器复制的文件。图片以 `[imageN]` 标记插入到光标处；只发送文本中仍有标记的图片（按顺序重新编号），删除标记即移除该图片，`Ctrl+C` 清空全部。复制的图片文件同样附加为图片；其他文件转为本机路径的 `@路径` 引用，daemon 在其他主机时可能无法访问。没有可用的 helper 时改为向终端剪贴板（OSC 52）读取文本。剪贴板读取未完成时发送会等待；消息连同图片须小于 daemon 的 16 MiB 帧上限，超出时不附加图片或保留草稿不发送。发送失败时图片随文本一并恢复。移植自 pi-goui（MIT）。
 
@@ -427,7 +427,7 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 | daemon | `daemon.info`、`daemon.shutdown` |
 | 会话列表（`sessions.list` 可按 `logicalIds` 批量查标题） | `sessions.live`（运行中的会话）、`sessions.list`、`sessions.dirs`、`sessions.rename`、`sessions.delete` |
 | 项目 | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
-| 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`、`fs.git`（`withLines:true` 额外返回工作区行数） |
+| 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 额外返回工作区行数） |
 | 原生 Codex 速度 | `routes[].speeds`、`session.submit.speed` |
 | Pi Fastmode | `fast.get`、`fast.set`（daemon 期望档位；会话实际档位见 `SessionMeta.fast`） |
 | Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |

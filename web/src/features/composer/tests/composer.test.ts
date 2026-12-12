@@ -345,7 +345,7 @@ describe('completion', () => {
     vi.advanceTimersByTime(300)
     await flush()
     // A draft searches its directory without a session (never starts Pi).
-    expect(env.pending(Methods.FSFiles)!.params).toEqual({ session: '', cwd: '/home/u/proj', query: 'src', limit: 50 })
+    expect(env.pending(Methods.FSFiles)!.params).toEqual({ session: '', cwd: '/home/u/proj', query: 'src', limit: 50, fuzzy: true })
     // An older daemon rejects it: quietly no completion.
     await env.fail(Methods.FSFiles, 'bad_request')
     expect(w.find('[data-testid="completion"]').exists()).toBe(false)
@@ -356,7 +356,7 @@ describe('completion', () => {
     vi.advanceTimersByTime(130)
     await flush()
     const first = env.pending(Methods.FSFiles)!
-    expect(first.params).toEqual({ session: 'h7', query: 'sr', limit: 50 })
+    expect(first.params).toEqual({ session: 'h7', query: 'sr', limit: 50, fuzzy: true })
     await type(w, 'see @src/')
     vi.advanceTimersByTime(130)
     await flush()
@@ -376,6 +376,93 @@ describe('completion', () => {
       await w.get('textarea').trigger('keyup')
     }
     await flush()
+  })
+
+  it('narrows a complete @ answer locally and asks again when it may be cut short or the mention changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const env = await setup()
+    const tab = await liveTab(env, 'h8')
+    const w = mountComposer(env, tab)
+    const labels = () => w.findAll('[data-testid="completion"] [role="option"]').map((o) => o.attributes('data-label'))
+    const settle = async (text: string) => {
+      await type(w, text)
+      vi.advanceTimersByTime(130)
+      await flush()
+    }
+    await settle('@a')
+    expect((await env.reply(Methods.FSFiles, { files: ['aa', 'AB.md', 'ac', 'ade/', 'x/Ab/'] })).params).toMatchObject({ query: 'a' })
+    expect(labels()).toEqual(['aa', 'AB.md', 'ac', 'ade/', 'x/Ab/'])
+    // Typing on filters the cached answer (case-insensitive, a directory without its "/").
+    await settle('@ab')
+    expect(env.pending(Methods.FSFiles)).toBeUndefined()
+    expect(labels()).toEqual(['AB.md', 'x/Ab/'])
+    await settle('@ab/')
+    expect(env.pending(Methods.FSFiles)).toBeUndefined()
+    expect(w.find('[data-testid="completion"]').exists()).toBe(false)
+    // Backspace and a different branch still use it.
+    await settle('@a')
+    await settle('@ad')
+    expect(env.pending(Methods.FSFiles)).toBeUndefined()
+    expect(labels()).toEqual(['ade/'])
+    // Ending the mention forgets it: the same text at the same place asks again.
+    await settle('@ad ')
+    await settle('@ad')
+    expect((await env.reply(Methods.FSFiles, { files: ['ade/'] })).params).toMatchObject({ query: 'ad' })
+    // An answer for a mention that was left and typed again is dropped.
+    await settle('@q')
+    await settle('')
+    await settle('@q')
+    await env.reply(Methods.FSFiles, { files: ['STALE'] })
+    await flush()
+    expect(w.find('[data-label="STALE"]').exists()).toBe(false)
+    expect((await env.reply(Methods.FSFiles, { files: ['q1'] })).params).toMatchObject({ query: 'q' })
+    await flush()
+    expect(labels()).toEqual(['q1'])
+    // Shorter than the cached query: ask.
+    await settle('@')
+    expect((await env.reply(Methods.FSFiles, { files: Array.from({ length: 50 }, (_, i) => `f${i}`) })).params).toMatchObject({ query: '' })
+    // A full page may be cut short: ask again.
+    await settle('@f')
+    expect((await env.reply(Methods.FSFiles, { files: ['f1'] })).params).toMatchObject({ query: 'f' })
+    // Another mention (another position) does not reuse it.
+    await settle('x @f1')
+    expect((await env.reply(Methods.FSFiles, { files: ['f1'] })).params).toMatchObject({ query: 'f1' })
+  })
+
+  it('does not cache a failed @ answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const env = await setup()
+    const tab = await liveTab(env, 'h9')
+    const w = mountComposer(env, tab)
+    await type(w, '@a')
+    vi.advanceTimersByTime(130)
+    await flush()
+    await env.fail(Methods.FSFiles, 'internal')
+    await type(w, '@ab')
+    vi.advanceTimersByTime(130)
+    await flush()
+    expect(env.pending(Methods.FSFiles)!.params).toMatchObject({ query: 'ab' })
+  })
+
+  it('re-ranks a fuzzy answer locally: @git then @gitn finds .gitignore without asking again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const env = await setup()
+    const tab = await liveTab(env, 'h10')
+    const w = mountComposer(env, tab)
+    const labels = () => w.findAll('[data-testid="completion"] [role="option"]').map((o) => o.attributes('data-label'))
+    await type(w, '@git')
+    vi.advanceTimersByTime(130)
+    await flush()
+    const req = await env.reply(Methods.FSFiles, { files: ['src/git.ts', '.gitignore', 'a/g/i/t/n.md', 'docs/gitbook/'], fuzzy: true })
+    expect(req.params).toMatchObject({ query: 'git', fuzzy: true })
+    await flush()
+    expect(labels()).toEqual(['src/git.ts', '.gitignore', 'a/g/i/t/n.md', 'docs/gitbook/'])
+    await type(w, '@gitn')
+    vi.advanceTimersByTime(130)
+    await flush()
+    expect(env.pending(Methods.FSFiles)).toBeUndefined()
+    // Ranked for the new query: name subsequence before a path subsequence.
+    expect(labels()).toEqual(['.gitignore', 'a/g/i/t/n.md'])
   })
 })
 

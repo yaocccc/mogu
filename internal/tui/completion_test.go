@@ -1,10 +1,13 @@
 package tui
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/filematch"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -106,4 +109,142 @@ func TestDraftFileCompletionQueriesCwd(t *testing.T) {
 	if tb.editor.Value() != "see @main.go " {
 		t.Fatalf("%q", tb.editor.Value())
 	}
+}
+
+func TestFileCompletionNarrowsCachedResults(t *testing.T) {
+	m, d := modelFixture(t)
+	var queries []string
+	files := []string{"aa.go", "ab.go", "AC.go", "ade/", "src/xb.go"}
+	d.on(proto.MethodFSFiles, func(f proto.Frame) (any, *proto.Error) {
+		var p proto.FSFilesParams
+		require.NoError(t, json.Unmarshal(f.Params, &p))
+		queries = append(queries, p.Query)
+		if p.Query == "big" {
+			return proto.FSFilesResult{Files: make([]string, fileLimit)}, nil
+		}
+		// An older daemon: no Fuzzy echo, so the cache narrows by substring.
+		return proto.FSFilesResult{Files: matchFiles(files, p.Query)}, nil
+	})
+	tb := focusLive(t, m, d, "a")
+	typeText(t, m, "see @a") // "@" asks once; "a" narrows that answer
+	require.That(t, len(queries) == 1 && len(tb.comp.items) == 4, queries, tb.comp.items)
+	typeText(t, m, "b")
+	require.That(t, len(queries) == 1 && !tb.comp.waiting, queries)
+	mustContain(t, m, "ab.go")
+	mustNotContain(t, m, "aa.go", "src/xb.go")
+	typeText(t, m, "x") // an empty narrowing is answered locally too
+	require.That(t, len(queries) == 1 && !tb.comp.visible(), queries, tb.comp)
+	press(t, m, key(tea.KeyBackspace), key(tea.KeyBackspace))
+	require.That(t, len(queries) == 1 && len(tb.comp.items) == 4, queries, tb.comp.items)
+	typeText(t, m, "D") // case-insensitive; a directory matches without its slash
+	require.That(t, len(queries) == 1 && len(tb.comp.items) == 1 && tb.comp.items[0].label == "ade/", tb.comp.items)
+
+	// A pasted mention caches its own query; backspacing past it asks again.
+	tb.editor.SetValue("x @ab")
+	drain(t, m, m.updateCompletion(tb))
+	require.That(t, len(queries) == 2 && queries[1] == "ab", queries)
+	press(t, m, key(tea.KeyBackspace))
+	require.That(t, len(queries) == 3 && queries[2] == "a", queries)
+	typeText(t, m, "b")
+	require.That(t, len(queries) == 3 && len(tb.comp.items) == 1, queries, tb.comp.items)
+
+	// A full page may be truncated: narrowing it still asks.
+	tb.editor.SetValue("@big")
+	drain(t, m, m.updateCompletion(tb))
+	typeText(t, m, "g")
+	require.That(t, len(queries) == 5 && queries[4] == "bigg", queries)
+}
+
+func TestFileCompletionFuzzy(t *testing.T) {
+	m, d := modelFixture(t)
+	var queries []proto.FSFilesParams
+	files := []string{"internal/gitignore.go", ".gitignore", "go.mod", "src/gitn/", "tig"}
+	d.on(proto.MethodFSFiles, func(f proto.Frame) (any, *proto.Error) {
+		var p proto.FSFilesParams
+		require.NoError(t, json.Unmarshal(f.Params, &p))
+		queries = append(queries, p)
+		return proto.FSFilesResult{Files: filematch.Rank(files, p.Query), Fuzzy: true}, nil
+	})
+	tb := focusLive(t, m, d, "a")
+	typeText(t, m, "@git")
+	require.That(t, len(queries) == 1 && queries[0].Fuzzy, queries)
+	labels := func() (out []string) {
+		for _, it := range tb.comp.items {
+			out = append(out, it.label)
+		}
+		return out
+	}
+	// Name prefixes (shorter first) before a name containing it.
+	require.That(t, slices.Equal(labels(), []string{"src/gitn/", "internal/gitignore.go", ".gitignore"}), labels())
+	typeText(t, m, "n") // a subsequence, narrowed and re-ranked locally
+	require.That(t, len(queries) == 1 && !tb.comp.waiting, queries)
+	// An exact name, then equal spans by shorter path: .gitignore moves up.
+	require.That(t, slices.Equal(labels(), []string{"src/gitn/", ".gitignore", "internal/gitignore.go"}), labels())
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	require.That(t, tb.editor.Value() == "@.gitignore ", tb.editor.Value())
+}
+
+func TestFileCompletionCacheFollowsScope(t *testing.T) {
+	m, d := modelFixture(t)
+	var queries []proto.FSFilesParams
+	d.on(proto.MethodFSFiles, func(f proto.Frame) (any, *proto.Error) {
+		var p proto.FSFilesParams
+		require.NoError(t, json.Unmarshal(f.Params, &p))
+		queries = append(queries, p)
+		return proto.FSFilesResult{Files: []string{p.Cwd + "/ab.go"}}, nil
+	})
+	drain(t, m, m.newDraft())
+	syncDashboard(t, m)
+	tb := m.cur
+	tb.cwd = "/one"
+	typeText(t, m, "@")
+	require.That(t, len(queries) == 1 && queries[0].Cwd == "/one", queries)
+
+	// Another directory: the cached answer is not narrowed, it asks there.
+	tb.cwd = "/two"
+	typeText(t, m, "a")
+	require.That(t, len(queries) == 2 && queries[1].Cwd == "/two" && queries[1].Query == "a", queries)
+	mustContain(t, m, "/two/ab.go")
+
+	// An answer that arrives after the directory changed is dropped.
+	m.popupVersion++
+	tb.comp.version = m.popupVersion
+	tb.comp.waiting = true
+	tb.cwd = "/three"
+	m.receive(client.Message{Tag: request{method: proto.MethodFSFiles, tab: tb.id, version: tb.comp.version}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"/two/old.go"}})}})
+	require.That(t, !tb.comp.visible(), tb.comp)
+	mustNotContain(t, m, "/two/old.go")
+	require.That(t, m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, cwd: "/two", version: tb.comp.version, query: "a"}) == nil, "old cwd queried")
+	typeText(t, m, "b")
+	require.That(t, len(queries) == 3 && queries[2].Cwd == "/three", queries)
+
+	// Esc ends the mention: typing it again asks instead of reusing.
+	press(t, m, key(tea.KeyEscape))
+	typeText(t, m, "c")
+	require.That(t, len(queries) == 4 && queries[3].Query == "abc", queries)
+}
+
+func TestCompletionArrowKeysMoveSelection(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodFSFiles, func(proto.Frame) (any, *proto.Error) {
+		return proto.FSFilesResult{Files: []string{"a.go", "b.go", "c.go"}}, nil
+	})
+	tb := focusLive(t, m, d, "a")
+	typeText(t, m, "@")
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
+	require.That(t, tb.comp.index == 2, tb.comp.index)
+	press(t, m, key(tea.KeyDown)) // wraps
+	require.That(t, tb.comp.index == 0, tb.comp.index)
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+	require.That(t, tb.editor.Value() == "@c.go ", tb.editor.Value())
+
+	tb.editor.SetValue("")
+	typeText(t, m, "/")
+	first := tb.comp.items[0].insert
+	press(t, m, key(tea.KeyDown))
+	require.That(t, tb.comp.index == 1, tb.comp.index)
+	press(t, m, key(tea.KeyUp), key(tea.KeyUp))
+	require.That(t, tb.comp.index == len(tb.comp.items)-1, tb.comp.index)
+	press(t, m, key(tea.KeyDown), key(tea.KeyTab))
+	require.That(t, tb.editor.Value() == first, tb.editor.Value())
 }

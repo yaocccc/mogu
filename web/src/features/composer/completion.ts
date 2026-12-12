@@ -92,6 +92,85 @@ export function fileItems(files: string[], labels: { file: string; dir: string }
   return files.map((f) => ({ insert: fileRef(f), label: f, detail: f.endsWith('/') ? labels.dir : labels.file, again: f.endsWith('/') }))
 }
 
+/**
+ * filterFiles narrows an earlier fs.files answer the way the daemon matches:
+ * a case-insensitive substring of the path (without a directory's "/"), in
+ * order.
+ */
+export function filterFiles(files: string[], query: string): string[] {
+  const q = query.toLowerCase()
+  return files.filter((f) => f.replace(/\/$/, '').toLowerCase().includes(q))
+}
+
+/** lowerRunes lowercases code point by code point, like Go's unicode.ToLower. */
+function lowerRunes(s: string): string {
+  let out = ''
+  for (const ch of s) out += String.fromCodePoint(ch.toLowerCase().codePointAt(0)!)
+  return out
+}
+
+/** span is the greedy in-order match of q's code points in s, last minus first position; -1 when absent. */
+function span(s: string, q: string[]): number {
+  let i = 0
+  let pos = 0
+  let first = 0
+  for (const ch of s) {
+    if (ch === q[i]) {
+      if (i === 0) first = pos
+      if (++i === q.length) return pos - first
+    }
+    pos++
+  }
+  return -1
+}
+
+function comparePoints(a: string, b: string): number {
+  const x = [...a]
+  const y = [...b]
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i].codePointAt(0)! - y[i].codePointAt(0)!
+    if (d) return d
+  }
+  return x.length - y.length
+}
+
+/**
+ * rankFiles mirrors internal/filematch.Rank for fs.files {fuzzy: true}:
+ * case-insensitive in-order matching ("gitn" finds ".gitignore"), the base
+ * name before the whole path. Tiers: name equal, prefix, contains,
+ * subsequence; then path prefix, contains, subsequence. Ties: smaller span,
+ * shorter path, then code point order. An empty query keeps the order.
+ */
+export function rankFiles(files: string[], query: string): string[] {
+  if (query === '') return [...files]
+  const q = lowerRunes(query)
+  const qr = [...q]
+  const found: { path: string; tier: number; span: number; size: number }[] = []
+  for (const path of files) {
+    const p = path.endsWith('/') ? path.slice(0, -1) : path
+    const lp = lowerRunes(p)
+    const name = lp.slice(lp.lastIndexOf('/') + 1)
+    const contiguous = qr.length - 1
+    const nameSpan = span(name, qr)
+    let tier = 0
+    let s = contiguous
+    if (name === q) tier = 0
+    else if (name.startsWith(q)) tier = 1
+    else if (name.includes(q)) tier = 2
+    else if (nameSpan >= 0) {
+      tier = 3
+      s = nameSpan
+    }
+    else if (lp.startsWith(q)) tier = 4
+    else if (lp.includes(q)) tier = 5
+    else if ((s = span(lp, qr)) >= 0) tier = 6
+    else continue
+    found.push({ path, tier, span: s, size: [...p].length })
+  }
+  found.sort((a, b) => a.tier - b.tier || a.span - b.span || a.size - b.size || comparePoints(a.path, b.path))
+  return found.map((m) => m.path)
+}
+
 /** replaceRange replaces text[start, end) and returns the new text and caret. */
 export function replaceRange(text: string, start: number, end: number, insert: string): { text: string; caret: number } {
   const s = Math.max(0, Math.min(start, text.length))

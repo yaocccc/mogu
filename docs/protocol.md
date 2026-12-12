@@ -285,7 +285,7 @@ These do not need a session:
 - **Dashboard.** `dashboard.subscribe` returns the full current statistics (`view.Dashboard`) at once; after that, `dashboard.changed` events carry full replacements to subscribed connections only. `dashboard.unsubscribe` stops them. Both are idempotent, per connection. `revision` only compares within one daemon lifetime, so subscribe again after reconnecting.
 - **Plan usage.** `usage.plans` returns the daemon host's plan quotas; `usage.changed` is sent to all connections when they change.
 - **Codex fast mode.** `fast.get`, `fast.set` and the `fast.changed` event.
-- **Daemon host helpers.** `models.preview`, `fs.dirs` (directory completion), `fs.files` (`@file` completion: by `session`, or by `cwd` when `session` is empty for a draft; never starts Pi), `fs.git` (work tree summary).
+- **Daemon host helpers.** `models.preview`, `fs.dirs` (directory completion), `fs.files` (`@file` completion: by `session`, or by `cwd` when `session` is empty for a draft; never starts Pi; optional `fuzzy:true` asks for a case-insensitive in-order subsequence match with file names ranked first, and a supporting daemon echoes `fuzzy:true` in the result, otherwise the query is a case-insensitive path substring), `fs.git` (work tree summary).
 - **Projects and history.** `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete`, `sessions.rename`, `sessions.delete`.
 
 Ignore any of these if your client does not need them. A script that only sends prompts can skip all of them.

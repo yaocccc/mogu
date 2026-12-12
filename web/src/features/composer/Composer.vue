@@ -11,7 +11,7 @@ import { oneLine } from '@/lib/format'
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
 import { dequeue, submit } from './actions'
-import { fileItems, fileScope, mention, replaceRange, slashItems, slashQuery } from './completion'
+import { fileItems, fileScope, filterFiles, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
 import { isOnline } from './models'
@@ -62,6 +62,11 @@ const dismissed = ref<string | null>(null)
 const selected = ref(0)
 const files = ref<{ key: string; items: CompletionItem[]; waiting: boolean }>({ key: '', items: [], waiting: false })
 let fileVersion = 0
+// The last complete answer for this mention: longer queries filter it locally.
+// A full page (FILE_LIMIT) may be cut short, so it is never reused.
+const FILE_LIMIT = 50
+// fuzzy: the daemon echoed fuzzy:true, so narrowing re-ranks like it does.
+let fileCache: { scope: string; query: string; files: string[]; fuzzy: boolean } | null = null
 
 const slash = computed(() => slashQuery(text.value, caret.value))
 const at = computed(() => (slash.value === null ? mention(text.value, caret.value) : null))
@@ -91,10 +96,17 @@ const showList = computed(() => kind.value !== null && (items.value.length > 0 |
 
 const scope = computed(() => fileScope(props.tab, workspace.cwd))
 
-function fileKey() {
+function fileScopeKey() {
   const m = at.value
   const s = scope.value
-  return m && s ? [bindingKey(props.tab), s.session, s.cwd ?? '', m.start, m.query].join('\u0000') : ''
+  return m && s ? [props.tab?.id ?? '', bindingKey(props.tab), s.session, s.cwd ?? '', m.start].join('\u0000') : ''
+}
+function fileKey() {
+  const s = fileScopeKey()
+  return s ? s + '\u0000' + at.value!.query : ''
+}
+function showFiles(key: string, list: string[]) {
+  files.value = { key, items: fileItems(list, { file: t('file', '文件'), dir: t('directory', '目录') }), waiting: false }
 }
 
 watch([kind, () => slash.value, () => at.value?.query], () => (selected.value = 0))
@@ -113,17 +125,31 @@ watch(
 watch(
   () => (kind.value === 'file' ? fileKey() : ''),
   (key, _, cleanup) => {
-    if (!key || files.value.key === key) return
+    const version = ++fileVersion // any change voids an answer still in flight
+    if (!key) {
+      // The mention ended: forget it, so typing it again asks afresh.
+      files.value = { key: '', items: [], waiting: false }
+      fileCache = null
+      return
+    }
     const m = at.value!
     const where = scope.value!
-    const version = ++fileVersion
+    const scopeKey = fileScopeKey()
+    if (fileCache?.scope !== scopeKey) fileCache = null
+    const cache = fileCache
+    if (cache && m.query.startsWith(cache.query)) {
+      showFiles(key, cache.fuzzy ? rankFiles(cache.files, m.query) : filterFiles(cache.files, m.query))
+      return
+    }
     files.value = { ...files.value, waiting: true }
     const timer = setTimeout(async () => {
       try {
         // An older daemon rejects a draft (no session): no completion then.
-        const v = await call(Methods.FSFiles, { ...where, query: m.query, limit: 50 })
+        const v = await call(Methods.FSFiles, { ...where, query: m.query, limit: FILE_LIMIT, fuzzy: true })
         if (version !== fileVersion) return
-        files.value = { key, items: fileItems(v?.files ?? [], { file: t('file', '文件'), dir: t('directory', '目录') }), waiting: false }
+        const list = v?.files ?? []
+        if (list.length < FILE_LIMIT) fileCache = { scope: scopeKey, query: m.query, files: list, fuzzy: v?.fuzzy === true }
+        showFiles(key, list)
       } catch {
         if (version === fileVersion) files.value = { key, items: [], waiting: false }
       }

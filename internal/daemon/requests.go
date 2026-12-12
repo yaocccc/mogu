@@ -125,8 +125,12 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		if !ok {
 			return
 		}
-		out, err := filesIn(h.state.Cwd, v)
-		p.reply(f.ID, out, err)
+		// A fuzzy search walks the whole budget: keep it off the actor.
+		cwd := h.state.Cwd
+		go func() {
+			out, err := filesIn(cwd, v)
+			p.reply(f.ID, out, err)
+		}()
 		return
 	case proto.MethodSessionDialog:
 		v, ok := requestParams[proto.DialogResponse](p, f)

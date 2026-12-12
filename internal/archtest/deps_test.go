@@ -48,6 +48,7 @@ var rules = []rule{
 	{From: "github.com/yaocccc/mogu/internal/endpoint", Allow: []string{"github.com/yaocccc/mogu/internal/proto", "github.com/yaocccc/mogu/internal/view"},
 		Reason: "endpoint is shared by daemon and clients"},
 	{From: module + "/internal/require", Allow: []string{}, Reason: "test assertions only depend on the standard library"},
+	{From: module + "/internal/filematch", Allow: []string{}, Reason: "@file ranking is shared by daemon and clients, so it depends on nothing of either"},
 	{From: module + "/internal/threads", Allow: []string{}, Reason: "thread ordering must stay independent of adapters and display backends"},
 	{From: module + "/internal/statefile", Allow: []string{}, Reason: "state file operations must be independent of both clients and daemon"},
 	{From: daemonPath + "quota", Allow: []string{module + "/internal/statefile"}, Reason: "provider-independent cache code does not import a provider"},

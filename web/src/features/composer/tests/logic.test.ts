@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fileItems, fileRef, fileScope, fuzzyScore, mention, replaceRange, slashItems, slashQuery } from '../completion'
+import { fileItems, fileRef, fileScope, filterFiles, fuzzyScore, mention, rankFiles, replaceRange, slashItems, slashQuery } from '../completion'
 import { mergeDraft, queued } from '../queue'
 import { codexFastLevels, fastRow, fastSuffix, isOnline, previewLevels, shownSettings, sortLevels } from '../models'
 import { contextLevel, gitChanges } from '../status'
@@ -185,3 +185,45 @@ describe('status line', () => {
   })
 })
 
+describe('filterFiles', () => {
+  it('matches like fs.files: case-insensitive substring, directories without "/", in order', () => {
+    expect(filterFiles(['b/Ab.ts', 'ab/', 'x', 'cAB'], 'ab')).toEqual(['b/Ab.ts', 'ab/', 'cAB'])
+    expect(filterFiles(['ab/'], 'ab/')).toEqual([])
+    expect(filterFiles(['a', 'b'], '')).toEqual(['a', 'b'])
+  })
+})
+
+// Same cases as internal/filematch/filematch_test.go: both sides must rank alike.
+describe('rankFiles', () => {
+  it('matches in order, case-insensitively, file names first', () => {
+    const files = ['src/gitn/', 'internal/gitignore.go', '.gitignore', 'go.mod', 'docs/指南.md']
+    const cases: [string, string[]][] = [
+      ['', files],
+      ['gitn', ['src/gitn/', '.gitignore', 'internal/gitignore.go']],
+      ['GITN', ['src/gitn/', '.gitignore', 'internal/gitignore.go']],
+      ['指南', ['docs/指南.md']],
+      ['dz', []],
+      ['d指', ['docs/指南.md']],
+      ['src/gitn/', []],
+      ['src/g', ['src/gitn/']],
+      ['intgo', ['internal/gitignore.go']],
+    ]
+    for (const [q, want] of cases) expect(rankFiles(files, q), q).toEqual(want)
+  })
+
+  it('orders tiers, then span, length and code points', () => {
+    const files = ['x/ab/c', 'ab/x', 'a_x_b', 'a_b', 'x/zab', 'x/abz', 'y/ab', 'ab', 'a/x/b/q']
+    expect(rankFiles(files, 'ab')).toEqual(['ab', 'y/ab', 'x/abz', 'x/zab', 'a_b', 'a_x_b', 'ab/x', 'x/ab/c', 'a/x/b/q'])
+    expect(rankFiles(['ab/', 'Ab', 'aab'], 'a')).toEqual(['Ab', 'ab/', 'aab'])
+    // Code point order, not UTF-16: an astral character sorts after U+FF5E.
+    expect(rankFiles(['a😀', 'a～'], 'a')).toEqual(['a～', 'a😀'])
+    expect(rankFiles(['İX'], 'ix')).toEqual(['İX'])
+  })
+
+  it('narrowing an answer equals asking anew, without changing the input', () => {
+    const files = ['.gitignore', 'go.mod', 'src/gitn/', 'Git/NOTES.md', 'a/g/i/t/n', 'tig', 'internal/gitignore.go']
+    for (const q of ['gitn', 'gn', 'src/g', 'ign'])
+      for (let i = 1; i < q.length; i++) expect(rankFiles(rankFiles(files, q.slice(0, i)), q)).toEqual(rankFiles(files, q))
+    expect(files[0]).toBe('.gitignore')
+  })
+})

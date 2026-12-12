@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/filematch"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -23,7 +24,27 @@ type completion struct {
 	version    uint64
 	dismissed  string // editor text at which the user pressed Esc
 	waiting    bool
+	scope      fileScope // where an "@" popup searches
+	files      fileCache
 }
+
+// fileScope is what an @file answer depends on besides the query.
+type fileScope struct {
+	gen          uint64
+	session, cwd string
+}
+
+// fileCache keeps one complete fs.files answer for the current mention, so
+// typing further narrows it locally instead of asking the daemon again.
+type fileCache struct {
+	ok    bool
+	query string   // the query it answered; valid for extensions of it
+	files []string // raw daemon order
+	fuzzy bool     // the daemon matched fuzzily (an older one matches substrings)
+}
+
+// fileLimit is the fs.files limit; a full page may be truncated.
+const fileLimit = 50
 
 type compItem struct{ insert, label, detail string }
 
@@ -93,12 +114,24 @@ func (m *Model) updateCompletion(t *tab) tea.Cmd {
 		return m.loadCommands(t)
 	}
 	if start, query, ok := mention(value, cursor); ok {
-		if t.comp.kind == '@' && t.comp.query == query && t.comp.start == start {
+		// Only the same mention in the same place may keep its answer.
+		same := t.comp.kind == '@' && t.comp.start == start && t.comp.scope == m.fileScope(t)
+		if same && t.comp.query == query {
 			t.comp.end = cursor
 			return nil
 		}
 		m.popupVersion++ // model-wide, so a reset tab can never reuse a version
-		t.comp = completion{kind: '@', start: start, end: cursor, query: query, items: t.comp.items, version: m.popupVersion, waiting: true}
+		c := completion{kind: '@', start: start, end: cursor, query: query, version: m.popupVersion, scope: m.fileScope(t)}
+		if same {
+			c.items, c.files = t.comp.items, t.comp.files
+		}
+		if c.files.ok && strings.HasPrefix(query, c.files.query) {
+			c.items = m.fileItems(c.files.match(query))
+			t.comp = c
+			return nil
+		}
+		c.waiting = true
+		t.comp = c
 		q := fileQuery{gen: m.generation, tab: t.id, session: t.session, cwd: t.cwd, version: t.comp.version, query: query}
 		return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return q })
 	}
@@ -165,12 +198,13 @@ func (m *Model) loadCommands(t *tab) tea.Cmd {
 
 func (m *Model) queryFiles(q fileQuery) tea.Cmd {
 	t := m.byID(q.tab)
-	if q.gen != m.generation || t == nil || t.session != q.session || t.comp.kind != '@' || t.comp.version != q.version {
+	if q.gen != m.generation || t == nil || t.session != q.session || q.session == "" && t.cwd != q.cwd ||
+		t.comp.kind != '@' || t.comp.version != q.version {
 		return nil
 	}
 	// A draft has no session yet: search its project directory instead of
 	// creating a session just for completion.
-	p := proto.FSFilesParams{Session: q.session, Query: q.query, Limit: 50}
+	p := proto.FSFilesParams{Session: q.session, Query: q.query, Limit: fileLimit, Fuzzy: true}
 	if q.session == "" {
 		p.Cwd = q.cwd
 	}
@@ -183,8 +217,45 @@ func (m *Model) filesReady(r request, v proto.FSFilesResult) {
 		return // superseded by newer typing
 	}
 	t.comp.waiting = false
-	t.comp.items = nil
-	for _, f := range v.Files {
+	if t.comp.scope != m.fileScope(t) { // the tab moved on (cwd, connection) meanwhile
+		t.comp.items = nil
+		return
+	}
+	t.comp.items = m.fileItems(v.Files)
+	t.comp.index = min(t.comp.index, max(0, len(t.comp.items)-1))
+	if len(v.Files) < fileLimit { // a full page may hide matches of a longer query
+		t.comp.files = fileCache{ok: true, query: t.comp.query, files: v.Files, fuzzy: v.Fuzzy}
+	}
+}
+
+// match narrows the cached answer the way the daemon that sent it matches.
+func (c fileCache) match(query string) []string {
+	if c.fuzzy {
+		return filematch.Rank(c.files, query)
+	}
+	return matchFiles(c.files, query)
+}
+
+func (m *Model) fileScope(t *tab) fileScope {
+	return fileScope{gen: m.generation, session: t.session, cwd: t.cwd}
+}
+
+// matchFiles filters like an older daemon's fs.files: a case-insensitive
+// substring of the path without a directory's trailing slash, in order.
+func matchFiles(files []string, query string) []string {
+	q := strings.ToLower(query)
+	var out []string
+	for _, f := range files {
+		if strings.Contains(strings.ToLower(strings.TrimSuffix(f, "/")), q) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (m *Model) fileItems(files []string) []compItem {
+	var items []compItem
+	for _, f := range files {
 		ref := mentionPath(f)
 		detail := m.tr("file", "文件")
 		if strings.HasSuffix(f, "/") {
@@ -192,9 +263,9 @@ func (m *Model) filesReady(r request, v proto.FSFilesResult) {
 		} else {
 			ref += " "
 		}
-		t.comp.items = append(t.comp.items, compItem{insert: ref, label: f, detail: detail})
+		items = append(items, compItem{insert: ref, label: f, detail: detail})
 	}
-	t.comp.index = min(t.comp.index, max(0, len(t.comp.items)-1))
+	return items
 }
 
 // completionKey handles navigation while the popup is visible.
@@ -211,7 +282,6 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 		c.kind, c.items = 0, nil
 		return nil, true
 	case step != 0 && n > 0:
-	case match("tui.select.down") && n > 0:
 		c.index = (c.index + step + n) % n
 		return nil, true
 	case (match("tui.input.tab") || match("tui.input.submit")) && n > 0:

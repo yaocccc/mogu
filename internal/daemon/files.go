@@ -18,6 +18,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/filematch"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -143,10 +144,14 @@ func (s *Server) draftFiles(p *peer, f proto.Frame) {
 	}()
 }
 
+// filesIn searches cwd for fs.files. A fuzzy non-empty query collects every
+// path within the scan budget and ranks it before applying the limit, so the
+// best matches are not cut off by walk order.
 func filesIn(cwd string, v proto.FSFilesParams) (any, error) {
-	out := proto.FSFilesResult{Files: []string{}}
+	out := proto.FSFilesResult{Files: []string{}, Fuzzy: v.Fuzzy}
 	count := 0
 	q := strings.ToLower(v.Query)
+	rank := v.Fuzzy && v.Query != ""
 	err := filepath.WalkDir(cwd, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if path == cwd {
@@ -168,17 +173,21 @@ func filesIn(cwd string, v proto.FSFilesParams) (any, error) {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(strings.ToLower(rel), q) {
+		if rank || strings.Contains(strings.ToLower(rel), q) {
 			if d.IsDir() {
 				rel += "/"
 			}
 			out.Files = append(out.Files, rel)
-			if len(out.Files) >= limit(v.Limit, 80) {
+			if !rank && len(out.Files) >= limit(v.Limit, 80) {
 				return fs.SkipAll
 			}
 		}
 		return nil
 	})
+	if rank && err == nil {
+		out.Files = filematch.Rank(out.Files, v.Query)
+		out.Files = out.Files[:min(len(out.Files), limit(v.Limit, 80))]
+	}
 	return out, err
 }
 

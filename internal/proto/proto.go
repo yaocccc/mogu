@@ -584,10 +584,17 @@ type FSFilesParams struct {
 	Cwd     string `json:"cwd,omitempty"`
 	Query   string `json:"query"`
 	Limit   int    `json:"limit,omitempty"`
+	// Fuzzy asks for a case-insensitive, in-order subsequence match ("gitn"
+	// finds ".gitignore"), file names ranked before full paths. Omitted:
+	// a case-insensitive substring of the path, as older daemons do.
+	Fuzzy bool `json:"fuzzy,omitempty"`
 }
 
 type FSFilesResult struct {
 	Files []string `json:"files"` // paths relative to the searched cwd; directories end with "/"
+	// Fuzzy echoes a fuzzy request a daemon honored (also for an empty
+	// query). Absent from an older daemon: the files are substring matches.
+	Fuzzy bool `json:"fuzzy,omitempty"`
 }
 
 // SessionNewParams creates a session and starts its Pi instance. Clients keep

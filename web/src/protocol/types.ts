@@ -493,10 +493,14 @@ export interface FSFilesParams extends SessionHandle {
   cwd?: string
   query: string
   limit?: number
+  /** Case-insensitive in-order subsequence match ("gitn" finds ".gitignore"), file names first. Omitted: substring match. */
+  fuzzy?: boolean
 }
 
 export interface FSFilesResult {
   files: string[]
+  /** Echoed when the daemon honored a fuzzy request; absent from older daemons (substring matches). */
+  fuzzy?: boolean
 }
 
 export interface SessionNewParams {
