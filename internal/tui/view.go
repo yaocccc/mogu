@@ -85,6 +85,11 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 }
 
 func (m *Model) View() tea.View {
+	if m.imageHover != nil {
+		// Recheck after layout: streaming, overlays or a tab change may
+		// have moved the marker even if the mouse has not moved.
+		defer m.validateImageHover()
+	}
 	w, h := m.width, m.height
 	v := tea.NewView("")
 	v.AltScreen = true

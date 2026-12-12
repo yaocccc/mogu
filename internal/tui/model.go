@@ -152,6 +152,10 @@ type Model struct {
 
 	width, height int
 	lay           layout
+	imageLayer    *imageLayer
+	imageHover    *imageHover
+	kittyQueryID  int
+	kitty         *kittyPreview
 	// pointerShape is the last OSC 22 shape sent; empty before any.
 	pointerShape string
 	quitting     bool
@@ -248,7 +252,13 @@ func (m *Model) sideLeft() bool { return !m.opts.SidebarRight }
 // sid is the focused tab's daemon handle, "" for a draft.
 func (m *Model) sid() string { return m.cur.session }
 
-func (m *Model) Init() tea.Cmd { return m.bootstrap() }
+func (m *Model) Init() tea.Cmd {
+	cmd := m.bootstrap()
+	if m.kittyQueryID != 0 {
+		return tea.Batch(cmd, tea.Raw(kittyQuery(m.kittyQueryID)))
+	}
+	return cmd
+}
 
 type tickMsg struct{}
 
@@ -339,7 +349,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()
 	}
-	return tea.Batch(cmd, m.ensureFooter(), m.pollDeferred(time.Now()))
+	return tea.Batch(cmd, m.ensureFooter(), m.pollDeferred(time.Now()), m.trackImageHover(msg))
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
