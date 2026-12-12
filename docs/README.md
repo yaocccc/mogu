@@ -8,7 +8,7 @@ Start with [Build and run](../README.md#build-and-run) to launch `mogud` and che
 
 | Task | Start here |
 | --- | --- |
-| Explore the interface | [Mogu demo (15 seconds, MP4)](media/mogu.mp4) · Simulated session |
+| Explore the interface | [Watch the 15-second Mogu demo](../README.md#demo) · Simulated session |
 | Choose Pi, Codex or both | [Choosing backends](guide.md#choosing-backends) · [Pi only](../examples/backends/pi-only.json) · [Codex only](../examples/backends/codex-only.json) · [Both](../examples/backends/pi-and-codex.json) |
 | Configure startup | [mogud](guide.md#mogud-flags) · [mogud.json](guide.md#mogudjson) · [mogu](guide.md#mogu-flags) · [Environment variables](guide.md#environment-variables) |
 | Connect a browser or remote device | [Web client](../web/README.md#use) · [Pair and revoke devices](guide.md#pairing) · [SSH tunnel](guide.md#ssh-tunnel) · [Trusted private network](guide.md#private-network-plain-ws) |

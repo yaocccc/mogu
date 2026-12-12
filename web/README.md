@@ -8,7 +8,7 @@ public protocol: it connects to a running `mogud` over its WebSocket
 ([docs/protocol.md](../docs/protocol.md)), with no private channel, never reads
 daemon files and never starts backend processes.
 
-[▶ Watch the Mogu demo](../docs/media/mogu.mp4) · 15 seconds · Simulated session
+[▶ Watch the Mogu demo](../README.md#demo) · 15 seconds · Simulated session
 
 Chromium and terminal tests exercise the same sandbox daemon with simulated Pi and Codex App Server subprocesses. They do not use real models or logins. In the model menu choose the backend instance for the next input. After a lost reply, check the original operation. Reloading only queries the receipt and reopens the session. Changing backends can disclose a history excerpt to the target. See [setup, privacy and rollback](../docs/guide.md#choosing-backends). Real Worker extensions, real plan usage, real-model Fastmode and remote `wss://` are not verified by these tests.
 
@@ -576,7 +576,7 @@ text.
 
 Mogu Web 是 Vue 3、Tailwind CSS v4、TypeScript 和 Vite 构建的浏览器客户端。它通过公开协议连接已运行的 `mogud`，不读取 daemon 的文件，也不启动后端。
 
-[▶ 观看 Mogu 英文演示](../docs/media/mogu.mp4) · 15 秒 · 模拟会话
+[▶ 观看 Mogu 英文演示](../README.zh-CN.md#demo) · 15 秒 · 模拟会话
 
 ### 启动与配对
 

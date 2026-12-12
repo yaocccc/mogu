@@ -7,9 +7,11 @@
 
 Mogu 的目标是成为一个开源、好用、轻量、灵活的 agent 编排器。daemon 负责运行编程 agent 并让会话保持存活；客户端通过一份开放的协议连接到 daemon，因此关掉终端后可以再接回来，可以在多个地方同时查看同一个会话，也可以自己编写客户端。
 
-[![终端、桌面浏览器和手机浏览器中的同一条 Mogu 会话](docs/media/mogu-poster.webp)](docs/media/mogu.mp4)
+<a id="demo"></a>
 
-[▶ 观看英文演示（15 秒）](docs/media/mogu.mp4) · 模拟会话
+https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
+
+英文演示（15 秒） · 模拟会话 · [MP4 文件](docs/media/mogu.mp4)
 
 > Mogu 仍在早期开发中。终端和浏览器客户端均支持 Pi 与原生 Codex App Server。需要指定后端时，启动前先看[选择后端](docs/guide.zh-CN.md#选择后端)。
 
@@ -81,6 +83,8 @@ npm run dev
 打开 Vite 打印的地址（通常是 `http://127.0.0.1:5174/`）。另开终端在仓库根目录运行 `bin/mogud --pair`，在浏览器选择「添加 daemon」，核对校验码后在主机批准。静态部署与远程访问见 [Mogu Web](web/README.md#简体中文)。
 
 ## 功能
+
+[![终端、桌面浏览器和手机浏览器中的同一条 Mogu 会话](docs/media/mogu-poster.webp)](#demo)
 
 - 多会话标签、流式 Markdown、工具卡片，支持插话、追加消息和中止。
 - 客户端断开后会话不会丢：忙碌的会话在后台跑完，重连后恢复标签。

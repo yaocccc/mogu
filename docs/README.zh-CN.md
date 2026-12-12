@@ -8,7 +8,7 @@
 
 | 我要做什么 | 从哪里开始 |
 | --- | --- |
-| 浏览界面和基本操作 | [Mogu 英文演示（15 秒，MP4）](media/mogu.mp4) · 模拟会话 |
+| 浏览界面和基本操作 | [观看 Mogu 英文演示（15 秒）](../README.zh-CN.md#demo) · 模拟会话 |
 | 选择 Pi、Codex 或两者 | [选择后端](guide.zh-CN.md#选择后端) · [仅 Pi](../examples/backends/pi-only.json) · [仅 Codex](../examples/backends/codex-only.json) · [双后端](../examples/backends/pi-and-codex.json) |
 | 配置启动参数 | [mogud](guide.zh-CN.md#mogud-参数) · [mogud.json](guide.zh-CN.md#mogudjson) · [mogu](guide.zh-CN.md#mogu-参数) · [环境变量](guide.zh-CN.md#环境变量) |
 | 从浏览器或另一台机器连接 | [Web 客户端](../web/README.md#简体中文) · [配对与撤销](guide.zh-CN.md#配对) · [SSH 隧道](guide.zh-CN.md#ssh-隧道) · [可信私网](guide.zh-CN.md#私网直连明文-ws) |

@@ -7,9 +7,11 @@ English | [简体中文](README.zh-CN.md) · [Quick start](#build-and-run) · [W
 
 Mogu aims to be an open-source agent orchestrator that is easy to use, lightweight and flexible. A daemon runs your coding agents and keeps their sessions alive. Clients connect to it over one open protocol, so you can close a terminal and pick up later, follow the same session from several places at once, or write a client of your own.
 
-[![The same Mogu session in a terminal, a desktop browser, and a mobile browser](docs/media/mogu-poster.webp)](docs/media/mogu.mp4)
+<a id="demo"></a>
 
-[▶ Watch the 15-second demo](docs/media/mogu.mp4) · Simulated session
+https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
+
+15-second demo · Simulated session · [MP4 file](docs/media/mogu.mp4)
 
 > Mogu is under active development. The terminal and browser clients support Pi and native Codex App Server. [Choose a backend](docs/guide.md#choosing-backends) before starting if you need a specific configuration.
 
@@ -81,6 +83,8 @@ npm run dev
 Open the URL printed by Vite (normally `http://127.0.0.1:5174/`). Run `bin/mogud --pair` from the repository root in another terminal, then choose **Add daemon** in the browser. Compare the codes before approving on the host. See [Mogu Web](web/README.md#use) for static builds and remote access.
 
 ## Features
+
+[![The same Mogu session in a terminal, a desktop browser, and a mobile browser](docs/media/mogu-poster.webp)](#demo)
 
 - Multiple sessions with tabs, streaming Markdown, tool cards, steering and follow-up messages, and abort.
 - Sessions keep running after a client disconnects. Busy sessions finish in the background, and reconnecting restores your tabs.
