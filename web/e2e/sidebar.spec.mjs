@@ -361,7 +361,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const activeIds = async () => activeList.locator('[data-testid="active-entry"]').evaluateAll((els) => els.map((e) => e.getAttribute('title')))
   const orderBefore = await activeIds()
   assert.equal(new Set(orderBefore).size, orderBefore.length, 'listed once: ' + orderBefore)
-  // ACTIVE marks are temporary: a running session only sweeps its title; a run
+  // ACTIVE marks are temporary: a running session has a trailing spinner; a run
   // that ends while you look elsewhere gets a green dot until it is viewed.
   await send(page, '/mogu-slow')
   // Abort pauses inputs that were already queued, not a new next on an idle,
@@ -371,17 +371,16 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT')
   assert.deepEqual(await activeIds(), orderBefore, 'viewing does not reorder ACTIVE')
   const dot = (kind) => leftActive.locator(`[data-testid="state-dot"][data-dot="${kind}"]`)
-  await leftActive.locator('.mg-sweep').waitFor({ timeout: 5000 })
-  // A text color on the title itself would paint over the sweep.
-  for (const title of [leftActive.locator('.mg-sweep'), leftRow.locator('.mg-sweep')]) {
-    assert.equal(await title.evaluate((e) => getComputedStyle(e).color), 'rgba(0, 0, 0, 0)', 'the sweep is hidden by a text color')
-    // Every sweep runs on the same beat, whenever its session started working.
-    assert.equal(await title.evaluate((e) => e.getAnimations()[0].startTime), 0, 'the sweeps are out of phase')
-  }
+  await leftActive.getByTestId('active-spinner').waitFor({ timeout: 5000 })
+  assert.equal(await leftActive.locator('.mg-sweep').count(), 0)
+  const recentSweep = leftRow.locator('.mg-sweep')
+  assert.equal(await recentSweep.evaluate((e) => getComputedStyle(e).color), 'rgba(0, 0, 0, 0)', 'the sweep is hidden by a text color')
+  assert.equal(await recentSweep.evaluate((e) => e.getAnimations()[0].startTime), 0, 'the sweeps are out of phase')
   assert.equal(await page.getByTestId('sidebar').getByTestId('state-dot').count(), 0, 'no dot while it runs')
   assert.equal(await leftRow.locator('.mg-sweep').count(), 1, 'RECENTS still sweeps a working title')
   await shot(page, 'sidebar-desktop-running-dot')
   await dot('done').waitFor({ timeout: 15000 })
+  assert.equal(await leftActive.getByTestId('active-spinner').count(), 0)
   const unreadShot = await shot(page, 'sidebar-desktop-unread')
   assert.equal(await page.getByTestId('history').getByTestId('state-dot').count(), 0, 'no dots in RECENTS')
   await leftActive.getByTestId('active-entry').click()
@@ -461,7 +460,20 @@ test('dark theme and the phone drawer', async () => {
   await page.getByTestId('project-list').waitFor()
   await page.waitForTimeout(300)
   const drawerShot = await shot(page, 'sidebar-mobile-drawer')
-  await page.keyboard.press('Escape')
+  // Switching projects keeps the drawer open; only the project list closes.
+  const current = (await label(page).innerText()).trim()
+  const names = await page.getByTestId('project-row').evaluateAll((els) => els.map((e) => e.querySelector('span.text-ui')?.textContent?.trim() ?? ''))
+  const other = names.find((n) => n && n !== current)
+  assert.ok(other, 'a second project to switch to')
+  for (const name of [other, current]) {
+    if (!(await page.getByTestId('project-list').isVisible())) await page.getByTestId('project-button').click()
+    await page.getByTestId('project-row').filter({ hasText: name }).first().click()
+    await waitLabel(page, name)
+    await page.getByTestId('project-list').waitFor({ state: 'detached' })
+    await page.waitForTimeout(300)
+    assert.equal(await page.locator('aside[aria-hidden="true"]').count(), 0, 'the drawer stays open after switching to ' + name)
+    await page.getByTestId('new-session').waitFor()
+  }
   // Choosing a session closes the drawer.
   await page.getByTestId('session-entry').first().click()
   await page.waitForFunction(() => document.querySelector('aside[aria-hidden="true"]'), null, { timeout: 5000 })
@@ -785,10 +797,26 @@ test('RECENTS shows ten until "Show more"; ACTIVE shows every state without taki
   await view(s10)
   await send(page, '/mogu-slow')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
-  // Working: only the title sweeps (/mogu-slow runs about four seconds).
+  // Working: the title stays still and the ring spins on the right until hover.
   await view(s9)
   await send(page, '/mogu-slow')
-  await activeRowOf(page, s9).locator('.mg-sweep').waitFor({ timeout: 10000 })
+  const running = activeRowOf(page, s9)
+  const spinner = running.getByTestId('active-spinner')
+  await spinner.waitFor({ timeout: 10000 })
+  assert.equal(await running.locator('.mg-sweep').count(), 0)
+  assert.equal(await spinner.evaluate((e) => getComputedStyle(e).animationName), 'spin')
+  const titleBox = await running.getByTestId('active-title').boundingBox()
+  const ring = await spinner.boundingBox()
+  assert.ok(ring.x >= titleBox.x + titleBox.width, 'spinner should follow the title')
+  await running.hover()
+  await spinner.waitFor({ state: 'hidden', timeout: 2000 })
+  // Playwright may scroll the row into view on hover.
+  const hoveredTitle = await running.getByTestId('active-title').boundingBox()
+  assert.equal(hoveredTitle.x, titleBox.x, 'hover moved the title horizontally')
+  assert.equal(hoveredTitle.width, titleBox.width, 'hover resized the title')
+  await activeRowOf(page, s11).hover()
+  await spinner.waitFor({ timeout: 2000 })
+  assert.equal(await activeRowOf(page, s11).getByTestId('active-spinner').count(), 0)
   assert.equal(await dotOf(s9), null, 'a running session has no dot')
   await until(async () => (await dotOf(s10)) === 'done', 15000, 'a green dot on the one that finished elsewhere')
   await activeRowOf(page, s11).hover()
@@ -807,6 +835,7 @@ test('RECENTS shows ten until "Show more"; ACTIVE shows every state without taki
   await send(page, '/mogu-slow')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await activeRowOf(page, s9).hover()
+  await spinner.waitFor({ state: 'hidden', timeout: 2000 })
   const order = await page.getByTestId('active-entry').evaluateAll(rows => rows.map(row => row.title))
   const i = order.indexOf(s9)
   const next = order[i + 1] ?? order[i - 1]

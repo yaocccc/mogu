@@ -142,11 +142,7 @@ const recentShown = computed(() => entries.value.flatMap(({ key, tab: id, row, l
 
 // ---- ACTIVE ----
 
-/**
- * The only marks of an Active row are temporary: "?" while the session waits
- * for an answer, and a green dot once a run ended while you looked elsewhere
- * (until you view it). A running session only sweeps its title.
- */
+// Keep the done dot until the user views the session.
 function finishedUnseen(tab: Tab): boolean {
   return tab.unread && tab.id !== sessions.activeId && tabState(tab) === ''
 }
@@ -303,7 +299,7 @@ const ringMax = computed(() => visibleRings(knownQuotas(daemon.usage).length, fo
             >
               <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center" aria-hidden="true">
                 <span v-if="tabState(tab) === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
-                <Spinner v-else-if="tabOpening(tab)" class="h-3 w-3" />
+                <Spinner v-else-if="tabOpening(tab) && tabState(tab) !== 'working'" class="h-3 w-3" />
                 <span
                   v-else-if="finishedUnseen(tab)"
                   class="h-2 w-2 rounded-full bg-status-done"
@@ -319,10 +315,15 @@ const ringMax = computed(() => visibleRings(knownQuotas(daemon.usage).length, fo
               </span>
               <span
                 class="min-w-0 flex-1 truncate"
-                :class="tabState(tab) === 'working' ? 'mg-sweep' : tab.id === sessions.activeId ? 'text-selected-fg' : 'text-fg'"
+                :class="tab.id === sessions.activeId ? 'text-selected-fg' : 'text-fg'"
                 data-testid="active-title"
                 >{{ activeTitle(tab) }}</span
               >
+              <Spinner
+                v-if="tabState(tab) === 'working'"
+                class="shrink-0 group-hover:invisible md:group-focus-within:invisible"
+                data-testid="active-spinner"
+              />
             </button>
             <!-- Close floats over the row's end while hovered or focused (always on phones). -->
             <span

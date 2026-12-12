@@ -4,7 +4,6 @@ import { Methods, type Project, type ProjectRef } from '@/protocol/types'
 import { call } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { projectRef, setCwd, workspace } from '@/stores/workspace'
-import { closeDrawer } from '@/stores/ui'
 import { baseName, displayPath } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { ActionMenu, type MenuEntry, Icon } from '@/ui'
@@ -113,7 +112,6 @@ async function loadDirs() {
 function pickDir(d: string) {
   setCwd(d)
   sidebar.pickerOpen = false
-  closeDrawer()
 }
 </script>
 

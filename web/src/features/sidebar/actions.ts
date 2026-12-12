@@ -6,7 +6,7 @@ import { applyProjects, daemon, logicalSessions } from '@/stores/daemon'
 import { closeSession, forgetSession, tabByLogicalId, type Tab } from '@/stores/sessions'
 import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, selectProject, workspace } from '@/stores/workspace'
-import { closeDrawer, openLayer, revealSidebar, toast } from '@/stores/ui'
+import { openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import ConfirmDialog from './ConfirmDialog.vue'
 import NameForm from './NameForm.vue'
@@ -41,7 +41,6 @@ export function openProjectPicker(): void {
 export async function chooseProject(p: ProjectRef): Promise<void> {
   sidebar.pickerOpen = false
   selectProject(p)
-  closeDrawer()
   try {
     applyProjects(await call(Methods.ProjectsUse, projectRef(p)))
   } catch (e) {

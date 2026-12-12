@@ -588,14 +588,17 @@ describe('Sidebar component', () => {
     expect(w.get('[data-testid="active-count"]').text()).toBe('2')
     const rows = w.findAll('[data-testid="active-row"]')
     expect(rows.map((r) => r.get('[data-testid="active-title"]').text())).toEqual(['Run', 'Elsewhere'])
-    // Running only sweeps its title; an idle one has no mark at all.
+    // Only the running row has a spinner after its title.
     expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
-    expect(rows[0].get('[data-testid="active-title"]').classes()).toContain('mg-sweep')
+    expect(rows[0].get('[data-testid="active-title"]').classes()).not.toContain('mg-sweep')
+    expect(rows[0].find('[data-testid="active-title"] + [data-testid="active-spinner"]').exists()).toBe(true)
+    expect(rows[1].find('[data-testid="active-spinner"]').exists()).toBe(false)
     expect(rows[1].get('[data-testid="active-title"]').classes()).not.toContain('mg-sweep')
     // A run that ends while another session is viewed gets a green dot until it is viewed.
     env.sock().event('session.patch', { session: 'h1', revision: 2, meta: { ...snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', name: 'Run' }).meta, busy: false, status: 'idle', working: { active: false, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } } })
     await nextTick()
     await nextTick()
+    expect(rows[0].find('[data-testid="active-spinner"]').exists()).toBe(false)
     expect(rows[0].find('[data-testid="state-dot"]').attributes('data-dot')).toBe('done')
     expect(rows[1].find('[data-testid="state-dot"]').exists()).toBe(false)
     await rows[0].get('[data-testid="active-entry"]').trigger('click')
