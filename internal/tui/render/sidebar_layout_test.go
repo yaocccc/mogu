@@ -9,7 +9,7 @@ import (
 )
 
 func TestSidebarViewportRows(t *testing.T) {
-	sessions := []SessionRow{{ID: "1", Name: "Tab"}}
+	sessions := []SessionRow{{ID: "1", Name: "Tab", Project: "agent"}}
 	ctx := SidebarContext{OnLeft: true, ProjectCwd: "/project", OpenCount: 1, History: []string{"Old"}}
 	for mode := 0; mode < 3; mode++ {
 		switch mode {
@@ -45,6 +45,7 @@ func TestSidebarViewportRows(t *testing.T) {
 				}
 				if l.OpenCount > 0 {
 					check(l.OpenStart, "Tab")
+					check(l.OpenStart+1, "agent")
 				}
 				if l.TodoCount > 0 {
 					check(l.TodoStart, ".")

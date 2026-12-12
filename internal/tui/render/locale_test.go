@@ -85,7 +85,7 @@ func TestToolStatusCopyFollowsLanguage(t *testing.T) {
 
 func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 	const width = 28
-	if en, zh := ActiveSessionCloseStart(width), ActiveSessionCloseStart(width, i18n.Chinese); en != width-5 || zh != width-4 {
+	if en, zh := ActiveSessionCloseStart(width), ActiveSessionCloseStart(width, i18n.Chinese); en != width-6 || zh != width-5 {
 		t.Fatalf("close label start en=%d zh=%d", en, zh)
 	}
 	require.That(t, ActiveSessionCloseStart(width, i18n.English) == ActiveSessionCloseStart(width), "omitted language must match English")
@@ -93,17 +93,19 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 	for _, tc := range []struct {
 		lang         i18n.Language
 		close, state string
-	}{{"", "Close", "● My title 2"}, {i18n.Chinese, "关闭", "● My title 2"}} {
-		rows := sidebarSessionCards([]SessionRow{session}, width, 2, workbenchAccent(testTheme()), tc.lang)
+	}{{"", "Close", "? My title 2"}, {i18n.Chinese, "关闭", "? My title 2"}} {
+		theme := testTheme()
+		theme.Language = tc.lang
+		rows := sidebarSessionCards([]SessionRow{session}, width, 2, theme, 0)
 		header := ansi.Strip(rows[0])
-		if !strings.HasSuffix(header, tc.close) || !strings.Contains(header, tc.state) || ansi.StringWidth(header) != width {
+		if !strings.HasSuffix(header, tc.close+" ") || !strings.Contains(header, tc.state) || ansi.StringWidth(header) != width {
 			t.Fatalf("%q header %q", tc.lang, header)
 		}
 		// The close label starts exactly where the hit test says.
-		if got := ansi.Cut(header, ActiveSessionCloseStart(width, tc.lang), width); got != tc.close {
+		if got := ansi.Cut(header, ActiveSessionCloseStart(width, tc.lang), width-1); got != tc.close {
 			t.Fatalf("%q close at the wrong cell: %q", tc.lang, got)
 		}
-		require.That(t, len(rows) == 1, "expected a single session row")
+		require.That(t, len(rows) == SidebarSessionRows, "expected one complete session card")
 	}
 	for _, col := range []int{0, 10, 23, 24, 27, 28} {
 		require.Thatf(t, SidebarNewHit(width, col) == SidebarNewHit(width, col, i18n.Chinese), "new-session hit moved at %d", col)

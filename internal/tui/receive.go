@@ -565,20 +565,12 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 		return nil
 	}
 	m.openedLive = true
+	// Live sessions open as background tabs; the current tab stays selected.
 	var cmds []tea.Cmd
-	var first *tab
 	for _, s := range live {
 		if s.Session != "" && !s.Hidden {
 			cmds = append(cmds, m.openTarget(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd}, false))
-			if first == nil {
-				first = m.byHandle(s.Session)
-			}
 		}
-	}
-	// An untouched draft gives way to the first live session, unless startup
-	// names its own (a file or --continue).
-	if named := m.startup && (m.opts.File != "" || m.opts.Continue); first != nil && m.cur.empty() && !named {
-		cmds = append(cmds, m.activate(first))
 	}
 	return tea.Batch(cmds...)
 }

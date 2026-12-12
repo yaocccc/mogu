@@ -81,7 +81,8 @@ func testPointerRules(t *testing.T, right bool) {
 	if ctx.ProjectCwd != "" {
 		wantShape(t, m, sx, layout.ProjectRow+1, pointerHand, "project path")
 	}
-	wantShape(t, m, sx, layout.OpenStart, pointerHand, "open card")
+	wantShape(t, m, sx, layout.OpenStart, pointerHand, "session title")
+	wantShape(t, m, sx, layout.OpenStart+1, pointerHand, "session details")
 	wantShape(t, m, sx, layout.NewRow, pointerHand, "+ New session")
 	// Blank sidebar rows are text; the sidebar border resizes it. On the
 	// footer only the daemon selector is a target; the old settings cell is text.

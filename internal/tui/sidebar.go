@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"path/filepath"
 	"slices"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -128,14 +129,13 @@ func liveTitle(s proto.SessionInfo) string {
 }
 
 // The sidebar keyboard order is project, RECENTS, New session, open tabs.
-// Use the same two slices for navigation and the resulting action.
 type sideChoices struct {
 	recent []sideEntry
 	open   []*tab
 }
 
 func (m *Model) sideChoices() sideChoices {
-	return sideChoices{m.sideEntries(), m.listedTabs()}
+	return sideChoices{recent: m.sideEntries(), open: m.listedTabs()}
 }
 
 func (s sideChoices) newRow() int { return len(s.recent) + 1 }
@@ -274,11 +274,12 @@ func (m *Model) visiblePlan(t *tab) []view.PlanStep {
 }
 
 // sidebarContext builds the render context for a sidebar of height h.
-func (m *Model) sidebarContext(h int) (render.SidebarContext, []sideEntry) {
+func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	t := m.current()
+	s := m.sideChoices()
 	ctx := render.SidebarContext{
 		OnLeft: m.sideLeft() || m.lay.fullSide, Home: m.info.Home,
-		OpenCount: len(m.listedTabs()), OpenOffset: m.side.openOffset,
+		OpenCount: len(s.open), OpenOffset: m.side.openOffset,
 		HistoryOffset: m.side.historyOffset, TodoFrame: m.frame,
 		Usage: m.displayQuota(), Connected: m.conn != nil, DaemonName: m.daemonName(),
 	}
@@ -290,7 +291,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, []sideEntry) {
 	} else {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(m.opts.Cwd), m.opts.Cwd, len(m.dirs)
 	}
-	entries := m.sideEntries()
+	entries := s.recent
 	for _, e := range entries {
 		ctx.History = append(ctx.History, e.name)
 		ctx.HistoryDepth = append(ctx.HistoryDepth, e.depth)
@@ -316,16 +317,16 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, []sideEntry) {
 			ctx.HistoryHovered = make([]bool, len(entries))
 			ctx.HistoryHovered[i] = true
 		default:
-			open := i - len(entries) - 1
+			open := m.choice - s.newRow() - 1
 			if open >= 0 && open < ctx.OpenCount && layout.OpenCount > 0 {
 				ctx.OpenOffset = min(open, max(layout.OpenOffset, open-layout.OpenCount+1))
 				m.side.openOffset = ctx.OpenOffset
 			}
 		}
-		return ctx, entries
+		return ctx, s
 	}
 	if !m.side.pointerKnown || !m.pointerInteractive() {
-		return ctx, entries
+		return ctx, s
 	}
 	x, y := m.side.pointerX, m.side.pointerY
 	ctx.TodoHovered = m.planHoverIndex(ctx, layout, x, y) + 1
@@ -338,7 +339,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, []sideEntry) {
 			ctx.HistoryHovered[layout.HistoryOffset+row/render.SidebarHistoryRows] = true
 		}
 	}
-	return ctx, entries
+	return ctx, s
 }
 
 // pointerInteractive is false while a popup or project dialog owns the
@@ -347,17 +348,30 @@ func (m *Model) pointerInteractive() bool {
 	return len(m.modals) == 0 && !m.sideFocus && m.picker == nil && m.form == nil && !m.resize.dragging
 }
 
-// sessionRows builds the open-session cards: this client's listed tabs.
-func (m *Model) sessionRows(ctx render.SidebarContext, layout render.SidebarLayout) []render.SessionRow {
+func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render.SessionRow {
 	hovered := m.cardHoverIndex(layout)
 	focused := -1
 	if m.sideFocus {
-		focused = m.choice - len(ctx.History) - 2
+		focused = m.choice - s.newRow() - 1
 	}
-	list := m.listedTabs()
-	rows := make([]render.SessionRow, len(list))
-	for i, t := range list {
-		rows[i] = render.SessionRow{ID: itoa(i + 1), Name: m.tabName(t), Project: baseName(t.cwd), Status: m.cardStatus(t), Selected: t == m.cur, Hovered: i == hovered || i == focused}
+	now := time.Now().Add(m.skew)
+	rows := make([]render.SessionRow, len(s.open))
+	for i, t := range s.open {
+		project := baseName(t.cwd)
+		if j := workspaceProject(m.projects, t.cwd); j >= 0 {
+			p := m.projects[j]
+			project = cmp.Or(p.Name, baseName(p.Cwd))
+		}
+		status := m.cardStatus(t)
+		rows[i] = render.SessionRow{
+			Name: m.tabName(t), Project: project, Status: status,
+			Selected: t == m.cur, Hovered: i == hovered || i == focused,
+		}
+		// Working also holds the last completed run while a new send starts.
+		w := t.snapshot.Meta.Working
+		if (status == "working" || status == "input") && w.Active && !w.Started.IsZero() {
+			rows[i].Elapsed = max(0, now.Sub(w.Started)).Truncate(time.Second).String()
+		}
 	}
 	return rows
 }
@@ -424,15 +438,16 @@ func (m *Model) cardHoverIndex(layout render.SidebarLayout) int {
 
 // sidebarView renders the sidebar (w×h cells) as rows.
 func (m *Model) sidebarView(w, h int) []string {
-	ctx, _ := m.sidebarContext(h)
+	ctx, choices := m.sidebarContext(h)
 	layout := render.SidebarGeometry(h, ctx)
 	m.side.openOffset, m.side.historyOffset = layout.OpenOffset, layout.HistoryOffset
-	return splitRows(render.Sidebar(m.sessionRows(ctx, layout), m.opts.Theme, w, h, ctx), h)
+	return splitRows(render.Sidebar(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx), h)
 }
 
 // sidebarClick handles a left click inside the sidebar.
 func (m *Model) sidebarClick(x, y int) tea.Cmd {
-	ctx, entries := m.sidebarContext(m.height)
+	ctx, choices := m.sidebarContext(m.height)
+	entries := choices.recent
 	layout := render.SidebarGeometry(m.height, ctx)
 	hovered := m.cardHoverIndex(layout) // hover before the press
 	m.sideFocus = false
@@ -451,20 +466,17 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 		return m.newDraft()
 	}
 	if row := y - layout.OpenStart; row >= 0 && row < layout.OpenCount*render.SidebarSessionRows {
-		list := m.listedTabs()
 		i := layout.OpenOffset + row/render.SidebarSessionRows
-		if i >= len(list) {
-			return nil
-		}
+		t := choices.open[i]
 		cw := width
-		if len(list) > layout.OpenCount && cw >= 2 {
+		if ctx.OpenCount > layout.OpenCount && cw >= 2 {
 			cw -= 2
 		}
 		close := render.ActiveSessionCloseStart(cw, m.opts.Theme.Language)
-		if row%render.SidebarSessionRows == 0 && close >= 0 && x-start >= close && x-start < cw && hovered == i {
-			return m.requestClose(list[i])
+		if row%render.SidebarSessionRows == 0 && close >= 0 && x-start >= close && x-start < cw-render.ActiveSessionRightPadding && hovered == i {
+			return m.requestClose(t)
 		}
-		return m.activate(list[i])
+		return m.activate(t)
 	}
 	if row := y - layout.HistoryStart; row >= 0 && row < layout.HistoryCount {
 		if i := layout.HistoryOffset + row; i < len(entries) {
@@ -477,15 +489,15 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 // sidebarWheel scrolls the list under the pointer.
 func (m *Model) sidebarWheel(y, delta int) {
 	t := m.current()
-	ctx, entries := m.sidebarContext(m.height)
+	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
 	switch {
 	case layout.TodoCount > 0 && y >= layout.TodoRow && y < layout.TodoStart+layout.TodoCount:
 		offset := min(max(0, layout.TodoOffset+delta), max(0, len(ctx.Todo)-layout.TodoCount))
 		t.todoScroll = max(0, len(ctx.Todo)-layout.TodoCount-offset)
 	case y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows:
-		m.side.openOffset = min(max(0, layout.OpenOffset+delta), max(0, len(m.listedTabs())-layout.OpenCount))
+		m.side.openOffset = min(max(0, layout.OpenOffset+delta), max(0, ctx.OpenCount-layout.OpenCount))
 	case layout.HistoryCount > 0 && y >= layout.HistoryRow && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows:
-		m.side.historyOffset = min(max(0, layout.HistoryOffset+delta), max(0, len(entries)-layout.HistoryCount))
+		m.side.historyOffset = min(max(0, layout.HistoryOffset+delta), max(0, len(ctx.History)-layout.HistoryCount))
 	}
 }

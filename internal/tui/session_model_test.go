@@ -24,8 +24,11 @@ func startupSessionModel(t *testing.T) (*Model, request) {
 	info := proto.SessionInfo{Session: "h", LogicalID: "l", Cwd: "/mogu", Phase: proto.PhaseLive, BindingEpoch: 1,
 		SelectedRoute: "cx", ActiveRoute: "cx", SelectedThinking: "high"}
 	m.acceptLive([]proto.SessionInfo{info})
-	x := m.cur
-	require.That(t, x.session == info.Session && x.subscribing, "first live session not focused")
+	require.That(t, m.cur.session == "", "startup selected a live session")
+	x := m.byHandle(info.Session)
+	require.That(t, x != nil && x.subscribing, "live session not opened in the background")
+	m.activate(x)
+	require.That(t, m.cur == x, "live session not selectable")
 	if got := ansi.Strip(m.inputFooter(x, 100, 20)); strings.Contains(got, "选择模型") {
 		t.Fatal(got)
 	}
@@ -124,6 +127,11 @@ func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
 		return proto.ModelsResult{Routes: []proto.ModelRoute{{RouteID: "cx", Model: "astra", Available: true}}}, nil
 	})
 	drain(t, m, m.acceptLive([]proto.SessionInfo{info, other}))
+	require.That(t, m.cur.session == "", "startup selected a live session")
+	expect(t, d, proto.MethodSessionSubscribe, nil)
+	expect(t, d, proto.MethodSessionSubscribe, nil)
+	noRequest(t, d) // background tabs subscribe but do not look up models
+	drain(t, m, m.activate(m.byHandle(info.Session)))
 	var ref proto.SessionRef
 	expect(t, d, proto.MethodSessionModels, &ref)
 	if ref.Session != info.Session || m.cur.footer.pinned || !strings.Contains(ansi.Strip(m.inputFooter(m.cur, 100, 20)), "astra(high)") {

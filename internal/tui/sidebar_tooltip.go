@@ -100,7 +100,8 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	if !inside && !m.inSideContent(s.pointerX) {
 		return sidebarTooltip{}, false
 	}
-	ctx, entries := m.sidebarContext(m.height)
+	ctx, choices := m.sidebarContext(m.height)
+	entries := choices.recent
 	layout := render.SidebarGeometry(m.height, ctx)
 	if row := s.pointerY - layout.TodoStart; inside || (row >= 0 && row < layout.TodoCount) {
 		index := ctx.TodoHovered - 1

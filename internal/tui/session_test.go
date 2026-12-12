@@ -300,7 +300,7 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()}}
 	// pi-goui's sidebar: project header, RECENTS, + New session, cards.
 	mustProjectHeading(t, m, "project")
-	mustContain(t, m, "Old talk", "+ New session", "○ project Alpha", "▎ ● project Beta")
+	mustContain(t, m, "Old talk", "+ New session", "  Alpha", "? Beta")
 	press(t, m, key(tea.KeyTab))
 	require.That(t, m.sideFocus, "tab did not focus sidebar")
 	// Focus starts on the current card; walk up past New session to RECENTS.

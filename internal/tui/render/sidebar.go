@@ -28,8 +28,9 @@ const SidebarHistoryStart = 2
 const SidebarHistoryRows = 1
 
 type SessionRow struct {
-	ID, Name, Status, Project string
-	Selected, Hovered         bool
+	ID, Name, Status  string
+	Project, Elapsed  string
+	Selected, Hovered bool
 }
 
 type SidebarContext struct {
@@ -94,6 +95,7 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		todoRow = bottom - divider - todoCount - 1
 		end = todoRow
 	}
+	// Leave room for at least one complete session card.
 	reserve := Variant(context.OpenCount > 0, 2+SidebarSessionRows, 1)
 	capacity := min(10, max(0, end-firstNewRow-reserve))
 	historyCount := min(len(context.History), capacity)
@@ -243,7 +245,7 @@ func (v *sidebarView) open(sessions []SessionRow) {
 	}
 	v.rows = append(v.rows, v.cell(sidebarNewRow(v.inner, v.ctx.NewHover, v.theme)), v.cell(""))
 	openWidth, scrollOpen := v.listWidth(len(sessions), v.layout.OpenCount)
-	for i, card := range sidebarSessionCards(sessions[v.layout.OpenOffset:], openWidth, v.layout.OpenCount*SidebarSessionRows, workbenchAccent(v.theme), v.theme.Language) {
+	for i, card := range sidebarSessionCards(sessions[v.layout.OpenOffset:], openWidth, v.layout.OpenCount*SidebarSessionRows, v.theme, v.ctx.TodoFrame) {
 		if scrollOpen {
 			gutter := " " + sidebarScrollMark(i/SidebarSessionRows, v.layout.OpenOffset, v.layout.OpenCount, len(sessions))
 			s := sessions[v.layout.OpenOffset+i/SidebarSessionRows]

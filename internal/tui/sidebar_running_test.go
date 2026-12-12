@@ -2,10 +2,77 @@ package tui
 
 import (
 	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/view"
 )
+
+func TestActiveProjectRows(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.projects = []proto.Project{{Cwd: "/work/a", Name: "agent"}, {Cwd: "/work/b", Name: "mogu"}}
+	add := func(cwd string) *tab {
+		tab := m.addTab(cwd)
+		tab.explicit = true
+		return tab
+	}
+	a, b, c := add("/work/a"), add("/work/b"), add("/work/a/client")
+	m.activate(b)
+	ctx, layout := sideLayout(m)
+	s := m.sideChoices()
+	rows := m.sessionRows(s, layout)
+	require.That(t, ctx.OpenCount == 3 && rows[0].Project == "agent" && rows[1].Project == "mogu" && rows[2].Project == "agent", "expected one card per tab in tab order")
+	x, width := m.sideContent()
+	closeX := x + width - 2
+	m.update(tea.MouseMotionMsg{X: closeX, Y: layout.OpenStart + 1})
+	require.That(t, m.sessionRows(s, layout)[0].Hovered, "project row should hover its session")
+	m.sidebarClick(closeX, layout.OpenStart+1)
+	require.That(t, m.cur == a && len(m.listedTabs()) == 3, "project row should activate, not close")
+	m.sidebarClick(closeX+1, layout.OpenStart)
+	require.That(t, len(m.listedTabs()) == 3, "right padding closed the session")
+	m.sideFocus, m.choice = true, m.activeChoice()
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	require.That(t, m.cur == b, "keyboard skipped a session")
+	m.sidebarClick(x, layout.OpenStart+2*render.SidebarSessionRows)
+	require.That(t, m.cur == c, "title click did not follow tab order")
+
+	for i := 0; i < 12; i++ {
+		m.activate(add("/work/a"))
+	}
+	m.sideFocus, m.choice = true, m.activeChoice()
+	_, layout = sideLayout(m)
+	require.That(t, layout.OpenOffset > 0 && layout.OpenOffset+layout.OpenCount == len(m.listedTabs()), "last card was not scrolled into view")
+	m.sideFocus = false
+	m.sidebarWheel(layout.OpenStart, -100)
+	m.sidebarClick(x, layout.OpenStart+1)
+	require.That(t, m.cur == a, "scrolling back lost row mapping")
+}
+
+func TestActiveCardElapsed(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.skew = time.Minute
+	tab := m.addTab("/work")
+	tab.explicit, tab.ready = true, true
+	meta := &tab.snapshot.Meta
+	s := m.sideChoices()
+	elapsed := func() string { return m.sessionRows(s, render.SidebarLayout{})[0].Elapsed }
+	meta.Working = view.Working{Active: true, Started: time.Now().Add(m.skew - 3*time.Second)}
+	meta.Status = proto.StatusWorking
+	require.That(t, elapsed() == "3s", "running time should use the daemon clock")
+	meta.Status = proto.StatusWaiting
+	meta.Working.Started = time.Now().Add(m.skew - 12*time.Minute - 2*time.Second)
+	require.That(t, elapsed() == "12m2s", "waiting should keep the current run time")
+	meta.Status = proto.StatusIdle
+	require.That(t, elapsed() == "", "idle card showed a timer")
+	tab.unread = true
+	require.That(t, elapsed() == "", "done card showed a timer")
+	meta.Working.Active, tab.sending = false, true
+	require.That(t, elapsed() == "", "new send reused the last run time")
+}
 
 func TestInitialLiveTabs(t *testing.T) {
 	m, _ := wideFixture(t)
@@ -31,11 +98,11 @@ func TestInitialLiveTabs(t *testing.T) {
 	m.disconnected()
 	m.liveReady(list)
 	require.That(t, len(m.tabs) == 3 && m.byHandle("one") == nil && m.byHandle("later") == nil, "later event or reconnect opened tabs again")
-	// An untouched draft gives way to the first live session.
+	// An untouched draft stays selected; live sessions open in the background.
 	m.switchDaemon("other", false, "ws://other", m.dial, false)
 	m.liveReady(list)
-	if m.byHandle("later") == nil || m.cur.session != "one" {
-		t.Fatalf("new daemon did not open its live tabs and view the first: %q", m.cur.session)
+	if m.byHandle("later") == nil || m.byHandle("one") == nil || m.cur.session != "" {
+		t.Fatalf("new daemon did not open its live tabs in the background: %q", m.cur.session)
 	}
 	// Unless startup names its own session.
 	m.switchDaemon("third", false, "ws://third", m.dial, false)

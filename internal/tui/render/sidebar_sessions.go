@@ -13,7 +13,7 @@ import (
 )
 
 // SidebarSessionRows is the number of terminal rows occupied by a session card.
-const SidebarSessionRows = 1
+const SidebarSessionRows = 2
 
 // SidebarSessionCapacity reports how many complete cards fit in the sidebar.
 func SidebarSessionCapacity(height int, contexts ...SidebarContext) int {
@@ -28,7 +28,11 @@ const (
 )
 
 func workbenchAccent(theme config.Theme) string {
-	r, g, b, _ := lipgloss.Color(theme.Accent).RGBA()
+	return workbenchColor(theme.Accent)
+}
+
+func workbenchColor(color string) string {
+	r, g, b, _ := lipgloss.Color(color).RGBA()
 	return fmt.Sprintf("%d;%d;%d", r>>8, g>>8, b>>8)
 }
 
@@ -222,8 +226,8 @@ func sidebarHistoryRow(name string, width, depth int, status string, frame int) 
 	indent := strings.Repeat(" ", min(2, max(0, width)))
 	line := fit(prefix+oneLine(name), max(0, width-len(indent)))
 	if status == "input" && width >= 4 {
-		_, color := sessionMarker(status, "")
-		indent = workbenchStyle("?", color, false) + " "
+		mark, color := sessionMarker(status, "")
+		indent = workbenchStyle(mark, color, false) + " "
 	}
 	if status == "working" && strings.HasPrefix(line, prefix) {
 		return indent + workbenchStyle(prefix, workbenchText, false) + workingTitle(line[len(prefix):], frame)
@@ -256,16 +260,16 @@ func workingTitle(title string, frame int) string {
 	return out.String()
 }
 
-func sessionMarker(state, accent string) (mark, color string) {
+func sessionMarker(state, runningColor string) (mark, color string) {
 	switch state {
 	case "", "idle":
-		return "○", workbenchMuted
+		return " ", workbenchMuted
 	case ">_", "working", "running":
-		return "●", accent
+		return " ", runningColor
 	case "blocked", "input", "ask", "waiting":
-		return "●", "221;190;112"
+		return "?", "221;190;112"
 	case "done":
-		return "●", "113;181;166"
+		return "✓", "113;181;166"
 	case "error", "fail":
 		return "●", "218;126;126"
 	default:
@@ -275,34 +279,38 @@ func sessionMarker(state, accent string) (mark, color string) {
 
 func sessionCloseLabel(lang i18n.Language) string { return lang.Text("Close", "关闭") }
 
+// ActiveSessionRightPadding keeps the close action and elapsed time off the edge.
+const ActiveSessionRightPadding = 1
+
 // ActiveSessionCloseStart returns the first cell of the hover action, or -1.
 // Pass the theme's language: the label width differs between languages.
 func ActiveSessionCloseStart(width int, langs ...i18n.Language) int {
 	if width < 10 {
 		return -1
 	}
-	return width - ansi.StringWidth(sessionCloseLabel(at(langs, 0)))
+	return width - ActiveSessionRightPadding - ansi.StringWidth(sessionCloseLabel(at(langs, 0)))
 }
 
-func sidebarSessionCards(sessions []SessionRow, width, height int, accent string, lang i18n.Language) []string {
+func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.Theme, frame int) []string {
 	if width <= 0 || height < SidebarSessionRows {
 		return nil
 	}
+	accent := workbenchAccent(theme)
+	dim := workbenchColor(visualDim(theme))
 	count := min(len(sessions), height/SidebarSessionRows)
 	rows := make([]string, 0, count*SidebarSessionRows)
 	for _, s := range sessions[:count] {
-		line, used := cardGutter(width, s.Selected, accent)
-		room := width - used
-		closeAt := ActiveSessionCloseStart(width, lang)
-		showClose := s.Hovered && closeAt >= 0
-		if showClose {
-			room = closeAt - used - 1
-		}
 		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
 		mark, color := sessionMarker(state, accent)
-		if room > 0 {
-			line += workbenchStyle(mark, color, false)
-			room--
+		marker := workbenchStyle(mark, color, false)
+		if s.Selected && mark == " " {
+			marker = workbenchStyle("▎", accent, false)
+		}
+		line, room := marker, width-1
+		closeAt := ActiveSessionCloseStart(width, theme.Language)
+		showClose := s.Hovered && closeAt >= 0
+		if showClose {
+			room = closeAt - 2
 		}
 		if room > 0 {
 			line += " "
@@ -313,20 +321,37 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, accent string
 		} else {
 			unread = ""
 		}
-		// Leave at least half of the remaining space for the title.
-		if w := (room - 1) / 2; w >= 3 && s.Project != "" {
-			project := fit(oneLine(s.Project), w)
-			line += workbenchStyle(project, workbenchMuted, false) + " "
-			room -= ansi.StringWidth(project) + 1
+		title := fit(oneLine(s.Name), room)
+		switch state {
+		case ">_", "working", "running":
+			line += workingTitle(title, frame)
+		default:
+			line += workbenchStyle(title, workbenchText, false)
 		}
-		line += workbenchStyle(fit(oneLine(s.Name), room), workbenchText, false)
 		if unread != "" {
 			line += " " + workbenchStyle(unread, color, false)
 		}
 		if showClose {
-			line += strings.Repeat(" ", closeAt-ansi.StringWidth(line)) + workbenchStyle(sessionCloseLabel(lang), workbenchMuted, false)
+			line += strings.Repeat(" ", closeAt-ansi.StringWidth(line)) + workbenchStyle(sessionCloseLabel(theme.Language), workbenchMuted, false)
 		}
 		rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered))
+
+		// Align the project under the title and the time under the close action.
+		gutter, indent := cardGutter(width, s.Selected, accent)
+		room = width - indent
+		elapsed := s.Elapsed
+		if len(elapsed)+ActiveSessionRightPadding > room {
+			elapsed = ""
+		}
+		if elapsed != "" {
+			room -= len(elapsed) + ActiveSessionRightPadding + 1
+		}
+		detail := fit(oneLine(s.Project), room)
+		if elapsed != "" {
+			elapsed += strings.Repeat(" ", ActiveSessionRightPadding)
+			detail += strings.Repeat(" ", width-indent-ansi.StringWidth(detail)-len(elapsed)) + elapsed
+		}
+		rows = append(rows, cardHighlight(gutter+workbenchStyle(detail, dim, false), width, s.Selected, s.Hovered))
 	}
 	return rows
 }

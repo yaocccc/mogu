@@ -287,6 +287,9 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 		return true, 500 * time.Millisecond
 	}
 	for _, t := range m.tabs {
+		if m.lay.sideW > 0 && t.ready && t.snapshot.Meta.Status == proto.StatusWaiting && t.snapshot.Meta.Working.Active {
+			return true, 500 * time.Millisecond
+		}
 		if t.ask != nil && !t.ask.deadline.IsZero() {
 			return true, 500 * time.Millisecond
 		}

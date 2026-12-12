@@ -10,10 +10,10 @@ import (
 
 func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "当前会话", Status: "input +2"}, {ID: "2", Name: "other", Status: "idle"}}
-	rows := sidebarSessionCards(sessions, 28, 5, workbenchAccent(testTheme()), "")
-	require.Thatf(t, len(rows) == 2, "expected two complete cards, got %d rows", len(rows))
-	for i, want := range []string{"  ● 当前会话 +2", "  ○ other"} {
-		if got := ansi.Strip(rows[i]); got != want {
+	rows := sidebarSessionCards(sessions, 28, 5, testTheme(), 0)
+	require.Thatf(t, len(rows) == 4, "expected two complete cards, got %d rows", len(rows))
+	for i, want := range []string{"? 当前会话 +2", "  other"} {
+		if got := ansi.Strip(rows[i*SidebarSessionRows]); got != want {
 			t.Fatalf("row %d: %q, want %q", i, got, want)
 		}
 	}
@@ -51,7 +51,7 @@ func TestCardFocus(t *testing.T) {
 	}{{false, false, ""}, {false, true, "57;64;66"}, {true, false, "57;64;66"}, {true, true, "57;64;66"}} {
 		s := SessionRow{ID: "1", Name: "Chat", Selected: state.selected, Hovered: state.hovered}
 		for _, rows := range [][]string{
-			sidebarSessionCards([]SessionRow{s}, 24, 2, workbenchAccent(theme), ""),
+			sidebarSessionCards([]SessionRow{s}, 24, 2, theme, 0),
 			ProjectCard("Project", "/project", 24, state.selected, false, state.hovered, false, theme),
 		} {
 			for _, row := range rows {
@@ -65,15 +65,15 @@ func TestCardFocus(t *testing.T) {
 }
 
 func TestSidebarSessionCapacityAndWidth(t *testing.T) {
-	for _, tc := range []struct{ height, want int }{{0, 0}, {6, 0}, {7, 1}, {8, 2}, {9, 3}, {10, 4}, {11, 5}, {36, 10}} { // one row for the footer
+	for _, tc := range []struct{ height, want int }{{0, 0}, {6, 0}, {7, 0}, {8, 1}, {9, 1}, {10, 2}, {11, 2}, {36, 10}} { // one row for the footer
 		if got := SidebarSessionCapacity(tc.height); got != tc.want {
 			t.Errorf("capacity(%d)=%d, want %d", tc.height, got, tc.want)
 		}
 	}
-	sessions := []SessionRow{{ID: "1", Name: "长名称 👩‍💻 session", Status: "working +12"}, {ID: "2", Name: "other", Status: "error"}}
+	sessions := []SessionRow{{ID: "1", Name: "长名称 👩‍💻 session", Project: "项目名称 👩‍💻", Elapsed: "12m2s", Status: "working +12"}, {ID: "2", Name: "other", Status: "error"}}
 	for _, width := range []int{1, 12, 28} {
 		for _, height := range []int{0, 1, 2, 3, 4, 5} {
-			rows := sidebarSessionCards(sessions, width, height, workbenchAccent(testTheme()), "")
+			rows := sidebarSessionCards(sessions, width, height, testTheme(), 0)
 			if len(rows) != min(len(sessions), height/SidebarSessionRows)*SidebarSessionRows {
 				t.Fatalf("width=%d height=%d: unexpected rows %d", width, height, len(rows))
 			}
@@ -82,17 +82,18 @@ func TestSidebarSessionCapacityAndWidth(t *testing.T) {
 			}
 		}
 	}
-	if got := ansi.Strip(sidebarSessionCards(sessions, 28, 2, workbenchAccent(testTheme()), "")[0]); got != "  ● 长名称 👩‍💻 session +12" {
+	if got := ansi.Strip(sidebarSessionCards(sessions, 28, 2, testTheme(), 0)[0]); got != "  长名称 👩‍💻 session +12" {
 		t.Fatalf("unexpected working row: %q", got)
 	}
 }
 
 func TestSelectedSessionCard(t *testing.T) {
 	theme := testTheme()
-	rows := sidebarSessionCards([]SessionRow{{Project: "mogu", Name: "会话故障修复", Status: "idle", Selected: true}}, 26, 1, workbenchAccent(theme), "")
-	if len(rows) != 1 || strings.TrimRight(ansi.Strip(rows[0]), " ") != "▎ ○ mogu 会话故障修复" ||
+	rows := sidebarSessionCards([]SessionRow{{Name: "会话故障修复", Status: "idle", Selected: true}}, 26, 2, theme, 0)
+	if len(rows) != 2 || strings.TrimRight(ansi.Strip(rows[0]), " ") != "▎ 会话故障修复" ||
 		!strings.HasPrefix(rows[0], cardBackground) || ansi.StringWidth(rows[0]) != 26 ||
-		!strings.Contains(rows[0], workbenchStyle("▎ ", workbenchAccent(theme), false)) {
+		!strings.Contains(rows[0], workbenchStyle("▎", workbenchAccent(theme), false)) ||
+		!strings.HasPrefix(rows[1], cardBackground+workbenchStyle("▎ ", workbenchAccent(theme), false)) {
 		t.Fatalf("wrong selected row: %q", rows)
 	}
 }
