@@ -196,8 +196,12 @@ export function knownTabTitle(tab: Tab): string {
   return directTabTitle(tab) || tab.listTitle || ''
 }
 
-// A restored tab can be parked outside the current project's history page.
-// Request only those identities. Never open or subscribe just for a title.
+function hasUnresolvedInput(tab: Tab): boolean {
+  return !!(tab.sending || tab.pending || tab.receipt || tab.pendingIds?.size ||
+    (tab.logicalId && queuedIds(tab.logicalId).length))
+}
+
+// Resolve restored tabs across projects without opening or subscribing to them.
 async function refreshTabTitles(current: () => boolean) {
   const missing = new Map<string, Tab>()
   for (const tab of activeTabs.value) {
@@ -210,12 +214,21 @@ async function refreshTabTitles(current: () => boolean) {
     try {
       const result = await call(Methods.SessionsList, { logicalIds })
       if (!current()) return
-      for (const s of result.sessions ?? []) {
-        if (!s.logicalId || !logicalIds.includes(s.logicalId)) continue
-        const tab = missing.get(s.logicalId)
-        if (!tab || getTab(tab.id) !== tab || tab.logicalId !== s.logicalId) continue
-        const title = knownSummaryTitle(s)
-        if (title) tab.listTitle = title
+      if (!Array.isArray(result.sessions)) continue
+      // Older daemons may ignore logicalIds and return an ordinary history page.
+      const complete = !result.next && result.sessions.every(s => s.logicalId && logicalIds.includes(s.logicalId))
+      const rows = new Map(result.sessions.map(s => [s.logicalId, s]))
+      for (const id of logicalIds) {
+        const tab = missing.get(id)!
+        if (getTab(tab.id) !== tab || tab.logicalId !== id) continue
+        const row = rows.get(id)
+        if (row) {
+          const title = knownSummaryTitle(row)
+          if (title) tab.listTitle = title
+        } else if (complete && tab.phase === 'parked' && !tab.session && !hasUnresolvedInput(tab)) {
+          // A live session may not have published its first history entry yet.
+          if (!daemon.live.some(s => s.logicalId === id)) closeSession(tab.id)
+        }
       }
     } catch { /* Keep the last known name until the next history refresh. */ }
   }
@@ -597,8 +610,8 @@ async function reopen(tab: Tab): Promise<void> {
     if (!cur || r.openToken !== token) return
     if (errorCode(e) === Codes.NotFound) {
       toast('warning', t('Session file no longer exists · ', '会话文件已不存在 · ') + errorMessage(e))
-      if (cur.logicalId) { cur.phase = 'parked'; return } // preserve input; never substitute a different native file
-      delete stash.drafts[cur.file]
+      if (cur.logicalId && hasUnresolvedInput(cur)) { cur.phase = 'parked'; return }
+      delete stash.drafts[key]
       retire(cur)
       return
     }
@@ -1331,8 +1344,8 @@ function persist(): void {
 }
 
 /**
- * restore loads the saved drafts (by file and by project). Nothing is viewed
- * again: the Active list starts empty and the New session is shown.
+ * Restore drafts and parked logical tabs. The history lookup reconciles the
+ * saved Active list with sessions still visible on the daemon.
  */
 function restore(): void {
   restoring = true

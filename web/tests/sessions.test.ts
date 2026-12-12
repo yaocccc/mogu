@@ -916,6 +916,72 @@ describe('routed operation recovery', () => {
     expect(store.isEmptyTab(tab)).toBe(false)
   })
 
+  it('removes deleted sessions on reload but keeps untitled sessions and saved drafts', async () => {
+    localStorage.clear()
+    const key = storageKey('daemon', URL, 'views')
+    localStorage.setItem(key, JSON.stringify({
+      v: 2, fresh: {}, drafts: { 'logical:gone': { draft: 'unsent', at: 1 } },
+      logicalTabs: [{ logicalId: 'gone', cwd: '/p' }, { logicalId: 'untitled', cwd: '/p' }],
+    }))
+    const { store, reply, pending } = await setup({ features }, true)
+    await vi.advanceTimersByTimeAsync(160)
+    await reply(Methods.SessionsList, { sessions: [{ logicalId: 'untitled' }] })
+    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['untitled'])
+    await vi.advanceTimersByTimeAsync(260)
+    const saved = JSON.parse(localStorage.getItem(key)!)
+    expect(saved.logicalTabs).toEqual([{ logicalId: 'untitled', cwd: '/p' }])
+    expect(saved.drafts['logical:gone'].draft).toBe('unsent')
+    expect(pending(Methods.SessionOpen)).toBeUndefined()
+    expect(pending(Methods.SessionSubscribe)).toBeUndefined()
+  })
+
+  it('keeps live and unresolved sessions even when history is empty', async () => {
+    localStorage.clear()
+    const receipt = { operationId: 'op', logicalId: 'pending', state: 'send_attempting' }
+    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+      v: 2, fresh: {}, drafts: { 'logical:pending': { draft: '', at: 1, receipt } },
+      logicalTabs: ['live', 'pending', 'gone'].map(logicalId => ({ logicalId, cwd: '/p' })),
+    }))
+    const { store, reply } = await setup({ features }, true, [{ logicalId: 'live', session: 'h', cwd: '/p' }])
+    await vi.advanceTimersByTimeAsync(160)
+    await reply(Methods.SessionsList, { sessions: [] })
+    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['live', 'pending'])
+  })
+
+  it('does not prune parked tabs from failed, unfiltered or paginated history lookups', async () => {
+    localStorage.clear()
+    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+      v: 2, fresh: {}, drafts: {}, logicalTabs: [{ logicalId: 'a', cwd: '/p' }],
+    }))
+    const { store, reply, fail, sock } = await setup({ features }, true)
+    await vi.advanceTimersByTimeAsync(160)
+    await fail(Methods.SessionsList, 'backend')
+    for (const result of [{ sessions: [{ logicalId: 'other' }] }, { sessions: [], next: 'more' }]) {
+      sock().event('sessions.changed', {})
+      await vi.advanceTimersByTimeAsync(160)
+      await reply(Methods.SessionsList, result)
+      expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['a'])
+    }
+    sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(160)
+    store.activate(store.activeTabs.value[0].id)
+    await reply(Methods.SessionsList, { sessions: [] })
+    expect(store.activeTab.value?.logicalId).toBe('a')
+  })
+
+  it('retires a deleted logical session when reopening the viewed tab and recovers its text', async () => {
+    localStorage.clear()
+    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+      v: 2, fresh: {}, drafts: { 'logical:gone': { draft: 'unsent', at: 1 } },
+      viewed: 'gone', logicalTabs: [{ logicalId: 'gone', cwd: '/p' }],
+    }))
+    const { store, fail } = await setup({ features }, true)
+    await fail(Methods.SessionOpen, 'not_found')
+    expect(store.activeTabs.value).toEqual([])
+    expect(store.isDraft(store.activeTab.value)).toBe(true)
+    expect(store.activeTab.value?.draft).toBe('unsent')
+  })
+
   it('restores parked titles from another project without opening or mixing sessions', async () => {
     localStorage.clear()
     localStorage.setItem(storageKey('daemon',URL,'views'), JSON.stringify({
