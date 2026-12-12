@@ -15,8 +15,8 @@ import (
 // "Fork from here" follows pi-goui internal/core/ui/fork_view.go and fork.go:
 // hovering a user message reveals a button on its header; a click asks the
 // daemon (session.fork) to copy the conversation up to the end of that turn
-// into a new session file, which then opens cold in a new tab. The source
-// tab, its Pi and its draft are untouched. The button is only an overlay on
+// into a new session, which then opens cold in a new tab. The source
+// tab, its writer and its draft are untouched. The button is only an overlay on
 // the drawn rows, never part of the document, so copying a message never
 // copies it. /fork and app.session.fork (unbound by default) offer the same
 // through a list of turns.
@@ -115,20 +115,26 @@ func lastUserID(items []view.Item) string {
 // confirmation (pi-goui); one request per tab is in flight at a time and a
 // result that never arrives is not retried.
 func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
-	if m.routes && t != nil && (t.meta().File == "" || t.meta().ActiveRoute != "" && t.meta().ActiveRoute != t.meta().SelectedRoute) {
-		return m.warn(m.tr("This binding does not support Pi fork", "当前绑定不支持 Pi 分叉"))
-	}
 	if t == nil || t.forking {
 		return nil
 	}
 	if t.session == "" {
 		return m.warn(m.tr("A draft cannot be forked; send a message to create the session first", "草稿无法分叉，请先发送消息创建会话"))
 	}
-	if t.file == "" && t.meta().File == "" {
+	meta := t.meta()
+	var parent string
+	if t.file == "" && meta.File == "" && m.logical && m.routes && meta.LogicalID == t.logicalID {
+		parent = t.logicalID
+	}
+	if m.routes && parent == "" && (meta.File == "" || meta.ActiveRoute != "" && meta.ActiveRoute != meta.SelectedRoute) {
+		return m.warn(m.forkReason("unsupported_fork", ""))
+	}
+	if parent == "" && t.file == "" && meta.File == "" {
 		return m.warn(m.tr("This session is not saved yet and cannot be forked", "当前会话尚未保存，无法创建分支"))
 	}
-	// The daemon checks this too; saying so here saves a round trip.
-	if t.meta().Busy && entry == lastUserID(t.snapshot.Items) {
+	// Pi fences its newest message while busy. Codex knows the native
+	// turn boundary; a busy thread may just be compacting.
+	if parent == "" && meta.Busy && entry == lastUserID(t.snapshot.Items) {
 		return m.warn(m.forkReason(proto.ForkBusyTurn, ""))
 	}
 	if m.conn == nil {
@@ -136,8 +142,8 @@ func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
 	}
 	m.forkVersion++
 	t.forking, t.forkVersion = true, m.forkVersion
-	return m.call(request{method: proto.MethodSessionFork, session: t.session, tab: t.id, version: t.forkVersion, action: actFork},
-		proto.SessionForkParams{Session: t.session, Entry: entry})
+	return m.call(request{method: proto.MethodSessionFork, session: t.session, tab: t.id, version: t.forkVersion, action: actFork, logicalID: parent},
+		proto.SessionForkParams{Session: t.session, Entry: entry, AllowLogical: parent != ""})
 }
 
 // forkOwner is the tab still waiting for this fork reply; nil drops it.
@@ -147,16 +153,32 @@ func (m *Model) forkOwner(r request) *tab {
 		return nil
 	}
 	t.forking = false
+	if r.logicalID != "" && (t.logicalID != r.logicalID || t.meta().LogicalID != r.logicalID || !m.logical || !m.routes) {
+		return nil
+	}
 	return t
 }
 
 // forkReady opens the new session in a new tab and focuses it. A reply for
-// a tab closed or rebound meanwhile only leaves the file in the history,
+// a tab closed or rebound meanwhile only leaves the fork in the history,
 // like pi-goui: no tab opens for a stale source.
 func (m *Model) forkReady(r request, v proto.SessionForked) tea.Cmd {
 	t := m.forkOwner(r)
-	if t == nil || v.File == "" {
+	if t == nil {
 		return nil
+	}
+	// Never interpret a file reply as a logical fork or vice versa.
+	if r.logicalID != "" {
+		if v.File != "" || v.ParentFile != "" || v.ParentLogicalID != r.logicalID || v.LogicalID == r.logicalID ||
+			v.LogicalID == "" || strings.TrimSpace(v.LogicalID) != v.LogicalID || v.NativeID == "" ||
+			v.NativeID == t.meta().NativeID || v.Turn < 1 || v.Cwd != t.meta().Cwd {
+			return m.warn(m.forkReason("delivery_unknown", ""))
+		}
+		if ex := m.byLogical(v.LogicalID); ex != nil && (ex.meta().ParentLogicalID != r.logicalID || ex.meta().NativeID != v.NativeID) {
+			return m.warn(m.forkReason("delivery_unknown", ""))
+		}
+	} else if v.File == "" || v.LogicalID != "" || v.ParentLogicalID != "" {
+		return m.warn(m.forkReason("delivery_unknown", ""))
 	}
 	if v.Turn > 0 {
 		m.notice(fmt.Sprintf(m.tr("Forked from turn %d", "已从第 %d 轮创建分支"), v.Turn))
@@ -164,15 +186,17 @@ func (m *Model) forkReady(r request, v proto.SessionForked) tea.Cmd {
 	return tea.Batch(m.openFork(t, v), m.refreshLater())
 }
 
-// openFork opens the fork's file cold in a new tab (session.open starts no
-// Pi). A tab already showing the file is focused instead.
+// openFork opens the fork cold or focuses its existing tab.
 func (m *Model) openFork(source *tab, v proto.SessionForked) tea.Cmd {
+	if ex := m.byLogical(v.LogicalID); ex != nil {
+		return m.activate(ex)
+	}
 	if ex := m.byFile(v.File); ex != nil {
 		return m.activate(ex)
 	}
 	cwd := cmp.Or(v.Cwd, source.cwd)
 	nt := m.addTab(cwd)
-	nt.file, nt.explicit = v.File, true
+	nt.file, nt.logicalID, nt.explicit = v.File, v.LogicalID, true
 	m.resetView(nt)
 	return tea.Batch(m.activate(nt), m.reopen(nt))
 }
@@ -201,6 +225,10 @@ func (m *Model) forkFailed(r request, e *proto.Error) {
 // backend detail is kept untranslated where it helps.
 func (m *Model) forkReason(reason, detail string) string {
 	switch reason {
+	case "unsupported_fork":
+		return m.tr("Forking is unavailable for this session or backend version", "当前会话或后端版本不支持分叉")
+	case "delivery_unknown":
+		return m.tr("Fork result unknown; not retried. Check the history list before trying again", "分叉结果未知，未自动重试；请先查看历史列表再决定是否重试")
 	case proto.ForkBusyTurn:
 		return m.tr("That turn is still running; fork it after the run ends", "该轮仍在运行，请等本轮结束后再分叉")
 	case proto.ForkIncompleteReply:

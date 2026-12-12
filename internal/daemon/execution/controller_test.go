@@ -66,6 +66,60 @@ func TestMultiBackendControllerRoundTrip(t *testing.T) {
 	}
 }
 
+type heldFork struct {
+	driver.Binding
+	entered, release chan struct{}
+}
+
+func (b *heldFork) Fork(ctx context.Context, req driver.ForkRequest) (driver.ForkResult, error) {
+	close(b.entered)
+	select {
+	case <-b.release:
+		return driver.ForkResult{Turn: 1}, nil
+	case <-ctx.Done():
+		return driver.ForkResult{}, ctx.Err()
+	}
+}
+
+func TestForkDoesNotReserveSend(t *testing.T) {
+	b := &heldFork{entered: make(chan struct{}), release: make(chan struct{})}
+	f := drivertest.New(drivertest.Config{})
+	r := registry(t, wrap{f, func(inner driver.Binding) driver.Binding {
+		b.Binding = inner
+		return b
+	}})
+	var c execution.Controller
+	s := open(t, &c, r, 1)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Fork(t.Context(), driver.ForkRequest{Key: s.Source().Key})
+		done <- err
+	}()
+	select {
+	case <-b.entered:
+	case err := <-done:
+		t.Fatal("fork not admitted", err)
+	}
+	receipt, err := s.Send(t.Context(), driver.Input{OperationID: "op", Text: "independent"})
+	close(b.release)
+	require.NoError(t, <-done)
+	require.That(t, err == nil && receipt.State == driver.Accepted, receipt, err)
+}
+
+func TestForkRequiresNativeCapability(t *testing.T) {
+	f := drivertest.New(drivertest.Config{})
+	var c execution.Controller
+	s := open(t, &c, registry(t, f), 1)
+	req := driver.ForkRequest{Key: s.Source().Key}
+	_, err := s.Fork(t.Context(), req)
+	require.That(t, errors.Is(err, driver.ErrUnavailable), err)
+	_, err = s.Fork(t.Context(), driver.ForkRequest{})
+	require.That(t, errors.Is(err, execution.ErrIdentity), err)
+	require.NoError(t, s.Close())
+	_, err = s.Fork(t.Context(), req)
+	require.That(t, errors.Is(err, driver.ErrClosed) && f.Counts().NativeSends == 0, err)
+}
+
 func TestCompactRequiresNativeCapability(t *testing.T) {
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller

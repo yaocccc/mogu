@@ -302,9 +302,14 @@ Reading a recording needs the session’s Pi to be running with the Worker and p
 
 ### Fork from a turn
 
-Forking requires a compatible session file on the first Pi instance. For a different backend, see [cross-instance sends](#choosing-backends).
+Fork on the same backend, regardless of the model selected for the next turn. For a different backend, see [cross-instance sends](#choosing-backends).
 
-Hover one of your messages in a saved session and click `[Fork from here]` on its header (in the empty space left of a short bubble, otherwise over the right end of its top border). `/fork` lists the session's turns instead, newest first (`Turn N · <message>`, with the reply as detail); choose one with `Enter`. `app.session.fork` opens the same list but is unbound by default. There is no confirmation: the daemon copies the conversation up to the end of that turn's reply (it stops before your next message) into a new session file in the same directory, named `[n]<original name>`. The fork opens cold in a new, focused tab with an empty input; it is listed in the history under its source. The source tab, its running task, scroll position and draft stay as they were.
+Hover one of your messages in a saved session and click `[Fork from here]` on its header (in the empty space left of a short bubble, otherwise over the right end of its top border). `/fork` lists the session's turns instead, newest first (`Turn N · <message>`, with the reply as detail); choose one with `Enter`. `app.session.fork` opens the same list but is unbound by default. There is no confirmation.
+
+- **Pi** requires a compatible session file on the first Pi instance. The daemon copies the conversation through the reply, stopping before your next message, to `[n]<original name>` in the same directory.
+- **Codex** forks through the entire selected native turn, including tools and any further input in that turn. Choose a completed turn. This requires a Codex version supporting `thread/fork` with `lastTurnId`. Mixed histories and sessions whose ownership cannot be verified are unsupported.
+
+The fork opens cold in a new, focused tab with an empty input; it is listed in the history under its source. The source tab, its running task, scroll position and draft stay as they were.
 
 The button is hidden while a popup, form or project picker is open, while the sidebar has focus, while a fork is being created, on drafts and the Dashboard, on terminals lower than 8 rows or too narrow, when the inspector fills the screen, and where a toast, the model panel, a sidebar tooltip or the inspector covers it. A fork is refused, with the reason, when the turn is still running, its reply did not finish, the conversation changed meanwhile (choose again), the message is not in the current conversation, another process writes the session, or the daemon is too old for forking. If the connection drops while a fork is being created, the result is unknown and it is not retried; check the history list.
 
@@ -463,7 +468,7 @@ The [protocol guide](protocol.md) explains version 1. Check the [core definition
 | Routed input and recovery (opt-in) | `session.selectRoute`, `session.submit`, `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` and [queued input previews](protocol.md#routed-submissions) |
 | Paged history and deferred content | `session.history`, `session.itemChunk`. Request a byte budget on `session.subscribe` and optionally set `lazyToolDetails` to load full tool results on expansion. See [paging](protocol.md#3-subscribe-and-follow) |
 | Session handles | `session.new`, `session.open`, `session.close`, `session.subscribe`, `session.unsubscribe` |
-| Session actions | `session.prompt`, `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.setModel`, `session.thinkingLevels`, `session.setThinking`, `session.commands`, `session.dialog`, `session.workerTranscript`, `session.fork` |
+| Session actions | `session.prompt`, `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.setModel`, `session.thinkingLevels`, `session.setThinking`, `session.commands`, `session.dialog`, `session.workerTranscript`, [`session.fork` (Pi and Codex)](#fork-from-a-turn) |
 
 On a routes-enabled connection, the TUI guards `session.abort` with the displayed writer generation when available and the running operation ID when unambiguous. A forced `session.close` can guard the generation too. If a guard no longer matches, nothing stops: the TUI warns without retrying or changing your queue or draft.
 

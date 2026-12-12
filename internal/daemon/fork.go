@@ -14,7 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// session.fork copies one turn's history into a new session file, as
+// On Pi, session.fork copies one turn's history into a new session file, as
 // pi-goui's "fork from this turn" (core/ui/fork.go) does. The source session
 // and its Pi are never touched: no fork/switch_session/new_session is sent,
 // nothing is started, and the source file is only read. A running session
@@ -50,8 +50,7 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 	if !ok {
 		return
 	}
-	selected, _, _ := strings.Cut(v.Entry, "/")
-	if v.Session == "" || selected == "" {
+	if v.Session == "" || v.Entry == "" || strings.HasPrefix(v.Entry, "/") {
 		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "session and entry are required"))
 		return
 	}
@@ -62,12 +61,19 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 			return
 		}
 	}
-	if h == nil || !h.post(func() { h.fork(p, f.ID, selected) }) {
+	if h == nil || !h.post(func() { h.fork(p, f.ID, v) }) {
 		p.reply(f.ID, nil, problem(proto.CodeNotFound, "unknown session"))
 	}
 }
 
-func (h *handle) fork(p *peer, id uint64, selected string) {
+func (h *handle) fork(p *peer, id uint64, v proto.SessionForkParams) {
+	if h.usesController() {
+		if err := h.forkRoute(p, id, v); err != nil {
+			p.reply(id, nil, err)
+		}
+		return
+	}
+	selected, _, _ := strings.Cut(v.Entry, "/")
 	if !p.routes.Load() && h.legacyRestricted() {
 		p.reply(id, nil, logicalUnavailable("logical_session_required"))
 		return
@@ -76,7 +82,7 @@ func (h *handle) fork(p *peer, id uint64, selected string) {
 	case h.phase == proto.PhaseStarting:
 		// Fork from the branch Pi reports once it runs (or the file if it
 		// fails to start); a starting writer holds the lease.
-		h.startWaiters = append(h.startWaiters, func(error) { h.fork(p, id, selected) })
+		h.startWaiters = append(h.startWaiters, func(error) { h.fork(p, id, v) })
 		return
 	case h.owner != "":
 		// pi-goui does not fork a read-only session: another process writes it.

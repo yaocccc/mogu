@@ -295,7 +295,15 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 
 ### 8. 从某一轮分叉
 
-分叉需要首个 Pi 实例上的兼容文件会话。`session.fork` 把会话中截至某一轮结束的对话复制为一个新的会话文件，与 pi-goui 的“从此轮 fork”一致。用该轮的用户消息指定：`entry` 是该消息在转录中的条目 `id`（只给 `/` 之前的部分也可以）。
+**Codex**：须协商启用 `logicalSessionsV1` 和 `modelRoutesV1`，并显式传入 `allowLogical: true` 表示接受逻辑会话结果。`entry` 传转录中用户消息的完整条目 ID，不是原生轮次 ID：
+
+```json
+{"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"<user-item-id>","allowLogical":true}}
+```
+
+daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生轮次结束的全部历史。需要支持指定轮次的 Codex 版本，仅支持归属已核实的单一 Codex 历史，不支持混合历史。结果包含 `nativeId`、`name`、`cwd`、`turn`，`file`、`parentFile` 为空字符串，另有新会话的 `logicalId` 和源会话的 `parentLogicalId`。核对父会话与请求来源一致后，以新的 `logicalId` 调用 `session.open` 冷打开，不传文件路径。历史列表按父子关系展示分支。
+
+**Pi**：分叉需要首个 Pi 实例上的兼容文件会话。`session.fork` 把会话中截至某一轮结束的对话复制为一个新的会话文件，与 pi-goui 的“从此轮 fork”一致。用该轮的用户消息指定：`entry` 是该消息在转录中的条目 `id`（只给 `/` 之前的部分也可以）。
 
 ```json
 {"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"e6/0"}}
@@ -307,12 +315,13 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 
 | `reason` | 含义 |
 | --- | --- |
-| `unsupported_fork` | 当前会话不支持 Pi 文件分叉 |
+| `unsupported_fork` | 当前会话、客户端或后端不支持该分叉 |
+| `delivery_unknown` | 可能已创建分支；请查看历史列表，不要自动重试 |
 | `fork_busy_turn` | 该轮仍在运行（会话空闲后可以分叉最后一轮） |
 | `fork_incomplete_reply` | 该轮回复没有完成：出错、被中止，或有工具调用没有结果 |
 | `fork_changed` | 读取期间对话发生了变化，请重新选择 |
 | `fork_no_turn` | `entry` 不是该会话的用户消息 |
-| `fork_failed` | 读取源会话或写入新文件失败，详情见 `message` |
+| `fork_failed` | 读取源会话或创建分支失败，详情见 `message` |
 
 ## 其他订阅与数据
 

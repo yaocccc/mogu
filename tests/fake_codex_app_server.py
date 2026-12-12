@@ -442,9 +442,31 @@ def handle(frame):
     else:
         t = read(p['threadId'])
         tid = t['id']
-    if m in ('thread/start', 'thread/resume'):
+    if m == 'thread/fork':
+        last = p.get('lastTurnId')
+        count(m, tid, last)
+        if conf.get('rejectFork'):
+            return reject(i, -32601)
+        if not last or set(p) - {'threadId', 'lastTurnId', 'excludeTurns'}:
+            return reject(i)
+        end = next((n for n, turn in enumerate(t['turns'], 1) if turn['id'] == last), None)
+        if not end or t['turns'][end - 1]['status'] == 'inProgress':
+            return reject(i)
+        if conf.get('ignoreForkCutoff'):
+            end = len(t['turns'])
+        parent, tid = tid, uid()
+        t = dict(t, id=tid, sessionId=tid, forkedFromId=parent, status=dict(type='idle'),
+                 turns=t['turns'][:end], createdAt=now() // 1000, updatedAt=now() // 1000,
+                 source='appServer', _processLocalRun=False)
+        if conf.get('wrongForkParent'):
+            t['forkedFromId'] = uid()
+        save(t)
+        if conf.get('lostForkAck'):
+            os._exit(44)
+    if m in ('thread/start', 'thread/resume', 'thread/fork'):
         loaded.add(tid)
-        return ack(i, thread=public(t, m == 'thread/resume'), cwd=t['cwd'], model=t['_model'],
+        include = m == 'thread/resume' or (m == 'thread/fork' and not p.get('excludeTurns'))
+        return ack(i, thread=public(t, include), cwd=t['cwd'], model=t['_model'],
                    modelProvider=t['modelProvider'], approvalPolicy='on-request', approvalsReviewer='user',
                    sandbox={'type': 'readOnly'}, reasoningEffort='medium')
     if m == 'thread/delete':

@@ -27,6 +27,27 @@ func scopeForTest(t *testing.T) (Scope, driver.NativeKey) {
 	require.NoError(t, e)
 	return s, k
 }
+func TestForkPoint(t *testing.T) {
+	s, k := scopeForTest(t)
+	decode := func(raw string) *Thread {
+		h, err := DecodeRead(t.Context(), s, k, "/work", []byte(raw))
+		require.NoError(t, err)
+		return h
+	}
+	h := decode(mixedRead)
+	user, _ := Cursor(k, "a", "1")
+	id, number, err := h.ForkPoint(user)
+	require.That(t, err == nil && id == "a" && number == 1, id, number, err)
+	invalid := decode(strings.Replace(mixedRead, `"status":"failed"`, `"status":"completed"`, 1))
+	failed, _ := Cursor(k, "b", "1")
+	_, _, err = invalid.ForkPoint(failed)
+	require.That(t, errors.Is(err, driver.ErrForkIncompleteReply), err)
+
+	// Native turn IDs may match even if the selected user message changed.
+	changed := decode(strings.Replace(mixedRead, "question", "different", 1))
+	require.That(t, !h.MatchesFork(changed, "b"), "changed prefix accepted")
+}
+
 func TestProjection(t *testing.T) {
 	s, k := scopeForTest(t)
 	h, e := DecodeRead(t.Context(), s, k, "/work", []byte(mixedRead))

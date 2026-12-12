@@ -4,15 +4,16 @@ import { reactive } from 'vue'
 import { Codes, ForkReasons, Methods, type Item, type SessionForkParams, type SessionForked } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
-import { bindingKey } from '@/stores/routes'
+import { logicalSessions } from '@/stores/daemon'
+import { bindingKey, routed } from '@/stores/routes'
 import { getTab, isBusy, openSession, tabMeta, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { messages, t } from '@/lib/i18n'
 
 /**
  * The daemon copies the conversation up to the end of the chosen turn's
- * reply into a new session file (session.fork); the new session is then
- * viewed (loaded cold, no Pi started). The source session, its Pi and its
+ * reply into a new session (session.fork); the new session is then
+ * viewed cold by file or logical ID. The source session, its agent and its
  * draft are untouched. There is no confirmation; one fork per session view
  * is in flight at a time, and a fork whose result is unknown is never
  * retried automatically.
@@ -28,6 +29,7 @@ export function lastUserId(items: Item[]): string {
 }
 
 const reasonLabel = messages({
+  unsupported_fork: ['This session does not support forking', '当前会话不支持分叉'],
   [ForkReasons.BusyTurn]: ['That turn is still running; fork it after the run ends', '该轮仍在运行，请等本轮结束后再分叉'],
   [ForkReasons.IncompleteReply]: ['The reply of that turn did not finish; it cannot be forked', '该轮的助手回复未完成，无法分叉'],
   [ForkReasons.Changed]: ['The conversation changed meanwhile; choose the turn again', '对话已变化，请重新选择要分叉的轮次'],
@@ -42,17 +44,22 @@ export function reasonText(reason: string, detail = ''): string {
   return detail ? text + ' · ' + detail : text
 }
 
+function unknownFork() {
+  return t('Fork result unknown; not retried. Check the history list before trying again', '分叉结果未知，未自动重试；请先查看历史列表再决定是否重试')
+}
+
 /** failureText is the toast of a refused fork: [level, text] (Go forkFailed). */
 export function failureText(e: unknown): ['warning' | 'error', string] {
   const code = errorCode(e)
   const message = errorMessage(e)
+  if (code === Codes.Unknown || (isMoguError(e) && e.reason === 'delivery_unknown')) {
+    return ['error', unknownFork() + ' · ' + message]
+  }
   switch (code) {
     case Codes.UnknownMethod:
       return ['warning', t('This daemon does not support forking; upgrade mogud', '当前 daemon 不支持分叉，请升级 mogud')]
     case Codes.ReadOnly:
       return ['warning', t('Another process is writing this session; it cannot be forked now · ', '会话正被其他进程写入，暂时无法分叉 · ') + message]
-    case Codes.Unknown:
-      return ['error', t('Fork result unknown; not retried. Check the history list before trying again · ', '分叉结果未知，未自动重试；请先查看历史列表再决定是否重试 · ') + message]
     case Codes.Unavailable:
       return ['error', reasonText(isMoguError(e) ? e.reason : '', message)]
     case 'not_connected':
@@ -61,11 +68,22 @@ export function failureText(e: unknown): ['warning' | 'error', string] {
   return ['error', t('Fork failed (' + code + '): ', '创建分支失败（' + code + '）：') + message]
 }
 
+// Always prefer the legacy file protocol for Pi, even with logical sessions.
+function logicalSource(tab: Tab) {
+  const meta = tabMeta(tab)
+  if (tab.file || meta?.file || !logicalSessions() || !routed()) return ''
+  return tab.logicalId && (!meta?.logicalId || meta.logicalId === tab.logicalId) ? tab.logicalId : ''
+}
+
+export function hasForkSource(tab: Tab): boolean {
+  return !!(tab.file || tabMeta(tab)?.file || logicalSource(tab))
+}
+
 /** canFork: why the session cannot fork now ('' when it can). */
 export function cannotFork(tab: Tab | null | undefined): string {
   if (!tab || !tab.session) return t('A draft cannot be forked; send a message to create the session first', '草稿无法分叉，请先发送消息创建会话')
   if (tab.snapshot?.items.some(i => i.segmentId)) return t('Cannot fork a segmented native history', '不能分叉分段原生历史')
-  if (!tab.file && !tabMeta(tab)?.file) return t('This session is not saved yet and cannot be forked', '当前会话尚未保存，无法创建分支')
+  if (!hasForkSource(tab)) return t('This session is not saved yet and cannot be forked', '当前会话尚未保存，无法创建分支')
   return ''
 }
 
@@ -86,7 +104,7 @@ const realDeps: ForkDeps = {
 /**
  * requestFork forks the session at the user item `entry`. On success the
  * new session is viewed at once (listed under its source); a reply for a
- * view released or re-bound meanwhile only leaves the file in the history.
+ * view released or re-bound meanwhile only leaves the fork in the history.
  */
 export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = realDeps): Promise<SessionForked | null> {
   const refuse = (level: 'info' | 'warning', text: string) => {
@@ -96,23 +114,33 @@ export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = real
   if (forking[tab.id]) return refuse('info', t('A fork is already being created', '正在创建分支'))
   const why = cannotFork(tab)
   if (why) return refuse('warning', why)
-  // The daemon checks this too. Refusing here saves a round trip.
-  if (isBusy(tab) && entry === lastUserId(tab.snapshot?.items ?? [])) return refuse('warning', reasonText(ForkReasons.BusyTurn))
+  // Only the daemon can resolve the native Codex turn for a user item.
+  const parent = logicalSource(tab)
+  if (!parent && isBusy(tab) && entry === lastUserId(tab.snapshot?.items ?? [])) return refuse('warning', reasonText(ForkReasons.BusyTurn))
   if (!deps.online()) return refuse('warning', t('Not connected to the daemon · request not sent', '未连接 daemon · 请求未发送'))
   const id = tab.id
   const session = tab.session
   const binding = bindingKey(tab)
   function owner() {
     const current = getTab(id)
-    return current && current.session === session && bindingKey(current) === binding ? current : null
+    return current && current.session === session && bindingKey(current) === binding && logicalSource(current) === parent ? current : null
   }
   forking[id] = true
   try {
-    const v = await deps.call(Methods.SessionFork, { session, entry })
+    const v = await deps.call(Methods.SessionFork, { session, entry, ...(parent && { allowLogical: true }) })
     const current = owner()
-    if (!current || !v.file) return v
+    if (!current) return null
+    if (parent) {
+      const source = tabMeta(current)
+      if (v?.parentLogicalId !== parent || typeof v.logicalId !== 'string' || !v.logicalId ||
+          v.logicalId.trim() !== v.logicalId || v.logicalId === parent || v.file !== '' || v.parentFile !== '' ||
+          typeof v.nativeId !== 'string' || !v.nativeId || v.nativeId.trim() !== v.nativeId || v.nativeId === source?.nativeId ||
+          !Number.isSafeInteger(v.turn) || v.turn < 1 || !v.cwd || v.cwd !== (source?.cwd || current.cwd)) {
+        return refuse('warning', unknownFork())
+      }
+    } else if (!v.file || v.logicalId) return null
     if (v.turn > 0) deps.notify('success', t('Forked from turn ' + v.turn, '已从第 ' + v.turn + ' 轮创建分支'))
-    deps.open({ file: v.file, cwd: v.cwd || current.cwd })
+    deps.open({ ...(parent ? { logicalId: v.logicalId } : { file: v.file }), cwd: v.cwd || current.cwd })
     return v
   } catch (e) {
     if (owner()) {

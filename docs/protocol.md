@@ -295,7 +295,15 @@ Failures use code `unavailable` and a machine-readable `reason` in the error obj
 
 ### 8. Fork from a turn
 
-Forking requires a compatible file session on the first Pi instance. `session.fork` copies a session's conversation up to the end of one turn into a new session file, the way pi-goui's "fork from this turn" does. Name the turn by its user message: `entry` is that message's item `id` from the transcript (the part before `/` is enough).
+**Codex.** Negotiate both `logicalSessionsV1` and `modelRoutesV1` and explicitly accept a logical result with `allowLogical: true`. Pass the full user item ID from the transcript, not a turn ID:
+
+```json
+{"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"<user-item-id>","allowLogical":true}}
+```
+
+The daemon uses `thread/fork` with `lastTurnId` to retain history through the entire completed native turn. This requires backend support for that boundary and verified ownership of a single Codex history; mixed histories are unsupported. The cold result includes `nativeId`, `name`, `cwd`, `turn`, empty `file` and `parentFile`, and the new `logicalId` and source `parentLogicalId`. Check the parent against the source before calling `session.open` with only the new `logicalId`. History lists group the fork under its parent.
+
+**Pi.** Forking requires a compatible file session on the first Pi instance. `session.fork` copies a session's conversation up to the end of one turn into a new session file, the way pi-goui's "fork from this turn" does. Name the turn by its user message: `entry` is that message's item `id` from the transcript (the part before `/` is enough).
 
 ```json
 {"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"e6/0"}}
@@ -307,12 +315,13 @@ A running session is read through its agent, so earlier turns can be forked whil
 
 | `reason` | Meaning |
 | --- | --- |
-| `unsupported_fork` | This session does not support a Pi file fork |
+| `unsupported_fork` | The session, client or backend does not support this fork |
+| `delivery_unknown` | A fork may have been created. Check history; never retry automatically. |
 | `fork_busy_turn` | That turn is still running (the last turn can be forked once the session is idle) |
 | `fork_incomplete_reply` | The turn's reply did not finish: an error, an abort or a tool call without a result |
 | `fork_changed` | The conversation changed while reading; choose the turn again |
 | `fork_no_turn` | `entry` is not a user message of this session |
-| `fork_failed` | Reading the source or writing the new file failed; `message` has the detail |
+| `fork_failed` | Reading the source or creating the fork failed; `message` has the detail |
 
 ## Other subscriptions and data
 

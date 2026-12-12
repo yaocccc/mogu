@@ -215,7 +215,10 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 		case method == proto.MethodSessionClose:
 			return nil
 		case method == proto.MethodSessionFork:
-			return logicalUnavailable("unsupported_fork")
+			if !p.routes.Load() {
+				return logicalUnavailable("unsupported_fork")
+			}
+			return nil // actor checks explicit opt-in, ownership and the selected cursor
 		}
 		return logicalUnavailable("read_only")
 	}

@@ -781,22 +781,25 @@ const (
 
 // SessionForkParams names the turn to fork from by its user message: Entry
 // is that message's item ID in the session's transcript (the part before
-// "/" is enough). The fork keeps everything up to the end of that turn's
-// reply and stops before the next user message.
+// "/" is enough for Pi). Codex keeps the whole completed native turn.
 type SessionForkParams struct {
 	Session string `json:"session"`
 	Entry   string `json:"entry"`
+	// AllowLogical accepts a logical fork after logical sessions and model routes were negotiated.
+	AllowLogical bool `json:"allowLogical,omitempty"`
 }
 
-// SessionForked describes the new session file. It is not opened: use
-// session.open with File. Every client also gets sessions.changed.
+// SessionForked describes a cold fork. Use session.open with File (Pi)
+// or LogicalID (Codex). Every client also gets sessions.changed.
 type SessionForked struct {
-	File       string `json:"file"`
-	NativeID   string `json:"nativeId"`
-	Name       string `json:"name"`
-	Cwd        string `json:"cwd"`
-	ParentFile string `json:"parentFile"`
-	Turn       int    `json:"turn"` // 1-based number of the forked turn
+	LogicalID       string `json:"logicalId,omitempty"`
+	ParentLogicalID string `json:"parentLogicalId,omitempty"`
+	File            string `json:"file"`
+	NativeID        string `json:"nativeId"`
+	Name            string `json:"name"`
+	Cwd             string `json:"cwd"`
+	ParentFile      string `json:"parentFile"`
+	Turn            int    `json:"turn"` // 1-based number of the forked turn
 }
 
 // Error.Reason values of session.fork (Code CodeUnavailable). A session

@@ -159,6 +159,19 @@ func (s *Session) ReadLiveHistory(ctx context.Context, after string) (driver.His
 	return r.ReadLiveHistory(ctx, after)
 }
 
+// Fork reads an immutable prefix; it must not take the send or stop slot.
+func (s *Session) Fork(ctx context.Context, req driver.ForkRequest) (driver.ForkResult, error) {
+	if req.Key != s.source.Key {
+		return driver.ForkResult{}, ErrIdentity
+	}
+	f, err := capability[driver.Forker](s)
+	if err != nil {
+		return driver.ForkResult{}, err
+	}
+	defer s.ops.Done()
+	return f.Fork(ctx, req)
+}
+
 // LiveModels consults only the currently owned binding. It is not a reason to acquire a writer.
 func (s *Session) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
 	c, err := capability[driver.LiveCatalog](s)

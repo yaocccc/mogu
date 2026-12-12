@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { MoguError } from '@/protocol/errors'
 import type { Item, SessionForked } from '@/protocol/types'
+import { messageActions, runCommand } from '@/ext'
+import { closeLayer, ui } from '@/stores/ui'
+import { install } from './index'
+import { daemon } from '@/stores/daemon'
 import { sessions, type Tab } from '@/stores/sessions'
 import { language } from '@/lib/i18n'
 import { failureText, forkChoices, forking, reasonText, requestFork, type ForkDeps } from './fork'
@@ -39,10 +43,18 @@ function deps(result: () => Promise<SessionForked>) {
 
 const forked: SessionForked = { file: '/s/b.jsonl', nativeId: 'n', name: '[1]a', cwd: '/p', parentFile: '/s/a.jsonl', turn: 1 }
 
+const branch: SessionForked = { ...forked, file: '', parentFile: '', logicalId: 'child', parentLogicalId: 'source' }
+
+function logicalTab(features = ['logicalSessionsV1', 'modelRoutesV1']) {
+  daemon.info = { features } as NonNullable<typeof daemon.info>
+  return addTab({ file: '', logicalId: 'source' })
+}
+
 beforeEach(() => {
   sessions.tabs.splice(0)
 })
 afterEach(() => {
+  daemon.info = null
   language.value = 'en'
   for (const k of Object.keys(forking)) delete forking[k]
 })
@@ -57,6 +69,70 @@ describe('fork', () => {
     expect(d.notify).toHaveBeenCalledWith('success', 'Forked from turn 1')
     expect(sessions.tabs[0].draft).toBe('keep me')
     expect(forking[tab.id]).toBeUndefined()
+  })
+
+  test('offers a hover action and /fork picker for a logical source', () => {
+    install()
+    const tab = logicalTab()
+    const ctx = { item: tab.snapshot!.items[0], index: 0, session: tab.session, tab, readonly: false }
+    expect(messageActions(ctx).some(a => a.id === 'fork')).toBe(true)
+    expect(messageActions({ ...ctx, readonly: true }).some(a => a.id === 'fork')).toBe(false)
+    expect(runCommand('/fork', tab)).toBe(true)
+    expect(ui.layers.at(-1)?.props).toMatchObject({ tabId: tab.id, session: tab.session })
+    closeLayer()
+  })
+
+  test('opts in for a logical fork and opens only its child by ID', async () => {
+    const tab = logicalTab()
+    const d = deps(async () => branch)
+    await requestFork(tab, 'e1/0', d)
+    expect(d.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0', allowLogical: true })
+    expect(d.open).toHaveBeenCalledWith({ logicalId: 'child', cwd: '/p' })
+    expect(tab).toMatchObject({ logicalId: 'source', session: 'S1', draft: 'keep me' })
+    tab.file = '/s/a.jsonl'
+    const pi = deps(async () => forked)
+    await requestFork(tab, 'e1/0', pi)
+    expect(pi.call).toHaveBeenCalledWith('session.fork', { session: 'S1', entry: 'e1/0' })
+    expect(pi.open).toHaveBeenCalledWith({ file: forked.file, cwd: '/p' })
+  })
+
+  test.each(['logicalSessionsV1', 'modelRoutesV1'])('rejects fileless sessions with only %s', async (feature) => {
+    const tab = logicalTab([feature])
+    const d = deps(async () => branch)
+    await requestFork(tab, 'e1/0', d)
+    expect(d.call).not.toHaveBeenCalled()
+  })
+
+  test('lets the daemon resolve the latest Codex user item while busy', async () => {
+    const tab = logicalTab()
+    Object.assign(tab.snapshot!.meta, { busy: true, cwd: '/native' })
+    const d = deps(async () => ({ ...branch, cwd: '/native', turn: 2 }))
+    await requestFork(tab, 'e2/0', d)
+    expect(d.call).toHaveBeenCalledTimes(1)
+    expect(d.open).toHaveBeenCalledWith({ logicalId: 'child', cwd: '/native' })
+  })
+
+  test('never opens an unrelated, ambiguous or stale logical fork', async () => {
+    const tab = logicalTab()
+    Object.assign(tab.snapshot!.meta, { nativeId: 'original', cwd: '/p' })
+    for (const fields of [
+      { parentLogicalId: 'other' }, { logicalId: 'source' }, { logicalId: '' }, { logicalId: ' child' },
+      { file: '/bad' }, { parentFile: '/bad' }, { nativeId: 'original' }, { nativeId: '' }, { nativeId: ' ' },
+      { turn: 0 }, { turn: 1.5 }, { cwd: '' }, { cwd: '/other' },
+    ]) {
+      const d = deps(async () => ({ ...branch, ...fields }))
+      await requestFork(tab, 'e1/0', d)
+      expect(d.call).toHaveBeenCalledTimes(1)
+      expect(d.open).not.toHaveBeenCalled()
+      expect(d.notify).toHaveBeenCalledExactlyOnceWith('warning', 'Fork result unknown; not retried. Check the history list before trying again')
+    }
+    const stale = deps(async () => {
+      tab.logicalId = 'other'
+      return branch
+    })
+    await requestFork(tab, 'e1/0', stale)
+    expect(stale.open).not.toHaveBeenCalled()
+    expect(stale.notify).not.toHaveBeenCalled()
   })
 
   test('a reply for a closed or re-bound tab opens nothing', async () => {
@@ -103,6 +179,7 @@ describe('fork', () => {
       [new MoguError('unavailable', 'disk full', { reason: 'fork_failed' }), 'error', '创建分支失败：读取或写入会话失败 · disk full'],
       [new MoguError('read_only', 'pi-goui'), 'warning', '会话正被其他进程写入，暂时无法分叉 · pi-goui'],
       [new MoguError('unknown_method', 'no'), 'warning', '当前 daemon 不支持分叉，请升级 mogud'],
+      [new MoguError('unavailable', 'lost', { reason: 'delivery_unknown' }), 'error', '分叉结果未知，未自动重试；请先查看历史列表再决定是否重试 · lost'],
       [new MoguError('unknown', 'lost'), 'error', '分叉结果未知，未自动重试；请先查看历史列表再决定是否重试 · lost'],
     ]
     for (const [err, level, text] of cases) {

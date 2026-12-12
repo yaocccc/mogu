@@ -180,6 +180,8 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 		en  string
 		zh  string
 	}{
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: "delivery_unknown"}, "history list", "查看历史列表"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: "unsupported_fork"}, "unavailable", "不支持分叉"},
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkBusyTurn}, "still running", "仍在运行"},
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkIncompleteReply}, "did not finish", "回复未完成"},
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkChanged}, "choose the turn again", "重新选择"},
@@ -225,6 +227,81 @@ func TestForkLocalRefusals(t *testing.T) {
 	}
 }
 
+func TestLogicalForkOpensChild(t *testing.T) {
+	m, d, src := forkFixture(t, false, i18n.English)
+	m.logical, m.routes = true, true
+	src.file, src.logicalID = "", "parent"
+	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
+	src.snapshot.Meta.NativeID = "native-parent"
+	src.snapshot.Meta.SelectedRoute = "next"
+	src.snapshot.Meta.ActiveRoute = "original"
+	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionForked{LogicalID: "child", ParentLogicalID: "parent", NativeID: "native-child", Cwd: "/project", Turn: 2}, nil
+	})
+	child := proto.SessionInfo{Session: "b", LogicalID: "child", ParentLogicalID: "parent", Cwd: "/project"}
+	d.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionOpened{Session: child}, nil
+	})
+	d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) {
+		return proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: child}}, nil
+	})
+	typeText(t, m, "/fork")
+	press(t, m, key(tea.KeyEnter))
+	src.editor.SetValue("keep draft")
+	press(t, m, key(tea.KeyEnter))
+	var fp proto.SessionForkParams
+	expect(t, d, proto.MethodSessionFork, &fp)
+	require.That(t, fp.AllowLogical && fp.Entry == "u2/0" && fp.Session == "a", fp)
+	var op proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &op)
+	require.That(t, op.LogicalID == "child" && op.File == "" && m.cur.logicalID == "child" && m.cur.session == "b", op)
+	require.That(t, !src.forking && src.logicalID == "parent" && src.editor.Value() == "keep draft" && src.meta().SelectedRoute == "next", "changed source")
+}
+
+func TestLogicalForkMouseRequiresNegotiation(t *testing.T) {
+	m, d, src := forkFixture(t, false, i18n.English)
+	src.file, src.logicalID = "", "parent"
+	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
+	m.logical, m.routes = true, false
+	drain(t, m, m.requestFork(src, "u1/0"))
+	noRequest(t, d)
+	m.toast = toast{} // Clear the refusal covering the first message.
+	m.routes = true
+	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "delivery_unknown"}
+	})
+	x, y := userHeader(t, m, "first question")
+	m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
+	_, rect, ok := m.forkTarget(x, y+1)
+	require.That(t, ok, "missing logical fork button")
+	drain(t, m, m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft}))
+	var fp proto.SessionForkParams
+	expect(t, d, proto.MethodSessionFork, &fp)
+	require.That(t, fp.AllowLogical && fp.Entry == "u1/0" && m.cur == src && !src.forking && strings.Contains(m.toast.text, "history list"), fp)
+	noRequest(t, d)
+}
+
+func TestLogicalForkRejectsUnexpectedTarget(t *testing.T) {
+	m, d, src := forkFixture(t, false, i18n.English)
+	m.logical, m.routes = true, true
+	src.file, src.logicalID = "", "parent"
+	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
+	r := request{tab: src.id, logicalID: "parent", session: src.session}
+	for _, v := range []proto.SessionForked{
+		{LogicalID: "other", ParentLogicalID: "wrong", NativeID: "x", Turn: 1, Cwd: "/project"},
+		{LogicalID: "parent", ParentLogicalID: "parent", NativeID: "x", Turn: 1, Cwd: "/project"},
+		{File: "/wrong.jsonl"},
+	} {
+		src.forking = true
+		drain(t, m, m.forkReady(r, v))
+		require.That(t, !src.forking && m.cur == src && strings.Contains(m.toast.text, "history list"), v)
+	}
+	src.forking, src.logicalID = true, "rebound"
+	drain(t, m, m.forkReady(r, proto.SessionForked{LogicalID: "child", ParentLogicalID: "parent", NativeID: "x", Turn: 1, Cwd: "/project"}))
+	require.That(t, m.cur == src && !src.forking, "opened a stale fork")
+	noRequest(t, d)
+}
+
 func TestForkCommandListsTurns(t *testing.T) {
 	m, d, src := forkFixture(t, false, i18n.Chinese)
 	typeText(t, m, "/fork")
@@ -241,7 +318,7 @@ func TestForkCommandListsTurns(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var fp proto.SessionForkParams
 	expect(t, d, proto.MethodSessionFork, &fp)
-	require.That(t, fp.Entry == "u2/0", fp)
+	require.That(t, !fp.AllowLogical && fp.Entry == "u2/0", fp)
 	expect(t, d, proto.MethodSessionOpen, nil)
 	if m.cur.file != "/sessions/f2.jsonl" || src.forking {
 		t.Fatal(m.cur.file)

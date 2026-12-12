@@ -197,10 +197,11 @@ be reached.
   row opens that task's conversation read-only (updated live, with a brief
   page when it cannot be read); tool cards inside it open nested pages, and
   Back or Esc returns.
-- **Fork**: on a compatible file session from the first Pi instance, "Fork from here" on your messages and `/fork` copy the
-  conversation up to that turn's reply into a new session, which is then
-  viewed (listed under its source); the source session and its draft are
-  untouched.
+- **Fork**: use "Fork from here" on your messages or `/fork` to open a new
+  session under its source, leaving the original and its draft untouched.
+  A compatible file session from the first Pi instance includes the selected
+  reply. Codex keeps the entire selected completed turn and requires native
+  `thread/fork` support with `lastTurnId`.
 - **Dashboard** on New session and sessions without messages: activity
   heatmap, today, worktree, models and
   tokens over 7 days, project and weekly activity, plan usage, shortcuts;
@@ -322,7 +323,7 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 ### 阅读与设置
 
 - 空白会话显示 Dashboard。项目支持添加、置顶、改名和删除。侧栏有 Todo 和可用的套餐额度。侧栏和详情面板可以拖动调整宽度，双击边缘恢复。
-- 对话支持流式 Markdown、代码高亮、图片、工具分组、Codex 协作状态与每轮统计。向上滚动会自动加载更早的历史。工具卡片可打开详情，Worker 任务可查看只读子会话。兼容的首个 Pi 实例文件会话可用 `/fork` 从某轮分叉。
+- 对话支持流式 Markdown、代码高亮、图片、工具分组、Codex 协作状态与每轮统计。向上滚动会自动加载更早的历史。工具卡片可打开详情，Worker 任务可查看只读子会话。用 `/fork` 或「从此轮分叉」在新标签打开分支，原会话和草稿保持不变。首个 Pi 实例的兼容文件会话保留到所选回复结束；Codex 保留所选的完整已完成轮次，需要原生 `thread/fork` 支持 `lastTurnId`。
 - 对话框和问卷显示在会话末尾，可暂时切换会话并保留输入，断线期间禁用。多个客户端先答先得。
 - `/setting` 修改语言、侧栏、内容宽度、思考过程、主题、Dashboard 和连接，修改立即保存。`/width 760|900|1200` 调整正文宽度，默认 900px。`/thoughts [on|off]` 控制思考内容的显示，`/thinking` 调整模型思考档位。
 - 切换语言只影响界面。消息、工具输出、路径和命令保留原文。

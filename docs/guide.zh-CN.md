@@ -302,9 +302,14 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 
 ### 从此轮分叉
 
-分叉需要首个 Pi 实例上的兼容会话文件。若要换后端继续任务，请看[跨实例发送](#选择后端)。
+分叉沿用原会话的后端，不受下一轮所选模型影响。若要换后端继续任务，请看[跨实例发送](#选择后端)。
 
-在已保存的会话中，鼠标悬停在自己的某条消息上，点击其标题处的 `[从此轮fork]`（短气泡显示在其左侧空白处，否则覆盖在顶边右端）。也可以用 `/fork` 列出本会话的各轮（最新在前，`第 N 轮 · <消息>`，详情为回复），按 `Enter` 选择；键位 `app.session.fork` 打开同一列表，默认未绑定。无需确认：daemon 把对话复制到该轮回复结束为止（不含你的下一条消息），写入同目录的新会话文件，命名为 `[n]<原名>`。分叉在新标签中冷打开并获得焦点，输入框为空；历史列表中显示在原会话之下。原标签及其运行中的任务、滚动位置和草稿保持不变。
+在已保存的会话中，鼠标悬停在自己的某条消息上，点击其标题处的 `[从此轮fork]`（短气泡显示在其左侧空白处，否则覆盖在顶边右端）。也可以用 `/fork` 列出本会话的各轮（最新在前，`第 N 轮 · <消息>`，详情为回复），按 `Enter` 选择；键位 `app.session.fork` 打开同一列表，默认未绑定。选择后无需确认。
+
+- **Pi** 需要首个 Pi 实例上的兼容会话文件。daemon 把对话复制到该轮回复结束为止（不含你的下一条消息），写入同目录的新会话文件，命名为 `[n]<原名>`。
+- **Codex** 保留到所选原生轮次结束，包括该轮的工具调用及追加输入。请选择已完成的轮次。Codex 版本须支持 `thread/fork` 的 `lastTurnId` 参数；不支持混合历史或归属无法核实的会话。
+
+分叉在新标签中冷打开并获得焦点，输入框为空；历史列表中显示在原会话之下。原标签及其运行中的任务、滚动位置和草稿保持不变。
 
 以下情况不显示按钮：打开了弹窗、表单或项目选择器，侧栏有焦点，正在创建分叉，草稿与 Dashboard，终端低于 8 行或过窄，检查器占满全屏，以及被 toast、模型面板、侧栏浮窗或检查器遮住的位置。以下情况会拒绝分叉并说明原因：该轮仍在运行、回复未完成、对话期间发生变化（请重选）、消息不在当前对话中、会话正被其他进程写入、daemon 版本过旧不支持分叉。若创建分叉时连接断开，结果未知且不会自动重试，请查看历史列表。
 
@@ -463,7 +468,7 @@ TUI 只在明确未写入时才自动把输入放回编辑框。回执为 `unkno
 | 路由输入与恢复（需协商） | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge`，另见[排队输入预览](protocol.zh-CN.md#路由提交) |
 | 历史分页与延迟加载 | `session.history`、`session.itemChunk`。在 `session.subscribe` 中指定字节预算，可加 `lazyToolDetails`，展开工具时再读取原文。见[历史分页](protocol.zh-CN.md#3-订阅并跟随) |
 | 会话句柄 | `session.new`、`session.open`、`session.close`、`session.subscribe`、`session.unsubscribe` |
-| 会话操作 | `session.prompt`、`session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.setModel`、`session.thinkingLevels`、`session.setThinking`、`session.commands`、`session.dialog`、`session.workerTranscript`、`session.fork` |
+| 会话操作 | `session.prompt`、`session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.setModel`、`session.thinkingLevels`、`session.setThinking`、`session.commands`、`session.dialog`、`session.workerTranscript`、[`session.fork`（Pi 和 Codex）](#从此轮分叉) |
 
 协商 routes 后，TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在运行的操作 ID（若能唯一确定）。强制 `session.close` 也可指定代次。若不再匹配，不停止任何内容；TUI 仅提示，不重试，也不改动队列或草稿。
 

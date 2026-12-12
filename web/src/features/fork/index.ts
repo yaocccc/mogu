@@ -1,8 +1,8 @@
 import { registerBuiltin, registerMessageAction } from '@/ext'
-import { activeTab, tabMeta } from '@/stores/sessions'
+import { activeTab } from '@/stores/sessions'
 import { openLayer, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { cannotFork, forkChoices, forking, requestFork } from './fork'
+import { cannotFork, forkChoices, forking, hasForkSource, requestFork } from './fork'
 import ForkPicker from './ForkPicker.vue'
 
 /**
@@ -17,7 +17,7 @@ export function install(): void {
     icon: 'fork',
     order: 50,
     // Saved sessions only; not in read-only recordings or while forking.
-    when: (ctx) => !ctx.readonly && !!ctx.tab && !!ctx.session && !!(ctx.tab.file || tabMeta(ctx.tab)?.file) && !forking[ctx.tab.id],
+    when: (ctx) => !ctx.readonly && !!ctx.tab && !!ctx.session && !ctx.item.segmentId && hasForkSource(ctx.tab) && !forking[ctx.tab.id],
     run: (ctx) => {
       if (ctx.tab) void requestFork(ctx.tab, ctx.item.id)
     },

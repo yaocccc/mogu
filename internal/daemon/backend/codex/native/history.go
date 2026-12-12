@@ -20,12 +20,14 @@ type Thread struct {
 	rows         []entry
 	positions    map[string]int
 	turns        map[string]turnEvidence
-	last         string
+	order        []string
 }
 type turnEvidence struct {
-	status driver.TurnOutcome
-	input  string
-	empty  bool
+	status  driver.TurnOutcome
+	input   string
+	empty   bool
+	errored bool
+	end     int // exclusive row boundary, including synthetic outcome
 }
 type entry struct {
 	record      driver.Record
@@ -133,7 +135,6 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 				return nil, err
 			}
 		}
-		h.turns[turn.ID], h.last = evidence, turn.ID
 		if turn.Status == "failed" || turn.Status == "interrupted" || turn.Error != nil {
 			msg := turn.Status
 			detail := msg
@@ -148,6 +149,9 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 				return nil, err
 			}
 		}
+		evidence.end, evidence.errored = len(h.rows), turn.Error != nil
+		h.turns[turn.ID] = evidence
+		h.order = append(h.order, turn.ID)
 	}
 	return h, nil
 }
@@ -164,9 +168,14 @@ func (h *Thread) FirstUser(turn string) (string, error) {
 	return v.input, nil
 }
 func (h *Thread) Outcome(turn string) driver.TurnOutcome { return h.turns[turn].status }
-func (h *Thread) LastTurn() string                       { return h.last }
-func (h *Thread) Branch() string                         { return h.branch }
-func (h *Thread) RootFingerprint() string                { return h.root }
+func (h *Thread) LastTurn() string {
+	if len(h.order) == 0 {
+		return ""
+	}
+	return h.order[len(h.order)-1]
+}
+func (h *Thread) Branch() string          { return h.branch }
+func (h *Thread) RootFingerprint() string { return h.root }
 func (h *Thread) add(raw json.RawMessage, id string, v session.Item, role, text string, compact bool) error {
 	if _, ok := h.positions[id]; ok {
 		return driver.ErrHistory

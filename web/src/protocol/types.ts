@@ -621,9 +621,12 @@ export interface WorkerTranscript {
 
 export interface SessionForkParams extends SessionHandle {
   entry: string
+  allowLogical?: boolean
 }
 
 export interface SessionForked {
+  logicalId?: string
+  parentLogicalId?: string
   file: string
   nativeId: string
   name: string
