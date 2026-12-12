@@ -7,6 +7,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendPendingRPCReclamation(t *testing.T) {
@@ -39,18 +41,12 @@ func TestMultiBackendPendingRPCReclamation(t *testing.T) {
 	c.mu.Lock()
 	n := len(c.pending)
 	c.mu.Unlock()
-	if n != maxPending {
-		t.Fatal(n)
-	}
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, n == maxPending, n)
+	require.NoError(t, c.Close())
 	for range maxPending {
 		select {
 		case r := <-done:
-			if !r.written || !errors.Is(r.err, ErrUnknown) {
-				t.Fatal(r)
-			}
+			require.That(t, r.written && errors.Is(r.err, ErrUnknown), r)
 		case <-deadline.C:
 			t.Fatal("pending RPC leaked after writer closed")
 		}
@@ -58,8 +54,6 @@ func TestMultiBackendPendingRPCReclamation(t *testing.T) {
 	c.mu.Lock()
 	n = len(c.pending)
 	c.mu.Unlock()
-	if n != 0 || !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		t.Fatal("process or pending entry survived close", pid, n)
-	}
+	require.That(t, n == 0 && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH), "process or pending entry survived close", pid, n)
 	t.Logf("native pending %d→0; overflow not written; child reaped", maxPending)
 }

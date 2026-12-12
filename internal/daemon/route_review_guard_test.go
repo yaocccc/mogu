@@ -9,6 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type reviewIdleDriver struct {
@@ -40,16 +41,12 @@ func reviewGuardHandle(t *testing.T) (*handle, *reviewIdleDriver) {
 	t.Helper()
 	d := &reviewIdleDriver{drivertest.New(drivertest.Config{}), make(chan struct{}), make(chan struct{})}
 	r, e := driver.NewRegistry(driver.Instance{ID: "local", Kind: "fake", Driver: d, Health: driver.Ready})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	h := newHandle(&Server{ctx: t.Context()}, "", t.TempDir())
 	h.phase = proto.PhaseLive
 	h.routes.epoch = 1
 	h.routes.writer, e = h.routes.controller.Open(t.Context(), r, "local", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	w := h.routes.writer
 	t.Cleanup(func() { _ = w.Close() })
 	return h, d
@@ -74,9 +71,7 @@ func TestIdleProbeObservesActivityGeneration(t *testing.T) {
 	h.routes.activity++ // native activity, same writer/epoch and no subscription change
 	close(d.release)
 	reviewGuardPost(t, h)
-	if h.checking || h.routes.closing != nil || h.routes.releasing != nil {
-		t.Fatal("reclaimed after stale idle answer")
-	}
+	require.That(t, !h.checking && h.routes.closing == nil && h.routes.releasing == nil, "reclaimed after stale idle answer")
 	h.ops.Wait()
 }
 func TestAbortRechecksFrozenTurn(t *testing.T) {

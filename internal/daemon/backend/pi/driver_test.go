@@ -15,6 +15,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type fixture struct {
@@ -26,9 +27,7 @@ type fixture struct {
 func write(t *testing.T, path string, lines ...any) {
 	t.Helper()
 	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, v := range lines {
 		if err = json.NewEncoder(f).Encode(v); err != nil {
 			t.Fatal(err)
@@ -49,27 +48,19 @@ func setup(t *testing.T) *fixture {
 	cwd := filepath.Join(root, "project")
 	path := filepath.Join(agent, "sessions", "project", "seed.jsonl")
 	for _, dir := range []string{cwd, filepath.Dir(path)} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(dir, 0700))
 	}
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	t.Setenv("MOGU_TEST_DIR", root)
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	bin, err := filepath.Abs("../../../../tests/fake_rpc.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	write(t, path, hdr("seed-id", cwd), rec("a", "", "native seed"))
 	d, err := New(Config{Bin: bin, AgentDir: agent})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	p, err := d.Discover(t.Context(), "")
-	if err != nil || len(p.Entries) != 1 {
-		t.Fatalf("seed discovery: %+v, %v", p, err)
-	}
+	require.Thatf(t, err == nil && len(p.Entries) == 1, "seed discovery: %+v, %v", p, err)
 	return &fixture{root, cwd, path, d, p.Entries[0].Key}
 }
 func TestMultiBackendPiContract(t *testing.T) {
@@ -92,21 +83,15 @@ func TestMultiBackendPiFixedBoundary(t *testing.T) {
 	}
 	span := driver.Span{After: "a", Through: "b"}
 	sealed, err := f.d.ReadHistory(ctx, f.k, span)
-	if err != nil || len(sealed.Records) != 1 || sealed.Records[0].Text != "two" {
-		t.Fatal(sealed, err)
-	}
+	require.That(t, err == nil && len(sealed.Records) == 1 && sealed.Records[0].Text == "two", sealed, err)
 	lines = append(lines, rec("d", "c", "unrelated"))
 	write(t, f.file, lines...)
 	same, err := f.d.ReadHistory(ctx, f.k, span)
-	if err != nil || same.Fingerprint != sealed.Fingerprint {
-		t.Fatal("sealed branch drifted", err)
-	}
+	require.That(t, err == nil && same.Fingerprint == sealed.Fingerprint, "sealed branch drifted", err)
 	lines[1] = rec("a", "", "edited ancestor")
 	write(t, f.file, lines...)
 	changed, err := f.d.ReadHistory(ctx, f.k, span)
-	if err != nil || changed.Fingerprint == sealed.Fingerprint {
-		t.Fatal("ancestor edit undetected", err)
-	}
+	require.That(t, err == nil && changed.Fingerprint != sealed.Fingerprint, "ancestor edit undetected", err)
 	for _, n := range []any{rec("e", "missing", "gap"), rec("e", "e", "loop"), rec("b", "c", "duplicate")} {
 		write(t, f.file, append(lines, n)...)
 		if _, err := f.d.ReadHistory(ctx, f.k, driver.Span{}); !errors.Is(err, driver.ErrHistory) {
@@ -124,9 +109,7 @@ func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
 		}
 		return err
 	}
-	if err := os.Rename(f.file, f.file+".old"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(f.file, f.file+".old"))
 	write(t, f.file, hdr("seed-id", f.cwd), rec("a", "", "replacement"))
 	if err := open(f.k); !errors.Is(err, driver.ErrHistory) {
 		t.Fatal("replaced inode accepted", err)
@@ -136,12 +119,8 @@ func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
 	if _, err := f.d.ReadHistory(ctx, bad, driver.Span{}); !errors.Is(err, driver.ErrHistory) {
 		t.Fatal(err)
 	}
-	if err := os.Remove(f.file); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(f.file+".old", f.file); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(f.file))
+	require.NoError(t, os.Symlink(f.file+".old", f.file))
 	if err := open(f.k); !errors.Is(err, driver.ErrHistory) {
 		t.Fatal("symlink accepted", err)
 	}
@@ -155,9 +134,7 @@ func TestMultiBackendPiLeaseAndUnacknowledgedSend(t *testing.T) {
 	defer cancel()
 	req := driver.OpenRequest{Resume: &f.k, CWD: f.cwd, Epoch: 7}
 	b, err := f.d.Open(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
 	if other, err := f.d.Open(ctx, req); !errors.Is(err, driver.ErrBusy) {
 		if other != nil {
@@ -179,16 +156,12 @@ func TestMultiBackendPiLeaseAndUnacknowledgedSend(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		case e, ok := <-b.Events():
-			if !ok || e.Source != b.Source() || e.Seq <= seq {
-				t.Fatal("bad event", e)
-			}
+			require.That(t, ok && e.Source == b.Source() && e.Seq > seq, "bad event", e)
 			seq = e.Seq
 			if e.Kind != driver.ApprovalRequested {
 				continue
 			}
-			if e.ItemID == "" {
-				t.Fatal("approval lost native id")
-			}
+			require.That(t, e.ItemID != "", "approval lost native id")
 			stop()
 		}
 		break
@@ -197,67 +170,43 @@ func TestMultiBackendPiLeaseAndUnacknowledgedSend(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	case out := <-ch:
-		if out.r.State != driver.Unknown || !errors.Is(out.e, driver.ErrDeliveryUnknown) {
-			t.Fatal("ambiguous send classified", out)
-		}
+		require.That(t, out.r.State == driver.Unknown && errors.Is(out.e, driver.ErrDeliveryUnknown), "ambiguous send classified", out)
 	}
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, b.Close())
 	raw, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	n := 0
 	for _, line := range strings.Split(string(raw), "\n") {
 		if strings.Contains(line, `"kind": "command"`) && strings.Contains(line, `"message": "/ask"`) {
 			n++
 		}
 	}
-	if n != 1 {
-		t.Fatalf("prompt count %d", n)
-	}
+	require.Thatf(t, n == 1, "prompt count %d", n)
 }
 func TestMultiBackendPiColdModelsAndGuardedSend(t *testing.T) {
 	f := setup(t)
 	write(t, filepath.Join(f.d.cfg.AgentDir, "models-store.json"), map[string]any{"local": map[string]any{"models": []any{map[string]string{"id": "same", "name": "Local hint"}}}})
 	other := filepath.Join(f.root, "outside")
-	if err := os.Mkdir(other, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(other, 0700))
 	write(t, filepath.Join(other, "settings.json"), map[string]string{"defaultProvider": "outside", "defaultModel": "untrusted"})
-	if err := os.Symlink(other, filepath.Join(f.cwd, ".pi")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(other, filepath.Join(f.cwd, ".pi")))
 	models, err := f.d.Models(t.Context(), f.cwd)
-	if err != nil || len(models) != 1 || models[0].Provider != "local" {
-		t.Fatal(models, err)
-	}
+	require.That(t, err == nil && len(models) == 1 && models[0].Provider == "local", models, err)
 	cfg := ReadPreviewConfig(f.d.cfg.AgentDir, f.cwd)
-	if cfg.defaultProvider != "" {
-		t.Fatal("preview followed project symlink")
-	}
+	require.That(t, cfg.defaultProvider == "", "preview followed project symlink")
 	if _, err := os.Stat(filepath.Join(f.root, "wire.jsonl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("preview spawned Pi", err)
 	}
 	req := driver.OpenRequest{Resume: &f.k, CWD: f.cwd, Epoch: 2}
 	b, err := f.d.Open(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
-	if err := os.Rename(f.file, f.file+".old"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(f.file, f.file+".old"))
 	write(t, f.file, hdr("seed-id", f.cwd), rec("a", "", "replacement"))
 	r, err := b.Send(t.Context(), driver.Input{OperationID: "never", Text: "do not send"})
-	if !errors.Is(err, driver.ErrHistory) || r.State != driver.NotWritten {
-		t.Fatal(r, err)
-	}
+	require.That(t, errors.Is(err, driver.ErrHistory) && r.State == driver.NotWritten, r, err)
 	raw, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
-	if err != nil || strings.Contains(string(raw), "do not send") {
-		t.Fatal("guarded send reached Pi", err)
-	}
+	require.That(t, err == nil && !strings.Contains(string(raw), "do not send"), "guarded send reached Pi", err)
 }
 
 func TestMultiBackendPiMetadataOnlyPagination(t *testing.T) {
@@ -265,27 +214,19 @@ func TestMultiBackendPiMetadataOnlyPagination(t *testing.T) {
 	for i := range pageSize + 1 {
 		file := filepath.Join(filepath.Dir(f.file), fmt.Sprintf("%03d.jsonl", i))
 		h, err := json.Marshal(hdr(fmt.Sprintf("id-%03d", i), f.cwd))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if err = os.WriteFile(file, append(h, []byte("\nnot JSON, must not parse during discovery\n")...), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ctx := t.Context()
 	p, err := f.d.Discover(ctx, "")
-	if err != nil || p.Next == "" || len(p.Entries) != pageSize {
-		t.Fatal(len(p.Entries), p.Next, err)
-	}
+	require.That(t, err == nil && p.Next != "" && len(p.Entries) == pageSize, len(p.Entries), p.Next, err)
 	q, err := f.d.Discover(ctx, p.Next)
-	if err != nil || len(q.Entries) != 2 || q.Next != "" {
-		t.Fatal(len(q.Entries), q.Next, err)
-	}
+	require.That(t, err == nil && len(q.Entries) == 2 && q.Next == "", len(q.Entries), q.Next, err)
 	seen := map[driver.NativeKey]bool{}
 	for _, e := range append(p.Entries, q.Entries...) {
-		if seen[e.Key] {
-			t.Fatal("duplicate", e.Key)
-		}
+		require.That(t, !seen[e.Key], "duplicate", e.Key)
 		seen[e.Key] = true
 	}
 	if _, err := f.d.Discover(ctx, "gone.jsonl"); err == nil {

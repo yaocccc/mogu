@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func discoveredCodex(t *testing.T, e edgeFixture) proto.SessionMeta {
@@ -26,9 +27,7 @@ func discoveredCodex(t *testing.T, e edgeFixture) proto.SessionMeta {
 	var opened proto.SessionOpened
 	e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: list.Sessions[0].LogicalID}, &opened)
 	snap := e.w.snapshot(opened.Session.Session)
-	if len(snap.Items) != 1 || snap.Items[0].Text != "CLI input" {
-		t.Fatal(snap.Items)
-	}
+	require.That(t, len(snap.Items) == 1 && snap.Items[0].Text == "CLI input", snap.Items)
 	m := snap.Meta
 	if m.Phase != proto.PhaseCold || m.ReadOnly || m.SelectedRoute != "" {
 		t.Fatal(m)
@@ -49,15 +48,11 @@ func TestAcceptedIndexWriteFence(t *testing.T) {
 	v := proto.SubmitParams{Session: m.Session, ExpectedSelectionVersion: &m.SelectionVersion, Intent: "next", Text: "once", RouteID: e.cx, OperationID: "write-failure"}
 	for _, method := range []string{proto.MethodSessionSubmit, proto.MethodSessionResumePending, proto.MethodSessionSubmit} {
 		er := e.w.wait(e.w.send(method, v), nil)
-		if er == nil || er.Code != proto.CodeUnavailable || er.Reason != "reconciliation_required" {
-			t.Fatal(method, er)
-		}
+		require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", method, er)
 		v.OperationID = "new"
 	}
 	e.await(t, "write-failure", "completed")
-	if e.cxCount(t, "turn/start") != 1 {
-		t.Fatal("unexpected send")
-	}
+	require.That(t, e.cxCount(t, "turn/start") == 1, "unexpected send")
 }
 func TestReconcileCodexRestart(t *testing.T) {
 	for _, mode := range []string{"completed", "missing", "ack_first", "lease_held", "lease_held_submit"} {
@@ -77,9 +72,7 @@ func TestReconcileCodexRestart(t *testing.T) {
 			}
 			e.stop()
 			b, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var row map[string]any
 			if err = json.Unmarshal(b, &row); err != nil {
 				t.Fatal(err)
@@ -103,42 +96,28 @@ func TestReconcileCodexRestart(t *testing.T) {
 			h := o.Session.Session
 			op := e.op("tail")
 			if release != nil {
-				if op.State != "accepted" || op.Reason != "terminal_unknown" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 				release()
 				if mode == "lease_held_submit" {
 					checkReconcileBlocked(t, e, h, m.SelectionVersion)
 				} else {
 					er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
-					if er == nil || er.Reason != "reconciliation_required" {
-						t.Fatal(er)
-					}
+					require.That(t, er != nil && er.Reason == "reconciliation_required", er)
 				}
 				e.await(t, "tail", "completed")
 			}
 			if mode == "missing" {
-				if op.State != "accepted" || op.Reason != "terminal_unknown" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 				er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
-				if er == nil || er.Reason != "reconciliation_required" {
-					t.Fatal(er)
-				}
+				require.That(t, er != nil && er.Reason == "reconciliation_required", er)
 				checkReconcileBlocked(t, e, h, m.SelectionVersion)
 				ackAndWaitForWritable(t, e, h)
 			}
-			if mode == "completed" && op.State != "completed" || mode == "ack_first" && op.State != "acknowledged" {
-				t.Fatal(op)
-			}
-			if e.cxCount(t, "turn/start") != 1 {
-				t.Fatal("reconciliation sent input")
-			}
+			require.That(t, (mode != "completed" || op.State == "completed") && (mode != "ack_first" || op.State == "acknowledged"), op)
+			require.That(t, e.cxCount(t, "turn/start") == 1, "reconciliation sent input")
 			e.submit(h, e.cx, "fresh", "after", m.SelectionVersion, "accepted")
 			e.await(t, "fresh", "completed")
-			if e.cxCount(t, "turn/start") != 2 {
-				t.Fatal("unexpected native dispatch count")
-			}
+			require.That(t, e.cxCount(t, "turn/start") == 2, "unexpected native dispatch count")
 		})
 	}
 }

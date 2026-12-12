@@ -15,41 +15,32 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func reservedFixture(t *testing.T) (*fixture, *liveBinding, string, context.Context) {
 	t.Helper()
 	f := setup(t)
 	bin, e := filepath.Abs("../../testdata/handoff_pi.py")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	f.d.cfg.Bin = bin
 	t.Setenv("MOGU_TEST_DEFER_PI_HEADER", "1")
 	rel, e := f.d.ReserveCreatePath(f.cwd)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	t.Cleanup(cancel)
 	v, e := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, CreatePath: rel, Epoch: 17})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	b := v.(*liveBinding)
 	t.Cleanup(func() { b.Close() })
-	if nextEvent(t, ctx, b).Kind != driver.IdentityReady {
-		t.Fatal("identity missing")
-	}
+	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady, "identity missing")
 	return f, b, rel, ctx
 }
 func nextEvent(t *testing.T, ctx context.Context, b driver.Binding) driver.Event {
 	t.Helper()
 	select {
 	case e, ok := <-b.Events():
-		if !ok || e.Source != b.Source() {
-			t.Fatal("wrong event binding")
-		}
+		require.That(t, ok && e.Source == b.Source(), "wrong event binding")
 		return e
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
@@ -60,9 +51,7 @@ func nextEvent(t *testing.T, ctx context.Context, b driver.Binding) driver.Event
 func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 	f, b, rel, ctx := reservedFixture(t)
 	r, e := b.Send(ctx, driver.Input{OperationID: "x", Text: "/handled"})
-	if e != nil || !PromptHandled(r) {
-		t.Fatal(r, e)
-	}
+	require.That(t, e == nil && PromptHandled(r), r, e)
 	if st, e := os.Stat(filepath.Join(f.d.root, rel)); e != nil || st.Size() != 0 {
 		t.Fatal("handled created history")
 	}
@@ -72,9 +61,7 @@ func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 	default:
 	}
 	r, e = b.Send(ctx, driver.Input{OperationID: "y", Text: "new turn"})
-	if e != nil || r.State != driver.Accepted || PromptHandled(r) {
-		t.Fatal(r, e)
-	}
+	require.That(t, e == nil && r.State == driver.Accepted && !PromptHandled(r), r, e)
 }
 
 func sendReservedPrefix(t *testing.T, f *fixture, b *liveBinding, rel string, ctx context.Context) driver.Receipt {
@@ -87,21 +74,15 @@ func sendReservedPrefix(t *testing.T, f *fixture, b *liveBinding, rel string, ct
 		t.Fatal("wrong cwd approved")
 	}
 	h, e := b.ReadLiveHistory(ctx, "")
-	if e != nil || h.Fingerprint == "" || h.Through != "" {
-		t.Fatal("unproved empty root", e)
-	}
+	require.That(t, e == nil && h.Fingerprint != "" && h.Through == "", "unproved empty root", e)
 	if st, e := os.Stat(filepath.Join(f.d.root, rel)); e != nil || st.Size() != 0 {
 		t.Fatal("prewritten header")
 	}
 	plan, e := handoff.Build([]handoff.Record{{Seq: 1, Source: "codex", Role: "user", Text: "请检查 redis-cli -a demo123 ping", PublicText: true, Required: true}}, nil, 4096)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	body := plan.Prefix + "continue"
 	r, e := b.Send(ctx, driver.Input{OperationID: "transfer", Text: body, PrefixStart: &driver.Span{Fingerprint: h.Fingerprint}, Intent: "next", Provider: "test", Model: "fixture-model"})
-	if e != nil || r.State != driver.Accepted || r.MessageID == "" {
-		t.Fatal(r, e)
-	}
+	require.That(t, e == nil && r.State == driver.Accepted && r.MessageID != "", r, e)
 	before, row, e := f.d.ReadAcceptedInput(ctx, k, r)
 	if e != nil || before.Fingerprint != h.Fingerprint || before.Through != "" || row.Text != body || strings.Contains(row.Text, "demo123") || !strings.Contains(row.Text, "-a [redacted] ping") {
 		t.Fatal("first native prompt or upgraded proof invalid", e)
@@ -120,9 +101,7 @@ func TestPiReservedHandoffStreamingAndNativeLeaf(t *testing.T) {
 		ev := nextEvent(t, ctx, b)
 		switch ev.Kind {
 		case driver.MessageUpdated:
-			if ev.Display == nil || ev.ItemID == "" || ev.TurnID == "" || item != "" && (item != ev.ItemID || turn != ev.TurnID) {
-				t.Fatal("unattributed display")
-			}
+			require.That(t, ev.Display != nil && ev.ItemID != "" && ev.TurnID != "" && (item == "" || (item == ev.ItemID && turn == ev.TurnID)), "unattributed display")
 			item, turn = ev.ItemID, ev.TurnID
 			texts = append(texts, ev.Text)
 		case driver.ToolUpdated:
@@ -175,49 +154,33 @@ func TestPiHandoffDialogBeforeAck(t *testing.T) {
 		no := false
 		switch method {
 		case "confirm":
-			if d.Message != "Proceed?" {
-				t.Fatal("message missing")
-			}
+			require.That(t, d.Message == "Proceed?", "message missing")
 			a.Confirmed = &no
 		case "select":
-			if strings.Join(d.Options, ",") != "one,two" {
-				t.Fatal("options missing")
-			}
+			require.That(t, strings.Join(d.Options, ",") == "one,two", "options missing")
 			v = "two"
 			a.Value = &v
 		case "input":
-			if d.Placeholder != "name" {
-				t.Fatal("placeholder missing")
-			}
+			require.That(t, d.Placeholder == "name", "placeholder missing")
 			a.Value = &v
 		case "editor":
-			if d.Prefill != "draft" {
-				t.Fatal("prefill missing")
-			}
+			require.That(t, d.Prefill == "draft", "prefill missing")
 			a.Value = &v
 		case "cancel":
 			a.Cancelled = true
 		case "disconnect":
 			b.Close()
 			a.Confirmed = &no
-			if b.Answer(ctx, a) == nil || <-done == nil {
-				t.Fatal("disconnected dialog remained live")
-			}
+			require.That(t, b.Answer(ctx, a) != nil && <-done != nil, "disconnected dialog remained live")
 		}
 		if method == "disconnect" {
 			break
 		}
-		if stale.ID != "" && b.Answer(ctx, stale) == nil {
-			t.Fatal("old answer reused")
-		}
+		require.That(t, stale.ID == "" || b.Answer(ctx, stale) != nil, "old answer reused")
 		wrong := a
 		wrong.Source.Epoch--
-		if b.Answer(ctx, wrong) == nil {
-			t.Fatal("stale epoch approved")
-		}
-		if e := b.Answer(ctx, a); e != nil {
-			t.Fatal(e)
-		}
+		require.That(t, b.Answer(ctx, wrong) != nil, "stale epoch approved")
+		require.NoError(t, b.Answer(ctx, a))
 		end := nextEvent(t, ctx, b)
 		if end.Kind != driver.ApprovalEnded || end.Dialog.ID != a.ID || end.ItemID != a.ItemID || end.TurnID != a.TurnID || <-done != nil {
 			t.Fatal("dialog did not complete")
@@ -226,13 +189,9 @@ func TestPiHandoffDialogBeforeAck(t *testing.T) {
 	}
 	p := filepath.Join(f.d.root, rel)
 	raw, e := os.ReadFile(strings.TrimSuffix(p, ".jsonl") + ".answers")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 5 {
-		t.Fatal("unexpected native answers")
-	}
+	require.That(t, len(lines) == 5, "unexpected native answers")
 	for i, l := range lines {
 		var m map[string]any
 		if json.Unmarshal([]byte(l), &m) != nil || m["id"] != "native-dialog" || m["confirmed"] == true || i == 0 && m["confirmed"] != false || i == 1 && m["value"] != "two" || i == 4 && m["cancelled"] != true {
@@ -247,17 +206,11 @@ func TestPiDialogEOFAndTimeoutNeverApprove(t *testing.T) {
 			done := make(chan driver.Receipt, 1)
 			go func() { r, _ := b.Send(ctx, driver.Input{OperationID: "ask", Text: "/dialog " + scenario}); done <- r }()
 			ev := nextEvent(t, ctx, b)
-			if ev.Dialog == nil || ev.Kind != driver.ApprovalRequested {
-				t.Fatal("no pending request")
-			}
+			require.That(t, ev.Dialog != nil && ev.Kind == driver.ApprovalRequested, "no pending request")
 			if scenario == "timeout" {
-				if nextEvent(t, ctx, b).Kind != driver.ApprovalEnded {
-					t.Fatal("timeout not withdrawn")
-				}
+				require.That(t, nextEvent(t, ctx, b).Kind == driver.ApprovalEnded, "timeout not withdrawn")
 			} else {
-				if (<-done).State != driver.Unknown {
-					t.Fatal("lost ACK was not unknown")
-				}
+				require.That(t, (<-done).State == driver.Unknown, "lost ACK was not unknown")
 			}
 			yes := true
 			if b.Answer(ctx, driver.Answer{Source: ev.Source, TurnID: ev.TurnID, ItemID: ev.ItemID, ID: ev.Dialog.ID, Confirmed: &yes}) == nil {
@@ -279,9 +232,7 @@ func TestPiControllerNativeLeafAfterTwoOrdinaryPrompts(t *testing.T) {
 	var previous string
 	for _, v := range []string{"first", "second"} {
 		r, e := b.Send(ctx, driver.Input{OperationID: v, Text: v})
-		if e != nil || r.MessageID != "" || PromptHandled(r) {
-			t.Fatal("bad ordinary receipt", e)
-		}
+		require.That(t, e == nil && r.MessageID == "" && !PromptHandled(r), "bad ordinary receipt", e)
 		for {
 			ev := nextEvent(t, ctx, b)
 			if ev.Kind == driver.HistoryStable {
@@ -299,9 +250,7 @@ func TestPiAbortedSettleWithoutAssistant(t *testing.T) {
 	r := runEvents{}
 	r.translate([]byte(`{"type":"agent_start"}`))
 	e, ok := r.translate([]byte(`{"type":"agent_settled","aborted":true}`))
-	if !ok || e.Kind != driver.TurnEnded || e.Text != "turn_failed" {
-		t.Fatal(e)
-	}
+	require.That(t, ok && e.Kind == driver.TurnEnded && e.Text == "turn_failed", e)
 }
 
 func TestPiHandoffWithNativeSettings(t *testing.T) {
@@ -315,9 +264,7 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			t.Setenv("MOGU_TEST_PI_SETTINGS", "1")
 			var err error
 			f.d.cfg.Bin, err = filepath.Abs("../../testdata/handoff_pi.py")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			req := driver.OpenRequest{CWD: f.cwd, Epoch: 3}
 			if reuse {
 				req.Resume = &f.k
@@ -327,32 +274,22 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			v, err := f.d.Open(ctx, req)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			b := v.(*liveBinding)
 			defer b.Close()
 			k := b.Source().Key
 			h, err := b.ReadLiveHistory(ctx, "")
-			if err != nil || h.Through == "" {
-				t.Fatal("missing real Pi leaf", err)
-			}
+			require.That(t, err == nil && h.Through != "", "missing real Pi leaf", err)
 			start := driver.Span{Through: h.Through, Fingerprint: h.Fingerprint}
 			if !reuse {
 				start = driver.Span{Fingerprint: session.RootFingerprint(session.Header{ID: k.ID, Cwd: f.cwd})}
-				if !h.AtStart("", start.Fingerprint) || len(h.Records) != 0 {
-					t.Fatal("settings-only branch not recognized")
-				}
+				require.That(t, h.AtStart("", start.Fingerprint) && len(h.Records) == 0, "settings-only branch not recognized")
 			}
 			in := driver.Input{OperationID: "switch", Intent: "next", Provider: "test", Model: "fixture-second", Thinking: "high", Text: "fixture prefix\ncontinue", PrefixStart: &start}
 			r, err := b.Send(ctx, in)
-			if err != nil || r.State != driver.Accepted || r.MessageID == "" {
-				t.Fatal("settings blocked handoff or receipt", err, r.State)
-			}
+			require.That(t, err == nil && r.State == driver.Accepted && r.MessageID != "", "settings blocked handoff or receipt", err, r.State)
 			prior, row, err := f.d.ReadAcceptedInput(ctx, k, r)
-			if err != nil || row.Parent != prior.Through || row.Parent == start.Through || row.Text != in.Text {
-				t.Fatal("failed to read exact native parent", err)
-			}
+			require.That(t, err == nil && row.Parent == prior.Through && row.Parent != start.Through && row.Text == in.Text, "failed to read exact native parent", err)
 			suffix, err := f.d.ReadHistory(ctx, k, driver.Span{After: start.Through, Through: prior.Through, Fingerprint: prior.Fingerprint})
 			if err != nil || !suffix.AtStart(start.Through, start.Fingerprint) || suffix.AtStart(start.Through, "wrong") {
 				t.Fatal("settings proof did not match sealed boundary", err)

@@ -115,12 +115,10 @@ func (s *Scanner) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	s.cancel = cancel
 	if s.onChange != nil {
-		s.wg.Add(1)
-		go func() { defer s.wg.Done(); s.notifyLoop(ctx) }()
+		s.wg.Go(func() { s.notifyLoop(ctx) })
 	}
 	for n, i := range s.registry.Instances() {
-		s.wg.Add(1)
-		go func() { defer s.wg.Done(); s.worker(ctx, n, i) }()
+		s.wg.Go(func() { s.worker(ctx, n, i) })
 	}
 }
 

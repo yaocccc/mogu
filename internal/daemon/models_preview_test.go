@@ -11,35 +11,24 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 func writeJSON(t *testing.T, path string, v any) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if filepath.Base(path) == "fixture.json" {
 		f, err := os.CreateTemp(filepath.Dir(path), ".fixture-*")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer os.Remove(f.Name())
 		_, err = f.Write(b)
 		closeErr := f.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if closeErr != nil {
-			t.Fatal(closeErr)
-		}
-		if err := os.Rename(f.Name(), path); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
+		require.NoError(t, closeErr)
+		require.NoError(t, os.Rename(f.Name(), path))
 		return
 	}
 	if err = os.WriteFile(path, b, 0600); err != nil {
@@ -77,9 +66,7 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 		a.read()
 	}
 	raw := string(a.replies[id].Result)
-	if strings.Contains(raw, "SECRET") || strings.Contains(raw, "baseUrl") {
-		t.Fatalf("credentials or base URL leaked: %s", raw)
-	}
+	require.Thatf(t, !strings.Contains(raw, "SECRET") && !strings.Contains(raw, "baseUrl"), "credentials or base URL leaked: %s", raw)
 	var draft proto.ModelsPreviewResult
 	if e := a.wait(id, &draft); e != nil {
 		t.Fatal(e)
@@ -116,12 +103,8 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 		b, _ := json.Marshal(l)
 		body = append(append(body, b...), '\n')
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, body, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
+	require.NoError(t, os.WriteFile(file, body, 0600))
 	var hist proto.ModelsPreviewResult
 	a.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{File: file}, &hist)
 	other := view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}
@@ -141,9 +124,7 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	}
 	// Without a scope only the current model is known; nothing is guessed.
 	writeJSON(t, filepath.Join(f.agent, "settings.json"), map[string]any{})
-	if err := os.Remove(filepath.Join(f.root, ".pi", "settings.json")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(filepath.Join(f.root, ".pi", "settings.json")))
 	var none proto.ModelsPreviewResult
 	a.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{}, &none)
 	if none.Current != (view.ModelInfo{}) || none.Thinking != "" || len(none.Models) != 0 {

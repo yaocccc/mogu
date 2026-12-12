@@ -8,20 +8,17 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func codexDisplayHandle(t *testing.T) *handle {
 	t.Helper()
 	d := drivertest.New(drivertest.Config{Kind: "codex", Namespace: "test"})
 	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	h := &handle{s: &Server{backends: reg}}
 	w, err := h.routes.controller.Open(t.Context(), reg, "cx", driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	h.routes.writer, h.routes.epoch, h.routes.sending = w, 1, &routeInput{}
 	return h
@@ -35,9 +32,7 @@ func TestCodexContextBeforeReply(t *testing.T) {
 	h.displayUpdate(w, ev)
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.HistoryStable, HistoryFingerprint: "verified"})
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
-	if h.state.Stats.ContextTokens != nil || len(h.s.contexts.rows) > 0 {
-		t.Fatal("display before acceptance")
-	}
+	require.That(t, h.state.Stats.ContextTokens == nil && len(h.s.contexts.rows) <= 0, "display before acceptance")
 	h.routes.sending = nil
 	h.routes.turns = map[string][]catalog.Operation{"fast": {{ID: "op"}}}
 	h.replayDisplay()
@@ -46,9 +41,7 @@ func TestCodexContextBeforeReply(t *testing.T) {
 	}
 	var cold session.Stats
 	h.s.contexts.restore(&cold, w.Source().Key, "verified")
-	if cold.ContextTokens == nil || *cold.ContextTokens != used {
-		t.Fatal("missing verified reading")
-	}
+	require.That(t, cold.ContextTokens != nil && *cold.ContextTokens == used, "missing verified reading")
 }
 
 func TestCodexLiveProjection(t *testing.T) {
@@ -58,9 +51,7 @@ func TestCodexLiveProjection(t *testing.T) {
 	h.displayUpdate(w, user)
 	in, out, used, limit := 31, 4, 35, 100
 	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{InputTokens: &in, ContextTokens: &used, ContextWindow: &limit}})
-	if len(h.state.Items) != 0 || h.working.Active || h.state.Stats.ContextTokens != nil {
-		t.Fatal("displayed before acceptance")
-	}
+	require.That(t, len(h.state.Items) == 0 && !h.working.Active && h.state.Stats.ContextTokens == nil, "displayed before acceptance")
 	h.routes.sending = nil
 	h.routes.turns = map[string][]catalog.Operation{"t": {{ID: "op"}}}
 	h.beginRouteWork("t")
@@ -70,9 +61,7 @@ func TestCodexLiveProjection(t *testing.T) {
 	h.beginRouteWork("t")
 	h.displayUpdate(w, user)
 	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", ItemID: "a", Kind: driver.MessageUpdated, Text: "answer", Display: &driver.DisplayUpdate{}})
-	if h.snapshot.Meta.Working.Output != 2 {
-		t.Fatal("missing live estimate")
-	}
+	require.That(t, h.snapshot.Meta.Working.Output == 2, "missing live estimate")
 	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{OutputTokens: &out}})
 	h.replayDisplay()
 	if rows := h.snapshot.Items; len(rows) != 2 || rows[0].Role != "user" || rows[0].Text != "hello" || rows[1].Role != "assistant" {
@@ -166,9 +155,7 @@ func TestRouteAsyncQuestion(t *testing.T) {
 	w := h.routes.writer
 	questions := driver.Questions{{Text: "Which?", Options: []string{"A", "B"}}, {Text: "Why?"}}
 	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "a", ItemID: "id", Kind: driver.MessageUpdated, Display: &driver.DisplayUpdate{Questions: questions}})
-	if len(h.meta().Dialogs) != 0 {
-		t.Fatal("question before ACK")
-	}
+	require.That(t, len(h.meta().Dialogs) == 0, "question before ACK")
 	h.routes.sending = nil
 	h.routes.turns = map[string][]catalog.Operation{"a": {{ID: "op"}}}
 	h.beginRouteWork("a")
@@ -188,13 +175,9 @@ func TestRouteAsyncQuestion(t *testing.T) {
 	h.subs = map[*peer]*transcriptWindow{p: nil}
 	v := proto.DialogResponse{Dialog: q.view.ID, Cancelled: true}
 	h.answer(p, 1, v)
-	if len(h.meta().Dialogs) != 1 {
-		t.Fatal("stale peer cancelled question")
-	}
+	require.That(t, len(h.meta().Dialogs) == 1, "stale peer cancelled question")
 	v.BindingEpoch = &q.view.BindingEpoch
 	h.answer(p, 2, v)
 	h.replayDisplay()
-	if len(h.meta().Dialogs) != 0 || h.routes.sending != nil {
-		t.Fatal("dismissed question reappeared or sent a message")
-	}
+	require.That(t, len(h.meta().Dialogs) == 0 && h.routes.sending == nil, "dismissed question reappeared or sent a message")
 }

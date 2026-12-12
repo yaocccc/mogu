@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
@@ -27,18 +28,12 @@ func TestInspectorCopyFollowsThemeLanguage(t *testing.T) {
 	}
 	enText, zhText := strings.Join(en, "\n"), strings.Join(zh, "\n")
 	for _, want := range []string{"⋯ Running…", "$ Command", "Parameters", "File · a.go · from line 1", "◌ writing b.go", "Content · 1 lines", "✓ Changes recorded", "Object · 1 fields", "Result"} {
-		if !strings.Contains(enText, want) {
-			t.Fatalf("English inspector lacks %q:\n%s", want, enText)
-		}
+		require.Thatf(t, strings.Contains(enText, want), "English inspector lacks %q:\n%s", want, enText)
 	}
 	for _, want := range []string{"⋯ 运行中…", "$ 命令", "参数", "文件 · a.go · 从第 1 行", "◌ 写入中 b.go", "内容 · 1 行", "✓ 已记录修改", "对象 · 1 个字段", "结果", "echo hi", "package a", "ok: true"} {
-		if !strings.Contains(zhText, want) {
-			t.Fatalf("Chinese inspector lacks %q:\n%s", want, zhText)
-		}
+		require.Thatf(t, strings.Contains(zhText, want), "Chinese inspector lacks %q:\n%s", want, zhText)
 	}
 	for _, leftover := range []string{"Running", "Command", "Parameters", "from line", "writing", "Changes recorded", "fields", "Result"} {
-		if strings.Contains(zhText, leftover) {
-			t.Fatalf("Chinese inspector keeps English %q:\n%s", leftover, zhText)
-		}
+		require.Thatf(t, !strings.Contains(zhText, leftover), "Chinese inspector keeps English %q:\n%s", leftover, zhText)
 	}
 }

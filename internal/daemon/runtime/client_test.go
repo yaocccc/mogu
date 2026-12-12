@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestRPCChild(t *testing.T) {
@@ -31,9 +33,7 @@ func TestRPCChild(t *testing.T) {
 		if json.Unmarshal(scanner.Bytes(), &c) != nil {
 			os.Exit(3)
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			switch c["type"] {
 			case "flood":
 				for i := 0; i < 700; i++ {
@@ -53,7 +53,7 @@ func TestRPCChild(t *testing.T) {
 			if os.Getenv("MOGU_RPC_TEST_CHILD") == "once" {
 				os.Exit(0)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	os.Exit(0)
@@ -62,13 +62,9 @@ func testClient(t *testing.T, mode string) *Client {
 	t.Helper()
 	t.Setenv("MOGU_RPC_TEST_CHILD", mode)
 	bin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	c, err := Start(Config{NoSession: true, Bin: bin, Args: []string{"-test.run=^TestRPCChild$", "--"}, AgentDir: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { c.Close() })
 	return c
 }
@@ -99,17 +95,13 @@ func TestConcurrentCallsAndQueuedEvents(t *testing.T) {
 	for i := 0; i < 700; i++ {
 		select {
 		case e := <-c.Events():
-			if e.Err != nil {
-				t.Fatal(e.Err)
-			}
+			require.That(t, e.Err == nil, e.Err)
 			var v struct {
 				Index int
 				Text  string
 			}
 			json.Unmarshal(e.Data, &v)
-			if v.Index != i || v.Text != "你好" {
-				t.Fatalf("bad event %s", e.Data)
-			}
+			require.Thatf(t, v.Index == i && v.Text == "你好", "bad event %s", e.Data)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
@@ -128,9 +120,7 @@ func TestNativeMessageObjectsAreEvents(t *testing.T) {
 	for _, kind := range []string{"message_start", "message_update", "message_end"} {
 		select {
 		case event := <-c.Events():
-			if event.Err != nil {
-				t.Fatal(event.Err)
-			}
+			require.That(t, event.Err == nil, event.Err)
 			var value struct {
 				Type    string
 				Message struct{ Role string }
@@ -154,9 +144,7 @@ func TestEnvironmentIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	raw, err := c.Call(ctx, map[string]any{"type": "env"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var v struct{ Value map[string]string }
 	json.Unmarshal(raw, &v)
 	if v.Value["session"] != "" || v.Value["kitty"] != "" || v.Value["config"] != "preserved" || v.Value["agentDir"] == "" || v.Value["protocol"] != "" || v.Value["uiProtocol"] != "" {
@@ -186,18 +174,14 @@ func TestDeadlineAndConcurrentClose(t *testing.T) {
 	start = time.Now()
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if err := c.Close(); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
-	if time.Since(start) > 4*time.Second {
-		t.Fatal("unbounded close")
-	}
+	require.That(t, time.Since(start) <= 4*time.Second, "unbounded close")
 	select {
 	case <-c.done:
 	default:
@@ -209,9 +193,7 @@ func TestFinalResponseBeforeExit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	raw, err := c.Call(ctx, map[string]any{"type": "echo", "value": "last"})
-	if err != nil || !strings.Contains(string(raw), "last") {
-		t.Fatalf("lost final response: %s %v", raw, err)
-	}
+	require.Thatf(t, err == nil && strings.Contains(string(raw), "last"), "lost final response: %s %v", raw, err)
 	<-c.done
 	if err := c.Send(context.Background(), map[string]any{"type": "echo"}); err == nil {
 		t.Fatal("send to exited child succeeded")

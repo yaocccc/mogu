@@ -13,6 +13,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // fileProject is the on-disk shape of projects.json.
@@ -27,26 +28,16 @@ func TestProjectsInStateDir(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = filepath.Join(c.Cwd, "state") })
 	home := f.root // HOME is the fixture root, never the real one
 	path := filepath.Join(home, "state", "projects.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	// A decoy where older Pi front ends kept their list: never read or written.
 	decoy := filepath.Join(home, ".pi", "projects.json")
-	if err := os.MkdirAll(filepath.Dir(decoy), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(decoy, []byte(`[{"name":"Decoy","cwd":"/decoy"}]`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(decoy), 0700))
+	require.NoError(t, os.WriteFile(decoy, []byte(`[{"name":"Decoy","cwd":"/decoy"}]`), 0600))
 	// An indented file with a BOM is accepted.
 	seed := []fileProject{{Name: "Alpha", Cwd: "/alpha", Pinned: true, LastUsed: 3}, {Name: "Beta", Cwd: "/beta", LastUsed: 7}}
 	raw, _ := json.MarshalIndent(seed, "", "  ")
-	if err := os.WriteFile(path, append([]byte("\ufeff"), raw...), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(home, "gamma"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, append([]byte("\ufeff"), raw...), 0600))
+	require.NoError(t, os.Mkdir(filepath.Join(home, "gamma"), 0700))
 	a, b := f.connect(t), f.connect(t)
 	b.call(proto.MethodDaemonInfo, nil, nil)
 	var r proto.ProjectsResult
@@ -59,9 +50,7 @@ func TestProjectsInStateDir(t *testing.T) {
 	a.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Name: "  Gamma ", Cwd: "~/gamma/"}, &r)
 	gamma := proto.Project{Name: "Gamma", Cwd: filepath.Join(home, "gamma"), LastUsed: 8}
 	// Replies are sorted: pinned first, then most recently used.
-	if len(r.Projects) != 3 || r.Projects[1] != gamma || r.Projects[0].Name != "Alpha" {
-		t.Fatalf("add: %+v", r.Projects)
-	}
+	require.Thatf(t, len(r.Projects) == 3 && r.Projects[1] == gamma && r.Projects[0].Name == "Alpha", "add: %+v", r.Projects)
 	for !hasEvent(b.events, proto.EventProjectsChanged) {
 		b.read()
 	}
@@ -71,15 +60,11 @@ func TestProjectsInStateDir(t *testing.T) {
 			_ = json.Unmarshal(ev.Data, &pushed)
 		}
 	}
-	if !reflect.DeepEqual(pushed, r) {
-		t.Fatalf("broadcast %+v", pushed)
-	}
+	require.Thatf(t, reflect.DeepEqual(pushed, r), "broadcast %+v", pushed)
 	beta := proto.ProjectRef{Name: "Beta", Cwd: "/beta"}
 	r = proto.ProjectsResult{}
 	a.call(proto.MethodProjectsUse, beta, &r)
-	if r.Projects[1].LastUsed != 9 {
-		t.Fatalf("use: %+v", r.Projects)
-	}
+	require.Thatf(t, r.Projects[1].LastUsed == 9, "use: %+v", r.Projects)
 	gref := proto.ProjectRef{Name: "Gamma", Cwd: gamma.Cwd}
 	r = proto.ProjectsResult{}
 	a.call(proto.MethodProjectsRename, proto.ProjectRenameParams{ProjectRef: gref, NewName: "Gamma 2"}, &r)
@@ -103,17 +88,13 @@ func TestProjectsInStateDir(t *testing.T) {
 	a.fails(proto.CodeBadRequest, proto.MethodProjectsRename, proto.ProjectRenameParams{ProjectRef: beta, NewName: ""})
 	// What is left on disk.
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var back []fileProject
 	if err = json.Unmarshal(data, &back); err != nil {
 		t.Fatal(err)
 	}
 	want := []fileProject{{Name: "Gamma 2", Cwd: gamma.Cwd, Pinned: true, LastUsed: 8}, {Name: "Beta", Cwd: "/beta", LastUsed: 9}}
-	if !reflect.DeepEqual(back, want) || !strings.HasPrefix(string(data), "[\n  {") {
-		t.Fatalf("file: %s", data)
-	}
+	require.Thatf(t, reflect.DeepEqual(back, want) && strings.HasPrefix(string(data), "[\n  {"), "file: %s", data)
 	if _, err = os.Stat(path + ".lock"); err != nil {
 		t.Fatal("lock file not used: ", err)
 	}
@@ -138,9 +119,7 @@ func TestProjectsInStateDir(t *testing.T) {
 func TestProjectsSortedByRecentUse(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = filepath.Join(c.Cwd, "state") })
 	path := filepath.Join(f.root, "state", "projects.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	seed := []fileProject{
 		{Name: "Zero1", Cwd: "/z1"},
 		{Name: "Old", Cwd: "/old", LastUsed: 2},
@@ -151,9 +130,7 @@ func TestProjectsSortedByRecentUse(t *testing.T) {
 		{Name: "TieB", Cwd: "/tb", LastUsed: 5},
 	}
 	raw, _ := json.MarshalIndent(seed, "", "  ")
-	if err := os.WriteFile(path, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, raw, 0600))
 	names := func(ps []proto.Project) []string {
 		out := make([]string, len(ps))
 		for i, p := range ps {
@@ -163,9 +140,7 @@ func TestProjectsSortedByRecentUse(t *testing.T) {
 	}
 	onDisk := func() []fileProject {
 		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var back []fileProject
 		if err = json.Unmarshal(data, &back); err != nil {
 			t.Fatal(err)
@@ -198,9 +173,7 @@ func TestProjectsSortedByRecentUse(t *testing.T) {
 	if got := names(r.Projects); !reflect.DeepEqual(got, want) {
 		t.Fatalf("list order %v, want %v", got, want)
 	}
-	if !reflect.DeepEqual(onDisk(), seed) {
-		t.Fatal("listing changed the file")
-	}
+	require.That(t, reflect.DeepEqual(onDisk(), seed), "listing changed the file")
 
 	// use: the project moves to the front of its group in both clients;
 	// only its LastUsed changes on disk, not the file's order.
@@ -262,18 +235,12 @@ func TestProjectsWithoutStateDir(t *testing.T) {
 	a := f.connect(t)
 	var r proto.ProjectsResult
 	a.call(proto.MethodProjectsList, nil, &r)
-	if len(r.Projects) != 0 {
-		t.Fatalf("list: %+v", r.Projects)
-	}
+	require.Thatf(t, len(r.Projects) == 0, "list: %+v", r.Projects)
 	r = proto.ProjectsResult{}
 	a.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Name: "Home", Cwd: home}, &r)
-	if len(r.Projects) != 1 {
-		t.Fatalf("add: %+v", r.Projects)
-	}
+	require.Thatf(t, len(r.Projects) == 1, "add: %+v", r.Projects)
 	temp := f.s.ProjectsTemp()
-	if temp == "" || strings.HasPrefix(temp, home) {
-		t.Fatalf("temporary project directory %q", temp)
-	}
+	require.Thatf(t, temp != "" && !strings.HasPrefix(temp, home), "temporary project directory %q", temp)
 	if _, err := os.Stat(filepath.Join(temp, "projects.json")); err != nil {
 		t.Fatal(err)
 	}

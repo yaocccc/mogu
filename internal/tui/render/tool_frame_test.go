@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -21,20 +22,14 @@ func TestExpandedToolHasSeparateTransparentFrame(t *testing.T) {
 			t.Fatalf("missing result frame: %q", plain)
 		}
 		for _, row := range plain[2 : len(plain)-1] {
-			if !strings.HasPrefix(row, "│") || !strings.HasSuffix(row, "│") {
-				t.Fatalf("unframed result row: %q", row)
-			}
+			require.Thatf(t, strings.HasPrefix(row, "│") && strings.HasSuffix(row, "│"), "unframed result row: %q", row)
 		}
 		all := strings.Join(rows, "\n")
 		checkWidth(t, all, width)
-		if !strings.Contains(all, "FIRST_LINE") || !strings.Contains(all, "LAST_LINE") {
-			t.Fatal("framing lost output")
-		}
+		require.That(t, strings.Contains(all, "FIRST_LINE") && strings.Contains(all, "LAST_LINE"), "framing lost output")
 	}
 	collapsed := toolBody(item, testTheme(), Options{}, 60)
-	if len(collapsed) != 1 || strings.ContainsAny(ansi.Strip(collapsed[0]), "╭╮│") {
-		t.Fatal("collapsed tool should remain a single invocation row")
-	}
+	require.That(t, len(collapsed) == 1 && !strings.ContainsAny(ansi.Strip(collapsed[0]), "╭╮│"), "collapsed tool should remain a single invocation row")
 }
 func TestGroupedExpandedToolFrameHitRange(t *testing.T) {
 	items := toolFixture()
@@ -43,9 +38,7 @@ func TestGroupedExpandedToolFrameHitRange(t *testing.T) {
 	rows := strings.Split(ansi.Strip(doc.FullText()), "\n")
 	child := blockByID(t, doc, "t2")
 	group := blockByID(t, doc, "tool-group:t1")
-	if group.End > child.Start || !child.Expanded {
-		t.Fatal("group/child hit areas overlap")
-	}
+	require.That(t, group.End <= child.Start && child.Expanded, "group/child hit areas overlap")
 	body := strings.Join(rows[child.Start:child.End], "\n")
 	if !strings.Contains(body, "╭─ read ") || !strings.Contains(body, "SECOND_OUTPUT") || !strings.Contains(rows[child.End-1], "╰") {
 		t.Fatalf("child hit area must include complete result frame: %q", body)

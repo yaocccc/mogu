@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -39,18 +40,14 @@ func TestToolInspectorBorderlessStyles(t *testing.T) {
 				t.Fatalf("%s/%d: revealed two rows away", style, w)
 			}
 			clickCell(m, rect.x, rect.y)
-			if m.inspector.itemID == "" {
-				t.Fatalf("%s/%d: click did not open the inspector", style, w)
-			}
+			require.Thatf(t, m.inspector.itemID != "", "%s/%d: click did not open the inspector", style, w)
 			// Worker tasks keep their own buttons, on the task header row.
 			m2, _ := inspectorFixture(t, w, 40, false, workerTool())
 			m2.opts.Theme.MessageStyle = style
 			m2.cur.dirty = true
 			task := inspectTarget(t, m2, true)
 			b, _, _ := m2.toolInspectBlock(task.x, task.y)
-			if b.InspectorTask == "" || task.y-m2.lay.bodyTop+m2.cur.offset != b.Start {
-				t.Fatalf("%s/%d: task button %+v for block %+v", style, w, task, b)
-			}
+			require.Thatf(t, b.InspectorTask != "" && task.y-m2.lay.bodyTop+m2.cur.offset == b.Start, "%s/%d: task button %+v for block %+v", style, w, task, b)
 		}
 	}
 }
@@ -76,21 +73,15 @@ func TestToolInspectorStyle1Gutter(t *testing.T) {
 			t.Fatalf("%d: revealed two rows away", w)
 		}
 		clickCell(m, rect.x, rect.y)
-		if m.inspector.itemID == "" {
-			t.Fatalf("%d: click did not open the inspector", w)
-		}
+		require.Thatf(t, m.inspector.itemID != "", "%d: click did not open the inspector", w)
 		m2, _ := inspectorFixture(t, w, 40, false, workerTool())
 		m2.opts.Theme.MessageStyle = config.MessageStyle1
 		m2.cur.dirty = true
 		task := inspectTarget(t, m2, true)
 		b, _, _ := m2.toolInspectBlock(task.x, task.y)
-		if b.InspectorTask == "" || task.y-m2.lay.bodyTop+m2.cur.offset != b.Start {
-			t.Fatalf("%d: task button %+v for block %+v", w, task, b)
-		}
+		require.Thatf(t, b.InspectorTask != "" && task.y-m2.lay.bodyTop+m2.cur.offset == b.Start, "%d: task button %+v for block %+v", w, task, b)
 		clickCell(m2, task.x, task.y)
-		if m2.inspector.itemID == "" {
-			t.Fatalf("%d: task click did not open the inspector", w)
-		}
+		require.Thatf(t, m2.inspector.itemID != "", "%d: task click did not open the inspector", w)
 	}
 }
 

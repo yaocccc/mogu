@@ -5,6 +5,7 @@ package detail
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -34,12 +35,8 @@ func WorkerTasks(item view.Item) []WorkerTask {
 		task := slot.Input
 		if !snapshot.Authoritative {
 			task = map[string]any{}
-			for k, v := range slot.Input {
-				task[k] = v
-			}
-			for k, v := range slot.State {
-				task[k] = v
-			}
+			maps.Copy(task, slot.Input)
+			maps.Copy(task, slot.State)
 			if slot.hasResult {
 				task["result"] = slot.Result
 			}

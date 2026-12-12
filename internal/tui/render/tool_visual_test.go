@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -24,9 +25,7 @@ func mustContainVisual(t *testing.T, text string, parts ...string) {
 	t.Helper()
 	text = ansi.Strip(text)
 	for _, part := range parts {
-		if !strings.Contains(text, part) {
-			t.Fatalf("missing %q in:\n%s", part, text)
-		}
+		require.Thatf(t, strings.Contains(text, part), "missing %q in:\n%s", part, text)
 	}
 }
 func TestSemanticReadNumberingAndSavedCode(t *testing.T) {
@@ -34,23 +33,15 @@ func TestSemanticReadNumberingAndSavedCode(t *testing.T) {
 	before := item.Text
 	rendered := visualText(item, 80)
 	mustContainVisual(t, rendered, "/does/not/exist/source.go", "Offset: 12, Limit: 3", "12 │ package demo", "13 │     func main()", "14 │ // saved")
-	if !strings.Contains(rendered, "\x1b[") {
-		t.Fatal("code was not styled")
-	}
-	if item.Text != before {
-		t.Fatal("source changed")
-	}
-	if strings.Contains(ansi.Strip(rendered), `"offset":`) {
-		t.Fatal("protocol JSON leaked")
-	}
+	require.That(t, strings.Contains(rendered, "\x1b["), "code was not styled")
+	require.That(t, item.Text == before, "source changed")
+	require.That(t, !strings.Contains(ansi.Strip(rendered), `"offset":`), "protocol JSON leaked")
 	source := "alpha\nbeta"
 	item.Text = source + "\n\n[Showing lines 12-13 of 400. Use offset=14 to continue.]"
 	item.Details = json.RawMessage(`{"truncation":{"content":"alpha\nbeta","truncated":true,"outputLines":2,"totalLines":400}}`)
 	rendered = visualText(item, 100)
 	mustContainVisual(t, rendered, "12 │ alpha", "13 │ beta", "Use offset=14")
-	if strings.Count(ansi.Strip(rendered), "alpha") != 1 {
-		t.Fatal("truncation metadata duplicated source")
-	}
+	require.That(t, strings.Count(ansi.Strip(rendered), "alpha") == 1, "truncation metadata duplicated source")
 	item.Text = "Read image file [image/png]\n[image]"
 	item.Details = nil
 	mustContainVisual(t, visualText(item, 80), "Image attachment", "image/png")
@@ -58,18 +49,14 @@ func TestSemanticReadNumberingAndSavedCode(t *testing.T) {
 	item.Text = "Permission denied"
 	rendered = visualText(item, 80)
 	mustContainVisual(t, rendered, "Error", "Permission denied")
-	if strings.Contains(ansi.Strip(rendered), "Read preview") {
-		t.Fatal("error rendered as file contents")
-	}
+	require.That(t, !strings.Contains(ansi.Strip(rendered), "Read preview"), "error rendered as file contents")
 }
 func TestSemanticEditNativeAndUnifiedDiff(t *testing.T) {
 	for _, diff := range []string{" 10 before\n-11 old()\n+11 new()\n 12 after", "--- a/a.go\n+++ b/a.go\n@@ -10,3 +10,3 @@\n before\n-old()\n+new()\n after"} {
 		item := visualItem("edit", map[string]any{"path": "a.go", "oldText": "wrong guessed old", "newText": "wrong guessed new"}, map[string]any{"diff": diff, "firstChangedLine": 11}, "Successfully replaced text")
 		text := visualText(item, 100)
 		mustContainVisual(t, text, "old()", "new()")
-		if strings.Contains(text, "wrong guessed") {
-			t.Fatal("ignored authoritative diff")
-		}
+		require.That(t, !strings.Contains(text, "wrong guessed"), "ignored authoritative diff")
 		if !strings.Contains(text, paint(strings.Split(diff, "\n")[len(strings.Split(diff, "\n"))-2], testTheme().Success)) && !strings.Contains(text, "\x1b[") {
 			t.Fatal("missing diff styles")
 		}
@@ -91,9 +78,7 @@ func TestSemanticMultipleReplacementFallback(t *testing.T) {
 	item.Text = "No unique match"
 	text = visualText(item, 120)
 	mustContainVisual(t, text, "Change failed", "No unique match")
-	if strings.Contains(text, "Applied") {
-		t.Fatal("failed operation presented as applied")
-	}
+	require.That(t, !strings.Contains(text, "Applied"), "failed operation presented as applied")
 	legacy := visualItem("edit", map[string]any{"path": "a.py", "oldText": "old", "newText": "new"}, nil, "done")
 	mustContainVisual(t, visualText(legacy, 120), "Replacement preview · not a recorded diff", "│ old", "│ new")
 }
@@ -125,9 +110,7 @@ func TestSemanticCommonAndUnknownTools(t *testing.T) {
 			text := visualText(fixture.item, 120)
 			mustContainVisual(t, text, fixture.wanted...)
 			plain := ansi.Strip(text)
-			if fixture.item.ToolName != "codemode" && strings.ContainsAny(plain, "{}[]") {
-				t.Fatalf("protocol object dumped: %s", plain)
-			}
+			require.Thatf(t, fixture.item.ToolName == "codemode" || !strings.ContainsAny(plain, "{}[]"), "protocol object dumped: %s", plain)
 		})
 	}
 }
@@ -146,9 +129,7 @@ func TestSemanticGenericRetainsNestedFieldsAndText(t *testing.T) {
 	image := visualItem("plugin", nil, nil, `{"mimeType":"image/png","data":"SECRET_BASE64","width":100}`)
 	text = visualText(image, 80)
 	mustContainVisual(t, text, "Image attachment", "Width: 100")
-	if strings.Contains(text, "SECRET_BASE64") {
-		t.Fatal("binary dumped as text")
-	}
+	require.That(t, !strings.Contains(text, "SECRET_BASE64"), "binary dumped as text")
 	// JSON documents are legitimate file contents, not protocol wrappers.
 	doc := visualItem("read", map[string]any{"path": "settings.json"}, nil, `{"enabled":true}`)
 	mustContainVisual(t, visualText(doc, 80), `{"enabled":true}`)
@@ -157,9 +138,7 @@ func TestSemanticPreviewNeverDumpsObjectJSON(t *testing.T) {
 	fixtures := []view.Item{visualItem("read", map[string]any{"path": "a.go", "offset": 14}, nil, "package main"), visualItem("edit", map[string]any{"path": "a.go"}, map[string]any{"diff": "-1 old\n+1 new"}, "done"), visualItem("write", map[string]any{"path": "a.go", "content": "a\nb"}, nil, "done"), visualItem("plugin", nil, nil, `{"result":{"items":[1,2]}}`), visualItem("plugin", nil, nil, `[{"a":1}]`)}
 	for _, item := range fixtures {
 		p := toolPreview(item)
-		if strings.ContainsAny(p, "{}[]\n\x1b") {
-			t.Fatalf("raw protocol preview: %q", p)
-		}
+		require.Thatf(t, !strings.ContainsAny(p, "{}[]\n\x1b"), "raw protocol preview: %q", p)
 	}
 	if p := toolPreview(fixtures[1]); !strings.Contains(p, "+1 / −1") {
 		t.Fatal(p)
@@ -177,9 +156,7 @@ func TestSemanticWidthsControlSafetyAndTransparency(t *testing.T) {
 			t.Run(fmt.Sprintf("%s-%d", item.ToolName, width), func(t *testing.T) {
 				text := visualText(item, width)
 				checkWidth(t, text, width)
-				if strings.Contains(text, "\x1b]") || strings.Contains(text, "\x1b[2J") || strings.Contains(text, "ZXZpbA==") {
-					t.Fatal("terminal command survived")
-				}
+				require.That(t, !strings.Contains(text, "\x1b]") && !strings.Contains(text, "\x1b[2J") && !strings.Contains(text, "ZXZpbA=="), "terminal command survived")
 				for _, m := range sgr.FindAllStringSubmatch(text, -1) {
 					parts := strings.FieldsFunc(m[1], func(r rune) bool { return r == ';' || r == ':' })
 					for i := 0; i < len(parts); i++ {
@@ -210,16 +187,14 @@ func TestSemanticConcurrentHighlightAndCompleteLargeOutput(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for n := 0; n < 8; n++ {
 				rendered := visualText(visualItem("read", map[string]any{"path": "a.go"}, nil, "package main\nfunc main() {}"), 50)
 				if !strings.Contains(ansi.Strip(rendered), "package main") {
 					t.Error("lost code")
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

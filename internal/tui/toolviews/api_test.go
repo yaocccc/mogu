@@ -12,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
@@ -48,28 +49,20 @@ func TestNewInstallsCardsAndDetails(t *testing.T) {
 		"⋯ Inspect the parser  deep · 4 turns · ↑125k ↓3k · 1m14s │",
 		"✓ Fix the lexer       normal · 2 turns · ↑51k ↓900 · 12s │",
 	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q in\n%s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "missing %q in\n%s", want, text)
 	}
 	// Each task is its own inspectable block of the batch card.
 	var keys []string
 	for _, b := range doc.Blocks {
 		if b.InspectorTask != "" {
-			if b.InspectorParent != item.ID {
-				t.Fatalf("task block with parent %q", b.InspectorParent)
-			}
+			require.Thatf(t, b.InspectorParent == item.ID, "task block with parent %q", b.InspectorParent)
 			keys = append(keys, b.InspectorTask)
 		}
 	}
-	if len(keys) != 2 || keys[0] == keys[1] {
-		t.Fatalf("task blocks %v", keys)
-	}
+	require.Thatf(t, len(keys) == 2 && keys[0] != keys[1], "task blocks %v", keys)
 	// Without the provider the same item is a generic tool card.
 	plain := ansi.Strip(render.Transcript([]view.Item{item}, apiTheme(), render.Options{Width: 110, ExpandTools: true}).FullText())
-	if strings.Contains(plain, "1 scout, 1 executor") {
-		t.Fatal("worker card rendered without the provider")
-	}
+	require.That(t, !strings.Contains(plain, "1 scout, 1 executor"), "worker card rendered without the provider")
 }
 
 func TestInspectableCollectionOnlyWorker(t *testing.T) {
@@ -99,24 +92,16 @@ func TestWorkerTaskResolvesStableKeys(t *testing.T) {
 			keys = append(keys, b.InspectorTask)
 		}
 	}
-	if len(keys) != 2 {
-		t.Fatalf("keys %v", keys)
-	}
+	require.Thatf(t, len(keys) == 2, "keys %v", keys)
 	titles := []string{}
 	for _, key := range keys {
 		task, title, ok := toolviews.WorkerTask(item, key)
-		if !ok || task.ToolName != "worker" {
-			t.Fatalf("key %q: %v %+v", key, ok, task)
-		}
+		require.Thatf(t, ok && task.ToolName == "worker", "key %q: %v %+v", key, ok, task)
 		var details struct{ Tasks []json.RawMessage }
-		if json.Unmarshal(task.Details, &details) != nil || len(details.Tasks) != 1 {
-			t.Fatalf("task %q not isolated: %s", key, task.Details)
-		}
+		require.Thatf(t, json.Unmarshal(task.Details, &details) == nil && len(details.Tasks) == 1, "task %q not isolated: %s", key, task.Details)
 		titles = append(titles, title)
 	}
-	if !slices.Contains(titles, "Inspect the parser") || !slices.Contains(titles, "Fix the lexer") {
-		t.Fatalf("titles %v", titles)
-	}
+	require.Thatf(t, slices.Contains(titles, "Inspect the parser") && slices.Contains(titles, "Fix the lexer"), "titles %v", titles)
 	// The key survives a later snapshot (here: the batch finished).
 	later := item
 	later.Running, later.HasResult = false, true
@@ -144,18 +129,14 @@ func TestWorkerTaskSummary(t *testing.T) {
 		}
 	}
 	task, _, ok := toolviews.WorkerTask(item, key)
-	if !ok {
-		t.Fatal("task not found")
-	}
+	require.That(t, ok, "task not found")
 	rows := toolviews.WorkerTaskSummary(task, "子会话记录暂不可用", apiTheme(), 70, toolviews.New())
 	text := ansi.Strip(strings.Join(rows, "\n"))
 	if len(rows) < 3 || !strings.HasPrefix(text, "Brief details · full session record unavailable\n子会话记录暂不可用") {
 		t.Fatalf("summary header:\n%s", text)
 	}
 	for _, want := range []string{"Fix the lexer", "LEXER_FIXED_CONCLUSION"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q:\n%s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
 	}
 	for _, row := range rows {
 		if w := ansi.StringWidth(row); w > 70 {

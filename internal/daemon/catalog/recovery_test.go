@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendStoreUnsafePaths(t *testing.T) {
@@ -19,13 +21,9 @@ func TestMultiBackendStoreUnsafePaths(t *testing.T) {
 			sessions := filepath.Join(state, "sessions")
 			target := filepath.Join(root, "untouched")
 			data := []byte("outside catalog")
-			if e := os.WriteFile(target, data, 0600); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, os.WriteFile(target, data, 0600))
 			must := func(e error) {
-				if e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, e)
 			}
 			switch name {
 			case "state_link":
@@ -62,9 +60,7 @@ func TestMultiBackendStoreUnsafePaths(t *testing.T) {
 				t.Fatal("unsafe path accepted")
 			}
 			out, e := os.ReadFile(target)
-			if e != nil || !bytes.Equal(out, data) {
-				t.Fatal("external file changed", e)
-			}
+			require.That(t, e == nil && bytes.Equal(out, data), "external file changed", e)
 		})
 	}
 }
@@ -80,30 +76,22 @@ func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			if e := s.Close(); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, s.Close())
 			if name == "empty" || name == "corrupt" {
 				var data []byte
 				if name == "corrupt" {
 					data = []byte("damaged metadata")
 				}
-				if e := os.WriteFile(idx, data, 0600); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, os.WriteFile(idx, data, 0600))
 			}
 			before, e := os.ReadFile(idx)
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			if opened, e := Open(p); e == nil {
 				opened.Close()
 				t.Fatal("invalid database accepted")
 			}
 			after, e := os.ReadFile(idx)
-			if e != nil || !bytes.Equal(before, after) {
-				t.Fatal("database was rebuilt/modified", e)
-			}
+			require.That(t, e == nil && bytes.Equal(before, after), "database was rebuilt/modified", e)
 		})
 	}
 }
@@ -121,22 +109,16 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 		t.Fatal(e)
 	}
 	var pages int
-	if e := s.db.QueryRow(`PRAGMA page_count`).Scan(&pages); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.db.QueryRow(`PRAGMA page_count`).Scan(&pages))
 	if _, e := s.db.Exec(fmt.Sprintf(`PRAGMA max_page_count=%d`, pages+1)); e != nil {
 		t.Fatal(e)
 	}
 	if e := s.initialize(ctx, filepath.Join(p, "sessions", "index.sqlite"), false); e == nil || !strings.Contains(e.Error(), "full") {
 		t.Fatalf("expected SQLITE_FULL during upgrade: %v", e)
 	}
-	if e := s.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.Close())
 	db, e := sql.Open("sqlite", filepath.Join(p, "sessions", "index.sqlite"))
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	var v, n int
 	if e = db.QueryRow("PRAGMA user_version").Scan(&v); e != nil || v != 1 {
 		t.Fatal(v, e)
@@ -149,21 +131,13 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	}
 	s = testStore(t, p)
 	found, e := s.Get(ctx, l.ID)
-	if e != nil || found.ID != l.ID {
-		t.Fatal(found, e)
-	}
+	require.That(t, e == nil && found.ID == l.ID, found, e)
 	backups, e := filepath.Glob(filepath.Join(p, "sessions", "backup-v1-*.sqlite"))
-	if e != nil || len(backups) != 2 {
-		t.Fatal(backups, e)
-	}
+	require.That(t, e == nil && len(backups) == 2, backups, e)
 	for _, f := range backups {
-		if e := privateFile(f); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, privateFile(f))
 		b, e := sql.Open("sqlite", "file:"+f+"?mode=ro")
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		if e = b.QueryRow(`PRAGMA user_version`).Scan(&v); e != nil || v != 1 {
 			t.Fatal(v, e)
 		}
@@ -180,17 +154,11 @@ func TestMultiBackendStorePermissions(t *testing.T) {
 	s := testStore(t, "")
 	for _, p := range []string{s.temp, filepath.Join(s.temp, "sessions")} {
 		st, e := os.Stat(p)
-		if e != nil || st.Mode().Perm() != 0700 {
-			t.Fatal(p, e)
-		}
+		require.That(t, e == nil && st.Mode().Perm() == 0700, p, e)
 	}
-	if e := privateFile(filepath.Join(s.temp, "sessions", "index.sqlite")); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, privateFile(filepath.Join(s.temp, "sessions", "index.sqlite")))
 	tx, e := s.db.Begin()
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	defer tx.Rollback()
 	if _, e = tx.Exec(`INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES('temp','','','visible',0,0)`); e != nil {
 		t.Fatal(e)

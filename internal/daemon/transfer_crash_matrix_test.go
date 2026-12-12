@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type cut struct {
@@ -53,9 +54,7 @@ func journal(t *testing.T, root string) nativeJournal {
 	if os.IsNotExist(e) {
 		return j
 	}
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	for _, line := range bytes.SplitAfter(b, []byte{'\n'}) {
 		if !bytes.HasSuffix(line, []byte{'\n'}) {
 			continue
@@ -87,9 +86,7 @@ func crashRoot(t *testing.T) string {
 	t.Helper()
 	preflightCrash(t)
 	root, e := os.MkdirTemp("/tmp", "mogu-e2e.crash-")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	t.Cleanup(func() {
 		if err := os.RemoveAll(root); err != nil {
 			t.Error(err)
@@ -102,9 +99,7 @@ func crashRoot(t *testing.T) string {
 	}
 	for dst, src := range map[string]string{"pi": "testdata/crash_pi.py", "fake_rpc.py": "../../tests/fake_rpc.py"} {
 		b, e := os.ReadFile(src)
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		crashFile(t, filepath.Join(root, dst), b, 0700)
 	}
 	writeJSON(t, filepath.Join(root, "agent", "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
@@ -116,14 +111,10 @@ func crashAt(t *testing.T, c cut) {
 	root := crashRoot(t)
 	state := filepath.Join(root, "state")
 	idx, e := catalog.Open(state)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	src := driver.NativeKey{Kind: "fake", Namespace: "source", ID: "stable"}
 	row, _, e := idx.Observe(t.Context(), "source", driver.Metadata{Key: src, CWD: root})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	if e = idx.Close(); e != nil {
 		t.Fatal(e)
 	}
@@ -142,9 +133,7 @@ func crashPiRoute(t *testing.T, w *wire, root string) string {
 			route = r.RouteID
 		}
 	}
-	if route == "" {
-		t.Fatal(models)
-	}
+	require.That(t, route != "", models)
 	return route
 }
 
@@ -189,9 +178,7 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 		}
 	}
 	newHandle := open(ws)
-	if newHandle.Session == h.Session || newHandle.Phase != proto.PhaseCold || newHandle.BindingEpoch != 0 {
-		t.Fatalf("stale writer on restart: %+v", newHandle)
-	}
+	require.Thatf(t, newHandle.Session != h.Session && newHandle.Phase == proto.PhaseCold && newHandle.BindingEpoch == 0, "stale writer on restart: %+v", newHandle)
 	snap := ws.snapshot(newHandle.Session)
 	raw, _ := json.Marshal(snap.Items)
 	if !strings.Contains(string(raw), "known source task") || strings.Contains(string(raw), "outside source append") || strings.Contains(string(raw), "Historical reference only;") {
@@ -204,14 +191,10 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 	var replay proto.OperationStatus
 	ws.call("session.submit", params, &replay)
 	if c.state == "" { // Only an explicit send of a request never registered can dispatch.
-		if replay.State != "accepted" {
-			t.Fatal(replay)
-		}
+		require.That(t, replay.State == "accepted", replay)
 		waitFor(t, 5*time.Second, "explicit first dispatch terminal", func() bool { ws.call("operations.get", ref, &got); return got.State == "completed" })
 		ws.call("session.submit", params, &replay)
-		if replay != got {
-			t.Fatal("first explicit replay changed outcome", replay, got)
-		}
+		require.That(t, replay == got, "first explicit replay changed outcome", replay, got)
 	} else if c.state == "accepted" {
 		// The cold open settled the accepted turn against the exited target while
 		// holding its idle proof. This fixture's records carry no wall-clock
@@ -219,14 +202,10 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 		// original ID keeps its receipt and replays that outcome; nothing is resent.
 		want := got
 		want.State, want.Reason, want.Seq = "failed", "interrupted", replay.Seq
-		if replay != want || replay.Seq <= got.Seq {
-			t.Fatalf("reconciled operation: %+v vs %+v", replay, got)
-		}
+		require.Thatf(t, replay == want && replay.Seq > got.Seq, "reconciled operation: %+v vs %+v", replay, got)
 		var again proto.OperationStatus
 		ws.call("session.submit", params, &again)
-		if again != replay {
-			t.Fatalf("settled replay changed: %+v vs %+v", again, replay)
-		}
+		require.Thatf(t, again == replay, "settled replay changed: %+v vs %+v", again, replay)
 		got = replay
 	} else if replay != got {
 		t.Fatalf("original ID changed: %+v vs %+v", replay, got)
@@ -236,76 +215,50 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 	if c.state == "unknown" {
 		params["operationId"] = "different-dispatch"
 		err := ws.wait(ws.send("session.submit", params), nil)
-		if err == nil || err.Code != proto.CodeUnavailable {
-			t.Fatalf("fence not enforced: %+v", err)
-		}
+		require.Thatf(t, err != nil && err.Code == proto.CodeUnavailable, "fence not enforced: %+v", err)
 	}
 	_ = ws.c.CloseNow()
 	q.stop(t, false)
 	if c.state == "" {
 		end := journal(t, root)
-		if end.effects != 1 || end.receives != 1 || end.receipt != end.receivedID || end.creates != 1 || end.exits != 1 {
-			t.Fatal(end)
-		}
+		require.That(t, end.effects == 1 && end.receives == 1 && end.receipt == end.receivedID && end.creates == 1 && end.exits == 1, end)
 		return
 	}
 	if after := journal(t, root); after != before {
 		t.Fatalf("replay changed native journal: %+v -> %+v", before, after)
 	}
 	idx, e := catalog.Open(state)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	defer idx.Close()
 	ms, e := idx.Members(t.Context(), row.ID)
-	if e != nil || len(ms) != c.members {
-		t.Fatal(ms, e)
-	}
+	require.That(t, e == nil && len(ms) == c.members, ms, e)
 	rows, e := idx.List(t.Context(), root, false, 0, 10)
-	if e != nil || len(rows) != 1 || rows[0].ID != row.ID {
-		t.Fatal("duplicate or missing logical owner", rows, e)
-	}
+	require.That(t, e == nil && len(rows) == 1 && rows[0].ID == row.ID, "duplicate or missing logical owner", rows, e)
 	for _, m := range ms {
-		if m.Key != src && (m.Instance != "pi" || m.Key.ID != before.native) {
-			t.Fatal("wrong target ownership", m)
-		}
+		require.That(t, m.Key == src || (m.Instance == "pi" && m.Key.ID == before.native), "wrong target ownership", m)
 	}
 	intents, e := idx.PendingCreates(t.Context())
-	if e != nil || len(intents) != c.pending {
-		t.Fatal(intents, e)
-	}
+	require.That(t, e == nil && len(intents) == c.pending, intents, e)
 	for _, i := range intents {
-		if i.LogicalID != row.ID || i.Instance != "pi" {
-			t.Fatal(i)
-		}
+		require.That(t, i.LogicalID == row.ID && i.Instance == "pi", i)
 	}
 	segments, e := idx.Segments(t.Context(), row.ID)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	n := 1
 	if c.state == "accepted" {
 		n = 2
 	}
-	if len(segments) != n || segments[0].Key != src || segments[n-1].State != "open" {
-		t.Fatal(segments)
-	}
+	require.That(t, len(segments) == n && segments[0].Key == src && segments[n-1].State == "open", segments)
 	ts, e := idx.Transfers(t.Context(), row.ID)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	if c.transfer == "" {
-		if len(ts) != 0 {
-			t.Fatal(ts)
-		}
+		require.That(t, len(ts) == 0, ts)
 		return
 	}
 	if len(ts) != 1 || ts[0].State != c.transfer || ts[0].Target.ID != before.native || ts[0].Source.Key != src || ts[0].OperationID != opID || ts[0].Receipt != got.NativeReceipt {
 		t.Fatal(ts, got)
 	}
-	if n == 2 && (got.NativeReceipt != before.receipt || ts[0].MessageID == "") {
-		t.Fatal("wrong native receipt or uncorrelated message", got, ts)
-	}
+	require.That(t, n != 2 || (got.NativeReceipt == before.receipt && ts[0].MessageID != ""), "wrong native receipt or uncorrelated message", got, ts)
 	// Settling the turn and crediting the target's progress are one transaction,
 	// taken only after the arrival and prefix were re-verified under the idle
 	// proof: the checkpoint now covers the handoff message and its one effect.

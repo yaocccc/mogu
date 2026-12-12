@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -32,28 +33,18 @@ func TestRoutePanelRefreshOnOpen(t *testing.T) {
 	x := &tab{id: 1, cwd: "/project"}
 	m := &Model{cur: x, tabs: []*tab{x}, routes: true, conn: &client.Client{},
 		previews: map[string]*proto.ModelsPreviewResult{x.cwd: {Routes: routeRowsFixture()}}}
-	if m.openFooter(x) == nil || !x.footer.previewing || m.ensureFooter() != nil {
-		t.Fatal("expected one draft refresh")
-	}
+	require.That(t, m.openFooter(x) != nil && x.footer.previewing && m.ensureFooter() == nil, "expected one draft refresh")
 	x.footer.cursor = 1
 	m.previewReady(request{tab: x.id, action: actFooter, cwd: x.cwd}, proto.ModelsPreviewResult{Routes: routeRowsFixture()})
-	if x.footer.cursor != 1 {
-		t.Fatal("refresh moved the cursor")
-	}
+	require.That(t, x.footer.cursor == 1, "refresh moved the cursor")
 	m.dismissFooter(x)
-	if m.openFooter(x) == nil {
-		t.Fatal("expected another refresh on reopen")
-	}
+	require.That(t, m.openFooter(x) != nil, "expected another refresh on reopen")
 	m.previewReady(request{tab: x.id, action: actFooter, cwd: x.cwd}, proto.ModelsPreviewResult{Routes: routeRowsFixture()[1:]})
-	if len(m.routeRows(x)) != 1 || m.ensureFooter() != nil || x.draftRoute != "" {
-		t.Fatal("preview not refreshed or automatically staged")
-	}
+	require.That(t, len(m.routeRows(x)) == 1 && m.ensureFooter() == nil && x.draftRoute == "", "preview not refreshed or automatically staged")
 	m.dismissFooter(x)
 	x.session, x.ready, x.footer.modelsFor = "h", true, "h"
 	x.footer.models.Routes = routeRowsFixture()
-	if m.openFooter(x) == nil || !x.footer.loading || m.ensureFooter() != nil {
-		t.Fatal("expected one live catalog refresh")
-	}
+	require.That(t, m.openFooter(x) != nil && x.footer.loading && m.ensureFooter() == nil, "expected one live catalog refresh")
 }
 
 func TestRoutePickerBackendFilters(t *testing.T) {
@@ -66,47 +57,29 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	openRoutedPreview(t, m, d, rows)
 	mustContain(t, m, "全部", "main (pi)", "main (cx)", "denied now", "Tab 后端")
 	mustNotContain(t, m, "[全部]")
-	if x.footer.cursor != 1 || x.footer.backend != "" {
-		t.Fatal("unselected draft should start in All")
-	}
+	require.That(t, x.footer.cursor == 1 && x.footer.backend == "", "unselected draft should start in All")
 	m.key(key(tea.KeyTab, tea.ModShift))
-	if x.footer.backend != "pi" || x.footer.cursor != 0 {
-		t.Fatal("reverse wrap")
-	}
+	require.That(t, x.footer.backend == "pi" && x.footer.cursor == 0, "reverse wrap")
 	mustContain(t, m, "main (pi)", "main (cx)")
 	opts, _, _ := m.footerOptionsFor(x)
-	if len(opts) != 2 || opts[0].detail != "" || !opts[1].disabled || strings.Contains(opts[1].detail, "\x1b") {
-		t.Fatal(opts)
-	}
+	require.That(t, len(opts) == 2 && opts[0].detail == "" && opts[1].disabled && !strings.Contains(opts[1].detail, "\x1b"), opts)
 	m.key(key(tea.KeyTab))
-	if x.footer.backend != "" || x.draftRoute != "" {
-		t.Fatal("cycling changed selection")
-	}
+	require.That(t, x.footer.backend == "" && x.draftRoute == "", "cycling changed selection")
 	x.draftRoute = "B"
 	m.dismissFooter(x)
 	m.openFooter(x)
-	if x.footer.backend != "pi" || x.footer.cursor != 0 {
-		t.Fatal("wrong default backend")
-	}
+	require.That(t, x.footer.backend == "pi" && x.footer.cursor == 0, "wrong default backend")
 	m.key(key(tea.KeyTab))
-	if x.footer.backend != "" || x.footer.cursor != 3 {
-		t.Fatal("current route not focused in All")
-	}
+	require.That(t, x.footer.backend == "" && x.footer.cursor == 3, "current route not focused in All")
 	mustContain(t, m, "│  ▎  shared", "✓    │")
 	m.key(key(tea.KeyTab))
-	if x.footer.cursor != 0 {
-		t.Fatal("expected first filtered row")
-	}
+	require.That(t, x.footer.cursor == 0, "expected first filtered row")
 	m.key(key(tea.KeyEnter))
-	if x.draftRoute != "A" || x.footer.pinned {
-		t.Fatal("Enter did not stage cursor route")
-	}
+	require.That(t, x.draftRoute == "A" && !x.footer.pinned, "Enter did not stage cursor route")
 	m.previews[x.cwd].Routes = rows[:1]
 	m.openFooter(x)
 	mustNotContain(t, m, "Tab 后端", " models")
-	if m.filterChrome(x) != 0 {
-		t.Fatal("single backend should not have tabs")
-	}
+	require.That(t, m.filterChrome(x) == 0, "single backend should not have tabs")
 	noRequest(t, d)
 }
 func TestBackendTabsLayoutAndClicks(t *testing.T) {
@@ -117,35 +90,21 @@ func TestBackendTabsLayoutAndClicks(t *testing.T) {
 	rows[0].BackendName, rows[1].BackendName = "Pi", "Codex"
 	openRoutedPreview(t, m, d, rows)
 	box, _, _ := m.footerGeom(x)
-	if m.filterChrome(x) != 2 || box.w != 40 || box.x+box.w > m.lay.mainW {
-		t.Fatal(box)
-	}
+	require.That(t, m.filterChrome(x) == 2 && box.w == 40 && box.x+box.w <= m.lay.mainW, box)
 	mustContain(t, m, "全部   Pi   Codex", "2 models", "Tab 后端  ↑↓ 移动  Enter 确认")
-	if !strings.Contains(strings.Split(screen(m), "\n")[box.y+2], "│  "+strings.Repeat("─", box.w-6)+"  │") {
-		t.Fatal("missing divider below backend tabs")
-	}
+	require.That(t, strings.Contains(strings.Split(screen(m), "\n")[box.y+2], "│  "+strings.Repeat("─", box.w-6)+"  │"), "missing divider below backend tabs")
 	clickAt(t, m, m.lay.mainX+box.x+3+7, box.y+2)
-	if x.footer.backend != "" || x.draftRoute != "" {
-		t.Fatal("divider click changed backend or model")
-	}
+	require.That(t, x.footer.backend == "" && x.draftRoute == "", "divider click changed backend or model")
 	clickAt(t, m, m.lay.mainX+box.x+3+7, box.y+1)
-	if x.footer.backend != "cx" || x.draftRoute != "" {
-		t.Fatal("left padding did not filter to Pi")
-	}
+	require.That(t, x.footer.backend == "cx" && x.draftRoute == "", "left padding did not filter to Pi")
 	mustContain(t, m, "1 model", "▎ shared")
 	box, _, _ = m.footerGeom(x)
 	clickAt(t, m, m.lay.mainX+box.x+box.w-4, box.y+1)
-	if x.footer.backend != "cx" || x.draftRoute != "" {
-		t.Fatal("clicking model count changed filter or route")
-	}
+	require.That(t, x.footer.backend == "cx" && x.draftRoute == "", "clicking model count changed filter or route")
 	clickAt(t, m, m.lay.mainX+box.x+3+18, box.y+1)
-	if x.footer.backend != "pi" || x.draftRoute != "" {
-		t.Fatal("right padding did not filter to Codex")
-	}
+	require.That(t, x.footer.backend == "pi" && x.draftRoute == "", "right padding did not filter to Codex")
 	tabs := m.backendTabs(x, 8)
-	if len(tabs) != 1 || tabs[0].id != "pi" || tabs[0].width != 7 {
-		t.Fatal(tabs)
-	}
+	require.That(t, len(tabs) == 1 && tabs[0].id == "pi" && tabs[0].width == 7, tabs)
 	m.update(tea.WindowSizeMsg{Width: 22, Height: 15})
 	mustContain(t, m, "Codex", "Thinking")
 	mustNotContain(t, m, "1 model")
@@ -167,9 +126,7 @@ func TestAllRoutesGroupedByBackend(t *testing.T) {
 	box, _, count := m.footerGeom(x)
 	lines := strings.Split(screen(m), "\n")
 	first := box.y + 1 + m.filterChrome(x)
-	if count != 5 {
-		t.Fatal(count)
-	}
+	require.That(t, count == 5, count)
 	for i, want := range []string{"│  Codex ", "│  ▎  alpha ", "│     gamma ", "│  Pi ", "│     beta "} {
 		if !strings.Contains(lines[first+i], want) {
 			t.Fatalf("expected %q in %q", want, lines[first+i])
@@ -177,14 +134,10 @@ func TestAllRoutesGroupedByBackend(t *testing.T) {
 	}
 	m.key(key(tea.KeyDown))
 	m.key(key(tea.KeyDown))
-	if x.footer.cursor != 4 {
-		t.Fatal("did not skip Pi heading")
-	}
+	require.That(t, x.footer.cursor == 4, "did not skip Pi heading")
 	m.key(key(tea.KeyUp))
 	m.key(key(tea.KeyEnter))
-	if x.draftRoute != "C" {
-		t.Fatal("model selection changed after grouping")
-	}
+	require.That(t, x.draftRoute == "C", "model selection changed after grouping")
 	noRequest(t, d)
 }
 
@@ -262,9 +215,7 @@ func TestRouteThinkingDraft(t *testing.T) {
 	rows[1].Thinking = []string{"low", "xhigh", "medium"}
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows, DefaultRoute: "A", Thinking: "low"}
 	row := m.settingRow(x, false)
-	if row.values[row.index] != "high" || row.labels[row.index] != "high" {
-		t.Fatal(row)
-	}
+	require.That(t, row.values[row.index] == "high" && row.labels[row.index] == "high", row)
 	mustContain(t, m, "main (cx) · shared(high)")
 	m.routeLevel(x, "low")
 	m.chooseRoute(x, "B", "")
@@ -290,9 +241,7 @@ func TestRouteThinkingDraft(t *testing.T) {
 	drain(t, m, m.create(x, "first"))
 	var p proto.SessionNewParams
 	expect(t, d, proto.MethodSessionNew, &p)
-	if p.RouteID != "A" || p.Thinking != "low" {
-		t.Fatal(p)
-	}
+	require.That(t, p.RouteID == "A" && p.Thinking == "low", p)
 }
 
 func TestRouteThinkingOnlyRemembersAcceptedSelection(t *testing.T) {
@@ -316,9 +265,7 @@ func TestRouteThinkingOnlyRemembersAcceptedSelection(t *testing.T) {
 	drain(t, m, m.chooseRoute(x, "A", ""))
 	var p proto.SelectRouteParams
 	expect(t, d, proto.MethodSessionSelectRoute, &p)
-	if p.Thinking != "low" {
-		t.Fatal(p)
-	}
+	require.That(t, p.Thinking == "low", p)
 }
 
 func TestRouteThinkingWithoutPreferredLevel(t *testing.T) {
@@ -332,16 +279,12 @@ func TestRouteThinkingWithoutPreferredLevel(t *testing.T) {
 	m.previews[x.cwd] = pv
 	x.draftRoute = "A"
 	row := m.settingRow(x, false)
-	if row.index < 0 || row.values[row.index] != "low" || len(row.values) != 2 || x.staged.thinking != "" {
-		t.Fatal(row)
-	}
+	require.That(t, row.index >= 0 && row.values[row.index] == "low" && len(row.values) == 2 && x.staged.thinking == "", row)
 	pv.Routes = rows
 	if label := m.settingRow(x, false); label.index != -1 || !label.enabled() {
 		t.Fatalf("borrowed ambiguous preview or disabled manual selection: %v", label)
 	}
-	if strings.Contains(screen(m), "shared(—)") {
-		t.Fatal("empty thinking placeholder in footer")
-	}
+	require.That(t, !strings.Contains(screen(m), "shared(—)"), "empty thinking placeholder in footer")
 }
 
 func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
@@ -355,9 +298,7 @@ func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
 	d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) { return saved, nil })
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	opts, _, _ := m.footerOptionsFor(x)
-	if len(opts) != 4 || !opts[0].heading || !opts[2].heading || opts[0].label == opts[2].label {
-		t.Fatalf("indistinguishable routes: %v", opts)
-	}
+	require.Thatf(t, len(opts) == 4 && opts[0].heading && opts[2].heading && opts[0].label != opts[2].label, "indistinguishable routes: %v", opts)
 	d.on(proto.MethodSessionSelectRoute, func(f proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "selection_conflict"}
 	})
@@ -391,9 +332,7 @@ func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
 	drain(t, m, m.queryOperations(x, true))
 	var ref proto.OperationRef
 	expect(t, d, proto.MethodOperationsGet, &ref)
-	if ref.OperationID != submit.OperationID {
-		t.Fatal(ref)
-	}
+	require.That(t, ref.OperationID == submit.OperationID, ref)
 	noRequest(t, d)
 }
 
@@ -420,16 +359,12 @@ func TestTUIRouteReconnectQuery(t *testing.T) {
 		return proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: proto.SessionInfo{Session: "new", LogicalID: "L"}, PendingOperations: []proto.OperationStatus{{OperationID: "written", LogicalID: "L", State: "unknown"}}}}, nil
 	})
 	c, info, err := m.dial(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer c.Close()
 	info.Features = f.Features
 	info.PID++
 	drain(t, m, m.retried(retryMsg{gen: m.generation, c: c, info: info}))
-	if x.session != "new" || x.editor.Value() != "new draft" || x.operations["written"].State != "unknown" {
-		t.Fatal("lost logical tab or receipt")
-	}
+	require.That(t, x.session == "new" && x.editor.Value() == "new draft" && x.operations["written"].State == "unknown", "lost logical tab or receipt")
 	if first := req(t, d); first.Method != proto.MethodClientEnableFeatures {
 		t.Fatal(first)
 	}
@@ -440,17 +375,13 @@ func TestTUIRouteReconnectQuery(t *testing.T) {
 		case proto.MethodOperationsGet:
 			var p proto.OperationRef
 			json.Unmarshal(r.Params, &p)
-			if p.OperationID != "written" {
-				t.Fatal(p)
-			}
+			require.That(t, p.OperationID == "written", p)
 			queries++
 		case proto.MethodSessionSubmit, proto.MethodSessionPrompt, proto.MethodSessionNew:
 			t.Fatal("reconnect dispatched", r)
 		}
 	}
-	if queries != 1 {
-		t.Fatalf("%d query calls", queries)
-	}
+	require.Thatf(t, queries == 1, "%d query calls", queries)
 }
 
 func TestTUIRouteMouseStagesWithoutWrite(t *testing.T) {
@@ -461,18 +392,12 @@ func TestTUIRouteMouseStagesWithoutWrite(t *testing.T) {
 	x.editor.SetValue("keep")
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	box, start, count := m.footerGeom(x)
-	if start != 0 || count != 4 {
-		t.Fatal(start, count)
-	}
+	require.That(t, start == 0 && count == 4, start, count)
 	first := box.y + 1 + m.filterChrome(x)
 	clickAt(t, m, m.lay.mainX+box.x+3, first+2)
-	if x.footer.cursor != 1 || !x.footer.pinned || x.draftRoute != "" {
-		t.Fatal("clicking a backend heading must not move or apply the cursor")
-	}
+	require.That(t, x.footer.cursor == 1 && x.footer.pinned && x.draftRoute == "", "clicking a backend heading must not move or apply the cursor")
 	clickAt(t, m, m.lay.mainX+box.x+3, first+3)
-	if x.draftRoute != "B" || x.editor.Value() != "keep" {
-		t.Fatal("mouse did not stage exact second route")
-	}
+	require.That(t, x.draftRoute == "B" && x.editor.Value() == "keep", "mouse did not stage exact second route")
 	noRequest(t, d)
 }
 
@@ -499,9 +424,7 @@ func TestTUILogicalIDsAndNegotiation(t *testing.T) {
 	a, b := proto.SessionSummary{LogicalID: "a", Cwd: "/project", Name: "same"}, proto.SessionSummary{LogicalID: "b", Cwd: "/project", Name: "same", ParentLogicalID: "a"}
 	m.recent = []proto.SessionSummary{b, a}
 	entries := m.sideEntries()
-	if len(entries) != 2 || entries[0].sum.LogicalID != "a" {
-		t.Fatal(entries)
-	}
+	require.That(t, len(entries) == 2 && entries[0].sum.LogicalID == "a", entries)
 	for _, e := range entries {
 		drain(t, m, m.selectEntry(e))
 		m.cur.editor.SetValue("draft:" + e.sum.LogicalID)
@@ -513,36 +436,24 @@ func TestTUILogicalIDsAndNegotiation(t *testing.T) {
 	}
 	s := m.parkScope()
 	m.freshScope(false, "ws://other")
-	if m.byLogical("a") != nil {
-		t.Fatal("other daemon received prior tab")
-	}
+	require.That(t, m.byLogical("a") == nil, "other daemon received prior tab")
 	m.cur.logicalID = "a"
 	m.cur.editor.SetValue("other")
 	m.loadScope(s)
-	if m.byLogical("a").editor.Value() != "draft:a" {
-		t.Fatal("alias scope collision")
-	}
+	require.That(t, m.byLogical("a").editor.Value() == "draft:a", "alias scope collision")
 }
 func TestTUIRoutedIntentCannotOvertake(t *testing.T) {
 	x := newTab()
 	x.snapshot.Meta = proto.SessionMeta{Busy: true, Thinking: "low", SessionInfo: proto.SessionInfo{File: "/pi/file", Source: "pi", ActiveRoute: "A", SelectedRoute: "A", SelectedThinking: "low"}}
-	if routedIntent(x, false) != "steer" || routedIntent(x, true) != "followUp" {
-		t.Fatal("lost Pi native queue")
-	}
+	require.That(t, routedIntent(x, false) == "steer" && routedIntent(x, true) == "followUp", "lost Pi native queue")
 	x.snapshot.Meta.SelectedThinking = "high"
-	if routedIntent(x, false) != "next" {
-		t.Fatal("steered into old effort")
-	}
+	require.That(t, routedIntent(x, false) == "next", "steered into old effort")
 	x.snapshot.Meta.SelectedThinking = "low"
 	x.operations = map[string]proto.OperationStatus{"first": {State: "queued", RouteID: "B"}}
-	if routedIntent(x, false) != "next" {
-		t.Fatal("overtook queued B on A")
-	}
+	require.That(t, routedIntent(x, false) == "next", "overtook queued B on A")
 	delete(x.operations, "first")
 	x.snapshot.Meta.File = ""
-	if routedIntent(x, true) != "next" {
-		t.Fatal("guessed an unsupported native queue")
-	}
+	require.That(t, routedIntent(x, true) == "next", "guessed an unsupported native queue")
 }
 
 func TestTUIUnboundReadOnlyCanSelect(t *testing.T) {
@@ -554,13 +465,9 @@ func TestTUIUnboundReadOnlyCanSelect(t *testing.T) {
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	noRequest(t, d)
-	if !m.canSelectUnbound(x) {
-		t.Fatal("cannot select initial route")
-	}
+	require.That(t, m.canSelectUnbound(x), "cannot select initial route")
 	x.snapshot.Meta.Owner = "someone else"
-	if m.canSelectUnbound(x) || !m.footerBlocked(x) {
-		t.Fatal("allowed a foreign writer")
-	}
+	require.That(t, !m.canSelectUnbound(x) && m.footerBlocked(x), "allowed a foreign writer")
 }
 
 func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
@@ -577,30 +484,20 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued", LogicalID: "ID", State: "queued", RouteID: "A", Thinking: "high"}}
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	m.snapshotChanged(x, true)
-	if x.epoch != 2 || x.commandsLoaded || len(x.commands) != 0 {
-		t.Fatal("cache survived epoch change")
-	}
+	require.That(t, x.epoch == 2 && !x.commandsLoaded && len(x.commands) == 0, "cache survived epoch change")
 	m.receive(client.Message{Frame: proto.Frame{Result: raw(proto.CommandsResult{Commands: []proto.Command{{Name: "late"}}})}, Tag: request{method: proto.MethodSessionCommands, tab: x.id, session: x.session, epoch: 1}})
-	if len(x.commands) != 0 {
-		t.Fatal("accepted late commands")
-	}
+	require.That(t, len(x.commands) == 0, "accepted late commands")
 	x.editor.SetValue("safe")
 	m.receive(client.Message{Frame: proto.Frame{Event: proto.EventSessionEditor, Data: raw(proto.EditorText{Session: "h", Text: "old writer"})}})
-	if x.editor.Value() != "safe" {
-		t.Fatal("unscoped editor replaced draft")
-	}
+	require.That(t, x.editor.Value() == "safe", "unscoped editor replaced draft")
 	lines := strings.Join(m.extraLines(x, 80), "\n")
 	for _, s := range []string{"cx", "high", "pi"} {
-		if !strings.Contains(lines, s) {
-			t.Fatal(lines)
-		}
+		require.That(t, strings.Contains(lines, s), lines)
 	}
 	drain(t, m, m.routeCommand(x, "cancel-next", "queued"))
 	var ref proto.OperationRef
 	expect(t, d, proto.MethodSessionCancelPending, &ref)
-	if ref.Session != "h" || ref.OperationID != "queued" {
-		t.Fatal(ref)
-	}
+	require.That(t, ref.Session == "h" && ref.OperationID == "queued", ref)
 	x.snapshot.Items = []view.Item{{ID: "one", Role: "user", SegmentID: "s1", Source: "cx", Text: "first"}, {ID: "two", Role: "user", SegmentID: "s1", Source: "cx", Text: "second"}, {ID: "gap", Role: "history_gap", SegmentID: "s2", Source: "pi", HistoryGap: "missing"}}
 	got := m.historyDisplayItems(x)
 	if len(got) != 5 || !slices.ContainsFunc(got, func(i view.Item) bool {

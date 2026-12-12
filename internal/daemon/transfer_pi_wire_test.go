@@ -15,6 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestCodexToPiSystemSettingsWire(t *testing.T) {
@@ -31,9 +32,7 @@ func TestCodexToPiSystemSettingsWire(t *testing.T) {
 	// A completed operation can precede publication of the Pi timeline.
 	s := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		for _, item := range s.Items {
-			if item.HistoryGap != "" {
-				t.Fatalf("history gap after switching to Pi: %s", item.HistoryGap)
-			}
+			require.Thatf(t, item.HistoryGap == "", "history gap after switching to Pi: %s", item.HistoryGap)
 		}
 		return len(s.Items) >= 4
 	})
@@ -54,13 +53,9 @@ func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 	a := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "local", PublicHistory: pub, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
 	f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
 		p, e := pi.New(pi.Config{Bin: c.Pi, AgentDir: c.AgentDir})
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		c.Backends, e = driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "pi", Kind: "pi", Driver: p, Health: driver.Ready})
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		c.NoPlanUsage = true
 		writeJSON(t, filepath.Join(c.AgentDir, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
 	})
@@ -91,19 +86,13 @@ func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 		}
 		var op proto.OperationStatus
 		w.call("session.submit", map[string]any{"session": h, "operationId": text, "text": text, "routeId": rs[instance], "expectedSelectionVersion": v, "intent": "next"}, &op)
-		if op.State != "accepted" {
-			t.Fatalf("step %d: %+v", n, op)
-		}
+		require.Thatf(t, op.State == "accepted", "step %d: %+v", n, op)
 		if instance == "a" {
 			if n == 1 || n == 16 {
 				binding = <-a.opened
 			}
-			if e := a.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("reply-%d", n), fmt.Sprintf("answer %d", n)); e != nil {
-				t.Fatal(e)
-			}
-			if e := a.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, a.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("reply-%d", n), fmt.Sprintf("answer %d", n)))
+			require.NoError(t, a.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 		}
 		waitFor(t, 3*time.Second, "native terminal", func() bool {
 			w.call("operations.get", map[string]string{"operationId": text}, &op)
@@ -115,9 +104,7 @@ func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 	// reopening it joins that live projection.
 	snap := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) >= 36 })
 	for n, i := range snap.Items {
-		if n%2 == 0 && i.Text != fmt.Sprintf("turn %d", n/2+1) {
-			t.Fatalf("incorrect projected input %d", n)
-		}
+		require.Thatf(t, n%2 != 0 || i.Text == fmt.Sprintf("turn %d", n/2+1), "incorrect projected input %d", n)
 	}
 	if len(snap.Items) != 36 || a.Counts().NativeSends != 13 || a.Counts().Created != 1 || starts(t, f.root) != 1 {
 		t.Fatal("unexpected projected history or extra creation", len(snap.Items), a.Counts(), starts(t, f.root))
@@ -132,13 +119,9 @@ func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 	b := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "test-B", PublicHistory: pub, ContextBytes: 65536, Models: []driver.Model{{Provider: "local", ID: "B"}}}), make(chan driver.Binding, 2)}
 	f := setupWith(t, "testdata/handoff_pi.py", func(c *daemon.Config) {
 		p, e := pi.New(pi.Config{Bin: c.Pi, AgentDir: c.AgentDir})
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		c.Backends, e = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: p, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true, SetThinking: true}}, driver.Instance{ID: "b", Kind: "fake", Driver: b, Health: driver.Ready})
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		c.NoPlanUsage = true
 		writeJSON(t, filepath.Join(c.AgentDir, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
 	})
@@ -170,19 +153,13 @@ func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 		}
 		var op proto.OperationStatus
 		w.call("session.submit", map[string]any{"session": h, "routeId": routes[instance], "operationId": id, "intent": "next", "text": fmt.Sprintf("request %d", n), "expectedSelectionVersion": v}, &op)
-		if op.State != "accepted" {
-			t.Fatalf("turn %d: %+v", n, op)
-		}
+		require.Thatf(t, op.State == "accepted", "turn %d: %+v", n, op)
 		if n == 11 {
 			binding = <-b.opened
 		}
 		if n >= 11 && n <= 15 {
-			if e := b.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("a%d", n), fmt.Sprintf("reply %d", n)); e != nil {
-				t.Fatal(e)
-			}
-			if e := b.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, b.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("a%d", n), fmt.Sprintf("reply %d", n)))
+			require.NoError(t, b.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 		}
 		waitFor(t, 3*time.Second, fmt.Sprintf("terminal %d", n), func() bool {
 			w.call("operations.get", map[string]string{"operationId": id}, &op)
@@ -191,16 +168,10 @@ func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 	}
 	w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &open)
 	snap := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) >= 36 })
-	if len(snap.Items) != 36 {
-		t.Fatal(len(snap.Items))
-	}
+	require.That(t, len(snap.Items) == 36, len(snap.Items))
 	for n, i := range snap.Items {
-		if n%2 == 0 && i.Text != fmt.Sprintf("request %d", n/2+1) {
-			t.Fatalf("incorrect projected input %d", n)
-		}
-		if strings.Contains(i.Text, "Historical reference only;") {
-			t.Fatal("wrapper in projection")
-		}
+		require.Thatf(t, n%2 != 0 || i.Text == fmt.Sprintf("request %d", n/2+1), "incorrect projected input %d", n)
+		require.That(t, !strings.Contains(i.Text, "Historical reference only;"), "wrapper in projection")
 	}
 	raw, e := os.ReadFile(path)
 	if e != nil || strings.Count(string(raw), "Historical reference only;") != 1 || starts(t, f.root) != 2 {

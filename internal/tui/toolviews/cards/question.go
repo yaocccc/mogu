@@ -4,6 +4,7 @@ package cards
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -65,9 +66,7 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 	for index := 0; index < count; index++ {
 		q := map[string]any{}
 		merge := func(value map[string]any) {
-			for key, v := range value {
-				q[key] = v
-			}
+			maps.Copy(q, value)
 		}
 		if grouped {
 			if index < len(prompts) {

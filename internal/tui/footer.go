@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
+	"github.com/yaocccc/mogu/internal/tui/toolviews/cards"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -463,7 +464,7 @@ func (m *Model) settingRow(t *tab, fast bool) settingRow {
 			} else if r.native {
 				row.labels = append(row.labels, l)
 			} else {
-				row.labels = append(row.labels, codexModeLabel(l))
+				row.labels = append(row.labels, cards.CodexModeLabel(l))
 			}
 		}
 		return row

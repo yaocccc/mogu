@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -29,9 +31,7 @@ func response(status int, body string) *http.Response {
 func put(t *testing.T, root, name string, value any) {
 	t.Helper()
 	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = os.WriteFile(filepath.Join(root, name), data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -70,17 +70,13 @@ func TestEligibilityNeverContactsOtherOriginsOrAPIKeys(t *testing.T) {
 	for _, id := range []Identity{{"other", official.BaseURL}, {"openai-codex", ""}, {"openai-codex", "http://chatgpt.com"}, {"openai-codex", "https://chatgpt.com.evil.invalid"}, {"openai-codex", "https://chatgpt.com:8443"}, {"openai-codex", "https://user@chatgpt.com"}, {"openai-codex", "not a url"}} {
 		c := fixture(t)
 		s, err := c.Fetch(id)
-		if err != nil || s.LoggedIn {
-			t.Fatalf("ineligible identity passed: %+v %v", s, err)
-		}
+		require.Thatf(t, err == nil && !s.LoggedIn, "ineligible identity passed: %+v %v", s, err)
 	}
 	for _, record := range []any{nil, map[string]any{"type": "api_key", "key": "FAKE-KEY"}, map[string]any{"type": "oauth", "access": ""}} {
 		c := fixture(t)
 		put(t, c.agentDir, "auth.json", map[string]any{"openai-codex": record})
 		s, err := c.Fetch(official)
-		if err != nil || s.LoggedIn {
-			t.Fatalf("non-OAuth record passed: %+v %v", s, err)
-		}
+		require.Thatf(t, err == nil && !s.LoggedIn, "non-OAuth record passed: %+v %v", s, err)
 	}
 	c := fixture(t)
 	put(t, c.agentDir, "models.json", map[string]any{"providers": map[string]any{"openai-codex": map[string]any{"baseUrl": "https://custom.invalid"}}})
@@ -93,9 +89,7 @@ func TestEligibilityNeverContactsOtherOriginsOrAPIKeys(t *testing.T) {
 		t.Fatal("explicit display opt-out was ignored")
 	}
 	c = fixture(t)
-	if err := os.Remove(filepath.Join(c.agentDir, "auth.json")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(filepath.Join(c.agentDir, "auth.json")))
 	if s, err := c.Fetch(official); err != nil || s.LoggedIn {
 		t.Fatal("missing OAuth record was accepted")
 	}
@@ -110,9 +104,7 @@ func TestExpiredAndInvalidCredentialsAreSanitized(t *testing.T) {
 		}
 	}
 	c := fixture(t)
-	if err := os.WriteFile(filepath.Join(c.agentDir, "auth.json"), []byte("FAKE-SECRET malformed"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(c.agentDir, "auth.json"), []byte("FAKE-SECRET malformed"), 0600))
 	if _, err := c.Fetch(official); err == nil || strings.Contains(err.Error(), "FAKE") || strings.Contains(err.Error(), c.agentDir) {
 		t.Fatal("credential parse error leaked details")
 	}
@@ -130,12 +122,8 @@ func TestResponseErrorsDoNotRetainPreviousAccountData(t *testing.T) {
 	}{{401, "FAKE-SECRET-RESPONSE"}, {403, "FAKE-SECRET-RESPONSE"}, {503, "FAKE-SECRET-RESPONSE"}, {200, "invalid FAKE-SECRET-RESPONSE"}, {200, "null"}, {200, "[]"}} {
 		status, body = tc.status, tc.body
 		s, err := c.Fetch(official)
-		if err == nil || !s.LoggedIn || s.Credits != nil || s.RemainingPercent != nil || !s.FetchedAt.IsZero() {
-			t.Fatalf("stale or invalid quota: %+v %v", s, err)
-		}
-		if strings.Contains(err.Error(), "FAKE") || strings.Contains(err.Error(), c.agentDir) {
-			t.Fatal("response error leaked private details")
-		}
+		require.Thatf(t, err != nil && s.LoggedIn && s.Credits == nil && s.RemainingPercent == nil && s.FetchedAt.IsZero(), "stale or invalid quota: %+v %v", s, err)
+		require.That(t, !strings.Contains(err.Error(), "FAKE") && !strings.Contains(err.Error(), c.agentDir), "response error leaked private details")
 	}
 }
 func TestRedirectsAreNotFollowedAndTransportHasNoProxy(t *testing.T) {
@@ -191,9 +179,7 @@ func TestCancelTimeoutCloseAndNoLateSpawn(t *testing.T) {
 		c.Cancel()
 		select {
 		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatal(err)
-			}
+			require.That(t, errors.Is(err, context.Canceled), err)
 		case <-time.After(time.Second):
 			t.Fatal("Cancel did not end Fetch")
 		}
@@ -265,14 +251,12 @@ func TestConcurrentFetchCancelsOlderAndCloses(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 12; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, err := c.Fetch(official)
 			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errClosed) {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	c.Close()
 	wg.Wait()

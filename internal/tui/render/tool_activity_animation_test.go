@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -15,20 +16,12 @@ func TestRunningHeadingGradientMovesWithoutLayoutChanges(t *testing.T) {
 	row := paint("│", theme.Border) + " › 3 calls " + paint("│", theme.Border)
 	first := AnimateToolActivity(row, theme, 0)
 	next := AnimateToolActivity(row, theme, 3)
-	if first == next {
-		t.Fatal("heading gradient does not move")
-	}
+	require.That(t, first != next, "heading gradient does not move")
 	for _, value := range []string{first, next} {
-		if ansi.Strip(value) != ansi.Strip(row) || ansi.StringWidth(value) != ansi.StringWidth(row) {
-			t.Fatal("animation changed text or geometry")
-		}
-		if strings.Contains(value, "[48;") || strings.Contains(value, "[0m") {
-			t.Fatal("animation changed background or reset styles")
-		}
+		require.That(t, ansi.Strip(value) == ansi.Strip(row) && ansi.StringWidth(value) == ansi.StringWidth(row), "animation changed text or geometry")
+		require.That(t, !strings.Contains(value, "[48;") && !strings.Contains(value, "[0m"), "animation changed background or reset styles")
 	}
-	if AnimateToolActivity("Run…", theme, 2) != "Run…" {
-		t.Fatal("clipped heading changed")
-	}
+	require.That(t, AnimateToolActivity("Run…", theme, 2) == "Run…", "clipped heading changed")
 }
 
 func activityTestColors(row string) [][3]int {
@@ -59,31 +52,21 @@ func TestRunningHighlightPreservesBaseColorsAndIncludesSuffix(t *testing.T) {
 	changedTail := false
 	for frame := 0; frame < 15; frame++ {
 		value := AnimateToolActivity(row, theme, frame)
-		if ansi.Strip(value) != ansi.Strip(row) {
-			t.Fatal("animation changed text")
-		}
+		require.That(t, ansi.Strip(value) == ansi.Strip(row), "animation changed text")
 		colors := activityTestColors(value)
-		if len(colors) != len(base) {
-			t.Fatal("animation changed geometry")
-		}
+		require.That(t, len(colors) == len(base), "animation changed geometry")
 		for i, c := range colors {
 			for channel := range c {
-				if c[channel] < base[i][channel] {
-					t.Fatal("animation dimmed original foreground")
-				}
+				require.That(t, c[channel] >= base[i][channel], "animation dimmed original foreground")
 			}
 			if i >= 9 && c != base[i] {
 				changedTail = true
 			}
 		}
 	}
-	if !changedTail {
-		t.Fatal("tool counts, failures and token suffix never highlighted")
-	}
+	require.That(t, changedTail, "tool counts, failures and token suffix never highlighted")
 	for _, frame := range []int{13, 14} {
-		if AnimateToolActivity(row, theme, frame) != row {
-			t.Fatal("pause must preserve original ANSI colors exactly")
-		}
+		require.That(t, AnimateToolActivity(row, theme, frame) == row, "pause must preserve original ANSI colors exactly")
 	}
 }
 
@@ -100,16 +83,12 @@ func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
 		if !strings.HasPrefix(ansi.Strip(first), "⋯ 1 calls") || !strings.HasPrefix(ansi.Strip(second), "⋯ 1 calls") {
 			t.Fatal("running marker did not replace fold arrow")
 		}
-		if ansi.StringWidth(first) != ansi.StringWidth(row) || ansi.StringWidth(second) != ansi.StringWidth(row) {
-			t.Fatal("spinner changed layout")
-		}
+		require.That(t, ansi.StringWidth(first) == ansi.StringWidth(row) && ansi.StringWidth(second) == ansi.StringWidth(row), "spinner changed layout")
 		if !strings.Contains(first, paint("⋯", testTheme().Warning)) || !strings.Contains(second, paint("⋯", testTheme().Warning)) {
 			t.Fatal("marker must retain running tool color")
 		}
 		idle := ansi.Strip(toolGroupHeader(items, expanded, testTheme(), 80))
-		if !strings.HasPrefix(idle, arrow+" 1 calls") {
-			t.Fatal("idle group retained spinner")
-		}
+		require.That(t, strings.HasPrefix(idle, arrow+" 1 calls"), "idle group retained spinner")
 	}
 }
 
@@ -119,17 +98,11 @@ func TestWorkingGradientMatchesInputPalette(t *testing.T) {
 		theme.FramePreset = preset
 		const text = "2 turns · ↑35k ↓1k · 28s"
 		row := AnimateWorkingLine(text, theme, 13) // Pause exposes the base gradient.
-		if ansi.Strip(row) != text {
-			t.Fatal("working gradient changed text")
-		}
+		require.That(t, ansi.Strip(row) == text, "working gradient changed text")
 		colors := activityTestColors(row)
 		palette, _ := frames.Palette(preset, "input")
-		if colors[0] != palette[0] || colors[len(colors)-1] != palette[1] {
-			t.Fatalf("%s working gradient does not match input border", preset)
-		}
-		if row == AnimateWorkingLine(text, theme, 5) {
-			t.Fatal("working highlight stopped moving")
-		}
+		require.Thatf(t, colors[0] == palette[0] && colors[len(colors)-1] == palette[1], "%s working gradient does not match input border", preset)
+		require.That(t, row != AnimateWorkingLine(text, theme, 5), "working highlight stopped moving")
 	}
 }
 
@@ -139,13 +112,9 @@ func TestActivityHeadingRowsMatchCachedAndUncachedLayout(t *testing.T) {
 		opts := Options{Width: width, ShowToolActivity: true}
 		var cache TranscriptCache
 		for _, doc := range []Document{Transcript(items, testTheme(), opts), cache.Transcript(items, testTheme(), opts)} {
-			if len(doc.ActivityRows) != 1 {
-				t.Fatalf("missing heading metadata: %+v", doc.ActivityRows)
-			}
+			require.Thatf(t, len(doc.ActivityRows) == 1, "missing heading metadata: %+v", doc.ActivityRows)
 			rows := strings.Split(doc.FullText(), "\n")
-			if !strings.Contains(ansi.Strip(rows[doc.ActivityRows[0]]), "⋯ 1 calls") {
-				t.Fatal("heading metadata points to wrong row")
-			}
+			require.That(t, strings.Contains(ansi.Strip(rows[doc.ActivityRows[0]]), "⋯ 1 calls"), "heading metadata points to wrong row")
 		}
 	}
 }

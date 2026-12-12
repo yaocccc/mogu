@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -58,12 +59,8 @@ func TestFixtureWorkerBatch(t *testing.T) {
 				continue
 			}
 			var p proto.Patch
-			if err := json.Unmarshal(ev.Data, &p); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Apply(p); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(ev.Data, &p))
+			require.NoError(t, s.Apply(p))
 			if it, ok := toolItem(s.Items, "worker"); ok && it.Running && running == nil && len(it.Details) > 0 {
 				var d workerDetails
 				if err := json.Unmarshal(it.Details, &d); err != nil {
@@ -79,9 +76,7 @@ func TestFixtureWorkerBatch(t *testing.T) {
 	if e := a.wait(id, nil); e != nil {
 		t.Fatal(e)
 	}
-	if running == nil {
-		t.Fatal("no running worker item with details reached the subscriber")
-	}
+	require.That(t, running != nil, "no running worker item with details reached the subscriber")
 	if running.Kind != "worker-ui" || running.BatchID != "fixture-batch" || running.Status != "running" || len(running.Tasks) != 2 ||
 		running.Tasks[0].Status != "running" || running.Tasks[1].Status != "queued" || running.Tasks[0].Usage["lastInput"] == 0 {
 		t.Fatalf("running details: %+v", running)
@@ -89,13 +84,9 @@ func TestFixtureWorkerBatch(t *testing.T) {
 
 	final := a.snapshot(i.Session)
 	it, ok := toolItem(final.Items, "worker")
-	if !ok || it.Running || !it.HasResult || !strings.Contains(it.Text, "WORKER_BATCH_DONE") {
-		t.Fatalf("finished worker item: %+v", it)
-	}
+	require.Thatf(t, ok && !it.Running && it.HasResult && strings.Contains(it.Text, "WORKER_BATCH_DONE"), "finished worker item: %+v", it)
 	var d workerDetails
-	if err := json.Unmarshal(it.Details, &d); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(it.Details, &d))
 	if d.Kind != "worker-ui" || d.Status != "completed" || len(d.Tasks) != 2 || d.Tasks[0].Status != "completed" ||
 		d.Tasks[1].Result == nil || d.Tasks[1].Result.Summary[0] != "WORKER_TASK_TWO_DONE" {
 		t.Fatalf("final details: %+v", d)
@@ -127,20 +118,14 @@ func TestFixtureBigToolResult(t *testing.T) {
 			continue
 		}
 		var p proto.Patch
-		if err := json.Unmarshal(ev.Data, &p); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.Apply(p); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(ev.Data, &p))
+		require.NoError(t, s.Apply(p))
 		if it, ok := toolItem(s.Items, "bash"); ok && it.ToolID != "" && !oldCalls[it.ToolID] && !it.Running && it.HasResult {
 			result = it
 		}
 	}
 	lines := strings.Split(result.Text, "\n")
-	if len(lines) != 300 || result.Error {
-		t.Fatalf("bash result: lines=%d error=%t", len(lines), result.Error)
-	}
+	require.Thatf(t, len(lines) == 300 && !result.Error, "bash result: lines=%d error=%t", len(lines), result.Error)
 	for i, line := range lines {
 		if line != fmt.Sprintf("BIG_LINE_%d", i+1) {
 			t.Fatalf("unexpected line %d: %q", i+1, line)

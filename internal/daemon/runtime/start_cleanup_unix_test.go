@@ -5,6 +5,8 @@ package runtime
 import (
 	"os"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Inject registry contention after exec and lock inheritance, not before. A
@@ -14,9 +16,7 @@ func TestStartRetainsClientAfterLeasePublicationFailure(t *testing.T) {
 	agent, path := sessionFixture(t)
 	t.Setenv("MOGU_LEASE_BACKEND", "plain")
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var guard *os.File
 	c, err := startSession(Config{Bin: exe, AgentDir: agent, SessionFile: path, Args: []string{"-test.run=^TestLeaseBackendProcess$", "--"}}, func(l *SessionLease, pid int) error {
 		var e error
@@ -26,15 +26,9 @@ func TestStartRetainsClientAfterLeasePublicationFailure(t *testing.T) {
 		}
 		return l.started(pid)
 	})
-	if guard == nil {
-		t.Fatal("post-exec fault point not reached", err)
-	}
-	if e := guard.Close(); e != nil {
-		t.Fatal(e)
-	}
-	if err == nil || c == nil || !c.CleanupPending() {
-		t.Fatal("lost cleanup-only client", err)
-	}
+	require.That(t, guard != nil, "post-exec fault point not reached", err)
+	require.NoError(t, guard.Close())
+	require.That(t, err != nil && c != nil && c.CleanupPending(), "lost cleanup-only client", err)
 	t.Cleanup(func() { _ = c.Close() })
 	if v := expectSessionBusy(t, agent, path); v.OwnerPID != os.Getpid() || v.Uncertain {
 		t.Fatalf("lost reserved writer: %+v", v)
@@ -43,9 +37,7 @@ func TestStartRetainsClientAfterLeasePublicationFailure(t *testing.T) {
 		t.Fatal("cleanup did not settle", e)
 	}
 	next, e := AcquireSession(agent, path)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	if e = next.Close(); e != nil {
 		t.Fatal(e)
 	}

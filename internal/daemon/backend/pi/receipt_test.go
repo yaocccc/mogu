@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // A prompt named "held" cannot receive its reply until this peer has actually
@@ -48,9 +49,7 @@ for line in sys.stdin:
     print(json.dumps(r), flush=True)
 `
 	bin := filepath.Join(f.root, "receipt-peer")
-	if err := os.WriteFile(bin, []byte(peer), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(bin, []byte(peer), 0700))
 	f.d.cfg.Bin = bin
 }
 
@@ -60,9 +59,7 @@ func TestMultiBackendPiCorrelatedReceipt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	b, err := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
 	var expected []string
 	for _, tc := range []struct {
@@ -80,9 +77,7 @@ func TestMultiBackendPiCorrelatedReceipt(t *testing.T) {
 		expected = append(expected, tc.name)
 	}
 	raw, err := os.ReadFile(filepath.Join(f.root, "prompts"))
-	if err != nil || strings.TrimSpace(string(raw)) != strings.Join(expected, "\n") {
-		t.Fatalf("native prompt sequence %q: %v", raw, err)
-	}
+	require.Thatf(t, err == nil && strings.TrimSpace(string(raw)) == strings.Join(expected, "\n"), "native prompt sequence %q: %v", raw, err)
 }
 
 func TestMultiBackendPiWriteBarrier(t *testing.T) {
@@ -91,9 +86,7 @@ func TestMultiBackendPiWriteBarrier(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	b, err := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
 	live := b.(*liveBinding)
 	verify := live.verify
@@ -150,9 +143,7 @@ func TestMultiBackendPiWriteBarrier(t *testing.T) {
 	}
 	failed := make(chan struct{})
 	r, err := wb.SendWritten(ctx, driver.Input{}, failed)
-	if r.State != driver.NotWritten || err == nil {
-		t.Fatal(r, err)
-	}
+	require.That(t, r.State == driver.NotWritten && err != nil, r, err)
 	select {
 	case <-failed:
 	default:

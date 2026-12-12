@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -83,42 +84,28 @@ func TestMinimalStylesDrawNoLines(t *testing.T) {
 			}
 		}
 		plain := strings.Join(area, "\n")
-		if strings.ContainsAny(plain, boxRunes) || strings.Contains(plain, "\n│") {
-			t.Fatalf("%s drew lines:\n%s", style, plain)
-		}
+		require.Thatf(t, !strings.ContainsAny(plain, boxRunes) && !strings.Contains(plain, "\n│"), "%s drew lines:\n%s", style, plain)
 		for _, want := range []string{"◈ Claude", "29.4s", "You", "2 calls", "read", "package x"} {
-			if !strings.Contains(plain, want) {
-				t.Fatalf("%s missing %q:\n%s", style, want, plain)
-			}
+			require.Thatf(t, strings.Contains(plain, want), "%s missing %q:\n%s", style, want, plain)
 		}
 		// Code indentation survives; UI indent is at most two levels of two cells.
-		if !strings.Contains(plain, "\n  return") {
-			t.Fatalf("%s lost code indentation:\n%s", style, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, "\n  return"), "%s lost code indentation:\n%s", style, plain)
 		rows := strings.Split(plain, "\n")
 		for _, row := range rows {
-			if strings.Contains(row, "检查完成") && !strings.HasPrefix(row, "检查完成") {
-				t.Fatalf("%s indents prose: %q", style, row)
-			}
+			require.Thatf(t, !strings.Contains(row, "检查完成") || strings.HasPrefix(row, "检查完成"), "%s indents prose: %q", style, row)
 			if strings.Contains(row, "bash") && strings.Contains(row, "ls /tmp") && !strings.HasPrefix(row, "  › ✓ bash") {
 				t.Fatalf("%s tool call indent: %q", style, row)
 			}
-			if strings.Contains(row, "│ package x") && !strings.HasPrefix(row, "    1 │ package x") {
-				t.Fatalf("%s tool result indent: %q", style, row)
-			}
+			require.Thatf(t, !strings.Contains(row, "│ package x") || strings.HasPrefix(row, "    1 │ package x"), "%s tool result indent: %q", style, row)
 		}
 		wantBg := messageBackground("user", theme)
 		if style == config.MessageStyle3 {
 			wantBg = cardBackground
 		}
-		if wantBg == "" || !strings.Contains(doc.FullText(), wantBg) {
-			t.Fatalf("%s missing user background", style)
-		}
+		require.Thatf(t, wantBg != "" && strings.Contains(doc.FullText(), wantBg), "%s missing user background", style)
 		// Blocks still map onto their rows.
 		for _, b := range doc.Blocks {
-			if b.Start < 0 || b.End > len(rows) || b.Start >= b.End {
-				t.Fatalf("%s block %+v outside %d rows", style, b, len(rows))
-			}
+			require.Thatf(t, b.Start >= 0 && b.End <= len(rows) && b.Start < b.End, "%s block %+v outside %d rows", style, b, len(rows))
 			switch b.ID {
 			case "b":
 				if !strings.Contains(strings.Join(rows[b.Start:b.End], "\n"), "检查完成") {
@@ -182,9 +169,7 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 				painted = append(painted, row)
 			}
 		}
-		if len(painted) < 2 {
-			t.Fatalf("%q: bubble rows %q", text, rows)
-		}
+		require.Thatf(t, len(painted) >= 2, "%q: bubble rows %q", text, rows)
 		// The last painted row carries text: no blank closing row.
 		if last := strings.TrimSpace(ansi.Strip(painted[len(painted)-1])); last == "" {
 			t.Fatalf("%q: blank closing row %q", text, painted)
@@ -201,23 +186,17 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 			if strings.TrimSpace(inner) == "" {
 				continue // a blank line inside the message
 			}
-			if inner[0] != ' ' || inner[1] == ' ' {
-				t.Fatalf("%q: left padding not one cell: %q", text, inner)
-			}
+			require.Thatf(t, inner[0] == ' ' && inner[1] != ' ', "%q: left padding not one cell: %q", text, inner)
 			widest = max(widest, ansi.StringWidth(strings.TrimRight(inner, " ")))
 		}
-		if widest+1 != bubble {
-			t.Fatalf("%q: right padding: bubble %d widest %d", text, bubble, widest)
-		}
+		require.Thatf(t, widest+1 == bubble, "%q: right padding: bubble %d widest %d", text, bubble, widest)
 		// Inner blank lines keep the background; the gap after does not.
 		if strings.Contains(text, "\n\n") {
 			found := false
 			for _, row := range painted {
 				found = found || strings.TrimSpace(ansi.Strip(row)) == ""
 			}
-			if !found {
-				t.Fatalf("inner blank line lost its background: %q", painted)
-			}
+			require.Thatf(t, found, "inner blank line lost its background: %q", painted)
 		}
 		if gap := rows[user.End]; gap != "" {
 			t.Fatalf("%q: message gap painted: %q", text, gap)
@@ -242,9 +221,7 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 			t.Fatalf("%q: image links %+v", text, doc.ImageLinks)
 		}
 		var cache TranscriptCache
-		if cache.Transcript(items, theme, Options{Width: width, AssistantTitle: "M"}).FullText() != doc.FullText() {
-			t.Fatalf("%q: cached layout differs", text)
-		}
+		require.Thatf(t, cache.Transcript(items, theme, Options{Width: width, AssistantTitle: "M"}).FullText() == doc.FullText(), "%q: cached layout differs", text)
 		checkWidth(t, doc.FullText(), width)
 	}
 }
@@ -253,9 +230,7 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 func TestStyle2QueuedSnug(t *testing.T) {
 	theme := styledTheme(config.MessageStyle2)
 	rows := Queued([]string{strings.Repeat("line\n", 20)}, "alt+up", 60, 6, theme)
-	if len(rows) != 6 {
-		t.Fatalf("rows %d, want 6: %q", len(rows), rows)
-	}
+	require.Thatf(t, len(rows) == 6, "rows %d, want 6: %q", len(rows), rows)
 	last := ansi.Strip(rows[len(rows)-1])
 	if !strings.Contains(last, "alt+up") || !strings.HasSuffix(last, " ") || strings.HasSuffix(last, "  ") {
 		t.Fatalf("hint row is not the last, single-padded row: %q", last)
@@ -266,9 +241,7 @@ func TestStyle2QueuedSnug(t *testing.T) {
 func TestStyle1KeepsBorders(t *testing.T) {
 	for _, style := range []string{"", config.MessageStyle1} {
 		doc := Transcript(styleItems(), styledTheme(style), Options{Width: 70})
-		if !strings.ContainsAny(ansi.Strip(doc.FullText()), "╭╰") {
-			t.Fatalf("%q lost borders", style)
-		}
+		require.Thatf(t, strings.ContainsAny(ansi.Strip(doc.FullText()), "╭╰"), "%q lost borders", style)
 	}
 }
 
@@ -282,9 +255,7 @@ func TestMessageStyleCacheAndColdLayout(t *testing.T) {
 		theme := styledTheme(style)
 		opts := Options{Width: 72, Expanded: map[string]bool{"tool-group:t1": true}}
 		got, want := cache.Transcript(items, theme, opts), Transcript(items, theme, opts)
-		if got.FullText() != want.FullText() || len(got.Blocks) != len(want.Blocks) {
-			t.Fatalf("%s cache differs from direct render", style)
-		}
+		require.Thatf(t, got.FullText() == want.FullText() && len(got.Blocks) == len(want.Blocks), "%s cache differs from direct render", style)
 		opts.Expanded = map[string]bool{"tool-group:t1": false}
 		if got, want := cache.Transcript(items, theme, opts), Transcript(items, theme, opts); got.FullText() != want.FullText() {
 			t.Fatalf("%s fold cache differs", style)
@@ -335,9 +306,7 @@ func TestMinimalToolResultHugsCallRow(t *testing.T) {
 			// The guide is dim decoration: copying the row yields only its text.
 			for y := 0; y < doc.LineCount(); y++ {
 				if line := doc.Line(y); strings.Contains(line, "OUT_A") && !strings.Contains(line, "bash") {
-					if !strings.Contains(line, paint("│ ", visualDim(styledTheme(style)))) {
-						t.Fatalf("guide not dim: %q", line)
-					}
+					require.Thatf(t, strings.Contains(line, paint("│ ", visualDim(styledTheme(style)))), "guide not dim: %q", line)
 					span, _ := doc.Span(y)
 					if got := ansi.Strip(ansi.Cut(line, span.Start, span.End)); got != "OUT_A" {
 						t.Fatalf("copy includes the guide: %q", got)
@@ -352,9 +321,7 @@ func TestMinimalToolResultHugsCallRow(t *testing.T) {
 		for _, b := range doc.Blocks {
 			switch b.ID {
 			case "t1":
-				if b.Start != call || b.End != call+5 {
-					t.Fatalf("%s t1 block %+v call %d", style, b, call)
-				}
+				require.Thatf(t, b.Start == call && b.End == call+5, "%s t1 block %+v call %d", style, b, call)
 			case "t2":
 				if !strings.Contains(rows[b.Start], "read") {
 					t.Fatalf("%s t2 block row %q", style, rows[b.Start])
@@ -385,9 +352,7 @@ func TestMinimalHeadingsAndStats(t *testing.T) {
 		rows := areaRows(doc, 60, styledTheme(style))
 		heading, footer := -1, -1
 		for i, row := range rows {
-			if hasPrivateUse(row) || strings.ContainsAny(row, boxRunes) {
-				t.Fatalf("%s decorated row %q", style, row)
-			}
+			require.Thatf(t, !hasPrivateUse(row) && !strings.ContainsAny(row, boxRunes), "%s decorated row %q", style, row)
 			if strings.Contains(row, "◈ Claude") {
 				heading = i
 			}
@@ -398,9 +363,7 @@ func TestMinimalHeadingsAndStats(t *testing.T) {
 		if heading < 0 || !strings.HasSuffix(strings.TrimRight(rows[heading], " "), "29.4s") || strings.Contains(rows[heading], "↑") {
 			t.Fatalf("%s heading %q", style, rows)
 		}
-		if footer <= heading+1 || !strings.Contains(rows[footer-1], "answer") {
-			t.Fatalf("%s metrics row not under the reply: %q", style, rows)
-		}
+		require.Thatf(t, footer > heading+1 && strings.Contains(rows[footer-1], "answer"), "%s metrics row not under the reply: %q", style, rows)
 		// Headings, metrics and gaps are decoration, never copied.
 		for i, row := range rows {
 			span, _ := doc.Span(i)
@@ -410,9 +373,7 @@ func TestMinimalHeadingsAndStats(t *testing.T) {
 				t.Fatalf("%s row %d %q span %+v", style, i, row, span)
 			}
 		}
-		if !strings.Contains(doc.FullText(), "note body") {
-			t.Fatal("unknown role body missing")
-		}
+		require.That(t, strings.Contains(doc.FullText(), "note body"), "unknown role body missing")
 	}
 }
 
@@ -441,17 +402,11 @@ func TestMinimalToolHeaders(t *testing.T) {
 			call = row
 		}
 	}
-	if !strings.Contains(group, "2 calls  1 bash · 1 read") {
-		t.Fatalf("group row %q", group)
-	}
-	if !strings.HasSuffix(call, "ls · x ≈1.2k tok") {
-		t.Fatalf("badge not adjacent to summary: %q", call)
-	}
+	require.Thatf(t, strings.Contains(group, "2 calls  1 bash · 1 read"), "group row %q", group)
+	require.Thatf(t, strings.HasSuffix(call, "ls · x ≈1.2k tok"), "badge not adjacent to summary: %q", call)
 	// style1 keeps its compact header (no badge below 80 columns).
 	legacy := ansi.Strip(Transcript(items, styledTheme(config.MessageStyle1), opts).FullText())
-	if strings.Contains(legacy, "tok") || !strings.Contains(legacy, "2 calls · 1bash  1read") {
-		t.Fatalf("style1 changed:\n%s", legacy)
-	}
+	require.Thatf(t, !strings.Contains(legacy, "tok") && strings.Contains(legacy, "2 calls · 1bash  1read"), "style1 changed:\n%s", legacy)
 }
 
 func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
@@ -466,9 +421,7 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 		theme := styledTheme(style)
 		doc := Transcript(items, theme, opts)
 		var cache TranscriptCache
-		if cache.Transcript(items, theme, opts).FullText() != doc.FullText() {
-			t.Fatalf("%s cached layout differs", style)
-		}
+		require.Thatf(t, cache.Transcript(items, theme, opts).FullText() == doc.FullText(), "%s cached layout differs", style)
 		checkWidth(t, doc.FullText(), width)
 		rows := strings.Split(ansi.Strip(doc.FullText()), "\n")
 		owner := map[int]string{}
@@ -497,16 +450,12 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 			if style == config.MessageStyle3 {
 				switch owner[r] {
 				case "assistant":
-					if !strings.HasPrefix(row, " ▎ ") {
-						t.Fatalf("%s assistant marker %q", style, row)
-					}
+					require.Thatf(t, strings.HasPrefix(row, " ▎ "), "%s assistant marker %q", style, row)
 					if span, ok := doc.Span(r); ok && span.Content && span.End > span.Start && span.Start < margin+2 {
 						t.Fatalf("%s row %d selection covers the marker: %+v", style, r, span)
 					}
 				case "user":
-					if !strings.Contains(row, "▎ ") || strings.Contains(left, "▎ ") {
-						t.Fatalf("%s user marker not beside bubble: %q", style, row)
-					}
+					require.Thatf(t, strings.Contains(row, "▎ ") && !strings.Contains(left, "▎ "), "%s user marker not beside bubble: %q", style, row)
 				}
 			}
 			if left != wantLeft || (right != wantRight && !(wantRight == "" && strings.TrimSpace(right) == "")) {
@@ -516,9 +465,7 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 				t.Fatalf("%s row %d selection starts in the margin: %+v", style, r, span)
 			}
 		}
-		if !strings.Contains(doc.FullText(), "    keep") {
-			t.Fatalf("%s lost code indentation", style)
-		}
+		require.Thatf(t, strings.Contains(doc.FullText(), "    keep"), "%s lost code indentation", style)
 		// Click targets and image links point at their text, inside the margins.
 		for _, want := range []string{"https://example.com/u", "https://example.com/a"} {
 			found := false
@@ -531,13 +478,9 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 					found = true
 				}
 			}
-			if !found {
-				t.Fatalf("%s missing %q", style, want)
-			}
+			require.Thatf(t, found, "%s missing %q", style, want)
 		}
-		if len(doc.ImageLinks) != 1 {
-			t.Fatalf("%s image links %+v", style, doc.ImageLinks)
-		}
+		require.Thatf(t, len(doc.ImageLinks) == 1, "%s image links %+v", style, doc.ImageLinks)
 		link := doc.ImageLinks[0]
 		if got := ansi.Cut(rows[link.Row], link.Start, link.End); got != "[image1]" {
 			t.Fatalf("%s image link covers %q", style, got)
@@ -551,9 +494,7 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 	}
 	// style1 and narrow panes keep the full width.
 	for _, theme := range []config.Theme{styledTheme(config.MessageStyle1), styledTheme("")} {
-		if messageMargin(width, theme) != 0 {
-			t.Fatal("bordered style got margins")
-		}
+		require.That(t, messageMargin(width, theme) == 0, "bordered style got margins")
 	}
 	if messageMargin(12, styledTheme(config.MessageStyle3)) != 1 || messageMargin(30, styledTheme(config.MessageStyle3)) != 1 || messageMargin(width, styledTheme(config.MessageStyle3)) != 1 {
 		t.Fatal("narrow margins")
@@ -569,9 +510,7 @@ func TestStyle3AssistantWithoutBackground(t *testing.T) {
 	for _, width := range []int{12, 60} {
 		doc := Transcript(items, theme, Options{Width: width})
 		rows := doc.Range(0, doc.LineCount())
-		if len(rows) < 4 || rows[len(rows)-1] != "" {
-			t.Fatalf("missing message gap: %q", rows)
-		}
+		require.Thatf(t, len(rows) >= 4 && rows[len(rows)-1] == "", "missing message gap: %q", rows)
 		for _, row := range rows[:len(rows)-1] {
 			if strings.Contains(row, "\x1b[48;") || !strings.HasPrefix(ansi.Strip(row), " ▎ ") || ansi.StringWidth(row) > width-1 {
 				t.Fatalf("expected an unfilled assistant row with a marker at width %d: %q", width, row)
@@ -603,18 +542,14 @@ func TestStyle3SurfacePadding(t *testing.T) {
 			if full := " ▎ " + strings.Repeat("x", width-4); strings.Count(plain, "x") == width-4 && plain != full {
 				t.Fatalf("assistant padding %q", plain)
 			}
-			if strings.Count(plain, "x") > width-4 || !strings.HasPrefix(plain, " ▎ x") {
-				t.Fatalf("assistant marker %q", plain)
-			}
+			require.Thatf(t, strings.Count(plain, "x") <= width-4 && strings.HasPrefix(plain, " ▎ x"), "assistant marker %q", plain)
 		}
 	}
 	// The short user bubble fits "hello" plus "▎ " and one padding cell.
 	if got := strings.TrimLeft(ansi.Strip(rows[1]), " "); got != "▎ hello " {
 		t.Fatalf("user bubble %q", got)
 	}
-	if !strings.Contains(rows[1], cardBackground) {
-		t.Fatal("user bubble lacks the session background")
-	}
+	require.That(t, strings.Contains(rows[1], cardBackground), "user bubble lacks the session background")
 	if span, _ := doc.Span(1); ansi.Cut(ansi.Strip(rows[1]), span.Start, span.End) != "hello" {
 		t.Fatalf("user span %+v", span)
 	}
@@ -629,25 +564,17 @@ func TestStyle3SurfacePadding(t *testing.T) {
 
 func TestStyle3UserMarkerAcrossBlankLines(t *testing.T) {
 	rows, spans := minimalFrame([]string{"first", "", "", "last"}, "You", 24, "user", true, 60, styledTheme(config.MessageStyle3))
-	if len(rows) != 6 {
-		t.Fatalf("got %d rows; want title, four body rows, gap", len(rows))
-	}
+	require.Thatf(t, len(rows) == 6, "got %d rows; want title, four body rows, gap", len(rows))
 	for i, row := range rows[:5] {
 		if !strings.HasPrefix(row, strings.Repeat(" ", 36)+cardBackground) || !strings.HasSuffix(row, "\x1b[49m") || ansi.StringWidth(row) != 60 {
 			t.Fatalf("missing or misplaced session highlight on row %d: %q", i, row)
 		}
-		if !strings.HasPrefix(ansi.Strip(row), strings.Repeat(" ", 36)+"▎ ") {
-			t.Fatalf("misaligned or missing user marker on row %d: %q", i, row)
-		}
+		require.Thatf(t, strings.HasPrefix(ansi.Strip(row), strings.Repeat(" ", 36)+"▎ "), "misaligned or missing user marker on row %d: %q", i, row)
 	}
 	for _, span := range spans[2:4] {
-		if !span.Content || span.Start != 38 || span.End != span.Start {
-			t.Fatalf("blank body row must remain empty when copied: %+v", span)
-		}
+		require.Thatf(t, span.Content && span.Start == 38 && span.End == span.Start, "blank body row must remain empty when copied: %+v", span)
 	}
-	if rows[5] != "" || spans[5].Content {
-		t.Fatal("the gap between messages must stay unmarked")
-	}
+	require.That(t, rows[5] == "" && !spans[5].Content, "the gap between messages must stay unmarked")
 }
 
 func TestMinimalToolPreviewUsesCompactCap(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Real stdio: a blocked metadata process cannot see later messages until the
@@ -43,22 +44,16 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	agent := filepath.Join(root, "pi")
 	cx := filepath.Join(root, "cx")
 	for _, d := range []string{agent, cx} {
-		if e := os.Mkdir(d, 0700); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, os.Mkdir(d, 0700))
 	}
 	t.Setenv("HOME", root)
 	t.Setenv("CODEX_HOME", cx)
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	t.Setenv("MOGU_TEST_DIR", root)
 	bin, e := filepath.Abs("../../tests/fake_rpc.py")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	peer := filepath.Join(root, "slow-peer")
-	if e := os.WriteFile(peer, []byte(blockedModelPeer), 0700); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.WriteFile(peer, []byte(blockedModelPeer), 0700))
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
 	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, AgentDir: agent, NoPlanUsage: true, DefaultBackend: "pi", BackendConfigs: []daemon.BackendConfig{{ID: "slow", Driver: "codex", Root: cx, Bin: peer, Enabled: true}, {ID: "pi", Driver: "pi", Root: agent, Bin: bin, Enabled: true}}})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
@@ -86,9 +81,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 			second = r.RouteID
 		}
 	}
-	if slow == "" || pi == "" || second == "" {
-		t.Fatal(all.Routes)
-	}
+	require.That(t, slow != "" && pi != "" && second != "", all.Routes)
 	var o proto.SessionOpened
 	a.call(proto.MethodSessionNew, proto.SessionNewParams{RouteID: pi, CreationID: "healthy", Cwd: root}, &o)
 	h := o.Session.Session
@@ -97,15 +90,11 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	selectRoute := func(id string, v uint64) proto.SelectRouteParams {
 		return proto.SelectRouteParams{Session: h, RouteID: id, ExpectedSelectionVersion: &v}
 	}
-	if count("model/list") != 1 {
-		t.Fatal("create consulted unrelated model/list")
-	}
+	require.That(t, count("model/list") == 1, "create consulted unrelated model/list")
 	// The same connection can subscribe and answer an approval while its preview
 	// remains outstanding. Select and send each revalidate the Pi instance only.
 	hold := filepath.Join(cx, "hold")
-	if e := os.WriteFile(hold, nil, 0600); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.WriteFile(hold, nil, 0600))
 	picker := a.send(proto.MethodModelsPreview, preview)
 	waitFor(t, time.Second, "native model/list entered", func() bool { return count("model/list") == 2 })
 	a.call(proto.MethodSessionSelectRoute, selectRoute(second, base), &version)
@@ -121,9 +110,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	if _, done := a.replies[picker]; done {
 		t.Fatal("input/approval stalled behind preview")
 	}
-	if count("model/list") != 2 {
-		t.Fatal("dispatch consulted unrelated model/list")
-	}
+	require.That(t, count("model/list") == 2, "dispatch consulted unrelated model/list")
 	var partial proto.ModelsPreviewResult
 	if e := a.wait(picker, &partial); e != nil || len(partial.Routes) != 2 || slices.ContainsFunc(partial.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }) {
 		t.Fatal(e, partial.Routes)
@@ -134,9 +121,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	latePicker := b.send(proto.MethodSessionModels, proto.SessionRef{Session: h})
 	waitFor(t, time.Second, "session picker entered", func() bool { return count("model/list") == 4 })
 	b.call(proto.MethodSessionSelectRoute, selectRoute(pi, version.SelectionVersion), &version)
-	if e := os.Remove(hold); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Remove(hold))
 	if e := a.wait(late, nil); e == nil || !strings.Contains(fmt.Sprint(e), "selection_conflict") {
 		t.Fatalf("late selection: %v", e)
 	}
@@ -163,9 +148,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 		return located.LogicalID != "" && unknown.LogicalID != ""
 	})
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: unknown.LogicalID}, &o)
-	if o.Session.Cwd != "" || !o.Session.ReadOnly || o.Session.LogicalID == located.LogicalID {
-		t.Fatal(o)
-	}
+	require.That(t, o.Session.Cwd == "" && o.Session.ReadOnly && o.Session.LogicalID != located.LogicalID, o)
 	before := count("model/list")
 	a.fails(proto.CodeUnavailable, proto.MethodSessionModels, proto.SessionRef{Session: o.Session.Session})
 	a.fails(proto.CodeUnavailable, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: o.Session.Session, RouteID: pi, ExpectedSelectionVersion: &o.Session.SelectionVersion})

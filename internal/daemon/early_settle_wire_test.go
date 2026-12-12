@@ -10,6 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSettleBeforeSubmitReply(t *testing.T) {
@@ -17,9 +18,7 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	fake := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "scope", Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	capture := &captureRouteFake{fake, make(chan driver.Binding, 1)}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "fake", Driver: capture, Health: driver.Ready})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: cwd, StateDir: filepath.Join(cwd, "state"), Backends: reg, NoPlanUsage: true})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	var pv proto.ModelsPreviewResult
@@ -42,9 +41,7 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	// The following dialog is an observable FIFO barrier on the event stream:
 	// the actor must have consumed turn-1's end before the ACK is released.
 	for _, ev := range []driver.Event{{Kind: driver.TurnEnded, TurnID: "turn-1"}, {Kind: driver.ApprovalRequested, TurnID: "turn-1", Dialog: &driver.Dialog{ID: "barrier", Method: "confirm", Title: "barrier"}}} {
-		if err := fake.Emit(binding, ev); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, fake.Emit(binding, ev))
 	}
 	b.until(h.Session, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 	close(gate)
@@ -54,9 +51,7 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	}
 	var got proto.OperationStatus
 	b.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "early"}, &got)
-	if got != op {
-		t.Fatal(got, op)
-	}
+	require.That(t, got == op, got, op)
 	for _, ev := range b.events {
 		var other proto.OperationStatus
 		if ev.Event == proto.EventSessionOperationChanged && json.Unmarshal(ev.Data, &other) == nil && other == op {

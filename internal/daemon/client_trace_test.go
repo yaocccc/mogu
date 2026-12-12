@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -30,9 +31,7 @@ func checkClientTrace(t *testing.T, tr clientTrace) {
 	t.Helper()
 	clone := func() proto.Snapshot {
 		var s proto.Snapshot
-		if err := json.Unmarshal([]byte(stringify(tr.Initial)), &s); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(stringify(tr.Initial)), &s))
 		return s
 	}
 	s := clone()
@@ -42,18 +41,14 @@ func checkClientTrace(t *testing.T, tr clientTrace) {
 	}
 	rich := false
 	for i, p := range tr.Patches {
-		if p.Session != s.Meta.Session {
-			t.Fatal("patch for another session")
-		}
+		require.That(t, p.Session == s.Meta.Session, "patch for another session")
 		if i == gap {
 			before := stringify(s)
 			if err := s.Apply(tr.Patches[i+1]); !errors.Is(err, proto.ErrResync) || stringify(s) != before {
 				t.Fatal("gap mutated the snapshot or didn't request resync")
 			}
 		}
-		if err := s.Apply(p); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.Apply(p))
 		if p.Items != nil {
 			rich = rich || slices.ContainsFunc(p.Items.Items, func(it view.Item) bool { return it.Role == "tool" && it.HasResult && it.Source == "cx" })
 		}
@@ -93,9 +88,7 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	for _, ev := range observer.events {
 		if ev.Event == proto.EventSessionPatch {
 			var p proto.Patch
-			if err := json.Unmarshal(ev.Data, &p); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(ev.Data, &p))
 			tr.Patches = append(tr.Patches, p)
 		}
 	}
@@ -103,13 +96,9 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	if os.Getenv("MOGU_EXPORT_CLIENT_TRACE") == "1" {
 		// Fixed file in the outer sandbox, never a caller-supplied output path.
 		dir := os.Getenv("MOGU_E2E")
-		if filepath.Dir(dir) != "/tmp" || !strings.HasPrefix(filepath.Base(dir), "mogu-e2e.") {
-			t.Fatal("not a sandbox")
-		}
+		require.That(t, filepath.Dir(dir) == "/tmp" && strings.HasPrefix(filepath.Base(dir), "mogu-e2e."), "not a sandbox")
 		data := redactClientTrace(t, tr, e.root)
-		if err := os.WriteFile(filepath.Join(dir, "client-trace.json"), data, 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "client-trace.json"), data, 0600))
 	}
 }
 
@@ -118,9 +107,7 @@ func TestMultiBackendClientTrace(t *testing.T) {
 func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 	t.Helper()
 	var doc any
-	if err := json.Unmarshal([]byte(stringify(tr)), &doc); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(stringify(tr)), &doc))
 	ids := map[string]string{}
 	clocks := map[float64]float64{}
 	var walk func(string, any) any
@@ -146,9 +133,7 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 			switch k {
 			case "started", "ended":
 				v, err := time.Parse(time.RFC3339Nano, a)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				return time.Unix(0, 0).UTC().Add(v.Sub(tr.Initial.Meta.Working.Started)).Format(time.RFC3339Nano)
 			case "session", "logicalId", "segmentId", "nativeId", "id", "toolId", "entryId", "selectedRoute", "activeRoute", "routeId", "file", "nativeReceipt":
 				if ids[a] == "" {
@@ -169,13 +154,9 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 		return v
 	}
 	data, err := json.MarshalIndent(walk("", doc), "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, bad := range []string{root, "/tmp/", "Historical reference only;", "PRIVATE_REASONING_SENTINEL"} {
-		if bytes.Contains(data, []byte(bad)) {
-			t.Fatal("unexpected host or native-only data in exported trace")
-		}
+		require.That(t, !bytes.Contains(data, []byte(bad)), "unexpected host or native-only data in exported trace")
 	}
 	var clean clientTrace
 	if err = json.Unmarshal(data, &clean); err != nil {
@@ -187,9 +168,7 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 
 func TestMultiBackendRecordedClientTrace(t *testing.T) {
 	b, err := os.ReadFile("../../tests/multi-backend/trace/mixed.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var tr clientTrace
 	if err = json.Unmarshal(b, &tr); err != nil {
 		t.Fatal(err)

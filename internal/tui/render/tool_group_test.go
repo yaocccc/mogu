@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -35,17 +36,13 @@ func TestToolGroupsIgnoreOnlyInvisibleRecords(t *testing.T) {
 				opts := Options{Width: 80, ShowThinking: tc.showThinking, Expanded: map[string]bool{"tool-group:t1": expanded}}
 				doc := Transcript(items, testTheme(), opts)
 				cached := cache.Transcript(items, testTheme(), opts)
-				if !equalDocuments(doc, cached) {
-					t.Fatal("cached and uncached layouts differ")
-				}
+				require.That(t, equalDocuments(doc, cached), "cached and uncached layouts differ")
 				groups := 0
 				for _, b := range doc.Blocks {
 					if b.Role == "toolGroup" {
 						groups++
 						if b.ID == "tool-group:t1" {
-							if b.Expanded != expanded {
-								t.Fatalf("lost group state: %+v", b)
-							}
+							require.Thatf(t, b.Expanded == expanded, "lost group state: %+v", b)
 						} else if tc.grouped || b.ID != "tool-group:t2" || b.Expanded {
 							t.Fatalf("unexpected group: %+v", b)
 						}
@@ -55,9 +52,7 @@ func TestToolGroupsIgnoreOnlyInvisibleRecords(t *testing.T) {
 				if tc.grouped {
 					want = 1
 				}
-				if groups != want {
-					t.Fatalf("groups=%d, want grouped=%v", groups, tc.grouped)
-				}
+				require.Thatf(t, groups == want, "groups=%d, want grouped=%v", groups, tc.grouped)
 			}
 		})
 	}

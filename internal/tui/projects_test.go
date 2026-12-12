@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // projectDaemon keeps a project list like the daemon would.
@@ -67,9 +68,7 @@ func mustProjectHeading(t *testing.T, m *Model, name string) {
 	first, _, _ := strings.Cut(screen(m), "\n")
 	start, w := m.sideContent()
 	row := ansi.Cut(first, start, start+w)
-	if !strings.HasPrefix(row, name+" ") || !strings.HasSuffix(row, " ⌄") {
-		t.Fatalf("expected project selector for %q, got %q", name, row)
-	}
+	require.Thatf(t, strings.HasPrefix(row, name+" ") && strings.HasSuffix(row, " ⌄"), "expected project selector for %q, got %q", name, row)
 }
 
 func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
@@ -114,9 +113,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	// Add Project: Name + Path with fs.dirs completion (hidden folders skipped).
 	drain(t, m, m.openProjectPicker())
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
-	if m.form == nil || m.picker != nil {
-		t.Fatal("add form not opened")
-	}
+	require.That(t, m.form != nil && m.picker == nil, "add form not opened")
 	if fb := m.formBox(); fb.x < m.sideX() || fb.x+fb.width > m.sideX()+m.lay.sideW {
 		t.Fatalf("form not in the sidebar: %+v", fb)
 	}
@@ -144,14 +141,10 @@ func testProjectDropdown(t *testing.T, right bool) {
 	press(t, m, key(tea.KeyEnter))
 	var pin proto.ProjectPinParams
 	expect(t, d, proto.MethodProjectsPin, &pin)
-	if !pin.Pinned || pin.Name != "beta" {
-		t.Fatal(pin)
-	}
+	require.That(t, pin.Pinned && pin.Name == "beta", pin)
 	m.picker.selected = 2
 	press(t, m, key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyEnter))
-	if m.form == nil || m.form.rename == nil {
-		t.Fatal("rename form not opened")
-	}
+	require.That(t, m.form != nil && m.form.rename != nil, "rename form not opened")
 	press(t, m, key('u', tea.ModCtrl))
 	typeText(t, m, "gamma")
 	press(t, m, key(tea.KeyEnter))
@@ -181,9 +174,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	// Clicking outside the dropdown closes it.
 	drain(t, m, m.openProjectPicker())
 	drain(t, m, m.update(tea.MouseClickMsg{X: m.lay.mainX + 40, Y: 5, Button: tea.MouseLeft}))
-	if m.picker != nil {
-		t.Fatal("outside click kept the dropdown")
-	}
+	require.That(t, m.picker == nil, "outside click kept the dropdown")
 }
 
 func TestStartupAsksToNameTheProject(t *testing.T) {
@@ -191,9 +182,7 @@ func TestStartupAsksToNameTheProject(t *testing.T) {
 	projectDaemon(d, []proto.Project{{Name: "elsewhere", Cwd: "/elsewhere", LastUsed: 3}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	expect(t, d, proto.MethodProjectsList, nil)
-	if m.form == nil || !m.form.startup || m.form.name.Value() != "project" {
-		t.Fatal("no setup form for an unknown launch directory")
-	}
+	require.That(t, m.form != nil && m.form.startup && m.form.name.Value() == "project", "no setup form for an unknown launch directory")
 	mustContain(t, m, "设置项目", "此目录还没有项目。", "Enter / Esc：创建项目")
 	press(t, m, key(tea.KeyEscape)) // like pi-goui, Esc creates it too
 	var add proto.ProjectAddParams
@@ -209,15 +198,11 @@ func TestOlderDaemonWithoutProjects(t *testing.T) {
 		return nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}
 	})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
-	if m.projectsKnown || m.form != nil || m.toast.level == levelError {
-		t.Fatal("projects fallback failed")
-	}
+	require.That(t, !m.projectsKnown && m.form == nil && m.toast.level != levelError, "projects fallback failed")
 	mustProjectHeading(t, m, "project")
 	mustContain(t, m, "/project")
 	drain(t, m, m.openProjectPicker())
-	if m.picker != nil || !strings.Contains(m.toast.text, "不支持项目列表") {
-		t.Fatal("dropdown opened without projects support")
-	}
+	require.That(t, m.picker == nil && strings.Contains(m.toast.text, "不支持项目列表"), "dropdown opened without projects support")
 }
 
 func TestProjectDropdownFitsSmallScreens(t *testing.T) {
@@ -354,16 +339,12 @@ func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
 			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{File: p.Cwd + "/a.jsonl", Cwd: p.Cwd, Name: "a"}}}, nil
 		})
 		drain(t, m, m.history())
-		if !m.startup || m.cur.file != "" || slices.Contains(methods(d), proto.MethodSessionOpen) {
-			t.Fatal("opened a session before the project was known")
-		}
+		require.That(t, m.startup && m.cur.file == "" && !slices.Contains(methods(d), proto.MethodSessionOpen), "opened a session before the project was known")
 		projectDaemon(d, []proto.Project{{Name: "project", Cwd: "/project"}})
 		drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 		var open proto.SessionOpenParams
 		expect(t, d, proto.MethodSessionOpen, &open)
-		if m.startup || open.File != tc.want {
-			t.Fatalf("%s: opened %q", tc.launch, open.File)
-		}
+		require.Thatf(t, !m.startup && open.File == tc.want, "%s: opened %q", tc.launch, open.File)
 	}
 }
 
@@ -390,9 +371,7 @@ func TestProjectPickerKeepsRowsAcrossReorder(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var pin proto.ProjectPinParams
 	expect(t, d, proto.MethodProjectsPin, &pin)
-	if pin.Name != "gamma" || !pin.Pinned {
-		t.Fatal(pin)
-	}
+	require.That(t, pin.Name == "gamma" && pin.Pinned, pin)
 	// The Add row stays the Add row; a deleted highlight falls back in range.
 	m.picker.selected = len(m.projects)
 	reorder(proto.Project{Name: "project", Cwd: "/project"}, proto.Project{Name: "gamma", Cwd: "/g"})

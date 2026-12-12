@@ -20,6 +20,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -130,9 +131,7 @@ func nextDashboard(w *wire, skip int, ok func(view.Dashboard) bool) (view.Dashbo
 func increasing(t *testing.T, after uint64, ds []view.Dashboard) {
 	t.Helper()
 	for _, d := range ds {
-		if d.Revision <= after {
-			t.Fatalf("revision %d after %d", d.Revision, after)
-		}
+		require.Thatf(t, d.Revision > after, "revision %d after %d", d.Revision, after)
 		after = d.Revision
 	}
 }
@@ -158,9 +157,7 @@ func TestDashboardSharedScan(t *testing.T) {
 		t.Fatalf("%d scans without a subscriber", n)
 	}
 	first := subscribeDashboard(a)
-	if !first.Loading || first.Window != nil || first.Revision == 0 {
-		t.Fatalf("first snapshot: %+v", first)
-	}
+	require.Thatf(t, first.Loading && first.Window == nil && first.Revision != 0, "first snapshot: %+v", first)
 	fs.waitStart(t)
 	// Joining during the scan, and subscribing again, change nothing.
 	if d := subscribeDashboard(b); d.Revision != first.Revision || !d.Loading {
@@ -181,9 +178,7 @@ func TestDashboardSharedScan(t *testing.T) {
 	increasing(t, first.Revision, dashboardEvents(a))
 	increasing(t, first.Revision, dashboardEvents(b))
 	c.call(proto.MethodDaemonInfo, nil, nil)
-	if len(dashboardEvents(c)) != 0 {
-		t.Fatal("a connection that never subscribed received dashboard.changed")
-	}
+	require.That(t, len(dashboardEvents(c)) == 0, "a connection that never subscribed received dashboard.changed")
 	if n := fs.count(); n != 1 {
 		t.Fatalf("%d scans for two subscribers", n)
 	}
@@ -215,9 +210,7 @@ func TestDashboardUnsubscribeDisconnectReconnect(t *testing.T) {
 	_, i := nextDashboard(b, len(dashboardEvents(b)), func(view.Dashboard) bool { return true })
 	last, _ := nextDashboard(b, i, func(view.Dashboard) bool { return true })
 	a.call(proto.MethodDaemonInfo, nil, nil)
-	if len(dashboardEvents(a)) != seen {
-		t.Fatal("events after dashboard.unsubscribe")
-	}
+	require.That(t, len(dashboardEvents(a)) == seen, "events after dashboard.unsubscribe")
 	increasing(t, 0, dashboardEvents(b))
 	// The last subscriber disconnects: at most the scan in flight finishes.
 	b.c.CloseNow()
@@ -230,9 +223,7 @@ func TestDashboardUnsubscribeDisconnectReconnect(t *testing.T) {
 	// Reconnecting: the shared snapshot answers at once.
 	r := f.connect(t)
 	got := subscribeDashboard(r)
-	if got.Loading || turns(got) < turns(last) || got.Revision < last.Revision {
-		t.Fatalf("reconnect snapshot %+v, last %+v", got, last)
-	}
+	require.Thatf(t, !got.Loading && turns(got) >= turns(last) && got.Revision >= last.Revision, "reconnect snapshot %+v, last %+v", got, last)
 	nextDashboard(r, 0, func(d view.Dashboard) bool { return turns(d) > turns(got) })
 }
 
@@ -248,19 +239,13 @@ func TestDashboardFailureNewDayShutdown(t *testing.T) {
 	a := f.connect(t)
 	subscribeDashboard(a)
 	failed, i := nextDashboard(a, 0, func(d view.Dashboard) bool { return d.Failed })
-	if failed.Loading || failed.Window != nil {
-		t.Fatalf("failure without data: %+v", failed)
-	}
+	require.Thatf(t, !failed.Loading && failed.Window == nil, "failure without data: %+v", failed)
 	fs.set(func(f *fakeScan) { f.fail = false })
 	good, i := nextDashboard(a, i, func(d view.Dashboard) bool { return turns(d) > 0 })
-	if good.Failed || good.Loading || good.Stale {
-		t.Fatalf("after recovery: %+v", good)
-	}
+	require.Thatf(t, !good.Failed && !good.Loading && !good.Stale, "after recovery: %+v", good)
 	fs.set(func(f *fakeScan) { f.fail = true })
 	kept, i := nextDashboard(a, i, func(d view.Dashboard) bool { return d.Failed })
-	if turns(kept) != turns(good) || kept.Loading {
-		t.Fatalf("failure dropped the last window: %+v", kept)
-	}
+	require.Thatf(t, turns(kept) == turns(good) && !kept.Loading, "failure dropped the last window: %+v", kept)
 	fs.set(func(f *fakeScan) { f.fail = false })
 	good, i = nextDashboard(a, i, func(d view.Dashboard) bool { return !d.Failed && turns(d) > 0 })
 	// A new day: before the next scan finishes, the old statistics are hidden.
@@ -279,9 +264,7 @@ func TestDashboardFailureNewDayShutdown(t *testing.T) {
 	today, i := nextDashboard(a, i, func(d view.Dashboard) bool { return turns(d) > 0 })
 	want := clock().Format(time.DateOnly)
 	start, _ := time.ParseInLocation(time.DateOnly, today.Window.Start, time.Local)
-	if today.Stale || start.AddDate(0, 0, today.Window.TodayIndex).Format(time.DateOnly) != want {
-		t.Fatalf("new day %+v, want today %s", today, want)
-	}
+	require.Thatf(t, !today.Stale && start.AddDate(0, 0, today.Window.TodayIndex).Format(time.DateOnly) == want, "new day %+v, want today %s", today, want)
 	// Shutdown cancels a blocked scan and waits for the loop.
 	fs.set(func(f *fakeScan) { f.gate = make(chan struct{}) })
 	for len(fs.started) > 0 {
@@ -305,9 +288,7 @@ func TestDashboardRealScanAndCache(t *testing.T) {
 	f := setupDashboard(t, nil, nil, time.Hour)
 	now := time.Now()
 	dir := filepath.Join(f.agent, "sessions", "p")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(dir, 0700))
 	record := func(id, msg string) string {
 		return fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":%s}`, id, now.Format(time.RFC3339), msg)
 	}
@@ -316,9 +297,7 @@ func TestDashboardRealScanAndCache(t *testing.T) {
 		record("q", `{"role":"user","content":"SECRET-PROMPT-TEXT"}`),
 		record("a", `{"role":"assistant","model":"parent-model","content":[{"type":"text","text":"SECRET-ANSWER"}],"usage":{"input":2,"output":3,"cacheRead":0,"cacheWrite":0}}`),
 		record("r", task)}
-	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0600))
 	a := f.connect(t)
 	subscribeDashboard(a)
 	got, _ := nextDashboard(a, 0, func(d view.Dashboard) bool { return turns(d) >= 0 && !d.Loading })
@@ -328,16 +307,12 @@ func TestDashboardRealScanAndCache(t *testing.T) {
 		t.Fatalf("real scan: %+v %+v", got, s)
 	}
 	for _, e := range a.events {
-		if strings.Contains(string(e.Data), "SECRET") {
-			t.Fatal("dashboard event carries transcript text")
-		}
+		require.That(t, !strings.Contains(string(e.Data), "SECRET"), "dashboard event carries transcript text")
 	}
 	abs, _ := filepath.Abs(f.agent)
 	cache := filepath.Join(f.root, "state", "dashboard", fmt.Sprintf("%x.json", sha256.Sum256([]byte(abs))))
 	info, err := os.Stat(cache)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("snapshot %s: %v %v", cache, info, err)
-	}
+	require.Thatf(t, err == nil && info.Mode().Perm() == 0600, "snapshot %s: %v %v", cache, info, err)
 	if st, err := os.Stat(cache + ".ledger"); err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
 		t.Fatalf("ledger: %v %v", st, err)
 	}
@@ -354,9 +329,7 @@ func TestDashboardRealScanAndCache(t *testing.T) {
 		}
 		return err
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := os.Stat(filepath.Join(f.root, ".pi", "cache")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("wrote outside Mogu's state directory")
 	}
@@ -411,7 +384,5 @@ func TestDashboardRescanWithoutChangeIsSilent(t *testing.T) {
 		t.Fatalf("%d dashboard.changed for unchanged history", n)
 	}
 	n := int(calls.Load())
-	if n < 3 || n > int(elapsed/interval)+2 {
-		t.Fatalf("%d scans in %v at a %v interval", n, elapsed, interval)
-	}
+	require.Thatf(t, n >= 3 && n <= int(elapsed/interval)+2, "%d scans in %v at a %v interval", n, elapsed, interval)
 }

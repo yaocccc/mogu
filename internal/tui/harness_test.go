@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
@@ -130,9 +131,7 @@ func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
 		return c, proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"}, e
 	}
 	c, info, e := dial(life)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	t.Cleanup(c.Close)
 	theme, _ := config.LoadTheme(config.DefaultThemeName)
 	// Fixtures pin the UI language so assertions do not follow the host locale.
@@ -200,9 +199,7 @@ func expect(t *testing.T, d *fakeDaemon, method string, params any) proto.Frame 
 		f := req(t, d)
 		if f.Method == method {
 			if params != nil {
-				if err := json.Unmarshal(f.Params, params); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, json.Unmarshal(f.Params, params))
 			}
 			return f
 		}
@@ -253,9 +250,7 @@ func mustContain(t *testing.T, m *Model, parts ...string) {
 	t.Helper()
 	s := screen(m)
 	for _, p := range parts {
-		if !strings.Contains(s, p) {
-			t.Fatalf("screen lacks %q:\n%s", p, s)
-		}
+		require.Thatf(t, strings.Contains(s, p), "screen lacks %q:\n%s", p, s)
 	}
 }
 
@@ -263,9 +258,7 @@ func mustNotContain(t *testing.T, m *Model, parts ...string) {
 	t.Helper()
 	s := screen(m)
 	for _, p := range parts {
-		if strings.Contains(s, p) {
-			t.Fatalf("screen unexpectedly has %q:\n%s", p, s)
-		}
+		require.Thatf(t, !strings.Contains(s, p), "screen unexpectedly has %q:\n%s", p, s)
 	}
 }
 
@@ -283,9 +276,7 @@ func focusLive(t *testing.T, m *Model, d *fakeDaemon, id string) *tab {
 	// A live session loads its slash commands once; consume that request.
 	select {
 	case f := <-d.requests:
-		if f.Method != proto.MethodSessionCommands {
-			t.Fatalf("unexpected %s after subscribe", f.Method)
-		}
+		require.Thatf(t, f.Method == proto.MethodSessionCommands, "unexpected %s after subscribe", f.Method)
 	case <-time.After(20 * time.Millisecond):
 	}
 	return m.byHandle(id)
@@ -307,9 +298,7 @@ func checkGeometry(t *testing.T, m *Model, w, h int) {
 	t.Helper()
 	m.update(tea.WindowSizeMsg{Width: w, Height: h})
 	rows := strings.Split(screen(m), "\n")
-	if len(rows) != h {
-		t.Fatalf("%dx%d: %d rows", w, h, len(rows))
-	}
+	require.Thatf(t, len(rows) == h, "%dx%d: %d rows", w, h, len(rows))
 	for i, r := range rows {
 		if ansi.StringWidth(r) > w {
 			t.Fatalf("%dx%d row %d width %d: %q", w, h, i, ansi.StringWidth(r), r)

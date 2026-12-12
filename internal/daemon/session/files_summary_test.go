@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func summaryFixture(cwd, name, parent, first string) []byte {
@@ -21,21 +23,15 @@ func summaryFixture(cwd, name, parent, first string) []byte {
 func writeSessionFixture(t testing.TB, root, name string, raw []byte) string {
 	t.Helper()
 	path := filepath.Join(root, "sessions", name+".jsonl")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, raw, 0600))
 	return path
 }
 
 func onlySummary(t *testing.T, root string) Summary {
 	t.Helper()
 	got, err := List(root, "")
-	if err != nil || len(got) != 1 {
-		t.Fatalf("List: len=%d err=%v", len(got), err)
-	}
+	require.Thatf(t, err == nil && len(got) == 1, "List: len=%d err=%v", len(got), err)
 	return got[0]
 }
 
@@ -69,9 +65,7 @@ func oversizedRecordFixture(t *testing.T, root, name string, before, after []str
 	header := `{"type":"session","version":3,"id":"big","cwd":"/big"}` + "\n" + strings.Join(before, "\n") + "\n"
 	path := writeSessionFixture(t, root, name, []byte(header))
 	f, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer f.Close()
 	if _, err = f.WriteAt([]byte("\n"+strings.Join(after, "\n")+"\n"), int64(len(header))+64*1024*1024+1); err != nil {
 		t.Fatal(err)
@@ -89,16 +83,12 @@ func TestScansIsolateOversizedRecordToItsFile(t *testing.T) {
 		[]string{`{"type":"session_info","id":"n","name":"named after"}`, activityEntry("b2", stamp, "user", "after the record")})
 
 	list, cache, err := (SummaryCache{}).Refresh(root, "")
-	if err != nil {
-		t.Fatalf("one oversized record failed the whole listing: %v", err)
-	}
+	require.Thatf(t, err == nil, "one oversized record failed the whole listing: %v", err)
 	got := map[string]Summary{}
 	for _, s := range list {
 		got[s.ID] = s
 	}
-	if len(list) != 2 || got["healthy"].FirstMessage != "healthy prompt" {
-		t.Fatalf("healthy session missing: %+v", list)
-	}
+	require.Thatf(t, len(list) == 2 && got["healthy"].FirstMessage == "healthy prompt", "healthy session missing: %+v", list)
 	// The affected session stays selectable and its later records are read.
 	if s := got["big"]; s.Path != big || s.FirstMessage != "before the record" || s.Name != "named after" {
 		t.Fatalf("oversized session summary: %+v", s)
@@ -108,9 +98,7 @@ func TestScansIsolateOversizedRecordToItsFile(t *testing.T) {
 	}
 
 	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
-	if err != nil {
-		t.Fatalf("one oversized record failed the whole activity scan: %v", err)
-	}
+	require.Thatf(t, err == nil, "one oversized record failed the whole activity scan: %v", err)
 	if window.Counts[window.TodayIndex] != 3 || window.Stats.TodaySessions != 2 {
 		t.Fatalf("activity around the oversized record: turns=%d stats=%+v", window.Counts[window.TodayIndex], window.Stats)
 	}
@@ -128,9 +116,7 @@ func TestScansSkipFileWithOversizedHeader(t *testing.T) {
 	root := t.TempDir()
 	writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"))
 	path := writeSessionFixture(t, root, "broken/one", nil)
-	if err := os.Truncate(path, 64*1024*1024+1); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Truncate(path, 64*1024*1024+1))
 	if got := onlySummary(t, root); got.ID != "healthy" {
 		t.Fatalf("listing: %+v", got)
 	}

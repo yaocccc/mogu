@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -54,14 +55,10 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 		t.Fatalf("changed usage row %q", got)
 	}
 	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{Plans: []view.PlanQuota{{Label: "Claude"}}}))
-	if strings.Contains(lastRow(m), "%") || m.usageRowAt(0, m.height-1) {
-		t.Fatal("unknown-only list kept a usage row or hover target")
-	}
+	require.That(t, !strings.Contains(lastRow(m), "%") && !m.usageRowAt(0, m.height-1), "unknown-only list kept a usage row or hover target")
 	drain(t, m, event(m, proto.EventUsageChanged, proto.UsagePlans{}))
 	// The dashboard's PLAN USAGE widget stays; only the sidebar row goes.
-	if strings.Contains(lastRow(m), "%") {
-		t.Fatal("empty plan list kept a usage row")
-	}
+	require.That(t, !strings.Contains(lastRow(m), "%"), "empty plan list kept a usage row")
 	// Reconnecting asks again.
 	m.retry = time.Millisecond
 	retry := m.update(wireMsg{gen: m.generation, closed: true})
@@ -83,9 +80,7 @@ func TestPlanUsageOlderDaemonIsQuiet(t *testing.T) {
 	if m.usage != nil || strings.Contains(lastRow(m), "%") || m.toast.text != "" {
 		t.Fatalf("older daemon: usage %v, toast %q", m.usage, m.toast.text)
 	}
-	if m.conn == nil {
-		t.Fatal("unknown method disconnected")
-	}
+	require.That(t, m.conn != nil, "unknown method disconnected")
 }
 
 func TestPlanUsageHoverDetail(t *testing.T) {
@@ -115,37 +110,25 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 		if got := m.pointerShapeAt(x+2, y); got != pointerHand {
 			t.Fatalf("right=%v: pointer before hover delay = %q", right, got)
 		}
-		if strings.Split(m.View().Content, "\n")[y] != strings.Split(before, "\n")[y] {
-			t.Fatal("hover restyled the usage row")
-		}
+		require.That(t, strings.Split(m.View().Content, "\n")[y] == strings.Split(before, "\n")[y], "hover restyled the usage row")
 		// Moving along the row does not restart the timer.
-		if m.update(tea.MouseMotionMsg{X: x + 3, Y: y}) != nil {
-			t.Fatal("timer restarted on the same row")
-		}
+		require.That(t, m.update(tea.MouseMotionMsg{X: x + 3, Y: y}) == nil, "timer restarted on the same row")
 		// Leaving cancels: a stale timer cannot open the detail.
 		stale := usageHoverMsg{m.usageHover.seq}
 		m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 3})
 		m.update(stale)
-		if m.usageHover.shown || strings.Contains(screen(m), "PLAN USAGE") {
-			t.Fatal("stale timer opened the detail")
-		}
+		require.That(t, !m.usageHover.shown && !strings.Contains(screen(m), "PLAN USAGE"), "stale timer opened the detail")
 		m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
 		m.update(stale)
-		if m.usageHover.shown {
-			t.Fatal("old timer opened the detail after re-entering")
-		}
+		require.That(t, !m.usageHover.shown, "old timer opened the detail after re-entering")
 		m.update(usageHoverMsg{m.usageHover.seq})
 		box, bx, by, ok := m.usagePopup()
-		if !ok || by != y-len(box) || ansi.StringWidth(box[0]) != m.lay.sideW-1 {
-			t.Fatalf("right=%v: popup %v at %d,%d", right, ok, bx, by)
-		}
+		require.Thatf(t, ok && by == y-len(box) && ansi.StringWidth(box[0]) == m.lay.sideW-1, "right=%v: popup %v at %d,%d", right, ok, bx, by)
 		wantX := 0
 		if right {
 			wantX = m.width - m.lay.sideW + 1 // beside the divider
 		}
-		if bx != wantX {
-			t.Fatalf("right=%v: popup x %d, want %d", right, bx, wantX)
-		}
+		require.Thatf(t, bx == wantX, "right=%v: popup x %d, want %d", right, bx, wantX)
 		rows = strings.Split(screen(m), "\n")
 		if !strings.HasPrefix(ansi.Cut(rows[by], bx, bx+1), "╭") || !strings.Contains(rows[by+1], "PLAN USAGE") || !strings.Contains(rows[by+3], "Codex") {
 			t.Fatalf("right=%v: popup not drawn:\n%s", right, strings.Join(rows[by:], "\n"))
@@ -164,9 +147,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 		if _, _, _, ok := m.usagePopup(); ok {
 			t.Fatal("detail shown under a popup")
 		}
-		if m.trackUsageHover(x+2, y) != nil || m.usageHover.on || strings.Contains(screen(m), "PLAN USAGE") {
-			t.Fatal("usage row hoverable under a popup")
-		}
+		require.That(t, m.trackUsageHover(x+2, y) == nil && !m.usageHover.on && !strings.Contains(screen(m), "PLAN USAGE"), "usage row hoverable under a popup")
 		if got := m.pointerShapeAt(x+2, y); got != pointerText {
 			t.Fatalf("right=%v: pointer on inactive usage row = %q", right, got)
 		}
@@ -178,9 +159,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 			t.Fatal("detail did not reopen")
 		}
 		m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 5})
-		if strings.Contains(screen(m), "PLAN USAGE") {
-			t.Fatal("detail stayed after leaving")
-		}
+		require.That(t, !strings.Contains(screen(m), "PLAN USAGE"), "detail stayed after leaving")
 	}
 }
 
@@ -227,7 +206,5 @@ func TestPlanUsageNeverOverflows(t *testing.T) {
 		}
 		m.sideFocus = false
 	}
-	if shown == 0 {
-		t.Fatal("the detail never opened")
-	}
+	require.That(t, shown != 0, "the detail never opened")
 }

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -22,9 +23,7 @@ var han = regexp.MustCompile(`\p{Han}`)
 func noHan(t *testing.T, what string, parts ...string) {
 	t.Helper()
 	for _, s := range parts {
-		if han.MatchString(s) {
-			t.Fatalf("%s has Chinese copy in English: %q", what, s)
-		}
+		require.Thatf(t, !han.MatchString(s), "%s has Chinese copy in English: %q", what, s)
 	}
 }
 
@@ -39,21 +38,15 @@ func popupText(p *popup) []string {
 
 func TestCommandAndKeyCopyIsComplete(t *testing.T) {
 	for _, c := range builtins {
-		if c.help.en == "" || c.help.zh == "" || (c.args.en == "") != (c.args.zh == "") {
-			t.Fatalf("/%s lacks a translation: %+v %+v", c.name, c.help, c.args)
-		}
+		require.Thatf(t, c.help.en != "" && c.help.zh != "" && (c.args.en == "") == (c.args.zh == ""), "/%s lacks a translation: %+v %+v", c.name, c.help, c.args)
 		noHan(t, "/"+c.name, c.help.en, c.args.en)
 	}
 	for _, k := range keymap {
-		if k.help.en == "" || k.help.zh == "" || k.scope.en == "" || k.scope.zh == "" {
-			t.Fatalf("%s lacks a translation", k.action)
-		}
+		require.Thatf(t, k.help.en != "" && k.help.zh != "" && k.scope.en != "" && k.scope.zh != "", "%s lacks a translation", k.action)
 		noHan(t, k.action, k.help.en, k.scope.en)
 	}
 	for _, a := range projectActions {
-		if a.en == "" || a.zh == "" {
-			t.Fatal("project action lacks a translation", a)
-		}
+		require.That(t, a.en != "" && a.zh != "", "project action lacks a translation", a)
 	}
 }
 
@@ -62,22 +55,16 @@ func TestCommandAndKeyCopyIsComplete(t *testing.T) {
 func TestHelpAndCompletionFollowLanguage(t *testing.T) {
 	m, _ := modelFixture(t)
 	zh := m.helpText()
-	if !strings.Contains(zh, "【斜杠命令】") || !strings.Contains(zh, "在当前项目新建会话") {
-		t.Fatal("Chinese help", zh)
-	}
+	require.That(t, strings.Contains(zh, "【斜杠命令】") && strings.Contains(zh, "在当前项目新建会话"), "Chinese help", zh)
 	m.setLanguage(i18n.English)
 	en := m.helpText()
 	noHan(t, "help", en)
 	for _, want := range []string{"[Input]", "[Slash commands]", "New session in the current project", "/thinking [level]", "Same as /resume", "ctrl+n"} {
-		if !strings.Contains(en, want) {
-			t.Fatalf("English help lacks %q:\n%s", want, en)
-		}
+		require.Thatf(t, strings.Contains(en, want), "English help lacks %q:\n%s", want, en)
 	}
 	typeText(t, m, "/")
 	items := m.cur.comp.items
-	if len(items) == 0 {
-		t.Fatal("no completion")
-	}
+	require.That(t, len(items) != 0, "no completion")
 	for _, it := range items {
 		noHan(t, "completion", it.detail)
 	}
@@ -87,9 +74,7 @@ func TestHelpAndCompletionFollowLanguage(t *testing.T) {
 	typeText(t, m, "help")
 	press(t, m, key(tea.KeyEnter))
 	p := m.findPopup("help")
-	if p == nil || p.title != "Key bindings and commands" {
-		t.Fatal("help popup", p)
-	}
+	require.That(t, p != nil && p.title == "Key bindings and commands", "help popup", p)
 	noHan(t, "help popup", popupText(p)...)
 
 	m.setLanguage(i18n.Chinese)
@@ -172,9 +157,7 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 	m.setLanguage(i18n.English)
 	withDialogs(t, m, "a", proto.Dialog{ID: "c", Method: "confirm", Created: now, TimeoutMS: 30000})
 	p := m.cur.ask
-	if p == nil || p.title != "Extension request" || p.options[0].label != "No" || p.options[1].label != "Yes" {
-		t.Fatalf("English confirm %+v", p)
-	}
+	require.Thatf(t, p != nil && p.title == "Extension request" && p.options[0].label == "No" && p.options[1].label == "Yes", "English confirm %+v", p)
 	mustContain(t, m, "s left")
 	mustNotContain(t, m, "剩余")
 	withDialogs(t, m, "a")
@@ -186,9 +169,7 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 	press(t, m, key('y')) // the shortcuts do not depend on the labels
 	var r proto.DialogResponse
 	expect(t, d, proto.MethodSessionDialog, &r)
-	if r.Confirmed == nil || !*r.Confirmed {
-		t.Fatal(r)
-	}
+	require.That(t, r.Confirmed != nil && *r.Confirmed, r)
 
 	// Editor help, and the default filter hint of a long select.
 	m.setLanguage(i18n.English)
@@ -223,9 +204,7 @@ func TestQuestionnaireFollowsLanguage(t *testing.T) {
 	}})
 	withDialogs(t, m, "a", proto.Dialog{ID: "qq", Method: "input", Title: askQuestionTitle, Placeholder: string(payload), Created: time.Now().UnixMilli()})
 	p := m.cur.ask
-	if p == nil || p.quest == nil || p.title != "Answer questions" {
-		t.Fatalf("questionnaire %+v", p)
-	}
+	require.Thatf(t, p != nil && p.quest != nil && p.title == "Answer questions", "questionnaire %+v", p)
 	// The question and options are the extension's data and stay as given.
 	mustContain(t, m, "[Question 1]", "颜色？", "红", "Type your own…", "Review")
 	if !strings.Contains(p.help, "Enter submit") {
@@ -272,9 +251,7 @@ func TestProjectCopyFollowsLanguage(t *testing.T) {
 		t.Fatalf("delete project %+v", c)
 	}
 	press(t, m, key(tea.KeyEnter)) // default Cancel
-	if m.top() != nil {
-		t.Fatal("confirmation stayed")
-	}
+	require.That(t, m.top() == nil, "confirmation stayed")
 
 	// The add form: labels, hint and its clickable action labels.
 	m.picker = nil
@@ -291,18 +268,14 @@ func TestProjectCopyFollowsLanguage(t *testing.T) {
 	b = m.formBox()
 	rows = ansi.Strip(strings.Join(m.formRows(b), "\n"))
 	for _, want := range []string{"名称", "路径", "+ 添加", "关闭", "Tab 切换 · Esc 关闭"} {
-		if !strings.Contains(rows, want) {
-			t.Fatalf("Chinese form lacks %q:\n%s", want, rows)
-		}
+		require.Thatf(t, strings.Contains(rows, want), "Chinese form lacks %q:\n%s", want, rows)
 	}
 	// The wider Chinese labels stay clickable: find 关闭 on the action row.
 	for y := b.y; y < b.y+b.height; y++ {
 		for x := b.x; x < b.x+b.width; x++ {
 			if m.formActionAt(b, x, y) == projectCloseLabel {
 				drain(t, m, m.formClick(x, y))
-				if m.form != nil {
-					t.Fatal("关闭 did not close the form")
-				}
+				require.That(t, m.form == nil, "关闭 did not close the form")
 				return
 			}
 		}
@@ -316,9 +289,7 @@ func TestPickersFollowLanguageAndThemesKeepIt(t *testing.T) {
 	original := m.opts.ThemeName
 	p := openSetting(t, m)
 	press(t, m, key(tea.KeyEnter))
-	if m.top() != p || p.title != "Settings / Theme" || !strings.Contains(p.help, "apply") || !strings.Contains(p.help, "back") {
-		t.Fatalf("theme picker %+v", p)
-	}
+	require.Thatf(t, m.top() == p && p.title == "Settings / Theme" && strings.Contains(p.help, "apply") && strings.Contains(p.help, "back"), "theme picker %+v", p)
 	press(t, m, key(tea.KeyDown)) // preview a theme loaded from disk
 	if m.opts.ThemeName == original || m.opts.Theme.Language != i18n.English {
 		t.Fatal("preview lost the language", m.opts.ThemeName, m.opts.Theme.Language)
@@ -364,9 +335,7 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 	e := proto.Error{Code: proto.CodeBusy}
 	m.failed(request{method: proto.MethodSessionsDelete, session: "s", file: "/project/session.jsonl"}, nil, &e)
 	c := m.top()
-	if c == nil || c.title != "Session is running" || c.message != "Deleting stops the running task first. Force delete?" {
-		t.Fatalf("busy delete %+v", c)
-	}
+	require.Thatf(t, c != nil && c.title == "Session is running" && c.message == "Deleting stops the running task first. Force delete?", "busy delete %+v", c)
 	noHan(t, "busy delete", popupText(c)...)
 	press(t, m, key(tea.KeyEscape))
 

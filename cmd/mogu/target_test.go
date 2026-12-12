@@ -17,6 +17,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
@@ -53,9 +54,7 @@ func TestResolveTargetCredentials(t *testing.T) {
 	t.Setenv(proto.EnvToken, "")
 	const addr = "wss://mogu.example/ws"
 	// The private token of a local daemon is never a remote credential.
-	if err := endpoint.Write(state, proto.Endpoint{URL: "ws://127.0.0.1:8765/ws", Token: "private", Socket: "/x/daemon.sock"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, endpoint.Write(state, proto.Endpoint{URL: "ws://127.0.0.1:8765/ws", Token: "private", Socket: "/x/daemon.sock"}))
 	if _, err := resolveTarget("ws://127.0.0.1:8765/ws", ""); err != errRemoteToken {
 		t.Fatalf("explicit local URL without credential: %v", err)
 	}
@@ -70,9 +69,7 @@ func TestResolveTargetCredentials(t *testing.T) {
 		t.Fatalf("environment master accepted: %v", err)
 	}
 	t.Setenv(proto.EnvToken, "")
-	if err := config.AddVerifiedDaemon(addr, "", "mogu_dev_saved", true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.AddVerifiedDaemon(addr, "", "mogu_dev_saved", true))
 	if r, err := resolveTarget(addr, ""); err != nil || r.Token != "mogu_dev_saved" || r.Local {
 		t.Fatalf("saved credential: %+v %v", r, err)
 	}
@@ -95,15 +92,11 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 	defer trap.Close()
 	public := "ws" + strings.TrimPrefix(trap.URL, "http") + "/ws"
 	dir, err := os.MkdirTemp("", "mogu-sock")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer os.RemoveAll(dir)
 	socket := filepath.Join(dir, "daemon.sock")
 	l, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer private" {
 			http.Error(w, "bad token", 401)
@@ -148,9 +141,7 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 	if err = run([]string{"--check"}, &out, &log); err == nil || !strings.Contains(err.Error(), client.ErrNoLocalSocket.Error()) {
 		t.Fatalf("record without socket: %v", err)
 	}
-	if tcpHits.Load() != 0 {
-		t.Fatal("the private token reached TCP")
-	}
+	require.That(t, tcpHits.Load() == 0, "the private token reached TCP")
 }
 
 // A ws:// address on a private IPv4 network is allowed without any list:

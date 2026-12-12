@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -90,17 +91,13 @@ func testSidebarTargets(t *testing.T, right bool) {
 	}
 	// Hovering a history row shows its tooltip; the row gets the card background.
 	m.update(tea.MouseMotionMsg{X: x, Y: layout.HistoryStart + 1})
-	if !strings.Contains(m.View().Content, "\x1b[48;2;57;64;66m") {
-		t.Fatal("hovered history row not highlighted")
-	}
+	require.That(t, strings.Contains(m.View().Content, "\x1b[48;2;57;64;66m"), "hovered history row not highlighted")
 	mustContain(t, m, time.UnixMilli(m.recent[0].Modified).Local().Format("2006-01-02 15:04"))
 	// Clicking a closed history row opens it; an open one focuses its handle.
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart + 1, Button: tea.MouseLeft}))
 	var open proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &open)
-	if open.File != "/sessions/old.jsonl" {
-		t.Fatal(open)
-	}
+	require.That(t, open.File == "/sessions/old.jsonl", open)
 	expect(t, d, proto.MethodSessionSubscribe, nil)
 	// A running session with a file opens the same (shared) handle.
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseLeft}))
@@ -112,16 +109,12 @@ func testSidebarTargets(t *testing.T, right bool) {
 	// Clicking it again focuses the existing tab.
 	drain(t, m, focusTab(m, "a"))
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseLeft}))
-	if m.sid() != "b" || len(m.tabs) != 3 {
-		t.Fatal("second open added a tab")
-	}
+	require.That(t, m.sid() == "b" && len(m.tabs) == 3, "second open added a tab")
 	// Cards are this client's tabs: clicking focuses; hovering reveals 关闭
 	// and clicking it closes the tab (unsubscribe, never session.close).
 	_, layout = sideLayout(m)
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.OpenStart, Button: tea.MouseLeft}))
-	if m.sid() != "a" {
-		t.Fatal("card click did not focus")
-	}
+	require.That(t, m.sid() == "a", "card click did not focus")
 	cs, cw := m.sideContent()
 	closeX := cs + cw - 1
 	m.update(tea.MouseMotionMsg{X: closeX, Y: layout.OpenStart + render.SidebarSessionRows})
@@ -130,23 +123,17 @@ func testSidebarTargets(t *testing.T, right bool) {
 	var ref proto.SessionRef
 	for {
 		f := req(t, d)
-		if f.Method == proto.MethodSessionClose {
-			t.Fatal("closing a tab stopped the session")
-		}
+		require.That(t, f.Method != proto.MethodSessionClose, "closing a tab stopped the session")
 		if f.Method == proto.MethodSessionUnsubscribe {
 			_ = jsonUnmarshal(f.Params, &ref)
 			break
 		}
 	}
-	if ref.Session != "old" || m.byHandle("old") != nil {
-		t.Fatal(ref)
-	}
+	require.That(t, ref.Session == "old" && m.byHandle("old") == nil, ref)
 	// The project rows open the project dropdown, anchored in the sidebar.
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.ProjectRow, Button: tea.MouseLeft}))
-	if m.picker == nil {
-		t.Fatal("project header did not open the project list")
-	}
+	require.That(t, m.picker != nil, "project header did not open the project list")
 	if b := m.pickerBox(); b.x < m.sideX() || b.x+b.width > m.sideX()+m.lay.sideW || b.y != layout.ProjectRow+1 {
 		t.Fatalf("project list not anchored under the header: %+v side=%d", b, m.sideX())
 	}
@@ -180,9 +167,7 @@ func testSidebarWheelAndTodoTooltip(t *testing.T, right bool) {
 	_, layout = sideLayout(m)
 	m.update(tea.MouseMotionMsg{X: x, Y: layout.TodoStart})
 	box, ok := m.sidebarTooltipBox()
-	if !ok || box.plan == nil || box.plan.step != plan[layout.TodoOffset] {
-		t.Fatalf("no tooltip for the hovered step: %+v", box)
-	}
+	require.Thatf(t, ok && box.plan != nil && box.plan.step == plan[layout.TodoOffset], "no tooltip for the hovered step: %+v", box)
 	mustContain(t, m, "pending")
 	// The tooltip survives moving the pointer into it.
 	m.update(tea.MouseMotionMsg{X: box.x + 2, Y: box.y + 1})
@@ -201,9 +186,7 @@ func testSidebarDeleteFromTooltip(t *testing.T, right bool) {
 	_, layout := sideLayout(m)
 	m.update(tea.MouseMotionMsg{X: m.sideX() + 3, Y: layout.HistoryStart})
 	box, ok := m.sidebarTooltipBox()
-	if !ok {
-		t.Fatal("no tooltip")
-	}
+	require.That(t, ok, "no tooltip")
 	dx, dy, _ := box.deleteRect()
 	m.update(tea.MouseMotionMsg{X: dx + 1, Y: dy})
 	mustContain(t, m, "删除")
@@ -231,9 +214,7 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 		t.Fatalf("wide footer: %q", wide)
 	}
 	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●"} {
-		if strings.Contains(wide, absent) {
-			t.Fatalf("footer contains %q: %q", absent, wide)
-		}
+		require.Thatf(t, !strings.Contains(wide, absent), "footer contains %q: %q", absent, wide)
 	}
 	// Narrowing follows pi-goui's budget rules exactly (same code): usage
 	// needs room for itself plus 20 cells, the branch for the model, and the
@@ -249,9 +230,7 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 		model         string
 	}{{86, true, true, "gpt-6-astra(high)"}, {62, false, true, "gpt-6-astra(high)"}, {40, false, false, "gpt-6-astra(high)"}, {20, false, false, "gpt…(hi…)"}} {
 		f := footer(c.width)
-		if strings.Contains(f, "12.4%") != c.usage || strings.Contains(f, "main") != c.branch || !strings.Contains(f, c.model) {
-			t.Fatalf("width %d: %q", c.width, f)
-		}
+		require.Thatf(t, strings.Contains(f, "12.4%") == c.usage && strings.Contains(f, "main") == c.branch && strings.Contains(f, c.model), "width %d: %q", c.width, f)
 	}
 	// The model area opens the model picker.
 	screen(m)
@@ -273,9 +252,7 @@ func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
 	}
 	// A reply for an older request (or another directory) is ignored.
 	m.gitReady(request{version: m.git.version - 1, cwd: "/project"}, proto.FSGitResult{Git: &view.GitStatus{Branch: "stale"}})
-	if m.branch(m.current()).Branch != "br-project" {
-		t.Fatal("stale reply applied")
-	}
+	require.That(t, m.branch(m.current()).Branch == "br-project", "stale reply applied")
 	stale := request{version: m.git.version, cwd: m.git.cwd}
 	drain(t, m, m.setProject("/other"))
 	m.gitReady(stale, proto.FSGitResult{Git: &view.GitStatus{Branch: "stale"}})
@@ -288,9 +265,7 @@ func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
 	})
 	m.toast = toast{}
 	drain(t, m, m.requestGit())
-	if m.branch(m.current()) != nil || m.toastActive(time.Now()) {
-		t.Fatal("missing fs.git surfaced")
-	}
+	require.That(t, m.branch(m.current()) == nil && !m.toastActive(time.Now()), "missing fs.git surfaced")
 	// A session's own Meta.Git wins.
 	tb := focusLive(t, m, d, "a")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Git = &view.GitStatus{Branch: "session-branch"} })
@@ -334,9 +309,7 @@ func TestSidebarSettingMovesAndSaves(t *testing.T) {
 	p := openSetting(t, m)
 	p.selectValue("sidebar")
 	press(t, m, key(tea.KeyEnter))
-	if !m.opts.SidebarRight || m.sideX() != m.width-m.lay.sideW {
-		t.Fatal("sidebar not moved right")
-	}
+	require.That(t, m.opts.SidebarRight && m.sideX() == m.width-m.lay.sideW, "sidebar not moved right")
 	if p, err := config.SidebarPosition(); p != "right" || err != nil {
 		t.Fatal(p, err)
 	}
@@ -358,9 +331,7 @@ func TestDeleteLabelIsNotRed(t *testing.T) {
 		_, layout := sideLayout(m)
 		m.update(tea.MouseMotionMsg{X: m.sideX() + 3, Y: layout.HistoryStart})
 		box, ok := m.sidebarTooltipBox()
-		if !ok {
-			t.Fatal("no tooltip")
-		}
+		require.That(t, ok, "no tooltip")
 		dx, dy, _ := box.deleteRect()
 		th := m.opts.Theme
 		m.update(tea.MouseMotionMsg{X: dx - 1, Y: dy})

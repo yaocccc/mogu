@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"maps"
 	"reflect"
 	"slices"
 
@@ -153,9 +154,7 @@ func (s *Server) loadTimelineUsing(ctx context.Context, id string, ms []catalog.
 		out.count = cache.count
 		out.prefix = cache
 		first = len(cache.segments)
-		for k, b := range cache.tails {
-			sealed[k] = b
-		}
+		maps.Copy(sealed, cache.tails)
 	}
 	members := map[driver.NativeKey]catalog.Member{}
 	for _, m := range ms {

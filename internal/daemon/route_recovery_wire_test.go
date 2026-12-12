@@ -15,6 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func recoveryPeer(t *testing.T, f fixture) *wire {
@@ -26,9 +27,7 @@ func recoveryPeer(t *testing.T, f fixture) *wire {
 func recoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {
 	t.Helper()
 	s, err := daemon.New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	http := httptest.NewServer(s.LocalHandler())
 	closed := false
 	closeServer := func() {
@@ -51,18 +50,14 @@ func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 	t.Setenv("MOGU_TEST_DIR", root)
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg := daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), Pi: bin, NoPlanUsage: true}
 	f, stop := recoveryDaemon(t, cfg)
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	var models proto.ModelsPreviewResult
 	a.call(proto.MethodModelsPreview, nil, &models)
-	if len(models.Routes) != 2 {
-		t.Fatal(models)
-	}
+	require.That(t, len(models.Routes) == 2, models)
 	v := proto.SessionNewParams{CreationID: "create-pi", RouteID: models.Routes[0].RouteID}
 	var original, replay proto.SessionOpened
 	first := a.send(proto.MethodSessionNew, v)
@@ -88,9 +83,7 @@ func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 	b.fails(proto.CodeConflict, proto.MethodSessionNew, changed)
 	var op proto.OperationStatus
 	a.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID}, &op)
-	if op.State != "bound" || op.LogicalID != original.Session.LogicalID {
-		t.Fatal(op, original)
-	}
+	require.That(t, op.State == "bound" && op.LogicalID == original.Session.LogicalID, op, original)
 	stop()
 	f, _ = recoveryDaemon(t, cfg)
 	b = recoveryPeer(t, f)
@@ -108,9 +101,7 @@ func TestMultiBackendFailedCreateReplayWire(t *testing.T) {
 	var models proto.ModelsPreviewResult
 	a.call(proto.MethodModelsPreview, nil, &models)
 	gate := filepath.Join(f.root, "gate")
-	if err := os.WriteFile(gate, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	t.Cleanup(func() { _ = os.Remove(gate) })
 	v := proto.SessionNewParams{CreationID: "reject-settings", RouteID: models.Routes[0].RouteID}
 	id := a.send(proto.MethodSessionNew, v)
@@ -118,28 +109,20 @@ func TestMultiBackendFailedCreateReplayWire(t *testing.T) {
 	// identity yet. Once released, it rejects the initial set_model command.
 	waitFor(t, 3*time.Second, "gated create", func() bool { _, e := os.Stat(filepath.Join(f.root, "waiting")); return e == nil })
 	duplicate := b.send(proto.MethodSessionNew, v)
-	if err := os.Remove(gate); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(gate))
 	for _, e := range []*proto.Error{a.wait(id, nil), b.wait(duplicate, nil), b.wait(b.send(proto.MethodSessionNew, v), nil)} {
-		if e == nil || e.Code != proto.CodeUnavailable || e.Reason != "creation_unconfirmed" {
-			t.Fatal(e)
-		}
+		require.That(t, e != nil && e.Code == proto.CodeUnavailable && e.Reason == "creation_unconfirmed", e)
 	}
 	var op proto.OperationStatus
 	b.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID}, &op)
-	if op.State != "create_unknown" || op.LogicalID == "" || len(liveList(b)) != 0 {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "create_unknown" && op.LogicalID != "" && len(liveList(b)) == 0, op)
 }
 
 func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	root := t.TempDir()
 	fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "live", Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "fake", Driver: fk, Health: driver.Ready})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, NoPlanUsage: true})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	var models proto.ModelsPreviewResult
@@ -160,26 +143,18 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	v.OperationID, v.Text = "later", "two"
 	var op proto.OperationStatus
 	b.call(proto.MethodSessionSubmit, v, &op)
-	if op.State != "queued" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "queued", op)
 	close(release)
 	if e := a.wait(id, &op); e != nil || op.State != "unknown" {
 		t.Fatal(op, e)
 	}
 	b.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "lost"}, &op)
-	if op.State != "acknowledged" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "acknowledged", op)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionResumePending, proto.SessionRef{Session: h.Session})
 	b.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "later"}, &op)
-	if op.State != "queued" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "queued", op)
 	b.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: h.Session, OperationID: "later"}, &op)
-	if op.State != "cancelled" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "cancelled", op)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session})
 	if c := fk.Counts(); c.NativeSends != 1 || c.AcceptedTurns != 1 || c.Writers != 1 || c.Stops != 0 {
 		t.Fatal("ack changed writer, lock or input", c)
@@ -190,9 +165,7 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	root := t.TempDir()
 	fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "store", Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	reg, err := driver.NewRegistry(driver.Instance{ID: "native", Kind: "fake", Driver: fk, Health: driver.Ready})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, NoPlanUsage: true}
 	f, stop := recoveryDaemon(t, cfg)
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
@@ -228,20 +201,14 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	f, stop = recoveryDaemon(t, cfg)
 	b = recoveryPeer(t, f)
 	b.call(proto.MethodSessionNew, v, &opened)
-	if opened.Session.LogicalID != h.LogicalID || opened.Session.NativeID != h.NativeID {
-		t.Fatal(h, opened)
-	}
+	require.That(t, opened.Session.LogicalID == h.LogicalID && opened.Session.NativeID == h.NativeID, h, opened)
 	ref := proto.OperationRef{OperationID: send.OperationID}
 	var op proto.OperationStatus
 	b.call(proto.MethodOperationsGet, ref, &op)
-	if op.State != "unknown" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "unknown", op)
 	for range 2 {
 		b.call(proto.MethodOperationsAcknowledge, ref, &op)
-		if op.State != "acknowledged" || op.NativeReceipt != "" || op.LogicalID != h.LogicalID {
-			t.Fatal(op)
-		}
+		require.That(t, op.State == "acknowledged" && op.NativeReceipt == "" && op.LogicalID == h.LogicalID, op)
 	}
 	stop()
 	f, _ = recoveryDaemon(t, cfg)
@@ -249,13 +216,9 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	b.call(proto.MethodSessionNew, v, &opened)
 	send.Session = opened.Session.Session
 	meta := b.snapshot(send.Session).Meta
-	if len(meta.PendingOperations) != 0 {
-		t.Fatal("acknowledged operation is still business-pending", meta.PendingOperations)
-	}
+	require.That(t, len(meta.PendingOperations) == 0, "acknowledged operation is still business-pending", meta.PendingOperations)
 	b.call(proto.MethodSessionSubmit, send, &op)
-	if op.State != "acknowledged" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "acknowledged", op)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionResumePending, proto.SessionRef{Session: send.Session})
 	send.OperationID = "fresh"
 	b.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, send)

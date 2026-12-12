@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/yaocccc/mogu/internal/threads"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 
@@ -349,9 +350,4 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, accent string
 
 // ThreadPrefix is deliberately bounded, not a precise tree diagram.
 // Ported from pi-goui internal/core/session/threads.go.
-func ThreadPrefix(depth int) string {
-	if depth <= 0 {
-		return ""
-	}
-	return strings.Repeat("  ", min(depth-1, 3)) + "↳ "
-}
+func ThreadPrefix(depth int) string { return threads.Prefix(depth) }

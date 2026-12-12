@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -46,24 +47,16 @@ func testSidebarDivider(t *testing.T, right bool) {
 		t.Fatalf("default split: side=%d main=%d", m.lay.sideW, m.lay.mainW)
 	}
 	x := sideDivider(m)
-	if m.pointerShapeAt(x, 5) != pointerResize || m.pointerShapeAt(x, m.height-1) != pointerResize {
-		t.Fatal("divider is not a resize target")
-	}
+	require.That(t, m.pointerShapeAt(x, 5) == pointerResize && m.pointerShapeAt(x, m.height-1) == pointerResize, "divider is not a resize target")
 	// Wider by ten: the pointer moves into the main pane.
 	to := x + 10
 	if right {
 		to = x - 10
 	}
-	if pressAt(m, x, 5) != nil || !m.resizing() || m.sel.active() {
-		t.Fatal("press on the divider did not start a resize")
-	}
+	require.That(t, pressAt(m, x, 5) == nil && m.resizing() && !m.sel.active(), "press on the divider did not start a resize")
 	dragAt(m, to, 7)
-	if m.pointerShapeAt(to, 7) != pointerResize {
-		t.Fatal("pointer lost its resize shape while dragging")
-	}
-	if m.sel.active() {
-		t.Fatal("dragging a divider selected text")
-	}
+	require.That(t, m.pointerShapeAt(to, 7) == pointerResize, "pointer lost its resize shape while dragging")
+	require.That(t, !m.sel.active(), "dragging a divider selected text")
 	cmd := releaseAt(m, to, 7)
 	if _, copied := clipboard(t, cmd); copied || m.resizing() || m.sel.active() {
 		t.Fatal("releasing the divider copied or kept the gesture")
@@ -125,9 +118,7 @@ func TestDividerGestureGuards(t *testing.T) {
 	x := sideDivider(m)
 	// Shift is the terminal's own selection.
 	m.update(tea.MouseClickMsg{Button: tea.MouseLeft, Mod: tea.ModShift, X: x, Y: 4})
-	if m.resizing() {
-		t.Fatal("shift-press started a resize")
-	}
+	require.That(t, !m.resizing(), "shift-press started a resize")
 	releaseAt(m, x, 4)
 	// A popup owns the mouse.
 	m.push(m.confirm("", "title", "body", func(*Model) tea.Cmd { return nil }))
@@ -136,18 +127,14 @@ func TestDividerGestureGuards(t *testing.T) {
 		t.Fatal("divider is a target under a popup")
 	}
 	pressAt(m, x, 4)
-	if m.resizing() {
-		t.Fatal("press under a popup started a resize")
-	}
+	require.That(t, !m.resizing(), "press under a popup started a resize")
 	m.modals = nil
 	// Opening a new tab mid-gesture ends it; the width set so far stays.
 	screen(m)
 	pressAt(m, x, 4)
 	dragAt(m, x+5, 4)
 	m.update(key('n', tea.ModCtrl))
-	if m.resizing() {
-		t.Fatal("tab switch kept the gesture")
-	}
+	require.That(t, !m.resizing(), "tab switch kept the gesture")
 	screen(m)
 	if m.lay.sideW != 35 {
 		t.Fatalf("width after interrupted drag: %d", m.lay.sideW)
@@ -162,16 +149,12 @@ func TestDividerGestureGuards(t *testing.T) {
 	// A window resize lets go.
 	pressAt(m, x, 4)
 	m.update(tea.WindowSizeMsg{Width: 130, Height: 36})
-	if m.resizing() {
-		t.Fatal("window resize kept the gesture")
-	}
+	require.That(t, !m.resizing(), "window resize kept the gesture")
 	// The full-screen sidebar of a small terminal has no divider.
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.sideFocus = true
 	screen(m)
-	if !m.lay.fullSide {
-		t.Fatal("expected the full-screen sidebar")
-	}
+	require.That(t, m.lay.fullSide, "expected the full-screen sidebar")
 	for x := 0; x < m.width; x++ {
 		if _, ok := m.resizeEdge(x, 3); ok {
 			t.Fatalf("full-screen sidebar has a divider at %d", x)
@@ -191,18 +174,14 @@ func testDetailDivider(t *testing.T, right bool) {
 		t.Fatalf("open: side=%d main=%d detail=%d", m.lay.sideW, m.lay.mainW, m.lay.detailW)
 	}
 	x := m.lay.detailX
-	if m.pointerShapeAt(x, 10) != pointerResize {
-		t.Fatal("details border is not a resize target")
-	}
+	require.That(t, m.pointerShapeAt(x, 10) == pointerResize, "details border is not a resize target")
 	// The sidebar's divider stays a separate target.
 	if detail, ok := m.resizeEdge(sideDivider(m), 10); !ok || detail {
 		t.Fatal("sidebar divider lost with the details open")
 	}
 	docWidth := tb.docWidth
 	pressAt(m, x, 10)
-	if !m.resize.isDetail {
-		t.Fatal("details border started a sidebar resize")
-	}
+	require.That(t, m.resize.isDetail, "details border started a sidebar resize")
 	dragAt(m, x-7, 12)
 	screen(m)
 	// While held, the transcript is not rebuilt; its rows are clipped.
@@ -240,9 +219,7 @@ func testDetailDivider(t *testing.T, right bool) {
 	x = m.lay.detailX
 	pressAt(m, x, 10)
 	press(t, m, key(tea.KeyEscape))
-	if m.resizing() {
-		t.Fatal("closing the details kept the gesture")
-	}
+	require.That(t, !m.resizing(), "closing the details kept the gesture")
 	rect = inspectTarget(t, m, false)
 	move(m, rect.x, rect.y)
 	clickCell(m, rect.x, rect.y)
@@ -254,9 +231,7 @@ func testDetailDivider(t *testing.T, right bool) {
 	// Full-screen details (below 60 columns) have no divider.
 	m.update(tea.WindowSizeMsg{Width: 56, Height: 30})
 	screen(m)
-	if !m.inspectorFullscreen() {
-		t.Fatal("expected full-screen details")
-	}
+	require.That(t, m.inspectorFullscreen(), "expected full-screen details")
 	for x := 0; x < m.width; x++ {
 		if _, ok := m.resizeEdge(x, 5); ok {
 			t.Fatalf("full-screen details have a divider at %d", x)
@@ -274,17 +249,11 @@ func TestDetailTextSelectionBesideTheDivider(t *testing.T) {
 	left, width := m.inspectorBounds()
 	inset := m.inspectorInset()
 	pressAt(m, left+inset, 2)
-	if m.resizing() || !m.sel.dragging {
-		t.Fatal("press inside the details did not select")
-	}
+	require.That(t, !m.resizing() && m.sel.dragging, "press inside the details did not select")
 	dragAt(m, left+width-inset-1, 3)
 	got, ok := clipboard(t, releaseAt(m, left+width-inset-1, 3))
-	if !ok || got == "" || strings.ContainsAny(got, "│┃") {
-		t.Fatalf("details copy %q", got)
-	}
-	if m.resize.detail != 0 {
-		t.Fatal("selection changed the width")
-	}
+	require.Thatf(t, ok && got != "" && !strings.ContainsAny(got, "│┃"), "details copy %q", got)
+	require.That(t, m.resize.detail == 0, "selection changed the width")
 }
 
 func TestTranscriptScrollbar(t *testing.T) {
@@ -324,29 +293,19 @@ func TestTranscriptScrollbar(t *testing.T) {
 	pressAt(m, x, y)
 	dragAt(m, m.lay.mainX+m.lay.mainW-1, y+2)
 	got, ok := clipboard(t, releaseAt(m, m.lay.mainX+m.lay.mainW-1, y+2))
-	if !ok || strings.ContainsAny(got, "│┃") {
-		t.Fatalf("copy with the bar: %q", got)
-	}
+	require.Thatf(t, ok && !strings.ContainsAny(got, "│┃"), "copy with the bar: %q", got)
 	// It hides after a short while.
 	tb.scrollbarUntil = time.Now().Add(-1)
-	if strings.ContainsAny(lastColumn(), "│┃") {
-		t.Fatal("bar did not hide")
-	}
+	require.That(t, !strings.ContainsAny(lastColumn(), "│┃"), "bar did not hide")
 	// Paging shows it again.
 	press(t, m, key(tea.KeyPgUp))
-	if !tb.scrollbarVisible(time.Now()) || !strings.Contains(lastColumn(), "┃") {
-		t.Fatal("keys did not show the bar")
-	}
+	require.That(t, tb.scrollbarVisible(time.Now()) && strings.Contains(lastColumn(), "┃"), "keys did not show the bar")
 	// A short conversation never shows it.
 	short, sb := inspectorFixture(t, 120, 30, false, view.Item{ID: "a", Role: "assistant", Text: "short"})
 	wheelAt(short, short.lay.mainX+10, 3, false)
-	if !sb.scrollbarVisible(time.Now()) {
-		t.Fatal("wheel did not note the scroll")
-	}
+	require.That(t, sb.scrollbarVisible(time.Now()), "wheel did not note the scroll")
 	for _, r := range rowsOf(short)[:short.lay.bodyHeight] {
-		if strings.ContainsAny(r, "┃") {
-			t.Fatal("bar on a conversation that fits")
-		}
+		require.That(t, !strings.ContainsAny(r, "┃"), "bar on a conversation that fits")
 	}
 }
 

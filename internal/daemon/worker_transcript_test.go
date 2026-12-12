@@ -13,6 +13,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Recording ids of tests/fake_rpc.py.
@@ -44,9 +45,7 @@ func task(n int) *int { return &n }
 func transcriptReads(t *testing.T, root, id string) int {
 	t.Helper()
 	f, err := os.Open(filepath.Join(root, "wire.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer f.Close()
 	n := 0
 	s := bufio.NewScanner(f)
@@ -100,40 +99,28 @@ func TestWorkerTranscriptLive(t *testing.T) {
 	live := false
 	deadline := time.Now().Add(10 * time.Second)
 	for !last.Ended {
-		if time.Now().After(deadline) {
-			t.Fatalf("recording never ended: %+v", last)
-		}
+		require.Thatf(t, !time.Now().After(deadline), "recording never ended: %+v", last)
 		v, e := a.transcript(proto.WorkerTranscriptParams{Session: i.Session, ID: tLive, Revision: last.Revision})
 		switch {
 		case e != nil && e.Code == proto.CodeNotFound: // not declared yet
 		case e != nil:
 			t.Fatal(e)
 		case v.Unchanged:
-			if v.Revision != last.Revision || v.Items != nil {
-				t.Fatalf("unchanged reply: %+v", v)
-			}
+			require.Thatf(t, v.Revision == last.Revision && v.Items == nil, "unchanged reply: %+v", v)
 		default:
-			if v.Revision <= last.Revision || v.ID != tLive {
-				t.Fatalf("revision %d after %d", v.Revision, last.Revision)
-			}
+			require.Thatf(t, v.Revision > last.Revision && v.ID == tLive, "revision %d after %d", v.Revision, last.Revision)
 			last = v
 			live = live || v.Busy && !v.Ended && strings.Contains(stringify(v.Items), "WORKER_CHILD_PROMPT")
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
 	all := stringify(last.Items)
-	if !live || last.Busy || last.Status != "completed" || last.Incomplete || last.Model != "test/fixture-worker" {
-		t.Fatalf("live=%v final=%+v", live, last)
-	}
+	require.Thatf(t, live && !last.Busy && last.Status == "completed" && !last.Incomplete && last.Model == "test/fixture-worker", "live=%v final=%+v", live, last)
 	for _, want := range []string{"WORKER_CHILD_PROMPT 1", "WORKER_CHILD_THINKING", "WORKER_CHILD_READING", "WORKER_CHILD_TOOL_OUTPUT", "WORKER_CHILD_DONE 1"} {
-		if !strings.Contains(all, want) {
-			t.Fatalf("missing %s in %s", want, all)
-		}
+		require.Thatf(t, strings.Contains(all, want), "missing %s in %s", want, all)
 	}
 	// The fork's inherited branch is context, not the task's conversation.
-	if strings.Contains(all, "INHERITED_") || last.Items[0].Role != "user" {
-		t.Fatalf("inherited history shown: %s", all)
-	}
+	require.Thatf(t, !strings.Contains(all, "INHERITED_") && last.Items[0].Role == "user", "inherited history shown: %s", all)
 	// Unchanged for the holder; the full recording for another client.
 	if v, e := a.transcript(proto.WorkerTranscriptParams{Session: i.Session, ID: tLive, Revision: last.Revision}); e != nil || !v.Unchanged || v.Items != nil || !v.Ended || v.Busy {
 		t.Fatalf("unchanged: %+v %v", v, e)
@@ -199,13 +186,9 @@ func TestWorkerTranscriptUnavailable(t *testing.T) {
 	time.Sleep(1200 * time.Millisecond)
 	a.call(proto.MethodSessionCommands, proto.SessionRef{Session: i.Session}, nil) // after the late reply
 	for _, ev := range a.events {
-		if ev.Event == proto.EventSessionNotify {
-			t.Fatalf("bridge reply leaked as a notice: %s", ev.Data)
-		}
+		require.Thatf(t, ev.Event != proto.EventSessionNotify, "bridge reply leaked as a notice: %s", ev.Data)
 	}
-	if transcriptReads(t, f.root, tSlow) != 1 {
-		t.Fatal("slow recording read more than once")
-	}
+	require.That(t, transcriptReads(t, f.root, tSlow) == 1, "slow recording read more than once")
 
 	// A session without a running Pi only answers not_live and starts none.
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
@@ -213,9 +196,7 @@ func TestWorkerTranscriptUnavailable(t *testing.T) {
 	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptNotLive, at(1))
 	a.transcriptFails(proto.CodeUnavailable, proto.WorkerTranscriptNotRecorded, at(2))
 	time.Sleep(100 * time.Millisecond)
-	if starts(t, f.root) != n || a.snapshot(i.Session).Meta.Phase == proto.PhaseLive {
-		t.Fatal("reading a recording started Pi")
-	}
+	require.That(t, starts(t, f.root) == n && a.snapshot(i.Session).Meta.Phase != proto.PhaseLive, "reading a recording started Pi")
 }
 
 // Without the extension bridge the reader is unsupported.

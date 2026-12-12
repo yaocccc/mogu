@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestControllerPiPublicErrorsAreBodyFree(t *testing.T) {
@@ -18,13 +19,9 @@ func TestControllerPiPublicErrorsAreBodyFree(t *testing.T) {
 	_ = observer.snapshot(m.Session)
 	observer.events = nil
 	e.submit(m.Session, e.pi, "original", "/controller-hold", m.SelectionVersion, "accepted")
-	if err := os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600))
 	er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session}), nil)
-	if er == nil || strings.Contains(stringify(er), "fixture rejected") {
-		t.Fatal("raw abort rejection escaped")
-	}
+	require.That(t, er != nil && !strings.Contains(stringify(er), "fixture rejected"), "raw abort rejection escaped")
 	pid, _ := e.piCalls(t)
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
 		`{"type":"extension_ui_request","method":"notify","notifyType":"error","message":"auth: demo-credential"}`,
@@ -34,9 +31,7 @@ func TestControllerPiPublicErrorsAreBodyFree(t *testing.T) {
 	observer.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "original"}, nil)
 	for _, w := range []*wire{e.w, observer} {
 		for _, f := range w.events {
-			if f.Event == proto.EventSessionNotify && strings.Contains(string(f.Data), "demo-credential") {
-				t.Fatal("native error escaped in session.notify")
-			}
+			require.That(t, f.Event != proto.EventSessionNotify || !strings.Contains(string(f.Data), "demo-credential"), "native error escaped in session.notify")
 		}
 	}
 }

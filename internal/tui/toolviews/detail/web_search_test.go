@@ -4,6 +4,7 @@ package detail_test
 
 import (
 	"encoding/json"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/render/tooldetail"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
 	"strings"
@@ -19,9 +20,7 @@ func webTestRows(t *testing.T, name string, item view.Item, width int, wrap bool
 	hooks := testHooks(t)
 	if wrap {
 		hooks.Line = func(s, color string, w int) []string {
-			if w != width {
-				t.Fatalf("wrong width: %d", w)
-			}
+			require.Thatf(t, w == width, "wrong width: %d", w)
 			return strings.Split(ansi.Hardwrap(s, w, true), "\n")
 		}
 	}
@@ -30,9 +29,7 @@ func webTestRows(t *testing.T, name string, item view.Item, width int, wrap bool
 	before, _ := json.Marshal(original)
 	rows := renderAdapter(t, name, item, decodeMap(item.Arguments), details, width, hooks)
 	after, _ := json.Marshal(original)
-	if string(before) != string(after) {
-		t.Fatal("mutated input")
-	}
+	require.That(t, string(before) == string(after), "mutated input")
 	return rows
 }
 
@@ -65,9 +62,7 @@ func TestWebRenderersDelegateWidthWithoutTruncating(t *testing.T) {
 			// graphemes. At >=2 cells every row must fit with this test hook.
 			if width >= 2 {
 				for _, row := range rows {
-					if ansi.StringWidth(row) > width {
-						t.Fatalf("width %d overflow: %q", width, row)
-					}
+					require.Thatf(t, ansi.StringWidth(row) <= width, "width %d overflow: %q", width, row)
 				}
 			}
 		}
@@ -80,13 +75,9 @@ func TestWebEntriesPreserveUnexpectedShapesAndNestedMaps(t *testing.T) {
 	input := view.Item{ToolName: "web_search", HasResult: true}
 	input.Details, _ = json.Marshal(details)
 	probe(40, testHooks(t)).WebEntries(details, "sources", "Sources", "title", "url")
-	if nested["title"] != "Title" || nested["url"] != "https://example.test" || nested["extra"] != "KEEP" {
-		t.Fatal("nested map mutated")
-	}
+	require.That(t, nested["title"] == "Title" && nested["url"] == "https://example.test" && nested["extra"] == "KEEP", "nested map mutated")
 	got := strings.Join(tooldetail.Render(input, config.Theme{}, 40, testHooks(t), toolviews.New().FullDetail), "\n")
 	for _, want := range []string{"Title", "https://example.test", "KEEP", "odd", "—"} {
-		if !strings.Contains(got, want) {
-			t.Fatal(got)
-		}
+		require.That(t, strings.Contains(got, want), got)
 	}
 }

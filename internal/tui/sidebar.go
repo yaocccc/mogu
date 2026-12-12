@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/threads"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -105,16 +106,17 @@ func (m *Model) sideEntries() []sideEntry {
 		attach(&e, s)
 		list = append(list, e)
 	}
-	paths := make([]string, len(list))
-	parents := make([]string, len(list))
-	modified := make([]int64, len(list))
+	// Ported from pi-goui internal/core/session/threads.go. The wire
+	// identifies parents by logical ID or file, without a fork source-ID check.
+	nodes := make([]threads.Node, len(list))
 	for i, e := range list {
-		paths[i], parents[i], modified[i] = historyKey(e.sum.LogicalID, e.sum.File), historyKey(e.sum.ParentLogicalID, e.sum.ParentFile), e.sum.Modified
+		s := e.sum
+		nodes[i] = threads.Node{Path: historyKey(s.LogicalID, s.File), Parent: historyKey(s.ParentLogicalID, s.ParentFile), Modified: s.Modified}
 	}
 	out := make([]sideEntry, 0, len(list))
-	for _, row := range threadRows(paths, parents, modified) {
-		e := list[row.index]
-		e.depth = row.depth
+	for _, row := range threads.Order(nodes) {
+		e := list[row.Index]
+		e.depth = row.Depth
 		e.name = m.entryName(e)
 		out = append(out, e)
 	}

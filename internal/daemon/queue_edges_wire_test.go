@@ -16,6 +16,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -32,9 +33,7 @@ type edgeFixture struct {
 func queueEdgeFixture(t *testing.T) edgeFixture {
 	t.Helper()
 	root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	home, agent, cx := filepath.Join(root, "home"), filepath.Join(root, "agent"), filepath.Join(root, "cx")
 	for _, p := range []string{home, agent, cx} {
@@ -47,9 +46,7 @@ func queueEdgeFixture(t *testing.T) edgeFixture {
 	t.Setenv("MOGU_TEST_DIR", root)
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	bin, e := filepath.Abs("testdata/queue_edge_peer.py")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
 	cfg := daemon.Config{
 		Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, AgentDir: agent, NoPlanUsage: true, DefaultBackend: "pi",
@@ -71,9 +68,7 @@ func queueEdgeFixture(t *testing.T) edgeFixture {
 			ef.cx = r.RouteID
 		}
 	}
-	if ef.pi == "" || ef.cx == "" {
-		t.Fatal(pv.Routes)
-	}
+	require.That(t, ef.pi != "" && ef.cx != "", pv.Routes)
 	return ef
 }
 func (e edgeFixture) pick(h, r string, v uint64) uint64 {
@@ -99,9 +94,7 @@ func (e edgeFixture) await(t *testing.T, id, state string) proto.OperationStatus
 	var op proto.OperationStatus
 	waitFor(t, 5*time.Second, id+" "+state, func() bool {
 		op = e.op(id)
-		if op.State == "failed" && state != "failed" || op.State == "completed" && state == "failed" {
-			t.Fatal(id, op)
-		}
+		require.That(t, (op.State != "failed" || state == "failed") && (op.State != "completed" || state != "failed"), id, op)
 		return op.State == state
 	})
 	return op
@@ -112,9 +105,7 @@ func edgeRows(t *testing.T, path string) []map[string]any {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var rows []map[string]any
 	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
 		if line == "" {
@@ -154,14 +145,12 @@ func (e edgeFixture) cxCount(t *testing.T, act string) int {
 func edgeFileSet(t *testing.T, root string) []string {
 	t.Helper()
 	var files []string
-	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	require.NoError(t, filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			files = append(files, p)
 		}
 		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	return files
 }
 func edgeAnswer(w *wire, h string, d proto.Dialog) {
@@ -219,14 +208,10 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 	// separate publications. Wait for adoption without retrying any write.
 	waitFor(t, 3*time.Second, "old Pi file adoption", func() bool {
 		err := e.w.wait(e.w.send("session.open", proto.SessionOpenParams{File: original.File}), &opened)
-		if err != nil && !(err.Code == proto.CodeUnavailable && err.Reason == "identity_pending") {
-			t.Fatal(err)
-		}
+		require.That(t, err == nil || (err.Code == proto.CodeUnavailable && err.Reason == "identity_pending"), err)
 		return err == nil
 	})
-	if opened.Session.Session != h {
-		t.Fatal("not the old live handle")
-	}
+	require.That(t, opened.Session.Session == h, "not the old live handle")
 	old.call("session.prompt", proto.PromptParams{Session: h, Text: "/fixture-hold"}, nil)
 	old.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
 	old.call("session.prompt", proto.PromptParams{Session: h, Text: "native followup", Behavior: "followUp"}, nil)
@@ -234,9 +219,7 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 		return len(s.Meta.Dialogs) == 1 && slices.Equal(s.Meta.FollowUp, []string{"native followup"})
 	})
 	srcPID, initial := e.piCalls(t)
-	if !slices.Equal(initial, []string{"prior question", "/fixture-hold", "native followup"}) {
-		t.Fatal(initial)
-	}
+	require.That(t, slices.Equal(initial, []string{"prior question", "/fixture-hold", "native followup"}), initial)
 	v := e.pick(h, e.cx, s.Meta.SelectionVersion)
 	e.submit(h, e.cx, "m1", "message one", v, "queued")
 	v = e.pick(h, e.pi, v)
@@ -262,17 +245,13 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 	e.await(t, "m2", "completed")
 	piDir, cxDir := filepath.Join(e.agent, "sessions"), filepath.Join(e.cxHome, "fixture-threads")
 	before, files := edgeFileSet(t, piDir), edgeFileSet(t, cxDir)
-	if !slices.Equal(before, []string{original.File}) || len(files) != 1 {
-		t.Fatal(before, files)
-	}
+	require.That(t, slices.Equal(before, []string{original.File}) && len(files) == 1, before, files)
 	old.forkFails(proto.CodeUnavailable, "logical_session_required", h, prior)
 	if !slices.Equal(before, edgeFileSet(t, piDir)) || !slices.Equal(files, edgeFileSet(t, cxDir)) || starts(t, e.root) != 2 {
 		t.Fatal("stale fork wrote a file or started Pi")
 	}
 	raw, err := os.ReadFile(files[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if !strings.Contains(string(raw), "late native followup answer") || !strings.Contains(string(raw), "message one") || strings.Contains(string(raw), "message two") {
 		t.Fatal("wrong frozen input or missing final source response")
 	}
@@ -281,9 +260,7 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 		t.Fatal("wrong return delta or extra native dispatch", got)
 	}
 	writers, err := os.ReadFile(filepath.Join(e.root, "writers"))
-	if err != nil || !slices.Equal(strings.Fields(string(writers)), []string{"pi", "codex", "pi"}) {
-		t.Fatalf("native writer intervals: %q (%v)", writers, err)
-	}
+	require.Thatf(t, err == nil && slices.Equal(strings.Fields(string(writers)), []string{"pi", "codex", "pi"}), "native writer intervals: %q (%v)", writers, err)
 	// The resumed Pi uses the neutral binding rather than the original Pi
 	// actor. Its unkeyed agent_settled must not erase a native failure.
 	e.submit(h, e.pi, "resumed", "/fixture-hold", v, "accepted")
@@ -292,13 +269,9 @@ func TestMultiBackendQueueRoundTripOldFork(t *testing.T) {
 	pid, _ := e.piCalls(t)
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`, `{"type":"agent_end"}`, `{"type":"agent_settled"}`)
 	e.await(t, "resumed", "failed")
-	if e.op("tail").State != "queued" || !e.w.snapshot(h).Meta.QueuePaused {
-		t.Fatal("resumed Pi failed to pause dependent work")
-	}
+	require.That(t, e.op("tail").State == "queued" && e.w.snapshot(h).Meta.QueuePaused, "resumed Pi failed to pause dependent work")
 	e.w.call("session.cancelPending", proto.OperationRef{Session: h, OperationID: "tail"}, nil)
-	if e.op("tail").State != "cancelled" || e.cxCount(t, "turn/start") != 1 {
-		t.Fatal("resumed writer dispatched after failure")
-	}
+	require.That(t, e.op("tail").State == "cancelled" && e.cxCount(t, "turn/start") == 1, "resumed writer dispatched after failure")
 }
 
 func TestPiAbortSettledBeforeAck(t *testing.T) {
@@ -319,9 +292,7 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	e.submit(h, e.pi, "active", "/fixture-hold", v, "accepted")
 	e.submit(h, e.pi, "dependent", "must not send", v, "queued")
 	allow := func(name string) {
-		if err := os.WriteFile(filepath.Join(e.root, name), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(e.root, name), nil, 0600))
 	}
 	if earlyIdle {
 		allow("allow-abort-idle")
@@ -331,17 +302,13 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 		_, err := os.Stat(filepath.Join(e.root, "abort-idle-probed"))
 		return err == nil
 	})
-	if e.op("active").State != "accepted" {
-		t.Fatal("settled turn while abort was still in flight")
-	}
+	require.That(t, e.op("active").State == "accepted", "settled turn while abort was still in flight")
 	allow("allow-abort-ack")
 	if err := e.w.wait(id, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !earlyIdle {
-		if e.op("active").State != "accepted" || !e.w.snapshot(h).Meta.Busy {
-			t.Fatal("ACK without independent idle proof settled the turn")
-		}
+		require.That(t, e.op("active").State == "accepted" && e.w.snapshot(h).Meta.Busy, "ACK without independent idle proof settled the turn")
 		allow("allow-abort-idle")
 	}
 	e.await(t, "active", "failed")
@@ -391,9 +358,7 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 			}
 			if mode == "force_close" {
 				op := e.await(t, "active", "failed")
-				if op.Reason != "interrupted" {
-					t.Fatal(op)
-				}
+				require.That(t, op.Reason == "interrupted", op)
 			} else {
 				e.await(t, "active", "failed")
 				if !e.w.snapshot(h).Meta.QueuePaused || e.op("dependent").State != "queued" {
@@ -411,9 +376,7 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 				t.Fatal("confirmed history changed")
 			}
 			disk, err := os.ReadFile(o.Session.File)
-			if err != nil || !strings.HasPrefix(string(disk), string(prefix)) {
-				t.Fatal("confirmed native prefix changed", err)
-			}
+			require.That(t, err == nil && strings.HasPrefix(string(disk), string(prefix)), "confirmed native prefix changed", err)
 			_, calls := e.piCalls(t)
 			if !slices.Equal(calls, []string{"already confirmed", "/fixture-hold"}) || e.cxCount(t, "create") != 0 || e.cxCount(t, "turn/start") != 0 {
 				t.Fatal("extra native dispatch", calls)

@@ -11,14 +11,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func activityFixture(t *testing.T, root, project, file, parent string, entries ...string) string {
 	t.Helper()
 	header, err := json.Marshal(map[string]string{"type": "session", "cwd": "/" + project, "parentSession": parent})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return writeSessionFixture(t, root, filepath.Join(project, file+".jsonl"), []byte(string(header)+"\n"+strings.Join(entries, "\n")+"\n"))
 }
 
@@ -63,9 +63,7 @@ func TestActivityRefreshAndRollingWindow(t *testing.T) {
 	activityFixture(t, root, "b", "future", "", activityEntry("future", "2026-04-20T00:00:00Z", "user", "tomorrow"))
 	ctx := context.Background()
 	_, first, err := (ActivityCache{}).Refresh(ctx, root, now)
-	if err != nil || len(first.files[file].prompts) != 2 {
-		t.Fatalf("cache retained out-of-window records or failed: %v", err)
-	}
+	require.Thatf(t, err == nil && len(first.files[file].prompts) == 2, "cache retained out-of-window records or failed: %v", err)
 	window, second, err := first.Refresh(ctx, root, now)
 	if err != nil || window.Counts[ActivityDays-1] != 1 || &first.files[file].prompts[0] != &second.files[file].prompts[0] {
 		t.Fatalf("unchanged file was not reused: %+v, %v", window, err)
@@ -78,9 +76,7 @@ func TestActivityRefreshAndRollingWindow(t *testing.T) {
 	if err != nil || window.Counts[0] != 1 || window.Counts[1] != 0 || window.Counts[ActivityDays-1] != 0 {
 		t.Fatalf("incorrect backward jump: %+v, %v", window, err)
 	}
-	if len(first.files[file].prompts) != 2 {
-		t.Fatal("refresh mutated old snapshot")
-	}
+	require.That(t, len(first.files[file].prompts) == 2, "refresh mutated old snapshot")
 	file = activityFixture(t, root, "a", "session", "",
 		activityEntry("updated", "2026-04-19T04:00:00Z", "user", "replacement"),
 		activityEntry("new", "2026-04-19T23:00:00Z", "user", "another"))
@@ -89,9 +85,7 @@ func TestActivityRefreshAndRollingWindow(t *testing.T) {
 		t.Fatalf("change not reflected: %+v, %v", window, err)
 	}
 	backup := filepath.Join(root, "backup")
-	if err := os.Rename(file, backup); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(file, backup))
 	if err := os.Symlink(backup, file); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
@@ -122,9 +116,7 @@ func TestActivityCancellationAndIOError(t *testing.T) {
 	root := t.TempDir()
 	now := time.Now()
 	_, cached, err := (ActivityCache{}).Refresh(context.Background(), root, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	window, returned, err := cached.Refresh(ctx, root, now.AddDate(0, 0, 1))

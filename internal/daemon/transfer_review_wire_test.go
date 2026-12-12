@@ -20,6 +20,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type delayedPiRead struct {
@@ -40,12 +41,8 @@ func (d *delayedPiRead) ReadAcceptedInput(ctx context.Context, k driver.NativeKe
 func countTransferPrompt(t *testing.T, root, suffix string) int {
 	t.Helper()
 	raw, e := os.ReadFile(filepath.Join(root, "wire.jsonl"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	if bytes.Contains(raw, []byte("demo123")) {
-		t.Fatal("credential in Pi peer log")
-	}
+	require.NoError(t, e)
+	require.That(t, !bytes.Contains(raw, []byte("demo123")), "credential in Pi peer log")
 	n := 0
 	for _, line := range bytes.Split(raw, []byte("\n")) {
 		var row struct {
@@ -62,9 +59,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 	for _, mode := range []string{"reserved_queue", "readback", "handled", "unsafe_history"} {
 		t.Run(mode, func(t *testing.T) {
 			root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			t.Cleanup(func() { os.RemoveAll(root) })
 			home := filepath.Join(root, "home")
 			if e = os.Mkdir(home, 0700); e != nil {
@@ -76,9 +71,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			state := filepath.Join(root, "state")
 			must := func(e error) {
 				t.Helper()
-				if e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, e)
 			}
 			must(os.MkdirAll(agent, 0700))
 			must(os.MkdirAll(cx, 0700))
@@ -123,9 +116,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 					pr = r.RouteID
 				}
 			}
-			if cr == "" || pr == "" {
-				t.Fatal("routes missing", list)
-			}
+			require.That(t, cr != "" && pr != "", "routes missing", list)
 			var open proto.SessionOpened
 			w.call("session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root}, &open)
 			h, lid := open.Session.Session, open.Session.LogicalID
@@ -141,9 +132,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			}
 			var op proto.OperationStatus
 			w.call("session.submit", req("source", cr, history, "next", a.Meta.SelectionVersion), &op)
-			if op.State != "accepted" && op.State != "completed" {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == "accepted" || op.State == "completed", op)
 			poll := func(id string) {
 				waitFor(t, 5*time.Second, id+" settled", func() bool {
 					w.call("operations.get", map[string]string{"operationId": id}, &op)
@@ -163,24 +152,16 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			if mode == "reserved_queue" {
 				waitFor(t, 5*time.Second, "Pi reached write before ACK", func() bool { _, err := os.Stat(filepath.Join(root, "pi-before-ack")); return err == nil })
 				other.call("session.submit", req("next", pr, "queued message", "next", v), &op)
-				if op.State != "queued" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "queued", op)
 				other.fails(proto.CodeUnavailable, "session.submit", req("steer", pr, "not sent", "steer", v))
 				for i, peer := range []*wire{w, other} {
 					peer.call("operations.get", map[string]string{"operationId": "source"}, &op)
 					snap := []*proto.Snapshot{&a, &b}[i]
-					if strings.Contains(stringify(peer.events), "Historical reference only;") {
-						t.Fatal("unverified prefix in patch")
-					}
+					require.That(t, !strings.Contains(stringify(peer.events), "Historical reference only;"), "unverified prefix in patch")
 					follow(t, peer, snap)
-					if strings.Contains(stringify(snap.Items), first) {
-						t.Fatal("unverified input visible before ACK")
-					}
+					require.That(t, !strings.Contains(stringify(snap.Items), first), "unverified input visible before ACK")
 				}
-				if !reflect.DeepEqual(a.Items, b.Items) || a.Meta.MessageCount != 2 {
-					t.Fatal("subscriber divergence before switch")
-				}
+				require.That(t, reflect.DeepEqual(a.Items, b.Items) && a.Meta.MessageCount == 2, "subscriber divergence before switch")
 				must(os.WriteFile(filepath.Join(root, "pi-release-ack"), nil, 0600))
 			}
 			if err := w.wait(id, &op); err != nil {
@@ -192,48 +173,34 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			if mode == "unsafe_history" {
 				ts, e := idx.Transfers(t.Context(), lid)
 				must(e)
-				if op.State != "failed" || op.Reason != "handoff_credential_material" || len(ts) != 0 {
-					t.Fatal("export rejection not preserved", op)
-				}
+				require.That(t, op.State == "failed" && op.Reason == "handoff_credential_material" && len(ts) == 0, "export rejection not preserved", op)
 				return
 			}
 			if mode == "handled" {
-				if op.State != "completed" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "completed", op)
 				w.call("session.submit", request, &op)
 				gs, e := idx.Segments(t.Context(), lid)
 				must(e)
 				ts, e := idx.Transfers(t.Context(), lid)
 				must(e)
-				if len(gs) != 1 || len(ts) != 1 || ts[0].State != "handled" || ts[0].MessageID != "" || ts[0].TargetSegment != "" {
-					t.Fatal("handled credited a turn")
-				}
+				require.That(t, len(gs) == 1 && len(ts) == 1 && ts[0].State == "handled" && ts[0].MessageID == "" && ts[0].TargetSegment == "", "handled credited a turn")
 				w.call("session.submit", req("real-next", pr, "real input", "next", v), &op)
-				if op.State != "accepted" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "accepted", op)
 				poll("real-next")
 				ts, e = idx.Transfers(t.Context(), lid)
 				must(e)
-				if len(ts) != 2 || ts[0].Target != ts[1].Target || ts[1].State != "verified" {
-					t.Fatal("next failed to switch on original binding")
-				}
+				require.That(t, len(ts) == 2 && ts[0].Target == ts[1].Target && ts[1].State == "verified", "next failed to switch on original binding")
 				if countTransferPrompt(t, root, first) != 1 || strings.Contains(stringify(w.snapshot(h).Items), first) {
 					t.Fatal("handled input repeated or invented a user record")
 				}
 				return
 			}
-			if op.State != "accepted" {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == "accepted", op)
 			if mode == "reserved_queue" {
 				waitFor(t, 5*time.Second, "both subscribers receive the in-progress Pi delta", func() bool {
 					for i, peer := range []*wire{w, other} {
 						peer.call("operations.get", map[string]string{"operationId": "switch"}, &op)
-						if op.State != "accepted" || strings.Contains(stringify(peer.events), "Historical reference only;") {
-							t.Fatal("unsafe or prematurely settled live display")
-						}
+						require.That(t, op.State == "accepted" && !strings.Contains(stringify(peer.events), "Historical reference only;"), "unsafe or prematurely settled live display")
 						follow(t, peer, []*proto.Snapshot{&a, &b}[i])
 					}
 					if !reflect.DeepEqual(a.Items, b.Items) {
@@ -269,17 +236,13 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				if ts[0].State != "verified" || !strings.Contains(stringify(w.snapshot(open.Session.Session).Items), first) {
 					t.Fatal("persisted Pi ACK and item not verified on restart")
 				}
-				if countTransferPrompt(t, root, first) != 1 {
-					t.Fatal("read-only recovery resent prompt")
-				}
+				require.That(t, countTransferPrompt(t, root, first) == 1, "read-only recovery resent prompt")
 				return
 			}
 			poll("next")
 			syncPeer := func(peer *wire, snap *proto.Snapshot) {
 				peer.call("operations.get", map[string]string{"operationId": "next"}, &op)
-				if strings.Contains(stringify(peer.events), "Historical reference only;") {
-					t.Fatal("prefix in patch")
-				}
+				require.That(t, !strings.Contains(stringify(peer.events), "Historical reference only;"), "prefix in patch")
 				follow(t, peer, snap)
 			}
 			waitFor(t, 5*time.Second, "two consistent subscribers", func() bool {
@@ -289,14 +252,10 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			})
 			gs, e := idx.Segments(t.Context(), lid)
 			must(e)
-			if len(gs) != 2 || gs[0].SeqEnd != 2 || gs[1].Key.Kind != "pi" || gs[1].SeqEnd != 6 {
-				t.Fatal("segment progress", gs)
-			}
+			require.That(t, len(gs) == 2 && gs[0].SeqEnd == 2 && gs[1].Key.Kind == "pi" && gs[1].SeqEnd == 6, "segment progress", gs)
 			files, e := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.jsonl"))
 			must(e)
-			if len(files) != 1 {
-				t.Fatal(files)
-			}
+			require.That(t, len(files) == 1, files)
 			raw, e := os.ReadFile(files[0])
 			must(e)
 			var prompts []string
@@ -318,9 +277,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			}
 			logs, e := filepath.Glob(filepath.Join(state, "sessions", "index.sqlite*"))
 			must(e)
-			if len(logs) == 0 {
-				t.Fatal("missing index")
-			}
+			require.That(t, len(logs) != 0, "missing index")
 			logs = append(logs, filepath.Join(cx, "fixture-counts.jsonl"))
 			for _, path := range logs {
 				raw, e := os.ReadFile(path)

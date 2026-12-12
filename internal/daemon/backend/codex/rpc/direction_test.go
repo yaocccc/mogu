@@ -6,6 +6,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestServerAndClientIDSpaces(t *testing.T) {
@@ -23,12 +25,8 @@ func TestServerAndClientIDSpaces(t *testing.T) {
 	params := map[string]any{"threadId": th, "input": []map[string]string{{"type": "text", "text": "test"}}}
 	p.call(t, "turn/start", params)
 	r := p.event(t, "item/fileChange/requestApproval").Request
-	if r == nil || string(r.ID()) != "3" {
-		t.Fatal("missing native request ID")
-	}
-	if err := r.Reject(t.Context(), -32601); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, r != nil && string(r.ID()) == "3", "missing native request ID")
+	require.NoError(t, r.Reject(t.Context(), -32601))
 	p.event(t, "serverRequest/resolved")
 	select {
 	case <-reply:
@@ -36,9 +34,7 @@ func TestServerAndClientIDSpaces(t *testing.T) {
 	default:
 	}
 	p.call(t, "fixture/release", nil)
-	if err := <-reply; err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, <-reply)
 	// Same server reuses its old request ID. Do not grant or display it as a
 	// different action. Depending on ordering, the turn ACK may already be read.
 	_, _ = p.c.Call(t.Context(), "turn/start", params, nil)

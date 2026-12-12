@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestReadPreviewValidatesHeaderAndPreservesNativeBranch(t *testing.T) {
@@ -12,21 +14,15 @@ func TestReadPreviewValidatesHeaderAndPreservesNativeBranch(t *testing.T) {
 	path := filepath.Join(root, "history.jsonl")
 	contents := `{"type":"session","id":"saved","cwd":"/project"}` + "\n" +
 		`{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"history"}]}}` + "\n"
-	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 	header, raw, err := ReadPreview(path)
 	if err != nil || header.ID != "saved" || header.Cwd != "/project" || !strings.Contains(string(raw), `"leafId":"u"`) {
 		t.Fatalf("preview: %#v %s %v", header, raw, err)
 	}
 	want, _ := ReadFile(path)
-	if string(want) != string(raw) {
-		t.Fatal("preview diverged from native file projection")
-	}
+	require.That(t, string(want) == string(raw), "preview diverged from native file projection")
 	after, _ := os.ReadFile(path)
-	if string(after) != contents {
-		t.Fatal("preview wrote to history")
-	}
+	require.That(t, string(after) == contents, "preview wrote to history")
 }
 
 func TestPreviewRejectsInvalidHeadersAndPaths(t *testing.T) {

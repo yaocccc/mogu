@@ -15,7 +15,25 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func decode[T any](b json.RawMessage) (T, error) { var t T; e := json.Unmarshal(b, &t); return t, e }
+func decode[T any](b json.RawMessage) (T, error) {
+	var v T
+	err := json.Unmarshal(b, &v)
+	return v, err
+}
+
+// Decode before touching the model. Malformed events and replies both go
+// back to receive, which disconnects and requests fresh state.
+func receiveJSON[T any](raw json.RawMessage, handle func(T) tea.Cmd) (tea.Cmd, error) {
+	v, err := decode[T](raw)
+	if err != nil {
+		return nil, err
+	}
+	return handle(v), nil
+}
+
+func updateJSON[T any](raw json.RawMessage, update func(T)) (tea.Cmd, error) {
+	return receiveJSON(raw, func(v T) tea.Cmd { update(v); return nil })
+}
 
 func (m *Model) receive(msg client.Message) tea.Cmd {
 	var cmd tea.Cmd
@@ -49,97 +67,71 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		if m.negotiating {
 			return nil, nil
 		}
-		l, e := decode[proto.SessionsLive](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		changed := !sameHandles(m.running, l.Sessions)
-		cmd := m.acceptLive(l.Sessions)
-		if changed {
-			// Started/stopped sessions change RECENTS (fileless rows, files).
-			return tea.Batch(cmd, m.refreshLater()), nil
-		}
-		return cmd, nil
+		return receiveJSON(f.Data, func(l proto.SessionsLive) tea.Cmd {
+			changed := !sameHandles(m.running, l.Sessions)
+			cmd := m.acceptLive(l.Sessions)
+			if changed {
+				// Started/stopped sessions change RECENTS (fileless rows, files).
+				return tea.Batch(cmd, m.refreshLater())
+			}
+			return cmd
+		})
 	case proto.EventSessionsChanged:
 		return tea.Batch(m.refreshLater(), m.refreshResume()), nil
 	case proto.EventProjectsChanged:
-		v, e := decode[proto.ProjectsResult](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		return m.projectsReady(v), nil
+		return receiveJSON(f.Data, m.projectsReady)
 	case proto.EventUsageChanged:
-		v, e := decode[proto.UsagePlans](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		m.usageReady(v)
+		return updateJSON(f.Data, m.usageReady)
 	case proto.EventFastChanged:
-		v, e := decode[proto.FastState](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		m.fastReady(v)
+		return updateJSON(f.Data, m.fastReady)
 	case proto.EventDashboardChanged:
-		v, e := decode[view.Dashboard](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		m.dashboardData(v)
+		return updateJSON(f.Data, m.dashboardData)
 	case proto.EventSessionClosed:
-		v, e := decode[proto.SessionClosed](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		cmd := m.refreshLater()
-		if t := m.byHandle(v.Session); t != nil {
-			if m.logical && t.logicalID != "" && v.Reason != "deleted" {
-				return tea.Batch(cmd, m.lostQuiet(t)), nil
+		return receiveJSON(f.Data, func(v proto.SessionClosed) tea.Cmd {
+			cmd := m.refreshLater()
+			if t := m.byHandle(v.Session); t != nil {
+				if m.logical && t.logicalID != "" && v.Reason != "deleted" {
+					return tea.Batch(cmd, m.lostQuiet(t))
+				}
+				cmd = tea.Batch(cmd, m.closedByDaemon(t))
 			}
-			cmd = tea.Batch(cmd, m.closedByDaemon(t))
-		}
-		return cmd, nil
+			return cmd
+		})
 	case proto.EventSessionNotify:
-		v, e := decode[proto.Notify](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		text := localizedNotice(v, m.language)
-		if v.Session != m.sid() {
-			if t := m.byHandle(v.Session); t != nil && t.meta().Title != "" {
-				text = "「" + t.meta().Title + "」" + text
+		return updateJSON(f.Data, func(v proto.Notify) {
+			text := localizedNotice(v, m.language)
+			if v.Session != m.sid() {
+				if t := m.byHandle(v.Session); t != nil && t.meta().Title != "" {
+					text = "「" + t.meta().Title + "」" + text
+				}
 			}
-		}
-		m.notify(v.Level, text)
+			m.notify(v.Level, text)
+		})
 	case proto.EventSessionEditor:
-		v, e := decode[proto.EditorText](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		if t := m.byHandle(v.Session); t != nil && (!m.routes || t.epoch <= 1 && t.meta().File != "" && !slices.ContainsFunc(t.snapshot.Items, func(i view.Item) bool { return i.SegmentID != "" })) {
-			// A legacy editor notification has no binding epoch. Never let it overwrite a draft after handoff.
-			t.editor.SetValue(render.Clean(v.Text))
-		}
+		return updateJSON(f.Data, func(v proto.EditorText) {
+			if t := m.byHandle(v.Session); t != nil && (!m.routes || t.epoch <= 1 && t.meta().File != "" && !slices.ContainsFunc(t.snapshot.Items, func(i view.Item) bool { return i.SegmentID != "" })) {
+				// A legacy editor notification has no binding epoch. Never let it overwrite a draft after handoff.
+				t.editor.SetValue(render.Clean(v.Text))
+			}
+		})
 	case proto.EventSessionPatch:
-		p, e := decode[proto.Patch](f.Data)
-		if e != nil {
-			return nil, e
-		}
-		t := m.byHandle(p.Session)
-		if t == nil || !t.ready {
-			return nil, nil
-		}
-		t.historyRead = nil // a new revision invalidates any in-flight page or chunk
-		routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.SelectedRoute != t.snapshot.Meta.SelectedRoute)
-		if e = t.snapshot.Apply(p); e != nil {
-			return m.subscribe(t), nil
-		}
-		t.dirty = true
-		cmd := m.snapshotChanged(t, p.Meta != nil)
-		if routeChanged {
-			cmd = tea.Batch(cmd, m.sessionPreview(t))
-		}
-		return cmd, nil
+		return receiveJSON(f.Data, func(p proto.Patch) tea.Cmd {
+			t := m.byHandle(p.Session)
+			if t == nil || !t.ready {
+				return nil
+			}
+			t.historyRead = nil // a new revision invalidates any in-flight page or chunk
+			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.SelectedRoute != t.snapshot.Meta.SelectedRoute)
+			if t.snapshot.Apply(p) != nil {
+				return m.subscribe(t)
+			}
+			t.dirty = true
+			cmd := m.snapshotChanged(t, p.Meta != nil)
+			if routeChanged {
+				cmd = tea.Batch(cmd, m.sessionPreview(t))
+			}
+			return cmd
+		})
 	}
 	return nil, nil
 }
@@ -284,11 +276,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	res := msg.Result
 	switch r.method {
 	case proto.MethodClientEnableFeatures:
-		v, e := decode[proto.ClientFeatures](res)
-		if e != nil {
-			return nil, e
-		}
-		return m.negotiated(v), nil
+		return receiveJSON(res, m.negotiated)
 	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit:
 		v, e := decode[proto.OperationStatus](res)
 		if e != nil {
@@ -347,104 +335,54 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			return m.subscribe(t), nil
 		}
 	case proto.MethodSessionsLive:
-		l, e := decode[proto.SessionsLive](res)
-		if e != nil {
-			return nil, e
-		}
-		return m.liveReady(l), nil
+		return receiveJSON(res, m.liveReady)
 	case proto.MethodSessionsList:
-		l, e := decode[proto.SessionsListResult](res)
-		if e != nil {
-			return nil, e
-		}
-		if r.titleTabs != nil {
-			m.acceptTabTitles(r, l.Sessions)
-			return nil, nil
-		}
-		if r.action == actResume {
-			m.resumeReady(r, l)
-			return nil, nil
-		}
-		return m.recentReady(r, l), nil
+		return receiveJSON(res, func(l proto.SessionsListResult) tea.Cmd {
+			if r.titleTabs != nil {
+				m.acceptTabTitles(r, l.Sessions)
+				return nil
+			}
+			if r.action == actResume {
+				m.resumeReady(r, l)
+				return nil
+			}
+			return m.recentReady(r, l)
+		})
 	case proto.MethodSessionFork:
-		v, e := decode[proto.SessionForked](res)
-		if e != nil {
-			return nil, e
-		}
-		return m.forkReady(r, v), nil
+		return receiveJSON(res, func(v proto.SessionForked) tea.Cmd { return m.forkReady(r, v) })
 	case proto.MethodSessionWorkerTranscript:
-		v, e := decode[proto.WorkerTranscript](res)
-		if e != nil {
-			return nil, e
-		}
-		m.workerReady(r, v)
+		return updateJSON(res, func(v proto.WorkerTranscript) { m.workerReady(r, v) })
 	case proto.MethodSessionsDirs:
-		v, e := decode[proto.DirsResult](res)
-		if e != nil {
-			return nil, e
-		}
-		m.dirs = v.Dirs // the project count without projects support
+		return updateJSON(res, func(v proto.DirsResult) { m.dirs = v.Dirs }) // the project count without projects support
 	case proto.MethodFSDirs:
-		v, e := decode[proto.FSDirsResult](res)
-		if e != nil {
-			return nil, e
-		}
-		m.formDirsReady(r, v)
+		return updateJSON(res, func(v proto.FSDirsResult) { m.formDirsReady(r, v) })
 	case proto.MethodFSGit:
-		v, e := decode[proto.FSGitResult](res)
-		if e != nil {
-			return nil, e
-		}
-		if r.action == actDashGit {
-			m.worktreeReady(r, v.Git)
-		} else {
-			m.gitReady(r, v)
-		}
+		return updateJSON(res, func(v proto.FSGitResult) {
+			if r.action == actDashGit {
+				m.worktreeReady(r, v.Git)
+			} else {
+				m.gitReady(r, v)
+			}
+		})
 	case proto.MethodDashboardSubscribe:
-		v, e := decode[view.Dashboard](res)
-		if e != nil {
-			return nil, e
-		}
-		if r.version == m.dash.version {
-			m.dashboardData(v)
-		}
+		return updateJSON(res, func(v view.Dashboard) {
+			if r.version == m.dash.version {
+				m.dashboardData(v)
+			}
+		})
 	case proto.MethodFSFiles:
-		v, e := decode[proto.FSFilesResult](res)
-		if e != nil {
-			return nil, e
-		}
-		m.filesReady(r, v)
+		return updateJSON(res, func(v proto.FSFilesResult) { m.filesReady(r, v) })
 	case proto.MethodProjectsList, proto.MethodProjectsAdd, proto.MethodProjectsUse,
 		proto.MethodProjectsRename, proto.MethodProjectsPin, proto.MethodProjectsDelete:
-		v, e := decode[proto.ProjectsResult](res)
-		if e != nil {
-			return nil, e
-		}
-		return m.projectsResponse(r, v), nil
+		return receiveJSON(res, func(v proto.ProjectsResult) tea.Cmd { return m.projectsResponse(r, v) })
 	case proto.MethodUsagePlans:
-		v, e := decode[proto.UsagePlans](res)
-		if e != nil {
-			return nil, e
-		}
-		m.usageReady(v)
+		return updateJSON(res, m.usageReady)
 	case proto.MethodFastGet, proto.MethodFastSet:
-		v, e := decode[proto.FastState](res)
-		if e != nil {
-			return nil, e
-		}
-		m.fastReady(v)
+		return updateJSON(res, m.fastReady)
 	case proto.MethodModelsPreview:
-		v, e := decode[proto.ModelsPreviewResult](res)
-		if e != nil {
-			return nil, e
-		}
-		return m.previewReady(r, v), nil
+		return receiveJSON(res, func(v proto.ModelsPreviewResult) tea.Cmd { return m.previewReady(r, v) })
 	case proto.MethodSessionNew:
-		v, e := decode[proto.SessionOpened](res)
-		if e != nil {
-			return nil, e
-		}
-		return m.created(r, t, v.Session), nil
+		return receiveJSON(res, func(v proto.SessionOpened) tea.Cmd { return m.created(r, t, v.Session) })
 	case proto.MethodSessionOpen:
 		v, e := decode[proto.SessionOpened](res)
 		if e != nil {
@@ -510,44 +448,36 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			}
 		}
 	case proto.MethodSessionDequeue:
-		v, e := decode[proto.DequeueResult](res)
-		if e != nil {
-			return nil, e
-		}
-		if t != nil {
-			t.editor.SetValue(mergeDraft(v, t.editor.Value()))
-		}
-	case proto.MethodSessionModels:
-		v, e := decode[proto.ModelsResult](res)
-		if e != nil {
-			return nil, e
-		}
-		if r.action == actFooter {
-			return m.footerModelsReady(r, t, v), nil
-		}
-		return m.modelsReady(r, v), nil
-	case proto.MethodSessionThinkingLevels:
-		v, e := decode[proto.ThinkingLevelsResult](res)
-		if e != nil {
-			return nil, e
-		}
-		if r.action == actFooter {
-			m.footerLevelsReady(r, t, v.Levels)
-			return nil, nil
-		}
-		return m.thinkingReady(r, v), nil
-	case proto.MethodSessionCommands:
-		v, e := decode[proto.CommandsResult](res)
-		if e != nil {
-			return nil, e
-		}
-		if t != nil {
-			t.commands, t.commandsLoaded = v.Commands, true
-			if t.comp.kind == '/' {
-				t.comp.items = m.slashItems(t, t.comp.query)
-				t.comp.index = min(t.comp.index, max(0, len(t.comp.items)-1))
+		return updateJSON(res, func(v proto.DequeueResult) {
+			if t != nil {
+				t.editor.SetValue(mergeDraft(v, t.editor.Value()))
 			}
-		}
+		})
+	case proto.MethodSessionModels:
+		return receiveJSON(res, func(v proto.ModelsResult) tea.Cmd {
+			if r.action == actFooter {
+				return m.footerModelsReady(r, t, v)
+			}
+			return m.modelsReady(r, v)
+		})
+	case proto.MethodSessionThinkingLevels:
+		return receiveJSON(res, func(v proto.ThinkingLevelsResult) tea.Cmd {
+			if r.action == actFooter {
+				m.footerLevelsReady(r, t, v.Levels)
+				return nil
+			}
+			return m.thinkingReady(r, v)
+		})
+	case proto.MethodSessionCommands:
+		return updateJSON(res, func(v proto.CommandsResult) {
+			if t != nil {
+				t.commands, t.commandsLoaded = v.Commands, true
+				if t.comp.kind == '/' {
+					t.comp.items = m.slashItems(t, t.comp.query)
+					t.comp.index = min(t.comp.index, max(0, len(t.comp.items)-1))
+				}
+			}
+		})
 	case proto.MethodSessionsRename:
 		m.notice(m.tr("Renamed", "已重命名"))
 	case proto.MethodSessionsHide:
@@ -582,15 +512,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 }
 
 func sameHandles(a, b []proto.SessionInfo) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Session != b[i].Session || a[i].File != b[i].File {
-			return false
-		}
-	}
-	return true
+	return slices.EqualFunc(a, b, func(x, y proto.SessionInfo) bool {
+		return x.Session == y.Session && x.File == y.File
+	})
 }
 
 func mergeDraft(q proto.DequeueResult, old string) string {
@@ -598,18 +522,7 @@ func mergeDraft(q proto.DequeueResult, old string) string {
 	if old != "" {
 		parts = append(parts, old)
 	}
-	return render.Clean(joinParagraphs(parts))
-}
-
-func joinParagraphs(parts []string) string {
-	out := ""
-	for i, p := range parts {
-		if i > 0 {
-			out += "\n\n"
-		}
-		out += p
-	}
-	return out
+	return render.Clean(strings.Join(parts, "\n\n"))
 }
 
 // An ordinary sessions.list row supersedes an optimistic local hide.

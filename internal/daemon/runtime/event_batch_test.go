@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func eventLoopFixture(t *testing.T, batches bool) *Client {
@@ -72,9 +74,7 @@ func TestEventBatchesBoundedFIFO(t *testing.T) {
 		if !ok {
 			break
 		}
-		if len(batch) == 0 || len(batch) > eventBatchLimit {
-			t.Fatalf("invalid batch length: %d", len(batch))
-		}
+		require.Thatf(t, len(batch) != 0 && len(batch) <= eventBatchLimit, "invalid batch length: %d", len(batch))
 		largest = max(largest, len(batch))
 		got = append(got, batch...)
 	}
@@ -116,9 +116,7 @@ func TestEventBatchesByteLimitAndOversizedSingleton(t *testing.T) {
 		if !ok || len(batch) != count || !reflect.DeepEqual(batch, want[at:at+count]) {
 			t.Fatalf("byte boundary at event %d: length=%d, want %d", at, len(batch), count)
 		}
-		if len(batch[0].Data) > 0 && &batch[0].Data[0] != &want[at].Data[0] {
-			t.Fatal("batch copied its payload instead of only its headers")
-		}
+		require.That(t, len(batch[0].Data) <= 0 || &batch[0].Data[0] == &want[at].Data[0], "batch copied its payload instead of only its headers")
 		saved = append(saved, batch)
 		at += count
 	}
@@ -129,9 +127,7 @@ func TestEventBatchesByteLimitAndOversizedSingleton(t *testing.T) {
 	for _, batch := range saved {
 		retained = append(retained, batch...)
 	}
-	if !reflect.DeepEqual(retained, want) {
-		t.Fatal("subsequent queue removals mutated a previously delivered batch")
-	}
+	require.That(t, reflect.DeepEqual(retained, want), "subsequent queue removals mutated a previously delivered batch")
 }
 
 func TestEventBatchesDoesNotWaitToFill(t *testing.T) {
@@ -140,9 +136,7 @@ func TestEventBatchesDoesNotWaitToFill(t *testing.T) {
 		e := Event{Data: json.RawMessage(fmt.Sprint(i))}
 		c.incoming <- e
 		batch, ok := readEventBatch(t, c)
-		if !ok || !reflect.DeepEqual(batch, []Event{e}) {
-			t.Fatal("partial batch was not delivered while the input stayed open")
-		}
+		require.That(t, ok && reflect.DeepEqual(batch, []Event{e}), "partial batch was not delivered while the input stayed open")
 		select {
 		case <-c.EventBatches():
 			t.Fatal("empty queue delivered a batch or closed early")
@@ -163,9 +157,7 @@ func TestEventBatchesAndEventsUseSameQueue(t *testing.T) {
 		t.Fatalf("first event = %s", e.Data)
 	}
 	batch, ok := readEventBatch(t, c)
-	if !ok || len(batch) != 3 {
-		t.Fatalf("remaining batch length=%d", len(batch))
-	}
+	require.Thatf(t, ok && len(batch) == 3, "remaining batch length=%d", len(batch))
 	for i, e := range batch {
 		if string(e.Data) != fmt.Sprint(i+1) {
 			t.Fatalf("batch repeated or skipped event %d: %s", i+1, e.Data)
@@ -207,7 +199,5 @@ func TestEventBatchesStopClosesBothOutputs(t *testing.T) {
 	if _, ok := <-c.Events(); ok {
 		t.Fatal("stop left the single-event output open")
 	}
-	if !errors.Is(c.Err(), failure) {
-		t.Fatal("stop discarded the terminal diagnosis")
-	}
+	require.That(t, errors.Is(c.Err(), failure), "stop discarded the terminal diagnosis")
 }

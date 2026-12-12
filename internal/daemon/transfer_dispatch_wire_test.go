@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendDispatchHandoffWire(t *testing.T) {
@@ -38,14 +39,10 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	}
 	a, b := mk("a"), mk("b")
 	reg, e := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	cfg := daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true}
 	s, e := daemon.New(cfg)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	defer func() {
 		if s != nil {
 			_ = s.Close()
@@ -73,9 +70,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	for i := 1; i <= 18; i++ {
 		if i == 16 && drift {
 			hist, e := a.ReadHistory(t.Context(), original, driver.Span{})
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			a.Seed(original.ID, cwd, "outside", append(hist.Records, driver.Record{ID: "outside", Parent: hist.Through, Role: "user", Text: "not part of this logical session"}))
 		}
 		change := i == 11 || i == 16
@@ -91,19 +86,13 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 		opID := fmt.Sprintf("submission-%d", i)
 		var op proto.OperationStatus
 		w.call("session.submit", map[string]any{"session": h, "operationId": opID, "routeId": routes[which], "expectedSelectionVersion": v, "text": fmt.Sprintf("task %02d", i), "intent": "next"}, &op)
-		if op.State != "accepted" {
-			t.Fatalf("turn %d: %+v", i, op)
-		}
+		require.Thatf(t, op.State == "accepted", "turn %d: %+v", i, op)
 		if change {
 			binding = <-adapter.opened
 			if drift && i == 16 {
-				if binding.Source().Key != original {
-					t.Fatal("did not probe old target")
-				}
+				require.That(t, binding.Source().Key == original, "did not probe old target")
 				binding = <-adapter.opened
-				if binding.Source().Key == original {
-					t.Fatal("appended to drifted target")
-				}
+				require.That(t, binding.Source().Key != original, "appended to drifted target")
 			}
 		}
 		sealedReads := -1
@@ -111,33 +100,21 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 			waitFor(t, time.Second, "verified active segment", func() bool { s := w.snapshot(h); return len(s.Items) == 23 && s.Items[22].Text == "task 12" })
 			sealedReads = a.HistoryReads(original)
 			for n := range 16 {
-				if e := adapter.Emit(binding, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: fmt.Sprintf("transient-%d", n), Text: "unverified stream content"}); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, adapter.Emit(binding, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: fmt.Sprintf("transient-%d", n), Text: "unverified stream content"}))
 			}
 		}
-		if e := adapter.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("answer-%d", i), fmt.Sprintf("result %02d", i)); e != nil {
-			t.Fatal(e)
-		}
-		if e := adapter.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, adapter.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("answer-%d", i), fmt.Sprintf("result %02d", i)))
+		require.NoError(t, adapter.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 		deadline := time.Now().Add(2 * time.Second)
 		for op.State != "completed" {
 			w.call("operations.get", map[string]string{"operationId": opID}, &op)
-			if time.Now().After(deadline) {
-				t.Fatal(i, op)
-			}
+			require.That(t, !time.Now().After(deadline), i, op)
 		}
 		if sealedReads >= 0 {
 			waitFor(t, time.Second, "confirmed suffix", func() bool { s := w.snapshot(h); return len(s.Items) == 24 && s.Items[23].Text == "result 12" })
-			if a.HistoryReads(original) != sealedReads {
-				t.Fatal("stream reread sealed native source")
-			}
+			require.That(t, a.HistoryReads(original) == sealedReads, "stream reread sealed native source")
 			events, _ := json.Marshal(w.events)
-			if strings.Contains(string(events), "unverified stream content") {
-				t.Fatal("unattributed delta escaped")
-			}
+			require.That(t, !strings.Contains(string(events), "unverified stream content"), "unattributed delta escaped")
 		}
 	}
 	if current, peak := g.Counts(); current != 1 || peak != 1 {
@@ -155,9 +132,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 		t.Fatal("return input did not contain just missing delta")
 	}
 	w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &opened)
-	if opened.Session.Session != h {
-		t.Fatal(opened)
-	}
+	require.That(t, opened.Session.Session == h, opened)
 	want := 36
 	if drift {
 		want++
@@ -167,21 +142,15 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	snap := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) >= want })
 	raw, _ := json.Marshal(snap)
 	if drift {
-		if len(snap.Items) <= 20 || snap.Items[20].HistoryGap != "native_tail_advanced" {
-			t.Fatal("missing external tail marker")
-		}
+		require.That(t, len(snap.Items) > 20 && snap.Items[20].HistoryGap == "native_tail_advanced", "missing external tail marker")
 	}
-	if strings.Contains(string(raw), "Historical reference only;") || len(snap.Items) != want {
-		t.Fatal("unsafe or incomplete timeline", len(snap.Items))
-	}
+	require.That(t, !strings.Contains(string(raw), "Historical reference only;") && len(snap.Items) == want, "unsafe or incomplete timeline", len(snap.Items))
 	i := 0
 	for _, item := range snap.Items {
 		if item.HistoryGap == "native_tail_advanced" {
 			continue
 		}
-		if item.Text != pub[i] {
-			t.Fatalf("item %d not logical history", i)
-		}
+		require.Thatf(t, item.Text == pub[i], "item %d not logical history", i)
 		i++
 	}
 	_ = w.c.CloseNow()
@@ -190,24 +159,16 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	}
 	s = nil
 	store, e := catalog.Open(cfg.StateDir)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	gs, e := store.Segments(t.Context(), meta.LogicalID)
-	if e != nil || len(gs) != 3 || gs[0].SeqEnd != 20 || gs[1].SeqEnd != 30 || gs[2].SeqEnd != 36 {
-		t.Fatal(gs, e)
-	}
+	require.That(t, e == nil && len(gs) == 3 && gs[0].SeqEnd == 20 && gs[1].SeqEnd == 30 && gs[2].SeqEnd == 36, gs, e)
 	ts, e := store.Transfers(t.Context(), meta.LogicalID)
-	if e != nil || len(ts) != 2 || ts[0].State != "verified" || ts[1].State != "verified" {
-		t.Fatal("unverified ledger", e)
-	}
+	require.That(t, e == nil && len(ts) == 2 && ts[0].State == "verified" && ts[1].State == "verified", "unverified ledger", e)
 	if e = store.Close(); e != nil {
 		t.Fatal(e)
 	}
 	s, e = daemon.New(cfg)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	srv2 := httptest.NewServer(s.LocalHandler())
 	defer srv2.Close()
 	f.s = s
@@ -217,9 +178,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	peer.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
 	peer.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &opened)
 	cold := peer.snapshot(opened.Session.Session)
-	if !reflect.DeepEqual(snap.Items, cold.Items) {
-		t.Fatal("restart changed logical timeline")
-	}
+	require.That(t, reflect.DeepEqual(snap.Items, cold.Items), "restart changed logical timeline")
 	if writers, _ := g.Counts(); writers != 0 {
 		t.Fatal("read started a writer")
 	}

@@ -4,6 +4,7 @@ package cards_test
 
 import (
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 	"strings"
 	"testing"
@@ -20,19 +21,13 @@ func TestSemanticCommonAndUnknownTools(t *testing.T) {
 	for _, fixture := range fixtures {
 		t.Run(fixture.item.ToolName, func(t *testing.T) {
 			rows, handled := testCards().Detail(fixture.item, testTheme(), 120)
-			if !handled {
-				t.Fatal("extension card was not handled")
-			}
+			require.That(t, handled, "extension card was not handled")
 			text := strings.Join(rows, "\n")
 			for _, want := range fixture.wanted {
-				if !strings.Contains(ansi.Strip(text), want) {
-					t.Fatalf("missing %q in %s", want, text)
-				}
+				require.Thatf(t, strings.Contains(ansi.Strip(text), want), "missing %q in %s", want, text)
 			}
 			plain := ansi.Strip(text)
-			if fixture.item.ToolName != "codemode" && strings.ContainsAny(plain, "{}[]") {
-				t.Fatalf("protocol object dumped: %s", plain)
-			}
+			require.Thatf(t, fixture.item.ToolName == "codemode" || !strings.ContainsAny(plain, "{}[]"), "protocol object dumped: %s", plain)
 		})
 	}
 }

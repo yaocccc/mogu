@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestHistoryUsageOnlyReportedFinalTasks(t *testing.T) {
@@ -36,9 +37,7 @@ func TestWorkerHistoryBackfillAndReplay(t *testing.T) {
 	root, ledger := t.TempDir(), t.TempDir()
 	project := "/parent"
 	dir := filepath.Join(root, "sessions", "p")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(dir, 0700))
 	now := time.Date(2026, 5, 10, 0, 5, 0, 0, time.FixedZone("local", 8*3600))
 	prev := now.Add(-10 * time.Minute)
 	file := filepath.Join(dir, "session.jsonl")
@@ -52,9 +51,7 @@ func TestWorkerHistoryBackfillAndReplay(t *testing.T) {
 	entries := []string{record("q", `{"role":"user","content":"hello"}`), record("a", `{"role":"assistant","model":"parent-model","usage":{"input":2,"output":2,"cacheRead":0,"cacheWrite":0}}`), record("r1", result("call", 0, prev, 6, 3)), record("r2", result("call", 1, now, 9, 7)), record("again", result("continue", 1, now, 9, 7))}
 	write := func(path, body string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(body+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, []byte(body+"\n"), 0600))
 	}
 	write(file, header+"\n"+strings.Join(entries, "\n"))
 	// Same IDs inherited by a fork; the originating parent receives attribution.
@@ -63,9 +60,7 @@ func TestWorkerHistoryBackfillAndReplay(t *testing.T) {
 	scan := func(reader session.ToolActivityReader, day time.Time) session.ActivityWindow {
 		t.Helper()
 		w, _, err := (session.ActivityCache{ToolActivity: reader}).RefreshDashboard(context.Background(), root, ledger, day, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return w
 	}
 	if base := scan(nil, now); base.Stats.TodayTurns != 1 || base.Stats.Input != 2 {
@@ -80,13 +75,9 @@ func TestWorkerHistoryBackfillAndReplay(t *testing.T) {
 	}
 	check(scan(HistoryUsage, now))
 	memory, _, err := (session.ActivityCache{ToolActivity: HistoryUsage}).Refresh(context.Background(), root, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	check(memory)
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.RemoveAll(dir))
 	check(scan(HistoryUsage, now))
 	later := scan(HistoryUsage, now.AddDate(0, 0, 7))
 	if later.Stats.UsageRecorded || len(later.Stats.Models) != 0 || later.Counts[later.TodayIndex-7] != 10 {

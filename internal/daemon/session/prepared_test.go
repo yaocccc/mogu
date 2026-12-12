@@ -9,6 +9,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const preparedHistory = `{"entries":[{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"question"}},{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"text","text":"answer"}],"stopReason":"stop"}}],"leafId":"a"}`
@@ -31,31 +32,23 @@ func TestPreparedSnapshotIsDetachedAndReplaysOnOwner(t *testing.T) {
 	var state State
 	projection := &ownerProjection{State: &sessionview.State{}}
 	state.SetExtensionProjection(projection)
-	if err := state.LoadEntries(json.RawMessage(preparedHistory)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
 	preparation := state.SnapshotPreparation()
 	projection.forbid = true
 	var prepared *PreparedSnapshot
 	var prepareErr error
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		prepared, prepareErr = preparation.Prepare(nil, json.RawMessage(preparedHistory), nil)
-	}()
+	})
 	// Exercise the original maps, slices and projections concurrently. A
 	// caller would reject this result by revision rather than commit it.
 	for i := 0; i < 20; i++ {
 		state.Apply(json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"later"}}`))
 	}
 	wg.Wait()
-	if prepareErr != nil {
-		t.Fatal(prepareErr)
-	}
-	if projection.calls != 1 {
-		t.Fatal("background preparation reached extension capability")
-	}
+	require.NoError(t, prepareErr)
+	require.That(t, projection.calls == 1, "background preparation reached extension capability")
 	projection.forbid = false
 	var target State
 	targetProjection := &ownerProjection{State: &sessionview.State{}}
@@ -68,27 +61,19 @@ func TestPreparedSnapshotIsDetachedAndReplaysOnOwner(t *testing.T) {
 	target.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"next"}}`))
 	var other State
 	other.ApplySnapshot(prepared)
-	if len(other.Items) != 2 {
-		t.Fatal("adopted state mutated the prepared result")
-	}
+	require.That(t, len(other.Items) == 2, "adopted state mutated the prepared result")
 }
 
 func TestPreparedSnapshotFailureIsAtomic(t *testing.T) {
 	var state State
 	state.SetExtensionProjection(&sessionview.State{})
-	if err := state.LoadState(json.RawMessage(`{"sessionId":"original","sessionFile":"original.jsonl"}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.LoadEntries(json.RawMessage(preparedHistory)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, state.LoadState(json.RawMessage(`{"sessionId":"original","sessionFile":"original.jsonl"}`)))
+	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
 	before := state
 	beforeItems := append([]Item(nil), state.Items...)
 	bad := json.RawMessage(strings.Replace(preparedHistory, `"parentId":"u"`, `"parentId":"missing"`, 1))
 	prepared, err := state.SnapshotPreparation().Prepare(json.RawMessage(`{"sessionId":"replacement","sessionFile":"replacement.jsonl"}`), bad, nil)
-	if err == nil || prepared != nil {
-		t.Fatal("invalid history produced a commit candidate")
-	}
+	require.That(t, err != nil && prepared == nil, "invalid history produced a commit candidate")
 	state.ApplySnapshot(prepared)
 	if state.ID != before.ID || state.File != before.File || !reflect.DeepEqual(state.Items, beforeItems) || state.leaf != before.leaf {
 		t.Fatal("failed preparation partially replaced existing history")
@@ -98,58 +83,42 @@ func TestPreparedSnapshotFailureIsAtomic(t *testing.T) {
 func TestPreparedSnapshotRetainsHistoryOnOptionalStatsError(t *testing.T) {
 	var state State
 	prepared, err := state.SnapshotPreparation().Prepare(nil, json.RawMessage(preparedHistory), json.RawMessage(`{"tokens":"invalid"}`))
-	if err == nil || prepared == nil {
-		t.Fatal("stats failure discarded valid history")
-	}
+	require.That(t, err != nil && prepared != nil, "stats failure discarded valid history")
 	state.ApplySnapshot(prepared)
-	if len(state.Items) != 2 || state.Items[1].Text != "answer" {
-		t.Fatal("valid history was not adopted")
-	}
+	require.That(t, len(state.Items) == 2 && state.Items[1].Text == "answer", "valid history was not adopted")
 }
 
 func TestPreparedSnapshotPreservesMetadataOmittedByEndpoints(t *testing.T) {
 	var state State
-	if err := state.LoadState(json.RawMessage(`{"sessionId":"one"}`)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, state.LoadState(json.RawMessage(`{"sessionId":"one"}`)))
 	state.Steering = []string{"queued"}
 	state.Stats.Input = 3
 	prepared, err := state.SnapshotPreparation().Prepare(json.RawMessage(`{"sessionId":"one"}`), json.RawMessage(preparedHistory), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	// These acknowledgements do not change the branch revision. A detached
 	// history candidate must not resurrect their older captured metadata.
 	state.Steering = nil
 	state.Stats.Input = 9
 	state.ApplySnapshot(prepared)
-	if state.Steering != nil || state.Stats.Input != 9 || len(state.Items) != 2 {
-		t.Fatal("prepared history overwrote newer metadata omitted by endpoints")
-	}
+	require.That(t, state.Steering == nil && state.Stats.Input == 9 && len(state.Items) == 2, "prepared history overwrote newer metadata omitted by endpoints")
 }
 
 func TestDetachedStateReplaysWithoutOwnerCapabilitiesOrContainers(t *testing.T) {
 	var original State
 	projection := &sessionview.State{}
 	original.SetExtensionProjection(projection)
-	if err := original.LoadEntries(json.RawMessage(preparedHistory)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, original.LoadEntries(json.RawMessage(preparedHistory)))
 	original.Steering = []string{"original"}
 	next := original.Detached()
-	if next.projection != nil || next.Plan != nil {
-		t.Fatal("detached state retained an owner capability")
-	}
+	require.That(t, next.projection == nil && next.Plan == nil, "detached state retained an owner capability")
 	next.Steering[0] = "background"
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for i := 0; i < 30; i++ {
 			next.Apply(json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"background"}}`))
 			next.Apply(json.RawMessage(`{"type":"tool_execution_start","toolCallId":"background","toolName":"read","args":{"path":"background"}}`))
 		}
-	}()
+	})
 	for i := 0; i < 30; i++ {
 		original.Apply(json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"foreground"}}`))
 		original.Apply(json.RawMessage(`{"type":"tool_execution_start","toolCallId":"foreground","toolName":"read","args":{"path":"foreground"}}`))
@@ -159,9 +128,7 @@ func TestDetachedStateReplaysWithoutOwnerCapabilitiesOrContainers(t *testing.T) 
 		t.Fatal("detached replay shared mutable owner containers")
 	}
 	for _, item := range original.Items {
-		if strings.Contains(item.Text, "background") {
-			t.Fatal("background replay changed the owner message")
-		}
+		require.That(t, !strings.Contains(item.Text, "background"), "background replay changed the owner message")
 	}
 }
 

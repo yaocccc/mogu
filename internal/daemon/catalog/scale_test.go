@@ -9,6 +9,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // A creation begins after page one has been indexed and before the scan
@@ -41,15 +42,11 @@ func TestMultiBackendDiscoveryRace(t *testing.T) {
 		t.Fatal("no first page")
 	}
 	created, err := st.BeginCreate(ctx, Intent{OperationID: "op", Instance: "0", Kind: "test", Namespace: "n", CWD: "/two"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	close(release)
 	select {
 	case err = <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	case <-time.After(time.Second):
 		t.Fatal("scan remained blocked")
 	}
@@ -57,9 +54,7 @@ func TestMultiBackendDiscoveryRace(t *testing.T) {
 		t.Fatal("unbound create escaped")
 	}
 	bound, err := st.CommitCreate(ctx, "op", "0", late)
-	if err != nil || bound.ID != created.ID {
-		t.Fatal(bound, err)
-	}
+	require.That(t, err == nil && bound.ID == created.ID, bound, err)
 	if rows := listing(t, st, "", false); len(rows) != 2 {
 		t.Fatal("duplicate or lost row", len(rows))
 	}

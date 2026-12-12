@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSidebarNewRowActionsMatchHits(t *testing.T) {
@@ -16,15 +17,9 @@ func TestSidebarNewRowActionsMatchHits(t *testing.T) {
 		}
 		plain := ansi.Strip(idle)
 		hasMore := width >= sidebarNewActionsWidth
-		if strings.Contains(plain, projectMoreLabel) || strings.Contains(plain, ">_") {
-			t.Fatalf("width %d: idle row shows an action: %q", width, plain)
-		}
-		if width >= 18 && !strings.HasPrefix(plain, "+ New session") {
-			t.Fatalf("width %d: label lost: %q", width, plain)
-		}
-		if width >= 3 && !strings.HasPrefix(plain, "+ ") {
-			t.Fatalf("width %d: chat label must lead: %q", width, plain)
-		}
+		require.Thatf(t, !strings.Contains(plain, projectMoreLabel) && !strings.Contains(plain, ">_"), "width %d: idle row shows an action: %q", width, plain)
+		require.Thatf(t, width < 18 || strings.HasPrefix(plain, "+ New session"), "width %d: label lost: %q", width, plain)
+		require.Thatf(t, width < 3 || strings.HasPrefix(plain, "+ "), "width %d: chat label must lead: %q", width, plain)
 		// Hovering the label changes nothing; only the trailing area reveals ⋯.
 		if chat := sidebarNewRow(width, SidebarNewChat, theme); chat != idle {
 			t.Fatalf("width %d: chat hover restyled the row: %q", width, chat)
@@ -38,9 +33,7 @@ func TestSidebarNewRowActionsMatchHits(t *testing.T) {
 			t.Fatalf("width %d: more hover %q (idle %q)", width, mplain, plain)
 		}
 		for _, row := range []string{idle, more} {
-			if strings.Contains(row, "\x1b[48;") || strings.Contains(row, "\x1b[49m") {
-				t.Fatalf("width %d: background painted: %q", width, row)
-			}
+			require.Thatf(t, !strings.Contains(row, "\x1b[48;") && !strings.Contains(row, "\x1b[49m"), "width %d: background painted: %q", width, row)
 		}
 		for column := range width {
 			action := SidebarNewHit(width, column)
@@ -53,13 +46,9 @@ func TestSidebarNewRowActionsMatchHits(t *testing.T) {
 				t.Fatalf("width %d column %d: want chat, got %q", width, column, action)
 			}
 		}
-		if hasMore && ansi.Cut(mplain, width-1, width) != projectMoreLabel {
-			t.Fatalf("width %d: ⋯ must sit inside its hit area: %q", width, mplain)
-		}
+		require.Thatf(t, !hasMore || ansi.Cut(mplain, width-1, width) == projectMoreLabel, "width %d: ⋯ must sit inside its hit area: %q", width, mplain)
 		for _, column := range []int{-1, width} {
-			if SidebarNewHit(width, column) != "" {
-				t.Fatalf("width %d column %d: hit outside the row", width, column)
-			}
+			require.Thatf(t, SidebarNewHit(width, column) == "", "width %d column %d: hit outside the row", width, column)
 		}
 	}
 }
@@ -88,9 +77,7 @@ func TestSidebarNewRowKeepsLayout(t *testing.T) {
 		}
 		start, inner := SidebarContentBounds(36, onLeft)
 		plain := ansi.Strip(idle[layout.NewRow])
-		if ansi.Cut(plain, start, start+13) != "+ New session" || strings.Contains(plain, projectMoreLabel) {
-			t.Fatalf("idle New session row %q", plain)
-		}
+		require.Thatf(t, ansi.Cut(plain, start, start+13) == "+ New session" && !strings.Contains(plain, projectMoreLabel), "idle New session row %q", plain)
 		if got := ansi.Cut(ansi.Strip(hovered[layout.NewRow]), start+inner-1, start+inner); got != projectMoreLabel || strings.Contains(hovered[layout.NewRow], "\x1b[48;") {
 			t.Fatalf("hovered New session row %q", ansi.Strip(hovered[layout.NewRow]))
 		}

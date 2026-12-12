@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -24,12 +25,8 @@ func TestUpdatePlanRecordedStepsAndEvidence(t *testing.T) {
 			t.Errorf("missing %q in %s", want, got)
 		}
 	}
-	if strings.Contains(got, "<sol-pi-plan") {
-		t.Fatal("duplicate machine snapshot")
-	}
-	if !reflect.DeepEqual(details["future"], original["future"]) || !reflect.DeepEqual(args["steps"], original["plan"]) {
-		t.Fatal("mutated unknown/nested input")
-	}
+	require.That(t, !strings.Contains(got, "<sol-pi-plan"), "duplicate machine snapshot")
+	require.That(t, reflect.DeepEqual(details["future"], original["future"]) && reflect.DeepEqual(args["steps"], original["plan"]), "mutated unknown/nested input")
 }
 
 func TestUpdatePlanPreviewUnknownAndSnapshotSafety(t *testing.T) {
@@ -47,8 +44,6 @@ func TestUpdatePlanPreviewUnknownAndSnapshotSafety(t *testing.T) {
 	for _, text := range []string{`<sol-pi-plan task_status="active">{"steps":[],"extra":true}</sol-pi-plan>`, `<sol-pi-plan task_status="active">{"steps":["different"]}</sol-pi-plan>`} {
 		width := 40
 		rows := renderAdapter(t, "update_plan", view.Item{Text: text}, map[string]any{}, decodeMap([]byte(`{"plan":[]}`)), width, testHooks(t))
-		if !strings.Contains(strings.Join(rows, "\n"), text) {
-			t.Fatal("discarded unfamiliar snapshot")
-		}
+		require.That(t, strings.Contains(strings.Join(rows, "\n"), text), "discarded unfamiliar snapshot")
 	}
 }

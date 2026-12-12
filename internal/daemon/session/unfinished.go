@@ -65,20 +65,7 @@ func UnfinishedFile(path string) (bool, error) {
 	return false, nil
 }
 
-// BranchTail requires an identified session header and validates the complete
-// active parent chain, including records preceding the final message.
-func BranchTail(path string) (role, stop string, err error) {
-	msg, err := inspectBranchTail(path, true)
-	return msg.Role, msg.StopReason, err
-}
-
-// TimedBranchTail returns native wall-clock evidence, never file mtime.
-func TimedBranchTail(r io.Reader) (role, stop string, ms int64, err error) {
-	role, stop, ms, _, err = TimedBranchEvidence(r)
-	return
-}
-
-// TimedBranchEvidence also returns the timestamp of the nearest user message
+// TimedBranchEvidence returns the terminal and nearest user timestamps
 // on this branch. A missing timestamp is not evidence for an earlier user.
 func TimedBranchEvidence(r io.Reader) (role, stop string, terminalMS, userMS int64, err error) {
 	msg, err := inspectBranchReader(r, "session", true)

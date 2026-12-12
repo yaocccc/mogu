@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const previewHeader = `{"type":"session","id":"preview","cwd":"/project"}` + "\n"
@@ -35,25 +37,15 @@ func TestPrepareFileMatchesEnvelopePreview(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "history.jsonl")
 			contents := []byte(previewHeader + records)
-			if err := os.WriteFile(path, contents, 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(path, contents, 0600))
 			base := State{File: path, ID: "existing", Busy: true, Steering: []string{"retained"}}
 			header, raw, err := ReadPreview(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			old, err := base.SnapshotPreparation().Prepare(nil, raw, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			gotHeader, got, err := base.SnapshotPreparation().PrepareFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(gotHeader, header) {
-				t.Fatal("header changed")
-			}
+			require.NoError(t, err)
+			require.That(t, reflect.DeepEqual(gotHeader, header), "header changed")
 			oldState, newState := base, base
 			oldState.ApplySnapshot(old)
 			newState.ApplySnapshot(got)
@@ -63,34 +55,24 @@ func TestPrepareFileMatchesEnvelopePreview(t *testing.T) {
 			oldState.Stats = newState.Stats
 			a, _ := json.Marshal(oldState)
 			b, _ := json.Marshal(newState)
-			if string(a) != string(b) {
-				t.Fatalf("projected state differs:\nold=%s\nnew=%s", a, b)
-			}
+			require.Thatf(t, string(a) == string(b), "projected state differs:\nold=%s\nnew=%s", a, b)
 			a, _ = json.Marshal(old.path)
 			b, _ = json.Marshal(got.path)
 			if string(a) != string(b) || old.state.leaf != got.state.leaf || !reflect.DeepEqual(old.state.pathIDs, got.state.pathIDs) {
 				t.Fatal("active branch or metadata changed")
 			}
-			if len(old.state.records) != len(got.state.records) {
-				t.Fatal("record count changed")
-			}
+			require.That(t, len(old.state.records) == len(got.state.records), "record count changed")
 			for i, r := range old.state.records {
-				if r.key != got.state.records[i].key {
-					t.Fatal("stable message key changed")
-				}
+				require.That(t, r.key == got.state.records[i].key, "stable message key changed")
 			}
 			after, err := os.ReadFile(path)
-			if err != nil || string(after) != string(contents) {
-				t.Fatal("preview changed file")
-			}
+			require.That(t, err == nil && string(after) == string(contents), "preview changed file")
 			// Applying the reusable prepared result must detach mutable owner state.
 			newState.aliases["local"] = "local"
 			newState.pathIDs["local"] = true
 			var other State
 			other.ApplySnapshot(got)
-			if other.aliases["local"] != "" || other.pathIDs["local"] {
-				t.Fatal("prepared result leaked owner mutations")
-			}
+			require.That(t, other.aliases["local"] == "" && !other.pathIDs["local"], "prepared result leaked owner mutations")
 		})
 	}
 }
@@ -107,9 +89,7 @@ func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "history.jsonl")
-			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 			var s State
 			if _, prepared, err := s.SnapshotPreparation().PrepareFile(path); err == nil || prepared != nil {
 				t.Fatal("invalid file yielded a snapshot")
@@ -121,9 +101,7 @@ func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
 func TestPrepareFileRejectsOversizedRecord(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "oversized.jsonl")
 	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := f.WriteString(previewHeader); err != nil {
 		f.Close()
 		t.Fatal(err)
@@ -132,9 +110,7 @@ func TestPrepareFileRejectsOversizedRecord(t *testing.T) {
 	// second 64 MiB fixture string in the test process.
 	err = f.Truncate(int64(len(previewHeader)) + 64*1024*1024 + 1)
 	f.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var state State
 	_, prepared, err := state.SnapshotPreparation().PrepareFile(path)
 	if err == nil || !strings.Contains(err.Error(), "record exceeds 64 MiB") || prepared != nil {
@@ -146,32 +122,22 @@ func TestPreviewDescriptorRejectsConcurrentChanges(t *testing.T) {
 	for _, change := range []string{"append", "replace", "modified"} {
 		t.Run(change, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "history.jsonl")
-			if err := os.WriteFile(path, []byte(previewHeader), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(path, []byte(previewHeader), 0600))
 			_, f, _, opened, err := openPreview(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer f.Close()
 			switch change {
 			case "append":
-				if err := os.WriteFile(path, []byte(previewHeader+"\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(path, []byte(previewHeader+"\n"), 0600))
 			case "replace":
 				replacement := path + ".replacement"
-				if err := os.WriteFile(replacement, []byte(previewHeader), 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(replacement, []byte(previewHeader), 0600))
 				if err := os.Rename(replacement, path); err != nil {
 					t.Skipf("cannot replace open file: %v", err)
 				}
 			case "modified":
 				later := opened.ModTime().Add(time.Second)
-				if err := os.Chtimes(path, later, later); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.Chtimes(path, later, later))
 			}
 			if err := checkSessionFileVersion(path, opened); err == nil {
 				t.Fatal("accepted changed file")

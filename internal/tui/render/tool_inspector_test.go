@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -21,18 +22,14 @@ func TestConversationDrilldownCompleteToolBodies(t *testing.T) {
 			rows = append(rows, ToolResultRows(item, testTheme(), width)...)
 		}
 		for _, row := range rows {
-			if ansi.StringWidth(row) > width {
-				t.Fatalf("width %d: %q", width, row)
-			}
+			require.Thatf(t, ansi.StringWidth(row) <= width, "width %d: %q", width, row)
 		}
 		if width < 40 {
 			continue
 		}
 		all := ansi.Strip(strings.Join(rows, "\n"))
 		for _, word := range []string{"FIRST_SOURCE", "LAST_SOURCE", "FIRST_RESULT", "LAST_RESULT"} {
-			if !strings.Contains(all, word) {
-				t.Fatalf("width %d missing %q", width, word)
-			}
+			require.Thatf(t, strings.Contains(all, word), "width %d missing %q", width, word)
 		}
 	}
 }
@@ -50,20 +47,14 @@ func TestToolResultUnabridgedAndSafe(t *testing.T) {
 			}
 			content.WriteString(row)
 		}
-		if !strings.Contains(content.String(), "FIRST_LINE") || !strings.Contains(content.String(), "LAST_COLUMN") {
-			t.Fatalf("truncated full tool at %d", width)
-		}
+		require.Thatf(t, strings.Contains(content.String(), "FIRST_LINE") && strings.Contains(content.String(), "LAST_COLUMN"), "truncated full tool at %d", width)
 		for _, row := range rows {
-			if ansi.StringWidth(row) > width {
-				t.Fatalf("overflow %d", width)
-			}
+			require.Thatf(t, ansi.StringWidth(row) <= width, "overflow %d", width)
 		}
 	}
 	hostile := visualItem("bash", nil, nil, "before\x1b]52;c;ATTACK\a\x1b[2Jafter")
 	output := strings.Join(ToolResultRows(hostile, testTheme(), 40), "\n")
-	if strings.Contains(output, "\x1b]52") || strings.Contains(output, "\x1b[2J") {
-		t.Fatal("terminal injection")
-	}
+	require.That(t, !strings.Contains(output, "\x1b]52") && !strings.Contains(output, "\x1b[2J"), "terminal injection")
 }
 func TestToolResultDoesNotWrapSyntheticPadding(t *testing.T) {
 	// Coloring a multiline block pads shorter lines to the longest line.
@@ -76,9 +67,7 @@ func TestToolResultDoesNotWrapSyntheticPadding(t *testing.T) {
 		got = append(got, ansi.Strip(row))
 	}
 	want := []string{"Output", "short", strings.Repeat("x", 30), strings.Repeat("x", 30), strings.Repeat("x", 30), "", "  tail  "}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("unexpected padding/blank rows: got %#v, want %#v", got, want)
-	}
+	require.Thatf(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "unexpected padding/blank rows: got %#v, want %#v", got, want)
 }
 
 func TestToolResultPreservesSourceWhitespaceAcrossWidths(t *testing.T) {
@@ -97,9 +86,7 @@ func TestToolResultPreservesSourceWhitespaceAcrossWidths(t *testing.T) {
 			for _, line := range strings.Split(cleanCode(source), "\n") {
 				want = append(want, visualWrap(line, width)...)
 			}
-			if ansi.Strip(strings.Join(got, "\n")) != strings.Join(want, "\n") {
-				t.Fatalf("whitespace changed at width %d, failed=%v", width, failed)
-			}
+			require.Thatf(t, ansi.Strip(strings.Join(got, "\n")) == strings.Join(want, "\n"), "whitespace changed at width %d, failed=%v", width, failed)
 		}
 	}
 }
@@ -108,22 +95,16 @@ func TestToolResultDetailsWithoutPaddingRows(t *testing.T) {
 	item := view.Item{ToolName: "worker", Details: json.RawMessage(`{"summary":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","count":1}`)}
 	rows := ToolResultRows(item, testTheme(), 30)
 	for _, row := range rows {
-		if strings.TrimSpace(ansi.Strip(row)) == "" {
-			t.Fatal("JSON details produced a synthetic blank row")
-		}
+		require.That(t, strings.TrimSpace(ansi.Strip(row)) != "", "JSON details produced a synthetic blank row")
 	}
 	text := ansi.Strip(strings.Join(rows, ""))
-	if !strings.Contains(text, strings.Repeat("x", 90)) || !strings.Contains(text, `count: 1`) {
-		t.Fatal("structured content lost")
-	}
+	require.That(t, strings.Contains(text, strings.Repeat("x", 90)) && strings.Contains(text, `count: 1`), "structured content lost")
 }
 
 func TestToolResultEditWorkerAndError(t *testing.T) {
 	item := visualItem("edit", map[string]any{"path": "x.go", "oldText": "GUESSED", "newText": "GUESS_NEW"}, map[string]any{"diff": "-1 old value\n+1 AUTHORITATIVE"}, "done")
 	text := ansi.Strip(strings.Join(ToolResultRows(item, testTheme(), 40), "\n"))
-	if !strings.Contains(text, "AUTHORITATIVE") || strings.Contains(text, "GUESSED") {
-		t.Fatal("ignored actual diff")
-	}
+	require.That(t, strings.Contains(text, "AUTHORITATIVE") && !strings.Contains(text, "GUESSED"), "ignored actual diff")
 	item.Details = nil
 	text = ansi.Strip(strings.Join(ToolResultRows(item, testTheme(), 80), "\n"))
 	if !strings.Contains(text, "not a recorded diff") || !strings.Contains(text, "GUESSED") || !strings.Contains(text, "GUESS_NEW") {
@@ -132,14 +113,10 @@ func TestToolResultEditWorkerAndError(t *testing.T) {
 	item.Error = true
 	item.Text = "ERROR_MESSAGE"
 	text = ansi.Strip(strings.Join(ToolResultRows(item, testTheme(), 40), "\n"))
-	if !strings.Contains(text, "ERROR_MESSAGE") || strings.Contains(text, "GUESSED") {
-		t.Fatal("error not prioritized")
-	}
+	require.That(t, strings.Contains(text, "ERROR_MESSAGE") && !strings.Contains(text, "GUESSED"), "error not prioritized")
 	worker := view.Item{ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","tasks":[{"title":"Inspect source","result":{"summary":["RESULT_MARKER"]}}]}`)}
 	text = ansi.Strip(strings.Join(ToolResultRows(worker, testTheme(), 80), "\n"))
-	if !strings.Contains(text, "RESULT_MARKER") || !strings.Contains(text, "Inspect source") {
-		t.Fatal("missing structured worker result")
-	}
+	require.That(t, strings.Contains(text, "RESULT_MARKER") && strings.Contains(text, "Inspect source"), "missing structured worker result")
 }
 
 func inspectorText(item view.Item, width int) string {
@@ -165,16 +142,10 @@ func TestInspectorSemanticSections(t *testing.T) {
 			item := visualItem(tt.name, tt.args, tt.details, tt.output)
 			text := inspectorText(item, 100)
 			for _, want := range tt.want {
-				if !strings.Contains(text, want) {
-					t.Fatalf("missing %q:\n%s", want, text)
-				}
+				require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
 			}
-			if tt.name == "read" && strings.Count(text, "package main") != 1 {
-				t.Fatal("repeated read payload")
-			}
-			if tt.name == "edit" && strings.Count(text, "+1 new") != 1 {
-				t.Fatal("repeated diff payload")
-			}
+			require.That(t, tt.name != "read" || strings.Count(text, "package main") == 1, "repeated read payload")
+			require.That(t, tt.name != "edit" || strings.Count(text, "+1 new") == 1, "repeated diff payload")
 		})
 	}
 }
@@ -191,18 +162,14 @@ func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {
 			rows := ToolResultRows(item, testTheme(), width)
 			var joined strings.Builder
 			for _, row := range rows {
-				if ansi.StringWidth(row) > width {
-					t.Fatalf("%s overflow %d: %q", item.ToolName, width, row)
-				}
+				require.Thatf(t, ansi.StringWidth(row) <= width, "%s overflow %d: %q", item.ToolName, width, row)
 				line := ansi.Strip(row)
 				if at := strings.Index(line, "│ "); at >= 0 {
 					line = line[at+len("│ "):]
 				}
 				joined.WriteString(line)
 			}
-			if !strings.Contains(joined.String(), "END_MARKER") {
-				t.Fatalf("truncated %s at width %d", item.ToolName, width)
-			}
+			require.Thatf(t, strings.Contains(joined.String(), "END_MARKER"), "truncated %s at width %d", item.ToolName, width)
 		}
 	}
 }
@@ -225,14 +192,10 @@ func TestInspectorFailureAndStreamingSections(t *testing.T) {
 	}
 	item.Running = false
 	item.HasResult = true
-	if !strings.Contains(inspectorText(item, 80), "written stream.go") {
-		t.Fatal("missing final state")
-	}
+	require.That(t, strings.Contains(inspectorText(item, 80), "written stream.go"), "missing final state")
 	item = visualItem("custom", nil, nil, "")
 	for _, raw := range []string{`["UNUSUAL",{"future":1}]`, `"UNUSUAL"`, `not-json-UNUSUAL`} {
 		item.Details = json.RawMessage(raw)
-		if !strings.Contains(inspectorText(item, 80), "UNUSUAL") {
-			t.Fatal("lost non-object details")
-		}
+		require.That(t, strings.Contains(inspectorText(item, 80), "UNUSUAL"), "lost non-object details")
 	}
 }

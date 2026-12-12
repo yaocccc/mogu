@@ -5,6 +5,7 @@ package cards_test
 import (
 	"encoding/json"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
 	"github.com/yaocccc/mogu/internal/tui/toolviews/cards"
@@ -38,16 +39,10 @@ func TestWorkerTitleAndObjectiveFallback(t *testing.T) {
 			want := "Complete execution goal"
 			if title == "修复任务卡片" {
 				want = title.(string)
-				if strings.Contains(output, "Complete execution goal") {
-					t.Fatal("objective shown instead of title")
-				}
+				require.That(t, !strings.Contains(output, "Complete execution goal"), "objective shown instead of title")
 			}
-			if !strings.Contains(output, want) {
-				t.Fatalf("title=%v authoritative=%v: %q", title, authoritative, output)
-			}
-			if testCards().WorkerData(item).Cards[0].Objective != "Complete execution goal" {
-				t.Fatal("objective changed")
-			}
+			require.Thatf(t, strings.Contains(output, want), "title=%v authoritative=%v: %q", title, authoritative, output)
+			require.That(t, testCards().WorkerData(item).Cards[0].Objective == "Complete execution goal", "objective changed")
 		}
 	}
 }
@@ -60,14 +55,10 @@ func TestWorkerTaskRows(t *testing.T) {
 		t.Fatalf("compact task rows: %q", rows)
 	}
 	for i, b := range blocks {
-		if b.Start != i+1 || b.End != i+2 || b.Foldable || !b.Expanded {
-			t.Fatal(b)
-		}
+		require.That(t, b.Start == i+1 && b.End == i+2 && !b.Foldable && b.Expanded, b)
 	}
 	header := ansi.Strip(render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true}).FullText())
-	if !strings.Contains(header, "worker · 2 executor · running") || strings.Contains(header, "hidden-id") {
-		t.Fatal(header)
-	}
+	require.That(t, strings.Contains(header, "worker · 2 executor · running") && !strings.Contains(header, "hidden-id"), header)
 }
 
 func TestWorkerInspectorKeysFollowVisibleCards(t *testing.T) {
@@ -76,16 +67,12 @@ func TestWorkerInspectorKeysFollowVisibleCards(t *testing.T) {
 	var keys []string
 	for _, b := range doc.Blocks {
 		if b.Role == "workerTask" {
-			if (b.InspectorParent == item.ID) != (b.InspectorTask != "") {
-				t.Fatalf("unexpected parent: %+v", b)
-			}
+			require.Thatf(t, (b.InspectorParent == item.ID) == (b.InspectorTask != ""), "unexpected parent: %+v", b)
 			keys = append(keys, b.InspectorTask)
 		}
 	}
 	want := []string{"index:b:7", "", "", "index:b:1"}
-	if !slices.Equal(keys, want) {
-		t.Fatalf("card keys = %q, want %q", keys, want)
-	}
+	require.Thatf(t, slices.Equal(keys, want), "card keys = %q, want %q", keys, want)
 }
 
 func TestWorkerDetailsAuthoritativeAndTaskFolds(t *testing.T) {
@@ -94,28 +81,18 @@ func TestWorkerDetailsAuthoritativeAndTaskFolds(t *testing.T) {
 	doc := render.Transcript([]view.Item{item}, testTheme(), opts)
 	plain := ansi.Strip(doc.FullText())
 	for _, want := range []string{"worker · 1 implement, 1 test · blocked", "Improve worker cards  normal · 2 turns · ↑125k ↓32k · 10s │", "Verify widths 中文                              fast · 2s │", "↑125k ↓32k", "10s", "2s", "Improve worker cards"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("missing %q:\n%s", want, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, want), "missing %q:\n%s", want, plain)
 	}
 	for _, hidden := range []string{"Implemented task cards", "Missing fixture", "batch-demo", "CONTENT MUST NOT", "HIDDEN ROUTING", "Fixture unavailable", "provider/actual", "fixture/model", "fork", "new"} {
-		if strings.Contains(plain, hidden) {
-			t.Fatalf("fold/detail leak: %s", hidden)
-		}
+		require.Thatf(t, !strings.Contains(plain, hidden), "fold/detail leak: %s", hidden)
 	}
 	for _, hidden := range []string{"worker.go", "go test ./internal/core/render", "12 checks"} {
-		if strings.Contains(plain, hidden) {
-			t.Fatalf("detailed result leaked: %s", hidden)
-		}
+		require.Thatf(t, !strings.Contains(plain, hidden), "detailed result leaked: %s", hidden)
 	}
 	parent := blockByID(t, doc, item.ID)
-	if parent.End <= parent.Start+1 || !parent.Expanded {
-		t.Fatalf("expanded worker body should toggle: %+v", parent)
-	}
+	require.Thatf(t, parent.End > parent.Start+1 && parent.Expanded, "expanded worker body should toggle: %+v", parent)
 	for _, b := range doc.Blocks {
-		if b.Role == "workerTask" && (b.Foldable || !b.Expanded) {
-			t.Fatal("task must always be expanded and non-foldable")
-		}
+		require.That(t, b.Role != "workerTask" || (!b.Foldable && b.Expanded), "task must always be expanded and non-foldable")
 	}
 	opts.Expanded[item.ID] = false
 	collapsed := render.Transcript([]view.Item{item}, testTheme(), opts)
@@ -136,13 +113,9 @@ func TestWorkerPartialSnapshotAndCompactPreview(t *testing.T) {
 	opts.ExpandTools = true
 	first := render.Transcript([]view.Item{item}, testTheme(), opts)
 	second := render.Transcript([]view.Item{item}, testTheme(), opts)
-	if first.FullText() != second.FullText() {
-		t.Fatal("history snapshot duration drifted")
-	}
+	require.That(t, first.FullText() == second.FullText(), "history snapshot duration drifted")
 	for _, s := range []string{"Inspect source  fast · 4s", "Cancel was rejected"} {
-		if !strings.Contains(ansi.Strip(first.FullText()), s) {
-			t.Fatal(s)
-		}
+		require.That(t, strings.Contains(ansi.Strip(first.FullText()), s), s)
 	}
 }
 
@@ -151,16 +124,10 @@ func TestWorkerFallbackEnvelopesAndUnavailableMetrics(t *testing.T) {
 	doc := render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true})
 	plain := ansi.Strip(doc.FullText())
 	for _, s := range []string{"worker · 1 tasks · blocked", "task  deep", "↓17"} {
-		if !strings.Contains(plain, s) {
-			t.Fatalf("missing %q:\n%s", s, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, s), "missing %q:\n%s", s, plain)
 	}
-	if strings.Contains(plain, "↑42") {
-		t.Fatal("cumulative input shown as last input")
-	}
-	if strings.Contains(plain, "0ms") || strings.Contains(plain, "✓ worker") {
-		t.Fatal("invented metrics or success")
-	}
+	require.That(t, !strings.Contains(plain, "↑42"), "cumulative input shown as last input")
+	require.That(t, !strings.Contains(plain, "0ms") && !strings.Contains(plain, "✓ worker"), "invented metrics or success")
 	item.Arguments = json.RawMessage(`{"tasks":[{"mode":"review","objective":"Check safety","preset":"normal"}]}`)
 	item.Running = true
 	item.Text = ""
@@ -173,9 +140,7 @@ func TestWorkerFallbackEnvelopesAndUnavailableMetrics(t *testing.T) {
 		item.Running = false
 		item.Text = `{"status":"` + status + `","error":"Rejected operation"}`
 		plain = ansi.Strip(render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true}).FullText())
-		if !strings.Contains(plain, status) || !strings.Contains(plain, "Rejected operation") {
-			t.Fatal(plain)
-		}
+		require.That(t, strings.Contains(plain, status) && strings.Contains(plain, "Rejected operation"), plain)
 	}
 	item.Text = "Invalid response\nraw error evidence"
 	item.Details = json.RawMessage(`{broken`)
@@ -190,9 +155,7 @@ func TestWorkerControlPayloadWithoutTasks(t *testing.T) {
 		Details:   json.RawMessage(`{"kind":"worker-ui","tasks":[],"payload":{"status":"failed","error":"Batch not found"}}`),
 		Text:      `{"summary":["UNTRUSTED CONTENT OVERRIDE"]}`}
 	text := ansi.Strip(render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 80, ExpandTools: true}).FullText())
-	if !strings.Contains(text, "failed") || !strings.Contains(text, "Batch not found") || strings.Contains(text, "UNTRUSTED CONTENT") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.Contains(text, "failed") && strings.Contains(text, "Batch not found") && !strings.Contains(text, "UNTRUSTED CONTENT"), text)
 }
 
 func TestWorkerWidthsSanitizationAndGroupIndent(t *testing.T) {
@@ -214,9 +177,7 @@ func TestWorkerWidthsSanitizationAndGroupIndent(t *testing.T) {
 			if cx-gx != 2 {
 				t.Fatalf("child indent=%d width=%d", cx-gx, width)
 			}
-			if strings.Index(lines[child.Start+1], "╭") != cx {
-				t.Fatal("result frame not aligned with call")
-			}
+			require.That(t, strings.Index(lines[child.Start+1], "╭") == cx, "result frame not aligned with call")
 		}
 	}
 }

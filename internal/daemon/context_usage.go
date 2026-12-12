@@ -1,9 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Keep each observation self-contained. A missing window must not reuse a
@@ -84,22 +85,9 @@ func (c *contextCache) load(dir string) {
 		return
 	}
 	path := filepath.Join(dir, contextCacheFile)
-	info, err := os.Lstat(path)
-	const limit = 256 << 10
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > limit {
-		return
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	if st, err := f.Stat(); err != nil || !os.SameFile(st, info) {
-		return
-	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	var rows []contextReading
-	if err == nil && len(b) <= limit && json.Unmarshal(b, &rows) == nil && len(rows) <= contextCacheMax {
+	private := func(mode os.FileMode) bool { return mode.Perm()&0077 == 0 }
+	if statefile.ReadJSON(path, 256<<10, private, &rows) == nil && len(rows) <= contextCacheMax {
 		c.rows = rows
 	}
 }
@@ -108,13 +96,5 @@ func (c *contextCache) save(dir string) {
 	if dir == "" || !c.dirty {
 		return
 	}
-	f, err := os.CreateTemp(dir, ".context-*.tmp")
-	if err != nil {
-		return
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(c.rows)
-	if f.Close() == nil && err == nil {
-		_ = os.Rename(f.Name(), filepath.Join(dir, contextCacheFile))
-	}
+	_ = statefile.Encode(context.Background(), filepath.Join(dir, contextCacheFile), ".context-*.tmp", c.rows)
 }

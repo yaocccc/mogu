@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -23,13 +24,9 @@ func gitLinesServer(t *testing.T) *Server {
 	t.Setenv("HOME", filepath.Join(root, "home"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	agent := filepath.Join(root, "agent")
-	if err := os.MkdirAll(agent, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(agent, 0o700))
 	s, err := New(Config{Token: "t", AgentDir: agent, Cwd: root, NoPlanUsage: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
@@ -45,9 +42,7 @@ func gitIn(t *testing.T, dir string, args ...string) {
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 }
 
 func newRepo(t *testing.T) string {
@@ -122,12 +117,8 @@ func TestGitLinesStagedUnstagedUntracked(t *testing.T) {
 	if n := diffCalls(calls()); n != 0 {
 		t.Fatalf("plain status ran %d diffs", n)
 	}
-	if light == nil || light.Branch != "main" || light.Staged != 1 || light.Modified != 3 || light.Untracked != 1 {
-		t.Fatalf("light %+v", light)
-	}
-	if light.LinesKnown || light.ChangedFiles != 0 || light.AddedLines != 0 || light.Truncated {
-		t.Fatalf("plain status carries Dashboard fields: %+v", light)
-	}
+	require.Thatf(t, light != nil && light.Branch == "main" && light.Staged == 1 && light.Modified == 3 && light.Untracked == 1, "light %+v", light)
+	require.Thatf(t, !light.LinesKnown && light.ChangedFiles == 0 && light.AddedLines == 0 && !light.Truncated, "plain status carries Dashboard fields: %+v", light)
 
 	g := queryGit(t, s, repo, true)
 	if n := diffCalls(calls()); n != 2 {
@@ -135,13 +126,9 @@ func TestGitLinesStagedUnstagedUntracked(t *testing.T) {
 	}
 	// a.txt: index vs HEAD +2 -1 (2b, 4 / 2); worktree vs index +1 (5).
 	// b.txt: +1 -1. bin.dat binary. new.txt untracked: excluded.
-	if g == nil || !g.LinesKnown || g.AddedLines != 4 || g.DeletedLines != 2 {
-		t.Fatalf("lines %+v", g)
-	}
+	require.Thatf(t, g != nil && g.LinesKnown && g.AddedLines == 4 && g.DeletedLines == 2, "lines %+v", g)
 	// a.txt counted once although both index and worktree changed.
-	if g.ChangedFiles != 4 || g.Staged != 1 || g.Modified != 3 || g.Untracked != 1 {
-		t.Fatalf("counts %+v", g)
-	}
+	require.Thatf(t, g.ChangedFiles == 4 && g.Staged == 1 && g.Modified == 3 && g.Untracked == 1, "counts %+v", g)
 }
 
 func TestGitLinesUnknownOnConflict(t *testing.T) {
@@ -158,9 +145,7 @@ func TestGitLinesUnknownOnConflict(t *testing.T) {
 	_ = cmd.Run() // conflicts by design
 	calls := observeGit(t)
 	g := queryGit(t, s, repo, true)
-	if g == nil || g.Conflicts != 1 || g.LinesKnown || g.AddedLines != 0 || g.DeletedLines != 0 {
-		t.Fatalf("conflict %+v", g)
-	}
+	require.Thatf(t, g != nil && g.Conflicts == 1 && !g.LinesKnown && g.AddedLines == 0 && g.DeletedLines == 0, "conflict %+v", g)
 	if n := diffCalls(calls()); n != 0 {
 		t.Fatalf("conflicted index ran %d diffs", n)
 	}
@@ -169,21 +154,15 @@ func TestGitLinesUnknownOnConflict(t *testing.T) {
 func TestGitNumstatParsing(t *testing.T) {
 	var a, d int
 	ok := addGitNumstat([]byte("3\t1\tx.go\x00-\t-\tbin\x002\t0\t\x00old\x00new\x00"), &a, &d)
-	if !ok || a != 5 || d != 1 {
-		t.Fatalf("%v %d %d", ok, a, d)
-	}
+	require.Thatf(t, ok && a == 5 && d == 1, "%v %d %d", ok, a, d)
 	a, d = 0, 0
 	for _, bad := range []string{"3\t1\tx.go", "x\t1\tf\x00", "1\t\x00", "1\t2\t\x00only\x00"} {
-		if addGitNumstat([]byte(bad), &a, &d) {
-			t.Fatalf("accepted %q", bad)
-		}
+		require.Thatf(t, !addGitNumstat([]byte(bad), &a, &d), "accepted %q", bad)
 	}
 	// A capped status is marked so its counts read as lower bounds.
 	data := "## main\x00 M a\x00?? b\x00 M partial"
 	g := parseGitStatus([]byte(data), true)
-	if g == nil || !g.Truncated || g.ChangedFiles != 2 {
-		t.Fatalf("%+v", g)
-	}
+	require.Thatf(t, g != nil && g.Truncated && g.ChangedFiles == 2, "%+v", g)
 }
 
 func TestGitLinesFlightsAndCache(t *testing.T) {
@@ -215,15 +194,11 @@ func TestGitLinesFlightsAndCache(t *testing.T) {
 		t.Fatalf("%d requests ran %d status and %d diff queries, want 1 each", n, statuses, diffCalls(shared))
 	}
 	for _, g := range results {
-		if g == nil || !g.LinesKnown || g.AddedLines != 1 || g.DeletedLines != 0 {
-			t.Fatalf("%+v", g)
-		}
+		require.Thatf(t, g != nil && g.LinesKnown && g.AddedLines == 1 && g.DeletedLines == 0, "%+v", g)
 	}
 	// Each caller gets its own copy.
 	results[0].AddedLines = 99
-	if results[1].AddedLines == 99 {
-		t.Fatal("results share memory")
-	}
+	require.That(t, results[1].AddedLines != 99, "results share memory")
 
 	// Within the TTL the result is served from the cache without Git.
 	if g := queryGit(t, s, repo, true); g == nil || g.AddedLines != 1 {
@@ -268,14 +243,10 @@ func TestGitLinesCacheBounded(t *testing.T) {
 	defer s.gitMu.Unlock()
 	cached := 0
 	for k, f := range s.gitFlights {
-		if !strings.HasSuffix(k, "\x00lines") {
-			t.Fatalf("plain flight left behind: %q", k)
-		}
+		require.Thatf(t, strings.HasSuffix(k, "\x00lines"), "plain flight left behind: %q", k)
 		if !f.at.IsZero() {
 			cached++
 		}
 	}
-	if cached > 2 {
-		t.Fatalf("%d cached entries, limit 2", cached)
-	}
+	require.Thatf(t, cached <= 2, "%d cached entries, limit 2", cached)
 }

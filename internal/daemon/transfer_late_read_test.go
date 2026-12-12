@@ -17,6 +17,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendCodexLateReadback(t *testing.T) {
@@ -26,9 +27,7 @@ func TestMultiBackendCodexLateReadback(t *testing.T) {
 }
 func codexLateReadback(t *testing.T, lost bool) {
 	root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	home, cx, cwd := filepath.Join(root, "home"), filepath.Join(root, "cx"), filepath.Join(root, "work")
 	for _, p := range []string{home, cx, cwd} {
@@ -39,22 +38,16 @@ func codexLateReadback(t *testing.T, lost bool) {
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", cx)
 	bin, e := filepath.Abs("testdata/late_read_codex.py")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	d, e := codex.New(codex.Config{Bin: bin, Home: cx})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	configure := func(mode string) {
 		writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"readback": mode, "lostTurnAck": lost})
 	}
 	configure("pending-flush")
 	src := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
 	reg, e := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready}, driver.Instance{ID: "src", Kind: "fake", Driver: src, Health: driver.Ready})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	cfg := daemon.Config{Cwd: cwd, StateDir: filepath.Join(root, "state"), AgentDir: filepath.Join(home, "agent"), Token: "secret", Backends: reg, NoPlanUsage: true}
 	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
@@ -69,9 +62,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 			to = r.RouteID
 		}
 	}
-	if from == "" || to == "" {
-		t.Fatal(preview)
-	}
+	require.That(t, from != "" && to != "", preview)
 	var o proto.SessionOpened
 	w.call("session.new", map[string]string{"cwd": cwd, "creationId": "create", "routeId": from}, &o)
 	h := o.Session.Session
@@ -98,13 +89,9 @@ func codexLateReadback(t *testing.T, lost bool) {
 	op = proto.OperationStatus{}
 	w.call("session.submit", req, &op)
 	if lost {
-		if op.State != "unknown" || op.NativeReceipt != "" {
-			t.Fatal(op)
-		}
+		require.That(t, op.State == "unknown" && op.NativeReceipt == "", op)
 	} else {
-		if op.State != "accepted" || op.NativeReceipt == "" {
-			t.Fatal(op)
-		}
+		require.That(t, op.State == "accepted" && op.NativeReceipt != "", op)
 		waitFor(t, 5*time.Second, "native terminal, still no readable input", func() bool {
 			w.call("operations.get", proto.OperationRef{OperationID: req.OperationID}, &op)
 			return op.State == "completed"
@@ -115,14 +102,10 @@ func codexLateReadback(t *testing.T, lost bool) {
 	check := func(state string) {
 		t.Helper()
 		s, err := catalog.Open(cfg.StateDir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer s.Close()
 		ts, err := s.Transfers(t.Context(), id)
-		if err != nil || len(ts) != 1 {
-			t.Fatal(err, len(ts))
-		}
+		require.That(t, err == nil && len(ts) == 1, err, len(ts))
 		tr := ts[0]
 		if tr.State != state || tr.Receipt != receipt || (tr.MessageID != "") != (state == "verified") {
 			t.Fatalf("ledger state=%s receiptMatch=%v hasID=%v want=%s", tr.State, tr.Receipt == receipt, tr.MessageID != "", state)
@@ -130,19 +113,13 @@ func codexLateReadback(t *testing.T, lost bool) {
 		// Exercise the actual durable admission fence without touching a native writer.
 		probe := catalog.Operation{ID: "probe", LogicalID: id, Route: to, Version: v, Intent: "next"}
 		_, _, err = s.RegisterOperation(t.Context(), probe, []byte("probe"))
-		if state != "verified" && !errors.Is(err, catalog.ErrUnresolved) || state == "verified" && err != nil {
-			t.Fatal("dispatch fence", state, err)
-		}
+		require.That(t, (state == "verified" || errors.Is(err, catalog.ErrUnresolved)) && (state != "verified" || err == nil), "dispatch fence", state, err)
 		log, err := os.ReadFile(filepath.Join(cx, "fixture-counts.jsonl"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var sends, resumes, creates int
 		for _, line := range strings.Split(strings.TrimSpace(string(log)), "\n") {
 			var row struct{ Action string }
-			if json.Unmarshal([]byte(line), &row) != nil {
-				t.Fatal("bad native journal")
-			}
+			require.That(t, json.Unmarshal([]byte(line), &row) == nil, "bad native journal")
 			switch row.Action {
 			case "turn/start", "turn/steer":
 				sends++
@@ -152,9 +129,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 				creates++
 			}
 		}
-		if sends != 1 || creates != 1 || resumes != 0 {
-			t.Fatal("recovery opened writer or replayed", sends, creates, resumes)
-		}
+		require.That(t, sends == 1 && creates == 1 && resumes == 0, "recovery opened writer or replayed", sends, creates, resumes)
 	}
 	state := "accepted"
 	modes := []string{"pending-flush", "wrong-thread", "wrong-turn", "duplicate", "wrong-position", "wrong-branch", "different-prefix", "different-input", "flushed"}
@@ -172,13 +147,9 @@ func codexLateReadback(t *testing.T, lost bool) {
 		req.Session = o.Session.Session
 		op = proto.OperationStatus{}
 		w.call("session.submit", req, &op)
-		if op.NativeReceipt != receipt || lost && op.State != "unknown" || !lost && op.State != "completed" {
-			t.Fatal("replay changed stored outcome", m, op)
-		}
+		require.That(t, op.NativeReceipt == receipt && (!lost || op.State == "unknown") && (lost || op.State == "completed"), "replay changed stored outcome", m, op)
 		raw, _ := json.Marshal(snap)
-		if strings.Contains(string(raw), "Historical reference only;") {
-			t.Fatal("wrapped input exposed", m)
-		}
+		require.That(t, !strings.Contains(string(raw), "Historical reference only;"), "wrapped input exposed", m)
 		found := 0
 		for _, i := range snap.Items {
 			if i.Role == "user" && i.Text == req.Text {
@@ -187,9 +158,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 		}
 		if !lost && m == "flushed" {
 			state = "verified"
-			if found != 1 {
-				t.Fatal("missing verified input", found)
-			}
+			require.That(t, found == 1, "missing verified input", found)
 		} else if found != 0 {
 			t.Fatal("unverified input exposed", m)
 		}
@@ -206,9 +175,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 			if _, e := os.Stat(filepath.Join(cx, "gate-timed-out")); !errors.Is(e, os.ErrNotExist) {
 				t.Fatal("subscribe waited for readback timeout", e)
 			}
-			if e := os.WriteFile(filepath.Join(cx, "release-reader"), nil, 0600); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, os.WriteFile(filepath.Join(cx, "release-reader"), nil, 0600))
 			var reopened proto.SessionOpened
 			if e := other.wait(request, &reopened); e != nil || reopened.Session.Session != o.Session.Session {
 				t.Fatal(reopened, e)

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestCanonicalAgentDirIsPureIdentity(t *testing.T) {
@@ -19,19 +21,13 @@ func TestCanonicalAgentDirIsPureIdentity(t *testing.T) {
 		t.Fatal("normalization created a directory")
 	}
 	expected, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	actual, err := CanonicalAgentDir(filepath.Join(root, "."))
-	if err != nil || actual != expected {
-		t.Fatal(actual, err)
-	}
+	require.That(t, err == nil && actual == expected, actual, err)
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err = os.Symlink(root, alias); err != nil {
 		t.Skip(err)
 	}
 	actual, err = CanonicalAgentDir(alias)
-	if err != nil || actual != expected {
-		t.Fatal(actual, err)
-	}
+	require.That(t, err == nil && actual == expected, actual, err)
 }

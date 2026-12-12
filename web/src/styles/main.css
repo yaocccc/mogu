@@ -1,6 +1,27 @@
 @import 'tailwindcss';
 @import './theme.css';
 
+/* @palettes */
+
+@keyframes mg-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes mg-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
 @layer base {
   html,
   body,

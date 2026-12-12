@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // fs.git over the WebSocket: withLines adds the Dashboard line counts; the
@@ -19,14 +20,10 @@ func TestGitWithLinesRoute(t *testing.T) {
 	a := f.connect(t)
 	repo := t.TempDir()
 	gitRun(t, repo, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n2\n"), 0o600))
 	gitRun(t, repo, "add", ".")
 	gitRun(t, repo, "commit", "-q", "-m", "init")
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n3\n4\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n3\n4\n"), 0o600))
 
 	var plain proto.FSGitResult
 	a.call(proto.MethodFSGit, proto.FSGitParams{Cwd: repo}, &plain)
@@ -41,7 +38,5 @@ func TestGitWithLinesRoute(t *testing.T) {
 	// Another directory is answered for itself.
 	var none proto.FSGitResult
 	a.call(proto.MethodFSGit, proto.FSGitParams{Cwd: t.TempDir(), WithLines: true}, &none)
-	if none.Git != nil {
-		t.Fatalf("non-repository %+v", none.Git)
-	}
+	require.Thatf(t, none.Git == nil, "non-repository %+v", none.Git)
 }

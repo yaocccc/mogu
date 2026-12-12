@@ -9,6 +9,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendPiBatchSpans(t *testing.T) {
@@ -17,16 +18,12 @@ func TestMultiBackendPiBatchSpans(t *testing.T) {
 	write(t, f.file, lines...)
 	spans := []driver.Span{{Through: "a"}, {After: "a", Through: "c"}, {After: "a", Through: "other"}}
 	rows, e := driver.ReadSpans(t.Context(), f.d, f.k, spans)
-	if e != nil || len(rows) != 3 {
-		t.Fatal(rows, e)
-	}
+	require.That(t, e == nil && len(rows) == 3, rows, e)
 	for i := range rows {
 		spans[i].Fingerprint = rows[i].Fingerprint
 	}
 	rich, e := f.d.ReadProjectedSpans(t.Context(), f.k, spans, session.SnapshotPreparation{})
-	if e != nil || len(rich) != 3 || rich[1].Items[0].Text != "b" || rich[1].Items[1].Text != "c" || rich[2].Items[0].Text != "sibling" {
-		t.Fatal(rich, e)
-	}
+	require.That(t, e == nil && len(rich) == 3 && rich[1].Items[0].Text == "b" && rich[1].Items[1].Text == "c" && rich[2].Items[0].Text == "sibling", rich, e)
 	lines[1] = rec("a", "", "edited ancestor")
 	write(t, f.file, lines...)
 	if rows, e := f.d.ReadSpans(t.Context(), f.k, spans); rows != nil || !errors.Is(e, driver.ErrHistory) {
@@ -43,16 +40,12 @@ func TestMultiBackendPiIdleEvidence(t *testing.T) {
 			f := setup(t)
 			t.Setenv("MOGU_TEST_BRIDGE", tc.mode)
 			b, e := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			defer b.Close()
 			ok, e := b.(interface {
 				ConfirmIdle(context.Context) (bool, error)
 			}).ConfirmIdle(t.Context())
-			if ok != tc.idle || (e != nil) != tc.invalid {
-				t.Fatal(ok, e)
-			}
+			require.That(t, ok == tc.idle && (e != nil) == tc.invalid, ok, e)
 		})
 	}
 }

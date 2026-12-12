@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func waitSessionRecovery(t *testing.T, agent, path string) {
@@ -23,15 +25,11 @@ func waitSessionRecovery(t *testing.T, agent, path string) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		v, err := ProbeSession(agent, path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if !v.Busy {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("exited writer did not recover: %+v", v)
-		}
+		require.Thatf(t, !time.Now().After(deadline), "exited writer did not recover: %+v", v)
 		// A dying multithreaded process can expose a zombie leader before
 		// its last descriptor reference is gone. The OS lock still wins.
 		time.Sleep(10 * time.Millisecond)
@@ -44,9 +42,7 @@ func expiredSessionClaim(t *testing.T) (string, string, *SessionLease) {
 	t.Helper()
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cmd := exec.Command("/bin/true")
 	configureProcess(cmd)
 	if err = cmd.Start(); err != nil {
@@ -87,9 +83,7 @@ func TestSessionRecoveryEvidence(t *testing.T) {
 				if name == "reused launcher process group" {
 					configureProcess(unrelated)
 				}
-				if err := unrelated.Start(); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, unrelated.Start())
 				t.Cleanup(func() { _ = unrelated.Process.Kill(); _ = unrelated.Wait() })
 				unrelatedPID = unrelated.Process.Pid
 				l.claim.LauncherPID = unrelatedPID
@@ -117,20 +111,12 @@ func TestSessionRecoveryEvidence(t *testing.T) {
 				l.claim.LauncherPID, l.claim.LauncherBirth = 0, ""
 				wantBusy = false
 			}
-			if err := publishSessionClaim(l.root, l.key, l.claim); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, publishSessionClaim(l.root, l.key, l.claim))
 			v, err := ProbeSession(agent, path)
-			if err != nil || v.Busy != wantBusy || (wantBusy && !v.Uncertain) {
-				t.Fatalf("probe: %+v %v, want busy=%v", v, err, wantBusy)
-			}
-			if unrelatedPID != 0 && !processLive(unrelatedPID) {
-				t.Fatal("recovery disturbed an unrelated reused PID")
-			}
+			require.Thatf(t, err == nil && v.Busy == wantBusy && (!wantBusy || v.Uncertain), "probe: %+v %v, want busy=%v", v, err, wantBusy)
+			require.That(t, unrelatedPID == 0 || processLive(unrelatedPID), "recovery disturbed an unrelated reused PID")
 			_, err = os.Stat(filepath.Join(l.root, "claims", l.key+".json"))
-			if wantBusy && err != nil || !wantBusy && !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("wrong claim retention: %v", err)
-			}
+			require.Thatf(t, (!wantBusy || err == nil) && (wantBusy || errors.Is(err, os.ErrNotExist)), "wrong claim retention: %v", err)
 		})
 	}
 }
@@ -138,9 +124,7 @@ func TestSessionRecoveryEvidence(t *testing.T) {
 func TestSessionRecoveryDirectAcquire(t *testing.T) {
 	agent, path, old := expiredSessionClaim(t)
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer l.Close()
 	if l.claim.Token == old.claim.Token || !sameIdentity(l.claim.LockIdentity, old.claim.LockIdentity) {
 		t.Fatal("takeover reused the stale token or replaced the lock inode")
@@ -181,13 +165,9 @@ func TestSessionRecoveryConcurrentProbeAndAcquire(t *testing.T) {
 		if err := readSessionJSON(filepath.Join(l.root, "claims", l.key+".json"), &current); err != nil || current.Token != l.claim.Token || current.Token == old.claim.Token {
 			t.Fatalf("recovery removed or replaced the winning claim: %+v %v", current, err)
 		}
-		if !sameIdentity(current.LockIdentity, old.claim.LockIdentity) {
-			t.Fatal("recovery replaced lock inode")
-		}
+		require.That(t, sameIdentity(current.LockIdentity, old.claim.LockIdentity), "recovery replaced lock inode")
 	}
-	if count != 1 {
-		t.Fatalf("writers=%d", count)
-	}
+	require.Thatf(t, count == 1, "writers=%d", count)
 }
 
 // Two independent processes contend only after both have reached the barrier.
@@ -227,13 +207,9 @@ func TestSessionRecoveryTwoProcessTakeover(t *testing.T) {
 		cmd := exec.Command(exe, "-test.run=^TestSessionTakeoverProcess$", "--")
 		cmd.Env = append(os.Environ(), "MOGU_TAKEOVER_HELPER=1", "MOGU_SESSION_AGENT="+agent, "MOGU_SESSION_PATH="+path)
 		input, err := cmd.StdinPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		output, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if err = cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -256,33 +232,23 @@ func TestSessionRecoveryTwoProcessTakeover(t *testing.T) {
 			Token, Error string
 			Busy         bool
 		}
-		if err := c.output.Decode(&result); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, c.output.Decode(&result))
 		if result.Token == "" {
-			if !result.Busy {
-				t.Fatalf("takeover failed without contention: %s", result.Error)
-			}
+			require.Thatf(t, result.Busy, "takeover failed without contention: %s", result.Error)
 			continue
 		}
 		winners++
 		v, err := ProbeSession(agent, path)
-		if err != nil || !v.Busy || v.OwnerPID != c.cmd.Process.Pid {
-			t.Fatalf("winner lost ownership: %+v %v", v, err)
-		}
+		require.Thatf(t, err == nil && v.Busy && v.OwnerPID == c.cmd.Process.Pid, "winner lost ownership: %+v %v", v, err)
 		var claim sessionClaim
 		if err = readSessionJSON(filepath.Join(old.root, "claims", old.key+".json"), &claim); err != nil || claim.Token != result.Token || claim.Token == old.claim.Token || !sameIdentity(claim.LockIdentity, old.claim.LockIdentity) {
 			t.Fatalf("winner claim/lock changed: %+v %v", claim, err)
 		}
 	}
-	if winners != 1 {
-		t.Fatalf("writers=%d", winners)
-	}
+	require.Thatf(t, winners == 1, "writers=%d", winners)
 	for _, c := range contenders {
 		_ = c.input.Close()
-		if err := c.cmd.Wait(); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, c.cmd.Wait())
 	}
 }
 
@@ -291,13 +257,9 @@ func TestSessionRecoveryNeverDeletesOrOverwritesNewClaim(t *testing.T) {
 	path := filepath.Join(old.root, "claims", old.key+".json")
 	newClaim := old.claim
 	newClaim.Token = "replacement-owner-token"
-	if err := publishSessionClaim(old.root, old.key, newClaim); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, publishSessionClaim(old.root, old.key, newClaim))
 	guard, err := registryGuard(old.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	lock, err := lockSessionFile(filepath.Join(old.root, "locks", old.key+".lock"), false)
 	if err != nil {
 		guard.Close()
@@ -305,13 +267,9 @@ func TestSessionRecoveryNeverDeletesOrOverwritesNewClaim(t *testing.T) {
 	}
 	_, err = recoverSessionClaim(old.root, old.key, old.claim, lock)
 	guard.Close()
-	if err == nil {
-		t.Fatal("stale recovery observation accepted replacement claim")
-	}
+	require.That(t, err != nil, "stale recovery observation accepted replacement claim")
 	lock, err = lockSessionFile(filepath.Join(old.root, "locks", old.key+".lock"), false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	stale := &SessionLease{root: old.root, key: old.key, file: lock, claim: old.claim}
 	if err = stale.finish(false, "old shutdown failure"); err == nil {
 		t.Fatal("stale shutdown accepted replacement claim")
@@ -325,17 +283,13 @@ func TestSessionRecoveryNeverDeletesOrOverwritesNewClaim(t *testing.T) {
 func TestSessionProbeRespectsLockWithoutClaim(t *testing.T) {
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer l.file.Close()
 	if err = os.Remove(filepath.Join(l.root, "claims", l.key+".json")); err != nil {
 		t.Fatal(err)
 	}
 	v, err := ProbeSession(agent, path)
-	if err != nil || !v.Busy || !v.Uncertain {
-		t.Fatalf("metadata absence overrode held OS lock: %+v %v", v, err)
-	}
+	require.Thatf(t, err == nil && v.Busy && v.Uncertain, "metadata absence overrode held OS lock: %+v %v", v, err)
 	expectSessionBusy(t, agent, path)
 }
 
@@ -383,9 +337,7 @@ func TestSessionRecoveryWaitsForOrphanGroupMembers(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			agent, path, l := expiredSessionClaim(t)
 			lock, err := lockSessionFile(filepath.Join(l.root, "locks", l.key+".lock"), false)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer lock.Close()
 			exe, _ := os.Executable()
 			cmd := exec.Command(exe, "-test.run=^TestRecoveryGroupProcess$", "--")
@@ -419,9 +371,7 @@ func TestSessionRecoveryWaitsForOrphanGroupMembers(t *testing.T) {
 				t.Fatal(err)
 			}
 			v := expectSessionBusy(t, agent, path)
-			if !v.Uncertain || mode == "drop" && !strings.Contains(v.Reason, "process group") {
-				t.Fatalf("live orphan missed: %+v", v)
-			}
+			require.Thatf(t, v.Uncertain && (mode != "drop" || strings.Contains(v.Reason, "process group")), "live orphan missed: %+v", v)
 			_ = syscall.Kill(child, syscall.SIGKILL)
 			deadline := time.Now().Add(3 * time.Second)
 			for processLive(child) && time.Now().Before(deadline) {

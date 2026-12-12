@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -32,13 +33,9 @@ func openPanel(t *testing.T, m *Model) {
 	t.Helper()
 	screen(m)
 	r := m.lay.model
-	if r.w == 0 {
-		t.Fatal("no footer model target")
-	}
+	require.That(t, r.w != 0, "no footer model target")
 	clickAt(t, m, m.lay.mainX+r.x, r.y)
-	if !m.cur.footer.pinned {
-		t.Fatal("panel not opened")
-	}
+	require.That(t, m.cur.footer.pinned, "panel not opened")
 	screen(m)
 }
 
@@ -79,9 +76,7 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	row := m.settingRect(tb, false)
 	clickAt(t, m, m.lay.mainX+row.x+1, row.y)
 	menu, open := m.settingMenu(tb)
-	if !open || menu.y+menu.h != row.y || menu.x+menu.w != row.x+row.w {
-		t.Fatalf("menu %+v open %v, row %+v", menu, open, row)
-	}
+	require.Thatf(t, open && menu.y+menu.h == row.y && menu.x+menu.w == row.x+row.w, "menu %+v open %v, row %+v", menu, open, row)
 	mustContain(t, m, "> medium")
 	wantShape(t, m, m.lay.mainX+menu.x+2, menu.y+1, pointerHand, "dropdown")
 	clickAt(t, m, m.lay.mainX+menu.x+2, menu.y+1+2) // high
@@ -93,32 +88,22 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	// Esc closes the dropdown first, then the panel.
 	clickAt(t, m, m.lay.mainX+row.x+1, row.y)
 	press(t, m, key(tea.KeyEscape))
-	if tb.footer.menu != 0 || !tb.footer.pinned {
-		t.Fatal("escape did not close only the dropdown")
-	}
+	require.That(t, tb.footer.menu == 0 && tb.footer.pinned, "escape did not close only the dropdown")
 	// The wheel over the Thinking row steps it; elsewhere it is consumed.
 	screen(m)
 	drain(t, m, m.update(tea.MouseWheelMsg{X: m.lay.mainX + row.x + 1, Y: row.y, Button: tea.MouseWheelDown}))
 	expect(t, d, proto.MethodSessionSetThinking, &st)
-	if st.Level != "high" {
-		t.Fatal(st)
-	}
+	require.That(t, st.Level == "high", st)
 	press(t, m, key(tea.KeyEscape))
-	if tb.footer.pinned {
-		t.Fatal("escape did not close the panel")
-	}
+	require.That(t, !tb.footer.pinned, "escape did not close the panel")
 	// A click elsewhere, the footer target included, closes the panel and
 	// does nothing else.
 	openPanel(t, m)
 	clickAt(t, m, m.lay.mainX+2, 1)
-	if tb.footer.pinned {
-		t.Fatal("outside click kept the panel")
-	}
+	require.That(t, !tb.footer.pinned, "outside click kept the panel")
 	openPanel(t, m)
 	clickAt(t, m, m.lay.mainX+r.x, r.y)
-	if tb.footer.pinned {
-		t.Fatal("footer target did not close the panel")
-	}
+	require.That(t, !tb.footer.pinned, "footer target did not close the panel")
 	noRequest(t, d)
 }
 
@@ -210,9 +195,7 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	f := req(t, d)
 	var p proto.FastSetParams
 	_ = json.Unmarshal(f.Params, &p)
-	if f.Method != proto.MethodFastSet || p.Level != "normal" {
-		t.Fatal(f.Method, p)
-	}
+	require.That(t, f.Method == proto.MethodFastSet && p.Level == "normal", f.Method, p)
 	noRequest(t, d) // nothing else: no session, no Pi
 	drain(t, m, event(m, proto.EventFastChanged, proto.FastState{Level: "ultrafast", Levels: levels}))
 	mustContain(t, m, "gpt-x(low x8)")
@@ -235,9 +218,7 @@ func TestPiFastmodeWithNativeCodexInCatalog(t *testing.T) {
 	press(t, m, key(tea.KeyRight, tea.ModAlt))
 	var p proto.FastSetParams
 	expect(t, d, proto.MethodFastSet, &p)
-	if p.Level != "ultrafast" {
-		t.Fatal(p)
-	}
+	require.That(t, p.Level == "ultrafast", p)
 	mustContain(t, m, "ultrafast x8")
 	noRequest(t, d)
 
@@ -337,9 +318,7 @@ func TestModelPanelReadOnly(t *testing.T) {
 	wantShape(t, m, m.lay.mainX+r.x, r.y, pointerText, "read-only footer model")
 	clickAt(t, m, m.lay.mainX+r.x, r.y)
 	press(t, m, key('l', tea.ModCtrl))
-	if m.cur.footer.pinned && m.footerVisible(m.cur) {
-		t.Fatal("panel shown on a read-only session")
-	}
+	require.That(t, !m.cur.footer.pinned || !m.footerVisible(m.cur), "panel shown on a read-only session")
 	noRequest(t, d)
 }
 

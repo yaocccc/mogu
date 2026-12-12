@@ -2,7 +2,9 @@ package tui
 
 import (
 	"encoding/json"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,14 +34,10 @@ func nextOf(t *testing.T, d *fakeDaemon, methods ...string) proto.Frame {
 	t.Helper()
 	for {
 		f := req(t, d)
-		for _, x := range methods {
-			if f.Method == x {
-				return f
-			}
+		if slices.Contains(methods, f.Method) {
+			return f
 		}
-		if strings.HasPrefix(f.Method, "session.") && f.Method != proto.MethodSessionCommands {
-			t.Fatalf("unexpected %s before %v", f.Method, methods)
-		}
+		require.Thatf(t, !strings.HasPrefix(f.Method, "session.") || f.Method == proto.MethodSessionCommands, "unexpected %s before %v", f.Method, methods)
 	}
 }
 
@@ -53,15 +51,11 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	// New session sends nothing: no Pi, no file.
 	press(t, m, key('n', tea.ModCtrl))
 	noRequest(t, d)
-	if m.sid() != "" || !m.cur.explicit || len(m.listedTabs()) != 1 {
-		t.Fatal("New session did not open a listed draft")
-	}
+	require.That(t, m.sid() == "" && m.cur.explicit && len(m.listedTabs()) == 1, "New session did not open a listed draft")
 	mustContain(t, m, "New session", "m1(medium)")
 	// Ctrl+N again reuses the empty draft.
 	press(t, m, key('n', tea.ModCtrl))
-	if len(m.tabs) != 1 {
-		t.Fatal("second New session added a tab")
-	}
+	require.That(t, len(m.tabs) == 1, "second New session added a tab")
 	// The model panel uses the preview and only stages choices.
 	press(t, m, key('l', tea.ModCtrl))
 	noRequest(t, d)
@@ -79,22 +73,16 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	// not create another session.
 	typeText(t, m, "hello")
 	first := m.update(key(tea.KeyEnter))
-	if m.cur.editor.Value() != "" || !m.cur.creating {
-		t.Fatal("editor not cleared at once")
-	}
+	require.That(t, m.cur.editor.Value() == "" && m.cur.creating, "editor not cleared at once")
 	mustContain(t, m, "hello")
 	typeText(t, m, "again")
 	press(t, m, key(tea.KeyEnter))
-	if m.toast.text != "The previous message is still being sent" {
-		t.Fatal("second send not refused")
-	}
+	require.That(t, m.toast.text == "The previous message is still being sent", "second send not refused")
 	drain(t, m, first)
 	var n proto.SessionNewParams
 	f := nextOf(t, d, proto.MethodSessionNew)
 	_ = json.Unmarshal(f.Params, &n)
-	if n.Cwd != "/project" || n.Provider != "p" || n.ModelID != "m2" || n.Thinking != "high" {
-		t.Fatal(n)
-	}
+	require.That(t, n.Cwd == "/project" && n.Provider == "p" && n.ModelID == "m2" && n.Thinking == "high", n)
 	if f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionPrompt); f.Method != proto.MethodSessionSubscribe {
 		t.Fatal("prompt before subscribe")
 	}
@@ -136,9 +124,7 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	var pp proto.ModelsPreviewParams
 	f := nextOf(t, d, proto.MethodModelsPreview, proto.MethodSessionModels)
 	_ = json.Unmarshal(f.Params, &pp)
-	if f.Method != proto.MethodModelsPreview || pp.File != "/sessions/a.jsonl" {
-		t.Fatal(f.Method, pp)
-	}
+	require.That(t, f.Method == proto.MethodModelsPreview && pp.File == "/sessions/a.jsonl", f.Method, pp)
 	press(t, m, key(tea.KeyEnter)) // m1 (the first) is staged
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	noRequest(t, d)
@@ -146,9 +132,7 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	// Slash completion offers built-ins only while Pi is not running.
 	tb.commands = []proto.Command{{Name: "ext-only"}}
 	typeText(t, m, "/ext")
-	if strings.Contains(screen(m), "/ext-only") {
-		t.Fatal("cold tab completes Pi commands")
-	}
+	require.That(t, !strings.Contains(screen(m), "/ext-only"), "cold tab completes Pi commands")
 	press(t, m, key('u', tea.ModCtrl))
 	m.update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	// The first send applies the staged settings, then prompts.
@@ -180,9 +164,7 @@ func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 		{Session: "s3", File: "/s/two.jsonl", Cwd: "/project", Phase: proto.PhaseLive, Status: proto.StatusIdle},
 		{Session: "s4", Cwd: "/elsewhere", Phase: proto.PhaseLive, Status: proto.StatusWorking, Title: "Other project"},
 	}}))
-	if len(m.tabs) != 1 {
-		t.Fatal("running sessions became tabs")
-	}
+	require.That(t, len(m.tabs) == 1, "running sessions became tabs")
 	rows := strings.Split(screen(m), "\n")
 	icon := func(name string) string {
 		for _, r := range rows {
@@ -196,7 +178,7 @@ func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 	if icon("One busy") != icon("Two idle") || !strings.HasSuffix(icon("Fresh run"), "?") {
 		t.Fatalf("unexpected working or waiting marker: %q %q", icon("One busy"), icon("Fresh run"))
 	}
-	if s := icon("Two idle"); strings.ContainsAny(s, "?•◆"+strings.Join(spinner, "")) {
+	if s := icon("Two idle"); strings.ContainsAny(s, "?•◆⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏") {
 		t.Fatalf("idle row has an icon: %q", s)
 	}
 	mustNotContain(t, m, "Other project")

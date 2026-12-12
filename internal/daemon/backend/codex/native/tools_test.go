@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendCodexNativeToolContent(t *testing.T) {
@@ -25,21 +26,15 @@ func TestMultiBackendCodexNativeToolContent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wire := `{"thread":{"id":"th","cwd":"/work","sessionId":"s","turns":[{"id":"t","status":"inProgress","items":[` + tc.row + `]}]}}`
 			h, e := DecodeRead(t.Context(), s, k, "/work", []byte(wire))
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			p, e := h.Project(driver.Span{})
-			if e != nil || len(p.Items) != 1 {
-				t.Fatal(e)
-			}
+			require.That(t, e == nil && len(p.Items) == 1, e)
 			v := p.Items[0]
 			if v.Role != "tool" || v.Text != tc.text || v.Running != tc.running || v.Error != tc.failed || p.History.Records[0].Text != "" {
 				t.Fatalf("wrong tool projection: %+v", v)
 			}
 			out, _ := json.Marshal(p)
-			if strings.Contains(string(out), "not-for-display") {
-				t.Fatal("returned hidden tool data")
-			}
+			require.That(t, !strings.Contains(string(out), "not-for-display"), "returned hidden tool data")
 		})
 	}
 }

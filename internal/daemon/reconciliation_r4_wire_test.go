@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func restartEdge(t *testing.T, e *edgeFixture) {
@@ -62,9 +63,7 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 	// Seed the exact old ledger while its daemon is offline. The ordinary accepted
 	// row has no terminal_unknown category until startup recovery.
 	db, err := sql.Open("sqlite", filepath.Join(e.cfg.StateDir, "sessions", "index.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, intent := range []string{"next", "steer"} {
 		id := "old-" + intent
 		if _, err = db.Exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,route,thinking,expected_version,stage,native_receipt,error_category,created,updated) SELECT ?,?,logical_id,request_digest,route,thinking,expected_version,'acknowledged',native_receipt,'terminal_unknown',created,updated FROM operations WHERE operation_id='ordinary'`, id, "submit:"+intent); err != nil {
@@ -88,9 +87,7 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 	e.submit(m.Session, e.pi, "new", "fresh", m.SelectionVersion, "accepted")
 	e.await(t, "new", "completed")
 	_, inputs := e.piCalls(t)
-	if !slices.Equal(inputs, []string{"warm", "/fixture-hold", "fresh"}) {
-		t.Fatal(inputs)
-	}
+	require.That(t, slices.Equal(inputs, []string{"warm", "/fixture-hold", "fresh"}), inputs)
 }
 
 func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
@@ -99,22 +96,16 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 	e.await(t, "wake", "completed")
 	pid, _ := e.piCalls(t)
 	gate := filepath.Join(e.root, "hold-controller-idle")
-	if err := os.WriteFile(gate, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	path := filepath.Join(e.root, "secondary", "sessions", "proj", "existing.jsonl")
 	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, method := range []string{proto.MethodSessionsRename, proto.MethodSessionsDelete} {
 		if e := e.w.wait(e.w.send(method, map[string]any{"logicalId": m.LogicalID, "name": "refused", "force": true}), nil); e == nil {
 			t.Fatal("ignored idle refusal", method)
 		}
 		after, err := os.ReadFile(path)
-		if err != nil || string(before) != string(after) || !alive(pid) {
-			t.Fatal("changed writer/history", method, err)
-		}
+		require.That(t, err == nil && string(before) == string(after) && alive(pid), "changed writer/history", method, err)
 	}
 	if _, err := os.Stat(filepath.Join(e.root, "controller-idle-probed")); err != nil {
 		t.Fatal("no native probe", err)
@@ -123,9 +114,7 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "renamed"}, nil)
-	if alive(pid) || e.w.snapshot(m.Session).Meta.Name != "renamed" {
-		t.Fatal("idle writer not released before rename")
-	}
+	require.That(t, !alive(pid) && e.w.snapshot(m.Session).Meta.Name == "renamed", "idle writer not released before rename")
 }
 
 func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
@@ -170,9 +159,7 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 				}
 			} else {
 				op := e.await(t, "old", "failed")
-				if op.Reason != "interrupted" {
-					t.Fatal(op)
-				}
+				require.That(t, op.Reason == "interrupted", op)
 			}
 			m = coldEdge(t, e, m.LogicalID)
 			e.submit(m.Session, e.pi, "new", "fresh", m.SelectionVersion, "accepted")
@@ -219,9 +206,7 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 				t.Fatal(m, op)
 			}
 			_, after := e.piCalls(t)
-			if !slices.Equal(after, inputs) || e.cxCount(t, "turn/start") != cx {
-				t.Fatal("replayed on reopen")
-			}
+			require.That(t, slices.Equal(after, inputs) && e.cxCount(t, "turn/start") == cx, "replayed on reopen")
 			e.submit(m.Session, r, "new", "fresh", v, "accepted")
 			e.await(t, "new", "completed")
 			_, after = e.piCalls(t)

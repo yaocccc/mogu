@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMixedDeltaTailAndTruncation(t *testing.T) {
@@ -26,23 +27,15 @@ func TestMixedDeltaTailAndTruncation(t *testing.T) {
 		msg := <-p.out
 		var f proto.Frame
 		var patch proto.Patch
-		if err := json.Unmarshal(msg.data, &f); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(f.Data, &patch); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(msg.data, &f))
+		require.NoError(t, json.Unmarshal(f.Data, &patch))
 		if step == 1 && (patch.Items == nil || patch.Items.Start != 1 || len(patch.Deltas) != 1 || patch.Deltas[0].Text != "A") {
 			t.Fatalf("mixed text/tail not incremental: %+v", patch)
 		}
-		if err := receiver.Apply(patch); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, receiver.Apply(patch))
 		want, _ := json.Marshal(h.snapshot)
 		got, _ := json.Marshal(receiver)
-		if string(got) != string(want) {
-			t.Fatalf("step %d reconstruction mismatch", step)
-		}
+		require.Thatf(t, string(got) == string(want), "step %d reconstruction mismatch", step)
 	}
 }
 func TestBackpressureDisconnectsOnlySlowReader(t *testing.T) {
@@ -55,7 +48,5 @@ func TestBackpressureDisconnectsOnlySlowReader(t *testing.T) {
 	for _, name := range []string{"first", "second"} {
 		s.broadcastLocked(event(name, struct{}{}))
 	}
-	if slow.ctx.Err() == nil || live.ctx.Err() != nil || len(live.out) != 2 {
-		t.Fatal("backpressure was dropped or applied globally")
-	}
+	require.That(t, slow.ctx.Err() != nil && live.ctx.Err() == nil && len(live.out) == 2, "backpressure was dropped or applied globally")
 }

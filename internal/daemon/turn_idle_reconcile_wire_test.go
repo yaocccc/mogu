@@ -14,6 +14,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // The child owns the same native writer lock as a second daemon process.
@@ -23,17 +24,11 @@ func TestCodexLeaseHolderProcess(t *testing.T) {
 		return
 	}
 	scope, err := native.NewScope(root, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	key, err := scope.Key(os.Getenv("MOGU_TEST_HELD_THREAD"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	lease, err := scope.Acquire(key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err = os.Stdout.Write([]byte("!")); err != nil {
 		t.Fatal(err)
 	}
@@ -49,13 +44,9 @@ func holdCodexLease(t *testing.T, root, id string) func() {
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCodexLeaseHolderProcess$")
 	cmd.Env = append(os.Environ(), "MOGU_TEST_HELD_CODEX_ROOT="+root, "MOGU_TEST_HELD_THREAD="+id)
 	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -76,26 +67,20 @@ func checkReconcileBlocked(t *testing.T, e edgeFixture, h string, v uint64) {
 	t.Helper()
 	p := proto.SubmitParams{Session: h, RouteID: e.cx, ExpectedSelectionVersion: &v, OperationID: "blocked", Intent: "next", Text: "blocked"}
 	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, p), nil)
-	if er == nil || er.Code != proto.CodeUnavailable || er.Reason != "reconciliation_required" {
-		t.Fatal(er)
-	}
+	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", er)
 }
 func ackAndWaitForWritable(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
 	var ack proto.OperationStatus
 	e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"}, &ack)
-	if ack.State != "acknowledged" {
-		t.Fatal(ack)
-	}
+	require.That(t, ack.State == "acknowledged", ack)
 	waitForAcknowledgedRelease(t, e, h)
 }
 func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
 	waitFor(t, 5*time.Second, "idle proof releases acknowledged submit", func() bool {
 		er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
-		if er != nil && er.Reason != "reconciliation_required" {
-			t.Fatal(er)
-		}
+		require.That(t, er == nil || er.Reason == "reconciliation_required", er)
 		return er == nil
 	})
 	if op := e.op("tail"); op.State != "acknowledged" {
@@ -128,9 +113,7 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 			e.submit(m.Session, e.cx, "tail", "before", m.SelectionVersion, want)
 			e.stop()
 			data, err := os.ReadFile(filepath.Join(e.cxHome, "fixture-threads", m.NativeID+".json"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var row struct{ Turns []struct{ Status string } }
 			if err = json.Unmarshal(data, &row); err != nil || len(row.Turns) != 2 || row.Turns[1].Status != "inProgress" {
 				t.Fatal("missing durable inProgress turn", row, err)
@@ -153,31 +136,21 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 			h := opened.Session.Session
 			op := e.op("tail")
 			if mode == "in_progress" {
-				if op.State != "failed" || op.Reason != "interrupted" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "failed" && op.Reason == "interrupted", op)
 			} else if release != nil {
-				if op.State != "acknowledged" || op.NativeReceipt != "" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "acknowledged" && op.NativeReceipt == "", op)
 				checkReconcileBlocked(t, e, h, m.SelectionVersion)
 				release()
 				waitForAcknowledgedRelease(t, e, h)
 			} else {
-				if op.State != "unknown" || op.NativeReceipt != "" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "unknown" && op.NativeReceipt == "", op)
 				checkReconcileBlocked(t, e, h, m.SelectionVersion)
 				ackAndWaitForWritable(t, e, h)
 			}
-			if e.cxCount(t, "turn/start") != 1 || e.cxCount(t, "thread/resume") != resumes {
-				t.Fatal("reconciliation opened a writer or dispatched")
-			}
+			require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "thread/resume") == resumes, "reconciliation opened a writer or dispatched")
 			e.submit(h, e.cx, "fresh", "after", m.SelectionVersion, "accepted")
 			e.await(t, "fresh", "completed")
-			if e.cxCount(t, "turn/start") != 2 {
-				t.Fatal("unexpected native dispatch count")
-			}
+			require.That(t, e.cxCount(t, "turn/start") == 2, "unexpected native dispatch count")
 		})
 	}
 }

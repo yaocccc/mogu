@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -33,9 +34,7 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	}
 	x.snapshot.Items = []view.Item{{ID: "native", Role: "user", Text: "hello"}}
 	x.settleEcho()
-	if x.echo != nil || len(x.items()) != 1 {
-		t.Fatal("duplicated user item")
-	}
+	require.That(t, x.echo == nil && len(x.items()) == 1, "duplicated user item")
 	if p := m.submitStep(x, "r", 1, "steer", "other", "other", nil).p.(proto.SubmitParams); p.Speed != "" {
 		t.Fatal("speed on steer")
 	}
@@ -55,18 +54,14 @@ func TestCodexAsyncUIAndStartupTitle(t *testing.T) {
 	x.session, x.logicalID, x.ready = "h", "opaque", true
 	m := &Model{cur: x, tabs: []*tab{x}, answered: map[string]bool{}, routes: true}
 	m.recent = []proto.SessionSummary{{LogicalID: x.logicalID, NativeID: "native"}}
-	if m.tabName(x) == "opaque" {
-		t.Fatal("exposed logical id")
-	}
+	require.That(t, m.tabName(x) != "opaque", "exposed logical id")
 	m.running = []proto.SessionInfo{{LogicalID: "opaque", Session: "h", Title: "real title"}}
 	if m.tabName(x) != "real title" {
 		t.Fatal(m.tabName(x))
 	}
 	x.snapshot.Meta.Dialogs = []proto.Dialog{{Method: "input", ID: "q", Title: askQuestionTitle, BindingEpoch: 1, Placeholder: `{"questions":[{"question":"Where?","options":["A","B"]}]}`}}
 	m.syncDialogs()
-	if !x.canAnswer() || x.ask.quest == nil || x.ask.quest.Questions[0].Options[1] != "B" {
-		t.Fatal("question not interactive")
-	}
+	require.That(t, x.canAnswer() && x.ask.quest != nil && x.ask.quest.Questions[0].Options[1] == "B", "question not interactive")
 }
 
 func TestCodexHandoffReason(t *testing.T) {
@@ -90,9 +85,7 @@ func TestCrossProjectTabTitles(t *testing.T) {
 	a.logicalID, b.logicalID = "one", "two"
 	m.cur = a
 	m.recent = []proto.SessionSummary{{LogicalID: "local", Name: "Current project"}}
-	if m.requestTabTitles() == nil {
-		t.Fatal("missing title request")
-	}
+	require.That(t, m.requestTabTitles() != nil, "missing title request")
 	r := request{version: 2, titleTabs: map[string]int{"one": a.id, "two": b.id}}
 	m.acceptTabTitles(r, []proto.SessionSummary{{LogicalID: "two", FirstMessage: "Second task"}, {LogicalID: "one", Name: "First task"}})
 	if m.tabName(a) != "First task" || m.tabName(b) != "Second task" || len(m.recent) != 1 {
@@ -100,9 +93,7 @@ func TestCrossProjectTabTitles(t *testing.T) {
 	}
 	m.historyVersion++
 	m.acceptTabTitles(r, []proto.SessionSummary{{LogicalID: "one", Name: "Stale"}})
-	if m.tabName(a) != "First task" {
-		t.Fatal("accepted stale name")
-	}
+	require.That(t, m.tabName(a) == "First task", "accepted stale name")
 }
 
 func TestImportedModelExactRoute(t *testing.T) {

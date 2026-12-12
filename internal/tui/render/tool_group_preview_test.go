@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -18,14 +19,10 @@ func TestToolGroupHasNoAutomaticPreviews(t *testing.T) {
 	opts := Options{Width: 100}
 	doc := Transcript(items, testTheme(), opts)
 	group := blockByID(t, doc, "tool-group:a")
-	if group.Expanded || group.End-group.Start != 1 {
-		t.Fatalf("expected a collapsed single-line header: %+v", group)
-	}
+	require.Thatf(t, !group.Expanded && group.End-group.Start == 1, "expected a collapsed single-line header: %+v", group)
 	plain := ansi.Strip(doc.FullText())
 	for _, want := range []string{"› 4 calls"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("missing %s: %s", want, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, want), "missing %s: %s", want, plain)
 	}
 	if strings.Contains(plain, "✓ first") || strings.Contains(plain, "✓ second") || strings.Contains(plain, "✓ third") || strings.Contains(plain, "⋯ fourth") || strings.Contains(plain, "……") || strings.Contains(plain, "hidden output") {
 		t.Fatal("preview exposed extra tools or results")
@@ -50,7 +47,5 @@ func TestToolGroupHasNoAutomaticPreviews(t *testing.T) {
 	items = append(items, view.Item{ID: "answer", Role: "assistant", Text: "Done."})
 	done := Transcript(items, testTheme(), opts)
 	group = blockByID(t, done, "tool-group:a")
-	if group.Expanded || group.End-group.Start != 1 {
-		t.Fatalf("completed group did not collapse: %+v", group)
-	}
+	require.Thatf(t, !group.Expanded && group.End-group.Start == 1, "completed group did not collapse: %+v", group)
 }

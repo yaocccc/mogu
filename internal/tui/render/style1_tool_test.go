@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -26,9 +27,7 @@ func TestStyle1ActivityResultCopyExcludesGutter(t *testing.T) {
 	for n, row := range doc.Range(0, doc.LineCount()) {
 		if plain := ansi.Strip(row); strings.Contains(plain, "│ OUT_A") || strings.Contains(plain, "└ OUT_A") {
 			span, ok := doc.Span(n)
-			if !ok || !span.Content || ansi.Strip(ansi.Cut(row, span.Start, span.End)) != "OUT_A" {
-				t.Fatalf("activity result includes decoration: %q %+v", row, span)
-			}
+			require.Thatf(t, ok && span.Content && ansi.Strip(ansi.Cut(row, span.Start, span.End)) == "OUT_A", "activity result includes decoration: %q %+v", row, span)
 			return
 		}
 	}
@@ -53,9 +52,7 @@ func TestStyle1ToolResultsUseGutter(t *testing.T) {
 				continue
 			}
 			result := rows[b.Start+1 : b.End]
-			if len(result) == 0 {
-				t.Fatalf("%d: %s has no result rows", width, b.ID)
-			}
+			require.Thatf(t, len(result) != 0, "%d: %s has no result rows", width, b.ID)
 			for n, row := range result {
 				inner := strings.TrimRight(strings.TrimSuffix(strings.TrimRight(row, " "), "│"), " ")
 				inner = strings.TrimLeft(strings.TrimPrefix(inner, "│ "), " ")
@@ -75,23 +72,17 @@ func TestStyle1ToolResultsUseGutter(t *testing.T) {
 				for _, row := range result {
 					found = found || strings.Contains(row, "│     OUT_B") || strings.Contains(row, "└     OUT_B")
 				}
-				if !found {
-					t.Fatalf("%d: output indentation lost:\n%s", width, plain)
-				}
+				require.Thatf(t, found, "%d: output indentation lost:\n%s", width, plain)
 			}
 		}
-		if !strings.Contains(plain, "CODE_OUT") {
-			t.Fatalf("%d: codemode output missing:\n%s", width, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, "CODE_OUT"), "%d: codemode output missing:\n%s", width, plain)
 		// Copying a result row skips the decorative gutter.
 		for y, row := range rows {
 			if !strings.Contains(row, "OUT_A") {
 				continue
 			}
 			span, ok := doc.Span(y)
-			if !ok || !span.Content {
-				t.Fatalf("no span for %q", row)
-			}
+			require.Thatf(t, ok && span.Content, "no span for %q", row)
 			if got := ansi.Strip(ansi.Cut(row, span.Start, span.End)); strings.ContainsAny(got, "│└") || !strings.Contains(got, "OUT_A") {
 				t.Fatalf("%d: copied %q from %q", width, got, row)
 			}
@@ -99,9 +90,7 @@ func TestStyle1ToolResultsUseGutter(t *testing.T) {
 	}
 	// The zero style is the legacy bordered layout, distinct from style1.
 	legacy := ansi.Strip(Transcript(style1Items(), styledTheme(""), opts).FullText())
-	if strings.Contains(legacy, "└ ") {
-		t.Fatalf("zero style changed:\n%s", legacy)
-	}
+	require.Thatf(t, !strings.Contains(legacy, "└ "), "zero style changed:\n%s", legacy)
 }
 
 func TestStyle1GutterMarkers(t *testing.T) {
@@ -110,15 +99,11 @@ func TestStyle1GutterMarkers(t *testing.T) {
 	end := paint("└ ", visualDim(theme))
 	// A single row ends immediately.
 	rows, spans := gutterFrame([]string{"only"}, 20, theme)
-	if len(rows) != 1 || rows[0] != end+"only" || spans[0].Start != 2 {
-		t.Fatalf("single row %q %+v", rows, spans)
-	}
+	require.Thatf(t, len(rows) == 1 && rows[0] == end+"only" && spans[0].Start == 2, "single row %q %+v", rows, spans)
 	// Soft-wrapped and blank rows keep │; only the last displayed row gets └.
 	rows, _ = gutterFrame([]string{strings.Repeat("x", 25), "", "tail"}, 12, theme)
 	want := []string{dim + strings.Repeat("x", 10), dim + strings.Repeat("x", 10), dim + "xxxxx", dim, end + "tail"}
-	if len(rows) != len(want) {
-		t.Fatalf("rows %q", rows)
-	}
+	require.Thatf(t, len(rows) == len(want), "rows %q", rows)
 	for i := range want {
 		if rows[i] != want[i] {
 			t.Fatalf("row %d %q want %q", i, rows[i], want[i])

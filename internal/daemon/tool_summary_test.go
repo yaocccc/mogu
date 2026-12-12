@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -19,9 +20,7 @@ func summaryRequest(t *testing.T, h *handle, p *peer, method string, params, res
 	if err := json.Unmarshal((<-p.out).data, &f); err != nil || f.Error != nil {
 		t.Fatalf("%s: %v %v", method, err, f.Error)
 	}
-	if err := json.Unmarshal(f.Result, result); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(f.Result, result))
 }
 
 func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
@@ -42,9 +41,7 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 	if snap.ItemBase != 0 || len(snap.Items) != len(items) || len(marshal(snap.Items)) > 2048 || bytes.Contains(marshal(snap.Items), []byte("hidden")) {
 		t.Fatal("window lost the conversation, leaked tool content, or exceeded its budget")
 	}
-	if snap.Items[0].Text != "question" || snap.Items[4].Text != "answer" {
-		t.Fatal("non-tool content changed")
-	}
+	require.That(t, snap.Items[0].Text == "question" && snap.Items[4].Text == "answer", "non-tool content changed")
 	for i, hint := range []string{"pwd", "src/main.go", "tasks: …"} {
 		v := snap.Items[i+1]
 		if !v.ToolSummary || v.DeferredBytes != 0 || v.ToolHint != hint || v.Arguments != nil || v.Details != nil || v.Images != nil || v.Thinking != "" {
@@ -59,36 +56,26 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 	}
 	var page proto.SessionHistoryPage
 	summaryRequest(t, &h, p, proto.MethodSessionHistory, proto.SessionHistoryParams{Before: 4, Revision: 10, MaxBytes: maxHistoryBytes}, &page)
-	if page.ItemBase != 0 || !bytes.Equal(marshal(page.Items), marshal(snap.Items[:4])) {
-		t.Fatal("history did not use the subscription projection")
-	}
+	require.That(t, page.ItemBase == 0 && bytes.Equal(marshal(page.Items), marshal(snap.Items[:4])), "history did not use the subscription projection")
 	for i := 1; i <= 3; i++ {
 		var got []byte
 		for {
 			var chunk proto.SessionItemChunk
 			summaryRequest(t, &h, p, proto.MethodSessionItemChunk, proto.SessionItemChunkParams{Index: i, Offset: len(got), Revision: 10}, &chunk)
-			if chunk.Revision != 10 || chunk.Next <= len(got) || chunk.Next != len(got)+len(chunk.Data) {
-				t.Fatal("invalid chunk")
-			}
+			require.That(t, chunk.Revision == 10 && chunk.Next > len(got) && chunk.Next == len(got)+len(chunk.Data), "invalid chunk")
 			got = append(got, chunk.Data...)
 			if chunk.Done {
 				break
 			}
 		}
-		if !bytes.Equal(got, marshal(items[i])) {
-			t.Fatalf("chunked original lost fields for item %d", i)
-		}
+		require.Thatf(t, bytes.Equal(got, marshal(items[i])), "chunked original lost fields for item %d", i)
 	}
 	var old proto.Snapshot
 	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, proto.SessionRef{MaxBytes: 2048}, &old)
-	if len(old.Items) < 2 || old.Items[len(old.Items)-2].DeferredBytes == 0 {
-		t.Fatal("old window no longer receives oversized markers")
-	}
+	require.That(t, len(old.Items) >= 2 && old.Items[len(old.Items)-2].DeferredBytes != 0, "old window no longer receives oversized markers")
 	var full proto.Snapshot
 	summaryRequest(t, &h, p, proto.MethodSessionSubscribe, proto.SessionRef{LazyToolDetails: true}, &full)
-	if !bytes.Equal(marshal(full.Items), marshal(items)) {
-		t.Fatal("non-window subscription changed")
-	}
+	require.That(t, bytes.Equal(marshal(full.Items), marshal(items)), "non-window subscription changed")
 }
 
 func TestLazyToolSummaryMinimumBudget(t *testing.T) {
@@ -101,9 +88,7 @@ func TestLazyToolSummaryMinimumBudget(t *testing.T) {
 		}
 	}
 	hint := toolHint(marshal(map[string]string{"command": strings.Repeat("界", 10000)}))
-	if !utf8.ValidString(hint) || !strings.HasPrefix(hint, "界") || !strings.HasSuffix(hint, "…") {
-		t.Fatal("expected a bounded command prefix")
-	}
+	require.That(t, utf8.ValidString(hint) && strings.HasPrefix(hint, "界") && strings.HasSuffix(hint, "…"), "expected a bounded command prefix")
 }
 
 func TestLazyToolLiveMixedSubscribers(t *testing.T) {
@@ -119,9 +104,7 @@ func TestLazyToolLiveMixedSubscribers(t *testing.T) {
 			p.routes.Store(enabled)
 			var snap proto.Snapshot
 			summaryRequest(t, &h, p, proto.MethodSessionSubscribe, opts, &snap)
-			if !bytes.Equal(marshal(snap.Items[0]), marshal(tool)) {
-				t.Fatal("running tool summarized")
-			}
+			require.That(t, bytes.Equal(marshal(snap.Items[0]), marshal(tool)), "running tool summarized")
 			clients[p] = &snap
 		}
 	}
@@ -133,9 +116,7 @@ func TestLazyToolLiveMixedSubscribers(t *testing.T) {
 		h.emitPatch(patch)
 		for p, snap := range clients {
 			got := receiveWindowPatch(t, p)
-			if !proto.ApplyPatch(snap, got) || (len(snap.Meta.Dialogs) != 0) != p.nativeDialogsEnabled() {
-				t.Fatal("unusable patch or mixed dialog visibility")
-			}
+			require.That(t, proto.ApplyPatch(snap, got) && (len(snap.Meta.Dialogs) != 0) == p.nativeDialogsEnabled(), "unusable patch or mixed dialog visibility")
 			v := snap.Items[0]
 			if w := h.subs[p]; w != nil && w.lazyToolDetails && !tool.Running {
 				if len(got.Deltas) != 0 || !v.ToolSummary || v.DeferredBytes != 0 || v.ToolHint != "ls" || v.Details != nil || strings.Contains(v.Text, "secret") {

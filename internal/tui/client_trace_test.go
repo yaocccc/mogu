@@ -9,14 +9,13 @@ import (
 
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestMultiBackendTUIClientTrace(t *testing.T) {
 	b, err := os.ReadFile("../../tests/multi-backend/trace/mixed.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, loss := range []bool{false, true} {
 		name := "continuous"
 		if loss {
@@ -27,9 +26,7 @@ func TestMultiBackendTUIClientTrace(t *testing.T) {
 				Initial, Final proto.Snapshot
 				Patches        []proto.Patch
 			}
-			if err := json.Unmarshal(b, &tr); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(b, &tr))
 			m, d := modelFixture(t)
 			m.routes, m.logical = true, true
 			tb := m.cur
@@ -52,9 +49,7 @@ func TestMultiBackendTUIClientTrace(t *testing.T) {
 				t.Helper()
 				for _, v := range tb.doc.Blocks {
 					if v.ID == first {
-						if v.End <= tb.offset || v.Start >= tb.offset+m.lay.bodyHeight {
-							t.Fatal("reading anchor is outside viewport")
-						}
+						require.That(t, v.End > tb.offset && v.Start < tb.offset+m.lay.bodyHeight, "reading anchor is outside viewport")
 						return v.Start - tb.offset
 					}
 				}
@@ -63,9 +58,7 @@ func TestMultiBackendTUIClientTrace(t *testing.T) {
 			}
 			before := anchor()
 			offset := tb.offset
-			if tb.follow || offset == 0 {
-				t.Fatalf("not reading above bottom: offset=%d", offset)
-			}
+			require.Thatf(t, !tb.follow && offset != 0, "not reading above bottom: offset=%d", offset)
 			gap := len(tr.Patches) / 2
 			var repairs atomic.Int32
 			d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) {
@@ -78,14 +71,10 @@ func TestMultiBackendTUIClientTrace(t *testing.T) {
 				}
 				cmd := event(m, proto.EventSessionPatch, p)
 				if loss && i > gap {
-					if cmd == nil || i != gap+1 {
-						t.Fatal("missing or late gap recovery")
-					}
+					require.That(t, cmd != nil && i == gap+1, "missing or late gap recovery")
 					// Deliver the remaining events before the subscription reply.
 					for _, late := range tr.Patches[i+1:] {
-						if event(m, proto.EventSessionPatch, late) != nil {
-							t.Fatal("extra resubscribe while pending")
-						}
+						require.That(t, event(m, proto.EventSessionPatch, late) == nil, "extra resubscribe while pending")
 					}
 					drain(t, m, cmd)
 					expect(t, d, proto.MethodSessionSubscribe, nil)
@@ -105,9 +94,7 @@ func TestMultiBackendTUIClientTrace(t *testing.T) {
 			if repairs.Load() != wantRepairs || tb != m.cur || tb.logicalID != tr.Final.Meta.LogicalID || tb.editor.Value() != draft || !slices.Equal(tb.images, images) || tb.follow || tb.offset != offset || anchor() != before || slices.ContainsFunc(tb.commands, func(c proto.Command) bool { return c.Name == "expired" }) {
 				t.Fatalf("lost client state: resync=%d offset=%d/%d row=%d/%d", repairs.Load(), tb.offset, offset, anchor(), before)
 			}
-			if string(raw(tb.snapshot)) != string(raw(tr.Final)) {
-				t.Fatal("TUI differs from the independent wire snapshot")
-			}
+			require.That(t, string(raw(tb.snapshot)) == string(raw(tr.Final)), "TUI differs from the independent wire snapshot")
 		})
 	}
 }

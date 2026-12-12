@@ -21,28 +21,23 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"golang.org/x/sys/unix"
 )
 
 func crashFile(t *testing.T, path string, data []byte, mode os.FileMode) {
 	t.Helper()
-	if err := os.WriteFile(path, data, mode); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, data, mode))
 }
 func preflightCrash(t *testing.T) {
 	t.Helper()
 	fd, err := unix.PidfdOpen(os.Getpid(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer unix.Close(fd)
 	if err = unix.PidfdSendSignal(fd, 0, nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if !sameFile("/proc/self/exe", "/proc/self/exe") {
-		t.Fatal("missing procfs")
-	}
+	require.That(t, sameFile("/proc/self/exe", "/proc/self/exe"), "missing procfs")
 }
 func sameFile(a, b string) bool {
 	x, e := os.Stat(a)
@@ -68,18 +63,12 @@ func TestCrashMatrixDaemon(t *testing.T) {
 		t.Fatal("not an owned crash fixture")
 	}
 	real, e := filepath.EvalSymlinks(root)
-	if e != nil || real != root {
-		t.Fatal("unsafe root")
-	}
+	require.That(t, e == nil && real == root, "unsafe root")
 	st, e := os.Stat(root)
-	if e != nil || st.Mode().Perm() != 0700 || int(st.Sys().(*syscall.Stat_t).Uid) != os.Getuid() {
-		t.Fatal("unsafe fixture ownership")
-	}
+	require.That(t, e == nil && st.Mode().Perm() == 0700 && int(st.Sys().(*syscall.Stat_t).Uid) == os.Getuid(), "unsafe fixture ownership")
 	// Pin self, not a PID obtained from a daemon.json, process list or journal.
 	fd, e := unix.PidfdOpen(os.Getpid(), 0)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	defer unix.Close(fd)
 	if e = unix.PidfdSendSignal(fd, 0, nil, 0); e != nil {
 		t.Fatal(e)
@@ -92,17 +81,11 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	src.Seed("stable", root, records[len(records)-1].ID, records)
 	bin := filepath.Join(root, "pi")
 	pd, e := pi.New(pi.Config{Bin: bin, AgentDir: agent})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	reg, e := driver.NewRegistry(driver.Instance{ID: "source", Kind: "fake", Health: driver.Ready, Driver: src}, driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: pd})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	s, e := daemon.New(daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: state, Pi: bin, Backends: reg, NoPlanUsage: true})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	point := os.Getenv("CRASH_POINT")
 	daemon.InstallCrashBarrier(s, func(p string) {
 		if point == p {
@@ -118,9 +101,7 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	switch command {
 	case "crash\n":
 		marker, e := os.ReadFile(filepath.Join(root, "reached"))
-		if e != nil || string(marker) != point || !sameOwner() {
-			t.Fatal("refusing unverified crash")
-		}
+		require.That(t, e == nil && string(marker) == point && sameOwner(), "refusing unverified crash")
 		if e = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); e != nil {
 			t.Fatal(e)
 		}
@@ -145,23 +126,17 @@ type crashProcess struct {
 func startCrashProcess(t *testing.T, root, point string) (*crashProcess, *wire) {
 	t.Helper()
 	bin, e := os.Executable()
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	cmd := exec.Command(bin, "-test.run=^TestCrashMatrixDaemon$")
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root + "/home", "XDG_CONFIG_HOME=" + root + "/home/config", "XDG_DATA_HOME=" + root + "/home/data", "XDG_CACHE_HOME=" + root + "/home/cache", "XDG_STATE_HOME=" + root + "/home/state", "XDG_RUNTIME_DIR=" + root + "/run", "MOGU_TEST_DIR=" + root, "PI_CODING_AGENT_DIR=" + root + "/agent", "MOGU_STATE_DIR=" + root + "/state", "CODEX_HOME=" + root + "/codex", "TMPDIR=" + root + "/tmp", "CRASH_MATRIX_HELPER=1", "CRASH_POINT=" + point, fmt.Sprintf("CRASH_PARENT=%d", os.Getpid()), "GORACE=atexit_sleep_ms=0"}
 	p := &crashProcess{done: make(chan struct{}), log: filepath.Join(root, "daemon-"+point+".log")}
 	log, e := os.OpenFile(p.log, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	defer log.Close()
 	cmd.Stdout, cmd.Stderr = log, log
 	p.pipe, e = cmd.StdinPipe()
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	if e = cmd.Start(); e != nil {
 		t.Fatal(e)
 	}

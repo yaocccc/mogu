@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -16,15 +17,11 @@ func TestResultTablesAndNarrowFallback(t *testing.T) {
 		for _, width := range []int{1, 5, 12, 20, 80} {
 			rendered := visualText(item, width)
 			for _, line := range strings.Split(rendered, "\n") {
-				if ansi.StringWidth(line) > width {
-					t.Fatalf("%s width %d: %q", name, width, line)
-				}
+				require.Thatf(t, ansi.StringWidth(line) <= width, "%s width %d: %q", name, width, line)
 			}
 		}
 		narrow := ansi.Strip(visualText(item, 12))
-		if strings.Contains(narrow, "─┼─") {
-			t.Fatalf("table did not fall back: %s", narrow)
-		}
+		require.Thatf(t, !strings.Contains(narrow, "─┼─"), "table did not fall back: %s", narrow)
 		mustContainVisual(t, strings.Join(strings.Fields(narrow), ""), "Paris", "東京")
 	}
 }
@@ -37,15 +34,11 @@ func TestResultTableLosslessFallbacks(t *testing.T) {
 		`[{"data":"SECRET","mimeType":"image/png"},{"data":"SECRET","mimeType":"image/png"}]`,
 	} {
 		text := ansi.Strip(visualText(visualItem("mcp.any", nil, nil, payload), 100))
-		if strings.Contains(text, "─┼─") || strings.Contains(text, "SECRET") {
-			t.Fatalf("unsafe table: %s", text)
-		}
+		require.Thatf(t, !strings.Contains(text, "─┼─") && !strings.Contains(text, "SECRET"), "unsafe table: %s", text)
 	}
 	item := visualItem("mcp.any", nil, nil, `[{"name":"\u001b]52;c;SECRET\u0007safe","ok":true},{"name":"normal","ok":false}]`)
 	text := visualText(item, 100)
-	if strings.Contains(text, "\x1b]52") {
-		t.Fatal("untrusted terminal control retained")
-	}
+	require.That(t, !strings.Contains(text, "\x1b]52"), "untrusted terminal control retained")
 	malformed := visualItem("unknown", nil, nil, `{"unfinished":`)
 	mustContainVisual(t, visualText(malformed, 80), `{"unfinished":`)
 }
@@ -64,9 +57,7 @@ func TestUsefulResultSynopsis(t *testing.T) {
 	}
 	for _, tc := range cases {
 		preview := toolPreview(tc.item)
-		if !strings.Contains(preview, tc.want) || strings.Contains(preview, "SECRET") {
-			t.Fatalf("preview %q, want %q", preview, tc.want)
-		}
+		require.Thatf(t, strings.Contains(preview, tc.want) && !strings.Contains(preview, "SECRET"), "preview %q, want %q", preview, tc.want)
 	}
 	failed := visualItem("edit", map[string]any{"path": "x.go", "oldText": "a", "newText": "b"}, nil, `{"error":"denied","status":"failed"}`)
 	failed.Error = true

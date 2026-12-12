@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestWordPartsRetainGraphemeSpans(t *testing.T) {
@@ -18,18 +20,12 @@ func TestWordPartsRetainGraphemeSpans(t *testing.T) {
 		for _, part := range parts {
 			reconstructed.WriteString(part.text)
 		}
-		if reconstructed.String() != text {
-			t.Fatal("word parts changed original grapheme bytes")
-		}
+		require.That(t, reconstructed.String() == text, "word parts changed original grapheme bytes")
 	}
 	long := strings.Repeat("x", 65536)
 	parts := piWordParts(long)
-	if len(parts) != 1 || parts[0].text != long || parts[0].kind != 1 {
-		t.Fatal("long word was split or changed")
-	}
-	if piWordBoundary(long, len(long), true) != 0 || piWordBoundary(long, 0, false) != len(long) {
-		t.Fatal("long word boundaries changed")
-	}
+	require.That(t, len(parts) == 1 && parts[0].text == long && parts[0].kind == 1, "long word was split or changed")
+	require.That(t, piWordBoundary(long, len(long), true) == 0 && piWordBoundary(long, 0, false) == len(long), "long word boundaries changed")
 }
 
 func BenchmarkWordBoundary(b *testing.B) {

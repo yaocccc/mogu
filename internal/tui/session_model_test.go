@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -24,9 +25,7 @@ func startupSessionModel(t *testing.T) (*Model, request) {
 		SelectedRoute: "cx", ActiveRoute: "cx", SelectedThinking: "high"}
 	m.acceptLive([]proto.SessionInfo{info})
 	x := m.cur
-	if x.session != info.Session || !x.subscribing {
-		t.Fatal("first live session not focused")
-	}
+	require.That(t, x.session == info.Session && x.subscribing, "first live session not focused")
 	if got := ansi.Strip(m.inputFooter(x, 100, 20)); strings.Contains(got, "选择模型") {
 		t.Fatal(got)
 	}
@@ -44,9 +43,7 @@ func startupSessionModel(t *testing.T) (*Model, request) {
 func TestStartupSessionModel(t *testing.T) {
 	m, r := startupSessionModel(t)
 	x := m.cur
-	if m.activate(x) != nil {
-		t.Fatal("duplicate lookup while loading")
-	}
+	require.That(t, m.activate(x) == nil, "duplicate lookup while loading")
 	rows := append(routeRowsFixture(), proto.ModelRoute{RouteID: "cx", Model: "gpt-6.3-astra", Provider: "codex", Available: true})
 	m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: rows})}})
 	if got := ansi.Strip(m.inputFooter(x, 100, 20)); !strings.Contains(got, "gpt-6.3-astra(high)") || x.footer.pinned {
@@ -67,9 +64,7 @@ func TestStartupSessionModelRebind(t *testing.T) {
 		t.Fatal("missing lookup after handoff")
 	}
 	m.receive(client.Message{Tag: old, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: routeRowsFixture()})}})
-	if !x.footer.loading || x.footer.modelsFor != "" {
-		t.Fatal("stale binding replaced the new lookup")
-	}
+	require.That(t, x.footer.loading && x.footer.modelsFor == "", "stale binding replaced the new lookup")
 }
 
 func TestStartupSessionModelPreviewFallback(t *testing.T) {
@@ -99,14 +94,10 @@ func TestStartupSessionModelSelectionChanged(t *testing.T) {
 	next := old
 	next.version, next.model = x.footer.version, meta.SelectedRoute
 	m.receive(client.Message{Tag: next, Frame: proto.Frame{Error: &proto.Error{Code: proto.CodeUnavailable}}})
-	if !x.footer.previewing || x.footer.loading {
-		t.Fatal("failed lookup did not fall back to project preview")
-	}
+	require.That(t, x.footer.previewing && !x.footer.loading, "failed lookup did not fall back to project preview")
 	pv := proto.ModelsPreviewResult{DefaultRoute: "A", Routes: routeRowsFixture()}
 	r := request{method: proto.MethodModelsPreview, tab: x.id, epoch: x.epoch, cwd: x.cwd, action: actFooter}
-	if m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(pv)}}) != nil || x.footer.previewing {
-		t.Fatal("missing route caused repeated requests")
-	}
+	require.That(t, m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(pv)}}) == nil && !x.footer.previewing, "missing route caused repeated requests")
 	if got := ansi.Strip(m.inputFooter(x, 100, 20)); !strings.Contains(got, "模型未知") {
 		t.Fatal(got)
 	}
@@ -141,8 +132,6 @@ func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
 	noRequest(t, d)
 	drain(t, m, m.activate(m.byHandle(other.Session)))
 	expect(t, d, proto.MethodSessionModels, &ref)
-	if ref.Session != other.Session {
-		t.Fatal("did not load the newly focused tab", ref)
-	}
+	require.That(t, ref.Session == other.Session, "did not load the newly focused tab", ref)
 	noRequest(t, d)
 }

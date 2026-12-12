@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/quota"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func goodQuotaCache(t *testing.T, c *Client) string {
@@ -17,9 +20,7 @@ func goodQuotaCache(t *testing.T, c *Client) string {
 		t.Fatal(err)
 	}
 	record, _, err := c.credentials(c.now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return c.quotaCachePath(record)
 }
 
@@ -30,14 +31,10 @@ func TestQuotaCacheStartupAndIsolation(t *testing.T) {
 		t.Fatalf("cache directory: %q, want %q", got, want)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || strings.Contains(string(data)+filepath.Base(path), "FAKE-") {
-		t.Fatalf("cache missing or contains credential material: %v", err)
-	}
+	require.Thatf(t, err == nil && !strings.Contains(string(data)+filepath.Base(path), "FAKE-"), "cache missing or contains credential material: %v", err)
 	for _, p := range []string{path, filepath.Dir(path)} {
 		info, err := os.Stat(p)
-		if err != nil || !privateQuotaMode(info.Mode()) {
-			t.Fatalf("cache is not private: %v", err)
-		}
+		require.Thatf(t, err == nil && quota.PrivateMode(info.Mode()), "cache is not private: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(os.Getenv("HOME"), ".pi")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cache written under HOME: %v", err)
@@ -45,12 +42,8 @@ func TestQuotaCacheStartupAndIsolation(t *testing.T) {
 	// pi-goui's cache of the same login is not read: another cache root sees
 	// nothing, and a client without a cache root has no disk cache.
 	legacy := filepath.Join(os.Getenv("HOME"), ".pi", "cache", "pi-goui", "quota-v1")
-	if err := os.MkdirAll(legacy, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacy, filepath.Base(path)), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(legacy, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(legacy, filepath.Base(path)), data, 0600))
 	for _, root := range []string{filepath.Join(t.TempDir(), "cache"), ""} {
 		fresh := New(c.agentDir, root)
 		fresh.now = c.now
@@ -88,9 +81,7 @@ func TestQuotaCacheStartupAndIsolation(t *testing.T) {
 	if _, ok := warm.LoadCached(official); ok {
 		t.Fatal("data shared across accounts")
 	}
-	if err := os.Remove(filepath.Join(warm.agentDir, "auth.json")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(filepath.Join(warm.agentDir, "auth.json")))
 	if _, ok := warm.LoadCached(official); ok {
 		t.Fatal("quota remained available after logout")
 	}
@@ -165,9 +156,7 @@ func TestQuotaCacheRejectsBadOrDisabledData(t *testing.T) {
 			}
 		})
 	}
-	if err := os.WriteFile(path, []byte("broken json"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("broken json"), 0600))
 	if _, ok := c.LoadCached(official); ok {
 		t.Fatal("corrupt cache accepted")
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -108,12 +109,8 @@ func clickDrain(t *testing.T, m *Model, x, y int) {
 func pollPage(t *testing.T, m *Model) {
 	t.Helper()
 	w := m.inspector.worker
-	if w == nil {
-		t.Fatal("no Worker page")
-	}
-	if m.ensureWorkerPoll() == nil {
-		t.Fatal("no poll scheduled")
-	}
+	require.That(t, w != nil, "no Worker page")
+	require.That(t, m.ensureWorkerPoll() != nil, "no poll scheduled")
 	drain(t, m, m.update(workerPollMsg{w.gen}))
 }
 
@@ -124,9 +121,7 @@ func TestHistoryAssistantUsesOnlySource(t *testing.T) {
 	tb.dirty = true
 	screen(m)
 	text := ansi.Strip(tb.doc.FullText())
-	if !strings.Contains(text, "cx") || !strings.Contains(text, "OLD_ANSWER") || strings.Contains(text, "WRONG_CURRENT_MODEL") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.Contains(text, "cx") && strings.Contains(text, "OLD_ANSWER") && !strings.Contains(text, "WRONG_CURRENT_MODEL"), text)
 }
 
 func TestWorkerPageBindingFence(t *testing.T) {
@@ -141,17 +136,13 @@ func TestWorkerPageBindingFence(t *testing.T) {
 		}
 		var p proto.WorkerTranscriptParams
 		expect(t, d, proto.MethodSessionWorkerTranscript, &p)
-		if p.BindingEpoch == nil || *p.BindingEpoch != 7 {
-			t.Fatalf("poll epoch: %+v", p)
-		}
+		require.Thatf(t, p.BindingEpoch != nil && *p.BindingEpoch == 7, "poll epoch: %+v", p)
 	}
 	w := m.inspector.worker
 	w.pending = true
 	tb.epoch++
 	m.workerReady(request{version: w.gen, session: w.session}, proto.WorkerTranscript{Revision: 99})
-	if !w.halted || w.revision == 99 || m.requestWorker(w) != nil {
-		t.Fatal("late reply or poll crossed binding")
-	}
+	require.That(t, w.halted && w.revision != 99 && m.requestWorker(w) == nil, "late reply or poll crossed binding")
 	noRequest(t, d)
 }
 
@@ -161,15 +152,11 @@ func TestWorkerPageLiveFollowAndBack(t *testing.T) {
 	tb.editor.SetValue("main draft")
 	mainOffset := tb.offset
 	x, y := taskRowCell(t, m)
-	if m.pointerShapeAt(x, y) != pointerHand {
-		t.Fatal("task row is not a pointer target")
-	}
+	require.That(t, m.pointerShapeAt(x, y) == pointerHand, "task row is not a pointer target")
 	clickDrain(t, m, x, y)
 	var p proto.WorkerTranscriptParams
 	expect(t, d, proto.MethodSessionWorkerTranscript, &p)
-	if p.Session != "a" || p.ToolID != "call-w" || p.Task == nil || *p.Task != 0 || p.Revision != 0 || p.ID != "" {
-		t.Fatalf("params %+v", p)
-	}
+	require.Thatf(t, p.Session == "a" && p.ToolID == "call-w" && p.Task != nil && *p.Task == 0 && p.Revision == 0 && p.ID == "", "params %+v", p)
 	mustContain(t, m, "只读 · Port cards", "CHILD_PROMPT", "CHILD_REPLY_0", "实时 · 只读 · fixture-worker")
 	mustNotContain(t, m, "简要详情")
 
@@ -177,9 +164,7 @@ func TestWorkerPageLiveFollowAndBack(t *testing.T) {
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 2, Items: childItems(30), Model: "test/fixture-worker", Busy: true}))
 	pollPage(t, m)
 	expect(t, d, proto.MethodSessionWorkerTranscript, &p)
-	if p.Revision != 1 {
-		t.Fatalf("revision %d", p.Revision)
-	}
+	require.Thatf(t, p.Revision == 1, "revision %d", p.Revision)
 	// It follows the end while live.
 	mustContain(t, m, "CHILD_REPLY_29")
 	// Scrolling up stops following; new records do not pull it down.
@@ -206,9 +191,7 @@ func TestWorkerPageLiveFollowAndBack(t *testing.T) {
 	}
 	mustContain(t, m, "MAIN_PROMPT")
 	// A closed page stops polling and drops its late reply.
-	if m.ensureWorkerPoll() != nil {
-		t.Fatal("closed page still polls")
-	}
+	require.That(t, m.ensureWorkerPoll() == nil, "closed page still polls")
 }
 
 func TestWorkerPageEndedStopsAndDropsLateReplies(t *testing.T) {
@@ -223,9 +206,7 @@ func TestWorkerPageEndedStopsAndDropsLateReplies(t *testing.T) {
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 5, Items: childItems(2), Busy: false, Ended: true, Status: "completed"}))
 	clickDrain(t, m, x, y)
 	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
-	if m.inspector.worker == first {
-		t.Fatal("page not replaced")
-	}
+	require.That(t, m.inspector.worker != first, "page not replaced")
 	stale := client.Message{Frame: proto.Frame{Result: raw(proto.WorkerTranscript{ID: "rec", Revision: 9, Items: []view.Item{{ID: "x", Role: "assistant", Text: "STALE"}}})},
 		Tag: request{method: proto.MethodSessionWorkerTranscript, session: "a", tab: m.cur.id, action: actWorker, version: first.gen}}
 	drain(t, m, m.receive(stale))
@@ -233,9 +214,7 @@ func TestWorkerPageEndedStopsAndDropsLateReplies(t *testing.T) {
 	mustContain(t, m, "CHILD_REPLY_1", "只读 · completed")
 	mustNotContain(t, m, "实时")
 	// Ended: no more reads.
-	if m.ensureWorkerPoll() != nil {
-		t.Fatal("ended page still polls")
-	}
+	require.That(t, m.ensureWorkerPoll() == nil, "ended page still polls")
 	drain(t, m, m.update(workerPollMsg{m.inspector.worker.gen}))
 	noRequest(t, d)
 }
@@ -269,13 +248,9 @@ func TestWorkerPageFallbackReasons(t *testing.T) {
 			mustContain(t, m, "简要详情 · Port cards", c.zh, "Cards ported")
 			m.setLanguage(i18n.English)
 			mustContain(t, m, "Brief details · Port cards", c.en)
-			if m.ensureWorkerPoll() != nil {
-				t.Fatal("fallback still polls")
-			}
+			require.That(t, m.ensureWorkerPoll() == nil, "fallback still polls")
 			// A not_found for the recording never drops the session.
-			if m.byHandle("a") != tb || !m.inspectorOpen() {
-				t.Fatal("tab or page lost")
-			}
+			require.That(t, m.byHandle("a") == tb && m.inspectorOpen(), "tab or page lost")
 		})
 	}
 }
@@ -302,9 +277,7 @@ func TestWorkerPageIncompleteAndOmitted(t *testing.T) {
 	pollPage(t, m2)
 	expect(t, d2, proto.MethodSessionWorkerTranscript, nil)
 	mustContain(t, m2, "CHILD_REPLY_0", "会话记录读取失败 · 保留已读取内容")
-	if m2.ensureWorkerPoll() != nil {
-		t.Fatal("failed page still polls")
-	}
+	require.That(t, m2.ensureWorkerPoll() == nil, "failed page still polls")
 }
 
 // Ctrl+O and Ctrl+T act on the recording under the pointer; a tool card in
@@ -342,23 +315,17 @@ func TestWorkerPageTogglesAndNested(t *testing.T) {
 		t.Fatalf("no button in the recording\n%s", screen(m))
 	}
 	move(m, target.x, target.y)
-	if m.pointerShapeAt(target.x, target.y) != pointerHand || !strings.Contains(screen(m), m.toolInspectButton()) {
-		t.Fatal("pane button not shown")
-	}
+	require.That(t, m.pointerShapeAt(target.x, target.y) == pointerHand && strings.Contains(screen(m), m.toolInspectButton()), "pane button not shown")
 	clickCell(m, target.x, target.y)
 	mustContain(t, m, "← 返回 · ", "/tmp/child.go")
-	if m.pointerShapeAt(left+m.inspectorInset(), 1) != pointerHand {
-		t.Fatal("back label is not a target")
-	}
+	require.That(t, m.pointerShapeAt(left+m.inspectorInset(), 1) == pointerHand, "back label is not a target")
 	press(t, m, key(tea.KeyEscape))
 	mustContain(t, m, "只读 · Port cards")
 	clickCell(m, target.x, target.y)
 	clickCell(m, left+m.inspectorInset(), 1)
 	mustContain(t, m, "只读 · Port cards")
 	press(t, m, key(tea.KeyEscape))
-	if m.inspectorOpen() {
-		t.Fatal("still open")
-	}
+	require.That(t, !m.inspectorOpen(), "still open")
 }
 
 // Below 60 columns the recording fills the screen and typing never reaches
@@ -370,9 +337,7 @@ func TestWorkerPageFullscreenNeverSends(t *testing.T) {
 	clickDrain(t, m, x, y)
 	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
 	m.update(tea.WindowSizeMsg{Width: 50, Height: 24})
-	if !m.inspectorFullscreen() {
-		t.Fatal("not full screen")
-	}
+	require.That(t, m.inspectorFullscreen(), "not full screen")
 	mustContain(t, m, "CHILD_PROMPT")
 	typeText(t, m, "hi")
 	press(t, m, key(tea.KeyEnter))

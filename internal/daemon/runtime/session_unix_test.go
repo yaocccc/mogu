@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func sessionFixture(t *testing.T) (string, string) {
@@ -21,9 +23,7 @@ func sessionFixture(t *testing.T) (string, string) {
 	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()
 	agent := filepath.Join(root, "agent")
-	if err := os.Mkdir(agent, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(agent, 0700))
 	return agent, filepath.Join(root, "session.jsonl")
 }
 func expectSessionBusy(t *testing.T, agent, path string) SessionStatus {
@@ -34,18 +34,14 @@ func expectSessionBusy(t *testing.T, agent, path string) SessionStatus {
 		t.Fatal("second writer acquired session")
 	}
 	var busy *SessionBusyError
-	if !errors.Is(err, ErrSessionBusy) || !errors.As(err, &busy) {
-		t.Fatalf("want typed busy error, got %v", err)
-	}
+	require.Thatf(t, errors.Is(err, ErrSessionBusy) && errors.As(err, &busy), "want typed busy error, got %v", err)
 	return busy.Status
 }
 func TestSessionProbeIsReadOnly(t *testing.T) {
 	agent, path := sessionFixture(t)
 	for _, p := range []string{"", path} {
 		v, err := ProbeSession(agent, p)
-		if err != nil || v.Busy {
-			t.Fatalf("probe: %+v %v", v, err)
-		}
+		require.Thatf(t, err == nil && !v.Busy, "probe: %+v %v", v, err)
 	}
 	if _, err := os.Lstat(filepath.Join(os.Getenv("HOME"), ".config")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("probe created registry")
@@ -58,14 +54,10 @@ func TestSessionRuntimeFilesStayOutsideAgent(t *testing.T) {
 	agent, path := sessionFixture(t)
 	// Native configuration may be read-only; ownership needs no writable
 	// agent directory and must never create runtime files inside it.
-	if err := os.Chmod(agent, 0500); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(agent, 0500))
 	t.Cleanup(func() { _ = os.Chmod(agent, 0700) })
 	lease, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer lease.Close()
 	want := filepath.Join(os.Getenv("HOME"), ".config", "mogu", "locks")
 	if lease.root != want {
@@ -81,18 +73,12 @@ func TestSessionRuntimeFilesStayOutsideAgent(t *testing.T) {
 	}
 	for _, stage := range []string{"held", "released"} {
 		if stage == "released" {
-			if err := lease.Close(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, lease.Close())
 		}
 		status, err := ProbeSession(agent, path)
-		if err != nil || status.Busy != (stage == "held") {
-			t.Fatalf("%s: unexpected ownership: %+v %v", stage, status, err)
-		}
+		require.Thatf(t, err == nil && status.Busy == (stage == "held"), "%s: unexpected ownership: %+v %v", stage, status, err)
 		entries, err := os.ReadDir(agent)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("%s: runtime wrote into agent directory: %v %v", stage, entries, err)
-		}
+		require.Thatf(t, err == nil && len(entries) == 0, "%s: runtime wrote into agent directory: %v %v", stage, entries, err)
 	}
 }
 
@@ -103,9 +89,7 @@ func TestSessionRegistryIgnoresStateDir(t *testing.T) {
 	home := os.Getenv("HOME")
 	t.Setenv("MOGU_STATE_DIR", filepath.Join(home, "state-a"))
 	first, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer first.Close()
 	t.Setenv("MOGU_STATE_DIR", filepath.Join(home, "state-b"))
 	if _, err := AcquireSession(agent, path); !errors.Is(err, ErrSessionBusy) {
@@ -122,13 +106,9 @@ func TestSessionRegistryIgnoresStateDir(t *testing.T) {
 			t.Fatalf("registry used %s: %v", dir, err)
 		}
 	}
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, first.Close())
 	second, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_ = second.Close()
 }
 
@@ -137,14 +117,10 @@ func TestSessionExclusiveAliasesAndReplacement(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			agent, path := sessionFixture(t)
 			if mode != "first-persistence" {
-				if err := os.WriteFile(path, []byte("before"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(path, []byte("before"), 0600))
 			}
 			lease, err := AcquireSession(agent, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer lease.Close()
 			if mode == "first-persistence" {
 				if err = os.WriteFile(path, []byte("created"), 0600); err != nil {
@@ -167,9 +143,7 @@ func TestSessionExclusiveAliasesAndReplacement(t *testing.T) {
 			otherAgent := t.TempDir()
 			for _, candidate := range []string{path, alias} {
 				v := expectSessionBusy(t, otherAgent, candidate)
-				if v.OwnerPID != os.Getpid() {
-					t.Fatalf("owner %+v", v)
-				}
+				require.Thatf(t, v.OwnerPID == os.Getpid(), "owner %+v", v)
 			}
 			dirAlias := filepath.Join(t.TempDir(), "directory-alias")
 			if err = os.Symlink(filepath.Dir(path), dirAlias); err != nil {
@@ -178,25 +152,17 @@ func TestSessionExclusiveAliasesAndReplacement(t *testing.T) {
 			expectSessionBusy(t, agent, filepath.Join(dirAlias, filepath.Base(path)))
 			key := lease.key
 			lockInfo, err := os.Stat(filepath.Join(lease.root, "locks", key+".lock"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if err = lease.Close(); err != nil {
 				t.Fatal(err)
 			}
 			v, err := ProbeSession(agent, path)
-			if err != nil || v.Busy {
-				t.Fatalf("clean release: %+v %v", v, err)
-			}
+			require.Thatf(t, err == nil && !v.Busy, "clean release: %+v %v", v, err)
 			next, err := AcquireSession(otherAgent, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer next.Close()
 			nextInfo, err := os.Stat(filepath.Join(next.root, "locks", next.key+".lock"))
-			if err != nil || !os.SameFile(lockInfo, nextInfo) {
-				t.Fatal("release replaced/unlinked stable lock inode")
-			}
+			require.That(t, err == nil && os.SameFile(lockInfo, nextInfo), "release replaced/unlinked stable lock inode")
 		})
 	}
 }
@@ -205,37 +171,29 @@ func TestSessionConcurrentAcquireHasOneWinner(t *testing.T) {
 	var wg sync.WaitGroup
 	leases := make(chan *SessionLease, 12)
 	for i := 0; i < 12; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			l, e := AcquireSession(agent, path)
 			if e == nil {
 				leases <- l
 			} else if !errors.Is(e, ErrSessionBusy) {
 				t.Error(e)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(leases)
 	count := 0
 	for l := range leases {
 		count++
-		if err := l.Close(); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, l.Close())
 	}
-	if count != 1 {
-		t.Fatalf("writers=%d", count)
-	}
+	require.Thatf(t, count == 1, "writers=%d", count)
 }
 
 func TestSessionReservedFirstInodeCoversOldHardlinkAfterReplacement(t *testing.T) {
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer l.Close()
 	if err = l.prepareFile(); err != nil {
 		t.Fatal(err)
@@ -257,9 +215,7 @@ func TestSessionReservedFirstInodeCoversOldHardlinkAfterReplacement(t *testing.T
 func TestSessionLockSubstitutionIsRejected(t *testing.T) {
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer l.Close()
 	lock := filepath.Join(l.root, "locks", l.key+".lock")
 	if err = os.Rename(lock, lock+".old"); err != nil {
@@ -281,18 +237,14 @@ func TestSessionLockSubstitutionIsRejected(t *testing.T) {
 func TestSessionFileAppearingBeforeStartupCannotAliasAnotherWriter(t *testing.T) {
 	agent, path := sessionFixture(t)
 	a, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer a.Close()
 	other := path + ".other"
 	if err = os.WriteFile(other, []byte("other writer history"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	b, err := AcquireSession(agent, other)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
 	if err = os.Link(other, path); err != nil {
 		t.Fatal(err)
@@ -304,27 +256,19 @@ func TestSessionFileAppearingBeforeStartupCannotAliasAnotherWriter(t *testing.T)
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(other)
-	if err != nil || string(raw) != "other writer history" {
-		t.Fatal("failed startup modified another owner's file")
-	}
+	require.That(t, err == nil && string(raw) == "other writer history", "failed startup modified another owner's file")
 	expectSessionBusy(t, agent, path)
 }
 func TestSessionRejectsSymlinksAndPrivateRegistryViolations(t *testing.T) {
 	agent, path := sessionFixture(t)
-	if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("data"), 0600))
 	alias := path + ".symlink"
-	if err := os.Symlink(path, alias); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(path, alias))
 	if _, err := AcquireSession(agent, alias); err == nil {
 		t.Fatal("session symlink accepted")
 	}
 	root, err := sessionRegistry(true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = os.Chmod(filepath.Join(root, "claims"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -335,9 +279,7 @@ func TestSessionRejectsSymlinksAndPrivateRegistryViolations(t *testing.T) {
 func TestSessionUncleanNeverAutoTakesOver(t *testing.T) {
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = l.attach(exec.Command("unused")); err != nil {
 		t.Fatal(err)
 	}
@@ -345,9 +287,7 @@ func TestSessionUncleanNeverAutoTakesOver(t *testing.T) {
 		t.Fatal("uncertain shutdown reported clean")
 	}
 	v := expectSessionBusy(t, agent, path)
-	if !v.Uncertain {
-		t.Fatalf("unconfirmed writer became idle: %+v", v)
-	}
+	require.Thatf(t, v.Uncertain, "unconfirmed writer became idle: %+v", v)
 	if _, err = os.Stat(filepath.Join(l.root, "claims", l.key+".json")); err != nil {
 		t.Fatal("unclean record removed")
 	}
@@ -358,16 +298,12 @@ func TestSessionUncleanNeverAutoTakesOver(t *testing.T) {
 func TestSessionFinishKeepsLockUntilVerdictIsRecorded(t *testing.T) {
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = l.attach(exec.Command("unused")); err != nil {
 		t.Fatal(err)
 	}
 	guard, err := registryGuard(l.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = l.finish(false, "unverified detached writer"); err == nil {
 		t.Fatal("unrecorded shutdown reported as finished")
 	}
@@ -375,25 +311,19 @@ func TestSessionFinishKeepsLockUntilVerdictIsRecorded(t *testing.T) {
 	if f != nil {
 		f.Close()
 	}
-	if !lockContended(err) {
-		t.Fatalf("lease released its lock before the verdict was durable: %v", err)
-	}
+	require.Thatf(t, lockContended(err), "lease released its lock before the verdict was durable: %v", err)
 	guard.Close()
 	if err = l.finish(true, ""); err == nil {
 		t.Fatal("retry upgraded an unsafe shutdown to clean")
 	}
 	v := expectSessionBusy(t, agent, path)
-	if !v.Uncertain || !strings.Contains(v.Reason, "unverified detached writer") {
-		t.Fatalf("shutdown reason lost: %+v", v)
-	}
+	require.Thatf(t, v.Uncertain && strings.Contains(v.Reason, "unverified detached writer"), "shutdown reason lost: %+v", v)
 }
 func TestSessionCloseRetriesAfterBusyRegistry(t *testing.T) {
 	agent, path := sessionFixture(t)
 	c := leasedClient(t, agent, path, "plain")
 	guard, err := registryGuard(c.lease.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = c.Close(); err == nil {
 		t.Fatal("unrecorded release reported as closed")
 	}
@@ -406,20 +336,14 @@ func TestSessionCloseRetriesAfterBusyRegistry(t *testing.T) {
 		t.Fatalf("clean release was not retried: %v", err)
 	}
 	next, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_ = next.Close()
 }
 func TestSessionFileVanishingBeforeStartupIsNotRecreated(t *testing.T) {
 	agent, path := sessionFixture(t)
-	if err := os.WriteFile(path, []byte("history"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("history"), 0600))
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	moved := path + ".moved"
 	if err = os.Rename(path, moved); err != nil {
 		t.Fatal(err)
@@ -495,13 +419,9 @@ func leasedClient(t *testing.T, agent, path, mode string) *Client {
 	t.Helper()
 	t.Setenv("MOGU_LEASE_BACKEND", mode)
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	c, err := Start(Config{Bin: exe, AgentDir: agent, SessionFile: path, Args: []string{"-test.run=^TestLeaseBackendProcess$", "--"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	select {
 	case event := <-c.Events():
@@ -509,9 +429,7 @@ func leasedClient(t *testing.T, agent, path, mode string) *Client {
 			File      string
 			Inherited bool
 		}
-		if json.Unmarshal(event.Data, &v) != nil || v.File != c.SessionFile() || !v.Inherited {
-			t.Fatalf("startup identity/lock: %s", event.Data)
-		}
+		require.Thatf(t, json.Unmarshal(event.Data, &v) == nil && v.File == c.SessionFile() && v.Inherited, "startup identity/lock: %s", event.Data)
 	case <-time.After(5 * time.Second):
 		t.Fatal("no backend ready event")
 	}
@@ -521,9 +439,7 @@ func TestSessionStartOwnsFixedPathAndCloseWaitsForCleanup(t *testing.T) {
 	agent, _ := sessionFixture(t)
 	c := leasedClient(t, agent, "", "slow-cleanup")
 	path := c.SessionFile()
-	if !filepath.IsAbs(path) || !strings.HasPrefix(path, agent+string(filepath.Separator)) {
-		t.Fatalf("new path %q", path)
-	}
+	require.Thatf(t, filepath.IsAbs(path) && strings.HasPrefix(path, agent+string(filepath.Separator)), "new path %q", path)
 	if info, err := os.Stat(path); err != nil || info.Size() != 0 {
 		t.Fatal("new session inode was not reserved empty before Pi writes")
 	}
@@ -537,19 +453,13 @@ func TestSessionStartOwnsFixedPathAndCloseWaitsForCleanup(t *testing.T) {
 		t.Fatal("backend changed path outside its lease")
 	}
 	start := time.Now()
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if time.Since(start) < 100*time.Millisecond {
-		t.Fatal("Close returned before actual shutdown")
-	}
+	require.NoError(t, c.Close())
+	require.That(t, time.Since(start) >= 100*time.Millisecond, "Close returned before actual shutdown")
 	if _, err := os.Stat(path + ".closed"); err != nil {
 		t.Fatal("Close returned before writer cleanup")
 	}
 	lease, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_ = lease.Close()
 }
 func TestSessionStartFailureReleasesReservation(t *testing.T) {
@@ -561,25 +471,19 @@ func TestSessionStartFailureReleasesReservation(t *testing.T) {
 		t.Fatal("failed exec left its empty reservation")
 	}
 	lease, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_ = lease.Close()
 }
 
 func TestSessionCloseDrainsCleanupOutput(t *testing.T) {
 	agent, path := sessionFixture(t)
 	c := leasedClient(t, agent, path, "tail-cleanup")
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, c.Close())
 	if _, err := os.Stat(path + ".closed"); err != nil {
 		t.Fatal("shutdown output was cut off before cleanup")
 	}
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_ = l.Close()
 }
 func TestSessionForcedCloseStaysUncertain(t *testing.T) {
@@ -589,9 +493,7 @@ func TestSessionForcedCloseStaysUncertain(t *testing.T) {
 		t.Fatal("forced writer exit was reported clean")
 	}
 	v := expectSessionBusy(t, agent, path)
-	if !v.Uncertain || !strings.Contains(v.Reason, "forced") {
-		t.Fatalf("shutdown diagnosis lost: %+v", v)
-	}
+	require.Thatf(t, v.Uncertain && strings.Contains(v.Reason, "forced"), "shutdown diagnosis lost: %+v", v)
 }
 
 // A writer starting Pi republishes its claim while other sessions are being
@@ -600,15 +502,11 @@ func TestSessionForcedCloseStaysUncertain(t *testing.T) {
 func TestSessionClaimUpdatesDoNotRaceOtherAcquires(t *testing.T) {
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer l.Close()
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			select {
 			case <-stop:
@@ -623,7 +521,7 @@ func TestSessionClaimUpdatesDoNotRaceOtherAcquires(t *testing.T) {
 				return
 			}
 		}
-	}()
+	})
 	dir := filepath.Dir(path)
 	deadline := time.Now().Add(5 * time.Second)
 	for i := 0; i < 300 && time.Now().Before(deadline); i++ {

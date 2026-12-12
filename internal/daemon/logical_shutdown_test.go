@@ -6,6 +6,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Isolate the cancellation/reopen boundary without a peer, actor, subprocess
@@ -16,9 +17,7 @@ func TestMultiBackendIndexShutdownDuringObservation(t *testing.T) {
 	meta := driver.Metadata{Key: driver.NativeKey{Kind: "fixture", Namespace: "private", ID: "saved"}, CWD: root}
 	for range 30 {
 		st, err := catalog.Open(root)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		row, _, err := st.Observe(t.Context(), "test", meta)
 		if err != nil {
 			st.Close()
@@ -47,19 +46,11 @@ func TestMultiBackendIndexShutdownDuringObservation(t *testing.T) {
 		}
 		cancel()
 		<-goDone
-		if err := st.Close(); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, st.Close())
 		next, err := catalog.Open(root)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		err = next.Hide(t.Context(), row.ID, false)
-		if e := next.Close(); e != nil {
-			t.Fatal(e)
-		}
-		if err != nil {
-			t.Fatalf("index still locked after cancelled observation, Close and reopen: %v", err)
-		}
+		require.NoError(t, next.Close())
+		require.Thatf(t, err == nil, "index still locked after cancelled observation, Close and reopen: %v", err)
 	}
 }

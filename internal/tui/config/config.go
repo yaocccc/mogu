@@ -2,6 +2,10 @@
 package config
 
 import (
+	"maps"
+
+	"slices"
+
 	tea "charm.land/bubbletea/v2"
 	_ "embed"
 	"encoding/json"
@@ -73,12 +77,7 @@ func (b Bindings) Match(action, chord string) bool {
 		return false
 	}
 	chord = CanonicalKey(chord)
-	for _, k := range b.bindings[action] {
-		if k == chord {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(b.bindings[action], chord)
 }
 func (b Bindings) Keys(action string) []string { return append([]string(nil), b.bindings[action]...) }
 func (b Bindings) Actions() []string {
@@ -115,9 +114,7 @@ func DefaultBindings() Bindings {
 	}
 	windows := runtime.GOOS == "windows" || runtime.GOOS == "linux" && (os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "")
 	if windows {
-		for k, v := range map[string][]string{"app.model.cycleBackward": {"alt+p"}, "app.message.followUp": {"ctrl+q"}, "app.message.dequeue": {"alt+q"}, "app.clipboard.pasteImage": {"alt+v"}, "tui.editor.undo": {"alt+z"}, "tui.altScreen.search": {"ctrl+f"}} {
-			b.bindings[k] = v
-		}
+		maps.Copy(b.bindings, map[string][]string{"app.model.cycleBackward": {"alt+p"}, "app.message.followUp": {"ctrl+q"}, "app.message.dequeue": {"alt+q"}, "app.clipboard.pasteImage": {"alt+v"}, "tui.editor.undo": {"alt+z"}, "tui.altScreen.search": {"ctrl+f"}})
 	}
 	if runtime.GOOS == "windows" {
 		b.bindings["app.suspend"] = nil

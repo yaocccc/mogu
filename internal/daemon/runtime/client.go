@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -333,9 +334,7 @@ func (c *Client) CallWrittenID(ctx context.Context, command map[string]any, writ
 }
 func (c *Client) callWritten(ctx context.Context, id string, command map[string]any, written chan<- struct{}) (json.RawMessage, error) {
 	request := make(map[string]any, len(command)+1)
-	for k, v := range command {
-		request[k] = v
-	}
+	maps.Copy(request, command)
 	request["id"] = id
 	ch := make(chan reply, 1)
 	c.mu.Lock()

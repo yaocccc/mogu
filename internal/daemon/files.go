@@ -650,9 +650,7 @@ func (s *Server) retryLease(lease *rpc.SessionLease) {
 		return
 	}
 	s.leaseRetrying = true
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		for {
 			select {
 			case <-s.ctx.Done():
@@ -683,5 +681,5 @@ func (s *Server) retryLease(lease *rpc.SessionLease) {
 			}
 			s.mu.Unlock()
 		}
-	}()
+	})
 }

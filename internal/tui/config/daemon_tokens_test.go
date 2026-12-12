@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Unsafe token files are refused for reading and writing and left as found.
@@ -24,47 +26,29 @@ func TestDaemonTokensRefuseUnsafeFiles(t *testing.T) {
 		}
 	}
 	// Readable by others.
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o644))
+	require.NoError(t, os.Chmod(path, 0o644))
 	check("0644")
 	if data, _ := os.ReadFile(path); string(data) != body {
 		t.Fatal("0644 file overwritten")
 	}
 	// A symbolic link, even to a private file.
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(path))
 	target := filepath.Join(t.TempDir(), "elsewhere.json")
-	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(target, []byte(body), 0o600))
+	require.NoError(t, os.Symlink(target, path))
 	check("symlink")
 	if data, _ := os.ReadFile(target); string(data) != body {
 		t.Fatal("link target overwritten")
 	}
 	// Not a regular file.
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Mkdir(path, 0o700))
 	check("directory")
 	// Malformed content.
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(path))
 	for _, bad := range []string{`{"ws://h/ws":`, `{"http://x":"t"}`, `{"ws://h/ws":"bad token"}`, `["t"]`} {
-		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, []byte(bad), 0o600))
 		check(bad)
 		if data, _ := os.ReadFile(path); string(data) != bad {
 			t.Errorf("%s overwritten", bad)
@@ -79,31 +63,21 @@ func TestDaemonTokensRefuseUnsafeFiles(t *testing.T) {
 func TestRemoveDaemonBookmarkForgetsToken(t *testing.T) {
 	dir := bookmarkDir(t)
 	for _, u := range []string{"ws://a:1", "ws://a:1/ws"} {
-		if err := AddVerifiedDaemon(u, "A", "tok-a", true); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, AddVerifiedDaemon(u, "A", "tok-a", true))
 	}
-	if err := AddVerifiedDaemon("ws://b:2", "", "tok-b", true); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveDaemonBookmark("ws://a:1"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, AddVerifiedDaemon("ws://b:2", "", "tok-b", true))
+	require.NoError(t, RemoveDaemonBookmark("ws://a:1"))
 	if tok, _ := SavedDaemonToken("ws://a:1"); tok != "tok-a" {
 		t.Fatal("token removed while another address of the endpoint is saved")
 	}
-	if err := RemoveDaemonBookmark("ws://a:1/ws"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, RemoveDaemonBookmark("ws://a:1/ws"))
 	if tok, _ := SavedDaemonToken("ws://a:1"); tok != "" {
 		t.Fatal("token outlived its last address")
 	}
 	if tok, _ := SavedDaemonToken("ws://b:2"); tok != "tok-b" {
 		t.Fatal("other token removed")
 	}
-	if err := RemoveDaemonBookmark("ws://b:2"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, RemoveDaemonBookmark("ws://b:2"))
 	if _, err := os.Lstat(filepath.Join(dir, daemonTokensFile)); !os.IsNotExist(err) {
 		t.Fatalf("empty token file kept: %v", err)
 	}

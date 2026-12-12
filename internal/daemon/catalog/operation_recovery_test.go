@@ -7,6 +7,8 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendSubmitRecovery(t *testing.T) {
@@ -48,14 +50,10 @@ func TestMultiBackendSubmitRecovery(t *testing.T) {
 	if _, err := s.AdvanceOperation(ctx, "send_attempting", "send_attempting", "accepted", "native-ack", ""); err == nil {
 		t.Fatal("fault did not reach the accept commit")
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.Close())
 	s = testStore(t, dir)
 	for range 2 {
-		if err := s.RecoverOperations(ctx); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.RecoverOperations(ctx))
 	}
 	for orig, op := range ops {
 		got, fresh, err := s.RegisterOperation(ctx, op, []byte("private"))
@@ -66,17 +64,11 @@ func TestMultiBackendSubmitRecovery(t *testing.T) {
 		case "send_attempting":
 			want = "unknown"
 		}
-		if err != nil || fresh || got.State != want {
-			t.Fatal(orig, got, fresh, err)
-		}
-		if orig == "accepted" && (got.Receipt != "turn-accepted" || got.Reason != "terminal_unknown") {
-			t.Fatal(got)
-		}
+		require.That(t, err == nil && !fresh && got.State == want, orig, got, fresh, err)
+		require.That(t, orig != "accepted" || (got.Receipt == "turn-accepted" && got.Reason == "terminal_unknown"), got)
 	}
 	pending, err := s.PendingOperations(ctx, base.LogicalID)
-	if err != nil || len(pending) != 2 || pending[0].ID != "send_attempting" || pending[1].ID != "accepted" {
-		t.Fatal(pending, err)
-	}
+	require.That(t, err == nil && len(pending) == 2 && pending[0].ID == "send_attempting" && pending[1].ID == "accepted", pending, err)
 	another := base
 	another.ID = "new-id"
 	if _, _, err := s.RegisterOperation(ctx, another, []byte("private")); !errors.Is(err, ErrUnresolved) {
@@ -92,9 +84,7 @@ func TestMultiBackendSubmitRecovery(t *testing.T) {
 	}
 	dispatch(ops["accepted"], "accepted", "completed", "")
 	old, err := s.AdvanceOperation(ctx, "send_attempting", "unknown", "acknowledged", "", "")
-	if err != nil || old.Reason != "daemon_restarted" || old.Receipt != "" {
-		t.Fatal(old, err)
-	}
+	require.That(t, err == nil && old.Reason == "daemon_restarted" && old.Receipt == "", old, err)
 	if _, err := s.AdvanceOperation(ctx, old.ID, "acknowledged", "send_attempting", "", ""); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
@@ -113,26 +103,16 @@ func TestMultiBackendOperationCreateLookup(t *testing.T) {
 	m := native("ns", "id", "/test")
 	intent := Intent{OperationID: "creation-id", Instance: "instance", Namespace: m.Key.Namespace, Kind: m.Key.Kind, CWD: m.CWD, Reserved: &m.Key}
 	decision, err := s.BeginCreate(ctx, intent)
-	if err != nil || !decision.Dispatch {
-		t.Fatal(decision, err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, err == nil && decision.Dispatch, decision, err)
+	require.NoError(t, s.Close())
 	s = testStore(t, dir)
-	if err := s.RecoverOperations(ctx); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.RecoverOperations(ctx))
 	op, err := s.Operation(ctx, intent.OperationID)
-	if err != nil || op.Kind != "create" || op.State != "creating" || op.LogicalID != decision.ID {
-		t.Fatal(op, err)
-	}
+	require.That(t, err == nil && op.Kind == "create" && op.State == "creating" && op.LogicalID == decision.ID, op, err)
 	if _, err := s.AdvanceOperation(ctx, op.ID, "creating", "acknowledged", "", ""); !errors.Is(err, ErrConflict) {
 		t.Fatal("ordinary submit CAS bypassed create fence", err)
 	}
-	if err := s.MarkCreateUnknown(ctx, op.ID); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.MarkCreateUnknown(ctx, op.ID))
 	if observed, changed, err := s.Observe(ctx, intent.Instance, m); err != nil || changed || observed.ID != "" {
 		t.Fatal("create fence released", observed.ID, changed, err)
 	}
@@ -140,16 +120,12 @@ func TestMultiBackendOperationCreateLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	op, err = s.Operation(ctx, op.ID)
-	if err != nil || op.State != "bound" || op.LogicalID != decision.ID {
-		t.Fatal(op, err)
-	}
+	require.That(t, err == nil && op.State == "bound" && op.LogicalID == decision.ID, op, err)
 	// Kind is an independent domain even when ID and digest bytes match.
 	sub := submitted(t, s, "collision")
 	intent.OperationID = sub.ID
 	raw, e := json.Marshal(intent)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	if _, _, err := s.RegisterOperation(ctx, sub, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -174,9 +150,7 @@ func TestMultiBackendFrozenQueueAndReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	dispatched, err := s.AdvanceOperation(ctx, op.ID, "queued", "send_attempting", "", "")
-	if err != nil || dispatched.Route != op.Route || dispatched.Thinking != op.Thinking || dispatched.Version != op.Version {
-		t.Fatal(dispatched, err)
-	}
+	require.That(t, err == nil && dispatched.Route == op.Route && dispatched.Thinking == op.Thinking && dispatched.Version == op.Version, dispatched, err)
 	if _, err := s.AdvanceOperation(ctx, op.ID, "send_attempting", "accepted", "{\"nativePayload\":true}", ""); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
@@ -194,16 +168,10 @@ func TestMultiBackendFrozenQueueAndReceipt(t *testing.T) {
 		t.Fatal(pending, err)
 	}
 	finished, err := s.AdvanceOperation(ctx, op.ID, "accepted", "completed", "", "")
-	if err != nil || finished.Receipt != "turn:1" {
-		t.Fatal(finished, err)
-	}
+	require.That(t, err == nil && finished.Receipt == "turn:1", finished, err)
 	logical, err := s.Get(ctx, op.LogicalID)
-	if err != nil || logical.SelectedRoute != "later" || logical.Thinking != "" || logical.SelectionVersion != 2 {
-		t.Fatal(logical, err)
-	}
+	require.That(t, err == nil && logical.SelectedRoute == "later" && logical.Thinking == "" && logical.SelectionVersion == 2, logical, err)
 	// Equal low-entropy submissions in independent installations cannot be compared.
 	other := testStore(t, "")
-	if bytes.Equal(s.Digest([]byte("Y")), other.Digest([]byte("Y"))) {
-		t.Fatal("shared installation key")
-	}
+	require.That(t, !bytes.Equal(s.Digest([]byte("Y")), other.Digest([]byte("Y"))), "shared installation key")
 }

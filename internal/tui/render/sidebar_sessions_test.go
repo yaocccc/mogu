@@ -5,14 +5,13 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "当前会话", Status: "input +2"}, {ID: "2", Name: "other", Status: "idle"}}
 	rows := sidebarSessionCards(sessions, 28, 5, workbenchAccent(testTheme()), "")
-	if len(rows) != 2 {
-		t.Fatalf("expected two complete cards, got %d rows", len(rows))
-	}
+	require.Thatf(t, len(rows) == 2, "expected two complete cards, got %d rows", len(rows))
 	for i, want := range []string{"  ● 当前会话 +2", "  ○ other"} {
 		if got := ansi.Strip(rows[i]); got != want {
 			t.Fatalf("row %d: %q, want %q", i, got, want)
@@ -24,9 +23,7 @@ func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
 		}
 	}
 	for _, row := range append(rows, SessionSectionTitle(), NewSessionLabel(testTheme())) {
-		if strings.Contains(row, "\x1b[48;") || strings.Contains(row, "\x1b[0m") {
-			t.Fatalf("background/global reset: %q", row)
-		}
+		require.Thatf(t, !strings.Contains(row, "\x1b[48;") && !strings.Contains(row, "\x1b[0m"), "background/global reset: %q", row)
 	}
 	if !strings.Contains(SessionSectionTitle(), "38;2;200;200;204") || !strings.Contains(NewSessionLabel(testTheme()), "38;2;183;145;95") {
 		t.Fatal("section labels do not match workbench palette")
@@ -41,9 +38,7 @@ func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 			NewSessionLabel(theme), SidebarHoverText("+ Add Project…", theme),
 			ProjectCard("Project", "/project", 24, true, false, false, false, theme)[0],
 		} {
-			if !strings.Contains(line, tc.sgr) {
-				t.Fatalf("missing theme accent %s on %q", tc.accent, line)
-			}
+			require.Thatf(t, strings.Contains(line, tc.sgr), "missing theme accent %s on %q", tc.accent, line)
 		}
 	}
 }
@@ -83,9 +78,7 @@ func TestSidebarSessionCapacityAndWidth(t *testing.T) {
 				t.Fatalf("width=%d height=%d: unexpected rows %d", width, height, len(rows))
 			}
 			for _, row := range rows {
-				if ansi.StringWidth(row) > width {
-					t.Fatalf("width %d exceeded: %q", width, row)
-				}
+				require.Thatf(t, ansi.StringWidth(row) <= width, "width %d exceeded: %q", width, row)
 			}
 		}
 	}

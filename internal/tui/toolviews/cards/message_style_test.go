@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
@@ -39,9 +40,7 @@ func TestMinimalWorkerCardIsFlat(t *testing.T) {
 			}
 			lines = strings.Replace(plain, "  └ ✓ Second task", "    ✓ Second task", 1)
 		}
-		if strings.ContainsAny(lines, boxRunes) {
-			t.Fatalf("%s worker drew lines:\n%s", style, plain)
-		}
+		require.Thatf(t, !strings.ContainsAny(lines, boxRunes), "%s worker drew lines:\n%s", style, plain)
 		rows := strings.Split(plain, "\n")
 		left, right, _ := render.MessageColumns(opts.Width, minimalTheme(style))
 		for i, row := range rows {
@@ -57,19 +56,13 @@ func TestMinimalWorkerCardIsFlat(t *testing.T) {
 					t.Fatalf("%s task block %+v maps to %q", style, b, rows[b.Start:b.End])
 				}
 				for _, row := range rows[b.Start:b.End] {
-					if strings.TrimSpace(row) != "" && leading(row) > 4 {
-						t.Fatalf("%s worker row indented past two levels: %q", style, row)
-					}
+					require.Thatf(t, strings.TrimSpace(row) == "" || leading(row) <= 4, "%s worker row indented past two levels: %q", style, row)
 				}
 			case "tool":
-				if b.ID == "w" && b.Start+1 < len(rows) && strings.TrimSpace(rows[b.Start+1]) == "" {
-					t.Fatalf("%s blank row under worker call:\n%s", style, plain)
-				}
+				require.Thatf(t, b.ID != "w" || b.Start+1 >= len(rows) || strings.TrimSpace(rows[b.Start+1]) != "", "%s blank row under worker call:\n%s", style, plain)
 			}
 		}
-		if tasks != 2 {
-			t.Fatalf("%s task blocks %d", style, tasks)
-		}
+		require.Thatf(t, tasks == 2, "%s task blocks %d", style, tasks)
 	}
 }
 
@@ -96,9 +89,7 @@ func TestStyle1WorkerCardUsesGutter(t *testing.T) {
 						guide = g
 					}
 				}
-				if guide == "" || strings.ContainsAny(inner[len(guide):], boxRunes) {
-					t.Fatalf("worker result row %q", row)
-				}
+				require.Thatf(t, guide != "" && !strings.ContainsAny(inner[len(guide):], boxRunes), "worker result row %q", row)
 			}
 		case b.Role == "workerTask":
 			tasks++

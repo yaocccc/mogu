@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -13,9 +14,7 @@ import (
 func assertCachedTranscript(t *testing.T, cache *TranscriptCache, items []view.Item, theme config.Theme, opts Options) Document {
 	t.Helper()
 	got, want := cache.Transcript(items, theme, opts), Transcript(items, theme, opts)
-	if !equalDocuments(got, want) {
-		t.Fatalf("cached transcript differs\ngot: %#v\nwant: %#v", got, want)
-	}
+	require.Thatf(t, equalDocuments(got, want), "cached transcript differs\ngot: %#v\nwant: %#v", got, want)
 	return got
 }
 
@@ -119,30 +118,18 @@ func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) 
 	for i := 0; i < 30; i++ {
 		items[4].Text = fmt.Sprintf("Streaming version %d", i)
 		assertCachedTranscript(t, &cache, items, testTheme(), opts)
-		if history != &cache.sections[1].doc.Blocks[0] {
-			t.Fatal("unchanged history was rendered again")
-		}
-		if stable != &cache.sections[3].markdown[key][0] {
-			t.Fatal("stable Markdown in active bubble was rendered again")
-		}
-		if len(cache.sections) != 4 || len(cache.sections[3].markdown) != 2 {
-			t.Fatal("old streaming versions retained")
-		}
+		require.That(t, history == &cache.sections[1].doc.Blocks[0], "unchanged history was rendered again")
+		require.That(t, stable == &cache.sections[3].markdown[key][0], "stable Markdown in active bubble was rendered again")
+		require.That(t, len(cache.sections) == 4 && len(cache.sections[3].markdown) == 2, "old streaming versions retained")
 	}
 	opts.MessageCount = 99
 	assertCachedTranscript(t, &cache, items, testTheme(), opts)
-	if history != &cache.sections[1].doc.Blocks[0] {
-		t.Fatal("metadata-only change invalidated history")
-	}
+	require.That(t, history == &cache.sections[1].doc.Blocks[0], "metadata-only change invalidated history")
 	items = items[:1]
 	assertCachedTranscript(t, &cache, items, testTheme(), opts)
-	if len(cache.sections) != 1 {
-		t.Fatal("removed sections retained")
-	}
+	require.That(t, len(cache.sections) == 1, "removed sections retained")
 	cache.Transcript(nil, testTheme(), opts)
-	if len(cache.sections) != 0 {
-		t.Fatal("cache retained a previous session")
-	}
+	require.That(t, len(cache.sections) == 0, "cache retained a previous session")
 }
 
 // A tool starting/stopping or the arrival of turn statistics must not
@@ -162,16 +149,12 @@ func TestTranscriptCacheIsolatesTurnPresentation(t *testing.T) {
 	for _, active := range []bool{true, false} {
 		opts.ShowToolActivity = active
 		assertCachedTranscript(t, &cache, items, theme, opts)
-		if history != &cache.sections[0].doc.Blocks[0] || user != &cache.sections[1].doc.Blocks[0] {
-			t.Fatal("changed tool activity discarded unrelated frames")
-		}
+		require.That(t, history == &cache.sections[0].doc.Blocks[0] && user == &cache.sections[1].doc.Blocks[0], "changed tool activity discarded unrelated frames")
 	}
 	for _, stats := range []string{"3s", "5s", ""} {
 		opts.AssistantStats["tool"] = stats
 		assertCachedTranscript(t, &cache, items, theme, opts)
-		if history != &cache.sections[0].doc.Blocks[0] || user != &cache.sections[1].doc.Blocks[0] {
-			t.Fatal("changed statistics discarded unrelated frames")
-		}
+		require.That(t, history == &cache.sections[0].doc.Blocks[0] && user == &cache.sections[1].doc.Blocks[0], "changed statistics discarded unrelated frames")
 	}
 }
 

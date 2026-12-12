@@ -7,6 +7,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Reuse the very same native identity. A stale approval and terminal event
@@ -20,26 +21,18 @@ func TestMultiBackendLateEventsReusedWriter(t *testing.T) {
 	var c execution.Controller
 	old := open(t, &c, r, 41)
 	src := old.Source()
-	if err := old.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, old.Close())
 	s, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Resume: &src.Key, Epoch: 42})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.Close()
 	now := s.Source()
-	if src.Key != now.Key || src.Epoch == now.Epoch {
-		t.Fatal(src, now)
-	}
+	require.That(t, src.Key == now.Key && src.Epoch != now.Epoch, src, now)
 	ch <- driver.Event{Source: src, Seq: 80, Kind: driver.ApprovalRequested, ItemID: "reused"}
 	ch <- driver.Event{Source: src, Seq: 81, Kind: driver.TurnEnded, TurnID: "run"}
 	ch <- driver.Event{Source: now, Seq: 1, Kind: driver.MessageUpdated, ItemID: "valid"}
 	select {
 	case e := <-s.Events():
-		if e.Source != now || e.Seq != 1 || e.ItemID != "valid" || e.Kind != driver.MessageUpdated {
-			t.Fatal("stale event escaped", e)
-		}
+		require.That(t, e.Source == now && e.Seq == 1 && e.ItemID == "valid" && e.Kind == driver.MessageUpdated, "stale event escaped", e)
 	case <-time.After(time.Second):
 		t.Fatal("old sequence suppressed new writer")
 	}

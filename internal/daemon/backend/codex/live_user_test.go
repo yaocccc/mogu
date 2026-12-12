@@ -8,6 +8,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestCodexLiveUserAndUsage(t *testing.T) {
@@ -15,15 +16,11 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 	b := binding{src: driver.Source{Epoch: 1, Key: k}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
 	send := func(method, body string) {
 		t.Helper()
-		if !b.event(rpc.Event{Method: method, Params: json.RawMessage(body)}) {
-			t.Fatal("rejected", method)
-		}
+		require.That(t, b.event(rpc.Event{Method: method, Params: json.RawMessage(body)}), "rejected", method)
 	}
 	const user = `{"threadId":"thread","turnId":"turn","item":{"id":"u","type":"userMessage","content":[{"type":"text","text":"hello"},{"type":"image","url":"data:image/png;base64,YWJj"}]}}`
 	cursor, err := native.Cursor(k, "turn", "u")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, method := range []string{"item/started", "item/completed"} {
 		send(method, user)
 		select {
@@ -35,16 +32,12 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 			t.Fatal("missing native user event")
 		}
 	}
-	if b.streamBytes != len("helloYWJj") {
-		t.Fatal("double counted user")
-	}
+	require.That(t, b.streamBytes == len("helloYWJj"), "double counted user")
 	send("thread/tokenUsage/updated", `{"threadId":"thread","turnId":"turn","tokenUsage":{"total":{"outputTokens":900},"last":{"inputTokens":30,"outputTokens":7,"totalTokens":37}}}`)
 	select {
 	case e := <-b.events:
 		d := e.Display
-		if e.Kind != driver.StatsUpdated || d == nil || d.InputTokens == nil || *d.InputTokens != 30 || d.OutputTokens == nil || *d.OutputTokens != 7 {
-			t.Fatal(e)
-		}
+		require.That(t, e.Kind == driver.StatsUpdated && d != nil && d.InputTokens != nil && *d.InputTokens == 30 && d.OutputTokens != nil && *d.OutputTokens == 7, e)
 	default:
 		t.Fatal("missing usage event")
 	}
@@ -52,9 +45,7 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 	send("item/completed", `{"threadId":"thread","turnId":"turn","item":{"id":"handoff","type":"userMessage","content":[{"type":"text","text":"private prefix"}]}}`)
 	b.prefixedTurn = false
 	send("item/completed", `{"threadId":"thread","turnId":"different","item":{"id":"other","type":"userMessage","content":[{"type":"text","text":"wrong turn"}]}}`)
-	if len(b.events) != 0 {
-		t.Fatal("leaked transfer or unrelated turn")
-	}
+	require.That(t, len(b.events) == 0, "leaked transfer or unrelated turn")
 }
 
 func TestCodexRunUsage(t *testing.T) {
@@ -62,9 +53,7 @@ func TestCodexRunUsage(t *testing.T) {
 	send := func(turn, usage string) *driver.DisplayUpdate {
 		t.Helper()
 		data := `{"threadId":"thread","turnId":"` + turn + `","tokenUsage":` + usage + `}`
-		if !b.event(rpc.Event{Method: "thread/tokenUsage/updated", Params: json.RawMessage(data)}) {
-			t.Fatal("invalid usage")
-		}
+		require.That(t, b.event(rpc.Event{Method: "thread/tokenUsage/updated", Params: json.RawMessage(data)}), "invalid usage")
 		select {
 		case e := <-b.events:
 			return e.Display
@@ -84,19 +73,13 @@ func TestCodexRunUsage(t *testing.T) {
 	one := send("a", first)
 	send("a", first)                // repeated usage, no extra call
 	check(send("a", second), 2, 14) // same last-call sizes, new cumulative usage
-	if send("a", first) != nil {
-		t.Fatal("stale usage escaped")
-	}
+	require.That(t, send("a", first) == nil, "stale usage escaped")
 	send("a", `{"last":{"totalTokens":42,"outputTokens":0}}`) // context only
-	if send("other", third) != nil {
-		t.Fatal("accepted another turn's usage")
-	}
+	require.That(t, send("other", third) == nil, "accepted another turn's usage")
 	three := send("a", third)
 	check(three, 3, 23)
 	check(one, 1, 7)
-	if *three.InputTokens != 44 || *three.ContextTokens != 53 {
-		t.Fatal("latest context was summed", three)
-	}
+	require.That(t, *three.InputTokens == 44 && *three.ContextTokens == 53, "latest context was summed", three)
 	b.active = "b"
 	const partial = `{"last":{"inputTokens":30,"outputTokens":7,"totalTokens":37}}`
 	check(send("b", partial), 1, 7)
@@ -108,13 +91,9 @@ func TestCodexAsyncMessageQuestions(t *testing.T) {
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
 	body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"Q","delivery":"async","questions":[{"title":"Which?","options":["yes","no"]},{"title":"Details?","options":null}]}}`)
 	for i, method := range []string{"item/started", "item/completed"} {
-		if !b.event(rpc.Event{Method: method, Params: body}) || len(b.events) != 1 {
-			t.Fatal(method)
-		}
+		require.That(t, b.event(rpc.Event{Method: method, Params: body}) && len(b.events) == 1, method)
 		ev := <-b.events
-		if i == 1 && len(ev.Display.Questions) != 0 {
-			t.Fatal("duplicate prompt")
-		}
+		require.That(t, i != 1 || len(ev.Display.Questions) == 0, "duplicate prompt")
 		if i == 0 && (len(ev.Display.Questions) != 2 || ev.Display.Questions[0].Options[1] != "no" || ev.Display.Questions[1].Text != "Details?") {
 			t.Fatal(ev.Display)
 		}
@@ -128,9 +107,7 @@ func TestCodexQuestionForm(t *testing.T) {
 		t.Fatal("decode")
 	}
 	q, err := ask(method, p, "")
-	if err != nil || q.title != driver.QuestionnaireTitle || len(q.form) != 2 || q.keys[1] != "b" {
-		t.Fatal(q, err)
-	}
+	require.That(t, err == nil && q.title == driver.QuestionnaireTitle && len(q.form) == 2 && q.keys[1] == "b", q, err)
 	if _, ok := q.form.Answers(`{"answers":[{"completed":true,"answers":["one"]}]}`); ok {
 		t.Fatal("incomplete reply accepted")
 	}
@@ -142,16 +119,10 @@ func TestCodexQuestionForm(t *testing.T) {
 
 func TestCodexSpeedTiers(t *testing.T) {
 	var m model
-	if err := json.Unmarshal([]byte(`{"serviceTiers":[{"id":"priority","name":"Fast"},{"id":"ultra_fast","name":"Ultra Fast"},{"id":"unrelated"}]}`), &m); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(`{"serviceTiers":[{"id":"priority","name":"Fast"},{"id":"ultra_fast","name":"Ultra Fast"},{"id":"unrelated"}]}`), &m))
 	tiers := m.speeds()
-	if len(tiers) != 3 || tiers["normal"] != "default" || tiers["fast"] != "priority" || tiers["ultrafast"] != "ultra_fast" {
-		t.Fatal(tiers)
-	}
-	if (model{}).speeds() != nil {
-		t.Fatal("invented tiers")
-	}
+	require.That(t, len(tiers) == 3 && tiers["normal"] == "default" && tiers["fast"] == "priority" && tiers["ultrafast"] == "ultra_fast", tiers)
+	require.That(t, (model{}).speeds() == nil, "invented tiers")
 	if tiers := (model{AdditionalSpeedTiers: []string{"fast"}}).speeds(); tiers["fast"] != "fast" || tiers["ultrafast"] != "" {
 		t.Fatal(tiers)
 	}
@@ -159,12 +130,8 @@ func TestCodexSpeedTiers(t *testing.T) {
 
 func TestCodexColdDisplaySettings(t *testing.T) {
 	var v thread
-	if err := json.Unmarshal([]byte(`{"name":"Imported title","model":"gpt-example","modelProvider":"external","reasoningEffort":"high"}`), &v); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"Imported title","model":"gpt-example","modelProvider":"external","reasoningEffort":"high"}`), &v))
 	var p session.ProjectedSpan
 	v.displaySettings(&p)
-	if p.Name != "Imported title" || p.Model.ID != "gpt-example" || p.Model.Provider != "codex" || p.Thinking != "high" {
-		t.Fatal(p)
-	}
+	require.That(t, p.Name == "Imported title" && p.Model.ID == "gpt-example" && p.Model.Provider == "codex" && p.Thinking == "high", p)
 }

@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -137,9 +138,7 @@ func settle(t *testing.T, m *Model, cmd tea.Cmd) (clips, raws []string) {
 		if c == nil {
 			return
 		}
-		if depth > 20 {
-			t.Fatal("command loop")
-		}
+		require.That(t, depth <= 20, "command loop")
 		msg := c()
 		switch v := msg.(type) {
 		case nil:
@@ -172,9 +171,7 @@ func script(t *testing.T, dir, name, log string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	body := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '" + log + "'\n"
-	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o755))
 	return path
 }
 
@@ -200,12 +197,8 @@ func targetFixture(t *testing.T) (m *Model, tb *tab, project, browserLog, editor
 		t.Skip("needs sh for the fake programs")
 	}
 	project, bin := t.TempDir(), t.TempDir()
-	if err := os.MkdirAll(filepath.Join(project, "notes"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(project, "notes", "plan.md"), []byte("plan"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(project, "notes"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "notes", "plan.md"), []byte("plan"), 0o644))
 	browserLog, editorLog = filepath.Join(bin, "browser.log"), filepath.Join(bin, "editor.log")
 	script(t, bin, "xdg-open", browserLog)
 	script(t, bin, "open", browserLog)
@@ -230,16 +223,10 @@ func targetFixture(t *testing.T) (m *Model, tb *tab, project, browserLog, editor
 func TestClickOpensLinksAndFiles(t *testing.T) {
 	m, tb, project, browserLog, editorLog := targetFixture(t)
 	x, y := cellOf(t, m, "the docs")
-	if m.pointerShapeAt(x+2, y) != pointerHand {
-		t.Fatal("no hand over the link")
-	}
-	if pressAt(m, x+2, y) != nil {
-		t.Fatal("a press acted at once")
-	}
+	require.That(t, m.pointerShapeAt(x+2, y) == pointerHand, "no hand over the link")
+	require.That(t, pressAt(m, x+2, y) == nil, "a press acted at once")
 	clips, _ := settle(t, m, releaseAt(m, x+2, y))
-	if len(clips) != 0 || !reflect.DeepEqual(readLog(t, browserLog), []string{"https://example.com/docs?a=1"}) {
-		t.Fatalf("link: clips %q", clips)
-	}
+	require.Thatf(t, len(clips) == 0 && reflect.DeepEqual(readLog(t, browserLog), []string{"https://example.com/docs?a=1"}), "link: clips %q", clips)
 	// A file opens in $EDITOR with its arguments, as an absolute path; the
 	// hand pointer is reset first and sent again afterwards.
 	fx, fy := cellOf(t, m, "notes/plan.md")
@@ -256,25 +243,19 @@ func TestClickOpensLinksAndFiles(t *testing.T) {
 	if len(raws) != 1 || !strings.Contains(raws[0], "default") || m.pointerShape != "" {
 		t.Fatalf("pointer not reset around the editor: %q / %q", raws, m.pointerShape)
 	}
-	if tb.editor.Value() != "" || m.sel.active() {
-		t.Fatal("opening changed the draft or kept a selection")
-	}
+	require.That(t, tb.editor.Value() == "" && !m.sel.active(), "opening changed the draft or kept a selection")
 	// A path that does not exist here is copied, with a notice.
 	gx, gy := cellOf(t, m, "gone.md")
 	pressAt(m, gx+1, gy)
 	clips, _ = settle(t, m, releaseAt(m, gx+1, gy))
-	if !reflect.DeepEqual(clips, []string{"gone.md"}) {
-		t.Fatalf("missing file: clips %q", clips)
-	}
+	require.Thatf(t, reflect.DeepEqual(clips, []string{"gone.md"}), "missing file: clips %q", clips)
 	mustContain(t, m, "本机没有此文件")
 	// A drag across a link copies the selection and opens nothing.
 	os.Remove(browserLog)
 	pressAt(m, x, y)
 	dragAt(m, x+8, y)
 	clips, _ = settle(t, m, releaseAt(m, x+8, y))
-	if !reflect.DeepEqual(clips, []string{"the docs"}) {
-		t.Fatalf("drag over a link copied %q", clips)
-	}
+	require.Thatf(t, reflect.DeepEqual(clips, []string{"the docs"}), "drag over a link copied %q", clips)
 	// Shift is the terminal's own selection; a popup takes the click.
 	settle(t, m, m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x + 2, Y: y, Mod: tea.ModShift}))
 	settle(t, m, releaseAt(m, x+2, y))
@@ -303,9 +284,7 @@ func TestLateTargetAnswerIsDropped(t *testing.T) {
 func TestCopyModeAndSetting(t *testing.T) {
 	t.Setenv("MOGU_STATE_DIR", t.TempDir())
 	m, _, _, browserLog, editorLog := targetFixture(t)
-	if err := os.WriteFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json"), []byte(`{"theme":"x"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json"), []byte(`{"theme":"x"}`), 0o600))
 	drain(t, m, m.openSettings(""))
 	p := m.findPopup("setting")
 	p.selectValue("links")
@@ -360,9 +339,7 @@ func TestWorkerConversationTargets(t *testing.T) {
 	if cy == 0 {
 		t.Fatalf("no child path:\n%s", screen(m))
 	}
-	if !m.inspectorPointer(cx, cy) {
-		t.Fatal("no hand over the child's path")
-	}
+	require.That(t, m.inspectorPointer(cx, cy), "no hand over the child's path")
 	pressAt(m, cx, cy)
 	if clips, _ := settle(t, m, releaseAt(m, cx, cy)); !reflect.DeepEqual(clips, []string{"pkg/child.go"}) {
 		t.Fatalf("child path copied %q", clips)

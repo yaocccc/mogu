@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // A missing bridge allows native idle, but a present bridge that cannot
@@ -35,18 +36,12 @@ func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
 					time.Sleep(10 * time.Millisecond)
 					a.call(proto.MethodSessionsLive, nil, &live)
 				}
-				if len(live.Sessions) != 0 {
-					t.Fatal(live)
-				}
+				require.That(t, len(live.Sessions) == 0, live)
 				gone(t, pidOf(t, i))
 				return
 			}
-			if len(live.Sessions) != 1 {
-				t.Fatal(live)
-			}
-			if live.Sessions[0].Phase != proto.PhaseLive {
-				t.Fatalf("%s incorrectly released: %+v", mode, live)
-			}
+			require.That(t, len(live.Sessions) == 1, live)
+			require.Thatf(t, live.Sessions[0].Phase == proto.PhaseLive, "%s incorrectly released: %+v", mode, live)
 			a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
 			a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 			gone(t, pidOf(t, i))
@@ -63,23 +58,15 @@ func TestInterruptedPromptNotRetried(t *testing.T) {
 	for {
 		snap := a.snapshot(i.Session)
 		if snap.Meta.Phase == proto.PhaseFailed {
-			if snap.Meta.Error == "" || len(snap.Items) == 0 || len(snap.Meta.Dialogs) != 0 {
-				t.Fatal("incorrect crash projection")
-			}
+			require.That(t, snap.Meta.Error != "" && len(snap.Items) != 0 && len(snap.Meta.Dialogs) == 0, "incorrect crash projection")
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("Pi crash was not detected")
-		}
+		require.That(t, !time.Now().After(deadline), "Pi crash was not detected")
 		time.Sleep(10 * time.Millisecond)
 	}
-	if starts(t, f.root) != 1 {
-		t.Fatal("Pi automatically restarted")
-	}
+	require.That(t, starts(t, f.root) == 1, "Pi automatically restarted")
 	b, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
-	if err != nil || strings.Count(string(b), `"message": "/crash-fixture"`) != 1 {
-		t.Fatal("prompt unexpectedly retried")
-	}
+	require.That(t, err == nil && strings.Count(string(b), `"message": "/crash-fixture"`) == 1, "prompt unexpectedly retried")
 }
 func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 	f := setup(t, 0)
@@ -88,9 +75,7 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 	snap := a.snapshot(i.Session)
 	a.events = nil
 	file, err := os.OpenFile(filepath.Join(f.root, fmt.Sprintf("control-%d.jsonl", pidOf(t, i))), os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, line := range []string{`{"type":"extension_ui_request","method":"setStatus","statusKey":"fixture","statusText":"ready"}`, `{"type":"extension_ui_request","method":"setWidget","widgetKey":"panel","widgetLines":["one","two"]}`, `{"type":"extension_ui_request","method":"notify","message":"hello","notifyType":"warning"}`, `{"type":"extension_ui_request","method":"set_editor_text","text":"draft text"}`, `{"type":"extension_ui_request","id":"choice","method":"select","options":["A","B"]}`} {
 		if _, err = fmt.Fprintln(file, line); err != nil {
 			t.Fatal(err)
@@ -116,9 +101,7 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 	wrong := "C"
 	a.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", Value: &wrong})
 	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: "choice", Cancelled: true}, nil)
-	if len(a.snapshot(i.Session).Meta.Dialogs) != 0 {
-		t.Fatal("cancel did not clear dialog")
-	}
+	require.That(t, len(a.snapshot(i.Session).Meta.Dialogs) == 0, "cancel did not clear dialog")
 }
 
 // Concurrent response waits must not reorder commands from one input stream.
@@ -136,9 +119,7 @@ func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 		}
 	}
 	raw, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	index := 0
 	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		var log struct {
@@ -155,7 +136,5 @@ func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 			index++
 		}
 	}
-	if index != len(ids) {
-		t.Fatalf("Pi received %d/%d requests", index, len(ids))
-	}
+	require.Thatf(t, index == len(ids), "Pi received %d/%d requests", index, len(ids))
 }

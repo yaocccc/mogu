@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type fixture struct {
@@ -37,13 +38,9 @@ func setup(t *testing.T, idle time.Duration) fixture {
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	t.Setenv("MOGU_STATE_DIR", filepath.Join(root, "state"))
 	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, Pi: bin, IdleTimeout: idle})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
 	return fixture{root, agent, "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath, s}
@@ -62,9 +59,7 @@ func (f fixture) connect(t testing.TB) *wire {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, f.url, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer secret"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	c.SetReadLimit(16 << 20)
 	t.Cleanup(func() { c.CloseNow() })
 	return &wire{t: t, c: c, replies: map[uint64]proto.Frame{}}
@@ -156,9 +151,7 @@ func (w *wire) snapshot(h string) proto.Snapshot {
 }
 func pidOf(t *testing.T, i proto.SessionInfo) int {
 	n, err := strconv.Atoi(i.NativeID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return n
 }
 func gone(t *testing.T, pid int) {
@@ -171,15 +164,11 @@ func stringify(v any) string { b, _ := json.Marshal(v); return string(b) }
 func TestAuthAndDispatch(t *testing.T) {
 	f := setup(t, 0)
 	_, resp, err := websocket.Dial(t.Context(), f.url+"?token=wrong", nil)
-	if err == nil || resp.StatusCode != 401 {
-		t.Fatalf("wrong token accepted: %v", err)
-	}
+	require.Thatf(t, err != nil && resp.StatusCode == 401, "wrong token accepted: %v", err)
 	w := f.connect(t)
 	var info proto.DaemonInfo
 	w.call(proto.MethodDaemonInfo, nil, &info)
-	if info.AgentDir != f.agent || info.Protocol != proto.Version {
-		t.Fatal(info)
-	}
+	require.That(t, info.AgentDir == f.agent && info.Protocol == proto.Version, info)
 	w.fails(proto.CodeUnknownMethod, "made.up", nil)
 	w.fails(proto.CodeBadRequest, proto.MethodSessionOpen, proto.SessionOpenParams{File: "/outside.jsonl"})
 	w.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: "missing"})
@@ -208,13 +197,9 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 		for _, ev := range r.w.events {
 			if ev.Event == proto.EventSessionPatch {
 				var p proto.Patch
-				if err := json.Unmarshal(ev.Data, &p); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, json.Unmarshal(ev.Data, &p))
 				delta = delta || len(p.Deltas) > 0
-				if err := r.s.Apply(p); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, r.s.Apply(p))
 			}
 		}
 		if !delta || r.s.Revision <= 1 || stringify(*r.s) != stringify(want) || !strings.Contains(stringify(want.Items), "Fixture prompt completed") {
@@ -229,9 +214,7 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 		a.read()
 	}
 	wb := b.snapshot(i.Session)
-	if wb.Meta.Status != proto.StatusWaiting || len(wb.Meta.Dialogs) != 1 {
-		t.Fatal(wb.Meta)
-	}
+	require.That(t, wb.Meta.Status == proto.StatusWaiting && len(wb.Meta.Dialogs) == 1, wb.Meta)
 	a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
 	yes := true
 	answer := proto.DialogResponse{Session: i.Session, Dialog: "fixture-dialog", Confirmed: &yes}
@@ -251,9 +234,7 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	}
 	var live proto.SessionsLive
 	a.call(proto.MethodSessionsLive, nil, &live)
-	if len(live.Sessions) != 0 {
-		t.Fatalf("stopped session still listed as running: %+v", live)
-	}
+	require.Thatf(t, len(live.Sessions) == 0, "stopped session still listed as running: %+v", live)
 	a.call(proto.MethodSessionUnsubscribe, ref, nil)
 	a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
 }
@@ -283,21 +264,15 @@ func TestColdOpenLockMutationAndMethods(t *testing.T) {
 	}
 	release := externalLease(t, f.agent, i.File)
 	a.fails(proto.CodeReadOnly, proto.MethodSessionModels, ref)
-	if !a.snapshot(ref.Session).Meta.ReadOnly {
-		t.Fatal("missing lock owner")
-	}
+	require.That(t, a.snapshot(ref.Session).Meta.ReadOnly, "missing lock owner")
 	release()
 	var models proto.ModelsResult
 	a.call(proto.MethodSessionModels, ref, &models)
-	if len(models.Models) != 2 {
-		t.Fatal(models)
-	}
+	require.That(t, len(models.Models) == 2, models)
 	a.call(proto.MethodSessionSetModel, proto.SetModelParams{Session: ref.Session, Provider: "test", ID: "fixture-second"}, nil)
 	var levels proto.ThinkingLevelsResult
 	a.call(proto.MethodSessionThinkingLevels, ref, &levels)
-	if len(levels.Levels) == 0 {
-		t.Fatal(levels)
-	}
+	require.That(t, len(levels.Levels) != 0, levels)
 	a.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: ref.Session, Level: "high"}, nil)
 	a.call(proto.MethodSessionCommands, ref, nil)
 	a.call(proto.MethodSessionCompact, proto.CompactParams{Session: ref.Session}, nil)
@@ -305,35 +280,23 @@ func TestColdOpenLockMutationAndMethods(t *testing.T) {
 	a.call(proto.MethodSessionDequeue, ref, nil)
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "new name"}, nil)
 	snap := a.snapshot(ref.Session)
-	if snap.Meta.Name != "new name" || snap.Meta.Model.ID != "fixture-second" || snap.Meta.Thinking != "high" {
-		t.Fatal(snap.Meta)
-	}
+	require.That(t, snap.Meta.Name == "new name" && snap.Meta.Model.ID == "fixture-second" && snap.Meta.Thinking == "high", snap.Meta)
 	var list proto.SessionsListResult
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root}, &list)
-	if len(list.Sessions) != 1 || list.Sessions[0].Session != ref.Session {
-		t.Fatal(list)
-	}
+	require.That(t, len(list.Sessions) == 1 && list.Sessions[0].Session == ref.Session, list)
 	var dirs proto.DirsResult
 	a.call(proto.MethodSessionsDirs, proto.DirsParams{}, &dirs)
-	if !reflect.DeepEqual(dirs.Dirs, []string{f.root}) {
-		t.Fatal(dirs)
-	}
+	require.That(t, reflect.DeepEqual(dirs.Dirs, []string{f.root}), dirs)
 	a.call(proto.MethodFSDirs, proto.FSDirsParams{Path: "~/"}, nil)
 	var files proto.FSFilesResult
 	a.call(proto.MethodFSFiles, proto.FSFilesParams{Session: ref.Session, Query: "wire.jsonl", Limit: 1}, &files)
-	if !reflect.DeepEqual(files.Files, []string{"wire.jsonl"}) {
-		t.Fatal(files)
-	}
+	require.That(t, reflect.DeepEqual(files.Files, []string{"wire.jsonl"}), files)
 	var draft proto.FSFilesResult // a draft: by cwd, no session
 	a.call(proto.MethodFSFiles, proto.FSFilesParams{Cwd: f.root, Query: "wire.jsonl", Limit: 1}, &draft)
-	if !reflect.DeepEqual(draft.Files, []string{"wire.jsonl"}) {
-		t.Fatal(draft)
-	}
+	require.That(t, reflect.DeepEqual(draft.Files, []string{"wire.jsonl"}), draft)
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: ref.Session}, nil)
 	link := filepath.Join(filepath.Dir(i.File), "link.jsonl")
-	if err := os.Symlink(i.File, link); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(i.File, link))
 	a.fails(proto.CodeBadRequest, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: link})
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "offline"}, nil)
 	a.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: i.File}, nil)
@@ -343,9 +306,7 @@ func TestColdOpenLockMutationAndMethods(t *testing.T) {
 }
 func starts(t *testing.T, root string) int {
 	b, err := os.ReadFile(filepath.Join(root, "wire.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return strings.Count(string(b), `"kind": "start"`)
 }
 func TestIdleAndShutdown(t *testing.T) {
@@ -354,9 +315,7 @@ func TestIdleAndShutdown(t *testing.T) {
 	i := a.create()
 	a.snapshot(i.Session)
 	time.Sleep(250 * time.Millisecond)
-	if b.snapshot(i.Session).Meta.Phase != proto.PhaseLive {
-		t.Fatal("released subscribed writer")
-	}
+	require.That(t, b.snapshot(i.Session).Meta.Phase == proto.PhaseLive, "released subscribed writer")
 	b.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: i.Session}, nil)
 	a.c.CloseNow()
 	deadline := time.Now().Add(5 * time.Second)
@@ -366,9 +325,7 @@ func TestIdleAndShutdown(t *testing.T) {
 		if len(l.Sessions) == 0 {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("idle reclaim timed out: %+v", l)
-		}
+		require.Thatf(t, !time.Now().After(deadline), "idle reclaim timed out: %+v", l)
 		time.Sleep(30 * time.Millisecond)
 	}
 	gone(t, pidOf(t, i))
@@ -391,14 +348,10 @@ func TestExpiredDialog(t *testing.T) {
 	i := a.create()
 	a.snapshot(i.Session)
 	file, err := os.OpenFile(filepath.Join(f.root, fmt.Sprintf("control-%d.jsonl", pidOf(t, i))), os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, err = fmt.Fprintln(file, `{"type":"extension_ui_request","id":"timed","method":"input","timeout":60}`)
 	file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	saw := false
 	for {
 		a.read()

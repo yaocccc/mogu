@@ -15,6 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -40,9 +41,7 @@ func TestCodexSteerCompletionBeforeAck(t *testing.T) {
 	e.await(t, "held", "completed")
 	e.submit(m.Session, e.cx, "after", "after", v, "accepted")
 	e.await(t, "after", "completed")
-	if e.cxCount(t, "turn/start") != 3 || e.cxCount(t, "turn/steer") != 1 {
-		t.Fatal("native send count")
-	}
+	require.That(t, e.cxCount(t, "turn/start") == 3 && e.cxCount(t, "turn/steer") == 1, "native send count")
 }
 func TestSharedTurnSettlementRetries(t *testing.T) {
 	e := queueEdgeFixture(t)
@@ -60,9 +59,7 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	// Wait for durable settlement of the first operation while the steer RPC
 	// is still waiting for its ACK. This isn't dependent on actor scheduling.
 	e.await(t, "root", "completed")
-	if err := os.WriteFile(filepath.Join(e.cxHome, "release-steer-ack"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-steer-ack"), nil, 0600))
 	if err := b.wait(r, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -71,9 +68,7 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	writeJSON(t, path, map[string]any{})
 	e.submit(h, e.cx, "after", "after", v, "accepted")
 	e.await(t, "after", "completed")
-	if e.cxCount(t, "turn/start") != 2 || e.cxCount(t, "turn/steer") != 1 {
-		t.Fatal("duplicate send")
-	}
+	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "duplicate send")
 }
 func TestColdVerifiedTimelineSubmit(t *testing.T) {
 	e := queueEdgeFixture(t)
@@ -84,9 +79,7 @@ func TestColdVerifiedTimelineSubmit(t *testing.T) {
 	var o proto.SessionOpened
 	e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID}, &o)
 	snap := e.w.snapshot(o.Session.Session)
-	if snap.Meta.ReadOnly || snap.Meta.Phase != proto.PhaseCold || snap.Meta.BindingEpoch != 0 {
-		t.Fatal(snap.Meta)
-	}
+	require.That(t, !snap.Meta.ReadOnly && snap.Meta.Phase == proto.PhaseCold && snap.Meta.BindingEpoch == 0, snap.Meta)
 	e.submit(o.Session.Session, e.cx, "cold-next", "cold-next", v, "accepted")
 	e.await(t, "cold-next", "completed")
 	s := e.w.until(o.Session.Session, 3*time.Second, func(s proto.Snapshot) bool {
@@ -98,19 +91,13 @@ func TestColdVerifiedTimelineSubmit(t *testing.T) {
 			seg[it.Text] = it.SegmentID
 		}
 	}
-	if seg["cold-next"] == "" || seg["cold-next"] != seg["switch"] || seg["warm"] == seg["cold-next"] {
-		t.Fatal(seg)
-	}
+	require.That(t, seg["cold-next"] != "" && seg["cold-next"] == seg["switch"] && seg["warm"] != seg["cold-next"], seg)
 	e.stop()
 	// Remove only this fixture's active native history. A verified sealed
 	// prefix is not a writable entry point past a missing open segment.
 	files := edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))
-	if len(files) != 1 {
-		t.Fatal(files)
-	}
-	if err := os.Remove(files[0]); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, len(files) == 1, files)
+	require.NoError(t, os.Remove(files[0]))
 	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
 	e.w = recoveryPeer(t, e.fixture)
 	// The startup scan marks the removed member unavailable concurrently with
@@ -122,9 +109,7 @@ func TestColdVerifiedTimelineSubmit(t *testing.T) {
 		if er == nil {
 			er = e.w.wait(e.w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: o.Session.Session}), &gap)
 		}
-		if er != nil && (er.Code != proto.CodeUnavailable || er.Reason != "binding_changed") {
-			t.Fatal(er)
-		}
+		require.That(t, er == nil || (er.Code == proto.CodeUnavailable && er.Reason == "binding_changed"), er)
 		return er == nil
 	})
 	if !gap.Meta.ReadOnly || gap.Meta.Phase != proto.PhaseCold || !slices.ContainsFunc(gap.Items, func(it view.Item) bool { return it.HistoryGap != "" }) {
@@ -148,9 +133,7 @@ func TestCheckpointBarrierReverification(t *testing.T) {
 			arm()
 			edgeAnswer(e.w, m.Session, s.Meta.Dialogs[0])
 			e.await(t, "edge", "completed")
-			if e.w.snapshot(m.Session).Meta.Error != "history_checkpoint_unverified" {
-				t.Fatal("missing barrier")
-			}
+			require.That(t, e.w.snapshot(m.Session).Meta.Error == "history_checkpoint_unverified", "missing barrier")
 			method := proto.MethodSessionSubmit
 			var params any = proto.SubmitParams{Session: m.Session, OperationID: "after", Text: "after", RouteID: e.cx, ExpectedSelectionVersion: &v, Intent: "next"}
 			if queued {
@@ -159,14 +142,10 @@ func TestCheckpointBarrierReverification(t *testing.T) {
 			}
 			arm()
 			er := e.w.wait(e.w.send(method, params), nil)
-			if er == nil || er.Reason != "history_checkpoint_unverified" || e.cxCount(t, "turn/start") != 2 {
-				t.Fatal(er)
-			}
+			require.That(t, er != nil && er.Reason == "history_checkpoint_unverified" && e.cxCount(t, "turn/start") == 2, er)
 			e.w.call(method, params, nil)
 			e.await(t, "after", "completed")
-			if e.cxCount(t, "turn/start") != 3 {
-				t.Fatal("extra send")
-			}
+			require.That(t, e.cxCount(t, "turn/start") == 3, "extra send")
 		})
 	}
 }
@@ -192,9 +171,7 @@ func TestHandledReceiptRetries(t *testing.T) {
 			e.await(t, "handled", "completed")
 			e.w.call(proto.MethodSessionSubmit, params, nil)
 			_, calls := e.piCalls(t)
-			if !slices.Equal(calls, []string{"/fixture-handled"}) {
-				t.Fatal(calls)
-			}
+			require.That(t, slices.Equal(calls, []string{"/fixture-handled"}), calls)
 		})
 	}
 }
@@ -204,9 +181,7 @@ func TestLegacyPiStopPreconditions(t *testing.T) {
 	old := e.connect(t)
 	info := old.create()
 	m := e.w.snapshot(info.Session).Meta
-	if m.LogicalID != "" {
-		t.Fatal("expected anonymous Pi handle")
-	}
+	require.That(t, m.LogicalID == "", "expected anonymous Pi handle")
 	wrong := m.BindingEpoch + 1
 	for _, negotiated := range []bool{false, true} {
 		w := old
@@ -219,9 +194,7 @@ func TestLegacyPiStopPreconditions(t *testing.T) {
 				reason string
 			}{{map[string]any{"session": m.Session, "force": true, "bindingEpoch": wrong}, "stale_binding"}, {map[string]any{"session": m.Session, "force": true, "operation": "old"}, "stale_operation"}} {
 				er := w.wait(w.send(method, tc.params), nil)
-				if er == nil || er.Reason != tc.reason {
-					t.Fatal(method, er)
-				}
+				require.That(t, er != nil && er.Reason == tc.reason, method, er)
 			}
 		}
 	}
@@ -236,9 +209,7 @@ func TestPresentationBurstUsesCache(t *testing.T) {
 	e.submit(m.Session, e.pi, "stream", "/fixture-hold", m.SelectionVersion, "accepted")
 	waitFor(t, time.Second, "presentation cache", func() bool {
 		ready, n := daemon.PresentationBurst(e.s, m.Session)
-		if ready && n != 0 {
-			t.Fatal(n)
-		}
+		require.That(t, !ready || n == 0, n)
 		return ready
 	})
 }
@@ -278,9 +249,7 @@ func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
 	cwd := t.TempDir()
 	d := &reviewCloseDriver{drivertest.New(drivertest.Config{Kind: "fake", Namespace: "scope", Models: []driver.Model{{Provider: "p", ID: "m"}}}), make(chan struct{}, 1), make(chan struct{}), true}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "fake", Driver: d, Health: driver.Ready})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: cwd, StateDir: filepath.Join(cwd, "state"), Backends: reg, NoPlanUsage: true})
 	released := false
 	defer func() {
@@ -321,9 +290,7 @@ func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
 	}
 	params.OperationID = "other"
 	er := c.wait(c.send(proto.MethodSessionSubmit, params), nil)
-	if er == nil || er.Reason != "binding_closing" {
-		t.Fatal(er)
-	}
+	require.That(t, er != nil && er.Reason == "binding_closing", er)
 	close(d.release)
 	released = true
 	if e := b.wait(closeID, nil); e == nil || e.Reason != "cleanup_pending" {

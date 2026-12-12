@@ -13,6 +13,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func legacyPair(t *testing.T, f fixture) (*wire, *wire, proto.SessionInfo, proto.ModelRoute) {
@@ -37,9 +38,7 @@ func legacyPair(t *testing.T, f fixture) (*wire, *wire, proto.SessionInfo, proto
 // WebSocket can commit a selection while this actor awaits the old reply.
 func TestMultiBackendLegacyLateReceipt(t *testing.T) {
 	fake, e := filepath.Abs("../../tests/fake_rpc.py")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	bin := filepath.Join(t.TempDir(), "gate")
 	script := fmt.Sprintf(`#!/usr/bin/env python3
 import json,os,pathlib,sys,subprocess,time
@@ -67,16 +66,12 @@ for line in p.stdout:
 		t.Fatal(err)
 	}
 	s := b.snapshot(h.Session)
-	if s.Meta.SelectedRoute != r.RouteID || s.Meta.SelectionVersion != v.SelectionVersion || s.Meta.Thinking != "high" {
-		t.Fatal(s.Meta)
-	}
+	require.That(t, s.Meta.SelectedRoute == r.RouteID && s.Meta.SelectionVersion == v.SelectionVersion && s.Meta.Thinking == "high", s.Meta)
 	a.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: h.File})
 	a.fails(proto.CodeUnavailable, proto.MethodSessionPrompt, proto.PromptParams{Session: h.Session, Text: "never send"})
 	var l proto.SessionsLive
 	a.call(proto.MethodSessionsLive, nil, &l)
-	if len(l.Sessions) != 0 {
-		t.Fatal(l)
-	}
+	require.That(t, len(l.Sessions) == 0, l)
 }
 
 func TestMultiBackendConfirmedRoutedPiRestoresLegacy(t *testing.T) {
@@ -94,14 +89,10 @@ func TestMultiBackendConfirmedRoutedPiRestoresLegacy(t *testing.T) {
 	// the actor as well before asserting its published live projection.
 	var o proto.SessionOpened
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: h.File}, &o)
-	if o.Session.Session != h.Session {
-		t.Fatal(o)
-	}
+	require.That(t, o.Session.Session == h.Session, o)
 	var l proto.SessionsLive
 	a.call(proto.MethodSessionsLive, nil, &l)
-	if len(l.Sessions) != 1 || l.Sessions[0].Session != h.Session {
-		t.Fatal(l)
-	}
+	require.That(t, len(l.Sessions) == 1 && l.Sessions[0].Session == h.Session, l)
 	a.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: o.Session.Session, Level: "high"}, nil)
 	s := b.snapshot(h.Session)
 	if s.Meta.SelectedRoute != r.RouteID || s.Meta.SelectedThinking != "high" || s.Meta.SelectionVersion <= v.SelectionVersion || starts(t, f.root) != 1 {
@@ -119,9 +110,7 @@ func TestMultiBackendPiAppliedRestart(t *testing.T) {
 				old.call(proto.MethodSessionSetModel, proto.SetModelParams{Session: h.Session, Provider: r.Provider, ID: r.Model}, nil)
 				s := routed.snapshot(h.Session)
 				version = s.Meta.SelectionVersion
-				if version <= h.SelectionVersion || s.Meta.SelectedRoute != r.RouteID {
-					t.Fatal(s.Meta)
-				}
+				require.That(t, version > h.SelectionVersion && s.Meta.SelectedRoute == r.RouteID, s.Meta)
 			} else {
 				var v proto.SelectionResult
 				routed.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &h.SelectionVersion}, &v)
@@ -129,22 +118,14 @@ func TestMultiBackendPiAppliedRestart(t *testing.T) {
 			}
 			var l proto.SessionsLive
 			old.call(proto.MethodSessionsLive, nil, &l)
-			if (len(l.Sessions) == 1) != applied {
-				t.Fatal(l)
-			}
+			require.That(t, (len(l.Sessions) == 1) == applied, l)
 			old.c.CloseNow()
 			routed.c.CloseNow()
-			if e := f.s.Close(); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, f.s.Close())
 			bin, e := filepath.Abs("../../tests/fake_rpc.py")
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			s, e := daemon.New(daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, StateDir: filepath.Join(f.root, "state"), Pi: bin})
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			srv := httptest.NewServer(s.LocalHandler())
 			t.Cleanup(func() { s.Close(); srv.Close() })
 			second := fixture{f.root, f.agent, "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath, s}
@@ -152,9 +133,7 @@ func TestMultiBackendPiAppliedRestart(t *testing.T) {
 			enableLogical(b)
 			var o proto.SessionOpened
 			b.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID}, &o)
-			if o.Session.SelectedRoute != r.RouteID || o.Session.SelectionVersion != version {
-				t.Fatal(o)
-			}
+			require.That(t, o.Session.SelectedRoute == r.RouteID && o.Session.SelectionVersion == version, o)
 			alias := proto.SessionOpenParams{File: h.File}
 			if !applied {
 				a.fails(proto.CodeUnavailable, proto.MethodSessionOpen, alias)
@@ -163,15 +142,11 @@ func TestMultiBackendPiAppliedRestart(t *testing.T) {
 			}
 			var oldOpen proto.SessionOpened
 			a.call(proto.MethodSessionOpen, alias, &oldOpen)
-			if o.Session.Session != oldOpen.Session.Session {
-				t.Fatal(oldOpen)
-			}
+			require.That(t, o.Session.Session == oldOpen.Session.Session, oldOpen)
 			// The fake process deliberately does not save model switches in its native
 			// file. Its newly started get_state disagrees with the prior certificate.
 			a.fails(proto.CodeUnavailable, proto.MethodSessionPrompt, proto.PromptParams{Session: o.Session.Session, Text: "never send after drift"})
-			if commands(t, second.root, "prompt") != 0 {
-				t.Fatal("wrong-route prompt reached restarted Pi")
-			}
+			require.That(t, commands(t, second.root, "prompt") == 0, "wrong-route prompt reached restarted Pi")
 			a.fails(proto.CodeUnavailable, proto.MethodSessionOpen, alias)
 		})
 	}
@@ -188,9 +163,7 @@ func TestMultiBackendLegacySetterInvalidatesStaleSelection(t *testing.T) {
 			routed.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
 			var opened proto.SessionOpened
 			routed.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: h.File}, &opened)
-			if opened.Session.Session != h.Session || opened.Session.LogicalID == "" {
-				t.Fatalf("expected shared indexed handle, got %+v", opened.Session)
-			}
+			require.Thatf(t, opened.Session.Session == h.Session && opened.Session.LogicalID != "", "expected shared indexed handle, got %+v", opened.Session)
 			var models proto.ModelsResult
 			routed.call(proto.MethodSessionModels, proto.SessionRef{Session: h.Session}, &models)
 			var original, target proto.ModelRoute
@@ -201,9 +174,7 @@ func TestMultiBackendLegacySetterInvalidatesStaleSelection(t *testing.T) {
 					target = r
 				}
 			}
-			if original.RouteID == "" || target.RouteID == "" {
-				t.Fatal(models)
-			}
+			require.That(t, original.RouteID != "" && target.RouteID != "", models)
 			if setter == proto.MethodSessionSetModel {
 				legacy.call(setter, proto.SetModelParams{Session: h.Session, Provider: target.Provider, ID: target.Model}, nil)
 			} else {

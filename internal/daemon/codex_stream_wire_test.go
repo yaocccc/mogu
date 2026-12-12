@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -26,9 +27,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			mixed, unverified := mode != "single", mode == "unverified"
 			root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			t.Cleanup(func() { os.RemoveAll(root) })
 			home, cx, cwd := filepath.Join(root, "home"), filepath.Join(root, "cx"), filepath.Join(root, "work")
 			for _, p := range []string{home, cx, cwd} {
@@ -39,13 +38,9 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("CODEX_HOME", cx)
 			bin, e := filepath.Abs("../../tests/fake_codex_app_server.py")
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			d, e := codex.New(codex.Config{Bin: bin, Home: cx})
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"requests": []string{"input", "command"}, "streamWhilePending": true, "mismatchedStreamInput": unverified})
 			src := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
 			instances := []driver.Instance{{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready, Capabilities: driver.Capabilities{Images: true, Approval: true, SetModel: true}}}
@@ -53,9 +48,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				instances = append(instances, driver.Instance{ID: "source", Kind: "fake", Driver: src, Health: driver.Ready})
 			}
 			reg, e := driver.NewRegistry(instances...)
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: cwd, AgentDir: filepath.Join(home, "agent"), Backends: reg, NoPlanUsage: true}
 			f, stop := recoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
@@ -70,9 +63,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 					route = r.RouteID
 				}
 			}
-			if route == "" || mixed && from == "" {
-				t.Fatal(preview)
-			}
+			require.That(t, route != "" && (!mixed || from != ""), preview)
 			first := route
 			if mixed {
 				first = from
@@ -106,9 +97,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				input.Images = []view.Image{{Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aS5sAAAAASUVORK5CYII=", MimeType: "image/png"}}
 			}
 			w.call("session.submit", input, &op)
-			if op.State != "accepted" {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == "accepted", op)
 			has := func(role, body string) bool {
 				return slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == role && i.Text == body })
 			}
@@ -140,9 +129,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				yes := true
 				resp(nil, &yes)
 				waitFor(t, 5*time.Second, "terminal not a readback proof", func() bool { tick(); return op.State == "completed" && has("history_gap", "handoff_unverified") })
-				if snap.Meta.Model.ID != "" || snap.Meta.Stats.ContextTokens != nil {
-					t.Fatal("unverified segment supplied model/usage")
-				}
+				require.That(t, snap.Meta.Model.ID == "" && snap.Meta.Stats.ContextTokens == nil, "unverified segment supplied model/usage")
 				return
 			}
 			waitFor(t, 6*time.Second, "typed patch before native terminal", func() bool {
@@ -166,9 +153,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			var userID string
 			for _, it := range snap.Items {
 				if it.Role == "user" && it.Text == input.Text {
-					if userID != "" || !mixed && !reflect.DeepEqual(it.Images, input.Images) {
-						t.Fatal("duplicate user message or lost live attachment")
-					}
+					require.That(t, userID == "" && (mixed || reflect.DeepEqual(it.Images, input.Images)), "duplicate user message or lost live attachment")
 					userID = it.ID
 				}
 			}
@@ -187,9 +172,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				tick()
 				return op.State == "completed" && has("tool", "fixture output") && slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "thinking" && i.Thinking == "visible summary" }) && has("assistant", "fixture answer")
 			})
-			if has("assistant", "ephemeral progress") {
-				t.Fatal("unpersisted progress became settled history")
-			}
+			require.That(t, !has("assistant", "ephemeral progress"), "unpersisted progress became settled history")
 			if !slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.ID == liveID && i.HasResult && !i.Running }) {
 				t.Fatal("native tool identity changed on settlement")
 			}
@@ -207,18 +190,14 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			writers := func() [3]int {
 				var n [3]int
 				b, err := os.ReadFile(filepath.Join(cx, "fixture-counts.jsonl"))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				for i, action := range []string{"create", "thread/resume", "turn/start"} {
 					n[i] = strings.Count(string(b), `"action": "`+action+`"`)
 				}
 				return n
 			}
 			before := writers()
-			if before[0] != 1 || before[2] != 1 {
-				t.Fatal("unexpected native writer counts", before)
-			}
+			require.That(t, before[0] == 1 && before[2] == 1, "unexpected native writer counts", before)
 			if fresh := w.snapshot(h); stringify(final) != stringify(fresh.Items) {
 				t.Fatalf("patch replay differs from fresh subscription: %s / %s", stringify(final), stringify(fresh.Items))
 			}
@@ -228,9 +207,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			w.call("session.open", map[string]string{"logicalId": id}, &o)
 			cold := w.snapshot(o.Session.Session)
 			checkContext(cold.Meta.Stats)
-			if writers() != before {
-				t.Fatal("cold open launched a writer or dispatched")
-			}
+			require.That(t, writers() == before, "cold open launched a writer or dispatched")
 			if stringify(cold.Items) != stringify(final) {
 				t.Fatalf("cold items differ: %s / %s", stringify(cold.Items), stringify(final))
 			}

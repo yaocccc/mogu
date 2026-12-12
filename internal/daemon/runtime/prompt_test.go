@@ -8,6 +8,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestPromptResultProcess(t *testing.T) {
@@ -48,31 +50,21 @@ func TestSubmitPromptRetainsDispositionAndUnknownOutcome(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("MOGU_PROMPT_RESULT", mode)
 			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			c, err := Start(Config{Bin: exe, NoSession: true, Args: []string{"-test.run=^TestPromptResultProcess$", "--"}})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer c.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			restore, data, err := c.SubmitPrompt(ctx, map[string]any{"message": "hello"}, "draft", true)
 			if mode == "unknown" {
-				if err == nil || restore != "" || data != nil {
-					t.Fatalf("unknown outcome retained resendable input: %q %s %v", restore, data, err)
-				}
+				require.Thatf(t, err != nil && restore == "" && data == nil, "unknown outcome retained resendable input: %q %s %v", restore, data, err)
 				return
 			}
-			if restore != "queued\n\nlater\n\ndraft" {
-				t.Fatalf("restore=%q", restore)
-			}
+			require.Thatf(t, restore == "queued\n\nlater\n\ndraft", "restore=%q", restore)
 			if mode == "rejected" {
 				var rejected *ResponseError
-				if !errors.As(err, &rejected) {
-					t.Fatalf("lost explicit rejection: %v", err)
-				}
+				require.Thatf(t, errors.As(err, &rejected), "lost explicit rejection: %v", err)
 				return
 			}
 			var result struct{ Disposition, Message string }

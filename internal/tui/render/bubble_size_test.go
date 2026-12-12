@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -20,17 +21,13 @@ func TestShortBubbleFitsContentAndTitle(t *testing.T) {
 		for _, available := range []int{16, 60, 132} {
 			d := Transcript([]view.Item{{ID: "short", Role: tc.role, Text: tc.text}}, zhTheme(), Options{Width: available})
 			rows := strings.Split(ansi.Strip(d.FullText()), "\n")
-			if len(rows) != 3 {
-				t.Fatalf("%s %q got %d rows: %q", tc.role, tc.text, len(rows), rows)
-			}
+			require.Thatf(t, len(rows) == 3, "%s %q got %d rows: %q", tc.role, tc.text, len(rows), rows)
 			inset := 0
 			if tc.role == "user" {
 				inset = available - tc.width
 			}
 			for _, row := range rows {
-				if !strings.HasPrefix(row, strings.Repeat(" ", inset)) {
-					t.Fatal("alignment changed")
-				}
+				require.That(t, strings.HasPrefix(row, strings.Repeat(" ", inset)), "alignment changed")
 				if got := ansi.StringWidth(strings.TrimPrefix(row, strings.Repeat(" ", inset))); got != tc.width {
 					t.Fatalf("%s width=%d want=%d: %q", tc.role, got, tc.width, row)
 				}
@@ -46,13 +43,9 @@ func TestShortBubbleFitsContentAndTitle(t *testing.T) {
 func TestBubbleMarkdownPaddingAndCodeIndentation(t *testing.T) {
 	d := Transcript([]view.Item{{ID: "code", Role: "assistant", Text: "```text\n    alpha  beta\n      gamma\n```"}}, testTheme(), Options{Width: 132})
 	plain := ansi.Strip(d.FullText())
-	if !strings.Contains(plain, "    alpha  beta") || !strings.Contains(plain, "      gamma") {
-		t.Fatalf("code spacing lost: %q", plain)
-	}
+	require.Thatf(t, strings.Contains(plain, "    alpha  beta") && strings.Contains(plain, "      gamma"), "code spacing lost: %q", plain)
 	for _, row := range strings.Split(plain, "\n") {
-		if ansi.StringWidth(row) >= 60 {
-			t.Fatalf("Markdown padding still dominates bubble: %q", row)
-		}
+		require.Thatf(t, ansi.StringWidth(row) < 60, "Markdown padding still dominates bubble: %q", row)
 	}
 	colored := paint("  important  spacing   ", testTheme().Accent)
 	rows, width := compactBubble([]string{colored}, "你", 80)
@@ -73,20 +66,14 @@ func TestSystemBubbleSynopsisAndBlockOffsets(t *testing.T) {
 	if !strings.Contains(rows[system.Start+1], "Context compacted · Keep important context.") || strings.Contains(d.FullText(), "HIDDEN_FULL_SUMMARY") {
 		t.Fatal("summary was lost or expanded")
 	}
-	if !reflect.DeepEqual(original, saved) {
-		t.Fatal("source history mutated")
-	}
+	require.That(t, reflect.DeepEqual(original, saved), "source history mutated")
 	previous := 0
 	for _, b := range d.Blocks {
-		if b.Start < previous || b.End > len(rows) || b.End <= b.Start {
-			t.Fatalf("bad hit range: %+v", b)
-		}
+		require.Thatf(t, b.Start >= previous && b.End <= len(rows) && b.End > b.Start, "bad hit range: %+v", b)
 		previous = b.End
 	}
 	tool := blockByID(t, d, "tool-group:t")
-	if !strings.Contains(rows[tool.Start], "bash") {
-		t.Fatal("tool click range changed after compact framing")
-	}
+	require.That(t, strings.Contains(rows[tool.Start], "bash"), "tool click range changed after compact framing")
 }
 
 func TestCompactBubblesLongTextAndNarrowWidths(t *testing.T) {
@@ -106,9 +93,7 @@ func TestCompactBubblesLongTextAndNarrowWidths(t *testing.T) {
 			}
 			d := Transcript([]view.Item{{ID: "x", Role: role, Text: text}}, testTheme(), Options{Width: width})
 			checkWidth(t, d.FullText(), width)
-			if role != "system" && width >= 8 && !strings.Contains(ansi.Strip(d.FullText()), "END") {
-				t.Fatalf("long message truncated: width=%d role=%s", width, role)
-			}
+			require.Thatf(t, role == "system" || width < 8 || strings.Contains(ansi.Strip(d.FullText()), "END"), "long message truncated: width=%d role=%s", width, role)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // A wide main pane centers a responsive column for the
@@ -30,28 +31,20 @@ func testMainColumn(t *testing.T, right bool) {
 			top = i
 		}
 	}
-	if top < 0 {
-		t.Fatal("input box not found")
-	}
+	require.That(t, top >= 0, "input box not found")
 	box := ansi.Cut(rows[top], l.mainX, l.mainX+l.mainW)
-	if !strings.HasPrefix(box, "┌") || !strings.HasSuffix(box, "┐") {
-		t.Fatalf("input box does not span the column: %q", box)
-	}
+	require.Thatf(t, strings.HasPrefix(box, "┌") && strings.HasSuffix(box, "┐"), "input box does not span the column: %q", box)
 	for _, x := range []int{l.paneX, l.paneX + l.paneW - 1} {
 		if ansi.Cut(rows[top], x, x+1) != " " {
 			t.Fatalf("margin cell %d is not blank: %q", x, rows[top])
 		}
 	}
 	c := m.View().Cursor
-	if c == nil || c.X < l.mainX || c.X >= l.mainX+l.mainW {
-		t.Fatalf("cursor %+v outside the column %d+%d", c, l.mainX, l.mainW)
-	}
+	require.Thatf(t, c != nil && c.X >= l.mainX && c.X < l.mainX+l.mainW, "cursor %+v outside the column %d+%d", c, l.mainX, l.mainW)
 	// Clicking the input box inside the centered column keeps it usable.
 	clickAt(t, m, l.mainX+3, top+1)
 	typeText(t, m, "!")
-	if !strings.Contains(screen(m), "draft!") {
-		t.Fatal("input lost after clicking the centered box")
-	}
+	require.That(t, strings.Contains(screen(m), "draft!"), "input lost after clicking the centered box")
 }
 
 func TestMainColumnWidth(t *testing.T) {

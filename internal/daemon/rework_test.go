@@ -17,6 +17,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // TestHelperLeaseOwner holds a session writer lease in a separate process, as
@@ -47,19 +48,13 @@ func TestHelperLeaseOwner(t *testing.T) {
 func externalLease(t *testing.T, agent, file string) (release func()) {
 	t.Helper()
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cmd := exec.Command(exe, "-test.run=^TestHelperLeaseOwner$")
 	cmd.Env = append(os.Environ(), "MOGU_LEASE_AGENT="+agent, "MOGU_LEASE_FILE="+file)
 	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -89,9 +84,7 @@ func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
 	f := setup(t, idle) // isolated environment, replaced server below
 	f.s.Close()
 	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: pi, IdleTimeout: idle})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
 	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
@@ -100,17 +93,13 @@ func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
 func setupProxy(t *testing.T, idle time.Duration) fixture {
 	t.Helper()
 	bin, err := filepath.Abs("../../tests/fake_daemon_cases.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return setupPi(t, idle, bin)
 }
 func (f fixture) proxy(t *testing.T, cfg map[string]any) {
 	t.Helper()
 	b, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	tmp := filepath.Join(f.root, "proxy.tmp")
 	if err = os.WriteFile(tmp, b, 0600); err != nil {
 		t.Fatal(err)
@@ -122,9 +111,7 @@ func (f fixture) proxy(t *testing.T, cfg map[string]any) {
 func (f fixture) control(t *testing.T, i proto.SessionInfo, lines ...string) {
 	t.Helper()
 	file, err := os.OpenFile(filepath.Join(f.root, fmt.Sprintf("control-%d.jsonl", pidOf(t, i))), os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer file.Close()
 	for _, l := range lines {
 		if _, err = fmt.Fprintln(file, l); err != nil {
@@ -137,9 +124,7 @@ func (f fixture) control(t *testing.T, i proto.SessionInfo, lines ...string) {
 func commands(t *testing.T, root, typ string) int {
 	t.Helper()
 	file, err := os.Open(filepath.Join(root, "wire.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer file.Close()
 	n := 0
 	scan := bufio.NewScanner(file)
@@ -218,9 +203,7 @@ func TestIdentityDriftStopsWriter(t *testing.T) {
 			// The next write starts from disk; the drift is detected again
 			// before any command reaches Pi.
 			a.fails(proto.CodeBackend, proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "after drift"})
-			if commands(t, f.root, "prompt") != prompts {
-				t.Fatal("prompt reached a Pi with an unexpected identity")
-			}
+			require.That(t, commands(t, f.root, "prompt") == prompts, "prompt reached a Pi with an unexpected identity")
 		})
 	}
 }
@@ -236,9 +219,7 @@ func TestMalformedCatalogKeepsWriter(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			var live proto.SessionsLive
 			a.call(proto.MethodSessionsLive, nil, &live)
-			if len(live.Sessions) != 1 || live.Sessions[0].Phase != proto.PhaseLive {
-				t.Fatalf("writer released on unknown activity: %+v", live)
-			}
+			require.Thatf(t, len(live.Sessions) == 1 && live.Sessions[0].Phase == proto.PhaseLive, "writer released on unknown activity: %+v", live)
 			a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
 			a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 			gone(t, pidOf(t, i))
@@ -292,9 +273,7 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 	cmd := exec.Command("git", append([]string{"-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v %s", args, err, out)
-	}
+	require.Thatf(t, err == nil, "git %v: %v %s", args, err, out)
 	return strings.TrimSpace(string(out))
 }
 
@@ -307,19 +286,13 @@ func TestGitStatus(t *testing.T) {
 	repo := t.TempDir()
 	gitRun(t, repo, "init", "-q", "-b", "main")
 	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
-	if err := os.WriteFile(filepath.Join(repo, "new.txt"), []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "new.txt"), []byte("x"), 0600))
 	var r proto.FSGitResult
 	a.call(proto.MethodFSGit, proto.FSGitParams{Cwd: repo}, &r)
-	if r.Git == nil || r.Git.Branch != "main" || r.Git.Untracked != 1 {
-		t.Fatalf("%+v", r.Git)
-	}
+	require.Thatf(t, r.Git != nil && r.Git.Branch == "main" && r.Git.Untracked == 1, "%+v", r.Git)
 	r = proto.FSGitResult{}
 	a.call(proto.MethodFSGit, proto.FSGitParams{Cwd: t.TempDir()}, &r)
-	if r.Git != nil {
-		t.Fatalf("non-repository: %+v", r.Git)
-	}
+	require.Thatf(t, r.Git == nil, "non-repository: %+v", r.Git)
 	a.fails(proto.CodeNotFound, proto.MethodFSGit, proto.FSGitParams{Cwd: filepath.Join(repo, "missing")})
 	a.fails(proto.CodeBadRequest, proto.MethodFSGit, proto.FSGitParams{Cwd: "relative"})
 	a.fails(proto.CodeBadRequest, proto.MethodFSGit, proto.FSGitParams{Cwd: filepath.Join(repo, "new.txt")})
@@ -329,9 +302,7 @@ func TestGitStatus(t *testing.T) {
 	gitRun(t, detached, "checkout", "-q", "--detach")
 	hash := gitRun(t, detached, "rev-parse", "--short=8", "HEAD")
 	a.call(proto.MethodFSGit, proto.FSGitParams{Cwd: detached}, &r)
-	if r.Git == nil || r.Git.Branch != hash {
-		t.Fatalf("detached: %+v want %s", r.Git, hash)
-	}
+	require.Thatf(t, r.Git != nil && r.Git.Branch == hash, "detached: %+v want %s", r.Git, hash)
 	// Concurrent queries for one directory all receive an answer.
 	var ids []uint64
 	for range 8 {
@@ -357,12 +328,8 @@ func TestGitStatus(t *testing.T) {
 	a.events = nil
 	time.Sleep(300 * time.Millisecond)
 	a.call(proto.MethodSessionsLive, nil, nil)
-	if hasEvent(a.events, proto.EventSessionPatch) {
-		t.Fatal("unchanged git status was published")
-	}
-	if err := os.WriteFile(filepath.Join(repo, "second.txt"), []byte("y"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, !hasEvent(a.events, proto.EventSessionPatch), "unchanged git status was published")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "second.txt"), []byte("y"), 0600))
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: opened.Session.Session, Text: "turn"}, nil)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -372,9 +339,7 @@ func TestGitStatus(t *testing.T) {
 		if ev.Event == proto.EventSessionPatch && json.Unmarshal(ev.Data, &p) == nil && p.Meta != nil && p.Meta.Git != nil && p.Meta.Git.Untracked == 2 {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("git status not refreshed after the run settled")
-		}
+		require.That(t, !time.Now().After(deadline), "git status not refreshed after the run settled")
 	}
 }
 
@@ -384,15 +349,11 @@ func TestListParentAndDaemonClock(t *testing.T) {
 	before := time.Now().UnixMilli()
 	var info proto.DaemonInfo
 	a.call(proto.MethodDaemonInfo, nil, &info)
-	if info.Now < before || info.Now > time.Now().UnixMilli() {
-		t.Fatalf("now %d", info.Now)
-	}
+	require.Thatf(t, info.Now >= before && info.Now <= time.Now().UnixMilli(), "now %d", info.Now)
 	i := a.create()
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 	raw, err := os.ReadFile(i.File)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	header, rest, _ := strings.Cut(string(raw), "\n")
 	var h map[string]any
 	if err = json.Unmarshal([]byte(header), &h); err != nil {
@@ -414,9 +375,7 @@ func TestListParentAndDaemonClock(t *testing.T) {
 			t.Fatalf("unexpected parent %+v", s)
 		}
 	}
-	if !found {
-		t.Fatalf("%+v", list)
-	}
+	require.Thatf(t, found, "%+v", list)
 }
 
 // F7: a failed session.new leaves no handle, even when two fail at once.
@@ -433,9 +392,7 @@ func TestFailedNewLeavesNoHandle(t *testing.T) {
 			}
 			var live proto.SessionsLive
 			a.call(proto.MethodSessionsLive, nil, &live)
-			if len(live.Sessions) != 0 {
-				t.Fatalf("failed handles left behind: %+v", live)
-			}
+			require.Thatf(t, len(live.Sessions) == 0, "failed handles left behind: %+v", live)
 		})
 	}
 }
@@ -449,16 +406,12 @@ func TestColdOwnerFollowsLock(t *testing.T) {
 	release := externalLease(t, f.agent, i.File)
 	var opened proto.SessionOpened
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
-	if !opened.Session.ReadOnly || opened.Session.Phase != proto.PhaseCold {
-		t.Fatalf("foreign writer not reported on open: %+v", opened.Session)
-	}
+	require.Thatf(t, opened.Session.ReadOnly && opened.Session.Phase == proto.PhaseCold, "foreign writer not reported on open: %+v", opened.Session)
 	ref := proto.SessionRef{Session: opened.Session.Session}
 	a.fails(proto.CodeReadOnly, proto.MethodSessionModels, ref)
 	release()
 	a.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.ReadOnly && s.Meta.Error == "" })
-	if starts(t, f.root) != 1 {
-		t.Fatal("ownership check started Pi")
-	}
+	require.That(t, starts(t, f.root) == 1, "ownership check started Pi")
 	// Taken again by someone else: a re-open reports it without a write.
 	externalLease(t, f.agent, i.File)
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, nil)
@@ -474,9 +427,7 @@ func TestMutationRejectsReplacedSelection(t *testing.T) {
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, nil)
 	raw, err := os.ReadFile(i.File)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	backup := i.File + ".restore"
 	if err = os.WriteFile(backup, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -487,9 +438,7 @@ func TestMutationRejectsReplacedSelection(t *testing.T) {
 	a.fails(proto.CodeBadRequest, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: i.File, Force: true})
 	a.fails(proto.CodeBadRequest, proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "x"})
 	after, err := os.ReadFile(i.File)
-	if err != nil || string(after) != string(raw) {
-		t.Fatal("replacement history was modified")
-	}
+	require.That(t, err == nil && string(after) == string(raw), "replacement history was modified")
 }
 
 // F6: a mutation lease whose release fails stays owned and is retried; the
@@ -502,9 +451,7 @@ func TestMutationLeaseReleaseRetried(t *testing.T) {
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "renamed once"}, nil)
 	raw, err := os.ReadFile(i.File)
-	if err != nil || strings.Count(string(raw), "renamed once") != 1 {
-		t.Fatal("rename not applied exactly once")
-	}
+	require.That(t, err == nil && strings.Count(string(raw), "renamed once") == 1, "rename not applied exactly once")
 	if l, err := rpc.AcquireSession(f.agent, i.File); err == nil {
 		l.Close()
 		t.Fatal("lease released although its release failed")
@@ -516,9 +463,7 @@ func TestMutationLeaseReleaseRetried(t *testing.T) {
 			l.Close()
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("lease never released: %v", err)
-		}
+		require.Thatf(t, !time.Now().After(deadline), "lease never released: %v", err)
 		time.Sleep(20 * time.Millisecond)
 	}
 	if raw2, _ := os.ReadFile(i.File); string(raw2) != string(raw) {

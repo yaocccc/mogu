@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -14,17 +15,12 @@ func TestWebEnableRecordedCapabilities(t *testing.T) {
 	width := 40
 	rows := renderAdapter(t, "web_enable", view.Item{HasResult: true, Text: "Enabled: web_search, 中文😀 tool."}, nil, details, width, testHooks(t))
 	got := strings.Join(rows, "\n")
-	if !strings.Contains(got, "✓ web_search\n✓ 中文😀 tool") || strings.Contains(got, "Enabled:") {
-		t.Fatal(got)
-	}
-	if details["unknown"] == nil {
-		t.Fatal("discarded unknown metadata")
-	}
+	require.That(t, strings.Contains(got, "✓ web_search\n✓ 中文😀 tool") && !strings.Contains(got, "Enabled:"), got)
+	require.That(t, details["unknown"] != nil, "discarded unknown metadata")
 }
 
 func TestWebEnableUnavailableMalformedAndNoSuccessAssumption(t *testing.T) {
 	for _, width := range []int{1, 2, 20, 40, 60} {
-		width := width
 		details := decodeMap([]byte(`{"unavailable":["fetch_content"],"missing":["source_check"],"enabled":[{"custom":true}],"error":"activation failed"}`))
 		rows := renderAdapter(t, "web_enable", view.Item{Text: "\noriginal\n\n"}, nil, details, width, testHooks(t))
 		got := strings.Join(rows, "\n")
@@ -37,7 +33,5 @@ func TestWebEnableUnavailableMalformedAndNoSuccessAssumption(t *testing.T) {
 	width := 40
 	rows := renderAdapter(t, "web_enable", view.Item{Running: true}, nil, map[string]any{}, width, testHooks(t))
 	got := strings.Join(rows, "\n")
-	if strings.Contains(got, "Enabled tools") || !strings.Contains(got, "Enabling configured tools") {
-		t.Fatal(got)
-	}
+	require.That(t, !strings.Contains(got, "Enabled tools") && strings.Contains(got, "Enabling configured tools"), got)
 }

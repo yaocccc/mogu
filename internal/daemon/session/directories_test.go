@@ -9,18 +9,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func directorySession(t *testing.T, root, name, cwd string, modified time.Time) string {
 	t.Helper()
 	raw, err := json.Marshal(map[string]string{"type": "session", "cwd": cwd})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	path := writeSessionFixture(t, root, name, append(raw, '\n'))
-	if err := os.Chtimes(path, modified, modified); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chtimes(path, modified, modified))
 	return path
 }
 
@@ -30,9 +28,7 @@ func TestRecentDirectoriesOrderLimitAndDeduplicate(t *testing.T) {
 	dirs := make([]string, 12)
 	for i := range dirs {
 		dirs[i] = filepath.Join(t.TempDir(), fmt.Sprintf("project-%02d", i))
-		if err := os.Mkdir(dirs[i], 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Mkdir(dirs[i], 0700))
 		directorySession(t, root, fmt.Sprintf("bucket/%02d", len(dirs)-i), dirs[i], base.Add(time.Duration(i)*time.Second))
 	}
 	// A newer session for the first cwd wins; an older spelling of the last
@@ -46,9 +42,7 @@ func TestRecentDirectoriesOrderLimitAndDeduplicate(t *testing.T) {
 	for _, limit := range []int{1, 10, 100} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			got, err := RecentDirectories(root, limit)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if expected := want[:min(limit, len(want))]; !reflect.DeepEqual(got, expected) {
 				t.Fatalf("got %v, want %v", got, expected)
 			}
@@ -61,16 +55,12 @@ func TestRecentDirectoriesTieOrder(t *testing.T) {
 	when := time.Unix(1700000000, 123456789)
 	want := []string{filepath.Join(projects, "a"), filepath.Join(projects, "b")}
 	for i, cwd := range want {
-		if err := os.Mkdir(cwd, 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Mkdir(cwd, 0700))
 		// Session filename ordering deliberately opposes cwd ordering.
 		directorySession(t, root, fmt.Sprint(2-i), cwd, when)
 	}
 	got, err := RecentDirectories(root, 10)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, %v; want %v", got, err, want)
-	}
+	require.Thatf(t, err == nil && reflect.DeepEqual(got, want), "got %v, %v; want %v", got, err, want)
 }
 
 func TestRecentDirectoriesSkipInvalidHeadersAndDirectories(t *testing.T) {
@@ -79,17 +69,11 @@ func TestRecentDirectoriesSkipInvalidHeadersAndDirectories(t *testing.T) {
 	valid := directorySession(t, root, "valid", cwd, when)
 	// A final header without a newline is valid too.
 	raw, err := os.ReadFile(valid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(valid, raw[:len(raw)-1], 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(valid, raw[:len(raw)-1], 0600))
 	directorySession(t, root, "missing", filepath.Join(root, "deleted-project"), when)
 	file := filepath.Join(root, "not-a-directory")
-	if err := os.WriteFile(file, []byte("file"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(file, []byte("file"), 0600))
 	directorySession(t, root, "file-cwd", file, when)
 	directorySession(t, root, "empty-cwd", "", when)
 	directorySession(t, root, "relative-cwd", ".", when)
@@ -101,9 +85,7 @@ func TestRecentDirectoriesSkipInvalidHeadersAndDirectories(t *testing.T) {
 		writeSessionFixture(t, root, name, []byte(header))
 	}
 	got, err := RecentDirectories(root, 10)
-	if err != nil || !reflect.DeepEqual(got, []string{cwd}) {
-		t.Fatalf("got %v, %v; want only %s", got, err, cwd)
-	}
+	require.Thatf(t, err == nil && reflect.DeepEqual(got, []string{cwd}), "got %v, %v; want only %s", got, err, cwd)
 }
 
 func TestRecentDirectoriesSkipSessionSymlinks(t *testing.T) {
@@ -121,17 +103,11 @@ func TestRecentDirectoriesSkipSessionSymlinks(t *testing.T) {
 		}
 	}
 	got, err := RecentDirectories(root, 10)
-	if err != nil || !reflect.DeepEqual(got, []string{cwd}) {
-		t.Fatalf("got %v, %v; symlinked sessions must be ignored", got, err)
-	}
+	require.Thatf(t, err == nil && reflect.DeepEqual(got, []string{cwd}), "got %v, %v; symlinked sessions must be ignored", got, err)
 	linkedRoot := t.TempDir()
-	if err := os.Symlink(filepath.Join(outside, "sessions"), filepath.Join(linkedRoot, "sessions")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(filepath.Join(outside, "sessions"), filepath.Join(linkedRoot, "sessions")))
 	got, err = RecentDirectories(linkedRoot, 10)
-	if err != nil || len(got) != 0 {
-		t.Fatalf("symlinked sessions root: %v, %v", got, err)
-	}
+	require.Thatf(t, err == nil && len(got) == 0, "symlinked sessions root: %v, %v", got, err)
 }
 
 func TestRecentDirectoriesDoesNotScanMessageBodies(t *testing.T) {
@@ -139,32 +115,22 @@ func TestRecentDirectoriesDoesNotScanMessageBodies(t *testing.T) {
 	path := directorySession(t, root, "huge-body", cwd, time.Now())
 	// A sparse malformed body larger than the normal session record limit
 	// proves discovery does not parse or scan subsequent message records.
-	if err := os.Truncate(path, 128*1024*1024); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Truncate(path, 128*1024*1024))
 	got, err := RecentDirectories(root, 10)
-	if err != nil || !reflect.DeepEqual(got, []string{cwd}) {
-		t.Fatalf("got %v, %v; only the small header should be read", got, err)
-	}
+	require.Thatf(t, err == nil && reflect.DeepEqual(got, []string{cwd}), "got %v, %v; only the small header should be read", got, err)
 }
 
 func TestRecentDirectoriesMissingAndInvalidRoot(t *testing.T) {
 	root := t.TempDir()
 	got, err := RecentDirectories(root, 10)
-	if err != nil || len(got) != 0 {
-		t.Fatalf("missing history: %v, %v", got, err)
-	}
+	require.Thatf(t, err == nil && len(got) == 0, "missing history: %v, %v", got, err)
 	file := filepath.Join(root, "agent-file")
-	if err := os.WriteFile(file, []byte("not an agent directory"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(file, []byte("not an agent directory"), 0600))
 	if _, err := RecentDirectories(file, 10); err == nil {
 		t.Fatal("unexpected traversal error was hidden")
 	}
 	for _, limit := range []int{0, -1} {
 		got, err := RecentDirectories(file, limit)
-		if err != nil || len(got) != 0 {
-			t.Fatalf("limit %d should not traverse: %v, %v", limit, got, err)
-		}
+		require.Thatf(t, err == nil && len(got) == 0, "limit %d should not traverse: %v, %v", limit, got, err)
 	}
 }

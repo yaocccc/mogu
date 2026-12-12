@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -177,9 +178,7 @@ func (c *PreviewConfig) readCatalog(agentDir string) {
 			if merged.ThinkingLevelMap == nil {
 				merged.ThinkingLevelMap = map[string]json.RawMessage{}
 			}
-			for level, v := range m.ThinkingLevelMap {
-				merged.ThinkingLevelMap[level] = v
-			}
+			maps.Copy(merged.ThinkingLevelMap, m.ThinkingLevelMap)
 		}
 		entries[key] = merged
 	}

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type peer struct {
@@ -25,9 +27,7 @@ type peer struct {
 func sandbox(t *testing.T) *peer {
 	t.Helper()
 	root, err := os.MkdirTemp("/tmp", "mogu-e2e.")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	for _, dir := range []string{"home", "codex", "proj"} {
 		if err = os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
@@ -41,9 +41,7 @@ func sandbox(t *testing.T) *peer {
 func (p *peer) open(t *testing.T) {
 	t.Helper()
 	c, e := Start(t.Context(), p.cfg)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	p.c = c
 	t.Cleanup(func() {
 		if e := c.Close(); e != nil {
@@ -55,26 +53,18 @@ func (p *peer) config(t *testing.T, data string) {
 	t.Helper()
 	// Each peer has one config writer. Publish only complete JSON to its live reader.
 	path := filepath.Join(p.cfg.Home, "fixture.json")
-	if e := os.WriteFile(path+".new", []byte(data), 0600); e != nil {
-		t.Fatal(e)
-	}
-	if e := os.Rename(path+".new", path); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.WriteFile(path+".new", []byte(data), 0600))
+	require.NoError(t, os.Rename(path+".new", path))
 }
 func TestFixtureConfigReaderKeepsPublishedVersion(t *testing.T) {
 	p := sandbox(t)
 	p.config(t, `{"pageSize":1}`)
 	old, err := os.Open(filepath.Join(p.cfg.Home, "fixture.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer old.Close()
 	p.config(t, `{"pageSize":2}`)
 	b, err := io.ReadAll(old)
-	if err != nil || string(b) != `{"pageSize":1}` {
-		t.Fatalf("published version changed under reader: %q, %v", b, err)
-	}
+	require.Thatf(t, err == nil && string(b) == `{"pageSize":1}`, "published version changed under reader: %q, %v", b, err)
 }
 
 func TestFixtureNotificationFailureIsSilent(t *testing.T) {
@@ -85,9 +75,7 @@ func TestFixtureNotificationFailureIsSilent(t *testing.T) {
 	cmd.Dir = p.cfg.Dir
 	cmd.Stdin = strings.NewReader("{\"method\":\"initialized\"}\n{\"method\":\"model/list\",\"id\":7}\n")
 	out, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var reply struct {
 		ID    int
 		Error *struct{ Code int }
@@ -102,9 +90,7 @@ func (p *peer) call(t *testing.T, m string, params any) map[string]any {
 	t.Helper()
 	var res map[string]any
 	written, e := p.c.Call(t.Context(), m, params, &res)
-	if !written || e != nil {
-		t.Fatalf("%s: written=%v err=%v", m, written, e)
-	}
+	require.Thatf(t, written && e == nil, "%s: written=%v err=%v", m, written, e)
 	return res
 }
 func (p *peer) event(t *testing.T, method string) Event {
@@ -152,9 +138,7 @@ func TestCorrelationAndLateResponse(t *testing.T) {
 	}
 	p.call(t, "fixture/release", nil)
 	for range 12 {
-		if e := <-replies; e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, <-replies)
 	}
 	if w, e := p.c.Call(ctx, "fixture/hold", nil, nil); w || !errors.Is(e, context.Canceled) || errors.Is(e, ErrUnknown) {
 		t.Fatal(w, e)
@@ -170,9 +154,7 @@ func TestProtocolLimitsAndPrivacy(t *testing.T) {
 			p := sandbox(t)
 			p.open(t)
 			w, e := p.c.Call(t.Context(), tc.method, nil, nil)
-			if !w || !errors.Is(e, tc.want) || !errors.Is(e, ErrUnknown) {
-				t.Fatal(w, e)
-			}
+			require.That(t, w && errors.Is(e, tc.want) && errors.Is(e, ErrUnknown), w, e)
 			if _, e = p.c.Call(t.Context(), "model/list", nil, nil); !errors.Is(e, tc.want) {
 				t.Fatal(e)
 			}
@@ -187,9 +169,7 @@ func TestProtocolLimitsAndPrivacy(t *testing.T) {
 	p.open(t)
 	var remote *RemoteError
 	w, e := p.c.Call(t.Context(), "fixture/remoteError", nil, nil)
-	if !w || !errors.As(e, &remote) || remote.Code != -32601 || strings.Contains(e.Error(), "sensitive") {
-		t.Fatal(w, e)
-	}
+	require.That(t, w && errors.As(e, &remote) && remote.Code == -32601 && !strings.Contains(e.Error(), "sensitive"), w, e)
 	if w, e = p.c.Call(t.Context(), "fixture/hold", strings.Repeat("a", maxFrame), nil); w || !errors.Is(e, ErrLimit) {
 		t.Fatal(w, e)
 	}
@@ -208,9 +188,7 @@ func TestBlockedWrite(t *testing.T) {
 	default:
 		t.Fatal("unclosed barrier")
 	}
-	if w || !errors.Is(e, ErrUnknown) {
-		t.Fatal(w, e)
-	}
+	require.That(t, !w && errors.Is(e, ErrUnknown), w, e)
 	if e = p.c.Close(); e != nil {
 		t.Fatal(e)
 	}
@@ -221,64 +199,42 @@ func TestBidirectionalTurnAndColdRead(t *testing.T) {
 	p.config(t, `{"requests":["command","file","input","permissions"],"pageSize":1}`)
 	p.open(t)
 	m := p.call(t, "model/list", nil)
-	if len(m["data"].([]any)) != 1 || m["nextCursor"] == nil {
-		t.Fatal("missing second page")
-	}
+	require.That(t, len(m["data"].([]any)) == 1 && m["nextCursor"] != nil, "missing second page")
 	if m = p.call(t, "model/list", map[string]any{"cursor": m["nextCursor"]}); m["nextCursor"] != nil {
 		t.Fatal("unexpected third model")
 	}
 	th := p.call(t, "thread/start", map[string]any{"cwd": p.cfg.Dir})["thread"].(map[string]any)["id"].(string)
 	param := map[string]any{"threadId": th, "input": []map[string]string{{"type": "text", "text": "original"}}}
 	turn := p.call(t, "turn/start", param)["turn"].(map[string]any)
-	if len(turn["items"].([]any)) != 0 {
-		t.Fatal("ACK must not identify the user item")
-	}
+	require.That(t, len(turn["items"].([]any)) == 0, "ACK must not identify the user item")
 	tid := turn["id"].(string)
 	cmd := p.event(t, "item/commandExecution/requestApproval")
-	if cmd.Request == nil {
-		t.Fatal("missing native request")
-	}
+	require.That(t, cmd.Request != nil, "missing native request")
 	param["expectedTurnId"] = tid
 	param["input"] = []map[string]string{{"type": "text", "text": "steer"}}
-	if p.call(t, "turn/steer", param)["turnId"] != tid {
-		t.Fatal("steer changed turn")
-	}
-	if e := cmd.Request.Reply(t.Context(), map[string]string{"decision": "accept"}); e != nil {
-		t.Fatal(e)
-	}
+	require.That(t, p.call(t, "turn/steer", param)["turnId"] == tid, "steer changed turn")
+	require.NoError(t, cmd.Request.Reply(t.Context(), map[string]string{"decision": "accept"}))
 	if e := cmd.Request.Reply(t.Context(), nil); !errors.Is(e, ErrStale) {
 		t.Fatal(e)
 	}
 	p.event(t, "item/commandExecution/outputDelta")
 	file := p.event(t, "item/fileChange/requestApproval")
-	if e := file.Request.Reply(t.Context(), map[string]string{"decision": "accept"}); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, file.Request.Reply(t.Context(), map[string]string{"decision": "accept"}))
 	q := p.event(t, "item/tool/requestUserInput")
-	if e := q.Request.Reply(t.Context(), map[string]any{"answers": map[string]any{"choice": map[string]any{"answers": []string{"fixture"}}}}); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, q.Request.Reply(t.Context(), map[string]any{"answers": map[string]any{"choice": map[string]any{"answers": []string{"fixture"}}}}))
 	perm := p.event(t, "item/permissions/requestApproval")
-	if e := perm.Request.Reply(t.Context(), map[string]any{"permissions": map[string]any{}}); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, perm.Request.Reply(t.Context(), map[string]any{"permissions": map[string]any{}}))
 	var term struct{ Turn struct{ Status string } }
 	e := json.Unmarshal(p.event(t, "turn/completed").Params, &term)
-	if e != nil || term.Turn.Status != "interrupted" {
-		t.Fatal(term, e)
-	}
+	require.That(t, e == nil && term.Turn.Status == "interrupted", term, e)
 	p.config(t, `{}`)
 	p.call(t, "turn/start", param)
 	p.event(t, "item/agentMessage/delta")
 	p.event(t, "turn/completed")
-	if e := p.c.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, p.c.Close())
 	p.open(t)
 	row := p.call(t, "thread/read", map[string]any{"threadId": th, "includeTurns": true})["thread"].(map[string]any)
-	if row["cwd"] != p.cfg.Dir || len(row["turns"].([]any)) != 2 {
-		t.Fatal("missing persisted turn")
-	}
+	require.That(t, row["cwd"] == p.cfg.Dir && len(row["turns"].([]any)) == 2, "missing persisted turn")
 	p.call(t, "thread/resume", map[string]any{"threadId": th})
 	p.config(t, `{"requests":["file"]}`)
 	turn = p.call(t, "turn/start", param)["turn"].(map[string]any)
@@ -296,16 +252,10 @@ func TestLostReceiptNoReplay(t *testing.T) {
 	th := p.call(t, "thread/start", nil)["thread"].(map[string]any)["id"]
 	p.config(t, `{"lostTurnAck":true}`)
 	w, e := p.c.Call(t.Context(), "turn/start", map[string]any{"threadId": th, "input": []map[string]string{{"type": "text", "text": "private prompt"}}}, nil)
-	if !w || !errors.Is(e, ErrUnknown) {
-		t.Fatal(w, e)
-	}
+	require.That(t, w && errors.Is(e, ErrUnknown), w, e)
 	p.open(t)
 	res := p.call(t, "thread/read", map[string]any{"threadId": th, "includeTurns": true})
-	if len(res["thread"].(map[string]any)["turns"].([]any)) != 1 {
-		t.Fatal("lost or repeated native write")
-	}
+	require.That(t, len(res["thread"].(map[string]any)["turns"].([]any)) == 1, "lost or repeated native write")
 	b, e := os.ReadFile(filepath.Join(p.cfg.Home, "fixture-counts.jsonl"))
-	if e != nil || strings.Count(string(b), `"turn/start"`) != 1 || strings.Contains(string(b), "private prompt") {
-		t.Fatal("independent journal mismatch", e)
-	}
+	require.That(t, e == nil && strings.Count(string(b), `"turn/start"`) == 1 && !strings.Contains(string(b), "private prompt"), "independent journal mismatch", e)
 }

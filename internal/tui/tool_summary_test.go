@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -61,9 +62,7 @@ func TestToolSummaryExpandAndCache(t *testing.T) {
 	for off := 0; off < n; off += 32768 {
 		var p proto.SessionItemChunkParams
 		expect(t, d, proto.MethodSessionItemChunk, &p)
-		if p.Index != 36 || p.Revision != tb.snapshot.Revision || p.Offset != off || p.Session != "a" {
-			t.Fatalf("bad tool cursor %+v", p)
-		}
+		require.Thatf(t, p.Index == 36 && p.Revision == tb.snapshot.Revision && p.Offset == off && p.Session == "a", "bad tool cursor %+v", p)
 	}
 	got := tb.snapshot.Items[0]
 	if got.ToolSummary || got.Text != full.Text || string(got.Arguments) != string(full.Arguments) || string(got.Details) != string(full.Details) || len(got.Images) != 1 || got.Images[0] != full.Images[0] {
@@ -104,36 +103,26 @@ func TestToolSummaryInspectorRetryAndStaleReply(t *testing.T) {
 	mustContain(t, m, "点击重试")
 	drain(t, m, m.pollDeferred(time.Now().Add(time.Hour)))
 	noRequest(t, d)
-	if !tb.snapshot.Items[0].ToolSummary {
-		t.Fatal("accepted mismatched item")
-	}
+	require.That(t, tb.snapshot.Items[0].ToolSummary, "accepted mismatched item")
 	serveToolDetails(d, full)
 	x, _ := m.inspectorBounds()
 	cmd = m.paneTap(x+2, 3, false)
-	if cmd == nil || cmd() != nil {
-		t.Fatal("retry did not request details")
-	}
+	require.That(t, cmd != nil && cmd() == nil, "retry did not request details")
 	expect(t, d, proto.MethodSessionItemChunk, nil)
 	rev := tb.snapshot.Revision
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 1}))
 	drain(t, m, m.receive(<-m.conn.Events()))
-	if !tb.snapshot.Items[0].ToolSummary {
-		t.Fatal("stale detail installed after patch")
-	}
+	require.That(t, tb.snapshot.Items[0].ToolSummary, "stale detail installed after patch")
 	now := time.Now()
 	m.pollDeferred(now)
 	drain(t, m, m.pollDeferred(now.Add(deferredQuiet)))
 	var p proto.SessionItemChunkParams
 	expect(t, d, proto.MethodSessionItemChunk, &p)
-	if p.Revision != rev+1 || p.Offset != 0 || tb.snapshot.Items[0].ToolSummary {
-		t.Fatalf("did not restart detail at current revision: %+v", p)
-	}
+	require.Thatf(t, p.Revision == rev+1 && p.Offset == 0 && !tb.snapshot.Items[0].ToolSummary, "did not restart detail at current revision: %+v", p)
 	mustContain(t, m, "line-01")
 	m.closeInspector()
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 2, Items: &proto.ItemsPatch{Items: []view.Item{summary}}}))
-	if !tb.snapshot.Items[0].ToolSummary {
-		t.Fatal("cache survived suffix replacement")
-	}
+	require.That(t, tb.snapshot.Items[0].ToolSummary, "cache survived suffix replacement")
 }
 
 func TestToolSummaryOmittedIDsAndCancel(t *testing.T) {
@@ -149,17 +138,13 @@ func TestToolSummaryOmittedIDsAndCancel(t *testing.T) {
 	for _, b := range tb.doc.Blocks {
 		if b.ID == markerID(0) {
 			cmd := m.transcriptTap(m.lay.mainX+4, m.lay.bodyTop+b.Start-tb.offset, false)
-			if cmd == nil || cmd() != nil {
-				t.Fatal("first chunk not requested")
-			}
+			require.That(t, cmd != nil && cmd() == nil, "first chunk not requested")
 			break
 		}
 	}
 	var p proto.SessionItemChunkParams
 	expect(t, d, proto.MethodSessionItemChunk, &p)
-	if p.Index != 0 {
-		t.Fatal("selected wrong anonymous tool")
-	}
+	require.That(t, p.Index == 0, "selected wrong anonymous tool")
 	mustContain(t, m, "加载中…")
 	clickToolHeader(t, m, markerID(0)) // collapse before the first response
 	drain(t, m, m.receive(<-m.conn.Events()))
@@ -193,9 +178,7 @@ func TestToolSummaryExpandAllOnlyReadsVisibleCards(t *testing.T) {
 	drain(t, m, m.pollDeferred(time.Now()))
 	var p proto.SessionItemChunkParams
 	expect(t, d, proto.MethodSessionItemChunk, &p)
-	if p.Index != 2 {
-		t.Fatal("expanded offscreen tool was fetched")
-	}
+	require.That(t, p.Index == 2, "expanded offscreen tool was fetched")
 	mustContain(t, m, "重新展开以重试")
 	drain(t, m, m.pollDeferred(time.Now().Add(time.Hour)))
 	noRequest(t, d)

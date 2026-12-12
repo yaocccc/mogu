@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -41,13 +42,9 @@ func TestTranscriptBubblesMarkdownAndWidths(t *testing.T) {
 		t.Run(string(rune(width)), func(t *testing.T) {
 			doc := Transcript(items, zhTheme(), Options{Width: width})
 			checkWidth(t, doc.FullText(), width)
-			if len(doc.Blocks) != 2 {
-				t.Fatalf("blocks=%+v", doc.Blocks)
-			}
+			require.Thatf(t, len(doc.Blocks) == 2, "blocks=%+v", doc.Blocks)
 			plain := ansi.Strip(doc.FullText())
-			if strings.Contains(plain, "```go") || strings.Contains(plain, "**strong**") {
-				t.Fatal("raw Markdown leaked")
-			}
+			require.That(t, !strings.Contains(plain, "```go") && !strings.Contains(plain, "**strong**"), "raw Markdown leaked")
 			if width >= 40 && (!strings.Contains(plain, "你") || !strings.Contains(plain, "助手") || !strings.Contains(plain, "Heading")) {
 				t.Fatalf("missing bubble/Markdown label: %s", plain)
 			}
@@ -58,39 +55,25 @@ func TestToolsFoldOffsetsAndBashPreview(t *testing.T) {
 	output := strings.Repeat("line 中文 long output\n", 1200) + "FINAL_RESULT_MARKER"
 	items := []view.Item{{ID: "a", Role: "assistant", Text: "Before tool"}, {ID: "tool1", Role: "tool", ToolName: "bash", Arguments: json.RawMessage(`{"command":"ls -l"}`), Text: output}, {ID: "b", Role: "assistant", Text: "After tool"}}
 	collapsed := Transcript(items, zhTheme(), Options{Width: 70})
-	if strings.Contains(collapsed.FullText(), "FINAL_RESULT_MARKER") {
-		t.Fatal("default output not folded")
-	}
-	if len(collapsed.Blocks) != 3 {
-		t.Fatalf("blocks %+v", collapsed.Blocks)
-	}
+	require.That(t, !strings.Contains(collapsed.FullText(), "FINAL_RESULT_MARKER"), "default output not folded")
+	require.Thatf(t, len(collapsed.Blocks) == 3, "blocks %+v", collapsed.Blocks)
 	b := collapsed.Blocks[1]
 	if b.ID != "tool-group:tool1" || !b.Foldable || b.End-b.Start != 1 || !strings.Contains(ansi.Strip(collapsed.FullText()), "1 calls") {
 		t.Fatalf("tool not single row: %+v", b)
 	}
 	rows := strings.Split(ansi.Strip(collapsed.FullText()), "\n")
-	if !strings.Contains(rows[b.Start], "bash") {
-		t.Fatalf("bad tool offset: %+v", b)
-	}
-	if strings.Count(ansi.Strip(collapsed.FullText()), "助手") != 1 {
-		t.Fatal("assistant turn was not grouped")
-	}
+	require.Thatf(t, strings.Contains(rows[b.Start], "bash"), "bad tool offset: %+v", b)
+	require.That(t, strings.Count(ansi.Strip(collapsed.FullText()), "助手") == 1, "assistant turn was not grouped")
 	expanded := Transcript(items, testTheme(), Options{Width: 70, Expanded: map[string]bool{"tool-group:tool1": true, "tool1": true}})
 	if strings.Contains(ansi.Strip(expanded.FullText()), "FINAL_RESULT_MARKER") || !strings.Contains(ansi.Strip(expanded.FullText()), "(truncated)") {
 		t.Fatal("expanded bash must show only the output head")
 	}
-	if items[1].Text != output {
-		t.Fatal("preview changed saved output")
-	}
+	require.That(t, items[1].Text == output, "preview changed saved output")
 	checkWidth(t, expanded.FullText(), 70)
 	global := Transcript(items, testTheme(), Options{Width: 70, ExpandTools: true, Expanded: map[string]bool{"tool1": false}})
-	if strings.Contains(global.FullText(), "FINAL_RESULT_MARKER") {
-		t.Fatal("per-tool false must override global expand")
-	}
+	require.That(t, !strings.Contains(global.FullText(), "FINAL_RESULT_MARKER"), "per-tool false must override global expand")
 	for _, block := range expanded.Blocks {
-		if block.Start < 0 || block.End > len(strings.Split(expanded.FullText(), "\n")) || block.End <= block.Start {
-			t.Fatalf("invalid range %+v", block)
-		}
+		require.Thatf(t, block.Start >= 0 && block.End <= len(strings.Split(expanded.FullText(), "\n")) && block.End > block.Start, "invalid range %+v", block)
 	}
 }
 func TestConcurrentMarkdownRendering(t *testing.T) {
@@ -99,9 +82,7 @@ func TestConcurrentMarkdownRendering(t *testing.T) {
 			t.Parallel()
 			doc := Transcript([]view.Item{{ID: "code", Role: "assistant", Text: "```go\nfunc main() { println(42) }\n```"}}, testTheme(), Options{Width: 40})
 			checkWidth(t, doc.FullText(), 40)
-			if !strings.Contains(ansi.Strip(doc.FullText()), "println(42)") {
-				t.Fatal("code content missing")
-			}
+			require.That(t, strings.Contains(ansi.Strip(doc.FullText()), "println(42)"), "code content missing")
 		})
 	}
 }
@@ -109,30 +90,22 @@ func TestConcurrentMarkdownRendering(t *testing.T) {
 func TestThinkingHiddenWithoutMutation(t *testing.T) {
 	items := []view.Item{{ID: "a", Role: "assistant", Text: "Visible answer", Thinking: "PRIVATE_REASONING_MARKER"}, {ID: "t", Role: "thinking", Text: "SECOND_THOUGHT_MARKER"}}
 	hidden := Transcript(items, testTheme(), Options{Width: 80})
-	if strings.Contains(hidden.FullText(), "REASONING") || strings.Contains(hidden.FullText(), "SECOND_THOUGHT") {
-		t.Fatal("thinking exposed")
-	}
+	require.That(t, !strings.Contains(hidden.FullText(), "REASONING") && !strings.Contains(hidden.FullText(), "SECOND_THOUGHT"), "thinking exposed")
 	shown := Transcript(items, testTheme(), Options{Width: 80, ShowThinking: true})
 	if !strings.Contains(shown.FullText(), "PRIVATE_REASONING_MARKER") || !strings.Contains(shown.FullText(), "SECOND_THOUGHT_MARKER") {
 		t.Fatal("thinking missing")
 	}
-	if items[0].Thinking != "PRIVATE_REASONING_MARKER" {
-		t.Fatal("input mutated")
-	}
+	require.That(t, items[0].Thinking == "PRIVATE_REASONING_MARKER", "input mutated")
 }
 func TestTerminalControlsCannotEscape(t *testing.T) {
 	hostile := "before\x1b[2J\x1b]52;c;QUJD\aafter\x1b]8;;https://evil.example\x1b\\link\x1b]8;;\x1b\\\r\b\x00\u009b31m\u202e"
 	clean := Clean(hostile)
 	for _, control := range []string{"\x1b", "\a", "\r", "\b", "\x00", "\u009b", "\u202e", "QUJD", "https://evil.example"} {
-		if strings.Contains(clean, control) {
-			t.Fatalf("control %q survived: %q", control, clean)
-		}
+		require.Thatf(t, !strings.Contains(clean, control), "control %q survived: %q", control, clean)
 	}
 	doc := Transcript([]view.Item{{ID: "x", Role: "user", Text: hostile}, {ID: "t", Role: "tool", ToolName: hostile, Text: hostile}}, testTheme(), Options{Width: 60, ExpandTools: true})
 	for _, control := range []string{"\x1b[2J", "\x1b]52", "\x1b]8", "\a", "\r", "\b"} {
-		if strings.Contains(doc.FullText(), control) {
-			t.Fatalf("injection survived %q", control)
-		}
+		require.Thatf(t, !strings.Contains(doc.FullText(), control), "injection survived %q", control)
 	}
 }
 func TestCompleteHistoryAndCompactionBoundary(t *testing.T) {
@@ -152,13 +125,9 @@ func TestLocalizedTitlesAndModelName(t *testing.T) {
 	doc := Transcript(items, zhTheme(), Options{Width: 80, AssistantTitle: "Model 中文\x1b[2J"})
 	plain := ansi.Strip(doc.FullText())
 	for _, title := range []string{"╭─  你 ", "╭─ 󰧑 Model 中文 ", "╭─  系统 "} {
-		if !strings.Contains(plain, title) {
-			t.Fatal(plain)
-		}
+		require.That(t, strings.Contains(plain, title), plain)
 	}
-	if strings.Contains(doc.FullText(), "\x1b[2J") {
-		t.Fatal("model title injected terminal commands")
-	}
+	require.That(t, !strings.Contains(doc.FullText(), "\x1b[2J"), "model title injected terminal commands")
 }
 
 // Glamour unescapes HTML entities while rendering, after Clean has run.

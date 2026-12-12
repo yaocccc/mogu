@@ -2,6 +2,7 @@ package render
 
 import (
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 	"strings"
 	"testing"
@@ -24,22 +25,16 @@ func TestSidebarViewportRows(t *testing.T) {
 			l := SidebarGeometry(h, ctx)
 			for _, w := range []int{1, 6, 12, 24, 36} {
 				rows := strings.Split(ansi.Strip(Sidebar(sessions, testTheme(), w, h, ctx)), "\n")
-				if len(rows) != h {
-					t.Fatal(h, len(rows))
-				}
+				require.That(t, len(rows) == h, h, len(rows))
 				for _, row := range rows {
-					if ansi.StringWidth(row) != w {
-						t.Fatalf("w=%d row=%q", w, row)
-					}
+					require.Thatf(t, ansi.StringWidth(row) == w, "w=%d row=%q", w, row)
 				}
 				if w < 24 {
 					continue
 				}
 				check := func(row int, label string) {
 					t.Helper()
-					if row < 0 || row >= h || !strings.Contains(rows[row], label) {
-						t.Fatalf("%dx%d mode %d row %d want %q: %v %+v", w, h, mode, row, label, rows, l)
-					}
+					require.Thatf(t, row >= 0 && row < h && strings.Contains(rows[row], label), "%dx%d mode %d row %d want %q: %v %+v", w, h, mode, row, label, rows, l)
 				}
 				if l.HistoryCount > 0 {
 					check(l.HistoryStart, "Old")

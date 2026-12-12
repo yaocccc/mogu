@@ -1,27 +1,10 @@
 package config
 
-import (
-	"encoding/json"
-	"errors"
-	"os"
-)
-
 // LastDaemon returns a daemon identity, never a credential. An absent
 // preference means local discovery; an invalid entry is not trusted.
 func LastDaemon() (string, error) {
-	path, err := prefsPath()
-	if err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
 	var p struct{ LastDaemon string }
-	if err := json.Unmarshal(data, &p); err != nil {
+	if err := readPrefs(&p); err != nil {
 		return "", err
 	}
 	if p.LastDaemon == "" {

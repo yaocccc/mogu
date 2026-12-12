@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -39,18 +40,14 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 			press(t, m, key('d', tea.ModCtrl))
 			noRequest(t, d)
 			if tc.method == "" {
-				if m.top() != p {
-					t.Fatal("unexpected confirmation")
-				}
+				require.That(t, m.top() == p, "unexpected confirmation")
 				return
 			}
 			mustContain(t, m, tc.confirm)
 			press(t, m, key('y'))
 			var ref proto.SessionsDeleteParams
 			expect(t, d, tc.method, &ref)
-			if ref.File != tc.file || (tc.file == "" && ref.LogicalID != row.LogicalID) || (tc.file != "" && ref.LogicalID != "") || ref.Force {
-				t.Fatal(ref)
-			}
+			require.That(t, ref.File == tc.file && (tc.file != "" || ref.LogicalID == row.LogicalID) && (tc.file == "" || ref.LogicalID == "") && !ref.Force, ref)
 			if tc.hideOnly {
 				if m.top() != p || !strings.Contains(m.toast.text, "只能隐藏") {
 					t.Fatal(m.toast)
@@ -69,14 +66,10 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	x := m.cur
 	x.session, x.logicalID, x.ready = row.Session, row.LogicalID, true
 	m.acceptLive([]proto.SessionInfo{row})
-	if len(m.sideEntries()) != 1 {
-		t.Fatal("missing ordinary live row")
-	}
+	require.That(t, len(m.sideEntries()) == 1, "missing ordinary live row")
 	row.Hidden = true
 	m.acceptLive([]proto.SessionInfo{row})
-	if len(m.sideEntries()) != 0 {
-		t.Fatal("live hidden flag ignored")
-	}
+	require.That(t, len(m.sideEntries()) == 0, "live hidden flag ignored")
 	row.Hidden = false
 	m.acceptLive([]proto.SessionInfo{row})
 	m.recent = nil
@@ -98,15 +91,11 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	if p.version == old || m.top() != p || !strings.Contains(m.toast.text, "已隐藏，原生历史保留") || m.byID(x.id) != nil {
 		t.Fatalf("hide result: %v %v", m.top(), m.toast)
 	}
-	if len(m.sideEntries()) != 0 || !m.hidden[row.LogicalID] {
-		t.Fatal("missing hide overlay while awaiting live refresh")
-	}
+	require.That(t, len(m.sideEntries()) == 0 && m.hidden[row.LogicalID], "missing hide overlay while awaiting live refresh")
 	hidden := row
 	hidden.Hidden = true
 	m.acceptLive([]proto.SessionInfo{hidden})
-	if len(m.sideEntries()) != 0 || m.hidden[row.LogicalID] {
-		t.Fatal("authoritative hidden row did not replace the overlay")
-	}
+	require.That(t, len(m.sideEntries()) == 0 && !m.hidden[row.LogicalID], "authoritative hidden row did not replace the overlay")
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
 	if !p.hidden || !strings.Contains(p.subtitle, "已隐藏") {
 		t.Fatal(p.subtitle)
@@ -115,13 +104,9 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var ref proto.LogicalRef
 	expect(t, d, proto.MethodSessionsRestore, &ref)
-	if ref.LogicalID != row.LogicalID {
-		t.Fatal(ref)
-	}
+	require.That(t, ref.LogicalID == row.LogicalID, ref)
 	expect(t, d, proto.MethodSessionOpen, &ref)
-	if ref.LogicalID != row.LogicalID || len(m.sideEntries()) != 1 || m.cur.logicalID != row.LogicalID {
-		t.Fatal("restore/open mismatch")
-	}
+	require.That(t, ref.LogicalID == row.LogicalID && len(m.sideEntries()) == 1 && m.cur.logicalID == row.LogicalID, "restore/open mismatch")
 }
 
 func TestResumeCursorAndListChanged(t *testing.T) {
@@ -139,9 +124,7 @@ func TestResumeCursorAndListChanged(t *testing.T) {
 	p := m.top()
 	old := p.version
 	press(t, m, key('l', tea.ModCtrl))
-	if p.version == old || p.nextPage != "more" || len(p.options) != 1 {
-		t.Fatal("did not restart list")
-	}
+	require.That(t, p.version != old && p.nextPage == "more" && len(p.options) == 1, "did not restart list")
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		var q proto.SessionsListParams
 		json.Unmarshal(f.Params, &q)
@@ -157,16 +140,12 @@ func TestResumeCursorAndListChanged(t *testing.T) {
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	var ref proto.LogicalRef
 	expect(t, d, proto.MethodSessionOpen, &ref)
-	if ref.LogicalID != "page2" {
-		t.Fatal(ref)
-	}
+	require.That(t, ref.LogicalID == "page2", ref)
 	m.logical = false
 	drain(t, m, m.openResume(false))
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
 	p = m.top()
-	if p.scopeAll || p.hidden || strings.Contains(p.subtitle, "已隐藏") {
-		t.Fatal("legacy hidden filter")
-	}
+	require.That(t, !p.scopeAll && !p.hidden && !strings.Contains(p.subtitle, "已隐藏"), "legacy hidden filter")
 }
 
 func TestRoutedFirstSubscribeFailure(t *testing.T) {
@@ -181,17 +160,13 @@ func TestRoutedFirstSubscribeFailure(t *testing.T) {
 	x.editor.SetValue("first [image1]")
 	x.images = []view.Image{{MimeType: "image/png", Data: "AQID"}}
 	drain(t, m, m.send(false))
-	if x.editor.Value() != "first [image1]" || len(x.images) != 1 || len(x.operations) != 0 || len(x.unsent) != 0 {
-		t.Fatal("phantom submit or lost draft")
-	}
+	require.That(t, x.editor.Value() == "first [image1]" && len(x.images) == 1 && len(x.operations) == 0 && len(x.unsent) == 0, "phantom submit or lost draft")
 	d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) {
 		return proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: info}}, nil
 	})
 	drain(t, m, m.subscribe(x))
 	for len(d.requests) > 0 {
-		if req(t, d).Method == proto.MethodSessionSubmit {
-			t.Fatal("automatically submitted")
-		}
+		require.That(t, req(t, d).Method != proto.MethodSessionSubmit, "automatically submitted")
 	}
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
@@ -222,13 +197,9 @@ func TestFirstSubscribeRejectsChangedSelection(t *testing.T) {
 	})
 	x.editor.SetValue("confirm route")
 	drain(t, m, m.send(false))
-	if x.editor.Value() != "confirm route" || len(x.operations) != 0 || x.sending {
-		t.Fatal("submitted against changed selection")
-	}
+	require.That(t, x.editor.Value() == "confirm route" && len(x.operations) == 0 && !x.sending, "submitted against changed selection")
 	for len(d.requests) > 0 {
-		if req(t, d).Method == proto.MethodSessionSubmit {
-			t.Fatal("sent despite conflict")
-		}
+		require.That(t, req(t, d).Method != proto.MethodSessionSubmit, "sent despite conflict")
 	}
 }
 
@@ -245,17 +216,11 @@ func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 	press(t, m, key('y'))
 	mustContain(t, m, "待决输入")
 	press(t, m, key('n'))
-	if m.cur != other || m.byID(x.id) != x || x.unsent["queued"].draft != "input" || !m.hidden[x.logicalID] {
-		t.Fatal("closed or lost another tab")
-	}
+	require.That(t, m.cur == other && m.byID(x.id) == x && x.unsent["queued"].draft == "input" && m.hidden[x.logicalID], "closed or lost another tab")
 	m.dropConnection()
-	if m.hidden[x.logicalID] {
-		t.Fatal("visibility survived new connection")
-	}
+	require.That(t, !m.hidden[x.logicalID], "visibility survived new connection")
 	for len(d.requests) > 0 {
-		if req(t, d).Method == proto.MethodSessionUnsubscribe {
-			t.Fatal("unexpected close")
-		}
+		require.That(t, req(t, d).Method != proto.MethodSessionUnsubscribe, "unexpected close")
 	}
 }
 
@@ -270,9 +235,7 @@ func TestUnsequencedAcknowledgementSupersedesPendingSnapshot(t *testing.T) {
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
 	drain(t, m, m.routeCommand(x, "ack-operation", "op"))
 	drain(t, m, m.queryOperations(x, true))
-	if m.top() != nil || strings.Contains(strings.Join(m.extraLines(x, 80), ""), "结果未知") {
-		t.Fatal("acknowledged still unresolved")
-	}
+	require.That(t, m.top() == nil && !strings.Contains(strings.Join(m.extraLines(x, 80), ""), "结果未知"), "acknowledged still unresolved")
 	noRequest(t, d)
 }
 
@@ -333,16 +296,12 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 				drain(t, m, m.send(false))
 				var retry proto.SubmitParams
 				expect(t, d, proto.MethodSessionSubmit, &retry)
-				if retry.OperationID == p.OperationID {
-					t.Fatal("reused operation")
-				}
+				require.That(t, retry.OperationID != p.OperationID, "reused operation")
 			} else {
 				drain(t, m, m.queryOperations(x, true))
 				var ref proto.OperationRef
 				expect(t, d, proto.MethodOperationsGet, &ref)
-				if ref.OperationID != p.OperationID {
-					t.Fatal(ref)
-				}
+				require.That(t, ref.OperationID == p.OperationID, ref)
 				noRequest(t, d)
 			}
 		})
@@ -357,9 +316,7 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 	})
 	x.editor.SetValue("new")
 	drain(t, m, m.send(false))
-	if x.creationID != "" || x.editor.Value() != "new" {
-		t.Fatal("creation refusal retained")
-	}
+	require.That(t, x.creationID == "" && x.editor.Value() == "new", "creation refusal retained")
 	drain(t, m, m.send(false))
 	expect(t, d, proto.MethodSessionNew, nil)
 	expect(t, d, proto.MethodSessionNew, nil)
@@ -374,9 +331,7 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	x.editor.SetValue("original")
 	cmd := m.send(false)
-	if cmd == nil {
-		t.Fatal("submit rejected")
-	}
+	require.That(t, cmd != nil, "submit rejected")
 	cmd()
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
@@ -386,9 +341,7 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 		t.Fatal("input or query identity lost")
 	}
 	m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown"})
-	if x.editor.Value() != "new typing" || len(x.uncertain) != 1 {
-		t.Fatal("restored twice")
-	}
+	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "restored twice")
 	noRequest(t, d)
 }
 
@@ -406,9 +359,7 @@ func TestQueuedCloseRequiresConsent(t *testing.T) {
 	noRequest(t, d)
 	o.State = "interrupted_unsent"
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
-	if x.editor.Value() != "queued [image1]" || len(x.images) != 1 {
-		t.Fatal("queue lost")
-	}
+	require.That(t, x.editor.Value() == "queued [image1]" && len(x.images) == 1, "queue lost")
 }
 
 func TestRouteDefaultsLabelsIntentsAndDowngrade(t *testing.T) {
@@ -421,9 +372,7 @@ func TestRouteDefaultsLabelsIntentsAndDowngrade(t *testing.T) {
 	pv := &proto.ModelsPreviewResult{DefaultRoute: "B", Routes: rows}
 	m.previews[x.cwd] = pv
 	r, _ := m.selectedRoute(x)
-	if r.RouteID != "B" {
-		t.Fatal(r)
-	}
+	require.That(t, r.RouteID == "B", r)
 	pv.DefaultRoute = "invalid"
 	if r, _ := m.selectedRoute(x); r.RouteID != "" {
 		t.Fatal("guessed ambiguous default")
@@ -433,34 +382,22 @@ func TestRouteDefaultsLabelsIntentsAndDowngrade(t *testing.T) {
 		t.Fatal("legacy Pi hint replaced an invalid routed default")
 	}
 	opts, _, _ := m.routeOptions(x)
-	if opts[0].label == opts[1].label || strings.Contains(opts[0].label, "\x1b") || !strings.Contains(m.routeLabel(x, "B"), "providerB") {
-		t.Fatal(opts)
-	}
+	require.That(t, opts[0].label != opts[1].label && !strings.Contains(opts[0].label, "\x1b") && strings.Contains(m.routeLabel(x, "B"), "providerB"), opts)
 	x.draftRoute = "B"
 	x.editor.SetValue("legacy")
 	drain(t, m, m.send(false))
 	noRequest(t, d)
-	if x.editor.Value() != "legacy" {
-		t.Fatal("lost routed legacy draft")
-	}
+	require.That(t, x.editor.Value() == "legacy", "lost routed legacy draft")
 	s := &x.snapshot.Meta
 	s.Busy = true
 	s.ActiveRoute, s.Source = "B", r.BackendID
-	if routedIntent(x, false) != "next" {
-		t.Fatal("inferred fileless capability")
-	}
+	require.That(t, routedIntent(x, false) == "next", "inferred fileless capability")
 	s.Intents = []string{"steer", "next"}
-	if routedIntent(x, false) != "steer" || routedIntent(x, true) != "next" {
-		t.Fatal("ignored intents")
-	}
+	require.That(t, routedIntent(x, false) == "steer" && routedIntent(x, true) == "next", "ignored intents")
 	s.Intents = []string{"followUp"}
-	if routedIntent(x, true) != "followUp" {
-		t.Fatal("ignored followUp")
-	}
+	require.That(t, routedIntent(x, true) == "followUp", "ignored followUp")
 	s.SwitchState = "transferring"
-	if !strings.Contains(strings.Join(m.extraLines(x, 80), ""), "移交中") {
-		t.Fatal("missing switch state")
-	}
+	require.That(t, strings.Contains(strings.Join(m.extraLines(x, 80), ""), "移交中"), "missing switch state")
 }
 
 func TestApprovalKeyboardKeepsDraftAndImage(t *testing.T) {
@@ -469,17 +406,11 @@ func TestApprovalKeyboardKeepsDraftAndImage(t *testing.T) {
 	x.editor.SetValue("keep [image1]")
 	x.images = []view.Image{{Data: "abc"}}
 	withDialogs(t, m, "a", proto.Dialog{ID: "approve", Method: "confirm", Title: "Approve?"})
-	if !strings.Contains(m.askHint(x), "F6") {
-		t.Fatal("missing shortcut")
-	}
+	require.That(t, strings.Contains(m.askHint(x), "F6"), "missing shortcut")
 	press(t, m, key(tea.KeyF6))
-	if !x.askFocus {
-		t.Fatal("no focus")
-	}
+	require.That(t, x.askFocus, "no focus")
 	press(t, m, key(tea.KeyF6))
-	if x.askFocus || x.editor.Value() != "keep [image1]" || len(x.images) != 1 {
-		t.Fatal("draft disturbed")
-	}
+	require.That(t, !x.askFocus && x.editor.Value() == "keep [image1]" && len(x.images) == 1, "draft disturbed")
 	noRequest(t, d)
 }
 
@@ -499,9 +430,7 @@ func TestResumeDeleteReferencedCodex(t *testing.T) {
 	press(t, m, key('y'))
 	var del proto.SessionsDeleteParams
 	expect(t, d, proto.MethodSessionsDelete, &del)
-	if del.LogicalID != row.LogicalID || del.DeleteAll != row.DeleteAll || del.Force || del.File != "" {
-		t.Fatal(del)
-	}
+	require.That(t, del.LogicalID == row.LogicalID && del.DeleteAll == row.DeleteAll && !del.Force && del.File == "", del)
 	mustContain(t, m, "分支", "仅隐藏")
 	press(t, m, key('n'))
 	noRequest(t, d)
@@ -525,9 +454,7 @@ func TestResumeDeleteAllRequiresConfirmation(t *testing.T) {
 	press(t, m, key('y'))
 	var del proto.SessionsDeleteParams
 	expect(t, d, proto.MethodSessionsDelete, &del)
-	if del.DeleteAll != row.DeleteAll || del.LogicalID != row.LogicalID || del.Force || del.File != "" {
-		t.Fatal(del)
-	}
+	require.That(t, del.DeleteAll == row.DeleteAll && del.LogicalID == row.LogicalID && !del.Force && del.File == "", del)
 	mustContain(t, m, "仅隐藏")
 	noRequest(t, d)
 	press(t, m, key('y'))

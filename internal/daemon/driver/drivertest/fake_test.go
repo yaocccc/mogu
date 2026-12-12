@@ -10,6 +10,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	dt "github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendDriverContract(t *testing.T) {
@@ -25,9 +26,7 @@ func TestMultiBackendDriverContract(t *testing.T) {
 func open(t *testing.T, f *dt.Fake, req driver.OpenRequest) driver.Binding {
 	t.Helper()
 	b, err := f.Open(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := b.Close(); err != nil {
 			t.Error(err)
@@ -38,9 +37,7 @@ func open(t *testing.T, f *dt.Fake, req driver.OpenRequest) driver.Binding {
 func history(t *testing.T, f *dt.Fake, key driver.NativeKey, span driver.Span) driver.History {
 	t.Helper()
 	h, err := f.ReadHistory(t.Context(), key, span)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return h
 }
 func TestMultiBackendFakeWriterOverlap(t *testing.T) {
@@ -48,15 +45,9 @@ func TestMultiBackendFakeWriterOverlap(t *testing.T) {
 	f1, f2 := dt.New(dt.Config{Namespace: "A", Gauge: g}), dt.New(dt.Config{Namespace: "B", Gauge: g})
 	b1 := open(t, f1, driver.OpenRequest{})
 	b2 := open(t, f2, driver.OpenRequest{})
-	if b1.Source().Key == b2.Source().Key {
-		t.Fatal("instances share an identity")
-	}
-	if err := b2.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := b1.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, b1.Source().Key != b2.Source().Key, "instances share an identity")
+	require.NoError(t, b2.Close())
+	require.NoError(t, b1.Close())
 	if n, high := g.Counts(); n != 0 || high != 2 {
 		t.Fatalf("writer gauge: current=%d peak=%d", n, high)
 	}
@@ -68,27 +59,17 @@ func TestMultiBackendFakeCatalog(t *testing.T) {
 		f := dt.New(dt.Config{Namespace: ns, PageSize: 1, Models: models, IDs: []string{"fixed:id"}})
 		b := open(t, f, driver.OpenRequest{CWD: "/project"})
 		k := b.Source().Key
-		if k.Namespace != ns || k.ID != "fixed:id" {
-			t.Fatal(k)
-		}
+		require.That(t, k.Namespace == ns && k.ID == "fixed:id", k)
 		f.Seed("second", "/project", "", nil)
 		m, err := f.Models(t.Context(), "/project")
-		if err != nil || !slices.Equal(m, models) {
-			t.Fatal(m, err)
-		}
+		require.That(t, err == nil && slices.Equal(m, models), m, err)
 		m[0].ID = "unrelated"
 		m, _ = f.Models(t.Context(), "/project")
-		if !slices.Equal(m, models) {
-			t.Fatal("catalog exposes mutable model slice")
-		}
+		require.That(t, slices.Equal(m, models), "catalog exposes mutable model slice")
 		p, err := f.Discover(t.Context(), "")
-		if err != nil || len(p.Entries) != 1 || p.Entries[0].Key != k || p.Next == "" {
-			t.Fatal(p, err)
-		}
+		require.That(t, err == nil && len(p.Entries) == 1 && p.Entries[0].Key == k && p.Next != "", p, err)
 		p, err = f.Discover(t.Context(), p.Next)
-		if err != nil || len(p.Entries) != 1 || p.Entries[0].Key.ID != "second" || p.Next != "" {
-			t.Fatal(p, err)
-		}
+		require.That(t, err == nil && len(p.Entries) == 1 && p.Entries[0].Key.ID == "second" && p.Next == "", p, err)
 		if c := f.Counts(); c.DiscoveryPages != 2 || c.HistoryReads != 0 || c.AcceptedTurns != 0 {
 			t.Fatal(c)
 		}
@@ -99,14 +80,10 @@ func TestMultiBackendFakeHistory(t *testing.T) {
 	tree := []driver.Record{{ID: "a", Role: "user", Text: "original"}, {ID: "b", Parent: "a", Role: "assistant"}, {ID: "sibling", Parent: "a"}}
 	k := f.Seed("tree", "/project", "b", tree)
 	tail := history(t, f, k, driver.Span{After: "a"})
-	if len(tail.Records) != 1 || tail.Records[0].ID != "b" || tail.Through != "b" {
-		t.Fatal(tail)
-	}
+	require.That(t, len(tail.Records) == 1 && tail.Records[0].ID == "b" && tail.Through == "b", tail)
 	f.Seed("tree", "/project", "sibling", tree)
 	sealed := history(t, f, k, driver.Span{Through: "b"})
-	if len(sealed.Records) != 2 || sealed.Fingerprint != tail.Fingerprint {
-		t.Fatal(sealed)
-	}
+	require.That(t, len(sealed.Records) == 2 && sealed.Fingerprint == tail.Fingerprint, sealed)
 	if current := history(t, f, k, driver.Span{}); current.Through != "sibling" {
 		t.Fatal(current)
 	}
@@ -150,17 +127,11 @@ func TestMultiBackendFakeCrashEvidence(t *testing.T) {
 			b := open(t, f, driver.OpenRequest{})
 			f.Plan("fault", tc.script)
 			r, err := b.Send(t.Context(), driver.Input{OperationID: "fault", Text: "one"})
-			if !errors.Is(err, crash) || r.State != tc.state || errors.Is(err, driver.ErrDeliveryUnknown) != (tc.state == driver.Unknown) {
-				t.Fatal(r, err)
-			}
+			require.That(t, errors.Is(err, crash) && r.State == tc.state && errors.Is(err, driver.ErrDeliveryUnknown) == (tc.state == driver.Unknown), r, err)
 			h := history(t, f, b.Source().Key, driver.Span{})
-			if len(h.Records) != tc.accepts {
-				t.Fatal(h)
-			}
+			require.That(t, len(h.Records) == tc.accepts, h)
 			c := f.Counts()
-			if c.NativeSends != tc.writes || c.AcceptedTurns != tc.accepts || c.Created != 1 || c.Opened != 1 || c.HistoryReads != 1 || c.MaxWriters != 1 {
-				t.Fatal(c)
-			}
+			require.That(t, c.NativeSends == tc.writes && c.AcceptedTurns == tc.accepts && c.Created == 1 && c.Opened == 1 && c.HistoryReads == 1 && c.MaxWriters == 1, c)
 		})
 	}
 }
@@ -179,9 +150,7 @@ func receive[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
 	t.Helper()
 	select {
 	case x, ok := <-ch:
-		if !ok {
-			t.Fatal("closed channel")
-		}
+		require.That(t, ok, "closed channel")
 		return x
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
@@ -200,41 +169,27 @@ func TestMultiBackendFakeControlledReplies(t *testing.T) {
 	delayed := send(ctx, b, "delayed")
 	receive(t, ctx, entered)
 	fast := receive(t, ctx, send(ctx, b, "fast"))
-	if fast.err != nil || fast.receipt.State != driver.Accepted {
-		t.Fatal(fast)
-	}
+	require.That(t, fast.err == nil && fast.receipt.State == driver.Accepted, fast)
 	// Native order is the opposite of the observed reply order.
 	h := history(t, f, k, driver.Span{})
-	if len(h.Records) != 2 || h.Records[0].Text != "delayed" || h.Records[1].ID != fast.receipt.MessageID {
-		t.Fatal(h)
-	}
+	require.That(t, len(h.Records) == 2 && h.Records[0].Text == "delayed" && h.Records[1].ID == fast.receipt.MessageID, h)
 	close(release)
 	if got := receive(t, ctx, delayed); got.err != nil || got.receipt.MessageID != h.Records[0].ID {
 		t.Fatal(got)
 	}
-	if err := f.Emit(b, driver.Event{Kind: driver.ApprovalRequested, ItemID: "confirm"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Emit(b, driver.Event{Kind: driver.ApprovalEnded, ItemID: "confirm"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.Stop(ctx); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, f.Emit(b, driver.Event{Kind: driver.ApprovalRequested, ItemID: "confirm"}))
+	require.NoError(t, f.Emit(b, driver.Event{Kind: driver.ApprovalEnded, ItemID: "confirm"}))
+	require.NoError(t, b.Stop(ctx))
 	if _, err := f.Open(ctx, driver.OpenRequest{CWD: "/project", Resume: &k, Epoch: 2}); !errors.Is(err, driver.ErrBusy) {
 		t.Fatal(err)
 	}
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, b.Close())
 	next := open(t, f, driver.OpenRequest{CWD: "/project", Resume: &k, Epoch: 2})
 	var seq uint64
 	var kinds []driver.EventKind
 	for e := range b.Events() {
 		seq++
-		if e.Source != b.Source() || e.Source == next.Source() || e.Seq != seq {
-			t.Fatal(e)
-		}
+		require.That(t, e.Source == b.Source() && e.Source != next.Source() && e.Seq == seq, e)
 		kinds = append(kinds, e.Kind)
 	}
 	if !slices.Equal(kinds, []driver.EventKind{driver.IdentityReady, driver.TurnStarted, driver.TurnStarted, driver.ApprovalRequested, driver.ApprovalEnded, driver.TurnEnded, driver.TurnEnded}) {
@@ -244,9 +199,7 @@ func TestMultiBackendFakeControlledReplies(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := receive(t, ctx, next.Events())
-	if identity.Kind != driver.IdentityReady || identity.Source != next.Source() || identity.Seq != 1 {
-		t.Fatal(identity)
-	}
+	require.That(t, identity.Kind == driver.IdentityReady && identity.Source == next.Source() && identity.Seq == 1, identity)
 	if c := f.Counts(); c.Writers != 1 || c.MaxWriters != 1 || c.Created != 1 || c.Opened != 2 || c.Stops != 1 {
 		t.Fatal(c)
 	}
@@ -269,17 +222,13 @@ func TestMultiBackendFakeBlockedWrite(t *testing.T) {
 			}
 			want := error(context.Canceled)
 			if closeWriter {
-				if err := b.Close(); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, b.Close())
 				want = driver.ErrClosed
 			} else {
 				abort()
 			}
 			r := receive(t, ctx, pending)
-			if !errors.Is(r.err, want) || r.receipt.State != driver.NotWritten {
-				t.Fatal(r)
-			}
+			require.That(t, errors.Is(r.err, want) && r.receipt.State == driver.NotWritten, r)
 			if c := f.Counts(); c.AcceptedTurns != 0 || c.NativeSends != 0 {
 				t.Fatal(c)
 			}

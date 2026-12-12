@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Deliberately implement only discovery. Calling the embedded driver's Models,
@@ -29,9 +30,7 @@ func scanRegistry(t *testing.T, ds ...*scanDriver) *driver.Registry {
 		is = append(is, driver.Instance{ID: fmt.Sprint(i), Kind: "test", Driver: d})
 	}
 	r, e := driver.NewRegistry(is...)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	return r
 }
 
@@ -70,32 +69,20 @@ func TestMultiBackendScannerEvidence(t *testing.T) {
 		err := s.scan(ctx, i, nil, func() { changed++ })
 		switch pass {
 		case 0:
-			if err != nil || changed == 0 || len(listing(t, st, "", false)) != 2 {
-				t.Fatal(changed, err)
-			}
+			require.That(t, err == nil && changed != 0 && len(listing(t, st, "", false)) == 2, changed, err)
 		case 1:
-			if err != nil || changed != 0 {
-				t.Fatal("reorder must be quiet", changed, err)
-			}
+			require.That(t, err == nil && changed == 0, "reorder must be quiet", changed, err)
 		case 2:
-			if !errors.Is(err, errCursorCycle) || probes != 0 {
-				t.Fatal("incomplete scan is not missing evidence", err, probes)
-			}
+			require.That(t, errors.Is(err, errCursorCycle) && probes == 0, "incomplete scan is not missing evidence", err, probes)
 		case 3:
-			if !errors.Is(err, context.DeadlineExceeded) || probes != 2 {
-				t.Fatal("need targeted evidence", err, probes)
-			}
+			require.That(t, errors.Is(err, context.DeadlineExceeded) && probes == 2, "need targeted evidence", err, probes)
 		}
 	}
 	for _, m := range []driver.Metadata{a, b} {
 		l, e := st.Resolve(ctx, m.Key)
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		ms, e := st.Members(ctx, l.ID)
-		if e != nil || len(ms) != 1 || (m.Key.ID == "a") != (ms[0].Availability == "missing") {
-			t.Fatal(ms, e)
-		}
+		require.That(t, e == nil && len(ms) == 1 && (m.Key.ID == "a") == (ms[0].Availability == "missing"), ms, e)
 	}
 }
 

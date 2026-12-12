@@ -16,21 +16,18 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // unixServer serves h on a fresh Unix socket and returns its path.
 func unixServer(t *testing.T, h http.Handler) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "mogu-sock")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	path := filepath.Join(dir, "daemon.sock")
 	l, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	srv := &http.Server{Handler: h}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
@@ -64,9 +61,7 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	c, err := DialLocal(ctx, public, "private", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer c.Close()
 	var ok bool
 	if err = c.Call(ctx, "x", nil, &ok); err != nil || !ok {
@@ -78,9 +73,7 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 	if c.URL() != public {
 		t.Fatalf("URL %q, want the public address", c.URL())
 	}
-	if tcpHits.Load() != 0 {
-		t.Fatal("local dial reached TCP or a proxy")
-	}
+	require.That(t, tcpHits.Load() == 0, "local dial reached TCP or a proxy")
 	for _, s := range []string{"", "relative.sock"} {
 		if _, err = DialLocal(ctx, public, "private", s); !errors.Is(err, ErrNoLocalSocket) {
 			t.Fatalf("socket %q: %v", s, err)
@@ -99,9 +92,7 @@ func TestDiscoverKeepsPrivateTokenLocal(t *testing.T) {
 	t.Setenv(proto.EnvURL, "")
 	t.Setenv(proto.EnvToken, "")
 	rec := proto.Endpoint{URL: "ws://127.0.0.1:8765/ws", Token: "private"}
-	if err := endpoint.Write(dir, rec); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, endpoint.Write(dir, rec))
 	if _, err := Discover("", ""); !errors.Is(err, ErrNoLocalSocket) {
 		t.Fatalf("record without socket: %v", err)
 	}
@@ -109,15 +100,9 @@ func TestDiscoverKeepsPrivateTokenLocal(t *testing.T) {
 		t.Fatal("explicit address equal to the record used the private token")
 	}
 	rec.Socket = "/tmp/x/daemon.sock"
-	if err := endpoint.Write(dir, rec); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, endpoint.Write(dir, rec))
 	local, err := Discover("", "")
-	if err != nil || !local.Local || local.Token != "private" || local.Socket != rec.Socket {
-		t.Fatalf("%+v %v", local, err)
-	}
+	require.Thatf(t, err == nil && local.Local && local.Token == "private" && local.Socket == rec.Socket, "%+v %v", local, err)
 	r, err := Discover(rec.URL, "mogu_dev_x")
-	if err != nil || r.Local || r.Token != "mogu_dev_x" || r.Socket != "" {
-		t.Fatalf("%+v %v", r, err)
-	}
+	require.Thatf(t, err == nil && !r.Local && r.Token == "mogu_dev_x" && r.Socket == "", "%+v %v", r, err)
 }

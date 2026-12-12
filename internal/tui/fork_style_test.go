@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -47,9 +48,7 @@ func TestForkButtonStyle2Placement(t *testing.T) {
 			bx, y := styledBubble(t, m, tb, "u1/0")
 			m.update(tea.MouseMotionMsg{X: bx + 2, Y: y + 1})
 			id, rect, ok := m.forkTarget(bx+2, y+1)
-			if !ok || id != "u1/0" || rect.y != y || rect.w != ansi.StringWidth(label) {
-				t.Fatalf("target %q %+v %v", id, rect, ok)
-			}
+			require.Thatf(t, ok && id == "u1/0" && rect.y == y && rect.w == ansi.StringWidth(label), "target %q %+v %v", id, rect, ok)
 			row := strings.Split(screen(m), "\n")[y]
 			if got := ansi.Cut(row, rect.x, rect.x+rect.w); got != label {
 				t.Fatalf("drawn %q at %d in %q", got, rect.x, ansi.Strip(row))
@@ -68,9 +67,7 @@ func TestForkButtonStyle2Placement(t *testing.T) {
 				title := strings.Index(plain, "You")
 				end := ansi.StringWidth(plain[:title]) + 3
 				right := bx + ansi.StringWidth(ansi.Strip(tb.doc.Line(y-m.lay.bodyTop+tb.offset))) - (bx - m.lay.mainX)
-				if !tc.long || rect.x <= end || rect.x+rect.w >= right {
-					t.Fatalf("button %+v covers the title (%d) or edge (%d): %q", rect, end, right, plain)
-				}
+				require.Thatf(t, tc.long && rect.x > end && rect.x+rect.w < right, "button %+v covers the title (%d) or edge (%d): %q", rect, end, right, plain)
 			}
 			if tc.long {
 				// Over the painted title row the label keeps the bubble background.
@@ -78,27 +75,21 @@ func TestForkButtonStyle2Placement(t *testing.T) {
 				m.overlayFork(rows)
 				raw := rows[y-m.lay.bodyTop]
 				at := strings.Index(raw, label)
-				if at < 0 {
-					t.Fatalf("label not drawn: %q", raw)
-				}
+				require.Thatf(t, at >= 0, "label not drawn: %q", raw)
 				before := raw[:at]
 				if bg := strings.LastIndex(before, "\x1b[48;"); bg < 0 || bg < strings.LastIndex(before, "\x1b[49m") || bg < strings.LastIndex(before, "\x1b[m") {
 					t.Fatalf("label lost the bubble background: %q", raw)
 				}
 			}
 			cmd := m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
-			if !tb.forking {
-				t.Fatal("click did not fork")
-			}
+			require.That(t, tb.forking, "click did not fork")
 			d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
 				return proto.SessionForked{File: "/sessions/f.jsonl", NativeID: "nf", Name: "f", Cwd: "/project", ParentFile: "/sessions/a.jsonl", Turn: 1}, nil
 			})
 			drain(t, m, cmd)
 			var p proto.SessionForkParams
 			expect(t, d, proto.MethodSessionFork, &p)
-			if p.Entry != "u1/0" {
-				t.Fatal(p)
-			}
+			require.That(t, p.Entry == "u1/0", p)
 		})
 	}
 }

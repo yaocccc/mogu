@@ -18,6 +18,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -73,9 +74,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			a := mk("a")
 			b := &settlementReader{captureRouteFake: mk("b"), release: make(chan struct{}), stillMissing: tc.missing}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: a}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
 			release := sync.OnceFunc(func() { close(b.release) })
 			defer release()
@@ -94,12 +93,8 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			finish := func(d *captureRouteFake, x driver.Binding, op string) {
 				t.Helper()
 				turn := e.op(op).NativeReceipt
-				if err := d.AppendAssistant(x.Source().Key, turn, op+"-answer", "answer"); err != nil {
-					t.Fatal(err)
-				}
-				if err := d.Emit(x, driver.Event{Kind: driver.TurnEnded, TurnID: turn}); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, d.AppendAssistant(x.Source().Key, turn, op+"-answer", "answer"))
+				require.NoError(t, d.Emit(x, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
 				e.await(t, op, "completed")
 			}
 			e.submit(h, routes["a"], "first", "first", v, "accepted")
@@ -118,9 +113,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			var before proto.OperationStatus
 			waitFor(t, 2*time.Second, "third registration", func() bool {
 				er := w.wait(w.send("operations.get", proto.OperationRef{OperationID: "third"}), &before)
-				if er != nil && er.Code != proto.CodeNotFound {
-					t.Fatal(er)
-				}
+				require.That(t, er == nil || er.Code == proto.CodeNotFound, er)
 				return er == nil
 			})
 			if before.State != "registered" || before.NativeReceipt != "" || b.Counts().NativeSends != 1 {

@@ -6,23 +6,21 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func metadataPreviewFile(t *testing.T, records ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "metadata.jsonl")
-	if err := os.WriteFile(path, []byte(previewHeader+strings.Join(records, "\n")+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(previewHeader+strings.Join(records, "\n")+"\n"), 0600))
 	return path
 }
 
 func applyMetadataPreview(t *testing.T, path string, base State) (State, *PreparedSnapshot) {
 	t.Helper()
 	_, prepared, err := base.SnapshotPreparation().PrepareFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	base.ApplySnapshot(prepared)
 	return base, prepared
 }
@@ -42,9 +40,7 @@ func TestBlankSessionThinkingUsesOnlyMetadataOnCurrentBranch(t *testing.T) {
 		{[]string{first, next, message, branch}, "low"},
 	} {
 		got, err := BlankSessionThinking(metadataPreviewFile(t, tc.entries...))
-		if got != tc.want || err != nil {
-			t.Fatalf("entries %v: got %q, %v; want %q", tc.entries, got, err, tc.want)
-		}
+		require.Thatf(t, got == tc.want && err == nil, "entries %v: got %q, %v; want %q", tc.entries, got, err, tc.want)
 	}
 }
 
@@ -83,9 +79,7 @@ func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
 	if !reflect.DeepEqual(cold.Stats, wantStats) || cold.MessageCount != 6 {
 		t.Fatalf("wrong native totals or branch record count: stats=%+v count=%d", cold.Stats, cold.MessageCount)
 	}
-	if !cold.Busy || !reflect.DeepEqual(cold.Steering, base.Steering) {
-		t.Fatal("disk metadata changed backend/queue authority")
-	}
+	require.That(t, cold.Busy && reflect.DeepEqual(cold.Steering, base.Steering), "disk metadata changed backend/queue authority")
 
 	_, preloaded := applyMetadataPreview(t, path, State{})
 	warm := base
@@ -96,9 +90,7 @@ func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
 	*warm.Stats.ContextTokens = 1
 	var another State
 	another.ApplySnapshot(preloaded)
-	if another.Stats.ContextTokens == nil || *another.Stats.ContextTokens != 271 {
-		t.Fatal("reusable preview leaked mutable token pointers between owners")
-	}
+	require.That(t, another.Stats.ContextTokens != nil && *another.Stats.ContextTokens == 271, "reusable preview leaked mutable token pointers between owners")
 }
 
 func TestPreviewModelFallbackAndExplicitChange(t *testing.T) {
@@ -124,9 +116,7 @@ func TestPreviewModelFallbackAndExplicitChange(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := metadataPreviewFile(t, append([]string{answer}, tc.extra...)...)
 			got, _ := applyMetadataPreview(t, path, State{Model: ModelInfo{Provider: "stale", ID: "stale", ContextWindow: 999}, Thinking: "stale"})
-			if got.Model != tc.model || got.Thinking != tc.thinking {
-				t.Fatalf("got model=%+v thinking=%q", got.Model, got.Thinking)
-			}
+			require.Thatf(t, got.Model == tc.model && got.Thinking == tc.thinking, "got model=%+v thinking=%q", got.Model, got.Thinking)
 		})
 	}
 }
@@ -154,12 +144,8 @@ func TestPreviewContextRequiresCurrentReliableUsage(t *testing.T) {
 			path := metadataPreviewFile(t, append([]string{answer}, tc.extra...)...)
 			state, _ := applyMetadataPreview(t, path, State{})
 			got := state.Stats.ContextTokens
-			if tc.tokens < 0 && got != nil || tc.tokens >= 0 && (got == nil || *got != tc.tokens) {
-				t.Fatalf("context=%v, want %d", got, tc.tokens)
-			}
-			if state.Stats.ContextWindow != 0 || state.Stats.ContextPercent != nil {
-				t.Fatal("preview fabricated model limits or context percentage")
-			}
+			require.Thatf(t, (tc.tokens >= 0 || got == nil) && (tc.tokens < 0 || (got != nil && *got == tc.tokens)), "context=%v, want %d", got, tc.tokens)
+			require.That(t, state.Stats.ContextWindow == 0 && state.Stats.ContextPercent == nil, "preview fabricated model limits or context percentage")
 		})
 	}
 }
@@ -186,24 +172,18 @@ func TestPreviewMetadataDoesNotOverrideRPC(t *testing.T) {
 	)
 	state, _ := applyMetadataPreview(t, path, State{})
 	_, entries, err := ReadPreview(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	rawState := []byte(`{"sessionId":"preview","model":{"id":"live","provider":"live","contextWindow":1000},"thinkingLevel":"high"}`)
 	rawStats := []byte(`{"tokens":{"input":50,"output":5},"cost":1.5,"totalMessages":7,"assistantMessages":4,"contextUsage":{"tokens":90,"contextWindow":1000,"percent":9}}`)
 	prepared, err := state.SnapshotPreparation().Prepare(rawState, entries, rawStats)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	state.ApplySnapshot(prepared)
 	if state.Model.ID != "live" || state.Thinking != "high" || state.Stats.Input != 50 || state.Stats.ContextTokens == nil || *state.Stats.ContextTokens != 90 || state.Stats.TotalMessages != 7 || state.Stats.AssistantMessages != 4 {
 		t.Fatalf("historical metadata overrode RPC: %+v", state)
 	}
 	model, thinking, stats := state.Model, state.Thinking, state.Stats
 	prepared, err = state.SnapshotPreparation().Prepare(nil, entries, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	state.ApplySnapshot(prepared)
 	if state.Model != model || state.Thinking != thinking || !reflect.DeepEqual(state.Stats, stats) {
 		t.Fatal("history-only RPC refresh replaced authoritative metadata")

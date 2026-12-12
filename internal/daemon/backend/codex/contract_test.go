@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestNativeDriverContract(t *testing.T) {
@@ -19,14 +20,10 @@ func TestNativeDriverContract(t *testing.T) {
 			t.Fatal(e)
 		}
 		waitKind(t, b, driver.TurnEnded)
-		if e := b.Close(); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, b.Close())
 		r.config(t, `{"holdTurn":true}`)
 		absent, e := r.d.scope.Key("not-a-thread")
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		return drivertest.Fixture{Driver: r.d, Key: k, Missing: absent, CWD: r.cwd, Text: "fixture answer"}
 	})
 }
@@ -45,19 +42,13 @@ func TestNativeNoDowngrade(t *testing.T) {
 	if rec, e := b.Send(t.Context(), in); e == nil || rec.State != driver.NotWritten {
 		t.Fatal(rec, e)
 	}
-	if r.count(t, "turn/start") != 0 {
-		t.Fatal("fell back to another model")
-	}
+	require.That(t, r.count(t, "turn/start") == 0, "fell back to another model")
 	r.config(t, `{"archived":true}`)
 	old := r.open(t, nil)
 	k := old.src.Key
-	if e := old.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, old.Close())
 	if _, e := r.d.Open(t.Context(), driver.OpenRequest{Epoch: 4, Resume: &k, CWD: r.cwd}); !errors.Is(e, driver.ErrNotFound) {
 		t.Fatal(e)
 	}
-	if r.count(t, "thread/resume") != 0 {
-		t.Fatal("resumed archived item")
-	}
+	require.That(t, r.count(t, "thread/resume") == 0, "resumed archived item")
 }

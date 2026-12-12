@@ -1,5 +1,5 @@
 /**
- * The color themes. Each id has a palette block in theme.css
+ * The color themes. Each id has a palette in palettes.ts
  * ([data-palette='<id>'] defining every --mg-* token); tests/themes.test.ts
  * keeps the two in step. "light" and "dark" are Mogu's own palettes, shown
  * as Mogu Light and Mogu Dark; the rest follow well-known editor themes,

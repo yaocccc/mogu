@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const dropListClock = `DROP TABLE turn_targets;DROP TRIGGER list_insert;DROP TRIGGER list_delete;DROP TRIGGER list_move;DROP TABLE list_clock;`
@@ -23,21 +25,15 @@ func TestReviewListCursor(t *testing.T) {
 				t.Fatal(err)
 			}
 			if change == "restore" {
-				if err := s.Hide(ctx, other.ID, true); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, s.Hide(ctx, other.ID, true))
 			}
 			rows, next, err := s.ListPage(ctx, "/cwd", false, 1, "")
-			if err != nil || len(rows) != 1 || rows[0].ID != row.ID || next == "" {
-				t.Fatal(rows, next, err)
-			}
+			require.That(t, err == nil && len(rows) == 1 && rows[0].ID == row.ID && next != "", rows, next, err)
 			cwd, hidden := "/cwd", false
 			switch change {
 			case "scan":
 				tok, e := s.BeginScan(ctx, "a", "n")
-				if e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, e)
 				_, _, err = s.ObserveScan(ctx, tok, native("n", "new", "/cwd"))
 			case "activity":
 				_, err = s.NoteActivity(ctx, native("n", "b", "/cwd").Key, 11)
@@ -50,14 +46,10 @@ func TestReviewListCursor(t *testing.T) {
 			case "filter":
 				hidden = true
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			rows, _, err = s.ListPage(ctx, cwd, hidden, 1, next)
 			if change == "stable" {
-				if err != nil || len(rows) != 1 || rows[0].ID == row.ID {
-					t.Fatal(rows, err)
-				}
+				require.That(t, err == nil && len(rows) == 1 && rows[0].ID != row.ID, rows, err)
 			} else if !errors.Is(err, ErrListChanged) {
 				t.Fatal(rows, err)
 			}
@@ -76,37 +68,25 @@ func TestReviewUpgradeAfterBackupPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			tmp := filepath.Join(dir, ".backup-v5-123456789")
-			if err := os.WriteFile(tmp, nil, 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(tmp, nil, 0600))
 			if _, err := s.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, s.Close())
 			name := "backup-v5-123456789.sqlite"
 			if kind == "unknown_name" {
 				name = "backup-v5-98765.sqlite"
 			}
 			dst := filepath.Join(dir, name)
-			if err := os.Link(tmp, dst); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Link(tmp, dst))
 			if kind == "unrelated_contents" {
-				if err := os.WriteFile(tmp, []byte("not a backup"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(tmp, []byte("not a backup"), 0600))
 			}
 			if kind == "extra_link" {
-				if err := os.Link(tmp, filepath.Join(dir, "third")); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.Link(tmp, filepath.Join(dir, "third")))
 			}
 			before, err := os.ReadFile(dst)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			s, err = Open(state)
 			if kind != "pair" {
 				if err == nil {
@@ -115,9 +95,7 @@ func TestReviewUpgradeAfterBackupPublication(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer s.Close()
 			var v int
 			if err = s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != schemaVersion {
@@ -127,13 +105,9 @@ func TestReviewUpgradeAfterBackupPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			after, err := os.ReadFile(dst)
-			if err != nil || !bytes.Equal(before, after) {
-				t.Fatal("published backup overwritten", err)
-			}
+			require.That(t, err == nil && bytes.Equal(before, after), "published backup overwritten", err)
 			kept, err := s.Get(t.Context(), row.ID)
-			if err != nil || kept.ID != row.ID {
-				t.Fatal(kept, err)
-			}
+			require.That(t, err == nil && kept.ID == row.ID, kept, err)
 		})
 	}
 }

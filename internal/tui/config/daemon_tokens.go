@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -157,10 +158,7 @@ var commitPrefs = savePrefs
 // keys. If tui.json cannot be written the previous tokens are restored, so a
 // new token is never left on disk for a daemon that was not saved.
 func commitWithTokens(before, after map[string]string, prefs map[string]any) error {
-	changed := len(before) != len(after)
-	for k, v := range after {
-		changed = changed || before[k] != v
-	}
+	changed := !maps.Equal(before, after)
 	if changed {
 		if err := writeDaemonTokens(after); err != nil {
 			return err

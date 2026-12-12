@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestCodexContextCache(t *testing.T) {
@@ -19,9 +20,7 @@ func TestCodexContextCache(t *testing.T) {
 	c.save(dir)
 	path := filepath.Join(dir, contextCacheFile)
 	data, err := os.ReadFile(path)
-	if err != nil || bytes.Contains(data, []byte("private-")) {
-		t.Fatal("missing or unsafe context cache", err)
-	}
+	require.That(t, err == nil && !bytes.Contains(data, []byte("private-")), "missing or unsafe context cache", err)
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0600 {
 		t.Fatal("incorrect cache mode", err)
 	}
@@ -34,22 +33,14 @@ func TestCodexContextCache(t *testing.T) {
 	}
 	for _, fp := range []string{"old", "other", ""} {
 		h.installTimeline(timelineProjection{activeKey: k, activeSegment: "now", activeFingerprint: fp})
-		if h.state.Stats.ContextTokens != nil {
-			t.Fatal("stale context", fp)
-		}
+		require.That(t, h.state.Stats.ContextTokens == nil, "stale context", fp)
 	}
 	k.Namespace = "different-store"
 	var st session.Stats
 	s.contexts.restore(&st, k, "private-history")
-	if st.ContextTokens != nil {
-		t.Fatal("cross-store usage")
-	}
-	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, st.ContextTokens == nil, "cross-store usage")
+	require.NoError(t, os.WriteFile(path, []byte("{"), 0600))
 	var bad contextCache
 	bad.load(dir)
-	if len(bad.rows) != 0 {
-		t.Fatal("accepted corrupt cache")
-	}
+	require.That(t, len(bad.rows) == 0, "accepted corrupt cache")
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // setupWith replaces the fixture's server with one built from cfg.
@@ -27,15 +28,11 @@ func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
 		pi = filepath.Join("..", "..", "tests", "fake_rpc.py")
 	}
 	bin, err := filepath.Abs(pi)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg := daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: bin}
 	edit(&cfg)
 	s, err := daemon.New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
 	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
@@ -88,9 +85,7 @@ func TestOnlyRunningSessionsAreListed(t *testing.T) {
 	}
 	var list proto.SessionsListResult
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
-	if len(list.Sessions) != 1 || list.Sessions[0].Session != "" || list.Sessions[0].Status != "" {
-		t.Fatalf("cold view reported as running: %+v", list)
-	}
+	require.Thatf(t, len(list.Sessions) == 1 && list.Sessions[0].Session == "" && list.Sessions[0].Status == "", "cold view reported as running: %+v", list)
 	// Starting it makes it shared: every connection is told, and the list
 	// names the running handle.
 	a.call(proto.MethodSessionCommands, proto.SessionRef{Session: opened.Session.Session}, nil)
@@ -101,15 +96,11 @@ func TestOnlyRunningSessionsAreListed(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
-	if list.Sessions[0].Session != opened.Session.Session || list.Sessions[0].Status != proto.StatusIdle {
-		t.Fatalf("%+v", list)
-	}
+	require.Thatf(t, list.Sessions[0].Session == opened.Session.Session && list.Sessions[0].Status == proto.StatusIdle, "%+v", list)
 	// Another client opening the same file joins the same handle.
 	var joined proto.SessionOpened
 	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &joined)
-	if joined.Session.Session != opened.Session.Session {
-		t.Fatal("second client got a separate handle")
-	}
+	require.That(t, joined.Session.Session == opened.Session.Session, "second client got a separate handle")
 }
 
 // An unwatched view lives only for the grace period, then is gone; opening
@@ -135,18 +126,14 @@ func TestColdViewGraceAndReopen(t *testing.T) {
 	b := f.connect(t)
 	var again proto.SessionOpened
 	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &again)
-	if again.Session.Session != ref.Session {
-		t.Fatal("re-open while watched created a second view")
-	}
+	require.That(t, again.Session.Session == ref.Session, "re-open while watched created a second view")
 	a.c.CloseNow()
 	time.Sleep(50 * time.Millisecond)
 	b.snapshot(ref.Session)
 	// ...and goes at once when its last subscriber explicitly leaves.
 	b.call(proto.MethodSessionUnsubscribe, ref, nil)
 	b.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
-	if starts(t, f.root) != 1 {
-		t.Fatal("history views started Pi")
-	}
+	require.That(t, starts(t, f.root) == 1, "history views started Pi")
 }
 
 // Closing a tab (unsubscribe) stops an idle running session at once; a busy
@@ -224,9 +211,7 @@ func TestCloseOutcomes(t *testing.T) {
 		for !hasEvent(b.events, proto.EventSessionClosed) {
 			b.read()
 		}
-		if !hasEvent(a.events, proto.EventSessionClosed) {
-			t.Fatal("requester not told")
-		}
+		require.That(t, hasEvent(a.events, proto.EventSessionClosed), "requester not told")
 		if _, err := os.Stat(i.File); !os.IsNotExist(err) {
 			t.Fatal("empty session file left behind: ", err)
 		}
@@ -265,9 +250,7 @@ func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
 	})
 	var list proto.SessionsListResult
 	b.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
-	if len(list.Sessions) != 0 {
-		t.Fatalf("%+v", list)
-	}
+	require.Thatf(t, len(list.Sessions) == 0, "%+v", list)
 }
 
 // Settings chosen on a draft are applied before session.new returns; a
@@ -284,17 +267,13 @@ func TestNewAppliesDraftSettings(t *testing.T) {
 	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, proto.SessionNewParams{Provider: "test"})
 	before := len(liveList(a))
 	e := a.wait(a.send(proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "missing"}), nil)
-	if e == nil || e.Code != proto.CodeBackend || !strings.Contains(e.Message, "Model not found") {
-		t.Fatalf("rejected model: %+v", e)
-	}
+	require.Thatf(t, e != nil && e.Code == proto.CodeBackend && strings.Contains(e.Message, "Model not found"), "rejected model: %+v", e)
 	if l := liveList(a); len(l) != before {
 		t.Fatalf("failed creation left a handle: %+v", l)
 	}
 	// Every process the fixture started has exited except the first session.
 	raw, err := os.ReadFile(filepath.Join(f.root, "blank.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		var r struct {
 			Kind string
@@ -318,15 +297,11 @@ func follow(t *testing.T, w *wire, s *proto.Snapshot) {
 			continue
 		}
 		var p proto.Patch
-		if err := json.Unmarshal(ev.Data, &p); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(ev.Data, &p))
 		if p.Revision <= s.Revision {
 			continue
 		}
-		if err := s.Apply(p); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.Apply(p))
 	}
 	w.events = nil
 }
@@ -350,9 +325,7 @@ func TestMidRunJoinerSeesSameState(t *testing.T) {
 	}
 	sb := b.snapshot(i.Session) // joins while the reply streams
 	b.events = nil
-	if !sb.Meta.Busy || !strings.Contains(stringify(sb.Items), "first half") {
-		t.Fatalf("joiner missed the run so far: %+v", sb.Meta)
-	}
+	require.Thatf(t, sb.Meta.Busy && strings.Contains(stringify(sb.Items), "first half"), "joiner missed the run so far: %+v", sb.Meta)
 	f.control(t, i, delta("second "), delta("half"),
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first half second half"}],"stopReason":"stop","timestamp":91}}`,
 		`{"type":"agent_settled"}`)

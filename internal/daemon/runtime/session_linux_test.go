@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSessionOwnerProcess(t *testing.T) {
@@ -42,15 +44,11 @@ func TestSessionParentCrashKeepsWriterExclusive(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			agent, path := sessionFixture(t)
 			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			cmd := exec.Command(exe, "-test.run=^TestSessionOwnerProcess$", "--")
 			cmd.Env = append(os.Environ(), "MOGU_SESSION_OWNER_HELPER=1", "MOGU_SESSION_AGENT="+agent, "MOGU_SESSION_PATH="+path, "MOGU_LEASE_BACKEND="+mode)
 			out, err := cmd.StdoutPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			cmd.Stderr = os.Stderr
 			if err = cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -68,29 +66,21 @@ func TestSessionParentCrashKeepsWriterExclusive(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("owner did not start")
 			}
-			if child.PID <= 0 {
-				t.Fatal("missing child PID")
-			}
+			require.That(t, child.PID > 0, "missing child PID")
 			defer syscall.Kill(child.PID, syscall.SIGKILL)
 			if err = cmd.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
 			_ = cmd.Wait()
-			if !processLive(child.PID) {
-				t.Fatal("fixture writer did not survive its parent")
-			}
+			require.That(t, processLive(child.PID), "fixture writer did not survive its parent")
 			f, e := lockSessionFile(child.Lock, false)
 			if mode == "orphan" {
 				if f != nil {
 					f.Close()
 				}
-				if !lockContended(e) {
-					t.Fatalf("actual writer lost inherited OS lock: %v", e)
-				}
+				require.Thatf(t, lockContended(e), "actual writer lost inherited OS lock: %v", e)
 			} else {
-				if e != nil {
-					t.Fatalf("fixture did not release inherited lock: %v", e)
-				}
+				require.Thatf(t, e == nil, "fixture did not release inherited lock: %v", e)
 				f.Close()
 			}
 			expectSessionBusy(t, agent, path)
@@ -100,19 +90,13 @@ func TestSessionParentCrashKeepsWriterExclusive(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			before, err := os.Stat(child.Lock)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			waitSessionRecovery(t, agent, path)
 			next, err := AcquireSession(agent, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer next.Close()
 			after, err := os.Stat(child.Lock)
-			if err != nil || !os.SameFile(before, after) {
-				t.Fatal("recovery replaced the stable lock inode")
-			}
+			require.That(t, err == nil && os.SameFile(before, after), "recovery replaced the stable lock inode")
 		})
 	}
 }

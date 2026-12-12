@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestExtensionRPCProcess(t *testing.T) {
@@ -85,13 +87,9 @@ func extensionClient(t *testing.T, mode string) (*Client, string) {
 	t.Setenv("MOGU_EXTENSION_RPC_TEST", mode)
 	t.Setenv("MOGU_EXTENSION_RPC_WIRE", wire)
 	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	c, err := Start(Config{NoSession: true, Bin: executable, Args: []string{"-test.run=^TestExtensionRPCProcess$", "--"}, Cwd: root, AgentDir: root})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c, wire
 }
@@ -102,13 +100,9 @@ func TestExtensionRPCDiscoveryNeverPromptsWithoutBridge(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_, err := c.CallExtension(ctx, "example.echo", nil)
-			if !errors.Is(err, ErrExtensionUnavailable) {
-				t.Fatalf("err=%v", err)
-			}
+			require.Thatf(t, errors.Is(err, ErrExtensionUnavailable), "err=%v", err)
 			raw, _ := os.ReadFile(wire)
-			if strings.Contains(string(raw), `"type":"prompt"`) {
-				t.Fatal("sent unknown command")
-			}
+			require.That(t, !strings.Contains(string(raw), `"type":"prompt"`), "sent unknown command")
 		})
 	}
 }
@@ -122,13 +116,9 @@ func TestExtensionRPCMalformedCatalogIsNotAbsence(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_, err := c.CallExtension(ctx, "example.echo", nil)
-			if err == nil || errors.Is(err, ErrExtensionUnavailable) {
-				t.Fatalf("err=%v", err)
-			}
+			require.Thatf(t, err != nil && !errors.Is(err, ErrExtensionUnavailable), "err=%v", err)
 			raw, _ := os.ReadFile(wire)
-			if strings.Contains(string(raw), `"type":"prompt"`) {
-				t.Fatal("sent unknown command")
-			}
+			require.That(t, !strings.Contains(string(raw), `"type":"prompt"`), "sent unknown command")
 		})
 	}
 }
@@ -149,27 +139,19 @@ func TestExtensionRPCCorrelatesConcurrentRepliesAndPreservesNotifications(t *tes
 	}
 	wg.Wait()
 	_, err := c.CallExtension(ctx, "example.error", nil)
-	if !errors.Is(err, ErrExtensionUnavailable) {
-		t.Fatalf("err=%v", err)
-	}
+	require.Thatf(t, errors.Is(err, ErrExtensionUnavailable), "err=%v", err)
 	_, err = c.CallExtension(ctx, "example.notice", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	select {
 	case event := <-c.Events():
-		if !strings.Contains(string(event.Data), "ordinary notification") {
-			t.Fatalf("event=%s", event.Data)
-		}
+		require.Thatf(t, strings.Contains(string(event.Data), "ordinary notification"), "event=%s", event.Data)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
 	c.mu.Lock()
 	count := len(c.extensionPending)
 	c.mu.Unlock()
-	if count != 0 {
-		t.Fatal("pending calls leaked")
-	}
+	require.That(t, count == 0, "pending calls leaked")
 }
 func TestExtensionRPCCancellationAndExitCleanPending(t *testing.T) {
 	for _, method := range []string{"example.hang", "example.exit"} {
@@ -178,15 +160,11 @@ func TestExtensionRPCCancellationAndExitCleanPending(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
 			_, err := c.CallExtension(ctx, method, nil)
-			if err == nil {
-				t.Fatal("expected failure")
-			}
+			require.That(t, err != nil, "expected failure")
 			c.mu.Lock()
 			count := len(c.extensionPending)
 			c.mu.Unlock()
-			if count != 0 {
-				t.Fatal("pending calls leaked")
-			}
+			require.That(t, count == 0, "pending calls leaked")
 		})
 	}
 }
@@ -197,9 +175,7 @@ func TestExtensionReplyDoesNotConsumeUnrelatedMessages(t *testing.T) {
 		`{"type":"extension_ui_request","method":"notify","message":"pi-ui:rpc:v1:{broken"}`,
 		`{"type":"extension_ui_request","method":"notify","message":"pi-ui:rpc:v1:{\"id\":\"another-client\",\"result\":0}"}`,
 	} {
-		if c.extensionReply([]byte(raw)) {
-			t.Fatalf("consumed %s", raw)
-		}
+		require.Thatf(t, !c.extensionReply([]byte(raw)), "consumed %s", raw)
 	}
 	// Our late cancelled response must not become a user-visible JSON notice.
 	if !c.extensionReply([]byte(`{"type":"extension_ui_request","method":"notify","message":"pi-ui:rpc:v1:{\"id\":\"goui-ext-1\",\"result\":0}"}`)) {

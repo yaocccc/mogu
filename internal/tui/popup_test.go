@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -67,17 +68,13 @@ func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Approve?", Created: time.Now().UnixMilli()})
-	if m.top() != nil || m.cur.ask != nil {
-		t.Fatal("unfocused session's dialog popped up")
-	}
+	require.That(t, m.top() == nil && m.cur.ask == nil, "unfocused session's dialog popped up")
 	focusTab(m, "a")
 	if p := m.cur.ask; p == nil || p.dialog != "q" {
 		t.Fatal("dialog not shown on focus")
 	}
 	withDialogs(t, m, "a") // another client answered
-	if m.cur.ask != nil {
-		t.Fatal("stale dialog stayed open")
-	}
+	require.That(t, m.cur.ask == nil, "stale dialog stayed open")
 	// A not-found reply is silent.
 	withDialogs(t, m, "a", proto.Dialog{ID: "z", Method: "confirm", Title: "Again?", Created: time.Now().UnixMilli()})
 	d.on(proto.MethodSessionDialog, func(proto.Frame) (any, *proto.Error) {
@@ -85,18 +82,14 @@ func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 	})
 	press(t, m, key('y'))
 	expect(t, d, proto.MethodSessionDialog, nil)
-	if m.toastActive(time.Now()) && m.toast.level == levelError {
-		t.Fatal("not-found answer reported as error")
-	}
+	require.That(t, !m.toastActive(time.Now()) || m.toast.level != levelError, "not-found answer reported as error")
 	// Expired dialogs close locally and show a countdown while open.
 	withDialogs(t, m, "a")
 	withDialogs(t, m, "a", proto.Dialog{ID: "t", Method: "confirm", Title: "Quick", Created: time.Now().UnixMilli(), TimeoutMS: 60})
 	mustContain(t, m, "剩余")
 	time.Sleep(80 * time.Millisecond)
 	m.update(tickMsg{})
-	if m.cur.ask != nil {
-		t.Fatal("expired dialog still open")
-	}
+	require.That(t, m.cur.ask == nil, "expired dialog still open")
 }
 
 func TestQuestionnaireEncodesAnswers(t *testing.T) {
@@ -125,9 +118,7 @@ func TestQuestionnaireEncodesAnswers(t *testing.T) {
 		} `json:"answers"`
 		Cancelled bool `json:"cancelled"`
 	}
-	if r.Value == nil || json.Unmarshal([]byte(*r.Value), &v) != nil {
-		t.Fatal(r)
-	}
+	require.That(t, r.Value != nil && json.Unmarshal([]byte(*r.Value), &v) == nil, r)
 	if v.Cancelled || len(v.Answers) != 2 || v.Answers[0].Answers[0] != "blue" || strings.Join(v.Answers[1].Answers, ",") != "cat,hamster" || v.Answers[1].CustomAnswers[0] != "hamster" || !v.Answers[1].Completed {
 		t.Fatal(*r.Value)
 	}
@@ -164,58 +155,40 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	// nothing; either way Enter closes the panel.
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noRequest(t, d)
-	if m.cur.footer.pinned {
-		t.Fatal("Enter on the current model left the panel open")
-	}
+	require.That(t, !m.cur.footer.pinned, "Enter on the current model left the panel open")
 	mustNotContain(t, m, "Thinking")
 	press(t, m, key('l', tea.ModCtrl), key(tea.KeyUp), key(tea.KeyEnter))
 	var sm proto.SetModelParams
 	expect(t, d, proto.MethodSessionSetModel, &sm)
-	if sm.Provider != "other" || sm.ID != "big" || sm.Session != "a" {
-		t.Fatal(sm)
-	}
-	if m.cur.footer.pinned || m.cur.footer.setting {
-		t.Fatal("panel open or still applying after the reply")
-	}
+	require.That(t, sm.Provider == "other" && sm.ID == "big" && sm.Session == "a", sm)
+	require.That(t, !m.cur.footer.pinned && !m.cur.footer.setting, "panel open or still applying after the reply")
 	mustNotContain(t, m, "Thinking")
 	// ←/→ step the thinking level and keep the panel open.
 	press(t, m, key('l', tea.ModCtrl), key(tea.KeyRight))
 	var st proto.SetThinkingParams
 	expect(t, d, proto.MethodSessionSetThinking, &st)
-	if st.Level != "high" {
-		t.Fatal(st)
-	}
+	require.That(t, st.Level == "high", st)
 	press(t, m, key(tea.KeyLeft))
 	expect(t, d, proto.MethodSessionSetThinking, &st)
-	if st.Level != "low" {
-		t.Fatal(st)
-	}
+	require.That(t, st.Level == "low", st)
 	press(t, m, key(tea.KeyEscape))
 	mustNotContain(t, m, "Thinking")
 	// The cycle keys step through the scope without the panel.
 	press(t, m, key('p', tea.ModCtrl))
 	expect(t, d, proto.MethodSessionModels, nil)
 	expect(t, d, proto.MethodSessionSetModel, &sm)
-	if sm.ID != "big" {
-		t.Fatal(sm)
-	}
+	require.That(t, sm.ID == "big", sm)
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	expect(t, d, proto.MethodSessionThinkingLevels, nil)
 	expect(t, d, proto.MethodSessionSetThinking, &st)
-	if st.Level != "high" {
-		t.Fatal(st)
-	}
+	require.That(t, st.Level == "high", st)
 	typeText(t, m, "/thinking off")
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionSetThinking, &st)
-	if st.Level != "off" {
-		t.Fatal(st)
-	}
+	require.That(t, st.Level == "off", st)
 	typeText(t, m, "/thinking")
 	press(t, m, key(tea.KeyEnter))
-	if !m.cur.footer.pinned {
-		t.Fatal("/thinking did not open the panel")
-	}
+	require.That(t, m.cur.footer.pinned, "/thinking did not open the panel")
 }
 
 func TestResumeRenameDelete(t *testing.T) {
@@ -234,17 +207,13 @@ func TestResumeRenameDelete(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var lp proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &lp)
-	if lp.Cwd != "/project" {
-		t.Fatal(lp)
-	}
+	require.That(t, lp.Cwd == "/project", lp)
 	mustContain(t, m, "恢复会话", "One")
 	mustNotContain(t, m, "Elsewhere")
 	press(t, m, key(tea.KeyTab))
 	lp = proto.SessionsListParams{}
 	expect(t, d, proto.MethodSessionsList, &lp)
-	if lp.Cwd != "" {
-		t.Fatal(lp)
-	}
+	require.That(t, lp.Cwd == "", lp)
 	mustContain(t, m, "Elsewhere", "working", "全部项目")
 	// Rename from the picker.
 	press(t, m, key('r', tea.ModCtrl))
@@ -254,9 +223,7 @@ func TestResumeRenameDelete(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var rp proto.SessionsRenameParams
 	expect(t, d, proto.MethodSessionsRename, &rp)
-	if rp.File != "/s/one.jsonl" || rp.Name != "Renamed" {
-		t.Fatal(rp)
-	}
+	require.That(t, rp.File == "/s/one.jsonl" && rp.Name == "Renamed", rp)
 	// Delete: busy asks again, then forces.
 	d.on(proto.MethodSessionsDelete, func(f proto.Frame) (any, *proto.Error) {
 		var p proto.SessionsDeleteParams
@@ -274,9 +241,7 @@ func TestResumeRenameDelete(t *testing.T) {
 	mustContain(t, m, "强制删除")
 	press(t, m, key('y'))
 	expect(t, d, proto.MethodSessionsDelete, &dp)
-	if !dp.Force || dp.File != "/sessions/b.jsonl" {
-		t.Fatal(dp)
-	}
+	require.That(t, dp.Force && dp.File == "/sessions/b.jsonl", dp)
 	// Choosing a session already open in a tab focuses that tab; another is
 	// opened in a new tab.
 	m.modals = nil
@@ -285,16 +250,12 @@ func TestResumeRenameDelete(t *testing.T) {
 	drain(t, m, m.openResume(true))
 	expect(t, d, proto.MethodSessionsList, nil)
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	if m.sid() != "b" {
-		t.Fatal("open session not focused")
-	}
+	require.That(t, m.sid() == "b", "open session not focused")
 	drain(t, m, m.openResume(false))
 	press(t, m, key(tea.KeyEnter))
 	var op proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &op)
-	if op.File != "/s/one.jsonl" {
-		t.Fatal(op)
-	}
+	require.That(t, op.File == "/s/one.jsonl", op)
 }
 
 func TestDeleteLogicalRefusal(t *testing.T) {
@@ -339,9 +300,7 @@ func TestDeleteLogicalRefusal(t *testing.T) {
 					var ref proto.LogicalRef
 					expect(t, d, proto.MethodSessionsHide, &ref)
 					expect(t, d, proto.MethodSessionsList, nil)
-					if ref.LogicalID != id {
-						t.Fatal(ref)
-					}
+					require.That(t, ref.LogicalID == id, ref)
 				}
 			}
 			noRequest(t, d)
@@ -356,9 +315,7 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var rp proto.SessionsRenameParams
 	expect(t, d, proto.MethodSessionsRename, &rp)
-	if rp.File != "/sessions/a.jsonl" || rp.Name != "Fresh name" {
-		t.Fatal(rp)
-	}
+	require.That(t, rp.File == "/sessions/a.jsonl" && rp.Name == "Fresh name", rp)
 	press(t, m, key(tea.KeyF2))
 	mustContain(t, m, "重命名会话")
 	press(t, m, key(tea.KeyEscape))
@@ -377,9 +334,7 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	press(t, m, key(tea.KeyEnter), key('y'))
 	var dp proto.SessionsDeleteParams
 	expect(t, d, proto.MethodSessionsDelete, &dp)
-	if dp.File != "/sessions/a.jsonl" || dp.Force {
-		t.Fatal(dp)
-	}
+	require.That(t, dp.File == "/sessions/a.jsonl" && !dp.Force, dp)
 }
 
 func TestThemePreviewSaveAndRestore(t *testing.T) {
@@ -387,15 +342,11 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 	m.setMessageStyle(config.MessageStyle3)
 	orig := m.opts.Theme
 	name := m.opts.ThemeName
-	if err := config.SaveTheme(name); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.SaveTheme(name))
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
 	disk := func() string {
 		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return string(b)
 	}
 	initial := disk()
@@ -422,9 +373,7 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 		t.Fatal("the list is not drawn in the previewed palette")
 	}
 	drain(t, m, m.wheel(tea.Mouse{Button: tea.MouseWheelDown}))
-	if p.selected == 1 {
-		t.Fatal("wheel did not browse")
-	}
+	require.That(t, p.selected != 1, "wheel did not browse")
 	drain(t, m, m.popupClick(p, g, 3, g.optionY+2))
 	previewing(2)
 	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY))
@@ -449,13 +398,9 @@ func TestHelpUsesEffectiveKeys(t *testing.T) {
 	mustContain(t, m, "快捷键与命令", "ctrl+n", "在当前项目新建会话")
 	text := m.helpText()
 	for _, k := range keymap {
-		if !strings.Contains(text, k.help.zh) {
-			t.Fatal("help lacks", k.action)
-		}
+		require.That(t, strings.Contains(text, k.help.zh), "help lacks", k.action)
 	}
 	for _, c := range builtins {
-		if !strings.Contains(text, "/"+c.name) || !strings.Contains(text, c.help.zh) {
-			t.Fatal("help lacks", c.name)
-		}
+		require.That(t, strings.Contains(text, "/"+c.name) && strings.Contains(text, c.help.zh), "help lacks", c.name)
 	}
 }

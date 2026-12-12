@@ -9,10 +9,9 @@ import { ui } from '@/stores/ui'
 import { narrow } from '@/lib/media'
 import { baseName, displayPath } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import { Icon } from '@/ui'
-import RowMenu from './RowMenu.vue'
+import { ActionMenu, type MenuEntry, Icon } from '@/ui'
 import { askDeleteProject, chooseProject, openProjectForm, pinProject, sidebar } from './actions'
-import { keepHighlight, projectIndex, type MenuEntry } from './history'
+import { keepHighlight, projectIndex } from './history'
 
 /**
  * The project header and its inline list (pi-goui/TUI style: the list opens
@@ -197,7 +196,7 @@ function pickDir(d: string) {
             </span>
             <span class="block truncate text-left font-mono text-caption text-dim [direction:rtl]" :title="p.cwd"><bdi>{{ displayPath(p.cwd, home) }}</bdi></span>
           </span>
-          <RowMenu :entries="menu(p)" :label="t('Project actions', '项目操作')" testid="project-more" />
+          <ActionMenu :entries="menu(p)" :label="t('Project actions', '项目操作')" testid="project-more" />
         </div>
         <div
           role="option"

@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	"github.com/yaocccc/mogu/internal/tui/render/tooldetail"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
 	"github.com/yaocccc/mogu/internal/tui/toolviews/detail"
 	"github.com/yaocccc/mogu/internal/view"
+	"maps"
 	"strings"
 	"testing"
 
@@ -22,9 +24,7 @@ func testHooks(t *testing.T) tooldetail.Hooks {
 	t.Helper()
 	return tooldetail.Hooks{
 		Line: func(text, color string, width int) []string {
-			if width < 1 {
-				t.Fatal("nonpositive rendering width")
-			}
+			require.That(t, width >= 1, "nonpositive rendering width")
 			return strings.Split(text, "\n")
 		},
 		Clean: func(s string) string { return s },
@@ -53,21 +53,15 @@ func checkDetailWidths(t *testing.T, item view.Item, wantAt60 ...string) {
 		t.Run(fmt.Sprintf("width=%d", width), func(t *testing.T) {
 			rows := tooldetail.Render(item, config.Theme{}, width, hooks, provider)
 			for _, row := range rows {
-				if ansi.StringWidth(row) > width {
-					t.Fatalf("overflow: %q", row)
-				}
+				require.Thatf(t, ansi.StringWidth(row) <= width, "overflow: %q", row)
 			}
 			if width == 60 {
 				got := strings.Join(rows, "\n")
 				for _, want := range wantAt60 {
-					if !strings.Contains(got, want) {
-						t.Fatalf("missing %q:\n%s", want, got)
-					}
+					require.Thatf(t, strings.Contains(got, want), "missing %q:\n%s", want, got)
 				}
 			}
-			if string(item.Details) != original {
-				t.Fatal("rendering mutated source details")
-			}
+			require.That(t, string(item.Details) == original, "rendering mutated source details")
 		})
 	}
 }
@@ -81,9 +75,7 @@ func decodeMap(raw []byte) map[string]any {
 }
 func copyMap(src map[string]any) map[string]any {
 	out := map[string]any{}
-	for k, v := range src {
-		out[k] = v
-	}
+	maps.Copy(out, src)
 	return out
 }
 
@@ -107,8 +99,6 @@ func renderAdapter(t *testing.T, name string, item view.Item, args, details map[
 	if item.Details, err = json.Marshal(details); err != nil {
 		t.Fatal(err)
 	}
-	if !probe(width, hooks).Render(name, item, args, details) {
-		t.Fatalf("adapter did not handle %q", name)
-	}
+	require.Thatf(t, probe(width, hooks).Render(name, item, args, details), "adapter did not handle %q", name)
 	return tooldetail.Render(item, config.Theme{}, width, hooks, toolviews.New().FullDetail)
 }

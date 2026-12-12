@@ -1,9 +1,6 @@
 package config
 
-import (
-	"encoding/json"
-	"os"
-)
+import "encoding/json"
 
 // Dashboard preferences follow pi-goui internal/core/config/dashboard.go but
 // live in the client's tui.json ("dashboard", "dashboardWelcome"), never in
@@ -79,19 +76,11 @@ func (l DashboardLayout) Enabled(id string) bool {
 // field never prevents loading); a nil welcome uses the default text and an
 // empty one hides the heading.
 func DashboardPrefs() (DashboardLayout, *string) {
-	path, err := prefsPath()
-	if err != nil {
-		return DashboardLayout(nil).Normalized(), nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return DashboardLayout(nil).Normalized(), nil
-	}
 	var prefs struct {
 		Dashboard        json.RawMessage
 		DashboardWelcome json.RawMessage
 	}
-	if json.Unmarshal(data, &prefs) != nil {
+	if readPrefs(&prefs) != nil {
 		return DashboardLayout(nil).Normalized(), nil
 	}
 	var layout DashboardLayout

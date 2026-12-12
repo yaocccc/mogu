@@ -5,12 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/quota"
 )
 
 const quotaCacheTTL = 24 * time.Hour
@@ -115,38 +114,11 @@ func (c *Client) LoadCached(identity Identity) (Snapshot, bool) {
 	if !loggedIn || err != nil {
 		return empty, false
 	}
-	path := c.quotaCachePath(record)
-	if path == "" || !privateQuotaDir(filepath.Dir(path)) {
-		return empty, false
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || !privateQuotaMode(info.Mode()) || info.Size() > quotaCacheLimit {
-		return empty, false
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return empty, false
-	}
-	defer f.Close()
-	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
-		return empty, false
-	}
-	data, err := io.ReadAll(io.LimitReader(f, quotaCacheLimit+1))
 	var s Snapshot
-	if err != nil || len(data) > quotaCacheLimit || json.Unmarshal(data, &s) != nil || !cacheFresh(s, now) {
+	if !quota.Load(c.quotaCachePath(record), quotaCacheLimit, &s) || !cacheFresh(s, now) {
 		return empty, false
 	}
 	return s, true
-}
-
-func privateQuotaMode(mode os.FileMode) bool {
-	// Windows uses the user profile's ACL, not POSIX permission bits.
-	return runtime.GOOS == "windows" || mode.Perm()&0077 == 0
-}
-
-func privateQuotaDir(dir string) bool {
-	info, err := os.Lstat(dir)
-	return err == nil && info.IsDir() && privateQuotaMode(info.Mode())
 }
 
 // Only the latest live request can publish or invalidate its own account's
@@ -160,23 +132,9 @@ func (c *Client) updateQuotaCache(ctx context.Context, generation uint64, path s
 	if c.closed || generation != c.generation || ctx.Err() != nil {
 		return
 	}
-	dir := filepath.Dir(path)
 	if !cacheFresh(s, c.now()) {
-		if privateQuotaDir(dir) {
-			_ = os.Remove(path)
-		}
+		quota.Remove(path)
 		return
 	}
-	if os.MkdirAll(dir, 0700) != nil || !privateQuotaDir(dir) {
-		return
-	}
-	f, err := os.CreateTemp(dir, ".quota-*.tmp")
-	if err != nil {
-		return
-	}
-	defer os.Remove(f.Name())
-	encodeErr := json.NewEncoder(f).Encode(s)
-	if closeErr := f.Close(); encodeErr == nil && closeErr == nil && ctx.Err() == nil {
-		_ = os.Rename(f.Name(), path)
-	}
+	quota.Save(ctx, path, s)
 }

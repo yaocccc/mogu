@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const pairMaster = "master-secret"
@@ -30,9 +32,7 @@ type pairFixture struct {
 func pairHome(t *testing.T) string {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "home")
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(home, 0o700))
 	t.Setenv("HOME", home)
 	return home
 }
@@ -48,13 +48,9 @@ func newPairFixture(t *testing.T, stateDir string) *pairFixture {
 		t.Fatal("isolate HOME before using a state directory")
 	}
 	agent := filepath.Join(root, "agent")
-	if err := os.MkdirAll(agent, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(agent, 0o700))
 	s, err := New(Config{Token: pairMaster, AgentDir: agent, Cwd: root, NoPlanUsage: true, StateDir: stateDir})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	pub := httptest.NewServer(s)
 	// The local handler is served on a Unix socket in production; tests reach
 	// it over loopback TCP only to drive the host controls.
@@ -76,14 +72,10 @@ func (f *pairFixture) control(t *testing.T, method, path string, body any, out a
 	}
 	req, _ := http.NewRequest(method, f.local+path, rd)
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer resp.Body.Close()
 	if out != nil && resp.StatusCode == 200 {
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(out))
 	}
 	return resp.StatusCode
 }
@@ -106,9 +98,7 @@ func readReply(t *testing.T, c *websocket.Conn) (proto.PairReply, error) {
 		return proto.PairReply{}, err
 	}
 	var r proto.PairReply
-	if err := json.Unmarshal(data, &r); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(data, &r))
 	return r, nil
 }
 
@@ -116,14 +106,10 @@ func readReply(t *testing.T, c *websocket.Conn) (proto.PairReply, error) {
 func (f *pairFixture) startPair(t *testing.T, invite, label string) *websocket.Conn {
 	t.Helper()
 	c, _, err := websocket.Dial(t.Context(), wsURL(f.public, proto.PairPath), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { c.CloseNow() })
 	data, _ := json.Marshal(proto.PairRequest{Invite: invite, Label: label})
-	if err := c.Write(t.Context(), websocket.MessageText, data); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, c.Write(t.Context(), websocket.MessageText, data))
 	return c
 }
 
@@ -132,17 +118,13 @@ func (f *pairFixture) pair(t *testing.T, label string) (string, string) {
 	t.Helper()
 	c := f.startPair(t, f.open(t).Invite, label)
 	pending, err := readReply(t, c)
-	if err != nil || pending.State != proto.PairPending {
-		t.Fatalf("pending %+v %v", pending, err)
-	}
+	require.Thatf(t, err == nil && pending.State == proto.PairPending, "pending %+v %v", pending, err)
 	var dev proto.PairedDevice
 	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: pending.Check}, &dev); code != 200 {
 		t.Fatalf("approve %d", code)
 	}
 	ok, err := readReply(t, c)
-	if err != nil || ok.State != proto.PairApproved || ok.DeviceID != dev.ID {
-		t.Fatalf("approved %+v %v", ok, err)
-	}
+	require.Thatf(t, err == nil && ok.State == proto.PairApproved && ok.DeviceID == dev.ID, "approved %+v %v", ok, err)
 	return ok.Credential, ok.DeviceID
 }
 
@@ -153,29 +135,21 @@ func dialStatus(t *testing.T, url string, opts *websocket.DialOptions) int {
 		c.CloseNow()
 		return 101
 	}
-	if resp == nil {
-		t.Fatalf("dial %s: %v", url, err)
-	}
+	require.Thatf(t, resp != nil, "dial %s: %v", url, err)
 	return resp.StatusCode
 }
 
 func daemonInfo(t *testing.T, c *websocket.Conn) proto.DaemonInfo {
 	t.Helper()
-	if err := c.Write(t.Context(), websocket.MessageText, []byte(`{"id":1,"method":"`+proto.MethodDaemonInfo+`"}`)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, c.Write(t.Context(), websocket.MessageText, []byte(`{"id":1,"method":"`+proto.MethodDaemonInfo+`"}`)))
 	for {
 		_, data, err := c.Read(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var fr proto.Frame
 		_ = json.Unmarshal(data, &fr)
 		if fr.ID == 1 {
 			var info proto.DaemonInfo
-			if fr.Error != nil || json.Unmarshal(fr.Result, &info) != nil {
-				t.Fatalf("daemon.info %s", data)
-			}
+			require.Thatf(t, fr.Error == nil && json.Unmarshal(fr.Result, &info) == nil, "daemon.info %s", data)
 			return info
 		}
 	}
@@ -202,32 +176,24 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 	}
 	for _, p := range []string{proto.PairingOpenPath, proto.PairingStatusPath, proto.PairingDevicesPath} {
 		resp, err := http.Get(f.public + p)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		resp.Body.Close()
 		if resp.StatusCode != 404 {
 			t.Fatalf("public %s: %d", p, resp.StatusCode)
 		}
 		resp, err = http.Post(f.public+p, "application/json", strings.NewReader("{}"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		resp.Body.Close()
 		if resp.StatusCode != 405 {
 			t.Fatalf("public POST %s: %d", p, resp.StatusCode)
 		}
 	}
 	resp, err := http.Get(f.public + proto.HealthPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var health struct{ Protocol, Auth int }
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
-	if health.Protocol != proto.Version || health.Auth != proto.AuthVersion {
-		t.Fatalf("health %+v", health)
-	}
+	require.Thatf(t, health.Protocol == proto.Version && health.Auth == proto.AuthVersion, "health %+v", health)
 
 	local := wsURL(f.local, proto.WSPath)
 	if code := dialStatus(t, local, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}, "Origin": {"http://evil.example"}}}); code != 403 {
@@ -241,19 +207,13 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 		t.Fatalf("device credential on local: %d", code)
 	}
 	c, _, err := websocket.Dial(t.Context(), local, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer c.CloseNow()
-	if daemonInfo(t, c).Protocol != proto.Version {
-		t.Fatal("local master connection")
-	}
+	require.That(t, daemonInfo(t, c).Protocol == proto.Version, "local master connection")
 	req, _ := http.NewRequest("POST", f.local+proto.PairingOpenPath, nil)
 	req.Header.Set("Origin", "http://evil.example")
 	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	resp.Body.Close()
 	if resp.StatusCode != 403 || f.s.pairing.status().State != proto.PairIdle {
 		t.Fatalf("browser opened a window: %d", resp.StatusCode)
@@ -266,9 +226,7 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 	f := newPairFixture(t, state)
 	var st proto.PairingStatus
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
-	if st.State != proto.PairIdle {
-		t.Fatalf("window open by default: %+v", st)
-	}
+	require.Thatf(t, st.State == proto.PairIdle, "window open by default: %+v", st)
 	opened := f.open(t)
 	if left := time.Until(time.UnixMilli(opened.ExpiresAt)); left <= 0 || left > 2*time.Minute {
 		t.Fatalf("ttl %v", left)
@@ -279,9 +237,7 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 		t.Fatalf("pending %+v %v", pending, err)
 	}
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
-	if st.State != proto.PairPending || st.Check != pending.Check || st.Label != "my[2J laptop" {
-		t.Fatalf("status %+v", st)
-	}
+	require.Thatf(t, st.State == proto.PairPending && st.Check == pending.Check && st.Label == "my[2J laptop", "status %+v", st)
 	// The invite is single use: a second client cannot claim it.
 	c2 := f.startPair(t, opened.Invite, "other")
 	if r, _ := readReply(t, c2); r.State != proto.PairFailed {
@@ -304,9 +260,7 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 	}
 	cred := ok.Credential
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
-	if st.State != proto.PairIdle {
-		t.Fatalf("window left open %+v", st)
-	}
+	require.Thatf(t, st.State == proto.PairIdle, "window left open %+v", st)
 
 	// Only a hash is stored, privately, in the state directory.
 	path := devicesPath(state)
@@ -314,9 +268,7 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 		t.Fatal("devices stored under ~/.config/mogud")
 	}
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("devices file %v %v", info, err)
-	}
+	require.Thatf(t, err == nil && info.Mode().Perm() == 0o600, "devices file %v %v", info, err)
 	if data, _ := os.ReadFile(path); strings.Contains(string(data), cred) || strings.Contains(string(data), strings.TrimPrefix(cred, proto.DeviceCredentialPrefix)) {
 		t.Fatal("credential stored in clear")
 	}
@@ -324,15 +276,11 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 	// Bearer and the browser subprotocol both work; only mogu.v1 is echoed.
 	ws := wsURL(f.public, proto.WSPath)
 	bearer, _, err := websocket.Dial(t.Context(), ws, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer bearer.CloseNow()
 	daemonInfo(t, bearer)
 	browser, resp, err := websocket.Dial(t.Context(), ws, &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol, proto.WSAuthSubprotocolPrefix + cred}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer browser.CloseNow()
 	if browser.Subprotocol() != proto.WSSubprotocol || strings.Contains(strings.Join(resp.Header.Values("Sec-WebSocket-Protocol"), ","), cred) {
 		t.Fatalf("subprotocol %q %v", browser.Subprotocol(), resp.Header)
@@ -347,9 +295,7 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 
 	var list proto.PairingDevices
 	f.control(t, "GET", proto.PairingDevicesPath, nil, &list)
-	if len(list.Devices) != 1 || list.Devices[0].ID != dev.ID {
-		t.Fatalf("devices %+v", list)
-	}
+	require.Thatf(t, len(list.Devices) == 1 && list.Devices[0].ID == dev.ID, "devices %+v", list)
 	if code := f.control(t, "POST", proto.PairingRevokePath, proto.PairingRevoke{ID: "missing"}, nil); code != 404 {
 		t.Fatalf("revoke unknown %d", code)
 	}
@@ -364,9 +310,7 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 				break
 			}
 		}
-		if ctx.Err() != nil {
-			t.Fatal("revoked connection still open")
-		}
+		require.That(t, ctx.Err() == nil, "revoked connection still open")
 		cancel()
 	}
 	if code := dialStatus(t, ws, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 401 {
@@ -405,9 +349,7 @@ func TestPairingRefusals(t *testing.T) {
 	c.CloseNow()
 	deadline := time.Now().Add(3 * time.Second)
 	for f.s.pairing.status().State != proto.PairIdle {
-		if time.Now().After(deadline) {
-			t.Fatal("disconnect did not cancel the request")
-		}
+		require.That(t, !time.Now().After(deadline), "disconnect did not cancel the request")
 		time.Sleep(10 * time.Millisecond)
 	}
 
@@ -441,9 +383,7 @@ func TestPairingUnauthenticatedLimit(t *testing.T) {
 	f := newPairFixture(t, "")
 	for range pairMaxUnauth {
 		c, _, err := websocket.Dial(t.Context(), wsURL(f.public, proto.PairPath), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		t.Cleanup(func() { c.CloseNow() })
 	}
 	if code := dialStatus(t, wsURL(f.public, proto.PairPath), nil); code != 503 {
@@ -518,9 +458,7 @@ func TestDevicesFileFailsClosed(t *testing.T) {
 	}
 	// A state directory others can write.
 	open := t.TempDir()
-	if err := os.Chmod(open, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(open, 0o777))
 	if err := newDaemonErr(t, open); err == nil {
 		t.Fatal("open state directory: daemon started")
 	}
@@ -557,9 +495,7 @@ func TestDevicesFileFailsClosed(t *testing.T) {
 			return os.Chmod(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(p)))), 0o777)
 		},
 	}
-	for name, setup := range unsafeFile {
-		legacy[name] = setup
-	}
+	maps.Copy(legacy, unsafeFile)
 	for name, setup := range legacy {
 		home := pairHome(t)
 		state := privateStateDir(t)
@@ -607,32 +543,20 @@ func TestPairingDevicesMigrate(t *testing.T) {
 
 	state := privateStateDir(t)
 	legacy := legacyDevicesFile(home, state)
-	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(legacy), 0o700))
+	require.NoError(t, os.WriteFile(legacy, data, 0o600))
 	// Another instance's legacy directory is left alone.
 	other := legacyDevicesFile(home, t.TempDir())
-	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(other, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(other), 0o700))
+	require.NoError(t, os.WriteFile(other, data, 0o600))
 
 	a := newPairFixture(t, state)
-	if !a.s.pairing.valid(id) {
-		t.Fatal("migrated device not paired")
-	}
+	require.That(t, a.s.pairing.valid(id), "migrated device not paired")
 	if code := dialStatus(t, wsURL(a.public, proto.WSPath), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 101 {
 		t.Fatalf("migrated credential refused: %d", code)
 	}
 	st, err := os.Lstat(devicesPath(state))
-	if err != nil || st.Mode().Perm() != 0o600 || !st.Mode().IsRegular() {
-		t.Fatalf("state file %v %v", st, err)
-	}
+	require.Thatf(t, err == nil && st.Mode().Perm() == 0o600 && st.Mode().IsRegular(), "state file %v %v", st, err)
 	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
 		t.Fatalf("legacy file left: %v", err)
 	}
@@ -645,20 +569,12 @@ func TestPairingDevicesMigrate(t *testing.T) {
 
 	// The state directory's file wins over a legacy one.
 	state2 := privateStateDir(t)
-	if err := os.WriteFile(devicesPath(state2), []byte(`{"devices":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(devicesPath(state2), []byte(`{"devices":[]}`), 0o600))
 	legacy2 := legacyDevicesFile(home, state2)
-	if err := os.MkdirAll(filepath.Dir(legacy2), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy2, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(legacy2), 0o700))
+	require.NoError(t, os.WriteFile(legacy2, data, 0o600))
 	b := newPairFixture(t, state2)
-	if b.s.pairing.valid(id) {
-		t.Fatal("legacy file read although the state directory has one")
-	}
+	require.That(t, !b.s.pairing.valid(id), "legacy file read although the state directory has one")
 	if _, err := os.Lstat(legacy2); err != nil {
 		t.Fatal("legacy file removed although not migrated")
 	}
@@ -676,21 +592,15 @@ func TestPairingDevicesPerInstance(t *testing.T) {
 		t.Fatalf("%s: %v %v", path, st, err)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var file struct{ Devices []map[string]any }
 	if err := json.Unmarshal(data, &file); err != nil || len(file.Devices) != 1 {
 		t.Fatalf("devices %s %v", data, err)
 	}
 	for k := range file.Devices[0] {
-		if k != "id" && k != "label" && k != "hash" && k != "created" {
-			t.Fatalf("unexpected field %q", k)
-		}
+		require.Thatf(t, k == "id" || k == "label" || k == "hash" || k == "created", "unexpected field %q", k)
 	}
-	if file.Devices[0]["id"] != id || strings.Contains(string(data), strings.TrimPrefix(cred, proto.DeviceCredentialPrefix)) {
-		t.Fatalf("stored %s", data)
-	}
+	require.Thatf(t, file.Devices[0]["id"] == id && !strings.Contains(string(data), strings.TrimPrefix(cred, proto.DeviceCredentialPrefix)), "stored %s", data)
 
 	// Another instance neither sees nor changes this list.
 	b := newPairFixture(t, stateB)
@@ -701,9 +611,7 @@ func TestPairingDevicesPerInstance(t *testing.T) {
 	if after, _ := os.ReadFile(path); string(after) != string(data) {
 		t.Fatal("another instance changed the devices file")
 	}
-	if devicesPath(stateB) == path {
-		t.Fatal("instances share a path")
-	}
+	require.That(t, devicesPath(stateB) != path, "instances share a path")
 }
 
 // PINs are uniform seven-digit strings; windows are never replaced while
@@ -713,9 +621,7 @@ func TestPairingWindows(t *testing.T) {
 	seen := map[string]bool{}
 	for range 40 {
 		o := f.open(t)
-		if !regexp.MustCompile(`^\d{7}$`).MatchString(o.Invite) || o.WindowID == "" || seen[o.WindowID] {
-			t.Fatalf("opened %+v", o)
-		}
+		require.Thatf(t, regexp.MustCompile(`^\d{7}$`).MatchString(o.Invite) && o.WindowID != "" && !seen[o.WindowID], "opened %+v", o)
 		seen[o.WindowID] = true
 		if code := f.control(t, "POST", proto.PairingCancelPath, proto.PairingCancel{WindowID: o.WindowID}, nil); code != 200 {
 			t.Fatalf("cancel %d", code)
@@ -728,9 +634,7 @@ func TestPairingWindows(t *testing.T) {
 	}
 	var st proto.PairingStatus
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
-	if st.State != proto.PairOpen || st.WindowID != old.WindowID {
-		t.Fatalf("status %+v", st)
-	}
+	require.Thatf(t, st.State == proto.PairOpen && st.WindowID == old.WindowID, "status %+v", st)
 	f.control(t, "POST", proto.PairingCancelPath, proto.PairingCancel{WindowID: old.WindowID}, nil)
 
 	// A newer window ignores requests that name the old one.
@@ -775,9 +679,7 @@ func TestPairingAbandonRetiresClaim(t *testing.T) {
 	p, _ := newPairing("")
 	o, _ := p.open()
 	c, _, ok := p.claim(o.Invite, "x")
-	if !ok {
-		t.Fatal("claim")
-	}
+	require.That(t, ok, "claim")
 	if _, taken := p.abandon(c); taken {
 		t.Fatal("nothing to take")
 	}
@@ -787,9 +689,7 @@ func TestPairingAbandonRetiresClaim(t *testing.T) {
 	o, _ = p.open()
 	c, _, _ = p.claim(o.Invite, "y")
 	dev, err := p.approve(c.check, o.WindowID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if res, taken := p.abandon(c); !taken || res.id != dev.ID {
 		t.Fatalf("untaken approval %+v %v", res, taken)
 	}

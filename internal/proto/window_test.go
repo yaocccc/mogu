@@ -5,23 +5,20 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestWindowRejectsToolSummaryDelta(t *testing.T) {
 	s := Snapshot{Revision: 1, Items: []view.Item{{ID: "tool", ToolSummary: true, Text: "preview"}}}
 	p := Patch{Revision: 2, Deltas: []ItemDelta{{ID: "tool", Text: "more"}}}
-	if !errors.Is(s.Apply(p), ErrResync) || s.Revision != 1 || s.Items[0].Text != "preview" {
-		t.Fatal("appended to a tool preview")
-	}
+	require.That(t, errors.Is(s.Apply(p), ErrResync) && s.Revision == 1 && s.Items[0].Text == "preview", "appended to a tool preview")
 }
 
 func TestWindowPatchGlobalIndices(t *testing.T) {
 	s := Snapshot{Revision: 1, ItemBase: 4, Items: []view.Item{{ID: "4", Text: "old"}, {ID: "5", Text: "tail"}}}
 	// A replacement may straddle and precede the visible window.
-	if err := s.Apply(Patch{Revision: 2, Items: &ItemsPatch{Start: 3, Items: []view.Item{{ID: "3"}, {ID: "new4"}}}, Deltas: []ItemDelta{{Index: 2, ID: "not loaded", Text: "ignored"}, {Index: 4, ID: "new4", Text: "kept"}}}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.Apply(Patch{Revision: 2, Items: &ItemsPatch{Start: 3, Items: []view.Item{{ID: "3"}, {ID: "new4"}}}, Deltas: []ItemDelta{{Index: 2, ID: "not loaded", Text: "ignored"}, {Index: 4, ID: "new4", Text: "kept"}}}))
 	if len(s.Items) != 1 || s.Items[0].Text != "kept" || s.ItemBase != 4 {
 		t.Fatal(s)
 	}
@@ -38,8 +35,6 @@ func TestWindowPatchGlobalIndices(t *testing.T) {
 		if err := s.Apply(p); !errors.Is(err, ErrResync) {
 			t.Fatalf("accepted %v", p)
 		}
-		if !reflect.DeepEqual(s, before) {
-			t.Fatal("partially applied rejected revision")
-		}
+		require.That(t, reflect.DeepEqual(s, before), "partially applied rejected revision")
 	}
 }

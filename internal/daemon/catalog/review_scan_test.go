@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type reviewProbe func(context.Context, driver.NativeKey) error
@@ -16,20 +17,14 @@ func TestScanDefersHiddenHistoryProbeUntilRestore(t *testing.T) {
 	s := &Store{db: sql.OpenDB(indexConnector(":memory:"))}
 	s.db.SetMaxOpenConns(1)
 	t.Cleanup(func() { s.Close() })
-	if err := s.initialize(ctx, "", true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.initialize(ctx, "", true))
 	m := native("ns", "empty", "/work")
 	m.Key.Kind = "codex"
 	row := observe(t, s, "cx", m)
 	for _, hidden := range []bool{true, false} {
-		if err := s.Hide(ctx, row.ID, hidden); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.Hide(ctx, row.ID, hidden))
 		token, err := s.BeginScan(ctx, "cx", "ns")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if err = s.FinishScan(ctx, token, true); err != nil {
 			t.Fatal(err)
 		}
@@ -56,9 +51,7 @@ func TestReviewReplacementRequiresCurrentProof(t *testing.T) {
 		next := old
 		next.Key.Discriminator = "new:x.jsonl"
 		tok, err := s.BeginScan(ctx, "i", "ns")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if _, _, err = s.ObserveScan(ctx, tok, next); err != nil {
 			t.Fatal(err)
 		}
@@ -70,9 +63,7 @@ func TestReviewReplacementRequiresCurrentProof(t *testing.T) {
 			if k == old.Key {
 				return driver.ErrHistory
 			}
-			if k != next.Key {
-				t.Fatal(k)
-			}
+			require.That(t, k == next.Key, k)
 			hit = true
 			if stale {
 				_, e := s.BeginScan(ctx, "i", "ns")
@@ -84,12 +75,8 @@ func TestReviewReplacementRequiresCurrentProof(t *testing.T) {
 		if stale {
 			want = ErrStaleScan
 		}
-		if !hit || !errors.Is(err, want) {
-			t.Fatal(stale, hit, err)
-		}
+		require.That(t, hit && errors.Is(err, want), stale, hit, err)
 		ms, err := s.Members(ctx, row.ID)
-		if err != nil || len(ms) != 1 || ms[0].Availability != "available" || ms[0].Key != old.Key {
-			t.Fatal(ms, err)
-		}
+		require.That(t, err == nil && len(ms) == 1 && ms[0].Availability == "available" && ms[0].Key == old.Key, ms, err)
 	}
 }

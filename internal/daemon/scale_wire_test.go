@@ -19,23 +19,20 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	piruntime "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendNoReplayFanout(t *testing.T) {
 	root := t.TempDir()
 	fk := drivertest.New(drivertest.Config{Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	reg, err := driver.NewRegistry(driver.Instance{ID: "f", Kind: "fake", Driver: fk, Health: driver.Ready})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", Backends: reg, NoPlanUsage: true}
 	f, stop := recoveryDaemon(t, cfg)
 	a := recoveryPeer(t, f)
 	var p proto.ModelsPreviewResult
 	a.call("models.preview", nil, &p)
-	if len(p.Routes) != 1 {
-		t.Fatal(p)
-	}
+	require.That(t, len(p.Routes) == 1, p)
 	var created proto.SessionOpened
 	r := p.Routes[0].RouteID
 	a.call("session.new", proto.SessionNewParams{CreationID: "once", RouteID: r}, &created)
@@ -66,18 +63,14 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 		w := peers[i]
 		err := w.wait(w.send("session.submit", queued), &op)
 		if i == 8 {
-			if err == nil || err.Code != proto.CodeUnavailable || err.Reason != "queue_limit" {
-				t.Fatal("did not enforce queue limit", err)
-			}
+			require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "queue_limit", "did not enforce queue limit", err)
 		} else if err != nil || op.State != "queued" {
 			t.Fatal(op, err)
 		}
 	}
 	for i := range 8 {
 		peers[i].call("session.cancelPending", proto.OperationRef{Session: h.Session, OperationID: fmt.Sprintf("next-%d", i)}, &op)
-		if op.State != "cancelled" {
-			t.Fatal(op)
-		}
+		require.That(t, op.State == "cancelled", op)
 	}
 	close(release)
 	if e := a.wait(first, &op); e != nil || op.State != "unknown" {
@@ -95,9 +88,7 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 	w.call("session.open", proto.SessionOpenParams{LogicalID: h.LogicalID}, &created)
 	v.Session = created.Session.Session
 	w.call("session.submit", v, &op)
-	if op.State != "unknown" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "unknown", op)
 	if c := fk.Counts(); c.AcceptedTurns != 1 || c.NativeSends != 1 || c.Opened != 1 || c.Writers != 0 {
 		t.Fatal(c)
 	}
@@ -106,9 +97,7 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 func TestMultiBackendTwentySubscribers(t *testing.T) {
 	fd := func() int {
 		files, err := os.ReadDir("/proc/self/fd")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return len(files)
 	}
 	baseFD, baseG := fd(), runtime.NumGoroutine()
@@ -118,9 +107,7 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	t.Setenv("MOGU_TEST_DIR", root)
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg := daemon.Config{Cwd: root, Token: "secret", StateDir: root + "/state", NoPlanUsage: true, AgentDir: agent, Pi: bin}
 	f, stop := recoveryDaemon(t, cfg)
 	// Keep one authenticated control socket (not a subscriber) throughout.
@@ -138,24 +125,18 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	for i, w := range peers {
 		snaps[i] = w.snapshot(info.Session)
 		for _, e := range w.events {
-			if e.Event == proto.EventSessionPatch {
-				t.Fatal("patch before subscribe response")
-			}
+			require.That(t, e.Event != proto.EventSessionPatch, "patch before subscribe response")
 		}
 		w.events = nil
 	}
 	activeFD, activeG := fd(), runtime.NumGoroutine()
-	if starts(t, root) != 1 {
-		t.Fatal("subscribe started extra Pi")
-	}
+	require.That(t, starts(t, root) == 1, "subscribe started extra Pi")
 	if l, err := piruntime.AcquireSession(agent, info.File); err == nil {
 		l.Close()
 		t.Fatal("writer lock was not held")
 	} else {
 		var busy *piruntime.SessionBusyError
-		if !errors.As(err, &busy) {
-			t.Fatal(err)
-		}
+		require.That(t, errors.As(err, &busy), err)
 	}
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: info.Session, Text: "fixture"}, nil)
 	waitFor(t, 3*time.Second, "completed fixture stream", func() bool {
@@ -170,17 +151,13 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 				continue
 			}
 			var p proto.Patch
-			if err := json.Unmarshal(ev.Data, &p); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(ev.Data, &p))
 			if err := snaps[i].Apply(p); err != nil {
 				t.Fatalf("reader %d: %v", i, err)
 			}
 			delta = delta || len(p.Deltas) > 0
 		}
-		if !delta || stringify(want) != stringify(snaps[i]) {
-			t.Fatal("snapshot/delta disagreement", i, delta)
-		}
+		require.That(t, delta && stringify(want) == stringify(snaps[i]), "snapshot/delta disagreement", i, delta)
 	}
 	for _, w := range peers {
 		w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: info.Session}, nil)
@@ -188,12 +165,8 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	}
 	waitFor(t, 3*time.Second, "idle writer process exited", func() bool { return !alive(pid) })
 	lease, err := piruntime.AcquireSession(agent, info.File)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, lease.Close())
 	waitFor(t, 2*time.Second, "idle daemon releases peer and writer resources", func() bool { return fd() <= idleFD+2 && runtime.NumGoroutine() <= idleG+2 })
 	t.Logf("running daemon before → with 20 readers → idle: fd %d→%d→%d; goroutines %d→%d→%d", idleFD, activeFD, fd(), idleG, activeG, runtime.NumGoroutine())
 	control.c.CloseNow()

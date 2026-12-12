@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/coder/websocket"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const dialTestCredential = "mogu_dev_dialTestCredential00001"
@@ -47,9 +48,7 @@ func TestDialRefusesNonDeviceCredentialWithoutSending(t *testing.T) {
 	address, hits, _ := countingServer(t, false)
 	for _, tok := range []string{"", "SECRETmasterTOKEN0123456789abcdef", "mogu_dev_", "mogu_dev_SECRET", "mogu_dev_SECRET with space 0000", "Mogu_dev_SECRETcredential000001"} {
 		c, err := Dial(t.Context(), address, tok)
-		if c != nil || !errors.Is(err, ErrNotPaired) || strings.Contains(err.Error(), "SECRET") {
-			t.Fatalf("%q: %v", tok, err)
-		}
+		require.Thatf(t, c == nil && errors.Is(err, ErrNotPaired) && !strings.Contains(err.Error(), "SECRET"), "%q: %v", tok, err)
 		if err := ProbeDaemon(t.Context(), address, tok); !errors.Is(err, ErrNotPaired) {
 			t.Fatalf("probe %q: %v", tok, err)
 		}
@@ -86,9 +85,7 @@ func TestDialAcceptsLoopbackAndTLS(t *testing.T) {
 				continue // the test certificate names 127.0.0.1 and example.com
 			}
 			c, err := Dial(t.Context(), a, dialTestCredential)
-			if err != nil {
-				t.Fatalf("%s: %v", a, err)
-			}
+			require.Thatf(t, err == nil, "%s: %v", a, err)
 			if !strings.HasSuffix(c.URL(), "/ws") {
 				t.Fatalf("path changed: %s", c.URL())
 			}
@@ -119,8 +116,6 @@ func TestDialTransportUsesNoProxy(t *testing.T) {
 	for _, peer := range []peerRule{{}, {loopback: true}, {exact: "192.168.31.141:8888"}} {
 		hc := pairHTTPClient(peer)
 		tr, ok := hc.Transport.(*http.Transport)
-		if !ok || tr.Proxy != nil || hc.CheckRedirect == nil {
-			t.Fatalf("peer=%+v: proxy or redirects enabled", peer)
-		}
+		require.Thatf(t, ok && tr.Proxy == nil && hc.CheckRedirect != nil, "peer=%+v: proxy or redirects enabled", peer)
 	}
 }

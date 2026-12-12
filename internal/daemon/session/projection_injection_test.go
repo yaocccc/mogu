@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSessionProjectionIsOptionalAndInstanceScoped(t *testing.T) {
@@ -22,20 +23,14 @@ func TestSessionProjectionIsOptionalAndInstanceScoped(t *testing.T) {
 		t.Fatal("optional projection altered native tool result preservation")
 	}
 	enabled.Plan[0].Goal = "changed by display consumer"
-	if first.View().Plan[0].Goal != "original" {
-		t.Fatal("display data aliases authoritative projection state")
-	}
+	require.That(t, first.View().Plan[0].Goal == "original", "display data aliases authoritative projection state")
 }
 
 func TestSessionProjectionVisibilityDoesNotPoisonRecordCache(t *testing.T) {
 	raw := json.RawMessage(`{"messages":[{"role":"custom","customType":"web-search-content-ready","content":[{"type":"text","text":"background"}]},{"role":"assistant","content":[{"type":"text","text":"visible"}]}]}`)
 	var s State
-	if err := s.LoadMessages(raw); err != nil {
-		t.Fatal(err)
-	}
-	if len(s.Items) != 2 || s.MessageCount != 2 {
-		t.Fatalf("native fallback lost records: %+v", s.Items)
-	}
+	require.NoError(t, s.LoadMessages(raw))
+	require.Thatf(t, len(s.Items) == 2 && s.MessageCount == 2, "native fallback lost records: %+v", s.Items)
 	s.SetExtensionProjection(&sessionview.State{})
 	if len(s.Items) != 1 || s.Items[0].Text != "visible" || s.Items[0].MessageIndex != 2 || s.MessageCount != 2 {
 		t.Fatalf("hidden record changed ordinals: %+v", s.Items)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -15,27 +16,19 @@ func TestWorkerReadableSectionsPreserveUnknownData(t *testing.T) {
 	item := view.Item{ToolName: "worker", Details: json.RawMessage(raw)}
 	text := renderDetailText(t, item, 60)
 	for _, want := range []string{"! Task 1 · blocked", "Title\n检查代码", "Objective\nfirst\n\nlast", "Duration · 11s", "mode: scout", "modelId: provider/model", "↑lastInput: 124879", "input: 168234", "cacheRead: 3", "cacheWrite: 4", "contextTokens: 1200", "Activity · 1", "✓ read", "Result\nSummary", "Validation", "USAGE", "ACTIVITY", "RESULT", "TASK", "BATCH"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q:\n%s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
 	}
-	if string(item.Details) != raw || renderDetailText(t, item, 60) != text {
-		t.Fatal("rendering mutated source")
-	}
+	require.That(t, string(item.Details) == raw && renderDetailText(t, item, 60) == text, "rendering mutated source")
 }
 
 func TestWorkerActivityHidesOnlyProtocolMetadata(t *testing.T) {
 	raw := `{"tasks":[{"status":"running","activities":[{"id":"HIDDEN_ID","at":1700000000123,"index":777,"contextSizeEstimate":998877,"type":"tool","status":"completed","label":"read","detail":"id: source-id\nat: source-time\n\n完整正文END","result":{"id":"RESULT_ID","at":"RESULT_AT"},"future":{"message":"KEEP_UNKNOWN"}}]}]}`
 	text := renderDetailText(t, view.Item{ToolName: "worker", Details: json.RawMessage(raw)}, 60)
 	for _, hidden := range []string{"HIDDEN_ID", "1700000000123", "777", "998877", "contextSizeEstimate", "type: tool", "status: completed"} {
-		if strings.Contains(text, hidden) {
-			t.Fatalf("protocol field still visible %q: %s", hidden, text)
-		}
+		require.Thatf(t, !strings.Contains(text, hidden), "protocol field still visible %q: %s", hidden, text)
 	}
 	for _, want := range []string{"✓ read", "id: source-id", "at: source-time", "完整正文END", "RESULT_ID", "RESULT_AT", "KEEP_UNKNOWN"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("activity content missing %q: %s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "activity content missing %q: %s", want, text)
 	}
 }
 
@@ -50,9 +43,7 @@ func TestWorkerIrregularFieldsAndPendingStatesRemainVisible(t *testing.T) {
 		raw, _ := json.Marshal(data)
 		text := renderDetailText(t, view.Item{ToolName: "worker", Details: raw}, 20)
 		for _, want := range []string{"Task 1 · " + status, "MODEL", "INPUT", "LABEL", "DETAIL", "NON_OBJECT", "TASK_SCALAR", "{}"} {
-			if !strings.Contains(text, want) {
-				t.Fatalf("missing %q: %s", want, text)
-			}
+			require.Thatf(t, strings.Contains(text, want), "missing %q: %s", want, text)
 		}
 	}
 }

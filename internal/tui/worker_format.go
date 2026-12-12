@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -452,9 +453,7 @@ func workerReportValue(out *strings.Builder, value any, section string, lang i18
 
 func workerReportFields(out *strings.Builder, fields map[string]any, lang i18n.Language) {
 	remaining := make(map[string]any, len(fields))
-	for key, value := range fields {
-		remaining[key] = value
-	}
+	maps.Copy(remaining, fields)
 	for _, f := range workerReportFieldLabels {
 		value, exists := remaining[f.key]
 		if !exists {

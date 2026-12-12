@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -26,14 +27,10 @@ func TestGenericStructuredResultsAndDetails(t *testing.T) {
 	}
 	item := view.Item{ToolName: "plugin", Text: `{"answer":42,"nested":{"x":"keep"}}`, Details: json.RawMessage(`{"answer":42,"nested":{"x":"keep"}}`)}
 	got := strings.Join(Render(item, config.Theme{}, 80, testHooks(t)), "\n")
-	if strings.Count(got, "answer: 42") != 1 || strings.Contains(got, "Details") || !strings.Contains(got, "x: keep") {
-		t.Fatal(got)
-	}
+	require.That(t, strings.Count(got, "answer: 42") == 1 && !strings.Contains(got, "Details") && strings.Contains(got, "x: keep"), got)
 	item.Details = json.RawMessage(`{"answer":42,"extra":"keep"}`)
 	got = strings.Join(Render(item, config.Theme{}, 80, testHooks(t)), "\n")
-	if !strings.Contains(got, "extra: keep") || !strings.Contains(got, "x: keep") {
-		t.Fatal(got)
-	}
+	require.That(t, strings.Contains(got, "extra: keep") && strings.Contains(got, "x: keep"), got)
 }
 
 func TestGenericHierarchyAndPrecision(t *testing.T) {
@@ -59,9 +56,7 @@ func TestGenericHierarchyAndPrecision(t *testing.T) {
 	if colors["query: 中文查询"] != theme.Muted || colors["count: 900719925474099312345"] != theme.Accent || colors["● Running"] != theme.Warning {
 		t.Fatalf("parameter/status/scalar colors: %#v", colors)
 	}
-	if string(item.Arguments) != originalArgs || string(item.Details) != originalDetails {
-		t.Fatal("mutated inputs")
-	}
+	require.That(t, string(item.Arguments) == originalArgs && string(item.Details) == originalDetails, "mutated inputs")
 }
 
 func TestGenericEmptyAndPendingStates(t *testing.T) {
@@ -101,9 +96,7 @@ func TestGenericWrapsWithoutTruncating(t *testing.T) {
 	for _, width := range []int{1, 2, 5, 20, 40, 60} {
 		hooks := testHooks(t)
 		hooks.Line = func(text, color string, gotWidth int) []string {
-			if gotWidth != width {
-				t.Fatalf("width %d, expected %d", gotWidth, width)
-			}
+			require.Thatf(t, gotWidth == width, "width %d, expected %d", gotWidth, width)
 			// The parent owns handling two-cell glyphs in a one-cell viewport;
 			// here verify this renderer delegates without ever truncating first.
 			return strings.Split(ansi.Hardwrap(text, gotWidth, true), "\n")
@@ -135,7 +128,5 @@ func TestGenericPreservesTextAndUsesCleanHook(t *testing.T) {
 	hooks := testHooks(t)
 	hooks.Clean = func(s string) string { return strings.ReplaceAll(s, "\x1b", "") }
 	got := strings.Join(Render(view.Item{ToolName: "plugin", Text: `{"value":"\u001b[31mtext"}`}, config.Theme{}, 80, hooks), "\n")
-	if strings.Contains(got, "\x1b") || !strings.Contains(got, "[31mtext") {
-		t.Fatal(got)
-	}
+	require.That(t, !strings.Contains(got, "\x1b") && strings.Contains(got, "[31mtext"), got)
 }

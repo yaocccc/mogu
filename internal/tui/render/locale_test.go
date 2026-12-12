@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
@@ -23,9 +24,7 @@ var han = regexp.MustCompile(`\p{Han}`)
 func mustHave(t *testing.T, s string, want ...string) {
 	t.Helper()
 	for _, w := range want {
-		if !strings.Contains(s, w) {
-			t.Fatalf("missing %q in:\n%s", w, s)
-		}
+		require.Thatf(t, strings.Contains(s, w), "missing %q in:\n%s", w, s)
 	}
 }
 
@@ -39,9 +38,7 @@ func TestTranscriptCopyFollowsLanguage(t *testing.T) {
 	}
 	en := ansi.Strip(Transcript(items, testTheme(), Options{Width: 80}).FullText())
 	mustHave(t, en, " You ", " Assistant ", " system ", "Response ended with an error", "Context compacted", "notice")
-	if han.MatchString(en) {
-		t.Fatalf("English transcript has Chinese copy:\n%s", en)
-	}
+	require.Thatf(t, !han.MatchString(en), "English transcript has Chinese copy:\n%s", en)
 	zh := ansi.Strip(Transcript(items, zhTheme(), Options{Width: 80}).FullText())
 	mustHave(t, zh, " 你 ", " 助手 ", " 系统 ", "回复因错误结束", "上下文已压缩", "通知")
 	// Message text is data, never translated.
@@ -53,17 +50,13 @@ func TestTranscriptCacheRebuildsOnLanguageChange(t *testing.T) {
 	items := []view.Item{{ID: "u", Role: "user", Text: "hi"}}
 	en := ansi.Strip(c.Transcript(items, testTheme(), Options{Width: 40}).FullText())
 	zh := ansi.Strip(c.Transcript(items, zhTheme(), Options{Width: 40}).FullText())
-	if !strings.Contains(en, " You ") || !strings.Contains(zh, " 你 ") {
-		t.Fatalf("cache reused rows across languages:\n%s\n%s", en, zh)
-	}
+	require.Thatf(t, strings.Contains(en, " You ") && strings.Contains(zh, " 你 "), "cache reused rows across languages:\n%s\n%s", en, zh)
 }
 
 func TestQueuedCopyFollowsLanguage(t *testing.T) {
 	en := ansi.Strip(strings.Join(Queued([]string{"queued text"}, "alt+up", 60, 9, testTheme()), "\n"))
 	mustHave(t, en, "You · queued", "alt+up · edit", "queued text")
-	if han.MatchString(en) {
-		t.Fatalf("English queue has Chinese copy:\n%s", en)
-	}
+	require.Thatf(t, !han.MatchString(en), "English queue has Chinese copy:\n%s", en)
 	zh := ansi.Strip(strings.Join(Queued([]string{"queued text"}, "alt+up", 60, 9, zhTheme()), "\n"))
 	mustHave(t, zh, "你 · 排队中", "alt+up · 编辑", "queued text")
 }
@@ -78,9 +71,7 @@ func TestToolStatusCopyFollowsLanguage(t *testing.T) {
 	}{{running, "Waiting for output…", "等待输出…"}, {empty, "(empty result)", "（结果为空）"}, {failed, "Failed", "失败"}} {
 		en := ansi.Strip(strings.Join(genericToolRows(tc.item, testTheme(), 60), "\n"))
 		zh := ansi.Strip(strings.Join(genericToolRows(tc.item, zhTheme(), 60), "\n"))
-		if !strings.Contains(en, tc.en) || han.MatchString(en) || !strings.Contains(zh, tc.zh) {
-			t.Fatalf("tool status copy:\n%s\n%s", en, zh)
-		}
+		require.Thatf(t, strings.Contains(en, tc.en) && !han.MatchString(en) && strings.Contains(zh, tc.zh), "tool status copy:\n%s\n%s", en, zh)
 	}
 	// The tool's own output stays as written.
 	if zh := ansi.Strip(strings.Join(genericToolRows(failed, zhTheme(), 60), "\n")); !strings.Contains(zh, "boom") {
@@ -97,9 +88,7 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 	if en, zh := ActiveSessionCloseStart(width), ActiveSessionCloseStart(width, i18n.Chinese); en != width-5 || zh != width-4 {
 		t.Fatalf("close label start en=%d zh=%d", en, zh)
 	}
-	if ActiveSessionCloseStart(width, i18n.English) != ActiveSessionCloseStart(width) {
-		t.Fatal("omitted language must match English")
-	}
+	require.That(t, ActiveSessionCloseStart(width, i18n.English) == ActiveSessionCloseStart(width), "omitted language must match English")
 	session := SessionRow{ID: "1", Name: "My title", Status: "waiting 2", Hovered: true}
 	for _, tc := range []struct {
 		lang         i18n.Language
@@ -114,14 +103,10 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 		if got := ansi.Cut(header, ActiveSessionCloseStart(width, tc.lang), width); got != tc.close {
 			t.Fatalf("%q close at the wrong cell: %q", tc.lang, got)
 		}
-		if len(rows) != 1 {
-			t.Fatal("expected a single session row")
-		}
+		require.That(t, len(rows) == 1, "expected a single session row")
 	}
 	for _, col := range []int{0, 10, 23, 24, 27, 28} {
-		if SidebarNewHit(width, col) != SidebarNewHit(width, col, i18n.Chinese) {
-			t.Fatalf("new-session hit moved at %d", col)
-		}
+		require.Thatf(t, SidebarNewHit(width, col) == SidebarNewHit(width, col, i18n.Chinese), "new-session hit moved at %d", col)
 	}
 	if got := ansi.Strip(sidebarNewRow(width, "", zhTheme())); !strings.Contains(got, "+ 新会话") {
 		t.Fatal(got)
@@ -129,16 +114,12 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 	if got := ansi.Strip(sidebarNewRow(width, "", testTheme())); !strings.Contains(got, "+ New session") {
 		t.Fatal(got)
 	}
-	if !strings.Contains(ansi.Strip(SessionSectionTitle(i18n.Chinese)), "会话") || ansi.Strip(SessionSectionTitle()) != "SESSIONS" {
-		t.Fatal("section title")
-	}
+	require.That(t, strings.Contains(ansi.Strip(SessionSectionTitle(i18n.Chinese)), "会话") && ansi.Strip(SessionSectionTitle()) == "SESSIONS", "section title")
 	zh := ansi.Strip(Sidebar(nil, zhTheme(), 40, 30, SidebarContext{}))
 	mustHave(t, zh, "选择…", "+ 新会话")
 	en := ansi.Strip(Sidebar(nil, testTheme(), 40, 30, SidebarContext{}))
 	mustHave(t, en, "Select…", "+ New session")
-	if han.MatchString(en) {
-		t.Fatalf("English sidebar has Chinese copy:\n%s", en)
-	}
+	require.Thatf(t, !han.MatchString(en), "English sidebar has Chinese copy:\n%s", en)
 }
 
 func TestDashboardCopyFollowsLanguage(t *testing.T) {
@@ -146,23 +127,17 @@ func TestDashboardCopyFollowsLanguage(t *testing.T) {
 	d.Shortcuts = nil // labels come translated from the caller
 	en := ansi.Strip(strings.Join(d.Document(150, 60, testTheme()).Rows, "\n"))
 	mustHave(t, en, DefaultDashboardWelcome, "■ ACTIVITY", "◷ TODAY", "⑂ WORKTREE", "MODEL USAGE", "7 days", "Sessions", "1 changed file", "Cache hit", "PLAN USAGE")
-	if han.MatchString(en) {
-		t.Fatalf("English dashboard has Chinese copy:\n%s", en)
-	}
+	require.Thatf(t, !han.MatchString(en), "English dashboard has Chinese copy:\n%s", en)
 	zh := ansi.Strip(strings.Join(d.Document(150, 60, zhTheme()).Rows, "\n"))
 	mustHave(t, zh, DefaultDashboardWelcomeZh, "■ 活动", "◷ 今日", "⑂ 工作区", "◆ 模型使用", "近 7 天", "会话", "轮次", "1 个文件有改动", "缓存命中", "套餐用量", "暂无套餐用量数据", "星期", "周")
 	for _, english := range []string{"ACTIVITY", "TODAY", "Sessions", "changed file", "7 days"} {
-		if strings.Contains(zh, english) {
-			t.Fatalf("Chinese dashboard kept %q:\n%s", english, zh)
-		}
+		require.Thatf(t, !strings.Contains(zh, english), "Chinese dashboard kept %q:\n%s", english, zh)
 	}
 	// The branch name is data.
 	mustHave(t, zh, "main")
 	for width := 1; width <= 120; width++ {
 		for _, line := range d.Document(width, 60, zhTheme()).Rows {
-			if ansi.StringWidth(line) > width {
-				t.Fatalf("width %d overflow: %q", width, line)
-			}
+			require.Thatf(t, ansi.StringWidth(line) <= width, "width %d overflow: %q", width, line)
 		}
 	}
 }
@@ -171,9 +146,7 @@ func TestWeeklyChartChineseDaysFitNarrowColumns(t *testing.T) {
 	d := weeklyChartFixture([7]int{1, 2, 3, 4, 5, 6, 7})
 	for w := 1; w <= 40; w++ {
 		for _, line := range d.weeklyWidget(w, zhTheme()).rows {
-			if ansi.StringWidth(line) > w {
-				t.Fatalf("width %d overflow: %q", w, line)
-			}
+			require.Thatf(t, ansi.StringWidth(line) <= w, "width %d overflow: %q", w, line)
 		}
 	}
 	got := ansi.Strip(strings.Join(d.weeklyWidget(40, zhTheme()).rows, "\n"))
@@ -183,11 +156,7 @@ func TestWeeklyChartChineseDaysFitNarrowColumns(t *testing.T) {
 }
 
 func TestDashboardWelcomeDefaultOnlyIsTranslated(t *testing.T) {
-	if DashboardWelcomeText(nil) != DefaultDashboardWelcome || DashboardWelcomeText(nil, i18n.Chinese) != DefaultDashboardWelcomeZh {
-		t.Fatal("default welcome")
-	}
+	require.That(t, DashboardWelcomeText(nil) == DefaultDashboardWelcome && DashboardWelcomeText(nil, i18n.Chinese) == DefaultDashboardWelcomeZh, "default welcome")
 	saved := "Hello there"
-	if DashboardWelcomeText(&saved, i18n.Chinese) != saved {
-		t.Fatal("a saved welcome is the user's text")
-	}
+	require.That(t, DashboardWelcomeText(&saved, i18n.Chinese) == saved, "a saved welcome is the user's text")
 }

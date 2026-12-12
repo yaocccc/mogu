@@ -5,15 +5,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"strconv"
 	"strings"
 )
 
 func CopyMap(m map[string]any) map[string]any {
 	copy := make(map[string]any, len(m))
-	for k, value := range m {
-		copy[k] = value
-	}
+	maps.Copy(copy, m)
 	return copy
 }
 

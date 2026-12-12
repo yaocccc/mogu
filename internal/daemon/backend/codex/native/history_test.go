@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const mixedRead = `{"thread":{"id":"th","sessionId":"tree","cwd":"/work","forkedFromId":"parent","turns":[{"id":"a","status":"completed","itemsView":"full","items":[{"id":"1","type":"userMessage","content":[{"type":"text","text":"question"},{"type":"image","url":"data:image/png;base64,YWJj"},{"type":"localImage","path":"/not-read"}]},{"id":"2","type":"reasoning","summary":["summary"],"content":["private"]},{"id":"3","type":"commandExecution","command":"pwd","cwd":"/work","commandActions":[],"status":"completed","aggregatedOutput":"output","exitCode":0},{"id":"4","type":"agentMessage","text":"answer"}]},{"id":"b","status":"failed","error":{"message":"native failure"},"items":[{"id":"1","type":"userMessage","content":[{"type":"text","text":"question"}]},{"id":"2","type":"fileChange","status":"declined","changes":[{"path":"f","diff":"+new","kind":{"type":"add"}}]},{"id":"3","type":"contextCompaction"},{"id":"4","type":"newVariant","error":"private","arguments":"private"}]}]}}`
@@ -19,29 +20,19 @@ const mixedRead = `{"thread":{"id":"th","sessionId":"tree","cwd":"/work","forked
 func scopeForTest(t *testing.T) (Scope, driver.NativeKey) {
 	t.Helper()
 	d := t.TempDir()
-	if e := os.Chmod(d, 0700); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Chmod(d, 0700))
 	s, e := NewScope(d, "")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	k, e := s.Key("th")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	return s, k
 }
 func TestProjection(t *testing.T) {
 	s, k := scopeForTest(t)
 	h, e := DecodeRead(t.Context(), s, k, "/work", []byte(mixedRead))
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	full, e := h.Project(driver.Span{})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	if len(full.Items) != 9 || full.MessageCount != 9 || len(full.History.Records) != 9 || !full.History.Compacted {
 		t.Fatalf("projection count=%d", full.MessageCount)
 	}
@@ -61,19 +52,13 @@ func TestProjection(t *testing.T) {
 		t.Fatal("error/file projection")
 	}
 	serialized, _ := json.Marshal(full)
-	if strings.Contains(string(serialized), "private") || strings.Contains(string(serialized), "/not-read") {
-		t.Fatal("hidden fields leaked")
-	}
+	require.That(t, !strings.Contains(string(serialized), "private") && !strings.Contains(string(serialized), "/not-read"), "hidden fields leaked")
 	one, _ := Cursor(k, "a", "1")
 	other, _ := Cursor(k, "b", "1")
-	if one == other || one != full.Items[0].ID || other != full.Items[4].ID {
-		t.Fatal("turn/item id collapsed")
-	}
+	require.That(t, one != other && one == full.Items[0].ID && other == full.Items[4].ID, "turn/item id collapsed")
 	id, _ := Cursor(k, "a", "4")
 	first, e := h.Project(driver.Span{Through: id})
-	if e != nil || first.History.Compacted || first.History.Fingerprint == h.RootFingerprint() {
-		t.Fatal(e)
-	}
+	require.That(t, e == nil && !first.History.Compacted && first.History.Fingerprint != h.RootFingerprint(), e)
 	span := driver.Span{After: one, Through: id, Fingerprint: first.History.Fingerprint}
 	for _, tc := range []struct {
 		old, new string
@@ -81,16 +66,10 @@ func TestProjection(t *testing.T) {
 	}{{"+new", "+later", true}, {"output", "drift", false}, {"parent", "different", false}, {`"text":"answer"`, `"text":"different"`, false}, {`"id":"3","type":"commandExecution"`, `"type":"commandExecution", "id":"3"`, true}} {
 		wire := strings.Replace(mixedRead, tc.old, tc.new, 1)
 		h2, e := DecodeRead(t.Context(), s, k, "/work", []byte(wire))
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		p, e := h2.Project(span)
-		if (e == nil) != tc.valid {
-			t.Fatalf("fixed span after %s: %v", tc.old, e)
-		}
-		if e == nil && (len(p.Items) != 3 || p.Items[0].MessageIndex != 1 || p.History.Records[0].Parent != one) {
-			t.Fatal("interval/parent mismatch")
-		}
+		require.Thatf(t, (e == nil) == tc.valid, "fixed span after %s: %v", tc.old, e)
+		require.That(t, e != nil || (len(p.Items) == 3 && p.Items[0].MessageIndex == 1 && p.History.Records[0].Parent == one), "interval/parent mismatch")
 	}
 	for _, bad := range []driver.Span{{After: other, Through: id}, {After: "missing"}, {Through: "unknown"}, {Fingerprint: first.History.Fingerprint}} {
 		if _, e := h.Project(bad); !errors.Is(e, driver.ErrHistory) {
@@ -100,9 +79,7 @@ func TestProjection(t *testing.T) {
 	full.Items[0].Images[0].Data = "bad"
 	full.Items[2].Arguments[0] = 'z'
 	again, _ := h.Project(driver.Span{})
-	if again.Items[0].Images[0].Data != "YWJj" || again.Items[2].Arguments[0] != '{' {
-		t.Fatal("aliased projection")
-	}
+	require.That(t, again.Items[0].Images[0].Data == "YWJj" && again.Items[2].Arguments[0] == '{', "aliased projection")
 }
 func TestIncompleteRead(t *testing.T) {
 	s, k := scopeForTest(t)
@@ -133,13 +110,9 @@ func TestIncompleteRead(t *testing.T) {
 	}
 	const empty = `{"thread":{"id":"th","cwd":"/work","sessionId":"tree","turns":[]}}`
 	h, e := DecodeRead(t.Context(), s, k, "/work", []byte(empty))
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	v, e := h.Project(driver.Span{})
-	if e != nil || len(v.Items) != 0 || v.History.Through != "" || h.RootFingerprint() != v.History.Fingerprint {
-		t.Fatal("empty read")
-	}
+	require.That(t, e == nil && len(v.Items) == 0 && v.History.Through == "" && h.RootFingerprint() == v.History.Fingerprint, "empty read")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, e := DecodeRead(ctx, s, k, "/work", []byte(empty)); !errors.Is(e, context.Canceled) {
@@ -154,13 +127,9 @@ func TestIncompleteRead(t *testing.T) {
 func TestScopeIdentity(t *testing.T) {
 	s, k := scopeForTest(t)
 	alias := filepath.Join(t.TempDir(), "alias")
-	if e := os.Symlink(s.Root(), alias); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Symlink(s.Root(), alias))
 	a, e := NewScope(alias, "")
-	if e != nil || a.Namespace() != s.Namespace() {
-		t.Fatal("alias changed scope", e)
-	}
+	require.That(t, e == nil && a.Namespace() == s.Namespace(), "alias changed scope", e)
 	if e = os.Chmod(filepath.Dir(alias), 0777); e != nil {
 		t.Fatal(e)
 	}
@@ -168,18 +137,14 @@ func TestScopeIdentity(t *testing.T) {
 		t.Fatal("trusted an alias in an untrusted directory")
 	}
 	foreign, e := NewScope(s.Root(), "other-account")
-	if e != nil || foreign.Check(k) == nil {
-		t.Fatal("account alias accepted")
-	}
+	require.That(t, e == nil && foreign.Check(k) != nil, "account alias accepted")
 	if e = os.Rename(s.Root(), s.Root()+"-old"); e != nil {
 		t.Fatal(e)
 	}
 	if e = os.Mkdir(s.Root(), 0700); e != nil {
 		t.Fatal(e)
 	}
-	if s.Check(k) == nil {
-		t.Fatal("replaced root accepted")
-	}
+	require.That(t, s.Check(k) != nil, "replaced root accepted")
 	if e = os.Chmod(s.Root(), 0777); e != nil {
 		t.Fatal(e)
 	}

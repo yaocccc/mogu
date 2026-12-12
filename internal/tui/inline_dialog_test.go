@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestInlineDialogLeavesComposerUsable(t *testing.T) {
@@ -15,32 +16,22 @@ func TestInlineDialogLeavesComposerUsable(t *testing.T) {
 	tb := focusLive(t, m, d, "a")
 	typeText(t, m, "draft")
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Continue?"})
-	if tb.askFocus || m.top() != nil {
-		t.Fatal("interrupted a draft")
-	}
+	require.That(t, !tb.askFocus && m.top() == nil, "interrupted a draft")
 	press(t, m, key(tea.KeyEscape))
 	expect(t, d, proto.MethodSessionAbort, nil) // Esc still belongs to the busy session.
 	typeText(t, m, " text")
 	press(t, m, key(tea.KeyEnter))
 	var msg proto.PromptParams
 	expect(t, d, proto.MethodSessionPrompt, &msg)
-	if msg.Text != "draft text" || tb.ask == nil {
-		t.Fatal("lost draft or pending question")
-	}
+	require.That(t, msg.Text == "draft text" && tb.ask != nil, "lost draft or pending question")
 	press(t, m, key(tea.KeyEnter), key(tea.KeyTab))
-	if tb.askFocus || tb.ask == nil {
-		t.Fatal("Tab should release, not answer")
-	}
+	require.That(t, !tb.askFocus && tb.ask != nil, "Tab should release, not answer")
 	press(t, m, key(tea.KeyEnter))
-	if !tb.askFocus {
-		t.Fatal("empty Enter did not return to the card")
-	}
+	require.That(t, tb.askFocus, "empty Enter did not return to the card")
 	press(t, m, key(tea.KeyEscape))
 	var reply proto.DialogResponse
 	expect(t, d, proto.MethodSessionDialog, &reply)
-	if !reply.Cancelled || tb.ask != nil {
-		t.Fatalf("cancel: %+v", reply)
-	}
+	require.Thatf(t, reply.Cancelled && tb.ask == nil, "cancel: %+v", reply)
 }
 
 func TestInlineDialogWrappedOptions(t *testing.T) {
@@ -59,9 +50,7 @@ func TestInlineDialogWrappedOptions(t *testing.T) {
 		rows, g := m.renderPopup(p, 80, 30)
 		for i, s := range rows {
 			rows[i] = ansi.Strip(s)
-			if ansi.StringWidth(s) != g.w {
-				t.Fatalf("row width: %q", s)
-			}
+			require.Thatf(t, ansi.StringWidth(s) == g.w, "row width: %q", s)
 		}
 		if questionnaire {
 			t.Log("\n" + strings.Join(rows, "\n"))
@@ -71,18 +60,14 @@ func TestInlineDialogWrappedOptions(t *testing.T) {
 			t.Fatal(rows)
 		}
 		m.popupKey(p, key(tea.KeyDown))
-		if p.selected != 1 {
-			t.Fatal("down did not advance one option")
-		}
+		require.That(t, p.selected == 1, "down did not advance one option")
 		m.popupKey(p, key(tea.KeyUp))
 		cmd := m.popupClick(p, g, 2, g.optionY+1)
 		if !questionnaire {
 			drain(t, m, cmd)
 			var reply proto.DialogResponse
 			expect(t, d, proto.MethodSessionDialog, &reply)
-			if reply.Value == nil || *reply.Value != long {
-				t.Fatal(reply)
-			}
+			require.That(t, reply.Value != nil && *reply.Value == long, reply)
 		} else {
 			if a := p.quest.answers[0].Answers; len(a) != 1 || a[0] != long {
 				t.Fatal(a)
@@ -101,9 +86,7 @@ func TestInlineDialogWrappedOptions(t *testing.T) {
 		plain := newPopup(kindList, "List")
 		plain.options = []option{{label: long}}
 		rows, g = m.renderPopup(plain, 110, 30)
-		if g.w != 72 || !strings.Contains(ansi.Strip(rows[g.optionY]), "…") {
-			t.Fatal(rows)
-		}
+		require.That(t, g.w == 72 && strings.Contains(ansi.Strip(rows[g.optionY]), "…"), rows)
 	}
 }
 
@@ -118,20 +101,14 @@ func TestInlineDialogQueueSurvivesResubscribe(t *testing.T) {
 	p := tb.ask
 	tb.ready = false
 	m.syncDialogs()
-	if tb.canAnswer() || tb.ask != p {
-		t.Fatal("unsynced card should be retained but disabled")
-	}
+	require.That(t, !tb.canAnswer() && tb.ask == p, "unsynced card should be retained but disabled")
 	tb.ready = true
 	withDialogs(t, m, "a", second, first)
-	if tb.ask != p || p.edit.Value() != "my answer" {
-		t.Fatal("answer draft lost on resubscribe")
-	}
+	require.That(t, tb.ask == p && p.edit.Value() == "my answer", "answer draft lost on resubscribe")
 	press(t, m, key(tea.KeyEnter))
 	var reply proto.DialogResponse
 	expect(t, d, proto.MethodSessionDialog, &reply)
-	if reply.Dialog != "one" || reply.Value == nil || *reply.Value != "my answer" {
-		t.Fatal(reply)
-	}
+	require.That(t, reply.Dialog == "one" && reply.Value != nil && *reply.Value == "my answer", reply)
 	mustContain(t, m, "Second")
 	mustNotContain(t, m, "First +1")
 }
@@ -146,9 +123,7 @@ func TestInlineDialogScrollAndClick(t *testing.T) {
 	g := m.lay.ask
 	x := m.lay.mainX + g.x + 2
 	y := g.y + g.optionY + 1
-	if m.beginSelection(tea.Mouse{X: x, Y: y}, selTranscript) {
-		t.Fatal("card row was selectable as transcript text")
-	}
+	require.That(t, !m.beginSelection(tea.Mouse{X: x, Y: y}, selTranscript), "card row was selectable as transcript text")
 	press(t, m, key(tea.KeyTab))
 	for i := 0; i < 6; i++ {
 		m.wheel(tea.Mouse{X: x, Y: 1, Button: tea.MouseWheelUp})
@@ -160,7 +135,5 @@ func TestInlineDialogScrollAndClick(t *testing.T) {
 	clickAt(t, m, x, y)
 	var reply proto.DialogResponse
 	expect(t, d, proto.MethodSessionDialog, &reply)
-	if reply.Value == nil || *reply.Value != "beta" {
-		t.Fatalf("clicked option: %+v", reply)
-	}
+	require.Thatf(t, reply.Value != nil && *reply.Value == "beta", "clicked option: %+v", reply)
 }

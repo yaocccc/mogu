@@ -166,10 +166,7 @@ func quotaCountdown(q *PlanQuota) string {
 	if q.ResetAt.IsZero() || q.Now.IsZero() {
 		return ""
 	}
-	minutes := int64(math.Ceil(q.ResetAt.Sub(q.Now).Minutes()))
-	if minutes < 0 {
-		minutes = 0
-	}
+	minutes := max(int64(math.Ceil(q.ResetAt.Sub(q.Now).Minutes())), 0)
 	days, hours := minutes/1440, (minutes%1440)/60
 	if days > 0 {
 		return fmt.Sprintf("%dd%dh", days, hours)

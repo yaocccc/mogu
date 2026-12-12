@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -38,13 +39,9 @@ func TestDashboardActivityMatrix(t *testing.T) {
 			weekday := (int(date.Weekday()) + 6) % 7
 			col := day/7 - firstWeek
 			row, x := a.gridRow+weekday, a.left+a.stride*col
-			if ansi.Cut(ansi.Strip(doc.Line(row)), x, x+1) != activityGlyph {
-				t.Fatal("missing weekday tile", date)
-			}
+			require.That(t, ansi.Cut(ansi.Strip(doc.Line(row)), x, x+1) == activityGlyph, "missing weekday tile", date)
 			got, ok := doc.ActivityAt(row, x)
-			if !ok || got.Count != want || !got.Date.Equal(date) {
-				t.Fatalf("bad daily tooltip: %+v", got)
-			}
+			require.Thatf(t, ok && got.Count == want && got.Date.Equal(date), "bad daily tooltip: %+v", got)
 			if col+1 < tc.cols && day+7 <= window.TodayIndex {
 				if _, ok := doc.ActivityAt(row, x+1); ok {
 					t.Fatal("gap responded to hover")
@@ -87,9 +84,7 @@ func TestDashboardPulseChangesOnlyLoadingGrid(t *testing.T) {
 	w := NewActivityWindow(time.Now())
 	doc := (Dashboard{Activity: &w, ActivityLoading: true}).Document(80, 2, testTheme())
 	a := doc.activity
-	if !doc.Loading() {
-		t.Fatal("not loading")
-	}
+	require.That(t, doc.Loading(), "not loading")
 	visible := []string{doc.Line(a.gridRow)}
 	old := visible[0]
 	doc.Pulse(visible, a.gridRow, 8)
@@ -109,13 +104,9 @@ func TestActivityPaletteTracksThemeAccent(t *testing.T) {
 	theme.Accent = "#ff9933"
 	warm := activityPalette(theme)
 	for i := range warm {
-		if warm[i] == cool[i] || (i > 0 && warm[i] == warm[i-1]) {
-			t.Fatalf("activity shade %d did not vary", i)
-		}
+		require.Thatf(t, warm[i] != cool[i] && (i <= 0 || warm[i] != warm[i-1]), "activity shade %d did not vary", i)
 	}
-	if warm[len(warm)-1] != paint(activityGlyph, theme.Accent) {
-		t.Fatal("highest activity should use the theme accent")
-	}
+	require.That(t, warm[len(warm)-1] == paint(activityGlyph, theme.Accent), "highest activity should use the theme accent")
 }
 
 func dashboardFixture() Dashboard {
@@ -137,13 +128,9 @@ func TestDashboardWidgetSnapshots(t *testing.T) {
 	doc := d.Document(90, 4, testTheme())
 	s := ansi.Strip(doc.Text())
 	for _, want := range []string{"A quiet place to work.", "Thursday, April 30", "12 sessions · 3 active projects", "Sessions 2", "Turns 8", "Active projects 2", "Tool calls 3", "main · 1 changed file", "+12 −3", "Alpha 75%", "Beta 25%", "TOKEN USAGE 7 days", "7 days · turns", "Output 1K", "Reused input 500", "50.0%", "8 100%", "0 0 0 0 0 0 8", "alt+r Resume session", "/hotkeys", "PLAN USAGE weekly · remaining", "42%"} {
-		if !strings.Contains(strings.Join(strings.Fields(s), " "), want) {
-			t.Fatalf("missing %q:\n%s", want, s)
-		}
+		require.Thatf(t, strings.Contains(strings.Join(strings.Fields(s), " "), want), "missing %q:\n%s", want, s)
 	}
-	if doc.LineCount() <= 4 {
-		t.Fatal("document cropped to viewport")
-	}
+	require.That(t, doc.LineCount() > 4, "document cropped to viewport")
 	d.Quotas = nil
 	if s := ansi.Strip(d.Document(90, 4, testTheme()).Text()); !strings.Contains(s, "No plan usage available") {
 		t.Fatal(s)
@@ -152,13 +139,9 @@ func TestDashboardWidgetSnapshots(t *testing.T) {
 
 func TestDashboardFourCountsNoPartialDayComparison(t *testing.T) {
 	rows := dashboardFixture().todayWidget(40, testTheme()).rows
-	if len(rows) != 4 {
-		t.Fatal(rows)
-	}
+	require.That(t, len(rows) == 4, rows)
 	for _, row := range rows {
-		if ansi.StringWidth(row) != 40 {
-			t.Fatalf("ragged value column: %q", row)
-		}
+		require.Thatf(t, ansi.StringWidth(row) == 40, "ragged value column: %q", row)
 	}
 }
 
@@ -168,9 +151,7 @@ func TestDashboardHeaderScopeRightAligned(t *testing.T) {
 			rows := widget.header(w, testTheme())
 			if widget.scope != "" {
 				last := rows[len(rows)-1]
-				if ansi.StringWidth(last) != w || !strings.HasSuffix(ansi.Strip(last), widget.scope) {
-					t.Fatalf("scope at %d: %q", w, rows)
-				}
+				require.Thatf(t, ansi.StringWidth(last) == w && strings.HasSuffix(ansi.Strip(last), widget.scope), "scope at %d: %q", w, rows)
 			}
 		}
 	}
@@ -238,9 +219,7 @@ func TestDashboardWelcomePreservesSafeMultilineText(t *testing.T) {
 		}
 		for j, want := range []string{"第一行", "", "line  two", "下一行"} {
 			line := ansi.Strip(doc.Line(i + j))
-			if strings.TrimSpace(line) != want || strings.Contains(doc.Line(i+j), "\x1b[31m") {
-				t.Fatal(line)
-			}
+			require.That(t, strings.TrimSpace(line) == want && !strings.Contains(doc.Line(i+j), "\x1b[31m"), line)
 		}
 		return
 	}
@@ -253,9 +232,7 @@ func TestDashboardResponsiveBandsAndNeverOverflows(t *testing.T) {
 		doc := d.Document(tc.width, 1, testTheme())
 		line := ansi.Strip(doc.Line(3))
 		for i, widget := range dashboardWidgets {
-			if strings.Contains(line, widget.title) != (i < tc.cols) {
-				t.Fatalf("width %d headings: %s", tc.width, line)
-			}
+			require.Thatf(t, strings.Contains(line, widget.title) == (i < tc.cols), "width %d headings: %s", tc.width, line)
 		}
 	}
 	d.Activity.Stats.Models[0].Name = "\x1b]0;pwn\a" + strings.Repeat("👩‍💻工作台", 8) + "\nEND"
@@ -263,9 +240,7 @@ func TestDashboardResponsiveBandsAndNeverOverflows(t *testing.T) {
 		doc := d.Document(width, 4, testTheme())
 		for i := 0; i < doc.LineCount(); i++ {
 			l := doc.Line(i)
-			if ansi.StringWidth(l) > width || strings.Contains(l, "pwn") {
-				t.Fatalf("width %d: %q", width, l)
-			}
+			require.Thatf(t, ansi.StringWidth(l) <= width && !strings.Contains(l, "pwn"), "width %d: %q", width, l)
 		}
 	}
 }
@@ -277,22 +252,16 @@ func TestDashboardUnavailableAndMeasuredZero(t *testing.T) {
 	d.GitReady = false
 	d.ActivityLoading = true
 	s := ansi.Strip(d.Document(80, 5, testTheme()).Text())
-	if !strings.Contains(s, "Checking Git…") || !strings.Contains(s, "Loading history…") || strings.Contains(s, "Turns 0") {
-		t.Fatal(s)
-	}
+	require.That(t, strings.Contains(s, "Checking Git…") && strings.Contains(s, "Loading history…") && !strings.Contains(s, "Turns 0"), s)
 	d.ActivityLoading, d.GitReady = false, true
 	s = ansi.Strip(d.Document(80, 5, testTheme()).Text())
-	if !strings.Contains(s, "History unavailable") || !strings.Contains(s, "Not a worktree or Git unavailable") || strings.Contains(s, "Loading") {
-		t.Fatal(s)
-	}
+	require.That(t, strings.Contains(s, "History unavailable") && strings.Contains(s, "Not a worktree or Git unavailable") && !strings.Contains(s, "Loading"), s)
 	d = dashboardFixture()
 	d.Activity.Stats = &view.DashboardStats{}
 	d.Git = &view.GitStatus{Branch: "main"}
 	s = ansi.Strip(d.Document(80, 5, testTheme()).Text())
 	for _, want := range []string{"No model activity", "No project activity", "Uncached input", "Tracked lines unavailable", "main · clean"} {
-		if !strings.Contains(s, want) {
-			t.Fatal(want, s)
-		}
+		require.That(t, strings.Contains(s, want), want, s)
 	}
 	d.Git = &view.GitStatus{Branch: "dev", ChangedFiles: 40, Truncated: true}
 	if s = ansi.Strip(d.Document(80, 5, testTheme()).Text()); !strings.Contains(s, "dev · 40+ changed files · partial") {
@@ -303,9 +272,7 @@ func TestDashboardUnavailableAndMeasuredZero(t *testing.T) {
 func TestChartProjectScaleAndNumericColumns(t *testing.T) {
 	items := []view.ActivityCount{{Name: "/src/api", Count: 8}, {Name: "/lab/api", Count: 4}, {Name: "/b/三", Count: 3}, {Name: "/d/tool", Count: 2}, {Name: "/z/f", Count: 1}, {Name: "/x/q", Count: 1}}
 	rows := projectDistribution(items, 46, testTheme()).rows
-	if len(rows) != 5 {
-		t.Fatal(rows)
-	}
+	require.That(t, len(rows) == 5, rows)
 	for i, r := range rows {
 		rows[i] = ansi.Strip(r)
 		if ansi.StringWidth(rows[i]) != 46 {
@@ -317,9 +284,7 @@ func TestChartProjectScaleAndNumericColumns(t *testing.T) {
 			t.Fatal(i, rows[i])
 		}
 	}
-	if !strings.HasPrefix(rows[4], "Other") || !strings.Contains(rows[0], "/src/api") {
-		t.Fatal(rows)
-	}
+	require.That(t, strings.HasPrefix(rows[4], "Other") && strings.Contains(rows[0], "/src/api"), rows)
 	items = nil
 	for i := 0; i < 8; i++ {
 		items = append(items, view.ActivityCount{Name: strconv.Itoa(i), Count: math.MaxInt64})
@@ -341,18 +306,14 @@ func TestChartWeeklyBaselineAndTodayColor(t *testing.T) {
 	theme := testTheme()
 	d := weeklyChartFixture([7]int{32, 0, 8, 4, 0, 31, 1})
 	rows := d.weeklyWidget(35, theme).rows
-	if len(rows) != 6 {
-		t.Fatal(rows)
-	}
+	require.That(t, len(rows) == 6, rows)
 	if strings.Join(strings.Fields(ansi.Strip(rows[4])), " ") != "Sat Sun Mon Tue Wed Thu Fri" || !strings.Contains(rows[4], paint("Fri", theme.Accent)) || strings.Join(strings.Fields(ansi.Strip(rows[5])), " ") != "32 0 8 4 0 31 1" {
 		t.Fatal(rows[4:])
 	}
 	d.Activity.Counts[d.Activity.TodayIndex] = math.MaxInt64
 	for w := 1; w <= 47; w++ {
 		for _, r := range d.weeklyWidget(w, theme).rows {
-			if ansi.StringWidth(r) > w {
-				t.Fatalf("width %d: %q", w, r)
-			}
+			require.Thatf(t, ansi.StringWidth(r) <= w, "width %d: %q", w, r)
 		}
 	}
 	d.Activity.Stats = nil
@@ -395,9 +356,7 @@ func TestDashboardTokenRailAndCoverage(t *testing.T) {
 			s.CacheHit = &r
 		}
 		rows := d.tokenWidget(42, testTheme()).rows
-		if len(rows) != 5 || rows[2] != "" {
-			t.Fatalf("expected traffic and cache-reuse groups: %q", rows)
-		}
+		require.Thatf(t, len(rows) == 5 && rows[2] == "", "expected traffic and cache-reuse groups: %q", rows)
 		if tc.known&tokenOutput == 0 && !strings.HasSuffix(ansi.Strip(rows[1]), "—") {
 			t.Fatal(rows[1])
 		}
@@ -408,9 +367,7 @@ func TestDashboardTokenRailAndCoverage(t *testing.T) {
 	s.Input = math.MaxInt64
 	for w := 1; w <= 60; w++ {
 		for _, row := range d.tokenWidget(w, testTheme()).rows {
-			if ansi.StringWidth(row) > w {
-				t.Fatalf("%d: %q", w, row)
-			}
+			require.Thatf(t, ansi.StringWidth(row) <= w, "%d: %q", w, row)
 		}
 	}
 }

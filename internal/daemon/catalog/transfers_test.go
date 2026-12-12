@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const testPrefix = "private handoff prefix: do not index"
@@ -22,26 +23,18 @@ func boundary(cursor string) Boundary {
 func segmentList(t *testing.T, s *Store, id string) []Segment {
 	t.Helper()
 	gs, err := s.Segments(t.Context(), id)
-	if err != nil || len(gs) == 0 {
-		t.Fatalf("segments: %v, %v", gs, err)
-	}
+	require.Thatf(t, err == nil && len(gs) != 0, "segments: %v, %v", gs, err)
 	return gs
 }
 func planFor(t *testing.T, s *Store, id, op string, target driver.NativeKey, source, after string, end uint64) TransferPlan {
 	t.Helper()
 	ctx := t.Context()
 	l, e := s.Get(ctx, id)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	l, e = s.SelectRoute(ctx, id, target.ID, "", l.SelectionVersion)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	_, fresh, e := s.RegisterOperation(ctx, Operation{ID: op, LogicalID: id, Route: l.SelectedRoute, Intent: "next", Version: l.SelectionVersion}, []byte(testInput))
-	if e != nil || !fresh {
-		t.Fatal(fresh, e)
-	}
+	require.That(t, e == nil && fresh, fresh, e)
 	gs := segmentList(t, s, id)
 	g := gs[len(gs)-1]
 	return TransferPlan{OperationID: op, Source: g, SourceTail: boundary(source), SourceEnd: end, Target: target, TargetStart: boundary(after), Included: []SeqRange{{g.SeqStart + 1, end}}, Budget: 32768, PrefixBytes: len(testPrefix), PrefixMAC: [32]byte(s.Digest([]byte("prefix\x00" + testPrefix))), InputMAC: [32]byte(s.Digest([]byte("input\x00" + testInput)))}
@@ -52,16 +45,10 @@ func proof(p TransferPlan) Verification {
 func transferOK(t *testing.T, s *Store, p TransferPlan) {
 	t.Helper()
 	ctx := t.Context()
-	if e := s.BeginTransfer(ctx, p); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.BeginTransfer(ctx, p))
 	v := proof(p)
-	if e := s.CommitHandoff(ctx, p.OperationID, p.Target, v.Receipt, v.MessageID); e != nil {
-		t.Fatal(e)
-	}
-	if e := s.VerifyTransfer(ctx, p.OperationID, v); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.CommitHandoff(ctx, p.OperationID, p.Target, v.Receipt, v.MessageID))
+	require.NoError(t, s.VerifyTransfer(ctx, p.OperationID, v))
 	if _, e := s.AdvanceOperation(ctx, p.OperationID, "accepted", "completed", "", ""); e != nil {
 		t.Fatal(e)
 	}
@@ -74,17 +61,13 @@ func TestMultiBackendHandoffSegments(t *testing.T) {
 			s := testStore(t, path)
 			a, b := native("pi", "a", "/project"), native("other", "b", "/project")
 			id := observe(t, s, "first", a).ID
-			if e := s.Claim(ctx, id, "other", b); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, s.Claim(ctx, id, "other", b))
 			p := planFor(t, s, id, "one", b.Key, "p10", "", 10)
 			transferOK(t, s, p)
 			back, lower, upper := a, "p10", "p13"
 			if !reuse {
 				back, lower, upper = native("pi", "a2", "/project"), "", "q3"
-				if e := s.Claim(ctx, id, "first", back); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, s.Claim(ctx, id, "first", back))
 			}
 			q := planFor(t, s, id, "two", back.Key, "b5", lower, 15)
 			if reuse {
@@ -96,23 +79,15 @@ func TestMultiBackendHandoffSegments(t *testing.T) {
 			}
 			transferOK(t, s, q)
 			gs := segmentList(t, s, id)
-			if e := s.Checkpoint(ctx, gs[2], boundary(upper), 18); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, s.Checkpoint(ctx, gs[2], boundary(upper), 18))
 			if e := s.Checkpoint(ctx, gs[2], boundary("stale"), 20); !errors.Is(e, ErrConflict) {
 				t.Fatal(e)
 			}
-			if e := s.Close(); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, s.Close())
 			s = testStore(t, path)
-			if e := s.RecoverOperations(ctx); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, s.RecoverOperations(ctx))
 			gs = segmentList(t, s, id)
-			if len(gs) != 3 {
-				t.Fatal(gs)
-			}
+			require.That(t, len(gs) == 3, gs)
 			for i, want := range []struct {
 				k                     driver.NativeKey
 				after, through, state string
@@ -124,25 +99,15 @@ func TestMultiBackendHandoffSegments(t *testing.T) {
 				}
 			}
 			m, e := s.CurrentMember(ctx, id)
-			if e != nil || m.Key != back.Key {
-				t.Fatal(m, e)
-			}
+			require.That(t, e == nil && m.Key == back.Key, m, e)
 			l, e := s.Get(ctx, id)
-			if e != nil || l.HistorySeq != 18 {
-				t.Fatal(l, e)
-			}
+			require.That(t, e == nil && l.HistorySeq == 18, l, e)
 			ms, e := s.Members(ctx, id)
-			if e != nil || reuse && len(ms) != 2 || !reuse && len(ms) != 3 {
-				t.Fatal(ms, e)
-			}
+			require.That(t, e == nil && (!reuse || len(ms) == 2) && (reuse || len(ms) == 3), ms, e)
 			ts, e := s.Transfers(ctx, id)
-			if e != nil || len(ts) != 2 || !reflect.DeepEqual(ts[1].TransferPlan, q) || ts[1].TargetSegment != gs[2].ID || ts[1].State != "verified" {
-				t.Fatal(ts, e)
-			}
+			require.That(t, e == nil && len(ts) == 2 && reflect.DeepEqual(ts[1].TransferPlan, q) && ts[1].TargetSegment == gs[2].ID && ts[1].State == "verified", ts, e)
 			data, e := os.ReadFile(filepath.Join(path, "sessions", "index.sqlite"))
-			if e != nil || bytes.Contains(data, []byte(testPrefix)) || bytes.Contains(data, []byte(testInput)) {
-				t.Fatal("body in index", e)
-			}
+			require.That(t, e == nil && !bytes.Contains(data, []byte(testPrefix)) && !bytes.Contains(data, []byte(testInput)), "body in index", e)
 		})
 	}
 }
@@ -154,15 +119,11 @@ func TestMultiBackendHandoffBoundaries(t *testing.T) {
 			s := testStore(t, path)
 			id := observe(t, s, "first", native("pi", "a", "/project")).ID
 			b := native("other", "b", "/project")
-			if e := s.Claim(ctx, id, "other", b); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, s.Claim(ctx, id, "other", b))
 			p := planFor(t, s, id, "one", b.Key, "p10", "", 10)
 			v := proof(p)
 			if phase != "registered" {
-				if e := s.BeginTransfer(ctx, p); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, s.BeginTransfer(ctx, p))
 				if e := s.BeginTransfer(ctx, p); e == nil {
 					t.Fatal("duplicate dispatch grant")
 				}
@@ -172,39 +133,25 @@ func TestMultiBackendHandoffBoundaries(t *testing.T) {
 			}
 			switch phase {
 			case "accepted", "verified":
-				if e := s.CommitHandoff(ctx, "one", b.Key, v.Receipt, ""); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, s.CommitHandoff(ctx, "one", b.Key, v.Receipt, ""))
 				if phase == "verified" {
-					if e := s.VerifyTransfer(ctx, "one", v); e != nil {
-						t.Fatal(e)
-					}
+					require.NoError(t, s.VerifyTransfer(ctx, "one", v))
 				}
 			case "not_sent":
-				if e := s.FailTransfer(ctx, "one", true, "rejected"); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, s.FailTransfer(ctx, "one", true, "rejected"))
 			}
-			if e := s.Close(); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, s.Close())
 			s = testStore(t, path)
-			if e := s.RecoverOperations(ctx); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, s.RecoverOperations(ctx))
 			if e := s.BeginTransfer(ctx, p); e == nil {
 				t.Fatal("restart granted dispatch")
 			}
 			gs := segmentList(t, s, id)
 			o, e := s.Operation(ctx, "one")
 			want := map[string]string{"registered": "interrupted_unsent", "attempting": "unknown", "not_sent": "failed", "accepted": "accepted", "verified": "accepted"}[phase]
-			if e != nil || o.State != want {
-				t.Fatal(o, e)
-			}
+			require.That(t, e == nil && o.State == want, o, e)
 			if o.State == "accepted" {
-				if len(gs) != 2 || gs[1].SeqEnd != 10 || o.Reason != "terminal_unknown" {
-					t.Fatal(gs, o)
-				}
+				require.That(t, len(gs) == 2 && gs[1].SeqEnd == 10 && o.Reason == "terminal_unknown", gs, o)
 				for _, alter := range []func(*Verification){func(v *Verification) { v.InputMAC[0] ^= 1 }, func(v *Verification) { v.PrefixMAC[0] ^= 1 }, func(v *Verification) { v.PrefixBytes++ }, func(v *Verification) { v.Target.ID = "other" }, func(v *Verification) { v.Receipt = "other" }, func(v *Verification) { v.Start.Cursor = "wrong" }} {
 					bad := v
 					alter(&bad)
@@ -247,17 +194,13 @@ func TestMultiBackendHandoffAtomic(t *testing.T) {
 	if e := s.BeginTransfer(ctx, p); !errors.Is(e, ErrOwnership) {
 		t.Fatal(e)
 	}
-	if e := s.Claim(ctx, id, "b", b); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.Claim(ctx, id, "b", b))
 	bad := p
 	bad.Omitted = []SeqRange{{2, 5}}
 	if e := s.BeginTransfer(ctx, bad); !errors.Is(e, ErrConflict) {
 		t.Fatal(e)
 	}
-	if e := s.BeginTransfer(ctx, p); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.BeginTransfer(ctx, p))
 	queued := Operation{ID: "queued", LogicalID: id, Route: b.Key.ID, Version: 1, State: "queued", Intent: "next"}
 	if _, fresh, e := s.RegisterOperation(ctx, queued, []byte("a different input")); e != nil || !fresh {
 		t.Fatal("failed to enqueue during transfer", e)
@@ -276,31 +219,19 @@ func TestMultiBackendHandoffAtomic(t *testing.T) {
 	}
 	gs := segmentList(t, s, id)
 	l, e := s.Get(ctx, id)
-	if e != nil || len(gs) != 1 || gs[0] != p.Source || l.HistorySeq != 0 {
-		t.Fatal(gs, l, e)
-	}
+	require.That(t, e == nil && len(gs) == 1 && gs[0] == p.Source && l.HistorySeq == 0, gs, l, e)
 	ts, e := s.Transfers(ctx, id)
-	if e != nil || len(ts) != 1 || ts[0].State != "attempting" || ts[0].Receipt != "" {
-		t.Fatal(ts, e)
-	}
+	require.That(t, e == nil && len(ts) == 1 && ts[0].State == "attempting" && ts[0].Receipt == "", ts, e)
 	if _, e := s.db.Exec(`DROP TRIGGER simulate_failure`); e != nil {
 		t.Fatal(e)
 	}
-	if e := s.FailTransfer(ctx, "o", false, "io_unknown"); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.FailTransfer(ctx, "o", false, "io_unknown"))
 	if _, e = s.SelectRoute(ctx, id, "later", "", 1); e != nil {
 		t.Fatal(e)
 	}
-	if e := s.CommitHandoff(ctx, "o", b.Key, "turn", "item"); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.CommitHandoff(ctx, "o", b.Key, "turn", "item"))
 	l, e = s.Get(ctx, id)
-	if e != nil || l.SelectedRoute != "later" || l.SelectionVersion != 2 || l.HistorySeq != 10 {
-		t.Fatal(l, e)
-	}
+	require.That(t, e == nil && l.SelectedRoute == "later" && l.SelectionVersion == 2 && l.HistorySeq == 10, l, e)
 	o, e := s.Operation(ctx, "o")
-	if e != nil || o.State != "accepted" || o.Reason != "terminal_unknown" {
-		t.Fatal(o, e)
-	}
+	require.That(t, e == nil && o.State == "accepted" && o.Reason == "terminal_unknown", o, e)
 }

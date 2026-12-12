@@ -482,6 +482,10 @@ they are.
 
 ### Design tokens (`src/styles/theme.css`)
 
+Edit palette colors in `src/styles/palettes.ts`. Vite expands the palette
+rules into `main.css` before Tailwind runs. Soft colors use the palette's
+own accent and status colors. The dark OS fallback shares the Dark palette.
+
 Use the utilities, never raw colors or ad-hoc sizes. `<html data-theme>` is
 the choice (`system` or a theme id), `data-palette` the palette in use; every
 palette defines every color token (`tests/themes.test.ts` checks that, the

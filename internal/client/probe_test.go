@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // probeServer answers daemon.info with info (or reply when set) for the
@@ -91,25 +92,19 @@ func TestProbeDaemonSuccessClosesAndSendsOnlyGivenToken(t *testing.T) {
 	s := newProbeServer(t, 0, infoReply(proto.Version))
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	if err := ProbeDaemon(ctx, s.url, "mogu_dev_probeTestCredential00001"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, ProbeDaemon(ctx, s.url, "mogu_dev_probeTestCredential00001"))
 	if got := <-s.auths; got != "Bearer mogu_dev_probeTestCredential00001" {
 		t.Fatalf("authorization %q", got)
 	}
 	waitClosed(t, s)
-	if s.conns.Load() != 1 || len(s.auths) != 0 {
-		t.Fatal("probe retried or reconnected")
-	}
+	require.That(t, s.conns.Load() == 1 && len(s.auths) == 0, "probe retried or reconnected")
 }
 
 func TestProbeDaemonAuthRejected(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		s := newProbeServer(t, status, nil)
 		err := ProbeDaemon(t.Context(), s.url, "mogu_dev_wrongSECRETcredential01")
-		if !errors.Is(err, ErrDaemonAuth) {
-			t.Fatalf("%d: %v", status, err)
-		}
+		require.Thatf(t, errors.Is(err, ErrDaemonAuth), "%d: %v", status, err)
 		if msg := err.Error(); strings.Contains(msg, "SECRET") || strings.Contains(msg, "127.0.0.1") {
 			t.Fatalf("error leaks input or server text: %q", msg)
 		}
@@ -136,9 +131,7 @@ func TestProbeDaemonProtocolMismatch(t *testing.T) {
 	} {
 		s := newProbeServer(t, 0, reply)
 		err := ProbeDaemon(t.Context(), s.url, "mogu_dev_probeTestCredential00001")
-		if !errors.Is(err, ErrDaemonProtocol) || strings.Contains(err.Error(), "SECRET") {
-			t.Fatalf("%s: %v", name, err)
-		}
+		require.Thatf(t, errors.Is(err, ErrDaemonProtocol) && !strings.Contains(err.Error(), "SECRET"), "%s: %v", name, err)
 		waitClosed(t, s)
 	}
 }
@@ -146,9 +139,7 @@ func TestProbeDaemonProtocolMismatch(t *testing.T) {
 func TestProbeDaemonRejectsBadAddressWithoutDialing(t *testing.T) {
 	for _, a := range []string{"http://h/ws", "ws://u:SECRET@h/ws", "ws://h/ws?token=SECRET", "ws://h/ws#SECRET", "SECRET"} {
 		err := ProbeDaemon(t.Context(), a, "mogu_dev_probeTestCredential00001")
-		if !errors.Is(err, ErrDaemonAddress) || strings.Contains(err.Error(), "SECRET") {
-			t.Fatalf("%q: %v", a, err)
-		}
+		require.Thatf(t, errors.Is(err, ErrDaemonAddress) && !strings.Contains(err.Error(), "SECRET"), "%q: %v", a, err)
 	}
 	// Nothing listening.
 	if err := ProbeDaemon(t.Context(), "ws://127.0.0.1:1/ws", "mogu_dev_probeTestCredential00001"); !errors.Is(err, ErrDaemonUnreachable) {
@@ -173,9 +164,7 @@ func TestProbeDaemonCancelStopsWaiting(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
+		require.That(t, errors.Is(err, context.Canceled), err)
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancel did not return promptly")
 	}

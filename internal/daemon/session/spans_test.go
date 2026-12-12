@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 var historyLines = []string{
@@ -27,9 +28,7 @@ func TestMultiBackendPiProjectionSpans(t *testing.T) {
 	var state State
 	state.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"repeat","timestamp":1}}`))
 	alias := state.live[0].id
-	if err := state.LoadEntries(json.RawMessage(`{"entries":[` + strings.Join(historyLines, ",") + `],"leafId":"repeat"}`)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, state.LoadEntries(json.RawMessage(`{"entries":[`+strings.Join(historyLines, ",")+`],"leafId":"repeat"}`)))
 	if state.Leaf() != "repeat" {
 		t.Fatal(state.Leaf())
 	}
@@ -38,16 +37,10 @@ func TestMultiBackendPiProjectionSpans(t *testing.T) {
 	spans := []driver.Span{{Through: "cut"}, {After: "cut", Through: "compact"}, {After: "compact", Through: "repeat"}}
 	body := strings.Join(historyLines, "\n")
 	rows, err := state.SnapshotPreparation().PrepareSpans(t.Context(), header, "", strings.NewReader(body), spans, SpanOptions{Rich: true, Verify: func(id string, _ []byte) error { seen[id]++; return nil }})
-	if err != nil || len(rows) != 3 {
-		t.Fatal(err)
-	}
-	if len(seen) != len(historyLines) {
-		t.Fatal(seen)
-	}
+	require.That(t, err == nil && len(rows) == 3, err)
+	require.That(t, len(seen) == len(historyLines), seen)
 	for _, n := range seen {
-		if n != 1 {
-			t.Fatal("scanned twice", seen)
-		}
+		require.That(t, n == 1, "scanned twice", seen)
 	}
 	if rows[0].Items[0].ID != alias+"/0" || rows[2].Items[0].ID == alias+"/0" || rows[2].Items[0].Text != "repeat" {
 		t.Fatal("dedup used text or lost fork alias")
@@ -65,9 +58,7 @@ func TestMultiBackendPiProjectionSpans(t *testing.T) {
 	// A live suffix remains attributable after the record becomes persistent.
 	state.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"assistant","content":"stream"}}`))
 	items, count, err := state.ItemsAfter("compact")
-	if err != nil || len(items) != 2 || count != 2 || items[0].Text != "repeat" || items[1].Text != "stream" {
-		t.Fatal(items, count, err)
-	}
+	require.That(t, err == nil && len(items) == 2 && count == 2 && items[0].Text == "repeat" && items[1].Text == "stream", items, count, err)
 	if _, _, err := state.ItemsAfter(alias); !errors.Is(err, driver.ErrHistory) {
 		t.Fatal("display alias used as boundary", err)
 	}
@@ -82,17 +73,13 @@ func TestMultiBackendPiBoundedFileIntegrity(t *testing.T) {
 	body := strings.Join(historyLines, "\n")
 	save := func(s string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, []byte(s), 0600))
 	}
 	save(hdr + "\n" + body)
 	p := SnapshotPreparation{}
 	sp := driver.Span{After: "cut", Through: "compact"}
 	_, rows, err := p.PrepareFileSpans(t.Context(), path, []driver.Span{sp})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	sp.Fingerprint = rows[0].History.Fingerprint
 	for _, tc := range []struct {
 		name, header, body string
@@ -110,9 +97,7 @@ func TestMultiBackendPiBoundedFileIntegrity(t *testing.T) {
 			save(tc.header + "\n" + tc.body)
 			_, rows, err := p.PrepareFileSpans(t.Context(), path, []driver.Span{sp})
 			if tc.valid {
-				if err != nil || len(rows) != 1 || rows[0].History.Through != "compact" {
-					t.Fatal(rows, err)
-				}
+				require.That(t, err == nil && len(rows) == 1 && rows[0].History.Through == "compact", rows, err)
 			} else if rows != nil || !errors.Is(err, driver.ErrHistory) {
 				t.Fatal("did not fail closed", err)
 			}
@@ -126,15 +111,11 @@ func TestPiColdDisplaySettings(t *testing.T) {
 {"type":"thinking_level_change","id":"b","parentId":"a","thinkingLevel":"high"}
 {"type":"session_info","id":"name","parentId":"b","name":"Imported Pi"}`
 	rows, err := TimelinePreparation().PrepareSpans(t.Context(), Header{Type: "session", ID: "s", Cwd: "/fixture"}, "", strings.NewReader(body), []driver.Span{{}, {Through: "a"}}, SpanOptions{Rich: true})
-	if err != nil || len(rows) != 2 {
-		t.Fatal(rows, err)
-	}
+	require.That(t, err == nil && len(rows) == 2, rows, err)
 	if p := rows[0]; p.Model.ID != "native-model" || p.Model.Provider != "original" || p.Thinking != "high" || p.Name != "Imported Pi" {
 		t.Fatal(p)
 	}
-	if rows[1].Thinking != "" || rows[1].Name != "" {
-		t.Fatal("sealed range inherited later settings")
-	}
+	require.That(t, rows[1].Thinking == "" && rows[1].Name == "", "sealed range inherited later settings")
 }
 
 func TestHandoffSettingsRequireUnbrokenPath(t *testing.T) {
@@ -143,17 +124,13 @@ func TestHandoffSettingsRequireUnbrokenPath(t *testing.T) {
 	project := func(lines ...string) driver.History {
 		t.Helper()
 		rows, err := (SnapshotPreparation{}).PrepareSpans(t.Context(), header, "", strings.NewReader(strings.Join(lines, "\n")), []driver.Span{{}}, SpanOptions{Verify: func(string, []byte) error { return nil }})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return rows[0].History
 	}
 	const model = `{"type":"model_change","id":"model","provider":"fixture","modelId":"new"}`
 	const level = `{"type":"thinking_level_change","id":"level","parentId":"model","thinkingLevel":"high"}`
 	const user = `{"type":"message","id":"u","parentId":"level","message":{"role":"user","content":"first"}}`
-	if !project(model, level).AtStart("", root) || !project(model, level, user).FirstUserAt("", root) {
-		t.Fatal("valid settings prefix was lost")
-	}
+	require.That(t, project(model, level).AtStart("", root) && project(model, level, user).FirstUserAt("", root), "valid settings prefix was lost")
 	for _, patch := range []string{
 		`"sections":{"identity":"Fixture agent"}`,
 		`"toolsAdded":[{"name":"read","parameters":{"type":"object"}}]`,

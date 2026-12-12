@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func dashboardAssistant(id string, at time.Time, model, usage string) string {
@@ -24,22 +26,16 @@ func TestDashboardRecordedStats(t *testing.T) {
 	file := activityFixture(t, root, "z/prj", "original", "", prompt, reply, dashboardAssistant("a0", first, "a", `{}`), dashboardAssistant("expired", first.Add(-time.Second), "expired", `{"input":500}`), user("seven", now.AddDate(0, 0, -6)), user("eight", now.AddDate(0, 0, -7)))
 	activityFixture(t, root, "a/prj", "fork", file, prompt, reply, user("p2", now.Add(-23*time.Hour)), user("p3", now.Add(-24*time.Hour)), activityEntry("result", now.Format(time.RFC3339), "toolResult", "completed"))
 	w, c, err := (ActivityCache{}).Refresh(ctx, root, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	s := w.Stats
-	if s == nil || s.TodayTurns != 1 || s.TodaySessions != 2 || s.TodayProjects != 2 || s.TodayTools != 2 {
-		t.Fatalf("today: %+v", s)
-	}
+	require.Thatf(t, s != nil && s.TodayTurns == 1 && s.TodaySessions == 2 && s.TodayProjects == 2 && s.TodayTools == 2, "today: %+v", s)
 	if !reflect.DeepEqual(s.Projects, []ActivityCount{{"/a/prj", 2}, {"/z/prj", 2}}) || !reflect.DeepEqual(s.Models, []ActivityCount{{"z", 1}}) {
 		t.Fatalf("distributions: %+v", s)
 	}
 	if s.ActivityTotals == nil || *s.ActivityTotals != (ActivityTotals{Sessions: 2, Projects: 2}) {
 		t.Fatal("heatmap contributors not deduplicated", s.ActivityTotals)
 	}
-	if !s.UsageRecorded || s.TokenKnown != AllTokenFields || s.Input != 12 || s.Output != 3 || s.CacheRead != 5 || s.CacheWrite != 2 {
-		t.Fatalf("usage: %+v", s)
-	}
+	require.Thatf(t, s.UsageRecorded && s.TokenKnown == AllTokenFields && s.Input == 12 && s.Output == 3 && s.CacheRead == 5 && s.CacheWrite == 2, "usage: %+v", s)
 	if got := w.Counts[w.TodayIndex-6 : w.TodayIndex+1]; !reflect.DeepEqual(got, []int{1, 0, 0, 0, 0, 2, 1}) {
 		t.Fatalf("weekly turns: %v", got)
 	}
@@ -69,9 +65,7 @@ func TestDashboardTokenFieldCoverage(t *testing.T) {
 			root := t.TempDir()
 			activityFixture(t, root, "p", "s", "", dashboardAssistant("a", now, "m", tc.first), dashboardAssistant("b", now, "m", tc.second))
 			w, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
-			if err != nil || w.Stats == nil || w.Stats.TokenKnown != tc.known || w.Stats.Input != tc.input {
-				t.Fatalf("%v %+v", err, w.Stats)
-			}
+			require.Thatf(t, err == nil && w.Stats != nil && w.Stats.TokenKnown == tc.known && w.Stats.Input == tc.input, "%v %+v", err, w.Stats)
 		})
 	}
 }
@@ -86,9 +80,7 @@ func TestDashboardActivityContributorsMatchVisibleWeeks(t *testing.T) {
 		activityFixture(t, root, x.id, x.id, "", activityEntry(x.id, date.Format(time.RFC3339), "user", "q"), activityEntry(x.id+"2", date.Add(time.Second).Format(time.RFC3339), "user", "q"))
 	}
 	w, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for weeks, num := range map[int]int{1: 1, 4: 2, 16: 2, 23: 3, 26: 3} {
 		if got := w.Stats.TotalsForWeeks(weeks); got == nil || *got != (ActivityTotals{Sessions: num, Projects: num}) {
 			t.Fatalf("%d weeks: %+v", weeks, got)
@@ -119,9 +111,7 @@ func TestDashboardTokensUseLastSevenLocalDays(t *testing.T) {
 	for i, want := range []int64{2, 1, 0} {
 		day := []int{0, 1, 7}[i]
 		w, next, err := cache.Refresh(ctx, root, now.AddDate(0, 0, day))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		s := w.Stats
 		if s.UsageRecorded != (want > 0) || s.Input != want || s.Output != 2*want || s.CacheRead != 3*want || s.CacheWrite != 4*want {
 			t.Fatalf("token totals on day +%d: %+v", day, s)
@@ -136,16 +126,12 @@ func TestDashboardTokensUseLastSevenLocalDays(t *testing.T) {
 func TestDashboardUsageDegradationAndDSTFold(t *testing.T) {
 	root := t.TempDir()
 	zone, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	now := time.Date(2026, 11, 1, 6, 40, 0, 0, time.UTC).In(zone)
 	activityFixture(t, root, "p", "session", "", activityEntry("u1", "2026-11-01T01:25:00-04:00", "user", "one"), activityEntry("u2", "2026-11-01T01:10:00-05:00", "user", "two"), dashboardAssistant("bad", now, "m", `{"input":"missing"}`), dashboardAssistant("null", now, "m", `null`))
 	w, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
 	if err != nil || w.Stats == nil || w.Stats.UsageRecorded || w.Counts[w.TodayIndex] != 2 || w.Stats.TodayTurns != 2 || !reflect.DeepEqual(w.Stats.Models, []ActivityCount{{"m", 2}}) {
 		t.Fatalf("fold / malformed usage: %+v, %v", w.Stats, err)
 	}
-	if NewActivityWindow(now).Stats != nil {
-		t.Fatal("placeholder should not impersonate a scanned snapshot")
-	}
+	require.That(t, NewActivityWindow(now).Stats == nil, "placeholder should not impersonate a scanned snapshot")
 }

@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // The fixture's child inherits stdout and a file lock. EOF would hang after
@@ -21,21 +23,15 @@ func TestLeaderExitReleasesDescendant(t *testing.T) {
 	// Adopt and reap precisely our fixture grandchild, even in containers whose
 	// PID 1 doesn't reap orphans. Don't change another test process's settings.
 	var prev int32
-	if err := unix.Prctl(unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&prev)), 0, 0, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, unix.Prctl(unix.PR_GET_CHILD_SUBREAPER, uintptr(unsafe.Pointer(&prev)), 0, 0, 0))
+	require.NoError(t, unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0))
 	t.Cleanup(func() {
 		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, uintptr(prev), 0, 0, 0); err != nil {
 			t.Error(err)
 		}
 	})
 	lock, err := os.Create(filepath.Join(p.cfg.Home, "lease"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer lock.Close()
 	p.cfg.Bin = filepath.Join(p.cfg.Dir, "fake")
 	if err = os.WriteFile(p.cfg.Bin, []byte(`#!/usr/bin/python3
@@ -76,9 +72,7 @@ for line in sys.stdin:
 		t.Fatal("child must hold lease before leader exit", err)
 	}
 	w, e := p.c.Call(t.Context(), "exit", nil, nil)
-	if !w || !errors.Is(e, ErrUnknown) {
-		t.Fatal(w, e)
-	}
+	require.That(t, w && errors.Is(e, ErrUnknown), w, e)
 	if err = p.c.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -88,9 +82,7 @@ for line in sys.stdin:
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
-			t.Fatal("group member retained lease", err)
-		}
+		require.That(t, errors.Is(err, syscall.EWOULDBLOCK) && !time.Now().After(deadline), "group member retained lease", err)
 		time.Sleep(time.Millisecond)
 	}
 }

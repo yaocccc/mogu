@@ -3,6 +3,8 @@ package session
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestPartialWriteArguments(t *testing.T) {
@@ -19,9 +21,7 @@ func TestPartialWriteArguments(t *testing.T) {
 	}
 	for _, tc := range cases {
 		var args map[string]string
-		if err := json.Unmarshal(partialWriteArguments(tc.data), &args); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(partialWriteArguments(tc.data), &args))
 		if args["content"] != tc.want {
 			t.Errorf("%s: got %q want %q", tc.data, args["content"], tc.want)
 		}
@@ -38,17 +38,11 @@ func TestStreamingWriteArgumentsAndFinalAuthority(t *testing.T) {
 	}
 	check := func(want string) {
 		t.Helper()
-		if len(s.Items) != 1 {
-			t.Fatalf("items: %+v", s.Items)
-		}
+		require.Thatf(t, len(s.Items) == 1, "items: %+v", s.Items)
 		item := s.Items[0]
 		var args map[string]string
-		if err := json.Unmarshal(item.Arguments, &args); err != nil {
-			t.Fatal(err)
-		}
-		if item.ID != "tool:w" || item.ToolName != "write" || item.HasResult || args["content"] != want {
-			t.Fatalf("item %+v args %+v", item, args)
-		}
+		require.NoError(t, json.Unmarshal(item.Arguments, &args))
+		require.Thatf(t, item.ID == "tool:w" && item.ToolName == "write" && !item.HasResult && args["content"] == want, "item %+v args %+v", item, args)
 	}
 	delta(`{"path":"a.txt","content":"first\n中`)
 	check("first\n中")

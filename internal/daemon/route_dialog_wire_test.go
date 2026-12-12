@@ -13,6 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // The independent responder observes every attempted answer, including
@@ -67,13 +68,9 @@ func newDialogBackend(id string) *dialogBackend {
 func dialogFixture(t *testing.T, cwd string, instances ...driver.Instance) fixture {
 	t.Helper()
 	reg, err := driver.NewRegistry(instances...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
 	return fixture{s: s, url: "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath}
@@ -116,9 +113,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	}
 	emit := func(kind driver.EventKind, d driver.Dialog) {
 		t.Helper()
-		if err := fb.Emit(writer.Binding, driver.Event{Kind: kind, TurnID: turn, ItemID: "item-7", Dialog: &d}); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: kind, TurnID: turn, ItemID: "item-7", Dialog: &d}))
 	}
 	dialog := func(w *wire) proto.Dialog {
 		t.Helper()
@@ -131,9 +126,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 		t.Helper()
 		select {
 		case ans := <-fb.answers:
-			if ans.ID != id || ans.Source != writer.Source() || ans.TurnID != turn || ans.ItemID != "item-7" {
-				t.Fatal(ans)
-			}
+			require.That(t, ans.ID == id && ans.Source == writer.Source() && ans.TurnID == turn && ans.ItemID == "item-7", ans)
 			return ans
 		case <-time.After(2 * time.Second):
 			t.Fatal("no native answer", id)
@@ -146,15 +139,11 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	d := mk("native-1")
 	emit(driver.ApprovalRequested, d)
 	x, y := dialog(a), dialog(b)
-	if x.ID != y.ID || x.ID == d.ID || x.Message != d.Message || x.BindingEpoch != writer.Source().Epoch || len(x.Raw) != 0 {
-		t.Fatal(x, y)
-	}
+	require.That(t, x.ID == y.ID && x.ID != d.ID && x.Message == d.Message && x.BindingEpoch == writer.Source().Epoch && len(x.Raw) == 0, x, y)
 	p := params(x)
 	none(reader)
 	for _, e := range reader.events {
-		if strings.Contains(string(e.Data), d.Message) {
-			t.Fatal("action leaked to history-only reader")
-		}
+		require.That(t, !strings.Contains(string(e.Data), d.Message), "action leaked to history-only reader")
 	}
 	reader.fails(proto.CodeUnavailable, "session.dialog", p)
 	f.connect(t).fails(proto.CodeUnavailable, "session.dialog", p)
@@ -171,14 +160,10 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	b.fails(proto.CodeBadRequest, "session.dialog", invalid)
 	ai, bi := a.send("session.dialog", p), b.send("session.dialog", p)
 	ans := take(d.ID)
-	if ans.Value == nil || *ans.Value != x.Options[0] || ans.Cancelled || ans.Confirmed != nil {
-		t.Fatal(ans)
-	}
+	require.That(t, ans.Value != nil && *ans.Value == x.Options[0] && !ans.Cancelled && ans.Confirmed == nil, ans)
 	fb.results <- nil
 	ea, eb := a.wait(ai, nil), b.wait(bi, nil)
-	if (ea == nil) == (eb == nil) || ea != nil && ea.Code != proto.CodeNotFound || eb != nil && eb.Code != proto.CodeNotFound {
-		t.Fatal(ea, eb)
-	}
+	require.That(t, (ea == nil) != (eb == nil) && (ea == nil || ea.Code == proto.CodeNotFound) && (eb == nil || eb.Code == proto.CodeNotFound), ea, eb)
 	none(b)
 	close(release)
 	var op proto.OperationStatus
@@ -196,9 +181,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	b.c.CloseNow()
 	b = join(true)
 	y = dialog(b)
-	if y.ID != x.ID {
-		t.Fatal(y, x)
-	}
+	require.That(t, y.ID == x.ID, y, x)
 	emit(driver.ApprovalEnded, d)
 	none(b)
 	yes := true
@@ -212,9 +195,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	fb.results <- nil
 	a.call("session.dialog", proto.DialogResponse{Session: h, Dialog: x.ID, BindingEpoch: &x.BindingEpoch, Confirmed: &no}, nil)
 	ans = take(d.ID)
-	if ans.Confirmed == nil || *ans.Confirmed || ans.Cancelled {
-		t.Fatal("explicit denial changed", ans)
-	}
+	require.That(t, ans.Confirmed != nil && !*ans.Confirmed && !ans.Cancelled, "explicit denial changed", ans)
 	// A control sequence could conceal the scope. Refuse the whole request
 	// instead of removing it from the label and showing an inaccurate prompt.
 	d.ID = "unsafe-label"
@@ -234,9 +215,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	a.fails(proto.CodeUnavailable, "session.dialog", params(x))
 	take(d.ID)
 	y = dialog(b)
-	if y.ID == x.ID {
-		t.Fatal("retry reused public token")
-	}
+	require.That(t, y.ID != x.ID, "retry reused public token")
 	a.fails(proto.CodeNotFound, "session.dialog", params(x))
 	fb.results <- errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)
 	b.fails(proto.CodeUnknown, "session.dialog", params(y))
@@ -264,15 +243,11 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	fb.results <- nil
 	emit(driver.ApprovalRequested, d)
 	ans = take(d.ID)
-	if !ans.Cancelled || ans.Value != nil || ans.Confirmed != nil {
-		t.Fatal(ans)
-	}
+	require.That(t, ans.Cancelled && ans.Value == nil && ans.Confirmed == nil, ans)
 	none(b)
 	// Resume the same native resource under a later epoch. Reusing the same
 	// native token on the new binding must not make the earlier wire id valid.
-	if err := fb.Emit(writer.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
 	a.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		for _, p := range s.Meta.PendingOperations {
 			if p.OperationID == op.OperationID && p.State == "accepted" {
@@ -292,9 +267,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	d = mk("native-1")
 	emit(driver.ApprovalRequested, d)
 	z := dialog(a)
-	if z.BindingEpoch == *p.BindingEpoch || z.ID == p.Dialog {
-		t.Fatal(z, p)
-	}
+	require.That(t, z.BindingEpoch != *p.BindingEpoch && z.ID != p.Dialog, z, p)
 	a.fails(proto.CodeNotFound, "session.dialog", p)
 	old := params(z)
 	old.BindingEpoch = p.BindingEpoch
@@ -303,9 +276,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	fb.results <- nil
 	a.call("session.dialog", cancel, nil)
 	ans = take(d.ID)
-	if !ans.Cancelled {
-		t.Fatal(ans)
-	}
+	require.That(t, ans.Cancelled, ans)
 	select {
 	case extra := <-fb.answers:
 		t.Fatal("extra native reply", extra)
@@ -316,17 +287,13 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	for _, ev := range a.events {
 		if ev.Event == proto.EventSessionPatch {
 			var patch proto.Patch
-			if err := json.Unmarshal(ev.Data, &patch); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(ev.Data, &patch))
 			if patch.Meta != nil && len(patch.Meta.Dialogs) > 0 && patch.Meta.Dialogs[0].ID == z.ID {
 				found = true
 			}
 		}
 	}
-	if !found {
-		t.Fatal("no dialog patch")
-	}
+	require.That(t, found, "no dialog patch")
 }
 
 // The destination can ask before its acceptance has switched the logical
@@ -358,12 +325,8 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	if err := sender.wait(submit("a", "task", meta.SelectionVersion), &op); err != nil || op.State != "accepted" {
 		t.Fatal(op, err)
 	}
-	if err := src.AppendAssistant(sw.Source().Key, op.NativeReceipt, "answer", "result"); err != nil {
-		t.Fatal(err)
-	}
-	if err := src.Emit(sw.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, src.AppendAssistant(sw.Source().Key, op.NativeReceipt, "answer", "result"))
+	require.NoError(t, src.Emit(sw.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 	waitFor(t, 2*time.Second, "confirmed source", func() bool {
 		sender.call("operations.get", map[string]string{"operationId": "a"}, &op)
 		return op.State == "completed"
@@ -380,14 +343,10 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	}
 	dw := <-dst.opened
 	d := driver.Dialog{ID: "42/occurrence-1", Method: "input", Title: "Tool input", Message: "Which fixture file?"}
-	if err := dst.Emit(dw.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn-1", ItemID: "input-1", Dialog: &d}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, dst.Emit(dw.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn-1", ItemID: "input-1", Dialog: &d}))
 	s := answerer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 	q := s.Meta.Dialogs[0]
-	if q.BindingEpoch != dw.Source().Epoch || q.BindingEpoch == sw.Source().Epoch || q.Message != d.Message {
-		t.Fatal(q)
-	}
+	require.That(t, q.BindingEpoch == dw.Source().Epoch && q.BindingEpoch != sw.Source().Epoch && q.Message == d.Message, q)
 	choice := "fixture.txt"
 	v := proto.DialogResponse{Session: h, Dialog: q.ID, BindingEpoch: &meta.BindingEpoch, Value: &choice}
 	answerer.fails(proto.CodeUnavailable, "session.dialog", v)
@@ -395,9 +354,7 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	dst.results <- nil
 	answerer.call("session.dialog", v, nil)
 	got := <-dst.answers
-	if got.Source != dw.Source() || got.ID != d.ID || got.Value == nil || *got.Value != choice {
-		t.Fatal(got)
-	}
+	require.That(t, got.Source == dw.Source() && got.ID == d.ID && got.Value != nil && *got.Value == choice, got)
 	select {
 	case extra := <-src.answers:
 		t.Fatal("source got target answer", extra)

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Plain ws:// to a private IPv4 literal is allowed without any list; the
@@ -66,9 +68,7 @@ func TestPrivateAddressPinsPeer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	t.Cleanup(srv.Close)
 	_, peer, err := checkedAddress("ws://10.0.0.5:8888/ws")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	hc := pairHTTPClient(peer)
 	if tr, ok := hc.Transport.(*http.Transport); !ok || tr.Proxy != nil || hc.CheckRedirect == nil {
 		t.Fatal("proxy or redirects enabled")
@@ -81,9 +81,7 @@ func TestPrivateAddressPinsPeer(t *testing.T) {
 		t.Fatalf("connected elsewhere: %v hits=%d", err, hits.Load())
 	}
 	ok := requireExact("10.0.0.5:8888")
-	if ok("tcp", "10.0.0.5:8888", nil) != nil || ok("tcp", "[::ffff:10.0.0.5]:8888", nil) != nil {
-		t.Fatal("expected peer refused")
-	}
+	require.That(t, ok("tcp", "10.0.0.5:8888", nil) == nil && ok("tcp", "[::ffff:10.0.0.5]:8888", nil) == nil, "expected peer refused")
 	for _, p := range []string{"10.0.0.5:8889", "10.0.0.6:8888", "127.0.0.1:8888", "[fd00::1]:8888", "bad"} {
 		if ok("tcp", p, nil) == nil {
 			t.Errorf("%s accepted", p)
@@ -100,8 +98,6 @@ func TestDialUnauthorized(t *testing.T) {
 		}))
 		c, err := Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", dialTestCredential)
 		srv.Close()
-		if c != nil || err == nil || errors.Is(err, ErrUnauthorized) != want || strings.Contains(err.Error(), "SECRET") {
-			t.Fatalf("%d: %v", status, err)
-		}
+		require.Thatf(t, c == nil && err != nil && errors.Is(err, ErrUnauthorized) == want && !strings.Contains(err.Error(), "SECRET"), "%d: %v", status, err)
 	}
 }

@@ -17,21 +17,18 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 	for _, mode := range []string{"rejected", "handled"} {
 		t.Run(mode, func(t *testing.T) {
 			root, err := os.MkdirTemp("/tmp", "mogu-e2e.")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			t.Cleanup(func() { os.RemoveAll(root) })
 			must := func(err error) {
 				t.Helper()
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 			}
 			home, agent, cx, state := root+"/home", root+"/pi", root+"/cx", root+"/state"
 			for _, path := range []string{home, agent, cx} {
@@ -92,13 +89,9 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			if mode == "rejected" {
 				want = "failed"
 			}
-			if op.State != want {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == want, op)
 			send("real", pr, "fresh input")
-			if op.State != "accepted" {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == "accepted", op)
 			poll("real")
 			send("real", pr, "fresh input")
 			idx, e := catalog.Open(state)
@@ -106,9 +99,7 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			defer idx.Close()
 			ts, e := idx.Transfers(t.Context(), opened.Session.LogicalID)
 			must(e)
-			if len(ts) != 2 || ts[0].Target == ts[1].Target || ts[1].State != "verified" {
-				t.Fatal("candidate not retired")
-			}
+			require.That(t, len(ts) == 2 && ts[0].Target != ts[1].Target && ts[1].State == "verified", "candidate not retired")
 			files, e := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.jsonl"))
 			must(e)
 			prompts := 0
@@ -134,19 +125,13 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			}
 			neg, e := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.negative"))
 			must(e)
-			if prompts != 1 || len(neg) != 1 {
-				t.Fatal("duplicate or missing prompt", prompts, len(neg))
-			}
+			require.That(t, prompts == 1 && len(neg) == 1, "duplicate or missing prompt", prompts, len(neg))
 			b, e := os.ReadFile(neg[0])
 			must(e)
-			if bytes.Count(b, []byte("\n")) != 1 {
-				t.Fatal("resent negative input")
-			}
+			require.That(t, bytes.Count(b, []byte("\n")) == 1, "resent negative input")
 			logs, e := filepath.Glob(filepath.Join(state, "sessions", "index.sqlite*"))
 			must(e)
-			if len(logs) == 0 {
-				t.Fatal("missing index")
-			}
+			require.That(t, len(logs) != 0, "missing index")
 			logs = append(logs, neg[0], filepath.Join(cx, "fixture-counts.jsonl"))
 			for _, path := range logs {
 				raw, e := os.ReadFile(path)

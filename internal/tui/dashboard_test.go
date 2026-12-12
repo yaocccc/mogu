@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -71,9 +72,7 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
 	var g proto.FSGitParams
 	expect(t, d, proto.MethodFSGit, &g)
-	if !g.WithLines || g.Cwd != "/project" {
-		t.Fatalf("worktree request %+v", g)
-	}
+	require.Thatf(t, g.WithLines && g.Cwd == "/project", "worktree request %+v", g)
 	mustContain(t, m, "A quiet place to work.", "Thursday, April 30", "TODAY", "Turns", "main · 1 changed file", "+12", "fixture-model", "12 sessions · 3 active")
 	// Switching the language re-renders the same data in Chinese at once.
 	m.setLanguage(i18n.Chinese)
@@ -91,9 +90,7 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	drain(t, m, event(m, proto.EventDashboardChanged, next))
 	mustContain(t, m, "42")
 	drain(t, m, event(m, proto.EventDashboardChanged, dashboardFixture(1)))
-	if m.dash.data.Revision != 2 {
-		t.Fatal("older revision replaced newer data")
-	}
+	require.That(t, m.dash.data.Revision == 2, "older revision replaced newer data")
 	// Leaving for a conversation unsubscribes; a late event is dropped.
 	focusLive(t, m, d, "a")
 	mustNotContain(t, m, "TODAY")
@@ -101,9 +98,7 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
 	late := dashboardFixture(9)
 	drain(t, m, event(m, proto.EventDashboardChanged, late))
-	if m.dash.data.Revision != 2 {
-		t.Fatal("event after unsubscribe was applied")
-	}
+	require.That(t, m.dash.data.Revision == 2, "event after unsubscribe was applied")
 	syncDashboard(t, m)
 	noRequest(t, d)
 	// A new draft shows it again: one subscribe, the cached data at once.
@@ -120,9 +115,7 @@ func TestDashboardToggleKeepsOneRequestInFlight(t *testing.T) {
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
 	sub := m.ensureDashboard() // subscribe requested, response not yet in
-	if sub == nil || !m.dash.inflight {
-		t.Fatal("no subscribe")
-	}
+	require.That(t, sub != nil && m.dash.inflight, "no subscribe")
 	focusLive(t, m, d, "a")
 	if cmd := m.ensureDashboard(); cmd != nil {
 		t.Fatal("second dashboard request while one is in flight")
@@ -233,14 +226,10 @@ func TestDashboardDisconnectedIsNotLoading(t *testing.T) {
 	mustContain(t, m, "Loading history…")
 	m.retry = time.Hour
 	m.update(wireMsg{gen: m.generation, closed: true})
-	if m.conn != nil {
-		t.Fatal("still connected")
-	}
+	require.That(t, m.conn == nil, "still connected")
 	mustContain(t, m, "Daemon disconnected")
 	mustNotContain(t, m, "Loading history")
-	if m.dashboardPulsing() {
-		t.Fatal("disconnected dashboard pulses")
-	}
+	require.That(t, !m.dashboardPulsing(), "disconnected dashboard pulses")
 }
 
 func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
@@ -252,15 +241,11 @@ func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(rev) })
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
-	if m.dash.data.Revision != 5 {
-		t.Fatal("no data")
-	}
+	require.That(t, m.dash.data.Revision == 5, "no data")
 	reconnect := func(edit func(*retryMsg)) {
 		m.retry = time.Millisecond
 		retry := m.update(wireMsg{gen: m.generation, closed: true})
-		if m.dash.data == nil {
-			t.Fatal("disconnect dropped the cached dashboard")
-		}
+		require.That(t, m.dash.data != nil, "disconnect dropped the cached dashboard")
 		mustContain(t, m, "TODAY") // still shown, from the cache
 		msg := retry().(retryMsg)
 		if edit != nil {
@@ -273,20 +258,14 @@ func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 	reconnect(nil)
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
-	if m.dash.data.Revision != 6 {
-		t.Fatal("resubscribe did not refresh")
-	}
+	require.That(t, m.dash.data.Revision == 6, "resubscribe did not refresh")
 	// Another daemon (restart): revisions start over, old data goes.
 	rev = 1
 	reconnect(func(v *retryMsg) { v.info.StartedAt = 2 })
-	if m.dash.data != nil {
-		t.Fatal("another daemon's dashboard kept")
-	}
+	require.That(t, m.dash.data == nil, "another daemon's dashboard kept")
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
-	if m.dash.data == nil || m.dash.data.Revision != 1 {
-		t.Fatal("new daemon's revision 1 rejected")
-	}
+	require.That(t, m.dash.data != nil && m.dash.data.Revision == 1, "new daemon's revision 1 rejected")
 }
 
 func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
@@ -311,9 +290,7 @@ func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
 	drain(t, m, cmd)
 	var g proto.FSGitParams
 	expect(t, d, proto.MethodFSGit, &g)
-	if g.Cwd != "/other" {
-		t.Fatal(g)
-	}
+	require.That(t, g.Cwd == "/other", g)
 	mustContain(t, m, "other-branch · 1 changed file")
 	// After the throttle it refreshes.
 	m.dash.gitChecked = time.Now().Add(-worktreeEvery)
@@ -332,23 +309,17 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	mustContain(t, m, "TODAY")
 	// Scrolling moves the dashboard, never a transcript.
 	screen(m)
-	if m.dash.doc.LineCount() <= m.lay.bodyHeight {
-		t.Fatal("fixture fits; cannot test scrolling")
-	}
+	require.That(t, m.dash.doc.LineCount() > m.lay.bodyHeight, "fixture fits; cannot test scrolling")
 	m.wheel(tea.Mouse{X: m.lay.mainX + 5, Y: 2, Button: tea.MouseWheelDown})
 	screen(m)
-	if tb.dashOffset == 0 {
-		t.Fatal("wheel did not scroll the dashboard")
-	}
+	require.That(t, tb.dashOffset != 0, "wheel did not scroll the dashboard")
 	press(t, m, key(tea.KeyEnd, tea.ModCtrl))
 	screen(m)
 	if tb.dashOffset != m.dash.doc.LineCount()-m.lay.bodyHeight {
 		t.Fatalf("bottom: %d", tb.dashOffset)
 	}
 	press(t, m, key(tea.KeyHome, tea.ModCtrl))
-	if tb.dashOffset != 0 || m.lay.latest.w != 0 {
-		t.Fatal("top or latest button")
-	}
+	require.That(t, tb.dashOffset == 0 && m.lay.latest.w == 0, "top or latest button")
 	// A pending echo (just sent) replaces it, like pi-goui.
 	tb.echo = &echo{text: "hello"}
 	tb.dirty = true
@@ -376,9 +347,7 @@ func testDashboardHeatmapHover(t *testing.T, right bool) {
 			}
 		}
 	}
-	if hx < 0 {
-		t.Fatal("today's tile not found")
-	}
+	require.That(t, hx >= 0, "today's tile not found")
 	sx := hx + m.lay.mainX
 	m.update(tea.MouseMotionMsg{X: sx, Y: hy})
 	// The daemon's calendar day, not the client's.
@@ -410,9 +379,7 @@ func enterDashboardPage(t *testing.T, m *Model) *popup {
 	drain(t, m, m.openSettings("dashboard"))
 	p := m.top()
 	press(t, m, key(tea.KeyEnter))
-	if m.top() != p || p.tag != "setting" {
-		t.Fatal("Dashboard opened outside settings")
-	}
+	require.That(t, m.top() == p && p.tag == "setting", "Dashboard opened outside settings")
 	return p
 }
 
@@ -421,14 +388,10 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	dir := os.Getenv(proto.EnvStateDir)
 	path := filepath.Join(dir, "tui.json")
-	if err := os.WriteFile(path, []byte(`{"theme":"gradient-classic","sidebarPosition":"right","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","sidebarPosition":"right","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600))
 	syncDashboard(t, m)
 	p := enterDashboardPage(t, m)
-	if p == nil || p.tag != "setting" || len(p.options) != 12 || p.options[0].label != "[显示] 活动" {
-		t.Fatalf("settings %+v", p)
-	}
+	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 12 && p.options[0].label == "[显示] 活动", "settings %+v", p)
 	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
 	press(t, m, key(' '))
 	if p.options[0].label != "[隐藏] 活动" || m.top() != p {
@@ -451,14 +414,10 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	p.selectValue(dashboardWelcomeID)
 	press(t, m, key(tea.KeyEnter))
 	ed := m.top()
-	if ed == nil || ed.kind != kindEditor || ed.edit.Value() != render.DefaultDashboardWelcomeZh {
-		t.Fatalf("welcome editor %+v", ed)
-	}
+	require.Thatf(t, ed != nil && ed.kind == kindEditor && ed.edit.Value() == render.DefaultDashboardWelcomeZh, "welcome editor %+v", ed)
 	ed.edit.SetValue("  \n ")
 	press(t, m, key('s', tea.ModCtrl))
-	if m.top() != p {
-		t.Fatal("settings list not restored under the editor")
-	}
+	require.That(t, m.top() == p, "settings list not restored under the editor")
 	if _, w := config.DashboardPrefs(); w != nil || m.opts.DashboardWelcome != nil || draft.welcome == nil || *draft.welcome != "" {
 		t.Fatal("welcome edit did not stay in draft")
 	}
@@ -501,57 +460,37 @@ func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
 	syncDashboard(t, m)
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
 	original := []byte(`{"custom":1}`)
-	if err := os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, original, 0600))
 	p := enterDashboardPage(t, m)
 	rows, g := m.renderPopup(p, 100, 30)
-	if g.optionRight == 0 || !strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "布局预览") {
-		t.Fatal("missing preview")
-	}
+	require.That(t, g.optionRight != 0 && strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "布局预览"), "missing preview")
 	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY))
-	if p.stash.(*dashboardPage).layout[0].Hidden {
-		t.Fatal("clicking preview toggled widget")
-	}
+	require.That(t, !p.stash.(*dashboardPage).layout[0].Hidden, "clicking preview toggled widget")
 	drain(t, m, m.popupClick(p, g, 3, g.optionY))
-	if !p.stash.(*dashboardPage).layout[0].Hidden {
-		t.Fatal("clicking row did not toggle")
-	}
+	require.That(t, p.stash.(*dashboardPage).layout[0].Hidden, "clicking row did not toggle")
 	rows, _ = m.renderPopup(p, 100, 30)
 	preview := strings.SplitN(ansi.Strip(rows[g.optionY+1]), " │ ", 2)
-	if len(preview) != 2 || !strings.Contains(preview[1], "今日") || strings.Contains(preview[1], "活动") {
-		t.Fatalf("preview not updated: %q", preview)
-	}
+	require.Thatf(t, len(preview) == 2 && strings.Contains(preview[1], "今日") && !strings.Contains(preview[1], "活动"), "preview not updated: %q", preview)
 	p.selectValue(dashboardWelcomeID)
 	press(t, m, key(tea.KeyEnter))
 	m.top().edit.SetValue("discard")
 	press(t, m, key(tea.KeyEscape))
-	if m.top() != p || p.stash.(*dashboardPage).welcome != nil {
-		t.Fatal("welcome cancel lost draft")
-	}
+	require.That(t, m.top() == p && p.stash.(*dashboardPage).welcome == nil, "welcome cancel lost draft")
 	press(t, m, key(tea.KeyEscape))
 	data, _ := os.ReadFile(path)
-	if string(data) != string(original) || m.opts.Dashboard.Normalized()[0].Hidden || m.top() != p {
-		t.Fatal("cancel changed preferences")
-	}
+	require.That(t, string(data) == string(original) && !m.opts.Dashboard.Normalized()[0].Hidden && m.top() == p, "cancel changed preferences")
 	press(t, m, key(tea.KeyEnter), key(' '))
-	if err := os.WriteFile(path, []byte("broken"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("broken"), 0600))
 	press(t, m, key('s', tea.ModCtrl))
 	data, _ = os.ReadFile(path)
 	if string(data) != "broken" || m.top() != p || !p.stash.(*dashboardPage).layout[0].Hidden || m.opts.Dashboard.Normalized()[0].Hidden {
 		t.Fatal("failed save applied or dropped draft")
 	}
-	if err := os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, original, 0600))
 	press(t, m, key('s', tea.ModCtrl))
 	layout, w := config.DashboardPrefs()
 	data, _ = os.ReadFile(path)
-	if !layout[0].Hidden || w != nil || !strings.Contains(string(data), `"custom": 1`) {
-		t.Fatal("retry did not preserve default welcome and unrelated prefs")
-	}
+	require.That(t, layout[0].Hidden && w == nil && strings.Contains(string(data), `"custom": 1`), "retry did not preserve default welcome and unrelated prefs")
 }
 
 func TestDashboardLayoutNeverOverflows(t *testing.T) {
@@ -570,13 +509,9 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 				for x := 0; x < s[0]; x += 2 {
 					m.update(tea.MouseMotionMsg{X: x, Y: y})
 					rows := strings.Split(screen(m), "\n")
-					if len(rows) != s[1] {
-						t.Fatalf("%v rows", s)
-					}
+					require.Thatf(t, len(rows) == s[1], "%v rows", s)
 					for _, r := range rows {
-						if ansi.StringWidth(r) > s[0] {
-							t.Fatalf("%v hover at %d,%d: %q", s, x, y, r)
-						}
+						require.Thatf(t, ansi.StringWidth(r) <= s[0], "%v hover at %d,%d: %q", s, x, y, r)
 					}
 				}
 			}

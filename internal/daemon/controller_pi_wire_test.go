@@ -14,6 +14,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -24,19 +25,13 @@ func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	e.stop()
 	root := filepath.Join(e.root, "secondary")
 	dir := filepath.Join(root, "sessions", "proj")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(dir, 0700))
 	file := filepath.Join(dir, "existing.jsonl")
-	if err := os.WriteFile(file, []byte(fmt.Sprintf(`{"type":"session","id":"seed","version":3,"cwd":%q}
+	require.NoError(t, os.WriteFile(file, []byte(fmt.Sprintf(`{"type":"session","id":"seed","version":3,"cwd":%q}
 {"type":"message","id":"seed-u","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"seed"}]}}
-`, e.root)), 0600); err != nil {
-		t.Fatal(err)
-	}
+`, e.root)), 0600))
 	models, err := os.ReadFile(filepath.Join(e.agent, "models.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = os.WriteFile(filepath.Join(root, "models.json"), models, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -51,9 +46,7 @@ func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 			e.pi = r.RouteID
 		}
 	}
-	if e.pi == "" {
-		t.Fatal(pv)
-	}
+	require.That(t, e.pi != "", pv)
 	e.w.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
 	var logical string
 	waitFor(t, 5*time.Second, "discover secondary pi", func() bool {
@@ -89,13 +82,9 @@ func TestControllerPiSettlement(t *testing.T) {
 					continue
 				}
 				var patch proto.Patch
-				if err := json.Unmarshal(ev.Data, &patch); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, json.Unmarshal(ev.Data, &patch))
 				if patch.Session == h {
-					if err := snapshot.Apply(patch); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, snapshot.Apply(patch))
 				}
 			}
 			observer.events = nil
@@ -106,9 +95,7 @@ func TestControllerPiSettlement(t *testing.T) {
 	pid, _ := e.piCalls(t)
 	e.submit(h, e.pi, "dependent", "queued input", v, "queued")
 	gate := filepath.Join(e.root, "hold-controller-idle")
-	if err := os.WriteFile(gate, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
 	e.control(t, ref, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"visible before settlement"}}`)
 	untilPatch(func(rows []view.Item) bool {
@@ -116,15 +103,11 @@ func TestControllerPiSettlement(t *testing.T) {
 	})
 	e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final reply"}]}}`, `{"type":"agent_settled"}`)
 	waitFor(t, 2*time.Second, "idle probe while busy", func() bool { _, err := os.Stat(filepath.Join(e.root, "controller-idle-probed")); return err == nil })
-	if e.op("run").State != "accepted" || e.op("dependent").State != "queued" {
-		t.Fatal("advanced without idle")
-	}
+	require.That(t, e.op("run").State == "accepted" && e.op("dependent").State == "queued", "advanced without idle")
 	untilPatch(func(rows []view.Item) bool {
 		return slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "/controller-hold" }) && slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "final reply" }) && !slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "visible before settlement" })
 	})
-	if err := os.Remove(gate); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(gate))
 	e.await(t, "run", "completed")
 	e.await(t, "dependent", "completed")
 }
@@ -133,9 +116,7 @@ func TestControllerPiHandled(t *testing.T) {
 	before := e.w.snapshot(m.Session)
 	e.submit(m.Session, e.pi, "extension", "/fixture-handled", m.SelectionVersion, "completed")
 	after := e.w.snapshot(m.Session)
-	if len(before.Items) != len(after.Items) || after.Meta.Busy || len(after.Meta.PendingOperations) > 0 {
-		t.Fatal(after.Meta)
-	}
+	require.That(t, len(before.Items) == len(after.Items) && !after.Meta.Busy && len(after.Meta.PendingOperations) <= 0, after.Meta)
 }
 func TestRejectedControlDoesNotFailTurn(t *testing.T) {
 	for _, mode := range []string{"abort", "steer"} {
@@ -144,18 +125,14 @@ func TestRejectedControlDoesNotFailTurn(t *testing.T) {
 			e.submit(m.Session, e.pi, "original", "/controller-hold", m.SelectionVersion, "accepted")
 			pid, _ := e.piCalls(t)
 			if mode == "abort" {
-				if err := os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600))
 				if er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session}), nil); er == nil {
 					t.Fatal("abort not rejected")
 				}
 			} else {
 				var op proto.OperationStatus
 				e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", RouteID: e.pi, Intent: "steer", Text: "/reject-steer", ExpectedSelectionVersion: &m.SelectionVersion}, &op)
-				if op.State != "failed" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "failed", op)
 			}
 			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
 			e.await(t, "original", "completed")

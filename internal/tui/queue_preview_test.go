@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -28,13 +29,9 @@ func TestRoutedQueuePreview(t *testing.T) {
 	show := func() string { return strings.Join(m.extraLines(x, 80), "\n") }
 	got := show()
 	for _, want := range []string{"你 · 排队中", "第一条", "第二条 正文", "codex · m high", "编辑首条"} {
-		if !strings.Contains(ansi.Strip(got), want) {
-			t.Fatalf("missing %q in %s", want, got)
-		}
+		require.Thatf(t, strings.Contains(ansi.Strip(got), want), "missing %q in %s", want, got)
 	}
-	if strings.Contains(got, "\x1b[31m") || strings.Contains(got, id) {
-		t.Fatal("unsafe control or ID in preview", got)
-	}
+	require.That(t, !strings.Contains(got, "\x1b[31m") && !strings.Contains(got, id), "unsafe control or ID in preview", got)
 	local.State, local.Seq = "cancelled", 7
 	m.operationUpdate(x, local)
 	if got = show(); strings.Contains(got, "第一条") || !strings.Contains(got, "撤回首条") || x.editor.Value() != "第一条" {
@@ -58,24 +55,14 @@ func TestPendingActionReplacesCommands(t *testing.T) {
 			t.Fatal("obsolete command", name)
 		}
 	}
-	if m.pendingAction(x) != "" {
-		t.Fatal("offered action while idle")
-	}
+	require.That(t, m.pendingAction(x) == "", "offered action while idle")
 	x.snapshot.Meta.QueuePaused = true
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "a", State: "queued", Seq: 2}}
-	if m.pendingAction(x) != pendingResume || m.runPendingAction(x) == nil {
-		t.Fatal("missing resume action")
-	}
+	require.That(t, m.pendingAction(x) == pendingResume && m.runPendingAction(x) != nil, "missing resume action")
 	x.snapshot.Meta.PendingOperations = append(x.snapshot.Meta.PendingOperations, proto.OperationStatus{OperationID: "b", State: "unknown", Seq: 4})
-	if m.pendingAction(x) != pendingInspect || m.runPendingAction(x) == nil {
-		t.Fatal("uncertain input must be checked first")
-	}
+	require.That(t, m.pendingAction(x) == pendingInspect && m.runPendingAction(x) != nil, "uncertain input must be checked first")
 	x.latest = map[string]proto.OperationStatus{"b": {State: "acknowledged", Seq: 7}}
-	if m.pendingAction(x) != pendingResume {
-		t.Fatal("stale uncertainty")
-	}
+	require.That(t, m.pendingAction(x) == pendingResume, "stale uncertainty")
 	x.snapshot.Meta.Busy = true
-	if m.pendingAction(x) != "" {
-		t.Fatal("busy queue should not resume")
-	}
+	require.That(t, m.pendingAction(x) == "", "busy queue should not resume")
 }

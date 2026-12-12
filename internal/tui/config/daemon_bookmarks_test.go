@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func bookmarkDir(t *testing.T) string {
@@ -52,9 +53,7 @@ func TestDaemonBookmarksSaveAndDedupe(t *testing.T) {
 		t.Fatalf("missing file: %v %v", list, err)
 	}
 	path := filepath.Join(dir, "tui.json")
-	if err := os.WriteFile(path, []byte(`{"theme":"pi","linkClick":"copy"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"pi","linkClick":"copy"}`), 0600))
 	if list, err := DaemonBookmarks(); err != nil || len(list) != 0 {
 		t.Fatalf("missing key: %v %v", list, err)
 	}
@@ -71,12 +70,8 @@ func TestDaemonBookmarksSaveAndDedupe(t *testing.T) {
 		t.Fatalf("got %v %v, want %v", list, err, want)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "secret") || strings.Contains(string(data), "token") {
-		t.Fatalf("credential written: %s", data)
-	}
+	require.NoError(t, err)
+	require.Thatf(t, !strings.Contains(string(data), "secret") && !strings.Contains(string(data), "token"), "credential written: %s", data)
 	var prefs map[string]any
 	if err = json.Unmarshal(data, &prefs); err != nil || prefs["theme"] != "pi" || prefs["linkClick"] != "copy" {
 		t.Fatalf("other preferences lost: %s", data)
@@ -97,9 +92,7 @@ func TestDaemonBookmarksMalformedKept(t *testing.T) {
 		`{"daemonBookmarks":["ws://h","http://x"]}`,
 		`{"DaemonBookmarks":["ws://u:p@h"]}`,
 	} {
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 		if list, err := DaemonBookmarks(); err == nil {
 			t.Errorf("%s: read %v without error", body, list)
 		}
@@ -116,12 +109,8 @@ func TestDaemonBookmarksMalformedKept(t *testing.T) {
 func TestDaemonBookmarksKeyCase(t *testing.T) {
 	dir := bookmarkDir(t)
 	path := filepath.Join(dir, "tui.json")
-	if err := os.WriteFile(path, []byte(`{"DaemonBookmarks":["ws://a"]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := AddDaemonBookmark("ws://b"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(`{"DaemonBookmarks":["ws://a"]}`), 0600))
+	require.NoError(t, AddDaemonBookmark("ws://b"))
 	data, _ := os.ReadFile(path)
 	var prefs map[string]json.RawMessage
 	if err := json.Unmarshal(data, &prefs); err != nil || len(prefs) != 1 || string(prefs[daemonBookmarksKey]) == "" {
@@ -137,50 +126,32 @@ func TestRemoveDaemonBookmark(t *testing.T) {
 	path := filepath.Join(dir, "tui.json")
 	body := `{"theme":"pi","daemonBookmarks":["ws://a:1","ws://b:2/","ws://b:2/ws","ws://c:3"],` +
 		`"daemonAliases":{"local":"Home","ws://a:1/ws":"A","ws://b:2/ws":"B","ws://c:3/ws":"C"}}`
-	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 	// Missing: no write at all.
-	if err := RemoveDaemonBookmark("ws://zzz:9"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, RemoveDaemonBookmark("ws://zzz:9"))
 	if data, _ := os.ReadFile(path); string(data) != body {
 		t.Fatalf("missing address rewrote the file: %s", data)
 	}
 	// Removing one of two addresses of the same endpoint keeps its name.
-	if err := RemoveDaemonBookmark("WS://B:2/"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, RemoveDaemonBookmark("WS://B:2/"))
 	if a, _ := DaemonAliases(); a["ws://b:2/ws"] != "B" {
 		t.Fatalf("shared endpoint name cleared: %v", a)
 	}
 	// Removing the last address of an endpoint removes only its name.
-	if err := RemoveDaemonBookmark("ws://a:1"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, RemoveDaemonBookmark("ws://a:1"))
 	list, _ := DaemonBookmarks()
 	aliases, _ := DaemonAliases()
-	if !reflect.DeepEqual(list, []string{"ws://b:2/ws", "ws://c:3"}) {
-		t.Fatal(list)
-	}
-	if !reflect.DeepEqual(aliases, map[string]string{"local": "Home", "ws://b:2/ws": "B", "ws://c:3/ws": "C"}) {
-		t.Fatal(aliases)
-	}
+	require.That(t, reflect.DeepEqual(list, []string{"ws://b:2/ws", "ws://c:3"}), list)
+	require.That(t, reflect.DeepEqual(aliases, map[string]string{"local": "Home", "ws://b:2/ws": "B", "ws://c:3/ws": "C"}), aliases)
 	data, _ := os.ReadFile(path)
 	var prefs map[string]json.RawMessage
-	if json.Unmarshal(data, &prefs) != nil || string(prefs["theme"]) != `"pi"` {
-		t.Fatalf("other keys lost: %s", data)
-	}
+	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["theme"]) == `"pi"`, "other keys lost: %s", data)
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0600 {
 		t.Fatal(info.Mode())
 	}
 	// No alias key is created when the endpoint was not named.
-	if err := os.WriteFile(path, []byte(`{"daemonBookmarks":["ws://x"]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveDaemonBookmark("ws://x"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(`{"daemonBookmarks":["ws://x"]}`), 0600))
+	require.NoError(t, RemoveDaemonBookmark("ws://x"))
 	if data, _ := os.ReadFile(path); strings.Contains(string(data), "daemonAliases") {
 		t.Fatalf("alias key created: %s", data)
 	}
@@ -194,9 +165,7 @@ func TestRemoveDaemonBookmarkMalformedKept(t *testing.T) {
 		`{"daemonBookmarks":"ws://a"}`,
 		`{"daemonBookmarks":["ws://a"],`,
 	} {
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 		if err := RemoveDaemonBookmark("ws://a"); err == nil {
 			t.Errorf("%s: removed without error", body)
 		}

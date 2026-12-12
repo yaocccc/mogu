@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestQuestionCardHighlightsAnswerWithoutDuplication(t *testing.T) {
@@ -16,22 +17,16 @@ func TestQuestionCardHighlightsAnswerWithoutDuplication(t *testing.T) {
 	rows := testCards().QuestionRows(item, testTheme(), 120)
 	plain := ansi.Strip(strings.Join(rows, "\n"))
 	for _, want := range []string{"◦ 显示哪些信息？", "✓ 简洁", "○ 标准", "○ 详细"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("missing %q: %s", want, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, want), "missing %q: %s", want, plain)
 	}
 	for _, bad := range []string{"Parameters", "Result", "Metadata", "Questions and choices", "用户选择：", "Multi select", "Was custom", "Waiting for answer"} {
 		if strings.Contains(plain, bad) {
 			t.Fatal("redundant detail: " + bad)
 		}
 	}
-	if strings.Count(plain, "显示哪些信息？") != 1 || strings.Count(plain, "简洁") != 1 {
-		t.Fatal("question or answer duplicated")
-	}
+	require.That(t, strings.Count(plain, "显示哪些信息？") == 1 && strings.Count(plain, "简洁") == 1, "question or answer duplicated")
 	raw := strings.Join(rows, "\n")
-	if !strings.Contains(raw, paint("简洁", testTheme().Success)) {
-		t.Fatal("selected answer not highlighted")
-	}
+	require.That(t, strings.Contains(raw, paint("简洁", testTheme().Success)), "selected answer not highlighted")
 }
 
 func TestQuestionCardMultipleCustomAndCancelled(t *testing.T) {
@@ -46,41 +41,29 @@ func TestQuestionCardMultipleCustomAndCancelled(t *testing.T) {
 	item := visualItem("ask_question", args, details, "用户回答了 2 个问题")
 	plain := ansi.Strip(visualText(item, 100))
 	for _, want := range []string{"1. 选择项目 (multiple choice)", "○ A", "✓ B", "○ C", "✓ Custom: 自定义文本", "2. 下一步？", "✓ 结束"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("missing %q: %s", want, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, want), "missing %q: %s", want, plain)
 	}
-	if strings.Contains(plain, "用户回答了") {
-		t.Fatal("raw result duplicated answers")
-	}
+	require.That(t, !strings.Contains(plain, "用户回答了"), "raw result duplicated answers")
 	for _, width := range []int{1, 2, 4, 8, 20, 80} {
 		checkWidth(t, visualText(item, width), width)
 	}
 	details["cancelled"] = true
 	item = visualItem("ask_question", args, details, "用户取消了问卷。")
 	plain = ansi.Strip(visualText(item, 100))
-	if !strings.Contains(plain, "Cancelled") || strings.Contains(plain, "✓") {
-		t.Fatal("cancelled questionnaire retained selections")
-	}
+	require.That(t, strings.Contains(plain, "Cancelled") && !strings.Contains(plain, "✓"), "cancelled questionnaire retained selections")
 }
 
 func TestQuestionCardWaitingAndErrors(t *testing.T) {
 	item := visualItem("ask_question", map[string]any{"question": "Pick", "options": []string{"A", "B"}}, nil, "")
 	item.HasResult, item.Running = false, true
-	if !strings.Contains(ansi.Strip(visualText(item, 80)), "Waiting for answer") {
-		t.Fatal("missing pending state")
-	}
+	require.That(t, strings.Contains(ansi.Strip(visualText(item, 80)), "Waiting for answer"), "missing pending state")
 	item.Running, item.Error = false, true
 	item.Text = "Request failed"
 	plain := ansi.Strip(visualText(item, 80))
-	if !strings.Contains(plain, "Request failed") || strings.Contains(plain, "Waiting for answer") {
-		t.Fatal("incorrect failed state")
-	}
+	require.That(t, strings.Contains(plain, "Request failed") && !strings.Contains(plain, "Waiting for answer"), "incorrect failed state")
 	item.Error, item.HasResult = false, true
 	item.Text = "用户取消了选择。"
-	if !strings.Contains(ansi.Strip(visualText(item, 80)), "Cancelled") {
-		t.Fatal("missing legacy cancellation state")
-	}
+	require.That(t, strings.Contains(ansi.Strip(visualText(item, 80)), "Cancelled"), "missing legacy cancellation state")
 	item = visualItem("ask_question", map[string]any{"question": "unsafe\u001b[2J", "options": []string{"safe"}}, map[string]any{"answer": "\u001b]52;c;SECRET\u0007custom", "wasCustom": true}, "")
 	if strings.Contains(visualText(item, 80), "\u001b]52") || strings.Contains(visualText(item, 80), "\u001b[2J") {
 		t.Fatal("untrusted terminal escape leaked")

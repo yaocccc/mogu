@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -57,12 +58,8 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	}
 	var p proto.PromptParams
 	_ = json.Unmarshal(nextOf(t, d, proto.MethodSessionPrompt).Params, &p)
-	if p.Session != "n" || p.Text != "see [image1] and @\"/tmp/my notes.txt\"" || len(p.Images) != 1 || p.Images[0] != imgA {
-		t.Fatalf("%+v", p)
-	}
-	if tb.images != nil || tb.editor.Value() != "" {
-		t.Fatal("attachments kept after send")
-	}
+	require.Thatf(t, p.Session == "n" && p.Text == "see [image1] and @\"/tmp/my notes.txt\"" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)
+	require.That(t, tb.images == nil && tb.editor.Value() == "", "attachments kept after send")
 }
 
 func TestPastedImagesFollowMarkers(t *testing.T) {
@@ -78,16 +75,12 @@ func TestPastedImagesFollowMarkers(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var p proto.PromptParams
 	expect(t, d, proto.MethodSessionPrompt, &p)
-	if p.Behavior != proto.BehaviorSteer || p.Text != "x [image1] y [image1] [image9]" || len(p.Images) != 1 || p.Images[0] != imgB {
-		t.Fatalf("%+v", p)
-	}
+	require.Thatf(t, p.Behavior == proto.BehaviorSteer && p.Text == "x [image1] y [image1] [image9]" && len(p.Images) == 1 && p.Images[0] == imgB, "%+v", p)
 	// Follow-up carries images too.
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
 	press(t, m, pasteKey(m), key(tea.KeyEnter, tea.ModAlt))
 	expect(t, d, proto.MethodSessionPrompt, &p)
-	if p.Behavior != proto.BehaviorFollowUp || p.Text != "[image1]" || len(p.Images) != 1 || p.Images[0] != imgA {
-		t.Fatalf("%+v", p)
-	}
+	require.Thatf(t, p.Behavior == proto.BehaviorFollowUp && p.Text == "[image1]" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)
 	// Without a marker nothing is attached.
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
 	press(t, m, pasteKey(m))
@@ -95,9 +88,7 @@ func TestPastedImagesFollowMarkers(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	p = proto.PromptParams{}
 	expect(t, d, proto.MethodSessionPrompt, &p)
-	if len(p.Images) != 0 || p.Text != "plain" {
-		t.Fatalf("%+v", p)
-	}
+	require.Thatf(t, len(p.Images) == 0 && p.Text == "plain", "%+v", p)
 }
 
 func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
@@ -125,9 +116,7 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	cmd() // peer received it, but the client hasn't processed its reply
 	expect(t, d, proto.MethodSessionPrompt, nil)
 	m.disconnected()
-	if tb.editor.Value() != "" || len(tb.images) != 0 {
-		t.Fatal("unacknowledged prompt in editor")
-	}
+	require.That(t, tb.editor.Value() == "" && len(tb.images) == 0, "unacknowledged prompt in editor")
 	tb.editor.SetValue("/recover-input")
 	drain(t, m, m.send(false))
 	if tb.editor.Value() != "[image1] only" || len(tb.images) != 1 || tb.images[0] != imgB {
@@ -193,17 +182,13 @@ func TestTerminalClipboardFallbackTargetsAskingTab(t *testing.T) {
 	m.readClipboard = func(context.Context) (ClipboardContent, error) { return ClipboardContent{}, ErrClipboardUnavailable }
 	typeText(t, m, "x")
 	press(t, m, pasteKey(m))
-	if m.termPaste == nil || a.pasting != 0 {
-		t.Fatal("no OSC 52 fallback, or send blocked by it")
-	}
+	require.That(t, m.termPaste != nil && a.pasting == 0, "no OSC 52 fallback, or send blocked by it")
 	b := focusLive(t, m, d, "b")
 	drain(t, m, m.update(tea.ClipboardMsg{Content: "pasted\x1b[31m", Selection: 'c'}))
 	if a.editor.Value() != "xpasted" {
 		t.Fatalf("%q", a.editor.Value())
 	}
-	if b.editor.Value() != "" {
-		t.Fatal("pasted into the wrong tab")
-	}
+	require.That(t, b.editor.Value() == "", "pasted into the wrong tab")
 	// An answer nobody waits for, or a late one, is dropped.
 	drain(t, m, m.update(tea.ClipboardMsg{Content: "stray"}))
 	press(t, m, pasteKey(m))
@@ -240,7 +225,5 @@ func TestImagesStayUnderFrameLimit(t *testing.T) {
 	tb.editor.SetValue("[image1] [image2]")
 	press(t, m, key(tea.KeyEnter))
 	noRequest(t, d)
-	if tb.editor.Value() != "[image1] [image2]" || len(tb.images) != 2 || tb.sending {
-		t.Fatal("oversized draft not kept")
-	}
+	require.That(t, tb.editor.Value() == "[image1] [image2]" && len(tb.images) == 2 && !tb.sending, "oversized draft not kept")
 }

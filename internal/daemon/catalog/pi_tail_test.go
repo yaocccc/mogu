@@ -3,6 +3,7 @@ package catalog
 import (
 	"errors"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 	"testing"
 )
 
@@ -13,9 +14,7 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 	m.Key.Kind = "pi"
 	l := observe(t, s, "p", m)
 	l, err := s.SelectRoute(ctx, l.ID, "route", "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	op := Operation{ID: "lost", LogicalID: l.ID, Kind: "submit", Route: "route", Intent: "next", Version: l.SelectionVersion}
 	if _, _, err = s.RegisterOperation(ctx, op, []byte("one")); err != nil {
 		t.Fatal(err)
@@ -30,9 +29,7 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	ack, err := s.Operation(ctx, op.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, out := range []driver.TurnOutcome{"accepted", "unexpected", "not a code"} {
 		if _, err = s.ResolveTurn(ctx, m.Key, ack, out); !errors.Is(err, ErrConflict) {
 			t.Fatal(out, err)
@@ -60,22 +57,14 @@ func TestResolvePiTail(t *testing.T) {
 			m := native("scope", "pi", "/project")
 			m.Key.Kind = "pi"
 			d, err := s.BeginCreate(ctx, Intent{OperationID: "create", Instance: "p", Namespace: m.Key.Namespace, Kind: "pi", CWD: m.CWD})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			l, err := s.CommitCreate(ctx, "create", "p", m)
-			if err != nil || d.ID != l.ID {
-				t.Fatal(err)
-			}
+			require.That(t, err == nil && d.ID == l.ID, err)
 			l, err = s.SelectRoute(ctx, l.ID, "route", "", 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			for _, id := range []string{"tail", "ack", "unknown"} {
 				_, _, err = s.RegisterOperation(ctx, Operation{ID: id, LogicalID: l.ID, Kind: "submit", Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte(id))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if _, err = s.AdvanceOperation(ctx, id, "registered", "send_attempting", "", ""); err != nil {
 					t.Fatal(err)
 				}
@@ -123,22 +112,16 @@ func TestResolvePiTail(t *testing.T) {
 				}
 			}
 			g, e := s.OpenSegment(ctx, l.ID)
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			g.Key = key
 			for i := 0; i < 2; i++ {
 				ops, e := s.SegmentTurnCandidates(ctx, g)
-				if e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, e)
 				var resolved int
 				for _, op := range ops {
 					saved, e := s.ResolveSegmentTurn(ctx, "p", g, g, op, out)
 					if !eligible {
-						if e == nil {
-							t.Fatal("unauthenticated commit", saved)
-						}
+						require.That(t, e != nil, "unauthenticated commit", saved)
 						continue
 					}
 					if e != nil || saved.Receipt != op.Receipt || op.ID == "tail" && (saved.State != terminal || saved.Reason != reason) || op.ID == "ack" && saved != op {
@@ -146,9 +129,7 @@ func TestResolvePiTail(t *testing.T) {
 					}
 					resolved++
 				}
-				if eligible && i == 0 && resolved != 2 || i == 1 && resolved != 0 {
-					t.Fatal(i, resolved)
-				}
+				require.That(t, (!eligible || i != 0 || resolved == 2) && (i != 1 || resolved == 0), i, resolved)
 			}
 			for _, id := range []string{"unknown", "ack", "tail"} {
 				o, err := s.Operation(ctx, id)
@@ -162,9 +143,7 @@ func TestResolvePiTail(t *testing.T) {
 					t.Fatal(id, n, err)
 				}
 			}
-			if !errors.Is(s.CheckTail(ctx, l.ID), ErrUnresolved) {
-				t.Fatal("unconfirmed unknown and create fence must still block")
-			}
+			require.That(t, errors.Is(s.CheckTail(ctx, l.ID), ErrUnresolved), "unconfirmed unknown and create fence must still block")
 		})
 	}
 }

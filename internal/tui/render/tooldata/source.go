@@ -36,8 +36,8 @@ func EditArguments(args map[string]any) []map[string]any {
 func ReadSource(text string, details map[string]any) (source, note string) {
 	if trunc, ok := details["truncation"].(map[string]any); ok {
 		if content, ok := trunc["content"].(string); ok {
-			if strings.HasPrefix(text, content) {
-				return content, strings.TrimSpace(strings.TrimPrefix(text, content))
+			if after, ok0 := strings.CutPrefix(text, content); ok0 {
+				return content, strings.TrimSpace(after)
 			}
 		}
 		if first, _ := trunc["firstLineExceedsLimit"].(bool); first {

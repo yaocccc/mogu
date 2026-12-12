@@ -10,14 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Host-initiated pairing (Sunshine/Moonlight style, started on the host):
@@ -33,8 +32,7 @@ import (
 
 const (
 	pairWindowTTL     = 2 * time.Minute
-	pairInviteGuesses = 5 // wrong PINs, from all clients, before the window closes
-	pairInviteDigits  = 7
+	pairInviteGuesses = 5  // wrong PINs, from all clients, before the window closes
 	pairMaxUnauth     = 4  // concurrent unauthenticated /pair connections
 	pairLabelMax      = 64 // runes
 	pairFirstFrame    = 10 * time.Second
@@ -115,24 +113,7 @@ func (p *pairing) save(devices []deviceRecord) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(p.path), ".devices-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if err = f.Chmod(0600); err == nil {
-		if _, err = f.Write(append(data, '\n')); err == nil {
-			err = f.Sync()
-		}
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp, p.path)
+	return statefile.WriteOptions{Pattern: ".devices-*.tmp", ExactMode: true, Sync: true}.Write(p.path, append(data, '\n'))
 }
 
 func credentialHash(credential string) [32]byte { return sha256.Sum256([]byte(credential)) }

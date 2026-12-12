@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestUnpublishedWriterLeaseRollsBackMarker(t *testing.T) {
@@ -23,13 +24,9 @@ func TestUnpublishedWriterLeaseRollsBackMarker(t *testing.T) {
 		}
 		return injected
 	})
-	if !errors.Is(err, injected) {
-		t.Fatal(err)
-	}
+	require.That(t, errors.Is(err, injected), err)
 	l, err := s.Acquire(k)
-	if err != nil {
-		t.Fatal("stranded writer marker", err)
-	}
+	require.That(t, err == nil, "stranded writer marker", err)
 	if err = l.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -39,9 +36,7 @@ func TestIdleProofDoesNotClaimWriter(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s, k := scopeForTest(t)
 	proof, err := s.AcquireIdle(k)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer proof.Close()
 	if err = proof.Check(); err != nil {
 		t.Fatal(err)
@@ -60,9 +55,7 @@ func TestIdleProofDoesNotClaimWriter(t *testing.T) {
 	if err = os.WriteFile(proof.path, []byte{1}, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(proof.Check(), ErrOwnership) {
-		t.Fatal("replaced proof usable")
-	}
+	require.That(t, errors.Is(proof.Check(), ErrOwnership), "replaced proof usable")
 	if err = proof.Close(); err != nil {
 		t.Fatal(err)
 	}

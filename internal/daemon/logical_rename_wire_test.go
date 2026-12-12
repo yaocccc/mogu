@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendColdPiRenameWire(t *testing.T) {
@@ -21,21 +22,13 @@ func TestMultiBackendColdPiRenameWire(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	t.Setenv("MOGU_TEST_DIR", root)
 	file := filepath.Join(agent, "sessions", "proj", "original.jsonl")
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 	raw := []byte(fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"native\",\"cwd\":%q}\n", root))
 	raw = append(raw, []byte(`{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"seed"}}`+"\n")...)
-	if err := os.WriteFile(file, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(file, raw, 0600))
 	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "wire.jsonl"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "wire.jsonl"), nil, 0600))
 	cfg := daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), Pi: bin, NoPlanUsage: true}
 	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
@@ -69,29 +62,19 @@ func TestMultiBackendColdPiRenameWire(t *testing.T) {
 		}
 		var opened proto.SessionOpened
 		w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id}, &opened)
-		if opened.Session.Name != name || opened.Session.Phase != proto.PhaseCold || opened.Session.NativeID != "native" {
-			t.Fatal(opened)
-		}
+		require.That(t, opened.Session.Name == name && opened.Session.Phase == proto.PhaseCold && opened.Session.NativeID == "native", opened)
 	}
 	stop()
 	f, _ = recoveryDaemon(t, cfg)
 	w = recoveryPeer(t, f)
-	if list(id).Name != name {
-		t.Fatal("name changed on discovery")
-	}
+	require.That(t, list(id).Name == name, "name changed on discovery")
 	// No actor retains an open-file identity after restart.
 	// The replacement has the same path, CWD, native header ID and bytes.
 	// It is not the selected native resource, even before discovery runs.
 	before, err := os.ReadFile(file)
-	if err != nil || bytes.Count(before, []byte(`"type":"session_info"`)) != 1 {
-		t.Fatalf("native rename record: %q, %v", before, err)
-	}
-	if err := os.Rename(file, file+".away"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, before, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.Thatf(t, err == nil && bytes.Count(before, []byte(`"type":"session_info"`)) == 1, "native rename record: %q, %v", before, err)
+	require.NoError(t, os.Rename(file, file+".away"))
+	require.NoError(t, os.WriteFile(file, before, 0600))
 	w.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: id, Name: "wrong owner"})
 	after, err := os.ReadFile(file)
 	if err != nil || !bytes.Equal(after, before) || list(id).Name != name || starts(t, root) != 0 {

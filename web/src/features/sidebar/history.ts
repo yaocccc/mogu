@@ -11,14 +11,6 @@ import { autoName, hostPort, isLoopbackURL } from '@/lib/daemonurl'
 
 export type RowState = 'working' | 'waiting' | ''
 
-/** An entry of a row's ⋯ menu (RowMenu.vue). */
-export interface MenuEntry {
-  id: string
-  label: string
-  icon: string
-  run: () => void
-}
-
 export interface HistoryRow {
   summary: SessionSummary
   depth: number

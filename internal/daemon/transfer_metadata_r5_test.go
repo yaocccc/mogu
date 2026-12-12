@@ -17,6 +17,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Pause once after releasing the source, before a real delayed-header target.
@@ -43,9 +44,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			ctx := t.Context()
 			must := func(err error) {
 				t.Helper()
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 			}
 			dst := &r5Target{entered: make(chan struct{}), proceed: make(chan struct{})}
 			var src *pi.Driver
@@ -111,9 +110,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 				seg, err = idx.OpenSegment(ctx, meta.LogicalID)
 				must(err)
 			}
-			if seg.Tail.Cursor != history.Through || seg.SeqEnd != uint64(len(history.Records)) {
-				t.Fatal("missing source checkpoint", seg)
-			}
+			require.That(t, seg.Tail.Cursor == history.Through && seg.SeqEnd == uint64(len(history.Records)), "missing source checkpoint", seg)
 			var retired driver.NativeKey
 			if mode == "live" {
 				w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: opened.Session.File, Name: "live metadata"}, nil)
@@ -152,60 +149,40 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			}
 			id := "first"
 			if mode != "live" {
-				if op.State != "failed" || op.Reason != "source_tail_unverified" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "failed" && op.Reason == "source_tail_unverified", op)
 				files, err := filepath.Glob(f.root + "/other-pi/sessions/*/*.jsonl")
 				must(err)
-				if len(files) != 1 {
-					t.Fatalf("expected one claimed inode, got %d", len(files))
-				}
+				require.Thatf(t, len(files) == 1, "expected one claimed inode, got %d", len(files))
 				st, err := os.Stat(files[0])
 				must(err)
-				if st.Size() != 0 {
-					t.Fatal("unexpected header or send")
-				}
+				require.That(t, st.Size() == 0, "unexpected header or send")
 				ms, err := idx.Members(ctx, meta.LogicalID)
 				must(err)
-				if len(ms) != 2 {
-					t.Fatal(ms)
-				}
+				require.That(t, len(ms) == 2, ms)
 				for _, m := range ms {
 					if m.Instance == "other" {
 						retired = m.Key
 						state, err := idx.CandidateState(ctx, meta.LogicalID, m.Key)
 						must(err)
-						if state != "retired" {
-							t.Fatal(state)
-						}
+						require.That(t, state == "retired", state)
 					}
 				}
 				ts, err := idx.Transfers(ctx, meta.LogicalID)
 				must(err)
-				if len(ts) != 0 {
-					t.Fatal("unexpected permit")
-				}
+				require.That(t, len(ts) == 0, "unexpected permit")
 				w.call("session.submit", p, &op)
-				if retired.ID == "" || op.State != "failed" {
-					t.Fatal("missing retired target or replay not fenced", op)
-				}
+				require.That(t, retired.ID != "" && op.State == "failed", "missing retired target or replay not fenced", op)
 				id = "retry"
 				w.call("session.submit", params(id, "other", "continue"), &op)
 				if mode == "divergent_flush" {
-					if op.State != "failed" {
-						t.Fatal("unproven ancestry", op)
-					}
+					require.That(t, op.State == "failed", "unproven ancestry", op)
 					ts, err = idx.Transfers(ctx, meta.LogicalID)
 					must(err)
-					if len(ts) != 0 {
-						t.Fatal("divergent branch dispatched")
-					}
+					require.That(t, len(ts) == 0, "divergent branch dispatched")
 					return
 				}
 			}
-			if op.State != "accepted" {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == "accepted", op)
 			poll(id)
 			segments, err := idx.Segments(ctx, meta.LogicalID)
 			must(err)
@@ -214,14 +191,10 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			}
 			ts, err := idx.Transfers(ctx, meta.LogicalID)
 			must(err)
-			if len(ts) != 1 || ts[0].OperationID != id || ts[0].State != "verified" || ts[0].Target == retired {
-				t.Fatal("unexpected permit", ts)
-			}
+			require.That(t, len(ts) == 1 && ts[0].OperationID == id && ts[0].State == "verified" && ts[0].Target != retired, "unexpected permit", ts)
 			target, err := dst.ReadHistory(ctx, ts[0].Target, driver.Span{})
 			must(err)
-			if len(target.Records) != 2 {
-				t.Fatal("duplicate or missing target prompt")
-			}
+			require.That(t, len(target.Records) == 2, "duplicate or missing target prompt")
 			prompt := target.Records[0].Text
 			if strings.Contains(prompt, pw) || strings.Count(prompt, "[redacted]") != 4 || !strings.Contains(prompt, ordinary) || !strings.HasSuffix(prompt, "continue") {
 				t.Fatal("unsafe or incomplete native target prompt")

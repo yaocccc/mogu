@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -22,24 +23,14 @@ func TestCodemodeScreenshotTraceAndTitle(t *testing.T) {
 	raw := strings.Join(rows, "\n")
 	plain := ansi.Strip(raw)
 	for _, want := range []string{"┌─ codemode ≈5.4k tok", "const r = await tools.read", "text(r);", "✓ read", "path: src/main.go", "offset: 1", "409ms", "⋯ bash", "USER_RETURNED_TEXT"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("missing %q:\n%s", want, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, want), "missing %q:\n%s", want, plain)
 	}
 	for _, bad := range []string{"JavaScript", "Metadata", "\nResult\n", "Script completed", "1 │", "\"calls\":", "not a display dump", "codemode · result"} {
-		if strings.Contains(plain, bad) {
-			t.Fatalf("generic/protocol presentation leaked %q", bad)
-		}
+		require.Thatf(t, !strings.Contains(plain, bad), "generic/protocol presentation leaked %q", bad)
 	}
-	if !strings.Contains(rows[1], tokenBadge(5400, theme)) {
-		t.Fatal("token title lost deliberate badge color")
-	}
-	if !strings.Contains(raw, paint("read", theme.Accent)) || !strings.Contains(raw, paint("✓", theme.Success)) {
-		t.Fatal("call name/status colors missing")
-	}
-	if len(toolBody(item, theme, Options{}, 100)) != 1 {
-		t.Fatal("collapsed invocation changed")
-	}
+	require.That(t, strings.Contains(rows[1], tokenBadge(5400, theme)), "token title lost deliberate badge color")
+	require.That(t, strings.Contains(raw, paint("read", theme.Accent)) && strings.Contains(raw, paint("✓", theme.Success)), "call name/status colors missing")
+	require.That(t, len(toolBody(item, theme, Options{}, 100)) == 1, "collapsed invocation changed")
 	ordinary := item
 	ordinary.ToolName = "read"
 	ordinary.Text = "hello"
@@ -55,32 +46,22 @@ func TestCodemodeErrorsPartialAndReturnedStructures(t *testing.T) {
 	item.Text = "Script failed\nWall time 1.2 seconds\nOutput:\n{\"records\":[{\"name\":\"kept-value\"}]}"
 	plain := ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
 	for _, want := range []string{"✗ edit", "1.2s", "missing old text", "second line", "⊘ model", "$0.00012", "kept-value", "Script failed", "/tmp/saved-output.txt"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("missing %q in %s", want, plain)
-		}
+		require.Thatf(t, strings.Contains(plain, want), "missing %q in %s", want, plain)
 	}
-	if strings.Contains(plain, `{"records":`) {
-		t.Fatal("returned JSON was dumped instead of structured")
-	}
+	require.That(t, !strings.Contains(plain, `{"records":`), "returned JSON was dumped instead of structured")
 	item.Details = nil
 	item.Text = "partial explicit output"
 	item.Error = false
 	plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
-	if !strings.Contains(plain, "partial explicit output") || !strings.Contains(plain, "Running…") {
-		t.Fatal("partial output hidden")
-	}
+	require.That(t, strings.Contains(plain, "partial explicit output") && strings.Contains(plain, "Running…"), "partial output hidden")
 	item.Arguments = json.RawMessage(`{"code":"await tools.read({path:'not-a-trace'});"}`)
 	item.Running = false
 	item.Text = ""
 	plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
-	if strings.Contains(plain, "✓ read") {
-		t.Fatal("invented internal call from source")
-	}
+	require.That(t, !strings.Contains(plain, "✓ read"), "invented internal call from source")
 	item.Details = json.RawMessage(`{"calls":[{"name":"read","args":"{\"path\":...","status":"running"},null]}`)
 	plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
-	if !strings.Contains(plain, "incomplete preview") || !strings.Contains(plain, "entry unavailable") {
-		t.Fatal("malformed trace not explained")
-	}
+	require.That(t, strings.Contains(plain, "incomplete preview") && strings.Contains(plain, "entry unavailable"), "malformed trace not explained")
 }
 func TestCodemodeWidthsAndTerminalSafety(t *testing.T) {
 	item := codemodeFixture()
@@ -93,8 +74,6 @@ func TestCodemodeWidthsAndTerminalSafety(t *testing.T) {
 		if strings.Contains(body, "ATTACK") || strings.Contains(body, "\x1b]") || strings.Contains(body, "\x1b[2J") {
 			t.Fatalf("hostile terminal command leaked at width %d", width)
 		}
-		if strings.Contains(body, "\x1b[48;") {
-			t.Fatal("background fill")
-		}
+		require.That(t, !strings.Contains(body, "\x1b[48;"), "background fill")
 	}
 }

@@ -10,15 +10,14 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSelectedModelBudgetEvidence(t *testing.T) {
 	m := budgetModel{Model: "other", InputModalities: []string{"text"}, ContextWindow: 8192}
 	for _, cfg := range []string{"default", ""} {
 		n, e := modelRoom(m, cfg, 0, 96)
-		if e != nil || n != 4000 {
-			t.Fatal("per-model window ignored", n, e)
-		}
+		require.That(t, e == nil && n == 4000, "per-model window ignored", n, e)
 	}
 	m.ContextWindow = 0
 	if _, e := modelRoom(m, "default", 8192, 96); !errors.Is(e, handoff.Reason("handoff_model_window_unconfirmed")) {
@@ -50,18 +49,14 @@ for line in sys.stdin:
  else: raise ValueError('unexpected method')
  print(json.dumps({'id':q['id'],'result':result}),flush=True)
 `
-	if err := os.WriteFile(bin, []byte(peer), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(bin, []byte(peer), 0700))
 	r.d.bin = bin
 	in := input("fixture task")
 	in.Model = "second"
 	for _, cfg := range []string{`{"model":"default","model_context_window":65536}`, `{"model":"","model_context_window":null}`} {
 		r.config(t, cfg)
 		room, e := r.d.PrefixBudget(t.Context(), r.cwd, in)
-		if e != nil || room != 4096-len(in.Text) {
-			t.Fatal("selected model evidence not used", room, e)
-		}
+		require.That(t, e == nil && room == 4096-len(in.Text), "selected model evidence not used", room, e)
 	}
 }
 func TestCodexHandoffImageReadbackReason(t *testing.T) {

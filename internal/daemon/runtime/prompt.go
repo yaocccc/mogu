@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -20,9 +21,7 @@ func (e *ResponseError) Error() string { return fmt.Sprintf("pi %s: %s", e.Comma
 // disposition (including extension-handled/queued input) for lifecycle decisions.
 func (c *Client) SubmitPrompt(ctx context.Context, payload map[string]any, draft string, mergeQueued bool) (string, json.RawMessage, error) {
 	command := make(map[string]any, len(payload)+1)
-	for k, v := range payload {
-		command[k] = v
-	}
+	maps.Copy(command, payload)
 	command["type"] = "prompt"
 	message, ok := command["message"].(string)
 	if !ok {

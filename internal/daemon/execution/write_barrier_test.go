@@ -9,6 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type noWriteBarrier struct{ driver.Binding }
@@ -26,9 +27,7 @@ func TestMultiBackendStopWithoutBarrier(t *testing.T) {
 		t.Fatalf("unguarded stop: %v", err)
 	}
 	close(release)
-	if err := <-sent; err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, <-sent)
 	if err := s.Stop(t.Context()); err != nil || f.Counts().Stops != 1 {
 		t.Fatal(err)
 	}
@@ -57,9 +56,7 @@ func TestMultiBackendStopOrdersNativeWrites(t *testing.T) {
 			t.Fatal(n)
 		}
 		close(write)
-		if err := <-stopped; err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, <-stopped)
 		if n := f.Counts(); n.NativeSends != 1 || n.Stops != 1 {
 			t.Fatal(n)
 		}
@@ -69,8 +66,6 @@ func TestMultiBackendStopOrdersNativeWrites(t *testing.T) {
 		default:
 		}
 		close(ack)
-		if err := <-sent; err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, <-sent)
 	})
 }

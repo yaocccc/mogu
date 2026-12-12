@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const testToken = "tok-SECRET-123"
@@ -52,51 +54,31 @@ func TestValidateDaemonProfile(t *testing.T) {
 
 func TestAddVerifiedDaemonWithoutRemember(t *testing.T) {
 	dir := bookmarkDir(t)
-	if err := os.WriteFile(filepath.Join(dir, "tui.json"), []byte(`{"theme":"pi"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := AddVerifiedDaemon("ws://Box:7777", "构建机", testToken, false); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tui.json"), []byte(`{"theme":"pi"}`), 0600))
+	require.NoError(t, AddVerifiedDaemon("ws://Box:7777", "构建机", testToken, false))
 	if _, err := os.Lstat(filepath.Join(dir, daemonTokensFile)); !os.IsNotExist(err) {
 		t.Fatalf("token file created without remember: %v", err)
 	}
 	list, _ := DaemonBookmarks()
 	aliases, _ := DaemonAliases()
-	if !reflect.DeepEqual(list, []string{"ws://box:7777"}) || aliases["ws://box:7777/ws"] != "构建机" {
-		t.Fatalf("%v %v", list, aliases)
-	}
+	require.Thatf(t, reflect.DeepEqual(list, []string{"ws://box:7777"}) && aliases["ws://box:7777/ws"] == "构建机", "%v %v", list, aliases)
 	data, _ := os.ReadFile(filepath.Join(dir, "tui.json"))
-	if strings.Contains(string(data), "SECRET") || !strings.Contains(string(data), `"theme"`) {
-		t.Fatalf("tui.json: %s", data)
-	}
+	require.Thatf(t, !strings.Contains(string(data), "SECRET") && strings.Contains(string(data), `"theme"`), "tui.json: %s", data)
 	// Adding again neither duplicates the address nor clears the name.
-	if err := AddVerifiedDaemon("ws://box:7777", "", testToken, false); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, AddVerifiedDaemon("ws://box:7777", "", testToken, false))
 	list, _ = DaemonBookmarks()
 	aliases, _ = DaemonAliases()
-	if len(list) != 1 || aliases["ws://box:7777/ws"] != "构建机" {
-		t.Fatalf("%v %v", list, aliases)
-	}
+	require.Thatf(t, len(list) == 1 && aliases["ws://box:7777/ws"] == "构建机", "%v %v", list, aliases)
 }
 
 func TestAddVerifiedDaemonRemembersAndForgets(t *testing.T) {
 	dir := bookmarkDir(t)
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := AddVerifiedDaemon("ws://a:1", "", testToken, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := AddVerifiedDaemon("wss://b/mogu", "B", "other-token", true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(dir, 0o755))
+	require.NoError(t, AddVerifiedDaemon("ws://a:1", "", testToken, true))
+	require.NoError(t, AddVerifiedDaemon("wss://b/mogu", "B", "other-token", true))
 	path := filepath.Join(dir, daemonTokensFile)
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode().Perm() != 0o600 || !info.Mode().IsRegular() {
-		t.Fatalf("token file %v %v", info, err)
-	}
+	require.Thatf(t, err == nil && info.Mode().Perm() == 0o600 && info.Mode().IsRegular(), "token file %v %v", info, err)
 	if d, _ := os.Stat(dir); d.Mode().Perm() != 0o700 {
 		t.Fatalf("state dir mode %v", d.Mode())
 	}
@@ -113,13 +95,9 @@ func TestAddVerifiedDaemonRemembersAndForgets(t *testing.T) {
 		t.Fatal("invalid address accepted")
 	}
 	tui, _ := os.ReadFile(filepath.Join(dir, "tui.json"))
-	if strings.Contains(string(tui), "SECRET") || strings.Contains(string(tui), "other-token") {
-		t.Fatalf("token in tui.json: %s", tui)
-	}
+	require.Thatf(t, !strings.Contains(string(tui), "SECRET") && !strings.Contains(string(tui), "other-token"), "token in tui.json: %s", tui)
 	// Adding again without remember forgets only this endpoint's token.
-	if err := AddVerifiedDaemon("ws://a:1/", "", testToken, false); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, AddVerifiedDaemon("ws://a:1/", "", testToken, false))
 	if tok, _ := SavedDaemonToken("ws://a:1"); tok != "" {
 		t.Fatal("token not forgotten")
 	}
@@ -127,9 +105,7 @@ func TestAddVerifiedDaemonRemembersAndForgets(t *testing.T) {
 		t.Fatal("other token changed")
 	}
 	// Forgetting the last token removes the file.
-	if err := AddVerifiedDaemon("wss://b/mogu", "", "other-token", false); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, AddVerifiedDaemon("wss://b/mogu", "", "other-token", false))
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("empty token file kept: %v", err)
 	}
@@ -138,9 +114,7 @@ func TestAddVerifiedDaemonRemembersAndForgets(t *testing.T) {
 // A failed tui.json write never leaves a new token behind.
 func TestAddVerifiedDaemonRollsBackToken(t *testing.T) {
 	dir := bookmarkDir(t)
-	if err := AddVerifiedDaemon("ws://old:1", "", "old-token", true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, AddVerifiedDaemon("ws://old:1", "", "old-token", true))
 	before, _ := os.ReadFile(filepath.Join(dir, daemonTokensFile))
 	tuiBefore, _ := os.ReadFile(filepath.Join(dir, "tui.json"))
 	commitPrefs = func(map[string]any) error { return errors.New("disk full") }
@@ -151,9 +125,7 @@ func TestAddVerifiedDaemonRollsBackToken(t *testing.T) {
 		t.Fatalf("error echoes token: %v", err)
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, daemonTokensFile))
-	if string(after) != string(before) || strings.Contains(string(after), "SECRET") {
-		t.Fatalf("token file changed: %s", after)
-	}
+	require.Thatf(t, string(after) == string(before) && !strings.Contains(string(after), "SECRET"), "token file changed: %s", after)
 	if tuiAfter, _ := os.ReadFile(filepath.Join(dir, "tui.json")); string(tuiAfter) != string(tuiBefore) {
 		t.Fatalf("tui.json changed: %s", tuiAfter)
 	}
@@ -171,9 +143,7 @@ func TestAddVerifiedDaemonMalformedKept(t *testing.T) {
 	dir := bookmarkDir(t)
 	tui := filepath.Join(dir, "tui.json")
 	for _, body := range []string{`{"theme":`, `{"daemonBookmarks":"ws://h"}`, `{"daemonAliases":[1]}`} {
-		if err := os.WriteFile(tui, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(tui, []byte(body), 0600))
 		if err := AddVerifiedDaemon("ws://h", "n", testToken, true); err == nil {
 			t.Errorf("%s: saved", body)
 		}

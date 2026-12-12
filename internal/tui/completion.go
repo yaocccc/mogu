@@ -36,8 +36,6 @@ type fileQuery struct {
 	query   string
 }
 
-const maxCompletionRows = 6
-
 func (c *completion) visible() bool { return c.kind != 0 && (len(c.items) > 0 || c.waiting) }
 
 // fuzzyScore ranks exact, prefix, substring, then subsequence matches.

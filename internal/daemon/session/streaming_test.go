@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSamePrefixDetectsStreamVersionChange(t *testing.T) {
@@ -15,21 +17,15 @@ func TestSamePrefixDetectsStreamVersionChange(t *testing.T) {
 	reply := record{id: "reply", key: keyOf(message), msg: message}
 	verified := ForkCheckpoint{records: []record{reply}, leaf: "boundary", pathIDs: map[string]bool{"reply": true}}
 	plan := ForkPreview{NextUserID: "boundary", ReplyCompleted: true, history: []record{reply}, prefixIDs: []string{"reply"}, branchIDs: map[string]bool{"boundary": true}}
-	if !verified.Matches(plan) || !verified.SamePrefix(verified, plan) {
-		t.Fatal("unchanged immutable stream version failed verification")
-	}
+	require.That(t, verified.Matches(plan) && verified.SamePrefix(verified, plan), "unchanged immutable stream version failed verification")
 	current := verified
 	current.records = append([]record(nil), verified.records...)
 	current.records[0].msg.stream = []content{{Type: "text", Text: "after"}}
 	// Delta updates intentionally do not recompute the canonical record key.
-	if current.SamePrefix(verified, plan) || current.Matches(plan) {
-		t.Fatal("changed streamed content accepted via its old key")
-	}
+	require.That(t, !current.SamePrefix(verified, plan) && !current.Matches(plan), "changed streamed content accepted via its old key")
 	current.records[0].msg.stream = nil
 	current.records[0].msg.Content = json.RawMessage(`[{"type":"text","text":"after"}]`)
-	if current.SamePrefix(verified, plan) {
-		t.Fatal("replacement snapshot accepted as the old stream version")
-	}
+	require.That(t, !current.SamePrefix(verified, plan), "replacement snapshot accepted as the old stream version")
 }
 
 func streamTestDelta(s *State, kind string, index int, value any) {
@@ -76,39 +72,23 @@ func TestStreamedBlocksWireProjectionAndVersionIsolation(t *testing.T) {
 		t.Run(step.kind, func(t *testing.T) {
 			previous := state.live[0].msg
 			before, err := json.Marshal(previous)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			oldItems := append([]Item(nil), state.Items...)
 			beforeItems, _ := json.Marshal(oldItems)
 			streamTestDelta(&state, step.kind, step.index, step.value)
 			after, _ := json.Marshal(previous)
-			if !bytes.Equal(before, after) {
-				t.Fatal("delta changed an earlier message version")
-			}
+			require.That(t, bytes.Equal(before, after), "delta changed an earlier message version")
 			afterItems, _ := json.Marshal(oldItems)
-			if !bytes.Equal(beforeItems, afterItems) {
-				t.Fatal("delta changed published items")
-			}
+			require.That(t, bytes.Equal(beforeItems, afterItems), "delta changed published items")
 			current := state.live[0].msg
-			if current.stream == nil || current.Content != nil {
-				t.Fatal("delta did not replace raw content with authoritative blocks")
-			}
+			require.That(t, current.stream != nil && current.Content == nil, "delta did not replace raw content with authoritative blocks")
 			raw, err := json.Marshal(current)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var decoded message
-			if err := json.Unmarshal(raw, &decoded); err != nil {
-				t.Fatal(err)
-			}
-			if decoded.stream != nil || keyOf(current) != keyOf(decoded) {
-				t.Fatal("streamed and wire content identities differ")
-			}
+			require.NoError(t, json.Unmarshal(raw, &decoded))
+			require.That(t, decoded.stream == nil && keyOf(current) == keyOf(decoded), "streamed and wire content identities differ")
 			wire := record{id: state.live[0].id, msg: decoded}
-			if !reflect.DeepEqual(wire.project(), state.live[0].projection) {
-				t.Fatal("streamed and wire projections differ")
-			}
+			require.That(t, reflect.DeepEqual(wire.project(), state.live[0].projection), "streamed and wire projections differ")
 		})
 	}
 	if !strings.Contains(texts(&state), "authoritative text suffix") || !strings.Contains(texts(&state), "authoritative thinking") {
@@ -137,21 +117,15 @@ func TestStreamedContentSnapshotAndTerminalReplacement(t *testing.T) {
 				t.Fatal("authoritative snapshot did not replace in-flight blocks")
 			}
 			encoded, _ := json.Marshal(state.live[0].msg)
-			if !bytes.Contains(encoded, []byte(`"signature":{"future":true}`)) {
-				t.Fatal("snapshot raw content lost an unknown field")
-			}
-			if terminal != "message_update" && state.active != "" {
-				t.Fatal("terminal event left assistant active")
-			}
+			require.That(t, bytes.Contains(encoded, []byte(`"signature":{"future":true}`)), "snapshot raw content lost an unknown field")
+			require.That(t, terminal == "message_update" || state.active == "", "terminal event left assistant active")
 		})
 	}
 }
 
 func TestStreamedBlocksPrepareAndCheckpointRemainImmutable(t *testing.T) {
 	var state State
-	if err := state.LoadEntries(json.RawMessage(preparedHistory)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
 	streamTestDelta(&state, "text_delta", 0, "captured")
 	streamTestDelta(&state, "thinking_delta", 1, "thought")
 	streamTestDelta(&state, "toolcall_start", 2, "")
@@ -160,16 +134,12 @@ func TestStreamedBlocksPrepareAndCheckpointRemainImmutable(t *testing.T) {
 	preparation := state.SnapshotPreparation()
 	captured := checkpoint.records[len(checkpoint.records)-1].msg
 	before, err := json.Marshal(captured)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	beforeKey := keyOf(captured)
 	var candidate *PreparedSnapshot
 	var prepareErr error
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for i := 0; i < 50; i++ {
 			candidate, prepareErr = preparation.Prepare(nil, json.RawMessage(preparedHistory), nil)
 			if prepareErr != nil {
@@ -182,20 +152,16 @@ func TestStreamedBlocksPrepareAndCheckpointRemainImmutable(t *testing.T) {
 				return
 			}
 		}
-	}()
+	})
 	for i := 0; i < 50; i++ {
 		streamTestDelta(&state, "text_delta", 0, " later")
 		streamTestDelta(&state, "thinking_delta", 1, " later")
 		streamTestDelta(&state, "toolcall_delta", 2, " later")
 	}
 	wg.Wait()
-	if prepareErr != nil {
-		t.Fatal(prepareErr)
-	}
+	require.NoError(t, prepareErr)
 	after, _ := json.Marshal(captured)
-	if !bytes.Equal(before, after) {
-		t.Fatal("checkpoint retained mutable content")
-	}
+	require.That(t, bytes.Equal(before, after), "checkpoint retained mutable content")
 	var target State
 	target.ApplySnapshot(candidate)
 	if strings.Contains(texts(&target), "later") || !strings.Contains(texts(&target), "captured") {
@@ -205,36 +171,26 @@ func TestStreamedBlocksPrepareAndCheckpointRemainImmutable(t *testing.T) {
 	streamTestDelta(&target, "text_delta", 0, " target")
 	var other State
 	other.ApplySnapshot(candidate)
-	if strings.Contains(texts(&other), "target") || strings.Contains(texts(&other), "later") {
-		t.Fatal("adoption made prepared blocks mutable")
-	}
+	require.That(t, !strings.Contains(texts(&other), "target") && !strings.Contains(texts(&other), "later"), "adoption made prepared blocks mutable")
 }
 
 func TestStreamedContentReconcilesWithNativeHistory(t *testing.T) {
 	var state State
-	if err := state.LoadEntries(json.RawMessage(preparedHistory)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
 	streamTestDelta(&state, "text_delta", 0, "first")
 	streamTestDelta(&state, "text_delta", 0, " second")
 	alias := state.live[0].id
 	messageBytes, err := json.Marshal(state.live[0].msg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	snapshot := json.RawMessage(`{"entries":[` +
 		`{"id":"u","type":"message","parentId":null,"message":{"role":"user","content":"hello"}},` +
 		`{"id":"a","type":"message","parentId":"u","message":{"role":"assistant","content":"old","stopReason":"stop"}},` +
 		`{"id":"next","type":"message","parentId":"a","message":` + string(messageBytes) + `}],"leafId":"next"}`)
-	if err := state.LoadEntries(snapshot); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, state.LoadEntries(snapshot))
 	if len(state.live) != 0 || len(state.records) != 3 || state.records[2].id != alias || state.records[2].entryID != "next" {
 		t.Fatal("native reconciliation duplicated or renamed the streamed record")
 	}
-	if strings.Count(texts(&state), "first second") != 1 {
-		t.Fatal("reconciled transcript lost or duplicated streamed content")
-	}
+	require.That(t, strings.Count(texts(&state), "first second") == 1, "reconciled transcript lost or duplicated streamed content")
 }
 
 func BenchmarkApplyTextDelta(b *testing.B) {
@@ -295,9 +251,7 @@ func TestStreamedToolArgumentsUseAccumulatedDeltas(t *testing.T) {
 	}
 	arguments := func() string {
 		t.Helper()
-		if len(state.Items) != 1 || state.Items[0].ToolID != "r" || state.Items[0].ToolName != "read" {
-			t.Fatalf("items: %+v", state.Items)
-		}
+		require.Thatf(t, len(state.Items) == 1 && state.Items[0].ToolID == "r" && state.Items[0].ToolName == "read", "items: %+v", state.Items)
 		return string(state.Items[0].Arguments)
 	}
 	apply(&state, `{"type":"agent_start"}`)
@@ -312,17 +266,13 @@ func TestStreamedToolArgumentsUseAccumulatedDeltas(t *testing.T) {
 	}
 	// The same block after a JSON round trip must project identically.
 	raw, err := json.Marshal(state.live[0].msg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var decoded message
 	if err = json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
 	wire := record{id: state.live[0].id, msg: decoded}
-	if !reflect.DeepEqual(wire.project(), state.live[0].projection) {
-		t.Fatal("streamed and wire projections differ")
-	}
+	require.That(t, reflect.DeepEqual(wire.project(), state.live[0].projection), "streamed and wire projections differ")
 	event(map[string]any{"type": "toolcall_end", "contentIndex": 0, "toolCall": map[string]any{"type": "toolCall", "id": "r", "name": "read", "arguments": map[string]any{"path": "final.go"}}})
 	if got := arguments(); got != `{"path":"final.go"}` {
 		t.Fatalf("final arguments are not authoritative: %s", got)

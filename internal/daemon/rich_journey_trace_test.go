@@ -13,6 +13,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -23,9 +24,7 @@ const journeyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8
 func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 	t.Helper()
 	root, err := os.MkdirTemp("/tmp", "mogu-e2e.")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	agent, cx, home := filepath.Join(root, "agent"), filepath.Join(root, "cx"), filepath.Join(root, "home")
 	for _, dir := range []string{agent, cx, home} {
@@ -38,9 +37,7 @@ func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	t.Setenv("MOGU_TEST_DIR", root)
 	bin, err := filepath.Abs("testdata/queue_edge_peer.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
 	const seedID = "e2e00000-0000-4000-8000-000000000001"
 	if origin == "pi" {
@@ -205,9 +202,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			w = recoveryPeer(t, f)
 			w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
 			cold := w.snapshot(o.Session.Session)
-			if stringify(cold.Items) != stringify(hot.Items) || counts() != before {
-				t.Fatal("cold reopen differs or acquired a writer")
-			}
+			require.That(t, stringify(cold.Items) == stringify(hot.Items) && counts() == before, "cold reopen differs or acquired a writer")
 		})
 	}
 }

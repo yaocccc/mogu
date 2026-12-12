@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestDescendantHelper(t *testing.T) {
@@ -33,9 +35,7 @@ func TestCloseReclaimsDescendants(t *testing.T) {
 	t.Setenv("MOGU_DESCENDANT_TEST", "1")
 	exe, _ := os.Executable()
 	c, err := Start(Config{NoSession: true, Bin: exe, Args: []string{"-test.run=^TestDescendantHelper$", "--"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer c.Close()
 	var pid int
 	select {
@@ -48,9 +48,7 @@ func TestCloseReclaimsDescendants(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no descendant event")
 	}
-	if pid <= 0 {
-		t.Fatal("invalid descendant PID")
-	}
+	require.That(t, pid > 0, "invalid descendant PID")
 	if err = c.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -60,16 +58,12 @@ func TestCloseReclaimsDescendants(t *testing.T) {
 		if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
 			break
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		_, suffix, _ := strings.Cut(string(data), ") ")
 		if strings.HasPrefix(suffix, "Z ") {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("live descendant after Close")
-		}
+		require.That(t, !time.Now().After(deadline), "live descendant after Close")
 		time.Sleep(10 * time.Millisecond)
 	}
 }
@@ -81,9 +75,7 @@ func descendantFixture(t *testing.T) (*exec.Cmd, int) {
 	exe, _ := os.Executable()
 	parent := exec.Command(exe, "-test.run=^TestDescendantHelper$", "--")
 	out, err := parent.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = parent.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -109,12 +101,8 @@ func TestCloseSparesRecycledLauncherPID(t *testing.T) {
 	close(c.done) // The launcher this client started was reaped long ago,
 	close(c.writeDone)
 	c.killOnce.Do(func() {}) // and its group was signalled at that time.
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !processLive(child) || !processLive(unrelated.Process.Pid) {
-		t.Fatal("Close killed the tree of a process that reused the launcher PID")
-	}
+	require.NoError(t, c.Close())
+	require.That(t, processLive(child) && processLive(unrelated.Process.Pid), "Close killed the tree of a process that reused the launcher PID")
 }
 
 func TestCaptureDescendantsRequiresLauncherIdentity(t *testing.T) {
@@ -134,7 +122,5 @@ func TestCaptureDescendantsRequiresLauncherIdentity(t *testing.T) {
 	if got, err := captureDescendants(pid, birth); !errors.Is(err, errLauncherExited) || len(got) != 0 {
 		t.Fatalf("exited launcher: %v %v", got, err)
 	}
-	if !processLive(child) {
-		t.Fatal("inspection signalled a process")
-	}
+	require.That(t, processLive(child), "inspection signalled a process")
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -35,9 +36,7 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 			for i, v := range p.Items {
 				orig := h.snapshot.Items[p.ItemBase+i]
 				if v.DeferredBytes == 0 {
-					if !bytes.Equal(marshal(orig), marshal(v)) {
-						t.Fatal("item reordered or lost")
-					}
+					require.That(t, bytes.Equal(marshal(orig), marshal(v)), "item reordered or lost")
 				} else if v.DeferredBytes != len(marshal(orig)) || v.Role != orig.Role || len(marshal(orig))+2 <= budget {
 					t.Fatal("incorrect marker")
 				}
@@ -45,9 +44,7 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 			before = p.ItemBase
 		}
 	}
-	if pageBudget(1) != minHistoryBytes || pageBudget(1<<30) != maxHistoryBytes {
-		t.Fatal("unbounded page")
-	}
+	require.That(t, pageBudget(1) == minHistoryBytes && pageBudget(1<<30) == maxHistoryBytes, "unbounded page")
 }
 
 func TestOlderHistoryPageSize(t *testing.T) {
@@ -63,9 +60,7 @@ func TestOlderHistoryPageSize(t *testing.T) {
 			older.ItemBase+len(older.Items) != snap.ItemBase || len(marshal(older.Items)) > maxHistoryBytes {
 			t.Fatalf("size %d: initial %d, older %d, base %d", size, len(snap.Items), len(older.Items), older.ItemBase)
 		}
-		if size == 40 && len(older.Items) != 256 {
-			t.Fatalf("short items still capped at %d", len(older.Items))
-		}
+		require.Thatf(t, size != 40 || len(older.Items) == 256, "short items still capped at %d", len(older.Items))
 	}
 }
 
@@ -73,12 +68,8 @@ func receiveWindowPatch(t *testing.T, p *peer) proto.Patch {
 	t.Helper()
 	var f proto.Frame
 	var patch proto.Patch
-	if err := json.Unmarshal((<-p.out).data, &f); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(f.Data, &patch); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal((<-p.out).data, &f))
+	require.NoError(t, json.Unmarshal(f.Data, &patch))
 	return patch
 }
 
@@ -104,9 +95,7 @@ func TestWindowStreamKeepsCompleteTail(t *testing.T) {
 		if !slices.Equal(got.Deltas, patch.Deltas) || got.Items != nil || !proto.ApplyPatch(&complete, got) {
 			t.Fatalf("patch %d lost complete tail", i+1)
 		}
-		if complete.Items[len(complete.Items)-1].Text != h.snapshot.Items[1].Text {
-			t.Fatal("client and source transcripts differ")
-		}
+		require.That(t, complete.Items[len(complete.Items)-1].Text == h.snapshot.Items[1].Text, "client and source transcripts differ")
 		if late != nil {
 			marker := receiveWindowPatch(t, late)
 			if len(marker.Deltas) != 0 || !proto.ApplyPatch(&deferred, marker) || deferred.Items[len(deferred.Items)-1].DeferredBytes != h.itemSize(1) {
@@ -115,9 +104,7 @@ func TestWindowStreamKeepsCompleteTail(t *testing.T) {
 		}
 		if i == 2 {
 			late, deferred = subscribe()
-			if deferred.Items[len(deferred.Items)-1].DeferredBytes == 0 {
-				t.Fatal("expected initial marker for late subscriber")
-			}
+			require.That(t, deferred.Items[len(deferred.Items)-1].DeferredBytes != 0, "expected initial marker for late subscriber")
 		}
 	}
 }
@@ -143,13 +130,9 @@ func TestWindowPatchSizeAndLegacySubscriber(t *testing.T) {
 			t.Fatalf("size=%d, want %d", h.itemSize(0), want)
 		}
 		full, window := receiveWindowPatch(t, legacy), receiveWindowPatch(t, w)
-		if len(full.Deltas) != 1 || full.Deltas[0] != d {
-			t.Fatal("legacy patch changed")
-		}
+		require.That(t, len(full.Deltas) == 1 && full.Deltas[0] == d, "legacy patch changed")
 		if want+2 > minHistoryBytes {
-			if window.Items == nil || window.Items.Items[0].DeferredBytes != want || len(window.Deltas) != 0 {
-				t.Fatal("oversized delta or missing marker")
-			}
+			require.That(t, window.Items != nil && window.Items.Items[0].DeferredBytes == want && len(window.Deltas) == 0, "oversized delta or missing marker")
 		} else if len(window.Deltas) != 1 {
 			t.Fatal("expected ordinary delta")
 		}

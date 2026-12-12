@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,29 +38,19 @@ for line in sys.stdin:
   if held:print(json.dumps(dict(type='response',command='prompt',id=held,success=True,data=dict(disposition='started'))),flush=True);held=None
  print(json.dumps(dict(type='response',command=t,id=q['id'],success=True,data=d)),flush=True)
 `
-	if err := os.WriteFile(bin, []byte(peer), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(bin, []byte(peer), 0700))
 	f.d.cfg.Bin = bin
 	write(t, filepath.Join(f.d.cfg.AgentDir, "models-store.json"), map[string]any{"p": map[string]any{"models": []map[string]any{{"id": "m1", "input": []string{"text"}}, {"id": "m2", "input": []string{"image"}}, {"id": "hidden"}}}})
 	write(t, filepath.Join(f.d.cfg.AgentDir, "settings.json"), map[string]any{"enabledModels": []string{"hidden"}})
-	if err := os.Mkdir(filepath.Join(f.cwd, ".pi"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(filepath.Join(f.cwd, ".pi"), 0700))
 	write(t, filepath.Join(f.cwd, ".pi", "settings.json"), map[string]any{"enabledModels": []string{"p/m*"}})
 	rows, err := f.d.RouteModels(t.Context(), f.cwd)
-	if err != nil || len(rows) != 2 || rows[0].ID != "m1" || rows[0].Images || rows[1].ID != "m2" || !rows[1].Images {
-		t.Fatal(rows, err)
-	}
+	require.That(t, err == nil && len(rows) == 2 && rows[0].ID == "m1" && !rows[0].Images && rows[1].ID == "m2" && rows[1].Images, rows, err)
 	b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
 	rows, err = b.(driver.LiveCatalog).LiveModels(t.Context())
-	if err != nil || len(rows) != 3 || !slices.Contains(rows[0].Thinking, "high") || !rows[0].Images || rows[2].ID != "m3" || rows[2].Images {
-		t.Fatal(rows, err)
-	}
+	require.That(t, err == nil && len(rows) == 3 && slices.Contains(rows[0].Thinking, "high") && rows[0].Images && rows[2].ID == "m3" && !rows[2].Images, rows, err)
 	idx := 0
 	send := func(in driver.Input, accepted bool) {
 		t.Helper()
@@ -76,13 +67,9 @@ for line in sys.stdin:
 	send(driver.Input{Intent: "next", Provider: "p", Model: "m3", Text: "fixture", Images: []driver.Image{{MIMEType: "image/png", Data: "eA=="}}}, false)
 	in.Model = "m2"
 	marker := filepath.Join(f.root, "stale-ack")
-	if err := os.WriteFile(marker, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(marker, nil, 0600))
 	send(in, false)
-	if err := os.Remove(marker); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(marker))
 	in.Images = []driver.Image{{MIMEType: "image/png", Data: "eA=="}}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -104,9 +91,7 @@ for line in sys.stdin:
 	}
 	in.Intent = "steer"
 	send(in, true)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, <-done)
 	in.Intent = "followUp"
 	send(in, true)
 	in.Intent = "next"
@@ -118,18 +103,14 @@ for line in sys.stdin:
 	in.Thinking = "unsupported"
 	send(in, false)
 	raw, err := os.ReadFile(filepath.Join(f.root, "log"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var seen []string
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		var cmd struct {
 			Type, Provider, ModelID, Level, StreamingBehavior string
 			Images                                            []struct{ Type, Data, MIMEType string }
 		}
-		if err := json.Unmarshal([]byte(line), &cmd); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(line), &cmd))
 		switch cmd.Type {
 		case "set_model":
 			seen = append(seen, "model:"+cmd.Provider+"/"+cmd.ModelID)
@@ -137,12 +118,8 @@ for line in sys.stdin:
 			seen = append(seen, "level:"+cmd.Level)
 		case "prompt":
 			seen = append(seen, "prompt:"+cmd.StreamingBehavior)
-			if len(cmd.Images) != 1 || cmd.Images[0].Data != "eA==" || cmd.Images[0].MIMEType != "image/png" || cmd.Images[0].Type != "image" {
-				t.Fatal(cmd)
-			}
+			require.That(t, len(cmd.Images) == 1 && cmd.Images[0].Data == "eA==" && cmd.Images[0].MIMEType == "image/png" && cmd.Images[0].Type == "image", cmd)
 		}
 	}
-	if !slices.Equal(seen, []string{"model:p/m2", "model:p/m2", "level:high", "prompt:", "prompt:steer", "prompt:followUp"}) {
-		t.Fatal(seen)
-	}
+	require.That(t, slices.Equal(seen, []string{"model:p/m2", "model:p/m2", "level:high", "prompt:", "prompt:steer", "prompt:followUp"}), seen)
 }

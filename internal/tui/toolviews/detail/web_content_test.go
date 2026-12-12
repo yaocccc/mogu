@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -41,21 +42,15 @@ func TestWebContentMetadataAndCompleteText(t *testing.T) {
 func TestFetchPendingAndPartialFailureNotCalledSuccessful(t *testing.T) {
 	item := view.Item{Running: true, Arguments: json.RawMessage(`{"url":"https://pending.test"}`)}
 	got := strings.Join(webTestRows(t, "fetch_content", item, 60, false), "\n")
-	if !strings.Contains(got, "Fetch · running") || !strings.Contains(got, "https://pending.test") {
-		t.Fatal(got)
-	}
+	require.That(t, strings.Contains(got, "Fetch · running") && strings.Contains(got, "https://pending.test"), got)
 	item.Running, item.HasResult = false, true
 	item.Details = json.RawMessage(`{"urls":["https://pending.test"],"successful":0,"error":"network failed"}`)
 	got = strings.Join(webTestRows(t, "fetch_content", item, 60, false), "\n")
-	if !strings.Contains(got, "Succeeded: 0") || !strings.Contains(got, "network failed") || strings.Contains(got, "success ·") {
-		t.Fatal(got)
-	}
+	require.That(t, strings.Contains(got, "Succeeded: 0") && strings.Contains(got, "network failed") && !strings.Contains(got, "success ·"), got)
 }
 
 func TestGetSearchContentNextPageRetained(t *testing.T) {
 	item := view.Item{Text: "first page", Details: json.RawMessage(`{"responseId":"r","offset":0,"nextOffset":100,"truncated":true}`)}
 	got := strings.Join(webTestRows(t, "get_search_content", item, 40, false), "\n")
-	if !strings.Contains(got, "Next offset: 100") || !strings.Contains(got, "Upstream output truncated") {
-		t.Fatal(got)
-	}
+	require.That(t, strings.Contains(got, "Next offset: 100") && strings.Contains(got, "Upstream output truncated"), got)
 }

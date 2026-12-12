@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Each UTC day owns its observed event identities and original attribution.
@@ -89,23 +91,7 @@ func saveLedgerJSON(path string, value any) error {
 	if len(b) > activityShardLimit {
 		return fmt.Errorf("activity day exceeds size limit")
 	}
-	f, e := os.CreateTemp(filepath.Dir(path), ".day-*")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(f.Name())
-	_, e = f.Write(b)
-	if e == nil {
-		e = f.Sync()
-	}
-	cerr := f.Close()
-	if e != nil {
-		return e
-	}
-	if cerr != nil {
-		return cerr
-	}
-	return os.Rename(f.Name(), path)
+	return statefile.WriteOptions{Pattern: ".day-*", Sync: true}.Write(path, b)
 }
 
 type observation struct {

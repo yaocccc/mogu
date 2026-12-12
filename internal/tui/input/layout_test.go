@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestResizeClearsInitialNewlineScroll(t *testing.T) {
@@ -18,9 +19,7 @@ func TestResizeClearsInitialNewlineScroll(t *testing.T) {
 	if e.Area.Height() != 2 || e.Area.ScrollYOffset() != 0 {
 		t.Fatalf("initial newline height=%d offset=%d", e.Area.Height(), e.Area.ScrollYOffset())
 	}
-	if e.Value() != "first line\n" || e.Area.Line() != 1 || e.Area.Column() != 0 {
-		t.Fatal("resize changed initial newline content or cursor")
-	}
+	require.That(t, e.Value() == "first line\n" && e.Area.Line() == 1 && e.Area.Column() == 0, "resize changed initial newline content or cursor")
 }
 
 func TestResizeUsesNativeWordWrap(t *testing.T) {
@@ -39,9 +38,7 @@ func TestResizeUsesNativeWordWrap(t *testing.T) {
 		t.Fatal("Unicode reflow changed content/cursor or failed to wrap")
 	}
 	for _, line := range strings.Split(e.Area.View(), "\n") {
-		if ansi.StringWidth(line) > 20 {
-			t.Fatalf("wide Unicode row: %q", line)
-		}
+		require.Thatf(t, ansi.StringWidth(line) <= 20, "wide Unicode row: %q", line)
 	}
 }
 
@@ -52,20 +49,12 @@ func TestResizePreservesUnlimitedContentAndCursor(t *testing.T) {
 	content := strings.Repeat("a line\n", 160) + "tail"
 	e.Update("", tea.PasteMsg{Content: content})
 	e.Resize(40, 4)
-	if e.Value() != content || e.Area.LineCount() != 161 {
-		t.Fatal("input was truncated")
-	}
+	require.That(t, e.Value() == content && e.Area.LineCount() == 161, "input was truncated")
 	row, col := e.Area.Line(), e.Area.Column()
 	e.Resize(25, 3)
-	if e.Area.Line() != row || e.Area.Column() != col || e.Area.Height() != 3 {
-		t.Fatal("resize moved cursor or violated height")
-	}
-	if e.Area.ScrollYOffset() == 0 {
-		t.Fatal("long content should scroll inside its bounded view")
-	}
+	require.That(t, e.Area.Line() == row && e.Area.Column() == col && e.Area.Height() == 3, "resize moved cursor or violated height")
+	require.That(t, e.Area.ScrollYOffset() != 0, "long content should scroll inside its bounded view")
 	e.Update("tui.editor.undo", tea.KeyPressMsg{})
 	e.Resize(25, 3)
-	if e.Value() != "" || e.Area.ScrollYOffset() != 0 || e.Area.Height() != 1 {
-		t.Fatal("undo did not restore empty, unscrolled editor")
-	}
+	require.That(t, e.Value() == "" && e.Area.ScrollYOffset() == 0 && e.Area.Height() == 1, "undo did not restore empty, unscrolled editor")
 }

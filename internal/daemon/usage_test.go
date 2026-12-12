@@ -17,6 +17,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -79,13 +80,9 @@ func (q *fakeQuota) count(host string) int {
 
 func writeAuth(t *testing.T, agent string, v any) {
 	t.Helper()
-	if err := os.MkdirAll(agent, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(agent, 0700))
 	b, _ := json.Marshal(v)
-	if err := os.WriteFile(filepath.Join(agent, "auth.json"), b, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(agent, "auth.json"), b, 0600))
 }
 
 func loggedIn(cx, cl string) map[string]any {
@@ -110,9 +107,7 @@ func noSecrets(t *testing.T, w *wire) {
 	t.Helper()
 	for _, f := range w.events {
 		for _, s := range usageSecrets {
-			if strings.Contains(string(f.Data), s) {
-				t.Fatalf("event %s leaks a credential", f.Event)
-			}
+			require.Thatf(t, !strings.Contains(string(f.Data), s), "event %s leaks a credential", f.Event)
 		}
 	}
 }
@@ -169,9 +164,7 @@ func eventually(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition not reached")
-		}
+		require.That(t, !time.Now().After(deadline), "condition not reached")
 		time.Sleep(10 * time.Millisecond)
 	}
 }
@@ -188,9 +181,7 @@ func TestPlanUsageMatchesPiGouiAndBroadcastsOnlyChanges(t *testing.T) {
 	f := setupUsage(t, q, 30*time.Millisecond, nil)
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	time.Sleep(150 * time.Millisecond)
-	if q.count("chatgpt.com")+q.count("api.anthropic.com") != 0 {
-		t.Fatal("queried without a connected client")
-	}
+	require.That(t, q.count("chatgpt.com")+q.count("api.anthropic.com") == 0, "queried without a connected client")
 	w := f.connect(t)
 	got := usageEvents(w, 2)[1].Plans
 	reset := time.Date(2096, 10, 2, 7, 6, 40, 0, time.UTC).UnixMilli()
@@ -212,18 +203,12 @@ func TestPlanUsageMatchesPiGouiAndBroadcastsOnlyChanges(t *testing.T) {
 	// (ordered after every earlier event) still follows exactly two events.
 	n := q.count("chatgpt.com")
 	eventually(t, func() bool { return q.count("chatgpt.com") >= n+3 && q.count("api.anthropic.com") >= n+3 })
-	if !reflect.DeepEqual(plans(w), want) || len(usageEvents(w, 2)) != 2 {
-		t.Fatal("unchanged usage was broadcast again")
-	}
+	require.That(t, reflect.DeepEqual(plans(w), want) && len(usageEvents(w, 2)) == 2, "unchanged usage was broadcast again")
 	// A new client gets the current list at once.
-	if !reflect.DeepEqual(plans(f.connect(t)), want) {
-		t.Fatal("new client did not get the current list")
-	}
+	require.That(t, reflect.DeepEqual(plans(f.connect(t)), want), "new client did not get the current list")
 	q.set("chatgpt.com", 200, strings.Replace(codexBody, "19.8", "50", 1))
 	third := usageEvents(w, 3)[2].Plans
-	if float(third[0].RemainingPercent) != 50 || len(third) != 3 {
-		t.Fatalf("change not broadcast: %+v", third)
-	}
+	require.Thatf(t, float(third[0].RemainingPercent) == 50 && len(third) == 3, "change not broadcast: %+v", third)
 	noSecrets(t, w)
 }
 
@@ -260,14 +245,10 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	legacy := filepath.Join(home, ".pi", "cache", "pi-goui")
 	legacyFiles := map[string]string{}
 	for _, dir := range []string{"quota-v1", "claude-quota-v1"} {
-		if err := os.MkdirAll(filepath.Join(legacy, dir), 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(filepath.Join(legacy, dir), 0700))
 		name := filepath.Join(legacy, dir, "legacy.json")
 		legacyFiles[name] = `{"legacy":true}`
-		if err := os.WriteFile(name, []byte(legacyFiles[name]), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(name, []byte(legacyFiles[name]), 0600))
 	}
 	state := filepath.Join(t.TempDir(), "state")
 	q := newFakeQuota(t)
@@ -334,9 +315,7 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	w2 := f2.connect(t)
 	eventually(t, func() bool { return q2.count("chatgpt.com") > 1 && q2.count("api.anthropic.com") > 1 })
 	for _, p := range plans(w2) {
-		if p.RemainingPercent != nil {
-			t.Fatalf("cached numbers without a cache: %+v", p)
-		}
+		require.Thatf(t, p.RemainingPercent == nil, "cached numbers without a cache: %+v", p)
 	}
 	for _, dir := range []string{home, f.root, f.agent} {
 		if m, _ := filepath.Glob(filepath.Join(dir, "*", "*quota-v1")); len(m) != 0 {

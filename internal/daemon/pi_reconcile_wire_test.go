@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/require"
 
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -24,9 +25,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 			e.await(t, "warm", "completed")
 			e.await(t, "pi-create", "bound")
 			previous, err := os.ReadFile(h.File)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			msg := "/fixture-hold"
 			if mode == "persisted" {
 				e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session, Force: true}, nil)
@@ -43,17 +42,13 @@ func TestReconcileRoutedPi(t *testing.T) {
 				e.stop()
 				if mode == "previous_turn_only" {
 					// Simulate exit before the new user or assistant entry was flushed.
-					if err := os.WriteFile(h.File, previous, 0600); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, os.WriteFile(h.File, previous, 0600))
 				}
 				if mode == "persisted" {
 					// This fixture uses sequence numbers as message timestamps. Give
 					// both consumed input and terminal reply native wall-clock stamps.
 					b, err := os.ReadFile(h.File)
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 					lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
 					for i, role := range []string{"user", "assistant"} {
 						n := len(lines) - 2 + i
@@ -66,9 +61,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 						}
 						entry["timestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
 						lines[n], err = json.Marshal(entry)
-						if err != nil {
-							t.Fatal(err)
-						}
+						require.NoError(t, err)
 					}
 					if err = os.WriteFile(h.File, append(bytes.Join(lines, []byte("\n")), '\n'), 0600); err != nil {
 						t.Fatal(err)
@@ -78,9 +71,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 				e.fixture, e.stop = recoveryDaemon(t, e.cfg)
 				e.w = recoveryPeer(t, e.fixture)
 				op := e.op("before")
-				if op.State != "accepted" || op.Reason != "terminal_unknown" || op.Seq != 6 {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && op.Seq == 6, op)
 				negative := mode == "replaced" || mode == "partial"
 				if negative {
 					// Hold a sandbox lease so a valid cold reader opens without clearing the
@@ -97,14 +88,10 @@ func TestReconcileRoutedPi(t *testing.T) {
 				switch mode {
 				case "ack_first":
 					e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "before"}, &op)
-					if op.State != "acknowledged" || op.Seq != 7 {
-						t.Fatal(op)
-					}
+					require.That(t, op.State == "acknowledged" && op.Seq == 7, op)
 				case "replaced":
 					b, err := os.ReadFile(h.File)
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 					p := filepath.Join(filepath.Dir(h.File), "replacement")
 					if err = os.WriteFile(p, b, 0600); err != nil {
 						t.Fatal(err)
@@ -114,9 +101,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 					}
 				case "partial":
 					f, err := os.OpenFile(h.File, os.O_WRONLY|os.O_APPEND, 0)
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 					if _, err = f.WriteString(`{"type":"message"`); err != nil {
 						t.Fatal(err)
 					}
@@ -128,17 +113,13 @@ func TestReconcileRoutedPi(t *testing.T) {
 					submit := proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: "after", Intent: "next", ExpectedSelectionVersion: &h.SelectionVersion, Text: "blocked"}
 					for _, method := range []string{proto.MethodSessionSubmit, proto.MethodSessionResumePending} {
 						er := e.w.wait(e.w.send(method, submit), nil)
-						if er == nil || er.Code != proto.CodeUnavailable || er.Reason != "reconciliation_required" {
-							t.Fatal(method, er)
-						}
+						require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", method, er)
 					}
 					if op = e.op("before"); op.State != "accepted" || op.Reason != "terminal_unknown" {
 						t.Fatal(op)
 					}
 					_, msgs := e.piCalls(t)
-					if !slices.Equal(msgs, []string{"warm", msg}) {
-						t.Fatal(msgs)
-					}
+					require.That(t, slices.Equal(msgs, []string{"warm", msg}), msgs)
 					return
 				}
 				var o proto.SessionOpened
@@ -169,9 +150,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 			e.submit(h.Session, e.pi, "after", "new", h.SelectionVersion, "accepted")
 			e.await(t, "after", "completed")
 			_, msgs := e.piCalls(t)
-			if !slices.Equal(msgs, []string{"warm", msg, "new"}) {
-				t.Fatal(msgs)
-			}
+			require.That(t, slices.Equal(msgs, []string{"warm", msg, "new"}), msgs)
 		})
 	}
 }
@@ -213,9 +192,7 @@ func TestRoutedPiPauseAndSeq(t *testing.T) {
 						seq = append(seq, op.Seq)
 					}
 				}
-				if !slices.Equal(seq, []uint64{2, 3, 5, 8}) {
-					t.Fatal(seq)
-				}
+				require.That(t, slices.Equal(seq, []uint64{2, 3, 5, 8}), seq)
 			}
 		})
 	}
@@ -239,9 +216,7 @@ func TestHiddenRoutedLive(t *testing.T) {
 		b.events = nil
 		e.w.call(method, ref, nil)
 		rows := liveList(b)
-		if len(rows) != 1 || rows[0].Hidden != hide || rows[0].LogicalID != ref.LogicalID {
-			t.Fatal(rows)
-		}
+		require.That(t, len(rows) == 1 && rows[0].Hidden == hide && rows[0].LogicalID == ref.LogicalID, rows)
 		var changed, live bool
 		for _, ev := range b.events {
 			if ev.Event == proto.EventSessionsChanged {
@@ -254,15 +229,11 @@ func TestHiddenRoutedLive(t *testing.T) {
 				}
 			}
 		}
-		if !changed || !live {
-			t.Fatal("missing visibility broadcasts", changed, live)
-		}
+		require.That(t, changed && live, "missing visibility broadcasts", changed, live)
 		for _, hidden := range []bool{false, true} {
 			var ls proto.SessionsListResult
 			b.call(proto.MethodSessionsList, proto.SessionsListParams{Hidden: hidden}, &ls)
-			if slices.ContainsFunc(ls.Sessions, func(r proto.SessionSummary) bool { return r.LogicalID == ref.LogicalID }) != (hidden == hide) {
-				t.Fatal(ls)
-			}
+			require.That(t, slices.ContainsFunc(ls.Sessions, func(r proto.SessionSummary) bool { return r.LogicalID == ref.LogicalID }) == (hidden == hide), ls)
 		}
 		if s := e.w.snapshot(m.Session); s.Meta.Hidden != hide || s.Meta.LogicalID != ref.LogicalID {
 			t.Fatal(s.Meta)

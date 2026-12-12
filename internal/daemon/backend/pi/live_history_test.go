@@ -13,6 +13,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // This native RPC peer can change its in-memory identity without touching
@@ -36,16 +37,12 @@ for line in sys.stdin:
     print(json.dumps({'type':'response','command':typ,'id':q['id'],'success':True,'data':data}),flush=True)
 `
 	bin := filepath.Join(f.root, "fault-peer")
-	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0700))
 	f.d.cfg.Bin = bin
 }
 func mode(t *testing.T, f *fixture, value string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(f.root, "mode"), []byte(value), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "mode"), []byte(value), 0600))
 }
 
 func TestMultiBackendPiCleanupPendingReservesSlot(t *testing.T) {
@@ -53,9 +50,7 @@ func TestMultiBackendPiCleanupPendingReservesSlot(t *testing.T) {
 	faultPeer(t, f)
 	mode(t, f, "block-cleanup")
 	reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: f.d, Health: driver.Ready})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var c execution.Controller
 	req := driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1}
 	s, err := c.Open(t.Context(), reg, "pi", req)
@@ -66,27 +61,19 @@ func TestMultiBackendPiCleanupPendingReservesSlot(t *testing.T) {
 		t.Fatal("published an unauthenticated event")
 	}
 	r, err := s.Send(t.Context(), driver.Input{OperationID: "bad", Text: "never"})
-	if r.State != driver.NotWritten || !errors.Is(err, driver.ErrClosed) {
-		t.Fatal(r, err)
-	}
+	require.That(t, r.State == driver.NotWritten && errors.Is(err, driver.ErrClosed), r, err)
 	req.Epoch++
 	if b, err := c.Open(t.Context(), reg, "pi", req); b != nil || !errors.Is(err, driver.ErrBusy) {
 		t.Fatal("controller reused uncertain slot", err)
 	}
-	if err := os.Chmod(filepath.Join(f.root, ".config", "mogu", "locks", "registry.lock"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(filepath.Join(f.root, ".config", "mogu", "locks", "registry.lock"), 0600))
 	mode(t, f, "normal")
 	if err := s.Close(); err != nil {
 		t.Fatal("cannot retry lease cleanup", err)
 	}
 	next, err := c.Open(t.Context(), reg, "pi", req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := next.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, next.Close())
 }
 func TestMultiBackendPiSessionDriftIsLatched(t *testing.T) {
 	for _, change := range []string{"wrong-path", "wrong-id"} {
@@ -95,24 +82,18 @@ func TestMultiBackendPiSessionDriftIsLatched(t *testing.T) {
 			faultPeer(t, f)
 			mode(t, f, "normal")
 			b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer b.Close()
 			for _, state := range []string{change, "normal"} {
 				mode(t, f, state)
 				r, err := b.Send(t.Context(), driver.Input{OperationID: "op", Text: "never"})
-				if r.State != driver.NotWritten || !errors.Is(err, driver.ErrHistory) {
-					t.Fatal(r, err)
-				}
+				require.That(t, r.State == driver.NotWritten && errors.Is(err, driver.ErrHistory), r, err)
 			}
 			if err := b.Stop(t.Context()); !errors.Is(err, driver.ErrHistory) {
 				t.Fatal("aborted unknown owner", err)
 			}
 			raw, err := os.ReadFile(filepath.Join(f.root, "fault-wire"))
-			if err != nil || string(raw) != "get_state\nget_state\n" {
-				t.Fatalf("unexpected native commands %q: %v", raw, err)
-			}
+			require.Thatf(t, err == nil && string(raw) == "get_state\nget_state\n", "unexpected native commands %q: %v", raw, err)
 		})
 	}
 }
@@ -121,9 +102,7 @@ func TestMultiBackendPiCannotSealUnprovenLiveLeaf(t *testing.T) {
 	faultPeer(t, f)
 	mode(t, f, "normal")
 	b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
 	probe := b.(interface {
 		ReadLiveHistory(context.Context, string) (driver.History, error)
@@ -138,9 +117,7 @@ func TestMultiBackendPiCannotSealUnprovenLiveLeaf(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			write(t, filepath.Join(f.root, "live-tree"), tree)
 			h, err := probe.ReadLiveHistory(t.Context(), "")
-			if !errors.Is(err, driver.ErrHistory) || h.Through != "" || len(h.Records) != 0 {
-				t.Fatal(h, err)
-			}
+			require.That(t, errors.Is(err, driver.ErrHistory) && h.Through == "" && len(h.Records) == 0, h, err)
 		})
 	}
 }
@@ -149,9 +126,7 @@ func TestMultiBackendPiSealUsesLiveLeaf(t *testing.T) {
 	rows := []any{hdr(f.k.ID, f.cwd), rec("a", "", "base"), rec("b", "a", "active")}
 	write(t, f.file, rows...)
 	b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
 	probe := b.(interface {
 		ReadLiveHistory(context.Context, string) (driver.History, error)
@@ -159,9 +134,7 @@ func TestMultiBackendPiSealUsesLiveLeaf(t *testing.T) {
 	// The running fake still has b selected; an external append makes c
 	// the cold disk leaf. Only b can be the authenticated seal point.
 	fout, err := os.OpenFile(f.file, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = json.NewEncoder(fout).Encode(rec("c", "a", "unrelated")); err != nil {
 		t.Fatal(err)
 	}
@@ -169,17 +142,11 @@ func TestMultiBackendPiSealUsesLiveLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 	cold, err := f.d.ReadHistory(t.Context(), f.k, driver.Span{})
-	if err != nil || cold.Through != "c" {
-		t.Fatal(cold, err)
-	}
+	require.That(t, err == nil && cold.Through == "c", cold, err)
 	hot, err := probe.ReadLiveHistory(t.Context(), "a")
-	if err != nil || hot.Through != "b" || len(hot.Records) != 1 || hot.Records[0].Text != "active" {
-		t.Fatal(hot, err)
-	}
+	require.That(t, err == nil && hot.Through == "b" && len(hot.Records) == 1 && hot.Records[0].Text == "active", hot, err)
 	fixed, err := f.d.ReadHistory(t.Context(), f.k, driver.Span{After: "a", Through: "b"})
-	if err != nil || fixed.Fingerprint != hot.Fingerprint {
-		t.Fatal(fixed, err)
-	}
+	require.That(t, err == nil && fixed.Fingerprint == hot.Fingerprint, fixed, err)
 	if _, err := probe.ReadLiveHistory(t.Context(), "c"); !errors.Is(err, driver.ErrHistory) {
 		t.Fatal("unrelated lower bound accepted", err)
 	}

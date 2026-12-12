@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -76,9 +77,7 @@ func TestPlanLivesInSidebarTodo(t *testing.T) {
 			found = y
 		}
 	}
-	if found < 0 {
-		t.Fatal("plan missing from sidebar")
-	}
+	require.That(t, found >= 0, "plan missing from sidebar")
 	// Hovering the step shows its detail with the status.
 	drain(t, m, m.update(tea.MouseMotionMsg{X: side + 3, Y: found}))
 	mustContain(t, m, "in_progress")
@@ -87,9 +86,7 @@ func TestPlanLivesInSidebarTodo(t *testing.T) {
 	layout := render.SidebarGeometry(m.height, ctx)
 	drain(t, m, m.update(tea.MouseClickMsg{X: side + 3, Y: layout.NewRow, Button: tea.MouseLeft}))
 	noRequest(t, d)
-	if m.sid() != "" || !m.cur.explicit {
-		t.Fatal("New session did not open a draft")
-	}
+	require.That(t, m.sid() == "" && m.cur.explicit, "New session did not open a draft")
 }
 
 func TestCompletedPlanExpires(t *testing.T) {
@@ -133,9 +130,7 @@ func TestSwitchingSessionsKeepsDialogPending(t *testing.T) {
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "confirm", Title: "Approve?", Created: time.Now().UnixMilli()})
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown, tea.ModCtrl))
 	noRequest(t, d) // no answer was sent
-	if m.sid() != "b" || m.top() != nil || m.cur.ask != nil {
-		t.Fatal("did not switch away from the dialog")
-	}
+	require.That(t, m.sid() == "b" && m.top() == nil && m.cur.ask == nil, "did not switch away from the dialog")
 	press(t, m, key(tea.KeyUp, tea.ModCtrl))
 	if p := m.cur.ask; m.sid() != "a" || p == nil || p.dialog != "q" || p.selected != 1 {
 		t.Fatal("dialog not restored")

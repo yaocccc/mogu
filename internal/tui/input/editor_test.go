@@ -2,6 +2,7 @@ package input
 
 import (
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/require"
 	"testing"
 )
 
@@ -103,18 +104,14 @@ func TestJumpAndExternalReplacement(t *testing.T) {
 	e.SetValue("a b a")
 	press(&e, "tui.editor.cursorLineStart")
 	press(&e, "tui.editor.jumpForward")
-	if !e.Jumping() {
-		t.Fatal("not waiting")
-	}
+	require.That(t, e.Jumping(), "not waiting")
 	e.Update("", tea.KeyPressMsg{Code: 'a', Text: "a"})
 	if e.Area.Column() != 4 || e.Jumping() {
 		t.Fatal(e.Area.Column())
 	}
 	press(&e, "tui.editor.jumpBackward")
 	e.Update("", tea.KeyPressMsg{Code: tea.KeyEscape})
-	if e.Jumping() {
-		t.Fatal("not cancelled")
-	}
+	require.That(t, !e.Jumping(), "not cancelled")
 	e.Update("", tea.KeyPressMsg{Text: "x"})
 	e.SetValue("external")
 	press(&e, "tui.editor.undo")
@@ -146,7 +143,5 @@ func TestCompletionPreservesUnicodeSuffixCursorAndUndo(t *testing.T) {
 		t.Fatalf("wrong rune cursor: %d", e.CursorOffset())
 	}
 	e.Update("tui.editor.undo", tea.KeyPressMsg{})
-	if e.Value() != "前文 @文 后文" {
-		t.Fatal("completion not undoable")
-	}
+	require.That(t, e.Value() == "前文 @文 后文", "completion not undoable")
 }

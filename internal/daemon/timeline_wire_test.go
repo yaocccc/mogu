@@ -22,6 +22,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -50,9 +51,7 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			dir := filepath.Join(agent, "sessions", "p")
 			must := func(e error) {
 				t.Helper()
-				if e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, e)
 			}
 			must(os.MkdirAll(dir, 0700))
 			file := filepath.Join(dir, "p.jsonl")
@@ -87,9 +86,7 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			must(os.WriteFile(file, []byte(lines.String()), 0600))
 			pg, e := pd.Discover(ctx, "")
 			must(e)
-			if len(pg.Entries) != 1 {
-				t.Fatal(pg)
-			}
+			require.That(t, len(pg.Entries) == 1, pg)
 			a := pg.Entries[0]
 			fk := drivertest.New(drivertest.Config{})
 			var recs []driver.Record
@@ -199,14 +196,10 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			ids := map[string]bool{}
 			toolIDs := map[string]bool{}
 			for i, it := range snap.Items {
-				if ids[it.ID] || it.SegmentID == "" {
-					t.Fatal("bad identity", it.ID)
-				}
+				require.That(t, !ids[it.ID] && it.SegmentID != "", "bad identity", it.ID)
 				ids[it.ID] = true
 				if i == 30 && !verified {
-					if it.HistoryGap != "handoff_unverified" {
-						t.Fatal(it)
-					}
+					require.That(t, it.HistoryGap == "handoff_unverified", it)
 					continue
 				}
 				k, instance, j := "A/", "pi", i/2+1
@@ -226,36 +219,26 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 					toolIDs[it.ToolID] = true
 					continue
 				}
-				if it.Text != body(k+role, j) || it.Source != instance || it.MessageIndex != i+1 {
-					t.Fatalf("index %d: %+v", i, it)
-				}
+				require.Thatf(t, it.Text == body(k+role, j) && it.Source == instance && it.MessageIndex == i+1, "index %d: %+v", i, it)
 			}
 			if verified && (snap.Meta.MessageCount != 36 || len(snap.Items[30].Images) != 1 || snap.Items[30].Images[0].Data != "fixture-image") {
 				t.Fatal("lost message count or original image")
 			}
 			raw, e := json.Marshal(snap)
 			must(e)
-			if strings.Contains(string(raw), "PRIVATE_HANDOFF") {
-				t.Fatal("raw wrapper leaked")
-			}
+			require.That(t, !strings.Contains(string(raw), "PRIVATE_HANDOFF"), "raw wrapper leaked")
 			var win proto.Snapshot
 			w.call(proto.MethodSessionSubscribe, proto.SessionRef{Session: id, MaxBytes: 1024}, &win)
-			if win.ItemBase == 0 {
-				t.Fatal("wanted a window")
-			}
+			require.That(t, win.ItemBase != 0, "wanted a window")
 			all := win.Items
 			for before := win.ItemBase; before > 0; {
 				var page proto.SessionHistoryPage
 				w.call(proto.MethodSessionHistory, proto.SessionHistoryParams{Session: id, Revision: win.Revision, Before: before}, &page)
-				if page.ItemBase >= before {
-					t.Fatal(page)
-				}
+				require.That(t, page.ItemBase < before, page)
 				all = append(append([]view.Item(nil), page.Items...), all...)
 				before = page.ItemBase
 			}
-			if !reflect.DeepEqual(all, snap.Items) {
-				t.Fatal("window lost or duplicated blocks")
-			}
+			require.That(t, reflect.DeepEqual(all, snap.Items), "window lost or duplicated blocks")
 			if pd.scans.Load() != 1 || fk.HistoryReads(b) != nB+1 || pd.opens.Load() != 0 {
 				t.Fatalf("reads %d/%d, opens %d", pd.scans.Load(), fk.HistoryReads(b)-nB, pd.opens.Load())
 			}
@@ -265,9 +248,7 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			enableLogical(other)
 			var reopened proto.SessionOpened
 			other.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: l.ID}, &reopened)
-			if reopened.Session.Session != id || !reflect.DeepEqual(other.snapshot(id).Items, snap.Items) {
-				t.Fatal("reopened timeline differs")
-			}
+			require.That(t, reopened.Session.Session == id && reflect.DeepEqual(other.snapshot(id).Items, snap.Items), "reopened timeline differs")
 			other.c.CloseNow()
 			// Simulate external loss of B's stable cursor. Its original data must not
 			// survive a fresh explicit open; A's sealed and active intervals remain.
@@ -294,9 +275,7 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 					t.Fatalf("same-native loss discarded intact history: %d blocks", len(broken.Items))
 				}
 			}
-			if pd.opens.Load() != 0 || fk.Counts().Opened != 0 {
-				t.Fatal("cold read acquired writer")
-			}
+			require.That(t, pd.opens.Load() == 0 && fk.Counts().Opened == 0, "cold read acquired writer")
 		})
 	}
 }

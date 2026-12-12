@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // An untrusted project is not an untrusted thread ID. Exercise both the
@@ -22,14 +23,10 @@ func TestUnlocatedNativePage(t *testing.T) {
 		b := r.open(t, nil)
 		k := b.Source().Key
 		keys = append(keys, k)
-		if e := b.Close(); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, b.Close())
 		p := filepath.Join(r.home, "fixture-threads", k.ID+".json")
 		raw, e := os.ReadFile(p)
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		var row map[string]json.RawMessage
 		if e = json.Unmarshal(raw, &row); e != nil {
 			t.Fatal(e)
@@ -44,24 +41,16 @@ func TestUnlocatedNativePage(t *testing.T) {
 		}
 	}
 	first, e := r.d.Discover(t.Context(), "")
-	if e != nil || first.Next == "" || len(first.Entries) != 1 || first.Entries[0] != (driver.Metadata{Key: keys[0]}) {
-		t.Fatal(first, e)
-	}
+	require.That(t, e == nil && first.Next != "" && len(first.Entries) == 1 && first.Entries[0] == (driver.Metadata{Key: keys[0]}), first, e)
 	last, e := r.d.Discover(t.Context(), first.Next)
-	if e != nil || last.Next != "" || len(last.Entries) != 1 || last.Entries[0] != (driver.Metadata{Key: keys[1], CWD: r.cwd}) {
-		t.Fatal(last, e)
-	}
+	require.That(t, e == nil && last.Next == "" && len(last.Entries) == 1 && last.Entries[0] == (driver.Metadata{Key: keys[1], CWD: r.cwd}), last, e)
 	n := 0
 	e = r.d.NewMetadataWalk()(t.Context(), func(m driver.Metadata, _ int64, p *driver.NativeKey) error {
-		if n >= 2 || m.Key != keys[n] || n == 0 && m.CWD != "" || n == 1 && m.CWD != r.cwd || p != nil {
-			t.Fatal(n, m, p)
-		}
+		require.That(t, n < 2 && m.Key == keys[n] && (n != 0 || m.CWD == "") && (n != 1 || m.CWD == r.cwd) && p == nil, n, m, p)
 		n++
 		return nil
 	})
-	if e != nil || n != 2 {
-		t.Fatal(n, e)
-	}
+	require.That(t, e == nil && n == 2, n, e)
 	for _, cwd := range []string{"", r.cwd} {
 		if b, e := r.d.Open(t.Context(), driver.OpenRequest{Resume: &keys[0], CWD: cwd, Epoch: 1}); e == nil || b != nil {
 			t.Fatal("resumed unlocated thread", cwd, e)
@@ -77,18 +66,12 @@ func TestMetadataScanNeverLoadsThread(t *testing.T) {
 	r.config(t, `{"pageSize":1}`)
 	a := r.open(t, nil)
 	b := r.open(t, nil)
-	if e := a.Close(); e != nil {
-		t.Fatal(e)
-	}
-	if e := b.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, a.Close())
+	require.NoError(t, b.Close())
 	k := b.Source().Key
 	f := filepath.Join(r.home, "fixture-threads", k.ID+".json")
 	raw, e := os.ReadFile(f)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	var h map[string]json.RawMessage
 	if e = json.Unmarshal(raw, &h); e != nil {
 		t.Fatal(e)
@@ -101,17 +84,11 @@ func TestMetadataScanNeverLoadsThread(t *testing.T) {
 	n := 0
 	e = r.d.NewMetadataWalk()(t.Context(), func(m driver.Metadata, at int64, parent *driver.NativeKey) error {
 		n++
-		if at <= 0 || m.CWD != r.cwd {
-			t.Fatal(at, m.CWD)
-		}
-		if m.Key == k && (parent == nil || *parent != a.src.Key) {
-			t.Fatal("lost native parent")
-		}
+		require.That(t, at > 0 && m.CWD == r.cwd, at, m.CWD)
+		require.That(t, m.Key != k || (parent != nil && *parent == a.src.Key), "lost native parent")
 		return nil
 	})
-	if e != nil || n != 2 || r.count(t, "thread/resume") != 0 || r.count(t, "thread/read") != 0 || r.count(t, "thread/list") != 2 {
-		t.Fatal(n, e)
-	}
+	require.That(t, e == nil && n == 2 && r.count(t, "thread/resume") == 0 && r.count(t, "thread/read") == 0 && r.count(t, "thread/list") == 2, n, e)
 	if e = os.Remove(f); e != nil {
 		t.Fatal(e)
 	}

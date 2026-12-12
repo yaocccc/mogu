@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
@@ -37,21 +38,15 @@ func TestStopRequestFrames(t *testing.T) {
 			x.snapshot.Meta.BindingEpoch++ // params belong to the keypress, not the subsequent send.
 			for _, f := range []proto.Frame{sendStop(t, m, d, abort, proto.MethodSessionAbort), sendStop(t, m, d, close, proto.MethodSessionClose)} {
 				var p map[string]any
-				if err := json.Unmarshal(f.Params, &p); err != nil {
-					t.Fatal(err)
-				}
-				if p["session"] != "h" {
-					t.Fatal(p)
-				}
+				require.NoError(t, json.Unmarshal(f.Params, &p))
+				require.That(t, p["session"] == "h", p)
 				if epoch, ok := p["bindingEpoch"]; ok != (tc.routes && tc.epoch != 0) || ok && epoch != float64(tc.epoch) {
 					t.Fatal(p)
 				}
 				want := tc.wantOp
 				if f.Method == proto.MethodSessionClose {
 					want = ""
-					if p["force"] != true {
-						t.Fatal(p)
-					}
+					require.That(t, p["force"] == true, p)
 				}
 				if op, ok := p["operation"]; ok != (want != "") || ok && op != want {
 					t.Fatal(p)

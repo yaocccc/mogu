@@ -17,6 +17,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // daemonHome isolates HOME and the state directory; it returns the state
@@ -25,9 +26,7 @@ func daemonHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(state, 0o700))
 	t.Setenv("HOME", home)
 	t.Setenv(proto.EnvStateDir, state)
 	t.Setenv("CODEX_HOME", "")
@@ -61,18 +60,14 @@ func startDaemon(t *testing.T, state string, args ...string) (proto.Endpoint, *b
 			t.Fatalf("mogud exited: %v", err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
+		require.That(t, !time.Now().After(deadline), err)
 	}
 }
 
 func health(t *testing.T, wsURL string) {
 	t.Helper()
 	resp, err := http.Get("http" + strings.TrimSuffix(strings.TrimPrefix(wsURL, "ws"), proto.WSPath) + proto.HealthPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("%s: HTTP %d", wsURL, resp.StatusCode)
@@ -93,21 +88,13 @@ func TestListenSeveralAddresses(t *testing.T) {
 	if private != "" {
 		want = 3
 	}
-	if len(e.URLs) != want || e.URL != e.URLs[want-2] || !strings.HasPrefix(e.URL, "ws://127.0.0.2:") {
-		t.Fatalf("record url=%s urls=%v", e.URL, e.URLs)
-	}
+	require.Thatf(t, len(e.URLs) == want && e.URL == e.URLs[want-2] && strings.HasPrefix(e.URL, "ws://127.0.0.2:"), "record url=%s urls=%v", e.URL, e.URLs)
 	for _, u := range e.URLs {
 		health(t, u)
-		if !strings.Contains(out.String(), "Listening on "+u) {
-			t.Fatalf("output lacks %s:\n%s", u, out)
-		}
+		require.Thatf(t, strings.Contains(out.String(), "Listening on "+u), "output lacks %s:\n%s", u, out)
 	}
-	if (private != "") != strings.Contains(out.String(), "plain WebSocket") {
-		t.Fatalf("private note (private=%q):\n%s", private, out)
-	}
-	if private != "" && !strings.HasPrefix(e.URLs[0], "ws://"+private+":") {
-		t.Fatalf("private listener %v", e.URLs)
-	}
+	require.Thatf(t, (private != "") == strings.Contains(out.String(), "plain WebSocket"), "private note (private=%q):\n%s", private, out)
+	require.Thatf(t, private == "" || strings.HasPrefix(e.URLs[0], "ws://"+private+":"), "private listener %v", e.URLs)
 }
 
 // privateHostIPv4 returns a private IPv4 address of this host, or "" (the
@@ -131,34 +118,24 @@ func privateHostIPv4(t *testing.T) string {
 func TestListenFailureClosesAll(t *testing.T) {
 	state := daemonHome(t)
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer busy.Close()
 	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	freeAddr := free.Addr().String()
 	free.Close()
 	err = run(t.Context(), []string{"--listen", freeAddr + "," + busy.Addr().String()}, io.Discard, io.Discard)
-	if err == nil {
-		t.Fatal("started with a busy address")
-	}
+	require.That(t, err != nil, "started with a busy address")
 	if _, err := endpoint.Read(state); err == nil {
 		t.Fatal("discovery record published")
 	}
 	// The first address was released.
 	l, err := net.Listen("tcp", freeAddr)
-	if err != nil {
-		t.Fatalf("first listener not closed: %v", err)
-	}
+	require.Thatf(t, err == nil, "first listener not closed: %v", err)
 	l.Close()
 	for _, bad := range []string{"0.0.0.0:0", "127.0.0.1:0,8.8.8.8:0", "devbox:0"} {
 		err := run(t.Context(), []string{"--listen", bad}, io.Discard, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "loopback") {
-			t.Fatalf("%s: %v", bad, err)
-		}
+		require.Thatf(t, err != nil && strings.Contains(err.Error(), "loopback"), "%s: %v", bad, err)
 	}
 }
 
@@ -174,9 +151,7 @@ func TestConfigListen(t *testing.T) {
 	state = daemonHome(t)
 	writeConfig(t, state, `{"listen": ["127.0.0.3:0"]}`)
 	e, _ = startDaemon(t, state, "--listen", "127.0.0.5:0")
-	if len(e.URLs) != 1 || !strings.HasPrefix(e.URLs[0], "ws://127.0.0.5:") {
-		t.Fatalf("flag listen %v", e.URLs)
-	}
+	require.Thatf(t, len(e.URLs) == 1 && strings.HasPrefix(e.URLs[0], "ws://127.0.0.5:"), "flag listen %v", e.URLs)
 
 	// A bad listen in the file names the file.
 	state = daemonHome(t)
@@ -188,9 +163,7 @@ func TestConfigListen(t *testing.T) {
 
 func writeConfig(t *testing.T, dir, data string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(data), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(data), 0o600))
 }
 
 func TestLoadConfig(t *testing.T) {
@@ -217,18 +190,14 @@ func TestLoadConfig(t *testing.T) {
 	}
 	path := filepath.Join(dir, proto.DaemonConfigFile)
 	writeConfig(t, dir, `{}`)
-	if err := os.Chmod(path, 0o666); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(path, 0o666))
 	if _, err := loadConfig(dir); err == nil {
 		t.Error("writable by others accepted")
 	}
 	os.Remove(path)
 	target := filepath.Join(t.TempDir(), "c.json")
 	os.WriteFile(target, []byte(`{}`), 0o600)
-	if err := os.Symlink(target, path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(target, path))
 	if _, err := loadConfig(dir); err == nil {
 		t.Error("symlink accepted")
 	}

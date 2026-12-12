@@ -12,6 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func workerReaders(t *testing.T) (fixture, *wire, *wire, proto.SessionInfo) {
@@ -23,9 +24,7 @@ func workerReaders(t *testing.T) (fixture, *wire, *wire, proto.SessionInfo) {
 	agent := filepath.Join(root, "agent")
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), Pi: bin, NoPlanUsage: true})
 	old, w := f.connect(t), recoveryPeer(t, f)
 	i := old.create()
@@ -47,15 +46,11 @@ func TestMultiBackendWorkerReadBinding(t *testing.T) {
 			w.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: i.Session, RouteID: route.RouteID, Thinking: "high", ExpectedSelectionVersion: &meta.SelectionVersion}, &pick)
 		}
 	}
-	if pick.SelectionVersion == 0 {
-		t.Fatal("fixture did not offer second route and high before switching")
-	}
+	require.That(t, pick.SelectionVersion != 0, "fixture did not offer second route and high before switching")
 	ref := proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(1), BindingEpoch: &meta.BindingEpoch}
 	old.transcriptFails(proto.CodeUnavailable, "logical_session_required", ref)
 	v, err := w.transcript(ref)
-	if err != nil || !strings.Contains(stringify(v.Items), "WORKER_CHILD_DONE 2") {
-		t.Fatalf("current routed reader: %v: %+v", err, v)
-	}
+	require.Thatf(t, err == nil && strings.Contains(stringify(v.Items), "WORKER_CHILD_DONE 2"), "current routed reader: %v: %+v", err, v)
 	stale := meta.BindingEpoch + 1
 	bad := ref
 	bad.BindingEpoch = &stale
@@ -69,9 +64,7 @@ func TestMultiBackendWorkerReadBinding(t *testing.T) {
 	// Simulate another native member being attached while the handle still
 	// has this recording cached. Neither handle nor revision authorizes a read.
 	index, e := catalog.Open(filepath.Join(f.root, "state"))
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	defer index.Close()
 	if e = index.Claim(t.Context(), i.LogicalID, "other", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "other", ID: "x", Discriminator: "x"}, CWD: f.root}); e != nil {
 		t.Fatal(e)
@@ -112,9 +105,7 @@ func TestMultiBackendWorkerReadReopened(t *testing.T) {
 	old.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "reopen same Pi"}, nil)
 	after := w.snapshot(i.Session).Meta.BindingEpoch
-	if before == after {
-		t.Fatal("writer reopened without a new epoch")
-	}
+	require.That(t, before != after, "writer reopened without a new epoch")
 	w.transcriptFails(proto.CodeUnavailable, "binding_changed", ref)
 	ref.BindingEpoch = &before
 	w.transcriptFails(proto.CodeUnavailable, "binding_changed", ref)
@@ -135,9 +126,7 @@ func TestMultiBackendFixtureColdForkMetadata(t *testing.T) {
 		w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true}, &rows)
 		for _, r := range rows.Sessions {
 			if strings.HasSuffix(r.File, "-FORKED_CHILD.jsonl") && r.ParentLogicalID == i.LogicalID {
-				if r.FirstMessage != "" || r.Session != "" || starts(t, f.root) != 1 {
-					t.Fatalf("enumeration loaded child: %+v", r)
-				}
+				require.Thatf(t, r.FirstMessage == "" && r.Session == "" && starts(t, f.root) == 1, "enumeration loaded child: %+v", r)
 				var child proto.SessionOpened
 				w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: r.LogicalID}, &child)
 				if child.Session.Name != "FORKED_CHILD" || child.Session.ParentLogicalID != i.LogicalID || starts(t, f.root) != 1 {

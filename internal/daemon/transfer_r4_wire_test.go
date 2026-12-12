@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Model a full authenticated old thread, independently from the capacity
@@ -52,9 +53,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 				ad = fullR4Target{a, mode == "both_full"}
 			}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: ad}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: b}, driver.Instance{ID: "c", Kind: "fake", Health: driver.Ready, Driver: c})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			cfg := daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true}
 			f, stop := recoveryDaemon(t, cfg)
 			peer := recoveryPeer(t, f)
@@ -79,12 +78,8 @@ func TestR4TransferBoundaries(t *testing.T) {
 			}
 			var op proto.OperationStatus
 			settle := func(adapter *captureRouteFake, binding driver.Binding, id string) {
-				if op.State != "accepted" {
-					t.Fatal(op)
-				}
-				if err := adapter.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); err != nil {
-					t.Fatal(err)
-				}
+				require.That(t, op.State == "accepted", op)
+				require.NoError(t, adapter.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 				waitFor(t, 3*time.Second, id, func() bool {
 					peer.call("operations.get", map[string]string{"operationId": id}, &op)
 					return op.State == "completed"
@@ -92,9 +87,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 			}
 			appendOutside := func(adapter *captureRouteFake, key driver.NativeKey, body string) {
 				hist, err := adapter.ReadHistory(t.Context(), key, driver.Span{})
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				adapter.Seed(key.ID, cwd, "outside", append(hist.Records, driver.Record{ID: "outside", Parent: hist.Through, Role: "assistant", Text: body}))
 			}
 			peer.call("session.submit", req("first", "a", task), &op)
@@ -119,9 +112,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 					t.Fatal(op, b.Counts())
 				}
 				peer.call("session.submit", req("new-id", "b", "middle task"), &op)
-				if op.State != "accepted" || len(b.Dispatches()) != 1 || !strings.Contains(b.Dispatches()[0].Text, "external flush") {
-					t.Fatal("new ID did not rebuild", op)
-				}
+				require.That(t, op.State == "accepted" && len(b.Dispatches()) == 1 && strings.Contains(b.Dispatches()[0].Text, "external flush"), "new ID did not rebuild", op)
 				return
 			}
 			peer.call("session.submit", middle, &op)
@@ -130,9 +121,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 				waitFor(t, 3*time.Second, "verified middle segment", func() bool { return strings.Contains(stringify(peer.snapshot(h).Items), "middle task") })
 				reads := a.HistoryReads(source.Source().Key)
 				for _, body := range []string{"stream delta one", "stream delta two"} {
-					if err := b.Emit(bb, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "in-flight", Text: body, Display: &driver.DisplayUpdate{}}); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, b.Emit(bb, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "in-flight", Text: body, Display: &driver.DisplayUpdate{}}))
 					waitFor(t, 3*time.Second, "actual streamed projection", func() bool { return strings.Contains(stringify(peer.snapshot(h).Items), body) })
 				}
 				// A second client reopening the running session joins the handle's
@@ -140,9 +129,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 				other := recoveryPeer(t, f)
 				var again proto.SessionOpened
 				other.call("session.open", map[string]string{"logicalId": opened.Session.LogicalID}, &again)
-				if again.Session.Session != h || !strings.Contains(stringify(other.snapshot(h).Items), "stream delta two") {
-					t.Fatal("reopen replaced the live projection")
-				}
+				require.That(t, again.Session.Session == h && strings.Contains(stringify(other.snapshot(h).Items), "stream delta two"), "reopen replaced the live projection")
 				if delta := a.HistoryReads(source.Source().Key) - reads; delta != 0 {
 					t.Fatal("sealed native reads during stream", delta)
 				}
@@ -154,9 +141,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 				selectRoute("c")
 				c.Plan("third", drivertest.Script{AfterAccept: drivertest.Gate{Err: errors.New("lost ACK")}})
 				peer.call("session.submit", req("third", "c", "third task"), &op)
-				if op.State != "unknown" {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "unknown", op)
 				appendOutside(b, bb.Source().Key, "external suffix after lost ACK")
 				stop()
 				f, _ = recoveryDaemon(t, cfg)

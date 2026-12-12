@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func ordinalEntries(t *testing.T, s *State, entries []map[string]any, leaf any) {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"entries": entries, "leafId": leaf})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = s.LoadEntries(raw); err != nil {
 		t.Fatal(err)
 	}
@@ -48,9 +48,7 @@ func TestMessageOrdinalsFullBranchAndContentBlocks(t *testing.T) {
 	}
 	ordinalEntries(t, &s, entries, "name")
 	requireIndices(t, &s, 5, []int{1, 2, 3, 4, 5})
-	if s.Name != "named" {
-		t.Fatal("session metadata changed")
-	}
+	require.That(t, s.Name == "named", "session metadata changed")
 	ordinalEntries(t, &s, entries, "sibling")
 	requireIndices(t, &s, 2, []int{1, 2})
 	ordinalEntries(t, &s, entries, nil)
@@ -102,24 +100,16 @@ func TestMessageOrdinalsStreamingAndFallback(t *testing.T) {
 	// An authoritative refresh can arrive before the matching message_end.
 	ordinalEntries(t, &s, []map[string]any{ordinalEntry("a", nil, final)}, "a")
 	requireIndices(t, &s, 1, []int{1, 1})
-	if s.Items[0].ID != liveID {
-		t.Fatal("refresh changed a streaming block ID")
-	}
+	require.That(t, s.Items[0].ID == liveID, "refresh changed a streaming block ID")
 	apply(&s, `{"type":"message_end","message":`+final+`}`)
 	apply(&s, `{"type":"agent_settled"}`)
 	ordinalEntries(t, &s, []map[string]any{ordinalEntry("a", nil, final)}, "a")
 	requireIndices(t, &s, 1, []int{1, 1})
-	if err := s.LoadMessages([]byte(`{"messages":[` + final + `,{"role":"custom","display":false,"content":"hidden"},{"role":"custom","content":"visible"},{"role":"bashExecution","command":"pwd","output":"/tmp"},{"role":"branchSummary","summary":"branch"}]}`)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.LoadMessages([]byte(`{"messages":[`+final+`,{"role":"custom","display":false,"content":"hidden"},{"role":"custom","content":"visible"},{"role":"bashExecution","command":"pwd","output":"/tmp"},{"role":"branchSummary","summary":"branch"}]}`)))
 	requireIndices(t, &s, 4, []int{1, 1, 2, 3, 4})
 	apply(&s, `{"type":"message_end","message":{"role":"custom","display":false,"timestamp":5,"content":"hidden again"}}`)
 	requireIndices(t, &s, 4, []int{1, 1, 2, 3, 4})
-	if err := s.LoadState([]byte(`{"sessionId":"old"}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.LoadState([]byte(`{"sessionId":"new"}`)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.LoadState([]byte(`{"sessionId":"old"}`)))
+	require.NoError(t, s.LoadState([]byte(`{"sessionId":"new"}`)))
 	requireIndices(t, &s, 0, []int{})
 }

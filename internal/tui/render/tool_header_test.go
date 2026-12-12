@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -14,17 +15,11 @@ func TestToolHeadersUseFoldingPaletteAndTokenThresholds(t *testing.T) {
 	theme.Dim = "#666666"
 	item := view.Item{ID: "t", Role: "tool", ToolName: "read", HasResult: true, Arguments: json.RawMessage(`{"path":"sample.ts","offset":7}`), Text: "export const answer = 42;", EstimatedTokens: 5000}
 	row := toolCallHeader(item, false, theme, 100)
-	if ansi.StringWidth(row) >= 100 || strings.Contains(ansi.Strip(row), "  ≈") {
-		t.Fatal("short tool header padded to full width")
-	}
+	require.That(t, ansi.StringWidth(row) < 100 && !strings.Contains(ansi.Strip(row), "  ≈"), "short tool header padded to full width")
 	for _, fragment := range []string{paint("✓", theme.Success), paint("read", theme.Text), paint(toolPreview(item), theme.Dim), paint("≈5.0k tok", "#ffa500")} {
-		if !strings.Contains(row, fragment) {
-			t.Fatalf("missing role color %q in %q", fragment, row)
-		}
+		require.Thatf(t, strings.Contains(row, fragment), "missing role color %q in %q", fragment, row)
 	}
-	if strings.Contains(ansi.Strip(row), `"path":`) {
-		t.Fatal("protocol parameters leaked into header")
-	}
+	require.That(t, !strings.Contains(ansi.Strip(row), `"path":`), "protocol parameters leaked into header")
 	for _, tc := range []struct {
 		n            int
 		label, color string
@@ -38,9 +33,7 @@ func TestToolHeadersUseFoldingPaletteAndTokenThresholds(t *testing.T) {
 	failed.EstimatedTokens = 7000
 	group := toolGroupHeader([]view.Item{item, failed}, true, theme, 100)
 	for _, fragment := range []string{"2 calls", "2read", "1❌", "≈12.0k", paint(" 1❌", theme.Error)} {
-		if !strings.Contains(group, fragment) {
-			t.Fatalf("missing summary %q: %s", fragment, group)
-		}
+		require.Thatf(t, strings.Contains(group, fragment), "missing summary %q: %s", fragment, group)
 	}
 	long := item
 	long.Arguments = json.RawMessage(`{"path":"` + strings.Repeat("long-path/", 30) + `"}`)
@@ -59,9 +52,7 @@ func TestCompactToolGroupSummary(t *testing.T) {
 		{ToolName: "bash", HasResult: true, Error: true, EstimatedTokens: 1200},
 	}
 	got := ansi.Strip(toolGroupHeader(items, false, testTheme(), 120))
-	if got != "› 3 calls · 2edit  1bash 1❌ ≈11.2k" {
-		t.Fatal(got)
-	}
+	require.That(t, got == "› 3 calls · 2edit  1bash 1❌ ≈11.2k", got)
 	items[0].Running = true
 	items[1].HasResult = false
 	got = ansi.Strip(toolGroupHeader(items, false, testTheme(), 120))
@@ -70,9 +61,7 @@ func TestCompactToolGroupSummary(t *testing.T) {
 	}
 	items[2].Error = false
 	got = ansi.Strip(toolGroupHeader(items, false, testTheme(), 120))
-	if got != "› 3 calls · 2edit  1bash ≈11.2k" {
-		t.Fatal(got)
-	}
+	require.That(t, got == "› 3 calls · 2edit  1bash ≈11.2k", got)
 }
 
 func TestToolGroupSpacingAroundProse(t *testing.T) {
@@ -92,19 +81,13 @@ func TestToolGroupSpacingAroundProse(t *testing.T) {
 			if expanded {
 				first := blockByID(t, doc, "a")
 				last := blockByID(t, doc, "b")
-				if first.Start != group.End || strings.Trim(rows[group.End], " │") == "" {
-					t.Fatal("group header → first child must be adjacent")
-				}
+				require.That(t, first.Start == group.End && strings.Trim(rows[group.End], " │") != "", "group header → first child must be adjacent")
 				end = last.End
 			}
-			if reply.Start != end+1 || strings.Trim(rows[end], " │") != "" {
-				t.Fatal("whole group → prose must have exactly one blank row")
-			}
+			require.That(t, reply.Start == end+1 && strings.Trim(rows[end], " │") == "", "whole group → prose must have exactly one blank row")
 			tail := Transcript(items[:3], testTheme(), opts)
 			tailRows := strings.Split(ansi.Strip(tail.FullText()), "\n")
-			if strings.Trim(tailRows[len(tailRows)-2], " │") == "" {
-				t.Fatal("group without following prose must not leave a blank row")
-			}
+			require.That(t, strings.Trim(tailRows[len(tailRows)-2], " │") != "", "group without following prose must not leave a blank row")
 		}
 	}
 }

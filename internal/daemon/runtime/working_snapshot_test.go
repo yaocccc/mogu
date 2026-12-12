@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestWorkingLocalRunAndBoundedLedger(t *testing.T) {
@@ -21,21 +23,15 @@ func TestWorkingLocalRunAndBoundedLedger(t *testing.T) {
 		t.Fatalf("run: %+v", v)
 	}
 	apply(`{"type":"message_end","message":{"role":"assistant","id":"a","timestamp":1,"content":[{"type":"text","text":"one"}],"usage":{"input":100,"output":200}}}`, 4*time.Second)
-	if state.View().Output != 365 || !state.Current {
-		t.Fatal("duplicate final counted against current turn")
-	}
+	require.That(t, state.View().Output == 365 && state.Current, "duplicate final counted against current turn")
 	apply(`{"type":"agent_end"}`, 5*time.Second)
-	if !state.View().Active {
-		t.Fatal("agent_end settled the run")
-	}
+	require.That(t, state.View().Active, "agent_end settled the run")
 	apply(`{"type":"agent_settled"}`, 27*time.Second)
 	if v := state.View(); v.Active || !v.Ended.Equal(start.Add(27*time.Second)) {
 		t.Fatalf("settled: %+v", v)
 	}
 	state.Dismiss()
-	if state.View().Present {
-		t.Fatal("dismiss retained local presentation")
-	}
+	require.That(t, !state.View().Present, "dismiss retained local presentation")
 	apply(`{"type":"agent_start"}`, time.Minute)
 	if v := state.View(); !v.Active || !v.Present || v.Input != 0 || v.Output != 0 {
 		t.Fatalf("new run retained totals: %+v", v)
@@ -54,9 +50,7 @@ func TestWorkingSnapshotMaterializesBoundedParts(t *testing.T) {
 	const blocks = 50 * workingPartLimit
 	raw := `{"role":"assistant","content":[` + strings.TrimSuffix(strings.Repeat(`{"type":"text","text":"abcd"},`, blocks), ",") + `]}`
 	m, ok := workingDecode(json.RawMessage(raw))
-	if !ok {
-		t.Fatal("fixture rejected")
-	}
+	require.That(t, ok, "fixture rejected")
 	size := len(m.Content)
 	var state WorkingState
 	allocs := testing.AllocsPerRun(1, func() {
@@ -66,24 +60,16 @@ func TestWorkingSnapshotMaterializesBoundedParts(t *testing.T) {
 	if len(state.Parts) != workingPartLimit || state.estimate() != workingPartLimit {
 		t.Fatalf("parts=%d estimate=%v", len(state.Parts), state.estimate())
 	}
-	if allocs > 10*workingPartLimit {
-		t.Fatalf("snapshot allocated for all %d blocks: %v allocations", blocks, allocs)
-	}
-	if len(m.Content) != size {
-		t.Fatal("snapshot truncated the original message")
-	}
+	require.Thatf(t, !(allocs > 10*workingPartLimit), "snapshot allocated for all %d blocks: %v allocations", blocks, allocs)
+	require.That(t, len(m.Content) == size, "snapshot truncated the original message")
 	for _, content := range []string{`null`, `[]`} {
 		state.Parts = map[int]workingPart{7: {kind: "text", text: 4}}
 		state.snapshot(workingMessage{Role: "assistant", Content: json.RawMessage(content)})
-		if len(state.Parts) != 0 {
-			t.Fatalf("content %s kept stale parts", content)
-		}
+		require.Thatf(t, len(state.Parts) == 0, "content %s kept stale parts", content)
 	}
 	for _, content := range []string{`"text"`, `[{"type":"text","text":"ab"},{"type":7}]`} {
 		state.Parts = map[int]workingPart{7: {kind: "text", text: 4}}
 		state.snapshot(workingMessage{Role: "assistant", Content: json.RawMessage(content)})
-		if len(state.Parts) != 1 || state.Parts[7].text != 4 {
-			t.Fatalf("unreadable content %s replaced parts: %v", content, state.Parts)
-		}
+		require.Thatf(t, len(state.Parts) == 1 && state.Parts[7].text == 4, "unreadable content %s replaced parts: %v", content, state.Parts)
 	}
 }

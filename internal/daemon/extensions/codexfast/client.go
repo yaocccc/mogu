@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 type Caller interface {
@@ -21,12 +22,7 @@ func (s State) Available() bool {
 	if s.Level == "" || len(s.Levels) == 0 || len(s.Levels) > 32 {
 		return false
 	}
-	for _, level := range s.Levels {
-		if level == s.Level {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(s.Levels, s.Level)
 }
 func request(ctx context.Context, c Caller, method string, params any) (State, error) {
 	raw, err := c.CallExtension(ctx, method, params)

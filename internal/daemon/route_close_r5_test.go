@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Drive the actor mailbox by hand until both native results are available.
@@ -27,13 +28,9 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			t.Setenv("MOGU_TEST_DIR", root)
 			t.Setenv("MOGU_STATE_DIR", filepath.Join(root, "state"))
 			bin, err := filepath.Abs("../../tests/fake_rpc.py")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			s, err := New(Config{Token: "test", Cwd: root, AgentDir: agent, Pi: bin})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer s.Close()
 			file := filepath.Join(agent, "sessions", "project", "watched.jsonl")
 			if err = os.MkdirAll(filepath.Dir(file), 0700); err != nil {
@@ -41,9 +38,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			}
 			h := newHandle(s, file, root)
 			h.client, h.selected, err = pirpc.Start(bin, root, agent, file, "", nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer h.client.Close()
 			h.phase, h.routes.epoch = proto.PhaseLive, 1
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -69,15 +64,11 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 					select {
 					case msg := <-p.out:
 						var f proto.Frame
-						if err := json.Unmarshal(msg.data, &f); err != nil {
-							t.Fatal(err)
-						}
+						require.NoError(t, json.Unmarshal(msg.data, &f))
 						if f.Event != "" {
 							continue
 						}
-						if f.ID != id || (f.Error == nil) != (reason == "") || f.Error != nil && f.Error.Reason != reason {
-							t.Fatalf("request %d: %+v", id, f)
-						}
+						require.Thatf(t, f.ID == id && (f.Error == nil) == (reason == "") && (f.Error == nil || f.Error.Reason == reason), "request %d: %+v", id, f)
 						return
 					case <-ctx.Done():
 						t.Fatal("no reply", id, ctx.Err())
@@ -109,9 +100,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			h.post(func() { request(3, proto.MethodSessionPrompt, proto.PromptParams{Session: h.id, Text: "r5-reopened"}) })
 			reply(3, "")
 			body, err := os.ReadFile(file)
-			if err != nil || !bytes.Contains(body, []byte("r5-reopened")) {
-				t.Fatal("missing reopened input", err)
-			}
+			require.That(t, err == nil && bytes.Contains(body, []byte("r5-reopened")), "missing reopened input", err)
 		})
 	}
 }
@@ -123,9 +112,7 @@ func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {
 		t.Helper()
 		for _, force := range []bool{false, true} {
 			err := h.stopFrameTarget(proto.Frame{Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Force: force})})
-			if (err == nil) != (want == "") || err != nil && wireErr(err).Reason != want {
-				t.Fatal(force, err)
-			}
+			require.That(t, (err == nil) == (want == "") && (err == nil || wireErr(err).Reason == want), force, err)
 		}
 	}
 	h.routes.writer, h.routes.closing = w, w // ordinary ConfirmIdle in flight

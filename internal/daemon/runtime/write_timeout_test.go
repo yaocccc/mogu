@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Read one byte, then wait for permission to drain the pipe. The handshake
@@ -61,13 +63,9 @@ func writeTestClient(t *testing.T) (*Client, string, string) {
 	t.Setenv("MOGU_RPC_WRITE_GATE", gate)
 	t.Setenv("MOGU_RPC_WRITE_LOG", log)
 	bin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	c, err := Start(Config{NoSession: true, Bin: bin, Args: []string{"-test.run=^TestRPCWriteChild$", "--"}, AgentDir: root})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c, gate, log
 }
@@ -76,9 +74,7 @@ func waitWriteStarted(t *testing.T, c *Client) {
 	t.Helper()
 	select {
 	case event := <-c.Events():
-		if !bytes.Contains(event.Data, []byte(`"write_started"`)) {
-			t.Fatalf("missing write handshake: %+v", event)
-		}
+		require.Thatf(t, bytes.Contains(event.Data, []byte(`"write_started"`)), "missing write handshake: %+v", event)
 	case <-time.After(5 * time.Second):
 		t.Fatal("write did not start")
 	}
@@ -86,9 +82,7 @@ func waitWriteStarted(t *testing.T, c *Client) {
 
 func releaseWrite(t *testing.T, gate string) {
 	t.Helper()
-	if err := os.WriteFile(gate, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
 }
 
 func TestStartedWriteCancellationInvalidatesTransport(t *testing.T) {
@@ -111,9 +105,7 @@ func TestStartedWriteCancellationInvalidatesTransport(t *testing.T) {
 			}
 			select {
 			case err := <-result:
-				if !errors.Is(err, want) {
-					t.Fatalf("send error = %v, want %v", err, want)
-				}
+				require.Thatf(t, errors.Is(err, want), "send error = %v, want %v", err, want)
 			case <-time.After(3 * time.Second):
 				t.Fatal("send ignored cancellation")
 			}
@@ -163,9 +155,7 @@ func TestQueuedWriteCancellationKeepsTransportHealthy(t *testing.T) {
 	releaseWrite(t, gate)
 	select {
 	case err := <-result:
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("active write did not resume")
 	}
@@ -176,9 +166,7 @@ func TestQueuedWriteCancellationKeepsTransportHealthy(t *testing.T) {
 		t.Fatal(err)
 	}
 	received, err := os.ReadFile(log)
-	if err != nil || string(received) != "first\nhealthy\n" {
-		t.Fatalf("unexpected delivered commands: %q (%v)", received, err)
-	}
+	require.Thatf(t, err == nil && string(received) == "first\nhealthy\n", "unexpected delivered commands: %q (%v)", received, err)
 }
 
 func TestWriteCancellationAndConcurrentClose(t *testing.T) {
@@ -192,8 +180,7 @@ func TestWriteCancellationAndConcurrentClose(t *testing.T) {
 	waitWriteStarted(t, c)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() { defer wg.Done(); _ = c.Close() }()
+		wg.Go(func() { _ = c.Close() })
 	}
 	cancel()
 	closed := make(chan struct{})

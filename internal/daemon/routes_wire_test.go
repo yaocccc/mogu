@@ -17,6 +17,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // This checks the subprocess's audit, not a second assertion on the WS reply.
@@ -27,9 +28,7 @@ func TestMultiBackendRoutePiWire(t *testing.T) {
 	w.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
 	var preview proto.ModelsPreviewResult
 	w.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root}, &preview)
-	if len(preview.Routes) != 2 {
-		t.Fatal(preview)
-	}
+	require.That(t, len(preview.Routes) == 2, preview)
 	a, b := preview.Routes[0], preview.Routes[1]
 	var opened proto.SessionOpened
 	w.call(proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, CreationID: "pi-draft", Cwd: f.root}, &opened)
@@ -40,27 +39,19 @@ func TestMultiBackendRoutePiWire(t *testing.T) {
 	var op proto.OperationStatus
 	v := proto.SubmitParams{OperationID: "pi-once", RouteID: b.RouteID, Session: m.Session, ExpectedSelectionVersion: &selection.SelectionVersion, Intent: "next", Text: "fixture input"}
 	w.call(proto.MethodSessionSubmit, v, &op)
-	if op.State != "accepted" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "accepted", op)
 	w.call(proto.MethodSessionSubmit, v, &op)
 	log, err := os.Open(filepath.Join(f.root, "wire.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer log.Close()
 	sc := bufio.NewScanner(log)
 	count := 0
 	for sc.Scan() {
 		var row struct{ Kind, Model, Thinking string }
-		if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(sc.Bytes(), &row))
 		if row.Kind == "settings_at_prompt" {
 			count++
-			if row.Model != b.Model || row.Thinking != "low" {
-				t.Fatal(row)
-			}
+			require.That(t, row.Model == b.Model && row.Thinking == "low", row)
 		}
 	}
 	if sc.Err() != nil || count != 1 {
@@ -75,14 +66,10 @@ func TestMultiBackendRoutedLegacyBinding(t *testing.T) {
 	routed.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
 	var opened proto.SessionOpened
 	routed.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: old.File}, &opened)
-	if opened.Session.Session != old.Session || opened.Session.NativeID != old.NativeID {
-		t.Fatal(opened, old)
-	}
+	require.That(t, opened.Session.Session == old.Session && opened.Session.NativeID == old.NativeID, opened, old)
 	var models proto.ModelsResult
 	routed.call(proto.MethodSessionModels, proto.SessionRef{Session: old.Session}, &models)
-	if len(models.Routes) != 2 || len(models.Models) != 2 || models.Current.ID == "" {
-		t.Fatal(models)
-	}
+	require.That(t, len(models.Routes) == 2 && len(models.Models) == 2 && models.Current.ID != "", models)
 	r := models.Routes[1]
 	var ver proto.SelectionResult
 	routed.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: old.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &opened.Session.SelectionVersion}, &ver)
@@ -94,9 +81,7 @@ func TestMultiBackendRoutedLegacyBinding(t *testing.T) {
 		t.Fatal(op, starts(t, f.root))
 	}
 	routed.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: old.File}, &opened)
-	if opened.Session.Session != old.Session || opened.Session.NativeID != old.NativeID {
-		t.Fatal(opened)
-	}
+	require.That(t, opened.Session.Session == old.Session && opened.Session.NativeID == old.NativeID, opened)
 }
 
 func TestMultiBackendRouteRecoveryWire(t *testing.T) {
@@ -104,14 +89,10 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 	store := filepath.Join(cwd, "state")
 	fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "store", Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	reg, e := driver.NewRegistry(driver.Instance{ID: "native", Kind: "fake", Driver: fk, Health: driver.Ready})
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	start := func() (*wire, *wire, func()) {
 		s, e := daemon.New(daemon.Config{Token: "secret", Cwd: cwd, StateDir: store, Backends: reg, NoPlanUsage: true})
-		if e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, e)
 		srv := httptest.NewServer(s.LocalHandler())
 		f := fixture{s: s, url: "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath}
 		a, b := f.connect(t), f.connect(t)
@@ -152,22 +133,16 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 	v.OperationID = "unsent"
 	var op proto.OperationStatus
 	b.call(proto.MethodSessionSubmit, v, &op)
-	if op.State != "queued" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "queued", op)
 	b.call(proto.MethodSessionAbort, proto.SessionRef{Session: h.Session}, nil)
-	if fk.Counts().Stops != 1 {
-		t.Fatal("abort waited for prompt ACK")
-	}
+	require.That(t, fk.Counts().Stops == 1, "abort waited for prompt ACK")
 	stop()
 	stop = nil
 	a, _, stop = start()
 	for id, state := range map[string]string{"uncertain": "unknown", "unsent": "interrupted_unsent", "create": "bound"} {
 		op = proto.OperationStatus{}
 		a.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: id}, &op)
-		if op.State != state || op.LogicalID != h.LogicalID {
-			t.Fatal(id, op)
-		}
+		require.That(t, op.State == state && op.LogicalID == h.LogicalID, id, op)
 	}
 	if count := fk.Counts(); count.NativeSends != 1 || count.AcceptedTurns != 1 || count.Writers != 0 {
 		t.Fatal(count)
@@ -191,13 +166,9 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	fake := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "store", Models: []driver.Model{{Provider: "p", ID: "a"}, {Provider: "p", ID: "b"}}})
 	capture := &captureRouteFake{fake, make(chan driver.Binding, 1)}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "fake", Driver: capture, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true, FollowUp: true, SetModel: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: cwd, StateDir: cwd + "/state", Backends: reg, NoPlanUsage: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.Close()
 	srv := httptest.NewServer(s.LocalHandler())
 	defer srv.Close()
@@ -210,9 +181,7 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	}
 	var preview proto.ModelsPreviewResult
 	a.call("models.preview", map[string]any{"cwd": cwd}, &preview)
-	if len(preview.Routes) != 2 {
-		t.Fatal(preview)
-	}
+	require.That(t, len(preview.Routes) == 2, preview)
 	r := preview.Routes[0].RouteID
 	var opened proto.SessionOpened
 	a.call("session.new", map[string]any{"creationId": "create-direct", "routeId": r, "cwd": cwd}, &opened)
@@ -244,17 +213,11 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	}
 	sub["operationId"] = "op-b"
 	a.call("session.submit", sub, &op)
-	if op.State != "queued" || len(fake.Dispatches()) != 1 {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "queued" && len(fake.Dispatches()) == 1, op)
 	b.call("session.cancelPending", map[string]any{"session": h, "operationId": "op-b"}, &op)
-	if op.State != "cancelled" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "cancelled", op)
 	b.call("operations.get", map[string]string{"operationId": "op-a"}, &op)
-	if op.State != "accepted" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "accepted", op)
 	// Stale and conflicting input has no native dispatch. Another ID carrying
 	// exactly the same text is independent, including a busy native steer.
 	sub["operationId"] = "stale"
@@ -271,16 +234,12 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	sub["operationId"] = "steer"
 	sub["intent"] = "steer"
 	b.call("session.submit", sub, &op)
-	if op.State != "accepted" || fake.Dispatches()[1].Intent != "steer" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "accepted" && fake.Dispatches()[1].Intent == "steer", op)
 	// Both clients CAS the same version. Exactly one update is committed.
 	pick := map[string]any{"session": h, "routeId": preview.Routes[0].RouteID, "expectedSelectionVersion": v}
 	aID, bID := a.send("session.selectRoute", pick), b.send("session.selectRoute", pick)
 	ea, eb := a.wait(aID, nil), b.wait(bID, nil)
-	if (ea == nil) == (eb == nil) || ea != nil && ea.Reason != "selection_conflict" || eb != nil && eb.Reason != "selection_conflict" {
-		t.Fatal(ea, eb)
-	}
+	require.That(t, (ea == nil) != (eb == nil) && (ea == nil || ea.Reason == "selection_conflict") && (eb == nil || eb.Reason == "selection_conflict"), ea, eb)
 	v++
 	sub["routeId"] = preview.Routes[0].RouteID
 	sub["operationId"] = "frozen"
@@ -288,27 +247,19 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	b.fails(proto.CodeUnavailable, "session.submit", sub)
 	sub["intent"] = "next"
 	b.call("session.submit", sub, &op)
-	if op.State != "queued" {
-		t.Fatal(op)
-	}
+	require.That(t, op.State == "queued", op)
 	pick["expectedSelectionVersion"] = v
 	pick["routeId"] = r
 	a.call("session.selectRoute", pick, nil)
 	binding := <-capture.opened
 	for _, turn := range []string{"turn-1", "turn-2"} {
-		if err := fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn}); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for op.State != "accepted" {
-		if time.Now().After(deadline) {
-			t.Fatal("queued turn did not dispatch", op)
-		}
+		require.That(t, !time.Now().After(deadline), "queued turn did not dispatch", op)
 		b.call("operations.get", map[string]string{"operationId": "frozen"}, &op)
-		if op.State != "queued" && op.State != "send_attempting" && op.State != "accepted" {
-			t.Fatal(op)
-		}
+		require.That(t, op.State == "queued" || op.State == "send_attempting" || op.State == "accepted", op)
 	}
 	if calls := fake.Dispatches(); len(calls) != 3 || calls[2].Model != preview.Routes[0].Model || calls[2].Intent != "next" {
 		t.Fatal(calls)

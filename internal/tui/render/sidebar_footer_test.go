@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func footerQuotas() []PlanQuota {
@@ -30,20 +31,12 @@ func TestSidebarFooterCellsMatchRendering(t *testing.T) {
 			if inner >= 3 && cut(c.Daemon) != "● ›" {
 				t.Fatalf("inner %d daemon %q", inner, cut(c.Daemon))
 			}
-			if strings.ContainsAny(plain, "☰⚙") {
-				t.Fatalf("inner %d shows a settings button: %q", inner, plain)
-			}
-			if !c.Usage.Empty() && (c.Usage.Start <= c.Daemon.End || c.Usage.End != inner) {
-				t.Fatalf("inner %d usage overlaps buttons: %+v", inner, c)
-			}
+			require.Thatf(t, !strings.ContainsAny(plain, "☰⚙"), "inner %d shows a settings button: %q", inner, plain)
+			require.Thatf(t, c.Usage.Empty() || (c.Usage.Start > c.Daemon.End && c.Usage.End == inner), "inner %d usage overlaps buttons: %+v", inner, c)
 			// Usage never spills outside its own range.
 			outside := ansi.Cut(plain, 0, c.Daemon.End)
-			if strings.Contains(outside, "%") {
-				t.Fatalf("inner %d usage outside its range: %q", inner, plain)
-			}
-			if quotas == nil && strings.Contains(plain, "%") {
-				t.Fatalf("usage without plans: %q", plain)
-			}
+			require.Thatf(t, !strings.Contains(outside, "%"), "inner %d usage outside its range: %q", inner, plain)
+			require.Thatf(t, quotas != nil || !strings.Contains(plain, "%"), "usage without plans: %q", plain)
 		}
 	}
 }
@@ -69,9 +62,7 @@ func TestSidebarFooterUsageForms(t *testing.T) {
 	// Narrow footers show whole shares or none: never a partial number.
 	for inner := 4; inner < 8; inner++ {
 		plain := ansi.Strip(SidebarFooterLine(SidebarContext{Usage: quotas}, inner, theme))
-		if strings.ContainsAny(strings.Replace(plain, "24%", "", 1), "0123456789") {
-			t.Fatalf("inner %d shows a cut badge: %q", inner, plain)
-		}
+		require.Thatf(t, !strings.ContainsAny(strings.Replace(plain, "24%", "", 1), "0123456789"), "inner %d shows a cut badge: %q", inner, plain)
 	}
 }
 
@@ -85,9 +76,7 @@ func TestSidebarFooterCompactColors(t *testing.T) {
 		t.Fatalf("compact form %q", ansi.Strip(line))
 	}
 	for _, want := range []string{paint("5%", theme.Error), paint("20%", theme.Warning), paint("90%", theme.Text), paint(" | ", theme.Dim)} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("missing %q in %q", want, line)
-		}
+		require.Thatf(t, strings.Contains(line, want), "missing %q in %q", want, line)
 	}
 	theme.Dim = ""
 	if line := PlanUsageLine(quotas, 14, theme); !strings.Contains(line, paint(" | ", theme.Muted)) {
@@ -119,9 +108,7 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 		if ansi.StringWidth(line) != tc.inner || ansi.Cut(plain, c.Daemon.Start, c.Daemon.End) != tc.want {
 			t.Fatalf("%q inner %d: %q daemon %+v, want %q", tc.name, tc.inner, plain, c.Daemon, tc.want)
 		}
-		if strings.ContainsAny(plain, "☰⚙") {
-			t.Fatalf("%q: settings button shown: %q", tc.name, plain)
-		}
+		require.Thatf(t, !strings.ContainsAny(plain, "☰⚙"), "%q: settings button shown: %q", tc.name, plain)
 		if len(tc.quotas) > 0 && tc.inner >= 27 {
 			if c.Usage.Empty() || c.Usage.Start <= c.Daemon.End || !strings.Contains(ansi.Cut(plain, c.Usage.Start, c.Usage.End), "24%") {
 				t.Fatalf("%q: usage squeezed out: %q %+v", tc.name, plain, c)
@@ -130,9 +117,7 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 	}
 	// Control characters in a name never reach the terminal.
 	line := SidebarFooterLine(SidebarContext{Connected: true, DaemonName: "a\x1b[2Jb"}, 27, theme)
-	if strings.Contains(line, "\x1b[2J") {
-		t.Fatalf("unsanitized name: %q", line)
-	}
+	require.Thatf(t, !strings.Contains(line, "\x1b[2J"), "unsanitized name: %q", line)
 	// Both sidebar sides place the label at the content start.
 	for _, left := range []bool{true, false} {
 		ctx := SidebarContext{OnLeft: left, Connected: true, DaemonName: "cc", Usage: footerQuotas()}
@@ -149,9 +134,7 @@ func TestSidebarFooterConnectionColor(t *testing.T) {
 	theme.Success, theme.Error = "#00ff00", "#ff0000"
 	on := SidebarFooterLine(SidebarContext{Connected: true}, 20, theme)
 	off := SidebarFooterLine(SidebarContext{}, 20, theme)
-	if !strings.Contains(on, paint("●", theme.Success)) || !strings.Contains(off, paint("●", theme.Error)) {
-		t.Fatalf("dot colors: %q / %q", on, off)
-	}
+	require.Thatf(t, strings.Contains(on, paint("●", theme.Success)) && strings.Contains(off, paint("●", theme.Error)), "dot colors: %q / %q", on, off)
 }
 
 // The footer shows without plans, on both sides, and is the last row.
@@ -163,9 +146,7 @@ func TestSidebarFooterAlwaysPinned(t *testing.T) {
 			layout := SidebarGeometry(height, ctx)
 			rows := strings.Split(ansi.Strip(Sidebar(nil, theme, 24, height, ctx)), "\n")
 			if height < 5 {
-				if layout.UsageRow != -1 {
-					t.Fatalf("height %d kept the footer", height)
-				}
+				require.Thatf(t, layout.UsageRow == -1, "height %d kept the footer", height)
 				continue
 			}
 			if layout.UsageRow != height-1 || !strings.Contains(rows[height-1], "● ›") || strings.ContainsAny(rows[height-1], "☰⚙") {

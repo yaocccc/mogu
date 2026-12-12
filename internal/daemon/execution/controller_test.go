@@ -9,22 +9,19 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func registry(t *testing.T, d driver.Driver) *driver.Registry {
 	t.Helper()
 	r, err := driver.NewRegistry(driver.Instance{ID: "mem", Kind: "fake", Health: driver.Ready, Driver: d})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return r
 }
 func open(t *testing.T, c *execution.Controller, r *driver.Registry, epoch uint64) *execution.Session {
 	t.Helper()
 	s, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: epoch})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
 			t.Error(err)
@@ -38,28 +35,18 @@ func TestMultiBackendControllerRoundTrip(t *testing.T) {
 	var c execution.Controller
 	s := open(t, &c, r, 1)
 	src := s.Source()
-	if src.Epoch != 1 || src.Key.ID != "original" {
-		t.Fatal(src)
-	}
+	require.That(t, src.Epoch == 1 && src.Key.ID == "original", src)
 	if _, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 2}); !errors.Is(err, driver.ErrBusy) {
 		t.Fatal(err)
 	}
 	receipt, err := s.Send(t.Context(), driver.Input{OperationID: "op", Text: "hello"})
-	if err != nil || receipt.State != driver.Accepted {
-		t.Fatal(receipt, err)
-	}
-	if err := s.Stop(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, err == nil && receipt.State == driver.Accepted, receipt, err)
+	require.NoError(t, s.Stop(t.Context()))
 	for idx, k := range []driver.EventKind{driver.IdentityReady, driver.TurnStarted, driver.TurnEnded} {
 		e, ok := <-s.Events()
-		if !ok || e.Kind != k || e.Source != src || e.Seq != uint64(idx+1) || idx > 0 && e.TurnID != receipt.TurnID {
-			t.Fatal(e)
-		}
+		require.That(t, ok && e.Kind == k && e.Source == src && e.Seq == uint64(idx+1) && (idx <= 0 || e.TurnID == receipt.TurnID), e)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.Close())
 	if _, ok := <-s.Events(); ok {
 		t.Fatal("pump alive after close")
 	}
@@ -70,9 +57,7 @@ func TestMultiBackendControllerRoundTrip(t *testing.T) {
 	if rec, err := s.Send(t.Context(), driver.Input{OperationID: "late", Text: "late"}); rec.State != driver.NotWritten || !errors.Is(err, driver.ErrClosed) {
 		t.Fatal(rec, err)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	} // old handle must not release replacement
+	require.NoError(t, s.Close()) // old handle must not release replacement
 	if n := f.Counts(); n.Created != 2 || n.Writers != 1 || n.MaxWriters != 1 || n.NativeSends != 1 || n.AcceptedTurns != 1 || n.Stops != 1 {
 		t.Fatal(n)
 	}
@@ -102,9 +87,7 @@ func TestMultiBackendControllerUnknownDelivery(t *testing.T) {
 	}
 	cancel()
 	o := <-out
-	if o.r.State != driver.Unknown || !errors.Is(o.err, driver.ErrDeliveryUnknown) || !errors.Is(o.err, context.Canceled) {
-		t.Fatal(o)
-	}
+	require.That(t, o.r.State == driver.Unknown && errors.Is(o.err, driver.ErrDeliveryUnknown) && errors.Is(o.err, context.Canceled), o)
 	if n := f.Counts(); n.NativeSends != 1 || n.AcceptedTurns != 1 {
 		t.Fatal(n)
 	}
@@ -169,12 +152,8 @@ func TestMultiBackendControllerLateEvents(t *testing.T) {
 		ch <- driver.Event{Source: src, Seq: uint64(i)}
 	}
 	// A stalled consumer cannot hold up Close even with more than a full buffer of native events.
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if cap(s.Events()) >= 98 {
-		t.Fatal("unbounded backlog")
-	}
+	require.NoError(t, s.Close())
+	require.That(t, cap(s.Events()) < 98, "unbounded backlog")
 }
 
 func TestMultiBackendControllerPartialOpen(t *testing.T) {
@@ -206,9 +185,7 @@ func TestMultiBackendControllerPartialOpen(t *testing.T) {
 	if _, err := c.Open(t.Context(), r, "mem", req); !errors.Is(err, driver.ErrBusy) {
 		t.Fatal(err)
 	}
-	if err := res.s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, res.s.Close())
 	if n := f.Counts(); n.Writers != 0 || n.MaxWriters != 1 || n.Created != 1 || n.NativeSends != 0 {
 		t.Fatal(n)
 	}
@@ -230,12 +207,8 @@ func TestMultiBackendControllerCloseDuringWrite(t *testing.T) {
 		result <- err
 	}()
 	<-entered
-	if err := s.Stop(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.Stop(t.Context()))
+	require.NoError(t, s.Close())
 	if err := <-result; !errors.Is(err, driver.ErrDeliveryUnknown) || !errors.Is(err, driver.ErrClosed) {
 		t.Fatal(err)
 	}
@@ -264,9 +237,7 @@ func TestMultiBackendControllerUnconfirmedRelease(t *testing.T) {
 	if n := f.Counts(); n.Writers != 1 || n.MaxWriters != 1 || n.NativeSends != 0 {
 		t.Fatal(n)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.Close())
 	if n := f.Counts(); n.Writers != 0 {
 		t.Fatal(n)
 	}

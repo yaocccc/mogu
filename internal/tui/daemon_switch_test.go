@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 
@@ -95,9 +96,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	})
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{urlB: {PID: 9, StartedAt: 2, DefaultCwd: "/b", Hostname: "bee-host"}}, nil, &targets)
-	if err := config.AddVerifiedDaemon(urlB, "Bee", switchCredential, true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.AddVerifiedDaemon(urlB, "Bee", switchCredential, true))
 	keyB := config.DaemonAliasKey(urlB, false)
 
 	drain(t, m, chooseKey(t, m, keyB))
@@ -107,9 +106,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	if m.daemonKey() != keyB || m.conn == nil || m.conn == connA || connA.Err() == nil {
 		t.Fatalf("not switched: key %q conn %v old err %v", m.daemonKey(), m.conn, connA.Err())
 	}
-	if len(targets) != 1 || targets[0].URL != urlB || targets[0].Token != switchCredential || targets[0].Local {
-		t.Fatalf("dialed %+v", targets)
-	}
+	require.Thatf(t, len(targets) == 1 && targets[0].URL == urlB && targets[0].Token == switchCredential && !targets[0].Local, "dialed %+v", targets)
 	if len(m.tabs) != 1 || m.cur.session != "" || m.opts.Cwd != "/b" || m.cur.cwd != "/b" || m.byHandle("a") != nil || m.info.PID != 9 {
 		t.Fatalf("B scope: tabs %d cur %+v cwd %q", len(m.tabs), m.cur.session, m.opts.Cwd)
 	}
@@ -143,14 +140,10 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	if m.daemonKey() != keyA || m.conn == nil || m.cur != a || a.editor.Value() != "draft A" || !slices.Equal(tabIDs(m), order) {
 		t.Fatalf("A not restored: key %q cur %v draft %q ids %v/%v", m.daemonKey(), m.cur == a, a.editor.Value(), tabIDs(m), order)
 	}
-	if len(targets) != 1 {
-		t.Fatalf("the startup daemon was not dialed with its own dialer: %+v", targets)
-	}
+	require.Thatf(t, len(targets) == 1, "the startup daemon was not dialed with its own dialer: %+v", targets)
 	var ref proto.SessionRef
 	expect(t, dA, proto.MethodSessionSubscribe, &ref)
-	if ref.Session != "a" {
-		t.Fatalf("resubscribed %q", ref.Session)
-	}
+	require.Thatf(t, ref.Session == "a", "resubscribed %q", ref.Session)
 	if !strings.Contains(m.toast.text, "Switched to") || m.opts.Cwd != "/project" {
 		t.Fatalf("toast %q cwd %q", m.toast.text, m.opts.Cwd)
 	}
@@ -173,13 +166,9 @@ func TestDaemonSwitchFailureAndBack(t *testing.T) {
 	const urlB = "ws://127.0.0.1:1/ws" // nothing listens there
 	var targets []DaemonTarget
 	switchConnect(m, nil, nil, &targets)
-	if err := config.AddVerifiedDaemon(urlB, "", switchCredential, true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.AddVerifiedDaemon(urlB, "", switchCredential, true))
 	keyB := config.DaemonAliasKey(urlB, false)
-	if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal))
 	cmd := chooseKey(t, m, keyB)
 	retry := m.update(cmd()) // the immediate dial fails
 	if got, err := config.LastDaemon(); err != nil || got != keyA {
@@ -204,9 +193,7 @@ func TestDaemonSwitchFailureAndBack(t *testing.T) {
 	expect(t, dA, proto.MethodSessionSubscribe, nil)
 	conn := m.conn
 	drain(t, m, retry) // the old retry fires late: dropped by generation
-	if m.conn != conn || m.daemonKey() != keyA {
-		t.Fatal("stale retry applied")
-	}
+	require.That(t, m.conn == conn && m.daemonKey() == keyA, "stale retry applied")
 }
 
 // A credential paired without "remember" stays in memory only and is used
@@ -224,9 +211,7 @@ func TestDaemonSwitchMemoryCredential(t *testing.T) {
 	typeText(t, m, "7654321")
 	press(t, m, key(tea.KeyEnter))
 	<-calls
-	if m.findPopup(pairTag) != nil || m.daemonKey() == config.DaemonAliasKey(urlB, false) {
-		t.Fatal("pairing switched or did not finish")
-	}
+	require.That(t, m.findPopup(pairTag) == nil && m.daemonKey() != config.DaemonAliasKey(urlB, false), "pairing switched or did not finish")
 	if tok, err := config.SavedDaemonToken(urlB); err != nil || tok != "" {
 		t.Fatalf("credential remembered: %v", err)
 	}
@@ -241,18 +226,12 @@ func TestDaemonSwitchMemoryCredential(t *testing.T) {
 	})
 	m.closeDaemonMenu()
 	drain(t, m, chooseKey(t, m, config.DaemonAliasKey(urlB, false)))
-	if len(targets) != 1 || targets[0].Token != testCredential || m.conn == nil {
-		t.Fatalf("memory credential not used: %+v", targets)
-	}
+	require.Thatf(t, len(targets) == 1 && targets[0].Token == testCredential && m.conn != nil, "memory credential not used: %+v", targets)
 	expect(t, dB, proto.MethodSessionsLive, nil)
-	if strings.Contains(screen(m), testCredential) || strings.Contains(m.toast.text, testCredential) {
-		t.Fatal("credential shown")
-	}
+	require.That(t, !strings.Contains(screen(m), testCredential) && !strings.Contains(m.toast.text, testCredential), "credential shown")
 
 	// A saved address without a credential: the pairing form, no dial.
-	if err := config.AddDaemonBookmark("wss://nocred.example/ws"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.AddDaemonBookmark("wss://nocred.example/ws"))
 	m.openDaemonMenu()
 	_, _, rows := daemonBox(t, m)
 	if !strings.Contains(strings.Join(rows, "\n"), "needs pairing") {
@@ -278,9 +257,7 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	})
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{urlB: {PID: 5, StartedAt: 5, DefaultCwd: "/project"}}, nil, &targets)
-	if err := config.AddVerifiedDaemon(urlB, "", switchCredential, true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, config.AddVerifiedDaemon(urlB, "", switchCredential, true))
 	keyB := config.DaemonAliasKey(urlB, false)
 	cmd := chooseKey(t, m, keyB)
 	if next := m.update(cmd()); next != nil {
@@ -301,9 +278,7 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	st := daemonState(t, m)
 	m.chooseDaemon(st, 0)
 	f := pairForm(t, m)
-	if f.values[pairFieldAddress] != urlB {
-		t.Fatalf("form %+v", f)
-	}
+	require.Thatf(t, f.values[pairFieldAddress] == urlB, "form %+v", f)
 	calls := make(chan pairCall, 1)
 	m.pairDaemon = fakePair(calls, "654321", nil)
 	typeText(t, m, "7654321")

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const fixtureID = "00000000-0000-4000-8000-0000000000aa"
@@ -47,9 +48,7 @@ func TestReplayLiveAndEnd(t *testing.T) {
 	if got := text(&r); strings.Contains(got, "INHERITED") || !strings.Contains(got, "user:CHILD_PROMPT") || !strings.Contains(got, "CHILD_PART") {
 		t.Fatalf("live view: %s", got)
 	}
-	if !r.Busy() || r.Stopped {
-		t.Fatal("live recording not busy")
-	}
+	require.That(t, r.Busy() && !r.Stopped, "live recording not busy")
 	r.Apply(ReplayRead{Descriptor: d, Batch: Batch{Records: records(reply, `{"type":"agent_end"}`, end)}})
 	if got := text(&r); !strings.Contains(got, "assistant:CHILD_DONE") || r.Busy() || !r.Stopped || r.Status != "completed" || r.Incomplete {
 		t.Fatalf("ended: %s %+v", got, r)
@@ -83,9 +82,7 @@ func TestReplayIncompleteAndInvalid(t *testing.T) {
 
 func TestEventBatchCoalescesDeltas(t *testing.T) {
 	out := eventBatch(records(start, delta("a"), delta("b"), delta("c"), user, delta("d")))
-	if len(out) != 4 || !strings.Contains(string(out[1]), `"delta":"abc"`) || string(out[3]) != delta("d") {
-		t.Fatalf("%s", out)
-	}
+	require.Thatf(t, len(out) == 4 && strings.Contains(string(out[1]), `"delta":"abc"`) && string(out[3]) == delta("d"), "%s", out)
 }
 
 type fakeClient struct {
@@ -106,9 +103,7 @@ func TestCursorReadValidatesAndClassifies(t *testing.T) {
 	d := Transcript{Version: 1, ID: fixtureID}
 	c := &fakeClient{raw: json.RawMessage(`{"cursor":"` + fixtureID + `","reset":true,"records":[` + header + `],"more":true,"partial":true}`)}
 	next, batch, err := Cursor{}.Read(t.Context(), c, d)
-	if err != nil || !batch.Reset || !batch.More || len(batch.Records) != 1 || !next.Partial() {
-		t.Fatalf("read: %+v %v", batch, err)
-	}
+	require.Thatf(t, err == nil && batch.Reset && batch.More && len(batch.Records) == 1 && next.Partial(), "read: %+v %v", batch, err)
 	if b, _ := json.Marshal(c.got); strings.Contains(string(b), "/") {
 		t.Fatalf("request carries a path: %s", b)
 	}
@@ -127,18 +122,12 @@ func TestCursorReadValidatesAndClassifies(t *testing.T) {
 			t.Fatalf("%s: %s", code, Reason(err))
 		}
 	}
-	if Reason(rpc.ErrExtensionUnavailable) != ReasonUnsupported || Reason(context.DeadlineExceeded) != ReasonFailed {
-		t.Fatal("bridge errors")
-	}
+	require.That(t, Reason(rpc.ErrExtensionUnavailable) == ReasonUnsupported && Reason(context.DeadlineExceeded) == ReasonFailed, "bridge errors")
 }
 
 func TestTasks(t *testing.T) {
 	details := json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"status":"running","modelId":"p/m","transcript":{"version":1,"id":"` + fixtureID + `"}},{"index":1,"status":"completed"},{"index":2,"transcript":{"version":1,"id":"../../x"}}]}`)
 	ts := Tasks("worker", details)
-	if len(ts) != 3 || ts[0].Transcript == nil || ts[0].ModelID != "p/m" || ts[1].Transcript != nil || ts[1].Malformed || !ts[2].Malformed {
-		t.Fatalf("%+v", ts)
-	}
-	if Tasks("bash", details) != nil || Tasks("worker", json.RawMessage(`{"kind":"other","tasks":[{}]}`)) != nil {
-		t.Fatal("non-worker data")
-	}
+	require.Thatf(t, len(ts) == 3 && ts[0].Transcript != nil && ts[0].ModelID == "p/m" && ts[1].Transcript == nil && !ts[1].Malformed && ts[2].Malformed, "%+v", ts)
+	require.That(t, Tasks("bash", details) == nil && Tasks("worker", json.RawMessage(`{"kind":"other","tasks":[{}]}`)) == nil, "non-worker data")
 }

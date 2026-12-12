@@ -17,6 +17,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
@@ -46,9 +47,7 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 		if err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
+		require.That(t, !time.Now().After(deadline), err)
 		time.Sleep(5 * time.Millisecond)
 	}
 	if e.Token == "" || e.AgentDir != filepath.Join(home, ".pi", "agent") || e.Socket != filepath.Join(state, proto.LocalSocketFile) {
@@ -56,45 +55,31 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 	}
 	for _, n := range []string{proto.TokenFile, proto.EndpointFile} {
 		st, err := os.Stat(filepath.Join(state, n))
-		if err != nil || st.Mode().Perm() != 0600 {
-			t.Fatalf("unsafe %s permissions", n)
-		}
+		require.Thatf(t, err == nil && st.Mode().Perm() == 0600, "unsafe %s permissions", n)
 	}
 	token, err := loadToken(filepath.Join(state, proto.TokenFile))
-	if err != nil || token != e.Token {
-		t.Fatal("token not reused")
-	}
+	require.That(t, err == nil && token == e.Token, "token not reused")
 	err = run(ctx, []string{"--listen", "127.0.0.1:0"}, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprint(e.PID)) {
-		t.Fatalf("missing existing PID: %v", err)
-	}
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), fmt.Sprint(e.PID)), "missing existing PID: %v", err)
 	resp, err := http.Get("http" + strings.TrimSuffix(strings.TrimPrefix(e.URL, "ws"), proto.WSPath) + proto.HealthPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer resp.Body.Close()
 	var health struct {
 		OK       bool
 		Protocol int
 	}
-	if json.NewDecoder(resp.Body).Decode(&health) != nil || !health.OK || health.Protocol != proto.Version {
-		t.Fatal("invalid health endpoint")
-	}
+	require.That(t, json.NewDecoder(resp.Body).Decode(&health) == nil && health.OK && health.Protocol == proto.Version, "invalid health endpoint")
 	cancel()
 	err = <-finished
 	stopped = true
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err = os.Stat(filepath.Join(state, proto.EndpointFile)); !os.IsNotExist(err) {
 		t.Fatal("stale endpoint after exit")
 	}
 	if _, err = os.Lstat(e.Socket); !os.IsNotExist(err) {
 		t.Fatal("private socket left after exit")
 	}
-	if strings.Contains(out.String(), token) {
-		t.Fatal("daemon printed token")
-	}
+	require.That(t, !strings.Contains(out.String(), token), "daemon printed token")
 }
 func TestPiArgumentBoundary(t *testing.T) {
 	for _, arg := range []string{"--mode", "--session=x", "--resume", "--no-session", "--continue", "positional prompt"} {
@@ -121,11 +106,7 @@ func TestUsageNeverPrintsEnvironmentToken(t *testing.T) {
 		if err != nil {
 			all += err.Error()
 		}
-		if strings.Contains(all, sentinel) {
-			t.Fatalf("%v leaked the token: %q", args, all)
-		}
-		if args[0] == "--help" && !strings.Contains(all, "-token") {
-			t.Fatalf("usage not printed: %q", all)
-		}
+		require.Thatf(t, !strings.Contains(all, sentinel), "%v leaked the token: %q", args, all)
+		require.Thatf(t, args[0] != "--help" || strings.Contains(all, "-token"), "usage not printed: %q", all)
 	}
 }

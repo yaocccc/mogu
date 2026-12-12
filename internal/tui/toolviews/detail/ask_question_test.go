@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -16,27 +17,17 @@ func TestQuestionOptionsAndRecordedAnswers(t *testing.T) {
 	item := view.Item{ToolName: "ask_question", Arguments: json.RawMessage(args), Details: json.RawMessage(details)}
 	text := renderDetailText(t, item, 50)
 	for _, want := range []string{"Questions", "Question 1 · 语言", "Multiple choices", "○ Go", "Answers", "✓ TS", "answer", "customAnswers", "custom", "INPUT_META", "ANSWER_META", "BATCH_META"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q:\n%s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
 	}
-	if strings.Count(text, "Choose languages") != 1 || strings.Count(text, "✓ TS") != 1 {
-		t.Fatal("question or answer card duplicated")
-	}
-	if strings.Contains(text, "✓ Go") {
-		t.Fatal("inferred unselected answer")
-	}
-	if string(item.Arguments) != args || string(item.Details) != details {
-		t.Fatal("mutated source")
-	}
+	require.That(t, strings.Count(text, "Choose languages") == 1 && strings.Count(text, "✓ TS") == 1, "question or answer card duplicated")
+	require.That(t, !strings.Contains(text, "✓ Go"), "inferred unselected answer")
+	require.That(t, string(item.Arguments) == args && string(item.Details) == details, "mutated source")
 }
 
 func TestQuestionCustomAnswerDoesNotSelectMatchingOption(t *testing.T) {
 	item := view.Item{ToolName: "ask_question", HasResult: true, Arguments: json.RawMessage(`{"question":"Pick?","options":["A","B"]}`), Details: json.RawMessage(`{"answer":"A","wasCustom":true,"customAnswers":["A"]}`)}
 	text := renderDetailText(t, item, 40)
-	if !strings.Contains(text, "○ A") || !strings.Contains(text, "✓ Custom · A") || strings.Contains(text, "✓ A") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.Contains(text, "○ A") && strings.Contains(text, "✓ Custom · A") && !strings.Contains(text, "✓ A"), text)
 	item.Details = json.RawMessage(`{"cancelled":true,"answer":"A"}`)
 	text = renderDetailText(t, item, 40)
 	if strings.Contains(text, "✓") || !strings.Contains(text, "answer: A") {
@@ -53,16 +44,10 @@ func TestQuestionUnansweredCancelledAndLegacy(t *testing.T) {
 	item := view.Item{ToolName: "ask_question", Arguments: json.RawMessage(`{"question":"Choose?","options":["A","B"],"multiSelect":false}`), Details: json.RawMessage(`{"cancelled":true,"questions":[{"question":"Choose?","options":["A","B"],"answer":null,"multiSelect":false,"unknown":{"nested":"KEPT"}}]}`)}
 	text := renderDetailText(t, item, 30)
 	for _, want := range []string{"Cancelled", "Single choice", "No answer recorded", "answer: —", "KEPT", "cancelled: yes"} {
-		if !strings.Contains(text, want) {
-			t.Fatal(text)
-		}
+		require.That(t, strings.Contains(text, want), text)
 	}
-	if strings.Contains(text, "✓") || strings.Contains(text, "Awaiting") {
-		t.Fatal("cancelled answer misrepresented")
-	}
+	require.That(t, !strings.Contains(text, "✓") && !strings.Contains(text, "Awaiting"), "cancelled answer misrepresented")
 	item.Details = json.RawMessage(`{"question":"Choose?","options":["A","B"],"answer":"B","wasCustom":false,"future":"LEGACY_META"}`)
 	text = renderDetailText(t, item, 30)
-	if !strings.Contains(text, "✓ B") || !strings.Contains(text, "answer: B") || !strings.Contains(text, "LEGACY_META") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.Contains(text, "✓ B") && strings.Contains(text, "answer: B") && strings.Contains(text, "LEGACY_META"), text)
 }

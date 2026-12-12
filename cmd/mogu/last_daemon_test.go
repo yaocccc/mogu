@@ -10,6 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -43,35 +44,23 @@ func TestStartupDaemonSelection(t *testing.T) {
 			t.Setenv(proto.EnvStateDir, dir)
 			t.Setenv(proto.EnvURL, tc.envURL)
 			t.Setenv(proto.EnvToken, "mogu_dev_environment")
-			if err := endpoint.Write(dir, proto.Endpoint{URL: local, Token: "private", Socket: "/sandbox/sock"}); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, endpoint.Write(dir, proto.Endpoint{URL: local, Token: "private", Socket: "/sandbox/sock"}))
 			if tc.last != "" {
-				if err := config.SaveLastDaemon(tc.last, tc.last == "local"); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, config.SaveLastDaemon(tc.last, tc.last == "local"))
 			}
 			if tc.paired {
-				if err := config.AddVerifiedDaemon(tc.last, "", "mogu_dev_saved", true); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, config.AddVerifiedDaemon(tc.last, "", "mogu_dev_saved", true))
 			}
 			var attempted []string
 			connect := func(_ context.Context, target client.Target) (*client.Client, proto.DaemonInfo, error) {
 				attempted = append(attempted, target.URL)
 				switch {
 				case target.Local:
-					if target.URL != local || target.Socket != "/sandbox/sock" || target.Token != "private" {
-						t.Fatal("wrong discovery target")
-					}
+					require.That(t, target.URL == local && target.Socket == "/sandbox/sock" && target.Token == "private", "wrong discovery target")
 				case tc.address != "" || tc.envURL != "":
-					if target.Token != "mogu_dev_flag" {
-						t.Fatal("explicit connection lost its credential")
-					}
+					require.That(t, target.Token == "mogu_dev_flag", "explicit connection lost its credential")
 				default:
-					if target.Token != "mogu_dev_saved" || target.Socket != "" {
-						t.Fatal("ambient credential or socket used to restore remote")
-					}
+					require.That(t, target.Token == "mogu_dev_saved" && target.Socket == "", "ambient credential or socket used to restore remote")
 				}
 				if tc.offline && !target.Local {
 					return nil, proto.DaemonInfo{}, errors.New("offline")
@@ -83,18 +72,12 @@ func TestStartupDaemonSelection(t *testing.T) {
 				t.Fatalf("attempted %v, notice %q, err %v", attempted, s.notice, err)
 			}
 			if err != nil {
-				if tc.session && !strings.Contains(err.Error(), "session not opened") {
-					t.Fatal(err)
-				}
+				require.That(t, !tc.session || strings.Contains(err.Error(), "session not opened"), err)
 				return
 			}
 			last := tc.want[len(tc.want)-1]
-			if s.local != (last == local) || s.info.DefaultCwd != last {
-				t.Fatalf("wrong startup identity for %s", last)
-			}
-			if err := config.SaveLastDaemon("wss://another.example/ws", false); err != nil {
-				t.Fatal(err)
-			}
+			require.Thatf(t, s.local == (last == local) && s.info.DefaultCwd == last, "wrong startup identity for %s", last)
+			require.NoError(t, config.SaveLastDaemon("wss://another.example/ws", false))
 			attempted = nil
 			if _, _, err := s.dial(context.Background()); err != nil || !slices.Equal(attempted, []string{last}) {
 				t.Fatalf("reconnect changed target: %v %v", attempted, err)

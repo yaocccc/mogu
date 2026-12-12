@@ -4,13 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // The Dashboard's private cache, ported from pi-goui ui/activity_disk.go. It
@@ -59,25 +59,8 @@ type storedActivity struct {
 // loadActivityWindow reads a snapshot; nil when absent, invalid or from the
 // future. Statistics are kept only for the same local day and zone.
 func loadActivityWindow(path string, now time.Time) *session.ActivityWindow {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > dashboardCacheLimit {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, dashboardCacheLimit+1))
-	if err != nil || len(raw) > dashboardCacheLimit {
-		return nil
-	}
 	var s storedActivity
-	if json.Unmarshal(raw, &s) != nil || len(s.Counts) != session.ActivityDays {
+	if statefile.ReadJSON(path, dashboardCacheLimit, nil, &s) != nil || len(s.Counts) != session.ActivityDays {
 		return nil
 	}
 	date, err := time.ParseInLocation(time.DateOnly, s.Day, now.Location())
@@ -177,20 +160,7 @@ func saveActivityWindow(path string, w session.ActivityWindow) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".activity-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(raw)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), path)
+	return statefile.WriteOptions{Pattern: ".activity-*.tmp"}.Write(path, raw)
 }
 
 func sameActivityDate(a, b time.Time) bool {

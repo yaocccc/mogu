@@ -4,38 +4,30 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMarkdownAndCredentialBoundaries(t *testing.T) {
 	task := "Revise the example:\n```go\nprintln(2)\n```\n" + strings.Repeat("one safe requirement\n", 10)
 	t1, a, r, e := ExportText("user", task)
-	if t1 != task || !a || !r || e != nil {
-		t.Fatal("lost user constraints")
-	}
+	require.That(t, t1 == task && a && r && e == nil, "lost user constraints")
 	rows := []Record{{Seq: 1, Role: "user", Source: "pi", Text: t1, PublicText: a, Required: r}}
 	p, e := Build(rows, nil, 2048)
-	if e != nil || !strings.Contains(p.Prefix, `\n`+"```go"+`\nprintln(2)\n`) {
-		t.Fatal("incomplete record", e)
-	}
+	require.That(t, e == nil && strings.Contains(p.Prefix, `\n`+"```go"+`\nprintln(2)\n`), "incomplete record", e)
 	if _, e = Build(rows, nil, len(task)-1); !errors.Is(e, ErrBudget) {
 		t.Fatal("oversize task did not stop handoff")
 	}
 	for _, v := range []string{"```sh\nredis-cli -a 'two words' ping\n```", "psql postgresql://user:demo@example/db", "--password=demo", "Authorization: Bearer demo", "REDIS_AUTH=demo", "SERVICE_TOKEN=demo", "mysql -pdemo", "mysql -p \"demo value\""} {
 		safe, a, _, e := ExportText("user", v)
 		if strings.HasPrefix(v, "psql ") {
-			if !a || e != nil || safe != "psql postgresql://example/db" {
-				t.Fatal("unsafe URL export")
-			}
+			require.That(t, a && e == nil && safe == "psql postgresql://example/db", "unsafe URL export")
 			continue
 		}
-		if a || e != UnsafeCredentials {
-			t.Fatal("did not reject credential syntax")
-		}
+		require.That(t, !a && e == UnsafeCredentials, "did not reject credential syntax")
 	}
 	text, a, _, e := ExportText("user", "mysql -p demo ping; redis-cli -a=example ping")
-	if !a || e != nil || text != "mysql -p [redacted] ping; redis-cli -a=[redacted] ping" {
-		t.Fatal("value-only redaction failed")
-	}
+	require.That(t, a && e == nil && text == "mysql -p [redacted] ping; redis-cli -a=[redacted] ping", "value-only redaction failed")
 }
 
 func TestCopiedReceiptDoesNotBlockHandoff(t *testing.T) {
@@ -48,9 +40,7 @@ func TestCopiedReceiptDoesNotBlockHandoff(t *testing.T) {
 		t.Fatalf("expected both receipt IDs to be removed: %v", err)
 	}
 	plan, err := Build([]Record{{Seq: 1, Source: "codex", Role: "user", Text: text, PublicText: true, Required: true}}, nil, 2048)
-	if err != nil || strings.Contains(plan.Prefix, id) || !strings.Contains(plan.Prefix, string(UnsafeCredentials)) {
-		t.Fatalf("bad diagnostic export: %v", err)
-	}
+	require.Thatf(t, err == nil && !strings.Contains(plan.Prefix, id) && strings.Contains(plan.Prefix, string(UnsafeCredentials)), "bad diagnostic export: %v", err)
 	for _, v := range []string{id, "· " + id + "a 查询回执", "handoff_credential_material=demo", "my_handoff_credential_material", text + "\nAPI_KEY=demo", text + "\n" + id, text + "\nAuthorization: Bearer demo"} {
 		if out, allowed, _, e := ExportText("user", v); e != UnsafeCredentials || allowed || out != "" {
 			t.Fatal("ambiguous or sensitive input escaped the disclosure check")
@@ -79,9 +69,7 @@ func TestPrivateAssistantHistoryIsOmitted(t *testing.T) {
 		strings.Repeat("a", 40),
 	} {
 		out, allowed, required, reason := ExportText("assistant", text)
-		if out != "" || allowed || required || reason != UnsafeCredentials {
-			t.Fatal("sensitive assistant text must be private and optional")
-		}
+		require.That(t, out == "" && !allowed && !required && reason == UnsafeCredentials, "sensitive assistant text must be private and optional")
 		records := []Record{
 			{Seq: 1, Source: "cx", Role: "user", Text: "keep tests", PublicText: true, Required: true},
 			{Seq: 2, Source: "cx", Role: "assistant", Text: text, PublicText: true},

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestColdTurnEvidence(t *testing.T) {
@@ -15,22 +16,16 @@ func TestColdTurnEvidence(t *testing.T) {
 	check := func(k driver.NativeKey, turn string, want driver.TurnOutcome, wantErr bool) {
 		t.Helper()
 		got, err := r.d.ReadTurnEvidence(t.Context(), k, turn)
-		if got != want || (err != nil) != wantErr {
-			t.Fatalf("turn evidence %q: %q, %v", turn, got, err)
-		}
+		require.Thatf(t, got == want && (err != nil) == wantErr, "turn evidence %q: %q, %v", turn, got, err)
 	}
 	turn := func(config string, stop bool) string {
 		t.Helper()
 		r.config(t, config)
 		rec, err := b.Send(t.Context(), input("receipt"))
-		if err != nil || rec.State != driver.Accepted {
-			t.Fatal(rec, err)
-		}
+		require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
 		if stop {
 			check(key, rec.TurnID, driver.TurnInProgress, false)
-			if err := b.Stop(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, b.Stop(t.Context()))
 		}
 		waitKind(t, b, driver.TurnEnded)
 		return rec.TurnID
@@ -38,9 +33,7 @@ func TestColdTurnEvidence(t *testing.T) {
 	ok := turn(`{}`, false)
 	failed := turn(`{"failTurn":true}`, false)
 	interrupted := turn(`{"holdTurn":true}`, true)
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, b.Close())
 	check(key, ok, driver.TurnCompleted, false)
 	check(key, failed, driver.TurnFailed, false)
 	check(key, interrupted, driver.TurnInterrupted, false)
@@ -50,7 +43,5 @@ func TestColdTurnEvidence(t *testing.T) {
 	check(wrong, ok, driver.NoTurnEvidence, true)
 	r.config(t, `{"unavailable":["thread/read"]}`)
 	check(key, ok, driver.NoTurnEvidence, true)
-	if r.count(t, "create") != 1 || r.count(t, "thread/resume") != 0 || r.count(t, "turn/start") != 3 {
-		t.Fatal("cold evidence opened a writer or dispatched")
-	}
+	require.That(t, r.count(t, "create") == 1 && r.count(t, "thread/resume") == 0 && r.count(t, "turn/start") == 3, "cold evidence opened a writer or dispatched")
 }

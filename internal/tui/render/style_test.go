@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -21,9 +22,7 @@ func TestTransparentBackgrounds(t *testing.T) {
 	doc := Transcript(items, testTheme(), Options{Width: 80, ExpandTools: true, ShowThinking: true})
 	// 49/default background reset is allowed; actual color fills are not.
 	sgr := regexp.MustCompile("\x1b\\[([0-9;:]*)m")
-	if len(sgr.FindAllStringSubmatch(doc.FullText(), -1)) == 0 {
-		t.Fatal("transparency assertion requires ANSI-colored Markdown output")
-	}
+	require.That(t, len(sgr.FindAllStringSubmatch(doc.FullText(), -1)) != 0, "transparency assertion requires ANSI-colored Markdown output")
 	for _, rendered := range []string{doc.FullText()} {
 		for _, match := range sgr.FindAllStringSubmatch(rendered, -1) {
 			params := strings.FieldsFunc(match[1], func(r rune) bool { return r == ';' || r == ':' })
@@ -65,9 +64,7 @@ func TestConsecutiveToolGroupsAndEffectiveState(t *testing.T) {
 		t.Fatalf("not grouped: %+v %s", closed.Blocks, closed.FullText())
 	}
 	b := blockByID(t, closed, id)
-	if b.Role != "toolGroup" || !b.Foldable || b.Expanded || b.End-b.Start != 1 {
-		t.Fatalf("header contract: %+v", b)
-	}
+	require.Thatf(t, b.Role == "toolGroup" && b.Foldable && !b.Expanded && b.End-b.Start == 1, "header contract: %+v", b)
 	opened := Transcript(items, testTheme(), Options{Width: 80, Expanded: map[string]bool{id: true, "t2": true}})
 	if len(opened.Blocks) != 4 || !strings.Contains(opened.FullText(), "SECOND_OUTPUT") || strings.Contains(opened.FullText(), "FIRST_OUTPUT") {
 		t.Fatalf("independent children: %+v %s", opened.Blocks, opened.FullText())
@@ -77,12 +74,8 @@ func TestConsecutiveToolGroupsAndEffectiveState(t *testing.T) {
 	}
 	rows := strings.Split(ansi.Strip(opened.FullText()), "\n")
 	for i, b := range opened.Blocks {
-		if b.Start < 0 || b.End > len(rows) || b.End <= b.Start {
-			t.Fatalf("bad offset: %+v", b)
-		}
-		if i > 0 && opened.Blocks[i-1].End > b.Start {
-			t.Fatal("overlapping hit targets")
-		}
+		require.Thatf(t, b.Start >= 0 && b.End <= len(rows) && b.End > b.Start, "bad offset: %+v", b)
+		require.That(t, i <= 0 || opened.Blocks[i-1].End <= b.Start, "overlapping hit targets")
 	}
 	global := Transcript(items, testTheme(), Options{Width: 80, ExpandTools: true, Expanded: map[string]bool{"t2": false}})
 	if !strings.Contains(global.FullText(), "FIRST_OUTPUT") || strings.Contains(global.FullText(), "SECOND_OUTPUT") || !strings.Contains(global.FullText(), "THIRD_OUTPUT") {
@@ -113,16 +106,12 @@ func TestGroupsRespectVisibleBoundaries(t *testing.T) {
 				groups++
 			}
 		}
-		if groups != 2 || strings.Count(ansi.Strip(d.FullText()), "1 calls") != 2 {
-			t.Fatalf("group crossed %s: %+v", sep.Role, d.Blocks)
-		}
+		require.Thatf(t, groups == 2 && strings.Count(ansi.Strip(d.FullText()), "1 calls") == 2, "group crossed %s: %+v", sep.Role, d.Blocks)
 	}
 	for _, sep := range []view.Item{{ID: "th", Role: "thinking", Text: "hidden"}, {ID: "a", Role: "assistant", Thinking: "hidden"}} {
 		items := []view.Item{toolFixture()[0], sep, toolFixture()[1]}
 		d := Transcript(items, testTheme(), Options{Width: 60})
-		if len(d.Blocks) != 1 || d.Blocks[0].Role != "toolGroup" {
-			t.Fatalf("hidden thinking split group: %+v", d.Blocks)
-		}
+		require.Thatf(t, len(d.Blocks) == 1 && d.Blocks[0].Role == "toolGroup", "hidden thinking split group: %+v", d.Blocks)
 	}
 }
 func TestSummaryOneContentRowPreservesSource(t *testing.T) {
@@ -137,16 +126,10 @@ func TestSummaryOneContentRowPreservesSource(t *testing.T) {
 		if len(strings.Split(d.FullText(), "\n")) != wantRows || len(d.Blocks) != 1 || d.Blocks[0].End-d.Blocks[0].Start != wantRows {
 			t.Fatalf("summary not one framed content row: %q %+v", d.FullText(), d.Blocks)
 		}
-		if width >= 16 && !strings.HasPrefix(ansi.Strip(d.FullText()), "╭─  system ") {
-			t.Fatal("missing left-aligned System title")
-		}
+		require.That(t, width < 16 || strings.HasPrefix(ansi.Strip(d.FullText()), "╭─  system "), "missing left-aligned System title")
 		checkWidth(t, d.FullText(), width)
-		if !reflect.DeepEqual(items[0], original) {
-			t.Fatal("summary source mutated")
-		}
-		if width >= 80 && !strings.Contains(ansi.Strip(d.FullText()), "Context compacted · Keep the current design.") {
-			t.Fatal("missing synopsis")
-		}
+		require.That(t, reflect.DeepEqual(items[0], original), "summary source mutated")
+		require.That(t, width < 80 || strings.Contains(ansi.Strip(d.FullText()), "Context compacted · Keep the current design."), "missing synopsis")
 	}
 	for _, width := range []int{8, 16, 40, 80} {
 		d := Transcript(toolFixture(), testTheme(), Options{Width: width, ExpandTools: true})

@@ -1,6 +1,10 @@
 package config
 
-import "errors"
+import (
+	"errors"
+	"maps"
+	"slices"
+)
 
 // A verified daemon profile is what the "Add daemon" form saves after the
 // client has authenticated to the daemon: its address (daemonBookmarks), an
@@ -56,11 +60,11 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 	}
 	name, _ = normalizeDaemonAlias(name)
 	key := DaemonAliasKey(u, false)
-	list, err := readDaemonBookmarks()
+	list, err := DaemonBookmarks()
 	if err != nil {
 		return err
 	}
-	aliases, err := readDaemonAliases()
+	aliases, err := DaemonAliases()
 	if err != nil {
 		return err
 	}
@@ -68,11 +72,7 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 	if err != nil {
 		return err
 	}
-	saved := false
-	for _, s := range list {
-		saved = saved || s == u
-	}
-	if !saved {
+	if !slices.Contains(list, u) {
 		list = append(list, u)
 	}
 	updates := map[string]any{daemonBookmarksKey: list}
@@ -80,10 +80,7 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 		aliases[key] = name
 		updates[daemonAliasesKey] = aliases
 	}
-	after := make(map[string]string, len(before)+1)
-	for k, v := range before {
-		after[k] = v
-	}
+	after := maps.Clone(before)
 	if remember {
 		after[key] = token
 	} else {

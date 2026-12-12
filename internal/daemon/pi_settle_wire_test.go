@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func openEdgePi(e edgeFixture) proto.SessionMeta {
@@ -39,9 +40,7 @@ func testPiStartedAckOrdering(t *testing.T) {
 	for _, intent := range []string{"next", "steer", "followUp"} {
 		var op proto.OperationStatus
 		e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: intent, ExpectedSelectionVersion: &v, Text: intent, Intent: intent}, &op)
-		if op.State != "accepted" {
-			t.Fatal(op)
-		}
+		require.That(t, op.State == "accepted", op)
 	}
 	for _, id := range []string{"next", "steer", "followUp"} {
 		e.await(t, id, "completed")
@@ -58,21 +57,15 @@ func testPiStartedAckOrdering(t *testing.T) {
 		behavior, present := cmd["streamingBehavior"]
 		switch message {
 		case "next", "again":
-			if present {
-				t.Fatal(message, behavior)
-			}
+			require.That(t, !present, message, behavior)
 		case "steer", "followUp":
-			if behavior != message {
-				t.Fatal(message, behavior)
-			}
+			require.That(t, behavior == message, message, behavior)
 		default:
 			continue
 		}
 		seen[message] = true
 	}
-	if len(seen) != 4 {
-		t.Fatal(seen)
-	}
+	require.That(t, len(seen) == 4, seen)
 	if m := e.w.snapshot(h.Session).Meta; len(m.PendingOperations) != 0 {
 		t.Fatal(m)
 	}

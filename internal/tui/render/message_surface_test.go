@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -27,12 +28,8 @@ func TestMessageBackgroundAdaptsToTheme(t *testing.T) {
 			theme.Text = "#303030"
 		}
 		user, tool := messageBackground("user", theme), messageBackground("tool", theme)
-		if user == "" || tool == "" || user == tool {
-			t.Fatalf("bg %q: user %q tool %q", bg, user, tool)
-		}
-		if messageBackground("assistant", theme) != "" {
-			t.Fatal("assistant painted")
-		}
+		require.Thatf(t, user != "" && tool != "" && user != tool, "bg %q: user %q tool %q", bg, user, tool)
+		require.That(t, messageBackground("assistant", theme) == "", "assistant painted")
 		base, ok := themeRGB(bg)
 		if !ok {
 			base = [3]float64{24, 24, 28}
@@ -47,9 +44,7 @@ func TestMessageBackgroundAdaptsToTheme(t *testing.T) {
 		}
 	}
 	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle3} {
-		if messageBackground("user", config.Theme{MessageStyle: style, Text: "#ffffff"}) != "" {
-			t.Fatalf("%q painted", style)
-		}
+		require.Thatf(t, messageBackground("user", config.Theme{MessageStyle: style, Text: "#ffffff"}) == "", "%q painted", style)
 	}
 }
 
@@ -59,13 +54,9 @@ func TestMinimalTokenBadgeBesideSummary(t *testing.T) {
 		theme := testTheme()
 		theme.MessageStyle = style
 		row := ansi.Strip(toolCallHeader(item, false, theme, 70))
-		if !strings.HasSuffix(row, "Empty result ≈1.2k tok") || strings.HasSuffix(row, "  ") {
-			t.Fatalf("%s call %q", style, row)
-		}
+		require.Thatf(t, strings.HasSuffix(row, "Empty result ≈1.2k tok") && !strings.HasSuffix(row, "  "), "%s call %q", style, row)
 		group := ansi.Strip(toolGroupHeader([]view.Item{item, item}, false, theme, 70))
-		if !strings.HasSuffix(group, "2 bash ≈2.4k") {
-			t.Fatalf("%s group %q", style, group)
-		}
+		require.Thatf(t, strings.HasSuffix(group, "2 bash ≈2.4k"), "%s group %q", style, group)
 		checkWidth(t, toolCallHeader(item, false, theme, 20), 20)
 	}
 	theme := testTheme()

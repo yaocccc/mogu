@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestInitialLiveTabs(t *testing.T) {
@@ -23,17 +24,13 @@ func TestInitialLiveTabs(t *testing.T) {
 	if len(m.tabs) != 4 || m.tabs[2].session != "one" || m.tabs[3].session != "two" || m.tabs[2].cwd != "/work/other" || !m.tabs[2].subscribing || !m.tabs[3].subscribing {
 		t.Fatal("live handles not subscribed in order or already-open file duplicated")
 	}
-	if m.cur != cur || m.opts.Cwd != cwd || !m.sideFocus || !cur.draftOnly() {
-		t.Fatal("background open changed the current project, tab, draft or focus")
-	}
+	require.That(t, m.cur == cur && m.opts.Cwd == cwd && m.sideFocus && cur.draftOnly(), "background open changed the current project, tab, draft or focus")
 	m.closeTab(m.tabs[2])
 	list.Sessions = append(list.Sessions, proto.SessionInfo{Session: "later"})
 	event(m, proto.EventSessionsLive, list)
 	m.disconnected()
 	m.liveReady(list)
-	if len(m.tabs) != 3 || m.byHandle("one") != nil || m.byHandle("later") != nil {
-		t.Fatal("later event or reconnect opened tabs again")
-	}
+	require.That(t, len(m.tabs) == 3 && m.byHandle("one") == nil && m.byHandle("later") == nil, "later event or reconnect opened tabs again")
 	// An untouched draft gives way to the first live session.
 	m.switchDaemon("other", false, "ws://other", m.dial, false)
 	m.liveReady(list)
@@ -44,7 +41,5 @@ func TestInitialLiveTabs(t *testing.T) {
 	m.switchDaemon("third", false, "ws://third", m.dial, false)
 	m.startup, m.opts.Continue = true, true
 	m.liveReady(list)
-	if m.byHandle("one") == nil || m.cur.session != "" {
-		t.Fatal("--continue lost to the first live session")
-	}
+	require.That(t, m.byHandle("one") != nil && m.cur.session == "", "--continue lost to the first live session")
 }

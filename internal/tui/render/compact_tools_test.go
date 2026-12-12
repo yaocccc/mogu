@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestReadAndGenericToolBoundedPreviews(t *testing.T) {
@@ -16,22 +17,12 @@ func TestReadAndGenericToolBoundedPreviews(t *testing.T) {
 				rows := toolDetailRows(item, testTheme(), width)
 				checkWidth(t, strings.Join(rows, "\n"), width)
 				plain := ansi.Strip(strings.Join(rows, "\n"))
-				if strings.Contains(plain, "HIDDEN_TAIL") || strings.Contains(plain, "HIDDEN_METADATA") {
-					t.Fatal("unbounded output or metadata shown")
-				}
-				if len(rows) > 11 {
-					t.Fatalf("preview too tall: %d", len(rows))
-				}
-				if width == 80 && !strings.Contains(plain, "… (truncated)") {
-					t.Fatal("missing truncation marker")
-				}
-				if width == 80 && name == "read" && !strings.Contains(plain, "7 │ retained line") {
-					t.Fatal("lost saved line offset")
-				}
+				require.That(t, !strings.Contains(plain, "HIDDEN_TAIL") && !strings.Contains(plain, "HIDDEN_METADATA"), "unbounded output or metadata shown")
+				require.Thatf(t, len(rows) <= 11, "preview too tall: %d", len(rows))
+				require.That(t, width != 80 || strings.Contains(plain, "… (truncated)"), "missing truncation marker")
+				require.That(t, width != 80 || name != "read" || strings.Contains(plain, "7 │ retained line"), "lost saved line offset")
 			}
-			if item.Text != output {
-				t.Fatal("preview changed saved output")
-			}
+			require.That(t, item.Text == output, "preview changed saved output")
 		})
 	}
 }
@@ -45,9 +36,7 @@ func TestShortReadAndGenericCardsShrink(t *testing.T) {
 		}
 		plain := ansi.Strip(strings.Join(rows, "\n"))
 		for _, hidden := range []string{"Parameters", "Result", "Metadata", "Read preview"} {
-			if strings.Contains(plain, hidden) {
-				t.Fatalf("unwanted heading %s", hidden)
-			}
+			require.Thatf(t, !strings.Contains(plain, hidden), "unwanted heading %s", hidden)
 		}
 	}
 }

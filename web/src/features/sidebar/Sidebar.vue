@@ -14,14 +14,13 @@ import { narrow } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { oneLine, relativeTime, knownSummaryTitle } from '@/lib/format'
 import { knownQuotas } from '@/lib/quota'
-import { Icon, Region, Spinner } from '@/ui'
+import { ActionMenu, type MenuEntry, Icon, Region, Spinner } from '@/ui'
 import PlanUsage from './PlanUsage.vue'
 import ProjectPicker from './ProjectPicker.vue'
-import RowMenu from './RowMenu.vue'
 import SectionHeading from './SectionHeading.vue'
 import TodoPanel from './TodoPanel.vue'
 import { askDelete, askRename, openResume, tabTarget, type SessionTarget } from './actions'
-import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type MenuEntry, type RecentEntry, type RowState } from './history'
+import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RecentEntry, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
@@ -349,7 +348,7 @@ function indent(e: RecentEntry): number {
               <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
                 <span class="absolute inset-0 rounded-r-control bg-hover" />
               </span>
-              <RowMenu class="relative" :entries="entryMenu(e)" :label="t('Session actions', '会话操作')" testid="history-more" />
+              <ActionMenu class="relative" :entries="entryMenu(e)" :label="t('Session actions', '会话操作')" testid="history-more" />
             </span>
           </li>
         </ul>

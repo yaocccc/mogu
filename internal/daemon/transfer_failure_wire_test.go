@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type withheldInput struct{ *captureRouteFake }
@@ -45,14 +46,10 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				target = withheldInput{b}
 			}
 			reg, e := driver.NewRegistry(driver.Instance{ID: "a", Kind: "fake", Driver: source, Health: driver.Ready}, driver.Instance{ID: "b", Kind: "fake", Driver: target, Health: driver.Ready})
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			cfg := daemon.Config{Token: "secret", Backends: reg, Cwd: cwd, StateDir: cwd + "/state", NoPlanUsage: true}
 			s, e := daemon.New(cfg)
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			defer func() {
 				if s != nil {
 					_ = s.Close()
@@ -84,16 +81,10 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				w.call("session.selectRoute", map[string]any{"session": h, "routeId": rs["b"], "expectedSelectionVersion": meta.SelectionVersion}, &p)
 				req["routeId"], req["operationId"], req["text"], req["expectedSelectionVersion"] = rs["b"], "frozen", "next", p.SelectionVersion
 				w.call("session.submit", req, &op)
-				if op.State != "queued" || b.Counts().Opened != 0 {
-					t.Fatal(op)
-				}
+				require.That(t, op.State == "queued" && b.Counts().Opened == 0, op)
 				w.call("session.selectRoute", map[string]any{"session": h, "routeId": rs["a"], "expectedSelectionVersion": p.SelectionVersion}, &p)
-				if e := a.AppendAssistant(src.Source().Key, turn, "late", "finished after enqueue"); e != nil {
-					t.Fatal(e)
-				}
-				if e := a.Emit(src, driver.Event{Kind: driver.TurnEnded, TurnID: turn}); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, a.AppendAssistant(src.Source().Key, turn, "late", "finished after enqueue"))
+				require.NoError(t, a.Emit(src, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
 				waitFor(t, 2*time.Second, "frozen transfer", func() bool {
 					w.call("operations.get", map[string]string{"operationId": "frozen"}, &op)
 					return op.State == "accepted"
@@ -104,9 +95,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				}
 				return
 			}
-			if e := a.Emit(src, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, a.Emit(src, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 			waitFor(t, time.Second, "source complete", func() bool {
 				w.call("operations.get", map[string]string{"operationId": "prior"}, &op)
 				return op.State == "completed"
@@ -136,9 +125,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				}
 				reader := recoveryPeer(t, f)
 				_ = reader.snapshot(h)
-				if b.Counts().Opened != 0 {
-					t.Fatal("opened target before Close finished")
-				}
+				require.That(t, b.Counts().Opened == 0, "opened target before Close finished")
 				slow.unblock()
 				if err := w.wait(id, &op); err != nil {
 					t.Fatal(err)
@@ -146,38 +133,26 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 			} else {
 				w.call("session.submit", req, &op)
 			}
-			if op.State != want {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == want, op)
 			before := b.Counts()
 			index, e := catalog.Open(cfg.StateDir)
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			segs, e := index.Segments(t.Context(), meta.LogicalID)
-			if ce := index.Close(); ce != nil {
-				t.Fatal(ce)
-			}
+			require.NoError(t, index.Close())
 			wantSegments := 1
 			if mode == "unverified" {
 				wantSegments = 2
 			}
-			if e != nil || len(segs) != wantSegments {
-				t.Fatal("unaccepted operation published a segment", mode, segs, e)
-			}
+			require.That(t, e == nil && len(segs) == wantSegments, "unaccepted operation published a segment", mode, segs, e)
 			w.call("session.submit", req, &op)
-			if b.Counts().NativeSends != before.NativeSends {
-				t.Fatal("replay wrote twice")
-			}
+			require.That(t, b.Counts().NativeSends == before.NativeSends, "replay wrote twice")
 			switch mode {
 			case "missing_source", "budget":
 				if before.Opened != 0 || a.Counts().Writers != 1 {
 					t.Fatal(a.Counts(), before)
 				}
 			case "negative_receipt":
-				if before.AcceptedTurns != 0 {
-					t.Fatal(before)
-				}
+				require.That(t, before.AcceptedTurns == 0, before)
 				req["operationId"] = "new-switch"
 				w.call("session.submit", req, &op)
 				after := b.Counts()
@@ -185,26 +160,18 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 					t.Fatal("retry must reacquire same target exactly once", op, before, after)
 				}
 			case "lost_ack", "unverified":
-				if before.AcceptedTurns != 1 {
-					t.Fatal(before)
-				}
+				require.That(t, before.AcceptedTurns == 1, before)
 				if mode == "unverified" {
 					binding := <-b.opened
-					if e := b.Emit(binding, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "late", Text: b.Dispatches()[0].Text}); e != nil {
-						t.Fatal(e)
-					}
-					if e := b.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); e != nil {
-						t.Fatal(e)
-					}
+					require.NoError(t, b.Emit(binding, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "late", Text: b.Dispatches()[0].Text}))
+					require.NoError(t, b.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 					waitFor(t, time.Second, "terminal without verification", func() bool {
 						w.call("operations.get", map[string]string{"operationId": "switch"}, &op)
 						return op.State == "completed"
 					})
 					want = "completed"
 					events, _ := json.Marshal(w.events)
-					if strings.Contains(string(events), "Historical reference only;") {
-						t.Fatal("unverified prefix in streamed events")
-					}
+					require.That(t, !strings.Contains(string(events), "Historical reference only;"), "unverified prefix in streamed events")
 					w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &open)
 					snap := w.snapshot(h)
 					raw, _ := json.Marshal(snap)
@@ -219,9 +186,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				}
 				s = nil
 				s, e = daemon.New(cfg)
-				if e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, e)
 				next := httptest.NewServer(s.LocalHandler())
 				defer next.Close()
 				f.s = s
@@ -240,9 +205,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				if mode == "lost_ack" {
 					req["operationId"] = "do-not-retry"
 					peer.fails(proto.CodeUnavailable, "session.submit", req)
-					if b.Counts().NativeSends != 1 || b.Counts().Writers != 0 {
-						t.Fatal("unknown delivery granted another send")
-					}
+					require.That(t, b.Counts().NativeSends == 1 && b.Counts().Writers == 0, "unknown delivery granted another send")
 				}
 			}
 		})

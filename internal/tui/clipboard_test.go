@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 var pngHeader = []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00")
@@ -23,9 +25,7 @@ func fakeClipboard(t *testing.T, data map[string]string) clipboardReader {
 		getenv:   func(k string) string { return map[string]string{"WAYLAND_DISPLAY": "wayland-0"}[k] },
 		lookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
 		run: func(_ context.Context, limit int, name string, args ...string) ([]byte, error) {
-			if name != "wl-paste" {
-				t.Fatalf("helper = %s", name)
-			}
+			require.Thatf(t, name == "wl-paste", "helper = %s", name)
 			if args[0] == "--list-types" {
 				var types []string
 				for k := range data {
@@ -79,33 +79,23 @@ func TestClipboardXclipFallback(t *testing.T) {
 		},
 	}
 	got, err := r.read(context.Background())
-	if err != nil || got.Text != "hello" || len(got.Images) != 0 {
-		t.Fatalf("got %+v, %v", got, err)
-	}
-	if strings.Join(calls[1], " ") != "xclip -selection clipboard -t UTF8_STRING -o" {
-		t.Fatalf("calls = %v", calls)
-	}
+	require.Thatf(t, err == nil && got.Text == "hello" && len(got.Images) == 0, "got %+v, %v", got, err)
+	require.Thatf(t, strings.Join(calls[1], " ") == "xclip -selection clipboard -t UTF8_STRING -o", "calls = %v", calls)
 }
 
 func TestClipboardFilesPreferredOverImageAndText(t *testing.T) {
 	dir := t.TempDir()
 	img := filepath.Join(dir, "shot.dat") // wrong extension: type is sniffed
 	doc := filepath.Join(dir, "my notes.txt")
-	if err := os.WriteFile(img, pngHeader, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(doc, []byte("hi"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(img, pngHeader, 0o600))
+	require.NoError(t, os.WriteFile(doc, []byte("hi"), 0o600))
 	uri := "file://" + strings.ReplaceAll(img, " ", "%20") + "\r\n# comment\nhttp://example.com/x\nfile://otherhost/etc/passwd\nfile://" + strings.ReplaceAll(doc, " ", "%20") + "\n"
 	got, err := fakeClipboard(t, map[string]string{
 		"text/uri-list": uri,
 		"image/png":     string(pngHeader),
 		"text/plain":    "ignored",
 	}).read(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if len(got.Images) != 1 || got.Images[0].MimeType != "image/png" || got.Images[0].Data != base64.StdEncoding.EncodeToString(pngHeader) {
 		t.Fatalf("images = %+v", got.Images)
 	}
@@ -119,16 +109,12 @@ func TestClipboardGnomeCopiedFiles(t *testing.T) {
 	got, err := fakeClipboard(t, map[string]string{
 		"x-special/gnome-copied-files": "copy\nfile://" + dir,
 	}).read(context.Background())
-	if err != nil || got.Text != "@"+dir+" " || len(got.Images) != 0 {
-		t.Fatalf("got %+v, %v", got, err)
-	}
+	require.Thatf(t, err == nil && got.Text == "@"+dir+" " && len(got.Images) == 0, "got %+v, %v", got, err)
 }
 
 func TestClipboardRawImageSniffed(t *testing.T) {
 	got, err := fakeClipboard(t, map[string]string{"image/jpeg": string(pngHeader)}).read(context.Background())
-	if err != nil || len(got.Images) != 1 || got.Images[0].MimeType != "image/png" {
-		t.Fatalf("got %+v, %v", got, err)
-	}
+	require.Thatf(t, err == nil && len(got.Images) == 1 && got.Images[0].MimeType == "image/png", "got %+v, %v", got, err)
 	if _, err := fakeClipboard(t, map[string]string{"image/png": "not an image"}).read(context.Background()); err == nil || errors.Is(err, ErrClipboardUnavailable) {
 		t.Fatalf("bad image err = %v", err)
 	}
@@ -137,9 +123,7 @@ func TestClipboardRawImageSniffed(t *testing.T) {
 func TestClipboardTextVerbatimAndEmpty(t *testing.T) {
 	text := "  line 1\n@not-a-file \t\n"
 	got, err := fakeClipboard(t, map[string]string{"text/plain;charset=utf-8": text}).read(context.Background())
-	if err != nil || got.Text != text {
-		t.Fatalf("got %q, %v", got.Text, err)
-	}
+	require.Thatf(t, err == nil && got.Text == text, "got %q, %v", got.Text, err)
 	if _, err := fakeClipboard(t, map[string]string{"application/x-foo": "x"}).read(context.Background()); !errors.Is(err, ErrClipboardEmpty) {
 		t.Fatalf("empty err = %v", err)
 	}
@@ -149,9 +133,7 @@ func TestClipboardOversizedAndSpecialFilesBecomeReferences(t *testing.T) {
 	r := fakeClipboard(t, nil)
 	r.readFile = func(string, int) ([]byte, bool, error) { return pngHeader, false, nil }
 	got, err := r.files([]string{"/tmp/big.png"})
-	if err != nil || got.Text != "@/tmp/big.png " || len(got.Images) != 0 {
-		t.Fatalf("got %+v, %v", got, err)
-	}
+	require.Thatf(t, err == nil && got.Text == "@/tmp/big.png " && len(got.Images) == 0, "got %+v, %v", got, err)
 	if runtime.GOOS == "windows" {
 		return
 	}
@@ -175,9 +157,7 @@ func TestClipboardOversizedAndSpecialFilesBecomeReferences(t *testing.T) {
 
 func TestReadLocalFileLimit(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(p, make([]byte, 1000), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(p, make([]byte, 1000), 0o600))
 	if data, ok, err := readLocalFile(p, 100); err != nil || ok || len(data) > 512 {
 		t.Fatalf("len=%d ok=%v err=%v", len(data), ok, err)
 	}

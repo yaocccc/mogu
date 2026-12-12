@@ -1,14 +1,17 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { withPalettes } from '@/styles/palettes'
 import { THEMES, findTheme } from '@/styles/themes'
 
-// theme.css is the source of truth for colors. Every theme of themes.ts has
+// Test the CSS emitted by the build. Every theme in themes.ts has
 // one palette block that defines every token, and its text is readable on
 // its backgrounds (WCAG contrast: body text 4.5:1, secondary text 3:1).
 
 const STYLES = join(__dirname, '..', 'src', 'styles')
-const css = readFileSync(join(STYLES, 'theme.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+const css = (
+  readFileSync(join(STYLES, 'theme.css'), 'utf8') + withPalettes(readFileSync(join(STYLES, 'main.css'), 'utf8'))
+).replace(/@import [^;]+;/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
 
 const TOKENS = [
   'bg', 'panel', 'surface', 'elevated', 'line', 'line-strong', 'fg', 'muted', 'dim',

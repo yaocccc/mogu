@@ -8,14 +8,13 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestQuestionScope(t *testing.T) {
 	p := params{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/work", Command: "ls -l"}
 	q, e := ask("item/commandExecution/requestApproval", p, "")
-	if e != nil || q.message != "/work\nls -l" || q.method != "confirm" {
-		t.Fatal(q, e)
-	}
+	require.That(t, e == nil && q.message == "/work\nls -l" && q.method == "confirm", q, e)
 	p.Kind = json.RawMessage(`"writeStdin"`)
 	if _, e = ask("item/commandExecution/requestApproval", p, ""); e == nil {
 		t.Fatal("presented terminal input as a command")
@@ -27,9 +26,7 @@ func TestQuestionScope(t *testing.T) {
 	}
 	p.Permissions = json.RawMessage(`{"network":{"enabled":true},"fileSystem":{"read":["/work/notes"]}}`)
 	q, e = ask("item/permissions/requestApproval", p, "")
-	if e != nil || !strings.Contains(q.message, "Network access") || !strings.Contains(q.message, "Read: /work/notes") {
-		t.Fatal(q, e)
-	}
+	require.That(t, e == nil && strings.Contains(q.message, "Network access") && strings.Contains(q.message, "Read: /work/notes"), q, e)
 	p.Permissions = json.RawMessage(`{"network":{"enabled":true},"futureGrant":true}`)
 	if _, e = ask("item/permissions/requestApproval", p, ""); e == nil {
 		t.Fatal("allowed unrepresentable grant")
@@ -56,9 +53,7 @@ func TestUnrepresentedRequestFailsClosed(t *testing.T) {
 			r.config(t, `{"requests":["`+kind+`"],"approvalBeforeAck":true,"unsupportedRequest":true}`)
 			b := r.open(t, nil)
 			rec, e := b.Send(t.Context(), input("test"))
-			if e != nil || rec.State != driver.Accepted {
-				t.Fatal(rec, e)
-			}
+			require.That(t, e == nil && rec.State == driver.Accepted, rec, e)
 			ev := waitKind(t, b, driver.TurnEnded)
 			if ev.Text != "interrupted" || r.count(t, kind+"-denied") != 1 || r.count(t, kind+"-accepted") != 0 || r.count(t, "turn/start") != 1 {
 				t.Fatal("unrepresented action was not rejected", ev)

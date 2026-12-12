@@ -6,6 +6,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSlashCompletionAndDispatch(t *testing.T) {
@@ -17,9 +18,7 @@ func TestSlashCompletionAndDispatch(t *testing.T) {
 	typeText(t, m, "/rev")
 	mustContain(t, m, "/review", "[prompt] Review code")
 	typeText(t, m, "x")
-	if tb.comp.visible() {
-		t.Fatal("no match should hide completion")
-	}
+	require.That(t, !tb.comp.visible(), "no match should hide completion")
 	press(t, m, key(tea.KeyBackspace), key(tea.KeyBackspace), key(tea.KeyBackspace), key(tea.KeyBackspace))
 	typeText(t, m, "mo")
 	mustContain(t, m, "/model")
@@ -29,24 +28,18 @@ func TestSlashCompletionAndDispatch(t *testing.T) {
 	}
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionModels, nil)
-	if !tb.footer.pinned {
-		t.Fatal("/model did not open the model panel")
-	}
+	require.That(t, tb.footer.pinned, "/model did not open the model panel")
 	press(t, m, key(tea.KeyEscape)) // the panel takes Enter while open
 	// Unknown slash text goes to Pi verbatim.
 	typeText(t, m, "/review src please")
 	press(t, m, key(tea.KeyEnter))
 	var p proto.PromptParams
 	expect(t, d, proto.MethodSessionPrompt, &p)
-	if p.Text != "/review src please" {
-		t.Fatal(p)
-	}
+	require.That(t, p.Text == "/review src please", p)
 	// Esc dismisses until the text changes.
 	typeText(t, m, "/he")
 	press(t, m, key(tea.KeyEscape))
-	if tb.comp.visible() {
-		t.Fatal("escape did not dismiss")
-	}
+	require.That(t, !tb.comp.visible(), "escape did not dismiss")
 }
 
 func TestCommandsNotRequestedForColdSession(t *testing.T) {
@@ -76,19 +69,13 @@ func TestFileCompletionDropsStaleResponses(t *testing.T) {
 	}
 	stale := client.Message{Tag: request{method: proto.MethodFSFiles, session: "a", version: v1}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"STALE.go"}})}}
 	m.receive(stale)
-	if len(tb.comp.items) != 0 {
-		t.Fatal("stale response applied")
-	}
+	require.That(t, len(tb.comp.items) == 0, "stale response applied")
 	// The debounce timer for the superseded version sends nothing.
-	if m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, session: "a", version: v1, query: "ma"}) != nil {
-		t.Fatal("superseded query sent")
-	}
+	require.That(t, m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, session: "a", version: v1, query: "ma"}) == nil, "superseded query sent")
 	drain(t, m, m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, session: "a", version: v2, query: "mai"}))
 	var q proto.FSFilesParams
 	expect(t, d, proto.MethodFSFiles, &q)
-	if q.Query != "mai" || q.Session != "a" {
-		t.Fatal(q)
-	}
+	require.That(t, q.Query == "mai" && q.Session == "a", q)
 	m.receive(client.Message{Tag: request{method: proto.MethodFSFiles, session: "a", version: v2}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"src/main.go", "my dir/"}})}})
 	mustContain(t, m, "src/main.go", "my dir/")
 	press(t, m, key(tea.KeyTab))
@@ -112,9 +99,7 @@ func TestDraftFileCompletionQueriesCwd(t *testing.T) {
 	drain(t, m, m.queryFiles(fileQuery{gen: m.generation, tab: tb.id, cwd: tb.cwd, version: tb.comp.version, query: "ma"}))
 	var q proto.FSFilesParams
 	expect(t, d, proto.MethodFSFiles, &q)
-	if q.Session != "" || q.Cwd != "/work/proj" || q.Query != "ma" {
-		t.Fatal(q)
-	}
+	require.That(t, q.Session == "" && q.Cwd == "/work/proj" && q.Query == "ma", q)
 	noRequest(t, d) // no session.new just for completion
 	m.receive(client.Message{Tag: request{method: proto.MethodFSFiles, tab: tb.id, version: tb.comp.version}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"main.go"}})}})
 	press(t, m, key(tea.KeyTab))

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestR5RetireUnpermittedPiGuards(t *testing.T) {
@@ -14,9 +15,7 @@ func TestR5RetireUnpermittedPiGuards(t *testing.T) {
 			id := observe(t, s, "source", native("cx", "source", "/work")).ID
 			must := func(err error) {
 				t.Helper()
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 			}
 			i := Intent{LogicalID: id, OperationID: "create", Instance: "target", Kind: "pi", Namespace: "/fixture", CWD: "/work", ReservedPath: "sub/test.jsonl"}
 			m := driver.Metadata{Key: driver.NativeKey{Kind: "pi", Namespace: i.Namespace, ID: "created", Discriminator: "1.a:" + i.ReservedPath}, CWD: i.CWD}
@@ -43,22 +42,16 @@ func TestR5RetireUnpermittedPiGuards(t *testing.T) {
 				}
 			}
 			err = s.RetireUnpermittedPi(ctx, id, op, key)
-			if (err == nil) != (mode == "bound") {
-				t.Fatal(mode, err)
-			}
+			require.That(t, (err == nil) == (mode == "bound"), mode, err)
 			if mode == "create_unknown" {
 				saved, err := s.Operation(ctx, op)
 				must(err)
-				if saved.State != "create_unknown" {
-					t.Fatal(saved)
-				}
+				require.That(t, saved.State == "create_unknown", saved)
 				return
 			}
 			state, err := s.CandidateState(ctx, id, m.Key)
 			must(err)
-			if (state == "retired") != (mode == "bound") {
-				t.Fatal(mode, state)
-			}
+			require.That(t, (state == "retired") == (mode == "bound"), mode, state)
 		})
 	}
 }

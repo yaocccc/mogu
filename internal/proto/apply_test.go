@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -25,28 +26,18 @@ func TestApplyReplacesTailThenAppendsDeltas(t *testing.T) {
 		Items:    &ItemsPatch{Start: 1, Items: items("x", "y", "z")},
 		Deltas:   []ItemDelta{{Index: 0, ID: "a", Text: "+"}, {Index: 3, ID: "z", Thinking: "t"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if s.Revision != 5 || !s.Meta.Busy || len(s.Items) != 4 {
 		t.Fatalf("unexpected snapshot: %+v", s)
 	}
-	if s.Items[0].Text != "a+" || s.Items[1].ID != "x" || s.Items[3].Thinking != "t" {
-		t.Fatalf("unexpected items: %+v", s.Items)
-	}
-	if earlier[1].ID != "b" {
-		t.Fatalf("patch wrote through a previous copy's backing array: %+v", earlier)
-	}
+	require.Thatf(t, s.Items[0].Text == "a+" && s.Items[1].ID == "x" && s.Items[3].Thinking == "t", "unexpected items: %+v", s.Items)
+	require.Thatf(t, earlier[1].ID == "b", "patch wrote through a previous copy's backing array: %+v", earlier)
 }
 
 func TestApplyTruncates(t *testing.T) {
 	s := Snapshot{Items: items("a", "b")}
-	if err := s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: 0}}); err != nil {
-		t.Fatal(err)
-	}
-	if len(s.Items) != 0 {
-		t.Fatalf("items not truncated: %+v", s.Items)
-	}
+	require.NoError(t, s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: 0}}))
+	require.Thatf(t, len(s.Items) == 0, "items not truncated: %+v", s.Items)
 }
 
 func TestApplyRejectsWithoutMutation(t *testing.T) {

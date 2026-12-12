@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 	"testing"
 
@@ -15,19 +16,13 @@ func TestChangeContentWidthAndSingleLine(t *testing.T) {
 	for _, width := range []int{1, 4, 20, 70, 100, 240} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			rows := writtenGrid(long, "file.txt", width, testTheme())
-			if len(rows) != 2 {
-				t.Fatalf("one source line wrapped into %d rows", len(rows))
-			}
+			require.Thatf(t, len(rows) == 2, "one source line wrapped into %d rows", len(rows))
 			checkWidth(t, strings.Join(rows, "\n"), min(width, 100))
-			if strings.Contains(strings.Join(rows, "\n"), "HIDDEN-END") {
-				t.Fatal("long line tail was not truncated")
-			}
+			require.That(t, !strings.Contains(strings.Join(rows, "\n"), "HIDDEN-END"), "long line tail was not truncated")
 			for _, size := range []int{width, max(width, 72)} {
 				short := changeGrid("-1 short\n+1 new", "file.go", size, testTheme(), true)
 				longRows := changeGrid("-1 "+long+"\n+1 "+long, "file.go", size, testTheme(), true)
-				if len(longRows) != len(short) {
-					t.Fatal("diff source lines wrapped")
-				}
+				require.That(t, len(longRows) == len(short), "diff source lines wrapped")
 				checkWidth(t, strings.Join(longRows, "\n"), min(size, 100))
 			}
 			for _, name := range []string{"write", "edit"} {
@@ -41,9 +36,7 @@ func TestChangeContentWidthAndSingleLine(t *testing.T) {
 	}
 	styled := &changeLine{kind: '+', styled: paint(long, testTheme().Success)}
 	rows := changeCell(styled, 1, 40, 1, "", testTheme())
-	if len(rows) != 1 || ansi.StringWidth(rows[0]) > 40 {
-		t.Fatal("styled wide-character code must truncate safely")
-	}
+	require.That(t, len(rows) == 1 && ansi.StringWidth(rows[0]) <= 40, "styled wide-character code must truncate safely")
 }
 
 func TestWriteTailFold(t *testing.T) {
@@ -58,9 +51,7 @@ func TestWriteTailFold(t *testing.T) {
 		checkWidth(t, rows, width)
 		if width == 100 {
 			mustContainVisual(t, rows, "5 earlier lines hidden", "6 │ unique-line-06", "15 │ unique-line-15", "╭─ write")
-			if strings.Contains(rows, "unique-line-01") {
-				t.Fatal("head not folded")
-			}
+			require.That(t, !strings.Contains(rows, "unique-line-01"), "head not folded")
 		}
 		doc := Transcript([]view.Item{item}, testTheme(), opts)
 		found := false
@@ -68,18 +59,12 @@ func TestWriteTailFold(t *testing.T) {
 			if b.ID == item.ID && b.Foldable && b.Expanded {
 				found = true
 			}
-			if b.Role == "writeContent" || b.ID == item.ID+":write-content" {
-				t.Fatal("unexpected nested content fold")
-			}
+			require.That(t, b.Role != "writeContent" && b.ID != item.ID+":write-content", "unexpected nested content fold")
 		}
-		if !found {
-			t.Fatal("missing expanded tool block")
-		}
+		require.That(t, found, "missing expanded tool block")
 	}
 	collapsed := strings.Join(toolBody(item, testTheme(), Options{}, 100), "\n")
-	if strings.Contains(collapsed, "unique-line-15") {
-		t.Fatal("collapsed tool displays content")
-	}
+	require.That(t, !strings.Contains(collapsed, "unique-line-15"), "collapsed tool displays content")
 }
 
 func TestChangeGridLayouts(t *testing.T) {
@@ -103,22 +88,16 @@ func TestWrittenGridWrappingAndSafety(t *testing.T) {
 	for _, width := range []int{1, 2, 4, 8, 20, 80} {
 		rows := strings.Join(toolDetailRows(item, testTheme(), width), "\n")
 		checkWidth(t, rows, width)
-		if strings.Contains(rows, "\x1b[2J") {
-			t.Fatal("unsafe control sequence")
-		}
+		require.That(t, !strings.Contains(rows, "\x1b[2J"), "unsafe control sequence")
 	}
 	wide := strings.Join(toolDetailRows(item, testTheme(), 80), "\n")
 	mustContainVisual(t, wide, "↳ written", "1 │ const value", "2 │ tail")
-	if !strings.Contains(wide, paint("▌ 1", testTheme().Success)) {
-		t.Fatal("missing addition rail")
-	}
+	require.That(t, strings.Contains(wide, paint("▌ 1", testTheme().Success)), "missing addition rail")
 	item.Error = true
 	item.Text = "Permission denied"
 	failed := strings.Join(toolDetailRows(item, testTheme(), 80), "\n")
 	mustContainVisual(t, failed, "Change failed", "Permission denied")
-	if strings.Contains(failed, "written") || strings.Contains(failed, "const value") {
-		t.Fatal("failed write shown as applied")
-	}
+	require.That(t, !strings.Contains(failed, "written") && !strings.Contains(failed, "const value"), "failed write shown as applied")
 }
 
 func TestChangeCardsShowOnlyRecordedDiff(t *testing.T) {
@@ -134,8 +113,6 @@ func TestChangeCardsShowOnlyRecordedDiff(t *testing.T) {
 		item.Error = true
 		item.Text = "Permission denied"
 		plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
-		if !strings.Contains(plain, "Permission denied") || strings.Contains(plain, "+new") {
-			t.Fatal("failed operation shown as applied diff")
-		}
+		require.That(t, strings.Contains(plain, "Permission denied") && !strings.Contains(plain, "+new"), "failed operation shown as applied diff")
 	}
 }

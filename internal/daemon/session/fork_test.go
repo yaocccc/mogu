@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func forkSource(t *testing.T) (string, json.RawMessage) {
@@ -25,9 +27,7 @@ func forkSource(t *testing.T) (string, json.RawMessage) {
 		`{"type":"message","id":"error","parentId":"selected","message":{"role":"assistant","content":[{"type":"text","text":"This operation was aborted"}],"stopReason":"error"}}`,
 		`{"type":"message","id":"other","parentId":"u1","message":{"role":"user","content":"other branch"}}`,
 	}
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600))
 	entries := make([]json.RawMessage, 0, len(lines)-1)
 	for _, line := range lines[1:] {
 		entries = append(entries, json.RawMessage(line))
@@ -41,12 +41,8 @@ func TestForkPreviewMatchesPersistedPrefix(t *testing.T) {
 	path, snapshot := forkSource(t)
 	for _, selected := range []string{"u1", "selected"} {
 		preview, err := PreviewFork(selected, snapshot)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if preview.Turn < 1 || len(preview.Prefix) == 0 || preview.Reply == "" {
-			t.Fatalf("incomplete preview: %+v", preview)
-		}
+		require.NoError(t, err)
+		require.Thatf(t, preview.Turn >= 1 && len(preview.Prefix) != 0 && preview.Reply != "", "incomplete preview: %+v", preview)
 		if selected == "u1" && (preview.Turn != 1 || preview.ExcludedTurns != 1 || preview.NextUserID != "selected" || preview.LeafID != "compact") {
 			t.Fatalf("wrong boundary: %+v", preview)
 		}
@@ -54,20 +50,12 @@ func TestForkPreviewMatchesPersistedPrefix(t *testing.T) {
 			t.Fatalf("wrong last round: %+v", preview)
 		}
 		fork, err := CreateFork(path, "original", "/tmp", "preview test", selected, snapshot)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var data struct{ Entries []json.RawMessage }
-		if err := json.Unmarshal(fork.Entries, &data); err != nil {
-			t.Fatal(err)
-		}
-		if len(data.Entries) != len(preview.Prefix)+1 {
-			t.Fatal("preview and persistence disagree")
-		}
+		require.NoError(t, json.Unmarshal(fork.Entries, &data))
+		require.That(t, len(data.Entries) == len(preview.Prefix)+1, "preview and persistence disagree")
 		for i, raw := range preview.Prefix {
-			if string(raw) != string(data.Entries[i]) {
-				t.Fatal("preview and persistence differ at", i)
-			}
+			require.That(t, string(raw) == string(data.Entries[i]), "preview and persistence differ at", i)
 		}
 	}
 }
@@ -94,61 +82,39 @@ func TestCreateForkPrefixAndIdentity(t *testing.T) {
 	path, snapshot := forkSource(t)
 	before, _ := os.ReadFile(path)
 	fork, err := CreateFork(path, "original", "/tmp", "fork from Original", "selected", snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fork.ID == "original" || fork.Path == path || fork.Name != "fork from Original" {
-		t.Fatalf("fork metadata: %+v", fork)
-	}
+	require.NoError(t, err)
+	require.Thatf(t, fork.ID != "original" && fork.Path != path && fork.Name == "fork from Original", "fork metadata: %+v", fork)
 	after, _ := os.ReadFile(path)
-	if string(before) != string(after) {
-		t.Fatal("source changed")
-	}
+	require.That(t, string(before) == string(after), "source changed")
 	data, _ := os.ReadFile(fork.Path)
 	if !strings.Contains(string(data), "This operation was aborted") || strings.Contains(string(data), "other branch") || !strings.Contains(string(data), "edit me") {
 		t.Fatal("selected exchange missing or unrelated branch copied")
 	}
 	for _, keep := range []string{"valid earlier error", "thinking_level_change", "test-model", "compaction", "firstKeptEntryId", `"customType":"fixture"`, `"type":"label"`} {
-		if !strings.Contains(string(data), keep) {
-			t.Fatalf("lost prefix metadata %s", keep)
-		}
+		require.Thatf(t, strings.Contains(string(data), keep), "lost prefix metadata %s", keep)
 	}
 	var header struct {
 		Version                int
 		ID, Cwd, ParentSession string
 	}
-	if err := json.Unmarshal([]byte(strings.Split(string(data), "\n")[0]), &header); err != nil {
-		t.Fatal(err)
-	}
-	if header.ID != fork.ID || header.Version != 3 || header.ParentSession != path || header.Cwd != "/tmp" {
-		t.Fatalf("header: %+v", header)
-	}
+	require.NoError(t, json.Unmarshal([]byte(strings.Split(string(data), "\n")[0]), &header))
+	require.Thatf(t, header.ID == fork.ID && header.Version == 3 && header.ParentSession == path && header.Cwd == "/tmp", "header: %+v", header)
 	if _, err := InspectMutationFile(fork.Path, fork.ID); err != nil {
 		t.Fatal("invalid native file:", err)
 	}
 	raw, err := ReadFile(fork.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var state State
-	if err := state.LoadEntries(raw); err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Items) == 0 || !strings.Contains(texts(&state), "aborted") {
-		t.Fatal("bad projection")
-	}
+	require.NoError(t, state.LoadEntries(raw))
+	require.That(t, len(state.Items) != 0 && strings.Contains(texts(&state), "aborted"), "bad projection")
 	second, err := CreateFork(path, "original", "/tmp", "fork from Original", "selected", snapshot)
-	if err != nil || second.ID == fork.ID || second.Path == fork.Path {
-		t.Fatal("fork not unique", err)
-	}
+	require.That(t, err == nil && second.ID != fork.ID && second.Path != fork.Path, "fork not unique", err)
 }
 
 func TestCreateForkFirstMessageAndRejections(t *testing.T) {
 	path, snapshot := forkSource(t)
 	fork, err := CreateFork(path, "original", "/tmp", "fork from Original", "u1", snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if !strings.Contains(string(fork.Entries), "first") || !strings.Contains(string(fork.Entries), "valid earlier error") || strings.Contains(string(fork.Entries), "edit me") || strings.Contains(string(fork.Entries), "This operation was aborted") {
 		t.Fatal("first-message fork must include its reply but not the next exchange")
 	}
@@ -165,7 +131,5 @@ func TestCreateForkFirstMessageAndRejections(t *testing.T) {
 		t.Fatal("accepted cycle")
 	}
 	files, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.jsonl"))
-	if len(files) != 2 {
-		t.Fatalf("rejected forks wrote files: %v", files)
-	}
+	require.Thatf(t, len(files) == 2, "rejected forks wrote files: %v", files)
 }

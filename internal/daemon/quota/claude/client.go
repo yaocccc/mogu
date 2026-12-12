@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/quota"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 const usageURL = "https://api.anthropic.com/api/oauth/usage"
@@ -46,30 +48,6 @@ func (c *Client) Close() {
 	c.http.CloseIdleConnections()
 }
 
-func readJSON(path string, limit int64, private bool, dst any) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > limit || (private && !privateMode(info.Mode())) {
-		return errUnavailable
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return errUnavailable
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return errUnavailable
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(data)) > limit || json.Unmarshal(data, dst) != nil {
-		return errUnavailable
-	}
-	return nil
-}
-
 type login struct {
 	Type, Access string
 	Expires      json.RawMessage
@@ -80,14 +58,14 @@ func (c *Client) credentials() (login, bool, error) {
 		return login{}, false, errUnavailable
 	}
 	var settings struct{ UsageDisplay *struct{ Show *bool } }
-	if err := readJSON(filepath.Join(c.agentDir, "settings.json"), maxBody, false, &settings); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := statefile.ReadJSON(filepath.Join(c.agentDir, "settings.json"), maxBody, nil, &settings); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return login{}, false, errUnavailable
 	}
 	if d := settings.UsageDisplay; d != nil && d.Show != nil && !*d.Show {
 		return login{}, false, nil
 	}
 	var a struct{ Anthropic login }
-	if err := readJSON(filepath.Join(c.agentDir, "auth.json"), maxBody, false, &a); err != nil {
+	if err := statefile.ReadJSON(filepath.Join(c.agentDir, "auth.json"), maxBody, nil, &a); err != nil {
 		return login{}, false, nil
 	}
 	r := a.Anthropic
@@ -116,11 +94,6 @@ func (c *Client) cachePath(r login) string {
 	key := sha256.Sum256([]byte(agent + "\x00" + r.Access))
 	return filepath.Join(c.cacheDir, "claude-quota-v1", fmt.Sprintf("%x.json", key))
 }
-func privateMode(m os.FileMode) bool { return runtime.GOOS == "windows" || m.Perm()&0077 == 0 }
-func privateDir(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.IsDir() && privateMode(info.Mode())
-}
 func fresh(s Snapshot, now time.Time) bool {
 	if !s.LoggedIn || s.FetchedAt.After(now) || now.Sub(s.FetchedAt) >= 24*time.Hour || len(s.Models) > 4 {
 		return false
@@ -143,28 +116,10 @@ func (c *Client) LoadCached() Snapshot {
 	}
 	path := c.cachePath(r)
 	var s Snapshot
-	if path != "" && privateDir(filepath.Dir(path)) && readJSON(path, cacheLimit, true, &s) == nil && fresh(s, time.Now()) {
+	if quota.Load(path, cacheLimit, &s) && fresh(s, time.Now()) {
 		return s
 	}
 	return empty
-}
-func save(path string, s Snapshot) {
-	if path == "" {
-		return
-	}
-	dir := filepath.Dir(path)
-	if os.MkdirAll(dir, 0700) != nil || !privateDir(dir) {
-		return
-	}
-	f, err := os.CreateTemp(dir, ".quota-*.tmp")
-	if err != nil {
-		return
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(s)
-	if closeErr := f.Close(); err == nil && closeErr == nil {
-		_ = os.Rename(f.Name(), path)
-	}
 }
 
 // Fetch uses only the fixed endpoint, and never exposes raw HTTP/JSON errors
@@ -197,8 +152,8 @@ func (c *Client) Fetch() (Snapshot, error) {
 	defer res.Body.Close()
 	path := c.cachePath(r)
 	if res.StatusCode != http.StatusOK {
-		if (res.StatusCode == 401 || res.StatusCode == 403) && path != "" && privateDir(filepath.Dir(path)) {
-			_ = os.Remove(path)
+		if res.StatusCode == 401 || res.StatusCode == 403 {
+			quota.Remove(path)
 		}
 		return empty, errUnavailable
 	}
@@ -213,6 +168,6 @@ func (c *Client) Fetch() (Snapshot, error) {
 	if c.ctx.Err() != nil {
 		return empty, errUnavailable
 	}
-	save(path, s)
+	quota.Save(context.Background(), path, s)
 	return s, nil
 }

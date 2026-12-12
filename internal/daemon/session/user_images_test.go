@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestUserImageProjectionOneRecordOneItem(t *testing.T) {
@@ -17,31 +19,17 @@ func TestUserImageProjectionOneRecordOneItem(t *testing.T) {
 	if item.ID != "user/0" || item.Text != "你照这个图改 [image1]，然后参考这个图 [image2]" || len(item.Images) != 2 {
 		t.Fatalf("wrong projection: %+v", item)
 	}
-	if item.Images[0].Data != "PRIVATE_FIRST" || item.Images[1].MimeType != "image/jpeg" {
-		t.Fatal("saved image order/data lost")
-	}
-	if strings.Contains(item.Text, "PRIVATE_") || string(raw) != string(r.msg.Content) {
-		t.Fatal("image leaked or source mutated")
-	}
-	if r.project() != p {
-		t.Fatal("record projection cache lost")
-	}
+	require.That(t, item.Images[0].Data == "PRIVATE_FIRST" && item.Images[1].MimeType == "image/jpeg", "saved image order/data lost")
+	require.That(t, !strings.Contains(item.Text, "PRIVATE_") && string(raw) == string(r.msg.Content), "image leaked or source mutated")
+	require.That(t, r.project() == p, "record projection cache lost")
 	var state State
 	messageBytes, _ := json.Marshal(r.msg)
 	entries := []map[string]any{{"id": "user", "type": "message", "message": json.RawMessage(messageBytes)}}
 	payload, _ := json.Marshal(map[string]any{"entries": entries, "leafId": "user"})
-	if err := state.LoadEntries(payload); err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Items) != 1 || state.MessageCount != 1 || state.Items[0].MessageIndex != 1 {
-		t.Fatal("image blocks changed message count")
-	}
-	if err := state.LoadEntries(payload); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(state.Items[0].Text, "[image1]") != 1 {
-		t.Fatal("replay duplicated references")
-	}
+	require.NoError(t, state.LoadEntries(payload))
+	require.That(t, len(state.Items) == 1 && state.MessageCount == 1 && state.Items[0].MessageIndex == 1, "image blocks changed message count")
+	require.NoError(t, state.LoadEntries(payload))
+	require.That(t, strings.Count(state.Items[0].Text, "[image1]") == 1, "replay duplicated references")
 }
 
 func TestLegacyUserImagesKeepInlineOrderAndParagraphs(t *testing.T) {
@@ -56,12 +44,8 @@ func TestLegacyUserImagesKeepInlineOrderAndParagraphs(t *testing.T) {
 		{`"plain user input"`, "plain user input", 0},
 	} {
 		text, images := userContent(json.RawMessage(tc.content))
-		if text != tc.want || len(images) != tc.count {
-			t.Fatalf("got %q / %d, want %q / %d", text, len(images), tc.want, tc.count)
-		}
-		if userText(json.RawMessage(tc.content)) != text {
-			t.Fatal("history preview differs from message projection")
-		}
+		require.Thatf(t, text == tc.want && len(images) == tc.count, "got %q / %d, want %q / %d", text, len(images), tc.want, tc.count)
+		require.That(t, userText(json.RawMessage(tc.content)) == text, "history preview differs from message projection")
 	}
 	raw := json.RawMessage(`[{"type":"text","text":"tool result"},{"type":"image","data":"PRIVATE"}]`)
 	if got := textOf(raw); got != "tool result\n[image]" {

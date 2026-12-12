@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/rivo/uniseg"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestNativeWordPunctuation(t *testing.T) {
@@ -83,16 +84,12 @@ func TestWordMultilineAndUnicodeSafety(t *testing.T) {
 		}
 		for pos := 0; pos < n; {
 			next := piWordBoundary(text, pos, false)
-			if next <= pos || !boundaries[next] {
-				t.Fatalf("%q forward %d -> %d splits grapheme/no progress", text, pos, next)
-			}
+			require.Thatf(t, next > pos && boundaries[next], "%q forward %d -> %d splits grapheme/no progress", text, pos, next)
 			pos = next
 		}
 		for pos := n; pos > 0; {
 			next := piWordBoundary(text, pos, true)
-			if next >= pos || !boundaries[next] {
-				t.Fatalf("%q backward %d -> %d splits grapheme/no progress", text, pos, next)
-			}
+			require.Thatf(t, next < pos && boundaries[next], "%q backward %d -> %d splits grapheme/no progress", text, pos, next)
 			pos = next
 		}
 	}
@@ -109,34 +106,20 @@ func TestUnlimitedMultilinePasteUndoYank(t *testing.T) {
 		t.Fatalf("viewport changed: %d", e.Area.Height())
 	}
 	press(&e, "tui.editor.deleteWordBackward")
-	if e.Value() != strings.TrimSuffix(content, "last") {
-		t.Fatal("delete changed earlier lines")
-	}
+	require.That(t, e.Value() == strings.TrimSuffix(content, "last"), "delete changed earlier lines")
 	press(&e, "tui.editor.undo")
-	if e.Value() != content {
-		t.Fatal("undo restore truncated")
-	}
+	require.That(t, e.Value() == content, "undo restore truncated")
 	press(&e, "tui.editor.undo")
-	if e.Value() != "" {
-		t.Fatal("paste undo failed")
-	}
+	require.That(t, e.Value() == "", "paste undo failed")
 	// A multiline kill may come from sequential kills or a prior draft; yank and
 	// yank-pop restoration must not reintroduce Bubbles' legacy 99-line limit.
 	e.state.kills = []string{content, "short"}
 	press(&e, "tui.editor.yank")
-	if e.Value() != content {
-		t.Fatal("yank truncated")
-	}
+	require.That(t, e.Value() == content, "yank truncated")
 	press(&e, "tui.editor.yankPop")
-	if e.Value() != "short" {
-		t.Fatal("yank-pop failed")
-	}
+	require.That(t, e.Value() == "short", "yank-pop failed")
 	press(&e, "tui.editor.undo")
-	if e.Value() != content {
-		t.Fatal("yank-pop undo truncated")
-	}
+	require.That(t, e.Value() == content, "yank-pop undo truncated")
 	e.SetValue(content)
-	if e.Value() != content {
-		t.Fatal("external value truncated")
-	}
+	require.That(t, e.Value() == content, "external value truncated")
 }

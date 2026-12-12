@@ -7,6 +7,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,20 +53,14 @@ func TestCorrelatedCallsOrderedResponseAndEvents(t *testing.T) {
 		wsjson.Read(ctx, c, &q)
 	})
 	c, e := Dial(ctx, address, "mogu_dev_clientTestCredential0001")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	defer c.Close()
 	done := make(chan bool, 2)
 	for _, n := range []int{42, 17} {
 		go func() { var got int; e := c.Call(ctx, "echo", n, &got); done <- e == nil && got == n }()
 	}
-	if !<-done || !<-done {
-		t.Fatal("responses crossed")
-	}
-	if e := c.Ordered(ctx, "close", nil, "tag"); e != nil {
-		t.Fatal(e)
-	}
+	require.That(t, <-done && <-done, "responses crossed")
+	require.NoError(t, c.Ordered(ctx, "close", nil, "tag"))
 	if a, b, d := <-c.Events(), <-c.Events(), <-c.Events(); a.Event != "one" || b.Tag != "tag" || b.Error.Code != proto.CodeBusy || d.Event != "two" {
 		t.Fatal(a, b, d)
 	}
@@ -77,9 +72,7 @@ func TestCorrelatedCallsOrderedResponseAndEvents(t *testing.T) {
 		t.Fatal("missing EOF")
 	}
 	<-c.Done()
-	if c.Err() == nil || c.Call(ctx, "again", nil, nil) == nil {
-		t.Fatal("call after close")
-	}
+	require.That(t, c.Err() != nil && c.Call(ctx, "again", nil, nil) != nil, "call after close")
 }
 func TestAuthAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
@@ -103,9 +96,7 @@ func TestAuthAndCancellation(t *testing.T) {
 		t.Fatal(e)
 	}
 	c, e := Dial(ctx, address, "mogu_dev_clientTestCredential0001")
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	defer c.Close()
 	wait, stop := context.WithCancel(ctx)
 	res := make(chan error, 1)
@@ -116,9 +107,7 @@ func TestAuthAndCancellation(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if !errors.Is(<-res, context.Canceled) {
-		t.Fatal("didn't cancel")
-	}
+	require.That(t, errors.Is(<-res, context.Canceled), "didn't cancel")
 	var ok bool
 	if e := c.Call(ctx, "next", nil, &ok); e != nil || !ok {
 		t.Fatal(e)
@@ -132,20 +121,14 @@ func TestDiscoveryDoesNotLeakToken(t *testing.T) {
 	if _, e := Discover("", ""); !errors.Is(e, endpoint.ErrNotRunning) {
 		t.Fatal(e)
 	}
-	if e := endpoint.Write(dir, proto.Endpoint{URL: "ws://localhost/ws", Token: "private", Socket: "/run/mogu/daemon.sock"}); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, endpoint.Write(dir, proto.Endpoint{URL: "ws://localhost/ws", Token: "private", Socket: "/run/mogu/daemon.sock"}))
 	local, e := Discover("", "")
-	if e != nil || !local.Local || local.Token != "private" || local.Socket == "" {
-		t.Fatal(e)
-	}
+	require.That(t, e == nil && local.Local && local.Token == "private" && local.Socket != "", e)
 	t.Setenv(proto.EnvURL, "wss://remote/ws")
 	if _, e := Discover("", ""); e == nil {
 		t.Fatal("local credential leaked to a remote")
 	}
 	t.Setenv(proto.EnvToken, "remote")
 	r, e := Discover("", "")
-	if e != nil || r.Local || r.Token != "remote" {
-		t.Fatal(e)
-	}
+	require.That(t, e == nil && !r.Local && r.Token == "remote", e)
 }

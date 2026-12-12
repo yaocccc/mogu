@@ -6,20 +6,17 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestMultiBackendPiPathFenceRecovery(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "state")
 	s, e := Open(path)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	i := Intent{OperationID: "interrupted", Instance: "pi", Kind: "pi", Namespace: "/ns", CWD: "/work", ReservedPath: "sub/draft.jsonl"}
 	d, e := s.BeginCreate(ctx, i)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	if e = s.RecordCreateLease(ctx, i.OperationID, i.ReservedPath, "1.a"); e != nil {
 		t.Fatal(e)
 	}
@@ -28,9 +25,7 @@ func TestMultiBackendPiPathFenceRecovery(t *testing.T) {
 	}
 	s = testStore(t, path)
 	p, e := s.PendingCreates(ctx)
-	if e != nil || len(p) != 1 || p[0].ReservedPath != i.ReservedPath || p[0].Reserved != nil {
-		t.Fatal(p, e)
-	}
+	require.That(t, e == nil && len(p) == 1 && p[0].ReservedPath == i.ReservedPath && p[0].Reserved == nil, p, e)
 	if e = s.MarkCreateUnknown(ctx, i.OperationID); e != nil {
 		t.Fatal(e)
 	}
@@ -43,9 +38,7 @@ func TestMultiBackendPiPathFenceRecovery(t *testing.T) {
 	}{{"1.a:sub/renamed.jsonl", "/ns", true}, {"2.b:sub/draft.jsonl", "/ns", true}, {"3.c:sub/other.jsonl", "/ns", false}, {"1.a:sub/draft.jsonl", "/other-ns", false}} {
 		m := driver.Metadata{Key: driver.NativeKey{Kind: "pi", Namespace: tc.ns, ID: "same", Discriminator: tc.disc}, CWD: "/work"}
 		v := observe(t, s, "pi", m)
-		if (v.ID == "") != tc.blocked {
-			t.Fatal(tc, v)
-		}
+		require.That(t, (v.ID == "") == tc.blocked, tc, v)
 	}
 }
 
@@ -54,9 +47,7 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 	s := testStore(t, filepath.Join(t.TempDir(), "state"))
 	i := Intent{OperationID: "new", Instance: "pi1", Kind: "pi", Namespace: "/store", CWD: "/work", ReservedPath: "sub/a:b.jsonl"}
 	d, e := s.BeginCreate(ctx, i)
-	if e != nil || !d.Dispatch {
-		t.Fatal(d, e)
-	}
+	require.That(t, e == nil && d.Dispatch, d, e)
 	key := driver.NativeKey{Kind: "pi", Namespace: i.Namespace, ID: "live", Discriminator: "1.2:" + i.ReservedPath}
 	m := driver.Metadata{Key: key, CWD: i.CWD}
 	if _, e = s.CommitCreate(ctx, i.OperationID, i.Instance, m); !errors.Is(e, ErrConflict) {
@@ -112,9 +103,7 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 		t.Fatal(e)
 	}
 	pending, e := s.PendingCreates(ctx)
-	if e != nil || len(pending) != 2 || pending[1].Reserved != nil || pending[1].ReservedPath != i.ReservedPath {
-		t.Fatal(pending, e)
-	}
+	require.That(t, e == nil && len(pending) == 2 && pending[1].Reserved == nil && pending[1].ReservedPath == i.ReservedPath, pending, e)
 	if _, e = s.CommitCreate(ctx, i.OperationID, i.Instance, m); !errors.Is(e, ErrConflict) {
 		t.Fatal("accepted after conflicting candidate", e)
 	}

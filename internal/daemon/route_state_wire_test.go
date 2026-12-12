@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestControllerCloseAndTargetedAbort(t *testing.T) {
@@ -21,16 +22,10 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	e.submit(h, e.pi, "cmd", "/fixture-handled", v, "completed")
 	epoch := e.w.snapshot(h).Meta.BindingEpoch
 	gate := filepath.Join(e.root, "hold-controller-idle")
-	if err := os.WriteFile(gate, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	er := e.w.wait(e.w.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}), nil)
-	if er == nil || er.Code != proto.CodeBusy {
-		t.Fatal(er)
-	}
-	if err := os.Remove(gate); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, er != nil && er.Code == proto.CodeBusy, er)
+	require.NoError(t, os.Remove(gate))
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
 	e.submit(h, e.pi, "run1", "/controller-hold", v, "accepted")
 	pid, _ := e.piCalls(t)
@@ -42,9 +37,7 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	check := func(method string, v any, reason string) {
 		t.Helper()
 		er := e.w.wait(e.w.send(method, v), nil)
-		if er == nil || er.Code != proto.CodeUnavailable || er.Reason != reason || e.w.snapshot(h).Meta.QueuePaused {
-			t.Fatal(reason, er)
-		}
+		require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == reason && !e.w.snapshot(h).Meta.QueuePaused, reason, er)
 	}
 	check(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch}, "stale_binding")
 	check(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true, BindingEpoch: &epoch}, "stale_binding")
@@ -111,9 +104,7 @@ func TestHandoffAdmission(t *testing.T) {
 	v = e.pick(h, e.cx, v)
 	for _, intent := range []string{"steer", "followUp"} {
 		er := e.w.wait(e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, Intent: intent, RouteID: e.cx, OperationID: intent, Text: "no", ExpectedSelectionVersion: &v}), nil)
-		if er == nil || er.Code != proto.CodeUnavailable {
-			t.Fatal(intent, er)
-		}
+		require.That(t, er != nil && er.Code == proto.CodeUnavailable, intent, er)
 	}
 	e.submit(h, e.cx, "queued", "dependent", v, "queued")
 	close(allow)

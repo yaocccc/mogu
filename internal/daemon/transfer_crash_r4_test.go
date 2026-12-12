@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Crash the actual daemon on either side of the post-creation setup, before
@@ -20,13 +21,9 @@ func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
 		t.Run(point, func(t *testing.T) {
 			root := crashRoot(t)
 			idx, e := catalog.Open(filepath.Join(root, "state"))
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			row, _, e := idx.Observe(t.Context(), "source", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "source", ID: "stable"}, CWD: root})
-			if e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, e)
 			if e = idx.Close(); e != nil {
 				t.Fatal(e)
 			}
@@ -47,22 +44,16 @@ func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
 			w.c.CloseNow()
 			waitFor(t, 5*time.Second, "leased process exited", func() bool { return journal(t, root).exits == 1 })
 			before := journal(t, root)
-			if before.creates != 1 || before.receives != 0 {
-				t.Fatal(before)
-			}
+			require.That(t, before.creates == 1 && before.receives == 0, before)
 			q, ws := startCrashProcess(t, root, "explicit-retry")
 			h = open(ws)
 			params["session"] = h.Session
 			var op proto.OperationStatus
 			ws.call("session.submit", params, &op)
-			if op.State != "interrupted_unsent" || journal(t, root) != before {
-				t.Fatal("old operation dispatched", op)
-			}
+			require.That(t, op.State == "interrupted_unsent" && journal(t, root) == before, "old operation dispatched", op)
 			params["operationId"] = "explicit-retry"
 			ws.call("session.submit", params, &op)
-			if op.State != "accepted" {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == "accepted", op)
 			waitFor(t, 5*time.Second, "retry completed", func() bool {
 				ws.call("operations.get", map[string]string{"operationId": "explicit-retry"}, &op)
 				return op.State == "completed"
@@ -71,9 +62,7 @@ func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
 			ws.c.CloseNow()
 			q.stop(t, false)
 			end := journal(t, root)
-			if end.creates != 1 || end.native != before.native || end.effects != 1 || end.receives != 1 {
-				t.Fatal(end)
-			}
+			require.That(t, end.creates == 1 && end.native == before.native && end.effects == 1 && end.receives == 1, end)
 		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -118,9 +119,7 @@ func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
 	expect(t, d, proto.MethodSessionSubmit, &p)
 	x.editor.SetValue("B")
 	_ = event(m, proto.EventSessionClosed, proto.SessionClosed{Session: x.session, Reason: "stopped"})
-	if x.editor.Value() != "B" || x.uncertain[p.OperationID].draft != "A" || x.sending {
-		t.Fatal("lost handle mixed the in-flight echo into the draft")
-	}
+	require.That(t, x.editor.Value() == "B" && x.uncertain[p.OperationID].draft == "A" && !x.sending, "lost handle mixed the in-flight echo into the draft")
 	noRequest(t, d)
 }
 
@@ -132,20 +131,14 @@ func TestHideDirtyAndBusyFilelessDelete(t *testing.T) {
 	press(t, m, key('y'))
 	var ref proto.LogicalRef
 	expect(t, d, proto.MethodSessionsHide, &ref)
-	if ref.LogicalID != x.logicalID || !m.hidden[x.logicalID] || m.top() == nil {
-		t.Fatal("hide did not protect the dirty tab")
-	}
+	require.That(t, ref.LogicalID == x.logicalID && m.hidden[x.logicalID] && m.top() != nil, "hide did not protect the dirty tab")
 	press(t, m, key('n'))
-	if m.byLogical(ref.LogicalID) != x || x.editor.Value() != "unsent [image1]" || !slices.Equal(x.images, []view.Image{imgA}) {
-		t.Fatal("hide lost the draft")
-	}
+	require.That(t, m.byLogical(ref.LogicalID) == x && x.editor.Value() == "unsent [image1]" && slices.Equal(x.images, []view.Image{imgA}), "hide lost the draft")
 	d.on(proto.MethodSessionsDelete, func(proto.Frame) (any, *proto.Error) { return nil, &proto.Error{Code: proto.CodeBusy} })
 	m.askDelete(target{logicalID: x.logicalID, nativeDelete: true})
 	press(t, m, key('y'))
 	var p proto.SessionsDeleteParams
 	expect(t, d, proto.MethodSessionsDelete, &p)
-	if p.LogicalID != ref.LogicalID || p.File != "" || p.Force || m.top() != nil {
-		t.Fatal("busy logical delete offered force", p)
-	}
+	require.That(t, p.LogicalID == ref.LogicalID && p.File == "" && !p.Force && m.top() == nil, "busy logical delete offered force", p)
 	noRequest(t, d)
 }

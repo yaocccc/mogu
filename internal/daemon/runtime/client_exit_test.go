@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type locallyClosedPipe struct{}
@@ -61,13 +63,9 @@ func TestClientExitDiagnostic(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("MOGU_EXIT_DIAGNOSTIC_CHILD", mode)
 			bin, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			c, err := startDirect(Config{Bin: bin, Args: []string{"-test.run=^TestExitDiagnosticChild$", "--"}, AgentDir: t.TempDir(), NoSession: true})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			t.Cleanup(func() { _ = c.Close() })
 			timer := time.NewTimer(6 * time.Second)
 			defer timer.Stop()
@@ -77,9 +75,7 @@ func TestClientExitDiagnostic(t *testing.T) {
 				select {
 				case e, ok := <-c.Events():
 					if !ok {
-						if !seenTail {
-							t.Fatal("lost last backend event")
-						}
+						require.That(t, seenTail, "lost last backend event")
 						want := []string{"exit status 7", "fixture final stderr"}
 						if mode == "hang" {
 							want = []string{"stdout closed before process exit"}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func pending(t *testing.T, b *binding) (driver.Event, <-chan error) {
@@ -35,17 +36,13 @@ func keyFor(ev driver.Event) driver.Answer {
 func checkEnded(t *testing.T, b *binding, ev driver.Event) {
 	t.Helper()
 	end := waitKind(t, b, driver.ApprovalEnded)
-	if end.Dialog == nil || keyFor(end) != keyFor(ev) {
-		t.Fatal("withdrawn occurrence differs", end, ev)
-	}
+	require.That(t, end.Dialog != nil && keyFor(end) == keyFor(ev), "withdrawn occurrence differs", end, ev)
 }
 func checkACK(t *testing.T, ch <-chan error) {
 	t.Helper()
 	select {
 	case err := <-ch:
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("missing turn ACK")
 	}
@@ -71,24 +68,16 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 				a := keyFor(ev)
 				switch kind {
 				case "command":
-					if !strings.Contains(ev.Dialog.Message, r.cwd+"\nfixture action") {
-						t.Fatal(ev.Dialog)
-					}
+					require.That(t, strings.Contains(ev.Dialog.Message, r.cwd+"\nfixture action"), ev.Dialog)
 				case "file":
-					if !strings.Contains(ev.Dialog.Message, "add: "+r.cwd+"/example.txt") {
-						t.Fatal(ev.Dialog)
-					}
+					require.That(t, strings.Contains(ev.Dialog.Message, "add: "+r.cwd+"/example.txt"), ev.Dialog)
 				case "permissions":
 					for _, s := range []string{"Network access", "Read: " + r.cwd + "/a", "Write: " + r.cwd + "/b", "Deny: " + r.cwd + "/b/private"} {
-						if !strings.Contains(ev.Dialog.Message, s) {
-							t.Fatal(ev.Dialog)
-						}
+						require.That(t, strings.Contains(ev.Dialog.Message, s), ev.Dialog)
 					}
 				}
 				if nativeKind == "input" {
-					if ev.Dialog.Method != kind {
-						t.Fatal(ev.Dialog)
-					}
+					require.That(t, ev.Dialog.Method == kind, ev.Dialog)
 					if yes {
 						s := "two"
 						a.Value = &s
@@ -96,17 +85,13 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 						a.Cancelled = true
 					}
 				} else {
-					if ev.Dialog.Method != "confirm" {
-						t.Fatal(ev.Dialog)
-					}
+					require.That(t, ev.Dialog.Method == "confirm", ev.Dialog)
 					a.Confirmed = &yes
 				}
 				for _, mutate := range []func(*driver.Answer){func(x *driver.Answer) { x.Source.Epoch++ }, func(x *driver.Answer) { x.Source.Key.ID += "-other" }, func(x *driver.Answer) { x.ItemID += "-other" }, func(x *driver.Answer) { x.TurnID += "-other" }, func(x *driver.Answer) { x.ID = "7" }} {
 					x := a
 					mutate(&x)
-					if !errors.Is(b.Answer(t.Context(), x), driver.ErrNotFound) {
-						t.Fatal("wrong occurrence accepted")
-					}
+					require.That(t, errors.Is(b.Answer(t.Context(), x), driver.ErrNotFound), "wrong occurrence accepted")
 				}
 				if kind == "input" && yes {
 					x := a
@@ -120,29 +105,21 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 					x := a
 					v := "not offered"
 					x.Value = &v
-					if b.Answer(t.Context(), x) == nil {
-						t.Fatal("invalid choice accepted")
-					}
+					require.That(t, b.Answer(t.Context(), x) != nil, "invalid choice accepted")
 				}
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
-				if !errors.Is(b.Answer(ctx, a), driver.ErrAnswerNotWritten) {
-					t.Fatal("definite prewrite cancellation not reported")
-				}
+				require.That(t, errors.Is(b.Answer(ctx, a), driver.ErrAnswerNotWritten), "definite prewrite cancellation not reported")
 				results := make(chan error, 2)
 				for range 2 {
 					go func() { results <- b.Answer(t.Context(), a) }()
 				}
 				first, second := <-results, <-results
-				if (first == nil) == (second == nil) {
-					t.Fatal(first, second)
-				}
+				require.That(t, (first == nil) != (second == nil), first, second)
 				checkEnded(t, b, ev)
 				checkACK(t, ack)
 				turn := waitKind(t, b, driver.TurnEnded)
-				if (turn.Text == "interrupted") == yes {
-					t.Fatal(turn)
-				}
+				require.That(t, (turn.Text == "interrupted") != yes, turn)
 				action := "-denied"
 				if yes {
 					action = "-accepted"
@@ -159,9 +136,7 @@ func TestNativeResponderExpiry(t *testing.T) {
 	r.config(t, `{"approvalBeforeAck":true,"requests":["input"],"answerTimeoutMs":150}`)
 	b := r.open(t, nil)
 	ev, ack := pending(t, b)
-	if ev.Dialog.TimeoutMS > 150 {
-		t.Fatal(ev.Dialog)
-	}
+	require.That(t, ev.Dialog.TimeoutMS <= 150, ev.Dialog)
 	checkEnded(t, b, ev)
 	checkACK(t, ack)
 	a := keyFor(ev)
@@ -180,28 +155,18 @@ func TestNativeResponderWithdrawalAndEpoch(t *testing.T) {
 	old := keyFor(ev)
 	yes := true
 	old.Confirmed = &yes
-	if err := b.Stop(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, b.Stop(t.Context()))
 	checkEnded(t, b, ev)
 	waitKind(t, b, driver.TurnEnded)
-	if !errors.Is(b.Answer(t.Context(), old), driver.ErrNotFound) {
-		t.Fatal("withdrawal ignored")
-	}
-	if err := b.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, errors.Is(b.Answer(t.Context(), old), driver.ErrNotFound), "withdrawal ignored")
+	require.NoError(t, b.Close())
 	next, err := r.d.Open(t.Context(), driver.OpenRequest{Resume: &old.Source.Key, CWD: r.cwd, Epoch: old.Source.Epoch + 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer next.Close()
 	b2 := next.(*binding)
 	ev2, ack2 := pending(t, b2)
 	checkACK(t, ack2)
-	if old.ID == ev2.Dialog.ID || !errors.Is(b2.Answer(t.Context(), old), driver.ErrNotFound) {
-		t.Fatal("old native id reused across binding")
-	}
+	require.That(t, old.ID != ev2.Dialog.ID && errors.Is(b2.Answer(t.Context(), old), driver.ErrNotFound), "old native id reused across binding")
 	a := keyFor(ev2)
 	a.Cancelled = true
 	if err = b2.Answer(t.Context(), a); err != nil {

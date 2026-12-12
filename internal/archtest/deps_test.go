@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -46,6 +47,10 @@ var rules = []rule{
 		Reason: "proto is the wire contract: data types over view only"},
 	{From: "github.com/yaocccc/mogu/internal/endpoint", Allow: []string{"github.com/yaocccc/mogu/internal/proto", "github.com/yaocccc/mogu/internal/view"},
 		Reason: "endpoint is shared by daemon and clients"},
+	{From: module + "/internal/require", Allow: []string{}, Reason: "test assertions only depend on the standard library"},
+	{From: module + "/internal/threads", Allow: []string{}, Reason: "thread ordering must stay independent of adapters and display backends"},
+	{From: module + "/internal/statefile", Allow: []string{}, Reason: "state file operations must be independent of both clients and daemon"},
+	{From: daemonPath + "quota", Allow: []string{module + "/internal/statefile"}, Reason: "provider-independent cache code does not import a provider"},
 	driverRule,
 	{From: module + "/internal/daemon/handoff", Allow: []string{}, Deny: []string{"modernc.org/sqlite"},
 		Reason: "handoff selection and prefix verification are independent of adapters and storage"},
@@ -156,6 +161,9 @@ func load(t *testing.T) (graph, []string) {
 func TestDependencyDirection(t *testing.T) {
 	g, pkgs := load(t)
 	for _, pkg := range pkgs {
+		if slices.Contains(g[pkg], module+"/internal/require") {
+			t.Errorf("%s imports test assertions in production code", pkg)
+		}
 		if !covers(module+"/internal/daemon/catalog", pkg) && pkg != module+"/internal/daemon" && pkg != module+"/cmd/mogud" {
 			for _, v := range violations(g, pkg, sqliteRule) {
 				t.Errorf("%s must not depend on %s\n  rule: %s", pkg, v, sqliteRule.Reason)

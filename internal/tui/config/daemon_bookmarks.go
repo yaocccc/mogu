@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
-	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -57,26 +58,13 @@ func normalizeDaemonURL(raw string) (string, error) {
 	return scheme + "://" + strings.ToLower(u.Host) + u.EscapedPath(), nil
 }
 
-// readDaemonBookmarks returns the saved list. A missing file or key is an
+// DaemonBookmarks returns the saved list. A missing file or key is an
 // empty list; a malformed file, key or entry is an error, so callers never
 // overwrite it.
-func readDaemonBookmarks() ([]string, error) {
-	path, err := prefsPath()
-	if err != nil {
+func DaemonBookmarks() ([]string, error) {
+	var prefs struct{ DaemonBookmarks json.RawMessage }
+	if err := readNamedPrefs(&prefs); err != nil {
 		return nil, err
-	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var prefs struct {
-		DaemonBookmarks json.RawMessage
-	}
-	if err = json.Unmarshal(data, &prefs); err != nil {
-		return nil, fmt.Errorf("tui.json: %w", err)
 	}
 	if len(prefs.DaemonBookmarks) == 0 || string(prefs.DaemonBookmarks) == "null" {
 		return nil, nil
@@ -96,9 +84,6 @@ func readDaemonBookmarks() ([]string, error) {
 	return out, nil
 }
 
-// DaemonBookmarks returns the saved daemon addresses in canonical form.
-func DaemonBookmarks() ([]string, error) { return readDaemonBookmarks() }
-
 // AddDaemonBookmark saves raw after normalizing it. An address already saved
 // (compared in canonical form) is not added twice. A malformed tui.json or
 // list is reported and left untouched.
@@ -107,14 +92,12 @@ func AddDaemonBookmark(raw string) error {
 	if err != nil {
 		return err
 	}
-	list, err := readDaemonBookmarks()
+	list, err := DaemonBookmarks()
 	if err != nil {
 		return err
 	}
-	for _, saved := range list {
-		if saved == u {
-			return nil
-		}
+	if slices.Contains(list, u) {
+		return nil
 	}
 	return savePref(daemonBookmarksKey, append(list, u))
 }
@@ -130,32 +113,21 @@ func RemoveDaemonBookmark(raw string) error {
 	if err != nil {
 		return err
 	}
-	list, err := readDaemonBookmarks()
+	list, err := DaemonBookmarks()
 	if err != nil {
 		return err
 	}
-	kept := make([]string, 0, len(list))
-	found := false
-	for _, saved := range list {
-		if saved == u {
-			found = true
-		} else {
-			kept = append(kept, saved)
-		}
-	}
-	if !found {
+	kept := slices.DeleteFunc(list, func(saved string) bool { return saved == u })
+	if len(kept) == len(list) {
 		return nil
 	}
-	aliases, err := readDaemonAliases()
+	aliases, err := DaemonAliases()
 	if err != nil {
 		return err
 	}
 	updates := map[string]any{daemonBookmarksKey: kept}
 	key := DaemonAliasKey(u, false)
-	shared := false
-	for _, saved := range kept {
-		shared = shared || DaemonAliasKey(saved, false) == key
-	}
+	shared := slices.ContainsFunc(kept, func(saved string) bool { return DaemonAliasKey(saved, false) == key })
 	if _, named := aliases[key]; named && !shared && key != LocalDaemonAliasKey {
 		delete(aliases, key)
 		updates[daemonAliasesKey] = aliases
@@ -167,11 +139,7 @@ func RemoveDaemonBookmark(raw string) error {
 	if err != nil {
 		return err
 	}
-	after := make(map[string]string, len(before))
-	for k, v := range before {
-		if k != key {
-			after[k] = v
-		}
-	}
+	after := maps.Clone(before)
+	delete(after, key)
 	return commitWithTokens(before, after, updates)
 }

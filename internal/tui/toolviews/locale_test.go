@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
@@ -42,32 +43,22 @@ func TestCardsFollowThemeLanguage(t *testing.T) {
 	en := renderIn(i18n.English, runningWorker(), questionItem())
 	zh := renderIn(i18n.Chinese, runningWorker(), questionItem())
 	for _, want := range append([]string{"worker · 1 scout, 1 executor · running", "4 turns", "Pick one (multiple choice)", "Waiting for answer"}, data...) {
-		if !strings.Contains(en, want) {
-			t.Fatalf("English card lacks %q:\n%s", want, en)
-		}
+		require.Thatf(t, strings.Contains(en, want), "English card lacks %q:\n%s", want, en)
 	}
 	for _, want := range append([]string{"worker · 1 scout, 1 executor · 运行中", "4 轮", "Pick one（多选）", "等待回答"}, data...) {
-		if !strings.Contains(zh, want) {
-			t.Fatalf("Chinese card lacks %q:\n%s", want, zh)
-		}
+		require.Thatf(t, strings.Contains(zh, want), "Chinese card lacks %q:\n%s", want, zh)
 	}
 	for _, line := range strings.Split(en, "\n") {
-		if hasHan(line) {
-			t.Fatalf("English card shows Chinese copy: %q", line)
-		}
+		require.Thatf(t, !hasHan(line), "English card shows Chinese copy: %q", line)
 	}
 	for _, leftover := range []string{"2 tasks", "turns", "Activity", "(running…)", "multiple choice", "Waiting for answer"} {
-		if strings.Contains(zh, leftover) {
-			t.Fatalf("Chinese card keeps English %q:\n%s", leftover, zh)
-		}
+		require.Thatf(t, !strings.Contains(zh, leftover), "Chinese card keeps English %q:\n%s", leftover, zh)
 	}
 }
 
 func TestWorkerTaskSummaryFollowsThemeLanguage(t *testing.T) {
 	item, _, ok := toolviews.WorkerTask(runningWorker(), workerTaskKey(t, 1))
-	if !ok {
-		t.Fatal("task not found")
-	}
+	require.That(t, ok, "task not found")
 	for _, c := range []struct {
 		lang i18n.Language
 		want []string
@@ -79,13 +70,9 @@ func TestWorkerTaskSummaryFollowsThemeLanguage(t *testing.T) {
 		theme.Language = c.lang
 		text := ansi.Strip(strings.Join(toolviews.WorkerTaskSummary(item, "REASON", theme, 80, toolviews.New()), "\n"))
 		for _, want := range c.want {
-			if !strings.Contains(text, want) {
-				t.Fatalf("%s summary lacks %q:\n%s", c.lang, want, text)
-			}
+			require.Thatf(t, strings.Contains(text, want), "%s summary lacks %q:\n%s", c.lang, want, text)
 		}
-		if c.lang == i18n.English && hasHan(text) {
-			t.Fatalf("English summary shows Chinese copy:\n%s", text)
-		}
+		require.Thatf(t, c.lang != i18n.English || !hasHan(text), "English summary shows Chinese copy:\n%s", text)
 	}
 }
 
@@ -99,8 +86,6 @@ func workerTaskKey(t *testing.T, i int) string {
 			keys = append(keys, b.InspectorTask)
 		}
 	}
-	if i >= len(keys) {
-		t.Fatalf("only %d task blocks", len(keys))
-	}
+	require.Thatf(t, i < len(keys), "only %d task blocks", len(keys))
 	return keys[i]
 }

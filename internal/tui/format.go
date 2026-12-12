@@ -12,20 +12,16 @@ import (
 )
 
 // fit truncates without a marker and pads to exactly w cells.
-func fit(s string, w int) string {
-	if w < 1 {
-		return ""
-	}
-	s = ansi.Truncate(s, w, "")
-	return s + strings.Repeat(" ", max(0, w-ansi.StringWidth(s)))
-}
+func fit(s string, w int) string { return padded(s, w, "") }
 
 // clip truncates with an ellipsis and pads to exactly w cells.
-func clip(s string, w int) string {
+func clip(s string, w int) string { return padded(s, w, "…") }
+
+func padded(s string, w int, marker string) string {
 	if w < 1 {
 		return ""
 	}
-	s = ansi.Truncate(s, w, "…")
+	s = ansi.Truncate(s, w, marker)
 	return s + strings.Repeat(" ", max(0, w-ansi.StringWidth(s)))
 }
 
@@ -143,18 +139,6 @@ func tokens(v float64) string {
 	}
 	return "0"
 }
-
-func duration(d time.Duration) string {
-	s := max(0, int(d/time.Second))
-	if s >= 60 {
-		return fmt.Sprintf("%dm%ds", s/60, s%60)
-	}
-	return fmt.Sprintf("%ds", s)
-}
-
-var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
-func spin(frame int) string { return spinner[(frame%len(spinner)+len(spinner))%len(spinner)] }
 
 func itoa(n int) string { return fmt.Sprint(n) }
 

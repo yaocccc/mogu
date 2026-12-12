@@ -10,6 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestHandoffOptionalPrivateReplies(t *testing.T) {
@@ -27,16 +28,12 @@ func TestHandoffOptionalPrivateReplies(t *testing.T) {
 			var records []handoff.Record
 			for i, row := range rows {
 				record, err := handoffRecord(export, key, kind, int64(i+1), row)
-				if err != nil || !record.PublicText && (record.Text != "" || record.Required) {
-					t.Fatal("unexpected disclosure decision", i, err)
-				}
+				require.That(t, err == nil && (record.PublicText || (record.Text == "" && !record.Required)), "unexpected disclosure decision", i, err)
 				records = append(records, record)
 			}
 			tr := nativeTransfer{resume: &key}
 			tr.ledger.Budget = handoff.DefaultBudget
-			if err := tr.planHistory(Config{}, records, []bool{true, false, false, false, false}, nil); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, tr.planHistory(Config{}, records, []bool{true, false, false, false, false}, nil))
 			if tr.fresh == nil || !strings.Contains(tr.fresh.Prefix, rows[0].Text) || strings.Contains(tr.prefix.Prefix, rows[0].Text) {
 				t.Fatal("incorrect coverage on resume or fresh target")
 			}
@@ -65,16 +62,12 @@ func TestAdaptiveHandoffBudget(t *testing.T) {
 		{Seq: 2, Source: "cx", Role: "assistant", Text: strings.Repeat("optional ", 4500), PublicText: true},
 	}
 	p, e := cfg.buildHandoff(records, nil, cfg.HandoffBytes)
-	if e != nil || len(p.Prefix) > handoff.DefaultBudget || len(p.Omitted) != 1 {
-		t.Fatal("expanded for optional data", e)
-	}
+	require.That(t, e == nil && len(p.Prefix) <= handoff.DefaultBudget && len(p.Omitted) == 1, "expanded for optional data", e)
 	records[1].Role = "user"
 	records[1].Required = true
 	records[1].Text = strings.Repeat("保持这个约束。", 1900)
 	p, e = cfg.buildHandoff(records, nil, cfg.HandoffBytes)
-	if e != nil || !strings.Contains(p.Prefix, records[1].Text) || len(p.Prefix) > cfg.HandoffBytes {
-		t.Fatal("lost required context", e)
-	}
+	require.That(t, e == nil && strings.Contains(p.Prefix, records[1].Text) && len(p.Prefix) <= cfg.HandoffBytes, "lost required context", e)
 	for _, limit := range []int{16384, 32768} {
 		if _, err := cfg.buildHandoff(records, nil, limit); !errors.Is(err, handoff.ErrBudget) {
 			t.Fatal("exceeded model budget")
@@ -98,9 +91,7 @@ func TestHandoffCoveredPrivateHistory(t *testing.T) {
 		{Seq: 2, Role: "user", Source: "cx", Text: "continue", PublicText: true, Required: true},
 	}
 	rejected := []rejectedRecord{{0, handoff.UnsafeCredentials}}
-	if e := tr.planHistory(Config{}, records, []bool{true, false}, rejected); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, tr.planHistory(Config{}, records, []bool{true, false}, rejected))
 	if tr.fresh != nil || !strings.Contains(tr.prefix.Prefix, "continue") || len(tr.ledger.Included) != 1 || tr.ledger.Included[0].First != 2 {
 		t.Fatal("unsafe full rebuild or wrong delta", tr.ledger.Included)
 	}

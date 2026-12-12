@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -15,25 +16,17 @@ func TestEditDetailRecordedAndPreviewHierarchy(t *testing.T) {
 	item := view.Item{ToolName: "edit", HasResult: true, Arguments: json.RawMessage(`{"path":"file.go","edits":[{"oldText":"before\n\n","newText":"after\n"},{"oldText":"","newText":"插入🙂"}]}`)}
 	text := strings.Join(Render(item, config.Theme{}, 25, testHooks(t)), "\n")
 	for _, want := range []string{"File · file.go", "Replacement preview · not a recorded diff", "Replacement 1", "− old · 2 source lines", "+ new · 1 source lines", "Replacement 2", "− old · 0 source lines", "插入🙂"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q: %s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "missing %q: %s", want, text)
 	}
 	item.Details = json.RawMessage(`{"diff":"-10 before\n+10 after","firstChangedLine":10,"future":{"note":"KEEP"}}`)
 	text = strings.Join(Render(item, config.Theme{}, 25, testHooks(t)), "\n")
 	for _, want := range []string{"✓ Changes recorded", "Diff · +1 −1", "firstChangedLine: 10", "note: KEEP"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q: %s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "missing %q: %s", want, text)
 	}
-	if strings.Contains(text, "Replacement preview") || strings.Count(text, "-10 before") != 1 {
-		t.Fatal(text)
-	}
+	require.That(t, !strings.Contains(text, "Replacement preview") && strings.Count(text, "-10 before") == 1, text)
 	item.Running = true
 	text = strings.Join(Render(item, config.Theme{}, 25, testHooks(t)), "\n")
-	if !strings.Contains(text, "completion not confirmed") || strings.Contains(text, "Changes recorded") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.Contains(text, "completion not confirmed") && !strings.Contains(text, "Changes recorded"), text)
 }
 
 func TestEditDetailUnifiedRailsAndHunkColors(t *testing.T) {
@@ -53,20 +46,14 @@ func TestEditDetailUnifiedRailsAndHunkColors(t *testing.T) {
 		}
 		var content strings.Builder
 		for _, row := range v.rows {
-			if ansi.StringWidth(row) > width {
-				t.Fatalf("width=%d overflow=%q", width, row)
-			}
-			if !strings.HasPrefix(row, "▌ ") && !strings.HasPrefix(row, "│ ") {
-				t.Fatalf("missing continuation rail: %q", row)
-			}
+			require.Thatf(t, ansi.StringWidth(row) <= width, "width=%d overflow=%q", width, row)
+			require.Thatf(t, strings.HasPrefix(row, "▌ ") || strings.HasPrefix(row, "│ "), "missing continuation rail: %q", row)
 			content.WriteString(ansi.Cut(row, 2, ansi.StringWidth(row)))
 		}
 		if content.String() != strings.ReplaceAll(diff, "\n", "") {
 			t.Fatalf("source changed during wrapping: %q", content.String())
 		}
-		if !strings.Contains(strings.Join(v.rows, "\n"), "\n│ \n") {
-			t.Fatal("real empty line disappeared")
-		}
+		require.That(t, strings.Contains(strings.Join(v.rows, "\n"), "\n│ \n"), "real empty line disappeared")
 	}
 }
 
@@ -76,9 +63,7 @@ func TestEditDetailPreviewRailsPreserveFullSource(t *testing.T) {
 	hooks := testHooks(t)
 	var sources []string
 	hooks.CodeRows = func(source, path, language string, start, width int, theme config.Theme) []string {
-		if path != "source.go" || start != 1 || width != 18 {
-			t.Fatalf("incorrect preview coordinates: %s %d %d", path, start, width)
-		}
+		require.Thatf(t, path == "source.go" && start == 1 && width == 18, "incorrect preview coordinates: %s %d %d", path, start, width)
 		sources = append(sources, source)
 		return []string{"line", "wrapped continuation"}
 	}
@@ -90,7 +75,5 @@ func TestEditDetailPreviewRailsPreserveFullSource(t *testing.T) {
 
 func TestEditDetailMissingChanges(t *testing.T) {
 	text := strings.Join(Render(view.Item{ToolName: "edit"}, config.Theme{}, 30, testHooks(t)), "\n")
-	if !strings.Contains(text, "waiting for changes") {
-		t.Fatal(text)
-	}
+	require.That(t, strings.Contains(text, "waiting for changes"), text)
 }

@@ -321,10 +321,7 @@ func (m *Model) openProjectPicker() tea.Cmd {
 	}
 	m.modals = nil
 	m.sideFocus = false
-	sel := m.projectIndex()
-	if sel < 0 {
-		sel = 0
-	}
+	sel := max(m.projectIndex(), 0)
 	m.picker = &projectPicker{selected: sel, more: -1}
 	return m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil)
 }

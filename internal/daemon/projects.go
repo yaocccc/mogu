@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // The project list is Mogu's own registry: projects.json in the daemon's
@@ -92,19 +93,7 @@ func writeProjects(path string, projects []proto.Project) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".projects-*.json")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(append(data, '\n')); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return statefile.WriteOptions{Pattern: ".projects-*.json"}.Write(path, append(data, '\n'))
 }
 
 const projectLockWait = 2 * time.Second

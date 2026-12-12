@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestDashboardPrefsDefaultsAndRoundTrip(t *testing.T) {
@@ -18,34 +19,22 @@ func TestDashboardPrefsDefaultsAndRoundTrip(t *testing.T) {
 	}
 	file := filepath.Join(dir, "tui.json")
 	// A malformed optional field falls back to its default only.
-	if err := os.WriteFile(file, []byte(`{"dashboard":"oops","dashboardWelcome":7,"theme":"dark"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(file, []byte(`{"dashboard":"oops","dashboardWelcome":7,"theme":"dark"}`), 0600))
 	if layout, welcome := DashboardPrefs(); len(layout) != len(defaults) || layout[0] != defaults[0] || welcome != nil {
 		t.Fatal(layout, welcome)
 	}
 	// Unknown and duplicate ids are dropped; missing ones appended enabled.
-	if err := os.WriteFile(file, []byte(`{"dashboard":[{"id":"today","hidden":true},{"id":"nope"},{"id":"today"}],"dashboardWelcome":"","custom":{"x":1}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(file, []byte(`{"dashboard":[{"id":"today","hidden":true},{"id":"nope"},{"id":"today"}],"dashboardWelcome":"","custom":{"x":1}}`), 0600))
 	layout, welcome := DashboardPrefs()
 	if len(layout) != 9 || layout[0].ID != "today" || !layout[0].Hidden || layout.Enabled("today") || !layout.Enabled("activity") || welcome == nil || *welcome != "" {
 		t.Fatal(layout, welcome)
 	}
 	layout[1].Hidden = true
-	if err := SaveDashboardLayout(layout); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveDashboardWelcome("你好\nworld"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, SaveDashboardLayout(layout))
+	require.NoError(t, SaveDashboardWelcome("你好\nworld"))
 	got, welcome := DashboardPrefs()
-	if got[1].ID != layout[1].ID || !got[1].Hidden || welcome == nil || *welcome != "你好\nworld" {
-		t.Fatal(got, welcome)
-	}
+	require.That(t, got[1].ID == layout[1].ID && got[1].Hidden && welcome != nil && *welcome == "你好\nworld", got, welcome)
 	var prefs map[string]json.RawMessage
 	data, _ := os.ReadFile(file)
-	if json.Unmarshal(data, &prefs) != nil || string(prefs["custom"]) == "" {
-		t.Fatalf("other keys lost: %s", data)
-	}
+	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["custom"]) != "", "other keys lost: %s", data)
 }

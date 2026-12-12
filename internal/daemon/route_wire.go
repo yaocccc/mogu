@@ -102,13 +102,11 @@ func (s *Server) routeDispatch(p *peer, f proto.Frame) bool {
 		}
 		cwd, err = s.gitDirectory(cwd)
 		if err == nil {
-			s.wg.Add(1)
-			go func() {
-				defer s.wg.Done()
+			s.wg.Go(func() {
 				dir, e := s.catalogFor(p.ctx, cwd, "", nil, "")
 				dir.applyPreview(&out, v.File)
 				p.reply(f.ID, out, routeError(e))
-			}()
+			})
 			return true
 		}
 		result = out
@@ -135,12 +133,10 @@ func (s *Server) routeDispatch(p *peer, f proto.Frame) bool {
 			err = e
 			break
 		}
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		s.wg.Go(func() {
 			defer release()
 			s.clientCreate(p, f.ID, v)
-		}()
+		})
 		return true
 	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge:
 		if !p.routes.Load() {

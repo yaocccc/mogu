@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const (
@@ -138,20 +139,14 @@ func TestPairDaemonApprovedAfterPending(t *testing.T) {
 		cred, err := PairDaemon(t.Context(), s.url+"/prefix/ws", testInvite, "  my laptop ", func(check string) {
 			events = append(events, "pending:"+check)
 		})
-		if err != nil || cred != testCredential {
-			t.Fatalf("tls=%v: %q %v", tls, cred, err)
-		}
-		if len(events) != 1 || events[0] != "pending:042917" {
-			t.Fatalf("tls=%v: callbacks %v", tls, events)
-		}
+		require.Thatf(t, err == nil && cred == testCredential, "tls=%v: %q %v", tls, cred, err)
+		require.Thatf(t, len(events) == 1 && events[0] == "pending:042917", "tls=%v: callbacks %v", tls, events)
 		seen := <-s.seen
 		// Only the first frame carries the invite: no bearer, query, cookie or subprotocol.
 		if seen.path != "/prefix/pair" || seen.query != "" || seen.auth != "" || seen.cookie != "" || seen.protocol != "" {
 			t.Fatalf("tls=%v: upgrade leaked or misrouted: %+v", tls, seen)
 		}
-		if seen.first.Invite != testInvite || seen.first.Label != "my laptop" {
-			t.Fatalf("tls=%v: first frame %+v", tls, seen.first)
-		}
+		require.Thatf(t, seen.first.Invite == testInvite && seen.first.Label == "my laptop", "tls=%v: first frame %+v", tls, seen.first)
 		select {
 		case <-s.closed:
 		case <-time.After(3 * time.Second):
@@ -232,12 +227,8 @@ func TestPairDaemonInvalidReplies(t *testing.T) {
 			s := newPairServer(t, false, tc.script)
 			called := false
 			cred, err := PairDaemon(t.Context(), s.url+"/ws", testInvite, "", func(string) { called = true })
-			if cred != "" || !errors.Is(err, tc.want) {
-				t.Fatalf("got %q %v; want %v", cred, err, tc.want)
-			}
-			if called != tc.pending {
-				t.Fatalf("pending callback called=%v", called)
-			}
+			require.Thatf(t, cred == "" && errors.Is(err, tc.want), "got %q %v; want %v", cred, err, tc.want)
+			require.Thatf(t, called == tc.pending, "pending callback called=%v", called)
 			noSecret(t, err)
 		})
 	}
@@ -266,14 +257,10 @@ func TestPairDaemonRefusesNonLoopback(t *testing.T) {
 	for _, addr := range []string{"ws://example.com/ws", "ws://8.8.8.8:8765/ws", "ws://localhost.example/ws", "http://127.0.0.1/ws"} {
 		called := false
 		cred, err := PairDaemon(t.Context(), addr, testInvite, "", func(string) { called = true })
-		if cred != "" || !errors.Is(err, ErrPairAddress) || called {
-			t.Fatalf("%s: %q %v", addr, cred, err)
-		}
+		require.Thatf(t, cred == "" && errors.Is(err, ErrPairAddress) && !called, "%s: %q %v", addr, cred, err)
 	}
 	for _, peer := range []string{"10.1.2.3:80", "[2001:db8::1]:443", "localhost:1", "bad"} {
-		if requireLoopback("tcp", peer, nil) == nil {
-			t.Fatalf("peer %s allowed", peer)
-		}
+		require.Thatf(t, requireLoopback("tcp", peer, nil) != nil, "peer %s allowed", peer)
 	}
 	for _, peer := range []string{"127.0.0.1:1", "127.5.0.1:80", "[::1]:8765"} {
 		if err := requireLoopback("tcp", peer, nil); err != nil {
@@ -301,9 +288,7 @@ func TestPairDaemonRefusesRedirectAndRejectedUpgrade(t *testing.T) {
 	}))
 	t.Cleanup(refused.Close)
 	cred, err = PairDaemon(t.Context(), "ws"+strings.TrimPrefix(refused.URL, "http")+"/ws", testInvite, "", func(string) {})
-	if cred != "" || !errors.Is(err, ErrPairRejected) {
-		t.Fatalf("403: %q %v", cred, err)
-	}
+	require.Thatf(t, cred == "" && errors.Is(err, ErrPairRejected), "403: %q %v", cred, err)
 	noSecret(t, err)
 
 	// Nothing listening.

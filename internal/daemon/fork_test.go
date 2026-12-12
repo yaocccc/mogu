@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -69,21 +70,15 @@ type forkHeader struct {
 func readFork(t *testing.T, file string) (forkHeader, string) {
 	t.Helper()
 	st, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if st.Mode().Perm() != 0o600 {
 		t.Fatalf("fork mode %v", st.Mode())
 	}
 	b, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	first, _, _ := bytes.Cut(b, []byte("\n"))
 	var h forkHeader
-	if err := json.Unmarshal(first, &h); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(first, &h))
 	return h, string(b)
 }
 
@@ -96,9 +91,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "FORK_TURN_THREE"}, nil)
 	users := usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	source, err := os.ReadFile(i.File)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	before := starts(t, f.root)
 	b.call(proto.MethodDaemonInfo, nil, nil)
 	b.events = nil
@@ -130,9 +123,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	for _, s := range list.Sessions {
 		found = found || s.File == v.File && s.ParentFile == i.File && s.Name == v.Name
 	}
-	if !found {
-		t.Fatalf("fork not listed: %+v", list)
-	}
+	require.Thatf(t, found, "fork not listed: %+v", list)
 	// Repeated forks never reuse a name; a bare entry id works too.
 	if again := a.forked(i.Session, selected); again.File == v.File || !strings.HasPrefix(again.Name, "[2]") {
 		t.Fatalf("%+v after %+v", again, v)
@@ -144,9 +135,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	if after, _ := os.ReadFile(i.File); !bytes.Equal(after, source) {
 		t.Fatal("source file changed")
 	}
-	if starts(t, f.root) != before {
-		t.Fatal("fork started Pi")
-	}
+	require.That(t, starts(t, f.root) == before, "fork started Pi")
 
 	// The fork is an ordinary session: it opens cold and takes a prompt.
 	var opened proto.SessionOpened
@@ -167,18 +156,14 @@ func TestForkLiveAndCold(t *testing.T) {
 	if c := a.forked(ref, cold[0]); c.Turn != 1 || !strings.HasPrefix(c.Name, "[") {
 		t.Fatalf("%+v", c)
 	}
-	if starts(t, f.root) != before {
-		t.Fatal("cold fork started Pi")
-	}
+	require.That(t, starts(t, f.root) == before, "cold fork started Pi")
 	// Written by another process: refused, nothing read.
 	release := externalLease(t, f.agent, i.File)
 	a.forkFails(proto.CodeReadOnly, "", ref, cold[0])
 	release()
 	// An unreadable source fails plainly.
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
-	if err := os.Chmod(i.File, 0); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(i.File, 0))
 	t.Cleanup(func() { _ = os.Chmod(i.File, 0o600) })
 	a.forkFails(proto.CodeUnavailable, proto.ForkFailed, opened.Session.Session, cold[0])
 }
@@ -196,9 +181,7 @@ func TestForkWhileRunning(t *testing.T) {
 	a.forkFails(proto.CodeUnavailable, proto.ForkBusyTurn, i.Session, users[2])
 	v := a.forked(i.Session, users[1])
 	_, body := readFork(t, v.File)
-	if !strings.Contains(body, "FORK_EARLIER") || strings.Contains(body, "/mogu-slow") || strings.Contains(body, "slow1") {
-		t.Fatalf("fork content:\n%s", body)
-	}
+	require.Thatf(t, strings.Contains(body, "FORK_EARLIER") && !strings.Contains(body, "/mogu-slow") && !strings.Contains(body, "slow1"), "fork content:\n%s", body)
 	if s := a.snapshot(i.Session); !s.Meta.Busy {
 		t.Fatal("fork interrupted the run")
 	}
@@ -236,15 +219,9 @@ func TestForkRejectsChangedHistory(t *testing.T) {
 	users := usersUntil(a, opened.Session.Session, 3, nil)
 	// Same entries, different reply text, in place (same inode).
 	b, err := os.ReadFile(i.File)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	changed := bytes.Replace(b, []byte("Fixture prompt completed"), []byte("Fixture prompt rewritten"), 1)
-	if bytes.Equal(changed, b) {
-		t.Fatal("fixture reply not found")
-	}
-	if err := os.WriteFile(i.File, changed, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.That(t, !bytes.Equal(changed, b), "fixture reply not found")
+	require.NoError(t, os.WriteFile(i.File, changed, 0o600))
 	a.forkFails(proto.CodeUnavailable, proto.ForkChanged, opened.Session.Session, users[1])
 }

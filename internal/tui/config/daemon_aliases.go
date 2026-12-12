@@ -3,8 +3,6 @@ package config
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -68,21 +66,11 @@ func normalizeDaemonAlias(name string) (string, error) {
 	return name, nil
 }
 
-func readDaemonAliases() (map[string]string, error) {
-	path, err := prefsPath()
-	if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]string{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
+// DaemonAliases returns canonical names. Malformed values are never overwritten.
+func DaemonAliases() (map[string]string, error) {
 	var prefs map[string]json.RawMessage
-	if err = json.Unmarshal(data, &prefs); err != nil {
-		return nil, fmt.Errorf("tui.json: %w", err)
+	if err := readNamedPrefs(&prefs); err != nil {
+		return nil, err
 	}
 	var raw json.RawMessage
 	for k, v := range prefs { // savePref matches keys case-insensitively
@@ -109,10 +97,6 @@ func readDaemonAliases() (map[string]string, error) {
 	return out, nil
 }
 
-// DaemonAliases returns the saved names by alias key. A missing file or key
-// is an empty map; a malformed value is an error and is never overwritten.
-func DaemonAliases() (map[string]string, error) { return readDaemonAliases() }
-
 // SetDaemonAlias names the daemon with alias key (or address) key; an empty
 // name clears it. Other tui.json preferences are kept.
 func SetDaemonAlias(key, name string) error {
@@ -124,7 +108,7 @@ func SetDaemonAlias(key, name string) error {
 	if err != nil {
 		return err
 	}
-	aliases, err := readDaemonAliases()
+	aliases, err := DaemonAliases()
 	if err != nil {
 		return err
 	}

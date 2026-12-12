@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSignalHelper(t *testing.T) {
@@ -30,9 +31,7 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
 	bin, err := filepath.Abs("../../tests/fake_rpc.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Setenv("MOGU_DAEMON_TEST_PROCESS", "yes")
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
@@ -42,9 +41,7 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, state)
 	t.Setenv(proto.EnvToken, "")
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSignalHelper$")
@@ -71,9 +68,7 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 		}
 	}
 	c, _, err := websocket.Dial(ctx, "ws://localhost/ws", &websocket.DialOptions{HTTPClient: socketClient(e.Socket), HTTPHeader: map[string][]string{"Authorization": {"Bearer " + e.Token}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer c.CloseNow()
 	if err = c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"session.new"}`)); err != nil {
 		t.Fatal(err)
@@ -81,9 +76,7 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 	var opened proto.SessionOpened
 	for {
 		_, b, err := c.Read(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var reply proto.Frame
 		if err = json.Unmarshal(b, &reply); err != nil {
 			t.Fatal(err)
@@ -91,27 +84,21 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 		if reply.ID != 1 {
 			continue
 		}
-		if reply.Error != nil {
-			t.Fatal(reply.Error)
-		}
+		require.That(t, reply.Error == nil, reply.Error)
 		if err = json.Unmarshal(reply.Result, &opened); err != nil {
 			t.Fatal(err)
 		}
 		break
 	}
 	pid, err := strconv.Atoi(opened.Session.NativeID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	if err = cmd.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		t.Fatalf("writer %d survived SIGTERM", pid)
-	}
+	require.Thatf(t, errors.Is(syscall.Kill(pid, 0), syscall.ESRCH), "writer %d survived SIGTERM", pid)
 	if _, err = os.Stat(filepath.Join(state, proto.EndpointFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("daemon discovery not withdrawn")
 	}

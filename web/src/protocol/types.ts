@@ -889,101 +889,64 @@ export interface NoticeParams {
   afterTokens?: number
 }
 
-/**
- * Typed parameters of every method (proto.go's "Params -> Result" comments).
- * `call` checks them, so a misspelt field fails to compile. `undefined`
- * means the method takes no parameters.
- */
-export interface MethodParams {
-  'daemon.info': undefined
-  'daemon.shutdown': undefined
-  'sessions.live': undefined
-  'client.enableFeatures': ClientFeatures
-  'sessions.hide': LogicalRef
-  'sessions.restore': LogicalRef
-  'sessions.list': SessionsListParams
-  'sessions.dirs': DirsParams
-  'sessions.rename': SessionsRenameParams
-  'sessions.delete': SessionsDeleteParams
-  'projects.list': undefined
-  'projects.add': ProjectAddParams
-  'projects.use': ProjectRef
-  'projects.rename': ProjectRenameParams
-  'projects.pin': ProjectPinParams
-  'projects.delete': ProjectRef
-  'models.preview': ModelsPreviewParams
-  'usage.plans': undefined
-  'dashboard.subscribe': undefined
-  'dashboard.unsubscribe': undefined
-  'fast.get': undefined
-  'fast.set': FastSetParams
-  'fs.dirs': FSDirsParams
-  'fs.files': FSFilesParams
-  'fs.git': FSGitParams
-  'session.new': SessionNewParams
-  'session.open': SessionOpenParams
-  'session.close': SessionCloseParams
-  'session.subscribe': SessionRef
-  'session.history': SessionHistoryParams
-  'session.itemChunk': SessionItemChunkParams
-  'session.unsubscribe': SessionRef
-  'session.selectRoute': SelectRouteParams
-  'session.submit': SubmitParams
-  'session.cancelPending': SessionRef & { operationId: string }
-  'session.resumePending': SessionRef
-  'operations.get': OperationRef
-  'operations.acknowledge': OperationRef
-  'session.prompt': PromptParams
-  'session.abort': SessionRef
-  'session.dequeue': SessionRef
-  'session.compact': CompactParams
-  'session.models': SessionRef
-  'session.setModel': SetModelParams
-  'session.thinkingLevels': SessionRef
-  'session.setThinking': SetThinkingParams
-  'session.commands': SessionRef
-  'session.dialog': DialogResponse
-  'session.workerTranscript': WorkerTranscriptParams
-  'session.fork': SessionForkParams
+/** Each method pairs its parameters with its optional result type.
+ * Use undefined for a method that takes no parameters. */
+interface Calls {
+  [Methods.ClientEnableFeatures]: [ClientFeatures, ClientFeatures]
+  [Methods.SessionsHide]: [LogicalRef]
+  [Methods.SessionsRestore]: [LogicalRef]
+  [Methods.DaemonInfo]: [undefined, DaemonInfo]
+  [Methods.DaemonShutdown]: [undefined]
+  [Methods.SessionsLive]: [undefined, SessionsLive]
+  [Methods.SessionsList]: [SessionsListParams, SessionsListResult]
+  [Methods.SessionsDirs]: [DirsParams, DirsResult]
+  [Methods.SessionsRename]: [SessionsRenameParams]
+  [Methods.SessionsDelete]: [SessionsDeleteParams]
+  [Methods.ProjectsList]: [undefined, ProjectsResult]
+  [Methods.ProjectsAdd]: [ProjectAddParams, ProjectsResult]
+  [Methods.ProjectsUse]: [ProjectRef, ProjectsResult]
+  [Methods.ProjectsRename]: [ProjectRenameParams, ProjectsResult]
+  [Methods.ProjectsPin]: [ProjectPinParams, ProjectsResult]
+  [Methods.ProjectsDelete]: [ProjectRef, ProjectsResult]
+  [Methods.ModelsPreview]: [ModelsPreviewParams, ModelsPreviewResult]
+  [Methods.UsagePlans]: [undefined, UsagePlans]
+  [Methods.DashboardSubscribe]: [undefined, Dashboard]
+  [Methods.DashboardUnsubscribe]: [undefined]
+  [Methods.FastGet]: [undefined, FastState]
+  [Methods.FastSet]: [FastSetParams, FastState]
+  [Methods.FSDirs]: [FSDirsParams, FSDirsResult]
+  [Methods.FSFiles]: [FSFilesParams, FSFilesResult]
+  [Methods.FSGit]: [FSGitParams, FSGitResult]
+  [Methods.SessionNew]: [SessionNewParams, SessionOpened]
+  [Methods.SessionOpen]: [SessionOpenParams, SessionOpened]
+  [Methods.SessionClose]: [SessionCloseParams]
+  [Methods.SessionSubscribe]: [SessionRef, Snapshot]
+  [Methods.SessionHistory]: [SessionHistoryParams, SessionHistoryPage]
+  [Methods.SessionItemChunk]: [SessionItemChunkParams, SessionItemChunk]
+  [Methods.SessionUnsubscribe]: [SessionRef]
+  [Methods.SessionSelectRoute]: [SelectRouteParams, SelectionResult]
+  [Methods.SessionSubmit]: [SubmitParams, OperationStatus]
+  [Methods.SessionCancelPending]: [SessionRef & { operationId: string }, OperationStatus]
+  [Methods.SessionResumePending]: [SessionRef]
+  [Methods.OperationsGet]: [OperationRef, OperationStatus]
+  [Methods.OperationsAcknowledge]: [OperationRef, OperationStatus]
+  [Methods.SessionPrompt]: [PromptParams]
+  [Methods.SessionAbort]: [SessionRef]
+  [Methods.SessionDequeue]: [SessionRef, DequeueResult]
+  [Methods.SessionCompact]: [CompactParams]
+  [Methods.SessionModels]: [SessionRef, ModelsResult]
+  [Methods.SessionSetModel]: [SetModelParams]
+  [Methods.SessionThinkingLevels]: [SessionRef, ThinkingLevelsResult]
+  [Methods.SessionSetThinking]: [SetThinkingParams]
+  [Methods.SessionCommands]: [SessionRef, CommandsResult]
+  [Methods.SessionDialog]: [DialogResponse]
+  [Methods.SessionWorkerTranscript]: [WorkerTranscriptParams, WorkerTranscript]
+  [Methods.SessionFork]: [SessionForkParams, SessionForked]
 }
 
-/** Typed results of methods, for `call` overloads and documentation. */
-export interface MethodResults {
-  'daemon.info': DaemonInfo
-  'sessions.live': SessionsLive
-  'client.enableFeatures': ClientFeatures
-  'sessions.list': SessionsListResult
-  'sessions.dirs': DirsResult
-  'projects.list': ProjectsResult
-  'projects.add': ProjectsResult
-  'projects.use': ProjectsResult
-  'projects.rename': ProjectsResult
-  'projects.pin': ProjectsResult
-  'projects.delete': ProjectsResult
-  'models.preview': ModelsPreviewResult
-  'usage.plans': UsagePlans
-  'dashboard.subscribe': Dashboard
-  'fast.get': FastState
-  'fast.set': FastState
-  'fs.dirs': FSDirsResult
-  'fs.files': FSFilesResult
-  'fs.git': FSGitResult
-  'session.new': SessionOpened
-  'session.open': SessionOpened
-  'session.subscribe': Snapshot
-  'session.history': SessionHistoryPage
-  'session.itemChunk': SessionItemChunk
-  'session.dequeue': DequeueResult
-  'session.selectRoute': SelectionResult
-  'session.submit': OperationStatus
-  'session.cancelPending': OperationStatus
-  'operations.get': OperationStatus
-  'operations.acknowledge': OperationStatus
-  'session.models': ModelsResult
-  'session.thinkingLevels': ThinkingLevelsResult
-  'session.commands': CommandsResult
-  'session.workerTranscript': WorkerTranscript
-  'session.fork': SessionForked
+export type MethodParams = { [M in Method]: Calls[M][0] }
+export type MethodResults = {
+  [M in Method as Calls[M]['length'] extends 2 ? M : never]: Calls[M][1]
 }
 
 /** Typed payloads of events. */

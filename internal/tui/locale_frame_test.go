@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -75,14 +76,10 @@ func TestDashboardSettingsFollowLanguage(t *testing.T) {
 		t.Fatalf("en settings %q %+v %q", p.title, p.options, p.help)
 	}
 	for _, o := range p.options {
-		if containsHan(o.label + o.detail) {
-			t.Fatalf("Chinese left in %+v", o)
-		}
+		require.Thatf(t, !containsHan(o.label+o.detail), "Chinese left in %+v", o)
 	}
 	shortcuts := m.dashboardModel(m.cur).Shortcuts
-	if len(shortcuts) != 4 || shortcuts[0].Label != "Select model" || shortcuts[3].Label != "All shortcuts" {
-		t.Fatalf("en shortcuts %+v", shortcuts)
-	}
+	require.Thatf(t, len(shortcuts) == 4 && shortcuts[0].Label == "Select model" && shortcuts[3].Label == "All shortcuts", "en shortcuts %+v", shortcuts)
 	m.setLanguage(i18n.Chinese)
 	if s := m.dashboardModel(m.cur).Shortcuts; s[0].Label != "选择模型" || s[3].Label != "全部快捷键" {
 		t.Fatalf("zh shortcuts %+v", s)
@@ -96,30 +93,22 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 		m, _ := inspectorFixture(t, 160, 40, right, writeTool())
 		m.setLanguage(i18n.English)
 		rect := inspectTarget(t, m, false)
-		if rect.w != ansi.StringWidth(" View ↗ ") {
-			t.Fatalf("button width %d", rect.w)
-		}
+		require.Thatf(t, rect.w == ansi.StringWidth(" View ↗ "), "button width %d", rect.w)
 		move(m, rect.x, rect.y)
 		rows := rowsOf(m)
 		if got := ansi.Cut(rows[rect.y], rect.x, rect.x+rect.w); got != " View ↗ " {
 			t.Fatalf("button %q", got)
 		}
 		clickCell(m, rect.x+rect.w-1, rect.y)
-		if !m.inspectorOpen() {
-			t.Fatal("not opened")
-		}
+		require.That(t, m.inspectorOpen(), "not opened")
 		screen(m)
 		closeRect, ok := m.inspectorCloseRect()
 		if !ok || closeRect.w != 8 || !strings.Contains(rowsOf(m)[closeRect.y], " Close ×") || !strings.Contains(screen(m), "· wheel · Esc") {
 			t.Fatalf("close button %+v\n%s", closeRect, screen(m))
 		}
-		if m.pointerShapeAt(closeRect.x+closeRect.w-1, closeRect.y) != pointerHand {
-			t.Fatal("last cell of Close × is not a pointer target")
-		}
+		require.That(t, m.pointerShapeAt(closeRect.x+closeRect.w-1, closeRect.y) == pointerHand, "last cell of Close × is not a pointer target")
 		clickCell(m, closeRect.x+closeRect.w-1, closeRect.y)
-		if m.inspectorOpen() {
-			t.Fatal("last cell of Close × did not close")
-		}
+		require.That(t, !m.inspectorOpen(), "last cell of Close × did not close")
 
 		// Back in Chinese the narrower labels are measured again.
 		m.setLanguage(i18n.Chinese)
@@ -131,9 +120,7 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 		clickCell(m, rect.x, rect.y)
 		screen(m)
 		closeRect, _ = m.inspectorCloseRect()
-		if closeRect.w != 7 || !strings.Contains(screen(m), "· 滚轮 · Esc") {
-			t.Fatalf("zh close %+v", closeRect)
-		}
+		require.Thatf(t, closeRect.w == 7 && strings.Contains(screen(m), "· 滚轮 · Esc"), "zh close %+v", closeRect)
 	})
 }
 
@@ -162,13 +149,9 @@ func TestRecentDeleteLabelFollowsLanguage(t *testing.T) {
 	_, layout := sideLayout(m)
 	m.update(tea.MouseMotionMsg{X: m.sideX() + 3, Y: layout.HistoryStart})
 	box, ok := m.sidebarTooltipBox()
-	if !ok {
-		t.Fatal("no tooltip")
-	}
+	require.That(t, ok, "no tooltip")
 	dx, dy, dw := box.deleteRect()
-	if dw != ansi.StringWidth(" Delete ") {
-		t.Fatalf("delete width %d", dw)
-	}
+	require.Thatf(t, dw == ansi.StringWidth(" Delete "), "delete width %d", dw)
 	m.update(tea.MouseMotionMsg{X: dx + dw - 1, Y: dy})
 	mustContain(t, m, " Delete ")
 	mustNotContain(t, m, "删除")

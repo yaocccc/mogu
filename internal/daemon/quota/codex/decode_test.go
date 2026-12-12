@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestWeeklyWindowSelectionAndDisplayOptOut(t *testing.T) {
@@ -20,9 +22,7 @@ func TestWeeklyWindowSelectionAndDisplayOptOut(t *testing.T) {
 			root := map[string]any{"usageDisplay": map[string]any{"show": true}, "rate_limit": map[string]any{slot: weekly(used), other: map[string]any{"limit_window_seconds": 18000, "used_percent": 99, "reset_at": 1800000000}}}
 			data, _ := json.Marshal(root)
 			s, err := decode(data, now)
-			if err != nil || s.RemainingPercent == nil || s.ResetAt.Unix() != 1800000000 {
-				t.Fatalf("weekly %s: %+v %v", slot, s, err)
-			}
+			require.Thatf(t, err == nil && s.RemainingPercent != nil && s.ResetAt.Unix() == 1800000000, "weekly %s: %+v %v", slot, s, err)
 			want := 80.2
 			if used == -5 {
 				want = 100
@@ -51,18 +51,14 @@ func TestWeeklyWindowSelectionAndDisplayOptOut(t *testing.T) {
 		`{"usageDisplay":null,"rate_limit":{"secondary_window":{"used_percent":10,"reset_at":1800000000,"limit_window_seconds":604800}}}`,
 	} {
 		s, err := decode([]byte(raw), now)
-		if err != nil || s.RemainingPercent != nil || !s.ResetAt.IsZero() {
-			t.Fatalf("invalid/nonweekly quota was displayed: %+v %v", s, err)
-		}
+		require.Thatf(t, err == nil && s.RemainingPercent == nil && s.ResetAt.IsZero(), "invalid/nonweekly quota was displayed: %+v %v", s, err)
 	}
 	var payload map[string]any
 	_ = json.Unmarshal([]byte(goodPayload), &payload)
 	payload["usageDisplay"] = map[string]any{"show": false}
 	data, _ := json.Marshal(payload)
 	s, err := decode(data, now)
-	if err != nil || s.RemainingPercent != nil || s.Credits != nil {
-		t.Fatal("global response opt-out ignored")
-	}
+	require.That(t, err == nil && s.RemainingPercent == nil && s.Credits == nil, "global response opt-out ignored")
 }
 func TestCreditShapesAndUnknowns(t *testing.T) {
 	for _, tc := range []struct {
@@ -86,9 +82,7 @@ func TestCreditShapesAndUnknowns(t *testing.T) {
 		{`{"balance":5,"usageDisplay":{"show":false}}`, nil, false},
 	} {
 		s, err := decode([]byte(`{"credits":`+tc.raw+`}`), time.Unix(1700000000, 0))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if (s.Credits == nil) != (tc.balance == nil) || s.Credits != nil && *s.Credits != *tc.balance || s.UnlimitedCredits != tc.unlimited {
 			t.Fatalf("credit %s => %+v", tc.raw, s)
 		}

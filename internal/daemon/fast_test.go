@@ -15,6 +15,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -24,9 +25,7 @@ import (
 func codexPi(t *testing.T) string {
 	t.Helper()
 	bin, err := filepath.Abs("../../tests/fake_daemon_codex.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return bin
 }
 
@@ -42,9 +41,7 @@ func (f fixture) restart(t *testing.T) fixture {
 	t.Helper()
 	f.s.Close()
 	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: codexPi(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
 	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
@@ -54,9 +51,7 @@ func (f fixture) restart(t *testing.T) fixture {
 func (f fixture) codex(t *testing.T, cfg map[string]any) {
 	t.Helper()
 	b, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	tmp := filepath.Join(f.root, "codex.tmp")
 	if err = os.WriteFile(tmp, b, 0600); err != nil {
 		t.Fatal(err)
@@ -79,9 +74,7 @@ func codexCalls(t *testing.T, f fixture, i proto.SessionInfo) []string {
 	if os.IsNotExist(err) {
 		return nil
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var out []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		var c codexCall
@@ -100,9 +93,7 @@ func codexCalls(t *testing.T, f fixture, i proto.SessionInfo) []string {
 func proxyPID(t *testing.T, f fixture, i proto.SessionInfo) int {
 	t.Helper()
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pidOf(t, i)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	// pid (comm) state ppid ...
 	fields := strings.Fields(string(raw[strings.LastIndexByte(string(raw), ')')+1:]))
 	var ppid int
@@ -117,9 +108,7 @@ func savedLevel(t *testing.T, f fixture) string {
 		return ""
 	}
 	var v struct{ Level string }
-	if err != nil || json.Unmarshal(raw, &v) != nil {
-		t.Fatalf("codex-fast.json: %v %s", err, raw)
-	}
+	require.Thatf(t, err == nil && json.Unmarshal(raw, &v) == nil, "codex-fast.json: %v %s", err, raw)
 	return v.Level
 }
 
@@ -222,9 +211,7 @@ func TestFastCapabilityMissingOrAbsent(t *testing.T) {
 			// No writer can save it: the level is only chosen.
 			var st proto.FastState
 			a.call(proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"}, &st)
-			if st.Level != "ultrafast" || savedLevel(t, f) != "" {
-				t.Fatalf("set: %+v", st)
-			}
+			require.Thatf(t, st.Level == "ultrafast" && savedLevel(t, f) == "", "set: %+v", st)
 			want := []string{"get "}
 			if mode == "absent" {
 				want = nil
@@ -239,9 +226,7 @@ func TestFastCapabilityMissingOrAbsent(t *testing.T) {
 func promptSent(t *testing.T, f fixture, text string) bool {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return strings.Contains(string(raw), `"message": "`+text+`"`)
 }
 
@@ -253,9 +238,7 @@ func TestFastRestoreFailureBlocksPromptsOnly(t *testing.T) {
 	a := f.connect(t)
 	i := a.create()
 	s := a.snapshot(i.Session)
-	if s.Meta.Phase != proto.PhaseLive || s.Meta.Fast != "" {
-		t.Fatalf("writer: %+v", s.Meta)
-	}
+	require.Thatf(t, s.Meta.Phase == proto.PhaseLive && s.Meta.Fast == "", "writer: %+v", s.Meta)
 	e := a.wait(a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "blocked"}), nil)
 	if e == nil || e.Code != proto.CodeBackend || !strings.Contains(e.Message, "update codex-fast and pi-ui") || promptSent(t, f, "blocked") {
 		t.Fatalf("prompt at a stale level: %+v", e)
@@ -263,9 +246,7 @@ func TestFastRestoreFailureBlocksPromptsOnly(t *testing.T) {
 	a.call(proto.MethodSessionThinkingLevels, proto.SessionRef{Session: i.Session}, nil) // other commands work
 	f.codex(t, map[string]any{"mode": "normal"})
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "retried"}, nil)
-	if !promptSent(t, f, "retried") || a.snapshot(i.Session).Meta.Fast != "normal" {
-		t.Fatal("preparation not retried before the prompt")
-	}
+	require.That(t, promptSent(t, f, "retried") && a.snapshot(i.Session).Meta.Fast == "normal", "preparation not retried before the prompt")
 }
 
 // A failed save does not block the writer: it runs at the chosen level and
@@ -309,13 +290,9 @@ func TestFastUnknownSaveNotRetried(t *testing.T) {
 			n++
 		}
 	}
-	if n != 1 {
-		t.Fatalf("save repeated: %v", all)
-	}
+	require.Thatf(t, n == 1, "save repeated: %v", all)
 	e := a.wait(a.send(proto.MethodFastSet, proto.FastSetParams{Level: "normal"}), nil)
-	if e == nil || e.Code != proto.CodeUnknown {
-		t.Fatalf("unknown outcome reported as %+v", e)
-	}
+	require.Thatf(t, e != nil && e.Code == proto.CodeUnknown, "unknown outcome reported as %+v", e)
 }
 
 // codex.settings-saved (e.g. /codex-fast inside one Pi) becomes the daemon's
@@ -326,9 +303,7 @@ func TestFastSavedFactSharedWithOtherWriters(t *testing.T) {
 	i, j := a.create(), a.create()
 	a.until(j.Session, 2*time.Second, fastIs("normal"))
 	control, err := os.OpenFile(filepath.Join(f.root, fmt.Sprintf("control-%d.jsonl", pidOf(t, i))), os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	fact, _ := json.Marshal(map[string]any{"name": "codex.settings-saved", "data": map[string]string{"level": "ultrafast"}})
 	line, _ := json.Marshal(map[string]any{"type": "extension_ui_request", "method": "notify", "message": "pi-goui:event:v1:" + string(fact)})
 	fmt.Fprintln(control, string(line))
@@ -352,14 +327,10 @@ func TestFastUnknownStartupDefault(t *testing.T) {
 	a.fails(proto.CodeBackend, proto.MethodFastSet, proto.FastSetParams{Level: "fast"})
 	i := a.create()
 	e := a.wait(a.send(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "blocked"}), nil)
-	if e == nil || !strings.Contains(e.Message, "startup default") {
-		t.Fatalf("unknown default accepted: %+v", e)
-	}
+	require.Thatf(t, e != nil && strings.Contains(e.Message, "startup default"), "unknown default accepted: %+v", e)
 	writeJSON(t, filepath.Join(f.agent, "codex-fast.json"), map[string]any{"level": "fast"})
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "fixture"}, nil)
-	if a.fastState().Level != "fast" || a.snapshot(i.Session).Meta.Fast != "fast" {
-		t.Fatal("fixed default not adopted")
-	}
+	require.That(t, a.fastState().Level == "fast" && a.snapshot(i.Session).Meta.Fast == "fast", "fixed default not adopted")
 }
 
 // session.models also reports the enabledModels subset (pi-goui default list).
@@ -369,9 +340,7 @@ func TestSessionModelsScoped(t *testing.T) {
 	i := a.create()
 	var m proto.ModelsResult
 	a.call(proto.MethodSessionModels, proto.SessionRef{Session: i.Session}, &m)
-	if len(m.Models) != 2 || m.Scoped != nil {
-		t.Fatalf("unscoped: %+v", m)
-	}
+	require.Thatf(t, len(m.Models) == 2 && m.Scoped == nil, "unscoped: %+v", m)
 	writeJSON(t, filepath.Join(f.agent, "settings.json"), map[string]any{"enabledModels": []string{"test/*second:high"}})
 	a.call(proto.MethodSessionModels, proto.SessionRef{Session: i.Session}, &m)
 	if len(m.Models) != 2 || len(m.Scoped) != 1 || m.Scoped[0] != (view.ModelInfo{ID: "fixture-second", Name: "fixture-second", Provider: "test", ContextWindow: 200000}) {

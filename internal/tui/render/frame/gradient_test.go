@@ -2,6 +2,7 @@ package frame
 
 import (
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"regexp"
 	"strings"
@@ -13,28 +14,20 @@ func TestThemeFramePresets(t *testing.T) {
 	seenThemes := map[string]bool{}
 	for _, name := range config.ThemeNames() {
 		theme, err := config.LoadTheme(name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		seenRoles := map[string]bool{}
 		var signature string
 		for _, kind := range kinds {
 			rows := Box(kind, []string{"content", "body"}, 40, theme)
 			key := strings.Join(rows, "\n")
-			if seenRoles[key] {
-				t.Fatalf("%s reuses gradient for %s", name, kind)
-			}
+			require.Thatf(t, !seenRoles[key], "%s reuses gradient for %s", name, kind)
 			seenRoles[key] = true
 			signature += key
 			for _, row := range rows {
-				if ansi.StringWidth(row) != 40 || strings.Contains(row, "[48;") {
-					t.Fatal("gradient changed geometry/background")
-				}
+				require.That(t, ansi.StringWidth(row) == 40 && !strings.Contains(row, "[48;"), "gradient changed geometry/background")
 			}
 		}
-		if seenThemes[signature] {
-			t.Fatalf("%s reuses another theme's presets", name)
-		}
+		require.Thatf(t, !seenThemes[signature], "%s reuses another theme's presets", name)
 		seenThemes[signature] = true
 	}
 }
@@ -54,9 +47,7 @@ func TestFrameGradientVariesAcrossBothAxes(t *testing.T) {
 					t.Fatal("gradient changed geometry or introduced a background/reset")
 				}
 			}
-			if len(top) < 20 || len(left) < 8 {
-				t.Fatalf("edge colors are not continuous: horizontal=%d vertical=%d", len(top), len(left))
-			}
+			require.Thatf(t, len(top) >= 20 && len(left) >= 8, "edge colors are not continuous: horizontal=%d vertical=%d", len(top), len(left))
 		})
 	}
 }

@@ -8,15 +8,15 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func submitted(t *testing.T, s *Store, name string) Operation {
 	t.Helper()
 	l := observe(t, s, "test", native("test", name, "/test"))
 	l, e := s.SelectRoute(t.Context(), l.ID, "route", "high", 0)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	return Operation{ID: name, LogicalID: l.ID, Kind: "submit", Route: l.SelectedRoute, Thinking: l.Thinking, Intent: "next", Version: l.SelectionVersion}
 }
 
@@ -45,18 +45,14 @@ func TestMultiBackendSelectionCAS(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if wins != 1 || conflicts != 1 {
-		t.Fatal(wins, conflicts)
-	}
+	require.That(t, wins == 1 && conflicts == 1, wins, conflicts)
 	for i := uint64(1); i <= 99; i++ {
 		if _, e := a.SelectRoute(ctx, l.ID, "route-c", "high", i); e != nil {
 			t.Fatal(e)
 		}
 	}
 	after, e := a.Get(ctx, l.ID)
-	if e != nil || after.HistorySeq != before.HistorySeq || after.SelectionVersion != 100 || after.Activity != before.Activity {
-		t.Fatal(after, e)
-	}
+	require.That(t, e == nil && after.HistorySeq == before.HistorySeq && after.SelectionVersion == 100 && after.Activity == before.Activity, after, e)
 	for table, want := range map[string]int{"operations": 0, "transfers": 0, "segments": 1, "native_sessions": 1} {
 		var count int
 		if e := a.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); e != nil || count != want {
@@ -85,16 +81,12 @@ func TestMultiBackendOperationReplay(t *testing.T) {
 	close(ch)
 	n := 0
 	for r := range ch {
-		if r.e != nil {
-			t.Fatal(r.e)
-		}
+		require.That(t, r.e == nil, r.e)
 		if r.fresh {
 			n++
 		}
 	}
-	if n != 1 {
-		t.Fatal(n)
-	}
+	require.That(t, n == 1, n)
 	second := op
 	second.ID = "second"
 	if _, fresh, e := b.RegisterOperation(ctx, second, body); e != nil || !fresh {
@@ -127,14 +119,10 @@ func TestMultiBackendOperationReplay(t *testing.T) {
 		t.Fatal("not a keyed digest", e)
 	}
 	files, e := filepath.Glob(filepath.Join(dir, "sessions", "*"))
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	for _, p := range files {
 		data, e := os.ReadFile(p)
-		if e != nil || bytes.Contains(data, body) {
-			t.Fatal("private payload in persistent state", e)
-		}
+		require.That(t, e == nil && !bytes.Contains(data, body), "private payload in persistent state", e)
 	}
 }
 
@@ -188,13 +176,9 @@ func TestMultiBackendOperationCancelCAS(t *testing.T) {
 	go func() { _, e := a.AdvanceOperation(ctx, op.ID, "queued", "cancelled", "", ""); ch <- e }()
 	go func() { _, e := b.AdvanceOperation(ctx, op.ID, "queued", "send_attempting", "", ""); ch <- e }()
 	e1, e2 := <-ch, <-ch
-	if !((e1 == nil && errors.Is(e2, ErrConflict)) || (e2 == nil && errors.Is(e1, ErrConflict))) {
-		t.Fatal(e1, e2)
-	}
+	require.That(t, ((e1 == nil && errors.Is(e2, ErrConflict)) || (e2 == nil && errors.Is(e1, ErrConflict))), e1, e2)
 	saved, e := a.Operation(ctx, op.ID)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	for _, to := range []string{"queued", "cancelled", "send_attempting"} {
 		if _, e := a.AdvanceOperation(ctx, op.ID, saved.State, to, "", ""); !errors.Is(e, ErrConflict) {
 			t.Fatal(saved, to, e)

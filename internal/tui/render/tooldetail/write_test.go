@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -63,9 +64,7 @@ func TestWriteDetailGridWrapsWithoutTranscriptTailLimit(t *testing.T) {
 			hooks.Line = func(text, color string, w int) []string {
 				if text == "▌ " {
 					railColor = color
-					if w != 2 {
-						t.Fatal("rail width", w)
-					}
+					require.That(t, w == 2, "rail width", w)
 				}
 				return []string{text}
 			}
@@ -73,17 +72,13 @@ func TestWriteDetailGridWrapsWithoutTranscriptTailLimit(t *testing.T) {
 			text := strings.Join(Render(view.Item{ToolName: "write", Arguments: args, HasResult: complete, Running: !complete}, theme, width, hooks), "\n")
 			if width >= 10 {
 				for _, row := range []string{"source-first", "source-continuation", "source-last"} {
-					if !strings.Contains(text, "▌ "+row) {
-						t.Fatal("missing continuation rail", text)
-					}
+					require.That(t, strings.Contains(text, "▌ "+row), "missing continuation rail", text)
 				}
 				wantColor := theme.Warning
 				if complete {
 					wantColor = theme.Success
 				}
-				if railColor != wantColor {
-					t.Fatalf("rail color %q, want %q", railColor, wantColor)
-				}
+				require.Thatf(t, railColor == wantColor, "rail color %q, want %q", railColor, wantColor)
 			} else if strings.Contains(text, "▌ ") {
 				t.Fatal("narrow viewport spent source cells on rail")
 			}
@@ -94,8 +89,6 @@ func TestWriteDetailGridWrapsWithoutTranscriptTailLimit(t *testing.T) {
 func TestWriteDetailEmptyAndMissingContent(t *testing.T) {
 	for _, tt := range []struct{ args, want string }{{`{"content":""}`, "0 lines · 0 B"}, {`{}`, "waiting for content"}} {
 		text := strings.Join(Render(view.Item{ToolName: "write", Arguments: json.RawMessage(tt.args)}, config.Theme{}, 40, testHooks(t)), "\n")
-		if !strings.Contains(text, tt.want) {
-			t.Fatal(text)
-		}
+		require.That(t, strings.Contains(text, tt.want), text)
 	}
 }

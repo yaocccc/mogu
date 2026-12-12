@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestApplyBatchMatchesEveryEvent(t *testing.T) {
@@ -54,14 +55,10 @@ func TestApplyBatchMatchesEveryEvent(t *testing.T) {
 				if got := batch.ApplyBatch(events[start:end]); got != wantRefresh {
 					t.Fatalf("batch %d: refresh=%v, want %v", start, got, wantRefresh)
 				}
-				if !reflect.DeepEqual(single, batch) {
-					t.Fatalf("batch %d changed final state compared with ordered individual events", start)
-				}
+				require.Thatf(t, reflect.DeepEqual(single, batch), "batch %d changed final state compared with ordered individual events", start)
 			}
 			before := batch.Detached()
-			if batch.ApplyBatch(nil) || !reflect.DeepEqual(before, batch.Detached()) {
-				t.Fatal("empty batch changed state")
-			}
+			require.That(t, !batch.ApplyBatch(nil) && reflect.DeepEqual(before, batch.Detached()), "empty batch changed state")
 		})
 	}
 }
@@ -77,13 +74,9 @@ func TestApplyBatchPreservesPublishedSnapshots(t *testing.T) {
 	if items[0].Text != "prefix!" || before.Items[0].Text != "prefix!" || before.live[0].msg.contentBlocks()[0].Text != "prefix!" {
 		t.Fatal("batch mutated previously published state")
 	}
-	if state.Items[0].Text != "prefix!!!" || state.deferProjection || state.projectionPending {
-		t.Fatal("batch did not publish or left projection deferred")
-	}
+	require.That(t, state.Items[0].Text == "prefix!!!" && !state.deferProjection && !state.projectionPending, "batch did not publish or left projection deferred")
 	state.Apply(delta)
-	if state.Items[0].Text != "prefix!!!!" {
-		t.Fatal("individual event after batch was not projected")
-	}
+	require.That(t, state.Items[0].Text == "prefix!!!!", "individual event after batch was not projected")
 }
 
 func BenchmarkApplyEventBatch(b *testing.B) {

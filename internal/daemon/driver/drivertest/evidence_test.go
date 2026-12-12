@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
+	"github.com/yaocccc/mogu/internal/require"
 	"testing"
 )
 
@@ -12,9 +13,7 @@ func TestMultiBackendFakeNativeEvidence(t *testing.T) {
 	ctx := t.Context()
 	f := drivertest.New(drivertest.Config{})
 	b, err := f.Open(ctx, driver.OpenRequest{CWD: "/project", Epoch: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer b.Close()
 	key := b.Source().Key
 	p := b.(interface {
@@ -23,9 +22,7 @@ func TestMultiBackendFakeNativeEvidence(t *testing.T) {
 	idle := func(want bool) {
 		t.Helper()
 		ok, e := p.ConfirmIdle(ctx)
-		if e != nil || ok != want {
-			t.Fatal(ok, e)
-		}
+		require.That(t, e == nil && ok == want, ok, e)
 	}
 	idle(true)
 	gate := make(chan struct{})
@@ -37,26 +34,16 @@ func TestMultiBackendFakeNativeEvidence(t *testing.T) {
 	idle(false)
 	close(release)
 	r := <-result
-	if r.State != driver.Accepted {
-		t.Fatal(r)
-	}
+	require.That(t, r.State == driver.Accepted, r)
 	idle(false)
-	if e := f.AppendAssistant(key, r.TurnID, "assistant1", "done"); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, f.AppendAssistant(key, r.TurnID, "assistant1", "done"))
 	if e := f.AppendAssistant(key, r.TurnID, "assistant1", "overwrite"); !errors.Is(e, driver.ErrHistory) {
 		t.Fatal(e)
 	}
-	if e := f.Emit(b, driver.Event{Kind: driver.ApprovalRequested, ItemID: "dialog"}); e != nil {
-		t.Fatal(e)
-	}
-	if e := f.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: r.TurnID}); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, f.Emit(b, driver.Event{Kind: driver.ApprovalRequested, ItemID: "dialog"}))
+	require.NoError(t, f.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: r.TurnID}))
 	idle(false)
-	if e := f.Emit(b, driver.Event{Kind: driver.ApprovalEnded, ItemID: "dialog"}); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, f.Emit(b, driver.Event{Kind: driver.ApprovalEnded, ItemID: "dialog"}))
 	idle(true)
 	other := f.Seed("other", "/other", "", nil)
 	spans := []driver.Span{{Through: r.MessageID}, {After: r.MessageID, Through: "assistant1"}}

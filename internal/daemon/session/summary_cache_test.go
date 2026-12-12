@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type summaryReadCounter struct {
@@ -26,14 +28,10 @@ func TestSummaryCacheSkipsUnchangedBody(t *testing.T) {
 		`{"type":"message","message":{"role":"toolResult","content":"`+strings.Repeat("x", 256*1024)+`"}}`+"\n"...)
 	path := writeSessionFixture(t, root, "cwd/session", raw)
 	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	r := &summaryReadCounter{Reader: f}
 	want, err := readSessionSummary(r, path, cwd, opened, cachedSummary{})
 	if err != nil || r.bytes != len(raw) || want.FirstMessage != "first" || want.Name != "Original" {
@@ -44,9 +42,7 @@ func TestSummaryCacheSkipsUnchangedBody(t *testing.T) {
 	}
 	r.bytes = 0
 	list, cache, err := (SummaryCache{}).Refresh(root, cwd)
-	if err != nil || len(list) != 1 || list[0].Fork == nil {
-		t.Fatalf("Refresh: %+v, %v", list, err)
-	}
+	require.Thatf(t, err == nil && len(list) == 1 && list[0].Fork != nil, "Refresh: %+v, %v", list, err)
 	list[0].Fork.SourceID = "modified by caller"
 	got, err := readSessionSummary(r, path, cwd, opened, cache.files[path])
 	if err != nil || r.bytes != 0 || got.Name != want.Name || got.FirstMessage != want.FirstMessage || got.Fork == nil || *got.Fork != *want.Fork {
@@ -63,9 +59,7 @@ func TestSummaryCacheRefreshFileChanges(t *testing.T) {
 	refresh := func(dir string) []Summary {
 		t.Helper()
 		list, next, err := cache.Refresh(root, dir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		cache = next
 		return list
 	}
@@ -78,12 +72,8 @@ func TestSummaryCacheRefreshFileChanges(t *testing.T) {
 	}
 	write := func(path string, raw []byte, ts time.Time) {
 		t.Helper()
-		if err := os.WriteFile(path, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, ts, ts); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+		require.NoError(t, os.Chtimes(path, ts, ts))
 	}
 	stamp := time.Unix(1_700_000_000, 0)
 	write(path, raw, stamp)
@@ -94,16 +84,12 @@ func TestSummaryCacheRefreshFileChanges(t *testing.T) {
 	appendRecord := func(text string) {
 		t.Helper()
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		_, err = f.WriteString(text)
 		if closeErr := f.Close(); err != nil || closeErr != nil {
 			t.Fatalf("append: %v, close: %v", err, closeErr)
 		}
-		if err := os.Chtimes(path, stamp, stamp); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Chtimes(path, stamp, stamp))
 	}
 	appendRecord(`{"type":"session_info","name":"Updated`)
 	assert(cwd, "Original", "first")
@@ -113,25 +99,19 @@ func TestSummaryCacheRefreshFileChanges(t *testing.T) {
 	assert(cwd, "Original", "first") // Truncation drops the latest name.
 
 	updated := summaryFixture(cwd, "New name", "/parent", "start")
-	if len(updated) != len(raw) {
-		t.Fatal("fixture must preserve size in the next two cases")
-	}
+	require.That(t, len(updated) == len(raw), "fixture must preserve size in the next two cases")
 	stamp = stamp.Add(time.Second)
 	write(path, updated, stamp)
 	assert(cwd, "New name", "start") // Same inode and size, newer mtime.
 
 	replacement := filepath.Join(root, "replacement")
 	write(replacement, raw, stamp)
-	if err := os.Rename(replacement, path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(replacement, path))
 	assert(cwd, "Original", "first") // Same size and mtime, different inode.
 	assert(other, "Other", "other")  // A snapshot cannot bypass directory filtering.
 	assert(cwd, "Original", "first")
 
-	if err := os.Rename(path, replacement); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(path, replacement))
 	if got := refresh(cwd); len(got) != 0 || len(cache.files) != 0 {
 		t.Fatalf("deleted log retained: %+v", got)
 	}
@@ -141,13 +121,9 @@ func TestSummaryCacheDoesNotFollowReplacementSymlink(t *testing.T) {
 	root, cwd := t.TempDir(), t.TempDir()
 	path := writeSessionFixture(t, root, "session", summaryFixture(cwd, "Original", "", "first"))
 	_, cache, err := (SummaryCache{}).Refresh(root, cwd)
-	if err != nil || len(cache.files) != 1 {
-		t.Fatalf("prime cache: %d files, %v", len(cache.files), err)
-	}
+	require.Thatf(t, err == nil && len(cache.files) == 1, "prime cache: %d files, %v", len(cache.files), err)
 	target := filepath.Join(root, "renamed")
-	if err := os.Rename(path, target); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(path, target))
 	if err := os.Symlink(target, path); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}

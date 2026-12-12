@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // hover moves the pointer like a terminal motion report and returns the
@@ -34,16 +35,12 @@ func testPointerOverDelete(t *testing.T, right bool) {
 	_, layout := sideLayout(m)
 	wantShape(t, m, m.sideX()+3, layout.HistoryStart, pointerHand, "history row")
 	box, ok := m.sidebarTooltipBox()
-	if !ok {
-		t.Fatal("no tooltip")
-	}
+	require.That(t, ok, "no tooltip")
 	dx, dy, dw := box.deleteRect()
 	for x := dx; x < dx+dw; x++ {
 		wantShape(t, m, x, dy, pointerHand, "tooltip 删除")
 	}
-	if !strings.Contains(screen(m), "删除") {
-		t.Fatal("delete button not shown")
-	}
+	require.That(t, strings.Contains(screen(m), "删除"), "delete button not shown")
 	// The project ⋯ menu's 删除 action.
 	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/a"}, {Name: "project", Cwd: "/project"}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
@@ -52,16 +49,10 @@ func testPointerOverDelete(t *testing.T, right bool) {
 	b := m.pickerBox()
 	m.picker.more = b.start
 	x, y, w := b.moreRect(b.start)
-	if w == 0 {
-		t.Fatal("no ⋯ menu room")
-	}
+	require.That(t, w != 0, "no ⋯ menu room")
 	del := y + 2 // projectActions: 置顶, 重命名, 删除
-	if !strings.Contains(ansi.Strip(strings.Split(screen(m), "\n")[del]), "删除") {
-		t.Fatalf("row %d is not the delete action", del)
-	}
-	if b.moreActionAt(b.start, x+1, del) != 2 {
-		t.Fatal("hit test does not resolve the delete action")
-	}
+	require.Thatf(t, strings.Contains(ansi.Strip(strings.Split(screen(m), "\n")[del]), "删除"), "row %d is not the delete action", del)
+	require.That(t, b.moreActionAt(b.start, x+1, del) == 2, "hit test does not resolve the delete action")
 	wantShape(t, m, x+1, del, pointerHand, "project 删除")
 	outside := b.x + b.width + 2
 	if right {
@@ -120,28 +111,18 @@ func testPointerRules(t *testing.T, right bool) {
 func TestPointerEmitsOSC22OnlyOnChangeAndResetsOnQuit(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
-	if m.updatePointer() != nil {
-		t.Fatal("pointer shape sent before any mouse event")
-	}
+	require.That(t, m.updatePointer() == nil, "pointer shape sent before any mouse event")
 	_, layout := sideLayout(m)
 	m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, m.sideX()+3, layout.NewRow
 	cmd := m.updatePointer()
-	if cmd == nil {
-		t.Fatal("no OSC 22 for a new shape")
-	}
+	require.That(t, cmd != nil, "no OSC 22 for a new shape")
 	if msg, ok := cmd().(tea.RawMsg); !ok || msg.Msg != ansi.SetPointerShape(pointerHand) {
 		t.Fatalf("unexpected command result %#v", cmd())
 	}
-	if m.updatePointer() != nil {
-		t.Fatal("unchanged shape sent again")
-	}
+	require.That(t, m.updatePointer() == nil, "unchanged shape sent again")
 	quit := m.quit()
-	if m.pointerShape != pointerDefault || quit == nil {
-		t.Fatal("quit did not restore the default pointer")
-	}
-	if m.updatePointer() != nil {
-		t.Fatal("a shape was sent after the reset on quit")
-	}
+	require.That(t, m.pointerShape == pointerDefault && quit != nil, "quit did not restore the default pointer")
+	require.That(t, m.updatePointer() == nil, "a shape was sent after the reset on quit")
 	// Without any pointer change, quitting needs no reset.
 	m2, _ := wideFixture(t)
 	if msg := m2.quit()(); msg != tea.Quit() {
@@ -154,9 +135,7 @@ func TestQuitPathsResetThePointer(t *testing.T) {
 	m.pointerShape = pointerHand
 	typeText(t, m, "/quit")
 	cmd := m.update(key(tea.KeyEnter))
-	if m.pointerShape != pointerDefault || !m.quitting || cmd == nil {
-		t.Fatal("/quit did not reset the pointer")
-	}
+	require.That(t, m.pointerShape == pointerDefault && m.quitting && cmd != nil, "/quit did not reset the pointer")
 }
 
 func TestPointerRecomputedAfterDisconnect(t *testing.T) {

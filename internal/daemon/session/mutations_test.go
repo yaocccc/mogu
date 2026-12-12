@@ -6,30 +6,26 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func mutationFixture(t *testing.T) (string, []byte) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "history.jsonl")
 	original := []byte(`{"type":"session","version":3,"id":"test-id","cwd":"/tmp"}` + "\n" + `{"type":"message","id":"root","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"hello"}]}}` + "\n")
-	if err := os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, original, 0600))
 	return path, original
 }
 func TestMutationRenameAppendsNativeSessionInfoWithoutRewriting(t *testing.T) {
 	path, before := mutationFixture(t)
 	file, err := InspectMutationFile(path, "test-id")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = file.Rename("  新名称\nnext  "); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(path)
-	if !strings.HasPrefix(string(after), string(before)) {
-		t.Fatal("history bytes rewritten")
-	}
+	require.That(t, strings.HasPrefix(string(after), string(before)), "history bytes rewritten")
 	var entry map[string]any
 	if err = json.Unmarshal(after[len(before):], &entry); err != nil {
 		t.Fatal(err)
@@ -38,20 +34,14 @@ func TestMutationRenameAppendsNativeSessionInfoWithoutRewriting(t *testing.T) {
 		t.Fatalf("invalid native entry: %v", entry)
 	}
 	read, err := ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var decoded struct {
 		LeafID string `json:"leafId"`
 	}
 	_ = json.Unmarshal(read, &decoded)
-	if decoded.LeafID != entry["id"] {
-		t.Fatal("new metadata is not native leaf")
-	}
+	require.That(t, decoded.LeafID == entry["id"], "new metadata is not native leaf")
 	file, err = InspectMutationFile(path, "test-id")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err = file.Rename(""); err != nil {
 		t.Fatal(err)
 	}
@@ -64,26 +54,20 @@ func TestMutationRejectsInvalidReplacedAndSymlinkFiles(t *testing.T) {
 			t.Errorf("accepted invalid file %q", content)
 		}
 		got, _ := os.ReadFile(p)
-		if string(got) != content {
-			t.Fatal("validation changed file")
-		}
+		require.That(t, string(got) == content, "validation changed file")
 	}
 	path, _ := mutationFixture(t)
 	if _, err := InspectMutationFile(path, "wrong-id"); err == nil {
 		t.Fatal("accepted wrong selected ID")
 	}
 	link := filepath.Join(t.TempDir(), "link.jsonl")
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(path, link))
 	if _, err := InspectMutationFile(link, ""); err == nil {
 		t.Fatal("followed symlink")
 	}
 	file, _ := InspectMutationFile(path, "test-id")
 	replacement, _ := mutationFixture(t)
-	if err := os.Rename(replacement, path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(replacement, path))
 	if err := file.Delete(); err == nil {
 		t.Fatal("deleted replaced inode")
 	}
@@ -107,12 +91,8 @@ func TestMutationRechecksContentAndDeletesOnlySelectedFile(t *testing.T) {
 		t.Fatal("appended to concurrently changed history")
 	}
 	next, err := InspectMutationFile(path, "test-id")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !file.SameFile(next) {
-		t.Fatal("append incorrectly considered replacement")
-	}
+	require.NoError(t, err)
+	require.That(t, file.SameFile(next), "append incorrectly considered replacement")
 	sibling := filepath.Join(filepath.Dir(path), "other.jsonl")
 	_ = os.WriteFile(sibling, []byte("untouched"), 0600)
 	if err = next.Delete(); err != nil {
@@ -129,9 +109,7 @@ func TestMutationRechecksContentAndDeletesOnlySelectedFile(t *testing.T) {
 func TestMutationSelectedIdentityRejectsReplacement(t *testing.T) {
 	path, original := mutationFixture(t)
 	selected, err := CaptureMutationIdentity(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err = InspectSelectedMutationFile(path, "test-id", MutationIdentity{}); err == nil {
 		t.Fatal("accepted a selection without a captured identity")
 	}
@@ -147,9 +125,7 @@ func TestMutationSelectedIdentityRejectsReplacement(t *testing.T) {
 	_, _ = handle.WriteString(`{"type":"session_info","id":"info","parentId":"root","name":"kept"}` + "\n")
 	_ = handle.Close()
 	file, err := InspectSelectedMutationFile(path, "test-id", selected)
-	if err != nil {
-		t.Fatalf("append to the selected file rejected: %v", err)
-	}
+	require.Thatf(t, err == nil, "append to the selected file rejected: %v", err)
 	if err = file.Rename("renamed"); err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -20,9 +21,7 @@ const testCredential = "mogu_dev_AAAAAAAAAAAAAAAAAAAAAAAA"
 func pairForm(t *testing.T, m *Model) *daemonPairForm {
 	t.Helper()
 	p := m.top()
-	if p == nil || p.tag != pairTag {
-		t.Fatalf("no pairing form: %+v", p)
-	}
+	require.Thatf(t, p != nil && p.tag == pairTag, "no pairing form: %+v", p)
 	return p.stash.(*daemonPairForm)
 }
 
@@ -111,25 +110,17 @@ func TestDaemonPairApproved(t *testing.T) {
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab)) // to the name
 	typeText(t, m, "构建机")
 	press(t, m, key(tea.KeyTab), key(' ')) // remember
-	if !f.remember {
-		t.Fatal("Space did not toggle remember")
-	}
+	require.That(t, f.remember, "Space did not toggle remember")
 	press(t, m, key(tea.KeyEnter))
 	c := <-calls
-	if c.address != "wss://Box.example/ws" || c.invite != "1427462" || !strings.HasPrefix(c.label, "mogu TUI") {
-		t.Fatalf("call %+v", c)
-	}
-	if f.phase != pairConnecting || !strings.Contains(screen(m), "Connecting") {
-		t.Fatalf("not connecting: %+v", f)
-	}
+	require.Thatf(t, c.address == "wss://Box.example/ws" && c.invite == "1427462" && strings.HasPrefix(c.label, "mogu TUI"), "call %+v", c)
+	require.Thatf(t, f.phase == pairConnecting && strings.Contains(screen(m), "Connecting"), "not connecting: %+v", f)
 	nextPair(t, m, f) // pending
 	if s := screen(m); f.phase != pairPending || !strings.Contains(s, "Check code 123 456") || !strings.Contains(s, "left") {
 		t.Fatalf("check code missing:\n%s", s)
 	}
 	press(t, m, key('x')) // fields are locked
-	if f.value(m.top(), pairFieldRemember) != "" || f.values[pairFieldName] != "构建机" {
-		t.Fatal("edited while pairing")
-	}
+	require.That(t, f.value(m.top(), pairFieldRemember) == "" && f.values[pairFieldName] == "构建机", "edited while pairing")
 	result <- nil
 	nextPair(t, m, f) // approved
 	if p := m.top(); p == nil || p.tag != "daemon" || m.pairing != nil {
@@ -148,9 +139,7 @@ func TestDaemonPairApproved(t *testing.T) {
 	if s := screen(m); strings.Contains(s, testCredential) || strings.Contains(m.toast.text, testCredential) || !strings.Contains(m.toast.text, "unchanged") {
 		t.Fatalf("toast %q", m.toast.text)
 	}
-	if m.cur != cur || m.conn != conn || c.ctx.Err() == nil {
-		t.Fatal("session changed or attempt context left open")
-	}
+	require.That(t, m.cur == cur && m.conn == conn && c.ctx.Err() != nil, "session changed or attempt context left open")
 	noRequest(t, d)
 }
 
@@ -166,9 +155,7 @@ func TestDaemonPairDefaultReaderNotRemembered(t *testing.T) {
 	typeText(t, m, "7654321")
 	press(t, m, key(tea.KeyEnter))
 	<-calls
-	if m.findPopup(pairTag) != nil {
-		t.Fatal("form still open")
-	}
+	require.That(t, m.findPopup(pairTag) == nil, "form still open")
 	if saved, _ := config.DaemonBookmarks(); len(saved) != 1 || saved[0] != "wss://remote.example/ws" {
 		t.Fatalf("saved %v", saved)
 	}
@@ -201,9 +188,7 @@ func TestDaemonPairCancelDropsStaleResult(t *testing.T) {
 			switch how {
 			case "esc":
 				press(t, m, key(tea.KeyEscape))
-				if pairForm(t, m) != f || f.busy() || !strings.Contains(f.message, "cancelled") {
-					t.Fatalf("Esc %+v", f)
-				}
+				require.Thatf(t, pairForm(t, m) == f && !f.busy() && strings.Contains(f.message, "cancelled"), "Esc %+v", f)
 			case "close":
 				m.dropModals(func(*popup) bool { return true })
 				m.update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -211,9 +196,7 @@ func TestDaemonPairCancelDropsStaleResult(t *testing.T) {
 				m.retry = 1
 				m.update(wireMsg{gen: m.generation, closed: true})
 			}
-			if c.ctx.Err() == nil || m.pairing != nil {
-				t.Fatal("attempt not cancelled")
-			}
+			require.That(t, c.ctx.Err() != nil && m.pairing == nil, "attempt not cancelled")
 			result <- nil // the fake answers with a credential anyway
 			select {
 			case ev := <-f.events:
@@ -257,9 +240,7 @@ func TestDaemonPairErrors(t *testing.T) {
 		result <- tc.err
 		f := pairForm(t, m)
 		nextPair(t, m, f)
-		if f.busy() || !f.failed || !strings.Contains(f.message, tc.want) || (f.pin != "") != tc.keepPIN {
-			t.Fatalf("%v: %+v", tc.err, f)
-		}
+		require.Thatf(t, !f.busy() && f.failed && strings.Contains(f.message, tc.want) && (f.pin != "") == tc.keepPIN, "%v: %+v", tc.err, f)
 		if saved, _ := config.DaemonBookmarks(); len(saved) != 0 {
 			t.Fatalf("saved after %v", tc.err)
 		}
@@ -329,9 +310,7 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	f := pairForm(t, m)
 	s := screen(m)
 	for _, want := range []string{"添加 daemon", "地址或邀请链接", "PIN（7 位，不显示）", "名称（可选）", "在本机记住设备凭据", "[ 配对 ]"} {
-		if !strings.Contains(s, want) {
-			t.Fatalf("missing %q:\n%s", want, s)
-		}
+		require.Thatf(t, strings.Contains(s, want), "missing %q:\n%s", want, s)
 	}
 	for _, row := range strings.Split(m.View().Content, "\n") {
 		if ansi.StringWidth(row) > 60 {
@@ -345,17 +324,13 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 		t.Fatalf("focus %d", f.focus)
 	}
 	at(3, f.rows[pairFieldRemember])
-	if !f.remember || f.focus != pairFieldRemember {
-		t.Fatal("click did not toggle remember")
-	}
+	require.That(t, f.remember && f.focus == pairFieldRemember, "click did not toggle remember")
 	at(f.submitX0+1, f.buttonRow)
 	if !strings.Contains(f.message, "请填写 daemon 地址") || called {
 		t.Fatalf("submit with no address: %q", f.message)
 	}
 	at(f.closeX0+1, f.buttonRow)
-	if m.findPopup(pairTag) != nil {
-		t.Fatal("cancel button did not close")
-	}
+	require.That(t, m.findPopup(pairTag) == nil, "cancel button did not close")
 	noRequest(t, d)
 }
 
@@ -380,9 +355,7 @@ func TestDaemonPairPrivateAddress(t *testing.T) {
 	}
 	select {
 	case c := <-calls:
-		if c.address != "ws://10.0.0.2:7777/ws" {
-			t.Fatalf("paired %q", c.address)
-		}
+		require.Thatf(t, c.address == "ws://10.0.0.2:7777/ws", "paired %q", c.address)
 	case <-time.After(2 * time.Second):
 		t.Fatal("no pairing call")
 	}

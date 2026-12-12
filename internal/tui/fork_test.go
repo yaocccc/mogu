@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -65,9 +66,7 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 			// Hovering the message body (one row below the header) reveals it.
 			m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
 			id, rect, ok := m.forkTarget(x, y+1)
-			if !ok || id != "u1/0" || rect.y != y || rect.w != ansi.StringWidth(label) {
-				t.Fatalf("target %q %+v %v", id, rect, ok)
-			}
+			require.Thatf(t, ok && id == "u1/0" && rect.y == y && rect.w == ansi.StringWidth(label), "target %q %+v %v", id, rect, ok)
 			// Short bubble: the button sits in the empty gutter left of it,
 			// inside the main pane.
 			if rect.x+rect.w >= x || rect.x < m.lay.mainX {
@@ -84,16 +83,12 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 				t.Fatal("hand outside the label")
 			}
 			// The label is never part of the document (copy stays clean).
-			if strings.Contains(ansi.Strip(strings.Join(src.doc.Range(0, src.doc.LineCount()), "\n")), label) {
-				t.Fatal("button in the document text")
-			}
+			require.That(t, !strings.Contains(ansi.Strip(strings.Join(src.doc.Range(0, src.doc.LineCount()), "\n")), label), "button in the document text")
 			// Click forks at once; the request carries the user item ID.
 			src.editor.SetValue("my draft")
 			src.offset, src.follow = 0, false
 			cmd := m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
-			if !src.forking {
-				t.Fatal("not forking")
-			}
+			require.That(t, src.forking, "not forking")
 			mustNotContain(t, m, label) // hidden while the fork is in flight
 			d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
 				return proto.SessionForked{File: "/sessions/f.jsonl", NativeID: "nf", Name: "[1]Title a", Cwd: "/project", ParentFile: "/sessions/a.jsonl", Turn: 1}, nil
@@ -101,21 +96,15 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 			drain(t, m, cmd)
 			var p proto.SessionForkParams
 			expect(t, d, proto.MethodSessionFork, &p)
-			if p.Session != "a" || p.Entry != "u1/0" {
-				t.Fatal(p)
-			}
+			require.That(t, p.Session == "a" && p.Entry == "u1/0", p)
 			// A new tab opens the fork cold (session.open) and is focused.
 			var o proto.SessionOpenParams
 			expect(t, d, proto.MethodSessionOpen, &o)
-			if o.File != "/sessions/f.jsonl" {
-				t.Fatal(o)
-			}
+			require.That(t, o.File == "/sessions/f.jsonl", o)
 			if m.cur == src || m.cur.file != "/sessions/f.jsonl" || m.cur.editor.Value() != "" {
 				t.Fatalf("fork tab: %+v", m.cur.file)
 			}
-			if src.forking || src.editor.Value() != "my draft" || src.offset != 0 || src.follow || src.session != "a" {
-				t.Fatal("source tab changed")
-			}
+			require.That(t, !src.forking && src.editor.Value() == "my draft" && src.offset == 0 && !src.follow && src.session == "a", "source tab changed")
 			mustContain(t, m, lang.Text("Forked from turn 1", "已从第 1 轮创建分支"))
 		})
 	}
@@ -129,9 +118,7 @@ func TestForkButtonHiddenWhereCovered(t *testing.T) {
 		_, _, ok := m.forkTarget(x, y+1)
 		return ok
 	}
-	if !visible() {
-		t.Fatal("not shown")
-	}
+	require.That(t, visible(), "not shown")
 	// Assistant messages have no button.
 	ax, ay := userHeader(t, m, "first answer")
 	if _, _, ok := m.forkTarget(ax, ay+1); ok {
@@ -139,15 +126,11 @@ func TestForkButtonHiddenWhereCovered(t *testing.T) {
 	}
 	// A popup owns the screen.
 	drain(t, m, m.openHelp())
-	if visible() {
-		t.Fatal("shown under a popup")
-	}
+	require.That(t, !visible(), "shown under a popup")
 	press(t, m, key(tea.KeyEscape))
 	// The sidebar has focus.
 	m.sideFocus = true
-	if visible() {
-		t.Fatal("shown while the sidebar has focus")
-	}
+	require.That(t, !visible(), "shown while the sidebar has focus")
 	m.sideFocus = false
 	// Too low a terminal.
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 7})
@@ -156,9 +139,7 @@ func TestForkButtonHiddenWhereCovered(t *testing.T) {
 	}
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	// Under a toast (laid over the hovered cell).
-	if !visible() {
-		t.Fatal("not shown after resizing back")
-	}
+	require.That(t, visible(), "not shown after resizing back")
 	m.lay.toast = popupGeom{x: x - m.lay.mainX - 1, y: y + 1, w: 4, h: 1, active: true}
 	if _, _, ok := m.forkTarget(x, y+1); ok {
 		t.Fatal("shown under the toast")
@@ -166,9 +147,7 @@ func TestForkButtonHiddenWhereCovered(t *testing.T) {
 	m.lay.toast = popupGeom{}
 	// A pending fork hides it.
 	src.forking = true
-	if visible() {
-		t.Fatal("shown while forking")
-	}
+	require.That(t, !visible(), "shown while forking")
 	src.forking = false
 	// A draft tab has nothing to fork.
 	drain(t, m, m.newDraft())
@@ -193,9 +172,7 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionFork, nil)
 	noRequest(t, d)
-	if len(m.tabs) != tabs || m.byFile("/sessions/late.jsonl") != nil {
-		t.Fatal("stale reply opened a tab")
-	}
+	require.That(t, len(m.tabs) == tabs && m.byFile("/sessions/late.jsonl") == nil, "stale reply opened a tab")
 	src.forking = false
 
 	cases := []struct {
@@ -222,9 +199,7 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 			drain(t, m, m.requestFork(src, "u1/0"))
 			expect(t, d, proto.MethodSessionFork, nil)
 			noRequest(t, d)
-			if src.forking || src.session != "a" || m.cur != src || len(m.tabs) != tabs {
-				t.Fatalf("%v: source tab disturbed", c.err)
-			}
+			require.Thatf(t, !src.forking && src.session == "a" && m.cur == src && len(m.tabs) == tabs, "%v: source tab disturbed", c.err)
 			if want := lang.Text(c.en, c.zh); !strings.Contains(m.toast.text, want) {
 				t.Fatalf("%s %v: toast %q lacks %q", lang, c.err, m.toast.text, want)
 			}
@@ -255,9 +230,7 @@ func TestForkCommandListsTurns(t *testing.T) {
 	typeText(t, m, "/fork")
 	press(t, m, key(tea.KeyEnter))
 	p := m.top()
-	if p == nil || p.tag != "fork" || len(p.options) != 2 {
-		t.Fatalf("popup %+v", p)
-	}
+	require.Thatf(t, p != nil && p.tag == "fork" && len(p.options) == 2, "popup %+v", p)
 	if p.options[0].label != "第 2 轮 · second question" || p.options[0].detail != "回复：second answer" || p.options[1].value != "u1/0" {
 		t.Fatalf("%+v", p.options)
 	}
@@ -268,9 +241,7 @@ func TestForkCommandListsTurns(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var fp proto.SessionForkParams
 	expect(t, d, proto.MethodSessionFork, &fp)
-	if fp.Entry != "u2/0" {
-		t.Fatal(fp)
-	}
+	require.That(t, fp.Entry == "u2/0", fp)
 	expect(t, d, proto.MethodSessionOpen, nil)
 	if m.cur.file != "/sessions/f2.jsonl" || src.forking {
 		t.Fatal(m.cur.file)
@@ -283,8 +254,6 @@ func TestForkCommandListsTurns(t *testing.T) {
 		t.Fatal(m.toast.text)
 	}
 	// app.session.fork is unbound by default.
-	if len(m.opts.Keys.Keys("app.session.fork")) != 0 {
-		t.Fatal("bound by default")
-	}
+	require.That(t, len(m.opts.Keys.Keys("app.session.fork")) == 0, "bound by default")
 	_ = time.Second
 }

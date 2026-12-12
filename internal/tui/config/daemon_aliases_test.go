@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestDaemonAliasKey(t *testing.T) {
@@ -24,33 +26,23 @@ func TestDaemonAliasKey(t *testing.T) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
-	if DaemonAliasKey("ws://ignored", true) != LocalDaemonAliasKey {
-		t.Fatal("local key")
-	}
+	require.That(t, DaemonAliasKey("ws://ignored", true) == LocalDaemonAliasKey, "local key")
 }
 
 func TestDaemonAliasesSetClearAndKeep(t *testing.T) {
 	dir := bookmarkDir(t)
 	path := filepath.Join(dir, "tui.json")
-	if err := os.WriteFile(path, []byte(`{"theme":"pi","daemonBookmarks":["ws://a"]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"pi","daemonBookmarks":["ws://a"]}`), 0600))
 	if got, err := DaemonAliases(); err != nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}
-	if err := SetDaemonAlias("local", "  本机 cc  "); err != nil {
-		t.Fatal(err)
-	}
-	if err := SetDaemonAlias("WS://Box:7777/", "box"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, SetDaemonAlias("local", "  本机 cc  "))
+	require.NoError(t, SetDaemonAlias("WS://Box:7777/", "box"))
 	want := map[string]string{"local": "本机 cc", "ws://box:7777/ws": "box"}
 	if got, err := DaemonAliases(); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatal(got, err)
 	}
-	if err := SetDaemonAlias("ws://box:7777", ""); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, SetDaemonAlias("ws://box:7777", ""))
 	if got, _ := DaemonAliases(); !reflect.DeepEqual(got, map[string]string{"local": "本机 cc"}) {
 		t.Fatal(got)
 	}
@@ -88,9 +80,7 @@ func TestDaemonAliasesMalformedKept(t *testing.T) {
 	dir := bookmarkDir(t)
 	path := filepath.Join(dir, "tui.json")
 	for _, body := range []string{`{`, `{"daemonAliases":["x"]}`, `{"daemonAliases":{"http://h":"x"}}`, `{"daemonAliases":{"local":"a\u001b"}}`} {
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 		if _, err := DaemonAliases(); err == nil {
 			t.Errorf("%s read", body)
 		}

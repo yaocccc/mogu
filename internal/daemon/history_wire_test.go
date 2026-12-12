@@ -10,21 +10,18 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestWireTranscriptWindow(t *testing.T) {
 	f := setup(t, 0)
 	path := filepath.Join(f.agent, "sessions", "--window--", "s.jsonl")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	var file bytes.Buffer
 	enc := json.NewEncoder(&file)
 	record := func(v any) {
-		if err := enc.Encode(v); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, enc.Encode(v))
 	}
 	record(map[string]any{"type": "session", "version": 3, "id": "window", "cwd": f.root})
 	for i := range 151 {
@@ -38,22 +35,16 @@ func TestWireTranscriptWindow(t *testing.T) {
 		}
 		record(m)
 	}
-	if err := os.WriteFile(path, file.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, file.Bytes(), 0600))
 	w := f.connect(t)
 	var opened proto.SessionOpened
 	w.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: path}, &opened)
 	sid := opened.Session.Session
 	full := w.snapshot(sid)
-	if len(full.Items) < 151 || full.ItemBase != 0 {
-		t.Fatalf("legacy snapshot: %d items", len(full.Items))
-	}
+	require.Thatf(t, len(full.Items) >= 151 && full.ItemBase == 0, "legacy snapshot: %d items", len(full.Items))
 	var win proto.Snapshot
 	w.call(proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 65536}, &win)
-	if win.ItemBase <= 0 || len(win.Items)+win.ItemBase != len(full.Items) {
-		t.Fatal("wrong suffix")
-	}
+	require.That(t, win.ItemBase > 0 && len(win.Items)+win.ItemBase == len(full.Items), "wrong suffix")
 	var item view.Item
 	index := -1
 	for i, v := range win.Items {
@@ -63,20 +54,14 @@ func TestWireTranscriptWindow(t *testing.T) {
 			break
 		}
 	}
-	if index < 0 {
-		t.Fatal("expected deferred item")
-	}
-	if item.Role != full.Items[index].Role || item.ID != full.Items[index].ID {
-		t.Fatal("lost identity")
-	}
+	require.That(t, index >= 0, "expected deferred item")
+	require.That(t, item.Role == full.Items[index].Role && item.ID == full.Items[index].ID, "lost identity")
 	var buf bytes.Buffer
 	request := proto.SessionItemChunkParams{Session: sid, Index: index, Revision: win.Revision}
 	for {
 		var chunk proto.SessionItemChunk
 		w.call(proto.MethodSessionItemChunk, request, &chunk)
-		if len(chunk.Data) == 0 || len(chunk.Data) > 32<<10 || chunk.Next != buf.Len()+len(chunk.Data) || chunk.Revision != win.Revision {
-			t.Fatal("bad chunk")
-		}
+		require.That(t, len(chunk.Data) != 0 && len(chunk.Data) <= 32<<10 && chunk.Next == buf.Len()+len(chunk.Data) && chunk.Revision == win.Revision, "bad chunk")
 		buf.Write(chunk.Data)
 		request.Offset = chunk.Next
 		if chunk.Done {
@@ -84,15 +69,11 @@ func TestWireTranscriptWindow(t *testing.T) {
 		}
 	}
 	encoded, err := json.Marshal(full.Items[index])
-	if err != nil || !bytes.Equal(encoded, buf.Bytes()) || buf.Len() != item.DeferredBytes {
-		t.Fatal("original item did not round trip")
-	}
+	require.That(t, err == nil && bytes.Equal(encoded, buf.Bytes()) && buf.Len() == item.DeferredBytes, "original item did not round trip")
 	var page proto.SessionHistoryPage
 	opts := proto.SessionHistoryParams{Session: sid, Revision: win.Revision, Before: win.ItemBase, MaxBytes: 65536}
 	w.call(proto.MethodSessionHistory, opts, &page)
-	if page.ItemBase != 0 || len(page.Items) != win.ItemBase || page.Items[0].ID != full.Items[0].ID {
-		t.Fatal("wrong preceding page")
-	}
+	require.That(t, page.ItemBase == 0 && len(page.Items) == win.ItemBase && page.Items[0].ID == full.Items[0].ID, "wrong preceding page")
 	opts.Revision++
 	w.fails(proto.CodeConflict, proto.MethodSessionHistory, opts)
 	request.Revision++
@@ -104,7 +85,5 @@ func TestWireTranscriptWindow(t *testing.T) {
 	w.fails(proto.CodeBadRequest, proto.MethodSessionHistory, opts)
 	// Resubscribing without options restores the original contract.
 	full = w.snapshot(sid)
-	if full.ItemBase != 0 || full.Items[index].DeferredBytes != 0 || len(full.Items[index].Text) < 10000 {
-		t.Fatal("incomplete legacy result")
-	}
+	require.That(t, full.ItemBase == 0 && full.Items[index].DeferredBytes == 0 && len(full.Items[index].Text) >= 10000, "incomplete legacy result")
 }

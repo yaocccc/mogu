@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type rootedTestDriver struct {
@@ -28,13 +29,9 @@ func TestMultiBackendScannerReplacedRoot(t *testing.T) {
 	}
 	i := driver.Instance{ID: "test", Kind: "test", Driver: d}
 	r, e := driver.NewRegistry(i)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	s, e := Open(path)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	scan := NewScanner(r, s, nil)
 	e = scan.scan(ctx, i, nil, func() {})
 	if ce := s.Close(); e != nil || ce != nil {
@@ -52,13 +49,9 @@ func TestMultiBackendScannerReplacedRoot(t *testing.T) {
 		}
 	}
 	l, e := s.Resolve(ctx, m.Key)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	ms, e := s.Members(ctx, l.ID)
-	if e != nil || len(ms) != 1 || ms[0].Availability != "available" {
-		t.Fatal(ms, e)
-	}
+	require.That(t, e == nil && len(ms) == 1 && ms[0].Availability == "available", ms, e)
 	d.fingerprint = "original"
 	if e := scan.scan(ctx, i, nil, func() {}); e != nil || probes != 1 {
 		t.Fatal("confirmed absence after restoration", probes, e)

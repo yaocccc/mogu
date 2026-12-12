@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -44,9 +45,7 @@ func clipboard(t *testing.T, cmd tea.Cmd) (string, bool) {
 		}
 	}
 	walk(cmd)
-	if len(found) > 1 {
-		t.Fatalf("several clipboard writes: %q", found)
-	}
+	require.Thatf(t, len(found) <= 1, "several clipboard writes: %q", found)
 	if len(found) == 0 {
 		return "", false
 	}
@@ -62,9 +61,7 @@ func osc52(t *testing.T, cmd tea.Cmd) string {
 	go func() { _, err := p.Run(); done <- err }()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
 		p.Kill()
 		t.Fatal("program did not finish")
@@ -113,25 +110,15 @@ func TestTranscriptDragCopiesAndHighlights(t *testing.T) {
 	typeText(t, m, "my draft")
 	x0, y0 := cellOf(t, m, "beta")
 	x1, y1 := cellOf(t, m, "tail")
-	if pressAt(m, x0, y0) != nil || !m.sel.dragging {
-		t.Fatal("press on text did not start a selection")
-	}
+	require.That(t, pressAt(m, x0, y0) == nil && m.sel.dragging, "press on text did not start a selection")
 	dragAt(m, x1, y1)
-	if !strings.Contains(m.View().Content, "\x1b[7m") {
-		t.Fatal("no highlight while dragging")
-	}
+	require.That(t, strings.Contains(m.View().Content, "\x1b[7m"), "no highlight while dragging")
 	cmd := releaseAt(m, x1+3, y1)
 	got, ok := clipboard(t, cmd)
 	want := "beta gamma\n\nindented 界é👩‍💻 tail" // as displayed: Markdown drops the indent
-	if !ok || got != want {
-		t.Fatalf("copied %q, want %q", got, want)
-	}
-	if !strings.Contains(osc52(t, cmd), ansi.SetSystemClipboard(want)) {
-		t.Fatal("copy is not written as OSC 52")
-	}
-	if tb.follow || tb.editor.Value() != "my draft" {
-		t.Fatal("selection followed the end or changed the draft")
-	}
+	require.Thatf(t, ok && got == want, "copied %q, want %q", got, want)
+	require.That(t, strings.Contains(osc52(t, cmd), ansi.SetSystemClipboard(want)), "copy is not written as OSC 52")
+	require.That(t, !tb.follow && tb.editor.Value() == "my draft", "selection followed the end or changed the draft")
 	mustContain(t, m, "已复制")
 	// The highlight stays after the release and matches what was copied.
 	var lit []string
@@ -141,9 +128,7 @@ func TestTranscriptDragCopiesAndHighlights(t *testing.T) {
 			lit = append(lit, ansi.Strip(row[i:i+j]))
 		}
 	}
-	if strings.Join(lit, "|") != "beta gamma|indented 界é👩‍💻 tail" {
-		t.Fatalf("highlight %q", lit)
-	}
+	require.Thatf(t, strings.Join(lit, "|") == "beta gamma|indented 界é👩‍💻 tail", "highlight %q", lit)
 	// Ctrl+C copies again instead of clearing the draft; another key ends
 	// the selection and types as usual.
 	again, ok := clipboard(t, m.update(key('c', tea.ModCtrl)))
@@ -151,13 +136,9 @@ func TestTranscriptDragCopiesAndHighlights(t *testing.T) {
 		t.Fatalf("Ctrl+C with a selection: %q, draft %q", again, tb.editor.Value())
 	}
 	typeText(t, m, "!")
-	if m.sel.active() || tb.editor.Value() != "my draft!" || strings.Contains(m.View().Content, "\x1b[7m") {
-		t.Fatal("typing did not end the selection")
-	}
+	require.That(t, !m.sel.active() && tb.editor.Value() == "my draft!" && !strings.Contains(m.View().Content, "\x1b[7m"), "typing did not end the selection")
 	m.update(key('c', tea.ModCtrl))
-	if tb.editor.Value() != "" {
-		t.Fatal("Ctrl+C without a selection no longer clears")
-	}
+	require.That(t, tb.editor.Value() == "", "Ctrl+C without a selection no longer clears")
 }
 
 func TestTranscriptSelectionSnapsGraphemesBackward(t *testing.T) {
@@ -168,43 +149,33 @@ func TestTranscriptSelectionSnapsGraphemesBackward(t *testing.T) {
 	ix, _ := cellOf(t, m, "indented")
 	dragAt(m, ix, y)
 	got, _ := clipboard(t, releaseAt(m, ix, y))
-	if got != "indented 界" {
-		t.Fatalf("backward selection %q", got)
-	}
+	require.Thatf(t, got == "indented 界", "backward selection %q", got)
 	// A drag across the bubble's rows never copies its frame or padding.
 	ax, ay := cellOf(t, m, "alpha")
 	pressAt(m, ax-2, ay-1)
 	dragAt(m, m.lay.mainX+m.lay.mainW-1, ay+3)
 	got, _ = clipboard(t, releaseAt(m, m.lay.mainX+m.lay.mainW-1, ay+3))
-	if got != "alpha beta gamma\n\nindented 界é👩‍💻 tail\n" {
-		t.Fatalf("frame copied: %q", got)
-	}
+	require.Thatf(t, got == "alpha beta gamma\n\nindented 界é👩‍💻 tail\n", "frame copied: %q", got)
 }
 
 func TestDragNeverFoldsAndClickFoldsOnRelease(t *testing.T) {
 	m, tb := inspectorFixture(t, 160, 40, false, writeTool())
 	x, y := cellOf(t, m, "line-30")
 	pressAt(m, x, y)
-	if len(tb.folds) != 0 {
-		t.Fatal("a press folded the card")
-	}
+	require.That(t, len(tb.folds) == 0, "a press folded the card")
 	dragAt(m, x+7, y+1)
 	got, _ := clipboard(t, releaseAt(m, x+7, y+1))
 	if len(tb.folds) != 0 || !strings.HasPrefix(got, "line-30 longlong") || !strings.Contains(got, "\n") || !strings.HasSuffix(got, "line-31") {
 		t.Fatalf("drag folded or copied %q", got)
 	}
 	pressAt(m, x, y)
-	if len(tb.folds) != 0 {
-		t.Fatal("folded on press")
-	}
+	require.That(t, len(tb.folds) == 0, "folded on press")
 	if _, ok := clipboard(t, releaseAt(m, x, y)); ok || len(tb.folds) != 1 {
 		t.Fatalf("an unmoved click must fold and not copy (folds %v)", tb.folds)
 	}
 	// Shift is the terminal's own selection.
 	m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y, Mod: tea.ModShift})
-	if m.sel.active() {
-		t.Fatal("shift press started a selection")
-	}
+	require.That(t, !m.sel.active(), "shift press started a selection")
 }
 
 func TestTranscriptSelectionSurvivesStreaming(t *testing.T) {
@@ -216,13 +187,9 @@ func TestTranscriptSelectionSurvivesStreaming(t *testing.T) {
 	// New output arrives while the button is held: the screen is frozen.
 	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{ID: "a2", Role: "assistant", Text: "LATE OUTPUT"})
 	tb.dirty = true
-	if screen(m) != before {
-		t.Fatal("document changed under a held selection")
-	}
+	require.That(t, screen(m) == before, "document changed under a held selection")
 	got, _ := clipboard(t, releaseAt(m, x0+4, y0))
-	if got != "alpha" {
-		t.Fatalf("copied %q", got)
-	}
+	require.Thatf(t, got == "alpha", "copied %q", got)
 	// After the release the document catches up; unchanged rows keep the
 	// selection, so Ctrl+C still copies it.
 	mustContain(t, m, "LATE OUTPUT")
@@ -231,9 +198,7 @@ func TestTranscriptSelectionSurvivesStreaming(t *testing.T) {
 	}
 	// A resize, a tab switch or an overlay ends it.
 	m.update(tea.WindowSizeMsg{Width: 121, Height: 30})
-	if m.sel.active() {
-		t.Fatal("resize kept the selection")
-	}
+	require.That(t, !m.sel.active(), "resize kept the selection")
 }
 
 func TestEditorDragCopiesDraft(t *testing.T) {
@@ -256,15 +221,9 @@ func TestEditorDragCopiesDraft(t *testing.T) {
 	cmd := releaseAt(m, ex+20, ey)
 	got, ok := clipboard(t, cmd)
 	want := draft[6:]
-	if !ok || got != want {
-		t.Fatalf("editor copy %q, want %q", got, want)
-	}
-	if tb.editor.Value() != draft || tb.editor.Area.Line() != row || tb.editor.Area.Column() != col {
-		t.Fatal("copy moved the caret or changed the draft")
-	}
-	if !strings.Contains(m.View().Content, "\x1b[7m") {
-		t.Fatal("no highlight in the input box")
-	}
+	require.Thatf(t, ok && got == want, "editor copy %q, want %q", got, want)
+	require.That(t, tb.editor.Value() == draft && tb.editor.Area.Line() == row && tb.editor.Area.Column() == col, "copy moved the caret or changed the draft")
+	require.That(t, strings.Contains(m.View().Content, "\x1b[7m"), "no highlight in the input box")
 	if again, _ := clipboard(t, m.update(key('c', tea.ModCtrl))); again != want || tb.editor.Value() != draft {
 		t.Fatal("Ctrl+C did not copy the draft selection")
 	}
@@ -298,13 +257,9 @@ func TestEditorPlaceholderAndFrameAreNotSelectable(t *testing.T) {
 	screen(m)
 	// The frame's border column and the footer row start nothing.
 	pressAt(m, m.lay.mainX, m.lay.editorTop+1)
-	if m.sel.active() {
-		t.Fatal("border started a selection")
-	}
+	require.That(t, !m.sel.active(), "border started a selection")
 	pressAt(m, m.lay.mainX+3, m.lay.editorTop+m.lay.editorRows+2)
-	if m.sel.active() {
-		t.Fatal("footer started a selection")
-	}
+	require.That(t, !m.sel.active(), "footer started a selection")
 }
 
 func TestInspectorDragCopiesDetails(t *testing.T) {
@@ -312,9 +267,7 @@ func TestInspectorDragCopiesDetails(t *testing.T) {
 	rect := inspectTarget(t, m, false)
 	move(m, rect.x, rect.y)
 	clickCell(m, rect.x, rect.y)
-	if !m.inspectorOpen() {
-		t.Fatal("inspector not open")
-	}
+	require.That(t, m.inspectorOpen(), "inspector not open")
 	screen(m)
 	left, _ := m.inspectorBounds()
 	var x, y int
@@ -330,16 +283,10 @@ func TestInspectorDragCopiesDetails(t *testing.T) {
 	pressAt(m, x, y)
 	dragAt(m, x+6, y)
 	got, _ := clipboard(t, releaseAt(m, x+6, y))
-	if got != "line-02" {
-		t.Fatalf("inspector copy %q", got)
-	}
-	if !strings.Contains(m.View().Content, "\x1b[7m") || !m.inspectorOpen() || len(tb.folds) != 0 {
-		t.Fatal("inspector selection not shown or closed the pane")
-	}
+	require.Thatf(t, got == "line-02", "inspector copy %q", got)
+	require.That(t, strings.Contains(m.View().Content, "\x1b[7m") && m.inspectorOpen() && len(tb.folds) == 0, "inspector selection not shown or closed the pane")
 	press(t, m, key(tea.KeyEscape))
-	if m.sel.active() {
-		t.Fatal("closing the pane kept its selection")
-	}
+	require.That(t, !m.sel.active(), "closing the pane kept its selection")
 }
 
 func TestWorkerPageDragSkipsFrames(t *testing.T) {
@@ -362,9 +309,7 @@ func TestWorkerPageDragSkipsFrames(t *testing.T) {
 	pressAt(m, sx, sy)
 	dragAt(m, left+m.lay.detailW-3, sy+4)
 	got, _ := clipboard(t, releaseAt(m, left+m.lay.detailW-3, sy+4))
-	if !strings.HasPrefix(got, "CHILD_REPLY_0") || strings.ContainsAny(got, "│╭╮╰╯") {
-		t.Fatalf("recording copy %q", got)
-	}
+	require.Thatf(t, strings.HasPrefix(got, "CHILD_REPLY_0") && !strings.ContainsAny(got, "│╭╮╰╯"), "recording copy %q", got)
 }
 
 func TestTranscriptDragScrollsAtTheEdge(t *testing.T) {
@@ -385,13 +330,9 @@ func TestTranscriptDragScrollsAtTheEdge(t *testing.T) {
 		t.Fatalf("offset %d after dragging past the bottom", tb.offset)
 	}
 	got, _ := clipboard(t, releaseAt(m, x, below))
-	if !strings.HasPrefix(got, "row 0\n") || strings.Count(got, "\n") < m.lay.bodyHeight {
-		t.Fatalf("edge selection %q", got)
-	}
+	require.Thatf(t, strings.HasPrefix(got, "row 0\n") && strings.Count(got, "\n") >= m.lay.bodyHeight, "edge selection %q", got)
 	// Opening an overlay or switching tabs ends the selection.
 	m.update(key('n', tea.ModCtrl))
 	screen(m)
-	if m.sel.active() {
-		t.Fatal("tab switch kept the selection")
-	}
+	require.That(t, !m.sel.active(), "tab switch kept the selection")
 }

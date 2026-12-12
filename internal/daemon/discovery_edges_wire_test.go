@@ -16,6 +16,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // A metadata-only stdio peer. Record even unsupported calls: an erroneous
@@ -57,9 +58,7 @@ type discoveryPages [2][][2]string
 
 func discoveryFile(t *testing.T, path, text string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(text), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(text), 0700))
 }
 func newDiscoveryConfig(t *testing.T) daemon.Config {
 	t.Helper()
@@ -72,9 +71,7 @@ func newDiscoveryConfig(t *testing.T) daemon.Config {
 func addDiscoveryHome(t *testing.T, cfg *daemon.Config, id string, p discoveryPages) string {
 	t.Helper()
 	home := filepath.Join(cfg.Cwd, id)
-	if err := os.Mkdir(home, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(home, 0700))
 	writeJSON(t, filepath.Join(home, "pages"), p)
 	cfg.BackendConfigs = append(cfg.BackendConfigs, daemon.BackendConfig{ID: id, Driver: "codex", Enabled: true, Bin: filepath.Join(cfg.Cwd, "peer"), Root: home})
 	return home
@@ -116,16 +113,12 @@ func discoveryWait(t *testing.T, w *wire, pred func(proto.SessionsListResult) bo
 }
 func releaseDiscoveryPage(t *testing.T, home string) {
 	t.Helper()
-	if e := os.Remove(filepath.Join(home, "hold")); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Remove(filepath.Join(home, "hold")))
 }
 func noDiscoveryWriter(t *testing.T, home string) {
 	t.Helper()
 	b, e := os.ReadFile(filepath.Join(home, "calls"))
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	for _, m := range strings.Fields(string(b)) {
 		switch m {
 		case "thread/start", "thread/resume", "turn/start", "turn/steer":
@@ -140,9 +133,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	tree := filepath.Join(cfg.Cwd, "linked", "project")
 	alias := filepath.Join(cfg.Cwd, "alias")
 	for _, p := range []string{repo, filepath.Dir(tree)} {
-		if e := os.MkdirAll(p, 0700); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, os.MkdirAll(p, 0700))
 	}
 	git := func(args ...string) string {
 		t.Helper()
@@ -157,12 +148,8 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	}
 	git("init", "--template=")
 	git("worktree", "add", "--orphan", "-b", "linked", tree)
-	if !strings.Contains(git("worktree", "list", "--porcelain"), "worktree "+tree+"\n") {
-		t.Fatal("worktree not registered")
-	}
-	if e := os.Symlink(repo, alias); e != nil {
-		t.Fatal(e)
-	}
+	require.That(t, strings.Contains(git("worktree", "list", "--porcelain"), "worktree "+tree+"\n"), "worktree not registered")
+	require.NoError(t, os.Symlink(repo, alias))
 	pages := discoveryPages{{}, {{"main1", repo}, {"main2", repo}, {"link", alias}, {"tree1", tree}, {"tree2", tree}, {"unknown", ""}}}
 	home := addDiscoveryHome(t, &cfg, "codex", pages)
 	discoveryFile(t, filepath.Join(home, "hold"), "")
@@ -172,18 +159,12 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	a.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Name: "linked alias", Cwd: tree}, nil)
 	var pins proto.ProjectsResult
 	a.call(proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Name: "manual alias", Cwd: repo}, Pinned: true}, &pins)
-	if len(pins.Projects) != 2 || !pins.Projects[0].Pinned || pins.Projects[0].Cwd != repo {
-		t.Fatal(pins)
-	}
+	require.That(t, len(pins.Projects) == 2 && pins.Projects[0].Pinned && pins.Projects[0].Cwd == repo, pins)
 	manifest := filepath.Join(cfg.StateDir, "projects.json")
 	before, e := os.ReadFile(manifest)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	st, e := os.Stat(manifest)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	releaseDiscoveryPage(t, home)
 	list := discoveryWait(t, a, func(l proto.SessionsListResult) bool {
 		return discoveryStatus(l, "codex").Complete && len(l.Sessions) == 6
@@ -195,9 +176,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	}
 	for _, s := range list.Sessions {
 		cwd, ok := want[s.NativeID]
-		if !ok || cwd != s.Cwd {
-			t.Fatal(s)
-		}
+		require.That(t, ok && cwd == s.Cwd, s)
 	}
 	checkPeers := func() {
 		t.Helper()
@@ -208,36 +187,24 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 			if len(dirs.Dirs) != 4 || dirs.Dirs[0] != repo || !slices.Contains(dirs.Dirs, tree) || !slices.Contains(dirs.Dirs, alias) || !slices.Contains(dirs.Dirs, "") {
 				t.Fatal(dirs)
 			}
-			if i > 0 && !slices.Equal(prev.Dirs, dirs.Dirs) {
-				t.Fatalf("different groups: %v / %v", prev, dirs)
-			}
+			require.Thatf(t, i <= 0 || slices.Equal(prev.Dirs, dirs.Dirs), "different groups: %v / %v", prev, dirs)
 			prev = dirs
 			l := discoveryList(w)
-			if !reflect.DeepEqual(ids, discoveryIDs(t, l.Sessions)) {
-				t.Fatal(l)
-			}
+			require.That(t, reflect.DeepEqual(ids, discoveryIDs(t, l.Sessions)), l)
 			for _, s := range l.Sessions {
-				if ids[s.NativeID] != s.LogicalID || want[s.NativeID] != s.Cwd {
-					t.Fatalf("regrouped: %+v", s)
-				}
+				require.Thatf(t, ids[s.NativeID] == s.LogicalID && want[s.NativeID] == s.Cwd, "regrouped: %+v", s)
 			}
 			for cwd, n := range map[string]int{repo: 2, tree: 2, alias: 1} {
 				var page proto.SessionsListResult
 				w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd}, &page)
-				if len(discoveryIDs(t, page.Sessions)) != n {
-					t.Fatal(cwd, page)
-				}
+				require.That(t, len(discoveryIDs(t, page.Sessions)) == n, cwd, page)
 				for _, s := range page.Sessions {
-					if want[s.NativeID] != cwd || ids[s.NativeID] != s.LogicalID {
-						t.Fatal(s)
-					}
+					require.That(t, want[s.NativeID] == cwd && ids[s.NativeID] == s.LogicalID, s)
 				}
 			}
 			var manual proto.ProjectsResult
 			w.call(proto.MethodProjectsList, nil, &manual)
-			if !reflect.DeepEqual(manual, pins) {
-				t.Fatalf("pins or recency changed: %v", manual)
-			}
+			require.Thatf(t, reflect.DeepEqual(manual, pins), "pins or recency changed: %v", manual)
 		}
 	}
 	checkPeers()
@@ -246,9 +213,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	h := opened.Session.Session
 	var models proto.ModelsResult
 	a.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, &models)
-	if len(models.Routes) != 1 {
-		t.Fatal(models)
-	}
+	require.That(t, len(models.Routes) == 1, models)
 	route := models.Routes[0].RouteID
 	var sel proto.SelectionResult
 	a.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h, RouteID: route, ExpectedSelectionVersion: &opened.Session.SelectionVersion}, &sel)
@@ -261,13 +226,9 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	}
 	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: ids["tree2"]}, &opened)
 	snap := b.snapshot(opened.Session.Session)
-	if len(snap.Items) != 1 || snap.Items[0].Text != "history of tree2" {
-		t.Fatalf("cold read after removal: %+v", snap.Items)
-	}
+	require.Thatf(t, len(snap.Items) == 1 && snap.Items[0].Text == "history of tree2", "cold read after removal: %+v", snap.Items)
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: ids["unknown"]}, &opened)
-	if opened.Session.Cwd != "" || !opened.Session.ReadOnly {
-		t.Fatal(opened)
-	}
+	require.That(t, opened.Session.Cwd == "" && opened.Session.ReadOnly, opened)
 	if err := a.wait(a.send(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: opened.Session.Session, RouteID: route, ExpectedSelectionVersion: &opened.Session.SelectionVersion}), nil); err == nil || err.Reason != "unlocated_cwd" {
 		t.Fatalf("unlocated selection: %v", err)
 	}
@@ -284,9 +245,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	checkPeers()
 	noDiscoveryWriter(t, home)
 	after, e := os.ReadFile(manifest)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	now, e := os.Stat(manifest)
 	if e != nil || !os.SameFile(st, now) || !st.ModTime().Equal(now.ModTime()) || !bytes.Equal(before, after) {
 		t.Fatalf("discovery rewrote the project manifest: %v", e)
@@ -304,9 +263,7 @@ func TestMultiBackendDiscoveryAuthLossWire(t *testing.T) {
 		return len(l.Sessions) == 3 && discoveryStatus(l, "healthy").Complete && discoveryStatus(l, "expires").Complete
 	})
 	ids := discoveryIDs(t, base.Sessions)
-	if ids["prior"] == "" {
-		t.Fatal(base)
-	}
+	require.That(t, ids["prior"] != "", base)
 	// While BOTH instances are scanning, only let the healthy second page reply.
 	for _, home := range []string{bad, healthy} {
 		discoveryFile(t, filepath.Join(home, "hold"), "")
@@ -327,27 +284,19 @@ func TestMultiBackendDiscoveryAuthLossWire(t *testing.T) {
 	for _, w := range []*wire{a, b} {
 		l := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return discoveryStatus(l, "expires").State == "incomplete" })
 		failed := discoveryStatus(l, "expires")
-		if failed.Complete || failed.Scanning || !discoveryStatus(l, "healthy").Complete || !reflect.DeepEqual(ids, discoveryIDs(t, l.Sessions)) {
-			t.Fatal(l)
-		}
+		require.That(t, !failed.Complete && !failed.Scanning && discoveryStatus(l, "healthy").Complete && reflect.DeepEqual(ids, discoveryIDs(t, l.Sessions)), l)
 		for _, s := range l.Sessions {
 			if s.NativeID == "healthy-new" {
 				continue
 			}
-			if s.LogicalID == "" || ids[s.NativeID] != s.LogicalID || s.Availability == "missing" {
-				t.Fatal(s)
-			}
-			if s.NativeID == "prior" && s.Source != failed.Instance {
-				t.Fatal("old row detached from scan error", s)
-			}
+			require.That(t, s.LogicalID != "" && ids[s.NativeID] == s.LogicalID && s.Availability != "missing", s)
+			require.That(t, s.NativeID != "prior" || s.Source == failed.Instance, "old row detached from scan error", s)
 		}
 	}
 	if _, e := os.Stat(filepath.Join(bad, "sent-auth-error")); e != nil {
 		t.Fatalf("missing native page-two authentication failure: %v", e)
 	}
-	if e := os.Remove(filepath.Join(bad, "denied")); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Remove(filepath.Join(bad, "denied")))
 	b.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
 	l := discoveryWait(t, b, func(l proto.SessionsListResult) bool {
 		return discoveryStatus(l, "expires").Complete && discoveryStatus(l, "healthy").Complete

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -17,9 +18,7 @@ func testHooks(t *testing.T) Hooks {
 	t.Helper()
 	return Hooks{
 		Line: func(text, color string, width int) []string {
-			if width < 1 {
-				t.Fatal("nonpositive rendering width")
-			}
+			require.That(t, width >= 1, "nonpositive rendering width")
 			return strings.Split(text, "\n")
 		},
 		Clean: func(s string) string { return s },
@@ -49,15 +48,11 @@ func TestDedicatedDispatchAndAliases(t *testing.T) {
 			item := view.Item{ToolName: tt.name, Arguments: json.RawMessage(tt.args), Details: json.RawMessage(tt.details), Text: tt.text, HasResult: true}
 			rows := Render(item, config.Theme{}, 0, testHooks(t))
 			text := strings.Join(rows, "\n")
-			if !strings.Contains(text, tt.want) {
-				t.Fatalf("missing %q in %s", tt.want, text)
-			}
+			require.Thatf(t, strings.Contains(text, tt.want), "missing %q in %s", tt.want, text)
 			if !reflect.DeepEqual(rows, Render(item, config.Theme{}, 0, testHooks(t))) || string(item.Arguments) != tt.args || string(item.Details) != tt.details {
 				t.Fatal("rendering mutated input or retained per-call state")
 			}
-			if tt.name == "future_tool" && !strings.Contains(text, "retained") {
-				t.Fatal("unknown detail lost")
-			}
+			require.That(t, tt.name != "future_tool" || strings.Contains(text, "retained"), "unknown detail lost")
 		})
 	}
 }

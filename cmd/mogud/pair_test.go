@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestListenAddresses(t *testing.T) {
@@ -34,9 +35,7 @@ func TestListenAddresses(t *testing.T) {
 		}
 	}
 	got, err := parseListen(" 192.168.31.141:8888 , 10.147.83.2:8888,192.168.31.141:8888,", "127.0.0.1:8765")
-	if err != nil || strings.Join(got, "|") != "192.168.31.141:8888|10.147.83.2:8888|127.0.0.1:8765" {
-		t.Fatalf("parsed %q %v", got, err)
-	}
+	require.Thatf(t, err == nil && strings.Join(got, "|") == "192.168.31.141:8888|10.147.83.2:8888|127.0.0.1:8765", "parsed %q %v", got, err)
 	for _, bad := range []string{"", " , ", "127.0.0.1:1,0.0.0.0:2", "127.0.0.1:1,8.8.8.8:2", "127.0.0.1:1,devbox:2",
 		"127.0.0.1:1,127.0.0.1:2,127.0.0.1:3,127.0.0.1:4,127.0.0.1:5,127.0.0.1:6,127.0.0.1:7,127.0.0.1:8,127.0.0.1:9"} {
 		if _, err := parseListen(bad); err == nil {
@@ -48,9 +47,7 @@ func TestListenAddresses(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, filepath.Join(home, "state"))
 	t.Setenv(proto.EnvToken, "")
 	err = run(t.Context(), []string{"--listen", "0.0.0.0:0"}, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "loopback") {
-		t.Fatalf("non-loopback listen: %v", err)
-	}
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), "loopback"), "non-loopback listen: %v", err)
 	if _, err = os.Stat(filepath.Join(home, "state", proto.EndpointFile)); !os.IsNotExist(err) {
 		t.Fatal("refused daemon published a discovery record")
 	}
@@ -61,9 +58,7 @@ func TestPrivateSocketFile(t *testing.T) {
 	os.Chmod(dir, 0700)
 	path := filepath.Join(dir, proto.LocalSocketFile)
 	// A regular file (or anything not a socket) is never removed.
-	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("keep"), 0600))
 	if _, _, err := listenPrivateSocket(dir); err == nil {
 		t.Fatal("replaced a regular file")
 	}
@@ -73,15 +68,11 @@ func TestPrivateSocketFile(t *testing.T) {
 	os.Remove(path)
 	// A stale socket of a crashed daemon (the caller holds the lock) is replaced.
 	stale, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	stale.(*net.UnixListener).SetUnlinkOnClose(false)
 	stale.Close()
 	l, got, err := listenPrivateSocket(dir)
-	if err != nil || got != path {
-		t.Fatal(got, err)
-	}
+	require.That(t, err == nil && got == path, got, err)
 	st, err := os.Lstat(path)
 	if err != nil || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm() != 0600 {
 		t.Fatalf("socket mode %v %v", st.Mode(), err)
@@ -109,9 +100,7 @@ func socketClient(socket string) *http.Client {
 // credential. The private token is never printed or usable over TCP.
 func TestPairCommandsEndToEnd(t *testing.T) {
 	home, err := os.MkdirTemp("", "mogud-pair")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer os.RemoveAll(home)
 	state := filepath.Join(home, "state")
 	t.Setenv("HOME", home)
@@ -131,14 +120,10 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 		if e, err = endpoint.Read(state); err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
+		require.That(t, !time.Now().After(deadline), err)
 		time.Sleep(5 * time.Millisecond)
 	}
-	if e.Socket != filepath.Join(state, proto.LocalSocketFile) {
-		t.Fatalf("socket %q", e.Socket)
-	}
+	require.Thatf(t, e.Socket == filepath.Join(state, proto.LocalSocketFile), "socket %q", e.Socket)
 	if st, err := os.Lstat(e.Socket); err != nil || st.Mode().Perm() != 0600 {
 		t.Fatal("socket not owner-only")
 	}
@@ -152,9 +137,7 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 		t.Fatal("private token accepted over TCP")
 	}
 	c, _, err := websocket.Dial(t.Context(), "ws://localhost/ws", &websocket.DialOptions{HTTPClient: socketClient(e.Socket), HTTPHeader: http.Header{"Authorization": {"Bearer " + e.Token}}})
-	if err != nil {
-		t.Fatal("private socket:", err)
-	}
+	require.That(t, err == nil, "private socket:", err)
 	c.CloseNow()
 	if out, err := pair("status"); err != nil || !strings.Contains(out, "State: idle") {
 		t.Fatal(out, err)
@@ -164,22 +147,16 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 	}
 	out, err := pair("open")
 	m := regexp.MustCompile(`Invite code: (\S+)`).FindStringSubmatch(out)
-	if err != nil || m == nil {
-		t.Fatal(out, err)
-	}
+	require.That(t, err == nil && m != nil, out, err)
 	// The device side.
 	dev, _, err := websocket.Dial(t.Context(), strings.TrimSuffix(e.URL, proto.WSPath)+proto.PairPath, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer dev.CloseNow()
 	read := func() proto.PairReply {
 		t.Helper()
 		_, b, err := dev.Read(t.Context())
 		var r proto.PairReply
-		if err != nil || json.Unmarshal(b, &r) != nil {
-			t.Fatal(err)
-		}
+		require.That(t, err == nil && json.Unmarshal(b, &r) == nil, err)
 		return r
 	}
 	b, _ := json.Marshal(proto.PairRequest{Invite: m[1], Label: "laptop\x1b[2J\u202e"})
@@ -187,9 +164,7 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := read()
-	if pending.State != proto.PairPending || len(pending.Check) != 6 {
-		t.Fatalf("%+v", pending)
-	}
+	require.Thatf(t, pending.State == proto.PairPending && len(pending.Check) == 6, "%+v", pending)
 	out, err = pair("status")
 	if err != nil || !strings.Contains(out, "Check code: "+pending.Check) || !strings.Contains(out, "laptop") || strings.ContainsAny(out, "\x1b\u202e") {
 		t.Fatalf("status %q %v", out, err)
@@ -205,13 +180,9 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	approved := read()
-	if approved.State != proto.PairApproved || !strings.HasPrefix(approved.Credential, proto.DeviceCredentialPrefix) {
-		t.Fatalf("%+v", approved)
-	}
+	require.Thatf(t, approved.State == proto.PairApproved && strings.HasPrefix(approved.Credential, proto.DeviceCredentialPrefix), "%+v", approved)
 	out, err = pair("list")
-	if err != nil || !strings.Contains(out, approved.DeviceID) {
-		t.Fatal(out, err)
-	}
+	require.That(t, err == nil && strings.Contains(out, approved.DeviceID), out, err)
 	if out, err = pair("revoke", approved.DeviceID); err != nil {
 		t.Fatal(out, err)
 	}
@@ -219,9 +190,7 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 		t.Fatal(out)
 	}
 	all := daemonOut.String()
-	if strings.Contains(all, e.Token) || strings.Contains(all, approved.Credential) {
-		t.Fatal("daemon printed a credential")
-	}
+	require.That(t, !strings.Contains(all, e.Token) && !strings.Contains(all, approved.Credential), "daemon printed a credential")
 	// Without a running daemon the commands say so.
 	if err = run(t.Context(), []string{"pair", "status", "--state-dir", t.TempDir()}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "private socket") {
 		t.Fatalf("no daemon: %v", err)

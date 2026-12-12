@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 const fixture = `{"five_hour":{"utilization":80},"seven_day":{"utilization":5,"utilization_precise":4.9,"resets_at":"%s"},"seven_day_opus":null,"seven_day_sonnet":null,"seven_day_cowork":null,"usage_scopes":null,"limits":[{"kind":"session","percent":19},{"kind":"weekly_all","percent":20},{"kind":"weekly_scoped","percent":10,"percent_precise":9.2,"scope":{"model":{"id":null,"display_name":"Fable"}},"resets_at":"%s"}]}`
@@ -29,9 +31,7 @@ func clientFixture(t *testing.T) *Client {
 }
 func auth(t *testing.T, c *Client, r string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(c.agentDir, "auth.json"), []byte(`{"anthropic":`+r+`}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(c.agentDir, "auth.json"), []byte(`{"anthropic":`+r+`}`), 0600))
 }
 func response(code int, body string) *http.Response {
 	return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
@@ -40,9 +40,7 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 	c := clientFixture(t)
 	auth(t, c, `{"type":"oauth","access":"local-fixture"}`)
 	t.Setenv("HTTPS_PROXY", "http://bad.example:1234")
-	if c.http.Transport.(*http.Transport).Proxy != nil {
-		t.Fatal("proxy enabled")
-	}
+	require.That(t, c.http.Transport.(*http.Transport).Proxy == nil, "proxy enabled")
 	reset := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
 	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != usageURL || r.URL.Host != "api.anthropic.com" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer local-fixture" || r.Header.Get("anthropic-beta") != "oauth-2025-04-20" || r.Header.Get("Accept") != "application/json" {
@@ -60,9 +58,7 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 	calls := 0
 	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if r.URL.String() != usageURL {
-			t.Fatal("redirect received credential")
-		}
+		require.That(t, r.URL.String() == usageURL, "redirect received credential")
 		resp := response(302, "")
 		resp.Header.Set("Location", "https://elsewhere.invalid/")
 		return resp, nil
@@ -86,9 +82,7 @@ func TestUnavailableAndExpiredCredentials(t *testing.T) {
 			auth(t, c, tc.record)
 		}
 		s, _ := c.Fetch()
-		if s.LoggedIn != tc.in || s.Weekly.RemainingPercent != nil || c.LoadCached().LoggedIn != tc.in {
-			t.Fatal(s)
-		}
+		require.That(t, s.LoggedIn == tc.in && s.Weekly.RemainingPercent == nil && c.LoadCached().LoggedIn == tc.in, s)
 	}
 }
 func TestWeeklyFallbackAndInvalidValues(t *testing.T) {
@@ -103,9 +97,7 @@ func TestWeeklyFallbackAndInvalidValues(t *testing.T) {
 	}
 	for _, v := range []string{`null`, `"NaN"`, `1e999`} {
 		s, e = decode([]byte(`{"seven_day":{"utilization":`+v+`}}`), time.Now())
-		if e != nil || s.Weekly.RemainingPercent != nil {
-			t.Fatal(s, e)
-		}
+		require.That(t, e == nil && s.Weekly.RemainingPercent == nil, s, e)
 	}
 }
 func TestAuthorizationFailureAndCancellation(t *testing.T) {
@@ -125,7 +117,5 @@ func TestAuthorizationFailureAndCancellation(t *testing.T) {
 	go func() { _, e := c.Fetch(); done <- e }()
 	<-started
 	c.Close()
-	if <-done == nil {
-		t.Fatal("close did not cancel request")
-	}
+	require.That(t, <-done != nil, "close did not cancel request")
 }

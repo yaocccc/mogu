@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/toolviews/cards"
 )
 
 // Fastmode is the optional codex-fast extension's mode, shown like pi-goui's
@@ -18,33 +19,12 @@ import (
 // codexFastLevels is pi-goui's hostui.CodexFastLevels.
 var codexFastLevels = []string{"normal", "fast", "ultrafast"}
 
-// codexMultiplier is presentation only (pi-goui cards.CodexMultiplier).
-func codexMultiplier(mode string) string {
-	switch mode {
-	case "normal":
-		return "x1"
-	case "fast":
-		return "x2.5"
-	case "ultrafast":
-		return "x8"
-	}
-	return ""
-}
-
-// codexModeLabel is pi-goui's cards.CodexModeLabel.
-func codexModeLabel(mode string) string {
-	if x := codexMultiplier(mode); x != "" {
-		return mode + " " + x
-	}
-	return "normal x1"
-}
-
 // fastSuffix is the footer's multiplier; normal has none.
 func fastSuffix(mode string) string {
 	if mode == "normal" {
 		return ""
 	}
-	return codexMultiplier(mode)
+	return cards.CodexMultiplier(mode)
 }
 
 type fastState struct {
@@ -111,7 +91,7 @@ func (m *Model) fastRow(t *tab) (fastState, bool) {
 		return fastState{}, false
 	}
 	for _, l := range levels {
-		if codexMultiplier(l) == "" {
+		if cards.CodexMultiplier(l) == "" {
 			return fastState{}, false
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 type observedPiProof struct {
@@ -41,9 +42,7 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			file := filepath.Join(agent, "sessions", "project", "seed.jsonl")
 			must := func(err error) {
 				t.Helper()
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 			}
 			must(os.MkdirAll(filepath.Dir(file), 0700))
 			must(os.WriteFile(file, []byte(fmt.Sprintf(`{"type":"session","version":3,"id":"pi","cwd":%q}
@@ -54,9 +53,7 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			defer cancel()
 			p, err := d.Discover(ctx, "")
 			must(err)
-			if len(p.Entries) != 1 {
-				t.Fatal(p)
-			}
+			require.That(t, len(p.Entries) == 1, p)
 			idx, err := catalog.Open("")
 			must(err)
 			defer idx.Close()
@@ -108,9 +105,7 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			h.ops.Wait()
 			op, err := idx.Operation(t.Context(), "op")
 			must(err)
-			if op.State != "accepted" || op.Reason != "terminal_unknown" {
-				t.Fatal(op)
-			}
+			require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 			w, err := rpc.AcquireSession(agent, file)
 			must(err)
 			must(w.Close())

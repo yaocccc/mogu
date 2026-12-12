@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestDirectEventQueueAppliesBackpressure(t *testing.T) {
@@ -51,9 +53,7 @@ func TestDirectEventQueueAppliesBackpressure(t *testing.T) {
 			}
 			for i := 0; i < 5; {
 				batch, ok := readEventBatch(t, c)
-				if !ok {
-					t.Fatal("queue disconnected a slow consumer")
-				}
+				require.That(t, ok, "queue disconnected a slow consumer")
 				i += len(batch)
 				for range batch {
 					select {
@@ -99,13 +99,9 @@ func largeNativeClient(t *testing.T) *Client {
 	t.Helper()
 	t.Setenv("MOGU_LARGE_NATIVE_BURST", "1")
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	c, err := Start(Config{NoSession: true, Bin: exe, Args: []string{"-test.run=^TestLargeNativeBurstProcess$", "--"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
@@ -125,20 +121,14 @@ func TestDirectLargeNativeBurstSurvivesSlowConsumer(t *testing.T) {
 			for _, kind := range []string{"tool_execution_end", "message_start", "message_end"} {
 				select {
 				case e := <-c.Events():
-					if e.Err != nil {
-						t.Fatal(e.Err)
-					}
+					require.That(t, e.Err == nil, e.Err)
 					var envelope struct{ Type string }
-					if json.Unmarshal(e.Data, &envelope) != nil || envelope.Type != kind || len(e.Data) < mib<<20 {
-						t.Fatalf("lost/reordered large native %s", kind)
-					}
+					require.Thatf(t, json.Unmarshal(e.Data, &envelope) == nil && envelope.Type == kind && len(e.Data) >= mib<<20, "lost/reordered large native %s", kind)
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
 			}
-			if err := <-reply; err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, <-reply)
 			if err := c.Err(); err != nil {
 				t.Fatalf("slow consumer ended transport: %v", err)
 			}
@@ -153,17 +143,11 @@ func TestDirectBackpressureDoesNotBlockClose(t *testing.T) {
 	go func() { _, err := c.Call(ctx, map[string]any{"type": "burst", "MiB": 20}); reply <- err }()
 	time.Sleep(100 * time.Millisecond)
 	start := time.Now()
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if time.Since(start) > 4*time.Second {
-		t.Fatal("stalled event consumer prevented shutdown")
-	}
+	require.NoError(t, c.Close())
+	require.That(t, time.Since(start) <= 4*time.Second, "stalled event consumer prevented shutdown")
 	select {
 	case err := <-reply:
-		if err == nil {
-			t.Fatal("unfinished burst reported success")
-		}
+		require.That(t, err != nil, "unfinished burst reported success")
 	case <-ctx.Done():
 		t.Fatal("Call did not end after Close")
 	}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -19,20 +20,14 @@ func TestReadDetailContentHierarchy(t *testing.T) {
 		var actualSource string
 		hooks.CodeRows = func(code, path, language string, start, w int, theme config.Theme) []string {
 			actualSource = code
-			if path != "目录/文件.go" || start != 7 || w != width {
-				t.Fatalf("wrong code coordinates: %q %d %d", path, start, w)
-			}
+			require.Thatf(t, path == "目录/文件.go" && start == 7 && w == width, "wrong code coordinates: %q %d %d", path, start, w)
 			return []string{code}
 		}
 		text := strings.Join(Render(item, config.Theme{}, width, hooks), "\n")
 		for _, want := range []string{"File · 目录/文件.go · from line 7", "Content", "Lines 7–9", "Read notice", "Use offset=10", "future: KEEP"} {
-			if !strings.Contains(text, want) {
-				t.Fatalf("missing %q: %s", want, text)
-			}
+			require.Thatf(t, strings.Contains(text, want), "missing %q: %s", want, text)
 		}
-		if actualSource != source || strings.Count(text, "第一行") != 1 {
-			t.Fatalf("source altered or duplicated: %s", text)
-		}
+		require.Thatf(t, actualSource == source && strings.Count(text, "第一行") == 1, "source altered or duplicated: %s", text)
 	}
 }
 
@@ -44,9 +39,7 @@ func TestReadDetailImageMatchesTranscript(t *testing.T) {
 			return nil
 		}
 		text := strings.Join(Render(view.Item{ToolName: "read", Text: source, HasResult: true, Details: json.RawMessage(`{"future":"KEEP"}`)}, config.Theme{}, 30, hooks), "\n")
-		if !strings.Contains(text, "Image attachment") || !strings.Contains(text, source) || !strings.Contains(text, "future: KEEP") {
-			t.Fatal(text)
-		}
+		require.That(t, strings.Contains(text, "Image attachment") && strings.Contains(text, source) && strings.Contains(text, "future: KEEP"), text)
 	}
 }
 

@@ -9,34 +9,25 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	ctx := t.Context()
 	idx, err := catalog.Open("")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer idx.Close()
 	f := drivertest.New(drivertest.Config{Kind: "codex"})
 	cwd := t.TempDir()
 	key := f.Seed("thread", cwd, "", nil)
 	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: f, Health: driver.Ready})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	l, _, err := idx.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: cwd})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	l, err = idx.SelectRoute(ctx, l.ID, "route", "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte("once"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, p := range [][3]string{{"registered", "send_attempting", ""}, {"send_attempting", "accepted", "turn"}} {
 		if _, err = idx.AdvanceOperation(ctx, "sent", p[0], p[1], p[2], ""); err != nil {
 			t.Fatal(err)
@@ -70,14 +61,10 @@ func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	first()
 	second := posted() // proof for the new generation; not yet committed
 	op, err := idx.Operation(ctx, "sent")
-	if err != nil || op.State != "accepted" || op.Reason != "terminal_unknown" {
-		t.Fatal(op, err)
-	}
+	require.That(t, err == nil && op.State == "accepted" && op.Reason == "terminal_unknown", op, err)
 	h.retired = true
 	second()
 	proof, err := f.AcquireIdle(ctx, key)
-	if err != nil {
-		t.Fatal("probe leaked", err)
-	}
+	require.That(t, err == nil, "probe leaked", err)
 	proof.Close()
 }

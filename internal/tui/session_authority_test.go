@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -41,9 +42,7 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 	for range 2 {
 		var p proto.ModelsPreviewParams
 		expect(t, d, proto.MethodModelsPreview, &p)
-		if p.Cwd != x.cwd {
-			t.Fatal(p)
-		}
+		require.That(t, p.Cwd == x.cwd, p)
 	}
 	noRequest(t, d)
 	x.snapshot.Meta.Busy, x.snapshot.Meta.SwitchState = true, "transferring"
@@ -64,21 +63,15 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 	x.editor.SetValue("steer text")
 	drain(t, m, m.send(false))
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	if p.Intent != "steer" || p.RouteID != "A" {
-		t.Fatal(p)
-	}
+	require.That(t, p.Intent == "steer" && p.RouteID == "A", p)
 
 	// Missing capabilities cannot authorize an attachment, or pick a route for a new session.
 	x.images = []view.Image{{Data: "AQID", MimeType: "image/png"}}
 	x.editor.SetValue("[image1]")
-	if m.send(false) != nil || x.editor.Value() != "[image1]" {
-		t.Fatal("image sent without capabilities")
-	}
+	require.That(t, m.send(false) == nil && x.editor.Value() == "[image1]", "image sent without capabilities")
 	drain(t, m, m.newDraft())
 	m.cur.editor.SetValue("new session")
-	if m.send(false) != nil || m.cur.editor.Value() != "new session" {
-		t.Fatal("created without directory")
-	}
+	require.That(t, m.send(false) == nil && m.cur.editor.Value() == "new session", "created without directory")
 	noRequest(t, d)
 }
 
@@ -119,9 +112,7 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 					var got proto.SessionsListParams
 					_ = json.Unmarshal(f.Params, &got)
 					if got.Limit == scope.Limit {
-						if !reflect.DeepEqual(got, scope) || got.Cursor != "" {
-							t.Fatal(scope, got)
-						}
+						require.That(t, reflect.DeepEqual(got, scope) && got.Cursor == "", scope, got)
 						seen = true
 					}
 				}
@@ -166,9 +157,7 @@ func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	m.openedLive = true
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return proto.SessionsListResult{}, nil })
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "now-live", LogicalID: row.LogicalID, Cwd: row.Cwd}}}))
-	if m.hidden[row.LogicalID] || !visible() {
-		t.Fatal("live visibility lost")
-	}
+	require.That(t, !m.hidden[row.LogicalID] && visible(), "live visibility lost")
 }
 
 func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
@@ -179,9 +168,7 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	var old proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &old)
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 1}))
-	if x.operations[old.OperationID].State != "queued" {
-		t.Fatal("transcript-only patch dropped receipt")
-	}
+	require.That(t, x.operations[old.OperationID].State == "queued", "transcript-only patch dropped receipt")
 	x.editor.SetValue("new input")
 	d.on(proto.MethodOperationsGet, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeNotFound, Message: "missing"}
@@ -197,9 +184,7 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	drain(t, m, m.send(false))
 	var next proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &next)
-	if next.OperationID == old.OperationID || next.Text != "new input" || next.Session != "h" {
-		t.Fatal(next)
-	}
+	require.That(t, next.OperationID != old.OperationID && next.Text == "new input" && next.Session == "h", next)
 	// The terminal event may follow the meta and the unsuccessful lookup.
 	failed := proto.OperationStatus{LogicalID: "L", OperationID: old.OperationID, State: "failed", Reason: "writer_unavailable"}
 	for range 2 {
@@ -227,9 +212,7 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 2, Meta: &meta}))
 	x.editor.SetValue("second")
 	next := m.send(false)
-	if next == nil || !x.sending || x.sendingOp == first.OperationID {
-		t.Fatal("ended run still owns composer")
-	}
+	require.That(t, next != nil && x.sending && x.sendingOp != first.OperationID, "ended run still owns composer")
 	select {
 	case old := <-m.conn.Events():
 		drain(t, m, m.receive(old))
@@ -242,9 +225,7 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	drain(t, m, next)
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	if p.Text != "second" || p.OperationID == first.OperationID {
-		t.Fatal(p)
-	}
+	require.That(t, p.Text == "second" && p.OperationID != first.OperationID, p)
 	noRequest(t, d)
 }
 

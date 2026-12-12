@@ -102,10 +102,14 @@ func forkMessageKey(m message) string {
 // active branch. A descendant leaf is normal while a later turn is streaming;
 // an ancestor/sibling navigation which removes the boundary cannot match.
 func (c ForkCheckpoint) Matches(p ForkPreview) bool {
-	if p.NextUserID == "" || !p.ReplyCompleted || c.leaf == "" || (!p.branchIDs[c.leaf] && !c.pathIDs[p.snapshotLeaf]) {
-		return false
-	}
-	if len(c.records) < len(p.history) {
+	return c.matchesPrefix(p, func(i int, actual record) bool {
+		expected := p.history[i]
+		return actual.summary == expected.summary && sameForkMessage(actual.msg, expected.msg)
+	})
+}
+
+func (c ForkCheckpoint) matchesPrefix(p ForkPreview, same func(int, record) bool) bool {
+	if p.NextUserID == "" || !p.ReplyCompleted || c.leaf == "" || (!p.branchIDs[c.leaf] && !c.pathIDs[p.snapshotLeaf]) || len(c.records) < len(p.history) {
 		return false
 	}
 	// Verify native ancestry up to the cached leaf as well as message content.
@@ -120,7 +124,7 @@ func (c ForkCheckpoint) Matches(p ForkPreview) bool {
 	}
 	for i, expected := range p.history {
 		actual := c.records[i]
-		if actual.msg.partial || actual.id == c.active || actual.summary != expected.summary || !sameForkMessage(actual.msg, expected.msg) {
+		if actual.msg.partial || actual.id == c.active || !same(i, actual) {
 			return false
 		}
 		// A persisted record may have a live alias, but its native entry must
@@ -138,27 +142,10 @@ func (c ForkCheckpoint) Matches(p ForkPreview) bool {
 // hashing message bodies. A false result requires async Matches revalidation;
 // enriched tool details can change a key without changing forkable history.
 func (c ForkCheckpoint) SamePrefix(verified ForkCheckpoint, p ForkPreview) bool {
-	if p.NextUserID == "" || !p.ReplyCompleted || c.leaf == "" || (!p.branchIDs[c.leaf] && !c.pathIDs[p.snapshotLeaf]) || len(c.records) < len(p.history) || len(verified.records) < len(p.history) {
-		return false
-	}
-	for _, id := range p.prefixIDs {
-		if !c.pathIDs[id] {
-			return false
-		}
-		if id == c.leaf {
-			break
-		}
-	}
-	for i, expected := range p.history {
-		actual, prior := c.records[i], verified.records[i]
-		if actual.msg.partial || actual.id == c.active || actual.summary != prior.summary || actual.key != prior.key || !actual.msg.sameStreamVersion(prior.msg) || (actual.summary == "" && actual.key == "") {
-			return false
-		}
-		if i < c.persisted && !c.pathIDs[expected.id] {
-			return false
-		}
-	}
-	return true
+	return len(verified.records) >= len(p.history) && c.matchesPrefix(p, func(i int, actual record) bool {
+		prior := verified.records[i]
+		return actual.summary == prior.summary && actual.key == prior.key && actual.msg.sameStreamVersion(prior.msg) && (actual.summary != "" || actual.key != "")
+	})
 }
 
 func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error) {

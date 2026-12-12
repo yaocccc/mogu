@@ -5,6 +5,7 @@ package detail_test
 import (
 	"encoding/json"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
@@ -37,42 +38,30 @@ func TestWorkerTaskSummaryRowsAreIsolatedAndCompact(t *testing.T) {
 				return render.ToolResultRows(item, theme, width, toolviews.New())
 			})
 			for _, row := range rows {
-				if ansi.StringWidth(row) > width {
-					t.Fatalf("row exceeded %d: %q", width, row)
-				}
+				require.Thatf(t, ansi.StringWidth(row) <= width, "row exceeded %d: %q", width, row)
 			}
 			if width < 60 {
 				continue
 			}
 			plain := ansi.Strip(strings.Join(rows, "\n"))
 			for _, want := range []string{"Brief details", "GOAL_END", "SUMMARY_END", "passed", "RISK_END", "deep"} {
-				if !strings.Contains(plain, want) {
-					t.Fatalf("missing %q: %s", want, plain)
-				}
+				require.Thatf(t, strings.Contains(plain, want), "missing %q: %s", want, plain)
 			}
 			for _, hidden := range []string{"SECRET", "PRIVATE", "OTHER_TASK", "Activity", "transcript"} {
-				if strings.Contains(plain, hidden) {
-					t.Fatalf("leaked %q", hidden)
-				}
+				require.Thatf(t, !strings.Contains(plain, hidden), "leaked %q", hidden)
 			}
 		}
-		if string(item.Details) != details || item.Text != "SECRET_TEXT" {
-			t.Fatal("summary mutated saved item")
-		}
+		require.That(t, string(item.Details) == details && item.Text == "SECRET_TEXT", "summary mutated saved item")
 	}
 }
 
 func TestWorkerTaskResultStableIdentityAndLegacy(t *testing.T) {
 	item := view.Item{ID: "parent", Role: "tool", ToolName: "worker", Running: true, Details: json.RawMessage(`{"kind":"worker-ui","batchId":"b","tasks":[{"index":7,"objective":"chosen","unknown":{"long":"KEEP_ME"},"status":"failed","result":{"error":"TASK_ERROR"}},{"index":8,"objective":"secret"}],"controlErrors":[{"message":"OTHER_TASK"}]}`)}
 	selected, title, ok := detail.WorkerTaskResult(item, "index:b:7")
-	if !ok || title != "chosen" {
-		t.Fatal("native task not found")
-	}
+	require.That(t, ok && title == "chosen", "native task not found")
 	for _, width := range []int{1, 2, 20, 40, 60} {
 		for _, row := range render.ToolResultRows(selected, testTheme(), width, toolviews.New()) {
-			if ansi.StringWidth(row) > width {
-				t.Fatalf("task width %d: %q", width, row)
-			}
+			require.Thatf(t, ansi.StringWidth(row) <= width, "task width %d: %q", width, row)
 		}
 	}
 	text := ansi.Strip(strings.Join(render.ToolResultRows(selected, testTheme(), 80, toolviews.New()), "\n"))
@@ -87,9 +76,7 @@ func TestWorkerTaskResultStableIdentityAndLegacy(t *testing.T) {
 	item.Arguments = json.RawMessage(`{"tasks":[{"objective":"legacy A","title":"Chosen"},{"objective":"legacy B"}]}`)
 	item.Text = `{"tasks":[{"taskId":"stable-a","status":"completed"},{"taskId":"stable-b","status":"completed"}],"result":{"results":[{"summary":["A_RESULT"]},{"summary":["B_SECRET"]}]}}`
 	selected, title, ok = detail.WorkerTaskResult(item, "id:stable-a")
-	if !ok || title != "Chosen" {
-		t.Fatal("legacy identity not resolved")
-	}
+	require.That(t, ok && title == "Chosen", "legacy identity not resolved")
 	text = ansi.Strip(strings.Join(render.ToolResultRows(selected, testTheme(), 80, toolviews.New()), "\n"))
 	if !strings.Contains(text, "A_RESULT") || !strings.Contains(text, "legacy A") || strings.Contains(text, "B_SECRET") || strings.Contains(text, "legacy B") {
 		t.Fatalf("legacy isolation failed: %s", text)
@@ -100,24 +87,14 @@ func TestInspectorWorkerTaskSectionsAndUnknownFields(t *testing.T) {
 	item := view.Item{ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","snapshotAt":12000,"futureBatch":"BATCH_EXTRA","tasks":[{"title":"Inspect source","objective":"Read the complete source and verify the output","mode":"scout","status":"completed","startedAt":1000,"finishedAt":11000,"usage":{"input":168234,"output":4321,"turns":2},"activities":[{"label":"read","detail":"all activity data","status":"completed","futureActivity":"ACTIVITY_EXTRA"}],"result":{"summary":["Worker finished"],"validation":[{"command":"go test","result":"passed","details":"ALL_CHECKS"}],"execution":{"actual_model_id":"model-a"},"futureResult":"RESULT_EXTRA"},"futureTask":"TASK_EXTRA"}]}`)}
 	text := inspectorText(item, 100)
 	for _, want := range []string{"Tasks · 1", "Task 1 · completed", "Title", "Inspect source", "Objective", "Read the complete source", "Duration · 10s", "Usage", "input: 168234", "Activity", "all activity data", "Result", "Worker finished", "ALL_CHECKS", "ACTIVITY_EXTRA", "RESULT_EXTRA", "TASK_EXTRA", "BATCH_EXTRA", "model-a"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q:\n%s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
 	}
-	if strings.Contains(text, `"tasks"`) || strings.Contains(text, `"usage"`) {
-		t.Fatal("raw snapshot instead of sections")
-	}
-	if strings.Count(text, "Worker finished") != 1 {
-		t.Fatal("duplicated task result")
-	}
+	require.That(t, !strings.Contains(text, `"tasks"`) && !strings.Contains(text, `"usage"`), "raw snapshot instead of sections")
+	require.That(t, strings.Count(text, "Worker finished") == 1, "duplicated task result")
 	item.Text = string(item.Details)
-	if inspectorText(item, 100) != text {
-		t.Fatal("duplicated identical JSON text/details")
-	}
+	require.That(t, inspectorText(item, 100) == text, "duplicated identical JSON text/details")
 	var snapshot map[string]any
-	if err := json.Unmarshal(item.Details, &snapshot); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(item.Details, &snapshot))
 	task := snapshot["tasks"].([]any)[0].(map[string]any)
 	payload := map[string]any{"result": map[string]any{"results": []any{task["result"]}}, "future": "PAYLOAD_EXTRA"}
 	snapshot["payload"] = payload
@@ -176,25 +153,17 @@ func TestInspectorAdditionalToolsIntegration(t *testing.T) {
 				rows := render.ToolResultRows(item, testTheme(), width, toolviews.New())
 				var joined strings.Builder
 				for _, row := range rows {
-					if ansi.StringWidth(row) > width {
-						t.Fatalf("width %d overflow: %q", width, row)
-					}
+					require.Thatf(t, ansi.StringWidth(row) <= width, "width %d overflow: %q", width, row)
 					joined.WriteString(ansi.Strip(row))
 				}
 				for _, want := range []string{strings.Repeat("LONG_CONTENT_", 40) + "PAYLOAD_END", "UNKNOWN_END", "900719925474099312345"} {
-					if !strings.Contains(joined.String(), want) {
-						t.Fatalf("width %d lost content %q", width, want)
-					}
+					require.Thatf(t, strings.Contains(joined.String(), want), "width %d lost content %q", width, want)
 				}
 				again := render.ToolResultRows(item, testTheme(), width, toolviews.New())
-				if strings.Join(rows, "\n") != strings.Join(again, "\n") {
-					t.Fatal("rendering retained mutable state")
-				}
+				require.That(t, strings.Join(rows, "\n") == strings.Join(again, "\n"), "rendering retained mutable state")
 			}
 			after, _ := json.Marshal(item)
-			if string(before) != string(after) {
-				t.Fatal("rendering mutated original item")
-			}
+			require.That(t, string(before) == string(after), "rendering mutated original item")
 			item.Error = true
 			item.Running = true
 			if got := inspectorText(item, 60); !strings.HasPrefix(got, "Tool failed\n") || !strings.Contains(got, "UNKNOWN_END") {
@@ -218,16 +187,10 @@ func TestInspectorSemanticSections(t *testing.T) {
 			item := visualItem(tt.name, tt.args, tt.details, tt.output)
 			text := inspectorText(item, 100)
 			for _, want := range tt.want {
-				if !strings.Contains(text, want) {
-					t.Fatalf("missing %q:\n%s", want, text)
-				}
+				require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
 			}
-			if tt.name == "read" && strings.Count(text, "package main") != 1 {
-				t.Fatal("repeated read payload")
-			}
-			if tt.name == "edit" && strings.Count(text, "+1 new") != 1 {
-				t.Fatal("repeated diff payload")
-			}
+			require.That(t, tt.name != "read" || strings.Count(text, "package main") == 1, "repeated read payload")
+			require.That(t, tt.name != "edit" || strings.Count(text, "+1 new") == 1, "repeated diff payload")
 		})
 	}
 }
@@ -242,18 +205,14 @@ func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {
 			rows := render.ToolResultRows(item, testTheme(), width, toolviews.New())
 			var joined strings.Builder
 			for _, row := range rows {
-				if ansi.StringWidth(row) > width {
-					t.Fatalf("%s overflow %d: %q", item.ToolName, width, row)
-				}
+				require.Thatf(t, ansi.StringWidth(row) <= width, "%s overflow %d: %q", item.ToolName, width, row)
 				line := ansi.Strip(row)
 				if at := strings.Index(line, "│ "); at >= 0 {
 					line = line[at+len("│ "):]
 				}
 				joined.WriteString(line)
 			}
-			if !strings.Contains(joined.String(), "END_MARKER") {
-				t.Fatalf("truncated %s at width %d", item.ToolName, width)
-			}
+			require.Thatf(t, strings.Contains(joined.String(), "END_MARKER"), "truncated %s at width %d", item.ToolName, width)
 		}
 	}
 }

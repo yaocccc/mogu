@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -63,9 +64,7 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 		return proto.SessionHistoryPage{Revision: p.Revision, ItemBase: 0, Items: []view.Item{{ID: "old", Role: "user", Text: strings.Repeat("older text\n", 80)}}}, nil
 	})
 	_ = screen(m)
-	if tb.doc.LineCount() >= m.lay.bodyHeight {
-		t.Fatal("fixture must start shorter than a screen")
-	}
+	require.That(t, tb.doc.LineCount() < m.lay.bodyHeight, "fixture must start shorter than a screen")
 	row := func() int {
 		for _, b := range tb.doc.Blocks {
 			if b.ID == item.ID {
@@ -78,9 +77,7 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 	before := row()
 	m.update(key(tea.KeyPgUp))
 	cmd := m.pollDeferred(time.Now().Add(deferredQuiet))
-	if cmd == nil {
-		t.Fatal("upward gesture in short transcript did not fetch")
-	}
+	require.That(t, cmd != nil, "upward gesture in short transcript did not fetch")
 	if dup := m.scrollTranscript(-1); dup != nil || tb.follow {
 		t.Fatal("duplicate page request")
 	}
@@ -95,12 +92,8 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 		t.Fatalf("reading anchor moved: row %d -> %d", before, got)
 	}
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: tb.snapshot.Revision + 1, Deltas: []proto.ItemDelta{{ID: item.ID, Index: 1, Text: "!"}}}))
-	if tb.snapshot.Items[1].Text != "latest message!" {
-		t.Fatal("live delta after prepend was not applied")
-	}
-	if m.previousHistory(tb) != nil {
-		t.Fatal("fetched beyond first page")
-	}
+	require.That(t, tb.snapshot.Items[1].Text == "latest message!", "live delta after prepend was not applied")
+	require.That(t, m.previousHistory(tb) == nil, "fetched beyond first page")
 }
 
 func TestHistoryWindowManualFallback(t *testing.T) {
@@ -121,9 +114,7 @@ func TestHistoryWindowManualFallback(t *testing.T) {
 	drain(t, m, m.pollDeferred(now.Add(deferredQuiet)))
 	expect(t, d, proto.MethodSessionItemChunk, nil)
 	mustContain(t, m, "/load-item 9")
-	if strings.Count(screen(m), "/load-item 9") != 1 {
-		t.Fatal("duplicate hint")
-	}
+	require.That(t, strings.Count(screen(m), "/load-item 9") == 1, "duplicate hint")
 	noRequest(t, d)
 	d.on(proto.MethodSessionItemChunk, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SessionItemChunkParams](f.Params)
@@ -135,9 +126,7 @@ func TestHistoryWindowManualFallback(t *testing.T) {
 	for off := 0; off < len(data); off += 32000 {
 		var p proto.SessionItemChunkParams
 		expect(t, d, proto.MethodSessionItemChunk, &p)
-		if p.Index != 8 || p.Offset != off || p.Revision != tb.snapshot.Revision {
-			t.Fatalf("bad chunk cursor %+v", p)
-		}
+		require.Thatf(t, p.Index == 8 && p.Offset == off && p.Revision == tb.snapshot.Revision, "bad chunk cursor %+v", p)
 	}
 	if got := tb.snapshot.Items[0]; got.Text != full.Text || got.DeferredBytes != 0 {
 		t.Fatal("item was not reassembled")
@@ -170,56 +159,38 @@ func TestHistoryWindowRestartsDeferredAtQuietRevision(t *testing.T) {
 			if mode == "auto tail" {
 				tb.dirty = true
 				_ = screen(m)
-				if m.pollDeferred(now) != nil {
-					t.Fatal("started before quiet period")
-				}
+				require.That(t, m.pollDeferred(now) == nil, "started before quiet period")
 				first = m.pollDeferred(now.Add(deferredQuiet))
 			} else {
 				tb.snapshot.Items = append(tb.snapshot.Items, view.Item{ID: "later", Role: "user"})
 				first = m.loadHistoryItem("208")
 			}
-			if first == nil || first() != nil {
-				t.Fatal("first chunk not requested")
-			}
+			require.That(t, first != nil && first() == nil, "first chunk not requested")
 			var p proto.SessionItemChunkParams
 			expect(t, d, proto.MethodSessionItemChunk, &p)
 			next := m.receive(<-m.conn.Events())
-			if p.Offset != 0 || len(tb.historyRead.data) != 32768 || next == nil {
-				t.Fatal("first chunk not buffered")
-			}
+			require.That(t, p.Offset == 0 && len(tb.historyRead.data) == 32768 && next != nil, "first chunk not buffered")
 			drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 1}))
 			drain(t, m, next) // old revision response must not launch another chunk
 			expect(t, d, proto.MethodSessionItemChunk, &p)
-			if p.Revision != rev || p.Offset != 32768 {
-				t.Fatalf("old request %+v", p)
-			}
+			require.Thatf(t, p.Revision == rev && p.Offset == 32768, "old request %+v", p)
 			now = time.Now()
 			_ = screen(m)
-			if m.pollDeferred(now) != nil {
-				t.Fatal("retried immediately")
-			}
+			require.That(t, m.pollDeferred(now) == nil, "retried immediately")
 			// Another patch just before the quiet timer expires postpones the retry.
 			drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 2}))
 			_ = screen(m)
 			now = now.Add(deferredQuiet)
-			if m.pollDeferred(now) != nil {
-				t.Fatal("retried during stream")
-			}
+			require.That(t, m.pollDeferred(now) == nil, "retried during stream")
 			drain(t, m, m.pollDeferred(now.Add(deferredQuiet)))
 			for off := 0; off < len(fresh); off += 32768 {
 				expect(t, d, proto.MethodSessionItemChunk, &p)
-				if p.Offset != off || p.Index != 207 || p.Revision != rev+2 {
-					t.Fatalf("bad retry %+v", p)
-				}
+				require.Thatf(t, p.Offset == off && p.Index == 207 && p.Revision == rev+2, "bad retry %+v", p)
 			}
-			if tb.snapshot.Items[0].Text != full.Text {
-				t.Fatal("mixed or incomplete content")
-			}
+			require.That(t, tb.snapshot.Items[0].Text == full.Text, "mixed or incomplete content")
 			end := tb.snapshot.ItemBase + len(tb.snapshot.Items)
 			drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 3, Items: &proto.ItemsPatch{Start: end, Items: []view.Item{{ID: "next", Role: "user"}}}}))
-			if tb.snapshot.Items[end-207].ID != "next" {
-				t.Fatal("subsequent item lost")
-			}
+			require.That(t, tb.snapshot.Items[end-207].ID == "next", "subsequent item lost")
 		})
 	}
 }
@@ -248,9 +219,7 @@ func TestHistoryWindowCancellation(t *testing.T) {
 				tb.dirty = true
 				_ = screen(m)
 			}
-			if m.pollDeferred(now.Add(time.Hour)) != nil || tb.deferred != nil {
-				t.Fatal("stale or out-of-scope download")
-			}
+			require.That(t, m.pollDeferred(now.Add(time.Hour)) == nil && tb.deferred == nil, "stale or out-of-scope download")
 		})
 	}
 }
@@ -269,9 +238,7 @@ func TestHistoryWindowViewportPriorityAndAnchor(t *testing.T) {
 	tb.dirty, tb.follow = true, true
 	_ = screen(m)
 	now := time.Now()
-	if m.pollDeferred(now) != nil || tb.deferred != nil {
-		t.Fatal("far off-screen marker scheduled")
-	}
+	require.That(t, m.pollDeferred(now) == nil && tb.deferred == nil, "far off-screen marker scheduled")
 	row := func(id string) int {
 		for _, b := range tb.doc.Blocks {
 			if b.ID == id {
@@ -289,23 +256,15 @@ func TestHistoryWindowViewportPriorityAndAnchor(t *testing.T) {
 	})
 	m.pollDeferred(now)
 	cmd := m.pollDeferred(now.Add(deferredQuiet))
-	if cmd == nil || tb.historyRead.index != 1 {
-		t.Fatal("nearest marker not requested")
-	}
-	if m.pollDeferred(now.Add(time.Hour)) != nil {
-		t.Fatal("overlapping reads")
-	}
+	require.That(t, cmd != nil && tb.historyRead.index == 1, "nearest marker not requested")
+	require.That(t, m.pollDeferred(now.Add(time.Hour)) == nil, "overlapping reads")
 	drain(t, m, cmd)
 	_ = screen(m)
-	if tb.snapshot.Items[1].Text != full.Text || row("0") != tb.offset {
-		t.Fatal("substitution moved the reading line")
-	}
+	require.That(t, tb.snapshot.Items[1].Text == full.Text && row("0") == tb.offset, "substitution moved the reading line")
 	m.scroll(-tb.offset)
 	m.pollDeferred(now)
 	cmd = m.pollDeferred(now.Add(deferredQuiet))
-	if cmd == nil || tb.historyRead.index != 0 {
-		t.Fatal("large non-tail marker excluded")
-	}
+	require.That(t, cmd != nil && tb.historyRead.index == 0, "large non-tail marker excluded")
 }
 
 func TestHistoryWindowScrollAwayStopsChunks(t *testing.T) {
@@ -318,9 +277,7 @@ func TestHistoryWindowScrollAwayStopsChunks(t *testing.T) {
 	now := time.Now()
 	m.pollDeferred(now)
 	cmd := m.pollDeferred(now.Add(deferredQuiet))
-	if cmd == nil {
-		t.Fatal("missing automatic read")
-	}
+	require.That(t, cmd != nil, "missing automatic read")
 	d.on(proto.MethodSessionItemChunk, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SessionItemChunkParams](f.Params)
 		return proto.SessionItemChunk{Revision: p.Revision, Data: []byte("{"), Next: 1}, nil
@@ -329,9 +286,7 @@ func TestHistoryWindowScrollAwayStopsChunks(t *testing.T) {
 	_ = screen(m)
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionItemChunk, nil)
-	if tb.historyRead != nil || tb.deferred != nil {
-		t.Fatal("off-screen download continued")
-	}
+	require.That(t, tb.historyRead == nil && tb.deferred == nil, "off-screen download continued")
 	noRequest(t, d)
 }
 
@@ -343,15 +298,11 @@ func TestHistoryWindowAutoPageNearTop(t *testing.T) {
 	tb.dirty, tb.follow = true, false
 	tb.offset = 5
 	_ = screen(m)
-	if tb.offset == 0 {
-		t.Fatal("fixture at absolute top")
-	}
+	require.That(t, tb.offset != 0, "fixture at absolute top")
 	now := time.Now()
 	m.pollDeferred(now)
 	cmd := m.pollDeferred(now.Add(deferredQuiet))
-	if cmd == nil || tb.historyRead.before != 9 || tb.follow {
-		t.Fatal("no automatic page approaching top")
-	}
+	require.That(t, cmd != nil && tb.historyRead.before == 9 && !tb.follow, "no automatic page approaching top")
 }
 
 func TestHistoryWindowCapsInterruptedAttempts(t *testing.T) {
@@ -363,9 +314,7 @@ func TestHistoryWindowCapsInterruptedAttempts(t *testing.T) {
 	_ = screen(m)
 	// Production Update arms the idle UI clock for the first automatic read.
 	m.Update(tickMsg{})
-	if tb.deferred == nil || !m.ticking {
-		t.Fatal("idle download not scheduled")
-	}
+	require.That(t, tb.deferred != nil && m.ticking, "idle download not scheduled")
 	for i := 0; i < maxDeferredAttempts; i++ {
 		now = now.Add(time.Second)
 		if m.pollDeferred(now) == nil {
@@ -373,17 +322,11 @@ func TestHistoryWindowCapsInterruptedAttempts(t *testing.T) {
 		}
 		drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: tb.snapshot.Revision + 1}))
 		_ = screen(m)
-		if m.pollDeferred(now) != nil {
-			t.Fatal("no quiet period")
-		}
+		require.That(t, m.pollDeferred(now) == nil, "no quiet period")
 	}
-	if m.pollDeferred(now.Add(time.Hour)) != nil {
-		t.Fatal("automatic retry cap ignored")
-	}
+	require.That(t, m.pollDeferred(now.Add(time.Hour)) == nil, "automatic retry cap ignored")
 	mustContain(t, m, "/load-item 1")
-	if m.loadHistoryItem("1") == nil {
-		t.Fatal("manual retry blocked")
-	}
+	require.That(t, m.loadHistoryItem("1") != nil, "manual retry blocked")
 }
 
 func TestHistoryWindowIgnoresStaleOrInvalidPage(t *testing.T) {
@@ -393,9 +336,7 @@ func TestHistoryWindowIgnoresStaleOrInvalidPage(t *testing.T) {
 			tb := focusLive(t, m, d, "a")
 			tb.snapshot.ItemBase = 5
 			tb.snapshot.Items = []view.Item{{ID: "old", Role: "user", Text: "preserve"}}
-			if m.previousHistory(tb) == nil {
-				t.Fatal("page not started")
-			}
+			require.That(t, m.previousHistory(tb) != nil, "page not started")
 			r := request{method: proto.MethodSessionHistory, tab: tb.id, session: tb.session, version: tb.historyVersion}
 			page := proto.SessionHistoryPage{Revision: tb.snapshot.Revision, ItemBase: 4, Items: []view.Item{{ID: "bad"}}}
 			switch cause {

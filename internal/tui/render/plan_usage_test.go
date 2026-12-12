@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -30,9 +31,7 @@ func TestPlanUsageRows(t *testing.T) {
 		"Fable   " + strings.Repeat("━", 1) + strings.Repeat("─", 20) + "  4%    30m",
 		"NoReset " + strings.Repeat("─", 21) + "  0%       ",
 	}
-	if len(plain) != len(want) {
-		t.Fatalf("rows: %q", plain)
-	}
+	require.Thatf(t, len(plain) == len(want), "rows: %q", plain)
 	for i := range want {
 		if plain[i] != want[i] || ansi.StringWidth(plain[i]) != 40 {
 			t.Fatalf("row %d:\n%q\n%q", i, plain[i], want[i])
@@ -82,9 +81,7 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 		t.Fatalf("status line %q", got)
 	}
 	for _, want := range []string{paint("56%", theme.Text), paint("25%", theme.Warning), paint("10%", theme.Error), paint("0%", theme.Error), paint(" | ", theme.Dim)} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("status line lacks %q in %q", want, line)
-		}
+		require.Thatf(t, strings.Contains(line, want), "status line lacks %q in %q", want, line)
 	}
 	cutoff := ansi.StringWidth(full)
 	for width, want := range map[int]string{cutoff: full, cutoff - 1: "56% | 25% | 10% | …", 15: "56% | 25% | …", 12: "56% | …", 7: "56% | …", 6: "56%", 2: ""} {
@@ -93,9 +90,7 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 		}
 	}
 	for width := 0; width <= 40; width++ {
-		if ansi.StringWidth(PlanUsageLine(quotas, width, theme)) > width {
-			t.Fatalf("width %d overflow", width)
-		}
+		require.Thatf(t, ansi.StringWidth(PlanUsageLine(quotas, width, theme)) <= width, "width %d overflow", width)
 	}
 	// Pinned to the last row; plan steps above are divided from it.
 	ctx := SidebarContext{History: []string{"a", "b", "c"}, Todo: make([]view.PlanStep, 4), OpenCount: 3}
@@ -122,15 +117,11 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	if with.UsageRow != 29 || with.TodoCount != 0 || strings.Contains(ansi.Strip(raw[28]), "─") || !strings.Contains(ansi.Strip(raw[29]), "56% | 25%") {
 		t.Fatalf("usage row without steps: %+v, %q", with, raw[28])
 	}
-	if SidebarGeometry(4, ctx).UsageRow != -1 {
-		t.Fatal("tiny sidebar kept the footer row")
-	}
+	require.That(t, SidebarGeometry(4, ctx).UsageRow == -1, "tiny sidebar kept the footer row")
 	frame := PlanUsageFrame(quotas, 32, theme)
 	text := ansi.Strip(strings.Join(frame, "\n"))
 	for _, want := range []string{"╭", "󰑐 PLAN USAGE", "Codex  ━━━━━━──── 56%   3d2h", "Claude ━━━─────── 25%  1d21h", "Fable  ━───────── 10%  1d21h", "Opus   ──────────  0%", "╰"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("detail lacks %q:\n%s", want, text)
-		}
+		require.Thatf(t, strings.Contains(text, want), "detail lacks %q:\n%s", want, text)
 	}
 	for _, width := range []int{80, 32, 24, 12, 5} {
 		for _, row := range PlanUsageFrame(quotas, width, theme) {

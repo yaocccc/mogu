@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
@@ -14,9 +15,7 @@ func openSetting(t *testing.T, m *Model) *popup {
 	typeText(t, m, "/setting")
 	press(t, m, key(tea.KeyEnter))
 	p := m.findPopup("setting")
-	if p == nil {
-		t.Fatal("no settings popup")
-	}
+	require.That(t, p != nil, "no settings popup")
 	return p
 }
 
@@ -31,9 +30,7 @@ func TestSettingPanelAdaptsAndHitsBothLines(t *testing.T) {
 			t.Fatalf("%dx%d: selected row outside visible panel: %+v", w, h, g)
 		}
 		for _, row := range box {
-			if ansi.StringWidth(row) != g.w {
-				t.Fatalf("%dx%d: wrong cell width: %q", w, h, row)
-			}
+			require.Thatf(t, ansi.StringWidth(row) == g.w, "%dx%d: wrong cell width: %q", w, h, row)
 		}
 		text := ansi.Strip(strings.Join(box, "\n"))
 		if w == 120 && (g.optionRight == 0 || g.optionStride != 2 || !strings.Contains(text, "所选设置") || !strings.Contains(text, "选择单击时打开还是复制") || strings.Contains(text, "浏览配色方案")) {
@@ -44,18 +41,12 @@ func TestSettingPanelAdaptsAndHitsBothLines(t *testing.T) {
 		}
 	}
 	box, g := m.renderPopup(p, 120, 32)
-	if !strings.Contains(ansi.Strip(box[g.optionY+3]), "左侧") {
-		t.Fatal("sidebar current value missing")
-	}
+	require.That(t, strings.Contains(ansi.Strip(box[g.optionY+3]), "左侧"), "sidebar current value missing")
 	before := m.opts.SidebarRight
 	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY+3))
-	if m.opts.SidebarRight != before || p.selected != 5 {
-		t.Fatal("click in read-only detail pane changed a preference")
-	}
+	require.That(t, m.opts.SidebarRight == before && p.selected == 5, "click in read-only detail pane changed a preference")
 	drain(t, m, m.popupClick(p, g, 5, g.optionY+3))
-	if m.opts.SidebarRight == before || p.selected != 1 {
-		t.Fatal("clicking the value did not activate the sidebar setting")
-	}
+	require.That(t, m.opts.SidebarRight != before && p.selected == 1, "clicking the value did not activate the sidebar setting")
 }
 
 func TestSettingPanelActionFollowsFocus(t *testing.T) {
@@ -83,9 +74,7 @@ func TestSettingMenuSidebarAndBack(t *testing.T) {
 	if pos, err := config.SidebarPosition(); !m.opts.SidebarRight || pos != "right" || err != nil {
 		t.Fatal("sidebar not saved right", pos, err)
 	}
-	if m.findPopup("setting") != p || len(m.modals) != 1 {
-		t.Fatal("settings did not stay open once")
-	}
+	require.That(t, m.findPopup("setting") == p && len(m.modals) == 1, "settings did not stay open once")
 	if o, _ := p.chosen(); o.value != "sidebar" || o.detail != "右侧" {
 		t.Fatalf("row %+v", o)
 	}
@@ -108,26 +97,18 @@ func TestSettingMenuSidebarAndBack(t *testing.T) {
 	if m.top().tag != "setting" || m.top().title != "设置 / 主题" || m.opts.ThemeName == original || m.opts.Theme.Accent == accent {
 		t.Fatal("theme preview not applied to the client")
 	}
-	if config.ThemeName() == m.opts.ThemeName {
-		t.Fatal("preview saved the theme")
-	}
+	require.That(t, config.ThemeName() != m.opts.ThemeName, "preview saved the theme")
 	press(t, m, key(tea.KeyEscape))
-	if m.opts.ThemeName != original || m.findPopup("setting") == nil || len(m.modals) != 1 {
-		t.Fatal("theme esc did not restore and return")
-	}
+	require.That(t, m.opts.ThemeName == original && m.findPopup("setting") != nil && len(m.modals) == 1, "theme esc did not restore and return")
 	// Leaving the page any other way restores the theme too.
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
 	m.modals = nil
 	m.update(nil)
-	if m.opts.ThemeName != original || m.themePreview != nil {
-		t.Fatal("a dropped theme page left its preview")
-	}
+	require.That(t, m.opts.ThemeName == original && m.themePreview == nil, "a dropped theme page left its preview")
 	typeText(t, m, "/setting")
 	press(t, m, key(tea.KeyEnter))
 	press(t, m, key(tea.KeyEscape))
-	if len(m.modals) != 0 {
-		t.Fatal("settings not closed")
-	}
+	require.That(t, len(m.modals) == 0, "settings not closed")
 	noRequest(t, d)
 }
 
@@ -147,9 +128,7 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 			t.Fatal(want, m.opts.Theme.MessageStyle, got, err)
 		}
 		for _, tab := range m.tabs {
-			if !tab.dirty {
-				t.Fatal("tab not invalidated")
-			}
+			require.That(t, tab.dirty, "tab not invalidated")
 		}
 		if o, _ := p.chosen(); o.value != "messages" || o.detail != "style "+want[len("style"):] || m.findPopup("setting") != p || len(m.modals) != 1 {
 			t.Fatalf("row %+v", o)
@@ -157,9 +136,7 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 	}
 	th, _ := config.LoadTheme("pi")
 	m.setTheme(th, "pi")
-	if m.opts.Theme.MessageStyle != config.MessageStyle2 {
-		t.Fatal("theme switch dropped the message style")
-	}
+	require.That(t, m.opts.Theme.MessageStyle == config.MessageStyle2, "theme switch dropped the message style")
 	noRequest(t, d)
 }
 
@@ -176,8 +153,6 @@ func TestSettingsOnlyPreferenceCommand(t *testing.T) {
 				found = true
 			}
 		}
-		if found != want {
-			t.Fatalf("completion %s: %v", name, found)
-		}
+		require.Thatf(t, found == want, "completion %s: %v", name, found)
 	}
 }

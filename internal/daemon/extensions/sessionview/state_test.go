@@ -3,6 +3,8 @@ package sessionview
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func planMessage(id, status string) Message {
@@ -26,13 +28,9 @@ func TestCloneOwnsPlanAndSnapshotIdentity(t *testing.T) {
 	var original State
 	original.ObserveMessage(planMessage("live", "in_progress"), true)
 	next := original.Clone()
-	if next.liveTool != original.liveTool || next.PlanRevision != original.PlanRevision {
-		t.Fatal("clone lost reconciliation cursors")
-	}
+	require.That(t, next.liveTool == original.liveTool && next.PlanRevision == original.PlanRevision, "clone lost reconciliation cursors")
 	next.Plan[0].Goal = "background goal"
-	if original.Plan[0].Goal == next.Plan[0].Goal {
-		t.Fatal("clone shares mutable plan storage")
-	}
+	require.That(t, original.Plan[0].Goal != next.Plan[0].Goal, "clone shares mutable plan storage")
 	snapshot := original.NewSnapshot(nil)
 	snapshot.ObserveMessage(planMessage("live", "completed"))
 	next.Commit(snapshot, true)
@@ -50,9 +48,7 @@ func TestLiveToolSurvivesStaleSnapshotUntilPersistence(t *testing.T) {
 	stale.ObserveMessage(planMessage("old", "pending"))
 	s.Commit(stale, false)
 	status(t, &s, "completed")
-	if s.PlanRevision != revision {
-		t.Fatal("stale snapshot changed revision")
-	}
+	require.That(t, s.PlanRevision == revision, "stale snapshot changed revision")
 	s.ObserveFallback([]Message{planMessage("fallback", "pending")}, false)
 	status(t, &s, "completed")
 
@@ -72,9 +68,7 @@ func TestLiveEntryAndExplicitBranchSwitch(t *testing.T) {
 	var s State
 	entry := planEntry("new-entry", "completed")
 	raw, err := json.Marshal(map[string]any{"type": "entry_appended", "entry": entry})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	s.ObserveEvent(raw)
 	revision := s.PlanRevision
 	p := s.NewSnapshot(nil)
@@ -83,21 +77,15 @@ func TestLiveEntryAndExplicitBranchSwitch(t *testing.T) {
 	status(t, &s, "completed")
 	// The same plan arriving in a nested execution must not disturb its entry cursor.
 	s.ObserveEvent(json.RawMessage(`{"type":"tool_execution_end","toolName":"update_plan","toolCallId":"nested","parentToolCallId":"parent","result":{"details":{"plan":[{"id":"a","goal":"Inspect","status":"completed"}]}}}`))
-	if s.liveEntry != "new-entry" || s.liveTool != "" || s.PlanRevision != revision {
-		t.Fatal("nested result changed the authoritative entry cursor")
-	}
+	require.That(t, s.liveEntry == "new-entry" && s.liveTool == "" && s.PlanRevision == revision, "nested result changed the authoritative entry cursor")
 	caughtUp := s.NewSnapshot(nil)
 	caughtUp.ObserveEntry(entry)
 	s.Commit(caughtUp, false)
-	if s.liveEntry != "" || s.PlanRevision != revision {
-		t.Fatal("entry persistence did not catch up")
-	}
+	require.That(t, s.liveEntry == "" && s.PlanRevision == revision, "entry persistence did not catch up")
 	// An intentional branch change is authoritative even with another live cursor.
 	s.ObserveMessage(planMessage("unpersisted", "pending"), true)
 	s.Commit(s.NewSnapshot(nil), true)
-	if len(s.Plan) != 0 || s.liveEntry != "" || s.liveTool != "" {
-		t.Fatal("branch leaked extension state")
-	}
+	require.That(t, len(s.Plan) == 0 && s.liveEntry == "" && s.liveTool == "", "branch leaked extension state")
 }
 
 func TestFallbackResetAndIgnoredMessages(t *testing.T) {
@@ -116,36 +104,26 @@ func TestFallbackResetAndIgnoredMessages(t *testing.T) {
 	for _, raw := range []string{`{`, `{"type":"unknown"}`, `{"type":"entry_appended","entry":{"type":"custom","customType":"other","data":{"version":1,"plan":[]}}}`} {
 		s.ObserveEvent(json.RawMessage(raw))
 	}
-	if len(s.Plan) != 0 || s.PlanRevision != 0 {
-		t.Fatal("irrelevant data installed a projection")
-	}
+	require.That(t, len(s.Plan) == 0 && s.PlanRevision == 0, "irrelevant data installed a projection")
 	messages := []Message{planMessage("a", "pending"), planMessage("b", "completed")}
 	s.ObserveFallback(messages, true)
-	if len(s.Plan) != 0 {
-		t.Fatal("fallback replaced full history")
-	}
+	require.That(t, len(s.Plan) == 0, "fallback replaced full history")
 	s.ObserveFallback(messages, false)
 	status(t, &s, "completed")
 	s.ObserveMessage(planMessage("live", "pending"), true)
 	s.Reset()
-	if len(s.Plan) != 0 || s.liveEntry != "" || s.liveTool != "" {
-		t.Fatal("reset retained private state")
-	}
+	require.That(t, len(s.Plan) == 0 && s.liveEntry == "" && s.liveTool == "", "reset retained private state")
 	s.ObserveFallback(messages, false)
 	status(t, &s, "completed")
 	revision := s.PlanRevision
 	s.ObserveFallback(messages, false)
-	if s.PlanRevision != revision {
-		t.Fatal("duplicate fallback changed revision")
-	}
+	require.That(t, s.PlanRevision == revision, "duplicate fallback changed revision")
 }
 
 func TestSnapshotMetricsPreferNewestActiveAncestor(t *testing.T) {
 	metric := func(id string, before int) Entry {
 		raw, err := json.Marshal(map[string]any{"version": 1, "compactionId": "c", "estimated": true, "beforeTokens": before, "afterTokens": 2})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return Entry{ID: id, Type: "custom", CustomType: "sol-pi-online-context-metrics-v1", Data: raw}
 	}
 	var s State
@@ -153,10 +131,6 @@ func TestSnapshotMetricsPreferNewestActiveAncestor(t *testing.T) {
 	if got := p.Compaction("c"); got == nil || got.BeforeTokens != 40 {
 		t.Fatalf("newest metric lost: %#v", got)
 	}
-	if p.Compaction("unrelated") != nil || s.NewSnapshot(nil).Compaction("c") != nil {
-		t.Fatal("metrics escaped their active branch")
-	}
-	if !HideMessage("custom", "web-search-content-ready") || HideMessage("custom", "other") {
-		t.Fatal("Web composition is missing or too broad")
-	}
+	require.That(t, p.Compaction("unrelated") == nil && s.NewSnapshot(nil).Compaction("c") == nil, "metrics escaped their active branch")
+	require.That(t, HideMessage("custom", "web-search-content-ready") && !HideMessage("custom", "other"), "Web composition is missing or too broad")
 }
