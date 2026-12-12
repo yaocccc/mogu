@@ -76,6 +76,7 @@ type routeState struct {
 	piObservation                              piObservation
 	failedSetter                               *peer
 	paused                                     bool
+	compact                                    *compactRequest
 	sending                                    *routeInput
 	queue                                      []*routeInput
 	turns                                      map[string][]catalog.Operation
@@ -224,6 +225,8 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 	case h.routes.checkpoint != nil:
 		h.verifyCheckpoint(p, f)
 		return nil
+	case h.routes.compact != nil:
+		return driver.ErrBusy
 	case h.routes.legacySetting:
 		return logicalUnavailable("settings_pending")
 	case !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected):
@@ -407,15 +410,27 @@ func (h *handle) sendRoute(j *routeInput) {
 		h.routeNotWritten(j, "cleanup_pending")
 		return
 	}
+	h.openRouteWriter(j.member, func(err error) {
+		if err != nil {
+			h.routeNotWritten(j, "writer_unavailable")
+			return
+		}
+		h.dispatchBound(j)
+	})
+}
+
+// Callers reserve the actor's write slot until the open completes.
+func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 	h.routes.epoch++
-	req := driver.OpenRequest{CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &j.member.Key}
+	id, segmented := h.logicalID, h.segmented()
+	req := driver.OpenRequest{CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &m.Key}
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
-		w, e := h.routes.controller.Open(ctx, h.s.backends, j.member.Instance, req)
-		if e == nil && h.segmented() {
-			g, b, end, err := h.s.currentProgress(ctx, j.op.LogicalID, w)
+		w, e := h.routes.controller.Open(ctx, h.s.backends, m.Instance, req)
+		if e == nil && segmented {
+			g, b, end, err := h.s.currentProgress(ctx, id, w)
 			if err != nil || g.Tail != b || g.SeqEnd != end {
 				e = driver.ErrHistory
-				if h.releaseRouteInstance(w, j.member.Instance) == nil {
+				if h.releaseRouteInstance(w, m.Instance) == nil {
 					w = nil
 				}
 			}
@@ -423,19 +438,17 @@ func (h *handle) sendRoute(j *routeInput) {
 		if !h.post(func() {
 			if w != nil {
 				h.routes.writer = w
-				h.routes.writerInstance = j.member.Instance
+				h.routes.writerInstance = m.Instance
 			}
-			if e != nil {
-				h.routeNotWritten(j, "writer_unavailable")
-				return
+			if e == nil {
+				h.source = m.Instance
+				h.state.ID = m.Key.ID
+				h.phase = proto.PhaseLive
+				h.watchRoute(w)
 			}
-			h.source = j.member.Instance
-			h.state.ID = j.member.Key.ID
-			h.phase = proto.PhaseLive
-			h.watchRoute(w)
-			h.dispatchBound(j)
+			then(e)
 		}) && w != nil {
-			h.releaseRouteInstance(w, j.member.Instance)
+			h.releaseRouteInstance(w, m.Instance)
 		}
 	})
 }

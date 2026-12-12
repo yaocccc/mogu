@@ -153,9 +153,19 @@ func (b *binding) event(ev rpc.Event) bool {
 		return true
 	}
 	b.mu.Lock()
-	if ev.Method == "turn/started" && b.sending && b.active == "" && b.ended != turn {
-		b.active = turn
-		b.signal()
+	compact := b.compact
+	if ev.Method == "turn/started" && b.sending && b.ended != turn {
+		if compact != nil {
+			if compact.id != "" && compact.id != turn {
+				b.mu.Unlock()
+				return false // two candidate turns for a single ID-less ACK
+			}
+			compact.id = turn
+		}
+		if b.active == "" {
+			b.active = turn
+			b.signal()
+		}
 	}
 	current := b.active == turn
 	prefixed := b.prefixedTurn
@@ -204,6 +214,11 @@ func (b *binding) event(ev rpc.Event) bool {
 		prior.done = !started
 		b.items[cursor] = prior // remember even non-displayable and completed IDs
 		switch p.Item.Type {
+		case "contextCompaction":
+			if compact != nil && !started {
+				compact.itemDone = true
+			}
+			return true
 		case "userMessage":
 			// A handoff input contains a private history prefix. Its verified
 			// timeline projection is the only source of user-visible text.
@@ -359,6 +374,20 @@ func (b *binding) event(ev rpc.Event) bool {
 			}
 		}
 		e.Kind, e.Outcome = driver.TurnEnded, driver.TurnOutcome(p.Turn.Status)
+		if !b.publish(e) {
+			return false
+		}
+		if compact != nil {
+			switch {
+			case e.Text != "":
+				compact.result <- errors.New("Codex compaction " + e.Text)
+			case !compact.itemDone:
+				compact.result <- driver.ErrDeliveryUnknown
+			default:
+				compact.result <- nil
+			}
+		}
+		return true
 	case "error":
 		if p.WillRetry == nil {
 			return false

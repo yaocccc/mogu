@@ -198,7 +198,7 @@ func (h *handle) meta() proto.SessionMeta {
 			Name: s.Name, Title: titleOf(s), Phase: h.phase, Status: status,
 			Modified: h.modified, ReadOnly: h.owner != "" || h.usesController() && (h.routes.historyGap || !h.presentationWriterAvailable() || h.timelineMembers != nil && h.routes.writer == nil && sw == "unknown" || h.availability != "available"), Owner: h.owner, Error: h.failure,
 		},
-		Busy: s.Busy || h.pendingRun || routeBusy, Compacting: s.Compacting,
+		Busy: s.Busy || h.pendingRun || routeBusy, Compacting: s.Compacting || h.routes.compact != nil,
 		Model: view.ModelInfo(s.Model), Stats: view.Stats(s.Stats), Thinking: s.Thinking, Fast: h.fastEffective(),
 		Steering: slices.Clone(s.Steering), FollowUp: slices.Clone(s.FollowUp),
 		Working: view.Working(h.working.View()), MessageCount: s.MessageCount,

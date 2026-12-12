@@ -26,6 +26,7 @@ type binding struct {
 	mu                           sync.Mutex
 	closeMu                      sync.Mutex
 	closed, sending, unknown     bool
+	compact                      *compactTurn
 	prefixedTurn                 bool // only verified history may show a transfer input
 	active, ended, model, effort string
 	operation, endedBeforeSend   string // scope a targeted stop before the native ACK

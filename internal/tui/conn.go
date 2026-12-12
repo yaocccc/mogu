@@ -75,7 +75,12 @@ func (m *Model) seq(steps ...step) tea.Cmd {
 	return func() tea.Msg {
 		sent := 0
 		for _, s := range steps {
-			ctx, cancel := context.WithTimeout(life, 45*time.Second)
+			timeout := 45 * time.Second
+			if s.r.method == proto.MethodSessionCompact {
+				// The daemon waits for the native compaction turn to finish.
+				timeout = 6 * time.Minute
+			}
+			ctx, cancel := context.WithTimeout(life, timeout)
 			failed, err := c.OrderedFailed(ctx, s.r.method, s.p, s.r)
 			cancel()
 			if single {

@@ -38,7 +38,8 @@ func (h *handle) stopFrameTarget(f proto.Frame) error {
 	return nil
 }
 func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (execution.StopTarget, error) {
-	if ref.BindingEpoch == nil && ref.Operation == "" {
+	compact := h.routes.compact
+	if ref.BindingEpoch == nil && ref.Operation == "" && compact == nil {
 		return nil
 	}
 	id, epoch, logical := ref.Operation, h.routes.epoch, h.logicalID
@@ -68,7 +69,15 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 		result := execution.StopTarget{Operation: id, Turn: target}
 		valid, _ := askActor(context.Background(), h, func() bool {
 			r := &h.routes
-			if r.writer != w || r.epoch != epoch || h.logicalID != logical || r.closing != nil || id == "" || !h.currentRouteOperation(id) {
+			if r.writer != w || r.epoch != epoch || h.logicalID != logical || r.closing != nil {
+				return false
+			}
+			// A compact has no submission ID. Fence a late abort by the
+			// exact request, including two compactions on the same writer.
+			if compact != nil {
+				return r.compact == compact
+			}
+			if id == "" || !h.currentRouteOperation(id) {
 				return false
 			}
 			for pending := r.settle; pending != nil; pending = pending.next {

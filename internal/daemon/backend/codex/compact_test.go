@@ -1,0 +1,107 @@
+//go:build unix
+
+package codex
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+func TestNativeCompact(t *testing.T) {
+	for _, cfg := range []string{`{}`, `{"completeBeforeCompactAck":true,"staleTerminalOnce":true}`} {
+		t.Run(cfg, func(t *testing.T) {
+			r := setup(t)
+			r.config(t, cfg)
+			b := r.open(t, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			require.NoError(t, b.Compact(ctx))
+			start := waitKind(t, b, driver.TurnStarted)
+			stable := waitKind(t, b, driver.HistoryStable)
+			end := waitKind(t, b, driver.TurnEnded)
+			require.That(t, start.TurnID != "" && start.TurnID == stable.TurnID && stable.TurnID == end.TurnID && end.Outcome == "completed", start, stable, end)
+			h, err := b.ReadLiveHistory(ctx, "")
+			require.NoError(t, err)
+			require.That(t, h.Compacted && len(h.Records) == 1 && h.Records[0].ID == stable.ItemID && h.Fingerprint == stable.HistoryFingerprint, h)
+			require.That(t, r.count(t, "thread/compact/start") == 1 && r.count(t, "turn/start") == 0, "not a single native compaction")
+			_, err = b.Send(ctx, input("continue"))
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestCompactFailureAndRejection(t *testing.T) {
+	r := setup(t)
+	b := r.open(t, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r.config(t, `{"rejectCompact":true}`)
+	require.That(t, errors.Is(b.Compact(ctx), driver.ErrUnavailable), "rejection not reported")
+	r.config(t, `{"failTurn":true}`)
+	err := b.Compact(ctx)
+	require.That(t, err != nil && !errors.Is(err, driver.ErrDeliveryUnknown), err)
+	require.That(t, waitKind(t, b, driver.TurnEnded).Outcome == "failed", "wrong terminal outcome")
+	idle, err := b.ConfirmIdle(ctx)
+	require.That(t, err == nil && idle, idle, err)
+}
+
+func TestCompactUnknownNoReplay(t *testing.T) {
+	for _, cfg := range []string{`{"lostTurnAck":true}`, `{"withholdTerminal":true}`} {
+		t.Run(cfg, func(t *testing.T) {
+			r := setup(t)
+			r.config(t, cfg)
+			b := r.open(t, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- b.Compact(ctx) }()
+			if cfg == `{"withholdTerminal":true}` {
+				waitKind(t, b, driver.TurnStarted)
+				cancel()
+			}
+			err := <-result
+			require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
+			if err := b.Compact(t.Context()); err == nil || r.count(t, "thread/compact/start") != 1 {
+				t.Fatal("allowed another write after unknown delivery", err)
+			}
+		})
+	}
+}
+
+func TestControllerCompactExcludesSendsAndAllowsStop(t *testing.T) {
+	r := setup(t)
+	r.config(t, `{"holdTurn":true}`)
+	reg, err := driver.NewRegistry(driver.Instance{ID: "native", Kind: "codex", Health: driver.Ready, Driver: r.d})
+	require.NoError(t, err)
+	var c execution.Controller
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, err := c.Open(ctx, reg, "native", driver.OpenRequest{Epoch: 1, CWD: r.cwd})
+	require.NoError(t, err)
+	defer s.Close()
+	result := make(chan error, 1)
+	go func() { result <- s.Compact(ctx) }()
+	for _, kind := range []driver.EventKind{driver.IdentityReady, driver.TurnStarted} {
+		select {
+		case e := <-s.Events():
+			require.That(t, e.Kind == kind, e)
+		case err := <-result:
+			t.Fatal("premature completion", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	require.That(t, errors.Is(s.Compact(ctx), driver.ErrBusy), "concurrent compact allowed")
+	rec, err := s.Send(ctx, input("busy"))
+	require.That(t, errors.Is(err, driver.ErrBusy) && rec.State == driver.NotWritten, rec, err)
+	require.NoError(t, s.Stop(ctx))
+	err = <-result
+	require.That(t, err != nil && !errors.Is(err, driver.ErrDeliveryUnknown), err)
+	require.That(t, r.count(t, "thread/compact/start") == 1 && r.count(t, "turn/interrupt") == 1, "wrong native call counts")
+}

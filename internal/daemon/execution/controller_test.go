@@ -66,6 +66,16 @@ func TestMultiBackendControllerRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCompactRequiresNativeCapability(t *testing.T) {
+	f := drivertest.New(drivertest.Config{})
+	var c execution.Controller
+	s := open(t, &c, registry(t, f), 1)
+	err := s.Compact(t.Context())
+	require.That(t, errors.Is(err, driver.ErrUnavailable) && f.Counts().NativeSends == 0, err)
+	require.NoError(t, s.Close())
+	require.That(t, errors.Is(s.Compact(t.Context()), driver.ErrClosed), "stale compact")
+}
+
 func TestMultiBackendControllerUnknownDelivery(t *testing.T) {
 	f := drivertest.New(drivertest.Config{})
 	r := registry(t, f)

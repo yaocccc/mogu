@@ -309,6 +309,9 @@ func (h *handle) rememberModelDirectory(only string, rows []proto.ModelRoute) {
 }
 func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 	switch {
+	case h.routes.compact != nil && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
+		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
+		return
 	case h.routes.first != "" && f.Method != proto.MethodSessionModels:
 		p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
 		return
@@ -351,6 +354,14 @@ func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 		var v proto.SelectRouteParams
 		if err = decode(f.Params, &v); err == nil {
 			result, err = h.selectRoute(p, v)
+		}
+	case proto.MethodSessionCompact:
+		var v proto.CompactParams
+		if err = decode(f.Params, &v); err == nil {
+			err = h.compactRoute(p, f.ID, v)
+			if err == nil {
+				return
+			}
 		}
 	case proto.MethodSessionSubmit:
 		err = h.submitRoute(p, f)

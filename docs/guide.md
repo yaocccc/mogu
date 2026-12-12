@@ -364,7 +364,7 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 | `/fork` | Fork from a turn into a new session (opens in a new tab) |
 | `/delete` | Confirm permanent deletion of all native histories and Codex subthreads in this session. After a partial deletion, refresh and review the remaining records before confirming again. If the outcome is unknown, check native history first. |
 | `/close` | Close the current tab (running tasks continue on the daemon) |
-| `/compact [instructions]` | Compact the context |
+| `/compact [instructions]` | Compact the context. Pi accepts optional instructions. On Codex, use `/compact` without arguments. Success is reported only after compaction finishes. |
 | `/abort` | Abort the current run |
 | `/recover-input [ID]` | Retrieve held input without sending. Omit the ID to retrieve the only entry or list the IDs if there are several |
 | `/setting` | Open client preferences (not Pi's `/settings`). Under **Theme**, browsing previews each palette on the whole interface at once; `Enter` applies and saves, `Esc` restores the previous theme and returns. Under **Dashboard**, preview the layout and greeting; `Ctrl+S` applies both, `Esc` discards the draft. `Enter` on sidebar position, language, message style or link clicks switches and saves in place. |

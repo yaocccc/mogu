@@ -143,6 +143,7 @@ export class MoguClient {
   private readonly minDelay: number
   private readonly maxDelay: number
   private readonly callTimeout: number
+  private readonly compactTimeout: number
 
   state: ClientState = 'idle'
   /** Increments each time a connection becomes open. */
@@ -171,6 +172,8 @@ export class MoguClient {
     this.minDelay = opts.minDelay ?? 250
     this.maxDelay = opts.maxDelay ?? 8000
     this.callTimeout = opts.callTimeout ?? 45_000
+    // Compaction waits for the native turn to finish, not just the start ACK.
+    this.compactTimeout = opts.callTimeout ?? 6 * 60_000
     this.delay = this.minDelay
   }
 
@@ -223,7 +226,8 @@ export class MoguClient {
     if (this.state !== 'open' || !this.socket) {
       return Promise.reject(localError(LocalCodes.NotConnected, 'not connected to the daemon'))
     }
-    return this.send(this.socket, method, params, opts?.timeout ?? this.callTimeout)
+    const timeout = method === Methods.SessionCompact ? this.compactTimeout : this.callTimeout
+    return this.send(this.socket, method, params, opts?.timeout ?? timeout)
   }
 
   /** on listens to one event name, or "*" for all. Returns the remover. */

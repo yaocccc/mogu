@@ -313,6 +313,29 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	return r, err
 }
 
+// Compact reserves the send slot until the native turn ends, not just until
+// its start is acknowledged. A binding with a write barrier remains stoppable.
+func (s *Session) Compact(ctx context.Context) error {
+	barrier, ok := s.binding.(interface {
+		CompactWritten(context.Context, chan<- struct{}) error
+	})
+	var written chan struct{}
+	if ok {
+		written = make(chan struct{})
+	}
+	if _, err := s.begin(ctx, &s.sending, written); err != nil {
+		return err
+	}
+	defer s.end(&s.sending)
+	if ok {
+		return barrier.CompactWritten(ctx, written)
+	}
+	if c, ok := s.binding.(interface{ Compact(context.Context) error }); ok {
+		return c.Compact(ctx)
+	}
+	return driver.ErrUnavailable
+}
+
 // Stop requests interruption. A successful Stop does not release ownership.
 func (s *Session) Stop(ctx context.Context) error {
 	return s.StopChecked(ctx, nil)

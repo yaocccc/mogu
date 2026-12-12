@@ -9,7 +9,7 @@ import (
 
 // Keep native work separate from receipt writes. A finished turn may
 // still have a pending ledger update, and a queue can outlive the writer.
-func (r *routeState) inFlight() bool        { return r.sending != nil || len(r.turns) > 0 }
+func (r *routeState) inFlight() bool        { return r.compact != nil || r.sending != nil || len(r.turns) > 0 }
 func (r *routeState) hasWork() bool         { return r.inFlight() || len(r.queue) > 0 }
 func (r *routeState) hasDebt() bool         { return r.acceptedDebt != nil || len(r.terminalDebt) > 0 }
 func (r *routeState) awaitingReceipt() bool { return r.sending != nil || r.acceptedDebt != nil }
@@ -58,7 +58,7 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.bindingClosing() || r.checkpoint != nil || len(r.terminalDebt) > 0 || h.owner != "" || r.legacySetting || r.historyGap || h.usesController() && h.availability != "available" {
+	if r.compact != nil || r.bindingClosing() || r.checkpoint != nil || len(r.terminalDebt) > 0 || h.owner != "" || r.legacySetting || r.historyGap || h.usesController() && h.availability != "available" {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without

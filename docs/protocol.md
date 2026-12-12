@@ -234,7 +234,7 @@ Use [`session.submit`](#routed-submissions) for routed input. The `session.promp
 | `session.prompt` | `{"session","text","images"?,"behavior"?}` | Send a message. While the session is busy, `behavior` is `"steer"` (default, interrupt at the next boundary) or `"followUp"` (wait for the run to end) |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | Stop the current run. Even on a pure Pi handle, clients may pin the displayed writer generation and the running operation ID. A mismatch stops nothing and returns `unavailable` with `stale_binding` or `stale_operation`, respectively. Without either guard, the request applies to whatever is running. |
 | `session.dequeue` | `{"session"}` | Take back Pi's native steering and follow-up messages without starting a writer. Route-aware clients can do this on a visible, Pi-only alias even while a turn is active. Matched submissions end as `failed` / `dequeued`; restore the returned text only once, not again from the receipt. |
-| `session.compact` | `{"session","instructions"?}` | Compact the context |
+| `session.compact` | `{"session","instructions"?}` | Compact the context. Pi accepts optional `instructions`; Codex does not support custom instructions, so omit the field. Success is returned only after compaction finishes. |
 | `session.models` / `session.setModel` | `{"session"}` / `{"session","provider","id"}` | List / choose the model |
 | `session.thinkingLevels` / `session.setThinking` | `{"session"}` / `{"session","level"}` | List / choose the thinking level |
 | `session.commands` | `{"session"}` | Slash commands the agent offers |

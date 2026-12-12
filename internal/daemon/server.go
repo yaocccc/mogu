@@ -702,7 +702,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	h := s.lookupHandle(ref.Session)
 	if h != nil && h.post(func() {
 		switch {
-		case routed:
+		case routed, f.Method == proto.MethodSessionCompact && p.routes.Load() && h.usesController():
 			h.routeRequest(p, f)
 		case f.Method == proto.MethodSessionWorkerTranscript:
 			// Recording polls must not touch the idle clock or start Pi.

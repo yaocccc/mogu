@@ -156,8 +156,8 @@ def user_item(p):
     return dict(id=uid(), type='userMessage', content=parts)
 
 
-def finish(t, turn, status='completed'):
-    if status == 'completed':
+def finish(t, turn, status='completed', compact=False):
+    if status == 'completed' and not compact:
         msg = dict(id=uid(), type='agentMessage', text='')
         item_event(t, turn, msg, True)
         for delta in ['fixture ', 'answer']:
@@ -505,6 +505,30 @@ def handle(frame):
         if conf.get('injection') == 'lostAck':
             os._exit(42)
         return ack(i)
+    if m == 'thread/compact/start' and t['status']['type'] == 'idle':
+        if set(p) != {'threadId'} or conf.get('rejectCompact'):
+            return reject(i)
+        turn = dict(id=uid(), status='inProgress', items=[], itemsView='full')
+        t['turns'].append(turn)
+        t['status'] = dict(type='active', activeFlags=[])
+        save(t)
+        count(m, tid, turn['id'])
+        if conf.get('lostTurnAck'):
+            os._exit(43)
+        if not conf.get('completeBeforeCompactAck'):
+            ack(i)
+        note('thread/status/changed', threadId=tid, status=t['status'])
+        note('turn/started', threadId=tid, turn=turn)
+        item = dict(id=uid(), type='contextCompaction')
+        item_event(t, turn, item, True)
+        if not conf.get('holdTurn'):
+            if not conf.get('failTurn'):
+                turn['items'].append(item)
+                item_event(t, turn, item)
+            finish(t, turn, 'failed' if conf.get('failTurn') else 'completed', compact=True)
+        if conf.get('completeBeforeCompactAck'):
+            ack(i)
+        return
     turn = (t['turns'] or [{}])[-1]
     if m == 'turn/start' and t['status']['type'] == 'idle':
         if p.get('model') and p['model'] not in [x['model'] for x in models()]:

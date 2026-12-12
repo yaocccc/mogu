@@ -191,7 +191,7 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 				break
 			}
 			i.Driver, i.Health = d, driver.Ready
-			i.Capabilities = driver.Capabilities{SetModel: true, SetThinking: true, Images: true, Steer: true, Approval: true}
+			i.Capabilities = driver.Capabilities{SetModel: true, SetThinking: true, Images: true, Steer: true, Approval: true, Compact: true}
 		}
 		if autoCodex && (i.Health != driver.Ready || stores[root] != "") {
 			continue
