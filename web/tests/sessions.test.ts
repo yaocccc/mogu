@@ -812,6 +812,19 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('')
   })
 
+  it('settles a withdrawn Pi input without a failure toast or a second copy in the draft',async () => {
+    const {store,tab,reply,sock,submitId,ui} = await routeSetup()
+    const sent = store.send(tab.id,'withdrawn',{behavior:'followUp'})
+    const op = {operationId:submitId(),logicalId:'L'}
+    await reply(Methods.SessionSubmit,{...op,state:'accepted',seq:1})
+    await sent
+    expect(tab.pendingIds?.has(op.operationId)).toBe(true)
+    sock().event('session.operationChanged',{...op,state:'failed',reason:'dequeued',seq:2})
+    expect(tab.pendingIds?.has(op.operationId)).toBe(false)
+    expect(tab.draft).toBe('')
+    expect(ui.ui.toasts).toHaveLength(0)
+  })
+
   it('ignores an early lookup miss while the submit can still register',async () => {
     const {tab,store,submitId,reply,fail} = await routeSetup()
     const sent = store.send(tab.id,'in flight')

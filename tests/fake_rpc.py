@@ -107,6 +107,7 @@ if not ENTRIES:
 # Only the explicit held-turn fixture uses this native queue. The test can
 # release it after approval without relying on timers or simulated WS patches.
 held_turn = False
+native_steering = []
 native_followup = []
 queue_approved = threading.Event()
 
@@ -546,10 +547,12 @@ try:
             emit({'type': 'agent_start'})
             emit({'type': 'message_end', 'message': user['message']})
             data = {'disposition': 'started' if c['message'] == '/controller-hold' else 'handled'}
-        elif typ == 'prompt' and held_turn and c.get('streamingBehavior') == 'followUp':
-            native_followup.append(c['message'])
-            emit({'type': 'queue_update', 'steering': [], 'followUp': list(native_followup)})
-            emit({'type': 'extension_ui_request', 'id': 'queue-approval', 'method': 'confirm', 'title': 'Continue native followup?'})
+        elif typ == 'prompt' and held_turn and c.get('streamingBehavior') in ('steer', 'followUp'):
+            queue = native_followup if c['streamingBehavior'] == 'followUp' else native_steering
+            queue.append(c['message'])
+            emit({'type': 'queue_update', 'steering': list(native_steering), 'followUp': list(native_followup)})
+            if queue is native_followup:
+                emit({'type': 'extension_ui_request', 'id': 'queue-approval', 'method': 'confirm', 'title': 'Continue native followup?'})
             data = {'disposition': 'queued'}
         elif typ == 'prompt' and c['message'] == '/mogu-slow':
             # A long streaming turn in a thread, to exercise busy state and abort.
@@ -643,7 +646,10 @@ try:
                 threading.Thread(target=abort_ack, daemon=True).start()
                 continue
         elif typ == 'clear_queue':
-            data = {'steering': [], 'followUp': []}
+            data = {'steering': list(native_steering), 'followUp': list(native_followup)}
+            native_steering.clear()
+            native_followup.clear()
+            emit({'type': 'queue_update', 'steering': [], 'followUp': []})
         else:
             emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': False, 'error': 'Unsupported fake command: ' + typ})
             continue

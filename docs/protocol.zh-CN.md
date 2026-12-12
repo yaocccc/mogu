@@ -200,7 +200,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，取得所有成�
 | --- | --- | --- |
 | `session.prompt` | `{"session","text","images"?,"behavior"?}` | 发送消息。会话忙碌时，`behavior` 为 `"steer"`（默认，在下一个边界插话）或 `"followUp"`（等本轮结束） |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | 中止当前运行。即使是纯 Pi 句柄也可指定所显示的写者代次和正在运行的操作 ID。不匹配时不停止任何内容，返回 `unavailable`，原因分别为 `stale_binding` 或 `stale_operation`。两者均省略时，请求作用于当前运行。 |
-| `session.dequeue` | `{"session"}` | 取回排队的插话和追加消息 |
+| `session.dequeue` | `{"session"}` | 取回 Pi 原生队列的插话和追加消息，不启动写者。已协商路由的客户端在当前轮运行期间也能对未隐藏的纯 Pi 别名执行此操作。匹配的提交以 `failed` / `dequeued` 终结；只恢复响应返回的正文，不要再按收据恢复一次。 |
 | `session.compact` | `{"session","instructions"?}` | 压缩上下文 |
 | `session.models` / `session.setModel` | `{"session"}` / `{"session","provider","id"}` | 列出 / 选择模型 |
 | `session.thinkingLevels` / `session.setThinking` | `{"session"}` / `{"session","level"}` | 列出 / 选择思考强度 |

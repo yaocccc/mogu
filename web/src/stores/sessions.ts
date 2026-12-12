@@ -889,7 +889,7 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (own) tab.receipt = terminal(op) ? undefined : op
   followSubmission(tab, op)
   resolveQueued(tab, op)
-  if (op.state === 'failed') toast('warning', failureMessage(op.reason))
+  if (op.state === 'failed' && op.reason !== 'dequeued') toast('warning', failureMessage(op.reason))
   return op
 }
 

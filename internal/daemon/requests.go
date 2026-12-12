@@ -158,8 +158,16 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		}
 		cmd = pirpc.Abort()
 	case proto.MethodSessionDequeue:
+		// A native queue belongs to the live writer. Never start one to clear it.
+		if h.owner != "" {
+			ref(problem(proto.CodeReadOnly, "another writer owns this session"))
+			return
+		}
+		if h.client == nil || h.phase != proto.PhaseLive {
+			p.reply(f.ID, proto.DequeueResult{}, nil)
+			return
+		}
 		cmd = pirpc.Dequeue()
-		convert = piResult[proto.DequeueResult]
 		refresh = true
 	case proto.MethodSessionCompact:
 		v, ok := requestParams[proto.CompactParams](p, f)
@@ -236,6 +244,13 @@ func (h *handle) request(p *peer, f proto.Frame) {
 				h.legacySetter(p, f, cmd, verifySetter)
 				return
 			}
+			if f.Method == proto.MethodSessionDequeue {
+				if h.routes.awaitingReceipt() {
+					ref(problem(proto.CodeBusy, "Pi input acknowledgement pending"))
+					return
+				}
+				convert = h.piDequeueResult()
+			}
 			h.command(p, f.ID, cmd, refresh, convert)
 		})
 	})
@@ -286,12 +301,15 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 			}
 			h.modified = time.Now().UnixMilli()
 		}
+		// Settle a successful clear_queue before a refresh can certify idle.
+		// Only rename verifies its result against the refreshed snapshot.
+		var out any
+		if convert != nil && !cmd.IsRename() {
+			out, err = convert(raw)
+		}
 		done := func() {
-			var out any
-			if convert != nil {
-				out, err = convert(raw)
-			}
 			if cmd.IsRename() {
+				out, err = convert(raw)
 				h.s.changed()
 			}
 			h.publish()

@@ -238,14 +238,15 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 		if reading && p.logical.Load() {
 			v.Hidden = false
 		}
-		// Dialogs and negotiated readers can access the Pi projection while
-		// the selection is fenced. Legacy commands still require compatibility.
-		reader := method == proto.MethodSessionDialog || p.routes.Load() && (reading || method == proto.MethodSessionWorkerTranscript)
+		// Taking back a native queue is safe on a negotiated Pi alias even
+		// while its accepted submissions fence out legacy commands.
+		aliasOnly := method == proto.MethodSessionDialog || p.routes.Load() &&
+			(reading || method == proto.MethodSessionWorkerTranscript || method == proto.MethodSessionDequeue)
 		ms, e := s.index.Members(p.ctx, id)
 		if e != nil {
 			return e
 		}
-		if !s.hasPiAlias(v, ms) || !reader && !s.index.CompatiblePi(s.ctx, v.ID, ms[0].Key) {
+		if !s.hasPiAlias(v, ms) || !aliasOnly && !s.index.CompatiblePi(s.ctx, v.ID, ms[0].Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil

@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -57,6 +58,7 @@ type routeState struct {
 	closing, releasing                         *execution.Session
 	deliveryChecked, deliveryBlocked           bool
 	piRunFailed, wasBusy                       bool
+	piQueued                                   map[string][sha256.Size]byte
 	piSettlement                               *piSettlement
 	notice                                     *turnNotice
 	piRetry                                    <-chan time.Time
@@ -596,6 +598,12 @@ func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
 		if c == h.client {
 			if e == nil {
 				r.State = driver.Accepted
+				if j.op.Intent != "next" && pirpc.Disposition(raw) == "queued" {
+					if h.routes.piQueued == nil {
+						h.routes.piQueued = make(map[string][sha256.Size]byte)
+					}
+					h.routes.piQueued[j.op.ID] = sha256.Sum256([]byte(j.v.Text))
+				}
 				if pirpc.PromptHandled(raw) && h.settled == settled && !h.state.Busy {
 					h.dropNotice(j.op.ID)
 				}
@@ -694,9 +702,17 @@ func (h *handle) finishTurn(turn string, ok bool) {
 	h.finishRouteOps(turn, ok, ops, nil)
 }
 func (h *handle) finishRouteOps(turn string, ok bool, ops, remaining []catalog.Operation) {
+	reason := ""
+	if !ok {
+		reason = "turn_failed"
+		h.routes.paused = true
+	}
 	for _, op := range ops {
 		h.finishNotice(op.ID, turn, ok)
 	}
+	h.settleRouteOps(turn, reason, ops, remaining)
+}
+func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Operation) {
 	if len(remaining) == 0 {
 		delete(h.routes.turns, turn)
 		if len(h.routes.turns) == 0 {
@@ -705,12 +721,12 @@ func (h *handle) finishRouteOps(turn string, ok bool, ops, remaining []catalog.O
 	} else {
 		h.routes.turns[turn] = remaining
 	}
-	to, reason := "completed", ""
-	if !ok {
-		to, reason = "failed", "turn_failed"
-		h.routes.paused = true
+	to := "completed"
+	if reason != "" {
+		to = "failed"
 	}
 	for _, o := range ops {
+		delete(h.routes.piQueued, o.ID)
 		if e := h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason); e != nil {
 			h.routes.paused = true
 		}
@@ -896,6 +912,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
 	h.routes.notice = nil
+	h.routes.piQueued = nil
 	h.clearRouteSettlement()
 	if d := h.routes.acceptedDebt; d != nil {
 		d.lost = true
