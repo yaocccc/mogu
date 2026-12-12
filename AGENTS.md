@@ -1,6 +1,6 @@
 # Mogu 开发指南
 
-适用于整个仓库。使用说明见 [README](README.zh-CN.md)，开发与发布流程见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。Mogu（Go 模块 `github.com/yaocccc/mogu`，仓库 <https://github.com/yaocccc/mogu>）是独立的开源 Go 项目，目标是开源、好用、轻量、灵活的 agent 编排器：核心小而清晰，把定制权交给用户。生产驱动为 Pi 和原生 Codex App Server（独立 stdio 子进程）；Fake 只用于测试。路线图见 [docs/roadmap.zh-CN.md](docs/roadmap.zh-CN.md)，新增设计应避免妨碍这些方向（协议只增不改、客户端不读 daemon 主机文件等既有规则已覆盖）。
+适用于整个仓库。使用说明见 [README](README.zh-CN.md)，开发与发布流程见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。Mogu（Go 模块 `github.com/yaocccc/mogu`，仓库 <https://github.com/yaocccc/mogu>）是独立的开源 Go 项目，目标是开源、好用、轻量、灵活的 agent 编排器：核心小而清晰，把定制权交给用户。生产驱动为 Pi 和原生 Codex App Server（独立 stdio 子进程）；Fake 只用于测试。后续方向见 [README 中的路线图](README.zh-CN.md#路线图)，新增设计应避免妨碍这些方向（协议只增不改、客户端不读 daemon 主机文件等既有规则已覆盖）。
 
 默认状态目录为 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 或 `--state-dir` 覆盖），新索引只升级受支持的 schema，先保存一致备份；未知版本或损坏必须拒绝，禁止靠删除索引重建归属。Mogu 自己的数据（发现记录、token、项目列表、缓存、客户端设置）都在状态目录；会话写锁固定在 `~/.config/mogu/locks`，不随状态目录覆盖而变。Pi agent 目录中的会话、设置、模型、登录与项目内 `.pi/settings.json` 属于 Pi 后端，只按 Pi 的格式读写。Mogu 不读写 `~/.pi` 下其他前端的文件。
 

@@ -1,6 +1,6 @@
 # The Mogu Protocol: Write Your Own Client
 
-[简体中文](protocol.zh-CN.md) · [Back to README](../README.md) · [User guide](guide.md) · [Roadmap](roadmap.md)
+[简体中文](protocol.zh-CN.md) · [Back to README](../README.md) · [User guide](guide.md) · [Roadmap](../README.md#roadmap) · [Documentation](README.md)
 
 Mogu is **protocol-first**. The daemon `mogud` exposes everything it can do through one documented protocol: JSON messages over a WebSocket. Any program that speaks it is a full Mogu client: a terminal UI, a web page, a mobile app, an editor plugin, a script, a chat bot, or anything else you can think of.
 
@@ -8,19 +8,23 @@ The official terminal client `mogu` is just one implementation. It has no privat
 
 > **Status:** protocol version **1**. The project is early, and the protocol will keep growing, but only in backward-compatible ways (see [Compatibility](#compatibility)). No SDKs or bindings for other languages exist yet.
 
-**Source of truth.** This page explains the protocol and how to use it. Exact field lists live in the source: [internal/proto/proto.go](../internal/proto/proto.go) (methods, events, parameters, results, error codes), [internal/proto/apply.go](../internal/proto/apply.go) (reference patch logic), and [internal/view/view.go](../internal/view/view.go) and [internal/view/dashboard.go](../internal/view/dashboard.go) (display data). JSON field names in those files are the wire names. A table of every method and event is in the [user guide](guide.md#protocol-overview).
+Read [Connecting](#connecting) → [Version check](#version-check) → [Typical client flow](#typical-client-flow). For writes, read [Routed submissions](#routed-submissions) and [Errors](#errors) before sending.
+
+See the [method and event index](guide.md#protocol-overview). The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
 
 ## A complete example
 
-[examples/minimal-client/main.go](../examples/minimal-client/main.go) is a working client in about a hundred lines. It imports nothing from this module, only the Go standard library and a WebSocket library. It connects, checks the protocol version and lists running sessions:
+[minimal-client](../examples/minimal-client/main.go) uses only the Go standard library and a WebSocket library. It checks the protocol version, negotiates supported features and lists live sessions. Set `MOGU_OPERATION_ID` to look up an existing operation. It never submits a prompt.
 
-```sh
-# terminal 1
-bin/mogud
-# terminal 2: pair this client (see "Pairing"), then use its device credential
-export MOGU_URL=ws://127.0.0.1:8765/ws
-export MOGU_TOKEN=mogu_dev_...   # the paired device credential; keep it out of shell history
-go run ./examples/minimal-client
+Start `bin/mogud` in another terminal. The sample expects an existing device credential obtained via [pairing](#connecting). It does not implement `/pair` itself. Use the credential returned to this client on approval. Neither the PIN nor the private token in `daemon.json` works here. The sample accepts `wss://` or loopback `ws://` only. From the repository root, run the following in Bash.
+
+```bash
+(
+  read -rs -p 'Device credential: ' MOGU_TOKEN || exit 1
+  printf '\n'
+  export MOGU_TOKEN MOGU_URL=ws://127.0.0.1:8765/ws
+  go run ./examples/minimal-client
+)
 ```
 
 Example output:
@@ -51,7 +55,7 @@ URL query tokens are not accepted, and neither is the daemon's private token. A 
 **Where the URL and credential come from.**
 
 - A client on another machine (and any browser) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing](guide.md#pairing).
-- Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listen address), `urls` (all listen addresses; absent in records of older daemons), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
+- Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listener, otherwise the first listener), `urls` (all listen addresses; absent in records of older daemons), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
 
 **Message size.** Snapshots of long sessions can be several megabytes; raise your WebSocket library's read limit (the official client allows 128 MiB). The daemon accepts incoming messages up to 16 MiB.
 
@@ -69,11 +73,11 @@ daemon -> client   event      {"event":"...","data":{...}}
 - **Responses.** Every request gets exactly one response with the same `id`, either `result` or `error`. A method with no result returns `"result":{}`. Responses are not necessarily in request order, and events may arrive between a request and its response, so match responses by `id`.
 - **Events.** Pushed by the daemon, never answered. Tell them apart from responses by the `event` field.
 
-A real exchange with a daemon (paths shortened):
+Each nonempty line below is a separate JSON frame. The paths are shortened.
 
-```json
+```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.1.0","protocol":1,"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.1.0","protocol":1,"features":["logicalSessionsV1","modelRoutesV1","nativeHandoff"],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -85,15 +89,29 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `1`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+
 ### Logical session negotiation
 
-If `daemon.info.features` contains `logicalSessionsV1`, request `client.enableFeatures({"features":["logicalSessionsV1"]})` on **each** connection. Wait for the echoed set, then fetch `sessions.live`, `sessions.list` and `sessions.dirs` again. Unknown features are not enabled. Without negotiation, the client keeps the legacy Pi view. Protocol version remains 1. This feature does not authorize model routing.
+Read `daemon.info.features` on **every connection**. Without negotiation the daemon exposes the legacy Pi view. Request `logicalSessionsV1` to list and reopen native sessions. For routed sends, also request `modelRoutesV1` if advertised. When both are offered, send this request after `daemon.info`.
+
+```json
+{"id":2,"method":"client.enableFeatures","params":{"features":["logicalSessionsV1","modelRoutesV1"]}}
+```
+
+Wait for the response and check the returned feature names. Refresh `sessions.live`, `sessions.list` and `sessions.dirs` once logical sessions are enabled. Routes require both features. `nativeHandoff` is an advertisement in `daemon.info` and is absent from the negotiation response.
+
+#### Listing and reopening sessions
 
 Each new `logicalId` indexes one native session on one instance. Legacy mixed sessions keep their IDs and members. The logical list returns persistent `logicalId`, optional `parentLogicalId`, instance `source`, `availability` and per-instance `discovery` status. A mixed row combines live state across segments and takes its history title from the first segment. `storage_changed` means a different inode replaced the original path, not that it is `missing`. Pass `next` as `cursor` with the same query: a different query or list generation returns `unavailable/list_changed`. Restart at page one. Set `refresh:true` for an explicit asynchronous rescan; `sessions.changed` invalidates the listing. Directory discovery is independent of session pagination. `session.open` takes **one** of `logicalId` and `file`; the returned `session` is a transient subscription handle. A missing file name is not a native session ID. After reconnecting, negotiate `logicalSessionsV1` again and reopen by `logicalId` when available. Only a compatible pure Pi file session can fall back to `file`. Mixed history without verified segment boundaries reports `segments_unavailable` instead of returning a misleading transcript. Opening, subscribing and listing do not acquire a writer.
 
 After negotiation, use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Use this parameter alone. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows in case an older daemon ignored the filter.
 
-The segment rules below apply only to legacy mixed histories. When the ledger contains ordered segments, a negotiated reader gets one timeline through `session.subscribe`. Each block carries optional `source` (instance) and `segmentId`; changes of segment indicate a source boundary, not another user turn. Item/tool IDs are opaque and scoped to the segment. `role:"history_gap"` has `historyGap` `history_unavailable`, `handoff_unverified` or `native_tail_advanced` and does not count as a message. No raw transfer prefix is returned. `native_tail_advanced` means the native history of a sealed segment was appended externally past its fixed boundary: the transcript keeps that boundary, does not show the appended content and does not switch back to that backend. While a handoff is attempting delivery or its outcome is unknown, the source is shown only through the saved tail, never with later appends. An oversized complete subscription returns `unavailable/history_too_large`; a complete subscriber overtaken by such a reload receives `session.closed` with the same reason. Subscribe with `maxBytes`, then use `session.history` and `session.itemChunk` at that revision. Never silently treat one page as the full transcript.
+#### Legacy segmented history
+
+These rules apply only to legacy mixed histories. When the ledger contains ordered segments, a negotiated reader gets one timeline through `session.subscribe`. Each block carries optional `source` (instance) and `segmentId`; changes of segment indicate a source boundary, not another user turn. Item/tool IDs are opaque and scoped to the segment. `role:"history_gap"` has `historyGap` `history_unavailable`, `handoff_unverified` or `native_tail_advanced` and does not count as a message. No raw transfer prefix is returned. `native_tail_advanced` means the native history of a sealed segment was appended externally past its fixed boundary: the transcript keeps that boundary, does not show the appended content and does not switch back to that backend. While a handoff is attempting delivery or its outcome is unknown, the source is shown only through the saved tail, never with later appends. An oversized complete subscription returns `unavailable/history_too_large`; a complete subscriber overtaken by such a reload receives `session.closed` with the same reason. Subscribe with `maxBytes`, then use `session.history` and `session.itemChunk` at that revision. Never silently treat one page as the full transcript.
+
+#### Renaming, deleting and hiding sessions
 
 `sessions.rename` accepts `logicalId,name`; for one native Pi history on any Pi instance it renames the native session. For a non-Pi or mixed session this changes only the logical name. `sessions.delete {logicalId}` deletes that native history; `nativeDelete` signals this option on rows without `file`. The hint describes the session type, not readiness. A logical delete cannot force past a busy run (including a legacy prompt) or unresolved operations. Refusal stops nothing: it may return `busy` or `unavailable` (for example `writer_busy` or `native_mutation_unavailable`). A logical delete requires confirmation that the attached writer is idle. For a client that negotiated `logicalSessionsV1`, renaming or deleting the default Pi instance’s single native session by `logicalId` or `file` checks the exact member, file identity, outstanding operations and writer idleness, not legacy compatibility. `session.selectRoute` alone does not revoke that access; clients without negotiation remain subject to the legacy restrictions. Only deletion by `file` can force a legacy prompt to stop; it cannot bypass outstanding routed operations.
 
@@ -103,21 +121,23 @@ The daemon verifies ownership, idleness and pending operations and takes all mem
 
 `sessions.hide` and `sessions.restore` take `logicalId`; query `sessions.list({"hidden":true})` to find hidden rows. Hiding does not delete native files. Unnegotiated clients cannot open or mutate a mixed member by reusing an earlier Pi file or handle.
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `1`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
-
 #### Handoff disclosure
 
 When `daemon.info.features` advertises `nativeHandoff`, negotiate the usual `logicalSessionsV1` and `modelRoutesV1` on each connection. Stage selections in the tab. Send `localRoute:true`, `routeId`, optional `thinking` and the current `expectedSelectionVersion` in `session.submit`. Local routes are independent of the shared selection version. Requests without `localRoute` still check the shared selection set by `session.selectRoute`. Use the older protocol when the advertisement is absent.
 
 A same-instance send keeps its handle. A cross-instance `next` creates a new native session. Render its first user message normally, including the Markdown history and current request. Operation receipts keep the submitted session in `logicalId` and identify the destination in `targetLogicalId`. Only the initiating tab tracking this `operationId` should follow it with `session.open` and `session.subscribe`. A `send_attempting` event may precede an approval. Subscribe provisionally then, return to the source on definite non-delivery, and address approvals and stops to the actual destination handle. Query the original operation ID after reconnecting. Never resend automatically.
 
+#### Legacy handoff metadata
+
 The following disclosure fields apply only to legacy mixed histories. The leading `user` or `history_gap` block of a target segment may contain `details.handoff`. A verified example is `{"status":"excerpted","target":"reused","included":{"records":2,"ranges":[[1,1],[4,4]]},"omitted":{"records":2,"ranges":[[2,3]]}}`. `target` means `first` use of this native identity in this logical history, or `reused`; it is not a claim about model memory. `complete` means no records were omitted **from this transfer's delta**, not that the whole transcript was sent. Ranges are inclusive, one-based logical record ordinals, not turns or item IDs. Each list shows the first three ranges at most; optional `more` counts additional ranges and `records` counts all records in that list. Do not infer coverage for unlisted ordinals. No text, native key, receipt or hash is included.
 
 For legacy segmented handoffs, an ACK without verified readback, a changed input, or an unreadable target yields only `{"status":"unverified"}`. Export redacts plain credentials in curl `-u VALUE`, `-uVALUE`, `--user VALUE`, `--user=VALUE`, combined short options such as `curl -su user:pass`, and URL `user:pass@`; when credentials are ambiguous, the entire optional assistant reply counts toward `omitted`. Required records with ambiguous credentials block the handoff with `handoff_credential_material`. The `-u` rule applies to curl, not to `git push -u` or `sort -u`. Do not interpret tool details as disclosure. Missing metadata (old daemon, first segment, or a window starting after the boundary) makes no claim. Old clients can ignore these fields. `operations.acknowledge` is an explicit decision to stop waiting, not a native receipt. The browser asks for a second confirmation; it does not unlock the native tail, send input or drain the queue.
 
-### Routed submissions (P3 integration)
+<a id="routed-submissions-p3-integration"></a>
 
-The additive `modelRoutesV1` methods run over this same authenticated socket. The daemon advertises this feature when it has assembled an enabled writer backend. This describes protocol support, not a guarantee of login, model availability or permission to perform a particular handoff. Released clients must wait for both the advertisement and the per-connection acknowledgement, not probe an old daemon with a routed `session.new`.
+### Routed submissions
+
+The daemon advertises `modelRoutesV1` when at least one backend is ready at startup. The client must [negotiate](#logical-session-negotiation) it before using a routed `session.new`. A successful negotiation does not verify login, model availability or permission to perform a particular handoff.
 
 * After negotiation, `models.preview` / `session.models` add `routes`. Treat `routeId` as opaque. In `models.preview`, optional `defaultRoute` identifies the route for a new draft with no user selection from `defaultBackend` (the first enabled instance if unset). If its route is unavailable, the hint is omitted. A routed draft uses `session.new {creationId,cwd,routeId,thinking?}`; an ambiguous creation can be queried via `operations.get {operationId: creationId}`. Do not repeat creation with a new ID.
 * When checking a selected instance, `unavailable/model_catalog_timeout` and `unavailable/model_catalog_unavailable` mean the model directory could not be verified. Unlike `route_unavailable`, these are not evidence that the model disappeared. No fallback or automatic resend is performed.
@@ -140,6 +160,16 @@ For a read-only recovery example, run [minimal-client](../examples/minimal-clien
 
 ## Typical client flow
 
+Use a distinct ID for each scope.
+
+| ID | Lifetime and use |
+| --- | --- |
+| Frame `id` | Match one request and response on this connection. |
+| `logicalId` | Reopen a session on the same daemon across reconnects. |
+| `session` | Address a temporary handle for subscriptions and actions. |
+| `creationId` or `operationId` | Look up the original creation or submission after a lost reply. |
+| `bindingEpoch` | Guard an action against a change of writer. |
+
 ### 1. Discover
 
 - `sessions.live`: sessions that are running on the daemon now (they have an agent process).
@@ -150,12 +180,13 @@ Global events keep these lists fresh without polling: `sessions.live` (full repl
 
 ### 2. Get a session handle
 
-Sessions are addressed by a **handle** (`SessionInfo.session`), a string chosen by the daemon and valid for that daemon's lifetime.
+A `SessionInfo.session` handle can be reclaimed. Keep the daemon identity and `logicalId` for reopening.
 
-- `session.new` `{"cwd":"/abs/dir"}` starts a new session (optional `provider`, `modelId`, `thinking`). Clients usually keep a new session as a local draft and call this only when the user sends the first message.
-- `session.open` `{"file":"/abs/path.jsonl"}` opens a session from history; opening the same file twice returns the same handle.
+- For a new routed session, keep the draft locally until the first send. Use `models.preview` to choose an available route, then call `session.new` with `creationId`, `cwd` and `routeId` as described in [Routed submissions](#routed-submissions).
+- For history, call `session.open` with `{"logicalId":"…"}` after negotiation.
+- Legacy Pi clients use `session.new` with `cwd` and optional `provider`, `modelId`, `thinking`, or `session.open` with `{"file":"/abs/path.jsonl"}` for compatible files.
 
-Both return `{"session":{...SessionInfo...}}`. A cold open does not start a writer. Reopening a session whose handle already owns a writer joins that handle's live view; it is not re-read from native history, and the items of a turn that has just finished may arrive as a later `Patch`. An available session without a selected route is not `readOnly`: use `session.selectRoute` for the first selection. A healthy multi-segment session reopened by `logicalId` has `readOnly=false` and can use `session.submit` with its existing selection; no new `session.selectRoute` is needed. `unavailable/binding_changed` means the member or binding changed during the request. If membership changes during open and a writer or write barrier prevents the old handle from retiring, the daemon returns this error rather than waiting. Retry the open by `logicalId` and subscribe again. It is not a delivery receipt. Apart from read-only aliases, `readOnly` signals a writer conflict, a history gap or unavailability. After an instance ID change with the same driver and root, a verified single-member history can reopen read-only; the send selection does not migrate. Select a route again before sending.
+Both return `{"session":{...SessionInfo...}}`. A cold open does not start a writer. Reopening a session whose handle already owns a writer joins that handle's live view; it is not re-read from native history, and the items of a turn that has just finished may arrive as a later `Patch`. An available session without a selected route is not `readOnly`: stage the route locally on a daemon advertising `nativeHandoff`, or use `session.selectRoute` on older route-aware daemons. A healthy legacy multi-segment session reopened by `logicalId` has `readOnly=false` and can use `session.submit` with its existing selection; no new `session.selectRoute` is needed. `unavailable/binding_changed` means the member or binding changed during the request. If membership changes during open and a writer or write barrier prevents the old handle from retiring, the daemon returns this error rather than waiting. Retry the open by `logicalId` and subscribe again. It is not a delivery receipt. Apart from read-only aliases, `readOnly` signals a writer conflict, a history gap or unavailability. After an instance ID change with the same driver and root, a verified single-member history can reopen read-only; the send selection does not migrate. Select a route again before sending.
 
 ### 3. Subscribe and follow
 
@@ -173,19 +204,19 @@ Both return `{"session":{...SessionInfo...}}`. A cold open does not start a writ
 
 `meta` is `SessionMeta` (status, model, queues, pending dialogs, plan, Git status and more); `items` is the transcript as display items (`view.Item`). After that, the daemon sends `session.patch` events, each moving the snapshot from `revision - 1` to `revision`. Apply a patch in this order:
 
-1. If `revision` is not your revision + 1, stop and **subscribe again**.
+1. On `windowReset:true` or a revision other than the current revision + 1, **resubscribe**. Validate the whole patch before mutating local state.
 2. `meta`, if present, replaces your meta wholesale.
-3. `items`, if present, replaces the tail of the transcript: `items[start:] = items.items` (an empty list truncates).
-4. `deltas` append streamed text to existing items: `items[index].text += text`, `items[index].thinking += thinking`. If the item at `index` does not have the given `id`, **subscribe again**.
+3. For `items`, replace the transcript tail starting at the absolute `start` index. In a paged snapshot, keep only the part overlapping the loaded window. Resubscribe if the replacement leaves a gap or truncates before `itemBase`.
+4. Apply `deltas` to the resulting items. Ignore nonnegative indices before `itemBase`. Append `text` and `thinking` at `index - itemBase`. Resubscribe on invalid indices, mismatched IDs or deltas targeting a placeholder or tool summary. Advance the revision after success.
 
-Patches seen during a streaming reply (from a real daemon, handle shortened):
+Example of two successive patches, starting from revision 6 with item `live-2/0` already at index 8.
 
-```json
+```jsonl
 {"event":"session.patch","data":{"session":"X5ND…","revision":7,"deltas":[{"index":8,"id":"live-2/0","text":"prompt "}]}}
-{"event":"session.patch","data":{"session":"X5ND…","revision":9,"items":{"start":8,"items":[{"id":"live-2/0","role":"assistant","text":"Fixture prompt completed","messageIndex":8}]}}}
+{"event":"session.patch","data":{"session":"X5ND…","revision":8,"items":{"start":8,"items":[{"id":"live-2/0","role":"assistant","text":"Fixture prompt completed","messageIndex":8}]}}}
 ```
 
-[`Snapshot.Apply`](../internal/proto/apply.go) is the reference implementation, about 40 lines you can port to any language. Resubscribing is always correct: it returns a fresh snapshot.
+See [`Snapshot.Apply`](../internal/proto/apply.go) for the reference implementation. A fresh subscription replaces the local snapshot.
 
 **Paged history.** Without `maxBytes`, subscriptions still return the full snapshot. To fetch just the latest items, send e.g. `{"session":"X","maxBytes":65536}`. This budgets encoded transcript items, not metadata or the entire WebSocket message. Snapshot `itemBase` is the absolute index of the first returned item (default 0). An older daemon may return the full snapshot instead.
 
@@ -195,6 +226,8 @@ Patches seen during a streaming reply (from a real daemon, handle shortened):
 - Patch indices remain absolute; for a loaded item subtract the current base before indexing the local array. On `windowReset: true`, resubscribe with the same byte budget instead of applying the patch. Clients may hold different amounts of history at the same revision.
 
 ### 4. Act
+
+Use [`session.submit`](#routed-submissions) for routed input. The `session.prompt` and model setter rows below describe the legacy Pi path. Check backend capabilities before offering actions.
 
 | Method | Params | Effect |
 | --- | --- | --- |
@@ -228,12 +261,13 @@ Codex async questions use an `input` dialog titled `pi-goui:ask-question:v1`. Th
 - `session.close` `{"session","force"?}`: stop the agent for **every** client. A busy session needs `"force":true`. Even on a pure Pi handle, a forced close may include the displayed `bindingEpoch`. If the writer generation changed, nothing is stopped and the reply is `unavailable/stale_binding`; omitting the epoch preserves the unguarded behavior. If a forced close overtakes an ordinary Pi close during its idle check, the ordinary close returns `unavailable/stale_binding` without stopping anything. A concurrent close returns `unavailable/binding_closing` while the controller releases its writer or a native rename or deletion by logical ID is still in progress. While the native process exits, other subscribers can still read history but new writes are refused. Failed writer cleanup returns `unavailable/cleanup_pending` and keeps the write barrier. An in-flight send with no confirmed outcome stays uncertain and is never automatically resent.
 - Dropping the connection is not an unsubscribe. Running sessions wait for the idle timeout, so a client can reconnect, reopen, and subscribe. Use `session.open` with `logicalId` if known and `logicalSessionsV1` is negotiated on the new connection; fall back to `file` only for a compatible pure Pi file session.
 - The `session.closed` event means the handle is gone (for example the session was deleted). If a later request returns `not_found`, discard the stale handle. If the session still exists, reopen by negotiated `logicalId`, or by `file` only for a compatible pure Pi file session.
+- `daemon.shutdown` requests shutdown of the whole daemon and affects every client. Reserve it for an explicit administrative action.
 
 ### 7. Worker task conversations
 
 A Worker tool item (`toolName` `worker`, `details.kind` `worker-ui`) lists its tasks in `details.tasks`; a task that saved a recording has `transcript: {"version":1,"id":"<uuid>"}`. `session.workerTranscript` returns that task's own conversation as ordinary display items, the same `view.Item` blocks as the session transcript (the history the task inherited from its fork is left out). Address the task by recording id, or by the Worker item's `toolId` and the task's `index`. A routed reader must be subscribed to the current pure Pi writer; echo the snapshot's `bindingEpoch` (optional only on its first generation). A selection for the next turn does not redirect this read. Mixed histories, stale epochs and recordings not declared by a live tool on this writer cannot be read through another bridge:
 
-```json
+```jsonl
 {"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
 {"id":11,"method":"session.workerTranscript","params":{"session":"X5ND…","toolId":"call_1","task":0,"revision":42}}
 ```
@@ -259,7 +293,7 @@ Failures use code `unavailable` and a machine-readable `reason` in the error obj
 
 ### 8. Fork from a turn
 
-`session.fork` copies a session's conversation up to the end of one turn into a new session file, the way pi-goui's "fork from this turn" does. Name the turn by its user message: `entry` is that message's item `id` from the transcript (the part before `/` is enough).
+Forking requires a compatible file session on the first Pi instance. `session.fork` copies a session's conversation up to the end of one turn into a new session file, the way pi-goui's "fork from this turn" does. Name the turn by its user message: `entry` is that message's item `id` from the transcript (the part before `/` is enough).
 
 ```json
 {"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"e6/0"}}
@@ -271,7 +305,7 @@ A running session is read through its agent, so earlier turns can be forked whil
 
 | `reason` | Meaning |
 | --- | --- |
-| `unsupported_fork` | Fork is not supported on a non-first Pi instance |
+| `unsupported_fork` | This session does not support a Pi file fork |
 | `fork_busy_turn` | That turn is still running (the last turn can be forked once the session is idle) |
 | `fork_incomplete_reply` | The turn's reply did not finish: an error, an abort or a tool call without a result |
 | `fork_changed` | The conversation changed while reading; choose the turn again |
@@ -284,7 +318,7 @@ These do not need a session:
 
 - **Dashboard.** `dashboard.subscribe` returns the full current statistics (`view.Dashboard`) at once; after that, `dashboard.changed` events carry full replacements to subscribed connections only. `dashboard.unsubscribe` stops them. Both are idempotent, per connection. `revision` only compares within one daemon lifetime, so subscribe again after reconnecting.
 - **Plan usage.** `usage.plans` returns the daemon host's plan quotas; `usage.changed` is sent to all connections when they change.
-- **Codex fast mode.** `fast.get`, `fast.set` and the `fast.changed` event.
+- **Pi Fastmode** uses `fast.get`, `fast.set` and `fast.changed`. Native Codex uses the [per-turn speed](#routed-submissions) instead.
 - **Daemon host helpers.** `models.preview`, `fs.dirs` (directory completion), `fs.files` (`@file` completion: by `session`, or by `cwd` when `session` is empty for a draft; never starts Pi; optional `fuzzy:true` asks for a case-insensitive in-order subsequence match with file names ranked first, and a supporting daemon echoes `fuzzy:true` in the result, otherwise the query is a case-insensitive path substring), `fs.git` (work tree summary).
 - **Projects and history.** `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete`, `sessions.rename`, `sessions.delete`.
 
@@ -295,9 +329,10 @@ Ignore any of these if your client does not need them. A script that only sends 
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `bad_request` | Invalid parameters | Fix the request |
+| `conflict` | Stale history revision or conflicting reuse of an operation ID | Discard stale pages and resync. For an operation, query the original ID before taking further action |
 | `unknown_method` | The daemon does not know the method | Treat the feature as unavailable (for example, an older daemon) |
 | `not_found` | Unknown handle, dialog or file | For a session handle: reopen by negotiated `logicalId`; fall back to `file` only for a compatible pure Pi file session |
-| `busy` | The session is running | Retry with `force`, or abort first |
+| `busy` | Session or operation is busy | Wait for idle. Only use `force` on methods that support it and with explicit confirmation. It cannot override a logical deletion barrier |
 | `read_only` | Another Mogu daemon holds the session's write lock | Show the session read-only |
 | `backend` | The agent rejected the command or failed | Show the message |
 | `unknown` | **The outcome is unknown** (timeout, agent exited) | **Never retry automatically**: the action may already have happened. Let the user decide |

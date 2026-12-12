@@ -1,6 +1,6 @@
 # Cloudflare Worker: Mogu → Telegram
 
-[中文](README.zh-CN.md)
+[中文](README.zh-CN.md) · [Documentation](../../docs/README.md) · [Webhook events](../../docs/notifications.md#events) · [Worker source](worker.js)
 
 `worker.js` receives the standard webhook events that `mogud` sends and forwards them to Telegram with MarkdownV2 formatting. It is a single file with no dependencies and no build step. It is separate from Mogu core, so you can edit the message style or filters, or switch to another push channel.
 
@@ -34,13 +34,13 @@ With Wrangler you can run `wrangler secret put WEBHOOK_TOKEN` and repeat it for 
 
 ## Configure mogud
 
-Add the following to `mogud.json` and restart mogud:
+Merge this section into [`mogud.json`](../../docs/guide.md#mogudjson) on the daemon host. Replace the URL with the deployed Worker address and `<WEBHOOK_TOKEN>` with the matching secret. Keep the file private (`0600`) and restart `mogud`. The Telegram bot token and chat ID stay in the Worker.
 
 ```json
 {
   "notify": {
     "webhook": {
-      "url": "https://mogu-notify.<your-subdomain>.workers.dev",
+      "url": "https://mogu-notify.example.com",
       "headers": {
         "Authorization": "Bearer <WEBHOOK_TOKEN>"
       }
@@ -51,8 +51,10 @@ Add the following to `mogud.json` and restart mogud:
 
 ## Test with curl
 
+Replace the example host and token. Each successful request sends a message to the configured Telegram chat. Use a test chat and synthetic data.
+
 ```bash
-curl -i https://mogu-notify.<your-subdomain>.workers.dev \
+curl -i https://mogu-notify.example.com \
   -H 'Authorization: Bearer <WEBHOOK_TOKEN>' \
   -H 'Content-Type: application/json' \
   -d '{
@@ -71,7 +73,7 @@ curl -i https://mogu-notify.<your-subdomain>.workers.dev \
 A multi-question test:
 
 ```bash
-curl -i https://mogu-notify.<your-subdomain>.workers.dev \
+curl -i https://mogu-notify.example.com \
   -H 'Authorization: Bearer <WEBHOOK_TOKEN>' \
   -H 'Content-Type: application/json' \
   -d '{"version":1,"id":"test-2","event":"input.required","timestamp":1797058800000,"source":{"name":"home-server"},"backend":"codex","session":{"logicalId":"s1","project":"bitlv"},"questions":[{"question":"Which env?","options":["staging","prod"],"multiSelect":false},{"question":"Which checks?","options":["unit","e2e"],"multiSelect":true}]}'

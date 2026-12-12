@@ -1,6 +1,6 @@
 # 通知（Webhook）
 
-[English](notifications.md)
+[English](notifications.md) · [文档导航](README.zh-CN.md) · [daemon 配置](guide.zh-CN.md#mogudjson) · [Telegram 示例](../examples/cloudflare-worker/README.zh-CN.md)
 
 会话需要你关注时，`mogud` 可以通知外部服务：一轮执行完成、失败或被中止，或者 agent 正在等待你回答问题或审批操作。通知由 daemon 自己发出，所以即使没有 TUI 或 WebUI 连接、会话在后台跑完，也照样会发送。Pi、Codex 以及以后的后端使用同一种事件格式。
 
@@ -30,14 +30,14 @@ Mogu 只负责生成标准事件并投递出去，通知渠道、消息排版、
 | 字段 | 是否必填 | 说明 |
 |---|---|---|
 | `notify` | 否 | 通知配置入口。不配置时通知关闭，现有行为不变。 |
-| `notify.webhook.url` | 配置了 `webhook` 时必填 | 接收事件的地址，每个事件发一次 `POST`。 |
-| `notify.webhook.headers` | 否 | 自定义 HTTP 请求头，字符串到字符串的对象，例如 `Authorization`。 |
+| `notify.webhook.url` | 配置了 `webhook` 时必填 | 使用 HTTP 或 HTTPS 绝对地址，远程投递请使用 HTTPS。 |
+| `notify.webhook.headers` | 否 | 请求头名称和取值均为字符串，例如 `Authorization`。禁止设置 `Host`、`Content-Length`、`Transfer-Encoding` 和 `Connection`。 |
 
 没有 `enabled` 开关，删除 `notify` 即可关闭通知。`mogud.json` 现在可能包含 token，建议设置为仅本人可读写（`0600`）。当前版本只支持 Webhook，以后可能在 `notify` 下增加其他通知方式。
 
 ## 投递
 
-- 每个事件发送一次 HTTP `POST`，带 `Content-Type: application/json` 和配置的请求头；请求体是一个 JSON 事件。
+- 每次投递发出一个 HTTP `POST`，携带配置的请求头，正文为单个 JSON 事件。`Content-Type` 默认为 `application/json`。
 - 任何 `2xx` 响应都算投递成功；其他状态码、超时或网络错误都算失败。
 - 异步投递，不会阻塞会话执行、事件处理和客户端响应。两个投递协程共用容量为 64 的队列，每个请求超时 10 秒。事件到达顺序不保证，队列满时丢弃新事件。
 - 不自动重试，也没有持久化队列。daemon 退出时尚未发出的事件，以及接收端不可用期间的事件，都不会补发。如果你自己的链路会重试，可以用 `id` 去重。
@@ -46,7 +46,7 @@ Mogu 只负责生成标准事件并投递出去，通知渠道、消息排版、
 
 ## 事件格式
 
-每个事件是一个 JSON 对象：
+每个请求包含一个 JSON 对象。事件结构与大小限制见 [event.go](../internal/daemon/notify/event.go)。
 
 ```json
 {
@@ -91,7 +91,7 @@ Mogu 只负责生成标准事件并投递出去，通知渠道、消息排版、
 | `approval` | object | 仅 `approval.required`：`type`、`title`、`description`（string）。 |
 | `error` | object | 仅 `turn.failed`：`type`、`message`（string）。 |
 
-后端无法提供的可选字段会直接省略，Mogu 不会伪造数据。文本字段尽量完整保留；过长时会截断并加省略号，以限制单个事件的体积（单个文本字段约 32 KiB，单个请求约 256 KiB）。
+后端无法提供的可选字段会直接省略，Mogu 不会伪造数据。文本字段尽量完整保留；过长时会截断并加省略号，以限制单个事件的体积（单个文本字段约 32 KiB，单个请求约 256 KiB）。截短文本后仍超过上限时，可能省略末尾的问题。请在已连接的客户端查看完整请求。
 
 daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认证请求头、系统提示词，以及跨后端交接时添加的历史前缀。Codex 审批在有理由时发送理由，不发送完整命令。`multiSelect` 省略时为 false。
 
@@ -194,6 +194,8 @@ daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认
 ```
 
 ## 测试接收端
+
+替换为测试接收端的地址与认证头。以下命令会实际发出请求，请使用模拟的会话内容。
 
 ```sh
 curl -i https://notify.example.com/mogu \

@@ -1,6 +1,6 @@
 # Cloudflare Worker：Mogu → Telegram
 
-[English](README.md)
+[English](README.md) · [文档导航](../../docs/README.zh-CN.md) · [Webhook 事件](../../docs/notifications.zh-CN.md#事件类型) · [Worker 源码](worker.js)
 
 `worker.js` 接收 `mogud` 发送的标准 Webhook 事件，并以 MarkdownV2 格式转发到 Telegram。单文件，零依赖，无需构建，独立于 Mogu 核心，可自行修改消息样式、过滤策略或接入其他推送渠道。
 
@@ -34,13 +34,13 @@
 
 ## 配置 mogud
 
-在 `mogud.json` 中添加以下配置，然后重启 mogud：
+在 daemon 主机的 [`mogud.json`](../../docs/guide.zh-CN.md#mogudjson) 中合并此配置。把地址换成部署后的 Worker 地址，用对应密钥替换 `<WEBHOOK_TOKEN>`。将文件权限设为 `0600`，重启 `mogud`。Telegram 的 Bot Token 和聊天 ID 仅配置在 Worker 中。
 
 ```json
 {
   "notify": {
     "webhook": {
-      "url": "https://mogu-notify.<your-subdomain>.workers.dev",
+      "url": "https://mogu-notify.example.com",
       "headers": {
         "Authorization": "Bearer <WEBHOOK_TOKEN>"
       }
@@ -51,8 +51,10 @@
 
 ## curl 测试
 
+请替换示例域名和密钥。每次成功请求都会向配置的 Telegram 聊天发送消息，建议使用测试聊天和模拟数据。
+
 ```bash
-curl -i https://mogu-notify.<your-subdomain>.workers.dev \
+curl -i https://mogu-notify.example.com \
   -H 'Authorization: Bearer <WEBHOOK_TOKEN>' \
   -H 'Content-Type: application/json' \
   -d '{
@@ -71,7 +73,7 @@ curl -i https://mogu-notify.<your-subdomain>.workers.dev \
 测试多题问卷：
 
 ```bash
-curl -i https://mogu-notify.<your-subdomain>.workers.dev \
+curl -i https://mogu-notify.example.com \
   -H 'Authorization: Bearer <WEBHOOK_TOKEN>' \
   -H 'Content-Type: application/json' \
   -d '{"version":1,"id":"test-2","event":"input.required","timestamp":1797058800000,"source":{"name":"home-server"},"backend":"codex","session":{"logicalId":"s1","project":"bitlv"},"questions":[{"question":"部署到哪个环境？","options":["staging","prod"],"multiSelect":false},{"question":"运行哪些检查？","options":["unit","e2e"],"multiSelect":true}]}'

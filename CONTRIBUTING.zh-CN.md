@@ -1,18 +1,18 @@
 # 参与 Mogu 开发
 
-[English](CONTRIBUTING.md) · [README](README.zh-CN.md)
+[English](CONTRIBUTING.md) · [README](README.zh-CN.md) · [文档导航](docs/README.zh-CN.md)
 
-Mogu 由 daemon（`mogud`）和终端客户端（`mogu`）组成，目前只支持 Pi 后端。本文面向本仓库的贡献者与维护者。
+daemon（`mogud`）支持 Pi 和原生 Codex App Server。终端（`mogu`）、[浏览器](web/README.md#简体中文)和第三方客户端都使用[公开协议](docs/protocol.zh-CN.md)。本文介绍本地开发、测试与源码发布。
 
-Mogu 是开源项目，会持续迭代，欢迎在 <https://github.com/yaocccc/mogu> 提交 issue 和 PR。较大的改动，尤其是[路线图](docs/roadmap.zh-CN.md)上的方向，请先开 issue 讨论方向，再动手写代码。
+Mogu 是开源项目，会持续迭代，欢迎在 <https://github.com/yaocccc/mogu> 提交 issue 和 PR。较大的改动，尤其是[路线图](README.zh-CN.md#路线图)上的方向，请先开 issue 讨论方向，再动手写代码。
 
 ## 环境要求
 
 - Linux（目前唯一测试过的平台）
 - Go 1.26（见 `go.mod`）
-- `make`、`git`、`python3`（测试会运行 Python 写的假 Pi，并创建临时 Git 仓库）
+- Bash、`make`、`git` 和 `python3`，用于沙箱、临时 Git 仓库和后端测试夹具
 
-开发和测试都不需要真实的 Pi、模型账号或凭据。
+常规测试使用模拟的 Pi 和 Codex 进程，无需真实模型账号或凭据。Node 和浏览器要求见 [Web 客户端](#web-客户端)。
 
 ## 目录与依赖规则
 
@@ -22,13 +22,17 @@ cmd/mogu            终端客户端（纯客户端）
 internal/proto      WebSocket 协议：方法、事件、数据类型
 internal/view       daemon 产出、客户端渲染的展示模型
 internal/endpoint   状态目录与发现记录（daemon.json）
-internal/daemon/**  Pi 进程、会话写锁、投影、项目、Git、WS 服务
+internal/daemon/**  原生适配、执行控制、索引、写锁、状态投影、Git、通知和 WS 服务
+internal/filematch  共用的 @文件补全排序
+internal/threads    会话排序
+internal/statefile  状态文件操作
+internal/require    测试断言
 internal/client     WebSocket 客户端库，不含界面
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json
 internal/archtest   依赖方向测试
-examples/           只依赖协议的示例客户端
+examples/           独立客户端、后端配置和 Webhook 接收端
 web/                浏览器客户端（Vue 3、Tailwind CSS；独立的 npm 工程，见 web/README.md）
-tests/              假 Pi、e2e-env.sh 沙箱、ptyshot（PTY 截图工具）
+tests/              模拟 Pi 和 Codex、e2e-env.sh 沙箱、ptyshot（PTY 截图工具）
 ```
 
 `internal/archtest` 守护以下规则，新增包时同步更新：
@@ -37,6 +41,8 @@ tests/              假 Pi、e2e-env.sh 沙箱、ptyshot（PTY 截图工具）
 - `cmd/mogud` 与 `internal/daemon/**` 不依赖 `client`、`tui` 和 Bubble Tea。
 - `internal/client` 不依赖 `tui`、`daemon` 和 Bubble Tea；`cmd/mogu` 与 `internal/tui/**` 不依赖 `internal/daemon`。
 - `examples/**` 不导入本模块任何包：示例客户端只依赖协议。
+- `driver`、`execution` 和 `catalog` 不依赖原生适配器。SQLite 只由 [daemon 索引](internal/daemon/catalog/README.md)使用，协议、展示模型、driver 和客户端不引入 SQLite。
+- 会话正文由原生后端保存，索引记录身份、别名和操作收据。跨实例发送会新建独立会话。改动派发逻辑前请读[原生会话与跨实例发送](docs/multi-backend/README.md)。
 
 协议只增不改：新增方法、事件、字段须向后兼容，接收方忽略未知内容。只有不兼容变更才提升 `proto.Version`。协议是面向第三方客户端的公开契约：改协议必须在同一次改动中同步 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)、[docs/protocol.md](docs/protocol.md)（以及使用手册中的索引），[examples/minimal-client](examples/minimal-client/main.go) 也必须保持不引用本模块的任何包。更多设计约束见 [AGENTS.md](AGENTS.md)。
 
@@ -48,45 +54,60 @@ make build          # 生成 bin/mogu 和 bin/mogud
 
 ## 隔离测试
 
-先 source 沙箱脚本，并且**在同一个 shell 里**执行后续命令。它把 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 指向临时目录，并清除 `MOGU_URL`、`MOGU_TOKEN`、`PI_BIN`，因此不会读写你真实的会话、设置、凭据或 daemon。
+在仓库根目录打开**独立的 Bash**，在同一 shell 内执行下面的命令。[tests/e2e-env.sh](tests/e2e-env.sh) 会重设导出的环境变量，保留 Go 缓存，清除客户端地址和凭据，将 `PI_BIN` 指向假 Pi，并隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 和 `CODEX_HOME`。Codex 目录只由需要它的夹具创建，防止纯 Pi 测试意外发现本机 Codex。
 
-CI（`.github/workflows/ci.yml`）会在每次 push 和 pull request 时运行同一组命令。
+[CI](.github/workflows/ci.yml) 在 push 和 pull request 时检查格式、构建二进制并运行 vet、普通测试与竞态测试。测试需要本地套接字，并需要能核验沙箱和上级目录属主的 Linux 文件系统。
 
-```sh
+```bash
+set -euo pipefail
 . tests/e2e-env.sh
-test -z "$(gofmt -l .)"
+[[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
+test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 make build
+go build ./...
 go vet ./...
 go test -count=1 ./...
 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
 ```
 
-测试不得调用真实模型、读取真实凭据或 OAuth 登录、访问额度接口，也不得改动用户的状态目录与会话锁（`~/.config/mogu`）、Pi agent 目录或 Pi 设置。请使用假 Pi（`tests/fake_rpc.py`、`tests/fake_daemon_*.py`）、假 HTTP transport 和临时测试数据。
+使用[假 Pi](tests/fake_rpc.py)、[假 Codex](tests/fake_codex_app_server.py)、临时数据和假 HTTP transport。禁止调用真实模型、读取个人凭据或会话、访问真实额度接口。只改 `MOGU_STATE_DIR` 不会改变固定在 `~/.config/mogu/locks` 的用户写锁目录，必须同时隔离 `HOME`。
 
 ### 用沙箱 daemon 手动检查
 
-```sh
+在仓库根目录另开 Bash。截图完成前保持 daemon 运行。退出时的清理函数只停止本 shell 启动的沙箱进程。
+
+```bash
+set -euo pipefail
 . tests/e2e-env.sh
+[[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
 make build
-mogu_daemon_start --no-plan-usage    # 在沙箱内用假 Pi 启动 bin/mogud
-bin/mogu --check                        # 以 JSON 打印 daemon.info
+go build -o bin/ptyshot ./tests/ptyshot
+trap mogu_daemon_stop EXIT
+mogu_daemon_start
+bin/mogu --check
+cd "$MOGU_E2E/proj"
+for size in 80x24 120x36; do
+  "$MOGU_SRC/bin/ptyshot" -w "${size%x*}" -h "${size#*x}" -- "$MOGU_SRC/bin/mogu" -- \
+    wait:1000 key:ctrl+n wait:1200 shot
+done
 mogu_daemon_stop
 ```
 
-`mogu_daemon_start` / `mogu_daemon_stop` 只管理沙箱状态目录里记录的 daemon。不要停止或重启不是你为测试启动的 daemon。
+键盘和鼠标步骤见 [ptyshot](tests/ptyshot/main.go)。如实说明实际检查范围。不要停止或重启自己未为本次测试启动的 daemon。
 
-改动界面时，构建截图工具并在 PTY 中驱动客户端：
+### 后端集成检查
 
-```sh
-go build -o bin/ptyshot ./tests/ptyshot
-bin/ptyshot -w 110 -h 32 -- bin/mogu -- wait:1000 key:ctrl+n wait:1200 shot
-```
+在仓库根目录按需执行。各脚本自行创建新沙箱，用模拟原生进程和已缓存的 Go 依赖。
 
-至少检查小终端（80×24）和大终端，并如实说明实际运行了哪些检查。
+| 检查 | 命令 | 附加要求 |
+| --- | --- | --- |
+| 自动发现、跨实例发送与冷重开 | `bash cmd/mogud/testdata/native-wire.sh` | Go 和 Python |
+| TUI 与浏览器连接同一 daemon | `bash tests/multi-backend-e2e.sh` | Web 依赖和浏览器可执行文件，`MOGU_CHROMIUM` 默认为 `/usr/bin/google-chrome-stable` |
+| 离线备份与回退 | `bash tests/multi-backend/rollback.sh` | 包含 `3c1007f` 的 Git 历史和对应构建依赖 |
 
 ### Web 客户端
 
-`web/` 是独立的 npm 工程（需要 Node 20.19 或更新版本）；构建 `mogu` 和 `mogud` 不需要 Node。CI 会在每次 push 和 pull request 时运行第一组命令。
+`web/` 是独立的 npm 工程（需要 Node 20.19 或更新版本）；构建 `mogu` 和 `mogud` 不需要 Node。CI 会在每次 push 和 pull request 时运行第一组命令。请在仓库根目录另开 shell，详见 [Web 开发说明](web/README.md#develop)。
 
 ```sh
 cd web
@@ -95,7 +116,7 @@ npm test                 # 单元测试，包括 src/protocol/types.ts 与 Go �
 npm run build            # 类型检查，然后构建静态站点
 ```
 
-浏览器测试会自己启动带假 Pi 的沙箱 daemon。它们需要本机 Playwright 缓存里的 Chromium，且不会自动下载，所以不在 CI 中运行：
+在 `web/` 下运行浏览器测试。脚本用模拟 Pi 和 Codex 进程自行启动沙箱 daemon，使用本机 Playwright Chromium 缓存或 `MOGU_CHROMIUM`，不会下载浏览器。CI 未运行此项。
 
 ```sh
 npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打印的沙箱目录里
@@ -105,7 +126,9 @@ npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打�
 
 ## 文档
 
-中英文文档成对维护：`README.md` / `README.zh-CN.md`、`docs/guide.md` / `docs/guide.zh-CN.md`、`docs/roadmap.md` / `docs/roadmap.zh-CN.md`、`docs/protocol.md` / `docs/protocol.zh-CN.md`、`CONTRIBUTING.md` / `CONTRIBUTING.zh-CN.md`。同一次改动里同步修改两种语言。协议字段以 `internal/proto/proto.go` 为准；代码与文档不一致时以代码为准并修正文档。
+项目 README、贡献指南、[文档导航](docs/README.zh-CN.md)、使用手册、协议、通知和 [Cloudflare Worker 示例](examples/cloudflare-worker/README.zh-CN.md) 都需同步更新中英文。Web README 在同一文件内维护中文说明。功能落地后按首次提交日期（北京时间）在两份 README 的路线图中记录，未排期的方向不填日期。新增文档时补充导航并核对相对路径、标题锚点与示例。
+
+协议名称以 [proto.go](internal/proto/proto.go)、[routes.go](internal/proto/routes.go) 和 [pairing.go](internal/proto/pairing.go) 为准。当前说明与[历史验收记录](docs/multi-backend/README.md#历史档案)分开维护。
 
 ## 源码发布检查单
 
@@ -114,9 +137,9 @@ npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打�
 1. 从干净的源码副本开始（例如重新克隆，或导出到临时目录），不要直接用工作目录。
 2. 在该副本中运行上面的完整隔离测试，再做一次沙箱 `--check`。
 3. 确认版本：`bin/mogud --version`（daemon 版本，位于 `internal/daemon/server.go`）和 `bin/mogu --version`（协议版本 `proto.Version`）。只有不兼容变更才提升协议版本，并在发布说明中写明。
-4. 确定发布范围并写进发布说明：支持的后端（仅 Pi）、测试过的平台（Linux）、手册中列出的未实现项。
+4. 写明支持的后端（Pi 和原生 Codex App Server）、测试平台（Linux）和[已知限制](docs/guide.zh-CN.md#已知限制)。分别说明模拟进程、离线握手与真实推理的验证范围。
 5. 如发布二进制，只包含 `bin/mogu` 和 `bin/mogud`；`bin/ptyshot` 是开发工具，不属于发布内容。
-6. 不要打包构建产物（`bin/`）、沙箱目录、`tui.json`、`daemon.json`、`token`、缓存、会话文件或个人 `~/.pi` 下的任何内容。
+6. 源码包排除构建产物（`bin/`）、沙箱目录、daemon 与客户端状态、凭据、缓存、会话文件及所有个人后端目录。
 7. 保持 `LICENSE` 不变（包括现有版权声明），保留源码中“移植自 pi-goui”的注释。
 8. 安装说明包含 `git clone https://github.com/yaocccc/mogu.git` 后 `make build`，以及 `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest`；确认两种方式在打标签的源码上仍可用。发布流程真正提供二进制之前，不写下载地址。
 9. 核对中英文文档内容一致。

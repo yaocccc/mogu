@@ -1,12 +1,20 @@
 # Native session index
 
-`Open(stateDir)` opens `sessions/index.sqlite` below the daemon's private state directory. An empty stateDir creates a private temporary index removed on Close. The directories must be 0700; pre-existing directories with unsafe permissions are rejected, not chmod'd. The database, rollback journal and backups are 0600. Ancestors cannot be links or replaceable by another user. Current owner verification uses Unix file ownership; unsupported platforms fail closed. Use a local filesystem with working SQLite locks.
+[Documentation](../../../docs/README.md) · [Operations guide](../../../docs/guide.md#stop-back-up-and-restore) · [Session boundaries (Chinese)](../../../docs/multi-backend/README.md#会话边界)
+
+`Open(stateDir)` opens `sessions/index.sqlite` below the daemon's private state directory. An empty stateDir creates a private temporary index removed on Close. The directories must be 0700; pre-existing directories with unsafe permissions are rejected, not chmod'd. The database, rollback journal and backups are 0600. Each ancestor must be a directory owned by the daemon user or root. Symlinks and group- or world-writable ancestors are rejected, except for root-owned sticky ancestors such as a standard Linux `/tmp`. Current owner verification uses Unix file ownership; unsupported platforms fail closed. Use a local filesystem with working SQLite locks.
+
+## Session identities
 
 **Schema 8** indexes each new native identity under one stable protocol `logicalId`. Discovery and creation do not create segments. A send to another instance creates a separate index entry. The transaction moving an unsent operation to its destination saves its original request ID scope in `native_dispatch.origin_id` for replay checks. The dispatch timestamp distinguishes an old terminal event from the new write. Neither field links session lifetimes. The new session can be opened, continued or removed without reading its source.
+
+## Legacy evidence and migration
 
 Older databases retain all identities, mixed histories, segment evidence and receipts. Only these legacy histories use segment projection and prefix verification. The index contains no transcript bodies. It can still reveal project paths, names and operation metadata; protect backups like the index itself. Schema 3 separates the client creation digest from the native reservation and retains a tail fence after an uncertain operation is acknowledged. Acknowledgement ends waiting, not native uncertainty. Reconciliation holds native idle proof through commit: it can settle an accepted submit or release an acknowledged submit fence on the verified active segment, but never replays input or releases a create fence. Pi checks the stable branch and terminal timestamp; Codex checks the recorded turn ID. A missing Codex turn does not settle an accepted send.
 
 Schema 4 records the verified Pi route, thinking level and selection version against its native member. An interrupted settings change or an older selection without that certificate does not grant legacy write access. Older creations without a provable client fingerprint remain queryable but cannot be replayed through `session.new`. Schema 6 persists the list generation used to invalidate pagination cursors. **Schema 7** adds `turn_targets`: for a new same-member dispatch, `operation_id` identifies the send, `segment_id` pins it to the open segment even if the same native member is visited again, and `dispatched` is the dispatch time in Unix milliseconds. Handoff arrivals are matched by transfer receipt; when no dispatch timestamp is stored, the evidence cutoff is operation registration time. Migration does not guess targets for older sends.
+
+## Discovery and creation
 
 The Store uses SQLite foreign keys, a 2s busy timeout and a single connection per Store. Each writer transaction reserves the SQLite writer before checking ownership. No native RPC or discovery enumeration runs inside a transaction.
 

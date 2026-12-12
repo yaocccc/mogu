@@ -1,18 +1,18 @@
 # Contributing to Mogu
 
-[中文](CONTRIBUTING.zh-CN.md) · [README](README.md)
+[中文](CONTRIBUTING.zh-CN.md) · [README](README.md) · [Documentation](docs/README.md)
 
-Mogu is a daemon (`mogud`) plus a terminal client (`mogu`). Today the only backend is Pi. This guide is for contributors and maintainers of this repository.
+The daemon (`mogud`) runs Pi and native Codex App Server. The TUI (`mogu`), [browser](web/README.md) and third-party clients all use the [public protocol](docs/protocol.md). This guide covers local development, testing and source releases.
 
-Mogu is open source and developed iteratively. Issues and pull requests are welcome at <https://github.com/yaocccc/mogu>. For larger changes, especially anything in the [roadmap](docs/roadmap.md), please open an issue first so the direction can be discussed before you write the code.
+Mogu is open source and developed iteratively. Issues and pull requests are welcome at <https://github.com/yaocccc/mogu>. For larger changes, especially anything in the [roadmap](README.md#roadmap), please open an issue first so the direction can be discussed before you write the code.
 
 ## Requirements
 
 - Linux (the only platform tested so far)
 - Go 1.26 (see `go.mod`)
-- `make`, `git`, `python3` (the tests run fake Pi processes written in Python and create temporary Git repositories)
+- Bash, `make`, `git` and `python3` for the sandbox, temporary repositories and backend fixtures
 
-No real Pi installation, model account or credentials are needed for development or tests.
+The standard test suites use simulated Pi and Codex processes without real model accounts or credentials. See [Web client](#web-client) for Node and browser requirements.
 
 ## Layout and dependency rules
 
@@ -22,13 +22,17 @@ cmd/mogu            terminal client (pure client)
 internal/proto      WebSocket protocol: methods, events, data types
 internal/view       display model produced by the daemon, rendered by clients
 internal/endpoint   state directory and discovery record (daemon.json)
-internal/daemon/**  Pi processes, session locks, projections, projects, Git, WS server
+internal/daemon/**  native adapters, execution, catalog, locks, projections, Git, notifications, WS
+internal/filematch  shared @file ranking
+internal/threads    session ordering
+internal/statefile  state file operations
+internal/require    test assertions
 internal/client     WebSocket client library, no UI
 internal/tui/**     Bubble Tea UI, rendering, input, themes, tui.json
 internal/archtest   dependency direction tests
-examples/           example clients that depend only on the protocol
+examples/           standalone client, backend configurations and webhook receiver
 web/                browser client (Vue 3, Tailwind CSS; its own npm project, see web/README.md)
-tests/              fake Pi, e2e-env.sh sandbox, ptyshot (PTY screenshot tool)
+tests/              fake Pi and Codex, e2e-env.sh sandbox, ptyshot (PTY screenshot tool)
 ```
 
 `internal/archtest` enforces these rules; update it when you add a package:
@@ -37,6 +41,8 @@ tests/              fake Pi, e2e-env.sh sandbox, ptyshot (PTY screenshot tool)
 - `cmd/mogud` and `internal/daemon/**` never depend on `client`, `tui` or Bubble Tea.
 - `internal/client` never depends on `tui`, `daemon` or Bubble Tea; `cmd/mogu` and `internal/tui/**` never depend on `internal/daemon`.
 - `examples/**` imports no package of this module: an example client depends only on the protocol.
+- `driver`, `execution` and `catalog` stay independent of the native adapters. Keep SQLite in the [daemon catalog](internal/daemon/catalog/README.md). The protocol, display model, drivers and clients have no SQLite dependency.
+- The native backend stores the conversation. The catalog tracks identities, aliases and operation receipts. A cross-instance send creates an independent session. See [handoff and recovery](docs/protocol.md#handoff-disclosure) before changing dispatch.
 
 The protocol only grows: new methods, events and fields must stay backward compatible, and receivers ignore unknown ones. Bump `proto.Version` only for incompatible changes. The protocol is a public contract for third-party clients: a change to it must update [docs/protocol.md](docs/protocol.md) and [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md) (and the index in the guide) in the same change, and [examples/minimal-client](examples/minimal-client/main.go) must keep importing nothing from this module. More design constraints are in [AGENTS.md](AGENTS.md).
 
@@ -48,45 +54,60 @@ make build          # bin/mogu and bin/mogud
 
 ## Test in isolation
 
-Always source the sandbox first, **in the same shell** as the commands that follow. It points `HOME`, `MOGU_STATE_DIR` and `PI_CODING_AGENT_DIR` at a temporary directory and unsets `MOGU_URL`, `MOGU_TOKEN` and `PI_BIN`, so nothing reads or writes your real sessions, settings, credentials or daemon.
+Run from the repository root in a **dedicated Bash shell**. [tests/e2e-env.sh](tests/e2e-env.sh) replaces the exported environment, preserves Go caches, clears client addresses and credentials and sets `PI_BIN` to the fake Pi. It isolates `HOME`, `MOGU_STATE_DIR`, `PI_CODING_AGENT_DIR` and `CODEX_HOME`. The Codex directory stays absent until a fixture creates it, so Pi tests cannot accidentally discover a local Codex installation.
 
-CI (`.github/workflows/ci.yml`) runs exactly this block on every push and pull request.
+[CI](.github/workflows/ci.yml) checks formatting, builds the binaries and runs vet and both test modes on pushes and pull requests. The tests need local sockets and a Linux filesystem with verifiable ownership of the sandbox and its ancestors.
 
-```sh
+```bash
+set -euo pipefail
 . tests/e2e-env.sh
-test -z "$(gofmt -l .)"
+[[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
+test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 make build
+go build ./...
 go vet ./...
 go test -count=1 ./...
 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
 ```
 
-Tests must not call real models, read real credentials or OAuth logins, contact plan usage endpoints, or touch the user's state directory and session locks (`~/.config/mogu`), Pi's agent directory or Pi settings. Use the fake Pi (`tests/fake_rpc.py`, `tests/fake_daemon_*.py`), fake HTTP transports and temporary fixtures.
+Use [fake Pi](tests/fake_rpc.py), [fake Codex](tests/fake_codex_app_server.py), temporary data and fake HTTP transports. Never use live models, personal credentials, real quota endpoints or personal session data. Changing only `MOGU_STATE_DIR` leaves the per-user lock registry under `~/.config/mogu/locks` unchanged. Always isolate `HOME` too.
 
 ### Manual check against a sandbox daemon
 
-```sh
+Use a fresh Bash shell at the repository root. Keep the daemon running through the last screenshot. The exit trap stops only the sandbox process started by this shell.
+
+```bash
+set -euo pipefail
 . tests/e2e-env.sh
+[[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
 make build
-mogu_daemon_start --no-plan-usage    # bin/mogud with the fake Pi, inside the sandbox
-bin/mogu --check                        # prints daemon.info as JSON
+go build -o bin/ptyshot ./tests/ptyshot
+trap mogu_daemon_stop EXIT
+mogu_daemon_start
+bin/mogu --check
+cd "$MOGU_E2E/proj"
+for size in 80x24 120x36; do
+  "$MOGU_SRC/bin/ptyshot" -w "${size%x*}" -h "${size#*x}" -- "$MOGU_SRC/bin/mogu" -- \
+    wait:1000 key:ctrl+n wait:1200 shot
+done
 mogu_daemon_stop
 ```
 
-`mogu_daemon_start` / `mogu_daemon_stop` only manage the daemon recorded in the sandbox state directory. Never stop or restart a daemon you did not start for the test.
+See [ptyshot](tests/ptyshot/main.go) for keyboard and mouse steps. Report what you checked. Never stop or restart a daemon you did not start for the test.
 
-For UI changes, build the screenshot tool and drive the client in a PTY:
+### Backend integration checks
 
-```sh
-go build -o bin/ptyshot ./tests/ptyshot
-bin/ptyshot -w 110 -h 32 -- bin/mogu -- wait:1000 key:ctrl+n wait:1200 shot
-```
+Run these optional checks from the repository root. Each script creates a fresh sandbox with simulated native processes. They use cached Go dependencies.
 
-Check at least a small (80×24) and a large terminal, and report what you actually ran.
+| Check | Command | Additional requirements |
+| --- | --- | --- |
+| Discovery, cross-instance sends and cold reopen | `bash cmd/mogud/testdata/native-wire.sh` | Go and Python |
+| TUI and browser on the same daemon | `bash tests/multi-backend-e2e.sh` | Web dependencies and a browser executable via `MOGU_CHROMIUM` (default `/usr/bin/google-chrome-stable`) |
+| Offline backup and rollback | `bash tests/multi-backend/rollback.sh` | Git history including `3c1007f` and its build dependencies |
 
 ### Web client
 
-`web/` is a separate npm project (Node 20.19 or newer); building `mogu` and `mogud` never needs Node. CI runs the first block on every push and pull request.
+`web/` is a separate npm project (Node 20.19 or newer); building `mogu` and `mogud` never needs Node. CI runs the first block on every push and pull request. Start from the repository root in a new shell. See [Web development](web/README.md#develop).
 
 ```sh
 cd web
@@ -95,7 +116,7 @@ npm test                 # unit tests, including the check of src/protocol/types
 npm run build            # type check, then the static site
 ```
 
-The browser tests start their own sandbox daemon with the fake Pi. They need a Chromium from the local Playwright cache and never download one, so they are not part of CI:
+From `web/`, the browser tests start isolated daemons with simulated Pi and Codex processes. They use a local Playwright Chromium cache or `MOGU_CHROMIUM`. They never download a browser and run outside CI.
 
 ```sh
 npm run e2e              # every e2e/*.spec.mjs; screenshots stay in the sandbox directory it prints
@@ -105,7 +126,9 @@ A protocol change must update `web/src/protocol/types.ts` in the same change; `n
 
 ## Documentation
 
-English and Chinese documents are maintained together: `README.md` / `README.zh-CN.md`, `docs/guide.md` / `docs/guide.zh-CN.md`, `docs/roadmap.md` / `docs/roadmap.zh-CN.md`, `docs/protocol.md` / `docs/protocol.zh-CN.md`, `CONTRIBUTING.md` / `CONTRIBUTING.zh-CN.md`. Change both languages in the same change. The source of truth for protocol fields is `internal/proto/proto.go`; if code and docs disagree, the code wins and the docs are fixed.
+Update both languages together for the project README, this guide, the [documentation index](docs/README.md), user guide, protocol, notifications and [Cloudflare Worker example](examples/cloudflare-worker/README.md). The Web README includes a Chinese section. Record new features in both README timelines using the first commit date in Beijing time. Leave unscheduled plans undated. Link new pages from the index and verify local paths, heading anchors and examples.
+
+Check protocol names against [proto.go](internal/proto/proto.go), [routes.go](internal/proto/routes.go) and [pairing.go](internal/proto/pairing.go). Keep current guidance separate from [historical acceptance records](docs/multi-backend/README.md#历史档案).
 
 ## Source release checklist
 
@@ -114,9 +137,9 @@ There is no release automation. Before tagging or publishing a source archive:
 1. Start from a clean copy of the source (for example a fresh clone or an export into a temporary directory), not your working tree.
 2. In that copy run the full isolated test block above, then the sandbox `--check`.
 3. Confirm the versions: `bin/mogud --version` (daemon version in `internal/daemon/server.go`) and `bin/mogu --version` (protocol version, `proto.Version`). Bump the protocol version only for incompatible changes, and say so in the release notes.
-4. Decide what the release contains and write it in the notes: supported backend (Pi only), tested platform (Linux), known gaps from the guide.
+4. State which backends are supported (Pi and native Codex App Server), which platforms were tested (Linux) and which [limitations](docs/guide.md#known-limitations) remain. Distinguish fixture tests, offline handshakes and any real inference checks.
 5. Ship `bin/mogu` and `bin/mogud` only if you publish binaries; `bin/ptyshot` is a development tool and is not part of a release.
-6. Do not include build output (`bin/`), sandbox directories, `tui.json`, `daemon.json`, `token`, caches, session files or anything from a personal `~/.pi`.
+6. Exclude build output (`bin/`), sandboxes, daemon and client state, secrets, caches, session files and all personal backend directories from source archives.
 7. Keep `LICENSE` unchanged, including the existing copyright notice, and keep the "ported from pi-goui" comments in the source.
 8. Install instructions cover `git clone https://github.com/yaocccc/mogu.git` + `make build` and `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest`. Check that both still work from the tagged source; do not document binary downloads until releases actually publish them.
 9. Check that the English and Chinese documents match.

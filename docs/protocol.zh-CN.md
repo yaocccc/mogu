@@ -1,6 +1,6 @@
 # Mogu 协议：编写你自己的客户端
 
-[English](protocol.md) · [返回 README](../README.zh-CN.md) · [使用手册](guide.zh-CN.md) · [路线图](roadmap.zh-CN.md)
+[English](protocol.md) · [返回 README](../README.zh-CN.md) · [使用手册](guide.zh-CN.md) · [路线图](../README.zh-CN.md#路线图) · [文档导航](README.zh-CN.md)
 
 Mogu 是**协议优先**的。daemon `mogud` 的全部能力都通过一份公开的协议提供：WebSocket 上的 JSON 消息。任何会说这份协议的程序都是完整的 Mogu 客户端：终端界面、网页、手机应用、编辑器插件、脚本、聊天机器人，或者任何你想到的形式。
 
@@ -8,19 +8,23 @@ Mogu 是**协议优先**的。daemon `mogud` 的全部能力都通过一份公�
 
 > **现状**：协议版本为 **1**。项目处于早期，协议还会继续增长，但只以向后兼容的方式增长（见[兼容性](#兼容性)）。目前还没有 SDK 或其他语言的绑定。
 
-**以源码为准**。本文解释协议是什么、怎么用。完整字段列表在源码里：[internal/proto/proto.go](../internal/proto/proto.go)（方法、事件、参数、结果、错误码）、[internal/proto/apply.go](../internal/proto/apply.go)（补丁应用的参考实现）、[internal/view/view.go](../internal/view/view.go) 与 [internal/view/dashboard.go](../internal/view/dashboard.go)（展示数据）。这些文件中的 JSON 字段名就是线上字段名。全部方法和事件的总表见[使用手册](guide.zh-CN.md#协议概览)。
+建议按[连接](#连接) → [版本检查](#版本检查) → [客户端的典型流程](#客户端的典型流程)阅读。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。
+
+查方法与事件请用[手册索引](guide.zh-CN.md#协议概览)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
 
 ## 完整示例
 
-[examples/minimal-client/main.go](../examples/minimal-client/main.go) 是一个可运行的客户端，约一百行。它不引用本模块的任何包，只用 Go 标准库和一个 WebSocket 库。它连接 daemon、检查协议版本并列出运行中的会话：
+[最小客户端](../examples/minimal-client/main.go)只用 Go 标准库和一个 WebSocket 库。它检查协议版本、协商可用能力并列出活动会话。设置 `MOGU_OPERATION_ID` 还可查询已有回执。示例不会发送消息。
 
-```sh
-# 终端 1
-bin/mogud
-# 终端 2：先为本客户端配对（见“配对”），再使用其设备凭据
-export MOGU_URL=ws://127.0.0.1:8765/ws
-export MOGU_TOKEN=mogu_dev_...   # 已配对设备凭据；不要留在命令历史里
-go run ./examples/minimal-client
+另开终端启动 `bin/mogud`。示例本身不实现 `/pair`，需先按[配对流程](#连接)取得批准后返回给该客户端的设备凭据。PIN 和 `daemon.json` 中的私有 token 均不能用于这里的连接。示例仅接受 `wss://` 或回环地址上的 `ws://`。在仓库根目录用 Bash 执行以下命令。
+
+```bash
+(
+  read -rs -p 'Device credential: ' MOGU_TOKEN || exit 1
+  printf '\n'
+  export MOGU_TOKEN MOGU_URL=ws://127.0.0.1:8765/ws
+  go run ./examples/minimal-client
+)
 ```
 
 示例输出：
@@ -51,7 +55,7 @@ daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 I
 **地址和凭据从哪里来。**
 
 - 其他机器上的客户端（以及任何浏览器）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对](guide.zh-CN.md#配对)。
-- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（第一个回环监听地址）、`urls`（全部监听地址；旧版 daemon 的记录没有此字段）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
+- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（首个回环地址，无回环时取首个监听地址）、`urls`（全部监听地址；旧版 daemon 的记录没有此字段）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
 
 **消息大小**。长会话的快照可能有好几 MB，请调高 WebSocket 库的读取上限（官方客户端为 128 MiB）。daemon 接收的单条消息上限为 16 MiB。
 
@@ -69,11 +73,11 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - **响应**。每个请求恰好得到一个 `id` 相同的响应，内容是 `result` 或 `error`。没有返回值的方法返回 `"result":{}`。响应不一定按请求顺序到达，请求与响应之间也可能夹着事件，因此要按 `id` 匹配响应。
 - **事件**。由 daemon 主动推送，不需要应答。用 `event` 字段区分事件和响应。
 
-与 daemon 的一次真实交互（路径已缩短）：
+以下每个非空行是一帧 JSON，路径已缩短。
 
-```json
+```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.1.0","protocol":1,"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.1.0","protocol":1,"features":["logicalSessionsV1","modelRoutesV1","nativeHandoff"],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -85,15 +89,29 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `1`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+
 ### 协商逻辑会话
 
-若 `daemon.info.features` 包含 `logicalSessionsV1`，**每次连接**都请求 `client.enableFeatures({"features":["logicalSessionsV1"]})`，等回执确认后重新获取 `sessions.live`、`sessions.list`、`sessions.dirs`。未知特性不会启用。未经协商的连接保留旧 Pi 视图。协议版本仍为 1；此特性不启用模型路由。
+**每次连接**都要读 `daemon.info.features`。未协商时 daemon 提供旧 Pi 视图。要列出和重开原生会话，请请求 `logicalSessionsV1`。需要路由发送且 daemon 已声明支持时，一并请求 `modelRoutesV1`。两者均可用时，可在 `daemon.info` 之后发送以下请求。
+
+```json
+{"id":2,"method":"client.enableFeatures","params":{"features":["logicalSessionsV1","modelRoutesV1"]}}
+```
+
+等响应返回，逐项检查启用的能力。逻辑会话启用后重新获取 `sessions.live`、`sessions.list` 和 `sessions.dirs`。路由发送需要两项能力均已启用。`nativeHandoff` 只在 `daemon.info` 中声明，不会出现在协商回执里。
+
+#### 列表与重开
 
 新索引中每个 `logicalId` 对应一个实例的一个原生会话。旧版混合会话保留原 ID 和成员。逻辑列表返回持久 `logicalId`、可选 `parentLogicalId`、实例 `source`、`availability` 和各实例的 `discovery` 进度。混合会话行合并各段的运行状态，历史标题取自首段。`storage_changed` 表示原路径已被另一 inode 替换，不是 `missing`。后续页沿用相同查询条件，将 `next` 作为 `cursor`；列表代次或查询条件变化时返回 `unavailable/list_changed`，从首页重取。`refresh:true` 发起异步重扫，收到 `sessions.changed` 后重新获取列表。目录不依赖会话分页。`session.open` 的 `logicalId` 和 `file` 二选一；返回的 `session` 仅为临时订阅句柄，重连后重新协商 `logicalSessionsV1`，有 `logicalId` 时按该 ID 重开。只有兼容的纯 Pi 文件会话才能回退到 `file`。没有 file 不代表可以用原生 ID 代替文件名。未经封段核验的混合历史返回 `segments_unavailable`，不伪造完整对话。打开、订阅、列表均不获取 writer。
 
 协商后可单独传 `sessions.list {"logicalIds":["id1","id2"]}`，批量读取不同项目中最多 200 个会话的摘要。此参数不能与目录、隐藏、扫描、数量或分页参数组合。只返回可见且未隐藏的会话。客户端按 `logicalId` 匹配，忽略不在请求中的行，以兼容忽略新参数的旧服务端。读取摘要不打开会话。
 
+#### 旧版分段历史
+
 仅旧版混合历史适用以下分段规则。有顺序分段记录时，协商连接通过 `session.subscribe` 得到同一条时间线。块的可选 `source` 标识实例，`segmentId` 变化表示段边界，不是额外的用户轮。块和工具 ID 在段内映射，请视为不透明值。`role:"history_gap"` 的 `historyGap` 为 `history_unavailable`、`handoff_unverified` 或 `native_tail_advanced`，不计入消息数；不返回未经核验的交接包装。`native_tail_advanced` 表示已封段的原生历史在固定边界之后被外部追加：时间线保持原边界，不显示追加的内容，也不因此切回该后端。交接正在尝试发送或结果未知时，源段只显示到已保存的源尾，不展示后续追加。完整订阅过大时返回 `unavailable/history_too_large`；已完整订阅的读者若遇到超限的重载则收到同原因的 `session.closed`。请带 `maxBytes` 订阅，按该 revision 用 `session.history`、`session.itemChunk` 读取，不要把单页当成全文。
+
+#### 改名、删除与隐藏
 
 `sessions.rename` 接受 `logicalId,name`；任何 Pi 实例上的单原生纯 Pi 会话都会写入原生名称；非 Pi 或混合会话仅更新逻辑别名。`sessions.delete {logicalId}` 删除该单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。按逻辑 ID 删除时，`force` 不能绕过忙碌（含运行中的旧式 prompt）或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。按逻辑 ID 删除须先确认已绑定的写者空闲。已协商 `logicalSessionsV1` 的客户端按 `logicalId` 或 `file` 改名、删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲，而非旧协议兼容性。单是 `session.selectRoute` 不会使客户端失去此权限；未协商客户端仍受旧协议限制。只有按 `file` 删除才能强停旧式 prompt，不能绕过未结清的路由操作。
 
@@ -103,21 +121,23 @@ daemon 在删除前核对归属、空闲状态和未决操作，取得所有成�
 
 `sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件。旧端已知的 Pi 文件和句柄不能用来操作混合成员。
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `1`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
-
 #### 交接摘要
 
 当 `daemon.info.features` 包含 `nativeHandoff` 时，在每条连接上按原流程协商 `logicalSessionsV1` 和 `modelRoutesV1` 即可。选模只修改标签本地状态。发送时在 `session.submit` 带上 `localRoute:true`、`routeId`、可选 `thinking` 和当前 `expectedSelectionVersion`。本地路由不与共享选择做版本比较。未指定 `localRoute` 的请求仍校验 `session.selectRoute` 的共享选择。没有能力标记时按旧协议操作。
 
 同实例发送沿用当前句柄。跨实例 `next` 会创建独立会话，其首条普通用户消息为 Markdown 公开历史和本次请求。无需特殊显示。收据中的 `logicalId` 始终指向提交时的会话，`targetLogicalId` 指向新会话。只有持有该 `operationId` 的发起标签跟随目标，用 `session.open`、`session.subscribe` 替换当前订阅。首轮审批可能早于应答，收到带目标的 `send_attempting` 事件时即可临时订阅，确认未写入则回到源会话。接受后向目标句柄发送停止及审批等操作。断线后按原操作 ID 查收据，禁止自动重发。
 
+#### 旧版交接元数据
+
 以下字段仅用于旧版混合会话。目标段起始的 `user` 或 `history_gap` 块可带 `details.handoff`。已核验示例：`{"status":"excerpted","target":"reused","included":{"records":2,"ranges":[[1,1],[4,4]]},"omitted":{"records":2,"ranges":[[2,3]]}}`。`target` 表示该原生身份在此逻辑会话是首次使用（`first`）还是复用（`reused`），不证明模型记忆。`complete` 仅表示**本次交接增量**无省略，不表示已发送全部转录。区间为从 1 开始、含两端的逻辑记录序号，不是轮次或条目 ID。每组最多列前三个区间，可选 `more` 是其余区间数，`records` 是本组的记录总数。不能推断未列序号的覆盖情况；摘要不含正文、原生身份、回执或散列值。
 
 旧版分段交接中，只有 ACK 而无可信回读、原输入被改写或目标不可读时，只给 `{"status":"unverified"}`。导出时会脱敏 curl 的 `-u VALUE`、`-uVALUE`、`--user VALUE`、`--user=VALUE` （也包括 `curl -su user:pass` 等组合短选项）和 URL 的 `user:pass@` 中可明确识别的明文凭据；凭据边界不明确时，非必要助手回复整条计入 `omitted`，必要记录则以 `handoff_credential_material` 拒绝交接。`-u` 规则只针对 curl，不适用于 `git push -u` 或 `sort -u`。不要把工具详情当交接摘要。旧 daemon、首段或从段中间开始的窗口可以没有该字段，不代表完整或缺失。旧端可忽略新增字段。`operations.acknowledge` 是人工结束等待，不是原生回执。浏览器要求二次确认，不会解锁原生历史尾部、发送输入或排空队列。
 
-### 路由提交（P3 集成）
+<a id="路由提交p3-集成"></a>
 
-新增的 `modelRoutesV1` 方法仍使用同一认证 WebSocket。daemon 成功装配至少一个已启用的可执行后端时广告此特性。它表示协议支持，不保证账号已登录、当前模型可用或某次跨后端交接获得许可。客户端必须先看到广告并完成每条连接的协商，不能用带路由的 `session.new` 去试探旧 daemon。
+### 路由提交
+
+启动时至少有一个就绪的后端，daemon 才会声明 `modelRoutesV1`。先[协商](#协商逻辑会话)成功，再调用带路由的 `session.new`。协商成功不保证已登录、模型可用或本次交接获准。
 
 - 协商后 `models.preview` / `session.models` 增加 `routes`，`routeId` 是不透明标识。`models.preview` 可选的 `defaultRoute` 指明用户未选择时新草稿采用的路由（来自 `defaultBackend`，未配置时取首个启用实例）；其路由不可用时不提供此提示。草稿创建参数为 `session.new {creationId,cwd,routeId,thinking?}`；结果不明时通过 `operations.get {operationId: creationId}` 核对，不换 ID 重建。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
@@ -140,6 +160,16 @@ daemon 在删除前核对归属、空闲状态和未决操作，取得所有成�
 
 ## 客户端的典型流程
 
+不同标识符各有用途。
+
+| 标识符 | 使用范围 |
+| --- | --- |
+| 帧的 `id` | 在本连接内匹配一次请求和响应。 |
+| `logicalId` | 重连同一 daemon 后重开原会话。 |
+| `session` | 临时句柄，用于订阅和操作当前会话。 |
+| `creationId` 或 `operationId` | 丢失响应后查询原创建或提交的回执。 |
+| `bindingEpoch` | 保护针对特定写者代次的操作。 |
+
 ### 1. 发现
 
 - `sessions.live`：daemon 上当前正在运行的会话（有 agent 进程）。
@@ -150,12 +180,13 @@ daemon 在删除前核对归属、空闲状态和未决操作，取得所有成�
 
 ### 2. 获取会话句柄
 
-会话通过**句柄**（`SessionInfo.session`）寻址。句柄是 daemon 生成的字符串，在该 daemon 的生命周期内有效。
+`SessionInfo.session` 是可能被回收的临时句柄。请保留 daemon 标识和 `logicalId` 供重开使用。
 
-- `session.new` `{"cwd":"/abs/dir"}` 新建会话（可选 `provider`、`modelId`、`thinking`）。客户端通常先把新会话当作本地草稿，用户发出第一条消息时才调用。
-- `session.open` `{"file":"/abs/path.jsonl"}` 从历史打开会话；同一文件打开两次返回同一个句柄。
+- 新建路由会话时，先把草稿保存在本地。首次发送时通过 `models.preview` 选择可用路由，按[路由提交](#路由提交)用 `creationId`、`cwd` 和 `routeId` 调用 `session.new`。
+- 打开历史时，协商后用 `{"logicalId":"…"}` 调用 `session.open`。
+- 旧 Pi 客户端用 `cwd` 和可选的 `provider`、`modelId`、`thinking` 调用 `session.new`，或用 `{"file":"/abs/path.jsonl"}` 调用 `session.open` 打开兼容文件。
 
-两者都返回 `{"session":{...SessionInfo...}}`。冷开不会启动写者。重开一个句柄已持有写者的会话时，加入该句柄的实时视图，不重新读取原生历史；刚结束的一轮的条目可能随后以 `Patch` 到达。未选路由的可用会话不是 `readOnly`，可用 `session.selectRoute` 选择首个路由；按 `logicalId` 冷开健康多段会话时 `readOnly=false`，可按原选择直接 `session.submit`，不必再 `session.selectRoute`。`unavailable/binding_changed` 表示处理请求时成员或绑定已变化。若打开时成员集合变化，而写者或写入屏障使旧句柄暂不能退役，daemon 返回此错误而不等待。可按 `logicalId` 重开并重新订阅，不据此判断输入是否送达。除只读别名外，`readOnly` 表示写者冲突、历史缺口或不可用。若实例改 ID 而 driver/root 不变，经核验的单成员历史可只读冷开；发送选择不迁移，须重新选路由。
+两者都返回 `{"session":{...SessionInfo...}}`。冷开不会启动写者。重开一个句柄已持有写者的会话时，加入该句柄的实时视图，不重新读取原生历史；刚结束的一轮的条目可能随后以 `Patch` 到达。未选路由的可用会话不是 `readOnly`，支持 `nativeHandoff` 时在标签内选路由，旧版路由服务使用 `session.selectRoute`。按 `logicalId` 冷开健康的旧版多段会话时 `readOnly=false`，可按原选择直接 `session.submit`，不必再 `session.selectRoute`。`unavailable/binding_changed` 表示处理请求时成员或绑定已变化。若打开时成员集合变化，而写者或写入屏障使旧句柄暂不能退役，daemon 返回此错误而不等待。可按 `logicalId` 重开并重新订阅，不据此判断输入是否送达。除只读别名外，`readOnly` 表示写者冲突、历史缺口或不可用。若实例改 ID 而 driver/root 不变，经核验的单成员历史可只读冷开；发送选择不迁移，须重新选路由。
 
 ### 3. 订阅并跟随
 
@@ -173,19 +204,19 @@ daemon 在删除前核对归属、空闲状态和未决操作，取得所有成�
 
 `meta` 是 `SessionMeta`（状态、模型、排队消息、待答对话框、计划、Git 状态等）；`items` 是以展示条目（`view.Item`）表示的对话记录。之后 daemon 发送 `session.patch` 事件，每个补丁把快照从 `revision - 1` 推进到 `revision`。按以下顺序应用补丁：
 
-1. 若 `revision` 不等于你当前版本 + 1，停止应用并**重新订阅**。
+1. 遇到 `windowReset:true` 或 `revision` 不等于当前版本加一时，**重新订阅**。先验证整个补丁，再修改本地快照。
 2. 若有 `meta`，整体替换本地 meta。
-3. 若有 `items`，替换对话记录的尾部：`items[start:] = items.items`（空列表表示截断）。
-4. `deltas` 把流式文本追加到已有条目：`items[index].text += text`、`items[index].thinking += thinking`。若 `index` 处条目的 `id` 与给定 `id` 不符，**重新订阅**。
+3. 若有 `items`，从绝对索引 `start` 起替换尾部。分页快照只保留与已加载窗口重叠的部分。出现空洞或截断到 `itemBase` 之前时重新订阅。
+4. 对替换后的条目应用 `deltas`。跳过 `itemBase` 之前的非负索引，在 `index - itemBase` 处追加 `text` 和 `thinking`。若索引非法、ID 不匹配、目标为占位条目或工具摘要，则重新订阅。成功后更新修订号。
 
-流式回复期间收到的补丁（来自真实 daemon，句柄已缩短）：
+以下示例从修订号 6 开始，索引 8 已有条目 `live-2/0`，接下来连续收到两个补丁。
 
-```json
+```jsonl
 {"event":"session.patch","data":{"session":"X5ND…","revision":7,"deltas":[{"index":8,"id":"live-2/0","text":"prompt "}]}}
-{"event":"session.patch","data":{"session":"X5ND…","revision":9,"items":{"start":8,"items":[{"id":"live-2/0","role":"assistant","text":"Fixture prompt completed","messageIndex":8}]}}}
+{"event":"session.patch","data":{"session":"X5ND…","revision":8,"items":{"start":8,"items":[{"id":"live-2/0","role":"assistant","text":"Fixture prompt completed","messageIndex":8}]}}}
 ```
 
-[`Snapshot.Apply`](../internal/proto/apply.go) 是参考实现，约 40 行，可以移植到任何语言。重新订阅永远是正确的：它会返回一份新的快照。
+参考实现见 [`Snapshot.Apply`](../internal/proto/apply.go)。重新订阅时用新快照替换本地状态。
 
 **历史分页。** 不传 `maxBytes` 仍返回完整快照。若只需最近的条目，可发送 `{"session":"X","maxBytes":65536}`。预算针对编码后的对话条目，不包括元数据，也不是整条 WebSocket 消息的大小上限。快照的 `itemBase` 是首个返回条目的绝对索引，缺省为 0。旧 daemon 可能仍返回完整快照。
 
@@ -195,6 +226,8 @@ daemon 在删除前核对归属、空闲状态和未决操作，取得所有成�
 - 补丁索引始终是绝对索引；访问本地已加载条目时需减去当前起点。若收到 `windowReset: true`，不要应用补丁，而应带相同预算重新订阅。同一版本的各客户端可以加载不同长度的历史。
 
 ### 4. 操作
+
+路由输入使用 [`session.submit`](#路由提交)。下表的 `session.prompt` 和模型设置方法适用于旧 Pi 流程。展示操作前请先检查后端能力。
 
 | 方法 | 参数 | 作用 |
 | --- | --- | --- |
@@ -228,12 +261,13 @@ Codex 的异步问题以 `input` 对话框展示，标题为 `pi-goui:ask-questi
 - `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按逻辑 ID 的原生改名、删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
 - 断开连接不等于退订。运行中的会话会等待空闲时限，客户端可以重连、重开并订阅。在新连接上协商成功 `logicalSessionsV1` 且有 `logicalId` 时，用该 ID 调用 `session.open`；只有兼容的纯 Pi 文件会话才回退到 `file`。
 - `session.closed` 事件表示句柄已失效（例如会话被删除）。之后若请求返回 `not_found`，丢弃旧句柄。若会话仍存在，协商成功且有 `logicalId` 时按该 ID 重开；只有兼容的纯 Pi 文件会话才回退到 `file`。
+- `daemon.shutdown` 请求关闭整个 daemon，影响所有客户端。仅在用户明确要求停服时调用。
 
 ### 7. Worker 任务会话
 
 Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）在 `details.tasks` 中列出任务；保存了记录的任务带 `transcript: {"version":1,"id":"<uuid>"}`。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。可以用记录 id，或用 Worker 工具项的 `toolId` 加任务的 `index` 指定任务。路由客户端须已订阅当前纯 Pi 写者，并回传快照的 `bindingEpoch`（仅首代可省略）。选择下轮模型不改变读取目标；混合历史、过期代次及未经本代活动工具声明的记录不能借其他桥读取：
 
-```json
+```jsonl
 {"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
 {"id":11,"method":"session.workerTranscript","params":{"session":"X5ND…","toolId":"call_1","task":0,"revision":42}}
 ```
@@ -259,7 +293,7 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 
 ### 8. 从某一轮分叉
 
-`session.fork` 把会话中截至某一轮结束的对话复制为一个新的会话文件，与 pi-goui 的“从此轮 fork”一致。用该轮的用户消息指定：`entry` 是该消息在转录中的条目 `id`（只给 `/` 之前的部分也可以）。
+分叉需要首个 Pi 实例上的兼容文件会话。`session.fork` 把会话中截至某一轮结束的对话复制为一个新的会话文件，与 pi-goui 的“从此轮 fork”一致。用该轮的用户消息指定：`entry` 是该消息在转录中的条目 `id`（只给 `/` 之前的部分也可以）。
 
 ```json
 {"id":12,"method":"session.fork","params":{"session":"X5ND…","entry":"e6/0"}}
@@ -271,7 +305,7 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 
 | `reason` | 含义 |
 | --- | --- |
-| `unsupported_fork` | 非首个 Pi 实例不支持分叉 |
+| `unsupported_fork` | 当前会话不支持 Pi 文件分叉 |
 | `fork_busy_turn` | 该轮仍在运行（会话空闲后可以分叉最后一轮） |
 | `fork_incomplete_reply` | 该轮回复没有完成：出错、被中止，或有工具调用没有结果 |
 | `fork_changed` | 读取期间对话发生了变化，请重新选择 |
@@ -284,7 +318,7 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 
 - **Dashboard**。`dashboard.subscribe` 立即返回当前完整统计（`view.Dashboard`）；之后 `dashboard.changed` 事件只向已订阅的连接发送完整替换。`dashboard.unsubscribe` 停止推送。两者均可重复调用，按连接生效。`revision` 只在同一 daemon 生命周期内可比较，重连后请重新订阅。
 - **套餐额度**。`usage.plans` 返回 daemon 主机的套餐额度；额度变化时向所有连接发送 `usage.changed`。
-- **Codex 快速模式**。`fast.get`、`fast.set` 与 `fast.changed` 事件。
+- **Pi Fastmode** 使用 `fast.get`、`fast.set` 和 `fast.changed`。原生 Codex 的[速度选项](#路由提交)随本轮提交。
 - **daemon 主机辅助功能**。`models.preview`、`fs.dirs`（目录补全）、`fs.files`（`@文件` 补全：按 `session`，或 `session` 为空时按草稿的 `cwd`，不会启动 Pi；可选 `fuzzy:true` 请求大小写不敏感的有序子序列匹配，文件名优先，支持的 daemon 在结果中回显 `fuzzy:true`，否则按大小写不敏感的路径子串匹配）、`fs.git`（工作区摘要）。
 - **项目与历史**。`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete`、`sessions.rename`、`sessions.delete`。
 
@@ -295,9 +329,10 @@ Worker 工具项（`toolName` 为 `worker`，`details.kind` 为 `worker-ui`）�
 | 错误码 | 含义 | 处理方式 |
 | --- | --- | --- |
 | `bad_request` | 参数无效 | 修正请求 |
+| `conflict` | 历史修订号已过期，或操作 ID 与既有请求冲突 | 丢弃过期页并重新同步。操作冲突时先按原 ID 查询回执 |
 | `unknown_method` | daemon 不认识该方法 | 视为该功能不可用（例如较旧的 daemon） |
 | `not_found` | 句柄、对话框或文件不存在 | 若是会话句柄：协商成功且有 `logicalId` 时按该 ID 重开；只有兼容的纯 Pi 文件会话才回退到 `file` |
-| `busy` | 会话正在运行 | 带 `force` 重试，或先中止 |
+| `busy` | 会话或操作正忙 | 等待空闲。只有方法支持且用户确认时才可用 `force`，不能绕过逻辑删除的保护 |
 | `read_only` | 另一个 Mogu daemon 持有该会话的写锁 | 以只读方式展示 |
 | `backend` | agent 拒绝了命令或执行失败 | 展示错误信息 |
 | `unknown` | **结果未知**（超时、agent 退出） | **绝不自动重试**：操作可能已经生效，交给用户决定 |

@@ -1,6 +1,6 @@
 # Notifications (Webhook)
 
-[简体中文](notifications.zh-CN.md)
+[简体中文](notifications.zh-CN.md) · [Documentation](README.md) · [Daemon configuration](guide.md#mogudjson) · [Telegram example](../examples/cloudflare-worker/README.md)
 
 `mogud` can tell an external service when a session needs you: a turn finished, failed or was aborted, or the agent is waiting for an answer or an approval. The daemon raises the notification itself, so it is sent even when no TUI or WebUI is connected and the session finishes in the background. Pi, Codex and future backends share one event format.
 
@@ -30,14 +30,14 @@ Add an optional `notify` object to `mogud.json` (see the [guide](guide.md#mogudj
 | Field | Required | Meaning |
 |---|---|---|
 | `notify` | no | Notification settings. Without it, notifications are off and nothing changes. |
-| `notify.webhook.url` | yes, when `webhook` is present | Address that receives a `POST` for every event. |
-| `notify.webhook.headers` | no | Extra HTTP request headers, an object of string to string, e.g. `Authorization`. |
+| `notify.webhook.url` | Required when `webhook` is present | Absolute HTTP or HTTPS URL. Use HTTPS for remote delivery. |
+| `notify.webhook.headers` | Optional | Additional headers as string pairs, e.g. `Authorization`. `Host`, `Content-Length`, `Transfer-Encoding` and `Connection` are rejected. |
 
 There is no `enabled` switch: remove `notify` to turn notifications off. Because `mogud.json` may now hold a token, keep it an owner-only file (`0600`) to protect it. Webhook is the only delivery method in this version; other methods may be added under `notify` later.
 
 ## Delivery
 
-- One HTTP `POST` per event, with `Content-Type: application/json` and the configured headers. The body is a single JSON event.
+- Each delivery is one HTTP `POST` containing a single JSON event and your configured headers. The default `Content-Type` is `application/json`.
 - Any `2xx` response means delivered. Anything else, a timeout or a network error is a failure.
 - Delivery is asynchronous. It never blocks a session, event processing or client replies. Two senders share a 64-event queue. Each request times out after 10 seconds. Events can arrive out of order; when the queue is full, new events are dropped.
 - There is no retry and no persistent queue. Events waiting at shutdown or lost while the receiver is down are not resent. Use the `id` field to drop duplicates if your own pipeline retries.
@@ -46,7 +46,7 @@ There is no `enabled` switch: remove `notify` to turn notifications off. Because
 
 ## Event format
 
-Every event is one JSON object:
+Each request contains one JSON object. See [event.go](../internal/daemon/notify/event.go) for the event types and size limits.
 
 ```json
 {
@@ -91,7 +91,7 @@ Every event is one JSON object:
 | `approval` | object | `approval.required` only: `type`, `title`, `description` (strings). |
 | `error` | object | `turn.failed` only: `type`, `message` (strings). |
 
-Optional fields are left out when the backend cannot provide them; Mogu does not fill in guesses. Text fields are kept whole where possible; very long values are cut with an ellipsis so that one event stays bounded (roughly 32 KiB per text field, 256 KiB per request).
+Optional fields are left out when the backend cannot provide them; Mogu does not fill in guesses. Text fields are kept whole where possible; very long values are cut with an ellipsis so that one event stays bounded (roughly 32 KiB per text field, 256 KiB per request). If the payload still exceeds the limit after clipping, trailing questions may be omitted. Use a connected client to review the full request.
 
 The daemon excludes thinking text, tool payloads and results, authentication headers, system prompts and the history prefix added during handoff. Codex approvals use the reason when available, not the full command. A missing `multiSelect` means false.
 
@@ -194,6 +194,8 @@ A question without fixed options (free text) has no `options`.
 ```
 
 ## Testing a receiver
+
+Replace the URL and placeholder header with values for your test receiver. Use a synthetic event. This command sends a real request.
 
 ```sh
 curl -i https://notify.example.com/mogu \

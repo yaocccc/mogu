@@ -1,60 +1,23 @@
 # Mogu 使用与参考手册
 
-[English](guide.md) · [返回 README](../README.zh-CN.md) · [协议](protocol.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [路线图](roadmap.zh-CN.md)
+[English](guide.md) · [返回 README](../README.zh-CN.md) · [协议](protocol.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [路线图](../README.zh-CN.md#路线图) · [文档导航](README.zh-CN.md)
 
 Mogu 是「daemon + 客户端」形态的编码 agent 界面，源码：<https://github.com/yaocccc/mogu>（Go 模块 `github.com/yaocccc/mogu`）。支持 [Pi](https://pi.dev/) 与原生 Codex App Server。
 
 - **`mogud`**：常驻 daemon。管理运行中的后端会话（进程、写锁、会话投影、排队消息、扩展对话框），通过 WebSocket 提供统一协议。
-- **`mogu`**：终端界面（Bubble Tea），**纯客户端**。不读会话文件、不启动 Pi、不访问 daemon 主机的文件系统，所有数据与操作都走协议，因此可以和 daemon 不在同一台机器上。
+- **`mogu`**：终端界面（Bubble Tea），**纯客户端**。不读会话文件、不启动 agent、不访问 daemon 主机的文件系统，所有数据与操作都走协议，因此可以和 daemon 不在同一台机器上。
+- **[Mogu Web](../web/README.md#简体中文)** 使用同一协议。网页单独部署，浏览器即使在本机也要配对。
 
-Mogu 从 Pi 原生 JSONL 和 Codex 线程读取历史。使用同一用户写锁注册表 `~/.config/mogu/locks` 的 Mogu daemon 不会同时写同一个会话；其他程序（例如手动启动的 `pi`）不参与这把锁，不要让它们同时写 Mogu 正在打开的会话。项目列表是状态目录中的 `projects.json`。更多客户端、插件、后端与多机部署都在计划中，见[路线图](roadmap.zh-CN.md)。
+Mogu 从 Pi 原生 JSONL 和 Codex 线程读取历史。使用同一用户写锁注册表 `~/.config/mogu/locks` 的 Mogu daemon 不会同时写同一个会话；其他程序（例如手动启动的 `pi`）不参与这把锁，不要让它们同时写 Mogu 正在打开的会话。项目列表是状态目录中的 `projects.json`。更多客户端、插件、后端与多机部署都在计划中，见[路线图](../README.zh-CN.md#路线图)。
 
-目录：[构建与启动](#构建与启动) · [状态目录与安全](#状态目录与安全) · [会话模型](#会话模型) · [使用](#使用) · [客户端配置](#客户端配置-tuijson) · [协议概览](#协议概览) · [开发与测试](#开发与测试) · [已知限制](#已知限制) · [许可与来源](#许可与来源)
-
-## 选择后端
-
-默认直接运行 `bin/mogud` 即可。未配置 `backends` 时，启动时保留默认 Pi，并在宿主机 `PATH` 中查找 `codex`。只有命令可用且已有的 `CODEX_HOME`（默认 `~/.codex`）通过目录身份检查时，才添加 Codex 并扫描其会话列表。已配对客户端也能浏览这些记录。自动发现不会写入配置或自动登录。可用 `--auto-backends=false` 关闭自动发现。
-
-显式配置的 `backends` 列表始终优先，空数组会禁用全部后端。可参考[仅 Pi](../examples/backends/pi-only.json)、[仅 Codex](../examples/backends/codex-only.json) 或 [Pi 与 Codex](../examples/backends/pi-and-codex.json)。**先备份原来的 `<state-dir>/mogud.json`**，合并已有监听等配置。配置使用本用户的普通文件（0600），所在目录 0700。重启 daemon 后生效。
-
-1. 在 daemon 宿主机上先配置好原生 CLI。Pi 使用其 agent 目录（`PI_CODING_AGENT_DIR`）；Codex 使用已存在的私有 `CODEX_HOME` 或 `~/.codex`。示例继承这些目录；也可为实例明确设置绝对目录 `root` 和命令名或可信绝对路径 `bin`。不同实例不要指向同一个原生库。不能把凭据写进 JSON，也不能让项目文件或网页决定这些路径。Mogu 不复制登录信息、不启动登录、不改变原生沙箱。
-2. 在 TUI 或 Web 的模型菜单选择实例、模型和思考档位。选择暂存在当前标签，可反复更改。发送时，同实例继续原生会话，跨实例自动创建新会话并在原标签打开。Pi A → Codex B → Pi C 会留下三个独立的会话。打开 A 仍可继续之前的任务。新草稿也只在首次发送时创建，目标不可用时不会改投。
-3. 跨实例发送会等待前序回复和原生队列结束。目标的首条普通用户消息包含**公开对话的 Markdown 节选和本次请求**，只触发一次推理。本次图片按目标能力发送。历史图片、推理过程、工具调用与结果不复制。默认历史预算 32 KiB，可用 `handoff.maxBytes` 指定上限，还受目标上下文和传输大小限制。优先保留原任务、用户要求和近期对话。再次切换会展开已有交接文本，无需访问之前的会话。公开文本可能包含代码或敏感数据，请先确认目标可以接收。
-4. 重连按会话 ID 重开。删除源会话不会删除已复制到其他会话的文本，删除目标也不影响源会话。**永久删除会清除原生历史**。仅对旧版混合会话确认一次，会删除它在各后端的全部原生会话，包括 Codex 派生的所有子线程，无法撤销。旧版 Codex 不支持删除，或仍有分支或附属线程引用此历史时，可另行确认隐藏。隐藏保留原生历史，可在 `/resume` 的「已隐藏」中恢复。在浏览器中，隐藏会关闭标签，但按逻辑 ID 保留未发送的草稿；恢复并重开会话后可继续编辑。永久删除成功后会清除草稿及其内存中的附件，即使列表不显示文件名。浏览器只在按文件删除时提供**强制删除**。按 `logicalId` 删除遇到忙碌只提示失败，不能强停运行或绕过未决操作。
-
-### Codex 上下文占用
-
-输入框下方显示 Codex 最近一次报告的上下文用量。窗口大小已知时显示百分比和已用量，未知时只显示已用 token 数。首次打开没有用量记录的旧会话，需要等 Codex 下一次上报。
-
-daemon 正常退出时会把最近 512 个线程的用量缓存到 `<state-dir>/context-v1.json`。文件只包含身份和历史指纹的摘要以及用量数字。重新打开时，只有原生线程和历史版本都匹配才会恢复显示。
-
-### 消息结束后仍提示写入被阻止怎么办
-
-重开逻辑会话，在同一 daemon 查询原操作或创建 ID。**结果不明时不要重发，也不要换新 ID 再试**。ACK 不代表完成。浏览器中的**确认知悉不确定结果 → 确认结束等待**只会结束等待，不证明未送达，也不解锁写入或继续队列。待决提示可能在可写前就已消失。
-
-浏览器查不到回执时，可用**取回输入，不发送**将本地副本放回草稿。再次发送前，请在原生历史中核对是否已送达。图片仅在当前页面保留。
-
-写者退出后，daemon 若能保持会话空闲并重读原生历史，可解除已确认发送的写入屏障。只有旧版混合会话需要核验活动段及交接前缀。Pi 核对活动分支上距叶最近的用户消息时间是否达到本次发送的下界，以及终态回复是否不早于该消息；标为中断可能只是缺少该时段的证据，不代表输入未执行。Codex 核对已记录的 turn ID，找不到该轮不能结算已接受的发送。历史不可读（包括 Pi 文件超过 64 MiB）、身份改变、未决交接或创建围栏仍可阻止写入。若 `mogud` 持有 Codex 写者时崩溃，`~/.config/mogu/locks/codex` 中的写者标记会阻止空闲核验。仍可浏览历史，不要强删标记。正常停机在确认进程退出后清除标记，但 daemon 不自动清除崩溃残留的标记。
-
-已绑定的会话在后台查询旧回执；是否可写看 daemon 当前状态和本次提交应答，不以本地旧回执为准。重新订阅会替换待决列表。已暂停的队列须显式继续或撤销；若可写且队列为空，可直接发新消息。TUI 按已选路由发送纯文本不依赖本地模型列表。
-
-对于路由发送，登记前的明确拒绝（如 `history_checkpoint_unverified`）、派发前撤销或明确未写入的失败回执（如 `source_tail_unverified`），均可让客户端归还正文和仍在内存中的附件。两端都不自动重发。浏览器遇到修订号缺口且重订阅失败时，点击**重新同步**。
-
-TUI 只在明确未写入时才自动把输入放回编辑框。回执为 `unknown`、发送后在确认接受前断线、提交被 `reconciliation_required` 拒绝，或失败原因无法识别时，正文与附件按 ID 单独保留在当前标签的内存中，不并入正在编辑的草稿。用 `/recover-input [ID]` 取回，不会发送。**再次发送前先核对是否已送达。**
-
-### 停写、备份与恢复
-
-停止接收输入，等现有任务结束（记录仍未决的操作 ID），停止 daemon，确认 writer 已退出，并阻止其他客户端或独立原生 CLI 写入。在私有备份位置复制**整份已停机状态目录**，含配置、设备状态、`sessions/index.sqlite` 及其配套日志文件；另外备份 Pi 和 Codex 原生历史。备份按凭据保护。单文件 SQLite 快照须由备份 API 或升级前的一致备份产生（见[备份发布中断后的恢复规则](../internal/daemon/catalog/README.md#backup-and-restore-offline)），不能只复制运行中的主文件。索引含归属、名称、路径、分段边界和收据，不保存转录正文。状态与原生备份须来自同一代。
-
-- 仅停用某个后端：保留当前二进制和索引，将该实例设为 `enabled:false`，改选启用的 `defaultBackend` 或省略该项，重启。不可用的分段仍归原逻辑会话；不得把其 Pi 成员当成独立历史重新开放。Mogu 写锁不能阻止单独运行的 `pi`、`codex` 写入。
-- 只更改实例 ID 时，经核验的单成员会话仍可能按原逻辑 ID 只读打开；发送前重新选路由，原选择不迁移。
-- 索引使用 schema 8。升级可识别的旧库前，daemon 会保存一致备份 `sessions/backup-v<version>-*.sqlite`。仅支持旧 schema 的 daemon 无法打开升级后的索引；回退需另行恢复兼容的升级前备份。若主库缺失但备份仍在，启动时拒绝新建空库；全新安装则正常创建。
-- 索引损坏、格式不明或版本超前：保留现场，不删除、不原地降级、更不能用空库替换。另建私有目录恢复备份。索引丢失后即使能重新扫描原生历史，也恢复不了原逻辑 ID、分段顺序、覆盖范围、别名、收据和防重围栏。
-- 旧 Pi-only 二进制拒绝新字段，也无法保护混合归属。恢复已知旧配置、另建独立状态目录后，只准访问经核验的**纯 Pi 副本**；即便只是浏览也不要把混合成员所在 agent 目录交给旧版。恢复新版时先停旧副本，放回兼容二进制，再恢复配套状态、配置与可信原生路径。**先只读核验**逻辑 ID、缺段、有序历史和操作收据，之后才开放写入。见[可复现的离线回滚演练](multi-backend/p7-release.md)。
+- **安装配置** · [构建与启动](#构建与启动) · [选择后端](#选择后端) · [mogud.json](#mogudjson) · [配对](#配对) · [环境变量](#环境变量)
+- **日常操作** · [会话模型](#会话模型) · [使用](#使用) · [快捷键](#快捷键) · [斜杠命令](#斜杠命令) · [客户端配置](#客户端配置-tuijson)
+- **运维排查** · [状态目录与安全](#状态目录与安全) · [写入被阻止](#消息结束后仍提示写入被阻止怎么办) · [备份与恢复](#停写备份与恢复) · [通知](notifications.zh-CN.md)
+- **参考** · [协议概览](#协议概览) · [开发与测试](#开发与测试) · [已知限制](#已知限制) · [许可与来源](#许可与来源)
 
 ## 构建与启动
 
-需要 Go 1.26+，以及 daemon 主机上可执行的 `pi`。目前只在 Linux 上开发和测试。
+在 Linux 上使用 Go 1.26+ 和 `make` 构建。在 daemon 主机上配置 `pi`、`codex` 或两者。启动前可通过[后端配置](#选择后端)指定要扫描哪些历史。
 
 ```sh
 git clone https://github.com/yaocccc/mogu.git
@@ -64,13 +27,33 @@ make build   # 生成 bin/mogu 和 bin/mogud；不启动或重启服务
 # 终端 1：手动启动 daemon（前台运行，Ctrl+C 结束）
 bin/mogud
 
-# 终端 2：启动界面；也可以在任意项目目录里运行
+# 终端 2：进入同一仓库根目录
+bin/mogu --check
 bin/mogu
 ```
 
-也可以用 `go install github.com/yaocccc/mogu/cmd/mogu@latest` 和 `go install github.com/yaocccc/mogu/cmd/mogud@latest` 把两个程序安装到 `$(go env GOPATH)/bin`，之后直接运行 `mogud`、`mogu`。
+也可以用 `go install github.com/yaocccc/mogu/cmd/mogu@latest` 和 `go install github.com/yaocccc/mogu/cmd/mogud@latest` 把两个程序安装到 `$GOBIN`（默认 `$(go env GOPATH)/bin`），之后直接运行 `mogud`、`mogu`。
 
 daemon 必须手动启动，`mogu` 不会自动拉起它。daemon 未运行时 `mogu` 输出 `mogu: daemon 未运行，请先在另一个终端启动 mogud` 并以 1 退出。`bin/mogu --check` 只检查连接：成功时打印 `daemon.info` 的 JSON 并以 0 退出。
+
+## 选择后端
+
+默认直接运行 `bin/mogud` 即可。未配置 `backends` 时，启动时保留默认 Pi，并在宿主机 `PATH` 中查找 `codex`。只有命令可用且已有的 `CODEX_HOME`（默认 `~/.codex`）通过目录身份检查时，才添加 Codex 并扫描其会话列表。已配对客户端也能浏览这些记录。自动发现不会写入配置或自动登录。可用 `--auto-backends=false` 关闭自动发现。
+
+显式配置的 `backends` 列表始终优先，空数组会禁用全部后端。可参考[仅 Pi](../examples/backends/pi-only.json)、[仅 Codex](../examples/backends/codex-only.json) 或 [Pi 与 Codex](../examples/backends/pi-and-codex.json)。**先备份原来的 `<state-dir>/mogud.json`**，合并已有监听等配置。配置使用本用户的普通文件（0600），所在目录 0700。重启 daemon 后生效。
+
+1. 在 daemon 宿主机上先配置好原生 CLI。Pi 使用其 agent 目录（`PI_CODING_AGENT_DIR`）；Codex 使用已存在的私有 `CODEX_HOME` 或 `~/.codex`。示例继承这些目录；也可为实例明确设置绝对目录 `root` 和命令名或可信绝对路径 `bin`。不同实例不要指向同一个原生库。不要把原生后端登录凭据写进 JSON，也不能让项目文件或网页决定这些路径。Mogu 不复制登录信息、不启动登录、不改变原生沙箱。
+2. 在 TUI 或 Web 的模型菜单选择实例、模型和思考档位。选择暂存在当前标签，可反复更改。发送时，同实例继续原生会话，跨实例自动创建新会话并在原标签打开。Pi A → Codex B → Pi C 会留下三个独立的会话。打开 A 仍可继续之前的任务。新草稿也只在首次发送时创建，目标不可用时不会改投。
+3. 跨实例发送会等待前序回复和原生队列结束。目标的首条普通用户消息包含**公开对话的 Markdown 节选和本次请求**，只触发一次推理。本次图片按目标能力发送。历史图片、推理过程、工具调用与结果不复制。历史大小受 [`handoff.maxBytes`](#mogudjson)、目标上下文和传输大小限制。优先保留原任务、用户要求和近期对话。再次切换会展开已有交接文本，无需访问之前的会话。公开文本可能包含代码或敏感数据，请先确认目标可以接收。
+4. 重连按会话 ID 重开。删除源会话不会删除已复制到其他会话的文本，删除目标也不影响源会话。**永久删除会清除原生历史**。对 Codex 或旧版混合会话，确认一次就会删除该会话的所有原生成员，包括 Codex 派生的所有子线程，无法撤销。旧版 Codex 不支持删除，或仍有分支或附属线程引用此历史时，可另行确认隐藏。隐藏保留原生历史，可在 `/resume` 的「已隐藏」中恢复。在浏览器中，隐藏会关闭标签，但按逻辑 ID 保留未发送的草稿；恢复并重开会话后可继续编辑。永久删除成功后会清除草稿及其内存中的附件，即使列表不显示文件名。浏览器只在按文件删除时提供**强制删除**。按 `logicalId` 删除遇到忙碌只提示失败，不能强停运行或绕过未决操作。
+
+### Codex 上下文占用
+
+输入框下方显示 Codex 最近一次报告的上下文用量。窗口大小已知时显示百分比和已用量，未知时只显示已用 token 数。首次打开没有用量记录的旧会话，需要等 Codex 下一次上报。
+
+daemon 正常退出时会把最近 512 个线程的用量缓存到 `<state-dir>/context-v1.json`。文件只包含身份和历史指纹的摘要以及用量数字。重新打开时，只有原生线程和历史版本都匹配才会恢复显示。
+
+## 启动选项与连接
 
 ### mogud 参数
 
@@ -82,19 +65,19 @@ daemon 必须手动启动，`mogu` 不会自动拉起它。daemon 未运行时 `
 | `--auto-backends` | `true` | 省略 `backends` 时，启动时在默认 Pi 之外自动发现本机 Codex 并扫描历史 |
 | `--agent-dir` | `$PI_CODING_AGENT_DIR`，否则 Pi 默认目录 | Pi agent 目录（会话、设置、模型目录） |
 | `--cwd` | daemon 启动时的当前目录 | 默认项目目录（`daemon.info` 的 `defaultCwd`） |
-| `--idle-timeout` | `10m` | 无订阅者的空闲会话在此时长后停止 Pi、释放写锁；`0` 关闭 |
+| `--idle-timeout` | `10m` | 无订阅者的会话持续空闲达到此时长后，释放后端写者和写锁。`0` 关闭超时回收 |
 | `--no-plan-usage` | `false` | 禁用套餐额度：不读取额度凭据或缓存，也不请求额度接口 |
 | `--state-dir` | `$MOGU_STATE_DIR`，否则 `~/.config/mogu` | 私有状态目录 |
 | `--version` | | 打印版本 |
 | `--pair` | | 为**正在运行**的 daemon 配对设备并等待（见[配对](#配对)）；可配合 `--public-url`、`--web-url` |
 
-`mogud pair open|status|approve CODE|cancel|list|revoke ID [--state-dir DIR]` 以独立命令提供同样的主机端控制。它们和 `--pair` 都只通过私有 socket 通信。
+主机端也可用 `mogud pair` 加 `open`、`status`、`approve CODE`、`cancel`、`list` 或 `revoke ID` 分步操作。指定状态目录时将 `--state-dir DIR` 放在子命令后、位置参数前，例如 `mogud pair revoke --state-dir DIR ID`。这些命令和 `--pair` 都只通过私有 socket 通信。
 
 daemon 只提供 WebSocket 接口（`/ws`、`/pair`）和 `/healthz`，不提供 WebUI 网页。WebUI 的静态文件（`web/dist`）请用任意 Web 服务器在**另一个端口**提供（见 [web/README.md](../web/README.md)）。
 
 #### mogud.json
 
-状态目录中的可选配置（默认 `~/.config/mogu/mogud.json`）。命令行参数优先于它，它优先于默认值。出现未知字段、JSON 格式错误、符号链接或他人可写的文件时，`mogud` 会报错并指出该文件：
+daemon 启动时读取可选的 `<state-dir>/mogud.json`，命令行参数优先。使用本用户的普通文件，建议权限 `0600`。符号链接、他人可写或大于 64 KiB 的文件，以及 JSON 格式错误、未知键、重复键和 `null` 值都会导致启动失败。下例假设主机已配置列出的私网地址。
 
 ```json
 {
@@ -106,6 +89,9 @@ daemon 只提供 WebSocket 接口（`/ws`、`/pair`）和 `/healthz`，不提供
 
 - `listen`：同 `--listen`（数组，或一个逗号分隔的字符串）。
 - `publicUrl`、`webUrl`：`mogud --pair` 的 `--public-url`、`--web-url` 默认值。
+- `backends` 列出原生实例。每项使用唯一的 `id`，`driver` 为 `pi` 或 `codex`，设置 `"enabled": true` 才启用，省略时该项停用。可选的 `name`、`root`、`bin` 分别指定显示名、原生存储绝对目录和可执行命令。见[示例与自动发现](#选择后端)。
+- `defaultBackend` 填启用实例的 ID，默认取第一个启用项。默认模型不可用时需手动选模。
+- `handoff.maxBytes` 限制跨实例发送时复制的历史大小，默认 32 KiB。显式值为 1 到 16777216 之间的整数字节数，实际可用空间还受目标上下文与传输帧限制。
 - `notify.webhook`：可选。一轮执行完成、失败或被中止，或 agent 等待回答、审批时，向 `url` 发送 HTTP `POST`（JSON 事件）；`headers`（字符串到字符串）会加到每个请求上，例如 `{"Authorization": "Bearer …"}`。不配置即关闭通知。事件包含会话正文（输入、最终回复、问题），只应配置可信服务。详见[通知](notifications.zh-CN.md)。
 
 `--` 之后的参数原样传给每个 Pi 实例，但只接受启动配置类选项（如 `--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline` 等，完整列表见 [cmd/mogud/args.go](../cmd/mogud/args.go)）；模式、会话类选项和位置参数会被拒绝：
@@ -121,7 +107,7 @@ bin/mogud -- --no-extensions --thinking high
 | `--url` | daemon 的 WebSocket 地址：`wss://`（可信 TLS 代理），或指向回环地址（SSH 隧道）或私网 IPv4 字面地址（[私网直连](#私网直连明文-ws)）的 `ws://`；未指定时用 `MOGU_URL`；都没有时 TUI 恢复上次成功连接的 daemon，首次使用则发现本机 daemon |
 | `--token` | 显式地址使用的已配对设备凭据（`mogu_dev_…`）；同时设置时优先于 `MOGU_TOKEN`（推荐用环境变量）。都没有时使用为该地址精确记住的凭据。本机私有 token 不会发送到显式地址 |
 | `--cwd` | daemon 主机上的项目目录；指定后，启动项目只按它选择。默认：本机发现时为当前目录；显式指定地址或恢复远程地址时为 daemon 的默认目录，但如果已登记的项目包含本客户端的当前目录，则优先选它（见下方项目头说明） |
-| `--session` | 打开 daemon 主机上的这个会话文件 |
+| `--session` | 按 daemon 主机的文件路径打开兼容的 Pi 会话。其他原生会话用 `/resume` 浏览 |
 | `--continue`、`-c` | 打开当前项目最近的会话（不能与 `--session` 同用） |
 | `--check` | 只检查连接，不进入界面 |
 | `--version` | 打印协议版本 |
@@ -148,6 +134,21 @@ bin/mogud -- --no-extensions --thinking high
 3. 在设备上打开「+ 添加 daemon」（TUI 的 daemon 列表或 WebUI），粘贴链接或填写地址和 PIN，可选填写名称，确认目标地址后提交。
 4. 设备和主机会显示同一个 6 位校验码。核对一致后，在主机输入该码批准。只有这样设备才会收到凭据：PIN 只用于发起申请，本身不授予访问权限。
 
+在 `mogud --pair` 中按 `Esc` 或 `Ctrl+C` 只会取消本次配对窗口，daemon 继续运行。没有交互式终端时，可使用独立命令 `mogud pair open`、`mogud pair status`、`mogud pair approve 123456` 和 `mogud pair cancel`。
+
+「记住设备凭据」默认关闭。TUI 只在内存中保存到退出，浏览器使用当前标签页的 `sessionStorage`。勾选后，TUI 将凭据保存到客户端的 `daemon-tokens.json`（`0600`），Web 使用 `localStorage`。凭据丢失后需要重新配对。
+
+配对只会添加地址，不会切换当前会话。通过左下角的 daemon 列表切换工作区，每次使用一个 daemon。旧 daemon 的任务继续执行。切回时 TUI 恢复标签和草稿，浏览器的恢复规则见 [Web 会话与输入](../web/README.md#会话与输入)。
+
+在主机上查看和撤销已配对设备；撤销后设备连接会立即断开：
+
+```sh
+bin/mogud pair list
+bin/mogud pair revoke DEVICE_ID
+```
+
+升级说明：以前远程使用 daemon token 的客户端需要重新配对。该 token 现在只在私有 socket 上有效。
+
 #### 私网直连（明文 ws://）
 
 在可信局域网或加密的覆盖网络（如 EasyTier）中，daemon 可以直接监听私网地址，不需要代理或隧道，用明文 `ws://` 服务设备：
@@ -163,19 +164,6 @@ bin/mogud --pair --web-url http://192.168.31.141:8080/
 Go 客户端和 TUI 接受指向任意主机的 `wss://`，而 `ws://` 只接受回环地址或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；不需要白名单。指向公网地址或主机名的明文 `ws://` 会被拒绝；连接私网地址时不走代理、拒绝重定向，并校验实际连接的对端正是 URL 中的地址。WebUI 只看页面自身的协议：`https://` 页面必须使用 `wss://`（回环地址的 `ws://` 除外）；`http://` 页面可以使用指向任意主机的 `ws://` 或 `wss://`，对非回环的 `ws://` 只显示明文提示，是否可信由你判断。网页和 daemon 使用不同端口。`mogud --pair` 接受 `--public-url ws://私网IP:端口/ws` 和 `--web-url http://私网IP:端口/`。通过 `https://` 提供的网页无法打开其他主机上的明文 `ws://` daemon（浏览器会拦截混合内容）：请在私网内使用 `http://` 的 WebUI，或改用 `wss://`。请用手机系统相机扫码或粘贴链接：WebUI 页面内扫码需要 HTTPS。
 
 **安全性**：Mogu 不会加密明文 `ws://`/`http://`。能看到或劫持该网段流量的人，可以读取 PIN、设备凭据和会话中的全部内容，也可以在配对时冒充 daemon。TCP 上仍只接受已配对设备凭据，每台设备都需要主机批准。只在可信网络或端到端加密的网络中使用（EasyTier 这类覆盖网络只加密其节点之间的流量，不保护节点背后的局域网）；在公网或任何不可信网络上，请使用 `wss://` 或 SSH 隧道。不要把这些端口转发到公网。
-
-在 `mogud --pair` 中按 `Esc` 或 `Ctrl+C` 只会取消本次配对窗口，daemon 继续运行。没有交互式终端时，可使用独立命令 `mogud pair open`、`mogud pair status`、`mogud pair approve 123456` 和 `mogud pair cancel`。
-
-「记住设备凭据」默认关闭。关闭时，daemon 会加入列表，TUI 只在内存中保留凭据，直到退出，以后需重新配对。开启时，TUI 将凭据保存在客户端机器的 `daemon-tokens.json`（`0600`），WebUI 保存在当前浏览器。添加 daemon 不会切换当前连接或会话；可在左下角的 daemon 列表中切换（TUI 与 WebUI 相同）。一个 TUI 或 WebUI 标签页同一时刻只保持一个 daemon 连接：切换时断开旧连接、连上新连接，旧 daemon 继续运行其会话和后台任务；切回时恢复该 daemon 的标签和草稿。
-
-在主机上查看和撤销已配对设备；撤销后设备连接会立即断开：
-
-```sh
-bin/mogud pair list
-bin/mogud pair revoke DEVICE_ID
-```
-
-升级说明：以前远程使用 daemon token 的客户端需要重新配对。该 token 现在只在私有 socket 上有效。
 
 #### 手机：EasyTier 无 TUN 模式
 
@@ -204,7 +192,7 @@ bin/mogud --pair --public-url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:
 ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 ```
 
-在远程主机运行 `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`（填写从你的机器看到的地址），用该地址完成配对。然后检查连接，去掉 `--check` 即可进入界面：
+在远程主机运行 `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`。在本地 TUI 中用此地址配对。若要让单独启动的 `--check` 读取凭据，配对时勾选「记住设备凭据」。保持隧道开启，保存凭据后用以下命令检查连接，去掉 `--check` 即可进入界面。
 
 ```sh
 bin/mogu --url ws://127.0.0.1:18765/ws --check
@@ -227,7 +215,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 | 文件 | 说明 |
 | --- | --- |
-| `daemon.json` | 发现记录：PID、URL（第一个回环监听地址）与 URLs（全部监听地址）、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
+| `daemon.json` | 发现记录：PID、URL（首个回环地址，无回环时取首个监听地址）与 URLs（全部监听地址）、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
 | `mogud.json` | 可选的 daemon 配置（见 [mogud.json](#mogudjson)） |
 | `paired-devices.json` | 本 daemon 的已配对设备（只有哈希），`0600` |
 | `daemon.sock` | 私有 Unix socket（`0600`），供本机客户端和主机端配对控制使用 |
@@ -237,11 +225,13 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | `projects.json`（及 `projects.json.lock`） | 该 daemon 用户的项目列表，`0600`；持锁后原子替换 |
 | `dashboard/` | daemon 按 agent 目录隔离的统计快照与去重账本；包含项目路径、模型名和用量，不保存对话原文 |
 | `tui.json` | 客户端偏好（见下文），只由 `mogu` 读写 |
+| `daemon-tokens.json` | TUI 明确选择记住的设备凭据，按 daemon 地址保存，`0600` |
+| `context-v1.json` | 正常停机时保存的 [Codex 上下文用量](#codex-上下文占用)缓存 |
 | `cache/quota-v1/`、`cache/claude-quota-v1/` | Codex 与 Claude 按账号的套餐额度缓存（24 小时内有效，可自动重建） |
 
-会话写锁位于 `~/.config/mogu/locks`（子目录 `locks/` 与 `claims/`）。这个路径按用户固定，**不随** `--state-dir` 或 `MOGU_STATE_DIR` 变化，因此用不同状态目录启动的 daemon 仍互斥。只有 Mogu 的 daemon 使用它，它不能阻止其他程序写会话文件。
+会话写锁位于 `~/.config/mogu/locks`（子目录 `locks/`、`claims/` 和 `codex/`）。这个路径按用户固定，**不随** `--state-dir` 或 `MOGU_STATE_DIR` 变化，因此用不同状态目录启动的 daemon 仍互斥。只有 Mogu 的 daemon 使用它，它不能阻止其他程序写会话文件。
 
-远程使用时，`tui.json` 在运行 `mogu` 的机器上，其余文件在运行 `mogud` 的机器上。
+`tui.json` 和 `daemon-tokens.json` 在运行 `mogu` 的机器上。表中其余文件位于 daemon 主机。浏览器偏好和草稿保存在浏览器中。
 
 已配对设备按 daemon 实例保存在其状态目录的 `paired-devices.json`（`0600`）。其中只有每台设备的 ID、名称、批准时间和凭据哈希，不保存 PIN、校验码或凭据。旧版本保存在 `~/.config/mogud/pairing/<instance>/paired-devices.json`；状态目录中没有 `paired-devices.json` 时，`mogud` 会校验旧文件，原子写入新位置，然后删除旧文件及其空目录。旧文件不安全或格式错误时，daemon 会拒绝启动，而不是悄悄丢掉设备。
 
@@ -252,15 +242,15 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 ### 套餐额度（对外请求）
 
-默认启用。有客户端连接时，daemon 读取本机 Pi 已配置的官方 OAuth 登录，最多每分钟向 `chatgpt.com`（Codex）和 `api.anthropic.com`（Claude）的额度接口各查询一次；只用 HTTPS、不走代理、不跟随重定向，也不刷新登录凭据。这些是非公开接口，随时可能变化。查询失败时回退到状态目录中自己的按账号缓存（`cache/quota-v1/`、`cache/claude-quota-v1/`，24 小时内有效）。客户端只收到额度展示数据，不接触 OAuth 凭据。不需要这项外联时，用 `mogud --no-plan-usage` 启动：不读凭据或缓存，也不发请求。
+daemon 有 Pi agent 目录时默认启用。仅配置原生 Codex 时不查询套餐额度。有客户端连接时，daemon 读取本机 Pi 已配置的官方 OAuth 登录，最多每分钟向 `chatgpt.com`（Codex）和 `api.anthropic.com`（Claude）的额度接口各查询一次；只用 HTTPS、不走代理、不跟随重定向，也不刷新登录凭据。这些是非公开接口，随时可能变化。查询失败时回退到状态目录中自己的按账号缓存（`cache/quota-v1/`、`cache/claude-quota-v1/`，24 小时内有效）。客户端只收到额度展示数据，不接触 OAuth 凭据。不需要这项外联时，用 `mogud --no-plan-usage` 启动：不读凭据或缓存，也不发请求。
 
 ## 会话模型
 
 - **即使没有 writer，daemon 也记录逻辑归属。** `sessions.list` 包含冷历史，`sessions.live` 用于活动会话。多个客户端可同时连接同一运行中会话，看到的内容一致，扩展对话框先答先得。TUI 在消息区末尾显示可随对话滚动的提问卡片，不遮挡历史。卡片内按 `Tab` 可暂缓作答，按 `Esc` 取消；点击卡片或在空输入框按回车可继续。切换会话保留已选项和输入；其他客户端已答或超时后，卡片消失。
 - **打开了哪些会话由客户端自己管理**：标签、草稿、滚动、折叠都是客户端状态，daemon 不记录。
 - **新会话先是本地草稿**：`Ctrl+N`、`+ New session`、`/new` 不创建 daemon 会话；第一次发送时才在所选后端创建会话，草稿期间选的模型和思考档位随之生效。从未产生对话的会话文件会在其 Pi 停止时删除。
-- **冷开历史不启动写者**：已有路由选择的健康多段会话可直接发送。Codex 可以使用独立的只读元数据连接；首次发送才争写锁。会话被另一个 Mogu daemon 占用时为只读，界面会说明占用者。Mogu 之外的程序（例如手动启动的 `pi`）无法被检测到，不要同时用它们写同一个会话。
-- **关闭标签 = 退订**：空闲会话在 daemon 确认空闲后立即停止；仍在运行的任务在后台继续，`RECENTS` 中的标题上会有一道暗带扫过，结束并空闲满 `--idle-timeout` 后回收。客户端断线不等于关闭，会话保留到空闲超时，重连后按逻辑 ID 重开（旧客户端按已核验的 Pi 文件重开）。
+- **冷开历史不启动写者**：Codex 可以使用独立的只读元数据连接；首次写操作才争写锁。会话被另一个 Mogu daemon 占用时为只读，界面会说明占用者。Mogu 之外的程序（例如手动启动的 `pi`）无法被检测到，不要同时用它们写同一个会话。
+- **关闭标签 = 退订**：最后一个订阅者退订后，daemon 确认会话空闲才停止写者；仍在运行的任务在后台继续，`RECENTS` 中的标题上会有一道暗带扫过，结束并空闲满 `--idle-timeout` 后回收。客户端断线不等于关闭，会话保留到空闲超时，重连后按逻辑 ID 重开（旧客户端按已核验的 Pi 文件重开）。
 - daemon 退出时关闭其原生执行绑定。结果未知的操作（超时、Pi 意外退出）会明确报告，从不自动重发。
 
 ## 使用
@@ -269,7 +259,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 空白草稿或已载入但没有消息的会话会显示 Dashboard；发送后立即切回对话。首页包含活动热力图、今日统计、当前项目 Git 工作区、最近 7 天的模型和 Token 用量、项目活动、每周活动、套餐额度和快捷键。宽屏并排、窄屏单列；滚动可看下面的卡片，悬停热力格可看日期和轮数。
 
-历史统计属于 **daemon 主机上的全部项目**，按 daemon 所在地的日历日计算；工作区卡片按该客户端选中的目录查询。多个客户端看首页时共用一次后台扫描和同一份快照，正常至多每分钟刷新一次。客户端切到对话、隐藏全部历史组件或断开连接即退订；最后一个订阅者离开后不再发起新扫描。只看 Dashboard 不会启动 Pi、创建会话或请求模型。持有 token 的客户端可以订阅这些跨项目统计，不应将 token 交给不受信任的客户端。
+历史统计属于 **daemon 使用的 Pi agent 目录内的所有项目**（取首个可用的 Pi 存储目录，不含原生 Codex 线程），按 daemon 所在地的日历日计算；工作区卡片按该客户端选中的目录查询。多个客户端看首页时共用一次后台扫描和同一份快照，正常至多每分钟刷新一次。客户端切到对话、隐藏全部历史组件或断开连接即退订；最后一个订阅者离开后不再发起新扫描。只看 Dashboard 不会启动 Pi、创建会话或请求模型。持有 token 的客户端可以订阅这些跨项目统计，不应将 token 交给不受信任的客户端。
 
 在 `/setting` 中选择「Dashboard」预览本地布局：`Enter` 或 `Space` 切换组件显隐，`[` 上移、`]` 下移。在「欢迎语」编辑框中按 `Ctrl+S` 将文字写入草稿，留空则隐藏标题。「恢复默认布局」只重置草稿中的组件顺序与显隐，不改欢迎语。回到 Dashboard 内页后，选择「应用并保存」或按 `Ctrl+S` 一次保存所有调整；按 `Esc` 则放弃草稿并返回设置。这些偏好不影响其他客户端收到的数据。
 
@@ -278,9 +268,9 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 默认在左侧（`tui.json` 中 `sidebarPosition` 或 `/setting` 中的「侧栏位置」可改）。从上到下：
 
 - **项目头**：当前项目名与会话数。点击（或 `/project`）在侧栏下方展开项目列表：`↑↓` 选择、`Enter` 切换、`→` 或点击 `⋯` 打开置顶/重命名/删除，最后一行添加项目（名称 + 路径）。项目保存在 daemon 状态目录的 `projects.json`；当前选中哪个项目是客户端状态。启动时，客户端会选中自己工作区所在的项目：目录等于启动目录，或是其最深的上级目录（按完整路径段比较，`/a/foo` 不包含 `/a/foobar`；不解析任何一端的路径）；同一目录有多个项目时取最近使用的。随后使用该项目的目录，在子目录里启动也一样。指定地址且没有 `--cwd` 时，先用本客户端的当前目录匹配，再用 daemon 的默认目录；不会自动把本机路径登记到 daemon。这个选择只属于本客户端：不标记为最近使用，也不影响其他客户端。没有项目包含该目录时，主区显示「Set up a project」表单，默认填入启动目录（`--cwd`、本机当前目录，或指定地址时 daemon 的默认目录）。`--continue` 会等这一步完成后再打开会话。列表展开时，即使其他客户端改变了顺序，高亮行和 `⋯` 菜单也仍停在同一个项目上。
-- **已打开会话**：每个会话占一行，依次显示状态点（空闲时为空心）、暗色项目名和会话标题。悬停时行尾显示“关闭”。启动或切换 daemon 时，TUI 会在后台打开该 daemon 所有仍有 Pi 进程的会话，包括空闲、其他项目及其他客户端打开的会话，但不会自动选中其中任何一个，当前标签保持选中（用 `--continue` 或指定会话文件启动时仍打开该会话）。打开标签即订阅，空闲会话不会被回收；关闭标签即退订。同一 daemon 断线重连不会重新打开已关闭的标签。
 - **历史（RECENTS）**：当前项目的会话，按分支关系缩进。工作中的会话标题保持正常亮度，一道暗带从左向右扫过；等待应答时，标题左侧显示静态 `?`；悬停显示详情，可删除。
-- **+ New session** 与**打开的会话卡片**。
+- **+ New session** 在当前项目中打开本地草稿。
+- **已打开会话**每个占两行。第一行显示状态和标题，悬停时可点右侧的「关闭」。第二行显示项目名和运行时长。打开的会话使用多个后端实例时，项目名旁还会显示当前后端。启动或切换 daemon 时，TUI 在后台打开所有可见的活动会话，包括空闲、其他项目及其他客户端打开的会话。当前标签保持选中，用 `--continue` 或指定会话文件启动时仍打开该会话。标签打开期间会保持订阅，防止空闲回收。关闭标签即退订。同一 daemon 断线重连不会重新打开已关闭的标签。
 - **Todo**：当前会话的计划步骤（`update_plan`），悬停看完整目标与状态；全部完成后自动隐藏。
 - **底栏**：固定在最下一行。左侧圆点加右箭头（`● ›`，命名后显示为 `● 名称 ›`）表示连接状态（已连接为绿色，断开时为错误色），点击后打开 `DAEMON` 列表，样式与项目列表一致：每个 daemon 占两行，第一行是名称，第二行是地址和连接状态。每个条目右上角的 `⋯` 可以命名；已保存的地址还可以删除，删除前需要确认，只移除本客户端保存的地址和名称，不影响 daemon 或其中的会话。列表底部有独立的「+ 添加 daemon」按钮。命名时留空恢复默认名称。名称只保存在本客户端 `tui.json` 的 `daemonAliases` 中（最多 40 个字符；本机自动发现的 daemon 以 `local` 为键，其余以 WebSocket 地址为键）。「+ 添加 daemon」会打开配对表单（见[配对](#配对)）：地址或分享链接、7 位 PIN（不回显）、可选名称和「在本机记住设备凭据」（默认关闭）。主机批准后，地址保存到 `tui.json` 的 `daemonBookmarks`（只有勾选记住时，凭据才保存到 `daemon-tokens.json`）；不会自动连接，当前会话不受影响。未记住凭据的 daemon 可以重新配对。在列表中选择其他 daemon 即可切换（本机 daemon 始终列出）：TUI 同一时刻只保持一个连接，切换时断开旧连接、连上新连接；旧 daemon 继续运行其会话，切回时恢复其标签和草稿。没有可用凭据的 daemon 会改为打开配对表单；凭据被拒绝时会提示重新配对。有套餐额度时，额度显示在选择器之后并靠右对齐；没有套餐额度时仍显示选择器。设置通过 `/setting` 打开。
 - **Plan Usage**：底栏中部右对齐显示各套餐的**剩余额度**，不随当前会话切换，统一为 `12% | 42% | 12%`（分隔符为暗色，百分比保留低额度的警示色）。放不下时只保留前面的完整百分比，并以 ` | …` 表示其余部分；数字不会被截断。悬停中部约 200 毫秒可看进度条和重置倒计时。只有剩余额度已知的套餐才会显示；重置时间未知时不显示倒计时。
@@ -294,7 +284,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 - `Ctrl+L`、点击页脚模型名、`/model` 或无参数的 `/thinking` 打开。模型按提供方分组；`↑/↓` 选择、`Enter` 应用并关闭面板，`Tab` 切换已启用范围和全部模型。配置了多个后端时，面板顶部有后端筛选项（全部 + 各后端），`Tab`/`Shift+Tab` 在筛选项间循环；打开时默认筛到当前所选模型所在的后端，筛选只影响列表显示，不改变选择。Web 的模型面板也有相同的筛选项。TUI 的“全部”按后端分组列出模型，方向键会跳过分组标题。点击 `Thinking` 或 `Fastmode` 行可展开选项，也可在行上滚轮切换。面板内 `←/→` 切思考强度，`Alt+←/→` 切 Fastmode；`Esc` 先收起下拉，再关闭面板。
 - **思考档位**：切换模型或新建草稿时，优先恢复该后端、该模型上次手动选择的档位。没有记录或档位已不支持时，依次尝试 `high`、`medium`、`xhigh`，都不支持则不指定。TUI 和 WebUI 按 daemon 分开记忆，分别保存在 `tui.json` 和浏览器本地存储中。
 - 活跃列表可从其他项目单独补查标题。打开历史会话时会显示原生记录中的模型和思考档位。已有的模型选择优先。未选择过模型时，只有原后端、提供方、模型及已记录的思考档位都能匹配，才会在首次发送时沿用该路由。否则请在模型面板手动选择。
-- **原生 Codex 速度**在模型面板选择。可用档位由当前模型报告，`auto` 沿用当前 Codex 线程的速度设置，`normal` 使用标准速度。`/fast` 和 `/ultrafast` 切换相应档位，再次输入同一命令恢复标准速度。选择只保留在本客户端当前会话的所选路由上，适用于后续新轮次。
+- **原生 Codex 速度**在模型面板选择。可用档位由当前模型报告，`auto` 沿用当前 Codex 线程的速度设置，`normal` 使用标准速度。`/fast` 和 `/ultrafast` 切换相应档位，再次输入同一命令恢复标准速度。与思考档位一样，选择按 daemon、后端实例、提供方和模型分别记忆，TUI 存在 `tui.json`，WebUI 存在浏览器本地存储，互不共享。客户端重启、重新打开会话或新建会话后仍然生效，但只作用于新轮次，不影响转向和追加消息。`normal` 也会作为明确选择保存。选择 `auto` 会清除记录，重新沿用线程设置。模型已不支持的已存档位会被忽略。
 - **Codex 异步提问**在对话区显示，支持选择或自由填写。提交答案会向同一模型发送输入，取消则关闭问题。
 - **Pi Fastmode**：`openai-codex` 可选 `normal`、`fast`、`ultrafast`。在同一 Pi 后端切换模型时，TUI 仍显示该 Pi 的实际档位。运行中的 Pi 需要 `codex-fast` 与 `pi-ui` 扩展支持，不支持时隐藏该行。草稿或从原生 Codex 切回 Pi 时，TUI 显示 daemon 的期望档位；若有多个 Pi 后端都提供 `openai-codex`，无法确认设置归属时则隐藏。页脚跟随实际档位显示倍率，`normal` 不加后缀；`ultrafast` 的实际服务档位取决于扩展和模型。该设置由同一 daemon 的所有客户端共享；没有可用 Pi 时只记在 daemon 内存中，不会为此启动 Pi，下一次由支持的 Pi 保存。并发保存可能返回 `busy`。
 - 修改 Pi 设置后，重新打开 TUI 或 Web 的模型面板即可刷新路由列表。Pi 尚未启动时，Mogu 根据本地目录（`models-store.json` 和 `models.json`）及设置中明确指定的 `defaultProvider` 和 `defaultModel` 预览模型，并按 `enabledModels` 筛选。重启 `mogud` 不会更新 Pi 的本地目录。实际可用模型由运行中的 Pi 确认。若新草稿没有可用的默认路由，请手动选择后端和模型。
@@ -303,11 +293,15 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 点击工具卡片标题展开（`Ctrl+O` 可展开或折叠全部卡片），把鼠标移到卡片右上角内侧，点击「查看 ↗」。在详情里滚动可以看完整结果，不会改变对话的滚动位置。按 `Esc` 或点击「关闭 ×」返回。详情面板与对话区并排显示，拖动其左边框可调整宽度（至少 20 列，对话区保留 40 列；退出客户端前有效，不会保存）。按住分隔线时各面板只做裁剪、松开后再重新排版；拖动分隔线不会选中或复制文字。窄屏（不足 60 列）下详情占满整个终端，没有可拖动的边框。
 
+原生 Codex 的协作调用会在实时对话和重开的历史中显示为工具卡片，并列出 Codex 报告的各个 agent 状态。下文的 Worker 任务记录功能适用于 Pi 扩展。
+
 Worker 卡片展开后，每个任务占一行，显示状态、标题和已有的运行指标。点击**任务行**（整行任意位置，或行右端的 `查看 ↗`；整批任务的标题没有按钮），在检查器中只读打开该任务自己的会话：标题为 `只读 · <任务>`，渲染方式与主会话相同（Markdown、思考、工具卡片），状态行显示如 `实时 · 只读 · <模型>`。任务运行时约每半秒更新一次并跟随到末尾；向上滚动即停止跟随，滚回末尾后恢复。鼠标在面板上（或窄屏）时，`Ctrl+O`、`Ctrl+T` 只展开记录里的工具卡片、显示其中的思考内容，不改变主会话；点击内容块可折叠。点记录中工具卡片的 `查看 ↗` 会进入嵌套页面，按 `Esc` 或点 `← 返回` 回到上一层；在任务页按 `Esc` 关闭检查器，主会话的位置和草稿保持不变。很长的记录会省略开头部分并加以说明；没有完整结束标记的记录会在末尾显示“记录不完整”和原始错误。
 
 读取记录需要该会话的 Pi 正在运行，并装有 Worker 与 pi-ui 扩展（daemon 经由 Pi 读取，不会为此启动 Pi）。否则，或任务没有保存记录、记录已丢失、无权读取或格式无效时，页面回退为 `简要详情 · <任务>`，内容取自批次卡片并说明原因。记录中嵌套的 Worker 任务只有简要详情。
 
 ### 从此轮分叉
+
+分叉需要首个 Pi 实例上的兼容会话文件。若要换后端继续任务，请看[跨实例发送](#选择后端)。
 
 在已保存的会话中，鼠标悬停在自己的某条消息上，点击其标题处的 `[从此轮fork]`（短气泡显示在其左侧空白处，否则覆盖在顶边右端）。也可以用 `/fork` 列出本会话的各轮（最新在前，`第 N 轮 · <消息>`，详情为回复），按 `Enter` 选择；键位 `app.session.fork` 打开同一列表，默认未绑定。无需确认：daemon 把对话复制到该轮回复结束为止（不含你的下一条消息），写入同目录的新会话文件，命名为 `[n]<原名>`。分叉在新标签中冷打开并获得焦点，输入框为空；历史列表中显示在原会话之下。原标签及其运行中的任务、滚动位置和草稿保持不变。
 
@@ -319,8 +313,8 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 
 | 范围 | 键 | 动作 |
 | --- | --- | --- |
-| 输入 | `Enter` | 发送；运行中为 steer（插队） |
-| | `Alt+Enter` | 运行中追加 follow-up（本轮结束后发送） |
+| 输入 | `Enter` | 发送。运行中若当前路由支持则插话，否则在允许时排队到下一轮 |
+| | `Alt+Enter` | 支持时追加 follow-up，本轮结束后发送。否则在允许时请求下一轮 |
 | | `Ctrl+J`、`Shift+Enter` | 换行 |
 | | `Ctrl+G` | 在运行 `mogu` 的本机编辑当前草稿。优先使用 `$EDITOR`，未设置时用 `$VISUAL`，两者都未设置时用 `vi`。图形编辑器需使用等待参数（如 `EDITOR='code --wait'`）。保存并关闭后，文本回到输入框，不会自动发送；编辑失败时保留原草稿。 |
 | | `Esc` | 中止运行（补全/浮层打开时先关闭它） |
@@ -409,18 +403,44 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 
 保存某一项时保留文件中的其他项。
 
+## 故障恢复与维护
+
+### 消息结束后仍提示写入被阻止怎么办
+
+重开逻辑会话，在同一 daemon 查询原操作或创建 ID。**结果不明时不要重发，也不要换新 ID 再试**。ACK 不代表完成。浏览器中的**确认知悉不确定结果 → 确认结束等待**只会结束等待，不证明未送达，也不解锁写入或继续队列。待决提示可能在可写前就已消失。
+
+浏览器查不到回执时，可用**取回输入，不发送**将本地副本放回草稿。再次发送前，请在原生历史中核对是否已送达。图片仅在当前页面保留。
+
+写者退出后，daemon 若能保持会话空闲并重读原生历史，可解除已确认发送的写入屏障。只有旧版混合会话需要核验活动段及交接前缀。Pi 核对活动分支上距叶最近的用户消息时间是否达到本次发送的下界，以及终态回复是否不早于该消息；标为中断可能只是缺少该时段的证据，不代表输入未执行。Codex 核对已记录的 turn ID，找不到该轮不能结算已接受的发送。历史不可读（包括 Pi 文件超过 64 MiB）、身份改变、未决交接或创建围栏仍可阻止写入。若 `mogud` 持有 Codex 写者时崩溃，`~/.config/mogu/locks/codex` 中的写者标记会阻止空闲核验。仍可浏览历史，不要强删标记。正常停机在确认进程退出后清除标记，但 daemon 不自动清除崩溃残留的标记。
+
+已绑定的会话在后台查询旧回执；是否可写看 daemon 当前状态和本次提交应答，不以本地旧回执为准。重新订阅会替换待决列表。已暂停的队列须显式继续或撤销；若可写且队列为空，可直接发新消息。TUI 按已选路由发送纯文本不依赖本地模型列表。
+
+对于路由发送，登记前的明确拒绝（如 `history_checkpoint_unverified`）、派发前撤销或明确未写入的失败回执（如 `source_tail_unverified`），均可让客户端归还正文和仍在内存中的附件。两端都不自动重发。浏览器遇到修订号缺口且重订阅失败时，点击**重新同步**。
+
+TUI 只在明确未写入时才自动把输入放回编辑框。回执为 `unknown`、发送后在确认接受前断线、提交被 `reconciliation_required` 拒绝，或失败原因无法识别时，正文与附件按 ID 单独保留在当前标签的内存中，不并入正在编辑的草稿。用 `/recover-input [ID]` 取回，不会发送。**再次发送前先核对是否已送达。**
+
+### 停写、备份与恢复
+
+停止接收输入，等现有任务结束（记录仍未决的操作 ID），停止 daemon，确认 writer 已退出，并阻止其他客户端或独立原生 CLI 写入。在私有备份位置复制**整份已停机状态目录**，含配置、设备状态、`sessions/index.sqlite` 及其配套日志文件；另外备份 Pi 和 Codex 原生历史。备份按凭据保护。单文件 SQLite 快照须由备份 API 或升级前的一致备份产生（见[备份发布中断后的恢复规则](../internal/daemon/catalog/README.md#backup-and-restore-offline)），不能只复制运行中的主文件。索引含归属、名称、路径、分段边界和收据，不保存转录正文。状态与原生备份须来自同一代。
+
+- 仅停用某个后端：保留当前二进制和索引，将该实例设为 `enabled:false`，改选启用的 `defaultBackend` 或省略该项，重启。不可用的分段仍归原逻辑会话；不得把其 Pi 成员当成独立历史重新开放。Mogu 写锁不能阻止单独运行的 `pi`、`codex` 写入。
+- 只更改实例 ID 时，经核验的单成员会话仍可能按原逻辑 ID 只读打开；发送前重新选路由，原选择不迁移。
+- 索引使用 schema 8。升级可识别的旧库前，daemon 会保存一致备份 `sessions/backup-v<version>-*.sqlite`。仅支持旧 schema 的 daemon 无法打开升级后的索引；回退需另行恢复兼容的升级前备份。若主库缺失但备份仍在，启动时拒绝新建空库；全新安装则正常创建。
+- 索引损坏、格式不明或版本超前：保留现场，不删除、不原地降级、更不能用空库替换。另建私有目录恢复备份。索引丢失后即使能重新扫描原生历史，也恢复不了原逻辑 ID、分段顺序、覆盖范围、别名、收据和防重围栏。
+- 旧 Pi-only 二进制拒绝新字段，也无法保护混合归属。恢复已知旧配置、另建独立状态目录后，只准访问经核验的**纯 Pi 副本**；即便只是浏览也不要把混合成员所在 agent 目录交给旧版。恢复新版时先停旧副本，放回兼容二进制，再恢复配套状态、配置与可信原生路径。**先只读核验**逻辑 ID、缺段、有序历史和操作收据，之后才开放写入。见[离线回滚演练脚本](../tests/multi-backend/rollback.sh)。
+
 ## 协议概览
 
-下一轮所选路由、当前 writer、排队输入和原生接受回执并非同一状态，见[路由提交](protocol.zh-CN.md#路由提交p3-集成)。选择实例前须在每条连接上协商 `modelRoutesV1`。原生 Codex 默认自动发现，也可以在 `mogud.json` 中显式启用 `codex` 实例，`root` 指向已有的私有 CODEX_HOME。显式空数组禁用全部实例。显式协商的客户端跨后端发送时，Mogu 等当前 writer 确认空闲，把可读历史的节选和新输入作为一次原生提交。若操作待核对，请保留草稿、按操作 ID 查询，不要重新发送。历史缺口并不表示没有对话。
+每条连接都先检查 `daemon.info.features`，按支持情况协商 `logicalSessionsV1` 和 `modelRoutesV1`。daemon 声明 `nativeHandoff` 时可在标签内暂存路由。下一轮选择、当前写者、排队输入和操作回执的区别见[路由提交](protocol.zh-CN.md#路由提交)。
 
 跨实例发送时，Mogu 仅在复制的历史中自动遮住常见凭据值。例如，“请检查密码输入框”保持原样，`密码：示例值` 变成 `密码：[redacted]`。若已识别出凭据格式却无法安全分离其值，可能遮住整条历史消息。脱敏不会阻止发送或弹出提示。源会话和本次输入保持原样。规则无法识别所有秘密，请只向可信的后端发送。
 
-要编写自己的客户端，请先阅读[协议指南](protocol.zh-CN.md)：其中介绍连接、消息格式、会话流程、错误码与兼容性。本节只是简要索引。权威定义是 [internal/proto/proto.go](../internal/proto/proto.go)（方法、事件、参数与错误码）与 [internal/view/view.go](../internal/view/view.go)、[internal/view/dashboard.go](../internal/view/dashboard.go)（展示数据）；这里只做索引。当前协议版本为 1。
+[协议指南](protocol.zh-CN.md)说明版本 1 的使用流程。字段以源码中的[核心定义](../internal/proto/proto.go)、[路由和收据](../internal/proto/routes.go)与[展示数据](../internal/view/)为准。
 
 - 每个客户端一条 WebSocket：`GET /ws`，JSON 文本帧，认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
-- 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code","message"}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
+- 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code":"...","message":"..."}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
 - 订阅会话（`session.subscribe`）得到 `Snapshot`（默认完整；请求字节预算且 daemon 支持时只返回最近条目），之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
-- 错误码：`bad_request`、`unknown_method`、`not_found`（句柄已回收时按会话文件重新 `session.open`）、`busy`、`read_only`、`backend`、`unknown`、`internal`、`shutting_down`。**`unknown` 表示结果未知，客户端不得自动重发。**
+- [错误码](protocol.zh-CN.md#错误)包括 `bad_request`、`conflict`、`unknown_method`、`not_found`、`busy`、`read_only`、`backend`、`unknown`、`internal`、`shutting_down` 和 `unavailable`。句柄被回收时，协商后按 `logicalId` 重开，仅兼容的纯 Pi 会话可回退到 `file`。**遇到 `unknown` 绝不自动重发。**
 
 | 类别 | 方法 |
 | --- | --- |
@@ -433,10 +453,10 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 | Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |
 | 套餐额度 | `usage.plans`（daemon 主机的额度列表，无需会话） |
 | 原生历史（需协商） | `client.enableFeatures`、`sessions.list`、`sessions.dirs`、`session.open`、`sessions.rename`、`sessions.delete`、`sessions.hide`、`sessions.restore`。见[按 ID 重开](protocol.zh-CN.md#协商逻辑会话)和[跨实例发送](protocol.zh-CN.md#交接摘要)。 |
-| 路由输入与恢复（需协商） | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge`，另见[排队输入预览](protocol.zh-CN.md#路由提交p3-集成) |
-| 按需工具详情 | 分页 `session.subscribe` 加 `lazyToolDetails`；已结束工具以 `toolSummary` 条目下发，TUI 和 Web 在展开工具或查看详情时经 `session.itemChunk` 获取原文并缓存。见[历史分页](protocol.zh-CN.md#3-订阅并跟随) |
+| 路由输入与恢复（需协商） | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge`，另见[排队输入预览](protocol.zh-CN.md#路由提交) |
+| 历史分页与延迟加载 | `session.history`、`session.itemChunk`。在 `session.subscribe` 中指定字节预算，可加 `lazyToolDetails`，展开工具时再读取原文。见[历史分页](protocol.zh-CN.md#3-订阅并跟随) |
 | 会话句柄 | `session.new`、`session.open`、`session.close`、`session.subscribe`、`session.unsubscribe` |
-| 会话操作 | `session.prompt`、`session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.setModel`、`session.thinkingLevels`、`session.setThinking`、`session.commands`、`session.dialog`、`session.itemChunk`、`session.workerTranscript`、`session.fork` |
+| 会话操作 | `session.prompt`、`session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.setModel`、`session.thinkingLevels`、`session.setThinking`、`session.commands`、`session.dialog`、`session.workerTranscript`、`session.fork` |
 
 协商 routes 后，TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在运行的操作 ID（若能唯一确定）。强制 `session.close` 也可指定代次。若不再匹配，不停止任何内容；TUI 仅提示，不重试，也不改动队列或草稿。
 
@@ -445,7 +465,7 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 | `sessions.live` | 所有连接 | 运行中会话列表（整体替换） |
 | `sessions.changed` | 所有连接 | 磁盘上的历史有变化，重新 `sessions.list` |
 | `projects.changed` | 所有连接 | 项目列表（整体替换） |
-| `fast.changed` | 所有连接 | Codex Fastmode 期望档位及可选值 |
+| `fast.changed` | 所有连接 | Pi Fastmode 期望档位及可选值 |
 | `dashboard.changed` | Dashboard 订阅者 | 完整替换快照，不是增量。订阅响应先于后续事件。`revision` 只在同一 daemon 生命周期内比较；重连后应重新订阅 |
 | `usage.changed` | 所有连接 | 套餐额度列表（整体替换） |
 | `session.operationChanged` | 已协商的会话订阅者 | 操作状态更新 |
@@ -456,30 +476,13 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 
 ## 开发与测试
 
-构建、隔离测试、依赖方向和发布检查见 [贡献指南](../CONTRIBUTING.zh-CN.md)。要点：
-
-- 测试必须隔离 `HOME`、`MOGU_STATE_DIR` 与 `PI_CODING_AGENT_DIR`，用假 Pi 代替真实模型；开发还需要 `git` 与 `python3`。
-- `tests/fake_rpc.py`：带历史的假 Pi，支持流式回复、各类扩展对话框、计划、状态/小组件等夹具命令，数据只写在 `$MOGU_TEST_DIR` 内。
-- `tests/fake_daemon_cases.py`：包裹 `fake_rpc.py` 的故障注入代理（事件洪峰、身份漂移、残缺命令目录、统计延迟）。
-- `tests/fake_daemon_blank.py`：无历史、按 Pi 原生方式写会话文件的最小假 Pi。
-- `tests/e2e-env.sh`：建立隔离沙箱并提供 `mogu_daemon_start` / `mogu_daemon_stop`（只操作沙箱里的 daemon）。
-- `tests/ptyshot`：在 PTY 中运行程序、注入按键与鼠标并打印纯文本截图（步骤语法见其文件头注释）。它只是开发工具，不属于发布产物。
-
-```sh
-. tests/e2e-env.sh                 # 临时 HOME/状态目录/agent 目录
-go build -o bin/ ./cmd/... ./tests/ptyshot
-mogu_daemon_start               # 后台启动 bin/mogud，假 Pi
-cd "$MOGU_E2E/proj"
-"$MOGU_SRC/bin/ptyshot" -w 120 -h 36 -- "$MOGU_SRC/bin/mogu" -- \
-    wait:1200 text:hello key:enter wait:1500 shot
-mogu_daemon_stop
-```
+完整的 Go 和 Web 检查、模拟 Pi 与 Codex 进程及可运行的 PTY 示例见[贡献指南](../CONTRIBUTING.zh-CN.md#隔离测试)。测试前在独立的 Bash 中加载 [tests/e2e-env.sh](../tests/e2e-env.sh)，确认 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 和 `CODEX_HOME` 均指向沙箱。不要使用个人会话和凭据。
 
 ## 已知限制
 
 - 生产驱动为 Pi 和 Codex App Server。Linux 测试使用模拟原生进程；真实 Codex CLI 只验证离线初始化，未验证模型推理。
 - 尚未实现：内嵌终端、图片预览、第三方工具卡片插件。
-- 没有内置 TLS；远程访问需自行配置 SSH 隧道或 HTTPS/WSS 反向代理，并完成配对。
+- 没有内置 TLS。远程设备需要配对。在[可信私网](#私网直连明文-ws)之外请使用 SSH 隧道或 HTTPS/WSS 反向代理。
 - 套餐额度依赖非公开接口，可能失效。
 
 ## 许可与来源
