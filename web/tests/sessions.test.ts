@@ -344,6 +344,52 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('private draft')
   })
 
+  it('restores a Codex native speed without text after reload, submits it once and clears it on auto',async () => {
+    const views = () => JSON.parse(localStorage.getItem(storageKey('daemon',URL,'views'))!)
+    const first = await routeSetup()
+    first.tab.speed = {routeId:'r',level:'fast'}
+    await vi.advanceTimersByTimeAsync(300)
+    expect(views().drafts['logical:L']).toMatchObject({draft:'',speed:{routeId:'r',level:'fast'}})
+    const parked = await setup({features},true)
+    expect(parked.store.tabByLogicalId('L')?.speed).toEqual({routeId:'r',level:'fast'})
+    // Reopen by logical ID like the sidebar does, rather than as a parked tab.
+    localStorage.setItem(storageKey('daemon',URL,'views'),JSON.stringify({...views(),logicalTabs:[]}))
+    const {tab,store,reply,submitId,pending} = await routeSetup({},true)
+    expect(tab.draft).toBe('')
+    expect(tab.speed).toEqual({routeId:'r',level:'fast'})
+    const sent = store.send(tab.id,'go')
+    expect(pending(Methods.SessionSubmit)?.params).toMatchObject({routeId:'r',intent:'next',speed:'fast'})
+    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'completed'})
+    expect(await sent).toBe(true)
+    tab.speed = undefined
+    await vi.advanceTimersByTimeAsync(300)
+    expect(views().drafts['logical:L']).toBeUndefined()
+  })
+
+  it('keeps a saved speed on its own route and drops a level the catalog no longer offers',async () => {
+    localStorage.clear()
+    localStorage.setItem(storageKey('daemon',URL,'views'),JSON.stringify({v:2,fresh:{},drafts:{
+      'logical:L':{draft:'',at:1,speed:{routeId:'other',level:'fast'}},
+    }}))
+    const {tab,store,submitId,pending,reply} = await routeSetup({},true)
+    expect(tab.speed).toEqual({routeId:'other',level:'fast'})
+    const sent = store.send(tab.id,'go')
+    expect((pending(Methods.SessionSubmit)?.params as {speed?:string}).speed).toBeUndefined()
+    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'completed'})
+    await sent
+    const {composer,previewKey,installComposerState,nativeSpeedRow} = await import('@/features/composer/state')
+    installComposerState()
+    const route = (speeds: string[]) => ({routeId:'r',provider:'codex',model:'m',name:'M',backendId:'cx',backendName:'Codex',available:true,images:false,speeds})
+    tab.speed = {routeId:'r',level:'ultrafast'}
+    composer.previews[previewKey(tab)] = {current:{id:'m'},models:[],thinking:'',routes:[route(['normal','fast','ultrafast'])]}
+    await flush()
+    expect(tab.speed).toEqual({routeId:'r',level:'ultrafast'})
+    composer.previews[previewKey(tab)] = {current:{id:'m'},models:[],thinking:'',routes:[route(['normal','fast'])]}
+    await flush()
+    expect(tab.speed).toBeUndefined()
+    expect(nativeSpeedRow(tab)?.value).toBe('auto')
+  })
+
   it('preserves draft age across unrelated saves and removes terminal-only records',async () => {
     vi.useFakeTimers()
     const {tab,store,reply,submitId} = await routeSetup()

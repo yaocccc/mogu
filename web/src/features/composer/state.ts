@@ -55,7 +55,7 @@ export function nativeSpeedRow(tab: Tab | null): FastRow | null {
   if (!tab || !route?.speeds?.length) return null
   const levels = ['auto', ...codexFastLevels.filter(l => route.speeds?.includes(l))]
   return {
-    value: tab.speed?.routeId === route.routeId ? tab.speed.level : 'auto',
+    value: tab.speed?.routeId === route.routeId && levels.includes(tab.speed.level) ? tab.speed.level : 'auto',
     levels,
     chooseNative(level) {
       if (tab.sending || !route.available || tabMeta(tab)?.readOnly || !levels.includes(level)) {
@@ -133,6 +133,15 @@ export const installComposerState = once(() => {
     for (const [session, epoch] of list) if (old?.some(([s,e]) => s === session && e !== epoch)) delete composer.commands[session]
   }, { flush: 'sync' })
   watch(() => connection.generation, drop)
+  // A restored speed is a hint: drop it once the route catalog no longer
+  // offers that level for its route, so a stale tier is never submitted.
+  watch(() => sessions.tabs.map(tab => [tab, composer.previews[previewKey(tab)]] as const), rows => {
+    for (const [tab, catalog] of rows) {
+      if (!tab.speed || !catalog?.routes) continue
+      const route = catalog.routes.find(r => r.routeId === tab.speed!.routeId)
+      if (!route?.speeds?.includes(tab.speed.level)) tab.speed = undefined
+    }
+  }, { flush: 'sync' })
   // Another daemon: previews by directory or file would describe the old one.
   onReset(drop)
   watch(returned, () => {

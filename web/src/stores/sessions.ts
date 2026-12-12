@@ -262,6 +262,7 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
     unread: false,
     staged: saved?.staged ?? {},
     receipt: saved?.receipt,
+    speed: saved?.speed,
     ...init,
   })
   return sessions.tabs.at(-1)!
@@ -305,7 +306,7 @@ export function closeSession(id: string): void {
   }
   const staged = stagedOf(tab.staged)
   const key = identity(tab)
-  if (key && (tab.draft.trim() || staged || tab.receipt)) stash.drafts[key] = savedDraft(tab, previousViews?.drafts[key])
+  if (key && (tab.draft.trim() || staged || tab.receipt || tab.speed)) stash.drafts[key] = savedDraft(tab, previousViews?.drafts[key])
   removeTab(id)
 }
 
@@ -658,7 +659,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     // this exact Pi file as the logical view, never via an empty-file alias.
     if (m.file && !tab.draft && !tab.pending && !tab.staged.routeId && !tab.receipt) {
       const old = takeSaved(stash.drafts, m.file)
-      if (old) { tab.draft = old.draft; tab.staged = old.staged || {} }
+      if (old) { tab.draft = old.draft; tab.staged = old.staged || {}; tab.speed ??= old.speed }
     }
   }
   if (m?.logicalId) tab.file = m.file || ''
@@ -1168,6 +1169,8 @@ interface SavedDraft {
   receipt?: OperationStatus
   draft: string
   staged?: Staged
+  /** The Codex native speed chosen for the next turn on one route. */
+  speed?: { routeId: string; level: string }
   at: number
 }
 
@@ -1214,6 +1217,12 @@ function stagedOf(v: unknown): Staged | undefined {
   return Object.keys(st).length ? st : undefined
 }
 
+function speedOf(v: unknown): SavedDraft['speed'] {
+  if (!storedObject(v)) return
+  const routeId = str(v.routeId), level = str(v.level)
+  return routeId && level ? { routeId, level } : undefined
+}
+
 function draftOf(o: unknown): SavedDraft | undefined {
   if (!storedObject(o)) return
   const draft = str(o.draft)
@@ -1221,8 +1230,9 @@ function draftOf(o: unknown): SavedDraft | undefined {
   const staged = mine ? stagedOf(o.staged) : undefined
   const r = o.receipt as OperationStatus | undefined
   const receipt = mine && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
-  if (!draft.trim() && !staged && !receipt) return
-  return { draft, staged, receipt, owner: str(o.owner) || undefined, at: typeof o.at === 'number' ? o.at : 0 }
+  const speed = mine ? speedOf(o.speed) : undefined
+  if (!draft.trim() && !staged && !receipt && !speed) return
+  return { draft, staged, receipt, speed, owner: str(o.owner) || undefined, at: typeof o.at === 'number' ? o.at : 0 }
 }
 
 function draftsOf(v: unknown): Record<string, SavedDraft> {
@@ -1300,9 +1310,10 @@ function newest(map: Record<string, SavedDraft>): Record<string, SavedDraft> {
 let previousViews: SavedViews | null = null
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
   const draft = textOf(tab), staged = stagedOf(tab.staged), receipt = tab.receipt && !terminal(tab.receipt) ? tab.receipt : undefined
-  const same = previous && previous.draft === draft && JSON.stringify(previous.staged) === JSON.stringify(staged)
+  const speed = speedOf(tab.speed)
+  const same = previous && previous.draft === draft && JSON.stringify(previous.staged) === JSON.stringify(staged) && JSON.stringify(previous.speed) === JSON.stringify(speed)
   const owner = nativeHandoff() && tab.logicalId ? routeOwner : undefined
-  return { draft, staged, receipt, owner, at: same ? previous.at : Date.now() }
+  return { draft, staged, receipt, speed, owner, at: same ? previous.at : Date.now() }
 }
 
 function persist(): void {
@@ -1314,11 +1325,11 @@ function persist(): void {
     const key = identity(tab)
     if (!key && tab.creationId) {
       const data = savedDraft(tab, previousViews?.creations?.find(c => c.id === tab.creationId)?.data)
-      if (data.draft || data.receipt || data.staged) creations.push({cwd:tab.cwd, id:tab.creationId, released:tab.creationReleased, data})
+      if (data.draft || data.receipt || data.staged || data.speed) creations.push({cwd:tab.cwd, id:tab.creationId, released:tab.creationReleased, data})
       continue
     }
     const data = savedDraft(tab, key ? previousViews?.drafts[key] : previousViews?.fresh[tab.cwd])
-    const keep = !!data.draft.trim() || !!data.staged || !!data.receipt
+    const keep = !!data.draft.trim() || !!data.staged || !!data.receipt || !!data.speed
     if (key) {
       if (keep) drafts[key] = data
       else delete drafts[key]
@@ -1483,6 +1494,7 @@ export const installSessionStore = once(() => {
           d.draft = saved.draft
           d.receipt = saved.receipt
           if (saved.staged) d.staged = { ...saved.staged, ...d.staged }
+          d.speed ??= saved.speed
         }
       }
       if (tab && isDraft(tab) && !tab.sending && tab.cwd !== cwd) newDraft(cwd)
@@ -1498,7 +1510,7 @@ export const installSessionStore = once(() => {
     persist()
   })
   watch(
-    () => [sessions.activeId, sessions.tabs.map((t) => [t.logicalId, t.session, t.file, t.cwd, t.draft, t.pending, t.creationId, t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason, t.staged.routeId, t.staged.modelId, t.staged.thinking].join('\u0000')).join('\u0001')],
+    () => [sessions.activeId, sessions.tabs.map((t) => [t.logicalId, t.session, t.file, t.cwd, t.draft, t.pending, t.creationId, t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason, t.staged.routeId, t.staged.modelId, t.staged.thinking, t.speed?.routeId, t.speed?.level].join('\u0000')).join('\u0001')],
     () => {
       clearTimeout(timer)
       timer = setTimeout(persist, 250)
