@@ -344,7 +344,7 @@ watch(
   <div class="absolute inset-0 flex flex-col">
     <div
       ref="scroller"
-      class="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable]"
+      class="min-h-0 flex-1 overflow-y-auto focus-visible:outline-none [overflow-anchor:none] [scrollbar-gutter:stable]"
       tabindex="-1"
       data-testid="transcript"
       @scroll.passive="onScroll"

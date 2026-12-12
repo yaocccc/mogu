@@ -112,6 +112,9 @@ test('transcript rendering, details, following and performance', async (t) => {
   await wire.bind(handle)
 
   const transcript = page.getByTestId('transcript')
+  // The scroll area takes focus for scrolling keys but draws no focus ring.
+  await page.keyboard.press('Shift')
+  assert.equal(await transcript.evaluate((el) => { el.focus(); const s = getComputedStyle(el).outlineStyle; el.blur(); return s }), 'none')
   // Thinking is folded; it opens on click.
   await transcript.getByTestId('thinking-toggle').first().click()
   await transcript.getByText('THINKING_VISIBLE_MARKER').waitFor()
