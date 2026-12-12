@@ -30,6 +30,7 @@ const SidebarHistoryRows = 1
 type SessionRow struct {
 	ID, Name, Status  string
 	Project, Elapsed  string
+	Backend           string
 	Selected, Hovered bool
 }
 

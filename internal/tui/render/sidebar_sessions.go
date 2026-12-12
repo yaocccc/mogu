@@ -337,7 +337,7 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 		rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered))
 
 		// Align the project under the title and the time under the close action.
-		gutter, indent := cardGutter(width, s.Selected, accent)
+		gutter, indent := cardGutter(width, s.Selected && mark != "?", accent)
 		room = width - indent
 		elapsed := s.Elapsed
 		if len(elapsed)+ActiveSessionRightPadding > room {
@@ -346,7 +346,16 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 		if elapsed != "" {
 			room -= len(elapsed) + ActiveSessionRightPadding + 1
 		}
-		detail := fit(oneLine(s.Project), room)
+		project, backend := oneLine(s.Project), oneLine(s.Backend)
+		detail := fit(project, room)
+		if backend != "" {
+			suffix := " · " + backend
+			if n := room - ansi.StringWidth(suffix); project != "" && n > 0 {
+				detail = fit(project, n) + suffix
+			} else {
+				detail = fit(backend, room)
+			}
+		}
 		if elapsed != "" {
 			elapsed += strings.Repeat(" ", ActiveSessionRightPadding)
 			detail += strings.Repeat(" ", width-indent-ansi.StringWidth(detail)-len(elapsed)) + elapsed

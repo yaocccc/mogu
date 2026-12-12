@@ -348,6 +348,21 @@ func (m *Model) pointerInteractive() bool {
 	return len(m.modals) == 0 && !m.sideFocus && m.picker == nil && m.form == nil && !m.resize.dragging
 }
 
+// Prefer the session's current writer over the selection for the next send.
+func (m *Model) cardBackend(t *tab) string {
+	meta := t.snapshot.Meta
+	if meta.ActiveRoute != "" {
+		if r, ok := routeByID(m.routeRows(t), meta.ActiveRoute); ok {
+			return r.BackendID
+		}
+	}
+	if meta.Source != "" && meta.Source != "mixed" {
+		return meta.Source
+	}
+	r, _ := m.selectedRoute(t)
+	return r.BackendID
+}
+
 func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render.SessionRow {
 	hovered := m.cardHoverIndex(layout)
 	focused := -1
@@ -356,21 +371,36 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 	}
 	now := time.Now().Add(m.skew)
 	rows := make([]render.SessionRow, len(s.open))
+	backends := make(map[string]bool)
 	for i, t := range s.open {
 		project := baseName(t.cwd)
 		if j := workspaceProject(m.projects, t.cwd); j >= 0 {
 			p := m.projects[j]
 			project = cmp.Or(p.Name, baseName(p.Cwd))
 		}
+		backend := m.cardBackend(t)
+		if backend != "" {
+			backends[backend] = true
+		}
 		status := m.cardStatus(t)
 		rows[i] = render.SessionRow{
-			Name: m.tabName(t), Project: project, Status: status,
+			Name: m.tabName(t), Project: project, Backend: backend, Status: status,
 			Selected: t == m.cur, Hovered: i == hovered || i == focused,
 		}
 		// Working also holds the last completed run while a new send starts.
 		w := t.snapshot.Meta.Working
 		if (status == "working" || status == "input") && w.Active && !w.Started.IsZero() {
 			rows[i].Elapsed = max(0, now.Sub(w.Started)).Truncate(time.Second).String()
+		}
+	}
+	for i := range rows {
+		switch {
+		case len(backends) < 2:
+			rows[i].Backend = ""
+		case rows[i].Backend == "pi":
+			rows[i].Backend = "Pi"
+		case rows[i].Backend == "codex":
+			rows[i].Backend = "Codex"
 		}
 	}
 	return rows

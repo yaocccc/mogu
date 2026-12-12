@@ -25,7 +25,7 @@ func TestActiveProjectAndStatusColumn(t *testing.T) {
 		"✓ 优化", "  mogu",
 		"  空闲", "  mogu",
 		"● 错误", "  mogu",
-		"? 等待", "▎ mogu",
+		"? 等待", "  mogu",
 	} {
 		got := ansi.Strip(rows[i])
 		if !strings.HasSuffix(want, " ") {
@@ -37,6 +37,20 @@ func TestActiveProjectAndStatusColumn(t *testing.T) {
 		if i%2 == 1 && !strings.Contains(rows[i], workbenchStyle(strings.TrimLeft(want, "▎ "), workbenchColor(theme.Dim), false)) {
 			t.Errorf("detail should be dim: %q", rows[i])
 		}
+	}
+}
+
+func TestActiveBackendAlignment(t *testing.T) {
+	sessions := []SessionRow{
+		{Project: "agent", Backend: "Pi"},
+		{Project: "很长的项目名称", Backend: "Codex", Elapsed: "12m2s"},
+	}
+	rows := sidebarSessionCards(sessions, 21, 4, testTheme(), 0)
+	if got := ansi.Strip(rows[1]); got != "  agent · Pi" {
+		t.Fatalf("project and backend: %q", got)
+	}
+	if got := ansi.Strip(rows[3]); !strings.Contains(got, " · Codex ") || !strings.HasSuffix(got, " 12m2s ") || ansi.StringWidth(got) != 21 {
+		t.Fatalf("long project displaced backend or time: %q", got)
 	}
 }
 

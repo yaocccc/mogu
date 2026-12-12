@@ -52,6 +52,29 @@ func TestActiveProjectRows(t *testing.T) {
 	require.That(t, m.cur == a, "scrolling back lost row mapping")
 }
 
+func TestActiveCardBackend(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.routes = true
+	a, b := m.addTab("/work"), m.addTab("/work")
+	a.session, b.session = "a", "b"
+	a.snapshot.Meta.Source = "pi"
+	b.footer.modelsFor = b.session
+	b.footer.models.Routes = []proto.ModelRoute{
+		{RouteID: "A", BackendID: "pi"}, {RouteID: "B", BackendID: "codex"},
+	}
+	b.snapshot.Meta.Source = "mixed"
+	b.snapshot.Meta.ActiveRoute, b.snapshot.Meta.SelectedRoute = "A", "B"
+	cards := func() []render.SessionRow { return m.sessionRows(m.sideChoices(), render.SidebarLayout{}) }
+	rows := cards()
+	require.That(t, rows[0].Backend == "" && rows[1].Backend == "", "catalog and next selection should not count as another active backend")
+	b.snapshot.Meta.ActiveRoute = "B"
+	rows = cards()
+	require.That(t, rows[0].Backend == "Pi" && rows[1].Backend == "Codex", "missing backend labels")
+	b.snapshot.Meta = proto.SessionMeta{}
+	rows = cards()
+	require.That(t, rows[0].Backend == "" && rows[1].Backend == "", "unknown backend should not trigger labels")
+}
+
 func TestActiveCardElapsed(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.skew = time.Minute
