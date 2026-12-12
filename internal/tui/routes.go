@@ -632,6 +632,9 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 			continue
 		}
 		delete(t.operations, id)
+		if t.echo != nil && t.echo.acceptedOp == id {
+			t.echo, t.dirty = nil, true
+		}
 		// Absence settles the pending UI, not the delivery outcome. A
 		// delayed terminal receipt can still return a held draft once.
 		_, held := t.unsent[id]
@@ -679,7 +682,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 		return nil
 	}
 	t.rememberStatus(s)
-	if t.echo != nil && t.echo.firstOp != "" && t.echo.firstOp == s.OperationID && s.State != "accepted" {
+	if t.echo != nil && t.echo.acceptedOp != "" && t.echo.acceptedOp == s.OperationID && s.State != "accepted" {
 		t.echo, t.dirty = nil, true
 	}
 	_, tracked := t.operations[s.OperationID]

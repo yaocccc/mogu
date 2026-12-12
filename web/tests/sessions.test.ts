@@ -962,6 +962,101 @@ describe('routed operation recovery', () => {
     expect(store.isEmptyTab(tab)).toBe(false)
   })
 
+  describe('later idle routed sends keep a user echo until the native item', () => {
+    const history = [{id:'a',role:'assistant',text:'a'},{id:'u0',role:'user',text:'hello'},{id:'b',role:'assistant',text:'b'}]
+    async function ready() {
+      const env = await setup({features})
+      const tab = env.store.openSession({session:'h',logicalId:'L',cwd:'/p'})!
+      await env.reply(Methods.SessionSubscribe,{...snapshot('h',1,history,{logicalId:'L',selectedRoute:'r',activeRoute:'r'}),itemBase:10})
+      const user = (rev: number) => env.sock().event('session.patch',{session:'h',revision:rev,items:{start:13,items:[{id:'u1',role:'user',text:'hello',images:[{data:'x',mimeType:'image/png'}]}]}})
+      return {...env, tab, user, submitId: () => (env.pending(Methods.SessionSubmit)?.params as {operationId:string}).operationId}
+    }
+
+    for (const nativeFirst of [false, true]) it(nativeFirst ? 'native item before ACK' : 'native item after ACK', async () => {
+      const {store, tab, reply, sock, user, submitId} = await ready()
+      const images = [{data:'x',mimeType:'image/png'}]
+      const sent = store.send(tab.id, 'hello', {images})
+      expect(tab.firstEcho).toMatchObject({text:'hello', images, from:13})
+      await flush()
+      const id = submitId()
+      expect(tab.firstEcho?.operationId).toBe(id)
+      // A real older page with the same text, then a later patch, does not settle it.
+      const { loadOlder } = await import('@/stores/sessionHistory')
+      const page = loadOlder(tab)
+      await reply(Methods.SessionHistory,{revision:1,itemBase:8,items:[{id:'u-old',role:'user',text:'hello'},{id:'x',role:'assistant',text:'x'}]})
+      expect(await page).toBe(true)
+      expect(tab.snapshot?.itemBase).toBe(8)
+      sock().event('session.patch',{session:'h',revision:2,deltas:[{index:12,id:'b',text:'!'}]})
+      await flush()
+      expect(tab.snapshot?.items.at(-1)?.text).toBe('b!')
+      expect(tab.firstEcho?.text).toBe('hello')
+      if (nativeFirst) {
+        user(3)
+        await flush()
+        expect(tab.firstEcho).toBeUndefined()
+      }
+      await reply(Methods.SessionSubmit,{operationId:id,logicalId:'L',state:'accepted',seq:5})
+      await sent
+      if (!nativeFirst) {
+        expect(tab.firstEcho?.text).toBe('hello')
+        user(3)
+        await flush()
+      }
+      expect(tab.firstEcho).toBeUndefined()
+      expect(tab.snapshot?.items.filter(it => it.role === 'user' && it.text === 'hello')).toHaveLength(3)
+    })
+
+    it('replaces a waiting echo on the next send and drops it once its operation leaves pending', async () => {
+      const {store, tab, reply, sock, submitId} = await ready()
+      const meta = (ops: unknown[], revision: number) => sock().event('session.patch',{session:'h',revision,meta:{...tab.snapshot!.meta,pendingOperations:ops}})
+      const sent = store.send(tab.id, 'hello')
+      await flush()
+      const first = {operationId:submitId(),logicalId:'L',state:'accepted',intent:'next',seq:5}
+      await reply(Methods.SessionSubmit,first)
+      await sent
+      meta([first], 2)
+      await flush()
+      expect(tab.firstEcho).toMatchObject({operationId:first.operationId, text:'hello'})
+      const again = store.send(tab.id, 'again')
+      expect(tab.firstEcho).toMatchObject({text:'again', from:13})
+      await flush()
+      const second = {operationId:submitId(),logicalId:'L',state:'accepted',intent:'next',seq:5}
+      // A meta frame published while the submit is in flight does not clear it.
+      meta([first], 3)
+      await flush()
+      expect(tab.firstEcho?.text).toBe('again')
+      await reply(Methods.SessionSubmit,second)
+      await again
+      meta([second], 4)
+      await flush()
+      expect(tab.firstEcho?.operationId).toBe(second.operationId)
+      meta([], 5)
+      await flush()
+      expect(tab.firstEcho).toBeUndefined()
+    })
+
+    it('drops the echo when the input is not sent or only queued', async () => {
+      const {store, tab, reply, fail, submitId} = await ready()
+      const sent = store.send(tab.id, 'hello')
+      await flush()
+      await fail(Methods.SessionSubmit,'unavailable','reconciliation_required')
+      await sent
+      expect(tab.firstEcho).toBeUndefined()
+      const queued = store.send(tab.id, 'again')
+      await flush()
+      expect(tab.firstEcho?.text).toBe('again')
+      await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'queued',intent:'next',seq:1})
+      await queued
+      expect(tab.firstEcho).toBeUndefined()
+    })
+
+    it('shows no echo for a steer', async () => {
+      const {store, tab} = await ready()
+      void store.send(tab.id, 'hello', {behavior:'steer'})
+      expect(tab.firstEcho).toBeUndefined()
+    })
+  })
+
   it('removes deleted sessions on reload but keeps untitled sessions and saved drafts', async () => {
     localStorage.clear()
     const key = storageKey('daemon', URL, 'views')

@@ -334,9 +334,10 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			m.notice(line(v.State) + " · " + line(v.Reason) + " · " + line(v.OperationID))
 		}
 		if r.method == proto.MethodSessionSubmit {
-			if t.echo != nil && v.State == "accepted" && t.snapshot.ItemBase == 0 && len(t.snapshot.Items) == 0 {
-				// Acceptance may precede the first native user item.
-				t.echo.firstOp = r.op
+			if t.echo != nil && v.State == "accepted" && v.Intent != "steer" && v.Intent != "followUp" {
+				// Acceptance of a next input may precede its native user item.
+				t.echo.acceptedOp = r.op
+				t.settleEcho()
 			} else {
 				t.echo = nil
 			}

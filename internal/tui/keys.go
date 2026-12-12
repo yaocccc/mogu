@@ -426,7 +426,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 		}
 	}
 	t.sending = true
-	t.echo = &echo{text: text, draft: draft, base: t.userCount(text), images: images}
+	t.echo = &echo{text: text, draft: draft, from: t.snapshot.ItemBase + len(t.snapshot.Items), images: images}
 	t.editor.SetValue("")
 	t.images = nil
 	t.comp = completion{}

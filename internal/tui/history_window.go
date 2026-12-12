@@ -314,7 +314,6 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 			t.captureHistoryAnchor()
 			for i := range p.Items {
 				p.Items[i].Freeze()
-				t.countHistoricalEcho(p.Items[i])
 			}
 			t.snapshot.ItemBase = p.ItemBase
 			t.snapshot.Items = append(p.Items, t.snapshot.Items...)
@@ -363,7 +362,7 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 						}
 					}
 					t.snapshot.Items[i] = item
-					t.countHistoricalEcho(item)
+					t.settleEcho()
 					t.historyRead, t.deferred, t.dirty = nil, nil, true
 					return nil
 				}
@@ -372,13 +371,6 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 	}
 	t.failHistoryTarget()
 	return nil
-}
-
-// Revealing an older user message is not acknowledgement of a local prompt.
-func (t *tab) countHistoricalEcho(it view.Item) {
-	if t.echo != nil && it.Role == "user" && strings.TrimSpace(it.Text) == t.echo.text {
-		t.echo.base++
-	}
 }
 
 // Keep protocol placeholders unmodified in the snapshot (patches address

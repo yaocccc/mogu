@@ -168,12 +168,12 @@ func (t *tab) saveAssistantStats() {
 }
 
 // echo shows a just-sent prompt until the daemon's transcript or response
-// takes over. base counts matching user items present when it was sent.
+// takes over. Only user items at or after from can settle it.
 type echo struct {
 	source      string // submitted session, retained for delayed queue cancellations
-	firstOp     string // accepted first send waiting for native user history
+	acceptedOp  string // accepted next input waiting for its native user item
 	text, draft string
-	base        int
+	from        int          // absolute transcript end when sent; later items are new
 	images      []view.Image // attachments, numbered as in draft
 }
 
@@ -237,22 +237,28 @@ func (t *tab) items() []view.Item {
 	return append(items, view.Item{ID: echoID, Role: "user", Text: t.echo.text, Images: t.echo.images})
 }
 
-func (t *tab) userCount(text string) int {
-	n := 0
-	for _, it := range t.snapshot.Items {
-		if it.Role == "user" && strings.TrimSpace(it.Text) == text {
-			n++
-		}
-	}
-	return n
-}
-
 // settleEcho drops the echo once the daemon shows the same message.
 func (t *tab) settleEcho() {
-	if t.echo != nil && (t.userCount(t.echo.text) > t.echo.base || t.echo.firstOp != "" && (t.snapshot.ItemBase > 0 || slices.ContainsFunc(t.snapshot.Items, func(it view.Item) bool { return it.Role == "user" }))) {
+	if t.echo != nil && t.echoDelivered() {
 		t.echo = nil
 		t.dirty = true
 	}
+}
+
+func (t *tab) echoDelivered() bool {
+	e, base := t.echo, t.snapshot.ItemBase
+	// The window moved past the send point: the message is no longer at its end.
+	if base > e.from {
+		return true
+	}
+	// Older pages and resubscriptions keep absolute indices below from. An
+	// accepted first message settles on any user item, as Codex may reformat it.
+	for _, it := range t.snapshot.Items[min(e.from-base, len(t.snapshot.Items)):] {
+		if it.Role == "user" && (strings.TrimSpace(it.Text) == e.text || e.from == 0 && e.acceptedOp != "") {
+			return true
+		}
+	}
+	return false
 }
 
 // restoreDraft puts a failed prompt and its images back without discarding

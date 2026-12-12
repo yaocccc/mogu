@@ -96,7 +96,7 @@ export interface Tab {
   /** Text being sent, shown until the transcript has it. */
   pending: string
   /** Display only. Never saved as a draft or used to recover a send. */
-  firstEcho?: { operationId: string; text: string; images?: Image[] }
+  firstEcho?: { operationId: string; text: string; images?: Image[]; from: number }
   sending: boolean
   /** Finished, or began waiting for an answer, while viewed elsewhere. */
   unread: boolean
@@ -647,7 +647,10 @@ function lost(tab: Tab, quiet = false): void {
 function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   const previous = tabMeta(tab)
   tab.snapshot = markRaw(snap)
-  if (tab.firstEcho && (snap.itemBase || snap.items.some(it => it.role === 'user'))) tab.firstEcho = undefined
+  // The echo ends at the first user item at or after the transcript end seen
+  // at send time, so older identical text and prepended pages do not settle it.
+  const echo = tab.firstEcho, base = snap.itemBase ?? 0
+  if (echo && (base > echo.from || snap.items.some((it, i) => it.role === 'user' && base + i >= echo.from))) tab.firstEcho = undefined
   const m = snap.meta
   if (m?.logicalId) {
     tab.logicalId = m.logicalId
@@ -656,6 +659,9 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
       tab.pendingIds = new Set(rows.map(op => op.operationId))
       for (const op of rows) mergeOperation(tab, op, false)
       if (tab.receipt && !tab.pendingIds.has(tab.receipt.operationId) && rt(tab).submittingId !== tab.receipt.operationId) tab.receipt = undefined
+      // A settled operation no longer waits for its native user item.
+      const op = tab.firstEcho?.operationId
+      if (op && !tab.pendingIds.has(op) && rt(tab).submittingId !== op) tab.firstEcho = undefined
     }
     // Migrate a legacy draft only after a negotiated snapshot authenticates
     // this exact Pi file as the logical view, never via an empty-file alias.
@@ -773,7 +779,8 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   rt(tab).pendingFrom = tab.session ? transcriptEnd(tab.snapshot) : -1
   rt(tab).delivered = false
   if (routed()) {
-    if (!tab.firstEcho && !meta?.busy && !transcriptEnd(tab.snapshot)) tab.firstEcho = { operationId: '', text, images }
+    // An idle next send shows its input until the native user item arrives.
+    if (!meta?.busy && !opts.behavior) tab.firstEcho = { operationId: '', text, images, from: transcriptEnd(tab.snapshot) }
     return routedSend(tab, text, images, opts.behavior, opts.onSubmit)
   }
   if (tab.staged.routeId || meta?.selectedRoute) {
