@@ -289,7 +289,12 @@ test('a routed draft shows the selected thinking and Fastmode multipliers', asyn
     await footer(page).click()
     const fast = page.getByTestId('fastmode').locator('[aria-pressed="true"]')
     assert.equal((await fast.textContent()).trim(), 'fast x2.5')
-    assert.equal(await page.locator('[data-level="medium"]').getAttribute('aria-pressed'), 'true')
+    // A fresh routed draft prefers high even when the preview reports medium.
+    const selected = page.getByTestId('thinking-levels').locator('[aria-pressed="true"]')
+    assert.equal(await selected.getAttribute('data-level'), 'high')
+    await page.locator('[data-level="medium"]').click()
+    assert.equal(await selected.getAttribute('data-level'), 'medium')
+    assert.equal((await fast.textContent()).trim(), 'fast x2.5')
     assert.equal(await page.getByTestId('backend-filters').count(), 0)
     await shot(page, 'route-single-fast')
   } finally { await context.close() }
