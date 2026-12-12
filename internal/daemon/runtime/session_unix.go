@@ -78,9 +78,9 @@ func openFileIdentity(f *os.File) (fileIdentity, error) {
 	return fileIdentity{uint64(st.Dev), uint64(st.Ino)}, nil
 }
 func sameIdentity(a, b fileIdentity) bool { return a.Inode != 0 && a == b }
-func ownedPrivate(info os.FileInfo, dir bool) bool {
-	s, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(s.Uid) == os.Geteuid() && info.IsDir() == dir && info.Mode()&os.ModeSymlink == 0 && info.Mode().Perm()&0077 == 0
+func ownedPrivate(info os.FileInfo, dir bool, mask os.FileMode) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid() && info.IsDir() == dir && info.Mode()&os.ModeSymlink == 0 && info.Mode().Perm()&mask == 0
 }
 func checkedSessionDir(path string, create, private bool) error {
 	if create {
@@ -92,12 +92,11 @@ func checkedSessionDir(path string, create, private bool) error {
 	if err != nil {
 		return err
 	}
-	s, ok := info.Sys().(*syscall.Stat_t)
 	mask := os.FileMode(0022)
 	if private {
 		mask = 0077
 	}
-	if !ok || int(s.Uid) != os.Geteuid() || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&mask != 0 {
+	if !ownedPrivate(info, true, mask) {
 		return fmt.Errorf("unsafe session registry directory %q", path)
 	}
 	return nil
@@ -126,11 +125,8 @@ func sessionRegistry(create bool) (string, error) {
 		return "", err
 	}
 	parent := filepath.Join(config, "mogu")
-	if err = checkedSessionDir(parent, create, true); err != nil {
-		return "", err
-	}
 	root := filepath.Join(parent, "locks")
-	for _, path := range []string{root, filepath.Join(root, "locks"), filepath.Join(root, "claims")} {
+	for _, path := range []string{parent, root, filepath.Join(root, "locks"), filepath.Join(root, "claims")} {
 		if err = checkedSessionDir(path, create, true); err != nil {
 			return "", err
 		}
@@ -141,18 +137,18 @@ func sessionRegistry(create bool) (string, error) {
 // openSessionFile refuses substituted inodes and never follows symlinks. It
 // also serves read-only probes; flock does not require write access on Unix.
 func openSessionFile(path string, create bool) (*os.File, error) {
-	flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	access := unix.O_RDONLY
 	if create {
-		flags = unix.O_RDWR | unix.O_CREAT | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+		access = unix.O_RDWR | unix.O_CREAT
 	}
-	fd, err := unix.Open(path, flags, 0600)
+	fd, err := unix.Open(path, access|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), path)
 	i, e := f.Stat()
 	after, e2 := os.Lstat(path)
-	if e != nil || e2 != nil || !ownedPrivate(i, false) || !i.Mode().IsRegular() || !os.SameFile(i, after) {
+	if e != nil || e2 != nil || !ownedPrivate(i, false, 0077) || !i.Mode().IsRegular() || !os.SameFile(i, after) {
 		f.Close()
 		return nil, fmt.Errorf("unsafe session registry file %q", path)
 	}
@@ -286,10 +282,7 @@ func recoverSessionClaim(root, key string, c sessionClaim, lock *os.File) (Sessi
 			return claimStatus(c, true, err.Error()), nil
 		}
 	}
-	if err = os.Remove(path); err != nil {
-		return SessionStatus{}, err
-	}
-	return SessionStatus{}, nil
+	return SessionStatus{}, os.Remove(path)
 }
 
 // Caller holds the registry guard. Only active/unclean claims are enumerated,
@@ -298,10 +291,6 @@ func recoverSessionClaim(root, key string, c sessionClaim, lock *os.File) (Sessi
 // Read-only probes may discount an exact local observation. Writer admission
 // must still treat it like every other exclusive lease.
 var localObservations sync.Map // token -> sessionClaim
-
-func probeClaims(root, path string, identity fileIdentity) (SessionStatus, error) {
-	return probeSessionClaims(root, path, identity, false)
-}
 
 func probeSessionClaims(root, path string, identity fileIdentity, readOnly bool) (SessionStatus, error) {
 	localPathLock := false
@@ -449,7 +438,7 @@ func acquireSession(agentDir, path string, observation bool) (*SessionLease, err
 	if err != nil {
 		return nil, err
 	}
-	if status, err := probeClaims(root, path, identity); err != nil {
+	if status, err := probeSessionClaims(root, path, identity, false); err != nil {
 		return nil, err
 	} else if status.Busy {
 		return nil, &SessionBusyError{status}
@@ -611,7 +600,7 @@ func (l *SessionLease) started(pid int) error {
 }
 
 // republishLocked replaces the lease's claim under the registry guard, like
-// every other registry mutation. Readers (probeClaims of another session)
+// every other registry mutation. Readers (probeSessionClaims of another session)
 // open a claim and then confirm the path still names that inode; an
 // unguarded rename in between made them reject the registry as unsafe.
 func (l *SessionLease) republishLocked() error {

@@ -1,16 +1,16 @@
 import { reactive, watch } from 'vue'
-import { reachable } from '@/protocol/client'
+import { once } from '@/lib/once'
+import { finite, obj, str } from '@/lib/values'
+import { reachable, type ClientState } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
-import { Methods, Phases, Statuses } from '@/protocol/types'
-import type { DaemonInfo, SessionInfo } from '@/protocol/types'
+import { Methods, Phases, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
 import { autoName, healthURL, isBlockedByPage, portOf } from '@/lib/daemonurl'
 import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
-import { narrow } from '@/lib/media'
-import { connect, connection, disconnect, newClient, normalizeURL, onReady } from './connection'
+import { connect, connection, disconnect, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
 import { daemon } from './daemon'
-import { closeAllLayers, closeInspector, setSidebarHidden, ui } from './ui'
+import { closeAllLayers, closeInspector, revealSidebar, ui } from './ui'
 
 /**
  * The daemons this page knows. One is connected at a time; switching
@@ -108,16 +108,10 @@ function newId(): string {
 }
 
 function clean(v: unknown): DaemonProfile | null {
-  if (!v || typeof v !== 'object') return null
-  const o = v as Record<string, unknown>
-  if (typeof o.id !== 'string' || !o.id || typeof o.url !== 'string') return null
-  let url: string
-  try {
-    url = normalizeURL(o.url)
-  } catch {
-    return null
-  }
-  const str = (x: unknown) => (typeof x === 'string' ? x : '')
+  const o = obj(v)
+  if (!o || typeof o.id !== 'string' || !o.id || typeof o.url !== 'string') return null
+  const url = tryNormalizeURL(o.url)
+  if (!url) return null
   return {
     id: o.id,
     url,
@@ -125,7 +119,7 @@ function clean(v: unknown): DaemonProfile | null {
     remember: o.remember === true,
     hostname: str(o.hostname),
     version: str(o.version),
-    lastUsed: typeof o.lastUsed === 'number' && Number.isFinite(o.lastUsed) ? o.lastUsed : 0,
+    lastUsed: finite(o.lastUsed) ?? 0,
     deviceId: str(o.deviceId),
     legacy: o.legacy === true,
   }
@@ -179,12 +173,7 @@ export function profileById(id: string): DaemonProfile | undefined {
 }
 
 export function profileByURL(url: string): DaemonProfile | undefined {
-  let u: string
-  try {
-    u = normalizeURL(url)
-  } catch {
-    return undefined
-  }
+  const u = tryNormalizeURL(url)
   return daemons.profiles.find((p) => p.url === u)
 }
 
@@ -217,22 +206,20 @@ export function profileLabel(p: DaemonProfile, all: readonly DaemonProfile[] = d
  */
 export function loadDaemons(): void {
   installReadyHook()
-  const raw = readJSON<unknown>(LIST_KEY, null)
-  const list = raw && typeof raw === 'object' && Array.isArray((raw as { profiles?: unknown }).profiles) ? ((raw as { profiles: unknown[] }).profiles.map(clean).filter(Boolean) as DaemonProfile[]) : null
+  const raw = obj(readJSON<unknown>(LIST_KEY, null))
+  const list = Array.isArray(raw?.profiles) ? raw.profiles.map(clean) : null
   const seen = new Set<string>()
-  daemons.profiles = (list ?? []).filter((p) => (seen.has(p.url) ? false : (seen.add(p.url), true)))
-  const cur = raw && typeof raw === 'object' ? (raw as { current?: unknown }).current : ''
-  daemons.current = typeof cur === 'string' && profileById(cur) ? cur : ''
-
+  daemons.profiles = (list ?? []).filter((p): p is DaemonProfile => {
+    if (!p || seen.has(p.url)) return false
+    seen.add(p.url)
+    return true
+  })
+  const cur = str(raw?.current)
+  daemons.current = profileById(cur) ? cur : ''
   let changed = false
   const oldURL = readJSON<unknown>(OLD_TARGET, '')
   if (!list && typeof oldURL === 'string' && oldURL) {
-    let url = ''
-    try {
-      url = normalizeURL(oldURL)
-    } catch {
-      /* not a daemon address: nothing to migrate */
-    }
+    const url = tryNormalizeURL(oldURL)
     if (url) {
       const p: DaemonProfile = { id: newId(), url, name: '', remember: false, hostname: '', version: '', lastUsed: Date.now(), deviceId: '', legacy: true }
       daemons.profiles = [p]
@@ -406,24 +393,32 @@ export async function checkDaemon(url: string, credential: string, timeoutMs = 3
   }
 }
 
-/** statusText names a status for people. */
+const daemonLabels: Record<DaemonStatus, [string, string]> = {
+  checking: ['Checking…', '检测中…'],
+  online: ['Online', '在线'],
+  offline: ['Offline', '离线'],
+  rejected: ['Pairing no longer valid', '配对已失效'],
+  incompatible: ['Incompatible', '协议不兼容'],
+  'needs-pairing': ['Not paired', '未配对'],
+  insecure: ['Needs wss://', '需要 wss://'],
+}
+
+export function connectionLabel(fallback = t('Disconnected', '已断开')) {
+  if (connection.state === 'open') return t('Connected', '已连接')
+  if (connection.state === 'connecting') return t('Connecting…', '正在连接…')
+  if (connection.state === 'reconnecting') return t('Reconnecting…', '正在重连…')
+  return fallback
+}
+
+export function statusDot(s: ClientState | DaemonStatus, inactive = 'bg-danger') {
+  if (s === 'open' || s === 'online') return 'bg-success'
+  if (s === 'checking' || s === 'connecting' || s === 'reconnecting') return 'bg-warning animate-pulse-soft'
+  if (s === 'needs-pairing') return 'bg-dim'
+  return s === 'idle' || s === 'closed' ? inactive : 'bg-danger'
+}
+
 export function statusText(s: DaemonStatus): string {
-  switch (s) {
-    case 'checking':
-      return t('Checking…', '检测中…')
-    case 'online':
-      return t('Online', '在线')
-    case 'offline':
-      return t('Offline', '离线')
-    case 'rejected':
-      return t('Pairing no longer valid', '配对已失效')
-    case 'incompatible':
-      return t('Incompatible', '协议不兼容')
-    case 'needs-pairing':
-      return t('Not paired', '未配对')
-    case 'insecure':
-      return t('Needs wss://', '需要 wss://')
-  }
+  return t(...daemonLabels[s])
 }
 
 /** statusHelp explains a failure in a sentence. */
@@ -474,8 +469,7 @@ export function insecureHelp(url: string): string {
 
 /** openDaemonPanel shows the switcher (revealing the sidebar that holds it). */
 export function openDaemonPanel(): void {
-  if (narrow.value) ui.drawerOpen = true
-  else if (ui.sidebarHidden) setSidebarHidden(false)
+  revealSidebar()
   daemons.panel = true
 }
 
@@ -527,6 +521,9 @@ export async function switchTo(id: string): Promise<void> {
   }
 }
 
+// The connect screen explains daemons.failure after a user-initiated switch.
+export const switchFromUI = (id: string) => switchTo(id).catch(() => {})
+
 /** disconnectDaemon closes the live connection; the profile stays current. */
 export function disconnectDaemon(forget = false): void {
   closeAllLayers()
@@ -537,10 +534,7 @@ export function disconnectDaemon(forget = false): void {
 
 // ---- wiring ----
 
-let readyInstalled = false
-function installReadyHook(): void {
-  if (readyInstalled) return
-  readyInstalled = true
+const installReadyHook = once(() => {
   // Only the live client emits this hook, after daemon.info, including reconnects.
   onReady((info) => {
     const p = profileByURL(connection.url)
@@ -551,14 +545,10 @@ function installReadyHook(): void {
     p.version = info.version
     save(p.id)
   })
-}
-
-let installed = false
+})
 
 /** installDaemonsStore keeps the page title on the current daemon (once). */
-export function installDaemonsStore(): void {
-  if (installed) return
-  installed = true
+export const installDaemonsStore = once(() => {
   if (typeof document === 'undefined') return
   watch(
     () => {
@@ -570,4 +560,4 @@ export function installDaemonsStore(): void {
     },
     { immediate: true },
   )
-}
+})

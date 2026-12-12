@@ -47,10 +47,8 @@ export function fractionLeft(d: Pick<Dialog, 'created' | 'timeoutMs'>, daemonNow
 export function pendingDialogs(session: string, dialogs: readonly Dialog[] | undefined | null, answered: ReadonlySet<string>, daemonNow: number): Dialog[] {
   if (!session || !dialogs?.length) return []
   return dialogs
-    .map((d, i) => ({ d, i }))
-    .sort((a, b) => (a.d.created || 0) - (b.d.created || 0) || a.i - b.i)
-    .map((x) => x.d)
-    .filter((d) => !answered.has(dialogKey(session, d.id)) && !expired(d, daemonNow))
+    .filter(d => !answered.has(dialogKey(session, d.id)) && !expired(d, daemonNow))
+    .sort((a, b) => (a.created || 0) - (b.created || 0))
 }
 
 /**

@@ -9,7 +9,7 @@ import (
 )
 
 func (v *renderer) read(item view.Item, args, details map[string]any) {
-	path := stringField(args, "path", "file_path", "filePath", "filename")
+	path := tooldata.Path(args)
 	start := max(1, intField(args, "offset", 1))
 	v.line(fmt.Sprintf(v.tr("File · %s · from line %d", "文件 · %s · 从第 %d 行"), path, start), v.theme.Muted)
 	if strings.TrimSpace(item.Text) == "[image]" || strings.HasPrefix(item.Text, "Read image file") {
@@ -21,7 +21,7 @@ func (v *renderer) read(item view.Item, args, details map[string]any) {
 	if item.Text != "" {
 		source, note := tooldata.ReadSource(item.Text, details)
 		if source != "" {
-			lines := strings.Count(strings.TrimSuffix(source, "\n"), "\n") + 1
+			lines := tooldata.SourceLineCount(source)
 			// Keep the transcript's quiet file header and numbered source gutter;
 			// a single compact caption separates metadata from the full document.
 			v.line(fmt.Sprintf(v.tr("Content · Lines %d–%d · %d B received", "内容 · 第 %d–%d 行 · 已接收 %d B"), start, start+lines-1, len(source)), v.theme.Muted)

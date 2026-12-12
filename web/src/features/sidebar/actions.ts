@@ -1,19 +1,15 @@
 import { reactive } from 'vue'
-import { Codes, Methods } from '@/protocol/types'
-import type { Project, ProjectRef } from '@/protocol/types'
+import { Codes, Methods, type Project, type ProjectRef } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
-import { applyProjects, daemon } from '@/stores/daemon'
-import { closeSession, forgetSession, sessions } from '@/stores/sessions'
-import { forgetSessionImages } from '@/features/composer/state'
-import type { Tab } from '@/stores/sessions'
-import { selectProject, workspace } from '@/stores/workspace'
-import { openLayer, setSidebarHidden, toast, ui } from '@/stores/ui'
-import { narrow } from '@/lib/media'
+import { applyProjects, daemon, logicalSessions } from '@/stores/daemon'
+import { closeSession, forgetSession, tabByLogicalId, type Tab } from '@/stores/sessions'
+import { forgetSessionImages } from '@/stores/attachments'
+import { projectRef, selectProject, workspace } from '@/stores/workspace'
+import { closeDrawer, openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import ConfirmDialog from './ConfirmDialog.vue'
-import ProjectForm from './ProjectForm.vue'
-import RenameDialog from './RenameDialog.vue'
+import NameForm from './NameForm.vue'
 import ResumeDialog from './ResumeDialog.vue'
 import { sameProject } from './history'
 
@@ -26,11 +22,7 @@ export const sidebar = reactive({
   pickerOpen: false,
 })
 
-/** revealSidebar makes the sidebar visible (the drawer on phones). */
-export function revealSidebar(): void {
-  if (narrow.value) ui.drawerOpen = true
-  else if (ui.sidebarHidden) setSidebarHidden(false)
-}
+export { revealSidebar }
 
 export function openProjectPicker(): void {
   if (!daemon.projectsSupported) {
@@ -49,9 +41,9 @@ export function openProjectPicker(): void {
 export async function chooseProject(p: ProjectRef): Promise<void> {
   sidebar.pickerOpen = false
   selectProject(p)
-  if (narrow.value) ui.drawerOpen = false
+  closeDrawer()
   try {
-    applyProjects(await call(Methods.ProjectsUse, { name: p.name, cwd: p.cwd }))
+    applyProjects(await call(Methods.ProjectsUse, projectRef(p)))
   } catch (e) {
     toast('warning', t('Could not mark the project as used: ', '无法标记项目为最近使用：') + errorMessage(e))
   }
@@ -59,7 +51,7 @@ export async function chooseProject(p: ProjectRef): Promise<void> {
 
 export function openProjectForm(opts: { setup?: boolean; rename?: Project } = {}): void {
   sidebar.pickerOpen = false
-  openLayer(ProjectForm, { setup: !!opts.setup, rename: opts.rename ? { name: opts.rename.name, cwd: opts.rename.cwd } : null })
+  openLayer(NameForm, { setup: !!opts.setup, rename: opts.rename ? projectRef(opts.rename) : null })
 }
 
 /** addProject creates a project and selects it; it throws for the form to show. */
@@ -73,18 +65,23 @@ export async function addProject(name: string, cwd: string): Promise<void> {
 }
 
 export async function renameProject(ref: ProjectRef, newName: string): Promise<void> {
-  const v = await call(Methods.ProjectsRename, { name: ref.name, cwd: ref.cwd, newName })
-  applyProjects(v)
+  applyProjects(await call(Methods.ProjectsRename, { ...projectRef(ref), newName }))
   if (sameProject(workspace.project, ref)) selectProject({ name: newName, cwd: ref.cwd })
 }
 
-export async function pinProject(p: Project): Promise<void> {
+async function changeProject(p: Project, action: 'pin' | 'remove'): Promise<void> {
   try {
-    applyProjects(await call(Methods.ProjectsPin, { name: p.name, cwd: p.cwd, pinned: !p.pinned }))
+    const list = action === 'pin'
+      ? await call(Methods.ProjectsPin, { ...projectRef(p), pinned: !p.pinned })
+      : await call(Methods.ProjectsDelete, projectRef(p))
+    applyProjects(list)
+    if (action === 'remove') toast('success', t('Project removed', '已移除项目'))
   } catch (e) {
     toast('error', t('Project action failed: ', '项目操作失败：') + errorMessage(e))
   }
 }
+
+export const pinProject = (p: Project) => changeProject(p, 'pin')
 
 export function askDeleteProject(p: Project): void {
   sidebar.pickerOpen = false
@@ -92,14 +89,7 @@ export function askDeleteProject(p: Project): void {
     title: t('Delete project?', '删除项目？'),
     message: t(`Only removes “${p.name}” from the list; no directory or session is deleted.`, `仅从列表中移除“${p.name}”，不会删除目录或会话。`),
     confirm: t('Delete', '删除'),
-    run: async () => {
-      try {
-        applyProjects(await call(Methods.ProjectsDelete, { name: p.name, cwd: p.cwd }))
-        toast('success', t('Project removed', '已移除项目'))
-      } catch (e) {
-        toast('error', t('Project action failed: ', '项目操作失败：') + errorMessage(e))
-      }
-    },
+    run: () => changeProject(p, 'remove'),
   })
 }
 
@@ -126,7 +116,7 @@ export function askRename(target: SessionTarget | null): void {
     toast('warning', t('This session is not saved yet (the file appears after the first message); it cannot be renamed', '该会话尚未保存到磁盘（发送第一条消息后才有会话文件），暂不能重命名'))
     return
   }
-  openLayer(RenameDialog, { target })
+  openLayer(NameForm, { target })
 }
 
 export async function renameSession(target: SessionTarget, name: string): Promise<void> {
@@ -142,7 +132,7 @@ function askHide(logicalId: string, generation: number, message: string): void {
       try {
         await call(Methods.SessionsHide, { logicalId })
         if (generation !== connection.generation) return
-        const tab = sessions.tabs.find(t => t.logicalId === logicalId)
+        const tab = tabByLogicalId(logicalId)
         if (tab) closeSession(tab.id)
       } catch (e) {
         if (generation === connection.generation) toast('error', t('Cannot hide this session: ', '无法隐藏会话：') + errorMessage(e))
@@ -154,7 +144,7 @@ function askHide(logicalId: string, generation: number, message: string): void {
 export function askDelete(target: SessionTarget | null): void {
   if (!target) return
   const generation = connection.generation
-  const logical = daemon.info?.features?.includes('logicalSessionsV1') && target.logicalId
+  const logical = logicalSessions() && target.logicalId
   if (logical && target.deleteAll) {
     openLayer(ConfirmDialog, {
       title: t('Delete all session history?', '删除全部会话历史？'),
@@ -183,7 +173,7 @@ export function askDelete(target: SessionTarget | null): void {
 export async function deleteSession(target: SessionTarget, force: boolean, generation = connection.generation): Promise<void> {
   if (generation !== connection.generation || (force && !target.file)) return
   try {
-    if (!target.file && !(target.logicalId && (target.nativeDelete || target.deleteAll) && daemon.info?.features?.includes('logicalSessionsV1'))) return
+    if (!target.file && !(target.logicalId && (target.nativeDelete || target.deleteAll) && logicalSessions())) return
     const address = target.file ? { file: target.file } : { logicalId: target.logicalId, deleteAll: target.deleteAll }
     await call(Methods.SessionsDelete, force ? { ...address, force: true } : address)
   } catch (e) {
@@ -213,7 +203,7 @@ export async function deleteSession(target: SessionTarget, force: boolean, gener
       daemon.historyVersion++
       return
     }
-    if (isMoguError(e) && e.reason === 'logical_session_required' && daemon.info?.features?.includes('logicalSessionsV1')) {
+    if (isMoguError(e) && e.reason === 'logical_session_required' && logicalSessions()) {
       if (target.logicalId) {
         askHide(target.logicalId, generation, t('This session cannot be permanently deleted. Hide it from the list and keep its native history?', '无法永久删除此会话，仅从列表隐藏（保留原生历史）？'))
       } else {

@@ -13,55 +13,41 @@ export interface Applied {
 
 /**
  * applyPatch advances a snapshot by one patch, following
- * internal/proto/apply.go: every check runs before anything changes, so a
- * rejected patch leaves the snapshot as it was. It never mutates its input:
- * the result is a new snapshot with a new items array, and only the items a
+ * internal/proto/apply.go. A rejected patch discards the private copy and
+ * leaves its input untouched. The result has a new array, and only the items a
  * patch touches are new objects (unchanged items keep their identity, which
  * renderers may use for caching).
  */
 export function applyPatch(s: Snapshot, p: Patch): Applied | ResyncNeeded {
-  if (p.windowReset) return { ok: false, reason: 'new transcript window required' }
+  const invalid = (reason: string): ResyncNeeded => ({ ok: false, reason })
+  if (p.windowReset) return invalid('new transcript window required')
   const base = s.itemBase ?? 0
-  if (!Number.isSafeInteger(base) || base < 0) return { ok: false, reason: 'invalid snapshot base' }
-  if (p.revision !== s.revision + 1) {
-    return { ok: false, reason: `revision ${p.revision} after ${s.revision}` }
-  }
-  const items = s.items ?? []
-  let size = base + items.length
-  const replaced = p.items ? (p.items.items ?? []) : null
+  if (!Number.isSafeInteger(base) || base < 0) return invalid('invalid snapshot base')
+  if (p.revision !== s.revision + 1) return invalid(`revision ${p.revision} after ${s.revision}`)
+  const previous = s.items ?? []
+  let items: Item[]
   if (p.items) {
-    const start = p.items.start
-    if (!Number.isInteger(start) || start < 0 || start > size) {
-      return { ok: false, reason: `items start ${start} of ${size}` }
-    }
-    size = start + replaced!.length
-    if (size < base) return { ok: false, reason: 'patch truncates before the loaded window' }
-  }
+    const { start } = p.items
+    const end = base + previous.length
+    if (!Number.isInteger(start) || start < 0 || start > end) return invalid(`items start ${start} of ${end}`)
+    const replacement = p.items.items ?? []
+    if (start + replacement.length < base) return invalid('patch truncates before the loaded window')
+    items = previous.slice(0, Math.max(0, start - base)).concat(replacement.slice(Math.max(0, base - start)))
+  } else items = previous.slice()
+  const size = base + items.length
   for (const d of p.deltas ?? []) {
-    if (!Number.isInteger(d.index) || d.index < 0 || d.index >= size) {
-      return { ok: false, reason: `delta index ${d.index} of ${size}` }
-    }
+    if (!Number.isInteger(d.index) || d.index < 0 || d.index >= size) return invalid(`delta index ${d.index} of ${size}`)
     if (d.index < base) continue
-    const item = p.items && d.index >= p.items.start ? replaced![d.index - p.items.start] : items[d.index - base]
-    if (item.deferredBytes || item.toolSummary || item.id !== d.id) {
-      return { ok: false, reason: `delta for item ${JSON.stringify(d.id)} does not match` }
-    }
-  }
-  const next: Item[] = p.items
-    ? items.slice(0, Math.max(0, p.items.start - base)).concat(replaced!.slice(Math.max(0, base - p.items.start)))
-    : items.slice()
-  for (const d of p.deltas ?? []) {
-    if (d.index < base || (!d.text && !d.thinking)) continue
-    const old = next[d.index - base]
-    const item: Item = { ...old }
+    const i = d.index - base
+    const old = items[i]
+    if (old.deferredBytes || old.toolSummary || old.id !== d.id) return invalid(`delta for item ${JSON.stringify(d.id)} does not match`)
+    if (!d.text && !d.thinking) continue
+    const item = { ...old }
     if (d.text) item.text = (old.text ?? '') + d.text
     if (d.thinking) item.thinking = (old.thinking ?? '') + d.thinking
-    next[d.index - base] = item
+    items[i] = item
   }
-  return {
-    ok: true,
-    snapshot: { ...s, revision: p.revision, meta: p.meta ?? s.meta, items: next },
-  }
+  return { ok: true, snapshot: { ...s, revision: p.revision, meta: p.meta ?? s.meta, items } }
 }
 
 /** normalizeSnapshot fills arrays the daemon may send as null. */

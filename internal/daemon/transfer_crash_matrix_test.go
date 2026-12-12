@@ -117,9 +117,7 @@ func crashAt(t *testing.T, c cut) {
 	require.NoError(t, e)
 	// The old schema already had an open segment before registration.
 	require.NoError(t, idx.Claim(t.Context(), row.ID, "source", driver.Metadata{Key: src, CWD: root}))
-	if e = idx.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, idx.Close())
 	p, w := startCrashProcess(t, root, c.point)
 	route := crashPiRoute(t, w, root)
 	runCrashSubmit(t, c, root, state, src, row, p, w, route)

@@ -12,6 +12,15 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+// Durable write boundaries for routed submissions. Production always uses the
+// same catalog as discovery and reads. The subprocess test decorates these
+// calls, not the SQLite transactions or their outcomes.
+type routeLedger interface {
+	AdvanceOperation(context.Context, string, string, string, string, string) (catalog.Operation, error)
+	RegisterOperation(context.Context, catalog.Operation, []byte) (catalog.Operation, bool, error)
+	Checkpoint(context.Context, catalog.Segment, catalog.Boundary, uint64) error
+}
+
 // Terminal evidence is independent of the native writer. Only retry the CAS,
 // never the input, and keep each failed operation even if its turn is gone.
 type terminalWrite struct {
@@ -69,15 +78,13 @@ type checkpointBarrier struct {
 func (h *handle) verifyCheckpoint(p *peer, f proto.Frame) {
 	b := h.routes.checkpoint
 	fail := func() { p.reply(f.ID, nil, logicalUnavailable("history_checkpoint_unverified")) }
-	if b.probing || h.routes.sending != nil || len(h.routes.turns) > 0 || h.routes.settle != nil || h.busy() || h.routes.writer != b.w || h.routes.epoch != b.epoch || h.routes.closing != nil {
+	if b.probing || h.routes.inFlight() || h.routes.settle != nil || h.busy() || h.routes.writer != b.w || h.routes.epoch != b.epoch || h.routes.closing != nil {
 		fail()
 		return
 	}
 	b.probing = true
 	id, activity := h.logicalID, h.routes.activity
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(p.ctx, startTimeout)
-		defer cancel()
+	h.goWithTimeout(p.ctx, startTimeout, func(ctx context.Context) {
 		g, bound, end, e := h.s.currentProgress(ctx, id, b.w)
 		h.post(func() {
 			b.probing = false
@@ -139,39 +146,66 @@ func (h *handle) retryAccepted() {
 	} else if d.lost || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
 		_ = h.writeTerminal(&j, "accepted", "", "terminal_unknown")
 	} else {
-		turn := d.receipt.TurnID
-		if h.routes.turns == nil {
-			h.routes.turns = map[string][]catalog.Operation{}
-		}
-		h.routes.turns[turn] = append(h.routes.turns[turn], j.op)
-		h.beginRouteWork(turn)
-		h.replayDisplay()
-		if ok, seen := h.routes.earlyEnd[turn]; seen {
-			delete(h.routes.earlyEnd, turn)
-			h.settleRouteTurn(d.writer, turn, ok)
-		}
+		h.trackAccepted(j.op, d.receipt.TurnID)
 	}
 	h.routes.acceptedDebt = nil
 	h.reconcilePiTail()
 	h.publish()
 }
+
+// A retry of the accepted receipt joins the same turn as a direct ACK.
+// Report an early terminal event so a synchronous submit can reread its receipt.
+func (h *handle) trackAccepted(op catalog.Operation, turn string) bool {
+	r := &h.routes
+	if r.turns == nil {
+		r.turns = make(map[string][]catalog.Operation)
+	}
+	r.turns[turn] = append(r.turns[turn], op)
+	h.beginRouteWork(turn)
+	h.replayDisplay()
+	ok, seen := r.earlyEnd[turn]
+	if seen {
+		delete(r.earlyEnd, turn)
+		h.settleRouteTurn(r.writer, turn, ok)
+	}
+	return seen
+}
+
 func (h *handle) currentRouteOperation(id string) bool {
 	if j := h.routes.sending; j != nil && !j.redirected && j.op.ID == id {
 		return true
 	}
-	for _, ops := range h.routes.turns {
+	_, found := h.operationTurn(id)
+	return found
+}
+
+func (h *handle) operationTurn(id string) (string, bool) {
+	for turn, ops := range h.routes.turns {
 		for _, op := range ops {
 			if op.ID == id {
-				return true
+				return turn, true
 			}
 		}
 	}
-	return false
+	return "", false
+}
+
+// Pi has unkeyed terminal notifications. Require the same owned generation,
+// observed native run/settle pair and an independent idle certificate.
+func (h *handle) settleRouteTurn(w *execution.Session, turn string, ok bool) {
+	unkeyed := turn == "" && w != nil && w.Source().Key.Kind == "pi"
+	segmented := h.segmented()
+	if w == nil || !unkeyed && !segmented {
+		h.finishTurn(turn, ok)
+		return
+	}
+	h.beginRouteSettlement(w, turn, ok, unkeyed, segmented)
 }
 
 // A settled notification describes only the operations admitted at that edge.
 // Rechecking idle must not consume a newer operation on an unkeyed Pi writer.
 type routeSettlement struct {
+	next                            *routeSettlement // ordered by terminal notification, owned by the actor
 	w                               *execution.Session
 	epoch                           uint64
 	turn                            string
@@ -182,7 +216,6 @@ type routeSettlement struct {
 
 func (h *handle) clearRouteSettlement() {
 	h.routes.settle = nil
-	h.routes.settleNext = nil
 	h.routes.settleRetry = nil
 }
 func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok, unkeyed, segmented bool) {
@@ -198,21 +231,19 @@ func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok, unk
 	if d := h.routes.acceptedDebt; unkeyed && d != nil && d.writer == w && d.epoch == p.epoch && d.receipt.TurnID == turn && !d.lost && !pi.PromptHandled(d.receipt) {
 		p.ids[d.op.ID] = true
 	}
-	if prior := h.routes.settle; prior != nil {
-		// A new cycle can settle before the previous idle probe returns.
-		// Never reinterpret an already correlated terminal result.
+	// Discard IDs covered by earlier terminal events, including any
+	// waiting behind the current idle probe. Keep their original outcome.
+	for prior := h.routes.settle; prior != nil; prior = prior.next {
 		for id := range prior.ids {
 			delete(p.ids, id)
 		}
-		for _, prior := range h.routes.settleNext {
-			for id := range prior.ids {
-				delete(p.ids, id)
-			}
+		if len(p.ids) == 0 {
+			return
 		}
-		if len(p.ids) > 0 {
-			h.routes.settleNext = append(h.routes.settleNext, p)
+		if prior.next == nil {
+			prior.next = p
+			return
 		}
-		return
 	}
 	h.routes.settle = p
 	h.probeRouteSettlement()
@@ -231,15 +262,13 @@ func (h *handle) probeRouteSettlement() {
 		p.delay = min(max(100*time.Millisecond, 2*p.delay), 5*time.Second)
 		h.routes.settleRetry = time.After(p.delay)
 	}
-	if h.routes.sending != nil || h.routes.acceptedDebt != nil {
+	if h.routes.awaitingReceipt() {
 		again()
 		return
 	}
 	p.probing = true
 	id, activity := h.logicalID, h.routes.activity
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, startTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		var idleErr, err error
 		var g catalog.Segment
 		var b catalog.Boundary
@@ -255,14 +284,12 @@ func (h *handle) probeRouteSettlement() {
 				return
 			}
 			p.probing = false
-			if idleErr != nil || h.routes.activity != activity || h.routes.sending != nil || h.routes.acceptedDebt != nil || len(p.ids) == 0 && h.busy() {
+			if idleErr != nil || h.routes.activity != activity || h.routes.awaitingReceipt() || len(p.ids) == 0 && h.busy() {
 				again()
 				return
 			}
-			h.routes.settle = nil
-			if len(h.routes.settleNext) > 0 {
-				h.routes.settle = h.routes.settleNext[0]
-				h.routes.settleNext = h.routes.settleNext[1:]
+			h.routes.settle = p.next
+			if p.next != nil {
 				defer h.probeRouteSettlement()
 			}
 			var done, other []catalog.Operation
@@ -275,9 +302,6 @@ func (h *handle) probeRouteSettlement() {
 			}
 			if len(done) == 0 {
 				if len(p.ids) == 0 {
-					if h.busy() {
-						return
-					}
 					h.pumpRoute()
 				}
 				return

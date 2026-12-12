@@ -130,24 +130,16 @@ func TestScopeIdentity(t *testing.T) {
 	require.NoError(t, os.Symlink(s.Root(), alias))
 	a, e := NewScope(alias, "")
 	require.That(t, e == nil && a.Namespace() == s.Namespace(), "alias changed scope", e)
-	if e = os.Chmod(filepath.Dir(alias), 0777); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Chmod(filepath.Dir(alias), 0777))
 	if _, e := NewScope(alias, ""); e == nil {
 		t.Fatal("trusted an alias in an untrusted directory")
 	}
 	foreign, e := NewScope(s.Root(), "other-account")
 	require.That(t, e == nil && foreign.Check(k) != nil, "account alias accepted")
-	if e = os.Rename(s.Root(), s.Root()+"-old"); e != nil {
-		t.Fatal(e)
-	}
-	if e = os.Mkdir(s.Root(), 0700); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Rename(s.Root(), s.Root()+"-old"))
+	require.NoError(t, os.Mkdir(s.Root(), 0700))
 	require.That(t, s.Check(k) != nil, "replaced root accepted")
-	if e = os.Chmod(s.Root(), 0777); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Chmod(s.Root(), 0777))
 	if _, e := NewScope(s.Root(), ""); e == nil {
 		t.Fatal("unsafe native root accepted")
 	}

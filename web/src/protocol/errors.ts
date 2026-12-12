@@ -1,5 +1,4 @@
-import { Codes } from './types'
-import type { Error as WireError } from './types'
+import { Codes, type Error as WireError } from './types'
 
 /** Client-side codes that never come from the daemon. */
 export const LocalCodes = {
@@ -39,6 +38,8 @@ export class MoguError extends Error {
     return new MoguError(String(e.code ?? Codes.Internal), String(e.message ?? ''), { reason: e.reason })
   }
 }
+
+export const localError = (code: string, message: string) => new MoguError(code, message, { local: true })
 
 export function isMoguError(e: unknown): e is MoguError {
   return e instanceof MoguError

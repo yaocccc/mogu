@@ -27,6 +27,12 @@ type pendingDialog struct {
 	timer      *time.Timer
 }
 
+func decodeStrict(raw json.RawMessage, dst any) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst) == nil
+}
+
 // A future approval envelope may carry additional scope or grant semantics.
 // It must not look like an understood, narrower prompt.
 func decodeRequest(method string, raw json.RawMessage, p *params) bool {
@@ -49,9 +55,7 @@ func decodeRequest(method string, raw json.RawMessage, p *params) bool {
 		}
 	}
 	if method == "item/tool/requestUserInput" {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		return dec.Decode(p) == nil
+		return decodeStrict(raw, p)
 	}
 	return json.Unmarshal(raw, p) == nil
 }
@@ -139,7 +143,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	var invalid bool
 	switch q.method {
 	case "confirm":
-		invalid = value != nil || !cancelled && confirmed == nil || cancelled && confirmed != nil
+		invalid = value != nil || cancelled != (confirmed == nil)
 		yes := !cancelled && confirmed != nil && *confirmed
 		if q.permission != nil {
 			var p any = map[string]any{}
@@ -155,16 +159,23 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 			result = map[string]any{"decision": dec}
 		}
 	case "input", "select":
-		invalid = confirmed != nil || !cancelled && (value == nil || len(q.form) == 0 && len(*value) > 8192 || q.method == "select" && !slices.Contains(q.options, *value)) || cancelled && value != nil
+		invalid = confirmed != nil || cancelled != (value == nil)
 		answers := map[string]any{}
-		if !invalid && !cancelled && len(q.form) > 0 {
-			values, ok := q.form.Answers(*value)
-			invalid = !ok
-			for i, v := range values {
-				answers[q.keys[i]] = map[string]any{"answers": []string{v}}
+		if !invalid && !cancelled {
+			switch {
+			case q.method == "select" && !slices.Contains(q.options, *value):
+				invalid = true
+			case len(q.form) > 0:
+				values, ok := q.form.Answers(*value)
+				invalid = !ok
+				for i, v := range values {
+					answers[q.keys[i]] = map[string]any{"answers": []string{v}}
+				}
+			case len(*value) > 8192:
+				invalid = true
+			default:
+				answers[q.key] = map[string]any{"answers": []string{*value}}
 			}
-		} else if !invalid && !cancelled {
-			answers[q.key] = map[string]any{"answers": []string{*value}}
 		}
 		result = map[string]any{"answers": answers}
 	default:

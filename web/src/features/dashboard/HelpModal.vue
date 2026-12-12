@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { commands } from '@/ext'
-import { Methods } from '@/protocol/types'
-import type { Command } from '@/protocol/types'
+import { Methods, type Command } from '@/protocol/types'
 import { call, isOpen } from '@/stores/connection'
 import { activeTab } from '@/stores/sessions'
-import { t } from '@/lib/i18n'
+import { messages, t } from '@/lib/i18n'
 import { Modal, Spinner } from '@/ui'
 import { KEY_HINTS } from './shortcuts'
 
@@ -41,18 +40,11 @@ onMounted(async () => {
     piState.value = 'failed'
   }
 })
-function source(s: string | undefined): string {
-  switch (s) {
-    case 'extension':
-      return t('extension', '扩展')
-    case 'prompt':
-      return t('prompt', '提示词')
-    case 'skill':
-      return t('skill', '技能')
-    default:
-      return s ?? ''
-  }
-}
+const source = messages({
+  extension: ['extension', '扩展'],
+  prompt: ['prompt', '提示词'],
+  skill: ['skill', '技能'],
+})
 </script>
 
 <template>
@@ -90,7 +82,7 @@ function source(s: string | undefined): string {
           <li v-for="c in pi" :key="c.name" class="flex items-start gap-3">
             <code class="w-40 shrink-0 truncate font-mono text-[12.5px]">/{{ c.name }}</code>
             <span class="min-w-0 flex-1 text-muted">{{ c.description }}</span>
-            <span v-if="c.source" class="shrink-0 text-[11px] text-dim">{{ source(c.source) }}</span>
+            <span v-if="c.source" class="shrink-0 text-[11px] text-dim">{{ source(c.source) ?? c.source }}</span>
           </li>
         </ul>
       </section>

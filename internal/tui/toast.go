@@ -4,7 +4,9 @@ import (
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 const (
@@ -18,23 +20,30 @@ type toast struct {
 	until       time.Time
 }
 
-func (m *Model) notify(level, text string) {
+func (m *Model) notify(level, text string) tea.Cmd {
 	text = strings.TrimSpace(strings.Join(wrapText(text, 1<<16), "\n"))
 	if len(text) > 4096 {
 		text = ansi.Truncate(text, 4096, "…")
 	}
-	life := 5 * time.Second
-	if level == levelError {
-		life = 9 * time.Second
-	}
+	life := render.Variant(level == levelError, 9*time.Second, 5*time.Second)
 	m.toast = toast{text: text, level: level, until: time.Now().Add(life)}
+	return nil
 }
-func (m *Model) notice(s string) { m.notify(levelInfo, s) }
-func (m *Model) warn(s string)   { m.notify(levelWarning, s) }
-func (m *Model) fail(s string)   { m.notify(levelError, s) }
+func (m *Model) notice(s string) tea.Cmd { return m.notify(levelInfo, s) }
+func (m *Model) warn(s string) tea.Cmd   { return m.notify(levelWarning, s) }
+func (m *Model) fail(s string) tea.Cmd   { return m.notify(levelError, s) }
 
 func (m *Model) toastActive(now time.Time) bool {
 	return m.toast.text != "" && now.Before(m.toast.until)
+}
+
+// Overlays are positioned relative to the main pane or fullscreen inspector.
+func (m *Model) overlayToast(rows []string, w, h int) {
+	if box := m.toastBox(w, h); len(box) > 0 && len(m.modals) == 0 {
+		bw := ansi.StringWidth(box[0])
+		m.lay.toast = popupGeom{x: w - bw - 1, w: bw, h: len(box), active: true}
+		overlay(rows, box, m.lay.toast.x, 0, w)
+	}
 }
 
 // toastBox renders pi-goui's framed notification for the top right of the

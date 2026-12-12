@@ -46,37 +46,24 @@ export interface LayoutOptions {
   itemBase?: number
 }
 
-export interface UserBlock {
-  kind: 'user'
+interface ItemBlock<K extends string> {
+  kind: K
   key: string
   item: Item
-  /** Index of the item in the transcript items. */
+  /** Absolute index, including the history outside the loaded window. */
   index: number
 }
+export type UserBlock = ItemBlock<'user'>
+export type SystemBlock = ItemBlock<'system'>
+export type OtherBlock = ItemBlock<'other'>
+export type DeferredBlock = ItemBlock<'deferred'>
+
 export interface TurnBlock {
   kind: 'turn'
   key: string
   parts: Part[]
   items: Item[]
   /** Index of the first item in the transcript items. */
-  index: number
-}
-export interface SystemBlock {
-  kind: 'system'
-  key: string
-  item: Item
-  index: number
-}
-export interface OtherBlock {
-  kind: 'other'
-  key: string
-  item: Item
-  index: number
-}
-export interface DeferredBlock {
-  kind: 'deferred'
-  key: string
-  item: Item
   index: number
 }
 export type Block = UserBlock | TurnBlock | SystemBlock | OtherBlock | DeferredBlock
@@ -107,26 +94,23 @@ function hasVisibleText(it: Item): boolean {
 export function partsOf(items: Item[], opts: LayoutOptions = {}): Part[] {
   const showThinking = opts.thinking !== false
   const parts: Part[] = []
-  let i = 0
-  while (i < items.length) {
-    const it = items[i]
+  let group: ToolsPart | undefined
+  for (const it of items) {
     if (isToolItem(it)) {
-      let end = i
-      while (end < items.length && isToolItem(items[end])) end++
-      const run = items.slice(i, end)
-      // Hidden thinking: join this run to the previous tool group when
-      // nothing visible came between them (the key, from the group's first
-      // call, stays the same while later calls join it).
-      const last = parts[parts.length - 1]
-      if (!showThinking && last?.kind === 'tools') last.items = [...last.items, ...run]
-      else for (const g of groupTools(run)) parts.push({ kind: 'tools', key: 'tools:' + g[0].id, items: g })
-      i = end
+      // Append to our own group. Hidden thinking can split a long sequence of
+      // calls into many tiny runs, so repeatedly copying the prefix is costly.
+      if (!group) {
+        group = { kind: 'tools', key: 'tools:' + it.id, items: [] }
+        parts.push(group)
+      }
+      group.items.push(it)
       continue
     }
-    i++
+    const visible = hasVisibleText(it)
+    if (showThinking || visible) group = undefined
     const thinking = it.role === 'thinking' ? (it.text ?? it.thinking ?? '') : (it.thinking ?? '')
     if (showThinking && thinking.trim()) parts.push({ kind: 'thinking', key: 'thinking:' + it.id, item: it, text: thinking })
-    if (hasVisibleText(it)) parts.push({ kind: 'text', key: 'text:' + it.id, item: it })
+    if (visible) parts.push({ kind: 'text', key: 'text:' + it.id, item: it })
   }
   return parts
 }
@@ -157,51 +141,40 @@ export function buildBlocks(items: readonly Item[], prev?: BlockCache, opts: Lay
   const blocks: Block[] = []
   const cache: BlockCache = new Map()
   cache.thinking = showThinking
-  const keep = <B extends Block>(b: B, same: (old: B) => boolean): B => {
-    const old = prev?.get(b.key) as B | undefined
-    const out = old && old.kind === b.kind && same(old) ? old : b
-    cache.set(out.key, out)
-    blocks.push(out)
-    return out
-  }
+  const base = opts.itemBase ?? 0
   let i = 0
   while (i < items.length) {
-    const it = items[i]
-    const base = opts.itemBase ?? 0
-    if (it.deferredBytes) {
-      const index = base + i++
-      keep<DeferredBlock>({ kind: 'deferred', key: 'deferred:' + index, item: it, index }, (o) => o.item === it)
-      continue
-    }
-    if (isTurnItem(it)) {
-      const start = i
+    const item = items[i]
+    const index = base + i
+    let block: Block
+    if (!item.deferredBytes && isTurnItem(item)) {
+      const start = i++
       while (i < items.length && !items[i].deferredBytes && isTurnItem(items[i])) i++
       const run = items.slice(start, i)
-      const fresh: TurnBlock = { kind: 'turn', key: 'turn:' + it.id, items: run, parts: [], index: base + start }
-      const old = prev?.get(fresh.key)
-      if (old && old.kind === 'turn' && old.index === fresh.index && sameItems(old.items, run)) {
-        keep(old, () => true)
-        continue
-      }
-      const parts = partsOf(run, opts)
-      // Reuse unchanged parts so their components keep their props.
-      if (old && old.kind === 'turn') {
-        const byKey = new Map(old.parts.map((p) => [p.key, p]))
-        for (let k = 0; k < parts.length; k++) {
-          const was = byKey.get(parts[k].key)
-          if (was && samePart(was, parts[k])) parts[k] = was
+      const key = 'turn:' + item.id
+      const old = prev?.get(key)
+      if (old?.kind === 'turn' && old.index === index && sameItems(old.items, run)) block = old
+      else {
+        const parts = partsOf(run, opts)
+        if (old?.kind === 'turn') {
+          const byKey = new Map(old.parts.map(p => [p.key, p]))
+          parts.forEach((part, k) => {
+            const was = byKey.get(part.key)
+            if (was && samePart(was, part)) parts[k] = was
+          })
         }
+        block = { kind: 'turn', key, items: run, parts, index }
       }
-      fresh.parts = parts
-      keep(fresh, () => false)
-      continue
+    } else {
+      i++
+      const kind = item.deferredBytes ? 'deferred' : item.role === 'user' ? 'user'
+        : ['system', 'compaction', 'branch_summary'].includes(item.role) ? 'system' : 'other'
+      const key = kind + ':' + (kind === 'deferred' ? index : item.id)
+      const old = prev?.get(key)
+      block = old?.kind === kind && old.item === item && old.index === index ? old : { kind, key, item, index }
     }
-    i++
-    const index = base + i - 1
-    if (it.role === 'user') keep({ kind: 'user', key: 'user:' + it.id, item: it, index }, (o) => o.item === it && o.index === index)
-    else if (it.role === 'system' || it.role === 'compaction' || it.role === 'branch_summary')
-      keep({ kind: 'system', key: 'system:' + it.id, item: it, index }, (o) => o.item === it && o.index === index)
-    else keep({ kind: 'other', key: 'other:' + it.id, item: it, index }, (o) => o.item === it && o.index === index)
+    cache.set(block.key, block)
+    blocks.push(block)
   }
   return { blocks, cache }
 }

@@ -53,10 +53,7 @@ type DashboardDoc struct {
 func (d DashboardDoc) LineCount() int { return len(d.Rows) }
 
 func (d DashboardDoc) Line(i int) string {
-	if i < 0 || i >= len(d.Rows) {
-		return ""
-	}
-	return d.Rows[i]
+	return at(d.Rows, i)
 }
 
 func (d DashboardDoc) Text() string { return strings.Join(d.Rows, "\n") }
@@ -126,7 +123,7 @@ const DefaultDashboardWelcomeZh = "安静的工作空间。"
 // language; a saved message is the user's own text and is never translated.
 func DashboardWelcomeText(value *string, langs ...i18n.Language) string {
 	if value == nil {
-		return optionalLanguage(langs).Text(DefaultDashboardWelcome, DefaultDashboardWelcomeZh)
+		return at(langs, 0).Text(DefaultDashboardWelcome, DefaultDashboardWelcomeZh)
 	}
 	s := Clean(strings.ReplaceAll(strings.ReplaceAll(*value, "\r\n", "\n"), "\r", "\n"))
 	if strings.TrimSpace(s) == "" {
@@ -229,10 +226,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 			var line strings.Builder
 			line.WriteString(gridMargin)
 			for i, block := range band {
-				s := ""
-				if y < len(block) {
-					s = block[y]
-				}
+				s := at(block, y)
 				line.WriteString(s)
 				if i+1 < len(band) {
 					line.WriteString(strings.Repeat(" ", widths[i]-ansi.StringWidth(s)+gutter))

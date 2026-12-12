@@ -4,7 +4,6 @@ import (
 	"strings"
 	"unicode"
 
-	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	rw "github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
@@ -18,14 +17,10 @@ func (m *Editor) Scroll(delta int) {
 	}
 	total := m.visualLineCount()
 	m.scrollBrowsing = true
-	m.scrollOffset = m.Area.ScrollYOffset()
-	m.scrollOffset = min(max(0, m.scrollOffset+delta), max(0, total-m.Area.Height()))
-	target := min(total-1, m.scrollOffset+m.Area.Height()-1)
-	keys := m.Area.KeyMap
-	m.Area.KeyMap = textarea.DefaultKeyMap()
-	m.Area, _ = m.Area.Update(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
-	m.Area.KeyMap = keys
-	for i := 0; i < target; i++ {
+	offset := min(max(0, m.Area.ScrollYOffset()+delta), max(0, total-m.Area.Height()))
+	target := min(total-1, offset+m.Area.Height()-1)
+	m.defaultKey(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
+	for range target {
 		m.Area.CursorDown()
 	}
 	line := m.Area.LineInfo()
@@ -36,7 +31,6 @@ func (m *Editor) Scroll(delta int) {
 	}
 	m.Area.SetCursorColumn(end)
 	m.Area, _ = m.Area.Update(nil)
-	m.scrollOffset = m.Area.ScrollYOffset()
 }
 
 func (m *Editor) View() string {

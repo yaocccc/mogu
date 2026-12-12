@@ -16,17 +16,13 @@ func TestIdleProofExcludesWriterThroughObservation(t *testing.T) {
 	if _, err = f.d.AcquireIdle(t.Context(), f.k); err == nil {
 		t.Fatal("held writer certified")
 	}
-	if err = w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, w.Close())
 	p, err := f.d.AcquireIdle(t.Context(), f.k)
 	require.NoError(t, err)
 	if _, err = rpc.AcquireSession(f.d.cfg.AgentDir, f.file); err == nil {
 		t.Fatal("writer entered under proof")
 	}
-	if err = p.Check(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, p.Check())
 	file, err := os.OpenFile(f.file, os.O_WRONLY|os.O_APPEND, 0)
 	require.NoError(t, err)
 	if _, err = file.WriteString("\n"); err != nil {
@@ -34,9 +30,7 @@ func TestIdleProofExcludesWriterThroughObservation(t *testing.T) {
 	}
 	file.Close()
 	require.That(t, p.Check() != nil, "stale observation")
-	if err = p.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, p.Close())
 	w, err = rpc.AcquireSession(f.d.cfg.AgentDir, f.file)
 	require.NoError(t, err)
 	w.Close()

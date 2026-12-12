@@ -1,5 +1,8 @@
 import type { Image } from '@/protocol/types'
+import type { Attachment } from '@/stores/attachments'
 import { localId } from '@/lib/id'
+
+export type { Attachment }
 
 /** Image attachments of a prompt: PNG, JPEG, GIF or WebP, 8 MiB in total. */
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
@@ -12,13 +15,6 @@ export function discardLegacyImageDatabase(): void {
     const request = globalThis.indexedDB?.deleteDatabase('mogu-input-images')
     if (request) request.onerror = (event) => event.preventDefault()
   } catch { /* storage may be disabled */ }
-}
-
-export interface Attachment extends Image {
-  id: string
-  name: string
-  /** Decoded size in bytes. */
-  size: number
 }
 
 /** sniffType reads the type from the file's first bytes; the name or the browser's guess is not trusted. */

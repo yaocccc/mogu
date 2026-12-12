@@ -3,6 +3,7 @@ package session
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -52,7 +53,7 @@ type activityKey struct {
 	legacy bool
 }
 
-type activityPrompt struct {
+type activitySample struct {
 	key     activityKey
 	content [sha256.Size]byte // fallback fingerprint for copies migrated from v1
 	day     int
@@ -62,7 +63,7 @@ type activityFile struct {
 	info            os.FileInfo
 	parent, id, cwd string
 	messages        []dashboardMessage // assistant metadata and today's other message activity
-	prompts         []activityPrompt
+	prompts         []activitySample
 	futureDay       int // earliest omitted future day, or math.MaxInt
 }
 
@@ -101,6 +102,16 @@ func (c ActivityCache) Refresh(ctx context.Context, root string, now time.Time) 
 	return window, next, nil
 }
 
+// Never reuse a previous snapshot's backing array during a day rollover.
+func retained[T any](old []T, keep func(T) bool) (next []T) {
+	for _, v := range old {
+		if keep(v) {
+			next = append(next, v)
+		}
+	}
+	return
+}
+
 func (c ActivityCache) scan(ctx context.Context, root string, now time.Time, window ActivityWindow, receipts *activityReceipts) (ActivityCache, error) {
 	if err := ctx.Err(); err != nil {
 		return c, err
@@ -133,24 +144,12 @@ func (c ActivityCache) scan(ctx context.Context, root string, now time.Time, win
 		}
 		old := c.files[path]
 		if receipts == nil && old.info != nil && c.zone == zone && start >= c.start && today >= c.today && today < old.futureDay &&
-			sameSessionFileVersion(old.info, opened) && checkSessionFileVersion(path, opened) == nil {
+			SameFileVersion(old.info, opened) && checkSessionFileVersion(path, opened) == nil {
 			if start > c.start {
-				var kept []activityPrompt
-				for _, p := range old.prompts {
-					if p.day >= start {
-						kept = append(kept, p)
-					}
-				}
-				old.prompts = kept
+				old.prompts = retained(old.prompts, func(p activitySample) bool { return p.day >= start })
 			}
 			if today > c.today {
-				var kept []dashboardMessage
-				for _, msg := range old.messages {
-					if msg.keep(start, today) {
-						kept = append(kept, msg)
-					}
-				}
-				old.messages = kept
+				old.messages = retained(old.messages, func(m dashboardMessage) bool { return m.keep(start, today) })
 			}
 			next.files[path] = old
 			return nil
@@ -183,19 +182,19 @@ func (c ActivityCache) countActivity(ctx context.Context, window *ActivityWindow
 	// Native v2+ forks/copies retain entry IDs. A v1 source has no IDs;
 	// match its migrated fork by timestamp and content only for a locally
 	// scanned parent. Never open or trust extra paths from session headers.
-	legacy := make(map[string]map[activityKey]struct{})
+	type source struct {
+		path string
+		key  activityKey
+	}
+	legacy := map[source]bool{}
 	for path, f := range c.files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		for _, p := range f.prompts {
-			if !p.key.legacy {
-				continue
+			if p.key.legacy {
+				legacy[source{path, p.key}] = true
 			}
-			if legacy[path] == nil {
-				legacy[path] = make(map[activityKey]struct{})
-			}
-			legacy[path][p.key] = struct{}{}
 		}
 	}
 	aliases := make(map[activityKey]activityKey)
@@ -203,16 +202,16 @@ func (c ActivityCache) countActivity(ctx context.Context, window *ActivityWindow
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if parent := legacy[f.parent]; parent != nil {
+		if f.parent != "" && len(legacy) > 0 {
 			for _, p := range f.prompts {
 				key := activityKey{stamp: p.key.stamp, digest: p.content, legacy: true}
-				if _, inherited := parent[key]; inherited && !p.key.legacy {
+				if !p.key.legacy && legacy[source{f.parent, key}] {
 					aliases[p.key] = key
 				}
 			}
 		}
 	}
-	seen := make(map[activityKey]struct{})
+	prompts, messages := map[activityKey]bool{}, map[activityKey]bool{}
 	stats := newDashboardCounts(now, c.start, window)
 	for _, path := range dashboardFileOrder(c.files) {
 		f := c.files[path]
@@ -220,17 +219,17 @@ func (c ActivityCache) countActivity(ctx context.Context, window *ActivityWindow
 			return err
 		}
 		for _, p := range f.prompts {
-			key := p.key
-			if alias, ok := aliases[key]; ok {
-				key = alias
-			}
-			if _, exists := seen[key]; !exists {
-				seen[key] = struct{}{}
+			key := cmp.Or(aliases[p.key], p.key)
+			if !prompts[key] {
+				prompts[key] = true
 				stats.turns(f, path, p.day, 1)
 			}
 		}
 		for _, msg := range f.messages {
-			stats.message(f, path, msg)
+			if !messages[msg.key] {
+				messages[msg.key] = true
+				stats.addMessage(f, path, msg)
+			}
 		}
 	}
 	window.Stats = stats.finish()
@@ -313,10 +312,7 @@ func readActivityFile(ctx context.Context, r io.Reader, zone *time.Location, sta
 			continue
 		}
 		day := activityDay(stamp.In(zone))
-		if day < start || day > today {
-			if day > today {
-				data.futureDay = min(data.futureDay, day)
-			}
+		if !data.inWindow(day, start, today) {
 			continue
 		}
 		if e.Message.Role == "toolResult" && toolActivity != nil && len(e.Message.Details) > 0 {
@@ -326,41 +322,25 @@ func readActivityFile(ctx context.Context, r io.Reader, zone *time.Location, sta
 					at = stamp
 				}
 				taskDay := activityDay(at.In(zone))
-				if taskDay > today {
-					data.futureDay = min(data.futureDay, taskDay)
-				}
-				if task.ID == "" || taskDay < start || taskDay > today || task.Turns < 0 {
+				if !data.inWindow(taskDay, start, today) || task.ID == "" || task.Turns < 0 {
 					continue
 				}
-				n := task.Turns
-				m := dashboardMessage{day: taskDay, assistant: true, model: task.Model, delegatedTurns: &n,
-					key: activityKey{stamp: at.UTC(), digest: sha256.Sum256([]byte("tool-activity\x00" + e.Message.ToolName + "\x00" + task.ID))}}
+				key := activityKey{stamp: at.UTC(), digest: sha256.Sum256([]byte("tool-activity\x00" + e.Message.ToolName + "\x00" + task.ID))}
+				m := dashboardMessage{activitySample: activitySample{day: taskDay, key: key}, assistant: true, model: task.Model, delegatedTurns: new(task.Turns)}
 				if taskDay > today-TokenUsageDays {
 					m.usage = parseDashboardUsage(task.Usage)
 				}
 				data.messages = append(data.messages, m)
 			}
 		}
-		if e.Message.Role != "user" {
-			data.addDashboardMessage(e, raw, stamp, day, start, today)
-			continue
-		}
-		p := activityPrompt{key: activityKey{stamp: stamp.UTC(), legacy: e.ID == ""}, day: day}
-		if p.key.legacy || data.parent != "" {
-			// Only legacy records and potential descendants need a content
-			// fingerprint. Discard the body before storing the cache entry.
-			compact.Reset()
-			if len(e.Message.Content) != 0 {
-				_ = json.Compact(&compact, e.Message.Content)
-			}
-			p.content = sha256.Sum256(compact.Bytes())
-		}
-		if p.key.legacy {
-			p.key.digest = p.content
-		} else {
-			p.key.digest = sha256.Sum256([]byte(e.ID))
-		}
-		data.prompts = append(data.prompts, p)
+		data.addDashboardMessage(e, stamp, day, start, today, &compact)
 	}
 	return data, nil
+}
+
+func (f *activityFile) inWindow(day, start, today int) bool {
+	if day > today {
+		f.futureDay = min(f.futureDay, day)
+	}
+	return day >= start && day <= today
 }

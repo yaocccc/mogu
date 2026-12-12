@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -225,10 +227,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	m.lay.editorTop, m.lay.editorRows = editorTop, contentH
 	extras := m.extraLines(t, w)
 	if action := m.pendingAction(t); action != "" {
-		label := m.tr("Check unconfirmed receipt", "查询未决回执")
-		if action == pendingResume {
-			label = m.tr("Resume unsent queue", "继续未发送队列")
-		}
+		label := render.Variant(action == pendingResume, m.tr("Resume unsent queue", "继续未发送队列"), m.tr("Check unconfirmed receipt", "查询未决回执"))
 		label = "[" + m.keyLabel("mogu.session.pending") + " · " + label + "]"
 		m.lay.pendingKind = action
 		m.lay.pending = hitRect{x: 1, w: min(w-1, ansi.StringWidth(label))}
@@ -253,26 +252,12 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	rows = fitRows(rows, w, h)
 	m.overlayFooter(t, rows, w)
 
-	if box := m.toastBox(w, min(body, editorTop-1)); len(box) > 0 && len(m.modals) == 0 {
-		bw := ansi.StringWidth(box[0])
-		m.lay.toast = popupGeom{x: w - bw - 1, y: 0, w: bw, h: len(box), active: true}
-		overlay(rows, box, w-bw-1, 0, w)
-	}
+	m.overlayToast(rows, w, min(body, editorTop-1))
 	if p := m.top(); p != nil {
 		return m.placePopup(rows, p, w, h, editorTop)
 	}
 	if t.canAnswer() && t.askFocus {
-		g := m.lay.ask
-		if g.editable {
-			if c := t.ask.edit.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < g.editRows && c.X < g.editW {
-				c.X += g.x + g.editX
-				c.Y += g.y + g.editY
-				if c.Y >= 0 && c.Y < body {
-					return rows, c
-				}
-			}
-		}
-		return rows, nil
+		return rows, m.lay.ask.cursor(t.ask, body)
 	}
 	var cursor *tea.Cursor
 	if c := t.editor.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < contentH && c.X < max(1, w-4) {
@@ -303,17 +288,23 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	if st, ok := p.stash.(*daemonMenu); ok {
 		st.geom = g // hover tracking of the next frame
 	}
+	return rows, g.cursor(p, h)
+}
+
+func (g popupGeom) cursor(p *popup, height int) *tea.Cursor {
 	if !g.editable {
-		return rows, nil
+		return nil
 	}
-	if c := p.edit.Area.Cursor(); c != nil && c.Y >= 0 && c.Y < g.editRows && c.X < g.editW {
-		c.X += g.x + g.editX
-		c.Y += g.y + g.editY
-		if c.Y < h {
-			return rows, c
-		}
+	c := p.edit.Area.Cursor()
+	if c == nil || c.Y < 0 || c.Y >= g.editRows || c.X >= g.editW {
+		return nil
 	}
-	return rows, nil
+	c.X += g.x + g.editX
+	c.Y += g.y + g.editY
+	if c.Y < 0 || c.Y >= height {
+		return nil
+	}
+	return c
 }
 
 // transcript renders the visible part of the conversation.
@@ -403,11 +394,7 @@ func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	rows := m.inspectorView()
 	m.lay.toast, m.lay.model, m.lay.latest = popupGeom{}, hitRect{}, hitRect{}
 	m.lay.compRows, m.lay.bodyHeight, m.lay.editorTop = 0, 0, 0
-	if box := m.toastBox(w, h); len(box) > 0 && len(m.modals) == 0 {
-		bw := ansi.StringWidth(box[0])
-		m.lay.toast = popupGeom{x: w - bw - 1, y: 0, w: bw, h: len(box), active: true}
-		overlay(rows, box, w-bw-1, 0, w)
-	}
+	m.overlayToast(rows, w, h)
 	if p := m.top(); p != nil {
 		return m.placePopup(rows, p, w, h, h)
 	}
@@ -464,10 +451,7 @@ func (m *Model) queueLines(t *tab, w int) []string {
 	if m.routes {
 		for _, op := range meta.PendingOperations {
 			op = t.pendingStatus(op)
-			if op.LogicalID != "" && !t.matchesOperation(op) {
-				continue
-			}
-			if op.State != "queued" {
+			if op.State != "queued" || op.LogicalID != "" && !t.matchesOperation(op) {
 				continue
 			}
 			preview := meta.QueuedPreviews[op.OperationID]
@@ -478,18 +462,14 @@ func (m *Model) queueLines(t *tab, w int) []string {
 			}
 			if own {
 				text = body.draft
-			}
-			if !own && preview.ImageCount > 0 {
+			} else if preview.ImageCount > 0 {
 				text += fmt.Sprintf(m.tr(" [%d image(s)]", " [%d 张图片]"), preview.ImageCount)
 			}
 			if text == "" {
 				text = m.tr("Message preview unavailable", "暂无消息预览")
 			}
 			if hint == "" {
-				hint = key + m.tr(" · cancel first", " · 撤回首条")
-				if own {
-					hint = key + m.tr(" · edit first", " · 编辑首条")
-				}
+				hint = key + render.Variant(own, m.tr(" · edit first", " · 编辑首条"), m.tr(" · cancel first", " · 撤回首条"))
 			}
 			detail := line(op.Thinking)
 			if _, known := routeByID(m.routeRows(t), op.RouteID); known {
@@ -686,19 +666,12 @@ func (m *Model) workingLine(t *tab) string {
 	case wk.Active:
 		out = render.AnimateWorkingLine(workingText(wk, time.Now(), true), th, m.frame)
 	case t.sending || meta.Busy || meta.Phase == proto.PhaseStarting:
-		label := m.tr("working", "运行中")
-		if t.sending {
-			label = "1 turn · 0s"
-		}
+		label := render.Variant(t.sending, "1 turn · 0s", m.tr("working", "运行中"))
 		out = render.AnimateWorkingLine(label, th, m.frame)
 	case wk.Present:
 		out = paint("✓", th.Success) + " " + paint(workingText(wk, wk.Ended, true), th.Muted)
 	}
-	keys := make([]string, 0, len(meta.Statuses))
-	for k := range meta.Statuses {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(meta.Statuses))
 	for _, k := range keys {
 		out += "  " + paint(render.Clean(line(meta.Statuses[k])), th.Muted)
 	}
@@ -758,10 +731,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	meta := t.meta()
 	help := m.compactKey("tui.input.submit", "") + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
 	shown, level := m.shownSettings(t)
-	model := shown.ID
-	if model == "" {
-		model = shown.Name
-	}
+	model := cmp.Or(shown.ID, shown.Name)
 	if model == "" {
 		switch {
 		case m.routes && (t.subscribing || meta.SelectedRoute != "" && (t.footer.loading || t.footer.previewing)):

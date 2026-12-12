@@ -6,8 +6,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/charmbracelet/x/ansi"
 )
 
 // messageTarget is a half-open run of terminal cells on one transcript row.
@@ -118,11 +116,8 @@ func messageRows(source string, rows []string) ([]string, []messageTarget) {
 			continue
 		}
 		var out strings.Builder
-		var state byte
 		x := 0
-		for rest := row; len(rest) > 0; {
-			s, cells, n, next := ansi.DecodeSequence(rest, state, nil)
-			rest, state = rest[n:], next
+		for s, cells := range sequences(row) {
 			if params, ok := strings.CutPrefix(s, "\x1b]8;"); ok {
 				flush()
 				_, raw, _ := strings.Cut(params, ";")

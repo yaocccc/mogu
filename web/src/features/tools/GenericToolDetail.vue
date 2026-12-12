@@ -3,12 +3,11 @@ import { computed, ref } from 'vue'
 import type { ToolCardProps } from '@/ext'
 import { currentTool } from '@/stores/sessionHistory'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
-import { copyText } from '@/lib/clipboard'
 import { t } from '@/lib/i18n'
 import { prettyJSON } from '@/lib/format'
-import { toast } from '@/stores/ui'
+import { copy } from '@/stores/ui'
 import { Button, Icon, Region, Spinner } from '@/ui'
-import { argsOf, codemodeCalls, codemodeOutput, detailsOf, num, pathOf, readSource, str, toolKind, toolStatus } from './util'
+import { argsOf, codemodeCalls, codemodeOutput, detailsOf, num, pathOf, readSource, str, toolKind, toolStatus, statusTitle } from './util'
 import { changeOf } from './diff'
 import { languageForPath } from '@/lib/highlight'
 import CodeView from './CodeView.vue'
@@ -30,17 +29,12 @@ const details = computed(() => prettyJSON(cur.value.details))
 const path = computed(() => pathOf(cur.value))
 const command = computed(() => str(argsOf(cur.value), 'command', 'cmd'))
 const change = computed(() => (kind.value === 'edit' || kind.value === 'write' ? changeOf(cur.value) : null))
-const read = computed(() => (kind.value === 'read' ? readSource(cur.value.text ?? '', detailsOf(cur.value)) : null))
+const read = computed(() => (kind.value === 'read' && cur.value.hasResult && !cur.value.error ? readSource(cur.value.text ?? '', detailsOf(cur.value)) : null))
 const script = computed(() => (kind.value === 'codemode' ? str(argsOf(cur.value), 'code', 'script') : ''))
 const calls = computed(() => (kind.value === 'codemode' ? codemodeCalls(detailsOf(cur.value)) : []))
 const output = computed(() => (kind.value === 'codemode' ? codemodeOutput(cur.value.text ?? '').output : (cur.value.text ?? '')))
 const showArgs = ref(false)
 const showDetails = ref(false)
-
-async function copy(text: string) {
-  const ok = await copyText(text)
-  toast(ok ? 'success' : 'error', ok ? t('Copied', '已复制') : t('Copy failed', '复制失败'), { ms: 1500 })
-}
 </script>
 
 <template>
@@ -51,7 +45,7 @@ async function copy(text: string) {
       <span class="flex items-center gap-1" :class="status === 'error' ? 'text-danger' : status === 'done' ? 'text-success' : 'text-muted'">
         <Spinner v-if="status === 'running'" />
         <Icon v-else :name="status === 'error' ? 'alert' : status === 'done' ? 'check' : 'stop'" :size="12" />
-        {{ status === 'running' ? t('Running', '运行中') : status === 'error' ? t('Failed', '失败') : status === 'done' ? t('Done', '完成') : t('No result (interrupted)', '没有结果（已中断）') }}
+        {{ statusTitle(status) }}
       </span>
       <span v-if="path" class="min-w-0 truncate font-mono text-muted" :title="path">{{ path }}</span>
     </div>
@@ -78,7 +72,7 @@ async function copy(text: string) {
     </section>
 
     <!-- read -->
-    <section v-if="read && cur.hasResult && !cur.error">
+    <section v-if="read">
       <div class="mb-1.5 flex items-center justify-between">
         <h3 class="text-caption font-semibold uppercase tracking-wider text-dim">{{ t('Content', '内容') }}</h3>
         <Button size="sm" variant="ghost" icon="copy" @click="copy(read.source)">{{ t('Copy', '复制') }}</Button>
@@ -106,7 +100,7 @@ async function copy(text: string) {
     <Region v-if="kind === 'codemode'" id="tool.codemode.detail" :item="cur" :tab="tab" :session="session" :readonly="readonly" />
 
     <!-- output (all tools except a successful read, whose text is above) -->
-    <section v-if="!(read && cur.hasResult && !cur.error)">
+    <section v-if="!read">
       <div class="mb-1.5 flex items-center justify-between">
         <h3 class="text-caption font-semibold uppercase tracking-wider text-dim">{{ t('Output', '输出') }}</h3>
         <Button v-if="output" size="sm" variant="ghost" icon="copy" @click="copy(output)">{{ t('Copy', '复制') }}</Button>

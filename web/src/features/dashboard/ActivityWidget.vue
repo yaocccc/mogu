@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useSize } from '@/lib/media'
+import { computed, ref } from 'vue'
 import { ACTIVITY_DAYS, ACTIVITY_WEEKS } from '@/protocol/types'
 import type { ActivityWindow } from '@/protocol/types'
 import { language, t } from '@/lib/i18n'
@@ -14,18 +15,7 @@ const GAP = 3
 const LABELS = 28 // weekday label column
 
 const box = ref<HTMLElement | null>(null)
-const width = ref(0)
-let observer: ResizeObserver | undefined
-onMounted(() => {
-  const el = box.value
-  if (!el) return
-  width.value = el.clientWidth
-  if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(() => (width.value = el.clientWidth))
-    observer.observe(el)
-  }
-})
-onBeforeUnmount(() => observer?.disconnect())
+const width = useSize(box, 'clientWidth')
 
 /** A skeleton window ending today (browser calendar) while history loads. */
 function skeleton(ms: number): ActivityWindow {
@@ -39,13 +29,11 @@ function skeleton(ms: number): ActivityWindow {
 const loading = computed(() => !activityWindow.value && waiting.value)
 const shown = computed(() => activityWindow.value ?? (loading.value ? skeleton(now.value) : null))
 /** Cells grow to fill wide cards (up to MAX_CELL); narrow cards show fewer weeks. */
-const cellSize = computed(() => {
-  const room = width.value - LABELS
-  if (!width.value || room < ACTIVITY_WEEKS * (MIN_CELL + GAP) - GAP) return MIN_CELL
-  return Math.min(MAX_CELL, Math.floor((room + GAP) / ACTIVITY_WEEKS) - GAP)
+const CELL = computed(() => {
+  const size = Math.floor((width.value - LABELS + GAP) / ACTIVITY_WEEKS) - GAP
+  return Math.max(MIN_CELL, Math.min(MAX_CELL, size))
 })
-const CELL = cellSize
-const weeks = computed(() => (width.value ? heatmapWeeks(width.value - LABELS, cellSize.value, GAP) : ACTIVITY_WEEKS))
+const weeks = computed(() => (width.value ? heatmapWeeks(width.value - LABELS, CELL.value, GAP) : ACTIVITY_WEEKS))
 const grid = computed(() => (shown.value ? activityGrid(shown.value, weeks.value) : []))
 
 const monthFormat = computed(() => new Intl.DateTimeFormat(language.value === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', timeZone: 'UTC' }))
@@ -96,7 +84,7 @@ const scope = computed(() => (language.value === 'zh' ? `${weeks.value} 周` : `
 </script>
 
 <template>
-  <WidgetCard icon="calendar" :title="t('Activity', '活动')" :scope="scope" testid="widget-activity">
+  <WidgetCard id="activity" :scope="scope">
     <div ref="box" class="relative min-w-0" @mouseleave="hover = null">
       <p v-if="!shown" class="text-muted">{{ missingText() }}</p>
       <template v-else>

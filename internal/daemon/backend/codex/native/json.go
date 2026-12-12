@@ -49,35 +49,26 @@ func uniqueObjects(ctx context.Context, raw []byte) error {
 		if !ok {
 			return nil
 		}
-		switch delim {
-		case '{':
-			seen := map[string]bool{}
-			for d.More() {
-				k, e := d.Token()
-				if e != nil {
-					return driver.ErrHistory
-				}
-				s, ok := k.(string)
-				if !ok {
-					return driver.ErrHistory
-				}
-				s = strings.ToLower(s)
-				if seen[s] {
-					return driver.ErrHistory
-				}
-				seen[s] = true
-				if e = visit(depth + 1); e != nil {
-					return e
-				}
-			}
-		case '[':
-			for d.More() {
-				if err := visit(depth + 1); err != nil {
-					return err
-				}
-			}
-		default:
+		if delim != '{' && delim != '[' {
 			return driver.ErrHistory
+		}
+		seen := map[string]bool{}
+		for d.More() {
+			if delim == '{' {
+				key, err := d.Token()
+				name, ok := key.(string)
+				if err != nil || !ok {
+					return driver.ErrHistory
+				}
+				name = strings.ToLower(name)
+				if seen[name] {
+					return driver.ErrHistory
+				}
+				seen[name] = true
+			}
+			if err := visit(depth + 1); err != nil {
+				return err
+			}
 		}
 		if _, err = d.Token(); err != nil {
 			return driver.ErrHistory

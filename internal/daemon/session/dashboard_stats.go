@@ -2,11 +2,12 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"time"
 )
@@ -110,9 +111,8 @@ func (u *dashboardUsage) UnmarshalJSON(raw []byte) error {
 }
 
 type dashboardMessage struct {
-	key            activityKey
-	content        [sha256.Size]byte // only for matching migrated v1 entries to a parent
-	day, calls     int
+	activitySample
+	calls          int
 	assistant      bool
 	delegatedTurns *int // nil for an ordinary session message
 	model          string
@@ -129,33 +129,42 @@ func (m dashboardMessage) keep(start, today int) bool {
 	return m.day >= start+(ActivityWeeks-DashboardWeeks)*7
 }
 
-func (f *activityFile) addDashboardMessage(e activityRecord, raw []byte, stamp time.Time, day, start, today int) {
-	m := dashboardMessage{day: day, assistant: e.Message.Role == "assistant", model: e.Message.Model}
-	if e.Message.Role == "" || !m.keep(start, today) {
+func (f *activityFile) addDashboardMessage(e activityRecord, stamp time.Time, day, start, today int, buf *bytes.Buffer) {
+	role := e.Message.Role
+	m := dashboardMessage{assistant: role == "assistant", model: e.Message.Model}
+	m.day = day
+	if role == "" || role != "user" && !m.keep(start, today) {
 		return
 	}
-	m.key.stamp = stamp.UTC()
-	if e.ID != "" {
+	m.key = activityKey{stamp: stamp.UTC(), legacy: e.ID == ""}
+	if !m.key.legacy {
 		m.key.digest = sha256.Sum256([]byte(e.ID))
-	} else {
-		m.key.legacy = true
-		m.key.digest = sha256.Sum256(raw)
 	}
+	// Only ID-less records and potential forks need a second fingerprint.
+	// Preserve the v1 prompt digest and the role/model/usage message digest.
 	if m.key.legacy || f.parent != "" {
-		// Ignore outer entry IDs, parent pointers and JSON whitespace; migration
-		// may rewrite these without creating a new assistant response.
-		var b bytes.Buffer
-		b.WriteString(e.Message.Role)
-		b.WriteByte(0)
-		b.WriteString(m.model)
-		b.WriteByte(0)
-		_ = json.Compact(&b, e.Message.Content)
-		b.WriteByte(0)
-		_ = json.Compact(&b, e.Message.Usage)
-		m.content = sha256.Sum256(b.Bytes())
+		buf.Reset()
+		if role != "user" {
+			buf.WriteString(role)
+			buf.WriteByte(0)
+			buf.WriteString(m.model)
+			buf.WriteByte(0)
+		}
+		if len(e.Message.Content) > 0 {
+			_ = json.Compact(buf, e.Message.Content)
+		}
+		if role != "user" {
+			buf.WriteByte(0)
+			_ = json.Compact(buf, e.Message.Usage)
+		}
+		m.content = sha256.Sum256(buf.Bytes())
 		if m.key.legacy {
 			m.key.digest = m.content
 		}
+	}
+	if role == "user" {
+		f.prompts = append(f.prompts, m.activitySample)
+		return
 	}
 	if m.assistant {
 		if day > today-TokenUsageDays {
@@ -181,11 +190,7 @@ func (f *activityFile) addDashboardMessage(e activityRecord, raw []byte, stamp t
 // Give locally present parents priority over inherited fork records. Copies
 // without lineage are attributed to the first path in deterministic order.
 func dashboardFileOrder(files map[string]activityFile) []string {
-	paths := make([]string, 0, len(files))
-	for path := range files {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
+	paths := slices.Sorted(maps.Keys(files))
 	seen := make(map[string]bool, len(files))
 	order := make([]string, 0, len(files))
 	for _, path := range paths {
@@ -213,7 +218,6 @@ type dashboardCounts struct {
 	sessions, activeProjects       map[string]bool
 	windowSessions, windowProjects map[string]int // newest active week of each distinct contributor
 	models, projects               map[string]int
-	seen                           map[activityKey]bool
 }
 
 func newDashboardCounts(now time.Time, firstDay int, window *ActivityWindow) dashboardCounts {
@@ -221,15 +225,12 @@ func newDashboardCounts(now time.Time, firstDay int, window *ActivityWindow) das
 		today: activityDay(now), firstDay: firstDay,
 		windowSessions: map[string]int{}, windowProjects: map[string]int{},
 		sessions: map[string]bool{}, activeProjects: map[string]bool{},
-		projects: map[string]int{}, models: map[string]int{}, seen: map[activityKey]bool{},
+		projects: map[string]int{}, models: map[string]int{},
 	}
 }
 
 func markActive(f activityFile, path string, sessions, projects map[string]bool) {
-	id := f.id
-	if id == "" {
-		id = path
-	}
+	id := cmp.Or(f.id, path)
 	sessions[id] = true
 	if f.cwd != "" {
 		projects[f.cwd] = true
@@ -242,10 +243,7 @@ func (d *dashboardCounts) turns(f activityFile, path string, day, n int) {
 	}
 	d.window.Counts[day-d.firstDay] += n
 	week := (day - d.firstDay) / 7
-	id := f.id
-	if id == "" {
-		id = path
-	}
+	id := cmp.Or(f.id, path)
 	d.windowSessions[id] = max(d.windowSessions[id], week)
 	if f.cwd != "" {
 		d.windowProjects[f.cwd] = max(d.windowProjects[f.cwd], week)
@@ -259,15 +257,6 @@ func (d *dashboardCounts) turns(f activityFile, path string, day, n int) {
 	}
 }
 
-func (d *dashboardCounts) message(f activityFile, path string, m dashboardMessage) {
-	if d.seen[m.key] {
-		return
-	}
-	d.seen[m.key] = true
-	d.addMessage(f, path, m)
-}
-
-// The persistent ledger already deduplicated its observations by fingerprint.
 func (d *dashboardCounts) addMessage(f activityFile, path string, m dashboardMessage) {
 	responses := 1
 	if m.delegatedTurns != nil {
@@ -318,11 +307,8 @@ func sortedActivityCounts(values map[string]int) []ActivityCount {
 	for name, count := range values {
 		out = append(out, ActivityCount{name, count})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count == out[j].Count {
-			return out[i].Name < out[j].Name
-		}
-		return out[i].Count > out[j].Count
+	slices.SortFunc(out, func(a, b ActivityCount) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Name, b.Name))
 	})
 	return out
 }

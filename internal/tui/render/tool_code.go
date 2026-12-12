@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 )
 
 // visualWrap never splits a grapheme or emits an over-wide terminal row. A
@@ -26,10 +28,7 @@ func visualWrap(s string, width int) []string {
 		var out strings.Builder
 		g := uniseg.NewGraphemes(ansi.Strip(row))
 		for g.Next() {
-			part := g.Str()
-			if g.Width() > width {
-				part = "�"
-			}
+			part := Variant(g.Width() > width, "�", g.Str())
 			out.WriteString(part)
 		}
 		rows[i] = out.String()
@@ -37,10 +36,7 @@ func visualWrap(s string, width int) []string {
 	return rows
 }
 func visualDim(theme config.Theme) string {
-	if theme.Dim != "" {
-		return theme.Dim
-	}
-	return theme.Muted
+	return cmp.Or(theme.Dim, theme.Muted)
 }
 func cleanCode(source string) string {
 	source = strings.ReplaceAll(source, "\r\n", "\n")
@@ -72,9 +68,7 @@ func visualTokenColor(t chroma.TokenType, theme config.Theme) string {
 		return theme.Warning
 	case t.InSubCategory(chroma.LiteralString):
 		return theme.Success
-	case t.InSubCategory(chroma.LiteralNumber):
-		return theme.Accent
-	case t == chroma.NameFunction || t == chroma.NameClass || t == chroma.NameBuiltin:
+	case t.InSubCategory(chroma.LiteralNumber), t == chroma.NameFunction, t == chroma.NameClass, t == chroma.NameBuiltin:
 		return theme.Accent
 	default:
 		return theme.Text
@@ -148,21 +142,11 @@ func codeRows(source, path, language string, start, width int, theme config.Them
 	return out
 }
 func diffCounts(diff string) (added, removed int) {
-	inHunk := false
-	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "diff ") {
-			inHunk = false
-		}
-		if strings.HasPrefix(line, "@@") {
-			inHunk = true
-		}
-		if !inHunk && (strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- ")) {
-			continue
-		}
-		if strings.HasPrefix(line, "+") {
+	for kind := range tooldata.DiffLines(diff) {
+		switch kind {
+		case '+':
 			added++
-		}
-		if strings.HasPrefix(line, "-") {
+		case '-':
 			removed++
 		}
 	}
@@ -170,23 +154,16 @@ func diffCounts(diff string) (added, removed int) {
 }
 func diffRows(diff string, width int, theme config.Theme) []string {
 	var out []string
-	inHunk := false
-	for _, line := range strings.Split(cleanCode(diff), "\n") {
-		if strings.HasPrefix(line, "diff ") {
-			inHunk = false
-		}
-		if strings.HasPrefix(line, "@@") {
-			inHunk = true
-		}
+	for kind, line := range tooldata.DiffLines(cleanCode(diff)) {
 		color := theme.Text
-		switch {
-		case (!inHunk && (strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- "))) || strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "diff "):
+		switch kind {
+		case '@':
 			color = theme.Accent
-		case strings.HasPrefix(line, "+"):
+		case '+':
 			color = theme.Success
-		case strings.HasPrefix(line, "-"):
+		case '-':
 			color = theme.Error
-		case strings.TrimSpace(line) == "...":
+		case '.':
 			color = visualDim(theme)
 		}
 		out = append(out, visualWrap(paint(line, color), width)...)

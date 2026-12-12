@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -83,8 +84,8 @@ func (d *Driver) RouteModels(ctx context.Context, cwd string) ([]driver.RouteMod
 		}
 		// The local catalog may omit input or the entire default model. Allow
 		// an image attempt in that case; dispatch still requires live Pi proof.
-		images, known := cfg.images[[2]string{m.Provider, m.ID}]
-		out = append(out, driver.RouteModel{Default: preferred, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: m.Levels, Images: !known || images})
+		input := cfg.catalog[[2]string{m.Provider, m.ID}].Input
+		out = append(out, driver.RouteModel{Default: preferred, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: m.Levels, Images: input == nil || slices.Contains(input, "image")})
 	}
 	return out, ctx.Err()
 }
@@ -112,7 +113,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	if r.Resume != nil {
 		expected = *r.Resume
-		rel, err = d.relative(expected)
+		_, rel, err = d.locator(expected)
 		if err != nil {
 			return nil, err
 		}
@@ -126,18 +127,14 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		}
 	} else if r.CreatePath != "" {
 		rel = r.CreatePath
-		if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || filepath.Ext(rel) != ".jsonl" {
+		if !validRelative(rel) {
 			return nil, driver.ErrHistory
 		}
 		if _, e := os.Lstat(filepath.Join(d.root, rel)); !errors.Is(e, os.ErrNotExist) {
 			return nil, driver.ErrHistory
 		}
 	} else {
-		path, err := rpc.NewSessionPath(d.cfg.AgentDir, cwd)
-		if err != nil {
-			return nil, err
-		}
-		rel, err = filepath.Rel(d.root, path)
+		rel, err = d.ReserveCreatePath(cwd)
 		if err != nil {
 			return nil, err
 		}
@@ -263,9 +260,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	live := &liveBinding{binding: b, d: d, cwd: cwd, guard: guard}
 	b.prepare = live.prepareRoute
 	b.beforePrefix, b.prefixMessage = live.checkPrefix, live.prefixID
-	if r.CreatePath != "" && sizeAtOpen == 0 {
-		live.reserved = true
-	}
+	live.reserved = r.CreatePath != "" && sizeAtOpen == 0
 	d.leased.Store(key, live)
 	b.history = live.ReadLiveHistory
 	go b.pump(initial, &events)
@@ -291,7 +286,7 @@ func initialState(ctx context.Context, c *rpc.Client, events *runEvents) (json.R
 	joined := make(chan struct{})
 	go func() {
 		defer close(joined)
-		data, err := c.Call(q, map[string]any{"type": "get_state"})
+		data, err := pirpc.State(q, c)
 		ready <- result{data, err}
 	}()
 	defer func() { cancel(); <-joined }()

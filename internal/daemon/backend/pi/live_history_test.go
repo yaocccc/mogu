@@ -135,12 +135,8 @@ func TestMultiBackendPiSealUsesLiveLeaf(t *testing.T) {
 	// the cold disk leaf. Only b can be the authenticated seal point.
 	fout, err := os.OpenFile(f.file, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
-	if err = json.NewEncoder(fout).Encode(rec("c", "a", "unrelated")); err != nil {
-		t.Fatal(err)
-	}
-	if err = fout.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.NewEncoder(fout).Encode(rec("c", "a", "unrelated")))
+	require.NoError(t, fout.Close())
 	cold, err := f.d.ReadHistory(t.Context(), f.k, driver.Span{})
 	require.That(t, err == nil && cold.Through == "c", cold, err)
 	hot, err := probe.ReadLiveHistory(t.Context(), "a")

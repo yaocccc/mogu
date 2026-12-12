@@ -13,6 +13,8 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 type binding struct {
@@ -66,25 +68,24 @@ func (b *binding) Send(ctx context.Context, input driver.Input) (driver.Receipt,
 	return b.SendWritten(ctx, input, nil)
 }
 func (b *binding) SendWritten(ctx context.Context, input driver.Input, written chan<- struct{}) (driver.Receipt, error) {
-	// Preflight may refuse the prompt before CallWritten takes ownership.
-	defer func() {
+	// Release admission at the write boundary, even on a preflight failure.
+	locked := false
+	release := sync.OnceFunc(func() {
+		if locked {
+			b.sending.Unlock()
+		}
 		if written != nil {
 			close(written)
 		}
-	}()
+	})
+	defer release()
 	notWritten := driver.Receipt{State: driver.NotWritten}
 	if err := b.check(ctx); err != nil {
 		return notWritten, err
 	}
-	if !b.sending.TryLock() {
+	if locked = b.sending.TryLock(); !locked {
 		return notWritten, driver.ErrBusy
 	}
-	preflight := true
-	defer func() {
-		if preflight {
-			b.sending.Unlock()
-		}
-	}()
 	if input.OperationID == "" || strings.TrimSpace(input.Text) == "" && len(input.Images) == 0 {
 		return notWritten, errors.New("Pi input requires operation ID and content")
 	}
@@ -94,13 +95,13 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	if err := b.check(ctx); err != nil {
 		return notWritten, err
 	}
-	cmd := map[string]any{"type": "prompt", "message": input.Text}
+	v := proto.PromptParams{Text: input.Text}
 	switch input.Intent {
-	case "", "steer":
-		cmd["streamingBehavior"] = "steer"
-	case "followUp":
-		cmd["streamingBehavior"] = "followUp"
-	case "next": // Without a busy behavior a racing native run must reject the prompt.
+	case "", proto.BehaviorSteer:
+		v.Behavior = proto.BehaviorSteer
+	case proto.BehaviorFollowUp:
+		v.Behavior = proto.BehaviorFollowUp
+	case "next": // A racing native run must reject the prompt.
 	default:
 		return notWritten, errors.New("unsupported input intent")
 	}
@@ -112,13 +113,11 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 			return notWritten, safeBindingError(err)
 		}
 	}
-	if len(input.Images) > 0 {
-		images := make([]map[string]string, 0, len(input.Images))
-		for _, im := range input.Images {
-			images = append(images, map[string]string{"type": "image", "mimeType": im.MIMEType, "data": im.Data})
-		}
-		cmd["images"] = images
+	v.Images = make([]view.Image, len(input.Images))
+	for i, im := range input.Images {
+		v.Images[i] = view.Image{Data: im.Data, MimeType: im.MIMEType}
 	}
+	cmd := pirpc.RoutedPrompt(v)
 	if input.PrefixStart != nil {
 		if b.beforePrefix == nil {
 			return notWritten, driver.ErrUnavailable
@@ -131,41 +130,24 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
 	// Serialize settings through the actual prompt write, not through its
 	// (possibly turn-long) ACK: busy steering and interruption remain possible.
-	signal := make(chan struct{})
-	type response struct {
-		data json.RawMessage
-		id   string
-		err  error
-	}
-	reply := make(chan response, 1)
-	go func() { data, id, e := b.c.CallWrittenID(ctx, cmd, signal); reply <- response{data, id, e} }()
-	<-signal
-	b.sending.Unlock()
-	preflight = false
-	if written != nil {
-		close(written)
-		written = nil
-	}
-	resp := <-reply
-	err := resp.err
+	data, id, err := cmd.WriteNotified(ctx, b.c, release)
 	if err != nil {
-		var rejected *rpc.ResponseError
-		if errors.As(err, &rejected) {
+		if _, ok := errors.AsType[*rpc.ResponseError](err); ok {
 			return driver.Receipt{State: driver.Rejected}, errors.New("Pi rejected prompt")
 		}
 		return driver.Receipt{State: driver.Unknown}, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	}
-	r := driver.Receipt{State: driver.Accepted, AckID: resp.id}
-	switch pirpc.Disposition(resp.data) {
+	r := driver.Receipt{State: driver.Accepted, AckID: id}
+	switch pirpc.Disposition(data) {
 	case "handled":
-		r.AckID = handledAckPrefix + resp.id
+		r.AckID = handledAckPrefix + id
 		return r, nil
 	case "queued": // Native queue admission, not start or input readback.
-		r.AckID = "pi:queued:" + resp.id
+		r.AckID = "pi:queued:" + id
 		return r, nil
 	case "started": // The only receipt for which a prefix input might exist.
 	default:
-		return driver.Receipt{State: driver.Unknown, AckID: resp.id}, driver.ErrDeliveryUnknown
+		return driver.Receipt{State: driver.Unknown, AckID: id}, driver.ErrDeliveryUnknown
 	}
 	if input.PrefixStart != nil {
 		r.MessageID = b.prefixMessage(ctx, input)
@@ -194,7 +176,7 @@ func (b *binding) Stop(ctx context.Context) error {
 	for _, end := range b.dialogs.clear() {
 		b.endedDialog(end)
 	}
-	_, err := b.c.Call(ctx, map[string]any{"type": "abort"})
+	_, err := pirpc.Abort().Write(ctx, b.c, nil)
 	return safeBindingError(err)
 }
 func (b *binding) Close() error {

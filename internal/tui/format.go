@@ -38,6 +38,13 @@ func wrapText(s string, w int) []string {
 	return out
 }
 
+func paintWrapped(rows []string, text string, width int, color string) []string {
+	for _, row := range wrapText(text, width) {
+		rows = append(rows, paint(row, color))
+	}
+	return rows
+}
+
 func paint(s, c string) string {
 	if c == "" || s == "" {
 		return s
@@ -57,11 +64,7 @@ func bold(s, c string) string {
 func fitRows(rows []string, w, h int) []string {
 	out := make([]string, max(0, h))
 	for i := range out {
-		if i < len(rows) {
-			out[i] = fit(rows[i], w)
-		} else {
-			out[i] = strings.Repeat(" ", max(0, w))
-		}
+		out[i] = fit(rowAt(rows, i), w)
 	}
 	return out
 }
@@ -82,12 +85,21 @@ func backdrop(s string, left, right int) string {
 
 // overlay draws box rows over rows at (x, y); rows are width w.
 func overlay(rows, box []string, x, y, w int) {
+	overlayAtWidth(rows, box, x, y, w, 0)
+}
+
+// Fixed-width dialogs restore the backdrop at their geometry's right
+// edge. Other overlays use the rendered width of each line.
+func overlayAtWidth(rows, box []string, x, y, w, width int) {
 	for i, b := range box {
 		r := y + i
 		if r < 0 || r >= len(rows) {
 			continue
 		}
-		bw := ansi.StringWidth(b)
+		bw := width
+		if bw == 0 {
+			bw = ansi.StringWidth(b)
+		}
 		rows[r] = backdrop(rows[r], 0, x) + b + backdrop(rows[r], x+bw, w)
 	}
 }
@@ -149,4 +161,11 @@ func splitRows(s string, h int) []string {
 		rows = append(rows, "")
 	}
 	return rows[:h]
+}
+
+func rowAt(rows []string, i int) string {
+	if i >= 0 && i < len(rows) {
+		return rows[i]
+	}
+	return ""
 }

@@ -33,13 +33,9 @@ func TestActivityLedgerRepairsLegacyUsageWithoutRecounting(t *testing.T) {
 			shard.Events[key] = event
 		}
 	}
-	if err = saveLedgerJSON(path, shard); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, saveLedgerJSON(path, shard))
 	// Existing files were already receipted by the version that lost presence.
-	if err = os.Rename(filepath.Join(ledger, "sources-v2.json"), filepath.Join(ledger, "sources.json")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(filepath.Join(ledger, "sources-v2.json"), filepath.Join(ledger, "sources.json")))
 	for i := 0; i < 2; i++ {
 		s := scan().Stats
 		if s.Input != 3 || s.Output != 2 || s.CacheRead != 7 || s.TokenKnown != AllTokenFields || s.CacheHit == nil || *s.CacheHit != 0.7 || len(s.Models) != 1 || s.Models[0].Count != 2 {
@@ -78,9 +74,7 @@ func TestActivityLedgerSurvivesRewriteRemovalRestartAndExpiry(t *testing.T) {
 	require.NoError(t, e)
 	appended, _ := scan(cache, now)
 	require.That(t, appended.Stats.TodayTurns == 3, "append/reimport double counted")
-	if e = os.Remove(path); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.Remove(path))
 	kept, _ := scan(ActivityCache{}, now)
 	require.That(t, reflect.DeepEqual(kept, appended), "same day delete changed published history")
 	tomorrow, _ := scan(ActivityCache{}, now.AddDate(0, 0, 1))
@@ -155,9 +149,7 @@ func TestActivityLedgerConcurrentMergeAndCorruption(t *testing.T) {
 	w, _, e := (ActivityCache{}).RefreshDashboard(context.Background(), t.TempDir(), ledger, now, nil, nil)
 	require.Thatf(t, e == nil && w.Stats.TodayTurns == 2, "lost concurrent update: %v %+v", e, w.Stats)
 	shard := filepath.Join(ledger, strconv.Itoa(activityDay(now))+".json")
-	if e = os.WriteFile(shard, []byte(`{"events":`), 0600); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.WriteFile(shard, []byte(`{"events":`), 0600))
 	_, _, e = (ActivityCache{}).RefreshDashboard(context.Background(), roots[0], ledger, now, nil, func(ActivityWindow) error { t.Fatal("published corrupt ledger"); return nil })
 	require.That(t, e != nil, "corruption ignored")
 	if b, _ := os.ReadFile(shard); string(b) != `{"events":` {
@@ -288,9 +280,7 @@ func TestActivityLedgerToolCallsFollowTimezoneChange(t *testing.T) {
 		event.Calls = 0
 		shard.Events[key] = event
 	}
-	if err = saveLedgerJSON(path, shard); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, saveLedgerJSON(path, shard))
 	moved := now.In(time.FixedZone("after", 2*3600))
 	for i := 0; i < 2; i++ {
 		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, moved, nil, nil)

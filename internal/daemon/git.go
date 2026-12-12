@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -49,43 +51,35 @@ type gitFlight struct {
 	at             time.Time // completion of info; zero when not cached
 }
 
-// gitLinesKey keeps line-count flights apart from plain status flights; a
-// path never contains NUL.
-func gitLinesKey(cwd string) string { return cwd + "\x00lines" }
-
-// gitStatusFor serves fs.git: withLines adds worktree line counts.
-func (s *Server) gitStatusFor(cwd string, withLines bool, fn func(*view.GitStatus)) {
-	if !withLines {
-		s.gitStatus(cwd, fn)
-		return
+// Directory input to fs.git and to native session creation has the
+// same defaults and home expansion. Creation fingerprints it before stat.
+func (s *Server) expandCwd(cwd string) string {
+	cwd = cmp.Or(cwd, s.cfg.Cwd)
+	if cwd == "~" || strings.HasPrefix(cwd, "~/") {
+		return s.info.Home + cwd[1:]
 	}
-	s.gitRun(gitLinesKey(cwd), func(ctx context.Context) *view.GitStatus { return readGitStatusLines(ctx, cwd) }, true, fn)
+	return cwd
 }
 
 func (s *Server) gitDirectory(cwd string) (string, error) {
-	if cwd == "" {
-		cwd = s.cfg.Cwd
-	}
-	if cwd == "~" || strings.HasPrefix(cwd, "~/") {
-		cwd = s.info.Home + strings.TrimPrefix(cwd, "~")
-	}
+	cwd = s.expandCwd(cwd)
 	if !filepath.IsAbs(cwd) {
 		return "", problem(proto.CodeBadRequest, "expected absolute directory path")
 	}
 	return directory(filepath.Clean(cwd))
 }
 
-// gitStatus calls fn (from another goroutine) with the status of cwd: nil when
-// cwd is not in a work tree, Git is unavailable or the query failed.
-func (s *Server) gitStatus(cwd string, fn func(*view.GitStatus)) {
-	s.gitRun(cwd, func(ctx context.Context) *view.GitStatus { return readGitStatus(ctx, cwd) }, false, fn)
-}
-
-func (s *Server) gitRun(key string, read func(context.Context) *view.GitStatus, cache bool, fn func(*view.GitStatus)) {
+// gitStatusFor serves fs.git and session footers. Only the Dashboard
+// requests line counts, which share a short-lived cache.
+func (s *Server) gitStatusFor(cwd string, withLines bool, fn func(*view.GitStatus)) {
+	key := cwd
+	if withLines {
+		key += "\x00lines" // NUL cannot occur in a directory name
+	}
 	s.gitMu.Lock()
 	f := s.gitFlights[key]
 	if f != nil && f.running {
-		if cache {
+		if withLines {
 			f.waiters = append(f.waiters, fn)
 		} else {
 			f.again = append(f.again, fn)
@@ -117,14 +111,14 @@ func (s *Server) gitRun(key string, read func(context.Context) *view.GitStatus, 
 	go func() {
 		defer s.wg.Done()
 		for {
-			info := read(s.ctx)
+			info := readGitStatus(s.ctx, cwd, withLines)
 			s.gitMu.Lock()
 			waiters := f.waiters
 			f.waiters, f.again = f.again, nil
 			more := len(f.waiters) > 0
 			if !more {
 				f.running = false
-				if cache && s.ctx.Err() == nil {
+				if withLines && s.ctx.Err() == nil {
 					f.info, f.at = info, time.Now()
 					s.pruneGitCacheLocked()
 				} else if s.gitFlights[key] == f {
@@ -157,14 +151,9 @@ func (s *Server) pruneGitCacheLocked() {
 		cached = append(cached, k)
 	}
 	for len(cached) > gitLinesCacheMax {
-		oldest := 0
-		for i, k := range cached {
-			if s.gitFlights[k].at.Before(s.gitFlights[cached[oldest]].at) {
-				oldest = i
-			}
-		}
-		delete(s.gitFlights, cached[oldest])
-		cached = append(cached[:oldest], cached[oldest+1:]...)
+		oldest := slices.MinFunc(cached, func(a, b string) int { return s.gitFlights[a].at.Compare(s.gitFlights[b].at) })
+		delete(s.gitFlights, oldest)
+		cached = slices.DeleteFunc(cached, func(k string) bool { return k == oldest })
 	}
 }
 
@@ -176,40 +165,30 @@ func cloneGit(g *view.GitStatus) *view.GitStatus {
 	return &c
 }
 
-func readGitStatus(parent context.Context, cwd string) *view.GitStatus {
+// readGitStatus optionally adds pi-goui's worktree line counts to the status.
+func readGitStatus(parent context.Context, cwd string, withLines bool) *view.GitStatus {
 	ctx, cancel := context.WithTimeout(parent, gitQueryTimeout)
 	defer cancel()
-	info := readGitStatusContext(ctx, cwd)
-	if info != nil {
-		// The plain status (SessionMeta.Git, footer) carries no Dashboard fields.
-		info.Truncated, info.ChangedFiles = false, 0
-	}
-	return info
-}
-
-// readGitStatusLines adds pi-goui's worktree line counts to the status.
-func readGitStatusLines(parent context.Context, cwd string) *view.GitStatus {
-	ctx, cancel := context.WithTimeout(parent, gitQueryTimeout)
-	defer cancel()
-	info := readGitStatusContext(ctx, cwd)
-	if info != nil {
-		readGitLines(ctx, cwd, info)
-	}
-	return info
-}
-
-func readGitStatusContext(ctx context.Context, cwd string) *view.GitStatus {
 	data, truncated, err := gitQuery(ctx, cwd, "status", "--porcelain=v1", "--branch", "-z", "--untracked-files=normal")
 	if err != nil {
 		return nil
 	}
 	info := parseGitStatus(data, truncated)
-	if info != nil && info.Branch == "HEAD (detached)" {
+	if info == nil {
+		return nil
+	}
+	if info.Branch == "HEAD (detached)" {
 		if hash, cut, err := gitQuery(ctx, cwd, "rev-parse", "--short=8", "HEAD"); err == nil && !cut {
 			if short := strings.TrimSpace(string(hash)); isGitHash(short) {
 				info.Branch = short
 			}
 		}
+	}
+	if withLines {
+		readGitLines(ctx, cwd, info)
+	} else {
+		// SessionMeta.Git carries no Dashboard fields.
+		info.Truncated, info.ChangedFiles = false, 0
 	}
 	return info
 }
@@ -328,15 +307,9 @@ func gitQuery(ctx context.Context, cwd string, args ...string) ([]byte, bool, er
 }
 
 func isGitHash(s string) bool {
-	if len(s) < 4 || len(s) > 64 {
-		return false
-	}
-	for _, c := range s {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return false
-		}
-	}
-	return true
+	return len(s) >= 4 && len(s) <= 64 && !strings.ContainsFunc(s, func(c rune) bool {
+		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
+	})
 }
 
 func parseGitStatus(data []byte, truncated bool) *view.GitStatus {
@@ -346,11 +319,11 @@ func parseGitStatus(data []byte, truncated bool) *view.GitStatus {
 		return nil
 	}
 	records = records[:len(records)-1]
-	header := string(records[0])
-	if !strings.HasPrefix(header, "## ") {
+	branch, ok := strings.CutPrefix(string(records[0]), "## ")
+	if !ok {
 		return nil
 	}
-	branch := strings.TrimPrefix(header, "## ")
+
 	for _, prefix := range []string{"No commits yet on ", "Initial commit on "} {
 		branch = strings.TrimPrefix(branch, prefix)
 	}

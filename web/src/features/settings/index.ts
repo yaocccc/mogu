@@ -1,4 +1,4 @@
-import { registerCommand, registerSettingsSection } from '@/ext'
+import { registerBuiltin, registerSettingsSection } from '@/ext'
 import { language, t } from '@/lib/i18n'
 import { COLUMN_WIDTHS, isColumnWidth, openLayer, setColumnWidth, setLanguage, setTheme, toast, ui } from '@/stores/ui'
 import SettingsModal from './SettingsModal.vue'
@@ -20,56 +20,30 @@ function openSettings(section = ''): void {
  * /width [760|900|1200].
  */
 export function install(): void {
-  registerCommand({
-    name: 'setting',
-    args: '[section]',
-    description: () => t('Settings: language, theme, sidebar, dashboard, connection', '设置：语言、主题、侧栏、首页、连接'),
-    run: (ctx) => openSettings(ctx.args),
-  })
-  registerCommand({
-    name: 'theme',
-    args: '[system|<theme>|list]',
-    description: () => t('Change the color theme (/theme list names them all)', '切换配色主题（/theme list 列出全部）'),
-    run: (ctx) => {
-      if (!ctx.args) return openSettings('appearance')
-      if (/^(list|ls|列表)$/i.test(ctx.args.trim())) {
-        const names = ['system', ...THEMES.map((th) => th.id)].join(', ')
-        return void toast('info', t('Themes: ', '主题：') + names, { ms: 12000 })
-      }
-      const theme = parseTheme(ctx.args)
-      if (!theme) return void toast('warning', t('Unknown theme: ', '未知主题：') + ctx.args + t(' (see /theme list)', '（见 /theme list）'))
-      setTheme(theme)
-    },
-  })
-  registerCommand({
-    name: 'language',
-    args: '[en|zh]',
-    description: () => t('Switch the interface language', '切换界面语言'),
-    run: (ctx) => {
-      if (!ctx.args) return setLanguage(language.value === 'zh' ? 'en' : 'zh')
-      const l = parseLanguage(ctx.args)
-      if (!l) return void toast('warning', t('Unknown language: ', '未知语言：') + ctx.args)
-      setLanguage(l)
-    },
-  })
-  registerCommand({
-    name: 'width',
-    args: '[760|900|1200]',
-    description: () => t('Widest the conversation gets: 760, 900 or 1200 px (saved)', '对话区最大宽度：760、900 或 1200 px（会保存）'),
-    run: (ctx) => {
-      const n = ctx.args ? Number(ctx.args.replace(/px$/i, '')) : NaN
-      if (!ctx.args) {
-        // No argument: the next width, round.
-        const i = COLUMN_WIDTHS.indexOf(ui.columnWidth)
-        setColumnWidth(COLUMN_WIDTHS[(i + 1) % COLUMN_WIDTHS.length])
-      } else if (isColumnWidth(n)) {
-        setColumnWidth(n)
-      } else {
-        return void toast('warning', t('Usage: /width 760|900|1200', '用法：/width 760|900|1200'))
-      }
-      toast('info', t('Content width: ', '内容宽度：') + ui.columnWidth + 'px', { ms: 1800 })
-    },
-  })
+  registerBuiltin('setting', ['Settings: language, theme, sidebar, dashboard, connection', '设置：语言、主题、侧栏、首页、连接'],
+    ({ args }) => openSettings(args), { args: '[section]' })
+  registerBuiltin('theme', ['Change the color theme (/theme list names them all)', '切换配色主题（/theme list 列出全部）'], ({ args }) => {
+    if (!args) return openSettings('appearance')
+    if (/^(list|ls|列表)$/i.test(args.trim())) {
+      const names = ['system', ...THEMES.map(th => th.id)].join(', ')
+      return void toast('info', t('Themes: ', '主题：') + names, { ms: 12000 })
+    }
+    const theme = parseTheme(args)
+    if (!theme) return void toast('warning', t('Unknown theme: ', '未知主题：') + args + t(' (see /theme list)', '（见 /theme list）'))
+    setTheme(theme)
+  }, { args: '[system|<theme>|list]' })
+  registerBuiltin('language', ['Switch the interface language', '切换界面语言'], ({ args }) => {
+    const lang = args ? parseLanguage(args) : language.value === 'zh' ? 'en' : 'zh'
+    if (lang) setLanguage(lang)
+    else toast('warning', t('Unknown language: ', '未知语言：') + args)
+  }, { args: '[en|zh]' })
+  registerBuiltin('width', ['Widest the conversation gets: 760, 900 or 1200 px (saved)', '对话区最大宽度：760、900 或 1200 px（会保存）'], ({ args }) => {
+    const next = (COLUMN_WIDTHS.indexOf(ui.columnWidth) + 1) % COLUMN_WIDTHS.length
+    const width = args ? Number(args.replace(/px$/i, '')) : COLUMN_WIDTHS[next]
+    if (!isColumnWidth(width)) return void toast('warning', t('Usage: /width 760|900|1200', '用法：/width 760|900|1200'))
+    setColumnWidth(width)
+    toast('info', t('Content width: ', '内容宽度：') + ui.columnWidth + 'px', { ms: 1800 })
+  }, { args: '[760|900|1200]' })
   registerSettingsSection({ id: 'appearance', title: () => t('Appearance', '外观'), component: AppearanceSection, order: 0 })
   registerSettingsSection({ id: 'connection', title: () => t('Connection', '连接'), component: ConnectionSection, order: 100 })
 }

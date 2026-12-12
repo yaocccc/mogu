@@ -23,7 +23,7 @@ func (d *Driver) ReadTitles(ctx context.Context, page []driver.TitleRequest) map
 	return out
 }
 func (d *Driver) fileTitle(req driver.TitleRequest, scan func(*os.File, string, string, os.FileInfo) (session.Summary, error)) (driver.Title, bool) {
-	rel, e := d.relative(req.Key)
+	_, rel, e := d.locator(req.Key)
 	if e != nil {
 		return driver.Title{}, false
 	}
@@ -33,7 +33,7 @@ func (d *Driver) fileTitle(req driver.TitleRequest, scan func(*os.File, string, 
 	}
 	defer f.Close()
 	h, e := header(bufio.NewReaderSize(f, 512))
-	if e != nil || !singleLink(st) || !d.matches(req.Key, rel, h.ID, st) || h.Cwd != req.CWD {
+	if e != nil || !SingleLink(st) || !d.matches(req.Key, rel, h.ID, st) || h.Cwd != req.CWD {
 		return driver.Title{}, false
 	}
 	req.Modified = st.ModTime().UnixNano()

@@ -20,6 +20,7 @@ let retry: Candidate | undefined
 const attempts = new Map<string, number>()
 const failures = reactive(new Set<string>())
 let timer: ReturnType<typeof setTimeout> | undefined
+let epoch = 0
 
 function keyFor(tab: Tab, index?: number): string {
   const snap = tab.snapshot
@@ -56,26 +57,29 @@ export function historyViewport(tab: Tab, indices: number[], top: boolean) {
 }
 function stopTimer() { clearTimeout(timer); timer = undefined }
 watch([activeTab, () => activeTab.value?.phase, () => activeTab.value?.session, () => connection.generation, () => connection.state], () => {
+  epoch++
   stopTimer()
   nearby = []; retry = undefined
   attempts.clear(); failures.clear()
 }, { flush: 'sync' })
 // Streamed revisions postpone reads until quiet. A stub without an id cannot
 // safely be identified across revisions (including an explicit retry).
-watch(() => activeTab.value?.snapshot, () => { stopTimer(); schedule() }, { flush: 'sync' })
+watch(() => activeTab.value?.snapshot, () => {
+  epoch++
+  stopTimer()
+  schedule()
+}, { flush: 'sync' })
 
-async function readWindow(tab: Tab, c: Candidate, read: (snap: Snapshot, current: () => boolean) => Promise<Snapshot | null>): Promise<boolean> {
+async function run(tab: Tab, c: Candidate): Promise<boolean> {
+  attempts.set(c.key, (attempts.get(c.key) ?? 0) + 1)
   if (!ready(tab) || historyRead.value || !tab.snapshot) return false
   const snap = tab.snapshot
   const op = { tab: tab.id, index: c.index }
   historyRead.value = op
-  let valid = true
-  const current = () => valid && historyRead.value === op
-  const stop = watch([activeTab, () => tab.snapshot, () => tab.phase, () => tab.session, () => connection.state, () => connection.generation], () => {
-    valid = false
-  }, { flush: 'sync' })
+  const started = epoch
+  const current = () => epoch === started && historyRead.value === op
   try {
-    const result = await read(snap, current)
+    const result = await readWindow(tab.session, snap, c.index, current)
     if (!result || !current()) return false
     // Layout may have changed completely. Wait for a fresh measurement.
     nearby = []; retry = undefined
@@ -86,7 +90,6 @@ async function readWindow(tab: Tab, c: Candidate, read: (snap: Snapshot, current
     if (current() && errorCode(err) !== Codes.Conflict) failures.add(c.key)
     return false
   } finally {
-    stop()
     historyRead.value = null
     if ((attempts.get(c.key) ?? 0) >= maxAttempts && keyFor(tab, c.index) === c.key) failures.add(c.key)
     schedule()
@@ -97,15 +100,23 @@ function invalidReply(): Error {
   return new Error(t('History changed or the reply was incomplete. Try again.', '历史已更新或响应不完整，请重试。'))
 }
 
-function run(tab: Tab, c: Candidate) {
-  attempts.set(c.key, (attempts.get(c.key) ?? 0) + 1)
-  return c.index !== undefined ? startItem(tab, c, c.index) : readWindow(tab, c, async (snap) => {
-    const before = snap.itemBase ?? 0
+async function readWindow(session: string, snap: Snapshot, index: number | undefined, current: () => boolean): Promise<Snapshot | null> {
+  const before = snap.itemBase ?? 0
+  if (index === undefined) {
     if (before <= 0) return null
-    const page = await call(Methods.SessionHistory, { session: tab.session, before, revision: snap.revision, maxBytes: olderPageBytes })
+    const page = await call(Methods.SessionHistory, { session, before, revision: snap.revision, maxBytes: olderPageBytes })
     if (page.revision !== snap.revision || !Number.isSafeInteger(page.itemBase) || page.itemBase < 0 || !Array.isArray(page.items) || !page.items.length || page.itemBase + page.items.length !== before) throw invalidReply()
     return { ...snap, itemBase: page.itemBase, items: page.items.concat(snap.items) }
-  })
+  }
+  const local = index - before
+  const stub = snap.items[local]
+  const size = stub?.deferredBytes
+  if (!size || size < 0 || !Number.isSafeInteger(size)) return null
+  const item = await readItem(session, snap.revision, index, stub, current, size)
+  if (!item) return null
+  const items = snap.items.slice()
+  items[local] = item
+  return { ...snap, items }
 }
 
 function manual(tab: Tab, index?: number): Promise<boolean> {
@@ -118,20 +129,6 @@ function manual(tab: Tab, index?: number): Promise<boolean> {
 }
 export function loadOlder(tab: Tab) { return manual(tab) }
 export function loadDeferred(tab: Tab, index: number) { return manual(tab, index) }
-
-function startItem(tab: Tab, c: Candidate, index: number): Promise<boolean> {
-  return readWindow(tab, c, async (snap, current) => {
-    const local = index - (snap.itemBase ?? 0)
-    const stub = snap.items[local]
-    const size = stub?.deferredBytes
-    if (!size || size < 0 || !Number.isSafeInteger(size)) return null
-    const item = await readItem(tab.session, snap.revision, index, stub, current, size)
-    if (!item) return null
-    const items = snap.items.slice()
-    items[local] = item
-    return { ...snap, items }
-  })
-}
 
 // Deferred items advertise their size. For explicit tool reads the daemon
 // instead signals the end on the last chunk, without sizing the original first.

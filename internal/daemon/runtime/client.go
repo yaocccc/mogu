@@ -5,6 +5,7 @@ package runtime
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -138,13 +139,7 @@ func startSession(cfg Config, started func(*SessionLease, int) error) (*Client, 
 func startDirect(cfg Config) (*Client, error) { return startLeased(cfg, nil) }
 
 func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
-	bin := cfg.Bin
-	if bin == "" {
-		bin = os.Getenv("PI_BIN")
-	}
-	if bin == "" {
-		bin = "pi"
-	}
+	bin := cmp.Or(cfg.Bin, os.Getenv("PI_BIN"), "pi")
 	resolved, err := exec.LookPath(bin)
 	if err != nil {
 		return nil, fmt.Errorf("pi executable %q: %w", bin, err)
@@ -162,46 +157,37 @@ func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
 	cmd.Dir = cfg.Cwd
 	cmd.Env = childEnvironment(cfg.AgentDir)
 	configureProcess(cmd)
-	inR, inW, err := os.Pipe()
-	if err != nil {
-		return nil, err
+	// Wait may complete before stdout has drained, so keep explicit parent
+	// descriptors independent of cmd.Wait. All pipes must close on startup failure.
+	type pipePair struct{ r, w *os.File }
+	var in, out, diagnostics pipePair
+	started := false
+	for _, pipe := range []*pipePair{&in, &out, &diagnostics} {
+		pipe.r, pipe.w, err = os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !started {
+				pipe.r.Close()
+				pipe.w.Close()
+			}
+		}()
 	}
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		inR.Close()
-		inW.Close()
-		return nil, err
-	}
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		inR.Close()
-		inW.Close()
-		outR.Close()
-		outW.Close()
-		return nil, err
-	}
-	cmd.Stdin = inR
-	cmd.Stdout = outW
-	cmd.Stderr = errW
-	c := &Client{cmd: cmd, lease: lease, sessionFile: cfg.SessionFile, stdin: inW, stdout: outR, stderr: errR, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in.r, out.w, diagnostics.w
 	if lease != nil {
 		if err = lease.attach(cmd); err != nil {
-			for _, f := range []*os.File{inR, inW, outR, outW, errR, errW} {
-				f.Close()
-			}
 			return nil, err
 		}
 	}
-
 	if err = cmd.Start(); err != nil {
-		for _, f := range []*os.File{inR, inW, outR, outW, errR, errW} {
-			f.Close()
-		}
 		return nil, err
 	}
-	inR.Close()
-	outW.Close()
-	errW.Close()
+	started = true
+	in.r.Close()
+	out.w.Close()
+	diagnostics.w.Close()
+	c := &Client{cmd: cmd, lease: lease, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
 	c.birth = processBirth(cmd.Process.Pid) // Sampled before Wait can reap it.
 	go c.readLoop()
 	go c.writeLoop()
@@ -214,12 +200,7 @@ func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
 		}
 		c.mu.Lock()
 		c.waitErr = err
-		if err == nil {
-			err = io.EOF
-		}
-		if c.exitErr == nil {
-			c.exitErr = err
-		}
+		c.exitErr = cmp.Or(c.exitErr, err, io.EOF)
 		c.mu.Unlock()
 		close(c.done)
 		c.stdin.Close()
@@ -328,11 +309,23 @@ func (c *Client) CallWritten(ctx context.Context, command map[string]any, writte
 // CallWrittenID exposes the native request correlation ID along with the
 // validated response. The ID on its own is never a delivery receipt.
 func (c *Client) CallWrittenID(ctx context.Context, command map[string]any, written chan<- struct{}) (json.RawMessage, string, error) {
+	return c.CallNotified(ctx, command, func() {
+		if written != nil {
+			close(written)
+		}
+	})
+}
+
+// CallNotified invokes notify synchronously once after the write attempt,
+// before awaiting the correlated response. This lets a binding release
+// admission without retaining a goroutine for the entire native turn.
+func (c *Client) CallNotified(ctx context.Context, command map[string]any, notify func()) (json.RawMessage, string, error) {
 	id := fmt.Sprintf("mogu-%d", c.next.Add(1))
-	data, err := c.callWritten(ctx, id, command, written)
+	data, err := c.callWritten(ctx, id, command, notify)
 	return data, id, err
 }
-func (c *Client) callWritten(ctx context.Context, id string, command map[string]any, written chan<- struct{}) (json.RawMessage, error) {
+
+func (c *Client) callWritten(ctx context.Context, id string, command map[string]any, notify func()) (json.RawMessage, error) {
 	request := make(map[string]any, len(command)+1)
 	maps.Copy(request, command)
 	request["id"] = id
@@ -343,47 +336,54 @@ func (c *Client) callWritten(ctx context.Context, id string, command map[string]
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
 	err := c.Send(ctx, request)
-	if written != nil {
-		close(written)
+	if notify != nil {
+		notify()
 	}
 	if err != nil {
-		if ctx.Err() == nil {
-			select {
-			case <-c.done:
-				select {
-				case <-c.readDone:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-c.stop:
-					return nil, err
-				}
-				select {
-				case r := <-ch:
-					return r.data, r.err
-				default:
-				}
-			default:
-			}
+		if ctx.Err() != nil {
+			return nil, err
 		}
-		return nil, err
+		select {
+		case <-c.done:
+		default:
+			return nil, err
+		}
+		select {
+		case <-c.readDone:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.stop:
+			return nil, err
+		}
+	}
+	return c.awaitReply(ctx, ch, err)
+}
+
+// A final response can already be queued when the command fails or the
+// child exits. Only a correlated response supersedes that failure.
+func (c *Client) awaitReply(ctx context.Context, ch <-chan reply, err error) (json.RawMessage, error) {
+	if err == nil {
+		select {
+		case r := <-ch:
+			return r.data, r.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.stop:
+			return nil, c.failure()
+		case <-c.readDone:
+		}
 	}
 	select {
 	case r := <-ch:
 		return r.data, r.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.stop:
-		return nil, c.failure()
-	case <-c.readDone:
-		// A final response can already have been read when the child exits.
-		select {
-		case r := <-ch:
-			return r.data, r.err
-		default:
-			return nil, c.failure()
+	default:
+		if err == nil {
+			err = c.failure()
 		}
+		return nil, err
 	}
 }
+
 func (c *Client) Send(ctx context.Context, command map[string]any) error {
 	if c.lease != nil {
 		switch command["type"] {
@@ -525,9 +525,7 @@ func (c *Client) readLoop() {
 			Type, ID string
 		}
 		if err := json.Unmarshal(raw, &envelope); err != nil {
-			if !c.emit(Event{Err: fmt.Errorf("invalid pi JSONL: %w", err)}) {
-				return
-			}
+			c.emit(Event{Err: fmt.Errorf("invalid pi JSONL: %w", err)})
 			continue
 		}
 		if envelope.Type == "extension_ui_request" && c.extensionReply(raw) {
@@ -546,9 +544,7 @@ func (c *Client) readLoop() {
 			}
 			continue
 		}
-		if !c.emit(Event{Data: append(json.RawMessage(nil), raw...)}) {
-			return
-		}
+		c.emit(Event{Data: bytes.Clone(raw)})
 	}
 	if err := scanner.Err(); err != nil && !c.closing.Load() {
 		c.setFailure(fmt.Errorf("read pi stdout: %w", err))
@@ -564,26 +560,36 @@ func (c *Client) readLoop() {
 	}
 }
 
+// The reader yields to an explicit Close via stop. The closer passes nil
+// and owns the final exit verdict. A forced kill never certifies a clean flush.
+func (c *Client) waitProcess(stop <-chan struct{}) bool {
+	_ = c.stdin.Close()
+	select {
+	case <-c.done:
+		return true
+	case <-stop:
+		return false
+	case <-time.After(2 * time.Second):
+		if stop != nil {
+			c.setFailure(errors.New("pi stdout closed before process exit"))
+		}
+		c.forcedShutdown.Store(true)
+		c.kill()
+	}
+	select {
+	case <-c.done:
+		return true
+	case <-stop:
+	case <-time.After(time.Second):
+	}
+	return false
+}
+
 // EOF makes the RPC transport unusable, but can precede both Wait and the last
 // stderr read. Finish the owned process before publishing its terminal reason,
 // without dropping already accepted events or waiting forever on a broken child.
 func (c *Client) finishProcessRead() {
-	c.stdin.Close()
-	select {
-	case <-c.done:
-	case <-c.stop:
-		return
-	case <-time.After(2 * time.Second):
-		c.setFailure(errors.New("pi stdout closed before process exit"))
-		c.forcedShutdown.Store(true)
-		c.kill()
-		select {
-		case <-c.done:
-		case <-c.stop:
-			return
-		case <-time.After(time.Second):
-		}
-	}
+	c.waitProcess(c.stop)
 	select {
 	case <-c.stderrDone:
 	case <-c.stop:
@@ -595,15 +601,13 @@ func (c *Client) finishProcessRead() {
 	}
 }
 
-func (c *Client) emit(e Event) bool {
+func (c *Client) emit(e Event) {
 	select {
 	case c.incoming <- e:
-		return true
 	case <-c.stop:
 		// Close stops presentation, not the backend's final stdout writes.
 		// Keep draining until Wait completes; closing the pipe at this point
 		// could turn a clean dispose/flush into SIGPIPE and an unclean lease.
-		return true
 	}
 }
 
@@ -727,64 +731,53 @@ func (c *Client) beginClose() {
 	c.closeOnce.Do(func() {
 		c.closing.Store(true)
 		close(c.stop)
-		go func() {
-			defer close(c.closeDone)
-			var children map[int]string
-			var cleanupErr error
-			exitedEarly := false
-			select {
-			case <-c.done:
-				exitedEarly = true // Reaped: nothing is enumerable under its old PID.
-			default:
-				if children, cleanupErr = captureDescendants(c.PID(), c.birth); errors.Is(cleanupErr, errLauncherExited) {
-					exitedEarly, cleanupErr = true, nil
-				}
-			}
-			_ = c.stdin.Close()
-			exited := false
-			select {
-			case <-c.done:
-				exited = true
-			case <-time.After(2 * time.Second):
-				c.forcedShutdown.Store(true)
-				c.kill()
-				select {
-				case <-c.done:
-					exited = true
-				case <-time.After(time.Second):
-				}
-			}
-			c.kill()
-			cleanupErr = errors.Join(cleanupErr, finishDescendants(children))
-			_ = c.stdout.Close()
-			if c.stderr != nil {
-				_ = c.stderr.Close()
-			}
-			<-c.writeDone
-			if !exited {
-				cleanupErr = errors.Join(cleanupErr, errors.New("Pi did not exit after shutdown"))
-			}
-			if c.lease != nil {
-				c.mu.Lock()
-				waitErr := c.waitErr
-				c.mu.Unlock()
-				if waitErr != nil {
-					cleanupErr = errors.Join(cleanupErr, waitErr)
-				}
-				if c.forcedShutdown.Load() {
-					cleanupErr = errors.Join(cleanupErr, errors.New("Pi cleanup was forced; session writes may be incomplete"))
-				}
-				if c.exitedBeforeClose.Load() || exitedEarly {
-					cleanupErr = errors.Join(cleanupErr, errors.New("Pi launcher exited before controlled shutdown; detached writers cannot be excluded"))
-				}
-				reason := ""
-				if cleanupErr != nil {
-					reason = cleanupErr.Error()
-				}
-				c.cleanupErr = cleanupErr
-				cleanupErr = errors.Join(cleanupErr, c.lease.finish(cleanupErr == nil, reason))
-			}
-			c.closeErr = cleanupErr
-		}()
+		go c.shutdown()
 	})
+}
+
+func (c *Client) shutdown() {
+	defer close(c.closeDone)
+	var children map[int]string
+	var cleanupErr error
+	exitedEarly := false
+	select {
+	case <-c.done:
+		exitedEarly = true // Reaped: nothing is enumerable under its old PID.
+	default:
+		if children, cleanupErr = captureDescendants(c.PID(), c.birth); errors.Is(cleanupErr, errLauncherExited) {
+			exitedEarly, cleanupErr = true, nil
+		}
+	}
+	exited := c.waitProcess(nil)
+	c.kill()
+	cleanupErr = errors.Join(cleanupErr, finishDescendants(children))
+	_ = c.stdout.Close()
+	if c.stderr != nil {
+		_ = c.stderr.Close()
+	}
+	<-c.writeDone
+	if !exited {
+		cleanupErr = errors.Join(cleanupErr, errors.New("Pi did not exit after shutdown"))
+	}
+	if c.lease != nil {
+		c.mu.Lock()
+		waitErr := c.waitErr
+		c.mu.Unlock()
+		if waitErr != nil {
+			cleanupErr = errors.Join(cleanupErr, waitErr)
+		}
+		if c.forcedShutdown.Load() {
+			cleanupErr = errors.Join(cleanupErr, errors.New("Pi cleanup was forced; session writes may be incomplete"))
+		}
+		if c.exitedBeforeClose.Load() || exitedEarly {
+			cleanupErr = errors.Join(cleanupErr, errors.New("Pi launcher exited before controlled shutdown; detached writers cannot be excluded"))
+		}
+		reason := ""
+		if cleanupErr != nil {
+			reason = cleanupErr.Error()
+		}
+		c.cleanupErr = cleanupErr
+		cleanupErr = errors.Join(cleanupErr, c.lease.finish(cleanupErr == nil, reason))
+	}
+	c.closeErr = cleanupErr
 }

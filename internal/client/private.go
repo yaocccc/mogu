@@ -3,9 +3,6 @@ package client
 import (
 	"errors"
 	"net"
-	"net/url"
-	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -21,30 +18,6 @@ import (
 type peerRule struct {
 	loopback bool
 	exact    string // "a.b.c.d:port"
-}
-
-// privateIPv4 reports a canonical dotted IPv4 literal in 10/8, 172.16/12 or
-// 192.168/16.
-func privateIPv4(h string) bool {
-	ip := net.ParseIP(h)
-	return ip != nil && ip.To4() != nil && ip.To4().String() == h && ip.IsPrivate()
-}
-
-// privateTarget returns "a.b.c.d:port" for a ws:// URL whose host is a
-// private IPv4 literal (port 80 when omitted), else "".
-func privateTarget(u *url.URL) string {
-	if !strings.EqualFold(u.Scheme, "ws") || !privateIPv4(u.Hostname()) {
-		return ""
-	}
-	port := u.Port()
-	if port == "" {
-		port = "80"
-	}
-	n, err := strconv.Atoi(port)
-	if err != nil || n < 1 || n > 65535 {
-		return ""
-	}
-	return u.Hostname() + ":" + strconv.Itoa(n)
 }
 
 // AddressAllowed reports whether a daemon address may carry a PIN or a

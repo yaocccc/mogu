@@ -74,9 +74,7 @@ func TestReconcileCodexRestart(t *testing.T) {
 			b, err := os.ReadFile(path)
 			require.NoError(t, err)
 			var row map[string]any
-			if err = json.Unmarshal(b, &row); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(b, &row))
 			if mode == "missing" {
 				row["turns"] = row["turns"].([]any)[:1] // another completed turn is not evidence
 				writeJSON(t, path, row)

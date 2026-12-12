@@ -61,11 +61,11 @@ type inspectorKey struct {
 func (t *tab) toolIndex(id string) (int, bool) {
 	items := t.snapshot.Items
 	if i, ok := t.inspectIDs[id]; ok && i < len(items) && summaryID(items[i].ID, t.snapshot.ItemBase+i) == id {
-		return i, items[i].Role == "tool" || items[i].Role == "toolResult"
+		return i, render.IsTool(items[i].Role)
 	}
 	t.inspectIDs = make(map[string]int)
 	for i := range items {
-		if items[i].Role == "tool" || items[i].Role == "toolResult" {
+		if render.IsTool(items[i].Role) {
 			t.inspectIDs[summaryID(items[i].ID, t.snapshot.ItemBase+i)] = i
 		}
 	}
@@ -106,7 +106,7 @@ func (m *Model) inspectorItem(p *toolInspector) (view.Item, string, bool) {
 		}
 		it = items[i]
 	}
-	if it.Role != "tool" && it.Role != "toolResult" {
+	if !render.IsTool(it.Role) {
 		return view.Item{}, "", false
 	}
 	if p.task == "" || it.ToolSummary {
@@ -338,16 +338,8 @@ func (m *Model) inspectorView() []string {
 
 // inspectorButtonColor brightens a button while the pointer is on it.
 func (m *Model) inspectorButtonColor(r hitRect) string {
-	if m.side.pointerKnown && r.contains(m.side.pointerX, m.side.pointerY) {
-		return m.opts.Theme.Text
-	}
-	return m.opts.Theme.Muted
-}
-
-// nearInspectorButton reveals the button within two cells and one row of
-// it; the click target stays the padded label itself.
-func nearInspectorButton(r hitRect, x, y int) bool {
-	return x >= r.x-2 && x < r.x+r.w+2 && y >= r.y-1 && y <= r.y+1
+	hover := m.side.pointerKnown && r.contains(m.side.pointerX, m.side.pointerY)
+	return render.Variant(hover, m.opts.Theme.Text, m.opts.Theme.Muted)
 }
 
 // inspectorCloseRect is the close button in screen coordinates.
@@ -405,7 +397,7 @@ func (m *Model) paneSurface() inspectSurface {
 		doc: &w.doc, top: max(0, m.inspector.offset-w.head), height: m.inspectorBodyHeight(),
 		tool: func(id string) (bool, bool) {
 			it, ok := w.item(id)
-			return ok && (it.Role == "tool" || it.Role == "toolResult"), toolviews.InspectableCollection(it)
+			return ok && render.IsTool(it.Role), toolviews.InspectableCollection(it)
 		},
 		frame: &w.frame, bottom: &w.bottom, width: w.docWidth, theme: w.docTheme,
 	}
@@ -456,12 +448,8 @@ func (m *Model) paneTarget(x, y int) (b render.Block, open, fold bool) {
 	if b, ok := taskRowBlock(w.doc.Blocks, row); ok {
 		return b, true, false
 	}
-	for i := len(w.doc.Blocks) - 1; i >= 0; i-- {
-		if b := w.doc.Blocks[i]; b.Foldable && row >= b.Start && row < b.End {
-			return b, false, true
-		}
-	}
-	return render.Block{}, false, false
+	b, fold = foldBlockAt(w.doc.Blocks, row)
+	return b, false, fold
 }
 
 // inspectorClick handles a click inside the pane; it reports whether the
@@ -502,7 +490,6 @@ func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
 		m.inspector.worker.toggleInput(key)
 		return nil
 	}
-	_, row, _ := m.paneDocCell(x, y)
 	b, open, fold := m.paneTarget(x, y)
 	if open {
 		m.openNested(b)
@@ -512,7 +499,9 @@ func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
 		return m.clickTarget(raw, m.current().cwd)
 	}
 	if fold {
-		m.inspector.worker.toggleFold(row)
+		// Fold the block at this document row (pi-goui ToggleFold).
+		w := m.inspector.worker
+		w.folds[b.ID], w.dirty = !b.Expanded, true
 	}
 	return nil
 }
@@ -616,41 +605,34 @@ func (s inspectSurface) at(col, row, buttonW int) (render.Block, hitRect, bool) 
 	if minimal || gutter {
 		top = b.Start
 	}
-	if !b.Expanded || (b.Role != "tool" && b.Role != "toolResult") || buttonRow <= top || row < top ||
+	if !b.Expanded || !render.IsTool(b.Role) || buttonRow <= top || row < top ||
 		row < buttonRow-1 || row > buttonRow+1 || buttonRow < s.top || buttonRow >= s.top+s.height {
 		return render.Block{}, hitRect{}, false
 	}
 	exists, collection := s.tool(b.ID)
-	if !exists || (action.InspectorTask == "" && collection) {
+	if !exists || action.InspectorTask == "" && collection || top < 0 || max(row, buttonRow) >= min(b.End, s.doc.LineCount()) {
 		return render.Block{}, hitRect{}, false
 	}
-	if top < 0 || max(row, buttonRow) >= min(b.End, s.doc.LineCount()) {
-		return render.Block{}, hitRect{}, false
-	}
-	if gutter {
-		// Rows inside the framed assistant message are padded to the frame
-		// width ("│ … │"); end the button one cell inside its inner edge.
-		left, right = 0, ansi.StringWidth(s.doc.Line(buttonRow))-2
-	}
-	if minimal || gutter {
-		// No frame to parse: the button sits at the right edge of the
-		// message area, on the result's first row.
+	switch {
+	case gutter:
+		// Padded inside the framed assistant message ("│ … │").
+		left, right = 0, ansi.StringWidth(s.doc.Line(buttonRow))-3
+	case minimal:
 		right--
-		rect := hitRect{x: right - buttonW, y: buttonRow, w: buttonW}
-		if right-left < 10 || col < left || col > right || right-left-1 < buttonW || !nearInspectorButton(rect, col, row) {
+	default:
+		line := ansi.Strip(s.doc.Line(top))
+		lb, rb := strings.IndexAny(line, "╭┌"), strings.LastIndexAny(line, "╮┐")
+		if lb < 0 || rb < lb {
 			return render.Block{}, hitRect{}, false
 		}
-		return action, rect, true
+		left, right = ansi.StringWidth(line[:lb]), ansi.StringWidth(line[:rb])
 	}
-	line := ansi.Strip(s.doc.Line(top))
-	lb, rb := strings.IndexAny(line, "╭┌"), strings.LastIndexAny(line, "╮┐")
-	if lb < 0 || rb < lb {
-		return render.Block{}, hitRect{}, false
-	}
-	left, right = ansi.StringWidth(line[:lb]), ansi.StringWidth(line[:rb])
 	rect := hitRect{x: right - buttonW, y: buttonRow, w: buttonW}
-	if right-left < 10 || col < left || col > right || right-left-1 < buttonW || !nearInspectorButton(rect, col, row) {
+	if right-left < max(10, buttonW+1) || col < left || col > right || !nearButton(rect.x, rect.y, rect.w, col, row) {
 		return render.Block{}, hitRect{}, false
+	}
+	if minimal || gutter {
+		return action, rect, true
 	}
 	// Cache the enclosing result frame: moving across the tasks of a large
 	// Worker card must not parse the card's borders again and again.
@@ -691,14 +673,8 @@ func taskRowBlock(blocks []render.Block, row int) (render.Block, bool) {
 // cell (x, y) of the main transcript and the button in screen coordinates.
 func (m *Model) toolInspectBlock(x, y int) (render.Block, hitRect, bool) {
 	t, l := m.cur, m.lay
-	if t == nil || m.sel.dragging || !m.pointerInteractive() || m.height < 8 || m.lay.fullSide || m.inspectorFullscreen() || m.showDashboard(t) {
-		return render.Block{}, hitRect{}, false
-	}
-	mx := x - l.mainX
-	if mx < 0 || mx >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight {
-		return render.Block{}, hitRect{}, false
-	}
-	if l.toast.contains(mx, y) || m.footerPointer(t, mx, y) {
+	mx, row, ok := m.transcriptCell(x, y, true)
+	if !ok || m.sel.dragging || m.height < 8 {
 		return render.Block{}, hitRect{}, false
 	}
 	surface := inspectSurface{doc: &t.doc, top: t.offset, height: l.bodyHeight, frame: &t.inspectFrame, bottom: &t.inspectBottom,
@@ -707,7 +683,7 @@ func (m *Model) toolInspectBlock(x, y int) (render.Block, hitRect, bool) {
 			idx, ok := t.toolIndex(id)
 			return ok, ok && toolviews.InspectableCollection(t.snapshot.Items[idx])
 		}}
-	b, rect, ok := surface.at(mx, t.offset+y-l.bodyTop, ansi.StringWidth(m.toolInspectButton()))
+	b, rect, ok := surface.at(mx, row, ansi.StringWidth(m.toolInspectButton()))
 	if !ok {
 		return render.Block{}, hitRect{}, false
 	}
@@ -719,44 +695,38 @@ func (m *Model) toolInspectBlock(x, y int) (render.Block, hitRect, bool) {
 // taskRowAt is the Worker task row under screen cell (x, y) of the main
 // transcript.
 func (m *Model) taskRowAt(x, y int) (render.Block, bool) {
-	t, l := m.cur, m.lay
-	if t == nil || !m.pointerInteractive() || m.lay.fullSide || m.inspectorFullscreen() || m.showDashboard(t) {
+	_, row, ok := m.transcriptCell(x, y, true)
+	if !ok {
 		return render.Block{}, false
 	}
-	mx := x - l.mainX
-	if mx < 0 || mx >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || l.toast.contains(mx, y) || m.footerPointer(t, mx, y) {
-		return render.Block{}, false
-	}
-	return taskRowBlock(t.doc.Blocks, t.offset+y-l.bodyTop)
+	return taskRowBlock(m.cur.doc.Blocks, row)
 }
 
-// toolInspectClick opens the details when the press is on a button. Task
-// rows are text and open on a completed click (transcriptTap).
-func (m *Model) toolInspectClick(x, y int) (tea.Cmd, bool) {
-	b, rect, ok := m.toolInspectBlock(x, y)
-	if !ok || !rect.contains(x, y) {
-		return nil, false
-	}
-	return m.openInspector(m.cur, b), true
-}
-
-// overlayToolInspect draws the revealed button over the visible transcript
-// rows (main-pane coordinates, starting at the body's first row).
 func (m *Model) overlayToolInspect(rows []string) {
 	if !m.side.pointerKnown {
 		return
 	}
-	_, rect, ok := m.toolInspectBlock(m.side.pointerX, m.side.pointerY)
-	if !ok {
-		return
+	if _, rect, ok := m.toolInspectBlock(m.side.pointerX, m.side.pointerY); ok {
+		m.overlayButton(rows, rect, m.toolInspectButton(), false)
 	}
-	i := rect.y - m.lay.bodyTop
+}
+
+// Button coordinates are screen cells, while rows start at the main body's top.
+func (m *Model) overlayButton(rows []string, rect hitRect, text string, keepBackground bool) {
+	i, x := rect.y-m.lay.bodyTop, rect.x-m.lay.mainX
 	if i < 0 || i >= len(rows) {
 		return
 	}
-	x := rect.x - m.lay.mainX
 	row := rows[i]
-	rows[i] = backdrop(row, 0, x) + paint(m.toolInspectButton(), m.inspectorButtonColor(rect)) + backdrop(row, x+rect.w, max(x+rect.w, ansi.StringWidth(row)))
+	label := paint(text, m.inspectorButtonColor(rect))
+	if keepBackground {
+		// A fork button can cover painted padding in a bubble title row.
+		gap, cells := strings.Repeat(" ", rect.w), ansi.Cut(row, x, x+rect.w)
+		if ansi.Strip(cells) == gap && strings.Contains(cells, gap) {
+			label = strings.Replace(cells, gap, label, 1)
+		}
+	}
+	rows[i] = backdrop(row, 0, x) + label + backdrop(row, x+rect.w, max(x+rect.w, ansi.StringWidth(row)))
 }
 
 // inspectorBlocksKey reports whether k may operate the transcript editor
@@ -765,10 +735,6 @@ func (m *Model) inspectorBlocksKey(k tea.KeyPressMsg, match func(string) bool) b
 	if !m.inspectorFullscreen() {
 		return false
 	}
-	editing := k.Text != "" || match("app.clear") || match("app.editor.external") || match("app.clipboard.pasteImage") ||
-		match("app.message.followUp") || match("tui.input.submit") || match("tui.input.tab") || match("tui.input.newLine")
-	for _, a := range m.opts.Keys.Actions() {
-		editing = editing || (strings.HasPrefix(a, "tui.editor.") && match(a))
-	}
-	return editing
+	return k.Text != "" || match("app.clear") || match("app.editor.external") || match("app.clipboard.pasteImage") ||
+		match("app.message.followUp") || match("tui.input.submit") || match("tui.input.tab") || m.editorAction(match, true) != ""
 }

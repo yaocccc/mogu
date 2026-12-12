@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,7 +80,7 @@ func readProjects(path string) ([]proto.Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal([]byte(strings.TrimPrefix(string(data), "\ufeff")), &projects); err != nil {
+	if err = json.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &projects); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if projects == nil {
@@ -98,18 +100,24 @@ func writeProjects(path string, projects []proto.Project) error {
 
 const projectLockWait = 2 * time.Second
 
-func retryProjectLock(path string, try func() error, busy func(error) bool) error {
+// The lock inode must survive replacement of projects.json.
+func lockProjectFile(path string, try func(*os.File) error, busy func(error) bool) (func() error, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
 	deadline := time.Now().Add(projectLockWait)
 	for {
-		err := try()
+		err = try(f)
 		if err == nil {
-			return nil
+			return f.Close, nil
 		}
-		remaining := time.Until(deadline)
-		if !busy(err) || remaining <= 0 {
-			return fmt.Errorf("acquiring preferences lock %s: %w", path, err)
+		left := time.Until(deadline)
+		if !busy(err) || left <= 0 {
+			f.Close()
+			return nil, fmt.Errorf("acquiring preferences lock %s: %w", path, err)
 		}
-		time.Sleep(min(20*time.Millisecond, remaining))
+		time.Sleep(min(20*time.Millisecond, left))
 	}
 }
 
@@ -143,35 +151,22 @@ func (s *Server) editProjects(edit func([]proto.Project) ([]proto.Project, bool,
 	// Announce while still holding projectsMu: two edits in this daemon are
 	// then broadcast in the order they were written, never older-last.
 	projects = sortedProjects(projects)
-	s.mu.Lock()
-	s.broadcastLocked(event(proto.EventProjectsChanged, proto.ProjectsResult{Projects: projects}))
-	s.mu.Unlock()
+	s.broadcast(proto.EventProjectsChanged, proto.ProjectsResult{Projects: projects})
 	return projects, nil
 }
 
-// sortedProjects is the order every reply and projects.changed use: pinned
-// projects first, then most recently used first; equal LastUsed values keep
-// the file's order. It sorts a copy, so projects.json keeps its own order.
+// Sort only after the file has been written. Equal timestamps retain file order.
 func sortedProjects(projects []proto.Project) []proto.Project {
-	out := slices.Clone(projects)
-	if out == nil {
-		out = []proto.Project{}
-	}
-	slices.SortStableFunc(out, func(a, b proto.Project) int {
-		switch {
-		case a.Pinned != b.Pinned:
-			if a.Pinned {
-				return -1
-			}
-			return 1
-		case a.LastUsed > b.LastUsed:
-			return -1
-		case a.LastUsed < b.LastUsed:
-			return 1
+	slices.SortStableFunc(projects, func(a, b proto.Project) int {
+		if a.Pinned == b.Pinned {
+			return cmp.Compare(b.LastUsed, a.LastUsed)
 		}
-		return 0
+		if a.Pinned {
+			return -1
+		}
+		return 1
 	})
-	return out
+	return projects
 }
 
 // touchProject gives index the next LastUsed sequence, as pi-goui does.
@@ -217,107 +212,84 @@ func (s *Server) projectDir(value string) (string, error) {
 	return filepath.Clean(path), nil
 }
 
-func findProject(projects []proto.Project, ref proto.ProjectRef) (int, error) {
-	i := slices.IndexFunc(projects, func(p proto.Project) bool { return p.Name == ref.Name && p.Cwd == ref.Cwd })
-	if i < 0 {
-		return -1, problem(proto.CodeNotFound, "project not found; the list has changed")
+func (s *Server) listProjects() ([]proto.Project, error) {
+	s.projectsMu.Lock()
+	defer s.projectsMu.Unlock()
+	path, err := s.projectFile(false)
+	if err != nil || path == "" {
+		return []proto.Project{}, err
 	}
-	return i, nil
+	projects, err := readProjects(path)
+	return sortedProjects(projects), err
 }
 
-func (s *Server) projects(f proto.Frame) (any, error) {
-	var projects []proto.Project
+func (s *Server) projects(f proto.Frame) (proto.ProjectsResult, error) {
+	if f.Method == proto.MethodProjectsList {
+		projects, err := s.listProjects()
+		return proto.ProjectsResult{Projects: projects}, err
+	}
+	// Decode only the fields defined for this method. Extra fields (even
+	// of a different type) must not change how another method is parsed.
+	var ref proto.ProjectRef
+	var rename proto.ProjectRenameParams
+	var pin proto.ProjectPinParams
 	var err error
 	switch f.Method {
-	case proto.MethodProjectsList:
-		s.projectsMu.Lock()
-		path, e := s.projectFile(false)
-		if e != nil || path == "" {
-			s.projectsMu.Unlock()
-			return proto.ProjectsResult{Projects: []proto.Project{}}, e
-		}
-		projects, err = readProjects(path)
-		s.projectsMu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-		return proto.ProjectsResult{Projects: sortedProjects(projects)}, nil
-	case proto.MethodProjectsAdd:
-		var v proto.ProjectAddParams
-		if err = decode(f.Params, &v); err != nil {
-			return nil, err
-		}
-		name, e := projectName(v.Name)
-		if e != nil {
-			return nil, e
-		}
-		cwd, e := s.projectDir(v.Cwd)
-		if e != nil {
-			return nil, e
-		}
-		projects, err = s.editProjects(func(list []proto.Project) ([]proto.Project, bool, error) {
-			list = append(list, proto.Project{Name: name, Cwd: cwd})
-			return list, true, touchProject(list, len(list)-1)
-		})
-	case proto.MethodProjectsUse, proto.MethodProjectsDelete:
-		var v proto.ProjectRef
-		if err = decode(f.Params, &v); err != nil {
-			return nil, err
-		}
-		del := f.Method == proto.MethodProjectsDelete
-		projects, err = s.editProjects(func(list []proto.Project) ([]proto.Project, bool, error) {
-			i, err := findProject(list, v)
-			if err != nil {
-				return nil, false, err
-			}
-			if del {
-				return slices.Delete(list, i, i+1), true, nil
-			}
-			return list, true, touchProject(list, i)
-		})
 	case proto.MethodProjectsRename:
-		var v proto.ProjectRenameParams
-		if err = decode(f.Params, &v); err != nil {
-			return nil, err
+		err = decode(f.Params, &rename)
+		ref = rename.ProjectRef
+		if err == nil {
+			rename.NewName, err = projectName(rename.NewName)
 		}
-		name, e := projectName(v.NewName)
-		if e != nil {
-			return nil, e
-		}
-		projects, err = s.editProjects(func(list []proto.Project) ([]proto.Project, bool, error) {
-			i, err := findProject(list, v.ProjectRef)
-			if err != nil {
-				return nil, false, err
-			}
-			list[i].Name = name
-			return list, true, nil
-		})
 	case proto.MethodProjectsPin:
-		var v proto.ProjectPinParams
-		if err = decode(f.Params, &v); err != nil {
-			return nil, err
+		err = decode(f.Params, &pin)
+		ref = pin.ProjectRef
+	case proto.MethodProjectsAdd:
+		var add proto.ProjectAddParams
+		if err = decode(f.Params, &add); err == nil {
+			ref.Name, err = projectName(add.Name)
 		}
-		projects, err = s.editProjects(func(list []proto.Project) ([]proto.Project, bool, error) {
-			i, err := findProject(list, v.ProjectRef)
-			if err != nil {
-				return nil, false, err
-			}
-			if list[i].Pinned == v.Pinned {
+		if err == nil {
+			ref.Cwd, err = s.projectDir(add.Cwd)
+		}
+	default:
+		err = decode(f.Params, &ref)
+	}
+	if err != nil {
+		return proto.ProjectsResult{}, err
+	}
+
+	projects, err := s.editProjects(func(list []proto.Project) ([]proto.Project, bool, error) {
+		if f.Method == proto.MethodProjectsAdd {
+			list = append(list, proto.Project{Name: ref.Name, Cwd: ref.Cwd})
+			return list, true, touchProject(list, len(list)-1)
+		}
+		i := slices.IndexFunc(list, func(p proto.Project) bool { return p.Name == ref.Name && p.Cwd == ref.Cwd })
+		if i < 0 {
+			return nil, false, problem(proto.CodeNotFound, "project not found; the list has changed")
+		}
+		switch f.Method {
+		case proto.MethodProjectsUse:
+			return list, true, touchProject(list, i)
+		case proto.MethodProjectsDelete:
+			return slices.Delete(list, i, i+1), true, nil
+		case proto.MethodProjectsRename:
+			list[i].Name = rename.NewName
+		case proto.MethodProjectsPin:
+			p := list[i]
+			if p.Pinned == pin.Pinned {
 				return list, false, nil
 			}
 			// Move just the target across the pinned/unpinned boundary.
-			p := list[i]
-			p.Pinned = v.Pinned
+			p.Pinned = pin.Pinned
 			list = slices.Delete(list, i, i+1)
 			next := 0
 			for next < len(list) && list[next].Pinned {
 				next++
 			}
-			return slices.Insert(list, next, p), true, nil
-		})
-	}
-	if err != nil {
-		return nil, err
-	}
-	return proto.ProjectsResult{Projects: projects}, nil // sorted and announced by editProjects
+			list = slices.Insert(list, next, p)
+		}
+		return list, true, nil
+	})
+	return proto.ProjectsResult{Projects: projects}, err
 }

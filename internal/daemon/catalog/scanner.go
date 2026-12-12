@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -42,24 +43,24 @@ type rootedProbe struct {
 	expected string
 }
 
-func (p rootedProbe) ProbeMetadata(ctx context.Context, k driver.NativeKey) error {
-	id, e := p.root.DiscoveryFingerprint(ctx)
-	if e != nil {
-		return e
-	}
-	if id == "" || id != p.expected {
+func (p rootedProbe) check(ctx context.Context) error {
+	id, err := p.root.DiscoveryFingerprint(ctx)
+	if err == nil && (id == "" || id != p.expected) {
 		return driver.ErrHistory
+	}
+	return err
+}
+
+func (p rootedProbe) ProbeMetadata(ctx context.Context, k driver.NativeKey) error {
+	if err := p.check(ctx); err != nil {
+		return err
 	}
 	err := p.meta.ProbeMetadata(ctx, k)
 	// A successful probe can certify a replacement at an old locator.
 	// Guard positive as well as negative evidence against a remount.
 	if err == nil || errors.Is(err, driver.ErrNotFound) {
-		id, e = p.root.DiscoveryFingerprint(ctx)
-		if e != nil {
+		if e := p.check(ctx); e != nil {
 			return e
-		}
-		if id != p.expected {
-			return driver.ErrHistory
 		}
 	}
 	return err
@@ -208,9 +209,7 @@ func (s *Scanner) worker(ctx context.Context, n int, i driver.Instance) {
 			return
 		}
 		s.mu.Lock()
-		s.states[n].Scanning = true
-		s.states[n].Complete = false
-		s.states[n].State = "scanning"
+		s.states[n] = DiscoveryStatus{Instance: i.ID, State: "scanning", Scanning: true}
 		s.mu.Unlock()
 		changed := false
 		err := s.scan(ctx, i, walk, func() { changed = true; s.notify() })
@@ -231,11 +230,7 @@ func (s *Scanner) worker(ctx context.Context, n int, i driver.Instance) {
 		if err == nil {
 			backoff = 0
 		} else {
-			if backoff == 0 {
-				backoff = time.Second
-			} else {
-				backoff = min(2*backoff, 5*time.Minute)
-			}
+			backoff = min(max(2*backoff, time.Second), 5*time.Minute)
 			delay = backoff
 		}
 		timer := time.NewTimer(delay)
@@ -257,10 +252,7 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 	var rootID string
 	tokens := map[string]ScanToken{}
 	begin := func(ns string) error {
-		if j == nil {
-			return nil
-		}
-		if _, ok := tokens[ns]; ok {
+		if _, ok := tokens[ns]; j == nil || ok {
 			return nil
 		}
 		var t ScanToken
@@ -300,18 +292,16 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 				res = errors.Join(res, e)
 			}
 		}
-		if res == nil && complete {
-			if p, ok := i.Driver.(metadataProbe); ok {
-				if root != nil {
-					p = rootedProbe{p, root, rootID}
-				}
-				if st != nil {
-					for _, t := range tokens {
-						if e := st.checkAbsent(ctx, t, p, change); e != nil {
-							res = errors.Join(res, e)
-						}
-					}
-				}
+		p, ok := i.Driver.(metadataProbe)
+		if res != nil || !complete || !ok || st == nil {
+			return
+		}
+		if root != nil {
+			p = rootedProbe{p, root, rootID}
+		}
+		for _, t := range tokens {
+			if e := st.checkAbsent(ctx, t, p, change); e != nil {
+				res = errors.Join(res, e)
 			}
 		}
 	}()
@@ -353,10 +343,8 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		}
 		if j == nil {
 			l, ch, e = s.store.Observe(ctx, i.ID, m)
-		} else {
-			if e = begin(m.Key.Namespace); e == nil {
-				l, ch, e = j.ObserveScan(ctx, tokens[m.Key.Namespace], m)
-			}
+		} else if e = begin(m.Key.Namespace); e == nil {
+			l, ch, e = j.ObserveScan(ctx, tokens[m.Key.Namespace], m)
 		}
 		if e != nil {
 			return e
@@ -412,9 +400,7 @@ func discoverPages(ctx context.Context, d driver.Driver, visit func(driver.Metad
 		}
 		pageCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		p, e := d.Discover(pageCtx, cursor)
-		if e == nil {
-			e = pageCtx.Err()
-		}
+		e = cmp.Or(e, pageCtx.Err())
 		cancel()
 		if e != nil {
 			return e

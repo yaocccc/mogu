@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { t } from '@/lib/i18n'
 import { Icon, Markdown } from '@/ui'
-import { activitySteps, statusLabel, statusStyle, type WorkerTask } from './model'
+import { activitySteps, TONE, statusLabel, statusStyle, type WorkerTask } from './model'
 import { reasonText } from './poller'
 import { briefResult } from './brief'
 
@@ -25,7 +25,6 @@ const fields = computed(() => {
     { label: t('Phase', '阶段'), value: c.phase },
   ].filter((f) => f.value)
 })
-const TONE: Record<string, string> = { success: 'text-success', warning: 'text-warning', danger: 'text-danger', muted: 'text-dim' }
 </script>
 
 <template>

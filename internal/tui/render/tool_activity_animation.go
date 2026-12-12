@@ -38,11 +38,8 @@ func AnimateWorkingLine(row string, theme config.Theme, frame int) string {
 		return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[39m", c[0], c[1], c[2], plain)
 	}
 	var gradient strings.Builder
-	var state byte
 	column := 0
-	for rest := plain; len(rest) > 0; {
-		seq, cells, n, next := ansi.DecodeSequence(rest, state, nil)
-		rest, state = rest[n:], next
+	for seq, cells := range sequences(plain) {
 		var color [3]int
 		for c := range color {
 			color[c] = palette[0][c] + (palette[1][c]-palette[0][c])*column/max(1, width-1)
@@ -54,8 +51,7 @@ func AnimateWorkingLine(row string, theme config.Theme, frame int) string {
 }
 
 func animateForeground(row string, theme config.Theme, frame, start, end int, kind string) string {
-	phase := (frame % 15) * 20 / 15 // 80ms ticks: 1.2s cycle, including a short pause.
-	center := -2 + float64(end-start+3)*float64(phase)/16
+	sweep := highlightSweep(frame, end-start)
 	palette, _ := frames.Palette(theme.FramePreset, kind)
 	if palette[0] == palette[1] {
 		return row
@@ -67,11 +63,8 @@ func animateForeground(row string, theme config.Theme, frame, start, end int, ki
 	defaultRGB := [3]int{int(baseColor >> 16), int(baseColor >> 8 & 255), int(baseColor & 255)}
 	rgb, restore := defaultRGB, "\x1b[39m"
 	var out strings.Builder
-	var state byte
 	column := 0
-	for rest := row; len(rest) > 0; {
-		seq, width, n, next := ansi.DecodeSequence(rest, state, nil)
-		rest, state = rest[n:], next
+	for seq, width := range sequences(row) {
 		if width == 0 {
 			// Track foreground changes while leaving all original ANSI attributes intact.
 			if strings.HasPrefix(seq, "\x1b[") && strings.HasSuffix(seq, "m") {
@@ -98,10 +91,7 @@ func animateForeground(row string, theme config.Theme, frame, start, end int, ki
 					case (code == 48 || code == 58) && i+2 < len(params) && params[i+1] == "5":
 						i += 2
 					case code >= 30 && code <= 37 || code >= 90 && code <= 97:
-						index := code - 30
-						if code >= 90 {
-							index = code - 90 + 8
-						}
+						index := Variant(code >= 90, code-90+8, code-30)
 						r, g, b, _ := ansi.BasicColor(index).RGBA()
 						rgb = [3]int{int(r >> 8), int(g >> 8), int(b >> 8)}
 						restore = fmt.Sprintf("\x1b[%dm", code)
@@ -111,24 +101,50 @@ func animateForeground(row string, theme config.Theme, frame, start, end int, ki
 			out.WriteString(seq)
 			continue
 		}
-		if phase < 17 && column >= start && column < end {
-			distance := (float64(column-start) - center) / 2.0
-			blend := math.Exp(-0.5*distance*distance) * 0.9
-			if blend > 0.01 {
-				var highlight [3]int
-				for c := range highlight {
-					// Tint toward a pale assistant accent, but never darken the base color.
-					target := math.Max(float64(rgb[c]), float64(palette[1][c])*0.5+127.5)
-					highlight[c] = int(math.Round(float64(rgb[c]) + (target-float64(rgb[c]))*blend))
-				}
-				fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm%s%s", highlight[0], highlight[1], highlight[2], seq, restore)
-			} else {
-				out.WriteString(seq)
+		if blend := sweep(column - start); column >= start && column < end && blend > 0 {
+			var highlight [3]int
+			for c := range highlight {
+				// Tint toward a pale assistant accent, but never darken the base color.
+				target := math.Max(float64(rgb[c]), float64(palette[1][c])*0.5+127.5)
+				highlight[c] = int(math.Round(float64(rgb[c]) + (target-float64(rgb[c]))*blend))
 			}
+			fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm%s%s", highlight[0], highlight[1], highlight[2], seq, restore)
 		} else {
 			out.WriteString(seq)
 		}
 		column += width
+	}
+	return out.String()
+}
+
+// Match the working message's 15 shared 80ms ticks (1.2s including its pause).
+const todoSweepPeriod = 15
+
+func highlightSweep(frame, width int) func(int) float64 {
+	phase := (frame % todoSweepPeriod) * 20 / 15
+	center := -2 + float64(width+3)*float64(phase)/16
+	return func(column int) float64 {
+		if phase < 17 {
+			distance := (float64(column) - center) / 2.0
+			if blend := math.Exp(-0.5*distance*distance) * 0.9; blend > 0.01 {
+				return blend
+			}
+		}
+		return 0
+	}
+}
+
+// animateTodoText uses the working message's sweep with a lower neutral-gray
+// highlight. Only the number and task are passed to this sweep.
+func animateTodoText(content string, frame int) string {
+	plain := ansi.Strip(content)
+	sweep := highlightSweep(frame, ansi.StringWidth(plain))
+	var out strings.Builder
+	column := 0
+	for seq, cells := range sequences(plain) {
+		gray := 136 + int(math.Round((190-136)*sweep(column)))
+		fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm%s\x1b[39m", gray, gray, gray, seq)
+		column += cells
 	}
 	return out.String()
 }

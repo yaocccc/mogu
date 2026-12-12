@@ -4,15 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"sort"
-	"strings"
 
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 // generic follows the transcript card's parameter/result hierarchy, but never
 // folds fields, clips output, or guesses a schema for an unfamiliar tool.
-func (v *renderer) generic(item view.Item, args, details map[string]any) {
+func (v *renderer) generic(item view.Item, details map[string]any, empty bool) {
 	v.genericParameters(item.Arguments)
 	if item.Running {
 		v.line(v.tr("● Running", "● 运行中"), v.theme.Warning)
@@ -23,16 +21,14 @@ func (v *renderer) generic(item view.Item, args, details map[string]any) {
 		if value, ok := decodeJSON([]byte(item.Text)); ok {
 			v.genericShape(value)
 			v.heading(v.tr("Result", "结果"))
-			v.genericValue(value, "", "")
+			v.fields(value, "", true, "")
 			// Suppress only a complete object duplicate. Other details (including
 			// arrays and scalar values) remain owned by the shared fallback.
 			var resultJSON, detailsJSON bytes.Buffer
 			if object, ok := value.(map[string]any); ok && len(object) > 0 &&
 				json.Compact(&resultJSON, []byte(item.Text)) == nil && json.Compact(&detailsJSON, item.Details) == nil &&
 				bytes.Equal(resultJSON.Bytes(), detailsJSON.Bytes()) {
-				for key := range details {
-					delete(details, key)
-				}
+				clear(details)
 			}
 			return
 		}
@@ -41,25 +37,13 @@ func (v *renderer) generic(item view.Item, args, details map[string]any) {
 		v.output(item.Text)
 	} else if item.Running {
 		v.line(v.tr("Waiting for output…", "等待输出…"), v.theme.Muted)
-	} else if len(details) == 0 && genericEmptyDetails(item.Details) && len(item.Images) == 0 {
+	} else if len(details) == 0 && empty && len(item.Images) == 0 {
 		if item.HasResult {
 			v.line(v.tr("(empty result)", "（结果为空）"), v.theme.Muted)
 		} else {
 			v.line(v.tr("No result recorded", "没有记录结果"), v.theme.Muted)
 		}
 	}
-}
-
-func genericEmptyDetails(raw json.RawMessage) bool {
-	value, valid := decodeJSON(raw)
-	if !valid {
-		return false
-	}
-	if value == nil {
-		return true
-	}
-	object, ok := value.(map[string]any)
-	return ok && len(object) == 0
 }
 
 // Parameters use the same subdued hierarchy as the compact card. Unlike its
@@ -78,7 +62,7 @@ func (v *renderer) genericParameters(raw json.RawMessage) {
 		return
 	}
 	v.line(v.tr("Parameters", "参数"), v.theme.Muted)
-	v.genericValue(value, "", v.theme.Muted)
+	v.fields(value, "", true, v.theme.Muted)
 }
 
 func (v *renderer) genericShape(value any) {
@@ -87,69 +71,6 @@ func (v *renderer) genericShape(value any) {
 		v.line(fmt.Sprintf(v.tr("Object · %d fields", "对象 · %d 个字段"), len(x)), v.theme.Muted)
 	case []any:
 		v.line(fmt.Sprintf(v.tr("List · %d items", "列表 · %d 项"), len(x)), v.theme.Muted)
-	}
-}
-
-// Keep plugin keys and primitive JSON spellings intact. Nested records use the
-// transcript's accent labels and subdued indices instead of raw JSON braces.
-// Multiline strings are rendered separately, preserving source whitespace.
-func (v *renderer) genericValue(value any, indent, colorOverride string) {
-	indent = indent[:min(len(indent), max(0, v.width-8))]
-	line := func(text, color string) {
-		if colorOverride != "" {
-			color = colorOverride
-		}
-		v.line(text, color)
-	}
-	switch x := value.(type) {
-	case map[string]any:
-		if len(x) == 0 {
-			line(indent+"{}", v.theme.Muted)
-			return
-		}
-		keys := make([]string, 0, len(x))
-		for key := range x {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			child := x[key]
-			switch child.(type) {
-			case map[string]any, []any:
-				line(indent+key, v.theme.Accent)
-				v.genericValue(child, indent+"  ", colorOverride)
-			default:
-				text, color := v.genericScalar(child)
-				if strings.Contains(text, "\n") {
-					line(indent+key, v.theme.Muted)
-					line(text, color)
-				} else {
-					line(indent+key+": "+text, color)
-				}
-			}
-		}
-	case []any:
-		if len(x) == 0 {
-			line(indent+"[]", v.theme.Muted)
-		}
-		for i, child := range x {
-			switch child.(type) {
-			case map[string]any, []any:
-				line(fmt.Sprintf("%s#%d", indent, i+1), v.theme.Muted)
-				v.genericValue(child, indent+"  ", colorOverride)
-			default:
-				text, color := v.genericScalar(child)
-				if strings.Contains(text, "\n") {
-					line(fmt.Sprintf("%s#%d", indent, i+1), v.theme.Muted)
-					line(text, color)
-				} else {
-					line(indent+"• "+text, color)
-				}
-			}
-		}
-	default:
-		text, color := v.genericScalar(x)
-		line(text, color)
 	}
 }
 

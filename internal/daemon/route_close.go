@@ -1,11 +1,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -65,45 +66,31 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 	}
 	return func() (execution.StopTarget, error) {
 		result := execution.StopTarget{Operation: id, Turn: target}
-		var err error
-		done := make(chan struct{})
-		if !h.post(func() {
-			defer close(done)
-			if h.routes.writer != w || h.routes.epoch != epoch || h.logicalID != logical || h.routes.closing != nil || id == "" || !h.currentRouteOperation(id) {
-				err = logicalUnavailable("stale_operation")
-				return
+		valid, _ := askActor(context.Background(), h, func() bool {
+			r := &h.routes
+			if r.writer != w || r.epoch != epoch || h.logicalID != logical || r.closing != nil || id == "" || !h.currentRouteOperation(id) {
+				return false
 			}
-			if pending := h.routes.settle; pending != nil && pending.ids[id] {
-				err = logicalUnavailable("stale_operation")
-				return
-			}
-			for _, pending := range h.routes.settleNext {
+			for pending := r.settle; pending != nil; pending = pending.next {
 				if pending.ids[id] {
-					err = logicalUnavailable("stale_operation")
-					return
+					return false
 				}
 			}
-			if _, ended := h.routes.earlyEnd[target]; target != "" && ended {
-				err = logicalUnavailable("stale_operation")
-				return
+			if _, ended := r.earlyEnd[target]; target != "" && ended {
+				return false
 			}
-			for k, ops := range h.routes.turns {
-				for _, op := range ops {
-					if op.ID == id {
-						if target != "" && target != k {
-							err = logicalUnavailable("stale_operation")
-						} else {
-							result.Turn = k
-						}
-						return
-					}
+			if turn, found := h.operationTurn(id); found {
+				if target != "" && target != turn {
+					return false
 				}
+				result.Turn = turn
 			}
-		}) {
+			return true
+		})
+		if !valid {
 			return result, logicalUnavailable("stale_operation")
 		}
-		<-done
-		return result, err
+		return result, nil
 	}
 }
 
@@ -151,40 +138,72 @@ func (h *handle) forceClosePi(reply func(error)) {
 	})
 }
 
-// Register the generation before probing outside the actor. A native event
-// during the probe invalidates its observation even on the same generation.
-func (h *handle) confirmRouteClose(p *peer, f proto.Frame) {
+// Only a forced close can cancel queued submissions or interrupt a turn.
+// Even force must wait for a pending dispatch to reach its delivery boundary.
+func (h *handle) prepareRouteClose(ctx context.Context, force bool) error {
+	r := &h.routes
+	if !force {
+		switch {
+		case r.checkpoint != nil:
+			return logicalUnavailable("history_checkpoint_unverified")
+		case r.hasDebt():
+			return catalog.ErrUnresolved
+		case h.client != nil || r.writer != nil:
+			if err := h.s.index.CheckTail(ctx, h.logicalID); err != nil {
+				return err
+			}
+		}
+		if !r.hasWork() {
+			return nil
+		}
+	} else if r.sending == nil || r.sending.op.State == "send_attempting" {
+		for len(r.queue) > 0 {
+			if _, err := h.cancelRoute(r.queue[0].op.ID); err != nil {
+				return err
+			}
+		}
+		return h.interruptRouteOperations()
+	}
+	return problem(proto.CodeBusy, "pending route operation")
+}
+
+// Confirm off the actor, accepting the observation only for the original
+// writer with no intervening activity. A file edit must also pass its
+// catalog checks on both sides of the native idle query.
+func (h *handle) probeRouteIdle(parent context.Context, check func(context.Context) error, then func(bool)) {
 	w, epoch, activity := h.routes.writer, h.routes.epoch, h.routes.activity
+	h.goWithTimeout(parent, 5*time.Second, func(ctx context.Context) {
+		valid := func() bool { return check == nil || check(ctx) == nil }
+		idle := valid() && checkWriterIdle(ctx, w) == nil && valid()
+		h.post(func() { then(idle && h.routes.writer == w && h.routes.epoch == epoch && h.routes.activity == activity) })
+	})
+}
+
+func (h *handle) confirmRouteClose(p *peer, f proto.Frame) {
+	w := h.routes.writer
+	busy := func() { p.reply(f.ID, nil, problem(proto.CodeBusy, "writer busy")) }
 	if w == nil || !w.CanConfirmIdle() || h.busy() {
-		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer busy"))
+		busy()
 		return
 	}
 	h.routes.closing = w
 	h.publish()
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
-		defer cancel()
-		ok, e := w.ConfirmIdle(ctx)
-		h.post(func() {
-			if h.routes.closing != w || h.routes.writer != w || h.routes.epoch != epoch || h.routes.activity != activity || !ok || e != nil || h.busy() || h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0 {
-				if h.routes.closing == w {
-					h.routes.closing = nil
-					h.publish()
-				}
-				p.reply(f.ID, nil, problem(proto.CodeBusy, "writer busy"))
-				return
-			}
+	h.probeRouteIdle(p.ctx, nil, func(idle bool) {
+		if idle && h.routes.closing == w && !h.busy() && !h.routes.hasWork() {
 			h.releaseClosedRoute(func(err error) { p.reply(f.ID, nil, routeError(err)) })
-		})
+			return
+		}
+		if h.routes.closing == w {
+			h.routes.closing = nil
+			h.publish()
+		}
+		busy()
 	})
 }
 func (h *handle) releaseClosedRoute(reply func(error)) { h.releaseClosingRoute(false, reply) }
 func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
 	epoch := h.routes.epoch
-	w, instance := h.routes.writer, h.routes.writerInstance
-	if instance == "" {
-		instance = h.source
-	}
+	w, instance := h.routes.writer, cmp.Or(h.routes.writerInstance, h.source)
 	h.routes.closing = w
 	h.routes.releasing = w
 	if force {

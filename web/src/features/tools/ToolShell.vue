@@ -2,13 +2,13 @@
 import { computed } from 'vue'
 import type { ToolCardProps } from '@/ext'
 import { resolveToolCard } from '@/ext'
-import { openInspector, pushInspector } from '@/stores/ui'
+import { inspectTool } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { toolPreview, truncate } from '@/lib/format'
+import { toolPreview } from '@/lib/format'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import ToolFrame from '@/ui/ToolFrame.vue'
 import { useCardFold } from './state'
-import { toolStatus } from './util'
+import { toolStatus, statusTitle } from './util'
 import GenericToolDetail from './GenericToolDetail.vue'
 
 /**
@@ -46,32 +46,14 @@ const status = computed(() => toolStatus(props.item))
 const fold = useCardFold(props)
 const label = computed(() => props.item.toolSummary ? toolPreview(props.item) : props.summary)
 
-// From a read-only recording without a tab (a Worker task page) the details
-// open on top of it, so Back returns to the recording; from a session they
-// replace the pane's pages.
 function view() {
-  const spec = resolveToolCard(props.item)
-  const name = props.item.toolName || t('Tool', '工具')
-  const show = props.readonly && !props.tab ? pushInspector : openInspector
-  show({
-    key: 'tool:' + props.item.id,
-    title: label.value ? name + ' · ' + truncate(label.value, 60) : name,
-    component: spec?.detail ?? GenericToolDetail,
-    props: { item: props.item, tab: props.tab, session: props.session, readonly: props.readonly },
-  })
+  inspectTool(props, label.value, resolveToolCard(props.item)?.detail ?? GenericToolDetail)
 }
-
-const statusTitle = computed(() => ({
-  running: t('Running', '运行中'),
-  error: t('Failed', '失败'),
-  done: t('Done', '完成'),
-  interrupted: t('No result (interrupted)', '没有结果（已中断）'),
-})[status.value])
 </script>
 
 <template>
   <ToolFrame
-    :name="item.toolName" :fallback-name="t('tool', '工具')" :icon="icon" :status="status" :status-title="statusTitle"
+    :name="item.toolName" :fallback-name="t('tool', '工具')" :icon="icon" :status="status" :status-title="statusTitle(status)"
     :open="fold.open.value" :title="label || undefined" :meta="item.toolSummary ? undefined : meta"
     @toggle="fold.toggle" @view="view"
   >

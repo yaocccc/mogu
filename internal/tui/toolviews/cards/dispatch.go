@@ -1,5 +1,7 @@
 // Ported from pi-goui internal/extensions/toolrender/cards/dispatch.go.
-
+// Ported from pi-goui internal/extensions/toolrender/cards/host.go.
+//
+// Package cards owns third-party compact tool layouts, never execution state.
 package cards
 
 import (
@@ -8,6 +10,17 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+type Renderer struct{ extensionapi.CardHost }
+
+func New(host extensionapi.CardHost) *Renderer { return &Renderer{host} }
+
+type Options = extensionapi.CardOptions
+type Block = extensionapi.Block
+
+// tr selects Mogu-owned card copy for the theme's language. Tool data shown
+// in a card (titles, answers, summaries, output) is never translated.
+func tr(theme config.Theme, en, zh string) string { return theme.Language.Text(en, zh) }
 
 // Policy owns extension-specific presentation decisions. Unknown tools retain
 // the host's generic fallback; native tools and codemode are not claimed here.

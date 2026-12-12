@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -48,7 +47,7 @@ func runPair(ctx context.Context, args []string, out, stderr io.Writer) error {
 	cmd := args[0]
 	flags := flag.NewFlagSet("mogud pair "+cmd, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dir := flags.String("state-dir", "", "private mogu daemon state directory")
+	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
 	flags.Usage = func() { fmt.Fprintln(stderr, pairUsage) }
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -62,13 +61,11 @@ func runPair(ctx context.Context, args []string, out, stderr io.Writer) error {
 		fmt.Fprintln(stderr, pairUsage)
 		return fmt.Errorf("mogud pair %s: wrong number of arguments", oneLine(cmd))
 	}
-	if *dir == "" {
-		var err error
-		if *dir, err = endpoint.StateDir(); err != nil {
-			return err
-		}
+	dir, err := stateDir(*dirFlag)
+	if err != nil {
+		return err
 	}
-	c := pairClient(filepath.Join(*dir, proto.LocalSocketFile))
+	c := pairClient(filepath.Join(dir, proto.LocalSocketFile))
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	switch cmd {
@@ -129,21 +126,7 @@ func runPair(ctx context.Context, args []string, out, stderr io.Writer) error {
 
 type controlClient struct{ hc *http.Client }
 
-// pairClient talks HTTP over the private socket only: no proxy, no TCP, no
-// redirects.
-func pairClient(socket string) controlClient {
-	var d net.Dialer
-	return controlClient{&http.Client{
-		Transport: &http.Transport{
-			Proxy: nil,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return d.DialContext(ctx, "unix", socket)
-			},
-			DisableKeepAlives: true,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
-}
+func pairClient(socket string) controlClient { return controlClient{endpoint.UnixClient(socket)} }
 
 func (c controlClient) do(ctx context.Context, method, path string, body, result any) error {
 	var in io.Reader

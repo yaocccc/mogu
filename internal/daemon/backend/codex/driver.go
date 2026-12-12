@@ -3,6 +3,7 @@
 package codex
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,21 +33,17 @@ func New(cfg Config) (*Driver, error) {
 	if len(cfg.Args) != 0 {
 		return nil, errors.New("codex app-server arguments not supported")
 	}
-	if cfg.Bin == "" {
-		cfg.Bin = "codex"
-	}
+	cfg.Bin = cmp.Or(cfg.Bin, "codex")
 	if !filepath.IsAbs(cfg.Bin) && filepath.Base(cfg.Bin) != cfg.Bin {
 		return nil, driver.ErrUnavailable
 	}
+	cfg.Home = cmp.Or(cfg.Home, os.Getenv("CODEX_HOME"))
 	if cfg.Home == "" {
-		cfg.Home = os.Getenv("CODEX_HOME")
-		if cfg.Home == "" {
-			h, e := os.UserHomeDir()
-			if e != nil {
-				return nil, e
-			}
-			cfg.Home = filepath.Join(h, ".codex")
+		h, e := os.UserHomeDir()
+		if e != nil {
+			return nil, e
 		}
+		cfg.Home = filepath.Join(h, ".codex")
 	}
 	scope, e := native.NewScope(cfg.Home, cfg.Account)
 	if e != nil {
@@ -65,9 +62,7 @@ func (d *Driver) start(ctx context.Context, cwd string) (*rpc.Client, error) {
 	if _, e := d.DiscoveryFingerprint(ctx); e != nil {
 		return nil, e
 	}
-	if cwd == "" {
-		cwd = d.scope.Root()
-	}
+	cwd = cmp.Or(cwd, d.scope.Root())
 	if !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd {
 		return nil, native.ErrOwnership
 	}
@@ -206,7 +201,7 @@ func models(ctx context.Context, c *rpc.Client) ([]driver.RouteModel, error) {
 	return rows, e
 }
 func (d *Driver) RouteModels(ctx context.Context, cwd string) ([]driver.RouteModel, error) {
-	return meta(ctx, d, cwd, func(ctx context.Context, c *rpc.Client) ([]driver.RouteModel, error) { return models(ctx, c) })
+	return meta(ctx, d, cwd, models)
 }
 func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.Model, error) {
 	rows, e := d.RouteModels(ctx, cwd)
@@ -220,6 +215,15 @@ func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.Model, error)
 	return out, nil
 }
 
+// Keep only raw turn lengths in the metadata header. Native history is
+// separately authenticated and decoded, without retaining a second copy.
+type turnBytes int
+
+func (n *turnBytes) UnmarshalJSON(raw []byte) error {
+	*n = turnBytes(len(raw))
+	return nil
+}
+
 type thread struct {
 	Name, Model, ReasoningEffort                  string
 	ID, SessionID, Cwd, HistoryMode, ForkedFromID string
@@ -227,9 +231,12 @@ type thread struct {
 	Source                                        json.RawMessage
 	Ephemeral                                     *bool
 	Status                                        struct{ Type string }
-	Turns                                         []json.RawMessage
+	Turns                                         []turnBytes
 }
 
+func (t thread) available() bool {
+	return t.Status.Type == "notLoaded" || t.Status.Type == "idle"
+}
 func (t thread) main() bool {
 	s := string(t.Source)
 	return t.Ephemeral != nil && !*t.Ephemeral && (s == `"appServer"` || s == `"cli"` || s == `"vscode"` || s == `"exec"`)

@@ -31,9 +31,7 @@ func writeJSON(t *testing.T, path string, v any) {
 		require.NoError(t, os.Rename(f.Name(), path))
 		return
 	}
-	if err = os.WriteFile(path, b, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, b, 0600))
 }
 
 // models.preview and cold views read display hints from settings, the model

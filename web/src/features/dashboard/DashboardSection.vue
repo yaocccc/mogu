@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '@/lib/i18n'
-import { Button, Icon } from '@/ui'
+import { Button, ChoiceSetting, Icon } from '@/ui'
 import {
   dashPrefs,
   defaultWelcome,
@@ -33,13 +33,9 @@ const text = computed({
   get: () => dashPrefs.welcome ?? '',
   set: (v: string) => setWelcome(v),
 })
-function useDefault() {
-  custom.value = false
-  setWelcome(null)
-}
-function writeOwn() {
-  custom.value = true
-  if (dashPrefs.welcome === null) setWelcome(defaultWelcome())
+function selectWelcome(useCustom: boolean) {
+  custom.value = useCustom
+  setWelcome(useCustom ? dashPrefs.welcome ?? defaultWelcome() : null)
 }
 function reset() {
   resetDashboardPrefs()
@@ -141,12 +137,16 @@ function tick() {
   frame = requestAnimationFrame(tick)
 }
 
-function move(e: PointerEvent) {
+function pointer(e: PointerEvent) {
   const d = drag.value
   if (!d || e.pointerId !== d.pointer) return
-  e.preventDefault()
-  d.lastY = e.clientY
-  update()
+  if (e.type === 'pointermove') e.preventDefault()
+  // Include coalesced movement reported only on release.
+  if (e.type !== 'pointercancel') {
+    d.lastY = e.clientY
+    update()
+  }
+  if (e.type !== 'pointermove') finish(e.type === 'pointerup')
 }
 
 function finish(commit: boolean) {
@@ -166,17 +166,6 @@ function finish(commit: boolean) {
   } else if (!commit) status.value = t('Move cancelled', '已取消移动')
 }
 
-function end(e: PointerEvent) {
-  const d = drag.value
-  if (!d || e.pointerId !== d.pointer) return
-  // The last moves may be coalesced into the release: land where it ends.
-  if (e.type === 'pointerup') {
-    d.lastY = e.clientY
-    update()
-  }
-  finish(e.type === 'pointerup')
-}
-
 /**
  * Esc during a pointer drag or a keyboard pick-up ends only that, not the
  * settings dialog. The dialog's own Esc listener sits on window in the
@@ -184,14 +173,11 @@ function end(e: PointerEvent) {
  * Vue is before the dialog's, so it runs first and stops the event.
  */
 function onEscape(e: KeyboardEvent) {
-  if (e.key !== 'Escape') return
-  if (drag.value) {
-    e.preventDefault()
-    e.stopImmediatePropagation()
-    finish(false)
-  } else if (lifted.value) {
-    e.preventDefault()
-    e.stopImmediatePropagation()
+  if (e.key !== 'Escape' || (!drag.value && !lifted.value)) return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  if (drag.value) finish(false)
+  else if (lifted.value) {
     const { id, from } = lifted.value
     placeWidget(id, from)
     lifted.value = null
@@ -241,8 +227,7 @@ function gripKey(e: KeyboardEvent, id: WidgetId) {
   const step = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
   if (step && (e.altKey || e.ctrlKey || e.metaKey || lifted.value?.id === id)) {
     e.preventDefault()
-    moveWidget(id, step)
-    announce(id)
+    moveBy(id, step)
     void focusGrip(id)
     return
   }
@@ -263,6 +248,7 @@ function gripBlur(id: WidgetId) {
   if (lifted.value?.id === id) lifted.value = null
 }
 
+const moveLabel = (delta: number) => delta < 0 ? t('Move up', '上移') : t('Move down', '下移')
 function moveBy(id: WidgetId, delta: number) {
   moveWidget(id, delta)
   announce(id)
@@ -277,9 +263,9 @@ function moveBy(id: WidgetId, delta: number) {
         class="rounded-xl border border-line"
         :class="drag && 'select-none'"
         data-testid="dashboard-order"
-        @pointermove="move"
-        @pointerup="end"
-        @pointercancel="end"
+        @pointermove="pointer"
+        @pointerup="pointer"
+        @pointercancel="pointer"
       >
         <li
           v-for="(w, i) in layout"
@@ -316,24 +302,16 @@ function moveBy(id: WidgetId, delta: number) {
             <span class="truncate" :class="w.hidden ? 'text-dim' : 'text-fg'">{{ widgetName(w.id) }}</span>
           </label>
           <button
+            v-for="delta in [-1, 1]"
+            :key="delta"
             class="rounded-md p-1 text-dim hover:bg-hover hover:text-fg disabled:opacity-25"
-            :disabled="i === 0"
-            :title="t('Move up', '上移')"
-            :aria-label="t('Move up', '上移') + ' · ' + widgetName(w.id)"
-            data-testid="move-up"
-            @click="moveBy(w.id, -1)"
+            :disabled="delta < 0 ? i === 0 : i === layout.length - 1"
+            :title="moveLabel(delta)"
+            :aria-label="moveLabel(delta) + ' · ' + widgetName(w.id)"
+            :data-testid="delta < 0 ? 'move-up' : 'move-down'"
+            @click="moveBy(w.id, delta)"
           >
-            <Icon name="chevron-down" class="rotate-180" :size="13" />
-          </button>
-          <button
-            class="rounded-md p-1 text-dim hover:bg-hover hover:text-fg disabled:opacity-25"
-            :disabled="i === layout.length - 1"
-            :title="t('Move down', '下移')"
-            :aria-label="t('Move down', '下移') + ' · ' + widgetName(w.id)"
-            data-testid="move-down"
-            @click="moveBy(w.id, 1)"
-          >
-            <Icon name="chevron-down" :size="13" />
+            <Icon name="chevron-down" :class="delta < 0 && 'rotate-180'" :size="13" />
           </button>
         </li>
       </ul>
@@ -351,29 +329,8 @@ function moveBy(id: WidgetId, delta: number) {
     </div>
 
     <div class="space-y-2">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <span>{{ t('Welcome message', '欢迎语') }}</span>
-        <div class="inline-flex rounded-lg border border-line bg-bg p-0.5" role="radiogroup">
-          <button
-            role="radio"
-            :aria-checked="!custom"
-            class="rounded-md px-3 py-1 text-sm"
-            :class="!custom ? 'bg-surface font-medium shadow-sm' : 'text-muted hover:text-fg'"
-            @click="useDefault"
-          >
-            {{ t('Default', '默认') }}
-          </button>
-          <button
-            role="radio"
-            :aria-checked="custom"
-            class="rounded-md px-3 py-1 text-sm"
-            :class="custom ? 'bg-surface font-medium shadow-sm' : 'text-muted hover:text-fg'"
-            @click="writeOwn"
-          >
-            {{ t('Custom', '自定义') }}
-          </button>
-        </div>
-      </div>
+      <ChoiceSetting :label="t('Welcome message', '欢迎语')" :value="custom" @select="selectWelcome"
+        :options="[[false, t('Default', '默认')], [true, t('Custom', '自定义')]]" />
       <textarea
         v-if="custom"
         v-model="text"

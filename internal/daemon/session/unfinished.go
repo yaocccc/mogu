@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -56,11 +57,7 @@ func UnfinishedFile(path string) (bool, error) {
 	case "user", "toolResult":
 		return true, nil
 	case "assistant":
-		switch msg.StopReason {
-		case "stop", "length", "error", "aborted":
-		default:
-			return true, nil
-		}
+		return !slices.Contains([]string{"stop", "length", "error", "aborted"}, msg.StopReason), nil
 	}
 	return false, nil
 }

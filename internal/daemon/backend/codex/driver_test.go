@@ -134,9 +134,7 @@ func TestNativeCatalogAndExecution(t *testing.T) {
 	hist, e := r.d.ReadHistory(ctx, k, driver.Span{})
 	require.That(t, e == nil && len(hist.Records) == 2 && hist.Records[0].Text == "hello" && hist.Records[1].Text == "fixture answer", hist, e)
 	require.That(t, r.count(t, "thread/items/list") != 0 && r.count(t, "thread/resume") == 0 && r.count(t, "turn/start") == 1, "wrong native method counts")
-	if e = b.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, b.Close())
 	y := r.open(t, &k)
 	require.That(t, (y.Source().Key == k) && r.count(t, "thread/resume") == 1, "resume did not bind identity")
 }

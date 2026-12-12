@@ -1,4 +1,4 @@
-import { registerCommand, registerRegion, registerSettingsSection, runCommand } from '@/ext'
+import { registerBuiltin, registerRegion, registerSettingsSection, runCommand } from '@/ext'
 import { openLayer } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import EmptyMain from './EmptyMain.vue'
@@ -16,14 +16,7 @@ export function install(): void {
   installDashboardState()
   registerRegion('main.empty', EmptyMain)
   registerSettingsSection({ id: 'dashboard', title: () => t('Dashboard', '首页'), component: DashboardSection, order: 50 })
-  registerCommand({
-    name: 'dashboard',
-    description: () => t('Choose and order the dashboard widgets', '选择并排列首页组件'),
-    run: (ctx) => void runCommand('/setting dashboard', ctx.tab),
-  })
-  registerCommand({
-    name: 'help',
-    description: () => t('Keys and commands', '按键与命令'),
-    run: () => void openLayer(HelpModal),
-  })
+  registerBuiltin('dashboard', ['Choose and order the dashboard widgets', '选择并排列首页组件'],
+    ({ tab }) => void runCommand('/setting dashboard', tab))
+  registerBuiltin('help', ['Keys and commands', '按键与命令'], () => void openLayer(HelpModal))
 }

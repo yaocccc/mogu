@@ -1,4 +1,5 @@
 import { reactive, watch } from 'vue'
+import { once } from '@/lib/once'
 import type { Project, ProjectRef } from '@/protocol/types'
 import { daemon } from './daemon'
 import { loadPref, savePref } from './prefs'
@@ -18,9 +19,12 @@ function same(a: ProjectRef | null, b: Project | ProjectRef): boolean {
   return !!a && a.name === b.name && a.cwd === b.cwd
 }
 
+/** Only the name and directory identify a project on the wire and on disk. */
+export const projectRef = ({ name, cwd }: ProjectRef): ProjectRef => ({ name, cwd })
+
 /** selectProject chooses a project for this page (and remembers it per daemon). */
 export function selectProject(p: ProjectRef | null): void {
-  workspace.project = p ? { name: p.name, cwd: p.cwd } : null
+  workspace.project = p ? projectRef(p) : null
   workspace.cwd = p?.cwd || daemon.info?.defaultCwd || ''
   savePref('project', workspace.project, 'daemon')
 }
@@ -47,24 +51,16 @@ export function reconcileWorkspace(): void {
   if (byDir) return selectProject(byDir)
   const saved = loadPref<ProjectRef | null>('project', null, 'daemon')
   const remembered = saved ? list.find((p) => same(saved, p)) : undefined
-  if (remembered) return selectProject(remembered)
-  if (list.length > 0) return selectProject(list[0])
-  workspace.project = null
-  workspace.cwd = daemon.info?.defaultCwd || workspace.cwd
+  if (remembered || list.length) selectProject(remembered ?? list[0])
+  else setCwd(daemon.info?.defaultCwd || workspace.cwd)
 }
 
-let installed = false
-export function installWorkspaceStore(): void {
-  if (installed) return
-  installed = true
+export const installWorkspaceStore = once(() => {
   watch(
     () => [daemon.projects, daemon.projectsLoaded, daemon.info] as const,
     () => {
       if (daemon.info && daemon.projectsLoaded) reconcileWorkspace()
     },
   )
-  onReset(() => {
-    workspace.project = null
-    workspace.cwd = ''
-  })
-}
+  onReset(() => setCwd(''))
+})

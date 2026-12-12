@@ -157,7 +157,7 @@ func (t *tab) saveAssistantStats() {
 		if it.Role == "user" {
 			return
 		}
-		if (it.Role == "assistant" && strings.TrimSpace(it.Text) != "") || it.Role == "tool" || it.Role == "toolResult" {
+		if (it.Role == "assistant" && strings.TrimSpace(it.Text) != "") || render.IsTool(it.Role) {
 			if t.assistantStats == nil {
 				t.assistantStats = map[string]string{}
 			}
@@ -207,7 +207,7 @@ func (t *tab) unlisted() bool { return !t.explicit && t.draftOnly() }
 // empty reports a draft nobody has typed into; opening a recent session
 // reuses it instead of adding a tab (pi-goui's openRecent).
 func (t *tab) empty() bool {
-	return t.draftOnly() && !t.explicit && t.editor.Value() == "" && t.staged.empty() && t.draftRoute == "" && t.creationID == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
+	return t.unlisted() && t.editor.Value() == "" && t.staged.empty() && t.draftRoute == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
 }
 
 // offline reports a tab without a running Pi: a draft, or a cold or failed

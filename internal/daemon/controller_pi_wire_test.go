@@ -32,9 +32,7 @@ func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 `, e.root)), 0600))
 	models, err := os.ReadFile(filepath.Join(e.agent, "models.json"))
 	require.NoError(t, err)
-	if err = os.WriteFile(filepath.Join(root, "models.json"), models, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "models.json"), models, 0600))
 	e.cfg.BackendConfigs = append(e.cfg.BackendConfigs, daemon.BackendConfig{ID: "secondary", Driver: "pi", Root: root, Bin: e.cfg.BackendConfigs[0].Bin, Enabled: true})
 	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
 	e.w = recoveryPeer(t, e.fixture)

@@ -2,12 +2,14 @@ package session
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -48,19 +50,9 @@ func RecentDirectories(root string, limit int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ordered := make([]string, 0, len(recent))
-	for cwd := range recent {
-		ordered = append(ordered, cwd)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		a, b := recent[ordered[i]], recent[ordered[j]]
-		if a.Equal(b) {
-			return ordered[i] < ordered[j]
-		}
-		return a.After(b)
+	ordered := slices.AppendSeq(make([]string, 0, len(recent)), maps.Keys(recent))
+	slices.SortFunc(ordered, func(a, b string) int {
+		return cmp.Or(recent[b].Compare(recent[a]), cmp.Compare(a, b))
 	})
-	if len(ordered) > limit {
-		ordered = ordered[:limit]
-	}
-	return ordered, nil
+	return ordered[:min(limit, len(ordered))], nil
 }

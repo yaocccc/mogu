@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"strings"
@@ -8,7 +9,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
 // Ported from pi-goui internal/core/render/dashboard_quota.go: the sidebar's
@@ -49,17 +49,11 @@ func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 	if width <= 0 || len(quotas) == 0 {
 		return ""
 	}
-	dim := t.Dim
-	if dim == "" {
-		dim = t.Muted
-	}
+	dim := visualDim(t)
 	sep := paint(" | ", dim)
 	shares := make([]string, len(quotas))
 	for i := range quotas {
-		color := t.Text
-		if alert := quotaAlert(quotas[i].RemainingPercent, t); alert != "" {
-			color = alert
-		}
+		color := cmp.Or(quotaAlert(quotas[i].RemainingPercent, t), t.Text)
 		shares[i] = paint(quotaPercent(quotas[i].RemainingPercent), color)
 	}
 	if s := strings.Join(shares, sep); ansi.StringWidth(s) <= width {
@@ -96,13 +90,7 @@ func PlanUsageFrame(quotas []PlanQuota, width int, t config.Theme) []string {
 	inner := width - 4
 	content := []string{"\x1b[1m" + paint(fit("󰑐 "+tr(t, "PLAN USAGE", "套餐用量"), inner), t.Text) + "\x1b[22m", ""}
 	content = append(content, planUsageRows(quotas, inner, t)...)
-	rows := []string{"╭" + strings.Repeat("─", width-2) + "╮"}
-	for _, line := range content {
-		line = fit(line, inner)
-		rows = append(rows, "│ "+line+strings.Repeat(" ", inner-ansi.StringWidth(line))+" │")
-	}
-	rows = append(rows, "╰"+strings.Repeat("─", width-2)+"╯")
-	return frames.Gradient("sidebar", rows, width, t)
+	return sidebarBox(content, width, t, true, nil)
 }
 
 // planUsageRows lists each signed-in subscription as name, rail, remaining
@@ -188,10 +176,7 @@ func widgetLines(s string, width int, color string) []string {
 }
 
 func tokenRow(label, value string, w int, t config.Theme) []string {
-	color := t.Text
-	if value == "—" {
-		color = t.Muted
-	}
+	color := Variant(value == "—", t.Muted, t.Text)
 	gap := w - ansi.StringWidth(label) - ansi.StringWidth(value)
 	if gap >= 1 {
 		return []string{paint(label, t.Muted) + strings.Repeat(" ", gap) + paint(value, color)}

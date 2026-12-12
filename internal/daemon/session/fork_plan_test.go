@@ -37,11 +37,7 @@ func TestForkPlanOwnsPrefixAndRevalidatesSource(t *testing.T) {
 	raw, err := ReadFile(branch.Path)
 	require.NoError(t, err)
 	var onDisk, inMemory any
-	if err = json.Unmarshal(raw, &onDisk); err != nil {
-		t.Fatal(err)
-	}
-	if err = json.Unmarshal(branch.Entries, &inMemory); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(raw, &onDisk))
+	require.NoError(t, json.Unmarshal(branch.Entries, &inMemory))
 	require.That(t, reflect.DeepEqual(onDisk, inMemory), "JSONL reload disagrees with fork snapshot")
 }

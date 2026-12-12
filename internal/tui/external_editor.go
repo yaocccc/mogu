@@ -71,8 +71,7 @@ func (m *Model) finishDraftEdit(v draftEdited) tea.Cmd {
 		return nil
 	}
 	if t.editor.Value() != v.before {
-		m.fail(m.tr("Draft changed; external edit discarded", "草稿已更改；未应用外部编辑"))
-		return nil
+		return m.fail(m.tr("Draft changed; external edit discarded", "草稿已更改；未应用外部编辑"))
 	}
 	t.editor.ReplaceDraft(v.after)
 	t.recall = -1

@@ -2,10 +2,10 @@ package render
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 )
 
 // table uses a compact view only when every saved scalar fits. Nested, sparse,
@@ -18,15 +18,13 @@ func (v *toolVisual) table(items []any, indent string) bool {
 	if !ok || len(first) < 2 || len(first) > 6 {
 		return false
 	}
-	keys := make([]string, 0, len(first))
-	for k := range first {
+	keys := tooldata.Keys(first)
+	for _, k := range keys {
 		// Preserve attachment redaction and source-code-specific rendering.
 		if k == "data" || k == "code" || k == "command" || k == "content" {
 			return false
 		}
-		keys = append(keys, k)
 	}
-	sort.Strings(keys)
 	widths := make([]int, len(keys))
 	headers := make([]string, len(keys))
 	for i, k := range keys {
@@ -49,14 +47,8 @@ func (v *toolVisual) table(items []any, indent string) bool {
 			case map[string]any, []any:
 				return false
 			case string:
-				if strings.ContainsAny(x, "\n\r\t") {
+				if _, nested := tooldata.NestedJSON(x); nested || strings.ContainsAny(x, "\n\r\t") {
 					return false
-				}
-				if nested, valid := visualJSON([]byte(x)); valid {
-					switch nested.(type) {
-					case map[string]any, []any:
-						return false
-					}
 				}
 			}
 			rows[i][j] = oneLine(visualScalar(value))
@@ -100,23 +92,10 @@ func resultSynopsis(value any) string {
 		if s := visualString(x, "error", "message", "summary", "status"); s != "" {
 			return s
 		}
-		keys := make([]string, 0, len(x))
-		for key := range x {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
+		keys := tooldata.Keys(x)
 		parts := make([]string, 0, 3)
 		for _, key := range keys {
-			var s string
-			switch child := x[key].(type) {
-			case []any:
-				s = fmt.Sprintf("%d items", len(child))
-			case map[string]any:
-				s = fmt.Sprintf("%d fields", len(child))
-			default:
-				s = visualScalar(child)
-			}
-			parts = append(parts, visualLabel(key)+": "+s)
+			parts = append(parts, visualLabel(key)+": "+fieldSynopsis(x[key]))
 			if len(parts) == 3 {
 				break
 			}
@@ -132,5 +111,16 @@ func resultSynopsis(value any) string {
 		return fmt.Sprintf("%d result item(s)", len(x))
 	default:
 		return visualScalar(value)
+	}
+}
+
+func fieldSynopsis(v any) string {
+	switch child := v.(type) {
+	case []any:
+		return fmt.Sprintf("%d items", len(child))
+	case map[string]any:
+		return fmt.Sprintf("%d fields", len(child))
+	default:
+		return visualScalar(child)
 	}
 }

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -30,23 +31,13 @@ func (m *Model) forkButton() string { return m.tr("[Fork from here]", "[从此�
 func (m *Model) forkTarget(x, y int) (string, hitRect, bool) {
 	t, l := m.cur, m.lay
 	w := ansi.StringWidth(m.forkButton())
-	if t == nil || t.session == "" || t.forking || m.sel.dragging || !m.pointerInteractive() || m.height < 8 || l.mainW < w+8 ||
-		l.fullSide || m.inspectorFullscreen() || m.showDashboard(t) {
-		return "", hitRect{}, false
-	}
-	mx := x - l.mainX
-	if mx < 0 || mx >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight {
-		return "", hitRect{}, false
-	}
-	// Covered cells: the toast, the model panel, a sidebar tooltip that
-	// reaches into the pane, and the tool inspector.
-	if l.toast.contains(mx, y) || m.footerPointer(t, mx, y) || m.inspectorContains(x, y) {
+	_, row, ok := m.transcriptCell(x, y, true)
+	if !ok || t.session == "" || t.forking || m.sel.dragging || m.height < 8 || l.mainW < w+8 || m.inspectorContains(x, y) {
 		return "", hitRect{}, false
 	}
 	if box, ok := m.sidebarTooltipBox(); ok && box.contains(x, y) {
 		return "", hitRect{}, false
 	}
-	row := t.offset + y - l.bodyTop
 	i := blockAtOrBefore(t.doc.Blocks, row)
 	if i < 0 {
 		return "", hitRect{}, false
@@ -105,32 +96,9 @@ func (m *Model) overlayFork(rows []string) {
 	if !m.side.pointerKnown {
 		return
 	}
-	_, rect, ok := m.forkTarget(m.side.pointerX, m.side.pointerY)
-	if !ok {
-		return
+	if _, rect, ok := m.forkTarget(m.side.pointerX, m.side.pointerY); ok {
+		m.overlayButton(rows, rect, m.forkButton(), true)
 	}
-	i := rect.y - m.lay.bodyTop
-	if i < 0 || i >= len(rows) {
-		return
-	}
-	x := rect.x - m.lay.mainX
-	row := rows[i]
-	label := paint(m.forkButton(), m.inspectorButtonColor(rect))
-	// Over a painted bubble title row the covered cells are blank padding:
-	// keep their own styling (its background) and only swap in the text.
-	if cells := ansi.Cut(row, x, x+rect.w); ansi.Strip(cells) == strings.Repeat(" ", rect.w) && strings.Contains(cells, strings.Repeat(" ", rect.w)) {
-		label = strings.Replace(cells, strings.Repeat(" ", rect.w), label, 1)
-	}
-	rows[i] = backdrop(row, 0, x) + label + backdrop(row, x+rect.w, max(x+rect.w, ansi.StringWidth(row)))
-}
-
-// forkClick forks when the click is on a revealed button.
-func (m *Model) forkClick(x, y int) (tea.Cmd, bool) {
-	id, rect, ok := m.forkTarget(x, y)
-	if !ok || !rect.contains(x, y) {
-		return nil, false
-	}
-	return m.requestFork(m.cur, id), true
 }
 
 // lastUserID is the newest user item of the transcript.
@@ -148,28 +116,23 @@ func lastUserID(items []view.Item) string {
 // result that never arrives is not retried.
 func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
 	if m.routes && t != nil && (t.meta().File == "" || t.meta().ActiveRoute != "" && t.meta().ActiveRoute != t.meta().SelectedRoute) {
-		m.warn(m.tr("This binding does not support Pi fork", "当前绑定不支持 Pi 分叉"))
-		return nil
+		return m.warn(m.tr("This binding does not support Pi fork", "当前绑定不支持 Pi 分叉"))
 	}
 	if t == nil || t.forking {
 		return nil
 	}
 	if t.session == "" {
-		m.warn(m.tr("A draft cannot be forked; send a message to create the session first", "草稿无法分叉，请先发送消息创建会话"))
-		return nil
+		return m.warn(m.tr("A draft cannot be forked; send a message to create the session first", "草稿无法分叉，请先发送消息创建会话"))
 	}
 	if t.file == "" && t.meta().File == "" {
-		m.warn(m.tr("This session is not saved yet and cannot be forked", "当前会话尚未保存，无法创建分支"))
-		return nil
+		return m.warn(m.tr("This session is not saved yet and cannot be forked", "当前会话尚未保存，无法创建分支"))
 	}
 	// The daemon checks this too; saying so here saves a round trip.
 	if t.meta().Busy && entry == lastUserID(t.snapshot.Items) {
-		m.warn(m.forkReason(proto.ForkBusyTurn, ""))
-		return nil
+		return m.warn(m.forkReason(proto.ForkBusyTurn, ""))
 	}
 	if m.conn == nil {
-		m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
-		return nil
+		return m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
 	}
 	m.forkVersion++
 	t.forking, t.forkVersion = true, m.forkVersion
@@ -207,10 +170,7 @@ func (m *Model) openFork(source *tab, v proto.SessionForked) tea.Cmd {
 	if ex := m.byFile(v.File); ex != nil {
 		return m.activate(ex)
 	}
-	cwd := v.Cwd
-	if cwd == "" {
-		cwd = source.cwd
-	}
+	cwd := cmp.Or(v.Cwd, source.cwd)
 	nt := m.addTab(cwd)
 	nt.file, nt.explicit = v.File, true
 	m.resetView(nt)
@@ -286,17 +246,14 @@ func forkChoices(items []view.Item) []forkChoice {
 func (m *Model) openForkPicker() tea.Cmd {
 	t := m.cur
 	if t.session == "" {
-		m.warn(m.tr("A draft cannot be forked; send a message to create the session first", "草稿无法分叉，请先发送消息创建会话"))
-		return nil
+		return m.warn(m.tr("A draft cannot be forked; send a message to create the session first", "草稿无法分叉，请先发送消息创建会话"))
 	}
 	if t.forking {
-		m.notice(m.tr("A fork is already being created", "正在创建分支"))
-		return nil
+		return m.notice(m.tr("A fork is already being created", "正在创建分支"))
 	}
 	choices := forkChoices(t.snapshot.Items)
 	if len(choices) == 0 {
-		m.warn(m.tr("No turn to fork from yet", "还没有可分叉的轮次"))
-		return nil
+		return m.warn(m.tr("No turn to fork from yet", "还没有可分叉的轮次"))
 	}
 	p := newPopup(kindList, m.tr("Fork from a turn", "从某一轮分叉"))
 	p.tag, p.session, p.hasEdit, p.filter = "fork", t.session, true, true

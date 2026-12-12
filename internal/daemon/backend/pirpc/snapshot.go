@@ -19,7 +19,7 @@ func (e *IdentityError) Error() string { return "unexpected Pi session identity:
 // QuerySnapshot runs outside the actor. expectID is the native id the handle
 // is bound to; empty accepts the id of a session Pi has just created.
 func QuerySnapshot(ctx context.Context, c *rpc.Client, file, expectID string, prep session.SnapshotPreparation) (*session.PreparedSnapshot, error) {
-	st, err := state(ctx, c)
+	st, err := State(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func QuerySnapshot(ctx context.Context, c *rpc.Client, file, expectID string, pr
 
 // VerifyIdentity checks only the running writer, without fetching a transcript.
 func VerifyIdentity(ctx context.Context, c *rpc.Client, file, expectID string) error {
-	st, err := state(ctx, c)
+	st, err := State(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func checkIdentity(st json.RawMessage, file, expectID string) error {
 	return nil
 }
 
-func state(ctx context.Context, c *rpc.Client) (json.RawMessage, error) {
+func State(ctx context.Context, c *rpc.Client) (json.RawMessage, error) {
 	return c.Call(ctx, map[string]any{"type": "get_state"})
 }
 func Entries(ctx context.Context, c *rpc.Client) (json.RawMessage, error) {
@@ -99,7 +99,7 @@ func ConfirmIdle(ctx context.Context, c *rpc.Client) (bool, error) {
 	if !BridgeAbsent(err) {
 		return ok, err
 	}
-	raw, err := state(ctx, c)
+	raw, err := State(ctx, c)
 	if err != nil {
 		return false, err
 	}

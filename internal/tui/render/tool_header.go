@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -30,17 +31,14 @@ func tokenBadge(tokens int, theme config.Theme) string {
 	return paint("≈"+count+" tok", color)
 }
 func withToolBadge(content, badge string, width, minWidth int, right bool) string {
-	if badge == "" || width < minWidth {
-		return fit(content, width)
-	}
 	available := width - ansi.StringWidth(badge) - 1
-	if available < 1 {
+	if badge == "" || width < minWidth || available < 1 {
 		return fit(content, width)
 	}
 	content = fit(content, available)
 	padding := 1
 	if right {
-		padding = max(1, width-ansi.StringWidth(content)-ansi.StringWidth(badge))
+		padding = max(1, available+1-ansi.StringWidth(content))
 	}
 	return content + strings.Repeat(" ", padding) + badge
 }
@@ -49,10 +47,7 @@ func toolCallHeader(item view.Item, expanded bool, theme config.Theme, width int
 	// Every style shares the compact summary cap; full arguments stay in the
 	// expanded body and the inspector.
 	width = min(width, 80)
-	arrow := "›"
-	if expanded {
-		arrow = "⌄"
-	}
+	arrow := Variant(expanded, "⌄", "›")
 	symbol, color := "✓", theme.Success
 	if !item.HasResult && item.Text == "" {
 		symbol, color = "○", theme.Muted
@@ -63,58 +58,40 @@ func toolCallHeader(item view.Item, expanded bool, theme config.Theme, width int
 	if item.Error {
 		symbol, color = "✗", theme.Error
 	}
-	name := oneLine(item.ToolName)
-	if name == "" {
-		name = "tool"
-	}
+	name := cmp.Or(oneLine(item.ToolName), "tool")
 	header := paint(arrow, theme.Muted) + " " + paint(symbol, color) + " " + paint(name, theme.Text)
 	if preview := toolPreview(item); preview != "" {
-		previewColor := visualDim(theme)
-		if minimal {
-			previewColor = theme.Muted // The argument summary stays readable.
-		}
+		// Keep the argument summary readable in the minimal styles.
+		previewColor := Variant(minimal, theme.Muted, visualDim(theme))
 		header += "  " + paint(oneLine(preview), previewColor)
 	}
-	if minimal {
-		// The badge follows the summary; a long summary is truncated first.
-		return withToolBadge(header, tokenBadge(item.EstimatedTokens, theme), width, 24, false)
-	}
-	return withToolBadge(header, tokenBadge(item.EstimatedTokens, theme), width, 80, false)
+	// The badge follows the summary; a long summary is truncated first.
+	return withToolBadge(header, tokenBadge(item.EstimatedTokens, theme), width, Variant(minimal, 24, 80), false)
 }
 func toolGroupHeader(items []view.Item, expanded bool, theme config.Theme, width int, active ...bool) string {
-	arrow := "›"
-	if expanded {
-		arrow = "⌄"
-	}
+	arrow := Variant(expanded, "⌄", "›")
 	counts := map[string]int{}
 	var names []string
 	failed, tokens := 0, 0
 	for _, item := range items {
-		name := oneLine(item.ToolName)
-		if name == "" {
-			name = "tool"
-		}
+		name := cmp.Or(oneLine(item.ToolName), "tool")
 		if counts[name] == 0 {
 			names = append(names, name)
 		}
 		counts[name]++
 		if item.Error {
 			failed++
-
 		}
 		tokens += item.EstimatedTokens
 	}
 	minimal := minimalStyle(theme)
-	format := "%d%s"
-	if minimal {
-		format = "%d %s"
-	}
+	format := Variant(minimal, "%d %s", "%d%s")
 	parts := make([]string, 0, len(names))
 	for _, name := range names {
 		parts = append(parts, fmt.Sprintf(format, counts[name], name))
 	}
 	arrowColor := theme.Muted
-	if len(active) > 0 && active[0] {
+	if at(active, 0) {
 		arrow, arrowColor = "⋯", theme.Warning
 	}
 	header := paint(arrow, arrowColor) + " "

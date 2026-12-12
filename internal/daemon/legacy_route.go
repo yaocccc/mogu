@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -137,7 +138,7 @@ func (h *handle) legacySetter(p *peer, f proto.Frame, cmd pirpc.Command, verify 
 		return
 	}
 	version := h.routes.version
-	if h.routes.legacySetting || h.routes.sending != nil || len(h.routes.queue)+len(h.routes.turns) > 0 || h.inflight >= 32 {
+	if h.routes.legacySetting || h.routes.hasWork() || h.inflight >= 32 {
 		p.reply(f.ID, nil, logicalUnavailable("writer_busy"))
 		return
 	}
@@ -159,7 +160,7 @@ func (h *handle) legacySetter(p *peer, f proto.Frame, cmd pirpc.Command, verify 
 			run()
 		}
 	}
-	h.call(cmd, func(_ json.RawMessage, e error) {
+	h.call(cmd, 30*time.Second, func(_ json.RawMessage, e error) {
 		if e != nil {
 			done(e)
 			return

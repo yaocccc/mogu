@@ -4,12 +4,28 @@ package quota
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 
 	"github.com/yaocccc/mogu/internal/statefile"
 )
+
+// CachePath partitions snapshots by provider, agent and login. Persist
+// only a digest of the provider's account or credential scope.
+func CachePath(root, version, agentDir, scope string) string {
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	agent, err := filepath.Abs(agentDir)
+	if err != nil {
+		return ""
+	}
+	key := sha256.Sum256([]byte(agent + "\x00" + scope))
+	return filepath.Join(root, version, fmt.Sprintf("%x.json", key))
+}
 
 // PrivateMode accepts the user profile ACL on Windows.
 func PrivateMode(mode os.FileMode) bool {

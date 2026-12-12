@@ -53,13 +53,13 @@ func init() {
 		}},
 		{"name", text{"<name>", "<名称>"}, text{"Rename the current session", "重命名当前会话"}, func(m *Model, arg string) tea.Cmd {
 			if arg == "" {
-				return m.askRename(m.currentTarget())
+				return m.askRename(m.cur.target())
 			}
-			return m.rename(m.currentTarget(), arg)
+			return m.rename(m.cur.target(), arg)
 		}},
-		{"rename", text{}, text{"Rename the current session", "重命名当前会话"}, func(m *Model, _ string) tea.Cmd { return m.askRename(m.currentTarget()) }},
+		{"rename", text{}, text{"Rename the current session", "重命名当前会话"}, func(m *Model, _ string) tea.Cmd { return m.askRename(m.cur.target()) }},
 		{"fork", text{}, text{"Fork from a turn into a new session (opens in a new tab)", "从某一轮分叉出新会话（在新标签打开）"}, func(m *Model, _ string) tea.Cmd { return m.openForkPicker() }},
-		{"delete", text{}, text{"Delete the current session permanently (asks first)", "永久删除当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askDelete(m.currentTarget()) }},
+		{"delete", text{}, text{"Delete the current session permanently (asks first)", "永久删除当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askDelete(m.cur.target()) }},
 		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
 		{"compact", text{"[instructions]", "[说明]"}, text{"Compact the context", "压缩上下文"}, func(m *Model, arg string) tea.Cmd {
 			if !m.requireSession() {
@@ -76,18 +76,14 @@ func init() {
 	allBuiltins = append(builtins[:len(builtins):len(builtins)], []command{
 		{"fast", text{"[on|off]", "[on|off]"}, text{"Toggle Codex fast speed", "切换 Codex 快速档"}, func(m *Model, arg string) tea.Cmd { return m.speedCommand("fast", arg) }},
 		{"ultrafast", text{"[on|off]", "[on|off]"}, text{"Toggle Codex ultrafast speed", "切换 Codex 超快速档"}, func(m *Model, arg string) tea.Cmd { return m.speedCommand("ultrafast", arg) }},
-		{"recover-input", text{"[ID]", "[ID]"}, text{"Retrieve uncertain input without sending", "取回结果未知的输入，不发送"}, func(m *Model, arg string) tea.Cmd { return m.recoverInput(arg) }},
+		{"recover-input", text{"[ID]", "[ID]"}, text{"Retrieve uncertain input without sending", "取回结果未知的输入，不发送"}, (*Model).recoverInput},
 		{"cancel-next", text{"[ID]", "[ID]"}, text{"Cancel a queued input", "撤回排队输入"}, func(m *Model, arg string) tea.Cmd { return m.routeCommand(m.cur, "cancel-next", arg) }},
 		{"ack-operation", text{"ID", "ID"}, text{"Acknowledge uncertainty without resending", "确认已知悉不确定结果（不重发）"}, func(m *Model, arg string) tea.Cmd { return m.routeCommand(m.cur, "ack-operation", arg) }},
 	}...)
 }
 
 func routeOnlyCommand(name string) bool {
-	switch name {
-	case "fast", "ultrafast", "cancel-next", "ack-operation":
-		return true
-	}
-	return false
+	return name == "fast" || name == "ultrafast" || name == "cancel-next" || name == "ack-operation"
 }
 func findBuiltin(name string) (command, bool) {
 	for _, c := range allBuiltins {

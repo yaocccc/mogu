@@ -126,9 +126,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	if e = db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name='logical_page'`).Scan(&n); e != nil || n != 0 {
 		t.Fatal("partial migration", n, e)
 	}
-	if e = db.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, db.Close())
 	s = testStore(t, p)
 	found, e := s.Get(ctx, l.ID)
 	require.That(t, e == nil && found.ID == l.ID, found, e)
@@ -145,9 +143,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 		if e = b.QueryRow(`SELECT logical_id FROM logical_sessions`).Scan(&id); e != nil || id != l.ID {
 			t.Fatal(id, e)
 		}
-		if e = b.Close(); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, b.Close())
 	}
 }
 func TestMultiBackendStorePermissions(t *testing.T) {

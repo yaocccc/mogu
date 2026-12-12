@@ -64,22 +64,28 @@ export async function dequeue(tab: Tab): Promise<void> {
 }
 
 /** chooseModel switches a running session's model, or stages it for the first send. */
-export async function chooseModel(tab: Tab, model: ModelInfo): Promise<boolean> {
+export const chooseModel = (tab: Tab, model: ModelInfo) => chooseLegacy(tab, model)
+
+async function chooseLegacy(tab: Tab, value: ModelInfo | string): Promise<boolean> {
+  const thinking = typeof value === 'string'
+  const session = tab.session
   if (isOnline(tab, tabMeta(tab)?.phase)) {
     try {
-      await call(Methods.SessionSetModel, { session: tab.session, provider: model.provider ?? '', id: model.id })
+      if (thinking) await call(Methods.SessionSetThinking, { session, level: value })
+      else await call(Methods.SessionSetModel, { session, provider: value.provider ?? '', id: value.id })
       return true
     } catch (e) {
-      toast('error', t('Cannot switch the model: ', '无法切换模型：') + errorMessage(e))
+      const message = thinking ? t('Cannot set the thinking level: ', '无法设置思考档位：') : t('Cannot switch the model: ', '无法切换模型：')
+      toast('error', message + errorMessage(e))
       return false
     }
   }
-  setStaged(tab.id, { provider: model.provider ?? '', modelId: model.id })
-  toast('info', t('Model ', '模型 ') + model.id + t(' · applies on first send', ' · 首次发送时生效'))
+  setStaged(tab.id, thinking ? { thinking: value } : { provider: value.provider ?? '', modelId: value.id })
+  const label = thinking ? t('Thinking level ', '思考档位 ') + value : t('Model ', '模型 ') + value.id
+  toast('info', label + t(' · applies on first send', ' · 首次发送时生效'))
   return true
 }
 
-/** chooseThinking sets a running session's thinking level, or stages it. */
 export async function chooseThinking(tab: Tab, level: string): Promise<boolean> {
   if (routed()) {
     const key = bindingKey(tab)
@@ -91,18 +97,7 @@ export async function chooseThinking(tab: Tab, level: string): Promise<boolean> 
     }
     return chooseRoute(tab,r,level)
   }
-  if (isOnline(tab, tabMeta(tab)?.phase)) {
-    try {
-      await call(Methods.SessionSetThinking, { session: tab.session, level })
-      return true
-    } catch (e) {
-      toast('error', t('Cannot set the thinking level: ', '无法设置思考档位：') + errorMessage(e))
-      return false
-    }
-  }
-  setStaged(tab.id, { thinking: level })
-  toast('info', t('Thinking level ', '思考档位 ') + level + t(' · applies on first send', ' · 首次发送时生效'))
-  return true
+  return chooseLegacy(tab, level)
 }
 
 let fastSetting = false

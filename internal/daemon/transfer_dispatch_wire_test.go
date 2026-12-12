@@ -154,9 +154,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 		i++
 	}
 	_ = w.c.CloseNow()
-	if e = s.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.Close())
 	s = nil
 	store, e := catalog.Open(cfg.StateDir)
 	require.NoError(t, e)
@@ -164,9 +162,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	require.That(t, e == nil && len(gs) == 3 && gs[0].SeqEnd == 20 && gs[1].SeqEnd == 30 && gs[2].SeqEnd == 36, gs, e)
 	ts, e := store.Transfers(t.Context(), meta.LogicalID)
 	require.That(t, e == nil && len(ts) == 2 && ts[0].State == "verified" && ts[1].State == "verified", "unverified ledger", e)
-	if e = store.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, store.Close())
 	s, e = daemon.NewLegacyFixture(cfg)
 	require.NoError(t, e)
 	srv2 := httptest.NewServer(s.LocalHandler())

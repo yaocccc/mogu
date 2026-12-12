@@ -3,16 +3,10 @@ package tooldetail
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
-	"strings"
 
+	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
 )
-
-// Match only the executor's generated envelope, as the transcript renderer
-// does. Do not trim the remaining output: leading and trailing blank lines are
-// part of the result, not layout whitespace.
-var scriptEnvelope = regexp.MustCompile(`^Script (completed|failed)\nWall time ([0-9]+(?:\.[0-9]+)?) seconds\nOutput:\n`)
 
 func (v *renderer) codemode(item view.Item, args, details map[string]any) {
 	code := stringField(args, "code", "script")
@@ -20,44 +14,25 @@ func (v *renderer) codemode(item view.Item, args, details map[string]any) {
 		v.heading("› " + v.tr("Script", "脚本"))
 		v.code(code, "", "javascript", 1)
 	}
-	parameters := copyMap(args)
-	for _, key := range []string{"code", "script"} {
-		if value, ok := parameters[key].(string); ok && value == code {
-			delete(parameters, key)
-			break
-		}
-	}
-	if len(parameters) > 0 {
-		v.line(v.tr("Parameters", "参数"), v.theme.Muted)
-		v.value(parameters, "")
-	}
-	output := strings.ReplaceAll(item.Text, "\r\n", "\n")
-	match := scriptEnvelope.FindStringSubmatch(output)
+	v.parameters(args, code, "code", "script")
+	output, state, seconds := tooldata.ScriptOutput(item.Text)
 	switch {
 	case item.Running:
 		v.line(v.tr("⋯ Running script…", "⋯ 脚本运行中…"), v.theme.Warning)
-	case match != nil && match[1] == "failed":
+	case state == "failed":
 		v.line(v.tr("✗ Script failed", "✗ 脚本失败"), v.theme.Error)
-	case match != nil && match[1] == "completed":
+	case state == "completed":
 		v.line(v.tr("✓ Script completed", "✓ 脚本已完成"), v.theme.Success)
 	case item.HasResult:
 		v.line(v.tr("■ Script finished", "■ 脚本已结束"), v.theme.Muted)
 	default:
 		v.line(v.tr("○ Preparing script", "○ 正在准备脚本"), v.theme.Muted)
 	}
-	if match != nil {
-		v.line(fmt.Sprintf(v.tr("Wall time · %s seconds", "耗时 · %s 秒"), match[2]), v.theme.Muted)
-		output = output[len(match[0]):]
+	if seconds != "" {
+		v.line(fmt.Sprintf(v.tr("Wall time · %s seconds", "耗时 · %s 秒"), seconds), v.theme.Muted)
 	}
 	v.calls(details)
-	v.output(output)
-	if output == "" {
-		if item.Running || !item.HasResult {
-			v.line(v.tr("(waiting for output)", "（等待输出）"), v.theme.Muted)
-		} else {
-			v.line(v.tr("(no output)", "（无输出）"), v.theme.Muted)
-		}
-	}
+	v.commandOutput(item, output)
 }
 
 func (v *renderer) calls(details map[string]any) {
@@ -125,21 +100,10 @@ func (v *renderer) calls(details map[string]any) {
 // Calls commonly encode their arguments as JSON strings. Show their structure
 // without coercing ordinary text or scalar strings into different values.
 func (v *renderer) callValue(call map[string]any, key, label string) {
-	value, ok := call[key]
-	if !ok {
-		return
-	}
-	v.heading(label)
-	if text, ok := value.(string); ok {
-		if decoded, valid := decodeJSON([]byte(text)); valid {
-			switch decoded.(type) {
-			case map[string]any, []any:
-				v.value(decoded, "")
-				delete(call, key)
-				return
-			}
+	if text, ok := call[key].(string); ok {
+		if decoded, valid := tooldata.NestedJSON(text); valid {
+			call[key] = decoded
 		}
 	}
-	v.value(value, "")
-	delete(call, key)
+	v.field(call, key, label)
 }

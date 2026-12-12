@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,32 +57,46 @@ func activityIdentity(k activityKey, kind string) string {
 	}
 	return activityFingerprint(kind + "/" + k.stamp.Format(time.RFC3339Nano) + "/" + string(k.digest[:]))
 }
-func loadShard(path string) (activityShard, bool, error) {
-	empty := activityShard{Events: map[string]observedEvent{}}
+
+// Read both shards and receipts with the same bounded, regular-file checks.
+// A missing file is normal. Invalid receipts trigger a replay, while damaged
+// shards must stop the refresh.
+func readLedgerJSON(path string, value any) (bool, error) {
 	st, e := os.Lstat(path)
 	if errors.Is(e, os.ErrNotExist) {
-		return empty, false, nil
+		return false, nil
 	}
 	if e != nil {
-		return empty, false, e
+		return false, e
 	}
 	if !st.Mode().IsRegular() || st.Size() > activityShardLimit {
-		return empty, false, fmt.Errorf("invalid activity shard")
+		return false, fmt.Errorf("invalid activity shard")
 	}
 	f, e := os.Open(path)
 	if e != nil {
-		return empty, false, e
+		return false, e
 	}
 	defer f.Close()
 	raw, e := io.ReadAll(io.LimitReader(f, activityShardLimit+1))
 	if e != nil {
-		return empty, false, e
+		return false, e
 	}
+	if len(raw) > activityShardLimit || json.Unmarshal(raw, value) != nil {
+		return false, fmt.Errorf("invalid activity shard")
+	}
+	return true, nil
+}
+
+func loadShard(path string) (activityShard, bool, error) {
 	var s activityShard
-	if len(raw) > activityShardLimit || json.Unmarshal(raw, &s) != nil || s.Events == nil || s.Legacy < 0 {
-		return empty, false, fmt.Errorf("invalid activity shard")
+	ok, err := readLedgerJSON(path, &s)
+	if ok && (s.Events == nil || s.Legacy < 0) {
+		ok, err = false, fmt.Errorf("invalid activity shard")
 	}
-	return s, true, nil
+	if !ok {
+		s = activityShard{Events: map[string]observedEvent{}}
+	}
+	return s, ok, err
 }
 func saveLedgerJSON(path string, value any) error {
 	b, e := json.Marshal(value)
@@ -99,19 +114,6 @@ type observation struct {
 	e                       observedEvent
 }
 
-func (o *observation) captureAliases(key activityKey, content [sha256.Size]byte, path, parent, kind string) {
-	if !key.legacy && parent == "" {
-		return
-	}
-	digest := activityIdentity(activityKey{stamp: key.stamp, digest: content}, kind+"-content")
-	if key.legacy {
-		o.alias = activityFingerprint(path + digest)
-	}
-	if parent != "" {
-		o.parentAlias = activityFingerprint(parent + digest)
-	}
-}
-
 func (c ActivityCache) observations(ctx context.Context) (map[int][]observation, error) {
 	days := map[int][]observation{}
 	for _, path := range dashboardFileOrder(c.files) {
@@ -119,37 +121,46 @@ func (c ActivityCache) observations(ctx context.Context) (map[int][]observation,
 			return nil, err
 		}
 		f := c.files[path]
-		sid := f.id
-		if sid == "" {
-			sid = path
-		}
-		sid = activityFingerprint(sid)
-		for _, p := range f.prompts {
-			key := activityIdentity(p.key, "prompt")
-			o := observation{key: key, e: observedEvent{Stamp: p.key.stamp, Session: sid, Project: f.cwd, Prompt: true}}
-			// Migrated v1 forks may assign new IDs. Remember aliases rooted in the
-			// parent path fingerprint even after that parent is no longer on disk.
-			o.captureAliases(p.key, p.content, path, f.parent, "prompt")
-			day := activityDay(p.key.stamp)
+		sid := activityFingerprint(cmp.Or(f.id, path))
+		add := func(m activitySample, kind string, e observedEvent) {
+			e.Stamp, e.Session, e.Project = m.key.stamp, sid, f.cwd
+			o := observation{key: activityIdentity(m.key, kind), e: e}
+			// Remember migrated v1 aliases even after the parent disappears.
+			if e.DelegatedTurns == nil && (m.key.legacy || f.parent != "") {
+				digest := activityIdentity(activityKey{stamp: m.key.stamp, digest: m.content}, kind+"-content")
+				if m.key.legacy {
+					o.alias = activityFingerprint(path + digest)
+				}
+				if f.parent != "" {
+					o.parentAlias = activityFingerprint(f.parent + digest)
+				}
+			}
+			day := activityDay(e.Stamp)
 			days[day] = append(days[day], o)
+		}
+		for _, p := range f.prompts {
+			add(p, "prompt", observedEvent{Prompt: true})
 		}
 		for _, m := range f.messages {
-			day := activityDay(m.key.stamp)
-			o := observation{key: activityIdentity(m.key, "message"), e: observedEvent{Stamp: m.key.stamp, Session: sid, Project: f.cwd, Assistant: m.assistant, Model: m.model, Calls: m.calls, Usage: m.usage, DelegatedTurns: m.delegatedTurns}}
-			if m.delegatedTurns == nil {
-				o.captureAliases(m.key, m.content, path, f.parent, "message")
-			}
-			days[day] = append(days[day], o)
+			add(m.activitySample, "message", observedEvent{Assistant: m.assistant, Model: m.model, Calls: m.calls, Usage: m.usage, DelegatedTurns: m.delegatedTurns})
 		}
 	}
 	return days, nil
 }
 
-// fillUsage adds only never-observed token fields: same event, same
-// attribution, no second charge.
-func (e *observedEvent) fillUsage(incoming *dashboardUsage) bool {
-	if !e.Assistant || incoming == nil {
+// A previous scan can miss calls (on another local day) or token fields.
+// Fill only missing measurements. Never charge the same response twice.
+func (e *observedEvent) fill(other observedEvent) bool {
+	if !e.Assistant {
 		return false
+	}
+	calls := e.Calls == 0 && other.Calls > 0
+	if calls {
+		e.Calls = other.Calls
+	}
+	incoming := other.Usage
+	if incoming == nil {
+		return calls
 	}
 	var u dashboardUsage
 	if e.Usage != nil {
@@ -157,7 +168,7 @@ func (e *observedEvent) fillUsage(incoming *dashboardUsage) bool {
 	}
 	missing := incoming.Known &^ u.Known
 	if missing == 0 {
-		return false
+		return calls
 	}
 	for i := range u.Values {
 		if missing&(1<<i) != 0 {
@@ -166,17 +177,6 @@ func (e *observedEvent) fillUsage(incoming *dashboardUsage) bool {
 	}
 	u.Known |= missing
 	e.Usage = &u
-	return true
-}
-
-// fillCalls repairs a count skipped because the response was not on the local
-// today of the scan that first stored it. The count of one response is fixed,
-// so it is set once, never added.
-func (e *observedEvent) fillCalls(calls int) bool {
-	if !e.Assistant || e.Calls != 0 || calls <= 0 {
-		return false
-	}
-	e.Calls = calls
 	return true
 }
 
@@ -205,8 +205,7 @@ func (s *activityShard) merge(o observation) bool {
 		}
 		delete(s.Events, alias)
 		if kept, exists := s.Events[target]; exists {
-			kept.fillUsage(copied.Usage)
-			kept.fillCalls(copied.Calls)
+			kept.fill(copied)
 			copied = kept
 		}
 		s.Events[target] = copied
@@ -238,18 +237,14 @@ func (s *activityShard) merge(o observation) bool {
 		delete(s.AwaitingMore, o.alias)
 		dirty = true
 	}
-	if known := s.Aliases[key]; known != "" {
-		key = known
-	}
+	key = cmp.Or(s.Aliases[key], key)
 	bind(o.alias, key)
 	stored, exists := s.Events[key]
 	if !exists {
 		s.Events[key] = o.e
 		return true
 	}
-	// Some previous readers retained an event but not its usage or tool calls.
-	filledUsage, filledCalls := stored.fillUsage(o.e.Usage), stored.fillCalls(o.e.Calls)
-	if filledUsage || filledCalls {
+	if stored.fill(o.e) {
 		s.Events[key] = stored
 		dirty = true
 	}
@@ -344,9 +339,7 @@ func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, n
 		}
 		dirty := false
 		for _, o := range obs[day] {
-			if s.merge(o) {
-				dirty = true
-			}
+			dirty = s.merge(o) || dirty
 		}
 		for key, o := range s.Events {
 			if len(key) != sha256.Size*2 || len(o.Session) != sha256.Size*2 || o.Stamp.IsZero() || activityDay(o.Stamp) != day || o.Calls < 0 || o.Prompt && o.Assistant || o.DelegatedTurns != nil && (!o.Assistant || *o.DelegatedTurns < 0) {
@@ -364,7 +357,7 @@ func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, n
 				stats.turns(f, "", local, 1)
 				continue
 			}
-			m := dashboardMessage{day: local, assistant: o.Assistant, model: o.Model, calls: o.Calls, usage: o.Usage, delegatedTurns: o.DelegatedTurns}
+			m := dashboardMessage{activitySample: activitySample{day: local}, assistant: o.Assistant, model: o.Model, calls: o.Calls, usage: o.Usage, delegatedTurns: o.DelegatedTurns}
 			if m.keep(next.start, next.today) {
 				stats.addMessage(f, "", m)
 			}

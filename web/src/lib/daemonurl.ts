@@ -4,18 +4,10 @@
  * the query of the URL actually opened.
  */
 
-import { isPlainRemoteURL } from '@/protocol/auth'
+import { isPlainRemoteURL, parseURL } from '@/protocol/auth'
+export { parseURL } from '@/protocol/auth'
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'])
-
-/** parseURL parses a daemon URL; null when it is not one. */
-export function parseURL(url: string): URL | null {
-  try {
-    return url ? new URL(url) : null
-  } catch {
-    return null
-  }
-}
 
 /** isLoopbackURL reports a daemon reached on this machine (127.0.0.0/8, ::1, localhost). */
 export function isLoopbackURL(url: string): boolean {
@@ -29,16 +21,17 @@ export function isLoopbackURL(url: string): boolean {
 export function hostPort(url: string): string {
   const u = parseURL(url)
   if (!u) return ''
-  const port = u.port || (u.protocol === 'wss:' || u.protocol === 'https:' ? '443' : '80')
+  const port = daemonPort(u)
   return u.hostname.includes(':') && !u.hostname.startsWith('[') ? `[${u.hostname}]:${port}` : `${u.hostname}:${port}`
 }
 
-/** portOf is the URL's port (the scheme's default when it has none). */
-export function portOf(url: string): string {
-  const u = parseURL(url)
+function daemonPort(u: URL | null): string {
   if (!u) return ''
   return u.port || (u.protocol === 'wss:' || u.protocol === 'https:' ? '443' : '80')
 }
+
+/** Include the scheme's default port when omitted. */
+export const portOf = (url: string) => daemonPort(parseURL(url))
 
 /**
  * autoName names a daemon without a name of its own: "localhost" for a

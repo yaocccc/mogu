@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useHover } from '@/ui/timing'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { PlanStep } from '@/protocol/types'
 import { activeTab, tabMeta } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
@@ -24,35 +25,10 @@ const visible = computed(() => planVisible(plan.value))
 const done = computed(() => plan.value.filter((s) => s.status === 'completed').length)
 
 /** Index of the step whose detail is open, or -1. */
-const shown = ref(-1)
-const pinned = ref(false)
-let hover: ReturnType<typeof setTimeout> | undefined
-onBeforeUnmount(() => clearTimeout(hover))
+const { shown, enter, leave, tap, setOpen } = useHover(-1, 300)
 watch(plan, () => {
   if (shown.value >= plan.value.length) shown.value = -1
 })
-
-function enter(i: number) {
-  clearTimeout(hover)
-  if (pinned.value && shown.value !== i) pinned.value = false
-  hover = setTimeout(() => (shown.value = i), 300)
-}
-function leave() {
-  clearTimeout(hover)
-  if (!pinned.value) shown.value = -1
-}
-function tap(i: number) {
-  clearTimeout(hover)
-  pinned.value = !(pinned.value && shown.value === i)
-  shown.value = pinned.value ? i : -1
-}
-function setOpen(i: number, open: boolean) {
-  if (open) shown.value = i
-  else if (shown.value === i) {
-    shown.value = -1
-    pinned.value = false
-  }
-}
 
 // ---- keep the current step in sight ----
 const list = ref<HTMLElement | null>(null)

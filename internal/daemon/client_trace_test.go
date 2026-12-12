@@ -159,9 +159,7 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 		require.That(t, !bytes.Contains(data, []byte(bad)), "unexpected host or native-only data in exported trace")
 	}
 	var clean clientTrace
-	if err = json.Unmarshal(data, &clean); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(data, &clean))
 	checkClientTrace(t, clean)
 	return append(data, '\n')
 }
@@ -170,8 +168,6 @@ func TestMultiBackendRecordedClientTrace(t *testing.T) {
 	b, err := os.ReadFile("../../tests/multi-backend/trace/mixed.json")
 	require.NoError(t, err)
 	var tr clientTrace
-	if err = json.Unmarshal(b, &tr); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(b, &tr))
 	checkClientTrace(t, tr)
 }

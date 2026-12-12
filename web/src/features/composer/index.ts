@@ -1,4 +1,4 @@
-import { registerCommand, registerRegion } from '@/ext'
+import { registerBuiltin, registerCommand, registerRegion, type CommandContext } from '@/ext'
 import { Events } from '@/protocol/types'
 import { onEvent } from '@/stores/connection'
 import { abort, activeTab, newDraft, sessions, tabBySession, tabMeta } from '@/stores/sessions'
@@ -29,14 +29,10 @@ export function install(): void {
     })
   })
 
-  registerCommand({ name: 'new', description: () => t('New session (a local draft until the first send)', '新建会话（首次发送前只是本地草稿）'), run: () => void newDraft(), order: 10 })
-  registerCommand({
-    name: 'model',
-    description: () => t('Open the model panel (model, thinking level, Fastmode)', '打开模型面板（模型、思考档位、Fastmode）'),
-    available: (ctx) => !!ctx.tab,
-    run: (ctx) => openPanel(ctx.tab ?? activeTab.value),
-    order: 20,
-  })
+  registerBuiltin('new', ['New session (a local draft until the first send)', '新建会话（首次发送前只是本地草稿）'],
+    () => void newDraft(), { order: 10 })
+  registerBuiltin('model', ['Open the model panel (model, thinking level, Fastmode)', '打开模型面板（模型、思考档位、Fastmode）'],
+    ({ tab }) => openPanel(tab ?? activeTab.value), { order: 20, available: ({ tab }) => !!tab })
   for (const name of ['fast', 'ultrafast']) registerCommand({
     name, args: '[on|off]', order: 25,
     description: () => t('Toggle Codex ' + name + ' speed', '切换 Codex ' + name + ' 档位'),
@@ -53,42 +49,20 @@ export function install(): void {
       row.chooseNative(args === 'off' || (!args && row.value === name) ? 'normal' : name)
     },
   })
-  registerCommand({
-    name: 'thinking',
-    args: '[level]',
-    description: () => t('Open the model panel; with a level, set it', '打开模型面板；带档位时直接设置'),
-    available: (ctx) => !!ctx.tab,
-    run: (ctx) => {
-      if (!ctx.tab) return
-      if (!ctx.args) openPanel(ctx.tab)
-      else void chooseThinking(ctx.tab, ctx.args.split(/\s+/)[0])
-    },
-    order: 30,
-  })
-  registerCommand({
-    name: 'compact',
-    args: '[instructions]',
-    description: () => t('Compact the context', '压缩上下文'),
-    available: (ctx) => !!ctx.tab?.session,
-    run: (ctx) => compact(ctx.tab, ctx.args),
-    order: 40,
-  })
-  registerCommand({
-    name: 'abort',
-    description: () => t('Stop the current run', '中止当前运行'),
-    available: (ctx) => !!ctx.tab?.session,
-    run: (ctx) => {
-      if (ctx.tab) void abort(ctx.tab.id)
-    },
-    order: 50,
-  })
-  registerCommand({
-    name: 'dequeue',
-    description: () => t('Take queued messages back into the input (Alt+↑)', '把排队中的消息取回输入框（Alt+↑）'),
-    available: (ctx) => !!ctx.tab?.session && !tabMeta(ctx.tab)?.readOnly && queued(tabMeta(ctx.tab)).length > 0,
-    run: (ctx) => {
-      if (ctx.tab) void dequeue(ctx.tab)
-    },
-    order: 55,
-  })
+  registerBuiltin('thinking', ['Open the model panel; with a level, set it', '打开模型面板；带档位时直接设置'], ({ tab, args }) => {
+    if (!tab) return
+    if (!args) openPanel(tab)
+    else void chooseThinking(tab, args.split(/\s+/)[0])
+  }, { args: '[level]', order: 30, available: ({ tab }) => !!tab })
+
+  const hasSession = ({ tab }: CommandContext) => !!tab?.session
+  registerBuiltin('compact', ['Compact the context', '压缩上下文'],
+    ({ tab, args }) => compact(tab, args), { args: '[instructions]', order: 40, available: hasSession })
+  registerBuiltin('abort', ['Stop the current run', '中止当前运行'],
+    ({ tab }) => { if (tab) void abort(tab.id) }, { order: 50, available: hasSession })
+  registerBuiltin('dequeue', ['Take queued messages back into the input (Alt+↑)', '把排队中的消息取回输入框（Alt+↑）'],
+    ({ tab }) => { if (tab) void dequeue(tab) }, {
+      order: 55,
+      available: ctx => hasSession(ctx) && !tabMeta(ctx.tab)?.readOnly && queued(tabMeta(ctx.tab)).length > 0,
+    })
 }

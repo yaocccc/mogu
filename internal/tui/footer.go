@@ -1,8 +1,8 @@
 package tui
 
 import (
+	"cmp"
 	"slices"
-	"sort"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -89,8 +89,7 @@ func (m *Model) dismissFooter(t *tab) {
 // and /thinking). Reopening retries a failed list and re-reads the preview.
 func (m *Model) openFooter(t *tab) tea.Cmd {
 	if t.meta().ReadOnly && !m.canSelectUnbound(t) {
-		m.warn(m.tr("Read-only: "+line(t.meta().Owner)+" is writing this session; the model cannot be changed", "只读：会话正被 "+line(t.meta().Owner)+" 写入，不能切换模型"))
-		return nil
+		return m.warn(m.tr("Read-only: "+line(t.meta().Owner)+" is writing this session; the model cannot be changed", "只读：会话正被 "+line(t.meta().Owner)+" 写入，不能切换模型"))
 	}
 	f := &t.footer
 	refresh := m.routes && !f.pinned
@@ -204,52 +203,39 @@ func (m *Model) footerLevelsReady(r request, t *tab, levels []string) {
 	}
 }
 
-// footerSettle clears a panel request's in-flight flag when its tab has been
-// rebound to another handle meanwhile; the reply itself is dropped.
-func (m *Model) footerSettle(r request) {
-	t := m.byID(r.tab)
-	if t == nil {
-		return
-	}
-	f := &t.footer
-	switch r.method {
-	case proto.MethodSessionModels:
-		if f.version == r.version {
-			f.loading = false
-		}
-	case proto.MethodSessionThinkingLevels:
-		if f.levelsVersion == r.version {
-			f.levelsVersion = 0
-		}
-	case proto.MethodSessionSetModel, proto.MethodSessionSetThinking:
-		f.setting = false
-	}
-}
-
-// footerFailed ends a failed list or setting request.
-func (m *Model) footerFailed(r request, t *tab, e *proto.Error) {
+// Clear a panel request's in-flight flag after a failure or rebind. A nil
+// error marks a stale reply; it cannot replace data on the new binding.
+func (m *Model) finishFooter(r request, t *tab, e *proto.Error) {
 	if t == nil {
 		return
 	}
 	f := &t.footer
 	switch r.method {
 	case proto.MethodModelsPreview:
-		f.previewing, f.failed = false, true
+		if e != nil {
+			f.previewing, f.failed = false, true
+		}
 		return
 	case proto.MethodSessionModels:
 		if f.version == r.version {
-			f.loading, f.failed = false, true // the panel says so
+			f.loading = false
+			f.failed = f.failed || e != nil
 		}
 		return
 	case proto.MethodSessionThinkingLevels:
 		if f.levelsVersion == r.version {
-			f.levelsVersion, f.levelsFor, f.levels = 0, r.model, nil
+			f.levelsVersion = 0
+			if e != nil {
+				f.levelsFor, f.levels = r.model, nil
+			}
 		}
 		return
 	case proto.MethodSessionSetModel, proto.MethodSessionSetThinking:
 		f.setting = false
 	}
-	m.fail(r.method + m.tr(" failed (", " 失败（") + e.Code + m.tr("): ", "）：") + e.Message)
+	if e != nil {
+		m.fail(r.method + m.tr(" failed (", " 失败（") + e.Code + m.tr("): ", "）：") + e.Message)
+	}
 }
 
 // footerModels is the list the panel shows: the enabled scope by default,
@@ -261,14 +247,7 @@ func (m *Model) footerModels(t *tab) (models []view.ModelInfo, ready bool) {
 		if pv == nil {
 			return nil, false
 		}
-		list := pv.Models
-		if f.all && len(pv.Available) > 0 {
-			list = pv.Available
-		}
-		for _, x := range list {
-			models = append(models, x.ModelInfo)
-		}
-		return models, true
+		return previewModels(pv, f.all), true
 	}
 	if f.modelsFor != t.session {
 		return nil, false
@@ -282,7 +261,7 @@ func (m *Model) footerModels(t *tab) (models []view.ModelInfo, ready bool) {
 // footerOptions groups models by provider (pi-goui footerModelOptions).
 func footerOptions(models []view.ModelInfo) ([]footerOption, int) {
 	models = slices.Clone(models)
-	sort.SliceStable(models, func(i, j int) bool { return models[i].Provider < models[j].Provider })
+	slices.SortStableFunc(models, func(a, b view.ModelInfo) int { return cmp.Compare(a.Provider, b.Provider) })
 	var out []footerOption
 	width := 0
 	for i, x := range models {
@@ -344,48 +323,57 @@ func (m *Model) focusFooterRoute(t *tab, cursorRoute string) {
 	}
 }
 
-// footerGeom is the panel's box in main-pane coordinates, the first visible
-// option and the number of list rows. Drawing and hit tests share it.
-func (m *Model) footerGeom(t *tab) (footerRect, int, int) {
+// The frame and all its hit tests use the very same option list. Keep the
+// row counts with the box so looking up settings doesn't sort the catalog again.
+type modelPanel struct {
+	footerRect
+	options                        []footerOption
+	ready                          bool
+	header, settings, firstSetting int
+}
+
+// footerGeom returns the panel in main-pane coordinates and the visible window.
+func (m *Model) footerGeom(t *tab) (modelPanel, int, int) {
 	anchor := m.lay.model
 	if anchor.w == 0 {
-		return footerRect{}, 0, 0
+		return modelPanel{}, 0, 0
 	}
-	opts, optWidth, _ := m.footerOptionsFor(t)
-	width := 30 // fits both setting rows; long model names widen it
-	if len(opts) > 0 {
-		width = max(width, optWidth)
-	}
+	opts, optWidth, ready := m.footerOptionsFor(t)
 	header := m.filterChrome(t)
+	width := min(40, max(30, optWidth))
 	if m.routes {
-		width = min(38, max(width, optWidth+8))
+		width = min(38, max(30, optWidth+8))
 		if header > 0 {
-			width = 38 // 40 columns with padding, stable across backend switches
+			width = 38 // 40 with padding, stable across backend switches
 		}
-	} else {
-		width = min(width, 40)
 	}
 	width = min(width+2, m.lay.mainW)
-	overhead := footerFixedRows(header)
+	overhead, settings := footerFixedRows(header), 1
 	if _, ok := m.fastRow(t); ok && anchor.y > overhead+footerExtraRows {
-		overhead += footerExtraRows // a short terminal keeps the list and omits the row
+		overhead += footerExtraRows // omit this row on short terminals
+		settings++
 	}
-	count := min(footerMaxModels, anchor.y-overhead)
+	count := min(footerMaxModels, anchor.y-overhead, max(1, len(opts)))
 	if width < 12 || count < 1 {
-		return footerRect{}, 0, 0
+		return modelPanel{}, 0, 0
 	}
-	count = min(count, max(1, len(opts)))
 	start := min(t.footer.offset, max(0, len(opts)-count))
 	if m.routes && count == 1 && start+1 < len(opts) && opts[start].heading {
 		start++ // never leave a one-row viewport on a heading
 	}
 	height := count + overhead
-	return footerRect{x: min(anchor.x, max(0, m.lay.mainW-width)), y: anchor.y - height, w: width, h: height}, start, count
+	box := modelPanel{
+		footerRect: footerRect{x: min(anchor.x, max(0, m.lay.mainW-width)), y: anchor.y - height, w: width, h: height},
+		options:    opts, ready: ready, header: header, settings: settings, firstSetting: header + count + 2,
+	}
+	return box, start, count
 }
 
-func (m *Model) footerHasFastRow(t *tab) bool {
-	box, _, count := m.footerGeom(t)
-	return box.w > 0 && box.h == count+footerFixedRows(m.filterChrome(t))+footerExtraRows
+func (b modelPanel) setting(i int) hitRect {
+	if i >= b.settings {
+		return hitRect{}
+	}
+	return hitRect{x: b.x + footerInset, y: b.y + b.firstSetting + i, w: b.w - 2*footerInset}
 }
 
 // visibleModel resolves the cursor within the visible rows.
@@ -502,18 +490,8 @@ func (m *Model) displayThinking(t *tab, level string) string {
 
 // settingRect is the row's text area inside the panel.
 func (m *Model) settingRect(t *tab, fast bool) hitRect {
-	box, _, count := m.footerGeom(t)
-	if box.w == 0 {
-		return hitRect{}
-	}
-	row := box.y + count + 2 + m.filterChrome(t)
-	if fast {
-		if !m.footerHasFastRow(t) {
-			return hitRect{}
-		}
-		row += footerExtraRows
-	}
-	return hitRect{x: box.x + footerInset, y: row, w: box.w - 2*footerInset}
+	box, _, _ := m.footerGeom(t)
+	return box.setting(render.Variant(fast, 1, 0))
 }
 
 func (m *Model) settingLine(t *tab, inner int, fast bool) string {
@@ -575,7 +553,7 @@ func (m *Model) footerKey(t *tab, match func(string) bool, chord string, esc boo
 	if !m.footerVisible(t) {
 		return nil, false
 	}
-	switch {
+	switch step := selectionStep(match); {
 	case esc:
 		if t.footer.menu != 0 {
 			t.footer.menu = 0
@@ -584,10 +562,7 @@ func (m *Model) footerKey(t *tab, match func(string) bool, chord string, esc boo
 		}
 		return nil, true
 	case (chord == "tab" || chord == "shift+tab" || match("tui.input.tab")) && m.filterChrome(t) > 0:
-		dir := 1
-		if chord == "shift+tab" {
-			dir = -1
-		}
+		dir := render.Variant(chord == "shift+tab", -1, 1)
 		m.cycleBackend(t, dir)
 		return nil, true
 	case match("tui.input.tab"):
@@ -600,10 +575,8 @@ func (m *Model) footerKey(t *tab, match func(string) bool, chord string, esc boo
 		return m.stepSetting(t, -1, false), true
 	case match("tui.editor.cursorRight"):
 		return m.stepSetting(t, 1, false), true
-	case match("tui.select.up"):
-		return m.footerMove(t, -1), true
-	case match("tui.select.down"):
-		return m.footerMove(t, 1), true
+	case step != 0:
+		return m.footerMove(t, step), true
 	case match("tui.select.confirm") || match("tui.input.submit"):
 		return m.footerMove(t, 0), true
 	}
@@ -630,8 +603,8 @@ func (m *Model) footerMove(t *tab, direction int) tea.Cmd {
 	if f.loading || f.setting {
 		return nil
 	}
-	opts, _, _ := m.footerOptionsFor(t)
-	_, start, count := m.footerGeom(t)
+	box, start, count := m.footerGeom(t)
+	opts := box.options
 	i := visibleModel(opts, f.cursor, start, count)
 	if i < 0 {
 		return nil
@@ -714,43 +687,53 @@ func (m *Model) stepSetting(t *tab, dir int, fast bool) tea.Cmd {
 	return m.applySetting(t, r, r.index+dir, fast)
 }
 
-// footerClick handles a click in main-pane coordinates while the panel is
-// shown (or on the footer target). handled=false lets the click through.
-func (m *Model) footerClick(t *tab, x, y int) (tea.Cmd, bool) {
+// footerMouse handles clicks (delta 0) and wheel steps in main-pane
+// coordinates. An open panel consumes both, even outside its frame.
+func (m *Model) footerMouse(t *tab, x, y, delta int) (tea.Cmd, bool) {
 	if !m.footerVisible(t) {
 		return nil, false
 	}
+	f := &t.footer
+	box, start, count := m.footerGeom(t)
 	if menu, open := m.settingMenu(t); open {
-		t.footer.menu = 0
+		if delta == 0 {
+			f.menu = 0
+		}
 		if menu.contains(x, y) {
-			if row := y - menu.y - 1; row >= 0 && row < menu.count {
+			if row := y - menu.y - 1; delta == 0 && row >= 0 && row < menu.count {
 				return m.applySetting(t, menu.row, menu.start+row, menu.fast), true
 			}
 			return nil, true
 		}
-		// Its own row closes it; the other row opens instead.
-		if m.settingRect(t, menu.fast).contains(x, y) {
+		// A click on its row closes it; the other row opens instead.
+		if delta == 0 && box.setting(render.Variant(menu.fast, 1, 0)).contains(x, y) {
 			return nil, true
 		}
 	}
-	box, start, count := m.footerGeom(t)
 	if !box.contains(x, y) {
-		// Anywhere else, the footer target included, closes it (pi-goui).
-		m.dismissFooter(t)
+		if delta == 0 {
+			// Anywhere else, the footer target included, closes it (pi-goui).
+			m.dismissFooter(t)
+		}
 		return nil, true
 	}
-	for i, fast := range []bool{false, true} {
-		if m.settingRect(t, fast).contains(x, y) {
-			if m.settingRow(t, fast).enabled() {
-				t.footer.menu = i + 1
+	for i := range box.settings {
+		if box.setting(i).contains(x, y) {
+			if delta != 0 {
+				return m.stepSetting(t, delta, i > 0), true
+			}
+			if m.settingRow(t, i > 0).enabled() {
+				f.menu = i + 1
 			}
 			return nil, true
 		}
 	}
-	f := &t.footer
-	opts, _, _ := m.footerOptionsFor(t)
-	header := m.filterChrome(t)
-	if header > 0 && y == box.y+1 && !f.setting {
+	opts := box.options
+	if delta != 0 {
+		f.offset = min(max(0, f.offset+delta), max(0, len(opts)-count))
+		return nil, true
+	}
+	if box.header > 0 && y == box.y+1 && !f.setting {
 		col := x - box.x - footerInset
 		for _, b := range m.backendTabs(t, box.w-2*footerInset) {
 			if col >= b.x && col < b.x+b.width {
@@ -760,7 +743,7 @@ func (m *Model) footerClick(t *tab, x, y int) (tea.Cmd, bool) {
 		}
 		return nil, true
 	}
-	row := y - box.y - 1 - header
+	row := y - box.y - 1 - box.header
 	if f.loading || f.setting || row < 0 || row >= count || start+row >= len(opts) || opts[start+row].heading {
 		return nil, true
 	}
@@ -769,28 +752,6 @@ func (m *Model) footerClick(t *tab, x, y int) (tea.Cmd, bool) {
 		return nil, true
 	}
 	return m.applyModel(t, opts[f.cursor]), true
-}
-
-// footerWheel steps a setting under the pointer or scrolls the list; while
-// the panel is shown the wheel never scrolls the transcript.
-func (m *Model) footerWheel(t *tab, x, y, delta int) (tea.Cmd, bool) {
-	if !m.footerVisible(t) {
-		return nil, false
-	}
-	if menu, open := m.settingMenu(t); open && menu.contains(x, y) {
-		return nil, true
-	}
-	for _, fast := range []bool{false, true} {
-		if m.settingRect(t, fast).contains(x, y) {
-			return m.stepSetting(t, delta, fast), true
-		}
-	}
-	box, _, count := m.footerGeom(t)
-	if box.contains(x, y) {
-		opts, _, _ := m.footerOptionsFor(t)
-		t.footer.offset = min(max(0, t.footer.offset+delta), max(0, len(opts)-count))
-	}
-	return nil, true
 }
 
 // footerPointer is true over the panel and its dropdown.
@@ -815,22 +776,24 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 	}
 	th := m.opts.Theme
 	f := &t.footer
-	opts, _, ready := m.footerOptionsFor(t)
-	var body []string
+	opts, ready, header := box.options, box.ready, box.header
+	cursor := visibleModel(opts, f.cursor, start, count)
+	body := make([]string, header+count)
 	loading := f.loading || (!ready && !f.failed && (f.previewing || !t.offline()))
 	switch {
 	case loading:
-		body = []string{m.tr("Loading…", "正在加载…")}
+		body[header] = m.tr("Loading…", "正在加载…")
 	case f.setting:
-		body = []string{m.tr("Applying selection…", "正在应用…")}
+		body[header] = m.tr("Applying selection…", "正在应用…")
 	case t.meta().Phase == proto.PhaseStarting:
-		body = []string{m.tr("Opening session…", "正在打开会话…")}
+		body[header] = m.tr("Opening session…", "正在打开会话…")
 	case f.failed && !t.offline():
-		body = []string{m.tr("Options unavailable", "选项不可用")}
-	case t.offline() && len(opts) == 0:
-		body = []string{m.tr("No local model preview", "没有本地模型预览")}
+		body[header] = m.tr("Options unavailable", "选项不可用")
+	case len(opts) == 0 && t.offline():
+		body[header] = m.tr("No local model preview", "没有本地模型预览")
+	case len(opts) == 0:
+		body[header] = m.tr("No available options", "没有可用选项")
 	default:
-		cursor := visibleModel(opts, f.cursor, start, count)
 		for row, o := range opts[start:min(len(opts), start+count)] {
 			prefix := "    "
 			if o.heading {
@@ -838,39 +801,19 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 			} else if start+row == cursor {
 				prefix = "  ▎ "
 			}
-			body = append(body, prefix+line(o.label))
+			body[header+row] = prefix + line(o.label)
 		}
-		if len(body) == 0 {
-			body = []string{m.tr("No available options", "没有可用选项")}
-		}
-	}
-	for len(body) < count {
-		body = append(body, "")
-	}
-	header := m.filterChrome(t)
-	if header > 0 {
-		body = append(make([]string, header), body...)
-	}
-	details := []string{""}
-	if box.h == count+footerFixedRows(header)+footerExtraRows {
-		details = append(details, "")
-	}
-	settings := len(details)
-	if header > 0 {
-		details = append(details, "")
 	}
 	inner := box.w - 2*footerInset
-	for i, line := range body {
-		body[i] = " " + ansi.Truncate(line, inner, "…")
+	for i, l := range body {
+		body[i] = " " + ansi.Truncate(l, inner, "…")
 	}
+	details := make([]string, box.settings+min(header, 1)) // shortcuts when tabbed
 	frame := render.SidebarDetailFrame(body, details, box.w, th)
 	px, py := m.side.pointerX-m.lay.mainX, m.side.pointerY
 	menu, menuOpen := m.settingMenu(t)
 	if header > 0 {
-		hover := -1
-		if m.side.pointerKnown && !menuOpen && !f.setting && py == box.y+1 {
-			hover = px - box.x - footerInset
-		}
+		hover := render.Variant(m.side.pointerKnown && !menuOpen && !f.setting && py == box.y+1, px-box.x-footerInset, -1)
 		models := 0
 		for _, o := range opts {
 			if !o.heading {
@@ -889,12 +832,12 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 		footerFrameRow(frame, 1+header+count, box.w, divider)
 	}
 	if m.routes && ready && !loading && !f.setting && t.meta().Phase != proto.PhaseStarting && !f.failed {
-		m.paintRouteRows(frame, opts, box.w, header, start, count, visibleModel(opts, f.cursor, start, count))
+		m.paintRouteRows(frame, opts, box.w, header, start, count, cursor)
 	}
-	for i := range settings {
-		row := count + 2 + i + header
+	for i := range box.settings {
+		row := box.firstSetting + i
 		footerFrameRow(frame, row, box.w, m.settingLine(t, inner, i > 0))
-		if !menuOpen && m.side.pointerKnown && m.settingRect(t, i > 0).contains(px, py) && m.settingRow(t, i > 0).enabled() {
+		if !menuOpen && m.side.pointerKnown && box.setting(i).contains(px, py) && m.settingRow(t, i > 0).enabled() {
 			frame[row] = hoverInner(frame[row], box.w, th)
 		}
 	}
@@ -903,7 +846,7 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 		i := hover + 1 + header
 		if !m.routes {
 			frame[i] = hoverInner(frame[i], box.w, th)
-		} else if start+hover != visibleModel(opts, f.cursor, start, count) {
+		} else if start+hover != cursor {
 			row := frame[i]
 			content := ansi.Cut(row, footerInset, box.w-footerInset)
 			footerFrameRow(frame, i, box.w, render.SidebarHoverRow(content, inner))
@@ -920,15 +863,9 @@ func (m *Model) settingMenuBox(menu settingMenu, px, py int) []string {
 	inner := max(0, menu.w-4)
 	rows := []string{"╭" + strings.Repeat("─", max(0, menu.w-2)) + "╮"}
 	for i := menu.start; i < menu.start+menu.count; i++ {
-		text := "  "
-		if i == menu.row.index {
-			text = "> "
-		}
+		text := render.Variant(i == menu.row.index, "> ", "  ")
 		text = ansi.Truncate(text+line(menu.row.labels[i]), inner, "…")
-		color := th.Text
-		if i == menu.row.index {
-			color = th.Accent
-		}
+		color := render.Variant(i == menu.row.index, th.Accent, th.Text)
 		rows = append(rows, "│ "+paint(text+strings.Repeat(" ", max(0, inner-ansi.StringWidth(text))), color)+" │")
 	}
 	rows = append(rows, "╰"+strings.Repeat("─", max(0, menu.w-2))+"╯")

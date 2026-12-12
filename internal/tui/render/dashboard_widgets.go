@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -35,6 +35,11 @@ func (d Dashboard) activityWidget(w int, t config.Theme) widgetBody {
 	return widgetBody{rows: rows, activity: a}
 }
 
+func activityShare(n, total float64) string {
+	pct := fmt.Sprintf("%.0f%%", 100*n/total)
+	return Variant(n > 0 && pct == "0%", "<1%", pct)
+}
+
 // Metric rows align at ordinary widths and fall back to wrapping rather than clipping digits.
 func metricRow(label, value string, labelWidth, w int) []string {
 	n := ansi.StringWidth(label)
@@ -46,10 +51,7 @@ func metricRow(label, value string, labelWidth, w int) []string {
 }
 
 func measured(value string, nonzero bool, color string, t config.Theme) string {
-	if !nonzero {
-		color = t.Muted
-	}
-	return paint(value, color)
+	return paint(value, Variant(nonzero, color, t.Muted))
 }
 
 func (d Dashboard) todayWidget(w int, t config.Theme) widgetBody {
@@ -71,10 +73,7 @@ func (d Dashboard) todayWidget(w int, t config.Theme) widgetBody {
 func (d Dashboard) worktreeWidget(w int, t config.Theme) widgetBody {
 	g := d.Git
 	if g == nil {
-		s := tr(t, "Checking Git…", "正在检查 Git…")
-		if d.GitReady {
-			s = tr(t, "Not a worktree or Git unavailable", "不是 Git 工作区或 Git 不可用")
-		}
+		s := Variant(d.GitReady, tr(t, "Not a worktree or Git unavailable", "不是 Git 工作区或 Git 不可用"), tr(t, "Checking Git…", "正在检查 Git…"))
 		return widgetBody{rows: widgetLines(s, w, t.Muted)}
 	}
 	state, color := countLabel(g.ChangedFiles, "changed file", "个文件有改动", t), t.Muted
@@ -168,15 +167,9 @@ func (d Dashboard) modelWidget(w int, t config.Theme) widgetBody {
 		rows = append(rows, bar.String())
 	}
 	for _, model := range models {
-		pct := fmt.Sprintf("%.0f%%", float64(model.Count)*100/float64(total))
-		if pct == "0%" && model.Count > 0 {
-			pct = "<1%"
-		}
+		pct := activityShare(float64(model.Count), float64(total))
 		nameWidth := w - ansi.StringWidth(pct) - 4 // marker, space and a two-cell value gutter
-		nameColor := t.Text
-		if model.color == t.Muted {
-			nameColor = t.Muted
-		}
+		nameColor := Variant(model.color == t.Muted, t.Muted, t.Text)
 		marker := paint("■", model.color)
 		if nameWidth < 1 {
 			rows = append(rows, widgetLines("■ "+oneLine(model.Name)+" "+pct, w, nameColor)...)
@@ -209,4 +202,59 @@ func (d Dashboard) shortcutsWidget(w int, t config.Theme) widgetBody {
 // quotaWidget is the plan-usage body shared with the sidebar detail.
 func (d Dashboard) quotaWidget(w int, t config.Theme) widgetBody {
 	return widgetBody{rows: planUsageRows(d.Quotas, w, t)}
+}
+
+// Compact nonnegative counts. Promote before rounding would produce 1000
+// of the smaller unit; use scientific notation beyond the supported units.
+func dashboardNumber(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10)
+	}
+	for _, u := range [...]struct {
+		scale  int64
+		suffix string
+	}{{1000, "K"}, {1_000_000, "M"}, {1_000_000_000, "B"}} {
+		if n < 1000*u.scale-u.scale/20 {
+			tenths := (n + u.scale/20) / (u.scale / 10)
+			return strconv.FormatFloat(float64(tenths)/10, 'f', -1, 64) + u.suffix
+		}
+	}
+	return strconv.FormatFloat(float64(n), 'g', 3, 64)
+}
+
+func (d Dashboard) tokenWidget(w int, t config.Theme) widgetBody {
+	s := d.stats()
+	if s == nil {
+		return d.missing(w, t)
+	}
+	var rows []string
+	amount := func(label string, n int64, field uint8) {
+		value := "—"
+		if s.TokenKnown&field != 0 {
+			value = dashboardNumber(n)
+		}
+		rows = append(rows, tokenRow(label, value, w, t)...)
+	}
+	amount(tr(t, "Uncached input", "未缓存输入"), s.Input, tokenInput)
+	amount(tr(t, "Output", "输出"), s.Output, tokenOutput)
+
+	rows = append(rows, "")
+	amount(tr(t, "Reused input", "复用输入"), s.CacheRead, tokenCacheRead)
+	label := tr(t, "Cache hit", "缓存命中")
+	if s.CacheHit == nil {
+		return widgetBody{rows: append(rows, tokenRow(label, "—", w, t)...)}
+	}
+	share := *s.CacheHit
+	pct := fmt.Sprintf("%.1f%%", 100*share)
+	cells := w - ansi.StringWidth(label) - ansi.StringWidth(pct) - 2
+	if cells < 1 {
+		return widgetBody{rows: append(rows, tokenRow(label, pct, w, t)...)}
+	}
+	filled := int(math.Round(share * float64(cells)))
+	if cells > 1 && share > 0 && share < 1 {
+		filled = min(cells-1, max(1, filled))
+	}
+	rail := paint(strings.Repeat("━", filled), t.Accent) + paint(strings.Repeat("─", cells-filled), t.Border)
+	rows = append(rows, paint(label, t.Muted)+" "+rail+" "+paint(pct, t.Text))
+	return widgetBody{rows: rows}
 }

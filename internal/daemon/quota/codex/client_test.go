@@ -32,9 +32,7 @@ func put(t *testing.T, root, name string, value any) {
 	t.Helper()
 	data, err := json.Marshal(value)
 	require.NoError(t, err)
-	if err = os.WriteFile(filepath.Join(root, name), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, name), data, 0600))
 }
 func fixture(t *testing.T) *Client {
 	t.Helper()

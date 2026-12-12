@@ -23,13 +23,9 @@ func TestMultiBackendHandoffProcessExit(t *testing.T) {
 		s := testStore(t, filepath.Join(root, "state"))
 		a, b := native("pi", "a", "/project"), native("fake", "b", "/project")
 		l := observe(t, s, "a", a)
-		if err = s.Claim(t.Context(), l.ID, "b", b); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.Claim(t.Context(), l.ID, "b", b))
 		p := planFor(t, s, l.ID, "op", b.Key, "p10", "", 10)
-		if err = s.BeginTransfer(t.Context(), p); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.BeginTransfer(t.Context(), p))
 		os.Exit(42)
 	}
 	root := t.TempDir()
@@ -44,9 +40,7 @@ func TestMultiBackendHandoffProcessExit(t *testing.T) {
 	require.Thatf(t, errors.As(err, &x) && x.ExitCode() == 42, "fixture did not interrupt after the barrier: %v: %s", err, out)
 	ctx := t.Context()
 	s := testStore(t, filepath.Join(root, "state"))
-	if err = s.RecoverOperations(ctx); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.RecoverOperations(ctx))
 	o, err := s.Operation(ctx, "op")
 	require.That(t, err == nil && o.State == "unknown", o, err)
 	ts, err := s.Transfers(ctx, o.LogicalID)

@@ -36,7 +36,7 @@ const counts = computed(() => {
 </script>
 
 <template>
-  <WidgetCard icon="branch" :title="t('Worktree', '工作区')" testid="widget-worktree">
+  <WidgetCard id="worktree">
     <p v-if="!g" class="text-muted">{{ ready ? t('Not a worktree or Git unavailable', '不是 Git 工作区或 Git 不可用') : t('Checking Git…', '正在检查 Git…') }}</p>
     <div v-else class="space-y-2">
       <p class="flex min-w-0 flex-wrap items-baseline gap-x-1.5">

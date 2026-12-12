@@ -3,10 +3,10 @@ package render
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"unicode"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
@@ -40,21 +40,7 @@ func visualLabel(key string) string {
 	return Clean(string(r))
 }
 func visualScalar(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return "—"
-	case string:
-		return Clean(x)
-	case bool:
-		if x {
-			return "yes"
-		}
-		return "no"
-	case json.Number:
-		return string(x)
-	default:
-		return fmt.Sprint(x)
-	}
+	return tooldata.Scalar(v, Clean, "yes", "no")
 }
 
 type toolVisual struct {
@@ -94,27 +80,16 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 		if imagePayload {
 			v.line(indent+"Image attachment · "+mimeType+" · binary data retained in history", v.theme.Accent)
 		}
-		keys := make([]string, 0, len(x))
-		for key := range x {
+		path := tooldata.Path(x)
+		for _, key := range tooldata.Keys(x) {
 			if imagePayload && (key == "data" || key == "mimeType" || key == "mime_type") {
 				continue
 			}
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		path := visualString(x, "path", "file_path", "filePath", "filename")
-		for _, key := range keys {
 			child := x[key]
 			s, isString := child.(string)
 			if isString && (key == "code" || key == "command" || (key == "content" && path != "")) {
 				v.line(indent+visualLabel(key), v.theme.Muted)
-				language := ""
-				if key == "code" {
-					language = "javascript"
-				}
-				if key == "command" {
-					language = "bash"
-				}
+				language := map[string]string{"code": "javascript", "command": "bash"}[key]
 				v.source(s, path, language, 1)
 				continue
 			}
@@ -133,36 +108,40 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 		for i, child := range x {
 			v.structured(child, depth+1, fmt.Sprintf("%d", i+1))
 		}
-	case string:
-		if nested, ok := visualJSON([]byte(x)); ok {
-			switch nested.(type) {
-			case map[string]any, []any:
+	default:
+		text, isString := value.(string)
+		if !isString {
+			text = visualScalar(value)
+		} else {
+			if nested, ok := tooldata.NestedJSON(text); ok {
 				v.structured(nested, depth, label)
 				return
 			}
-		}
-		prefix := ""
-		if label != "" {
-			prefix = visualLabel(label) + ": "
-		}
-		if strings.Contains(x, "\n") {
-			if label != "" {
-				v.line(indent+visualLabel(label), v.theme.Muted)
+			if strings.Contains(text, "\n") {
+				if label != "" {
+					v.line(indent+visualLabel(label), v.theme.Muted)
+				}
+				for row := range strings.SplitSeq(cleanCode(text), "\n") {
+					v.line(indent+row, v.theme.Text)
+				}
+				return
 			}
-			for _, line := range strings.Split(cleanCode(x), "\n") {
-				v.line(indent+line, v.theme.Text)
-			}
-		} else {
-			v.line(indent+prefix+x, v.theme.Text)
 		}
-	default:
-		prefix := ""
 		if label != "" {
-			prefix = visualLabel(label) + ": "
+			indent += visualLabel(label) + ": "
 		}
-		v.line(indent+prefix+visualScalar(x), v.theme.Text)
+		v.line(indent+text, v.theme.Text)
 	}
 }
+
+func (v *toolVisual) output(text string) {
+	if value, ok := visualJSON([]byte(text)); ok {
+		v.structured(value, 0, "")
+	} else {
+		v.literal(text)
+	}
+}
+
 func (v *toolVisual) result(item view.Item) {
 	title := tr(v.theme, "Result", "结果")
 	if item.Error {
@@ -171,12 +150,12 @@ func (v *toolVisual) result(item view.Item) {
 		title = tr(v.theme, "Partial result", "部分结果")
 	}
 	v.heading(title)
+	v.resultBody(item)
+}
+
+func (v *toolVisual) resultBody(item view.Item) {
 	if item.Text != "" {
-		if value, ok := visualJSON([]byte(item.Text)); ok {
-			v.structured(value, 0, "")
-		} else {
-			v.literal(item.Text)
-		}
+		v.output(item.Text)
 	} else if item.Running {
 		v.line(tr(v.theme, "Waiting for output…", "等待输出…"), v.theme.Warning)
 	} else if item.HasResult {
@@ -223,7 +202,7 @@ func toolDetailRows(item view.Item, theme config.Theme, width int, providers ...
 	if width <= 0 {
 		return nil
 	}
-	tools := firstTools(providers)
+	tools := at(providers, 0)
 	if tools != nil && tools.Detail != nil {
 		if rows, ok := tools.Detail(cardHost(), item, theme, width); ok {
 			return rows
@@ -245,10 +224,7 @@ func toolDetailRows(item view.Item, theme config.Theme, width int, providers ...
 		command := visualString(args, "command", "cmd", "script")
 		if command != "" {
 			v.heading("Command")
-			language := "bash"
-			if name == "powershell" {
-				language = "powershell"
-			}
+			language := Variant(name == "powershell", "powershell", "bash")
 			v.source(command, "", language, 1)
 		}
 		v.section(item.Arguments, false)
@@ -294,25 +270,18 @@ func toolPreview(item view.Item) string {
 			summary = fmt.Sprintf("from line %d", offset)
 		}
 	}
-	if summary == "" && item.Text != "" {
+	if item.Error {
+		summary = "" // a failed write/edit must show its error, not the requested change
+	}
+	if summary == "" && item.Text != "" && (!item.Error || strings.TrimSpace(Clean(item.Text)) != "") {
 		if obj, ok := visualJSON([]byte(item.Text)); ok {
 			summary = resultSynopsis(obj)
 		} else {
-			lines := strings.Split(strings.TrimSpace(Clean(item.Text)), "\n")
-			summary = lines[0]
-			if len(lines) > 1 {
-				summary += fmt.Sprintf(" · %d lines", len(lines))
+			text := strings.TrimSpace(Clean(item.Text))
+			summary, _, _ = strings.Cut(text, "\n")
+			if n := strings.Count(text, "\n"); n > 0 && !item.Error {
+				summary += fmt.Sprintf(" · %d lines", n+1)
 			}
-		}
-	}
-	if item.Error {
-		// A failed write/edit must preview its error, not the requested change.
-		if strings.TrimSpace(Clean(item.Text)) == "" {
-			summary = "Failed · no error output"
-		} else if value, ok := visualJSON([]byte(item.Text)); ok {
-			summary = resultSynopsis(value)
-		} else {
-			summary = strings.Split(strings.TrimSpace(Clean(item.Text)), "\n")[0]
 		}
 	}
 	if summary == "" {
@@ -337,4 +306,49 @@ func toolPreview(item view.Item) string {
 		return target + " · " + summary
 	}
 	return target + summary
+}
+
+const genericOutputRows = 8
+
+func genericTool(name string, tools ...*ToolViews) bool {
+	switch visualName(name) {
+	case "read", "bash", "shell", "powershell", "edit", "write", "codemode":
+		return false
+	default:
+		return !extensionPolicy(name, at(tools, 0)).Specialized
+	}
+}
+
+func genericToolRows(item view.Item, theme config.Theme, width int) []string {
+	var rows []string
+	if args, valid := visualJSON(item.Arguments); !valid {
+		rows = append(rows, fit(paint(tr(theme, "Parameters unavailable", "参数不可用"), theme.Warning), width))
+	} else if args != nil {
+		// Reuse the safe field renderer, then collapse parameters to one dim line.
+		// It omits binary image payloads and does not dump raw protocol JSON.
+		params := toolVisual{theme: config.Theme{}, width: max(80, width)}
+		params.structured(args, 0, "")
+		var fields []string
+		for _, row := range params.rows {
+			if text := strings.TrimSpace(ansi.Strip(row)); text != "" {
+				fields = append(fields, text)
+			}
+		}
+		if len(fields) > 0 {
+			rows = append(rows, fit(paint("("+strings.Join(fields, " · ")+")", visualDim(theme)), width))
+		}
+	}
+	output := toolVisual{theme: theme, width: width}
+	output.resultBody(item)
+	if item.Error {
+		rows = append(rows, fit(paint(tr(theme, "Failed", "失败"), theme.Error), width))
+	}
+	if len(rows) > 0 {
+		rows = append(rows, "")
+	}
+	rows = append(rows, output.rows[:min(len(output.rows), genericOutputRows)]...)
+	if len(output.rows) > genericOutputRows {
+		rows = append(rows, fit(paint(tr(theme, "… (truncated)", "…（已截断）"), theme.Muted), width))
+	}
+	return rows
 }

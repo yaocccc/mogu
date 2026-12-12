@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useClock } from '@/ui/timing'
+import { computed } from 'vue'
 import type { Tab } from '@/stores/sessions'
 import { tabMeta } from '@/stores/sessions'
 import { daemonNow } from '@/stores/daemon'
@@ -21,22 +22,7 @@ import { timeOf, workingParts } from './stats'
 const props = defineProps<{ tab: Tab | null }>()
 const meta = computed(() => tabMeta(props.tab))
 
-const now = ref(daemonNow())
-let timer: ReturnType<typeof setInterval> | undefined
-const ticking = computed(() => !!meta.value && (meta.value.working?.active || meta.value.busy))
-watch(
-  ticking,
-  (on) => {
-    clearInterval(timer)
-    timer = undefined
-    if (on) {
-      now.value = daemonNow()
-      timer = setInterval(() => (now.value = daemonNow()), 1000)
-    }
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => clearInterval(timer))
+const now = useClock(1000, daemonNow, () => !!(meta.value?.working?.active || meta.value?.busy))
 
 type Line = { kind: 'spin' | 'done' | 'error' | 'muted'; text: string; parts?: string[] } | null
 

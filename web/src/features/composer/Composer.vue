@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, isBusy, setDraft, tabMeta } from '@/stores/sessions'
-import type { Tab } from '@/stores/sessions'
+import { abort, isBusy, setDraft, tabMeta, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { workspace } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
-import { Icon, Spinner } from '@/ui'
+import { listStep } from '@/ui/keys'
+import { Icon, IconButton, Spinner } from '@/ui'
 import { dequeue, submit } from './actions'
 import { fileItems, fileScope, mention, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
@@ -61,7 +61,6 @@ const canSend = computed(
 const dismissed = ref<string | null>(null)
 const selected = ref(0)
 const files = ref<{ key: string; items: CompletionItem[]; waiting: boolean }>({ key: '', items: [], waiting: false })
-let fileTimer: ReturnType<typeof setTimeout> | undefined
 let fileVersion = 0
 
 const slash = computed(() => slashQuery(text.value, caret.value))
@@ -113,14 +112,13 @@ watch(
 
 watch(
   () => (kind.value === 'file' ? fileKey() : ''),
-  (key) => {
-    clearTimeout(fileTimer)
+  (key, _, cleanup) => {
     if (!key || files.value.key === key) return
     const m = at.value!
     const where = scope.value!
     const version = ++fileVersion
-    files.value = { key: files.value.key, items: files.value.items, waiting: true }
-    fileTimer = setTimeout(async () => {
+    files.value = { ...files.value, waiting: true }
+    const timer = setTimeout(async () => {
       try {
         // An older daemon rejects a draft (no session): no completion then.
         const v = await call(Methods.FSFiles, { ...where, query: m.query, limit: 50 })
@@ -130,9 +128,9 @@ watch(
         if (version === fileVersion) files.value = { key, items: [], waiting: false }
       }
     }, 120)
+    cleanup(() => clearTimeout(timer))
   },
 )
-onBeforeUnmount(() => clearTimeout(fileTimer))
 
 function syncCaret() {
   const el = area.value
@@ -152,28 +150,16 @@ function setCaret(pos: number) {
 
 function accept(item: CompletionItem) {
   const value = text.value
-  let start: number, end: number
-  if (kind.value === 'slash') {
-    start = 0
-    const sp = value.search(/\s/)
-    end = sp < 0 ? value.length : sp
-    // Keep any text after the command name, without doubling the space.
-    const rest = value.slice(end)
-    const insert = rest.startsWith(' ') ? item.insert.trimEnd() : item.insert
-    const r = replaceRange(value, start, end, insert)
-    text.value = r.text
-    dismissed.value = r.text
-    setCaret(r.caret + (rest.startsWith(' ') ? 1 : 0))
-    return
-  }
-  const m = at.value
-  if (!m) return
-  start = m.start
-  end = caret.value
-  const r = replaceRange(value, start, end, item.insert)
+  const command = kind.value === 'slash'
+  const start = command ? 0 : at.value?.start
+  if (start === undefined) return
+  // A slash completion replaces only the command, preserving arguments and their separator.
+  const end = command ? value.match(/^\S*/)![0].length : caret.value
+  const spaced = command && value[end] === ' '
+  const r = replaceRange(value, start, end, spaced ? item.insert.trimEnd() : item.insert)
   text.value = r.text
-  if (!item.again) dismissed.value = r.text
-  setCaret(r.caret)
+  if (command || !item.again) dismissed.value = r.text
+  setCaret(r.caret + (spaced ? 1 : 0))
 }
 
 // ---- size and focus ----
@@ -235,17 +221,15 @@ function insertNewline(el: HTMLTextAreaElement) {
 }
 
 function onKey(e: KeyboardEvent) {
-  const ime = e.isComposing || composing.value || e.keyCode === 229
-  if (showList.value && !ime) {
+  if (e.isComposing || composing.value || e.keyCode === 229) return
+  const plain = !e.shiftKey && !e.altKey && !e.metaKey
+  const enter = e.key === 'Enter' && plain && !e.ctrlKey
+  if (showList.value) {
     const n = items.value.length
-    if ((e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) && n) {
+    const step = listStep(e, true)
+    if (step && n) {
       e.preventDefault()
-      selected.value = (selected.value + 1) % n
-      return
-    }
-    if ((e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) && n) {
-      e.preventDefault()
-      selected.value = (selected.value - 1 + n) % n
+      selected.value = (selected.value + step + n) % n
       return
     }
     if (e.key === 'Escape') {
@@ -254,46 +238,22 @@ function onKey(e: KeyboardEvent) {
       return
     }
     const item = items.value[selected.value] ?? items.value[0]
-    if (e.key === 'Tab' && item) {
-      e.preventDefault()
-      accept(item)
-      return
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && item) {
-      // A typed client command without arguments runs at once.
+    if (item && (e.key === 'Tab' || enter)) {
+      // A fully typed argument-free client command runs on Enter.
       const exact = kind.value === 'slash' && item.runnable && item.label === text.value.trim()
-      if (!exact) {
+      if (e.key === 'Tab' || !exact) {
         e.preventDefault()
-        accept(item)
-        return
+        return accept(item)
       }
     }
   }
-  if (e.key === 'Enter' && !e.shiftKey && !ime) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return
-    e.preventDefault()
-    void send()
-    return
-  }
-  if (e.key === 'j' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !ime) {
-    e.preventDefault()
-    insertNewline(e.target as HTMLTextAreaElement)
-    return
-  }
-  if (e.key === 'ArrowUp' && e.altKey && !ime && queue.value.length && props.tab) {
-    e.preventDefault()
-    void dequeue(props.tab)
-    return
-  }
-  if (e.key === 'Escape' && !ime && props.tab && composer.panelTab === props.tab.id) {
-    e.preventDefault()
-    composer.panelTab = ''
-    return
-  }
-  if (e.key === 'Escape' && !ime && busy.value) {
-    e.preventDefault()
-    stop()
-  }
+  if (enter) void send()
+  else if (e.key === 'j' && e.ctrlKey && plain) insertNewline(e.target as HTMLTextAreaElement)
+  else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab) void dequeue(props.tab)
+  else if (e.key === 'Escape' && props.tab && composer.panelTab === props.tab.id) composer.panelTab = ''
+  else if (e.key === 'Escape' && busy.value) stop()
+  else return
+  e.preventDefault()
 }
 
 // ---- images ----
@@ -315,15 +275,9 @@ async function addFiles(list: File[]) {
   }
 }
 
-function onPaste(e: ClipboardEvent) {
-  const list = imageFiles(e.clipboardData)
-  if (!list.length) return
-  e.preventDefault()
-  void addFiles(list)
-}
-function onDrop(e: DragEvent) {
-  dragging.value = false
-  const list = imageFiles(e.dataTransfer)
+function onTransfer(e: ClipboardEvent | DragEvent) {
+  if (e.type === 'drop') dragging.value = false
+  const list = imageFiles('clipboardData' in e ? e.clipboardData : e.dataTransfer)
   if (!list.length) return
   e.preventDefault()
   void addFiles(list)
@@ -409,21 +363,19 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         data-testid="composer-box"
         @dragover="onDragOver"
         @dragleave="dragging = false"
-        @drop="onDrop"
+        @drop="onTransfer"
       >
         <!-- attachments -->
         <div v-if="attachments.length" class="flex flex-wrap gap-2 px-3 pt-3" data-testid="attachments">
           <div v-for="a in attachments" :key="a.id" class="group relative overflow-hidden rounded-control border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
             <img :src="dataURL(a)" :alt="a.name" class="h-16 w-16 object-cover" draggable="false" />
-            <button
+            <IconButton
+              icon="x" :size="11" :stroke="2.4"
               class="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-fg/80 text-bg opacity-90 hover:opacity-100"
               :title="t('Remove', '移除')"
               :aria-label="t('Remove image', '移除图片')"
-              data-testid="remove-image"
-              @click="removeImage(a.id)"
-            >
-              <Icon name="x" :size="11" :stroke="2.4" />
-            </button>
+              data-testid="remove-image" @click="removeImage(a.id)"
+            />
           </div>
         </div>
 
@@ -441,21 +393,18 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           @click="syncCaret"
           @input="syncCaret"
           @select="syncCaret"
-          @paste="onPaste"
+          @paste="onTransfer"
           @compositionstart="composing = true"
           @compositionend="composing = false"
         />
         <div class="flex items-center gap-1 px-2 pb-2 pt-1 sm:px-2.5">
-          <button
+          <IconButton
+            icon="image" :disabled="!tab || readOnly"
             class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg"
-            :disabled="!tab || readOnly"
             :title="t(`Attach images (PNG, JPEG, GIF, WebP · ${maxMiB} MiB in total)`, `附加图片（PNG、JPEG、GIF、WebP · 共 ${maxMiB} MiB）`)"
             :aria-label="t('Attach images', '附加图片')"
-            data-testid="attach"
-            @click="fileInput?.click()"
-          >
-            <Icon name="image" :size="16" />
-          </button>
+            data-testid="attach" @click="fileInput?.click()"
+          />
           <input ref="fileInput" type="file" class="hidden" multiple :accept="accept_" data-testid="file-input" @change="pickFiles" />
           <div class="flex min-w-0 flex-1 items-center">
             <ModelControls :tab="tab" />

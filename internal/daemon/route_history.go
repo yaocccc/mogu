@@ -69,9 +69,7 @@ func (h *handle) readRouteThrough(through string) {
 	key := w.Source().Key
 	after := h.routes.tail
 	h.routes.reading = true
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 5*time.Second)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, 5*time.Second, func(ctx context.Context) {
 		data, e := readStableSpan(ctx, i.Driver, key, driver.Span{After: after, Through: through})
 		_, rich := i.Driver.(projectedReader)
 		h.post(func() {

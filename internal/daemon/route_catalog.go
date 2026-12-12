@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -188,15 +189,21 @@ wait:
 	return dir, nil
 }
 
+// Namespace is part of both the public route hash and the creation intent.
+func routeScope(d driver.Driver) string {
+	switch scope := d.(type) {
+	case interface{ DiscoveryNamespace() string }:
+		return scope.DiscoveryNamespace()
+	case interface{ RouteScope() string }:
+		return scope.RouteScope()
+	}
+	return ""
+}
+
 // A live binding may supply a narrower catalog than the cold preview. Always
 // replace that instance's preview, never union it with failed live validation.
 func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.ModelRoute, error) {
-	scope := ""
-	if d, ok := i.Driver.(interface{ DiscoveryNamespace() string }); ok {
-		scope = d.DiscoveryNamespace()
-	} else if d, ok := i.Driver.(interface{ RouteScope() string }); ok {
-		scope = d.RouteScope()
-	}
+	scope := routeScope(i.Driver)
 	seen := map[string]bool{}
 	rows := make([]proto.ModelRoute, 0, len(models))
 	for _, m := range models {
@@ -213,13 +220,9 @@ func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.Mode
 			return nil, fmt.Errorf("backend %s: duplicate model route", i.ID)
 		}
 		seen[id] = true
-		levels := slices.Clone(m.Thinking)
-		if !i.Capabilities.SetThinking {
-			levels = nil
-		}
-		label := i.Label
-		if label == "" {
-			label = i.ID
+		var levels []string
+		if i.Capabilities.SetThinking {
+			levels = slices.Clone(m.Thinking)
 		}
 		var speeds []string
 		for _, level := range []string{"normal", "fast", "ultrafast"} {
@@ -227,7 +230,7 @@ func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.Mode
 				speeds = append(speeds, level)
 			}
 		}
-		rows = append(rows, proto.ModelRoute{Speeds: speeds, RouteID: id, BackendID: i.ID, BackendName: label, Provider: m.Provider, Model: m.ID, Name: m.Name, Thinking: levels, Images: i.Capabilities.Images && m.Images, Available: i.Health == driver.Ready, Reason: i.HealthReason})
+		rows = append(rows, proto.ModelRoute{Speeds: speeds, RouteID: id, BackendID: i.ID, BackendName: cmp.Or(i.Label, i.ID), Provider: m.Provider, Model: m.ID, Name: m.Name, Thinking: levels, Images: i.Capabilities.Images && m.Images, Available: i.Health == driver.Ready, Reason: i.HealthReason})
 	}
 	return rows, nil
 }

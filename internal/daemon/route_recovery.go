@@ -6,12 +6,27 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+func (s *Server) recoverCreates(ctx context.Context) error {
+	pending, err := s.index.PendingCreates(ctx)
+	if err != nil {
+		return err
+	}
+	// The current intent format stores a reservation, not a durable native
+	// response. Preserve ownership uncertainty; let unrelated directories
+	// publish even if the crashed process never reported the allocated ID.
+	for _, i := range pending {
+		if err := s.index.MarkCreateUnknown(ctx, i.OperationID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // The wire request is normalized before model discovery or allocation. The
 // selected route after creation, expanded provider/model and native path are
@@ -23,13 +38,7 @@ func clientCreateRequest(v proto.SessionNewParams) []byte {
 
 func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 	// Replay precedes mutable preconditions, including disk/model discovery.
-	if v.Cwd == "" {
-		v.Cwd = s.cfg.Cwd
-	}
-	if v.Cwd == "~" || strings.HasPrefix(v.Cwd, "~/") {
-		v.Cwd = s.info.Home + strings.TrimPrefix(v.Cwd, "~")
-	}
-	v.Cwd = filepath.Clean(v.Cwd)
+	v.Cwd = filepath.Clean(s.expandCwd(v.Cwd))
 	if replay, err := s.replayClientCreate(p, id, v); replay {
 		if err != nil {
 			p.reply(id, nil, routeError(err))
@@ -82,6 +91,15 @@ func (s *Server) recoveryHandle(id string) *handle {
 	return nil
 }
 
+// Call only after verifying a reconnect from the original device.
+func (h *handle) adoptDraft(p *peer) {
+	next := *h.creation
+	next.creator = p
+	h.s.mu.Lock()
+	h.creation = &next
+	h.s.mu.Unlock()
+}
+
 func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParams) (bool, error) {
 	d, err := s.index.LookupClientCreate(p.ctx, v.CreationID, clientCreateRequest(v))
 	if err != nil {
@@ -122,11 +140,7 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 		if c.creator.ctx.Err() != nil && c.creator.device == p.device {
 			// Reconnect with the original request may adopt its still-live draft.
 			// Never evict an active creator or write to the native process here.
-			next := *c
-			next.creator = p
-			s.mu.Lock()
-			h.creation = &next
-			s.mu.Unlock()
+			h.adoptDraft(p)
 		}
 		h.touch()
 		ready <- draftResult{info: h.snapshot.Meta.SessionInfo}
@@ -178,42 +192,7 @@ func (s *Server) acknowledge(ctx context.Context, id string) (catalog.Operation,
 			h.publish()
 		})
 	} else if ms, e := s.index.Members(ctx, op.LogicalID); e == nil && len(ms) != 0 {
-		s.reconcileOpen(ctx, op.LogicalID, ms, "", nil)
+		s.reconcileOpen(ctx, op.LogicalID, "", nil)
 	}
 	return op, nil
-}
-
-// Some legacy queries first call ensureLive. A human acknowledgement is not
-// authorization to open, use or fork the uncertain writer via one of them.
-func (s *Server) legacyTailGuard(p *peer, f proto.Frame) error {
-	switch f.Method {
-	case proto.MethodSessionPrompt, proto.MethodSessionCompact, proto.MethodSessionDequeue,
-		proto.MethodSessionSetModel, proto.MethodSessionSetThinking, proto.MethodSessionFork,
-		proto.MethodSessionThinkingLevels, proto.MethodSessionCommands:
-	case proto.MethodSessionClose:
-		var close proto.SessionCloseParams
-		if p.routes.Load() || decode(f.Params, &close) != nil || close.Force {
-			return nil
-		}
-	case proto.MethodSessionModels:
-		if p.routes.Load() {
-			return nil
-		}
-	default:
-		return nil
-	}
-	var ref proto.SessionRef
-	if decode(f.Params, &ref) != nil || s.index == nil {
-		return nil
-	}
-	s.mu.Lock()
-	var id string
-	if h := s.handles[ref.Session]; h != nil {
-		id = h.logicalID
-	}
-	s.mu.Unlock()
-	if id != "" {
-		return s.index.CheckTail(p.ctx, id)
-	}
-	return nil
 }

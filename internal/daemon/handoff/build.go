@@ -5,6 +5,7 @@ package handoff
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -67,7 +68,6 @@ func Build(records []Record, covered []Range, budget int) (Plan, error) {
 	c := 0
 	first := true
 	total := len(header) + len(footer)
-	gaps := 0
 	for i, r := range records {
 		if r.Seq <= last {
 			return Plan{}, ErrEvidence
@@ -84,7 +84,6 @@ func Build(records []Record, covered []Range, budget int) (Plan, error) {
 			skip[i] = true
 			continue
 		}
-		gaps++
 		if !r.PublicText || (r.Role != "user" && r.Role != "assistant") {
 			if r.Required {
 				return Plan{}, ErrEvidence
@@ -124,43 +123,30 @@ func Build(records []Record, covered []Range, budget int) (Plan, error) {
 			}
 			total += len(lines[i])
 			selected[i] = true
-			gaps--
 		}
 	}
-	allCovered := true
-	for _, s := range skip {
-		if !s {
-			allCovered = false
-			break
-		}
-	}
-	if allCovered {
+	if !slices.Contains(skip, false) {
 		return Plan{}, nil
 	}
 	// If every remaining line fits, no omission marker is needed.
 	room := budget - total
-	fits := room >= 0
 	for i, line := range lines {
 		if skip[i] || selected[i] {
 			continue
 		}
 		if line == "" || len(line) > room {
-			fits = false
+			total += len(missing)
+			if total > budget {
+				return Plan{}, ErrBudget
+			}
 			break
 		}
 		room -= len(line)
 	}
-	if !fits {
-		total += len(missing)
-		if total > budget {
-			return Plan{}, ErrBudget
-		}
-	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		if !selected[i] && lines[i] != "" && len(lines[i]) <= budget-total {
+	for i, line := range slices.Backward(lines) {
+		if !selected[i] && line != "" && len(line) <= budget-total {
 			selected[i] = true
-			total += len(lines[i])
-			gaps--
+			total += len(line)
 		}
 	}
 	var p Plan
@@ -177,7 +163,7 @@ func Build(records []Record, covered []Range, budget int) (Plan, error) {
 			p.Omitted = extend(p.Omitted, r.Seq)
 		}
 	}
-	if gaps > 0 {
+	if len(p.Omitted) > 0 {
 		out.WriteString(missing)
 	}
 	out.WriteString(footer)

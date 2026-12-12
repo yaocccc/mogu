@@ -4,8 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -18,10 +16,7 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	if file != "" || h.logicalID == "" {
 		return false, ""
 	}
-	members := h.timelineMembers
-	if current := h.routes.membership.Load(); current != nil {
-		members = *current
-	}
+	members := h.timelineMembership()
 	if members == nil {
 		members = []catalog.Member{h.coldMember}
 	}
@@ -34,8 +29,8 @@ func (s *Server) nativePiOwner(m catalog.Member) bool {
 	}
 	i, ok := s.backends.Lookup(m.Instance)
 	d, piOwner := i.Driver.(*pi.Driver)
-	tag, rel, loc := strings.Cut(m.Key.Discriminator, ":")
-	return ok && piOwner && d.DiscoveryNamespace() == m.Key.Namespace && loc && tag != "" && filepath.IsLocal(rel) && filepath.Clean(rel) == rel && filepath.Ext(rel) == ".jsonl"
+	tag, _, loc := pi.SplitLocator(m.Key)
+	return ok && piOwner && d.DiscoveryNamespace() == m.Key.Namespace && loc && tag != ""
 }
 
 // Never use a caller's file, or an instance alias, to authorize mutation.
@@ -88,8 +83,8 @@ func (s *Server) withPiMutation(ctx context.Context, row catalog.Logical, m cata
 	if !on || !ok || i.Kind != "pi" || d.DiscoveryNamespace() != m.Key.Namespace {
 		return logicalUnavailable("native_owner_unavailable")
 	}
-	tag, rel, ok := strings.Cut(m.Key.Discriminator, ":")
-	if !ok || tag == "" || !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || filepath.Ext(rel) != ".jsonl" {
+	tag, rel, ok := pi.SplitLocator(m.Key)
+	if !ok || tag == "" {
 		return logicalUnavailable("unverified_identity")
 	}
 	file := filepath.Join(m.Key.Namespace, rel)
@@ -97,7 +92,7 @@ func (s *Server) withPiMutation(ctx context.Context, row catalog.Logical, m cata
 		return logicalUnavailable("unverified_identity")
 	}
 	st, err := os.Lstat(file)
-	if err != nil || legacyInode(st) != tag || !singleNativeLink(st) {
+	if err != nil || pi.InodeTag(st) != tag || !pi.SingleLink(st) {
 		return logicalUnavailable("unverified_identity")
 	}
 	selected := session.SelectedMutationIdentity(file, st)
@@ -106,7 +101,7 @@ func (s *Server) withPiMutation(ctx context.Context, row catalog.Logical, m cata
 			return logicalUnavailable("unverified_identity")
 		}
 		current, err := os.Lstat(file)
-		if err != nil || !selected.Matches(current) || !singleNativeLink(current) {
+		if err != nil || !selected.Matches(current) || !pi.SingleLink(current) {
 			return logicalUnavailable("unverified_identity")
 		}
 		f, err := session.InspectSelectedMutationFile(file, m.Key.ID, selected)
@@ -146,11 +141,11 @@ func (s *Server) withLogicalMutation(ctx context.Context, id string, kind mutati
 		// CheckDeleteAll still requires the turn to have actually terminated.
 		b := h.routes.checkpoint
 		blocked := b != nil && (kind != deleteAllMembers || b.probing || !b.unverifiedHandoff)
-		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routeAdmissionBusy() || h.busy() || blocked || h.routes.acceptedDebt != nil || len(h.routes.terminalDebt)+len(h.routes.queue) > 0 || h.routes.closing != nil || h.routes.cleanupFenced || h.routes.legacySetting || h.client != nil {
+		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.inFlight() || h.busy() || blocked || h.routes.hasDebt() || len(h.routes.queue) > 0 || h.routes.closing != nil || h.routes.cleanupFenced || h.routes.legacySetting || h.client != nil {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
-		w, epoch, activity := h.routes.writer, h.routes.epoch, h.routes.activity
+		w, epoch := h.routes.writer, h.routes.epoch
 		h.routes.legacySetting = true // submit admission fence, independent of the close generation
 		h.routes.transition.Store(true)
 		finish := func(err error) {
@@ -190,17 +185,16 @@ func (s *Server) withLogicalMutation(ctx context.Context, id string, kind mutati
 			h.phase = proto.PhaseStopping
 			h.ops.Go(func() {
 				e := mutate(func(record func() error) error {
-					committed := make(chan error, 1)
-					if !h.post(func() {
+					err, ok := askActor(context.Background(), h, func() error {
 						if h.retired || h.routes.writer != nil || h.routes.epoch != epoch || h.logicalID != id || !h.routes.transition.Load() {
-							committed <- logicalUnavailable("stale_binding")
-							return
+							return logicalUnavailable("stale_binding")
 						}
-						committed <- record()
-					}) {
+						return record()
+					})
+					if !ok {
 						return logicalUnavailable("session_closed")
 					}
-					return <-committed
+					return err
 				})
 				h.post(func() { h.phase = prior; finish(e) })
 			})
@@ -214,27 +208,15 @@ func (s *Server) withLogicalMutation(ctx context.Context, id string, kind mutati
 			return
 		}
 		h.routes.closing = w
-		h.ops.Go(func() {
-			probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-			var ok bool
-			e := check(probe)
-			if e == nil {
-				ok, e = w.ConfirmIdle(probe)
-			}
-			if e == nil && ok {
-				e = check(probe)
-			}
-			cancel()
-			h.post(func() {
-				if !ok || e != nil || h.routes.writer != w || h.routes.closing != w || h.routes.activity != activity || h.routes.epoch != epoch || h.busy() || h.routeAdmissionBusy() {
-					if h.routes.closing == w {
-						h.routes.closing = nil
-					}
-					finish(problem(proto.CodeBusy, "writer busy"))
-					return
-				}
+		h.probeRouteIdle(ctx, check, func(idle bool) {
+			if idle && h.routes.closing == w && !h.busy() && !h.routes.inFlight() {
 				h.releaseClosedRoute(afterClose)
-			})
+				return
+			}
+			if h.routes.closing == w {
+				h.routes.closing = nil
+			}
+			finish(problem(proto.CodeBusy, "writer busy"))
 		})
 	}) {
 		select {

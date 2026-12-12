@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -9,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
@@ -30,14 +32,10 @@ func (m *Model) openSettings(selected string) tea.Cmd {
 
 func (m *Model) refreshSettings(p *popup, selected string) {
 	if selected == "" {
-		if o, ok := p.chosen(); ok {
-			selected = o.value
-		}
+		o, _ := p.chosen()
+		selected = o.value
 	}
-	side := m.tr("Left", "左侧")
-	if m.opts.SidebarRight {
-		side = m.tr("Right", "右侧")
-	}
+	side := render.Variant(m.opts.SidebarRight, m.tr("Right", "右侧"), m.tr("Left", "左侧"))
 	layout := m.opts.Dashboard.Normalized()
 	shown := 0
 	for _, w := range layout {
@@ -96,14 +94,10 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	}
 	const footerRows = 3
 	room := avail - len(rows) - footerRows
-	stride := 1
-	if room >= 2*len(p.options) {
-		stride = 2
-	}
-	n := min(len(p.options), room/stride)
-	p.top = max(0, min(p.top, len(p.options)-n))
-	p.top = max(p.selected-n+1, min(p.top, p.selected))
-	g := popupGeom{active: true, w: boxW, optionY: len(rows), optionStride: stride, rows: n, first: p.top}
+	stride := render.Variant(room >= 2*len(p.options), 2, 1)
+	g := p.settingsWindow(boxW, len(rows), room/stride)
+	g.optionStride = stride
+	n := g.rows
 	var detail []string
 	if wide {
 		g.optionRight = 3 + leftW
@@ -112,15 +106,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 			detail = append(detail, bold(s, t.Accent))
 		}
 		detail = append(detail, "")
-		for _, s := range wrapText(selected.hint, rightW) {
-			detail = append(detail, paint(s, t.Muted))
-		}
-	}
-	detailLine := func(i int) string {
-		if i < len(detail) {
-			return detail[i]
-		}
-		return ""
+		detail = paintWrapped(detail, selected.hint, rightW, t.Muted)
 	}
 	selectedStyle := lipgloss.NewStyle().Bold(true)
 	if t.Accent != "" {
@@ -138,7 +124,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 				content = selectedStyle.Render(clip("▸ "+label, leftW))
 			}
 			k := (i - p.top) * stride
-			rows = append(rows, split(content, detailLine(k)), split("  "+paint(value, t.Muted), detailLine(k+1)))
+			rows = append(rows, split(content, rowAt(detail, k)), split("  "+paint(value, t.Muted), rowAt(detail, k+1)))
 			continue
 		}
 		rail := "  "
@@ -151,10 +137,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 			rows = append(rows, body(rail+paint(line(o.hint), t.Muted)))
 		}
 	}
-	action := m.tr("switch", "切换")
-	if selected.value == "theme" || selected.value == "dashboard" {
-		action = m.tr("open", "打开")
-	}
+	action := render.Variant(selected.value == "theme" || selected.value == "dashboard", m.tr("open", "打开"), m.tr("switch", "切换"))
 	help := m.keyLabel("tui.select.confirm") + " " + action + "  ·  " + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 	if n < len(p.options) {
 		help = fmt.Sprintf("%d–%d/%d  ·  %s", p.top+1, p.top+n, len(p.options), help)
@@ -166,13 +149,8 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 
 // messageStyleName describes the message list style.
 func (m *Model) messageStyleName() string {
-	switch m.opts.Theme.MessageStyle {
-	case config.MessageStyle2:
-		return "style 2"
-	case config.MessageStyle3:
-		return "style 3"
-	}
-	return "style 1"
+	style := slices.Index(config.MessageStyles(), m.opts.Theme.MessageStyle)
+	return "style " + itoa(max(1, style+1))
 }
 
 // linkClickName describes what clicking a file or link does.
@@ -184,65 +162,128 @@ func (m *Model) linkClickName() string {
 }
 
 func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
+	var cmd tea.Cmd
 	switch value {
 	case "theme":
 		return m.settingsThemes(p)
+	case "dashboard":
+		return m.settingsDashboard(p)
 	case "sidebar":
-		next := "right"
-		if m.opts.SidebarRight {
-			next = "left"
-		}
-		cmd := m.sidebarCommand(next)
-		m.push(p) // choosing popped the list; stay on the same row
-		m.refreshSettings(p, value)
-		return cmd
+		cmd = m.sidebarCommand(render.Variant(m.opts.SidebarRight, "left", "right"))
 	case "language":
-		next := i18n.Chinese
-		if m.language == i18n.Chinese {
-			next = i18n.English
-		}
+		next := render.Variant(m.language == i18n.Chinese, i18n.English, i18n.Chinese)
 		m.setLanguage(next)
 		if err := config.SaveLanguage(next); err != nil {
 			m.fail(m.tr("Language switched, but saving failed: ", "语言已切换，但保存失败：") + err.Error())
 		} else {
 			m.notice(m.tr("Language saved: ", "语言已保存：") + languageName(next))
 		}
-		m.push(p) // choosing popped the list; stay on the same row
-		m.refreshSettings(p, value)
-		return nil
 	case "links":
-		next := config.LinkClickCopy
-		if m.opts.LinkClick == config.LinkClickCopy {
-			next = config.LinkClickOpen
-		}
-		m.opts.LinkClick = next
-		if err := config.SaveLinkClick(next); err != nil {
-			m.fail(m.tr("Switched, but saving failed: ", "已切换，但保存失败：") + err.Error())
-		} else {
-			m.notice(m.tr("Clicking files and links: ", "点击文件和链接：") + m.linkClickName())
-		}
-		m.push(p) // choosing popped the list; stay on the same row
-		m.refreshSettings(p, value)
-		return nil
+		m.opts.LinkClick = render.Variant(m.opts.LinkClick == config.LinkClickCopy, config.LinkClickOpen, config.LinkClickCopy)
+		m.settingSaved(config.SaveLinkClick(m.opts.LinkClick), m.tr("Clicking files and links: ", "点击文件和链接：")+m.linkClickName())
 	case "messages":
 		styles := config.MessageStyles()
-		next := styles[0]
-		for i, s := range styles {
-			if s == m.opts.Theme.MessageStyle {
-				next = styles[(i+1)%len(styles)]
-			}
-		}
+		next := styles[(slices.Index(styles, m.opts.Theme.MessageStyle)+1)%len(styles)]
 		m.setMessageStyle(next)
-		if err := config.SaveMessageStyle(next); err != nil {
-			m.fail(m.tr("Switched, but saving failed: ", "已切换，但保存失败：") + err.Error())
-		} else {
-			m.notice(m.tr("Message style: ", "消息列表样式：") + m.messageStyleName())
-		}
-		m.push(p) // choosing popped the list; stay on the same row
-		m.refreshSettings(p, value)
+		m.settingSaved(config.SaveMessageStyle(next), m.tr("Message style: ", "消息列表样式：")+m.messageStyleName())
+	default:
 		return nil
-	case "dashboard":
-		return m.settingsDashboard(p)
 	}
-	return nil
+	m.push(p) // choosing popped the list; stay on the same row
+	m.refreshSettings(p, value)
+	return cmd
+}
+
+func (m *Model) settingSaved(err error, notice string) {
+	if err != nil {
+		m.fail(m.tr("Switched, but saving failed: ", "已切换，但保存失败：") + err.Error())
+	} else {
+		m.notice(notice)
+	}
+}
+
+// The two subpages reuse their parent popup. Restore its handlers on return.
+func (p *popup) settingPage(id string, page any) func(*Model) tea.Cmd {
+	choose := p.choose
+	p.stash, p.selected, p.top = page, 0, 0
+	return func(m *Model) tea.Cmd {
+		p.stash, p.cancel, p.extra, p.move, p.choose = nil, nil, nil, nil, choose
+		if page == m.themePreview {
+			m.themePreview = nil
+		}
+		p.top = 0
+		m.refreshSettings(p, id)
+		m.push(p)
+		return nil
+	}
+}
+
+// settingsWindow keeps the selected row inside the scrollable list.
+func (p *popup) settingsWindow(width, y, room int) popupGeom {
+	n := min(len(p.options), room)
+	p.top = max(0, min(p.top, len(p.options)-n))
+	p.top = max(p.selected-n+1, min(p.top, p.selected))
+	return popupGeom{active: true, w: width, optionY: y, rows: n, first: p.top}
+}
+
+// Both preview pages show a list on the left and a sample if it fits.
+func (m *Model) renderSettingsPage(p *popup, w, h int) ([]string, popupGeom) {
+	themes, palettePage := p.stash.(*themePage)
+	if w < render.Variant(palettePage, 24, 26) || h < 7 {
+		return m.compactPopup(p, w, h, p.visible())
+	}
+	bw := min(100, w-2)
+	inner := bw - 4
+	wide := bw >= render.Variant(palettePage, 65, 66) && h >= 11
+	listW := render.Variant(wide, inner/2, inner)
+	sampleW := inner - listW - 3
+	row := func(s string) string { return "│ " + fit(s, inner) + " │" }
+	t := m.opts.Theme
+	rows := []string{"╭" + strings.Repeat("─", bw-2) + "╮", row(bold(p.title, t.Accent))}
+	frameTheme := t
+	var sample []string
+	var footer string
+	room := h - 5 // borders, title, column heading (or compact preview), help
+	if palettePage {
+		room = min(room, 14)
+		o := p.options[p.selected]
+		frameTheme = themes.palettes[o.value]
+		preview := bold(m.tr("Preview", "预览"), frameTheme.Accent)
+		if wide {
+			rows = append(rows, row(fit(paint(m.tr("Palette", "配色方案"), t.Muted), listW)+" │ "+preview))
+			sample = m.themeSample(o.label, frameTheme, sampleW)
+		} else {
+			footer = preview + "  " + paint(m.tr("✓ Ready", "✓ 就绪"), frameTheme.Success)
+		}
+	} else {
+		title, lines := m.dashboardSample(p.stash.(*dashboardPage), w, listW, sampleW)
+		rows = append(rows, row(paint(title, t.Muted)))
+		sample = lines
+	}
+	g := p.settingsWindow(bw, len(rows), room)
+	if wide {
+		g.optionRight = 2 + listW
+	}
+	for i, o := range p.options[p.top : p.top+g.rows] {
+		s := "  " + o.label
+		if p.top+i == p.selected {
+			s = bold("▸ "+o.label, t.Accent)
+		}
+		if o.current {
+			s += " ✓"
+		}
+		if wide || !palettePage {
+			s = clip(s, listW)
+		}
+		if wide {
+			s += " │ " + rowAt(sample, i)
+		}
+		rows = append(rows, row(s))
+	}
+	if footer != "" {
+		rows = append(rows, row(footer))
+	}
+	rows = append(rows, row(paint(p.help, t.Muted)), "╰"+strings.Repeat("─", bw-2)+"╯")
+	g.h = len(rows)
+	return frame.Gradient("popup", rows, bw, frameTheme), g
 }

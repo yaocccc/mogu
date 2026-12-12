@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useClock, useHover } from '@/ui/timing'
+import { computed, watch } from 'vue'
 import { daemon, daemonNow } from '@/stores/daemon'
 import { t } from '@/lib/i18n'
 import { Popover } from '@/ui'
@@ -21,74 +22,33 @@ const props = withDefaults(defineProps<{ max?: number }>(), { max: 6 })
 const quotas = computed(() => knownQuotas(daemon.usage))
 const shown = computed(() => (quotas.value.length <= props.max ? quotas.value : quotas.value.slice(0, Math.max(0, props.max))))
 const hidden = computed(() => quotas.value.length - shown.value.length)
-const open = ref(false)
-const pinned = ref(false)
-const now = ref(daemonNow())
-let hover: ReturnType<typeof setTimeout> | undefined
-let tick: ReturnType<typeof setInterval> | undefined
-
-watch(open, (o) => {
-  clearInterval(tick)
-  if (!o) {
-    pinned.value = false
-    return
-  }
-  now.value = daemonNow()
-  tick = setInterval(() => (now.value = daemonNow()), 30_000)
-})
+const { shown: open, enter, leave, tap, setOpen } = useHover(false, 200)
+const now = useClock(30_000, daemonNow, () => open.value)
 watch(quotas, (q) => {
-  if (!q.length) open.value = false
-})
-onBeforeUnmount(() => {
-  clearTimeout(hover)
-  clearInterval(tick)
+  if (!q.length) setOpen(true, false)
 })
 
-function enter() {
-  clearTimeout(hover)
-  hover = setTimeout(() => (open.value = true), 200)
+const colors = {
+  danger: { stroke: 'stroke-danger', label: 'text-danger', text: 'text-danger', bar: 'bg-danger' },
+  warning: { stroke: 'stroke-warning', label: 'text-warning', text: 'text-warning', bar: 'bg-warning' },
+  '': { stroke: 'stroke-meter', label: 'text-muted', text: 'text-fg', bar: 'bg-meter' },
 }
-function leave() {
-  clearTimeout(hover)
-  if (!pinned.value) open.value = false
-}
-function tap() {
-  clearTimeout(hover)
-  pinned.value = !(open.value && pinned.value)
-  open.value = pinned.value
-}
-
-function stroke(remaining: number): string {
-  const l = quotaTone(remaining)
-  return l === 'danger' ? 'stroke-danger' : l === 'warning' ? 'stroke-warning' : 'stroke-meter'
-}
-function tone(remaining: number): string {
-  const l = quotaTone(remaining)
-  return l === 'danger' ? 'text-danger' : l === 'warning' ? 'text-warning' : 'text-fg'
-}
-function label(remaining: number): string {
-  const l = quotaTone(remaining)
-  return l === 'danger' ? 'text-danger' : l === 'warning' ? 'text-warning' : 'text-muted'
-}
-function bar(remaining: number): string {
-  const l = quotaTone(remaining)
-  return l === 'danger' ? 'bg-danger' : l === 'warning' ? 'bg-warning' : 'bg-meter'
-}
+const color = (remaining: number) => colors[quotaTone(remaining)]
 const pct = (v: number) => Math.round(v) + '%'
 const summary = computed(() => t('Plan usage', '套餐用量') + ': ' + quotas.value.map((q) => q.label + ' ' + pct(q.remaining)).join(', '))
 const c = RING_SIZE / 2
 </script>
 
 <template>
-  <div v-if="quotas.length" class="shrink-0" data-testid="plan-usage" @mouseenter="enter" @mouseleave="leave">
-    <Popover v-model:open="open" placement="top" align="end" width="16rem">
+  <div v-if="quotas.length" class="shrink-0" data-testid="plan-usage" @mouseenter="enter(true)" @mouseleave="leave">
+    <Popover :open="open" @update:open="setOpen(true, $event)" placement="top" align="end" width="16rem">
       <template #trigger>
         <button
           class="flex items-center gap-1 rounded-control p-0.5 hover:bg-hover"
           :class="open && 'bg-hover'"
           :aria-expanded="open"
           :aria-label="summary"
-          @click="tap"
+          @click="tap(true)"
         >
           <span
             v-for="q in shown"
@@ -108,13 +68,13 @@ const c = RING_SIZE / 2
                 fill="none"
                 stroke-width="2.5"
                 stroke-linecap="round"
-                :class="stroke(q.remaining)"
+                :class="color(q.remaining).stroke"
                 :stroke-dasharray="ringDash(q.remaining).length"
                 :stroke-dashoffset="ringDash(q.remaining).offset"
                 data-testid="plan-ring-value"
               />
             </svg>
-            <span class="relative max-w-[18px] overflow-hidden text-[9.5px] font-semibold leading-none tracking-tight" :class="label(q.remaining)">{{
+            <span class="relative max-w-[18px] overflow-hidden text-[9.5px] font-semibold leading-none tracking-tight" :class="color(q.remaining).label">{{
               q.short.slice(0, 3)
             }}</span>
           </span>
@@ -133,10 +93,10 @@ const c = RING_SIZE / 2
           <li v-for="q in quotas" :key="q.label" class="text-meta">
             <div class="flex items-baseline gap-2">
               <span class="min-w-0 flex-1 truncate text-fg">{{ q.label }}</span>
-              <span class="font-mono font-medium tabular-nums" :class="tone(q.remaining)">{{ pct(q.remaining) }}</span>
+              <span class="font-mono font-medium tabular-nums" :class="color(q.remaining).text">{{ pct(q.remaining) }}</span>
             </div>
             <div class="mt-1.5 h-1 overflow-hidden rounded-full bg-meter-track">
-              <div class="h-full rounded-full" :class="bar(q.remaining)" :style="{ width: q.remaining + '%' }" />
+              <div class="h-full rounded-full" :class="color(q.remaining).bar" :style="{ width: q.remaining + '%' }" />
             </div>
             <div v-if="quotaCountdown(q.resetAt, now)" class="mt-1 text-caption text-dim">
               {{ t('Resets in', '重置倒计时') }} <span class="font-mono tabular-nums">{{ quotaCountdown(q.resetAt, now) }}</span>

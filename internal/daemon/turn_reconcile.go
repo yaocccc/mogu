@@ -6,9 +6,37 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 )
+
+func samePiTail(a, b os.FileInfo) bool {
+	return a != nil && b != nil && b.Mode().IsRegular() && pi.SingleLink(b) && session.SameFileVersion(a, b)
+}
+
+type piBranchProof interface {
+	driver.IdleProof
+	BranchEvidence() (driver.TurnOutcome, int64, int64, error)
+	Selected() os.FileInfo
+	CWD() string
+}
+
+// Caller owns reserveLogicalOpen. Resolve against the current open segment,
+// not a file alias or the first-discovered member. Neither path starts a writer.
+func (s *Server) reconcileOpen(ctx context.Context, id, file string, selected os.FileInfo) {
+	if file != "" {
+		s.mu.Lock()
+		owned := s.files[file] != nil
+		s.mu.Unlock()
+		if owned {
+			return
+		}
+	}
+	ev := s.inspectIdleTurns(ctx, id, selected)
+	s.commitIdleTurns(ctx, ev)
+}
 
 type idleTurnEvidence struct {
 	proof         driver.IdleProof

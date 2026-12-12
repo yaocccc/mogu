@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
 import type { ToolCardProps } from '@/ext'
-import { countByKind, oneLine } from '@/lib/format'
+import { callState, seconds, taskCount } from '@/lib/codemode'
+import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
 import { MAX_SCAN, findWorkerResults, pairResults, scriptOutput, workerCalls, type CodemodeWorkerCall } from './codemode'
 import type { Contract } from './format'
-import { statusStyle } from './model'
+import { statusStyle, TONE } from './model'
 import ContractPanel from './ContractPanel.vue'
 import WorkerBatchReport from './WorkerBatchReport.vue'
 
@@ -27,15 +28,7 @@ const view = computed(() => {
   return { calls, left, skipped: found.skipped }
 })
 const raw = reactive<Record<number, boolean>>({})
-const TONE: Record<string, string> = { success: 'text-success', warning: 'text-warning', danger: 'text-danger', muted: 'text-dim' }
 
-function callState(c: CodemodeWorkerCall): 'running' | 'error' | 'cancelled' | 'done' {
-  const s = c.status.toLowerCase()
-  if (s === 'cancelled' || s === 'canceled') return 'cancelled'
-  if (c.error || s === 'error' || s === 'failed') return 'error'
-  if (s === 'running' || s === 'pending') return 'running'
-  return 'done'
-}
 function contractMode(c: Contract): string {
   const f = c.fields.find((x) => x.key === 'mode')
   return f && 'text' in f ? oneLine(f.text) : ''
@@ -46,12 +39,7 @@ function callLabel(c: CodemodeWorkerCall): string {
   const n = c.contracts.length
   if (!n) return c.cut ? t('Tasks (arguments cut)', '任务（参数已截断）') : ''
   const modes = c.cut ? [] : c.contracts.map((x) => contractMode(x))
-  const count = (c.cut ? '≥' : '') + n
-  return countByKind(modes) || t(count + (n === 1 && !c.cut ? ' task' : ' tasks'), count + ' 个任务')
-}
-function seconds(ms?: number): string {
-  if (ms === undefined || ms < 0) return ''
-  return ms < 1000 ? Math.round(ms) + 'ms' : (ms / 1000).toFixed(1) + 's'
+  return taskCount(n, c.cut, modes)
 }
 function titleOf(k: Contract): string {
   for (const key of ['title', 'objective']) {
@@ -68,7 +56,7 @@ function prettyArgs(c: CodemodeWorkerCall): string {
     return c.args
   }
 }
-function headIcon(c: CodemodeWorkerCall): { icon: string; tone: string } {
+function headIcon(c: CodemodeWorkerCall): ReturnType<typeof statusStyle> {
   const s = callState(c)
   if (s === 'error') return { icon: '✗', tone: 'danger' }
   if (s === 'cancelled') return { icon: '■', tone: 'muted' }

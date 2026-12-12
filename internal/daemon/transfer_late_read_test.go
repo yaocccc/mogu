@@ -72,12 +72,8 @@ func codexLateReadback(t *testing.T, lost bool) {
 	var op proto.OperationStatus
 	w.call("session.submit", proto.SubmitParams{Session: h, OperationID: "source", Text: "source question", RouteID: from, ExpectedSelectionVersion: &v, Intent: "next"}, &op)
 	b := <-src.opened
-	if e = src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"); e != nil {
-		t.Fatal(e)
-	}
-	if e = src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
+	require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 	waitFor(t, 5*time.Second, "source terminal", func() bool {
 		w.call("operations.get", proto.OperationRef{OperationID: "source"}, &op)
 		return op.State == "completed"

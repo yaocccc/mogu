@@ -109,10 +109,7 @@ func footerFrameRow(frame []string, row, width int, s string) {
 func (m *Model) paintRouteRows(frame []string, opts []footerOption, width, header, start, count, cursor int) {
 	th := m.opts.Theme
 	rowWidth := width - 2*footerInset
-	indent := ""
-	if len(opts) > 0 && opts[0].heading {
-		indent = " "
-	}
+	indent := render.Variant(len(opts) > 0 && opts[0].heading, " ", "")
 	for i := start; i < min(len(opts), start+count); i++ {
 		o := opts[i]
 		row := 1 + header + i - start
@@ -120,10 +117,7 @@ func (m *Model) paintRouteRows(frame []string, opts []footerOption, width, heade
 			footerFrameRow(frame, row, width, bold(o.label, th.Muted))
 			continue
 		}
-		color := th.Text
-		if o.disabled {
-			color = th.Muted
-		}
+		color := render.Variant(o.disabled, th.Muted, th.Text)
 		// The cursor follows navigation; the check stays on the chosen model.
 		tail := strings.Repeat(" ", min(2, max(0, rowWidth-len(indent)-5)))
 		if o.selected {

@@ -112,9 +112,7 @@ func TestSessionFilesReadOnlyAndIncompleteTail(t *testing.T) {
 	raw, err := ReadFile(path)
 	require.NoError(t, err)
 	var s State
-	if err = s.LoadEntries(raw); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.LoadEntries(raw))
 	require.That(t, strings.Contains(texts(&s), "你好"), "missing utf8")
 	list, err := List(root, cwd)
 	require.Thatf(t, err == nil && len(list) == 1 && list[0].Name == "test session" && list[0].FirstMessage == "你好", "list %+v %v", list, err)

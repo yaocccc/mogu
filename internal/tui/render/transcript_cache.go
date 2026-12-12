@@ -72,7 +72,7 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 			estimatedTokens: it.EstimatedTokens, messageIndex: it.MessageIndex, imageCount: len(it.Images), hasCompaction: it.Compaction != nil,
 			// Both are local to a bubble: do not flush history when the latest
 			// tool's live preview or a completed turn's stats change.
-			assistantStats: opts.AssistantStats[it.ID], activityStart: hasActivity && it.ID == activeID && (it.Role == "tool" || it.Role == "toolResult"),
+			assistantStats: opts.AssistantStats[it.ID], activityStart: hasActivity && it.ID == activeID && IsTool(it.Role),
 		}
 		if it.Compaction != nil {
 			key.compaction = *it.Compaction
@@ -90,11 +90,12 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 	return next, true
 }
 
-func visibleItems(items []view.Item, opts Options) []view.Item {
+// Make one private, visible slice for the whole document. Hidden records
+// still contribute to the message count but cannot split tool runs.
+func visibleItems(items []view.Item, opts *Options) []view.Item {
 	visible := make([]view.Item, 0, len(items))
 	for _, item := range items {
-		// Tool-only assistant messages have no visible body, but still occur
-		// between tool batches. Do not let these invisible records split runs.
+		opts.MessageCount = max(opts.MessageCount, item.MessageIndex)
 		if !item.Error {
 			switch item.Role {
 			case "thinking":
@@ -109,11 +110,12 @@ func visibleItems(items []view.Item, opts Options) []view.Item {
 		}
 		visible = append(visible, item)
 	}
+	opts.activityGroup = toolActivityGroup(visible, *opts)
 	return visible
 }
 
 func assistantItem(item view.Item) bool {
-	return item.Role == "assistant" || item.Role == "tool" || item.Role == "toolResult" || item.Role == "thinking"
+	return item.Role == "assistant" || IsTool(item.Role) || item.Role == "thinking"
 }
 
 // A fold override addresses a rendered block, including tool-group headers and
@@ -139,7 +141,7 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 		*c = TranscriptCache{}
 		return Document{}
 	}
-	opts.activityGroup = toolActivityGroup(items, opts)
+	items = visibleItems(items, &opts)
 	previousFolds := c.opts.Expanded
 	foldsChanged := !maps.Equal(previousFolds, opts.Expanded)
 	if c.opts.Tools != opts.Tools || c.theme != theme || c.opts.Width != opts.Width || c.opts.AssistantTitle != opts.AssistantTitle || c.opts.ShowThinking != opts.ShowThinking || c.opts.ExpandTools != opts.ExpandTools {
@@ -152,29 +154,13 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 		c.opts.Expanded = previousFolds
 	}
 	c.opts.AssistantStats = nil // Immutable values are snapshotted in the item keys.
-	count := opts.MessageCount
-	for _, it := range items {
-		count = max(count, it.MessageIndex)
-	}
-	items = visibleItems(items, opts)
 	var cold map[markdownKey]*coldMarkdown
 	if len(c.sections) == 0 && len(items) >= 128 {
 		cold = prepareColdMarkdown(items, opts.Width, theme)
 	}
-	next := make([]cachedSection, 0, len(c.sections))
-	blockCount := 0
-	for start := 0; start < len(items); {
-		end := start + 1
-		if assistantItem(items[start]) {
-			for end < len(items) && assistantItem(items[end]) {
-				end++
-			}
-		}
-		var section cachedSection
-		if len(next) < len(c.sections) {
-			section = c.sections[len(next)]
-		}
-		keys, itemsChanged := itemKeys(items[start:end], opts, section.items)
+	var doc Document
+	doc, c.sections = assemble(items, opts.MessageCount, c.sections, func(chunk []view.Item, section cachedSection) cachedSection {
+		keys, itemsChanged := itemKeys(chunk, opts, section.items)
 		if itemsChanged || (foldsChanged && sectionFoldsChanged(section.doc.Blocks, previousFolds, opts.Expanded)) {
 			used := make(map[markdownKey][]string)
 			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) []string {
@@ -193,41 +179,68 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 				used[key] = rows
 				return rows
 			}
-			section.doc = transcript(items[start:end], theme, opts, cachedMarkdown)
+			section.doc = renderSection(chunk, theme, opts, cachedMarkdown)
 			section.items, section.markdown = keys, used
 		}
+		return section
+	})
+	return doc
+}
+
+// Cached and uncached transcripts share section boundaries and offset all
+// hit regions, links and metadata through this one assembly path.
+func assemble(items []view.Item, count int, previous []cachedSection, render func([]view.Item, cachedSection) cachedSection) (Document, []cachedSection) {
+	next := make([]cachedSection, 0, len(previous))
+	blockCount := 0
+	for len(items) > 0 {
+		n := 1
+		if assistantItem(items[0]) {
+			for n < len(items) && assistantItem(items[n]) {
+				n++
+			}
+		}
+		var old cachedSection
+		if len(next) < len(previous) {
+			old = previous[len(next)]
+		}
+		section := render(items[:n], old)
 		next = append(next, section)
 		blockCount += len(section.doc.Blocks)
-		start = end
+		items = items[n:]
 	}
+
+	// Allocate the exact block budget even when a long group is folded.
+	out := Document{MessageCount: count, Blocks: slices.Grow([]Block(nil), blockCount)}
 	idx := &rowIndex{parts: make([]rowPart, 0, len(next))}
-	blocks := slices.Grow([]Block(nil), blockCount)
-	var targets []messageTarget
-	var imageLinks []ImageLink
-	var activityRows []int
 	lines := 0
 	for _, section := range next {
-		if section.doc.ByteLen() != 0 || len(section.doc.Blocks) > 0 {
-			idx.append(section.doc.DocumentRows, lines)
-			targets = appendMessageTargets(targets, section.doc.messageTargets, lines, 0)
-			for _, row := range section.doc.ActivityRows {
-				activityRows = append(activityRows, row+lines)
-			}
-			for _, link := range section.doc.ImageLinks {
-				link.Row += lines
-				imageLinks = append(imageLinks, link)
-			}
-			for _, block := range section.doc.Blocks {
-				block.Start += lines
-				block.End += lines
-				blocks = append(blocks, block)
-			}
-			lines += section.doc.LineCount()
+		doc := section.doc
+		if doc.ByteLen() == 0 && len(doc.Blocks) == 0 {
+			continue
 		}
+		idx.append(doc.DocumentRows, lines)
+		out.messageTargets = appendMessageTargets(out.messageTargets, doc.messageTargets, lines, 0)
+		for _, row := range doc.ActivityRows {
+			out.ActivityRows = append(out.ActivityRows, row+lines)
+		}
+		for _, link := range doc.ImageLinks {
+			link.Row += lines
+			out.ImageLinks = append(out.ImageLinks, link)
+		}
+		out.Blocks = appendBlocks(out.Blocks, doc.Blocks, lines)
+		lines += doc.LineCount()
 	}
-	c.sections = next
-	if lines == 0 {
-		idx = nil
+	if lines > 0 {
+		out.DocumentRows = DocumentRows{idx}
 	}
-	return Document{messageTargets: targets, ActivityRows: activityRows, DocumentRows: DocumentRows{idx}, Blocks: blocks, ImageLinks: imageLinks, MessageCount: count}
+	return out, next
+}
+
+func appendBlocks(dst, src []Block, offset int) []Block {
+	for _, b := range src {
+		b.Start += offset
+		b.End += offset
+		dst = append(dst, b)
+	}
+	return dst
 }

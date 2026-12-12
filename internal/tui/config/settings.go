@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,10 +18,14 @@ import (
 // Decode only the fields a caller needs. A malformed optional preference
 // must not prevent loading unrelated settings.
 func readPrefs(dst any) error {
-	path, err := prefsPath()
+	path, err := clientPath("tui.json")
 	if err != nil {
 		return err
 	}
+	return decodePrefs(path, dst)
+}
+
+func decodePrefs(path string, dst any) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -33,7 +38,10 @@ func readPrefs(dst any) error {
 
 // Preserve filesystem errors and identify decoding errors in user notices.
 func readNamedPrefs(dst any) error {
-	err := readPrefs(dst)
+	return prefError(readPrefs(dst))
+}
+
+func prefError(err error) error {
 	switch err.(type) {
 	case *json.SyntaxError, *json.UnmarshalTypeError:
 		return fmt.Errorf("tui.json: %w", err)
@@ -59,20 +67,17 @@ func Load() (Theme, Bindings, error) {
 			return Theme{}, keys, err
 		}
 	}
-	if prefs.Theme == "" {
-		prefs.Theme = DefaultThemeName
-	}
-	theme, err := LoadTheme(prefs.Theme)
+	theme, err := LoadTheme(cmp.Or(prefs.Theme, DefaultThemeName))
 	return theme, keys, err
 }
 
-// prefsPath returns the client-local preference file (never the agent dir).
-func prefsPath() (string, error) {
+// Client preferences and tokens live in the state directory, never the agent dir.
+func clientPath(name string) (string, error) {
 	dir, err := endpoint.StateDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "tui.json"), nil
+	return filepath.Join(dir, name), nil
 }
 
 // ThemeName returns the saved theme preference, or the default.
@@ -220,22 +225,16 @@ func savePref(key string, value any) error {
 
 // savePrefs replaces several top-level keys in one atomic file replacement.
 func savePrefs(values map[string]any) error {
-	path, err := prefsPath()
+	path, err := clientPath("tui.json")
 	if err != nil {
 		return err
 	}
 	prefs := map[string]json.RawMessage{}
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if err := decodePrefs(path, &prefs); err != nil {
+		return prefError(err)
 	}
-	if err == nil {
-		if err = json.Unmarshal(data, &prefs); err != nil {
-			return fmt.Errorf("tui.json: %w", err)
-		}
-		if prefs == nil { // JSON null is not a preferences object
-			return errors.New("tui.json: expected an object")
-		}
+	if prefs == nil { // JSON null is not a preferences object
+		return errors.New("tui.json: expected an object")
 	}
 	for key, value := range values {
 		for k := range prefs {

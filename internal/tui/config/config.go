@@ -2,19 +2,16 @@
 package config
 
 import (
-	"maps"
-
-	"slices"
-
-	tea "charm.land/bubbletea/v2"
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
-
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // Defaults captured from pi 1.5.0's KeybindingsManager, including pi-tui actions.
@@ -25,43 +22,36 @@ var defaultJSON []byte
 //go:embed pi.json
 var themeJSON []byte
 
+var modifiers = []string{"ctrl", "alt", "shift", "super", "meta", "hyper"}
+
+var keyNames = map[string]string{
+	"esc": "escape", "pgup": "pageup", "pgdown": "pagedown", "pgdn": "pagedown", " ": "space", "return": "enter",
+}
+
 func CanonicalKey(s string) string {
 	s = strings.ToLower(s)
-	mods := map[string]bool{}
+	var mods uint
 	for {
-		found := false
-		for _, m := range []string{"ctrl", "alt", "shift", "super", "meta", "hyper"} {
-			if strings.HasPrefix(s, m+"+") {
-				mods[m] = true
-				s = strings.TrimPrefix(s, m+"+")
-				found = true
-				break
-			}
-		}
-		if !found {
+		name, rest, ok := strings.Cut(s, "+")
+		i := slices.Index(modifiers, name)
+		if !ok || i < 0 {
 			break
 		}
+		mods |= 1 << i
+		s = rest
 	}
-	switch s {
-	case "esc":
-		s = "escape"
-	case "pgup":
-		s = "pageup"
-	case "pgdown", "pgdn":
-		s = "pagedown"
-	case " ":
-		s = "space"
-	case "return":
-		s = "enter"
+	if key, ok := keyNames[s]; ok {
+		s = key
 	}
 	var prefix string
-	for _, m := range []string{"ctrl", "alt", "shift", "super", "meta", "hyper"} {
-		if mods[m] {
+	for i, m := range modifiers {
+		if mods&(1<<i) != 0 {
 			prefix += m + "+"
 		}
 	}
 	return prefix + s
 }
+
 func KeyChord(k tea.KeyPressMsg) string {
 	if k.Code == tea.KeyExtended {
 		return ""
@@ -72,22 +62,23 @@ func KeyChord(k tea.KeyPressMsg) string {
 	}
 	return CanonicalKey(k.Keystroke())
 }
-func (b Bindings) Match(action, chord string) bool {
-	if chord == "" {
-		return false
-	}
+
+// Matcher normalizes a chord once for all the actions checked on a keypress.
+func (b Bindings) Matcher(chord string) func(string) bool {
 	chord = CanonicalKey(chord)
-	return slices.Contains(b.bindings[action], chord)
-}
-func (b Bindings) Keys(action string) []string { return append([]string(nil), b.bindings[action]...) }
-func (b Bindings) Actions() []string {
-	a := make([]string, 0, len(b.bindings))
-	for k := range b.bindings {
-		a = append(a, k)
+	return func(action string) bool {
+		return chord != "" && slices.Contains(b.bindings[action], chord)
 	}
-	sort.Strings(a)
+}
+
+func (b Bindings) Match(action, chord string) bool { return b.Matcher(chord)(action) }
+func (b Bindings) Keys(action string) []string     { return append([]string(nil), b.bindings[action]...) }
+func (b Bindings) Actions() []string {
+	a := slices.AppendSeq(make([]string, 0, len(b.bindings)), maps.Keys(b.bindings))
+	slices.Sort(a)
 	return a
 }
+
 func bindingValue(raw json.RawMessage) ([]string, error) {
 	if strings.TrimSpace(string(raw)) == "null" {
 		return nil, fmt.Errorf("binding must be a string or string array")
@@ -97,7 +88,7 @@ func bindingValue(raw json.RawMessage) ([]string, error) {
 		return []string{CanonicalKey(one)}, nil
 	}
 	var many []string
-	if string(raw) == "null" || json.Unmarshal(raw, &many) != nil {
+	if json.Unmarshal(raw, &many) != nil {
 		return nil, fmt.Errorf("binding must be a string or string array")
 	}
 	for i := range many {
@@ -105,6 +96,7 @@ func bindingValue(raw json.RawMessage) ([]string, error) {
 	}
 	return many, nil
 }
+
 func DefaultBindings() Bindings {
 	var raw map[string]json.RawMessage
 	_ = json.Unmarshal(defaultJSON, &raw)
@@ -122,6 +114,7 @@ func DefaultBindings() Bindings {
 	}
 	return b
 }
+
 func parseTheme(data []byte) (Theme, error) {
 	var raw struct {
 		Vars, Colors map[string]string
@@ -137,7 +130,7 @@ func parseTheme(data []byte) (Theme, error) {
 		return Theme{}, fmt.Errorf("pi theme: vars and colors must be objects")
 	}
 	resolve := func(s string) string {
-		for i := 0; i < 32; i++ {
+		for range 32 {
 			if v, ok := raw.Vars[s]; ok {
 				s = v
 			} else {

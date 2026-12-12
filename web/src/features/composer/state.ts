@@ -1,10 +1,9 @@
 import { reactive, watch } from 'vue'
-import { Methods } from '@/protocol/types'
-import type { Command, ModelsPreviewResult } from '@/protocol/types'
+import { once } from '@/lib/once'
+import { Methods, type Command, type ModelsPreviewResult } from '@/protocol/types'
 import { call, connection, onReset } from '@/stores/connection'
-import { sessions, tabMeta } from '@/stores/sessions'
-import type { Tab } from '@/stores/sessions'
-import type { Attachment } from './images'
+import { getTab, sessions, tabMeta, type Tab } from '@/stores/sessions'
+import { attachmentKey, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
 import { bindingKey, historyRoute, initialRoute, nextRoute, routed } from '@/stores/routes'
@@ -32,18 +31,8 @@ export function attachmentsOf(id: string | undefined): Attachment[] {
   return (id && composer.attachments[id]) || []
 }
 
-function imageKey(kind: 'logical' | 'file' | 'draft', id: string) {
-  return connection.url && JSON.stringify([connection.url, kind, id])
-}
-export function attachmentKey(tab: Tab) {
-  return tab.logicalId ? imageKey('logical', tab.logicalId) : tab.file ? imageKey('file', tab.file) : imageKey('draft', tab.creationId || tab.cwd)
-}
-const memoryImages = new Map<string, Attachment[]>()
-// A closed (including hidden) tab can still own images in this page.
-export function forgetSessionImages(target: { logicalId?: string; file?: string }) {
-  if (target.logicalId) memoryImages.delete(imageKey('logical', target.logicalId))
-  if (target.file) memoryImages.delete(imageKey('file', target.file))
-}
+export { attachmentKey, forgetSessionImages }
+
 export function updateImages(tab: Tab, list: Attachment[]) {
   composer.attachments[tab.id] = list
   const key = attachmentKey(tab)
@@ -133,12 +122,8 @@ export async function loadPreview(tab: Tab | null, force = false): Promise<Model
   }
 }
 
-let installed = false
-
 /** installComposerState drops per-connection caches and per-tab state of closed tabs. */
-export function installComposerState(): void {
-  if (installed) return
-  installed = true
+export const installComposerState = once(() => {
   const drop = () => {
     composer.commands = {}
     composer.previews = {}
@@ -152,19 +137,20 @@ export function installComposerState(): void {
   onReset(drop)
   watch(returned, () => {
     for (const [id, images] of Object.entries(returned)) {
-      const tab = sessions.tabs.find(t => t.id === id)
+      const tab = getTab(id)
       if (tab && images.length) updateImages(tab, [...attachmentsOf(id), ...images.map(i => ({...i, id:localId('img'), name:'image', size:Math.floor(i.data.replace(/=+$/, '').length * 3/4)}))])
       delete returned[id]
     }
   })
   watch(() => sessions.tabs.map(tab => [tab.id, attachmentKey(tab)] as const), (rows, prev) => {
-    for (const [id,key] of rows) {
-      const old = prev?.find(([pid]) => pid === id)?.[1]
+    const previous = new Map(prev)
+    for (const [id, key] of rows) {
+      const old = previous.get(id)
       if (!key || old === key) continue
       const before = composer.attachments[id]
       if (old && before?.length) {
         memoryImages.delete(old)
-        memoryImages.set(key,before)
+        memoryImages.set(key, before)
       } else if (memoryImages.has(key)) composer.attachments[id] = memoryImages.get(key)!
     }
   })
@@ -176,4 +162,4 @@ export function installComposerState(): void {
       if (composer.panelTab && !ids.has(composer.panelTab)) composer.panelTab = ''
     },
   )
-}
+})

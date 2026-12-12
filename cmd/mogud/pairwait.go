@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -12,10 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/charmbracelet/x/term"
 	qrcode "github.com/skip2/go-qrcode"
@@ -61,23 +60,6 @@ func pairArg(a string) bool {
 	return false
 }
 
-// windowOpened and windowStatus extend the control API replies with the
-// window identity when the daemon sends it (unknown to older daemons).
-type windowOpened struct {
-	proto.PairingOpened
-	WindowID string `json:"windowId,omitempty"`
-}
-
-type windowStatus struct {
-	proto.PairingStatus
-	WindowID string `json:"windowId,omitempty"`
-}
-
-type windowBody struct {
-	Check    string `json:"check,omitempty"`
-	WindowID string `json:"windowId,omitempty"`
-}
-
 // keySource delivers terminal input without a background reader: wait
 // returns the bytes available within d (none on timeout) or io.EOF.
 type keySource interface {
@@ -90,7 +72,7 @@ type keySource interface {
 func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io.Writer) error {
 	flags := flag.NewFlagSet("mogud --pair", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dir := flags.String("state-dir", "", "private mogu daemon state directory")
+	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
 	public := flags.String("public-url", "", "address devices reach mogud at (wss://, or ws:// on loopback or private IPv4)")
 	web := flags.String("web-url", "", "WebUI address (https://, or http:// on loopback or private IPv4)")
 	flags.Usage = func() { fmt.Fprintln(stderr, pairWaitUsage) }
@@ -101,25 +83,23 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 		flags.Usage()
 		return errors.New("mogud --pair: unexpected arguments")
 	}
-	if *dir == "" {
-		var err error
-		if *dir, err = endpoint.StateDir(); err != nil {
-			return err
-		}
+	dir, err := stateDir(*dirFlag)
+	if err != nil {
+		return err
 	}
 	// Everything shared is checked before any window opens.
-	share, err := pairShareTargets(*dir, *public, *web)
+	share, err := pairShareTargets(dir, *public, *web)
 	if err != nil {
 		return err
 	}
 	daemonURL, webURL := share.daemon, share.web
-	c := pairClient(filepath.Join(*dir, proto.LocalSocketFile))
+	c := pairClient(filepath.Join(dir, proto.LocalSocketFile))
 	call := func(method, path string, body, result any) error {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		return c.do(cctx, method, path, body, result)
 	}
-	var w windowOpened
+	var w proto.PairingOpened
 	if err = call(http.MethodPost, proto.PairingOpenPath, nil, &w); err != nil {
 		return err
 	}
@@ -162,10 +142,10 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 
 // waitPairing polls the window and reads the host's keys until the device is
 // approved, the host cancels, the window ends or the input closes.
-func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(method, path string, body, result any) error, w windowOpened, approved *bool) error {
+func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(method, path string, body, result any) error, w proto.PairingOpened, approved *bool) error {
 	fmt.Fprintln(out, "Waiting for a device… (Esc or Ctrl+C to cancel)")
 	var typed []byte
-	pending := windowStatus{}
+	pending := proto.PairingStatus{}
 	nextPoll := time.Time{}
 	deadline := time.UnixMilli(w.ExpiresAt).Add(2 * time.Second)
 	for {
@@ -175,7 +155,7 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 		}
 		if now := time.Now(); !now.Before(nextPoll) {
 			nextPoll = now.Add(pairStatusEvery)
-			var s windowStatus
+			var s proto.PairingStatus
 			if err := call(http.MethodGet, proto.PairingStatusPath, nil, &s); err != nil {
 				return err
 			}
@@ -192,7 +172,7 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 				pending, typed = s, typed[:0]
 				fmt.Fprintf(out, "\nDevice: %s\nCheck code: %s\nCompare it with the code on the device, then type it to approve: ", oneLine(s.Label), s.Check)
 			case s.State != proto.PairPending && pending.State == proto.PairPending:
-				pending, typed = windowStatus{}, typed[:0]
+				pending, typed = proto.PairingStatus{}, typed[:0]
 				fmt.Fprintln(out, "\nThe device left. Waiting for a device…")
 			}
 			if w.ExpiresAt > 0 && now.After(deadline) {
@@ -206,18 +186,13 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 		}
 		for i := 0; i < len(b); i++ {
 			switch k := b[i]; {
-			case k == 0x03: // Ctrl+C in raw mode
-				fmt.Fprintln(out, "\nPairing cancelled.")
-				return nil
-			case k == 0x1b:
-				if i+1 < len(b) && (b[i+1] == '[' || b[i+1] == 'O') {
-					// An escape sequence (arrow keys…): skip it.
-					i += 2
-					for i < len(b) && !(b[i] >= 0x40 && b[i] <= 0x7e) {
-						i++
-					}
-					continue
+			case k == 0x1b && i+1 < len(b) && (b[i+1] == '[' || b[i+1] == 'O'):
+				// An escape sequence (arrow keys…): skip it.
+				i += 2
+				for i < len(b) && !(b[i] >= 0x40 && b[i] <= 0x7e) {
+					i++
 				}
+			case k == 0x03 || k == 0x1b: // Ctrl+C or a bare Esc
 				fmt.Fprintln(out, "\nPairing cancelled.")
 				return nil
 			case k == 0x7f || k == 0x08:
@@ -235,7 +210,7 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 					fmt.Fprint(out, "\nThat is not the check code. Type the code shown on the device: ")
 					continue
 				}
-				if err := call(http.MethodPost, proto.PairingApprovePath, windowBody{Check: code, WindowID: w.WindowID}, nil); err != nil {
+				if err := call(http.MethodPost, proto.PairingApprovePath, proto.PairingApprove{Check: code, WindowID: w.WindowID}, nil); err != nil {
 					return err
 				}
 				*approved = true
@@ -254,7 +229,7 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 // sameWindow reports whether a status reply describes the window this
 // waiter opened. Daemons that send a window ID are matched on it; older ones
 // on the expiry, which a reopened window always changes.
-func sameWindow(s windowStatus, w windowOpened) bool {
+func sameWindow(s proto.PairingStatus, w proto.PairingOpened) bool {
 	if s.State != proto.PairOpen && s.State != proto.PairPending {
 		return false
 	}
@@ -266,12 +241,12 @@ func sameWindow(s windowStatus, w windowOpened) bool {
 
 // cancelWindow closes the window if it is still this waiter's, within a short
 // timeout even when the caller was interrupted. The daemon keeps running.
-func cancelWindow(call func(method, path string, body, result any) error, w windowOpened) {
-	var s windowStatus
+func cancelWindow(call func(method, path string, body, result any) error, w proto.PairingOpened) {
+	var s proto.PairingStatus
 	if call(http.MethodGet, proto.PairingStatusPath, nil, &s) != nil || !sameWindow(s, w) {
 		return
 	}
-	_ = call(http.MethodPost, proto.PairingCancelPath, windowBody{WindowID: w.WindowID}, nil)
+	_ = call(http.MethodPost, proto.PairingCancelPath, proto.PairingCancel{WindowID: w.WindowID}, nil)
 }
 
 // plainShareNote is printed when a shared address is plain ws:// or http://
@@ -294,7 +269,7 @@ func plainKind(host string) (shareKind, bool) {
 	if isLoopbackHost(host) {
 		return shareLoopback, true
 	}
-	if privateIPv4(host) {
+	if endpoint.PrivateIPv4(host) {
 		return sharePrivate, true
 	}
 	return 0, false
@@ -321,37 +296,32 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 	if e, err := endpoint.Read(dir); err == nil {
 		listening = endpoint.URLs(e)
 	}
-	var private, loopback []string
+	var private []string
+	var loopback string
 	for _, raw := range listening {
 		if u, kind, err := shareDaemonURL(raw); err == nil && kind == sharePrivate {
 			private = append(private, u)
 		} else if err == nil && kind == shareLoopback {
-			loopback = append(loopback, u)
+			loopback = cmp.Or(loopback, u)
 		}
 	}
 	switch {
-	case public != "":
-		t.daemon, t.daemonKind, err = shareDaemonURL(public)
-	case conf.PublicURL != "":
-		if t.daemon, t.daemonKind, err = shareDaemonURL(conf.PublicURL); err != nil {
-			err = fmt.Errorf("%s: publicUrl: %w", confPath, err)
+	case public != "" || conf.PublicURL != "":
+		t.daemon, t.daemonKind, err = shareDaemonURL(cmp.Or(public, conf.PublicURL))
+		if err != nil && public == "" {
+			return t, fmt.Errorf("%s: publicUrl: %w", confPath, err)
 		}
 	case len(private) > 0:
 		t.daemon, t.daemonKind = private[0], sharePrivate
-	case len(loopback) > 0:
-		t.daemon, t.daemonKind = loopback[0], shareLoopback
+	case loopback != "":
+		t.daemon, t.daemonKind = loopback, shareLoopback
 	default:
 		return t, errors.New("cannot reach mogud on its private socket; is it running with this --state-dir?")
 	}
-	if err != nil {
-		return t, err
-	}
-	switch {
-	case web != "":
-		t.web, t.webKind, err = shareWebURL(web)
-	case conf.WebURL != "":
-		if t.web, t.webKind, err = shareWebURL(conf.WebURL); err != nil {
-			err = fmt.Errorf("%s: webUrl: %w", confPath, err)
+	if err == nil && (web != "" || conf.WebURL != "") {
+		t.web, t.webKind, err = shareWebURL(cmp.Or(web, conf.WebURL))
+		if err != nil && web == "" {
+			return t, fmt.Errorf("%s: webUrl: %w", confPath, err)
 		}
 	}
 	if err != nil {
@@ -373,14 +343,20 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 // or fragment. An empty or root path becomes the WebSocket path.
 func shareDaemonURL(raw string) (string, shareKind, error) {
 	bad := errors.New("--public-url must be wss://HOST[:PORT]/PATH, or ws:// to a loopback or private IPv4 address (10/8, 172.16/12, 192.168/16), without credentials, query or fragment")
-	u, err := strictURL(raw)
-	if err != nil {
+	return shareURL(raw, "ws", proto.WSPath, bad)
+}
+
+// TLS may be used with any valid host. On plain connections, restrict
+// both the daemon and the Web UI to loopback or private IPv4 literals.
+func shareURL(raw, scheme, root string, bad error) (string, shareKind, error) {
+	u, ok := endpoint.ParseAddress(raw)
+	if !ok {
 		return "", 0, bad
 	}
 	kind := shareTLS
 	switch u.Scheme {
-	case "wss":
-	case "ws":
+	case scheme + "s":
+	case scheme:
 		var ok bool
 		if kind, ok = plainKind(u.Hostname()); !ok {
 			return "", 0, bad
@@ -389,7 +365,7 @@ func shareDaemonURL(raw string) (string, shareKind, error) {
 		return "", 0, bad
 	}
 	if u.Path == "" || u.Path == "/" {
-		u.Path = proto.WSPath
+		u.Path = root
 	}
 	return u.String(), kind, nil
 }
@@ -398,57 +374,11 @@ func shareDaemonURL(raw string) (string, shareKind, error) {
 // loopback or literal private IPv4 address.
 func shareWebURL(raw string) (string, shareKind, error) {
 	bad := errors.New("--web-url must be https://HOST[:PORT]/PATH, or http:// on a loopback or private IPv4 address, without credentials, query or fragment")
-	u, err := strictURL(raw)
-	if err != nil {
-		return "", 0, bad
-	}
-	kind := shareTLS
-	switch u.Scheme {
-	case "https":
-	case "http":
-		var ok bool
-		if kind, ok = plainKind(u.Hostname()); !ok {
-			return "", 0, bad
-		}
-	default:
-		return "", 0, bad
-	}
-	if u.Path == "" {
-		u.Path = "/"
-	}
-	return u.String(), kind, nil
-}
-
-func strictURL(raw string) (*url.URL, error) {
-	bad := errors.New("invalid URL")
-	if raw == "" || strings.ContainsAny(raw, "?#@\\") {
-		return nil, bad
-	}
-	for _, r := range raw {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || r == unicode.ReplacementChar {
-			return nil, bad
-		}
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
-		return nil, bad
-	}
-	u.Scheme = strings.ToLower(u.Scheme)
-	u.Host = strings.ToLower(u.Host)
-	if p := u.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
-			return nil, bad
-		}
-	}
-	return u, nil
+	return shareURL(raw, "http", "/", bad)
 }
 
 func isLoopbackHost(h string) bool {
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
+	return strings.EqualFold(h, "localhost") || net.ParseIP(h).IsLoopback()
 }
 
 // writeQR draws content as a QR code with its 4-module quiet zone, two

@@ -5,6 +5,7 @@ import type { Item } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
 import { toolContent } from '@/stores/sessionHistory'
 import { resolveToolCard } from '@/ext'
+import { foldScope } from '@/ui/folds'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
 import { groupState, toolCounts } from './blocks'
@@ -25,7 +26,7 @@ const state = computed(() => groupState(props.items))
 const counts = computed(() => toolCounts(props.items))
 
 /** Fold choices are kept per tab (or session), then per block. */
-const scope = computed(() => (props.tab?.id || props.session || (props.readonly ? 'readonly' : '')) + '|')
+const scope = computed(() => foldScope(props))
 const key = computed(() => scope.value + props.id)
 
 const auto = useAutoOpen(
@@ -36,7 +37,7 @@ const auto = useAutoOpen(
 const open = computed(() => isExpanded(key.value, auto.any()))
 
 const fold: ToolFold = {
-  auto: (id: string) => auto.isOpen(id),
+  auto: auto.isOpen,
   get scope() {
     return scope.value
   },

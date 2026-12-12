@@ -212,31 +212,37 @@ export interface DaemonInfo {
   now: number
 }
 
-export interface SessionInfo {
+export interface SessionIdentity {
   nativeDelete?: boolean
   deleteAll?: string
-  hidden?: boolean
   selectedRoute?: string
-  selectedThinking?: string
   selectionVersion?: number
-  activeRoute?: string
-  bindingEpoch?: number
   logicalId?: string
   parentLogicalId?: string
   source?: string
   availability?: string
-  session: string
   nativeId: string
   file: string
+  cwd: string
+  modified: number
+}
+
+export interface SessionHandle {
+  session: string
+}
+
+export interface SessionInfo extends SessionIdentity, SessionHandle {
+  hidden?: boolean
+  selectedThinking?: string
+  activeRoute?: string
+  bindingEpoch?: number
   name: string
   title: string
-  cwd: string
   phase: Phase
   status: Status
   error?: string
   readOnly?: boolean
   owner?: string
-  modified: number
 }
 
 export interface QueuedPreview {
@@ -287,16 +293,14 @@ export interface Widget {
   placement?: 'aboveEditor' | 'belowEditor' | string
 }
 
-export interface SessionRef {
-  session: string
+export interface SessionRef extends SessionHandle {
   maxBytes?: number // subscribe only
   lazyToolDetails?: boolean // window subscriptions only
   bindingEpoch?: number // abort only: observed writer generation
   operation?: string // abort only: observed running operation
 }
 
-export interface SessionHistoryParams {
-  session: string
+export interface SessionHistoryParams extends SessionHandle {
   before: number
   revision: number
   maxBytes?: number
@@ -308,8 +312,7 @@ export interface SessionHistoryPage {
   items: Item[]
 }
 
-export interface SessionItemChunkParams {
-  session: string
+export interface SessionItemChunkParams extends SessionHandle {
   index: number
   revision: number
   offset: number
@@ -339,9 +342,7 @@ export interface UsagePlans {
   plans: PlanQuota[]
 }
 
-export interface Project {
-  name: string
-  cwd: string
+export interface Project extends ProjectRef {
   pinned?: boolean
   lastUsed?: number
 }
@@ -415,12 +416,9 @@ export interface SelectRouteParams extends SessionRef {
   expectedSelectionVersion: number
   thinking?: string
 }
-export interface SubmitParams extends SessionRef {
+export interface SubmitParams extends SelectRouteParams {
   localRoute?: boolean
-  thinking?: string
   speed?: string
-  routeId: string
-  expectedSelectionVersion: number
   operationId: string
   intent: 'next' | 'steer' | 'followUp'
   text: string
@@ -435,21 +433,9 @@ export interface ModelsPreviewResult {
   available?: ModelPreview[]
 }
 
-export interface SessionSummary {
-  nativeDelete?: boolean
-  deleteAll?: string
-  selectedRoute?: string
-  selectionVersion?: number
-  logicalId?: string
-  parentLogicalId?: string
-  source?: string
-  availability?: string
-  file: string
-  nativeId: string
+export interface SessionSummary extends SessionIdentity {
   name?: string
   firstMessage?: string
-  cwd: string
-  modified: number
   parentFile?: string
   session?: string
   status?: Status
@@ -470,16 +456,12 @@ export interface DirsResult {
   dirs: string[]
 }
 
-export interface SessionsRenameParams {
-  logicalId?: string
-  file?: string
+export interface SessionsRenameParams extends SessionOpenParams {
   name: string
 }
 
-export interface SessionsDeleteParams {
+export interface SessionsDeleteParams extends SessionOpenParams {
   deleteAll?: string
-  logicalId?: string
-  file?: string
   force?: boolean
 }
 
@@ -507,8 +489,7 @@ export interface FSGitResult {
  * client draft; absolute or "~", empty = DaemonInfo.defaultCwd). Older
  * daemons ignore `cwd` and fail without a session.
  */
-export interface FSFilesParams {
-  session: string
+export interface FSFilesParams extends SessionHandle {
   cwd?: string
   query: string
   limit?: number
@@ -536,8 +517,7 @@ export interface SessionOpened {
   session: SessionInfo
 }
 
-export interface SessionCloseParams {
-  session: string
+export interface SessionCloseParams extends SessionHandle {
   force?: boolean
   bindingEpoch?: number // forced close only
 }
@@ -550,9 +530,8 @@ export interface Snapshot {
   items: Item[]
 }
 
-export interface Patch {
+export interface Patch extends SessionHandle {
   windowReset?: boolean
-  session: string
   revision: number
   meta?: SessionMeta
   items?: ItemsPatch
@@ -571,8 +550,7 @@ export interface ItemDelta {
   thinking?: string
 }
 
-export interface PromptParams {
-  session: string
+export interface PromptParams extends SessionHandle {
   text: string
   images?: Image[]
   behavior?: Behavior
@@ -583,8 +561,7 @@ export interface DequeueResult {
   followUp?: string[]
 }
 
-export interface CompactParams {
-  session: string
+export interface CompactParams extends SessionHandle {
   instructions?: string
 }
 
@@ -604,8 +581,7 @@ export interface ModelsResult {
   current: ModelInfo
 }
 
-export interface SetModelParams {
-  session: string
+export interface SetModelParams extends SessionHandle {
   provider: string
   id: string
 }
@@ -615,8 +591,7 @@ export interface ThinkingLevelsResult {
   current: string
 }
 
-export interface WorkerTranscriptParams {
-  session: string
+export interface WorkerTranscriptParams extends SessionHandle {
   id?: string
   toolId?: string
   task?: number
@@ -639,8 +614,7 @@ export interface WorkerTranscript {
   error?: string
 }
 
-export interface SessionForkParams {
-  session: string
+export interface SessionForkParams extends SessionHandle {
   entry: string
 }
 
@@ -653,8 +627,7 @@ export interface SessionForked {
   turn: number
 }
 
-export interface SetThinkingParams {
-  session: string
+export interface SetThinkingParams extends SessionHandle {
   level: string
 }
 
@@ -668,30 +641,26 @@ export interface CommandsResult {
   commands: Command[]
 }
 
-export interface DialogResponse {
+export interface DialogResponse extends SessionHandle {
   bindingEpoch?: number
-  session: string
   dialog: string
   value?: string
   confirmed?: boolean
   cancelled?: boolean
 }
 
-export interface Notify {
-  session: string
+export interface Notify extends SessionHandle {
   level: 'info' | 'warning' | 'error' | string
   message: string
   code?: string
   params?: NoticeParams
 }
 
-export interface EditorText {
-  session: string
+export interface EditorText extends SessionHandle {
   text: string
 }
 
-export interface SessionClosed {
-  session: string
+export interface SessionClosed extends SessionHandle {
   reason?: string
 }
 
@@ -719,16 +688,19 @@ export interface ModelInfo {
   contextWindow?: number
 }
 
-export interface Stats {
+export interface TokenCounts {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+export interface Stats extends TokenCounts {
   userMessages: number
   assistantMessages: number
   toolResults: number
   toolCalls: number
   totalMessages: number
-  input: number
-  output: number
-  cacheRead: number
-  cacheWrite: number
   total: number
   cost: number
   hasCost: boolean
@@ -851,7 +823,7 @@ export interface ActivityWindow {
   stats?: DashboardStats
 }
 
-export interface DashboardStats {
+export interface DashboardStats extends TokenCounts {
   activityTotals?: ActivityTotals
   byWeeks?: ActivityTotals[]
   todaySessions: number
@@ -860,10 +832,6 @@ export interface DashboardStats {
   todayTools: number
   models?: ActivityCount[]
   projects?: ActivityCount[]
-  input: number
-  output: number
-  cacheRead: number
-  cacheWrite: number
   usageRecorded: boolean
   tokenKnown: number
   cacheHit?: number

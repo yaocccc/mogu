@@ -3,7 +3,7 @@ import { reactive } from 'vue'
 import { t } from '@/lib/i18n'
 import { Icon, Markdown } from '@/ui'
 import type { WorkerBatchResult } from './codemode'
-import { statusLabel, statusStyle } from './model'
+import { statusLabel, statusStyle, TONE } from './model'
 
 /**
  * A worker() result found in a codemode script's output: the batch line,
@@ -13,7 +13,6 @@ import { statusLabel, statusStyle } from './model'
  */
 const props = defineProps<{ result: WorkerBatchResult; titles?: string[] }>()
 const shown = reactive<Record<number, boolean>>({})
-const TONE: Record<string, string> = { success: 'text-success', warning: 'text-warning', danger: 'text-danger', muted: 'text-dim' }
 
 function isOpen(i: number): boolean {
   return shown[i] ?? props.result.tasks.length === 1

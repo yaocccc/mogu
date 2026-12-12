@@ -2,12 +2,10 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
@@ -133,57 +131,17 @@ func (d *Driver) checkPrefix(ctx context.Context, c *rpc.Client, k driver.Native
 	if e != nil {
 		return e
 	}
-	p, e := s.projection.Project(driver.Span{})
-	if e != nil || sid != "" && s.header.SessionID != sid || p.History.Through != in.PrefixStart.Through || p.History.Fingerprint != in.PrefixStart.Fingerprint {
+	tip := s.projection.Tip()
+	if sid != "" && s.header.SessionID != sid || tip.Through != in.PrefixStart.Through || tip.Fingerprint != in.PrefixStart.Fingerprint {
 		return driver.ErrHistory
 	}
-	for _, j := range s.header.Turns {
-		room -= len(j)
+	for _, n := range s.header.Turns {
+		room -= int(n)
 		if room <= 0 {
 			return handoff.ErrBudget
 		}
 	}
 	return nil
-}
-func (s snapshot) firstUser(k driver.NativeKey, turn string) (string, error) {
-	for _, raw := range s.header.Turns {
-		var t struct {
-			ID    string
-			Items []struct {
-				Type, ID string
-				Content  json.RawMessage
-			}
-		}
-		if json.Unmarshal(raw, &t) != nil {
-			return "", driver.ErrHistory
-		}
-		if t.ID != turn {
-			continue
-		}
-		if len(t.Items) == 0 {
-			return "", driver.ErrNotFound
-		}
-		if t.Items[0].Type != "userMessage" {
-			return "", driver.ErrHistory
-		}
-		// Prefix handoffs use exactly one text part. Do not authenticate
-		// a projected string that discarded another input part, or a turn
-		// with several possible user messages.
-		for _, other := range t.Items[1:] {
-			if other.Type == "userMessage" {
-				return "", driver.ErrHistory
-			}
-		}
-		var parts []struct {
-			Type string
-			Text *string
-		}
-		if json.Unmarshal(t.Items[0].Content, &parts) != nil || len(parts) != 1 || parts[0].Type != "text" || parts[0].Text == nil {
-			return "", driver.ErrHistory
-		}
-		return native.Cursor(k, t.ID, t.Items[0].ID)
-	}
-	return "", driver.ErrNotFound
 }
 func (d *Driver) ReadAcceptedInput(ctx context.Context, k driver.NativeKey, r driver.Receipt) (driver.History, driver.Record, error) {
 	var h driver.History
@@ -195,7 +153,7 @@ func (d *Driver) ReadAcceptedInput(ctx context.Context, k driver.NativeKey, r dr
 	if e != nil {
 		return h, rec, e
 	}
-	id, e := s.firstUser(k, r.TurnID)
+	id, e := s.projection.FirstUser(r.TurnID)
 	if e != nil {
 		return h, rec, e
 	}

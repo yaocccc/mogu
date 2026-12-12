@@ -19,109 +19,50 @@ export function isObject(v: unknown): v is { [key: string]: JValue } {
   return typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof RawNumber)
 }
 
-class Reader {
-  i = 0
-  constructor(readonly s: string) {}
-
-  ws(): void {
-    while (this.i < this.s.length && ' \t\n\r'.includes(this.s[this.i])) this.i++
-  }
-
-  fail(): never {
-    throw new SyntaxError('invalid JSON at ' + this.i)
-  }
-
-  value(depth = 0): JValue {
-    if (depth > 512) this.fail()
-    this.ws()
-    const c = this.s[this.i]
-    if (c === '{') return this.object(depth)
-    if (c === '[') return this.array(depth)
-    if (c === '"') return this.string()
-    if (c === 't' && this.s.startsWith('true', this.i)) return (this.i += 4), true
-    if (c === 'f' && this.s.startsWith('false', this.i)) return (this.i += 5), false
-    if (c === 'n' && this.s.startsWith('null', this.i)) return (this.i += 4), null
-    return this.number()
-  }
-
-  object(depth: number): JValue {
-    const out: { [key: string]: JValue } = {}
-    this.i++
-    this.ws()
-    if (this.s[this.i] === '}') return this.i++, out
-    for (;;) {
-      this.ws()
-      if (this.s[this.i] !== '"') this.fail()
-      const key = this.string()
-      this.ws()
-      if (this.s[this.i++] !== ':') this.fail()
-      // Like Go, a repeated key keeps the last value.
-      Object.defineProperty(out, key, { value: this.value(depth + 1), enumerable: true, writable: true, configurable: true })
-      this.ws()
-      const c = this.s[this.i++]
-      if (c === '}') return out
-      if (c !== ',') this.fail()
-    }
-  }
-
-  array(depth: number): JValue {
-    const out: JValue[] = []
-    this.i++
-    this.ws()
-    if (this.s[this.i] === ']') return this.i++, out
-    for (;;) {
-      out.push(this.value(depth + 1))
-      this.ws()
-      const c = this.s[this.i++]
-      if (c === ']') return out
-      if (c !== ',') this.fail()
-    }
-  }
-
-  string(): string {
-    const start = this.i
-    this.i++
-    for (;;) {
-      const c = this.s[this.i]
-      if (c === undefined || c < ' ') this.fail()
-      if (c === '"') break
-      if (c === '\\') this.i++
-      this.i++
-    }
-    this.i++
-    return JSON.parse(this.s.slice(start, this.i)) as string
-  }
-
-  number(): RawNumber {
-    const m = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(this.s.slice(this.i))
-    if (!m) this.fail()
-    this.i += m[0].length
-    return new RawNumber(m[0])
-  }
-}
-
-/** parseFirst reads the first JSON value of s; end is the offset after it. */
-export function parseFirst(s: string): { value: JValue; end: number } | null {
-  const r = new Reader(s)
-  try {
-    const value = r.value()
-    return { value, end: r.i }
-  } catch {
-    return null
-  }
-}
-
-/** parseAt reads the JSON value starting at offset at; end is absolute. */
+/** Read one value at an absolute offset, preserving number literals and the end offset. */
 export function parseAt(s: string, at: number): { value: JValue; end: number } | null {
-  const r = new Reader(s)
-  r.i = at
+  // Sticky matching cannot skip malformed input. JSON.parse validates string escapes.
+  const token = /[ \t\r\n]*("(?:[^"\\\x00-\x1f]|\\.)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[[\]{}:,])/y
+  token.lastIndex = at
+  function next(): string {
+    const match = token.exec(s)
+    if (!match) throw new SyntaxError()
+    return match[1]
+  }
+  function read(raw: string, depth: number): JValue {
+    if (depth > 512) throw new SyntaxError()
+    if (raw !== '{' && raw !== '[') {
+      if (/^-?\d/.test(raw)) return new RawNumber(raw)
+      return JSON.parse(raw)
+    }
+    const array = raw === '['
+    const end = array ? ']' : '}'
+    const list: JValue[] = []
+    const entries: [string, JValue][] = []
+    let part = next()
+    if (part === end) return array ? [] : {}
+    for (;;) {
+      if (array) list.push(read(part, depth + 1))
+      else {
+        if (part[0] !== '"' || next() !== ':') throw new SyntaxError()
+        entries.push([JSON.parse(part), read(next(), depth + 1)])
+      }
+      const separator = next()
+      // fromEntries gives duplicate keys their last value and treats __proto__ as data.
+      if (separator === end) return array ? list : Object.fromEntries(entries)
+      if (separator !== ',') throw new SyntaxError()
+      part = next()
+    }
+  }
   try {
-    const value = r.value()
-    return { value, end: r.i }
+    if (at < 0 || !Number.isInteger(at)) return null
+    return { value: read(next(), 0), end: token.lastIndex }
   } catch {
     return null
   }
 }
+
+export const parseFirst = (s: string) => parseAt(s, 0)
 
 /** parseOnly reads s as exactly one JSON value (whitespace around allowed). */
 export function parseOnly(s: string): JValue | undefined {

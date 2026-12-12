@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Each measured workload has a new logical session. The native stdio is
@@ -96,9 +97,7 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 		instances = append(instances, driver.Instance{ID: id, Kind: "fake", Health: driver.Ready, Driver: adapters[i]})
 	}
 	reg, err := driver.NewRegistry(instances...)
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", Backends: reg, NoPlanUsage: true}
 	f, stop := legacyRecoveryDaemon(b, cfg)
 	w := f.connect(b)
@@ -161,20 +160,22 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 			b.Fatal("target not reused")
 		}
 		keys[n] = binding.Source().Key
-		waitItems := func(size int) {
+		// A visible answer can precede checkpoint confirmation. Wait for
+		// idle as well before submitting the next turn or stopping the server.
+		waitItems := func(size int, waitIdle bool) {
 			deadline := time.Now().Add(2 * time.Second)
 			for {
 				snap := w.snapshot(h)
-				if len(snap.Items) == size && snap.Items[size-1].Text == public[size-1] {
+				if len(snap.Items) == size && snap.Items[size-1].Text == public[size-1] && (!waitIdle || !snap.Meta.Busy) {
 					return
 				}
 				if time.Now().After(deadline) {
-					b.Fatalf("turn %d got %d items, want %d", i, len(snap.Items), size)
+					b.Fatalf("turn %d got %d items (busy=%t), want %d (waitIdle=%t)", i, len(snap.Items), snap.Meta.Busy, size, waitIdle)
 				}
 				time.Sleep(time.Millisecond)
 			}
 		}
-		waitItems(2*i + 1)
+		waitItems(2*i+1, false)
 		other := adapters[1-n]
 		reads := other.HistoryReads(keys[1-n])
 		sealed := map[string]int{}
@@ -182,20 +183,12 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 			sealed[lower] = a.readsAt(lower)
 		}
 		for j := 0; i > 0 && j < 4; j++ {
-			if err := a.Emit(binding, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: fmt.Sprint(j), Text: "unverified update"}); err != nil {
-				b.Fatal(err)
-			}
+			require.NoError(b, a.Emit(binding, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: fmt.Sprint(j), Text: "unverified update"}))
 		}
-		if err := a.AppendAssistant(keys[n], op.NativeReceipt, fmt.Sprintf("result-%d", i), public[2*i+1]); err != nil {
-			b.Fatal(err)
-		}
-		if err := a.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); err != nil {
-			b.Fatal(err)
-		}
-		if err := a.Emit(binding, driver.Event{Kind: driver.HistoryStable, TurnID: op.NativeReceipt, ItemID: fmt.Sprintf("result-%d", i)}); err != nil {
-			b.Fatal(err)
-		}
-		waitItems(2*i + 2)
+		require.NoError(b, a.AppendAssistant(keys[n], op.NativeReceipt, fmt.Sprintf("result-%d", i), public[2*i+1]))
+		require.NoError(b, a.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+		require.NoError(b, a.Emit(binding, driver.Event{Kind: driver.HistoryStable, TurnID: op.NativeReceipt, ItemID: fmt.Sprintf("result-%d", i)}))
+		waitItems(2*i+2, true)
 		if i > 0 && other.HistoryReads(keys[1-n]) != reads {
 			b.Fatal("stream reread sealed native history")
 		}
@@ -226,9 +219,7 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 		b.Fatal("writer leaked")
 	}
 	st, err := catalog.Open(cfg.StateDir)
-	if err != nil {
-		b.Fatal(err)
-	}
+	require.NoError(b, err)
 	defer st.Close()
 	ts, err := st.Transfers(b.Context(), first.Meta.LogicalID)
 	if err != nil || len(ts) != 30 {

@@ -6,28 +6,10 @@ import "encoding/json"
 // The query's state response may precede events covered by its history fence.
 func (s *State) MetadataRevision() uint64 { return s.metadataRevision }
 
-// observeMetadataEvent records every field of get_state that an event updates.
+// markMetadata records every field of get_state that an event updates.
 // Record updates even when the value is unchanged: a start/end pair can return
 // to the checkpoint's value while get_state sampled the intermediate value.
-func (s *State) observeMetadataEvent(kind string) {
-	var fields []string
-	switch kind {
-	case "agent_start":
-		fields = []string{"isStreaming"}
-	case "agent_settled":
-		fields = []string{"isStreaming", "isCompacting"}
-	case "compaction_start", "compaction_end":
-		fields = []string{"isCompacting"}
-	case "queue_update":
-		fields = []string{"steering", "followUp"}
-	case "thinking_level_changed":
-		fields = []string{"thinkingLevel"}
-	case "session_info_changed":
-		fields = []string{"sessionName"}
-	}
-	if len(fields) == 0 {
-		return
-	}
+func (s *State) markMetadata(fields ...string) {
 	s.metadataRevision++
 	if s.metadataChanges == nil {
 		s.metadataChanges = make(map[string]uint64)

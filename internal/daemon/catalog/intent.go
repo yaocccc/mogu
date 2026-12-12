@@ -99,100 +99,63 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 	}
 	raw, _ := json.Marshal(i)
 	digest := s.Digest(raw)
-	err = s.write(ctx, func(tx *sql.Tx) error {
+	err = s.write(ctx, func(tx *writeTx) error {
 		var prev []byte
 		var id, stage, kind string
-		e := tx.QueryRowContext(ctx, `SELECT logical_id,request_digest,stage,kind FROM operations WHERE operation_id=?`, i.OperationID).Scan(&id, &prev, &stage, &kind)
+		e := tx.raw.QueryRowContext(ctx, `SELECT logical_id,request_digest,stage,kind FROM operations WHERE operation_id=?`, i.OperationID).Scan(&id, &prev, &stage, &kind)
 		if e == nil {
 			if clientDigest != nil {
-				return checkClientCreate(ctx, tx, i.OperationID, clientDigest, &v)
+				return checkClientCreate(ctx, tx.raw, i.OperationID, clientDigest, &v)
 			}
 			if kind != "create" || !bytes.Equal(prev, digest) || stage == "not_written" {
 				return ErrConflict
 			}
-			v.Logical, e = get(ctx, tx, id)
-			v.Stage = stage
-			return e
+			v.Logical, v.Stage = tx.logical(id), stage
+			return tx.err
 		}
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
+		path := i.ReservedPath
 		if i.Reserved != nil {
-			_, e := owner(ctx, tx, reserved)
-			if e == nil {
+			if _, found := tx.findOwner(reserved); found {
 				return ErrOwnership
 			}
-			if !errors.Is(e, sql.ErrNoRows) {
-				return e
-			}
-		}
-		path := ""
-		if i.ReservedPath != "" {
-			path = i.ReservedPath
-		} else if i.Reserved != nil {
 			path = strings.TrimPrefix(keyPath(*i.Reserved), pathTag)
 		}
 		if path != "" {
 			// Include exact-key reservations at the same location. A colon in
 			// the relative path is data; only the first separator ends the inode.
-			var occupied bool
-			e = tx.QueryRowContext(ctx, `SELECT EXISTS(
+			tx.require(false, ErrPending, `SELECT EXISTS(
 				SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND
 				CASE WHEN json_valid(reserved_key)
 				  THEN substr(json_extract(reserved_key,'$[3]'),instr(json_extract(reserved_key,'$[3]'),':')+1)=?
 				  ELSE reserved_key=? END
 			) OR EXISTS(
 				SELECT 1 FROM native_sessions WHERE driver=? AND namespace=? AND substr(discriminator,instr(discriminator,':')+1)=?
-			)`, i.Kind, i.Namespace, path, pathTag+path, i.Kind, i.Namespace, path).Scan(&occupied)
-			if e != nil {
-				return e
-			}
-			if occupied {
-				return ErrPending
-			}
+			)`, i.Kind, i.Namespace, path, pathTag+path, i.Kind, i.Namespace, path)
 		}
 		// Two uncorrelatable creations in the same native namespace/cwd must
 		// not race each other. Exact keys can proceed independently.
-		var pending bool
-		e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND (reserved_key=? AND ?<>'' OR cwd=? AND (reserved_key='' OR ?='')))`, i.Kind, i.Namespace, reserved, reserved, canon(i.CWD), reserved).Scan(&pending)
-		if e != nil {
-			return e
-		}
-		if pending {
-			return ErrPending
-		}
+		tx.require(false, ErrPending, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND (reserved_key=? AND ?<>'' OR cwd=? AND (reserved_key='' OR ?='')))`, i.Kind, i.Namespace, reserved, reserved, canon(i.CWD), reserved)
 		id = i.LogicalID
-		if id != "" {
-			if err := noUnresolved(ctx, tx, id); err != nil {
-				return err
-			}
-		}
 		if id == "" {
-			id, e = create(ctx, tx, i.CWD, "creating")
-			if e != nil {
-				return e
-			}
+			id = tx.create(i.CWD, "creating")
+		} else {
+			tx.requireResolved(id)
 		}
-		v.Logical, e = get(ctx, tx, id)
-		if e != nil {
-			return e
-		}
+		v.Logical = tx.logical(id)
 		if v.CWD != canon(i.CWD) {
 			return ErrConflict
 		}
 		now := time.Now().UnixMilli()
-		_, e = tx.ExecContext(ctx, `INSERT INTO operations(operation_id,kind,logical_id,request_digest,stage,created,updated) VALUES(?,'create',?,?,'creating',?,?)`, i.OperationID, id, digest, now, now)
-		if e != nil {
-			return e
-		}
+		tx.exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,stage,created,updated) VALUES(?,'create',?,?,'creating',?,?)`, i.OperationID, id, digest, now, now)
 		if clientDigest != nil {
-			if _, e = tx.ExecContext(ctx, `INSERT INTO client_creates(operation_id,client_digest) VALUES(?,?)`, i.OperationID, clientDigest); e != nil {
-				return e
-			}
+			tx.exec(`INSERT INTO client_creates(operation_id,client_digest) VALUES(?,?)`, i.OperationID, clientDigest)
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO create_intents VALUES(?,?,?,?,?,?)`, i.OperationID, i.Instance, i.Kind, i.Namespace, canon(i.CWD), reserved)
+		tx.exec(`INSERT INTO create_intents VALUES(?,?,?,?,?,?)`, i.OperationID, i.Instance, i.Kind, i.Namespace, canon(i.CWD), reserved)
 		v.Dispatch, v.Stage = true, "creating"
-		return e
+		return tx.err
 	})
 	if err != nil {
 		return CreateDecision{}, err
@@ -207,9 +170,9 @@ func (s *Store) CommitCreate(ctx context.Context, op, instance string, m driver.
 	if err = validate(instance, m); err != nil {
 		return
 	}
-	err = s.write(ctx, func(tx *sql.Tx) error {
+	err = s.write(ctx, func(tx *writeTx) error {
 		var id, stage, key, receipt string
-		e := tx.QueryRowContext(ctx, `SELECT logical_id,stage,coalesce(target_native,''),native_receipt FROM operations WHERE kind='create' AND operation_id=?`, op).Scan(&id, &stage, &key, &receipt)
+		e := tx.raw.QueryRowContext(ctx, `SELECT logical_id,stage,coalesce(target_native,''),native_receipt FROM operations WHERE kind='create' AND operation_id=?`, op).Scan(&id, &stage, &key, &receipt)
 		if e != nil {
 			return e
 		}
@@ -217,11 +180,11 @@ func (s *Store) CommitCreate(ctx context.Context, op, instance string, m driver.
 			if key != keyID(m.Key) {
 				return ErrConflict
 			}
-			v, e = get(ctx, tx, id)
-			return e
+			v = tx.logical(id)
+			return tx.err
 		}
 		var expect, kind, ns, cwd, r string
-		e = tx.QueryRowContext(ctx, `SELECT instance,driver,namespace,cwd,reserved_key FROM create_intents WHERE operation_id=?`, op).Scan(&expect, &kind, &ns, &cwd, &r)
+		e = tx.raw.QueryRowContext(ctx, `SELECT instance,driver,namespace,cwd,reserved_key FROM create_intents WHERE operation_id=?`, op).Scan(&expect, &kind, &ns, &cwd, &r)
 		if e != nil {
 			return e
 		}
@@ -235,26 +198,15 @@ func (s *Store) CommitCreate(ctx context.Context, op, instance string, m driver.
 			// A different header, inode or locator was actually observed
 			// during this reservation. Do not clear its quarantine just
 			// because the expected file is now back at the expected path.
-			var ambiguous bool
-			e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=? AND native_key<>?)`, op, keyID(m.Key)).Scan(&ambiguous)
-			if e != nil {
-				return e
-			}
-			if ambiguous {
-				return ErrConflict
-			}
+			tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=? AND native_key<>?)`, op, keyID(m.Key))
 		}
-		if e = attach(ctx, tx, id, instance, m, "creation"); e != nil {
+		if e = tx.attach(id, instance, m, "creation"); e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `UPDATE operations SET stage='bound',target_native=?,updated=? WHERE operation_id=?`, keyID(m.Key), time.Now().UnixMilli(), op); e != nil {
-			return e
-		}
-		if _, e = tx.ExecContext(ctx, `DELETE FROM create_intents WHERE operation_id=?`, op); e != nil {
-			return e
-		}
-		v, e = get(ctx, tx, id)
-		return e
+		tx.exec(`UPDATE operations SET stage='bound',target_native=?,updated=? WHERE operation_id=?`, keyID(m.Key), time.Now().UnixMilli(), op)
+		tx.exec(`DELETE FROM create_intents WHERE operation_id=?`, op)
+		v = tx.logical(id)
+		return tx.err
 	})
 	if err != nil {
 		return Logical{}, err
@@ -273,12 +225,10 @@ func (s *Store) MarkCreateUnknown(ctx context.Context, op string) error {
 // EndUnsentCreate releases a fence only for an operation proven not to have
 // created native state. A timeout is not such proof: leave the intent intact.
 func (s *Store) EndUnsentCreate(ctx context.Context, op string) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		r, e := tx.ExecContext(ctx, `DELETE FROM create_intents WHERE operation_id=?`, op)
-		if err := updateOne(r, e); err != nil {
-			return err
-		}
-		return updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage='not_written',updated=? WHERE operation_id=? AND kind='create'`, time.Now().UnixMilli(), op))
+	return s.write(ctx, func(tx *writeTx) error {
+		tx.update(`DELETE FROM create_intents WHERE operation_id=?`, op)
+		tx.update(`UPDATE operations SET stage='not_written',updated=? WHERE operation_id=? AND kind='create'`, time.Now().UnixMilli(), op)
+		return tx.err
 	})
 }
 
@@ -286,20 +236,16 @@ func (s *Store) EndUnsentCreate(ctx context.Context, op string) error {
 // it removed its own never-published empty shell. This is not 'not_written':
 // the native process did run. A replay still may not dispatch.
 func (s *Store) DiscardEmptyCreate(ctx context.Context, op string) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+	return s.write(ctx, func(tx *writeTx) error {
 		// Removing our own file cannot disambiguate another native key a
 		// concurrent reader observed. Never cascade-delete such evidence.
-		var seen bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=?)`, op).Scan(&seen); err != nil {
-			return err
+		if readOne(tx, scalar[bool], `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=?)`, op) {
+			tx.update(`UPDATE operations SET stage='create_unknown',updated=? WHERE operation_id=? AND kind='create' AND stage='creating'`, time.Now().UnixMilli(), op)
+			return tx.err
 		}
-		if seen {
-			return updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage='create_unknown',updated=? WHERE operation_id=? AND kind='create' AND stage='creating'`, time.Now().UnixMilli(), op))
-		}
-		if err := updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage='discarded_empty',updated=? WHERE operation_id=? AND kind='create' AND stage='creating'`, time.Now().UnixMilli(), op)); err != nil {
-			return err
-		}
-		return updateOne(tx.ExecContext(ctx, `DELETE FROM create_intents WHERE operation_id=?`, op))
+		tx.update(`UPDATE operations SET stage='discarded_empty',updated=? WHERE operation_id=? AND kind='create' AND stage='creating'`, time.Now().UnixMilli(), op)
+		tx.update(`DELETE FROM create_intents WHERE operation_id=?`, op)
+		return tx.err
 	})
 }
 
@@ -309,9 +255,7 @@ func (s *Store) ReservedPathPending(ctx context.Context, ns, rel string) (bool, 
 	if !validReservedPath(rel) {
 		return false, ErrConflict
 	}
-	var pending bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver='pi' AND namespace=? AND reserved_key=?)`, ns, pathTag+rel).Scan(&pending)
-	return pending, err
+	return scalar[bool](s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver='pi' AND namespace=? AND reserved_key=?)`, ns, pathTag+rel))
 }
 
 // CreatePending checks the same durable fence used by discovery. A missing
@@ -321,35 +265,30 @@ func (s *Store) CreatePending(ctx context.Context, m driver.Metadata) (bool, err
 }
 
 func (s *Store) PendingCreates(ctx context.Context) ([]Intent, error) {
-	rows, e := s.db.QueryContext(ctx, `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.namespace,i.cwd,i.reserved_key FROM create_intents i JOIN operations o USING(operation_id) ORDER BY i.operation_id`)
-	if e != nil {
-		return nil, e
+	return collect(ctx, s.db, []Intent{}, scanIntent, `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.namespace,i.cwd,i.reserved_key FROM create_intents i JOIN operations o USING(operation_id) ORDER BY i.operation_id`)
+}
+
+func scanIntent(r row) (Intent, error) {
+	var i Intent
+	var reserved string
+	if e := r.Scan(&i.OperationID, &i.LogicalID, &i.Instance, &i.Kind, &i.Namespace, &i.CWD, &reserved); e != nil {
+		return Intent{}, e
 	}
-	defer rows.Close()
-	out := []Intent{}
-	for rows.Next() {
-		var i Intent
-		var reserved string
-		if e := rows.Scan(&i.OperationID, &i.LogicalID, &i.Instance, &i.Kind, &i.Namespace, &i.CWD, &reserved); e != nil {
-			return nil, e
+	if rel, ok := strings.CutPrefix(reserved, pathTag); ok {
+		if i.Kind != "pi" || !validReservedPath(rel) {
+			return Intent{}, ErrConflict
 		}
-		if rel, ok := strings.CutPrefix(reserved, pathTag); ok {
-			if i.Kind != "pi" || !validReservedPath(rel) {
-				return nil, ErrConflict
-			}
-			i.ReservedPath = rel
-		} else if reserved != "" {
-			var a [4]string
-			if e := json.Unmarshal([]byte(reserved), &a); e != nil {
-				return nil, e
-			}
-			k := driver.NativeKey{Kind: a[0], Namespace: a[1], ID: a[2], Discriminator: a[3]}
-			if !validKey(k) {
-				return nil, ErrConflict
-			}
-			i.Reserved = &k
+		i.ReservedPath = rel
+	} else if reserved != "" {
+		var a [4]string
+		if e := json.Unmarshal([]byte(reserved), &a); e != nil {
+			return Intent{}, e
 		}
-		out = append(out, i)
+		k := driver.NativeKey{Kind: a[0], Namespace: a[1], ID: a[2], Discriminator: a[3]}
+		if !validKey(k) {
+			return Intent{}, ErrConflict
+		}
+		i.Reserved = &k
 	}
-	return out, rows.Err()
+	return i, nil
 }

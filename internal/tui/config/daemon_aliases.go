@@ -37,19 +37,13 @@ func DaemonAliasKey(address string, local bool) string {
 	}
 	rest := u[strings.Index(u, "://")+3:]
 	if i := strings.IndexByte(rest, '/'); i < 0 || rest[i:] == "/" {
-		if i >= 0 {
-			u = strings.TrimSuffix(u, "/")
-		}
-		u += proto.WSPath
+		return strings.TrimSuffix(u, "/") + proto.WSPath
 	}
 	return u
 }
 
 func canonicalAliasKey(key string) string {
-	if key == LocalDaemonAliasKey {
-		return key
-	}
-	return DaemonAliasKey(key, false)
+	return DaemonAliasKey(key, key == LocalDaemonAliasKey)
 }
 
 func normalizeDaemonAlias(name string) (string, error) {

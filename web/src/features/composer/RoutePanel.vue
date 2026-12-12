@@ -4,7 +4,8 @@ import type { Tab } from '@/stores/sessions'
 import type { ModelRoute } from '@/protocol/types'
 import { chooseRoute, routeLabel as oneLine } from '@/stores/routes'
 import { t } from '@/lib/i18n'
-import { Icon, Spinner } from '@/ui'
+import { listStep } from '@/ui/keys'
+import { Icon, IconButton, Spinner } from '@/ui'
 import type { FastRow } from './models'
 import ModelOptions from './ModelOptions.vue'
 
@@ -40,13 +41,14 @@ function reveal() {
 onMounted(() => root.value?.focus())
 function key(e: KeyboardEvent) {
   const n = rows.value.length
+  const step = listStep(e)
   if (e.key === 'Escape') { e.stopPropagation(); emit('close') }
   else if (e.key === 'Tab' && several.value) {
     const list = filters.value
     backend.value = list[(list.indexOf(backend.value) + (e.shiftKey ? -1 : 1) + list.length) % list.length]
     root.value?.focus()
-  } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && n) {
-    cursor.value = (cursor.value + (e.key === 'ArrowUp' ? -1 : 1) + n) % n
+  } else if (step && n) {
+    cursor.value = (cursor.value + step + n) % n
     root.value?.focus(); reveal()
   } else if (e.key === 'Enter' && !e.isComposing && e.target === root.value && n) void pick(rows.value[cursor.value])
   else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && levels.value.length) {
@@ -69,7 +71,7 @@ async function pick(r: ModelRoute, effort = '', close = true) {
     <header class="flex items-center gap-2 border-b border-line px-3 py-2">
       <span class="flex-1 text-caption font-semibold uppercase tracking-wide text-muted">{{ t('Next turn model', '下轮模型') }}</span>
       <Spinner v-if="busy" class="size-3 text-dim" />
-      <button class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg" :aria-label="t('Close', '关闭')" @click="emit('close')"><Icon name="x" :size="14" /></button>
+      <IconButton icon="x" :size="14" :aria-label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg" @click="emit('close')" />
     </header>
     <div v-if="several" class="flex flex-wrap gap-1 border-b border-line px-3 py-2" data-testid="backend-filters">
       <button v-for="id in filters" :key="id" :data-filter="id" :aria-pressed="backend === id" class="max-w-full truncate rounded-control px-2 py-0.5 text-meta text-muted hover:bg-hover aria-pressed:bg-selected aria-pressed:font-medium aria-pressed:text-selected-fg" @click="backend = id; root?.focus()">{{ id ? labels.get(id) : t('All', '全部') }}</button>

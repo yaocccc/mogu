@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -27,21 +28,15 @@ func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 	}
 	args := visualMap(item.Arguments)
 	if visualName(item.ToolName) == "write" {
-		status := "writing"
-		if item.HasResult && !item.Running {
-			status = "written"
-		}
-		path := visualString(args, "path")
-		if path == "" {
-			path = "(awaiting path)"
-		}
+		status := Variant(item.HasResult && !item.Running, "written", "writing")
+		path := cmp.Or(visualString(args, "path"), "(awaiting path)")
 		line("↳ "+status+" "+oneLine(path), theme.Muted)
 	}
 	if diff := visualString(visualMap(item.Details), "diff", "patch"); diff != "" {
 		if item.Running || !item.HasResult {
 			line("Diff · completion not confirmed", theme.Muted)
 		}
-		return append(v.rows, changeGrid(diff, visualString(visualMap(item.Arguments), "path"), width, theme, true)...)
+		return append(v.rows, changeGrid(diff, visualString(args, "path"), width, theme, true)...)
 	}
 	var lines []string
 	appendLines := func(prefix, text string) {

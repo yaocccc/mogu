@@ -55,9 +55,7 @@ func externalLease(t *testing.T, agent, file string) (release func()) {
 	require.NoError(t, err)
 	out, err := cmd.StdoutPipe()
 	require.NoError(t, err)
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, cmd.Start())
 	lines := bufio.NewScanner(out)
 	if !lines.Scan() || lines.Text() != "ready" {
 		t.Fatalf("lease owner: %q", lines.Text())
@@ -101,12 +99,8 @@ func (f fixture) proxy(t *testing.T, cfg map[string]any) {
 	b, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	tmp := filepath.Join(f.root, "proxy.tmp")
-	if err = os.WriteFile(tmp, b, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(tmp, filepath.Join(f.root, "proxy.json")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(tmp, b, 0600))
+	require.NoError(t, os.Rename(tmp, filepath.Join(f.root, "proxy.json")))
 }
 func (f fixture) control(t *testing.T, i proto.SessionInfo, lines ...string) {
 	t.Helper()
@@ -356,15 +350,11 @@ func TestListParentAndDaemonClock(t *testing.T) {
 	require.NoError(t, err)
 	header, rest, _ := strings.Cut(string(raw), "\n")
 	var h map[string]any
-	if err = json.Unmarshal([]byte(header), &h); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(header), &h))
 	h["id"], h["parentSession"] = "child-session", i.File
 	b, _ := json.Marshal(h)
 	child := filepath.Join(filepath.Dir(i.File), "child.jsonl")
-	if err = os.WriteFile(child, append(append(b, '\n'), rest...), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(child, append(append(b, '\n'), rest...), 0600))
 	var list proto.SessionsListResult
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
 	found := false
@@ -429,12 +419,8 @@ func TestMutationRejectsReplacedSelection(t *testing.T) {
 	raw, err := os.ReadFile(i.File)
 	require.NoError(t, err)
 	backup := i.File + ".restore"
-	if err = os.WriteFile(backup, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(backup, i.File); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(backup, raw, 0600))
+	require.NoError(t, os.Rename(backup, i.File))
 	a.fails(proto.CodeBadRequest, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: i.File, Force: true})
 	a.fails(proto.CodeBadRequest, proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "x"})
 	after, err := os.ReadFile(i.File)

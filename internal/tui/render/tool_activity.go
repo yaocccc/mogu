@@ -1,6 +1,7 @@
 package render
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -9,11 +10,10 @@ import (
 
 // Only the latest tool run can have an activity card. Assistant prose, a new
 // user message or a system boundary ends it; thinking alone does not.
-func toolActivityGroup(items []view.Item, opts Options) string {
+func toolActivityGroup(visible []view.Item, opts Options) string {
 	if !opts.ShowToolActivity {
 		return ""
 	}
-	visible := visibleItems(items, opts)
 	end := len(visible) - 1
 	for end >= 0 {
 		item := visible[end]
@@ -21,11 +21,11 @@ func toolActivityGroup(items []view.Item, opts Options) string {
 			end--
 			continue
 		}
-		if item.Role != "tool" && item.Role != "toolResult" {
+		if !IsTool(item.Role) {
 			return ""
 		}
 		start := end
-		for start > 0 && (visible[start-1].Role == "tool" || visible[start-1].Role == "toolResult") {
+		for start > 0 && IsTool(visible[start-1].Role) {
 			start--
 		}
 		return "tool-group:" + visible[start].ID
@@ -41,36 +41,39 @@ func toolActivityDefaultExpanded(item view.Item, tools ...*ToolViews) bool {
 	case "write", "edit":
 		return true
 	default:
-		return extensionPolicy(item.ToolName, firstTools(tools)).DefaultExpanded
+		return extensionPolicy(item.ToolName, at(tools, 0)).DefaultExpanded
 	}
 }
 
 func toolActivityLayout(items []view.Item, theme config.Theme, opts Options, width int) ([]string, []Block) {
-	start := max(0, len(items)-3)
-	width = max(1, width)
+	return toolRun(items, theme, opts, width, true, false)
+}
+
+// Full groups and the three-call activity preview share child layout.
+// Explicit folds always win, including in a live group.
+func toolRun(items []view.Item, theme config.Theme, opts Options, width int, active, expanded bool) ([]string, []Block) {
 	indent := min(2, max(0, width-1))
-	inner := max(1, width-indent)
+	prefix := strings.Repeat(" ", indent)
 	var rows []string
 	var blocks []Block
-	if start > 0 {
-		rows = append(rows, paint("…", theme.Muted))
+	if !expanded && len(items) > 3 {
+		rows = append(rows, prefix+paint("…", theme.Muted))
+		items = items[len(items)-3:]
 	}
-	for _, item := range items[start:] {
-		// Share ordinary tool rendering and fold IDs with the full list.
-		// Recent activity follows its presentation policy; explicit folds win.
-		childOpts := opts
-		childOpts.ExpandTools = toolActivityDefaultExpanded(item, opts.Tools)
-		childRows, childBlocks := toolLayout(item, theme, childOpts, inner)
-		for _, block := range childBlocks {
-			block.Start += len(rows)
-			block.End += len(rows)
-			blocks = append(blocks, block)
+	for i, it := range items {
+		child := opts
+		if !expanded {
+			child.ExpandTools = toolActivityDefaultExpanded(it, opts.Tools)
+		} else if _, explicit := opts.Expanded[it.ID]; active && toolActivityDefaultExpanded(it, opts.Tools) && !explicit {
+			child.Expanded = make(map[string]bool, len(opts.Expanded)+1)
+			maps.Copy(child.Expanded, opts.Expanded)
+			child.Expanded[it.ID] = i >= len(items)-3
 		}
-		rows = append(rows, childRows...)
+		lines, children := toolLayout(it, theme, child, max(1, width-indent))
+		blocks = appendBlocks(blocks, children, len(rows))
+		for _, line := range lines {
+			rows = append(rows, prefix+line)
+		}
 	}
-	var result []string
-	for _, row := range rows {
-		result = append(result, strings.Repeat(" ", indent)+row)
-	}
-	return result, blocks
+	return rows, blocks
 }

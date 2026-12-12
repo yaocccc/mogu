@@ -23,13 +23,8 @@ func (v *renderer) bash(item view.Item, args, details map[string]any) {
 		}
 	}
 	v.commandExit(details)
-	v.output(item.Text)
-	if command && item.Text == "" {
-		if item.Running || !item.HasResult {
-			v.line(v.tr("(waiting for output)", "（等待输出）"), v.theme.Muted)
-		} else {
-			v.line(v.tr("(no output)", "（无输出）"), v.theme.Muted)
-		}
+	if command || item.Text != "" {
+		v.commandOutput(item, item.Text)
 	}
 }
 
@@ -52,17 +47,7 @@ func (v *renderer) commandInvocation(item view.Item, args map[string]any) bool {
 	}
 	// Transcript cards include timeout/cwd beside the command. Put them below
 	// it here so arbitrarily long or nested parameters remain fully readable.
-	parameters := copyMap(args)
-	for _, key := range []string{"command", "cmd", "script"} {
-		if value, ok := parameters[key].(string); ok && value == command {
-			delete(parameters, key)
-			break
-		}
-	}
-	if len(parameters) > 0 {
-		v.line(v.tr("Parameters", "参数"), v.theme.Muted)
-		v.value(parameters, "")
-	}
+	v.parameters(args, command, "command", "cmd", "script")
 	return command != ""
 }
 

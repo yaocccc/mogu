@@ -17,18 +17,13 @@ export function toolSummary(args: unknown, max = 120): string {
   return ''
 }
 
-/** The first lines of a text and how many follow, for short previews. */
-export function headPreview(text: string | undefined, lines = 8): { text: string; total: number; hidden: number } {
-  const all = (text ?? '').replace(/\s+$/, '').split('\n')
-  if (all.length === 1 && all[0] === '') return { text: '', total: 0, hidden: 0 }
-  const shown = all.slice(0, lines)
-  return { text: shown.join('\n'), total: all.length, hidden: all.length - shown.length }
-}
+/** Keep either the first or last lines for short previews. */
+export const headPreview = (text?: string, lines = 8) => preview(text, lines, false)
+export const outputPreview = (text?: string, lines = 6) => preview(text, lines, true)
 
-/** Line count and the last lines of a tool output, for short previews. */
-export function outputPreview(text: string | undefined, lines = 6): { text: string; total: number; hidden: number } {
+function preview(text: string | undefined, lines: number, tail: boolean) {
   const all = (text ?? '').replace(/\s+$/, '').split('\n')
   if (all.length === 1 && all[0] === '') return { text: '', total: 0, hidden: 0 }
-  const shown = all.slice(-lines)
+  const shown = tail ? all.slice(-lines) : all.slice(0, lines)
   return { text: shown.join('\n'), total: all.length, hidden: all.length - shown.length }
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,9 +46,8 @@ type forkRequest struct {
 }
 
 func (s *Server) forkSession(p *peer, f proto.Frame) {
-	var v proto.SessionForkParams
-	if err := decode(f.Params, &v); err != nil {
-		p.reply(f.ID, nil, err)
+	v, ok := requestParams[proto.SessionForkParams](p, f)
+	if !ok {
 		return
 	}
 	selected, _, _ := strings.Cut(v.Entry, "/")
@@ -55,9 +55,7 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "session and entry are required"))
 		return
 	}
-	s.mu.Lock()
-	h := s.handles[v.Session]
-	s.mu.Unlock()
+	h := s.lookupHandle(v.Session)
 	if h != nil {
 		if err := s.handleAccess(p, h, f.Method); err != nil {
 			p.reply(f.ID, nil, err)
@@ -67,17 +65,6 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 	if h == nil || !h.post(func() { h.fork(p, f.ID, selected) }) {
 		p.reply(f.ID, nil, problem(proto.CodeNotFound, "unknown session"))
 	}
-}
-
-// lastUser is the native-or-alias record id of the branch's last user item.
-func lastUser(items []session.Item) string {
-	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].Role == "user" {
-			id, _, _ := strings.Cut(items[i].ID, "/")
-			return id
-		}
-	}
-	return ""
 }
 
 func (h *handle) fork(p *peer, id uint64, selected string) {
@@ -102,20 +89,24 @@ func (h *handle) fork(p *peer, id uint64, selected string) {
 		p.reply(id, nil, forkProblem(proto.ForkFailed, "the session's Pi is not ready"))
 		return
 	}
-	known := false
-	for _, it := range h.state.Items {
-		if it.Role == "user" {
-			if rid, _, _ := strings.Cut(it.ID, "/"); rid == selected {
-				known = true
-				break
-			}
+	// Scan from the tip once. A running turn only fences the newest
+	// user message. The entry ID before "/" can be a native ID or alias.
+	known, last := false, true
+	for _, it := range slices.Backward(h.state.Items) {
+		if it.Role != "user" {
+			continue
 		}
+		if id, _, _ := strings.Cut(it.ID, "/"); id == selected {
+			known = true
+			break
+		}
+		last = false
 	}
 	if !known {
 		p.reply(id, nil, forkProblem(proto.ForkNoTurn, "the entry is not a user message of this session"))
 		return
 	}
-	if h.runActive() && lastUser(h.state.Items) == selected {
+	if h.runActive() && last {
 		p.reply(id, nil, forkProblem(proto.ForkBusyTurn, "that turn is still running"))
 		return
 	}
@@ -126,9 +117,7 @@ func (h *handle) fork(p *peer, id uint64, selected string) {
 		h.inflight++ // busy, and never reclaimed, while Pi is asked
 	}
 	agentDir := h.s.cfg.AgentDir
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, forkTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, forkTimeout, func(ctx context.Context) {
 		if r.client != nil {
 			r.entries, r.err = pirpc.Entries(ctx, r.client)
 		} else {

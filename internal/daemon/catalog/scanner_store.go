@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -28,20 +29,7 @@ func (s *Store) beginRootScan(ctx context.Context, instance, ns, rootID string) 
 }
 
 func (s *Store) scanNamespaces(ctx context.Context, instance string) ([]string, error) {
-	rows, e := s.db.QueryContext(ctx, `SELECT namespace FROM discovery_state WHERE instance=? UNION SELECT namespace FROM native_sessions WHERE instance=?`, instance, instance)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	var ns []string
-	for rows.Next() {
-		var n string
-		if e = rows.Scan(&n); e != nil {
-			return nil, e
-		}
-		ns = append(ns, n)
-	}
-	return ns, rows.Err()
+	return collect(ctx, s.db, nil, scalar[string], `SELECT namespace FROM discovery_state WHERE instance=? UNION SELECT namespace FROM native_sessions WHERE instance=?`, instance, instance)
 }
 
 // Close the result set before making any native call. NoteMissing rechecks
@@ -52,32 +40,22 @@ func (s *Store) checkAbsent(ctx context.Context, t ScanToken, p metadataProbe, c
 		id string
 		k  driver.NativeKey
 	}
+	scan := func(r row) (v candidate, err error) {
+		v.k.Namespace = t.Namespace
+		err = r.Scan(&v.id, &v.k.Kind, &v.k.ID, &v.k.Discriminator)
+		return
+	}
 	after := ""
 	var first error
 	for {
 		// An empty native thread may never enter the backend's list. Do not
 		// probe omitted members of hidden sessions on every background pass.
 		// Restoring a session triggers a refresh and re-enables these checks.
-		rows, e := s.db.QueryContext(ctx, `SELECT n.native_key,n.driver,n.native_id,n.discriminator
+		batch, e := collect(ctx, s.db, nil, scan, `SELECT n.native_key,n.driver,n.native_id,n.discriminator
 			FROM native_sessions n JOIN logical_sessions l ON l.logical_id=n.logical_id
 			WHERE l.hidden=0 AND n.instance=? AND n.namespace=? AND n.discovery_batch<?
 			AND n.availability NOT IN ('missing','storage_changed','deleted') AND n.native_key>?
 			ORDER BY n.native_key LIMIT 128`, t.Instance, t.Namespace, t.Generation, after)
-		if e != nil {
-			return e
-		}
-		var batch []candidate
-		for rows.Next() {
-			v := candidate{}
-			v.k.Namespace = t.Namespace
-			if e = rows.Scan(&v.id, &v.k.Kind, &v.k.ID, &v.k.Discriminator); e != nil {
-				rows.Close()
-				return e
-			}
-			batch = append(batch, v)
-		}
-		e = rows.Err()
-		rows.Close()
 		if e != nil {
 			return e
 		}
@@ -110,22 +88,16 @@ func (s *Store) checkAbsent(ctx context.Context, t ScanToken, p metadataProbe, c
 				}
 			}
 			cancel()
+			var ch bool
 			if replaced {
-				var ch bool
 				ch, e = s.noteUnavailable(ctx, t, v.k, "storage_changed")
-				if ch {
-					changed()
-				}
 			} else if errors.Is(e, driver.ErrNotFound) {
-				var ch bool
 				ch, e = s.NoteMissing(ctx, t, v.k, e)
-				if ch {
-					changed()
-				}
 			}
-			if first == nil {
-				first = e
+			if ch {
+				changed()
 			}
+			first = cmp.Or(first, e)
 		}
 		after = batch[len(batch)-1].id
 	}

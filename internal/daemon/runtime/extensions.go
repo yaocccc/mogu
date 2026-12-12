@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -31,23 +32,15 @@ func (c *Client) CallExtension(ctx context.Context, method string, params any) (
 	}
 	// Only a valid command array proves the bridge is absent. A missing,
 	// null or malformed catalog is unknown, never ErrExtensionUnavailable.
-	var catalog struct {
-		Commands *[]struct{ Name, Source string }
-	}
+	type command struct{ Name, Source string }
+	var catalog struct{ Commands *[]command }
 	if err = json.Unmarshal(raw, &catalog); err != nil {
 		return nil, fmt.Errorf("invalid command catalog: %w", err)
 	}
 	if catalog.Commands == nil {
 		return nil, errors.New("invalid command catalog: missing commands array")
 	}
-	available := false
-	for _, command := range *catalog.Commands {
-		if command.Name == extensionCommand && command.Source == "extension" {
-			available = true
-			break
-		}
-	}
-	if !available {
+	if !slices.Contains(*catalog.Commands, command{extensionCommand, "extension"}) {
 		return nil, ErrExtensionUnavailable
 	}
 	id := fmt.Sprintf("goui-ext-%d", c.next.Add(1))
@@ -68,29 +61,7 @@ func (c *Client) CallExtension(ctx context.Context, method string, params any) (
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.extensionPending, id); c.mu.Unlock() }()
 	_, err = c.Call(ctx, map[string]any{"type": "prompt", "message": "/" + extensionCommand + " " + string(body)})
-	if err != nil {
-		select {
-		case result := <-ch:
-			return result.data, result.err
-		default:
-			return nil, err
-		}
-	}
-	select {
-	case result := <-ch:
-		return result.data, result.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.stop:
-		return nil, c.failure()
-	case <-c.readDone:
-		select {
-		case result := <-ch:
-			return result.data, result.err
-		default:
-			return nil, c.failure()
-		}
-	}
+	return c.awaitReply(ctx, ch, err)
 }
 
 // Consume only our correlated protocol envelopes. Other extension notifications

@@ -22,29 +22,17 @@ type eventBacklog[T any] struct {
 	head, count, bytes int
 }
 
-func (q *eventBacklog[T]) growth() int {
-	if q.count < len(q.items) {
-		return 0
-	}
-	if len(q.items) == 0 {
-		return 1
-	}
-	return len(q.items)
-}
-
 func (q *eventBacklog[T]) append(value T, payloadBytes int) {
-	growth := q.growth()
-	if growth != 0 {
-		capacity := len(q.items) + growth
-		items := make([]backlogItem[T], capacity)
-		for i := 0; i < q.count; i++ {
-			items[i] = q.items[(q.head+i)%len(q.items)]
-		}
+	capacity := len(q.items)
+	if q.count == capacity {
+		items := make([]backlogItem[T], max(1, 2*capacity))
+		n := copy(items, q.items[q.head:])
+		copy(items[n:], q.items[:q.head])
 		q.items, q.head = items, 0
 	}
 	q.items[(q.head+q.count)%len(q.items)] = backlogItem[T]{value: value, bytes: payloadBytes}
 	q.count++
-	q.bytes += payloadBytes + growth*backlogEventOverhead
+	q.bytes += payloadBytes + (len(q.items)-capacity)*backlogEventOverhead
 }
 
 func (q *eventBacklog[T]) first() T { return q.items[q.head].value }
@@ -55,7 +43,7 @@ func (q *eventBacklog[T]) first() T { return q.items[q.head].value }
 func (q *eventBacklog[T]) batch(maxEvents, maxBytes int) []T {
 	var bytes int
 	batch := make([]T, 0, min(q.count, maxEvents))
-	for i := 0; i < q.count && i < maxEvents; i++ {
+	for i := range min(q.count, maxEvents) {
 		item := q.items[(q.head+i)%len(q.items)]
 		if i > 0 && item.bytes > maxBytes-bytes {
 			break

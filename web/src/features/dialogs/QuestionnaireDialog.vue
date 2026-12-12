@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import type { Dialog, DialogResponse } from '@/protocol/types'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { useDialog, type DialogProps, type Reply } from './answers'
 import { t } from '@/lib/i18n'
+import { listStep } from '@/ui/keys'
 import { Button, Icon } from '@/ui'
-import Countdown from './Countdown.vue'
 import DialogCard from './DialogCard.vue'
 import { dialogDraft } from './drafts'
 import { Questionnaire } from './questionnaire'
@@ -18,24 +18,16 @@ import { Questionnaire } from './questionnaire'
  * you work elsewhere. The questionnaire object (the host keeps it per
  * dialog) and the answer being typed survive switching tabs.
  */
-const props = defineProps<{ dialog: Dialog; now: number; questionnaire: Questionnaire; draftKey: string; disabled?: boolean; focus?: boolean }>()
-const emit = defineEmits<{ answer: [reply: Omit<DialogResponse, 'session' | 'dialog'>] }>()
+const props = defineProps<DialogProps & { questionnaire: Questionnaire }>()
+const emit = defineEmits<{ answer: [reply: Reply] }>()
+const { card, reply, cancel } = useDialog(props, emit, takeFocus)
+defineExpose({ takeFocus })
 
 const q = reactive(props.questionnaire) as Questionnaire
-const typed = dialogDraft(props.draftKey, 'typed', () => ref(''))
-const text = typed
+const text = dialogDraft(props.draftKey, 'typed', () => ref(''))
 const field = ref<HTMLInputElement | null>(null)
-let done = false
-
 function finish(value: string | null) {
-  if (value === null || done || props.disabled) return
-  done = true
-  emit('answer', { value })
-}
-function cancel() {
-  if (done || props.disabled) return
-  done = true
-  emit('answer', { cancelled: true })
+  if (value !== null) reply({ value })
 }
 
 const question = computed(() => q.current)
@@ -73,16 +65,9 @@ function openInput() {
 
 function clickRow(i: number) {
   q.selected = i
-  if (question.value?.multiSelect) {
-    if (i === q.inputRow()) openInput()
-    else q.toggle()
-    return
-  }
-  if (i === q.inputRow()) {
-    openInput()
-    return
-  }
-  finish(q.submit())
+  if (i === q.inputRow()) openInput()
+  else if (question.value?.multiSelect) q.toggle()
+  else finish(q.submit())
 }
 
 function saveInput() {
@@ -97,88 +82,47 @@ function backFromInput() {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.isComposing || props.disabled) return
-  if (e.key === 'Escape') {
-    e.preventDefault()
-    e.stopPropagation()
-    if (q.input) backFromInput()
-    else cancel()
-    return
-  }
-  // The answer field handles its own keys (and has just saved on Enter).
   if (q.input || e.defaultPrevented) return
   const tag = (e.target as HTMLElement | null)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA') return
-  const onButton = (e.target as HTMLElement | null)?.tagName === 'BUTTON'
-  switch (e.key) {
-    case 'ArrowDown':
-    case 'ArrowUp':
-      e.preventDefault()
-      q.move(e.key === 'ArrowDown' ? 1 : -1)
-      void nextTick(focusPage) // Enter then acts on the highlighted row
-      break
-    case 'ArrowLeft':
-    case 'ArrowRight':
-      e.preventDefault()
-      q.step(e.key === 'ArrowRight' ? 1 : -1)
-      break
-    case ' ':
-      if (onButton || !question.value?.multiSelect) return
-      e.preventDefault()
-      q.toggle()
-      if (q.input) openInput()
-      break
-    case 'Enter':
-      if (onButton) return // the button's own click
-      e.preventDefault()
-      finish(q.submit())
-      if (q.input) openInput()
-      break
+  const step = listStep(e)
+  if (step) {
+    e.preventDefault()
+    q.move(step)
+    void nextTick(takeFocus) // Enter then acts on the highlighted row
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault()
+    q.step(e.key === 'ArrowRight' ? 1 : -1)
+  } else if (tag !== 'BUTTON' && (e.key === 'Enter' || (e.key === ' ' && question.value?.multiSelect))) {
+    e.preventDefault()
+    if (e.key === 'Enter') finish(q.submit())
+    else q.toggle()
+    if (q.input) openInput()
   }
 }
 
 // The keyboard stays on the highlighted row of the current page.
-const card = ref<{ root: HTMLElement | null } | null>(null)
 const focused = () => !!card.value?.root?.contains(document.activeElement)
-function focusPage() {
+function takeFocus() {
   const el = card.value?.root
   const opts = { preventScroll: true }
   if (q.input) field.value?.focus(opts)
   else if (q.onReview && q.selected >= q.questions.length) el?.querySelector<HTMLElement>('[data-testid="quest-submit"]')?.focus(opts)
   else el?.querySelector<HTMLElement>(`[data-testid="quest-row-${q.selected}"], [data-testid="review-row-${q.selected}"]`)?.focus(opts)
 }
-/** takeFocus puts the keyboard on the card (the host decides when). */
-const takeFocus = () => focusPage()
-defineExpose({ takeFocus })
-onMounted(() => {
-  if (props.focus) focusPage()
-})
-// A new page replaces the focused button: keep the keys in the card, but
-// only if they were there (never pull the focus from elsewhere).
 watch(
   () => [q.active, q.input] as const,
   () => {
-    if (focused() || document.activeElement === document.body) void nextTick(focusPage)
+    if (focused() || document.activeElement === document.body) void nextTick(takeFocus)
   },
 )
-
-function submitReview() {
-  q.selected = q.questions.length
-  finish(q.submit())
-}
 </script>
 
 <template>
-  <DialogCard ref="card" :label="t('Answer questions', '回答问题')" :disabled="disabled" data-testid="questionnaire" @keydown="onKey">
-    <template #header>
-      <Icon name="question" :size="15" class="shrink-0 text-accent" />
-      <h2 class="min-w-0 flex-1 truncate text-control font-semibold">{{ t('Answer questions', '回答问题') }}</h2>
-      <Countdown :dialog="dialog" :now="now" />
-      <button data-close type="button" class="rounded-control p-1 text-muted hover:bg-hover hover:text-fg" :title="t('Cancel', '取消')" @click="cancel">
-        <Icon name="x" />
-      </button>
-    </template>
-
+  <DialogCard
+    ref="card" :dialog="dialog" :now="now" :label="t('Answer questions', '回答问题')" :disabled="disabled"
+    data-testid="questionnaire" @control="onKey" @cancel="cancel" @escape="q.input ? backFromInput() : cancel()"
+  >
     <nav v-if="tabs.length > 1" class="-mx-1 mb-4 flex gap-1 overflow-x-auto pb-1" role="tablist">
       <button
         v-for="(tab, i) in tabs"
@@ -268,7 +212,7 @@ function submitReview() {
         {{ q.input ? t('Enter save · Esc back', 'Enter 保存 · Esc 返回') : t('←→ question · ↑↓ move · Enter choose · Esc cancel', '←→ 切题 · ↑↓ 移动 · Enter 选择 · Esc 取消') }}
       </span>
       <Button data-testid="quest-cancel" @click="cancel">{{ t('Cancel', '取消') }}</Button>
-      <Button v-if="q.onReview" variant="primary" data-testid="quest-submit" @click="submitReview">{{ t('Submit', '确认提交') }}</Button>
+      <Button v-if="q.onReview" variant="primary" data-testid="quest-submit" @click="finish(q.choose(q.questions.length))">{{ t('Submit', '确认提交') }}</Button>
       <Button v-else-if="question?.multiSelect && !q.input" variant="primary" data-testid="quest-submit" @click="finish(q.submitQuestion())">
         {{ t('Submit answer', '提交本题') }}
       </Button>

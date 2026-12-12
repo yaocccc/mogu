@@ -1,4 +1,5 @@
 import { markRaw, shallowReactive, type Component } from 'vue'
+import { t } from '@/lib/i18n'
 import type { Item } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
 
@@ -15,13 +16,12 @@ import type { Tab } from '@/stores/sessions'
 export type Unregister = () => void
 
 function ordered<T extends { order?: number }>(list: T[]): T[] {
-  return list
-    .map((v, i) => [v, i] as const)
-    .sort((a, b) => (a[0].order ?? 0) - (b[0].order ?? 0) || a[1] - b[1])
-    .map(([v]) => v)
+  // Stable sort preserves registration order for equal priorities.
+  return list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 }
 
-function remover<T>(list: T[], entry: T): Unregister {
+function register<T>(list: T[], entry: T): Unregister {
+  list.push(entry)
   return () => {
     const i = list.indexOf(entry)
     if (i >= 0) list.splice(i, 1)
@@ -62,8 +62,7 @@ const toolCards = shallowReactive<ToolEntry[]>([])
  */
 export function registerToolCard(name: string, spec: ToolCardSpec): Unregister {
   const entry: ToolEntry = { name, ...spec, card: markRaw(spec.card), detail: spec.detail ? markRaw(spec.detail) : undefined }
-  toolCards.push(entry)
-  return remover(toolCards, entry)
+  return register(toolCards, entry)
 }
 
 /** resolveToolCard picks the card for an item: matchers, then the name, then "*". */
@@ -79,13 +78,9 @@ export function resolveToolCard(item: Item): ToolCardSpec | undefined {
 
 // ---- message actions ----
 
-export interface MessageActionContext {
-  item: Item
+export interface MessageActionContext extends ToolCardProps {
   /** Index of the item in the transcript. */
   index: number
-  tab: Tab | null
-  session: string
-  readonly: boolean
 }
 
 export interface MessageAction {
@@ -104,8 +99,7 @@ const messageActionList = shallowReactive<{ role: string; action: MessageAction;
 /** registerMessageAction adds a hover action to messages of `role` ("*" for all). */
 export function registerMessageAction(role: string, action: MessageAction): Unregister {
   const entry = { role, action, order: action.order }
-  messageActionList.push(entry)
-  return remover(messageActionList, entry)
+  return register(messageActionList, entry)
 }
 
 /** messageActions lists the actions that apply to ctx, in order. */
@@ -165,8 +159,7 @@ const regionList = shallowReactive<RegionEntry[]>([])
 
 export function registerRegion(id: RegionId, component: Component, opts: { order?: number; when?: () => boolean } = {}): Unregister {
   const entry: RegionEntry = { id, component: markRaw(component), order: opts.order, when: opts.when }
-  regionList.push(entry)
-  return remover(regionList, entry)
+  return register(regionList, entry)
 }
 
 /** regionComponents lists a region's visible components, in order. */
@@ -230,14 +223,19 @@ const commandList = shallowReactive<CommandSpec[]>([])
 
 /** registerCommand adds a client command ("/name"). Later registrations win. */
 export function registerCommand(spec: CommandSpec): Unregister {
-  commandList.push(spec)
-  return remover(commandList, spec)
+  return register(commandList, spec)
+}
+
+/** Built-in command descriptions follow the UI language even after registration. */
+export function registerBuiltin(
+  name: string, title: [en: string, zh: string], run: CommandSpec['run'],
+  options: Pick<CommandSpec, 'args' | 'available' | 'order'> = {},
+): Unregister {
+  return registerCommand({ name, description: () => t(...title), run, ...options })
 }
 
 export function commands(): CommandSpec[] {
-  const byName = new Map<string, CommandSpec>()
-  for (const c of commandList) byName.set(c.name, c)
-  return ordered([...byName.values()])
+  return ordered([...new Map(commandList.map(c => [c.name, c])).values()])
 }
 
 export function findCommand(name: string): CommandSpec | undefined {
@@ -278,12 +276,9 @@ const settingsList = shallowReactive<SettingsSection[]>([])
 
 export function registerSettingsSection(section: SettingsSection): Unregister {
   const entry = { ...section, component: markRaw(section.component) }
-  settingsList.push(entry)
-  return remover(settingsList, entry)
+  return register(settingsList, entry)
 }
 
 export function settingsSections(): SettingsSection[] {
-  const byId = new Map<string, SettingsSection>()
-  for (const s of settingsList) byId.set(s.id, s)
-  return ordered([...byId.values()])
+  return ordered([...new Map(settingsList.map(s => [s.id, s])).values()])
 }

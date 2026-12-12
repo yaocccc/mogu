@@ -11,12 +11,13 @@ import (
 	"io"
 	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -62,10 +63,7 @@ var workerInlineFields = map[string]bool{"allowedPaths": true, "forbiddenPaths":
 // schema) is retained. Anything else is returned unchanged.
 func workerInputMarkdown(original string, lang i18n.Language) string {
 	source := strings.TrimSpace(original)
-	wrapped := strings.HasPrefix(source, workerContractPrefix)
-	if wrapped {
-		source = strings.TrimPrefix(source, workerContractPrefix)
-	}
+	source, wrapped := strings.CutPrefix(source, workerContractPrefix)
 	d := json.NewDecoder(strings.NewReader(source))
 	d.UseNumber()
 	var fields map[string]any
@@ -124,12 +122,7 @@ func workerInputMarkdown(original string, lang i18n.Language) string {
 			delete(fields, f.key)
 		}
 	}
-	keys := make([]string, 0, len(fields))
-	for key := range fields {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range tooldata.Keys(fields) {
 		emit(key, key, fields[key])
 	}
 	if wrapped && remainder != "" {
@@ -139,10 +132,7 @@ func workerInputMarkdown(original string, lang i18n.Language) string {
 		var schema any
 		valid := false
 		if at >= 0 {
-			decoder := json.NewDecoder(strings.NewReader(remainder[at+1:]))
-			decoder.UseNumber()
-			var extra any
-			valid = decoder.Decode(&schema) == nil && decoder.Decode(&extra) == io.EOF
+			schema, valid = tooldata.DecodeJSON([]byte(remainder[at+1:]))
 		}
 		if valid {
 			out.WriteString(remainder[:at] + "\n\n")
@@ -356,7 +346,7 @@ func workerReportItems(items []view.Item, lang i18n.Language) []view.Item {
 		if formatted == items[i].Text {
 			return items
 		}
-		out := append([]view.Item(nil), items...)
+		out := slices.Clone(items)
 		out[i].Text = formatted
 		return out
 	}
@@ -382,16 +372,7 @@ func workerReportMarkdown(original string, lang i18n.Language) string {
 	if strings.HasPrefix(source, "```json\n") && strings.HasSuffix(source, "\n```") {
 		source = strings.TrimSuffix(strings.TrimPrefix(source, "```json\n"), "\n```")
 	}
-	decoder := json.NewDecoder(strings.NewReader(source))
-	decoder.UseNumber()
-	var report map[string]any
-	if decoder.Decode(&report) != nil || report == nil {
-		return original
-	}
-	var extra any
-	if decoder.Decode(&extra) != io.EOF {
-		return original
-	}
+	report := tooldata.DecodeMap([]byte(source))
 	status, ok := report["status"].(string)
 	if !ok || strings.TrimSpace(status) == "" {
 		return original
@@ -452,8 +433,7 @@ func workerReportValue(out *strings.Builder, value any, section string, lang i18
 }
 
 func workerReportFields(out *strings.Builder, fields map[string]any, lang i18n.Language) {
-	remaining := make(map[string]any, len(fields))
-	maps.Copy(remaining, fields)
+	remaining := maps.Clone(fields)
 	for _, f := range workerReportFieldLabels {
 		value, exists := remaining[f.key]
 		if !exists {

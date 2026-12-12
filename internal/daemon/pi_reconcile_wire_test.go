@@ -63,9 +63,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 						lines[n], err = json.Marshal(entry)
 						require.NoError(t, err)
 					}
-					if err = os.WriteFile(h.File, append(bytes.Join(lines, []byte("\n")), '\n'), 0600); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, os.WriteFile(h.File, append(bytes.Join(lines, []byte("\n")), '\n'), 0600))
 				}
 				t.Setenv("MOGU_TEST_BRIDGE", "")
 				e.fixture, e.stop = recoveryDaemon(t, e.cfg)

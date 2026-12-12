@@ -1,5 +1,9 @@
 import { markRaw, reactive, watch, type Component } from 'vue'
-import { language, isLanguage, type Language } from '@/lib/i18n'
+import type { ToolCardProps } from '@/ext'
+import { truncate } from '@/lib/format'
+import { copyText } from '@/lib/clipboard'
+import { language, isLanguage, t, type Language } from '@/lib/i18n'
+import { narrow } from '@/lib/media'
 import { localId } from '@/lib/id'
 import { isThemeId, themeInfo, type ThemeId } from '@/styles/themes'
 import { loadPref, savePref } from './prefs'
@@ -122,35 +126,36 @@ export function applyTheme(): void {
   }
 }
 
-export function setSidebarSide(side: 'left' | 'right'): void {
-  ui.sidebarSide = side
-  savePref('sidebarSide', side)
+function preference<K extends 'sidebarSide' | 'sidebarHidden' | 'showThinking' | 'columnWidth'>(key: K, apply?: () => void) {
+  return (value: typeof ui[K]) => {
+    ui[key] = value
+    savePref(key, value)
+    apply?.()
+  }
 }
 
+export const setSidebarSide = preference('sidebarSide')
 /** setSidebarHidden hides or shows the sidebar column on wide screens. */
-export function setSidebarHidden(hidden: boolean): void {
-  ui.sidebarHidden = hidden
-  savePref('sidebarHidden', hidden)
-}
+export const setSidebarHidden = preference('sidebarHidden')
+/** Show or hide thinking in every transcript, including Worker recordings. */
+export const setShowThinking = preference('showThinking')
+/** The column follows --mg-column on <html> (see COLUMN_CLASS in src/ext). */
+export const setColumnWidth = preference('columnWidth', applyColumnWidth)
 
-/**
- * setColumnWidth sets the widest the conversation column gets (saved). The
- * column follows --mg-column on <html> (see COLUMN_CLASS in src/ext).
- */
-export function setColumnWidth(px: ColumnWidth): void {
-  ui.columnWidth = px
-  savePref('columnWidth', px)
-  applyColumnWidth()
+/** Opening and toggling the sidebar address the drawer on phones. */
+export function toggleSidebar() {
+  if (narrow.value) ui.drawerOpen = !ui.drawerOpen
+  else setSidebarHidden(!ui.sidebarHidden)
+}
+export function revealSidebar() {
+  if (narrow.value ? !ui.drawerOpen : ui.sidebarHidden) toggleSidebar()
+}
+export function closeDrawer() {
+  if (narrow.value) ui.drawerOpen = false
 }
 
 export function applyColumnWidth(): void {
   if (typeof document !== 'undefined') document.documentElement.style.setProperty('--mg-column', ui.columnWidth + 'px')
-}
-
-/** setShowThinking shows or hides thinking in every transcript (saved). */
-export function setShowThinking(show: boolean): void {
-  ui.showThinking = show
-  savePref('showThinking', show)
 }
 
 /** loadUIPrefs reads saved presentation preferences (call once at start). */
@@ -167,18 +172,20 @@ export function loadUIPrefs(): void {
   ui.showThinking = loadPref<unknown>('showThinking', true) !== false
   const cw = loadPref<unknown>('columnWidth', DEFAULT_COLUMN_WIDTH)
   ui.columnWidth = isColumnWidth(cw) ? cw : DEFAULT_COLUMN_WIDTH
-  const sw = Number(loadPref('sidebarWidth', PANE.sidebar.default))
-  ui.sidebarWidth = Number.isFinite(sw) ? clampPane('sidebar', sw) : PANE.sidebar.default
-  const iw = Number(loadPref('inspectorWidth', PANE.inspector.default))
-  ui.inspectorWidth = Number.isFinite(iw) ? clampPane('inspector', iw) : PANE.inspector.default
+  for (const pane of ['sidebar', 'inspector'] as const) {
+    const key = `${pane}Width` as const
+    const px = Number(loadPref(key, PANE[pane].default))
+    ui[key] = Number.isFinite(px) ? clampPane(pane, px) : PANE[pane].default
+  }
   applyTheme()
   applyColumnWidth()
-  if (typeof document !== 'undefined') document.documentElement.lang = language.value === 'zh' ? 'zh-CN' : 'en'
+  applyLanguage()
 }
 
-watch(language, (l) => {
-  if (typeof document !== 'undefined') document.documentElement.lang = l === 'zh' ? 'zh-CN' : 'en'
-})
+function applyLanguage() {
+  if (typeof document !== 'undefined') document.documentElement.lang = language.value === 'zh' ? 'zh-CN' : 'en'
+}
+watch(language, applyLanguage)
 
 // ---- toasts ----
 
@@ -196,8 +203,18 @@ export function toast(level: ToastLevel, text: string, opts: { title?: string; m
 export function dismissToast(id: string): void {
   clearTimeout(toastTimers.get(id))
   toastTimers.delete(id)
-  const i = ui.toasts.findIndex((t) => t.id === id)
-  if (i >= 0) ui.toasts.splice(i, 1)
+  removeById(ui.toasts, id)
+}
+
+function removeById(list: { id: string }[], id: string) {
+  const i = list.findIndex(item => item.id === id)
+  if (i >= 0) list.splice(i, 1)
+}
+
+export async function copy(text: string, what?: string): Promise<void> {
+  const ok = await copyText(text)
+  const copied = what ? t('Copied ', '已复制') + what : t('Copied', '已复制')
+  toast(ok ? 'success' : 'error', ok ? copied : t('Copy failed', '复制失败'), { ms: 1500 })
 }
 
 // ---- layers (modals, sheets) ----
@@ -210,12 +227,8 @@ export function openLayer(component: Component, props: Record<string, unknown> =
 }
 
 export function closeLayer(id?: string): void {
-  if (id === undefined) {
-    ui.layers.pop()
-    return
-  }
-  const i = ui.layers.findIndex((l) => l.id === id)
-  if (i >= 0) ui.layers.splice(i, 1)
+  if (id === undefined) ui.layers.pop()
+  else removeById(ui.layers, id)
 }
 
 export function closeAllLayers(): void {
@@ -232,6 +245,18 @@ export function openInspector(spec: InspectorSpec): void {
 /** pushInspector opens a nested page (Back returns to the previous one). */
 export function pushInspector(spec: InspectorSpec): void {
   ui.inspector.push({ ...spec, component: markRaw(spec.component) })
+}
+
+/** A tool opened from a recording stacks above it so Back returns to that recording. */
+export function inspectTool({ item, tab, session, readonly }: ToolCardProps, label: string, component: Component): void {
+  const name = item.toolName || t('Tool', '工具')
+  const show = readonly && !tab ? pushInspector : openInspector
+  show({
+    key: 'tool:' + item.id,
+    title: label ? name + ' · ' + truncate(label, 60) : name,
+    component,
+    props: { item, tab, session, readonly },
+  })
 }
 
 /** backInspector closes the top page; the pane closes with its last page. */
@@ -253,11 +278,7 @@ export function resetPaneWidth(which: keyof typeof PANE): void {
 }
 
 export function setPaneWidth(which: 'sidebar' | 'inspector', px: number): void {
-  if (which === 'sidebar') {
-    ui.sidebarWidth = clampPane('sidebar', px)
-    savePref('sidebarWidth', ui.sidebarWidth)
-  } else {
-    ui.inspectorWidth = clampPane('inspector', px)
-    savePref('inspectorWidth', ui.inspectorWidth)
-  }
+  const key = `${which}Width` as const
+  ui[key] = clampPane(which, px)
+  savePref(key, ui[key])
 }

@@ -185,10 +185,7 @@ func (m *Model) filesReady(r request, v proto.FSFilesResult) {
 	t.comp.waiting = false
 	t.comp.items = nil
 	for _, f := range v.Files {
-		ref := "@" + f
-		if strings.IndexFunc(f, unicode.IsSpace) >= 0 || strings.ContainsAny(f, "\"'\\") {
-			ref = "@\"" + strings.ReplaceAll(strings.ReplaceAll(f, "\\", "\\\\"), "\"", "\\\"") + "\""
-		}
+		ref := mentionPath(f)
 		detail := m.tr("file", "文件")
 		if strings.HasSuffix(f, "/") {
 			detail = m.tr("directory", "目录")
@@ -206,18 +203,16 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 	if !c.visible() {
 		return nil, false
 	}
-	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
+	match := m.opts.Keys.Matcher(ch)
 	n := len(c.items)
-	switch {
+	switch step := selectionStep(match); {
 	case match("tui.select.cancel"):
 		c.dismissed = t.editor.Value()
 		c.kind, c.items = 0, nil
 		return nil, true
-	case match("tui.select.up") && n > 0:
-		c.index = (c.index - 1 + n) % n
-		return nil, true
+	case step != 0 && n > 0:
 	case match("tui.select.down") && n > 0:
-		c.index = (c.index + 1) % n
+		c.index = (c.index + step + n) % n
 		return nil, true
 	case (match("tui.input.tab") || match("tui.input.submit")) && n > 0:
 		item := c.items[min(c.index, n-1)]

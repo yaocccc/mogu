@@ -1,23 +1,11 @@
-/**
- * Unfinished answers of inline dialogs, by dialogKey(session, id), in named
- * slots (the parsed questionnaire, the text being typed…). A card is
- * rebuilt whenever its tab is shown again; this keeps what was typed or
- * chosen until the dialog is answered or leaves the session.
- */
-const MAX = 64
+import { remember } from '@/lib/recent'
+
+// Answers held by dialog and slot while the user visits another tab.
 const states = new Map<string, Map<string, unknown>>()
 
 /** dialogDraft returns the state kept in slot of key, creating it with init. */
 export function dialogDraft<T>(key: string, slot: string, init: () => T): T {
-  let slots = states.get(key)
-  if (slots) {
-    // Most recently used last, so the oldest goes first when full.
-    states.delete(key)
-  } else {
-    slots = new Map()
-  }
-  states.set(key, slots)
-  while (states.size > MAX) states.delete(states.keys().next().value as string)
+  const slots = remember(states, key, states.get(key) ?? new Map<string, unknown>(), 64)
   if (!slots.has(slot)) slots.set(slot, init())
   return slots.get(slot) as T
 }

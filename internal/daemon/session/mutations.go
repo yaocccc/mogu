@@ -216,7 +216,7 @@ func (f *MutationFile) Rename(name string) error {
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(f.info, info) || info.Size() != f.info.Size() || !info.ModTime().Equal(f.info.ModTime()) {
+	if !SameFileVersion(f.info, info) {
 		return errors.New("session changed before append")
 	}
 	if _, err = regularSessionPath(f.path); err != nil {

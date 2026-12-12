@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import Icon from './Icon.vue'
+import IconButton from './IconButton.vue'
 import { t } from '@/lib/i18n'
 
 /**
@@ -38,15 +38,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
         <slot name="header">
           <h2 class="min-w-0 flex-1 truncate text-[15px] font-semibold">{{ title }}</h2>
         </slot>
-        <button
-          v-if="dismissable"
-          data-close
+        <IconButton
+          v-if="dismissable" data-close icon="x"
           class="rounded-md p-1 text-muted hover:bg-hover hover:text-fg"
           :title="t('Close', '关闭')"
           @click="emit('close')"
-        >
-          <Icon name="x" />
-        </button>
+        />
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <slot />

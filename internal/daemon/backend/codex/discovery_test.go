@@ -28,17 +28,13 @@ func TestUnlocatedNativePage(t *testing.T) {
 		raw, e := os.ReadFile(p)
 		require.NoError(t, e)
 		var row map[string]json.RawMessage
-		if e = json.Unmarshal(raw, &row); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, json.Unmarshal(raw, &row))
 		row["createdAt"], _ = json.Marshal(at)
 		if at == 2 {
 			row["cwd"] = json.RawMessage(`{"unexpected":"not a directory"}`)
 		}
 		raw, _ = json.Marshal(row)
-		if e = os.WriteFile(p, raw, 0600); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, os.WriteFile(p, raw, 0600))
 	}
 	first, e := r.d.Discover(t.Context(), "")
 	require.That(t, e == nil && first.Next != "" && len(first.Entries) == 1 && first.Entries[0] == (driver.Metadata{Key: keys[0]}), first, e)
@@ -73,14 +69,10 @@ func TestMetadataScanNeverLoadsThread(t *testing.T) {
 	raw, e := os.ReadFile(f)
 	require.NoError(t, e)
 	var h map[string]json.RawMessage
-	if e = json.Unmarshal(raw, &h); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, json.Unmarshal(raw, &h))
 	h["forkedFromId"], _ = json.Marshal(a.src.Key.ID)
 	raw, _ = json.Marshal(h)
-	if e = os.WriteFile(f, raw, 0600); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.WriteFile(f, raw, 0600))
 	n := 0
 	e = r.d.NewMetadataWalk()(t.Context(), func(m driver.Metadata, at int64, parent *driver.NativeKey) error {
 		n++

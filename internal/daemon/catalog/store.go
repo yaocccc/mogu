@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -84,17 +85,61 @@ func (s *Store) Close() error {
 	})
 	return s.closeErr
 }
-func (s *Store) write(ctx context.Context, f func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+
+// writeTx remembers the first error from a required read, precondition or
+// write. Its remaining methods become no-ops. Optional lookups that handle
+// sql.ErrNoRows explicitly still use the underlying transaction.
+// Store.write rolls back on the first error, which takes precedence over
+// a later validation error returned by the callback.
+type writeTx struct {
+	raw *sql.Tx
+	ctx context.Context
+	err error
+}
+
+func readOne[T any](tx *writeTx, scan func(row) (T, error), query string, args ...any) (v T) {
+	if tx.err == nil {
+		v, tx.err = scan(tx.raw.QueryRowContext(tx.ctx, query, args...))
+	}
+	return
+}
+func (tx *writeTx) require(want bool, mismatch error, query string, args ...any) {
+	if tx.err == nil {
+		tx.err = checkPredicate(tx.ctx, tx.raw, want, mismatch, query, args...)
+	}
+}
+func (tx *writeTx) affected(query string, args ...any) (n int64) {
+	if tx.err == nil {
+		n, tx.err = affected(tx.raw.ExecContext(tx.ctx, query, args...))
+	}
+	return
+}
+func (tx *writeTx) exec(query string, args ...any) {
+	if tx.err == nil {
+		_, tx.err = tx.raw.ExecContext(tx.ctx, query, args...)
+	}
+}
+
+// update requires an affected row. An empty match is never a successful grant.
+func (tx *writeTx) update(query string, args ...any) {
+	if tx.err == nil {
+		tx.err = updateOne(tx.raw.ExecContext(tx.ctx, query, args...))
+	}
+}
+func (s *Store) write(ctx context.Context, f func(*writeTx) error) error {
+	raw, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if err = f(tx); err != nil {
-		return err
+	defer raw.Rollback()
+	tx := &writeTx{raw: raw, ctx: ctx}
+	err = f(tx)
+	if failure := cmp.Or(tx.err, err); failure != nil {
+		return failure
 	}
-	return tx.Commit()
+	return raw.Commit()
 }
+
 func (s *Store) Digest(input []byte) []byte {
 	h := hmac.New(sha256.New, s.digestKey)
 	_, _ = h.Write(input)
@@ -127,6 +172,45 @@ const logicalFields = `logical_id,raw_cwd,cwd,name,coalesce(parent_logical_id,''
 
 type row interface{ Scan(...any) error }
 
+// collect appends to the supplied slice to preserve empty versus nil lists.
+// Always close the cursor before returning the connection to the next query.
+func collect[T any](ctx context.Context, q querier, out []T, scan func(row) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func scalar[T any](r row) (v T, err error) {
+	err = r.Scan(&v)
+	return
+}
+
+// checkPredicate distinguishes a negative precondition from a failed query.
+func checkPredicate(ctx context.Context, q reader, want bool, mismatch error, query string, args ...any) error {
+	got, err := scalar[bool](q.QueryRowContext(ctx, query, args...))
+	if err == nil && got != want {
+		return mismatch
+	}
+	return err
+}
+
+const memberSelect = `SELECT instance,driver,namespace,native_id,discriminator,availability FROM native_sessions`
+
+func scanMember(r row) (m Member, err error) {
+	err = r.Scan(&m.Instance, &m.Key.Kind, &m.Key.Namespace, &m.Key.ID, &m.Key.Discriminator, &m.Availability)
+	return
+}
+
 func logical(r row) (v Logical, err error) {
 	err = r.Scan(&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.HistorySeq, &v.Hidden, &v.Created, &v.Activity)
 	return
@@ -136,20 +220,20 @@ type reader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+const logicalByID = `SELECT ` + logicalFields + ` FROM logical_sessions WHERE logical_id=?`
+
+func (tx *writeTx) logical(id string) Logical {
+	return readOne(tx, logical, logicalByID, id)
+}
 func get(ctx context.Context, q reader, id string) (Logical, error) {
-	return logical(q.QueryRowContext(ctx, `SELECT `+logicalFields+` FROM logical_sessions WHERE logical_id=?`, id))
+	return logical(q.QueryRowContext(ctx, logicalByID, id))
 }
 func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return get(ctx, s.db, id) }
 func (s *Store) List(ctx context.Context, cwd string, hidden bool, offset, limit int) ([]Logical, error) {
 	if offset < 0 || limit < 0 {
 		return nil, errors.New("invalid list bounds")
 	}
-	if limit == 0 {
-		limit = 200
-	}
-	if limit > 2000 {
-		limit = 2000
-	}
+	limit = min(2000, cmp.Or(limit, 200))
 	return listRows(ctx, s.db, cwd, hidden, offset, limit)
 }
 
@@ -167,42 +251,19 @@ func listRows(ctx context.Context, q querier, cwd string, hidden bool, offset, l
 }
 
 func selectLogicalRows(ctx context.Context, q querier, where string, args ...any) ([]Logical, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Logical{}
-	for rows.Next() {
-		v, err := logical(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return collect(ctx, q, []Logical{}, logical, `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
+	return collect(ctx, s.db, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
+}
+func affected(r sql.Result, err error) (int64, error) {
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	out := []string{}
-	for rows.Next() {
-		var cwd string
-		if err := rows.Scan(&cwd); err != nil {
-			return nil, err
-		}
-		out = append(out, cwd)
-	}
-	return out, rows.Err()
+	return r.RowsAffected()
 }
 func updateOne(r sql.Result, err error) error {
-	if err != nil {
-		return err
-	}
-	n, err := r.RowsAffected()
+	n, err := affected(r, err)
 	if err == nil && n == 0 {
 		return sql.ErrNoRows
 	}
@@ -242,22 +303,12 @@ func (s *Store) Hide(ctx context.Context, id string, hidden bool) error {
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET hidden=? WHERE logical_id=? AND `+restorable, hidden, id))
 }
 func (s *Store) Members(ctx context.Context, id string) ([]Member, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT instance,driver,namespace,native_id,discriminator,availability FROM native_sessions WHERE logical_id=? ORDER BY native_key`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Member{}
-	for rows.Next() {
-		var m Member
-		if err = rows.Scan(&m.Instance, &m.Key.Kind, &m.Key.Namespace, &m.Key.ID, &m.Key.Discriminator, &m.Availability); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	return collect(ctx, s.db, []Member{}, scanMember, memberSelect+` WHERE logical_id=? ORDER BY native_key`, id)
 }
-func create(ctx context.Context, tx *sql.Tx, cwd, state string) (string, error) {
+func (tx *writeTx) create(cwd, state string) string {
+	if tx.err != nil {
+		return ""
+	}
 	id := rand.Text()
 	now := time.Now().UnixMilli()
 	if !valid(cwd, 32768) {
@@ -268,13 +319,22 @@ func create(ctx context.Context, tx *sql.Tx, cwd, state string) (string, error) 
 	if state == "creating" {
 		activity = now
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES(?,?,?,?,?,?)`, id, cwd, canon(cwd), state, now, activity)
-	return id, err
+	tx.exec(`INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES(?,?,?,?,?,?)`, id, cwd, canon(cwd), state, now, activity)
+	return id
 }
-func owner(ctx context.Context, q reader, key string) (string, error) {
-	var id string
-	err := q.QueryRowContext(ctx, `SELECT logical_id FROM native_sessions WHERE native_key=?`, key).Scan(&id)
-	return id, err
+
+const ownerByKey = `SELECT logical_id FROM native_sessions WHERE native_key=?`
+
+// A missing owner may be created. A failed lookup cannot grant ownership.
+func (tx *writeTx) findOwner(key string) (id string, found bool) {
+	if tx.err != nil {
+		return
+	}
+	id, err := scalar[string](tx.raw.QueryRowContext(tx.ctx, ownerByKey, key))
+	if !errors.Is(err, sql.ErrNoRows) {
+		tx.err = err
+	}
+	return id, err == nil
 }
 
 // Resolve is read-only. File aliases must be authenticated by the native
@@ -282,44 +342,26 @@ func owner(ctx context.Context, q reader, key string) (string, error) {
 func (s *Store) Resolve(ctx context.Context, k driver.NativeKey) (Logical, error) {
 	return logical(s.db.QueryRowContext(ctx, `SELECT `+logicalFields+` FROM logical_sessions WHERE logical_id=(SELECT logical_id FROM native_sessions WHERE native_key=?)`, keyID(k)))
 }
-func rememberAlias(ctx context.Context, tx *sql.Tx, key, instance string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO member_instances VALUES(?,?) ON CONFLICT DO NOTHING`, key, instance)
-	return err
+func (tx *writeTx) rememberAlias(key, instance string) {
+	tx.exec(`INSERT INTO member_instances VALUES(?,?) ON CONFLICT DO NOTHING`, key, instance)
 }
-func attach(ctx context.Context, tx *sql.Tx, id, instance string, m driver.Metadata, source string) error {
+func (tx *writeTx) attach(id, instance string, m driver.Metadata, source string) error {
 	key := keyID(m.Key)
-	cur, err := owner(ctx, tx, key)
-	if err == nil {
-		if cur != id {
-			return ErrOwnership
+	if current, found := tx.findOwner(key); !found {
+		if tx.logical(id).CWD != canon(m.CWD) {
+			return errors.New("native cwd differs from logical session")
 		}
-		return rememberAlias(ctx, tx, key, instance)
+		tx.exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance,source) VALUES(?,?,?,?,?,?,?,?)`, key, id, m.Key.Kind, m.Key.Namespace, m.Key.ID, m.Key.Discriminator, instance, source)
+		tx.exec(`UPDATE logical_sessions SET state='visible' WHERE logical_id=?`, id)
+	} else if current != id {
+		return ErrOwnership
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	v, err := get(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if v.CWD != canon(m.CWD) {
-		return errors.New("native cwd differs from logical session")
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance,source) VALUES(?,?,?,?,?,?,?,?)`, key, id, m.Key.Kind, m.Key.Namespace, m.Key.ID, m.Key.Discriminator, instance, source)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE logical_sessions SET state='visible' WHERE logical_id=?`, id)
-	if err != nil {
-		return err
-	}
-	return rememberAlias(ctx, tx, key, instance)
+	tx.rememberAlias(key, instance)
+	return tx.err
 }
 func blocked(ctx context.Context, q reader, m driver.Metadata) (bool, error) {
-	var b bool
 	key, cwd := keyID(m.Key), canon(m.CWD)
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents i JOIN operations o USING(operation_id) WHERE i.driver=? AND i.namespace=? AND (i.reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (i.reserved_key='' AND (o.stage='creating' OR i.cwd=? OR ?='')))) OR EXISTS(SELECT 1 FROM uncertain_candidates WHERE native_key=?)`, m.Key.Kind, m.Key.Namespace, key, keyPath(m.Key), leaseReceipt(m.Key), cwd, cwd, key).Scan(&b)
-	return b, err
+	return scalar[bool](q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents i JOIN operations o USING(operation_id) WHERE i.driver=? AND i.namespace=? AND (i.reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (i.reserved_key='' AND (o.stage='creating' OR i.cwd=? OR ?='')))) OR EXISTS(SELECT 1 FROM uncertain_candidates WHERE native_key=?)`, m.Key.Kind, m.Key.Namespace, key, keyPath(m.Key), leaseReceipt(m.Key), cwd, cwd, key))
 }
 
 // Observe returns zero,false,nil for a candidate under a creation fence. Its
@@ -332,62 +374,43 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 	if err = validate(instance, m); err != nil {
 		return
 	}
-	err = s.write(ctx, func(tx *sql.Tx) error {
+	err = s.write(ctx, func(tx *writeTx) error {
 		if scan != nil {
-			var ok bool
-			e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery_state WHERE instance=? AND namespace=? AND generation=? AND availability='scanning')`, scan.Instance, scan.Namespace, scan.Generation).Scan(&ok)
-			if e != nil {
-				return e
-			}
-			if !ok {
-				return ErrStaleScan
-			}
+			tx.require(true, ErrStaleScan, `SELECT EXISTS(SELECT 1 FROM discovery_state WHERE instance=? AND namespace=? AND generation=? AND availability='scanning')`, scan.Instance, scan.Namespace, scan.Generation)
 		}
 		key := keyID(m.Key)
-		id, e := owner(ctx, tx, key)
-		if errors.Is(e, sql.ErrNoRows) {
-			pending, e := blocked(ctx, tx, m)
+		id, found := tx.findOwner(key)
+		if tx.err != nil {
+			return tx.err
+		}
+		if !found {
+			pending, e := blocked(ctx, tx.raw, m)
 			if e != nil {
 				return e
 			}
 			if pending {
 				// Keep ambiguous keys isolated even if the next scan reports a different cwd.
 				cwd := canon(m.CWD)
-				_, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, keyPath(m.Key), leaseReceipt(m.Key), cwd, cwd)
-				return e
+				tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, keyPath(m.Key), leaseReceipt(m.Key), cwd, cwd)
+				return tx.err
 			}
-			id, e = create(ctx, tx, m.CWD, "visible")
-			if e != nil {
-				return e
-			}
-			if e = attach(ctx, tx, id, instance, m, "discovery"); e != nil {
-				return e
+			id = tx.create(m.CWD, "visible")
+			if err := tx.attach(id, instance, m, "discovery"); err != nil {
+				return err
 			}
 			changed = true
-		} else if e != nil {
-			return e
-		} else if e = rememberAlias(ctx, tx, key, instance); e != nil {
-			return e
+		} else {
+			tx.rememberAlias(key, instance)
 		}
-		v, e = get(ctx, tx, id)
-		if e != nil {
-			return e
-		}
+		v = tx.logical(id)
 		availability := "available"
 		if v.CWD != canon(m.CWD) {
 			availability = "cwd_changed"
 		}
-		r, e := tx.ExecContext(ctx, `UPDATE native_sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
-		if e != nil {
-			return e
-		}
-		n, e := r.RowsAffected()
+		n := tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
 		changed = changed || n != 0
-		if e != nil {
-			return e
-		}
-		_, e = tx.ExecContext(ctx, `UPDATE native_sessions SET discovery_batch=d.generation FROM discovery_state d WHERE native_key=? AND d.instance=native_sessions.instance AND d.namespace=native_sessions.namespace AND discovery_batch<d.generation`, key)
-		return e
+		tx.exec(`UPDATE native_sessions SET discovery_batch=d.generation FROM discovery_state d WHERE native_key=? AND d.instance=native_sessions.instance AND d.namespace=native_sessions.namespace AND discovery_batch<d.generation`, key)
+		return tx.err
 	})
 	if err != nil {
 		return Logical{}, false, err
@@ -404,19 +427,17 @@ func (s *Store) Claim(ctx context.Context, id, instance string, m driver.Metadat
 	if err := validate(instance, m); err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		b, err := blocked(ctx, tx, m)
+	return s.write(ctx, func(tx *writeTx) error {
+		b, err := blocked(ctx, tx.raw, m)
 		if err != nil {
 			return err
 		}
 		if b {
 			return ErrPending
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state)
+		tx.exec(`INSERT INTO segments(segment_id,logical_id,ordinal,native_key,state)
 			SELECT ?,logical_id,0,native_key,'open' FROM native_sessions WHERE logical_id=?
-			AND NOT EXISTS(SELECT 1 FROM segments WHERE logical_id=?)`, rand.Text(), id, id); err != nil {
-			return err
-		}
-		return attach(ctx, tx, id, instance, m, "claimed")
+			AND NOT EXISTS(SELECT 1 FROM segments WHERE logical_id=?)`, rand.Text(), id, id)
+		return tx.attach(id, instance, m, "claimed")
 	})
 }

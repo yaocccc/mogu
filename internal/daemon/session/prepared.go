@@ -44,13 +44,18 @@ func (p *PreparedSnapshot) LiveSettings() (provider, model, thinking string, ok 
 func (p *PreparedSnapshot) HasEntries() bool { return p.hasEntries }
 func (p *PreparedSnapshot) HasState() bool   { return len(p.stateData) > 0 }
 
-func detachedState(s State) State {
+func (s historyState) clone() historyState {
 	s.records = slices.Clone(s.records)
 	s.live = slices.Clone(s.live)
 	s.tools = maps.Clone(s.tools)
 	s.toolIDs = slices.Clone(s.toolIDs)
 	s.aliases = maps.Clone(s.aliases)
 	s.pathIDs = maps.Clone(s.pathIDs)
+	return s
+}
+
+func detachedState(s State) State {
+	s.historyState = s.historyState.clone()
 	s.metadataChanges = maps.Clone(s.metadataChanges)
 	s.Items = slices.Clone(s.Items)
 	s.Steering = slices.Clone(s.Steering)
@@ -83,12 +88,12 @@ func (p SnapshotPreparation) Prepare(state, entries, stats json.RawMessage) (*Pr
 		}
 		out.reset = p.base.loadedState && p.base.ID != "" && next.ID != "" && next.ID != p.base.ID
 	}
-	previousLeaf := next.leaf
 	if out.hasEntries {
-		if err := next.loadEntries(entries, &out.path); err != nil {
+		parsed, err := next.parsedSnapshot(entries)
+		if err != nil {
 			return nil, err
 		}
-		out.branched = previousLeaf != "" && next.leaf != previousLeaf && !next.pathIDs[previousLeaf]
+		out.path, out.branched = parsed.path, next.loadParsedEntries(parsed)
 	}
 	var err error
 	if len(stats) > 0 {
@@ -112,9 +117,7 @@ func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot
 		return header, nil, err
 	}
 	out := &PreparedSnapshot{hasEntries: true, preview: preparePreviewMetadata(entries, parsed)}
-	previousLeaf := next.leaf
-	next.loadParsedEntries(parsed, &out.path)
-	out.branched = previousLeaf != "" && next.leaf != previousLeaf && !next.pathIDs[previousLeaf]
+	out.path, out.branched = parsed.path, next.loadParsedEntries(parsed)
 	out.state = next
 	return header, out, nil
 }
@@ -129,7 +132,12 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 	// Adopt only history fields from the captured state. Small metadata is
 	// applied to the current owner, preserving fields omitted by endpoints
 	// (for example a queue cleared while the history command was running).
-	next := detachedState(*s)
+	next := *s
+	if p.hasEntries {
+		// The prepared history replaces all these containers below.
+		next.historyState = historyState{}
+	}
+	next = detachedState(next)
 	if len(p.stateData) > 0 {
 		_ = next.LoadState(p.stateData) // Validated during preparation.
 	}
@@ -141,17 +149,11 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 		// get_state/get_session_stats authority, even with older model entries.
 		next.Model, next.Thinking, next.Stats = p.preview.model, p.preview.thinking, p.preview.stats
 		if tokens := next.Stats.ContextTokens; tokens != nil {
-			value := *tokens
-			next.Stats.ContextTokens = &value
+			next.Stats.ContextTokens = new(*tokens)
 		}
 	}
 	if p.hasEntries {
-		history := detachedState(p.state)
-		next.records, next.live = history.records, history.live
-		next.tools, next.toolIDs = history.tools, history.toolIDs
-		next.aliases, next.pathIDs = history.aliases, history.pathIDs
-		next.leaf, next.serial, next.active = history.leaf, history.serial, history.active
-		next.entriesCache = history.entriesCache
+		next.historyState = p.state.historyState.clone()
 		for _, e := range p.path {
 			if e.Type == "session_info" {
 				next.Name = p.state.Name
@@ -164,25 +166,7 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 		next.extensionState.Reset()
 	}
 	if p.hasEntries {
-		projection := next.newExtensionSnapshot(p.path)
-		recordIndex := 0
-		for i := len(p.path) - 1; i >= 0; i-- {
-			e := p.path[i]
-			projection.observeEntry(e)
-			switch e.Type {
-			case "message":
-				projection.observeMessage(next.records[recordIndex].msg)
-				recordIndex++
-			case "compaction":
-				r := &next.records[recordIndex]
-				r.compaction = projection.compaction(e.ID)
-				r.projection = nil // Tiny metadata-only summary, not a message body.
-				recordIndex++
-			case "branch_summary":
-				recordIndex++
-			}
-		}
-		next.commitExtensionSnapshot(projection, p.branched)
+		next.replayExtensions(p.path, p.branched)
 		next.project()
 	}
 	*s = next

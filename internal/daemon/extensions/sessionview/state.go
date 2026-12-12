@@ -5,9 +5,9 @@ package sessionview
 
 import (
 	"encoding/json"
-	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	"slices"
 
+	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/solpi"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/web"
 )
@@ -37,17 +37,8 @@ func (s *State) Clone() *State {
 }
 
 func (s *State) setPlan(steps []solpi.Step) {
-	if len(s.Plan) == len(steps) {
-		equal := true
-		for i := range steps {
-			if steps[i] != s.Plan[i] {
-				equal = false
-				break
-			}
-		}
-		if equal {
-			return
-		}
+	if slices.Equal(s.Plan, steps) {
+		return
 	}
 	s.Plan = steps
 	s.PlanRevision++
@@ -122,15 +113,11 @@ func (s *State) ObserveFallback(messages []Message, hasHistory bool) {
 	if hasHistory || s.liveEntry != "" || s.liveTool != "" {
 		return
 	}
-	var latest []solpi.Step
-	found := false
-	for _, m := range messages {
+	for _, m := range slices.Backward(messages) {
 		if steps, ok := planFromMessage(m); ok {
-			latest, found = steps, true
+			s.setPlan(steps)
+			return
 		}
-	}
-	if found {
-		s.setPlan(latest)
 	}
 }
 

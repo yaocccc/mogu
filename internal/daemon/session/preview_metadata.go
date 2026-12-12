@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 )
@@ -141,10 +142,7 @@ func preparePreviewMetadata(entries []entry, branch *snapshotCache) *previewMeta
 				if branch.pathIDs[e.ID] {
 					a := previewAssistant{model: ModelInfo{ID: m.Model, Provider: m.Provider}}
 					if usage != nil && m.StopReason != "aborted" && m.StopReason != "error" {
-						tokens := usage.TotalTokens
-						if tokens == 0 {
-							tokens = usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite
-						}
+						tokens := cmp.Or(usage.TotalTokens, usage.Input+usage.Output+usage.CacheRead+usage.CacheWrite)
 						if tokens > 0 {
 							a.tokens = &tokens
 						}

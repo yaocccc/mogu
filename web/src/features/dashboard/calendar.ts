@@ -1,5 +1,6 @@
 import { ACTIVITY_DAYS, ACTIVITY_WEEKS } from '@/protocol/types'
-import type { ActivityTotals, ActivityWindow, Dashboard, DashboardStats } from '@/protocol/types'
+import { baseName } from '@/lib/format'
+import type { ActivityCount, ActivityTotals, ActivityWindow, Dashboard, DashboardStats } from '@/protocol/types'
 
 /**
  * Pure helpers of the dashboard: the daemon's activity window on a calendar,
@@ -16,8 +17,7 @@ export function parseDay(s: string): number {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s ?? '')
   if (!m) return NaN
   const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-  const d = new Date(ms)
-  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]) ? ms : NaN
+  return formatDay(ms) === s ? ms : NaN
 }
 
 export function formatDay(ms: number): string {
@@ -122,24 +122,14 @@ export function activityGrid(w: ActivityWindow, weeks: number = ACTIVITY_WEEKS):
   const today = Math.min(w.todayIndex, ACTIVITY_DAYS - 1)
   const first = (ACTIVITY_WEEKS - weeks) * 7
   const start = parseDay(w.start)
-  const shown: number[] = []
-  for (let i = first; i <= today; i++) {
-    const n = Number(w.counts[i] ?? 0)
-    if (n > 0) shown.push(n)
-  }
+  const shown = w.counts.slice(first, today + 1).map(Number).filter(n => n > 0)
   const levels = [...new Set(shown)].sort((a, b) => a - b)
-  const grid: ActivityCell[][] = []
-  for (let col = 0; col < weeks; col++) {
-    const column: ActivityCell[] = []
-    for (let weekday = 0; weekday < 7; weekday++) {
-      const index = first + col * 7 + weekday
-      const future = index > today
-      const count = future ? 0 : Math.max(0, Number(w.counts[index] ?? 0) || 0)
-      column.push({ index, day: formatDay(start + index * DAY_MS), count, level: future ? 0 : activityLevel(count, levels), future })
-    }
-    grid.push(column)
-  }
-  return grid
+  return Array.from({ length: weeks }, (_, col) => Array.from({ length: 7 }, (_, day) => {
+    const index = first + col * 7 + day
+    const future = index > today
+    const count = future ? 0 : Math.max(0, Number(w.counts[index]) || 0)
+    return { index, day: formatDay(start + index * DAY_MS), count, level: activityLevel(count, levels), future }
+  }))
 }
 
 /** weeklyCounts are the last seven days ending today, with their days. */
@@ -167,15 +157,10 @@ export function totalsForWeeks(s: DashboardStats, weeks: number): ActivityTotals
 export function dashboardNumber(n: number): string {
   n = Math.max(0, Math.floor(Number(n) || 0))
   if (n < 1000) return String(n)
-  for (const [scale, suffix] of [
-    [1000, 'K'],
-    [1_000_000, 'M'],
-    [1_000_000_000, 'B'],
-  ] as const) {
-    if (n < 1000 * scale - scale / 20) {
-      const tenths = Math.floor((n + scale / 20) / (scale / 10))
-      return String(Math.floor(tenths / 10)) + (tenths % 10 ? '.' + (tenths % 10) : '') + suffix
-    }
+  let scale = 1000
+  for (const suffix of ['K', 'M', 'B']) {
+    if (n < 1000 * scale - scale / 20) return Math.floor((n + scale / 20) / (scale / 10)) / 10 + suffix
+    scale *= 1000
   }
   return n.toPrecision(3)
 }
@@ -200,36 +185,40 @@ export function tokenValue(s: DashboardStats, n: number, bit: number): string {
 
 // ---- projects ----
 
-export interface ProjectRow {
-  name: string
-  count: number
+interface Share extends ActivityCount {
   share: string
+}
+
+export interface ProjectRow extends Share {
   other: boolean
+}
+
+function withShares<T extends Share>(rows: T[], tail: ActivityCount[], other: T) {
+  if (tail.length) {
+    other.count = tail.reduce((sum, x) => sum + Math.max(0, x.count), 0)
+    rows.push(other)
+  }
+  const total = rows.reduce((sum, x) => sum + x.count, 0)
+  for (const r of rows) r.share = share(r.count, total)
+  return rows
 }
 
 /**
  * projectRows are the four busiest projects plus "Other". Names are base
  * names unless two of them collide, then the full path.
  */
-export function projectRows(counts: { name: string; count: number }[] | undefined, otherLabel: string): ProjectRow[] {
+export function projectRows(counts: ActivityCount[] | undefined, otherLabel: string): ProjectRow[] {
   const list = counts ?? []
-  if (!list.length) return []
   const top = list.slice(0, 4)
-  const base = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
-  const rows: ProjectRow[] = top.map((c) => {
-    const collides = top.some((peer) => peer.name !== c.name && base(peer.name) === base(c.name))
-    return { name: collides ? c.name : base(c.name), count: Math.max(0, c.count), share: '', other: false }
+  const rows = top.map(({ name, count }) => {
+    const base = baseName(name)
+    const collides = top.some(peer => peer.name !== name && baseName(peer.name) === base)
+    return { name: collides ? name : base, count: Math.max(0, count), share: '', other: false }
   })
-  if (list.length > top.length) rows.push({ name: otherLabel, count: list.slice(top.length).reduce((a, c) => a + Math.max(0, c.count), 0), share: '', other: true })
-  const total = rows.reduce((a, r) => a + r.count, 0)
-  for (const r of rows) r.share = share(r.count, total)
-  return rows
+  return withShares(rows, list.slice(4), { name: otherLabel, count: 0, share: '', other: true })
 }
 
-export interface ModelSegment {
-  name: string
-  count: number
-  share: string
+export interface ModelSegment extends Share {
   /** 0–3: accent strength by name order; -1: Other. */
   tone: number
 }
@@ -239,13 +228,10 @@ export interface ModelSegment {
  * being "Other" when more models exist. Tones follow the name order so an
  * unchanged set of models keeps its colours.
  */
-export function modelSegments(models: { name: string; count: number }[] | undefined, otherLabel: string): ModelSegment[] {
+export function modelSegments(models: ActivityCount[] | undefined, otherLabel: string): ModelSegment[] {
   const list = models ?? []
-  const named = (list.length > 4 ? list.slice(0, 3) : list.slice()).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-  const segs: ModelSegment[] = named.map((m, i) => ({ name: m.name, count: Math.max(0, m.count), share: '', tone: i }))
-  if (named.length < list.length) segs.push({ name: otherLabel, count: list.slice(named.length).reduce((a, m) => a + Math.max(0, m.count), 0), share: '', tone: -1 })
-  const total = segs.reduce((a, s) => a + s.count, 0)
-  if (total === 0) return []
-  for (const s of segs) s.share = share(s.count, total)
-  return segs.sort((a, b) => b.count - a.count)
+  const head = (list.length > 4 ? list.slice(0, 3) : list.slice()).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  const rows = head.map(({ name, count }, tone) => ({ name, count: Math.max(0, count), share: '', tone }))
+  withShares(rows, list.slice(head.length), { name: otherLabel, count: 0, share: '', tone: -1 })
+  return rows.every(r => r.count === 0) ? [] : rows.sort((a, b) => b.count - a.count)
 }

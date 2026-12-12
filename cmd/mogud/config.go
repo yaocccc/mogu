@@ -72,10 +72,13 @@ func configShape(d *json.Decoder, depth int) error {
 	if depth == 0 && v != json.Delim('{') {
 		return errors.New("expected JSON object")
 	}
-	switch v {
-	case json.Delim('{'):
-		seen := map[string]bool{}
-		for d.More() {
+	object := v == json.Delim('{')
+	if !object && v != json.Delim('[') {
+		return nil
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		if object {
 			key, err := d.Token()
 			if err != nil {
 				return err
@@ -89,22 +92,13 @@ func configShape(d *json.Decoder, depth int) error {
 				return errors.New("duplicate config key: " + k)
 			}
 			seen[k] = true
-			if err := configShape(d, depth+1); err != nil {
-				return err
-			}
 		}
-		_, err = d.Token()
-		return err
-	case json.Delim('['):
-		for d.More() {
-			if err := configShape(d, depth+1); err != nil {
-				return err
-			}
+		if err := configShape(d, depth+1); err != nil {
+			return err
 		}
-		_, err = d.Token()
-		return err
 	}
-	return nil
+	_, err = d.Token()
+	return err
 }
 
 // loadConfig reads dir/mogud.json. A missing file is an empty configuration.

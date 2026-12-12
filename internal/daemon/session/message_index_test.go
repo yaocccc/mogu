@@ -12,9 +12,7 @@ func ordinalEntries(t *testing.T, s *State, entries []map[string]any, leaf any) 
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"entries": entries, "leafId": leaf})
 	require.NoError(t, err)
-	if err = s.LoadEntries(raw); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.LoadEntries(raw))
 }
 func ordinalEntry(id string, parent any, raw string) map[string]any {
 	return map[string]any{"type": "message", "id": id, "parentId": parent, "message": json.RawMessage(raw)}

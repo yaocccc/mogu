@@ -3,6 +3,7 @@ package session
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -86,13 +87,15 @@ func openPreview(path string) (Header, *os.File, *bufio.Reader, os.FileInfo, err
 	return header, f, r, opened, nil
 }
 
-func sameSessionFileVersion(a, b os.FileInfo) bool {
+// SameFileVersion compares file identity, size and modification time.
+// Check path safety and link count separately when opening a native file.
+func SameFileVersion(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 func checkSessionFileVersion(path string, opened os.FileInfo) error {
 	after, err := os.Lstat(path)
-	if err != nil || !after.Mode().IsRegular() || !sameSessionFileVersion(opened, after) {
+	if err != nil || !after.Mode().IsRegular() || !SameFileVersion(opened, after) {
 		return fmt.Errorf("history changed while reading")
 	}
 	return nil
@@ -107,102 +110,86 @@ func readPreviewEntries(path string) (Header, []entry, string, error) {
 	}
 	defer f.Close()
 	var entries []entry
-	var raw []byte
 	leaf := ""
-	for line := 2; ; line++ {
-		raw, err = readRecordInto(r, raw[:0])
-		if len(bytes.TrimSpace(raw)) > 0 {
-			var e entry
-			parseErr := json.Unmarshal(raw, &e)
-			if parseErr != nil && e.Type == "session" {
-				// Extra headers are omitted by ReadFile too. Their non-entry
-				// fields need not conform to the entry schema.
-				var header struct{ Type, ID string }
-				parseErr = json.Unmarshal(raw, &header)
-			}
+	err = readHistory(r, path, 2, func(raw []byte) error {
+		var e entry
+		parseErr := json.Unmarshal(raw, &e)
+		if e.Type == "session" {
+			// Extra headers may carry non-entry fields. Validate only their
+			// type and ID, exactly as the get_entries compatibility path does.
 			if parseErr != nil {
-				if errors.Is(err, io.EOF) && strings.Contains(parseErr.Error(), "unexpected end") {
-					break
-				}
-				return header, nil, "", fmt.Errorf("%s:%d: %w", path, line, parseErr)
+				var h struct{ Type, ID string }
+				return json.Unmarshal(raw, &h)
 			}
-			if e.Type != "session" {
-				entries = append(entries, e)
-				if e.ID != "" {
-					leaf = e.ID
-				}
-			}
+			return nil
 		}
-		if errors.Is(err, io.EOF) {
-			break
+		if parseErr != nil {
+			return parseErr
 		}
-		if err != nil {
-			return header, nil, "", err
-		}
+		entries = append(entries, e)
+		leaf = cmp.Or(e.ID, leaf)
+		return nil
+	})
+	if err == nil {
+		err = checkSessionFileVersion(path, opened)
 	}
-	if err := checkSessionFileVersion(path, opened); err != nil {
+	if err != nil {
 		return header, nil, "", err
 	}
 	return header, entries, leaf, nil
 }
 
 func readEntries(source io.Reader, path string) (json.RawMessage, error) {
-	r := bufio.NewReaderSize(source, 64*1024)
-	var entries []json.RawMessage
+	entries := []json.RawMessage{}
 	var leaf *string
-	line := 0
-	for {
-		raw, err := readRecord(r)
-		line++
-		if len(strings.TrimSpace(string(raw))) > 0 {
-			var e struct{ Type, ID string }
-			parseErr := json.Unmarshal(raw, &e)
-			if parseErr != nil {
-				if errors.Is(err, io.EOF) && strings.Contains(parseErr.Error(), "unexpected end") {
-					break
-				}
-				return nil, fmt.Errorf("%s:%d: %w", path, line, parseErr)
-			}
-			if e.Type != "session" {
-				entries = append(entries, append(json.RawMessage(nil), raw...))
-				if e.ID != "" {
-					id := e.ID
-					leaf = &id
-				}
+	err := readHistory(bufio.NewReaderSize(source, 64*1024), path, 1, func(raw []byte) error {
+		var e struct{ Type, ID string }
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return err
+		}
+		if e.Type != "session" {
+			entries = append(entries, bytes.Clone(raw))
+			if e.ID != "" {
+				leaf = new(e.ID)
 			}
 		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	if entries == nil {
-		entries = []json.RawMessage{}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return json.Marshal(struct {
 		Entries []json.RawMessage `json:"entries"`
 		LeafID  *string           `json:"leafId"`
 	}{entries, leaf})
 }
-func readRecord(r *bufio.Reader) ([]byte, error) {
-	return readRecordInto(r, nil)
-}
 
-// Preview and summary scans decode each record immediately. RawMessage.UnmarshalJSON
-// owns its bytes, so these scans can reuse a line buffer even for large tool results.
-func readRecordInto(r *bufio.Reader, out []byte) ([]byte, error) {
-	for {
-		part, err := r.ReadSlice('\n')
-		if len(out)+len(part) > recordLimit {
-			return nil, fmt.Errorf("session JSONL record exceeds 64 MiB")
+// Only display previews tolerate an incomplete last record. Callbacks consume
+// the line before the next read reuses its buffer.
+func readHistory(r *bufio.Reader, path string, firstLine int, visit func([]byte) error) error {
+	var raw []byte
+	var err error
+	for line := firstLine; ; line++ {
+		raw, err = readLine(r, raw[:0], false)
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if parseErr := visit(raw); parseErr != nil {
+				if errors.Is(err, io.EOF) && strings.Contains(parseErr.Error(), "unexpected end") {
+					return nil
+				}
+				return fmt.Errorf("%s:%d: %w", path, line, parseErr)
+			}
 		}
-		out = append(out, part...)
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			return out, err
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 	}
+}
+
+func readRecord(r *bufio.Reader) ([]byte, error) {
+	return readLine(r, nil, false)
 }
 
 const recordLimit = 64 * 1024 * 1024
@@ -212,10 +199,18 @@ const recordLimit = 64 * 1024 * 1024
 // and returned empty, which no scan can decode, so the scan resumes at the next
 // record. Loading or mutating a single session keeps the strict reader above.
 func readScanRecord(r *bufio.Reader, out []byte) ([]byte, error) {
+	return readLine(r, out, true)
+}
+
+// JSON decoders copy retained raw messages so the caller can reuse out.
+func readLine(r *bufio.Reader, out []byte, skipOversized bool) ([]byte, error) {
 	oversized := false
 	for {
 		part, err := r.ReadSlice('\n')
 		if oversized || len(out)+len(part) > recordLimit {
+			if !skipOversized {
+				return nil, fmt.Errorf("session JSONL record exceeds 64 MiB")
+			}
 			oversized, out = true, nil
 		} else {
 			out = append(out, part...)
@@ -320,8 +315,7 @@ func listSessions(dir, cwd string, previous, next map[string]cachedSummary) ([]S
 			next[path] = cachedSummary{info: opened, summary: v}
 			// Keep the snapshot isolated from callers modifying the returned list.
 			if v.Fork != nil {
-				fork := *v.Fork
-				v.Fork = &fork
+				v.Fork = new(*v.Fork)
 			}
 		}
 		result = append(result, v)
@@ -330,11 +324,8 @@ func listSessions(dir, cwd string, previous, next map[string]cachedSummary) ([]S
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].Modified == result[j].Modified {
-			return result[i].Path < result[j].Path
-		}
-		return result[i].Modified > result[j].Modified
+	slices.SortFunc(result, func(a, b Summary) int {
+		return cmp.Or(cmp.Compare(b.Modified, a.Modified), strings.Compare(a.Path, b.Path))
 	})
 	return result, nil
 }
@@ -350,7 +341,7 @@ func ReadFileSummary(f *os.File, path, cwd string, opened os.FileInfo) (Summary,
 
 func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo, cached cachedSummary) (Summary, error) {
 	if cached.info != nil && (cwd == "" || filepath.Clean(cached.summary.Cwd) == cwd) &&
-		sameSessionFileVersion(cached.info, opened) && checkSessionFileVersion(path, opened) == nil {
+		SameFileVersion(cached.info, opened) && checkSessionFileVersion(path, opened) == nil {
 		return cached.summary, nil
 	}
 	r := bufio.NewReaderSize(f, 32*1024)

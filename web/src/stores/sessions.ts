@@ -1,15 +1,17 @@
 import { computed, markRaw, reactive, watch } from 'vue'
+import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Statuses } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, newOperationId, nextRoute, preferredThinking, routeOwner, routed, uncertain } from './routes'
-import type { OperationStatus, Behavior, Image, Patch, SessionInfo, SessionMeta, Snapshot } from '@/protocol/types'
-import { LocalCodes, MoguError, errorCode, errorMessage } from '@/protocol/errors'
-import { t } from '@/lib/i18n'
+import type { OperationStatus, Behavior, Image, Patch, SessionInfo, SessionMeta, SessionNewParams, Snapshot } from '@/protocol/types'
+import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
+import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle, oneLine } from '@/lib/format'
+import { str, type Obj } from '@/lib/values'
 import { localId } from '@/lib/id'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
-import { daemon, initialLive } from './daemon'
+import { daemon, initialLive, liveSession, logicalSessions } from './daemon'
 import { loadPref, savePref } from './prefs'
 import { toast } from './ui'
 import { workspace } from './workspace'
@@ -61,12 +63,8 @@ export const HISTORY_BYTES = 64 * 1024
 export type TabPhase = 'draft' | 'opening' | 'subscribing' | 'sync-failed' | 'ready' | 'parked'
 
 /** The next model and thinking level for a draft or a native session. */
-export interface Staged {
-  routeId?: string
-  provider?: string
-  modelId?: string
-  thinking?: string
-}
+const stagedFields = ['routeId', 'provider', 'modelId', 'thinking'] as const
+export interface Staged extends Pick<SessionNewParams, typeof stagedFields[number]> {}
 
 export interface Tab {
   speed?: { routeId: string; level: string }
@@ -116,10 +114,10 @@ export const sessions = reactive({
   active: [] as string[],
 })
 
-export const activeTab = computed<Tab | null>(() => sessions.tabs.find((t) => t.id === sessions.activeId) ?? null)
+export const activeTab = computed<Tab | null>(() => getTab(sessions.activeId) ?? null)
 
 /** The sessions of the Active list, in order. */
-export const activeTabs = computed<Tab[]>(() => sessions.active.map((id) => getTab(id)).filter((t): t is Tab => !!t))
+export const activeTabs = computed<Tab[]>(() => sessions.active.map(getTab).filter((t): t is Tab => !!t))
 
 // Per-tab bookkeeping that the UI never renders.
 interface Runtime {
@@ -127,7 +125,6 @@ interface Runtime {
   subToken: number
   openToken: number
   buffer: Patch[]
-  wasWorking: boolean
   /**
    * Absolute transcript end when the pending text was sent; -1 while
    * unknown. Only a new user item (not prepended history) confirms delivery, so
@@ -137,10 +134,6 @@ interface Runtime {
   submittingId?: string
   pendingFrom: number
   delivered: boolean
-  /** Waiting for an answer in the last snapshot. */
-  wasWaiting: boolean
-  /** The next snapshot is the first after (re)subscribing: no unread mark. */
-  primed: boolean
   /** When the user last left this view (ms); 0 while viewed. */
   leftAt: number
   /** Since when the session is idle (ms); 0 while it runs or waits. */
@@ -150,7 +143,7 @@ const runtime = new Map<string, Runtime>()
 function rt(tab: Tab): Runtime {
   let r = runtime.get(tab.id)
   if (!r) {
-    r = { subToken: 0, openToken: 0, buffer: [], wasWorking: false, pendingFrom: -1, delivered: false, wasWaiting: false, primed: false, leftAt: 0, calmSince: 0 }
+    r = { subToken: 0, openToken: 0, buffer: [], pendingFrom: -1, delivered: false, leftAt: 0, calmSince: 0 }
     if (tab.receipt?.state === 'send_attempting' && tab.receipt.targetLogicalId === tab.logicalId) {
       r.provisional = tab.receipt.operationId
     }
@@ -161,21 +154,11 @@ function rt(tab: Tab): Runtime {
 
 // ---- queries ----
 
-export function getTab(id: string): Tab | undefined {
-  return sessions.tabs.find((t) => t.id === id)
-}
-
-export function tabBySession(handle: string): Tab | undefined {
-  return handle ? sessions.tabs.find((t) => t.session === handle) : undefined
-}
-
-export function tabByFile(file: string): Tab | undefined {
-  return file ? sessions.tabs.find((t) => t.file === file) : undefined
-}
-
-export function tabMeta(tab: Tab | null | undefined): SessionMeta | null {
-  return tab?.snapshot?.meta ?? null
-}
+export const getTab = (id: string) => sessions.tabs.find(tab => tab.id === id)
+export const tabBySession = (session: string) => session ? sessions.tabs.find(tab => tab.session === session) : undefined
+export const tabByFile = (file: string) => file ? sessions.tabs.find(tab => tab.file === file) : undefined
+export const tabByLogicalId = (id: string) => sessions.tabs.find(tab => tab.logicalId === id)
+export const tabMeta = (tab?: Tab | null): SessionMeta | null => tab?.snapshot?.meta ?? null
 
 export function isBusy(tab: Tab | null | undefined): boolean {
   const m = tabMeta(tab)
@@ -252,21 +235,23 @@ function transcriptEnd(s: Snapshot | null): number {
 
 // ---- views ----
 
-function makeTab(init: Partial<Tab>): Tab {
-  return {
+function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
+  sessions.tabs.push({
     id: localId('tab'),
     session: '',
     file: '',
     cwd: '',
     phase: 'draft',
     snapshot: null,
-    draft: '',
+    draft: saved?.draft ?? '',
     pending: '',
     sending: false,
     unread: false,
-    staged: {},
+    staged: saved?.staged ?? {},
+    receipt: saved?.receipt,
     ...init,
-  }
+  })
+  return sessions.tabs.at(-1)!
 }
 
 /** activate views a session (or a draft); a parked one is reopened by file. */
@@ -326,11 +311,7 @@ function releaseCreation(tab: Tab) {
 }
 
 function ensureProjectDraft(cwd: string): Tab {
-  const found = projectDraft(cwd)
-  if (found) return found
-  const saved = takeSaved(stash.fresh, cwd)
-  sessions.tabs.push(makeTab({ cwd, draft: saved?.draft ?? '', staged: saved?.staged ?? {}, receipt: saved?.receipt }))
-  return sessions.tabs[sessions.tabs.length - 1]
+  return projectDraft(cwd) ?? addTab({ cwd }, takeSaved(stash.fresh, cwd))
 }
 
 /**
@@ -344,18 +325,11 @@ export function newDraft(cwd = workspace.cwd): Tab {
   return getTab(tab.id)!
 }
 
-export interface OpenTarget {
-  logicalId?: string
-  /** A running session's handle. */
-  session?: string
-  /** A session file (history). */
-  file?: string
-  cwd?: string
-}
+export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'session' | 'file' | 'cwd'>> {}
 
 /** openSession views a session, loading it when needed. */
 export function openSession(target: OpenTarget, background = false): Tab | null {
-  const existing = tabBySession(target.session ?? '') ?? (target.logicalId ? sessions.tabs.find(x => x.logicalId === target.logicalId) : tabByFile(target.file ?? ''))
+  const existing = tabBySession(target.session ?? '') ?? (target.logicalId ? tabByLogicalId(target.logicalId) : tabByFile(target.file ?? ''))
   if (existing) {
     if (background) return existing
     activate(existing.id)
@@ -363,20 +337,9 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
     return existing
   }
   if (!target.session && !identity(target)) return null
-  const saved = takeSaved(stash.drafts, identity(target))
-  sessions.tabs.push(
-    makeTab({
-      logicalId: target.logicalId,
-      receipt: saved?.receipt,
-      session: target.session ?? '',
-      file: target.file ?? '',
-      cwd: target.cwd ?? '',
-      phase: 'opening',
-      draft: saved?.draft ?? '',
-      staged: saved?.staged ?? {},
-    }),
-  )
-  const tab = sessions.tabs[sessions.tabs.length - 1]
+  const tab = addTab({
+    logicalId: target.logicalId, session: target.session ?? '', file: target.file ?? '', cwd: target.cwd ?? '', phase: 'opening',
+  }, takeSaved(stash.drafts, identity(target)))
   if (background) follow(tab)
   else activate(tab.id)
   if (tab.session) void resubscribe(tab)
@@ -391,6 +354,10 @@ function wake(tab: Tab): void {
   if (isOpen()) void reopen(tab)
 }
 
+function unsubscribe(session: string) {
+  if (session && isOpen()) call(Methods.SessionUnsubscribe, { session }).catch(() => {})
+}
+
 /** removeTab drops a view and its subscription (a running task keeps running). */
 function removeTab(id: string): void {
   const i = sessions.tabs.findIndex((t) => t.id === id)
@@ -399,7 +366,7 @@ function removeTab(id: string): void {
   runtime.delete(tab.id)
   const k = sessions.active.indexOf(id)
   if (k >= 0) sessions.active.splice(k, 1)
-  if (tab.session && isOpen()) call(Methods.SessionUnsubscribe, { session: tab.session }).catch(() => {})
+  unsubscribe(tab.session)
   if (sessions.activeId === id) {
     sessions.activeId = ''
     newDraft(tab.cwd || workspace.cwd)
@@ -428,7 +395,7 @@ function retire(tab: Tab): void {
  * forgetSession drops every view of a deleted session and its saved draft.
  * Viewing it at the time shows the project's New session instead.
  */
-export function forgetSession(target: { logicalId?: string; file?: string; session?: string }): void {
+export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
   if (identity(target)) delete stash.drafts[identity(target)]
   if (target.logicalId) for (const id of queuedIds(target.logicalId)) forgetQueued(id)
   for (const tab of [...sessions.tabs]) {
@@ -444,7 +411,7 @@ function held(tab: Tab): boolean {
   if (pendingOperations(tab).some(op => op.state === 'queued' || op.state === 'send_attempting')) return true
   const m = tabMeta(tab)
   if (m && (m.busy || m.compacting || m.working?.active || (m.dialogs?.length ?? 0) > 0)) return true
-  const live = daemon.live.find((x) => x.session === tab.session)
+  const live = liveSession(tab.session)
   return live?.status === Statuses.Working || live?.status === Statuses.Waiting
 }
 
@@ -460,14 +427,12 @@ function release(tab: Tab, quiet = false): void {
   r.subToken++
   r.openToken++
   r.buffer = []
-  r.wasWorking = false
-  r.wasWaiting = false
   r.calmSince = 0
   tab.session = ''
   tab.snapshot = null
   tab.firstEcho = undefined
   tab.phase = 'parked'
-  if (handle && !quiet && isOpen()) call(Methods.SessionUnsubscribe, { session: handle }).catch(() => {})
+  if (!quiet) unsubscribe(handle)
 }
 
 let sweepTimer: ReturnType<typeof setTimeout> | undefined
@@ -487,20 +452,26 @@ function stopSweep(): void {
 export function sweep(now = Date.now()): void {
   stopSweep()
   if (!isOpen()) return
-  const loaded = () => sessions.tabs.filter((t) => t.id !== sessions.activeId && t.session && t.phase === 'ready')
-  for (const t of loaded()) if (!rt(t).leftAt) rt(t).leftAt = now
-  for (const t of loaded()) if (!held(t) && now - idleSince(t) >= IDLE_KEEP_MS) release(t)
-  let background = loaded()
-  if (background.length > MAX_BACKGROUND) {
-    const idle = background.filter((t) => !held(t)).sort((a, b) => rt(a).leftAt - rt(b).leftAt)
-    for (const t of idle) {
-      if (background.length <= MAX_BACKGROUND) break
-      release(t)
-      background = background.filter((x) => x.id !== t.id)
+  const idle: Tab[] = []
+  let loaded = 0
+  for (const tab of sessions.tabs) {
+    if (tab.id === sessions.activeId || !tab.session || tab.phase !== 'ready') continue
+    rt(tab).leftAt ||= now
+    if (!held(tab)) {
+      if (now - idleSince(tab) >= IDLE_KEEP_MS) {
+        release(tab)
+        continue
+      }
+      idle.push(tab)
     }
+    loaded++
+  }
+  if (loaded > MAX_BACKGROUND) {
+    idle.sort((a, b) => rt(a).leftAt - rt(b).leftAt)
+    for (const tab of idle.splice(0, loaded - MAX_BACKGROUND)) release(tab)
   }
   let next = Infinity
-  for (const t of loaded()) if (!held(t)) next = Math.min(next, idleSince(t) + IDLE_KEEP_MS)
+  for (const tab of idle) next = Math.min(next, idleSince(tab) + IDLE_KEEP_MS)
   if (next < Infinity) sweepTimer = setTimeout(() => sweep(), Math.max(0, next - now) + 50)
 }
 
@@ -551,11 +522,11 @@ async function loadSubscription(tab: Tab, handle: string, gen: number, token: nu
   if (gen !== connection.generation) return
   if (!cur || r.subToken !== token || cur.session !== handle) {
     // Released, removed or rebound meanwhile: nobody shows this handle now.
-    if (!tabBySession(handle) && isOpen()) call(Methods.SessionUnsubscribe, { session: handle }).catch(() => {})
+    if (!tabBySession(handle)) unsubscribe(handle)
     return
   }
-  if (raw?.meta?.session && raw.meta.session !== handle) throw new MoguError(LocalCodes.BadReply, 'snapshot handle mismatch', { local: true })
-  if (cur.logicalId && raw?.meta?.logicalId !== cur.logicalId) throw new MoguError(LocalCodes.BadReply, 'snapshot logical identity mismatch', { local: true })
+  if (raw?.meta?.session && raw.meta.session !== handle) throw localError(LocalCodes.BadReply, 'snapshot handle mismatch')
+  if (cur.logicalId && raw?.meta?.logicalId !== cur.logicalId) throw localError(LocalCodes.BadReply, 'snapshot logical identity mismatch')
   let snap = normalizeSnapshot(raw)
   const buffered = r.buffer.sort((a, b) => a.revision - b.revision)
   r.buffer = []
@@ -565,7 +536,6 @@ async function loadSubscription(tab: Tab, handle: string, gen: number, token: nu
     if (!res.ok) throw new Error(t('Snapshot revision gap', '快照版本不连续'))
     snap = res.snapshot
   }
-  r.primed = true
   setSnapshot(cur, snap)
   cur.phase = 'ready'
   if (routed() && cur.logicalId) {
@@ -658,13 +628,14 @@ function lost(tab: Tab, quiet = false): void {
   }
 }
 
-function setSnapshot(tab: Tab, snap: Snapshot, fullMeta = true): void {
+function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
+  const previous = tabMeta(tab)
   tab.snapshot = markRaw(snap)
   if (tab.firstEcho && (snap.itemBase || snap.items.some(it => it.role === 'user'))) tab.firstEcho = undefined
   const m = snap.meta
   if (m?.logicalId) {
     tab.logicalId = m.logicalId
-    if (fullMeta) {
+    if (!patch || patch.meta) {
       const rows = (m.pendingOperations ?? []).filter(op => matchesSession(op, m.logicalId!))
       tab.pendingIds = new Set(rows.map(op => op.operationId))
       for (const op of rows) mergeOperation(tab, op, false)
@@ -683,11 +654,10 @@ function setSnapshot(tab: Tab, snap: Snapshot, fullMeta = true): void {
   const r = rt(tab)
   const working = !!m?.working?.active
   const waiting = (m?.dialogs?.length ?? 0) > 0
-  // Viewed elsewhere: it finished, or began to wait for an answer.
-  if (!r.primed && sessions.activeId !== tab.id && ((r.wasWorking && !working) || (!r.wasWaiting && waiting))) tab.unread = true
-  r.primed = false
-  r.wasWorking = working
-  r.wasWaiting = waiting
+  // Only transitions on a live subscription mark a background tab unread.
+  // The first snapshot after (re)subscribing establishes a new baseline.
+  if (patch && sessions.activeId !== tab.id &&
+      ((previous?.working?.active && !working) || (!previous?.dialogs?.length && waiting))) tab.unread = true
   const calm = !working && !waiting && !m?.busy && !m?.compacting
   if (!calm) r.calmSince = 0
   else if (!r.calmSince) {
@@ -718,11 +688,8 @@ function onPatch(p: Patch): void {
   }
   if (tab.phase !== 'ready' || !tab.snapshot) return
   const res = applyPatch(tab.snapshot, p)
-  if (!res.ok) {
-    void resubscribe(tab)
-    return
-  }
-  setSnapshot(tab, res.snapshot, !!p.meta)
+  if (!res.ok) void resubscribe(tab)
+  else setSnapshot(tab, res.snapshot, p)
 }
 
 // ---- sending ----
@@ -760,31 +727,21 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (!tab) return false
   const images = opts.images?.length ? opts.images : undefined
   if (!text.trim() && !images) return false
-  if (!isOpen()) {
-    toast('warning', t('Not connected to the daemon · not sent', '未连接 daemon · 未发送'))
+  const refuse = (message: string) => {
+    toast('warning', message)
     return false
   }
-  if (tab.sending) {
-    toast('warning', t('The previous message is still being sent', '上一条消息仍在发送'))
-    return false
-  }
+  if (!isOpen()) return refuse(t('Not connected to the daemon · not sent', '未连接 daemon · 未发送'))
+  if (tab.sending) return refuse(t('The previous message is still being sent', '上一条消息仍在发送'))
   if (!tab.session && tab.creationId && !tab.creationReleased && !tab.receipt) {
-    toast('warning', t('Start a separate blank session for a new request', '请另建空白会话以提交新请求'))
-    return false
+    return refuse(t('Start a separate blank session for a new request', '请另建空白会话以提交新请求'))
   }
-  if (!tab.session && identity(tab)) {
-    toast('warning', t('Opening the session, please wait', '正在打开会话，请稍候'))
-    return false
-  }
-  if (tab.session && tab.phase !== 'ready') {
-    toast('warning', t('Syncing the session, please wait', '正在同步会话，请稍候'))
-    return false
-  }
+  if (!tab.session && identity(tab)) return refuse(t('Opening the session, please wait', '正在打开会话，请稍候'))
+  if (tab.session && tab.phase !== 'ready') return refuse(t('Syncing the session, please wait', '正在同步会话，请稍候'))
   const meta = tabMeta(tab)
   if (meta?.readOnly) {
     const owner = oneLine(meta.owner)
-    toast('warning', owner ? t(`Read-only: ${owner} is writing this session; cannot send`, `只读：会话正被 ${owner} 写入，不能发送`) : t('Read-only; cannot send', '只读，不能发送'))
-    return false
+    return refuse(owner ? t('Read-only: ' + owner + ' is writing this session; cannot send', '只读：会话正被 ' + owner + ' 写入，不能发送') : t('Read-only; cannot send', '只读，不能发送'))
   }
   if (routed() && tab.receipt && uncertain(tab.receipt)) {
     if (!tab.logicalId || !tab.session) {
@@ -803,20 +760,41 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
     if (!tab.firstEcho && !meta?.busy && !transcriptEnd(tab.snapshot)) tab.firstEcho = { operationId: '', text, images }
     return routedSend(tab, text, images, opts.behavior, opts.onSubmit)
   }
-  if (tab.staged.routeId || tab.snapshot?.meta.selectedRoute) { sendFailed(tab, text, new Error(t('Route unavailable', '路由不可用')), 'send'); return false }
-  if (!tab.session) return create(tab, text, images)
-  const handle = tab.session
-  const behavior = opts.behavior ?? (isBusy(tab) ? 'steer' : undefined)
+  if (tab.staged.routeId || meta?.selectedRoute) {
+    sendFailed(tab, text, new Error(t('Route unavailable', '路由不可用')), 'send')
+    return false
+  }
+
+  // Legacy Pi prompts share the same delivery check on the first and later turns.
+  let session = tab.session
+  const behavior = session ? opts.behavior ?? (isBusy(tab) ? 'steer' : undefined) : undefined
   try {
-    if (tab.staged.modelId) {
-      await call(Methods.SessionSetModel, { session: handle, provider: tab.staged.provider ?? '', id: tab.staged.modelId })
-      tab.staged = { ...tab.staged, provider: undefined, modelId: undefined }
+    if (!session) {
+      const { provider, modelId, thinking } = tab.staged
+      const { session: info } = await call(Methods.SessionNew, {
+        cwd: creationCwd(tab), provider: provider || undefined, modelId: modelId || undefined, thinking: thinking || undefined,
+      })
+      // An abandoned creation is reclaimed by the daemon after its idle timeout.
+      if (getTab(id) !== tab || tab.session) return false
+      session = info.session
+      tab.session = session
+      tab.staged = {}
+      if (info.cwd) tab.cwd = info.cwd
+      follow(tab)
+      await subscribeTab(tab)
+      if (getTab(id)?.session !== session) return false
+      rt(tab).pendingFrom = transcriptEnd(tab.snapshot)
+    } else {
+      if (tab.staged.modelId) {
+        await call(Methods.SessionSetModel, { session, provider: tab.staged.provider ?? '', id: tab.staged.modelId })
+        tab.staged = { ...tab.staged, provider: undefined, modelId: undefined }
+      }
+      if (tab.staged.thinking) {
+        await call(Methods.SessionSetThinking, { session, level: tab.staged.thinking })
+        tab.staged = { ...tab.staged, thinking: undefined }
+      }
     }
-    if (tab.staged.thinking) {
-      await call(Methods.SessionSetThinking, { session: handle, level: tab.staged.thinking })
-      tab.staged = { ...tab.staged, thinking: undefined }
-    }
-    await call(Methods.SessionPrompt, { session: handle, text, images, behavior })
+    await call(Methods.SessionPrompt, { session, text, images, behavior })
     const cur = getTab(id)
     if (cur) {
       cur.sending = false
@@ -826,8 +804,8 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   } catch (e) {
     const cur = getTab(id)
     if (!cur) return false
-    sendFailed(cur, text, e, 'send')
-    if (errorCode(e) === Codes.NotFound && cur.session === handle) lost(cur, true)
+    sendFailed(cur, text, e, session ? 'send' : 'create')
+    if (session && errorCode(e) === Codes.NotFound && cur.session === session) lost(cur, true)
     return false
   }
 }
@@ -852,7 +830,7 @@ function followSubmission(tab: Tab, op: OperationStatus) {
   queueMicrotask(() => {
     if (getTab(tab.id) !== tab || tab.operations?.get(op.operationId)?.state !== op.state ||
         !tab.logicalId || !matchesSession(op, tab.logicalId) || tab.logicalId === destination) return
-    const other = sessions.tabs.find(t => t.logicalId === destination)
+    const other = tabByLogicalId(destination)
     if (other) {
       // A reload may have seeded the new live handle before the receipt.
       if (other.id === sessions.activeId || other.draft || other.sending) {
@@ -915,32 +893,27 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   return op
 }
 
+const failureLabel = messages({
+  interrupted: ['Turn interrupted (input delivered, not retried)', '轮次被中断（输入已送达，未重发）'],
+  turn_failed: ['Turn failed (input delivered, not retried)', '轮次失败（输入已送达，未重发）'],
+  handoff_credential_material: [
+    'Required history may contain sensitive data. Nothing was sent. Switch back to continue or start a new session on the target backend.',
+    '必要历史可能含敏感信息，未发送。可切回原后端继续，或在目标后端新建会话。',
+  ],
+  handoff_budget: ['Required history exceeds the handoff limit. Choose a model with more room or start a new session.', '必要历史超出交接容量，请选择上下文更大的模型或新建会话。'],
+  handoff_model_window_unconfirmed: ['Cannot verify the target model’s context size. Check the model settings.', '无法确认目标模型的上下文大小，请检查模型配置。'],
+  handoff_model_unconfirmed: ['Cannot verify the target model. Reopen the model menu to check available models.', '无法确认目标模型可用，请重新打开模型面板检查。'],
+  unsupported_images: ['Choose a model that accepts images or remove the attachments.', '请选择支持图片的模型，或移除图片附件。'],
+  handoff_image_readback_unsupported: ['The target cannot verify image attachments during handoff. Send text first.', '交接时无法核验图片附件，请先发送纯文字。'],
+  handoff_unextractable_text: ['Required history has no usable text. Switch back or start a new session with the necessary context.', '必要历史中有无法提取的文字。可切回原后端，或新建会话补充上下文。'],
+  source_tail_unverified: ['The source history may have changed. Check its latest messages before sending again.', '原会话末尾可能有变化，请核对最新消息后再发送。'],
+  target_unverified: ['Cannot confirm the target session is ready. Switch back or start a new session on the target backend.', '无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。'],
+  handoff_unverified: ['Cannot verify the handoff. Reopen the source session and check its history.', '交接准备未通过核验，请重新打开原会话并检查历史。'],
+})
+
 function failureMessage(reason?: string) {
-  switch (reason) {
-    case 'interrupted': return t('Turn interrupted (input delivered, not retried)', '轮次被中断（输入已送达，未重发）')
-    case 'turn_failed': return t('Turn failed (input delivered, not retried)', '轮次失败（输入已送达，未重发）')
-    case 'handoff_credential_material':
-      return t('Required history may contain sensitive data. Nothing was sent. Switch back to continue or start a new session on the target backend.', '必要历史可能含敏感信息，未发送。可切回原后端继续，或在目标后端新建会话。')
-    case 'handoff_budget':
-      return t('Required history exceeds the handoff limit. Choose a model with more room or start a new session.', '必要历史超出交接容量，请选择上下文更大的模型或新建会话。')
-    case 'handoff_model_window_unconfirmed':
-      return t('Cannot verify the target model’s context size. Check the model settings.', '无法确认目标模型的上下文大小，请检查模型配置。')
-    case 'handoff_model_unconfirmed': case 'handoff_model_text_input_unconfirmed':
-      return t('Cannot verify the target model. Reopen the model menu to check available models.', '无法确认目标模型可用，请重新打开模型面板检查。')
-    case 'unsupported_images':
-      return t('Choose a model that accepts images or remove the attachments.', '请选择支持图片的模型，或移除图片附件。')
-    case 'handoff_image_readback_unsupported':
-      return t('The target cannot verify image attachments during handoff. Send text first.', '交接时无法核验图片附件，请先发送纯文字。')
-    case 'handoff_unextractable_text':
-      return t('Required history has no usable text. Switch back or start a new session with the necessary context.', '必要历史中有无法提取的文字。可切回原后端，或新建会话补充上下文。')
-    case 'source_tail_unverified':
-      return t('The source history may have changed. Check its latest messages before sending again.', '原会话末尾可能有变化，请核对最新消息后再发送。')
-    case 'target_unverified':
-      return t('Cannot confirm the target session is ready. Switch back or start a new session on the target backend.', '无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。')
-    case 'handoff_unverified':
-      return t('Cannot verify the handoff. Reopen the source session and check its history.', '交接准备未通过核验，请重新打开原会话并检查历史。')
-    default: return t('Operation failed: ', '操作失败：') + routeLabel(reason)
-  }
+  const key = reason === 'handoff_model_text_input_unconfirmed' ? 'handoff_model_unconfirmed' : reason
+  return failureLabel(key) ?? t('Operation failed: ', '操作失败：') + routeLabel(reason)
 }
 
 export function pendingOperations(tab: Tab) {
@@ -1023,6 +996,8 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   ].includes(e.reason))
 }
 
+const creationCwd = (tab: Tab) => tab.cwd || workspace.cwd || daemon.info?.defaultCwd || ''
+
 async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: Behavior, onSubmit?: () => void): Promise<boolean> {
   const gen = connection.generation
   const check = () => {
@@ -1032,7 +1007,7 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
   let submitted = ''
   try {
     if (!tab.session) {
-      const cwd = tab.cwd || workspace.cwd || daemon.info?.defaultCwd || ''
+      const cwd = creationCwd(tab)
       const staged = { ...tab.staged }
       const catalog = await call(Methods.ModelsPreview, { cwd })
       check()
@@ -1144,53 +1119,6 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
   }
 }
 
-async function create(tab: Tab, text: string, images: Image[] | undefined): Promise<boolean> {
-  const id = tab.id
-  const cwd = tab.cwd || workspace.cwd || daemon.info?.defaultCwd || ''
-  let info: SessionInfo
-  try {
-    const v = await call(Methods.SessionNew, {
-      cwd,
-      provider: tab.staged.provider || undefined,
-      modelId: tab.staged.modelId || undefined,
-      thinking: tab.staged.thinking || undefined,
-    })
-    info = v.session
-  } catch (e) {
-    const cur = getTab(id)
-    if (cur) sendFailed(cur, text, e, 'create')
-    return false
-  }
-  const cur = getTab(id)
-  if (!cur || cur.session) {
-    // The draft went away meanwhile (another daemon chosen): nobody will use
-    // the new, never-subscribed session; the daemon reclaims it when idle.
-    return false
-  }
-  cur.session = info.session
-  cur.staged = {}
-  if (info.cwd) cur.cwd = info.cwd
-  follow(cur)
-  try {
-    await subscribeTab(cur)
-    if (getTab(id)?.session !== info.session) return false
-    rt(cur).pendingFrom = transcriptEnd(cur.snapshot)
-    await call(Methods.SessionPrompt, { session: info.session, text, images })
-    const done = getTab(id)
-    if (done) {
-      done.sending = false
-      done.pending = ''
-    }
-    return true
-  } catch (e) {
-    const failed = getTab(id)
-    if (!failed) return false
-    sendFailed(failed, text, e, 'send')
-    if (errorCode(e) === Codes.NotFound && failed.session === info.session) lost(failed, true)
-    return false
-  }
-}
-
 /** Stop the run shown at invocation; never retry against a newer binding. */
 async function stopRun(id: string, forceClose: boolean): Promise<void> {
   const tab = getTab(id)
@@ -1246,13 +1174,6 @@ interface SavedViews {
   drafts: Record<string, SavedDraft>
   fresh: Record<string, SavedDraft>
 }
-interface SavedTabV1 {
-  session: string
-  file: string
-  cwd: string
-  draft: string
-  staged?: Staged
-}
 
 /** Drafts kept on disk beyond the ones in loaded views. */
 export const MAX_SAVED_DRAFTS = 100
@@ -1266,56 +1187,63 @@ function takeSaved(map: Record<string, SavedDraft>, key: string): SavedDraft | u
   return v
 }
 
-const str = (v: unknown) => (typeof v === 'string' ? v : '')
+// Older lists can contain arrays. Keep their positions when translating
+// the active index, and validate every field read from browser storage.
+const storedObject = (v: unknown): v is Obj => v !== null && typeof v === 'object'
 
 function stagedOf(v: unknown): Staged | undefined {
-  if (!v || typeof v !== 'object') return undefined
-  const o = v as Record<string, unknown>
+  if (!storedObject(v)) return
   const st: Staged = {}
-  if (typeof o.routeId === 'string' && o.routeId) st.routeId = o.routeId
-  if (typeof o.provider === 'string' && o.provider) st.provider = o.provider
-  if (typeof o.modelId === 'string' && o.modelId) st.modelId = o.modelId
-  if (typeof o.thinking === 'string' && o.thinking) st.thinking = o.thinking
+  for (const key of stagedFields) {
+    const value = str(v[key])
+    if (value) st[key] = value
+  }
   return Object.keys(st).length ? st : undefined
+}
+
+function draftOf(o: unknown): SavedDraft | undefined {
+  if (!storedObject(o)) return
+  const draft = str(o.draft)
+  const mine = !o.owner || o.owner === routeOwner
+  const staged = mine ? stagedOf(o.staged) : undefined
+  const r = o.receipt as OperationStatus | undefined
+  const receipt = mine && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
+  if (!draft.trim() && !staged && !receipt) return
+  return { draft, staged, receipt, owner: str(o.owner) || undefined, at: typeof o.at === 'number' ? o.at : 0 }
 }
 
 function draftsOf(v: unknown): Record<string, SavedDraft> {
   const out: Record<string, SavedDraft> = {}
-  if (!v || typeof v !== 'object') return out
-  for (const [k, d] of Object.entries(v as Record<string, unknown>)) {
-    if (!d || typeof d !== 'object') continue
-    const o = d as Record<string, unknown>
-    const draft = str(o.draft)
-    const mine = !o.owner || o.owner === routeOwner
-    const staged = mine ? stagedOf(o.staged) : undefined
-    const r = o.receipt as OperationStatus | undefined
-    const receipt = mine && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
-    if (!draft.trim() && !staged && !receipt) continue
-    out[k] = { draft, staged, receipt, owner: str(o.owner) || undefined, at: typeof o.at === 'number' ? o.at : 0 }
+  if (!storedObject(v)) return out
+  for (const [key, value] of Object.entries(v)) {
+    const data = draftOf(value)
+    if (data) out[key] = data
   }
   return out
 }
 
-function daemonOf(v: unknown): SavedViews['daemon'] {
-  if (!v || typeof v !== 'object') return null
-  const o = v as Record<string, unknown>
-  return typeof o.pid === 'number' && typeof o.startedAt === 'number' ? { pid: o.pid, startedAt: o.startedAt } : null
+function viewHeader(daemon: unknown, active: unknown): Pick<SavedViews, 'v' | 'daemon' | 'active'> {
+  return {
+    v: 2,
+    daemon: storedObject(daemon) && typeof daemon.pid === 'number' && typeof daemon.startedAt === 'number'
+      ? { pid: daemon.pid, startedAt: daemon.startedAt } : null,
+    active: storedObject(active) ? { file: str(active.file), session: str(active.session), cwd: str(active.cwd) } : null,
+  }
 }
 
 function readViews(): SavedViews | null {
-  const v = loadPref<unknown>('views', null, 'daemon')
-  if (!v || typeof v !== 'object' || (v as { v?: unknown }).v !== 2) return null
-  const o = v as Record<string, unknown>
-  const a = o.active && typeof o.active === 'object' ? (o.active as Record<string, unknown>) : null
+  const o = loadPref<unknown>('views', null, 'daemon')
+  if (!storedObject(o) || o.v !== 2) return null
   return {
-    v: 2,
-    daemon: daemonOf(o.daemon),
-    active: a ? { file: str(a.file), session: str(a.session), cwd: str(a.cwd) } : null,
-    logicalTabs: Array.isArray(o.logicalTabs) ? o.logicalTabs.filter(x => x && typeof x.logicalId === 'string' && x.logicalId && typeof x.cwd === 'string').slice(0, MAX_SAVED_DRAFTS).map(x => ({ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) })) : [],
+    ...viewHeader(o.daemon, o.active),
+    logicalTabs: Array.isArray(o.logicalTabs) ? o.logicalTabs
+      .filter(x => x && typeof x.logicalId === 'string' && x.logicalId && typeof x.cwd === 'string')
+      .slice(0, MAX_SAVED_DRAFTS)
+      .map(x => ({ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) })) : [],
     creations: Array.isArray(o.creations) ? o.creations.flatMap(c => {
       if (!c || typeof c.cwd !== 'string' || typeof c.id !== 'string') return []
-      const data = draftsOf({data:c.data}).data
-      return data ? [{cwd:c.cwd, id:c.id, released:c.released === true && !data.receipt, data}] : []
+      const data = draftOf(c.data)
+      return data ? [{ cwd: c.cwd, id: c.id, released: c.released === true && !data.receipt, data }] : []
     }) : [],
     viewed: str(o.viewed),
     drafts: draftsOf(o.drafts),
@@ -1325,12 +1253,11 @@ function readViews(): SavedViews | null {
 
 /** migrateTabs turns a version 1 list of open tabs into drafts by file and by project. */
 export function migrateTabs(old: unknown): SavedViews | null {
-  if (!old || typeof old !== 'object' || !Array.isArray((old as { tabs?: unknown }).tabs)) return null
-  const o = old as { daemon?: unknown; active?: unknown; tabs: unknown[] }
+  if (!storedObject(old) || !Array.isArray(old.tabs)) return null
   const drafts: Record<string, SavedDraft> = {}
   const fresh: Record<string, SavedDraft> = {}
   const now = Date.now()
-  const tabs = o.tabs.filter((x): x is SavedTabV1 => !!x && typeof x === 'object')
+  const tabs = old.tabs.filter(storedObject)
   for (const s of tabs) {
     const draft = str(s.draft)
     const staged = stagedOf(s.staged)
@@ -1340,15 +1267,9 @@ export function migrateTabs(old: unknown): SavedViews | null {
     if (file) drafts[file] ??= { draft, staged, at: now }
     else if (!str(s.session)) fresh[str(s.cwd)] ??= { draft, staged, at: now }
   }
-  const i = typeof o.active === 'number' ? o.active : 0
+  const i = typeof old.active === 'number' ? old.active : 0
   const a = tabs[Math.min(Math.max(0, i), tabs.length - 1)]
-  return {
-    v: 2,
-    daemon: daemonOf(o.daemon),
-    active: a ? { file: str(a.file), session: str(a.session), cwd: str(a.cwd) } : null,
-    drafts,
-    fresh,
-  }
+  return { ...viewHeader(old.daemon, a), drafts, fresh }
 }
 
 let restoring = false
@@ -1358,10 +1279,9 @@ function textOf(tab: Tab): string {
 }
 
 function newest(map: Record<string, SavedDraft>): Record<string, SavedDraft> {
-  const keys = Object.keys(map)
-  if (keys.length <= MAX_SAVED_DRAFTS) return map
-  const keep = keys.sort((a, b) => map[b].at - map[a].at).slice(0, MAX_SAVED_DRAFTS)
-  return Object.fromEntries(keep.map((k) => [k, map[k]]))
+  const entries = Object.entries(map)
+  if (entries.length <= MAX_SAVED_DRAFTS) return map
+  return Object.fromEntries(entries.sort(([, a], [, b]) => b.at - a.at).slice(0, MAX_SAVED_DRAFTS))
 }
 
 let previousViews: SavedViews | null = null
@@ -1427,19 +1347,18 @@ function restore(): void {
     stash.drafts = { ...saved?.drafts }
     stash.fresh = { ...saved?.fresh }
     for (const {cwd, id, released, data} of saved?.creations ?? []) {
-      sessions.tabs.push(makeTab({cwd, creationId:id, creationReleased:released, draft:data.draft, receipt:data.receipt, staged:data.staged ?? {}}))
+      addTab({ cwd, creationId: id, creationReleased: released }, data)
     }
     // Older clients stored an unresolved creation in the unique project slot.
     for (const [cwd, data] of Object.entries(stash.fresh)) {
       if (!data.receipt || !['creating','create_unknown'].includes(data.receipt.state)) continue
       delete stash.fresh[cwd]
-      sessions.tabs.push(makeTab({cwd, creationId:data.receipt.operationId, draft:data.draft, receipt:data.receipt, staged:data.staged ?? {}}))
+      addTab({ cwd, creationId: data.receipt.operationId }, data)
     }
-    if (daemon.info?.features?.includes('logicalSessionsV1')) for (const ref of saved?.logicalTabs ?? []) {
+    if (logicalSessions()) for (const ref of saved?.logicalTabs ?? []) {
       const data = takeSaved(stash.drafts, identity(ref))
-      if (sessions.tabs.some(t => t.logicalId === ref.logicalId)) continue
-      const tab = makeTab({ ...ref, draft: data?.draft || '', staged: data?.staged ?? {}, receipt: data?.receipt, phase: 'parked' })
-      sessions.tabs.push(tab)
+      if (tabByLogicalId(ref.logicalId)) continue
+      const tab = addTab({ ...ref, phase: 'parked' }, data)
       follow(tab)
       if (ref.logicalId === saved?.viewed) sessions.activeId = tab.id
     }
@@ -1450,16 +1369,11 @@ function restore(): void {
 
 // ---- wiring ----
 
-let installed = false
-
 /** installSessionStore wires events and reconnect handling (idempotent). */
-export function installSessionStore(): void {
-  if (installed) return
-  installed = true
-
+export const installSessionStore = once(() => {
   watch([initialLive, () => connection.generation, () => connection.state, () => daemon.historyVersion,
     () => activeTabs.value.map(tab => tab.logicalId).join('\0')], (_, __, cleanup) => {
-    if (!initialLive.value || !isOpen() || !daemon.info?.features?.includes('logicalSessionsV1')) return
+    if (!initialLive.value || !isOpen() || !logicalSessions()) return
     let current = true
     const timer = setTimeout(() => void refreshTabTitles(() => current), 150)
     cleanup(() => { current = false; clearTimeout(timer) })
@@ -1470,8 +1384,7 @@ export function installSessionStore(): void {
     for (const s of list ?? []) if (!s.hidden) openSession(s, true)
   })
   onEvent(Events.SessionOperationChanged, op => {
-    const tab = (op.targetLogicalId && sessions.tabs.find(x => x.logicalId === op.targetLogicalId))
-      || sessions.tabs.find(x => x.logicalId === op.logicalId)
+    const tab = (op.targetLogicalId && tabByLogicalId(op.targetLogicalId)) || tabByLogicalId(op.logicalId)
       || sessions.tabs.find(x => x.operations?.has(op.operationId))
     if (!tab) return
     mergeOperation(tab, op)
@@ -1584,7 +1497,7 @@ export function installSessionStore(): void {
       persist()
     })
   }
-}
+})
 
 /** For tests: the patches buffered while a view subscribes. */
 export function _bufferedPatches(id: string): Patch[] {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"path/filepath"
@@ -24,16 +25,7 @@ func historyKey(id, file string) string {
 	}
 	return ""
 }
-func (m *Model) byLogical(id string) *tab {
-	if id != "" {
-		for _, t := range m.tabs {
-			if t.logicalID == id {
-				return t
-			}
-		}
-	}
-	return nil
-}
+
 func (m *Model) beginNegotiation() bool {
 	m.negotiating = slices.Contains(m.info.Features, proto.FeatureLogicalSessions)
 	return m.negotiating
@@ -56,11 +48,7 @@ func (m *Model) negotiated(f proto.ClientFeatures) tea.Cmd {
 	if m.reattach {
 		m.reattach = false
 		for _, t := range m.tabs {
-			if t.session != "" {
-				cmds = append(cmds, m.subscribe(t))
-			} else {
-				cmds = append(cmds, m.reopen(t))
-			}
+			cmds = append(cmds, m.attachTab(t))
 			if m.routes {
 				cmds = append(cmds, m.queryOperations(t, false))
 			}
@@ -327,15 +315,13 @@ func (m *Model) routeOptions(t *tab) ([]footerOption, int, bool) {
 func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	r, ok := routeByID(m.routeRows(t), id)
 	if !ok || !r.Available {
-		m.warn(m.tr("Route unavailable", "路由不可用"))
-		return nil
+		return m.warn(m.tr("Route unavailable", "路由不可用"))
 	}
 	explicit := level != ""
 	if !explicit {
 		level = m.preferredThinking(r)
 	} else if !slices.Contains(r.Thinking, level) {
-		m.warn(m.tr("Unsupported thinking level", "不支持该思考档位"))
-		return nil
+		return m.warn(m.tr("Unsupported thinking level", "不支持该思考档位"))
 	}
 	if t.session == "" {
 		if !t.draftOnly() {
@@ -552,10 +538,7 @@ func (t *tab) runningOperation() string {
 	}
 	var running string
 	for id, s := range states {
-		owner := s.TargetLogicalID
-		if owner == "" {
-			owner = s.LogicalID
-		}
+		owner := cmp.Or(s.TargetLogicalID, s.LogicalID)
 		if owner != "" && owner != t.logicalID {
 			continue
 		}
@@ -619,31 +602,25 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+var unsentReasons = map[string]text{
+	"unsupported_images":                   {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
+	"handoff_credential_material":          {"Required history may contain sensitive data. Switch back to continue or start a new session on the target backend.", "必要历史可能含敏感信息。可切回原后端继续，或在目标后端新建会话。"},
+	"handoff_budget":                       {"Required history exceeds the handoff limit. Choose a larger context or start a new session.", "必要历史超出交接容量，请选择上下文更大的模型或新建会话。"},
+	"handoff_model_window_unconfirmed":     {"Check the target model's context size.", "无法确认目标模型的上下文大小，请检查模型配置。"},
+	"handoff_model_unconfirmed":            {"Check the target model in /model.", "无法确认目标模型可用，请在 /model 中检查。"},
+	"handoff_model_text_input_unconfirmed": {"Check the target model in /model.", "无法确认目标模型可用，请在 /model 中检查。"},
+	"handoff_image_readback_unsupported":   {"Cannot verify images during handoff. Send text first.", "交接时无法核验图片附件，请先发送纯文字。"},
+	"handoff_unextractable_text":           {"Required history has no usable text. Switch back or start a new session with the necessary context.", "必要历史中有无法提取的文字。可切回原后端，或新建会话补充上下文。"},
+	"source_tail_unverified":               {"The source history may have changed. Check its latest messages before sending again.", "原会话末尾可能有变化，请核对最新消息后再发送。"},
+	"target_unverified":                    {"Cannot confirm the target session is ready. Switch back or start a new session on the target backend.", "无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。"},
+	"handoff_unverified":                   {"Cannot verify the handoff. Reopen the source session and check its history.", "交接准备未通过核验，请重新打开原会话并检查历史。"},
+}
+
 func (m *Model) unsentReason(reason string) string {
-	switch reason {
-	case "unsupported_images":
-		return m.tr("Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。")
-	case "handoff_credential_material":
-		return m.tr("Required history may contain sensitive data. Switch back to continue or start a new session on the target backend.", "必要历史可能含敏感信息。可切回原后端继续，或在目标后端新建会话。")
-	case "handoff_budget":
-		return m.tr("Required history exceeds the handoff limit. Choose a larger context or start a new session.", "必要历史超出交接容量，请选择上下文更大的模型或新建会话。")
-	case "handoff_model_window_unconfirmed":
-		return m.tr("Check the target model's context size.", "无法确认目标模型的上下文大小，请检查模型配置。")
-	case "handoff_model_unconfirmed", "handoff_model_text_input_unconfirmed":
-		return m.tr("Check the target model in /model.", "无法确认目标模型可用，请在 /model 中检查。")
-	case "handoff_image_readback_unsupported":
-		return m.tr("Cannot verify images during handoff. Send text first.", "交接时无法核验图片附件，请先发送纯文字。")
-	case "handoff_unextractable_text":
-		return m.tr("Required history has no usable text. Switch back or start a new session with the necessary context.", "必要历史中有无法提取的文字。可切回原后端，或新建会话补充上下文。")
-	case "source_tail_unverified":
-		return m.tr("The source history may have changed. Check its latest messages before sending again.", "原会话末尾可能有变化，请核对最新消息后再发送。")
-	case "target_unverified":
-		return m.tr("Cannot confirm the target session is ready. Switch back or start a new session on the target backend.", "无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。")
-	case "handoff_unverified":
-		return m.tr("Cannot verify the handoff. Reopen the source session and check its history.", "交接准备未通过核验，请重新打开原会话并检查历史。")
-	default:
-		return line(reason)
+	if message, ok := unsentReasons[reason]; ok {
+		return m.say(message)
 	}
+	return line(reason)
 }
 
 // An input queued on the old handle can be cancelled while the target
@@ -827,8 +804,7 @@ func (m *Model) routeCommand(t *tab, name, arg string) tea.Cmd {
 		}
 		s = t.pendingStatus(s)
 		if !ok || (s.State != "create_unknown" && !operationUnknown(s)) {
-			m.warn(m.tr("Select an unresolved operation", "请选择结果不确定的操作"))
-			return nil
+			return m.warn(m.tr("Select an unresolved operation", "请选择结果不确定的操作"))
 		}
 		m.confirm(t.session, m.tr("Acknowledge uncertainty", "确认知悉不确定结果"), m.tr("No resend. Writing resumes after the native history tail is verified.", "不会重发；写入在原生历史尾部通过核验后恢复。"), func(m *Model) tea.Cmd {
 			return m.call(request{method: proto.MethodOperationsAcknowledge, tab: t.id, op: arg}, proto.OperationRef{OperationID: arg})
@@ -845,8 +821,7 @@ func (m *Model) routeCommand(t *tab, name, arg string) tea.Cmd {
 		}
 		return m.call(request{method: proto.MethodSessionCancelPending, session: t.session, op: o.OperationID}, proto.OperationRef{Session: t.session, OperationID: o.OperationID})
 	}
-	m.warn(m.tr("No matching unsent operation", "没有匹配的未发送操作"))
-	return nil
+	return m.warn(m.tr("No matching unsent operation", "没有匹配的未发送操作"))
 }
 
 const (

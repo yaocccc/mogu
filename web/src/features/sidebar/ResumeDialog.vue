@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { sessionRows, availability } from './list'
 import { call, connection } from '@/stores/connection'
-import { Methods } from '@/protocol/types'
+import { Methods, type SessionSummary } from '@/protocol/types'
 import { computed, watch, ref } from 'vue'
-import type { SessionSummary } from '@/protocol/types'
 import { routeLabel } from '@/stores/routes'
 import { errorMessage } from '@/protocol/errors'
-import { daemon, initialLive } from '@/stores/daemon'
+import { daemon, initialLive, logicalSessions } from '@/stores/daemon'
 import { openSession } from '@/stores/sessions'
-import { ui } from '@/stores/ui'
-import { narrow } from '@/lib/media'
+import { closeDrawer } from '@/stores/ui'
 import { relativeTime } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { ListBox, Modal, Spinner } from '@/ui'
@@ -63,7 +61,7 @@ async function choose(row: HistoryRow) {
     if (gen !== connection.generation) return
   }
   openSession({ ...row.summary, session: row.session || undefined })
-  if (narrow.value) ui.drawerOpen = false
+  closeDrawer()
   emit('close')
 }
 
@@ -75,7 +73,7 @@ function onKey(e: KeyboardEvent) {
 
 <template>
   <Modal :title="t('Resume a session', '恢复会话')" width="34rem" @close="emit('close')">
-    <label v-if="daemon.info?.features?.includes('logicalSessionsV1')" class="mb-2 flex gap-2 text-meta text-muted"><input v-model="hidden" type="checkbox" />{{ t('Hidden sessions · choose to restore', '隐藏的会话 · 选择以恢复') }}</label>
+    <label v-if="logicalSessions()" class="mb-2 flex gap-2 text-meta text-muted"><input v-model="hidden" type="checkbox" />{{ t('Hidden sessions · choose to restore', '隐藏的会话 · 选择以恢复') }}</label>
     <input
       v-model="filter"
       autofocus

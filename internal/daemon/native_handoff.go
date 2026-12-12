@@ -100,9 +100,7 @@ func (h *handle) startTransfer(j *routeInput) {
 	}
 	cwd, stamp, activity := h.state.Cwd, h.settled, h.routes.activity
 	frozen := *j
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, startTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		text, err := h.s.handoffText(ctx, cwd, &frozen, w, c)
 		h.post(func() {
 			if h.routes.sending != j {
@@ -242,12 +240,22 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 // before a target existed. Deliver only operation metadata to that device.
 // Approval content still requires an explicit destination subscription.
 func (h *handle) notifyReconnected(sender *peer, status proto.OperationStatus) {
-	if sender.ctx.Err() == nil {
-		return
+	if sender.ctx.Err() != nil {
+		h.emitOperation(status, sender)
 	}
+}
+
+// Encode once for all eligible subscribers. Recovery updates are private
+// to the submitting device, even when another device shares the session.
+func (h *handle) emitOperation(status proto.OperationStatus, sender *peer) {
+	var msg outgoing
 	for p := range h.subs {
-		if p.routes.Load() && p.device == sender.device {
-			p.send(event(proto.EventSessionOperationChanged, status))
+		if !p.routes.Load() || sender != nil && p.device != sender.device {
+			continue
 		}
+		if msg.data == nil {
+			msg = event(proto.EventSessionOperationChanged, status)
+		}
+		p.send(msg)
 	}
 }

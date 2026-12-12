@@ -84,9 +84,7 @@ func reviewTwoPi(t *testing.T) (daemon.Config, [2]string) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(second), 0700))
 	raw, err := os.ReadFile(first)
 	require.NoError(t, err)
-	if err = os.WriteFile(second, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(second, raw, 0600))
 	return cfg, [2]string{first, second}
 }
 func reviewSecondRow(t *testing.T, w *wire) proto.SessionSummary {
@@ -119,9 +117,7 @@ func TestReviewSecondPiMutation(t *testing.T) {
 	if e := w.wait(w.send("sessions.rename", p), nil); e == nil {
 		t.Fatal("lease bypass")
 	}
-	if err = lease.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, lease.Close())
 	w.call("sessions.rename", p, nil)
 	after, err := os.ReadFile(files[1])
 	require.Thatf(t, err == nil && bytes.Contains(after, []byte(`"name":"second root"`)), "missing native rename: %v", err)

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -38,10 +37,7 @@ func normalizeDaemonURL(raw string) (string, error) {
 		return "", errDaemonURL
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "ws" && scheme != "wss" {
-		return "", errDaemonURL
-	}
-	if u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+	if scheme != "ws" && scheme != "wss" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
 		return "", errDaemonURL
 	}
 	if p := u.Port(); p != "" {
@@ -73,15 +69,14 @@ func DaemonBookmarks() ([]string, error) {
 	if json.Unmarshal(prefs.DaemonBookmarks, &list) != nil {
 		return nil, errors.New("tui.json: daemonBookmarks must be a list of ws:// or wss:// addresses")
 	}
-	out := make([]string, 0, len(list))
 	for i, raw := range list {
 		u, err := normalizeDaemonURL(raw)
 		if err != nil {
 			return nil, fmt.Errorf("tui.json: daemonBookmarks[%d]: %w", i, err)
 		}
-		out = append(out, u)
+		list[i] = u
 	}
-	return out, nil
+	return list, nil
 }
 
 // AddDaemonBookmark saves raw after normalizing it. An address already saved
@@ -135,11 +130,5 @@ func RemoveDaemonBookmark(raw string) error {
 	if shared {
 		return savePrefs(updates)
 	}
-	before, err := readDaemonTokens()
-	if err != nil {
-		return err
-	}
-	after := maps.Clone(before)
-	delete(after, key)
-	return commitWithTokens(before, after, updates)
+	return commitWithToken(key, "", updates)
 }

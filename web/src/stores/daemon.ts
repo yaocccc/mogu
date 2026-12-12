@@ -1,4 +1,5 @@
 import { reactive, shallowRef } from 'vue'
+import { once } from '@/lib/once'
 import { Events, Methods } from '@/protocol/types'
 import type { DaemonInfo, FastState, PlanQuota, Project, ProjectsResult, SessionInfo, UsagePlans } from '@/protocol/types'
 import { isUnknownMethod } from '@/protocol/errors'
@@ -39,6 +40,8 @@ export function liveByFile(file: string): SessionInfo | undefined {
   return file ? daemon.live.find((s) => s.file === file) : undefined
 }
 
+export const logicalSessions = () => daemon.info?.features?.includes('logicalSessionsV1') === true
+
 // Keep the first snapshot distinct from later replacements, even an empty one.
 export const initialLive = shallowRef<SessionInfo[] | null>(null)
 function applyLive(list: SessionInfo[]) {
@@ -56,15 +59,21 @@ export async function refreshLive(): Promise<void> {
   }
 }
 
-export async function refreshProjects(): Promise<void> {
+/** Only unknown_method turns off an optional capability. Other failures
+ * leave the last values in place until a replacement event or reconnect. */
+async function refresh<T>(
+  support: 'projectsSupported' | 'usageSupported' | 'fastSupported',
+  request: Promise<T>, apply: (value: T) => void, clear?: () => void,
+) {
   try {
-    const v = await call(Methods.ProjectsList)
-    daemon.projects = v.projects ?? []
-    daemon.projectsSupported = true
+    apply(await request)
+    daemon[support] = true
   } catch (e) {
-    if (isUnknownMethod(e)) daemon.projectsSupported = false
+    if (!isUnknownMethod(e)) return
+    clear?.()
+    daemon[support] = false
   } finally {
-    daemon.projectsLoaded = true
+    if (support === 'projectsSupported') daemon.projectsLoaded = true
   }
 }
 
@@ -73,45 +82,20 @@ export function applyProjects(v: ProjectsResult): void {
   daemon.projects = v.projects ?? []
 }
 
-async function refreshUsage() {
-  try {
-    const v = await call(Methods.UsagePlans)
-    daemon.usage = v.plans ?? []
-    daemon.usageSupported = true
-  } catch (e) {
-    if (isUnknownMethod(e)) {
-      daemon.usage = []
-      daemon.usageSupported = false
-    }
-  }
-}
-
-async function refreshFast() {
-  try {
-    daemon.fast = await call(Methods.FastGet)
-    daemon.fastSupported = true
-  } catch (e) {
-    if (isUnknownMethod(e)) {
-      daemon.fast = null
-      daemon.fastSupported = false
-    }
-  }
-}
-
-let installed = false
+export const refreshProjects = () => refresh('projectsSupported', call(Methods.ProjectsList), applyProjects)
+const applyUsage = (v: UsagePlans) => { daemon.usage = v.plans ?? [] }
+const applyFast = (v: FastState | null) => { daemon.fast = v }
 
 /** installDaemonStore wires events and ready hooks (idempotent). */
-export function installDaemonStore(): void {
-  if (installed) return
-  installed = true
+export const installDaemonStore = once(() => {
   onReady((info) => {
     if (info.features?.includes('logicalSessionsV1')) initialLive.value = null // discard pre-negotiation legacy handles
     daemon.info = info
     daemon.skew = info.now ? info.now - Date.now() : 0
     void refreshLive()
     void refreshProjects()
-    void refreshUsage()
-    void refreshFast()
+    void refresh('usageSupported', call(Methods.UsagePlans), applyUsage, () => applyUsage({ plans: [] }))
+    void refresh('fastSupported', call(Methods.FastGet), applyFast, () => applyFast(null))
     daemon.historyVersion++
   })
   onReset(() => {
@@ -126,17 +110,9 @@ export function installDaemonStore(): void {
     daemon.fast = null
     daemon.historyVersion++
   })
-  onEvent(Events.SessionsLive, (v) => {
-    applyLive(v?.sessions ?? [])
-  })
+  onEvent(Events.SessionsLive, (v) => applyLive(v?.sessions ?? []))
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))
-  onEvent(Events.UsageChanged, (v: UsagePlans) => {
-    daemon.usage = v?.plans ?? []
-  })
-  onEvent(Events.FastChanged, (v) => {
-    daemon.fast = v
-  })
-  onEvent(Events.SessionsChanged, () => {
-    daemon.historyVersion++
-  })
-}
+  onEvent(Events.UsageChanged, (v) => applyUsage(v ?? { plans: [] }))
+  onEvent(Events.FastChanged, applyFast)
+  onEvent(Events.SessionsChanged, () => { daemon.historyVersion++ })
+})

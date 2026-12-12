@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import type { Dialog, DialogResponse } from '@/protocol/types'
+import { computed, nextTick, reactive, ref } from 'vue'
+import { useDialog, type DialogProps, type Reply } from './answers'
 import { t } from '@/lib/i18n'
+import { listStep } from '@/ui/keys'
 import { Button, Icon } from '@/ui'
-import Countdown from './Countdown.vue'
 import DialogCard from './DialogCard.vue'
 import { dialogDraft } from './drafts'
 
@@ -15,15 +15,15 @@ import { dialogDraft } from './drafts'
  * switching tabs (drafts.ts). Esc inside the card and the close button
  * cancel. Titles, messages and options are shown as plain text.
  */
-const props = defineProps<{ dialog: Dialog; now: number; draftKey: string; disabled?: boolean; focus?: boolean }>()
-const emit = defineEmits<{ answer: [reply: Omit<DialogResponse, 'session' | 'dialog'>] }>()
+const props = defineProps<DialogProps>()
+const emit = defineEmits<{ answer: [reply: Reply] }>()
+const { card, reply, cancel } = useDialog(props, emit, takeFocus)
+defineExpose({ takeFocus })
 
 const method = computed(() => (['select', 'confirm', 'editor'].includes(props.dialog.method) ? props.dialog.method : 'input'))
 const title = computed(() => props.dialog.title || t('Extension request', '扩展请求'))
 const draft = dialogDraft(props.draftKey, 'dialog', () => reactive({ value: props.dialog.prefill ?? '', filter: '', choice: 0 }))
 const list = ref<HTMLElement | null>(null)
-const card = ref<{ root: HTMLElement | null } | null>(null)
-let done = false
 
 const options = computed(() => props.dialog.options ?? [])
 /** Long lists get a filter field, as in pi-goui ("Type to filter…"). */
@@ -34,40 +34,25 @@ const shown = computed(() => {
   return q ? all.filter((o) => o.label.toLowerCase().includes(q)) : all
 })
 
-function reply(r: Omit<DialogResponse, 'session' | 'dialog'>) {
-  if (done || props.disabled) return
-  done = true
-  emit('answer', r)
-}
-const cancel = () => reply({ cancelled: true })
 const submit = () => reply({ value: draft.value })
 function choose(i: number) {
   const o = shown.value[i]
   if (o) reply({ value: o.label })
 }
 
-function el(selector: string): HTMLElement | null {
-  return card.value?.root?.querySelector<HTMLElement>(selector) ?? null
-}
 function focusChoice() {
   void nextTick(() => list.value?.querySelector<HTMLElement>(`[data-index="${draft.choice}"]`)?.focus({ preventScroll: true }))
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.isComposing || props.disabled) return
-  if (e.key === 'Escape') {
-    e.preventDefault()
-    e.stopPropagation()
-    cancel()
-    return
-  }
   const m = method.value
   if (m === 'select') {
     const n = shown.value.length
     if (!n) return
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const step = listStep(e)
+    if (step) {
       e.preventDefault()
-      draft.choice = (draft.choice + (e.key === 'ArrowDown' ? 1 : -1) + n) % n
+      draft.choice = (draft.choice + step + n) % n
       if (!filtering.value) focusChoice()
     } else if (e.key === 'Enter' && filtering.value && (e.target as HTMLElement)?.tagName === 'INPUT') {
       e.preventDefault()
@@ -76,10 +61,7 @@ function onKey(e: KeyboardEvent) {
   } else if (m === 'confirm' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.key === 'y' || e.key === 'Y') reply({ confirmed: true })
     else if (e.key === 'n' || e.key === 'N') reply({ confirmed: false })
-  } else if (m === 'editor' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-    e.preventDefault()
-    submit()
-  } else if (m === 'input' && e.key === 'Enter' && (e.target as HTMLElement)?.tagName === 'INPUT') {
+  } else if (e.key === 'Enter' && (m === 'editor' ? e.ctrlKey || e.metaKey : m === 'input' && (e.target as HTMLElement)?.tagName === 'INPUT')) {
     e.preventDefault()
     submit()
   }
@@ -90,26 +72,16 @@ function takeFocus() {
   const m = method.value
   if (m === 'select' && !filtering.value) return focusChoice()
   // Like the TUI, a confirm starts on "No".
-  const target = m === 'confirm' ? el('[data-testid="dialog-no"]') : el('[data-autofocus]')
-  target?.focus({ preventScroll: true })
+  const selector = m === 'confirm' ? '[data-testid="dialog-no"]' : '[data-autofocus]'
+  card.value?.root?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
 }
-defineExpose({ takeFocus })
-onMounted(() => {
-  if (props.focus) takeFocus()
-})
 </script>
 
 <template>
-  <DialogCard ref="card" :label="title" :disabled="disabled" data-testid="extension-dialog" :data-method="method" @keydown="onKey">
-    <template #header>
-      <Icon name="question" :size="15" class="shrink-0 text-accent" />
-      <h2 class="min-w-0 flex-1 truncate text-control font-semibold" :title="title">{{ title }}</h2>
-      <Countdown :dialog="dialog" :now="now" />
-      <button data-close type="button" class="rounded-control p-1 text-muted hover:bg-hover hover:text-fg" :title="t('Cancel', '取消')" @click="cancel">
-        <Icon name="x" />
-      </button>
-    </template>
-
+  <DialogCard
+    ref="card" :dialog="dialog" :now="now" tooltip :label="title" :disabled="disabled"
+    data-testid="extension-dialog" :data-method="method" @control="onKey" @cancel="cancel" @escape="cancel"
+  >
     <p v-if="dialog.message" class="mb-3 whitespace-pre-wrap break-words text-control text-muted">{{ dialog.message }}</p>
 
     <template v-if="method === 'select'">

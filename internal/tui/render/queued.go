@@ -33,15 +33,11 @@ func queuedBubble(messages []string, entries []QueueEntry, hint string, width, m
 	width = max(1, width)
 	outside := width
 	width = messageArea(width, theme) // Same margins as sent user messages.
-	bubbleWidth := width
-	if width >= 20 {
-		bubbleWidth = width * 4 / 5
-	}
+	bubbleWidth := userBubbleWidth(width)
 	contentWidth := userBodyWidth(bubbleWidth, theme)
-	budget := max(1, maxRows-3) // title, editing hint and closing row
-	if theme.MessageStyle == config.MessageStyle2 && width >= 8 {
-		budget = max(1, maxRows-2) // style2 bubbles have no closing row
-	}
+	// Reserve the title and hint; only a framed style2 omits the closing row.
+	overhead := Variant(theme.MessageStyle == config.MessageStyle2 && width >= 8, 2, 3)
+	budget := max(1, maxRows-overhead)
 	if hint == "" {
 		budget++
 	}
@@ -74,7 +70,7 @@ func queueLine(s string) string {
 		}
 		s = s[:n] + "…"
 	}
-	return strings.Join(strings.Fields(Clean(s)), " ")
+	return oneLine(s)
 }
 
 func queueEntryRows(entries []QueueEntry, width, budget int, theme config.Theme) []string {

@@ -78,10 +78,7 @@ func (m *Model) showDashboard(t *tab) bool {
 	if t == nil || t.echo != nil || t.sending || t.creating || t.meta().Busy || len(t.meta().Dialogs) > 0 || t.hasQueuedNext() || len(t.snapshot.Items) > 0 {
 		return false
 	}
-	if t.draftOnly() {
-		return true
-	}
-	return t.session != "" && t.ready && t.meta().Phase != proto.PhaseFailed
+	return t.draftOnly() || t.session != "" && t.ready && t.meta().Phase != proto.PhaseFailed
 }
 
 // dashboardVisible reports whether the focused tab's dashboard is on screen.

@@ -49,9 +49,7 @@ func TestCloseReclaimsDescendants(t *testing.T) {
 		t.Fatal("no descendant event")
 	}
 	require.That(t, pid > 0, "invalid descendant PID")
-	if err = c.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, c.Close())
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))

@@ -1,19 +1,18 @@
 package session
 
 import (
+	"cmp"
 	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 func utf16Length(s string) int {
 	n := 0
 	for _, r := range s {
-		n++
-		if r > 0xffff {
-			n++
-		}
+		n += utf16.RuneLen(r)
 	}
 	return n
 }
@@ -26,10 +25,8 @@ func jsStringLength(s string) int {
 		default:
 			if r < 0x20 {
 				n += 6
-			} else if r > 0xffff {
-				n += 2
 			} else {
-				n++
+				n += utf16.RuneLen(r)
 			}
 		}
 	}
@@ -45,10 +42,7 @@ func jsJSONLength(v any) int {
 	case string:
 		return jsStringLength(v)
 	case bool:
-		if v {
-			return 4
-		}
-		return 5
+		return len(strconv.FormatBool(v))
 	case float64:
 		if v == 0 {
 			return 1
@@ -63,22 +57,14 @@ func jsJSONLength(v any) int {
 		s = strings.ReplaceAll(s, "e+0", "e+")
 		return len(s)
 	case []any:
-		n := 2
-		for i, x := range v {
-			if i > 0 {
-				n++
-			}
+		n := 2 + max(0, len(v)-1) // delimiters and commas
+		for _, x := range v {
 			n += jsJSONLength(x)
 		}
 		return n
 	case map[string]any:
-		n := 2
-		i := 0
+		n := 2 + max(0, len(v)-1)
 		for k, x := range v {
-			if i > 0 {
-				n++
-			}
-			i++
 			n += jsStringLength(k) + 1 + jsJSONLength(x)
 		}
 		return n
@@ -129,9 +115,7 @@ func estimateItem(t *Item) {
 // Missing fields in a streaming snapshot do not erase known fields. Explicit
 // empty content and details:null are authoritative replacements.
 func mergeTool(t, old Item) Item {
-	if t.ToolName == "" {
-		t.ToolName = old.ToolName
-	}
+	t.ToolName = cmp.Or(t.ToolName, old.ToolName)
 	if len(t.Arguments) == 0 {
 		t.Arguments = old.Arguments
 		t.argumentChars = old.argumentChars
@@ -140,9 +124,7 @@ func mergeTool(t, old Item) Item {
 	if len(t.Details) == 0 {
 		t.Details = old.Details
 	}
-	if !t.HasResult && old.HasResult {
-		t.HasResult = true
-	}
+	t.HasResult = t.HasResult || old.HasResult
 	if !t.contentKnown && old.contentKnown {
 		t.contentKnown = true
 		t.Text = old.Text

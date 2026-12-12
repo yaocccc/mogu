@@ -1,17 +1,21 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -27,6 +31,59 @@ type piCreation struct {
 	lastSize               int64
 }
 
+// Both new-session paths start the reserved writer and apply the draft
+// settings in order. A failed start retires the handle. Keep cleanup errors
+// separate so the legacy client still receives the original RPC failure.
+func (h *handle) startDraft(cmds []pirpc.Command, done func(error, error), lost func()) {
+	finish := func(err error) {
+		var cleanup error
+		if err != nil {
+			if h.client != nil {
+				cleanup = h.stop()
+			}
+			h.retire("failed")
+		}
+		h.s.changed()
+		done(err, cleanup)
+	}
+	h.ensureLive(func(err error) {
+		if err != nil {
+			finish(err)
+			return
+		}
+		h.applySettings(cmds, finish, lost)
+	})
+}
+
+// Only session.new needs this compatibility path. File opens also go
+// through openLogical, which verifies the alias and reuses the live actor.
+func (s *Server) createLegacyPi(p *peer, id uint64, v proto.SessionNewParams) {
+	s.disk.Lock()
+	defer s.disk.Unlock()
+	cmds, err := draftSettings(v)
+	if err == nil {
+		v.Cwd, err = directory(cmp.Or(v.Cwd, s.cfg.Cwd))
+	}
+	var h *handle
+	if err == nil {
+		h, err = s.reservePiDraft(p, v, "")
+	}
+	if err != nil {
+		p.reply(id, nil, err)
+		return
+	}
+	if !h.post(func() {
+		h.startDraft(cmds, func(err, _ error) {
+			p.reply(id, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, err)
+		}, func() {
+			p.reply(id, nil, problem(proto.CodeUnknown, "session closed while applying its settings"))
+		})
+	}) {
+		h.creationNotDispatched()
+		p.reply(id, nil, problem(proto.CodeShuttingDown, "daemon stopping"))
+	}
+}
+
 // Routed creation must complete the actual Pi start/settings result before
 // releasing the per-creationId slot. The legacy actor (and its native lease)
 // remains the writer. Do not hold the filesystem mutex across native RPC.
@@ -35,7 +92,9 @@ func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string)
 	if err != nil {
 		return proto.SessionOpened{}, err
 	}
-	h, err := s.reserveRoutedPi(p, v, first)
+	s.disk.Lock()
+	h, err := s.reservePiDraft(p, v, first)
+	s.disk.Unlock()
 	if err != nil {
 		return proto.SessionOpened{}, err
 	}
@@ -46,23 +105,9 @@ func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string)
 	}
 	done := make(chan result, 1)
 	if !h.post(func() {
-		finish := func(err error) {
-			if err != nil {
-				if h.client != nil {
-					err = errors.Join(err, h.stop())
-				}
-				h.retire("failed")
-			}
-			s.changed()
-			done <- result{h.snapshot.Meta.SessionInfo, err}
-		}
-		h.ensureLive(func(err error) {
-			if err != nil {
-				finish(err)
-				return
-			}
-			h.applySettings(cmds, finish, func() { done <- result{err: logicalUnavailable("creation_unknown")} })
-		})
+		h.startDraft(cmds, func(err, cleanup error) {
+			done <- result{h.snapshot.Meta.SessionInfo, errors.Join(err, cleanup)}
+		}, func() { done <- result{err: logicalUnavailable("creation_unknown")} })
 	}) {
 		h.creationNotDispatched()
 		return proto.SessionOpened{}, logicalUnavailable("writer_closed")
@@ -75,16 +120,23 @@ func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string)
 	}
 }
 
-func (s *Server) reserveRoutedPi(p *peer, v proto.SessionNewParams, first string) (*handle, error) {
-	s.disk.Lock()
-	defer s.disk.Unlock()
+// Caller holds disk. Both creation modes reserve a unique path and a
+// catalog intent before the actor can write to Pi.
+func (s *Server) reservePiDraft(p *peer, v proto.SessionNewParams, first string) (*handle, error) {
 	file, err := rpc.NewSessionPath(s.cfg.AgentDir, v.Cwd)
+	if err == nil {
+		file, err = s.sessionPath(file, true)
+	}
 	if err != nil {
 		return nil, err
 	}
-	file, err = s.sessionPath(file, true)
-	if err != nil {
-		return nil, err
+	if v.RouteID == "" {
+		s.mu.Lock()
+		used := s.files[file] != nil
+		s.mu.Unlock()
+		if used {
+			return nil, logicalUnavailable("path_in_use")
+		}
 	}
 	h := newHandle(s, file, v.Cwd)
 	h.routes.first = first
@@ -92,17 +144,13 @@ func (s *Server) reserveRoutedPi(p *peer, v proto.SessionNewParams, first string
 	if err := h.reserveCreation(p, v); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	if s.ctx.Err() != nil || s.files[file] != nil {
-		s.mu.Unlock()
+	if err := s.startHandle(h, h.routes.selected != ""); err != nil {
 		h.creationNotDispatched()
+		if v.RouteID == "" {
+			return nil, problem(proto.CodeShuttingDown, "daemon stopping")
+		}
 		return nil, logicalUnavailable("writer_unavailable")
 	}
-	s.wg.Add(1)
-	s.handles[h.id], s.files[file] = h, h
-	s.legacyBlocked[h.id] = h.routes.selected != ""
-	s.mu.Unlock()
-	go h.loop()
 	return h, nil
 }
 
@@ -200,15 +248,9 @@ func (h *handle) confirmCreation() error {
 	// Pi also appends model/thinking settings to an otherwise empty draft.
 	// Keep its operation private until the native projection has a turn;
 	// otherwise closing it would leave a published, already-deleted shell.
-	if ready {
-		ready = false
-		for _, item := range h.state.Items {
-			if item.Role == "user" || item.Role == "assistant" {
-				ready = true
-				break
-			}
-		}
-	}
+	ready = ready && slices.ContainsFunc(h.state.Items, func(item session.Item) bool {
+		return item.Role == "user" || item.Role == "assistant"
+	})
 	if !ready {
 		c.lastSize = st.Size()
 		c.nextProbe = time.Now().Add(time.Second)

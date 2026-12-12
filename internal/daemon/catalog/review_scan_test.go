@@ -25,9 +25,7 @@ func TestScanDefersHiddenHistoryProbeUntilRestore(t *testing.T) {
 		require.NoError(t, s.Hide(ctx, row.ID, hidden))
 		token, err := s.BeginScan(ctx, "cx", "ns")
 		require.NoError(t, err)
-		if err = s.FinishScan(ctx, token, true); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.FinishScan(ctx, token, true))
 		probes := 0
 		err = s.checkAbsent(ctx, token, reviewProbe(func(context.Context, driver.NativeKey) error {
 			probes++
@@ -55,9 +53,7 @@ func TestReviewReplacementRequiresCurrentProof(t *testing.T) {
 		if _, _, err = s.ObserveScan(ctx, tok, next); err != nil {
 			t.Fatal(err)
 		}
-		if err = s.FinishScan(ctx, tok, true); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.FinishScan(ctx, tok, true))
 		hit := false
 		err = s.checkAbsent(ctx, tok, reviewProbe(func(_ context.Context, k driver.NativeKey) error {
 			if k == old.Key {

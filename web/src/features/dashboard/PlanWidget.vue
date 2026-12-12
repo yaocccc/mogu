@@ -16,7 +16,7 @@ const plans = computed(() =>
 </script>
 
 <template>
-  <WidgetCard icon="gauge" :title="t('Plan usage', '套餐用量')" :scope="t('weekly · remaining', '每周 · 剩余')" testid="widget-plan-usage">
+  <WidgetCard id="plan-usage" :scope="t('weekly · remaining', '每周 · 剩余')">
     <p v-if="!plans.length" class="text-muted">{{ t('No plan usage available', '暂无套餐用量数据') }}</p>
     <ul v-else class="space-y-2.5">
       <li v-for="(p, i) in plans" :key="i + p.label" class="min-w-0">

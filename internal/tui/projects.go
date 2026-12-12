@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,7 +11,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/input"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
 // Named projects, ported from pi-goui internal/core/ui/{project_picker.go,
@@ -39,9 +37,10 @@ var projectActions = [...]text{{"Pin", "置顶"}, {"Rename", "重命名"}, {"Del
 const projectAddLabel = "+ Add"
 const projectCloseLabel = "Close"
 
-type projectPicker struct {
-	selected   int // len(projects) is the "+ Add Project…" row
-	more       int // project whose ⋯ menu is open, -1 for none
+// Project and daemon menus have a final Add row and nested card actions.
+type cardSelection struct {
+	selected   int
+	more       int // card whose ⋯ menu is open, -1 for none
 	moreAction int
 }
 
@@ -61,6 +60,8 @@ type projBox struct {
 	x, y, width, height int
 	inner, count, start int
 	framed              bool
+	headerRows          int // title rows above the cards
+	morePadding         int // extra hit cells on each side of ⋯
 	message             []string
 }
 
@@ -75,9 +76,25 @@ func (m *Model) projectIndex() int {
 	if m.selected.Cwd == "" {
 		return -1
 	}
-	return slices.IndexFunc(m.projects, func(p proto.Project) bool {
-		return p.Name == m.selected.Name && filepath.Clean(p.Cwd) == filepath.Clean(m.selected.Cwd)
-	})
+	return m.findProject(m.selected, false)
+}
+
+// Prefer the exact project. A renamed entry can still be followed by its
+// directory, but a picker action must never transfer to a different name.
+func (m *Model) findProject(ref proto.ProjectRef, byDirectory bool) int {
+	cwd, fallback := filepath.Clean(ref.Cwd), -1
+	for i, p := range m.projects {
+		if filepath.Clean(p.Cwd) != cwd {
+			continue
+		}
+		if p.Name == ref.Name {
+			return i
+		}
+		if byDirectory && fallback < 0 {
+			fallback = i
+		}
+	}
+	return fallback
 }
 
 // workspaceProject is the project containing dir: the same directory, else
@@ -143,125 +160,79 @@ func preferredProject(projects []proto.Project, dirs ...string) (int, bool) {
 // without --cwd, then the launch directory (--cwd, the local working
 // directory, or the daemon's default).
 func (m *Model) launchDirs() []string {
-	if m.localCwd != "" && m.localCwd != m.launchCwd {
-		return []string{m.localCwd, m.launchCwd}
-	}
-	return []string{m.launchCwd}
+	return []string{m.localCwd, m.launchCwd}
 }
 
-// pickerRef identifies the dropdown row: a project, or the Add row.
-type pickerRef struct {
-	ref proto.ProjectRef
-	add bool
-	ok  bool
-}
-
-func (m *Model) pickerRef(i int) pickerRef {
-	switch {
-	case i == len(m.projects):
-		return pickerRef{add: true, ok: true}
-	case i >= 0 && i < len(m.projects):
-		return pickerRef{ref: refOf(m.projects[i]), ok: true}
-	}
-	return pickerRef{}
-}
-
-// pickerIndex finds r in the current list, or -1.
-func (m *Model) pickerIndex(r pickerRef) int {
-	switch {
-	case !r.ok:
-		return -1
-	case r.add:
-		return len(m.projects)
-	}
-	return slices.IndexFunc(m.projects, func(p proto.Project) bool {
-		return p.Name == r.ref.Name && filepath.Clean(p.Cwd) == filepath.Clean(r.ref.Cwd)
-	})
-}
-
-// projectsReady applies a new list (response or projects.changed), keeping
-// the selection by name and directory.
-func (m *Model) projectsReady(v proto.ProjectsResult) tea.Cmd {
-	m.projectsKnown = true
-	var selected, more pickerRef
+// projectsReady applies a response or projects.changed without transferring
+// the highlight or the ⋯ menu to a different project after a reorder.
+func (m *Model) projectsReady(v proto.ProjectsResult) {
+	old := m.projects
+	m.projects, m.projectsKnown = v.Projects, true
 	if d := m.picker; d != nil {
-		selected, more = m.pickerRef(d.selected), m.pickerRef(d.more)
-	}
-	m.projects = v.Projects
-	if d := m.picker; d != nil {
-		// The list may be reordered or edited: keep the highlighted row and
-		// the ⋯ menu on the same project, never on whatever took its place.
-		if i := m.pickerIndex(selected); i >= 0 {
-			d.selected = i
-		} else {
-			d.selected = min(max(0, d.selected), len(m.projects))
+		relocate := func(i, fallback int) int {
+			if i >= 0 && i < len(old) {
+				if index := m.findProject(refOf(old[i]), false); index >= 0 {
+					return index
+				}
+			}
+			return fallback
 		}
-		if i := m.pickerIndex(more); i >= 0 && !more.add {
-			d.more = i
+		if d.selected == len(old) {
+			d.selected = len(m.projects) // the Add row
 		} else {
-			d.more = -1
+			d.selected = relocate(d.selected, min(max(0, d.selected), len(m.projects)))
 		}
+		d.more = relocate(d.more, -1)
 	}
-	if m.selected.Cwd != "" && m.projectIndex() < 0 {
-		// Deleted or renamed elsewhere: follow the same directory, else none.
-		i := slices.IndexFunc(m.projects, func(p proto.Project) bool { return filepath.Clean(p.Cwd) == filepath.Clean(m.selected.Cwd) })
-		if i >= 0 {
-			m.selected = refOf(m.projects[i])
-		} else {
+	if m.selected.Cwd != "" {
+		if i := m.findProject(m.selected, true); i < 0 {
 			m.selected = proto.ProjectRef{}
+		} else if m.projects[i].Name != m.selected.Name {
+			m.selected = refOf(m.projects[i])
 		}
 	}
-	return nil
 }
 
 func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
-	cmd := m.projectsReady(v)
+	m.projectsReady(v)
 	switch r.action {
 	case "":
 		if m.askedSetup {
-			return cmd
+			return nil
 		}
 		m.askedSetup = true
-		// Select the project of this client's workspace for this client only:
-		// no projects.use, so other clients and the shared order are kept.
+		// Select locally without changing the shared order via projects.use.
 		if i, local := preferredProject(m.projects, m.launchDirs()...); local {
 			m.selected = refOf(m.projects[i])
-			if switched := m.setProject(m.projects[i].Cwd); switched != nil {
-				return tea.Batch(cmd, switched)
+			if cmd := m.setProject(m.selected.Cwd); cmd != nil {
+				return cmd
 			}
-			return tea.Batch(cmd, m.settleStartup())
+		} else {
+			// pi-goui asks for a name for an unknown launch directory.
+			m.openProjectForm(true, nil)
 		}
-		// pi-goui asks to name a project for an unknown launch directory.
-		m.openProjectForm(true, nil)
-		return tea.Batch(cmd, m.settleStartup())
+		return m.settleStartup()
 	case actProjectAdd:
 		m.form = nil
 		ref := proto.ProjectRef{Name: r.draft, Cwd: r.cwd}
-		if i := slices.IndexFunc(m.projects, func(p proto.Project) bool {
-			return p.Name == ref.Name && filepath.Clean(p.Cwd) == filepath.Clean(ref.Cwd)
-		}); i >= 0 {
-			ref = refOf(m.projects[i])
-		} else if i := slices.IndexFunc(m.projects, func(p proto.Project) bool { return filepath.Clean(p.Cwd) == filepath.Clean(ref.Cwd) }); i >= 0 {
+		if i := m.findProject(ref, true); i >= 0 {
 			ref = refOf(m.projects[i])
 		}
-		m.picker = nil
-		return tea.Batch(cmd, m.switchProject(ref))
+		return m.switchProject(ref)
 	case actProjectRename:
 		m.form = nil
 	case actProjectPin:
-		if m.picker != nil {
-			if i := slices.IndexFunc(m.projects, func(p proto.Project) bool { return p.Name == r.draft && filepath.Clean(p.Cwd) == filepath.Clean(r.cwd) }); i >= 0 {
-				m.picker.selected = i
-			}
+		if i := m.findProject(proto.ProjectRef{Name: r.draft, Cwd: r.cwd}, false); m.picker != nil && i >= 0 {
+			m.picker.selected = i
 		}
 	case actProjectDelete:
-		if m.selected.Cwd == "" || m.projectIndex() < 0 {
+		if m.projectIndex() < 0 {
 			if i, _ := preferredProject(m.projects, m.launchDirs()...); i >= 0 {
-				return tea.Batch(cmd, m.switchProject(refOf(m.projects[i])))
+				return m.switchProject(refOf(m.projects[i]))
 			}
 		}
 	}
-	return cmd
+	return nil
 }
 
 // projectsUnsupported: an older daemon. The directory alone is the project.
@@ -301,43 +272,41 @@ func (m *Model) setProject(cwd string) tea.Cmd {
 	if cwd == "" || cwd == m.opts.Cwd {
 		return nil
 	}
-	m.opts.Cwd = cwd
+	m.setDraftCwd(cwd)
 	m.side.historyOffset = 0
 	m.recent = nil
+	return tea.Batch(m.refreshLater(), m.requestGit(), m.requestPreview(cwd))
+}
+
+func (m *Model) setDraftCwd(cwd string) {
+	m.opts.Cwd = cwd
 	for _, t := range m.tabs {
 		if t.draftOnly() {
 			t.cwd = cwd
 		}
 	}
-	return tea.Batch(m.refreshLater(), m.requestGit(), m.requestPreview(cwd))
 }
 
 // ---- dropdown ----
 
 func (m *Model) openProjectPicker() tea.Cmd {
 	if !m.projectsKnown {
-		m.warn(m.tr("This daemon has no project list (projects.*) · using the current directory ", "该 daemon 不支持项目列表（projects.*）· 使用当前目录 ") + m.displayPath(m.opts.Cwd))
-		return nil
+		return m.warn(m.tr("This daemon has no project list (projects.*) · using the current directory ", "该 daemon 不支持项目列表（projects.*）· 使用当前目录 ") + m.displayPath(m.opts.Cwd))
 	}
 	m.modals = nil
 	m.sideFocus = false
 	sel := max(m.projectIndex(), 0)
-	m.picker = &projectPicker{selected: sel, more: -1}
+	m.picker = &cardSelection{selected: sel, more: -1}
 	return m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil)
 }
 
-// projectPane is the pane project dialogs belong to: the sidebar when
-// shown, otherwise the main pane.
-func (m *Model) projectPane() (x, width int, sidebar bool) {
+// Project dialogs belong to the sidebar when shown, otherwise the main pane.
+func (m *Model) projectDialogWidth() (x, width int) {
+	px, pw := m.lay.paneX, max(1, m.width-m.lay.sideW)
 	if m.lay.sideW > 0 {
-		return m.sideX(), m.lay.sideW, true
+		px, pw = m.sideX(), m.lay.sideW
 	}
-	return m.lay.paneX, max(1, m.width-m.lay.sideW), false
-}
-
-func (m *Model) projectDialogWidth(maxWidth int) (x, width int) {
-	px, pw, _ := m.projectPane()
-	width = min(maxWidth, max(1, pw-2))
+	width = min(32, max(1, pw-2))
 	return px + (pw-width)/2, width
 }
 
@@ -347,7 +316,7 @@ func (m *Model) projectRow() int {
 }
 
 func (m *Model) projectDialogY(height int) int {
-	if _, _, sidebar := m.projectPane(); !sidebar {
+	if m.lay.sideW <= 0 {
 		return max(0, (m.height-height)/2)
 	}
 	return max(0, min(m.projectRow()+1, m.height-1-height))
@@ -355,9 +324,9 @@ func (m *Model) projectDialogY(height int) int {
 
 func (m *Model) pickerBox() projBox {
 	d := m.picker
-	x, width := m.projectDialogWidth(32)
+	x, width := m.projectDialogWidth()
 	available := m.height
-	if _, _, sidebar := m.projectPane(); sidebar {
+	if m.lay.sideW > 0 {
 		available = max(4, m.height-m.projectRow()-2) // fit below the selector
 	}
 	count := min(len(m.projects), 8, max(0, (available-4)/2))
@@ -366,17 +335,17 @@ func (m *Model) pickerBox() projBox {
 	return projBox{x: x, y: m.projectDialogY(height), width: width, height: height, inner: max(0, width-4), count: count, start: max(0, start), framed: true}
 }
 
-func (b projBox) projectAt(x, y int) int {
-	row := y - b.y
-	if x >= b.x && x < b.x+b.width && row >= 1 && row < 1+2*b.count {
-		return b.start + (row-1)/2
+// cardAt resolves project and daemon cards. The daemon ⋯ target includes
+// an extra cell on either side of the glyph.
+func (b projBox) cardAt(x, y int) (index int, more bool) {
+	row := y - b.y - 1 - b.headerRows
+	if x < b.x || x >= b.x+b.width || row < 0 || row >= 2*b.count {
+		return -1, false
 	}
-	return -1
-}
-
-func (b projBox) onMore(x, y int) bool {
-	end := b.x + 2 + b.inner - 1
-	return b.projectAt(x, y) >= 0 && (y-b.y)%2 == 1 && x >= end-render.ProjectMoreWidth(b.inner, true) && x < end
+	end := b.x + 1 + b.inner
+	start := end - render.ProjectMoreWidth(b.inner, true)
+	more = row%2 == 0 && start < end && x >= start-b.morePadding && x < end+b.morePadding
+	return b.start + row/2, more
 }
 
 // moreRect places the actions right under the ⋯, inside the dropdown.
@@ -385,26 +354,19 @@ func (b projBox) moreRect(index int) (x, y, width int) {
 		return 0, 0, 0
 	}
 	width = min(11, b.inner)
-	return b.x + 2 + b.inner - width, b.y + 2 + 2*(index-b.start), width
+	return b.x + 2 + b.inner - width, b.y + b.headerRows + 2 + 2*(index-b.start), width
 }
 
 func (b projBox) moreActionAt(index, x, y int) int {
+	return b.actionAt(index, x, y, len(projectActions))
+}
+
+func (b projBox) actionAt(index, x, y, count int) int {
 	left, top, width := b.moreRect(index)
-	if width == 0 || x < left || x >= left+width || y < top || y >= top+len(projectActions) {
+	if width == 0 || x < left || x >= left+width || y < top || y >= top+count {
 		return -1
 	}
 	return y - top
-}
-
-func (m *Model) projectFrame(body []string, b projBox) []string {
-	border := func(s string) string { return paint(s, m.opts.Theme.Border) }
-	pad := strings.Repeat(" ", max(0, (b.width-b.inner-2)/2))
-	rows := []string{border("┌" + strings.Repeat("─", max(0, b.width-2)) + "┐")}
-	for _, l := range fitRows(body, b.inner, max(0, b.height-2)) {
-		rows = append(rows, border("│")+pad+l+pad+border("│"))
-	}
-	rows = append(rows, border("└"+strings.Repeat("─", max(0, b.width-2))+"┘"))
-	return frames.Gradient("sidebar", rows, b.width, m.opts.Theme)
 }
 
 func (m *Model) pickerRows(b projBox) []string {
@@ -415,8 +377,7 @@ func (m *Model) pickerRows(b projBox) []string {
 	th := m.opts.Theme
 	hovered, moreHovered := -1, false
 	if s := m.side; s.pointerKnown {
-		hovered = b.projectAt(s.pointerX, s.pointerY)
-		moreHovered = b.onMore(s.pointerX, s.pointerY)
+		hovered, moreHovered = b.cardAt(s.pointerX, s.pointerY)
 	}
 	if d.more >= b.start && d.more < b.start+b.count {
 		hovered = d.more
@@ -427,39 +388,41 @@ func (m *Model) pickerRows(b projBox) []string {
 		p := m.projects[i]
 		body = append(body, render.ProjectCard(p.Name, render.DisplayPath(p.Cwd, m.info.Home), b.inner, i == current, i == d.selected, i == hovered, i == hovered && moreHovered, th)...)
 	}
-	action := render.SidebarHoverText(m.tr("  + Add Project…", "  + 添加项目…"), th)
-	if d.selected == len(m.projects) {
-		action = "\x1b[1m" + action + "\x1b[22m"
+	rows := m.cardFrame(body, b, m.tr("  + Add Project…", "  + 添加项目…"), d.selected == len(m.projects))
+	if d.more >= 0 && d.more < len(m.projects) {
+		labels := make([]string, len(projectActions))
+		for i, action := range projectActions {
+			labels[i] = m.say(action)
+		}
+		if m.projects[d.more].Pinned {
+			labels[0] = m.tr("Unpin", "取消置顶")
+		}
+		m.paintCardActions(b, rows, *d, labels)
 	}
-	body = append(body, paint(strings.Repeat("─", b.inner), th.Border), action)
-	rows := m.projectFrame(body, b)
-	m.paintProjectMore(b, rows)
 	return rows
 }
 
-func (m *Model) paintProjectMore(b projBox, rows []string) {
-	d := m.picker
-	if d.more < 0 || d.more >= len(m.projects) {
-		return
+func (m *Model) cardFrame(body []string, b projBox, add string, selected bool) []string {
+	th := m.opts.Theme
+	add = render.SidebarHoverText(add, th)
+	if selected {
+		add = "\x1b[1m" + add + "\x1b[22m"
 	}
+	return m.boxFrame(append(body, paint(strings.Repeat("─", b.inner), th.Border), add), b.width, b.height, true)
+}
+
+func (m *Model) paintCardActions(b projBox, rows []string, d cardSelection, labels []string) {
 	x, y, width := b.moreRect(d.more)
 	if width == 0 {
 		return
 	}
 	x -= b.x
-	for i, action := range projectActions {
-		label := m.say(action)
-		if i == 0 && m.projects[d.more].Pinned {
-			label = m.tr("Unpin", "取消置顶")
-		}
+	for i, label := range labels {
 		row := y - b.y + i
 		if row >= len(rows) {
 			break
 		}
-		color := m.opts.Theme.Text
-		if i == d.moreAction {
-			color = m.opts.Theme.Accent
-		}
+		color := render.Variant(i == d.moreAction, m.opts.Theme.Accent, m.opts.Theme.Text)
 		l := paint("│"+fit(" "+label, width-1), color)
 		rows[row] = backdrop(rows[row], 0, x) + l + backdrop(rows[row], x+width, b.width)
 	}
@@ -490,17 +453,10 @@ func (m *Model) chooseProjectAction(action int) tea.Cmd {
 		m.openProjectForm(false, &ref)
 		return nil
 	}
-	c := newPopup(kindConfirm, m.tr("Delete project?", "删除项目？"))
-	c.tag, c.message = "project-delete", fmt.Sprintf(m.tr("Only removes %s from the list; no directory or session is deleted.", "仅从列表中移除 %s，不会删除目录或会话。"), line(p.Name))
-	c.options = []option{{label: m.tr("Delete", "删除"), value: "yes"}, {label: m.tr("Cancel", "取消"), value: "no"}}
-	c.selected = 1
-	c.choose = func(m *Model, o option) tea.Cmd {
-		if o.value != "yes" {
-			return nil
-		}
+	message := fmt.Sprintf(m.tr("Only removes %s from the list; no directory or session is deleted.", "仅从列表中移除 %s，不会删除目录或会话。"), line(p.Name))
+	m.confirmRemoval("project-delete", m.tr("Delete project?", "删除项目？"), message, func(m *Model) tea.Cmd {
 		return m.call(request{method: proto.MethodProjectsDelete, action: actProjectDelete}, refOf(p))
-	}
-	m.push(c)
+	})
 	return nil
 }
 
@@ -514,20 +470,19 @@ func (m *Model) pickerClick(x, y int) tea.Cmd {
 		d.more = -1
 		return nil
 	}
-	row := y - b.y
-	index := b.projectAt(x, y)
+	i, more := b.cardAt(x, y)
 	switch {
 	case !b.contains(x, y):
 		m.picker = nil
-	case index >= 0:
+	case i >= 0:
 		s := m.side
-		visible := s.pointerKnown && b.projectAt(s.pointerX, s.pointerY) == index
-		if visible && b.onMore(x, y) {
-			d.more, d.moreAction = index, 0
+		hovered, _ := b.cardAt(s.pointerX, s.pointerY)
+		if more && s.pointerKnown && hovered == i {
+			d.more, d.moreAction = i, 0
 			return nil
 		}
-		return m.chooseProject(index)
-	case row == 2+2*b.count:
+		return m.chooseProject(i)
+	case y-b.y == 2+2*b.count:
 		return m.chooseProject(len(m.projects))
 	}
 	return nil
@@ -535,22 +490,15 @@ func (m *Model) pickerClick(x, y int) tea.Cmd {
 
 func (m *Model) pickerKey(ch string) tea.Cmd {
 	d := m.picker
-	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
+	match := m.opts.Keys.Matcher(ch)
 	b := m.pickerBox()
 	if d.more >= 0 {
 		if _, _, w := b.moreRect(d.more); w == 0 {
 			d.more = -1
 			return nil
 		}
-		switch {
-		case match("tui.select.cancel") || ch == "left":
-			d.more = -1
-		case match("tui.select.up"):
-			d.moreAction = (d.moreAction + len(projectActions) - 1) % len(projectActions)
-		case match("tui.select.down"):
-			d.moreAction = (d.moreAction + 1) % len(projectActions)
-		case match("tui.select.confirm"):
-			return m.chooseProjectAction(d.moreAction)
+		if action := d.actionKey(match, ch, len(projectActions)); action >= 0 {
+			return m.chooseProjectAction(action)
 		}
 		return nil
 	}
@@ -563,16 +511,24 @@ func (m *Model) pickerKey(ch string) tea.Cmd {
 		m.picker = nil
 	case match("tui.select.confirm"):
 		return m.chooseProject(d.selected)
-	case match("tui.select.up"):
-		d.selected = max(0, d.selected-1)
-	case match("tui.select.down"):
-		d.selected = min(len(m.projects), d.selected+1)
-	case match("tui.select.pageUp"):
-		d.selected = max(0, d.selected-max(1, b.count))
-	case match("tui.select.pageDown"):
-		d.selected = min(len(m.projects), d.selected+max(1, b.count))
+	default:
+		if delta := selectionDelta(match, b.count); delta != 0 {
+			d.selected = max(0, min(d.selected+delta, len(m.projects)))
+		}
 	}
 	return nil
+}
+
+func (d *cardSelection) actionKey(match func(string) bool, ch string, n int) int {
+	switch step := selectionStep(match); {
+	case match("tui.select.cancel") || ch == "left":
+		d.more = -1
+	case step != 0:
+		d.moreAction = (d.moreAction + step + n) % n
+	case match("tui.select.confirm"):
+		return d.moreAction
+	}
+	return -1
 }
 
 // ---- add / rename form ----
@@ -616,25 +572,14 @@ func (m *Model) formBox() projBox {
 			b.message = []string{m.tr("Set up a project", "设置项目"), m.tr("No project for this directory.", "此目录还没有项目。")}
 		}
 	} else {
-		b.x, b.width = m.projectDialogWidth(32)
+		b.x, b.width = m.projectDialogWidth()
 		if f.rename != nil {
 			b.message = []string{m.tr("Rename project", "重命名项目")}
 		}
 	}
 	b.framed = b.width >= 8 && paneHeight >= 9
-	b.inner = b.width
-	if b.framed {
-		b.inner = b.width - 4
-	}
-	rename := 0
-	if f.rename != nil {
-		rename = 1
-	}
-	framed := 0
-	if b.framed {
-		framed = 1
-	}
-	b.height = min(paneHeight, len(b.message)+7-2*rename+2*framed)
+	b.inner = b.width - 4*b.border()
+	b.height = min(paneHeight, b.actionRow(f)+1+2*b.border())
 	if f.startup {
 		b.y = max(0, (paneHeight-b.height)/2)
 	} else {
@@ -656,28 +601,19 @@ func (m *Model) formLabels() (string, string) {
 }
 
 func (f *projectForm) editor(path bool) *input.Editor {
-	if path {
-		return &f.path
-	}
-	return &f.name
+	return render.Variant(path, &f.path, &f.name)
 }
 
-// fieldRow is the body row of a field's editor.
-func (b projBox) fieldRow(path bool) int {
-	if path {
-		return len(b.message) + 3
-	}
-	return len(b.message) + 1
+func (f *projectForm) editable() bool {
+	return !f.busy && !(f.pathActive && (f.startup || f.rename != nil))
 }
 
-// clickRow is pi-goui's projectFieldRow: the last row (1-based) a click may
-// hit to focus the field.
-func (b projBox) clickRow(path bool) int {
-	if path {
-		return len(b.message) + 4
-	}
-	return len(b.message) + 2
-}
+func (b projBox) border() int { return render.Variant(b.framed, 1, 0) }
+
+// Field labels, editor cursors and button hits all use body-relative rows.
+func (b projBox) fieldRow(path bool) int       { return len(b.message) + render.Variant(path, 3, 1) }
+func (b projBox) actionRow(f *projectForm) int { return b.fieldRow(f.rename == nil) + 3 }
+func (b projBox) fieldX() int                  { return b.x + 2*b.border() + 2 }
 
 func (m *Model) formRows(b projBox) []string {
 	f := m.form
@@ -685,10 +621,7 @@ func (m *Model) formRows(b projBox) []string {
 	padded := func(s string) string { return "  " + fit(s, b.contentWidth()) }
 	var body []string
 	for i, l := range b.message {
-		color := th.Muted
-		if i == 0 {
-			color = th.Accent
-		}
+		color := render.Variant(i == 0, th.Accent, th.Muted)
 		body = append(body, padded(paint(l, color)))
 	}
 	for i, label := range []string{m.tr("Name", "名称"), m.tr("Path", "路径")} {
@@ -696,10 +629,7 @@ func (m *Model) formRows(b projBox) []string {
 		if path && f.rename != nil {
 			break
 		}
-		color := th.Muted
-		if path == f.pathActive {
-			color = th.Text
-		}
+		color := render.Variant(path == f.pathActive, th.Text, th.Muted)
 		body = append(body, padded(paint(label, color)))
 		if path && f.startup {
 			body = append(body, padded(paint(m.displayPath(m.launchCwd), th.Muted)))
@@ -731,25 +661,15 @@ func (m *Model) formRows(b projBox) []string {
 	if !b.framed {
 		return fitRows(body, b.width, b.height)
 	}
-	return m.projectFrame(body, b)
+	return m.boxFrame(body, b.width, b.height, true)
 }
 
 // formActionAt maps a click to the action row's labels.
 func (m *Model) formActionAt(b projBox, x, y int) string {
-	rename := 0
-	if m.form.rename != nil {
-		rename = 1
-	}
-	framed, unframed := 0, 0
-	if b.framed {
-		framed = 1
-	} else {
-		unframed = 1
-	}
-	if y < b.y || y >= b.y+b.height || y-b.y+unframed != len(b.message)+7-2*rename {
+	if y < b.y || y >= b.y+b.height || y-b.y-b.border() != b.actionRow(m.form) {
 		return ""
 	}
-	x -= b.x + 2*framed + 2
+	x -= b.fieldX()
 	if x < 0 || x >= b.contentWidth() {
 		return ""
 	}
@@ -785,23 +705,18 @@ func (m *Model) formClick(x, y int) tea.Cmd {
 	if !b.contains(x, y) {
 		return nil
 	}
-	unframed := 0
-	if !b.framed {
-		unframed = 1
-	}
-	row := y - b.y + unframed
-	switch {
-	case row > len(b.message) && row <= b.clickRow(false):
-		m.focusField(false)
-	case row > b.clickRow(false) && row <= b.clickRow(true):
-		m.focusField(true)
+	// Ported from pi-goui's projectFieldRow. Both the label and editor
+	// focus a field. Here the first label is row zero inside the form body.
+	row := y - b.y - b.border() - len(b.message)
+	if row >= 0 && row < 4 {
+		m.focusField(row >= 2)
 	}
 	return nil
 }
 
 func (m *Model) formKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 	f := m.form
-	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
+	match := m.opts.Keys.Matcher(ch)
 	switch {
 	case f.busy:
 		return nil
@@ -813,11 +728,8 @@ func (m *Model) formKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 		return nil
 	case match("tui.input.submit") || match("tui.select.confirm"):
 		return m.finishProject()
-	case ch == "shift+tab":
-		m.focusField(!f.pathActive)
-		return nil
-	case match("tui.input.tab") || ch == "tab":
-		if f.pathActive && f.candidate != "" {
+	case ch == "shift+tab" || match("tui.input.tab") || ch == "tab":
+		if ch != "shift+tab" && f.pathActive && f.candidate != "" {
 			f.path.SetValue(f.candidate)
 			f.candidate = ""
 			return m.pathQuery()
@@ -826,21 +738,15 @@ func (m *Model) formKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 		return nil
 	}
 	e := f.editor(f.pathActive)
-	if f.pathActive && (f.startup || f.rename != nil) {
+	if !f.editable() {
 		return nil
 	}
 	before := e.Value()
-	var cmd tea.Cmd
-	handled := false
-	for _, a := range m.opts.Keys.Actions() {
-		if strings.HasPrefix(a, "tui.editor.") && match(a) {
-			cmd, handled = e.Update(a, k), true
-			break
-		}
+	action := m.editorAction(match, false)
+	if action == "" && match("tui.input.newLine") {
+		return nil
 	}
-	if !handled && !match("tui.input.newLine") {
-		cmd = e.Update("", k)
-	}
+	cmd := e.Update(action, k)
 	if e.Value() != before {
 		f.message = ""
 		if f.pathActive {
@@ -852,7 +758,7 @@ func (m *Model) formKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 
 func (m *Model) formPaste(content string) tea.Cmd {
 	f := m.form
-	if f.busy || (f.pathActive && (f.startup || f.rename != nil)) {
+	if !f.editable() {
 		return nil
 	}
 	content = strings.ReplaceAll(strings.ReplaceAll(content, "\r", ""), "\n", " ")
@@ -941,19 +847,15 @@ func (m *Model) finishProject() tea.Cmd {
 // formCursor places the terminal cursor in the active field.
 func (m *Model) formCursor(b projBox) *tea.Cursor {
 	f := m.form
-	if f.busy || (f.pathActive && (f.startup || f.rename != nil)) {
+	if !f.editable() {
 		return nil
 	}
 	c := f.editor(f.pathActive).Area.Cursor()
 	if c == nil {
 		return nil
 	}
-	framed := 0
-	if b.framed {
-		framed = 1
-	}
-	c.X += b.x + 2*framed + 2
-	c.Y = b.y + framed + b.fieldRow(f.pathActive)
+	c.X += b.fieldX()
+	c.Y = b.y + b.border() + b.fieldRow(f.pathActive)
 	if c.X >= m.width || c.Y < 0 || c.Y >= m.height {
 		return nil
 	}
@@ -962,22 +864,13 @@ func (m *Model) formCursor(b projBox) *tea.Cursor {
 
 // overlayProjects draws the dropdown and the form over the screen rows.
 func (m *Model) overlayProjects(rows []string) *tea.Cursor {
-	draw := func(b projBox, box []string) {
-		for i, l := range box {
-			y := b.y + i
-			if y < 0 || y >= len(rows) {
-				continue
-			}
-			rows[y] = backdrop(rows[y], 0, b.x) + l + backdrop(rows[y], b.x+b.width, m.width)
-		}
-	}
 	if m.picker != nil {
 		b := m.pickerBox()
-		draw(b, m.pickerRows(b))
+		overlayAtWidth(rows, m.pickerRows(b), b.x, b.y, m.width, b.width)
 	}
 	if m.form != nil {
 		b := m.formBox()
-		draw(b, m.formRows(b))
+		overlayAtWidth(rows, m.formRows(b), b.x, b.y, m.width, b.width)
 		return m.formCursor(b)
 	}
 	return nil

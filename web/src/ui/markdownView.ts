@@ -1,7 +1,7 @@
 import { renderMarkdown } from '@/lib/markdown'
-import { copyText } from '@/lib/clipboard'
+import { remember } from '@/lib/recent'
 import { t } from '@/lib/i18n'
-import { toast } from '@/stores/ui'
+import { copy } from '@/stores/ui'
 
 /**
  * Helpers of Markdown.vue. Markdown is cached by a stable key (an item ID):
@@ -23,22 +23,12 @@ const LIMIT = 3000
 export const markdownStats = { renders: 0 }
 
 export function cachedMarkdown(key: string, src: string, version = 0): string {
-  const hit = cache.get(key)
-  if (hit && hit.src === src && hit.version === version) {
-    // Refresh the LRU position.
-    cache.delete(key)
-    cache.set(key, hit)
-    return hit.html
+  let entry = cache.get(key)
+  if (!entry || entry.src !== src || entry.version !== version) {
+    markdownStats.renders++
+    entry = { src, version, html: renderMarkdown(src) }
   }
-  markdownStats.renders++
-  const html = renderMarkdown(src)
-  cache.delete(key)
-  cache.set(key, { src, version, html })
-  if (cache.size > LIMIT) {
-    const first = cache.keys().next().value
-    if (first !== undefined) cache.delete(first)
-  }
-  return html
+  return remember(cache, key, entry, LIMIT).html
 }
 
 /** Milliseconds between renders of a streaming text of this length (0: next frame). */
@@ -102,8 +92,5 @@ export async function onCodeCopyClick(e: MouseEvent): Promise<void> {
   const button = target?.closest?.('[' + COPY_ATTR + ']')
   if (!button) return
   e.preventDefault()
-  const pre = button.closest('pre')
-  const code = pre?.querySelector('code')
-  const ok = await copyText(code?.textContent ?? '')
-  toast(ok ? 'success' : 'error', ok ? t('Copied', '已复制') : t('Copy failed', '复制失败'), { ms: 1500 })
+  await copy(button.closest('pre')?.querySelector('code')?.textContent ?? '')
 }

@@ -62,9 +62,7 @@ func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
 	header["cwd"] = other
 	line, err = json.Marshal(header)
 	require.NoError(t, err)
-	if err = os.WriteFile(i.File, append(append(line, '\n'), entries...), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(i.File, append(append(line, '\n'), entries...), 0600))
 	before := starts(t, f.root)
 	logical.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	logical.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})

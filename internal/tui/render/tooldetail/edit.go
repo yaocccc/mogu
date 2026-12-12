@@ -9,7 +9,7 @@ import (
 )
 
 func (v *renderer) edit(item view.Item, args, details map[string]any) {
-	path := stringField(args, "path", "file_path", "filePath", "filename")
+	path := tooldata.Path(args)
 	v.line(v.tr("File · ", "文件 · ")+path, v.theme.Muted)
 	diff := stringField(details, "diff", "patch")
 	if diff != "" {
@@ -33,6 +33,7 @@ func (v *renderer) edit(item view.Item, args, details map[string]any) {
 		if len(edits) > 0 {
 			v.line(v.tr("Line numbers are relative to each replacement", "行号相对于每处替换"), v.theme.Muted)
 		}
+		// Preview counts describe source snippets, not a confirmed file diff.
 		for i, edit := range edits {
 			oldText, newText := stringField(edit, "oldText"), stringField(edit, "newText")
 			v.heading(fmt.Sprintf(v.tr("Replacement %d", "替换 %d"), i+1))
@@ -55,23 +56,16 @@ func (v *renderer) editDiff(diff string) {
 		v.rows = append(v.rows, v.hooks.DiffRows(diff, v.width, v.theme)...)
 		return
 	}
-	inHunk := false
-	for _, sourceLine := range strings.Split(v.hooks.Clean(diff), "\n") {
-		if strings.HasPrefix(sourceLine, "diff ") {
-			inHunk = false
-		}
-		if strings.HasPrefix(sourceLine, "@@") {
-			inHunk = true
-		}
+	for kind, sourceLine := range tooldata.DiffLines(v.hooks.Clean(diff)) {
 		color, railColor, rail := v.theme.Text, v.theme.Muted, "│ "
-		switch {
-		case (!inHunk && (strings.HasPrefix(sourceLine, "--- ") || strings.HasPrefix(sourceLine, "+++ "))) || strings.HasPrefix(sourceLine, "@@") || strings.HasPrefix(sourceLine, "diff "):
+		switch kind {
+		case '@':
 			color, railColor = v.theme.Accent, v.theme.Accent
-		case strings.HasPrefix(sourceLine, "-"):
+		case '-':
 			color, railColor = v.theme.Error, v.theme.Error
-		case strings.HasPrefix(sourceLine, "+"):
+		case '+':
 			color, railColor = v.theme.Success, v.theme.Success
-		case strings.TrimSpace(sourceLine) == "...":
+		case '.':
 			color = v.theme.Muted
 		}
 		prefix := strings.Join(v.hooks.Line(rail, railColor, 2), "")
@@ -82,6 +76,8 @@ func (v *renderer) editDiff(diff string) {
 	}
 }
 
+// Reuse the transcript write grid's colored rail and syntax gutter for
+// both writes and edits, wrapping every line of the full source.
 func (v *renderer) editSource(source, path, color string) {
 	if v.width < 10 || source == "" {
 		v.code(source, path, "", 1)
@@ -93,4 +89,26 @@ func (v *renderer) editSource(source, path, color string) {
 	}
 }
 
-// Preview counts describe source snippets, not a confirmed file diff.
+func (v *renderer) write(item view.Item, args map[string]any) {
+	path := tooldata.Path(args)
+	writing, marker, color := true, "◌", v.theme.Warning
+	state := v.tr("writing", "写入中")
+	if item.HasResult && !item.Running {
+		writing, marker, color = false, "✓", v.theme.Success
+		state = v.tr("written", "已写入")
+	}
+	v.line(marker+" "+state+" "+path, color)
+	if content, ok := args["content"].(string); ok {
+		lines := tooldata.SourceLineCount(content)
+		qualifier := ""
+		if writing {
+			qualifier = " · " + v.tr("preview", "预览")
+		}
+		v.line(fmt.Sprintf(v.tr("Content · %d lines · %d B%s", "内容 · %d 行 · %d B%s"), lines, len(content), qualifier), v.theme.Muted)
+		v.line(strings.Repeat("─", v.width), v.theme.Muted)
+		v.editSource(content, path, color)
+	} else {
+		v.line(v.tr("(waiting for content)", "（等待内容）"), v.theme.Muted)
+	}
+	v.output(item.Text)
+}

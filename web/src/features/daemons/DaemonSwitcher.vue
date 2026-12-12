@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { currentProfile, daemons, profileLabel } from '@/stores/daemons'
+import { connectionLabel, currentProfile, daemons, profileLabel, statusDot } from '@/stores/daemons'
 import { ui } from '@/stores/ui'
 import { autoName, hostPort } from '@/lib/daemonurl'
 import { narrow } from '@/lib/media'
@@ -21,25 +21,10 @@ const name = computed(() => {
   const p = daemons.current ? currentProfile() : undefined
   return p ? profileLabel(p) : autoName(connection.url, daemon.info?.hostname)
 })
-const statusText = computed(() => {
-  switch (state.value) {
-    case 'open':
-      return t('Connected', '已连接')
-    case 'connecting':
-      return t('Connecting…', '正在连接…')
-    case 'reconnecting':
-      return t('Reconnecting…', '正在重连…')
-    default:
-      return t('Disconnected', '已断开')
-  }
-})
+const statusText = computed(() => connectionLabel())
 /** The footer shows the name while connected, else what is happening. */
 const label = computed(() => (state.value === 'open' ? name.value || statusText.value : statusText.value))
-const dot = computed(() => {
-  if (state.value === 'open') return 'bg-success'
-  if (state.value === 'connecting' || state.value === 'reconnecting') return 'bg-warning animate-pulse-soft'
-  return 'bg-danger'
-})
+const dot = computed(() => statusDot(state.value))
 const brief = computed(() =>
   [name.value, hostPort(connection.url), daemon.info && state.value === 'open' ? 'mogud ' + daemon.info.version : '', statusText.value]
     .filter(Boolean)

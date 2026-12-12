@@ -160,9 +160,7 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 		return r
 	}
 	b, _ := json.Marshal(proto.PairRequest{Invite: m[1], Label: "laptop\x1b[2J\u202e"})
-	if err = dev.Write(t.Context(), websocket.MessageText, b); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, dev.Write(t.Context(), websocket.MessageText, b))
 	pending := read()
 	require.Thatf(t, pending.State == proto.PairPending && len(pending.Check) == 6, "%+v", pending)
 	out, err = pair("status")

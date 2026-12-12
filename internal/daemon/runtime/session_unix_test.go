@@ -146,16 +146,12 @@ func TestSessionExclusiveAliasesAndReplacement(t *testing.T) {
 				require.Thatf(t, v.OwnerPID == os.Getpid(), "owner %+v", v)
 			}
 			dirAlias := filepath.Join(t.TempDir(), "directory-alias")
-			if err = os.Symlink(filepath.Dir(path), dirAlias); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Symlink(filepath.Dir(path), dirAlias))
 			expectSessionBusy(t, agent, filepath.Join(dirAlias, filepath.Base(path)))
 			key := lease.key
 			lockInfo, err := os.Stat(filepath.Join(lease.root, "locks", key+".lock"))
 			require.NoError(t, err)
-			if err = lease.Close(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, lease.Close())
 			v, err := ProbeSession(agent, path)
 			require.Thatf(t, err == nil && !v.Busy, "clean release: %+v %v", v, err)
 			next, err := AcquireSession(otherAgent, path)
@@ -195,19 +191,11 @@ func TestSessionReservedFirstInodeCoversOldHardlinkAfterReplacement(t *testing.T
 	l, err := AcquireSession(agent, path)
 	require.NoError(t, err)
 	defer l.Close()
-	if err = l.prepareFile(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, l.prepareFile())
 	alias := path + ".hardlink"
-	if err = os.Link(path, alias); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(path+".replacement", []byte("new inode"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(path+".replacement", path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Link(path, alias))
+	require.NoError(t, os.WriteFile(path+".replacement", []byte("new inode"), 0600))
+	require.NoError(t, os.Rename(path+".replacement", path))
 	expectSessionBusy(t, t.TempDir(), alias)
 	expectSessionBusy(t, t.TempDir(), path)
 }
@@ -218,20 +206,14 @@ func TestSessionLockSubstitutionIsRejected(t *testing.T) {
 	require.NoError(t, err)
 	defer l.Close()
 	lock := filepath.Join(l.root, "locks", l.key+".lock")
-	if err = os.Rename(lock, lock+".old"); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(lock, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(lock, lock+".old"))
+	require.NoError(t, os.WriteFile(lock, nil, 0600))
 	if another, err := AcquireSession(agent, path); err == nil {
 		another.Close()
 		t.Fatal("substituted lock allowed another writer")
 	}
 	// Restore the original inode so this fixture can release normally.
-	if err = os.Rename(lock+".old", lock); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(lock+".old", lock))
 }
 
 func TestSessionFileAppearingBeforeStartupCannotAliasAnotherWriter(t *testing.T) {
@@ -240,9 +222,7 @@ func TestSessionFileAppearingBeforeStartupCannotAliasAnotherWriter(t *testing.T)
 	require.NoError(t, err)
 	defer a.Close()
 	other := path + ".other"
-	if err = os.WriteFile(other, []byte("other writer history"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(other, []byte("other writer history"), 0600))
 	b, err := AcquireSession(agent, other)
 	require.NoError(t, err)
 	defer b.Close()
@@ -252,9 +232,7 @@ func TestSessionFileAppearingBeforeStartupCannotAliasAnotherWriter(t *testing.T)
 	if err = a.prepareFile(); err == nil {
 		t.Fatal("startup accepted an alias that appeared after acquisition")
 	}
-	if err = a.abortStart(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, a.abortStart())
 	raw, err := os.ReadFile(other)
 	require.That(t, err == nil && string(raw) == "other writer history", "failed startup modified another owner's file")
 	expectSessionBusy(t, agent, path)
@@ -299,9 +277,7 @@ func TestSessionFinishKeepsLockUntilVerdictIsRecorded(t *testing.T) {
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
 	require.NoError(t, err)
-	if err = l.attach(exec.Command("unused")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, l.attach(exec.Command("unused")))
 	guard, err := registryGuard(l.root)
 	require.NoError(t, err)
 	if err = l.finish(false, "unverified detached writer"); err == nil {
@@ -354,9 +330,7 @@ func TestSessionFileVanishingBeforeStartupIsNotRecreated(t *testing.T) {
 	if _, err = os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("vanished session path was recreated: %v", err)
 	}
-	if err = l.abortStart(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, l.abortStart())
 	if raw, err := os.ReadFile(moved); err != nil || string(raw) != "history" {
 		t.Fatal("failed startup modified the moved history")
 	}
@@ -536,9 +510,7 @@ func TestSessionClaimUpdatesDoNotRaceOtherAcquires(t *testing.T) {
 			wg.Wait()
 			t.Fatalf("acquire %d: %v", i, err)
 		}
-		if err = other.Close(); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, other.Close())
 	}
 	close(stop)
 	wg.Wait()

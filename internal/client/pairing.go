@@ -1,6 +1,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -17,6 +18,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+	"github.com/yaocccc/mogu/internal/endpoint"
+	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // Host-initiated pairing, client side. The daemon host opens a pairing
@@ -29,10 +32,9 @@ import (
 // (private.go).
 
 // CredentialPrefix starts every device credential issued by pairing.
-const CredentialPrefix = "mogu_dev_"
+const CredentialPrefix = proto.DeviceCredentialPrefix
 
 const (
-	pairSegment        = "pair"
 	pairReadLimit      = 4096
 	pairSetupTimeout   = 15 * time.Second // connect, TLS, upgrade and the pending reply
 	pairMaxDuration    = 3 * time.Minute  // the whole exchange, approval included
@@ -75,10 +77,7 @@ var pairRootCAs *x509.CertPool
 // characters.
 func PairingURL(address string) (string, error) {
 	u, _, err := pairingTarget(address)
-	if err != nil {
-		return "", err
-	}
-	return u, nil
+	return u, err
 }
 
 // pairingTarget is PairingURL that also reports which peer a plain ws://
@@ -89,12 +88,12 @@ func pairingTarget(address string) (string, peerRule, error) {
 		return "", peerRule{}, err
 	}
 	path := strings.TrimRight(u.Path, "/")
-	if i := strings.LastIndex(path, "/"); i >= 0 {
-		path = path[:i+1] + pairSegment
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		path = path[:i]
 	} else {
-		path = "/" + pairSegment
+		path = ""
 	}
-	u.Path = path
+	u.Path = path + proto.PairPath
 	return u.String(), peer, nil
 }
 
@@ -105,58 +104,33 @@ func pairingTarget(address string) (string, peerRule, error) {
 // with scheme and host lower-cased and only scheme, host and path set, and
 // the peer a plain ws:// connection must reach.
 func checkedAddress(address string) (*url.URL, peerRule, error) {
-	if address == "" || strings.ContainsAny(address, "?#@\\") {
+	u, ok := endpoint.ParseAddress(address)
+	if !ok || u.Scheme != "ws" && u.Scheme != "wss" || strings.ContainsFunc(u.Path, unicode.IsControl) {
 		return nil, peerRule{}, ErrPairAddress
-	}
-	for _, r := range address {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || r == utf8.RuneError {
-			return nil, peerRule{}, ErrPairAddress
-		}
-	}
-	u, err := url.Parse(address)
-	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
-		return nil, peerRule{}, ErrPairAddress
-	}
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	if (scheme != "ws" && scheme != "wss") || host == "" || strings.HasSuffix(u.Host, ":") {
-		return nil, peerRule{}, ErrPairAddress
-	}
-	if p := u.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
-			return nil, peerRule{}, ErrPairAddress
-		}
 	}
 	var peer peerRule
-	if scheme == "ws" {
-		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
+	if u.Scheme == "ws" {
+		host := u.Hostname()
+		switch {
+		case host == "localhost" || net.ParseIP(host).IsLoopback():
 			peer.loopback = true
-		} else if peer.exact = privateTarget(u); peer.exact == "" {
+		case endpoint.PrivateIPv4(host):
+			port, _ := strconv.Atoi(cmp.Or(u.Port(), "80")) // range checked by ParseAddress
+			peer.exact = host + ":" + strconv.Itoa(port)
+		default:
 			return nil, peerRule{}, ErrPairAddress
 		}
 	}
-	for _, r := range u.Path {
-		if unicode.IsControl(r) {
-			return nil, peerRule{}, ErrPairAddress
-		}
-	}
-	return &url.URL{Scheme: scheme, Host: strings.ToLower(u.Host), Path: u.Path}, peer, nil
+	return u, peer, nil
 }
 
 // pairRequest is the first and only client frame.
-type pairRequest struct {
-	Invite string `json:"invite"`
-	Label  string `json:"label"`
-}
+type pairRequest = proto.PairRequest
 
-// pairReply is a daemon frame on the pairing connection. Unknown fields are
-// ignored so the exchange can grow.
+// The version field was historically ignored, including its wire type.
 type pairReply struct {
-	State      string `json:"state"`
-	Check      string `json:"check,omitempty"`
-	ExpiresAt  int64  `json:"expiresAt,omitempty"`
-	Credential string `json:"credential,omitempty"`
-	DeviceID   string `json:"deviceId,omitempty"`
+	proto.PairReply
+	Version json.RawMessage `json:"version"`
 }
 
 // PairDaemon redeems a host-issued invite at address. It sends only the
@@ -220,8 +194,8 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 		return fail(readFailure(setup, err))
 	}
 	switch {
-	case pending.State != "pending":
-		if pending.State == "approved" {
+	case pending.State != proto.PairPending:
+		if pending.State == proto.PairApproved {
 			return fail(ErrPairProtocol) // a credential before the check code
 		}
 		return fail(ErrPairRejected)
@@ -236,9 +210,9 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 		return fail(readFailure(ctx, err))
 	}
 	switch {
-	case done.State == "pending":
+	case done.State == proto.PairPending:
 		return fail(ErrPairProtocol)
-	case done.State != "approved":
+	case done.State != proto.PairApproved:
 		return fail(ErrPairRejected)
 	case !validCredential(done.Credential) || !validDeviceID(done.DeviceID):
 		return fail(ErrPairProtocol)
@@ -269,8 +243,8 @@ func readFailure(ctx context.Context, err error) error {
 }
 
 func isTimeout(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
+	ne, ok := errors.AsType[net.Error](err)
+	return ok && ne.Timeout()
 }
 
 // pairHTTPClient never uses a proxy, a cookie jar, keep-alives or redirects.
@@ -310,51 +284,28 @@ func requireLoopback(_, address string, _ syscall.RawConn) error {
 
 // validInvite accepts 1–256 visible ASCII characters.
 func validInvite(s string) bool {
-	if s == "" || len(s) > maxInviteBytes {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x21 || s[i] > 0x7e {
-			return false
-		}
-	}
-	return true
+	return s != "" && len(s) <= maxInviteBytes && strings.IndexFunc(s, func(r rune) bool {
+		return r < '!' || r > '~'
+	}) < 0
 }
 
 // validPairLabel accepts an optional short label without control, format
 // (bidi) or separator characters other than plain spaces.
 func validPairLabel(s string) bool {
 	s = strings.TrimSpace(s)
-	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > maxPairLabelRunes {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.In(r, unicode.Zl, unicode.Zp) || (unicode.IsSpace(r) && r != ' ') {
-			return false
-		}
-	}
-	return true
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= maxPairLabelRunes && strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || (unicode.IsSpace(r) && r != ' ')
+	}) < 0
 }
 
 func validCheck(s string) bool {
-	if len(s) != 6 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return len(s) == 6 && strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) < 0
 }
 
 // validCredential: the prefix, then URL-safe base64 characters.
 func validCredential(s string) bool {
 	rest, ok := strings.CutPrefix(s, CredentialPrefix)
-	if !ok || len(s) > maxCredentialBytes || len(rest) < minCredentialBytes {
-		return false
-	}
-	return urlSafe(rest)
+	return ok && len(s) <= maxCredentialBytes && len(rest) >= minCredentialBytes && urlSafe(rest)
 }
 
 func validDeviceID(s string) bool {

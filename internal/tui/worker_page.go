@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -99,11 +100,19 @@ func (m *Model) newWorkerPage(t *tab, item view.Item, key string) *workerPage {
 	return w
 }
 
-// workerPages lists the pages of the open inspector and its parents.
-func (m *Model) workerPageByGen(gen uint64) *workerPage {
+// workerPages visits the open inspector and its parents, innermost first.
+func (m *Model) workerPages(yield func(*workerPage) bool) {
 	for p := &m.inspector; p != nil; p = p.parent {
-		if p.worker != nil && p.worker.gen == gen {
-			return p.worker
+		if p.worker != nil && !yield(p.worker) {
+			return
+		}
+	}
+}
+
+func (m *Model) workerPageByGen(gen uint64) *workerPage {
+	for w := range m.workerPages {
+		if w.gen == gen {
+			return w
 		}
 	}
 	return nil
@@ -115,9 +124,9 @@ func (m *Model) pollingPage() *workerPage {
 	if !m.inspectorOpen() {
 		return nil
 	}
-	for p := &m.inspector; p != nil; p = p.parent {
-		if p.worker != nil && !p.worker.done() {
-			return p.worker
+	for w := range m.workerPages {
+		if !w.done() {
+			return w
 		}
 	}
 	return nil
@@ -135,10 +144,7 @@ func (m *Model) workerCurrent(w *workerPage) bool {
 
 // requestWorker asks for what changed since the page's revision.
 func (m *Model) requestWorker(w *workerPage) tea.Cmd {
-	if w == nil || w.pending || w.done() || m.conn == nil {
-		return nil
-	}
-	if !m.workerCurrent(w) {
+	if w == nil || w.pending || w.done() || m.conn == nil || !m.workerCurrent(w) {
 		return nil
 	}
 	w.pending = true
@@ -150,7 +156,7 @@ func (m *Model) requestWorker(w *workerPage) tea.Cmd {
 // ensureWorkerPoll schedules the next read of a live page (Update).
 func (m *Model) ensureWorkerPoll() tea.Cmd {
 	w := m.pollingPage()
-	if w == nil || w.ticking || w.pending || w.done() {
+	if w == nil || w.ticking || w.pending {
 		return nil
 	}
 	w.ticking = true
@@ -169,21 +175,28 @@ func (m *Model) workerPoll(v workerPollMsg) tea.Cmd {
 
 // workerDisconnected: replies of the old connection never arrive.
 func (m *Model) workerDisconnected() {
-	for p := &m.inspector; p != nil; p = p.parent {
-		if p.worker != nil {
-			p.worker.pending = false
-		}
+	for w := range m.workerPages {
+		w.pending = false
 	}
+}
+
+// Only the pending read of the original page and writer may settle.
+func (m *Model) settleWorker(r request) *workerPage {
+	w := m.workerPageByGen(r.version)
+	if w == nil || r.session != w.session || !w.pending {
+		return nil
+	}
+	w.pending = false
+	if !m.workerCurrent(w) || w.done() {
+		return nil
+	}
+	return w
 }
 
 // workerReady applies a reply; replies for a closed or replaced page drop.
 func (m *Model) workerReady(r request, v proto.WorkerTranscript) {
-	w := m.workerPageByGen(r.version)
-	if w == nil || r.session != w.session || !w.pending {
-		return
-	}
-	w.pending = false
-	if !m.workerCurrent(w) || w.done() {
+	w := m.settleWorker(r)
+	if w == nil {
 		return
 	}
 	if v.Unchanged {
@@ -200,12 +213,8 @@ func (m *Model) workerReady(r request, v proto.WorkerTranscript) {
 
 // workerFailed falls back to the brief page, or keeps what was shown.
 func (m *Model) workerFailed(r request, e *proto.Error) {
-	w := m.workerPageByGen(r.version)
-	if w == nil || r.session != w.session || !w.pending {
-		return
-	}
-	w.pending = false
-	if !m.workerCurrent(w) || w.done() {
+	w := m.settleWorker(r)
+	if w == nil {
 		return
 	}
 	reason := e.Reason
@@ -224,27 +233,22 @@ func (m *Model) workerFailed(r request, e *proto.Error) {
 	w.fallback = reason
 }
 
+var workerReasons = map[string]text{
+	proto.WorkerTranscriptNotLive:     {"Pi is not running for this session; the recording can be read only while it runs", "该会话的 Pi 未运行，只有运行时才能读取记录"},
+	proto.WorkerTranscriptUnsupported: {"Reading Worker sessions is unavailable (needs the Worker and pi-ui extensions)", "Worker 会话读取能力不可用（需要 Worker 与 pi-ui 扩展）"},
+	proto.WorkerTranscriptNotRecorded: {"This task saved no session recording", "该任务未保存会话记录"},
+	proto.WorkerTranscriptMissing:     {"The recording file is missing or was cleaned up", "记录文件不存在或已清理"},
+	proto.WorkerTranscriptDenied:      {"No permission to read the recording", "无权读取会话记录"},
+	proto.WorkerTranscriptInvalid:     {"The recording is invalid", "会话记录格式无效"},
+	workerOldDaemon:                   {"This daemon cannot read Worker sessions", "当前 daemon 不支持读取 Worker 会话"},
+	workerUnknown:                     {"The session no longer lists this task's recording", "会话中找不到该任务的记录"},
+	workerNested:                      {"Recordings of nested Worker tasks are not available", "嵌套 Worker 任务的记录不可用"},
+}
+
 // workerReasonText explains a reason code in the UI language.
 func (m *Model) workerReasonText(reason string) string {
-	switch reason {
-	case proto.WorkerTranscriptNotLive:
-		return m.tr("Pi is not running for this session; the recording can be read only while it runs", "该会话的 Pi 未运行，只有运行时才能读取记录")
-	case proto.WorkerTranscriptUnsupported:
-		return m.tr("Reading Worker sessions is unavailable (needs the Worker and pi-ui extensions)", "Worker 会话读取能力不可用（需要 Worker 与 pi-ui 扩展）")
-	case proto.WorkerTranscriptNotRecorded:
-		return m.tr("This task saved no session recording", "该任务未保存会话记录")
-	case proto.WorkerTranscriptMissing:
-		return m.tr("The recording file is missing or was cleaned up", "记录文件不存在或已清理")
-	case proto.WorkerTranscriptDenied:
-		return m.tr("No permission to read the recording", "无权读取会话记录")
-	case proto.WorkerTranscriptInvalid:
-		return m.tr("The recording is invalid", "会话记录格式无效")
-	case workerOldDaemon:
-		return m.tr("This daemon cannot read Worker sessions", "当前 daemon 不支持读取 Worker 会话")
-	case workerUnknown:
-		return m.tr("The session no longer lists this task's recording", "会话中找不到该任务的记录")
-	case workerNested:
-		return m.tr("Recordings of nested Worker tasks are not available", "嵌套 Worker 任务的记录不可用")
+	if message, ok := workerReasons[reason]; ok {
+		return m.say(message)
 	}
 	return m.tr("Reading the recording failed", "会话记录读取失败")
 }
@@ -291,10 +295,7 @@ func (m *Model) workerRows(w *workerPage, width int) render.DocumentRows {
 	if !w.dirty && w.docWidth == width && w.docTheme == th && w.docTools == m.tools {
 		return w.rows
 	}
-	title := workerModelTitle(w.model)
-	if title == "" {
-		title = m.tr("Assistant", "助手")
-	}
+	title := cmp.Or(workerModelTitle(w.model), m.tr("Assistant", "助手"))
 	// Contracts and the final report read as Markdown, like pi-goui; the
 	// recorded items themselves are left unchanged.
 	items, actions := workerInputItems(workerReportItems(w.items, th.Language), w.inputExpanded, th.Language)
@@ -323,7 +324,6 @@ func (m *Model) workerRows(w *workerPage, width int) render.DocumentRows {
 			spans = append(spans, span)
 		}
 	} else {
-		w.head = len(lines) // no document rows to map
 		lines = append(lines, paint(m.tr("No messages yet", "还没有消息"), th.Muted))
 	}
 	if w.incomplete {
@@ -353,19 +353,6 @@ func (w *workerPage) toggleThinking() { w.thinking, w.dirty = !w.thinking, true 
 
 func (w *workerPage) toggleTools() {
 	w.expanded, w.folds, w.dirty = !w.expanded, map[string]bool{}, true
-}
-
-// toggleFold folds the block at document row (pi-goui ToggleFold).
-func (w *workerPage) toggleFold(row int) bool {
-	for i := len(w.doc.Blocks) - 1; i >= 0; i-- {
-		b := w.doc.Blocks[i]
-		if b.Foldable && row >= b.Start && row < b.End {
-			w.folds[b.ID] = !b.Expanded
-			w.dirty = true
-			return true
-		}
-	}
-	return false
 }
 
 // inputAction is the list toggle at document cell (col, row).

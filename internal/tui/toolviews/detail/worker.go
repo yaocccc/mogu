@@ -3,6 +3,8 @@
 package detail
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -34,8 +36,7 @@ func WorkerTasks(item view.Item) []WorkerTask {
 	for _, slot := range snapshot.Tasks {
 		task := slot.Input
 		if !snapshot.Authoritative {
-			task = map[string]any{}
-			maps.Copy(task, slot.Input)
+			task = copyMap(slot.Input)
 			maps.Copy(task, slot.State)
 			if slot.hasResult {
 				task["result"] = slot.Result
@@ -48,16 +49,7 @@ func WorkerTasks(item view.Item) []WorkerTask {
 				}
 			}
 		}
-		title := strings.TrimSpace(stringField(task, "title"))
-		if title == "" {
-			title = stringField(task, "objective")
-		}
-		if title == "" {
-			title = stringField(task, "taskId")
-		}
-		if title == "" {
-			title = "Task"
-		}
+		title := cmp.Or(strings.TrimSpace(stringField(task, "title")), stringField(task, "objective", "taskId"), "Task")
 		isolated := map[string]any{"kind": "worker-ui", "tasks": []any{task}}
 		// Only timing shared by the batch is relevant to a task; never copy
 		// payload/text/controlErrors containing other tasks' private results.
@@ -74,30 +66,27 @@ func WorkerTasks(item view.Item) []WorkerTask {
 }
 
 func (v *Renderer) Worker(item view.Item, args, details map[string]any) {
-	// Capture the original payload before replacing exact result copies
-	// with task references in the display-only details map.
-	payload, _ := json.Marshal(details["payload"])
+	// Check against the original payload before replacing copies with task
+	// references. Preserve all output unless it is an exact semantic duplicate.
+	value, valid := decodeJSON([]byte(item.Text))
+	raw, ok := decodeJSON(item.Details)
+	duplicate := valid && (ok && sameJSON(value, raw) || sameJSON(value, details["payload"]))
 	v.workers(details)
-	// Only omit exact semantic duplicates, never arbitrary messages.
-	if !sameJSON(item.Text, item.Details) && !sameJSON(item.Text, payload) {
-		if value, ok := decodeJSON([]byte(item.Text)); ok {
-			v.Heading(v.L("Output"))
-			v.Value(value, "")
-		} else {
-			v.Output(item.Text)
-		}
+	if duplicate {
+		return
+	}
+	if valid {
+		v.Heading(v.L("Output"))
+		v.Value(value, "")
+	} else {
+		v.Output(item.Text)
 	}
 }
 
-func sameJSON(text string, raw json.RawMessage) bool {
-	a, aok := decodeJSON([]byte(text))
-	b, bok := decodeJSON(raw)
-	if !aok || !bok {
-		return false
-	}
+func sameJSON(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
-	return string(x) == string(y)
+	return bytes.Equal(x, y)
 }
 
 func (v *Renderer) workers(details map[string]any) {
@@ -145,28 +134,20 @@ func (v *Renderer) workers(details map[string]any) {
 	}
 	// Final snapshots repeat task results in payload.result.results. Keep the
 	// envelope and unknown fields, but link exact copies to the sections above.
-	if payload, ok := details["payload"].(map[string]any); ok {
-		payload = copyMap(payload)
-		if result, ok := payload["result"].(map[string]any); ok {
-			result = copyMap(result)
-			if values, ok := result["results"].([]any); ok {
-				values = append([]any(nil), values...)
-				for i, value := range values {
-					if i >= len(tasks) {
-						break
-					}
-					if task, ok := tasks[i].(map[string]any); ok {
-						if saved, ok := task["result"]; ok {
-							if repeatsSaved(value, saved) {
-								values[i] = fmt.Sprintf(v.L("See Task %d result above"), i+1)
-							}
-						}
-					}
-				}
-				result["results"] = values
+	payload, _ := details["payload"].(map[string]any)
+	result, _ := payload["result"].(map[string]any)
+	if values, ok := result["results"].([]any); ok {
+		values = append([]any(nil), values...)
+		for i, value := range values[:min(len(values), len(tasks))] {
+			task, _ := tasks[i].(map[string]any)
+			if saved, ok := task["result"]; ok && repeatsSaved(value, saved) {
+				values[i] = fmt.Sprintf(v.L("See Task %d result above"), i+1)
 			}
-			payload["result"] = result
 		}
+		// Copy the path to the changed list, never the caller's input maps.
+		result, payload = copyMap(result), copyMap(payload)
+		result["results"] = values
+		payload["result"] = result
 		details["payload"] = payload
 	}
 	delete(details, "tasks")
@@ -178,9 +159,7 @@ func (v *Renderer) workers(details map[string]any) {
 func repeatsSaved(value, saved any) bool {
 	v, ok := value.(map[string]any)
 	if !ok {
-		a, _ := json.Marshal(saved)
-		b, _ := json.Marshal(value)
-		return string(a) == string(b)
+		return sameJSON(saved, value)
 	}
 	s, ok := saved.(map[string]any)
 	if !ok {

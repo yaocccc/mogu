@@ -15,11 +15,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
@@ -69,7 +68,7 @@ type Server struct {
 	routeCleanup  map[*execution.Session]string
 	cfg           Config
 	backends      *driver.Registry
-	index         *catalog.Store
+	index         *catalog.Store // always open before serving, even without a persistent state directory
 	ledger        routeLedger
 	scanner       *catalog.Scanner
 	byLogical     map[string]*handle
@@ -219,7 +218,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			id, ok = s.pairing.authenticate(credential)
 		}
 		if !ok {
-			http.Error(w, "unauthorized", 401)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		s.serveWS(w, r, id, []string{proto.WSSubprotocol})
@@ -277,10 +276,8 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request, device string, 
 	// compact) awaits a dialog response or another Pi command from this client.
 	q := make(chan proto.Frame, 32)
 	var loops sync.WaitGroup
-	loops.Add(2)
-	go func() { defer loops.Done(); p.writeLoop() }()
-	go func() {
-		defer loops.Done()
+	loops.Go(p.writeLoop)
+	loops.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -289,7 +286,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request, device string, 
 				s.dispatch(p, f)
 			}
 		}
-	}()
+	})
 	defer func() { cancel(); c.CloseNow(); loops.Wait() }()
 	for {
 		kind, data, err := c.Read(ctx)
@@ -382,8 +379,7 @@ func wireErr(err error) *proto.Error {
 	if err == nil {
 		return nil
 	}
-	var pe *proto.Error
-	if errors.As(err, &pe) {
+	if pe, ok := errors.AsType[*proto.Error](err); ok {
 		return pe
 	}
 	if errors.Is(err, rpc.ErrSessionBusy) {
@@ -407,14 +403,21 @@ func (p *peer) reply(id uint64, v any, err error) {
 	}
 	p.send(outgoing{data: marshal(f)})
 }
-func (s *Server) detach(p *peer) {
-	s.mu.Lock()
-	delete(s.peers, p)
-	s.dashboard.leave(p)
+
+// Copy membership under mu. Posting to a handle must wait until after unlock.
+func (s *Server) handlesLocked() []*handle {
 	hs := make([]*handle, 0, len(s.handles))
 	for _, h := range s.handles {
 		hs = append(hs, h)
 	}
+	return hs
+}
+
+func (s *Server) detach(p *peer) {
+	s.mu.Lock()
+	delete(s.peers, p)
+	s.dashboard.leave(p)
+	hs := s.handlesLocked()
 	s.mu.Unlock()
 	for _, h := range hs {
 		h.post(func() {
@@ -430,13 +433,17 @@ func (s *Server) broadcastLocked(msg outgoing) {
 		p.send(msg)
 	}
 }
+func (s *Server) broadcast(name string, data any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.broadcastLocked(event(name, data))
+}
+
 func (s *Server) changed() {
 	if s.scanner != nil {
 		s.scanner.Refresh()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.broadcastLocked(event(proto.EventSessionsChanged, struct{}{}))
+	s.broadcast(proto.EventSessionsChanged, struct{}{})
 }
 
 // running reports whether a phase has a Pi instance. Only such handles are
@@ -510,8 +517,25 @@ func decode(raw json.RawMessage, v any) error {
 	}
 	return nil
 }
+
+// requestParams replies to malformed requests before the actor starts work.
+func requestParams[T any](p *peer, f proto.Frame) (T, bool) {
+	var v T
+	err := decode(f.Params, &v)
+	if err != nil {
+		p.reply(f.ID, nil, err)
+	}
+	return v, err == nil
+}
+
+func (s *Server) lookupHandle(id string) *handle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.handles[id]
+}
+
 func (s *Server) dispatch(p *peer, f proto.Frame) {
-	if s.routeDispatch(p, f) || s.logicalDispatch(p, f) {
+	if s.logicalDispatch(p, f) {
 		return
 	}
 	var result any
@@ -541,18 +565,13 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		p.reply(f.ID, s.liveForLocked(p.logical.Load()), nil)
 		s.mu.Unlock()
 		return
-	case proto.MethodSessionNew, proto.MethodSessionOpen:
-		s.open(p, f)
-		return
 	case proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodFSDirs:
 		result, err = s.diskQuery(f)
-	case proto.MethodSessionsRename, proto.MethodSessionsDelete:
-		s.mutate(p, f, "")
-		return
 	case proto.MethodProjectsList, proto.MethodProjectsAdd, proto.MethodProjectsUse, proto.MethodProjectsRename, proto.MethodProjectsPin, proto.MethodProjectsDelete:
 		result, err = s.projects(f)
 	case proto.MethodModelsPreview:
-		result, err = s.modelsPreview(f)
+		s.previewModels(p, f)
+		return
 	case proto.MethodUsagePlans:
 		if s.usage != nil {
 			s.usage.reply(p, f.ID)
@@ -586,39 +605,110 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 				return
 			}
 		}
-	case proto.MethodSessionFork:
-		s.forkSession(p, f)
-		return
-	case proto.MethodSessionWorkerTranscript:
-		// Polling a recording is not session activity: it neither touches
-		// the idle clock nor starts Pi.
-		var ref proto.SessionRef
-		if err = decode(f.Params, &ref); err == nil {
-			s.mu.Lock()
-			h := s.handles[ref.Session]
-			s.mu.Unlock()
-			if h != nil && h.post(func() { h.workerTranscript(p, f.ID, f.Params) }) {
-				return
-			}
-			err = problem(proto.CodeNotFound, "unknown session")
-		}
-	case proto.MethodSessionSubscribe, proto.MethodSessionHistory, proto.MethodSessionItemChunk, proto.MethodSessionUnsubscribe, proto.MethodSessionClose, proto.MethodFSFiles, proto.MethodSessionPrompt, proto.MethodSessionAbort, proto.MethodSessionDequeue, proto.MethodSessionCompact, proto.MethodSessionModels, proto.MethodSessionSetModel, proto.MethodSessionThinkingLevels, proto.MethodSessionSetThinking, proto.MethodSessionCommands, proto.MethodSessionDialog:
-		var ref proto.SessionRef
-		if err = decode(f.Params, &ref); err == nil && f.Method == proto.MethodFSFiles && ref.Session == "" {
-			s.draftFiles(p, f)
+	case proto.MethodSessionNew:
+		v, ok := requestParams[proto.SessionNewParams](p, f)
+		if !ok {
 			return
 		}
+		err = routeError(s.startNew(p, f.ID, v))
 		if err == nil {
-			s.mu.Lock()
-			h := s.handles[ref.Session]
-			s.mu.Unlock()
-			if h != nil && h.post(func() { h.compatRequest(p, f) }) {
-				return
-			}
-			err = problem(proto.CodeNotFound, "unknown session")
+			return
 		}
+	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge:
+		if !p.routes.Load() {
+			err = logicalUnavailable("negotiation_required")
+			break
+		}
+		v, ok := requestParams[proto.OperationRef](p, f)
+		if !ok {
+			return
+		}
+		lookup := s.index.Operation
+		if f.Method == proto.MethodOperationsAcknowledge {
+			lookup = s.acknowledge
+		}
+		op, e := lookup(p.ctx, v.OperationID)
+		result, err = statusOf(op), routeError(e)
 	default:
-		err = problem(proto.CodeUnknownMethod, "unknown method")
+		if err = s.dispatchSession(p, f); err == nil {
+			return
+		}
 	}
 	p.reply(f.ID, result, err)
+}
+
+// Resolve the method before decoding any session reference. A nil error
+// transfers responsibility for the reply to the selected handler.
+func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
+	var routed, checkTail bool
+	switch f.Method {
+	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit:
+		if !p.routes.Load() {
+			return logicalUnavailable("negotiation_required")
+		}
+		routed = true
+	case proto.MethodSessionModels, proto.MethodSessionAbort, proto.MethodSessionClose:
+		routed = p.routes.Load()
+		if !routed {
+			var close proto.SessionCloseParams
+			checkTail = f.Method == proto.MethodSessionModels || f.Method == proto.MethodSessionClose && decode(f.Params, &close) == nil && !close.Force
+		}
+	case proto.MethodSessionPrompt, proto.MethodSessionCompact, proto.MethodSessionDequeue, proto.MethodSessionFork,
+		proto.MethodSessionSetModel, proto.MethodSessionSetThinking, proto.MethodSessionThinkingLevels, proto.MethodSessionCommands:
+		checkTail = true
+	case proto.MethodSessionWorkerTranscript, proto.MethodSessionSubscribe, proto.MethodSessionHistory,
+		proto.MethodSessionItemChunk, proto.MethodSessionUnsubscribe, proto.MethodFSFiles, proto.MethodSessionDialog:
+	default:
+		return problem(proto.CodeUnknownMethod, "unknown method")
+	}
+
+	var ref proto.SessionRef
+	err := decode(f.Params, &ref)
+	// Even read-like legacy operations may call ensureLive. Do not open or
+	// fork an uncertain writer on the strength of a human acknowledgement.
+	if checkTail && err == nil {
+		s.mu.Lock()
+		var id string
+		if h := s.handles[ref.Session]; h != nil {
+			id = h.logicalID
+		}
+		s.mu.Unlock()
+		if id != "" {
+			if e := s.index.CheckTail(p.ctx, id); e != nil {
+				return routeError(e)
+			}
+		}
+	}
+	if f.Method == proto.MethodSessionFork {
+		s.forkSession(p, f) // validates its own params and ignores subscription fields
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if f.Method == proto.MethodFSFiles && ref.Session == "" {
+		s.draftFiles(p, f)
+		return nil
+	}
+	h := s.lookupHandle(ref.Session)
+	if h != nil && h.post(func() {
+		switch {
+		case routed:
+			h.routeRequest(p, f)
+		case f.Method == proto.MethodSessionWorkerTranscript:
+			// Recording polls must not touch the idle clock or start Pi.
+			h.workerTranscript(p, f.ID, f.Params)
+		default:
+			h.compatRequest(p, f)
+		}
+	}) {
+		return nil
+	}
+	if routed {
+		if h == nil {
+			return problem(proto.CodeNotFound, "no such session")
+		}
+		return problem(proto.CodeNotFound, "session closed")
+	}
+	return problem(proto.CodeNotFound, "unknown session")
 }

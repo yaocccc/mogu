@@ -2,7 +2,6 @@ package config
 
 import (
 	"errors"
-	"maps"
 	"slices"
 )
 
@@ -68,10 +67,6 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 	if err != nil {
 		return err
 	}
-	before, err := readDaemonTokens()
-	if err != nil {
-		return err
-	}
 	if !slices.Contains(list, u) {
 		list = append(list, u)
 	}
@@ -80,11 +75,8 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 		aliases[key] = name
 		updates[daemonAliasesKey] = aliases
 	}
-	after := maps.Clone(before)
-	if remember {
-		after[key] = token
-	} else {
-		delete(after, key)
+	if !remember {
+		token = ""
 	}
-	return commitWithTokens(before, after, updates)
+	return commitWithToken(key, token, updates)
 }

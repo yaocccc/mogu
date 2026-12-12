@@ -1,4 +1,5 @@
 import { computed, ref, watch } from 'vue'
+import { once } from '@/lib/once'
 import { daemonNow } from '@/stores/daemon'
 import { sessions, tabMeta } from '@/stores/sessions'
 import { deadline } from './pending'
@@ -11,22 +12,11 @@ export const now = ref(daemonNow())
 
 const timed = computed(() => sessions.tabs.some((tab) => (tabMeta(tab)?.dialogs ?? []).some((d) => deadline(d) > 0)))
 
-let timer: ReturnType<typeof setInterval> | undefined
-let installed = false
-
-export function installClock(): void {
-  if (installed) return
-  installed = true
-  watch(
-    timed,
-    (on) => {
-      now.value = daemonNow()
-      if (on && !timer) timer = setInterval(() => (now.value = daemonNow()), 250)
-      if (!on && timer) {
-        clearInterval(timer)
-        timer = undefined
-      }
-    },
-    { immediate: true },
-  )
-}
+export const installClock = once(() => {
+  watch(timed, (on, _, cleanup) => {
+    now.value = daemonNow()
+    if (!on) return
+    const timer = setInterval(() => { now.value = daemonNow() }, 250)
+    cleanup(() => clearInterval(timer))
+  }, { immediate: true })
+})

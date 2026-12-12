@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { connection } from '@/stores/connection'
-import { daemons, isPaired, loadDaemons, openDaemonPanel, requestPairing, switchTo } from '@/stores/daemons'
+import { daemons, isPaired, loadDaemons, openDaemonPanel, requestPairing, switchFromUI } from '@/stores/daemons'
 import { readPairLink } from '@/lib/pairing'
 import AppShell from './AppShell.vue'
 import ConnectScreen from './ConnectScreen.vue'
@@ -28,13 +28,7 @@ onMounted(async () => {
     requestPairing()
   }
   const id = daemons.current
-  if (id && isPaired(id)) {
-    try {
-      await switchTo(id)
-    } catch {
-      /* ConnectScreen explains daemons.failure */
-    }
-  }
+  if (id && isPaired(id)) await switchFromUI(id)
   // Connected already: the pairing form opens in the switcher.
   if (daemons.pairLink && connection.state === 'open') openDaemonPanel()
   starting.value = false

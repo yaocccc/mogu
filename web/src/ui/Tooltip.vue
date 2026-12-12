@@ -1,22 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { useHover } from './timing'
 
 /** A small hover/focus hint above its content. Text only. */
 withDefaults(defineProps<{ text: string; placement?: 'top' | 'bottom' }>(), { placement: 'top' })
-const show = ref(false)
-let timer: ReturnType<typeof setTimeout> | undefined
-function enter() {
-  clearTimeout(timer)
-  timer = setTimeout(() => (show.value = true), 350)
-}
-function leave() {
-  clearTimeout(timer)
-  show.value = false
-}
+const { shown: show, enter, leave } = useHover(false, 350)
 </script>
 
 <template>
-  <span class="relative inline-flex" @mouseenter="enter" @mouseleave="leave" @focusin="enter" @focusout="leave">
+  <span class="relative inline-flex" @mouseenter="enter(true)" @mouseleave="leave" @focusin="enter(true)" @focusout="leave">
     <slot />
     <span
       v-if="show && text"

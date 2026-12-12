@@ -31,9 +31,7 @@ func TestMultiBackendCLIOverridesInstance(t *testing.T) {
 	cfg := map[string]any{"backends": []map[string]any{{"id": "p", "driver": "pi", "root": filepath.Join(home, "from-config"), "enabled": true}}}
 	data, err := json.Marshal(cfg)
 	require.NoError(t, err)
-	if err = os.WriteFile(filepath.Join(state, proto.DaemonConfigFile), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(state, proto.DaemonConfigFile), data, 0600))
 	forced := filepath.Join(home, "explicit")
 	e, _ := startDaemon(t, state, "--agent-dir", forced, "--listen", "127.0.0.1:0", "--no-plan-usage")
 	require.That(t, e.AgentDir == forced, "flag ignored", e.AgentDir)

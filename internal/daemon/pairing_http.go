@@ -23,7 +23,7 @@ func deviceCredential(r *http.Request) (string, bool) {
 	}
 	found := ""
 	for _, h := range r.Header.Values("Sec-WebSocket-Protocol") {
-		for _, p := range strings.Split(h, ",") {
+		for p := range strings.SplitSeq(h, ",") {
 			if v, ok := strings.CutPrefix(strings.TrimSpace(p), proto.WSAuthSubprotocolPrefix); ok {
 				if found != "" {
 					return "", false // ambiguous
@@ -163,7 +163,7 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
 		writeHealth(w)
 	case proto.WSPath:
 		if !s.masterAuthorized(r) {
-			http.Error(w, "unauthorized", 401)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		s.serveWS(w, r, "", nil)

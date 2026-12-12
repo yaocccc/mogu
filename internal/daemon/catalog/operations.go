@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"database/sql"
@@ -39,25 +40,26 @@ func (s *Store) SelectRoute(ctx context.Context, id, route, thinking string, exp
 		return Logical{}, ErrSelectionConflict
 	}
 	var l Logical
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		var err error
-		l, err = get(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if l.SelectionVersion != expected {
-			return ErrSelectionConflict
-		}
-		if err = updateOne(tx.ExecContext(ctx, `UPDATE logical_sessions SET selected_route=?,selected_thinking=?,selection_version=selection_version+1 WHERE logical_id=? AND selection_version=?`, route, thinking, id, expected)); err != nil {
-			return err
-		}
-		l.SelectedRoute, l.Thinking, l.SelectionVersion = route, thinking, expected+1
-		return nil
+	err := s.write(ctx, func(tx *writeTx) error {
+		return tx.setSelection(&l, id, route, thinking, expected)
 	})
 	if err != nil {
 		return Logical{}, err
 	}
 	return l, nil
+}
+
+// Update the shared choice only for the exact generation just read.
+func (tx *writeTx) setSelection(l *Logical, id, route, thinking string, expected uint64) error {
+	*l = tx.logical(id)
+	if l.SelectionVersion != expected {
+		return ErrSelectionConflict
+	}
+	tx.update(`UPDATE logical_sessions SET selected_route=?,selected_thinking=?,selection_version=selection_version+1 WHERE logical_id=? AND selection_version=?`, route, thinking, id, expected)
+	if tx.err == nil {
+		l.SelectedRoute, l.Thinking, l.SelectionVersion = route, thinking, expected+1
+	}
+	return tx.err
 }
 
 const opSelect = `SELECT operation_id,logical_id,coalesce((SELECT origin_id FROM native_dispatch WHERE operation_id=operations.operation_id),''),kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),(SELECT x.dispatched FROM turn_targets x WHERE x.operation_id=operations.operation_id),created),route,thinking,expected_version,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
@@ -95,28 +97,31 @@ func scanOperation(r row) (Operation, []byte, error) {
 	}
 	return op, digest, nil
 }
+func operation(r row) (Operation, error) {
+	op, _, err := scanOperation(r)
+	return op, err
+}
+
 func isIntent(i string) bool { return i == "next" || i == "steer" || i == "followUp" }
-func readOperation(ctx context.Context, q reader, id string) (Operation, []byte, error) {
-	return scanOperation(q.QueryRowContext(ctx, opSelect+` WHERE operation_id=?`, id))
+
+const operationByID = opSelect + ` WHERE operation_id=?`
+
+func (tx *writeTx) operation(id string) Operation {
+	return readOne(tx, operation, operationByID, id)
 }
 
 // Operation also finds creationIds. Never interpret an existing record as
 // permission to dispatch, even when it was interrupted before native delivery.
 func (s *Store) Operation(ctx context.Context, id string) (Operation, error) {
-	op, _, err := readOperation(ctx, s.db, id)
-	return op, err
+	return operation(s.db.QueryRowContext(ctx, operationByID, id))
 }
 
 // RegisterOperation checks idempotency *before* mutable preconditions. The
 // actor supplies the same canonical payload on retries. Neither the payload
 // nor an unkeyed digest of it may cross the SQL boundary.
 func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint []byte) (Operation, bool, error) {
-	if op.State == "" {
-		op.State = "registered"
-	}
-	if op.Kind == "" {
-		op.Kind = "submit"
-	}
+	op.State = cmp.Or(op.State, "registered")
+	op.Kind = cmp.Or(op.Kind, "submit")
 	canRegister := op.State == "registered" || op.State == "queued" && op.Intent == "next"
 	if !canRegister || op.Kind != "submit" || !isIntent(op.Intent) || len(fingerprint) == 0 ||
 		op.Receipt != "" || op.Reason != "" || op.ID == "" || !metadataToken(op.ID, 256) ||
@@ -127,8 +132,8 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 	digest := s.Digest(fingerprint)
 	var saved Operation
 	var fresh bool
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		prev, sum, err := readOperation(ctx, tx, op.ID)
+	err := s.write(ctx, func(tx *writeTx) error {
+		prev, sum, err := scanOperation(tx.raw.QueryRowContext(ctx, operationByID, op.ID))
 		if err == nil {
 			if prev.Kind != op.Kind || prev.SubmittedID() != op.LogicalID || prev.Route != op.Route ||
 				prev.Thinking != op.Thinking || prev.Intent != op.Intent || prev.Version != op.Version || !hmac.Equal(sum, digest) {
@@ -140,10 +145,7 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		l, err := get(ctx, tx, op.LogicalID)
-		if err != nil {
-			return err
-		}
+		l := tx.logical(op.LogicalID)
 		if !op.LocalRoute && (l.SelectionVersion != op.Version || l.SelectedRoute != op.Route || l.Thinking != op.Thinking) {
 			return ErrSelectionConflict
 		}
@@ -151,23 +153,28 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 		// queueing during a handoff, but never admit new work past known
 		// delivery uncertainty or a persistent tail fence.
 		if op.State == "queued" {
-			err = noUncertainDelivery(ctx, tx, op.LogicalID)
+			if tx.err == nil {
+				tx.err = noUncertainDelivery(ctx, tx.raw, op.LogicalID)
+			}
 		} else {
-			err = noUnresolved(ctx, tx, op.LogicalID)
-		}
-		if err != nil {
-			return err
+			tx.requireResolved(op.LogicalID)
 		}
 		now := time.Now().UnixMilli()
-		_, err = tx.ExecContext(ctx, `INSERT INTO operations(operation_id,logical_id,kind,route,thinking,expected_version,stage,request_digest,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.Version, op.State, digest, now, now)
+		tx.exec(`INSERT INTO operations(operation_id,logical_id,kind,route,thinking,expected_version,stage,request_digest,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.Version, op.State, digest, now, now)
 		op.EvidenceAfter = now
 		saved, fresh = op, true
-		return err
+		return tx.err
 	})
 	if err != nil {
 		return Operation{}, false, err
 	}
 	return saved, fresh, nil
+}
+
+func (tx *writeTx) requireResolved(id string) {
+	if tx.err == nil {
+		tx.err = noUnresolved(tx.ctx, tx.raw, id)
+	}
 }
 
 func noUnresolved(ctx context.Context, q reader, id string) error {
@@ -181,15 +188,7 @@ func (s *Store) CheckDelivery(ctx context.Context, id string) error {
 	return noUncertainDelivery(ctx, s.db, id)
 }
 func noUncertainDelivery(ctx context.Context, q reader, id string) error {
-	var blocked bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND ((kind IN `+submitKinds+` AND `+unresolvedSubmit+`) OR (kind='create' AND (stage='create_unknown' OR stage IN ('bound','creating') AND `+unconfirmedCreate+`)))) OR EXISTS(SELECT 1 FROM tail_fences WHERE logical_id=?)`, id, id).Scan(&blocked)
-	if err != nil {
-		return err
-	}
-	if blocked {
-		return ErrUnresolved
-	}
-	return nil
+	return checkPredicate(ctx, q, false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND ((kind IN `+submitKinds+` AND `+unresolvedSubmit+`) OR (kind='create' AND (stage='create_unknown' OR stage IN ('bound','creating') AND `+unconfirmedCreate+`)))) OR EXISTS(SELECT 1 FROM tail_fences WHERE logical_id=?)`, id, id)
 }
 
 func validTransition(o Operation, to, reason string) bool {
@@ -233,40 +232,25 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 		return Operation{}, ErrConflict
 	}
 	var saved Operation
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		o, _, err := readOperation(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+	err := s.write(ctx, func(tx *writeTx) error {
+		o := tx.operation(id)
 		if o.State != from || !validTransition(o, to, reason) {
 			return ErrConflict
 		}
 		// A handoff acceptance must publish its segment and receipt atomically.
 		if (from == "send_attempting" || from == "unknown") && to != "acknowledged" {
-			stage, err := transferStage(ctx, tx, id)
-			if err != nil {
-				return err
-			}
-			if stage != "" {
+			if readOne(tx, scalar[string], `SELECT coalesce((SELECT result FROM transfers WHERE transfer_id=?),'')`, id) != "" {
 				return ErrConflict
 			}
 		}
 		if to == "acknowledged" {
-			if err := fenceTail(ctx, tx, o); err != nil {
-				return err
-			}
+			tx.fenceTail(o)
 		}
 		if to == "send_attempting" {
-			if err := noUnresolved(ctx, tx, o.LogicalID); err != nil {
-				return err
-			}
+			tx.requireResolved(o.LogicalID)
 			now := time.Now().UnixMilli()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO native_dispatch(operation_id,dispatched) VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET dispatched=excluded.dispatched`, o.ID, now); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO turn_targets SELECT ?,segment_id,? FROM segments WHERE logical_id=? AND state='open' AND ordinal>0`, o.ID, now, o.LogicalID); err != nil {
-				return err
-			}
+			tx.exec(`INSERT INTO native_dispatch(operation_id,dispatched) VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET dispatched=excluded.dispatched`, o.ID, now)
+			tx.exec(`INSERT INTO turn_targets SELECT ?,segment_id,? FROM segments WHERE logical_id=? AND state='open' AND ordinal>0`, o.ID, now, o.LogicalID)
 		}
 		if receipt != "" {
 			// No native receipt can be minted before dispatch or by a human acknowledgement.
@@ -282,12 +266,9 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 		} else if to != "acknowledged" {
 			o.Reason = reason
 		}
-		o.State = to
-		if err = updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage=?,native_receipt=?,error_category=?,updated=? WHERE operation_id=? AND stage=?`, to, o.Receipt, o.Reason, time.Now().UnixMilli(), id, from)); err != nil {
-			return err
-		}
 		saved = o
-		return nil
+		saved.State = to
+		return tx.saveOp(o, to, o.Receipt, o.Reason)
 	})
 	if err != nil {
 		return Operation{}, err
@@ -299,40 +280,20 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 // requests. An acknowledged send is never downgraded to unacknowledged. A
 // missing terminal event is not proof of native success or non-delivery.
 func (s *Store) RecoverOperations(ctx context.Context) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE transfers SET result='unknown' WHERE result='attempting'`); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE client_creates SET result='unconfirmed' WHERE result='pending'`); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE operations SET stage=CASE stage WHEN 'send_attempting' THEN 'unknown' WHEN 'accepted' THEN 'accepted' ELSE 'interrupted_unsent' END,error_category=CASE stage WHEN 'accepted' THEN 'terminal_unknown' ELSE 'daemon_restarted' END,updated=? WHERE kind IN `+submitKinds+` AND (stage IN ('registered','queued','send_attempting') OR (stage='accepted' AND error_category<>'terminal_unknown'))`, time.Now().UnixMilli())
-		return err
+	return s.write(ctx, func(tx *writeTx) error {
+		tx.exec(`UPDATE transfers SET result='unknown' WHERE result='attempting'`)
+		tx.exec(`UPDATE client_creates SET result='unconfirmed' WHERE result='pending'`)
+		tx.exec(`UPDATE operations SET stage=CASE stage WHEN 'send_attempting' THEN 'unknown' WHEN 'accepted' THEN 'accepted' ELSE 'interrupted_unsent' END,error_category=CASE stage WHEN 'accepted' THEN 'terminal_unknown' ELSE 'daemon_restarted' END,updated=? WHERE kind IN `+submitKinds+` AND (stage IN ('registered','queued','send_attempting') OR (stage='accepted' AND error_category<>'terminal_unknown'))`, time.Now().UnixMilli())
+		return tx.err
 	})
 }
 
 func (s *Store) PendingOperations(ctx context.Context, id string) ([]Operation, error) {
-	rows, err := s.db.QueryContext(ctx, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND NOT EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id)) OR (kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','unknown','accepted'))) ORDER BY rowid`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Operation{}
-	for rows.Next() {
-		o, _, err := scanOperation(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, o)
-	}
-	return out, rows.Err()
+	return collect(ctx, s.db, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND NOT EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id)) OR (kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','unknown','accepted'))) ORDER BY rowid`, id)
 }
 
 func (o Operation) SubmittedID() string {
-	if o.OriginID != "" {
-		return o.OriginID
-	}
-	return o.LogicalID
+	return cmp.Or(o.OriginID, o.LogicalID)
 }
 
 // Redirect moves only not-yet-sent operations. Replays still authenticate
@@ -342,21 +303,15 @@ func (s *Store) Redirect(ctx context.Context, from, to string, ops []Operation) 
 	if from == to || len(ops) == 0 {
 		return ErrConflict
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := noUnresolved(ctx, tx, to); err != nil {
-			return err
-		}
+	return s.write(ctx, func(tx *writeTx) error {
+		tx.requireResolved(to)
 		for _, o := range ops {
 			if o.Intent != "next" || o.State != "registered" && o.State != "queued" {
 				return ErrConflict
 			}
-			if err := updateOne(tx.ExecContext(ctx, `UPDATE operations SET logical_id=? WHERE operation_id=? AND logical_id=? AND stage=? AND kind='submit:next'`, to, o.ID, from, o.State)); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO native_dispatch(operation_id,origin_id) VALUES(?,?)`, o.ID, from); err != nil {
-				return err
-			}
+			tx.update(`UPDATE operations SET logical_id=? WHERE operation_id=? AND logical_id=? AND stage=? AND kind='submit:next'`, to, o.ID, from, o.State)
+			tx.exec(`INSERT INTO native_dispatch(operation_id,origin_id) VALUES(?,?)`, o.ID, from)
 		}
-		return nil
+		return tx.err
 	})
 }

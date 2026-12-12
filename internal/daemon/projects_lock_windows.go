@@ -9,18 +9,9 @@ import (
 
 // Same protocol as pi-goui lockFrontend on Windows.
 func lockProjects(path string) (func() error, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	err = retryProjectLock(path, func() error {
+	return lockProjectFile(path, func(f *os.File) error {
 		return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, new(windows.Overlapped))
 	}, func(err error) bool {
 		return errors.Is(err, windows.ERROR_LOCK_VIOLATION)
 	})
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f.Close, nil
 }

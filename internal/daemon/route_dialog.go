@@ -144,9 +144,7 @@ func (h *handle) declineRouteDialog(w *execution.Session, a driver.Answer) {
 	h.invokeRouteAnswer(w, a, func(error) { h.routes.declining-- }, nil)
 }
 func (h *handle) invokeRouteAnswer(w *execution.Session, a driver.Answer, done func(error), lost func()) {
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 5*time.Second)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, 5*time.Second, func(ctx context.Context) {
 		err := w.Answer(ctx, a)
 		if !h.post(func() { done(err) }) && lost != nil {
 			lost()

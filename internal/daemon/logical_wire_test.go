@@ -113,9 +113,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 		}
 		require.NoError(t, err)
 	}
-	if err = index.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, index.Close())
 	start := func() (*wire, *wire, func()) {
 		s, err := daemon.New(daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: agent, Pi: bin, Backends: reg, NoPlanUsage: true})
 		require.NoError(t, err)

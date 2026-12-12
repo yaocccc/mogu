@@ -1,8 +1,7 @@
 import { reactive } from 'vue'
-import { Codes, WorkerTranscriptReasons as R } from '@/protocol/types'
-import type { Item, WorkerTranscript, WorkerTranscriptParams } from '@/protocol/types'
+import { Codes, WorkerTranscriptReasons as R, type WorkerTranscript, type WorkerTranscriptParams } from '@/protocol/types'
 import { LocalCodes, errorCode, isMoguError } from '@/protocol/errors'
-import { t } from '@/lib/i18n'
+import { messages, t } from '@/lib/i18n'
 
 /**
  * Reads one Worker task's own conversation (session.workerTranscript), like
@@ -26,19 +25,26 @@ export const NOT_LISTED = 'not_found'
 /** A Worker task inside a Worker recording. */
 export const NESTED = 'nested'
 
-export interface PollState {
+/** Full replies replace the recording. Omitted fields reset to the same
+ * defaults as a recording which has not yet arrived. */
+function recording(v?: WorkerTranscript) {
+  return {
+    revision: v?.revision ?? 0,
+    items: v?.items ?? [],
+    omitted: v?.omitted ?? 0,
+    model: v?.model ?? '',
+    busy: !!v?.busy,
+    ended: !!v?.ended,
+    status: v?.status ?? '',
+    incomplete: !!v?.incomplete,
+    reason: v?.reason ?? '',
+    error: v?.error ?? '',
+  }
+}
+
+export interface PollState extends ReturnType<typeof recording> {
   /** A first reply arrived. */
   loaded: boolean
-  revision: number
-  items: Item[]
-  omitted: number
-  model: string
-  busy: boolean
-  ended: boolean
-  status: string
-  incomplete: boolean
-  reason: string
-  error: string
   /** Non-empty: no recording can be shown, why (a reason code). */
   fallback: string
   /** A read failed after content was shown; nothing more is read. */
@@ -64,16 +70,7 @@ function defaultSchedule(fn: () => void, ms: number): () => void {
 export class TranscriptPoller {
   readonly state: PollState = reactive({
     loaded: false,
-    revision: 0,
-    items: [],
-    omitted: 0,
-    model: '',
-    busy: false,
-    ended: false,
-    status: '',
-    incomplete: false,
-    reason: '',
-    error: '',
+    ...recording(),
     fallback: '',
     failed: false,
     paused: true,
@@ -158,16 +155,7 @@ export class TranscriptPoller {
       return
     }
     s.loaded = true
-    s.revision = v.revision ?? 0
-    s.items = v.items ?? []
-    s.omitted = v.omitted ?? 0
-    s.model = v.model ?? ''
-    s.busy = !!v.busy
-    s.ended = !!v.ended
-    s.status = v.status ?? ''
-    s.incomplete = !!v.incomplete
-    s.reason = v.reason ?? ''
-    s.error = v.error ?? ''
+    Object.assign(s, recording(v))
   }
 
   private failed(e: unknown): void {
@@ -178,7 +166,7 @@ export class TranscriptPoller {
       this.stop()
       return
     }
-    let reason = isMoguError(e) ? e.reason : ''
+    let reason = e.reason
     if (code === Codes.UnknownMethod) reason = OLD_DAEMON
     else if (code === Codes.NotFound) reason = NOT_LISTED
     else if (!reason) reason = R.Failed
@@ -194,29 +182,21 @@ export class TranscriptPoller {
   }
 }
 
+const reasonLabel = messages({
+  [R.NotLive]: ['Pi is not running for this session; the recording can be read only while it runs', '该会话的 Pi 未运行，只有运行时才能读取记录'],
+  [R.Unsupported]: ['Reading Worker sessions is unavailable (needs the Worker and pi-ui extensions)', 'Worker 会话读取能力不可用（需要 Worker 与 pi-ui 扩展）'],
+  [R.NotRecorded]: ['This task saved no session recording', '该任务未保存会话记录'],
+  [R.Missing]: ['The recording file is missing or was cleaned up', '记录文件不存在或已清理'],
+  [R.Denied]: ['No permission to read the recording', '无权读取会话记录'],
+  [R.Invalid]: ['The recording is invalid', '会话记录格式无效'],
+  [OLD_DAEMON]: ['This daemon cannot read Worker sessions', '当前 daemon 不支持读取 Worker 会话'],
+  [NOT_LISTED]: ["The session no longer lists this task's recording", '会话中找不到该任务的记录'],
+  [NESTED]: ['Recordings of nested Worker tasks are not available', '嵌套 Worker 任务的记录不可用'],
+})
+
 /** reasonText explains a reason code in the UI language (Go workerReasonText). */
 export function reasonText(reason: string): string {
-  switch (reason) {
-    case R.NotLive:
-      return t('Pi is not running for this session; the recording can be read only while it runs', '该会话的 Pi 未运行，只有运行时才能读取记录')
-    case R.Unsupported:
-      return t('Reading Worker sessions is unavailable (needs the Worker and pi-ui extensions)', 'Worker 会话读取能力不可用（需要 Worker 与 pi-ui 扩展）')
-    case R.NotRecorded:
-      return t('This task saved no session recording', '该任务未保存会话记录')
-    case R.Missing:
-      return t('The recording file is missing or was cleaned up', '记录文件不存在或已清理')
-    case R.Denied:
-      return t('No permission to read the recording', '无权读取会话记录')
-    case R.Invalid:
-      return t('The recording is invalid', '会话记录格式无效')
-    case OLD_DAEMON:
-      return t('This daemon cannot read Worker sessions', '当前 daemon 不支持读取 Worker 会话')
-    case NOT_LISTED:
-      return t("The session no longer lists this task's recording", '会话中找不到该任务的记录')
-    case NESTED:
-      return t('Recordings of nested Worker tasks are not available', '嵌套 Worker 任务的记录不可用')
-  }
-  return t('Reading the recording failed', '会话记录读取失败')
+  return reasonLabel(reason) ?? t('Reading the recording failed', '会话记录读取失败')
 }
 
 /** modelTitle is the model without its provider. */

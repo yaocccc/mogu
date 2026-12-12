@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -15,20 +14,7 @@ func (s *Store) TurnCandidates(ctx context.Context, id string) ([]Operation, err
 }
 
 func (s *Store) turnCandidates(ctx context.Context, query string, args ...any) ([]Operation, error) {
-	rows, e := s.db.QueryContext(ctx, query, args...)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	var ops []Operation
-	for rows.Next() {
-		o, _, e := scanOperation(rows)
-		if e != nil {
-			return nil, e
-		}
-		ops = append(ops, o)
-	}
-	return ops, rows.Err()
+	return collect(ctx, s.db, nil, operation, query, args...)
 }
 
 // ResolveTurn accepts evidence for exactly the persisted receipt and member.
@@ -63,53 +49,41 @@ func (s *Store) resolveTurn(ctx context.Context, key driver.NativeKey, op Operat
 	default:
 		return changed, ErrConflict
 	}
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		var match bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=? AND logical_id=? AND stage=? AND native_receipt=? AND `+idleTurnCandidate+` AND EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=operations.logical_id AND n.driver IN ('codex','pi') AND n.availability='available' AND n.native_key=? AND (?='' OR n.instance=?)))`, op.ID, op.LogicalID, op.State, op.Receipt, keyID(key), owner, owner).Scan(&match)
+	err := s.write(ctx, func(tx *writeTx) error {
+		err := checkPredicate(ctx, tx.raw, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=? AND logical_id=? AND stage=? AND native_receipt=? AND `+idleTurnCandidate+` AND EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=operations.logical_id AND n.driver IN ('codex','pi') AND n.availability='available' AND n.native_key=? AND (?='' OR n.instance=?)))`, op.ID, op.LogicalID, op.State, op.Receipt, keyID(key), owner, owner)
 		if err != nil {
 			return err
 		}
-		if !match {
-			return ErrConflict
-		}
 		if expected == nil {
 			var sole bool
-			if err := tx.QueryRowContext(ctx, `SELECT count(*)=1 FROM native_sessions WHERE logical_id=?`, op.LogicalID).Scan(&sole); err != nil || !sole {
+			if err := tx.raw.QueryRowContext(ctx, `SELECT count(*)=1 FROM native_sessions WHERE logical_id=?`, op.LogicalID).Scan(&sole); err != nil || !sole {
 				return ErrConflict
 			}
 		} else {
-			seg, e := currentSegment(ctx, tx, op.LogicalID)
+			seg, e := currentSegment(ctx, tx.raw, op.LogicalID)
 			if e != nil || seg.Key != key || seg != *expected {
 				return ErrConflict
 			}
-			var eligible bool
-			if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=? AND `+eligibleSegmentTurn+`)`, op.ID, seg.ID).Scan(&eligible); e != nil {
-				return e
-			}
-			if !eligible {
-				return ErrConflict
+			if err := checkPredicate(ctx, tx.raw, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM operations WHERE operation_id=? AND `+eligibleSegmentTurn+`)`, op.ID, seg.ID); err != nil {
+				return err
 			}
 			if seg.Ordinal > 0 && progress != nil && *progress != seg {
-				if e := writeCheckpoint(ctx, tx, seg, progress.Tail, progress.SeqEnd, "open"); e != nil {
+				if e := tx.writeCheckpoint(seg, progress.Tail, progress.SeqEnd, "open"); e != nil {
 					return e
 				}
 			}
 		}
-		if e := transferBlocked(ctx, tx, op.LogicalID); e != nil {
+		if e := transferBlocked(ctx, tx.raw, op.LogicalID); e != nil {
 			return e
 		}
 		if op.State == "accepted" {
-			if e := updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage=?,error_category=?,updated=? WHERE operation_id=? AND stage='accepted'`, to, reason, time.Now().UnixMilli(), op.ID)); e != nil {
-				return e
-			}
+			tx.update(`UPDATE operations SET stage=?,error_category=?,updated=? WHERE operation_id=? AND stage='accepted'`, to, reason, time.Now().UnixMilli(), op.ID)
 		}
 		if op.State == "acknowledged" {
-			if e := updateOne(tx.ExecContext(ctx, `DELETE FROM tail_fences WHERE logical_id=? AND operation_id=?`, op.LogicalID, op.ID)); e != nil {
-				return e
-			}
+			tx.update(`DELETE FROM tail_fences WHERE logical_id=? AND operation_id=?`, op.LogicalID, op.ID)
 		}
-		changed, _, err = readOperation(ctx, tx, op.ID)
-		return err
+		changed = tx.operation(op.ID)
+		return tx.err
 	})
 	return changed, err
 }

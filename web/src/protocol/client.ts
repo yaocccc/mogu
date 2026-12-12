@@ -1,4 +1,5 @@
-import { MoguError, LocalCodes } from './errors'
+import { parseJSON } from '@/lib/values'
+import { MoguError, LocalCodes, localError } from './errors'
 import { Codes, Methods, PROTOCOL_VERSION } from './types'
 import { authProtocols, isAllowedDaemonURL, isDeviceCredential } from './auth'
 import type { DaemonInfo, EventPayloads, Frame, MethodResults } from './types'
@@ -15,6 +16,14 @@ export interface SocketLike {
 }
 /** Opens a WebSocket; `protocols` is the offered subprotocol list (auth.ts). */
 export type SocketFactory = (url: string, protocols?: string[]) => SocketLike
+
+export function closeSocket(socket: SocketLike | null, reason: string) {
+  if (!socket) return
+  socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null
+  try {
+    socket.close(1000, reason)
+  } catch { /* already closed */ }
+}
 
 export type ClientState =
   | 'idle' // not started
@@ -42,6 +51,52 @@ export interface CallOptions {
 }
 
 type Listener = (data: unknown, event: string) => void
+
+// Both the socket and the connection store dispatch a snapshot. An event
+// listener may remove itself or throw without affecting the other listeners.
+export function eventHub(error: string) {
+  const listeners = new Map<string, Set<Listener>>()
+  function on<E extends keyof EventPayloads>(event: E, fn: (data: EventPayloads[E], event: E) => void): () => void
+  function on(event: string, fn: Listener): () => void
+  function on(event: string, fn: Listener): () => void {
+    const set = listeners.get(event) ?? new Set<Listener>()
+    listeners.set(event, set)
+    set.add(fn)
+    return () => set.delete(fn)
+  }
+  function dispatch(event: string, data: unknown) {
+    for (const key of [event, '*']) {
+      for (const fn of [...listeners.get(key) ?? []]) {
+        try {
+          fn(data, event)
+        } catch (e) {
+          console.error(error, event, e)
+        }
+      }
+    }
+  }
+  return { on, dispatch }
+}
+
+/** Snapshot callbacks on dispatch. Exceptions propagate unless a reporter is set. */
+export function hooks<T extends unknown[]>(report?: string) {
+  const all = new Set<(...args: T) => void>()
+  function on(fn: (...args: T) => void): () => void {
+    all.add(fn)
+    return () => all.delete(fn)
+  }
+  function forEach(invoke: (fn: (...args: T) => void) => void) {
+    for (const fn of [...all]) {
+      try {
+        invoke(fn)
+      } catch (e) {
+        if (!report) throw e
+        console.error(report, e)
+      }
+    }
+  }
+  return { on, forEach }
+}
 
 interface Pending {
   method: string
@@ -101,9 +156,9 @@ export class MoguClient {
   private socket: SocketLike | null = null
   private nextId = 1
   private pending = new Map<number, Pending>()
-  private listeners = new Map<string, Set<Listener>>()
-  private stateListeners = new Set<(s: ClientState) => void>()
-  private readyListeners = new Set<(info: DaemonInfo, generation: number) => void>()
+  private events = eventHub('mogu: event listener failed')
+  private stateListeners = hooks<[ClientState]>()
+  private readyListeners = hooks<[DaemonInfo, number]>()
   private delay: number
   private retryTimer: ReturnType<typeof setTimeout> | undefined
   private everOpen = false
@@ -121,14 +176,14 @@ export class MoguClient {
 
   /** connect opens the first connection. It rejects (state "failed") if that fails. */
   connect(): Promise<DaemonInfo> {
-    if (this.state !== 'idle') return Promise.reject(new MoguError(LocalCodes.NotConnected, 'already started', { local: true }))
+    if (this.state !== 'idle') return Promise.reject(localError(LocalCodes.NotConnected, 'already started'))
     // Only a paired device credential, and only over an allowed transport
     // (protocol/auth.ts): never a master token, and from an https:// page
     // never plain ws:// to another computer.
     const refused = !isAllowedDaemonURL(this.url)
-      ? new MoguError(LocalCodes.Insecure, 'an https:// page needs wss:// (or open Mogu Web over http://)', { local: true })
+      ? localError(LocalCodes.Insecure, 'an https:// page needs wss:// (or open Mogu Web over http://)')
       : !isDeviceCredential(this.credential)
-        ? new MoguError(LocalCodes.NotPaired, 'this browser is not paired with the daemon', { local: true })
+        ? localError(LocalCodes.NotPaired, 'this browser is not paired with the daemon')
         : null
     if (refused) {
       this.error = refused
@@ -149,15 +204,8 @@ export class MoguClient {
     const s = this.socket
     this.socket = null
     this.failPending()
-    if (s) {
-      s.onopen = s.onmessage = s.onclose = s.onerror = null
-      try {
-        s.close(1000, 'bye')
-      } catch {
-        /* already closed */
-      }
-    }
-    this.rejectFirst(new MoguError(LocalCodes.ConnectFailed, 'closed', { local: true }))
+    closeSocket(s, 'bye')
+    this.rejectFirst(localError(LocalCodes.ConnectFailed, 'closed'))
     this.setState('closed')
   }
 
@@ -173,7 +221,7 @@ export class MoguClient {
   call<T = unknown>(method: string, params?: unknown, opts?: CallOptions): Promise<T>
   call(method: string, params?: unknown, opts?: CallOptions): Promise<unknown> {
     if (this.state !== 'open' || !this.socket) {
-      return Promise.reject(new MoguError(LocalCodes.NotConnected, 'not connected to the daemon', { local: true }))
+      return Promise.reject(localError(LocalCodes.NotConnected, 'not connected to the daemon'))
     }
     return this.send(this.socket, method, params, opts?.timeout ?? this.callTimeout)
   }
@@ -181,22 +229,15 @@ export class MoguClient {
   /** on listens to one event name, or "*" for all. Returns the remover. */
   on<E extends keyof EventPayloads>(event: E, fn: (data: EventPayloads[E], event: E) => void): () => void
   on(event: string, fn: Listener): () => void
-  on(event: string, fn: Listener): () => void {
-    let set = this.listeners.get(event)
-    if (!set) this.listeners.set(event, (set = new Set()))
-    set.add(fn)
-    return () => set!.delete(fn)
+  on(event: string, fn: Listener) {
+    return this.events.on(event, fn)
   }
-
-  onState(fn: (s: ClientState) => void): () => void {
-    this.stateListeners.add(fn)
-    return () => this.stateListeners.delete(fn)
+  onState(fn: (s: ClientState) => void) {
+    return this.stateListeners.on(fn)
   }
-
   /** onReady runs on every open connection: the first and each reconnect. */
-  onReady(fn: (info: DaemonInfo, generation: number) => void): () => void {
-    this.readyListeners.add(fn)
-    return () => this.readyListeners.delete(fn)
+  onReady(fn: (info: DaemonInfo, generation: number) => void) {
+    return this.readyListeners.on(fn)
   }
 
   // ---- internals ----
@@ -204,7 +245,7 @@ export class MoguClient {
   private setState(s: ClientState) {
     if (this.state === s) return
     this.state = s
-    for (const fn of [...this.stateListeners]) fn(s)
+    this.stateListeners.forEach(fn => fn(s))
   }
 
   private attempt() {
@@ -212,7 +253,7 @@ export class MoguClient {
     try {
       socket = this.makeSocket(this.url, authProtocols(this.credential))
     } catch {
-      this.lost(null, new MoguError(LocalCodes.ConnectFailed, 'cannot open a WebSocket to ' + this.url, { local: true }))
+      this.lost(null, localError(LocalCodes.ConnectFailed, 'cannot open a WebSocket to ' + this.url))
       return
     }
     this.socket = socket
@@ -231,7 +272,7 @@ export class MoguClient {
             this.opened(socket, { ...info, features })
           } catch {
             if (this.socket === socket) {
-              this.lost(socket, new MoguError(LocalCodes.ConnectFailed, 'feature negotiation failed', { local: true }))
+              this.lost(socket, localError(LocalCodes.ConnectFailed, 'feature negotiation failed'))
               socket.close()
             }
           }
@@ -256,19 +297,13 @@ export class MoguClient {
   private opened(socket: SocketLike, info: DaemonInfo) {
     if (this.socket !== socket) return
     if (!info || info.protocol !== PROTOCOL_VERSION) {
-      const err = new MoguError(
+      const err = localError(
         LocalCodes.Incompatible,
         `unsupported daemon protocol ${info?.protocol} (expected ${PROTOCOL_VERSION})`,
-        { local: true },
       )
       this.error = err
       this.socket = null
-      socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null
-      try {
-        socket.close(1000, 'incompatible')
-      } catch {
-        /* ignore */
-      }
+      closeSocket(socket, 'incompatible')
       this.failPending()
       this.rejectFirst(err)
       this.setState('failed')
@@ -284,8 +319,8 @@ export class MoguClient {
     const first = this.firstAttempt
     this.firstAttempt = null
     first?.resolve(info)
-    const gen = this.generation
-    for (const fn of [...this.readyListeners]) fn(info, gen)
+    const generation = this.generation
+    this.readyListeners.forEach(fn => fn(info, generation))
   }
 
   private lost(socket: SocketLike | null, err: MoguError | null) {
@@ -293,13 +328,13 @@ export class MoguClient {
     this.socket = null
     this.failPending()
     if (!this.everOpen) {
-      const e = err ?? new MoguError(LocalCodes.ConnectFailed, 'cannot connect to ' + this.url, { local: true })
+      const e = err ?? localError(LocalCodes.ConnectFailed, 'cannot connect to ' + this.url)
       this.error = e
       this.rejectFirst(e)
       this.setState('failed')
       return
     }
-    this.error = err ?? new MoguError(Codes.Unknown, 'connection lost', { local: true })
+    this.error = err ?? localError(Codes.Unknown, 'connection lost')
     const delay = this.delay
     this.delay = Math.min(this.maxDelay, this.delay * 2)
     this.retryAt = Date.now() + delay
@@ -322,7 +357,7 @@ export class MoguClient {
     this.pending.clear()
     for (const p of pending) {
       clearTimeout(p.timer)
-      p.reject(new MoguError(Codes.Unknown, `connection lost before the reply to ${p.method}; outcome unknown`, { local: true }))
+      p.reject(localError(Codes.Unknown, `connection lost before the reply to ${p.method}; outcome unknown`))
     }
   }
 
@@ -333,7 +368,7 @@ export class MoguClient {
       if (timeout > 0 && Number.isFinite(timeout)) {
         entry.timer = setTimeout(() => {
           if (this.pending.delete(id)) {
-            reject(new MoguError(Codes.Unknown, `no reply to ${method}; outcome unknown`, { local: true }))
+            reject(localError(Codes.Unknown, `no reply to ${method}; outcome unknown`))
           }
         }, timeout)
       }
@@ -343,22 +378,17 @@ export class MoguClient {
       } catch {
         this.pending.delete(id)
         clearTimeout(entry.timer)
-        reject(new MoguError(internal ? LocalCodes.ConnectFailed : LocalCodes.NotConnected, 'not connected to the daemon', { local: true }))
+        reject(localError(internal ? LocalCodes.ConnectFailed : LocalCodes.NotConnected, 'not connected to the daemon'))
       }
     })
   }
 
   private receive(raw: unknown) {
     if (typeof raw !== 'string') return
-    let f: Frame
-    try {
-      f = JSON.parse(raw) as Frame
-    } catch {
-      return // not a frame; ignore
-    }
+    const f = parseJSON(raw) as Frame
     if (!f || typeof f !== 'object') return
     if (typeof f.event === 'string' && f.event) {
-      this.dispatch(f.event, f.data)
+      this.events.dispatch(f.event, f.data)
       return
     }
     if (typeof f.id !== 'number') return
@@ -368,20 +398,5 @@ export class MoguClient {
     clearTimeout(p.timer)
     if (f.error) p.reject(MoguError.fromWire(f.error))
     else p.resolve(f.result ?? {})
-  }
-
-  private dispatch(event: string, data: unknown) {
-    for (const key of [event, '*']) {
-      const set = this.listeners.get(key)
-      if (!set) continue
-      for (const fn of [...set]) {
-        try {
-          fn(data, event)
-        } catch (e) {
-          // A broken listener must not stop the others or the connection.
-          console.error('mogu: event listener failed', event, e)
-        }
-      }
-    }
   }
 }

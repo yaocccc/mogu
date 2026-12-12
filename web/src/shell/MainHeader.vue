@@ -3,13 +3,13 @@ import { computed } from 'vue'
 import { activeTab, isBusy, resubscribe, tabMeta, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { currentProfile, openDaemonPanel, profileLabel } from '@/stores/daemons'
-import { setSidebarHidden, ui } from '@/stores/ui'
+import { currentProfile, openDaemonPanel, profileLabel, statusDot } from '@/stores/daemons'
+import { toggleSidebar, ui } from '@/stores/ui'
 import { narrow } from '@/lib/media'
 import { displayPath } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
-import { Icon, Spinner } from '@/ui'
+import { IconButton, Spinner } from '@/ui'
 import HeaderMenu from './HeaderMenu.vue'
 
 /**
@@ -35,10 +35,7 @@ const state = computed(() => {
 const spinning = computed(() => tab.value?.phase === 'opening' || tab.value?.phase === 'subscribing' || isBusy(tab.value))
 
 const sidebarShown = computed(() => (narrow.value ? ui.drawerOpen : !ui.sidebarHidden))
-function toggleSidebar() {
-  if (narrow.value) ui.drawerOpen = !ui.drawerOpen
-  else setSidebarHidden(!ui.sidebarHidden)
-}
+const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '隐藏侧栏') : t('Show the sidebar', '显示侧栏'))
 
 /** What the connection dot means, in words (never the token). */
 const daemonName = computed(() => {
@@ -60,30 +57,20 @@ const connectionText = computed(() => {
       return t('Disconnected', '未连接')
   }
 })
-const dotClass = computed(() =>
-  connection.state === 'open'
-    ? 'bg-success'
-    : connection.state === 'reconnecting' || connection.state === 'connecting'
-      ? 'bg-warning animate-pulse-soft'
-      : connection.state === 'failed'
-        ? 'bg-danger'
-        : 'bg-dim',
-)
+const dotClass = computed(() => statusDot(connection.state, 'bg-dim'))
 </script>
 
 <template>
   <header class="flex h-bar shrink-0 items-center gap-2 border-b border-line px-2 sm:px-3" data-testid="main-header">
-    <button
+    <IconButton
+      :icon="narrow ? 'menu' : 'sidebar'"
       class="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg"
       :class="!narrow && ui.sidebarSide === 'right' && 'order-last'"
-      :title="(sidebarShown ? t('Hide the sidebar', '隐藏侧栏') : t('Show the sidebar', '显示侧栏')) + ' (/sidebar)'"
-      :aria-label="sidebarShown ? t('Hide the sidebar', '隐藏侧栏') : t('Show the sidebar', '显示侧栏')"
+      :title="sidebarLabel + ' (/sidebar)'" :aria-label="sidebarLabel"
       :aria-pressed="sidebarShown"
       :data-testid="sidebarShown ? 'hide-sidebar' : 'show-sidebar'"
       @click="toggleSidebar"
-    >
-      <Icon :name="narrow ? 'menu' : 'sidebar'" :size="16" />
-    </button>
+    />
     <div class="flex min-w-0 flex-1 items-baseline gap-2.5">
       <h1 class="min-w-0 shrink truncate text-control font-medium" data-testid="tab-title">{{ title }}</h1>
       <!-- The directory loses its start first, keeping its own folder visible. -->

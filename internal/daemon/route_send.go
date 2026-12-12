@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -52,7 +53,6 @@ type routeState struct {
 	acceptedDebt                               *acceptedDebt
 	acceptedRetry                              <-chan time.Time
 	settle                                     *routeSettlement
-	settleNext                                 []*routeSettlement
 	settleRetry                                <-chan time.Time
 	closing, releasing                         *execution.Session
 	deliveryChecked, deliveryBlocked           bool
@@ -80,6 +80,13 @@ type routeState struct {
 	unverifiedTurn                             string // verification pause does not negate a genuine terminal event
 	queueBytes                                 int64
 }
+
+const (
+	maxQueuedInputs   = 8
+	sessionQueueBytes = 16 << 20
+	serverQueueBytes  = 64 << 20
+)
+
 type routeInput struct {
 	sender     *peer
 	redirected bool
@@ -90,10 +97,6 @@ type routeInput struct {
 	v          proto.SubmitParams
 	bytes      int64
 	reply      func(any, error)
-}
-
-func (h *handle) routePending() []proto.OperationStatus {
-	return h.routes.pending
 }
 
 // Publish only a small display excerpt to session subscribers. Keep original
@@ -120,32 +123,25 @@ func (h *handle) queuedPreviews() map[string]proto.QueuedPreview {
 
 func (h *handle) cacheOperation(o catalog.Operation) {
 	h.routes.deliveryChecked = false
-	out := slices.Clone(h.routes.pending)
-	n := slices.IndexFunc(out, func(v proto.OperationStatus) bool { return v.OperationID == o.ID })
 	switch o.State {
 	case "creating", "create_unknown", "registered", "queued", "send_attempting", "accepted", "unknown":
-		if n < 0 {
-			out = append(out, statusOf(o))
-		} else {
+		out := slices.Clone(h.routes.pending)
+		if n := slices.IndexFunc(out, func(v proto.OperationStatus) bool { return v.OperationID == o.ID }); n >= 0 {
 			out[n] = statusOf(o)
+		} else {
+			out = append(out, statusOf(o))
 		}
+		h.routes.pending = out
 	default:
-		if n >= 0 {
-			out = slices.Delete(out, n, n+1)
-		}
+		h.forgetPending(o.ID)
 	}
-	h.routes.pending = out
 }
 func (h *handle) notifyOperation(o catalog.Operation) {
 	h.cacheOperation(o)
 	if !h.usesController() && h.logicalID != "" {
 		h.updateLegacyView()
 	}
-	for p := range h.subs {
-		if p.routes.Load() {
-			p.send(event(proto.EventSessionOperationChanged, statusOf(o)))
-		}
-	}
+	h.emitOperation(statusOf(o), nil)
 }
 func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
 	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason)
@@ -215,20 +211,17 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return e
 	}
-	if h.routes.acceptedDebt != nil || len(h.routes.terminalDebt) != 0 {
+	switch {
+	case h.routes.hasDebt():
 		return catalog.ErrUnresolved
-	}
-	if h.routes.piClosing != nil || h.routes.closing != nil || h.routes.cleanupFenced {
+	case h.routes.bindingClosing():
 		return logicalUnavailable("binding_closing")
-	}
-	if h.routes.checkpoint != nil {
+	case h.routes.checkpoint != nil:
 		h.verifyCheckpoint(p, f)
 		return nil
-	}
-	if h.routes.legacySetting {
+	case h.routes.legacySetting:
 		return logicalUnavailable("settings_pending")
-	}
-	if !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected) {
+	case !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected):
 		return catalog.ErrSelectionConflict
 	}
 	if h.file != "" && h.client == nil && h.routes.writer == nil && !h.routes.transition.Load() {
@@ -283,10 +276,10 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 	}
 	queued := v.Intent == "next" && (busy || len(h.routes.queue) > 0)
 	if queued {
-		if len(h.routes.queue) >= 8 || h.routes.queueBytes+j.bytes > 16<<20 {
+		if len(h.routes.queue) >= maxQueuedInputs || h.routes.queueBytes+j.bytes > sessionQueueBytes {
 			return logicalUnavailable("queue_limit")
 		}
-		if h.s.queueMemory.Add(j.bytes) > 64<<20 {
+		if h.s.queueMemory.Add(j.bytes) > serverQueueBytes {
 			h.s.queueMemory.Add(-j.bytes)
 			return logicalUnavailable("queue_limit")
 		}
@@ -340,7 +333,9 @@ func (h *handle) cancelRoute(id string) (any, error) {
 	return nil, logicalUnavailable("already_dispatched")
 }
 func (h *handle) pumpRoute() {
-	if h.routes.transferCleaning || h.routes.cleanupFenced || h.routes.checkpoint != nil || len(h.routes.terminalDebt) != 0 || h.routes.settle != nil || h.routes.acceptedDebt != nil || h.routes.closing != nil || h.routes.paused || h.routes.sending != nil || len(h.routes.turns) > 0 || len(h.routes.queue) == 0 || h.busy() {
+	r := &h.routes
+	if r.transferCleaning || r.cleanupFenced || r.checkpoint != nil || r.hasDebt() || r.settle != nil ||
+		r.closing != nil || r.paused || r.inFlight() || len(r.queue) == 0 || h.busy() {
 		return
 	}
 	h.sendRoute(h.popRoute(0))
@@ -352,14 +347,14 @@ func (h *handle) sendRoute(j *routeInput) {
 	h.publish()
 	r, e := h.resolveRoute(h.s.ctx, j.op.Route, j.op.Thinking)
 	if e != nil || !validExecutionCWD(h.state.Cwd) {
-		h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "route_unavailable")
+		h.routeNotWritten(j, "route_unavailable")
 		return
 	}
 	if h.creation == nil {
 		ms, me := h.s.index.Members(h.s.ctx, h.logicalID)
 		m, e := h.s.index.CurrentMember(h.s.ctx, h.logicalID)
 		if e != nil || me != nil || m.Availability != "available" || len(ms) != 1 && (!h.segmented() || !h.sameColdMember(ms)) {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "binding_changed")
+			h.routeNotWritten(j, "binding_changed")
 			return
 		}
 		if h.segmented() && h.routes.historyGap {
@@ -367,7 +362,7 @@ func (h *handle) sendRoute(j *routeInput) {
 			// even after a correlated terminal event. It is neither evidence
 			// of an ownership change nor permission to send past the gap.
 			if j.v.Intent != "next" {
-				h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "history_unavailable")
+				h.routeNotWritten(j, "history_unavailable")
 				return
 			}
 			h.routes.checkHistoryFor = j
@@ -389,7 +384,7 @@ func (h *handle) sendRoute(j *routeInput) {
 	if j.v.LocalRoute && j.op.Intent == "next" && (h.routes.selected != r.RouteID || h.routes.thinking != j.op.Thinking) {
 		row, err := h.s.index.SelectRoute(h.s.ctx, h.logicalID, r.RouteID, j.op.Thinking, h.routes.version)
 		if err != nil {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "settings_unconfirmed")
+			h.routeNotWritten(j, "settings_unconfirmed")
 			return
 		}
 		h.setSelection(row)
@@ -399,65 +394,68 @@ func (h *handle) sendRoute(j *routeInput) {
 		h.sendPiRoute(j)
 		return
 	}
-	if h.routes.writer == nil {
-		if h.s.blockedRouteWriter(j.member.Instance, j.member.Key) {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "cleanup_pending")
-			return
-		}
-		h.routes.epoch++
-		req := driver.OpenRequest{CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &j.member.Key}
-		h.ops.Go(func() {
-			ctx, cancel := context.WithTimeout(h.s.ctx, startTimeout)
-			defer cancel()
-			w, e := h.routes.controller.Open(ctx, h.s.backends, j.member.Instance, req)
-			if e == nil && h.segmented() {
-				g, b, end, err := h.s.currentProgress(ctx, j.op.LogicalID, w)
-				if err != nil || g.Tail != b || g.SeqEnd != end {
-					e = driver.ErrHistory
-					if h.releaseRouteInstance(w, j.member.Instance) == nil {
-						w = nil
-					}
-				}
-			}
-			if !h.post(func() {
-				if w != nil {
-					h.routes.writer = w
-					h.routes.writerInstance = j.member.Instance
-				}
-				if e != nil {
-					h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "writer_unavailable")
-					return
-				}
-				h.source = j.member.Instance
-				h.state.ID = j.member.Key.ID
-				h.phase = proto.PhaseLive
-				h.watchRoute(w)
-				h.dispatchBound(j)
-			}) && w != nil {
-				h.releaseRouteInstance(w, j.member.Instance)
-			}
-		})
+	if h.routes.writer != nil {
+		h.dispatchBound(j)
 		return
 	}
-	h.dispatchBound(j)
+	if h.s.blockedRouteWriter(j.member.Instance, j.member.Key) {
+		h.routeNotWritten(j, "cleanup_pending")
+		return
+	}
+	h.routes.epoch++
+	req := driver.OpenRequest{CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &j.member.Key}
+	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
+		w, e := h.routes.controller.Open(ctx, h.s.backends, j.member.Instance, req)
+		if e == nil && h.segmented() {
+			g, b, end, err := h.s.currentProgress(ctx, j.op.LogicalID, w)
+			if err != nil || g.Tail != b || g.SeqEnd != end {
+				e = driver.ErrHistory
+				if h.releaseRouteInstance(w, j.member.Instance) == nil {
+					w = nil
+				}
+			}
+		}
+		if !h.post(func() {
+			if w != nil {
+				h.routes.writer = w
+				h.routes.writerInstance = j.member.Instance
+			}
+			if e != nil {
+				h.routeNotWritten(j, "writer_unavailable")
+				return
+			}
+			h.source = j.member.Instance
+			h.state.ID = j.member.Key.ID
+			h.phase = proto.PhaseLive
+			h.watchRoute(w)
+			h.dispatchBound(j)
+		}) && w != nil {
+			h.releaseRouteInstance(w, j.member.Instance)
+		}
+	})
 }
 func (h *handle) dispatchBound(j *routeInput) {
 	w := h.routes.writer
 	if w.Source().Key != j.member.Key {
-		h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "binding_changed")
+		h.routeNotWritten(j, "binding_changed")
 		return
 	}
+	h.checkRouteModel(j, j.op.Thinking, func() { h.writeBound(j, w) })
+}
+
+// Pi verifies the thinking level after applying the selected model.
+func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 	h.fetchRouteModels(func(models proto.ModelsResult, e error) {
-		checked, err := findInRoutes(models.Routes, j.op.Route, j.op.Thinking)
+		checked, err := findInRoutes(models.Routes, j.op.Route, thinking)
 		if e != nil || err != nil || checked.BackendID != j.member.Instance {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, modelCheckReason(e, "route_unavailable"))
+			h.routeNotWritten(j, modelCheckReason(e, "route_unavailable"))
 			return
 		}
 		if len(j.v.Images) > 0 && !checked.Images {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "unsupported_images")
+			h.routeNotWritten(j, "unsupported_images")
 			return
 		}
-		h.writeBound(j, w)
+		ready()
 	})
 }
 func nativeInput(j *routeInput) driver.Input {
@@ -474,9 +472,7 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	}
 	j.admitted = make(chan struct{})
 	in := nativeInput(j)
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 2*time.Minute)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, 2*time.Minute, func(ctx context.Context) {
 		receipt, _ := w.SendAdmitted(ctx, in, j.admitted)
 		h.post(func() { h.finishRoute(j, receipt, "") })
 	})
@@ -500,29 +496,20 @@ func (h *handle) attemptRoute(j *routeInput) bool {
 func (h *handle) sendPiRoute(j *routeInput) {
 	h.ensureLive(func(e error) {
 		if e != nil {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "writer_unavailable")
+			h.routeNotWritten(j, "writer_unavailable")
 			return
 		}
 		h.fastReady(true, func(e error) {
 			if e != nil {
-				h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "preparation_failed")
+				h.routeNotWritten(j, "preparation_failed")
 				return
 			}
-			h.fetchRouteModels(func(models proto.ModelsResult, e error) {
-				r, err := findInRoutes(models.Routes, j.op.Route, "")
-				if e != nil || err != nil || r.BackendID != j.member.Instance {
-					h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, modelCheckReason(e, "route_unavailable"))
-					return
-				}
-				if len(j.v.Images) > 0 && !r.Images {
-					h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "unsupported_images")
-					return
-				}
+			h.checkRouteModel(j, "", func() {
 				c := h.client
 				seq := h.refreshSeq + 1
 				h.requestRefresh(func() {
 					if c == nil || c != h.client || h.phase != proto.PhaseLive || h.routes.lastVerified < seq {
-						h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "writer_unavailable")
+						h.routeNotWritten(j, "writer_unavailable")
 						return
 					}
 					h.applyPiRoute(j)
@@ -543,24 +530,24 @@ func (h *handle) applyPiRoute(j *routeInput) {
 		settings = append(settings, pirpc.SetThinking(j.op.Thinking))
 	}
 	if (len(settings) > 0 || j.v.Intent == "next") && h.busy() {
-		h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "writer_busy")
+		h.routeNotWritten(j, "writer_busy")
 		return
 	}
 	if j.member.Key.ID != "" {
 		if err := h.s.index.FencePiSettings(h.s.ctx, h.logicalID, j.member.Key, false, j.op.Version); err != nil {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "binding_changed")
+			h.routeNotWritten(j, "binding_changed")
 			return
 		}
 	}
 	h.applySettings(settings, func(e error) {
 		if e != nil || h.client == nil || h.state.Model.Provider != j.route.Provider || h.state.Model.ID != j.route.Model || j.op.Thinking != "" && h.state.Thinking != j.op.Thinking {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "settings_unconfirmed")
+			h.routeNotWritten(j, "settings_unconfirmed")
 			return
 		}
 		if j.op.Thinking != "" {
 			h.fetchRouteModels(func(v proto.ModelsResult, e error) {
 				if _, err := findInRoutes(v.Routes, j.op.Route, j.op.Thinking); err != nil || e != nil {
-					h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, modelCheckReason(e, "unsupported_thinking"))
+					h.routeNotWritten(j, modelCheckReason(e, "unsupported_thinking"))
 					return
 				}
 				h.writePiRoute(j)
@@ -577,12 +564,12 @@ func (h *handle) applyPiRoute(j *routeInput) {
 func (h *handle) writePiRoute(j *routeInput) {
 	obs := h.routes.piObservation
 	if obs.seq != h.routes.lastVerified || obs.seq == 0 || obs.provider != j.route.Provider || obs.model != j.route.Model || j.op.Thinking != "" && obs.thinking != j.op.Thinking {
-		h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "settings_unconfirmed")
+		h.routeNotWritten(j, "settings_unconfirmed")
 		return
 	}
 	if j.member.Key.ID != "" && (j.v.LocalRoute || h.routes.version == j.op.Version) {
 		if _, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, h.state.Thinking, h.routes.version, false); e != nil {
-			h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, "settings_unconfirmed")
+			h.routeNotWritten(j, "settings_unconfirmed")
 			return
 		}
 	}
@@ -590,11 +577,8 @@ func (h *handle) writePiRoute(j *routeInput) {
 		return
 	}
 	v := proto.PromptParams{Text: j.v.Text, Images: j.v.Images}
-	if j.v.Intent == "steer" {
-		v.Behavior = proto.BehaviorSteer
-	}
-	if j.v.Intent == "followUp" {
-		v.Behavior = proto.BehaviorFollowUp
+	if j.v.Intent == proto.BehaviorSteer || j.v.Intent == proto.BehaviorFollowUp {
+		v.Behavior = j.v.Intent
 	}
 	h.piRoutePrompt(j, pirpc.RoutedPrompt(v))
 }
@@ -603,41 +587,34 @@ func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
 		h.clearPiSettlement() // an earlier run cannot certify this write
 	}
 	c, settled := h.client, h.settled
-	prev, written := h.lastWrite, make(chan struct{})
-	h.lastWrite = written
-	h.inflight++
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 2*time.Minute)
-		defer cancel()
-		if prev != nil {
-			<-prev
-		}
-		raw, e := cmd.Write(ctx, c, written)
-		h.post(func() {
-			h.inflight--
-			r := driver.Receipt{}
-			var rejected *rpc.ResponseError
-			if c == h.client {
-				if e == nil {
-					r.State = driver.Accepted
-					if pirpc.PromptStarted(raw) && h.settled == settled {
-						h.pendingRun = true
-					}
-				} else if errors.As(e, &rejected) {
-					r.State = driver.Rejected
+	h.writePi(2*time.Minute, cmd.Write, func(raw json.RawMessage, e error) {
+		r := driver.Receipt{}
+		var rejected *rpc.ResponseError
+		if c == h.client {
+			if e == nil {
+				r.State = driver.Accepted
+				if pirpc.PromptStarted(raw) && h.settled == settled {
+					h.pendingRun = true
 				}
+			} else if errors.As(e, &rejected) {
+				r.State = driver.Rejected
 			}
-			h.finishRoute(j, r, "")
-			if c == h.client && e == nil && h.settled == settled && pirpc.PromptHandled(raw) && (len(h.routes.turns[""]) > 0 || h.routes.acceptedDebt != nil) && h.routes.piSettlement == nil {
-				h.routes.piSettlement = &piSettlement{client: c}
-				h.checkPiSettlement()
-			}
-			if h.settled > settled {
-				h.checkPiSettlement()
-			}
-		})
-	})
+		}
+		h.finishRoute(j, r, "")
+		if c == h.client && e == nil && h.settled == settled && pirpc.PromptHandled(raw) && (len(h.routes.turns[""]) > 0 || h.routes.acceptedDebt != nil) && h.routes.piSettlement == nil {
+			h.routes.piSettlement = &piSettlement{client: c}
+			h.checkPiSettlement()
+		}
+		if h.settled > settled {
+			h.checkPiSettlement()
+		}
+	}, nil)
 }
+
+func (h *handle) routeNotWritten(j *routeInput, reason string) {
+	h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, reason)
+}
+
 func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	if h.routes.sending != j {
 		return
@@ -683,15 +660,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			}
 			h.readRouteThrough(r.MessageID)
 		}
-		if h.routes.turns == nil {
-			h.routes.turns = map[string][]catalog.Operation{}
-		}
-		h.routes.turns[r.TurnID] = append(h.routes.turns[r.TurnID], j.op)
-		h.beginRouteWork(r.TurnID)
-		h.replayDisplay()
-		if ok, seen := h.routes.earlyEnd[r.TurnID]; seen {
-			delete(h.routes.earlyEnd, r.TurnID)
-			h.settleRouteTurn(h.routes.writer, r.TurnID, ok)
+		if h.trackAccepted(j.op, r.TurnID) {
 			if n, err := h.s.index.Operation(h.s.ctx, j.op.ID); err == nil {
 				j.op = n
 			} else {
@@ -724,12 +693,12 @@ func (h *handle) finishRouteOps(turn string, ok bool, ops, remaining []catalog.O
 	} else {
 		h.routes.turns[turn] = remaining
 	}
+	to, reason := "completed", ""
+	if !ok {
+		to, reason = "failed", "turn_failed"
+		h.routes.paused = true
+	}
 	for _, o := range ops {
-		to, reason := "completed", ""
-		if !ok {
-			to, reason = "failed", "turn_failed"
-			h.routes.paused = true
-		}
 		if e := h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason); e != nil {
 			h.routes.paused = true
 		}
@@ -766,11 +735,11 @@ func (h *handle) checkPiSettlement() {
 		return
 	}
 	h.routes.piRetry = nil
-	if p.client != h.client || h.client == nil || h.routes.acceptedDebt == nil && h.routes.sending == nil && len(h.routes.turns)+len(h.routes.queue) == 0 {
+	if p.client != h.client || h.client == nil || h.routes.acceptedDebt == nil && !h.routes.hasWork() {
 		h.clearPiSettlement()
 		return
 	}
-	if h.routes.acceptedDebt != nil || h.routes.sending != nil || h.pendingRun || h.state.Busy || len(h.state.Steering)+len(h.state.FollowUp) > 0 {
+	if h.routes.awaitingReceipt() || h.pendingRun || h.state.Busy || len(h.state.Steering)+len(h.state.FollowUp) > 0 {
 		h.deferPiSettlement(p, true)
 		return
 	}
@@ -786,16 +755,11 @@ func (h *handle) checkPiSettlement() {
 				h.deferPiSettlement(p, false)
 				return
 			}
-			if h.busy() || !h.drainBeforeStop() {
-				if h.routes.piSettlement == p {
-					h.deferPiSettlement(p, true)
-				}
-				return
-			}
+			idle := !h.busy() && h.drainBeforeStop()
 			if h.routes.piSettlement != p {
 				return
 			}
-			if h.routes.sending != nil || h.routes.acceptedDebt != nil {
+			if !idle || h.routes.awaitingReceipt() {
 				h.deferPiSettlement(p, true)
 				return
 			}
@@ -855,7 +819,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 					}
 					// A keyed end may cover both already accepted operations and
 					// a steer still awaiting its receipt. Correlate the latter by ACK.
-					if (h.routes.sending != nil || h.routes.acceptedDebt != nil) && (ev.TurnID != "" || w.Source().Key.Kind == "pi" && len(h.routes.turns[""]) == 0) {
+					if h.routes.awaitingReceipt() && (ev.TurnID != "" || w.Source().Key.Kind == "pi" && len(h.routes.turns[""]) == 0) {
 						if h.routes.earlyEnd == nil {
 							h.routes.earlyEnd = map[string]bool{}
 						}
@@ -923,7 +887,7 @@ func (h *handle) interruptRouteOperations() error {
 			return catalog.ErrUnresolved
 		}
 	}
-	if len(h.routes.turns) > 0 || h.routes.sending != nil {
+	if h.routes.inFlight() {
 		h.routes.paused = true
 	}
 	for turn, ops := range h.routes.turns {
@@ -965,11 +929,7 @@ func (h *handle) interruptRouteOperations() error {
 	return nil
 }
 func (h *handle) releaseRoute(w *execution.Session) error {
-	instance := h.source
-	if h.routes.writerInstance != "" {
-		instance = h.routes.writerInstance
-	}
-	return h.releaseRouteInstance(w, instance)
+	return h.releaseRouteInstance(w, cmp.Or(h.routes.writerInstance, h.source))
 }
 func (h *handle) releaseRouteInstance(w *execution.Session, instance string) error {
 	e := w.Close()
@@ -1005,50 +965,22 @@ func (h *handle) endRoutes() {
 	}
 }
 func (h *handle) neutralIdleCandidate() bool {
-	return len(h.routes.questions) == 0 && len(h.routes.terminalDebt) == 0 && h.routes.checkpoint == nil && !h.busy() && len(h.routes.dialogs) == 0 && h.routes.writer != nil && h.routes.writer.CanConfirmIdle() && h.phase == proto.PhaseLive && !h.checking && len(h.subs) == 0 && h.routes.sending == nil && len(h.routes.turns)+len(h.routes.queue) == 0 && h.routes.closing == nil && h.routes.acceptedDebt == nil
+	r := &h.routes
+	return r.writer != nil && r.writer.CanConfirmIdle() && r.closing == nil &&
+		h.phase == proto.PhaseLive && !h.checking && len(h.subs) == 0 && !h.busy() &&
+		!r.hasWork() && !r.hasDebt() && r.checkpoint == nil && len(r.questions)+len(r.dialogs) == 0
 }
 func (h *handle) confirmNeutralIdle() {
 	if !h.neutralIdleCandidate() {
 		return
 	}
-	w, stamp, epoch, activity := h.routes.writer, h.last, h.routes.epoch, h.routes.activity
+	stamp := h.last
 	h.checking = true
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 5*time.Second)
-		defer cancel()
-		ok, e := w.ConfirmIdle(ctx)
-		h.post(func() {
-			h.checking = false
-			if w == h.routes.writer && epoch == h.routes.epoch && activity == h.routes.activity && h.neutralIdleCandidate() && stamp == h.last && e == nil && ok {
-				h.releaseClosedRoute(nil)
-			}
-			h.touch()
-		})
+	h.probeRouteIdle(h.s.ctx, nil, func(idle bool) {
+		h.checking = false
+		if idle && h.last == stamp && h.neutralIdleCandidate() {
+			h.releaseClosedRoute(nil)
+		}
+		h.touch()
 	})
-}
-func (h *handle) closeRoute(force bool) error {
-	if h.routes.transferCleaning {
-		return logicalUnavailable("binding_closing")
-	}
-	if !force && slices.ContainsFunc(h.routes.pending, func(op proto.OperationStatus) bool { return op.State == "unknown" || op.Reason == "terminal_unknown" }) {
-		return logicalUnavailable("reconciliation_required")
-	}
-	if h.routes.writer == nil {
-		return nil
-	}
-	if h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0 {
-		return problem(proto.CodeBusy, "writer busy")
-	}
-	if !force && len(h.routes.dialogs) != 0 {
-		return problem(proto.CodeBusy, "native request pending")
-	}
-	h.dropRouteDialogs(h.routes.writer)
-	if e := h.releaseRoute(h.routes.writer); e != nil {
-		return e
-	}
-	h.routes.writer = nil
-	h.phase = proto.PhaseCold
-	h.reconcilePiTail()
-	h.publish()
-	return nil
 }

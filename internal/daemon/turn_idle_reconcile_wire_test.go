@@ -35,9 +35,7 @@ func TestCodexLeaseHolderProcess(t *testing.T) {
 	if _, err = io.Copy(io.Discard, os.Stdin); err != nil {
 		t.Fatal(err)
 	}
-	if err = lease.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, lease.Close())
 }
 func holdCodexLease(t *testing.T, root, id string) func() {
 	t.Helper()

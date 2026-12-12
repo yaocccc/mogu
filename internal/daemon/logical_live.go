@@ -1,10 +1,6 @@
 package daemon
 
-import (
-	"strings"
-
-	"github.com/yaocccc/mogu/internal/proto"
-)
+import "github.com/yaocccc/mogu/internal/proto"
 
 // Caller holds mu. Do not share legacy live broadcasts with a negotiated peer:
 // an old client treats every advertised file/handle as a writable Pi session.
@@ -59,8 +55,7 @@ func (s *Server) reconcileLive() {
 		}
 		source, availability := s.describe(ms)
 		h.post(func() {
-			tag, _, _ := strings.Cut(m.Key.Discriminator, ":")
-			if h.usesController() || h.state.ID != m.Key.ID || h.selected == nil || legacyInode(h.selected) != tag || (h.logicalID != "" && h.logicalID != v.ID) {
+			if h.usesController() || !h.matchesPiFile(m.Key) || (h.logicalID != "" && h.logicalID != v.ID) {
 				return
 			}
 			blocked := !s.legacyVisible(v, ms)

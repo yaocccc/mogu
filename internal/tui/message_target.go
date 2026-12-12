@@ -266,8 +266,7 @@ func (m *Model) targetResolved(v targetResolved) tea.Cmd {
 		m.warn(m.tr("Not a file on this computer; copied: ", "本机没有此文件，已复制：") + v.raw)
 		return tea.SetClipboard(v.raw)
 	case v.err != nil:
-		m.fail(m.tr("Cannot open: ", "无法打开：") + v.err.Error())
-		return nil
+		return m.fail(m.tr("Cannot open: ", "无法打开：") + v.err.Error())
 	}
 	cmd := exec.Command(v.argv[0], v.argv[1:]...)
 	if !v.editor {
@@ -314,15 +313,11 @@ func (m *Model) targetDone(v targetDone) {
 // transcriptTargetAt is the file or link under a screen cell of the
 // conversation.
 func (m *Model) transcriptTargetAt(x, y int) (string, bool) {
-	t, l := m.current(), m.lay
-	if t == nil || m.showDashboard(t) {
+	col, row, ok := m.transcriptCell(x, y, false)
+	if !ok {
 		return "", false
 	}
-	mx := x - l.mainX
-	if mx < 0 || mx >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight {
-		return "", false
-	}
-	return t.doc.MessageTargetAt(t.offset+y-l.bodyTop, mx)
+	return m.cur.doc.MessageTargetAt(row, col)
 }
 
 // paneTargetAt is the file or link under a screen cell of a Worker task's

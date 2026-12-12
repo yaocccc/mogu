@@ -46,10 +46,7 @@ func (m *Model) overlayScrollbar(t *tab, rows []string, w int, now time.Time) {
 		return
 	}
 	for i := range rows {
-		mark := "│"
-		if i >= start && i < start+size {
-			mark = "┃"
-		}
+		mark := render.Variant(i >= start && i < start+size, "┃", "│")
 		// Overlay one terminal cell; a wide glyph split by the edge becomes
 		// a space so nothing shifts.
 		rows[i] = backdrop(rows[i], 0, w-1) + render.ScrollbarMark(mark)

@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
+	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -22,8 +21,6 @@ type codemodeCall struct {
 	DurationMS                *float64 `json:"durationMs"`
 	Cost                      *float64
 }
-
-var codemodeHeader = regexp.MustCompile(`^Script (completed|failed)\nWall time ([0-9]+(?:\.[0-9]+)?) seconds\nOutput:\n`)
 
 func codemodeArgs(raw string) string {
 	if raw == "" {
@@ -38,21 +35,9 @@ func codemodeArgs(raw string) string {
 	}
 	switch args := value.(type) {
 	case map[string]any:
-		keys := make([]string, 0, len(args))
-		for k := range args {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
 		var parts []string
-		for _, k := range keys {
-			switch v := args[k].(type) {
-			case map[string]any:
-				parts = append(parts, oneLine(k)+fmt.Sprintf(": %d fields", len(v)))
-			case []any:
-				parts = append(parts, oneLine(k)+fmt.Sprintf(": %d items", len(v)))
-			default:
-				parts = append(parts, oneLine(k)+": "+oneLine(visualScalar(v)))
-			}
+		for _, k := range tooldata.Keys(args) {
+			parts = append(parts, oneLine(k)+": "+oneLine(fieldSynopsis(args[k])))
 		}
 		return strings.Join(parts, " · ")
 	case []any:
@@ -178,24 +163,16 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 	appendSection(calls)
 	// The native renderer also retains the script's explicit output after its
 	// trace. Only its generated header is removed, never substantive output.
-	output := strings.ReplaceAll(item.Text, "\r\n", "\n")
-	match := codemodeHeader.FindStringSubmatchIndex(output)
-	failed := item.Error
-	if match != nil {
-		failed = failed || output[match[2]:match[3]] == "failed"
-		output = output[match[1]:]
+	output, state, _ := tooldata.ScriptOutput(item.Text)
+	if state != "" {
 		output = strings.TrimPrefix(output, "\n")
 	}
 	if strings.TrimSpace(output) != "" {
-		v := &toolVisual{theme: theme, width: width}
-		if value, ok := visualJSON([]byte(output)); ok {
-			v.structured(value, 0, "")
-		} else {
-			v.literal(output)
-		}
+		v := toolVisual{theme: theme, width: width}
+		v.output(output)
 		appendSection(v.rows)
 	}
-	if failed {
+	if item.Error || state == "failed" {
 		appendSection(visualWrap(paint(tr(theme, "Script failed", "脚本失败"), theme.Error), width))
 	} else if item.Running && len(details.Calls) == 0 {
 		appendSection(visualWrap(paint(tr(theme, "Running…", "运行中…"), theme.Warning), width))
@@ -212,10 +189,7 @@ func codemodeFrame(body []string, item view.Item, theme config.Theme, width int)
 	if minimalStyle(theme) || toolGutter(theme) {
 		return frame(body, "", width, "tool", false, width, theme)
 	}
-	border := theme.Border
-	if item.Error {
-		border = theme.Error
-	}
+	border := Variant(item.Error, theme.Error, theme.Border)
 	rows := frame(body, "", width, border, false, width)
 	title := paint("codemode", theme.Muted)
 	if badge := tokenBadge(item.EstimatedTokens, theme); badge != "" {
@@ -224,10 +198,7 @@ func codemodeFrame(body []string, item view.Item, theme config.Theme, width int)
 	title = fit(title, max(0, width-6))
 	rows[0] = paint("┌─ ", border) + title + paint(" "+strings.Repeat("─", max(0, width-5-ansi.StringWidth(title)))+"┐", border)
 	rows[len(rows)-1] = paint("└"+strings.Repeat("─", max(0, width-2))+"┘", border)
-	kind := "codemode"
-	if item.Error {
-		kind = "error"
-	}
+	kind := Variant(item.Error, "error", "codemode")
 	rows = frames.Gradient(kind, rows, width, theme)
 	// Keep the semantic token badge colors inside the gradient border.
 	rows[0] = ansi.Cut(rows[0], 0, 3) + title + ansi.Cut(rows[0], 3+ansi.StringWidth(title), width)

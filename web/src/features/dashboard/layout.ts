@@ -9,21 +9,27 @@ import { t } from '@/lib/i18n'
  * its own.
  */
 
+/** The public tuple also fixes the default order after a layout reset. */
 export const WIDGET_IDS = [
-  'activity',
-  'today',
-  'worktree',
-  'model-usage',
-  'token-usage',
-  'project-activity',
-  'weekly-activity',
-  'plan-usage',
-  'keyboard-shortcuts',
+  'activity', 'today', 'worktree', 'model-usage', 'token-usage',
+  'project-activity', 'weekly-activity', 'plan-usage', 'keyboard-shortcuts',
 ] as const
 export type WidgetId = (typeof WIDGET_IDS)[number]
 
-/** Widgets fed by the daemon's history scan: without them no subscription is needed. */
-export const HISTORY_WIDGETS: readonly WidgetId[] = ['activity', 'today', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity']
+/** Title, icon and whether a widget needs the history scan. */
+export const widgets = {
+  activity: { title: () => t('Activity', '活动'), icon: 'calendar', history: true },
+  today: { title: () => t('Today', '今日'), icon: 'sun', history: true },
+  worktree: { title: () => t('Worktree', '工作区'), icon: 'branch', history: false },
+  'model-usage': { title: () => t('Model usage', '模型使用'), icon: 'cpu', history: true },
+  'token-usage': { title: () => t('Token usage', 'Token 用量'), icon: 'coins', history: true },
+  'project-activity': { title: () => t('Project activity', '项目活动'), icon: 'folder', history: true },
+  'weekly-activity': { title: () => t('Weekly activity', '每周活动'), icon: 'chart', history: true },
+  'plan-usage': { title: () => t('Plan usage', '套餐用量'), icon: 'gauge', history: false },
+  'keyboard-shortcuts': { title: () => t('Shortcuts', '快捷键'), icon: 'keyboard', history: false },
+} as const satisfies Record<WidgetId, { title: () => string; icon: string; history: boolean }>
+export const HISTORY_WIDGETS: readonly WidgetId[] = WIDGET_IDS.filter(id => widgets[id].history)
+export const widgetName = (id: WidgetId) => widgets[id]?.title?.()
 
 export interface WidgetPref {
   id: WidgetId
@@ -31,30 +37,7 @@ export interface WidgetPref {
 }
 
 export function isWidgetId(v: unknown): v is WidgetId {
-  return typeof v === 'string' && (WIDGET_IDS as readonly string[]).includes(v)
-}
-
-export function widgetName(id: WidgetId): string {
-  switch (id) {
-    case 'activity':
-      return t('Activity', '活动')
-    case 'today':
-      return t('Today', '今日')
-    case 'worktree':
-      return t('Worktree', '工作区')
-    case 'model-usage':
-      return t('Model usage', '模型使用')
-    case 'token-usage':
-      return t('Token usage', 'Token 用量')
-    case 'project-activity':
-      return t('Project activity', '项目活动')
-    case 'weekly-activity':
-      return t('Weekly activity', '每周活动')
-    case 'plan-usage':
-      return t('Plan usage', '套餐用量')
-    case 'keyboard-shortcuts':
-      return t('Shortcuts', '快捷键')
-  }
+  return typeof v === 'string' && Object.hasOwn(widgets, v)
 }
 
 /**
@@ -63,18 +46,13 @@ export function widgetName(id: WidgetId): string {
  * appended, shown, in the default order.
  */
 export function normalizeLayout(raw: unknown): WidgetPref[] {
-  const out: WidgetPref[] = []
-  const seen = new Set<string>()
-  if (Array.isArray(raw)) {
-    for (const w of raw) {
-      const id = (w as { id?: unknown })?.id
-      if (!isWidgetId(id) || seen.has(id)) continue
-      seen.add(id)
-      out.push((w as { hidden?: unknown }).hidden === true ? { id, hidden: true } : { id })
-    }
+  const entries = new Map<WidgetId, WidgetPref>()
+  for (const row of Array.isArray(raw) ? raw : []) {
+    const id = row?.id
+    if (isWidgetId(id) && !entries.has(id)) entries.set(id, row.hidden === true ? { id, hidden: true } : { id })
   }
-  for (const id of WIDGET_IDS) if (!seen.has(id)) out.push({ id })
-  return out
+  for (const id of WIDGET_IDS) if (!entries.has(id)) entries.set(id, { id })
+  return [...entries.values()]
 }
 
 /** The default welcome text; a saved message is the user's own and never translated. */
@@ -97,7 +75,7 @@ const WELCOME_KEY = 'dashboardWelcome'
 const MAX_WELCOME = 2000
 
 export const dashPrefs = reactive({
-  layout: normalizeLayout(null) as WidgetPref[],
+  layout: normalizeLayout(null),
   /** null: the default message. */
   welcome: null as string | null,
 })
@@ -119,7 +97,7 @@ export function setWelcome(value: string | null): void {
 }
 
 export function resetDashboardPrefs(): void {
-  setLayout(normalizeLayout(null))
+  setLayout([])
   setWelcome(null)
 }
 

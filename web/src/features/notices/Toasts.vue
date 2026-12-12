@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { dismissToast, ui } from '@/stores/ui'
-import { Icon } from '@/ui'
+import { Icon, IconButton } from '@/ui'
 
 const icon = { info: 'info', success: 'check', warning: 'alert', error: 'alert' } as const
 </script>
@@ -24,7 +24,7 @@ const icon = { info: 'info', success: 'check', warning: 'alert', error: 'alert' 
         <span class="min-w-0 flex-1 whitespace-pre-wrap break-words">
           <span v-if="t.title" class="font-medium">「{{ t.title }}」</span>{{ t.text }}
         </span>
-        <button class="-mr-1 rounded p-0.5 text-dim hover:text-fg" @click="dismissToast(t.id)"><Icon name="x" :size="13" /></button>
+        <IconButton icon="x" :size="13" class="-mr-1 rounded p-0.5 text-dim hover:text-fg" @click="dismissToast(t.id)" />
       </div>
     </TransitionGroup>
   </div>

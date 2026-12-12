@@ -42,6 +42,10 @@ func TestSnapshotCacheChangesInvalidateAndErrorsAreAtomic(t *testing.T) {
 	require.NoError(t, s.LoadState(json.RawMessage(`{"sessionId":"one","sessionFile":"one.jsonl"}`)))
 	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))
 	original := s.entriesCache
+	for _, absent := range []json.RawMessage{nil, {}} {
+		require.NoError(t, s.LoadEntries(absent))
+		require.That(t, s.entriesCache == original && len(s.Items) == 2, "absent history cleared snapshot")
+	}
 	for name, raw := range map[string]string{
 		"invalid-json":    `{"entries":[`,
 		"duplicate-id":    strings.Replace(preparedHistory, `"id":"a"`, `"id":"u"`, 1),

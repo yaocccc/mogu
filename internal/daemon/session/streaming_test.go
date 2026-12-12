@@ -268,9 +268,7 @@ func TestStreamedToolArgumentsUseAccumulatedDeltas(t *testing.T) {
 	raw, err := json.Marshal(state.live[0].msg)
 	require.NoError(t, err)
 	var decoded message
-	if err = json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(raw, &decoded))
 	wire := record{id: state.live[0].id, msg: decoded}
 	require.That(t, reflect.DeepEqual(wire.project(), state.live[0].projection), "streamed and wire projections differ")
 	event(map[string]any{"type": "toolcall_end", "contentIndex": 0, "toolCall": map[string]any{"type": "toolCall", "id": "r", "name": "read", "arguments": map[string]any{"path": "final.go"}}})

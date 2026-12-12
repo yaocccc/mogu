@@ -27,9 +27,7 @@ func TestUnpublishedWriterLeaseRollsBackMarker(t *testing.T) {
 	require.That(t, errors.Is(err, injected), err)
 	l, err := s.Acquire(k)
 	require.That(t, err == nil, "stranded writer marker", err)
-	if err = l.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, l.Close())
 }
 
 func TestIdleProofDoesNotClaimWriter(t *testing.T) {

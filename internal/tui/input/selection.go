@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rivo/uniseg"
 )
 
 // Point is the grapheme under one cell of the visible text area, as a
@@ -58,22 +57,8 @@ func (m *Editor) PointAt(x, y int) Point {
 	if col < start || col >= end {
 		return Point{row, end, end}
 	}
-	lo, hi := graphemeAt(lines[row], col)
+	lo, hi := graphemeAt(string(lines[row]), col)
 	return Point{row, lo, hi}
-}
-
-// graphemeAt is the rune range of the grapheme containing rune i.
-func graphemeAt(line []rune, i int) (lo, hi int) {
-	g := uniseg.NewGraphemes(string(line))
-	at := 0
-	for g.Next() {
-		n := len(g.Runes())
-		if i < at+n {
-			return at, at + n
-		}
-		at += n
-	}
-	return len(line), len(line)
 }
 
 // order returns the selection's start and end covering both points.
@@ -99,23 +84,16 @@ func (m *Editor) SelectedText(a, b Point) string {
 	if start.Row >= len(lines) || (start.Row == end.Row && start.Lo >= end.Hi) {
 		return ""
 	}
-	end.Row = min(end.Row, len(lines)-1)
+	lines = lines[start.Row : min(end.Row, len(lines)-1)+1]
+	last := len(lines) - 1
+	lines[last] = lines[last][:min(end.Hi, len(lines[last]))]
+	lines[0] = lines[0][min(start.Lo, len(lines[0])):]
 	var out strings.Builder
-	for row := start.Row; row <= end.Row; row++ {
-		line := lines[row]
-		lo, hi := 0, len(line)
-		if row == start.Row {
-			lo = min(start.Lo, hi)
-		}
-		if row == end.Row {
-			hi = min(end.Hi, hi)
-		}
-		if row > start.Row {
+	for i, line := range lines {
+		if i > 0 {
 			out.WriteByte('\n')
 		}
-		if lo < hi {
-			out.WriteString(string(line[lo:hi]))
-		}
+		out.WriteString(string(line))
 	}
 	return out.String()
 }

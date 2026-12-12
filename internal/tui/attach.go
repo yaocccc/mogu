@@ -106,8 +106,7 @@ func (m *Model) clipboardDone(v clipboardRead) tea.Cmd {
 		m.termPaste = &terminalPaste{tab: t.id, gen: t.pasteGen, anchor: v.anchor, until: time.Now().Add(terminalPasteWait)}
 		return tea.ReadClipboard
 	case v.err != nil:
-		m.warn(m.tr("Clipboard: ", "剪贴板：") + v.err.Error())
-		return nil
+		return m.warn(m.tr("Clipboard: ", "剪贴板：") + v.err.Error())
 	}
 	return m.insertPaste(t, v.anchor, render.Clean(v.content.Text), v.content.Images)
 }
@@ -124,8 +123,7 @@ func (m *Model) terminalClipboard(v tea.ClipboardMsg) tea.Cmd {
 		return nil
 	}
 	if v.Content == "" {
-		m.notice(m.tr("The clipboard has no image, file or text", "剪贴板中没有图片、文件或文本"))
-		return nil
+		return m.notice(m.tr("The clipboard has no image, file or text", "剪贴板中没有图片、文件或文本"))
 	}
 	return m.insertPaste(t, w.anchor, render.Clean(v.Content), nil)
 }

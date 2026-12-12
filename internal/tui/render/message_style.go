@@ -8,6 +8,17 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
+// ToolResultGutter reports whether the result uses a guide under its call
+// rather than a separate frame.
+func ToolResultGutter(theme config.Theme) bool { return toolGutter(theme) }
+
+// MessageColumns reports the transcript columns [left,right) and whether
+// their style is borderless. Bordered styles occupy the full width.
+func MessageColumns(width int, theme config.Theme) (left, right int, minimal bool) {
+	margin := messageMargin(width, theme)
+	return margin, margin + messageArea(width, theme), minimalStyle(theme)
+}
+
 // toolGutter reports the dim result guide: style1 and style3 draw expanded
 // tool results as "│ … └ " rows instead of boxes or padded surfaces.
 func toolGutter(theme config.Theme) bool {
@@ -18,23 +29,16 @@ func toolGutter(theme config.Theme) bool {
 // The marker is decoration, not selectable content.
 func gutterFrame(body []string, width int, theme config.Theme) ([]string, []ContentSpan) {
 	inner := max(1, width-2)
-	var parts []string
-	for _, row := range body {
-		parts = append(parts, wrap(row, inner)...)
-		if row == "" {
-			parts = append(parts, "")
-		}
-	}
-	out := make([]string, 0, len(parts))
-	spans := make([]ContentSpan, 0, len(parts))
+	out := make([]string, 0, len(body))
+	spans := make([]ContentSpan, 0, len(body))
 	continuation, end := toolGutterMarker(theme, false), toolGutterMarker(theme, true)
-	for i, part := range parts {
-		marker := continuation
-		if i == len(parts)-1 {
-			marker = end
+	for i, row := range body {
+		parts := frameParts(row, inner)
+		for j, part := range parts {
+			marker := Variant(i == len(body)-1 && j == len(parts)-1, end, continuation)
+			spans = append(spans, contentSpan(part, 2))
+			out = append(out, marker+part)
 		}
-		spans = append(spans, ContentSpan{Start: 2, End: 2 + ansi.StringWidth(strings.TrimRight(ansi.Strip(part), " ")), Content: true})
-		out = append(out, marker+part)
 	}
 	return out, spans
 }
@@ -54,23 +58,13 @@ func skipToolGutters(spans []ContentSpan, rows []int, indent int) {
 // toolGutterMarker is the dim tree guide for a style1 tool result row: "│ "
 // on continuing rows and "└ " on the last displayed row.
 func toolGutterMarker(theme config.Theme, last bool) string {
-	if last {
-		return paint("└ ", visualDim(theme))
-	}
-	return paint("│ ", visualDim(theme))
+	return paint(Variant(last, "└ ", "│ "), visualDim(theme))
 }
 
 // minimalStyle reports the borderless message styles (style2/style3). Empty
 // and style1 keep the bordered layout.
 func minimalStyle(theme config.Theme) bool {
 	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3
-}
-
-func themeMinimal(themes []config.Theme) (config.Theme, bool) {
-	if len(themes) == 0 || !minimalStyle(themes[0]) {
-		return config.Theme{}, false
-	}
-	return themes[0], true
 }
 
 // messageMargins returns the blank columns left and right of the message
@@ -118,10 +112,7 @@ const roleGutter = "▎ "
 const roleGutterWidth = 2
 
 func assistantInset(area int, theme config.Theme) int {
-	if assistantMarker(area, theme) {
-		return roleGutterWidth
-	}
-	return 0
+	return Variant(assistantMarker(area, theme), roleGutterWidth, 0)
 }
 
 // Only user bubbles have a style3 background. Assistant rows share a
@@ -152,10 +143,7 @@ func assistantInner(width int, theme config.Theme) int {
 	if assistantMarker(width, theme) {
 		return width - roleGutterWidth - 1 // leave one cell on the right
 	}
-	if minimalStyle(theme) {
-		return max(1, width)
-	}
-	return max(1, width-4)
+	return max(1, width-Variant(minimalStyle(theme), 0, 4))
 }
 
 // minimalFrame keeps frameContent's geometry contract (one title row, the
@@ -180,10 +168,7 @@ func minimalFrame(body []string, title string, width int, kind string, right boo
 		gutter, rpad = " ", 1
 	}
 	lpad := ansi.StringWidth(gutter)
-	pad := 0
-	if right {
-		pad = max(0, available-width)
-	}
+	pad := Variant(right, max(0, available-width), 0)
 	prefix := strings.Repeat(" ", pad)
 	line := func(s string) string {
 		if bg == "" && s == "" {
@@ -200,10 +185,7 @@ func minimalFrame(body []string, title string, width int, kind string, right boo
 	}
 	head := ""
 	if title = fit(oneLine(title), width-lpad-rpad); title != "" {
-		color := theme.Muted
-		if kind == "user" {
-			color = theme.Success
-		}
+		color := Variant(kind == "user", theme.Success, theme.Muted)
 		head = gutter + paint(title, color)
 	}
 	out := make([]string, 0, len(body)+2)
@@ -213,17 +195,12 @@ func minimalFrame(body []string, title string, width int, kind string, right boo
 	}
 	left := pad + lpad
 	for _, row := range body {
-		for _, part := range wrap(row, max(1, width-lpad-rpad)) {
-			spans = append(spans, ContentSpan{Start: left, End: left + ansi.StringWidth(strings.TrimRight(ansi.Strip(part), " ")), Content: true})
-			out = append(out, line(gutter+part))
-		}
-		if row == "" {
-			spans = append(spans, ContentSpan{Start: left, End: left, Content: true})
-			blank := ""
-			if marked {
-				blank = gutter // Keep the marker on blank body rows, not the closing gap.
-			}
-			out = append(out, line(blank))
+		for _, part := range frameParts(row, max(1, width-lpad-rpad)) {
+			spans = append(spans, contentSpan(part, left))
+			if row != "" || marked {
+				part = gutter + part
+			} // Keep the marker on blank rows.
+			out = append(out, line(part))
 		}
 	}
 	if !tight && !snug {
@@ -232,35 +209,27 @@ func minimalFrame(body []string, title string, width int, kind string, right boo
 	return out, spans
 }
 
-// userBodyWidth reserves the same cells used by the bubble when drawing it.
-func userBodyWidth(width int, theme config.Theme) int {
+// userPadding reserves the same cells used by the bubble when drawing it.
+func userPadding(theme config.Theme) int {
 	switch theme.MessageStyle {
 	case config.MessageStyle3:
-		return max(1, width-roleGutterWidth-1)
+		return roleGutterWidth + 1
 	case config.MessageStyle2:
-		return max(1, width-2)
+		return 2
 	}
-	return max(1, width-4)
+	return 4
 }
 
-// messageBubble sizes a user bubble. style2/style3 bubbles fit their widest
-// row or title plus their side padding (style2: one cell each side; style3:
-// the gutter and one right cell); style1 keeps compactBubble's sizing.
+func userBodyWidth(width int, theme config.Theme) int {
+	return max(1, width-userPadding(theme))
+}
+
 func messageBubble(body []string, title string, available int, theme config.Theme) ([]string, int) {
-	rows, width := compactBubble(body, title, available)
-	padding := 2
-	switch theme.MessageStyle {
-	case config.MessageStyle3:
-		padding = roleGutterWidth + 1
-	case config.MessageStyle2:
-	default:
-		return rows, width
+	padding := userPadding(theme)
+	if !minimalStyle(theme) {
+		return compactBubble(body, title, available)
 	}
-	cells := ansi.StringWidth(title)
-	for _, row := range rows {
-		cells = max(cells, ansi.StringWidth(row))
-	}
-	return rows, min(available, max(4, cells+padding))
+	return fitBubble(body, title, available, padding, padding)
 }
 
 // assistantMinimal lays out a borderless assistant message: a heading row,
@@ -274,7 +243,7 @@ func assistantMinimal(body []string, title, stats string, width int, theme confi
 	rows, spans = append(rows, heading), append(spans, ContentSpan{})
 	for _, row := range body {
 		rows = append(rows, row)
-		spans = append(spans, ContentSpan{End: ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true})
+		spans = append(spans, contentSpan(row, 0))
 	}
 	if stats != "" && (!shown || strings.Contains(stats, " · ")) {
 		for _, row := range wrap(stats, max(1, width)) {

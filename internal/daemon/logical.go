@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -33,9 +34,6 @@ func (s *Server) scanState() []proto.ScanStatus {
 	return out
 }
 func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
-	if s.index == nil {
-		return false
-	}
 	var result any
 	var err error
 	switch f.Method {
@@ -58,22 +56,21 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 			}
 			result = v
 		}
-	case proto.MethodSessionsList:
+	case proto.MethodSessionsList, proto.MethodSessionsDirs:
 		if !p.logical.Load() {
-			if _, _, ok := s.legacyInstance(); !ok {
+			if _, _, ok := s.legacyInstance(); ok {
+				return false
+			}
+			if f.Method == proto.MethodSessionsList {
 				result = proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
-				break
-			}
-			return false
-		}
-		result, err = s.logicalList(p.ctx, f)
-	case proto.MethodSessionsDirs:
-		if !p.logical.Load() {
-			if _, _, ok := s.legacyInstance(); !ok {
+			} else {
 				result = proto.DirsResult{Dirs: []string{}}
-				break
 			}
-			return false
+			break
+		}
+		if f.Method == proto.MethodSessionsList {
+			result, err = s.logicalList(p.ctx, f)
+			break
 		}
 		var opts proto.DirsParams
 		if err = decode(f.Params, &opts); err == nil {
@@ -83,17 +80,6 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 				dirs = dirs[:min(len(dirs), limit(opts.Limit, 2000))]
 			}
 			result = proto.DirsResult{Dirs: dirs, Discovery: s.scanState()}
-		}
-	case proto.MethodSessionNew:
-		var v struct{ RouteID, CreationID string }
-		if err = decode(f.Params, &v); err == nil {
-			if v.RouteID != "" || v.CreationID != "" {
-				err = logicalUnavailable("model_routes_not_enabled")
-			} else if _, _, ok := s.legacyInstance(); !ok {
-				err = logicalUnavailable("not_legacy_pi")
-			} else {
-				return false
-			}
 		}
 	case proto.MethodSessionOpen:
 		var v proto.SessionOpenParams
@@ -136,10 +122,7 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 			}
 		}
 	case proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsRename, proto.MethodSessionsDelete:
-		var v struct {
-			LogicalID, File, Name, DeleteAll string
-			Force                            bool
-		}
+		var v sessionMutation
 		if err = decode(f.Params, &v); err != nil {
 			break
 		}
@@ -147,8 +130,11 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 			err = problem(proto.CodeBadRequest, "deleteAll requires logicalId only")
 			break
 		}
-		if (f.Method == proto.MethodSessionsRename || f.Method == proto.MethodSessionsDelete) && v.LogicalID == "" {
-			return false
+		v.rename = f.Method == proto.MethodSessionsRename
+		editFile := v.rename || f.Method == proto.MethodSessionsDelete
+		if editFile && v.LogicalID == "" {
+			s.mutate(p, f.ID, v)
+			return true
 		}
 		if !p.logical.Load() {
 			err = logicalUnavailable("feature_required")
@@ -158,19 +144,17 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 			err = problem(proto.CodeBadRequest, "provide logicalId only")
 			break
 		}
-		if f.Method == proto.MethodSessionsRename || f.Method == proto.MethodSessionsDelete {
-			if f.Method == proto.MethodSessionsRename && strings.TrimSpace(v.Name) == "" {
+		if editFile {
+			if v.rename && strings.TrimSpace(v.Name) == "" {
 				err = problem(proto.CodeBadRequest, "empty session name")
 				break
 			}
-			row, e := s.index.Get(p.ctx, v.LogicalID)
-			if e != nil {
-				err = e
-				break
+			var row catalog.Logical
+			var ms []catalog.Member
+			if row, err = s.index.Get(p.ctx, v.LogicalID); err == nil {
+				ms, err = s.index.Members(p.ctx, row.ID)
 			}
-			ms, e := s.index.Members(p.ctx, row.ID)
-			if e != nil {
-				err = e
+			if err != nil {
 				break
 			}
 			if f.Method == proto.MethodSessionsDelete && v.DeleteAll != "" {
@@ -179,15 +163,12 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 			}
 			if len(ms) == 1 && ms[0].Key.Kind == "pi" {
 				if file := s.legacyPath(ms[0]); file != "" && !row.Hidden {
-					if f.Method == proto.MethodSessionsDelete {
-						f.Params = marshal(proto.SessionsDeleteParams{File: file})
-					} else {
-						f.Params = marshal(proto.SessionsRenameParams{File: file, Name: v.Name})
-					}
-					s.mutate(p, f, row.ID)
+					// A logical delete is never a forced file-only mutation.
+					v.File, v.LogicalID, v.Force = file, row.ID, false
+					s.mutate(p, f.ID, v)
 					return true
 				}
-				err = s.mutateLogicalPi(p.ctx, row, ms[0], f.Method == proto.MethodSessionsRename, v.Name)
+				err = s.mutateLogicalPi(p.ctx, row, ms[0], v.rename, v.Name)
 				break
 			}
 			if f.Method == proto.MethodSessionsDelete {
@@ -221,7 +202,7 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 // Keep manual aliases, pins and LastUsed in the project service. Derived
 // directories are display rows; a scan must not edit projects.json.
 func (s *Server) logicalDirs(ctx context.Context) ([]string, error) {
-	result, err := s.projects(proto.Frame{Method: proto.MethodProjectsList})
+	projects, err := s.listProjects()
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +218,7 @@ func (s *Server) logicalDirs(ctx context.Context) ([]string, error) {
 			out = append(out, d)
 		}
 	}
-	for _, p := range result.(proto.ProjectsResult).Projects {
+	for _, p := range projects {
 		add(p.Cwd)
 	}
 	for _, d := range dirs {
@@ -245,6 +226,16 @@ func (s *Server) logicalDirs(ctx context.Context) ([]string, error) {
 	}
 	return out, nil
 }
+
+// Prefer the durable identity. The file is only a fallback for a draft
+// that has not published its logical alias yet. Caller holds s.mu.
+func (s *Server) logicalHandleLocked(id, file string) *handle {
+	if h := s.byLogical[id]; h != nil || file == "" {
+		return h
+	}
+	return s.files[file]
+}
+
 func (s *Server) refreshLogicalName(ctx context.Context, id string) {
 	row, err := s.index.Get(ctx, id)
 	if err != nil {
@@ -254,22 +245,14 @@ func (s *Server) refreshLogicalName(ctx context.Context, id string) {
 	h := s.byLogical[id]
 	s.mu.Unlock()
 	if h != nil {
-		done := make(chan struct{})
-		if h.post(func() {
+		askActor(ctx, h, func() struct{} {
 			if h.usesController() {
 				h.state.Name = row.Name
 			}
 			h.hidden = row.Hidden
 			h.publish()
-			close(done)
-		}) {
-			select {
-			case <-done:
-			case <-h.done:
-			case <-ctx.Done():
-			}
-		}
-
+			return struct{}{}
+		})
 	}
 }
 
@@ -304,6 +287,9 @@ func (s *Server) logicalList(ctx context.Context, f proto.Frame) (proto.Sessions
 	if err != nil {
 		return r, err
 	}
+	// Capture scan progress before reading individual member states. A
+	// scan completing during title lookups may already have replaced them.
+	r.Discovery = s.scanState()
 	titles := make(map[string][]driver.TitleRequest)
 	positions := make(map[driver.NativeKey]int)
 	for _, v := range rows {
@@ -341,24 +327,16 @@ func (s *Server) logicalList(ctx context.Context, f proto.Frame) (proto.Sessions
 		// Reuse an opened reader's bounded display title without parsing
 		// native history during enumeration or treating cold views as live.
 		s.mu.Lock()
-		h := s.byLogical[v.ID]
-		if h == nil && a.File != "" {
-			h = s.files[a.File]
-		}
-		if h != nil {
+		if h := s.logicalHandleLocked(v.ID, a.File); h != nil {
 			l := h.listed
-			if len(ms) > 1 && l.LogicalID == v.ID && running(l.Phase) {
+			single := len(ms) == 1 && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
+			if (single || len(ms) > 1 && l.LogicalID == v.ID) && running(l.Phase) {
 				a.Session, a.Status = l.Session, l.Status
 			}
-			if len(ms) == 1 && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File) {
-				if running(l.Phase) {
-					a.Session, a.Status = l.Session, l.Status
-				}
-				if a.Name == "" {
-					a.Name = l.Name
-					if l.Name == "" && l.Title != "New session" {
-						a.FirstMessage = l.Title
-					}
+			if single && a.Name == "" {
+				a.Name = l.Name
+				if a.Name == "" && l.Title != "New session" {
+					a.FirstMessage = l.Title
 				}
 			}
 		}
@@ -388,7 +366,6 @@ func (s *Server) logicalList(ctx context.Context, f proto.Frame) (proto.Sessions
 			}
 		}
 	}
-	r.Discovery = s.scanState()
 	return r, nil
 }
 func (s *Server) describe(ms []catalog.Member) (string, string) {
@@ -464,11 +441,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 					p.reply(request, nil, logicalUnavailable("identity_pending"))
 					return
 				}
-				next := *c
-				next.creator = p
-				s.mu.Lock()
-				h.creation = &next
-				s.mu.Unlock()
+				h.adoptDraft(p)
 			}
 			h.touch()
 			p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
@@ -488,7 +461,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		// A successful idle observation can advance the active checkpoint.
 		// Project the new checkpoint, not the pre-recovery history gap.
 		if s.recoveryHandle(row.ID) == nil {
-			s.reconcileOpen(p.ctx, row.ID, ms, "", nil)
+			s.reconcileOpen(p.ctx, row.ID, "", nil)
 			reconciled = true
 		}
 		plan, err = s.timelineEvidence(p.ctx, row.ID)
@@ -509,26 +482,20 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	var previous *handle
 	for {
 		s.mu.Lock()
-		h := s.byLogical[row.ID]
-		if h == nil && file != "" {
-			h = s.files[file]
-		}
+		h := s.logicalHandleLocked(row.ID, file)
 		s.mu.Unlock()
 		if h == nil {
 			break
 		}
 		// Retry only if the registry lookup made progress (including when a
 		// post raced actor shutdown). Never spin while holding the reservation.
-		if h == previous {
+		if h == previous || h.routes.transition.Load() {
 			return logicalUnavailable("binding_changed")
 		}
 		previous = h
 		// A cold reader owns no native resources. Reopen from current evidence
 		// when a read failed or ownership changed; never recycle an old
 		// snapshot as if it described the new membership.
-		if h.routes.transition.Load() {
-			return logicalUnavailable("binding_changed")
-		}
 		if h.usesController() && (file != "" || h.availability != availability || !h.sameColdMember(ms)) {
 			s.mu.Lock()
 			isLive := running(h.listed.Phase)
@@ -536,20 +503,11 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			if isLive {
 				return logicalUnavailable("binding_changed")
 			}
-			retired := make(chan bool, 1)
-			if h.post(func() {
+			if retired, ok := askActor(p.ctx, h, func() bool {
 				h.retire("binding_changed")
-				retired <- h.retired
-			}) {
-				select {
-				case ok := <-retired:
-					if !ok {
-						return logicalUnavailable("binding_changed")
-					}
-				case <-h.done:
-				case <-p.ctx.Done():
-					return p.ctx.Err()
-				}
+				return h.retired
+			}); ok && !retired {
+				return logicalUnavailable("binding_changed")
 			}
 			if p.ctx.Err() != nil {
 				return p.ctx.Err()
@@ -560,12 +518,8 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			return logicalUnavailable("binding_changed")
 		}
 		if file != "" {
-			owner, member, err := s.fileMember(p.ctx, file, false)
-			if err != nil {
+			if _, _, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key); err != nil {
 				return err
-			}
-			if owner.ID != row.ID || member.Key != ms[0].Key {
-				return logicalUnavailable("unverified_identity")
 			}
 		}
 		var reload timelineProjection
@@ -576,24 +530,17 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		var version, epoch uint64
 		resting := false
 		if len(plan.segments) > 0 {
-			seen := make(chan struct{})
-			if !h.post(func() {
+			var ok bool
+			resting, ok = askActor(p.ctx, h, func() bool {
 				r := &h.routes
 				version, epoch = r.timelineVersion, r.epoch
-				resting = r.writer == nil && !r.timelineLoading && !r.transition.Load()
-				close(seen)
-			}) {
-				if p.ctx.Err() != nil {
-					return p.ctx.Err()
+				return r.writer == nil && !r.timelineLoading && !r.transition.Load()
+			})
+			if !ok {
+				if err := p.ctx.Err(); err != nil {
+					return err
 				}
 				continue
-			}
-			select {
-			case <-seen:
-			case <-h.done:
-				continue
-			case <-p.ctx.Done():
-				return p.ctx.Err()
 			}
 			if resting {
 				reload, err = s.loadTimeline(p.ctx, row.ID, ms, plan)
@@ -603,15 +550,11 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			}
 		}
 		if h.post(func() {
-			if h.routes.transition.Load() {
+			if h.routes.transition.Load() || len(plan.segments) > 0 && !h.sameColdMember(ms) {
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
 				return
 			}
 			if len(plan.segments) > 0 {
-				if !h.sameColdMember(ms) {
-					p.reply(request, nil, logicalUnavailable("binding_changed"))
-					return
-				}
 				r := &h.routes
 				if resting && r.writer == nil && !r.timelineLoading && r.timelineVersion == version && r.epoch == epoch {
 					fresh, e := s.timelineEvidence(p.ctx, row.ID)
@@ -628,8 +571,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 				return
 			}
 			if !h.usesController() {
-				tag, _, _ := strings.Cut(ms[0].Key.Discriminator, ":")
-				if h.logicalID != "" && h.logicalID != row.ID || h.state.ID != ms[0].Key.ID || h.selected == nil || legacyInode(h.selected) != tag {
+				if h.logicalID != "" && h.logicalID != row.ID || !h.matchesPiFile(ms[0].Key) {
 					p.reply(request, nil, logicalUnavailable("unverified_identity"))
 					return
 				}
@@ -656,7 +598,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	}
 	h := newHandle(s, file, row.CWD)
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
-	h.routes.selected, h.routes.thinking, h.routes.version = row.SelectedRoute, row.Thinking, row.SelectionVersion
+	h.setSelection(row)
 	h.logicalOnly = file == ""
 	if h.logicalOnly && len(ms) == 1 {
 		h.coldMember = ms[0]
@@ -670,11 +612,11 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		if err := h.preview(); err != nil {
 			return err
 		}
-		checked, m, err := s.fileMember(p.ctx, file, false)
+		checked, m, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key)
 		if err != nil {
 			return err
 		}
-		if checked.ID != row.ID || m.Key != ms[0].Key || h.state.ID != m.Key.ID {
+		if h.state.ID != m.Key.ID {
 			return logicalUnavailable("unverified_identity")
 		}
 		h.state.Cwd = checked.CWD
@@ -702,7 +644,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		}
 	}
 	if !reconciled {
-		s.reconcileOpen(p.ctx, row.ID, ms, file, h.selected)
+		s.reconcileOpen(p.ctx, row.ID, file, h.selected)
 	}
 	pending, e := s.index.PendingOperations(p.ctx, row.ID)
 	if e != nil {
@@ -738,25 +680,14 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	defer s.disk.Unlock()
 	if file != "" {
 		st, err := os.Lstat(file)
-		if err != nil || !os.SameFile(h.selected, st) || st.Size() != h.selected.Size() || !st.ModTime().Equal(h.selected.ModTime()) {
+		if err != nil || !session.SameFileVersion(h.selected, st) {
 			return logicalUnavailable("unverified_identity")
 		}
 	}
 	compatible := s.legacyVisible(current, members)
-	s.mu.Lock()
-	if s.ctx.Err() != nil {
-		s.mu.Unlock()
-		return s.ctx.Err()
+	if err := s.startHandle(h, !compatible); err != nil {
+		return err
 	}
-	s.wg.Add(1)
-	s.legacyBlocked[h.id] = !compatible
-	s.handles[h.id] = h
-	s.byLogical[row.ID] = h
-	if file != "" {
-		s.files[file] = h
-	}
-	s.mu.Unlock()
-	go h.loop()
 	if !h.post(func() {
 		p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
 	}) {

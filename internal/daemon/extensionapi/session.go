@@ -1,13 +1,13 @@
 package extensionapi
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/yaocccc/mogu/internal/view"
+)
 
 // PlanStep is neutral, read-only checklist presentation data.
-type PlanStep struct {
-	ID     string `json:"id"`
-	Goal   string `json:"goal"`
-	Status string `json:"status"`
-}
+type PlanStep = view.PlanStep
 
 type SessionMessage struct {
 	Role, ToolName, ToolCallID string

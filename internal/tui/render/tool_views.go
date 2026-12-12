@@ -1,11 +1,17 @@
 package render
 
 import (
+	"strings"
+
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/extensionapi"
 	"github.com/yaocccc/mogu/internal/tui/render/tooldetail"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+// IsTool reports the two transcript roles that share tools' layout,
+// expansion, history loading and inspector actions.
+func IsTool(role string) bool { return role == "tool" || role == "toolResult" }
 
 // ToolViews is an immutable, optional set of instance-bound presentation hooks.
 // A nil provider preserves native tool rendering and generic fallback.
@@ -24,12 +30,6 @@ func cardHost() extensionapi.CardHost {
 }
 func cardOptions(o Options) extensionapi.CardOptions {
 	return extensionapi.CardOptions{ExpandTools: o.ExpandTools, Expanded: o.Expanded}
-}
-func firstTools(tools []*ToolViews) *ToolViews {
-	if len(tools) > 0 {
-		return tools[0]
-	}
-	return nil
 }
 func extensionPolicy(name string, tools *ToolViews) extensionapi.CardPolicy {
 	if tools != nil && tools.Policy != nil {
@@ -59,4 +59,35 @@ func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]
 	}
 	rows := toolBody(item, theme, opts, width)
 	return rows, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(rows), Foldable: true, Expanded: isExpanded(item.ID, opts)}}
+}
+
+// ToolResultRows is the unabridged, display-only inspector view. It deliberately
+// bypasses transcript snippets, tail limits and single-line code truncation.
+func ToolResultRows(item view.Item, theme config.Theme, width int, providers ...*ToolViews) []string {
+	var provider tooldetail.Provider
+	if tools := at(providers, 0); tools != nil {
+		provider = tools.FullDetail
+	}
+	return tooldetail.Render(item, theme, width, tooldetail.Hooks{
+		Line: func(text, color string, width int) []string {
+			var rows []string
+			// Style source lines separately: multiline styling pads short rows.
+			for _, line := range strings.Split(cleanCode(text), "\n") {
+				rows = append(rows, visualWrap(paint(line, color), width)...)
+			}
+			return rows
+		},
+		Clean: Clean, CodeRows: codeRows, DiffRows: diffRows, DiffCounts: diffCounts,
+	}, provider)
+}
+
+// ToolResultFrame uses the sidebar's square corners, padding and gradient.
+// The caller supplies interior rows, including its title and status rows.
+func ToolResultFrame(content []string, width int, theme config.Theme) []string {
+	return sidebarBox(content, max(1, width), theme, false, nil)
+}
+
+func ToolResultTitle(item view.Item) string {
+	path := visualString(visualMap(item.Arguments), "path")
+	return strings.TrimSpace(oneLine(item.ToolName + " " + path))
 }

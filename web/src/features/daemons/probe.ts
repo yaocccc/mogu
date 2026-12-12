@@ -16,11 +16,12 @@ const TIMEOUT = 3000
 const CONCURRENCY = 3
 
 type Checker = (url: string, credential: string, timeoutMs: number, signal: AbortSignal) => Promise<DaemonCheck>
-let checker: Checker = (url, credential, ms, signal) => checkDaemon(url, credential, ms, { signal })
+const defaultCheck: Checker = (url, credential, ms, signal) => checkDaemon(url, credential, ms, { signal })
 
 /** For tests: replaces the probe of one daemon. */
+let checker = defaultCheck
 export function setChecker(fn: Checker | null): void {
-  checker = fn ?? ((url, credential, ms, signal) => checkDaemon(url, credential, ms, { signal }))
+  checker = fn ?? defaultCheck
 }
 
 let active = false

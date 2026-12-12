@@ -21,19 +21,13 @@ func readThread(ctx context.Context, c *rpc.Client, id, cwd string, turns bool) 
 	var r json.RawMessage
 	var h struct{ Thread thread }
 	if _, e := c.Call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": turns}, &r); e != nil {
-		var remote *rpc.RemoteError
-		if errors.As(e, &remote) && remote.Code == -32602 {
-			present := false
+		if remote, ok := errors.AsType[*rpc.RemoteError](e); ok && remote.Code == -32602 {
 			for _, archive := range []bool{false, true} {
-				ok, check := listed(ctx, c, id, cwd, archive)
-				if check != nil || ok {
-					present = true
-					break
+				if found, check := listed(ctx, c, id, cwd, archive); check != nil || found {
+					return nil, h.Thread, e
 				}
 			}
-			if !present {
-				return nil, h.Thread, driver.ErrNotFound
-			}
+			return nil, h.Thread, driver.ErrNotFound
 		}
 		return nil, h.Thread, e
 	}
@@ -90,6 +84,7 @@ func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey) ([]json.Raw
 	})
 	return out, e
 }
+
 func (d *Driver) load(ctx context.Context, c *rpc.Client, k driver.NativeKey, cwd string) (snapshot, error) {
 	var s snapshot
 	if e := d.scope.Check(k); e != nil {
@@ -140,7 +135,10 @@ func (d *Driver) load(ctx context.Context, c *rpc.Client, k driver.NativeKey, cw
 	}
 	last.Thread["turns"] = ab
 	end, _ = json.Marshal(last)
-	hh.Turns = a
+	hh.Turns = make([]turnBytes, len(a))
+	for i, raw := range a {
+		hh.Turns[i] = turnBytes(len(raw))
+	}
 	s.header = hh
 	s.projection, e = native.DecodeHydrated(ctx, d.scope, k, hh.Cwd, end)
 	return s, e
@@ -181,18 +179,7 @@ func (d *Driver) ReadProjectedSpans(ctx context.Context, k driver.NativeKey, spa
 	return out, nil
 }
 func (d *Driver) ReadSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
-	r, e := d.ReadProjectedSpans(ctx, k, spans, session.TimelinePreparation())
-	if e != nil {
-		return nil, e
-	}
-	out := make([]driver.History, len(r))
-	for i, p := range r {
-		if p.Err != nil {
-			return nil, p.Err
-		}
-		out[i] = p.History
-	}
-	return out, nil
+	return session.Histories(d.ReadProjectedSpans(ctx, k, spans, session.TimelinePreparation()))
 }
 func (d *Driver) ReadHistory(ctx context.Context, k driver.NativeKey, p driver.Span) (driver.History, error) {
 	out, e := d.ReadSpans(ctx, k, []driver.Span{p})

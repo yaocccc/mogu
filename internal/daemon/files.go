@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -46,133 +47,6 @@ func (s *Server) sessionPath(path string, missingOK bool) (string, error) {
 		}
 	}
 	return path, nil
-}
-func (s *Server) open(p *peer, f proto.Frame) {
-	s.disk.Lock()
-	defer s.disk.Unlock()
-	var file, cwd string
-	var err error
-	var settings []pirpc.Command
-	fresh := f.Method == proto.MethodSessionNew
-	var v proto.SessionNewParams
-	if fresh {
-		err = decode(f.Params, &v)
-		if err == nil {
-			settings, err = draftSettings(v)
-		}
-		if err == nil {
-			if v.Cwd == "" {
-				v.Cwd = s.cfg.Cwd
-			}
-			cwd, err = directory(v.Cwd)
-		}
-		if err == nil {
-			file, err = rpc.NewSessionPath(s.cfg.AgentDir, cwd)
-			if err == nil {
-				file, err = s.sessionPath(file, true)
-			}
-		}
-	} else {
-		var v proto.SessionOpenParams
-		err = decode(f.Params, &v)
-		if err == nil {
-			file, err = s.sessionPath(v.File, true) // a known, starting handle may not have its header yet
-		}
-	}
-	if err != nil {
-		p.reply(f.ID, nil, err)
-		return
-	}
-	// One handle per file: every client opening it shares the running session.
-	for range 3 {
-		s.mu.Lock()
-		existing := s.files[file]
-		s.mu.Unlock()
-		if existing == nil {
-			break
-		}
-		if fresh {
-			p.reply(f.ID, nil, logicalUnavailable("path_in_use"))
-			return
-		}
-		if existing.post(func() {
-			existing.touch() // restarts the grace of an unwatched view
-			p.reply(f.ID, proto.SessionOpened{Session: existing.snapshot.Meta.SessionInfo}, nil)
-			existing.probeOwner() // the owner may have changed since the last attempt
-		}) {
-			return
-		}
-		if s.ctx.Err() != nil {
-			p.reply(f.ID, nil, problem(proto.CodeShuttingDown, "daemon stopping"))
-			return
-		}
-		// It retired meanwhile (and left s.files first): open a new view.
-	}
-	h := newHandle(s, file, cwd)
-	h.created = fresh
-	if fresh && s.index != nil {
-		if err := h.reserveCreation(p, v); err != nil {
-			p.reply(f.ID, nil, err)
-			return
-		}
-	}
-	if !fresh {
-		if err := h.preview(); err != nil {
-			p.reply(f.ID, nil, err)
-			return
-		}
-		// Report a foreign writer in the reply itself. A probe error is unknown
-		// and leaves the handle without an owner, as before any attempt.
-		h.probeInitialOwner()
-	}
-	s.mu.Lock()
-	if s.ctx.Err() != nil {
-		s.mu.Unlock()
-		h.creationNotDispatched()
-		p.reply(f.ID, nil, problem(proto.CodeShuttingDown, "daemon stopping"))
-		return
-	}
-	s.wg.Add(1)
-	s.handles[h.id] = h
-	s.files[file] = h
-	s.mu.Unlock()
-	go h.loop()
-	if !h.post(func() {
-		if !fresh {
-			p.reply(f.ID, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
-			return
-		}
-		// session.new either returns a live handle or leaves none: failed()
-		// and stop() wait for the writer to exit; a cleanup still pending is
-		// retried by the loop's final Close.
-		fail := func(err error) {
-			if h.client != nil {
-				_ = h.stop()
-			}
-			h.retire("failed")
-			s.changed()
-			p.reply(f.ID, nil, err)
-		}
-		h.ensureLive(func(err error) {
-			if err != nil {
-				fail(err)
-				return
-			}
-			h.applySettings(settings, func(err error) {
-				if err != nil {
-					fail(err)
-					return
-				}
-				s.changed()
-				p.reply(f.ID, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
-			}, func() {
-				p.reply(f.ID, nil, problem(proto.CodeUnknown, "session closed while applying its settings"))
-			})
-		})
-	}) {
-		h.creationNotDispatched()
-		p.reply(f.ID, nil, problem(proto.CodeShuttingDown, "daemon stopping"))
-	}
 }
 func (h *handle) probeInitialOwner() {
 	if status, err := rpc.ProbeSession(h.s.cfg.AgentDir, h.file); err == nil {
@@ -226,13 +100,7 @@ func (s *Server) diskQuery(f proto.Frame) (any, error) {
 		if err := decode(f.Params, &v); err != nil {
 			return nil, err
 		}
-		path := v.Path
-		if path == "" {
-			path = s.cfg.Cwd + "/"
-		}
-		if path == "~" || strings.HasPrefix(path, "~/") {
-			path = s.info.Home + strings.TrimPrefix(path, "~")
-		}
+		path := s.expandCwd(cmp.Or(v.Path, s.cfg.Cwd+"/"))
 		if !filepath.IsAbs(path) {
 			return nil, problem(proto.CodeBadRequest, "expected absolute directory path")
 		}
@@ -261,9 +129,8 @@ func (s *Server) diskQuery(f proto.Frame) (any, error) {
 // draftFiles answers fs.files for a client draft (no session): it searches
 // params.cwd without starting Pi, off the connection's read loop.
 func (s *Server) draftFiles(p *peer, f proto.Frame) {
-	var v proto.FSFilesParams
-	if err := decode(f.Params, &v); err != nil {
-		p.reply(f.ID, nil, err)
+	v, ok := requestParams[proto.FSFilesParams](p, f)
+	if !ok {
 		return
 	}
 	go func() {
@@ -323,10 +190,6 @@ type piMutationTarget struct {
 	scoped bool // negotiated native mutation, not a legacy file capability
 }
 
-func (s *Server) mutationTarget(ctx context.Context, file, expected string) (piMutationTarget, error) {
-	return s.piMutationTarget(ctx, file, expected, false)
-}
-
 func (s *Server) piMutationTarget(ctx context.Context, file, expected string, scoped bool) (piMutationTarget, error) {
 	row, member, err := s.fileMember(ctx, file, expected == "")
 	if expected != "" && errors.Is(err, sql.ErrNoRows) {
@@ -373,15 +236,8 @@ func (s *Server) verifyMutationTarget(file string, target piMutationTarget) erro
 }
 
 func (s *Server) recordRename(file string, target piMutationTarget, name string) error {
-	if target.id == "" {
-		return nil
-	}
-	row, m, err := s.fileMember(s.ctx, file, false)
-	if err != nil {
+	if _, _, err := s.verifyFileMember(s.ctx, file, target.id, target.key); err != nil {
 		return err
-	}
-	if row.ID != target.id || m.Key != target.key {
-		return logicalUnavailable("unverified_identity")
 	}
 	if target.scoped {
 		return s.index.RecordScopedPiName(s.ctx, target.id, target.key, name)
@@ -403,170 +259,151 @@ func (h *handle) scopedMutationBusy(forceFile bool) bool {
 	r := &h.routes
 	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
 		h.client != nil && h.phase != proto.PhaseLive || r.writer != nil || r.transition.Load() ||
-		r.checkpoint != nil || r.cleanupFenced || r.acceptedDebt != nil || r.legacySetting || r.closing != nil || r.piClosing != nil ||
-		r.sending != nil || len(r.terminalDebt)+len(r.queue)+len(r.turns) != 0 || !forceFile && (h.busy() || h.routeAdmissionBusy())
+		r.checkpoint != nil || r.bindingClosing() || r.legacySetting || r.hasDebt() || r.hasWork() ||
+		!forceFile && h.busy()
 }
 
-func (s *Server) mutate(p *peer, f proto.Frame, expected string) {
-	var v struct {
-		File, Name string
-		Force      bool
-	}
-	if err := decode(f.Params, &v); err != nil {
-		p.reply(f.ID, nil, err)
-		return
-	}
-	rename := f.Method == proto.MethodSessionsRename
-	if rename {
-		var err error
-		v.Name, err = nativeSessionName(v.Name)
-		if err != nil {
-			p.reply(f.ID, nil, err)
+// Decode once for both the logical and file paths. Only the dispatcher
+// chooses the operation and resolves a logical session to a Pi file.
+type sessionMutation struct {
+	LogicalID, File, Name, DeleteAll string
+	Force                            bool
+	rename                           bool
+}
+
+func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
+	var err error
+	if v.rename {
+		if v.Name, err = nativeSessionName(v.Name); err != nil {
+			p.reply(id, nil, err)
 			return
 		}
 	}
 	s.disk.Lock()
-	file, err := s.sessionPath(v.File, false)
-	if err != nil {
-		s.disk.Unlock()
-		p.reply(f.ID, nil, err)
-		return
-	}
-	identity, err := session.CaptureMutationIdentity(file)
+	var identity session.MutationIdentity
 	var target piMutationTarget
-	if err == nil && s.index != nil {
-		if p.logical.Load() {
-			target, err = s.piMutationTarget(p.ctx, file, expected, true)
-		} else {
-			target, err = s.mutationTarget(p.ctx, file, expected)
-		}
+	if v.File, err = s.sessionPath(v.File, false); err == nil {
+		identity, err = session.CaptureMutationIdentity(v.File)
+	}
+	if err == nil {
+		target, err = s.piMutationTarget(p.ctx, v.File, v.LogicalID, p.logical.Load())
 	}
 	if err != nil {
 		s.disk.Unlock()
-		p.reply(f.ID, nil, err)
+		p.reply(id, nil, err)
 		return
 	}
 	s.mu.Lock()
-	h := s.files[file]
+	h := s.files[v.File]
 	if target.scoped && h == nil {
 		h = s.byLogical[target.id]
 	}
 	s.mu.Unlock()
 	if target.scoped && h != nil && h.usesController() {
-		// A file alias can name a controller-backed reader; use its native
-		// idle proof and its logical-open reservation, never bypass that actor.
-		row, m, e := s.fileMember(p.ctx, file, false)
-		s.disk.Unlock() // logical-open reservations precede the disk lock
-		if e == nil && (row.ID != target.id || m.Key != target.key) {
-			e = logicalUnavailable("unverified_identity")
-		}
+		// File aliases must use the native actor's idle proof. Logical-open
+		// reservations precede the disk lock.
+		row, m, e := s.verifyFileMember(p.ctx, v.File, target.id, target.key)
+		s.disk.Unlock()
 		if e == nil {
-			e = s.mutateLogicalPi(p.ctx, row, m, rename, v.Name)
+			e = s.mutateLogicalPi(p.ctx, row, m, v.rename, v.Name)
 		}
-		p.reply(f.ID, nil, e)
+		p.reply(id, nil, e)
 		return
 	}
 	defer s.disk.Unlock()
 	if h == nil {
-		err = s.mutateFile(file, target.key.ID, identity, rename, v.Name, target, expected != "" && !rename)
+		err = s.mutateFile(v, target.key.ID, identity, target)
 		if err == nil {
 			s.changed()
 		}
-		p.reply(f.ID, nil, err)
+		p.reply(id, nil, err)
+	} else if !h.post(func() { h.mutateSelected(p, id, v, identity, target) }) {
+		p.reply(id, nil, problem(proto.CodeNotFound, "session closed"))
+	}
+}
+
+// Bind the edit to the file originally selected by this actor. Even a
+// replacement with the same native ID must not receive the mutation.
+func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity session.MutationIdentity, target piMutationTarget) {
+	reply := func(e error) { p.reply(id, nil, e) }
+	if !target.scoped && h.legacyRestricted() {
+		reply(logicalUnavailable("logical_session_required"))
 		return
 	}
-	// The selection is the history this handle shows, not whatever occupies
-	// the path now: a replacement with the same native id must be rejected.
-	if !h.post(func() {
-		if !target.scoped && h.legacyRestricted() {
-			p.reply(f.ID, nil, logicalUnavailable("logical_session_required"))
-			return
-		}
-		selected, err := h.selectedIdentity(identity)
+	selected, err := h.selectedIdentity(identity)
+	force := !v.rename && v.LogicalID == "" && v.Force
+	busy := func() error { return problem(proto.CodeBusy, "writer busy") }
+	switch {
+	case err != nil:
+		reply(err)
+		return
+	case target.id != "" && (h.state.ID != target.key.ID || h.logicalID != "" && h.logicalID != target.id):
+		reply(logicalUnavailable("unverified_identity"))
+		return
+	case target.scoped && h.scopedMutationBusy(force):
+		reply(busy())
+		return
+	}
+
+	c, epoch := h.client, h.routes.epoch
+	liveRename := v.rename && c != nil && h.phase == proto.PhaseLive
+	checkIdle := !v.rename || liveRename && target.scoped
+	commit := func(err error) {
 		if err != nil {
-			p.reply(f.ID, nil, err)
+			reply(err)
 			return
 		}
-		if target.id != "" && (h.state.ID != target.key.ID || h.logicalID != "" && h.logicalID != target.id) {
-			p.reply(f.ID, nil, logicalUnavailable("unverified_identity"))
+		if target.scoped && checkIdle && (c != h.client || epoch != h.routes.epoch || h.scopedMutationBusy(force)) {
+			reply(busy())
 			return
 		}
-		forceFile := !rename && expected == "" && v.Force
-		if target.scoped && h.scopedMutationBusy(forceFile) {
-			p.reply(f.ID, nil, problem(proto.CodeBusy, "writer busy"))
-			return
-		}
-		if rename && h.client != nil && h.phase == proto.PhaseLive {
-			c, epoch := h.client, h.routes.epoch
-			renameLive := func(err error) {
-				if err == nil && target.scoped && (c != h.client || epoch != h.routes.epoch || h.scopedMutationBusy(false)) {
-					err = problem(proto.CodeBusy, "writer busy")
-				}
-				if err == nil {
-					err = s.verifyMutationTarget(file, target)
-				}
-				if err != nil {
-					p.reply(f.ID, nil, err)
-					return
-				}
-				h.command(p, f.ID, pirpc.Rename(v.Name), true, func(json.RawMessage) (any, error) {
-					if h.client != c || h.state.Name != v.Name {
-						return nil, logicalUnavailable("rename_not_confirmed")
-					}
-					return nil, s.recordRename(file, target, v.Name)
-				})
-			}
-			if target.scoped {
-				h.mayClose(false, renameLive) // obtain fresh idle evidence from this writer
-			} else {
-				renameLive(nil)
-			}
-			return
-		}
-		finish := func() {
-			err := s.mutateFile(file, h.state.ID, selected, rename, v.Name, target, expected != "" && !rename)
-			if err == nil {
-				if rename {
-					err = h.preview()
-					h.publish()
-				} else {
-					h.retire("deleted")
-				}
-				s.changed()
-			}
-			p.reply(f.ID, nil, err)
-		}
-		if rename {
-			finish()
-			return
-		}
-		c, epoch := h.client, h.routes.epoch
-		h.mayClose(forceFile, func(err error) {
-			if err != nil {
-				p.reply(f.ID, nil, err)
+		if liveRename {
+			if err = h.s.verifyMutationTarget(v.File, target); err != nil {
+				reply(err)
 				return
 			}
-			if target.scoped && (h.client != c || h.routes.epoch != epoch || h.scopedMutationBusy(forceFile) || s.verifyMutationTarget(file, target) != nil) {
-				p.reply(f.ID, nil, problem(proto.CodeBusy, "writer busy"))
+			h.command(p, id, pirpc.Rename(v.Name), true, func(json.RawMessage) (any, error) {
+				if h.client != c || h.state.Name != v.Name {
+					return nil, logicalUnavailable("rename_not_confirmed")
+				}
+				return nil, h.s.recordRename(v.File, target, v.Name)
+			})
+			return
+		}
+		if !v.rename {
+			if target.scoped && h.s.verifyMutationTarget(v.File, target) != nil {
+				reply(busy())
 				return
 			}
 			if !target.scoped && h.legacyRestricted() {
-				p.reply(f.ID, nil, logicalUnavailable("logical_session_required"))
+				reply(logicalUnavailable("logical_session_required"))
 				return
 			}
-			if err := h.stop(); err != nil {
-				p.reply(f.ID, nil, err)
+			if err = h.stop(); err != nil {
+				reply(err)
 				return
 			}
 			// The writer flushed and exited: bind to the grown, same file.
 			if selected, err = h.selectedIdentity(selected); err != nil {
-				p.reply(f.ID, nil, err)
+				reply(err)
 				return
 			}
-			finish()
-		})
-	}) {
-		p.reply(f.ID, nil, problem(proto.CodeNotFound, "session closed"))
+		}
+		if err = h.s.mutateFile(v, h.state.ID, selected, target); err == nil {
+			if v.rename {
+				err = h.preview()
+				h.publish()
+			} else {
+				h.retire("deleted")
+			}
+			h.s.changed()
+		}
+		reply(err)
+	}
+	if checkIdle {
+		h.mayClose(force, commit)
+	} else {
+		commit(nil)
 	}
 }
 
@@ -594,29 +431,28 @@ var (
 	leaseRetryDelay = time.Second
 )
 
-func (s *Server) mutateFile(file, id string, identity session.MutationIdentity, rename bool, name string, target piMutationTarget, logicalDelete bool) error {
-	return s.withMutationLease(s.cfg.AgentDir, file, func() error {
-		if logicalDelete && s.index.CheckPiMutation(s.ctx, target.id, target.key) != nil {
+func (s *Server) mutateFile(v sessionMutation, id string, identity session.MutationIdentity, target piMutationTarget) error {
+	return s.withMutationLease(s.cfg.AgentDir, v.File, func() error {
+		if !v.rename && v.LogicalID != "" && s.index.CheckPiMutation(s.ctx, target.id, target.key) != nil {
 			return logicalUnavailable("native_mutation_unavailable")
 		}
-		m, err := session.InspectSelectedMutationFile(file, id, identity)
-		if err == nil {
-			err = s.verifyMutationTarget(file, target)
+		m, err := session.InspectSelectedMutationFile(v.File, id, identity)
+		if err != nil {
+			return err
 		}
-		if err == nil {
-			if rename {
-				err = m.Rename(name)
-				if err == nil {
-					err = s.recordRename(file, target, name)
-				}
-			} else {
-				err = m.Delete()
-				if err == nil && target.id != "" {
-					err = s.index.RecordPiDeletion(s.ctx, target.id, target.key)
-				}
+		if err = s.verifyMutationTarget(v.File, target); err != nil {
+			return err
+		}
+		if v.rename {
+			if err = m.Rename(v.Name); err != nil {
+				return err
 			}
+			return s.recordRename(v.File, target, v.Name)
 		}
-		return err
+		if err = m.Delete(); err != nil || target.id == "" {
+			return err
+		}
+		return s.index.RecordPiDeletion(s.ctx, target.id, target.key)
 	})
 }
 

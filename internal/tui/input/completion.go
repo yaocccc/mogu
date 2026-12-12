@@ -1,5 +1,7 @@
 package input
 
+import "unicode/utf8"
+
 // CursorOffset is a rune offset, independent of terminal cells and soft wraps.
 func (m *Editor) CursorOffset() int { return piEditorOffset(m.snapshot()) }
 
@@ -10,8 +12,7 @@ func (m *Editor) CompleteRange(start, end int, text string, cursor int) {
 	r := []rune(before.text)
 	start = max(0, min(start, len(r)))
 	end = max(start, min(end, len(r)))
-	inserted := []rune(text)
-	cursor = max(0, min(cursor, len(inserted)))
+	cursor = max(0, min(cursor, utf8.RuneCountInString(text)))
 	next := string(r[:start]) + text + string(r[end:])
 	if next != before.text {
 		m.state.pushUndo(before)
@@ -19,8 +20,5 @@ func (m *Editor) CompleteRange(start, end int, text string, cursor int) {
 	m.piRestoreEditor(piSnapshotAt(next, start+cursor))
 	m.state.last = m.snapshot()
 	m.state.seen = true
-	m.state.typing = false
-	m.state.yankValid = false
-	m.state.lastKill = false
-	m.state.jump = 0
+	m.state.breakGroup()
 }

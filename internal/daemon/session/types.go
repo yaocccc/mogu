@@ -56,23 +56,30 @@ type State struct {
 	MessageCount       int
 	Busy, Compacting   bool
 	Steering, FollowUp []string
-	records            []record
-	live               []record
-	tools              map[string]Item
-	toolIDs            []string
-	aliases            map[string]string
-	leaf               string
-	pathIDs            map[string]bool
-	serial             uint64
-	active             string
-	runActive          bool
-	loadedState        bool
-	metadataRevision   uint64
-	metadataChanges    map[string]uint64
-	entriesCache       *snapshotCache
-	deferProjection    bool
-	projectionPending  bool
+	historyState
+	runActive         bool
+	loadedState       bool
+	metadataRevision  uint64
+	metadataChanges   map[string]uint64
+	deferProjection   bool
+	projectionPending bool
 }
+
+// Native history and its transient overlays are adopted together. The
+// owning State retains metadata, pending events and extension capabilities.
+type historyState struct {
+	records      []record
+	live         []record
+	tools        map[string]Item
+	toolIDs      []string
+	aliases      map[string]string
+	leaf         string
+	pathIDs      map[string]bool
+	serial       uint64
+	active       string
+	entriesCache *snapshotCache
+}
+
 type Summary struct {
 	ID, Path, Name, FirstMessage, Cwd string
 	Modified                          int64

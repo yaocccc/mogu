@@ -17,18 +17,12 @@ func TestMultiBackendPiPathFenceRecovery(t *testing.T) {
 	i := Intent{OperationID: "interrupted", Instance: "pi", Kind: "pi", Namespace: "/ns", CWD: "/work", ReservedPath: "sub/draft.jsonl"}
 	d, e := s.BeginCreate(ctx, i)
 	require.NoError(t, e)
-	if e = s.RecordCreateLease(ctx, i.OperationID, i.ReservedPath, "1.a"); e != nil {
-		t.Fatal(e)
-	}
-	if e = s.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.RecordCreateLease(ctx, i.OperationID, i.ReservedPath, "1.a"))
+	require.NoError(t, s.Close())
 	s = testStore(t, path)
 	p, e := s.PendingCreates(ctx)
 	require.That(t, e == nil && len(p) == 1 && p[0].ReservedPath == i.ReservedPath && p[0].Reserved == nil, p, e)
-	if e = s.MarkCreateUnknown(ctx, i.OperationID); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.MarkCreateUnknown(ctx, i.OperationID))
 	if again, e := s.BeginCreate(ctx, i); e != nil || again.Dispatch || again.ID != d.ID || again.Stage != "create_unknown" {
 		t.Fatal(again, e)
 	}
@@ -110,9 +104,7 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 	if l := observe(t, s, "pi1", m); l.ID != "" {
 		t.Fatal(l)
 	}
-	if e = s.DiscardEmptyCreate(ctx, other.OperationID); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.DiscardEmptyCreate(ctx, other.OperationID))
 	if a, e := s.BeginCreate(ctx, other); e != nil || a.Dispatch || a.Stage != "discarded_empty" {
 		t.Fatal(a, e)
 	}

@@ -1,4 +1,5 @@
 <script setup lang="ts" generic="T">
+import { listStep } from './keys'
 import { ref, watch } from 'vue'
 
 /**
@@ -31,8 +32,8 @@ function move(d: number) {
 
 /** onKey handles navigation keys; returns true when it consumed the key. */
 function onKey(e: KeyboardEvent): boolean {
-  if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) move(1)
-  else if (e.key === 'ArrowUp' || (e.key === 'p' && e.ctrlKey)) move(-1)
+  const step = listStep(e, true)
+  if (step) move(step)
   else if (e.key === 'Enter' && !e.isComposing) {
     const item = props.items[cur.value]
     if (item !== undefined) emit('choose', item, cur.value)

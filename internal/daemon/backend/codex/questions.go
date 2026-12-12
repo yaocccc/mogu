@@ -1,10 +1,10 @@
 package codex
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -89,12 +89,7 @@ func fileSummary(changes []fileChange, cwd string) string {
 	}
 	for _, c := range changes {
 		p := path(c.Path)
-		if p == "" {
-			return ""
-		}
-		switch c.Kind.Type {
-		case "add", "delete", "update":
-		default:
+		if p == "" || !slices.Contains([]string{"add", "delete", "update"}, c.Kind.Type) {
 			return ""
 		}
 		row := c.Kind.Type + ": " + p
@@ -130,9 +125,7 @@ func ask(method string, p params, files string) (question, error) {
 		q.message = files
 	case "item/permissions/requestApproval":
 		var perms permission
-		dec := json.NewDecoder(bytes.NewReader(p.Permissions))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&perms) != nil || !safePath(p.Cwd) || perms.Network == nil && perms.FileSystem == nil {
+		if !decodeStrict(p.Permissions, &perms) || !safePath(p.Cwd) || perms.Network == nil && perms.FileSystem == nil {
 			return q, unsupported
 		}
 		var scope []string
@@ -147,32 +140,24 @@ func ask(method string, p params, files string) (question, error) {
 			if n == 0 || n > 16 || f.GlobScanMaxDepth != nil {
 				return q, unsupported
 			}
+			labels := map[string]string{"read": "Read: ", "write": "Write: ", "deny": "Deny: "}
 			for _, entry := range f.Entries {
-				if entry.Path.Type != "path" || !safePath(entry.Path.Path) {
+				label := labels[entry.Access]
+				if label == "" || entry.Path.Type != "path" || !safePath(entry.Path.Path) {
 					return q, unsupported
 				}
-				switch entry.Access {
-				case "read":
-					scope = append(scope, "Read: "+entry.Path.Path)
-				case "write":
-					scope = append(scope, "Write: "+entry.Path.Path)
-				case "deny":
-					scope = append(scope, "Deny: "+entry.Path.Path)
-				default:
-					return q, unsupported
-				}
+				scope = append(scope, label+entry.Path.Path)
 			}
-			for _, x := range f.Read {
-				if !safePath(x) {
-					return q, unsupported
+			for _, access := range []struct {
+				label string
+				paths []string
+			}{{labels["read"], f.Read}, {labels["write"], f.Write}} {
+				for _, path := range access.paths {
+					if !safePath(path) {
+						return q, unsupported
+					}
+					scope = append(scope, access.label+path)
 				}
-				scope = append(scope, "Read: "+x)
-			}
-			for _, x := range f.Write {
-				if !safePath(x) {
-					return q, unsupported
-				}
-				scope = append(scope, "Write: "+x)
 			}
 		}
 		// Return the original validated profile, never synthesize extra grants.
@@ -183,56 +168,45 @@ func ask(method string, p params, files string) (question, error) {
 		if len(p.Questions) == 0 || len(p.Questions) > 16 {
 			return q, unsupported
 		}
-		if !p.IsBlocking || len(p.Questions) > 1 || p.Questions[0].IsOther {
-			seen := map[string]bool{}
-			for _, x := range p.Questions {
-				if !valid(x.ID) || seen[x.ID] || x.IsSecret || !visible(x.Header) || !validQuestion(x.Question, nil) {
-					return q, unsupported
-				}
-				seen[x.ID] = true
-				row := driver.Question{Text: x.Question}
-				for _, opt := range x.Options {
-					if !visible(opt.Description) {
-						return q, unsupported
-					}
-					row.Options = append(row.Options, opt.Label)
-					if opt.Description != "" {
-						row.Text += "\n" + opt.Label + ": " + opt.Description
-					}
-				}
-				if !validQuestion(row.Text, row.Options) {
-					return q, unsupported
-				}
-				q.keys = append(q.keys, x.ID)
-				q.form = append(q.form, row)
+		form := !p.IsBlocking || len(p.Questions) > 1 || p.Questions[0].IsOther
+		for _, x := range p.Questions {
+			if !valid(x.ID) || slices.Contains(q.keys, x.ID) || x.IsSecret || !visible(x.Header) || len(x.Options) > 16 {
+				return q, unsupported
 			}
+			// Forms allow multiline questions. A blocking single-choice
+			// prompt must have unambiguous labels and stay on one line.
+			if form && !validQuestion(x.Question, nil) || !form && (x.Question == "" || !visible(x.Question)) {
+				return q, unsupported
+			}
+			row := driver.Question{Text: x.Question}
+			for _, opt := range x.Options {
+				if !visible(opt.Description) || !form && (!valid(opt.Label) || !visible(opt.Label) || slices.Contains(row.Options, opt.Label)) {
+					return q, unsupported
+				}
+				row.Options = append(row.Options, opt.Label)
+				if opt.Description != "" {
+					row.Text += "\n" + opt.Label + ": " + opt.Description
+				}
+			}
+			if !form {
+				q = question{method: "input", key: x.ID, title: x.Header, message: row.Text, options: row.Options}
+				if len(row.Options) > 0 {
+					q.method = "select"
+				}
+				break
+			}
+			if !validQuestion(row.Text, row.Options) {
+				return q, unsupported
+			}
+			q.keys = append(q.keys, x.ID)
+			q.form = append(q.form, row)
+		}
+		if form {
 			q.method, q.title = "input", driver.QuestionnaireTitle
 			if len(q.form.Payload()) > 16<<10 {
 				return q, unsupported
 			}
 			return q, nil
-		}
-		x := p.Questions[0]
-		if !valid(x.ID) || x.IsSecret || x.IsOther || len(x.Options) > 16 || !visible(x.Header) || x.Question == "" || !visible(x.Question) {
-			return q, unsupported
-		}
-		q.key = x.ID
-		q.method = "input"
-		q.title = x.Header
-		q.message = x.Question
-		if len(x.Options) > 0 {
-			q.method = "select"
-			seen := map[string]bool{}
-			for _, o := range x.Options {
-				if !valid(o.Label) || !visible(o.Label) || !visible(o.Description) || seen[o.Label] {
-					return q, unsupported
-				}
-				seen[o.Label] = true
-				q.options = append(q.options, o.Label)
-				if o.Description != "" {
-					q.message += "\n" + o.Label + ": " + o.Description
-				}
-			}
 		}
 	default:
 		return q, unsupported

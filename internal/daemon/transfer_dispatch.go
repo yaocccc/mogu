@@ -33,7 +33,7 @@ func (h *handle) transferFailed(j *routeInput, reason string) {
 		return
 	}
 	h.routes.transition.Store(false)
-	h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, reason)
+	h.routeNotWritten(j, reason)
 }
 
 type pathCreation interface {
@@ -113,9 +113,7 @@ func (h *handle) reloadTransferTimeline() {
 	if wait != nil && cache != nil && hasHistoryGap(cache.items) {
 		cache = nil // a cached missing sealed span is not independent evidence
 	}
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, startTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		ms, e := h.s.index.Members(ctx, id)
 		var proj timelineProjection
 		var plan timelineEvidence
@@ -139,11 +137,11 @@ func (h *handle) reloadTransferTimeline() {
 			}
 			if wait != nil && h.routes.sending == wait {
 				if h.routes.paused {
-					h.finishRoute(wait, driver.Receipt{State: driver.NotWritten}, "dispatch_paused")
+					h.routeNotWritten(wait, "dispatch_paused")
 					return
 				}
 				if !current || h.routes.historyGap || proj.activeKey != plan.segments[len(plan.segments)-1].Key {
-					h.finishRoute(wait, driver.Receipt{State: driver.NotWritten}, "history_unavailable")
+					h.routeNotWritten(wait, "history_unavailable")
 					return
 				}
 				// Still before send_attempting: repeat normal ownership and route

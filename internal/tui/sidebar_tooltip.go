@@ -44,6 +44,7 @@ func (b sidebarTooltip) deleteRect() (x, y, w int) {
 	return b.x + b.width - 1 - w, b.y + 1, w
 }
 
+// Reveal a button within two cells and one row of its padded label.
 func nearButton(bx, by, bw, x, y int) bool {
 	return x >= bx-2 && x < bx+bw+2 && y >= by-1 && y <= by+1
 }
@@ -177,10 +178,7 @@ func (m *Model) planTooltipBox(itemY, index int, step view.PlanStep) (sidebarToo
 
 func (m *Model) detailFrame(itemY, width int, titleRows, detailRows []string) sidebarTooltip {
 	rows := render.SidebarDetailFrame(titleRows, detailRows, width, m.opts.Theme)
-	x := max(0, m.sideX()-width+3)
-	if m.sideLeft() {
-		x = m.lay.sideW - 3
-	}
+	x := render.Variant(m.sideLeft(), m.lay.sideW-3, max(0, m.sideX()-width+3))
 	return sidebarTooltip{x: x, y: min(max(1, itemY-1), m.height-1-len(rows)), width: width, height: len(rows), rows: rows, deleteLabel: m.recentDeleteLabel()}
 }
 
@@ -194,10 +192,7 @@ func (m *Model) overlayTooltip(rows []string) sidebarTooltip {
 	dx, dy, dw := box.deleteRect()
 	showDelete := box.entry != nil && (box.entry.sum.File != "" || box.entry.sum.LogicalID != "") && box.contains(s.pointerX, s.pointerY) && nearButton(dx, dy, dw, s.pointerX, s.pointerY)
 	// pi-goui's inspector button colours: muted, text while pointed at.
-	color := m.opts.Theme.Muted
-	if s.pointerY == dy && s.pointerX >= dx && s.pointerX < dx+dw {
-		color = m.opts.Theme.Text
-	}
+	color := render.Variant(s.pointerY == dy && s.pointerX >= dx && s.pointerX < dx+dw, m.opts.Theme.Text, m.opts.Theme.Muted)
 	for i, l := range box.rows {
 		if box.y+i == dy && showDelete {
 			at := dx - box.x
@@ -223,7 +218,7 @@ func (m *Model) tooltipClick(x, y int) (tea.Cmd, bool) {
 	if box.entry != nil && (box.entry.sum.File != "" || box.entry.sum.LogicalID != "") && y == dy && x >= dx && x < dx+dw {
 		m.side.tooltip = nil
 		e := box.entry
-		return m.askDelete(target{nativeDelete: e.sum.NativeDelete, deleteAll: e.sum.DeleteAll, logicalID: e.sum.LogicalID, session: e.session, file: e.sum.File, title: e.name}), true
+		return m.askDelete(summaryTarget(e.sum, e.session, e.name)), true
 	}
 	return nil, true
 }

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/proto"
@@ -78,38 +79,31 @@ func addedStringBytes(field, current, delta string) int {
 }
 
 func (h *handle) advanceItemSizes(p proto.Patch, oldLen int, next []view.Item) {
-	total := h.sizeTracked && h.sizeRevision+1 == p.Revision
-	if total {
+	h.sizeTracked = h.sizeTracked && h.sizeRevision+1 == p.Revision
+	if h.sizeTracked {
 		h.sizeRevision = p.Revision
-		if a := p.Items; a != nil {
-			for i := a.Start; i < oldLen; i++ {
-				h.encodedItems -= h.itemSizes[i]
-			}
-		}
-	} else {
-		h.sizeTracked = false
-	}
-	if !total && len(h.itemSizes) == 0 {
+	} else if len(h.itemSizes) == 0 {
 		return
 	}
 	if a := p.Items; a != nil {
-		if oldLen-a.Start < len(h.itemSizes) {
+		// For sparse window caches, invalidate only the cached indices.
+		// Full timeline tracking also needs the byte count of the old suffix.
+		if h.sizeTracked || oldLen-a.Start < len(h.itemSizes) {
 			for i := a.Start; i < oldLen; i++ {
+				if h.sizeTracked {
+					h.encodedItems -= h.itemSizes[i]
+				}
 				delete(h.itemSizes, i)
 			}
 		} else {
-			for i := range h.itemSizes {
-				if i >= a.Start {
-					delete(h.itemSizes, i)
-				}
-			}
+			maps.DeleteFunc(h.itemSizes, func(i, _ int) bool { return i >= a.Start })
 		}
-	}
-	if total && p.Items != nil {
-		for i := p.Items.Start; i < len(next); i++ {
-			n := len(marshal(next[i]))
-			h.itemSizes[i] = n
-			h.encodedItems += n
+		if h.sizeTracked {
+			for i := a.Start; i < len(next); i++ {
+				n := len(marshal(next[i]))
+				h.itemSizes[i] = n
+				h.encodedItems += n
+			}
 		}
 	}
 	for _, d := range p.Deltas {
@@ -117,7 +111,7 @@ func (h *handle) advanceItemSizes(p proto.Patch, oldLen int, next []view.Item) {
 			item := &next[d.Index]
 			growth := addedStringBytes("text", item.Text, d.Text) + addedStringBytes("thinking", item.Thinking, d.Thinking)
 			h.itemSizes[d.Index] = n + growth
-			if total {
+			if h.sizeTracked {
 				h.encodedItems += growth
 			}
 		}

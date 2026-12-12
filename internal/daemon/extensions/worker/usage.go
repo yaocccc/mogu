@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -40,16 +41,7 @@ func (w *UsageTracker) Apply(raw json.RawMessage, toolCallID string) {
 		return
 	}
 	d := result.Details
-	id := d.BatchID
-	if id == "" {
-		id = d.OriginToolCallID
-	}
-	if id == "" {
-		id = result.ToolCallID
-	}
-	if id == "" {
-		id = toolCallID
-	}
+	id := cmp.Or(d.BatchID, d.OriginToolCallID, result.ToolCallID, toolCallID)
 	if id == "" {
 		return
 	}

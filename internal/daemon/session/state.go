@@ -2,10 +2,13 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -103,18 +106,16 @@ func blockText(content []content) string {
 	}
 	var b strings.Builder
 	for _, c := range content {
-		switch c.Type {
-		case "text":
-			if b.Len() > 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString(c.Text)
-		case "image":
-			if b.Len() > 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString("[image]")
+		text := c.Text
+		if c.Type == "image" {
+			text = "[image]"
+		} else if c.Type != "text" {
+			continue
 		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(text)
 	}
 	return b.String()
 }
@@ -137,14 +138,7 @@ func (s *State) LoadState(raw json.RawMessage) error {
 		return err
 	}
 	if s.loadedState && v.SessionID != "" && s.ID != "" && s.ID != v.SessionID {
-		s.records = nil
-		s.live = nil
-		s.tools = nil
-		s.toolIDs = nil
-		s.aliases = nil
-		s.pathIDs = nil
-		s.leaf = ""
-		s.active = ""
+		s.historyState = historyState{serial: s.serial}
 		s.runActive = false
 		s.Items = nil
 		s.MessageCount = 0
@@ -156,15 +150,11 @@ func (s *State) LoadState(raw json.RawMessage) error {
 	s.ID = v.SessionID
 	s.File = v.SessionFile
 	s.Name = v.SessionName
-	if v.Cwd != "" {
-		s.Cwd = v.Cwd
-	}
+	s.Cwd = cmp.Or(v.Cwd, s.Cwd)
 	s.Model = v.Model
 	s.Thinking = v.ThinkingLevel
 	// A get_state response can race agent_start; only settled ends an observed run.
-	if v.IsStreaming {
-		s.runActive = true
-	}
+	s.runActive = s.runActive || v.IsStreaming
 	s.Busy = s.runActive
 	s.Compacting = v.IsCompacting
 	s.loadedState = true
@@ -195,12 +185,7 @@ func (s *State) LoadStats(raw json.RawMessage) error {
 		Input: v.Tokens.Input, Output: v.Tokens.Output, CacheRead: v.Tokens.CacheRead, CacheWrite: v.Tokens.CacheWrite, Total: v.Tokens.Total, ContextWindow: s.Model.ContextWindow,
 		UserMessages: v.UserMessages, AssistantMessages: v.AssistantMessages, ToolResults: v.ToolResults, ToolCalls: v.ToolCalls, TotalMessages: v.TotalMessages,
 	}
-	if s.Stats.Total == 0 {
-		s.Stats.Total = v.Tokens.TotalTokens
-	}
-	if s.Stats.Total == 0 {
-		s.Stats.Total = s.Stats.Input + s.Stats.Output + s.Stats.CacheRead + s.Stats.CacheWrite
-	}
+	s.Stats.Total = cmp.Or(s.Stats.Total, v.Tokens.TotalTokens, s.Stats.Input+s.Stats.Output+s.Stats.CacheRead+s.Stats.CacheWrite)
 	if v.Cost != nil {
 		s.Stats.Cost = *v.Cost
 		s.Stats.HasCost = true
@@ -212,28 +197,27 @@ func (s *State) LoadStats(raw json.RawMessage) error {
 	}
 	return nil
 }
-func (s *State) LoadEntries(raw json.RawMessage) error {
-	prepared, err := s.SnapshotPreparation().Prepare(nil, raw, nil)
-	if err != nil {
-		return err
-	}
-	s.ApplySnapshot(prepared)
-	return nil
-}
 
-// loadEntries is used only on the detached preparation state.
-func (s *State) loadEntries(raw json.RawMessage, history *[]entry) error {
+func (s *State) LoadEntries(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil // Absent history leaves the current snapshot intact.
+	}
 	parsed, err := s.parsedSnapshot(raw)
 	if err != nil {
 		return err
 	}
-	s.loadParsedEntries(parsed, history)
+	// Parsing is the only fallible step. A synchronous load can reconcile
+	// directly with this owner's projection, without a detached round trip.
+	next := s.Detached()
+	next.extensionState = s.extensionState
+	next.loadParsedEntries(parsed)
+	*s = next
 	return nil
 }
 
-// loadParsedEntries reconciles an immutable parsed snapshot with the detached
-// preparation state, regardless of whether it came from RPC or native JSONL.
-func (s *State) loadParsedEntries(parsed *snapshotCache, history *[]entry) {
+// Reconcile a parsed snapshot with a detached preparation or the live
+// owner. Extension capabilities are available only on the owner.
+func (s *State) loadParsedEntries(parsed *snapshotCache) bool {
 	leaf, path, seen := parsed.leaf, parsed.path, parsed.pathIDs
 	s.init()
 	branchChanged := s.leaf != "" && leaf != s.leaf && !seen[s.leaf]
@@ -244,9 +228,7 @@ func (s *State) loadParsedEntries(parsed *snapshotCache, history *[]entry) {
 		for i := range s.live {
 			r := &s.live[i]
 			r.key = keyOf(r.msg)
-			if s.aliases[r.key] == "" {
-				s.aliases[r.key] = r.id
-			}
+			s.aliases[r.key] = cmp.Or(s.aliases[r.key], r.id)
 		}
 		for _, records := range [][]record{s.records, s.live} {
 			for _, r := range records {
@@ -261,22 +243,18 @@ func (s *State) loadParsedEntries(parsed *snapshotCache, history *[]entry) {
 			}
 		}
 	}
-	extensionProjection := s.newExtensionSnapshot(path)
 	var next []record
 	keys := map[string]bool{}
 	persistedTools := map[string]bool{}
 	usedIDs := map[string]bool{}
-	displayIDs := map[string]string{}
-	previousRecords := map[string]record{}
-	for _, r := range s.records {
+	previousRecords := make(map[string]*record, len(s.records))
+	for i := range s.records {
+		r := &s.records[i]
 		if r.entryID != "" {
-			displayIDs[r.entryID] = r.id
 			previousRecords[r.entryID] = r
 		}
 	}
-	for i := len(path) - 1; i >= 0; i-- {
-		e := path[i]
-		extensionProjection.observeEntry(e)
+	for _, e := range slices.Backward(path) {
 		switch e.Type {
 		case "message":
 			cached := parsed.messages[e.ID]
@@ -288,10 +266,10 @@ func (s *State) loadParsedEntries(parsed *snapshotCache, history *[]entry) {
 					k = keyOf(m) // Fallback details belong to this reconciliation only.
 				}
 			}
-			extensionProjection.observeMessage(m)
-			id := displayIDs[e.ID]
-			if id == "" {
-				id = s.aliases[k]
+			previous := previousRecords[e.ID]
+			id := s.aliases[k]
+			if previous != nil && previous.id != "" {
+				id = previous.id
 			}
 			if id == "" || usedIDs[id] {
 				id = e.ID
@@ -300,12 +278,12 @@ func (s *State) loadParsedEntries(parsed *snapshotCache, history *[]entry) {
 			usedIDs[id] = true
 			keys[k] = true
 			r := record{id: id, entryID: e.ID, key: k, msg: m}
-			if previous := previousRecords[e.ID]; previous.id == id && previous.key == k {
+			if previous != nil && previous.id == id && previous.key == k {
 				r.projection = previous.projection
 			}
 			next = append(next, r)
 		case "compaction":
-			next = append(next, record{id: e.ID, summary: "Context compacted — earlier messages retained\n" + e.Summary, compaction: extensionProjection.compaction(e.ID)})
+			next = append(next, record{id: e.ID, summary: "Context compacted — earlier messages retained\n" + e.Summary})
 		case "branch_summary":
 			next = append(next, record{id: e.ID, summary: "Branch summary\n" + e.Summary})
 		case "session_info":
@@ -326,14 +304,14 @@ func (s *State) loadParsedEntries(parsed *snapshotCache, history *[]entry) {
 			remaining = append(remaining, r)
 		}
 	}
-	s.commitExtensionSnapshot(extensionProjection, branchChanged)
 	s.live = remaining
 	s.records = next
 	s.leaf = leaf
 	s.pathIDs = maps.Clone(seen)
 	s.entriesCache = parsed
+	s.replayExtensions(path, branchChanged)
 	s.project()
-	*history = path
+	return branchChanged
 }
 
 // LoadMessages is only a compatibility fallback. Once full entries are loaded,
@@ -345,11 +323,10 @@ func (s *State) LoadMessages(raw json.RawMessage) error {
 	}
 	s.init()
 	known := map[string]bool{}
-	for _, r := range s.records {
-		known[r.key] = true
-	}
-	for _, r := range s.live {
-		known[r.key] = true
+	for _, records := range [][]record{s.records, s.live} {
+		for _, r := range records {
+			known[r.key] = true
+		}
 	}
 	s.observeExtensionFallback(v.Messages)
 	for _, m := range v.Messages {
@@ -357,10 +334,7 @@ func (s *State) LoadMessages(raw json.RawMessage) error {
 		if known[k] {
 			continue
 		}
-		s.serial++
-		id := fmt.Sprintf("message-%d", s.serial)
-		s.aliases[k] = id
-		s.live = append(s.live, record{id: id, key: k, msg: m})
+		s.appendLive("message", k, m)
 		known[k] = true
 	}
 	s.project()
@@ -386,9 +360,7 @@ func (s *State) upsert(m message, finished bool) {
 				if len(m.Content) == 0 {
 					m.Content = r.msg.Content
 				}
-				if m.IsError == nil {
-					m.IsError = r.msg.IsError
-				}
+				m.IsError = cmp.Or(m.IsError, r.msg.IsError)
 				k = keyOf(m)
 			}
 			old := r.key
@@ -411,14 +383,21 @@ func (s *State) upsert(m message, finished bool) {
 			return
 		}
 	}
-	s.serial++
-	id := fmt.Sprintf("live-%d", s.serial)
-	s.aliases[k] = id
-	s.live = append(s.live, record{id: id, key: k, msg: m})
+	id := s.appendLive("live", k, m)
 	if m.Role == "assistant" && !finished {
 		s.active = id
 	}
 	s.project()
+}
+
+func (s *State) appendLive(prefix, key string, m message) string {
+	s.serial++
+	id := prefix + "-" + strconv.FormatUint(s.serial, 10)
+	if key != "" {
+		s.aliases[key] = id
+	}
+	s.live = append(s.live, record{id: id, key: key, msg: m})
+	return id
 }
 
 // ApplyBatch applies every event in order, including extension observations,
@@ -464,46 +443,47 @@ func (s *State) Apply(raw json.RawMessage) bool {
 	}
 	s.init()
 	s.observeExtensionEvent(raw)
-	s.observeMetadataEvent(e.Type)
 	refresh := false
 	switch e.Type {
 	case "agent_start":
+		s.markMetadata("isStreaming")
 		s.Busy = true
 		s.runActive = true
 	case "agent_end": // May be followed by retries or queue processing.
 	case "agent_settled":
+		s.markMetadata("isStreaming", "isCompacting")
 		s.Busy = false
 		s.runActive = false
 		s.Compacting = false
 		s.active = ""
 		refresh = true
-	case "compaction_start":
-		s.Compacting = true
-	case "compaction_end":
-		s.Compacting = false
-		refresh = true
+	case "compaction_start", "compaction_end":
+		s.markMetadata("isCompacting")
+		s.Compacting = e.Type == "compaction_start"
+		refresh = !s.Compacting
 	case "queue_update":
+		s.markMetadata("steering", "followUp")
 		s.Steering = e.Steering
 		s.FollowUp = e.FollowUp
 	case "session_info_changed":
+		s.markMetadata("sessionName")
 		s.Name = e.Name
 	case "thinking_level_changed":
+		s.markMetadata("thinkingLevel")
 		s.Thinking = e.Level
 	case "entry_appended":
 		refresh = true
-	case "message_start", "message_end":
-		var m message
-		if json.Unmarshal(e.Message, &m) == nil && m.Role != "" {
-			s.upsert(m, e.Type == "message_end")
-		}
-	case "message_update":
-		// pi 1.5 emits delta-only updates; older clients may send snapshots.
+	case "message_start", "message_end", "message_update":
+		// Older Pi versions can supply a whole snapshot even on an update.
 		if len(e.Message) > 0 && string(e.Message) != "null" {
 			var m message
-			if json.Unmarshal(e.Message, &m) == nil {
-				s.upsert(m, false)
+			if json.Unmarshal(e.Message, &m) == nil && (m.Role != "" || e.Type == "message_update") {
+				s.upsert(m, e.Type == "message_end")
 				break
 			}
+		}
+		if e.Type != "message_update" {
+			break
 		}
 		u := e.AssistantMessageEvent
 		if u.Type == "done" || u.Type == "error" {
@@ -520,26 +500,22 @@ func (s *State) Apply(raw json.RawMessage) bool {
 		if u.ContentIndex < 0 || u.ContentIndex > 100000 {
 			break
 		}
-		idx := -1
+		var r *record
 		for i := range s.live {
 			if s.live[i].id == s.active {
-				idx = i
+				r = &s.live[i]
 				break
 			}
 		}
-		if idx < 0 {
-			s.serial++
-			id := fmt.Sprintf("live-%d", s.serial)
-			s.live = append(s.live, record{id: id, msg: message{Role: "assistant", Content: json.RawMessage("[]")}})
-			s.active = id
-			idx = len(s.live) - 1
+		if r == nil {
+			s.active = s.appendLive("live", "", message{Role: "assistant", stream: []content{}})
+			r = &s.live[len(s.live)-1]
 		}
-		r := &s.live[idx]
 		b := r.msg.contentBlocks()
 		if r.msg.stream != nil {
 			// Checkpoints and background preparations may still hold this
 			// message version. Never mutate their blocks or slice backing array.
-			b = append([]content(nil), b...)
+			b = slices.Clone(b)
 		}
 		for len(b) <= u.ContentIndex {
 			b = append(b, content{})
@@ -602,9 +578,7 @@ func (s *State) Apply(raw json.RawMessage) bool {
 		t.ID = "tool:" + e.ToolCallID
 		t.Role = "tool"
 		t.ToolID = e.ToolCallID
-		if e.ToolName != "" {
-			t.ToolName = e.ToolName
-		}
+		t.ToolName = cmp.Or(e.ToolName, t.ToolName)
 		if len(e.Args) > 0 {
 			t.Arguments = e.Args
 			t.argumentCharsKnown = false
@@ -640,11 +614,12 @@ func (s *State) project() {
 		s.projectionPending = true
 		return
 	}
-	var items []Item
+	// A streaming delta usually replaces one block. Allow one new block beyond
+	// the previous display size, bounded by the new history after branch navigation.
+	items := make([]Item, 0, min(len(s.Items)+1, len(s.records)+len(s.live)+len(s.toolIDs)))
 	messageIndex := 0
 	toolIndex := map[string]int{}
 	appendTool := func(t Item) {
-		t.MessageIndex = messageIndex
 		if idx, ok := toolIndex[t.ToolID]; ok {
 			items[idx] = mergeTool(t, items[idx])
 		} else {
@@ -704,6 +679,9 @@ func (s *State) project() {
 		if items[i].Role == "tool" {
 			estimateItem(&items[i])
 		}
+	}
+	if len(items) == 0 {
+		items = nil
 	}
 	s.Items = items
 	s.MessageCount = messageIndex

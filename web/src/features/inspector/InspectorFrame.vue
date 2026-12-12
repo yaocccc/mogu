@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { backInspector, closeInspector, ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { Icon } from '@/ui'
+import { Icon, IconButton } from '@/ui'
 
 /**
  * The details pane: a stack of pages (ui.inspector). Only the top page is
@@ -29,14 +29,11 @@ const depth = computed(() => ui.inspector.length)
         <Icon name="back" :size="14" /> {{ t('Back', '返回') }}
       </button>
       <h2 class="min-w-0 flex-1 truncate px-2 text-ui font-medium" :title="top.title" data-testid="inspector-title">{{ top.title }}</h2>
-      <button
+      <IconButton
+        icon="x" data-testid="inspector-close" @click="closeInspector"
         class="shrink-0 rounded-control p-1.5 text-muted hover:bg-hover hover:text-fg"
         :title="depth > 1 ? t('Close all', '全部关闭') : t('Close (Esc)', '关闭（Esc）')"
-        data-testid="inspector-close"
-        @click="closeInspector"
-      >
-        <Icon name="x" />
-      </button>
+      />
     </header>
     <div class="relative min-h-0 flex-1">
       <div

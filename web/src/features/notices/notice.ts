@@ -1,5 +1,5 @@
-import { NoticeCodes } from '@/protocol/types'
-import type { NoticeParams, Notify } from '@/protocol/types'
+import { NoticeCodes, type NoticeParams, type Notify } from '@/protocol/types'
+import { finite, str } from '@/lib/values'
 import type { Language } from '@/lib/i18n'
 
 /**
@@ -32,8 +32,7 @@ export function goFixed(x: number, digits: number): string {
   return x.toFixed(digits)
 }
 
-const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
-const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const num = (v: unknown) => finite(v) ?? 0
 
 /** noticeFacts keeps only the parameters a known code uses (NoticeFacts). */
 export function noticeFacts(code: string, p: NoticeParams | undefined | null): NoticeParams | null {
@@ -88,13 +87,10 @@ export function noticeText(code: string, params: NoticeParams | undefined | null
     case NoticeCodes.ContextApplied: {
       const before = num(p.beforeTokens)
       let change = pick('unchanged', '不变')
-      let delta = before - num(p.afterTokens)
+      const after = num(p.afterTokens)
+      const delta = Math.abs(before - after)
       if (delta !== 0) {
-        let direction = pick('down', '减少')
-        if (delta < 0) {
-          direction = pick('up', '增加')
-          delta = -delta
-        }
+        const direction = before < after ? pick('up', '增加') : pick('down', '减少')
         change = `${direction} ${f0(delta)}`
         if (before > 0) change += (zh ? '，' : ', ') + f1((delta / before) * 100) + '%'
       }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"math"
 	"time"
@@ -45,47 +44,41 @@ func rangesOK(a, b []SeqRange, end uint64) bool {
 	if len(a)+len(b) > 8192 {
 		return false
 	}
-	for _, xs := range [][]SeqRange{a, b} {
-		var last uint64
-		for _, r := range xs {
-			if r.First <= last || r.Last < r.First || r.Last > end {
-				return false
-			}
-			last = r.Last
+	// A merge walk catches unsorted input as well as overlap within or
+	// across the two sets, without sorting or mutating either slice.
+	var last uint64
+	for len(a) > 0 || len(b) > 0 {
+		if len(a) == 0 || len(b) > 0 && b[0].First < a[0].First {
+			a, b = b, a
 		}
-	}
-	for i, j := 0, 0; i < len(a) && j < len(b); {
-		if a[i].Last < b[j].First {
-			i++
-		} else if b[j].Last < a[i].First {
-			j++
-		} else {
+		r := a[0]
+		if r.First <= last || r.Last < r.First || r.Last > end {
 			return false
 		}
+		last = r.Last
+		a = a[1:]
 	}
 	return true
 }
-func transferStage(ctx context.Context, q reader, id string) (string, error) {
-	var stage string
-	err := q.QueryRowContext(ctx, `SELECT coalesce((SELECT result FROM transfers WHERE transfer_id=?),'')`, id).Scan(&stage)
-	return stage, err
-}
 func transferBlocked(ctx context.Context, q reader, id string) error {
-	var blocked bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM transfers WHERE logical_id=? AND result IN ('attempting','unknown','accepted'))`, id).Scan(&blocked)
-	if err != nil {
-		return err
-	}
-	if blocked {
-		return ErrUnresolved
-	}
-	return nil
+	return checkPredicate(ctx, q, false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM transfers WHERE logical_id=? AND result IN ('attempting','unknown','accepted'))`, id)
 }
-func saveOp(ctx context.Context, tx *sql.Tx, o Operation, to, receipt, reason string) error {
-	return updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage=?,native_receipt=?,error_category=?,updated=? WHERE operation_id=? AND stage=?`, to, receipt, reason, time.Now().UnixMilli(), o.ID, o.State))
+func (tx *writeTx) saveOp(o Operation, to, receipt, reason string) error {
+	tx.update(`UPDATE operations SET stage=?,native_receipt=?,error_category=?,updated=? WHERE operation_id=? AND stage=?`, to, receipt, reason, time.Now().UnixMilli(), o.ID, o.State)
+	return tx.err
 }
-func encodeMapping(p TransferPlan, msg, seg string) ([]byte, error) {
-	return json.Marshal(mapping{p.Source, p.SourceTail, p.TargetStart, p.PrefixBytes, p.InputMAC, msg, seg})
+
+// Only the bounded, body-free transfer formats may reach the ledger.
+func transferJSON[T mapping | []SeqRange](tx *writeTx, v T) string {
+	if tx.err != nil {
+		return ""
+	}
+	b, err := json.Marshal(v)
+	tx.err = err
+	return string(b)
+}
+func (tx *writeTx) mapping(p TransferPlan, msg, seg string) string {
+	return transferJSON(tx, mapping{p.Source, p.SourceTail, p.TargetStart, p.PrefixBytes, p.InputMAC, msg, seg})
 }
 
 // BeginTransfer is the durable send barrier for one real prefixed prompt. Only
@@ -97,66 +90,29 @@ func (s *Store) BeginTransfer(ctx context.Context, p TransferPlan) error {
 	if err := checkProgress(p.Source, p.SourceTail, p.SourceEnd); err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		o, _, err := readOperation(ctx, tx, p.OperationID)
-		if err != nil {
-			return err
-		}
+	return s.write(ctx, func(tx *writeTx) error {
+		o := tx.operation(p.OperationID)
 		if o.Kind != "submit" || o.Intent != "next" || o.LogicalID != p.Source.LogicalID || (o.State != "registered" && o.State != "queued") {
 			return ErrConflict
 		}
-		if err = noUnresolved(ctx, tx, o.LogicalID); err != nil {
-			return err
-		}
-		var busy bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND kind IN `+submitKinds+` AND stage IN ('send_attempting','accepted'))`, o.LogicalID).Scan(&busy); err != nil {
-			return err
-		}
-		if busy {
-			return ErrUnresolved
-		}
-		g, err := currentSegment(ctx, tx, o.LogicalID)
-		if err != nil {
-			return err
-		}
-		if g != p.Source {
-			return ErrConflict
-		}
-		if err = requireAvailable(ctx, tx, o.LogicalID, g.Key); err != nil {
-			return err
-		}
-		if err = requireAvailable(ctx, tx, o.LogicalID, p.Target); err != nil {
-			return err
-		}
+		tx.requireResolved(o.LogicalID)
+		tx.require(false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND kind IN `+submitKinds+` AND stage IN ('send_attempting','accepted'))`, o.LogicalID)
+		g := p.Source
+		tx.requireCurrent(o.LogicalID, g)
+		tx.requireAvailable(o.LogicalID, g.Key)
+		tx.requireAvailable(o.LogicalID, p.Target)
 		if p.RequireUnused {
-			state, err := candidateState(ctx, tx, o.LogicalID, p.Target)
-			if err != nil {
-				return err
-			}
+			state := readOne(tx, scalar[string], candidateSQL, o.LogicalID, keyID(p.Target))
 			if state != "never_permitted" || p.TargetStart.Cursor != "" {
 				return ErrConflict
 			}
 		}
-		if err = checkTargetAnchor(ctx, tx, o.LogicalID, p.Target, p.TargetStart); err != nil {
-			return err
-		}
-		m, err := encodeMapping(p, "", "")
-		if err != nil {
-			return err
-		}
-		included, err := json.Marshal(p.Included)
-		if err != nil {
-			return err
-		}
-		omitted, err := json.Marshal(p.Omitted)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO transfers(transfer_id,logical_id,operation_id,target_native,seq_start,seq_end,source_version,included_ranges,omitted_ranges,method,budget,digest,native_receipt,dedup_map,result) VALUES(?,?,?,?,0,?,?,?,?,'prefix',?,?,'',?,'attempting')`, o.ID, o.LogicalID, o.ID, keyID(p.Target), p.SourceEnd, p.SourceTail.Fingerprint, string(included), string(omitted), p.Budget, p.PrefixMAC[:], string(m))
-		if err != nil {
-			return err
-		}
-		return updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage='send_attempting',source_native=?,target_native=?,updated=? WHERE operation_id=? AND stage=?`, keyID(g.Key), keyID(p.Target), time.Now().UnixMilli(), o.ID, o.State))
+		tx.requireTargetAnchor(o.LogicalID, p.Target, p.TargetStart)
+		m := tx.mapping(p, "", "")
+		included, omitted := transferJSON(tx, p.Included), transferJSON(tx, p.Omitted)
+		tx.exec(`INSERT INTO transfers(transfer_id,logical_id,operation_id,target_native,seq_start,seq_end,source_version,included_ranges,omitted_ranges,method,budget,digest,native_receipt,dedup_map,result) VALUES(?,?,?,?,0,?,?,?,?,'prefix',?,?,'',?,'attempting')`, o.ID, o.LogicalID, o.ID, keyID(p.Target), p.SourceEnd, p.SourceTail.Fingerprint, included, omitted, p.Budget, p.PrefixMAC[:], m)
+		tx.update(`UPDATE operations SET stage='send_attempting',source_native=?,target_native=?,updated=? WHERE operation_id=? AND stage=?`, keyID(g.Key), keyID(p.Target), time.Now().UnixMilli(), o.ID, o.State)
+		return tx.err
 	})
 }
 
@@ -186,24 +142,11 @@ func scanTransfer(r row) (t Transfer, err error) {
 	t.Source, t.SourceTail, t.TargetStart, t.PrefixBytes, t.InputMAC, t.MessageID, t.TargetSegment = m.Source, m.SourceTail, m.TargetStart, m.PrefixBytes, m.InputMAC, m.MessageID, m.TargetSegment
 	return
 }
-func loadTransfer(ctx context.Context, q reader, id string) (Transfer, error) {
-	return scanTransfer(q.QueryRowContext(ctx, transferSelect+` WHERE t.transfer_id=?`, id))
+func (tx *writeTx) transfer(id string) Transfer {
+	return readOne(tx, scanTransfer, transferSelect+` WHERE t.transfer_id=?`, id)
 }
 func (s *Store) Transfers(ctx context.Context, id string) ([]Transfer, error) {
-	rows, err := s.db.QueryContext(ctx, transferSelect+` WHERE t.logical_id=? ORDER BY t.rowid`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Transfer{}
-	for rows.Next() {
-		t, err := scanTransfer(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+	return collect(ctx, s.db, []Transfer{}, scanTransfer, transferSelect+` WHERE t.logical_id=? ORDER BY t.rowid`, id)
 }
 
 // HandleTransfer settles a correlated Pi no-turn ACK without moving a segment
@@ -222,11 +165,8 @@ func (s *Store) endPiTransfer(ctx context.Context, id string, target driver.Nati
 	if target.Kind != "pi" || !machineCode(ack, 1024) || !machineCode(reason, 128) || ack == "" && (!retire || reason == "") || ack != "" && reason != "" {
 		return ErrConflict
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		o, _, err := readOperation(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+	return s.write(ctx, func(tx *writeTx) error {
+		o := tx.operation(id)
 		if o.State != "send_attempting" {
 			return ErrConflict
 		}
@@ -234,15 +174,11 @@ func (s *Store) endPiTransfer(ctx context.Context, id string, target driver.Nati
 		if ack == "" {
 			result, stage = "failed", "failed"
 		}
-		if err := updateOne(tx.ExecContext(ctx, "UPDATE transfers SET result=?,native_receipt=? WHERE transfer_id=? AND target_native=? AND result='attempting'", result, ack, id, keyID(target))); err != nil {
-			return err
-		}
+		tx.update("UPDATE transfers SET result=?,native_receipt=? WHERE transfer_id=? AND target_native=? AND result='attempting'", result, ack, id, keyID(target))
 		if retire {
-			if err := retireEmptyPiCandidate(ctx, tx, o.LogicalID, target); err != nil {
-				return err
-			}
+			tx.retireEmptyPiCandidate(o.LogicalID, target)
 		}
-		return saveOp(ctx, tx, o, stage, ack, reason)
+		return tx.saveOp(o, stage, ack, reason)
 	})
 }
 
@@ -253,56 +189,33 @@ func (s *Store) CommitHandoff(ctx context.Context, id string, target driver.Nati
 	if receipt == "" || !machineCode(receipt, 1024) || !machineCode(msg, 1024) {
 		return ErrConflict
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		t, err := loadTransfer(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+	return s.write(ctx, func(tx *writeTx) error {
+		t := tx.transfer(id)
 		if target != t.Target {
 			return ErrOwnership
 		}
-		o, _, err := readOperation(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+		o := tx.operation(id)
 		if !(t.State == "attempting" && o.State == "send_attempting" || t.State == "unknown" && o.State == "unknown") {
 			return ErrConflict
 		}
-		g, err := currentSegment(ctx, tx, o.LogicalID)
-		if err != nil {
-			return err
-		}
-		if g != t.Source {
-			return ErrConflict
-		}
+		g := t.Source
+		tx.requireCurrent(o.LogicalID, g)
 		// A later scanner outage does not revoke an authenticated acceptance.
 		// The transfer FK still pins ownership and the target anchor is immutable.
-		if err = checkTargetAnchor(ctx, tx, o.LogicalID, target, t.TargetStart); err != nil {
-			return err
-		}
-		if err = writeCheckpoint(ctx, tx, g, t.SourceTail, t.SourceEnd, "sealed"); err != nil {
+		tx.requireTargetAnchor(o.LogicalID, target, t.TargetStart)
+		if err := tx.writeCheckpoint(g, t.SourceTail, t.SourceEnd, "sealed"); err != nil {
 			return err
 		}
 		seg := rand.Text()
-		_, err = tx.ExecContext(ctx, `INSERT INTO segments(segment_id,logical_id,ordinal,native_key,branch,after_cursor,through_cursor,fingerprint,seq_start,seq_end,state) VALUES(?,?,?,?,?,?,?,?,?,?,'open')`, seg, o.LogicalID, g.Ordinal+1, keyID(target), t.TargetStart.Branch, t.TargetStart.Cursor, t.TargetStart.Cursor, t.TargetStart.Fingerprint, t.SourceEnd, t.SourceEnd)
-		if err != nil {
-			return err
-		}
-		if err = updateOne(tx.ExecContext(ctx, `UPDATE logical_sessions SET last_bound_native=? WHERE logical_id=?`, keyID(target), o.LogicalID)); err != nil {
-			return err
-		}
-		m, err := encodeMapping(t.TransferPlan, msg, seg)
-		if err != nil {
-			return err
-		}
-		if err = updateOne(tx.ExecContext(ctx, `UPDATE transfers SET result='accepted',native_receipt=?,dedup_map=? WHERE transfer_id=?`, receipt, string(m), id)); err != nil {
-			return err
-		}
+		tx.exec(`INSERT INTO segments(segment_id,logical_id,ordinal,native_key,branch,after_cursor,through_cursor,fingerprint,seq_start,seq_end,state) VALUES(?,?,?,?,?,?,?,?,?,?,'open')`, seg, o.LogicalID, g.Ordinal+1, keyID(target), t.TargetStart.Branch, t.TargetStart.Cursor, t.TargetStart.Cursor, t.TargetStart.Fingerprint, t.SourceEnd, t.SourceEnd)
+		tx.update(`UPDATE logical_sessions SET last_bound_native=? WHERE logical_id=?`, keyID(target), o.LogicalID)
+		m := tx.mapping(t.TransferPlan, msg, seg)
+		tx.update(`UPDATE transfers SET result='accepted',native_receipt=?,dedup_map=? WHERE transfer_id=?`, receipt, m, id)
 		reason := ""
 		if o.State == "unknown" {
 			reason = "terminal_unknown"
 		}
-		return saveOp(ctx, tx, o, "accepted", receipt, reason)
+		return tx.saveOp(o, "accepted", receipt, reason)
 	})
 }
 
@@ -318,22 +231,17 @@ type Verification struct {
 }
 
 func (s *Store) VerifyTransfer(ctx context.Context, id string, v Verification) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		t, err := loadTransfer(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+	return s.write(ctx, func(tx *writeTx) error {
+		t := tx.transfer(id)
 		if t.State != "accepted" && t.State != "verified" || v.Target != t.Target || v.Start != t.TargetStart || v.Receipt != t.Receipt || v.MessageID == "" || v.MessageID == v.Start.Cursor || !machineCode(v.MessageID, 1024) || t.MessageID != "" && v.MessageID != t.MessageID || v.PrefixBytes != t.PrefixBytes || !hmac.Equal(v.PrefixMAC[:], t.PrefixMAC[:]) || !hmac.Equal(v.InputMAC[:], t.InputMAC[:]) {
 			return ErrConflict
 		}
 		if t.State == "verified" {
 			return nil
 		}
-		m, err := encodeMapping(t.TransferPlan, v.MessageID, t.TargetSegment)
-		if err != nil {
-			return err
-		}
-		return updateOne(tx.ExecContext(ctx, `UPDATE transfers SET result='verified',dedup_map=? WHERE transfer_id=? AND result='accepted'`, string(m), id))
+		m := tx.mapping(t.TransferPlan, v.MessageID, t.TargetSegment)
+		tx.update(`UPDATE transfers SET result='verified',dedup_map=? WHERE transfer_id=? AND result='accepted'`, m, id)
+		return tx.err
 	})
 }
 
@@ -342,15 +250,9 @@ func (s *Store) FailTransfer(ctx context.Context, id string, provenUnsent bool, 
 	if !machineCode(reason, 128) {
 		return ErrConflict
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		t, err := loadTransfer(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		o, _, err := readOperation(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+	return s.write(ctx, func(tx *writeTx) error {
+		t := tx.transfer(id)
+		o := tx.operation(id)
 		// Exit notification and the failed RPC can independently report the
 		// same uncertain send. Preserve its first reason and fence, and let
 		// both callers observe the recorded outcome (never a send permit).
@@ -364,9 +266,7 @@ func (s *Store) FailTransfer(ctx context.Context, id string, provenUnsent bool, 
 		if provenUnsent {
 			to = "failed"
 		}
-		if err = updateOne(tx.ExecContext(ctx, `UPDATE transfers SET result=? WHERE transfer_id=?`, to, id)); err != nil {
-			return err
-		}
-		return saveOp(ctx, tx, o, to, "", reason)
+		tx.update(`UPDATE transfers SET result=? WHERE transfer_id=?`, to, id)
+		return tx.saveOp(o, to, "", reason)
 	})
 }

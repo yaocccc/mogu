@@ -1,7 +1,6 @@
 package render
 
 import (
-	"fmt"
 	"math"
 	"math/big"
 	"path/filepath"
@@ -64,10 +63,7 @@ func projectDistribution(counts []view.ActivityCount, w int, t config.Theme) wid
 		item := &items[i]
 		item.share = "—"
 		if total > 0 {
-			item.share = fmt.Sprintf("%.0f%%", 100*item.n/total)
-			if item.n > 0 && item.share == "0%" {
-				item.share = "<1%"
-			}
+			item.share = activityShare(item.n, total)
 		}
 		nameWidth = max(nameWidth, ansi.StringWidth(item.name))
 		turnWidth = max(turnWidth, len(item.turns))
@@ -97,10 +93,7 @@ func projectDistribution(counts []view.ActivityCount, w int, t config.Theme) wid
 			}
 		}
 		seen[name] = true
-		color := t.Text
-		if item.other {
-			color = t.Muted
-		}
+		color := Variant(item.other, t.Muted, t.Text)
 		line := paint(name, color) + strings.Repeat(" ", nameWidth-ansi.StringWidth(name)+1)
 		if plotWidth > 0 {
 			line += paint(horizontalTurns(item.n, peak, plotWidth), t.Accent) + " "
@@ -164,10 +157,7 @@ func (d Dashboard) weeklyWidget(w int, t config.Theme) widgetBody {
 			if col < space%across {
 				cells++
 			}
-			color := t.Muted
-			if i == 6 {
-				color = t.Accent
-			}
+			color := Variant(i == 6, t.Accent, t.Muted)
 			write := func(row int, s, c string) {
 				pad := cells - ansi.StringWidth(s)
 				if col > 0 {
@@ -202,10 +192,7 @@ func (d Dashboard) weeklyWidget(w int, t config.Theme) widgetBody {
 		// An exact count can exceed a bar's column. Keep the plot and label the
 		// values below it instead of rounding, clipping or splitting columns.
 		for i := first; i < last; i++ {
-			color := t.Muted
-			if i == 6 {
-				color = t.Accent
-			}
+			color := Variant(i == 6, t.Accent, t.Muted)
 			if 4+len(values[i]) <= w {
 				rows = append(rows, paint(days[i], color)+" "+paint(values[i], t.Text))
 			} else {

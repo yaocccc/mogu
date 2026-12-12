@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -19,7 +20,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		p.reply(f.ID, nil, e)
 		return
 	}
-	if h.routes.piClosing != nil && f.Method != proto.MethodSessionSubscribe && f.Method != proto.MethodSessionHistory && f.Method != proto.MethodSessionItemChunk && f.Method != proto.MethodSessionUnsubscribe {
+	if h.routes.piClosing != nil && !readsHistory(f.Method) && f.Method != proto.MethodSessionUnsubscribe {
 		p.reply(f.ID, nil, logicalUnavailable("binding_closing"))
 		return
 	}
@@ -82,13 +83,12 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		}
 		return
 	case proto.MethodSessionClose:
-		var v proto.SessionCloseParams
-		if err := decode(f.Params, &v); err != nil {
-			ref(err)
+		v, ok := requestParams[proto.SessionCloseParams](p, f)
+		if !ok {
 			return
 		}
 		if h.usesController() {
-			if h.routes.writer != nil || h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0 {
+			if h.routes.writer != nil || h.routes.hasWork() {
 				ref(logicalUnavailable("negotiation_required"))
 				return
 			}
@@ -121,18 +121,16 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		})
 		return
 	case proto.MethodFSFiles:
-		var v proto.FSFilesParams
-		if err := decode(f.Params, &v); err != nil {
-			ref(err)
+		v, ok := requestParams[proto.FSFilesParams](p, f)
+		if !ok {
 			return
 		}
 		out, err := filesIn(h.state.Cwd, v)
 		p.reply(f.ID, out, err)
 		return
 	case proto.MethodSessionDialog:
-		var v proto.DialogResponse
-		if err := decode(f.Params, &v); err != nil {
-			ref(err)
+		v, ok := requestParams[proto.DialogResponse](p, f)
+		if !ok {
 			return
 		}
 		h.answer(p, f.ID, v)
@@ -144,9 +142,8 @@ func (h *handle) request(p *peer, f proto.Frame) {
 	var convert func(json.RawMessage) (any, error)
 	switch f.Method {
 	case proto.MethodSessionPrompt:
-		var v proto.PromptParams
-		if err := decode(f.Params, &v); err != nil {
-			ref(err)
+		v, ok := requestParams[proto.PromptParams](p, f)
+		if !ok {
 			return
 		}
 		if strings.TrimSpace(v.Text) == "" && len(v.Images) == 0 || v.Behavior != "" && v.Behavior != proto.BehaviorSteer && v.Behavior != proto.BehaviorFollowUp {
@@ -162,16 +159,11 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		cmd = pirpc.Abort()
 	case proto.MethodSessionDequeue:
 		cmd = pirpc.Dequeue()
-		convert = func(raw json.RawMessage) (any, error) {
-			var v proto.DequeueResult
-			err := json.Unmarshal(raw, &v)
-			return v, err
-		}
+		convert = piResult[proto.DequeueResult]
 		refresh = true
 	case proto.MethodSessionCompact:
-		var v proto.CompactParams
-		if err := decode(f.Params, &v); err != nil {
-			ref(err)
+		v, ok := requestParams[proto.CompactParams](p, f)
+		if !ok {
 			return
 		}
 		cmd = pirpc.Compact(v.Instructions)
@@ -183,15 +175,14 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			err := json.Unmarshal(raw, &v)
 			v.Current = view.ModelInfo(h.state.Model)
 			// The enabled subset is what pi-goui's model list shows by default.
-			if patterns := enabledModels(h.s.cfg.AgentDir, h.state.Cwd); len(patterns) > 0 {
-				v.Scoped = configuredModels(v.Models, patterns)
+			if patterns := pi.EnabledModels(h.s.cfg.AgentDir, h.state.Cwd); len(patterns) > 0 {
+				v.Scoped = pi.ConfiguredModels(v.Models, patterns)
 			}
 			return v, err
 		}
 	case proto.MethodSessionSetModel:
-		var v proto.SetModelParams
-		if err := decode(f.Params, &v); err != nil {
-			ref(err)
+		v, ok := requestParams[proto.SetModelParams](p, f)
+		if !ok {
 			return
 		}
 		if v.Provider == "" || v.ID == "" {
@@ -210,9 +201,8 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			return v, err
 		}
 	case proto.MethodSessionSetThinking:
-		var v proto.SetThinkingParams
-		if err := decode(f.Params, &v); err != nil {
-			ref(err)
+		v, ok := requestParams[proto.SetThinkingParams](p, f)
+		if !ok {
 			return
 		}
 		if v.Level == "" {
@@ -224,11 +214,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		refresh = true
 	case proto.MethodSessionCommands:
 		cmd = pirpc.Commands()
-		convert = func(raw json.RawMessage) (any, error) {
-			var v proto.CommandsResult
-			err := json.Unmarshal(raw, &v)
-			return v, err
-		}
+		convert = piResult[proto.CommandsResult]
 	}
 	h.ensureLive(func(err error) {
 		if err != nil {
@@ -254,12 +240,17 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		})
 	})
 }
+func piResult[T any](raw json.RawMessage) (any, error) {
+	var v T
+	err := json.Unmarshal(raw, &v)
+	return v, err
+}
+
 func callErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	var rejected *rpc.ResponseError
-	if errors.As(err, &rejected) {
+	if _, ok := errors.AsType[*rpc.ResponseError](err); ok {
 		return err
 	}
 	return problem(proto.CodeUnknown, "Pi command outcome unknown; not retried: "+err.Error())
@@ -269,60 +260,41 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 		p.reply(id, nil, problem(proto.CodeBusy, "too many pending Pi requests"))
 		return
 	}
-	c := h.client
-	prev, written := h.lastWrite, make(chan struct{})
-	h.lastWrite = written
-	settled := h.settled
-	h.inflight++
+	c, settled := h.client, h.settled
 	h.touch()
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 2*time.Minute)
-		defer cancel()
-		if prev != nil {
-			<-prev
-		} // prompt then abort must reach Pi in that order
-		raw, err := cmd.Write(ctx, c, written)
-		err = callErr(err)
-		if !h.post(func() {
-			h.inflight--
-			h.touch()
-			if c != h.client || h.phase != proto.PhaseLive {
-				p.reply(id, nil, problem(proto.CodeUnknown, "Pi instance stopped; command not retried"))
-				return
-			}
-			if s := h.routes.piSettlement; s != nil && s.waitingLocal && h.inflight == 0 {
-				defer h.checkPiSettlement()
-			}
-			if err != nil {
-				p.reply(id, nil, err)
-				return
-			}
-			if cmd.IsPrompt() {
-				if pirpc.PromptStarted(raw) && h.settled == settled {
-					h.pendingRun = true
-				}
-				h.modified = time.Now().UnixMilli()
-			}
-			done := func() {
-				var out any
-				if convert != nil {
-					out, err = convert(raw)
-				}
-				if cmd.IsRename() {
-					h.s.changed()
-				}
-				h.publish()
-				p.reply(id, out, err)
-			}
-			if refresh {
-				// Acknowledge once the resulting state is published.
-				h.requestRefresh(done)
-				return
-			}
-			done()
-		}) {
-			p.reply(id, nil, problem(proto.CodeUnknown, "session closed before acknowledgement"))
+	h.call(cmd, 2*time.Minute, func(raw json.RawMessage, err error) {
+		if s := h.routes.piSettlement; s != nil && s.waitingLocal && h.inflight == 0 && c == h.client && h.phase == proto.PhaseLive {
+			defer h.checkPiSettlement()
 		}
+		if err != nil {
+			p.reply(id, nil, err)
+			return
+		}
+		if cmd.IsPrompt() {
+			if pirpc.PromptStarted(raw) && h.settled == settled {
+				h.pendingRun = true
+			}
+			h.modified = time.Now().UnixMilli()
+		}
+		done := func() {
+			var out any
+			if convert != nil {
+				out, err = convert(raw)
+			}
+			if cmd.IsRename() {
+				h.s.changed()
+			}
+			h.publish()
+			p.reply(id, out, err)
+		}
+		if refresh {
+			// Acknowledge once the resulting state is published.
+			h.requestRefresh(done)
+			return
+		}
+		done()
+	}, func() {
+		p.reply(id, nil, problem(proto.CodeUnknown, "session closed before acknowledgement"))
 	})
 }
 
@@ -360,22 +332,11 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 	}
 	h.dialogs = slices.Delete(h.dialogs, i, i+1)
 	h.publish()
-	c := h.client
-	prev, written := h.lastWrite, make(chan struct{})
-	h.lastWrite = written
-	h.inflight++
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 5*time.Second)
-		defer cancel()
-		if prev != nil {
-			<-prev
-		}
-		err := callErr(reply.Send(ctx, c))
-		close(written)
-		if !h.post(func() { h.inflight--; p.reply(id, nil, err) }) {
-			p.reply(id, nil, err)
-		}
-	})
+	respond := func(err error) { p.reply(id, nil, callErr(err)) }
+	h.writePi(5*time.Second, func(ctx context.Context, c *rpc.Client, written chan<- struct{}) (json.RawMessage, error) {
+		defer close(written)
+		return nil, reply.Send(ctx, c)
+	}, func(_ json.RawMessage, err error) { respond(err) }, respond)
 }
 
 // draftSettings turns the settings a client chose for a draft into the Pi
@@ -415,7 +376,7 @@ func (h *handle) applySettings(cmds []pirpc.Command, then func(error), lost func
 			})
 			return
 		}
-		h.call(cmds[i], func(_ json.RawMessage, err error) {
+		h.call(cmds[i], 30*time.Second, func(_ json.RawMessage, err error) {
 			if err != nil {
 				then(err)
 				return
@@ -429,29 +390,37 @@ func (h *handle) applySettings(cmds []pirpc.Command, then func(error), lost func
 // call sends one command in the handle's write order without blocking the
 // actor and runs then on the actor with its result. A command whose Pi
 // instance went away is reported as unknown; lost runs if the actor is gone.
-func (h *handle) call(cmd pirpc.Command, then func(json.RawMessage, error), lost func()) {
+func (h *handle) call(cmd pirpc.Command, timeout time.Duration, then func(json.RawMessage, error), lost func()) {
 	c := h.client
-	prev, written := h.lastWrite, make(chan struct{})
+	h.writePi(timeout, cmd.Write, func(raw json.RawMessage, err error) {
+		h.touch()
+		if c != h.client || h.phase != proto.PhaseLive {
+			then(nil, problem(proto.CodeUnknown, "Pi instance stopped; command not retried"))
+			return
+		}
+		then(raw, callErr(err))
+	}, func(error) { lost() })
+}
+
+// Serialize writes, not replies. A prompt must reach Pi before a later
+// abort or dialog answer, even when the prompt is waiting for that answer.
+// Only then runs on the actor. lost must not access its mutable state.
+func (h *handle) writePi(timeout time.Duration,
+	write func(context.Context, *rpc.Client, chan<- struct{}) (json.RawMessage, error),
+	then func(json.RawMessage, error), lost func(error)) {
+	c, prev, written := h.client, h.lastWrite, make(chan struct{})
 	h.lastWrite = written
 	h.inflight++
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 30*time.Second)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, timeout, func(ctx context.Context) {
 		if prev != nil {
 			<-prev
 		}
-		raw, err := cmd.Write(ctx, c, written)
-		err = callErr(err)
+		raw, err := write(ctx, c, written)
 		if !h.post(func() {
 			h.inflight--
-			h.touch()
-			if c != h.client || h.phase != proto.PhaseLive {
-				then(nil, problem(proto.CodeUnknown, "Pi instance stopped; command not retried"))
-				return
-			}
 			then(raw, err)
-		}) {
-			lost()
+		}) && lost != nil {
+			lost(err)
 		}
 	})
 }

@@ -14,12 +14,24 @@ import (
 // Line sanitizes and styles each source line separately (no multiline padding).
 type Hooks = extensionapi.DetailHooks
 
+// Provider renders an optional result using this call's host and rows.
+// Return false to retain the generic fallback. No provider is installed globally.
+type Provider func(extensionapi.DetailHost, string, view.Item, map[string]any, map[string]any) bool
+
 type renderer struct {
 	provider Provider
 	theme    config.Theme
 	width    int
 	hooks    Hooks
 	rows     []string
+}
+
+func (v *renderer) extensionResult(name string, item view.Item, args, details map[string]any) bool {
+	if v.provider == nil {
+		return false
+	}
+	return v.provider(extensionapi.DetailHost{Theme: v.theme, Width: v.width, Hooks: v.hooks, Rows: &v.rows,
+		Line: v.line, Heading: v.heading, Output: v.output, Value: v.value, Field: v.field, Scalar: v.scalar}, name, item, args, details)
 }
 
 // Render returns unabridged result rows. Each call owns its mutable display data.
@@ -34,7 +46,14 @@ func Render(item view.Item, theme config.Theme, width int, hooks Hooks, provider
 
 func (v *renderer) tool(item view.Item) {
 	args := decodeMap(item.Arguments)
-	details := copyMap(decodeMap(item.Details))
+	// Decode once into call-local storage. Keep the original shape even
+	// after tool-specific views consume their recognized fields.
+	value, valid := decodeJSON(item.Details)
+	details, object := value.(map[string]any)
+	empty := valid && (value == nil || object && len(details) == 0)
+	if !object {
+		details = map[string]any{}
+	}
 	name := toolName(item.ToolName)
 	if item.Error {
 		v.line(v.tr("Tool failed", "工具失败"), v.theme.Error)
@@ -47,7 +66,7 @@ func (v *renderer) tool(item view.Item) {
 		case "read":
 			v.read(item, args, details)
 		case "write":
-			v.write(item, args, details)
+			v.write(item, args)
 		case "edit":
 			v.edit(item, args, details)
 		case "bash", "shell", "powershell":
@@ -56,16 +75,16 @@ func (v *renderer) tool(item view.Item) {
 			v.codemode(item, args, details)
 		default:
 			if !v.extensionResult(name, item, args, details) {
-				v.generic(item, args, details)
+				v.generic(item, details, empty)
 			}
 		}
 	}
 	if len(details) > 0 {
 		v.heading(v.tr("Details", "详情"))
 		v.value(details, "")
-	} else if len(item.Details) > 0 && decodeMap(item.Details) == nil && string(item.Details) != "null" {
+	} else if !object && len(item.Details) > 0 && string(item.Details) != "null" {
 		v.heading(v.tr("Details", "详情"))
-		if value, ok := decodeJSON(item.Details); ok {
+		if valid {
 			v.value(value, "")
 		} else {
 			v.line(string(item.Details), v.theme.Text)

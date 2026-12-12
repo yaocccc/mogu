@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -47,7 +48,7 @@ func (b *liveBinding) runState(ctx context.Context) (runState, error) {
 	return st, nil
 }
 func (b *liveBinding) levels(ctx context.Context) ([]string, error) {
-	raw, err := b.c.Call(ctx, map[string]any{"type": "get_available_thinking_levels"})
+	raw, err := pirpc.ThinkingLevels().Write(ctx, b.c, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +60,7 @@ func (b *liveBinding) levels(ctx context.Context) ([]string, error) {
 }
 
 func (b *liveBinding) modelRows(ctx context.Context) ([]driver.RouteModel, error) {
-	raw, err := b.c.Call(ctx, map[string]any{"type": "get_available_models"})
+	raw, err := pirpc.Models().Write(ctx, b.c, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +85,7 @@ func (b *liveBinding) modelRows(ctx context.Context) ([]driver.RouteModel, error
 		if len(scope) > 0 && len(ConfiguredModels([]view.ModelInfo{{Provider: m.Provider, ID: m.ID}}, scope)) == 0 {
 			continue
 		}
-		c := PreviewConfig{levels: map[[2]string]map[string]json.RawMessage{key: m.ThinkingLevelMap}}
-		out = append(out, driver.RouteModel{Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: c.levelsOf(view.ModelInfo{Provider: m.Provider, ID: m.ID}, "")})
+		out = append(out, driver.RouteModel{Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.levelsOf("")})
 	}
 	return out, nil
 }
@@ -151,7 +151,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 		}
 	}
 	if change {
-		if _, err = b.c.Call(ctx, map[string]any{"type": "set_model", "provider": in.Provider, "modelId": in.Model}); err != nil {
+		if _, err = pirpc.SetModel(in.Provider, in.Model).Write(ctx, b.c, nil); err != nil {
 			return err
 		}
 		before, err = b.runState(ctx)
@@ -174,7 +174,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 			return errors.New("unsupported thinking level")
 		}
 		if before.ThinkingLevel != in.Thinking {
-			if _, err = b.c.Call(ctx, map[string]any{"type": "set_thinking_level", "level": in.Thinking}); err != nil {
+			if _, err = pirpc.SetThinking(in.Thinking).Write(ctx, b.c, nil); err != nil {
 				return err
 			}
 		}

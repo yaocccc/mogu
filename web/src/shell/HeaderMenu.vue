@@ -2,8 +2,7 @@
 import { computed } from 'vue'
 import { findCommand, runCommand } from '@/ext'
 import { activeTab, closeSession, isDraft, sessions, tabMeta } from '@/stores/sessions'
-import { toast } from '@/stores/ui'
-import { copyText } from '@/lib/clipboard'
+import { copy } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { ActionMenu, type MenuEntry } from '@/ui'
 
@@ -13,11 +12,6 @@ import { ActionMenu, type MenuEntry } from '@/ui'
  * /delete), so a feature that is not installed simply has no entry; none
  * is red. A draft (New session) has only "Copy directory".
  */
-async function copy(text: string, what: string) {
-  const ok = await copyText(text)
-  toast(ok ? 'success' : 'error', ok ? t('Copied ', '已复制') + what : t('Copy failed', '复制失败'), { ms: 1500 })
-}
-
 const entries = computed<MenuEntry[]>(() => {
   const tab = activeTab.value
   if (!tab) return []

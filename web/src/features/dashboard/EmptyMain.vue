@@ -1,23 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
-import type { Component } from 'vue'
 import { connection } from '@/stores/connection'
 import { workspace } from '@/stores/workspace'
 import type { Tab } from '@/stores/sessions'
 import { language, t } from '@/lib/i18n'
 import { Spinner } from '@/ui'
 import { dashPrefs, enabled, visibleWidgets, welcomeText } from './layout'
-import type { WidgetId } from './layout'
 import { parseDay, windowToday, zonedDay, formatDay } from './calendar'
 import { refreshGit, setVisible } from './state'
 import { activityWindow, now, stats, tickNow } from './view'
 import ActivityWidget from './ActivityWidget.vue'
-import TodayWidget from './TodayWidget.vue'
+import StatsWidget from './StatsWidget.vue'
 import WorktreeWidget from './WorktreeWidget.vue'
-import ModelWidget from './ModelWidget.vue'
-import TokenWidget from './TokenWidget.vue'
-import ProjectWidget from './ProjectWidget.vue'
-import WeeklyWidget from './WeeklyWidget.vue'
 import PlanWidget from './PlanWidget.vue'
 import ShortcutsWidget from './ShortcutsWidget.vue'
 
@@ -32,18 +26,7 @@ const showing = computed(() => !loading.value)
 const cwd = computed(() => props.tab?.cwd || workspace.cwd)
 const welcome = computed(() => welcomeText(dashPrefs.welcome))
 
-const widgets: Record<WidgetId, Component> = {
-  activity: ActivityWidget,
-  today: TodayWidget,
-  worktree: WorktreeWidget,
-  'model-usage': ModelWidget,
-  'token-usage': TokenWidget,
-  'project-activity': ProjectWidget,
-  'weekly-activity': WeeklyWidget,
-  'plan-usage': PlanWidget,
-  'keyboard-shortcuts': ShortcutsWidget,
-}
-const list = computed(() => visibleWidgets())
+const list = computed(visibleWidgets)
 
 /** The heading date: the daemon's calendar day. */
 const today = computed(() => {
@@ -115,13 +98,13 @@ watch([cwd, () => connection.generation, () => enabled('worktree')], () => git(t
         {{ t('All widgets are hidden. Type /dashboard to choose them.', '所有组件都已隐藏。输入 /dashboard 选择要显示的组件。') }}
       </p>
       <div v-else class="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3" data-testid="dashboard-grid">
-        <component
-          :is="widgets[id]"
-          v-for="id in list"
-          :key="id"
-          :class="id === 'activity' && '@2xl:col-span-2'"
-          v-bind="id === 'worktree' ? { cwd } : {}"
-        />
+        <template v-for="id in list" :key="id">
+          <ActivityWidget v-if="id === 'activity'" class="@2xl:col-span-2" />
+          <WorktreeWidget v-else-if="id === 'worktree'" :cwd="cwd" />
+          <PlanWidget v-else-if="id === 'plan-usage'" />
+          <ShortcutsWidget v-else-if="id === 'keyboard-shortcuts'" />
+          <StatsWidget v-else :id="id" />
+        </template>
       </div>
     </div>
   </div>

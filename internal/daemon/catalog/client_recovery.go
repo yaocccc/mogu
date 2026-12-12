@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"crypto/hmac"
-	"database/sql"
 	"time"
 )
 
@@ -48,33 +47,25 @@ func (s *Store) CheckTail(ctx context.Context, logicalID string) error {
 // are committed together. A duplicate is a read, including across connections.
 func (s *Store) AcknowledgeOperation(ctx context.Context, id string) (Operation, error) {
 	var op Operation
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		o, _, err := readOperation(ctx, tx, id)
-		if err != nil {
-			return err
-		}
+	err := s.write(ctx, func(tx *writeTx) error {
+		o := tx.operation(id)
 		switch {
 		case o.State == "acknowledged":
 		case o.Kind == "create" && o.State == "create_unknown":
-			// Discovery and late authenticated creation receipts still use the
-			// actual create_unknown state and its intact native intent.
-			err = fenceTail(ctx, tx, o)
+			// Keep the durable creation intent for discovery and late replies.
+			tx.fenceTail(o)
 		case validTransition(o, "acknowledged", ""):
-			if err = fenceTail(ctx, tx, o); err == nil {
-				err = updateOne(tx.ExecContext(ctx, `UPDATE operations SET stage='acknowledged',updated=? WHERE operation_id=? AND stage=?`, time.Now().UnixMilli(), id, o.State))
-			}
+			tx.fenceTail(o)
+			tx.update(`UPDATE operations SET stage='acknowledged',updated=? WHERE operation_id=? AND stage=?`, time.Now().UnixMilli(), id, o.State)
 		default:
 			return ErrConflict
 		}
-		if err == nil {
-			op, _, err = readOperation(ctx, tx, id)
-		}
-		return err
+		op = tx.operation(id)
+		return tx.err
 	})
 	return op, err
 }
 
-func fenceTail(ctx context.Context, tx *sql.Tx, o Operation) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO tail_fences(logical_id,operation_id) VALUES(?,?)`, o.LogicalID, o.ID)
-	return err
+func (tx *writeTx) fenceTail(o Operation) {
+	tx.exec(`INSERT INTO tail_fences(logical_id,operation_id) VALUES(?,?)`, o.LogicalID, o.ID)
 }

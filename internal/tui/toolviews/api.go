@@ -39,7 +39,7 @@ func New() *render.ToolViews {
 // InspectableCollection reports whether item is a collection card (a Worker
 // batch) whose rows are inspected one by one instead of the card as a whole.
 func InspectableCollection(item view.Item) bool {
-	return (item.Role == "tool" || item.Role == "toolResult") && (item.ToolName == "worker" || strings.HasSuffix(item.ToolName, ".worker"))
+	return render.IsTool(item.Role) && (item.ToolName == "worker" || strings.HasSuffix(item.ToolName, ".worker"))
 }
 
 // WorkerTask resolves one task of a Worker batch item by its stable key. It

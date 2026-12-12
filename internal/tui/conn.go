@@ -61,8 +61,15 @@ type step struct {
 // arrives through receive like any other).
 func (m *Model) seq(steps ...step) tea.Cmd {
 	if m.conn == nil {
-		m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
-		return nil
+		return m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
+	}
+	// Single requests capture the tab's binding. Multi-step legacy sends
+	// retain the supplied tags and report how many replies to expect.
+	single := len(steps) == 1
+	if single {
+		if t := m.requestTab(steps[0].r); t != nil {
+			steps[0].r.epoch = t.epoch
+		}
 	}
 	c, gen, life := m.conn, m.generation, m.ctx
 	return func() tea.Msg {
@@ -71,6 +78,12 @@ func (m *Model) seq(steps ...step) tea.Cmd {
 			ctx, cancel := context.WithTimeout(life, 45*time.Second)
 			failed, err := c.OrderedFailed(ctx, s.r.method, s.p, s.r)
 			cancel()
+			if single {
+				if err != nil {
+					return localFailure{gen, s.r, err}
+				}
+				return nil
+			}
 			if err != nil {
 				return tea.BatchMsg{func() tea.Msg { return sentMsg{sent} }, func() tea.Msg { return localFailure{gen, s.r, err} }}
 			}
@@ -89,22 +102,7 @@ const (
 )
 
 func (m *Model) call(r request, p any) tea.Cmd {
-	if m.conn == nil {
-		m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
-		return nil
-	}
-	if t := m.requestTab(r); t != nil {
-		r.epoch = t.epoch
-	}
-	c, gen, life := m.conn, m.generation, m.ctx
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(life, 45*time.Second)
-		defer cancel()
-		if err := c.Ordered(ctx, r.method, p, r); err != nil {
-			return localFailure{gen, r, err}
-		}
-		return nil
-	}
+	return m.seq(step{r, p})
 }
 
 func (m *Model) next() tea.Cmd {
@@ -238,70 +236,60 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		m.dashboardForget() // another daemon: its revisions start over
 	}
 	m.running = nil
-	if m.beginNegotiation() {
-		if switched {
-			m.notice(fmt.Sprintf(m.tr("Switched to %s", "已切换到 %s"), m.daemonLabel()))
-			if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
-				m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
-			}
-		}
-		m.reattach = true
-		for _, t := range m.tabs {
-			if restarted || t.logicalID != "" {
-				t.session = ""
-				t.ready = false
-			}
-		}
-		return tea.Batch(m.next(), m.negotiate())
-	}
+	negotiating := m.beginNegotiation()
 	var cmds []tea.Cmd
-	lostDrafts := 0
+	lostDrafts := false
 	for _, t := range m.tabs {
-		if !restarted {
-			if t.session != "" {
-				cmds = append(cmds, m.subscribe(t))
-			} else {
-				cmds = append(cmds, m.reopen(t))
+		switch {
+		case negotiating:
+			// Defer all reads until we know how this daemon identifies sessions.
+			if restarted || t.logicalID != "" {
+				t.session, t.ready = "", false
 			}
-			continue
+		case restarted && t.session != "":
+			lostDrafts = lostDrafts || t.file == ""
+			cmds = append(cmds, m.lostQuiet(t))
+		default:
+			cmds = append(cmds, m.attachTab(t))
 		}
-		if t.session == "" {
-			cmds = append(cmds, m.reopen(t))
-			continue
-		}
-		if t.file == "" {
-			lostDrafts++
-		}
-		cmds = append(cmds, m.lostQuiet(t))
 	}
 	switch {
+	case lostDrafts:
+		m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
 	case switched:
 		m.notice(fmt.Sprintf(m.tr("Switched to %s", "已切换到 %s"), m.daemonLabel()))
-		if lostDrafts > 0 {
-			m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
-		}
+	case !negotiating && restarted:
+		m.notice(m.tr("The daemon restarted · sessions reopened", "daemon 已重启 · 已重新打开会话"))
+	case !negotiating:
+		m.notice(m.tr("Reconnected to the daemon", "已重新连接 daemon"))
+	}
+	if switched {
 		if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
 			m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
 		}
-	case restarted && lostDrafts > 0:
-		m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
-	case restarted:
-		m.notice(m.tr("The daemon restarted · sessions reopened", "daemon 已重启 · 已重新打开会话"))
-	default:
-		m.notice(m.tr("Reconnected to the daemon", "已重新连接 daemon"))
+	}
+	if negotiating {
+		m.reattach = true
+		return tea.Batch(m.next(), m.negotiate())
 	}
 	return tea.Batch(append(cmds, m.bootstrap())...)
+}
+
+func (m *Model) attachTab(t *tab) tea.Cmd {
+	if t.session != "" {
+		return m.subscribe(t)
+	}
+	return m.reopen(t)
 }
 
 // lostQuiet is lost without the per-tab toast.
 func (m *Model) lostQuiet(t *tab) tea.Cmd {
 	t.inlineDialog = inlineDialog{}
 	m.detachInput(t)
+	t.session, t.ready, t.subscribing, t.dirty = "", false, false, true
 	if t.file != "" || t.logicalID != "" {
-		t.session, t.ready, t.subscribing, t.dirty = "", false, false, true
 		return m.reopen(t)
 	}
-	t.session, t.ready, t.subscribing, t.dirty = "", false, false, true
 	t.snapshot = proto.Snapshot{}
 	return nil
 }

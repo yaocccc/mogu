@@ -7,12 +7,27 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+// Keep native work separate from receipt writes. A finished turn may
+// still have a pending ledger update, and a queue can outlive the writer.
+func (r *routeState) inFlight() bool        { return r.sending != nil || len(r.turns) > 0 }
+func (r *routeState) hasWork() bool         { return r.inFlight() || len(r.queue) > 0 }
+func (r *routeState) hasDebt() bool         { return r.acceptedDebt != nil || len(r.terminalDebt) > 0 }
+func (r *routeState) awaitingReceipt() bool { return r.sending != nil || r.acceptedDebt != nil }
+func (r *routeState) bindingClosing() bool {
+	return r.closing != nil || r.piClosing != nil || r.cleanupFenced
+}
+func (r *routeState) unresolved() bool {
+	return slices.ContainsFunc(r.pending, func(o proto.OperationStatus) bool {
+		return o.State == "unknown" || o.Reason == "terminal_unknown"
+	})
+}
+
 func (h *handle) logicalTransition() bool {
 	j := h.routes.sending
 	return h.routes.transition.Load() && j != nil && j.op.LogicalID == h.logicalID && h.logicalID != "" && h.creation == nil
 }
 func (h *handle) routeAdmissionBusy() bool {
-	return h.routes.sending != nil || len(h.routes.turns) > 0 || h.pendingRun || h.state.Busy || h.state.Compacting || len(h.routes.dialogs)+len(h.dialogs)+len(h.state.Steering)+len(h.state.FollowUp) > 0
+	return h.routes.inFlight() || h.dialogOrRunActive()
 }
 func (h *handle) activeIntentAvailable(route, thinking string) bool {
 	return len(h.routes.queue) == 0 && h.routes.sending == nil && h.routeAdmissionBusy() && h.routes.active == route && h.routes.activeThinking == thinking
@@ -43,7 +58,7 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.piClosing != nil || r.checkpoint != nil || len(r.terminalDebt) > 0 || r.cleanupFenced || h.owner != "" || r.closing != nil || r.legacySetting || r.historyGap || h.usesController() && h.availability != "available" {
+	if r.bindingClosing() || r.checkpoint != nil || len(r.terminalDebt) > 0 || h.owner != "" || r.legacySetting || r.historyGap || h.usesController() && h.availability != "available" {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without
@@ -78,7 +93,7 @@ func (h *handle) routePresentation() (string, []string) {
 			return "blocked", nil
 		}
 	}
-	if !h.routeAdmissionBusy() && len(r.queue) == 0 || len(r.queue) < 8 && r.queueBytes < 16<<20 && h.s.queueMemory.Load() < 64<<20 {
+	if !h.routeAdmissionBusy() && len(r.queue) == 0 || len(r.queue) < maxQueuedInputs && r.queueBytes < sessionQueueBytes && h.s.queueMemory.Load() < serverQueueBytes {
 		intents = append(intents, "next")
 	}
 	if h.activeIntentAvailable(r.selected, r.thinking) {
@@ -92,4 +107,77 @@ func (h *handle) routePresentation() (string, []string) {
 		}
 	}
 	return sw, intents
+}
+
+// Presentation is advisory. Never consult the filesystem or the delivery ledger
+// on a stream patch. Dispatch still performs its own authorization checks.
+type presentationKey struct {
+	id, cwd string
+	epoch   uint64
+}
+type presentationCache struct {
+	key                   presentationKey
+	ready, loading, cwdOK bool
+	reads                 uint64
+}
+
+func (h *handle) presentationEvidence() *presentationCache {
+	r := &h.routes
+	c := &r.presentation
+	k := presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: r.epoch}
+	if c.key != k {
+		c.key = k
+		c.ready = false
+		r.deliveryChecked = false
+	}
+	if !c.loading && !r.deliveryChecked && k.id != "" {
+		r.deliveryChecked = true
+		c.loading = true
+		c.reads++
+		h.ops.Go(func() {
+			ok := validExecutionCWD(k.cwd)
+			blocked := h.s.index.CheckDelivery(h.s.ctx, k.id) != nil
+			h.post(func() {
+				c.loading = false
+				if c.key == k && r.deliveryChecked {
+					c.ready = true
+					c.cwdOK = ok
+					r.deliveryBlocked = blocked
+				}
+				h.publish()
+			})
+		})
+	}
+	return c
+}
+
+// A timeline reader has no coldMember. Its verified open segment identifies
+// the owning instance; a reader alias must not imply write authority.
+func (h *handle) presentationMember() catalog.Member {
+	if h.timelineMembers != nil {
+		for _, m := range h.timelineMembership() {
+			if m.Key == h.routes.displayKey {
+				return m
+			}
+		}
+		return catalog.Member{}
+	}
+	return h.coldMember
+}
+func (h *handle) presentationWriterAvailable() bool {
+	if h.routes.writer != nil || h.routes.membership.Load() != nil {
+		return true
+	}
+	m := h.presentationMember()
+	if m.Key.ID == "" || m.Availability != "available" {
+		return false
+	}
+	i, e := h.s.backends.Writer(m.Instance)
+	if e != nil || i.Kind != m.Key.Kind {
+		return false
+	}
+	if d, ok := i.Driver.(interface{ DiscoveryNamespace() string }); ok && d.DiscoveryNamespace() != m.Key.Namespace {
+		return false
+	}
+	return true
 }

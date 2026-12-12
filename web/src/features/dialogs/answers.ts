@@ -1,6 +1,6 @@
-import { shallowRef, watch } from 'vue'
-import { Codes, Methods } from '@/protocol/types'
-import type { DialogResponse } from '@/protocol/types'
+import { onMounted, ref, shallowRef, watch } from 'vue'
+import { once } from '@/lib/once'
+import { Codes, Methods, type Dialog, type DialogResponse } from '@/protocol/types'
 import { errorCode, errorMessage, isUnknownOutcome } from '@/protocol/errors'
 import { call, connection, onReset } from '@/stores/connection'
 import { sessions, tabMeta } from '@/stores/sessions'
@@ -23,10 +23,32 @@ function mark(key: string, on: boolean): void {
   answered.value = next
 }
 
+export interface DialogProps {
+  dialog: Dialog
+  now: number
+  draftKey: string
+  disabled?: boolean
+  focus?: boolean
+}
+export type Reply = Omit<DialogResponse, 'session' | 'dialog'>
+
+/** The first response closes this instance, even before its parent re-renders. */
+export function useDialog(props: DialogProps, emit: (event: 'answer', reply: Reply) => void, focus: () => void) {
+  const card = ref<{ root: HTMLElement | null } | null>(null)
+  let done = false
+  function reply(body: Reply) {
+    if (done || props.disabled) return
+    done = true
+    emit('answer', body)
+  }
+  onMounted(() => { if (props.focus) focus() })
+  return { card, reply, cancel: () => reply({ cancelled: true }) }
+}
+
 export type AnswerResult = 'sent' | 'gone' | 'unknown' | 'failed'
 
 /** answerDialog sends one reply (never retried). */
-export async function answerDialog(session: string, dialog: string, reply: Omit<DialogResponse, 'session' | 'dialog'>): Promise<AnswerResult> {
+export async function answerDialog(session: string, dialog: string, reply: Reply): Promise<AnswerResult> {
   if (!session || !dialog) return 'failed'
   const key = dialogKey(session, dialog)
   mark(key, true)
@@ -47,12 +69,8 @@ export async function answerDialog(session: string, dialog: string, reply: Omit<
   }
 }
 
-let installed = false
-
 /** installAnswers keeps the answered set small and resets it on reconnect. */
-export function installAnswers(): void {
-  if (installed) return
-  installed = true
+export const installAnswers = once(() => {
   // A new connection brings fresh snapshots: show whatever is still pending.
   const clear = () => {
     answered.value = new Set()
@@ -71,4 +89,4 @@ export function installAnswers(): void {
       if (cur !== answered.value) answered.value = cur
     },
   )
-}
+})

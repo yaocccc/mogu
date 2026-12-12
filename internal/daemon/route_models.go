@@ -7,9 +7,11 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -50,7 +52,7 @@ func (l *piOwnedCatalog) LiveModels(ctx context.Context) ([]driver.RouteModel, e
 	for _, m := range data.Models {
 		m.BaseURL = ""
 		out.Models = append(out.Models, m.ModelInfo)
-		if len(l.patterns) > 0 && len(configuredModels([]view.ModelInfo{m.ModelInfo}, l.patterns)) == 0 {
+		if len(l.patterns) > 0 && len(pi.ConfiguredModels([]view.ModelInfo{m.ModelInfo}, l.patterns)) == 0 {
 			continue
 		}
 		levels := []string(nil)
@@ -66,7 +68,7 @@ func (l *piOwnedCatalog) LiveModels(ctx context.Context) ([]driver.RouteModel, e
 		rows = append(rows, driver.RouteModel{Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: levels, Images: slices.Contains(m.Input, "image")})
 	}
 	if len(l.patterns) > 0 {
-		out.Scoped = configuredModels(out.Models, l.patterns)
+		out.Scoped = pi.ConfiguredModels(out.Models, l.patterns)
 	}
 	l.result <- out
 	return rows, nil
@@ -93,13 +95,13 @@ func (h *handle) fetchModelDirectory(only string, done func(proto.ModelsResult, 
 	current := view.ModelInfo(h.state.Model)
 	current.BaseURL = ""
 	var live driver.LiveCatalog
-	var pi *piOwnedCatalog
+	var owned *piOwnedCatalog
 	if c != nil {
 		if i, _, ok := h.s.legacyInstance(); ok {
 			instance = i.ID
 		}
-		pi = &piOwnedCatalog{c: c, current: current, patterns: enabledModels(h.s.cfg.AgentDir, cwd), result: make(chan proto.ModelsResult, 1)}
-		live = pi
+		owned = &piOwnedCatalog{c: c, current: current, patterns: pi.EnabledModels(h.s.cfg.AgentDir, cwd), result: make(chan proto.ModelsResult, 1)}
+		live = owned
 	} else if w != nil {
 		if h.routes.writerInstance != "" {
 			instance = h.routes.writerInstance
@@ -109,9 +111,9 @@ func (h *handle) fetchModelDirectory(only string, done func(proto.ModelsResult, 
 	h.ops.Go(func() {
 		dir, e := h.s.catalogFor(h.s.ctx, cwd, instance, live, only)
 		out := proto.ModelsResult{Current: current, Models: []view.ModelInfo{}}
-		if pi != nil {
+		if owned != nil {
 			select {
-			case out = <-pi.result:
+			case out = <-owned.result:
 			default:
 			}
 		}
@@ -144,8 +146,7 @@ func (h *handle) resolveRoute(ctx context.Context, id, thinking string) (proto.M
 // Keep a failed directory read distinct from a missing model on registered
 // operations too: dispatch rechecks the route after admission.
 func modelCheckReason(err error, fallback string) string {
-	var e *proto.Error
-	if errors.As(err, &e) && e.Reason != "" {
+	if e, ok := errors.AsType[*proto.Error](err); ok && e.Reason != "" {
 		return e.Reason
 	}
 	return fallback
@@ -161,4 +162,79 @@ func findInRoutes(rows []proto.ModelRoute, id, thinking string) (proto.ModelRout
 		}
 	}
 	return proto.ModelRoute{}, logicalUnavailable("route_unavailable")
+}
+
+func (s *Server) previewModels(p *peer, f proto.Frame) {
+	v, ok := requestParams[proto.ModelsPreviewParams](p, f)
+	if !ok {
+		return
+	}
+	routed := p.routes.Load()
+	var out proto.ModelsPreviewResult
+	var err error
+	if _, _, legacy := s.legacyInstance(); legacy {
+		out, err = s.piPreview(v, routed)
+	} else if !routed || v.File != "" {
+		err = logicalUnavailable("not_legacy_pi")
+	}
+	if !routed {
+		p.reply(f.ID, out, err)
+		return
+	}
+	// Recheck ownership after the file preview before using its cwd to
+	// query the routed catalog. Previewing a file never changes selection.
+	if err == nil && v.File != "" {
+		row, _, e := s.fileMember(p.ctx, v.File, false)
+		v.Cwd, err = row.CWD, e
+	}
+	if err == nil {
+		v.Cwd, err = s.gitDirectory(v.Cwd)
+	}
+	if err != nil {
+		p.reply(f.ID, nil, routeError(err))
+		return
+	}
+	s.wg.Go(func() {
+		dir, e := s.catalogFor(p.ctx, v.Cwd, "", nil, "")
+		dir.applyPreview(&out, v.File)
+		p.reply(f.ID, out, routeError(e))
+	})
+}
+
+func (s *Server) piPreview(v proto.ModelsPreviewParams, routed bool) (proto.ModelsPreviewResult, error) {
+	var empty proto.ModelsPreviewResult
+	if v.File != "" {
+		if routed {
+			row, m, e := s.fileMember(s.ctx, v.File, false)
+			if e != nil {
+				return empty, e
+			}
+			ms, e := s.index.Members(s.ctx, row.ID)
+			if e != nil {
+				return empty, e
+			}
+			if len(ms) != 1 || ms[0].Key != m.Key {
+				return empty, logicalUnavailable("mixed_history")
+			}
+		} else if err := s.checkFileAccess(s.ctx, v.File); err != nil {
+			return empty, err
+		}
+		file, err := s.sessionPath(v.File, false)
+		if err != nil {
+			return empty, err
+		}
+		st, c, err := pi.PreviewFile(s.cfg.AgentDir, file)
+		if err != nil {
+			return empty, err
+		}
+		return c.Result(&st), nil
+	}
+	cwd, err := s.gitDirectory(v.Cwd) // absolute or "~", existing; empty = default
+	if err != nil {
+		return empty, err
+	}
+	var st session.State
+	c := pi.ReadPreviewConfig(s.cfg.AgentDir, cwd)
+	c.Apply(&st)
+	return c.Result(&st), nil
 }

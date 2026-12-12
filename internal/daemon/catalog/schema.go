@@ -17,94 +17,63 @@ import (
 
 // MOGU. Never upgrade an arbitrary SQLite database found at the index path.
 const appID = 0x4d4f4755
-const schemaVersion = 8
+const schemaVersion = len(schema) - 1
 
-// The source ID is receipt metadata only. A target never needs a source
-// session to be present, readable, or even still indexed.
-const nativeDispatch = `CREATE TABLE native_dispatch(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, origin_id TEXT NOT NULL DEFAULT '', dispatched INTEGER)`
+// The schema text is part of the format. Validation and migration must agree
+// on the exact tables, indexes and triggers introduced by each version.
+var schema = [...][]string{
+	1: {
+		`CREATE TABLE logical_sessions(logical_id TEXT PRIMARY KEY NOT NULL, raw_cwd TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', parent_logical_id TEXT REFERENCES logical_sessions, selected_route TEXT NOT NULL DEFAULT '', selected_thinking TEXT NOT NULL DEFAULT '', selection_version INTEGER NOT NULL DEFAULT 0 CHECK(selection_version>=0), last_bound_native TEXT, history_seq INTEGER NOT NULL DEFAULT 0 CHECK(history_seq>=0), state TEXT NOT NULL CHECK(state IN ('creating','visible')), created INTEGER NOT NULL, activity INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN(0,1)))`,
+		`CREATE TABLE native_sessions(native_key TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, driver TEXT NOT NULL, namespace TEXT NOT NULL, native_id TEXT NOT NULL, discriminator TEXT NOT NULL, instance TEXT NOT NULL, locator TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', confirmed_tail TEXT NOT NULL DEFAULT '', availability TEXT NOT NULL DEFAULT 'available', source TEXT NOT NULL, discovery_batch INTEGER NOT NULL DEFAULT 0, UNIQUE(driver,namespace,native_id,discriminator), UNIQUE(logical_id,native_key))`,
+		`CREATE TABLE segments(segment_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK(ordinal>=0), native_key TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '', after_cursor TEXT NOT NULL DEFAULT '', through_cursor TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', seq_start INTEGER NOT NULL DEFAULT 0, seq_end INTEGER NOT NULL DEFAULT 0 CHECK(seq_end>=seq_start), state TEXT NOT NULL CHECK(state IN ('open','sealed')), UNIQUE(logical_id,ordinal), FOREIGN KEY(logical_id,native_key) REFERENCES native_sessions(logical_id,native_key))`,
+		`CREATE TABLE member_instances(native_key TEXT NOT NULL REFERENCES native_sessions, instance TEXT NOT NULL, PRIMARY KEY(native_key,instance))`,
+		`CREATE UNIQUE INDEX one_open ON segments(logical_id) WHERE state='open'`,
+		`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', expected_version INTEGER NOT NULL DEFAULT 0, source_native TEXT, target_native TEXT, stage TEXT NOT NULL, native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(logical_id,operation_id))`,
+		`CREATE TABLE transfers(transfer_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL, operation_id TEXT NOT NULL, target_native TEXT NOT NULL, seq_start INTEGER NOT NULL, seq_end INTEGER NOT NULL CHECK(seq_end>=seq_start), source_version TEXT NOT NULL, included_ranges TEXT NOT NULL, omitted_ranges TEXT NOT NULL, method TEXT NOT NULL, budget INTEGER NOT NULL CHECK(budget>=0), digest BLOB NOT NULL, native_receipt TEXT NOT NULL, dedup_map TEXT NOT NULL, result TEXT NOT NULL, FOREIGN KEY(logical_id,operation_id) REFERENCES operations(logical_id,operation_id), FOREIGN KEY(logical_id,target_native) REFERENCES native_sessions(logical_id,native_key))`,
+		`CREATE TABLE discovery_state(instance TEXT NOT NULL, namespace TEXT NOT NULL, generation INTEGER NOT NULL, complete INTEGER NOT NULL CHECK(complete IN(0,1)), availability TEXT NOT NULL, incremental_position TEXT NOT NULL DEFAULT '', PRIMARY KEY(instance,namespace))`,
+		`CREATE TABLE create_intents(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, instance TEXT NOT NULL, driver TEXT NOT NULL, namespace TEXT NOT NULL, cwd TEXT NOT NULL, reserved_key TEXT NOT NULL)`,
+		`CREATE INDEX pending_namespace ON create_intents(driver,namespace,cwd)`,
+		`CREATE TABLE uncertain_candidates(operation_id TEXT NOT NULL REFERENCES create_intents ON DELETE CASCADE, native_key TEXT NOT NULL, PRIMARY KEY(operation_id,native_key))`,
+		`CREATE TABLE installation(singleton INTEGER PRIMARY KEY CHECK(singleton=1), digest_key BLOB NOT NULL CHECK(length(digest_key)=32))`,
+	},
+	2: {
+		`CREATE INDEX logical_page ON logical_sessions(hidden,state,activity DESC,logical_id)`,
+		`CREATE INDEX cwd_page ON logical_sessions(cwd,hidden,state,activity DESC,logical_id)`,
+	},
 
-// The schema text is part of the format, checked before use or upgrade. This
-// catches missing constraints and foreign tables/triggers as well as bad pages.
-var schema1 = []string{
-	`CREATE TABLE logical_sessions(logical_id TEXT PRIMARY KEY NOT NULL, raw_cwd TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', parent_logical_id TEXT REFERENCES logical_sessions, selected_route TEXT NOT NULL DEFAULT '', selected_thinking TEXT NOT NULL DEFAULT '', selection_version INTEGER NOT NULL DEFAULT 0 CHECK(selection_version>=0), last_bound_native TEXT, history_seq INTEGER NOT NULL DEFAULT 0 CHECK(history_seq>=0), state TEXT NOT NULL CHECK(state IN ('creating','visible')), created INTEGER NOT NULL, activity INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN(0,1)))`,
-	`CREATE TABLE native_sessions(native_key TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, driver TEXT NOT NULL, namespace TEXT NOT NULL, native_id TEXT NOT NULL, discriminator TEXT NOT NULL, instance TEXT NOT NULL, locator TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', confirmed_tail TEXT NOT NULL DEFAULT '', availability TEXT NOT NULL DEFAULT 'available', source TEXT NOT NULL, discovery_batch INTEGER NOT NULL DEFAULT 0, UNIQUE(driver,namespace,native_id,discriminator), UNIQUE(logical_id,native_key))`,
-	`CREATE TABLE segments(segment_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK(ordinal>=0), native_key TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '', after_cursor TEXT NOT NULL DEFAULT '', through_cursor TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', seq_start INTEGER NOT NULL DEFAULT 0, seq_end INTEGER NOT NULL DEFAULT 0 CHECK(seq_end>=seq_start), state TEXT NOT NULL CHECK(state IN ('open','sealed')), UNIQUE(logical_id,ordinal), FOREIGN KEY(logical_id,native_key) REFERENCES native_sessions(logical_id,native_key))`,
-	`CREATE TABLE member_instances(native_key TEXT NOT NULL REFERENCES native_sessions, instance TEXT NOT NULL, PRIMARY KEY(native_key,instance))`,
-	`CREATE UNIQUE INDEX one_open ON segments(logical_id) WHERE state='open'`,
-	`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', expected_version INTEGER NOT NULL DEFAULT 0, source_native TEXT, target_native TEXT, stage TEXT NOT NULL, native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(logical_id,operation_id))`,
-	`CREATE TABLE transfers(transfer_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL, operation_id TEXT NOT NULL, target_native TEXT NOT NULL, seq_start INTEGER NOT NULL, seq_end INTEGER NOT NULL CHECK(seq_end>=seq_start), source_version TEXT NOT NULL, included_ranges TEXT NOT NULL, omitted_ranges TEXT NOT NULL, method TEXT NOT NULL, budget INTEGER NOT NULL CHECK(budget>=0), digest BLOB NOT NULL, native_receipt TEXT NOT NULL, dedup_map TEXT NOT NULL, result TEXT NOT NULL, FOREIGN KEY(logical_id,operation_id) REFERENCES operations(logical_id,operation_id), FOREIGN KEY(logical_id,target_native) REFERENCES native_sessions(logical_id,native_key))`,
-	`CREATE TABLE discovery_state(instance TEXT NOT NULL, namespace TEXT NOT NULL, generation INTEGER NOT NULL, complete INTEGER NOT NULL CHECK(complete IN(0,1)), availability TEXT NOT NULL, incremental_position TEXT NOT NULL DEFAULT '', PRIMARY KEY(instance,namespace))`,
-	`CREATE TABLE create_intents(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, instance TEXT NOT NULL, driver TEXT NOT NULL, namespace TEXT NOT NULL, cwd TEXT NOT NULL, reserved_key TEXT NOT NULL)`,
-	`CREATE INDEX pending_namespace ON create_intents(driver,namespace,cwd)`,
-	`CREATE TABLE uncertain_candidates(operation_id TEXT NOT NULL REFERENCES create_intents ON DELETE CASCADE, native_key TEXT NOT NULL, PRIMARY KEY(operation_id,native_key))`,
-	`CREATE TABLE installation(singleton INTEGER PRIMARY KEY CHECK(singleton=1), digest_key BLOB NOT NULL CHECK(length(digest_key)=32))`,
+	3: {
+		`CREATE TABLE client_creates(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, client_digest BLOB NOT NULL CHECK(length(client_digest)=32), result TEXT NOT NULL DEFAULT 'pending' CHECK(result IN ('pending','opened','unconfirmed')))`,
+		`CREATE TABLE tail_fences(logical_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(logical_id,operation_id), FOREIGN KEY(logical_id,operation_id) REFERENCES operations(logical_id,operation_id))`,
+	},
+
+	4: {
+		`CREATE TABLE pi_applied(logical_id TEXT PRIMARY KEY NOT NULL, native_key TEXT NOT NULL, version INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', FOREIGN KEY(logical_id,native_key) REFERENCES native_sessions(logical_id,native_key))`,
+	},
+
+	5: {
+		`CREATE INDEX logical_transfers ON transfers(logical_id,result)`,
+	},
+
+	// Track only changes which can change page membership or ordering. Trigger
+	// updates are committed (or rolled back) together with the native observation.
+	6: {
+		`CREATE TABLE list_clock(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL)`,
+		`CREATE TRIGGER list_insert AFTER INSERT ON logical_sessions WHEN NEW.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
+		`CREATE TRIGGER list_delete AFTER DELETE ON logical_sessions WHEN OLD.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
+		`CREATE TRIGGER list_move AFTER UPDATE OF state,hidden,cwd,activity ON logical_sessions WHEN (OLD.state='visible' OR NEW.state='visible') AND (OLD.state<>NEW.state OR OLD.hidden<>NEW.hidden OR OLD.cwd<>NEW.cwd OR OLD.activity<>NEW.activity) BEGIN UPDATE list_clock SET generation=generation+1; END`,
+	},
+	// A later return to the same native key must not consume an old operation.
+	7: {`CREATE TABLE turn_targets(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, segment_id TEXT NOT NULL REFERENCES segments, dispatched INTEGER NOT NULL)`},
+	// Only receipt metadata. The target need not retain the source session.
+	8: {`CREATE TABLE native_dispatch(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, origin_id TEXT NOT NULL DEFAULT '', dispatched INTEGER)`},
 }
-var schema2 = []string{
-	`CREATE INDEX logical_page ON logical_sessions(hidden,state,activity DESC,logical_id)`,
-	`CREATE INDEX cwd_page ON logical_sessions(cwd,hidden,state,activity DESC,logical_id)`,
-}
-
-var schema3 = []string{
-	`CREATE TABLE client_creates(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, client_digest BLOB NOT NULL CHECK(length(client_digest)=32), result TEXT NOT NULL DEFAULT 'pending' CHECK(result IN ('pending','opened','unconfirmed')))`,
-	`CREATE TABLE tail_fences(logical_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(logical_id,operation_id), FOREIGN KEY(logical_id,operation_id) REFERENCES operations(logical_id,operation_id))`,
-}
-
-var schema4 = []string{
-	`CREATE TABLE pi_applied(logical_id TEXT PRIMARY KEY NOT NULL, native_key TEXT NOT NULL, version INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', FOREIGN KEY(logical_id,native_key) REFERENCES native_sessions(logical_id,native_key))`,
-}
-
-var schema5 = []string{
-	`CREATE INDEX logical_transfers ON transfers(logical_id,result)`,
-}
-
-// Track only changes which can change page membership or ordering. Trigger
-// updates are committed (or rolled back) together with the native observation.
-var schema6 = []string{
-	`CREATE TABLE list_clock(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL)`,
-	`CREATE TRIGGER list_insert AFTER INSERT ON logical_sessions WHEN NEW.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
-	`CREATE TRIGGER list_delete AFTER DELETE ON logical_sessions WHEN OLD.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
-	`CREATE TRIGGER list_move AFTER UPDATE OF state,hidden,cwd,activity ON logical_sessions WHEN (OLD.state='visible' OR NEW.state='visible') AND (OLD.state<>NEW.state OR OLD.hidden<>NEW.hidden OR OLD.cwd<>NEW.cwd OR OLD.activity<>NEW.activity) BEGIN UPDATE list_clock SET generation=generation+1; END`,
-}
-
-// Same-member dispatch after a handoff needs an immutable target segment:
-// a later return to the same native key must not consume an old operation.
-const turnTargets = `CREATE TABLE turn_targets(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, segment_id TEXT NOT NULL REFERENCES segments, dispatched INTEGER NOT NULL)`
 
 func checkSchema(ctx context.Context, q querier, version int) error {
 	expected := make(map[string]bool)
-	for _, s := range schema1 {
-		expected[s] = true
-	}
-	if version >= 2 {
-		for _, s := range schema2 {
-			expected[s] = true
-		}
-	}
-	if version >= 3 {
-		for _, s := range schema3 {
-			expected[s] = true
-		}
-	}
-	if version >= 4 {
-		for _, s := range schema4 {
-			expected[s] = true
-		}
-	}
-	if version >= 5 {
-		for _, stmt := range schema5 {
+	for _, changes := range schema[1 : version+1] {
+		for _, stmt := range changes {
 			expected[stmt] = true
 		}
-	}
-	if version >= 6 {
-		for _, stmt := range schema6 {
-			expected[stmt] = true
-		}
-	}
-	if version >= 7 {
-		expected[turnTargets] = true
-	}
-	if version >= 8 {
-		expected[nativeDispatch] = true
 	}
 	rows, err := q.QueryContext(ctx, `SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'`)
 	if err != nil {
@@ -194,69 +163,43 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 		}
 	}
 	if version != schemaVersion {
-		err := s.write(ctx, func(tx *sql.Tx) error {
+		err := s.write(ctx, func(tx *writeTx) error {
 			// Another opener may have completed this upgrade while we waited.
 			var now int
-			if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&now); err != nil {
+			if err := tx.raw.QueryRowContext(ctx, "PRAGMA user_version").Scan(&now); err != nil {
 				return err
 			}
 			if now == schemaVersion {
-				return checkSchema(ctx, tx, now)
+				return checkSchema(ctx, tx.raw, now)
 			}
 			if now != version {
 				return errors.New("index version changed during open")
 			}
 			if fresh {
-				for _, stmt := range schema1 {
-					if _, err := tx.ExecContext(ctx, stmt); err != nil {
-						return err
-					}
+				for _, stmt := range schema[1] {
+					tx.exec(stmt)
 				}
 				key := make([]byte, 32)
 				if _, err := rand.Read(key); err != nil {
 					return err
 				}
-				if _, err := tx.ExecContext(ctx, "INSERT INTO installation VALUES(1,?)", key); err != nil {
-					return err
+				tx.exec("INSERT INTO installation VALUES(1,?)", key)
+				tx.exec(fmt.Sprintf("PRAGMA application_id=%d", appID))
+			}
+			for n := max(2, version+1); n <= schemaVersion; n++ {
+				for _, stmt := range schema[n] {
+					tx.exec(stmt)
 				}
-				if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id=%d", appID)); err != nil {
-					return err
-				}
-			}
-			var upgrade []string
-			if version < 2 {
-				upgrade = append(upgrade, schema2...)
-			}
-			if version < 3 {
-				upgrade = append(upgrade, schema3...)
-			}
-			if version < 4 {
-				upgrade = append(upgrade, schema4...)
-			}
-			if version < 5 {
-				upgrade = append(upgrade, schema5...)
-			}
-			if version < 6 {
-				upgrade = append(upgrade, schema6...)
-				upgrade = append(upgrade, `INSERT INTO list_clock VALUES(1,1)`)
-			}
-			if version < 7 {
-				upgrade = append(upgrade, turnTargets)
-			}
-			upgrade = append(upgrade, nativeDispatch)
-			for _, stmt := range upgrade {
-				if _, err := tx.ExecContext(ctx, stmt); err != nil {
-					return err
+				if n == 6 {
+					tx.exec(`INSERT INTO list_clock VALUES(1,1)`)
 				}
 			}
 			// Old acknowledgement ended business waiting, not native uncertainty.
 			if version < 3 {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO tail_fences SELECT logical_id,operation_id FROM operations WHERE stage='acknowledged'`); err != nil {
-					return err
-				}
+				tx.exec(`INSERT INTO tail_fences SELECT logical_id,operation_id FROM operations WHERE stage='acknowledged'`)
 			}
-			_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", schemaVersion))
-			return err
+			tx.exec(fmt.Sprintf("PRAGMA user_version=%d", schemaVersion))
+			return tx.err
 		})
 		if err != nil {
 			return err

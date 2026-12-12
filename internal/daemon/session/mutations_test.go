@@ -21,15 +21,11 @@ func TestMutationRenameAppendsNativeSessionInfoWithoutRewriting(t *testing.T) {
 	path, before := mutationFixture(t)
 	file, err := InspectMutationFile(path, "test-id")
 	require.NoError(t, err)
-	if err = file.Rename("  新名称\nnext  "); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, file.Rename("  新名称\nnext  "))
 	after, _ := os.ReadFile(path)
 	require.That(t, strings.HasPrefix(string(after), string(before)), "history bytes rewritten")
 	var entry map[string]any
-	if err = json.Unmarshal(after[len(before):], &entry); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(after[len(before):], &entry))
 	if entry["type"] != "session_info" || entry["parentId"] != "root" || entry["name"] != "新名称 next" || len(entry["id"].(string)) != 8 {
 		t.Fatalf("invalid native entry: %v", entry)
 	}
@@ -42,9 +38,7 @@ func TestMutationRenameAppendsNativeSessionInfoWithoutRewriting(t *testing.T) {
 	require.That(t, decoded.LeafID == entry["id"], "new metadata is not native leaf")
 	file, err = InspectMutationFile(path, "test-id")
 	require.NoError(t, err)
-	if err = file.Rename(""); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, file.Rename(""))
 }
 func TestMutationRejectsInvalidReplacedAndSymlinkFiles(t *testing.T) {
 	for _, content := range []string{"", `{"type":"session","version":3,"id":"test-id"}`, "{}\n", `{"type":"session","version":2,"id":"test-id"}` + "\n", `{"type":"session","version":3,"id":"test-id"}` + "\n" + `{"type":"message","id":"one","parentId":"missing"}` + "\n"} {

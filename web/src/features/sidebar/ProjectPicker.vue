@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Methods } from '@/protocol/types'
-import type { Project, ProjectRef } from '@/protocol/types'
+import { computed, nextTick, ref, watch } from 'vue'
+import { Methods, type Project, type ProjectRef } from '@/protocol/types'
 import { call } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { setCwd, workspace } from '@/stores/workspace'
-import { ui } from '@/stores/ui'
-import { narrow } from '@/lib/media'
+import { projectRef, setCwd, workspace } from '@/stores/workspace'
+import { closeDrawer } from '@/stores/ui'
 import { baseName, displayPath } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { ActionMenu, type MenuEntry, Icon } from '@/ui'
@@ -34,7 +32,7 @@ const cursorRef = ref<ProjectRef | null>(null)
 function setCursor(i: number) {
   cursor.value = i
   const p = projects.value[i]
-  cursorRef.value = p ? { name: p.name, cwd: p.cwd } : null
+  cursorRef.value = p ? projectRef(p) : null
 }
 watch(projects, (list) => {
   if (!sidebar.pickerOpen) return
@@ -44,8 +42,10 @@ watch(projects, (list) => {
 
 watch(
   () => sidebar.pickerOpen,
-  async (open) => {
+  async (open, _, cleanup) => {
     if (!open) return
+    document.addEventListener('mousedown', onDown, true)
+    cleanup(() => document.removeEventListener('mousedown', onDown, true))
     if (!supported.value) void loadDirs()
     const i = projectIndex(projects.value, workspace.project)
     setCursor(i >= 0 ? i : 0)
@@ -98,14 +98,6 @@ function onDown(e: Event) {
   if (root.value?.contains(n) || n.closest?.('[role="menu"],[role="dialog"]')) return
   sidebar.pickerOpen = false
 }
-watch(
-  () => sidebar.pickerOpen,
-  (open) => {
-    if (open) document.addEventListener('mousedown', onDown, true)
-    else document.removeEventListener('mousedown', onDown, true)
-  },
-)
-onBeforeUnmount(() => document.removeEventListener('mousedown', onDown, true))
 
 // ---- older daemons: recent directories instead of projects ----
 const dirs = ref<string[]>([])
@@ -121,7 +113,7 @@ async function loadDirs() {
 function pickDir(d: string) {
   setCwd(d)
   sidebar.pickerOpen = false
-  if (narrow.value) ui.drawerOpen = false
+  closeDrawer()
 }
 </script>
 

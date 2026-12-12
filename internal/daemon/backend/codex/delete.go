@@ -45,7 +45,7 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 	if err != nil {
 		return fmt.Errorf("Codex thread/read before deletion: %w", err)
 	}
-	if h.Status.Type != "notLoaded" && h.Status.Type != "idle" {
+	if !h.available() {
 		return driver.ErrBusy
 	}
 	return run(func() error {
@@ -58,7 +58,7 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 		if current.SessionID != h.SessionID || current.UpdatedAt != h.UpdatedAt {
 			return native.ErrOwnership
 		}
-		if current.Status.Type != "notLoaded" && current.Status.Type != "idle" {
+		if !current.available() {
 			return driver.ErrBusy
 		}
 		if err := lease.Check(); err != nil {

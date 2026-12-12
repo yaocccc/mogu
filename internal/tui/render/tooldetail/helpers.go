@@ -1,10 +1,12 @@
 package tooldetail
 
 import (
-	"encoding/json"
+	"cmp"
 	"fmt"
+	"strings"
+
 	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
-	"sort"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func (v *renderer) line(text, color string) {
@@ -26,48 +28,59 @@ func (v *renderer) output(text string) {
 }
 
 // Unknown fields stay visible, recursively, with no row/depth/array caps.
-// Keys keep their source spelling so plugin-specific metadata remains identifiable.
+// Generic parameters and output keep JSON primitive spellings and put
+// multiline strings on their own rows; extension views use localized scalars.
 func (v *renderer) value(value any, indent string) {
+	v.fields(value, indent, false, "")
+}
+
+func (v *renderer) fields(value any, indent string, raw bool, override string) {
 	// Synthetic indentation must not fill a narrow row by itself.
 	indent = indent[:min(len(indent), max(0, v.width-8))]
+	line := func(s, color string) { v.line(s, cmp.Or(override, color)) }
+	field := func(child any, label, prefix, color string) {
+		switch child.(type) {
+		case map[string]any, []any:
+			line(indent+label, color)
+			v.fields(child, indent+"  ", raw, override)
+		default:
+			if !raw {
+				line(indent+prefix+v.scalar(child), v.theme.Text)
+				return
+			}
+			text, c := v.genericScalar(child)
+			if strings.Contains(text, "\n") {
+				line(indent+label, v.theme.Muted)
+				line(text, c)
+			} else {
+				line(indent+prefix+text, c)
+			}
+		}
+	}
 	switch x := value.(type) {
 	case map[string]any:
 		if len(x) == 0 {
-			v.line(indent+"{}", v.theme.Muted)
-			return
+			line(indent+"{}", v.theme.Muted)
 		}
-		keys := make([]string, 0, len(x))
-		for key := range x {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			switch child := x[key].(type) {
-			case map[string]any, []any:
-				v.line(indent+key, v.theme.Accent)
-				v.value(child, indent+"  ")
-			default:
-				v.line(indent+key+": "+v.scalar(child), v.theme.Text)
-			}
+		for _, key := range tooldata.Keys(x) {
+			field(x[key], key, key+": ", v.theme.Accent)
 		}
 	case []any:
 		if len(x) == 0 {
-			v.line(indent+"[]", v.theme.Muted)
-			return
+			line(indent+"[]", v.theme.Muted)
 		}
 		for i, child := range x {
-			switch child.(type) {
-			case map[string]any, []any:
-				v.line(fmt.Sprintf("%s#%d", indent, i+1), v.theme.Muted)
-				v.value(child, indent+"  ")
-			default:
-				v.line(indent+"• "+v.scalar(child), v.theme.Text)
-			}
+			field(child, fmt.Sprintf("#%d", i+1), "• ", v.theme.Muted)
 		}
 	default:
-		v.line(indent+v.scalar(x), v.theme.Text)
+		if raw {
+			line(v.genericScalar(x))
+		} else {
+			line(indent+v.scalar(x), v.theme.Text)
+		}
 	}
 }
+
 func (v *renderer) field(m map[string]any, key, label string) {
 	if value, ok := m[key]; ok {
 		v.heading(label)
@@ -84,19 +97,31 @@ var intField = tooldata.IntField
 var toolName = tooldata.ToolName
 
 func (v *renderer) scalar(value any) string {
-	switch x := value.(type) {
-	case nil:
-		return "—"
-	case string:
-		return v.hooks.Clean(x)
-	case bool:
-		if x {
-			return v.tr("yes", "是")
+	return tooldata.Scalar(value, v.hooks.Clean, v.tr("yes", "是"), v.tr("no", "否"))
+}
+
+// Invocation parameters already shown as source are omitted exactly once.
+func (v *renderer) parameters(args map[string]any, source string, keys ...string) {
+	params := copyMap(args)
+	for _, key := range keys {
+		if value, ok := params[key].(string); ok && value == source {
+			delete(params, key)
+			break
 		}
-		return v.tr("no", "否")
-	case json.Number:
-		return string(x)
+	}
+	if len(params) > 0 {
+		v.line(v.tr("Parameters", "参数"), v.theme.Muted)
+		v.value(params, "")
+	}
+}
+
+func (v *renderer) commandOutput(item view.Item, output string) {
+	switch {
+	case output != "":
+		v.output(output)
+	case item.Running || !item.HasResult:
+		v.line(v.tr("(waiting for output)", "（等待输出）"), v.theme.Muted)
 	default:
-		return fmt.Sprint(x)
+		v.line(v.tr("(no output)", "（无输出）"), v.theme.Muted)
 	}
 }

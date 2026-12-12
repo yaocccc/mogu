@@ -169,9 +169,7 @@ func TestNativeResponderWithdrawalAndEpoch(t *testing.T) {
 	require.That(t, old.ID != ev2.Dialog.ID && errors.Is(b2.Answer(t.Context(), old), driver.ErrNotFound), "old native id reused across binding")
 	a := keyFor(ev2)
 	a.Cancelled = true
-	if err = b2.Answer(t.Context(), a); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, b2.Answer(t.Context(), a))
 	checkEnded(t, b2, ev2)
 	if r.count(t, "command-denied") != 1 || r.count(t, "command-accepted") != 0 || r.count(t, "unexpected-answer") != 0 {
 		t.Fatal("stale answer crossed binding")

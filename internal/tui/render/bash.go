@@ -1,11 +1,11 @@
 package render
 
 import (
-	"sort"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -20,16 +20,11 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 			v.rows = append(v.rows, "")
 		}
 	}
-	var keys []string
-	for key := range args {
-		if key != "command" && key != "cmd" && key != "script" {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
 	var parameters []string
-	for _, key := range keys {
-		parameters = append(parameters, visualLabel(key)+": "+oneLine(visualScalar(args[key])))
+	for _, key := range tooldata.Keys(args) {
+		if key != "command" && key != "cmd" && key != "script" {
+			parameters = append(parameters, visualLabel(key)+": "+oneLine(visualScalar(args[key])))
+		}
 	}
 	var commandRows []string
 	if command := visualString(args, "command", "cmd", "script"); command != "" {
@@ -40,10 +35,7 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 			commandRows = []string{""}
 		}
 		last := len(commandRows) - 1
-		separator := ""
-		if commandRows[last] != "" {
-			separator = " "
-		}
+		separator := Variant(commandRows[last] != "", " ", "")
 		commandRows[last] += separator + paint("("+strings.Join(parameters, ", ")+")", visualDim(theme))
 	}
 	for _, line := range commandRows {
@@ -60,10 +52,7 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 	if strings.TrimSpace(output) == "" {
 		v.line(tr(theme, "(no output)", "（无输出）"), visualDim(theme))
 	} else {
-		color := theme.Text
-		if item.Error {
-			color = theme.Error
-		}
+		color := Variant(item.Error, theme.Error, theme.Text)
 		lines := strings.SplitN(strings.TrimSuffix(output, "\n"), "\n", bashOutputRows+1)
 		used, truncated := 0, false
 		for i, line := range lines {
@@ -87,14 +76,9 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 	}
 	// Preserve useful saved exit/truncation metadata without a section heading.
 	details := visualMap(item.Details)
-	keys = keys[:0]
-	for key := range details {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	if len(keys) > 0 {
+	if len(details) > 0 {
 		gap()
-		for _, key := range keys {
+		for _, key := range tooldata.Keys(details) {
 			v.structured(details[key], 0, key)
 		}
 	}

@@ -53,12 +53,8 @@ func (f fixture) codex(t *testing.T, cfg map[string]any) {
 	b, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	tmp := filepath.Join(f.root, "codex.tmp")
-	if err = os.WriteFile(tmp, b, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(tmp, filepath.Join(f.root, "codex.json")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(tmp, b, 0600))
+	require.NoError(t, os.Rename(tmp, filepath.Join(f.root, "codex.json")))
 }
 
 type codexCall struct {

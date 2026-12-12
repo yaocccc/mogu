@@ -105,6 +105,22 @@ type ProjectedSpan struct {
 	MessageCount int
 }
 
+// Histories extracts plaintext only when every requested interval was
+// verified. Rich projections may carry gaps for display-only callers.
+func Histories(rows []ProjectedSpan, err error) ([]driver.History, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := make([]driver.History, len(rows))
+	for i := range rows {
+		if rows[i].Err != nil {
+			return nil, rows[i].Err
+		}
+		out[i] = rows[i].History
+	}
+	return out, nil
+}
+
 // SpanOptions separates cheap handoff reads from rich display preparation.
 // NewProjection must return a fresh projector per span, never the live one.
 type SpanOptions struct {
@@ -256,12 +272,11 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		// A live, supposedly fresh target must not hide a second branch.
 		// Bounded cold reads may legitimately have later entries on disk.
 		leading := span.After != "" || opt.Verify == nil || len(tree.path) == len(entries)
-		var suffix []entry
-		for i := len(tree.path) - 1; i >= 0; i-- {
+		suffixEnd := len(tree.path)
+		for i, e := range slices.Backward(tree.path) {
 			if err := ctx.Err(); err != nil {
 				return ProjectedSpan{}, err
 			}
-			e := tree.path[i]
 			if include && leading {
 				leading = setupEntry(entries[idx[e.ID]], tree.messages[e.ID].message.Role)
 				if leading {
@@ -277,9 +292,6 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			}
 			hash.Write(sums[idx[e.ID]][:])
 			if include {
-				if opt.Rich {
-					suffix = append(suffix, e)
-				}
 				m := tree.messages[e.ID].message
 				if e.Type == "message" && (m.Role == "user" || m.Role == "assistant") {
 					var text strings.Builder
@@ -297,6 +309,7 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			}
 			if e.ID == span.After {
 				include = true
+				suffixEnd = i
 			}
 		}
 		result.History.Fingerprint = hex.EncodeToString(hash.Sum(nil))
@@ -316,10 +329,9 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 				meta := preparePreviewMetadata(tree.path, tree)
 				result.Model, result.Thinking = meta.model, meta.thinking
 			}
-			tree.path = suffix
-			slices.Reverse(tree.path)
-			var path []entry
-			next.loadParsedEntries(tree, &path)
+			// The authenticated path is already leaf-first.
+			tree.path = tree.path[:suffixEnd]
+			next.loadParsedEntries(tree)
 			if span.Through == "" {
 				result.Name = driver.DisplayTitle(next.Name, "").Name
 			}

@@ -1,6 +1,7 @@
 package native
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -12,6 +13,7 @@ import (
 // Decode only display fields. Do not reflect raw native envelopes, hidden
 // reasoning, hook prompts, opaque MCP metadata or unknown future variants.
 type wireItem struct {
+	singleText                                  bool // exact user input shape, independent of the display projection
 	ID, Type, Name, Status, Tool, Server, Query string
 	Text, Command, AggregatedOutput             *string
 	Content, Arguments, Changes, Output         json.RawMessage
@@ -50,7 +52,8 @@ func LiveUser(content json.RawMessage) (session.Item, error) {
 	return v, err
 }
 
-func project(i wireItem, id string) (v session.Item, role, text string, err error) {
+func project(i wireItem, id string) (session.Item, string, string, error) { return i.project(id) }
+func (i *wireItem) project(id string) (v session.Item, role, text string, err error) {
 	v = session.Item{ID: id, Role: "custom"}
 	role = "other"
 	bad := func() (session.Item, string, string, error) { return session.Item{}, "", "", driver.ErrHistory }
@@ -96,6 +99,7 @@ func project(i wireItem, id string) (v session.Item, role, text string, err erro
 				display = append(display, "[unsupported input]")
 			}
 		}
+		i.singleText = len(blocks) == 1 && blocks[0].Type == "text"
 		v.Role = "user"
 		v.Text = strings.Join(display, "\n")
 		role = "user"
@@ -119,10 +123,7 @@ func project(i wireItem, id string) (v session.Item, role, text string, err erro
 		}
 	case "reasoning":
 		v.Role = "thinking"
-		v.Thinking = strings.Join(i.Summary, "\n")
-		if v.Thinking == "" {
-			v.Thinking = "[reasoning]"
-		}
+		v.Thinking = cmp.Or(strings.Join(i.Summary, "\n"), "[reasoning]")
 		role = "thinking"
 	case "commandExecution":
 		if i.Command == nil || i.Status == "" {

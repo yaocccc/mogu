@@ -19,7 +19,7 @@
 // empty-session dashboard and Dashboard settings) · fast.go (Codex
 // Fastmode) · pickers.go (model/thinking cycling, resume, theme, help) ·
 // settings.go (/setting) · language.go (per-Model UI language) ·
-// sidebar.go, sidebar_tooltip.go, threads.go (sidebar glue) · git.go (branch
+// sidebar.go, sidebar_tooltip.go, sidebar_footer.go (sidebar glue) · git.go (branch
 // via fs.git) ·
 // view.go (layout, status row, editor footer) · inspector.go (tool details
 // pane) · mouse.go · toast.go · format.go.
@@ -138,7 +138,7 @@ type Model struct {
 	projectsKnown bool             // the daemon answered projects.list
 	launchCwd     string           // --cwd, the local working directory or the daemon's default
 	localCwd      string           // Options.LocalCwd: only a hint to find a project
-	picker        *projectPicker
+	picker        *cardSelection
 	form          *projectForm
 	askedSetup    bool
 	// previews caches models.preview{cwd} for drafts, by directory.
@@ -217,10 +217,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 		startup: true, retry: 250 * time.Millisecond, tools: toolviews.New(),
 	}
 	m.opts.Dashboard = m.opts.Dashboard.Normalized()
-	m.language = i18n.English
-	if opts.Theme.Language.Valid() {
-		m.language = opts.Theme.Language
-	}
+	m.language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
 	m.opts.Theme.Language = m.language
 	m.setInfo(info)
 	m.rememberDaemon(c)
@@ -239,7 +236,7 @@ func (m *Model) setInfo(info proto.DaemonInfo) {
 	m.info = info
 	m.skew = 0
 	if info.Now > 0 {
-		m.skew = time.UnixMilli(info.Now).Sub(time.Now())
+		m.skew = time.Until(time.UnixMilli(info.Now))
 	}
 }
 
@@ -268,14 +265,12 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 			return true, frameEvery
 		}
 	}
-	if t := m.cur; t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting {
-		return true, frameEvery
-	}
 	// A frame after the transcript scrollbar expires hides it.
-	if t := m.cur; t.scrollbarVisible(now) {
+	t := m.cur
+	if t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting || t.scrollbarVisible(now) {
 		return true, frameEvery
 	}
-	if t := m.cur; m.lay.sideW > 0 {
+	if m.lay.sideW > 0 {
 		for _, s := range m.visiblePlan(t) {
 			if s.Status == "in_progress" {
 				return true, frameEvery
@@ -301,10 +296,10 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 			return true, 500 * time.Millisecond
 		}
 	}
-	if t := m.cur; t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
+	if t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
 		return true, frameEvery
 	}
-	if t := m.cur; t.historyRead == nil && t.deferred != nil && !t.deferred.due.IsZero() {
+	if t.historyRead == nil && t.deferred != nil && !t.deferred.due.IsZero() {
 		return true, max(time.Millisecond, t.deferred.due.Sub(now))
 	}
 	return false, 0
@@ -348,9 +343,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case tea.WindowSizeMsg:
 		m.finishResize() // the widths are clamped afresh; a held divider is let go
 		m.width, m.height = v.Width, v.Height
-		for _, t := range m.tabs {
-			t.dirty = true
-		}
+		m.invalidateViews()
 	case workerPollMsg:
 		return m.workerPoll(v)
 	case tickMsg:

@@ -68,9 +68,8 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 		s.source, in = b.Source(), b.Events()
 		key := s.source.Key
 		switch {
-		case s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace == "" || key.ID == "":
-			err = ErrIdentity
-		case req.Resume != nil && key != *req.Resume:
+		case s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace == "" || key.ID == "",
+			req.Resume != nil && key != *req.Resume:
 			err = ErrIdentity
 		case in == nil:
 			err = errors.New("driver binding has no event stream")
@@ -122,73 +121,65 @@ type idleEvidence interface {
 	ConfirmIdle(context.Context) (bool, error)
 }
 
-func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(idleEvidence); return ok }
-func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
+// Reserve an optional operation in the same critical section as the closing
+// check. The caller pairs a successful reservation with ops.Done.
+func capability[T any](s *Session) (T, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	var zero T
 	if s.closing || s.ended {
-		s.mu.Unlock()
-		return false, driver.ErrClosed
+		return zero, driver.ErrClosed
+	}
+	binding, ok := s.binding.(T)
+	if !ok {
+		return zero, driver.ErrUnavailable
 	}
 	s.ops.Add(1)
-	s.mu.Unlock()
-	defer s.ops.Done()
-	p, ok := s.binding.(idleEvidence)
-	if !ok {
-		return false, driver.ErrUnavailable
+	return binding, nil
+}
+
+func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(idleEvidence); return ok }
+func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
+	p, err := capability[idleEvidence](s)
+	if err != nil {
+		return false, err
 	}
+	defer s.ops.Done()
 	return p.ConfirmIdle(ctx)
 }
 
 // ReadLiveHistory authenticates the selected leaf while this generation owns
 // its writer. Do not substitute a cold "latest" read if unsupported.
 func (s *Session) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
-	s.mu.Lock()
-	if s.closing || s.ended {
-		s.mu.Unlock()
-		return driver.History{}, driver.ErrClosed
+	r, err := capability[driver.LiveHistoryReader](s)
+	if err != nil {
+		return driver.History{}, err
 	}
-	s.ops.Add(1)
-	s.mu.Unlock()
 	defer s.ops.Done()
-	r, ok := s.binding.(driver.LiveHistoryReader)
-	if !ok {
-		return driver.History{}, driver.ErrUnavailable
-	}
 	return r.ReadLiveHistory(ctx, after)
 }
 
 // LiveModels consults only the currently owned binding. It is not a reason to acquire a writer.
 func (s *Session) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
-	s.mu.Lock()
-	if s.ended || s.closing {
-		s.mu.Unlock()
-		return nil, driver.ErrClosed
+	c, err := capability[driver.LiveCatalog](s)
+	if err != nil {
+		return nil, err
 	}
-	s.ops.Add(1)
-	s.mu.Unlock()
 	defer s.ops.Done()
-	c, ok := s.binding.(driver.LiveCatalog)
-	if !ok {
-		return nil, driver.ErrUnavailable
-	}
 	return c.LiveModels(ctx)
 }
 
 // Answer is generation-scoped but deliberately independent of Send's ACK
 // and write barrier: a native server may ask for a decision before its ACK.
 func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
-	s.mu.Lock()
-	if s.ended || s.closing || a.Source != s.source {
-		s.mu.Unlock()
+	if a.Source != s.source {
 		return driver.ErrClosed
 	}
-	s.ops.Add(1)
-	s.mu.Unlock()
-	defer s.ops.Done()
-	r, ok := s.binding.(driver.Responder)
-	if !ok {
-		return driver.ErrUnavailable
+	r, err := capability[driver.Responder](s)
+	if err != nil {
+		return err
 	}
+	defer s.ops.Done()
 	return r.Answer(ctx, a)
 }
 func (s *Session) Source() driver.Source       { return s.source }

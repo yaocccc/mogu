@@ -24,9 +24,7 @@ func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
 			require.NoError(t, e)
 			row, _, e := idx.Observe(t.Context(), "source", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "source", ID: "stable"}, CWD: root})
 			require.NoError(t, e)
-			if e = idx.Close(); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, idx.Close())
 			p, w := startCrashProcess(t, root, point)
 			route := crashPiRoute(t, w, root)
 			open := func(w *wire) proto.SessionInfo {

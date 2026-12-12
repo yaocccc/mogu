@@ -26,7 +26,7 @@ type idleProof struct {
 }
 
 func (d *Driver) AcquireIdle(ctx context.Context, k driver.NativeKey) (driver.IdleProof, error) {
-	rel, err := d.relative(k)
+	_, rel, err := d.locator(k)
 	if err != nil || ctx.Err() != nil {
 		return nil, driver.ErrHistory
 	}
@@ -41,7 +41,7 @@ func (d *Driver) AcquireIdle(ctx context.Context, k driver.NativeKey) (driver.Id
 		return nil, driver.ErrHistory
 	}
 	h, err := header(bufio.NewReader(f))
-	if err != nil || !singleLink(st) || !d.matches(k, rel, h.ID, st) || lease.CheckIdentity() != nil {
+	if err != nil || !SingleLink(st) || !d.matches(k, rel, h.ID, st) || lease.CheckIdentity() != nil {
 		f.Close()
 		lease.CloseObservation()
 		return nil, driver.ErrHistory
@@ -57,7 +57,7 @@ func (p *idleProof) Close() error {
 }
 func (p *idleProof) Check() error {
 	st, err := os.Lstat(p.path)
-	if err != nil || !singleLink(st) || !os.SameFile(p.selected, st) || p.selected.Size() != st.Size() || !p.selected.ModTime().Equal(st.ModTime()) {
+	if err != nil || !SingleLink(st) || !session.SameFileVersion(p.selected, st) {
 		return driver.ErrHistory
 	}
 	return p.lease.CheckIdentity()

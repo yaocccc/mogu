@@ -38,7 +38,5 @@ func TestStartRetainsClientAfterLeasePublicationFailure(t *testing.T) {
 	}
 	next, e := AcquireSession(agent, path)
 	require.NoError(t, e)
-	if e = next.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, next.Close())
 }

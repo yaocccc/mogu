@@ -71,6 +71,5 @@ func (m *Model) recoverInput(id string) tea.Cmd {
 	delete(t.uncertain, id)
 	t.clearImages()
 	t.restoreDraft(body.draft, body.images)
-	m.warn(m.tr("Input retrieved, not sent · check delivery before sending", "输入已取回，未发送 · 再次发送前请核对是否已送达"))
-	return nil
+	return m.warn(m.tr("Input retrieved, not sent · check delivery before sending", "输入已取回，未发送 · 再次发送前请核对是否已送达"))
 }

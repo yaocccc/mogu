@@ -1,6 +1,7 @@
 package input
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -48,11 +49,19 @@ func (m *Editor) snapshot() piEditorSnapshot {
 	return piEditorSnapshot{m.Area.Value(), row, col}
 }
 
-func (m *Editor) piRestoreEditor(s piEditorSnapshot) {
-	m.Area.SetValue(s.text)
+// Only explicitly mapped keys may use Bubbles' default bindings.
+func (m *Editor) defaultKey(key tea.KeyPressMsg) tea.Cmd {
 	keys := m.Area.KeyMap
 	m.Area.KeyMap = textarea.DefaultKeyMap()
-	m.Area, _ = m.Area.Update(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
+	var cmd tea.Cmd
+	m.Area, cmd = m.Area.Update(key)
+	m.Area.KeyMap = keys
+	return cmd
+}
+
+func (m *Editor) piRestoreEditor(s piEditorSnapshot) {
+	m.Area.SetValue(s.text)
+	m.defaultKey(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
 	// CursorDown operates on visual rows. Starting at each logical line's
 	// end skips its soft wraps, so this loop advances exactly one logical row.
 	for m.Area.Line() < s.row && m.Area.Line() < m.Area.LineCount()-1 {
@@ -60,7 +69,6 @@ func (m *Editor) piRestoreEditor(s piEditorSnapshot) {
 		m.Area.CursorDown()
 	}
 	m.Area.SetCursorColumn(s.col)
-	m.Area.KeyMap = keys
 }
 
 func (s *piEditorState) pushUndo(snapshot piEditorSnapshot) {
@@ -70,17 +78,13 @@ func (s *piEditorState) pushUndo(snapshot piEditorSnapshot) {
 		return
 	}
 	s.undo = append(s.undo, snapshot)
-	total := 0
-	start := len(s.undo)
-	for start > 0 && len(s.undo)-start < piUndoLimit {
-		if total+len(s.undo[start-1].text) > piUndoBytes {
+	left := piUndoBytes
+	for i, entry := range slices.Backward(s.undo) {
+		left -= len(entry.text)
+		if left < 0 || len(s.undo)-i > piUndoLimit {
+			s.undo = slices.Clone(s.undo[i+1:])
 			break
 		}
-		start--
-		total += len(s.undo[start].text)
-	}
-	if start > 0 {
-		s.undo = append([]piEditorSnapshot(nil), s.undo[start:]...)
 	}
 }
 
@@ -144,17 +148,11 @@ func piSnapshotAt(text string, offset int) piEditorSnapshot {
 
 // piLineAt returns one logical line without splitting the whole draft.
 func piLineAt(line string, row int) string {
-	for ; row > 0; row-- {
-		i := strings.IndexByte(line, '\n')
-		if i < 0 {
-			return ""
-		}
-		line = line[i+1:]
+	for range row {
+		_, line, _ = strings.Cut(line, "\n")
 	}
-	if i := strings.IndexByte(line, '\n'); i >= 0 {
-		line = line[:i]
-	}
-	return line
+	head, _, _ := strings.Cut(line, "\n")
+	return head
 }
 
 // piSnapCursor moves a caret inside a grapheme cluster to the cluster end.
@@ -212,11 +210,7 @@ func (m *Editor) piVerticalMove(down bool, before piEditorSnapshot) tea.Cmd {
 	if down {
 		key.Code = tea.KeyDown
 	}
-	keys := m.Area.KeyMap
-	m.Area.KeyMap = textarea.DefaultKeyMap()
-	var cmd tea.Cmd
-	m.Area, cmd = m.Area.Update(key)
-	m.Area.KeyMap = keys
+	cmd := m.defaultKey(key)
 	reset := false
 	// ColumnOffset 0 means Bubbles' walk did not start or already hit the row
 	// limit (LineInfo then reports the following row), so there is nothing to
@@ -245,46 +239,40 @@ func (m *Editor) piVerticalMove(down bool, before piEditorSnapshot) tea.Cmd {
 	return cmd
 }
 
-// piCharEdit handles grapheme clusters, including combining accents and emoji,
-// so editing does not split a combining sequence or joined emoji.
-func (m *Editor) piCharEdit(action string, before piEditorSnapshot) {
-	r := []rune(before.text)
-	pos := piEditorOffset(before)
-	left, right := 0, len(r)
-	g := uniseg.NewGraphemes(before.text)
+// The keyboard and mouse both select whole clusters, including combining
+// accents and joined emoji. A position past the last rune is an empty range.
+func graphemeAt(text string, i int) (int, int) {
+	g := uniseg.NewGraphemes(text)
 	end := 0
 	for g.Next() {
 		start := end
 		end += utf8.RuneCountInString(g.Str())
-		if start < pos {
-			left = start
-		}
-		if end > pos {
-			right = end
-			break
+		if i < end {
+			return start, end
 		}
 	}
-	if strings.HasSuffix(action, "Left") || strings.HasSuffix(action, "Backward") {
-		if pos == 0 {
-			return
-		}
-		if strings.Contains(action, "delete") {
-			r = append(r[:left], r[pos:]...)
-			m.piRestoreEditor(piSnapshotAt(string(r), left))
-		} else {
-			m.piRestoreEditor(piSnapshotAt(before.text, left))
-		}
-	} else {
-		if pos >= len(r) {
-			return
-		}
-		if strings.Contains(action, "delete") {
-			r = append(r[:pos], r[right:]...)
-			m.piRestoreEditor(piSnapshotAt(string(r), pos))
-		} else {
-			m.piRestoreEditor(piSnapshotAt(before.text, right))
-		}
+	return end, end
+}
+
+func piCharBoundary(text string, pos int, backward bool) int {
+	if backward {
+		start, _ := graphemeAt(text, pos-1)
+		return start
 	}
+	_, end := graphemeAt(text, pos)
+	return end
+}
+
+// Movement and deletion use the same destination. Deletion always leaves
+// the caret at the lower of the two offsets.
+func (m *Editor) moveOrDelete(text string, pos, target int, remove bool) {
+	if remove {
+		r := []rune(text)
+		lo, hi := min(pos, target), max(pos, target)
+		text = string(slices.Delete(r, lo, hi))
+		target = lo
+	}
+	m.piRestoreEditor(piSnapshotAt(text, target))
 }
 
 // piWordParts follows pi-tui's word-navigation punctuation policy using UAX #29
@@ -333,56 +321,39 @@ func piWordParts(text string) []piWordPart {
 func piWordBoundary(text string, pos int, backward bool) int {
 	r := []rune(text)
 	pos = max(0, min(pos, len(r)))
-	fragment := string(r[pos:])
+	fragment, step := r[pos:], 1
 	if backward {
-		fragment = string(r[:pos])
+		fragment, step = r[:pos], -1
 	}
-	parts := piWordParts(fragment)
+	parts := piWordParts(string(fragment))
 	if backward {
-		for len(parts) > 0 && parts[len(parts)-1].kind == 2 {
-			pos -= utf8.RuneCountInString(parts[len(parts)-1].text)
-			parts = parts[:len(parts)-1]
+		slices.Reverse(parts)
+	}
+	// Skip leading spaces, then consume one word or a run of punctuation.
+	punctuation := false
+	for _, part := range parts {
+		if punctuation && part.kind != 0 {
+			break
 		}
-		if len(parts) == 0 {
-			return pos
+		pos += step * utf8.RuneCountInString(part.text)
+		if part.kind == 1 {
+			break
 		}
-		if parts[len(parts)-1].kind == 1 {
-			return pos - utf8.RuneCountInString(parts[len(parts)-1].text)
-		}
-		for len(parts) > 0 && parts[len(parts)-1].kind == 0 {
-			pos -= utf8.RuneCountInString(parts[len(parts)-1].text)
-			parts = parts[:len(parts)-1]
-		}
-	} else {
-		for len(parts) > 0 && parts[0].kind == 2 {
-			pos += utf8.RuneCountInString(parts[0].text)
-			parts = parts[1:]
-		}
-		if len(parts) == 0 {
-			return pos
-		}
-		if parts[0].kind == 1 {
-			return pos + utf8.RuneCountInString(parts[0].text)
-		}
-		for len(parts) > 0 && parts[0].kind == 0 {
-			pos += utf8.RuneCountInString(parts[0].text)
-			parts = parts[1:]
-		}
+		punctuation = part.kind == 0
 	}
 	return pos
 }
 
-func (m *Editor) piWordEdit(action string, before piEditorSnapshot) {
-	pos := piEditorOffset(before)
-	backward := strings.HasSuffix(action, "Left") || strings.HasSuffix(action, "Backward")
-	target := piWordBoundary(before.text, pos, backward)
-	if strings.Contains(action, "delete") {
-		r := []rune(before.text)
-		lo, hi := min(pos, target), max(pos, target)
-		m.piRestoreEditor(piSnapshotAt(string(r[:lo])+string(r[hi:]), lo))
-	} else {
-		m.piRestoreEditor(piSnapshotAt(before.text, target))
-	}
+// A new editing group cannot continue a kill, yank or pending character seek.
+func (s *piEditorState) breakGroup() {
+	s.typing, s.lastKill, s.yankValid, s.jump = false, false, false, 0
+}
+
+func (m *Editor) snapped() piEditorSnapshot {
+	s := m.snapshot()
+	m.piSnapCursorIn(s.text)
+	s.col = m.Area.Column()
+	return s
 }
 
 // piEdit accepts semantic actions; the caller owns bindings and history-edge
@@ -390,7 +361,8 @@ func (m *Editor) piWordEdit(action string, before piEditorSnapshot) {
 func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	m.scrollBrowsing = false
 	key, isKey := msg.(tea.KeyPressMsg)
-	if isKey && key.Text == "" && key.Code >= 32 && key.Code <= utf8.MaxRune && key.Mod&(tea.ModCtrl|tea.ModAlt|tea.ModSuper|tea.ModMeta|tea.ModHyper) == 0 {
+	unmodified := key.Mod&(tea.ModCtrl|tea.ModAlt|tea.ModSuper|tea.ModMeta|tea.ModHyper) == 0
+	if isKey && unmodified && key.Text == "" && key.Code >= 32 && key.Code <= utf8.MaxRune {
 		key.Text = string(key.Code)
 	}
 	paste, isPaste := msg.(tea.PasteMsg)
@@ -401,76 +373,54 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	}
 	if isPaste {
 		key = tea.KeyPressMsg{Text: paste.Content}
-	}
-
-	if isPaste {
 		action = "" // pasted content is text, never a keybinding
 	}
 	// A caret placed outside Update (Scroll, direct textarea calls) must not
 	// let this edit split a cluster.
-	before := m.snapshot()
-	if m.piSnapCursorIn(before.text); m.Area.Column() != before.col {
-		before.col = m.Area.Column()
-	}
+	before := m.snapped()
 	s := &m.state
 	if s.seen && before.text != s.last.text {
 		s.undo = nil
-		s.typing = false
-		s.yankValid = false
-		s.lastKill = false
-		s.jump = 0
+		s.breakGroup()
 	}
 	if action != "tui.editor.cursorUp" && action != "tui.editor.cursorDown" || s.jump != 0 {
 		s.vertical = false // any other key ends the sticky chain, as in Bubbles
 	}
 	contiguous := s.seen && before == s.last
-	plain := isPaste || key.Mod&(tea.ModCtrl|tea.ModAlt|tea.ModSuper|tea.ModMeta|tea.ModHyper) == 0 && key.Text != ""
+	plain := isPaste || unmodified && key.Text != ""
 	var cmd tea.Cmd
 	defer func() {
-		s.last = m.snapshot()
-		// Character seeks move by rune.
-		if m.piSnapCursorIn(s.last.text); m.Area.Column() != s.last.col {
-			s.last.col = m.Area.Column()
-		}
+		s.last = m.snapped() // character seeks move by rune
 		s.seen = true
 	}()
 
 	if isPaste {
 		s.jump = 0
 	}
-	if s.jump != 0 {
-		direction := s.jump
-		s.jump = 0
-		s.typing = false
-		s.yankValid = false
-		s.lastKill = false
-		if plain && !isPaste {
-			target := []rune(key.Text)
-			if len(target) > 0 {
-				line := []rune(strings.Split(before.text, "\n")[before.row])
-				for i := before.col + direction; i >= 0 && i < len(line); i += direction {
-					if line[i] == target[0] {
-						m.Area.SetCursorColumn(i)
-						break
-					}
-				}
-				if len(target) > 1 {
-					return m.Update("", tea.KeyPressMsg{Text: string(target[1:])})
-				}
-				return nil
+	if direction := s.jump; direction != 0 {
+		s.breakGroup()
+		if !plain { // Escape and non-character keys cancel the pending seek.
+			return nil
+		}
+		target, n := utf8.DecodeRuneInString(key.Text)
+		line := []rune(piLineAt(before.text, before.row))
+		for i := before.col + direction; i >= 0 && i < len(line); i += direction {
+			if line[i] == target {
+				m.Area.SetCursorColumn(i)
+				break
 			}
 		}
-		// Escape and other non-character keys cancel the pending seek.
+		if n < len(key.Text) {
+			return m.Update("", tea.KeyPressMsg{Text: key.Text[n:]})
+		}
 		return nil
 	}
 	if action == "tui.editor.jumpForward" || action == "tui.editor.jumpBackward" {
+		s.breakGroup()
 		s.jump = 1
 		if action == "tui.editor.jumpBackward" {
 			s.jump = -1
 		}
-		s.typing = false
-		s.yankValid = false
-		s.lastKill = false
 		return nil
 	}
 	if action == "tui.editor.undo" {
@@ -478,76 +428,64 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 			m.piRestoreEditor(s.undo[n-1])
 			s.undo = s.undo[:n-1]
 		}
-		s.typing = false
-		s.yankValid = false
-		s.lastKill = false
+		s.breakGroup()
 		return nil
 	}
 	if action == "tui.editor.yank" || action == "tui.editor.yankPop" {
-		s.typing = false
-		s.lastKill = false
-		if len(s.kills) == 0 {
+		s.typing, s.lastKill = false, false
+		pop := action == "tui.editor.yankPop"
+		if len(s.kills) == 0 || pop && (!s.yankValid || !contiguous || len(s.kills) < 2) {
 			return nil
 		}
-		if action == "tui.editor.yankPop" {
-			if !s.yankValid || !contiguous || len(s.kills) < 2 {
-				return nil
-			}
-			s.pushUndo(before)
+		s.pushUndo(before)
+		if pop {
 			s.yankIndex = (s.yankIndex + 1) % len(s.kills)
 			m.piRestoreEditor(s.yankBase)
 		} else {
-			s.pushUndo(before)
-			s.yankBase = before
-			s.yankIndex = 0
+			s.yankBase, s.yankIndex = before, 0
 		}
 		m.Area.InsertString(s.kills[s.yankIndex])
 		s.yankValid = true
 		return nil
 	}
 	s.yankValid = false
-	kill := strings.HasPrefix(action, "tui.editor.deleteWord") || strings.HasPrefix(action, "tui.editor.deleteToLine")
+	killLine := strings.HasPrefix(action, "tui.editor.deleteToLine")
+	kill := killLine || strings.HasPrefix(action, "tui.editor.deleteWord")
 	if !kill {
 		s.lastKill = false
 	}
-	typing := action == "" && plain && !isPaste && key.Text != ""
+	typing := action == "" && plain && !isPaste
 	backward := strings.HasSuffix(action, "Backward") || strings.HasSuffix(action, "Start")
-	line := []rune(strings.Split(before.text, "\n")[before.row])
-	boundary := backward && before.col == 0 || !backward && before.col == len(line)
-	if kill && (strings.HasPrefix(action, "tui.editor.deleteToLine") || boundary) {
-		r := []rune(before.text)
+	switch {
+	case kill || strings.HasPrefix(action, "tui.editor.cursorWord"):
 		pos := piEditorOffset(before)
-		lo, hi := pos, pos
-		if backward {
-			lo = pos - before.col
-			if lo == pos && pos > 0 {
-				lo--
+		length := utf8.RuneCountInString(piLineAt(before.text, before.row))
+		boundary := backward && before.col == 0 || !backward && before.col == length
+		var target int
+		if kill && (killLine || boundary) {
+			// A kill at the line boundary joins the adjacent line.
+			if backward {
+				target = max(0, pos-max(1, before.col))
+			} else {
+				target = min(utf8.RuneCountInString(before.text), pos+max(1, length-before.col))
 			}
 		} else {
-			hi = pos + len(line) - before.col
-			if hi == pos && pos < len(r) {
-				hi++
-			}
+			target = piWordBoundary(before.text, pos, strings.HasSuffix(action, "Left") || strings.HasSuffix(action, "Backward"))
 		}
-		text := string(r[:lo]) + string(r[hi:])
-		m.piRestoreEditor(piSnapshotAt(text, lo))
-	} else if action == "tui.editor.cursorLeft" || action == "tui.editor.cursorRight" || action == "tui.editor.deleteCharBackward" || action == "tui.editor.deleteCharForward" {
-		m.piCharEdit(action, before)
-	} else if strings.HasPrefix(action, "tui.editor.cursorWord") || strings.HasPrefix(action, "tui.editor.deleteWord") {
-		m.piWordEdit(action, before)
-	} else if action == "tui.editor.cursorUp" || action == "tui.editor.cursorDown" {
+		m.moveOrDelete(before.text, pos, target, strings.Contains(action, "delete"))
+	case action == "tui.editor.cursorLeft" || action == "tui.editor.cursorRight" || action == "tui.editor.deleteCharBackward" || action == "tui.editor.deleteCharForward":
+		pos := piEditorOffset(before)
+		target := piCharBoundary(before.text, pos, backward || action == "tui.editor.cursorLeft")
+		if target != pos {
+			m.moveOrDelete(before.text, pos, target, strings.Contains(action, "delete"))
+		}
+	case action == "tui.editor.cursorUp" || action == "tui.editor.cursorDown":
 		cmd = m.piVerticalMove(action == "tui.editor.cursorDown", before)
-	} else if action == "" {
-		if plain {
-			m.Area.InsertString(key.Text)
-		}
-	} else {
-		mapped, ok := piEditorActionKey(action)
-		if ok {
-			keys := m.Area.KeyMap
-			m.Area.KeyMap = textarea.DefaultKeyMap()
-			m.Area, cmd = m.Area.Update(mapped)
-			m.Area.KeyMap = keys
+	case action == "" && plain:
+		m.Area.InsertString(key.Text)
+	default:
+		if key, ok := editorKeys[action]; ok {
+			cmd = m.defaultKey(key)
 		}
 	}
 	after := m.snapshot()
@@ -556,33 +494,22 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 			s.pushUndo(before)
 		}
 		if kill {
-			s.kill(piRemovedText(before.text, after.text), strings.HasSuffix(action, "Backward") || strings.HasSuffix(action, "Start"))
+			s.kill(piRemovedText(before.text, after.text), backward)
 		}
 	}
 	s.typing = typing
 	return cmd
 }
 
-func piEditorActionKey(action string) (tea.KeyPressMsg, bool) {
-	keys := map[string]tea.KeyPressMsg{
-		"tui.editor.cursorWordLeft":     {Code: tea.KeyLeft, Mod: tea.ModAlt},
-		"tui.editor.cursorWordRight":    {Code: tea.KeyRight, Mod: tea.ModAlt},
-		"tui.editor.cursorLineStart":    {Code: tea.KeyHome},
-		"tui.editor.cursorLineEnd":      {Code: tea.KeyEnd},
-		"tui.editor.deleteWordBackward": {Code: 'w', Mod: tea.ModCtrl},
-		"tui.editor.deleteWordForward":  {Code: 'd', Mod: tea.ModAlt},
-		"tui.editor.deleteToLineStart":  {Code: 'u', Mod: tea.ModCtrl},
-		"tui.editor.deleteToLineEnd":    {Code: 'k', Mod: tea.ModCtrl},
-		"tui.input.newLine":             {Code: tea.KeyEnter},
-	}
-	key, ok := keys[action]
-	return key, ok
+var editorKeys = map[string]tea.KeyPressMsg{
+	"tui.editor.cursorLineStart": {Code: tea.KeyHome},
+	"tui.editor.cursorLineEnd":   {Code: tea.KeyEnd},
+	"tui.input.newLine":          {Code: tea.KeyEnter},
 }
 
 type Editor struct {
 	Area           textarea.Model
 	state          piEditorState
-	scrollOffset   int
 	scrollBrowsing bool
 }
 

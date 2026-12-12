@@ -56,22 +56,10 @@ func (s *Store) NoteMissing(ctx context.Context, t ScanToken, k driver.NativeKey
 
 func (s *Store) noteUnavailable(ctx context.Context, t ScanToken, k driver.NativeKey, state string) (bool, error) {
 	var changed bool
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		var ok bool
-		e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discovery_state WHERE instance=? AND namespace=? AND generation=? AND complete=1)`, t.Instance, t.Namespace, t.Generation).Scan(&ok)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return ErrStaleScan
-		}
-		r, e := tx.ExecContext(ctx, `UPDATE native_sessions SET availability=? WHERE native_key=? AND instance=? AND discovery_batch<? AND availability<>'deleted' AND availability<>?`, state, keyID(k), t.Instance, t.Generation, state)
-		if e != nil {
-			return e
-		}
-		n, e := r.RowsAffected()
-		changed = n == 1
-		return e
+	err := s.write(ctx, func(tx *writeTx) error {
+		tx.require(true, ErrStaleScan, `SELECT EXISTS(SELECT 1 FROM discovery_state WHERE instance=? AND namespace=? AND generation=? AND complete=1)`, t.Instance, t.Namespace, t.Generation)
+		changed = tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND instance=? AND discovery_batch<? AND availability<>'deleted' AND availability<>?`, state, keyID(k), t.Instance, t.Generation, state) == 1
+		return tx.err
 	})
 	return changed, err
 }

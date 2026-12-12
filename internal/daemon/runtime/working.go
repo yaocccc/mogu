@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 const (
@@ -72,10 +73,7 @@ func workingNonnegative(n float64) float64 {
 func workingChars(s string) int {
 	n := 0
 	for _, r := range s {
-		n++
-		if r > 0xffff {
-			n++
-		}
+		n += utf16.RuneLen(r)
 	}
 	return n
 }
@@ -103,9 +101,7 @@ func (w *WorkingState) begin() {
 	if !w.WaitingTurn {
 		w.Turn++
 	}
-	if w.Turn < 1 {
-		w.Turn = 1
-	}
+	w.Turn = max(1, w.Turn)
 	w.WaitingTurn = false
 	w.Current = true
 	w.CurrentTimestamp = ""
@@ -157,6 +153,10 @@ func workingParts(content json.RawMessage) (map[int]workingPart, bool) {
 	}
 	return parts, true
 }
+func (m workingMessage) usage() workingUsage {
+	u := m.Usage
+	return workingUsage{workingNonnegative(u.Input) + workingNonnegative(u.CacheRead) + workingNonnegative(u.CacheWrite), workingNonnegative(u.Output)}
+}
 func (w *WorkingState) snapshot(m workingMessage) {
 	if w.wasFinished(m) {
 		return
@@ -167,8 +167,7 @@ func (w *WorkingState) snapshot(m workingMessage) {
 		w.Parts = parts
 	}
 	if m.Usage != nil {
-		w.Live.Input = workingNonnegative(m.Usage.Input) + workingNonnegative(m.Usage.CacheRead) + workingNonnegative(m.Usage.CacheWrite)
-		w.Live.Output = workingNonnegative(m.Usage.Output)
+		w.Live = m.usage()
 	}
 }
 func workingIdentity(m workingMessage) [32]byte {
@@ -212,17 +211,15 @@ func (w *WorkingState) finish(m workingMessage) {
 	old := previous.usage
 	usage := old
 	if m.Usage != nil {
-		usage = workingUsage{workingNonnegative(m.Usage.Input) + workingNonnegative(m.Usage.CacheRead) + workingNonnegative(m.Usage.CacheWrite), workingNonnegative(m.Usage.Output)}
+		usage = m.usage()
 	} else if !seen {
 		// A missing usage object is not an authoritative zero-token result.
-		temp := WorkingState{}
-		temp.snapshot(m)
-		usage = workingUsage{w.Live.Input, math.Max(temp.estimate(), w.Live.Output)}
+		parts, _ := workingParts(m.Content)
+		tmp := WorkingState{Parts: parts}
+		usage = workingUsage{w.Live.Input, math.Max(tmp.estimate(), w.Live.Output)}
 	}
 	if !seen {
-		if !w.Current {
-			w.begin()
-		}
+		w.begin()
 		if w.Finished == nil {
 			w.Finished = make(map[[32]byte]workingFinished)
 		}
@@ -296,17 +293,16 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 		w.Parts = nil
 		w.Live = workingUsage{}
 		w.WaitingTurn = true
-	case "message_start":
+	case "message_start", "message_end", "message_update":
 		if m, ok := workingDecode(event.Message); ok {
-			w.snapshot(m)
+			if event.Type == "message_end" {
+				w.finish(m)
+			} else {
+				w.snapshot(m)
+			}
+			return
 		}
-	case "message_end":
-		if m, ok := workingDecode(event.Message); ok {
-			w.finish(m)
-		}
-	case "message_update":
-		if m, ok := workingDecode(event.Message); ok {
-			w.snapshot(m)
+		if event.Type != "message_update" {
 			return
 		}
 		u := event.AssistantMessageEvent
@@ -323,13 +319,11 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 		if u.ContentIndex < 0 || u.ContentIndex >= workingPartLimit {
 			return
 		}
-		switch u.Type {
-		case "text_start", "text_delta", "text_end", "thinking_start", "thinking_delta", "thinking_end", "toolcall_start", "toolcall_delta", "toolcall_end":
-		default:
-			return
+		// Unknown variants must not start a turn or clear an existing estimate.
+		var p workingPart
+		if w.Current {
+			p = w.Parts[u.ContentIndex]
 		}
-		w.begin()
-		p := w.Parts[u.ContentIndex]
 		switch u.Type {
 		case "text_start":
 			p = workingPart{kind: "text"}
@@ -360,7 +354,10 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 			if json.Unmarshal(u.ToolCall, &call) == nil {
 				p = workingPart{kind: "toolCall", name: workingChars(call.Name), arguments: workingJSONChars(call.Arguments)}
 			}
+		default:
+			return
 		}
+		w.begin()
 		w.Parts[u.ContentIndex] = p
 	}
 }

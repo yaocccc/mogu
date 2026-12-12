@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -89,8 +90,7 @@ func (m *Model) loadHistoryItem(arg string) tea.Cmd {
 	n, err := strconv.Atoi(strings.TrimSpace(arg))
 	base := t.snapshot.ItemBase
 	if err != nil || n <= base || n-base > len(t.snapshot.Items) || t.snapshot.Items[n-1-base].DeferredBytes == 0 {
-		m.warn(m.tr("Use /load-item with the number on a large item's placeholder", "请使用 /load-item 加大条目占位提示上的编号"))
-		return nil
+		return m.warn(m.tr("Use /load-item with the number on a large item's placeholder", "请使用 /load-item 加大条目占位提示上的编号"))
 	}
 	if !t.ready || m.conn == nil || t.historyRead != nil {
 		return nil
@@ -154,7 +154,7 @@ func (m *Model) openToolSummary(t *tab) (string, bool) {
 	blocks := t.doc.Blocks
 	for i := max(0, blockAtOrBefore(blocks, top)); i < len(blocks) && blocks[i].Start < top+height; i++ {
 		b := blocks[i]
-		if b.End > top && b.Expanded && (b.Role == "tool" || b.Role == "toolResult") && pending(b.ID) {
+		if b.End > top && b.Expanded && render.IsTool(b.Role) && pending(b.ID) {
 			return b.ID, true
 		}
 	}
@@ -199,10 +199,7 @@ func (m *Model) nearHistory(t *tab) (historyTarget, bool) {
 		return best, true
 	}
 	page := historyTarget{index: -t.snapshot.ItemBase}
-	lead := height
-	if !t.follow {
-		lead = 2 * height
-	}
+	lead := render.Variant(t.follow, height, 2*height)
 	return page, page.index < 0 && top <= lead && !t.historyFailed[page]
 }
 

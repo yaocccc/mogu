@@ -5,6 +5,7 @@ package worker
 // client can explain them in its own language.
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 
@@ -75,13 +76,14 @@ func (r *Replay) Apply(read ReplayRead) bool {
 		r.finish(read)
 		return wasBusy != r.state.Busy
 	}
-	next := r.Detached()
+	var next Replay
 	if replacing {
 		if !startsWithHeader(read.Batch.Records) {
 			r.fail(invalid("replacement recording does not start with a header"))
 			return true
 		}
-		next = Replay{}
+	} else {
+		next = r.Detached()
 	}
 	if err := next.replay(read.Batch); err != nil {
 		r.fail(err)
@@ -158,27 +160,18 @@ func (r *Replay) replay(batch Batch) error {
 func (r *Replay) finish(read ReplayRead) {
 	if read.Descriptor.Incomplete {
 		r.Incomplete = true
-		if r.Detail == "" {
-			r.Detail = read.Descriptor.Error
-		}
+		r.Detail = cmp.Or(r.Detail, read.Descriptor.Error)
 		if !read.Batch.More {
-			r.Stopped = true
-			r.state.Busy = false
+			r.Stopped, r.state.Busy = true, false
 		}
-	}
-	if !r.Stopped && read.TaskEnded && !read.Batch.More {
+	} else if !r.Stopped && read.TaskEnded && !read.Batch.More {
 		r.Incomplete = true
-		if r.Detail == "" {
-			r.Detail = "task ended without a terminal record"
-		}
-		r.Stopped = true
-		r.state.Busy = false
+		r.Detail = cmp.Or(r.Detail, "task ended without a terminal record")
+		r.Stopped, r.state.Busy = true, false
 	}
 	if r.Stopped && read.Partial {
 		r.Incomplete = true
-		if r.Detail == "" {
-			r.Detail = "incomplete trailing record"
-		}
+		r.Detail = cmp.Or(r.Detail, "incomplete trailing record")
 	}
 }
 

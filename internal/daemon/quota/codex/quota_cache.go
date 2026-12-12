@@ -2,9 +2,7 @@ package codex
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,21 +14,13 @@ const quotaCacheTTL = 24 * time.Hour
 const quotaCacheLimit = 4096
 
 func (c *Client) quotaCachePath(record oauthRecord) string {
-	if !filepath.IsAbs(c.cacheDir) {
-		return ""
-	}
-	agent, err := filepath.Abs(c.agentDir)
-	if err != nil {
-		return ""
-	}
 	// Prefer the stable account across OAuth refreshes. When no account ID is
 	// available, fail closed across token changes. Only the digest is persisted.
 	scope := "account\x00" + record.AccountID
 	if strings.TrimSpace(record.AccountID) == "" {
 		scope = "access\x00" + record.Access
 	}
-	key := sha256.Sum256([]byte(agent + "\x00" + scope))
-	return filepath.Join(c.cacheDir, "quota-v1", fmt.Sprintf("%x.json", key))
+	return quota.CachePath(c.cacheDir, "quota-v1", c.agentDir, scope)
 }
 
 func cacheFresh(s Snapshot, now time.Time) bool {

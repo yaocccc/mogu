@@ -17,7 +17,9 @@
 // A script may print that text as is, parse it, or print parts of it, so
 // results are recognized by shape wherever they appear in the output.
 import { contractOf, reportMarkdown, type Contract } from './format'
-import { isObject, parseAt, parseFirst, writeJSON, type JValue } from './json'
+import { callArgs, finite, obj, parseJSON, str } from '@/lib/values'
+import { previewFields, toolKind } from '@/lib/codemode'
+import { isObject, parseAt, parseOnly, writeJSON, type JValue } from './json'
 
 export const MAX_SCAN = 2_000_000
 const MAX_CANDIDATES = 400
@@ -61,19 +63,8 @@ export interface CodemodeWorkerCall {
 
 type Obj = { [key: string]: JValue }
 
-function plainObj(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
-}
-
-/** isWorkerName: worker, also with a namespace ("functions.worker"). */
-export function isWorkerName(name: unknown): boolean {
-  const n = typeof name === 'string' ? name.toLowerCase() : ''
-  return n === 'worker' || n.endsWith('.worker')
-}
-
-function str(v: JValue | undefined): string {
-  return typeof v === 'string' ? v : ''
-}
+/** worker, also with a namespace ("functions.worker"). */
+export const isWorkerName = (name: unknown) => toolKind(str(name)) === 'worker'
 
 // ---- arguments ----
 
@@ -81,75 +72,53 @@ const PARTIAL_KEYS = ['mode', 'title', 'objective', 'preset', 'sessionMode', 'cw
 
 /** Complete string fields of a cut preview, grouped into tasks (a repeated key starts the next). */
 function partialTasks(args: string): Obj[] {
-  const re = new RegExp('"(' + PARTIAL_KEYS.join('|') + ')"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")', 'g')
   const tasks: Obj[] = []
   let cur: Obj | null = null
-  for (const m of args.matchAll(re)) {
-    let value: string
-    try {
-      value = JSON.parse(m[2]) as string
-    } catch {
-      continue
-    }
-    if (!cur || Object.hasOwn(cur, m[1])) {
+  for (const [key, value] of previewFields(args, ...PARTIAL_KEYS)) {
+    if (!cur || Object.hasOwn(cur, key)) {
       cur = {}
       tasks.push(cur)
     }
-    cur[m[1]] = value
+    cur[key] = value
   }
   return tasks
 }
 
 function readArgs(args: string): Pick<CodemodeWorkerCall, 'cut' | 'batchId' | 'cancel' | 'contracts'> {
-  const first = args.trim() ? parseFirst(args) : null
-  if (first && isObject(first.value) && args.slice(first.end).trim() === '') {
-    const root = first.value
+  const root = parseOnly(args)
+  if (isObject(root)) {
     let tasks = Array.isArray(root.tasks) ? root.tasks : []
     if (!tasks.length && isObject(root.task)) tasks = [root.task]
     return {
       cut: false,
       batchId: str(root.batchId),
       cancel: root.cancel === true,
-      contracts: tasks.filter(isObject).map((x) => contractOf(x)),
+      contracts: tasks.filter(isObject).map(contractOf),
     }
   }
   const batch = /"batchId"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(args)
-  let batchId = ''
-  try {
-    batchId = batch ? (JSON.parse(batch[1]) as string) : ''
-  } catch {
-    batchId = ''
-  }
   return {
     cut: true,
-    batchId,
+    batchId: str(parseJSON(batch?.[1])),
     cancel: /"cancel"\s*:\s*true/.test(args),
-    contracts: partialTasks(args).map((x) => contractOf(x)),
+    contracts: partialTasks(args).map(contractOf),
   }
 }
 
 /** workerCalls lists the worker() calls of a codemode item's details. */
 export function workerCalls(details: unknown): CodemodeWorkerCall[] {
-  const d = plainObj(details)
+  const d = obj(details)
   const calls = Array.isArray(d?.calls) ? d.calls : []
   const out: CodemodeWorkerCall[] = []
   calls.forEach((raw, position) => {
-    const c = plainObj(raw)
+    const c = obj(raw)
     if (!c || !isWorkerName(c.name)) return
-    let args = ''
-    if (typeof c.args === 'string') args = c.args
-    else if (c.args !== undefined) {
-      try {
-        args = JSON.stringify(c.args)
-      } catch {
-        args = ''
-      }
-    }
+    const args = callArgs(c.args)
     out.push({
       position,
-      status: typeof c.status === 'string' ? c.status : '',
-      durationMs: typeof c.durationMs === 'number' && Number.isFinite(c.durationMs) ? c.durationMs : undefined,
-      error: typeof c.error === 'string' ? c.error : '',
+      status: str(c.status),
+      durationMs: finite(c.durationMs),
+      error: str(c.error),
       args,
       ...readArgs(args),
       result: null,
@@ -191,47 +160,28 @@ function taskReport(v: JValue): WorkerTaskReport {
 
 /** asBatch reads a JSON value as a worker() result, if it is one. */
 export function asBatch(v: JValue): WorkerBatchResult | null {
-  const raw = () => {
-    const s = writeJSON(v)
-    return s.length > MAX_REPORT * 4 ? s.slice(0, MAX_REPORT * 4) + '\n…' : s
+  const batch = (tasks: WorkerTaskReport[], meta?: Partial<WorkerBatchResult>): WorkerBatchResult => {
+    const text = writeJSON(v)
+    const raw = text.length > MAX_REPORT * 4 ? text.slice(0, MAX_REPORT * 4) + '\n…' : text
+    return { batchId: '', status: '', truncated: false, note: '', tasks, raw, ...meta }
   }
-  if (Array.isArray(v)) {
-    if (!v.length || !v.every(isReport)) return null
-    return { batchId: '', status: '', truncated: false, note: '', tasks: v.map(taskReport), raw: raw() }
-  }
+  if (Array.isArray(v)) return v.length && v.every(isReport) ? batch(v.map(taskReport)) : null
   if (!isObject(v)) return null
   const result = isObject(v.result) ? v.result : null
   const results = Array.isArray(result?.results) ? result.results : Array.isArray(v.results) ? v.results : null
-  if (typeof v.batchId === 'string' && v.batchId && (Object.hasOwn(v, 'result') || Object.hasOwn(v, 'status') || Object.hasOwn(v, 'tasks'))) {
-    const out: WorkerBatchResult = {
-      batchId: v.batchId,
-      status: str(v.status) || str(result?.status),
-      truncated: result?.truncated === true || v.truncated === true,
-      note: str(v.next_action),
-      tasks: [],
-      raw: raw(),
-    }
-    if (results) out.tasks = results.map(taskReport)
-    else if (Array.isArray(v.tasks)) {
-      out.tasks = v.tasks.map((x) => {
-        const status = isObject(x) ? str(x.status) : ''
-        return { status, markdown: '', execution: '', raw: writeJSON(x) }
-      })
-    }
-    return out
+  const status = str(v.status) || str(result?.status)
+  const truncated = result?.truncated === true || v.truncated === true
+  const batchId = str(v.batchId)
+  if (batchId && ['result', 'status', 'tasks'].some(key => Object.hasOwn(v, key))) {
+    const tasks = results?.map(taskReport) ?? (Array.isArray(v.tasks) ? v.tasks : []).map(x => ({
+      status: isObject(x) ? str(x.status) : '', markdown: '', execution: '', raw: writeJSON(x),
+    }))
+    return batch(tasks, { batchId, status, truncated, note: str(v.next_action) })
   }
-  if (results && results.length && results.every((r) => isObject(r) && typeof r.status === 'string')) {
-    return {
-      batchId: '',
-      status: str(v.status) || str(result?.status),
-      truncated: result?.truncated === true || v.truncated === true,
-      note: '',
-      tasks: results.map(taskReport),
-      raw: raw(),
-    }
+  if (results?.length && results.every(r => isObject(r) && typeof r.status === 'string')) {
+    return batch(results.map(taskReport), { status, truncated })
   }
-  if (isReport(v)) return { batchId: '', status: '', truncated: false, note: '', tasks: [taskReport(v)], raw: raw() }
-  return null
+  return isReport(v) ? batch([taskReport(v)]) : null
 }
 
 /** Removes codemode's "Script completed / Wall time / Output:" header. */
@@ -272,17 +222,13 @@ export function findWorkerResults(output: string): { results: WorkerBatchResult[
  * many results as calls are left (else they are listed apart).
  */
 export function pairResults(calls: CodemodeWorkerCall[], results: WorkerBatchResult[]): WorkerBatchResult[] {
-  const used = new Set<number>()
+  const left = results.slice()
   for (const c of calls) {
     if (!c.batchId) continue
-    const i = results.findIndex((r, j) => !used.has(j) && r.batchId === c.batchId)
-    if (i >= 0) {
-      c.result = results[i]
-      used.add(i)
-    }
+    const i = left.findIndex(r => r.batchId === c.batchId)
+    if (i >= 0) [c.result] = left.splice(i, 1)
   }
-  const waiting = calls.filter((c) => !c.result)
-  const left = results.filter((_, j) => !used.has(j))
+  const waiting = calls.filter(c => !c.result)
   if (waiting.length && waiting.length === left.length) {
     waiting.forEach((c, i) => (c.result = left[i]))
     return []

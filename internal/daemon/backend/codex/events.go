@@ -104,14 +104,10 @@ func (b *binding) completedTail(turn, status string) driver.Span {
 		if err != nil || s.header.SessionID != b.sessionID {
 			return driver.Span{}
 		}
-		turns := s.header.Turns
-		var last struct{ ID, Status string }
-		if len(turns) == 0 || json.Unmarshal(turns[len(turns)-1], &last) != nil || last.ID != turn || last.Status != status {
-			continue
-		}
-		h, err := s.projection.Project(driver.Span{})
-		if err == nil && h.History.Through != "" {
-			return driver.Span{Through: h.History.Through, Fingerprint: h.History.Fingerprint}
+		if s.projection.LastTurn() == turn && string(s.projection.Outcome(turn)) == status {
+			if tail := s.projection.Tip(); tail.Through != "" {
+				return tail
+			}
 		}
 	}
 	return driver.Span{}
@@ -143,10 +139,7 @@ func (b *binding) event(ev rpc.Event) bool {
 		return b.resolved(p.RequestID)
 	}
 	if ev.Method == "thread/status/changed" {
-		if p.Status.Type == "systemError" {
-			return false
-		}
-		return true
+		return p.Status.Type != "systemError"
 	}
 	if p.TurnID != "" && p.Turn.ID != "" && p.TurnID != p.Turn.ID || p.ItemID != "" && p.Item.ID != "" && p.ItemID != p.Item.ID {
 		return false
@@ -200,7 +193,7 @@ func (b *binding) event(ev rpc.Event) bool {
 		}
 		started := ev.Method == "item/started"
 		prior, seen := b.items[cursor]
-		if started && seen || seen && (prior.done || prior.kind != p.Item.Type) {
+		if seen && (started || prior.done || prior.kind != p.Item.Type) {
 			return false
 		}
 		if !seen && len(b.items) >= 1024 {
@@ -247,26 +240,22 @@ func (b *binding) event(ev rpc.Event) bool {
 			e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{Questions: questions}
 		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
 			if p.Item.Type == "fileChange" {
-				if ev.Method == "item/completed" {
-					if !b.setFile(turn, id, nil) {
-						return false
-					}
-				} else {
+				var scope *fileScope
+				if started {
 					// The displayed paths authorize a later native file request.
 					// Ambiguous native evidence must not become an actionable grant.
 					if _, duplicate := b.files[id]; duplicate || len(b.files) >= 32 {
 						return false
 					}
-					if !b.setFile(turn, id, &fileScope{fileSummary(p.Item.Changes, b.cwd)}) {
-						return false
-					}
+					scope = &fileScope{fileSummary(p.Item.Changes, b.cwd)}
+				}
+				if !b.setFile(turn, id, scope) {
+					return false
 				}
 			}
 			e.Kind = driver.ToolUpdated
-			if !started && !seen {
-				return true
-			}
-			if started && p.Item.Status != "inProgress" || !started && p.Item.Status != "completed" && p.Item.Status != "failed" && p.Item.Status != "declined" && p.Item.Status != "interrupted" {
+			failed := p.Item.Status == "failed" || p.Item.Status == "declined" || p.Item.Status == "interrupted"
+			if started && p.Item.Status != "inProgress" || !started && (!seen || p.Item.Status != "completed" && !failed) {
 				return true
 			}
 			switch p.Item.Type {
@@ -292,7 +281,7 @@ func (b *binding) event(ev rpc.Event) bool {
 			if p.Item.Type == "commandExecution" && p.Item.AggregatedOutput != nil {
 				e.Text = *p.Item.AggregatedOutput
 			}
-			e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Finished: !started, Failed: p.Item.Status == "failed" || p.Item.Status == "declined" || p.Item.Status == "interrupted"}
+			e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Finished: !started, Failed: failed}
 		default:
 			return true
 		}
@@ -364,11 +353,11 @@ func (b *binding) event(ev rpc.Event) bool {
 		}
 		e.Kind = driver.TurnEnded
 	case "error":
-		if p.WillRetry != nil && *p.WillRetry {
-			return true
-		}
 		if p.WillRetry == nil {
 			return false
+		}
+		if *p.WillRetry {
+			return true
 		}
 		e.Kind, e.Text = driver.TurnDiagnostic, "Codex turn error"
 	default:

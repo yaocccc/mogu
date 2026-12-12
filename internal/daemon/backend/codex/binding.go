@@ -88,7 +88,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		if e != nil {
 			return failed(e)
 		}
-		if h.Status.Type != "notLoaded" && h.Status.Type != "idle" {
+		if !h.available() {
 			return failed(driver.ErrBusy)
 		}
 		expectedSession = h.SessionID
@@ -125,7 +125,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return failed(e)
 		}
 	}
-	if h.Status.Type != "idle" && h.Status.Type != "notLoaded" {
+	if !h.available() {
 		return failed(driver.ErrBusy)
 	}
 	b.sessionID, b.defaultModel = h.SessionID, result.Model
@@ -386,7 +386,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 			if s.header.SessionID != b.sessionID {
 				return driver.ErrHistory
 			}
-			r.MessageID, err = s.firstUser(b.src.Key, r.TurnID)
+			r.MessageID, err = s.projection.FirstUser(r.TurnID)
 			return err
 		})
 	}

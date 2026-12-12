@@ -8,7 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
 const dashboardApplyID = "apply-layout"
@@ -22,19 +21,10 @@ type dashboardPage struct {
 
 func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 	d := &dashboardPage{layout: m.opts.Dashboard.Normalized(), welcome: m.opts.DashboardWelcome}
-	oldChoose := p.choose
-	p.stash = d
-	back := func(m *Model) tea.Cmd {
-		p.stash, p.cancel, p.extra, p.choose = nil, nil, nil, oldChoose
-		p.top = 0
-		m.refreshSettings(p, "dashboard")
-		m.push(p)
-		return nil
-	}
+	back := p.settingPage("dashboard", d)
 	apply := func(m *Model) tea.Cmd {
 		if err := config.SaveDashboardPrefs(d.layout, d.welcome); err != nil {
-			m.fail(m.tr("Could not save Dashboard: ", "保存 Dashboard 失败：") + err.Error())
-			return nil
+			return m.fail(m.tr("Could not save Dashboard: ", "保存 Dashboard 失败：") + err.Error())
 		}
 		m.opts.Dashboard, m.opts.DashboardWelcome = d.layout, d.welcome
 		m.pop(p)
@@ -88,7 +78,6 @@ func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 		}
 		return nil, false
 	}
-	p.selected, p.top = 0, 0
 	m.refreshDashboardSettings(p, "")
 	m.push(p)
 	return nil
@@ -100,10 +89,7 @@ func (m *Model) refreshDashboardSettings(p *popup, selected string) {
 	p.help = m.tr("Space toggle · [ ] move · Ctrl+S save · ", "Space 切换 · [ ] 移动 · Ctrl+S 保存 · ") + m.keyLabel("tui.select.cancel") + m.tr(" back", " 返回")
 	p.options = p.options[:0]
 	for _, w := range d.layout {
-		state := m.tr("[on]  ", "[显示] ")
-		if w.Hidden {
-			state = m.tr("[off] ", "[隐藏] ")
-		}
+		state := render.Variant(w.Hidden, m.tr("[off] ", "[隐藏] "), m.tr("[on]  ", "[显示] "))
 		p.options = append(p.options, option{value: w.ID, label: state + m.dashboardWidgetName(w.ID)})
 	}
 	p.options = append(p.options, option{value: dashboardWelcomeID, label: m.tr("Welcome message…", "欢迎语…")}, option{value: dashboardRestoreID, label: m.tr("Restore default layout", "恢复默认布局")}, option{value: dashboardApplyID, label: m.tr("Apply and save", "应用并保存")})
@@ -128,19 +114,8 @@ func (m *Model) editDashboardWelcomeDraft(d *dashboardPage) {
 	m.push(p)
 }
 
-func (m *Model) renderDashboardPage(p *popup, d *dashboardPage, w, h int) ([]string, popupGeom) {
-	if w < 26 || h < 7 {
-		return m.compactPopup(p, w, h, p.visible())
-	}
-	bw := min(100, w-2)
-	inner := bw - 4
+func (m *Model) dashboardSample(d *dashboardPage, w, listW, rw int) (string, []string) {
 	t := m.opts.Theme
-	row := func(s string) string { return "│ " + fit(s, inner) + " │" }
-	wide := bw >= 66 && h >= 11
-	listW := inner
-	if wide {
-		listW = inner / 2
-	}
 	var names []string
 	for _, widget := range d.layout {
 		if !widget.Hidden {
@@ -150,18 +125,14 @@ func (m *Model) renderDashboardPage(p *popup, d *dashboardPage, w, h int) ([]str
 	summary := fmt.Sprintf(m.tr("%d/%d shown", "显示 %d/%d 项"), len(names), len(d.layout))
 	colsTitle := summary
 	var sample []string
-	if wide {
+	if rw > 0 {
 		colsTitle = fit(summary, listW) + " │ " + m.tr("Layout preview", "布局预览")
-		rw := inner - listW - 3
 		if s := line(render.DashboardWelcomeText(d.welcome, m.language)); s != "" {
 			sample = append(sample, bold(clip(s, rw), t.Accent))
 		}
 		// The full-sized dashboard uses two columns with >=62 content cells
 		// after edge insets. Represent those columns at preview scale.
-		cols := 1
-		if w-2*max(min(4, w/20), (w-98)/2) >= 62 {
-			cols = 2
-		}
+		cols := render.Variant(w-2*max(min(4, w/20), (w-98)/2) >= 62, 2, 1)
 		for i := 0; i < len(names); i += cols {
 			s := "· " + names[i]
 			if cols == 2 {
@@ -177,30 +148,5 @@ func (m *Model) renderDashboardPage(p *popup, d *dashboardPage, w, h int) ([]str
 			sample = append(sample, paint(m.tr("No widgets shown", "未显示组件"), t.Muted))
 		}
 	}
-	rows := []string{"╭" + strings.Repeat("─", bw-2) + "╮", row(bold(p.title, t.Accent)), row(paint(colsTitle, t.Muted))}
-	n := min(len(p.options), h-len(rows)-2)
-	p.top = max(0, min(p.top, len(p.options)-n))
-	p.top = max(p.selected-n+1, min(p.top, p.selected))
-	g := popupGeom{active: true, w: bw, optionY: len(rows), first: p.top, rows: n}
-	if wide {
-		g.optionRight = 2 + listW
-	}
-	for i := 0; i < n; i++ {
-		idx := p.top + i
-		label := "  " + p.options[idx].label
-		if idx == p.selected {
-			label = bold("▸ "+p.options[idx].label, t.Accent)
-		}
-		s := clip(label, listW)
-		if wide {
-			s += " │ "
-			if i < len(sample) {
-				s += sample[i]
-			}
-		}
-		rows = append(rows, row(s))
-	}
-	rows = append(rows, row(paint(p.help, t.Muted)), "╰"+strings.Repeat("─", bw-2)+"╯")
-	g.h = len(rows)
-	return frame.Gradient("popup", rows, bw, t), g
+	return colsTitle, sample
 }

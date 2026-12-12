@@ -13,7 +13,7 @@ const readPreviewRows = 8
 
 func readDetailRows(item view.Item, theme config.Theme, width int) []string {
 	args := visualMap(item.Arguments)
-	path := visualString(args, "path", "file_path", "filePath", "filename")
+	path := tooldata.Path(args)
 	header := oneLine(path)
 	var params []string
 	for _, key := range []string{"offset", "limit"} {
@@ -37,10 +37,7 @@ func readDetailRows(item view.Item, theme config.Theme, width int) []string {
 	case strings.TrimSpace(item.Text) == "[image]" || strings.HasPrefix(item.Text, "Read image file"):
 		content = visualWrap(paint("Image attachment · "+oneLine(item.Text), theme.Muted), width)
 	case item.Text == "":
-		text := tr(theme, "(no output)", "（无输出）")
-		if item.Running {
-			text = tr(theme, "Waiting for output…", "等待输出…")
-		}
+		text := Variant(item.Running, tr(theme, "Waiting for output…", "等待输出…"), tr(theme, "(no output)", "（无输出）"))
 		content = visualWrap(paint(text, theme.Muted), width)
 	default:
 		lines := strings.SplitN(strings.TrimSuffix(source, "\n"), "\n", readPreviewRows+1)

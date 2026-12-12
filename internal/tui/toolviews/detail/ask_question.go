@@ -32,13 +32,7 @@ func (v *Renderer) AskQuestion(item view.Item, args, details map[string]any) {
 			if i > 0 {
 				v.Line(strings.Repeat("─", min(v.Width, 24)), v.Theme.Muted)
 			}
-			var prompt, answer any
-			if i < len(prompts) {
-				prompt = prompts[i]
-			}
-			if i < len(answers) {
-				answer = answers[i]
-			}
+			prompt, answer := QuestionPair(prompts, answers, i)
 			v.questionPair(prompt, answer, i, !cancelled)
 		}
 		if answeredGroup {
@@ -52,9 +46,7 @@ func (v *Renderer) AskQuestion(item view.Item, args, details map[string]any) {
 	} else {
 		v.Heading(v.L("Question"))
 		v.questionPair(args, details, -1, !cancelled)
-		for key := range details {
-			delete(details, key)
-		}
+		clear(details)
 	}
 	v.Output(item.Text)
 }
@@ -88,13 +80,7 @@ func (v *Renderer) questionPair(prompt, answer any, index int, active bool) {
 	}
 }
 
-func (v *Renderer) question(value any, index int, answered bool) {
-	question, ok := value.(map[string]any)
-	if !ok {
-		v.Value(value, "")
-		return
-	}
-	question = copyMap(question)
+func (v *Renderer) question(question map[string]any, index int, answered bool) {
 	label := stringField(question, "label")
 	header := v.L("◦ Question")
 	if index >= 0 {
@@ -119,15 +105,8 @@ func (v *Renderer) question(value any, index int, answered bool) {
 		v.Line(mode, v.Theme.Muted)
 		delete(question, "multiSelect")
 	}
-	selected := questionStrings(question["answer"])
-	chosen := map[string]bool{}
-	custom := map[string]bool{}
-	for _, text := range selected {
-		chosen[text] = true
-	}
-	for _, text := range questionStrings(question["customAnswers"]) {
-		custom[text] = true
-	}
+	selected := QuestionStrings(question["answer"])
+	chosen := AnswerChoices(question, selected)
 	if options, ok := question["options"].([]any); ok {
 		for _, option := range options {
 			text, ok := option.(string)
@@ -136,7 +115,7 @@ func (v *Renderer) question(value any, index int, answered bool) {
 				continue
 			}
 			color, marker := v.Theme.Muted, "○ "
-			if answered && chosen[text] && !custom[text] && question["wasCustom"] != true {
+			if answered && chosen[text] {
 				color, marker = v.Theme.Success, "✓ "
 				delete(chosen, text)
 			}
@@ -146,7 +125,7 @@ func (v *Renderer) question(value any, index int, answered bool) {
 	}
 	if answered {
 		for _, text := range selected {
-			if chosen[text] {
+			if _, remaining := chosen[text]; remaining {
 				v.questionOption("✓ ", v.L("Custom · ")+text, v.Theme.Success)
 				delete(chosen, text)
 			}
@@ -184,7 +163,33 @@ func (v *Renderer) questionOption(marker, text, color string) {
 	}
 }
 
-func questionStrings(value any) []string {
+// QuestionPair aligns the prompt and recorded answer by position. Either
+// side may be missing when an extension returns only a partial result.
+func QuestionPair(prompts, answers []any, i int) (prompt, answer any) {
+	if i < len(prompts) {
+		prompt = prompts[i]
+	}
+	if i < len(answers) {
+		answer = answers[i]
+	}
+	return
+}
+
+// AnswerChoices tracks unmatched answers. Only a true entry may mark an
+// option. Custom responses are displayed in answer order after the options.
+func AnswerChoices(question map[string]any, answers []string) map[string]bool {
+	chosen := make(map[string]bool, len(answers))
+	for _, answer := range answers {
+		chosen[answer] = question["wasCustom"] != true
+	}
+	for _, custom := range QuestionStrings(question["customAnswers"]) {
+		chosen[custom] = false
+	}
+	return chosen
+}
+
+// QuestionStrings accepts both a single string and a list of strings.
+func QuestionStrings(value any) []string {
 	switch x := value.(type) {
 	case string:
 		return []string{x}

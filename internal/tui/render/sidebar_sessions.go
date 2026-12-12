@@ -17,10 +17,7 @@ const SidebarSessionRows = 1
 
 // SidebarSessionCapacity reports how many complete cards fit in the sidebar.
 func SidebarSessionCapacity(height int, contexts ...SidebarContext) int {
-	var context SidebarContext
-	if len(contexts) > 0 {
-		context = contexts[0]
-	}
+	context := at(contexts, 0)
 	context.OpenCount = 10 // Measure the viewport without limiting it to existing tabs.
 	return SidebarGeometry(height, context).OpenCount
 }
@@ -72,10 +69,7 @@ func ActiveSessionRow(line string, width int, theme config.Theme) string {
 func backgroundRow(line string, width int, bg string) string {
 	var out strings.Builder
 	out.WriteString(bg)
-	var state byte
-	for rest := line; len(rest) > 0; {
-		seq, _, n, next := ansi.DecodeSequence(rest, state, nil)
-		rest, state = rest[n:], next
+	for seq, _ := range sequences(line) {
 		out.WriteString(seq)
 		if sgrResetsBackground(seq) {
 			out.WriteString(bg)
@@ -152,10 +146,7 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 	gutter, _ := cardGutter(width, active, workbenchAccent(theme))
 	heading := gutter + workbenchStyle(name, workbenchText, active)
 	if moreWidth > 0 {
-		color := workbenchMuted
-		if moreHovered {
-			color = workbenchAccent(theme)
-		}
+		color := Variant(moreHovered, workbenchAccent(theme), workbenchMuted)
 		heading += strings.Repeat(" ", width-moreWidth-1-ansi.StringWidth(heading)) + workbenchStyle(projectMoreLabel, color, false) + " "
 	}
 	return []string{
@@ -169,7 +160,7 @@ func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMu
 
 // SessionSectionTitle and NewSessionLabel use the workbench palette.
 func SessionSectionTitle(langs ...i18n.Language) string {
-	return workbenchStyle(optionalLanguage(langs).Text("SESSIONS", "会话"), workbenchText, true)
+	return workbenchStyle(at(langs, 0).Text("SESSIONS", "会话"), workbenchText, true)
 }
 func NewSessionLabel(theme config.Theme) string {
 	return workbenchStyle("+", workbenchAccent(theme), false) + " " + workbenchStyle(tr(theme, "New session", "新会话"), workbenchMuted, false)
@@ -192,10 +183,7 @@ const (
 // sidebarMoreStart is the first content column of the "⋯" hit area.
 func sidebarMoreStart(width int) int {
 	width = max(0, width)
-	if width < sidebarNewActionsWidth {
-		return width
-	}
-	return width - sidebarNewMoreCells
+	return Variant(width < sidebarNewActionsWidth, width, width-sidebarNewMoreCells)
 }
 
 // SidebarNewHit maps a 0-based column within the content width to the action
@@ -206,10 +194,7 @@ func SidebarNewHit(width, column int, _ ...i18n.Language) string {
 	if column < 0 || column >= width {
 		return ""
 	}
-	if column >= sidebarMoreStart(width) {
-		return SidebarNewMore
-	}
-	return SidebarNewChat
+	return Variant(column >= sidebarMoreStart(width), SidebarNewMore, SidebarNewChat)
 }
 
 // sidebarNewRow draws the New session row at exactly the content width. Hover
@@ -256,10 +241,8 @@ func workingTitle(title string, frame int) string {
 	}
 	center := phase*(ansi.StringWidth(title)+2)/(active-1) - 1
 	var out strings.Builder
-	var state byte
 	cell := 0
-	for len(title) > 0 {
-		ch, w, n, next := ansi.DecodeSequence(title, state, nil)
+	for ch, w := range sequences(title) {
 		color := workbenchText
 		switch {
 		case cell <= center+1 && cell+w > center-1:
@@ -268,7 +251,7 @@ func workingTitle(title string, frame int) string {
 			color = "177;179;184" // halfway between muted and normal
 		}
 		out.WriteString(workbenchStyle(ch, color, false))
-		cell, title, state = cell+w, title[n:], next
+		cell += w
 	}
 	return out.String()
 }
@@ -298,7 +281,7 @@ func ActiveSessionCloseStart(width int, langs ...i18n.Language) int {
 	if width < 10 {
 		return -1
 	}
-	return width - ansi.StringWidth(sessionCloseLabel(optionalLanguage(langs)))
+	return width - ansi.StringWidth(sessionCloseLabel(at(langs, 0)))
 }
 
 func sidebarSessionCards(sessions []SessionRow, width, height int, accent string, lang i18n.Language) []string {

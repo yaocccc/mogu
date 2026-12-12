@@ -36,12 +36,8 @@ func TestMultiBackendPiCertificateMigration(t *testing.T) {
 		t.Fatal(e)
 	}
 	require.That(t, s.CompatiblePi(ctx, l.ID, m.Key), "confirmed pure Pi denied")
-	if e = s.FencePiSettings(ctx, l.ID, m.Key, true, l.SelectionVersion); e != nil {
-		t.Fatal(e)
-	}
-	if e = s.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.FencePiSettings(ctx, l.ID, m.Key, true, l.SelectionVersion))
+	require.NoError(t, s.Close())
 	s = testStore(t, dir)
 	require.That(t, !s.CompatiblePi(ctx, l.ID, m.Key), "lost in-flight setter fence on reopen")
 	newer, e := s.SelectRoute(ctx, l.ID, "next", "high", l.SelectionVersion)
@@ -52,8 +48,6 @@ func TestMultiBackendPiCertificateMigration(t *testing.T) {
 	if _, e = s.ConfirmPi(ctx, l.ID, m.Key, "next", "high", newer.SelectionVersion, false); e != nil {
 		t.Fatal(e)
 	}
-	if e = s.Claim(ctx, l.ID, "other", native("elsewhere", "n", "/project")); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.Claim(ctx, l.ID, "other", native("elsewhere", "n", "/project")))
 	require.That(t, !s.CompatiblePi(ctx, l.ID, m.Key), "old certificate authorized mixed membership")
 }

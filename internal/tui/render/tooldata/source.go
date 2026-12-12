@@ -1,6 +1,22 @@
 package tooldata
 
-import "strings"
+import (
+	"iter"
+	"regexp"
+	"strings"
+)
+
+var scriptEnvelope = regexp.MustCompile(`^Script (completed|failed)\nWall time ([0-9]+(?:\.[0-9]+)?) seconds\nOutput:\n`)
+
+// ScriptOutput removes only a complete native executor header. The inspector
+// retains all output blank lines; the transcript may trim one separator.
+func ScriptOutput(raw string) (output, state, seconds string) {
+	output = strings.ReplaceAll(raw, "\r\n", "\n")
+	if match := scriptEnvelope.FindStringSubmatch(output); match != nil {
+		return output[len(match[0]):], match[1], match[2]
+	}
+	return output, "", ""
+}
 
 func SourceLineCount(s string) int {
 	if s == "" {
@@ -53,4 +69,31 @@ func ReadSource(text string, details map[string]any) (source, note string) {
 		}
 	}
 	return text, ""
+}
+
+// DiffLines recognizes unified headers outside hunks. Identical prefixes
+// inside a hunk are real additions and deletions. Each caller chooses its
+// own cleaning policy before counting, highlighting or wrapping the lines.
+func DiffLines(text string) iter.Seq2[byte, string] {
+	return func(yield func(byte, string) bool) {
+		inHunk := false
+		for line := range strings.SplitSeq(text, "\n") {
+			kind := byte(' ')
+			switch {
+			case strings.HasPrefix(line, "diff "):
+				inHunk, kind = false, '@'
+			case strings.HasPrefix(line, "@@"):
+				inHunk, kind = true, '@'
+			case !inHunk && (strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- ")):
+				kind = '@'
+			case strings.HasPrefix(line, "+"), strings.HasPrefix(line, "-"):
+				kind = line[0]
+			case strings.TrimSpace(line) == "...":
+				kind = '.'
+			}
+			if !yield(kind, line) {
+				return
+			}
+		}
+	}
 }

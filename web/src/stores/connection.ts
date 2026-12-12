@@ -1,9 +1,8 @@
 import { reactive } from 'vue'
-import { MoguClient } from '@/protocol/client'
-import type { CallOptions, ClientState, SocketFactory } from '@/protocol/client'
-import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
+import { eventHub, hooks, MoguClient, type CallOptions, type ClientState, type SocketFactory } from '@/protocol/client'
+import { LocalCodes, MoguError, errorMessage, localError } from '@/protocol/errors'
 import { pageDaemonURL } from '@/protocol/auth'
-import type { DaemonInfo, EventPayloads, MethodParams, MethodResults } from '@/protocol/types'
+import type { DaemonInfo, MethodParams, MethodResults } from '@/protocol/types'
 
 /**
  * The one daemon connection. Event listeners and ready hooks registered here
@@ -46,13 +45,10 @@ export const connection = reactive({
   retryAt: 0,
 })
 
-type Listener = (data: unknown, event: string) => void
-type ReadyHook = (info: DaemonInfo, ctx: { generation: number; restarted: boolean; first: boolean }) => void
-
-const listeners = new Map<string, Set<Listener>>()
-const readyHooks = new Set<ReadyHook>()
-const resetHooks = new Set<() => void>()
-const leaveHooks = new Set<() => void>()
+const events = eventHub('mogu: listener failed')
+const readyHooks = hooks<[DaemonInfo, { generation: number; restarted: boolean; first: boolean }]>('mogu: ready hook failed')
+const resetHooks = hooks<[]>()
+const leaveHooks = hooks<[]>('mogu: leave hook failed')
 let client: MoguClient | null = null
 let lastInfo: DaemonInfo | null = null
 let socketFactory: SocketFactory | undefined
@@ -88,54 +84,35 @@ export function call<M extends keyof MethodParams>(
   ...args: undefined extends MethodParams[M] ? [params?: MethodParams[M], opts?: CallOptions] : [params: MethodParams[M], opts?: CallOptions]
 ): Promise<M extends keyof MethodResults ? MethodResults[M] : void>
 export function call(method: string, params?: unknown, opts?: CallOptions): Promise<unknown> {
-  if (!client) return Promise.reject(new MoguError(LocalCodes.NotConnected, 'not connected to the daemon', { local: true }))
+  if (!client) return Promise.reject(localError(LocalCodes.NotConnected, 'not connected to the daemon'))
   return client.call(method, params, opts)
 }
 
 /** onEvent listens to a daemon event (or "*") on every connection. */
-export function onEvent<E extends keyof EventPayloads>(event: E, fn: (data: EventPayloads[E], event: E) => void): () => void
-export function onEvent(event: string, fn: Listener): () => void
-export function onEvent(event: string, fn: Listener): () => void {
-  let set = listeners.get(event)
-  if (!set) listeners.set(event, (set = new Set()))
-  set.add(fn)
-  return () => set!.delete(fn)
-}
+export const onEvent = events.on
 
 /**
  * onReady runs whenever a connection opens. `restarted` is true when the
  * daemon is a different process than last time (handles are gone), `first`
  * on the first connection to this daemon URL in this page.
  */
-export function onReady(fn: ReadyHook): () => void {
-  readyHooks.add(fn)
-  return () => readyHooks.delete(fn)
-}
+export const onReady = readyHooks.on
 
 /**
  * onLeave runs just before onReset, while the old daemon's state is still
  * there: save what must outlive the switch (tabs and drafts).
  */
-export function onLeave(fn: () => void): () => void {
-  leaveHooks.add(fn)
-  return () => leaveHooks.delete(fn)
-}
+export const onLeave = leaveHooks.on
 
 /** onReset runs when the user disconnects or switches daemons: drop daemon state. */
-export function onReset(fn: () => void): () => void {
-  resetHooks.add(fn)
-  return () => resetHooks.delete(fn)
-}
+export const onReset = resetHooks.on
 
-function dispatch(event: string, data: unknown) {
-  for (const key of [event, '*']) {
-    for (const fn of [...(listeners.get(key) ?? [])]) {
-      try {
-        fn(data, event)
-      } catch (e) {
-        console.error('mogu: listener failed', event, e)
-      }
-    }
+/** Return an empty string while the address being edited is invalid. */
+export function tryNormalizeURL(input: string) {
+  try {
+    return normalizeURL(input)
+  } catch {
+    return ''
   }
 }
 
@@ -167,10 +144,10 @@ export async function connect(target: ConnectionTarget): Promise<DaemonInfo> {
   connection.url = url
   connection.error = ''
   connection.errorCode = ''
-  const c = new MoguClient({ url, credential: target.credential, socket: socketFactory })
+  const c = newClient(url, target.credential)
   client = c
   c.on('*', (data, event) => {
-    if (client === c) dispatch(event, data)
+    if (client === c) events.dispatch(event, data)
   })
   c.onState((s) => {
     if (client !== c) return
@@ -190,13 +167,7 @@ export async function connect(target: ConnectionTarget): Promise<DaemonInfo> {
     connection.generation = generation
     connection.error = ''
     connection.errorCode = ''
-    for (const fn of [...readyHooks]) {
-      try {
-        fn(info, { generation, restarted, first })
-      } catch (e) {
-        console.error('mogu: ready hook failed', e)
-      }
-    }
+    readyHooks.forEach(fn => fn(info, { generation, restarted, first }))
   })
   try {
     return await c.connect()
@@ -219,14 +190,8 @@ export function disconnect(keepState = false): void {
   connection.retryAt = 0
   if (!keepState) {
     lastInfo = null
-    for (const fn of [...leaveHooks]) {
-      try {
-        fn()
-      } catch (e) {
-        console.error('mogu: leave hook failed', e)
-      }
-    }
-    for (const fn of [...resetHooks]) fn()
+    leaveHooks.forEach(fn => fn())
+    resetHooks.forEach(fn => fn())
   }
 }
 

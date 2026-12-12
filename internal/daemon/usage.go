@@ -63,15 +63,13 @@ func newUsage(s *Server) *usage {
 // requests in flight and waits for them through s.wg.
 func (u *usage) start() {
 	s := u.s
-	s.wg.Add(3)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		<-s.ctx.Done()
 		u.cod.Close()
 		u.ant.Close()
-	}()
-	go func() { defer s.wg.Done(); u.loop(0, u.loadCodex, u.fetchCodex) }()
-	go func() { defer s.wg.Done(); u.loop(1, u.loadClaude, u.fetchClaude) }()
+	})
+	s.wg.Go(func() { u.loop(0, u.updateCodex) })
+	s.wg.Go(func() { u.loop(1, u.updateClaude) })
 }
 
 // connected wakes loops that wait for a first client.
@@ -84,27 +82,23 @@ func (u *usage) connected() {
 	}
 }
 
-func (u *usage) loop(i int, load, fetch func()) {
+func (u *usage) loop(i int, update func(fetch bool)) {
 	ctx := u.s.ctx
-	load()
-	for {
-		for !u.active() {
+	update(false) // warm cache only
+	for ctx.Err() == nil {
+		if !u.active() {
 			select {
 			case <-ctx.Done():
 				return
 			case <-u.wake[i]:
+				continue
 			}
 		}
-		fetch()
-		if ctx.Err() != nil {
-			return
-		}
-		timer := time.NewTimer(usagePollInterval)
+		update(true)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
-		case <-timer.C:
+		case <-time.After(usagePollInterval):
 		}
 	}
 }
@@ -115,40 +109,33 @@ func (u *usage) active() bool {
 	return len(u.s.peers) > 0
 }
 
-func (u *usage) loadCodex() {
-	var s codex.Snapshot
-	if id, ok := u.cod.StartupIdentity("", ""); ok {
-		s, _ = u.cod.LoadCached(id)
-	}
-	u.set(func() { u.codex = s })
-}
-
-func (u *usage) fetchCodex() {
+func (u *usage) updateCodex(fetch bool) {
 	var s codex.Snapshot
 	// Check every configured Codex override, including model-specific origins.
 	if id, ok := u.cod.StartupIdentity("", ""); ok {
 		var err error
-		s, err = u.cod.Fetch(id)
-		if err != nil {
+		if fetch {
+			s, err = u.cod.Fetch(id)
+		}
+		if !fetch || err != nil {
 			s, _ = u.cod.LoadCached(id)
 		}
 	}
-	if u.s.ctx.Err() == nil {
+	if !fetch || u.s.ctx.Err() == nil {
 		u.set(func() { u.codex = s })
 	}
 }
 
-func (u *usage) loadClaude() {
-	s := u.ant.LoadCached()
-	u.set(func() { u.claude = s })
-}
-
-func (u *usage) fetchClaude() {
-	s, err := u.ant.Fetch()
-	if err != nil {
+func (u *usage) updateClaude(fetch bool) {
+	var s claude.Snapshot
+	var err error
+	if fetch {
+		s, err = u.ant.Fetch()
+	}
+	if !fetch || err != nil {
 		s = u.ant.LoadCached()
 	}
-	if u.s.ctx.Err() == nil {
+	if !fetch || u.s.ctx.Err() == nil {
 		u.set(func() { u.claude = s })
 	}
 }
@@ -164,9 +151,7 @@ func (u *usage) set(apply func()) {
 		return
 	}
 	u.plans = plans
-	u.s.mu.Lock()
-	u.s.broadcastLocked(event(proto.EventUsageChanged, proto.UsagePlans{Plans: plans}))
-	u.s.mu.Unlock()
+	u.s.broadcast(proto.EventUsageChanged, proto.UsagePlans{Plans: plans})
 }
 
 // reply answers usage.plans under u.mu so a later usage.changed cannot be

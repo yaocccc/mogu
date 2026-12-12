@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/toolviews/cards"
 )
 
@@ -46,10 +47,7 @@ func (m *Model) fastRow(t *tab) (fastState, bool) {
 					levels = append(levels, level)
 				}
 			}
-			value := "auto"
-			if t.speedRoute == r.RouteID && t.speed != "" {
-				value = t.speed
-			}
+			value := render.Variant(t.speedRoute == r.RouteID && t.speed != "", t.speed, "auto")
 			return fastState{native: true, value: value, levels: levels, editable: r.Available && !t.sending}, true
 		}
 		if r.RouteID == "" || r.Provider != "openai-codex" {
@@ -105,15 +103,13 @@ func (m *Model) requestFast() tea.Cmd {
 func (m *Model) setNativeSpeed(t *tab, level string) tea.Cmd {
 	r, _ := m.selectedRoute(t)
 	if !r.Available || t.sending || len(r.Speeds) == 0 || level != "auto" && !slices.Contains(r.Speeds, level) {
-		m.warn(m.tr("Speed unavailable for this model", "当前模型不支持该速度档位"))
-		return nil
+		return m.warn(m.tr("Speed unavailable for this model", "当前模型不支持该速度档位"))
 	}
 	t.speedRoute, t.speed = r.RouteID, level
 	if level == "auto" {
 		t.speed = ""
 	}
-	m.notice(m.tr("Next turns · ", "后续轮次 · ") + level)
-	return nil
+	return m.notice(m.tr("Next turns · ", "后续轮次 · ") + level)
 }
 
 func (m *Model) speedCommand(level, arg string) tea.Cmd {
@@ -125,8 +121,7 @@ func (m *Model) speedCommand(level, arg string) tea.Cmd {
 			level = "normal"
 		}
 	default:
-		m.warn(m.tr("Use on or off", "请使用 on 或 off"))
-		return nil
+		return m.warn(m.tr("Use on or off", "请使用 on 或 off"))
 	}
 	return m.setNativeSpeed(m.cur, level)
 }

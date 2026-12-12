@@ -2,10 +2,8 @@ package claude
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -84,15 +82,7 @@ func (c *Client) credentials() (login, bool, error) {
 	return r, true, nil
 }
 func (c *Client) cachePath(r login) string {
-	if !filepath.IsAbs(c.cacheDir) {
-		return ""
-	}
-	agent, err := filepath.Abs(c.agentDir)
-	if err != nil {
-		return ""
-	}
-	key := sha256.Sum256([]byte(agent + "\x00" + r.Access))
-	return filepath.Join(c.cacheDir, "claude-quota-v1", fmt.Sprintf("%x.json", key))
+	return quota.CachePath(c.cacheDir, "claude-quota-v1", c.agentDir, r.Access)
 }
 func fresh(s Snapshot, now time.Time) bool {
 	if !s.LoggedIn || s.FetchedAt.After(now) || now.Sub(s.FetchedAt) >= 24*time.Hour || len(s.Models) > 4 {

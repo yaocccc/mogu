@@ -1,6 +1,8 @@
 export { default as ActionMenu, type MenuEntry } from './ActionMenu.vue'
 export { default as Button } from './Button.vue'
+export { default as ChoiceSetting } from './ChoiceSetting.vue'
 export { default as Icon } from './Icon.vue'
+export { default as IconButton } from './IconButton.vue'
 export { default as Modal } from './Modal.vue'
 export { default as Popover } from './Popover.vue'
 export { default as ListBox } from './ListBox.vue'

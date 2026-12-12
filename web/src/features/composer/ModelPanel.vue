@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { Methods } from '@/protocol/types'
-import type { ModelInfo } from '@/protocol/types'
+import { Methods, type ModelInfo } from '@/protocol/types'
 import { errorMessage } from '@/protocol/errors'
 import { call } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { tabMeta } from '@/stores/sessions'
-import type { Tab } from '@/stores/sessions'
+import { tabMeta, type Tab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
-import { Icon, Spinner } from '@/ui'
+import { listStep } from '@/ui/keys'
+import { Icon, IconButton, Spinner } from '@/ui'
 import ModelOptions from './ModelOptions.vue'
 import { chooseModel, chooseThinking } from './actions'
 import { fastRow, isOnline, modelKey, previewLevels, shownSettings, sortLevels } from './models'
@@ -41,13 +40,7 @@ async function load() {
   failed.value = ''
   try {
     if (online.value) {
-      const handle = props.tab.session
-      const [m, l] = await Promise.all([
-        call(Methods.SessionModels, { session: handle }),
-        call(Methods.SessionThinkingLevels, { session: handle }).catch(() => null),
-      ])
-      if (my !== token) return
-      live.value = { scoped: m?.scoped ?? [], models: m?.models ?? [], current: m?.current ?? null, levels: sortLevels(l?.levels ?? []) }
+      await refreshLive(my)
     } else {
       const v = await loadPreview(props.tab, true)
       if (my !== token) return
@@ -92,16 +85,23 @@ async function pick(m: ModelInfo, close = true) {
   busySetting.value = true
   const ok = await chooseModel(props.tab, m)
   busySetting.value = false
-  if (ok && online.value) void refreshLive()
+  if (ok && online.value) void refreshLive().catch(() => {}) // keep the previous list on failure
   if (ok && close) emit('close')
 }
 
-async function refreshLive() {
-  try {
-    const [m, l] = await Promise.all([call(Methods.SessionModels, { session: props.tab.session }), call(Methods.SessionThinkingLevels, { session: props.tab.session }).catch(() => null)])
-    live.value = { scoped: m?.scoped ?? [], models: m?.models ?? [], current: m?.current ?? null, levels: sortLevels(l?.levels ?? live.value.levels) }
-  } catch {
-    // keep the last list
+async function refreshLive(request?: number) {
+  const session = props.tab.session
+  const [models, levels] = await Promise.all([
+    call(Methods.SessionModels, { session }),
+    call(Methods.SessionThinkingLevels, { session }).catch(() => null),
+  ])
+  if (request !== undefined && request !== token) return
+  const fallback = request === undefined ? live.value.levels : []
+  live.value = {
+    scoped: models?.scoped ?? [],
+    models: models?.models ?? [],
+    current: models?.current ?? null,
+    levels: sortLevels(levels?.levels ?? fallback),
   }
 }
 
@@ -121,8 +121,8 @@ function stepLevel(d: number) {
 
 function onKey(e: KeyboardEvent) {
   const n = models.value.length
-  if (e.key === 'ArrowDown' && n) cursor.value = (cursor.value + 1) % n
-  else if (e.key === 'ArrowUp' && n) cursor.value = (cursor.value - 1 + n) % n
+  const step = listStep(e)
+  if (step && n) cursor.value = (cursor.value + step + n) % n
   else if (e.key === 'ArrowRight') stepLevel(1)
   else if (e.key === 'ArrowLeft') stepLevel(-1)
   else if (e.key === 'Tab' && hasScope.value) all.value = !all.value
@@ -135,7 +135,7 @@ function onKey(e: KeyboardEvent) {
     emit('close')
   } else return
   e.preventDefault()
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') nextTick(() => root.value?.querySelector(`[data-index="${cursor.value}"]`)?.scrollIntoView({ block: 'nearest' }))
+  if (step) nextTick(() => root.value?.querySelector(`[data-index="${cursor.value}"]`)?.scrollIntoView({ block: 'nearest' }))
 }
 
 onMounted(() => {
@@ -145,7 +145,7 @@ onMounted(() => {
 watch(() => props.tab.id, load)
 
 function label(m: ModelInfo) {
-  return m.name && m.name !== m.id ? m.name : m.id
+  return m.name || m.id
 }
 </script>
 
@@ -167,9 +167,7 @@ function label(m: ModelInfo) {
         <button class="rounded px-1.5 py-0.5" :class="!all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-enabled" @click="all = false">{{ t('Enabled', '已启用') }}</button>
         <button class="rounded px-1.5 py-0.5" :class="all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-all" @click="all = true">{{ t('All', '全部') }}</button>
       </div>
-      <button class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg" :title="t('Close', '关闭')" :aria-label="t('Close', '关闭')" @click="emit('close')">
-        <Icon name="x" :size="14" />
-      </button>
+      <IconButton icon="x" :size="14" :label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg" @click="emit('close')" />
     </div>
 
     <div class="max-h-64 overflow-y-auto py-1" role="listbox" data-testid="model-list">

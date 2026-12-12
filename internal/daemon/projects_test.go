@@ -142,9 +142,7 @@ func TestProjectsSortedByRecentUse(t *testing.T) {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		var back []fileProject
-		if err = json.Unmarshal(data, &back); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(data, &back))
 		return back
 	}
 	lastPushed := func(c *wire, want int) proto.ProjectsResult {

@@ -25,9 +25,7 @@ const html = computed(() => {
 const numbers = computed(() => {
   if (props.start <= 0) return ''
   const n = text.value === '' ? 1 : text.value.split('\n').length
-  const out: string[] = []
-  for (let i = 0; i < n; i++) out.push(String(props.start + i))
-  return out.join('\n')
+  return Array.from({ length: n }, (_, i) => props.start + i).join('\n')
 })
 </script>
 

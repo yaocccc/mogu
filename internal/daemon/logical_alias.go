@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -51,8 +51,8 @@ func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (c
 	if err != nil {
 		return v, m, err
 	}
-	tag := legacyInode(st)
-	if tag == "" || !singleNativeLink(st) {
+	tag := pi.InodeTag(st)
+	if tag == "" || !pi.SingleLink(st) {
 		return v, m, logicalUnavailable("unverified_identity")
 	}
 	root := l.DiscoveryNamespace()
@@ -95,6 +95,23 @@ func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (c
 	return v, m, err
 }
 
+// Verify the complete native key on every use of a previously resolved alias.
+// This deliberately repeats fileMember after asynchronous reads or updates.
+func (s *Server) verifyFileMember(ctx context.Context, file, id string, key driver.NativeKey) (catalog.Logical, catalog.Member, error) {
+	row, m, err := s.fileMember(ctx, file, false)
+	if err == nil && (row.ID != id || m.Key != key) {
+		err = logicalUnavailable("unverified_identity")
+	}
+	return row, m, err
+}
+
+// Match an actor only to the native file it opened. Membership and
+// namespace checks are independent of the handle's cached selection.
+func (h *handle) matchesPiFile(key driver.NativeKey) bool {
+	tag, _, _ := pi.SplitLocator(key)
+	return h.state.ID == key.ID && h.selected != nil && pi.InodeTag(h.selected) == tag
+}
+
 // legacyPath returns a candidate only for the configured Pi store. The open
 // and mutation paths revalidate it under the existing Pi ownership checks.
 func (s *Server) legacyPath(m catalog.Member) string {
@@ -102,14 +119,17 @@ func (s *Server) legacyPath(m catalog.Member) string {
 	if !ok || i.ID != m.Instance || m.Key.Kind != "pi" || m.Key.Namespace != l.DiscoveryNamespace() {
 		return ""
 	}
-	_, rel, ok := strings.Cut(m.Key.Discriminator, ":")
-	if !ok || !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || filepath.Ext(rel) != ".jsonl" {
+	_, rel, ok := pi.SplitLocator(m.Key)
+	if !ok {
 		return ""
 	}
 	return filepath.Join(m.Key.Namespace, rel)
 }
+func (s *Server) hasPiAlias(v catalog.Logical, ms []catalog.Member) bool {
+	return len(ms) == 1 && !v.Hidden && s.legacyPath(ms[0]) != ""
+}
 func (s *Server) legacyVisible(v catalog.Logical, ms []catalog.Member) bool {
-	return len(ms) == 1 && !v.Hidden && s.legacyPath(ms[0]) != "" && s.index.CompatiblePi(s.ctx, v.ID, ms[0].Key)
+	return s.hasPiAlias(v, ms) && s.index.CompatiblePi(s.ctx, v.ID, ms[0].Key)
 }
 
 func (s *Server) pureMember(ctx context.Context, v catalog.Logical) (catalog.Member, error) {
@@ -138,17 +158,26 @@ func (s *Server) checkFileAccess(ctx context.Context, file string) error {
 	return err
 }
 
-func (h *handle) sameColdMember(ms []catalog.Member) bool {
+// Membership published by the live writer supersedes the original cold snapshot.
+func (h *handle) timelineMembership() []catalog.Member {
 	if now := h.routes.membership.Load(); now != nil {
-		return slices.Equal(*now, ms)
+		return *now
 	}
-	if h.timelineMembers != nil {
-		return slices.Equal(h.timelineMembers, ms)
+	return h.timelineMembers
+}
+
+func (h *handle) sameColdMember(ms []catalog.Member) bool {
+	if current := h.timelineMembership(); current != nil {
+		return slices.Equal(current, ms)
 	}
 	if len(ms) != 1 {
 		return h.coldMember == (catalog.Member{})
 	}
 	return h.coldMember == ms[0]
+}
+
+func readsHistory(method string) bool {
+	return method == proto.MethodSessionSubscribe || method == proto.MethodSessionHistory || method == proto.MethodSessionItemChunk
 }
 
 // Called before legacy operations addressed by a known handle (not just open).
@@ -160,12 +189,13 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 	if method == proto.MethodSessionUnsubscribe {
 		return nil
 	}
+	reading := readsHistory(method)
 	if h.usesController() {
 		if !p.logical.Load() {
 			return logicalUnavailable("logical_session_required")
 		}
-		switch method {
-		case proto.MethodSessionSubscribe, proto.MethodSessionHistory, proto.MethodSessionItemChunk:
+		switch {
+		case reading:
 			if h.availability != "available" {
 				return logicalUnavailable(h.availability)
 			}
@@ -177,14 +207,14 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 				return logicalUnavailable("binding_changed")
 			}
 			return nil
-		case proto.MethodSessionDialog:
+		case method == proto.MethodSessionDialog:
 			if !p.nativeDialogsEnabled() {
 				return logicalUnavailable("negotiation_required")
 			}
 			return nil // actor checks subscription, live occurrence and binding epoch
-		case proto.MethodSessionClose:
+		case method == proto.MethodSessionClose:
 			return nil
-		case proto.MethodSessionFork:
+		case method == proto.MethodSessionFork:
 			return logicalUnavailable("unsupported_fork")
 		}
 		return logicalUnavailable("read_only")
@@ -205,24 +235,20 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 			return err
 		}
 
-		if p.logical.Load() {
-			switch method {
-			case proto.MethodSessionSubscribe, proto.MethodSessionHistory, proto.MethodSessionItemChunk:
-				v.Hidden = false
-			}
+		if reading && p.logical.Load() {
+			v.Hidden = false
 		}
-		if method == proto.MethodSessionDialog || p.routes.Load() && (method == proto.MethodSessionWorkerTranscript || method == proto.MethodSessionSubscribe || method == proto.MethodSessionHistory || method == proto.MethodSessionItemChunk) {
-			ms, e := s.index.Members(p.ctx, id)
-			if e != nil {
-				return e
-			}
-			if len(ms) != 1 || s.legacyPath(ms[0]) == "" || v.Hidden {
-				return logicalUnavailable("logical_session_required")
-			}
-			return nil
+		// Dialogs and negotiated readers can access the Pi projection while
+		// the selection is fenced. Legacy commands still require compatibility.
+		reader := method == proto.MethodSessionDialog || p.routes.Load() && (reading || method == proto.MethodSessionWorkerTranscript)
+		ms, e := s.index.Members(p.ctx, id)
+		if e != nil {
+			return e
 		}
-		_, err = s.pureMember(p.ctx, v)
-		return err
+		if !s.hasPiAlias(v, ms) || !reader && !s.index.CompatiblePi(s.ctx, v.ID, ms[0].Key) {
+			return logicalUnavailable("logical_session_required")
+		}
+		return nil
 	}
 	// An unnegotiated Pi draft can predate its first saved native record.
 	// Do not let that handle bypass ownership if discovery has since claimed it.

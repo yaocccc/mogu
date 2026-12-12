@@ -1,4 +1,4 @@
-import { registerCommand, registerMessageAction } from '@/ext'
+import { registerBuiltin, registerMessageAction } from '@/ext'
 import { activeTab, tabMeta } from '@/stores/sessions'
 import { openLayer, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -22,26 +22,12 @@ export function install(): void {
       if (ctx.tab) void requestFork(ctx.tab, ctx.item.id)
     },
   })
-  registerCommand({
-    name: 'fork',
-    description: () => t('Fork a new session from one of this session’s turns', '从本会话的某一轮分叉出新会话并查看它'),
-    order: 60,
-    run: ({ tab }) => {
-      const cur = tab ?? activeTab.value
-      const why = cannotFork(cur)
-      if (why || !cur) {
-        toast('warning', why)
-        return
-      }
-      if (forking[cur.id]) {
-        toast('info', t('A fork is already being created', '正在创建分支'))
-        return
-      }
-      if (!forkChoices(cur.snapshot?.items ?? []).length) {
-        toast('warning', t('No turn to fork from yet', '还没有可分叉的轮次'))
-        return
-      }
-      openLayer(ForkPicker, { tabId: cur.id, session: cur.session })
-    },
-  })
+  registerBuiltin('fork', ['Fork a new session from one of this session’s turns', '从本会话的某一轮分叉出新会话并查看它'], ({ tab }) => {
+    const cur = tab ?? activeTab.value
+    const why = cannotFork(cur)
+    if (why || !cur) toast('warning', why)
+    else if (forking[cur.id]) toast('info', t('A fork is already being created', '正在创建分支'))
+    else if (!forkChoices(cur.snapshot?.items ?? []).length) toast('warning', t('No turn to fork from yet', '还没有可分叉的轮次'))
+    else openLayer(ForkPicker, { tabId: cur.id, session: cur.session })
+  }, { order: 60 })
 }

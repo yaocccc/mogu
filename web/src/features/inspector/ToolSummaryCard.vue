@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, reactive } from 'vue'
+import { computed } from 'vue'
 import type { ToolCardProps } from '@/ext'
 import { openToolPage } from './open'
 import { t } from '@/lib/i18n'
@@ -15,9 +15,7 @@ import { summary } from './sections'
  * every tool card it starts folded (the user's choice is kept per tab).
  */
 const props = defineProps<ToolCardProps>()
-const ctx = inject<{ auto(id: string): boolean; scope: string }>('mogu:tool-fold', { auto: () => false, scope: '' })
-const foldKey = computed(() => (ctx.scope || (props.tab?.id || props.session || (props.readonly ? 'readonly' : '')) + '|') + props.item.id)
-const open = computed(() => folds[foldKey.value] ?? false)
+const { open, toggle } = usePlanFold(props)
 const ICONS: Record<string, string> = {
   ask_question: 'question',
   update_plan: 'check',
@@ -41,15 +39,12 @@ const steps = computed(() => {
 })
 
 const foldable = computed(() => steps.value.length > 0 || (props.item.toolSummary && props.item.toolName === 'update_plan'))
-
-function view() {
-  openToolPage(props)
-}
 </script>
 
 <script lang="ts">
-/** Unfolded plan cards, by "<tab or session>|<item id>". */
-const folds = reactive<Record<string, boolean>>({})
+import { cardFold, foldChoices } from '@/ui/folds'
+
+const usePlanFold = cardFold(foldChoices(Infinity), false)
 </script>
 
 <template>
@@ -57,7 +52,7 @@ const folds = reactive<Record<string, boolean>>({})
     :name="item.toolName" :icon="ICONS[item.toolName ?? ''] ?? 'tool'" :status="status"
     :open="foldable ? open : undefined"
     :title="foldable ? (open ? t('Fold', '折叠') : t('Unfold', '展开')) : t('View details', '查看详情')"
-    @toggle="folds[foldKey] = !open" @view="view"
+    @toggle="toggle" @view="openToolPage(props)"
   >
     <template #summary>
       <span v-if="text" class="min-w-0 flex-1 truncate text-meta text-muted">{{ text }}</span>

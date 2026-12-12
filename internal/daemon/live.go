@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
@@ -28,23 +29,20 @@ const (
 // ensureLive calls then once the handle is live or starting failed. Only
 // spawning Pi happens on the actor; the initial queries run outside it.
 func (h *handle) ensureLive(then func(error)) {
-	if h.routes.piClosing != nil || h.routes.cleanupFenced {
+	switch {
+	case h.routes.piClosing != nil || h.routes.cleanupFenced:
 		then(logicalUnavailable("binding_closing"))
 		return
-	}
-	if h.usesController() {
+	case h.usesController():
 		then(logicalUnavailable("read_only"))
 		return
-	}
-	if h.phase == proto.PhaseCold && !filepath.IsAbs(h.state.Cwd) {
+	case h.phase == proto.PhaseCold && !filepath.IsAbs(h.state.Cwd):
 		then(logicalUnavailable("unlocated_cwd"))
 		return
-	}
-	switch h.phase {
-	case proto.PhaseLive:
+	case h.phase == proto.PhaseLive:
 		then(nil)
 		return
-	case proto.PhaseStarting:
+	case h.phase == proto.PhaseStarting:
 		h.startWaiters = append(h.startWaiters, then)
 		return
 	}
@@ -93,11 +91,11 @@ func (h *handle) ensureLive(then func(error)) {
 	if c := h.creation; c != nil {
 		// The lease has now created and selected the empty inode, but Pi has
 		// not returned get_state. Also quarantine it under a renamed locator.
-		if h.selected == nil || h.selected.Size() != 0 || !singleNativeLink(h.selected) {
+		if h.selected == nil || h.selected.Size() != 0 || !pi.SingleLink(h.selected) {
 			h.failed(logicalUnavailable("unverified_identity"))
 			return
 		}
-		if err := h.s.index.RecordCreateLease(h.s.ctx, c.op, c.rel, legacyInode(h.selected)); err != nil {
+		if err := h.s.index.RecordCreateLease(h.s.ctx, c.op, c.rel, pi.InodeTag(h.selected)); err != nil {
 			h.failed(err)
 			return
 		}
@@ -228,9 +226,7 @@ func (h *handle) startRefresh() {
 	h.refreshing, h.refreshAgain = h.refreshSeq, false
 	seq, c, rev, file, id := h.refreshSeq, h.client, h.rev, h.file, h.state.ID
 	prep := h.state.SnapshotPreparation()
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, refreshTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, refreshTimeout, func(ctx context.Context) {
 		r := querySnapshot(ctx, c, file, id, prep)
 		h.post(func() { h.finishRefresh(seq, c, rev, r) })
 	})
@@ -316,26 +312,23 @@ func (h *handle) mayClose(force bool, then func(error)) {
 }
 
 func (h *handle) mayCloseChecked(force bool, then func(error)) {
-	if h.routes.piClosing != nil {
+	switch {
+	case h.routes.piClosing != nil:
 		then(logicalUnavailable("binding_closing"))
-		return
-	}
-	if force {
+	case force:
 		then(nil)
-		return
-	}
-	if h.busy() {
+	case h.busy():
 		then(problem(proto.CodeBusy, "session has pending work"))
-		return
-	}
-	if h.barrierErr != nil && h.phase == proto.PhaseLive {
+	case h.barrierErr != nil && h.phase == proto.PhaseLive:
 		then(problem(proto.CodeBusy, "background activity unconfirmed: "+h.barrierErr.Error()))
-		return
-	}
-	if h.client == nil || h.phase != proto.PhaseLive {
+	case h.client == nil || h.phase != proto.PhaseLive:
 		then(nil)
-		return
+	default:
+		h.checkPiIdle(then)
 	}
+}
+
+func (h *handle) checkPiIdle(then func(error)) {
 	c, epoch := h.client, h.routes.epoch
 	h.inflight++ // busy, and never reclaimed, while the check runs
 	h.ops.Go(func() {
@@ -391,9 +384,7 @@ func (h *handle) requestContextStats() {
 	}
 	h.ctxStats.client, h.ctxStats.pending = h.client, false
 	c, epoch, id := h.client, h.ctxStats.epoch, h.state.ID
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, 15*time.Second)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, 15*time.Second, func(ctx context.Context) {
 		raw, err := pirpc.Stats(ctx, c)
 		h.post(func() { h.applyContextStats(c, epoch, id, raw, err) })
 	})
@@ -408,10 +399,8 @@ func (h *handle) applyContextStats(c *rpc.Client, epoch uint64, id string, raw j
 		h.ctxStats.pending = false
 		return
 	}
-	if err == nil && epoch == h.ctxStats.epoch && h.state.ID == id && len(raw) > 0 {
-		if pirpc.ApplyContextStats(&h.state.Stats, raw) {
-			h.publish()
-		}
+	if err == nil && epoch == h.ctxStats.epoch && h.state.ID == id && len(raw) > 0 && pirpc.ApplyContextStats(&h.state.Stats, raw) {
+		h.publish()
 	}
 	if h.ctxStats.pending {
 		h.requestContextStats()
@@ -426,7 +415,7 @@ func (h *handle) requestGit() {
 	}
 	h.gitAsked++
 	seq := h.gitAsked
-	h.s.gitStatus(cwd, func(g *view.GitStatus) {
+	h.s.gitStatusFor(cwd, false, func(g *view.GitStatus) {
 		// Never make the shared query wait for this actor (e.g. while it
 		// waits for a stopping Pi). post gives up once the handle is gone.
 		go h.post(func() {

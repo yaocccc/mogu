@@ -35,9 +35,7 @@ func TestReconcileIdleTurnFences(t *testing.T) {
 					}
 				}
 			}
-			if err = s.RecoverOperations(ctx); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, s.RecoverOperations(ctx))
 			ack, err := s.AcknowledgeOperation(ctx, "ack")
 			require.NoError(t, err)
 			if _, err = s.db.Exec(`INSERT INTO tail_fences VALUES(?,'create')`, l.ID); err != nil {

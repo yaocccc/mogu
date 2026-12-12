@@ -55,12 +55,8 @@ func expiredSessionClaim(t *testing.T) (string, string, *SessionLease) {
 	l.claim.OwnerPID, l.claim.LauncherPID = cmd.Process.Pid, cmd.Process.Pid
 	l.claim.Birth, l.claim.LauncherBirth = birth, birth
 	l.claim.Unclean = true
-	if err = publishSessionClaim(l.root, l.key, l.claim); err != nil {
-		t.Fatal(err)
-	}
-	if err = l.file.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, publishSessionClaim(l.root, l.key, l.claim))
+	require.NoError(t, l.file.Close())
 	l.closed = true
 	return agent, path, l
 }
@@ -285,9 +281,7 @@ func TestSessionProbeRespectsLockWithoutClaim(t *testing.T) {
 	l, err := AcquireSession(agent, path)
 	require.NoError(t, err)
 	defer l.file.Close()
-	if err = os.Remove(filepath.Join(l.root, "claims", l.key+".json")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(filepath.Join(l.root, "claims", l.key+".json")))
 	v, err := ProbeSession(agent, path)
 	require.Thatf(t, err == nil && v.Busy && v.Uncertain, "metadata absence overrode held OS lock: %+v %v", v, err)
 	expectSessionBusy(t, agent, path)
@@ -362,14 +356,10 @@ func TestSessionRecoveryWaitsForOrphanGroupMembers(t *testing.T) {
 				}
 			}()
 			l.claim.LauncherPID, l.claim.LauncherBirth = cmd.Process.Pid, processBirth(cmd.Process.Pid)
-			if err = publishSessionClaim(l.root, l.key, l.claim); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, publishSessionClaim(l.root, l.key, l.claim))
 			lock.Close()
 			input.Close()
-			if err = cmd.Wait(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, cmd.Wait())
 			v := expectSessionBusy(t, agent, path)
 			require.Thatf(t, v.Uncertain && (mode != "drop" || strings.Contains(v.Reason, "process group")), "live orphan missed: %+v", v)
 			_ = syscall.Kill(child, syscall.SIGKILL)

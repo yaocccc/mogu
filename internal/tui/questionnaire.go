@@ -10,6 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 // askQuestionTitle marks the optional ask-question extension's RPC dialog:
@@ -136,10 +137,7 @@ func (q *questionnaire) refresh(p *popup) {
 		return
 	}
 	x := q.Questions[q.active]
-	p.message = x.Question
-	if q.note != "" {
-		p.message += q.note
-	}
+	p.message = x.Question + q.note
 	if q.input {
 		p.kind, p.hasEdit = kindInput, true
 		p.help = l.Text("Enter save answer · Esc cancel", "Enter 保存答案 · Esc 取消")
@@ -148,10 +146,7 @@ func (q *questionnaire) refresh(p *popup) {
 	for _, v := range x.Options {
 		mark := ""
 		if x.MultiSelect {
-			mark = "[ ] "
-			if slices.Contains(q.answers[q.active].Answers, v) {
-				mark = "[✓] "
-			}
+			mark = render.Variant(slices.Contains(q.answers[q.active].Answers, v), "[✓] ", "[ ] ")
 		}
 		p.options = append(p.options, option{label: mark + v, value: v})
 	}
@@ -174,7 +169,7 @@ func (q *questionnaire) refresh(p *popup) {
 func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	q := p.quest
 	ch := config.KeyChord(k)
-	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
+	match := m.opts.Keys.Matcher(ch)
 	submit := match("tui.select.confirm") || match("tui.input.submit")
 	if match("tui.select.cancel") {
 		return m.closePopup(p)
@@ -183,22 +178,11 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		if submit {
 			return m.questSubmit(p)
 		}
-		for _, a := range m.opts.Keys.Actions() {
-			if (strings.HasPrefix(a, "tui.editor.") || a == "tui.input.newLine") && match(a) {
-				return p.edit.Update(a, k)
-			}
-		}
-		return p.edit.Update("", k)
+		return p.edit.Update(m.editorAction(match, true), k)
 	}
-	switch {
-	case match("tui.select.up"):
-		p.selected = max(0, p.selected-1)
-	case match("tui.select.down"):
-		p.selected = min(len(p.options)-1, p.selected+1)
-	case match("tui.select.pageUp"):
-		p.selected = max(0, p.selected-max(1, m.lay.ask.rows-1))
-	case match("tui.select.pageDown"):
-		p.selected = min(len(p.options)-1, p.selected+max(1, m.lay.ask.rows-1))
+	switch delta := selectionDelta(match, m.lay.ask.rows-1); {
+	case delta != 0:
+		p.selected = max(0, min(p.selected+delta, len(p.options)-1))
 	case submit:
 		return m.questSubmit(p)
 	case ch == "left" || ch == "right":
@@ -206,10 +190,7 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		if q.Review || count > 1 {
 			count++
 		}
-		d := 1
-		if ch == "left" {
-			d = -1
-		}
+		d := render.Variant(ch == "left", -1, 1)
 		q.active = (q.active + d + count) % count
 		q.note = ""
 		p.selected, p.top = 0, 0
@@ -232,16 +213,14 @@ func (m *Model) questToggle(p *popup) {
 		return
 	}
 	a := &q.answers[q.active]
-	if p.selected >= len(x.Options) {
-		// Unchecking a custom answer removes it; a replacement is typed anew.
-		v := a.CustomAnswers[p.selected-len(x.Options)]
-		a.Answers = slices.DeleteFunc(a.Answers, func(s string) bool { return s == v })
-		a.CustomAnswers = slices.DeleteFunc(a.CustomAnswers, func(s string) bool { return s == v })
-	} else if v := x.Options[p.selected]; slices.Contains(a.Answers, v) {
-		a.Answers = slices.DeleteFunc(a.Answers, func(s string) bool { return s == v })
-		a.CustomAnswers = slices.DeleteFunc(a.CustomAnswers, func(s string) bool { return s == v })
+	// Unchecking a custom answer removes it; a replacement is typed anew.
+	value := p.options[p.selected].value
+	if p.selected >= len(x.Options) || slices.Contains(a.Answers, value) {
+		matches := func(s string) bool { return s == value }
+		a.Answers = slices.DeleteFunc(a.Answers, matches)
+		a.CustomAnswers = slices.DeleteFunc(a.CustomAnswers, matches)
 	} else {
-		a.Answers = append(a.Answers, v)
+		a.Answers = append(a.Answers, value)
 	}
 	a.Completed = false
 	q.refresh(p)

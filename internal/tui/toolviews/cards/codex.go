@@ -3,18 +3,9 @@
 package cards
 
 // CodexMultiplier is presentation-only; persisted mode values remain unchanged.
-func CodexMultiplier(mode string) string {
-	switch mode {
-	case "normal":
-		return "x1"
-	case "fast":
-		return "x2.5"
-	case "ultrafast":
-		return "x8"
-	default:
-		return ""
-	}
-}
+var multipliers = map[string]string{"normal": "x1", "fast": "x2.5", "ultrafast": "x8"}
+
+func CodexMultiplier(mode string) string { return multipliers[mode] }
 
 func CodexModeLabel(mode string) string {
 	if x := CodexMultiplier(mode); x != "" {

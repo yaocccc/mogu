@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/input"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
@@ -89,12 +91,7 @@ func (m *Model) dropModals(drop func(*popup) bool) {
 }
 
 func (m *Model) findPopup(tag string) *popup {
-	for _, p := range m.modals {
-		if p.tag == tag {
-			return p
-		}
-	}
-	return nil
+	return firstMatch(m.modals, func(p *popup) bool { return p.tag == tag })
 }
 
 // visible returns indices of options matching the filter text.
@@ -147,9 +144,19 @@ func (m *Model) confirm(session, title, message string, yes func(*Model) tea.Cmd
 		if o.value == "yes" {
 			return yes(m)
 		}
+		if p.cancel != nil {
+			return p.cancel(m)
+		}
 		return nil
 	}
 	return m.push(p)
+}
+
+// Bookmarks and projects are removed from a list. Default to Cancel.
+func (m *Model) confirmRemoval(tag, title, message string, yes func(*Model) tea.Cmd) *popup {
+	p := m.confirm("", title, message, yes)
+	p.tag, p.selected, p.options[0].label = tag, 1, m.tr("Delete", "删除")
+	return p
 }
 
 func (m *Model) prompt(session, title, placeholder, value string, submit func(*Model, string) tea.Cmd) *popup {
@@ -180,13 +187,15 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	if f, ok := p.stash.(*daemonPairForm); ok && p.tag == pairTag {
 		return m.daemonPairKey(p, f, k, ch)
 	}
-	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
+	match := m.opts.Keys.Matcher(ch)
 	if p.extra != nil {
 		if cmd, ok := p.extra(m, p, ch); ok {
 			return cmd
 		}
 	}
-	vis := p.visible()
+	rows := render.Variant(m.cur != nil && m.cur.ask == p, m.lay.ask.rows, m.lay.popup.rows)
+	step, page := selectionStep(match), pageDelta(match, rows-1)
+	n := len(p.visible())
 	switch {
 	case match("tui.select.cancel"):
 		return m.closePopup(p)
@@ -198,31 +207,14 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		return p.submit(m, p.edit.Value())
 	case p.kind == kindEditor && (match("tui.input.submit") || match("tui.input.newLine")):
 		return p.edit.Update("tui.input.newLine", tea.KeyPressMsg{Code: tea.KeyEnter})
-	case p.kind != kindEditor && (match("tui.select.up") || match("tui.select.down")) && (len(vis) > 0 || p.kind == kindText):
-		d := 1
-		if match("tui.select.up") {
-			d = -1
-		}
-		if p.kind == kindText {
-			p.top = max(0, p.top+d)
-			return nil
-		}
-		p.moveTo(m, (p.selected+d+len(vis))%len(vis))
+	case p.kind == kindText && (step != 0 || page != 0):
+		p.top = max(0, p.top+cmp.Or(step, page))
 		return nil
-	case match("tui.select.pageUp") || match("tui.select.pageDown"):
-		rows := m.lay.popup.rows
-		if m.cur.ask == p {
-			rows = m.lay.ask.rows
-		}
-		d := max(1, rows-1)
-		if match("tui.select.pageUp") {
-			d = -d
-		}
-		if p.kind == kindText {
-			p.top = max(0, p.top+d)
-		} else {
-			p.moveTo(m, p.selected+d)
-		}
+	case p.kind != kindEditor && n > 0 && step != 0:
+		p.moveTo(m, (p.selected+step+n)%n)
+		return nil
+	case page != 0:
+		p.moveTo(m, p.selected+page)
 		return nil
 	case match("tui.select.confirm") || match("tui.input.submit"):
 		if p.kind == kindText {
@@ -245,18 +237,12 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	if !p.hasEdit {
 		return nil
 	}
+	return m.editPopup(p, m.editorAction(match, false), k)
+}
+
+func (m *Model) editPopup(p *popup, action string, msg tea.Msg) tea.Cmd {
 	before := p.edit.Value()
-	var cmd tea.Cmd
-	handled := false
-	for _, a := range m.opts.Keys.Actions() {
-		if strings.HasPrefix(a, "tui.editor.") && match(a) {
-			cmd, handled = p.edit.Update(a, k), true
-			break
-		}
-	}
-	if !handled {
-		cmd = p.edit.Update("", k)
-	}
+	cmd := p.edit.Update(action, msg)
 	if p.edit.Value() != before {
 		return tea.Batch(cmd, m.popupChanged(p))
 	}
@@ -293,11 +279,9 @@ type popupGeom struct {
 // "› " selection, a position hint and a help row. avail is the height above
 // the editor; the caller bottom-aligns the box there.
 func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
-	if page, ok := p.stash.(*dashboardPage); ok {
-		return m.renderDashboardPage(p, page, w, avail)
-	}
-	if page, ok := p.stash.(*themePage); ok {
-		return m.renderThemePage(p, page, w, avail)
+	switch p.stash.(type) {
+	case *dashboardPage, *themePage:
+		return m.renderSettingsPage(p, w, avail)
 	}
 	if p.tag == "setting" && w >= 50 && avail >= 11 {
 		return m.renderSettings(p, w, avail)
@@ -319,19 +303,14 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		return m.compactPopup(p, w, avail, vis)
 	}
 	inline := m.cur.ask == p
-	maxWidth := 72
-	if inline {
-		maxWidth = 100
-	}
+	maxWidth := render.Variant(inline, 100, 72)
 	pw := min(maxWidth, max(1, w-4))
 	inner := pw - 4
 	maxH := avail
 	var head []string
 	head = append(head, bold(m.askTitle(p), th.Text))
 	if inline && p.subtitle != "" {
-		for _, s := range wrapText(p.subtitle, inner) {
-			head = append(head, paint(s, th.Accent))
-		}
+		head = paintWrapped(head, p.subtitle, inner, th.Accent)
 	} else if p.subtitle != "" {
 		head = append(head, paint(clip(p.subtitle, inner), th.Accent))
 	}
@@ -345,14 +324,8 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	}
 	editRows := 0
 	if p.hasEdit {
-		editRows = 1
-		if p.kind == kindEditor {
-			editRows = min(10, max(3, maxH/3))
-		}
+		editRows = render.Variant(p.kind == kindEditor, min(10, max(3, maxH/3)), 1)
 		p.edit.Resize(inner, editRows)
-		if p.kind != kindEditor {
-			editRows = max(1, min(editRows, p.edit.Area.Height()))
-		}
 	}
 	listed := p.kind != kindText && p.kind != kindEditor && (p.kind != kindInput || len(p.options) > 0)
 	help := p.help
@@ -404,18 +377,14 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 			msg = nil
 		}
 	}
-	optRows := 0
-	if listed {
-		optRows = min(8, max(1, len(vis)), max(0, maxH-fixed-len(msg)))
-	}
+	optRows := render.Variant(listed, min(8, max(1, len(vis)), max(0, maxH-fixed-len(msg))), 0)
 	budget := max(0, maxH-fixed-len(msg))
 	if len(wrapped) > 0 && budget > 0 {
 		p.top, optRows = optionWindow(wrapped, p.selected, p.top, budget)
 	} else if optRows > 0 {
 		p.top = max(0, min(p.selected-optRows/2, len(vis)-optRows))
 	}
-	var body []string
-	body = append(body, head...)
+	body := head
 	for _, s := range msg {
 		body = append(body, paint(s, th.Muted))
 	}
@@ -440,10 +409,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 			continue
 		}
 		o := p.options[vis[n]]
-		mark, c := "  ", th.Text
-		if o.color != "" {
-			c = o.color
-		}
+		mark, c := "  ", cmp.Or(o.color, th.Text)
 		if o.disabled {
 			c = th.Muted
 		}
@@ -477,19 +443,34 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		body = append(body, paint(hint, th.Muted))
 	}
 	body = append(body, paint(clip(m.askHelp(p, help), inner), th.Muted))
-	height := min(maxH, len(body)+2)
-	rows := []string{paint("╭"+strings.Repeat("─", pw-2)+"╮", th.Accent)}
-	for _, l := range fitRows(body, inner, height-2) {
-		rows = append(rows, paint("│", th.Accent)+" "+l+" "+paint("│", th.Accent))
-	}
-	rows = append(rows, paint("╰"+strings.Repeat("─", pw-2)+"╯", th.Accent))
-	rows = frames.Gradient("popup", rows, pw, th)
+	rows := m.popupFrame(body, pw, maxH)
 	g.h = len(rows)
 	if g.editY+g.editRows > g.h-1 {
 		g.editRows = max(0, g.h-1-g.editY)
 		g.editable = g.editRows > 0
 	}
 	return rows, g
+}
+
+func (m *Model) popupFrame(body []string, width, available int) []string {
+	return m.boxFrame(body, width, min(len(body)+2, available), false)
+}
+
+func (m *Model) boxFrame(body []string, width, height int, sidebar bool) []string {
+	th := m.opts.Theme
+	kind, color := "popup", th.Accent
+	line := strings.Repeat("─", width-2)
+	top, bottom := "╭"+line+"╮", "╰"+line+"╯"
+	if sidebar {
+		kind, color = "sidebar", th.Border
+		top, bottom = "┌"+line+"┐", "└"+line+"┘"
+	}
+	side := paint("│", color)
+	rows := []string{paint(top, color)}
+	for _, l := range fitRows(body, width-4, height-2) {
+		rows = append(rows, side+" "+l+" "+side)
+	}
+	return frames.Gradient(kind, append(rows, paint(bottom, color)), width, th)
 }
 
 func (o option) displayLabel() string {
@@ -551,10 +532,7 @@ func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popup
 		parts := wrapText(p.options[vis[p.selected]].displayLabel(), w-2)
 		n := min(len(parts), max(1, h-len(rows)-1))
 		for j, s := range parts[:n] {
-			mark := "  "
-			if j == 0 {
-				mark = "› "
-			}
+			mark := render.Variant(j == 0, "› ", "  ")
 			if j+1 == n && n < len(parts) {
 				s = ansi.Truncate(s, w-3, "") + "…"
 			}

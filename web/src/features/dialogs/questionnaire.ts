@@ -6,6 +6,8 @@
  * cavaldos): the reply value must be byte-for-byte what the TUI sends.
  */
 
+import { obj, parseJSON, type Obj } from '@/lib/values'
+
 export const ASK_QUESTION_TITLE = 'pi-goui:ask-question:v1'
 
 export interface Question {
@@ -25,34 +27,12 @@ export interface Answer {
 /** A note shown after the question text (translated by the view). */
 export type QuestionNote = '' | 'submit-first' | 'choose-one'
 
-type JSONObject = Record<string, unknown>
-
 // encoding/json matches keys case-insensitively when there is no exact match.
-function field(o: JSONObject, name: string): unknown {
-  if (Object.prototype.hasOwnProperty.call(o, name)) return o[name]
+function field(o: Obj, name: string): unknown {
+  if (Object.hasOwn(o, name)) return o[name]
   const lower = name.toLowerCase()
   for (const k of Object.keys(o)) if (k.toLowerCase() === lower) return o[k]
   return undefined
-}
-
-class Invalid extends Error {}
-
-function str(v: unknown): string {
-  if (v === undefined || v === null) return ''
-  if (typeof v !== 'string') throw new Invalid()
-  return v
-}
-
-function bool(v: unknown): boolean {
-  if (v === undefined || v === null) return false
-  if (typeof v !== 'boolean') throw new Invalid()
-  return v
-}
-
-function strings(v: unknown): string[] {
-  if (v === undefined || v === null) return []
-  if (!Array.isArray(v)) throw new Invalid()
-  return v.map(str)
 }
 
 /** goJSON is JSON.stringify with encoding/json's HTML-safe escaping. */
@@ -62,29 +42,24 @@ export function goJSON(v: unknown): string {
 
 /** parseQuestions decodes a placeholder like parseQuestionnaire; null when it is not one. */
 export function parseQuestions(payload: string | undefined | null): { questions: Question[]; review: boolean } | null {
-  let raw: unknown
-  try {
-    raw = JSON.parse(payload ?? '')
-  } catch {
-    return null
+  const raw = obj(parseJSON(payload))
+  if (!raw) return null
+  const list = field(raw, 'questions')
+  const review = field(raw, 'review') ?? false
+  if (!Array.isArray(list) || !list.length || typeof review !== 'boolean') return null
+  const questions: Question[] = []
+  for (const value of list) {
+    const o = obj(value)
+    if (!o) return null
+    const question = field(o, 'question')
+    const label = field(o, 'label') ?? ''
+    const multiSelect = field(o, 'multiSelect') ?? false
+    const options = field(o, 'options') ?? []
+    if (typeof question !== 'string' || !question.trim() || typeof label !== 'string' || typeof multiSelect !== 'boolean') return null
+    if (!Array.isArray(options) || !options.every(v => v == null || typeof v === 'string')) return null
+    questions.push({ question, label, options: options.map(v => v ?? ''), multiSelect })
   }
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
-  try {
-    const list = field(raw as JSONObject, 'questions')
-    const review = bool(field(raw as JSONObject, 'review'))
-    if (list !== undefined && list !== null && !Array.isArray(list)) return null
-    const questions = ((list as unknown[] | null | undefined) ?? []).map((x): Question => {
-      if (x === null) return { question: '', label: '', options: [], multiSelect: false }
-      if (typeof x !== 'object' || Array.isArray(x)) throw new Invalid()
-      const o = x as JSONObject
-      return { question: str(field(o, 'question')), label: str(field(o, 'label')), options: strings(field(o, 'options')), multiSelect: bool(field(o, 'multiSelect')) }
-    })
-    if (questions.length === 0 || questions.some((q) => q.question.trim() === '')) return null
-    return { questions, review }
-  } catch (e) {
-    if (e instanceof Invalid) return null
-    throw e
-  }
+  return { questions, review }
 }
 
 /**
@@ -93,8 +68,6 @@ export function parseQuestions(payload: string | undefined | null): { questions:
  * the highlighted row of the current page (see rows()).
  */
 export class Questionnaire {
-  readonly questions: Question[]
-  readonly review: boolean
   answers: Answer[]
   active = 0
   selected = 0
@@ -102,9 +75,7 @@ export class Questionnaire {
   input = false
   note: QuestionNote = ''
 
-  constructor(questions: Question[], review: boolean) {
-    this.questions = questions
-    this.review = review
+  constructor(readonly questions: Question[], readonly review: boolean) {
     this.answers = questions.map(() => ({ answers: [], customAnswers: [], wasCustom: false, completed: false }))
   }
 
@@ -204,19 +175,13 @@ export class Questionnaire {
     this.note = ''
     const n = this.questions.length
     if (this.onReview) {
-      if (this.selected < n) {
-        this.active = this.selected
-        this.selected = 0
-        return null
-      }
-      const i = this.answers.findIndex((a) => !a.completed)
-      if (i >= 0) {
-        this.active = i
-        this.selected = 0
-        this.note = 'submit-first'
-        return null
-      }
-      return this.encode()
+      const jump = this.selected < n
+      const i = jump ? this.selected : this.answers.findIndex(a => !a.completed)
+      if (i < 0) return this.encode()
+      this.active = i
+      this.selected = 0
+      if (!jump) this.note = 'submit-first'
+      return null
     }
     const x = this.questions[this.active]
     const a = this.answers[this.active]
@@ -251,14 +216,10 @@ export class Questionnaire {
     a.completed = true
     a.wasCustom = a.customAnswers.length > 0 && a.customAnswers.length === a.answers.length
     if (n === 1 && !this.review) return this.encode()
-    let next = n
-    for (let i = 1; i <= n; i++) {
-      const j = (this.active + i) % n
-      if (!this.answers[j].completed) {
-        next = j
-        break
-      }
-    }
+    // Visit unfinished questions after the current one, wrapping at the end.
+    let next = this.answers.findIndex((a, i) => i > this.active && !a.completed)
+    if (next < 0) next = this.answers.findIndex(a => !a.completed)
+    if (next < 0) next = n
     this.active = next
     this.selected = next === n ? next : 0
     return null

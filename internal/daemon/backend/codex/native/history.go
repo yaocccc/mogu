@@ -19,6 +19,13 @@ type Thread struct {
 	branch, root string
 	rows         []entry
 	positions    map[string]int
+	turns        map[string]turnEvidence
+	last         string
+}
+type turnEvidence struct {
+	status driver.TurnOutcome
+	input  string
+	empty  bool
 }
 type entry struct {
 	record      driver.Record
@@ -63,11 +70,8 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 	if len(result) > 64<<20 {
 		return nil, driver.ErrHistory
 	}
-	if err := uniqueObjects(ctx, result); err != nil {
+	if err := DecodeUnique(ctx, result, &r); err != nil {
 		return nil, err
-	}
-	if json.Unmarshal(result, &r) != nil {
-		return nil, driver.ErrHistory
 	}
 	t := r.Thread
 	if t.ID != k.ID || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || t.CWD != cwd || !token(t.SessionID) || t.Turns == nil || t.HistoryMode != "" && t.HistoryMode != "legacy" && !(hydrated && t.HistoryMode == "paginated") {
@@ -75,7 +79,7 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 	}
 	branch := digest("branch.v1", k.Namespace, k.ID, t.SessionID, t.ForkedFromID, t.ParentThreadID, cwd)
 	h := &Thread{branch: branch, root: digest("root.v1", branch), positions: map[string]int{"": 0}}
-	seen := map[string]bool{}
+	h.turns = make(map[string]turnEvidence, len(t.Turns))
 	for _, turn := range t.Turns {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -84,16 +88,16 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 		if turn.ItemsView != nil && (json.Unmarshal(turn.ItemsView, &coverage) != nil || coverage != "full") {
 			return nil, driver.ErrHistory
 		}
-		if !token(turn.ID) || seen[turn.ID] || turn.Items == nil {
+		if !token(turn.ID) || h.turns[turn.ID].status != "" || turn.Items == nil {
 			return nil, driver.ErrHistory
 		}
-		seen[turn.ID] = true
+		evidence := turnEvidence{status: driver.TurnOutcome(turn.Status), empty: len(turn.Items) == 0}
 		switch turn.Status {
 		case "completed", "failed", "interrupted", "inProgress":
 		default:
 			return nil, driver.ErrHistory
 		}
-		for _, raw := range turn.Items {
+		for n, raw := range turn.Items {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -112,14 +116,24 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 			if err != nil {
 				return nil, driver.ErrHistory
 			}
-			item, role, txt, err := project(i, id)
+			item, role, txt, err := i.project(id)
 			if err != nil {
 				return nil, err
+			}
+			// A prefix receipt requires exactly one user message, first in
+			// the turn, containing a single text part. A second user item
+			// invalidates the first even if its display text is identical.
+			if i.Type == "userMessage" {
+				evidence.input = ""
+				if n == 0 && i.singleText {
+					evidence.input = id
+				}
 			}
 			if err = h.add(raw, id, item, role, txt, i.Type == "contextCompaction"); err != nil {
 				return nil, err
 			}
 		}
+		h.turns[turn.ID], h.last = evidence, turn.ID
 		if turn.Status == "failed" || turn.Status == "interrupted" || turn.Error != nil {
 			msg := turn.Status
 			detail := msg
@@ -137,8 +151,22 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 	}
 	return h, nil
 }
-func (h *Thread) Branch() string          { return h.branch }
-func (h *Thread) RootFingerprint() string { return h.root }
+
+// FirstUser returns an authenticated native cursor, never a text match.
+func (h *Thread) FirstUser(turn string) (string, error) {
+	v, ok := h.turns[turn]
+	if !ok || v.empty {
+		return "", driver.ErrNotFound
+	}
+	if v.input == "" {
+		return "", driver.ErrHistory
+	}
+	return v.input, nil
+}
+func (h *Thread) Outcome(turn string) driver.TurnOutcome { return h.turns[turn].status }
+func (h *Thread) LastTurn() string                       { return h.last }
+func (h *Thread) Branch() string                         { return h.branch }
+func (h *Thread) RootFingerprint() string                { return h.root }
 func (h *Thread) add(raw json.RawMessage, id string, v session.Item, role, text string, compact bool) error {
 	if _, ok := h.positions[id]; ok {
 		return driver.ErrHistory
@@ -165,6 +193,15 @@ func (h *Thread) add(raw json.RawMessage, id string, v session.Item, role, text 
 	h.rows = append(h.rows, entry{driver.Record{ID: id, Parent: parent, Role: role, Text: text}, v, fp, compact})
 	h.positions[id] = len(h.rows)
 	return nil
+}
+
+// A metadata-only reader needs neither cloned display blocks nor user text.
+func (h *Thread) Tip() driver.Span {
+	if len(h.rows) == 0 {
+		return driver.Span{Fingerprint: h.root}
+	}
+	v := h.rows[len(h.rows)-1]
+	return driver.Span{Through: v.record.ID, Fingerprint: v.fingerprint}
 }
 func (h *Thread) Project(span driver.Span) (session.ProjectedSpan, error) {
 	bad := func() (session.ProjectedSpan, error) { return session.ProjectedSpan{}, driver.ErrHistory }

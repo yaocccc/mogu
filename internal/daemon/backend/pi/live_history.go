@@ -56,7 +56,7 @@ func (g *identityGuard) state(ctx context.Context) (json.RawMessage, error) {
 	}
 	q, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	raw, err := g.client.Call(q, map[string]any{"type": "get_state"})
+	raw, err := pirpc.State(q, g.client)
 	if err != nil {
 		return nil, safeBindingError(err)
 	}
@@ -180,7 +180,7 @@ func (b *binding) proveLeaves(ctx context.Context, requests <-chan string, resul
 // ReadOwnedBranch uses the already-leased compatibility process. It does not
 // open a second Pi. Both its active identity and branch must match storage.
 func (d *Driver) ReadOwnedBranch(q context.Context, c *rpc.Client, k driver.NativeKey, cwd, after string) (driver.History, error) {
-	rel, e := d.relative(k)
+	_, rel, e := d.locator(k)
 	if e != nil {
 		return driver.History{}, e
 	}
@@ -208,7 +208,7 @@ func (d *Driver) ReadOwnedBranch(q context.Context, c *rpc.Client, k driver.Nati
 }
 func (d *Driver) readOwnedBranch(q context.Context, c *rpc.Client, k driver.NativeKey, after string, empty func() (driver.History, error)) (driver.History, error) {
 	var zero driver.History
-	raw, err := c.Call(q, map[string]any{"type": "get_entries"})
+	raw, err := pirpc.Entries(q, c)
 	if err != nil {
 		return zero, err
 	}

@@ -5,7 +5,7 @@ import { t } from '@/lib/i18n'
 import { compactNumber, countByKind, oneLine, toolPreview } from '@/lib/format'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { Icon, Spinner } from '@/ui'
-import { activitySteps, batchResult, overallStatus, runtimeLine, statusLabel, statusStyle, taskOutcome, workerView, type WorkerTask } from './model'
+import { activitySteps, TONE, batchResult, overallStatus, runtimeLine, statusLabel, statusStyle, taskOutcome, workerView, type WorkerTask } from './model'
 import { openTask } from './open'
 import { useWorkerFold } from './fold'
 
@@ -45,7 +45,6 @@ const taskRows = computed(() =>
   view.value.tasks.map((task) => ({ task, line: now(task), runtime: runtimeLine(task, view.value.now), style: statusStyle(task.status) })),
 )
 
-const TONE: Record<string, string> = { success: 'text-success', warning: 'text-warning', danger: 'text-danger', muted: 'text-dim' }
 /** Status icons (as on every tool header): the glyph of statusStyle by tone. */
 function statusIcon(status: string): { name: string; size: number } {
   const tone = statusStyle(status).tone

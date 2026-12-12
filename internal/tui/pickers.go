@@ -39,6 +39,25 @@ func (m *Model) requestModels(step int) tea.Cmd {
 	return m.call(request{method: proto.MethodSessionModels, session: t.session, tab: t.id, action: actCycle, step: step}, proto.SessionRef{Session: t.session})
 }
 
+func previewModels(pv *proto.ModelsPreviewResult, all bool) []view.ModelInfo {
+	list := pv.Models
+	if all && len(pv.Available) > 0 {
+		list = pv.Available
+	}
+	var out []view.ModelInfo
+	for _, x := range list {
+		out = append(out, x.ModelInfo)
+	}
+	return out
+}
+
+func cycleModel(models []view.ModelInfo, current view.ModelInfo, step int) view.ModelInfo {
+	key := modelKey(current)
+	i := slices.IndexFunc(models, func(x view.ModelInfo) bool { return modelKey(x) == key })
+	n := len(models)
+	return models[((i+step)%n+n)%n]
+}
+
 func modelKey(x view.ModelInfo) string { return x.Provider + "/" + x.ID }
 
 func (m *Model) setModel(session string, x view.ModelInfo) tea.Cmd {
@@ -53,12 +72,9 @@ func (m *Model) modelsReady(r request, v proto.ModelsResult) tea.Cmd {
 		models = v.Models
 	}
 	if len(models) == 0 {
-		m.warn(m.tr("No models available (log in or configure models with pi on the daemon host)", "没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）"))
-		return nil
+		return m.warn(m.tr("No models available (log in or configure models with pi on the daemon host)", "没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）"))
 	}
-	i := slices.IndexFunc(models, func(x view.ModelInfo) bool { return modelKey(x) == modelKey(v.Current) })
-	n := len(models)
-	return m.setModel(r.session, models[((i+r.step)%n+n)%n])
+	return m.setModel(r.session, cycleModel(models, v.Current, r.step))
 }
 
 // requestThinking cycles the thinking level.
@@ -82,8 +98,7 @@ func (m *Model) setThinking(session, level string) tea.Cmd {
 
 func (m *Model) thinkingReady(r request, v proto.ThinkingLevelsResult) tea.Cmd {
 	if len(v.Levels) == 0 {
-		m.warn(m.tr("The current model has no thinking levels", "当前模型不支持思考档位"))
-		return nil
+		return m.warn(m.tr("The current model has no thinking levels", "当前模型不支持思考档位"))
 	}
 	i := slices.Index(v.Levels, v.Current)
 	return m.setThinking(r.session, v.Levels[(i+1)%len(v.Levels)])
@@ -153,7 +168,7 @@ func (m *Model) refreshResume() tea.Cmd {
 func resumeKeys(m *Model, p *popup, ch string) (tea.Cmd, bool) {
 	o, ok := p.chosen()
 	s, isSession := o.data.(proto.SessionSummary)
-	tg := target{nativeDelete: s.NativeDelete, deleteAll: s.DeleteAll, logicalID: s.LogicalID, session: s.Session, file: s.File, title: m.summaryTitle(s)}
+	tg := summaryTarget(s, s.Session, m.summaryTitle(s))
 	switch {
 	case m.opts.Keys.Match("tui.input.tab", ch):
 		if m.logical && p.scopeAll && !p.hidden {
@@ -173,8 +188,12 @@ func resumeKeys(m *Model, p *popup, ch string) (tea.Cmd, bool) {
 }
 
 func summaryText(s proto.SessionSummary) string {
-	for _, text := range []string{s.Name, s.FirstMessage} {
-		if text != "" && text != s.NativeID && text != s.LogicalID && text != s.Session && text != "New session" {
+	return sessionTitle(s.Name, s.FirstMessage, s.NativeID, s.LogicalID, s.Session)
+}
+
+func sessionTitle(name, caption, nativeID, logicalID, session string) string {
+	for _, text := range []string{name, caption} {
+		if text != "" && text != "New session" && text != nativeID && text != logicalID && text != session {
 			return text
 		}
 	}
@@ -224,16 +243,10 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) {
 	if p.nextPage != "" {
 		p.help = m.tr("Ctrl+L load more · ", "Ctrl+L 加载更多 · ") + p.help
 	}
-	index := p.selected
 	if selected.value != "" {
-		for i, row := range p.visible() {
-			if p.options[row].value == selected.value {
-				index = i
-				break
-			}
-		}
+		p.selectValue(selected.value)
 	}
-	p.moveTo(m, index)
+	p.moveTo(m, p.selected)
 }
 
 // ---- help ----

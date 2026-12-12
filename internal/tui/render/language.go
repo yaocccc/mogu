@@ -11,15 +11,6 @@ import (
 // the copy (names, paths, tool output, model replies) is never translated.
 func tr(theme config.Theme, en, zh string) string { return theme.Language.Text(en, zh) }
 
-// optionalLanguage reads the optional trailing language of layout helpers
-// that have no theme; omitted means the default (English) copy.
-func optionalLanguage(langs []i18n.Language) i18n.Language {
-	if len(langs) > 0 {
-		return langs[0]
-	}
-	return ""
-}
-
 var zhWeekdays = [...]string{"日", "一", "二", "三", "四", "五", "六"}
 
 // dashboardDate is the heading date in the theme's language.

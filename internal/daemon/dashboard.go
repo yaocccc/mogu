@@ -50,8 +50,7 @@ type dashboardFeed struct {
 func newDashboard(s *Server) *dashboardFeed {
 	d := &dashboardFeed{s: s, wake: make(chan struct{}, 1), subs: map[*peer]bool{}}
 	d.path = dashboardDiskPath(s.cfg.StateDir, s.cfg.AgentDir)
-	s.wg.Add(1)
-	go d.run()
+	s.wg.Go(d.run)
 	return d
 }
 
@@ -95,7 +94,6 @@ func (d *dashboardFeed) wanted() bool {
 }
 
 func (d *dashboardFeed) run() {
-	defer d.s.wg.Done()
 	defer func() {
 		if d.temp != "" {
 			_ = os.RemoveAll(d.temp)
@@ -112,31 +110,22 @@ func (d *dashboardFeed) run() {
 			d.mu.Unlock()
 		}
 	}
-	for {
-		if !d.wanted() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-d.wake:
+	for ctx.Err() == nil {
+		var tick <-chan time.Time
+		if d.wanted() {
+			now := dashboardClock()
+			wait := d.due(now)
+			if wait <= 0 {
+				d.scan(ctx, now)
 				continue
 			}
+			tick = time.After(wait)
 		}
-		now := dashboardClock()
-		if wait := d.due(now); wait > 0 {
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-d.wake:
-				t.Stop()
-			case <-t.C:
-			}
-			continue
-		}
-		d.scan(ctx, now)
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return
+		case <-d.wake:
+		case <-tick:
 		}
 	}
 }
@@ -259,12 +248,13 @@ func sameDashboard(a, b view.Dashboard) bool {
 
 func activityView(w *session.ActivityWindow) *view.ActivityWindow {
 	v := &view.ActivityWindow{Start: w.Start.Format(time.DateOnly), TodayIndex: w.TodayIndex, Counts: w.Counts}
-	if w.AsOf.IsZero() {
-		v.Zone, _ = w.Start.Zone()
+	zoneTime := w.AsOf
+	if zoneTime.IsZero() {
+		zoneTime = w.Start
 	} else {
-		v.AsOf = w.AsOf.UnixMilli()
-		v.Zone, _ = w.AsOf.Zone()
+		v.AsOf = zoneTime.UnixMilli()
 	}
+	v.Zone, _ = zoneTime.Zone()
 	if s := w.Stats; s != nil {
 		st := &view.DashboardStats{
 			TodaySessions: s.TodaySessions, TodayTurns: s.TodayTurns, TodayProjects: s.TodayProjects, TodayTools: s.TodayTools,
@@ -276,7 +266,7 @@ func activityView(w *session.ActivityWindow) *view.ActivityWindow {
 			st.ActivityTotals = &view.ActivityTotals{Sessions: t.Sessions, Projects: t.Projects}
 		}
 		for _, t := range s.ByWeeks {
-			st.ByWeeks = append(st.ByWeeks, view.ActivityTotals{Sessions: t.Sessions, Projects: t.Projects})
+			st.ByWeeks = append(st.ByWeeks, view.ActivityTotals(t))
 		}
 		if r := s.CacheHit; r != nil {
 			hit := *r
@@ -293,7 +283,7 @@ func activityCounts(in []session.ActivityCount) []view.ActivityCount {
 	}
 	out := make([]view.ActivityCount, len(in))
 	for i, c := range in {
-		out[i] = view.ActivityCount{Name: c.Name, Count: c.Count}
+		out[i] = view.ActivityCount(c)
 	}
 	return out
 }

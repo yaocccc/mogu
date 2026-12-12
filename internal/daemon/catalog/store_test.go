@@ -218,9 +218,7 @@ func TestMultiBackendStoreScanEvidence(t *testing.T) {
 	l := observe(t, s, "a", m)
 	x, e := s.BeginScan(ctx, "a", "n")
 	require.NoError(t, e)
-	if e = s.FinishScan(ctx, x, false); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.FinishScan(ctx, x, false))
 	if _, e := s.NoteMissing(ctx, x, m.Key, driver.ErrNotFound); !errors.Is(e, ErrStaleScan) {
 		t.Fatal(e)
 	}
@@ -229,9 +227,7 @@ func TestMultiBackendStoreScanEvidence(t *testing.T) {
 	if _, _, e := s.ObserveScan(ctx, x, m); !errors.Is(e, ErrStaleScan) {
 		t.Fatal(e)
 	}
-	if e = s.FinishScan(ctx, y, true); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, s.FinishScan(ctx, y, true))
 	if _, e := s.NoteMissing(ctx, y, m.Key, context.DeadlineExceeded); e == nil {
 		t.Fatal("timeout accepted as missing")
 	}

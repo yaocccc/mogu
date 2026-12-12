@@ -7,7 +7,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -90,27 +89,24 @@ func (h *handle) workerAccess(p *peer, v proto.WorkerTranscriptParams) error {
 	if err := h.s.handleAccess(p, h, proto.MethodSessionWorkerTranscript); err != nil {
 		return err
 	}
-	if h.routes.transition.Load() || h.segmented() || h.usesController() || (v.BindingEpoch != nil && *v.BindingEpoch != h.routes.epoch) {
+	_, subscribed := h.subs[p]
+	switch {
+	case h.routes.transition.Load() || h.segmented() || h.usesController() || (v.BindingEpoch != nil && *v.BindingEpoch != h.routes.epoch):
 		return logicalUnavailable("binding_changed")
-	}
-	if !p.routes.Load() {
+	case !p.routes.Load():
 		return nil // compatible pure Pi only, checked above
-	}
-	if _, subscribed := h.subs[p]; !subscribed || (v.BindingEpoch == nil && h.routes.epoch > 1) {
+	case !subscribed || (v.BindingEpoch == nil && h.routes.epoch > 1):
 		return logicalUnavailable("binding_changed")
-	}
-	if h.client == nil || h.phase != proto.PhaseLive {
+	case h.client == nil || h.phase != proto.PhaseLive:
 		return transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no running Pi")
-	}
-	if h.logicalID == "" || h.creation != nil || h.selected == nil {
+	case h.logicalID == "" || h.creation != nil || h.selected == nil:
 		return logicalUnavailable("identity_pending")
 	}
 	m, err := h.routeMember(p)
 	if err != nil {
 		return err
 	}
-	inode, _, _ := strings.Cut(m.Key.Discriminator, ":")
-	if m.Key.ID != h.state.ID || inode != legacyInode(h.selected) || h.s.legacyPath(m) != h.file {
+	if !h.matchesPiFile(m.Key) || h.s.legacyPath(m) != h.file {
 		return logicalUnavailable("binding_changed")
 	}
 	return nil
@@ -287,9 +283,7 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 	taskEnded := !e.settled.IsZero() && now.Sub(e.settled) > workerTranscriptGrace
 	model, shown := e.model, e.shown
 	e.reading = true
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, workerTranscriptTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, workerTranscriptTimeout, func(ctx context.Context) {
 		identityErr := pirpc.VerifyIdentity(ctx, c, file, nativeID)
 		var next worker.Cursor
 		var batch worker.Batch

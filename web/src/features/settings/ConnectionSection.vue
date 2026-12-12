@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { currentProfile, daemons, disconnectDaemon, openDaemonPanel, profileLabel } from '@/stores/daemons'
+import { connectionLabel, currentProfile, daemons, disconnectDaemon, openDaemonPanel, profileLabel } from '@/stores/daemons'
 import { closeAllLayers, toast } from '@/stores/ui'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
@@ -14,18 +14,7 @@ import { Button } from '@/ui'
  * "forget the pairing" drops its device credential from this browser.
  */
 const profile = computed(() => (daemons.current ? currentProfile() : undefined))
-const state = computed(() => {
-  switch (connection.state) {
-    case 'open':
-      return t('Connected', '已连接')
-    case 'reconnecting':
-      return t('Reconnecting…', '正在重连…')
-    case 'connecting':
-      return t('Connecting…', '正在连接…')
-    default:
-      return t('Not connected', '未连接')
-  }
-})
+const state = computed(() => connectionLabel(t('Not connected', '未连接')))
 
 function manage() {
   closeAllLayers()

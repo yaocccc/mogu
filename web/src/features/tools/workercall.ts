@@ -1,4 +1,5 @@
-import { toolKind } from './util'
+import { toolKind, previewFields } from '@/lib/codemode'
+import { obj as plain, parseJSON } from '@/lib/values'
 
 /**
  * A worker() call made by a codemode script, read from its argument preview.
@@ -25,10 +26,6 @@ export function isWorkerCall(name: string): boolean {
   return toolKind(name) === 'worker'
 }
 
-function plain(v: unknown): Record<string, unknown> | null {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
-}
-
 function stringField(m: Record<string, unknown> | null, ...keys: string[]): string {
   for (const k of keys) {
     const v = m?.[k]
@@ -39,27 +36,12 @@ function stringField(m: Record<string, unknown> | null, ...keys: string[]): stri
 
 /** Complete JSON string values of key in a cut preview, in order. */
 function strings(text: string, key: string): string[] {
-  const out: string[] = []
-  const re = new RegExp('"' + key + '"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")', 'g')
-  for (const m of text.matchAll(re)) {
-    try {
-      out.push(JSON.parse(m[1]) as string)
-    } catch {
-      /* not a whole string */
-    }
-  }
-  return out
+  return Array.from(previewFields(text, key), ([, value]) => value)
 }
 
 export function workerCallInfo(args: string): WorkerCallInfo {
   const info: WorkerCallInfo = { tasks: 0, atLeast: false, batchId: '', cancel: false, titles: [], modes: [] }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(args)
-  } catch {
-    parsed = undefined
-  }
-  const root = plain(parsed)
+  const root = plain(parseJSON(args))
   if (root) {
     let tasks = Array.isArray(root.tasks) ? root.tasks : []
     if (!tasks.length && plain(root.task)) tasks = [root.task]

@@ -33,9 +33,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			require.NoError(t, err)
 			defer s.Close()
 			file := filepath.Join(agent, "sessions", "project", "watched.jsonl")
-			if err = os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 			h := newHandle(s, file, root)
 			h.client, h.selected, err = pirpc.Start(bin, root, agent, file, "", nil, nil)
 			require.NoError(t, err)

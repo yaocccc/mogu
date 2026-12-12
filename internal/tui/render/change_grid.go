@@ -46,25 +46,19 @@ func parseChangeLines(diff string, recorded bool) []changeLine {
 		}
 		c := changeLine{kind: s[0], text: s[1:]}
 		if !inHunk {
+			old, next = 0, 0
 			if m := changeNumber.FindStringSubmatch(c.text); recorded && m != nil {
-				n, _ := strconv.Atoi(m[1])
-				c.text = m[2]
-				if c.kind != '+' {
-					c.old = n
-				}
-				if c.kind != '-' {
-					c.new = n
-				}
+				old, _ = strconv.Atoi(m[1])
+				next, c.text = old, m[2]
 			}
-		} else {
-			if c.kind != '+' {
-				c.old = old
-				old++
-			}
-			if c.kind != '-' {
-				c.new = next
-				next++
-			}
+		}
+		if c.kind != '+' {
+			c.old = old
+			old++
+		}
+		if c.kind != '-' {
+			c.new = next
+			next++
 		}
 		out = append(out, c)
 	}
@@ -120,10 +114,7 @@ func changeGrid(diff, path string, width int, theme config.Theme, recorded bool)
 		digits = max(digits, len(strconv.Itoa(max(c.old, c.new))))
 	}
 	split := width >= 72
-	mode := "unified"
-	if split {
-		mode = "split"
-	}
+	mode := Variant(split, "split", "unified")
 	added, removed := 0, 0
 	for _, c := range lines {
 		if c.kind == '+' {
@@ -171,10 +162,7 @@ func changeGrid(diff, path string, width int, theme config.Theme, recorded bool)
 			continue
 		}
 		if !split {
-			n := c.new
-			if c.kind == '-' {
-				n = c.old
-			}
+			n := Variant(c.kind == '-', c.old, c.new)
 			out = append(out, changeCell(&c, n, width, digits, path, theme)...)
 			i++
 			continue

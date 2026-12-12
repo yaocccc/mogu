@@ -3,30 +3,20 @@
 package cards
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/toolviews/detail"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+// A card suppresses empty labels; the full inspector retains them.
 func questionStrings(value any) []string {
-	switch value := value.(type) {
-	case string:
-		if value != "" {
-			return []string{value}
-		}
-	case []any:
-		var out []string
-		for _, entry := range value {
-			if text, ok := entry.(string); ok && text != "" {
-				out = append(out, text)
-			}
-		}
-		return out
-	}
-	return nil
+	return slices.DeleteFunc(detail.QuestionStrings(value), func(s string) bool { return s == "" })
 }
 
 func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) []string {
@@ -37,6 +27,7 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 	count := max(len(prompts), len(answers))
 	grouped := count > 0
 	if !grouped {
+		prompts, answers = []any{args}, []any{details}
 		count = 1
 	}
 	// "用户取消" is the extension's result text (data), matched as-is.
@@ -60,32 +51,18 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 		line("■", tr(theme, "Cancelled", "已取消"), theme.Warning)
 	}
 	if item.Error {
-		line("✗", workerFirst(item.Text, tr(theme, "Question failed", "提问失败")), theme.Error)
+		line("✗", cmp.Or(item.Text, tr(theme, "Question failed", "提问失败")), theme.Error)
 	}
 	renderedAnswer := false
-	for index := 0; index < count; index++ {
+	for index := range count {
+		prompt, answer := detail.QuestionPair(prompts, answers, index)
 		q := map[string]any{}
-		merge := func(value map[string]any) {
-			maps.Copy(q, value)
-		}
-		if grouped {
-			if index < len(prompts) {
-				merge(workerMap(prompts[index]))
-			}
-			if index < len(answers) {
-				merge(workerMap(answers[index]))
-			}
-		} else {
-			merge(args)
-			merge(details)
-		}
+		maps.Copy(q, workerMap(prompt))
+		maps.Copy(q, workerMap(answer))
 		if index > 0 {
 			rows = append(rows, "")
 		}
-		title := r.String(q, "question")
-		if title == "" {
-			title = tr(theme, "Question", "问题")
-		}
+		title := cmp.Or(r.String(q, "question"), tr(theme, "Question", "问题"))
 		if grouped {
 			title = fmt.Sprintf("%d. %s", index+1, title)
 		}
@@ -106,17 +83,10 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 			selected = nil
 		}
 		options := questionStrings(q["options"])
-		chosen := map[string]bool{}
-		for _, answer := range selected {
-			chosen[answer] = true
-		}
-		custom := map[string]bool{}
-		for _, answer := range questionStrings(q["customAnswers"]) {
-			custom[answer] = true
-		}
+		chosen := detail.AnswerChoices(q, selected)
 		for _, option := range options {
 			marker, color := "○", theme.Muted
-			if chosen[option] && !custom[option] && q["wasCustom"] != true {
+			if chosen[option] {
 				marker, color = "✓", theme.Success
 				delete(chosen, option)
 			}
@@ -124,7 +94,7 @@ func (r *Renderer) QuestionRows(item view.Item, theme config.Theme, width int) [
 		}
 		// Iterate in answer order, not map order, and never duplicate selections.
 		for _, answer := range selected {
-			if chosen[answer] {
+			if _, remaining := chosen[answer]; remaining {
 				line("  ✓", tr(theme, "Custom: ", "自定义：")+answer, theme.Success)
 				delete(chosen, answer)
 			}

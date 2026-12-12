@@ -34,12 +34,27 @@ func (d *Driver) matches(k driver.NativeKey, rel, id string, st os.FileInfo) boo
 func validRelative(rel string) bool {
 	return filepath.IsLocal(rel) && filepath.Clean(rel) == rel && filepath.Ext(rel) == ".jsonl"
 }
-func (d *Driver) relative(k driver.NativeKey) (string, error) {
+
+// InodeTag identifies a candidate Pi file for legacy handles. Empty means
+// that the filesystem cannot prove its identity.
+func InodeTag(st os.FileInfo) string {
+	tag, _ := fileIdentity(st)
+	return tag
+}
+
+// SplitLocator checks the relative path. A writer must separately verify
+// the returned inode tag and the session's header and namespace.
+func SplitLocator(k driver.NativeKey) (tag, rel string, valid bool) {
 	tag, rel, ok := strings.Cut(k.Discriminator, ":")
-	if k.Kind != "pi" || k.Namespace != d.root || k.ID == "" || !ok || tag == "" || !validRelative(rel) {
-		return "", driver.ErrHistory
+	return tag, rel, ok && validRelative(rel)
+}
+
+func (d *Driver) locator(k driver.NativeKey) (string, string, error) {
+	tag, rel, ok := SplitLocator(k)
+	if k.Kind != "pi" || k.Namespace != d.root || k.ID == "" || !ok || tag == "" {
+		return "", "", driver.ErrHistory
 	}
-	return rel, nil
+	return tag, rel, nil
 }
 func missing(err error) error {
 	if errors.Is(err, fs.ErrNotExist) {
@@ -179,15 +194,7 @@ func (d *Driver) readHistory(ctx context.Context, k driver.NativeKey, span drive
 	return rows[0].History, nil
 }
 func (d *Driver) ReadSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
-	rows, err := d.readSpans(ctx, k, spans, nil, false, session.SnapshotPreparation{})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]driver.History, len(rows))
-	for i := range rows {
-		out[i] = rows[i].History
-	}
-	return out, nil
+	return session.Histories(d.readSpans(ctx, k, spans, nil, false, session.SnapshotPreparation{}))
 }
 
 // ReadProjectedSpans returns rich historical Pi blocks and bounded visible text
@@ -203,7 +210,7 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 	if len(spans) == 0 {
 		return nil, nil
 	}
-	rel, err := d.relative(k)
+	_, rel, err := d.locator(k)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +250,7 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 	if err != nil {
 		return nil, missing(err)
 	}
-	if !os.SameFile(info, now) || info.Size() != now.Size() || !info.ModTime().Equal(now.ModTime()) {
+	if !session.SameFileVersion(info, now) {
 		return nil, driver.ErrHistory
 	}
 	return rows, nil

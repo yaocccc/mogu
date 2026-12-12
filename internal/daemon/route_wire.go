@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -30,35 +31,31 @@ func routeError(err error) error {
 	}
 	return err
 }
-func statusOf(o catalog.Operation) proto.OperationStatus {
-	receipt := ""
-	if o.Kind == "submit" {
-		receipt = o.Receipt
-	}
-	seq := uint64(8)
-	switch o.State {
-	case "registered", "creating":
-		seq = 1
-	case "queued":
-		seq = 2
-	case "send_attempting":
-		seq = 3
-	case "unknown", "create_unknown":
-		seq = 4
-	case "accepted":
-		seq = 5
-		if o.Reason == "terminal_unknown" {
-			seq = 6
-		}
-	case "acknowledged":
-		seq = 7
-	}
-	target := ""
-	if o.OriginID != "" {
-		target = o.LogicalID
-	}
-	return proto.OperationStatus{TargetLogicalID: target, Seq: seq, Intent: o.Intent, NativeReceipt: receipt, SelectionVersion: o.Version, OperationID: o.ID, LogicalID: o.SubmittedID(), State: o.State, RouteID: o.Route, Thinking: o.Thinking, Reason: o.Reason}
+
+// Order successive receipts even if a late response races an event.
+// Terminal states sort last. Uncertain completion follows acceptance.
+var operationSequence = map[string]uint64{
+	"registered": 1, "creating": 1, "queued": 2, "send_attempting": 3,
+	"unknown": 4, "create_unknown": 4, "accepted": 5, "acknowledged": 7,
 }
+
+func statusOf(o catalog.Operation) proto.OperationStatus {
+	v := proto.OperationStatus{
+		Seq: cmp.Or(operationSequence[o.State], 8), Intent: o.Intent, SelectionVersion: o.Version,
+		OperationID: o.ID, LogicalID: o.SubmittedID(), State: o.State, RouteID: o.Route, Thinking: o.Thinking, Reason: o.Reason,
+	}
+	if o.State == "accepted" && o.Reason == "terminal_unknown" {
+		v.Seq = 6
+	}
+	if o.Kind == "submit" {
+		v.NativeReceipt = o.Receipt
+	}
+	if o.OriginID != "" {
+		v.TargetLogicalID = o.LogicalID
+	}
+	return v
+}
+
 func (s *Server) findRoute(ctx context.Context, cwd, id, thinking string) (proto.ModelRoute, error) {
 	only := ""
 	if s.scanner != nil {
@@ -70,123 +67,35 @@ func (s *Server) findRoute(ctx context.Context, cwd, id, thinking string) (proto
 	}
 	return findInRoutes(dir.rows, id, thinking)
 }
-func (s *Server) routeDispatch(p *peer, f proto.Frame) bool {
-	if err := s.legacyTailGuard(p, f); err != nil {
-		p.reply(f.ID, nil, routeError(err))
-		return true
+func supportsLegacyRoute(method string) bool {
+	return method == proto.MethodSessionModels || method == proto.MethodSessionAbort || method == proto.MethodSessionClose
+}
+
+// Admission for a creation ID is ordered on the connection. Release the
+// dispatcher before opening a writer so it can still receive approvals.
+func (s *Server) startNew(p *peer, id uint64, v proto.SessionNewParams) error {
+	if !p.routes.Load() {
+		if v.RouteID != "" || v.CreationID != "" {
+			return logicalUnavailable("negotiation_required")
+		}
+		if _, _, ok := s.legacyInstance(); !ok {
+			return logicalUnavailable("not_legacy_pi")
+		}
+		s.createLegacyPi(p, id, v)
+		return nil
 	}
-	var result any
-	var err error
-	switch f.Method {
-	case proto.MethodModelsPreview:
-		if !p.routes.Load() {
-			return false
-		}
-		var v proto.ModelsPreviewParams
-		if err = decode(f.Params, &v); err != nil {
-			break
-		}
-		cwd := v.Cwd
-		out := proto.ModelsPreviewResult{}
-		if _, _, ok := s.legacyInstance(); ok || v.File != "" {
-			var legacy any
-			legacy, err = s.previewForConnection(f, true)
-			if err != nil {
-				break
-			}
-			out = legacy.(proto.ModelsPreviewResult)
-			if v.File != "" {
-				l, _, e := s.fileMember(p.ctx, v.File, false)
-				if e != nil {
-					err = e
-					break
-				}
-				cwd = l.CWD
-			}
-		}
-		cwd, err = s.gitDirectory(cwd)
-		if err == nil {
-			s.wg.Go(func() {
-				dir, e := s.catalogFor(p.ctx, cwd, "", nil, "")
-				dir.applyPreview(&out, v.File)
-				p.reply(f.ID, out, routeError(e))
-			})
-			return true
-		}
-		result = out
-	case proto.MethodSessionNew:
-		var v proto.SessionNewParams
-		if err = decode(f.Params, &v); err != nil {
-			break
-		}
-		if !p.routes.Load() && v.RouteID == "" && v.CreationID == "" {
-			return false
-		}
-		if !p.routes.Load() {
-			err = logicalUnavailable("negotiation_required")
-			break
-		}
-		if v.RouteID == "" || strings.TrimSpace(v.CreationID) == "" || v.Provider != "" || v.ModelID != "" {
-			err = problem(proto.CodeBadRequest, "expected creationId and routeId without legacy model fields")
-			break
-		}
-		// Preserve request admission order for this ID but never hold a global
-		// lock (or this connection's dispatcher) during a native start.
-		release, e := s.reserveLogicalOpen(p.ctx, "create:"+v.CreationID)
-		if e != nil {
-			err = e
-			break
-		}
-		s.wg.Go(func() {
-			defer release()
-			s.clientCreate(p, f.ID, v)
-		})
-		return true
-	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge:
-		if !p.routes.Load() {
-			err = logicalUnavailable("negotiation_required")
-			break
-		}
-		var v proto.OperationRef
-		if err = decode(f.Params, &v); err != nil {
-			break
-		}
-		var op catalog.Operation
-		if f.Method == proto.MethodOperationsAcknowledge {
-			op, err = s.acknowledge(p.ctx, v.OperationID)
-		} else {
-			op, err = s.index.Operation(p.ctx, v.OperationID)
-		}
-		result = statusOf(op)
-	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit, proto.MethodSessionModels, proto.MethodSessionAbort, proto.MethodSessionClose:
-		if !p.routes.Load() {
-			if f.Method == proto.MethodSessionModels || f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose {
-				return false
-			}
-			err = logicalUnavailable("negotiation_required")
-			break
-		}
-		var v proto.SessionRef
-		if err = decode(f.Params, &v); err != nil {
-			break
-		}
-		s.mu.Lock()
-		h := s.handles[v.Session]
-		s.mu.Unlock()
-		if h == nil {
-			err = problem(proto.CodeNotFound, "no such session")
-			break
-		}
-		if !h.post(func() { h.routeRequest(p, f) }) {
-			err = problem(proto.CodeNotFound, "session closed")
-			break
-		}
-		return true
-	default:
-		return false
+	if v.RouteID == "" || strings.TrimSpace(v.CreationID) == "" || v.Provider != "" || v.ModelID != "" {
+		return problem(proto.CodeBadRequest, "expected creationId and routeId without legacy model fields")
 	}
-	p.reply(f.ID, result, routeError(err))
-	return true
+	release, err := s.reserveLogicalOpen(p.ctx, "create:"+v.CreationID)
+	if err != nil {
+		return err
+	}
+	s.wg.Go(func() {
+		defer release()
+		s.clientCreate(p, id, v)
+	})
+	return nil
 }
 
 func (s *Server) recordFailedOpen(id string, w *execution.Session, err error) {
@@ -205,13 +114,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if s.blockedRouteWriter(i.ID, driver.NativeKey{}) {
 		return proto.SessionOpened{}, logicalUnavailable("cleanup_pending")
 	}
-	ns := ""
-	switch scope := i.Driver.(type) {
-	case interface{ DiscoveryNamespace() string }:
-		ns = scope.DiscoveryNamespace()
-	case interface{ RouteScope() string }:
-		ns = scope.RouteScope()
-	}
+	ns := routeScope(i.Driver)
 	if ns == "" {
 		return proto.SessionOpened{}, logicalUnavailable("unverified_identity")
 	}
@@ -266,7 +169,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	key := w.Source().Key
 	e = s.recordNativeLease(openCtx, i, v.CreationID, v.Cwd, path, key)
 	if e == nil {
-		row, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, driver.Metadata{Key: key, CWD: v.Cwd})
+		_, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, driver.Metadata{Key: key, CWD: v.Cwd})
 	}
 	if e != nil {
 		_ = s.index.MarkCreateUnknown(s.ctx, v.CreationID)
@@ -276,17 +179,10 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	h.coldMember = catalog.Member{Instance: i.ID, Key: key, Availability: "available"}
 	h.state.ID = key.ID
 	h.phase = proto.PhaseLive
-	s.mu.Lock()
-	if s.ctx.Err() != nil {
-		s.mu.Unlock()
+	if err := s.startHandle(h, false); err != nil {
 		h.releaseRoute(w)
-		return proto.SessionOpened{}, s.ctx.Err()
+		return proto.SessionOpened{}, err
 	}
-	s.wg.Add(1)
-	s.byLogical[d.ID] = h
-	s.handles[h.id] = h
-	s.mu.Unlock()
-	go h.loop()
 	ch := make(chan proto.SessionInfo, 1)
 	if !h.post(func() { h.watchRoute(w); h.publish(); ch <- h.snapshot.Meta.SessionInfo }) {
 		return proto.SessionOpened{}, logicalUnavailable("writer_closed")
@@ -345,7 +241,7 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 	return ms[0], nil
 }
 func (h *handle) routeRequest(p *peer, f proto.Frame) {
-	if h.routes.closing == nil && h.routes.piClosing == nil && !h.routes.cleanupFenced && (f.Method == proto.MethodSessionSubmit || f.Method == proto.MethodSessionSelectRoute) && h.deferRouteLookup(p, f) {
+	if !h.routes.bindingClosing() && (f.Method == proto.MethodSessionSubmit || f.Method == proto.MethodSessionSelectRoute) && h.deferRouteLookup(p, f) {
 		return
 	}
 	h.routeRequestReady(p, f)
@@ -412,24 +308,19 @@ func (h *handle) rememberModelDirectory(only string, rows []proto.ModelRoute) {
 	h.routes.catalogClient, h.routes.catalogWriter = h.client, h.routes.writer
 }
 func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
-	if h.routes.first != "" && f.Method != proto.MethodSessionModels {
+	switch {
+	case h.routes.first != "" && f.Method != proto.MethodSessionModels:
 		p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
 		return
-	}
-	if (h.routes.closing != nil || h.routes.piClosing != nil || h.routes.cleanupFenced) && (f.Method == proto.MethodSessionSelectRoute || f.Method == proto.MethodSessionResumePending) {
+	case h.routes.bindingClosing() && (f.Method == proto.MethodSessionSelectRoute || f.Method == proto.MethodSessionResumePending),
+		h.routes.transferCleaning && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, logicalUnavailable("binding_closing"))
 		return
-	}
-	if h.routes.transferCleaning && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose) {
-		p.reply(f.ID, nil, logicalUnavailable("binding_closing"))
-		return
-	}
-	if h.creation != nil && h.creation.creator != p {
+	case h.creation != nil && h.creation.creator != p:
 		p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
 		return
-	}
-	if h.logicalID == "" {
-		if f.Method == proto.MethodSessionModels || f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose {
+	case h.logicalID == "":
+		if supportsLegacyRoute(f.Method) {
 			h.request(p, f)
 		} else {
 			p.reply(f.ID, nil, logicalUnavailable("logical_session_required"))
@@ -458,66 +349,8 @@ func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 		return
 	case proto.MethodSessionSelectRoute:
 		var v proto.SelectRouteParams
-		if err = decode(f.Params, &v); err != nil {
-			break
-		}
-		if v.ExpectedSelectionVersion == nil {
-			err = problem(proto.CodeBadRequest, "selection version required")
-			break
-		}
-		if *v.ExpectedSelectionVersion != h.routes.version {
-			err = catalog.ErrSelectionConflict
-			break
-		}
-		if !validExecutionCWD(h.state.Cwd) {
-			err = logicalUnavailable("unlocated_cwd")
-			break
-		}
-		if !h.routes.transition.Load() && !h.usesController() && h.client == nil {
-			status, e := rpc.ProbeSession(h.s.cfg.AgentDir, h.file)
-			if e != nil || status.Uncertain {
-				err = logicalUnavailable("unverified_owner")
-				break
-			}
-			h.setOwner(status)
-		}
-		if h.owner != "" {
-			err = problem(proto.CodeReadOnly, "another writer owns this session")
-			break
-		}
-		if h.routes.transition.Load() {
-			if !h.logicalTransition() || h.routes.acceptedDebt != nil {
-				err = catalog.ErrUnresolved
-				break
-			}
-			err = h.s.index.CheckDelivery(p.ctx, h.logicalID)
-		} else {
-			_, err = h.routeMember(p)
-		}
-		if err != nil {
-			break
-		}
-		if _, err = findInRoutes(h.routes.catalog, v.RouteID, v.Thinking); err != nil {
-			break
-		}
-		var row catalog.Logical
-		row, err = h.s.index.SelectRoute(p.ctx, h.logicalID, v.RouteID, v.Thinking, *v.ExpectedSelectionVersion)
-		if err == nil {
-			h.setSelection(row)
-			if h.timelineMembers != nil && !h.routes.historyGap && !h.routes.paused {
-				ms := slices.Clone(h.timelineMembers)
-				h.routes.membership.Store(&ms)
-			}
-			h.detachLegacyRouteReaders()
-			h.s.mu.Lock()
-			h.s.legacyBlocked[h.id] = true
-			h.s.mu.Unlock()
-			h.publish()
-			// Selection invalidates list metadata, not the native discovery index.
-			h.s.mu.Lock()
-			h.s.broadcastLocked(event(proto.EventSessionsChanged, struct{}{}))
-			h.s.mu.Unlock()
-			result = proto.SelectionResult{SelectionVersion: row.SelectionVersion}
+		if err = decode(f.Params, &v); err == nil {
+			result, err = h.selectRoute(p, v)
 		}
 	case proto.MethodSessionSubmit:
 		err = h.submitRoute(p, f)
@@ -537,28 +370,7 @@ func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 			h.verifyCheckpoint(p, f)
 			return
 		}
-		if h.routes.acceptedDebt != nil || len(h.routes.terminalDebt) > 0 {
-			err = catalog.ErrUnresolved
-			break
-		}
-		if h.routes.sending != nil || len(h.routes.turns) > 0 {
-			err = logicalUnavailable("writer_busy")
-			break
-		}
-		if err = h.s.index.CheckTail(p.ctx, h.logicalID); err != nil {
-			if errors.Is(err, catalog.ErrUnresolved) {
-				h.reconcilePiTail()
-			}
-			break
-		}
-		unresolved := slices.ContainsFunc(h.routes.pending, func(o proto.OperationStatus) bool { return o.State == "unknown" || o.Reason == "terminal_unknown" })
-		if unresolved {
-			err = logicalUnavailable("reconciliation_required")
-			break
-		}
-		h.routes.paused = false
-		h.pumpRoute()
-		h.publish()
+		err = h.resumeQueue(p.ctx)
 	case proto.MethodSessionAbort:
 		var ref proto.SessionRef
 		if err = decode(f.Params, &ref); err != nil {
@@ -612,50 +424,104 @@ func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 		if err = h.stopFrameTarget(f); err != nil {
 			break
 		}
-		if !v.Force && h.routes.checkpoint != nil {
-			err = logicalUnavailable("history_checkpoint_unverified")
+		if err = h.prepareRouteClose(p.ctx, v.Force); err != nil {
 			break
 		}
-		if !v.Force && (h.routes.acceptedDebt != nil || len(h.routes.terminalDebt) > 0) {
-			err = catalog.ErrUnresolved
-			break
-		}
-		if !v.Force && (h.client != nil || h.routes.writer != nil) {
-			if err = h.s.index.CheckTail(p.ctx, h.logicalID); err != nil {
-				break
+		switch {
+		case !h.usesController():
+			h.request(p, f)
+			return
+		case h.routes.writer == nil:
+			// No native writer remains. An uncertain operation still fences a normal close.
+			if !v.Force && h.routes.unresolved() {
+				err = logicalUnavailable("reconciliation_required")
 			}
-		}
-		if !v.Force && (len(h.routes.queue) > 0 || h.routes.sending != nil || len(h.routes.turns) > 0) || v.Force && h.routes.sending != nil && h.routes.sending.op.State != "send_attempting" {
-			err = problem(proto.CodeBusy, "pending route operation")
-			break
-		}
-		for len(h.routes.queue) > 0 {
-			if _, err = h.cancelRoute(h.routes.queue[0].op.ID); err != nil {
-				break
-			}
-		}
-		if err == nil && v.Force {
-			err = h.interruptRouteOperations()
-		}
-		if err == nil {
-			if h.usesController() {
-				if v.Force && h.routes.writer != nil {
-					h.releaseClosingRoute(true, func(e error) { p.reply(f.ID, nil, e) })
-					return
-				}
-				if !v.Force && h.routes.writer != nil {
-					h.confirmRouteClose(p, f)
-					return
-				}
-				err = h.closeRoute(v.Force)
-			} else {
-				h.request(p, f)
-				return
-			}
+		case v.Force:
+			h.releaseClosingRoute(true, func(e error) { p.reply(f.ID, nil, e) })
+			return
+		default:
+			h.confirmRouteClose(p, f)
+			return
 		}
 	}
 	p.reply(f.ID, result, routeError(err))
 }
+
+func (h *handle) selectRoute(p *peer, v proto.SelectRouteParams) (any, error) {
+	switch {
+	case v.ExpectedSelectionVersion == nil:
+		return nil, problem(proto.CodeBadRequest, "selection version required")
+	case *v.ExpectedSelectionVersion != h.routes.version:
+		return nil, catalog.ErrSelectionConflict
+	case !validExecutionCWD(h.state.Cwd):
+		return nil, logicalUnavailable("unlocated_cwd")
+	}
+	var err error
+	if !h.routes.transition.Load() && !h.usesController() && h.client == nil {
+		status, e := rpc.ProbeSession(h.s.cfg.AgentDir, h.file)
+		if e != nil || status.Uncertain {
+			return nil, logicalUnavailable("unverified_owner")
+		}
+		h.setOwner(status)
+	}
+	if h.owner != "" {
+		return nil, problem(proto.CodeReadOnly, "another writer owns this session")
+	}
+	if h.routes.transition.Load() {
+		if !h.logicalTransition() || h.routes.acceptedDebt != nil {
+			return nil, catalog.ErrUnresolved
+		}
+		err = h.s.index.CheckDelivery(p.ctx, h.logicalID)
+	} else {
+		_, err = h.routeMember(p)
+	}
+	if err == nil {
+		_, err = findInRoutes(h.routes.catalog, v.RouteID, v.Thinking)
+	}
+	if err != nil {
+		return nil, err
+	}
+	row, err := h.s.index.SelectRoute(p.ctx, h.logicalID, v.RouteID, v.Thinking, *v.ExpectedSelectionVersion)
+	if err != nil {
+		return nil, err
+	}
+	h.setSelection(row)
+	if h.timelineMembers != nil && !h.routes.historyGap && !h.routes.paused {
+		ms := slices.Clone(h.timelineMembers)
+		h.routes.membership.Store(&ms)
+	}
+	h.detachLegacyRouteReaders()
+	h.s.mu.Lock()
+	h.s.legacyBlocked[h.id] = true
+	h.s.mu.Unlock()
+	h.publish()
+	// Selection invalidates list metadata, not the native discovery index.
+	h.s.broadcast(proto.EventSessionsChanged, struct{}{})
+	return proto.SelectionResult{SelectionVersion: row.SelectionVersion}, nil
+}
+
+func (h *handle) resumeQueue(ctx context.Context) error {
+	switch {
+	case h.routes.hasDebt():
+		return catalog.ErrUnresolved
+	case h.routes.inFlight():
+		return logicalUnavailable("writer_busy")
+	}
+	if err := h.s.index.CheckTail(ctx, h.logicalID); err != nil {
+		if errors.Is(err, catalog.ErrUnresolved) {
+			h.reconcilePiTail()
+		}
+		return err
+	}
+	if h.routes.unresolved() {
+		return logicalUnavailable("reconciliation_required")
+	}
+	h.routes.paused = false
+	h.pumpRoute()
+	h.publish()
+	return nil
+}
+
 func (h *handle) detachLegacyRouteReaders() {
 	if !h.legacyRestricted() || len(h.dialogs) > 0 {
 		return

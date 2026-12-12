@@ -3,7 +3,6 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"os"
 )
@@ -33,18 +32,8 @@ func sourceSignature(f *os.File, st os.FileInfo) (sourceVersion, error) {
 }
 func loadReceipts(path string) *activityReceipts {
 	r := &activityReceipts{current: map[string]sourceReceipt{}}
-	st, e := os.Lstat(path)
-	if e != nil || !st.Mode().IsRegular() || st.Size() > activityShardLimit {
-		return r
-	}
-	f, e := os.Open(path)
-	if e != nil {
-		return r
-	}
-	defer f.Close()
-	data, e := io.ReadAll(io.LimitReader(f, activityShardLimit+1))
-	if e != nil || len(data) > activityShardLimit || json.Unmarshal(data, &r.previous) != nil {
-		r.previous = nil
+	if ok, _ := readLedgerJSON(path, &r.previous); !ok {
+		r.previous = nil // json.Unmarshal may have populated a partial map.
 	}
 	return r
 }

@@ -1,5 +1,6 @@
-import { AUTH_VERSION, CHECK_RE, PIN_RE, isAllowedDaemonURL, isDeviceCredential, pairingURL } from '@/protocol/auth'
-import type { SocketFactory, SocketLike } from '@/protocol/client'
+import { AUTH_VERSION, CHECK_RE, PIN_RE, isAllowedDaemonURL, isDeviceCredential, pairingURL, parseURL } from '@/protocol/auth'
+import { finite, obj, parseJSON, str } from './values'
+import { closeSocket, type SocketFactory, type SocketLike } from '@/protocol/client'
 
 /**
  * Pairing a browser with a daemon (protocol/auth.ts).
@@ -44,33 +45,15 @@ export function parsePairLink(text: string): PairTarget | null {
   const s = text.trim()
   if (!s) return null
   if (PIN_RE.test(s)) return { daemon: '', pin: s }
-  let u: URL
-  try {
-    u = new URL(s)
-  } catch {
-    return null
-  }
-  if (u.protocol === 'ws:' || u.protocol === 'wss:') {
-    const daemon = cleanDaemon(u)
-    if (!daemon) return null
-    const frag = new URLSearchParams(u.hash.replace(/^#/, ''))
-    return { daemon, pin: pinOf(frag.get('pin')) || pinOf(u.searchParams.get('pin')) }
-  }
-  if (u.protocol === 'https:' || u.protocol === 'http:') {
-    const frag = new URLSearchParams(u.hash.replace(/^#/, ''))
-    const raw = frag.get('daemon')
-    if (!raw) return null
-    let d: URL
-    try {
-      d = new URL(raw)
-    } catch {
-      return null
-    }
-    const daemon = cleanDaemon(d)
-    if (!daemon) return null
-    return { daemon, pin: pinOf(frag.get('pin')) }
-  }
-  return null
+  const u = parseURL(s)
+  if (!u) return null
+  const fragment = new URLSearchParams(u.hash.replace(/^#/, ''))
+  const web = u.protocol === 'https:' || u.protocol === 'http:'
+  const target = web ? parseURL(fragment.get('daemon')) : u
+  const daemon = target && cleanDaemon(target)
+  if (!daemon) return null
+  const pin = pinOf(fragment.get('pin')) || (web ? '' : pinOf(u.searchParams.get('pin')))
+  return { daemon, pin }
 }
 
 /** Fragment keys that may hold a secret: always removed from the address bar. */
@@ -179,16 +162,8 @@ export function pairDaemon(opts: PairOptions): Promise<PairResult> {
       done = true
       for (const t of timers) clearTimeout(t)
       opts.signal?.removeEventListener('abort', onAbort)
-      const s = sock
+      closeSocket(sock, '')
       sock = null
-      if (s) {
-        s.onopen = s.onmessage = s.onclose = s.onerror = null
-        try {
-          s.close(1000, '')
-        } catch {
-          /* already closed */
-        }
-      }
       if (err) reject(err)
       else resolve(res!)
     }
@@ -218,18 +193,13 @@ export function pairDaemon(opts: PairOptions): Promise<PairResult> {
     s.onclose = () => finish(new PairError(opened ? 'rejected' : 'unreachable'))
     s.onmessage = (ev) => {
       if (typeof ev.data !== 'string' || ev.data.length > MAX_FRAME) return finish(new PairError('protocol'))
-      let m: Record<string, unknown>
-      try {
-        m = JSON.parse(ev.data)
-      } catch {
-        return finish(new PairError('protocol'))
-      }
-      if (!m || typeof m !== 'object') return finish(new PairError('protocol'))
+      const m = obj(parseJSON(ev.data))
+      if (!m) return finish(new PairError('protocol'))
       switch (m.state) {
         case 'pending': {
           if (pending || typeof m.check !== 'string' || !CHECK_RE.test(m.check)) return finish(new PairError('protocol'))
           pending = true
-          const expires = typeof m.expiresAt === 'number' && Number.isFinite(m.expiresAt) ? m.expiresAt : Date.now() + 120_000
+          const expires = finite(m.expiresAt) ?? Date.now() + 120_000
           try {
             opts.onPending(m.check, expires)
           } catch {
@@ -238,7 +208,7 @@ export function pairDaemon(opts: PairOptions): Promise<PairResult> {
           return
         }
         case 'approved': {
-          const id = typeof m.deviceId === 'string' ? m.deviceId : ''
+          const id = str(m.deviceId)
           if (!pending || !isDeviceCredential(m.credential) || !id || id.length > 128 || !/^[\x21-\x7e]+$/.test(id)) {
             return finish(new PairError('protocol'))
           }

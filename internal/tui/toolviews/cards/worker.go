@@ -3,6 +3,7 @@
 package cards
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -36,14 +37,6 @@ func workerArray(v any) []any        { a, _ := v.([]any); return a }
 
 var workerNumber = detailview.WorkerNumber
 
-func workerFirst(values ...string) string {
-	for _, s := range values {
-		if s != "" {
-			return s
-		}
-	}
-	return ""
-}
 func (r *Renderer) WorkerCardFrom(m map[string]any, position int) WorkerCard {
 	result := workerMap(m["result"])
 	c := WorkerCard{Index: position, Mode: r.String(m, "mode"), Title: r.String(m, "title"), Objective: r.String(m, "objective"), Status: r.String(m, "status"), Preset: r.String(m, "resolvedPreset", "requestedPreset", "preset"), Started: workerNumber(m, "startedAt"), Finished: workerNumber(m, "finishedAt"), Usage: workerMap(m["usage"])}
@@ -65,51 +58,36 @@ func (r *Renderer) WorkerData(item view.Item) WorkerView {
 
 func (r *Renderer) workerData(item view.Item, snapshot detailview.WorkerSnapshot) WorkerView {
 	details := snapshot.Details
-	v := WorkerView{Status: r.String(details, "status")}
+	v := WorkerView{Authoritative: snapshot.Authoritative, Result: snapshot.Root}
 	if snapshot.Authoritative {
 		// Do not decode content at all when authoritative UI details are available.
-		v.Authoritative = true
 		v.Result = workerMap(details["payload"])
-		v.Status = workerFirst(v.Status, r.String(v.Result, "status"))
-		v.Now = workerNumber(details, "snapshotAt")
-		if v.Now == 0 {
-			v.Now = workerNumber(details, "finishedAt")
-		}
-		for _, slot := range snapshot.Tasks {
-			c := r.WorkerCardFrom(slot.Input, slot.Position)
-			c.inspectKey = slot.Key
-			v.Cards = append(v.Cards, c)
-		}
+		v.Now = cmp.Or(workerNumber(details, "snapshotAt"), workerNumber(details, "finishedAt"))
 		for _, value := range workerArray(details["controlErrors"]) {
 			if s := r.String(workerMap(value), "message"); s != "" {
 				v.Errors = append(v.Errors, s)
 			}
 		}
-		return v
-	}
-	root := snapshot.Root
-	v.Result = root
-	v.Status = workerFirst(v.Status, r.String(root, "status"))
-	if root == nil {
+	} else if v.Result == nil {
 		v.Text = item.Text
 	}
+	v.Status = cmp.Or(r.String(details, "status"), r.String(v.Result, "status"))
+	fallback := "unknown"
+	if item.Error {
+		fallback = "failed"
+	} else if item.Running {
+		fallback = "queued"
+	}
 	for _, slot := range snapshot.Tasks {
-		state, res := slot.State, workerMap(slot.Result)
 		c := r.WorkerCardFrom(slot.Input, slot.Position)
 		c.inspectKey = slot.Key
-		c.Status = workerFirst(r.String(res, "status"), r.String(state, "status"), v.Status)
-		if c.Status == "" {
-			if item.Error {
-				c.Status = "failed"
-			} else if item.Running {
-				c.Status = "queued"
-			} else {
-				c.Status = "unknown"
-			}
+		if !snapshot.Authoritative {
+			res := workerMap(slot.Result)
+			c.Status = cmp.Or(r.String(res, "status"), r.String(slot.State, "status"), v.Status, fallback)
+			execution := workerMap(res["execution"])
+			c.Preset = cmp.Or(r.String(execution, "resolved_preset", "requested_preset"), c.Preset)
+			c.Usage = workerMap(execution["usage"])
 		}
-		execution := workerMap(res["execution"])
-		c.Preset = workerFirst(r.String(execution, "resolved_preset", "requested_preset"), c.Preset)
-		c.Usage = workerMap(execution["usage"])
 		v.Cards = append(v.Cards, c)
 	}
 	return v
@@ -254,7 +232,7 @@ func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width in
 	titles, infos := make([]string, len(v.Cards)), make([]string, len(v.Cards))
 	titleWidth, infoWidth := 0, 0
 	for i, c := range v.Cards {
-		titles[i] = workerFirst(strings.TrimSpace(r.OneLine(c.Title)), strings.TrimSpace(r.OneLine(c.Objective)), r.OneLine(c.Mode), tr(theme, "task", "任务"))
+		titles[i] = cmp.Or(strings.TrimSpace(r.OneLine(c.Title)), strings.TrimSpace(r.OneLine(c.Objective)), r.OneLine(c.Mode), tr(theme, "task", "任务"))
 		infos[i] = r.WorkerRuntime(c, v.Now, theme)
 		titleWidth, infoWidth = max(titleWidth, ansi.StringWidth(titles[i])), max(infoWidth, ansi.StringWidth(infos[i]))
 	}

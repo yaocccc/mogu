@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -44,7 +44,6 @@ type fastMode struct {
 	// daemon, so saves never race each other on disk; a fast.set meanwhile
 	// fails with CodeBusy and writers that start meanwhile only apply.
 	saving  bool
-	shown   proto.FastState
 	writers map[*handle]bool // writers that have the capability at the current level
 }
 
@@ -58,7 +57,6 @@ type fastSnapshot struct {
 func newFastMode(s *Server) *fastMode {
 	m := &fastMode{s: s, revision: 1, writers: map[*handle]bool{}}
 	m.level, m.startupErr = readStartupLevel(s.cfg.AgentDir)
-	m.shown = m.stateLocked()
 	return m
 }
 
@@ -128,9 +126,7 @@ func (m *fastMode) capture() fastSnapshot {
 	defer m.mu.Unlock()
 	if m.startupErr != nil {
 		if level, err := readStartupLevel(m.s.cfg.AgentDir); err == nil {
-			m.level, m.startupErr = level, nil
-			m.revision++
-			m.changedLocked(true)
+			m.setLevelLocked(level)
 		} else {
 			m.startupErr = err
 		}
@@ -161,23 +157,17 @@ func (m *fastMode) current() uint64 {
 	return m.revision
 }
 
-// changedLocked broadcasts fast.changed when the shown state changed and,
-// after a new revision, asks every primed writer to adopt it.
-func (m *fastMode) changedLocked(revised bool) {
-	if st := m.stateLocked(); !reflect.DeepEqual(st, m.shown) {
-		m.shown = st
-		m.s.mu.Lock()
-		m.s.broadcastLocked(event(proto.EventFastChanged, st))
-		m.s.mu.Unlock()
-	}
-	if !revised {
+// The displayed levels are fixed. Only a change to the selected level
+// advances the revision, publishes fast.changed and wakes primed writers.
+func (m *fastMode) setLevelLocked(level string) {
+	if m.level == level {
 		return
 	}
+	m.level, m.startupErr = level, nil
+	m.revision++
 	m.s.mu.Lock()
-	hs := make([]*handle, 0, len(m.s.handles))
-	for _, h := range m.s.handles {
-		hs = append(hs, h)
-	}
+	m.s.broadcastLocked(event(proto.EventFastChanged, m.stateLocked()))
+	hs := m.s.handlesLocked()
 	m.s.mu.Unlock()
 	for _, h := range hs {
 		// Never make the caller (possibly another actor) wait for this one.
@@ -190,13 +180,8 @@ func (m *fastMode) savedLocked(level string) {
 	if !slices.Contains(codexFastLevels, level) {
 		return
 	}
-	revised := m.level != level
-	if revised {
-		m.level, m.startupErr = level, nil
-		m.revision++
-	}
 	m.unsaved = false
-	m.changedLocked(revised)
+	m.setLevelLocked(level)
 }
 
 // chooseLocked changes only the daemon's memory when no writer can save the
@@ -208,12 +193,10 @@ func (m *fastMode) chooseLocked(level string) error {
 		}
 		return problem(proto.CodeBackend, "Codex startup default unknown")
 	}
-	if m.level == level {
-		return nil
+	if m.level != level {
+		m.unsaved = true
+		m.setLevelLocked(level)
 	}
-	m.level, m.unsaved = level, true
-	m.revision++
-	m.changedLocked(true)
 	return nil
 }
 
@@ -248,10 +231,7 @@ func (m *fastMode) set(p *peer, id uint64, level string) {
 		return
 	}
 	m.saving = true
-	candidates := make([]*handle, 0, len(m.writers))
-	for h := range m.writers {
-		candidates = append(candidates, h)
-	}
+	candidates := slices.Collect(maps.Keys(m.writers))
 	m.mu.Unlock()
 	go func() {
 		for _, h := range candidates {
@@ -264,32 +244,15 @@ func (m *fastMode) set(p *peer, id uint64, level string) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.saving = false
-		if err := m.chooseLocked(level); err != nil {
-			p.reply(id, nil, err)
-			return
-		}
-		p.reply(id, m.stateLocked(), nil)
+		err := m.chooseLocked(level)
+		p.reply(id, m.stateLocked(), err)
 	}()
 }
 
 // trySet hands a save to h's actor; false means nothing was sent.
 func (h *handle) trySet(p *peer, id uint64, level string) bool {
-	accepted := make(chan bool, 1)
-	if !h.post(func() { accepted <- h.fastSet(p, id, level) }) {
-		return false
-	}
-	select {
-	case ok := <-accepted:
-		return ok
-	case <-h.done:
-		// The actor ended; a job it ran has already answered.
-		select {
-		case ok := <-accepted:
-			return ok
-		default:
-			return false
-		}
-	}
+	accepted, _ := askActor(context.Background(), h, func() bool { return h.fastSet(p, id, level) })
+	return accepted
 }
 
 // definite reports a failure whose request certainly did not take effect
@@ -379,10 +342,7 @@ func (h *handle) fastEffective() string {
 
 func (h *handle) fastNeeded() bool {
 	f := &h.fast
-	if h.client == nil {
-		return false
-	}
-	return f.client != h.client || !f.unavailable && f.applied != h.s.fast.current()
+	return h.client != nil && (f.client != h.client || !f.unavailable && f.applied != h.s.fast.current())
 }
 
 // fastReady runs then once a prompt may be sent: the writer runs at the
@@ -478,7 +438,7 @@ func (h *handle) fastReset(err error) {
 // replies once the extension answered.
 func (h *handle) fastSet(p *peer, id uint64, level string) bool {
 	f := &h.fast
-	if h.client == nil || h.phase != proto.PhaseLive || f.client != h.client || f.unavailable || !f.state.Available() {
+	if h.phase != proto.PhaseLive || h.fastEffective() == "" {
 		return false
 	}
 	m := h.s.fast
@@ -487,9 +447,7 @@ func (h *handle) fastSet(p *peer, id uint64, level string) bool {
 	// restore in flight that could land after the save.
 	settled := !f.preparing && f.applied == rev
 	h.inflight++
-	h.ops.Go(func() {
-		ctx, cancel := context.WithTimeout(h.s.ctx, fastTimeout)
-		defer cancel()
+	h.goWithTimeout(h.s.ctx, fastTimeout, func(ctx context.Context) {
 		st, err := codexfast.Set(ctx, c, level)
 		// Record the outcome even if this writer has stopped meanwhile, so the
 		// daemon's level matches what the extension saved.

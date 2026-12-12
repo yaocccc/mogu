@@ -1,3 +1,7 @@
+import { t } from '@/lib/i18n'
+import { callArgs, finite, obj, parseJSON, type Obj } from '@/lib/values'
+export type { Obj } from '@/lib/values'
+export { toolKind } from '@/lib/codemode'
 import type { Item } from '@/protocol/types'
 
 /**
@@ -6,20 +10,10 @@ import type { Item } from '@/protocol/types'
  * streams), so every accessor tolerates missing, partial or odd values.
  */
 
-export type Obj = Record<string, unknown>
-
 /** asObject returns a plain object (parsing JSON text), else {}. */
 export function asObject(v: unknown): Obj {
-  if (typeof v === 'string') {
-    const s = v.trim()
-    if (!s.startsWith('{')) return {}
-    try {
-      return asObject(JSON.parse(s))
-    } catch {
-      return {}
-    }
-  }
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {}
+  if (typeof v === 'string' && v.trimStart().startsWith('{')) v = parseJSON(v)
+  return obj(v) ?? {}
 }
 
 /** str returns the first non-empty string (or finite number) among keys. */
@@ -34,17 +28,11 @@ export function str(o: Obj, ...keys: string[]): string {
 
 /** num returns a finite number at key, if any. */
 export function num(o: Obj, key: string): number | undefined {
-  const v = o[key]
-  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
+  return finite(o[key])
 }
 
-export function argsOf(item: Item): Obj {
-  return asObject(item.arguments)
-}
-
-export function detailsOf(item: Item): Obj {
-  return asObject(item.details)
-}
+export const argsOf = (item: Item) => asObject(item.arguments)
+export const detailsOf = (item: Item) => asObject(item.details)
 
 /** The path a file tool works on. */
 export function pathOf(item: Item): string {
@@ -64,6 +52,13 @@ export function toolStatus(item: Item): ToolStatus {
   return 'interrupted'
 }
 
+export function statusTitle(status: ToolStatus) {
+  if (status === 'running') return t('Running', '运行中')
+  if (status === 'error') return t('Failed', '失败')
+  if (status === 'done') return t('Done', '完成')
+  return t('No result (interrupted)', '没有结果（已中断）')
+}
+
 /** Line count of a text ("" has none; a trailing newline does not add one). */
 export function lineCount(text: string | undefined): number {
   if (!text) return 0
@@ -71,24 +66,10 @@ export function lineCount(text: string | undefined): number {
   return s.split('\n').length
 }
 
-/** Tool names compared without case or a namespace prefix ("functions.read"). */
-export function toolKind(name: string | undefined): string {
-  const n = (name ?? '').toLowerCase()
-  const i = n.lastIndexOf('.')
-  return i >= 0 ? n.slice(i + 1) : n
-}
-
 /** Edits of an edit call: {oldText,newText} at the top level or in edits[]. */
 export function editPairs(args: Obj): { oldText: string; newText: string }[] {
   const out: { oldText: string; newText: string }[] = []
-  let edits: unknown = args.edits
-  if (typeof edits === 'string') {
-    try {
-      edits = JSON.parse(edits)
-    } catch {
-      edits = undefined
-    }
-  }
+  const edits = typeof args.edits === 'string' ? parseJSON(args.edits) : args.edits
   const add = (o: Obj) => {
     const oldText = typeof o.oldText === 'string' ? o.oldText : typeof o.old_string === 'string' ? o.old_string : undefined
     const newText = typeof o.newText === 'string' ? o.newText : typeof o.new_string === 'string' ? o.new_string : undefined
@@ -127,17 +108,9 @@ export function codemodeCalls(details: Obj): CodemodeCall[] {
   const calls = Array.isArray(details.calls) ? details.calls : []
   return calls.map((c) => {
     const o = asObject(c)
-    let args = o.args
-    if (args !== undefined && typeof args !== 'string') {
-      try {
-        args = JSON.stringify(args)
-      } catch {
-        args = ''
-      }
-    }
     return {
       name: str(o, 'name') || 'tool',
-      args: typeof args === 'string' ? args : '',
+      args: callArgs(o.args),
       status: str(o, 'status'),
       error: str(o, 'error'),
       durationMs: num(o, 'durationMs'),

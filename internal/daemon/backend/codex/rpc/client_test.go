@@ -189,9 +189,7 @@ func TestBlockedWrite(t *testing.T) {
 		t.Fatal("unclosed barrier")
 	}
 	require.That(t, !w && errors.Is(e, ErrUnknown), w, e)
-	if e = p.c.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, p.c.Close())
 }
 
 func TestBidirectionalTurnAndColdRead(t *testing.T) {

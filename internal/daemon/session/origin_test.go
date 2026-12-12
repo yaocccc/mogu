@@ -29,9 +29,7 @@ func TestForkProvenanceRoundTripAndNested(t *testing.T) {
 	// Native append-only name changes retain UI metadata in the header.
 	f, err := InspectMutationFile(fork.Path, fork.ID)
 	require.NoError(t, err)
-	if err = f.Rename("renamed"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, f.Rename("renamed"))
 	renamed, err := ReadHeader(fork.Path, fork.ID)
 	require.Thatf(t, err == nil && reflect.DeepEqual(renamed, h), "rename lost origin: %+v %v", renamed, err)
 }

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -28,7 +29,7 @@ func parseListen(values ...string) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
 	for _, v := range values {
-		for _, a := range strings.Split(v, ",") {
+		for a := range strings.SplitSeq(v, ",") {
 			a = strings.TrimSpace(a)
 			if a == "" {
 				continue
@@ -63,7 +64,7 @@ func checkListen(addr string) error {
 	if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 || strconv.Itoa(n) != port {
 		return fmt.Errorf("invalid listen address %q: bad port", addr)
 	}
-	if strings.EqualFold(host, "localhost") || privateIPv4(host) {
+	if strings.EqualFold(host, "localhost") || endpoint.PrivateIPv4(host) {
 		return nil
 	}
 	host, _, _ = strings.Cut(host, "%")
@@ -95,14 +96,18 @@ type tcpListener struct {
 	loopback bool
 }
 
+func closeListeners(ls []tcpListener) {
+	for _, l := range ls {
+		_ = l.Close()
+	}
+}
+
 // listenAll binds every address; if any fails, the ones already bound are
 // closed and nothing is returned.
 func listenAll(addrs []string) ([]tcpListener, error) {
 	var ls []tcpListener
 	fail := func(err error) ([]tcpListener, error) {
-		for _, l := range ls {
-			_ = l.Close()
-		}
+		closeListeners(ls)
 		return nil, err
 	}
 	for _, a := range addrs {
@@ -132,14 +137,4 @@ func primaryURL(ls []tcpListener) string {
 		return ""
 	}
 	return ls[0].url
-}
-
-// privateIPv4 reports a canonical dotted IPv4 literal in 10/8, 172.16/12 or
-// 192.168/16.
-func privateIPv4(h string) bool {
-	ip := net.ParseIP(h)
-	if ip == nil || ip.To4() == nil || ip.To4().String() != h {
-		return false
-	}
-	return ip.IsPrivate()
 }

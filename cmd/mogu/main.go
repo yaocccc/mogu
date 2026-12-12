@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -137,39 +138,28 @@ func run(args []string, out, stderr io.Writer) error {
 	opts.Theme.Language = lang
 	opts.ThemeName = config.ThemeName()
 	opts.Dashboard, opts.DashboardWelcome = config.DashboardPrefs()
-	position, perr := config.SidebarPosition()
+	// Keep connection notices first, followed by preference fallbacks.
+	notices := []string{start.notice}
+	warn := func(err error, en, zh string) {
+		if err != nil {
+			notices = append(notices, err.Error()+lang.Text(en, zh))
+		}
+	}
+	position, err := config.SidebarPosition()
 	opts.SidebarRight = position == "right"
-	if perr != nil {
-		opts.Notice = perr.Error() + lang.Text("; the sidebar uses the default position (left)", "；侧栏使用默认位置（左侧）")
-	}
-	var lerr error
-	if opts.LinkClick, lerr = config.LinkClick(); lerr != nil {
-		notice := lerr.Error() + lang.Text("; clicking files and links opens them", "；点击文件和链接时打开")
-		if opts.Notice != "" {
-			notice = opts.Notice + " · " + notice
-		}
-		opts.Notice = notice
-	}
-	var serr error
-	if opts.Theme.MessageStyle, serr = config.MessageStyle(); serr != nil {
-		notice := serr.Error() + lang.Text("; messages use style2", "；消息列表使用 style2")
-		if opts.Notice != "" {
-			notice = opts.Notice + " · " + notice
-		}
-		opts.Notice = notice
-	}
-	notice := start.notice
-	if notice == "" {
-		if err := config.SaveLastDaemon(c.URL(), opts.DaemonLocal); err != nil {
-			notice = lang.Text("Could not remember this daemon", "无法记住此 daemon")
+	warn(err, "; the sidebar uses the default position (left)", "；侧栏使用默认位置（左侧）")
+	opts.LinkClick, err = config.LinkClick()
+	warn(err, "; clicking files and links opens them", "；点击文件和链接时打开")
+	opts.Theme.MessageStyle, err = config.MessageStyle()
+	warn(err, "; messages use style2", "；消息列表使用 style2")
+	if start.notice == "" {
+		if config.SaveLastDaemon(c.URL(), opts.DaemonLocal) != nil {
+			notices[0] = lang.Text("Could not remember this daemon", "无法记住此 daemon")
+		} else {
+			notices = notices[1:]
 		}
 	}
-	if notice != "" {
-		if opts.Notice != "" {
-			notice += " · " + opts.Notice
-		}
-		opts.Notice = notice
-	}
+	opts.Notice = strings.Join(notices, " · ")
 	m := tui.New(ctx, c, info, start.dial, opts)
 	// However the program ends, never leave the terminal with a hand pointer.
 	defer fmt.Fprint(out, ansi.SetPointerShape("default"))

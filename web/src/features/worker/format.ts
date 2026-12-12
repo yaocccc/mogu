@@ -3,6 +3,7 @@
 // (MIT, Copyright (c) 2026 cavaldos). Mogu's labels follow the client
 // language; the contract and report values stay as sent.
 import { t } from '@/lib/i18n'
+import type { Item } from '@/protocol/types'
 import { isObject, parseFirst, parseOnly, writeJSON, type JValue } from './json'
 
 /**
@@ -11,29 +12,35 @@ import { isObject, parseFirst, parseOnly, writeJSON, type JValue } from './json'
  */
 export const CONTRACT_PREFIX = '仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n'
 
-interface Label {
-  key: string
-  en: string
-  zh: string
+type Labels = Record<string, [en: string, zh: string]>
+
+/** Visit known fields in display order, leaving unknown data for the raw JSON block. */
+function* takeFields(fields: Record<string, JValue>, labels: Labels) {
+  for (const [key, title] of Object.entries(labels)) {
+    if (!Object.hasOwn(fields, key)) continue
+    const value = fields[key]
+    delete fields[key]
+    yield [key, t(...title), value] as const
+  }
 }
-const label = (l: Label) => t(l.en, l.zh)
+
 const colon = () => t(':', '：')
 
-const CONTRACT_FIELDS: Label[] = [
-  { key: 'title', en: 'Task', zh: '任务' },
-  { key: 'objective', en: 'Objective', zh: '目标' },
-  { key: 'mode', en: 'Mode', zh: '模式' },
-  { key: 'sessionMode', en: 'Session mode', zh: '会话模式' },
-  { key: 'cwd', en: 'Working directory', zh: '工作目录' },
-  { key: 'context', en: 'Context', zh: '上下文' },
-  { key: 'allowedPaths', en: 'Allowed paths', zh: '允许修改' },
-  { key: 'forbiddenPaths', en: 'Forbidden paths', zh: '禁止修改' },
-  { key: 'relevantFiles', en: 'Relevant files', zh: '相关文件' },
-  { key: 'acceptanceCriteria', en: 'Acceptance criteria', zh: '验收条件' },
-  { key: 'verificationCommands', en: 'Verification commands', zh: '验证命令' },
-  { key: 'outputRequirements', en: 'Output requirements', zh: '输出要求' },
-  { key: 'preExistingUserChanges', en: 'Existing changes', zh: '已有改动' },
-]
+const CONTRACT_FIELDS: Labels = {
+  title: ['Task', '任务'],
+  objective: ['Objective', '目标'],
+  mode: ['Mode', '模式'],
+  sessionMode: ['Session mode', '会话模式'],
+  cwd: ['Working directory', '工作目录'],
+  context: ['Context', '上下文'],
+  allowedPaths: ['Allowed paths', '允许修改'],
+  forbiddenPaths: ['Forbidden paths', '禁止修改'],
+  relevantFiles: ['Relevant files', '相关文件'],
+  acceptanceCriteria: ['Acceptance criteria', '验收条件'],
+  verificationCommands: ['Verification commands', '验证命令'],
+  outputRequirements: ['Output requirements', '输出要求'],
+  preExistingUserChanges: ['Existing changes', '已有改动'],
+}
 
 /** Path-like list fields are shown as inline code. */
 const INLINE_FIELDS = new Set(['allowedPaths', 'forbiddenPaths', 'relevantFiles', 'preExistingUserChanges', 'verificationCommands'])
@@ -79,7 +86,7 @@ export function parseContract(original: string): Contract | null {
   if (wrapped) source = source.slice(CONTRACT_PREFIX.length)
   const first = parseFirst(source)
   if (!first || !isObject(first.value)) return null
-  const fields = { ...first.value }
+  const fields = first.value
   if (typeof fields.objective !== 'string' || !fields.objective) return null
   const remainder = source.slice(first.end).trim()
   if (!wrapped && remainder) return null
@@ -106,12 +113,7 @@ export function parseContract(original: string): Contract | null {
 export function contractOf(task: { [key: string]: JValue }): Contract {
   const fields = { ...task }
   const out: Contract = { prefix: '', fields: [], remainder: '', schema: '' }
-  for (const f of CONTRACT_FIELDS) {
-    if (Object.hasOwn(fields, f.key)) {
-      out.fields.push(contractField(f.key, label(f), fields[f.key]))
-      delete fields[f.key]
-    }
-  }
+  for (const [key, label, value] of takeFields(fields, CONTRACT_FIELDS)) out.fields.push(contractField(key, label, value))
   for (const key of Object.keys(fields).sort()) out.fields.push(contractField(key, key, fields[key]))
   return out
 }
@@ -142,16 +144,10 @@ export function listMarkdown(items: string[], code: boolean, limit = items.lengt
 
 /** fieldMarkdown is one contract field as Markdown (Go's emit). */
 export function fieldMarkdown(f: ContractField, limit?: number): string {
-  switch (f.kind) {
-    case 'inline':
-      return '**' + f.label + colon() + '** ' + f.text + '\n\n'
-    case 'text':
-      return '### ' + f.label + '\n\n' + f.text + '\n\n'
-    case 'list':
-      return '### ' + f.label + '\n\n' + listMarkdown(f.items, f.code, limit) + '\n'
-    case 'json':
-      return '### ' + f.label + '\n\n' + fenced(f.json, 'json')
-  }
+  if (f.kind === 'inline') return '**' + f.label + colon() + '** ' + f.text + '\n\n'
+  const heading = '### ' + f.label + '\n\n'
+  if (f.kind === 'list') return heading + listMarkdown(f.items, f.code, limit) + '\n'
+  return heading + (f.kind === 'json' ? fenced(f.json, 'json') : f.text + '\n\n')
 }
 
 /** contractMarkdown is the whole contract as Markdown (workerInputMarkdown). */
@@ -170,47 +166,43 @@ export function foldable(f: ContractField): boolean {
 
 // ---- reports ----
 
-const REPORT_SECTIONS: Label[] = [
-  { key: 'summary', en: 'Summary', zh: '摘要' },
-  { key: 'changed_files', en: 'Changed files', zh: '改动文件' },
-  { key: 'validation', en: 'Verification', zh: '验证' },
-  { key: 'acceptance', en: 'Acceptance', zh: '验收' },
-  { key: 'findings', en: 'Findings', zh: '发现' },
-  { key: 'risks', en: 'Risks', zh: '风险' },
-  { key: 'out_of_scope', en: 'Out of scope', zh: '范围外事项' },
-  { key: 'recommended_next_action', en: 'Next steps', zh: '后续建议' },
-]
+const REPORT_SECTIONS: Labels = {
+  summary: ['Summary', '摘要'],
+  changed_files: ['Changed files', '改动文件'],
+  validation: ['Verification', '验证'],
+  acceptance: ['Acceptance', '验收'],
+  findings: ['Findings', '发现'],
+  risks: ['Risks', '风险'],
+  out_of_scope: ['Out of scope', '范围外事项'],
+  recommended_next_action: ['Next steps', '后续建议'],
+}
 
-const REPORT_FIELDS: Label[] = [
-  { key: 'criterion', en: 'Criterion', zh: '条件' },
-  { key: 'severity', en: 'Severity', zh: '严重程度' },
-  { key: 'result', en: 'Result', zh: '结果' },
-  { key: 'command', en: 'Command', zh: '命令' },
-  { key: 'file', en: 'File', zh: '文件' },
-  { key: 'location', en: 'Location', zh: '位置' },
-  { key: 'problem', en: 'Problem', zh: '问题' },
-  { key: 'details', en: 'Details', zh: '详情' },
-  { key: 'evidence', en: 'Evidence', zh: '证据' },
-  { key: 'impact', en: 'Impact', zh: '影响' },
-  { key: 'recommendation', en: 'Recommendation', zh: '建议' },
-  { key: 'confidence', en: 'Confidence', zh: '置信度' },
-]
+const REPORT_FIELDS: Labels = {
+  criterion: ['Criterion', '条件'],
+  severity: ['Severity', '严重程度'],
+  result: ['Result', '结果'],
+  command: ['Command', '命令'],
+  file: ['File', '文件'],
+  location: ['Location', '位置'],
+  problem: ['Problem', '问题'],
+  details: ['Details', '详情'],
+  evidence: ['Evidence', '证据'],
+  impact: ['Impact', '影响'],
+  recommendation: ['Recommendation', '建议'],
+  confidence: ['Confidence', '置信度'],
+}
 
 function reportFields(fields: { [key: string]: JValue }): string {
   let out = ''
   const remaining = { ...fields }
-  for (const f of REPORT_FIELDS) {
-    if (!Object.hasOwn(remaining, f.key)) continue
-    const value = remaining[f.key]
-    delete remaining[f.key]
-    const name = label(f) + colon()
+  for (const [key, label, value] of takeFields(remaining, REPORT_FIELDS)) {
+    const name = label + colon()
     if (typeof value === 'string') {
-      if (f.key === 'command' && value.includes('\n')) out += '\n**' + name + '**\n\n' + fenced(value)
-      else out += '- **' + name + '** ' + (f.key === 'command' ? inlineCode(value) : value.replaceAll('\n', '\n  ')) + '\n'
+      if (key === 'command' && value.includes('\n')) out += '\n**' + name + '**\n\n' + fenced(value)
+      else out += '- **' + name + '** ' + (key === 'command' ? inlineCode(value) : value.replaceAll('\n', '\n  ')) + '\n'
     } else out += '\n**' + name + '**\n\n' + fenced(writeJSON(value), 'json')
   }
-  if (Object.keys(remaining).length) out += fenced(writeJSON(remaining), 'json')
-  if (!Object.keys(fields).length) out += fenced(writeJSON(fields), 'json')
+  if (!out || Object.keys(remaining).length) out += fenced(writeJSON(remaining), 'json')
   return out
 }
 
@@ -245,23 +237,16 @@ export function reportMarkdown(original: string): string {
   const rest = { ...report }
   delete rest.status
   let out = '**' + t('Status', '状态') + colon() + '** ' + status + '\n'
-  for (const section of REPORT_SECTIONS) {
-    if (!Object.hasOwn(rest, section.key)) continue
-    const value = rest[section.key]
-    delete rest[section.key]
+  for (const [key, label, value] of takeFields(rest, REPORT_SECTIONS)) {
     if (Array.isArray(value) && !value.length) continue
-    out += '\n## ' + label(section) + '\n\n' + reportValue(value, section.key)
+    out += '\n## ' + label + '\n\n' + reportValue(value, key)
   }
   if (Object.keys(rest).length) out += '\n## ' + t('Other fields', '其他字段') + '\n\n' + fenced(writeJSON(rest), 'json')
   return out.trim()
 }
 
 /** Minimal item shape used here (a subset of protocol Item). */
-interface TextItem {
-  id: string
-  role: string
-  text?: string
-}
+type TextItem = Pick<Item, 'id' | 'role' | 'text'>
 
 /**
  * reportItems shows the last non-empty assistant reply as Markdown when it
@@ -286,8 +271,7 @@ export function reportItems<T extends TextItem>(items: T[]): T[] {
  */
 export function splitContract<T extends TextItem>(items: T[]): { contract: Contract | null; id: string; items: T[] } {
   const i = items.findIndex((it) => it.role === 'user')
-  if (i < 0) return { contract: null, id: '', items }
-  const contract = parseContract(items[i].text ?? '')
+  const contract = i < 0 ? null : parseContract(items[i].text ?? '')
   if (!contract) return { contract: null, id: '', items }
   return { contract, id: items[i].id, items: items.slice(0, i).concat(items.slice(i + 1)) }
 }

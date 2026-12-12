@@ -30,38 +30,34 @@ type fakeControl struct {
 	expires  int64
 	check    string
 	label    string
-	approved []windowBody
-	cancels  []windowBody
+	approved []proto.PairingApprove
+	cancels  []proto.PairingCancel
 	noID     bool // behave like a daemon without window IDs
 }
 
 func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var body windowBody
-	if r.Method == http.MethodPost && r.ContentLength != 0 {
-		json.NewDecoder(r.Body).Decode(&body)
-	}
-	id := f.window
-	if f.noID {
-		id = ""
-	}
 	switch r.URL.Path {
 	case proto.PairingOpenPath:
 		f.state, f.window, f.expires = proto.PairOpen, "w1", time.Now().Add(2*time.Minute).UnixMilli()
 		if f.noID {
-			id = ""
-		} else {
-			id = f.window
+			json.NewEncoder(w).Encode(map[string]any{"invite": "0142746", "expiresAt": f.expires})
+			return
 		}
-		json.NewEncoder(w).Encode(windowOpened{proto.PairingOpened{Invite: "0142746", ExpiresAt: f.expires}, id})
+		json.NewEncoder(w).Encode(proto.PairingOpened{Invite: "0142746", ExpiresAt: f.expires, WindowID: f.window})
 	case proto.PairingStatusPath:
-		s := windowStatus{proto.PairingStatus{State: f.state, ExpiresAt: f.expires}, id}
+		s := proto.PairingStatus{State: f.state, ExpiresAt: f.expires}
+		if !f.noID {
+			s.WindowID = f.window
+		}
 		if f.state == proto.PairPending {
 			s.Label, s.Check = f.label, f.check
 		}
 		json.NewEncoder(w).Encode(s)
 	case proto.PairingApprovePath:
+		var body proto.PairingApprove
+		json.NewDecoder(r.Body).Decode(&body)
 		f.approved = append(f.approved, body)
 		if body.Check != f.check {
 			w.WriteHeader(http.StatusForbidden)
@@ -71,6 +67,8 @@ func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.state = proto.PairIdle
 		io.WriteString(w, `{}`)
 	case proto.PairingCancelPath:
+		var body proto.PairingCancel
+		json.NewDecoder(r.Body).Decode(&body)
 		f.cancels = append(f.cancels, body)
 		f.state = proto.PairIdle
 		io.WriteString(w, `{}`)
@@ -159,7 +157,7 @@ func TestPairWaitApprovesTypedCheck(t *testing.T) {
 	require.That(t, res.err == nil, res.err)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.approved) != 1 || f.approved[0] != (windowBody{Check: "123456", WindowID: "w1"}) {
+	if len(f.approved) != 1 || f.approved[0] != (proto.PairingApprove{Check: "123456", WindowID: "w1"}) {
 		t.Fatalf("approvals %+v", f.approved)
 	}
 	if len(f.cancels) != 0 {

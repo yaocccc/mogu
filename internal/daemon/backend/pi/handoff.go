@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
@@ -22,7 +22,7 @@ func (d *Driver) ReserveCreatePath(cwd string) (string, error) {
 	return filepath.Rel(d.root, p)
 }
 func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, error) {
-	p, e := d.relative(k)
+	tag, p, e := d.locator(k)
 	if e != nil || p != rel {
 		return "", driver.ErrHistory
 	}
@@ -32,7 +32,6 @@ func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, erro
 			return "", driver.ErrHistory
 		}
 		if info, e := os.Lstat(b.guard.path); e == nil && b.reserved && info.Size() == 0 && d.matches(k, rel, k.ID, info) {
-			tag, _, _ := strings.Cut(k.Discriminator, ":")
 			return tag, nil
 		}
 	}
@@ -40,7 +39,6 @@ func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, erro
 	if e != nil || !d.matches(k, rel, hdr.ID, st) || filepath.Clean(hdr.Cwd) != cwd {
 		return "", driver.ErrHistory
 	}
-	tag, _, _ := strings.Cut(k.Discriminator, ":")
 	return tag, nil
 }
 
@@ -58,7 +56,7 @@ func (d *Driver) UnpersistedCandidate(ctx context.Context, k driver.NativeKey, f
 		return false
 	}
 	cwd := b.cwd
-	rel, e := d.relative(k)
+	_, rel, e := d.locator(k)
 	return e == nil && fingerprint == session.RootFingerprint(session.Header{ID: k.ID, Cwd: cwd}) && d.emptyInode(k, rel)
 }
 
@@ -66,7 +64,7 @@ func (d *Driver) UnpersistedCandidate(ctx context.Context, k driver.NativeKey, f
 // empty inode before release. The returned disk-only recheck can revoke that
 // proof if Close flushed a header or the file was replaced; it cannot create it.
 func (d *Driver) EmptyCreationCheck(ctx context.Context, k driver.NativeKey, cwd, path string) func() bool {
-	rel, err := d.relative(k)
+	_, rel, err := d.locator(k)
 	if err != nil || rel != path || !d.UnpersistedCandidate(ctx, k, session.RootFingerprint(session.Header{ID: k.ID, Cwd: cwd})) {
 		return nil
 	}
@@ -158,7 +156,7 @@ func (b *liveBinding) checkPrefix(ctx context.Context, in driver.Input) error {
 	if e != nil || !hist.AtStart(in.PrefixStart.Through, in.PrefixStart.Fingerprint) {
 		return driver.ErrHistory
 	}
-	raw, e := b.c.Call(ctx, map[string]any{"type": "get_session_stats"})
+	raw, e := pirpc.Stats(ctx, b.c)
 	if e != nil {
 		return e
 	}
@@ -220,7 +218,7 @@ func (d *Driver) ReadAcceptedInput(ctx context.Context, k driver.NativeKey, r dr
 		return driver.History{}, zero, driver.ErrHistory
 	}
 	if rec.Parent == "" {
-		rel, e := d.relative(k)
+		_, rel, e := d.locator(k)
 		if e != nil {
 			return driver.History{}, zero, e
 		}

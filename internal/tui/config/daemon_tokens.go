@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/yaocccc/mogu/internal/endpoint"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Remembered daemon tokens live in their own file in the state directory,
@@ -23,14 +23,6 @@ var (
 	errDaemonTokensMode = errors.New(daemonTokensFile + " must be a regular file readable only by its owner (0600)")
 )
 
-func daemonTokensPath() (string, error) {
-	dir, err := endpoint.StateDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, daemonTokensFile), nil
-}
-
 // checkTokenFile refuses symbolic links, non-regular files and files any
 // other user may access.
 func checkTokenFile(info fs.FileInfo) error {
@@ -42,7 +34,7 @@ func checkTokenFile(info fs.FileInfo) error {
 
 // readDaemonTokens returns the remembered tokens; a missing file is empty.
 func readDaemonTokens() (map[string]string, error) {
-	path, err := daemonTokensPath()
+	path, err := clientPath(daemonTokensFile)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +75,7 @@ func readDaemonTokens() (map[string]string, error) {
 // writeDaemonTokens atomically replaces the file; an empty map removes it.
 // The state directory is created or tightened to 0700.
 func writeDaemonTokens(tokens map[string]string) error {
-	path, err := daemonTokensPath()
+	path, err := clientPath(daemonTokensFile)
 	if err != nil {
 		return err
 	}
@@ -115,23 +107,12 @@ func writeDaemonTokens(tokens map[string]string) error {
 	if err != nil {
 		return errDaemonTokensFile
 	}
-	tmp, err := os.CreateTemp(dir, daemonTokensFile+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err = tmp.Chmod(0o600); err == nil {
-		if _, err = tmp.Write(append(data, '\n')); err == nil {
-			err = tmp.Sync()
+	writer := statefile.WriteOptions{Pattern: daemonTokensFile + ".*", ExactMode: true, Sync: true}
+	if err := writer.Write(path, append(data, '\n')); err != nil {
+		// Preserve creation errors. Once opened, the file holds a credential.
+		if e, ok := errors.AsType[*os.PathError](err); ok && (e.Op == "open" || e.Op == "createtemp") {
+			return err
 		}
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return errDaemonTokensFile
-	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
 		return errDaemonTokensFile
 	}
 	return nil
@@ -154,21 +135,28 @@ func SavedDaemonToken(rawURL string) (string, error) {
 // commitPrefs is savePrefs; tests replace it to simulate a failed write.
 var commitPrefs = savePrefs
 
-// commitWithTokens writes the token map (when changed) and then the tui.json
-// keys. If tui.json cannot be written the previous tokens are restored, so a
-// new token is never left on disk for a daemon that was not saved.
-func commitWithTokens(before, after map[string]string, prefs map[string]any) error {
-	changed := !maps.Equal(before, after)
-	if changed {
-		if err := writeDaemonTokens(after); err != nil {
-			return err
-		}
+// commitWithToken updates just one endpoint (an empty token means forget).
+// Roll back the token if committing the corresponding preferences fails.
+func commitWithToken(key, token string, prefs map[string]any) error {
+	before, err := readDaemonTokens()
+	if err != nil {
+		return err
+	}
+	if before[key] == token {
+		return commitPrefs(prefs)
+	}
+	after := maps.Clone(before)
+	if token == "" {
+		delete(after, key)
+	} else {
+		after[key] = token
+	}
+	if err := writeDaemonTokens(after); err != nil {
+		return err
 	}
 	if err := commitPrefs(prefs); err != nil {
-		if changed {
-			if restoreErr := writeDaemonTokens(before); restoreErr != nil {
-				return errors.Join(err, restoreErr)
-			}
+		if restoreErr := writeDaemonTokens(before); restoreErr != nil {
+			return errors.Join(err, restoreErr)
 		}
 		return err
 	}

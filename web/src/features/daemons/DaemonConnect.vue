@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { connection } from '@/stores/connection'
-import { currentProfile, daemons, isPaired, profileById, profileLabel, statusHelp, statusText, switchTo } from '@/stores/daemons'
+import { currentProfile, daemons, isPaired, profileById, profileLabel, statusHelp, statusText, switchFromUI } from '@/stores/daemons'
 import { t } from '@/lib/i18n'
 import { Button, Icon, Spinner } from '@/ui'
 import DaemonPanel from './DaemonPanel.vue'
@@ -29,13 +29,8 @@ const busy = ref(false)
 
 async function go(id: string) {
   busy.value = true
-  try {
-    await switchTo(id)
-  } catch {
-    /* shown again below */
-  } finally {
-    busy.value = false
-  }
+  await switchFromUI(id)
+  busy.value = false
 }
 </script>
 

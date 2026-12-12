@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -104,17 +105,12 @@ func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
 		if model.ID == "" {
 			model = pv.Current
 		}
-		if thinking == "" {
-			thinking = pv.Thinking
-		}
+		thinking = cmp.Or(thinking, pv.Thinking)
 	}
 	if t.staged.model.ID != "" {
 		model = t.staged.model
 	}
-	if t.staged.thinking != "" {
-		thinking = t.staged.thinking
-	}
-	return model, thinking
+	return model, cmp.Or(t.staged.thinking, thinking)
 }
 
 // offlineModels cycles the staged model using metadata only. The enabled
@@ -125,20 +121,14 @@ func (m *Model) offlineModels(t *tab, action string, step int) tea.Cmd {
 		return m.fetchPreview(t, action, step)
 	}
 	current, _ := m.shownSettings(t)
-	models := make([]view.ModelInfo, 0, len(pv.Models))
-	for _, x := range pv.Models {
-		models = append(models, x.ModelInfo)
-	}
+	models := previewModels(pv, false)
 	if len(models) == 0 && current.ID != "" {
 		models = []view.ModelInfo{current} // like pi-goui: only the session's model until Pi answers
 	}
 	if len(models) == 0 {
-		m.warn(m.tr("The model list is available once the session starts (after the first message)", "模型列表在会话启动后可用（发送第一条消息后）"))
-		return nil
+		return m.warn(m.tr("The model list is available once the session starts (after the first message)", "模型列表在会话启动后可用（发送第一条消息后）"))
 	}
-	i := slices.IndexFunc(models, func(x view.ModelInfo) bool { return modelKey(x) == modelKey(current) })
-	n := len(models)
-	m.stageModel(t, models[((i+step)%n+n)%n])
+	m.stageModel(t, cycleModel(models, current, step))
 	return nil
 }
 
@@ -159,35 +149,26 @@ func sortLevels(levels []string) []string {
 		return len(levelOrder)
 	}
 	slices.SortStableFunc(levels, func(a, b string) int {
-		if d := rank(a) - rank(b); d != 0 {
-			return d
-		}
-		return strings.Compare(a, b)
+		return cmp.Or(rank(a)-rank(b), strings.Compare(a, b))
 	})
 	return slices.Compact(levels)
 }
 
 // offlineThinking cycles the staged level or sets arg directly.
 func (m *Model) offlineThinking(t *tab, action string) tea.Cmd {
-	if action != actCycle {
-		t.staged.thinking = action
-		m.notice(m.tr("Thinking level ", "思考档位 ") + action + m.tr(" · applies on first send", " · 首次发送时生效"))
-		return nil
+	if action == actCycle {
+		if m.previewFor(t) == nil {
+			return m.fetchPreview(t, "thinking:"+action, 0)
+		}
+		_, current := m.shownSettings(t)
+		levels := m.thinkingLevels(t)
+		if len(levels) == 0 {
+			return m.warn(m.tr("Thinking levels are available once the session starts (after the first message)", "思考档位在会话启动后可选（发送第一条消息后）"))
+		}
+		action = levels[(slices.Index(levels, current)+1)%len(levels)]
 	}
-	if m.previewFor(t) == nil {
-		return m.fetchPreview(t, "thinking:"+action, 0)
-	}
-	_, current := m.shownSettings(t)
-	levels := m.thinkingLevels(t)
-	switch {
-	case len(levels) == 0:
-		m.warn(m.tr("Thinking levels are available once the session starts (after the first message)", "思考档位在会话启动后可选（发送第一条消息后）"))
-		return nil
-	}
-	i := slices.Index(levels, current)
-	t.staged.thinking = levels[(i+1)%len(levels)]
-	m.notice(m.tr("Thinking level ", "思考档位 ") + t.staged.thinking + m.tr(" · applies on first send", " · 首次发送时生效"))
-	return nil
+	t.staged.thinking = action
+	return m.notice(m.tr("Thinking level ", "思考档位 ") + action + m.tr(" · applies on first send", " · 首次发送时生效"))
 }
 
 // stagedSteps applies offline choices to a session before its prompt.
@@ -226,9 +207,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	}
 	t.session, t.logicalID, t.creationID, t.staged = info.Session, info.LogicalID, "", staged{}
 	t.draftRoute = ""
-	if info.Cwd != "" {
-		t.cwd = info.Cwd
-	}
+	t.cwd = cmp.Or(info.Cwd, t.cwd)
 	if t.echo == nil || !t.sending {
 		// Disconnected and reconnected meanwhile: just attach.
 		return m.subscribe(t)

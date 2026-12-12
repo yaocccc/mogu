@@ -1,9 +1,10 @@
-// Package pirpc translates operations of the legacy Pi session path into Pi
-// RPC. It owns the native wire shapes, not admission, writer ownership or
+// Package pirpc encodes native Pi commands for both legacy and routed
+// sessions. It owns the native wire shapes, not admission, writer ownership or
 // asynchronous reply ordering; those belong to the session actor.
 package pirpc
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Command has no exported wire payload. Only the Pi boundary encodes RPCs.
@@ -20,13 +22,18 @@ func simple(typ string) Command { return Command{map[string]any{"type": typ}} }
 func (c Command) Write(ctx context.Context, client *rpc.Client, written chan<- struct{}) (json.RawMessage, error) {
 	return client.CallWritten(ctx, c.payload, written)
 }
+
+// WriteNotified releases controller admission after the write attempt,
+// retaining the RPC correlation ID until the response arrives.
+func (c Command) WriteNotified(ctx context.Context, client *rpc.Client, notify func()) (json.RawMessage, string, error) {
+	return client.CallNotified(ctx, c.payload, notify)
+}
+
 func (c Command) IsAbort() bool  { return c.payload["type"] == "abort" }
 func (c Command) IsPrompt() bool { return c.payload["type"] == "prompt" }
 func (c Command) IsRename() bool { return c.payload["type"] == "set_session_name" }
 func Prompt(v proto.PromptParams) Command {
-	if v.Behavior == "" {
-		v.Behavior = proto.BehaviorSteer
-	}
+	v.Behavior = cmp.Or(v.Behavior, proto.BehaviorSteer)
 	return RoutedPrompt(v)
 }
 
@@ -38,9 +45,13 @@ func RoutedPrompt(v proto.PromptParams) Command {
 		c.payload["streamingBehavior"] = v.Behavior
 	}
 	if len(v.Images) > 0 {
-		images := make([]map[string]string, 0, len(v.Images))
-		for _, i := range v.Images {
-			images = append(images, map[string]string{"type": "image", "data": i.Data, "mimeType": i.MimeType})
+		type attachment struct {
+			view.Image
+			Type string `json:"type"`
+		}
+		images := make([]attachment, len(v.Images))
+		for i, img := range v.Images {
+			images[i] = attachment{img, "image"}
 		}
 		c.payload["images"] = images
 	}

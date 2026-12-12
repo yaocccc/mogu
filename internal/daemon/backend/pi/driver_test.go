@@ -33,9 +33,7 @@ func write(t *testing.T, path string, lines ...any) {
 			t.Fatal(err)
 		}
 	}
-	if err = f.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, f.Close())
 }
 func hdr(id, cwd string) any { return map[string]string{"type": "session", "id": id, "cwd": cwd} }
 func rec(id, parent, text string) any {
@@ -215,9 +213,7 @@ func TestMultiBackendPiMetadataOnlyPagination(t *testing.T) {
 		file := filepath.Join(filepath.Dir(f.file), fmt.Sprintf("%03d.jsonl", i))
 		h, err := json.Marshal(hdr(fmt.Sprintf("id-%03d", i), f.cwd))
 		require.NoError(t, err)
-		if err = os.WriteFile(file, append(h, []byte("\nnot JSON, must not parse during discovery\n")...), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(file, append(h, []byte("\nnot JSON, must not parse during discovery\n")...), 0600))
 	}
 	ctx := t.Context()
 	p, err := f.d.Discover(ctx, "")

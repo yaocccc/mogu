@@ -50,18 +50,14 @@ for line in p.stdout:
         while not (root/'release').exists(): time.sleep(.005)
     sys.stdout.buffer.write(line);sys.stdout.buffer.flush()
 `, fake)
-	if e = os.WriteFile(bin, []byte(script), 0700); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0700))
 	f := setupPi(t, 0, bin)
 	a, b, h, r := legacyPair(t, f)
 	setter := a.send(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: h.Session, Level: "high"})
 	waitFor(t, 3*time.Second, "native setter response held", func() bool { _, e := os.Stat(filepath.Join(f.root, "holding")); return e == nil })
 	var v proto.SelectionResult
 	b.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &h.SelectionVersion}, &v)
-	if e = os.WriteFile(filepath.Join(f.root, "release"), nil, 0600); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(f.root, "release"), nil, 0600))
 	if err := a.wait(setter, nil); err == nil || err.Reason != "selection_conflict" {
 		t.Fatal(err)
 	}

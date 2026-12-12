@@ -62,9 +62,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			require.NoError(t, e)
 			t.Cleanup(func() { os.RemoveAll(root) })
 			home := filepath.Join(root, "home")
-			if e = os.Mkdir(home, 0700); e != nil {
-				t.Fatal(e)
-			}
+			require.NoError(t, os.Mkdir(home, 0700))
 			t.Setenv("HOME", home)
 			agent := filepath.Join(root, "pi")
 			cx := filepath.Join(root, "cx")

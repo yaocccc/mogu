@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -29,16 +30,27 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// Resolve lazily so --help and --version never require a home directory.
+func stateDir(override string) (string, error) {
+	if override != "" {
+		return override, nil
+	}
+	return endpoint.StateDir()
+}
+
 func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "pair" {
 		return runPair(ctx, args[1:], out, stderr)
 	}
+	own, pass := args, []string(nil)
 	for i, a := range args {
 		if a == "--" {
+			own, pass = args[:i], args[i+1:]
 			break
 		}
 		if pairArg(a) {
-			return runPairWait(ctx, append(append([]string(nil), args[:i]...), args[i+1:]...), os.Stdin, out, stderr)
+			return runPairWait(ctx, slices.Concat(args[:i], args[i+1:]), os.Stdin, out, stderr)
 		}
 	}
 	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
@@ -51,17 +63,10 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	autoBackends := flags.Bool("auto-backends", true, "also discover local Codex at startup when mogud.json omits backends (includes history scanning)")
 	cwd := flags.String("cwd", "", "default project directory")
 	idle := flags.Duration("idle-timeout", 10*time.Minute, "release idle writers without subscribers (0 disables)")
-	dir := flags.String("state-dir", "", "private mogu daemon state directory")
+	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
 	version := flags.Bool("version", false, "show version")
 	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
 	noUsage := flags.Bool("no-plan-usage", false, "do not read OAuth logins or query Codex/Claude plan usage")
-	own, pass := args, []string(nil)
-	for i, a := range args {
-		if a == "--" {
-			own, pass = args[:i], args[i+1:]
-			break
-		}
-	}
 	if err := flags.Parse(own); err != nil {
 		if err == flag.ErrHelp {
 			return nil
@@ -92,27 +97,25 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *dir == "" {
-		*dir, err = endpoint.StateDir()
-		if err != nil {
-			return err
-		}
-	}
-	*dir, err = filepath.Abs(*dir)
+	dir, err := stateDir(*dirFlag)
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(*dir, 0700); err != nil {
+	dir, err = filepath.Abs(dir)
+	if err != nil {
 		return err
 	}
-	st, err := os.Lstat(*dir)
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	st, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
 	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
 		return errors.New("state directory must be private (0700), not a symlink")
 	}
-	conf, err := loadConfig(*dir)
+	conf, err := loadConfig(dir)
 	if err != nil {
 		return err
 	}
@@ -123,17 +126,17 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		}
 		if addrs, err = parseListen(source...); err != nil {
 			if len(conf.Listen) > 0 {
-				return fmt.Errorf("%s: %w", filepath.Join(*dir, proto.DaemonConfigFile), err)
+				return fmt.Errorf("%s: %w", filepath.Join(dir, proto.DaemonConfigFile), err)
 			}
 			return err
 		}
 	}
-	unlock, err := lockState(*dir)
+	unlock, err := lockState(dir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	tokenPath := filepath.Join(*dir, proto.TokenFile)
+	tokenPath := filepath.Join(dir, proto.TokenFile)
 	generated := *token == ""
 	if generated {
 		*token, err = loadToken(tokenPath)
@@ -145,7 +148,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if conf.Handoff.MaxBytes != nil {
 		budget = *conf.Handoff.MaxBytes
 	}
-	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: *dir})
+	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir})
 	if err != nil {
 		return err
 	}
@@ -154,12 +157,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		for _, l := range ls {
-			_ = l.Close()
-		}
-	}()
-	local, socket, err := listenPrivateSocket(*dir)
+	defer closeListeners(ls)
+	local, socket, err := listenPrivateSocket(dir)
 	if err != nil {
 		return err
 	}
@@ -171,10 +170,10 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		private = private || !l.loopback
 	}
 	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Token: *token, Socket: socket, AgentDir: s.PiAgentDir(), StartedAt: time.Now().UnixMilli()}
-	if err = endpoint.Write(*dir, e); err != nil {
+	if err = endpoint.Write(dir, e); err != nil {
 		return err
 	}
-	defer endpoint.Remove(*dir, e.PID)
+	defer endpoint.Remove(dir, e.PID)
 	for _, u := range urls {
 		fmt.Fprintln(out, "Listening on", u)
 	}
@@ -186,7 +185,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if generated {
 		fmt.Fprintln(out, "Token file:", tokenPath)
 	} else {
-		fmt.Fprintln(out, "Token supplied via environment/flag; private discovery record:", filepath.Join(*dir, proto.EndpointFile))
+		fmt.Fprintln(out, "Token supplied via environment/flag; private discovery record:", filepath.Join(dir, proto.EndpointFile))
 	}
 	httpd := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	localHTTPD := &http.Server{Handler: s.LocalHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}

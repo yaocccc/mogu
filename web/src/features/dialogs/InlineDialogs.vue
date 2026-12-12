@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, watch } from 'vue'
 import type { TranscriptAfterProps } from '@/ext'
-import type { Dialog, DialogResponse } from '@/protocol/types'
+import type { Dialog } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { activeTab, tabMeta } from '@/stores/sessions'
 import ExtensionDialog from './ExtensionDialog.vue'
 import QuestionnaireDialog from './QuestionnaireDialog.vue'
-import { answerDialog, answered } from './answers'
+import { remember } from '@/lib/recent'
+import { answerDialog, answered, type Reply } from './answers'
 import { now } from './clock'
 import { dialogDraft, dropDialogDraft, firstShow, pruneDialogDrafts } from './drafts'
 import { dialogKey, pendingDialogs } from './pending'
@@ -35,7 +36,7 @@ function questionnaire(d: Dialog): Questionnaire | null {
   return dialogDraft(dialogKey(session.value, d.id), 'questionnaire', () => Questionnaire.parse(d.placeholder))
 }
 
-function answer(d: Dialog, reply: Omit<DialogResponse, 'session' | 'dialog'>) {
+function answer(d: Dialog, reply: Reply) {
   const s = session.value
   void answerDialog(s, d.id, d.bindingEpoch === undefined ? reply : { ...reply, bindingEpoch: d.bindingEpoch }).then((r) => {
     if (r === 'sent' || r === 'gone') dropDialogDraft(dialogKey(s, d.id))
@@ -91,43 +92,24 @@ watch(dialogs, (list) => void nextTick(() => introduce(list)), { immediate: true
 onBeforeUnmount(() => cancelAnimationFrame(frame))
 
 const binders = new Map<string, (c: unknown) => void>()
-function bind(id: string) {
-  const key = dialogKey(session.value, id)
-  let fn = binders.get(key)
-  if (!fn) {
-    fn = (c: unknown) => {
-      if (c) cards.set(key, c as Card)
-      else cards.delete(key)
-    }
-    binders.set(key, fn)
-    if (binders.size > 64) binders.delete(binders.keys().next().value as string)
-  }
-  return fn
+function bind(key: string) {
+  return binders.get(key) ?? remember(binders, key, (c: unknown) => {
+    if (c) cards.set(key, c as Card)
+    else cards.delete(key)
+  }, 64)
 }
+
+const entries = computed(() => dialogs.value.map(dialog => ({
+  questionnaire: questionnaire(dialog),
+  input: { dialog, now: now.value, draftKey: dialogKey(session.value, dialog.id), disabled: disabled.value },
+})))
 </script>
 
 <template>
   <div v-if="dialogs.length" data-testid="inline-dialogs">
-    <template v-for="d in dialogs" :key="session + '/' + d.id">
-      <QuestionnaireDialog
-        v-if="questionnaire(d)"
-        :ref="bind(d.id)"
-        :dialog="d"
-        :now="now"
-        :questionnaire="questionnaire(d)!"
-        :draft-key="dialogKey(session, d.id)"
-        :disabled="disabled"
-        @answer="(r) => answer(d, r)"
-      />
-      <ExtensionDialog
-        v-else
-        :ref="bind(d.id)"
-        :dialog="d"
-        :now="now"
-        :draft-key="dialogKey(session, d.id)"
-        :disabled="disabled"
-        @answer="(r) => answer(d, r)"
-      />
+    <template v-for="{ questionnaire: q, input } in entries" :key="session + '/' + input.dialog.id">
+      <QuestionnaireDialog v-if="q" :ref="bind(input.draftKey)" v-bind="input" :questionnaire="q" @answer="answer(input.dialog, $event)" />
+      <ExtensionDialog v-else :ref="bind(input.draftKey)" v-bind="input" @answer="answer(input.dialog, $event)" />
     </template>
   </div>
 </template>

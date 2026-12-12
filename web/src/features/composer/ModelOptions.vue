@@ -1,51 +1,48 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { chooseFast } from './actions'
 import { codexMultiplier, type FastRow } from './models'
 
-defineProps<{ levels: string[]; thinking: string; busy: boolean; fast: FastRow | null; staged: boolean; scopeHint?: string }>()
+const props = defineProps<{ levels: string[]; thinking: string; busy: boolean; fast: FastRow | null; staged: boolean; scopeHint?: string }>()
 const emit = defineEmits<{ level: [string] }>()
 
 function speedLabel(row: FastRow, level: string) {
   if (!row.chooseNative) return level + ' ' + codexMultiplier(level)
   return level === 'auto' ? t('auto · use thread setting', 'auto · 跟随会话') : level
 }
+const groups = computed(() => {
+  const thinking = {
+    id: 'thinking', label: t('Thinking', '思考档位'), levels: props.levels, value: props.thinking,
+    option: (level: string) => oneLine(level), choose: (level: string) => emit('level', level),
+  }
+  const groups = props.levels.length ? [thinking] : []
+  const fast = props.fast
+  if (fast) groups.push({
+    id: 'fast', label: 'Fastmode', levels: fast.levels, value: fast.value,
+    option: level => speedLabel(fast, level), choose: fast.chooseNative ?? chooseFast,
+  })
+  return groups
+})
 </script>
 
 <template>
-    <div v-if="levels.length" class="border-t border-line px-3 py-2">
-      <div class="mb-1.5 text-caption font-medium uppercase tracking-wide text-muted">{{ t('Thinking', '思考档位') }}</div>
-      <div class="flex flex-wrap gap-1" data-testid="thinking-levels">
+    <div v-for="g in groups" :key="g.id" class="border-t border-line px-3 py-2" :data-testid="g.id === 'fast' ? 'fastmode' : undefined">
+      <div class="mb-1.5 text-caption font-medium uppercase tracking-wide text-muted">{{ g.label }}</div>
+      <div class="flex flex-wrap gap-1" :data-testid="g.id === 'thinking' ? 'thinking-levels' : undefined">
         <button
-          v-for="l in levels"
-          :key="l"
+          v-for="level in g.levels"
+          :key="level"
           class="rounded-full border px-2.5 py-0.5 font-mono text-meta transition-colors"
-          :class="l === thinking ? 'border-accent bg-accent-soft text-fg' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
+          :class="level === g.value ? 'border-accent bg-accent-soft text-fg' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
           :disabled="busy"
-          :aria-pressed="l === thinking"
-          :data-level="l"
-          @click="emit('level', l)"
+          :aria-pressed="level === g.value"
+          :data-level="g.id === 'thinking' ? level : undefined"
+          :data-speed="g.id === 'fast' ? level : undefined"
+          @click="g.choose(level)"
         >
-          {{ oneLine(l) }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="fast" class="border-t border-line px-3 py-2" data-testid="fastmode">
-      <div class="mb-1.5 text-caption font-medium uppercase tracking-wide text-muted">Fastmode</div>
-      <div class="flex flex-wrap gap-1">
-        <button
-          v-for="l in fast.levels"
-          :key="l"
-          class="rounded-full border px-2.5 py-0.5 font-mono text-meta transition-colors"
-          :class="l === fast.value ? 'border-accent bg-accent-soft text-fg' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
-          :aria-pressed="l === fast.value"
-          :disabled="busy"
-          :data-speed="l"
-          @click="fast.chooseNative ? fast.chooseNative(l) : chooseFast(l)"
-        >
-          {{ speedLabel(fast, l) }}
+          {{ g.option(level) }}
         </button>
       </div>
     </div>

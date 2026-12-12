@@ -53,7 +53,6 @@ type daemonScope struct {
 	projectsKnown, askedSetup bool
 	startup, startupHistory   bool
 	historyOffset, openOffset int
-	viaStart                  bool // dialed with the startup dialer
 }
 
 // daemonItem is a daemon the menu offers besides the current one.
@@ -89,14 +88,8 @@ func (m *Model) loadScope(s *daemonScope) {
 // freshScope starts a daemon never visited in this run: one draft, no
 // project yet. Its directory is chosen from daemon.info (adoptCwd).
 func (m *Model) freshScope(local bool, url string) {
-	m.daemonURL, m.opts.DaemonLocal, m.info, m.skew = url, local, proto.DaemonInfo{}, 0
-	m.tabs, m.cur = nil, nil
+	m.loadScope(&daemonScope{url: url, local: local, needCwd: true, startup: true})
 	m.cur = m.addTab("")
-	m.opts.Cwd, m.launchCwd, m.localCwd, m.needCwd = "", "", "", true
-	m.recent, m.projects, m.selected = nil, nil, proto.ProjectRef{}
-	m.projectsKnown, m.askedSetup = false, false
-	m.startup, m.startupHistory = true, false
-	m.side.historyOffset, m.side.openOffset = 0, 0
 }
 
 // resetDaemonViews forgets what described the previous connection's daemon.
@@ -115,9 +108,7 @@ func (m *Model) resetDaemonViews() {
 	m.sel = mouseSelection{}
 	m.side.tooltip = nil
 	m.historyVersion++
-	for _, t := range m.tabs {
-		t.dirty = true
-	}
+	m.invalidateViews()
 }
 
 // adoptCwd gives a fresh daemon its project directory once daemon.info is
@@ -133,12 +124,8 @@ func (m *Model) adoptCwd() {
 	if m.opts.DaemonLocal && m.opts.WorkDir != "" {
 		cwd, hint = m.opts.WorkDir, ""
 	}
-	m.opts.Cwd, m.launchCwd, m.localCwd = cwd, cwd, hint
-	for _, t := range m.tabs {
-		if t.draftOnly() {
-			t.cwd = cwd
-		}
-	}
+	m.launchCwd, m.localCwd = cwd, hint
+	m.setDraftCwd(cwd)
 }
 
 // daemonLabel names the current daemon in notices.
@@ -166,9 +153,8 @@ func (m *Model) connectFailed(err error) tea.Cmd {
 		if m.viaStart {
 			m.startDial = nil // its credential is refused; a new pairing replaces it
 		}
-		m.warn(m.tr("The daemon refused this device's pairing · pair again (mogud --pair on the host), or switch daemons from the bottom-left menu",
+		return m.warn(m.tr("The daemon refused this device's pairing · pair again (mogud --pair on the host), or switch daemons from the bottom-left menu",
 			"配对已失效，请重新配对（在主机运行 mogud --pair），或从左下角切换 daemon"))
-		return nil
 	}
 	if m.link.switching && !m.link.warned {
 		m.link.warned = true
@@ -211,25 +197,19 @@ func (m *Model) dialerFor(it daemonItem) (dial Dialer, viaStart, found bool, err
 	if it.key == m.startKey && m.startDial != nil && (it.local || m.memCreds[it.key] == "") {
 		return m.startDial, true, true, nil
 	}
-	if it.local {
-		if m.opts.Connect == nil {
-			return nil, false, true, nil
+	target := DaemonTarget{Local: it.local}
+	if !it.local {
+		target.URL, target.Token = it.url, m.memCreds[it.key]
+		if target.Token == "" {
+			if target.Token, err = config.SavedDaemonToken(it.url); err != nil || target.Token == "" {
+				return nil, false, false, err
+			}
 		}
-		return m.opts.Connect(DaemonTarget{Local: true}), false, true, nil
-	}
-	token := m.memCreds[it.key]
-	if token == "" {
-		if token, err = config.SavedDaemonToken(it.url); err != nil {
-			return nil, false, false, err
-		}
-	}
-	if token == "" {
-		return nil, false, false, nil
 	}
 	if m.opts.Connect == nil {
 		return nil, false, true, nil
 	}
-	return m.opts.Connect(DaemonTarget{URL: it.url, Token: token}), false, true, nil
+	return m.opts.Connect(target), false, true, nil
 }
 
 // useDaemon switches to a menu entry, or opens the pairing form when this
@@ -238,15 +218,13 @@ func (m *Model) useDaemon(it daemonItem) tea.Cmd {
 	dial, viaStart, found, err := m.dialerFor(it)
 	switch {
 	case err != nil:
-		m.warn(m.tr("Saved device credentials could not be read", "无法读取已保存的设备凭据"))
-		return nil
+		return m.warn(m.tr("Saved device credentials could not be read", "无法读取已保存的设备凭据"))
 	case !found:
 		m.openPairForm(it.url, m.tr("No device credential remembered here: run mogud --pair on the host and pair again.",
 			"本机未记住该 daemon 的设备凭据：请在主机运行 mogud --pair 后重新配对。"))
 		return nil
 	case dial == nil:
-		m.warn(m.tr("Switching daemons is not available in this client", "此客户端不支持切换 daemon"))
-		return nil
+		return m.warn(m.tr("Switching daemons is not available in this client", "此客户端不支持切换 daemon"))
 	}
 	return m.switchDaemon(it.key, it.local, it.url, dial, viaStart)
 }

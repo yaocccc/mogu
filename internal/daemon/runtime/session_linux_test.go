@@ -50,9 +50,7 @@ func TestSessionParentCrashKeepsWriterExclusive(t *testing.T) {
 			out, err := cmd.StdoutPipe()
 			require.NoError(t, err)
 			cmd.Stderr = os.Stderr
-			if err = cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, cmd.Start())
 			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 			type result struct {
 				PID  int
@@ -68,9 +66,7 @@ func TestSessionParentCrashKeepsWriterExclusive(t *testing.T) {
 			}
 			require.That(t, child.PID > 0, "missing child PID")
 			defer syscall.Kill(child.PID, syscall.SIGKILL)
-			if err = cmd.Process.Kill(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, cmd.Process.Kill())
 			_ = cmd.Wait()
 			require.That(t, processLive(child.PID), "fixture writer did not survive its parent")
 			f, e := lockSessionFile(child.Lock, false)

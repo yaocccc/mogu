@@ -1,14 +1,13 @@
 // "Fork from here", following Mogu internal/tui/fork.go and pi-goui
 // internal/core/ui/fork.go (MIT, Copyright (c) 2026 cavaldos).
 import { reactive } from 'vue'
-import { Codes, ForkReasons, Methods } from '@/protocol/types'
-import type { Item, SessionForkParams, SessionForked } from '@/protocol/types'
+import { Codes, ForkReasons, Methods, type Item, type SessionForkParams, type SessionForked } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
 import { bindingKey } from '@/stores/routes'
 import { getTab, isBusy, openSession, tabMeta, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
-import { t } from '@/lib/i18n'
+import { messages, t } from '@/lib/i18n'
 
 /**
  * The daemon copies the conversation up to the end of the chosen turn's
@@ -28,18 +27,17 @@ export function lastUserId(items: Item[]): string {
   return ''
 }
 
+const reasonLabel = messages({
+  [ForkReasons.BusyTurn]: ['That turn is still running; fork it after the run ends', '该轮仍在运行，请等本轮结束后再分叉'],
+  [ForkReasons.IncompleteReply]: ['The reply of that turn did not finish; it cannot be forked', '该轮的助手回复未完成，无法分叉'],
+  [ForkReasons.Changed]: ['The conversation changed meanwhile; choose the turn again', '对话已变化，请重新选择要分叉的轮次'],
+  [ForkReasons.NoTurn]: ['That turn is not in the current conversation', '当前对话中找不到该轮'],
+})
+
 /** reasonText explains a session.fork Error.reason (Go forkReason). */
 export function reasonText(reason: string, detail = ''): string {
-  switch (reason) {
-    case ForkReasons.BusyTurn:
-      return t('That turn is still running; fork it after the run ends', '该轮仍在运行，请等本轮结束后再分叉')
-    case ForkReasons.IncompleteReply:
-      return t('The reply of that turn did not finish; it cannot be forked', '该轮的助手回复未完成，无法分叉')
-    case ForkReasons.Changed:
-      return t('The conversation changed meanwhile; choose the turn again', '对话已变化，请重新选择要分叉的轮次')
-    case ForkReasons.NoTurn:
-      return t('That turn is not in the current conversation', '当前对话中找不到该轮')
-  }
+  const label = reasonLabel(reason)
+  if (label) return label
   const text = t('Fork failed: reading or writing the session failed', '创建分支失败：读取或写入会话失败')
   return detail ? text + ' · ' + detail : text
 }
@@ -91,38 +89,33 @@ const realDeps: ForkDeps = {
  * view released or re-bound meanwhile only leaves the file in the history.
  */
 export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = realDeps): Promise<SessionForked | null> {
-  if (forking[tab.id]) {
-    deps.notify('info', t('A fork is already being created', '正在创建分支'))
+  const refuse = (level: 'info' | 'warning', text: string) => {
+    deps.notify(level, text)
     return null
   }
+  if (forking[tab.id]) return refuse('info', t('A fork is already being created', '正在创建分支'))
   const why = cannotFork(tab)
-  if (why) {
-    deps.notify('warning', why)
-    return null
-  }
-  // The daemon checks this too; saying so here saves a round trip.
-  if (isBusy(tab) && entry === lastUserId(tab.snapshot?.items ?? [])) {
-    deps.notify('warning', reasonText(ForkReasons.BusyTurn))
-    return null
-  }
-  if (!deps.online()) {
-    deps.notify('warning', t('Not connected to the daemon · request not sent', '未连接 daemon · 请求未发送'))
-    return null
-  }
+  if (why) return refuse('warning', why)
+  // The daemon checks this too. Refusing here saves a round trip.
+  if (isBusy(tab) && entry === lastUserId(tab.snapshot?.items ?? [])) return refuse('warning', reasonText(ForkReasons.BusyTurn))
+  if (!deps.online()) return refuse('warning', t('Not connected to the daemon · request not sent', '未连接 daemon · 请求未发送'))
   const id = tab.id
   const session = tab.session
   const binding = bindingKey(tab)
+  function owner() {
+    const current = getTab(id)
+    return current && current.session === session && bindingKey(current) === binding ? current : null
+  }
   forking[id] = true
   try {
     const v = await deps.call(Methods.SessionFork, { session, entry })
-    const owner = getTab(id)
-    if (!owner || owner.session !== session || bindingKey(owner) !== binding || !v.file) return v
+    const current = owner()
+    if (!current || !v.file) return v
     if (v.turn > 0) deps.notify('success', t('Forked from turn ' + v.turn, '已从第 ' + v.turn + ' 轮创建分支'))
-    deps.open({ file: v.file, cwd: v.cwd || owner.cwd })
+    deps.open({ file: v.file, cwd: v.cwd || current.cwd })
     return v
   } catch (e) {
-    const owner = getTab(id)
-    if (owner && owner.session === session && bindingKey(owner) === binding) {
+    if (owner()) {
       const [level, text] = failureText(e)
       deps.notify(level, text)
     }

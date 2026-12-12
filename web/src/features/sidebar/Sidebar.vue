@@ -1,26 +1,27 @@
 <script setup lang="ts">
 import { sessionRows, availability } from './list'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import type { SessionInfo, SessionSummary } from '@/protocol/types'
+import { useClock } from '@/ui/timing'
+import { computed, ref, watch } from 'vue'
+import type { SessionSummary } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { daemon, initialLive, liveSession } from '@/stores/daemon'
 import { activate, activeTab, activeTabs, closeSession, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { workspace } from '@/stores/workspace'
 import { usePref } from '@/stores/prefs'
-import { ui } from '@/stores/ui'
+import { closeDrawer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
-import { narrow } from '@/lib/media'
+import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { oneLine, relativeTime, knownSummaryTitle } from '@/lib/format'
 import { knownQuotas } from '@/lib/quota'
-import { ActionMenu, type MenuEntry, Icon, Region, Spinner } from '@/ui'
+import { ActionMenu, type MenuEntry, Icon, IconButton, Region, Spinner } from '@/ui'
 import PlanUsage from './PlanUsage.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
 import TodoPanel from './TodoPanel.vue'
-import { askDelete, askRename, openResume, tabTarget, type SessionTarget } from './actions'
-import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RecentEntry, type RowState } from './history'
+import { askDelete, askRename, openResume, tabTarget } from './actions'
+import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
@@ -28,19 +29,18 @@ import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, 
  * the list at once. On phones it is a drawer that closes once one is chosen.
  */
 const history = ref<SessionSummary[]>([])
+const showAll = ref(false)
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
 const shownActive = computed(() => activeTabs.value.filter(visible))
 const historyState = ref<'loading' | 'ready' | 'failed'>('loading')
-const now = ref(Date.now())
-const clock = setInterval(() => (now.value = Date.now()), 30_000)
-onBeforeUnmount(() => clearInterval(clock))
+const now = useClock(30_000)
 
-const rows = computed<HistoryRow[]>(() => threadRows(history.value, initialLive.value === null ? null : daemon.live))
-const fresh = computed<SessionInfo[]>(() => unsavedLive(daemon.live, workspace.cwd))
+const rows = computed(() => threadRows(history.value, initialLive.value === null ? null : daemon.live))
+const fresh = computed(() => unsavedLive(daemon.live, workspace.cwd))
 const tabFile = (x: Tab) => x.snapshot?.meta.file || x.file
 const trimDir = (d: string) => d.replace(/\/+$/, '')
-const entries = computed<RecentEntry[]>(() =>
+const entries = computed(() =>
   mergeRecents(
     sessions.tabs.filter((x) => !isDraft(x) && visible(x)).map((x) => ({ id: x.id, logicalId: x.logicalId, session: x.session, file: tabFile(x) })),
     rows.value,
@@ -65,28 +65,24 @@ async function loadHistory() {
     if (seq === loadSeq) historyState.value = 'failed'
   }
 }
-let debounce: ReturnType<typeof setTimeout> | undefined
-watch(
-  () => workspace.cwd,
-  () => {
-    history.value = []
-    historyState.value = 'loading'
-  },
-)
+watch(() => workspace.cwd, () => {
+  history.value = []
+  historyState.value = 'loading'
+  showAll.value = false
+})
 watch(
   () => [workspace.cwd, daemon.historyVersion, connection.generation, connection.state],
-  () => {
-    clearTimeout(debounce)
-    debounce = setTimeout(loadHistory, 150)
+  (_, __, cleanup) => {
+    const timer = setTimeout(loadHistory, 150)
+    cleanup(() => clearTimeout(timer))
   },
   { immediate: true },
 )
-onBeforeUnmount(() => clearTimeout(debounce))
 
 /** pick runs a navigation and closes the drawer on phones. */
 function pick(after: () => void) {
   after()
-  if (narrow.value) ui.drawerOpen = false
+  closeDrawer()
 }
 
 function tabState(tab: Tab): RowState {
@@ -97,39 +93,21 @@ function tabState(tab: Tab): RowState {
   return isBusy(tab) || tab.sending ? 'working' : ''
 }
 
-function tabMenu(tab: Tab, row: HistoryRow | null): MenuEntry[] {
-  const tabSession = tabTarget(tab, tabTitle(tab))
-  const target = tabSession?.file || !row ? tabSession : rowTarget(row)
-  const entries: MenuEntry[] = []
-  if (target && (target.file || target.logicalId)) {
-    entries.push({ id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => askRename(target) })
-    entries.push({ id: 'delete', label: t('Delete…', '删除…'), icon: 'trash', run: () => askDelete(target) })
-  }
-  return entries
-}
-
 // ---- RECENTS entries ----
 
-function tabOf(e: RecentEntry): Tab | undefined {
-  return e.tab ? tabsById.value.get(e.tab) : undefined
+function entryMenu(tab: Tab | undefined, row: HistoryRow | null): MenuEntry[] {
+  let target = tab && tabTarget(tab, tabTitle(tab))
+  if (!target?.file && row) {
+    const { logicalId, nativeDelete, deleteAll, file } = row.summary
+    target = { logicalId, nativeDelete, deleteAll, file, session: row.session, title: summaryTitle(row.summary) }
+  }
+  if (!target || (tab && !target.file && !target.logicalId)) return []
+  return [
+    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => askRename(target) },
+    { id: 'delete', label: t('Delete…', '删除…'), icon: 'trash', run: () => askDelete(target) },
+  ]
 }
-function entryState(e: RecentEntry): RowState {
-  const tab = tabOf(e)
-  if (tab) return tabState(tab) || e.row?.state || ''
-  if (e.row) return e.row.state
-  return e.live ? stateOf(e.live.status) : ''
-}
-function entryTitle(e: RecentEntry): string {
-  const tab = tabOf(e)
-  if (tab && (knownTabTitle(tab) || !e.row)) return oneLine(tabTitle(tab))
-  if (e.row) return summaryTitle(e.row.summary)
-  return oneLine(liveTitle(e.live)) || t('New session', '新会话')
-}
-function entryCwd(e: RecentEntry): string {
-  const tab = tabOf(e)
-  if (tab) return tabMeta(tab)?.cwd || tab.cwd || ''
-  return e.row?.summary.cwd || e.live?.cwd || ''
-}
+
 /** The saved project of a directory, else the directory's own name. */
 function projectName(cwd: string): string {
   return daemon.projects.find((p) => trimDir(p.cwd) === trimDir(cwd))?.name || dirName(cwd)
@@ -141,44 +119,27 @@ function fold(id: 'recent' | 'active') {
 /** RECENTS shows this many rows until "Show more" is used. */
 // A short window shows fewer (see recentLimit): the list area is measured.
 const listEl = ref<HTMLElement | null>(null)
-const listHeight = ref(0)
-let listObserver: ResizeObserver | null = null
-watch(listEl, (el) => {
-  listObserver?.disconnect()
-  listObserver = null
-  if (!el) return
-  listHeight.value = el.clientHeight
-  if (typeof ResizeObserver !== 'undefined') {
-    listObserver = new ResizeObserver(() => (listHeight.value = el.clientHeight))
-    listObserver.observe(el)
-  }
-})
-onBeforeUnmount(() => listObserver?.disconnect())
+const listHeight = useSize(listEl, 'clientHeight')
 const limit = computed(() => recentLimit(listHeight.value, narrow.value ? 41 : 33))
-const showAll = ref(false)
-watch(
-  () => workspace.cwd,
-  () => (showAll.value = false),
-)
-/** The first rows; running or waiting ones stay visible beyond them. */
-const recentShown = computed(() => {
-  const all = entries.value
-  if (showAll.value || all.length <= limit.value) return all
-  return all.filter((e, i) => i < limit.value || entryState(e) !== '')
-})
-function entryHint(e: RecentEntry): string {
-  if (e.row) return e.row.summary.file || e.row.summary.logicalId || ''
-  if (e.live) return t('Running, not saved yet', '运行中，尚未保存')
-  const tab = tabOf(e)
-  return (tab && tabFile(tab)) || entryCwd(e)
-}
-function entryMenu(e: RecentEntry): MenuEntry[] {
-  const tab = tabOf(e)
-  if (tab) {
-    return tabMenu(tab, e.row)
+
+/** Compute the title, state and actions once per visible row. A running or
+ * waiting session remains visible even when it is beyond the first page. */
+const recentShown = computed(() => entries.value.flatMap(({ key, tab: id, row, live }, i) => {
+  const tab = id ? tabsById.value.get(id) : undefined
+  const state = (tab && tabState(tab)) || row?.state || (tab ? '' : stateOf(live?.status))
+  if (!showAll.value && i >= limit.value && !state) return []
+  const title = tab && (knownTabTitle(tab) || !row) ? oneLine(tabTitle(tab))
+    : row ? summaryTitle(row.summary) : oneLine(liveTitle(live)) || t('New session', '新会话')
+  const hint = row ? row.summary.file || row.summary.logicalId || '' : t('Running, not saved yet', '运行中，尚未保存')
+  const indent = Math.max(0, (row?.depth ?? 0) - 1) * 12
+  const open = () => {
+    if (id) activate(id)
+    else if (row) openSession({ ...row.summary, session: row.session || undefined })
+    else if (live) openSession(live)
   }
-  return e.row ? rowMenu(e.row) : []
-}
+  return [{ key, row, live, state, title, hint, indent, open, menu: entryMenu(tab, row) }]
+}))
+
 // ---- ACTIVE ----
 
 /**
@@ -204,54 +165,12 @@ function tabOpening(tab: Tab): boolean {
   return tab.phase === 'opening' || tab.phase === 'subscribing'
 }
 
-function openEntry(e: RecentEntry) {
-  if (e.tab) return pick(() => activate(e.tab))
-  if (e.row) return openRow(e.row)
-  if (e.live) {
-    const l = e.live
-    pick(() => openSession(l))
-  }
-}
-
-function rowTarget(row: HistoryRow): SessionTarget {
-  return { logicalId: row.summary.logicalId, nativeDelete: row.summary.nativeDelete, deleteAll: row.summary.deleteAll, file: row.summary.file, session: row.session, title: summaryTitle(row.summary) }
-}
-function rowMenu(row: HistoryRow): MenuEntry[] {
-  const target = rowTarget(row)
-  return [
-    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => askRename(target) },
-    { id: 'delete', label: t('Delete…', '删除…'), icon: 'trash', run: () => askDelete(target) },
-  ]
-}
-
-function openRow(row: HistoryRow) {
-  pick(() => openSession({ ...row.summary, session: row.session || undefined }))
-}
-
 const canSettings = computed(() => !!findCommand('setting'))
 
 // The footer gives the daemon name room first; plans that do not fit fold into "+N".
 const footer = ref<HTMLElement | null>(null)
-const footerWidth = ref(288)
-let footerObserver: ResizeObserver | null = null
-watch(footer, (el) => {
-  footerObserver?.disconnect()
-  footerObserver = null
-  if (!el) return
-  footerWidth.value = el.clientWidth || footerWidth.value
-  if (typeof ResizeObserver !== 'undefined') {
-    footerObserver = new ResizeObserver(() => (footerWidth.value = el.clientWidth || footerWidth.value))
-    footerObserver.observe(el)
-  }
-})
-onBeforeUnmount(() => footerObserver?.disconnect())
+const footerWidth = useSize(footer, 'clientWidth', 288)
 const ringMax = computed(() => visibleRings(knownQuotas(daemon.usage).length, footerWidth.value))
-
-/** Child threads are indented in steps; the first level starts at the title column. */
-function indent(e: RecentEntry): number {
-  const d = e.row?.depth ?? 0
-  return d > 0 ? (d - 1) * 12 : 0
-}
 </script>
 
 <!--
@@ -281,15 +200,11 @@ function indent(e: RecentEntry): number {
         <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center text-accent" aria-hidden="true"><Icon name="plus" :size="14" /></span>
         <span class="truncate" data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
       </button>
-      <button
+      <IconButton
+        icon="search" :size="15" :label="t('Resume a session', '恢复会话')"
         class="flex h-9 w-9 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-11 max-md:w-11"
-        :title="t('Resume a session', '恢复会话')"
-        :aria-label="t('Resume a session', '恢复会话')"
-        data-testid="open-resume"
-        @click="openResume"
-      >
-        <Icon name="search" :size="15" />
-      </button>
+        data-testid="open-resume" @click="openResume"
+      />
     </div>
 
     <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-testid="sidebar-list">
@@ -302,27 +217,27 @@ function indent(e: RecentEntry): number {
             :key="e.key"
             class="group relative rounded-control hover:bg-hover"
             :data-testid="e.row ? 'history-row' : 'history-live'"
-            :data-state="entryState(e)"
+            :data-state="e.state"
             :data-depth="e.row?.depth ?? 0"
           >
             <button
               class="relative flex h-row w-full min-w-0 items-center gap-1.5 pr-2.5 text-left text-ui text-fg max-md:h-10"
-              :class="entryMenu(e).length ? 'max-md:pr-10' : ''"
-              :style="{ paddingLeft: 20 + indent(e) + 'px' }"
-              :title="entryHint(e)"
+              :class="e.menu.length ? 'max-md:pr-10' : ''"
+              :style="{ paddingLeft: 20 + e.indent + 'px' }"
+              :title="e.hint"
               data-testid="session-entry"
-              :data-state="entryState(e)"
-              @click="openEntry(e)"
+              :data-state="e.state"
+              @click="pick(e.open)"
             >
-              <span class="absolute inset-y-0 flex w-5 items-center justify-center" :style="{ left: indent(e) + 'px' }" aria-hidden="true">
-                <span v-if="entryState(e) === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
+              <span class="absolute inset-y-0 flex w-5 items-center justify-center" :style="{ left: e.indent + 'px' }" aria-hidden="true">
+                <span v-if="e.state === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
               </span>
               <span v-if="e.row?.depth" class="w-3 shrink-0 text-dim" aria-hidden="true">↳</span>
               <span
                 class="min-w-0 flex-1 truncate"
-                :class="entryState(e) === 'working' && 'mg-sweep'"
+                :class="e.state === 'working' && 'mg-sweep'"
                 :data-testid="e.row ? 'history-title' : 'entry-title'"
-                >{{ entryTitle(e) }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span
+                >{{ e.title }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span
               >
               <!-- The time gives way to the row actions while hovered, focused or
                    its menu is open; it keeps its width so the title never moves.
@@ -339,7 +254,7 @@ function indent(e: RecentEntry): number {
             <!-- Actions float over the row's end while it is hovered or focused:
                  the title keeps its place and width (no jump). -->
             <span
-              v-if="entryMenu(e).length"
+              v-if="e.menu.length"
               class="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
               data-testid="row-actions"
             >
@@ -348,7 +263,7 @@ function indent(e: RecentEntry): number {
               <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
                 <span class="absolute inset-0 rounded-r-control bg-hover" />
               </span>
-              <ActionMenu class="relative" :entries="entryMenu(e)" :label="t('Session actions', '会话操作')" testid="history-more" />
+              <ActionMenu class="relative" :entries="e.menu" :label="t('Session actions', '会话操作')" testid="history-more" />
             </span>
           </li>
         </ul>
@@ -417,15 +332,12 @@ function indent(e: RecentEntry): number {
               <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
                 <span class="absolute inset-0 rounded-r-control" :class="tab.id === sessions.activeId ? 'bg-selected' : 'bg-hover'" />
               </span>
-              <button
+              <IconButton
+                icon="x" :size="13" :title="t('Close', '关闭')"
                 class="relative flex h-6 w-6 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-8 max-md:w-8"
-                :title="t('Close', '关闭')"
                 :aria-label="t('Close', '关闭') + ' · ' + activeTitle(tab)"
-                data-testid="active-close"
-                @click.stop="closeSession(tab.id)"
-              >
-                <Icon name="x" :size="13" />
-              </button>
+                data-testid="active-close" @click.stop="closeSession(tab.id)"
+              />
             </span>
           </li>
         </ul>
@@ -438,16 +350,11 @@ function indent(e: RecentEntry): number {
       <!-- The daemon switcher (features/daemons). -->
       <Region id="sidebar.daemon" single />
       <PlanUsage :max="ringMax" />
-      <button
-        v-if="canSettings"
+      <IconButton
+        v-if="canSettings" icon="settings" :size="15" :label="t('Settings', '设置')"
         class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg"
-        :title="t('Settings', '设置')"
-        :aria-label="t('Settings', '设置')"
-        data-testid="open-settings"
-        @click="runCommand('/setting', null)"
-      >
-        <Icon name="settings" :size="15" />
-      </button>
+        data-testid="open-settings" @click="runCommand('/setting', null)"
+      />
     </footer>
   </div>
 </template>

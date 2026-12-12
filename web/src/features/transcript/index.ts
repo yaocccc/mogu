@@ -1,7 +1,6 @@
-import { registerCommand, registerMessageAction, registerRegion } from '@/ext'
-import { copyText } from '@/lib/clipboard'
+import { registerBuiltin, registerMessageAction, registerRegion } from '@/ext'
 import { t } from '@/lib/i18n'
-import { dismissToast, setShowThinking, toast, ui } from '@/stores/ui'
+import { copy, dismissToast, setShowThinking, toast, ui } from '@/stores/ui'
 import TranscriptView from './TranscriptView.vue'
 import WorkingLine from './WorkingLine.vue'
 
@@ -37,23 +36,16 @@ export function runThoughts(args: string): boolean {
 export function install(): void {
   registerRegion('transcript', TranscriptView)
   registerRegion('composer.above', WorkingLine, { order: 200 })
-  registerCommand({
-    name: 'thoughts',
-    args: '[on|off]',
-    description: () =>
-      t("Show or hide the model's thinking in conversations (not its thinking level: that is /thinking)", '显示或隐藏对话中模型的思考过程（不是思考档位，档位用 /thinking）'),
-    run: (ctx) => void runThoughts(ctx.args),
-    order: 35,
-  })
+  registerBuiltin('thoughts', [
+    "Show or hide the model's thinking in conversations (not its thinking level: that is /thinking)",
+    '显示或隐藏对话中模型的思考过程（不是思考档位，档位用 /thinking）',
+  ], ({ args }) => void runThoughts(args), { args: '[on|off]', order: 35 })
   registerMessageAction('*', {
     id: 'copy',
     label: () => t('Copy', '复制'),
     icon: 'copy',
     order: 100,
     when: (ctx) => (ctx.item.role === 'user' || ctx.item.role === 'assistant') && !!ctx.item.text,
-    run: async (ctx) => {
-      const ok = await copyText(ctx.item.text ?? '')
-      toast(ok ? 'success' : 'error', ok ? t('Copied', '已复制') : t('Copy failed', '复制失败'), { ms: 1500 })
-    },
+    run: (ctx) => copy(ctx.item.text ?? ''),
   })
 }

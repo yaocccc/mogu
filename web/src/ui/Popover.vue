@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 defineOptions({ inheritAttrs: false })
 
@@ -78,32 +78,20 @@ function listen(on: boolean) {
 
 // Content that loads after opening (a model list, a menu) changes the
 // panel's size: place it again so it never runs past the window.
-let observer: ResizeObserver | null = null
-function observe(on: boolean) {
-  observer?.disconnect()
-  observer = null
-  if (on && panel.value && typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(() => place())
-    observer.observe(panel.value)
-  }
-}
-
-watch(
-  () => props.open,
-  async (open) => {
-    listen(open)
-    if (!open) return observe(false)
-    place()
-    await nextTick()
-    place()
-    observe(true)
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => {
-  listen(false)
-  observe(false)
+watch(panel, (el, _, cleanup) => {
+  if (!el || typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(place)
+  observer.observe(el)
+  cleanup(() => observer.disconnect())
 })
+
+watch(() => props.open, (open, _, cleanup) => {
+  if (!open) return
+  listen(true)
+  cleanup(() => listen(false))
+  place()
+  void nextTick(place)
+}, { immediate: true })
 
 defineExpose({ panel, place })
 </script>

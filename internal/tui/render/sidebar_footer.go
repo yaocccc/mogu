@@ -41,10 +41,7 @@ func footerLayout(inner int, quotas []PlanQuota, names ...string) (SidebarFooter
 	var c SidebarFooterCells
 	switch {
 	case inner >= 3: // "● ›" or "● name ›", then plan usage
-		name := ""
-		if len(names) > 0 {
-			name = oneLine(names[0])
-		}
+		name := oneLine(at(names, 0))
 		room := inner - 3 // cells beyond "● ›"
 		if len(quotas) > 0 {
 			room -= 1 + min(planUsageMinWidth(quotas), max(0, room-1)/2*2)
@@ -86,10 +83,7 @@ func SidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
 		cells = append(cells, strings.Repeat(" ", r.Start-at), s)
 		at = r.Start + ansi.StringWidth(ansi.Strip(s))
 	}
-	dot := t.Success
-	if !ctx.Connected {
-		dot = t.Error
-	}
+	dot := Variant(ctx.Connected, t.Success, t.Error)
 	daemon := paint(footerDaemonDot, dot)
 	if c.Daemon.End-c.Daemon.Start >= 3 {
 		if name != "" {

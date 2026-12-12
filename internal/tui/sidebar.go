@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 
@@ -17,20 +18,6 @@ import (
 // active sessions have a title sweep or waiting marker. Glue here maps state onto
 // render.SidebarContext and resolves pointer/keyboard targets with the same
 // geometry.
-
-const (
-	pickProject = iota
-	pickNew
-	pickOpen
-	pickRecent
-)
-
-// pick is one keyboard-selectable sidebar entry.
-type pick struct {
-	kind  int
-	index int    // into m.listedTabs() or m.sideEntries()
-	key   string // stable within kind across sessions.live updates
-}
 
 // sideState is the sidebar's presentation state (pointer and scrolling).
 type sideState struct {
@@ -127,7 +114,8 @@ func (m *Model) entryName(e sideEntry) string {
 	if t := m.byFile(e.sum.File); t != nil && t.meta().Name != "" {
 		return t.meta().Name
 	}
-	if live, ok := m.runningInfo(e.session); ok && e.session != "" {
+	if e.session != "" {
+		live := firstMatch(m.running, func(s proto.SessionInfo) bool { return s.Session == e.session })
 		if name := liveTitle(live); name != "" && (live.Name != "" || e.sum.Name == "") {
 			return name
 		}
@@ -136,129 +124,107 @@ func (m *Model) entryName(e sideEntry) string {
 }
 
 func liveTitle(s proto.SessionInfo) string {
-	for _, text := range []string{s.Name, s.Title} {
-		if text != "" && text != "New session" && text != s.LogicalID && text != s.NativeID && text != s.Session {
-			return text
-		}
-	}
-	return ""
+	return sessionTitle(s.Name, s.Title, s.NativeID, s.LogicalID, s.Session)
 }
 
-// picks lists keyboard targets in the sidebar's visual order.
-func (m *Model) picks() []pick {
-	out := []pick{{kind: pickProject}}
-	for i, e := range m.sideEntries() {
-		key := historyKey(e.sum.LogicalID, e.sum.File)
-		if key == "" {
-			key = e.session
-		}
-		out = append(out, pick{kind: pickRecent, index: i, key: key})
-	}
-	out = append(out, pick{kind: pickNew})
-	for i, t := range m.listedTabs() {
-		out = append(out, pick{kind: pickOpen, index: i, key: itoa(t.id)})
-	}
-	return out
+// The sidebar keyboard order is project, RECENTS, New session, open tabs.
+// Use the same two slices for navigation and the resulting action.
+type sideChoices struct {
+	recent []sideEntry
+	open   []*tab
 }
 
-// Keep Enter aimed at the same target if a live update moves rows while
-// the sidebar has focus. If the selected session disappeared, focus New session.
+func (m *Model) sideChoices() sideChoices {
+	return sideChoices{m.sideEntries(), m.listedTabs()}
+}
+
+func (s sideChoices) newRow() int { return len(s.recent) + 1 }
+func (s sideChoices) last() int   { return s.newRow() + len(s.open) }
+
+func (e sideEntry) key() string { return cmp.Or(historyKey(e.sum.LogicalID, e.sum.File), e.session) }
+
+// Only RECENTS can move on sessions.live. Follow its identity, or focus
+// New session if it disappeared. Open tabs keep their order.
 func (m *Model) setSideRunning(live []proto.SessionInfo) {
-	var old pick
-	if m.sideFocus {
-		before := m.picks()
-		old = before[min(max(0, m.choice), len(before)-1)]
-	}
-	m.running = live
 	if !m.sideFocus {
+		m.running = live
 		return
 	}
-	ps := m.picks()
-	m.choice = slices.IndexFunc(ps, func(p pick) bool { return p.kind == old.kind && p.key == old.key })
-	if m.choice < 0 {
-		m.choice = max(0, slices.IndexFunc(ps, func(p pick) bool { return p.kind == pickNew }))
+	before := m.sideChoices()
+	at := min(max(0, m.choice), before.last())
+	m.running = live
+	after := m.sideEntries()
+	switch {
+	case at == 0:
+		m.choice = 0
+	case at >= before.newRow():
+		m.choice = at + len(after) - len(before.recent)
+	default:
+		key := before.recent[at-1].key()
+		i := slices.IndexFunc(after, func(e sideEntry) bool { return e.key() == key })
+		if i < 0 {
+			i = len(after)
+		}
+		m.choice = i + 1
 	}
 }
 
 func (m *Model) activeChoice() int {
-	list := m.listedTabs()
-	for i, p := range m.picks() {
-		if p.kind == pickOpen && list[p.index] == m.cur {
-			return i
-		}
-	}
-	return slices.IndexFunc(m.picks(), func(p pick) bool { return p.kind == pickNew })
-}
-
-func (m *Model) moveChoice(d int) {
-	m.choice = min(max(0, m.choice+d), len(m.picks())-1)
-}
-
-func (m *Model) choiceTarget() (target, bool) {
-	ps := m.picks()
-	if m.choice < 0 || m.choice >= len(ps) {
-		return target{}, false
-	}
-	switch p := ps[m.choice]; p.kind {
-	case pickOpen:
-		t := m.listedTabs()[p.index]
-		file := t.meta().File
-		if file == "" {
-			file = t.file
-		}
-		return target{nativeDelete: t.meta().NativeDelete, deleteAll: t.meta().DeleteAll, logicalID: t.logicalID, session: t.session, file: file, title: t.meta().Title}, true
-	case pickRecent:
-		e := m.sideEntries()[p.index]
-		return target{nativeDelete: e.sum.NativeDelete, deleteAll: e.sum.DeleteAll, logicalID: e.sum.LogicalID, session: e.session, file: e.sum.File, title: e.name}, true
-	}
-	return target{}, false
+	s := m.sideChoices()
+	// An unlisted draft has index -1 and lands on New session.
+	return s.newRow() + 1 + slices.Index(s.open, m.cur)
 }
 
 func (m *Model) selectEntry(e sideEntry) tea.Cmd {
 	return m.openRecent(recentTarget{logicalID: e.sum.LogicalID, file: e.sum.File, session: e.session, cwd: e.sum.Cwd})
 }
 
-func (m *Model) activateChoice() tea.Cmd {
-	ps := m.picks()
-	m.choice = min(max(0, m.choice), len(ps)-1)
-	m.sideFocus = false
-	switch p := ps[m.choice]; p.kind {
-	case pickProject:
-		return m.openProjectPicker()
-	case pickNew:
-		return m.newDraft()
-	case pickOpen:
-		return m.activate(m.listedTabs()[p.index])
-	default:
-		return m.selectEntry(m.sideEntries()[p.index])
-	}
-}
-
 func (m *Model) sidebarKey(ch string) tea.Cmd {
-	match := func(a string) bool { return m.opts.Keys.Match(a, ch) }
-	switch {
-	case match("tui.select.cancel") || match("mogu.sidebar.focus"):
+	match := m.opts.Keys.Matcher(ch)
+	if match("tui.select.cancel") || match("mogu.sidebar.focus") {
 		m.sideFocus = false
-	case match("tui.select.up"):
-		m.moveChoice(-1)
-	case match("tui.select.down"):
-		m.moveChoice(1)
-	case match("tui.select.pageUp"):
-		m.moveChoice(-10)
-	case match("tui.select.pageDown"):
-		m.moveChoice(10)
-	case match("tui.select.confirm"):
-		return m.activateChoice()
-	case match("mogu.session.rename") || match("app.session.rename"):
-		if tg, ok := m.choiceTarget(); ok {
-			return m.askRename(tg)
-		}
-	case match("mogu.session.delete") || match("app.session.delete"):
-		if tg, ok := m.choiceTarget(); ok {
-			return m.askDelete(tg)
-		}
+		return nil
 	}
-	return nil
+	delta := selectionDelta(match, 10)
+	confirm := match("tui.select.confirm")
+	rename := match("mogu.session.rename") || match("app.session.rename")
+	if delta == 0 && !confirm && !rename && !match("mogu.session.delete") && !match("app.session.delete") {
+		return nil
+	}
+	s := m.sideChoices()
+	if delta != 0 {
+		m.choice = min(max(0, m.choice+delta), s.last())
+		return nil
+	}
+	if confirm {
+		m.sideFocus = false
+		m.choice = min(max(0, m.choice), s.last())
+	}
+	var tg target
+	switch i := m.choice; {
+	case i == 0 && confirm:
+		return m.openProjectPicker()
+	case i == s.newRow() && confirm:
+		return m.newDraft()
+	case i > 0 && i < s.newRow():
+		e := s.recent[i-1]
+		if confirm {
+			return m.selectEntry(e)
+		}
+		tg = summaryTarget(e.sum, e.session, e.name)
+	case i > s.newRow() && i <= s.last():
+		t := s.open[i-s.newRow()-1]
+		if confirm {
+			return m.activate(t)
+		}
+		tg = t.target()
+	default:
+		return nil
+	}
+	if rename {
+		return m.askRename(tg)
+	}
+	return m.askDelete(tg)
 }
 
 // cardStatus maps a tab to pi-goui's card states.
@@ -279,10 +245,7 @@ func (m *Model) cardStatus(t *tab) string {
 
 // sideX is the sidebar's first screen column; sideW its width.
 func (m *Model) sideX() int {
-	if m.sideLeft() || m.lay.fullSide {
-		return 0
-	}
-	return m.width - m.lay.sideW
+	return render.Variant(m.sideLeft() || m.lay.fullSide, 0, m.width-m.lay.sideW)
 }
 
 // sideContentX returns the screen bounds of the sidebar's content cells.
@@ -303,13 +266,11 @@ func (m *Model) inSideContent(x int) bool {
 // visiblePlan applies pi-goui's plan expiry: a fully completed plan hides
 // five seconds after it was first seen, until the plan changes.
 func (m *Model) visiblePlan(t *tab) []view.PlanStep {
-	if !t.ready || len(t.meta().Plan) == 0 {
+	plan := t.meta().Plan
+	if !t.ready || len(plan) == 0 || t.planHidden && t.planKey == planKey(plan) {
 		return nil
 	}
-	if t.planHidden && t.planKey == planKey(t.meta().Plan) {
-		return nil
-	}
-	return t.meta().Plan
+	return plan
 }
 
 // sidebarContext builds the render context for a sidebar of height h.
@@ -342,29 +303,24 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, []sideEntry) {
 	layout := render.SidebarGeometry(h, ctx)
 	// Keep the keyboard selection visible and highlighted.
 	if m.sideFocus {
-		ps := m.picks()
-		if m.choice >= 0 && m.choice < len(ps) {
-			switch p := ps[m.choice]; p.kind {
-			case pickProject:
-				ctx.FocusRow = layout.ProjectRow + 1
-			case pickNew:
-				if layout.NewRow >= 0 {
-					ctx.FocusRow = layout.NewRow + 1
-				}
-			case pickRecent:
-				if layout.HistoryCount > 0 {
-					off := min(p.index, max(layout.HistoryOffset, p.index-layout.HistoryCount+1))
-					m.side.historyOffset, ctx.HistoryOffset = off, off
-				}
-				ctx.HistoryHovered = make([]bool, len(entries))
-				ctx.HistoryHovered[p.index] = true
-			case pickOpen:
-				if layout.OpenCount > 0 {
-					off := min(p.index, max(layout.OpenOffset, p.index-layout.OpenCount+1))
-					m.side.openOffset, ctx.OpenOffset = off, off
-				}
+		switch i := m.choice - 1; {
+		case m.choice == 0:
+			ctx.FocusRow = layout.ProjectRow + 1
+		case i == len(entries):
+			ctx.FocusRow = max(0, layout.NewRow+1)
+		case i >= 0 && i < len(entries):
+			if layout.HistoryCount > 0 {
+				ctx.HistoryOffset = min(i, max(layout.HistoryOffset, i-layout.HistoryCount+1))
+				m.side.historyOffset = ctx.HistoryOffset
 			}
-			layout = render.SidebarGeometry(h, ctx)
+			ctx.HistoryHovered = make([]bool, len(entries))
+			ctx.HistoryHovered[i] = true
+		default:
+			open := i - len(entries) - 1
+			if open >= 0 && open < ctx.OpenCount && layout.OpenCount > 0 {
+				ctx.OpenOffset = min(open, max(layout.OpenOffset, open-layout.OpenCount+1))
+				m.side.openOffset = ctx.OpenOffset
+			}
 		}
 		return ctx, entries
 	}
@@ -396,10 +352,7 @@ func (m *Model) sessionRows(ctx render.SidebarContext, layout render.SidebarLayo
 	hovered := m.cardHoverIndex(layout)
 	focused := -1
 	if m.sideFocus {
-		ps := m.picks()
-		if m.choice >= 0 && m.choice < len(ps) && ps[m.choice].kind == pickOpen {
-			focused = ps[m.choice].index
-		}
+		focused = m.choice - len(ctx.History) - 2
 	}
 	list := m.listedTabs()
 	rows := make([]render.SessionRow, len(list))
@@ -486,8 +439,9 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	if !m.inSideContent(x) {
 		return nil
 	}
-	if cmd, ok := m.footerButtonClick(x, y); ok {
-		return cmd
+	if m.footerTarget(x, y) == footerDaemon {
+		m.openDaemonMenu()
+		return nil
 	}
 	start, width := m.sideContent()
 	switch {

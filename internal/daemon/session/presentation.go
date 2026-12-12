@@ -2,6 +2,8 @@ package session
 
 import (
 	"encoding/json"
+	"slices"
+
 	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 )
 
@@ -14,6 +16,9 @@ type extensionState struct {
 }
 type PlanStep = extensionapi.PlanStep
 
+// CompactionMetrics describe the same committed history before and after a cut.
+type CompactionMetrics = extensionapi.CompactionMetrics
+
 // SetExtensionProjection binds an optional projector before history is loaded.
 // A projector must not be shared between states. Replacing a projector requires
 // reloading history to populate its derived state; nil disables projection.
@@ -22,7 +27,7 @@ func (s *State) SetExtensionProjection(p extensionapi.SessionProjection) {
 	s.syncExtensionView()
 	s.project()
 }
-func (s *State) syncExtensionView() {
+func (s *extensionState) syncExtensionView() {
 	if s.projection == nil {
 		s.Plan = nil
 		s.PlanRevision = 0
@@ -35,14 +40,10 @@ func (s *State) syncExtensionView() {
 func (s *extensionState) Reset() {
 	if s.projection != nil {
 		s.projection.Reset()
-		v := s.projection.View()
-		s.Plan = append([]PlanStep(nil), v.Plan...)
-		s.PlanRevision = v.PlanRevision
-	} else {
-		s.Plan = nil
-		s.PlanRevision = 0
 	}
+	s.syncExtensionView()
 }
+
 func (s *State) observeExtensionEvent(raw json.RawMessage) {
 	if s.projection != nil {
 		s.projection.ObserveEvent(raw)
@@ -56,42 +57,42 @@ func projectionMessage(m message) extensionapi.SessionMessage {
 	return extensionapi.SessionMessage{Role: m.Role, ToolName: m.ToolName, ToolCallID: m.ToolCallID, Details: m.Details, IsError: m.IsError}
 }
 
-type extensionSnapshot struct{ snapshot extensionapi.SessionSnapshot }
-
-func (s *State) newExtensionSnapshot(path []entry) extensionSnapshot {
+// Replay the reconciled history on the owner only. The raw snapshot may
+// omit details supplied by live events, including final tool results.
+func (s *State) replayExtensions(path []entry, branched bool) {
 	if s.projection == nil {
-		return extensionSnapshot{}
+		return
 	}
 	entries := make([]extensionapi.SessionEntry, len(path))
 	for i, e := range path {
 		entries[i] = projectionEntry(e)
 	}
-	return extensionSnapshot{s.projection.NewSnapshot(entries)}
-}
-func (p extensionSnapshot) observeEntry(e entry) {
-	if p.snapshot != nil {
-		p.snapshot.ObserveEntry(projectionEntry(e))
+	snapshot := s.projection.NewSnapshot(entries)
+	if snapshot == nil {
+		return
 	}
-}
-func (p extensionSnapshot) observeMessage(m message) {
-	if p.snapshot != nil {
-		p.snapshot.ObserveMessage(projectionMessage(m))
-	}
-}
-func (p extensionSnapshot) compaction(id string) *CompactionMetrics {
-	if p.snapshot != nil {
-		if metrics := p.snapshot.Compaction(id); metrics != nil {
-			return &CompactionMetrics{BeforeTokens: metrics.BeforeTokens, AfterTokens: metrics.AfterTokens}
+	recordIndex := 0
+	for _, e := range slices.Backward(path) {
+		snapshot.ObserveEntry(projectionEntry(e))
+		switch e.Type {
+		case "message":
+			snapshot.ObserveMessage(projectionMessage(s.records[recordIndex].msg))
+		case "compaction":
+			r := &s.records[recordIndex]
+			r.projection = nil // Only the small summary needs refreshing.
+			if m := snapshot.Compaction(e.ID); m != nil {
+				r.compaction = new(*m)
+			}
+		case "branch_summary":
+		default:
+			continue
 		}
+		recordIndex++
 	}
-	return nil
+	s.projection.Commit(snapshot, branched)
+	s.syncExtensionView()
 }
-func (s *State) commitExtensionSnapshot(p extensionSnapshot, branchChanged bool) {
-	if s.projection != nil && p.snapshot != nil {
-		s.projection.Commit(p.snapshot, branchChanged)
-		s.syncExtensionView()
-	}
-}
+
 func (s *State) observeExtensionMessage(m message, finished bool) {
 	if s.projection != nil {
 		s.projection.ObserveMessage(projectionMessage(m), finished)

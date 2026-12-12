@@ -186,12 +186,8 @@ func deleteMixed(t *testing.T, partial bool) {
 		if _, err = f.WriteString(`{"type":"custom","id":"late"}` + "\n"); err != nil {
 			t.Fatal(err)
 		}
-		if err = f.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if err = os.Remove(gate); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, f.Close())
+		require.NoError(t, os.Remove(gate))
 		if err := e.w.wait(request, nil); err == nil || err.Reason != "delete_partial" {
 			t.Fatal(err)
 		}

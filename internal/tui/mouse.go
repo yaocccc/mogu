@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"slices"
+
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 func (g popupGeom) contains(x, y int) bool {
@@ -23,7 +26,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return m.pickerClick(v.X, v.Y)
 	}
 	// The model panel: its rows and dropdowns; a click elsewhere closes it.
-	if cmd, handled := m.footerClick(m.current(), v.X-l.mainX, v.Y); handled {
+	if cmd, handled := m.footerMouse(m.current(), v.X-l.mainX, v.Y, 0); handled {
 		return cmd
 	}
 	if cmd, handled := m.tooltipClick(v.X, v.Y); handled {
@@ -73,11 +76,11 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if y >= l.editorTop {
 		t.askFocus = false
 	}
-	if cmd, ok := m.forkClick(v.X, v.Y); ok {
-		return cmd
+	if id, rect, ok := m.forkTarget(v.X, v.Y); ok && rect.contains(v.X, v.Y) {
+		return m.requestFork(t, id)
 	}
-	if cmd, ok := m.toolInspectClick(v.X, v.Y); ok {
-		return cmd
+	if b, rect, ok := m.toolInspectBlock(v.X, v.Y); ok && rect.contains(v.X, v.Y) {
+		return m.openInspector(t, b)
 	}
 	// Text starts a selection; a press that never moves acts on release,
 	// so a drag never folds a card or opens a task first (pi-goui).
@@ -92,35 +95,57 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 // that did not move: never on a Shift press), a foldable block folds or
 // unfolds.
 func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
-	t, l := m.current(), m.lay
+	t := m.current()
 	if b, ok := m.taskRowAt(x, y); ok {
 		return m.openInspector(t, b)
 	}
 	if raw, ok := m.transcriptTargetAt(x, y); ok && released {
 		return m.clickTarget(raw, t.cwd)
 	}
-	if y >= l.bodyTop && y < l.bodyTop+l.bodyHeight {
-		row := t.offset + y - l.bodyTop
-		for i := len(t.doc.Blocks) - 1; i >= 0; i-- {
-			b := t.doc.Blocks[i]
-			if b.Foldable && row >= b.Start && row < b.End {
-				t.folds[b.ID] = !b.Expanded
-				t.dirty = true
-				if !b.Expanded && (b.Role == "tool" || b.Role == "toolResult") {
-					return m.loadToolDetails(t, b.ID)
-				}
-				break
-			}
+	if b, ok := m.transcriptFold(y); ok {
+		t.folds[b.ID], t.dirty = !b.Expanded, true
+		if !b.Expanded && render.IsTool(b.Role) {
+			return m.loadToolDetails(t, b.ID)
 		}
 	}
 	return nil
 }
 
-func (m *Model) wheel(v tea.Mouse) tea.Cmd {
-	delta := 3
-	if v.Button == tea.MouseWheelUp {
-		delta = -3
+// Both the inspector and the main transcript use the innermost foldable
+// block at a row. Blocks overlap when a tool contains Worker tasks.
+func foldBlockAt(blocks []render.Block, row int) (render.Block, bool) {
+	for _, b := range slices.Backward(blocks) {
+		if b.Foldable && row >= b.Start && row < b.End {
+			return b, true
+		}
 	}
+	return render.Block{}, false
+}
+
+func (m *Model) transcriptFold(y int) (render.Block, bool) {
+	l, t := m.lay, m.cur
+	if y < l.bodyTop || y >= l.bodyTop+l.bodyHeight {
+		return render.Block{}, false
+	}
+	return foldBlockAt(t.doc.Blocks, t.offset+y-l.bodyTop)
+}
+
+// transcriptCell maps screen coordinates to a document cell. Card buttons
+// additionally require an interactive pane free of toast and footer overlays.
+func (m *Model) transcriptCell(x, y int, card bool) (int, int, bool) {
+	t, l := m.cur, m.lay
+	col := x - l.mainX
+	if t == nil || col < 0 || col >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || m.showDashboard(t) {
+		return 0, 0, false
+	}
+	if card && (!m.pointerInteractive() || l.fullSide || m.inspectorFullscreen() || l.toast.contains(col, y) || m.footerPointer(t, col, y)) {
+		return 0, 0, false
+	}
+	return col, t.offset + y - l.bodyTop, true
+}
+
+func (m *Model) wheel(v tea.Mouse) tea.Cmd {
+	delta := render.Variant(v.Button == tea.MouseWheelUp, -3, 3)
 	if m.tooltipWheel(v.X, v.Y, delta) {
 		return nil
 	}
@@ -130,15 +155,11 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if m.top() == nil && m.picker != nil {
-		if delta < 0 {
-			m.picker.selected = max(0, m.picker.selected-1)
-		} else {
-			m.picker.selected = min(len(m.projects), m.picker.selected+1)
-		}
+		m.picker.selected = max(0, min(len(m.projects), m.picker.selected+delta/3))
 		m.picker.more = -1
 		return nil
 	}
-	if cmd, handled := m.footerWheel(m.current(), v.X-m.lay.mainX, v.Y, delta/3); handled {
+	if cmd, handled := m.footerMouse(m.current(), v.X-m.lay.mainX, v.Y, delta/3); handled {
 		return cmd
 	}
 	if p := m.top(); p != nil {
@@ -180,10 +201,7 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 	}
 	row := y - g.y - g.optionY
 	stride := max(1, g.optionStride)
-	lineCount := g.rows * stride
-	if g.optionLines != nil {
-		lineCount = len(g.optionLines)
-	}
+	lineCount := render.Variant(g.optionLines != nil, len(g.optionLines), g.rows*stride)
 	if row >= 0 && row < lineCount && (g.optionRight == 0 || x-g.x < g.optionRight) {
 		vis := p.visible()
 		i := g.first + row/stride

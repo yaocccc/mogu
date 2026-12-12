@@ -4,8 +4,7 @@ import type { ToolCardProps } from '@/ext'
 import { currentTool } from '@/stores/sessionHistory'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { tabBySession } from '@/stores/sessions'
-import { toast } from '@/stores/ui'
-import { copyText } from '@/lib/clipboard'
+import { copy } from '@/stores/ui'
 import { prettyJSON } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Button, Icon } from '@/ui'
@@ -20,13 +19,9 @@ import SectionList from './SectionList.vue'
 const props = defineProps<ToolCardProps>()
 const sourceTab = computed(() => props.tab ?? (props.session ? tabBySession(props.session) : null))
 const cur = computed(() => currentTool(sourceTab.value, props.item))
-const sections = computed(() => (DETAIL_PAGES[cur.value.toolName ?? ''] ?? (() => []))(cur.value))
+const sections = computed(() => DETAIL_PAGES[cur.value.toolName ?? '']?.(cur.value) ?? [])
 const raw = ref(false)
-
-async function copy(text: string) {
-  const ok = await copyText(text)
-  toast(ok ? 'success' : 'error', ok ? t('Copied', '已复制') : t('Copy failed', '复制失败'), { ms: 1500 })
-}
+const payload = computed(() => prettyJSON({ arguments: cur.value.arguments, details: cur.value.details }))
 </script>
 
 <template>
@@ -43,9 +38,9 @@ async function copy(text: string) {
       </button>
       <div v-if="raw" class="mt-2 space-y-2">
         <div class="flex justify-end">
-          <Button size="sm" variant="ghost" icon="copy" @click="copy(prettyJSON({ arguments: cur.arguments, details: cur.details }))">{{ t('Copy', '复制') }}</Button>
+          <Button size="sm" variant="ghost" icon="copy" @click="copy(payload)">{{ t('Copy', '复制') }}</Button>
         </div>
-        <pre class="max-h-96 overflow-auto rounded-control border border-line bg-code px-3 py-2 font-mono text-meta whitespace-pre-wrap break-words">{{ prettyJSON({ arguments: cur.arguments, details: cur.details }) }}</pre>
+        <pre class="max-h-96 overflow-auto rounded-control border border-line bg-code px-3 py-2 font-mono text-meta whitespace-pre-wrap break-words">{{ payload }}</pre>
       </div>
     </div>
   </div>

@@ -2,6 +2,7 @@ package pi
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -23,21 +24,31 @@ func (d *Driver) DiscoveryFingerprint(ctx context.Context) (string, error) {
 	if e := ctx.Err(); e != nil {
 		return "", e
 	}
-	var st os.FileInfo
-	for _, p := range []string{d.cfg.AgentDir, d.root} {
-		var e error
-		st, e = os.Lstat(p)
-		if errors.Is(e, fs.ErrNotExist) {
-			return "", nil
-		}
-		if e != nil {
-			return "", e
-		}
-		if !st.IsDir() {
-			return "", driver.ErrHistory
-		}
+	st, err := d.rootInfo()
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
 	}
 	return fileIdentity(st)
+}
+
+// All discovery paths authenticate both directories without following links.
+// Only an initial scan can treat absence as an empty store.
+func (d *Driver) rootInfo() (os.FileInfo, error) {
+	var st os.FileInfo
+	for _, path := range []string{d.cfg.AgentDir, d.root} {
+		var err error
+		st, err = os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !st.IsDir() {
+			return nil, driver.ErrHistory
+		}
+	}
+	return st, nil
 }
 
 type discovered struct {
@@ -92,9 +103,6 @@ func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
 	if !current.Mode().IsRegular() || !os.SameFile(st, current) || current.Size() < st.Size() || !live && (current.Size() != st.Size() || !current.ModTime().Equal(st.ModTime())) {
 		return discovered{}, driver.ErrHistory
 	}
-	if live && st.Size() == 0 && current.Size() != 0 {
-		return discovered{}, errors.Join(driver.ErrHistory, io.ErrUnexpectedEOF)
-	}
 	v.info = current
 	return v, nil
 }
@@ -113,7 +121,7 @@ func (d *Driver) CreatedMetadata(ctx context.Context, rel, liveID, cwd string, s
 	if err != nil {
 		return driver.Metadata{}, false, err
 	}
-	if !singleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
+	if !SingleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
 		return driver.Metadata{}, false, driver.ErrHistory
 	}
 	return v.meta, !v.shell, nil
@@ -126,7 +134,7 @@ func (d *Driver) ProbeMetadata(ctx context.Context, k driver.NativeKey) error {
 	if e := ctx.Err(); e != nil {
 		return e
 	}
-	rel, e := d.relative(k)
+	_, rel, e := d.locator(k)
 	if e != nil {
 		return e
 	}
@@ -151,19 +159,12 @@ func (d *Driver) ProbeMetadata(ctx context.Context, k driver.NativeKey) error {
 }
 
 func (d *Driver) probeRoot(rel string) (os.FileInfo, error) {
-	agent, e := os.Lstat(d.cfg.AgentDir)
+	root, e := d.rootInfo()
+	if e == driver.ErrHistory {
+		return nil, e
+	}
 	if e != nil {
 		return nil, errors.Join(driver.ErrHistory, e)
-	}
-	if !agent.IsDir() {
-		return nil, driver.ErrHistory
-	}
-	root, e := os.Lstat(d.root)
-	if e != nil {
-		return nil, errors.Join(driver.ErrHistory, e)
-	}
-	if !root.IsDir() {
-		return nil, driver.ErrHistory
 	}
 	p := d.root
 	for _, v := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
@@ -192,25 +193,12 @@ func (d *Driver) walkFiles(ctx context.Context, cursor string, visit func(string
 	if cursor != "" && !validRelative(cursor) {
 		return errors.New("invalid Pi discovery cursor")
 	}
-	agent, e := os.Lstat(d.cfg.AgentDir)
+	st, e := d.rootInfo()
 	if errors.Is(e, fs.ErrNotExist) && cursor == "" {
 		return nil
 	}
 	if e != nil {
 		return e
-	}
-	if !agent.IsDir() {
-		return driver.ErrHistory
-	}
-	st, e := os.Lstat(d.root)
-	if errors.Is(e, fs.ErrNotExist) && cursor == "" {
-		return nil
-	}
-	if e != nil {
-		return e
-	}
-	if !st.IsDir() {
-		return driver.ErrHistory
 	}
 	root, e := os.OpenRoot(d.root)
 	if e != nil {
@@ -229,9 +217,7 @@ func (d *Driver) walkFiles(ctx context.Context, cursor string, visit func(string
 			return e
 		}
 		if walkErr != nil {
-			if partial == nil {
-				partial = walkErr
-			}
+			partial = cmp.Or(partial, walkErr)
 			return nil
 		}
 		if !resume {
@@ -309,7 +295,7 @@ func (d *Driver) metadataWalk(inspect func(string) (discovered, error)) func(con
 			st, e := de.Info()
 			if e == nil {
 				v, ok := cache[rel]
-				if !ok || !os.SameFile(st, v.info) || st.Size() != v.info.Size() || !st.ModTime().Equal(v.info.ModTime()) || !reflect.DeepEqual(st.Sys(), v.info.Sys()) {
+				if !ok || !session.SameFileVersion(st, v.info) || !reflect.DeepEqual(st.Sys(), v.info.Sys()) {
 					v, e = inspect(rel)
 					if e == nil && !os.SameFile(st, v.info) {
 						e = driver.ErrHistory
@@ -327,9 +313,7 @@ func (d *Driver) metadataWalk(inspect func(string) (discovered, error)) func(con
 					return visit(v.meta, v.info.ModTime().UnixMilli(), nil)
 				}
 			}
-			if partial == nil {
-				partial = e
-			}
+			partial = cmp.Or(partial, e)
 			return nil
 		})
 		if e != nil {

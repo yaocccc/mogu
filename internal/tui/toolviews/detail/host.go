@@ -11,31 +11,25 @@ import (
 
 type Renderer struct{ extensionapi.DetailHost }
 
+var detailViews = map[string]func(*Renderer, view.Item, map[string]any, map[string]any){
+	"worker":             (*Renderer).Worker,
+	"ask_question":       (*Renderer).AskQuestion,
+	"web_search":         (*Renderer).WebSearch,
+	"fetch_content":      (*Renderer).FetchContent,
+	"source_check":       (*Renderer).SourceCheck,
+	"get_search_content": (*Renderer).GetSearchContent,
+	"update_plan":        (*Renderer).UpdatePlan,
+	"web_enable":         (*Renderer).WebEnable,
+	"obs_recall":         (*Renderer).ObsRecall,
+}
+
 // Render handles known third-party result views; false preserves generic fallback.
 func (v *Renderer) Render(name string, item view.Item, args, details map[string]any) bool {
-	switch name {
-	case "worker":
-		v.Worker(item, args, details)
-	case "ask_question":
-		v.AskQuestion(item, args, details)
-	case "web_search":
-		v.WebSearch(item, args, details)
-	case "fetch_content":
-		v.FetchContent(item, args, details)
-	case "source_check":
-		v.SourceCheck(item, args, details)
-	case "get_search_content":
-		v.GetSearchContent(item, args, details)
-	case "update_plan":
-		v.UpdatePlan(item, args, details)
-	case "web_enable":
-		v.WebEnable(item, args, details)
-	case "obs_recall":
-		v.ObsRecall(item, args, details)
-	default:
-		return false
+	render := detailViews[name]
+	if render != nil {
+		render(v, item, args, details)
 	}
-	return true
+	return render != nil
 }
 
 func New(host extensionapi.DetailHost) *Renderer { return &Renderer{host} }
@@ -44,5 +38,4 @@ var copyMap = tooldata.CopyMap
 var decodeJSON = tooldata.DecodeJSON
 var decodeMap = tooldata.DecodeMap
 var stringField = tooldata.StringField
-var intField = tooldata.IntField
 var toolName = tooldata.ToolName

@@ -51,7 +51,7 @@ func (h *handle) apply(batch []rpc.Event) {
 			h.pendingRun = false
 			h.settled++
 			h.clearPiSettlement()
-			if h.client != nil && (h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0) {
+			if h.client != nil && h.routes.hasWork() {
 				h.routes.piSettlement = &piSettlement{client: h.client, failed: h.routes.piRunFailed || e.RunFailed}
 			}
 			changed = true
@@ -64,7 +64,7 @@ func (h *handle) apply(batch []rpc.Event) {
 		if e.RunFailed {
 			h.routes.piRunFailed = true
 		}
-		if e.RunFailed && (h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0) {
+		if e.RunFailed && h.routes.hasWork() {
 			h.routes.paused = true
 		}
 		if e.ErrorMessage != "" {
@@ -172,7 +172,7 @@ func titleOf(s *session.State) string {
 }
 func (h *handle) meta() proto.SessionMeta {
 	s := &h.state
-	routeBusy := h.routes.sending != nil || len(h.routes.turns) > 0
+	routeBusy := h.routes.inFlight()
 	status := proto.StatusIdle
 	switch {
 	case len(h.dialogs) > 0:
@@ -184,7 +184,7 @@ func (h *handle) meta() proto.SessionMeta {
 	}
 	sw, intents := h.routePresentation()
 	m := proto.SessionMeta{SwitchState: sw, Intents: intents,
-		PendingOperations: h.routePending(), QueuedPreviews: h.queuedPreviews(), QueuePaused: h.routes.paused,
+		PendingOperations: h.routes.pending, QueuedPreviews: h.queuedPreviews(), QueuePaused: h.routes.paused,
 		SessionInfo: proto.SessionInfo{SelectedRoute: h.routes.selected, SelectedThinking: h.routes.thinking, SelectionVersion: h.routes.version, ActiveRoute: h.routes.active, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
@@ -196,7 +196,8 @@ func (h *handle) meta() proto.SessionMeta {
 		Steering: slices.Clone(s.Steering), FollowUp: slices.Clone(s.FollowUp),
 		Working: view.Working(h.working.View()), MessageCount: s.MessageCount,
 		Dialogs: slices.Clone(h.dialogs), Statuses: maps.Clone(h.statuses), Widgets: slices.Clone(h.widgets),
-		Git: h.git, // replaced on change, never mutated
+		Git:  h.git, // replaced on change, never mutated
+		Plan: append([]view.PlanStep(nil), s.Plan...),
 	}
 	if h.segmented() {
 		m.File = ""
@@ -205,9 +206,6 @@ func (h *handle) meta() proto.SessionMeta {
 		m.Dialogs = append(m.Dialogs, q.view)
 	}
 	m.NativeDelete, m.DeleteAll = h.nativeDeleteHint(m.File)
-	for _, p := range s.Plan {
-		m.Plan = append(m.Plan, view.PlanStep(p))
-	}
 	return m
 }
 func item(a session.Item) view.Item {
@@ -238,12 +236,14 @@ func (h *handle) publish() {
 	busy := h.busy()
 	wasBusy := h.routes.wasBusy
 	h.routes.wasBusy = busy
-	if wasBusy && !busy && h.client != nil && !h.routes.paused && h.routes.piSettlement == nil && h.routes.sending == nil && len(h.routes.turns) == 0 && len(h.routes.queue) > 0 {
-		h.routes.piSettlement = &piSettlement{client: h.client, queueOnly: true}
-		h.checkPiSettlement()
-	}
-	if wasBusy && !busy && h.routes.writer != nil && h.routes.settle == nil && !h.routes.paused && h.routes.sending == nil && len(h.routes.turns) == 0 && len(h.routes.queue) > 0 {
-		h.beginRouteSettlement(h.routes.writer, "", true, true, false)
+	if wasBusy && !busy && !h.routes.paused && !h.routes.inFlight() && len(h.routes.queue) > 0 {
+		if h.client != nil && h.routes.piSettlement == nil {
+			h.routes.piSettlement = &piSettlement{client: h.client, queueOnly: true}
+			h.checkPiSettlement()
+		}
+		if h.routes.writer != nil && h.routes.settle == nil {
+			h.beginRouteSettlement(h.routes.writer, "", true, true, false)
+		}
 	}
 	old := h.snapshot
 	m := h.meta()

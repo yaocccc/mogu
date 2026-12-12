@@ -42,7 +42,7 @@ export function authProtocols(credential: string): string[] {
   return [WS_SUBPROTOCOL, WS_AUTH_PREFIX + credential]
 }
 
-function parse(url: string): URL | null {
+export function parseURL(url: string | null): URL | null {
   try {
     return url ? new URL(url) : null
   } catch {
@@ -74,7 +74,7 @@ function pageHref(): string {
 
 /** isPlainRemoteURL: a ws:// address that leaves this computer (not encrypted). */
 export function isPlainRemoteURL(url: string): boolean {
-  const u = parse(url)
+  const u = parseURL(url)
   return !!u && u.protocol === 'ws:' && !!u.hostname && !isLiteralLoopback(u.hostname)
 }
 
@@ -87,7 +87,7 @@ export function isPlainRemoteURL(url: string): boolean {
  */
 export function pageDaemonURL(page: string = pageHref()): string {
   const local = `ws://127.0.0.1:${DEFAULT_DAEMON_PORT}/ws`
-  const u = parse(page)
+  const u = parseURL(page)
   if (!u || u.protocol !== 'http:' || !u.hostname) return local
   const h = u.hostname.toLowerCase()
   if (isLiteralLoopback(h) || h.endsWith('.localhost') || h === '0.0.0.0' || h === '[::]') return local
@@ -100,7 +100,7 @@ export function pageDaemonURL(page: string = pageHref()): string {
  * https:// page only wss://, or ws:// to a literal loopback.
  */
 export function isAllowedDaemonURL(url: string, page: string = pageProtocol()): boolean {
-  const u = parse(url)
+  const u = parseURL(url)
   if (!u || !u.hostname || u.username || u.password || u.search || u.hash) return false
   if (u.protocol === 'wss:') return true
   if (u.protocol !== 'ws:') return false

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -33,10 +34,7 @@ func (m *Model) handoffCaption(h *view.HandoffSummary) string {
 	if (h.Status != "complete" && h.Status != "excerpted") || (h.Target != "first" && h.Target != "reused") || h.Included == nil {
 		return m.tr("Handoff awaiting verification", "交接待核验")
 	}
-	target := m.tr("First use of target", "首次使用目标")
-	if h.Target == "reused" {
-		target = m.tr("Target reused", "复用目标")
-	}
+	target := render.Variant(h.Target == "reused", m.tr("Target reused", "复用目标"), m.tr("First use of target", "首次使用目标"))
 	parts := []string{target, m.tr("Included ", "已传递 ") + rangeCaption(h.Included)}
 	if h.Status == "complete" {
 		parts = append(parts, m.tr("No omissions in this handoff", "本次交接无省略"))

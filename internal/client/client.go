@@ -87,18 +87,28 @@ func dial(ctx context.Context, address, token string) (*Client, int, error) {
 	return dialWith(ctx, u.String(), token, pairHTTPClient(peer))
 }
 
-// dialWith performs the upgrade through hc, which must refuse redirects.
-func dialWith(ctx context.Context, address, token string, hc *http.Client) (*Client, int, error) {
+// Local discovery and remote dials both display a canonical WebSocket path.
+// The remote caller has already checked transport policy and pinned its peer.
+func websocketAddress(address string) (string, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Host == "" || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, 0, errDaemonURL
+		return "", errDaemonURL
 	}
 	if u.Path == "" || u.Path == "/" {
 		u.Path = proto.WSPath
 	}
+	return u.String(), nil
+}
+
+// dialWith performs the upgrade through hc, which must refuse redirects.
+func dialWith(ctx context.Context, address, token string, hc *http.Client) (*Client, int, error) {
+	address, err := websocketAddress(address)
+	if err != nil {
+		return nil, 0, err
+	}
 	opts := &websocket.DialOptions{HTTPHeader: make(http.Header), HTTPClient: hc}
 	opts.HTTPHeader.Set("Authorization", "Bearer "+token)
-	ws, resp, err := websocket.Dial(ctx, u.String(), opts)
+	ws, resp, err := websocket.Dial(ctx, address, opts)
 	if err != nil {
 		if resp != nil {
 			return nil, resp.StatusCode, upgradeError{resp.StatusCode}
@@ -107,7 +117,7 @@ func dialWith(ctx context.Context, address, token string, hc *http.Client) (*Cli
 	}
 	ws.SetReadLimit(128 << 20)
 	life, cancel := context.WithCancelCause(context.Background())
-	c := &Client{ws: ws, ctx: life, cancel: cancel, events: make(chan Message, 256), writes: make(chan outbound, 32), pending: make(map[uint64]pending), url: u.String()}
+	c := &Client{ws: ws, ctx: life, cancel: cancel, events: make(chan Message, 256), writes: make(chan outbound, 32), pending: make(map[uint64]pending), url: address}
 	go c.writeLoop()
 	go c.readLoop()
 	return c, 0, nil

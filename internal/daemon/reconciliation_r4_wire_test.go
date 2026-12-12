@@ -76,9 +76,7 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 	if _, err = db.Exec(`UPDATE operations SET stage='accepted',error_category='' WHERE operation_id='ordinary'; DROP TABLE native_dispatch; DROP TABLE turn_targets; PRAGMA user_version=6`); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, db.Close())
 	restartEdge(t, &e)
 	m = coldEdge(t, e, m.LogicalID)
 	if len(m.PendingOperations) != 0 || m.QueuePaused || e.op("ordinary").Reason != "interrupted" || e.op("old-next").State != "acknowledged" || e.op("old-steer").State != "acknowledged" {
@@ -110,9 +108,7 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.root, "controller-idle-probed")); err != nil {
 		t.Fatal("no native probe", err)
 	}
-	if err = os.Remove(gate); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(gate))
 	e.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "renamed"}, nil)
 	require.That(t, !alive(pid) && e.w.snapshot(m.Session).Meta.Name == "renamed", "idle writer not released before rename")
 }

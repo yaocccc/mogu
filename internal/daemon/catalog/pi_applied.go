@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
@@ -12,9 +11,7 @@ import (
 const purePiMember = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.driver='pi' AND n.availability='available') AND (SELECT count(*) FROM native_sessions n WHERE n.logical_id=l.logical_id)=1`
 
 func compatiblePi(ctx context.Context, q reader, id string, k driver.NativeKey) (bool, error) {
-	var ok bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN pi_applied a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+purePiMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.logical_id=l.logical_id AND o.kind IN `+submitKinds+` AND o.stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k), keyID(k)).Scan(&ok)
-	return ok, err
+	return scalar[bool](q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN pi_applied a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+purePiMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.logical_id=l.logical_id AND o.kind IN `+submitKinds+` AND o.stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k), keyID(k)))
 }
 func (s *Store) CompatiblePi(ctx context.Context, id string, k driver.NativeKey) bool {
 	ok, err := compatiblePi(ctx, s.db, id, k)
@@ -31,24 +28,21 @@ func (s *Store) AppliedPi(ctx context.Context, id string, version uint64, k driv
 // delivery cannot leave the old certificate usable. Legacy admission also
 // rechecks compatibility in this transaction.
 func (s *Store) FencePiSettings(ctx context.Context, id string, k driver.NativeKey, legacy bool, version uint64) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
+	return s.write(ctx, func(tx *writeTx) error {
 		if legacy {
-			ok, e := compatiblePi(ctx, tx, id, k)
+			ok, e := compatiblePi(ctx, tx.raw, id, k)
 			if e != nil {
 				return e
 			}
 			if !ok {
 				return ErrConflict
 			}
-			row, e := get(ctx, tx, id)
-			if e != nil {
-				return e
-			}
-			if row.SelectionVersion != version {
+			if tx.logical(id).SelectionVersion != version {
 				return ErrSelectionConflict
 			}
 		}
-		return updateOne(tx.ExecContext(ctx, `INSERT INTO pi_applied(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k)))
+		tx.update(`INSERT INTO pi_applied(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k))
+		return tx.err
 	})
 }
 
@@ -60,25 +54,19 @@ func (s *Store) ConfirmPi(ctx context.Context, id string, k driver.NativeKey, ro
 	if route == "" || !metadataToken(route, 8192) || !metadataToken(thinking, 256) {
 		return out, ErrConflict
 	}
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		var err error
-		out, err = get(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if out.SelectionVersion != version {
-			return ErrSelectionConflict
-		}
-		if !legacy && (out.SelectedRoute != route || out.Thinking != "" && out.Thinking != thinking) {
-			return ErrSelectionConflict
-		}
+	err := s.write(ctx, func(tx *writeTx) error {
 		if legacy {
-			if err = updateOne(tx.ExecContext(ctx, `UPDATE logical_sessions SET selected_route=?,selected_thinking=?,selection_version=selection_version+1 WHERE logical_id=? AND selection_version=?`, route, thinking, id, version)); err != nil {
-				return err
+			if e := tx.setSelection(&out, id, route, thinking, version); e != nil {
+				return e
 			}
-			out.SelectedRoute, out.Thinking, out.SelectionVersion = route, thinking, version+1
+		} else {
+			out = tx.logical(id)
+			if out.SelectionVersion != version || out.SelectedRoute != route || out.Thinking != "" && out.Thinking != thinking {
+				return ErrSelectionConflict
+			}
 		}
-		return updateOne(tx.ExecContext(ctx, `UPDATE pi_applied SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=pi_applied.logical_id AND `+purePiMember+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k)))
+		tx.update(`UPDATE pi_applied SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=pi_applied.logical_id AND `+purePiMember+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k))
+		return tx.err
 	})
 	return out, err
 }

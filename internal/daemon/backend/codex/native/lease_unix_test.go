@@ -72,9 +72,7 @@ func TestCrossDaemonWriterLease(t *testing.T) {
 	other, _ := s.Key("other")
 	l, e = s.Acquire(other)
 	require.NoError(t, e)
-	if e = l.Close(); e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, l.Close())
 }
 func TestLeaseRejectsUnsafeRegistry(t *testing.T) {
 	home := t.TempDir()

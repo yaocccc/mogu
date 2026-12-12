@@ -13,23 +13,25 @@ export interface ThemeInfo {
   dark: boolean
 }
 
+const theme = (id: string, name: string, dark: boolean): ThemeInfo => ({ id, name: [name, name], dark })
+
 export const THEMES: readonly ThemeInfo[] = [
-  { id: 'light', name: ['Mogu Light', 'Mogu Light'], dark: false },
-  { id: 'dark', name: ['Mogu Dark', 'Mogu Dark'], dark: true },
-  { id: 'github-light', name: ['GitHub Light', 'GitHub Light'], dark: false },
-  { id: 'catppuccin-latte', name: ['Catppuccin Latte', 'Catppuccin Latte'], dark: false },
-  { id: 'solarized-light', name: ['Solarized Light', 'Solarized Light'], dark: false },
-  { id: 'gruvbox-light', name: ['Gruvbox Light', 'Gruvbox Light'], dark: false },
-  { id: 'rose-pine-dawn', name: ['Rosé Pine Dawn', 'Rosé Pine Dawn'], dark: false },
-  { id: 'tokyo-night', name: ['Tokyo Night', 'Tokyo Night'], dark: true },
-  { id: 'catppuccin-mocha', name: ['Catppuccin Mocha', 'Catppuccin Mocha'], dark: true },
-  { id: 'one-dark', name: ['One Dark', 'One Dark'], dark: true },
-  { id: 'github-dark', name: ['GitHub Dark', 'GitHub Dark'], dark: true },
-  { id: 'dracula', name: ['Dracula', 'Dracula'], dark: true },
-  { id: 'nord', name: ['Nord', 'Nord'], dark: true },
-  { id: 'gruvbox-dark', name: ['Gruvbox Dark', 'Gruvbox Dark'], dark: true },
-  { id: 'solarized-dark', name: ['Solarized Dark', 'Solarized Dark'], dark: true },
-  { id: 'rose-pine', name: ['Rosé Pine', 'Rosé Pine'], dark: true },
+  theme('light', 'Mogu Light', false),
+  theme('dark', 'Mogu Dark', true),
+  theme('github-light', 'GitHub Light', false),
+  theme('catppuccin-latte', 'Catppuccin Latte', false),
+  theme('solarized-light', 'Solarized Light', false),
+  theme('gruvbox-light', 'Gruvbox Light', false),
+  theme('rose-pine-dawn', 'Rosé Pine Dawn', false),
+  theme('tokyo-night', 'Tokyo Night', true),
+  theme('catppuccin-mocha', 'Catppuccin Mocha', true),
+  theme('one-dark', 'One Dark', true),
+  theme('github-dark', 'GitHub Dark', true),
+  theme('dracula', 'Dracula', true),
+  theme('nord', 'Nord', true),
+  theme('gruvbox-dark', 'Gruvbox Dark', true),
+  theme('solarized-dark', 'Solarized Dark', true),
+  theme('rose-pine', 'Rosé Pine', true),
 ]
 
 /** A concrete theme id (a key of THEMES). */

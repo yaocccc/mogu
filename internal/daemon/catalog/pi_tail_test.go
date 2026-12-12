@@ -38,9 +38,7 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 	if saved, err := s.ResolveTurn(ctx, m.Key, ack, driver.NoTurnEvidence); err != nil || saved != ack {
 		t.Fatal(saved, err)
 	}
-	if err = s.CheckTail(ctx, l.ID); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.CheckTail(ctx, l.ID))
 	if old, fresh, err := s.RegisterOperation(ctx, op, []byte("one")); err != nil || fresh || old.State != "acknowledged" {
 		t.Fatal(old, fresh, err)
 	}

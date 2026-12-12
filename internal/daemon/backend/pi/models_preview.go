@@ -2,6 +2,7 @@ package pi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
@@ -82,70 +82,48 @@ type PreviewConfig struct {
 	modelThinking                                  map[string]string
 	enabled                                        []string // enabledModels patterns; nil = unscoped
 	providers                                      map[string]previewProvider
-	valid                                          bool // models.json absent or parsed
 	models                                         []view.ModelInfo
-	levels                                         map[[2]string]map[string]json.RawMessage
-	images                                         map[[2]string]bool
+	catalog                                        map[[2]string]catalogModel
 }
 
 // ReadPreviewConfig merges the agent and project settings (project wins), the
 // custom model registry and the optional local model snapshot.
 func ReadPreviewConfig(agentDir, cwd string) PreviewConfig {
 	var c PreviewConfig
-	for _, fields := range settingsFiles(agentDir, cwd) {
-		for key, value := range fields {
-			switch key {
-			case "defaultProvider":
-				_ = json.Unmarshal(value, &c.defaultProvider)
-			case "defaultModel":
-				_ = json.Unmarshal(value, &c.defaultModel)
-			case "defaultThinkingLevel":
-				_ = json.Unmarshal(value, &c.defaultThinking)
-			case "modelThinkingLevels":
-				_ = json.Unmarshal(value, &c.modelThinking)
-			case "enabledModels":
-				var patterns []string
-				if json.Unmarshal(value, &patterns) == nil {
-					c.enabled = patterns
-				}
-			}
-		}
-	}
+	c.enabled = readSettings(agentDir, cwd, &c)
 	var registry struct{ Providers map[string]previewProvider }
 	raw, err := readLimited(agentDir, "models.json")
-	c.valid = errors.Is(err, os.ErrNotExist) || (err == nil && strings.TrimSpace(string(raw)) != "null" && json.Unmarshal(raw, &registry) == nil)
-	if c.valid {
+	if err == nil && json.Unmarshal(raw, &registry) == nil {
 		c.providers = registry.Providers
 	}
 	c.readCatalog(agentDir)
 	return c
 }
 
-// settingsFiles decodes the agent and project settings (project last); a
-// malformed file is skipped as a whole, never partly applied.
-func settingsFiles(agentDir, cwd string) []map[string]json.RawMessage {
+// Apply the project settings last. Only the model scope is needed by a
+// live catalog. A malformed file is skipped as a whole.
+func readSettings(agentDir, cwd string, config *PreviewConfig) (enabled []string) {
 	paths := [][2]string{{agentDir, "settings.json"}}
 	if filepath.IsAbs(cwd) {
 		paths = append(paths, [2]string{cwd, filepath.Join(".pi", "settings.json")})
 	}
-	var out []map[string]json.RawMessage
 	for _, path := range paths {
 		raw, err := readLimited(path[0], path[1])
-		if err != nil {
+		var fields map[string]json.RawMessage
+		if err != nil || json.Unmarshal(raw, &fields) != nil {
 			continue
 		}
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) == nil {
-			out = append(out, fields)
+		if config != nil {
+			read := func(key string, dst any) {
+				if value, ok := fields[key]; ok {
+					_ = json.Unmarshal(value, dst)
+				}
+			}
+			read("defaultProvider", &config.defaultProvider)
+			read("defaultModel", &config.defaultModel)
+			read("defaultThinkingLevel", &config.defaultThinking)
+			read("modelThinkingLevels", &config.modelThinking)
 		}
-	}
-	return out
-}
-
-// enabledModels returns the effective enabledModels patterns; nil = unscoped.
-func EnabledModels(agentDir, cwd string) []string {
-	var enabled []string
-	for _, fields := range settingsFiles(agentDir, cwd) {
 		var patterns []string
 		if value, ok := fields["enabledModels"]; ok && json.Unmarshal(value, &patterns) == nil {
 			enabled = patterns
@@ -153,6 +131,9 @@ func EnabledModels(agentDir, cwd string) []string {
 	}
 	return enabled
 }
+
+// EnabledModels returns the effective patterns. Nil means unscoped.
+func EnabledModels(agentDir, cwd string) []string { return readSettings(agentDir, cwd, nil) }
 
 // readCatalog mirrors pi-goui readFooterCatalog: models-store.json plus the
 // custom registry, keyed by provider and id. Rows are hints, not availability.
@@ -165,9 +146,7 @@ func (c *PreviewConfig) readCatalog(agentDir string) {
 		key := [2]string{provider, m.ID}
 		merged := entries[key]
 		merged.ID = m.ID
-		if m.Name != "" {
-			merged.Name = m.Name
-		}
+		merged.Name = cmp.Or(m.Name, merged.Name)
 		if m.ContextWindow > 0 {
 			merged.ContextWindow = m.ContextWindow
 		}
@@ -207,20 +186,12 @@ func (c *PreviewConfig) readCatalog(agentDir string) {
 	if len(entries) > 0 {
 		add(c.defaultProvider, catalogModel{ID: c.defaultModel})
 	}
-	c.levels = map[[2]string]map[string]json.RawMessage{}
-	c.images = map[[2]string]bool{}
+	c.catalog = entries
 	for key, m := range entries {
 		c.models = append(c.models, view.ModelInfo{ID: m.ID, Name: m.Name, Provider: key[0], ContextWindow: m.ContextWindow})
-		c.levels[key] = m.ThinkingLevelMap
-		if m.Input != nil {
-			c.images[key] = slices.Contains(m.Input, "image")
-		}
 	}
-	sort.Slice(c.models, func(i, j int) bool {
-		if c.models[i].ID == c.models[j].ID {
-			return c.models[i].Provider < c.models[j].Provider
-		}
-		return c.models[i].ID < c.models[j].ID
+	slices.SortFunc(c.models, func(a, b view.ModelInfo) int {
+		return cmp.Or(strings.Compare(a.ID, b.ID), strings.Compare(a.Provider, b.Provider))
 	})
 }
 
@@ -232,18 +203,13 @@ func (c PreviewConfig) Apply(s *session.State) {
 		model.ID, model.Provider = c.defaultModel, c.defaultProvider
 	}
 	if s.Thinking == "" {
-		s.Thinking = c.modelThinking[model.Provider+"/"+model.ID]
-		if s.Thinking == "" {
-			s.Thinking = c.defaultThinking
-		}
+		s.Thinking = cmp.Or(c.modelThinking[model.Provider+"/"+model.ID], c.defaultThinking)
 	}
 	model.BaseURL = "" // not a display hint; may carry credentials
-	if c.valid && model.ID != "" && model.Provider != "" {
+	if model.ID != "" && model.Provider != "" {
 		provider := c.providers[model.Provider]
 		merge := func(m catalogModel) {
-			if m.Name != "" {
-				model.Name = m.Name
-			}
+			model.Name = cmp.Or(m.Name, model.Name)
 			if m.ContextWindow > 0 {
 				model.ContextWindow = m.ContextWindow
 			}
@@ -273,10 +239,11 @@ func ConfiguredModels(models []view.ModelInfo, patterns []string) []view.ModelIn
 		if j := strings.LastIndex(pattern, ":"); j >= 0 {
 			pattern = pattern[:j]
 		}
+		pattern = strings.ToLower(pattern)
 		for _, model := range models {
 			full := model.Provider + "/" + model.ID
-			a, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(full))
-			b, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(model.ID))
+			a, _ := filepath.Match(pattern, strings.ToLower(full))
+			b, _ := filepath.Match(pattern, strings.ToLower(model.ID))
 			if (a || b) && !seen[full] {
 				filtered = append(filtered, model)
 				seen[full] = true
@@ -290,9 +257,9 @@ var standardLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh"
 
 // levelsOf lists explicitly named levels (and current, if given) in pi-goui's
 // order: standard levels first, then unknown ones alphabetically.
-func (c PreviewConfig) levelsOf(m view.ModelInfo, current string) []string {
+func (m catalogModel) levelsOf(current string) []string {
 	var levels []string
-	for level, v := range c.levels[[2]string{m.Provider, m.ID}] {
+	for level, v := range m.ThinkingLevelMap {
 		if level != "" && level != current && !bytes.Equal(v, []byte("null")) {
 			levels = append(levels, level)
 		}
@@ -307,10 +274,7 @@ func (c PreviewConfig) levelsOf(m view.ModelInfo, current string) []string {
 		return len(standardLevels)
 	}
 	slices.SortFunc(levels, func(a, b string) int {
-		if d := rank(a) - rank(b); d != 0 {
-			return d
-		}
-		return strings.Compare(a, b)
+		return cmp.Or(rank(a)-rank(b), strings.Compare(a, b))
 	})
 	return levels
 }
@@ -326,23 +290,19 @@ func (c PreviewConfig) Result(s *session.State) proto.ModelsPreviewResult {
 		// scope lists other models before Pi can answer.
 		models = ConfiguredModels(c.models, c.enabled)
 	case known:
-		models = ConfiguredModels([]view.ModelInfo{current}, c.enabled)
-		if len(c.enabled) == 0 {
-			models = []view.ModelInfo{current}
+		models = []view.ModelInfo{current}
+		if len(c.enabled) > 0 {
+			models = ConfiguredModels(models, c.enabled)
 		}
 	}
 	preview := func(m view.ModelInfo) proto.ModelPreview {
 		level := ""
 		if m.ID == current.ID && m.Provider == current.Provider {
 			level = s.Thinking
-			if m.Name == "" {
-				m.Name = current.Name
-			}
-			if m.ContextWindow == 0 {
-				m.ContextWindow = current.ContextWindow
-			}
+			m.Name = cmp.Or(m.Name, current.Name)
+			m.ContextWindow = cmp.Or(m.ContextWindow, current.ContextWindow)
 		}
-		return proto.ModelPreview{ModelInfo: m, Levels: c.levelsOf(m, level)}
+		return proto.ModelPreview{ModelInfo: m, Levels: c.catalog[[2]string{m.Provider, m.ID}].levelsOf(level)}
 	}
 	for _, m := range models {
 		out.Models = append(out.Models, preview(m))

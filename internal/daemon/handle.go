@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/sessionview"
@@ -97,6 +98,33 @@ func newHandle(s *Server, file, cwd string) *handle {
 	h.working.Extensions = h.working.NewExtensions()
 	return h
 }
+
+// startHandle publishes the lookup keys and registers the actor with Close
+// under the same lock. A Pi creation has no durable alias until CommitCreate.
+func (s *Server) startHandle(h *handle, blockLegacy bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	if h.file != "" {
+		if h.created && s.files[h.file] != nil {
+			return logicalUnavailable("path_in_use")
+		}
+		s.files[h.file] = h
+	}
+	if h.logicalID != "" && h.creation == nil {
+		s.byLogical[h.logicalID] = h
+	}
+	if blockLegacy {
+		s.legacyBlocked[h.id] = true
+	}
+	s.handles[h.id] = h
+	s.wg.Add(1)
+	go h.loop()
+	return nil
+}
+
 func (h *handle) preview() error {
 	hdr, prepared, err := h.state.SnapshotPreparation().PrepareFile(h.file)
 	if err != nil {
@@ -109,13 +137,25 @@ func (h *handle) preview() error {
 	h.state.ID, h.state.File, h.state.Cwd = hdr.ID, h.file, hdr.Cwd
 	// Model and thinking come from history; display hints fill the rest, the
 	// same values models.preview{file} reports. Pi replaces them once live.
-	readPreviewConfig(h.s.cfg.AgentDir, h.state.Cwd).apply(&h.state)
+	pi.ReadPreviewConfig(h.s.cfg.AgentDir, h.state.Cwd).Apply(&h.state)
 	if st, err := os.Stat(h.file); err == nil {
 		h.selected = st
 		h.modified = st.ModTime().UnixMilli()
 	}
 	return nil
 }
+
+// Start the timeout when the worker runs. The parent is the daemon for
+// accepted operations and the requesting peer for cancellable probes.
+// As with h.ops.Go, return state changes to the actor through post.
+func (h *handle) goWithTimeout(parent context.Context, timeout time.Duration, run func(context.Context)) {
+	h.ops.Go(func() {
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		run(ctx)
+	})
+}
+
 func (h *handle) post(job func()) bool {
 	select {
 	case <-h.done:
@@ -126,6 +166,23 @@ func (h *handle) post(job func()) bool {
 		return true
 	}
 }
+
+// askActor runs a short synchronous job from outside the actor. jobs is
+// unbuffered: a successful post hands fn directly to the loop, which runs
+// it before checking shutdown again. Cancellation only stops the wait.
+func askActor[T any](ctx context.Context, h *handle, fn func() T) (result T, ok bool) {
+	done := make(chan T, 1)
+	if !h.post(func() { done <- fn() }) {
+		return result, false
+	}
+	select {
+	case v := <-done:
+		return v, true
+	case <-ctx.Done():
+		return result, false
+	}
+}
+
 func (h *handle) touch() { h.last = time.Now() }
 func (h *handle) emit(name string, v any) {
 	if len(h.subs) == 0 {
@@ -213,32 +270,28 @@ func (h *handle) loop() {
 }
 func (h *handle) nextAlarm() time.Time {
 	var at time.Time
+	consider := func(t time.Time) {
+		if at.IsZero() || t.Before(at) {
+			at = t
+		}
+	}
 	if h.creation != nil && h.phase == proto.PhaseLive {
-		at = h.creation.nextProbe
+		consider(h.creation.nextProbe)
 	}
 	for _, d := range h.dialogs {
 		if d.TimeoutMS > 0 {
-			t := time.UnixMilli(d.Created + int64(d.TimeoutMS))
-			if at.IsZero() || t.Before(at) {
-				at = t
-			}
+			consider(time.UnixMilli(d.Created + int64(d.TimeoutMS)))
 		}
 	}
 	if h.idleCandidate() || (h.s.cfg.IdleTimeout > 0 && h.neutralIdleCandidate()) {
-		t := h.last.Add(h.s.cfg.IdleTimeout)
-		if at.IsZero() || t.Before(at) {
-			at = t
-		}
+		consider(h.last.Add(h.s.cfg.IdleTimeout))
 	}
 	if h.coldCandidate() {
-		t := h.last.Add(h.s.cfg.ColdGrace)
-		if at.IsZero() || t.Before(at) {
-			at = t
-		}
+		consider(h.last.Add(h.s.cfg.ColdGrace))
 	}
 	for _, e := range h.transcripts {
-		if t := e.used.Add(workerTranscriptIdle); !e.reading && (at.IsZero() || t.Before(at)) {
-			at = t
+		if !e.reading {
+			consider(e.used.Add(workerTranscriptIdle))
 		}
 	}
 	return at
@@ -248,7 +301,7 @@ func (h *handle) nextAlarm() time.Time {
 // outlives its last subscriber only by ColdGrace (open-to-subscribe gap,
 // reconnects); later requests get not_found and clients re-open by file.
 func (h *handle) coldCandidate() bool {
-	return len(h.routes.terminalDebt) == 0 && h.routes.acceptedDebt == nil && h.routes.writer == nil && h.routes.sending == nil && len(h.routes.queue)+len(h.routes.turns) == 0 && h.client == nil && !running(h.phase) && len(h.subs) == 0 && len(h.startWaiters) == 0
+	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && h.client == nil && !running(h.phase) && len(h.subs) == 0 && len(h.startWaiters) == 0
 }
 
 // saved reports whether the session file exists on disk.
@@ -262,7 +315,7 @@ func (h *handle) saved() bool {
 // idleness is confirmed; a busy one keeps running and the idle timeout
 // reclaims it after it settles. A dropped connection never gets here.
 func (h *handle) lastLeft() {
-	if len(h.routes.terminalDebt) > 0 || h.routes.acceptedDebt != nil || h.routes.sending != nil || len(h.routes.turns)+len(h.routes.queue) > 0 {
+	if h.routes.hasDebt() || h.routes.hasWork() {
 		return
 	}
 	if h.routes.writer != nil {
@@ -310,7 +363,7 @@ func (h *handle) discardEmpty() bool {
 	if errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	if err != nil || h.selected == nil || !os.SameFile(st, h.selected) || !singleNativeLink(st) || !st.Mode().IsRegular() || st.Size() > emptySessionLimit || pirpc.HasConversation(h.file) || !h.removeEmptyFile(st) {
+	if err != nil || h.selected == nil || !os.SameFile(st, h.selected) || !pi.SingleLink(st) || !st.Mode().IsRegular() || st.Size() > emptySessionLimit || pirpc.HasConversation(h.file) || !h.removeEmptyFile(st) {
 		return false
 	}
 	h.emptyRemoved()
@@ -333,7 +386,7 @@ func (h *handle) removeEmptyFile(observed os.FileInfo) bool {
 		}
 	}()
 	st, err := os.Lstat(h.file)
-	if err != nil || !st.Mode().IsRegular() || st.Size() != observed.Size() || !singleNativeLink(st) || !os.SameFile(st, observed) {
+	if err != nil || !st.Mode().IsRegular() || st.Size() != observed.Size() || !pi.SingleLink(st) || !os.SameFile(st, observed) {
 		return false
 	}
 	if st.Size() == 0 {
@@ -365,11 +418,15 @@ func (h *handle) emptyRemoved() {
 // A header plus settings entries is small; anything larger is kept untouched.
 const emptySessionLimit = 256 << 10
 
+func (h *handle) dialogOrRunActive() bool {
+	return h.runActive() || len(h.routes.dialogs)+len(h.dialogs)+len(h.state.Steering)+len(h.state.FollowUp) > 0
+}
+
 func (h *handle) busy() bool {
-	return len(h.routes.dialogs) != 0 || h.pendingRun || h.state.Busy || h.state.Compacting || len(h.state.Steering)+len(h.state.FollowUp)+len(h.dialogs)+len(h.fast.waiters)+h.inflight > 0
+	return h.dialogOrRunActive() || len(h.fast.waiters)+h.inflight > 0
 }
 func (h *handle) idleCandidate() bool {
-	return len(h.routes.terminalDebt) == 0 && h.routes.acceptedDebt == nil && h.routes.writer == nil && h.routes.sending == nil && len(h.routes.turns)+len(h.routes.queue) == 0 && h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && !h.checking
+	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && h.s.cfg.IdleTimeout > 0 && h.barrierErr == nil && h.phase == proto.PhaseLive && len(h.subs) == 0 && !h.busy() && !h.checking
 }
 func (h *handle) expire() {
 	now := time.Now()
@@ -447,7 +504,7 @@ func (h *handle) retire(why string) {
 	if d := h.routes.acceptedDebt; d != nil {
 		d.lost = true
 		h.retryAccepted()
-		if h.routes.acceptedDebt != nil || len(h.routes.terminalDebt) > 0 {
+		if h.routes.hasDebt() {
 			return
 		}
 	}

@@ -3,11 +3,9 @@ package client
 import (
 	"context"
 	"errors"
-	"net"
-	"net/http"
-	"net/url"
 	"path/filepath"
 
+	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -24,29 +22,15 @@ func DialLocal(ctx context.Context, address, token, socket string) (*Client, err
 	if socket == "" || !filepath.IsAbs(socket) {
 		return nil, ErrNoLocalSocket
 	}
-	public, err := url.Parse(address)
-	if err != nil || public.Host == "" || (public.Scheme != "ws" && public.Scheme != "wss") || public.User != nil || public.RawQuery != "" || public.Fragment != "" {
-		return nil, errDaemonURL
-	}
-	if public.Path == "" || public.Path == "/" {
-		public.Path = proto.WSPath
-	}
-	var d net.Dialer
-	hc := &http.Client{
-		Transport: &http.Transport{
-			Proxy: nil,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return d.DialContext(ctx, "unix", socket)
-			},
-			DisableKeepAlives: true,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	// The socket carries plain HTTP; the host name is never resolved.
-	c, _, err := dialWith(ctx, "ws://localhost"+proto.WSPath, token, hc)
+	public, err := websocketAddress(address)
 	if err != nil {
 		return nil, err
 	}
-	c.url = public.String()
+	// The socket carries plain HTTP; the host name is never resolved.
+	c, _, err := dialWith(ctx, "ws://localhost"+proto.WSPath, token, endpoint.UnixClient(socket))
+	if err != nil {
+		return nil, err
+	}
+	c.url = public
 	return c, nil
 }

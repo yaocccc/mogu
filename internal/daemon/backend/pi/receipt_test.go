@@ -135,12 +135,8 @@ func TestMultiBackendPiWriteBarrier(t *testing.T) {
 		t.Fatal("premature ack")
 	default:
 	}
-	if err = b.Stop(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err = <-result; err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, b.Stop(ctx))
+	require.NoError(t, <-result)
 	failed := make(chan struct{})
 	r, err := wb.SendWritten(ctx, driver.Input{}, failed)
 	require.That(t, r.State == driver.NotWritten && err != nil, r, err)

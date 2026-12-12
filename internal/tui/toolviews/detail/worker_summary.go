@@ -4,6 +4,7 @@ package detail
 
 import (
 	"encoding/json"
+
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -20,6 +21,16 @@ func WorkerTaskResult(item view.Item, key string) (view.Item, string, bool) {
 	return view.Item{}, "", false
 }
 
+func selectedFields(source map[string]json.RawMessage, keys ...string) map[string]json.RawMessage {
+	fields := map[string]json.RawMessage{}
+	for _, key := range keys {
+		if raw, ok := source[key]; ok {
+			fields[key] = raw
+		}
+	}
+	return fields
+}
+
 // WorkerTaskSummaryRows renders an already-isolated task snapshot. The allowlist
 // deliberately excludes transport IDs, contracts, raw payloads and activity logs;
 // this is a clearly labelled fallback, not a reconstructed conversation.
@@ -29,35 +40,24 @@ func WorkerTaskSummaryRows(item view.Item, reason string, theme config.Theme, wi
 	selected := map[string]json.RawMessage{}
 	if len(data.Tasks) == 1 {
 		task := data.Tasks[0]
-		for _, key := range []string{"title", "objective", "status", "mode", "requestedPreset", "resolvedPreset", "phase"} {
-			if raw, ok := task[key]; ok {
-				selected[key] = raw
-			}
-		}
+		selected = selectedFields(task, "title", "objective", "status", "mode", "requestedPreset", "resolvedPreset", "phase")
 		if _, ok := selected["requestedPreset"]; !ok {
 			if raw, ok := task["preset"]; ok {
 				selected["requestedPreset"] = raw
 			}
 		}
 		var result map[string]json.RawMessage
-		resultRaw := task["result"]
+		raw := task["result"]
 		var text string
-		if json.Unmarshal(resultRaw, &text) == nil {
-			resultRaw = json.RawMessage(text)
+		encoded := json.Unmarshal(raw, &text) == nil
+		if encoded {
+			raw = json.RawMessage(text)
 		}
-		if json.Unmarshal(resultRaw, &result) == nil && result != nil {
-			brief := map[string]json.RawMessage{}
-			for _, key := range []string{"status", "summary", "validation", "acceptance", "changed_files", "findings", "risks", "error"} {
-				if raw, ok := result[key]; ok {
-					brief[key] = raw
-				}
-			}
+		if json.Unmarshal(raw, &result) == nil && result != nil {
+			brief := selectedFields(result, "status", "summary", "validation", "acceptance", "changed_files", "findings", "risks", "error")
 			selected["result"], _ = json.Marshal(brief)
-		} else if raw, ok := task["result"]; ok {
-			var text string
-			if json.Unmarshal(raw, &text) == nil {
-				selected["result"] = raw
-			}
+		} else if encoded {
+			selected["result"] = task["result"]
 		}
 	}
 	brief := item

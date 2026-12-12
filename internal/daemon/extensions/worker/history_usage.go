@@ -4,6 +4,7 @@
 package worker
 
 import (
+	"cmp"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -38,13 +39,7 @@ func HistoryUsage(tool, callID string, details json.RawMessage) []session.ToolAc
 	if json.Unmarshal(details, &d) != nil || d.Kind != "worker-ui" {
 		return nil
 	}
-	id := d.BatchID
-	if id == "" {
-		id = d.OriginToolCallID
-	}
-	if id == "" {
-		id = callID
-	} // older one-call batches
+	id := cmp.Or(d.BatchID, d.OriginToolCallID, callID) // older one-call batches
 	if id == "" {
 		return nil
 	}
@@ -85,10 +80,7 @@ func HistoryUsage(tool, callID string, details json.RawMessage) []session.ToolAc
 		} else if d.BatchID != "" || d.OriginToolCallID != "" {
 			continue
 		}
-		model := t.Result.Execution.Model
-		if model == "" {
-			model = t.ModelID
-		}
+		model := cmp.Or(t.Result.Execution.Model, t.ModelID)
 		if _, name, ok := strings.Cut(model, "/"); ok {
 			model = name
 		} // native history uses message.model without its provider

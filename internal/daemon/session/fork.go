@@ -3,6 +3,7 @@ package session
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -161,18 +162,19 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 		ID, Type, Timestamp, Summary string
 		ParentID                     *string
 		Message                      message
+		raw                          json.RawMessage
 	}
 	entries := make(map[string]entry, len(data.Entries))
-	raw := make(map[string]json.RawMessage, len(data.Entries))
 	for _, r := range data.Entries {
 		var e entry
 		if err := json.Unmarshal(r, &e); err != nil {
 			return out, err
 		}
-		if e.ID == "" || e.Type == "session" || raw[e.ID] != nil {
+		if _, dup := entries[e.ID]; e.ID == "" || e.Type == "session" || dup {
 			return out, errors.New("invalid fork snapshot entry")
 		}
-		entries[e.ID], raw[e.ID] = e, r
+		e.raw = r
+		entries[e.ID] = e
 	}
 	var branch []string
 	seen := map[string]bool{}
@@ -214,7 +216,7 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 	invalidToolCall := false
 	for i, id := range branch[:end] {
 		e := entries[id]
-		out.Prefix = append(out.Prefix, raw[id])
+		out.Prefix = append(out.Prefix, e.raw)
 		out.LeafID = id
 		switch e.Type {
 		case "message":
@@ -229,10 +231,9 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 		}
 		switch m := e.Message; m.Role {
 		case "assistant":
-			if text := textOf(m.Content); text != "" {
-				out.Reply = text
-			}
-			for _, block := range blocks(m.Content) {
+			content := blocks(m.Content)
+			out.Reply = cmp.Or(blockText(content), out.Reply)
+			for _, block := range content {
 				if block.Type == "toolCall" {
 					invalidToolCall = invalidToolCall || block.ID == "" || pendingTools[block.ID]
 					pendingTools[block.ID] = true
@@ -364,7 +365,7 @@ func (p *ForkPlan) create(source, sourceID, cwd, name string, includeEntries boo
 	for _, r := range preview.Prefix {
 		// A pretty-printed RPC response may contain multiline records. Native
 		// JSONL requires one physical line, but common records need no copying.
-		if bytes.IndexAny(r, "\r\n") >= 0 {
+		if bytes.ContainsAny(r, "\r\n") {
 			compact.Reset()
 			if err = json.Compact(&compact, r); err != nil {
 				return out, err

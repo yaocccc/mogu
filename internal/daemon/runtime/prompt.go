@@ -31,8 +31,7 @@ func (c *Client) SubmitPrompt(ctx context.Context, payload map[string]any, draft
 	if mergeQueued {
 		raw, err := c.Call(ctx, map[string]any{"type": "clear_queue"})
 		if err != nil {
-			var rejected *ResponseError
-			if errors.As(err, &rejected) {
+			if _, ok := errors.AsType[*ResponseError](err); ok {
 				return draft, nil, err
 			}
 			return "", nil, fmt.Errorf("queue outcome unknown; not retried: %w", err)
@@ -55,8 +54,7 @@ func (c *Client) SubmitPrompt(ctx context.Context, payload map[string]any, draft
 	}
 	data, err := c.Call(ctx, command)
 	if err != nil {
-		var rejected *ResponseError
-		if errors.As(err, &rejected) {
+		if _, ok := errors.AsType[*ResponseError](err); ok {
 			return restore, nil, err
 		}
 		return "", nil, fmt.Errorf("prompt outcome unknown; not retried: %w", err)

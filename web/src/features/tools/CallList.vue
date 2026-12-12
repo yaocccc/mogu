@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { t } from '@/lib/i18n'
-import { countByKind, oneLine, truncate } from '@/lib/format'
+import { statusLabels, t } from '@/lib/i18n'
+import { callState, seconds, taskCount } from '@/lib/codemode'
+import { oneLine, truncate } from '@/lib/format'
 import { Icon, Spinner } from '@/ui'
 import type { CodemodeCall } from './util'
 import { isWorkerCall, workerCallInfo } from './workercall'
@@ -15,17 +16,7 @@ const props = withDefaults(defineProps<{ calls: CodemodeCall[]; limit?: number }
 const shown = computed(() => (props.limit > 0 ? props.calls.slice(-props.limit) : props.calls))
 const hidden = computed(() => props.calls.length - shown.value.length)
 
-function state(c: CodemodeCall): 'running' | 'error' | 'cancelled' | 'done' {
-  const s = c.status.toLowerCase()
-  if (s === 'cancelled' || s === 'canceled') return 'cancelled'
-  if (c.error || s === 'error' || s === 'failed') return 'error'
-  if (s === 'running' || s === 'pending' || s === 'started') return 'running'
-  return 'done'
-}
-function seconds(ms?: number): string {
-  if (ms === undefined || ms < 0) return ''
-  return ms < 1000 ? Math.round(ms) + 'ms' : (ms / 1000).toFixed(1) + 's'
-}
+const state = (c: CodemodeCall) => callState(c, true)
 
 /** The plain-text label of a worker() call. */
 function workerLabel(c: CodemodeCall): string {
@@ -33,19 +24,15 @@ function workerLabel(c: CodemodeCall): string {
   if (w.cancel) return t('cancel batch', '取消批次')
   if (w.batchId && !w.tasks) return t('wait for batch', '等待批次')
   const parts: string[] = []
-  if (w.tasks) {
-    const n = (w.atLeast ? '≥' : '') + w.tasks
-    parts.push(countByKind(w.modes.map(oneLine)) || t(n + (w.tasks === 1 && !w.atLeast ? ' task' : ' tasks'), n + ' 个任务'))
-  } else if (w.atLeast) parts.push(t('tasks', '任务'))
+  if (w.tasks) parts.push(taskCount(w.tasks, w.atLeast, w.modes.map(oneLine)))
+  else if (w.atLeast) parts.push(t('tasks', '任务'))
   if (w.titles.length) parts.push(w.titles[0] + (w.titles.length > 1 ? ' …' : ''))
   return parts.join(' · ')
 }
-function statusText(c: CodemodeCall): string {
+const label = statusLabels({ cancelled: '已取消' })
+function statusText(c: CodemodeCall) {
   const s = state(c)
-  if (s === 'running') return t('running', '运行中')
-  if (s === 'error') return t('failed', '失败')
-  if (s === 'cancelled') return t('cancelled', '已取消')
-  return t('returned', '已返回')
+  return label(s === 'error' ? 'failed' : s === 'done' ? 'returned' : s)
 }
 </script>
 
