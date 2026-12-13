@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -125,6 +126,10 @@ func (h *handle) request(p *peer, f sessionCall) {
 	case proto.MethodSessionDialog:
 		v, ok := requestParams[proto.DialogResponse](p, f.Frame)
 		if !ok {
+			return
+		}
+		if v.TrustDirectory && !validTrustReply(f.Params) {
+			p.reply(f.ID, nil, problem(proto.CodeBadRequest, "invalid directory trust response"))
 			return
 		}
 		h.answer(p, f.ID, v)
@@ -320,11 +325,34 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 	})
 }
 
+// The struct decoder accepts duplicate and case-folded keys and treats
+// explicit null as absent. Require one unambiguous, standalone grant.
+func validTrustReply(raw json.RawMessage) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	want := map[string]bool{"session": true, "dialog": true, "bindingEpoch": true, "trustDirectory": true}
+	for d.More() {
+		tok, err := d.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok || !want[key] {
+			return false
+		}
+		delete(want, key)
+		var value json.RawMessage
+		if d.Decode(&value) != nil {
+			return false
+		}
+	}
+	return len(want) == 0
+}
+
 // answer is first-come-first-served: the dialog leaves Meta.Dialogs before the
 // response is written, so a concurrent answer gets not_found.
 func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 	if i := h.asyncIndex(v.Dialog); i >= 0 {
-		if v.TrustSession {
+		if v.TrustSession || v.TrustDirectory {
 			p.reply(id, nil, problem(proto.CodeBadRequest, "trust not offered"))
 			return
 		}
@@ -340,7 +368,7 @@ func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
 		p.reply(id, nil, problem(proto.CodeNotFound, "dialog no longer pending"))
 		return
 	}
-	if v.TrustSession {
+	if v.TrustSession || v.TrustDirectory {
 		p.reply(id, nil, problem(proto.CodeBadRequest, "trust not offered"))
 		return
 	}

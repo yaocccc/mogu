@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -168,11 +169,11 @@ func writeConfig(t *testing.T, dir, data string) {
 
 func TestLoadConfig(t *testing.T) {
 	dir := t.TempDir()
-	if c, err := loadConfig(dir); err != nil || len(c.Listen) != 0 || c.PublicURL != "" {
+	if c, err := daemon.LoadConfig(dir); err != nil || len(c.Listen) != 0 || c.PublicURL != "" {
 		t.Fatalf("missing file: %+v %v", c, err)
 	}
 	writeConfig(t, dir, `{"listen":["127.0.0.1:1","10.0.0.2:1"],"publicUrl":"ws://10.0.0.2:1/ws","webUrl":"http://10.0.0.2:8080/"}`)
-	c, err := loadConfig(dir)
+	c, err := daemon.LoadConfig(dir)
 	if err != nil || !slices.Equal(c.Listen, []string{"127.0.0.1:1", "10.0.0.2:1"}) || c.PublicURL != "ws://10.0.0.2:1/ws" || c.WebURL != "http://10.0.0.2:8080/" {
 		t.Fatalf("config %+v %v", c, err)
 	}
@@ -184,21 +185,21 @@ func TestLoadConfig(t *testing.T) {
 		"empty":         ``,
 	} {
 		writeConfig(t, dir, data)
-		if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), proto.DaemonConfigFile) {
+		if _, err := daemon.LoadConfig(dir); err == nil || !strings.Contains(err.Error(), proto.DaemonConfigFile) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	path := filepath.Join(dir, proto.DaemonConfigFile)
 	writeConfig(t, dir, `{}`)
 	require.NoError(t, os.Chmod(path, 0o666))
-	if _, err := loadConfig(dir); err == nil {
+	if _, err := daemon.LoadConfig(dir); err == nil {
 		t.Error("writable by others accepted")
 	}
 	os.Remove(path)
 	target := filepath.Join(t.TempDir(), "c.json")
 	os.WriteFile(target, []byte(`{}`), 0o600)
 	require.NoError(t, os.Symlink(target, path))
-	if _, err := loadConfig(dir); err == nil {
+	if _, err := daemon.LoadConfig(dir); err == nil {
 		t.Error("symlink accepted")
 	}
 }

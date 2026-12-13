@@ -63,7 +63,10 @@ func (w *dialogWriter) Answer(ctx context.Context, a driver.Answer) error {
 	}
 }
 func newDialogBackend(id string) *dialogBackend {
-	return &dialogBackend{drivertest.New(drivertest.Config{Namespace: id, PublicHistory: []string{"task", "result"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "local", ID: id}}}), make(chan *dialogWriter, 1), make(chan driver.Answer, 8), make(chan error, 2)}
+	return newDialogBackendKind(id, "fake")
+}
+func newDialogBackendKind(id, kind string) *dialogBackend {
+	return &dialogBackend{drivertest.New(drivertest.Config{Kind: kind, Namespace: id, PublicHistory: []string{"task", "result"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "local", ID: id}}}), make(chan *dialogWriter, 1), make(chan driver.Answer, 8), make(chan error, 2)}
 }
 func dialogFixture(t *testing.T, cwd string, instances ...driver.Instance) fixture {
 	t.Helper()

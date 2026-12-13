@@ -47,10 +47,9 @@ import { workspace } from './workspace'
  * by file. Each project has exactly one New session draft; it becomes a
  * listed session with its first send.
  *
- * The Active list (`sessions.active`, `activeTabs`): every session viewed in
- * this page, or created from a New session, in the order it joined. It lives
- * in memory only: a reload or daemon switch seeds it from live sessions and shows
- * the New session. `closeSession` takes a session off it and drops its view
+ * Active includes sessions viewed or created here and visible sessions working
+ * or waiting anywhere on the daemon. A reload restores the viewed logical
+ * session, not old background rows. `closeSession` drops a view
  * (session.unsubscribe only, never session.close); a running task goes on,
  * and the draft stays saved by file.
  */
@@ -113,7 +112,7 @@ export interface SendOptions {
 export const sessions = reactive({
   tabs: [] as Tab[],
   activeId: '',
-  /** The Active list: ids of the sessions viewed or created in this page, in joining order (memory only). */
+  /** IDs of viewed, created and automatically followed sessions, in joining order. */
   active: [] as string[],
 })
 
@@ -301,6 +300,8 @@ function follow(tab: Tab): void {
 export function closeSession(id: string): void {
   const tab = getTab(id)
   if (!tab || isDraft(tab)) return
+  const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session)
+  if (isLiveWork(live) || isLiveWork(tabMeta(tab))) dismissedWork.add(workKey(tab))
   const i = sessions.active.indexOf(id)
   if (sessions.activeId === id) {
     const next = i >= 0 ? (sessions.active[i + 1] ?? sessions.active[i - 1]) : undefined
@@ -347,7 +348,14 @@ export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'session' | 
 export function openSession(target: OpenTarget, background = false): Tab | null {
   const existing = tabBySession(target.session ?? '') ?? (target.logicalId ? tabByLogicalId(target.logicalId) : tabByFile(target.file ?? ''))
   if (existing) {
-    if (background) return existing
+    if (background) {
+      follow(existing)
+      if (existing.phase === 'parked' && target.session) {
+        existing.session = target.session
+        void resubscribe(existing)
+      }
+      return existing
+    }
     activate(existing.id)
     if (existing.session && existing.phase !== 'ready' && existing.phase !== 'subscribing') void resubscribe(existing)
     return existing
@@ -421,14 +429,18 @@ export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
 
 // ---- background subscriptions ----
 
+// Closing a running view opts out until this run disappears or becomes idle.
+const dismissedWork = new Set<string>()
+const workKey = (s: { logicalId?: string; session: string }) => s.logicalId ? 'logical:' + s.logicalId : 'handle:' + s.session
+const isLiveWork = (s?: SessionInfo | null) => s?.status === Statuses.Working || s?.status === Statuses.Waiting
+
 /** held: a view that must stay subscribed while it is in the background. */
 function held(tab: Tab): boolean {
   if (tab.id === sessions.activeId || tab.sending || tab.pending || !identity(tab)) return true
   if (pendingOperations(tab).some(op => op.state === 'queued' || op.state === 'send_attempting')) return true
   const m = tabMeta(tab)
   if (m && (m.busy || m.compacting || m.working?.active || (m.dialogs?.length ?? 0) > 0)) return true
-  const live = liveSession(tab.session)
-  return live?.status === Statuses.Working || live?.status === Statuses.Waiting
+  return isLiveWork(liveSession(tab.session))
 }
 
 function idleSince(tab: Tab): number {
@@ -866,6 +878,7 @@ function followSubmission(tab: Tab, op: OperationStatus) {
         if (tab.id === sessions.activeId) activate(other.id)
         return
       }
+      if (sessions.active.includes(other.id)) follow(tab)
       removeTab(other.id)
     }
     release(tab)
@@ -890,6 +903,12 @@ function followSubmission(tab: Tab, op: OperationStatus) {
 // Keep a per-ID high-water mark even after a terminal receipt leaves the UI:
 // a slower RPC response may arrive after the subscription event.
 function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) {
+  // A target may have been auto-subscribed before the handoff receipt arrives.
+  // Let the initiating view follow it before the target can consume its input.
+  if (op.targetLogicalId === tab.logicalId && op.logicalId !== tab.logicalId) {
+    const source = tabByLogicalId(op.logicalId)
+    if (source && (source.receipt?.operationId === op.operationId || source.operations?.has(op.operationId)) && ownsSubmission(op)) tab = source
+  }
   if (tab.logicalId && !matchesSession(op, tab.logicalId)) {
     restoreFollower(tab, op)
     return
@@ -1380,11 +1399,10 @@ function persist(): void {
   const views: SavedViews = {
     v: 2,
     daemon: { pid: daemon.info.pid, startedAt: daemon.info.startedAt },
-    // The viewed session is not kept: a reload starts on the New session.
     active: null,
-    logicalTabs: activeTabs.value.filter(x => x.logicalId).map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
-    // Reopen a Pi source too when a native handoff may still be pending.
-    viewed: !activeTab.value?.file || (nativeHandoff() && activeTab.value.receipt) ? activeTab.value?.logicalId : undefined,
+    logicalTabs: sessions.tabs.filter(x => x.logicalId && (x.id === sessions.activeId || x.receipt))
+      .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
+    viewed: activeTab.value?.logicalId,
     creations,
     drafts: newest(drafts),
     fresh: newest(fresh),
@@ -1393,10 +1411,7 @@ function persist(): void {
   savePref('views', views, 'daemon')
 }
 
-/**
- * Restore drafts and parked logical tabs. The history lookup reconciles the
- * saved Active list with sessions still visible on the daemon.
- */
+/** Restore the viewed logical session. Other drafts wait for a manual or live open. */
 function restore(): void {
   restoring = true
   try {
@@ -1419,11 +1434,16 @@ function restore(): void {
       addTab({ cwd, creationId: data.receipt.operationId }, data)
     }
     if (logicalSessions()) for (const ref of saved?.logicalTabs ?? []) {
-      const data = takeSaved(stash.drafts, identity(ref))
-      if (tabByLogicalId(ref.logicalId)) continue
-      const tab = addTab({ ...ref, phase: 'parked' }, data)
-      follow(tab)
-      if (ref.logicalId === saved?.viewed) sessions.activeId = tab.id
+      // Older views saved the entire Active list. Recover pending receipts
+      // without displaying their idle sources or replaying any submission.
+      const viewed = ref.logicalId === saved?.viewed
+      const key = identity(ref)
+      if ((!viewed && !stash.drafts[key]?.receipt) || tabByLogicalId(ref.logicalId)) continue
+      const tab = addTab({ ...ref, phase: 'parked' }, takeSaved(stash.drafts, key))
+      if (viewed) {
+        follow(tab)
+        sessions.activeId = tab.id
+      }
     }
   } finally {
     restoring = false
@@ -1442,9 +1462,16 @@ export const installSessionStore = once(() => {
     cleanup(() => { current = false; clearTimeout(timer) })
   })
 
-  // If live arrives before the handshake, wait for ready to restore the drafts.
-  watch(() => daemon.info && initialLive.value, (list) => {
-    for (const s of list ?? []) if (!s.hidden) openSession(s, true)
+  // Wait for negotiated handles and restored drafts. Follow later transitions
+  // too: work may start in another client while this page stays open.
+  watch(() => daemon.info && initialLive.value && daemon.live, (list) => {
+    if (!list || !isOpen()) return
+    const work = list.filter(isLiveWork)
+    for (const key of dismissedWork) {
+      if (!work.some(s => workKey(s) === key)) dismissedWork.delete(key)
+    }
+    for (const s of work) if (!s.hidden && !dismissedWork.has(workKey(s))) openSession(s, true)
+    queueSweep() // the final idle live update may arrive after the last patch
   })
   onEvent(Events.SessionOperationChanged, op => {
     const tab = (op.targetLogicalId && tabByLogicalId(op.targetLogicalId)) || tabByLogicalId(op.logicalId)
@@ -1498,6 +1525,7 @@ export const installSessionStore = once(() => {
     sessions.activeId = ''
     sessions.active.splice(0)
     previousViews = null
+    dismissedWork.clear()
     runtime.clear()
     stash.drafts = {}
     stash.fresh = {}

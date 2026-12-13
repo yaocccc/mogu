@@ -17,7 +17,7 @@ import (
 type Dialog struct {
 	ID, Method, Title, Message string
 	ApprovalType, Reason       string // optional approval summary, never the original command
-	CanTrustSession            bool   // opt in to ApproveOnce on all pending and future supported approvals
+	CanApproveOnce             bool   // supports a native one-time approval
 	Options                    []string
 	Placeholder, Prefill       string
 	TimeoutMS                  int // optional remaining time; adapter enforces the real deadline
@@ -31,7 +31,7 @@ type Answer struct {
 	Value              *string
 	Confirmed          *bool
 	Cancelled          bool
-	ApproveOnce        bool // only for CanTrustSession; the actor owns any continuing trust
+	ApproveOnce        bool // only for CanApproveOnce; the actor owns any continuing trust
 }
 
 // ErrAnswerNotWritten may be returned ONLY if definitely not written and

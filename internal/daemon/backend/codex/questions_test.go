@@ -117,7 +117,7 @@ func TestManagedNetworkApprovalScope(t *testing.T) {
 	var p params
 	require.That(t, decodeRequest(method, json.RawMessage(once), &p), once)
 	q, err := ask(method, p, "")
-	require.That(t, err == nil && q.method == "confirm" && len(q.options) == 0 && q.deny == "cancel" && q.canTrustSession() && strings.Contains(q.message, "example.org"), q, err)
+	require.That(t, err == nil && q.method == "confirm" && len(q.options) == 0 && q.deny == "cancel" && q.canApproveOnce() && strings.Contains(q.message, "example.org"), q, err)
 }
 
 // Path components are checked separately so deep directories are not one long token.

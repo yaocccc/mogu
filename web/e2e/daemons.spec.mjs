@@ -1,8 +1,7 @@
 // Several daemons in one page, against two sandbox mogud (fake Pi): add a
 // second daemon from the switcher, run something there, switch back and see
-// it running in the list, start each daemon on its New session with an empty
-// Active list (drafts kept per daemon), see a stopped daemon as offline, and
-// stay on the last daemon after a reload.
+// it running in the list, restore each daemon's selected session and draft,
+// see a stopped daemon as offline, and stay on the last daemon after a reload.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { env, launch, open, pairForm, send, serve, shot, startDaemon } from './helpers.mjs'
@@ -67,23 +66,11 @@ async function project(page) {
 }
 
 test('switch between two daemons, each with its own sessions and drafts', async () => {
-  // Rows are titled with their session file (the fake Pi's sessions all share a first message).
-  const openRecent = async (page, file) => {
-    const row = page.getByTestId('history-row').filter({ has: page.locator(`[data-testid="session-entry"][title="${file}"]`) })
-    await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
-    if (!(await row.count()) && (await page.getByTestId('recent-more').count())) await page.getByTestId('recent-more').click()
-    await row.waitFor({ timeout: 10000 })
-    await row.getByTestId('session-entry').click()
-  }
   const activeFile = async (page) => {
     const entry = page.locator('[data-testid="active-entry"][data-active="true"]')
     await entry.waitFor({ timeout: 15000 })
     await until(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the session file')
     return entry.getAttribute('title')
-  }
-  const freshStart = async (page) => {
-    await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session')
-    assert.equal(await page.locator('[data-testid="active-entry"][data-active="true"]').count(), 0, 'background sessions do not take focus')
   }
   const shots = []
   const { context, page, errors } = await open(browser, server.base, { width: 1440, height: 900 }, { daemons: [b.url] })
@@ -124,12 +111,11 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByText('slow0').waitFor({ timeout: 10000 })
   const fileB = await activeFile(page)
 
-  // ---- back to A: the New session, live sessions opened in the background; the draft waits on its session; the list shows B busy ----
+  // ---- back to A: its session and draft return; the list shows B busy ----
   await openSwitcher(page)
   await row(page, 'localhost').locator('[data-daemon-row]').click()
   await connectedTo(page, 'localhost')
-  await freshStart(page)
-  await openRecent(page, fileA)
+  assert.equal(await activeFile(page), fileA)
   await userMessage(page, 'HELLO_FROM_A').waitFor({ timeout: 10000 })
   await until(async () => (await input(page).inputValue()) === 'UNSENT_ON_A', 5000, 'A’s draft')
   await openSwitcher(page)
@@ -148,10 +134,9 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   // ---- to B again: its sessions are in RECENTS ----
   await rowB.locator('[data-daemon-row]').click()
   await connectedTo(page, 'Daemon B')
-  await freshStart(page)
-  await openRecent(page, fileB)
+  assert.equal(await activeFile(page), fileB)
   await userMessage(page, '/mogu-slow').waitFor({ timeout: 10000 })
-  assert.ok((await page.getByTestId('history').innerText()).length > 0)
+  await page.getByTestId('history').locator(`[data-testid="session-entry"][title="${fileB}"]`).waitFor({ timeout: 10000 })
 
   // ---- back to A, then B stops: the list says so ----
   await openSwitcher(page)
@@ -170,14 +155,13 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   shots.push(await shot(page, 'daemons-desktop-failed'))
   await page.getByTestId('connect-back').click()
   await connectedTo(page, 'localhost')
-  await openRecent(page, fileA)
+  assert.equal(await activeFile(page), fileA)
   await until(async () => (await input(page).inputValue()) === 'UNSENT_ON_A', 5000, 'A’s draft after coming back')
 
   // ---- a reload stays on A, without the token anywhere on the page ----
   await page.reload()
   await connectedTo(page, 'localhost')
-  await freshStart(page)
-  await openRecent(page, fileA)
+  assert.equal(await activeFile(page), fileA)
   await userMessage(page, 'HELLO_FROM_A').waitFor({ timeout: 10000 })
   const text = await page.evaluate(() => document.body.innerText + document.body.innerHTML)
   assert.ok(!text.includes(env.token) && !text.includes(b.token), 'a token is on the page')

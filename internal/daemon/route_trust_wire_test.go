@@ -3,16 +3,19 @@
 package daemon_test
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestCodexWriterTrustWire(t *testing.T) {
+func TestCodexDirectoryTrustWire(t *testing.T) {
 	e, events := notifyFixture(t)
 	config := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, config, map[string]any{
@@ -28,22 +31,34 @@ func TestCodexWriterTrustWire(t *testing.T) {
 		return e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
 	}
 	trust := func(d proto.Dialog) proto.DialogResponse {
-		return proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustSession: true}
+		return proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true}
 	}
 	e.submit(h, e.cx, "one", "first turn", m.SelectionVersion, "accepted")
 	d := dialog("approval")
-	require.That(t, d.CanTrustSession && d.Method == "select" && len(d.Options) == 3, d)
+	require.That(t, d.TrustDirectory == e.root && d.Method == "select" && len(d.Options) == 3, d)
 	// A native host grant must not implicitly trust the writer.
 	e.w.call("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: &d.Options[2]}, nil)
 	d = dialog("approval")
 	v := trust(d)
+	legacy := proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustSession: true}
+	e.w.fails(proto.CodeBadRequest, "session.dialog", legacy)
+	// Duplicate/aliased keys and even null answer fields must not be
+	// normalized into a durable grant. The same request remains actionable.
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	for _, extra := range []string{
+		`"trustDirectory":false`, `"TrustDirectory":false`, `"confirmed":false,"confirmed":null`,
+		`"value":null`, `"cancelled":false`, `"trustSession":false`, `"dialog":"other"`,
+	} {
+		e.w.fails(proto.CodeBadRequest, "session.dialog", json.RawMessage("{"+extra+","+string(raw[1:])))
+	}
 	wrong := d.BindingEpoch + 1
 	bad := v
 	bad.BindingEpoch = &wrong
 	e.w.fails(proto.CodeUnavailable, "session.dialog", bad)
 	yes := true
 	for _, bad := range []proto.DialogResponse{{Value: &d.Options[1]}, {Confirmed: &yes}, {Cancelled: true}} {
-		bad.Session, bad.Dialog, bad.BindingEpoch, bad.TrustSession = h, d.ID, &d.BindingEpoch, true
+		bad.Session, bad.Dialog, bad.BindingEpoch, bad.TrustDirectory = h, d.ID, &d.BindingEpoch, true
 		e.w.fails(proto.CodeBadRequest, "session.dialog", bad)
 	}
 	e.w.call("session.dialog", v, nil)
@@ -51,7 +66,7 @@ func TestCodexWriterTrustWire(t *testing.T) {
 	// Neither hidden approval should have produced a webhook. The input
 	// still needs a human choice, even though it is also a select dialog.
 	q := dialog("input")
-	require.That(t, !q.CanTrustSession && q.Method == "select" && len(q.Options) == 2, q)
+	require.That(t, q.TrustDirectory == "" && q.Method == "select" && len(q.Options) == 2, q)
 	e.w.fails(proto.CodeBadRequest, "session.dialog", trust(q))
 	e.w.call("session.dialog", proto.DialogResponse{Session: h, Dialog: q.ID, BindingEpoch: &q.BindingEpoch, Value: &q.Options[0]}, nil)
 	events.next(t, "turn.completed")
@@ -59,7 +74,7 @@ func TestCodexWriterTrustWire(t *testing.T) {
 	require.That(t, e.cxCount(t, "command-session") == 1 && e.cxCount(t, "command-accepted") == 2 && e.cxCount(t, "permissions-accepted") == 1 && e.cxCount(t, "file-accepted") == 1 && e.cxCount(t, "invalid-answer") == 0, "wrong native trust payload")
 
 	// A second client on the live writer inherits trust, even before the
-	// turn ACK. Closing and resuming that same native thread must not.
+	// turn ACK. The next binding inherits the same directory rule too.
 	writeJSON(t, config, map[string]any{"requests": []string{"command"}, "localDecisions": true, "approvalBeforeAck": true})
 	e.w = recoveryPeer(t, e.fixture)
 	e.w.snapshot(h)
@@ -70,12 +85,76 @@ func TestCodexWriterTrustWire(t *testing.T) {
 	e.w.call("session.close", proto.SessionCloseParams{Session: h}, nil)
 	writeJSON(t, config, map[string]any{"requests": []string{"command"}, "localDecisions": true})
 	e.submit(h, e.cx, "three", "new binding", m.SelectionVersion, "accepted")
+	events.next(t, "turn.completed")
+	e.await(t, "three", "completed")
+	// Revocation takes effect on an already-open writer.
+	writeJSON(t, filepath.Join(e.root, "state", proto.DaemonConfigFile), map[string]any{"trustedDirectories": []string{}})
+	e.submit(h, e.cx, "four", "revoked", m.SelectionVersion, "accepted")
 	fresh := dialog("approval")
-	require.That(t, fresh.CanTrustSession && fresh.Method == "confirm" && fresh.BindingEpoch != d.BindingEpoch, fresh)
+	require.That(t, fresh.TrustDirectory == e.root && fresh.Method == "confirm" && fresh.BindingEpoch != d.BindingEpoch, fresh)
 	e.w.fails(proto.CodeNotFound, "session.dialog", v)
 	e.w.call("session.dialog", trust(fresh), nil)
 	events.next(t, "turn.completed")
-	require.That(t, e.cxCount(t, "command-accepted") == 4 && e.cxCount(t, "unexpected-answer") == 0, "wrong resumed answer")
+	require.That(t, e.cxCount(t, "command-accepted") == 5 && e.cxCount(t, "unexpected-answer") == 0, "wrong resumed answer")
+}
+
+func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "child")
+	require.NoError(t, os.Mkdir(child, 0700))
+	state := filepath.Join(root, "state")
+	path := filepath.Join(state, proto.DaemonConfigFile)
+	fb := newDialogBackendKind("test", "codex")
+	reg, err := driver.NewRegistry(driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
+	require.NoError(t, err)
+	cfg := daemon.Config{Token: "secret", StateDir: state, Cwd: root, Backends: reg, NoPlanUsage: true}
+	f, stop := legacyRecoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
+	request := func(cwd, id string) string {
+		t.Helper()
+		var preview proto.ModelsPreviewResult
+		w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &preview)
+		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: id, RouteID: preview.Routes[0].RouteID})
+		h := o.Session.Session
+		w.snapshot(h)
+		writer := <-fb.opened
+		d := driver.Dialog{ID: id, Title: id, Method: "confirm", CanApproveOnce: true}
+		require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", ItemID: id, Dialog: &d}))
+		return h
+	}
+	shown := func(h string) proto.Dialog {
+		t.Helper()
+		return w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
+	}
+	approved := func(id string) {
+		t.Helper()
+		select {
+		case a := <-fb.answers:
+			require.That(t, a.ID == id && a.ApproveOnce, a)
+			fb.results <- nil
+		case <-time.After(2 * time.Second):
+			t.Fatal("not approved", id)
+		}
+	}
+	other := request(root, "pending")
+	require.That(t, shown(other).TrustDirectory == root, "wrong cwd")
+	h := request(root, "grant")
+	d := shown(h)
+	id := w.send("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true})
+	approved("grant")
+	require.That(t, w.wait(id, nil) == nil, "failed to persist")
+	approved("pending")
+	stop()
+	f, _ = legacyRecoveryDaemon(t, cfg)
+	w = recoveryPeer(t, f)
+	request(root, "restarted")
+	approved("restarted")
+	require.That(t, shown(request(child, "descendant")).TrustDirectory == child, "descendant inherited trust")
+	writeJSON(t, path, map[string]any{"trustAll": true})
+	request(child, "global")
+	approved("global")
+	writeJSON(t, path, map[string]any{"trustAll": false})
+	require.That(t, shown(request(child, "revoked")).TrustDirectory == child, "global grant survived revocation")
 }
 
 func TestLegacyPiRejectsTrust(t *testing.T) {
@@ -85,11 +164,11 @@ func TestLegacyPiRejectsTrust(t *testing.T) {
 	w.snapshot(h)
 	id := w.send(proto.MethodSessionPrompt, proto.PromptParams{Session: h, Text: "/ask"})
 	d := w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta.Dialogs[0]
-	require.That(t, !d.CanTrustSession && d.Method == "confirm", d)
+	require.That(t, d.TrustDirectory == "" && d.Method == "confirm", d)
 	yes := true
-	v := proto.DialogResponse{Session: h, Dialog: d.ID, Confirmed: &yes, TrustSession: true}
+	v := proto.DialogResponse{Session: h, Dialog: d.ID, Confirmed: &yes, TrustDirectory: true}
 	w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, v)
-	v.TrustSession = false
+	v.TrustDirectory = false
 	w.call(proto.MethodSessionDialog, v, nil)
 	if err := w.wait(id, nil); err != nil {
 		t.Fatal(err)
@@ -98,10 +177,10 @@ func TestLegacyPiRejectsTrust(t *testing.T) {
 
 // A controlled responder lets native withdrawal and the next request arrive
 // before the explicit reply completes, including a failed trust attempt.
-func TestWriterTrustInFlight(t *testing.T) {
+func TestDirectoryTrustInFlight(t *testing.T) {
 	cwd := t.TempDir()
-	fb := newDialogBackend("test")
-	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "fake", Driver: fb, Health: driver.Ready})
+	fb := newDialogBackendKind("test", "codex")
+	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
 	w := recoveryPeer(t, f)
 	var preview proto.ModelsPreviewResult
 	w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &preview)
@@ -111,7 +190,7 @@ func TestWriterTrustInFlight(t *testing.T) {
 	writer := <-fb.opened
 	emit := func(kind driver.EventKind, id string, eligible bool) {
 		t.Helper()
-		d := driver.Dialog{ID: id, Title: id, Method: "confirm", CanTrustSession: eligible}
+		d := driver.Dialog{ID: id, Title: id, Method: "confirm", CanApproveOnce: eligible}
 		require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: kind, TurnID: "turn", ItemID: id, Dialog: &d}))
 	}
 	dialog := func(title string) proto.Dialog {
@@ -135,13 +214,13 @@ func TestWriterTrustInFlight(t *testing.T) {
 		err           error
 	}{{"first", "second", driver.ErrDeliveryUnknown}, {"second", "third", nil}} {
 		d := dialog(step.current)
-		id := w.send("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustSession: true})
+		id := w.send("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true})
 		take(step.current)
 		emit(driver.ApprovalEnded, step.current, true)
 		emit(driver.ApprovalRequested, step.next, true)
 		emit(driver.ApprovalRequested, "barrier", false)
 		barrier := dialog("barrier")
-		require.That(t, !barrier.CanTrustSession, barrier)
+		require.That(t, barrier.TrustDirectory == "", barrier)
 		select {
 		case a := <-fb.answers:
 			t.Fatal("approved before successful trust", a)
@@ -158,16 +237,31 @@ func TestWriterTrustInFlight(t *testing.T) {
 	}
 	// A definitely unwritten automatic grant falls back to a human choice,
 	// not another automatic attempt.
-	dialog("third")
+	third := dialog("third")
+	// A later successful grant triggers a pending scan. It must leave the
+	// fallback with the user, not retry an answer that failed to write.
+	writeJSON(t, filepath.Join(cwd, "state", proto.DaemonConfigFile), map[string]any{})
+	emit(driver.ApprovalRequested, "fourth", true)
+	pair := w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 2 })
+	fourth := pair.Meta.Dialogs[0]
+	if fourth.ID == third.ID {
+		fourth = pair.Meta.Dialogs[1]
+	}
+	require.That(t, fourth.Title == "fourth", fourth)
+	id := w.send("session.dialog", proto.DialogResponse{Session: h, Dialog: fourth.ID, BindingEpoch: &fourth.BindingEpoch, TrustDirectory: true})
+	take("fourth")
+	fb.results <- nil
+	require.That(t, w.wait(id, nil) == nil, "second grant failed")
+	require.That(t, dialog("third").ID == third.ID, "fallback was resubmitted")
 }
 
 // Trust also covers approvals of any type already shown on the same writer,
 // but only after the explicit reply succeeds. Questions and claimed replies
 // keep their own answer; nothing is answered twice.
-func TestWriterTrustPendingApprovals(t *testing.T) {
+func TestDirectoryTrustPendingApprovals(t *testing.T) {
 	cwd := t.TempDir()
-	fb := newDialogBackend("test")
-	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "fake", Driver: fb, Health: driver.Ready})
+	fb := newDialogBackendKind("test", "codex")
+	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
 	w := recoveryPeer(t, f)
 	var preview proto.ModelsPreviewResult
 	w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &preview)
@@ -179,10 +273,10 @@ func TestWriterTrustPendingApprovals(t *testing.T) {
 		t.Helper()
 		require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", ItemID: d.ID, Dialog: &d}))
 	}
-	emit(driver.Dialog{ID: "cmd", Title: "cmd", Method: "confirm", ApprovalType: "commandExecution", CanTrustSession: true})
-	emit(driver.Dialog{ID: "net", Title: "net", Method: "select", Options: []string{"Decline", "Allow once", "Allow this host for this session"}, ApprovalType: "commandExecution", CanTrustSession: true})
-	emit(driver.Dialog{ID: "perm", Title: "perm", Method: "confirm", ApprovalType: "permissions", CanTrustSession: true})
-	emit(driver.Dialog{ID: "refused", Title: "refused", Method: "confirm", ApprovalType: "fileChange", CanTrustSession: true})
+	emit(driver.Dialog{ID: "cmd", Title: "cmd", Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true})
+	emit(driver.Dialog{ID: "net", Title: "net", Method: "select", Options: []string{"Decline", "Allow once", "Allow this host for this session"}, ApprovalType: "commandExecution", CanApproveOnce: true})
+	emit(driver.Dialog{ID: "perm", Title: "perm", Method: "confirm", ApprovalType: "permissions", CanApproveOnce: true})
+	emit(driver.Dialog{ID: "refused", Title: "refused", Method: "confirm", ApprovalType: "fileChange", CanApproveOnce: true})
 	emit(driver.Dialog{ID: "ask", Title: "ask", Method: "select", Options: []string{"A", "B"}})
 	byTitle := func(s proto.Snapshot) map[string]proto.Dialog {
 		m := map[string]proto.Dialog{}
@@ -222,7 +316,7 @@ func TestWriterTrustPendingApprovals(t *testing.T) {
 		}
 	}
 	trust := func(d proto.Dialog) uint64 {
-		return w.send("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustSession: true})
+		return w.send("session.dialog", proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true})
 	}
 	all := shown("cmd", "net", "perm", "refused", "ask")
 
@@ -245,7 +339,7 @@ func TestWriterTrustPendingApprovals(t *testing.T) {
 	a = take()
 	require.That(t, a.ID == "cmd" && a.ApproveOnce, a)
 	// A request that expires while trust is pending can only be cancelled.
-	emit(driver.Dialog{ID: "expired", Title: "expired", Method: "confirm", ApprovalType: "permissions", CanTrustSession: true, TimeoutMS: 50})
+	emit(driver.Dialog{ID: "expired", Title: "expired", Method: "confirm", ApprovalType: "permissions", CanApproveOnce: true, TimeoutMS: 50})
 	a = take()
 	require.That(t, a.ID == "expired" && a.Cancelled && !a.ApproveOnce && a.Confirmed == nil && a.Value == nil, a)
 	for range 3 { // refusal, trust and timeout, in any completion order
@@ -262,7 +356,7 @@ func TestWriterTrustPendingApprovals(t *testing.T) {
 	}
 	require.That(t, got["net"] && got["perm"], got)
 	q := shown("ask")["ask"]
-	require.That(t, !q.CanTrustSession, q)
+	require.That(t, q.TrustDirectory == "", q)
 	quiet()
 	id = w.send("session.dialog", proto.DialogResponse{Session: h, Dialog: q.ID, BindingEpoch: &q.BindingEpoch, Value: &q.Options[1]})
 	a = take()

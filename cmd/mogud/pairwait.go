@@ -18,6 +18,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 	qrcode "github.com/skip2/go-qrcode"
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -287,7 +288,7 @@ type shareTargets struct {
 // else loopback). Nothing is opened.
 func pairShareTargets(dir, public, web string) (shareTargets, error) {
 	var t shareTargets
-	conf, err := loadConfig(dir)
+	conf, err := daemon.LoadConfig(dir)
 	if err != nil {
 		return t, err
 	}

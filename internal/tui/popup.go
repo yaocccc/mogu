@@ -39,6 +39,7 @@ type popup struct {
 	kind, tag           string
 	title, subtitle     string
 	message             string
+	messageEnd          bool // the last render included the end of the message
 	options             []option
 	edit                input.Editor
 	hasEdit             bool
@@ -99,6 +100,10 @@ func (p *popup) visible() []int {
 	q := strings.ToLower(strings.TrimSpace(p.edit.Value()))
 	out := make([]int, 0, len(p.options))
 	for i, o := range p.options {
+		// Filtering must never turn a persistent grant into the default.
+		if _, trust := o.data.(trustChoice); trust && p.filter && q != "" {
+			continue
+		}
 		if !p.filter || q == "" || strings.Contains(strings.ToLower(o.label+" "+o.detail+" "+o.value), q) {
 			out = append(out, i)
 		}
@@ -299,6 +304,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if p.selected >= len(vis) {
 		p.selected = max(0, len(vis)-1)
 	}
+	p.messageEnd = false
 	if w < 12 || avail < 7 {
 		return m.compactPopup(p, w, avail, vis)
 	}
@@ -367,9 +373,11 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	} else if listed {
 		msgBudget = min(msgBudget, max(1, maxH/3))
 	}
+	p.messageEnd = len(msg) <= msgBudget
 	if len(msg) > msgBudget {
 		if p.kind == kindText {
 			p.top = min(p.top, len(msg)-msgBudget)
+			p.messageEnd = msgBudget > 0 && p.top+msgBudget == len(msg)
 			msg = msg[p.top : p.top+msgBudget]
 		} else if msgBudget > 0 {
 			msg = append(msg[:msgBudget-1], "…")

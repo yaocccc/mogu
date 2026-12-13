@@ -83,7 +83,9 @@ The daemon reads the optional `<state-dir>/mogud.json` at startup. Command-line 
 {
   "listen": ["127.0.0.1:8765", "192.168.31.141:8765", "10.147.83.2:8765"],
   "publicUrl": "ws://192.168.31.141:8765/ws",
-  "webUrl": "http://192.168.31.141:8080/"
+  "webUrl": "http://192.168.31.141:8080/",
+  "trustAll": false,
+  "trustedDirectories": []
 }
 ```
 
@@ -93,6 +95,10 @@ The daemon reads the optional `<state-dir>/mogud.json` at startup. Command-line 
 - `defaultBackend` names an enabled instance by ID. It defaults to the first enabled entry. If its model is unavailable, choose a model explicitly.
 - `handoff.maxBytes` limits copied history on a cross-instance send. The default is 32 KiB. An explicit integer from 1 through 16777216 sets the cap in bytes. Target context and frame limits can reduce it further.
 - `notify.webhook`: optional. `url` receives an HTTP `POST` with a JSON event when a turn completes, fails or is cancelled, or when the agent waits for an answer or approval; `headers` (string to string) are added to each request, e.g. `{"Authorization": "Bearer …"}`. Omitted means notifications are off. Events contain session content (input, final reply, questions), so configure only a trusted service. See [Notifications](notifications.md).
+- `trustedDirectories`: exact, clean absolute paths on the daemon host, for example `["/home/me/work/mogu"]`. **Trust (mogu)** adds only this path after a successful approval. No descendants or symlink aliases. A new session using a reused path inherits the rule; remove it before repurposing the path.
+- `trustAll` (default `false`): **automatically approve supported Codex requests in every directory**, even with an empty list. Both settings cover commands, network access, file changes and permissions for all clients. The directory selects sessions, **not** what their operations can affect. Neither option answers ordinary questions or grants permissions to Pi.
+
+To revoke, set `trustAll` to `false` and remove the path from `trustedDirectories`. The daemon rereads these settings for new approvals, including on open sessions. This cannot undo submitted answers or separate Codex grants. Avoid editing while a client is saving trust; on Linux use `flock mogud.json.lock vi mogud.json` from the state directory to coordinate with the daemon.
 
 Arguments after `--` are passed to every Pi instance, but only startup configuration options are accepted (such as `--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; see [cmd/mogud/args.go](../cmd/mogud/args.go) for the full list). Mode and session options and positional arguments are rejected:
 
@@ -285,7 +291,7 @@ Drag the sidebar's divider (the pointer turns into a resize arrow over it) to ch
 - **Thinking**: When switching models or starting a fresh draft, the client restores the last level you chose for that backend and model. If unavailable, it tries `high`, `medium`, then `xhigh`, leaving the level unset if none is supported. TUI and WebUI remember choices separately for each daemon, in `tui.json` and browser local storage respectively.
 - Active sessions can load titles from other projects. Opening history shows the recorded model and reasoning effort. An explicit route takes precedence. Without one, the first send can use a unique match for the original backend, provider, model and any recorded effort. If no such match exists, choose a model in the panel.
 - **Native Codex speed** appears in the model panel when the model advertises service tiers. `auto` inherits the current Codex thread’s speed setting and `normal` requests standard speed. Use `/fast` or `/ultrafast` to switch tiers. Repeat the same command for standard speed. Like thinking levels, the choice is remembered per daemon, backend instance, provider and model, separately by the TUI (`tui.json`) and the Web UI (browser local storage). It survives client restarts and applies when you reopen sessions or start new ones, but only to new turns, not steering or follow-ups. `normal` is saved as an explicit choice. Choosing `auto` clears it and follows the thread again. A saved level the model no longer supports is ignored.
-- **Codex approvals** may offer **Trust this session** besides refusal and one-time approval. Regardless of which approval you start from, it approves all pending and future supported requests for commands, network access, file changes and permissions from any client on this running session. Ordinary questions still need an answer. Trust ends when the session stops or the daemon restarts. Nothing is saved to project settings.
+- **Codex approvals** may offer **Trust (directory)** alongside one-time and narrow native options. Check the full path first. It persists across restarts, applying to eligible pending and future requests from every client with that exact session working directory. See [mogud.json](#mogudjson).
 - **Codex async questions** appear in the conversation with choices and free text. Submitting sends your answer to the same model. Cancelling dismisses the question.
 - **Pi Fastmode**: `openai-codex` offers `normal`, `fast` and `ultrafast`. The TUI shows the running Pi’s level even when switching models on the same backend. The running Pi needs the `codex-fast` and `pi-ui` extensions; without them the row is hidden. Drafts and switches from native Codex show the daemon’s desired level unless multiple Pi backends offer `openai-codex` and the target is ambiguous. The footer shows the multiplier of the actual tier, with no suffix for `normal`; the tier actually served for `ultrafast` depends on the extension and model. The setting is shared by every client of one daemon; with no suitable Pi it is only kept in daemon memory (no Pi is started for it) and the next supporting Pi saves it. Concurrent saves may return `busy`.
 - After changing Pi settings, reopen the model panel in the TUI or WebUI to refresh the routes. Before Pi starts, Mogu previews the local catalog (`models-store.json` and `models.json`) plus any explicit `defaultProvider` and `defaultModel` pair, filtered by `enabledModels`. Restarting `mogud` leaves Pi's catalog unchanged. A running Pi confirms actual availability. If a new draft has no available default route, choose a backend and model manually.
@@ -470,7 +476,7 @@ The [protocol guide](protocol.md) explains version 1. Check the [core definition
 | Projects | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | No Pi needed | `models.preview`, `fs.dirs`, `fs.files` (`fuzzy:true` for subsequence matching), `fs.git` (`withLines:true` also returns worktree line counts) |
 | Native Codex speed | `routes[].speeds`, `session.submit.speed` |
-| [Codex approvals](protocol.md#5-answer-dialogs) | `session.dialog` accepts `trustSession` only when the dialog advertises `canTrustSession` |
+| [Codex approvals](protocol.md#5-answer-dialogs) | `session.dialog` accepts `trustDirectory:true` only when the dialog advertises a `trustDirectory` path |
 | Pi Fastmode | `fast.get`, `fast.set` (the daemon's desired tier; a session's actual tier is `SessionMeta.fast`) |
 | Dashboard | `dashboard.subscribe` (returns the full current snapshot at once), `dashboard.unsubscribe`; per connection, independent of sessions, idempotent |
 | Plan usage | `usage.plans` (the daemon host's quotas, no session needed) |

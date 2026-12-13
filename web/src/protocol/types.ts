@@ -274,7 +274,7 @@ export interface SessionMeta extends SessionInfo {
 }
 
 export interface Dialog {
-  canTrustSession?: boolean
+  trustDirectory?: string
   bindingEpoch?: number
   id: string
   method: 'select' | 'confirm' | 'input' | 'editor' | string
@@ -650,7 +650,9 @@ export interface CommandsResult {
 }
 
 export interface DialogResponse extends SessionHandle {
-  trustSession?: boolean
+  trustDirectory?: boolean
+  /** Legacy wire field: rejected by the daemon, never send it. */
+  trustSession?: never
   bindingEpoch?: number
   dialog: string
   value?: string

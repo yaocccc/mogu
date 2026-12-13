@@ -276,7 +276,7 @@ const ringMax = computed(() => visibleRings(knownQuotas(daemon.usage).length, fo
         <p v-else-if="!rows.length && !fresh.length" class="px-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
       </template>
 
-      <!-- ACTIVE: sessions viewed or created in this page (any project; memory only). -->
+      <!-- ACTIVE: viewed or created sessions plus background work across projects. -->
       <template v-if="shownActive.length">
         <SectionHeading id="active" :label="t('Active', '活跃')" :count="shownActive.length" :folded="folded.active" @toggle="fold('active')" />
         <ul v-if="!folded.active" class="space-y-px" data-testid="active">

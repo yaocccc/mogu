@@ -1,4 +1,4 @@
-package main
+package daemon
 
 import (
 	"bytes"
@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -18,7 +18,7 @@ import (
 // maxConfigBytes bounds mogud.json.
 const maxConfigBytes = 64 << 10
 
-// daemonConfig is the optional <state-dir>/mogud.json. Command-line flags
+// FileConfig is the optional <state-dir>/mogud.json. Command-line flags
 // take precedence over it; it takes precedence over the defaults.
 //
 //	{
@@ -26,14 +26,16 @@ const maxConfigBytes = 64 << 10
 //	  "publicUrl": "ws://192.168.1.5:8765/ws",
 //	  "webUrl": "http://192.168.1.5:8080/"
 //	}
-type daemonConfig struct {
+type FileConfig struct {
+	TrustAll           bool     `json:"trustAll,omitempty"`
+	TrustedDirectories []string `json:"trustedDirectories,omitempty"`
 	// Listen: the daemon's listen addresses (as --listen).
 	Listen listenList `json:"listen,omitempty"`
 	// PublicURL and WebURL: defaults of "mogud --pair --public-url/--web-url".
-	PublicURL      string                 `json:"publicUrl,omitempty"`
-	WebURL         string                 `json:"webUrl,omitempty"`
-	Backends       []daemon.BackendConfig `json:"backends,omitempty"`
-	DefaultBackend string                 `json:"defaultBackend,omitempty"`
+	PublicURL      string          `json:"publicUrl,omitempty"`
+	WebURL         string          `json:"webUrl,omitempty"`
+	Backends       []BackendConfig `json:"backends,omitempty"`
+	DefaultBackend string          `json:"defaultBackend,omitempty"`
 	Handoff        struct {
 		MaxBytes *int `json:"maxBytes,omitempty"`
 	} `json:"handoff,omitempty"`
@@ -90,6 +92,11 @@ func configShape(d *json.Decoder, depth int) error {
 			if !ok {
 				return errors.New("expected config key")
 			}
+			// Top-level field names are ASCII. Reject Unicode aliases (e.g.
+			// long s) that encoding/json folds differently from ToLower.
+			if depth == 0 && len(k) != utf8.RuneCountInString(k) {
+				return errors.New("invalid config key")
+			}
 			k = strings.ToLower(k)
 			if seen[k] {
 				return errors.New("duplicate config key: " + k)
@@ -104,49 +111,67 @@ func configShape(d *json.Decoder, depth int) error {
 	return err
 }
 
-// loadConfig reads dir/mogud.json. A missing file is an empty configuration.
-// The file must be a regular file of this user that others cannot write
-// (not a symlink); unknown fields, trailing data and malformed JSON are
-// errors naming the file.
-func loadConfig(dir string) (daemonConfig, error) {
-	var c daemonConfig
+// LoadConfig reads the same bounded, private configuration at startup and
+// when deciding an approval. Only the trust settings take effect live.
+func LoadConfig(dir string) (FileConfig, error) {
 	path := filepath.Join(dir, proto.DaemonConfigFile)
+	data, err := readConfigData(path)
+	if err != nil {
+		return FileConfig{}, err
+	}
+	return decodeConfig(path, data)
+}
+
+func readConfigData(path string) ([]byte, error) {
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
+		return []byte("{}"), nil
 	}
 	if err != nil {
-		return c, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if !st.Mode().IsRegular() || !ownedByUs(st) || st.Mode().Perm()&0o022 != 0 || st.Size() > maxConfigBytes {
-		return c, fmt.Errorf("%s: must be a regular file owned by this user, not writable by others, at most 64 KiB", path)
+	if os.Getuid() < 0 || !st.Mode().IsRegular() || !ownedByUser(st) || st.Mode().Perm()&0o022 != 0 || st.Size() > maxConfigBytes {
+		return nil, fmt.Errorf("%s: must be a regular file owned by this user, not writable by others, at most 64 KiB", path)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return c, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	defer f.Close()
 	now, err := f.Stat()
-	if err != nil || !os.SameFile(st, now) || now.Mode().Perm()&0022 != 0 || !ownedByUs(now) {
-		return c, fmt.Errorf("%s: config changed during read", path)
+	if err != nil || !os.SameFile(st, now) || now.Mode().Perm()&0022 != 0 || !ownedByUser(now) {
+		return nil, fmt.Errorf("%s: config changed during read", path)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
 	if err != nil || len(data) > maxConfigBytes {
-		return c, fmt.Errorf("%s: cannot read bounded config", path)
+		return nil, fmt.Errorf("%s: cannot read bounded config", path)
+	}
+	return data, nil
+}
+
+func decodeConfig(path string, data []byte) (FileConfig, error) {
+	var c FileConfig
+	if !utf8.Valid(data) {
+		return c, fmt.Errorf("%s: invalid UTF-8", path)
 	}
 	if err := configShape(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err = dec.Decode(&c); err != nil {
-		return daemonConfig{}, fmt.Errorf("%s: %w", path, err)
+	if err := dec.Decode(&c); err != nil {
+		return FileConfig{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if _, err = dec.Token(); err != io.EOF {
-		return daemonConfig{}, fmt.Errorf("%s: unexpected data after the JSON object", path)
+	if _, err := dec.Token(); err != io.EOF {
+		return FileConfig{}, fmt.Errorf("%s: unexpected data after the JSON object", path)
 	}
 	if b := c.Handoff.MaxBytes; b != nil && (*b < 1 || *b > 16<<20) {
 		return c, fmt.Errorf("%s: handoff.maxBytes must be positive and within the protocol frame limit", path)
+	}
+	for _, dir := range c.TrustedDirectories {
+		if !validTrustPath(dir) {
+			return c, fmt.Errorf("%s: trustedDirectories requires clean absolute paths", path)
+		}
 	}
 	if err := c.Notify.Validate(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)

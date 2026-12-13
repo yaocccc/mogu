@@ -354,9 +354,8 @@ type QueuedPreview struct {
 // only negotiated subscribers see the dialog; answers must echo its epoch
 // and opaque id. The first valid answer claims this occurrence.
 type Dialog struct {
-	// CanTrustSession offers to approve all pending and future supported
-	// approvals on this live writer, including other clients' turns.
-	CanTrustSession bool `json:"canTrustSession,omitempty"`
+	// TrustDirectory is the exact daemon-side session cwd offered for persistent trust.
+	TrustDirectory string `json:"trustDirectory,omitempty"`
 
 	BindingEpoch uint64   `json:"bindingEpoch,omitempty"`
 	ID           string   `json:"id"`
@@ -831,8 +830,9 @@ type CommandsResult struct {
 // Cancelled is meaningful, by dialog method: select/input/editor use Value,
 // confirm uses Confirmed, any dialog may be Cancelled.
 type DialogResponse struct {
-	// TrustSession is an alternative to value, confirmed and cancelled.
-	// Only valid for a pending dialog advertising CanTrustSession.
+	// TrustDirectory accepts the offered directory, never a client-provided path.
+	TrustDirectory bool `json:"trustDirectory,omitempty"`
+	// Decode legacy requests only to reject them; they never imply persistence.
 	TrustSession bool    `json:"trustSession,omitempty"`
 	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
 	Session      string  `json:"session"`

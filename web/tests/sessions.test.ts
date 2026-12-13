@@ -169,6 +169,26 @@ describe('native handoff', () => {
     expect(sock().methods().filter(m=>m===Methods.SessionSubmit)).toHaveLength(1)
   })
 
+  it('keeps the initiating view when the target appears in live before its handoff receipt', async () => {
+    const {store,tab,chooseRoute,sock,reply,submit} = await ready()
+    await chooseRoute(tab,target)
+    const sending = store.send(tab.id,'continue')
+    const queued = { operationId:submit().operationId, logicalId:'A', state:'queued', seq:2 }
+    await reply(Methods.SessionSubmit,queued)
+    expect(await sending).toBe(true)
+    tab.draft = 'keep'
+    sock().event('sessions.live',{sessions:[{logicalId:'B',session:'b',status:'working'}]})
+    await flush()
+    await reply(Methods.SessionSubscribe,snapshot('b',1,[],{logicalId:'B'}))
+    expect(store.activeTabs.value).toHaveLength(2)
+    sock().event('session.operationChanged',{...queued, state:'accepted',targetLogicalId:'B',seq:5})
+    await flush()
+    expect(store.activeTabs.value).toEqual([tab])
+    expect(tab.logicalId).toBe('B')
+    expect(tab.draft).toBe('keep')
+    expect(store.activeTab.value).toBe(tab)
+  })
+
   it('subscribes before ACK for approval, restores input and attachments on definite refusal',async () => {
     const {store,tab,chooseRoute,sock,reply,submit,pending} = await ready()
     await chooseRoute(tab,target)
@@ -1057,44 +1077,81 @@ describe('routed operation recovery', () => {
     })
   })
 
-  it('removes deleted sessions on reload but keeps untitled sessions and saved drafts', async () => {
-    localStorage.clear()
+  it.each(['idle', 'working'])('restores the viewed %s Pi session and live work, leaving idle drafts and options for later', async status => {
+    const first = await routeSetup({ file: '/p/a.jsonl' })
+    const idle = first.store.openSession({ session: 'i', logicalId: 'idle', cwd: '/p' })!
+    first.store.setDraft(idle.id, 'unsent')
+    first.store.setStaged(idle.id, { routeId: 'later' })
+    first.store.activate(first.tab.id)
+    await vi.advanceTimersByTimeAsync(300)
     const key = storageKey('daemon', URL, 'views')
-    localStorage.setItem(key, JSON.stringify({
-      v: 2, fresh: {}, drafts: { 'logical:gone': { draft: 'unsent', at: 1 } },
-      logicalTabs: [{ logicalId: 'gone', cwd: '/p' }, { logicalId: 'untitled', cwd: '/p' }],
-    }))
-    const { store, reply, pending } = await setup({ features }, true)
-    await vi.advanceTimersByTimeAsync(160)
-    await reply(Methods.SessionsList, { sessions: [{ logicalId: 'untitled' }] })
-    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['untitled'])
-    await vi.advanceTimersByTimeAsync(260)
     const saved = JSON.parse(localStorage.getItem(key)!)
-    expect(saved.logicalTabs).toEqual([{ logicalId: 'untitled', cwd: '/p' }])
-    expect(saved.drafts['logical:gone'].draft).toBe('unsent')
-    expect(pending(Methods.SessionOpen)).toBeUndefined()
-    expect(pending(Methods.SessionSubscribe)).toBeUndefined()
+    expect(saved.viewed).toBe('L')
+    expect(saved.logicalTabs).toEqual([{ logicalId: 'L', cwd: first.tab.cwd, file: '/p/a.jsonl' }])
+    // Previous versions saved all rows. None of these should force a background reopen.
+    saved.logicalTabs.push(...['idle','gone','live'].map(logicalId => ({ logicalId, cwd: '/p' })))
+    localStorage.setItem(key, JSON.stringify(saved))
+    const { store, reply, pending, sock } = await setup({ features }, true, [
+      { logicalId: 'idle', session: 'i', status: 'idle' },
+      { logicalId: 'L', session: 'h', status },
+      { logicalId: 'live', session: 'b', status: 'waiting' },
+    ])
+    expect(store.activeTab.value?.logicalId).toBe('L')
+    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['L', 'live'])
+    expect(store.tabByLogicalId('idle')).toBeUndefined()
+    expect(pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'L' })
+    await reply(Methods.SessionOpen, { session: { logicalId: 'L', session: 'h' } })
+    expect(sock().sent.filter(f => f.method === Methods.SessionSubscribe).map(f => f.params)).toMatchObject([{session:'b'}, {session:'h'}])
+    const restored = store.openSession({ logicalId: 'idle', session: 'i' })!
+    expect(restored.draft).toBe('unsent')
+    expect(restored.staged.routeId).toBe('later')
   })
 
-  it('keeps live and unresolved sessions even when history is empty', async () => {
+  it('checks background receipts without reopening idle rows or replaying input', async () => {
     localStorage.clear()
     const receipt = { operationId: 'op', logicalId: 'pending', state: 'send_attempting' }
     localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
-      v: 2, fresh: {}, drafts: { 'logical:pending': { draft: '', at: 1, receipt } },
-      logicalTabs: ['live', 'pending', 'gone'].map(logicalId => ({ logicalId, cwd: '/p' })),
+      v: 2, fresh: {}, drafts: { 'logical:pending': { draft: 'later', at: 1, receipt } },
+      logicalTabs: ['pending', 'gone'].map(logicalId => ({ logicalId, cwd: '/p' })),
     }))
-    const { store, reply } = await setup({ features }, true, [{ logicalId: 'live', session: 'h', cwd: '/p' }])
+    const { store, reply, pending } = await setup({ features }, true)
+    expect(pending(Methods.OperationsGet)?.params).toEqual({operationId: 'op'})
+    await reply(Methods.OperationsGet, {...receipt, state: 'completed'})
+    expect(store.activeTabs.value).toEqual([])
+    expect(store.tabByLogicalId('pending')?.draft).toBe('later')
+    expect(pending(Methods.SessionOpen)).toBeUndefined()
+    expect(pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(pending(Methods.SessionSubscribe)).toBeUndefined()
+  })
+
+  async function parkTitles(ids: string[]) {
+    const env = await setup({ features })
+    for (const logicalId of ids) {
+      env.store.openSession({ logicalId, session: logicalId, cwd: '/agent' })
+      await env.reply(Methods.SessionSubscribe, snapshot(logicalId, 1, [], { logicalId, cwd: '/agent' }))
+    }
+    env.store.newDraft()
+    await flush()
+    env.store.sweep(Date.now() + env.store.IDLE_KEEP_MS + 1)
+    expect(env.store.activeTabs.value.map(tab => tab.phase)).toEqual(ids.map(() => 'parked'))
+    return env
+  }
+
+  it('prunes vanished parked rows but preserves their drafts, untitled rows and unresolved operations', async () => {
+    const { store, reply } = await parkTitles(['gone','untitled','pending'])
+    store.tabByLogicalId('gone')!.draft = 'unsent'
+    store.tabByLogicalId('pending')!.receipt = { operationId: 'op', logicalId: 'pending', state: 'send_attempting' }
     await vi.advanceTimersByTimeAsync(160)
-    await reply(Methods.SessionsList, { sessions: [] })
-    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['live', 'pending'])
+    await reply(Methods.SessionsList, { sessions: [{ logicalId: 'untitled' }] })
+    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['untitled','pending'])
+    await vi.advanceTimersByTimeAsync(260)
+    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views'))!)
+    expect(saved.drafts['logical:gone'].draft).toBe('unsent')
+    expect(saved.drafts['logical:pending'].receipt.operationId).toBe('op')
   })
 
   it('does not prune parked tabs from failed, unfiltered or paginated history lookups', async () => {
-    localStorage.clear()
-    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
-      v: 2, fresh: {}, drafts: {}, logicalTabs: [{ logicalId: 'a', cwd: '/p' }],
-    }))
-    const { store, reply, fail, sock } = await setup({ features }, true)
+    const { store, reply, fail, sock } = await parkTitles(['a'])
     await vi.advanceTimersByTimeAsync(160)
     await fail(Methods.SessionsList, 'backend')
     for (const result of [{ sessions: [{ logicalId: 'other' }] }, { sessions: [], next: 'more' }]) {
@@ -1123,12 +1180,8 @@ describe('routed operation recovery', () => {
     expect(store.activeTab.value?.draft).toBe('unsent')
   })
 
-  it('restores parked titles from another project without opening or mixing sessions', async () => {
-    localStorage.clear()
-    localStorage.setItem(storageKey('daemon',URL,'views'), JSON.stringify({
-      v: 2, drafts: {}, fresh: {}, logicalTabs: [{ logicalId: 'a', cwd: '/agent' }, { logicalId: 'b', cwd: '/agent' }],
-    }))
-    const { store, pending, reply } = await setup({ features }, true)
+  it('looks up parked titles from another project without reopening or mixing sessions', async () => {
+    const { store, pending, reply } = await parkTitles(['a','b'])
     await vi.advanceTimersByTimeAsync(160)
     expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['a','b'] })
     await reply(Methods.SessionsList, { sessions: [
@@ -1180,7 +1233,7 @@ describe('routed operation recovery', () => {
   })
 
   it('uses the live title while a logical session is opening instead of exposing its ID', async () => {
-    const {store} = await setup({features},false,[{logicalId:'opaque',session:'h',title:'A real title',file:'',cwd:'/p'}])
+    const {store} = await setup({features},false,[{logicalId:'opaque',session:'h',status:'working',title:'A real title',file:'',cwd:'/p'}])
     const {summaryTitle} = await import('@/features/sidebar/history')
     const tab = store.activeTabs.value[0]
     expect(store.tabTitle(tab)).toBe('A real title')
@@ -1291,10 +1344,11 @@ describe('guarded session stop', () => {
 })
 
 describe('session store', () => {
-  it('seeds Active from the first live list per daemon without leaving the draft', async () => {
-    const remote = { session: 'a', file: '/x/a', cwd: '/x', status: 'idle' }
+  it('follows only visible work and waits, respecting a closed view on reconnect but not a daemon switch', async () => {
+    const remote = { session: 'a', file: '/x/a', cwd: '/x', status: 'waiting' }
     const local = { session: 'b', cwd: '/p', status: 'working' }
-    const { store, connection, sock } = await setup({}, false, [remote, { ...remote, session: 'alias' }, local])
+    const { store, connection, sock } = await setup({}, false, [remote, { ...remote, session: 'alias' }, local,
+      { session: 'i', status: 'idle' }, { session: 'hidden', status: 'working', hidden: true }])
     const handles = () => store.activeTabs.value.map(t => t.session)
     expect(handles()).toEqual(['a', 'b'])
     expect(store.activeTabs.value[0].cwd).toBe('/x')
@@ -1318,6 +1372,73 @@ describe('session store', () => {
     await reconnect('ws://127.0.0.1:8766/ws')
     expect(handles()).toEqual(['a'])
     expect(store.isDraft(store.activeTab.value!)).toBe(true)
+  })
+
+  it('ignores legacy live handles received while reconnecting and negotiating logical sessions', async () => {
+    const { connection, sock } = await setup({features})
+    const ready = connection.connect({ url: URL, credential: 'mogu_dev_testcredential00000000', remember: false })
+    sock().open()
+    sock().reply(sock().request(Methods.DaemonInfo)!.id!, info({features}))
+    await flush()
+    sock().event('sessions.live', {sessions:[{ session:'legacy', status:'working' }]})
+    await flush()
+    const enable = sock().request(Methods.ClientEnableFeatures)!
+    sock().reply(enable.id!, enable.params)
+    await ready
+    await flush()
+    expect(sock().methods()).not.toContain(Methods.SessionSubscribe)
+    sock().reply(sock().request(Methods.SessionsLive)!.id!, {sessions:[{ session:'fresh', logicalId:'L', status:'working' }]})
+    await flush()
+    expect(sock().request(Methods.SessionSubscribe)?.params).toMatchObject({session:'fresh'})
+  })
+
+  it('subscribes on later live updates without taking focus or reopening a manually closed run', async () => {
+    const {store, sock, reply} = await setup({features})
+    const draft = store.activeTab.value!
+    const live = async (status: string, hidden = false) => {
+      sock().event('sessions.live', { sessions: [{ session: 'h', logicalId: 'L', status, hidden }] })
+      await flush()
+    }
+    const count = () => sock().methods().filter(m => m === Methods.SessionSubscribe).length
+    await live('idle')
+    await live('working', true)
+    expect(count()).toBe(0)
+    await live('working')
+    await live('waiting')
+    expect(count()).toBe(1)
+    const tab = store.tabByLogicalId('L')!
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', status: 'working', busy: true }))
+    await live('working')
+    store.closeSession(tab.id)
+    await live('waiting')
+    await live('working')
+    expect(store.activeTabs.value).toEqual([])
+    expect(count()).toBe(1)
+    await live('idle')
+    await live('working')
+    expect(count()).toBe(2)
+    expect(store.activeTab.value).toBe(draft)
+  })
+
+  it('resubscribes a parked logical tab by the fresh live handle without reopening it', async () => {
+    const {store, sock, reply, pending} = await routeSetup()
+    const tab = store.activeTab.value!
+    tab.draft = 'later'
+    const draft = store.newDraft()
+    await flush()
+    store.sweep(Date.now() + store.IDLE_KEEP_MS + 1)
+    expect(tab.phase).toBe('parked')
+    sock().event('sessions.live', {sessions:[{logicalId:'L',session:'fresh',status:'working'}]})
+    await flush()
+    expect(pending(Methods.SessionOpen)).toBeUndefined()
+    expect(pending(Methods.SessionSubscribe)?.params).toMatchObject({ session: 'fresh' })
+    await reply(Methods.SessionSubscribe,snapshot('fresh',1,[],{ logicalId:'L', status:'working', busy:true }))
+    expect(store.activeTabs.value).toEqual([tab])
+    expect(store.activeTab.value).toBe(draft)
+    expect(tab.draft).toBe('later')
+    expect(tab.phase).toBe('ready')
+    store.sweep(Date.now() + 2 * store.IDLE_KEEP_MS)
+    expect(tab.phase).toBe('ready')
   })
 
   it('turns a draft into a session strictly in order: new → subscribe → prompt', async () => {

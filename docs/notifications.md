@@ -113,7 +113,7 @@ When events are raised:
 
 - A turn event is sent once, after the whole turn has settled, not for each tool call, internal model step, automatic retry or steering message. Worker subtasks are part of the main agent's turn and produce no notification of their own.
 - A result that cannot be confirmed (for example the backend exits unexpectedly) does not generate a terminal notification.
-- `input.required` and `approval.required` are sent once when a request needs a manual answer. Approvals handled automatically under [session trust](protocol.md#5-answer-dialogs), settings dialogs and internal UI interactions do not notify. Several clients, reconnects and reopening a session do not repeat events.
+- `input.required` and `approval.required` are sent once when a request needs a manual answer. Approvals handled automatically under [directory or global trust](protocol.md#5-answer-dialogs), settings dialogs and internal UI interactions do not notify. Several clients, reconnects and reopening a session do not repeat events.
 
 ### turn.completed
 

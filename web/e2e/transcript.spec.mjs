@@ -251,8 +251,6 @@ test('transcript rendering, details, following and performance', async (t) => {
   // Opening the long session from scratch.
   t0 = Date.now()
   await page.reload()
-  // A reload starts on the New session: open the long one from RECENTS.
-  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
   await page.getByTestId('transcript').getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
   metrics.reloadToLastMessageMs = Date.now() - t0
   await page.waitForTimeout(500)
@@ -317,7 +315,6 @@ test('transcript rendering, details, following and performance', async (t) => {
   // Start with the same bounded window the daemon will publish on reset,
   // rather than comparing scrollTop across eviction of multiple old pages.
   await page.reload()
-  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
   await transcript.getByText('BULK_150', { exact: true }).waitFor()
   await page.waitForFunction(() => { const el = document.querySelector('[data-testid="transcript"]'); return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30 })
   await transcript.hover()
@@ -427,7 +424,6 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     await page.waitForTimeout(500)
     armed = true
     await page.reload()
-    await page.getByTestId('history-row').first().getByTestId('session-entry').click()
     const transcript = page.getByTestId('transcript')
     await transcript.getByText('Reading line 99').waitFor()
     await page.waitForTimeout(750)

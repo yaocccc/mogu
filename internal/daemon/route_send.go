@@ -42,8 +42,9 @@ type routeState struct {
 	timelineVersion                            uint64
 	activity                                   uint64                  // event fence for an in-progress live seal
 	dialogs                                    map[string]*routeDialog // public token -> exact native occurrence
-	trust                                      *routeTrust             // live writer only, never persisted
-	declining                                  int                     // bounded fallback native cancellations
+	trustDir                                   trustDirectory
+	trustPending                               int // explicit approvals still in flight
+	declining                                  int // bounded fallback native cancellations
 	tail, readNext                             string
 	stableN                                    int
 	reading                                    bool
@@ -427,6 +428,7 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 	id, segmented := h.logicalID, h.segmented()
 	req := driver.OpenRequest{CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &m.Key}
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
+		dir := h.s.bindTrustDirectory(m.Key.Kind, req.CWD)
 		w, e := h.routes.controller.Open(ctx, h.s.backends, m.Instance, req)
 		if e == nil && segmented {
 			g, b, end, err := h.s.currentProgress(ctx, id, w)
@@ -446,6 +448,7 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 				h.source = m.Instance
 				h.state.ID = m.Key.ID
 				h.phase = proto.PhaseLive
+				h.routes.trustDir = dir
 				h.watchRoute(w)
 			}
 			then(e)
@@ -817,6 +820,10 @@ func (h *handle) watchRoute(w *execution.Session) {
 	// evidence about the replacement. Selection is carried separately.
 	h.state.Model = session.ModelInfo{}
 	key := w.Source().Key
+	h.routes.trustPending = 0
+	if !h.routes.trustDir.current() || h.routes.trustDir.path != h.state.Cwd {
+		h.routes.trustDir = trustDirectory{}
+	}
 	sameThread := key == h.coldMember.Key
 	if h.segmented() {
 		sameThread = key == h.routes.displayKey

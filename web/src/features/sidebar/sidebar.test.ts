@@ -484,9 +484,10 @@ describe('Sidebar component', () => {
     expect(rows[2].find('.mg-sweep').exists()).toBe(false)
     expect(rows[2].text()).not.toContain('?')
     expect(w.find('[data-testid="history-live"]').text()).toContain('Fresh run')
-    // No separate "Open" group; no active rows yet, only the project's Recent list.
+    // Live work joins ACTIVE in the background, without a separate "Open" group.
     expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
-    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Recent'])
+    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Recent', 'Active'])
+    expect(w.findAll('[data-testid="active-row"]').map(r => r.attributes('data-state'))).toEqual(['working', 'waiting', 'working'])
     // The heading counts the section's rows on its right.
     expect(w.get('[data-testid="recent-count"]').text()).toBe(String(w.findAll('[data-testid="session-entry"]').length))
 
@@ -500,8 +501,11 @@ describe('Sidebar component', () => {
     expect(merged.some((r) => r.classes().includes('bg-selected'))).toBe(false)
     expect(w.get('[data-testid="history"]').find('[aria-current]').exists()).toBe(false)
     expect(merged[0].attributes('data-state')).toBe('waiting')
-    expect(w.get('[data-testid="active-entry"]').attributes('data-active')).toBe('true')
-    expect(w.get('[data-testid="active-row"]').classes()).toContain('bg-selected')
+    const active = w.findAll('[data-testid="active-row"]')
+    expect(active.map(r => r.classes().includes('bg-selected'))).toEqual([false, true, false])
+    const selected = active[1].get('[data-testid="active-entry"]')
+    expect(selected.attributes('title')).toBe('/s/root.jsonl')
+    expect(selected.attributes('data-active')).toBe('true')
     expect(w.get('[data-testid="new-session"]').attributes('data-active')).toBe('false')
     // The New session draft is not a row; nothing can be opened or closed.
     expect(w.findAll('[data-testid="pinned-row"]')).toHaveLength(0)
@@ -545,10 +549,10 @@ describe('Sidebar component', () => {
     expect(w.find('[data-testid="history"]').exists()).toBe(false)
     expect(w.find('[data-testid="recent-more"]').exists()).toBe(false)
     expect(w.get('[data-testid="recent-fold"]').attributes('aria-expanded')).toBe('false')
-    expect(w.findAll('[data-testid="active-row"]')).toHaveLength(1)
+    expect(w.findAll('[data-testid="active-row"]')).toHaveLength(2)
     await w.get('[data-testid="active-fold"]').trigger('click')
     expect(w.find('[data-testid="active"]').exists()).toBe(false)
-    expect(w.get('[data-testid="active-fold"]').text()).toContain('1') // the count while folded
+    expect(w.get('[data-testid="active-fold"]').text()).toContain('2') // the count while folded
     await w.get('[data-testid="active-fold"]').trigger('click')
     await w.get('[data-testid="recent-fold"]').trigger('click')
     expect(titles()).toHaveLength(11)
@@ -559,8 +563,8 @@ describe('Sidebar component', () => {
     await nextTick()
     expect(w.findAll('[data-testid="session-entry"]')).toHaveLength(10)
     expect(w.find('[data-testid="recent-more"]').exists()).toBe(false)
-    // The viewed S12 left the history but stays on the Active list below.
-    expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['S12'])
+    // Both the background run and the viewed session stay in ACTIVE after leaving history.
+    expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['S13', 'S12'])
     w.unmount()
     vi.useRealTimers()
   })
@@ -574,10 +578,14 @@ describe('Sidebar component', () => {
     const Sidebar = (await import('./Sidebar.vue')).default
     const w = mount(Sidebar, { attachTo: document.body })
     await vi.advanceTimersByTimeAsync(200)
+    expect(w.find('[data-testid="active"]').exists()).toBe(false) // empty: no section
     env.sock().event('sessions.live', { sessions: [live('h1', '/s/run.jsonl', 'working', { cwd: '/home/u/proj' }), live('h2', '/a/idle.jsonl', 'idle', { cwd: '/home/u/alpha' })] })
     await env.reply(Methods.SessionsList, { sessions: [sum('/s/run.jsonl', { name: 'Run', cwd: '/home/u/proj' })] })
     await nextTick()
-    expect(w.find('[data-testid="active"]').exists()).toBe(false) // empty: no section
+    expect(w.findAll('[data-testid="active-row"]')).toHaveLength(1)
+    expect(w.get('[data-testid="active-row"]').attributes('data-state')).toBe('working')
+    expect(w.get('[data-testid="active-entry"]').attributes('data-active')).toBe('false')
+    expect(env.pending(Methods.SessionSubscribe)?.params).toMatchObject({ session: 'h1' })
     env.sessions.openSession({ session: 'h1' })
     await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', name: 'Run', busy: true, status: 'working', working: { active: true, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } }))
     env.sessions.openSession({ session: 'h2' })

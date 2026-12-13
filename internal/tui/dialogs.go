@@ -91,7 +91,7 @@ func (m *Model) answerValue(session, id, v string) tea.Cmd {
 	return m.answer(session, id, proto.DialogResponse{Value: &v})
 }
 
-// trustChoice marks the explicit whole-writer grant; it never carries a value.
+// trustChoice marks the explicit persistent directory grant; it never carries a value.
 type trustChoice struct{}
 
 func (m *Model) answerCancel(session, id string) tea.Cmd {
@@ -139,19 +139,44 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 		p.submit = func(m *Model, text string) tea.Cmd { return m.answerValue(session, d.ID, text) }
 	}
 	p.message = d.Message
-	if d.CanTrustSession && (d.Method == "select" || d.Method == "confirm") {
+	if d.TrustDirectory != "" && (d.Method == "select" || d.Method == "confirm") {
 		// Last, never default and without a shortcut: a deliberate choice only.
-		p.options = append(p.options, option{label: m.tr("Trust this session", "信任(本会话)"), data: trustChoice{}})
+		label := m.tr("Trust (", "信任(") + baseName(d.TrustDirectory) + ")"
+		p.options = append(p.options, option{label: label, data: trustChoice{}})
+		note := m.tr("Permanent: auto-approve commands, network, files and permissions for all Codex sessions in this exact directory. Actions can affect other paths.",
+			"永久自动批准工作目录完全相同的所有 Codex 会话的命令、联网、文件修改及权限请求。操作可影响目录之外。")
+		warning := d.TrustDirectory + "\n" + note
+		p.message = strings.TrimSpace(d.Message + "\n" + warning)
 		choose := p.choose
 		p.choose = func(m *Model, o option) tea.Cmd {
-			if _, ok := o.data.(trustChoice); ok {
-				return m.answer(session, d.ID, proto.DialogResponse{TrustSession: true})
+			if _, ok := o.data.(trustChoice); !ok {
+				return choose(m, o)
 			}
-			return choose(m, o)
+			grant := func() tea.Cmd {
+				return m.answer(session, d.ID, proto.DialogResponse{TrustDirectory: true})
+			}
+			if p.messageEnd {
+				return grant()
+			}
+			// Don't grant from a clipped card. Let the user read the entire
+			// scope, even when a long command would crowd it out.
+			review := m.push(newPopup(kindText, label))
+			review.message = warning + "\n" + m.keyLabel("tui.select.confirm") + m.tr(" to trust permanently", " 确认永久信任")
+			review.extra = func(m *Model, r *popup, ch string) (tea.Cmd, bool) {
+				if !m.opts.Keys.Matcher(ch)("tui.select.confirm") {
+					return nil, false
+				}
+				if !r.messageEnd {
+					return nil, true
+				}
+				m.pop(r)
+				if m.cur == nil || m.cur.ask != p || !m.cur.canAnswer() {
+					return nil, true
+				}
+				return grant(), true
+			}
+			return nil
 		}
-		note := m.tr("Trust approves all pending and future commands, network access, file changes and permissions for all clients until this session stops.",
-			"信任将自动批准所有客户端待处理和后续的命令、网络访问、文件修改及权限请求，直到本会话停止。")
-		p.message = strings.TrimSpace(p.message + "\n" + note)
 	}
 	p.session, p.dialog, p.tag = session, d.ID, "dialog"
 	p.deadline = m.dialogDeadline(d)

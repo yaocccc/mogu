@@ -69,7 +69,7 @@ func decodeRequest(method string, raw json.RawMessage, p *params) bool {
 	return json.Unmarshal(raw, p) == nil
 }
 
-func (q question) canTrustSession() bool {
+func (q question) canApproveOnce() bool {
 	return q.method == "confirm" || q.method == "select" && q.deny != "" && len(q.options) == 3
 }
 
@@ -129,10 +129,10 @@ func (b *binding) request(ev rpc.Event) bool {
 		placeholder = q.form.Payload()
 	}
 	var approval string
-	if q.canTrustSession() {
+	if q.canApproveOnce() {
 		approval = strings.TrimSuffix(strings.TrimPrefix(ev.Method, "item/"), "/requestApproval")
 	}
-	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, CanTrustSession: q.canTrustSession(), ApprovalType: approval, Reason: p.Reason, Title: q.title, Placeholder: placeholder, Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
+	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, CanApproveOnce: q.canApproveOnce(), ApprovalType: approval, Reason: p.Reason, Title: q.title, Placeholder: placeholder, Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
 }
 func (b *binding) resolved(nativeID json.RawMessage) bool {
 	b.mu.Lock()
@@ -157,9 +157,9 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	}
 	value, confirmed, cancelled := a.Value, a.Confirmed, a.Cancelled
 	q := d.q
-	// Writer trust never requests a native policy change or session grant.
+	// Mogu trust never requests a native policy change or session grant.
 	// Use the same payload and scope checks as an explicit one-time answer.
-	invalidGrant := a.ApproveOnce && (!q.canTrustSession() || value != nil || confirmed != nil || cancelled)
+	invalidGrant := a.ApproveOnce && (!q.canApproveOnce() || value != nil || confirmed != nil || cancelled)
 	if a.ApproveOnce && !invalidGrant {
 		if q.method == "confirm" {
 			confirmed = &a.ApproveOnce

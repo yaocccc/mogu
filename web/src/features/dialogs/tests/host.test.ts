@@ -312,23 +312,24 @@ describe('questionnaire keys', () => {
   })
 })
 
-describe('session trust', () => {
+describe('directory trust', () => {
   it('offers trust only when advertised, never by default or shortcut, and sends it alone', async () => {
     const { host, sock, open } = await setup()
-    const approve: Dialog = { id: 'a1', method: 'select', title: 'Run command?', options: ['Decline', 'Allow once'], canTrustSession: true, bindingEpoch: 4, created: 1 }
-    const ok: Dialog = { id: 'a2', method: 'confirm', title: 'Allow?', canTrustSession: true, bindingEpoch: 4, created: 2 }
-    const plain: Dialog = { id: 'a3', method: 'input', title: 'Name?', canTrustSession: true, created: 3 }
+    const approve: Dialog = { id: 'a1', method: 'select', title: 'Run command?', options: ['Decline', 'Allow once'], trustDirectory: '/work/mogu', bindingEpoch: 4, created: 1 }
+    const ok: Dialog = { id: 'a2', method: 'confirm', title: 'Allow?', trustDirectory: '/work/test\\mogu', bindingEpoch: 4, created: 2 }
+    const plain: Dialog = { id: 'a3', method: 'input', title: 'Name?', trustDirectory: '/work/mogu', created: 3 }
     await open('h1', [approve, ok, plain, sure])
     const all = host.findAll('[data-testid="extension-dialog"]')
     expect(all.map((c) => c.find('[data-testid="dialog-trust"]').exists())).toEqual([true, true, false, false])
-    expect(all[0].find('[data-testid="dialog-trust"]').text()).toMatch(/Trust this session|信任\(本会话\)/)
-    expect(all[0].find('[data-testid="dialog-trust-note"]').exists()).toBe(true)
+    expect(all[0].find('[data-testid="dialog-trust"]').text()).toMatch(/Trust \(mogu\)|信任\(mogu\)/)
+    expect(all[0].find('[data-testid="dialog-trust-note"]').text()).toContain('/work/mogu')
+    expect(all[1].find('[data-testid="dialog-trust"]').text()).toContain('(test\\mogu)')
     // The default choice is still the first (refusal) option; keys never trust.
     expect(all[0].find('[aria-selected="true"]').text()).toContain('Decline')
     await all[1].trigger('keydown', { key: 't' })
     await all[1].trigger('keydown', { key: 'Enter' })
     expect(sock().sent.filter((f) => f.method === 'session.dialog')).toEqual([])
     await all[0].find('[data-testid="dialog-trust"]').trigger('click')
-    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'a1', trustSession: true, bindingEpoch: 4 })
+    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'a1', trustDirectory: true, bindingEpoch: 4 })
   })
 })

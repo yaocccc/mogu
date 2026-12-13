@@ -66,7 +66,7 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 				default:
 				}
 				a := keyFor(ev)
-				require.That(t, ev.Dialog.CanTrustSession == (nativeKind != "input"), ev.Dialog)
+				require.That(t, ev.Dialog.CanApproveOnce == (nativeKind != "input"), ev.Dialog)
 				if nativeKind == "input" {
 					forged := a
 					forged.ApproveOnce = true
@@ -176,7 +176,7 @@ func TestSessionApprovalWire(t *testing.T) {
 				b := r.open(t, nil)
 				ev, ack := pending(t, b)
 				d := ev.Dialog
-				require.That(t, d.Method == "select" && d.CanTrustSession && d.ApprovalType == "commandExecution" && len(d.Options) == 3, d)
+				require.That(t, d.Method == "select" && d.CanApproveOnce && d.ApprovalType == "commandExecution" && len(d.Options) == 3, d)
 				deny, detail := "Decline", r.cwd+"\nfixture action"
 				if scope == "host" {
 					deny, detail = "Cancel turn", "Host: packages.example.org\nProtocol: https"

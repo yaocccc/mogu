@@ -16,7 +16,7 @@ after(async () => {
   await server?.close()
 })
 
-test('connect, send, abort, and a reload starts on the New session', async () => {
+test('connect, send, abort, and restore the viewed session on reload', async () => {
   const { context, page, errors } = await open(browser, server.base)
   // The token fragment is removed at once and only kept for this browser tab.
   assert.ok(!page.url().includes('token'), 'token left in the address: ' + page.url())
@@ -43,12 +43,9 @@ test('connect, send, abort, and a reload starts on the New session', async () =>
   assert.equal(await page.getByText('SLOW_DONE').count(), 0, 'the run was not aborted')
   const desktop = await shot(page, 'smoke-desktop')
 
-  // A reload starts on the New session (the Active list is memory only); the
-  // session is one click away in RECENTS.
+  // The selected Pi session reopens without a click in RECENTS.
   await page.reload()
-  await page.getByTestId('home').waitFor({ timeout: 15000 })
-  assert.equal(await page.locator('[data-testid="active-entry"][data-active="true"]').count(), 0, 'background sessions do not take focus')
-  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
+  await page.locator('[data-testid="active-entry"][data-active="true"]').waitFor({ timeout: 15000 })
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   assert.ok(await page.getByText('/mogu-slow').first().isVisible(), 'the session did not load')
   assert.ok(!page.url().includes('token'))

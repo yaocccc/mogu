@@ -115,7 +115,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
 		return errors.New("state directory must be private (0700), not a symlink")
 	}
-	conf, err := loadConfig(dir)
+	conf, err := daemon.LoadConfig(dir)
 	if err != nil {
 		return err
 	}

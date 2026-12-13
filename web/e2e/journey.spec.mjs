@@ -213,10 +213,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await input(page).waitFor({ timeout: 15000 })
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await page.getByTestId('new-session').getByText('新会话').waitFor()
-  // A reload starts on the New session; live sessions join Active in the background.
-  await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
-  assert.equal(await page.locator('[data-testid="active-entry"][data-active="true"]').count(), 0, 'background sessions do not take focus')
-  await entries.filter({ hasText: 'Journey source' }).filter({ hasNotText: '[1]' }).first().click()
+  // The selected source reopens, not its idle fork.
   await userMessage(page, '/mogu-big').waitFor({ timeout: 15000 })
   await until(async () => (await viewedTitle()).includes('Journey source') && !(await viewedTitle()).includes('[1]'), 10000, 'the source is viewed')
   // No tabs: nothing to open or close, on the page or in the help.

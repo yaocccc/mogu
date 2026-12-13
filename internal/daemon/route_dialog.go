@@ -24,15 +24,8 @@ type routeDialog struct {
 	view             proto.Dialog
 	approval, reason string
 	claimed, waiting bool
+	manualOnly       bool // definitely unwritten: a human must explicitly retry
 	notified         bool // approval webhook already sent for this occurrence
-}
-
-// A native resolution may precede the responder callback. Track explicit
-// trust attempts independently of the lifetime of the initiating dialogs.
-type routeTrust struct {
-	writer  *execution.Session
-	pending int
-	granted bool
 }
 
 func dialogText(s string) bool {
@@ -88,60 +81,94 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 	}
 	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, view: proto.Dialog{
 		ID: rand.Text(), BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message,
-		CanTrustSession: d.CanTrustSession && (d.Method == "confirm" || d.Method == "select"),
-		Options:         slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill,
+		Options: slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill,
 		TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli(),
 	}}
 	maputil.Put(&h.routes.dialogs, r.view.ID, r)
-	h.dispatchRouteDialog(r)
-}
-
-func (h *handle) dispatchRouteDialog(r *routeDialog) {
-	if t := h.routes.trust; r.view.CanTrustSession && t != nil && t.writer == r.writer {
-		if !t.granted {
-			// This request raced the reply. Keep it subject to withdrawal
-			// and expiry, but neither grant nor notify before the outcome.
-			r.waiting = true
+	if ev.Kind == driver.ApprovalRequested && ev.Source.Key.Kind == "codex" && d.CanApproveOnce && (d.Method == "confirm" || d.Method == "select") {
+		dir := h.routes.trustDir
+		if dir.current() {
+			r.view.TrustDirectory = dir.path
+		}
+		if dir.trusted(h.s.cfg.StateDir) {
+			h.approveRouteDialog(r)
 			return
 		}
-		a := r.key
-		a.ApproveOnce = true
-		h.submitRouteAnswer(r, a, nil)
-		return
+		if h.routes.trustPending > 0 && r.view.TrustDirectory != "" {
+			r.waiting = true // withdrawn/expired requests remain cancellable
+			return
+		}
 	}
+	h.promptRouteDialog(r)
+}
+
+func (h *handle) approveRouteDialog(r *routeDialog) {
+	a := r.key
+	a.ApproveOnce = true
+	h.submitRouteAnswer(r, a, nil)
+}
+
+func (h *handle) promptRouteDialog(r *routeDialog) {
 	h.showRouteDialog(r)
 	r.notified = true
 	h.notifyDialog(&r.view, r.approval, r.reason)
 }
 
-func (h *handle) finishRouteTrust(t *routeTrust, success bool) {
-	if h.routes.trust != t || h.routes.writer != t.writer {
-		return // dropped or replaced while the answer was in flight
-	}
-	t.pending--
-	if t.granted || !success && t.pending > 0 {
+// A native resolution may precede the responder callback. Only a successful
+// answer on the original writer authorizes the separate, durable change.
+func (h *handle) saveRouteTrust(r *routeDialog, reply func(error)) {
+	dir := h.routes.trustDir
+	h.ops.Go(func() {
+		err := dir.save(h.s.cfg.StateDir)
+		if !h.post(func() {
+			if h.routes.writer == r.writer && h.routes.trustDir.path == dir.path {
+				h.routes.trustPending--
+				h.recheckTrust(dir.path)
+			}
+			if err != nil {
+				reply(problem(proto.CodeUnknown, "approved once; directory trust not saved"))
+			} else {
+				reply(nil)
+			}
+		}) {
+			reply(problem(proto.CodeUnknown, "writer closed; check mogud.json before retrying"))
+		}
+		if err == nil {
+			// Already displayed approvals on other sessions sharing this cwd
+			// are eligible too. Never wait for another actor from an actor.
+			h.s.mu.Lock()
+			handles := h.s.handlesLocked()
+			h.s.mu.Unlock()
+			for _, other := range handles {
+				if other != h {
+					other.post(func() { other.recheckTrust(dir.path) })
+				}
+			}
+		}
+	})
+}
+
+func (h *handle) recheckTrust(path string) {
+	if path == "" || h.routes.trustDir.path != path || h.routes.writer == nil || h.routes.releasing == h.routes.writer || len(h.routes.dialogs) == 0 {
 		return
 	}
-	t.granted = success
-	if !success {
-		h.routes.trust = nil
-	}
 	h.expireRouteDialogs(time.Now())
+	trusted := h.routes.trustDir.trusted(h.s.cfg.StateDir)
 	hidden := false
 	for _, r := range h.routes.dialogs {
-		if r.writer != t.writer {
+		if r.view.TrustDirectory != path || r.manualOnly || r.claimed || r.writer != h.routes.writer {
 			continue
 		}
-		switch {
-		case r.waiting:
+		if trusted {
+			if !r.waiting {
+				h.hideRouteDialog(r.view.ID)
+				hidden = true
+			}
 			r.waiting = false
-			h.dispatchRouteDialog(r)
-		case success && r.view.CanTrustSession && !r.claimed:
-			// Trust covers approvals already on screen, whatever their
-			// type. Claimed ones (including refusals) keep their answer.
-			h.hideRouteDialog(r.view.ID)
-			hidden = true
-			h.dispatchRouteDialog(r)
+			h.approveRouteDialog(r)
+		} else if r.waiting && h.routes.trustPending == 0 {
+			r.waiting = false
+			h.promptRouteDialog(r)
 		}
 	}
 	if hidden {
@@ -171,8 +198,9 @@ func (h *handle) removeRouteDialog(id string) {
 	h.hideRouteDialog(id)
 }
 func (h *handle) dropRouteDialogs(w *execution.Session) {
-	if t := h.routes.trust; t != nil && t.writer == w {
-		h.routes.trust = nil
+	if h.routes.writer == w {
+		h.routes.trustPending = 0
+		h.routes.trustDir = trustDirectory{}
 	}
 	changed := false
 	if w != nil && len(h.routes.questions) > 0 && h.routes.questions[0].source == w.Source() {
@@ -238,7 +266,10 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 	a := r.key
 	switch {
 	case v.TrustSession:
-		if !r.view.CanTrustSession || v.Cancelled || v.Confirmed != nil || v.Value != nil {
+		reply(problem(proto.CodeBadRequest, "session trust no longer supported"))
+		return
+	case v.TrustDirectory:
+		if r.view.TrustDirectory == "" || r.view.TrustDirectory != h.routes.trustDir.path || !h.routes.trustDir.current() || v.Cancelled || v.Confirmed != nil || v.Value != nil {
 			reply(problem(proto.CodeBadRequest, "invalid trust response"))
 			return
 		}
@@ -264,19 +295,24 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 	r.claimed = true
 	id := r.view.ID
 	automatic := reply == nil
-	var attempt *routeTrust
+	grant := !automatic && a.ApproveOnce
 	if automatic {
 		reply = func(error) {}
-	} else if a.ApproveOnce {
-		if h.routes.trust == nil || h.routes.trust.writer != r.writer {
-			h.routes.trust = &routeTrust{writer: r.writer}
-		}
-		attempt = h.routes.trust
-		attempt.pending++
+	} else if grant {
+		h.routes.trustPending++
 	}
 	h.invokeRouteAnswer(r.writer, a, func(err error) {
-		if attempt != nil {
-			h.finishRouteTrust(attempt, err == nil)
+		if grant {
+			if h.routes.writer != r.writer || h.routes.releasing == r.writer || h.routes.trustDir.path != r.view.TrustDirectory {
+				reply(logicalUnavailable("stale_binding"))
+				return
+			}
+			if err == nil {
+				h.saveRouteTrust(r, reply)
+			} else {
+				h.routes.trustPending--
+				h.recheckTrust(r.view.TrustDirectory)
+			}
 		}
 		pending := h.routes.dialogs[id] == r && h.routes.writer == r.writer
 		unknown := errors.Is(err, driver.ErrDeliveryUnknown)
@@ -295,6 +331,7 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 		switch {
 		case pending && notWritten && !expired:
 			r.claimed = false
+			r.manualOnly = true
 			r.view.ID = rand.Text()
 			h.routes.dialogs[r.view.ID] = r
 			h.showRouteDialog(r)
@@ -304,7 +341,9 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 			}
 			reply(logicalUnavailable("answer_not_written"))
 		case err == nil:
-			reply(nil)
+			if !grant {
+				reply(nil)
+			}
 			if pending {
 				h.pumpRoute()
 			}

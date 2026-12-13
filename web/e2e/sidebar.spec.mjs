@@ -311,7 +311,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
 
   // Switching projects moves RECENTS: alpha has no sessions yet.
   await chooseProject(page, 'alpha')
-  await page.getByText(/No sessions in this project yet|此项目还没有会话/).waitFor({ timeout: 10000 })
+  await page.getByText(/No sessions found|暂未找到会话/).waitFor({ timeout: 10000 })
   await chooseProject(page, 'proj')
   await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
 
@@ -394,16 +394,16 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await leftActive.waitFor({ state: 'detached', timeout: 5000 })
   assert.equal(await page.getByRole('dialog').count(), 0, 'no confirmation')
   await leftRow.waitFor() // still in RECENTS: nothing was deleted
-  // A reload seeds ACTIVE in the background and keeps the draft in view.
+  // Reloading from New session keeps its draft without restoring idle rows.
   await leftRow.getByTestId('session-entry').click()
   await leftActive.waitFor({ timeout: 5000 })
+  await page.getByTestId('new-session').click()
   await page.reload()
   await page.getByTestId('new-session').waitFor({ timeout: 15000 })
   await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session after a reload')
   assert.equal(await page.locator(viewed).count(), 0, 'no background session takes focus')
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT', 'the New session text is kept')
-  // (Closing it unsubscribed the last client, so the daemon stopped its idle Pi:
-  // viewed again it loads from its file, without a dot.)
+  assert.equal(await leftActive.count(), 0, 'the idle session stays out of ACTIVE')
   await leftRow.getByTestId('session-entry').click()
   await leftActive.waitFor({ timeout: 5000 })
   await page.getByTestId('new-session').click()
@@ -437,6 +437,17 @@ test('two pages choose projects independently', async () => {
   assert.equal((await label(b).innerText()).trim(), 'proj')
   const shotA = await shot(a, 'sidebar-two-pages-a')
   const shotB = await shot(b, 'sidebar-two-pages-b')
+
+  // Work started later on B joins A across projects. The completion dot
+  // requires subscription updates, not just a row from sessions.live.
+  await a.getByTestId('new-session').click()
+  await b.getByTestId('new-session').click()
+  await send(b, '/mogu-slow')
+  const remote = activeRowOf(a, await activeFileOf(b))
+  await remote.getByTestId('active-spinner').waitFor({ timeout: 10000 })
+  await remote.locator('[data-dot="done"]').waitFor({ timeout: 15000 })
+  assert.equal(await a.getByTestId('new-session').getAttribute('data-active'), 'true')
+  assert.equal((await label(a).innerText()).trim(), 'alpha')
   assert.deepEqual(errors, [])
   console.log('screenshots', shotA, shotB)
   await context.close()
@@ -738,7 +749,7 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   await context.close()
 })
 
-test('RECENTS shows ten until "Show more"; ACTIVE shows every state without taking focus after a reload', async () => {
+test('RECENTS shows ten until "Show more"; ACTIVE restores the selection and tracks work', async () => {
   const { context, page, errors } = await open(browser, server.base)
   await ensureProjects(page)
   await chooseProject(page, 'proj')
@@ -772,11 +783,11 @@ test('RECENTS shows ten until "Show more"; ACTIVE shows every state without taki
   await page.setViewportSize({ width: 1440, height: 900 })
   await until(async () => (await recentCount()) === tall, 5000, 'the taller viewport restores its limit')
 
-  // A reload starts on the New session, even with background views.
+  // Of these idle sessions, only the current one reopens.
   await page.reload()
-  await page.getByTestId('new-session').waitFor({ timeout: 15000 })
-  await until(async () => (await page.getByTestId('new-session').getAttribute('data-active')) === 'true', 10000, 'the New session')
-  assert.equal(await page.locator(viewed).count(), 0)
+  assert.equal(await activeFileOf(page), files.at(-1))
+  const restored = await page.getByTestId('active-entry').evaluateAll(rows => rows.map(row => row.title))
+  assert.deepEqual(restored.filter(file => files.includes(file)), [files.at(-1)])
   const view = async (file) => {
     if (!(await recentRowOf(page, file).count())) await page.getByTestId('recent-more').click()
     await recentRowOf(page, file).getByTestId('session-entry').click()
