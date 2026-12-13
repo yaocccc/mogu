@@ -155,7 +155,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
         <h3 class="text-caption font-semibold uppercase tracking-wider text-dim">{{ t('Daemons', 'Daemon') }}</h3>
         <span class="text-caption tabular-nums text-dim" data-testid="daemon-count">{{ list.length }}</span>
       </div>
-      <ul class="max-h-[min(60vh,26rem)] space-y-0.5 overflow-y-auto px-1.5 pb-1.5" role="listbox" :aria-label="t('Saved daemons', '已保存的 daemon')" data-testid="daemon-list">
+      <ul class="max-h-[min(60vh,26rem)] overscroll-contain space-y-0.5 overflow-y-auto px-1.5 pb-1.5" role="listbox" :aria-label="t('Saved daemons', '已保存的 daemon')" data-testid="daemon-list">
         <li
           v-for="{ p, row } in list.map(p => ({ p, row: rowOf(p) }))"
           :key="p.id"
@@ -169,7 +169,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
           :data-status="row.status"
         >
           <button
-            class="flex w-full min-w-0 items-start gap-2.5 rounded-control py-2 pl-2.5 pr-16 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:py-2.5"
+            class="flex w-full min-w-0 items-start gap-2.5 rounded-control py-2 pl-2.5 pr-16 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:py-2.5 max-md:pr-[5.5rem]"
             :data-daemon-row="p.id"
             :disabled="daemons.switching === p.id"
             @click="choose(p)"
@@ -186,7 +186,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
               <span class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption tabular-nums text-dim">
                 <span class="max-w-full shrink-0 truncate font-mono" data-testid="daemon-row-address">{{ hostPort(p.url) }}</span>
                 <span
-                  class="shrink-0"
+                  class="min-w-0 [overflow-wrap:anywhere]"
                   :class="row.status === 'online' ? 'text-muted' : row.status === 'needs-pairing' || row.status === 'checking' ? 'text-dim' : 'text-warning'"
                   data-testid="daemon-row-status"
                   >{{ row.text }}</span
@@ -200,6 +200,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
                   >? {{ row.waiting }}</span
                 >
               </span>
+              <span v-if="p.followAtStartup" class="block text-caption text-accent" data-testid="daemon-follow-label">{{ t('Follow on startup', '启动时关注') }}</span>
               <dl v-if="p.id === daemons.current && details.length" class="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-caption" data-testid="daemon-detail">
                 <template v-for="r in details" :key="r.k">
                   <dt class="text-dim">{{ r.k }}</dt>
@@ -208,11 +209,11 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
               </dl>
             </span>
           </button>
-          <span class="absolute right-1.5 top-1.5 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100">
+          <span class="absolute right-1.5 top-1.5 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 max-md:right-1 max-md:top-1 max-md:opacity-100">
             <IconButton
               v-for="action in actions" :key="action.kind"
               :icon="action.icon" :size="13"
-              class="flex h-7 w-7 items-center justify-center rounded-control text-dim hover:bg-hover hover:text-fg"
+              class="flex h-7 w-7 items-center justify-center rounded-control text-dim hover:bg-hover hover:text-fg max-md:size-10"
               :title="action.label" :aria-label="action.label + ' ' + profileLabel(p)"
               :data-testid="'daemon-' + action.kind"
               @click.stop="view = { kind: action.kind, id: p.id }"
@@ -222,7 +223,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
       </ul>
       <div class="border-t border-line p-1.5">
         <button
-          class="flex h-9 w-full items-center gap-2 rounded-control px-2.5 text-ui text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-focus"
+          class="flex h-9 w-full items-center gap-2 max-md:h-11 rounded-control px-2.5 text-ui text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-focus"
           data-testid="daemon-add"
           @click="view = { kind: 'pair' }"
         >
@@ -234,7 +235,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
 
     <!-- add or pair again -->
     <div v-else-if="view.kind === 'pair'" class="p-3">
-      <DaemonPair :key="'pair' + (view.id ?? '') + daemons.pairRequest.n" :id="view.id" :inline="inline" @cancel="back(view.id)" @done="(id) => back(id)" />
+      <DaemonPair :key="'pair' + (view.id ?? '') + daemons.pairRequest.n" :id="view.id" :inline="inline" @cancel="back(view.id)" />
     </div>
 
     <!-- rename or move -->
@@ -244,7 +245,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
 
     <!-- remove -->
     <div v-else-if="view.kind === 'remove' && removing" class="space-y-3 p-3" data-testid="daemon-remove-confirm">
-      <h3 class="text-sm font-semibold">{{ t('Remove ', '移除 ') + profileLabel(removing) + t('?', '？') }}</h3>
+      <h3 class="text-sm font-semibold [overflow-wrap:anywhere]">{{ t('Remove ', '移除 ') + profileLabel(removing) + t('?', '？') }}</h3>
       <p class="text-ui text-muted">
         {{
           t(

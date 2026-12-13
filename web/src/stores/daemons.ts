@@ -12,7 +12,7 @@ import { attachClient, connect, connection, disconnect, newClient, normalizeURL,
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
 import { activeTab, newDraft, parkActive } from './sessions'
-import { activeHosts, checkInstance, updateParked, workKey, type ParkedRow } from './active'
+import { activeHosts, checkInstance, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
 
 /**
@@ -27,8 +27,8 @@ import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
  *
  * Storage (localStorage unless noted):
  *   mogu.web.v1:daemons                 { v: 1, current, profiles: DaemonProfile[] } — never a secret
- *   mogu.web.v1:daemon-credential:<id>  { url, credential }, only when the profile says "remember"
- *   sessionStorage, same key             { url, credential } for this browser tab (always)
+ *   mogu.web.v1:daemon-credential:<id>  { url, credential }, saved on pairing
+ *   sessionStorage, same key             { url, credential } for legacy pairings or storage fallback
  *   mogu.web.v1:daemon:<url>:…          per-daemon preferences (views and drafts, project)
  * Tokens kept by earlier versions (daemon-token:<id>) are deleted unread;
  * their profiles are marked `legacy` until paired again.
@@ -40,8 +40,10 @@ export interface DaemonProfile {
   url: string
   /** The user's name for it; '' = automatic (autoName). */
   name: string
-  /** Keep the device credential in localStorage (else this browser tab only). */
+  /** Whether this profile has a persistent pairing rather than a legacy or fallback tab pairing. */
   remember: boolean
+  /** Opt in to observing this pairing on the next page load. */
+  followAtStartup?: boolean
   /** Last known daemon.info host name and version. */
   hostname: string
   version: string
@@ -124,6 +126,7 @@ function clean(v: unknown): DaemonProfile | null {
     url,
     name: str(o.name).trim(),
     remember: o.remember === true,
+    followAtStartup: o.followAtStartup === true,
     hostname: str(o.hostname),
     version: str(o.version),
     lastUsed: finite(o.lastUsed) ?? 0,
@@ -153,6 +156,14 @@ export function credentialOf(id: string): string {
   return ''
 }
 
+// A session-only credential (including one left in this tab after a
+// different tab changed the pairing) must not enable background startup.
+export function canFollowAtStartup(p: DaemonProfile): boolean {
+  if (!p.remember || p.legacy || !isAllowedDaemonURL(p.url)) return false
+  const saved = obj(readJSON<unknown>(credentialKey(p.id), null))
+  return saved?.url === p.url && isDeviceCredential(saved.credential) && saved.credential === credentialOf(p.id)
+}
+
 // Older remembered credentials and profiles shared localStorage. Bind them
 // once at load, only while the saved pairing still matches. An old tab-only
 // string has no reliable address after edits by another tab; pair again.
@@ -175,13 +186,6 @@ export function isPaired(id: string): boolean {
   return !!credentialOf(id)
 }
 
-function storeCredential(p: DaemonProfile, credential: string): void {
-  const saved = { url: p.url, credential }
-  writeJSON(credentialKey(p.id), saved, 'session')
-  if (p.remember) writeJSON(credentialKey(p.id), saved)
-  else removeKey(credentialKey(p.id))
-}
-
 /** forgetCredential drops the profile's device credential from both storages. */
 export function forgetCredential(id: string): void {
   forgetHost(id)
@@ -190,6 +194,7 @@ export function forgetCredential(id: string): void {
   const p = profileById(id)
   if (p && (p.remember || p.deviceId)) {
     p.remember = false
+    p.followAtStartup = false
     p.deviceId = ''
     save()
   }
@@ -239,6 +244,7 @@ export function profileLabel(p: DaemonProfile, all: readonly DaemonProfile[] = d
  */
 export function loadDaemons(): void {
   clearHosts()
+  restoreOnReady = true
   installReadyHook()
   const raw = obj(readJSON<unknown>(LIST_KEY, null))
   const list = Array.isArray(raw?.profiles) ? raw.profiles.map(clean) : null
@@ -263,6 +269,10 @@ export function loadDaemons(): void {
   }
   for (const p of daemons.profiles) {
     migrateCredential(p)
+    if (p.followAtStartup && !canFollowAtStartup(p)) {
+      p.followAtStartup = false
+      changed = true
+    }
     const had = readJSON<unknown>(OLD_PROFILE_TOKEN(p.id), '') || readJSON<unknown>(OLD_PROFILE_TOKEN(p.id), '', 'session')
     if (had) {
       removeKey(OLD_PROFILE_TOKEN(p.id))
@@ -300,7 +310,7 @@ export function addProfile(input: ProfileInput): DaemonProfile {
  * address moves its saved drafts and project with it, and drops the device
  * credential: it belongs to the daemon at the old address.
  */
-export function updateProfile(id: string, input: ProfileInput): DaemonProfile {
+export function updateProfile(id: string, input: ProfileInput & { followAtStartup?: boolean }): DaemonProfile {
   const p = profileById(id)
   if (!p) throw new Error('unknown daemon')
   const url = normalizeURL(input.url)
@@ -316,6 +326,7 @@ export function updateProfile(id: string, input: ProfileInput): DaemonProfile {
     p.version = ''
   }
   if (input.name !== undefined) p.name = input.name.trim()
+  if (input.followAtStartup !== undefined) p.followAtStartup = input.followAtStartup && canFollowAtStartup(p)
   save(undefined, moved ? id : undefined)
   return p
 }
@@ -324,7 +335,6 @@ export interface PairedInput {
   url: string
   credential: string
   deviceId: string
-  remember: boolean
   /** Only for a new profile; an existing one keeps its name. */
   name?: string
 }
@@ -339,13 +349,31 @@ export function addPairedDaemon(input: PairedInput): DaemonProfile {
   const url = normalizeURL(input.url)
   if (!isAllowedDaemonURL(url)) throw new Error('insecure address')
   const p = profileByURL(url) ?? addProfile({ url, name: input.name })
+  const key = credentialKey(p.id)
+  const saved = { url, credential: input.credential }
+  // Web Storage writes are best effort. Never switch with an old credential
+  // if the browser rejects the new one. Keep tab-only fallback explicit.
+  writeJSON(key, saved)
+  const stored = obj(readJSON<unknown>(key, null))
+  const persisted = stored?.url === url && stored.credential === input.credential
+  if (persisted) removeKey(key, 'session')
+  else writeJSON(key, saved, 'session')
+  if (credentialOf(p.id) !== input.credential) return p
+
   forgetHost(p.id)
-  p.remember = input.remember
+  p.remember = persisted
+  if (!persisted) p.followAtStartup = false
   p.deviceId = input.deviceId
   p.legacy = false
-  storeCredential(p, input.credential)
   if (daemons.failure?.id === p.id) daemons.failure = null
   save()
+  const profiles = obj(readJSON<unknown>(LIST_KEY, null))?.profiles
+  if (!Array.isArray(profiles) || !profiles.some(q => q?.id === p.id && q.url === url && q.deviceId === p.deviceId)) {
+    p.remember = false
+    p.followAtStartup = false
+    writeJSON(key, saved, 'session')
+  }
+  if (!p.remember) removeKey(key)
   return p
 }
 
@@ -373,7 +401,9 @@ function leaveProfile(id: string) {
   void switchFromUI(daemons.current)
 }
 
-// ---- light live feeds for other daemons visited on this page ----
+// ---- light live feeds for visited or explicitly followed daemons ----
+
+let restoreOnReady = false
 
 function forgetHost(id: string) {
   activeHosts.get(id)?.stop?.()
@@ -381,15 +411,15 @@ function forgetHost(id: string) {
 }
 
 function clearHosts() {
+  restoreOnReady = false
   cancelChatSwitch()
   pinned.value = null
   for (const id of activeHosts.keys()) forgetHost(id)
 }
 
-function observe(id: string) {
+function observe(id: string, startup = false) {
   const feed = activeHosts.get(id)
-  const list = feed?.list
-  if (!feed || !list || feed.stop) return
+  if (!feed || (!startup && !feed.list) || feed.stop) return
   const url = feed.url
   const credential = credentialOf(id)
   let timer: ReturnType<typeof setTimeout>
@@ -405,8 +435,9 @@ function observe(id: string) {
   feed.stop = stop
 
   const dial = async () => {
-    if (feed.stop !== stop || profileById(id)?.url !== url) return
-    if (!credential || credentialOf(id) !== credential) return forgetHost(id)
+    const profile = profileById(id)
+    if (feed.stop !== stop || profile?.url !== url) return
+    if (!credential || credentialOf(id) !== credential || (startup && !canFollowAtStartup(profile))) return forgetHost(id)
     const c = newClient(url, credential, { callTimeout: 8000 })
     client = c
     const current = () => feed.stop === stop && client === c
@@ -419,7 +450,7 @@ function observe(id: string) {
         sidebar.live = sessions
         sidebar.loaded = true
       }
-      updateParked(list, sessions)
+      if (feed.list) updateParked(feed.list, sessions)
       Object.assign(feed, liveCounts(sessions.filter(s => !s.hidden)))
     }
     c.on(Events.SessionsLive, data => {
@@ -453,7 +484,8 @@ function observe(id: string) {
       const info = await c.connect()
       if (!current() || c.state !== 'open') return
       clearTimeout(timer)
-      checkInstance(list, info)
+      if (feed.list) checkInstance(feed.list, info)
+      else feed.list = shallowReactive<ParkedList>({ info, projects: [], rows: [], viewed: '', dismissed: new Set() })
       authenticated = true
       const snapshot = await c.call(Methods.SessionsLive)
       if (!current() || c.state !== 'open') return
@@ -741,7 +773,7 @@ export function inWorkspace(action: () => void) {
  * daemon cannot be reached (daemons.failure says why). A profile this
  * browser is not paired with is not connected: the pairing form is requested.
  */
-export async function switchTo(id: string, target?: ParkedRow): Promise<void> {
+export async function switchTo(id: string, target?: ParkedRow, freshPairing = false): Promise<void> {
   const p = profileById(id)
   if (!p) return
   const feed = activeHosts.get(id)
@@ -765,11 +797,14 @@ export async function switchTo(id: string, target?: ParkedRow): Promise<void> {
     if (daemon.projectsLoaded) reconcileWorkspace()
     if (!activeTab.value) newDraft()
     p.lastUsed = Date.now()
-    save(id)
-    return
+    if (!freshPairing) {
+      save(id)
+      return
+    }
   }
   const live = connection.state === 'open' || connection.state === 'reconnecting' || connection.state === 'connecting'
-  if (daemons.current === id && live && connection.url === p.url) {
+  // Pairing again must authenticate with the newly issued credential.
+  if (!freshPairing && daemons.current === id && live && connection.url === p.url) {
     daemons.panel = false
     return
   }
@@ -814,7 +849,7 @@ export async function switchTo(id: string, target?: ParkedRow): Promise<void> {
 }
 
 // The connect screen explains daemons.failure after a user-initiated switch.
-export const switchFromUI = (id: string) => switchTo(id).catch(() => {})
+export const switchFromUI = (id: string, freshPairing = false) => switchTo(id, undefined, freshPairing).catch(() => {})
 
 /** Disconnect the workspace and all observers; the profile stays current. */
 export function disconnectDaemon(forget = false): void {
@@ -848,8 +883,17 @@ export const installDaemonsStore = once(() => {
   if (typeof document === 'undefined') return
   onReady(() => {
     const p = profileByURL(connection.url)
-    if (p && !activeHosts.has(p.id)) {
+    if (!p) return
+    if (!activeHosts.has(p.id)) {
       activeHosts.set(p.id, shallowReactive({ url: p.url, status: 'online', working: 0, waiting: 0 }))
+    }
+    // Once per page, never on foreground reconnects or guest chat switches.
+    if (!restoreOnReady || pinned.value) return
+    restoreOnReady = false
+    for (const other of daemons.profiles) {
+      if (!other.followAtStartup || activeHosts.has(other.id) || !canFollowAtStartup(other)) continue
+      activeHosts.set(other.id, shallowReactive({ url: other.url, status: 'checking', working: 0, waiting: 0 }))
+      observe(other.id, true)
     }
   })
   // Header, sidebar, delete and lost-session events all leave the same

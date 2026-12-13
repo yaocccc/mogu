@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useClock } from '@/ui/timing'
-import { DEFAULT_URL, connection, tryNormalizeURL } from '@/stores/connection'
-import { addPairedDaemon, daemons, insecureHelp, profileById, profileByURL, profileLabel, switchFromUI } from '@/stores/daemons'
+import { DEFAULT_URL, tryNormalizeURL } from '@/stores/connection'
+import { addPairedDaemon, credentialOf, daemons, insecureHelp, profileById, profileByURL, profileLabel, switchFromUI } from '@/stores/daemons'
+import { toast } from '@/stores/ui'
 import { PIN_RE, isPlainRemoteURL } from '@/protocol/auth'
 import { PairError, defaultLabel, isPairable, pairDaemon, parsePairLink, type PairFailure, type PairTarget } from '@/lib/pairing'
 import { hostPort } from '@/lib/daemonurl'
@@ -15,29 +16,27 @@ import FormHeading from './FormHeading.vue'
 /**
  * Pair this browser with a daemon (protocol/auth.ts). The daemon host runs
  * `mogud --pair`, which shows a seven-digit PIN, a link and a QR code. Here:
- * the address (or the link, which also fills in the PIN), the PIN, a name for
- * this device shown to the host, and whether to remember the credential.
+ * the address (or the link, which also fills in the PIN), the PIN and a name for
+ * this device shown to the host.
  * Pairing opens its own short socket; both sides then show the same check
  * code, and only after the host approves it does this browser get its
- * device credential. The daemon is then saved; nothing switches by itself.
+ * device credential. Save the pairing and open that workspace immediately.
  * A link (opened page, paste or scan) only fills in the form: the user
  * confirms the target by pressing "Pair".
  */
 const props = defineProps<{ id?: string; inline?: boolean }>()
-const emit = defineEmits<{ cancel: []; done: [id: string] }>()
+const emit = defineEmits<{ cancel: [] }>()
 
 const profile = computed(() => (props.id ? profileById(props.id) : undefined))
 const address = ref(profile.value?.url ?? (daemons.profiles.length ? '' : DEFAULT_URL))
 const pin = ref('')
 const label = ref(defaultLabel())
-const remember = ref(false)
 const fromLink = ref(false)
-const stage = ref<'form' | 'scan' | 'waiting' | 'done'>('form')
+const stage = ref<'form' | 'scan' | 'waiting'>('form')
 const check = ref('')
 const expiresAt = ref(0)
 const now = useClock(1000, Date.now, () => stage.value === 'waiting')
 const error = ref('')
-const pairedId = ref('')
 const first = ref<InstanceType<typeof DaemonField>>()
 const pinField = ref<InstanceType<typeof DaemonField>>()
 let attempt = 0
@@ -85,7 +84,6 @@ const title = computed(() => {
   return daemons.profiles.length ? t('Add a daemon', '添加 daemon') : t('Pair with a daemon', '配对 daemon')
 })
 const canCancel = computed(() => !props.inline || daemons.profiles.length > 0)
-const connected = computed(() => connection.state === 'open' || connection.state === 'reconnecting')
 
 const pairMessage = messages({
   input: ['Enter the seven-digit PIN shown by mogud --pair.', '请输入 mogud --pair 显示的 7 位 PIN。'],
@@ -140,9 +138,16 @@ async function submit() {
       },
     })
     if (mine !== attempt) return
-    const p = addPairedDaemon({ url, ...res, remember: remember.value })
-    pairedId.value = p.id
-    stage.value = 'done'
+    const p = addPairedDaemon({ url, ...res })
+    if (credentialOf(p.id) !== res.credential) {
+      error.value = t('Cannot save this pairing. Allow browser storage and pair again.', '无法保存配对。请允许浏览器存储后重新配对。')
+      stage.value = 'form'
+      return
+    }
+    await switchFromUI(p.id, true)
+    if (!p.remember && daemons.current === p.id) {
+      toast('warning', t('Browser storage unavailable. This pairing works only in this tab.', '浏览器无法持久保存配对，仅当前标签页可用。'))
+    }
   } catch (e) {
     if (mine !== attempt) return
     const r = e instanceof PairError ? e.reason : 'unreachable'
@@ -176,7 +181,6 @@ function onEsc(e: KeyboardEvent) {
   e.preventDefault()
   if (stage.value === 'waiting') return stopWaiting()
   if (stage.value === 'scan') return (stage.value = 'form')
-  if (stage.value === 'done') return emit('done', pairedId.value)
   if (canCancel.value) cancel()
 }
 
@@ -187,18 +191,12 @@ function scanned(text: string) {
   else error.value = ''
 }
 
-async function connectNow() {
-  const id = pairedId.value
-  emit('done', id)
-  await switchFromUI(id)
-}
-
 const existing = computed(() => (target.value && !props.id ? profileByURL(target.value) : undefined))
 </script>
 
 <template>
   <form class="space-y-3" data-testid="daemon-pair" :data-stage="stage" @submit.prevent="submit" @keydown.esc="onEsc">
-    <FormHeading :title="title" :back="canCancel && stage !== 'done'" @cancel="cancel" />
+    <FormHeading :title="title" :back="canCancel" @cancel="cancel" />
 
     <!-- scanning -->
     <PairScanner v-if="stage === 'scan'" @result="scanned" @cancel="stage = 'form'" />
@@ -217,17 +215,6 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
       <p v-else class="flex items-center gap-2 text-[13px] text-muted"><Spinner /> {{ t('Sending the PIN…', '正在发送 PIN…') }}</p>
       <div class="flex justify-end">
         <Button size="sm" variant="ghost" data-testid="pair-cancel" @click="stopWaiting">{{ t('Cancel', '取消') }}</Button>
-      </div>
-    </div>
-
-    <!-- paired -->
-    <div v-else-if="stage === 'done'" class="space-y-3" data-testid="pair-done">
-      <p class="flex items-center gap-2 text-[13px] text-success"><Icon name="check" /> {{ t('Paired. The daemon is saved in the list.', '配对成功，daemon 已保存到列表。') }}</p>
-      <div class="flex justify-end gap-2">
-        <Button size="sm" variant="ghost" data-testid="pair-finish" @click="emit('done', pairedId)">{{ t('Done', '完成') }}</Button>
-        <Button size="sm" :variant="connected ? 'secondary' : 'primary'" data-testid="pair-connect" @click="connectNow">
-          {{ connected ? t('Switch to it', '切换到它') : t('Connect', '连接') }}
-        </Button>
       </div>
     </div>
 
@@ -251,10 +238,7 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
         :placeholder="t('7 digits from mogud --pair', 'mogud --pair 显示的 7 位数字')" />
       <DaemonField v-model="label" name="device-label" data-testid="pair-label" maxlength="64"
         :label="t('This device\'s name (optional)', '本设备名称（可选）')" />
-      <label class="flex items-center gap-2 text-[13px] text-muted">
-        <input v-model="remember" type="checkbox" data-testid="connect-remember" class="accent-[var(--mg-accent)]" />
-        {{ t('Remember the pairing on this browser', '在此浏览器中记住配对') }}
-      </label>
+      <p class="text-xs text-dim">{{ t('Pairing saves access in this browser and opens the workspace.', '配对后将在此浏览器保存凭据并进入工作区。') }}</p>
       <div v-if="error" class="flex gap-2 rounded-lg bg-danger-soft px-3 py-2 text-[13px] text-danger" role="alert" data-testid="connect-error">
         <Icon name="alert" class="mt-0.5 shrink-0" />
         <span class="min-w-0">{{ error }}</span>

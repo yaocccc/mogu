@@ -5,7 +5,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostname } from 'node:os'
-import { env, launch, open, pairForm, send, serve, shot, startDaemon } from './helpers.mjs'
+import { env, launch, open, pairForm, pairedInto, send, serve, shot, startDaemon } from './helpers.mjs'
 
 const browser = await launch()
 const server = await serve()
@@ -67,6 +67,43 @@ async function project(page, name) {
   await page.getByTestId('project-button').waitFor()
 }
 
+test('phone: pairing enters the machine; opt into following it after reload, without switching to it', async t => {
+  const { page, context, errors } = await open(browser, server.base, { width: 320, height: 680 }, { daemons: [b.url] })
+  t.after(() => context.close())
+  await page.getByTestId('show-sidebar').click()
+  await openSwitcher(page)
+  await page.getByTestId('daemon-add').click()
+  await page.getByTestId('connect-url').fill(b.url)
+  // Approved on B's host: the page enters B by itself, no list or extra tap.
+  await pairForm(page, b)
+  assert.equal(await page.getByTestId('daemon-panel').count(), 0, 'the switcher stayed open after pairing')
+  await page.getByTestId('show-sidebar').click()
+  await openSwitcher(page)
+  await row(page, 'localhost:' + new URL(b.url).port).getByTestId('daemon-edit').click()
+  const name = 'build-server-'.repeat(4)
+  await page.getByTestId('connect-name').fill(name)
+  await page.getByTestId('daemon-follow').check()
+  await page.getByTestId('connect-submit').click()
+  await row(page, name).getByTestId('daemon-follow-label').waitFor()
+  // Back to A as the workspace, then reload: B is followed, not entered.
+  await row(page, 'localhost').filter({ hasNotText: name }).locator('[data-daemon-row]').click()
+  await pairedInto(page, env.url)
+  const dials = []
+  page.on('websocket', socket => dials.push(socket.url()))
+  await page.reload()
+  await input(page).waitFor()
+  // Before opening the panel: this is a background feed, not a status probe.
+  await until(() => dials.includes(b.url), 5000, 'startup observation')
+  assert.deepEqual(dials, [env.url, b.url])
+  await page.getByTestId('show-sidebar').click()
+  await openSwitcher(page)
+  await row(page, name).getByTestId('daemon-follow-label').waitFor()
+  assert.equal(await row(page, 'localhost').getAttribute('data-current'), 'true')
+  assert.equal(await row(page, name).evaluate(el => el.scrollWidth === el.clientWidth), true)
+  assert.ok((await row(page, name).getByTestId('daemon-edit').boundingBox()).width >= 40)
+  assert.deepEqual(errors, [])
+})
+
 test('switch between two daemons, each with its own sessions and drafts', async () => {
   const activeFile = async (page) => {
     const entry = page.locator('[data-testid="active-entry"][data-active="true"]')
@@ -94,7 +131,6 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByTestId('daemon-add').click()
   await page.getByTestId('connect-url').fill(b.url)
   await pairForm(page, b)
-  await page.getByTestId('pair-connect').click()
   await connectedTo(page, 'localhost:' + new URL(b.url).port)
   // Two connections, but only A has a row. Don't label a single host.
   assert.equal(await page.getByTestId('row-daemon').count(), 0)
@@ -287,7 +323,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   const text = await page.evaluate(() => document.body.innerText + document.body.innerHTML)
   assert.ok(!text.includes(env.token) && !text.includes(b.token), 'a token is on the page')
   const local = await page.evaluate(() => JSON.stringify({ ...localStorage }))
-  assert.ok(!local.includes(env.token) && !local.includes(b.token), 'a token was remembered without asking')
+  assert.ok(!local.includes(env.token) && !local.includes(b.token), 'a master token reached localStorage')
   assert.match(local, /Daemon B/)
 
   // ---- phone: the switcher fills the width above the footer ----

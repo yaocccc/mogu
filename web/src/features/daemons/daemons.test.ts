@@ -59,8 +59,8 @@ async function setup() {
     await flush(10)
   }
   store.loadDaemons()
-  const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: false })
-  const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
+  const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a' })
+  const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
   store.updateProfile(b.id, { url: B, name: 'build box' })
   const c = store.addProfile({ url: 'wss://mogu.example/ws' })
   const done = store.switchTo(a.id)
@@ -110,9 +110,98 @@ describe('the daemon switcher', () => {
     sessionStorage.clear()
     store.loadDaemons()
     expect(store.daemons.current).toBe(b.id)
-    expect(store.isPaired(b.id)).toBe(false)
+    expect(store.isPaired(b.id)).toBe(true)
     store.updateProfile(b.id, { url: 'ws://localhost:9002/ws' })
     expect(saved()).toBe('')
+  })
+
+  it('opts a remembered daemon into startup Active without switching or sending, and stops on removal', async () => {
+    const { store, Panel, a, b, sockets, sock, open, activeHosts, connection } = await setup()
+    // A tab-only pairing created by an earlier release must not be promoted.
+    const key = 'mogu.web.v1:daemon-credential:' + b.id
+    sessionStorage.setItem(key, localStorage.getItem(key)!)
+    localStorage.removeItem(key)
+    const w = mount(Panel, { attachTo: document.body })
+    const edit = () => w.get(`[data-id="${b.id}"] [data-testid="daemon-edit"]`).trigger('click')
+    const follow = () => w.get<HTMLInputElement>('[data-testid="daemon-follow"]')
+    await edit()
+    expect(follow().element.disabled).toBe(true) // only remembered in this tab
+    await w.get('[data-testid="daemon-form-back"]').trigger('click')
+    store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
+    await edit()
+    expect(follow().element.checked).toBe(false)
+    await follow().setValue(true)
+    await w.get('form').trigger('submit')
+    expect(w.find('[data-testid="daemon-follow-label"]').exists()).toBe(true)
+    expect(JSON.stringify(store.daemons.profiles)).not.toContain(CB)
+    w.unmount()
+    store.disconnectDaemon()
+    const before = sockets.length
+    store.loadDaemons()
+    expect(sockets).toHaveLength(before)
+    const done = store.switchTo(a.id)
+    const front = sock()
+    expect(sockets).toHaveLength(before + 1)
+    await open([], front)
+    await done
+    expect(sockets).toHaveLength(before + 2)
+    const observer = sock()
+    await open([{ session: 'remote', status: 'waiting' }], observer)
+    expect(observer.sent.map(f => f.method)).toEqual([Methods.DaemonInfo, Methods.SessionsLive])
+    expect(activeHosts.get(b.id)?.list?.rows[0].session).toBe('remote')
+    expect(store.daemons.current).toBe(a.id)
+    expect(connection.connection.url).toBe(A)
+    expect(front.closed).toBe(false)
+    store.removeProfile(b.id)
+    expect(observer.closed).toBe(true)
+    expect(activeHosts.has(b.id)).toBe(false)
+    store.disconnectDaemon()
+  })
+
+  it('restores only opted-in pairings, isolates background failures and respects disconnect and opt-out', async () => {
+    const { store, a, b, activeHosts, sockets, sock, open, connection } = await setup()
+    const pair = { url: B, credential: CB, deviceId: 'b' }
+    const reload = async () => {
+      store.disconnectDaemon()
+      store.loadDaemons()
+      const done = store.switchTo(a.id)
+      await open()
+      await done
+    }
+    const follow = (value: boolean) => store.updateProfile(b.id, { url: B, followAtStartup: value })
+    store.addPairedDaemon(pair)
+    const key = 'mogu.web.v1:daemons'
+    const legacy = JSON.parse(localStorage.getItem(key)!)
+    for (const p of legacy.profiles) delete p.followAtStartup
+    localStorage.setItem(key, JSON.stringify(legacy))
+    await reload()
+    expect(activeHosts.has(b.id)).toBe(false)
+    follow(true)
+    await reload()
+    const observer = sock()
+    observer.open()
+    observer.reply(observer.request(Methods.DaemonInfo)!.id!, info({ protocol: 999 }))
+    await flush(10)
+    expect(activeHosts.get(b.id)?.status).toBe('incompatible')
+    expect(connection.connection.state).toBe('open')
+    expect(store.daemons.current).toBe(a.id)
+    expect(store.daemons.failure).toBeNull()
+    await reload()
+    store.disconnectDaemon()
+    expect(activeHosts.size).toBe(0)
+    expect(sockets.every(s => s.closed)).toBe(true)
+    follow(false)
+    await reload()
+    expect(activeHosts.has(b.id)).toBe(false)
+    follow(true)
+    const credentialKey = 'mogu.web.v1:daemon-credential:' + b.id
+    sessionStorage.setItem(credentialKey, localStorage.getItem(credentialKey)!)
+    localStorage.removeItem(credentialKey)
+    await reload()
+    expect(activeHosts.has(b.id)).toBe(false) // stale session credential is not enough
+    expect(store.credentialOf(b.id)).toBe(CB)
+    expect(localStorage.getItem(credentialKey)).toBeNull()
+    store.disconnectDaemon()
   })
 
   it('lists every daemon with its address, state and running sessions, never a secret', async () => {
@@ -418,13 +507,13 @@ describe('the daemon switcher', () => {
       await vi.advanceTimersByTimeAsync(20000)
       expect(env.sockets).toHaveLength(attempts)
 
-      store.addPairedDaemon({ url: B, deviceId: 'new', credential: CB, remember: false })
+      store.addPairedDaemon({ url: B, deviceId: 'new', credential: CB })
       expect(activeHosts.has(b.id)).toBe(false)
       const moved = await visit()
       store.updateProfile(b.id, { url: 'ws://127.0.0.1:9001/ws' })
       expect(moved.closed).toBe(true)
       expect(activeHosts.has(b.id)).toBe(false)
-      const removed = store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB, remember: false })
+      const removed = store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB })
       const deleted = await visit(removed.id)
       store.removeProfile(removed.id)
       expect(deleted.closed).toBe(true)
@@ -441,7 +530,7 @@ describe('the daemon switcher', () => {
     const { store, b, sockets, open, probe, activeHosts, visit } = await setup()
     try {
       const key = `mogu.web.v1:daemon-credential:${b.id}`
-      store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB, remember: true })
+      store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB })
       sessionStorage.removeItem(key) // this tab relies on the shared pairing
       const remote = await visit()
       await open([], remote)
@@ -482,7 +571,7 @@ describe('the daemon switcher', () => {
     const { store, b, sock, open, visit, activeHosts } = await setup()
     try {
       const key = `mogu.web.v1:daemon-credential:${b.id}`
-      store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB, remember: true })
+      store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB })
       sessionStorage.removeItem(key)
       const observer = await visit()
       await open([], observer)
@@ -502,7 +591,7 @@ describe('the daemon switcher', () => {
   it('upgrades old remembered pairings but never assigns an unbound tab credential to a new address', async () => {
     const { store, b } = await setup()
     const key = `mogu.web.v1:daemon-credential:${b.id}`
-    store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB, remember: true })
+    store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB })
     localStorage.setItem(key, JSON.stringify(CB))
     sessionStorage.setItem(key, JSON.stringify(CA))
     store.loadDaemons()
@@ -566,7 +655,7 @@ describe('the daemon switcher', () => {
     }
   })
 
-  it('pairs a new daemon: PIN in the first frame only, check code, approval; does not switch', async () => {
+  it('pairs a new daemon: PIN in the first frame only, check code, then save and switch on approval', async () => {
     const env = await setup()
     const w = mount(env.Panel, { attachTo: document.body })
     await flush(10)
@@ -577,6 +666,7 @@ describe('the daemon switcher', () => {
     await nextTick()
     expect((w.find('[data-testid="connect-url"]').element as HTMLInputElement).value).toBe('ws://127.0.0.1:9100/ws')
     expect((w.find('[data-testid="pair-pin"]').element as HTMLInputElement).value).toBe(PIN)
+    expect(w.find('[data-testid="daemon-pair"] [type="checkbox"]').exists()).toBe(false)
     await w.find('[data-testid="pair-label"]').setValue('my phone')
     await w.find('[data-testid="daemon-pair"]').trigger('submit')
     await flush(3)
@@ -594,15 +684,81 @@ describe('the daemon switcher', () => {
     await flush(5)
     expect(ps.sent).toHaveLength(1) // nothing after the PIN
     expect(ps.closed).toBe(true)
-    expect(w.find('[data-testid="pair-done"]').exists()).toBe(true)
+    expect(w.find('[data-testid="pair-done"]').exists()).toBe(false)
+    expect(w.find('[data-testid="daemon-list"]').exists()).toBe(false)
     const p = env.store.profileByURL('ws://127.0.0.1:9100/ws')!
     expect(env.store.credentialOf(p.id)).toBe(cred)
-    expect(p.remember).toBe(false)
-    expect(JSON.stringify({ ...localStorage })).not.toContain(cred)
+    expect(p.remember).toBe(true)
+    expect(JSON.parse(localStorage.getItem('mogu.web.v1:daemon-credential:' + p.id)!)).toEqual({ url: p.url, credential: cred })
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(PIN)
-    expect(env.store.daemons.current).toBe(env.a.id) // the live daemon is kept
+    expect(env.store.daemons.current).toBe(p.id)
+    expect(env.sock().url).toBe(p.url)
+    expect(env.sock().secret).toBe(cred)
+    await env.open()
+    expect(env.connection.connection.state).toBe('open')
     expect(document.body.innerHTML).not.toContain('mogu_dev_')
     w.unmount()
+    env.store.disconnectDaemon()
+  })
+
+  it('pairs the current daemon again with a fresh connection and no return to the list', async () => {
+    const { store, Panel, a, sock, sockets, open, pairSockets } = await setup()
+    const old = sock()
+    store.daemons.panel = true
+    store.updateProfile(a.id, { url: A, followAtStartup: true })
+    const w = mount(Panel, { props: { pairId: a.id }, attachTo: document.body })
+    await w.get('[data-testid="pair-pin"]').setValue(PIN)
+    await w.get('form').trigger('submit')
+    const ps = pairSockets[0]
+    ps.open()
+    ps.push({ state: 'pending', check: '123456', expiresAt: Date.now() + 60_000 } as never)
+    const replacement = 'mogu_dev_' + 'y'.repeat(32)
+    ps.push({ state: 'approved', credential: replacement, deviceId: 'replaced' } as never)
+    await flush(10)
+    expect(old.closed).toBe(true)
+    expect(sockets).toHaveLength(2)
+    expect(sock().secret).toBe(replacement)
+    expect(store.daemons.panel).toBe(false)
+    expect(store.profileById(a.id)?.followAtStartup).toBe(true)
+    expect(w.find('[data-testid="daemon-list"]').exists()).toBe(false)
+    await open()
+    w.unmount()
+    store.disconnectDaemon()
+  })
+
+  it.each([true, false])('reports unavailable storage without using a stale credential (tab available: %s)', async tab => {
+    const { store, Panel, sock, open, pairSockets, a, b } = await setup()
+    const ui = (await import('@/stores/ui')).ui
+    const w = mount(Panel, { props: { pairId: b.id }, attachTo: document.body })
+    const front = sock()
+    try {
+      vi.stubGlobal('localStorage', null)
+      if (!tab) vi.stubGlobal('sessionStorage', null)
+      await w.get('[data-testid="pair-pin"]').setValue(PIN)
+      await w.get('form').trigger('submit')
+      const ps = pairSockets[0]
+      ps.open()
+      ps.push({ state: 'pending', check: '123456', expiresAt: Date.now() + 60_000 } as never)
+      const credential = 'mogu_dev_' + 'z'.repeat(32)
+      ps.push({ state: 'approved', credential, deviceId: 'replacement' } as never)
+      await flush(10)
+      if (tab) {
+        expect(sock().secret).toBe(credential)
+        await open()
+        expect(ui.toasts.at(-1)?.text).toContain('only in this tab')
+        expect(store.canFollowAtStartup(b)).toBe(false)
+      } else {
+        expect(w.get('[data-testid="connect-error"]').text()).toContain('Allow browser storage')
+        expect((w.get('[data-testid="pair-pin"]').element as HTMLInputElement).value).toBe('')
+        expect(store.daemons.current).toBe(a.id)
+        expect(sock()).toBe(front)
+        expect(front.closed).toBe(false)
+      }
+    } finally {
+      w.unmount()
+      store.disconnectDaemon()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('refuses ws:// to another computer from an https:// page and a short PIN without opening a socket', async () => {

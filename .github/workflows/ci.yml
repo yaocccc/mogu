@@ -33,6 +33,9 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -41,3 +44,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      # Encrypted transport, pairing and reconnection against a sandboxed
+      # mogud with the fake Pi; uses the runner's Chrome, downloads no browser.
+      - name: Browser e2e (secure transport)
+        run: MOGU_CHROMIUM="$(command -v google-chrome)" npm run e2e -- e2e/secure.spec.mjs

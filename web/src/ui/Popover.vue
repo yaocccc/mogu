@@ -38,21 +38,28 @@ const MARGIN = 8
 function place() {
   const r = root.value?.getBoundingClientRect()
   if (!r) return
-  const vw = document.documentElement.clientWidth || window.innerWidth
-  const vh = window.innerHeight
+  // The panel lives outside #app; use its safe, keyboard-adjusted bounds.
+  const app = document.getElementById('app')?.getBoundingClientRect()
+  const x = app?.left ?? 0
+  const y = app?.top ?? 0
+  const vw = app?.width || document.documentElement.clientWidth || window.innerWidth
+  const vh = app?.height || window.innerHeight
   const w = panel.value?.offsetWidth ?? 0
   const h = panel.value?.offsetHeight ?? 0
-  const above = r.top - props.gap - MARGIN
-  const below = vh - r.bottom - props.gap - MARGIN
+  const above = r.top - y - props.gap - MARGIN
+  const below = y + vh - r.bottom - props.gap - MARGIN
   let s = props.placement
   if (s === 'bottom' && h > below && above > below) s = 'top'
   else if (s === 'top' && h > above && below > above) s = 'bottom'
   side.value = s
   let left = props.align === 'end' ? r.right - w : r.left
-  left = Math.max(MARGIN, Math.min(left, vw - w - MARGIN))
+  left = Math.max(x + MARGIN, Math.min(left, x + vw - w - MARGIN))
   let top = s === 'bottom' ? r.bottom + props.gap : r.top - props.gap - h
-  top = Math.max(MARGIN, Math.min(top, vh - h - MARGIN))
-  pos.value = { left: left + 'px', top: top + 'px', maxHeight: vh - 2 * MARGIN + 'px' }
+  top = Math.max(y + MARGIN, Math.min(top, y + vh - h - MARGIN))
+  pos.value = {
+    left: left + 'px', top: top + 'px',
+    maxWidth: `min(${vw - 2 * MARGIN}px, 28rem)`, maxHeight: vh - 2 * MARGIN + 'px',
+  }
 }
 
 function onDown(e: Event) {
@@ -72,6 +79,8 @@ function listen(on: boolean) {
   document[fn]('touchstart', onDown, true)
   window[fn]('keydown', onKey as EventListener, true)
   window[fn]('resize', place)
+  window.visualViewport?.[fn]('resize', place)
+  window.visualViewport?.[fn]('scroll', place)
   // Follow the trigger when any parent scrolls.
   document[fn]('scroll', place, true)
 }
@@ -107,7 +116,7 @@ defineExpose({ panel, place })
       class="fixed z-50 overflow-auto rounded-xl border border-line bg-elevated text-fg shadow-pop"
       :class="panelClass"
       :data-side="side"
-      :style="{ ...pos, width: width ?? 'max-content', maxWidth: 'min(calc(100vw - 16px), 28rem)' }"
+      :style="{ ...pos, width: width ?? 'max-content' }"
     >
       <slot />
     </div>

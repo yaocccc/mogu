@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { connection } from '@/stores/connection'
 import { daemons, isPaired, loadDaemons, openDaemonPanel, requestPairing, switchFromUI } from '@/stores/daemons'
 import { readPairLink } from '@/lib/pairing'
+import { useVisualViewport } from '@/lib/viewport'
 import AppShell from './AppShell.vue'
 import ConnectScreen from './ConnectScreen.vue'
 import { Spinner } from '@/ui'
@@ -16,6 +17,7 @@ import { t } from '@/lib/i18n'
  * otherwise the connect screen lists the saved daemons (or the pairing form).
  * Old #url=…&token=… links are removed and ignored.
  */
+useVisualViewport()
 const starting = ref(true)
 const connected = computed(() => connection.state === 'open' || connection.state === 'reconnecting')
 

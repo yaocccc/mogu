@@ -266,21 +266,19 @@ func (m *Model) inWorkspace(connected bool, run func() tea.Cmd) tea.Cmd {
 }
 
 // dialerFor finds how to reach a daemon of the menu: this machine's daemon
-// by local discovery; a remote one with a credential paired in this run,
-// the startup credential, or the one remembered here. found is false when
+// by local discovery; a remote one with the startup credential or the
+// saved pairing for this address. found is false when
 // the daemon must be paired first; dial is nil when this client cannot
 // switch (no Options.Connect).
 func (m *Model) dialerFor(it daemonItem) (dial Dialer, found bool, err error) {
-	if it.key == m.startKey && m.startDial != nil && (it.local || m.memCreds[it.key] == "") {
+	if it.key == m.startKey && m.startDial != nil {
 		return m.startDial, true, nil
 	}
 	target := DaemonTarget{Local: it.local}
 	if !it.local {
-		target.URL, target.Token = it.url, m.memCreds[it.key]
-		if target.Token == "" {
-			if target.Token, err = config.SavedDaemonToken(it.url); err != nil || target.Token == "" {
-				return nil, false, err
-			}
+		target.URL = it.url
+		if target.Token, err = config.SavedDaemonToken(it.url); err != nil || target.Token == "" {
+			return nil, false, err
 		}
 	}
 	if m.opts.Connect == nil {
@@ -289,16 +287,20 @@ func (m *Model) dialerFor(it daemonItem) (dial Dialer, found bool, err error) {
 	return m.opts.Connect(target), true, nil
 }
 
+// promoteChat makes the current chat host the foreground workspace.
+func (m *Model) promoteChat() {
+	m.workspace.historyOffset = m.side.historyOffset
+	m.workspace = nil
+	m.side.historyOffset = 0
+	m.side.tooltip = nil
+	m.link.chatOnly = false
+}
+
 // useDaemon switches to a menu entry, or opens the pairing form when this
 // client has no credential for it.
 func (m *Model) useDaemon(it daemonItem) tea.Cmd {
 	if m.workspace != nil && it.key == m.daemonKey() {
-		// Explicitly choosing the chat host promotes it to the workspace.
-		m.workspace.historyOffset = m.side.historyOffset
-		m.workspace = nil
-		m.side.historyOffset = 0
-		m.side.tooltip = nil
-		m.link.chatOnly = false
+		m.promoteChat()
 		if m.conn != nil {
 			if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
 				return m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
@@ -349,7 +351,7 @@ func (m *Model) daemonItems(saved []string) []daemonItem {
 		if k == "" || seen[k] || m.sameEndpoint(u) {
 			continue
 		}
-		ready := m.memCreds[k] != "" || (k == m.startKey && m.startDial != nil)
+		ready := k == m.startKey && m.startDial != nil
 		if !ready && tokensOK {
 			tok, err := config.SavedDaemonToken(u)
 			if err != nil {

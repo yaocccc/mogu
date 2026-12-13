@@ -44,11 +44,10 @@ func (m *Model) stopWatch(key string) {
 	}
 }
 
-// Replace both the transport and the in-memory credential on deletion or
-// re-pairing. A startup dialer can also have captured a stale credential.
+// Deleting or replacing a pairing invalidates both its monitor and any
+// startup dialer which may have captured a stale credential.
 func (m *Model) forgetWatch(key string) {
 	m.stopWatch(key)
-	delete(m.memCreds, key)
 	if key == m.startKey {
 		m.startDial = nil
 	}

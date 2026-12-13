@@ -15,7 +15,7 @@ const emit = defineEmits<{ toggle: [] }>()
 <template>
   <h2 class="pt-3" :data-testid="props.id + '-heading'">
     <button
-      class="group/h relative flex h-7 w-full items-center rounded-control pl-5 pr-2.5 text-left text-caption font-semibold uppercase tracking-wider text-dim hover:text-muted"
+      class="group/h relative flex h-7 w-full max-md:h-10 items-center rounded-control pl-5 pr-2.5 text-left text-caption font-semibold uppercase tracking-wider text-dim hover:text-muted"
       :aria-expanded="!folded"
       :title="folded ? t('Expand', '展开') : t('Collapse', '收起')"
       :data-testid="props.id + '-fold'"

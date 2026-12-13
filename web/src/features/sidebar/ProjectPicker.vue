@@ -170,7 +170,7 @@ function pickDir(d: string) {
           role="option"
           :data-index="i"
           :aria-selected="i === cursor"
-          class="group relative mx-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-5 pr-1.5"
+          class="group relative mx-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-5 pr-1.5 max-md:py-1"
           :class="i === cursor ? 'bg-hover' : ''"
           data-testid="project-row"
           @mouseenter="setCursor(i)"
@@ -186,13 +186,13 @@ function pickDir(d: string) {
             </span>
             <span class="block truncate text-left font-mono text-caption text-dim [direction:rtl]" :title="p.cwd"><bdi>{{ displayPath(p.cwd, home) }}</bdi></span>
           </span>
-          <ActionMenu :entries="menu(p)" :label="t('Project actions', '项目操作')" testid="project-more" />
+          <ActionMenu class="max-md:[&>button]:flex max-md:[&>button]:h-10 max-md:[&>button]:w-10 max-md:[&>button]:items-center max-md:[&>button]:justify-center" :entries="menu(p)" :label="t('Project actions', '项目操作')" testid="project-more" />
         </div>
         <div
           role="option"
           :data-index="projects.length"
           :aria-selected="cursor === projects.length"
-          class="relative mx-1 mt-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-5 pr-2 text-ui text-muted"
+          class="relative mx-1 mt-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-5 pr-2 text-ui text-muted max-md:min-h-11"
           :class="cursor === projects.length ? 'bg-hover text-fg' : ''"
           data-testid="project-add"
           @mouseenter="setCursor(projects.length)"
@@ -210,7 +210,7 @@ function pickDir(d: string) {
           role="option"
           :data-index="i"
           :aria-selected="i === cursor"
-          class="mx-1 cursor-pointer truncate rounded-control px-2 py-1.5 font-mono text-xs"
+          class="mx-1 cursor-pointer truncate rounded-control px-2 py-1.5 font-mono text-xs max-md:py-3"
           :class="i === cursor ? 'bg-hover text-fg' : 'text-muted'"
           @mouseenter="cursor = i"
           @click="pickDir(d)"

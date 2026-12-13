@@ -11,8 +11,8 @@ import Logo from './Logo.vue'
 </script>
 
 <template>
-  <main class="flex min-h-full items-center justify-center bg-bg px-4 py-10" data-testid="connect-screen">
-    <div class="w-full max-w-md">
+  <main class="flex h-full justify-center overflow-y-auto bg-bg px-4 py-10" data-testid="connect-screen">
+    <div class="my-auto w-full max-w-md">
       <div class="mb-8 flex flex-col items-center gap-3 text-center">
         <Logo :size="44" />
         <h1 class="text-2xl font-semibold tracking-tight">Mogu</h1>

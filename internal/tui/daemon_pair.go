@@ -22,12 +22,11 @@ import (
 // The "+ Add daemon" form pairs this client with a remote daemon the way the
 // host offers it: the host runs `mogud --pair`, which shows a short-lived
 // seven-digit PIN (and a share link). The form takes the address (or the
-// pasted link), the PIN, an optional name and whether to remember the device
-// credential on this machine. Submitting opens a separate, short pairing
-// connection (client.PairDaemon); the daemon answers with a six-digit check
+// pasted link), the PIN and an optional name. Submitting opens a separate
+// pairing connection (client.PairDaemon); the daemon answers with a check
 // code that both sides show, and only after the host approves that code does
-// the same connection carry the device credential. The current connection
-// and session are never touched, no master token is read or sent, and the
+// the same connection carry the device credential. Only then do we save
+// the pairing and switch workspaces. No master token is read or sent. The
 // form never shows, logs or toasts the PIN or the credential: its messages
 // are fixed texts. Links are split here, locally: query and fragment never
 // leave this process.
@@ -41,7 +40,6 @@ const (
 	pairFieldAddress = iota
 	pairFieldPIN
 	pairFieldName
-	pairFieldRemember
 	pairFields
 )
 
@@ -59,12 +57,11 @@ const (
 )
 
 type daemonPairForm struct {
-	values   [pairFields]string // address and name while their field is not focused
-	pin      string             // digits only, never drawn
-	remember bool
-	focus    int
-	message  string // a fixed text: never the input
-	failed   bool
+	values  [pairFields]string // address and name while their field is not focused
+	pin     string             // digits only, never drawn
+	focus   int
+	message string // a fixed text: never the input
+	failed  bool
 
 	phase   int
 	check   string
@@ -144,8 +141,8 @@ func (m *Model) openPairForm(address, message string) {
 }
 
 // focusPair moves the focus. The focused text field is edited in p.edit, so
-// the popup's cursor and paste handling apply to it; the PIN and the toggle
-// leave p.edit as an empty scratch editor.
+// the popup's cursor and paste handling apply to it; the PIN field leaves
+// p.edit as an empty scratch editor.
 func (m *Model) focusPair(p *popup, f *daemonPairForm, i int) {
 	if f.focus == pairFieldAddress || f.focus == pairFieldName {
 		f.values[f.focus] = p.edit.Value()
@@ -258,15 +255,14 @@ func (m *Model) pairPasted(p *popup, f *daemonPairForm) {
 			p.edit.SetValue("")
 			f.failed, f.message = true, m.tr("Unrecognised invite link: cleared", "无法识别的邀请链接，已清空")
 		}
-	case pairFieldName:
-	default:
+	case pairFieldPIN:
 		p.edit.SetValue("")
 		if strings.Contains(text, "://") {
 			m.pairTakeLink(p, f, text)
 			return
 		}
 		for _, r := range text {
-			if r >= '0' && r <= '9' && f.focus == pairFieldPIN && len(f.pin) < pairPINDigits {
+			if r >= '0' && r <= '9' && len(f.pin) < pairPINDigits {
 				f.pin += string(r)
 			}
 		}
@@ -308,11 +304,6 @@ func (m *Model) daemonPairKey(p *popup, f *daemonPairForm, k tea.KeyPressMsg, ch
 		return m.submitPair(p, f)
 	}
 	switch f.focus {
-	case pairFieldRemember:
-		if ch == "space" {
-			f.remember = !f.remember
-		}
-		return nil
 	case pairFieldPIN:
 		switch {
 		case len(ch) == 1 && ch[0] >= '0' && ch[0] <= '9':
@@ -505,44 +496,23 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 		}
 		return nil
 	}
-	if err := config.AddVerifiedDaemon(f.address, f.name, v.credential, f.remember); err != nil {
-		f.failed, f.message = true, m.tr("Paired, but it could not be saved (tui.json): pair again", "已配对，但无法保存（tui.json）：请重新配对")
+	if err := config.AddVerifiedDaemon(f.address, f.name, v.credential, true); err != nil {
+		f.failed, f.message = true, m.tr("Paired, but the address or credential could not be saved: pair again", "已配对，但无法保存地址或凭据：请重新配对")
 		f.pin = ""
 		return nil
 	}
-	addr := f.address
-	key := config.DaemonAliasKey(addr, false)
+	key := config.DaemonAliasKey(f.address, false)
 	m.forgetWatch(key)
-	if !f.remember && key != "" {
-		// Kept in memory for this run only, so the daemon can be switched to.
-		m.memCreds[key] = v.credential
-	}
 	m.pop(p)
-	if key != "" && key == m.daemonKey() && m.opts.Connect != nil {
-		// Never reuse a previous credential on reconnect. If a dial with
-		// that credential is pending, fence its eventual reply as well.
-		m.dial = m.opts.Connect(DaemonTarget{URL: addr, Token: v.credential})
-		if m.conn == nil {
-			m.notice(m.tr("Paired again; reconnecting", "已重新配对，正在重新连接"))
-			return m.switchDaemon(key, false, addr, m.dial)
-		}
+	if aliases, err := config.DaemonAliases(); err == nil {
+		m.daemonAliases = aliases
 	}
-	what := m.tr("Daemon paired and saved; the current session is unchanged · choose it in this menu to switch", "已配对并保存 daemon；当前会话不受影响 · 在此菜单中选择即可切换")
-	if !f.remember {
-		what += m.tr(" (credential not remembered: usable until this client exits)", "（未记住设备凭据：仅本次运行可用，退出后需重新配对）")
+	// Even if we are viewing a chat on this host, reconnect with the
+	// replacement credential and fence any outstanding dial of the old one.
+	if key == m.daemonKey() && m.workspace != nil {
+		m.promoteChat()
 	}
-	m.notice(what)
-	if st := m.openDaemonMenuAt(0); st != nil {
-		for i, it := range st.items {
-			if it.key == key {
-				st.selected = i + 1
-			}
-		}
-	}
-	if s := m.parked[key]; s != nil && s.visited && !m.manualPump {
-		return m.startWatch(s.item(), 0)
-	}
-	return nil
+	return m.useDaemon(daemonItem{key: key, url: f.address})
 }
 
 // renderPairForm draws the form; geometry is box-relative.
@@ -590,9 +560,6 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 		body = append(body, label(m.tr("Name (optional)", "名称（可选）"), pairFieldName))
 		f.rows[pairFieldName] = 1 + len(body)
 		body = append(body, field(pairFieldName))
-		box := render.Variant(f.remember, "[x]", "[ ]")
-		f.rows[pairFieldRemember] = 1 + len(body)
-		body = append(body, label(box+" "+m.tr("Remember the device credential on this machine", "在本机记住设备凭据"), pairFieldRemember))
 		body = append(body, paint(strings.Repeat("─", inner), th.Border))
 		addr := f.address
 		if !f.busy() {
@@ -611,7 +578,7 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 			body = append(body, bold(clip(fmt.Sprintf(m.tr("Check code %s · %d:%02d left", "校验码 %s · 剩余 %d:%02d"), code, int(left/time.Minute), int(left%time.Minute/time.Second)), inner), th.Accent))
 			body = paintWrapped(body, m.tr("Make sure the host shows the same code, then approve it there.", "请确认 daemon 主机显示相同的校验码，并在主机上批准。"), inner, th.Muted)
 		default:
-			msg := cmp.Or(f.message, m.tr("Tab next · Space toggle · Enter pair · Esc close", "Tab 切换 · Space 勾选 · Enter 配对 · Esc 关闭"))
+			msg := cmp.Or(f.message, m.tr("Tab next · Enter pair and connect · Esc close", "Tab 切换 · Enter 配对并连接 · Esc 关闭"))
 			body = paintWrapped(body, msg, inner, render.Variant(f.failed, th.Warning, th.Muted))
 		}
 		submit, closeLabel := "[ "+m.tr("Pair", "配对")+" ]", "[ "+m.tr("Cancel", "取消")+" ]"
@@ -665,10 +632,7 @@ func (m *Model) daemonPairClick(p *popup, f *daemonPairForm, g popupGeom, x, y i
 		return nil
 	}
 	for i := 0; i < pairFields; i++ {
-		if ry == f.rows[i] || (i != pairFieldRemember && ry == f.rows[i]-1) {
-			if i == pairFieldRemember {
-				f.remember = !f.remember
-			}
+		if ry == f.rows[i] || ry == f.rows[i]-1 {
 			m.focusPair(p, f, i)
 			return nil
 		}

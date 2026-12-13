@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { connection, retryNow } from '@/stores/connection'
 import { openDaemonPanel } from '@/stores/daemons'
 import { activeTab, isEmptyTab } from '@/stores/sessions'
 import { PANE, backInspector, closeLayer, resetPaneWidth, setPaneWidth, ui } from '@/stores/ui'
-import { compact, narrow } from '@/lib/media'
+import { compact, narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { Region } from '@/ui'
 import { GUTTER_VAR } from '@/ext'
@@ -16,6 +16,19 @@ const empty = computed(() => isEmptyTab(tab.value))
 const items = computed(() => tab.value?.snapshot?.items ?? [])
 const showInspector = computed(() => ui.inspector.length > 0)
 const sidebarRight = computed(() => ui.sidebarSide === 'right')
+
+// A landscape keyboard can leave less room than the header and composer
+// alone. Keep the focused composer in reach without moving the transcript.
+const main = ref<HTMLElement | null>(null)
+const bottom = ref<HTMLElement | null>(null)
+if (window.matchMedia?.('(pointer: coarse)').matches) {
+  watch([useSize(main, 'clientHeight'), useSize(bottom, 'clientHeight')], () => {
+    const el = main.value
+    if (el && bottom.value?.contains(document.activeElement) && el.scrollHeight > el.clientHeight) {
+      el.scrollTop = el.scrollHeight
+    }
+  })
+}
 
 function onKey(e: KeyboardEvent) {
   if (e.key !== 'Escape' || e.defaultPrevented) return
@@ -54,10 +67,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     </template>
     <template v-else-if="narrow">
       <Transition enter-from-class="opacity-0" leave-to-class="opacity-0" enter-active-class="transition-opacity" leave-active-class="transition-opacity">
-        <div v-if="ui.drawerOpen" class="fixed inset-0 z-30 bg-black/40" @click="ui.drawerOpen = false" />
+        <div v-if="ui.drawerOpen" class="absolute inset-0 z-30 bg-black/40" @click="ui.drawerOpen = false" />
       </Transition>
       <aside
-        class="fixed inset-y-0 z-40 w-[86vw] max-w-[22rem] bg-panel transition-[translate,visibility] duration-200"
+        class="absolute inset-y-0 z-40 w-[86%] max-w-[22rem] bg-panel transition-[translate,visibility] duration-200"
         :class="[
           sidebarRight ? 'right-0' : 'left-0',
           ui.drawerOpen ? 'visible translate-x-0 shadow-pop' : sidebarRight ? 'invisible translate-x-full' : 'invisible -translate-x-full',
@@ -69,7 +82,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     </template>
 
     <!-- Main column -->
-    <main class="flex min-w-0 flex-1 flex-col">
+    <main ref="main" class="flex min-w-0 flex-1 flex-col pointer-coarse:overflow-y-auto">
       <MainHeader />
       <div
         v-if="connection.state === 'reconnecting'"
@@ -87,7 +100,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <Region v-else id="transcript" single :items="items" :session="tab?.session ?? ''" :readonly="false" />
       </div>
       <!-- Under the transcript: centred on the same width as the messages. -->
-      <div class="shrink-0" :style="{ paddingRight: `var(${GUTTER_VAR}, 0px)` }" data-testid="under-transcript">
+      <div ref="bottom" class="shrink-0" :style="{ paddingRight: `var(${GUTTER_VAR}, 0px)` }" data-testid="under-transcript">
         <Region id="composer.above" :tab="tab" />
         <Region id="composer" single :tab="tab" />
       </div>
@@ -110,7 +123,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           <Region id="inspector" single />
         </aside>
       </template>
-      <aside v-else class="fixed inset-0 z-40 bg-surface">
+      <aside v-else class="absolute inset-0 z-40 bg-surface">
         <Region id="inspector" single />
       </aside>
     </template>

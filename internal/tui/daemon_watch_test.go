@@ -361,7 +361,12 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	require.NoError(t, config.AddVerifiedDaemon(url, "", switchCredential, true))
 	it := daemonItem{key: url, url: url, saved: true, ready: true}
 	require.That(t, m.startWatch(it, 0) == nil)
-	m.parked[url] = &daemonScope{key: url, url: url, visited: true, cards: make(map[*tab]parkedCard)}
+	// The re-pair below will restore this parked workspace, including its draft.
+	original := m.currentScope()
+	m.freshScope(false, url)
+	m.visited = true
+	m.parked[url] = m.parkScope()
+	m.loadScope(original)
 	v := watchStep(t, m.startWatch(it, 0))
 	next := m.handle(v)
 	elapsed := func() string { return m.sessionRows(m.sideChoices(), render.SidebarLayout{})[0].Elapsed }
@@ -381,10 +386,12 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 		t.Fatal("stopping the monitor did not close connection")
 	}
 	_, rejected := newGuardedDaemon(t)
-	m.memCreds[rejected] = switchCredential
+	require.NoError(t, config.AddVerifiedDaemon(rejected, "", switchCredential, true))
 	m.parked[rejected] = &daemonScope{key: rejected, url: rejected, visited: true}
 	refusal := watchStep(t, m.startWatch(m.parked[rejected].item(), 0))
-	require.That(t, m.handle(refusal) == nil && m.watches[rejected].refused && m.memCreds[rejected] == switchCredential)
+	require.That(t, m.handle(refusal) == nil && m.watches[rejected].refused)
+	saved, err := config.SavedDaemonToken(rejected)
+	require.That(t, err == nil && saved == switchCredential)
 	v = watchStep(t, m.startWatch(it, 0))
 	m.handle(v)
 	m.openPairForm(url, "")
@@ -397,9 +404,10 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("re-pairing did not stop the old watch")
 	}
-	v = watchStep(t, m.startWatch(it, 0))
+	require.That(t, m.daemonKey() == url && m.conn != nil && targets[len(targets)-1].Token == testCredential)
+	require.That(t, m.watches[rejected] != nil && m.watches[rejected].refused)
+	v = watchStep(t, m.startWatch(m.parked[m.startKey].item(), 0))
 	m.handle(v)
-	require.That(t, targets[len(targets)-1].Token == testCredential)
 	cancel()
 	select {
 	case <-v.conn.Done():

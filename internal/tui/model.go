@@ -117,8 +117,7 @@ type Model struct {
 	// Daemon switching (daemon_switch.go): one foreground workspace; the
 	// other daemons' tabs and project state wait in parked, by alias key.
 	// startDial is the daemon the client started with (it may carry a
-	// --token credential); memCreds are device credentials paired in this
-	// run without "remember", by alias key. They are never drawn or logged.
+	// --token credential which is never saved, drawn or logged).
 	// The chat connection follows the selected Active tab. While viewing a
 	// different host, workspace retains the sidebar's selected daemon.
 	workspace                    *daemonScope
@@ -130,7 +129,6 @@ type Model struct {
 	startDial                    Dialer
 	startKey                     string
 	startURL                     string
-	memCreds                     map[string]string
 	link                         daemonLink
 	logical, routes, negotiating bool
 	routeThinking                map[string]string
@@ -232,7 +230,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.setInfo(info)
 	m.rememberDaemon(c)
 	m.daemonAliases, _ = config.DaemonAliases()
-	m.parked, m.memCreds = map[string]*daemonScope{}, map[string]string{}
+	m.parked = map[string]*daemonScope{}
 	m.watches = make(map[string]*daemonWatch)
 	m.visited = c != nil
 	m.startDial, m.startKey, m.startURL = dial, m.daemonKey(), m.daemonURL

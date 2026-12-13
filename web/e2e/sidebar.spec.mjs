@@ -425,7 +425,7 @@ test('two pages choose projects independently', async () => {
   await chooseProject(a, 'proj')
   const b = await context.newPage()
   b.on('pageerror', (e) => errors.push(String(e)))
-  // The pairing is remembered in the context: the new page connects too.
+  // Pairings are always kept in the context: the new page connects too.
   await b.goto(server.base)
   await b.getByTestId('sidebar').waitFor({ timeout: 15000 })
   await waitLabel(b, 'proj')

@@ -26,12 +26,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 </script>
 
 <template>
-  <div class="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-6" @mousedown.self="dismissable && emit('close')">
+  <div class="absolute inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-6" @mousedown.self="dismissable && emit('close')">
     <div
       ref="box"
       role="dialog"
       aria-modal="true"
-      class="flex max-h-[90vh] w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-elevated shadow-pop sm:rounded-2xl"
+      class="flex max-h-[min(90vh,100%)] w-full flex-col overflow-y-auto overscroll-contain rounded-t-2xl border border-line bg-elevated shadow-pop sm:rounded-2xl"
       :style="{ maxWidth: width }"
     >
       <header v-if="title || $slots.header" class="flex items-center gap-2 border-b border-line px-5 py-3.5">
@@ -45,7 +45,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
           @click="emit('close')"
         />
       </header>
-      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4 pointer-coarse:min-h-20">
         <slot />
       </div>
       <footer v-if="$slots.footer" class="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3">

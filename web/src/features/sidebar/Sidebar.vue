@@ -268,8 +268,8 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
             :data-depth="e.row?.depth ?? 0"
           >
             <button
-              class="relative flex h-row w-full min-w-0 items-center gap-1.5 pr-2.5 text-left text-ui text-fg max-md:h-10"
-              :class="e.menu.length ? 'max-md:pr-10' : ''"
+              class="relative flex h-row w-full min-w-0 items-center gap-1.5 pr-2.5 text-left text-ui text-fg max-md:h-11"
+              :class="e.menu.length ? 'max-md:pr-12' : ''"
               :style="{ paddingLeft: 20 + e.indent + 'px' }"
               :title="e.hint"
               data-testid="session-entry"
@@ -310,13 +310,13 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
               <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
                 <span class="absolute inset-0 rounded-r-control bg-hover" />
               </span>
-              <ActionMenu class="relative" :entries="e.menu" :label="t('Session actions', '会话操作')" testid="history-more" />
+              <ActionMenu class="relative max-md:[&>button]:flex max-md:[&>button]:h-10 max-md:[&>button]:w-10 max-md:[&>button]:items-center max-md:[&>button]:justify-center" :entries="e.menu" :label="t('Session actions', '会话操作')" testid="history-more" />
             </span>
           </li>
         </ul>
         <button
           v-if="entries.length > limit"
-          class="flex h-row w-full items-center rounded-control pl-5 pr-2.5 text-left text-ui text-dim hover:bg-hover hover:text-fg max-md:h-10"
+          class="flex h-row w-full items-center rounded-control pl-5 pr-2.5 text-left text-ui text-dim hover:bg-hover hover:text-fg max-md:h-11"
           :aria-expanded="showAll"
           data-testid="recent-more"
           @click="showAll = !showAll"
@@ -341,7 +341,7 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
             :data-state="row.state"
           >
             <button
-              class="relative flex h-row w-full min-w-0 items-center pl-5 pr-2.5 text-left text-ui max-md:h-10 max-md:pr-10"
+              class="relative flex h-row w-full min-w-0 items-center pl-5 pr-2.5 text-left text-ui max-md:h-11 max-md:pr-12"
               :title="row.file || row.cwd"
               :aria-current="row.current ? 'page' : undefined"
               data-testid="active-entry"
@@ -390,7 +390,7 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
               </span>
               <IconButton
                 icon="x" :size="13" :title="t('Close', '关闭')"
-                class="relative flex h-6 w-6 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-8 max-md:w-8"
+                class="relative flex h-6 w-6 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-10 max-md:w-10"
                 :aria-label="t('Close', '关闭') + ' · ' + row.title"
                 data-testid="active-close" @click.stop="row.close()"
               />
@@ -408,7 +408,7 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
       <PlanUsage :max="ringMax" />
       <IconButton
         v-if="canSettings" icon="settings" :size="15" :label="t('Settings', '设置')"
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-10 max-md:w-10"
         data-testid="open-settings" @click="runCommand('/setting', null)"
       />
     </footer>

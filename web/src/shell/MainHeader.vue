@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { activeTab, isBusy, resubscribe, tabMeta, tabTitle } from '@/stores/sessions'
+import { activeTab, isBusy, isDraft, newDraft, resubscribe, tabMeta, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { currentProfile, openDaemonPanel, profileLabel, statusDot } from '@/stores/daemons'
+import { chatId, currentProfile, daemons, inWorkspace, openDaemonPanel, profileById, profileLabel, statusDot } from '@/stores/daemons'
 import { toggleSidebar, ui } from '@/stores/ui'
 import { narrow } from '@/lib/media'
 import { displayPath } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
-import { IconButton, Spinner } from '@/ui'
+import { Icon, IconButton, Spinner } from '@/ui'
 import HeaderMenu from './HeaderMenu.vue'
 
 /**
@@ -37,13 +37,24 @@ const spinning = computed(() => tab.value?.phase === 'opening' || tab.value?.pha
 const sidebarShown = computed(() => (narrow.value ? ui.drawerOpen : !ui.sidebarHidden))
 const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '隐藏侧栏') : t('Show the sidebar', '显示侧栏'))
 
-/** What the connection dot means, in words (never the token). */
+/**
+ * The connection belongs to the viewed session's daemon. While a session of
+ * another daemon is viewed (from Active), that is not the workspace's
+ * daemon: name the connected one and mark it, never the workspace's.
+ */
+const elsewhere = computed(() => !!chatId() && chatId() !== daemons.current)
 const daemonName = computed(() => {
-  const p = currentProfile()
+  const p = elsewhere.value ? profileById(chatId()) : currentProfile()
   return p ? profileLabel(p) : daemon.info?.hostname || hostPort(connection.url)
 })
+const workspaceName = computed(() => {
+  const p = currentProfile()
+  return p ? profileLabel(p) : ''
+})
+/** What the connection dot means, in words (never the token). */
 const connectionText = computed(() => {
-  const where = daemonName.value + (connection.url ? ' (' + hostPort(connection.url) + ')' : '')
+  const where = daemonName.value + (connection.url ? ' (' + hostPort(connection.url) + ')' : '') +
+    (elsewhere.value && workspaceName.value ? t(' · workspace on ', ' · 工作区在 ') + workspaceName.value : '')
   switch (connection.state) {
     case 'open':
       return t('Connected to ', '已连接 ') + where + (daemon.info ? ' · mogud ' + daemon.info.version : '')
@@ -58,20 +69,29 @@ const connectionText = computed(() => {
   }
 })
 const dotClass = computed(() => statusDot(connection.state, 'bg-dim'))
+
+// Phones reach a new session without opening the drawer: the sidebar's action.
+const draftViewed = computed(() => isDraft(tab.value))
+const newLabel = computed(() => t('New session', '新会话'))
+function startNew() {
+  inWorkspace(() => newDraft())
+}
+// Phone touch targets: 40px; the desktop keeps its compact 28px controls.
+const touch = 'max-md:h-10 max-md:w-10'
 </script>
 
 <template>
-  <header class="flex h-bar shrink-0 items-center gap-2 border-b border-line px-2 sm:px-3" data-testid="main-header">
+  <header class="flex h-bar shrink-0 items-center gap-2 border-b border-line px-2 max-md:gap-0.5 max-md:px-1 sm:px-3" data-testid="main-header">
     <IconButton
       :icon="narrow ? 'menu' : 'sidebar'"
       class="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg"
-      :class="!narrow && ui.sidebarSide === 'right' && 'order-last'"
+      :class="[touch, !narrow && ui.sidebarSide === 'right' && 'order-last']"
       :title="sidebarLabel + ' (/sidebar)'" :aria-label="sidebarLabel"
       :aria-pressed="sidebarShown"
       :data-testid="sidebarShown ? 'hide-sidebar' : 'show-sidebar'"
       @click="toggleSidebar"
     />
-    <div class="flex min-w-0 flex-1 items-baseline gap-2.5">
+    <div class="flex min-w-0 flex-1 items-baseline gap-2.5 max-md:pl-1">
       <h1 class="min-w-0 shrink truncate text-control font-medium" data-testid="tab-title">{{ title }}</h1>
       <!-- The directory loses its start first, keeping its own folder visible. -->
       <span
@@ -83,19 +103,37 @@ const dotClass = computed(() => statusDot(connection.state, 'bg-dim'))
       >
     </div>
     <button v-if="tab?.phase === 'sync-failed' && connection.state === 'open'" class="text-meta underline" @click="resubscribe(tab)">{{ t('Retry sync', '重新同步') }}</button>
-    <span v-else-if="state" class="flex shrink-0 items-center gap-1.5 text-meta text-muted" data-testid="tab-state">
+    <span v-else-if="state" class="flex shrink-0 items-center gap-1.5 text-meta text-muted max-md:px-1" :title="state" data-testid="tab-state">
       <Spinner v-if="spinning" />
-      {{ state }}
+      <!-- On phones the spinner alone says "working"; words that do not spin stay. -->
+      <span :class="spinning && 'max-sm:sr-only'">{{ state }}</span>
     </span>
+    <IconButton
+      v-if="narrow"
+      icon="plus" :size="18" :label="newLabel"
+      class="flex shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg"
+      :class="[touch, draftViewed && 'text-accent']"
+      :aria-current="draftViewed ? 'page' : undefined"
+      data-testid="header-new-session"
+      @click="startNew"
+    />
+    <!-- Phones name the daemon beside its dot: which machine this is matters
+         more than on a desk, where the tooltip says it. -->
     <button
-      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-control hover:bg-hover"
+      class="flex shrink-0 items-center justify-center rounded-control hover:bg-hover"
+      :class="narrow ? 'h-10 max-w-[38vw] gap-1.5 px-2' : 'h-7 w-7'"
       :title="connectionText"
       :aria-label="connectionText"
+      :data-elsewhere="elsewhere || undefined"
       data-testid="connection-status"
       @click="openDaemonPanel"
     >
-      <span data-testid="connection-dot" :data-state="connection.state" class="h-2 w-2 rounded-full" :class="dotClass" />
+      <span data-testid="connection-dot" :data-state="connection.state" class="h-2 w-2 shrink-0 rounded-full" :class="dotClass" />
+      <template v-if="narrow">
+        <Icon v-if="elsewhere" name="external" :size="12" class="shrink-0 text-accent" data-testid="connection-elsewhere" />
+        <span class="min-w-0 truncate text-meta text-muted" data-testid="connection-name">{{ daemonName }}</span>
+      </template>
     </button>
-    <HeaderMenu />
+    <HeaderMenu class="max-md:[&>button]:h-10 max-md:[&>button]:w-10" />
   </header>
 </template>

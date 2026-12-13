@@ -119,8 +119,12 @@
 /*
  * Layout variables (not colors): --mg-column is the widest the conversation
  * column's text gets; src/stores/ui.ts sets it on <html> from the /width
- * preference (760, 900 or 1200px).
+ * preference (760, 900 or 1200px). --mg-viewport-height and -top are the
+ * visible viewport (on-screen keyboard open); src/lib/viewport.ts sets them
+ * on touch screens.
  */
 :root {
   --mg-column: 900px;
+  --mg-viewport-height: 100dvh;
+  --mg-viewport-top: 0px;
 }

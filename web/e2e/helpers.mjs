@@ -79,36 +79,49 @@ export async function pairingLink(base, daemon = { url: env.url, socket: env.soc
 }
 
 /**
+ * pairedInto waits until an approved pairing has entered the daemon at url:
+ * the pairing form is gone and the header's connection is open to exactly
+ * that host:port (not the workspace the page had before).
+ */
+export async function pairedInto(page, url) {
+  const where = new URL(url).host
+  await page.waitForFunction((where) => {
+    if (document.querySelector('[data-testid="daemon-pair"]')) return false
+    const button = document.querySelector('[data-testid="connection-status"]')
+    const dot = button?.querySelector('[data-testid="connection-dot"]')
+    return dot?.getAttribute('data-state') === 'open' && (button.getAttribute('title') ?? '').includes('(' + where + ')')
+  }, where, { timeout: 15000 })
+  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
+}
+
+/**
  * pairPage pairs a page through the real UI: the pairing link fills in the
  * form, the page shows the check code and the host approves exactly that
- * code. The pairing is remembered in the context (localStorage), so other
- * pages of the context connect without pairing.
+ * code. The page then enters the daemon by itself. Pairings are always kept
+ * in the context (localStorage), so other pages connect without pairing.
  */
-export async function pairPage(page, base, daemon = { url: env.url, socket: env.socket }, opts = {}) {
+export async function pairPage(page, base, daemon = { url: env.url, socket: env.socket }) {
   const link = await pairingLink(base, daemon)
   await page.goto(link.href)
   await page.getByTestId('daemon-pair').waitFor({ timeout: 15000 })
-  if (opts.remember !== false) await page.getByTestId('connect-remember').check()
   await page.getByTestId('connect-submit').click()
   const check = (await page.getByTestId('pair-check').innerText({ timeout: 15000 })).trim()
   await control('/pairing/approve', link.windowId ? { check, windowId: link.windowId } : { check }, daemon.socket)
-  await page.getByTestId('pair-done').waitFor({ timeout: 15000 })
-  if (opts.connect !== false) await page.getByTestId('pair-connect').click()
+  await pairedInto(page, daemon.url)
 }
 
 /**
  * pairForm completes the pairing form already on the page (its address
  * filled in): a fresh PIN from the daemon host, then the host approves the
- * check code the page shows.
+ * check code the page shows, and the page enters that daemon by itself.
  */
-export async function pairForm(page, daemon = { url: env.url, socket: env.socket }, opts = {}) {
+export async function pairForm(page, daemon = { url: env.url, socket: env.socket }) {
   const opened = await control('/pairing/open', {}, daemon.socket)
   await page.getByTestId('pair-pin').fill(opened.invite)
-  if (opts.remember) await page.getByTestId('connect-remember').check()
   await page.getByTestId('connect-submit').click()
   const check = (await page.getByTestId('pair-check').innerText({ timeout: 15000 })).trim()
   await control('/pairing/approve', opened.windowId ? { check, windowId: opened.windowId } : { check }, daemon.socket)
-  await page.getByTestId('pair-done').waitFor({ timeout: 15000 })
+  await pairedInto(page, daemon.url)
 }
 
 /**

@@ -27,14 +27,14 @@ For a static deployment, run `npm run build` in `web/` to type-check the app and
 
 On the daemon host, `mogud --pair` opens a short pairing window and shows a seven-digit PIN,
 a link and a QR code. In the page, "Add daemon" asks for the address (or the
-link, which also fills in the PIN), the PIN, a name for this device and
-whether to remember the pairing. The page uses the PIN on its own short
+link, which also fills in the PIN), the PIN and a name for this device. The page uses the PIN on its own short
 encrypted WebSocket (`…/pair`, CPace key exchange, so the PIN cannot be
 guessed offline from the traffic), then both the page and `mogud --pair` show the same
 six-digit check code; only after the host approves that code does the page
-get its own device credential (`mogu_dev_…`). The daemon is then saved in the
-list; pairing never switches the daemon you are using (when none is
-connected, "Connect" does). `localhost` is only the default address: this
+get its own device credential (`mogu_dev_…`). The credential is saved in this
+browser and the page goes straight into the paired daemon's workspace: no
+"Connect" step and no detour through the list. Drafts of the daemon you leave
+are kept and its runs continue. `localhost` is only the default address: this
 computer's daemon is paired the same way. Any number of daemons can be
 saved; one is the workspace, and sessions from others used on this page
 stay in ACTIVE (see "Several daemons" below).
@@ -88,10 +88,14 @@ trusted reverse proxy), through an SSH tunnel to this computer
 from an `http://` page on a trusted network — over plain `ws://` (the
 WebSocket is encrypted, the page is not protected, see above). An `https://` page refuses plain `ws://` to another
 computer and never sends a PIN or credential there.
-By default the credential is kept only for the browser tab
-(`sessionStorage`); tick "Remember" to keep it in `localStorage`. Credentials
-are bound to the daemon address. After an upgrade, an older tab-only credential
-without an address requires pairing again. Upgrading to encrypted transport
+Every new pairing or re-pairing keeps its credential in this origin's
+`localStorage`, bound to the daemon address; pair only from a browser and
+device you trust, and revoke the device on the daemon host (then remove the
+daemon here) when that no longer holds. If persistent storage is unavailable,
+Web warns you and uses `sessionStorage` for this tab only. If neither is
+available, allow browser storage and pair again. A tab-only credential saved by an
+older version (`sessionStorage`) is not moved to `localStorage`; it lasts for
+that tab, and an older one without an address requires pairing again. Upgrading to encrypted transport
 keeps saved credentials (same page origin and daemon address), but this page
 and the daemon must be upgraded together: old and new versions do not connect. The saved
 list of daemons holds no secret. The page has a strict Content Security Policy
@@ -114,13 +118,21 @@ credential was not accepted; the browser keeps it either way.
   (pairing), pair again, edit (name, address: a new address must be paired
   again) and remove (forgets the pairing here). Revoke access separately on the
   daemon host. Switching saves this daemon's drafts and opens the other
-  daemon's workspace; only this switcher changes the workspace. Runs continue
+  daemon's workspace; besides pairing, only this switcher changes the workspace
+(opening a session from ACTIVE does not). Runs continue
   on the daemon you leave. Sessions from every daemon used on this page stay in
   ACTIVE. Choosing one opens it on its own daemon (sending, answering and
   stopping go there) while the workspace, project and RECENTS stay put; closing
   one only removes it from this page without stopping its task. Saved daemons
-  you have not used are not kept connected, and the multi-daemon list is not
-  restored after a reload. Saved daemons are probed with a short separate
+  you have not used are not kept connected. A reload does not restore the
+  previous ACTIVE list; to watch a daemon from the start, edit it and turn on
+  **Follow active sessions on startup** (optional, off by default; needs a
+  pairing saved in this browser, not an older tab-only credential). On the next page load, after the workspace
+  connects, the browser fetches that daemon's running and waiting sessions in
+  the background without switching the workspace. Removing the daemon turns
+  this off; disconnecting stops the background
+  connections until the next load. The TUI is unaffected.
+  Saved daemons are probed with a short separate
   connection (`daemon.info`, `sessions.live`, closed again) when the
   switcher opens and every ~10 s while it stays open and the page is
   visible. A reload returns to the last successfully connected daemon if its credential is still available; pairing, probes and failed switches do not replace it. `/daemon [name]`.
@@ -167,7 +179,9 @@ credential was not accepted; the browser keeps it either way.
 - **Top bar**: the sidebar toggle, the viewed session's title and working
   directory (`~` for home; a long path loses its start, the full path is in
   the hover hint), its run state, the daemon connection (the dot says what it
-  means on hover and opens the daemon switcher) and a ⋯ menu with existing
+  means on hover and opens the daemon switcher; on phones the daemon's name
+  sits beside it, marked when the viewed session runs on another daemon than
+  the workspace), a New session button on phones, and a ⋯ menu with existing
   actions: rename, fork from a turn, copy the directory or the session file
   path, close, delete.
   Deletion uses the session file when present. Without a file, a session can be
@@ -279,7 +293,9 @@ When the active and next selections differ, the controls show both configuration
 - No tabs: the terminal client keeps open tabs; here you choose which
   session to view, ACTIVE entries with a session ID can reopen without a file, and
   subscriptions are managed for you (see **RECENTS** and **ACTIVE** above).
-- Keys follow the browser: Enter sends (steers or queues while busy), Shift+Enter or Ctrl+J adds a line,
+- Keys follow the browser: Enter sends (steers or queues while busy), Shift+Enter or Ctrl+J adds a line.
+  On touch phones (portrait or landscape) Enter adds a line and the Send button sends; the layout
+  follows the on-screen keyboard so the input and Send stay visible.
   Esc stops a run (or closes the top
   layer), Alt+↑ takes queued messages back. Terminal keys that browsers keep
   for themselves are not bound.
@@ -319,21 +335,21 @@ Mogu Web 是 Vue 3、Tailwind CSS v4、TypeScript 和 Vite 构建的浏览器客
 ### 启动与配对
 
 1. 按[构建与运行](../README.zh-CN.md#构建与运行)单独启动 daemon。另开终端进入 `web/`，使用 Node.js 20.19+ 和 npm 执行 `npm ci`、`npm run dev`，打开 Vite 显示的地址（通常是 `http://127.0.0.1:5174/`）。部署时运行 `npm run build`，在单独端口只提供 `dist/` 内的静态文件。
-2. 在 daemon 主机执行 `mogud --pair`。在页面选择「添加 daemon」，粘贴链接或填写地址、7 位 PIN 和设备名。即使浏览器在本机也要配对。核对双方的 6 位校验码后，在主机输入该码批准。配对只添加设备，连接目标由你选择。
+2. 在 daemon 主机执行 `mogud --pair`。在页面选择「添加 daemon」，粘贴链接或填写地址、7 位 PIN 和设备名。即使浏览器在本机也要配对。核对双方的 6 位校验码后，在主机输入该码批准。批准后凭据保存在此浏览器，页面直接进入该 daemon 的工作区，无需再点「连接」或回到列表；离开的 daemon 保留草稿，任务继续运行。
 3. 手机可用系统相机扫描带 Web 地址的二维码，也可在浏览器支持 `BarcodeDetector` 的安全页面内扫码。识别在本机进行，链接只预填地址与 PIN，请核对地址后再提交。页面会清除配对片段，忽略旧 token 链接。
-4. 左下角或 `/daemon [名称]` 可以切换 daemon。可以保存多个地址，一次使用一个前台工作区，旧主机上的任务继续运行。只有在这里选择才会切换工作区。本页用过的各台 daemon 的会话都留在「活跃」中；点击会话即在所属 daemon 上打开（发送、作答和停止都发往那里），工作区、项目和「最近」不变；关闭只从本页移除，不停止任务。未使用的已保存地址不会保持连接，刷新页面后不保留多机列表。切换面板可见时，会定期短连已配对的 daemon 来检查状态。刷新页面优先连接上次成功连接且凭据仍可用的地址。更改地址需要重新配对。
+4. 左下角或 `/daemon [名称]` 可以切换 daemon。可以保存多个地址，一次使用一个前台工作区，旧主机上的任务继续运行。除配对成功外，只有在这里选择才会切换工作区（从「活跃」打开会话不会切换）。本页用过的各台 daemon 的会话都留在「活跃」中；点击会话即在所属 daemon 上打开（发送、作答和停止都发往那里），工作区、项目和「最近」不变；关闭只从本页移除，不停止任务。未使用的已保存地址不会保持连接。刷新页面不恢复之前的「活跃」列表；如需打开页面即关注某台 daemon，在编辑中开启「启动时关注活跃会话」（可选，默认关闭；需要保存在此浏览器中的配对，旧版仅存于标签页的凭据不行）。下次打开页面、工作区连接成功后，浏览器在后台取回该机运行中和待答的会话，不切换工作区。移除该 daemon 会关闭此项；断开连接只停止本次的后台连接，直到下次打开页面。TUI 不受影响。切换面板可见时，会定期短连已配对的 daemon 来检查状态。刷新页面优先连接上次成功连接且凭据仍可用的地址。更改地址需要重新配对。
 
-**访问与凭据。** 配对设备能以 daemon 用户的权限运行工具。私有 token 不进入网页；页面只提供子协议 `mogu.noise.v1`，在加密通道内证明设备凭据（见[传输加密](../docs/protocol.zh-CN.md#传输加密)），不会回退到明文，连接被拒也不会删除已保存的凭据。凭据默认存在 `sessionStorage`，勾选「记住」才写入 `localStorage`。凭据与 daemon 地址绑定；升级后，旧版仅存在标签页中且未绑定地址的凭据需要重新配对。升级到加密传输会沿用已保存的凭据（同一页面来源和 daemon 地址），但页面与 daemon 须同时升级，新旧版本无法互连。移除本地记录后，仍可在主机执行 `mogud pair revoke ID` 撤销设备。连接失败时，页面可能请求不带凭据的 `/healthz`，仅检查 HTTP 是否可达。只有收到 WebSocket 关闭码 `4401` 时才提示凭据未被接受。页面使用内容安全策略，禁止远程图片、字体与内联脚本。
+**访问与凭据。** 配对设备能以 daemon 用户的权限运行工具。私有 token 不进入网页；页面只提供子协议 `mogu.noise.v1`，在加密通道内证明设备凭据（见[传输加密](../docs/protocol.zh-CN.md#传输加密)），不会回退到明文，连接被拒也不会删除已保存的凭据。每次新配对或重新配对的凭据都按 daemon 地址写入当前页面来源的 `localStorage`，因此只在可信的浏览器和设备上配对；不再信任时在主机撤销设备，并在此处移除该 daemon。如果浏览器无法持久保存，Web 会提示并改用仅当前标签页有效的 `sessionStorage`。若两者均不可用，请允许浏览器存储后重新配对。旧版仅存于 `sessionStorage` 的标签页凭据不会转存到 `localStorage`，只在该标签页内有效；其中未绑定地址的需要重新配对。升级到加密传输会沿用已保存的凭据（同一页面来源和 daemon 地址），但页面与 daemon 须同时升级，新旧版本无法互连。移除本地记录后，仍可在主机执行 `mogud pair revoke ID` 撤销设备。连接失败时，页面可能请求不带凭据的 `/healthz`，仅检查 HTTP 是否可达。只有收到 WebSocket 关闭码 `4401` 时才提示凭据未被接受。页面使用内容安全策略，禁止远程图片、字体与内联脚本。
 
 HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws://`：PIN、凭据和会话内容经 WebSocket 加密传输，但通过明文 `http://` 加载的页面本身可能被篡改。只在可信私网内使用 `http://` 页面。远程部署方式见[配对、私网与隧道](../docs/guide.zh-CN.md#配对)。
 
 ### 会话与输入
 
-- **最近**列出当前项目历史，默认显示十条，当前、运行中和待答的会话保持可见。运行中的标题有暗带扫过，等待回答时显示 `?`。手机上切换项目后侧栏抽屉保持展开。
+- **最近**列出当前项目历史，默认显示十条，当前、运行中和待答的会话保持可见。运行中的标题有暗带扫过，等待回答时显示 `?`。手机上切换项目后侧栏抽屉保持展开。手机顶栏在连接圆点旁显示 daemon 名称（查看的会话不在工作区所在 daemon 时另有标记），并提供新会话按钮。
 - **活跃**按本页首次连接主机的顺序列出会话，每行显示 `项目名/会话名`，列出的会话来自多台 daemon 时前面加主机名（优先使用你给 daemon 起的名字）。查看或创建的会话会加入列表。各个项目中运行中或待答的可见会话都会自动加入，包括其他客户端的会话，不会切换当前视图。在本页关闭某行后，同一轮任务不会让它重新出现。当前会话仅在「活跃」高亮，运行时标题后显示旋转图标，待答显示 `?`，离开后完成显示绿点，查看后清除。两个列表都能折叠。
 - **关闭与恢复。** 点击 × 仅退订，任务继续执行，保留历史和草稿。关闭当前行会切换到同一主机的下一条或上一条会话，如果都没有则回到所选工作区新建草稿。只有当前对话所在主机上运行中、待答或尚无持久标识的会话保持订阅。后台空闲会话通常保留五分钟，后台加载超过八个时优先释放最久未看的空闲订阅。再次查看会重新订阅。
 - **刷新页面。** 按 daemon 和 `logicalId` 恢复刷新前查看的会话，包括有文件的 Pi 会话。没有保存的逻辑会话 ID 时从新会话开始。其他空闲会话不自动加入「活跃」，从历史记录重新打开时仍可继续编辑草稿。
-- **草稿与发送。** 每个会话和每个项目的新会话都有独立草稿，首次发送才创建会话。输入 `/` 查命令，`@` 模糊补全项目文件，文件名优先。粘贴、拖放或选择图片可附加 PNG、JPEG、GIF、WebP，合计最多 8 MiB。图片只留在当前页面内存。按 Enter 发送，忙时按能力插话或排队，Shift+Enter 或 Ctrl+J 换行，Esc 关闭浮层或中止，Alt+↑ 取回队列消息。
+- **草稿与发送。** 每个会话和每个项目的新会话都有独立草稿，首次发送才创建会话。输入 `/` 查命令，`@` 模糊补全项目文件，文件名优先。粘贴、拖放或选择图片可附加 PNG、JPEG、GIF、WebP，合计最多 8 MiB。图片只留在当前页面内存。按 Enter 发送，忙时按能力插话或排队，Shift+Enter 或 Ctrl+J 换行；触屏手机（竖屏或横屏）按 Enter 换行、点「发送」发送，布局跟随软键盘，输入框和发送按钮保持可见。Esc 关闭浮层或中止，Alt+↑ 取回队列消息。
 - **模型与速度。** `/model` 中用 Tab 或 Shift+Tab 切换后端筛选，↑↓ 与 Enter 选模，←→ 调整思考档位。原生 Codex 可用 `/fast`、`/ultrafast` 切换速度。浏览器按 daemon、后端实例、提供方和模型记住思考档位与速度。速度仅在路由仍支持该档位时对 `next` 生效。选择 `auto` 清除速度偏好，沿用后端设置。Pi Fastmode 由扩展提供。
 - **Codex 审批。** 「信任(目录名)」会记住界面显示的完整路径，自动批准工作目录完全相同的所有 Codex 会话的受支持请求，不包含子目录。操作本身不受目录限制。普通提问仍需回答。撤销方式见 [mogud.json](../docs/guide.zh-CN.md#mogudjson)。
 - **跨实例发送。** 支持 `nativeHandoff` 时，选模只影响本视图。同实例继续原会话，跨实例或切回时新建会话，只有发起视图跟随。目标首条消息包含公开对话节选与本次请求，可能包含代码和敏感内容。历史图片、工具输出和内部推理不复制。运行中切换目标后输入会排队，派发前可撤销。审批与停止针对实际目标。

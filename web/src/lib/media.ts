@@ -13,6 +13,9 @@ function query(q: string): Ref<boolean> {
 export const narrow = query('(max-width: 768px)')
 /** Tablet widths: the details pane covers the main area. */
 export const compact = query('(max-width: 1024px)')
+/** A touch phone in either orientation (short edge at most 768px): the
+ * on-screen keyboard's return key adds a line and only Send sends. */
+export const touchPhone = query('(pointer: coarse) and (max-width: 768px), (pointer: coarse) and (max-height: 768px)')
 export const reducedMotion = query('(prefers-reduced-motion: reduce)')
 
 /** Observe the mounted element, including replacements. A nonzero fallback

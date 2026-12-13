@@ -90,36 +90,40 @@ describe('saved daemons', () => {
     expect(secretIn(sessionStorage, 'master-secret')).toBe(false)
   })
 
-  it('keeps only paired device credentials, remembered on request', async () => {
+  it('persists each paired device credential automatically and replaces it on re-pairing', async () => {
     const { store } = await setup()
     store.loadDaemons()
-    const a = store.addPairedDaemon({ url: '127.0.0.1:8765', credential: CA, deviceId: 'dev-a', remember: true })
+    const a = store.addPairedDaemon({ url: '127.0.0.1:8765', credential: CA, deviceId: 'dev-a' })
     expect(a.url).toBe(A)
     expect(store.credentialOf(a.id)).toBe(CA)
     expect(secretIn(localStorage, CA)).toBe(true)
-    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'dev-b', remember: false })
-    expect(secretIn(localStorage, CB)).toBe(false)
-    expect(secretIn(sessionStorage, CB)).toBe(true)
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'dev-b' })
+    expect(secretIn(localStorage, CB)).toBe(true)
+    expect(secretIn(sessionStorage, CB)).toBe(false)
     expect(localStorage.getItem(`${NS}:daemons`)).not.toContain('mogu_dev_')
     // Pairing again replaces the credential of the same address.
-    const again = store.addPairedDaemon({ url: B, credential: 'mogu_dev_' + 'c'.repeat(32), deviceId: 'dev-c', remember: false })
+    const again = store.addPairedDaemon({ url: B, credential: 'mogu_dev_' + 'c'.repeat(32), deviceId: 'dev-c' })
     expect(again.id).toBe(b.id)
+    expect(secretIn(localStorage, CB)).toBe(false)
+    sessionStorage.clear()
+    store.loadDaemons()
+    expect(store.credentialOf(b.id)).toBe('mogu_dev_' + 'c'.repeat(32))
     expect(store.daemons.profiles).toHaveLength(2)
     // Not a device credential, or not a ws(s):// address: refused.
-    expect(() => store.addPairedDaemon({ url: B, credential: 'master', deviceId: 'x', remember: false })).toThrow()
-    expect(() => store.addPairedDaemon({ url: 'ftp://12.12.123.32:8765/ws', credential: CA, deviceId: 'x', remember: false })).toThrow()
+    expect(() => store.addPairedDaemon({ url: B, credential: 'master', deviceId: 'x' })).toThrow()
+    expect(() => store.addPairedDaemon({ url: 'ftp://12.12.123.32:8765/ws', credential: CA, deviceId: 'x' })).toThrow()
     // From an https:// page, plain ws:// to another computer is refused too.
     vi.stubGlobal('location', new URL('https://mogu.example/'))
-    expect(() => store.addPairedDaemon({ url: 'ws://12.12.123.32:8765/ws', credential: CA, deviceId: 'x', remember: false })).toThrow()
+    expect(() => store.addPairedDaemon({ url: 'ws://12.12.123.32:8765/ws', credential: CA, deviceId: 'x' })).toThrow()
     vi.unstubAllGlobals()
   })
 
   it('adds, edits and removes; addresses are unique; a new address drops the pairing', async () => {
     const { store } = await setup()
     store.loadDaemons()
-    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: true })
+    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a' })
     expect(() => store.addProfile({ url: A })).toThrow('duplicate')
-    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
     // Same automatic name: the port tells them apart; a name of its own wins.
     expect(store.profileLabel(a)).toBe('localhost:8765')
     expect(store.profileLabel(b)).toBe('localhost:9000')
@@ -160,8 +164,8 @@ describe('switching', () => {
     const env = await setup()
     const { store, sessions, sock, open, daemonStore, ui } = env
     store.loadDaemons()
-    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: false })
-    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
+    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a' })
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
     let done = store.switchTo(a.id)
     await open({ hostname: 'alpha' }, [{ session: 'x', status: 'working', phase: 'live', cwd: '/p', file: '', nativeId: '', name: '', title: '', modified: 0 }])
     await done
@@ -204,8 +208,8 @@ describe('switching', () => {
     const { store, sock } = await setup()
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('refused'))))
     store.loadDaemons()
-    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: false })
-    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
+    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a' })
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
     store.daemons.current = a.id
     const done = store.switchTo(b.id)
     sock().drop() // never opened
@@ -246,8 +250,8 @@ describe('switching', () => {
     const P1 = 'ws://192.168.31.141:8765/ws'
     const P2 = 'ws://10.147.83.2:9000/ws'
     store.loadDaemons()
-    const a = store.addPairedDaemon({ url: P1, credential: CA, deviceId: 'a', remember: false })
-    const b = store.addPairedDaemon({ url: P2, credential: CB, deviceId: 'b', remember: true })
+    const a = store.addPairedDaemon({ url: P1, credential: CA, deviceId: 'a' })
+    const b = store.addPairedDaemon({ url: P2, credential: CB, deviceId: 'b' })
     let done = store.switchTo(a.id)
     const sockA = await open({ hostname: 'lan-a' })
     await done
@@ -278,7 +282,7 @@ describe('switching', () => {
   it('reports that an https page cannot reach a private ws:// daemon', async () => {
     const { store, sockets } = await setup()
     store.loadDaemons()
-    const p = store.addPairedDaemon({ url: 'ws://192.168.31.141:8765/ws', credential: CA, deviceId: 'a', remember: false })
+    const p = store.addPairedDaemon({ url: 'ws://192.168.31.141:8765/ws', credential: CA, deviceId: 'a' })
     vi.stubGlobal('location', new URL('https://mogu.example/'))
     expect(await store.checkDaemon(p.url, CA)).toMatchObject({ status: 'insecure' })
     expect(sockets).toHaveLength(0)
@@ -373,8 +377,8 @@ describe('probes of the switcher', () => {
     const { store, open } = env
     const probe = await import('@/features/daemons/probe')
     store.loadDaemons()
-    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a', remember: false })
-    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
+    const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a' })
+    const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
     const c = store.addProfile({ url: 'wss://mogu.example/ws' })
     const done = store.switchTo(a.id)
     await open()
@@ -405,7 +409,7 @@ describe('probes of the switcher', () => {
     const env = await setup()
     const probe = await import('@/features/daemons/probe')
     env.store.loadDaemons()
-    env.store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b', remember: false })
+    env.store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
     let n = 0
     probe.setChecker(() => {
       n++

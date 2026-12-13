@@ -1,7 +1,7 @@
 // Smoke test of the minimal loop: connect, send, stream, abort, reload.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, send, serve, shot } from './helpers.mjs'
+import { env, launch, open, pairedInto, send, serve, shot } from './helpers.mjs'
 
 let server
 let browser
@@ -27,11 +27,12 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
       socket.on('framereceived', ({ payload }) => wire.received.push(payload))
     },
   })
-  // A remembered pairing must not leak into browser navigation.
+  // The pairing must not leak into browser navigation. It is always kept in
+  // this browser (a device credential), never the daemon's master token.
   assert.ok(!page.url().includes('token'), 'token left in the address: ' + page.url())
   const storage = await page.evaluate(() => ({ local: JSON.stringify(localStorage), session: JSON.stringify(sessionStorage) }))
-  assert.ok(!storage.local.includes(env.token), 'token in localStorage without "remember"')
-  assert.ok(storage.session.length > 2, 'token not kept for the tab')
+  assert.ok(!storage.local.includes(env.token) && !storage.session.includes(env.token), 'master token in web storage')
+  assert.match(storage.local, /mogu_dev_/, 'device credential not kept in this browser')
 
   await page.getByTestId('home').waitFor()
   await send(page, 'hi')
@@ -78,6 +79,18 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
     assert.deepEqual(lengths(device.received), [48, 19]) // Noise 2, sealed ok
   }
   assert.ok(!devices[0].sent[0].equals(devices.at(-1).sent[0]), 'reused hello')
+
+  // The pairing was kept without asking: a brand-new tab of this browser
+  // connects with the saved device credential, no PIN or pairing socket.
+  const tab = await context.newPage()
+  tab.on('pageerror', (e) => errors.push(String(e)))
+  const tabSockets = []
+  tab.on('websocket', (socket) => tabSockets.push(new URL(socket.url()).pathname))
+  await tab.goto(server.base)
+  await pairedInto(tab, env.url)
+  assert.equal(await tab.getByTestId('daemon-pair').count(), 0, 'a fresh tab asked to pair again')
+  assert.ok(tabSockets.length >= 1 && tabSockets.every(p => p === '/ws'), 'fresh tab sockets: ' + tabSockets.join(','))
+  await tab.close()
   assert.deepEqual(errors, [])
   console.log('screenshot', desktop)
   await context.close()

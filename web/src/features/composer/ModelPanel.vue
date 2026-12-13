@@ -164,13 +164,13 @@ function label(m: ModelInfo) {
       <Spinner v-if="loading || busySetting" class="h-3 w-3 text-dim" />
       <span class="flex-1" />
       <div v-if="hasScope" class="flex rounded-control border border-line p-0.5 text-caption">
-        <button class="rounded px-1.5 py-0.5" :class="!all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-enabled" @click="all = false">{{ t('Enabled', '已启用') }}</button>
-        <button class="rounded px-1.5 py-0.5" :class="all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-all" @click="all = true">{{ t('All', '全部') }}</button>
+        <button class="rounded px-1.5 py-0.5 max-md:px-2.5 max-md:py-1.5" :class="!all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-enabled" @click="all = false">{{ t('Enabled', '已启用') }}</button>
+        <button class="rounded px-1.5 py-0.5 max-md:px-2.5 max-md:py-1.5" :class="all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-all" @click="all = true">{{ t('All', '全部') }}</button>
       </div>
-      <IconButton icon="x" :size="14" :label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg" @click="emit('close')" />
+      <IconButton icon="x" :size="14" :label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg max-md:p-2.5" @click="emit('close')" />
     </div>
 
-    <div class="max-h-64 overflow-y-auto py-1" role="listbox" data-testid="model-list">
+    <div class="max-h-[min(16rem,calc(var(--mg-viewport-height)*0.4))] overflow-y-auto overscroll-contain py-1" role="listbox" data-testid="model-list">
       <div v-if="failed" class="px-3 py-2 text-ui text-danger">{{ failed }}</div>
       <div v-else-if="!loading && !models.length" class="px-3 py-2 text-ui text-dim">
         {{ t('No models available (log in or configure models with pi on the daemon host)', '没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）') }}
@@ -181,7 +181,7 @@ function label(m: ModelInfo) {
         role="option"
         :data-index="i"
         :aria-selected="i === cursor"
-        class="mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-ui"
+        class="mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-ui max-md:py-2.5"
         :class="[i === cursor ? 'bg-selected text-selected-fg' : 'hover:bg-hover', modelKey(m) === modelKey(shown.model) && 'font-medium']"
         :disabled="busySetting"
         :data-model="m.id"

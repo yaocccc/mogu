@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
@@ -88,7 +89,7 @@ func TestSplitInvite(t *testing.T) {
 
 // A pasted share link fills address and PIN without showing the PIN; the
 // check code shows while the host decides; the approved credential is saved
-// with the name, remembered only when asked, and the session is unchanged.
+// with the name, even in a client without a workspace switcher.
 func TestDaemonPairApproved(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
@@ -109,8 +110,8 @@ func TestDaemonPairApproved(t *testing.T) {
 	}
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab)) // to the name
 	typeText(t, m, "构建机")
-	press(t, m, key(tea.KeyTab), key(' ')) // remember
-	require.That(t, f.remember, "Space did not toggle remember")
+	press(t, m, key(tea.KeyTab))
+	require.That(t, f.focus == pairFieldAddress, "unexpected field after the name")
 	press(t, m, key(tea.KeyEnter))
 	c := <-calls
 	require.Thatf(t, c.address == "wss://Box.example/ws" && c.invite == "1427462" && strings.HasPrefix(c.label, "mogu TUI"), "call %+v", c)
@@ -120,52 +121,44 @@ func TestDaemonPairApproved(t *testing.T) {
 		t.Fatalf("check code missing:\n%s", s)
 	}
 	press(t, m, key('x')) // fields are locked
-	require.That(t, f.value(m.top(), pairFieldRemember) == "" && f.values[pairFieldName] == "构建机", "edited while pairing")
+	require.That(t, f.value(m.top(), pairFieldAddress) == c.address && f.values[pairFieldName] == "构建机", "edited while pairing")
 	result <- nil
 	nextPair(t, m, f) // approved
-	if p := m.top(); p == nil || p.tag != "daemon" || m.pairing != nil {
-		t.Fatalf("menu not reopened: %+v", p)
-	}
-	st := daemonState(t, m)
-	if saved, _ := config.DaemonBookmarks(); len(saved) != 1 || saved[0] != "wss://box.example/ws" || st.selected != 1 {
-		t.Fatalf("saved %v selected %d", saved, st.selected)
+	require.That(t, m.top() == nil && m.pairing == nil, "pairing reopened the menu")
+	if saved, _ := config.DaemonBookmarks(); len(saved) != 1 || saved[0] != "wss://box.example/ws" {
+		t.Fatalf("saved %v", saved)
 	}
 	if tok, err := config.SavedDaemonToken("wss://box.example/ws"); err != nil || tok != testCredential {
 		t.Fatalf("credential not remembered: %v", err)
 	}
-	if aliases, _ := config.DaemonAliases(); aliases["wss://box.example/ws"] != "构建机" {
+	if aliases, _ := config.DaemonAliases(); aliases["wss://box.example/ws"] != "构建机" || m.daemonAliases["wss://box.example/ws"] != "构建机" {
 		t.Fatalf("name %v", aliases)
 	}
-	if s := screen(m); strings.Contains(s, testCredential) || strings.Contains(m.toast.text, testCredential) || !strings.Contains(m.toast.text, "unchanged") {
+	if s := screen(m); strings.Contains(s, testCredential) || strings.Contains(m.toast.text, testCredential) || !strings.Contains(m.toast.text, "not available") {
 		t.Fatalf("toast %q", m.toast.text)
 	}
 	require.That(t, m.cur == cur && m.conn == conn && c.ctx.Err() != nil, "session changed or attempt context left open")
 	noRequest(t, d)
 }
 
-// The real event reader drives the whole exchange; without "remember" no
-// credential is stored.
-func TestDaemonPairDefaultReaderNotRemembered(t *testing.T) {
+// Re-pairing the startup address supersedes its dialer and reconnects even
+// when the old chat connection is still healthy.
+func TestDaemonPairCurrentAddress(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
-	focusLive(t, m, d, "a")
-	calls := make(chan pairCall, 1)
-	m.pairDaemon = fakePair(calls, "654321", nil)
-	m.openPairForm("wss://remote.example/ws", "")
+	url, conn, gen := m.daemonURL, m.conn, m.generation
+	var targets []DaemonTarget
+	switchConnect(m, map[string]proto.DaemonInfo{url: m.info}, nil, &targets)
+	m.pairDaemon = fakePair(make(chan pairCall, 1), "654321", nil)
+	m.openPairForm(url, "")
 	typeText(t, m, "7654321")
 	press(t, m, key(tea.KeyEnter))
-	<-calls
-	require.That(t, m.findPopup(pairTag) == nil, "form still open")
-	if saved, _ := config.DaemonBookmarks(); len(saved) != 1 || saved[0] != "wss://remote.example/ws" {
-		t.Fatalf("saved %v", saved)
+	require.That(t, m.top() == nil && m.startDial == nil && m.generation > gen && m.conn != nil && m.conn != conn)
+	require.That(t, len(targets) == 1 && targets[0].URL == url && targets[0].Token == testCredential)
+	if tok, err := config.SavedDaemonToken(url); err != nil || tok != testCredential {
+		t.Fatalf("replacement credential not saved: %v", err)
 	}
-	if tok, err := config.SavedDaemonToken("wss://remote.example/ws"); err != nil || tok != "" {
-		t.Fatalf("credential stored without remember: %v", err)
-	}
-	if !strings.Contains(m.toast.text, "not remembered") {
-		t.Fatalf("toast %q", m.toast.text)
-	}
-	noRequest(t, d)
+	expect(t, d, proto.MethodSessionsLive, nil)
 }
 
 // Esc cancels the attempt and keeps the form; a late credential is dropped.
@@ -294,7 +287,7 @@ func TestDaemonPairRefusedLocally(t *testing.T) {
 	noRequest(t, d)
 }
 
-// Chinese on a narrow pane: the mouse focuses fields and toggles remember,
+// Chinese on a narrow pane: the mouse focuses fields,
 // the buttons act and every row fits.
 func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	m, d := wideFixture(t)
@@ -309,7 +302,7 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	m.openPairForm("", "")
 	f := pairForm(t, m)
 	s := screen(m)
-	for _, want := range []string{"添加 daemon", "地址或邀请链接", "PIN（7 位，不显示）", "名称（可选）", "在本机记住设备凭据", "[ 配对 ]"} {
+	for _, want := range []string{"添加 daemon", "地址或邀请链接", "PIN（7 位，不显示）", "名称（可选）", "[ 配对 ]"} {
 		require.Thatf(t, strings.Contains(s, want), "missing %q:\n%s", want, s)
 	}
 	for _, row := range strings.Split(m.View().Content, "\n") {
@@ -323,8 +316,7 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	if f.focus != pairFieldName {
 		t.Fatalf("focus %d", f.focus)
 	}
-	at(3, f.rows[pairFieldRemember])
-	require.That(t, f.remember && f.focus == pairFieldRemember, "click did not toggle remember")
+	require.That(t, !strings.Contains(s, "记住设备凭据") && !strings.Contains(s, "勾选"))
 	at(f.submitX0+1, f.buttonRow)
 	if !strings.Contains(f.message, "请填写 daemon 地址") || called {
 		t.Fatalf("submit with no address: %q", f.message)

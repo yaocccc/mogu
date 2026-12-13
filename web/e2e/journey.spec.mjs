@@ -100,8 +100,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.getByTestId('connect-screen').waitFor()
   shots.push(await shot(page, 'journey-desktop-connect'))
   await page.getByTestId('connect-url').fill(env.url)
-  await pairForm(page, undefined, { remember: true })
-  await page.getByTestId('pair-connect').click()
+  await pairForm(page)
   await input(page).waitFor({ timeout: 15000 })
 
   // ---- project (set up when this sandbox has none for the directory) ----

@@ -196,13 +196,15 @@ func TestDaemonSwitchFailureAndBack(t *testing.T) {
 	require.That(t, m.conn == conn && m.daemonKey() == keyA, "stale retry applied")
 }
 
-// A credential paired without "remember" stays in memory only and is used
-// to switch; a saved daemon without any credential opens the pairing form.
-func TestDaemonSwitchMemoryCredential(t *testing.T) {
+// Approval saves the credential and enters the new workspace without an
+// intervening menu; a saved address without a credential still needs pairing.
+func TestDaemonSwitchPairedCredential(t *testing.T) {
 	m, dA := wideFixture(t)
 	m.setLanguage(i18n.English)
 	focusLive(t, m, dA, "a")
-	dB, urlB := newFakeDaemon(t)
+	dB, urlB := newGuardedDaemon(t, testCredential)
+	old, cur := m.daemonKey(), m.cur
+	typeText(t, m, "unsent draft")
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{urlB: {PID: 3, StartedAt: 3, DefaultCwd: "/project"}}, nil, &targets)
 	calls := make(chan pairCall, 1)
@@ -211,22 +213,26 @@ func TestDaemonSwitchMemoryCredential(t *testing.T) {
 	typeText(t, m, "7654321")
 	press(t, m, key(tea.KeyEnter))
 	<-calls
-	require.That(t, m.findPopup(pairTag) == nil && m.daemonKey() != config.DaemonAliasKey(urlB, false), "pairing switched or did not finish")
-	if tok, err := config.SavedDaemonToken(urlB); err != nil || tok != "" {
-		t.Fatalf("credential remembered: %v", err)
+	require.That(t, m.top() == nil && m.daemonKey() == config.DaemonAliasKey(urlB, false), "pairing did not enter the workspace")
+	require.That(t, m.parked[old] != nil && m.parked[old].cur == cur && cur.editor.Value() == "unsent draft")
+	if tok, err := config.SavedDaemonToken(urlB); err != nil || tok != testCredential {
+		t.Fatalf("credential not saved: %v", err)
+	}
+	if last, err := config.LastDaemon(); err != nil || last != m.daemonKey() {
+		t.Fatalf("did not remember workspace: %q %v", last, err)
 	}
 	dir := os.Getenv(proto.EnvStateDir)
 	filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
 		if err == nil && !e.IsDir() {
 			if b, _ := os.ReadFile(path); strings.Contains(string(b), testCredential) {
-				t.Errorf("credential written to %s", path)
+				if info, err := e.Info(); e.Name() != "daemon-tokens.json" || err != nil || info.Mode().Perm() != 0600 {
+					t.Errorf("credential in unexpected file or with wrong permissions: %s", path)
+				}
 			}
 		}
 		return nil
 	})
-	m.closeDaemonMenu()
-	drain(t, m, chooseKey(t, m, config.DaemonAliasKey(urlB, false)))
-	require.Thatf(t, len(targets) == 1 && targets[0].Token == testCredential && m.conn != nil, "memory credential not used: %+v", targets)
+	require.That(t, len(targets) == 1 && targets[0].Token == testCredential && m.conn != nil, "paired credential not used")
 	expect(t, dB, proto.MethodSessionsLive, nil)
 	require.That(t, !strings.Contains(screen(m), testCredential) && !strings.Contains(m.toast.text, testCredential), "credential shown")
 
@@ -257,7 +263,6 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	switchConnect(m, map[string]proto.DaemonInfo{urlB: {PID: 5, StartedAt: 5, DefaultCwd: "/project"}}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(urlB, "", switchCredential, true))
 	keyB := config.DaemonAliasKey(urlB, false)
-	m.memCreds[keyB] = switchCredential
 	cmd := chooseKey(t, m, keyB)
 	if next := m.update(cmd()); next != nil {
 		if msg := next(); msg != nil {
@@ -269,7 +274,8 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	if m.conn != nil || !m.link.authFailed || !strings.Contains(m.toast.text, "pair again") || strings.Contains(m.toast.text, switchCredential) {
 		t.Fatalf("link %+v toast %q", m.link, m.toast.text)
 	}
-	require.That(t, m.memCreds[keyB] == switchCredential, "unauthenticated refusal cleared pairing")
+	saved, err := config.SavedDaemonToken(urlB)
+	require.That(t, err == nil && saved == switchCredential, "unauthenticated refusal cleared pairing")
 	if s := screen(m); !strings.Contains(s, "pairing was refused") {
 		t.Fatalf("status:\n%s", s)
 	}
@@ -284,6 +290,8 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	typeText(t, m, "7654321")
 	press(t, m, key(tea.KeyEnter))
 	<-calls
+	saved, err = config.SavedDaemonToken(urlB)
+	require.That(t, err == nil && saved == testCredential && m.top() == nil, "did not save replacement or close pairing form")
 	if m.conn == nil || m.daemonKey() != keyB || m.link.authFailed {
 		t.Fatalf("not reconnected: %v %+v", m.conn, m.link)
 	}

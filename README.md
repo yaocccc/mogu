@@ -90,6 +90,8 @@ Open the URL printed by Vite (normally `http://127.0.0.1:5174/`). Run `bin/mogud
 - Sessions keep running after a client disconnects. Busy sessions finish in the background, and reconnecting restores your tabs.
 - Choose a model and thinking level. Native Codex speed options depend on the model. Pi Fastmode needs optional extensions. Both clients support dialogs and questionnaires.
 - Multiple clients can follow the same live session.
+- After the host approves a pairing, the TUI and Web save the credential and open that workspace. Web can also follow active sessions on other daemons at startup (opt in per daemon).
+- On phones, the Web header shows the current daemon and a New session button. The layout adjusts to the keyboard and safe areas. On touch phones, Enter adds a line; tap Send to submit.
 - An empty session shows a dashboard with activity, token and model usage, the Git worktree, and plan usage.
 - Projects, history, and sidebar Todo items. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
 - A send to the same instance continues the session. Sending to another instance creates a separate session, even when switching back. Its first message includes a Markdown excerpt of public conversation text and the current request. [Review what gets shared](docs/guide.md#choosing-backends) before switching.
@@ -153,7 +155,20 @@ Features are grouped by the date of their first commit in this repository, in Be
 - **[Webhooks](docs/notifications.md)** can notify a receiver of completion, failure, cancellation, input and approval requests. The [Worker example](examples/cloudflare-worker/README.md) forwards these notifications to Telegram.
 - **Fuzzy `@` file completion** gained ranking and caching in both clients. The TUI keeps focus when opening live tabs in the background and shows backend names when tabs use different instances. Web preserves drafts and unresolved input during restore and improves running indicators and mobile project switching.
 - **Sending messages** in the TUI and Web keeps a prompt visible while the native transcript catches up. Both clients remember Codex speed per model and check that the selected route still supports it.
-- **[Codex approvals](docs/protocol.md#5-answer-dialogs)** retain one-time and scoped command or host decisions. **Trust (directory)** persists across restarts for all Codex sessions with that exact working directory. See [configuration and revocation](docs/guide.md#mogudjson).
+- **[Codex approvals](docs/protocol.md#5-answer-dialogs)** support one-time and scoped command or host decisions.
+- **Codex `/compact`** runs on the native writer and waits for completion. The TUI and Web can fork a native Codex session at a selected turn.
+
+#### 2026-12-13
+
+- **TUI image preview**: rest the pointer on an `[imageN]` marker in a sent message to preview the attachment, using the Kitty graphics protocol first and `ueberzugpp` as a fallback.
+- **Large Pi sessions** keep visible history and live updates when their history exceeds the RPC frame budget, and TUI Markdown preserves code layout. Session processing, the TUI and Web are faster.
+- **Codex approvals** gained **Trust (directory)**, which persists across restarts for all Codex sessions with that exact working directory. See [configuration and revocation](docs/guide.md#mogudjson). Web follows running and waiting sessions across projects in ACTIVE.
+- **New Codex sessions** are named automatically after the first accepted message, and native titles stay in sync; manual names are kept.
+- **History and multiple daemons**: the dashboard aggregates history from all Pi and native Codex instances. Sessions from every daemon used during the current run stay in ACTIVE.
+- **[Transport encryption](docs/protocol.md#transport-encryption)**: WebSocket over TCP is always encrypted with Noise, PIN pairing uses CPace, and existing pairings stay valid. Web distinguishes connection failures from refused pairings and retries background connections.
+- **Cross-process session locks were removed**: within one daemon each session still has at most one writer, and lock files left by earlier versions are ignored. See [state directory](docs/guide.md#state-directory-and-security).
+- **Mobile Web** now adapts to the on-screen keyboard and safe areas. The header shows the session's daemon and a New session button. On touch phones, Enter adds a line.
+- **Pairing and multiple daemons**: after host approval, the TUI and Web save the credential and open the workspace. Web can follow active sessions on selected daemons at startup.
 
 ### Future directions
 
@@ -164,7 +179,7 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 | More clients | The TUI and early Web client share the [public protocol](docs/protocol.md) and store preferences locally | Improve Web and add clients such as Android, keeping third-party clients on equal footing |
 | Plugin system | Worker, Pi Fastmode and Dashboard have dedicated display data or protocol interfaces. There is no general plugin API yet | Let users replace integrations or provide dashboard content with plugins |
 | More backends | The daemon adapts Pi and native Codex App Server. Clients never access native files or processes | Explore Claude Code and ACP, neither of which is configurable yet, while keeping the protocol backward compatible |
-| Multi-machine deployment | Clients keep one foreground workspace. Sessions from every daemon used in this run stay in the Active list; selecting one opens it on its own daemon without changing the workspace | Use several machines more fully from one client, e.g. keeping the multi-machine list across restarts and more cross-daemon views |
+| Multi-machine deployment | Clients keep one foreground workspace. Sessions from every daemon used in this run stay in the Active list; selecting one opens it on its own daemon without changing the workspace. Web can opt in per daemon to follow its active sessions on startup | Use several machines more fully from one client, e.g. restoring the multi-machine list in the TUI and more cross-daemon views |
 | Relay | Direct access works over a trusted private network, an SSH tunnel or a TLS reverse proxy | Relay authenticated WebSocket traffic so clients can reach a daemon without a direct connection |
 
 ## Documentation

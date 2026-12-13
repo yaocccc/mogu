@@ -80,7 +80,7 @@ function closed() {
 }
 
 const control =
-  'flex h-7 min-w-0 items-center gap-1 rounded-control px-1.5 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted'
+  'flex h-7 min-w-0 items-center gap-1 rounded-control px-1.5 max-md:h-10 max-md:px-2 text-meta text-muted transition-colors hover:bg-hover hover:text-fg disabled:hover:bg-transparent disabled:hover:text-muted'
 </script>
 
 <template>
@@ -108,7 +108,7 @@ const control =
         >
           <Icon name="sparkles" :size="13" class="shrink-0" />
           <span class="min-w-0 truncate font-mono" data-testid="model-name">{{ selectedLabel || t('Select model', '选择模型') }}</span>
-          <span v-if="currentLabel" class="min-w-0 truncate text-caption text-dim" :title="t('Current settings', '当前设置') + ': ' + currentLabel">({{ t('now', '当前') }}: {{ currentLabel }})</span>
+          <span v-if="currentLabel" class="min-w-0 truncate text-caption text-dim max-md:hidden" :title="t('Current settings', '当前设置') + ': ' + currentLabel">({{ t('now', '当前') }}: {{ currentLabel }})</span>
           <span v-if="multiplier" class="shrink-0 rounded-control bg-accent-soft px-1 font-mono text-caption text-accent" data-testid="model-fast">{{ multiplier }}</span>
           <Icon v-if="!readOnly" name="chevron-down" :size="11" class="shrink-0 text-dim" />
         </button>

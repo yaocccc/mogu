@@ -56,6 +56,22 @@
   }
 }
 
+/* With viewport-fit=cover, keep the whole shell (including its drawers)
+   inside the visible rectangle between the notch, keyboard and home bar. */
+@media (pointer: coarse) {
+  #app {
+    position: fixed;
+    top: calc(var(--mg-viewport-top) + env(safe-area-inset-top));
+    left: env(safe-area-inset-left);
+    right: env(safe-area-inset-right);
+    height: calc(var(--mg-viewport-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  /* Prevent iOS from zooming on focus without disabling user zoom. */
+  :where(input:not([type='checkbox'], [type='radio']), textarea, select) {
+    font-size: 16px;
+  }
+}
+
 /*
  * Scrollbars, for every scrolling element: a thin rounded thumb in the
  * theme's --mg-scroll color on a transparent track, a little darker on

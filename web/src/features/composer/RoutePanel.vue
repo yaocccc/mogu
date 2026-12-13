@@ -71,7 +71,7 @@ async function pick(r: ModelRoute, effort = '', close = true) {
     <header class="flex items-center gap-2 border-b border-line px-3 py-2">
       <span class="flex-1 text-caption font-semibold uppercase tracking-wide text-muted">{{ t('Next turn model', '下轮模型') }}</span>
       <Spinner v-if="busy" class="size-3 text-dim" />
-      <IconButton icon="x" :size="14" :aria-label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg" @click="emit('close')" />
+      <IconButton icon="x" :size="14" :aria-label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg max-md:p-2.5" @click="emit('close')" />
     </header>
     <div v-if="several" class="flex flex-wrap gap-1 border-b border-line px-3 py-2" data-testid="backend-filters">
       <button v-for="id in filters" :key="id" :data-filter="id" :aria-pressed="backend === id" class="max-w-full truncate rounded-control px-2 py-0.5 text-meta text-muted hover:bg-hover aria-pressed:bg-selected aria-pressed:font-medium aria-pressed:text-selected-fg" @click="backend = id; root?.focus()">{{ id ? labels.get(id) : t('All', '全部') }}</button>

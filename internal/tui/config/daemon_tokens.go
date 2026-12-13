@@ -13,8 +13,8 @@ import (
 
 // Remembered daemon tokens live in their own file in the state directory,
 // never in tui.json. They are keyed by the canonical endpoint
-// (DaemonAliasKey), only written when the user asked to remember a token,
-// and no error ever includes a token or the file content.
+// (DaemonAliasKey) and saved after approval, never from startup flags.
+// No error ever includes a token or the file content.
 
 const daemonTokensFile = "daemon-tokens.json"
 

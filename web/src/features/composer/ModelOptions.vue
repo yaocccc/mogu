@@ -34,7 +34,7 @@ const groups = computed(() => {
         <button
           v-for="level in g.levels"
           :key="level"
-          class="rounded-full border px-2.5 py-0.5 font-mono text-meta transition-colors"
+          class="rounded-full border px-2.5 py-0.5 font-mono text-meta transition-colors max-md:px-3 max-md:py-2"
           :class="level === g.value ? 'border-accent bg-accent-soft text-fg' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
           :disabled="busy"
           :aria-pressed="level === g.value"

@@ -21,10 +21,13 @@ import ModelControls from './ModelControls.vue'
 import { bindingKey, needsNextTurn, routed } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
 import StatusBar from './StatusBar.vue'
+import { touchPhone } from '@/lib/media'
 
 /**
  * The input box. Enter sends; Shift+Enter or Ctrl+J adds a line; Enter while
- * an input method is composing never sends. While the session runs, Enter
+ * an input method is composing never sends. On a touch phone (coarse pointer,
+ * short edge at most 768px, either orientation) plain Enter adds a line and
+ * only the Send button sends; an open completion list still takes Enter. While the session runs, Enter
  * uses the daemon's available intents; Esc stops the run and Alt+↑
  * takes queued messages back. "/" completes commands, "@" files. Images can
  * be pasted, dropped or attached.
@@ -194,7 +197,9 @@ function resize() {
   const el = area.value
   if (!el) return
   el.style.height = 'auto'
-  el.style.height = Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4)) + 'px'
+  // The CSS max-height follows the visible viewport (soft keyboard included).
+  const max = parseFloat(getComputedStyle(el).maxHeight)
+  el.style.height = Math.min(el.scrollHeight, Number.isFinite(max) && max > 0 ? max : Math.round(window.innerHeight * 0.4)) + 'px'
 }
 watch(text, () => nextTick(resize))
 watch(
@@ -273,6 +278,8 @@ function onKey(e: KeyboardEvent) {
       }
     }
   }
+  // A touch phone's return key types a new line; the Send button sends.
+  if (enter && touchPhone.value) return
   if (enter) void send()
   else if (e.key === 'j' && e.ctrlKey && plain) insertNewline(e.target as HTMLTextAreaElement)
   else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab) void dequeue(props.tab)
@@ -335,14 +342,19 @@ const placeholder = computed(() => {
     return owner ? t(`Read-only (${owner})`, `只读（${owner}）`) : t('Read-only', '只读')
   }
   if (busy.value) return t('Steer the running task…', '引导正在运行的任务…')
+  if (touchPhone.value) return t('Message pi…  /  @', '给 pi 发消息…  /  @')
   return t('Message pi…  /command  @file', '给 pi 发消息…  /命令  @文件')
+})
+const sendTitle = computed(() => {
+  if (busy.value && !needsNextTurn(props.tab)) return t('Steer the active turn', '引导当前轮次')
+  return touchPhone.value ? t('Send', '发送') : t('Send (Enter)', '发送（Enter）')
 })
 const accept_ = IMAGE_TYPES.join(',')
 const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
 </script>
 
 <template>
-  <div class="shrink-0 pb-3 pt-1 sm:pb-4" data-testid="composer">
+  <div class="shrink-0 pb-2 pt-1 sm:pb-4" data-testid="composer">
     <div :class="COLUMN_CLASS">
     <div class="relative" data-testid="composer-column">
       <!-- completion -->
@@ -352,7 +364,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         data-testid="completion"
         :data-kind="kind"
       >
-        <div role="listbox" class="max-h-72 overflow-y-auto py-1">
+        <div role="listbox" class="max-h-[min(18rem,calc(var(--mg-viewport-height)*0.35))] overflow-y-auto overscroll-contain py-1">
           <div v-if="kind === 'file' && files.waiting && !items.length" class="flex items-center gap-2 px-3 py-2 text-ui text-dim">
             <Spinner />
             {{ t('Searching files…', '正在搜索文件…') }}
@@ -363,7 +375,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             role="option"
             :aria-selected="i === selected"
             :data-label="item.label"
-            class="mx-1 flex cursor-pointer items-baseline gap-2 rounded-control px-2.5 py-1.5 text-ui"
+            class="mx-1 flex cursor-pointer items-baseline gap-2 rounded-control px-2.5 py-1.5 text-ui max-md:py-2.5"
             :class="i === selected ? 'bg-selected text-selected-fg' : 'hover:bg-hover'"
             @mouseenter="selected = i"
             @mousedown.prevent="accept(item)"
@@ -392,12 +404,12 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         @drop="onTransfer"
       >
         <!-- attachments -->
-        <div v-if="attachments.length" class="flex flex-wrap gap-2 px-3 pt-3" data-testid="attachments">
-          <div v-for="a in attachments" :key="a.id" class="group relative overflow-hidden rounded-control border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
+        <div v-if="attachments.length" class="flex flex-wrap gap-2 px-3 pt-3 max-md:flex-nowrap max-md:overflow-x-auto max-md:overscroll-x-contain max-md:pt-2.5" data-testid="attachments">
+          <div v-for="a in attachments" :key="a.id" class="group relative shrink-0 overflow-hidden rounded-control border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
             <img :src="dataURL(a)" :alt="a.name" class="h-16 w-16 object-cover" draggable="false" />
             <IconButton
               icon="x" :size="11" :stroke="2.4"
-              class="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-fg/80 text-bg opacity-90 hover:opacity-100"
+              class="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-fg/80 text-bg opacity-90 hover:opacity-100 max-md:h-7 max-md:w-7"
               :title="t('Remove', '移除')"
               :aria-label="t('Remove image', '移除图片')"
               data-testid="remove-image" @click="removeImage(a.id)"
@@ -412,7 +424,8 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           :disabled="!tab || readOnly"
           :placeholder="placeholder"
           spellcheck="false"
-          class="block max-h-[40vh] w-full resize-none bg-transparent px-4 pb-1 pt-3 text-body outline-none placeholder:text-dim"
+          :enterkeyhint="touchPhone ? 'enter' : 'send'"
+          class="block max-h-[calc(var(--mg-viewport-height)*0.4)] w-full resize-none overscroll-contain bg-transparent px-4 pb-1 pt-3 text-body outline-none placeholder:text-dim max-md:max-h-[calc(var(--mg-viewport-height)*0.3)] max-md:px-3.5 max-md:pt-2.5 max-md:text-[16px]"
           data-testid="composer-input"
           @keydown="onKey"
           @keyup="syncCaret"
@@ -423,10 +436,10 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           @compositionstart="composing = true"
           @compositionend="composing = false"
         />
-        <div class="flex items-center gap-1 px-2 pb-2 pt-1 sm:px-2.5">
+        <div class="flex items-center gap-1 px-2 pb-2 pt-1 sm:px-2.5 max-md:px-1.5 max-md:pb-1.5 max-md:pt-0">
           <IconButton
             icon="image" :disabled="!tab || readOnly"
-            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg"
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-dim hover:bg-hover hover:text-fg max-md:h-10 max-md:w-10"
             :title="t(`Attach images (PNG, JPEG, GIF, WebP · ${maxMiB} MiB in total)`, `附加图片（PNG、JPEG、GIF、WebP · 共 ${maxMiB} MiB）`)"
             :aria-label="t('Attach images', '附加图片')"
             data-testid="attach" @click="fileInput?.click()"
@@ -435,11 +448,11 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           <div class="flex min-w-0 flex-1 items-center">
             <ModelControls :tab="tab" />
           </div>
-          <button v-if="busy && routed()" :disabled="!canSend" class="shrink-0 p-1 text-meta" @click="send(true)">{{ t('Next', '下轮') }}</button>
+          <button v-if="busy && routed()" :disabled="!canSend" class="shrink-0 p-1 text-meta max-md:min-h-10 max-md:px-2" @click="send(true)">{{ t('Next', '下轮') }}</button>
           <template v-if="busy">
             <!-- A round button with a solid square, the usual "stop generating" mark. -->
             <button
-              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-fg/85 text-bg transition-colors hover:bg-fg"
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-fg/85 text-bg transition-colors hover:bg-fg max-md:h-10 max-md:w-10"
               data-testid="stop"
               :title="t('Stop the run (Esc)', '中止运行（Esc）')"
               :aria-label="t('Stop the run', '中止运行')"
@@ -449,9 +462,9 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             </button>
           </template>
           <button
-            class="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-opacity hover:opacity-90"
+            class="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-opacity hover:opacity-90 max-md:h-10 max-md:w-10"
             :disabled="!canSend"
-            :title="busy && !needsNextTurn(tab) ? t('Steer the active turn', '引导当前轮次') : t('Send (Enter)', '发送（Enter）')"
+            :title="sendTitle"
             :aria-label="t('Send', '发送')"
             data-testid="send"
             @click="send(false, busy)"
