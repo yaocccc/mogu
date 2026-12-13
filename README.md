@@ -168,6 +168,7 @@ Features are grouped by the date of their first commit in this repository, in Be
 - **[Transport encryption](docs/protocol.md#transport-encryption)**: WebSocket over TCP is always encrypted with Noise, PIN pairing uses CPace, and existing pairings stay valid. Web distinguishes connection failures from refused pairings and retries background connections.
 - **Cross-process session locks were removed**: within one daemon each session still has at most one writer, and lock files left by earlier versions are ignored. See [state directory](docs/guide.md#state-directory-and-security).
 - **Mobile Web** now adapts to the on-screen keyboard and safe areas. The header shows the session's daemon and a New session button. On touch phones, Enter adds a line.
+- **Web input history**: as in the TUI, press ↑ in an empty input to recall this session's sent messages and ↓ to return.
 - **Pairing and multiple daemons**: after host approval, the TUI and Web save the credential and open the workspace. Web can follow active sessions on selected daemons at startup.
 
 ### Future directions

@@ -138,6 +138,90 @@ describe('composer keys', () => {
   })
 })
 
+describe('input history', () => {
+  async function historyTab(env: Env, handle: string, texts: string[]) {
+    const tab = env.store.openSession({ session: handle })!
+    const items = texts.map((text, i) => ({ id: handle + i, role: i % 2 ? 'assistant' : 'user', text }))
+    await env.reply(Methods.SessionSubscribe, snapshot(handle, 1, items))
+    env.store.activate(tab.id)
+    return env.store.getTab(tab.id)!
+  }
+  // Returns whether the composer took the key (else the textarea moves the caret).
+  async function press(w: VueWrapper, key: string, opts: KeyboardEventInit = {}) {
+    const ev = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true, ...opts })
+    w.get('textarea').element.dispatchEvent(ev)
+    await flush()
+    return ev.defaultPrevented
+  }
+
+  it('recalls sent messages newest first with ↑ in an empty box and returns with ↓, as in the TUI', async () => {
+    const env = await setup()
+    // user, assistant, user, assistant, user: the newest repeats the first.
+    const tab = await historyTab(env, 'h-r', ['first', 'answer', ' /model\x1b[31m gpt ', 'answer', 'first'])
+    const w = mountComposer(env, tab)
+    const draft = () => env.store.getTab(tab.id)!.draft
+    expect(await press(w, 'ArrowUp')).toBe(true)
+    expect(draft()).toBe('first')
+    expect(await press(w, 'ArrowUp')).toBe(true)
+    expect(draft()).toBe('/model gpt') // cleaned, and no command list takes the arrows
+    expect(w.find('[data-testid="completion"]').exists()).toBe(false)
+    expect(await press(w, 'ArrowUp')).toBe(true) // the oldest: stays
+    expect(draft()).toBe('/model gpt')
+    expect(await press(w, 'ArrowDown')).toBe(true)
+    expect(draft()).toBe('first')
+    expect(await press(w, 'ArrowDown')).toBe(true)
+    expect(draft()).toBe('')
+    expect(await press(w, 'ArrowDown')).toBe(false)
+    // Whitespace counts as empty and comes back.
+    await type(w, '  ')
+    expect(await press(w, 'ArrowUp')).toBe(true)
+    expect(draft()).toBe('first')
+    expect(await press(w, 'ArrowDown')).toBe(true)
+    expect(draft()).toBe('  ')
+    expect(env.sock().methods()).not.toContain(Methods.SessionPrompt)
+  })
+
+  it('leaves arrows to the textarea for typed or edited text, modifiers, IME and completion, per tab', async () => {
+    const env = await setup()
+    const a = await historyTab(env, 'h-a', ['from A'])
+    const w = mountComposer(env, a)
+    const draft = (id = a.id) => env.store.getTab(id)!.draft
+    await type(w, 'mine')
+    expect(await press(w, 'ArrowUp')).toBe(false)
+    expect(draft()).toBe('mine')
+    await type(w, '')
+    expect(await press(w, 'ArrowUp', { shiftKey: true })).toBe(false)
+    expect(await press(w, 'ArrowUp', { ctrlKey: true })).toBe(false)
+    expect(await press(w, 'ArrowUp', { isComposing: true })).toBe(false)
+    expect(await press(w, 'ArrowDown')).toBe(false)
+    expect(draft()).toBe('')
+    // Editing a recalled message ends browsing.
+    expect(await press(w, 'ArrowUp')).toBe(true)
+    await type(w, 'from A!')
+    expect(await press(w, 'ArrowUp')).toBe(false)
+    expect(await press(w, 'ArrowDown')).toBe(false)
+    expect(draft()).toBe('from A!')
+    // Typing the old text again must not resume a previous browsing position.
+    await type(w, 'from A')
+    expect(await press(w, 'ArrowDown')).toBe(false)
+    expect(draft()).toBe('from A')
+    // An open completion list keeps its arrows.
+    await type(w, '/')
+    expect(w.find('[data-testid="completion"]').exists()).toBe(true)
+    expect(await press(w, 'ArrowUp')).toBe(true)
+    expect(draft()).toBe('/')
+    // Each tab has its own history; browsing A does not leak into B.
+    await type(w, '')
+    expect(await press(w, 'ArrowUp')).toBe(true)
+    const b = await historyTab(env, 'h-b', ['from B'])
+    await w.setProps({ tab: b })
+    expect(await press(w, 'ArrowDown')).toBe(false)
+    expect(await press(w, 'ArrowUp')).toBe(true)
+    expect(draft(b.id)).toBe('from B')
+    expect(draft()).toBe('from A')
+  })
+})
+
 describe('first send and staged settings', () => {
   it('passes a model and level chosen on a draft to session.new', async () => {
     const env = await setup()

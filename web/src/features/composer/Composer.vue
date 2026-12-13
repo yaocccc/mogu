@@ -16,6 +16,7 @@ import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
 import { isOnline } from './models'
 import { queued } from './queue'
+import { recallStep, type Recall } from './recall'
 import { attachmentsOf, composer, loadCommands, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
 import { bindingKey, needsNextTurn, routed } from '@/stores/routes'
@@ -29,7 +30,8 @@ import { touchPhone } from '@/lib/media'
  * short edge at most 768px, either orientation) plain Enter adds a line and
  * only the Send button sends; an open completion list still takes Enter. While the session runs, Enter
  * uses the daemon's available intents; Esc stops the run and Alt+↑
- * takes queued messages back. "/" completes commands, "@" files. Images can
+ * takes queued messages back. ↑ in an empty box recalls sent messages and ↓
+ * goes back (recall.ts). "/" completes commands, "@" files. Images can
  * be pasted, dropped or attached.
  *
  * Controls and state are kept apart: inside the box only things you act on
@@ -115,11 +117,12 @@ function showFiles(key: string, list: string[]) {
 watch([kind, () => slash.value, () => at.value?.query], () => (selected.value = 0))
 watch(text, (v) => {
   if (dismissed.value !== null && dismissed.value !== v) dismissed.value = null
+  if (recall && recall.entries[recall.index] !== v) recall = null
 })
 
 // Pi commands of a running session load when "/" is typed.
 watch(
-  () => [slash.value !== null, bindingKey(props.tab), online.value] as const,
+  () => [kind.value === 'slash', bindingKey(props.tab), online.value] as const,
   ([typing]) => {
     if (typing) void loadCommands(props.tab)
   },
@@ -251,6 +254,25 @@ function insertNewline(el: HTMLTextAreaElement) {
   setCaret(r.caret)
 }
 
+// ---- input history (as in the TUI) ----
+
+let recall: Recall | null = null
+watch([() => props.tab?.id, () => bindingKey(props.tab)], () => (recall = null))
+
+function recallInput(tab: Tab, delta: -1 | 1): boolean {
+  const next = recallStep(tab.snapshot?.items, recall, text.value, delta)
+  if (!next) return false
+  recall = next.index === 0 ? null : next
+  const value = next.entries[next.index]
+  if (value !== text.value) {
+    // Don't let a recalled /command or @file open a completion list.
+    dismissed.value = value
+    text.value = value
+    setCaret(value.length)
+  }
+  return true
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.isComposing || composing.value || e.keyCode === 229) return
   const plain = !e.shiftKey && !e.altKey && !e.metaKey
@@ -278,6 +300,8 @@ function onKey(e: KeyboardEvent) {
       }
     }
   }
+  const arrow = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
+  if (arrow && plain && !e.ctrlKey && !showList.value && props.tab && recallInput(props.tab, arrow)) return e.preventDefault()
   // A touch phone's return key types a new line; the Send button sends.
   if (enter && touchPhone.value) return
   if (enter) void send()

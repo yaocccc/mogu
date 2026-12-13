@@ -3,7 +3,7 @@
 // 16px (no iOS zoom on focus), long drafts, many images and the completion
 // list scroll inside a short visible viewport (soft keyboard open) while
 // Send stays on screen, and nothing overflows at 320px in Chinese. A desktop
-// keeps Enter to send.
+// keeps Enter to send, and ↑/↓ in an empty input recall sent messages.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { launch, open, pairPage, send, serve, shot } from './helpers.mjs'
@@ -173,7 +173,16 @@ test('desktop keeps Enter to send', { timeout: 60000 }, async () => {
   await send(page, 'desktop enter')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   assert.equal(await page.getByTestId('composer-input').inputValue(), '')
-  assert.ok((await userTurns(page, 'desktop enter')) >= 1)
+  const turns = await userTurns(page, 'desktop enter')
+  assert.ok(turns >= 1)
+  // ↑ in an empty input recalls the last sent message, ↓ restores the empty draft.
+  const input = page.getByTestId('composer-input')
+  await input.focus()
+  await input.press('ArrowUp')
+  assert.equal(await input.inputValue(), 'desktop enter')
+  await input.press('ArrowDown')
+  assert.equal(await input.inputValue(), '')
+  assert.equal(await userTurns(page, 'desktop enter'), turns, 'recall sent a message')
   assert.deepEqual(errors, [])
   await context.close()
 })

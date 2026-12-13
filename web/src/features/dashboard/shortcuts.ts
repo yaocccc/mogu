@@ -16,6 +16,7 @@ export const KEY_HINTS: KeyHint[] = [
   { keys: ['Enter'], label: () => t('Send the message', '发送消息') },
   { keys: ['Shift+Enter', 'Ctrl+J'], label: () => t('New line', '换行') },
   { keys: ['/'], label: () => t('Commands (type at the start of the input)', '命令（在输入开头键入）') },
+  { keys: ['↑', '↓'], label: () => t('Recall sent messages from an empty input (↑ older, ↓ newer)', '输入为空时，按 ↑ 回溯已发送消息，按 ↓ 逐条返回') },
   { keys: ['↑', '↓'], label: () => t('Move in completions and lists', '在补全和列表中移动') },
   { keys: ['Tab', 'Enter'], label: () => t('Accept a completion', '接受补全') },
   { keys: ['Esc'], label: () => t('Close a dialog, the details pane or the sidebar drawer', '关闭对话框、详情面板或侧栏抽屉') },
