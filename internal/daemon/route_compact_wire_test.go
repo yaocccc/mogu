@@ -8,20 +8,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestCodexCompactColdAndLive(t *testing.T) {
 	e := queueEdgeFixture(t)
+	blockOldSessionLocks(t, filepath.Join(e.root, "home"))
 	m := discoveredCodex(t, e)
+	require.That(t, !m.ReadOnly && m.Owner == "" && m.Phase == proto.PhaseCold, m)
 	p := proto.CompactParams{Session: m.Session, Instructions: "keep details"}
 	err := e.w.wait(e.w.send(proto.MethodSessionCompact, p), nil)
 	require.That(t, err != nil && err.Code == proto.CodeBadRequest && strings.Contains(err.Message, "instructions"), err)
 	p.Instructions = ""
-	release := holdCodexLease(t, e.cxHome, m.NativeID)
+	release := daemon.HoldWriterCleanup(t, e.s, "cx")
 	err = e.w.wait(e.w.send(proto.MethodSessionCompact, p), nil)
-	require.That(t, err != nil && err.Code == proto.CodeReadOnly, err)
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "cleanup_pending", err)
 	release()
 	require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "opened a blocked writer")
 

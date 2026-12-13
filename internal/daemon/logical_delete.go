@@ -54,8 +54,8 @@ type nativeRemoval struct {
 	remove func() error
 }
 
-// Each callback holds its lease until the whole batch returns. Reaching run
-// means every remaining member has passed its native identity and idle checks.
+// Reaching run means every remaining member has passed its native identity
+// and idle checks.
 // Members are ordered by native key (Codex before Pi), so an older App Server
 // can reject deletion before we unlink any Pi history.
 func (s *Server) withRemovals(ctx context.Context, row catalog.Logical, members []catalog.Member, ready []nativeRemoval, run func([]nativeRemoval) error) error {

@@ -13,20 +13,19 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 type observedPiProof struct {
 	*pi.Driver
-	acquired chan struct{}
+	acquired chan driver.IdleProof
 }
 
 func (d observedPiProof) AcquireIdle(ctx context.Context, k driver.NativeKey) (driver.IdleProof, error) {
 	proof, err := d.Driver.AcquireIdle(ctx, k)
 	if err == nil {
 		select {
-		case d.acquired <- struct{}{}:
+		case d.acquired <- proof:
 		default:
 		}
 	}
@@ -68,21 +67,19 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			_, err = idx.AdvanceOperation(ctx, "op", "send_attempting", "accepted", "ack", "")
 			must(err)
 			must(idx.RecoverOperations(ctx))
-			observed := observedPiProof{d, make(chan struct{}, 1)}
+			observed := observedPiProof{d, make(chan driver.IdleProof, 1)}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "other", Kind: "pi", Driver: observed, Health: driver.Ready})
 			must(err)
 			h := &handle{s: &Server{ctx: ctx, index: idx, backends: reg}, logicalID: l.ID, logicalOnly: true, jobs: make(chan func()), done: make(chan struct{})}
 			defer func() { cancel(); h.ops.Wait() }()
 			h.reconcilePiTail()
+			var proof driver.IdleProof
+			select {
+			case proof = <-observed.acquired:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no proof")
+			}
 			if test == "post_failed" {
-				select {
-				case <-observed.acquired:
-				case <-time.After(3 * time.Second):
-					t.Fatal("no proof")
-				}
-				if status, err := rpc.ProbeSession(agent, file); err != nil || status.Busy {
-					t.Fatal("local proof is not an external writer", status, err)
-				}
 				close(h.done)
 			} else {
 				select {
@@ -93,10 +90,7 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 						h.routes.epoch++
 						h.routes.transition.Store(true)
 					}
-					if w, e := rpc.AcquireSession(agent, file); e == nil {
-						w.Close()
-						t.Fatal("unprotected callback")
-					}
+					must(proof.Check()) // still usable until the actor discards it
 					cb()
 				case <-time.After(3 * time.Second):
 					t.Fatal("missing callback")
@@ -106,9 +100,9 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 			op, err := idx.Operation(t.Context(), "op")
 			must(err)
 			require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
-			w, err := rpc.AcquireSession(agent, file)
-			must(err)
-			must(w.Close())
+			if err := proof.Check(); err == nil {
+				t.Fatal("discarded proof still holds the selected file")
+			}
 		})
 	}
 }

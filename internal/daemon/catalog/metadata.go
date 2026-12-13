@@ -8,14 +8,14 @@ import (
 )
 
 // Aliases lists configured instances which have authenticated the same native
-// identity. An alias is a locator, never a second owner or writer lock.
+// identity. An alias is a locator, never a second owner.
 func (s *Store) Aliases(ctx context.Context, k driver.NativeKey) ([]string, error) {
 	return collect(ctx, s.db, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
 }
 
 // CheckPiMutation admits a logical native mutation only for an authenticated
 // sole native reference, without pending delivery or transfer work. The daemon
-// serializes the check with local opens and the member's actor and file lease.
+// serializes the check with local opens and the member's actor.
 func (s *Store) CheckPiMutation(ctx context.Context, id string, k driver.NativeKey) error {
 	if err := checkPredicate(ctx, s.db, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` AND (SELECT count(*) FROM segments WHERE logical_id=l.logical_id)<=1 AND NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k)); err != nil {
 		return err

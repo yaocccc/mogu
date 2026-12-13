@@ -4,63 +4,16 @@ package daemon_test
 
 import (
 	"encoding/json"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// The child owns the same native writer lock as a second daemon process.
-func TestCodexLeaseHolderProcess(t *testing.T) {
-	root := os.Getenv("MOGU_TEST_HELD_CODEX_ROOT")
-	if root == "" {
-		return
-	}
-	scope, err := native.NewScope(root, "")
-	require.NoError(t, err)
-	key, err := scope.Key(os.Getenv("MOGU_TEST_HELD_THREAD"))
-	require.NoError(t, err)
-	lease, err := scope.Acquire(key)
-	require.NoError(t, err)
-	if _, err = os.Stdout.Write([]byte("!")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = io.Copy(io.Discard, os.Stdin); err != nil {
-		t.Fatal(err)
-	}
-	require.NoError(t, lease.Close())
-}
-func holdCodexLease(t *testing.T, root, id string) func() {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCodexLeaseHolderProcess$")
-	cmd.Env = append(os.Environ(), "MOGU_TEST_HELD_CODEX_ROOT="+root, "MOGU_TEST_HELD_THREAD="+id)
-	in, err := cmd.StdinPipe()
-	require.NoError(t, err)
-	out, err := cmd.StdoutPipe()
-	require.NoError(t, err)
-	if err = cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	release := sync.OnceFunc(func() {
-		in.Close()
-		if err := cmd.Wait(); err != nil {
-			t.Error(err)
-		}
-	})
-	t.Cleanup(release)
-	var ready [1]byte
-	if _, err = io.ReadFull(out, ready[:]); err != nil || ready[0] != '!' {
-		t.Fatal("external lease not ready", err)
-	}
-	return release
-}
 func checkReconcileBlocked(t *testing.T, e edgeFixture, h string, v uint64) {
 	t.Helper()
 	p := proto.SubmitParams{Session: h, RouteID: e.cx, ExpectedSelectionVersion: &v, OperationID: "blocked", Intent: "next", Text: "blocked"}
@@ -122,10 +75,10 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 			var release func()
 			if mode == "lost_ack_unreadable" {
 				// No actor: acknowledge runs its cold probe before replying. Restore
-				// readability but hold the writer lock across open and the rejection.
+				// readability but keep local writer cleanup pending across open and rejection.
 				writeJSON(t, cfg, map[string]any{"unavailable": []string{"thread/read"}})
 				e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"}, nil)
-				release = holdCodexLease(t, e.cxHome, m.NativeID)
+				release = daemon.HoldWriterCleanup(t, e.s, "cx")
 				writeJSON(t, cfg, map[string]any{})
 			}
 			opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})

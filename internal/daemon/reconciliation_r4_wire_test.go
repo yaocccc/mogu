@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -127,8 +128,7 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 				}
 				var release func()
 				if mode == "ack_handle" || mode == "submit" || mode == "resume" {
-					agent := filepath.Join(e.root, "secondary")
-					release = externalLease(t, agent, filepath.Join(agent, "sessions", "proj", "existing.jsonl"))
+					release = daemon.HoldWriterCleanup(t, e.s, "secondary")
 				}
 				m = coldEdge(t, e, m.LogicalID)
 				if release != nil {

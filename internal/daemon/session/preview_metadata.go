@@ -103,7 +103,7 @@ func previewString(raw json.RawMessage) string {
 }
 
 // BlankSessionThinking recovers metadata that Pi's startup ignores until the
-// branch contains a conversation. Called under the writer lease; never use a
+// branch contains a conversation. Called before starting Pi; never use a
 // stale tab preference after another writer has started a conversation.
 func BlankSessionThinking(path string) (string, error) {
 	info, err := os.Lstat(path)

@@ -34,7 +34,7 @@ func (s *Server) nativePiOwner(m catalog.Member) bool {
 }
 
 // Never use a caller's file, or an instance alias, to authorize mutation.
-// Only the original Pi instance can supply the lease namespace and locator.
+// Only the original Pi instance can supply the storage namespace and locator.
 func (s *Server) mutateLogicalPi(ctx context.Context, row catalog.Logical, m catalog.Member, rename bool, name string) error {
 	kind := deletePi
 	if rename {
@@ -96,20 +96,18 @@ func (s *Server) withPiMutation(ctx context.Context, row catalog.Logical, m cata
 		return logicalUnavailable("unverified_identity")
 	}
 	selected := session.SelectedMutationIdentity(file, st)
-	return s.withMutationLease(d.LegacyConfig().AgentDir, file, func() error {
-		if _, err := d.CreatedLease(m.Key, row.CWD, rel); err != nil {
-			return logicalUnavailable("unverified_identity")
-		}
-		current, err := os.Lstat(file)
-		if err != nil || !selected.Matches(current) || !pi.SingleLink(current) {
-			return logicalUnavailable("unverified_identity")
-		}
-		f, err := session.InspectSelectedMutationFile(file, m.Key.ID, selected)
-		if err != nil {
-			return err
-		}
-		return run(f)
-	})
+	if _, err := d.CreatedLease(m.Key, row.CWD, rel); err != nil {
+		return logicalUnavailable("unverified_identity")
+	}
+	current, err := os.Lstat(file)
+	if err != nil || !selected.Matches(current) || !pi.SingleLink(current) {
+		return logicalUnavailable("unverified_identity")
+	}
+	f, err := session.InspectSelectedMutationFile(file, m.Key.ID, selected)
+	if err != nil {
+		return err
+	}
+	return run(f)
 }
 
 // Commit only while the original actor still holds the admission fence.

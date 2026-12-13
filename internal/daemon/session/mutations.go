@@ -18,7 +18,7 @@ import (
 // MutationFile binds an explicit selector action to a validated native v3 file.
 // It never creates, rewrites, migrates or follows a symlink. The UI reserves its
 // path and closes its own writer before removal. Independent applications must
-// still not edit this same history concurrently (pi has no shared writer lock).
+// still not edit this same history concurrently.
 type MutationFile struct {
 	path, id string
 	info     os.FileInfo
@@ -80,10 +80,9 @@ func (m MutationIdentity) Matches(info os.FileInfo) bool {
 }
 
 // InspectSelectedMutationFile is InspectMutationFile bound to the identity
-// captured at selection. Call it after acquiring the session lock: a file that
-// replaced the selected one, even a valid copy with the same session ID, is
-// rejected. Native history is append-only, so the owned writer may have grown
-// the selected file but can never have shrunk it.
+// captured at selection. A replacement, even a valid copy with the same
+// session ID, is rejected. Native history is append-only, so the owned
+// writer may have grown the selected file but can never have shrunk it.
 func InspectSelectedMutationFile(path, expectedID string, selected MutationIdentity) (*MutationFile, error) {
 	if selected.info == nil || selected.path != path {
 		return nil, errors.New("selected session file identity was not captured")

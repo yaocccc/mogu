@@ -5,5 +5,5 @@ package main
 import "errors"
 
 func lockState(string) (func(), error) {
-	return nil, errors.New("daemon requires Unix session locking; use WSL on Windows")
+	return nil, errors.New("daemon requires Unix file locking; use WSL on Windows")
 }

@@ -25,6 +25,25 @@ func TestReadPreviewValidatesHeaderAndPreservesNativeBranch(t *testing.T) {
 	require.That(t, string(after) == contents, "preview wrote to history")
 }
 
+func TestReadForkSourceChecksSelectedIdentity(t *testing.T) {
+	path := writeSessionFixture(t, t.TempDir(), "fork-source", []byte(previewHeader))
+	selected, err := os.Lstat(path)
+	require.NoError(t, err)
+	header, want, err := ReadPreview(path)
+	require.NoError(t, err)
+	got, err := ReadForkSource(path, header.ID, selected)
+	require.NoError(t, err)
+	require.That(t, string(got) == string(want), "fork and preview selected different history")
+	if _, err = ReadForkSource(path, "wrong-id", selected); err == nil {
+		t.Fatal("accepted a different session ID")
+	}
+	require.NoError(t, os.Rename(path, path+".old"))
+	require.NoError(t, os.WriteFile(path, []byte(previewHeader), 0600))
+	if _, err = ReadForkSource(path, header.ID, selected); err == nil {
+		t.Fatal("accepted a replacement with the same session ID")
+	}
+}
+
 func TestPreviewRejectsInvalidHeadersAndPaths(t *testing.T) {
 	root := t.TempDir()
 	reject := func(t *testing.T, path string) {

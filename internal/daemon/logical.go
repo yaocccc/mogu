@@ -574,7 +574,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			return logicalUnavailable("unverified_identity")
 		}
 		h.state.Cwd = checked.CWD
-		h.probeInitialOwner()
 	} else if len(plan.segments) > 0 {
 		t, e := s.loadTimeline(p.ctx, row.ID, ms, plan)
 		if e != nil {

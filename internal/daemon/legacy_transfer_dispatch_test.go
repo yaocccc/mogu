@@ -245,7 +245,7 @@ func (h *handle) acquireTransfer(j *routeInput, t nativeTransfer, cwd string, ep
 			start := targetStart(inst.Kind, t.anchor, anchor)
 			if e == nil && t.resume != nil && t.fresh != nil && start.Cursor != "" && t.anchor.Cursor != "" && start.Cursor != t.anchor.Cursor {
 				// Only a proven descendant past the old fixed tail authorizes a
-				// fresh target. A different/missing ancestor, lock failure or
+				// fresh target. A different/missing ancestor, writer failure or
 				// unknown receipt never enters this fallback.
 				prior, re := inst.Driver.ReadHistory(ctx, *t.resume, driver.Span{Through: t.anchor.Cursor, Fingerprint: t.anchor.Fingerprint})
 				suffix, se := w.ReadLiveHistory(ctx, t.anchor.Cursor)
@@ -285,7 +285,7 @@ func (h *handle) acquireTransfer(j *routeInput, t nativeTransfer, cwd string, ep
 			if committed && h.routes.sending == j && len(members) > 0 {
 				h.rememberTransferMembers(j, members)
 			}
-			// Only this acquisition has the creation lease. Once it closes an
+			// Only this writer owns the original creation. Once it closes an
 			// unpersisted header cannot be authenticated by a later Resume.
 			release := func(done func(error)) {
 				if committed && path != "" {

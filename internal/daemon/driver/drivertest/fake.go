@@ -13,7 +13,7 @@ import (
 )
 
 type Config struct {
-	IdleProofError  error // simulate native ownership/lease failure
+	IdleProofError  error // simulate an idle-proof failure
 	Kind, Namespace string
 	IDs             []string // reserved creation IDs, in order
 	Models          []driver.Model

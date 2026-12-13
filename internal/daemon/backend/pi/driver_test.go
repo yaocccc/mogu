@@ -126,7 +126,7 @@ func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
 		t.Fatal("failed validation started Pi", err)
 	}
 }
-func TestMultiBackendPiLeaseAndUnacknowledgedSend(t *testing.T) {
+func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

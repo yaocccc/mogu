@@ -12,7 +12,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -478,16 +477,6 @@ func (h *handle) selectRoute(p *peer, v proto.SelectRouteParams) (any, error) {
 		return nil, logicalUnavailable("unlocated_cwd")
 	}
 	var err error
-	if !h.routes.transition.Load() && !h.usesController() && h.client == nil {
-		status, e := rpc.ProbeSession(h.s.cfg.AgentDir, h.file)
-		if e != nil || status.Uncertain {
-			return nil, logicalUnavailable("unverified_owner")
-		}
-		h.setOwner(status)
-	}
-	if h.owner != "" {
-		return nil, problem(proto.CodeReadOnly, "another writer owns this session")
-	}
 	if h.routes.transition.Load() {
 		if !h.logicalTransition() || h.routes.acceptedDebt != nil {
 			return nil, catalog.ErrUnresolved

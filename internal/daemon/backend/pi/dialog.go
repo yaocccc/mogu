@@ -13,7 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// The native id is used only on this leased transport. A new occurrence
+// The native id is used only on this transport. A new occurrence
 // token, even for a repeated Pi id, prevents replaying a prior UI answer.
 func dialogRequest(d *proto.Dialog, turn string) driver.Event {
 	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{ID: rand.Text(), Method: d.Method, Title: d.Title, Message: d.Message, Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options, TimeoutMS: d.TimeoutMS}}

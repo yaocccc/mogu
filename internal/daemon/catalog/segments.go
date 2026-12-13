@@ -86,8 +86,8 @@ const candidateSQL = `SELECT CASE
 	AND NOT EXISTS (SELECT 1 FROM transfers WHERE logical_id=n.logical_id AND target_native=n.native_key)
 	THEN 'never_permitted' ELSE '' END FROM native_sessions n WHERE logical_id=? AND native_key=?`
 
-// RetireUnpermittedPi is called only after the exact creation lease proved
-// an empty inode and closed successfully. Never retire a send permit (even
+// RetireUnpermittedPi is called only after the writer stopped and the
+// original creation inode was confirmed empty. Never retire a send permit (even
 // a failed one) or an unknown creation on the strength of an empty file.
 func (s *Store) RetireUnpermittedPi(ctx context.Context, id, create string, k driver.NativeKey) error {
 	receipt := leaseReceipt(k)

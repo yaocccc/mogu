@@ -177,7 +177,7 @@ describe('fork', () => {
       [new MoguError('unavailable', '', { reason: 'fork_changed' }), 'error', '对话已变化，请重新选择要分叉的轮次'],
       [new MoguError('unavailable', '', { reason: 'fork_no_turn' }), 'error', '当前对话中找不到该轮'],
       [new MoguError('unavailable', 'disk full', { reason: 'fork_failed' }), 'error', '创建分支失败：读取或写入会话失败 · disk full'],
-      [new MoguError('read_only', 'pi-goui'), 'warning', '会话正被其他进程写入，暂时无法分叉 · pi-goui'],
+      [new MoguError('read_only', 'pi-goui'), 'warning', '会话只读，暂时无法分叉 · pi-goui'],
       [new MoguError('unknown_method', 'no'), 'warning', '当前 daemon 不支持分叉，请升级 mogud'],
       [new MoguError('unavailable', 'lost', { reason: 'delivery_unknown' }), 'error', '分叉结果未知，未自动重试；请先查看历史列表再决定是否重试 · lost'],
       [new MoguError('unknown', 'lost'), 'error', '分叉结果未知，未自动重试；请先查看历史列表再决定是否重试 · lost'],

@@ -33,13 +33,13 @@ afterEach(() => {
 const text = () => w!.get('[data-testid="working"]').text()
 
 describe('working line read-only state', () => {
-  it('shows writer-lock details only when an owner is reported', () => {
+  it('shows the owner only when one is reported', () => {
     w = mount(WorkingLine, { props: { tab: tab({ readOnly: true, owner: 'PID 42' }) } })
-    expect(text()).toBe('Read-only · writer lock · PID 42')
+    expect(text()).toBe('Read-only · PID 42')
     w.unmount()
     language.value = 'zh'
     w = mount(WorkingLine, { props: { tab: tab({ readOnly: true, owner: 'PID 42' }) } })
-    expect(text()).toBe('只读 · 写锁 · PID 42')
+    expect(text()).toBe('只读 · PID 42')
   })
 
   it('says only read-only when no owner holds the session', () => {

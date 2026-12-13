@@ -65,9 +65,6 @@ func (h *handle) request(p *peer, f sessionCall) {
 			}
 			h.subs[p] = w
 			p.reply(f.ID, snap, nil)
-			if !h.usesController() {
-				h.probeOwner()
-			}
 			h.requestGit()
 		}
 		return
@@ -158,10 +155,6 @@ func (h *handle) request(p *peer, f sessionCall) {
 		cmd = pirpc.Abort()
 	case proto.MethodSessionDequeue:
 		// A native queue belongs to the live writer. Never start one to clear it.
-		if h.owner != "" {
-			ref(problem(proto.CodeReadOnly, "another writer owns this session"))
-			return
-		}
 		if h.client == nil || h.phase != proto.PhaseLive {
 			p.reply(f.ID, proto.DequeueResult{}, nil)
 			return

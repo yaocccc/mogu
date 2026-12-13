@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -82,21 +81,6 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 	}
 }
 
-func TestR5ExternalWriterStillReported(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", root)
-	file := filepath.Join(root, "native.jsonl")
-	require.NoError(t, os.WriteFile(file, nil, 0600))
-	release := externalLease(t, root, file)
-	if status, err := rpc.ProbeSession(root, file); err != nil || !status.Busy || status.OwnerPID == os.Getpid() {
-		t.Fatal(status, err)
-	}
-	release()
-	if status, err := rpc.ProbeSession(root, file); err != nil || status.Busy {
-		t.Fatal(status, err)
-	}
-}
-
 func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
 	for _, byFile := range []bool{false, true} {
 		t.Run(fmt.Sprintf("file=%t", byFile), func(t *testing.T) {
@@ -120,11 +104,6 @@ func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
 			} else {
 				rename.LogicalID, del.LogicalID = m.LogicalID, m.LogicalID
 			}
-			release := externalLease(t, e.cfg.AgentDir, file)
-			if err := e.w.wait(e.w.send(proto.MethodSessionsRename, rename), nil); err == nil {
-				t.Fatal("external writer bypassed")
-			}
-			release()
 			e.w.call(proto.MethodSessionsRename, rename, nil)
 			if data, err := os.ReadFile(file); err != nil || !bytes.Contains(data, []byte(`"name":"scoped native"`)) {
 				t.Fatal(string(data), err)

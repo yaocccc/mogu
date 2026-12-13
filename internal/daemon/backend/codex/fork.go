@@ -10,22 +10,16 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// The source is only read, never loaded as a writer. Exclude other owners
-// while reading the cutoff and creating the independent child.
-func (d *Driver) Fork(ctx context.Context, req driver.ForkRequest) (result driver.ForkResult, err error) {
-	lease, err := d.AcquireIdle(ctx, req.Key)
-	if err != nil {
-		return result, err
-	}
-	defer func() { err = errors.Join(err, lease.Close()) }()
-	return d.fork(ctx, req, "", lease.Check)
+// The source is only read, never loaded as a writer.
+func (d *Driver) Fork(ctx context.Context, req driver.ForkRequest) (driver.ForkResult, error) {
+	return d.fork(ctx, req, "", func() error { return d.scope.Check(req.Key) })
 }
 
 func (b *binding) Fork(ctx context.Context, req driver.ForkRequest) (driver.ForkResult, error) {
 	if req.Key != b.src.Key || req.CWD != b.cwd {
 		return driver.ForkResult{}, native.ErrOwnership
 	}
-	// Keep this generation's lease through the write. Neither the live
+	// Keep this generation open through the write. Neither the live
 	// event pump nor Send/Stop needs closeMu.
 	b.closeMu.Lock()
 	defer b.closeMu.Unlock()
@@ -36,7 +30,7 @@ func (b *binding) Fork(ctx context.Context, req driver.ForkRequest) (driver.Fork
 		if closed || b.c.Err() != nil {
 			return driver.ErrClosed
 		}
-		return b.lease.Check()
+		return b.d.scope.Check(b.src.Key)
 	}
 	return b.d.fork(ctx, req, b.sessionID, check)
 }

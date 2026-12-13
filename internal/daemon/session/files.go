@@ -30,11 +30,28 @@ func ReadFile(path string) (json.RawMessage, error) {
 // ReadPreview reads a saved header and entries from one stable descriptor.
 // This is a read-only display snapshot, never an authority for sending.
 func ReadPreview(path string) (Header, json.RawMessage, error) {
+	return readPreview(path, "", nil)
+}
+
+// ReadForkSource binds the cold fork's history to the inode and session ID
+// selected by the handle. Check the open descriptor, not a prior path lookup.
+func ReadForkSource(path, id string, selected os.FileInfo) (json.RawMessage, error) {
+	if id == "" || selected == nil {
+		return nil, errors.New("missing fork source identity")
+	}
+	_, entries, err := readPreview(path, id, selected)
+	return entries, err
+}
+
+func readPreview(path, id string, selected os.FileInfo) (Header, json.RawMessage, error) {
 	header, f, _, opened, err := openPreview(path)
 	if err != nil {
 		return header, nil, err
 	}
 	defer f.Close()
+	if selected != nil && (header.ID != id || !os.SameFile(selected, opened) || opened.Size() < selected.Size()) {
+		return header, nil, errors.New("fork source changed before reading")
+	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return header, nil, err
 	}

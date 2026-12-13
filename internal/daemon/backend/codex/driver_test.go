@@ -107,6 +107,31 @@ func waitKind(t *testing.T, b *binding, k driver.EventKind) driver.Event {
 func input(s string) driver.Input {
 	return driver.Input{Provider: provider, Model: "codex-fixture", Thinking: "high", OperationID: "op", Intent: "next", Text: s}
 }
+
+func TestWriterIgnoresLegacyLockDirectory(t *testing.T) {
+	r := setup(t)
+	dir := filepath.Join(r.root, "home", ".config", "mogu")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	// A regular file makes even a privileged test process unable to use
+	// the old locks/codex directory. Never repair or remove it.
+	path := filepath.Join(dir, "locks")
+	require.NoError(t, os.WriteFile(path, []byte("legacy"), 0600))
+	b := r.open(t, nil)
+	key := b.Source().Key
+	require.NoError(t, b.Close())
+	b = r.open(t, &key)
+	rec, err := b.Send(t.Context(), input("still writable"))
+	require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
+	waitKind(t, b, driver.TurnEnded)
+	require.NoError(t, b.Close())
+	proof, err := r.d.AcquireIdle(t.Context(), key)
+	require.NoError(t, err)
+	require.NoError(t, proof.Check())
+	require.NoError(t, proof.Close())
+	data, err := os.ReadFile(path)
+	require.That(t, err == nil && string(data) == "legacy", err)
+}
+
 func TestNativeCatalogAndExecution(t *testing.T) {
 	r := setup(t)
 	r.config(t, `{"pageSize":1,"historyMode":"paginated","partialTurns":true}`)
@@ -121,9 +146,6 @@ func TestNativeCatalogAndExecution(t *testing.T) {
 	require.That(t, e == nil && len(p.Entries) == 1 && p.Next != "", p, e)
 	z, e := r.d.Discover(ctx, p.Next)
 	require.That(t, e == nil && len(z.Entries) == 1 && z.Next == "" && z.Entries[0] != p.Entries[0], z, e)
-	if _, e = r.d.Open(ctx, driver.OpenRequest{Epoch: 4, CWD: r.cwd, Resume: &k}); !errors.Is(e, driver.ErrBusy) {
-		t.Fatal(e)
-	}
 	rec, e := b.Send(ctx, input("hello"))
 	require.That(t, e == nil && rec.State == driver.Accepted && rec.TurnID != "", rec, e)
 	if ev := waitKind(t, b, driver.MessageUpdated); ev.TurnID != rec.TurnID {

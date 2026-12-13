@@ -18,7 +18,7 @@ func (s *Store) turnCandidates(ctx context.Context, query string, args ...any) (
 }
 
 // ResolveTurn accepts evidence for exactly the persisted receipt and member.
-// The caller owns the native lease across evidence collection and commit.
+// The caller revalidates the idle proof before committing the evidence.
 func (s *Store) ResolveTurn(ctx context.Context, key driver.NativeKey, op Operation, out driver.TurnOutcome) (Operation, error) {
 	return s.resolveTurn(ctx, key, op, out, "", nil, nil)
 }

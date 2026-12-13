@@ -276,7 +276,7 @@ func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, n
 	return c.RefreshSources(ctx, []DashboardSource{source}, now, publish)
 }
 
-// RefreshSources scans outside the writer locks, then merges into the latest
+// RefreshSources scans outside the ledger locks, then merges into the latest
 // shards and publishes under all locks, in stable order even across overlapping
 // configurations. Only event identities are store-local; projects, time
 // windows and token denominators are shared across the whole dashboard.

@@ -17,7 +17,6 @@ import (
 type binding struct {
 	d                            *Driver
 	c                            *rpc.Client
-	lease                        *native.Lease
 	src                          driver.Source
 	cwd, sessionID, defaultModel string
 	events                       chan driver.Event
@@ -64,8 +63,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	var e error
 	if r.Resume != nil {
 		b.src.Key = *r.Resume
-		b.lease, e = d.scope.Acquire(*r.Resume)
-		if e != nil {
+		if e = d.scope.Check(b.src.Key); e != nil {
 			return nil, e
 		}
 	}
@@ -98,7 +96,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return failed(driver.ErrBusy)
 		}
 		expectedSession = h.SessionID
-		if e = b.lease.Check(); e != nil {
+		if e = d.scope.Check(b.src.Key); e != nil {
 			return failed(e)
 		}
 	}
@@ -125,13 +123,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if e != nil || h.check(h.ID, r.CWD) != nil || result.Cwd != r.CWD || r.Resume != nil && (k != *r.Resume || h.SessionID != expectedSession) {
 		return failed(native.ErrOwnership)
 	}
-	if r.Resume == nil {
-		b.src.Key = k
-		b.lease, e = d.scope.Acquire(k)
-		if e != nil {
-			return failed(e)
-		}
-	}
+	b.src.Key = k
 	if !h.available() {
 		return failed(driver.ErrBusy)
 	}
@@ -164,12 +156,7 @@ func (b *binding) Close() error {
 	b.mu.Unlock()
 	b.titleJob.Wait()
 	if b.c != nil {
-		if e := b.c.Close(); e != nil {
-			return e
-		}
-	}
-	if b.lease != nil {
-		return b.lease.Close()
+		return b.c.Close()
 	}
 	return nil
 }
@@ -185,7 +172,7 @@ func (b *binding) owned(ctx context.Context) (hdr thread, err error) {
 			b.mu.Unlock()
 		}
 	}()
-	if e := b.lease.Check(); e != nil {
+	if e := b.d.scope.Check(b.src.Key); e != nil {
 		return thread{}, e
 	}
 	_, h, e := readThread(ctx, b.c, b.src.Key.ID, b.cwd, false)
@@ -232,7 +219,7 @@ func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	return h.Status.Type == "idle" && b.localIdle(), nil
 }
 func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
-	if e := b.lease.Check(); e != nil {
+	if e := b.d.scope.Check(b.src.Key); e != nil {
 		return driver.History{}, e
 	}
 	s, e := b.d.load(ctx, b.c, b.src.Key, b.cwd)
@@ -429,7 +416,7 @@ func (b *binding) StopOperation(ctx context.Context, operation, turn string) err
 			return driver.ErrBusy
 		}
 		if id != "" {
-			if e := b.lease.Check(); e != nil {
+			if e := b.d.scope.Check(b.src.Key); e != nil {
 				return e
 			}
 			_, e := b.c.Call(ctx, "turn/interrupt", map[string]any{"threadId": b.src.Key.ID, "turnId": id}, &struct{}{})

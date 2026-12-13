@@ -38,7 +38,7 @@ func keyPath(k driver.NativeKey) string {
 	return ""
 }
 
-// A lease receipt pins a provisional file across renames. It is not a
+// An inode receipt pins a provisional file across renames. It is not a
 // create response and never suffices to CommitCreate during recovery.
 func leaseReceipt(k driver.NativeKey) string {
 	if keyPath(k) == "" {

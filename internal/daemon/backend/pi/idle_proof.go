@@ -3,21 +3,20 @@ package pi
 import (
 	"bufio"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-// A short registry claim: never attached to a process. It excludes writers
-// through aliases exactly as a file mutation does.
+// An idle proof pins the selected file version and checks for a live
+// binding on this driver. It does not exclude writers in other processes.
 type idleProof struct {
-	lease     *rpc.SessionLease
+	d         *Driver
+	key       driver.NativeKey
 	file      *os.File
 	closeOnce sync.Once
 	closeErr  error
@@ -31,36 +30,41 @@ func (d *Driver) AcquireIdle(ctx context.Context, k driver.NativeKey) (driver.Id
 		return nil, driver.ErrHistory
 	}
 	path := filepath.Join(d.root, rel)
-	lease, err := rpc.AcquireSessionObservation(d.cfg.AgentDir, path)
-	if err != nil {
-		return nil, driver.ErrBusy
-	}
 	f, st, err := d.openFile(rel)
 	if err != nil {
-		lease.CloseObservation()
 		return nil, driver.ErrHistory
 	}
 	h, err := header(bufio.NewReader(f))
-	if err != nil || !SingleLink(st) || !d.matches(k, rel, h.ID, st) || lease.CheckIdentity() != nil {
+	if err != nil || !SingleLink(st) || !d.matches(k, rel, h.ID, st) {
 		f.Close()
-		lease.CloseObservation()
 		return nil, driver.ErrHistory
 	}
-	return &idleProof{lease: lease, file: f, path: path, cwd: h.Cwd, selected: st}, nil
+	p := &idleProof{d: d, key: k, file: f, path: path, cwd: h.Cwd, selected: st}
+	if err := p.Check(); err != nil {
+		p.Close()
+		return nil, err
+	}
+	return p, nil
 }
 
 func (p *idleProof) CWD() string           { return p.cwd }
 func (p *idleProof) Selected() os.FileInfo { return p.selected }
 func (p *idleProof) Close() error {
-	p.closeOnce.Do(func() { p.closeErr = errors.Join(p.file.Close(), p.lease.CloseObservation()) })
+	p.closeOnce.Do(func() { p.closeErr = p.file.Close() })
 	return p.closeErr
 }
 func (p *idleProof) Check() error {
+	if _, ok := p.d.active.Load(p.key); ok {
+		return driver.ErrBusy
+	}
+	if _, err := p.file.Stat(); err != nil {
+		return driver.ErrHistory
+	}
 	st, err := os.Lstat(p.path)
 	if err != nil || !SingleLink(st) || !session.SameFileVersion(p.selected, st) {
 		return driver.ErrHistory
 	}
-	return p.lease.CheckIdentity()
+	return nil
 }
 func (p *idleProof) BranchTail() (driver.TurnOutcome, int64, error) {
 	out, stamp, _, err := p.BranchEvidence()

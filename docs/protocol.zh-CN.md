@@ -142,7 +142,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 对于纯 Codex 或混合会话，若所选行或会话元数据带有 `deleteAll`，应先告知用户将永久删除**所有原生会话及 Codex 派生的所有子线程**。用户确认后发送 `sessions.delete {"logicalId":"…","deleteAll":"…"}`，原样回传该行的值。不要传 `file`，也不要从当前路由推断删除范围。缺少确认值时，这类会话仍返回 `unavailable/hide_only`。成员变化后旧值失效（`delete_changed`），需刷新再确认。
 
-daemon 在删除前核对归属、空闲状态和未决操作，取得所有成员的写锁。每个原生会话只删除一次，即使它出现在多段中。跨后端删除无法回滚。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
+daemon 在删除前核对归属、空闲状态和未决操作，然后再删除。每个原生会话只删除一次，即使它出现在多段中。跨后端删除无法回滚。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
 `sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件。旧端已知的 Pi 文件和句柄不能用来操作混合成员。
 
@@ -174,7 +174,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，取得所有成�
 - 已创建但明确未接受输入的目标保留自己的身份和失败收据。可单独打开已持久化的目标。原提交 ID 不会再触发创建或发送。用 `session.cancelPending {session,operationId}` 撤销未派发输入，用 `session.resumePending {session}` 继续暂停的队列。
 - 重连以 logicalId 打开并查 `operations.get`；订阅连接也会收到 `session.operationChanged`。同 ID 同请求返回原状态，同键异参冲突。区分 `queued`、`accepted`、`completed`、`failed`、`cancelled`、`interrupted_unsent`、`unknown`；`accepted/terminal_unknown` 不能证明完成。队列正文只在 daemon 内存中，客户端在确认原生接受前保留输入。恢复不重发。`operations.acknowledge {operationId}` 可记录人工已知悉不确定结果，独立的尾部围栏仍然保留；人工确认本身既不重发输入，也不授予下一次写入。
 - 原生已接受但状态未能入库，或缺少必要原生证据时，`session.submit` 和 `session.resumePending` 返回 `unavailable/reconciliation_required`，不会重发输入。分段轮次结束后无法核验检查点时，`meta.error` 为 `history_checkpoint_unverified`。派发前 daemon 在同一写者及 `bindingEpoch` 下重读并提交检查点；失败则提交或继续队列返回 `unavailable/history_checkpoint_unverified`，本次输入不发送。这样的登记前提交拒绝和登记后的 `failed/source_tail_unverified` 回执均证明未写入，可归还正文和仍在内存中的附件，不重发。该屏障独立于 `queuePaused`。
-- 恢复时按实际派发的原生会话检查收据，持有空闲证明至提交。旧版混合历史还要检查活动段和已保存的交接前缀。写锁只排除使用同一注册表的 Mogu daemon。
+- 恢复时按实际派发的原生会话检查收据，持有空闲证明至提交。旧版混合历史还要检查活动段和已保存的交接前缀。
 - Pi 须核对成员、文件身份和稳定分支。对 `accepted/terminal_unknown`，活动分支上距叶最近的用户消息时间须不早于派发时间（未保存派发时间时取登记时间）。分支尾的助手消息时间须不早于该用户消息且不在未来：`stop` 或 `length` 记 `completed`，`error` 或 `aborted` 记 `failed/turn_failed`。分支已核验且空闲但缺少上述证据（包括缺少可用原生时间）时记为 `failed/interrupted`，不证明实际未完成；以原生历史为准。历史不可读（包括分支文件超过 512 MiB 或单条 JSONL 记录超过 256 MiB）时保留围栏。
 - Codex 按持久化的 turn ID 对账，不按线程尾猜测。写者退出且空闲历史可重读后，原生终态可补 `completed` 或 `failed/turn_failed`，写者退出时存在但仍非终态的轮次可补 `failed/interrupted`。空闲且历史可重读时可以释放已 acknowledge 的 submit 围栏，仅 acknowledge 不解锁。找不到该轮不能结算已接受的发送。空闲对账不会改写未经人工确认的 `unknown`。已结算的发送不再出现在 `meta.pendingOperations`。已确认回执仍为 `acknowledged`，操作可在解除围栏前就从 `meta.pendingOperations` 消失。核验成功且没有其他屏障时可发送新输入，旧输入不重发。
 - 订阅会话时，可选的 `meta.queuedPreviews` 按操作 ID 提供仍在内存队列中的 `next` 输入预览，含最多 256 个字符的正文节选（超出时追加省略号）及图片数量。只为 `pendingOperations` 中仍处于 `queued` 的条目显示预览。预览不含图片数据，不进操作回执，不可用于恢复草稿或重发。预览缺失不能证明已送达。
@@ -340,7 +340,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 
 分叉包含当前分支截至该轮回复与工具结果的全部内容，在下一条用户消息之前结束。新文件写在源文件旁（权限 `0600`，不会覆盖已有文件），头部带 `parentSession`（源文件路径）与 `piGouiFork` 标记，命名为 `[n]<源会话名>`，`n` 在同一项目内递增。源会话不受影响：文件只读不写，除 `get_entries` 外不向它的 agent 发送任何命令，正在运行的一轮照常运行。不会启动 agent，也不返回句柄。结果为 `{"file","nativeId","name","cwd","parentFile","turn"}`（`turn` 从 1 计）；用 `session.open` 打开。所有连接还会收到 `sessions.changed`，`sessions.list` 中该分叉带 `parentFile`。
 
-运行中的会话通过它的 agent 读取，因此后一轮还在流式输出时也能分叉之前的轮次。没有运行中 agent 的会话在短暂的写入租约下读取文件。正被其他进程写入的会话返回 `read_only`。其他失败的错误码为 `unavailable` 并带 `reason`：
+运行中的会话通过它的 agent 读取，因此后一轮还在流式输出时也能分叉之前的轮次。没有运行中 agent 的会话直接读取文件。没有可用原生写者的会话返回 `read_only`；不检测其他进程的写入。其他失败的错误码为 `unavailable` 并带 `reason`：
 
 | `reason` | 含义 |
 | --- | --- |
@@ -373,7 +373,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 | `unknown_method` | daemon 不认识该方法 | 视为该功能不可用（例如较旧的 daemon） |
 | `not_found` | 句柄、对话框或文件不存在 | 若是会话句柄：协商成功且有 `logicalId` 时按该 ID 重开；只有兼容的纯 Pi 文件会话才回退到 `file` |
 | `busy` | 会话或操作正忙 | 等待空闲。只有方法支持且用户确认时才可用 `force`，不能绕过逻辑删除的保护 |
-| `read_only` | 另一个 Mogu daemon 持有该会话的写锁 | 以只读方式展示 |
+| `read_only` | 当前没有可用写者（原生写者不可用或忙碌、历史缺口）。不检测其他进程的写入 | 以只读方式展示 |
 | `backend` | agent 拒绝了命令或执行失败 | 展示错误信息 |
 | `unknown` | **结果未知**（超时、agent 退出） | **绝不自动重试**：操作可能已经生效，交给用户决定 |
 | `internal` | daemon 内部错误 | 请报告问题 |

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -19,7 +18,7 @@ import (
 // and its Pi are never touched: no fork/switch_session/new_session is sent,
 // nothing is started, and the source file is only read. A running session
 // gives its authoritative branch through get_entries; a cold one is read
-// under a short writer lease. The copied prefix is checked against the
+// from the selected file. The copied prefix is checked against the
 // history the request was made on (ForkCheckpoint), not the revision, so
 // later streaming does not stop forking an earlier turn.
 
@@ -38,7 +37,7 @@ type forkRequest struct {
 	name              string
 	rev               uint64
 	history           session.ForkCheckpoint
-	client            *rpc.Client // nil: read the file under a lease
+	client            *rpc.Client // nil: read the selected file
 	entries           json.RawMessage
 	plan              *session.ForkPlan
 	review            session.ForkPreview
@@ -81,12 +80,8 @@ func (h *handle) fork(p *peer, id uint64, v proto.SessionForkParams) {
 	switch {
 	case h.phase == proto.PhaseStarting:
 		// Fork from the branch Pi reports once it runs (or the file if it
-		// fails to start); a starting writer holds the lease.
+		// fails to start).
 		h.startWaiters = append(h.startWaiters, func(error) { h.fork(p, id, v) })
-		return
-	case h.owner != "":
-		// pi-goui does not fork a read-only session: another process writes it.
-		p.reply(id, nil, problem(proto.CodeReadOnly, "the session is written by another process"))
 		return
 	case h.state.File == "" || h.state.ID == "" || !h.saved():
 		p.reply(id, nil, problem(proto.CodeBadRequest, "the session has no saved history yet"))
@@ -122,12 +117,12 @@ func (h *handle) fork(p *peer, id uint64, v proto.SessionForkParams) {
 		r.client = h.client
 		h.inflight++ // busy, and never reclaimed, while Pi is asked
 	}
-	agentDir := h.s.cfg.AgentDir
+	selectedFile := h.selected
 	h.goWithTimeout(h.s.ctx, forkTimeout, func(ctx context.Context) {
 		if r.client != nil {
 			r.entries, r.err = pirpc.Entries(ctx, r.client)
 		} else {
-			r.entries, r.err = h.s.readLeased(agentDir, r.file)
+			r.entries, r.err = session.ReadForkSource(r.file, r.source, selectedFile)
 		}
 		r.prepare()
 		if !h.post(func() {
@@ -141,27 +136,10 @@ func (h *handle) fork(p *peer, id uint64, v proto.SessionForkParams) {
 	})
 }
 
-// readLeased reads a cold session's file under a short writer lease, so it
-// is not read while another process writes it (rpc.ErrSessionBusy).
-func (s *Server) readLeased(agentDir, file string) (json.RawMessage, error) {
-	lease, err := rpc.AcquireSession(agentDir, file)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := session.ReadFile(file)
-	if cerr := leaseClose(lease); cerr != nil && !lease.Released() {
-		s.retryLease(lease) // the read itself is done; only the release is pending
-	}
-	return entries, err
-}
-
 // prepare runs off the actor: resolve the selection, build the plan and
 // verify its content against the request's history (pi-goui prepare).
 func (r *forkRequest) prepare() {
 	if r.err != nil {
-		if errors.Is(r.err, rpc.ErrSessionBusy) {
-			return // CodeReadOnly
-		}
 		r.err = forkProblem(proto.ForkFailed, "reading the session failed: "+r.err.Error())
 		return
 	}

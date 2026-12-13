@@ -42,10 +42,10 @@ type handle struct {
 	client                                    *rpc.Client
 	batches                                   <-chan []rpc.Event
 	phase                                     proto.Phase
-	failure, owner                            string
+	failure                                   string
 	barrierErr                                error // a bridge that wasn't primed before work can't prove deferred work ended
 	hidden, reconciling                       bool
-	selected                                  os.FileInfo                 // opened inode, checked again under the writer lease
+	selected                                  os.FileInfo                 // opened inode, checked again before writing
 	subs                                      map[*peer]*transcriptWindow // nil value: legacy full subscription
 	encodedItems                              int
 	sizeRevision                              uint64
@@ -359,9 +359,8 @@ func (h *handle) released(why string) {
 
 // discardEmpty removes the file of a session.new handle if Pi never wrote a
 // conversation to it (Pi writes the header of an explicit empty file at
-// startup). Only the very file this handle created is removed, under the
-// session lease, and only while no writer runs. It reports whether the file
-// is gone.
+// startup). Only the file this handle created is removed, and only after
+// the writer stops. It reports whether the file is gone.
 func (h *handle) discardEmpty() bool {
 	if !h.created || h.client != nil {
 		return false
@@ -377,21 +376,11 @@ func (h *handle) discardEmpty() bool {
 	return true
 }
 
-// Recheck under the lease: a delayed-header writer may have appended a
-// turn between the initial emptiness probe and acquisition.
+// Recheck the selected file and its contents immediately before removal.
 func (h *handle) removeEmptyFile(observed os.FileInfo) bool {
 	if _, err := h.s.sessionPath(h.file, false); err != nil {
 		return false
 	}
-	lease, err := rpc.AcquireSession(h.s.cfg.AgentDir, h.file)
-	if err != nil {
-		return false
-	}
-	defer func() {
-		if err := leaseClose(lease); err != nil && !lease.Released() {
-			h.s.retryLease(lease)
-		}
-	}()
 	st, err := os.Lstat(h.file)
 	if err != nil || !st.Mode().IsRegular() || st.Size() != observed.Size() || !pi.SingleLink(st) || !os.SameFile(st, observed) {
 		return false
@@ -573,9 +562,7 @@ func (h *handle) stop() error {
 }
 func (h *handle) closeWriter() error {
 	err := h.client.Close()
-	if !h.client.CleanupPending() {
-		h.client = nil
-	}
+	h.client = nil
 	h.refreshClosedFile()
 	return err
 }

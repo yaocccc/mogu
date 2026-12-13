@@ -24,7 +24,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/notify"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure"
 	"github.com/yaocccc/mogu/internal/view"
@@ -57,8 +56,7 @@ type Config struct {
 	// they live in a temporary directory removed on Close. Plan usage keeps
 	// its fallback cache in StateDir/cache; when empty it has no disk cache.
 	// The project list is StateDir/projects.json; when empty it lives in a
-	// temporary directory removed on Close. Session write locks do not follow
-	// StateDir (see runtime.sessionRegistry).
+	// temporary directory removed on Close.
 	StateDir string
 	// Notify configures daemon-owned notifications; zero disables them.
 	Notify notify.Config
@@ -93,9 +91,6 @@ type Server struct {
 	disk          sync.Mutex // orders selection, closed-file mutations and creation
 	wg            sync.WaitGroup
 	cleanupErr    error
-
-	pendingLeases []*rpc.SessionLease // mutation leases whose release is retried (under mu)
-	leaseRetrying bool
 	gitMu         sync.Mutex
 	gitFlights    map[string]*gitFlight
 	projectsMu    sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
@@ -455,9 +450,6 @@ func wireErr(err error) *proto.Error {
 	}
 	if pe, ok := errors.AsType[*proto.Error](err); ok {
 		return pe
-	}
-	if errors.Is(err, rpc.ErrSessionBusy) {
-		return &proto.Error{Code: proto.CodeReadOnly, Message: err.Error()}
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		return &proto.Error{Code: proto.CodeNotFound, Message: err.Error()}

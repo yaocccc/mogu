@@ -86,11 +86,12 @@ type liveBinding struct {
 }
 
 func (b *liveBinding) Close() error {
-	b.d.leased.CompareAndDelete(b.src.Key, b)
-	return b.binding.Close()
+	err := b.binding.Close()
+	b.d.active.CompareAndDelete(b.src.Key, b)
+	return err
 }
 
-// Only the reserved, still-leased writer may attest an unpersisted empty root.
+// Only the reserved, still-active writer may attest an unpersisted empty root.
 func (b *liveBinding) emptyRoot() (driver.History, error) {
 	if !b.reserved {
 		return driver.History{}, driver.ErrHistory
@@ -177,7 +178,7 @@ func (b *binding) proveLeaves(ctx context.Context, requests <-chan string, resul
 	}
 }
 
-// ReadOwnedBranch uses the already-leased compatibility process. It does not
+// ReadOwnedBranch uses the existing compatibility process. It does not
 // open a second Pi. Both its active identity and branch must match storage.
 func (d *Driver) ReadOwnedBranch(q context.Context, c *rpc.Client, k driver.NativeKey, cwd, after string) (driver.History, error) {
 	_, rel, e := d.locator(k)

@@ -242,9 +242,6 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 			return err
 		}
 	}
-	if h.owner != "" {
-		return problem(proto.CodeReadOnly, "session owned by another writer")
-	}
 	if !validExecutionCWD(h.state.Cwd) {
 		return logicalUnavailable("unlocated_cwd")
 	}

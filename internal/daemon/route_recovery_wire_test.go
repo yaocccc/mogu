@@ -155,7 +155,7 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	require.That(t, op.State == "cancelled", op)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session})
 	if c := fk.Counts(); c.NativeSends != 1 || c.AcceptedTurns != 1 || c.Writers != 1 || c.Stops != 0 {
-		t.Fatal("ack changed writer, lock or input", c)
+		t.Fatal("ack changed writer or input", c)
 	}
 }
 

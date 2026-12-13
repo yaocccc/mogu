@@ -32,7 +32,7 @@
 //
 // # State ownership
 //
-// The daemon owns backend processes, session writer locks, the projected
+// The daemon owns backend processes, session writers, the projected
 // transcript, queues, pending extension dialogs, statuses and run statistics
 // of running sessions, and the project list. Clients own presentation state
 // (scroll position, folds, theme, layout), which sessions they have open,
@@ -80,7 +80,7 @@ const (
 	CodeUnknownMethod = "unknown_method"
 	CodeNotFound      = "not_found" // unknown session handle, dialog or file
 	CodeBusy          = "busy"      // the session is busy; only some methods support Force
-	CodeReadOnly      = "read_only" // another process owns the session writer lock
+	CodeReadOnly      = "read_only" // no usable writer (native writer unavailable or busy, history gap); not a cross-process lock
 	CodeBackend       = "backend"   // the backend rejected the command or failed
 	CodeUnknown       = "unknown"   // outcome unknown (timeout/EOF); never retried automatically
 	CodeInternal      = "internal"
@@ -99,7 +99,7 @@ const (
 //   - Which sessions a client shows as open (its tabs), and unsent drafts of
 //     sessions that do not exist yet, are client state. The daemon does not
 //     track or broadcast them.
-//   - A cold handle presents native history without taking a writer lock.
+//   - A cold handle presents native history without starting a writer.
 //     After CodeNotFound or reconnect, negotiate features again on a new
 //     connection and reopen by LogicalID. File is a fallback only for
 //     compatible Pi file sessions.
@@ -245,11 +245,11 @@ type DaemonInfo struct {
 type Phase string
 
 const (
-	// PhaseCold: native history loaded without a writer lock.
+	// PhaseCold: native history loaded without a writer.
 	// A backend may use a separate metadata process for reads.
 	PhaseCold     Phase = "cold"
 	PhaseStarting Phase = "starting"
-	// PhaseLive: the daemon holds the session writer lock.
+	// PhaseLive: the daemon runs the session writer.
 	PhaseLive     Phase = "live"
 	PhaseStopping Phase = "stopping"
 	// PhaseFailed: the writer failed to start or exited unexpectedly.
@@ -298,9 +298,10 @@ type SessionInfo struct {
 	Phase     Phase  `json:"phase"`
 	Status    Status `json:"status"`
 	Error     string `json:"error,omitempty"`
-	// ReadOnly: another Mogu daemon owns the session write lock.
+	// ReadOnly: the session cannot be written now (no usable native writer,
+	// history gap). Writes by other processes are not detected.
 	ReadOnly bool   `json:"readOnly,omitempty"`
-	Owner    string `json:"owner,omitempty"` // human readable owner, e.g. "PID 1234"
+	Owner    string `json:"owner,omitempty"` // human readable owner, e.g. "PID 1234"; only older daemons set it
 	Modified int64  `json:"modified"`        // Unix milliseconds of last activity
 	// WorkingStartedAt is the daemon-clock start (Unix milliseconds) of the
 	// current active run; 0 when no run is active or the daemon predates it.
@@ -804,7 +805,7 @@ type SessionForked struct {
 }
 
 // Error.Reason values of session.fork (Code CodeUnavailable). A session
-// written by another process fails with CodeReadOnly instead.
+// without a usable native writer fails with CodeReadOnly instead.
 const (
 	ForkBusyTurn        = "fork_busy_turn"        // that turn is still running
 	ForkIncompleteReply = "fork_incomplete_reply" // its reply did not finish (error, abort or open tool call)

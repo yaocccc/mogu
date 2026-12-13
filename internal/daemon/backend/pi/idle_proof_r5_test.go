@@ -7,11 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestR5IdleProofIsNotAnExternalOwner(t *testing.T) {
+func TestIdleProofDetectsNewAlias(t *testing.T) {
 	// Create the alias only after the proof has verified the sole native link.
 	f := setup(t)
 	proof, err := f.d.AcquireIdle(t.Context(), f.k)
@@ -19,18 +18,8 @@ func TestR5IdleProofIsNotAnExternalOwner(t *testing.T) {
 	defer proof.Close()
 	alias := filepath.Join(t.TempDir(), "alias")
 	require.NoError(t, os.Link(f.file, alias))
-	for _, path := range []string{f.file, alias} {
-		t.Run(filepath.Base(path), func(t *testing.T) {
-			status, err := rpc.ProbeSession(f.d.cfg.AgentDir, path)
-			require.Thatf(t, err == nil && !status.Busy, "local observation shown as owner: %+v, %v", status, err)
-			if writer, err := rpc.AcquireSession(f.d.cfg.AgentDir, path); err == nil {
-				writer.Close()
-				t.Fatal("display hint granted a writer")
-			}
-		})
-	}
-	require.NoError(t, proof.Close())
-	if status, err := rpc.ProbeSession(f.d.cfg.AgentDir, f.file); err != nil || status.Busy {
-		t.Fatal(status, err)
+	require.That(t, proof.Check() != nil, "accepted a new alias under an idle proof")
+	if _, err := f.d.AcquireIdle(t.Context(), f.k); err == nil {
+		t.Fatal("certified file with multiple links")
 	}
 }

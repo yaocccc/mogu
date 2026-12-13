@@ -15,66 +15,9 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
-
-// TestHelperLeaseOwner holds a session writer lease in a separate process, as
-// another Pi instance would. A lease held by the test process itself could be
-// inherited for an instant by a child the daemon forks concurrently.
-func TestHelperLeaseOwner(t *testing.T) {
-	agent, file := os.Getenv("MOGU_LEASE_AGENT"), os.Getenv("MOGU_LEASE_FILE")
-	if agent == "" {
-		return
-	}
-	lease, err := rpc.AcquireSession(agent, file)
-	if err != nil {
-		fmt.Println("error:", err)
-		os.Exit(1)
-	}
-	fmt.Println("ready")
-	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-	if err = lease.Close(); err != nil {
-		fmt.Println("error:", err)
-		os.Exit(1)
-	}
-	fmt.Println("released")
-	os.Exit(0)
-}
-
-// externalLease returns once another process owns file; release waits until
-// that process has released it.
-func externalLease(t *testing.T, agent, file string) (release func()) {
-	t.Helper()
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	cmd := exec.Command(exe, "-test.run=^TestHelperLeaseOwner$")
-	cmd.Env = append(os.Environ(), "MOGU_LEASE_AGENT="+agent, "MOGU_LEASE_FILE="+file)
-	in, err := cmd.StdinPipe()
-	require.NoError(t, err)
-	out, err := cmd.StdoutPipe()
-	require.NoError(t, err)
-	require.NoError(t, cmd.Start())
-	lines := bufio.NewScanner(out)
-	if !lines.Scan() || lines.Text() != "ready" {
-		t.Fatalf("lease owner: %q", lines.Text())
-	}
-	done := false
-	release = func() {
-		if done {
-			return
-		}
-		done = true
-		in.Close()
-		if !lines.Scan() || lines.Text() != "released" {
-			t.Fatalf("lease owner: %q", lines.Text())
-		}
-		_ = cmd.Wait()
-	}
-	t.Cleanup(release)
-	return release
-}
 
 // setupPi is setup with another Pi executable (e.g. the fault proxy).
 func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
@@ -381,26 +324,6 @@ func TestFailedNewLeavesNoHandle(t *testing.T) {
 	}
 }
 
-// F8: ReadOnly follows the current lock owner of a writer-less handle.
-func TestColdOwnerFollowsLock(t *testing.T) {
-	f := setup(t, 0)
-	a := f.connect(t)
-	i := a.create()
-	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
-	release := externalLease(t, f.agent, i.File)
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
-	require.Thatf(t, opened.Session.ReadOnly && opened.Session.Phase == proto.PhaseCold, "foreign writer not reported on open: %+v", opened.Session)
-	ref := proto.SessionRef{Session: opened.Session.Session}
-	a.fails(proto.CodeReadOnly, proto.MethodSessionModels, ref)
-	release()
-	a.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.ReadOnly && s.Meta.Error == "" })
-	require.That(t, starts(t, f.root) == 1, "ownership check started Pi")
-	// Taken again by someone else: a re-open reports it without a write.
-	externalLease(t, f.agent, i.File)
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, nil)
-	a.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.ReadOnly })
-}
-
 // F1: a mutation targets the history the handle shows; a replacement file at
 // the same path with the same native id is rejected, not changed.
 func TestMutationRejectsReplacedSelection(t *testing.T) {
@@ -418,47 +341,4 @@ func TestMutationRejectsReplacedSelection(t *testing.T) {
 	a.fails(proto.CodeBadRequest, proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "x"})
 	after, err := os.ReadFile(i.File)
 	require.That(t, err == nil && string(after) == string(raw), "replacement history was modified")
-}
-
-// F6: a mutation lease whose release fails stays owned and is retried; the
-// committed change is reported as done and never repeated.
-func TestMutationLeaseReleaseRetried(t *testing.T) {
-	t.Cleanup(daemon.FailLeaseRelease(2, 100*time.Millisecond)) // after the server closed
-	f := setup(t, 0)
-	a := f.connect(t)
-	i := a.create()
-	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
-	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "renamed once"}, nil)
-	raw, err := os.ReadFile(i.File)
-	require.That(t, err == nil && strings.Count(string(raw), "renamed once") == 1, "rename not applied exactly once")
-	if l, err := rpc.AcquireSession(f.agent, i.File); err == nil {
-		l.Close()
-		t.Fatal("lease released although its release failed")
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		l, err := rpc.AcquireSession(f.agent, i.File)
-		if err == nil {
-			l.Close()
-			break
-		}
-		require.Thatf(t, !time.Now().After(deadline), "lease never released: %v", err)
-		time.Sleep(20 * time.Millisecond)
-	}
-	if raw2, _ := os.ReadFile(i.File); string(raw2) != string(raw) {
-		t.Fatal("retry repeated the change")
-	}
-}
-
-// F6 at shutdown: an unreleased mutation lease is reported by Close.
-func TestUnreleasedLeaseReportedAtShutdown(t *testing.T) {
-	t.Cleanup(daemon.FailLeaseRelease(1<<30, time.Hour))
-	f := setup(t, 0)
-	a := f.connect(t)
-	i := a.create()
-	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
-	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "x"}, nil)
-	if err := f.s.Close(); err == nil || !strings.Contains(err.Error(), "lease") {
-		t.Fatalf("shutdown did not report the pending release: %v", err)
-	}
 }

@@ -144,7 +144,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: opened.Session.Session, Text: "AFTER_FORK"}, nil)
 	usersUntil(a, opened.Session.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 
-	// Cold source: read under a short lease, no Pi started.
+	// Cold source: read directly from the selected file, no Pi started.
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 	gone(t, pidOf(t, i))
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
@@ -155,10 +155,6 @@ func TestForkLiveAndCold(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	require.That(t, starts(t, f.root) == before, "cold fork started Pi")
-	// Written by another process: refused, nothing read.
-	release := externalLease(t, f.agent, i.File)
-	a.forkFails(proto.CodeReadOnly, "", ref, cold[0])
-	release()
 	// An unreadable source fails plainly.
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
 	require.NoError(t, os.Chmod(i.File, 0))

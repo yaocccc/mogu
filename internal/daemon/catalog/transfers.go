@@ -18,7 +18,7 @@ type TransferPlan struct {
 	OperationID             string
 	RequireUnused           bool     // ephemeral grant condition for a previously bound candidate
 	Source                  Segment  // CAS against the current open checkpoint
-	SourceTail, TargetStart Boundary // preflight read-back under the writer lock
+	SourceTail, TargetStart Boundary // preflight read-back by the selected writer
 	SourceEnd               uint64
 	Target                  driver.NativeKey
 	Included, Omitted       []SeqRange
@@ -156,7 +156,7 @@ func (s *Store) HandleTransfer(ctx context.Context, id string, target driver.Nat
 }
 
 // EndEmptyPiTransfer records the negative/no-turn disposition and retires
-// the authenticated, never-materialized creation lease in one transaction.
+// the authenticated, never-materialized creation receipt in one transaction.
 // A blank ack here denotes a proven negative, never a timeout or lost reply.
 func (s *Store) EndEmptyPiTransfer(ctx context.Context, id string, target driver.NativeKey, ack, reason string) error {
 	return s.endPiTransfer(ctx, id, target, ack, reason, true)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -164,11 +163,10 @@ func deleteMixed(t *testing.T, partial bool) {
 		t.Fatal(err)
 	}
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
-	lease, err := rpc.AcquireSession(e.agent, files[0])
-	require.NoError(t, err)
-	e.w.fails(proto.CodeReadOnly, proto.MethodSessionsDelete, del)
-	require.That(t, e.cxCount(t, "thread/delete") == 0, "Codex deleted before all locks were held")
-	require.NoError(t, lease.Close())
+	release := daemon.HoldWriterCleanup(t, e.s, "pi")
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
+	require.That(t, e.cxCount(t, "thread/delete") == 0, "partial deletion before preflight")
+	release()
 	if partial {
 		gate := filepath.Join(e.cxHome, "hold-delete")
 		writeJSON(t, gate, true)

@@ -7,8 +7,7 @@ import (
 	"os"
 )
 
-// The runtime writer lease is Unix-only. Never substitute a filename or mtime
-// for a stable inode on a platform where it cannot be authenticated.
+// Never substitute a filename or mtime for a stable inode.
 func SingleLink(os.FileInfo) bool { return false }
 
 func fileIdentity(os.FileInfo) (string, error) {

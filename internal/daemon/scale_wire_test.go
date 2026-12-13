@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,7 +16,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
-	piruntime "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -130,13 +128,6 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	}
 	activeFD, activeG := fd(), runtime.NumGoroutine()
 	require.That(t, starts(t, root) == 1, "subscribe started extra Pi")
-	if l, err := piruntime.AcquireSession(agent, info.File); err == nil {
-		l.Close()
-		t.Fatal("writer lock was not held")
-	} else {
-		var busy *piruntime.SessionBusyError
-		require.That(t, errors.As(err, &busy), err)
-	}
 	a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: info.Session, Text: "fixture"}, nil)
 	waitFor(t, 3*time.Second, "completed fixture stream", func() bool {
 		s := a.snapshot(info.Session)
@@ -163,13 +154,10 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 		w.c.CloseNow()
 	}
 	waitFor(t, 3*time.Second, "idle writer process exited", func() bool { return !alive(pid) })
-	lease, err := piruntime.AcquireSession(agent, info.File)
-	require.NoError(t, err)
-	require.NoError(t, lease.Close())
 	waitFor(t, 2*time.Second, "idle daemon releases peer and writer resources", func() bool { return fd() <= idleFD+2 && runtime.NumGoroutine() <= idleG+2 })
 	t.Logf("running daemon before → with 20 readers → idle: fd %d→%d→%d; goroutines %d→%d→%d", idleFD, activeFD, fd(), idleG, activeG, runtime.NumGoroutine())
 	control.c.CloseNow()
 	stop()
 	waitFor(t, 2*time.Second, "transport goroutines and descriptors reclaimed", func() bool { return fd() <= baseFD+2 && runtime.NumGoroutine() <= baseG+2 })
-	t.Logf("20 subscribers; starts=%d; after idle pid gone, exclusive lease reacquired; after stop fd %d→%d goroutines %d→%d", starts(t, root), baseFD, fd(), baseG, runtime.NumGoroutine())
+	t.Logf("20 subscribers; starts=%d; after idle pid gone; after stop fd %d→%d goroutines %d→%d", starts(t, root), baseFD, fd(), baseG, runtime.NumGoroutine())
 }

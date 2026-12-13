@@ -8,7 +8,7 @@ import (
 )
 
 // A cold file/metadata read is not a seal. Re-acquire exactly the open member
-// to authenticate its live leaf under a lease, never launch the target first.
+// to authenticate its live leaf; never launch the target first.
 func (h *handle) restoreTransferSource(j *routeInput) {
 	m := j.member
 	if h.s.blockedRouteWriter(m.Instance, m.Key) {

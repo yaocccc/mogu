@@ -19,8 +19,6 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 	switch {
 	case !v.AllowLogical || !p.logical.Load() || !p.routes.Load() || h.segmented() || m.Key.Kind != "codex":
 		return logicalUnavailable("unsupported_fork")
-	case h.owner != "":
-		return problem(proto.CodeReadOnly, "session owned by another writer")
 	case r.unresolved() || r.hasDebt() || r.checkpoint != nil:
 		return logicalUnavailable("reconciliation_required")
 	case r.transition.Load() || r.transferCleaning || r.bindingClosing() || r.compact != nil || r.sending != nil:
@@ -118,7 +116,7 @@ func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Memb
 func nativeForkError(err error) error {
 	switch {
 	case errors.Is(err, driver.ErrBusy):
-		return problem(proto.CodeReadOnly, "session owned by another writer")
+		return problem(proto.CodeReadOnly, "native writer unavailable")
 	case errors.Is(err, driver.ErrForkBusyTurn):
 		return forkProblem(proto.ForkBusyTurn, "that turn is still running")
 	case errors.Is(err, driver.ErrForkIncompleteReply):

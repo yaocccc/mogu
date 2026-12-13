@@ -118,9 +118,7 @@ func (h *handle) forceClosePi(reply func(error)) {
 				reply(logicalUnavailable("stale_binding"))
 				return
 			}
-			if !c.CleanupPending() {
-				h.client = nil
-			}
+			h.client = nil
 			h.refreshClosedFile()
 			h.resetLive()
 			h.finishStart(logicalUnavailable("binding_closing"))

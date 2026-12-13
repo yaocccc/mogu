@@ -26,8 +26,6 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 		return catalog.ErrUnresolved
 	case r.hasWork() || r.settle != nil || r.legacySetting || h.busy() || len(r.questions) != 0:
 		return driver.ErrBusy
-	case h.owner != "":
-		return problem(proto.CodeReadOnly, "session owned by another writer")
 	case r.historyGap || h.availability != "available":
 		return logicalUnavailable("history_unavailable")
 	case !validExecutionCWD(h.state.Cwd):

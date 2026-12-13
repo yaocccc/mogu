@@ -24,14 +24,14 @@ type TurnEvidenceReader interface {
 	ReadTurnEvidence(ctx context.Context, key NativeKey, turnID string) (TurnOutcome, error)
 }
 
-// IdleProver optionally excludes native writers for the exact key, without
-// opening/resuming a binding. Uncertain writer exit or ownership must fail.
+// IdleProver validates native storage for the exact key without starting or
+// resuming a writer. The daemon checks its own writer lifecycle separately.
 type IdleProver interface {
 	AcquireIdle(ctx context.Context, key NativeKey) (IdleProof, error)
 }
 
-// IdleProof is held across observation and commit. Check revalidates the
-// storage and exclusion identity; Close releases exclusion, even on discard.
+// IdleProof spans observation and commit. Check revalidates the observed
+// storage identity, not the absence of external writers. Close even on discard.
 type IdleProof interface {
 	Check() error
 	Close() error

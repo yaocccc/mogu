@@ -22,7 +22,7 @@ cmd/mogu            terminal client (pure client)
 internal/proto      WebSocket protocol: methods, events, data types
 internal/view       display model produced by the daemon, rendered by clients
 internal/endpoint   state directory and discovery record (daemon.json)
-internal/daemon/**  native adapters, execution, catalog, locks, projections, Git, notifications, WS
+internal/daemon/**  native adapters, execution, catalog, projections, Git, notifications, WS
 internal/filematch  shared @file ranking
 internal/threads    session ordering
 internal/statefile  state file operations
@@ -83,7 +83,7 @@ go test -count=1 ./...
 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
 ```
 
-Use [fake Pi](tests/fake_rpc.py), [fake Codex](tests/fake_codex_app_server.py), temporary data and fake HTTP transports. Never use live models, personal credentials, real quota endpoints or personal session data. Changing only `MOGU_STATE_DIR` leaves the per-user lock registry under `~/.config/mogu/locks` unchanged. Always isolate `HOME` too.
+Use [fake Pi](tests/fake_rpc.py), [fake Codex](tests/fake_codex_app_server.py), temporary data and fake HTTP transports. Never use live models, personal credentials, real quota endpoints or personal session data. Isolate `HOME` as well as `MOGU_STATE_DIR`.
 
 ### Manual check against a sandbox daemon
 

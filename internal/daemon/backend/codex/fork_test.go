@@ -29,8 +29,6 @@ func TestColdFork(t *testing.T) {
 			h, err := b.ReadLiveHistory(ctx, "")
 			require.NoError(t, err)
 			req := driver.ForkRequest{Key: b.src.Key, CWD: r.cwd, Entry: h.Records[2].ID}
-			_, err = r.d.Fork(ctx, req)
-			require.That(t, errors.Is(err, driver.ErrBusy), err)
 			require.NoError(t, b.Close())
 			res, err := r.d.Fork(ctx, req)
 			require.NoError(t, err)

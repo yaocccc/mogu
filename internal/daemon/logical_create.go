@@ -85,7 +85,7 @@ func (s *Server) createLegacyPi(p *peer, id uint64, v proto.SessionNewParams) {
 }
 
 // Routed creation must complete the actual Pi start/settings result before
-// releasing the per-creationId slot. The legacy actor (and its native lease)
+// releasing the per-creationId slot. The legacy actor
 // remains the writer. Do not hold the filesystem mutex across native RPC.
 func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string) (opened proto.SessionOpened, resultErr error) {
 	cmds, err := draftSettings(v)
@@ -236,8 +236,8 @@ func (h *handle) confirmCreation() error {
 	}
 	m, ready, err := c.reader.CreatedMetadata(h.s.ctx, c.rel, h.state.ID, c.cwd, h.selected)
 	if errors.Is(err, io.ErrUnexpectedEOF) {
-		// The native header itself is being appended. Keep the fence and
-		// lease; no writer command or association is authorized by this.
+		// The native header itself is being appended. Keep the fence;
+		// no writer command or association is authorized by this.
 		c.lastSize = st.Size()
 		c.nextProbe = time.Now().Add(time.Second)
 		return nil

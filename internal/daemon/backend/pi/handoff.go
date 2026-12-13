@@ -21,12 +21,14 @@ func (d *Driver) ReserveCreatePath(cwd string) (string, error) {
 	}
 	return filepath.Rel(d.root, p)
 }
+
+// CreatedLease returns the native creation identity tag, not a file lock.
 func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, error) {
 	tag, p, e := d.locator(k)
 	if e != nil || p != rel {
 		return "", driver.ErrHistory
 	}
-	if v, ok := d.leased.Load(k); ok {
+	if v, ok := d.active.Load(k); ok {
 		b := v.(*liveBinding)
 		if b.cwd != cwd || b.check(context.Background()) != nil || b.verify(context.Background()) != nil {
 			return "", driver.ErrHistory
@@ -47,7 +49,7 @@ func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, erro
 func (d *Driver) UnpersistedCandidate(ctx context.Context, k driver.NativeKey, fingerprint string) bool {
 	q, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	v, ok := d.leased.Load(k)
+	v, ok := d.active.Load(k)
 	if !ok {
 		return false
 	}
@@ -60,7 +62,7 @@ func (d *Driver) UnpersistedCandidate(ctx context.Context, k driver.NativeKey, f
 	return e == nil && fingerprint == session.RootFingerprint(session.Header{ID: k.ID, Cwd: cwd}) && d.emptyInode(k, rel)
 }
 
-// EmptyCreationCheck authenticates the reserved path, Pi identity and locked
+// EmptyCreationCheck authenticates the reserved path, Pi identity and selected
 // empty inode before release. The returned disk-only recheck can revoke that
 // proof if Close flushed a header or the file was replaced; it cannot create it.
 func (d *Driver) EmptyCreationCheck(ctx context.Context, k driver.NativeKey, cwd, path string) func() bool {
@@ -126,7 +128,7 @@ func (d *Driver) PrefixBudget(ctx context.Context, cwd string, in driver.Input) 
 }
 
 func (d *Driver) CheckTransferCapacity(ctx context.Context, k driver.NativeKey, cwd string, in driver.Input) error {
-	v, ok := d.leased.Load(k)
+	v, ok := d.active.Load(k)
 	if !ok {
 		return driver.ErrHistory
 	}

@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 源码：<https://github.com/yaocccc/mogu>（Go 模块 `github.com/yaocccc/mogu`），构建出两个程序：
 
-- **`mogud`**：daemon。负责管理 [Pi](https://pi.dev/) RPC 和原生 Codex App Server 进程、持有会话写锁、维护运行中会话的状态，并对外提供统一的 WebSocket 协议。
+- **`mogud`**：daemon。负责管理 [Pi](https://pi.dev/) RPC 和原生 Codex App Server 进程、维护运行中会话的状态，并对外提供统一的 WebSocket 协议。
 - **`mogu`**：终端界面，纯客户端。它不读会话文件，也不自己启动 agent。所有数据和操作都通过协议完成，因此也能连接另一台机器上的 daemon。
 
 ## 环境要求
@@ -97,11 +97,11 @@ npm run dev
 ## 安全与数据
 
 - `mogud` 监听回环地址（默认 `127.0.0.1:8765`）。`--listen`（或 `mogud.json` 的 `listen`）可以再加上私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`），在私网中提供 `ws://`；通配地址、公网地址和主机名都会被拒绝。**持有凭据的人可以用 daemon 用户的权限运行启用的 agent 及其工具（读写文件、执行命令）。** Mogu 不是沙箱。
-- 会话正文由 Pi JSONL 或 Codex 线程保存。备份时请同时保护原生历史和[已停机的状态目录](docs/guide.zh-CN.md#停写备份与恢复)。SQLite 索引保存身份引用和收据。写锁只约束共用同一用户锁注册表的 Mogu daemon，请避免独立运行的 CLI 同时写入。
+- 会话正文由 Pi JSONL 或 Codex 线程保存。备份时请同时保护原生历史和[已停机的状态目录](docs/guide.zh-CN.md#停写备份与恢复)。SQLite 索引保存身份引用和收据。Mogu 不对其他进程加会话锁，请避免另一个 daemon 或独立运行的 CLI 同时写入同一会话。
 - 通过 TCP 连接的客户端（远程 TUI、WebUI、脚本）都必须**配对**：在 daemon 主机运行 `bin/mogud --pair`，在设备上输入 7 位 PIN，核对两边显示的 6 位校验码，并在主机输入该码批准。每台设备有独立凭据，可用 `mogud pair list` 查看、`mogud pair revoke ID` 撤销。详见[配对](docs/guide.zh-CN.md#配对)。
 - TCP 上的 WebSocket（`/ws`、`/pair`）始终加密（Noise，PIN 配对使用 CPace），明文 `ws://` 也不例外，且不会回退到明文。没有内置 TLS：跨公网请通过可信 TLS 反向代理使用 `wss://`，或用 SSH 隧道转到回环地址。Go 客户端和 TUI 只对回环地址或私网 IPv4 字面地址接受明文 `ws://`，WebUI 在 `http://` 页面下接受 `ws://`。通过明文 `http://` 加载的页面本身可能在网络上被篡改，只应在你信任的网络中使用（见[私网直连](docs/guide.zh-CN.md#私网直连明文-ws)、[传输加密](docs/protocol.zh-CN.md#传输加密)）。daemon 不提供 WebUI 网页：请在另一个端口提供 `web/dist`。
 - 升级到加密传输后已有配对继续有效，但新旧版本之间无法互连：请同时升级 `mogud`、远程 TUI 和 WebUI 文件。`paired-devices.json` 须保密：其中的哈希也用于向设备证明 daemon 的身份。
-- 状态保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），包括发现记录、私有 socket、token、项目列表（`projects.json`）、Dashboard 与套餐额度缓存和客户端设置 `tui.json`。会话写锁始终在 `~/.config/mogu/locks`，不随状态目录变化。daemon 配置（`mogud.json`）和已配对设备（仅凭据哈希，`paired-devices.json`）也在状态目录中；旧版本留在 `~/.config/mogud` 的设备文件会在启动时迁移进来。目录权限 `0700`，敏感文件 `0600`。Pi 自己的数据（Pi agent 目录中的设置、登录、模型和会话）仍由 Pi 保存在原处。
+- 状态保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），包括发现记录、私有 socket、token、项目列表（`projects.json`）、Dashboard 与套餐额度缓存和客户端设置 `tui.json`。daemon 配置（`mogud.json`）和已配对设备（仅凭据哈希，`paired-devices.json`）也在状态目录中；旧版本留在 `~/.config/mogud` 的设备文件会在启动时迁移进来。目录权限 `0700`，敏感文件 `0600`。Pi 自己的数据（Pi agent 目录中的设置、登录、模型和会话）仍由 Pi 保存在原处。
 - Dashboard 历史统计汇总 daemon 已配置的 Pi agent 目录和原生 Codex 会话文件中的各个项目，只配对可信设备。
 - 配置了 Pi agent 目录时，套餐额度默认开启。有客户端连接时，daemon 会用 Pi 已有的 OAuth 登录查询 `chatgpt.com` 和 `api.anthropic.com`，每个提供方最多每分钟一次；凭据不会发给客户端。启动时加 `mogud --no-plan-usage` 即可关闭。
 

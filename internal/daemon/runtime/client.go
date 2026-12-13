@@ -1,4 +1,4 @@
-// Package runtime owns an exclusive native-session writer and Pi's existing
+// Package runtime manages Pi processes and their native
 // JSONL protocol without modifying Pi's configuration.
 package runtime
 
@@ -13,7 +13,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +24,7 @@ type Config struct {
 	Bin, Cwd, AgentDir, SessionFile string
 	NoSession                       bool
 	Args                            []string
-	// ResumeThinking reads session-local metadata under the writer lease, before Pi starts.
+	// ResumeThinking reads session-local metadata before Pi starts.
 	ResumeThinking func(path string) (string, error)
 }
 type Event struct {
@@ -54,13 +53,10 @@ type Client struct {
 	stdin                io.WriteCloser
 	stdout               io.ReadCloser
 	stderr               *os.File
-	lease                *SessionLease
 	sessionFile          string
 	closing              atomic.Bool
 	exitedBeforeClose    atomic.Bool
 	closeErr             error
-	cleanupErr           error      // Process cleanup verdict, excluding the lease's own result.
-	closeMu              sync.Mutex // Serializes lease retries by repeated Close calls.
 	waitErr              error
 	forcedShutdown       atomic.Bool
 	writes               chan *writeRequest
@@ -83,61 +79,50 @@ type Client struct {
 	closeDone            chan struct{}
 }
 
-// Start can return a shutdown-only client together with an error if a
-// spawned writer's cleanup could not be confirmed. Keep it and retry Close;
-// do not acquire another writer for that slot.
-func Start(cfg Config) (*Client, error) {
-	return startSession(cfg, (*SessionLease).started)
-}
-
-func startSession(cfg Config, started func(*SessionLease, int) error) (*Client, error) {
-	cfg, err := prepareSessionConfig(cfg)
+// Start selects a fixed native session and launches Pi. On startup failure
+// remove only an empty file created by this attempt, never existing history.
+func Start(cfg Config) (client *Client, err error) {
+	cfg, err = prepareSessionConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
 	if cfg.NoSession {
 		return startDirect(cfg)
 	}
-	lease, err := AcquireSession(cfg.AgentDir, cfg.SessionFile)
+	selected, created, err := prepareSessionFile(cfg.SessionFile)
+	if created && selected != nil {
+		defer func() {
+			if err == nil {
+				return
+			}
+			if st, e := os.Lstat(cfg.SessionFile); e == nil && os.SameFile(selected, st) && st.Size() == 0 {
+				_ = os.Remove(cfg.SessionFile)
+			}
+		}()
+	}
 	if err != nil {
-		return nil, err
-	}
-	if err = os.MkdirAll(filepath.Dir(cfg.SessionFile), 0700); err != nil {
-		_ = lease.Close()
-		return nil, err
-	}
-	if err = lease.prepareFile(); err != nil {
-		_ = lease.abortStart()
 		return nil, err
 	}
 	if cfg.ResumeThinking != nil {
 		level, err := cfg.ResumeThinking(cfg.SessionFile)
 		if err != nil {
-			return nil, errors.Join(err, lease.abortStart())
+			return nil, err
 		}
 		if level != "" {
 			cfg.Args = append(slices.Clone(cfg.Args), "--thinking", level)
 		}
 	}
-	c, err := startLeased(cfg, lease)
+	st, err := os.Lstat(cfg.SessionFile)
 	if err != nil {
-		return nil, errors.Join(err, lease.abortStart())
-	}
-	// From this point a process inherited the lease. abortStart is not a
-	// substitute for the process shutdown verdict.
-	if err := started(lease, c.PID()); err != nil {
-		c.setFailure(err)
-		if cleanup := c.Close(); cleanup != nil {
-			return c, errors.Join(err, cleanup)
-		}
 		return nil, err
 	}
-	return c, nil
+	if !os.SameFile(selected, st) {
+		return nil, errors.New("session file changed before Pi startup")
+	}
+	return startDirect(cfg)
 }
 
-func startDirect(cfg Config) (*Client, error) { return startLeased(cfg, nil) }
-
-func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
+func startDirect(cfg Config) (*Client, error) {
 	bin := cmp.Or(cfg.Bin, os.Getenv("PI_BIN"), "pi")
 	resolved, err := exec.LookPath(bin)
 	if err != nil {
@@ -174,11 +159,6 @@ func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
 		}()
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in.r, out.w, diagnostics.w
-	if lease != nil {
-		if err = lease.attach(cmd); err != nil {
-			return nil, err
-		}
-	}
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -186,7 +166,7 @@ func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
 	in.r.Close()
 	out.w.Close()
 	diagnostics.w.Close()
-	c := &Client{cmd: cmd, lease: lease, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
+	c := &Client{cmd: cmd, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
 	c.birth = processBirth(cmd.Process.Pid) // Sampled before Wait can reap it.
 	go c.readLoop()
 	go c.writeLoop()
@@ -220,7 +200,7 @@ func childEnvironment(agentDir string) []string {
 		case "MOGU_TOKEN", "TMUX", "TMUX_PANE", "STY", "WINDOWID", "PI_SESSION_ID", "PI_SESSION_FILE", "PI_GOUI_ASK_QUESTION", "PI_GOUI_PROTOCOL", "PI_UI_PROTOCOL":
 			continue
 		case "NODE_CHANNEL_FD", "NODE_CHANNEL_SERIALIZATION_MODE":
-			// Parent IPC metadata (e.g. PM2) may point at the child's session lock FD.
+			// Parent IPC metadata (e.g. PM2) does not describe Pi's descriptors.
 			continue
 		case "PI_CODING_AGENT_DIR":
 			if agentDir != "" {
@@ -384,10 +364,10 @@ func (c *Client) awaitReply(ctx context.Context, ch <-chan reply, err error) (js
 }
 
 func (c *Client) Send(ctx context.Context, command map[string]any) error {
-	if c.lease != nil {
+	if c.sessionFile != "" {
 		switch command["type"] {
 		case "new_session", "switch_session", "fork":
-			return &ResponseError{Command: fmt.Sprint(command["type"]), Message: "close the writer and acquire the target session before changing sessions"}
+			return &ResponseError{Command: fmt.Sprint(command["type"]), Message: "open the target session in a separate writer"}
 		}
 	}
 	data, err := json.Marshal(command)
@@ -604,7 +584,7 @@ func (c *Client) emit(e Event) {
 	case <-c.stop:
 		// Close stops presentation, not the backend's final stdout writes.
 		// Keep draining until Wait completes; closing the pipe at this point
-		// could turn a clean dispose/flush into SIGPIPE and an unclean lease.
+		// could turn a clean dispose/flush into SIGPIPE and an incomplete write.
 	}
 }
 
@@ -694,35 +674,13 @@ func (c *Client) kill() {
 
 var errLauncherExited = errors.New("Pi launcher exited before its descendants could be inspected")
 
-// Close waits for actual process exit and descendant cleanup. Incomplete or
-// unexpected shutdown leaves durable uncertain ownership, never a false idle.
-// A lease whose verdict the registry could not record keeps its lock; calling
-// Close again after it returned retries that record with the original verdict.
+// Close waits for actual process exit and descendant cleanup. Every caller
+// observes the same shutdown result.
 func (c *Client) Close() error {
-	retry := false
-	select {
-	case <-c.closeDone:
-		retry = true
-	default:
-	}
 	c.beginClose()
 	<-c.closeDone
-	if c.lease == nil {
-		return c.closeErr
-	}
-	c.closeMu.Lock()
-	defer c.closeMu.Unlock()
-	if retry {
-		if retried, err := c.lease.retryFinish(); retried {
-			c.closeErr = errors.Join(c.cleanupErr, err)
-		}
-	}
 	return c.closeErr
 }
-
-// CleanupPending reports whether Close must be retried to durably record its
-// original verdict. A negative cleanup verdict is not itself retryable.
-func (c *Client) CleanupPending() bool { return c.lease != nil && c.lease.pendingFinish() }
 
 func (c *Client) beginClose() {
 	c.closeOnce.Do(func() {
@@ -756,7 +714,7 @@ func (c *Client) shutdown() {
 	if !exited {
 		cleanupErr = errors.Join(cleanupErr, errors.New("Pi did not exit after shutdown"))
 	}
-	if c.lease != nil {
+	if c.sessionFile != "" {
 		c.mu.Lock()
 		waitErr := c.waitErr
 		c.mu.Unlock()
@@ -769,12 +727,6 @@ func (c *Client) shutdown() {
 		if c.exitedBeforeClose.Load() || exitedEarly {
 			cleanupErr = errors.Join(cleanupErr, errors.New("Pi launcher exited before controlled shutdown; detached writers cannot be excluded"))
 		}
-		reason := ""
-		if cleanupErr != nil {
-			reason = cleanupErr.Error()
-		}
-		c.cleanupErr = cleanupErr
-		cleanupErr = errors.Join(cleanupErr, c.lease.finish(cleanupErr == nil, reason))
 	}
 	c.closeErr = cleanupErr
 }

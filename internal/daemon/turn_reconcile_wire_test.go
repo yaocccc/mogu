@@ -54,7 +54,7 @@ func TestAcceptedIndexWriteFence(t *testing.T) {
 	require.That(t, e.cxCount(t, "turn/start") == 1, "unexpected send")
 }
 func TestReconcileCodexRestart(t *testing.T) {
-	for _, mode := range []string{"completed", "missing", "ack_first", "lease_held", "lease_held_submit"} {
+	for _, mode := range []string{"completed", "missing", "ack_first", "cleanup_pending", "cleanup_pending_submit"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := discoveredCodex(t, e)
@@ -85,8 +85,8 @@ func TestReconcileCodexRestart(t *testing.T) {
 				e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"}, nil)
 			}
 			var release func()
-			if mode == "lease_held" || mode == "lease_held_submit" {
-				release = holdCodexLease(t, e.cxHome, m.NativeID)
+			if mode == "cleanup_pending" || mode == "cleanup_pending_submit" {
+				release = daemon.HoldWriterCleanup(t, e.s, "cx")
 			}
 			o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
 			h := o.Session.Session
@@ -94,7 +94,7 @@ func TestReconcileCodexRestart(t *testing.T) {
 			if release != nil {
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 				release()
-				if mode == "lease_held_submit" {
+				if mode == "cleanup_pending_submit" {
 					checkReconcileBlocked(t, e, h, m.SelectionVersion)
 				} else {
 					er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)

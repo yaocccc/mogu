@@ -3,29 +3,28 @@ package daemon
 import (
 	"errors"
 	"net/http"
-	"sync"
+	"testing"
 	"time"
 
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
-// FailLeaseRelease makes the next n mutation lease releases fail without
-// releasing (a registry that is temporarily busy) and shortens the retry delay.
-func FailLeaseRelease(n int, retry time.Duration) (restore func()) {
-	var mu sync.Mutex
-	close, delay := leaseClose, leaseRetryDelay
-	leaseClose = func(l *rpc.SessionLease) error {
-		mu.Lock()
-		fail := n > 0
-		n--
-		mu.Unlock()
-		if fail {
-			return errors.New("session registry is busy; retry the operation")
-		}
-		return close(l)
+// HoldWriterCleanup simulates an unresolved local writer shutdown. Until
+// the key is known, blockedRouteWriter fences the entire backend instance.
+func HoldWriterCleanup(t *testing.T, s *Server, instance string) func() {
+	t.Helper()
+	w := &execution.Session{}
+	s.mu.Lock()
+	maputil.Put(&s.routeCleanup, w, instance)
+	s.mu.Unlock()
+	release := func() {
+		s.mu.Lock()
+		delete(s.routeCleanup, w)
+		s.mu.Unlock()
 	}
-	leaseRetryDelay = retry
-	return func() { leaseClose, leaseRetryDelay = close, delay }
+	t.Cleanup(release)
+	return release
 }
 
 // Daemon tests never reach the quota endpoints: unless a test installs its

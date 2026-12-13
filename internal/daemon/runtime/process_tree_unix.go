@@ -53,65 +53,6 @@ func sameProcess(pid int, birth string) bool {
 	return birth == "" || current == "" || current == birth
 }
 
-// Unlike a cleanup target, a recovery candidate must be proved gone. A failed
-// identity lookup (including switching from /proc to ps) cannot prove PID reuse.
-func sessionProcessGone(pid int, birth string) bool {
-	if pid <= 0 || birth == "" || strings.HasPrefix(birth, "proc::") {
-		return false
-	}
-	if !processLive(pid) {
-		return true
-	}
-	current := processBirth(pid)
-	if current == "" || strings.HasPrefix(current, "proc::") || strings.HasPrefix(current, "proc:") != strings.HasPrefix(birth, "proc:") {
-		return false
-	}
-	return current != birth
-}
-
-// A launcher that dropped its descriptor may leave group members behind after
-// reparenting. Zombies cannot write, but any live member (including a stopped
-// one) or failed inspection keeps recovery closed. Deliberately detached
-// processes with neither this group nor the inherited lock are not provable.
-func sessionProcessGroupGone(pgid int, birth string) error {
-	if pgid <= 0 {
-		return fmt.Errorf("previous writer process group is unknown")
-	}
-	// Linux keeps a process-group ID reserved while any old member remains.
-	// A proven new incarnation of its leader therefore belongs to a new group,
-	// not to the dead writer. Never mistake that unrelated process for a writer.
-	current := processBirth(pgid)
-	if strings.HasPrefix(birth, "proc:") && strings.HasPrefix(current, "proc:") && !strings.HasPrefix(current, "proc::") && current != birth {
-		return nil
-	}
-	if err := syscall.Kill(-pgid, 0); err == syscall.ESRCH {
-		return nil
-	} else if err != nil && err != syscall.EPERM {
-		return fmt.Errorf("inspect previous writer process group: %w", err)
-	}
-	// Include threads: a zombie group leader alone does not prove that its
-	// remaining threads have stopped writing or released their descriptors.
-	raw, err := exec.Command("/bin/ps", "-eLo", "pid=,pgid=,stat=").Output()
-	if err != nil {
-		return fmt.Errorf("inspect previous writer process group: %w", err)
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 3 {
-			return fmt.Errorf("cannot verify previous writer process group: malformed process table")
-		}
-		pid, e1 := strconv.Atoi(fields[0])
-		group, e2 := strconv.Atoi(fields[1])
-		if e1 != nil || e2 != nil || pid <= 0 || group < 0 {
-			return fmt.Errorf("cannot verify previous writer process group: invalid process identity")
-		}
-		if group == pgid && !strings.HasPrefix(fields[2], "Z") {
-			return fmt.Errorf("previous writer process group still contains live process %d", pid)
-		}
-	}
-	return nil
-}
-
 // Capture before closing stdin: a wrapper may otherwise exit and reparent its
 // Pi/tools. PID birth identities keep cleanup from targeting recycled PIDs,
 // including the launcher's own: once it is reaped, its PID can name an

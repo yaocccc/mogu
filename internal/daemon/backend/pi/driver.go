@@ -1,4 +1,4 @@
-// Package pi adapts Pi's native JSONL storage and leased RPC process to driver.
+// Package pi adapts Pi's native JSONL storage and RPC process to driver.
 // All executable paths, arguments and the agent namespace come from daemon
 // configuration. No client message or history record selects an executable.
 package pi
@@ -27,7 +27,7 @@ type Config struct {
 	Args          []string
 }
 type Driver struct {
-	leased sync.Map // exact native key -> currently leased, authenticated binding
+	active sync.Map // exact native key -> authenticated binding
 	cfg    Config
 	root   string
 	titles driver.TitleCache
@@ -113,6 +113,9 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	if r.Resume != nil {
 		expected = *r.Resume
+		if _, ok := d.active.Load(expected); ok {
+			return nil, driver.ErrBusy
+		}
 		_, rel, err = d.locator(expected)
 		if err != nil {
 			return nil, err
@@ -143,7 +146,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if err = d.check(rel, r.Resume == nil); err != nil {
 		return nil, err
 	}
-	var locked os.FileInfo
+	var selected os.FileInfo
 	c, err := rpc.Start(rpc.Config{Bin: d.cfg.Bin, Cwd: cwd, AgentDir: d.cfg.AgentDir, SessionFile: path, Args: d.cfg.Args, ResumeThinking: func(path string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -155,7 +158,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		if err != nil {
 			return "", err
 		}
-		locked = info
+		selected = info
 		if before == nil {
 			if info.Size() != 0 {
 				return "", driver.ErrHistory
@@ -175,18 +178,11 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		return session.BlankSessionThinking(path)
 	}})
 	if err != nil {
-		if c != nil {
-			return newCleanupBinding(c, r.Epoch), safeBindingError(err)
-		}
-		if errors.Is(err, rpc.ErrSessionBusy) {
-			return nil, driver.ErrBusy
-		}
 		return nil, safeBindingError(err)
 	}
 	fail := func(cause error) (driver.Binding, error) {
 		if err := c.Close(); err != nil {
-			// Do not lose the only handle capable of recording the lease's
-			// shutdown verdict. A non-nil binding keeps the controller slot.
+			// Keep the controller slot if process cleanup failed.
 			return newCleanupBinding(c, r.Epoch), safeBindingError(errors.Join(cause, err))
 		}
 		return nil, safeBindingError(cause)
@@ -209,10 +205,10 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if err != nil {
 		return fail(err)
 	}
-	if locked == nil || !os.SameFile(info, locked) {
+	if selected == nil || !os.SameFile(info, selected) {
 		return fail(driver.ErrHistory)
 	}
-	// Pi may not have persisted a new header yet. The locked empty inode and
+	// Pi may not have persisted a new header yet. The selected empty inode and
 	// the native get_state response identify that writer; never invent an ID.
 	if info.Size() > 0 {
 		h, now, err := d.inspect(rel)
@@ -237,7 +233,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		if err != nil {
 			return err
 		}
-		if !os.SameFile(info, locked) || !info.Mode().IsRegular() || info.Size() < sizeAtOpen {
+		if !os.SameFile(info, selected) || !info.Mode().IsRegular() || info.Size() < sizeAtOpen {
 			return driver.ErrHistory
 		}
 		if err := d.check(rel, false); err != nil {
@@ -250,7 +246,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		if err != nil {
 			return err
 		}
-		if !os.SameFile(locked, now) || h.ID != key.ID || filepath.Clean(h.Cwd) != cwd {
+		if !os.SameFile(selected, now) || h.ID != key.ID || filepath.Clean(h.Cwd) != cwd {
 			return driver.ErrHistory
 		}
 		headerSeen.Store(true)
@@ -261,8 +257,10 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	b.prepare = live.prepareRoute
 	b.beforePrefix, b.prefixMessage = live.checkPrefix, live.prefixID
 	live.reserved = r.CreatePath != "" && sizeAtOpen == 0
-	d.leased.Store(key, live)
 	b.history = live.ReadLiveHistory
+	if _, loaded := d.active.LoadOrStore(key, live); loaded {
+		return fail(driver.ErrBusy)
+	}
 	go b.pump(initial, &events)
 	return live, nil
 }

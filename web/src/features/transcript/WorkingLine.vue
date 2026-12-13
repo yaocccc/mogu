@@ -35,10 +35,10 @@ const line = computed<Line>(() => {
   if (tab.sending && tab.phase !== 'ready') return { kind: 'spin', text: t('Starting…', '正在启动…') }
   if (!m || tab.phase !== 'ready') return null
   if (m.readOnly) {
-    // A named owner describes writer-lock state, which may be unconfirmed;
-    // other read-only causes (e.g. an unverified handoff) are reported elsewhere.
+    // An owner reported by the daemon is shown as received; other read-only
+    // causes (e.g. an unverified handoff) are reported elsewhere.
     const owner = oneLine(m.owner)
-    const text = owner ? t('Read-only · writer lock', '只读 · 写锁') + ' · ' + owner : t('Read-only', '只读')
+    const text = owner ? t('Read-only', '只读') + ' · ' + owner : t('Read-only', '只读')
     return { kind: m.busy ? 'spin' : 'muted', text }
   }
   if (m.phase === 'failed') return { kind: 'error', text: t('Pi exited: ', 'Pi 已退出：') + oneLine(m.error) + t(' · send a message to retry', ' · 发送消息以重试') }

@@ -6,17 +6,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/filematch"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -49,11 +46,7 @@ func (s *Server) sessionPath(path string, missingOK bool) (string, error) {
 	}
 	return path, nil
 }
-func (h *handle) probeInitialOwner() {
-	if status, err := rpc.ProbeSession(h.s.cfg.AgentDir, h.file); err == nil {
-		h.setOwner(status)
-	}
-}
+
 func limit(n, d int) int {
 	if n <= 0 {
 		return d
@@ -216,7 +209,7 @@ func filesIn(cwd string, v proto.FSFilesParams) (any, error) {
 }
 
 // A logical request names an owner, not whoever next occupies the path.
-// Keep that identity across the actor queue, lease acquisition and native ACK.
+// Keep that identity across the actor queue and native ACK.
 type piMutationTarget struct {
 	id     string
 	key    driver.NativeKey
@@ -286,7 +279,7 @@ func nativeSessionName(name string) (string, error) {
 	return name, nil
 }
 
-// Actor-local vetoes in addition to the catalog/lease checks. The explicit
+// Actor-local vetoes in addition to the catalog and identity checks. The explicit
 // file-only force option can stop a legacy prompt, never bypass routed debt.
 func (h *handle) scopedMutationBusy(forceFile bool) bool {
 	r := &h.routes
@@ -379,7 +372,12 @@ func (h *handle) mutateSelected(p *peer, id uint64, v sessionMutation, identity 
 	}
 
 	c, epoch := h.client, h.routes.epoch
-	liveRename := v.rename && c != nil && h.phase == proto.PhaseLive
+	liveRename := v.rename && c != nil
+	// Even legacy file renames must go through Pi while it owns the file.
+	if liveRename && h.phase != proto.PhaseLive {
+		reply(busy())
+		return
+	}
 	checkIdle := !v.rename || liveRename && target.scoped
 	commit := func(err error) {
 		if err != nil {
@@ -456,99 +454,25 @@ func (h *handle) selectedIdentity(current session.MutationIdentity) (session.Mut
 	return session.SelectedMutationIdentity(h.file, st), nil
 }
 
-// Short mutation leases whose release could not yet be recorded stay owned by
-// the daemon: they are retried until released and reported at shutdown. The
-// file change itself is never repeated.
-var (
-	leaseClose      = (*rpc.SessionLease).Close
-	leaseRetryDelay = time.Second
-)
-
 func (s *Server) mutateFile(v sessionMutation, id string, identity session.MutationIdentity, target piMutationTarget) error {
-	return s.withMutationLease(s.cfg.AgentDir, v.File, func() error {
-		if !v.rename && v.LogicalID != "" && s.index.CheckPiMutation(s.ctx, target.id, target.key) != nil {
-			return logicalUnavailable("native_mutation_unavailable")
-		}
-		m, err := session.InspectSelectedMutationFile(v.File, id, identity)
-		if err != nil {
-			return err
-		}
-		if err = s.verifyMutationTarget(v.File, target); err != nil {
-			return err
-		}
-		if v.rename {
-			if err = m.Rename(v.Name); err != nil {
-				return err
-			}
-			return s.recordRename(v.File, target, v.Name)
-		}
-		if err = m.Delete(); err != nil || target.id == "" {
-			return err
-		}
-		return s.index.RecordPiDeletion(s.ctx, target.id, target.key)
-	})
-}
-
-func (s *Server) withMutationLease(agentDir, file string, mutate func() error) error {
-	lease, err := rpc.AcquireSession(agentDir, file)
+	if !v.rename && v.LogicalID != "" && s.index.CheckPiMutation(s.ctx, target.id, target.key) != nil {
+		return logicalUnavailable("native_mutation_unavailable")
+	}
+	m, err := session.InspectSelectedMutationFile(v.File, id, identity)
 	if err != nil {
 		return err
 	}
-	err = mutate()
-	if cerr := leaseClose(lease); cerr != nil {
-		if !lease.Released() {
-			s.retryLease(lease)
-		}
-		if err != nil {
-			return errors.Join(err, cerr) // only lease cleanup is retried
-		}
-		// Performed: the change is durable. Only the release is pending.
+	if err = s.verifyMutationTarget(v.File, target); err != nil {
+		return err
 	}
-	return err
-}
-
-func (s *Server) retryLease(lease *rpc.SessionLease) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ctx.Err() != nil { // Close is already waiting; report instead
-		s.cleanupErr = errors.Join(s.cleanupErr, errors.New("session lease release pending at shutdown"))
-		return
-	}
-	s.pendingLeases = append(s.pendingLeases, lease)
-	if s.leaseRetrying {
-		return
-	}
-	s.leaseRetrying = true
-	s.wg.Go(func() {
-		for {
-			select {
-			case <-s.ctx.Done():
-			case <-time.After(leaseRetryDelay):
-			}
-			stopping := s.ctx.Err() != nil
-			s.mu.Lock()
-			leases := s.pendingLeases
-			s.mu.Unlock()
-			var keep []*rpc.SessionLease
-			var errs error
-			for _, l := range leases {
-				if err := leaseClose(l); err != nil && !l.Released() {
-					keep = append(keep, l)
-					errs = errors.Join(errs, err)
-				}
-			}
-			s.mu.Lock()
-			// Leases added while closing were appended after the snapshot.
-			s.pendingLeases = append(keep, s.pendingLeases[len(leases):]...)
-			if len(s.pendingLeases) == 0 || stopping {
-				if stopping && errs != nil {
-					s.cleanupErr = errors.Join(s.cleanupErr, fmt.Errorf("session lease release pending: %w", errs))
-				}
-				s.leaseRetrying = false
-				s.mu.Unlock()
-				return
-			}
-			s.mu.Unlock()
+	if v.rename {
+		if err = m.Rename(v.Name); err != nil {
+			return err
 		}
-	})
+		return s.recordRename(v.File, target, v.Name)
+	}
+	if err = m.Delete(); err != nil || target.id == "" {
+		return err
+	}
+	return s.index.RecordPiDeletion(s.ctx, target.id, target.key)
 }

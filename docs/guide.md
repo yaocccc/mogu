@@ -4,11 +4,11 @@
 
 Mogu is a daemon-plus-client interface for coding agents. Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`). It supports [Pi](https://pi.dev/) and native Codex App Server.
 
-- **`mogud`**: the long-running daemon. It manages backend sessions (processes, write locks, session projections, queued messages, extension dialogs) and exposes one WebSocket protocol.
+- **`mogud`**: the long-running daemon. It manages backend sessions (processes, session projections, queued messages, extension dialogs) and exposes one WebSocket protocol.
 - **`mogu`**: the terminal UI (Bubble Tea), a **pure client**. It never reads session files, never starts agents and never touches the daemon host's file system; all data and actions go through the protocol, so it can run on a different machine from the daemon.
 - **[Mogu Web](../web/README.md#use)** uses the same protocol. Serve the page separately and pair the browser, even on the daemon host.
 
-Mogu reads native history from Pi JSONL files and Codex threads. Mogu daemons using the same per-user registry in `~/.config/mogu/locks` cannot write the same session at once; other programs (such as `pi` started by hand) do not take part in that lock, so do not let them write a session Mogu has open. The project list is `projects.json` in the state directory. More clients, plugins, backends and multi-machine setups are planned; see the [roadmap](../README.md#roadmap).
+Mogu reads native history from Pi JSONL files and Codex threads. Within one daemon each session has at most one writer. Mogu takes no cross-process session lock, so another daemon or program (such as `pi` started by hand) is neither detected nor excluded; do not let them write a session Mogu has open. The project list is `projects.json` in the state directory. More clients, plugins, backends and multi-machine setups are planned; see the [roadmap](../README.md#roadmap).
 
 - **Setup** · [Build and run](#build-and-run) · [Backends](#choosing-backends) · [mogud.json](#mogudjson) · [Pairing](#pairing) · [Environment](#environment-variables)
 - **Daily use** · [Sessions](#session-model) · [Usage](#usage) · [Keys](#key-bindings) · [Commands](#slash-commands) · [Client settings](#client-settings-tuijson)
@@ -65,7 +65,7 @@ On a clean shutdown the daemon caches readings for up to 512 recent threads in `
 | `--auto-backends` | `true` | When `backends` is omitted, also detect local Codex at startup and scan its history |
 | `--agent-dir` | `$PI_CODING_AGENT_DIR`, otherwise Pi's default | Pi agent directory (sessions, settings, model catalog) |
 | `--cwd` | the daemon's working directory | Default project directory (`defaultCwd` in `daemon.info`) |
-| `--idle-timeout` | `10m` | Release the writer and lock when a session without subscribers has been idle this long. `0` disables the timeout |
+| `--idle-timeout` | `10m` | Release the writer when a session without subscribers has been idle this long. `0` disables the timeout |
 | `--no-plan-usage` | `false` | Disable plan usage: no quota credentials or caches are read and no quota endpoints are called |
 | `--state-dir` | `$MOGU_STATE_DIR`, otherwise `~/.config/mogu` | Private state directory |
 | `--version` | | Print the version |
@@ -237,9 +237,7 @@ The state directory (default `~/.config/mogu`) must have mode `0700` and must no
 | `context-v1.json` | Cached [Codex context usage](#codex-context-usage) written on clean shutdown |
 | `cache/quota-v1/`, `cache/claude-quota-v1/` | Per-account plan usage caches for Codex and Claude (valid for 24 hours, rebuilt automatically) |
 
-Session write locks live in `~/.config/mogu/locks` (subdirectories `locks/`, `claims/` and `codex/`). This path is per user and **does not follow** `--state-dir` or `MOGU_STATE_DIR`, so daemons started with different state directories still exclude each other. Only Mogu daemons use it; it does not stop other programs from writing a session file.
-
-After a Pi writer exits unexpectedly (for example `signal: interrupt` or `Pi launcher exited before controlled shutdown; detached writers cannot be excluded`), the session stays read-only. On the daemon host, as the same user, once you have confirmed that the old `mogud`, Pi and any leftover or detached writing process have all exited, run `mogud recover-pi --confirm-no-writers <session.jsonl>` with the actual Pi JSONL path. Do not run it if unsure. Any failed check refuses recovery, and the command never deletes the lock file; do not force-delete locks yourself. Reopen the tab afterwards; nothing is resent.
+Mogu no longer uses cross-process session locks. `daemon.lock` in the state directory only keeps two daemons from sharing one state directory; daemons with different state directories can still start. Files left in `~/.config/mogu/locks` by earlier versions are ignored and need no cleanup.
 
 The machine running `mogu` stores `tui.json` and `daemon-tokens.json`. The other files in the table live on the daemon host. Browser preferences and drafts use browser storage.
 
@@ -260,7 +258,7 @@ Enabled by default when the daemon has a Pi agent directory. A Codex-only config
 - **The daemon tracks logical ownership even when no writer is running.** `sessions.list` includes cold histories; `sessions.live` is for active sessions; several clients can attach to the same running session and see the same content; extension dialogs go to whoever answers first. The TUI shows questions at the end of the scrolling transcript without covering messages. In a card, press `Tab` to answer later or `Esc` to cancel. Click the card or press Enter in an empty composer to resume. Switching sessions preserves your choices and input; the card disappears on timeout or when another client answers.
 - **Each client manages which sessions it has open**: tabs, drafts, scrolling and folding are client state that the daemon does not record.
 - **A new session starts as a local draft**: `Ctrl+N`, `+ New session` and `/new` do not create a daemon session. The first send creates it on the selected backend and applies the model and thinking level chosen while drafting. Session files that never got a conversation are removed when their Pi stops.
-- **Opening history starts no writer**: Codex may use a separate read-only metadata connection. The first write takes the writer lock. A session held by another Mogu daemon stays read-only and the UI names the holder. Programs outside Mogu (such as `pi` started by hand) are not detected; do not write the same session from them at the same time.
+- **Opening history starts no writer**: Codex may use a separate read-only metadata connection. The first write starts the writer. Other daemons and programs (such as `pi` started by hand) are not detected; do not write the same session from them at the same time.
 - **Closing a tab means unsubscribing**: when the last subscriber leaves, the daemon stops the writer once it confirms the session is idle; a running task continues in the background, shows a normal-to-dim sweep across its title in `RECENTS`, and is reclaimed after it finishes and stays idle for `--idle-timeout`. A disconnect is not a close: the session stays until the idle timeout, and clients reopen by logical ID (verified Pi file for legacy clients).
 - When the daemon exits it closes its native bindings. Operations with an unknown outcome (timeouts, Pi exiting unexpectedly) are reported explicitly and never retried automatically.
 
@@ -324,7 +322,7 @@ Hover one of your messages in a saved session and click `[Fork from here]` on it
 
 The fork opens cold in a new, focused tab with an empty input; it is listed in the history under its source. The source tab, its running task, scroll position and draft stay as they were.
 
-The button is hidden while a popup, form or project picker is open, while the sidebar has focus, while a fork is being created, on drafts and the Dashboard, on terminals lower than 8 rows or too narrow, when the inspector fills the screen, and where a toast, the model panel, a sidebar tooltip or the inspector covers it. A fork is refused, with the reason, when the turn is still running, its reply did not finish, the conversation changed meanwhile (choose again), the message is not in the current conversation, another process writes the session, or the daemon is too old for forking. If the connection drops while a fork is being created, the result is unknown and it is not retried; check the history list.
+The button is hidden while a popup, form or project picker is open, while the sidebar has focus, while a fork is being created, on drafts and the Dashboard, on terminals lower than 8 rows or too narrow, when the inspector fills the screen, and where a toast, the model panel, a sidebar tooltip or the inspector covers it. A fork is refused, with the reason, when the turn is still running, its reply did not finish, the conversation changed meanwhile (choose again), the message is not in the current conversation, the session has no usable writer, or the daemon is too old for forking. If the connection drops while a fork is being created, the result is unknown and it is not retried; check the history list.
 
 ### Key bindings
 
@@ -457,7 +455,7 @@ The index stores session identities, names, paths and receipts. Pi and Codex sto
 3. To restore, leave the original directory intact and use a separate private directory (`0700`). Restore the complete offline backup there. If using a standalone pre-upgrade snapshot, copy it to `sessions/index.sqlite` (`0600`) without any other database’s journal files. Never use a temporary `.backup-v*` file or a copy of a running database’s main file alone.
 4. With a compatible daemon and the matching native histories, check the session IDs, conversation history and operation receipts in isolation before resuming writes.
 
-- To disable one backend, keep the current binary and index. Set that instance's `enabled` to false, choose an enabled `defaultBackend` (or omit the field), and restart. Its unavailable parts remain attached to their logical sessions. Don't expose their Pi members as standalone histories. A cooperative Mogu lock is **not** a lock against standalone `pi` or `codex`.
+- To disable one backend, keep the current binary and index. Set that instance's `enabled` to false, choose an enabled `defaultBackend` (or omit the field), and restart. Its unavailable parts remain attached to their logical sessions. Don't expose their Pi members as standalone histories. Mogu does not lock sessions against standalone `pi` or `codex`.
 - Changing only an instance ID can leave a verified single-member conversation readable under its old ID; choose the send route again. The old selection is not migrated.
 - The index uses schema 8. Before upgrading a supported older index, the daemon saves a consistent `sessions/backup-v<version>-*.sqlite` snapshot. To roll back, restore a compatible pre-upgrade backup separately. If the index is missing but a backup, temporary snapshot or journal remains, the daemon refuses to create an empty index.
 - A damaged, unrecognized or newer index must not be deleted, downgraded in place, or replaced with an empty one. Preserve the damaged copy and use a **separate** private restore location. If the index is lost, rediscovery cannot recover original logical IDs, segment order, coverage, aliases, receipts or no-resend fences.

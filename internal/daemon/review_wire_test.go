@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -108,12 +107,6 @@ func TestReviewSecondPiMutation(t *testing.T) {
 	o := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: row.LogicalID})
 	w.forkFails(proto.CodeUnavailable, "unsupported_fork", o.Session.Session, "p1")
 	p := proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "second root"}
-	lease, err := rpc.AcquireSession(cfg.BackendConfigs[1].Root, files[1])
-	require.NoError(t, err)
-	if e := w.wait(w.send("sessions.rename", p), nil); e == nil {
-		t.Fatal("lease bypass")
-	}
-	require.NoError(t, lease.Close())
 	w.call("sessions.rename", p, nil)
 	after, err := os.ReadFile(files[1])
 	require.Thatf(t, err == nil && bytes.Contains(after, []byte(`"name":"second root"`)), "missing native rename: %v", err)

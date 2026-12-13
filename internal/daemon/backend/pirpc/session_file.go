@@ -10,7 +10,8 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-// Start acquires the runtime lease before rechecking the selected file.
+// Start rechecks the selected file (same inode, not truncated, matching
+// header) before Pi resumes it.
 // The returned identity also reflects a check made before a later startup error.
 func Start(bin, cwd, dir, file, id string, args []string, selected os.FileInfo) (*rpc.Client, os.FileInfo, error) {
 	c, err := rpc.Start(rpc.Config{Bin: bin, Cwd: cwd, AgentDir: dir, SessionFile: file, Args: args, ResumeThinking: func(file string) (string, error) {

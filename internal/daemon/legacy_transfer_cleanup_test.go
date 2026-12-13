@@ -11,7 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Called on the actor. The lease stays reserved until Close finishes. A failed
+// Called on the actor. The writer stays reserved until Close finishes. A failed
 // cleanup never hands a dispatch permit to a continuation.
 // Discovery may already see the provisional sibling. Keep the original
 // member current, including when setup stops between claim and send permit.
@@ -25,7 +25,7 @@ func (h *handle) releaseTransfer(w *execution.Session, c *rpc.Client, instance s
 	h.releaseTransferWith(w, c, func() error { return h.releaseRouteInstance(w, instance) }, done)
 }
 
-// Called off-actor. A lease proof alone never authorizes retirement: close
+// Called off-actor. File identity alone never authorizes retirement: close
 // and the catalog CAS must agree. A header flushed on close is resumable.
 func (h *handle) closeClaimedPi(w *execution.Session, inst driver.Instance, create, logicalID, cwd, path string) error {
 	key := w.Source().Key

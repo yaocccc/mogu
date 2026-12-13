@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"reflect"
 	"time"
@@ -46,12 +45,6 @@ func (h *handle) ensureLive(then func(error)) {
 		h.startWaiters = append(h.startWaiters, then)
 		return
 	}
-	if h.client != nil { // a failed writer whose cleanup is still pending
-		if err := h.stop(); err != nil {
-			then(err)
-			return
-		}
-	}
 	if h.logicalID != "" && h.state.ID != "" {
 		v, m, err := h.s.fileMember(h.s.ctx, h.file, false)
 		if err == nil && (v.ID != h.logicalID || m.Key.ID != h.state.ID) {
@@ -69,27 +62,18 @@ func (h *handle) ensureLive(then func(error)) {
 	}
 	h.startWaiters = append(h.startWaiters, then)
 	h.phase = proto.PhaseStarting
-	h.failure, h.owner = "", ""
+	h.failure = ""
 	h.publish()
 	_, err := h.s.sessionPath(h.file, h.state.ID == "")
 	if err == nil {
 		h.client, h.selected, err = pirpc.Start(h.s.cfg.Pi, h.state.Cwd, h.s.cfg.AgentDir, h.file, h.state.ID, h.s.cfg.PiArgs, h.selected)
 	}
 	if err != nil {
-		var busy *rpc.SessionBusyError
-		if errors.As(err, &busy) {
-			h.phase = proto.PhaseCold
-			h.owner = ownerOf(busy.Status)
-			h.failure = err.Error()
-			h.publish()
-			h.finishStart(err)
-		} else {
-			h.failed(err)
-		}
+		h.failed(err)
 		return
 	}
 	if c := h.creation; c != nil {
-		// The lease has now created and selected the empty inode, but Pi has
+		// The runtime created and selected the empty inode, but Pi has
 		// not returned get_state. Also quarantine it under a renamed locator.
 		if h.selected == nil || h.selected.Size() != 0 || !pi.SingleLink(h.selected) {
 			h.failed(logicalUnavailable("unverified_identity"))
@@ -103,13 +87,6 @@ func (h *handle) ensureLive(then func(error)) {
 	h.routes.epoch++ // even an initially unselected Pi writer is a distinct generation
 	h.batches = h.client.EventBatches()
 	h.startQuery(h.client, time.Now().Add(startTimeout), 1, false)
-}
-
-func ownerOf(s rpc.SessionStatus) string {
-	if s.Uncertain {
-		return fmt.Sprintf("unconfirmed writer (recorded PID %d): %s", s.OwnerPID, s.Reason)
-	}
-	return fmt.Sprintf("PID %d: %s", s.OwnerPID, s.Reason)
 }
 
 func (h *handle) finishStart(err error) {
@@ -271,7 +248,7 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 	var identity *pirpc.IdentityError
 	switch {
 	case errors.As(r.err, &identity):
-		// The writer lock no longer describes what Pi writes. Stop accepting
+		// Pi no longer reports the selected session identity. Stop accepting
 		// commands for it at once; the next write restarts from disk.
 		h.failed(r.err)
 		return
@@ -319,7 +296,7 @@ func (h *handle) flushRefreshWaiters(seq uint64) {
 // mayClose calls then(nil) when the handle may be stopped without losing work.
 func (h *handle) mayClose(force bool, then func(error)) {
 	// A normal close can race Pi's first append and the final refresh. Ask
-	// the same live process for fresh identity before releasing its lease;
+	// the same live process for fresh identity before stopping it;
 	// never claim its file from stale state at Close or after process exit.
 	if !force && h.creation != nil && h.phase == proto.PhaseLive && !h.busy() {
 		c := h.client
@@ -455,34 +432,4 @@ func (h *handle) requestGit() {
 			}
 		})
 	})
-}
-
-// probeOwner re-checks a writer-less handle's lock owner without starting Pi.
-// A probe error is unknown: it neither sets nor clears the owner.
-func (h *handle) probeOwner() {
-	if h.client != nil || h.phase == proto.PhaseStarting || h.state.ID == "" {
-		return
-	}
-	file := h.file
-	h.ops.Go(func() {
-		status, err := rpc.ProbeSession(h.s.cfg.AgentDir, file)
-		h.post(func() {
-			if err != nil || h.client != nil || h.phase == proto.PhaseStarting {
-				return
-			}
-			h.setOwner(status)
-			h.publish()
-		})
-	})
-}
-
-func (h *handle) setOwner(status rpc.SessionStatus) {
-	if status.Busy {
-		h.owner = ownerOf(status)
-		return
-	}
-	if h.owner != "" && h.phase == proto.PhaseCold {
-		h.failure = "" // it described the earlier contention
-	}
-	h.owner = ""
 }

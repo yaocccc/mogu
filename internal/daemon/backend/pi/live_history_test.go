@@ -12,13 +12,11 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 // This native RPC peer can change its in-memory identity without touching
-// the selected session inode. Its only injected lease fault is confined to
-// setup's private home and is restored before a replacement is attempted.
+// the selected session inode.
 func faultPeer(t *testing.T, f *fixture) {
 	t.Helper()
 	const script = `#!/usr/bin/env python3
@@ -30,9 +28,7 @@ for line in sys.stdin:
     q = json.loads(line); typ = q['type']
     with (root/'fault-wire').open('a') as out: print(typ, file=out)
     mode = (root/'mode').read_text()
-    if mode == 'block-cleanup':
-        (root/'.config/mogu/locks/registry.lock').chmod(0o644)
-    data = {'sessionFile':path if mode != 'wrong-path' else path+'.other', 'sessionId':'wrong' if mode in ('wrong-id', 'block-cleanup') else 'seed-id'}
+    data = {'sessionFile':path if mode != 'wrong-path' else path+'.other', 'sessionId':'wrong' if mode == 'wrong-id' else 'seed-id'}
     if typ == 'get_entries': data = json.loads((root/'live-tree').read_text())
     print(json.dumps({'type':'response','command':typ,'id':q['id'],'success':True,'data':data}),flush=True)
 `
@@ -45,36 +41,21 @@ func mode(t *testing.T, f *fixture, value string) {
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "mode"), []byte(value), 0600))
 }
 
-func TestMultiBackendPiCleanupPendingReservesSlot(t *testing.T) {
+func TestMultiBackendPiStartupRejectsWrongIdentity(t *testing.T) {
 	f := setup(t)
 	faultPeer(t, f)
-	mode(t, f, "block-cleanup")
-	reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: f.d, Health: driver.Ready})
-	require.NoError(t, err)
-	var c execution.Controller
+	mode(t, f, "wrong-id")
 	req := driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1}
-	s, err := c.Open(t.Context(), reg, "pi", req)
-	if s == nil || !errors.Is(err, driver.ErrHistory) {
-		t.Fatalf("lost pending cleanup: slot=%v err=%v", s != nil, err)
+	if b, err := f.d.Open(t.Context(), req); b != nil || !errors.Is(err, driver.ErrHistory) {
+		t.Fatal("accepted an unauthenticated writer", b, err)
 	}
-	if _, ok := <-s.Events(); ok {
-		t.Fatal("published an unauthenticated event")
-	}
-	r, err := s.Send(t.Context(), driver.Input{OperationID: "bad", Text: "never"})
-	require.That(t, r.State == driver.NotWritten && errors.Is(err, driver.ErrClosed), r, err)
-	req.Epoch++
-	if b, err := c.Open(t.Context(), reg, "pi", req); b != nil || !errors.Is(err, driver.ErrBusy) {
-		t.Fatal("controller reused uncertain slot", err)
-	}
-	require.NoError(t, os.Chmod(filepath.Join(f.root, ".config", "mogu", "locks", "registry.lock"), 0600))
 	mode(t, f, "normal")
-	if err := s.Close(); err != nil {
-		t.Fatal("cannot retry lease cleanup", err)
-	}
-	next, err := c.Open(t.Context(), reg, "pi", req)
+	req.Epoch++
+	next, err := f.d.Open(t.Context(), req)
 	require.NoError(t, err)
 	require.NoError(t, next.Close())
 }
+
 func TestMultiBackendPiSessionDriftIsLatched(t *testing.T) {
 	for _, change := range []string{"wrong-path", "wrong-id"} {
 		t.Run(change, func(t *testing.T) {

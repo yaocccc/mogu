@@ -38,7 +38,7 @@ func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
 			waitFor(t, 8*time.Second, point, func() bool { b, _ := os.ReadFile(filepath.Join(root, "reached")); return string(b) == point })
 			p.stop(t, true)
 			w.c.CloseNow()
-			waitFor(t, 5*time.Second, "leased process exited", func() bool { return journal(t, root).exits == 1 })
+			waitFor(t, 5*time.Second, "writer process exited", func() bool { return journal(t, root).exits == 1 })
 			before := journal(t, root)
 			require.That(t, before.creates == 1 && before.receives == 0, before)
 			q, ws := startCrashProcess(t, root, "explicit-retry")

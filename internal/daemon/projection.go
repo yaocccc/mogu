@@ -201,7 +201,7 @@ func (h *handle) meta() proto.SessionMeta {
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
 			Name: s.Name, Title: titleOf(s), Phase: h.phase, Status: status,
-			Modified: h.modified, ReadOnly: h.owner != "" || h.usesController() && (h.routes.historyGap || !h.presentationWriterAvailable() || h.timelineMembers != nil && h.routes.writer == nil && sw == "unknown" || h.availability != "available"), Owner: h.owner, Error: h.failure,
+			Modified: h.modified, ReadOnly: h.usesController() && (h.routes.historyGap || !h.presentationWriterAvailable() || h.timelineMembers != nil && h.routes.writer == nil && sw == "unknown" || h.availability != "available"), Error: h.failure,
 		},
 		Busy: s.Busy || h.pendingRun || routeBusy, Compacting: s.Compacting || h.routes.compact != nil,
 		Model: s.Model, Stats: s.Stats, Thinking: s.Thinking, Fast: h.fastEffective(),

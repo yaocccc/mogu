@@ -16,27 +16,19 @@ var (
 	ErrThreadReferenced  = errors.New("codex thread is still referenced")
 )
 
-// WithDeletion holds the same exclusive lease as resume. The callback may
-// prepare other members before invoking remove. Never load or resume a thread.
+// WithDeletion validates the thread without loading or resuming it. The
+// callback may prepare other members before invoking remove.
 func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, run func(remove func() error) error) (err error) {
 	if cwd == "" {
 		return native.ErrOwnership
 	}
-	lease, err := d.scope.Acquire(k)
-	if err != nil {
+	if err := d.scope.Check(k); err != nil {
 		return err
 	}
 	c, err := d.start(ctx, "")
-	defer func() {
-		if c != nil {
-			if e := c.Close(); e != nil {
-				// Leave the crash marker intact if the process may still write.
-				err = errors.Join(err, e)
-				return
-			}
-		}
-		err = errors.Join(err, lease.Close())
-	}()
+	if c != nil {
+		defer func() { err = errors.Join(err, c.Close()) }()
+	}
 	if err != nil {
 		return fmt.Errorf("Codex initialize: %w", err)
 	}
@@ -61,7 +53,7 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 		if !current.available() {
 			return driver.ErrBusy
 		}
-		if err := lease.Check(); err != nil {
+		if err := d.scope.Check(k); err != nil {
 			return err
 		}
 		var result map[string]json.RawMessage

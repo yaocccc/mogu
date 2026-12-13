@@ -187,7 +187,7 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkChanged}, "choose the turn again", "重新选择"},
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkNoTurn}, "not in the current conversation", "找不到该轮"},
 		{&proto.Error{Code: proto.CodeUnavailable, Reason: proto.ForkFailed, Message: "disk full"}, "disk full", "disk full"},
-		{&proto.Error{Code: proto.CodeReadOnly, Message: "pi 42"}, "Another process", "其他进程"},
+		{&proto.Error{Code: proto.CodeReadOnly, Message: "pi 42"}, "read-only", "只读"},
 		{&proto.Error{Code: proto.CodeUnknownMethod, Message: "x"}, "does not support forking", "不支持分叉"},
 		{&proto.Error{Code: proto.CodeUnknown, Message: "timeout"}, "not retried", "未自动重试"},
 		// not_found must not drop or reopen the tab.

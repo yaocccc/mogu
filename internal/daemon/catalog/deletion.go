@@ -7,8 +7,8 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// CheckDeleteAll runs both before releasing a live writer and under all native
-// leases. Member order is the stable native key order returned by Members.
+// CheckDeleteAll runs before releasing a live writer and again after native
+// validation. Member order is the stable native key order returned by Members.
 func (s *Store) CheckDeleteAll(ctx context.Context, id string, expected []Member) error {
 	ms, err := s.Members(ctx, id)
 	if err != nil {

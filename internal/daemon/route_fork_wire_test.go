@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -107,8 +108,8 @@ func TestCodexForkCold(t *testing.T) {
 	invalid.Entry = s.Items[1].ID
 	err := e.w.wait(e.w.send(proto.MethodSessionFork, invalid), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.ForkNoTurn, err)
-	release := holdCodexLease(t, e.cxHome, s.Meta.NativeID)
-	e.w.fails(proto.CodeReadOnly, proto.MethodSessionFork, p)
+	release := daemon.HoldWriterCleanup(t, e.s, "cx")
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionFork, p)
 	release()
 	require.That(t, e.cxCount(t, "thread/fork") == 0, "blocked request reached native fork")
 

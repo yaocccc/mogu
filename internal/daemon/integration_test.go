@@ -250,8 +250,59 @@ func hasEvent(es []proto.Frame, name string) bool {
 	}
 	return false
 }
-func TestColdOpenLockMutationAndMethods(t *testing.T) {
+
+// A regular file in place of the old registry makes access to files below
+// it fail even as root. Operations must not remove or replace it either.
+func blockOldSessionLocks(t *testing.T, home string) {
+	t.Helper()
+	path := filepath.Join(home, ".config", "mogu", "locks")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte("untouched"), 0600))
+	t.Cleanup(func() {
+		data, err := os.ReadFile(path)
+		require.That(t, err == nil && string(data) == "untouched", err)
+	})
+}
+
+func TestLegacyRenameDuringPiStartup(t *testing.T) {
+	// Hold the resumed Pi before its first reply, without racing a timer.
+	fake, err := filepath.Abs("../../tests/fake_rpc.py")
+	require.NoError(t, err)
+	t.Setenv("MOGU_TEST_FAKE_PI", fake)
+	bin := filepath.Join(t.TempDir(), "pi")
+	require.NoError(t, os.WriteFile(bin, []byte(`#!/bin/sh
+while [ -e "$MOGU_TEST_DIR/gate" ]; do sleep .01; done
+exec "$MOGU_TEST_FAKE_PI" "$@"
+`), 0700))
+	f := setupPi(t, 0, bin)
+	a, b := f.connect(t), f.connect(t) // neither negotiates logicalSessionsV1
+	i := saved(t, a)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	ref := proto.SessionRef{Session: opened.Session.Session}
+	before, err := os.ReadFile(i.File)
+	require.NoError(t, err)
+	gate := filepath.Join(f.root, "gate")
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
+	t.Cleanup(func() { _ = os.Remove(gate) })
+	start := a.send(proto.MethodSessionModels, ref)
+	b.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseStarting })
+	rename := proto.SessionsRenameParams{File: i.File, Name: "new name"}
+	b.fails(proto.CodeBusy, proto.MethodSessionsRename, rename)
+	after, err := os.ReadFile(i.File)
+	require.NoError(t, err)
+	require.That(t, string(after) == string(before), "rename appended to the file during startup")
+
+	require.NoError(t, os.Remove(gate))
+	if e := a.wait(start, nil); e != nil {
+		t.Fatal(e)
+	}
+	b.call(proto.MethodSessionsRename, rename, nil)
+	require.That(t, commands(t, f.root, "set_session_name") == 1 && a.snapshot(ref.Session).Meta.Name == rename.Name, "live rename not confirmed by Pi")
+}
+
+func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
 	f := setup(t, 0)
+	blockOldSessionLocks(t, f.root)
 	a := f.connect(t)
 	i := a.create()
 	p := pidOf(t, i)
@@ -266,12 +317,11 @@ func TestColdOpenLockMutationAndMethods(t *testing.T) {
 	if again.Session.Session != ref.Session || cold.Meta.Phase != proto.PhaseCold || len(cold.Items) == 0 || before != starts(t, f.root) {
 		t.Fatal("opening history spawned Pi or lost its transcript")
 	}
-	release := externalLease(t, f.agent, i.File)
-	a.fails(proto.CodeReadOnly, proto.MethodSessionModels, ref)
-	require.That(t, a.snapshot(ref.Session).Meta.ReadOnly, "missing lock owner")
-	release()
+	require.That(t, !cold.Meta.ReadOnly && cold.Meta.Owner == "" && !opened.Session.ReadOnly && opened.Session.Owner == "", cold.Meta)
 	models := callResult[proto.ModelsResult](a, proto.MethodSessionModels, ref)
 	require.That(t, len(models.Models) == 2, models)
+	live := a.snapshot(ref.Session).Meta
+	require.That(t, !live.ReadOnly && live.Owner == "" && live.Phase == proto.PhaseLive, live)
 	a.call(proto.MethodSessionSetModel, proto.SetModelParams{Session: ref.Session, Provider: "test", ID: "fixture-second"}, nil)
 	levels := callResult[proto.ThinkingLevelsResult](a, proto.MethodSessionThinkingLevels, ref)
 	require.That(t, len(levels.Levels) != 0, levels)
@@ -298,6 +348,8 @@ func TestColdOpenLockMutationAndMethods(t *testing.T) {
 	require.NoError(t, os.Symlink(i.File, link))
 	a.fails(proto.CodeBadRequest, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: link})
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "offline"}, nil)
+	raw, err := os.ReadFile(i.File)
+	require.That(t, err == nil && strings.Count(string(raw), `"name":"offline"`) == 1, "rename not applied exactly once")
 	a.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: i.File}, nil)
 	if _, err := os.Stat(i.File); !os.IsNotExist(err) {
 		t.Fatal("file not deleted")

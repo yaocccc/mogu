@@ -244,10 +244,10 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		if !current() {
 			return driver.ErrNotFound
 		}
-		if err := b.lease.Check(); err != nil {
+		if err := b.d.scope.Check(b.src.Key); err != nil {
 			return err
 		}
-		// Lease validation can block on the filesystem. Recheck the deadline
+		// Scope validation can block on the filesystem. Recheck the deadline
 		// before the transport atomically consumes the native occurrence.
 		if !current() {
 			return driver.ErrNotFound

@@ -99,7 +99,7 @@ func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
 		return discovered{}, e
 	}
 	// Discovery caches an exact stamp. A live creator authenticates only
-	// the inode and header: an append by the leased writer isn't drift.
+	// the inode and header: an append by the active writer isn't drift.
 	if !current.Mode().IsRegular() || !os.SameFile(st, current) || current.Size() < st.Size() || !live && (current.Size() != st.Size() || !current.ModTime().Equal(st.ModTime())) {
 		return discovered{}, driver.ErrHistory
 	}
@@ -107,7 +107,7 @@ func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
 	return v, nil
 }
 
-// CreatedMetadata checks the inode captured by the writer under its lease,
+// CreatedMetadata checks the inode captured at startup,
 // the live get_state receipt and the durable header on that very file. A blank
 // file (Pi has not saved yet) or a header-only shell is not publishable.
 func (d *Driver) CreatedMetadata(ctx context.Context, rel, liveID, cwd string, selected os.FileInfo) (driver.Metadata, bool, error) {

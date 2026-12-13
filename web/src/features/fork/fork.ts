@@ -59,7 +59,7 @@ export function failureText(e: unknown): ['warning' | 'error', string] {
     case Codes.UnknownMethod:
       return ['warning', t('This daemon does not support forking; upgrade mogud', '当前 daemon 不支持分叉，请升级 mogud')]
     case Codes.ReadOnly:
-      return ['warning', t('Another process is writing this session; it cannot be forked now · ', '会话正被其他进程写入，暂时无法分叉 · ') + message]
+      return ['warning', t('This session is read-only; it cannot be forked now · ', '会话只读，暂时无法分叉 · ') + message]
     case Codes.Unavailable:
       return ['error', reasonText(isMoguError(e) ? e.reason : '', message)]
     case 'not_connected':

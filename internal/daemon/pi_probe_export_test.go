@@ -2,7 +2,7 @@ package daemon
 
 // Observe the backoff between native idle probes, without suppressing a probe
 // or altering its verdict. Cancelling the process mid-RPC-write would test
-// uncertain process shutdown, which must retain its lease, not cold readback.
+// uncertain process shutdown rather than cold readback.
 func PiProbeRefused(s *Server, id string) bool {
 	h := s.recoveryHandle(id)
 	if h == nil {

@@ -10,23 +10,6 @@ import (
 	"time"
 )
 
-// SessionStatus is advisory. Only AcquireSession authorizes a write; a probe
-// must never be used as a check-then-write lock.
-type SessionStatus struct {
-	Busy, Uncertain                   bool
-	OwnerPID, BackendPID, LauncherPID int
-	SessionFile, Reason               string
-}
-
-var ErrSessionBusy = errors.New("session is owned by another operation")
-
-type SessionBusyError struct{ Status SessionStatus }
-
-func (e *SessionBusyError) Error() string {
-	return fmt.Sprintf("session is read-only (owner PID %d, launcher PID %d): %s", e.Status.OwnerPID, e.Status.LauncherPID, e.Status.Reason)
-}
-func (e *SessionBusyError) Unwrap() error { return ErrSessionBusy }
-
 func sessionAgent(agent string) (string, error) {
 	if agent == "" {
 		agent = os.Getenv("PI_CODING_AGENT_DIR")
@@ -69,22 +52,8 @@ func canonicalMissingPath(path string) (string, error) {
 	}
 }
 
-func sessionPath(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("session file is required")
-	}
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return "", errors.New("session file must be a regular file, not a symlink")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	return canonicalMissingPath(path)
-}
-
-// NewSessionPath selects a native filename without creating it or taking the
-// lease. The daemon can reserve the handle before Start launches the writer.
+// NewSessionPath selects a native filename without creating it. The daemon
+// can reserve the handle before Start launches the writer.
 func NewSessionPath(agent, cwd string) (string, error) {
 	cwd, err := filepath.Abs(cwd)
 	if err != nil {
@@ -99,7 +68,7 @@ func NewSessionPath(agent, cwd string) (string, error) {
 	return filepath.Join(agent, "sessions", encoded, stamp+fmt.Sprintf("_%x.jsonl", id)), nil
 }
 func prepareSessionConfig(cfg Config) (Config, error) {
-	// Session selection belongs to the lease, not to pass-through CLI flags.
+	// Session selection belongs to the runtime, not to pass-through CLI flags.
 	for _, arg := range cfg.Args {
 		name, _, _ := strings.Cut(arg, "=")
 		switch name {
@@ -124,6 +93,39 @@ func prepareSessionConfig(cfg Config) (Config, error) {
 	} else if !filepath.IsAbs(cfg.SessionFile) && cfg.Cwd != "" {
 		cfg.SessionFile = filepath.Join(cfg.Cwd, cfg.SessionFile)
 	}
-	cfg.SessionFile, err = sessionPath(cfg.SessionFile)
-	return cfg, err
+	// Resolve ancestors only: never follow a symlink at the leaf.
+	dir, name := filepath.Split(cfg.SessionFile)
+	if name == "" || name == "." || name == ".." {
+		return cfg, errors.New("session filename is required")
+	}
+	dir, err = canonicalMissingPath(dir)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.SessionFile = filepath.Join(dir, name)
+	return cfg, nil
+}
+
+// Pi initializes the native header in an empty file. Create it exclusively
+// so a path that appeared since selection cannot silently become our session.
+func prepareSessionFile(path string) (info os.FileInfo, created bool, err error) {
+	info, err = os.Lstat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, false, errors.New("session file must be regular and cannot be a symlink")
+		}
+		return info, false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, false, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, false, err
+	}
+	info, err = f.Stat()
+	return info, true, errors.Join(err, f.Close())
 }

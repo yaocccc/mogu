@@ -211,7 +211,7 @@ func (m *Model) forkFailed(r request, e *proto.Error) {
 	case proto.CodeUnknownMethod:
 		m.warn(m.tr("This daemon does not support forking; upgrade mogud", "当前 daemon 不支持分叉，请升级 mogud"))
 	case proto.CodeReadOnly:
-		m.warn(m.tr("Another process is writing this session; it cannot be forked now · ", "会话正被其他进程写入，暂时无法分叉 · ") + e.Message)
+		m.warn(m.tr("This session is read-only; it cannot be forked now · ", "会话只读，暂时无法分叉 · ") + e.Message)
 	case proto.CodeUnknown:
 		m.fail(m.tr("Fork result unknown; not retried. Check the history list before trying again · ", "分叉结果未知，未自动重试；请先查看历史列表再决定是否重试 · ") + e.Message)
 	case proto.CodeUnavailable:

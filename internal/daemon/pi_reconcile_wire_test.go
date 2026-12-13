@@ -72,13 +72,13 @@ func TestReconcileRoutedPi(t *testing.T) {
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && op.Seq == 6, op)
 				negative := mode == "replaced" || mode == "partial"
 				if negative {
-					// Hold a sandbox lease so a valid cold reader opens without clearing the
-					// fence. Replace/damage the file only after that reader is authenticated.
-					release := externalLease(t, e.agent, h.File)
+					// Delay reconciliation until the cold reader has selected the
+					// original file. Only then replace or damage its history.
+					release := daemon.HoldWriterCleanup(t, e.s, "pi")
 					o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
 					h = e.w.snapshot(o.Session.Session).Meta
 					if op = e.op("before"); op.Reason != "terminal_unknown" {
-						t.Fatal("busy lease certified the tail", op)
+						t.Fatal("pending cleanup certified the tail", op)
 					}
 					release()
 				}

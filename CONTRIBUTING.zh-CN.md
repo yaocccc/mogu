@@ -22,7 +22,7 @@ cmd/mogu            终端客户端（纯客户端）
 internal/proto      WebSocket 协议：方法、事件、数据类型
 internal/view       daemon 产出、客户端渲染的展示模型
 internal/endpoint   状态目录与发现记录（daemon.json）
-internal/daemon/**  原生适配、执行控制、索引、写锁、状态投影、Git、通知和 WS 服务
+internal/daemon/**  原生适配、执行控制、索引、状态投影、Git、通知和 WS 服务
 internal/filematch  共用的 @文件补全排序
 internal/threads    会话排序
 internal/statefile  状态文件操作
@@ -83,7 +83,7 @@ go test -count=1 ./...
 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
 ```
 
-使用[假 Pi](tests/fake_rpc.py)、[假 Codex](tests/fake_codex_app_server.py)、临时数据和假 HTTP transport。禁止调用真实模型、读取个人凭据或会话、访问真实额度接口。只改 `MOGU_STATE_DIR` 不会改变固定在 `~/.config/mogu/locks` 的用户写锁目录，必须同时隔离 `HOME`。
+使用[假 Pi](tests/fake_rpc.py)、[假 Codex](tests/fake_codex_app_server.py)、临时数据和假 HTTP transport。禁止调用真实模型、读取个人凭据或会话、访问真实额度接口。除 `MOGU_STATE_DIR` 外必须同时隔离 `HOME`。
 
 ### 用沙箱 daemon 手动检查
 

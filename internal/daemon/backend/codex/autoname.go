@@ -37,7 +37,7 @@ func (b *binding) startTitleLocked(provider, model, text string) {
 			return
 		}
 		h, err := b.owned(ctx)
-		if err != nil || b.drain(ctx) != nil || b.lease.Check() != nil {
+		if err != nil || b.drain(ctx) != nil || b.d.scope.Check(b.src.Key) != nil {
 			return
 		}
 		b.mu.Lock()
