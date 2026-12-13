@@ -90,7 +90,7 @@ func (m *Model) thinkingReady(r request, v proto.ThinkingLevelsResult) tea.Cmd {
 // ---- resume ----
 
 func (m *Model) openResume(all bool) tea.Cmd {
-	return m.resumeScope(all, false)
+	return m.inWorkspace(true, func() tea.Cmd { return m.resumeScope(all, false) })
 }
 
 func (m *Model) resumeScope(all, hidden bool) tea.Cmd {

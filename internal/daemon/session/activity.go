@@ -91,7 +91,7 @@ func NewActivityWindow(now time.Time) ActivityWindow {
 // unsuccessful or cancelled scan returns the original cache, not partial data.
 func (c ActivityCache) Refresh(ctx context.Context, root string, now time.Time) (ActivityWindow, ActivityCache, error) {
 	window := NewActivityWindow(now)
-	next, err := c.scan(ctx, root, now, window, nil)
+	next, err := c.scan(ctx, DashboardSource{AgentDir: root}, now, window, nil)
 	if err == nil {
 		err = next.countActivity(ctx, &window, now)
 	}
@@ -112,17 +112,13 @@ func retained[T any](old []T, keep func(T) bool) (next []T) {
 	return
 }
 
-func (c ActivityCache) scan(ctx context.Context, root string, now time.Time, window ActivityWindow, receipts *activityReceipts) (ActivityCache, error) {
+func (c ActivityCache) scan(ctx context.Context, source DashboardSource, now time.Time, window ActivityWindow, receipts *activityReceipts) (ActivityCache, error) {
 	if err := ctx.Err(); err != nil {
 		return c, err
 	}
 	zone, today, start := now.Location(), activityDay(now), activityDay(window.Start)
-	dir, err := filepath.Abs(filepath.Join(root, "sessions"))
-	if err != nil {
-		return c, err
-	}
 	next := ActivityCache{ToolActivity: c.ToolActivity, zone: zone, start: start, today: today, files: make(map[string]activityFile)}
-	err = walkSessionFiles(dir, func(path string, f *os.File, opened os.FileInfo) error {
+	visit := func(path string, f *os.File, opened os.FileInfo) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -154,8 +150,17 @@ func (c ActivityCache) scan(ctx context.Context, root string, now time.Time, win
 			next.files[path] = old
 			return nil
 		}
-		// Read only the version opened above, even if Pi appends during the scan.
-		data, err := readActivityFile(ctx, io.LimitReader(f, opened.Size()), zone, start, today, c.ToolActivity)
+		// Read only the version opened above, even if the backend appends.
+		r := io.LimitReader(f, opened.Size())
+		if source.CodexHome != nil {
+			data, err := readRollout(ctx, path, r, zone, start, today)
+			if err != nil {
+				return err
+			}
+			next.files[path] = data
+			return nil
+		}
+		data, err := readActivityFile(ctx, r, zone, start, today, c.ToolActivity)
 		if err != nil {
 			return err
 		}
@@ -171,9 +176,19 @@ func (c ActivityCache) scan(ctx context.Context, root string, now time.Time, win
 		}
 		next.files[path] = data
 		return nil
-	})
-	if err != nil {
-		return c, err
+	}
+	if source.CodexHome != nil {
+		if err := walkRollouts(ctx, source.CodexHome, visit); err != nil {
+			return c, err
+		}
+	} else {
+		dir, err := filepath.Abs(filepath.Join(source.AgentDir, "sessions"))
+		if err != nil {
+			return c, err
+		}
+		if err := walkSessionFiles(dir, visit); err != nil {
+			return c, err
+		}
 	}
 	return next, nil
 }

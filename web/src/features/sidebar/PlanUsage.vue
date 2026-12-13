@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useClock, useHover } from '@/ui/timing'
 import { computed, watch } from 'vue'
-import { daemon, daemonNow } from '@/stores/daemon'
+import { browsing, workspaceNow } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
 import { Popover } from '@/ui'
 import { knownQuotas, quotaCountdown, quotaTone } from '@/lib/quota'
@@ -19,11 +19,11 @@ import { RING_RADIUS, RING_SIZE, ringDash } from './history'
  * left or less, danger at 10% or less.
  */
 const props = withDefaults(defineProps<{ max?: number }>(), { max: 6 })
-const quotas = computed(() => knownQuotas(daemon.usage))
+const quotas = computed(() => knownQuotas(browsing.value.usage))
 const shown = computed(() => (quotas.value.length <= props.max ? quotas.value : quotas.value.slice(0, Math.max(0, props.max))))
 const hidden = computed(() => quotas.value.length - shown.value.length)
 const { shown: open, enter, leave, tap, setOpen } = useHover(false, 200)
-const now = useClock(30_000, daemonNow, () => open.value)
+const now = useClock(30_000, workspaceNow, () => open.value)
 watch(quotas, (q) => {
   if (!q.length) setOpen(true, false)
 })

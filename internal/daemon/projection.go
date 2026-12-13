@@ -211,6 +211,9 @@ func (h *handle) meta() proto.SessionMeta {
 		Git:  h.git, // replaced on change, never mutated
 		Plan: append([]view.PlanStep(nil), s.Plan...),
 	}
+	if w := m.Working; w.Active && !w.Started.IsZero() {
+		m.WorkingStartedAt = w.Started.UnixMilli()
+	}
 	if h.segmented() {
 		m.File = ""
 	}

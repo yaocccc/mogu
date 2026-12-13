@@ -34,6 +34,7 @@ type observedEvent struct {
 	Calls          int             `json:"c,omitempty"`
 	DelegatedTurns *int            `json:"dt,omitempty"`
 	Usage          *dashboardUsage `json:"u,omitempty"`
+	ParentTurn     string          `json:"parentTurn,omitempty"` // hashed Codex parent + turn
 }
 type activityShard struct {
 	Events   map[string]observedEvent `json:"events"`
@@ -44,6 +45,8 @@ type activityShard struct {
 	AwaitingMore map[string][]string `json:"awaitingMore,omitempty"`
 	// Minimum prompt count from a legacy heatmap, on its original local date.
 	Legacy int `json:"legacy,omitempty"`
+	// Turn ownership survives source receipts, removal and further forks.
+	CodexTurns map[string]bool `json:"codexTurns,omitempty"`
 }
 
 const activityShardLimit = 16 << 20
@@ -113,9 +116,10 @@ func saveLedgerJSON(path string, value any) error {
 type observation struct {
 	key, alias, parentAlias string
 	e                       observedEvent
+	codexTurn               string
 }
 
-func (c ActivityCache) observations(ctx context.Context) (map[int][]observation, error) {
+func (c ActivityCache) observations(ctx context.Context, codex bool) (map[int][]observation, error) {
 	days := map[int][]observation{}
 	for _, path := range dashboardFileOrder(c.files) {
 		if err := ctx.Err(); err != nil {
@@ -126,8 +130,16 @@ func (c ActivityCache) observations(ctx context.Context) (map[int][]observation,
 		add := func(m activitySample, kind string, e observedEvent) {
 			e.Stamp, e.Session, e.Project = m.key.stamp, sid, f.cwd
 			o := observation{key: activityIdentity(m.key, kind), e: e}
-			// Remember migrated v1 aliases even after the parent disappears.
-			if e.DelegatedTurns == nil && (m.key.legacy || f.parent != "") {
+			if codex {
+				o.key = activityFingerprint(sid + o.key)
+				if m.content != [sha256.Size]byte{} {
+					o.codexTurn = activityFingerprint(f.id + string(m.content[:]))
+					if f.parent != "" {
+						o.e.ParentTurn = activityFingerprint(f.parent + string(m.content[:]))
+					}
+				}
+			} else if e.DelegatedTurns == nil && (m.key.legacy || f.parent != "") {
+				// Remember migrated v1 aliases even after the parent disappears.
 				digest := activityIdentity(activityKey{stamp: m.key.stamp, digest: m.content}, kind+"-content")
 				if m.key.legacy {
 					o.alias = activityFingerprint(path + digest)
@@ -243,44 +255,103 @@ func (s *activityShard) merge(o observation) bool {
 	return dirty
 }
 
-// RefreshDashboard scans outside the writer lock. Under that lock every process
-// merges into the latest shards and derives the snapshot from their union. The
-// publish callback runs under the same lock to order first-paint cache writes.
+// DashboardSource owns one ledger and any pre-ledger snapshot. Exactly one
+// of AgentDir (Pi) or CodexHome (a checked native store) selects the reader.
+type DashboardSource struct {
+	AgentDir  string
+	CodexHome func(context.Context) (string, error)
+	Ledger    string
+	Legacy    *ActivityWindow
+}
+
+type dashboardScan struct {
+	source   DashboardSource
+	manifest string
+	receipts *activityReceipts
+	obs      map[int][]observation
+}
+
 func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, now time.Time, legacy *ActivityWindow, publish func(ActivityWindow) error) (ActivityWindow, ActivityCache, error) {
+	source := DashboardSource{AgentDir: root, Ledger: dir, Legacy: legacy}
+	return c.RefreshSources(ctx, []DashboardSource{source}, now, publish)
+}
+
+// RefreshSources scans outside the writer locks, then merges into the latest
+// shards and publishes under all locks, in stable order even across overlapping
+// configurations. Only event identities are store-local; projects, time
+// windows and token denominators are shared across the whole dashboard.
+func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSource, now time.Time, publish func(ActivityWindow) error) (ActivityWindow, ActivityCache, error) {
 	fail := func(e error) (ActivityWindow, ActivityCache, error) { return ActivityWindow{}, c, e }
 	w := NewActivityWindow(now)
-	// Receipts from earlier readers can cover shards without token presence
-	// bits. Replay available sources once; never discard an existing shard.
-	manifest := filepath.Join(dir, "sources-v2.json")
-	if c.ToolActivity != nil {
-		// Native-only receipts don't prove that historical tool usage was read.
-		manifest = filepath.Join(dir, "sources-v3.json")
+	stats := newDashboardCounts(now, activityDay(w.Start), &w)
+	var scans []dashboardScan
+	var next ActivityCache
+	for _, source := range sources {
+		// Replay old Pi receipts lacking token presence or tool support.
+		version := "sources-v2.json"
+		if source.CodexHome != nil {
+			version = "rollouts-v1.json"
+		} else if c.ToolActivity != nil {
+			version = "sources-v3.json"
+		}
+		manifest := filepath.Join(source.Ledger, version)
+		receipts := loadReceipts(manifest)
+		var err error
+		next, err = c.scan(ctx, source, now, w, receipts)
+		if err != nil {
+			return fail(err)
+		}
+		obs, err := next.observations(ctx, source.CodexHome != nil)
+		if err != nil {
+			return fail(err)
+		}
+		scans = append(scans, dashboardScan{source, manifest, receipts, obs})
 	}
-	receipts := loadReceipts(manifest)
-	next, e := c.scan(ctx, root, now, w, receipts)
-	if e != nil {
-		return fail(e)
+	slices.SortFunc(scans, func(a, b dashboardScan) int { return cmp.Compare(a.source.Ledger, b.source.Ledger) })
+	for i, scan := range scans {
+		dir := scan.source.Ledger
+		if i > 0 && dir == scans[i-1].source.Ledger {
+			return fail(fmt.Errorf("duplicate dashboard ledger"))
+		}
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return fail(err)
+		}
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			return fail(fmt.Errorf("invalid activity ledger directory"))
+		}
+		unlock, err := activityLock(ctx, filepath.Join(dir, "ledger.lock"))
+		if err != nil {
+			return fail(err)
+		}
+		defer unlock()
+		if err := scan.merge(ctx, &stats, now.Location()); err != nil {
+			return fail(err)
+		}
 	}
-	obs, e := next.observations(ctx)
-	if e != nil {
-		return fail(e)
+	w.Stats = stats.finish()
+	w.AsOf = now
+	if publish != nil {
+		if err := publish(w); err != nil {
+			return fail(err)
+		}
 	}
-	if e = os.MkdirAll(dir, 0700); e != nil {
-		return fail(e)
+	if len(scans) > 1 {
+		next.files = nil // Ledger receipts, not one store's files, govern reuse.
 	}
-	if st, e := os.Lstat(dir); e != nil || !st.IsDir() {
-		return fail(fmt.Errorf("invalid activity ledger directory"))
-	}
-	unlock, e := activityLock(ctx, filepath.Join(dir, "ledger.lock"))
-	if e != nil {
-		return fail(e)
-	}
-	defer unlock()
+	return w, next, nil
+}
+
+func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zone *time.Location) error {
+	dir, legacy := scan.source.Ledger, scan.source.Legacy
+	obs, receipts := scan.obs, scan.receipts
 	entries, e := os.ReadDir(dir)
 	if e != nil {
-		return fail(e)
+		return e
 	}
-	stats := newDashboardCounts(now, next.start, &w)
+	// Historical floors describe one store only, never the aggregate.
+	w := stats.window
+	before := w.Counts
+	scope := activityFingerprint(dir) + ":"
 	// Include one extra UTC day at each boundary for timezone offsets. Legacy
 	// floors use local calendar ordinal filenames in the same retained interval.
 	days := map[int]bool{}
@@ -293,11 +364,11 @@ func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, n
 		if _, err := fmt.Sscanf(entry.Name(), "%d.json", &day); err != nil || entry.Name() != strconv.Itoa(day)+".json" {
 			continue
 		}
-		if day < next.start-1 {
+		if day < stats.firstDay-1 {
 			expired = append(expired, filepath.Join(dir, entry.Name()))
 			continue
 		}
-		if day <= next.today+1 {
+		if day <= stats.today+1 {
 			days[day] = true
 		}
 	}
@@ -305,7 +376,7 @@ func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, n
 	if legacy != nil {
 		for i, n := range legacy.Counts {
 			day := activityDay(legacy.Start) + i
-			if day >= next.start && day <= next.today && n > 0 {
+			if day >= stats.firstDay && day <= stats.today && n > 0 {
 				days[day] = true
 				floors[day] = n
 			}
@@ -317,97 +388,106 @@ func (c ActivityCache) RefreshDashboard(ctx context.Context, root, dir string, n
 	_, err := os.Lstat(marker)
 	seed := errors.Is(err, os.ErrNotExist)
 	if err != nil && !seed {
-		return fail(err)
+		return err
 	}
 	var minimum [ActivityDays]int
-	for day := range days {
+	turns := map[string]bool{}
+	for _, day := range slices.Sorted(maps.Keys(days)) {
 		if e = ctx.Err(); e != nil {
-			return fail(e)
+			return e
 		}
 		path := filepath.Join(dir, strconv.Itoa(day)+".json")
 		s, _, e := loadShard(path)
 		if e != nil {
-			return fail(e)
+			return e
 		}
 		dirty := false
 		for _, o := range obs[day] {
+			if o.codexTurn != "" && !s.CodexTurns[o.codexTurn] {
+				maputil.Put(&s.CodexTurns, o.codexTurn, true)
+				dirty = true
+			}
 			dirty = s.merge(o) || dirty
+		}
+		// A copied Codex turn is rewritten at fork time, possibly days later.
+		// Visit shards oldest first, including all of this day's owners before
+		// resolving copies. No second history scan or parent file is needed.
+		if scan.source.CodexHome != nil {
+			maps.Copy(turns, s.CodexTurns)
 		}
 		for key, o := range s.Events {
 			if len(key) != sha256.Size*2 || len(o.Session) != sha256.Size*2 || o.Stamp.IsZero() || activityDay(o.Stamp) != day || o.Calls < 0 || o.Prompt && o.Assistant || o.DelegatedTurns != nil && (!o.Assistant || *o.DelegatedTurns < 0) {
-				return fail(fmt.Errorf("invalid event in activity shard %d", day))
+				return fmt.Errorf("invalid event in activity shard %d", day)
 			}
 			if u := o.Usage; u != nil && (u.Known & ^AllTokenFields != 0 || u.Values[0] < 0 || u.Values[1] < 0 || u.Values[2] < 0 || u.Values[3] < 0) {
-				return fail(fmt.Errorf("invalid token data in activity shard %d", day))
+				return fmt.Errorf("invalid token data in activity shard %d", day)
 			}
-			local := activityDay(o.Stamp.In(now.Location()))
-			if local < next.start || local > next.today {
+			if o.ParentTurn != "" && turns[o.ParentTurn] {
+				delete(s.Events, key)
+				dirty = true
 				continue
 			}
-			f := activityFile{id: o.Session, cwd: o.Project}
+			local := activityDay(o.Stamp.In(zone))
+			if local < stats.firstDay || local > stats.today {
+				continue
+			}
+			f := activityFile{id: scope + o.Session, cwd: o.Project}
 			if o.Prompt {
 				stats.turns(f, "", local, 1)
 				continue
 			}
 			m := dashboardMessage{activitySample: activitySample{day: local}, assistant: o.Assistant, model: o.Model, calls: o.Calls, usage: o.Usage, delegatedTurns: o.DelegatedTurns}
-			if m.keep(next.start, next.today) {
+			if m.keep(stats.firstDay, stats.today) {
 				stats.addMessage(f, "", m)
 			}
 		}
-		if day >= next.start && day <= next.today {
-			minimum[day-next.start] = s.Legacy
+		if day >= stats.firstDay && day <= stats.today {
+			minimum[day-stats.firstDay] = s.Legacy
 		}
 		if dirty {
 			if e = saveLedgerJSON(path, s); e != nil {
-				return fail(e)
+				return e
 			}
 		}
 	}
 	for i, n := range minimum {
-		w.Counts[i] = max(w.Counts[i], n)
+		w.Counts[i] = max(w.Counts[i], before[i]+n)
 	}
 	if seed {
 		for day, n := range floors {
-			delta := n - w.Counts[day-next.start]
-			if delta <= 0 {
+			i := day - stats.firstDay
+			if w.Counts[i]-before[i] >= n {
 				continue
 			}
 			path := filepath.Join(dir, strconv.Itoa(day)+".json")
 			s, _, e := loadShard(path)
 			if e != nil {
-				return fail(e)
+				return e
 			}
 			s.Legacy = n
 			if e = saveLedgerJSON(path, s); e != nil {
-				return fail(e)
+				return e
 			}
-			w.Counts[day-next.start] += delta
+			w.Counts[i] = before[i] + n
 		}
 		if e = os.WriteFile(marker, nil, 0600); e != nil {
-			return fail(e)
+			return e
 		}
 	}
 	if e = ctx.Err(); e != nil {
-		return fail(e)
+		return e
 	}
 	// Commit receipts only after ALL affected shards. A crash before this point
 	// makes the next scan replay the files; it never loses or duplicates events.
 	if !maps.Equal(receipts.previous, receipts.current) {
 		// Best-effort optimization (including very large roots). Never substitute
 		// a receipt for a successful ledger write.
-		_ = saveLedgerJSON(manifest, receipts.current)
-	}
-	w.Stats = stats.finish()
-	w.AsOf = now
-	if publish != nil {
-		if e = publish(w); e != nil {
-			return fail(e)
-		}
+		_ = saveLedgerJSON(scan.manifest, receipts.current)
 	}
 	for _, p := range expired {
 		if e = os.Remove(p); e != nil && !errors.Is(e, os.ErrNotExist) {
-			return fail(e)
+			return e
 		}
 	}
-	return w, next, nil
+	return nil
 }

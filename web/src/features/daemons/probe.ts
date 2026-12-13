@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { connection } from '@/stores/connection'
-import { checkDaemon, daemons, profileById, credentialOf, type DaemonCheck } from '@/stores/daemons'
+import { activeHosts } from '@/stores/active'
+import { chatId, checkDaemon, daemons, profileById, credentialOf, type DaemonCheck } from '@/stores/daemons'
 
 /**
  * Status of the saved daemons that are not the live connection, while the
@@ -33,7 +34,7 @@ let abort: AbortController | null = null
 /** liveId is the profile served by the live connection, or ''. */
 export function liveId(): string {
   const s = connection.state
-  return s === 'open' || s === 'connecting' || s === 'reconnecting' ? daemons.current : ''
+  return s === 'open' || s === 'connecting' || s === 'reconnecting' ? chatId() : ''
 }
 
 function hidden(): boolean {
@@ -44,13 +45,13 @@ async function runRound(only?: string): Promise<void> {
   if (!active || hidden() || (running && !only)) return
   const r = round
   const signal = abort!.signal
-  const queue = daemons.profiles.map((p) => p.id).filter((id) => id !== liveId() && (!only || id === only))
+  const queue = daemons.profiles.map((p) => p.id).filter((id) => id !== liveId() && !activeHosts.has(id) && (!only || id === only))
   for (const id of queue) if (!probes[id] || only) probes[id] = { ...(probes[id] ?? { working: 0, waiting: 0 }), status: 'checking' }
   running++
   const work = async () => {
     for (let id = queue.shift(); id; id = queue.shift()) {
       const p = profileById(id)
-      if (!p) continue
+      if (!p || activeHosts.has(id) || id === liveId()) continue
       const url = p.url
       let res: DaemonCheck
       try {
@@ -60,7 +61,7 @@ async function runRound(only?: string): Promise<void> {
       }
       // A later round, a closed switcher or a changed address: drop it.
       if (r !== round || !active || profileById(id)?.url !== url) return
-      probes[id] = res
+      if (!activeHosts.has(id) && id !== liveId()) probes[id] = res
     }
   }
   try {

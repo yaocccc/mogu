@@ -42,16 +42,19 @@ export const logicalSessions = () => daemon.info?.features?.includes('logicalSes
 
 // Keep the first snapshot distinct from later replacements, even an empty one.
 export const initialLive = shallowRef<SessionInfo[] | null>(null)
+let liveVersion = 0
 function applyLive(list: SessionInfo[]) {
+  liveVersion++
   daemon.live = list
   initialLive.value ??= list
 }
 
 export async function refreshLive(): Promise<void> {
   const gen = connection.generation
+  const version = ++liveVersion
   try {
     const v = await call(Methods.SessionsLive)
-    if (gen === connection.generation) applyLive(v.sessions ?? [])
+    if (version === liveVersion && gen === connection.generation && connection.state === 'open') applyLive(v.sessions ?? [])
   } catch {
     /* the next sessions.live event replaces it */
   }
@@ -63,15 +66,18 @@ async function refresh<T>(
   support: 'projectsSupported' | 'usageSupported' | 'fastSupported',
   request: Promise<T>, apply: (value: T) => void, clear?: () => void,
 ) {
+  const generation = connection.generation
   try {
-    apply(await request)
+    const value = await request
+    if (generation !== connection.generation) return
+    apply(value)
     daemon[support] = true
   } catch (e) {
-    if (!isUnknownMethod(e)) return
+    if (generation !== connection.generation || !isUnknownMethod(e)) return
     clear?.()
     daemon[support] = false
   } finally {
-    if (support === 'projectsSupported') daemon.projectsLoaded = true
+    if (generation === connection.generation && support === 'projectsSupported') daemon.projectsLoaded = true
   }
 }
 
@@ -97,6 +103,7 @@ export const installDaemonStore = once(() => {
     daemon.historyVersion++
   })
   onReset(() => {
+    liveVersion++
     daemon.info = null
     daemon.skew = 0
     daemon.live = []

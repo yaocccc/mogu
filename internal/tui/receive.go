@@ -226,6 +226,12 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if !ok {
 		return nil, errors.New("missing response tag")
 	}
+	// Closing the last card from another host must not leave its implicit
+	// New session draft under this workspace's project header. Wait for
+	// unsubscribe before retiring the connection, unless the user moved on.
+	if r.method == proto.MethodSessionUnsubscribe && r.tab != 0 && m.workspace != nil && m.cur.unlisted() {
+		return m.followChat(m.workspace.item()), nil
+	}
 	t := m.requestTab(r)
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
@@ -555,13 +561,14 @@ func (m *Model) listedVisible(rows []proto.SessionSummary) {
 	}
 }
 
-// Only the first list per daemon visit restores live tabs. Reconnects and
+// Only the first list per daemon restores live tabs. Reconnects and
 // later updates must not reopen tabs the user has closed.
 func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	for _, s := range live {
 		delete(m.hidden, s.LogicalID) // live now carries authoritative visibility
 	}
 	m.setSideRunning(live)
+	pruneClosed(m.closedLive, live)
 	if m.openedLive {
 		return nil
 	}
@@ -569,7 +576,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	// Live sessions open as background tabs; the current tab stays selected.
 	var cmds []tea.Cmd
 	for _, s := range live {
-		if s.Session != "" && !s.Hidden {
+		if s.Session != "" && !s.Hidden && !m.closedLive[cmp.Or(historyKey(s.LogicalID, s.File), s.Session)] {
 			cmds = append(cmds, m.openTarget(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd}, false))
 		}
 	}

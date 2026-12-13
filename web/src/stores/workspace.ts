@@ -1,9 +1,9 @@
-import { reactive, watch } from 'vue'
+import { computed, reactive, shallowReactive, shallowRef, watch } from 'vue'
 import { once } from '@/lib/once'
 import type { Project, ProjectRef } from '@/protocol/types'
-import { daemon } from './daemon'
+import { daemon, initialLive } from './daemon'
 import { loadPref, savePref } from './prefs'
-import { onReset } from './connection'
+import { onReset, type call } from './connection'
 
 /**
  * The selected project is client state: each page chooses its own, and
@@ -14,6 +14,30 @@ export const workspace = reactive({
   project: null as ProjectRef | null,
   cwd: '',
 })
+
+// Only the conversation follows an Active click. Keep the selected host's
+// metadata while a different host owns the chat RPC connection.
+function sidebarData() {
+  return {
+    info: daemon.info, live: daemon.live, loaded: initialLive.value !== null,
+    usage: daemon.usage, skew: daemon.skew,
+    projects: daemon.projects, projectsLoaded: daemon.projectsLoaded,
+    projectsSupported: daemon.projectsSupported, historyVersion: daemon.historyVersion,
+  }
+}
+export const pinned = shallowRef<(ReturnType<typeof sidebarData> & { url: string; call?: typeof call }) | null>(null)
+export const browsing = computed(() => pinned.value ?? sidebarData())
+export function pinWorkspace(url: string) {
+  pinned.value = shallowReactive({ url, ...sidebarData() })
+}
+
+export function workspaceNow() {
+  return Date.now() + browsing.value.skew
+}
+
+export function chatCwd(): string {
+  return pinned.value ? daemon.info?.defaultCwd ?? '' : workspace.cwd
+}
 
 function same(a: ProjectRef | null, b: Project | ProjectRef): boolean {
   return !!a && a.name === b.name && a.cwd === b.cwd
@@ -59,8 +83,8 @@ export const installWorkspaceStore = once(() => {
   watch(
     () => [daemon.projects, daemon.projectsLoaded, daemon.info] as const,
     () => {
-      if (daemon.info && daemon.projectsLoaded) reconcileWorkspace()
+      if (!pinned.value && daemon.info && daemon.projectsLoaded) reconcileWorkspace()
     },
   )
-  onReset(() => setCwd(''))
+  onReset(() => { if (!pinned.value) setCwd('') })
 })

@@ -4,11 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/statefile"
 )
@@ -18,31 +23,43 @@ import (
 // credentials. Unlike pi-goui (~/.pi/cache/pi-goui/dashboard-v1) it lives in
 // Mogu's own state directory:
 //
-//	<state>/dashboard/<sha256(agent dir)>.json    first-paint snapshot
-//	<state>/dashboard/<sha256(agent dir)>.ledger/ per-day event shards (session ledger)
+//	<state>/dashboard/<hash of store set>.json     first-paint snapshot
+//	<state>/dashboard/<hash of store>.json.ledger/ per-day event shards
 //
-// so Mogu never reads or rewrites pi-goui's files, and two agent
-// directories never share a ledger.
+// Store ledgers survive reordering, renaming, adding or disabling instances.
+// A snapshot, unlike its component ledgers, belongs to the exact source set.
 const (
 	dashboardCacheDir   = "dashboard"
 	dashboardCacheLimit = 256 << 10
 )
 
-// dashboardDiskPath is the snapshot path for agentDir under stateDir; "" if
-// either is unusable.
-func dashboardDiskPath(stateDir, agentDir string) string {
-	if stateDir == "" || agentDir == "" {
-		return ""
+func dashboardSources(s *Server) (string, []session.DashboardSource) {
+	// Only actual adapters can supply a validated store. A configuration
+	// string or a default in the environment isn't authority to scan it.
+	stores := map[string]session.DashboardSource{}
+	for _, instance := range s.backends.Instances() {
+		switch d := instance.Driver.(type) {
+		case *pi.Driver:
+			// This canonical absolute path is the original single-Pi cache key.
+			root := d.LegacyConfig().AgentDir
+			stores[root] = session.DashboardSource{AgentDir: root}
+		case *codex.Driver:
+			stores[d.DiscoveryNamespace()] = session.DashboardSource{CodexHome: d.DashboardHome}
+		}
 	}
-	state, err := filepath.Abs(stateDir)
-	if err != nil {
-		return ""
+	keys := slices.Sorted(maps.Keys(stores))
+	var sources []session.DashboardSource
+	for _, key := range keys {
+		source := stores[key]
+		source.Ledger = fmt.Sprintf("%x.json.ledger", sha256.Sum256([]byte(key)))
+		sources = append(sources, source)
 	}
-	abs, err := filepath.Abs(agentDir)
-	if err != nil {
-		return ""
+	state, err := filepath.Abs(s.cfg.StateDir)
+	if s.cfg.StateDir == "" || err != nil || len(sources) == 0 {
+		return "", sources
 	}
-	return filepath.Join(state, dashboardCacheDir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(abs))))
+	set := sha256.Sum256([]byte(strings.Join(keys, "\x00")))
+	return filepath.Join(state, dashboardCacheDir, fmt.Sprintf("%x.json", set)), sources
 }
 
 type storedActivity struct {

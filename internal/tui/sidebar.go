@@ -55,8 +55,9 @@ func runningStatus(s proto.SessionInfo) string {
 // sessions of the project that the listing lacks (no file yet, or not
 // rescanned) are added.
 func (m *Model) sideEntries() []sideEntry {
+	ws := m.sidebarScope()
 	running := map[string]proto.SessionInfo{}
-	for _, s := range m.running {
+	for _, s := range ws.running {
 		if key := historyKey(s.LogicalID, s.File); key != "" {
 			running[key] = s
 		}
@@ -67,9 +68,9 @@ func (m *Model) sideEntries() []sideEntry {
 		e.session, e.status = s.Session, runningStatus(s)
 		e.sum.Modified = max(e.sum.Modified, s.Modified)
 	}
-	for _, s := range m.recent {
+	for _, s := range ws.recent {
 		key := historyKey(s.LogicalID, s.File)
-		if key == "" || seen[key] || m.hidden[s.LogicalID] || running[key].Hidden {
+		if key == "" || seen[key] || ws.hidden[s.LogicalID] || running[key].Hidden {
 			continue
 		}
 		seen[key] = true
@@ -79,9 +80,9 @@ func (m *Model) sideEntries() []sideEntry {
 		}
 		list = append(list, e)
 	}
-	for _, s := range m.running {
+	for _, s := range ws.running {
 		key := historyKey(s.LogicalID, s.File)
-		if s.Hidden || m.hidden[s.LogicalID] || filepath.Clean(s.Cwd) != filepath.Clean(m.opts.Cwd) || (key != "" && seen[key]) {
+		if s.Hidden || ws.hidden[s.LogicalID] || filepath.Clean(s.Cwd) != filepath.Clean(ws.cwd) || (key != "" && seen[key]) {
 			continue
 		}
 		if key != "" {
@@ -105,18 +106,18 @@ func (m *Model) sideEntries() []sideEntry {
 	for _, row := range threads.Order(nodes) {
 		e := list[row.Index]
 		e.depth = row.Depth
-		e.name = m.entryName(e)
+		e.name = m.entryName(ws, e)
 		out = append(out, e)
 	}
 	return out
 }
 
-func (m *Model) entryName(e sideEntry) string {
-	if t := m.byFile(e.sum.File); t != nil && t.meta().Name != "" {
+func (m *Model) entryName(ws *daemonScope, e sideEntry) string {
+	if t := firstMatch(ws.tabs, func(t *tab) bool { return sameFile(t.file, e.sum.File) }); t != nil && t.meta().Name != "" {
 		return t.meta().Name
 	}
 	if e.session != "" {
-		live := firstMatch(m.running, func(s proto.SessionInfo) bool { return s.Session == e.session })
+		live := firstMatch(ws.running, func(s proto.SessionInfo) bool { return s.Session == e.session })
 		if name := liveTitle(live); name != "" && (live.Name != "" || e.sum.Name == "") {
 			return name
 		}
@@ -132,10 +133,24 @@ func liveTitle(s proto.SessionInfo) string {
 type sideChoices struct {
 	recent []sideEntry
 	open   []*tab
+	remote map[*tab]*daemonScope
 }
 
 func (m *Model) sideChoices() sideChoices {
-	return sideChoices{recent: m.sideEntries(), open: m.listedTabs()}
+	s := sideChoices{recent: m.sideEntries(), open: m.listedTabs()}
+	if len(m.parked) > 0 {
+		s.remote = make(map[*tab]*daemonScope)
+		for _, host := range m.parked {
+			for t := range host.cards {
+				s.open = append(s.open, t)
+				s.remote[t] = host
+			}
+		}
+		// Tab IDs are allocated once across all daemons. A host switch
+		// shouldn't move the row under the pointer.
+		slices.SortFunc(s.open, func(a, b *tab) int { return cmp.Compare(a.id, b.id) })
+	}
+	return s
 }
 
 func (s sideChoices) newRow() int { return len(s.recent) + 1 }
@@ -143,16 +158,24 @@ func (s sideChoices) last() int   { return s.newRow() + len(s.open) }
 
 func (e sideEntry) key() string { return cmp.Or(historyKey(e.sum.LogicalID, e.sum.File), e.session) }
 
-// Only RECENTS can move on sessions.live. Follow its identity, or focus
-// New session if it disappeared. Open tabs keep their order.
 func (m *Model) setSideRunning(live []proto.SessionInfo) {
-	if !m.sideFocus {
+	if m.workspace != nil {
 		m.running = live
+		return
+	}
+	m.updateRecents(func() { m.running = live })
+}
+
+// Follow the selected RECENTS identity, or focus New session if it disappeared.
+// This applies to live changes even when chatting on a different daemon.
+func (m *Model) updateRecents(update func()) {
+	if !m.sideFocus {
+		update()
 		return
 	}
 	before := m.sideChoices()
 	at := min(max(0, m.choice), before.last())
-	m.running = live
+	update()
 	after := m.sideEntries()
 	switch {
 	case at == 0:
@@ -176,7 +199,33 @@ func (m *Model) activeChoice() int {
 }
 
 func (m *Model) selectEntry(e sideEntry) tea.Cmd {
+	if s := m.workspace; s != nil {
+		// Re-resolve durable rows on the workspace connection. Never send
+		// an ephemeral handle to another daemon process.
+		if e.sum.LogicalID != "" || e.sum.File != "" {
+			e.session = ""
+		}
+		return m.inWorkspace(true, func() tea.Cmd {
+			if e.session != "" && (s.info.StartedAt == 0 || m.info.PID != s.info.PID || m.info.StartedAt != s.info.StartedAt) {
+				return m.warn(m.tr("Session no longer available", "会话已不可用"))
+			}
+			return m.selectEntry(e)
+		})
+	}
 	return m.openRecent(recentTarget{logicalID: e.sum.LogicalID, file: e.sum.File, session: e.session, cwd: e.sum.Cwd})
+}
+
+func (m *Model) editRecent(e sideEntry, rename bool) tea.Cmd {
+	if m.workspace != nil {
+		e.session = "" // use the durable identity, not the previous connection's handle
+	}
+	return m.inWorkspace(true, func() tea.Cmd {
+		tg := summaryTarget(e.sum, e.session, e.name)
+		if rename {
+			return m.askRename(tg)
+		}
+		return m.askDelete(tg)
+	})
 }
 
 func (m *Model) sidebarKey(ch string) tea.Cmd {
@@ -211,11 +260,14 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		if confirm {
 			return m.selectEntry(e)
 		}
-		tg = summaryTarget(e.sum, e.session, e.name)
+		return m.editRecent(e, rename)
 	case i > s.newRow() && i <= s.last():
 		t := s.open[i-s.newRow()-1]
 		if confirm {
-			return m.activate(t)
+			return m.activateCard(s, t)
+		}
+		if s.remote[t] != nil {
+			return m.notice(m.tr("Open this session first to rename or delete it", "请先打开该会话再改名或删除"))
 		}
 		tg = t.target()
 	default:
@@ -277,19 +329,22 @@ func (m *Model) visiblePlan(t *tab) []view.PlanStep {
 func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	t := m.current()
 	s := m.sideChoices()
+	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
-		OnLeft: m.sideLeft() || m.lay.fullSide, Home: m.info.Home,
+		OnLeft: m.sideLeft() || m.lay.fullSide, Home: ws.info.Home,
 		OpenCount: len(s.open), OpenOffset: m.side.openOffset,
 		HistoryOffset: m.side.historyOffset, TodoFrame: m.frame,
-		Usage: m.displayQuota(), Connected: m.conn != nil, DaemonName: m.daemonName(),
+		Usage: m.displayQuota(), Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
 	}
-	if m.projectsKnown {
-		ctx.ProjectCount = len(m.projects)
-		if i := m.projectIndex(); i >= 0 {
-			ctx.ProjectName, ctx.ProjectCwd = m.projects[i].Name, m.projects[i].Cwd
+	if ws.projectsKnown {
+		ctx.ProjectCount = len(ws.projects)
+		if ws.selected.Cwd != "" {
+			if i := findProject(ws.projects, ws.selected, false); i >= 0 {
+				ctx.ProjectName, ctx.ProjectCwd = ws.projects[i].Name, ws.projects[i].Cwd
+			}
 		}
 	} else {
-		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(m.opts.Cwd), m.opts.Cwd, len(m.dirs)
+		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
 	}
 	entries := s.recent
 	for _, e := range entries {
@@ -363,34 +418,61 @@ func (m *Model) cardBackend(t *tab) string {
 	return r.BackendID
 }
 
+// Working also holds the last completed run while a new send starts.
+func (t *tab) runStarted() time.Time {
+	if w := t.snapshot.Meta.Working; w.Active {
+		return w.Started
+	}
+	return time.Time{}
+}
+
 func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render.SessionRow {
 	hovered := m.cardHoverIndex(layout)
 	focused := -1
 	if m.sideFocus {
 		focused = m.choice - s.newRow() - 1
 	}
-	now := time.Now().Add(m.skew)
+	now := time.Now()
 	rows := make([]render.SessionRow, len(s.open))
 	backends := make(map[string]bool)
+	var parked []*daemonScope
+	for _, scope := range s.remote {
+		if !slices.Contains(parked, scope) {
+			parked = append(parked, scope)
+		}
+	}
+	names := m.hostNames(parked, len(s.open) > len(s.remote))
 	for i, t := range s.open {
+		projects := m.projects
+		started, skew := t.runStarted(), m.skew
+		var title, backend, status, host string
+		if scope := s.remote[t]; scope != nil {
+			card := scope.cards[t]
+			title, backend, status = card.title, card.backend, card.status
+			projects = scope.projects
+			started, skew = card.started, scope.skew
+			host = names[scope.key]
+			if w := m.watches[scope.key]; w != nil && (w.refused || w.retry > 0) {
+				status = "error" // the marker shows it; the detail line keeps its layout
+			}
+		} else {
+			title, backend, status = m.tabName(t), m.cardBackend(t), m.cardStatus(t)
+			host = names[m.daemonKey()]
+		}
 		project := baseName(t.cwd)
-		if j := workspaceProject(m.projects, t.cwd); j >= 0 {
-			p := m.projects[j]
+		if j := workspaceProject(projects, t.cwd); j >= 0 {
+			p := projects[j]
 			project = cmp.Or(p.Name, baseName(p.Cwd))
 		}
-		backend := m.cardBackend(t)
 		if backend != "" {
 			backends[backend] = true
 		}
-		status := m.cardStatus(t)
 		rows[i] = render.SessionRow{
-			Name: m.tabName(t), Project: project, Backend: backend, Status: status,
+			Name: title, Host: host, Project: project, Backend: backend, Status: status,
 			Selected: t == m.cur, Hovered: i == hovered || i == focused,
 		}
-		// Working also holds the last completed run while a new send starts.
-		w := t.snapshot.Meta.Working
-		if (status == "working" || status == "input") && w.Active && !w.Started.IsZero() {
-			rows[i].Elapsed = max(0, now.Sub(w.Started)).Truncate(time.Second).String()
+		if (status == "working" || status == "input") && !started.IsZero() {
+			rows[i].Elapsed = max(0, now.Add(skew).Sub(started)).Truncate(time.Second).String()
 		}
 	}
 	for i := range rows {
@@ -504,9 +586,9 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 		}
 		close := render.ActiveSessionCloseStart(cw, m.opts.Theme.Language)
 		if row%render.SidebarSessionRows == 0 && close >= 0 && x-start >= close && x-start < cw-render.ActiveSessionRightPadding && hovered == i {
-			return m.requestClose(t)
+			return m.closeCard(choices.remote[t], t)
 		}
-		return m.activate(t)
+		return m.activateCard(choices, t)
 	}
 	if row := y - layout.HistoryStart; row >= 0 && row < layout.HistoryCount {
 		if i := layout.HistoryOffset + row; i < len(entries) {

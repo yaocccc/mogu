@@ -17,8 +17,8 @@ import (
 // list: two-line cards (name, then address and status), a "⋯" on the
 // focused or hovered card for Name and Delete, and a separate "+ Add daemon"
 // button below the list, which opens the pairing form (daemon_pair.go).
-// Choosing another daemon switches to it (daemon_switch.go): one connection
-// at a time. A daemon without a credential here opens the pairing form
+// Choosing another daemon switches to it (daemon_switch.go). A daemon
+// without a credential here opens the pairing form
 // instead. Names live in tui.json ("daemonAliases"), read when the client
 // starts, when the menu opens and after a change, never per frame.
 
@@ -52,9 +52,9 @@ func (m *Model) daemonKey() string {
 	return config.DaemonAliasKey(m.daemonURL, m.opts.DaemonLocal)
 }
 
-// daemonName is the user's name for the current daemon, or "".
+// daemonName names the workspace, not a chat opened from another daemon.
 func (m *Model) daemonName() string {
-	if k := m.daemonKey(); k != "" {
+	if k := m.sidebarScope().key; k != "" {
 		return line(m.daemonAliases[k])
 	}
 	return ""
@@ -72,7 +72,16 @@ func hostPort(raw string) string {
 // connection, which is then not listed a second time.
 func (m *Model) sameEndpoint(saved string) bool {
 	k := config.DaemonAliasKey(saved, false)
-	return k != "" && (k == m.daemonKey() || k == config.DaemonAliasKey(m.daemonURL, false))
+	s := m.sidebarScope()
+	return k != "" && (k == s.key || k == config.DaemonAliasKey(s.url, false))
+}
+
+func (m *Model) workspaceOnline() bool {
+	if s := m.workspace; s != nil {
+		w := m.watches[s.key]
+		return w != nil && w.online
+	}
+	return m.conn != nil
 }
 
 // daemonCard is the name and the address/status line of entry i. A long
@@ -82,11 +91,18 @@ func (m *Model) daemonCard(st *daemonMenu, i int) (name, detail string) {
 		return ansi.Truncate(addr, max(1, st.inner-2-ansi.StringWidth(" · "+status)), "…") + " · " + status
 	}
 	if i == 0 {
-		name = cmp.Or(m.daemonName(), line(m.info.Hostname), m.tr("Current daemon", "当前 daemon"))
-		addr := cmp.Or(hostPort(m.daemonURL), m.tr("local", "本机"))
+		s := m.sidebarScope()
+		name = cmp.Or(m.daemonName(), line(s.info.Hostname), m.tr("Current daemon", "当前 daemon"))
+		addr := cmp.Or(hostPort(s.url), m.tr("local", "本机"))
 		status := m.tr("online", "在线")
 		switch {
-		case m.conn != nil:
+		case m.workspaceOnline():
+		case m.workspace != nil:
+			if w := m.watches[s.key]; w != nil && w.refused {
+				status = m.tr("pair again", "需重新配对")
+			} else {
+				status = m.tr("connecting", "连接中")
+			}
 		case m.link.authFailed:
 			status = m.tr("pair again", "需重新配对")
 		case m.link.switching:
@@ -109,6 +125,18 @@ func (m *Model) daemonCard(st *daemonMenu, i int) (name, detail string) {
 		name = hostPort(it.url)
 	}
 	status := render.Variant(it.ready, m.tr("not connected", "未连接"), m.tr("needs pairing", "需配对"))
+	if it.key == m.daemonKey() && m.conn != nil {
+		status = m.tr("online", "在线")
+	} else if w := m.watches[it.key]; w != nil {
+		switch {
+		case w.refused:
+			status = m.tr("pair again", "需重新配对")
+		case w.online:
+			status = m.tr("online", "在线")
+		default:
+			status = m.tr("connecting…", "连接中…")
+		}
+	}
 	return name, withStatus(addr, status)
 }
 
@@ -163,6 +191,8 @@ func (m *Model) chooseDaemon(st *daemonMenu, i int) tea.Cmd {
 		m.openPairForm("", "")
 	case i > 0:
 		return m.useDaemon(st.items[i-1])
+	case m.workspace != nil:
+		return m.useDaemon(m.workspace.item())
 	case m.conn == nil && m.link.authFailed && !m.opts.DaemonLocal:
 		// The current daemon refused its credential: pair again.
 		m.openPairForm(m.daemonURL, m.tr("This device's pairing was refused: run mogud --pair on the host and pair again.",
@@ -180,7 +210,7 @@ func (m *Model) chooseDaemonAction(st *daemonMenu, a int) tea.Cmd {
 	}
 	m.closeDaemonMenu()
 	if a == 0 {
-		key := m.daemonKey()
+		key := m.sidebarScope().key
 		if i > 0 {
 			key = st.items[i-1].key
 		}
@@ -190,10 +220,16 @@ func (m *Model) chooseDaemonAction(st *daemonMenu, a int) tea.Cmd {
 	u := st.items[i-1].url
 	message := fmt.Sprintf(m.tr("Only removes %s and its name from this client; the daemon and its sessions are not affected.",
 		"仅从本客户端移除 %s 及其名称，不影响该 daemon 和其中的会话。"), line(u))
+	if s := m.parked[st.items[i-1].key]; s != nil {
+		message += m.tr(" Its tabs and unsent drafts on this client will be discarded.", " 该主机在本客户端的标签和未发送草稿也会被移除。")
+	}
 	c := m.confirmRemoval("daemon-delete", m.tr("Delete saved daemon?", "删除已保存的 daemon？"), message, func(m *Model) tea.Cmd {
 		if err := config.RemoveDaemonBookmark(u); err != nil {
 			m.warn(m.tr("Not deleted: saved daemon addresses could not be updated (tui.json)", "未删除：无法更新已保存的 daemon 地址（tui.json）"))
 		} else {
+			key := st.items[i-1].key
+			m.forgetWatch(key)
+			delete(m.parked, key)
 			m.notice(m.tr("Saved daemon deleted", "已删除保存的 daemon"))
 		}
 		m.openDaemonMenuAt(i)

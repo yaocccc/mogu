@@ -16,7 +16,7 @@ export function availability(value?: string) {
 }
 /** Keep filters fixed while following metadata page cursors. Never merge a
  * changed listing or a response from a different daemon into this page. */
-export async function sessionRows(cwd: string, limit: number, hidden = false): Promise<{sessions:SessionSummary[]; discovery:ScanStatus[]}> {
+export async function sessionRows(cwd: string, limit: number, hidden = false, request = call): Promise<{sessions:SessionSummary[]; discovery:ScanStatus[]}> {
   const generation = connection.generation
   for (let attempt=0; ;attempt++) {
     const out: SessionSummary[] = [], seen = new Set<string>()
@@ -24,7 +24,7 @@ export async function sessionRows(cwd: string, limit: number, hidden = false): P
     let cursor: string | undefined
     try {
       do {
-        const res = await call(Methods.SessionsList,{cwd,limit,...(hidden ? {hidden} : {}),...(cursor ? {cursor} : {})})
+        const res = await request(Methods.SessionsList,{cwd,limit,...(hidden ? {hidden} : {}),...(cursor ? {cursor} : {})})
         if (generation !== connection.generation) throw new Error('connection changed')
         out.push(...(res.sessions ?? []))
         for (const s of res.discovery ?? []) scans.set(s.instance,s)

@@ -82,8 +82,12 @@ func (m *Model) projectIndex() int {
 // Prefer the exact project. A renamed entry can still be followed by its
 // directory, but a picker action must never transfer to a different name.
 func (m *Model) findProject(ref proto.ProjectRef, byDirectory bool) int {
+	return findProject(m.projects, ref, byDirectory)
+}
+
+func findProject(projects []proto.Project, ref proto.ProjectRef, byDirectory bool) int {
 	cwd, fallback := filepath.Clean(ref.Cwd), -1
-	for i, p := range m.projects {
+	for i, p := range projects {
 		if filepath.Clean(p.Cwd) != cwd {
 			continue
 		}
@@ -290,6 +294,9 @@ func (m *Model) setDraftCwd(cwd string) {
 // ---- dropdown ----
 
 func (m *Model) openProjectPicker() tea.Cmd {
+	if m.workspace != nil {
+		return m.inWorkspace(true, m.openProjectPicker)
+	}
 	if !m.projectsKnown {
 		return m.warn(m.tr("This daemon has no project list (projects.*) · using the current directory ", "该 daemon 不支持项目列表（projects.*）· 使用当前目录 ") + m.displayPath(m.opts.Cwd))
 	}

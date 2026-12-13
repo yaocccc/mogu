@@ -1,0 +1,410 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/tui/render"
+)
+
+// A watch command may wait indefinitely for unsolicited traffic. Drive only
+// one message at a time; drain handles ordinary foreground RPCs separately.
+func watchStep(t *testing.T, cmd tea.Cmd) watchMsg {
+	t.Helper()
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- cmd() }()
+	select {
+	case msg := <-ch:
+		v, ok := msg.(watchMsg)
+		require.Thatf(t, ok, "expected watch update, got %T", msg)
+		return v
+	case <-time.After(3 * time.Second):
+		t.Fatal("watch timed out")
+		return watchMsg{}
+	}
+}
+
+func TestMultiDaemonActive(t *testing.T) {
+	m, a := wideFixture(t)
+	m.setLanguage(i18n.English)
+	m.acceptLive(nil)
+	original := focusLive(t, m, a, "a")
+	original.editor.SetValue("private draft A")
+	focusLive(t, m, a, "other")
+	keyA := m.daemonKey()
+	b := &fakeDaemon{requests: make(chan proto.Frame, 64), handlers: map[string]handler{}}
+	features := []string{proto.FeatureLogicalSessions}
+	nowB := time.Now().Add(-2 * time.Hour)
+	row := proto.SessionInfo{Session: "a", LogicalID: "shared", Cwd: "/project", Title: "Build B", Status: proto.StatusWorking,
+		WorkingStartedAt: nowB.Add(-132 * time.Second).UnixMilli()}
+	list := proto.SessionsLive{Sessions: []proto.SessionInfo{row, {Session: "secret", Title: "Hidden B", Status: proto.StatusWaiting, Hidden: true}}}
+	b.on(proto.MethodClientEnableFeatures, func(f proto.Frame) (any, *proto.Error) {
+		return proto.ClientFeatures{Features: features}, nil
+	})
+	b.on(proto.MethodSessionsLive, func(f proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
+	b.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
+		var ref proto.SessionRef
+		_ = jsonUnmarshal(f.Params, &ref)
+		s := snapshot(ref.Session)
+		s.Meta.LogicalID, s.Meta.Title = row.LogicalID, row.Title
+		return s, nil
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		for {
+			var f proto.Frame
+			if wsjson.Read(r.Context(), c, &f) != nil {
+				return
+			}
+			b.requests <- f
+			res := b.reply(f)
+			if wsjson.Write(r.Context(), c, res) != nil {
+				return
+			}
+			if f.Method == proto.MethodSessionsLive && strings.Contains(string(res.Result), "Build B") {
+				s := row
+				s.Status, s.Title = proto.StatusWaiting, "Approval B"
+				extra := proto.SessionInfo{Session: "c", LogicalID: "other", Title: "New work", Status: proto.StatusWorking,
+					WorkingStartedAt: nowB.Add(-9 * time.Second).UnixMilli()}
+				_ = wsjson.Write(r.Context(), c, proto.Frame{Event: proto.EventSessionsLive, Data: raw(proto.SessionsLive{Sessions: []proto.SessionInfo{s, extra}})})
+				_ = wsjson.Write(r.Context(), c, proto.Frame{Event: proto.EventProjectsChanged, Data: raw(proto.ProjectsResult{Projects: []proto.Project{{Name: "Renamed B", Cwd: "/project"}}})})
+				_ = wsjson.Write(r.Context(), c, proto.Frame{Event: proto.EventSessionsChanged})
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	var targets []DaemonTarget
+	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 8, StartedAt: 2, Now: nowB.UnixMilli(), DefaultCwd: "/project", Features: features}}, nil, &targets)
+	require.NoError(t, config.AddVerifiedDaemon(url, "Bee", switchCredential, true))
+	m.openDaemonMenu()
+	press(t, m, key(tea.KeyDown))
+	require.That(t, len(targets) == 0)
+	press(t, m, key('w'))
+	require.That(t, len(targets) == 0 && len(m.watches) == 0)
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.daemonKey() == url)
+	bee := focusLive(t, m, b, "a")
+	require.That(t, bee != original && bee.logicalID == row.LogicalID)
+	_, layout := sideLayout(m)
+	choices := m.sideChoices()
+	rows := m.sessionRows(choices, layout)
+	require.That(t, len(rows) == 3 && choices.open[0] == original && choices.open[2] == bee)
+	require.That(t, rows[0].Name == "Title a" && rows[2].Name == "Build B" && rows[2].Host == "Bee" && rows[0].Host != "" && rows[0].Host != rows[2].Host)
+	flush(b)
+	// An item from A must not target B's identically named handle for
+	// rename, delete, or a close with unsent typing.
+	m.sideFocus, m.choice = true, choices.newRow()+1
+	for _, ch := range []string{"f2", "delete"} {
+		drain(t, m, m.sidebarKey(ch))
+		require.That(t, m.top() == nil && m.cur == bee)
+	}
+	m.closeCard(choices.remote[original], original)
+	require.That(t, m.top() != nil && m.top().session == "")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, m.cur == bee && original.editor.Value() == "private draft A")
+	noRequest(t, b)
+	b.on(proto.MethodSessionsLive, func(f proto.Frame) (any, *proto.Error) { return list, nil })
+	b.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Name: "Updated B", File: "/project/b.jsonl"}}}, nil
+	})
+	// Select A by keyboard without first choosing the daemon. Run the
+	// actual switch command, then drive each socket's pump independently.
+	m.sideFocus, m.choice = true, choices.newRow()+1
+	m.manualPump = false
+	batch := m.sidebarKey("enter")().(tea.BatchMsg)
+	m.manualPump = true
+	drain(t, m, batch[0])
+	first := watchStep(t, batch[1])
+	next := m.handle(first)
+	require.That(t, m.cur == original && m.cur.editor.Value() == "private draft A" && m.daemonKey() == keyA)
+	require.That(t, req(t, b).Method == proto.MethodClientEnableFeatures && req(t, b).Method == proto.MethodSessionsLive)
+	require.That(t, m.parked[url].cards[bee].status == "working" && len(m.sideChoices().open) == 3)
+	m.skew = time.Hour
+	original.snapshot.Meta.Working.Active = true
+	original.snapshot.Meta.Working.Started = time.Now().Add(m.skew - 44*time.Second)
+	rows = m.sessionRows(m.sideChoices(), layout)
+	require.That(t, rows[0].Elapsed == "44s" && rows[2].Elapsed == "2m12s", rows)
+	skewB := m.parked[url].skew
+	update := watchStep(t, next)
+	// The selected workspace keeps receiving its own changes over the
+	// live-list connection, without consulting the remote chat's client.
+	project := watchStep(t, m.handle(update))
+	history := watchStep(t, m.handle(project))
+	m.handle(history)
+	var params proto.SessionsListParams
+	expect(t, b, proto.MethodSessionsList, &params)
+	ws, layout := sideLayout(m)
+	require.Thatf(t, params.Cwd == "/project" && ws.ProjectName == "Renamed B" && slices.Contains(ws.History, "Updated B") && ws.Connected && ws.DaemonName == "Bee", "workspace was not updated: %+v", ws)
+	choices = m.sideChoices()
+	rows = m.sessionRows(choices, layout)
+	require.That(t, len(rows) == 4 && rows[2].Status == "input" && rows[2].Name == "Approval B" && rows[3].Name == "New work", rows)
+	require.That(t, m.parked[url].skew == skewB && rows[2].Elapsed == "2m12s" && rows[3].Elapsed == "9s", rows)
+	require.That(t, m.byHandle("a") == original && original.meta().Title != "Approval B" && m.daemonKey() == keyA)
+	drain(t, m, m.history())
+	expect(t, a, proto.MethodSessionsList, nil)
+	flush(a)
+	// Close only B's new row; no foreground RPC, no remote stop. The
+	// still-running row stays closed even on the next live refresh.
+	x, width := m.sideContent()
+	y := layout.OpenStart + 3*render.SidebarSessionRows
+	move(m, x+width-2, y+1)
+	drain(t, m, m.sidebarClick(x+width-2, y))
+	m.handle(update)
+	require.That(t, len(m.sideChoices().open) == 3 && m.cur == original)
+	noRequest(t, a)
+	noRequest(t, b)
+	// Completion leaves a readable card. Open it by stable ID even if
+	// the old handle has been reclaimed since the background update.
+	m.handle(watchMsg{watch: first.watch, conn: first.conn, info: first.info})
+	require.That(t, len(m.sideChoices().open) == 3 && m.parked[url].cards[bee].status == "done")
+	require.That(t, m.sessionRows(m.sideChoices(), layout)[2].Elapsed == "")
+	// The replacement daemon has the same endpoint and a new process
+	// identity. Returning to the workspace still resolves by logical ID.
+	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 12, StartedAt: 3, DefaultCwd: "/project", Features: features}}, nil, &targets)
+	b.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{}, nil })
+	b.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) {
+		s := row
+		s.Session = "fresh"
+		return proto.SessionOpened{Session: s}, nil
+	})
+	_, layout = sideLayout(m)
+	drain(t, m, m.sidebarClick(x, layout.OpenStart+2*render.SidebarSessionRows+1))
+	var opened proto.SessionOpenParams
+	expect(t, b, proto.MethodSessionOpen, &opened)
+	var ref proto.SessionRef
+	expect(t, b, proto.MethodSessionSubscribe, &ref)
+	require.That(t, opened.LogicalID == "shared" && ref.Session == "fresh" && m.cur == bee && bee.ready && m.daemonKey() == url && m.form == nil)
+	require.That(t, original.editor.Value() == "private draft A" && m.cur.editor.Value() == "" && m.sideChoices().open[0] == original)
+	select {
+	case <-first.conn.Done():
+	case <-time.After(time.Second):
+		t.Fatal("watch still connected after foreground attach")
+	}
+	require.That(t, m.handle(update) == nil && m.cur.session == "fresh")
+	// On the next visit, deleting a bookmark releases the parked feed.
+	m.manualPump = false
+	batch = chooseKey(t, m, keyA)().(tea.BatchMsg)
+	m.manualPump = true
+	drain(t, m, batch[0])
+	resumed := watchStep(t, batch[1])
+	m.handle(resumed)
+	m.handle(watchMsg{watch: first.watch})
+	require.That(t, resumed.conn != nil && m.watches[url] == resumed.watch && m.cur == original && m.cur.editor.Value() == "private draft A")
+	m.openDaemonMenu()
+	press(t, m, key(tea.KeyDown), key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyEnter), key('y'))
+	require.That(t, m.watches[url] == nil && m.parked[url] == nil && m.handle(resumed) == nil && len(m.sideChoices().open) == 2)
+	select {
+	case <-resumed.conn.Done():
+	case <-time.After(time.Second):
+		t.Fatal("deleting the daemon did not stop its watch")
+	}
+}
+
+func TestActiveKeepsWorkspace(t *testing.T) {
+	m, a := wideFixture(t)
+	keyA := m.daemonKey()
+	b, keyB := newFakeDaemon(t)
+	var targets []DaemonTarget
+	switchConnect(m, map[string]proto.DaemonInfo{keyB: {PID: 8, StartedAt: 2, DefaultCwd: "/bee"}}, nil, &targets)
+	require.NoError(t, config.SetDaemonAlias(keyA, "Host A"))
+	require.NoError(t, config.AddVerifiedDaemon(keyB, "Host B", switchCredential, true))
+	for d, cwd := range map[*fakeDaemon]string{a: "/project", b: "/bee"} {
+		d.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) {
+			return proto.SessionsLive{}, nil
+		})
+		d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
+			var ref proto.SessionRef
+			_ = jsonUnmarshal(f.Params, &ref)
+			s := snapshot(ref.Session)
+			s.Meta.Cwd, s.Meta.Title = cwd, "Chat "+cwd
+			return s, nil
+		})
+		d.on(proto.MethodProjectsList, func(proto.Frame) (any, *proto.Error) {
+			return proto.ProjectsResult{Projects: []proto.Project{{Name: "Project " + cwd, Cwd: cwd}}}, nil
+		})
+		d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
+			var l proto.SessionsListResult
+			for i := 0; i < 30; i++ {
+				l.Sessions = append(l.Sessions, proto.SessionSummary{Cwd: cwd, File: fmt.Sprintf("%s/%d.jsonl", cwd, i), Name: fmt.Sprintf("History %s %d", cwd, i)})
+			}
+			return l, nil
+		})
+	}
+	aTab := focusLive(t, m, a, "a")
+	drain(t, m, chooseKey(t, m, keyB))
+	bTab := focusLive(t, m, b, "a")
+	drain(t, m, chooseKey(t, m, keyA))
+	m.side.historyOffset = 3
+	before, _ := sideLayout(m)
+	require.Thatf(t, before.ProjectName == "Project /project" && before.DaemonName == "Host A" && len(before.History) == 30 && before.HistoryOffset == 3, "workspace fixture: %+v", before)
+	visitB := func() {
+		t.Helper()
+		flush(a)
+		flush(b)
+		s := m.sideChoices()
+		m.sideFocus, m.choice = true, s.newRow()+1+slices.Index(s.open, bTab)
+		drain(t, m, m.sidebarKey("enter"))
+		require.That(t, m.cur == bTab && bTab.ready && m.daemonKey() == keyB)
+		flush(b)
+		noRequest(t, a)
+	}
+	visitB()
+	ctx, layout := sideLayout(m)
+	require.Thatf(t, ctx.ProjectName == before.ProjectName && ctx.ProjectCwd == before.ProjectCwd &&
+		ctx.DaemonName == before.DaemonName && slices.Equal(ctx.History, before.History) && ctx.HistoryOffset == before.HistoryOffset, "chat replaced workspace: %+v", ctx)
+	last, err := config.LastDaemon()
+	require.NoError(t, err)
+	require.That(t, last == keyA)
+	st := m.openDaemonMenuAt(0)
+	name, _ := m.daemonCard(st, 0)
+	require.That(t, name == "Host A" && len(st.items) == 1 && st.items[0].key == keyB)
+	m.closeDaemonMenu()
+	typeText(t, m, "only B")
+	press(t, m, key(tea.KeyEnter))
+	var prompt proto.PromptParams
+	expect(t, b, proto.MethodSessionPrompt, &prompt)
+	require.That(t, prompt.Session == "a" && prompt.Text == "only B")
+	drain(t, m, m.abort())
+	expect(t, b, proto.MethodSessionAbort, nil)
+	noRequest(t, a)
+	flush(b)
+	// Mouse selection from RECENTS still opens the saved row on A.
+	x, _ := m.sideContent()
+	want := m.sideEntries()[layout.HistoryOffset].sum.File
+	drain(t, m, m.sidebarClick(x, layout.HistoryStart))
+	var opened proto.SessionOpenParams
+	expect(t, a, proto.MethodSessionOpen, &opened)
+	require.That(t, opened.File == want && m.daemonKey() == keyA && m.workspace == nil)
+	noRequest(t, b)
+
+	visitB()
+	_, layout = sideLayout(m)
+	drain(t, m, m.sidebarClick(x, layout.NewRow))
+	require.That(t, m.cur.draftOnly() && m.cur.cwd == "/project" && m.daemonKey() == keyA)
+	typeText(t, m, "new on A")
+	press(t, m, key(tea.KeyEnter))
+	var created proto.SessionNewParams
+	expect(t, a, proto.MethodSessionNew, &created)
+	require.That(t, created.Cwd == "/project")
+	noRequest(t, b)
+
+	visitB()
+	drain(t, m, m.openProjectPicker())
+	expect(t, a, proto.MethodProjectsList, nil)
+	require.That(t, m.picker != nil && m.projects[0].Name == "Project /project")
+	m.picker = nil
+	noRequest(t, b)
+
+	visitB()
+	m.sideFocus, m.choice = true, 1
+	want = m.sideEntries()[0].sum.File
+	drain(t, m, m.sidebarKey("delete"))
+	press(t, m, key('y'))
+	var deleted proto.SessionsDeleteParams
+	expect(t, a, proto.MethodSessionsDelete, &deleted)
+	require.That(t, deleted.File == want)
+	noRequest(t, b)
+
+	visitB()
+	// Closing the last remote chat must not strand a default draft on B.
+	drain(t, m, m.requestClose(bTab))
+	expect(t, b, proto.MethodSessionUnsubscribe, nil)
+	require.That(t, m.workspace == nil && m.daemonKey() == keyA)
+	drain(t, m, chooseKey(t, m, keyB))
+	flush(b)
+	bTab = focusLive(t, m, b, "a")
+	drain(t, m, chooseKey(t, m, keyA))
+
+	visitB()
+	// Explicitly selecting the chat owner in the daemon menu moves the
+	// workspace too, without disrupting the focused conversation.
+	drain(t, m, chooseKey(t, m, keyB))
+	ctx, _ = sideLayout(m)
+	require.That(t, ctx.DaemonName == "Host B" && ctx.ProjectCwd == "/bee" && m.cur == bTab && m.workspace == nil)
+	s := m.sideChoices()
+	drain(t, m, m.activateCard(s, aTab))
+	ctx, _ = sideLayout(m)
+	require.That(t, m.cur == aTab && ctx.ProjectCwd == "/bee" && ctx.DaemonName == "Host B")
+}
+
+func TestDaemonWatchLifecycle(t *testing.T) {
+	m, _ := wideFixture(t)
+	life, cancel := context.WithCancel(m.ctx)
+	defer cancel()
+	m.ctx = life
+	b, url := newFakeDaemon(t)
+	var targets []DaemonTarget
+	nowB := time.Now().Add(-time.Hour)
+	infos := map[string]proto.DaemonInfo{url: {Now: nowB.UnixMilli()}}
+	switchConnect(m, infos, nil, &targets)
+	b.on(proto.MethodSessionsLive, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "s", LogicalID: "id", Status: proto.StatusWorking,
+			WorkingStartedAt: nowB.Add(-time.Minute).UnixMilli()}}}, nil
+	})
+	require.NoError(t, config.AddVerifiedDaemon(url, "", switchCredential, true))
+	it := daemonItem{key: url, url: url, saved: true, ready: true}
+	require.That(t, m.startWatch(it, 0) == nil)
+	m.parked[url] = &daemonScope{key: url, url: url, visited: true, cards: make(map[*tab]parkedCard)}
+	v := watchStep(t, m.startWatch(it, 0))
+	next := m.handle(v)
+	elapsed := func() string { return m.sessionRows(m.sideChoices(), render.SidebarLayout{})[0].Elapsed }
+	require.That(t, elapsed() == "1m0s")
+	v.conn.Close()
+	retry := m.handle(watchStep(t, next))
+	require.That(t, m.watches[url].retry > 0 && !m.watches[url].online)
+	infos[url] = proto.DaemonInfo{Now: nowB.Add(10 * time.Second).UnixMilli()}
+	v = watchStep(t, retry)
+	m.handle(v)
+	require.That(t, m.watches[url].online && elapsed() == "1m10s", "reconnect should remeasure skew without restarting the run")
+	m.stopWatch(it.key)
+	require.That(t, m.watches[url] == nil && m.handle(v) == nil)
+	select {
+	case <-v.conn.Done():
+	case <-time.After(time.Second):
+		t.Fatal("stopping the monitor did not close connection")
+	}
+	_, rejected := newGuardedDaemon(t, func(*http.Request) bool { return false })
+	m.memCreds[rejected] = switchCredential
+	m.parked[rejected] = &daemonScope{key: rejected, url: rejected, visited: true}
+	refusal := watchStep(t, m.startWatch(m.parked[rejected].item(), 0))
+	require.That(t, m.handle(refusal) == nil && m.watches[rejected].refused && m.memCreds[rejected] == "")
+	v = watchStep(t, m.startWatch(it, 0))
+	m.handle(v)
+	m.openPairForm(url, "")
+	m.pairDaemon = fakePair(make(chan pairCall, 1), "123456", nil)
+	typeText(t, m, "7654321")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.watches[url] == nil && m.handle(v) == nil)
+	select {
+	case <-v.conn.Done():
+	case <-time.After(time.Second):
+		t.Fatal("re-pairing did not stop the old watch")
+	}
+	v = watchStep(t, m.startWatch(it, 0))
+	m.handle(v)
+	require.That(t, targets[len(targets)-1].Token == testCredential)
+	cancel()
+	select {
+	case <-v.conn.Done():
+	case <-time.After(time.Second):
+		t.Fatal("watch outlived application")
+	}
+}

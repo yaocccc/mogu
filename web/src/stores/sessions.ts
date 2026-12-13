@@ -1,12 +1,14 @@
-import { computed, markRaw, reactive, watch } from 'vue'
+import { computed, markRaw, reactive, shallowReactive, watch } from 'vue'
+import { activeHosts, checkInstance, isLiveWork, liveTitle, workKey, type ParkedList, type ParkedRow } from './active'
+export { liveTitle } from './active'
 import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
-import { Codes, Events, Methods, Statuses } from '@/protocol/types'
+import { Codes, Events, Methods } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, nativeSpeeds, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, routed, uncertain } from './routes'
 import { pendingPreview, previewKey, previews } from './modelPreviews'
-import type { ModelRoute, OperationStatus, Behavior, Image, Patch, SessionInfo, SessionMeta, SessionNewParams, Snapshot } from '@/protocol/types'
+import type { DaemonInfo, ModelRoute, OperationStatus, Behavior, Image, Patch, SessionMeta, SessionNewParams, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle, oneLine } from '@/lib/format'
@@ -16,7 +18,7 @@ import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './
 import { daemon, initialLive, liveByLogicalId, liveSession, logicalSessions } from './daemon'
 import { loadPref, savePref } from './prefs'
 import { toast } from './ui'
-import { workspace } from './workspace'
+import { chatCwd, pinned, workspace } from './workspace'
 
 /**
  * The sessions this page has looked at, and the New session draft of each
@@ -183,10 +185,6 @@ export function isEmptyTab(tab: Tab | null | undefined): boolean {
     !pendingOperations(tab).some(op => op.state === 'queued')
 }
 
-export function liveTitle(s?: SessionInfo | null): string {
-  return [s?.name, s?.title].find(text => text && text !== 'New session' && text !== s?.logicalId && text !== s?.nativeId && text !== s?.session) || ''
-}
-
 function directTabTitle(tab: Tab): string {
   const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : tab.session ? liveSession(tab.session) : undefined
   const name = liveTitle(tabMeta(tab)) || liveTitle(live)
@@ -307,12 +305,20 @@ export function closeSession(id: string): void {
     const next = i >= 0 ? (sessions.active[i + 1] ?? sessions.active[i - 1]) : undefined
     sessions.activeId = ''
     if (next && getTab(next)) activate(next)
-    else newDraft()
+    else fallbackDraft()
   }
   const staged = stagedOf(tab.staged)
   const key = identity(tab)
   if (key && (tab.draft.trim() || staged || tab.receipt || tab.speed)) stash.drafts[key] = savedDraft(tab, previousViews?.drafts[key])
+  if (!key && pinned.value && tab.draft.trim()) keepUnsent(tab.cwd || chatCwd(), tab.draft)
   removeTab(id)
+}
+
+// A guest connection may only send to existing sessions. Leave the composer
+// without a target until the daemon store restores the workspace connection.
+function fallbackDraft(cwd?: string) {
+  if (!pinned.value) newDraft(cwd)
+  else if (connection.url === pinned.value.url) newDraft(workspace.cwd) // return handshake
 }
 
 /** projectDraft is the project's New session draft, if it has one. */
@@ -335,7 +341,7 @@ function ensureProjectDraft(cwd: string): Tab {
  * newDraft views the project's New session: one draft per project, which
  * keeps its text, attachments and staged model until its first send.
  */
-export function newDraft(cwd = workspace.cwd): Tab {
+export function newDraft(cwd = chatCwd()): Tab {
   const tab = ensureProjectDraft(cwd)
   activate(tab.id)
   if (tab.receipt && uncertain(tab.receipt)) void queryReceipt(tab)
@@ -393,7 +399,7 @@ function removeTab(id: string): void {
   unsubscribe(tab.session)
   if (sessions.activeId === id) {
     sessions.activeId = ''
-    newDraft(tab.cwd || workspace.cwd)
+    fallbackDraft(tab.cwd || chatCwd())
   }
 }
 
@@ -404,15 +410,18 @@ function removeTab(id: string): void {
  */
 function retire(tab: Tab): void {
   const text = [tab.pending, tab.draft].filter((x) => x.trim()).join('\n')
-  const cwd = tab.cwd || workspace.cwd
+  const cwd = tab.cwd || chatCwd()
   const wasActive = sessions.activeId === tab.id
   if (wasActive) sessions.activeId = ''
   removeTab(tab.id)
-  if (text) {
-    const d = ensureProjectDraft(cwd)
-    d.draft = d.draft ? text + '\n' + d.draft : text
-  }
-  if (wasActive) newDraft(cwd)
+  if (text) keepUnsent(cwd, text)
+  if (wasActive) fallbackDraft(cwd)
+}
+
+// Keep unsent text on its original host, never in another host's composer.
+function keepUnsent(cwd: string, text: string) {
+  const d = ensureProjectDraft(cwd)
+  d.draft = d.draft ? text + '\n' + d.draft : text
 }
 
 /**
@@ -431,8 +440,28 @@ export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
 
 // Closing a running view opts out until this run disappears or becomes idle.
 const dismissedWork = new Set<string>()
-const workKey = (s: { logicalId?: string; session: string }) => s.logicalId ? 'logical:' + s.logicalId : 'handle:' + s.session
-const isLiveWork = (s?: SessionInfo | null) => s?.status === Statuses.Working || s?.status === Statuses.Waiting
+
+/** Capture the page's Active list independently of durable draft storage. */
+export function parkActive(info: DaemonInfo): ParkedList {
+  const rows: ParkedRow[] = []
+  let viewed = ''
+  for (const tab of activeTabs.value) {
+    const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session)
+    const meta = tabMeta(tab)
+    if (isDraft(tab) || meta?.hidden || live?.hidden) continue
+    const row = {
+      logicalId: tab.logicalId, session: tab.session, file: meta?.file || tab.file,
+      cwd: meta?.cwd || tab.cwd, title: knownTabTitle(tab), unread: tab.unread,
+      status: live?.status ?? meta?.status,
+    }
+    rows.push(row)
+    if (sessions.activeId === tab.id) viewed = workKey(row)
+  }
+  // Resolve names for both existing and newly discovered background rows
+  // against this daemon's projects, not the next foreground workspace.
+  const projects = daemon.projects.map(({ name, cwd }) => ({ name, cwd }))
+  return shallowReactive({ info, projects, rows, viewed, dismissed: new Set(dismissedWork) })
+}
 
 /** held: a view that must stay subscribed while it is in the background. */
 function held(tab: Tab): boolean {
@@ -772,6 +801,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
     return false
   }
   if (!isOpen()) return refuse(t('Not connected to the daemon · not sent', '未连接 daemon · 未发送'))
+  if (pinned.value && isDraft(tab)) return refuse(t('Reconnect to the workspace before starting a session', '请先重新连接工作区再新建会话'))
   if (tab.sending) return refuse(t('The previous message is still being sent', '上一条消息仍在发送'))
   if (!tab.session && tab.creationId && !tab.creationReleased && !tab.receipt) {
     return refuse(t('Start a separate blank session for a new request', '请另建空白会话以提交新请求'))
@@ -1044,7 +1074,7 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   ].includes(e.reason))
 }
 
-const creationCwd = (tab: Tab) => tab.cwd || workspace.cwd || daemon.info?.defaultCwd || ''
+const creationCwd = (tab: Tab) => tab.cwd || chatCwd() || daemon.info?.defaultCwd || ''
 
 async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: Behavior, onSubmit?: () => void): Promise<boolean> {
   const gen = connection.generation
@@ -1411,8 +1441,8 @@ function persist(): void {
   savePref('views', views, 'daemon')
 }
 
-/** Restore the viewed logical session. Other drafts wait for a manual or live open. */
-function restore(): void {
+/** Restore this page's tabs on a switch; after reload restore only the viewed session. */
+function restore(info: DaemonInfo): void {
   restoring = true
   try {
     let saved = readViews()
@@ -1433,10 +1463,32 @@ function restore(): void {
       delete stash.fresh[cwd]
       addTab({ cwd, creationId: data.receipt.operationId }, data)
     }
+    const host = [...activeHosts.values()].find(h => h.url === connection.url)
+    const list = host?.list
+    if (host && list) {
+      host.list = undefined
+      checkInstance(list, info)
+      for (const key of list.dismissed) dismissedWork.add(key)
+      for (const row of list.rows) {
+        if (row.logicalId && !logicalSessions()) continue
+        // Reopen saved identities, never a stale background handle. A
+        // handle-only session is usable only in this same daemon process.
+        const tab = addTab({
+          logicalId: row.logicalId, file: row.file, cwd: row.cwd,
+          session: identity(row) ? '' : row.session, phase: 'parked',
+          listTitle: row.title, unread: row.unread,
+        }, takeSaved(stash.drafts, identity(row)))
+        follow(tab)
+        if (workKey(row) === list.viewed) {
+          sessions.activeId = tab.id
+          tab.unread = false
+        }
+      }
+    }
     if (logicalSessions()) for (const ref of saved?.logicalTabs ?? []) {
       // Older views saved the entire Active list. Recover pending receipts
       // without displaying their idle sources or replaying any submission.
-      const viewed = ref.logicalId === saved?.viewed
+      const viewed = !list && ref.logicalId === saved?.viewed
       const key = identity(ref)
       if ((!viewed && !stash.drafts[key]?.receipt) || tabByLogicalId(ref.logicalId)) continue
       const tab = addTab({ ...ref, phase: 'parked' }, takeSaved(stash.drafts, key))
@@ -1489,14 +1541,14 @@ export const installSessionStore = once(() => {
     if (tab && (tab.snapshot?.meta.bindingEpoch ?? 0) <= 1) tab.draft = v.text ?? ''
   })
 
-  onReady((_info, { restarted, first }) => {
-    if (first) restore()
+  onReady((info, { restarted, first }) => {
+    if (first) restore(info)
     let gone = 0
     for (const tab of [...sessions.tabs]) {
       const viewed = tab.id === sessions.activeId
       if (tab.receipt) void queryReceipt(tab)
-      if (tab.logicalId && viewed) { void reopen(tab); continue }
-      if (tab.phase === 'parked') continue
+      if (viewed && (tab.logicalId || tab.phase === 'parked' && tab.file)) { void reopen(tab); continue }
+      if (tab.phase === 'parked' && !tab.session) continue
       if (tab.session && !restarted) {
         void resubscribe(tab)
       } else if (tab.session && !identity(tab)) {
@@ -1509,7 +1561,7 @@ export const installSessionStore = once(() => {
         release(tab, true)
       }
     }
-    if (!getTab(sessions.activeId)) newDraft()
+    if (!getTab(sessions.activeId)) fallbackDraft()
     if (!first) {
       if (restarted && gone > 0) toast('warning', t('The daemon restarted · sessions that were never saved are gone; their unsent text is in New session', 'daemon 已重启 · 未保存的会话已不存在，未发送的文字已移到新会话'))
       else if (restarted) toast('info', t('The daemon restarted · sessions reloaded', 'daemon 已重启 · 已重新加载会话'))
@@ -1548,7 +1600,7 @@ export const installSessionStore = once(() => {
   // viewing one shows the other's. A draft made before any project was known
   // takes the first one.
   watch(
-    () => workspace.cwd,
+    chatCwd,
     (cwd) => {
       if (!cwd) return
       const tab = activeTab.value

@@ -58,6 +58,16 @@ func (d *Driver) DiscoveryFingerprint(ctx context.Context) (string, error) {
 	}
 	return d.scope.Namespace(), ctx.Err()
 }
+
+// DashboardHome is only for historical activity scans. Recheck the pinned
+// store on each scan; neither thread metadata nor the client selects paths.
+func (d *Driver) DashboardHome(ctx context.Context) (string, error) {
+	if _, err := d.DiscoveryFingerprint(ctx); err != nil {
+		return "", err
+	}
+	return d.scope.Root(), nil
+}
+
 func (d *Driver) start(ctx context.Context, cwd string) (*rpc.Client, error) {
 	return d.startClient(ctx, cwd, false)
 }

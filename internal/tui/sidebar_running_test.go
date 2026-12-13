@@ -97,6 +97,44 @@ func TestActiveCardElapsed(t *testing.T) {
 	require.That(t, elapsed() == "", "new send reused the last run time")
 }
 
+func TestParkedCardElapsed(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.lay.sideW = 32
+	// Park an active snapshot, leaving the foreground idle.
+	m.skew = 30 * time.Minute
+	tab := m.addTab("/work")
+	tab.session, tab.logicalID, tab.explicit, tab.ready = "s", "id", true, true
+	tab.snapshot.Meta.Status = proto.StatusWorking
+	tab.snapshot.Meta.Working = view.Working{Active: true, Started: time.Now().Add(m.skew - 3*time.Minute)}
+	s := m.parkScope()
+	m.freshScope(false, "ws://other:8765/ws")
+	tab.ready = false
+	m.parked[s.key] = s
+	m.watches[s.key] = &daemonWatch{online: true}
+	elapsed := func() string { return m.sessionRows(m.sideChoices(), render.SidebarLayout{})[0].Elapsed }
+	require.That(t, elapsed() == "3m0s", "lost the active timer before the first background list")
+	row := proto.SessionInfo{Session: "s", LogicalID: "id", Status: proto.StatusWaiting}
+	update := func() { m.updateParked(s, s.info, []proto.SessionInfo{row}) }
+	update()
+	require.That(t, elapsed() == "", "an old daemon's list cannot confirm the previous start")
+	ok, _ := m.needsTick(time.Now())
+	require.That(t, !ok, "idle foreground should not tick for a waiting row without a timer")
+	row.WorkingStartedAt = time.Now().Add(s.skew - 65*time.Second).UnixMilli()
+	update()
+	require.That(t, elapsed() == "1m5s")
+	ok, delay := m.needsTick(time.Now())
+	require.That(t, ok && delay <= time.Second, "the background waiting timer must tick with an idle foreground")
+	row.Status = proto.StatusIdle
+	update()
+	require.That(t, elapsed() == "")
+	row.Status = proto.StatusWorking
+	row.WorkingStartedAt = time.Now().Add(s.skew - 2*time.Second).UnixMilli()
+	update()
+	require.That(t, elapsed() == "2s", "new run reused a previous start")
+	ok, delay = m.needsTick(time.Now())
+	require.That(t, ok && delay == frameEvery, "background work should animate with an idle foreground")
+}
+
 func TestInitialLiveTabs(t *testing.T) {
 	m, _ := wideFixture(t)
 	cur, cwd := m.cur, m.opts.Cwd
@@ -132,4 +170,26 @@ func TestInitialLiveTabs(t *testing.T) {
 	m.startup, m.opts.Continue = true, true
 	m.liveReady(list)
 	require.That(t, m.byHandle("one") != nil && m.cur.session == "", "--continue lost to the first live session")
+}
+
+func TestActiveHostNames(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.projects = []proto.Project{{Cwd: "/work/a", Name: "agent"}}
+	m.addTab("/work/a").explicit = true
+	_, layout := sideLayout(m)
+	rows := m.sessionRows(m.sideChoices(), layout)
+	require.Thatf(t, rows[0].Host == "" && rows[0].Project == "agent" && rows[0].Backend == "", "single daemon should not be labeled: %+v", rows[0])
+	m.info.Hostname = "box\x1b[31m"
+	require.That(t, m.hostLabel(m.daemonKey(), m.daemonURL, m.info.Hostname, false) == "box", "hostname should win over local/address and be sanitized")
+	m.daemonAliases = map[string]string{m.daemonKey(): "Mine"}
+	require.That(t, m.hostLabel(m.daemonKey(), m.daemonURL, m.info.Hostname, false) == "Mine", "alias should win")
+	other := &daemonScope{key: "ws://10.0.0.2:8765/ws", url: "ws://10.0.0.2:8765/ws", info: proto.DaemonInfo{Hostname: "Mine"}}
+	names := m.hostNames([]*daemonScope{other}, true)
+	require.Thatf(t, names[other.key] == "Mine (10.0.0.2:8765)" && names[m.daemonKey()] != names[other.key], "duplicates not told apart: %v", names)
+	remote := m.allocTab("/other")
+	other.cards = map[*tab]parkedCard{remote: {title: "other"}}
+	m.parked[other.key] = other
+	m.tabs = m.tabs[:1] // only the unlisted startup draft on this machine
+	rows = m.sessionRows(m.sideChoices(), layout)
+	require.Thatf(t, len(rows) == 1 && rows[0].Name == "other" && rows[0].Host == "", "single parked host labeled: %+v", rows)
 }

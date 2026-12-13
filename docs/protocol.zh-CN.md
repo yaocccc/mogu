@@ -182,6 +182,8 @@ daemon 在删除前核对归属、空闲状态和未决操作，取得所有成�
 
 `SessionInfo.session` 是可能被回收的临时句柄。请保留 daemon 标识和 `logicalId` 供重开使用。
 
+可选的 `SessionInfo.workingStartedAt` 是当前这轮运行的开始时间（daemon 时钟的 Unix 毫秒）。它随 `sessions.live` 下发，客户端不订阅会话也能显示运行时长；请用 `daemon.info.now` 得到的时钟偏差校正。没有进行中的运行或 daemon 较旧时不出现。daemon 不会为了推进时间而推送更新。
+
 - 新建路由会话时，先把草稿保存在本地。首次发送时通过 `models.preview` 选择可用路由，按[路由提交](#路由提交)用 `creationId`、`cwd` 和 `routeId` 调用 `session.new`。
 - 打开历史时，协商后用 `{"logicalId":"…"}` 调用 `session.open`。
 - 旧 Pi 客户端用 `cwd` 和可选的 `provider`、`modelId`、`thinking` 调用 `session.new`，或用 `{"file":"/abs/path.jsonl"}` 调用 `session.open` 打开兼容文件。

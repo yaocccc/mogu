@@ -619,7 +619,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		}
 		result = proto.UsagePlans{Plans: []view.PlanQuota{}}
 	case proto.MethodDashboardSubscribe:
-		if s.cfg.AgentDir == "" {
+		if len(s.dashboard.sources) == 0 {
 			err = logicalUnavailable("no_pi_history")
 			break
 		}

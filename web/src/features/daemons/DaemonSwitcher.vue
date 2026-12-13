@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { connection } from '@/stores/connection'
-import { daemon } from '@/stores/daemon'
-import { connectionLabel, currentProfile, daemons, profileLabel, statusDot } from '@/stores/daemons'
+import { browsing, pinned } from '@/stores/workspace'
+import { connectionLabel, currentProfile, daemons, profileLabel, statusDot, workspaceState } from '@/stores/daemons'
 import { ui } from '@/stores/ui'
 import { autoName, hostPort } from '@/lib/daemonurl'
 import { narrow } from '@/lib/media'
@@ -16,17 +16,17 @@ import DaemonPanel from './DaemonPanel.vue'
  * click opens the switcher above it (nearly the full width on phones);
  * hovering shows a short summary.
  */
-const state = computed(() => connection.state)
+const state = computed(workspaceState)
 const name = computed(() => {
   const p = daemons.current ? currentProfile() : undefined
-  return p ? profileLabel(p) : autoName(connection.url, daemon.info?.hostname)
+  return p ? profileLabel(p) : autoName(connection.url, browsing.value.info?.hostname)
 })
 const statusText = computed(() => connectionLabel())
 /** The footer shows the name while connected, else what is happening. */
-const label = computed(() => (state.value === 'open' ? name.value || statusText.value : statusText.value))
+const label = computed(() => (state.value === 'open' || pinned.value ? name.value || statusText.value : statusText.value))
 const dot = computed(() => statusDot(state.value))
 const brief = computed(() =>
-  [name.value, hostPort(connection.url), daemon.info && state.value === 'open' ? 'mogud ' + daemon.info.version : '', statusText.value]
+  [name.value, hostPort(pinned.value?.url || connection.url), browsing.value.info && state.value === 'open' ? 'mogud ' + browsing.value.info.version : '', statusText.value]
     .filter(Boolean)
     .join(' · '),
 )

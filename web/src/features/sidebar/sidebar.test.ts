@@ -574,7 +574,7 @@ describe('Sidebar component', () => {
     const env = await boot([
       { name: 'P', cwd: '/home/u/proj', lastUsed: 2 },
       { name: 'alpha', cwd: '/home/u/alpha', lastUsed: 1 },
-    ])
+    ], { hostname: 'devbox' })
     const Sidebar = (await import('./Sidebar.vue')).default
     const w = mount(Sidebar, { attachTo: document.body })
     await vi.advanceTimersByTimeAsync(200)
@@ -596,6 +596,8 @@ describe('Sidebar component', () => {
     expect(w.get('[data-testid="active-count"]').text()).toBe('2')
     const rows = w.findAll('[data-testid="active-row"]')
     expect(rows.map((r) => r.get('[data-testid="active-title"]').text())).toEqual(['Run', 'Elsewhere'])
+    expect(w.findAll('[data-testid="row-daemon"]')).toHaveLength(0)
+    expect(rows.map((r) => r.get('[data-testid="active-row-label"]').attributes('title'))).toEqual(['P/Run', 'alpha/Elsewhere'])
     // Only the running row has a spinner after its title.
     expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
     expect(rows[0].get('[data-testid="active-title"]').classes()).not.toContain('mg-sweep')

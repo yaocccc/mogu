@@ -97,3 +97,25 @@ func TestSelectedSessionCard(t *testing.T) {
 		t.Fatalf("wrong selected row: %q", rows)
 	}
 }
+
+func TestCardDetailHostProjectBackend(t *testing.T) {
+	for _, c := range []struct {
+		host, project, backend string
+		room                   int
+		want                   string
+	}{
+		{"box", "mogu", "", 40, "box · mogu"},
+		{"box", "mogu", "Codex", 40, "box · mogu · Codex"},
+		{"", "mogu", "Codex", 40, "mogu · Codex"},
+		{"box", "", "", 40, "box"},
+		// A long host gives way; the project keeps at least half.
+		{"very-long-hostname.example", "mogu", "", 16, "very-lon… · mogu"},
+		{"very-long-hostname.example", "project-name-long", "Pi", 22, "very-l… · projec… · Pi"},
+		{"box", "mogu", "Codex", 6, "Codex"},
+	} {
+		got := cardDetail(c.host, c.project, c.backend, c.room)
+		require.Thatf(t, got == c.want && ansi.StringWidth(got) <= c.room, "%+v: %q", c, got)
+	}
+	rows := sidebarSessionCards([]SessionRow{{Name: "s", Host: "box", Project: "mogu", Backend: "Pi", Status: "idle"}}, 30, 2, testTheme(), 0)
+	require.That(t, strings.Contains(ansi.Strip(rows[1]), "box · mogu · Pi"))
+}

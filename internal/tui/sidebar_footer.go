@@ -110,12 +110,13 @@ func (m *Model) usageReady(v proto.UsagePlans) {
 // displayQuota maps the wire quotas to render data on the daemon's clock, so
 // reset countdowns are right even when the two clocks differ.
 func (m *Model) displayQuota() []render.PlanQuota {
-	if len(m.usage) == 0 {
+	ws := m.sidebarScope()
+	if len(ws.usage) == 0 {
 		return nil
 	}
-	now := time.Now().Add(m.skew)
+	now := time.Now().Add(ws.skew)
 	var out []render.PlanQuota
-	for _, q := range m.usage {
+	for _, q := range ws.usage {
 		p := q.RemainingPercent
 		if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
 			continue
@@ -133,7 +134,7 @@ func (m *Model) displayQuota() []render.PlanQuota {
 // usageRowAt reports whether screen cell (x, y) is on the plan-usage cells
 // of the sidebar footer (not its daemon selector).
 func (m *Model) usageRowAt(x, y int) bool {
-	return len(m.usage) > 0 && m.pointerInteractive() && m.footerTarget(x, y) == footerUsage
+	return len(m.sidebarScope().usage) > 0 && m.pointerInteractive() && m.footerTarget(x, y) == footerUsage
 }
 
 // trackUsageHover restarts the delay whenever the pointer enters or leaves the

@@ -303,6 +303,9 @@ type SessionInfo struct {
 	ReadOnly bool   `json:"readOnly,omitempty"`
 	Owner    string `json:"owner,omitempty"` // human readable owner, e.g. "PID 1234"
 	Modified int64  `json:"modified"`        // Unix milliseconds of last activity
+	// WorkingStartedAt is the daemon-clock start (Unix milliseconds) of the
+	// current active run; 0 when no run is active or the daemon predates it.
+	WorkingStartedAt int64 `json:"workingStartedAt,omitempty"`
 }
 
 // SessionMeta is everything about a session except its transcript items.

@@ -219,7 +219,7 @@ func (m *Model) tooltipClick(x, y int) (tea.Cmd, bool) {
 	if box.entry != nil && (box.entry.sum.File != "" || box.entry.sum.LogicalID != "") && y == dy && x >= dx && x < dx+dw {
 		m.side.tooltip = nil
 		e := box.entry
-		return m.askDelete(summaryTarget(e.sum, e.session, e.name)), true
+		return m.editRecent(*e, false), true
 	}
 	return nil, true
 }

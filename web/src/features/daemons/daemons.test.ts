@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { Methods } from '@/protocol/types'
+import { Events, Methods } from '@/protocol/types'
 import { FakeSocket, flush, info } from '../../../tests/helpers'
 
 const A = 'ws://127.0.0.1:8765/ws'
@@ -20,8 +20,10 @@ async function setup() {
   const workspace = await import('@/stores/workspace')
   const sessions = await import('@/stores/sessions')
   const store = await import('@/stores/daemons')
+  const { activeHosts, closeParked } = await import('@/stores/active')
   const probe = await import('./probe')
   daemonStore.installDaemonStore()
+  store.installDaemonsStore()
   workspace.installWorkspaceStore()
   sessions.installSessionStore()
   const sockets: FakeSocket[] = []
@@ -38,11 +40,15 @@ async function setup() {
     return s
   })
   const sock = () => sockets[sockets.length - 1]
-  async function open(live: unknown[] = []) {
-    const s = sock()
+  async function open(live: unknown[] = [], s = sock(), props = {}) {
     s.open()
-    s.reply(s.request(Methods.DaemonInfo)!.id!, info({ hostname: 'alpha', version: '0.9.1' }))
+    s.reply(s.request(Methods.DaemonInfo)!.id!, info({ hostname: 'alpha', version: '0.9.1', ...props }))
     await flush(10)
+    const enable = s.request(Methods.ClientEnableFeatures)
+    if (enable) {
+      s.reply(enable.id!, enable.params)
+      await flush(10)
+    }
     for (const [m, r] of [
       [Methods.SessionsLive, { sessions: live }],
       [Methods.ProjectsList, { projects: [] }],
@@ -65,7 +71,17 @@ async function setup() {
   await done
   probe.setChecker((url) => Promise.resolve(url === B ? { status: 'online', working: 1, waiting: 0 } : { status: 'needs-pairing', working: 0, waiting: 0 }))
   const Panel = (await import('./DaemonPanel.vue')).default
-  return { store, probe, sockets, sock, open, a, b, c, Panel, connection, pairing, pairSockets }
+  async function visit(id = b.id) {
+    const there = store.switchTo(id)
+    await open()
+    await there
+    const back = store.switchTo(a.id)
+    const observer = sockets.at(-2)!
+    await open([{ session: '1', status: 'working', phase: 'live' }])
+    await back
+    return observer
+  }
+  return { store, probe, sockets, sock, open, a, b, c, Panel, connection, pairing, pairSockets, daemonStore, sessions, visit, activeHosts, closeParked }
 }
 
 afterEach(() => {
@@ -136,11 +152,414 @@ describe('the daemon switcher', () => {
     const before = env.sockets.length
     await w.find(`[data-daemon-row="${env.b.id}"]`).trigger('click')
     await flush(5)
-    expect(env.sockets.length).toBe(before + 1)
+    expect(env.sockets.length).toBe(before + 2) // foreground B plus A's live feed
+    expect(env.sockets.at(-2)?.url).toBe(A)
     expect(env.sock().url).toContain(':9000/')
     expect(env.sock().protocols).toEqual(['mogu.v1', 'mogu.auth.' + CB])
     expect(env.store.daemons.current).toBe(env.b.id)
     w.unmount()
+  })
+
+  it('keeps only visited hosts, follows new work, and jumps without leaking identical session IDs', async () => {
+    const { store, a, b, sock, open, daemonStore, sessions, visit, activeHosts } = await setup()
+    expect([...activeHosts.keys()]).toEqual([a.id])
+    const observer = await visit()
+    const front = sock()
+    expect(observer.protocols).toEqual(['mogu.v1', 'mogu.auth.' + CB])
+    await open([], observer)
+    expect(observer.methods()).toEqual([Methods.DaemonInfo, Methods.SessionsLive])
+    expect(front.closed).toBe(false)
+    expect(store.daemons.current).toBe(a.id)
+    expect([...activeHosts.keys()]).toEqual([a.id, b.id])
+
+    const work = { session: '1', status: 'waiting', phase: 'live', title: 'Review B', cwd: '/b' }
+    observer.event(Events.SessionsLive, { sessions: [work, { ...work, session: 'secret', hidden: true }] })
+    observer.event(Events.SessionEditor, { session: '1', text: 'not for A' })
+    await flush()
+    const rows = activeHosts.get(b.id)!.list!.rows
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ title: 'Review B', status: 'waiting' })
+    expect(daemonStore.daemon.live[0].status).toBe('working')
+    expect(sessions.sessions.tabs.some(tab => tab.draft === 'not for A')).toBe(false)
+    expect(observer.methods()).not.toContain(Methods.SessionSubscribe)
+    const jump = store.switchTo(b.id, rows[0])
+    const chat = sock()
+    expect(observer.closed || front.closed).toBe(false)
+    await open([work])
+    await jump
+    expect(observer.closed && front.closed).toBe(true)
+    expect(store.daemons.current).toBe(a.id)
+    expect(store.chatId()).toBe(b.id)
+    expect(JSON.parse(localStorage.getItem('mogu.web.v1:daemons')!).current).toBe(a.id)
+    expect(sessions.activeTab.value).toMatchObject({ session: '1', cwd: '/b' })
+    expect(chat.request(Methods.SessionSubscribe)?.params).toMatchObject({ session: '1' })
+    expect(sock().url).toBe(A)
+    expect(sock().request(Methods.SessionSubscribe)).toBeUndefined()
+    store.disconnectDaemon()
+  })
+
+  it.each(['close', 'lost'])('fails closed when the last guest chat is gone (%s) and A is offline', async (reason) => {
+    const { store, a, b, visit, activeHosts, open, sock, sessions, sockets } = await setup()
+    const observer = await visit()
+    sessions.newDraft().draft = 'workspace text'
+    const work = ['one', 'two'].map(session => ({ session, cwd: '/beta', status: 'working' }))
+    await open(work, observer)
+    const jump = store.switchTo(b.id, activeHosts.get(b.id)!.list!.rows[0])
+    const chat = sock()
+    await open(work, chat, { defaultCwd: '/beta' })
+    await jump
+    await open([], sock())
+    sessions.closeSession(sessions.activeTab.value!.id)
+    await flush()
+    expect(sessions.activeTab.value?.session).toBe('two') // keep the other guest chat
+    const tab = sessions.activeTab.value!
+    tab.draft = 'B only'
+    if (reason === 'close') sessions.closeSession(tab.id)
+    else chat.event(Events.SessionClosed, { session: tab.session })
+    await flush()
+    const attempt = sock()
+    expect(attempt.url).toBe(A)
+    expect(attempt.request(Methods.DaemonInfo)).toBeUndefined()
+    attempt.drop()
+    await flush()
+    expect(store.daemons.current).toBe(a.id)
+    expect(store.chatId()).toBe(b.id)
+    expect(sessions.activeTab.value).toBeNull()
+    expect(await sessions.send(tab.id, 'stale action')).toBe(false)
+    const kept = sessions.sessions.tabs.find(t => t.draft === 'B only')!
+    expect(kept.cwd).toBe('/beta')
+    expect(await sessions.send(kept.id, kept.draft)).toBe(false)
+    expect(kept.draft).toBe('B only')
+    expect(chat.methods()).not.toContain(Methods.SessionNew)
+
+    // New retries the workspace handshake, without submitting any input.
+    store.inWorkspace(() => sessions.newDraft())
+    await open()
+    expect(store.chatId()).toBe(a.id)
+    expect(sessions.activeTab.value?.draft).toBe('workspace text')
+    expect(sockets.flatMap(s => s.methods())).not.toContain(Methods.SessionNew)
+    store.disconnectDaemon()
+  })
+
+  it('keeps Workspace requests on A, blocks a failed jump, and fences a removed chat', async () => {
+    const { store, a, b, visit, activeHosts, open, connection, sock, sessions } = await setup()
+    const { browsing, pinned, workspace } = await import('@/stores/workspace')
+    const observer = await visit()
+    const front = sock()
+    const project = { name: 'Selected A', cwd: '/alpha' }
+    front.event(Events.ProjectsChanged, { projects: [project] })
+    await open([{ session: '1', cwd: '/beta', status: 'working' }], observer)
+    expect(workspace.project).toMatchObject(project)
+    const remote = activeHosts.get(b.id)!.list!.rows[0]
+    const offline = store.switchTo(b.id, remote)
+    sock().drop()
+    await expect(offline).rejects.toThrow()
+    expect(store.chatId()).toBe(a.id)
+    expect(front.closed || observer.closed).toBe(false)
+
+    const jump = store.switchTo(b.id, remote)
+    const chat = sock()
+    await open([], chat)
+    await jump
+    const sidebar = sock()
+    await open([], sidebar)
+    chat.event(Events.ProjectsChanged, { projects: [{ name: 'B', cwd: '/beta' }] })
+    await flush()
+    expect(connection.connection.url).toBe(B)
+    expect(sessions.activeTab.value?.cwd).toBe('/beta')
+    expect(workspace.project).toMatchObject(project)
+    expect(browsing.value.projects).toMatchObject([project])
+    const history = pinned.value!.call!(Methods.SessionsList, { cwd: workspace.cwd })
+    expect(sidebar.url).toBe(A)
+    expect(chat.request(Methods.SessionsList)).toBeUndefined()
+    const request = sidebar.request(Methods.SessionsList)!
+    expect(request.params).toMatchObject({ cwd: project.cwd })
+    sidebar.reply(request.id!, { sessions: [] })
+    await expect(history).resolves.toMatchObject({ sessions: [] })
+
+    // New/Recent cannot fall back to B if the user's selected host fails.
+    const action = vi.fn()
+    store.inWorkspace(action)
+    sock().drop()
+    await flush()
+    expect(action).not.toHaveBeenCalled()
+    expect(store.chatId()).toBe(b.id)
+    expect(store.daemons.current).toBe(a.id)
+    store.removeProfile(b.id)
+    expect(chat.closed).toBe(true)
+    expect(store.daemons.current).toBe(a.id)
+    expect(activeHosts.has(b.id)).toBe(false)
+    expect(sock().url).toBe(A)
+    await open([])
+    expect(connection.connection.state).toBe('open')
+    expect(connection.connection.url).toBe(A)
+    store.disconnectDaemon()
+    expect(pinned.value).toBeNull()
+    expect(sidebar.closed).toBe(true)
+  })
+
+  it('retains idle and completed sessions, reopens by file after restart and respects remote close', async () => {
+    const { store, a, b, sessions, sock, sockets, open, activeHosts, closeParked } = await setup()
+    const one = sessions.openSession({ session: '10', file: '/one.jsonl' })!
+    one.draft = 'from A'
+    sessions.openSession({ session: '11', file: '/two.jsonl' })
+    sessions.openSession({ session: '12', file: '/three.jsonl' })
+    const there = store.switchTo(b.id)
+    const observer = sockets.at(-2)!
+    await open()
+    await there
+    await open([{ session: '13', status: 'working' }], observer)
+    observer.event(Events.SessionsLive, { sessions: [{ session: '13', file: '/done.jsonl', status: 'idle' }] })
+    observer.event(Events.SessionsLive, { sessions: [] })
+    const list = activeHosts.get(a.id)!.list!
+    expect(list.rows.map(r => r.file)).toEqual(['/one.jsonl', '/two.jsonl', '/three.jsonl', '/done.jsonl'])
+    expect(list.rows[3].unread).toBe(true)
+    // Remove the previously viewed session, then jump to another idle one.
+    closeParked(list, list.rows[2])
+    expect(observer.methods()).toEqual([Methods.DaemonInfo, Methods.SessionsLive])
+    const jump = store.switchTo(a.id, list.rows[0])
+    const chat = sock()
+    await open([], chat, { pid: 123, startedAt: 2000 })
+    await jump
+    expect(sessions.activeTabs.value.map(t => t.file)).toEqual(['/one.jsonl', '/two.jsonl', '/done.jsonl'])
+    expect(sessions.activeTab.value?.draft).toBe('from A')
+    expect(chat.request(Methods.SessionOpen)?.params).toEqual({ file: '/one.jsonl' })
+    expect(chat.request(Methods.SessionSubscribe)).toBeUndefined()
+    store.disconnectDaemon()
+  })
+
+  it('keeps the same logical ID and draft isolated across hosts when a handle is reused', async () => {
+    const { store, a, b, sessions, open, sock, sockets, activeHosts } = await setup()
+    const features = ['logicalSessionsV1']
+    const same = { logicalId: 'shared', session: '5', cwd: '/p' }
+    const there = store.switchTo(b.id)
+    await open([], sock(), { features })
+    await there
+    sessions.openSession(same)!.draft = 'draft B'
+    const back = store.switchTo(a.id)
+    const observer = sockets.at(-2)!
+    await open([], sock(), { features })
+    await back
+    sessions.openSession(same)!.draft = 'draft A'
+    await open([{ ...same, status: 'waiting', title: 'Remote B' }], observer, { features })
+    const row = activeHosts.get(b.id)!.list!.rows[0]
+    expect(row.title).toBe('Remote B')
+    expect(sessions.activeTab.value?.draft).toBe('draft A')
+    const jump = store.switchTo(b.id, row)
+    const chat = sock()
+    await open([{ ...same, logicalId: 'different', status: 'idle' }], chat, { features, pid: 700 })
+    await jump
+    expect(chat.request(Methods.SessionOpen)?.params).toEqual({ logicalId: 'shared' })
+    expect(chat.request(Methods.SessionSubscribe)).toBeUndefined()
+    expect(sessions.activeTab.value?.draft).toBe('draft B')
+    expect(sessions.activeTabs.value).toHaveLength(1)
+    store.disconnectDaemon()
+  })
+
+  it('drops an obsolete jump and closes all background connections on disconnect', async () => {
+    const { store, a, b, open, sock, sockets, sessions, activeHosts, visit } = await setup()
+    const remote = await visit()
+    await open([{ session: 'gone', status: 'waiting' }], remote)
+    const previous = activeHosts.get(b.id)!.list!.rows[0]
+    remote.event(Events.SessionsLive, { sessions: [{ session: 'now', status: 'working' }] })
+    await store.switchTo(b.id, previous)
+    expect(store.daemons.current).toBe(a.id)
+
+    const current = activeHosts.get(b.id)!.list!.rows[0]
+    const jump = store.switchTo(b.id, current)
+    const cancelled = sock()
+    const back = store.switchTo(a.id)
+    await expect(jump).rejects.toThrow()
+    await back
+    expect(cancelled.closed).toBe(true)
+    expect(sessions.sessions.tabs.some(t => t.session === 'now')).toBe(false)
+    const front = sockets.at(-2)!
+    expect(front.closed || remote.closed).toBe(false)
+    store.disconnectDaemon()
+    expect(activeHosts.size).toBe(0)
+    expect(front.closed && remote.closed).toBe(true)
+  })
+
+  it('rejects stale snapshots and handles disconnect, redial, revoked credentials and cleanup', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: true })))
+    const env = await setup()
+    const { store, b, sock, activeHosts, visit } = env
+    try {
+      const observer = await visit()
+      observer.open()
+      observer.reply(observer.request(Methods.DaemonInfo)!.id!, info())
+      await flush()
+      const work = { session: '2', status: 'working', title: 'Background' }
+      observer.event(Events.SessionsLive, { sessions: [work] })
+      observer.reply(observer.request(Methods.SessionsLive)!.id!, { sessions: [] })
+      await flush()
+      const feed = activeHosts.get(b.id)!
+      expect(feed.list?.rows[0]).toMatchObject(work)
+      const stale = observer.onmessage!
+      observer.drop()
+      expect(feed.status).toBe('offline')
+      await vi.advanceTimersByTimeAsync(600)
+      expect(sock()).not.toBe(observer)
+      await env.open([])
+      stale({ data: JSON.stringify({ event: Events.SessionsLive, data: { sessions: [work] } }) })
+      expect(feed.list?.rows).toEqual([])
+      expect(feed.status).toBe('online')
+      sock().drop()
+      await vi.advanceTimersByTimeAsync(600)
+      sock().drop() // new handshake rejected, but HTTP health is reachable
+      await flush(15)
+      expect(feed.status).toBe('rejected')
+      const attempts = env.sockets.length
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(env.sockets).toHaveLength(attempts)
+
+      store.addPairedDaemon({ url: B, deviceId: 'new', credential: CB, remember: false })
+      expect(activeHosts.has(b.id)).toBe(false)
+      const moved = await visit()
+      store.updateProfile(b.id, { url: 'ws://127.0.0.1:9001/ws' })
+      expect(moved.closed).toBe(true)
+      expect(activeHosts.has(b.id)).toBe(false)
+      const removed = store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB, remember: false })
+      const deleted = await visit(removed.id)
+      store.removeProfile(removed.id)
+      expect(deleted.closed).toBe(true)
+      expect(activeHosts.size).toBe(1) // only the foreground remains
+    } finally {
+      store.disconnectDaemon()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('binds remembered credentials to the paired URL across tab edits, redials, probes and switches', async () => {
+    vi.useFakeTimers()
+    const { store, b, sockets, open, probe, activeHosts, visit } = await setup()
+    try {
+      const key = `mogu.web.v1:daemon-credential:${b.id}`
+      store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB, remember: true })
+      sessionStorage.removeItem(key) // this tab relies on the shared pairing
+      const remote = await visit()
+      await open([], remote)
+      const before = sockets.length
+      remote.drop()
+
+      // Another tab edits the same profile and remembers a different pairing.
+      const url = 'ws://127.0.0.1:9020/ws'
+      const list = JSON.parse(localStorage.getItem('mogu.web.v1:daemons')!)
+      Object.assign(list.profiles.find((p: { id: string }) => p.id === b.id), { url, deviceId: 'new' })
+      localStorage.setItem('mogu.web.v1:daemons', JSON.stringify(list))
+      localStorage.setItem(key, JSON.stringify({ url, credential: CA }))
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(activeHosts.has(b.id)).toBe(false)
+      expect(store.credentialOf(b.id)).toBe('')
+      probe.setChecker(null)
+      probe.startProbing()
+      await flush()
+      expect(probe.probes[b.id].status).toBe('needs-pairing')
+      await store.switchTo(b.id)
+      expect(sockets).toHaveLength(before)
+
+      // The reverse mismatch is also unsafe: a stale sessionStorage entry
+      // for B must not override the new address after a reload.
+      sessionStorage.setItem(key, JSON.stringify({ url: B, credential: CB }))
+      store.loadDaemons()
+      expect(store.profileById(b.id)?.url).toBe(url)
+      expect(store.credentialOf(b.id)).toBe(CA)
+    } finally {
+      probe.stopProbing()
+      store.disconnectDaemon()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['replace', 'remove'])('does not reuse a feed after another tab changes the pairing: %s', async change => {
+    vi.useFakeTimers()
+    const { store, b, sock, open, visit, activeHosts } = await setup()
+    try {
+      const key = `mogu.web.v1:daemon-credential:${b.id}`
+      store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB, remember: true })
+      sessionStorage.removeItem(key)
+      const observer = await visit()
+      await open([], observer)
+      const foreground = sock()
+      observer.drop()
+      if (change === 'remove') localStorage.removeItem(key)
+      else localStorage.setItem(key, JSON.stringify({ url: B, credential: CA }))
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(sock()).toBe(foreground)
+      expect(activeHosts.has(b.id)).toBe(false)
+    } finally {
+      store.disconnectDaemon()
+      vi.useRealTimers()
+    }
+  })
+
+  it('upgrades old remembered pairings but never assigns an unbound tab credential to a new address', async () => {
+    const { store, b } = await setup()
+    const key = `mogu.web.v1:daemon-credential:${b.id}`
+    store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB, remember: true })
+    localStorage.setItem(key, JSON.stringify(CB))
+    sessionStorage.setItem(key, JSON.stringify(CA))
+    store.loadDaemons()
+    expect(store.credentialOf(b.id)).toBe(CB)
+    expect(JSON.parse(localStorage.getItem(key)!).url).toBe(B)
+    expect(sessionStorage.getItem(key)).toBeNull()
+    expect(localStorage.getItem('mogu.web.v1:daemons')).not.toContain('mogu_dev_')
+    store.disconnectDaemon()
+  })
+
+  it('retries a timed-out live list after authentication instead of reporting a revoked pairing', async () => {
+    vi.useFakeTimers()
+    const health = vi.fn(() => Promise.resolve({ ok: true }))
+    vi.stubGlobal('fetch', health)
+    const { store, b, sock, open, visit, activeHosts } = await setup()
+    try {
+      const slow = await visit()
+      slow.open()
+      slow.reply(slow.request(Methods.DaemonInfo)!.id!, info())
+      await flush()
+      expect(slow.request(Methods.SessionsLive)).toBeDefined()
+      await vi.advanceTimersByTimeAsync(8001)
+      expect(activeHosts.get(b.id)?.status).toBe('offline')
+      expect(health).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(sock()).not.toBe(slow)
+      await open()
+      expect(activeHosts.get(b.id)?.status).toBe('online')
+    } finally {
+      store.disconnectDaemon()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('restores the feed after a temporarily offline foreground switch', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
+    const { store, a, b, open, sock, sockets, visit, activeHosts } = await setup()
+    try {
+      await open([], await visit())
+      const failed = store.switchTo(b.id)
+      sock().drop()
+      await expect(failed).rejects.toThrow()
+      expect(activeHosts.get(b.id)?.status).toBe('offline')
+      const back = store.switchTo(a.id)
+      const resumed = sockets.at(-2)!
+      expect(resumed.url).toBe(B)
+      await open()
+      await back
+      resumed.open()
+      resumed.reply(resumed.request(Methods.DaemonInfo)!.id!, info())
+      await flush()
+      resumed.reply(resumed.request(Methods.SessionsLive)!.id!, { sessions: [{ session: '2', status: 'waiting' }] })
+      await flush()
+      expect(activeHosts.get(b.id)?.status).toBe('online')
+      expect(activeHosts.get(b.id)?.list?.rows[0].session).toBe('2')
+      expect(store.daemons.current).toBe(a.id)
+    } finally {
+      store.disconnectDaemon()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('pairs a new daemon: PIN in the first frame only, check code, approval; does not switch', async () => {

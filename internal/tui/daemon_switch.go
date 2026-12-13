@@ -3,22 +3,24 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Switching daemons from the daemon menu (popup_daemon.go). One TUI holds
-// one connection: choosing another daemon closes the current connection
+// one foreground connection: choosing another daemon closes that connection
 // (its daemon keeps running its sessions; a disconnect is not an
 // unsubscribe) and dials the chosen one at once. Everything that belongs to
 // a daemon (tabs with their drafts, focus and scroll, the project selection,
 // the info used to detect a restart) is parked by alias key and restored on
 // the way back, where the tabs are reattached like after a reconnect. What
-// only describes the connection (running sessions, usage, the dashboard,
-// git, model previews, open panels) starts over. Messages of the old
+// only describes the connection (dashboard, git, model previews, open
+// panels) starts over. Messages of the old
 // connection are dropped by its generation, so nothing of one daemon
 // (handles, files, directories, dialog answers) reaches another.
 
@@ -34,13 +36,14 @@ type DaemonTarget struct {
 // daemonLink is the state of reaching the current daemon.
 type daemonLink struct {
 	switching  bool // a switch awaits its first connection
+	chatOnly   bool // selecting an Active card never changes the saved workspace
 	warned     bool // the switch's connection failure was reported once
 	authFailed bool // the daemon refused the credential: retries stopped
 }
 
 // daemonScope is what a daemon parks while another one is current.
 type daemonScope struct {
-	url                       string
+	key, url                  string
 	local                     bool
 	info                      proto.DaemonInfo
 	tabs                      []*tab
@@ -48,11 +51,19 @@ type daemonScope struct {
 	cwd, launchCwd, localCwd  string
 	needCwd                   bool
 	recent                    []proto.SessionSummary
+	running                   []proto.SessionInfo
+	hidden                    map[string]bool
+	dirs                      []string
+	usage                     []view.PlanQuota
+	skew                      time.Duration
 	projects                  []proto.Project
 	selected                  proto.ProjectRef
 	projectsKnown, askedSetup bool
 	startup, startupHistory   bool
-	historyOffset, openOffset int
+	historyOffset             int
+	visited, openedLive       bool
+	closedLive                map[string]bool
+	cards                     map[*tab]parkedCard
 }
 
 // daemonItem is a daemon the menu offers besides the current one.
@@ -64,25 +75,47 @@ type daemonItem struct {
 	ready bool // connectable without pairing (local, or a credential here)
 }
 
-func (m *Model) parkScope() *daemonScope {
+// sidebarScope is read-only. Only an explicit daemon selection moves the
+// project header, RECENTS, the footer and their actions to another host.
+func (m *Model) sidebarScope() *daemonScope {
+	if m.workspace != nil {
+		return m.workspace
+	}
+	return m.currentScope()
+}
+
+func (m *Model) currentScope() *daemonScope {
 	return &daemonScope{
-		url: m.daemonURL, local: m.opts.DaemonLocal, info: m.info, tabs: m.tabs, cur: m.cur,
+		key: m.daemonKey(), url: m.daemonURL, local: m.opts.DaemonLocal, info: m.info, tabs: m.tabs, cur: m.cur,
 		cwd: m.opts.Cwd, launchCwd: m.launchCwd, localCwd: m.localCwd, needCwd: m.needCwd,
 		recent: m.recent, projects: m.projects, selected: m.selected,
+		running: m.running, hidden: m.hidden, dirs: m.dirs, usage: m.usage, skew: m.skew,
 		projectsKnown: m.projectsKnown, askedSetup: m.askedSetup,
 		startup: m.startup, startupHistory: m.startupHistory,
-		historyOffset: m.side.historyOffset, openOffset: m.side.openOffset,
+		historyOffset: m.side.historyOffset,
+		visited:       m.visited, openedLive: m.openedLive, closedLive: m.closedLive,
 	}
 }
 
+func (m *Model) parkScope() *daemonScope {
+	s := m.currentScope()
+	s.cards = make(map[*tab]parkedCard)
+	for _, t := range m.listedTabs() {
+		s.cards[t] = parkedCard{title: m.tabName(t), status: m.cardStatus(t), backend: m.cardBackend(t), started: t.runStarted()}
+	}
+	return s
+}
+
 func (m *Model) loadScope(s *daemonScope) {
-	m.daemonURL, m.opts.DaemonLocal, m.info, m.skew = s.url, s.local, s.info, 0
+	m.daemonURL, m.opts.DaemonLocal, m.info = s.url, s.local, s.info
 	m.tabs, m.cur = s.tabs, s.cur
 	m.opts.Cwd, m.launchCwd, m.localCwd, m.needCwd = s.cwd, s.launchCwd, s.localCwd, s.needCwd
 	m.recent, m.projects, m.selected = s.recent, s.projects, s.selected
+	m.running, m.dirs, m.usage, m.skew = s.running, s.dirs, s.usage, s.skew
 	m.projectsKnown, m.askedSetup = s.projectsKnown, s.askedSetup
 	m.startup, m.startupHistory = s.startup, s.startupHistory
-	m.side.historyOffset, m.side.openOffset = s.historyOffset, s.openOffset
+	m.side.historyOffset = s.historyOffset
+	m.visited, m.openedLive, m.closedLive = s.visited, s.openedLive, s.closedLive
 }
 
 // freshScope starts a daemon never visited in this run: one draft, no
@@ -95,8 +128,6 @@ func (m *Model) freshScope(local bool, url string) {
 // resetDaemonViews forgets what described the previous connection's daemon.
 // Version counters stay monotonic so no late reply matches.
 func (m *Model) resetDaemonViews() {
-	m.running, m.dirs, m.usage = nil, nil, nil
-	m.openedLive = false
 	m.git = gitState{version: m.git.version}
 	m.usageHover = usageHoverState{seq: m.usageHover.seq}
 	m.fast, m.fastSetting = proto.FastState{}, false
@@ -130,7 +161,7 @@ func (m *Model) adoptCwd() {
 
 // daemonLabel names the current daemon in notices.
 func (m *Model) daemonLabel() string {
-	if n := m.daemonName(); n != "" {
+	if n := line(m.daemonAliases[m.daemonKey()]); n != "" {
 		return n
 	}
 	if n := line(m.info.Hostname); n != "" {
@@ -147,8 +178,10 @@ func (m *Model) daemonLabel() string {
 // machine's daemon is rediscovered on every attempt); anything else keeps
 // retrying with backoff. A switch reports its failure once.
 func (m *Model) connectFailed(err error) tea.Cmd {
+	m.afterConnect = nil
 	if errors.Is(err, client.ErrUnauthorized) && !m.opts.DaemonLocal {
 		m.link.authFailed, m.link.switching = true, false
+		m.visited = false
 		delete(m.memCreds, m.daemonKey())
 		if m.viaStart {
 			m.startDial = nil // its credential is refused; a new pairing replaces it
@@ -167,11 +200,19 @@ func (m *Model) connectFailed(err error) tea.Cmd {
 // switchDaemon makes the daemon key current and dials it at once. The old
 // connection's state is cleaned up as on a disconnect, then parked.
 func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer, viaStart bool) tea.Cmd {
-	m.dropConnection()
-	if key != m.daemonKey() {
-		if old := m.daemonKey(); old != "" {
-			m.parked[old] = m.parkScope()
+	old := m.daemonKey()
+	if old != "" && key != old {
+		if m.workspace != nil {
+			m.workspace.historyOffset = m.side.historyOffset
 		}
+		m.workspace = nil
+		// Capture titles and state before disconnect clears ready flags.
+		m.parked[old] = m.parkScope()
+	}
+	m.dropConnection()
+	var resume tea.Cmd
+	if key != old {
+		m.stopWatch(key)
 		// --session and --continue were for the daemon the client started on.
 		m.opts.File, m.opts.Continue = "", false
 		if s := m.parked[key]; s != nil {
@@ -181,11 +222,49 @@ func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer, vi
 			m.freshScope(local, url)
 		}
 		m.resetDaemonViews()
+		if s := m.parked[old]; s != nil && s.visited && !m.manualPump {
+			resume = m.startWatch(s.item(), 0)
+		}
 	}
 	m.dial, m.viaStart = dial, viaStart
-	m.link = daemonLink{switching: true}
+	m.link = daemonLink{switching: true, chatOnly: m.workspace != nil}
 	m.retry, m.attempts = 0, 0
-	return m.reconnect()
+	return tea.Batch(m.reconnect(), resume)
+}
+
+// followChat reuses the normal connection-generation fence and reattachment
+// logic. Only the tab's owner changes; the sidebar stays on the chosen
+// workspace even across A -> B -> C -> A.
+func (m *Model) followChat(it daemonItem) tea.Cmd {
+	workspace := m.sidebarScope().key
+	offset, choice := m.side.historyOffset, m.choice
+	cmd := m.useDaemon(it)
+	if m.daemonKey() == it.key {
+		m.workspace = m.parked[workspace]
+		m.side.historyOffset, m.choice = offset, choice
+		m.link.chatOnly = true
+	}
+	return cmd
+}
+
+// Workspace actions must run through the workspace's own client. Restore
+// its tabs before making a draft; for requests and dialogs, also wait for
+// feature negotiation. A failed or superseded dial drops the action.
+func (m *Model) inWorkspace(connected bool, run func() tea.Cmd) tea.Cmd {
+	m.afterConnect = nil
+	if m.workspace == nil {
+		return run()
+	}
+	s := m.workspace
+	cmd := m.followChat(s.item())
+	if m.daemonKey() != s.key {
+		return cmd // pairing required, no fallback to the conversation's host
+	}
+	if connected {
+		m.afterConnect = run
+		return cmd
+	}
+	return tea.Batch(cmd, run())
 }
 
 // dialerFor finds how to reach a daemon of the menu: this machine's daemon
@@ -215,6 +294,24 @@ func (m *Model) dialerFor(it daemonItem) (dial Dialer, viaStart, found bool, err
 // useDaemon switches to a menu entry, or opens the pairing form when this
 // client has no credential for it.
 func (m *Model) useDaemon(it daemonItem) tea.Cmd {
+	if m.workspace != nil && it.key == m.daemonKey() {
+		// Explicitly choosing the chat host promotes it to the workspace.
+		m.workspace.historyOffset = m.side.historyOffset
+		m.workspace = nil
+		m.side.historyOffset = 0
+		m.side.tooltip = nil
+		m.link.chatOnly = false
+		if m.conn != nil {
+			if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
+				return m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
+			}
+		}
+		return nil
+	}
+	if w := m.watches[it.key]; w != nil && w.refused {
+		m.openPairForm(it.url, m.tr("Pair again to connect", "请重新配对以连接"))
+		return nil
+	}
 	dial, viaStart, found, err := m.dialerFor(it)
 	switch {
 	case err != nil:
@@ -233,7 +330,8 @@ func (m *Model) useDaemon(it daemonItem) tea.Cmd {
 // daemon (when there is one), the startup daemon, then the saved
 // addresses. Credentials are only checked for presence, never read out.
 func (m *Model) daemonItems(saved []string) []daemonItem {
-	cur := m.daemonKey()
+	workspace := m.sidebarScope()
+	cur := workspace.key
 	var out []daemonItem
 	seen := map[string]bool{cur: true}
 	add := func(it daemonItem) {
@@ -243,7 +341,7 @@ func (m *Model) daemonItems(saved []string) []daemonItem {
 		seen[it.key] = true
 		out = append(out, it)
 	}
-	if !m.opts.DaemonLocal && (m.startKey == config.LocalDaemonAliasKey || m.parked[config.LocalDaemonAliasKey] != nil ||
+	if !workspace.local && (m.opts.DaemonLocal || m.startKey == config.LocalDaemonAliasKey || m.parked[config.LocalDaemonAliasKey] != nil ||
 		(m.opts.LocalAvailable != nil && m.opts.LocalAvailable())) {
 		add(daemonItem{key: config.LocalDaemonAliasKey, local: true, ready: true})
 	}
@@ -261,12 +359,16 @@ func (m *Model) daemonItems(saved []string) []daemonItem {
 			}
 			ready = tok != ""
 		}
-		add(daemonItem{key: k, url: u, saved: true, ready: ready})
+		// The current chat connection cannot be deleted under an active tab.
+		add(daemonItem{key: k, url: u, saved: k != m.daemonKey(), ready: ready || k == m.daemonKey()})
+	}
+	if m.workspace != nil {
+		add(daemonItem{key: m.daemonKey(), url: m.daemonURL, local: m.opts.DaemonLocal, ready: true})
 	}
 	if !tokensOK {
 		m.warn(m.tr("Saved device credentials could not be read", "无法读取已保存的设备凭据"))
 	}
-	if m.startKey != config.LocalDaemonAliasKey && m.startDial != nil {
+	if m.startKey != config.LocalDaemonAliasKey && (m.startDial != nil || m.watches[m.startKey] != nil) {
 		add(daemonItem{key: m.startKey, url: m.startURL, ready: true})
 	}
 	return out

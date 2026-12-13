@@ -35,7 +35,8 @@ get its own device credential (`mogu_dev_…`). The daemon is then saved in the
 list; pairing never switches the daemon you are using (when none is
 connected, "Connect" does). `localhost` is only the default address: this
 computer's daemon is paired the same way. Any number of daemons can be
-saved; one is connected at a time (see "Several daemons" below).
+saved; one is the workspace, and sessions from others used on this page
+stay in ACTIVE (see "Several daemons" below).
 
 On a phone, scan the QR code with the camera app: a Web UI link
 (`https://…/#daemon=<address>&pin=<PIN>`) opens the page with the form filled
@@ -82,7 +83,9 @@ from an `http://` page on a trusted network — over plain `ws://` (not
 encrypted, see above). An `https://` page refuses plain `ws://` to another
 computer and never sends a PIN or credential there.
 By default the credential is kept only for the browser tab
-(`sessionStorage`); tick "Remember" to keep it in `localStorage`. The saved
+(`sessionStorage`); tick "Remember" to keep it in `localStorage`. Credentials
+are bound to the daemon address. After an upgrade, an older tab-only credential
+without an address requires pairing again. The saved
 list of daemons holds no secret. The page has a strict Content Security Policy
 (scripts from its own origin only, no inline scripts, no remote images or
 fonts) and makes no network requests other than loading itself, the daemon
@@ -102,7 +105,13 @@ be reached.
   (pairing), pair again, edit (name, address: a new address must be paired
   again) and remove (forgets the pairing here). Revoke access separately on the
   daemon host. Switching saves this daemon's drafts and opens the other
-  daemon's workspace. Runs continue on the daemon you leave. Other daemons are probed with a short separate
+  daemon's workspace; only this switcher changes the workspace. Runs continue
+  on the daemon you leave. Sessions from every daemon used on this page stay in
+  ACTIVE. Choosing one opens it on its own daemon (sending, answering and
+  stopping go there) while the workspace, project and RECENTS stay put; closing
+  one only removes it from this page without stopping its task. Saved daemons
+  you have not used are not kept connected, and the multi-daemon list is not
+  restored after a reload. Saved daemons are probed with a short separate
   connection (`daemon.info`, `sessions.live`, closed again) when the
   switcher opens and every ~10 s while it stays open and the page is
   visible. A reload returns to the last successfully connected daemon if its credential is still available; pairing, probes and failed switches do not replace it. `/daemon [name]`.
@@ -114,10 +123,11 @@ be reached.
 - **RECENTS** shows the current project's history. Select a row to open it.
   Reading cold history leaves the writer stopped. **New session** keeps one draft
   per project until the first send. A draft's images live only in page memory.
-- **ACTIVE** lists sessions in joining order, with the project on each row.
-  Viewing or creating a session adds it here. At connection and as work starts,
-  the browser also subscribes to visible running and waiting sessions across
-  projects, including other clients’ sessions, without changing your selection.
+- **ACTIVE** shows `project/session` on one line, prefixed with the host (the
+  custom daemon name if set) when the rows span several daemons. Hosts appear
+  in first-use order. Viewing or creating a session adds it here. Visible
+  running and waiting sessions across projects also appear here, including
+  other clients’ sessions, without changing your selection.
   Closing a row keeps it out for the rest of that run on this page.
   The current session is highlighted in ACTIVE.
   A spinner follows a running title, `?` marks a pending question and a green
@@ -125,8 +135,9 @@ be reached.
   Both section headings fold their lists and remember the choice.
 - **Closing a view.** Hover and click × to unsubscribe. The task keeps
   running and the history and draft remain. Closing the viewed entry opens
-  the next one, then the previous one if needed, or New session if none remain.
-  Browsing elsewhere keeps active work, dialogs and unsaved sessions subscribed.
+  the next or previous entry on that daemon, or a new draft in the selected
+  workspace if none remain. Only the current conversation’s daemon keeps
+  subscriptions for active work, dialogs and unsaved sessions.
   Idle background subscriptions are released after five minutes or sooner
   when more than eight views are loaded in the background. The least recently
   viewed idle entry goes first. Reopen a released view from ACTIVE.
@@ -301,17 +312,17 @@ Mogu Web 是 Vue 3、Tailwind CSS v4、TypeScript 和 Vite 构建的浏览器客
 1. 按[构建与运行](../README.zh-CN.md#构建与运行)单独启动 daemon。另开终端进入 `web/`，使用 Node.js 20.19+ 和 npm 执行 `npm ci`、`npm run dev`，打开 Vite 显示的地址（通常是 `http://127.0.0.1:5174/`）。部署时运行 `npm run build`，在单独端口只提供 `dist/` 内的静态文件。
 2. 在 daemon 主机执行 `mogud --pair`。在页面选择「添加 daemon」，粘贴链接或填写地址、7 位 PIN 和设备名。即使浏览器在本机也要配对。核对双方的 6 位校验码后，在主机输入该码批准。配对只添加设备，连接目标由你选择。
 3. 手机可用系统相机扫描带 Web 地址的二维码，也可在浏览器支持 `BarcodeDetector` 的安全页面内扫码。识别在本机进行，链接只预填地址与 PIN，请核对地址后再提交。页面会清除配对片段，忽略旧 token 链接。
-4. 左下角或 `/daemon [名称]` 可以切换 daemon。可以保存多个地址，一次使用一个工作区，旧主机上的任务继续运行。切换面板可见时会定期短连其他已配对的 daemon 来检查状态。刷新页面优先连接上次成功连接且凭据仍可用的地址。更改地址需要重新配对。
+4. 左下角或 `/daemon [名称]` 可以切换 daemon。可以保存多个地址，一次使用一个前台工作区，旧主机上的任务继续运行。只有在这里选择才会切换工作区。本页用过的各台 daemon 的会话都留在「活跃」中；点击会话即在所属 daemon 上打开（发送、作答和停止都发往那里），工作区、项目和「最近」不变；关闭只从本页移除，不停止任务。未使用的已保存地址不会保持连接，刷新页面后不保留多机列表。切换面板可见时，会定期短连已配对的 daemon 来检查状态。刷新页面优先连接上次成功连接且凭据仍可用的地址。更改地址需要重新配对。
 
-**访问与凭据。** 配对设备能以 daemon 用户的权限运行工具。只有设备凭据通过 WebSocket 子协议发送，私有 token 不进入网页。凭据默认存在 `sessionStorage`，勾选「记住」才写入 `localStorage`。移除本地记录后，仍可在主机执行 `mogud pair revoke ID` 撤销设备。连接失败时，页面可能向 daemon 请求不带凭据的 `/healthz`。页面使用内容安全策略，禁止远程图片、字体与内联脚本。
+**访问与凭据。** 配对设备能以 daemon 用户的权限运行工具。只有设备凭据通过 WebSocket 子协议发送，私有 token 不进入网页。凭据默认存在 `sessionStorage`，勾选「记住」才写入 `localStorage`。凭据与 daemon 地址绑定；升级后，旧版仅存在标签页中且未绑定地址的凭据需要重新配对。移除本地记录后，仍可在主机执行 `mogud pair revoke ID` 撤销设备。连接失败时，页面可能向 daemon 请求不带凭据的 `/healthz`。页面使用内容安全策略，禁止远程图片、字体与内联脚本。
 
 HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws://`，但 PIN、凭据和会话内容均是明文。只在可信私网内使用明文连接。远程部署方式见[配对、私网与隧道](../docs/guide.zh-CN.md#配对)。
 
 ### 会话与输入
 
 - **最近**列出当前项目历史，默认显示十条，当前、运行中和待答的会话保持可见。运行中的标题有暗带扫过，等待回答时显示 `?`。手机上切换项目后侧栏抽屉保持展开。
-- **活跃**按加入顺序列出本页查看或创建的会话。连接时及之后，所有项目中运行中或待答的可见会话都会自动加入并在后台订阅，包括其他客户端的会话，不会切换当前视图。在本页关闭某行后，同一轮任务不会让它重新出现。当前会话仅在「活跃」高亮，运行时标题后显示旋转图标，待答显示 `?`，离开后完成显示绿点，查看后清除。两个列表都能折叠。
-- **关闭与恢复。** 点击 × 仅退订，任务继续执行，保留历史和草稿。关闭当前行会切换到下一行、上一行或新会话。离开会话后，运行中、待答或尚无持久标识的会话保持订阅。后台空闲会话通常保留五分钟，后台加载超过八个时优先释放最久未看的空闲订阅。再次查看会重新订阅。
+- **活跃**按本页首次连接主机的顺序列出会话，每行显示 `项目名/会话名`，列出的会话来自多台 daemon 时前面加主机名（优先使用你给 daemon 起的名字）。查看或创建的会话会加入列表。各个项目中运行中或待答的可见会话都会自动加入，包括其他客户端的会话，不会切换当前视图。在本页关闭某行后，同一轮任务不会让它重新出现。当前会话仅在「活跃」高亮，运行时标题后显示旋转图标，待答显示 `?`，离开后完成显示绿点，查看后清除。两个列表都能折叠。
+- **关闭与恢复。** 点击 × 仅退订，任务继续执行，保留历史和草稿。关闭当前行会切换到同一主机的下一条或上一条会话，如果都没有则回到所选工作区新建草稿。只有当前对话所在主机上运行中、待答或尚无持久标识的会话保持订阅。后台空闲会话通常保留五分钟，后台加载超过八个时优先释放最久未看的空闲订阅。再次查看会重新订阅。
 - **刷新页面。** 按 daemon 和 `logicalId` 恢复刷新前查看的会话，包括有文件的 Pi 会话。没有保存的逻辑会话 ID 时从新会话开始。其他空闲会话不自动加入「活跃」，从历史记录重新打开时仍可继续编辑草稿。
 - **草稿与发送。** 每个会话和每个项目的新会话都有独立草稿，首次发送才创建会话。输入 `/` 查命令，`@` 模糊补全项目文件，文件名优先。粘贴、拖放或选择图片可附加 PNG、JPEG、GIF、WebP，合计最多 8 MiB。图片只留在当前页面内存。按 Enter 发送，忙时按能力插话或排队，Shift+Enter 或 Ctrl+J 换行，Esc 关闭浮层或中止，Alt+↑ 取回队列消息。
 - **模型与速度。** `/model` 中用 Tab 或 Shift+Tab 切换后端筛选，↑↓ 与 Enter 选模，←→ 调整思考档位。原生 Codex 可用 `/fast`、`/ultrafast` 切换速度。浏览器按 daemon、后端实例、提供方和模型记住思考档位与速度。速度仅在路由仍支持该档位时对 `next` 生效。选择 `auto` 清除速度偏好，沿用后端设置。Pi Fastmode 由扩展提供。

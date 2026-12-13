@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,11 +31,12 @@ var (
 )
 
 type dashboardFeed struct {
-	s    *Server
-	wake chan struct{}
+	s       *Server
+	wake    chan struct{}
+	sources []session.DashboardSource
 
 	// Owned by the loop goroutine.
-	path    string // snapshot file; its ledger is path+".ledger"
+	path    string // first-paint snapshot for this source set
 	temp    string // private directory removed on exit when no state dir is configured
 	cache   session.ActivityCache
 	checked time.Time // start of the last scan attempt
@@ -49,7 +52,7 @@ type dashboardFeed struct {
 
 func newDashboard(s *Server) *dashboardFeed {
 	d := &dashboardFeed{s: s, wake: make(chan struct{}, 1), subs: map[*peer]bool{}}
-	d.path = dashboardDiskPath(s.cfg.StateDir, s.cfg.AgentDir)
+	d.path, d.sources = dashboardSources(s)
 	s.wg.Go(d.run)
 	return d
 }
@@ -175,8 +178,19 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 		d.temp, d.path = dir, filepath.Join(dir, "activity.json")
 	}
 	path := d.path
+	sources := slices.Clone(d.sources)
+	for i := range sources {
+		source := &sources[i]
+		source.Ledger = filepath.Join(filepath.Dir(path), source.Ledger)
+		if len(sources) == 1 {
+			source.Legacy = previous
+		} else if source.AgentDir != "" && !d.fresh {
+			// Only a store's own old snapshot can seed its migration floor.
+			source.Legacy = loadActivityWindow(strings.TrimSuffix(source.Ledger, ".ledger"), now)
+		}
+	}
 	cache.ToolActivity = worker.HistoryUsage
-	return cache.RefreshDashboard(ctx, d.s.cfg.AgentDir, path+".ledger", now, previous, func(w session.ActivityWindow) error {
+	return cache.RefreshSources(ctx, sources, now, func(w session.ActivityWindow) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

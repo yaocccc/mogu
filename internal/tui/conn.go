@@ -133,7 +133,12 @@ func (m *Model) bootstrap() tea.Cmd {
 }
 
 func (m *Model) bootRequests() tea.Cmd {
-	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestUsage(), m.requestFast())
+	var action tea.Cmd
+	if ready := m.afterConnect; ready != nil {
+		m.afterConnect = nil
+		action = ready()
+	}
+	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestUsage(), m.requestFast(), action)
 }
 
 // requestDirs refreshes the recent project directories (project count).
@@ -190,6 +195,7 @@ func (m *Model) dropConnection() {
 	m.conn = nil
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++
+	m.afterConnect = nil
 	m.hidden = nil
 	m.dropModals(func(p *popup) bool { return true })
 	m.answered = map[string]bool{}
@@ -234,13 +240,16 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	m.conn, m.retry, m.attempts = v.c, 250*time.Millisecond, 0
 	m.setInfo(v.info)
 	m.rememberDaemon(v.c)
+	m.visited = true
 	m.adoptCwd()
-	switched := m.link.switching
+	switched, chatOnly := m.link.switching, m.link.chatOnly
 	m.link = daemonLink{}
 	if restarted {
 		m.dashboardForget() // another daemon: its revisions start over
 	}
-	m.running = nil
+	if !chatOnly || restarted {
+		m.running = nil
+	}
 	negotiating := m.beginNegotiation()
 	var cmds []tea.Cmd
 	lostDrafts := false
@@ -261,6 +270,8 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	switch {
 	case lostDrafts:
 		m.warn(m.tr("The daemon restarted · unsaved sessions were kept as drafts; the others were reopened", "daemon 已重启 · 未保存的会话已保留为草稿，其余会话已重新打开"))
+	case chatOnly:
+		// Active only changed the displayed chat, not the workspace.
 	case switched:
 		m.notice(fmt.Sprintf(m.tr("Switched to %s", "已切换到 %s"), m.daemonLabel()))
 	case !negotiating && restarted:
@@ -268,7 +279,7 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	case !negotiating:
 		m.notice(m.tr("Reconnected to the daemon", "已重新连接 daemon"))
 	}
-	if switched {
+	if switched && !chatOnly {
 		if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
 			m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
 		}

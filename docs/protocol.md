@@ -182,6 +182,8 @@ Global events keep these lists fresh without polling: `sessions.live` (full repl
 
 A `SessionInfo.session` handle can be reclaimed. Keep the daemon identity and `logicalId` for reopening.
 
+The optional `SessionInfo.workingStartedAt` is the start of the current active run in Unix milliseconds on the daemon clock. It appears in `sessions.live`, so a client can show elapsed time without subscribing; correct it with the offset from `daemon.info.now`. It is absent when no run is active and on older daemons. The daemon does not push updates just to advance the clock.
+
 - For a new routed session, keep the draft locally until the first send. Use `models.preview` to choose an available route, then call `session.new` with `creationId`, `cwd` and `routeId` as described in [Routed submissions](#routed-submissions).
 - For history, call `session.open` with `{"logicalId":"…"}` after negotiation.
 - Legacy Pi clients use `session.new` with `cwd` and optional `provider`, `modelId`, `thinking`, or `session.open` with `{"file":"/abs/path.jsonl"}` for compatible files.

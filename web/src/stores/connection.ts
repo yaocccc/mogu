@@ -5,7 +5,7 @@ import { pageDaemonURL } from '@/protocol/auth'
 import type { DaemonInfo, MethodParams, MethodResults } from '@/protocol/types'
 
 /**
- * The one daemon connection. Event listeners and ready hooks registered here
+ * The foreground workspace connection. Event listeners and ready hooks registered here
  * survive reconnects and a change of daemon, so stores and features register
  * once at start-up.
  *
@@ -61,8 +61,8 @@ export function setSocketFactory(f: SocketFactory | undefined): void {
 }
 
 /**
- * newClient makes a separate, short-lived client (probes and connection
- * tests of other daemons). It shares nothing with the live connection.
+ * newClient makes an isolated client (background feeds and probes).
+ * Its events and hooks never reach the workspace stores.
  */
 export function newClient(url: string, credential: string, opts: { callTimeout?: number } = {}): MoguClient {
   return new MoguClient({ url, credential, socket: socketFactory, callTimeout: opts.callTimeout })
@@ -139,12 +139,27 @@ export function normalizeURL(input: string): string {
  */
 export async function connect(target: ConnectionTarget): Promise<DaemonInfo> {
   const url = normalizeURL(target.url)
-  const sameDaemon = url === connection.url
-  disconnect(sameDaemon)
+  const c = newClient(url, target.credential)
+  attachClient(url, c)
+  try {
+    return await c.connect()
+  } catch (e) {
+    if (client === c) {
+      connection.state = 'failed'
+      connection.error = errorMessage(e)
+      connection.errorCode = e instanceof MoguError ? e.code : ''
+    }
+    throw e
+  }
+}
+
+// Active can authenticate the destination before leaving the old chat.
+// Installing it synchronously avoids unmounting the shell and losing scroll.
+export function attachClient(url: string, c: MoguClient, ready?: DaemonInfo) {
+  disconnect(url === connection.url)
   connection.url = url
   connection.error = ''
   connection.errorCode = ''
-  const c = newClient(url, target.credential)
   client = c
   c.on('*', (data, event) => {
     if (client === c) events.dispatch(event, data)
@@ -158,7 +173,7 @@ export async function connect(target: ConnectionTarget): Promise<DaemonInfo> {
       connection.errorCode = c.error.code
     }
   })
-  c.onReady((info) => {
+  const openedClient = (info: DaemonInfo) => {
     if (client !== c) return
     const generation = ++opened
     const restarted = !!lastInfo && (lastInfo.pid !== info.pid || lastInfo.startedAt !== info.startedAt)
@@ -168,16 +183,11 @@ export async function connect(target: ConnectionTarget): Promise<DaemonInfo> {
     connection.error = ''
     connection.errorCode = ''
     readyHooks.forEach(fn => fn(info, { generation, restarted, first }))
-  })
-  try {
-    return await c.connect()
-  } catch (e) {
-    if (client === c) {
-      connection.state = 'failed'
-      connection.error = errorMessage(e)
-      connection.errorCode = e instanceof MoguError ? e.code : ''
-    }
-    throw e
+  }
+  c.onReady(openedClient)
+  if (ready) {
+    connection.state = 'open'
+    openedClient(ready)
   }
 }
 

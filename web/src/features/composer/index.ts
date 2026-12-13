@@ -1,5 +1,6 @@
 import { registerBuiltin, registerCommand, registerRegion, type CommandContext } from '@/ext'
 import { Events } from '@/protocol/types'
+import { inWorkspace } from '@/stores/daemons'
 import { onEvent } from '@/stores/connection'
 import { abort, activeTab, newDraft, sessions, tabBySession, tabMeta } from '@/stores/sessions'
 import { routed } from '@/stores/routes'
@@ -30,7 +31,7 @@ export function install(): void {
   })
 
   registerBuiltin('new', ['New session (a local draft until the first send)', '新建会话（首次发送前只是本地草稿）'],
-    () => void newDraft(), { order: 10 })
+    () => inWorkspace(() => newDraft()), { order: 10 })
   registerBuiltin('model', ['Open the model panel (model, thinking level, Fastmode)', '打开模型面板（模型、思考档位、Fastmode）'],
     ({ tab }) => openPanel(tab ?? activeTab.value), { order: 20, available: ({ tab }) => !!tab })
   for (const name of ['fast', 'ultrafast']) registerCommand({

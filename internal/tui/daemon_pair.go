@@ -512,18 +512,20 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 	}
 	addr := f.address
 	key := config.DaemonAliasKey(addr, false)
-	if f.remember {
-		delete(m.memCreds, key)
-	} else if key != "" {
+	m.forgetWatch(key)
+	if !f.remember && key != "" {
 		// Kept in memory for this run only, so the daemon can be switched to.
 		m.memCreds[key] = v.credential
 	}
 	m.pop(p)
-	if key != "" && key == m.daemonKey() && m.conn == nil && m.link.authFailed && m.opts.Connect != nil {
-		// Paired again with the current daemon, which had refused this
-		// device: reconnect with the new credential (not a switch).
-		m.notice(m.tr("Paired again; reconnecting", "已重新配对，正在重新连接"))
-		return m.switchDaemon(key, false, addr, m.opts.Connect(DaemonTarget{URL: addr, Token: v.credential}), false)
+	if key != "" && key == m.daemonKey() && m.opts.Connect != nil {
+		// Never reuse a previous credential on reconnect. If a dial with
+		// that credential is pending, fence its eventual reply as well.
+		m.dial, m.viaStart = m.opts.Connect(DaemonTarget{URL: addr, Token: v.credential}), false
+		if m.conn == nil {
+			m.notice(m.tr("Paired again; reconnecting", "已重新配对，正在重新连接"))
+			return m.switchDaemon(key, false, addr, m.dial, false)
+		}
 	}
 	what := m.tr("Daemon paired and saved; the current session is unchanged · choose it in this menu to switch", "已配对并保存 daemon；当前会话不受影响 · 在此菜单中选择即可切换")
 	if !f.remember {
@@ -536,6 +538,9 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 				st.selected = i + 1
 			}
 		}
+	}
+	if s := m.parked[key]; s != nil && s.visited && !m.manualPump {
+		return m.startWatch(s.item(), 0)
 	}
 	return nil
 }

@@ -3,7 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { Methods, type Project, type ProjectRef } from '@/protocol/types'
 import { call } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { projectRef, setCwd, workspace } from '@/stores/workspace'
+import { inWorkspace } from '@/stores/daemons'
+import { browsing, projectRef, setCwd, workspace } from '@/stores/workspace'
 import { baseName, displayPath } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { ActionMenu, type MenuEntry, Icon } from '@/ui'
@@ -17,10 +18,10 @@ import { keepHighlight, projectIndex } from './history'
  */
 const root = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
-const home = computed(() => daemon.info?.home)
-const projects = computed(() => daemon.projects)
-const supported = computed(() => daemon.projectsSupported)
-const needsSetup = computed(() => supported.value && daemon.projectsLoaded && projects.value.length === 0)
+const home = computed(() => browsing.value.info?.home)
+const projects = computed(() => browsing.value.projects)
+const supported = computed(() => browsing.value.projectsSupported)
+const needsSetup = computed(() => supported.value && browsing.value.projectsLoaded && projects.value.length === 0)
 
 const name = computed(() => workspace.project?.name || (workspace.cwd ? baseName(workspace.cwd) : t('No project', '无项目')))
 const path = computed(() => displayPath(workspace.cwd, home.value))
@@ -54,7 +55,7 @@ watch(
 )
 
 function toggle() {
-  if (needsSetup.value) return openProjectForm({ setup: true })
+  if (needsSetup.value) return inWorkspace(() => openProjectForm({ setup: true }))
   sidebar.pickerOpen = !sidebar.pickerOpen
 }
 
@@ -79,15 +80,14 @@ function activate(i: number) {
     return
   }
   const p = projects.value[i]
-  if (p) void chooseProject(p)
-  else openProjectForm()
+  inWorkspace(() => p ? void chooseProject(p) : openProjectForm())
 }
 
 function menu(p: Project): MenuEntry[] {
   return [
-    { id: 'pin', label: p.pinned ? t('Unpin', '取消置顶') : t('Pin to top', '置顶'), icon: 'pin', run: () => void pinProject(p) },
-    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => openProjectForm({ rename: p }) },
-    { id: 'delete', label: t('Remove from list…', '从列表移除…'), icon: 'trash', run: () => askDeleteProject(p) },
+    { id: 'pin', label: p.pinned ? t('Unpin', '取消置顶') : t('Pin to top', '置顶'), icon: 'pin', run: () => inWorkspace(() => void pinProject(p)) },
+    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => inWorkspace(() => openProjectForm({ rename: p })) },
+    { id: 'delete', label: t('Remove from list…', '从列表移除…'), icon: 'trash', run: () => inWorkspace(() => askDeleteProject(p)) },
   ]
 }
 
@@ -124,7 +124,7 @@ function pickDir(d: string) {
         v-if="needsSetup"
         class="relative flex w-full items-center gap-2 rounded-control border border-dashed border-line py-1 pl-5 pr-2 text-left hover:bg-hover"
         data-testid="project-setup"
-        @click="openProjectForm({ setup: true })"
+        @click="toggle"
       >
         <span class="min-w-0 flex-1">
           <span class="block text-ui font-semibold leading-5">{{ t('Set up a project', '设置项目') }}</span>
@@ -139,7 +139,7 @@ function pickDir(d: string) {
         :aria-expanded="sidebar.pickerOpen"
         aria-controls="mg-project-list"
         data-testid="project-button"
-        @click="toggle"
+        @click="supported ? toggle() : inWorkspace(toggle)"
       >
         <span class="min-w-0 flex-1">
           <span class="block truncate text-ui font-semibold leading-5" data-testid="project-name-label">{{ name }}</span>

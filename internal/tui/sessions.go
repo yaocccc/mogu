@@ -52,10 +52,15 @@ func (m *Model) byFile(file string) *tab {
 
 // addTab appends a local draft tab in cwd.
 func (m *Model) addTab(cwd string) *tab {
+	t := m.allocTab(cwd)
+	m.tabs = append(m.tabs, t)
+	return t
+}
+
+func (m *Model) allocTab(cwd string) *tab {
 	m.nextID++
 	t := newTab()
 	t.id, t.cwd = m.nextID, cwd
-	m.tabs = append(m.tabs, t)
 	return t
 }
 
@@ -127,6 +132,9 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 // newDraft is New session: no request, no Pi, no file. An existing draft is
 // reused (pi-goui's open("")); the first send creates the session.
 func (m *Model) newDraft() tea.Cmd {
+	if m.workspace != nil {
+		return m.inWorkspace(false, m.newDraft)
+	}
 	t := firstMatch(m.tabs, (*tab).draftOnly)
 	if t == nil {
 		t = m.addTab(m.opts.Cwd)
@@ -262,7 +270,8 @@ func (m *Model) lost(t *tab) tea.Cmd {
 
 // cycle moves between the open cards.
 func (m *Model) cycle(d int) tea.Cmd {
-	list := m.listedTabs()
+	s := m.sideChoices()
+	list := s.open
 	n := len(list)
 	if n == 0 {
 		return nil
@@ -271,7 +280,7 @@ func (m *Model) cycle(d int) tea.Cmd {
 	if i < 0 && d < 0 {
 		i = 0
 	}
-	return m.activate(list[((i+d)%n+n)%n])
+	return m.activateCard(s, list[((i+d)%n+n)%n])
 }
 
 // closeTab removes a tab and unsubscribes. A running task continues in the
@@ -288,6 +297,7 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 		}
 		cmd = m.call(request{method: proto.MethodSessionUnsubscribe, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
 	}
+	rememberClosed(&m.closedLive, t)
 	m.tabs = slices.Delete(m.tabs, i, i+1)
 	m.dropModals(func(p *popup) bool { return p.session != "" && p.session == t.session })
 	if len(m.tabs) == 0 {
@@ -300,13 +310,26 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 		}
 		cmd = tea.Batch(cmd, m.activate(next))
 	}
+	if m.cur.unlisted() && m.workspace != nil && (t.session == "" || m.conn == nil) {
+		return m.followChat(m.workspace.item())
+	}
 	return tea.Batch(cmd, m.releasePrevious(t))
 }
 
 // requestClose asks before discarding unsent typing.
 func (m *Model) requestClose(t *tab) tea.Cmd {
+	return m.closeCard(nil, t)
+}
+
+func (m *Model) closeCard(s *daemonScope, t *tab) tea.Cmd {
 	if t == nil {
 		return nil
+	}
+	session := t.session
+	close := func(m *Model) tea.Cmd { return m.closeTab(t) }
+	if s != nil {
+		session = "" // a parked handle has no meaning on the current connection
+		close = func(m *Model) tea.Cmd { return m.closeParked(s, t) }
 	}
 	pending := t.sending || len(t.uncertain) > 0 || len(t.unsent) > 0 || t.creationID != ""
 	for _, o := range t.operations {
@@ -317,12 +340,10 @@ func (m *Model) requestClose(t *tab) tea.Cmd {
 		if pending {
 			message = m.tr("Closing discards local copies of pending input and drafts; it does not cancel queued sends. Close anyway?", "关闭将丢弃待决输入和草稿的本地副本，不会取消排队发送。确定关闭？")
 		}
-		m.confirm(t.session, m.tr("Close session", "关闭会话"), message, func(m *Model) tea.Cmd {
-			return m.closeTab(t)
-		})
+		m.confirm(session, m.tr("Close session", "关闭会话"), message, close)
 		return nil
 	}
-	return m.closeTab(t)
+	return close(m)
 }
 
 // target describes a session for rename/delete, open or not.

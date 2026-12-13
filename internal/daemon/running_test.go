@@ -177,6 +177,41 @@ func TestUnsubscribeStopsIdleKeepsBusy(t *testing.T) {
 	})
 }
 
+// sessions.live carries the current run's daemon-clock start, so a client
+// that does not subscribe to the session can still show elapsed time.
+func TestLiveWorkingStartedAt(t *testing.T) {
+	f := setup(t, 0)
+	a, b := f.connect(t), f.connect(t)
+	i := a.create()
+	a.snapshot(i.Session)
+	started := func() int64 {
+		for _, s := range liveList(b) {
+			if s.Session == i.Session {
+				return s.WorkingStartedAt
+			}
+		}
+		return -1
+	}
+	if v := started(); v != 0 {
+		t.Fatalf("idle session reports a run start: %d", v)
+	}
+	f.control(t, i, `{"type":"agent_start"}`)
+	s := a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Active })
+	want := s.Meta.Working.Started.UnixMilli()
+	waitFor(t, 3*time.Second, "live start", func() bool { return started() == want })
+	if want <= 0 || s.Meta.WorkingStartedAt != want {
+		t.Fatalf("snapshot start %d, working %d", s.Meta.WorkingStartedAt, want)
+	}
+	// Streaming within the same run keeps its start.
+	f.control(t, i, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"x"}}`)
+	time.Sleep(100 * time.Millisecond)
+	if v := started(); v != want {
+		t.Fatalf("start moved during the run: %d != %d", v, want)
+	}
+	f.control(t, i, `{"type":"agent_settled"}`)
+	waitFor(t, 3*time.Second, "start cleared after the run", func() bool { return started() == 0 })
+}
+
 // session.close stops Pi for everyone. A saved, watched session becomes a
 // view (covered in TestStreamSharedSnapshotAndDialog); an unwatched one is
 // dropped; an unsaved one is closed for its subscribers and leaves no file.

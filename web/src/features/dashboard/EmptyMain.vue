@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { connection } from '@/stores/connection'
-import { workspace } from '@/stores/workspace'
+import { chatCwd } from '@/stores/workspace'
 import type { Tab } from '@/stores/sessions'
 import { language, t } from '@/lib/i18n'
 import { Spinner } from '@/ui'
@@ -23,7 +23,7 @@ const props = defineProps<{ tab: Tab | null }>()
 
 const loading = computed(() => props.tab?.phase === 'opening' || props.tab?.phase === 'subscribing')
 const showing = computed(() => !loading.value)
-const cwd = computed(() => props.tab?.cwd || workspace.cwd)
+const cwd = computed(() => props.tab?.cwd || chatCwd())
 const welcome = computed(() => welcomeText(dashPrefs.welcome))
 
 const list = computed(visibleWidgets)

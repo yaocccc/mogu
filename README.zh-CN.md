@@ -101,7 +101,7 @@ npm run dev
 - 通过 TCP 连接的客户端（远程 TUI、WebUI、脚本）都必须**配对**：在 daemon 主机运行 `bin/mogud --pair`，在设备上输入 7 位 PIN，核对两边显示的 6 位校验码，并在主机输入该码批准。每台设备有独立凭据，可用 `mogud pair list` 查看、`mogud pair revoke ID` 撤销。详见[配对](docs/guide.zh-CN.md#配对)。
 - 没有内置 TLS。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或用 SSH 隧道转到回环地址。Go 客户端和 TUI 只对回环地址或私网 IPv4 字面地址接受明文 `ws://`，WebUI 在 `http://` 页面下接受明文 `ws://`；此时 PIN、设备凭据和会话内容都不加密，只应在你信任的局域网或覆盖网络中使用（见[私网直连](docs/guide.zh-CN.md#私网直连明文-ws)）。daemon 不提供 WebUI 网页：请在另一个端口提供 `web/dist`。
 - 状态保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），包括发现记录、私有 socket、token、项目列表（`projects.json`）、Dashboard 与套餐额度缓存和客户端设置 `tui.json`。会话写锁始终在 `~/.config/mogu/locks`，不随状态目录变化。daemon 配置（`mogud.json`）和已配对设备（仅凭据哈希，`paired-devices.json`）也在状态目录中；旧版本留在 `~/.config/mogud` 的设备文件会在启动时迁移进来。目录权限 `0700`，敏感文件 `0600`。Pi 自己的数据（Pi agent 目录中的设置、登录、模型和会话）仍由 Pi 保存在原处。
-- Dashboard 历史统计覆盖 daemon 使用的 Pi agent 目录中的各个项目，只配对可信设备。
+- Dashboard 历史统计汇总 daemon 已配置的 Pi agent 目录和原生 Codex 会话文件中的各个项目，只配对可信设备。
 - 配置了 Pi agent 目录时，套餐额度默认开启。有客户端连接时，daemon 会用 Pi 已有的 OAuth 登录查询 `chatgpt.com` 和 `api.anthropic.com`，每个提供方最多每分钟一次；凭据不会发给客户端。启动时加 `mogud --no-plan-usage` 即可关闭。
 
 ## 自己写客户端
@@ -163,7 +163,7 @@ Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、
 | 更多客户端 | TUI 和早期 Web 客户端共用[公开协议](docs/protocol.zh-CN.md)，显示偏好由各客户端保存 | 完善 Web 客户端，提供 Android 等客户端，保持第三方客户端同等访问能力 |
 | 插件系统 | Worker、Pi Fastmode 和 Dashboard 已有独立的展示数据或协议接口，尚无通用插件接口 | 让用户通过插件替换集成或提供 Dashboard 内容 |
 | 更多后端 | daemon 已适配 Pi 与原生 Codex App Server，客户端不接触原生文件和进程 | 后续评估 Claude Code 和 ACP（目前均不可配置），保持协议向后兼容 |
-| 多机部署 | 客户端可保存并切换多个 daemon，每次使用一个工作区连接 | 在同一客户端同时使用多台机器上的 daemon |
+| 多机部署 | 客户端保留一个前台工作区；本次连过的多台 daemon 的会话一起留在「活跃」列表中，选中即在所属 daemon 上打开，不切换工作区 | 在同一客户端更完整地使用多台机器，例如跨重启保留多机列表和更多跨 daemon 视图 |
 | 中继 | 目前可通过可信私网、SSH 隧道或 TLS 反向代理直连 | 通过中继转发经过认证的 WebSocket 通信，让客户端与 daemon 无需直连 |
 
 ## 文档

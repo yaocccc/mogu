@@ -243,6 +243,8 @@ export interface SessionInfo extends SessionIdentity, SessionHandle {
   error?: string
   readOnly?: boolean
   owner?: string
+  /** Daemon-clock Unix ms when the current active run started; absent when idle or on older daemons. */
+  workingStartedAt?: number
 }
 
 export interface QueuedPreview {

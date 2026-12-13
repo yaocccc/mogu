@@ -114,12 +114,19 @@ type Model struct {
 	pairDaemon pairFunc
 	pairWait   func(<-chan pairEvent) tea.Cmd
 
-	// Daemon switching (daemon_switch.go): one connection at a time; the
+	// Daemon switching (daemon_switch.go): one foreground workspace; the
 	// other daemons' tabs and project state wait in parked, by alias key.
 	// startDial is the daemon the client started with (it may carry a
 	// --token credential); memCreds are device credentials paired in this
 	// run without "remember", by alias key. They are never drawn or logged.
+	// The chat connection follows the selected Active tab. While viewing a
+	// different host, workspace retains the sidebar's selected daemon.
+	workspace                    *daemonScope
+	afterConnect                 func() tea.Cmd // single workspace UI action awaiting feature negotiation
 	parked                       map[string]*daemonScope
+	watches                      map[string]*daemonWatch // live lists of previously visited daemons
+	visited                      bool
+	closedLive                   map[string]bool // closed cards in this workspace, while still running
 	startDial                    Dialer
 	startKey                     string
 	startURL                     string
@@ -227,6 +234,8 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.rememberDaemon(c)
 	m.daemonAliases, _ = config.DaemonAliases()
 	m.parked, m.memCreds = map[string]*daemonScope{}, map[string]string{}
+	m.watches = make(map[string]*daemonWatch)
+	m.visited = c != nil
 	m.startDial, m.startKey, m.startURL, m.viaStart = dial, m.daemonKey(), m.daemonURL, true
 	m.cur = m.addTab(opts.Cwd) // the startup draft
 	if opts.Notice != "" {
@@ -238,10 +247,14 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 // setInfo records the daemon identity and its clock offset.
 func (m *Model) setInfo(info proto.DaemonInfo) {
 	m.info = info
-	m.skew = 0
+	m.skew = daemonSkew(info)
+}
+
+func daemonSkew(info proto.DaemonInfo) time.Duration {
 	if info.Now > 0 {
-		m.skew = time.Until(time.UnixMilli(info.Now))
+		return time.Until(time.UnixMilli(info.Now))
 	}
+	return 0
 }
 
 func (m *Model) current() *tab { return m.cur }
@@ -275,6 +288,20 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 			return true, frameEvery
 		}
 	}
+	var waitingTimer bool
+	for key, s := range m.parked {
+		if w := m.watches[key]; w == nil || !w.online {
+			continue
+		}
+		for _, card := range s.cards {
+			if card.status == "working" {
+				return true, frameEvery
+			}
+			if m.lay.sideW > 0 && card.status == "input" && !card.started.IsZero() {
+				waitingTimer = true
+			}
+		}
+	}
 	// A frame after the transcript scrollbar expires hides it.
 	t := m.cur
 	if t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting || t.scrollbarVisible(now) {
@@ -293,7 +320,7 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 	if m.dashboardPulsing() {
 		return true, frameEvery
 	}
-	if m.toastActive(now) {
+	if waitingTimer || m.toastActive(now) {
 		return true, 500 * time.Millisecond
 	}
 	for _, t := range m.tabs {
@@ -363,6 +390,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.ticking = false
 		m.frame++
 		return m.expireDialogs()
+	case watchMsg:
+		return m.receiveWatch(v)
 	case retryMsg:
 		return m.retried(v)
 	case wireMsg:

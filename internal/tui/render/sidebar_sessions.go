@@ -346,16 +346,7 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 		if elapsed != "" {
 			room -= len(elapsed) + ActiveSessionRightPadding + 1
 		}
-		project, backend := oneLine(s.Project), oneLine(s.Backend)
-		detail := fit(project, room)
-		if backend != "" {
-			suffix := " · " + backend
-			if n := room - ansi.StringWidth(suffix); project != "" && n > 0 {
-				detail = fit(project, n) + suffix
-			} else {
-				detail = fit(backend, room)
-			}
-		}
+		detail := cardDetail(oneLine(s.Host), oneLine(s.Project), oneLine(s.Backend), room)
 		if elapsed != "" {
 			elapsed += strings.Repeat(" ", ActiveSessionRightPadding)
 			detail += strings.Repeat(" ", width-indent-ansi.StringWidth(detail)-len(elapsed)) + elapsed
@@ -363,6 +354,31 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 		rows = append(rows, cardHighlight(gutter+workbenchStyle(detail, dim, false), width, s.Selected, s.Hovered))
 	}
 	return rows
+}
+
+// cardDetail is "host · project · backend". The backend is kept whole while
+// it fits; the host never takes more than half of the rest from the project.
+func cardDetail(host, project, backend string, room int) string {
+	const sep = " · "
+	head := func(room int) string {
+		if host == "" || project == "" {
+			return fit(project+host, room)
+		}
+		avail := room - ansi.StringWidth(sep)
+		pw := min(ansi.StringWidth(project), max((avail+1)/2, avail-ansi.StringWidth(host)))
+		if avail-pw < 2 {
+			return fit(project, room)
+		}
+		return fit(host, avail-pw) + sep + fit(project, pw)
+	}
+	if backend == "" {
+		return head(room)
+	}
+	n := room - ansi.StringWidth(sep+backend)
+	if host == "" && project == "" || n <= 0 {
+		return fit(backend, room)
+	}
+	return head(n) + sep + backend
 }
 
 // ThreadPrefix is deliberately bounded, not a precise tree diagram.

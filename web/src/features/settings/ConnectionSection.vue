@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { connection } from '@/stores/connection'
-import { daemon } from '@/stores/daemon'
-import { connectionLabel, currentProfile, daemons, disconnectDaemon, openDaemonPanel, profileLabel } from '@/stores/daemons'
+import { browsing as daemon, pinned } from '@/stores/workspace'
+import { connectionLabel, currentProfile, daemons, disconnectDaemon, openDaemonPanel, profileLabel, workspaceState } from '@/stores/daemons'
 import { closeAllLayers, toast } from '@/stores/ui'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
@@ -33,9 +33,9 @@ function leave(forget: boolean) {
       <dt class="text-muted">{{ t('Daemon', 'Daemon') }}</dt>
       <dd class="truncate">{{ profile ? profileLabel(profile) : '—' }}</dd>
       <dt class="text-muted">{{ t('Address', '地址') }}</dt>
-      <dd class="truncate font-mono" data-testid="settings-address">{{ hostPort(connection.url) }}</dd>
+      <dd class="truncate font-mono" data-testid="settings-address">{{ hostPort(pinned?.url || connection.url) }}</dd>
       <dt class="text-muted">{{ t('Status', '状态') }}</dt>
-      <dd :class="connection.state === 'open' ? 'text-success' : 'text-warning'">{{ state }}</dd>
+      <dd :class="workspaceState() === 'open' ? 'text-success' : 'text-warning'">{{ state }}</dd>
       <template v-if="daemon.info">
         <dt class="text-muted">{{ t('Host', '主机') }}</dt>
         <dd class="truncate">{{ daemon.info.hostname }} · mogud {{ daemon.info.version }} · {{ t('protocol', '协议') }} {{ daemon.info.protocol }}</dd>

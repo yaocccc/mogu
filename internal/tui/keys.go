@@ -374,6 +374,9 @@ func (m *Model) send(follow bool) tea.Cmd {
 	}
 	meta := t.meta()
 	switch {
+	case m.workspace != nil && t.unlisted():
+		// A final unsubscribe may still be pending on the other host.
+		return m.warn(m.tr("Choose New session in the workspace to send · draft kept", "请从工作区新建会话后发送 · 草稿已保留"))
 	case m.conn == nil:
 		return m.warn(m.tr("Not connected to the daemon · draft kept", "未连接 daemon · 草稿已保留"))
 	case !m.nativeHandoff() && t.localRoute != "" || !m.routes && (t.draftRoute != "" || t.creationID != "" || len(t.operations) > 0 || len(t.unsent) > 0):

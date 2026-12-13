@@ -4,16 +4,19 @@ import { useClock } from '@/ui/timing'
 import { computed, ref, watch } from 'vue'
 import type { SessionSummary } from '@/protocol/types'
 import { connection } from '@/stores/connection'
-import { daemon, initialLive, liveSession } from '@/stores/daemon'
+import { activeHosts, closeParked, workKey } from '@/stores/active'
+import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
+import { daemon, liveSession } from '@/stores/daemon'
 import { activate, activeTab, activeTabs, closeSession, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
-import { workspace } from '@/stores/workspace'
+import { browsing, pinned, workspace } from '@/stores/workspace'
 import { usePref } from '@/stores/prefs'
 import { closeDrawer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
 import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { oneLine, relativeTime, knownSummaryTitle } from '@/lib/format'
+import { hostPort } from '@/lib/daemonurl'
 import { knownQuotas } from '@/lib/quota'
 import { ActionMenu, type MenuEntry, Icon, IconButton, Region, Spinner } from '@/ui'
 import PlanUsage from './PlanUsage.vue'
@@ -32,17 +35,16 @@ const history = ref<SessionSummary[]>([])
 const showAll = ref(false)
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
-const shownActive = computed(() => activeTabs.value.filter(visible))
 const historyState = ref<'loading' | 'ready' | 'failed'>('loading')
 const now = useClock(30_000)
 
-const rows = computed(() => threadRows(history.value, initialLive.value === null ? null : daemon.live))
-const fresh = computed(() => unsavedLive(daemon.live, workspace.cwd))
+const rows = computed(() => threadRows(history.value, browsing.value.loaded ? browsing.value.live : null))
+const fresh = computed(() => unsavedLive(browsing.value.live, workspace.cwd))
 const tabFile = (x: Tab) => x.snapshot?.meta.file || x.file
 const trimDir = (d: string) => d.replace(/\/+$/, '')
 const entries = computed(() =>
   mergeRecents(
-    sessions.tabs.filter((x) => !isDraft(x) && visible(x)).map((x) => ({ id: x.id, logicalId: x.logicalId, session: x.session, file: tabFile(x) })),
+    pinned.value ? [] : sessions.tabs.filter((x) => !isDraft(x) && visible(x)).map((x) => ({ id: x.id, logicalId: x.logicalId, session: x.session, file: tabFile(x) })),
     rows.value,
     fresh.value,
   ),
@@ -53,24 +55,26 @@ const draftViewed = computed(() => isDraft(activeTab.value))
 let loadSeq = 0
 async function loadHistory() {
   const cwd = workspace.cwd
-  if (!cwd || connection.state !== 'open') return
+  const pin = pinned.value
+  if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
   const seq = ++loadSeq
   try {
-    const v = await sessionRows(cwd, 200)
-    if (seq !== loadSeq || cwd !== workspace.cwd) return
+    const v = await sessionRows(cwd, 200, false, pin?.call)
+    if (seq !== loadSeq || cwd !== workspace.cwd || pin !== pinned.value) return
     history.value = v.sessions
     historyState.value = 'ready'
   } catch {
-    if (seq === loadSeq) historyState.value = 'failed'
+    if (seq === loadSeq && pin === pinned.value) historyState.value = 'failed'
   }
 }
-watch(() => workspace.cwd, () => {
+watch([() => workspace.cwd, () => daemons.current], () => {
+  loadSeq++
   history.value = []
   historyState.value = 'loading'
   showAll.value = false
 })
 watch(
-  () => [workspace.cwd, daemon.historyVersion, connection.generation, connection.state],
+  [() => workspace.cwd, () => browsing.value.historyVersion, () => pinned.value?.call, () => connection.generation, () => connection.state],
   (_, __, cleanup) => {
     const timer = setTimeout(loadHistory, 150)
     cleanup(() => clearTimeout(timer))
@@ -98,18 +102,18 @@ function entryMenu(tab: Tab | undefined, row: HistoryRow | null): MenuEntry[] {
   let target = tab && tabTarget(tab, tabTitle(tab))
   if (!target?.file && row) {
     const { logicalId, nativeDelete, deleteAll, file } = row.summary
-    target = { logicalId, nativeDelete, deleteAll, file, session: row.session, title: summaryTitle(row.summary) }
+    target = { logicalId, nativeDelete, deleteAll, file, session: pinned.value ? undefined : row.session, title: summaryTitle(row.summary) }
   }
   if (!target || (tab && !target.file && !target.logicalId)) return []
   return [
-    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => askRename(target) },
-    { id: 'delete', label: t('Delete…', '删除…'), icon: 'trash', run: () => askDelete(target) },
+    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => inWorkspace(() => askRename(target)) },
+    { id: 'delete', label: t('Delete…', '删除…'), icon: 'trash', run: () => inWorkspace(() => askDelete(target)) },
   ]
 }
 
 /** The saved project of a directory, else the directory's own name. */
-function projectName(cwd: string): string {
-  return daemon.projects.find((p) => trimDir(p.cwd) === trimDir(cwd))?.name || dirName(cwd)
+function projectName(cwd: string, projects = daemon.projects): string {
+  return oneLine(projects.find((p) => trimDir(p.cwd) === trimDir(cwd))?.name) || oneLine(dirName(cwd))
 }
 const folded = usePref<{ recent: boolean; active: boolean }>('sidebar.folded', { recent: false, active: false }, (v) => !!v && typeof v === 'object')
 function fold(id: 'recent' | 'active') {
@@ -131,20 +135,18 @@ const recentShown = computed(() => entries.value.flatMap(({ key, tab: id, row, l
     : row ? summaryTitle(row.summary) : oneLine(liveTitle(live)) || t('New session', '新会话')
   const hint = row ? row.summary.file || row.summary.logicalId || '' : t('Running, not saved yet', '运行中，尚未保存')
   const indent = Math.max(0, (row?.depth ?? 0) - 1) * 12
-  const open = () => {
+  const owner = browsing.value.info
+  const open = () => inWorkspace(() => {
+    const same = owner === daemon.info || (owner?.startedAt && owner.startedAt === daemon.info?.startedAt && owner.pid === daemon.info.pid)
     if (id) activate(id)
-    else if (row) openSession({ ...row.summary, session: row.session || undefined })
-    else if (live) openSession(live)
-  }
+    else if (row) openSession({ ...row.summary, session: same ? row.session || undefined : undefined })
+    else if (live && same) openSession(live)
+  })
   return [{ key, row, live, state, title, hint, indent, open, menu: entryMenu(tab, row) }]
 }))
 
 // ---- ACTIVE ----
 
-// Keep the done dot until the user views the session.
-function finishedUnseen(tab: Tab): boolean {
-  return tab.unread && tab.id !== sessions.activeId && tabState(tab) === ''
-}
 function tabCwd(tab: Tab): string {
   return tabMeta(tab)?.cwd || tab.cwd || ''
 }
@@ -152,20 +154,70 @@ function tabCwd(tab: Tab): string {
 const titles = new Map<string, string>()
 const historyTitles = computed(() => new Map(history.value.map((h) => [h.logicalId || h.file, knownSummaryTitle(h)])))
 function activeTitle(tab: Tab): string {
-  const known = oneLine(knownTabTitle(tab)) || historyTitles.value.get(tab.logicalId || tabFile(tab))
+  const known = oneLine(knownTabTitle(tab)) || (!pinned.value && historyTitles.value.get(tab.logicalId || tabFile(tab)))
   if (known) titles.set(tab.id, known)
   return known || titles.get(tab.id) || oneLine(tabTitle(tab))
 }
-function tabOpening(tab: Tab): boolean {
-  return tab.phase === 'opening' || tab.phase === 'subscribing'
-}
+// Render each host in first-use order, not focus order. Only local rows
+// may consult workspace lookups: different daemons routinely reuse IDs.
+const shownActive = computed(() => {
+  const front = chatId()
+  const tabs = activeTabs.value.filter(visible)
+  const labels = new Map<string, string>()
+  for (const [id, feed] of activeHosts) {
+    if (!(id === front ? tabs.length : feed.list?.rows.length)) continue
+    const profile = profileById(id)
+    const info = id === front ? daemon.info : feed.list?.info
+    const label = oneLine(profile?.name) || oneLine(info?.hostname) || oneLine(profile?.hostname)
+    labels.set(id, label || hostPort(feed.url))
+  }
+  const names = [...labels.values()]
+  for (const [id, name] of labels) {
+    if (names.indexOf(name) !== names.lastIndexOf(name)) labels.set(id, hostPort(activeHosts.get(id)!.url))
+  }
+  const hostName = (id: string) => labels.size > 1 ? labels.get(id) || '' : ''
+  const local = tabs.map(tab => {
+    const current = tab.id === sessions.activeId
+    const state = tabState(tab)
+    const cwd = tabCwd(tab)
+    return {
+      key: tab.id, current, state, unread: tab.unread && !current && !state,
+      opening: tab.phase === 'opening' || tab.phase === 'subscribing',
+      file: tabFile(tab), cwd, project: projectName(cwd), title: activeTitle(tab), host: hostName(front),
+      open: () => { cancelChatSwitch(); activate(tab.id) },
+      close: () => closeSession(tab.id),
+    }
+  })
+  if (!activeHosts.has(front)) return local
+  const rows: typeof local = []
+  for (const [id, feed] of activeHosts) {
+    if (id === front) {
+      rows.push(...local)
+      continue
+    }
+    const list = feed.list
+    if (!list) continue
+    const host = hostName(id)
+    for (const item of list.rows) {
+      const state = feed.status === 'online' ? stateOf(item.status) : ''
+      rows.push({
+        key: id + ':' + workKey(item), current: false, state, unread: item.unread && !state,
+        opening: false, file: item.file, cwd: item.cwd, project: projectName(item.cwd, list.projects), host,
+        title: oneLine(item.title) || oneLine(dirName(item.file)) || t('Untitled session', '未命名会话'),
+        open: () => { void switchTo(id, item).catch(() => {}) },
+        close: () => closeParked(list, item),
+      })
+    }
+  }
+  return rows
+})
 
 const canSettings = computed(() => !!findCommand('setting'))
 
 // The footer gives the daemon name room first; plans that do not fit fold into "+N".
 const footer = ref<HTMLElement | null>(null)
 const footerWidth = useSize(footer, 'clientWidth', 288)
-const ringMax = computed(() => visibleRings(knownQuotas(daemon.usage).length, footerWidth.value))
+const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).length, footerWidth.value))
 </script>
 
 <!--
@@ -190,7 +242,7 @@ const ringMax = computed(() => visibleRings(knownQuotas(daemon.usage).length, fo
         :aria-current="draftViewed ? 'page' : undefined"
         :data-active="draftViewed"
         data-testid="new-session"
-        @click="pick(() => newDraft())"
+        @click="pick(() => inWorkspace(() => newDraft()))"
       >
         <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center text-accent" aria-hidden="true"><Icon name="plus" :size="14" /></span>
         <span class="truncate" data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
@@ -281,48 +333,52 @@ const ringMax = computed(() => visibleRings(knownQuotas(daemon.usage).length, fo
         <SectionHeading id="active" :label="t('Active', '活跃')" :count="shownActive.length" :folded="folded.active" @toggle="fold('active')" />
         <ul v-if="!folded.active" class="space-y-px" data-testid="active">
           <li
-            v-for="tab in shownActive"
-            :key="tab.id"
+            v-for="row in shownActive"
+            :key="row.key"
             class="group relative rounded-control"
-            :class="tab.id === sessions.activeId ? 'bg-selected' : 'hover:bg-hover'"
+            :class="row.current ? 'bg-selected' : 'hover:bg-hover'"
             data-testid="active-row"
-            :data-state="tabState(tab)"
+            :data-state="row.state"
           >
             <button
-              class="relative flex h-row w-full min-w-0 items-center gap-1.5 pl-5 pr-2.5 text-left text-ui max-md:h-10 max-md:pr-10"
-              :title="tabFile(tab) || tabCwd(tab)"
-              :aria-current="tab.id === sessions.activeId ? 'page' : undefined"
+              class="relative flex h-row w-full min-w-0 items-center pl-5 pr-2.5 text-left text-ui max-md:h-10 max-md:pr-10"
+              :title="row.file || row.cwd"
+              :aria-current="row.current ? 'page' : undefined"
               data-testid="active-entry"
-              :data-active="tab.id === sessions.activeId"
-              @click="pick(() => activate(tab.id))"
+              :data-active="row.current"
+              @click="pick(row.open)"
             >
               <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center" aria-hidden="true">
-                <span v-if="tabState(tab) === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
-                <Spinner v-else-if="tabOpening(tab) && tabState(tab) !== 'working'" class="h-3 w-3" />
+                <span v-if="row.state === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
+                <Spinner v-else-if="row.opening && row.state !== 'working'" class="h-3 w-3" />
                 <span
-                  v-else-if="finishedUnseen(tab)"
+                  v-else-if="row.unread"
                   class="h-2 w-2 rounded-full bg-status-done"
                   :title="t('Finished while you were away', '在你离开时已完成')"
                   data-testid="state-dot"
                   data-dot="done"
                 />
               </span>
-              <!-- The project leads the title, including for local sessions. -->
-              <span v-if="tabCwd(tab)" class="flex max-w-[45%] shrink-0 items-center gap-1 text-dim" :title="tabCwd(tab)">
-                <span class="truncate" data-testid="row-project">{{ projectName(tabCwd(tab)) }}</span>
-                <span aria-hidden="true">/</span>
-              </span>
               <span
-                class="min-w-0 flex-1 truncate"
-                :class="tab.id === sessions.activeId ? 'text-selected-fg' : 'text-fg'"
-                data-testid="active-title"
-                >{{ activeTitle(tab) }}</span
+                class="flex min-w-0 flex-1 items-center"
+                :title="(row.host ? row.host + ' ' : '') + (row.project ? row.project + '/' : '') + row.title"
+                data-testid="active-row-label"
               >
-              <Spinner
-                v-if="tabState(tab) === 'working'"
-                class="shrink-0 group-hover:invisible md:group-focus-within:invisible"
-                data-testid="active-spinner"
-              />
+                <span v-if="row.host" class="mr-1 max-w-[24%] shrink-0 truncate text-caption text-muted" data-testid="row-daemon">{{ row.host }}</span>
+                <span v-if="row.project" class="max-w-[30%] shrink-0 truncate text-dim" data-testid="row-project">{{ row.project }}</span>
+                <span v-if="row.project" class="shrink-0 text-dim" aria-hidden="true">/</span>
+                <span
+                  class="min-w-0 flex-1 truncate"
+                  :class="row.current ? 'text-selected-fg' : 'text-fg'"
+                  data-testid="active-title"
+                  >{{ row.title }}</span
+                >
+                <Spinner
+                  v-if="row.state === 'working'"
+                  class="ml-1.5 shrink-0 group-hover:invisible md:group-focus-within:invisible"
+                  data-testid="active-spinner"
+                />
+              </span>
             </button>
             <!-- Close floats over the row's end while hovered or focused (always on phones). -->
             <span
@@ -330,13 +386,13 @@ const ringMax = computed(() => visibleRings(knownQuotas(daemon.usage).length, fo
               data-testid="active-actions"
             >
               <span class="absolute inset-y-0 -left-6 right-0 rounded-r-control bg-panel [mask-image:linear-gradient(to_right,transparent,black_24px)] max-md:hidden" aria-hidden="true">
-                <span class="absolute inset-0 rounded-r-control" :class="tab.id === sessions.activeId ? 'bg-selected' : 'bg-hover'" />
+                <span class="absolute inset-0 rounded-r-control" :class="row.current ? 'bg-selected' : 'bg-hover'" />
               </span>
               <IconButton
                 icon="x" :size="13" :title="t('Close', '关闭')"
                 class="relative flex h-6 w-6 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-8 max-md:w-8"
-                :aria-label="t('Close', '关闭') + ' · ' + activeTitle(tab)"
-                data-testid="active-close" @click.stop="closeSession(tab.id)"
+                :aria-label="t('Close', '关闭') + ' · ' + row.title"
+                data-testid="active-close" @click.stop="row.close()"
               />
             </span>
           </li>

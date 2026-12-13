@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { Codes, Methods, type Project, type ProjectRef } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
+import { inWorkspace } from '@/stores/daemons'
 import { call, connection } from '@/stores/connection'
 import { applyProjects, daemon, logicalSessions } from '@/stores/daemon'
 import { closeSession, forgetSession, tabByLogicalId, type Tab } from '@/stores/sessions'
@@ -25,6 +26,10 @@ export const sidebar = reactive({
 export { revealSidebar }
 
 export function openProjectPicker(): void {
+  inWorkspace(showProjectPicker)
+}
+
+function showProjectPicker() {
   if (!daemon.projectsSupported) {
     toast('info', t('This daemon has no project list (projects.*) · using its directory', '该 daemon 不支持项目列表（projects.*）· 使用其目录'))
   }
@@ -230,5 +235,5 @@ export async function deleteSession(target: SessionTarget, force: boolean, gener
 }
 
 export function openResume(): void {
-  openLayer(ResumeDialog, { cwd: workspace.cwd })
+  inWorkspace(() => openLayer(ResumeDialog, { cwd: workspace.cwd }))
 }

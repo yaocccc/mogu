@@ -182,13 +182,15 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
     const copy = row.cloneNode(true)
     copy.style.cssText = 'position:absolute;left:-2000px;width:240px'
     row.parentElement.append(copy)
+    const single = !copy.querySelector('[data-testid="row-daemon"]')
     const project = copy.querySelector('[data-testid="row-project"]')
     const session = copy.querySelector('[data-testid="active-title"]')
     project.textContent = '数据分析'
     session.textContent = '一段很长的会话标题'.repeat(10)
     const ordinary = project.scrollWidth === project.clientWidth && session.scrollWidth > session.clientWidth
     project.textContent = project.textContent.repeat(30)
-    const oversized = project.scrollWidth > project.clientWidth && copy.scrollWidth === copy.clientWidth
+    const oversized = single && project.scrollWidth > project.clientWidth
+      && session.clientWidth > 65 && copy.scrollWidth === copy.clientWidth
     copy.remove()
     return { ordinary, oversized }
   })

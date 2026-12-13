@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useClock } from '@/ui/timing'
 import { connection } from '@/stores/connection'
-import { daemon, daemonNow } from '@/stores/daemon'
+import { browsing, workspaceNow } from '@/stores/workspace'
+import { activeHosts } from '@/stores/active'
 import {
   daemons,
   isPaired,
@@ -42,7 +43,7 @@ type View = { kind: 'list' } | { kind: 'pair'; id?: string } | { kind: 'edit'; i
 const view = ref<View>(daemons.pairLink ? { kind: 'pair' } : props.pairId || !daemons.profiles.length ? { kind: 'pair', id: props.pairId || undefined } : { kind: 'list' })
 const root = ref<HTMLElement | null>(null)
 const flash = ref('')
-const now = useClock(1000, daemonNow)
+const now = useClock(1000, workspaceNow)
 
 onMounted(() => {
   startProbing()
@@ -63,13 +64,13 @@ function rowOf(p: DaemonProfile) {
     if (connection.state === 'open') return { status: 'online' as const, text: statusText('online'), ...liveCounts() }
     return { status: connection.state, text: connectionLabel(), working: 0, waiting: 0 }
   }
-  const probe = probes[p.id]
+  const probe = activeHosts.get(p.id) ?? probes[p.id]
   const status: DaemonStatus = probe?.status ?? (isPaired(p.id) ? 'checking' : 'needs-pairing')
   return { status, text: statusText(status), working: probe?.working ?? 0, waiting: probe?.waiting ?? 0 }
 }
 
 const details = computed(() => {
-  const info = daemon.info
+  const info = browsing.value.info
   if (!info || connection.state !== 'open') return []
   const up = info.startedAt > 0 ? duration(now.value - info.startedAt) : ''
   return [
@@ -81,7 +82,7 @@ const details = computed(() => {
 })
 
 async function choose(p: DaemonProfile) {
-  if (p.id === liveId()) {
+  if (p.id === daemons.current && p.id === liveId()) {
     emit('close')
     daemons.panel = false
     return

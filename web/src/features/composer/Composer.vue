@@ -5,7 +5,7 @@ import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { abort, isBusy, setDraft, tabMeta, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
-import { workspace } from '@/stores/workspace'
+import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { listStep } from '@/ui/keys'
@@ -94,7 +94,7 @@ const items = computed<CompletionItem[]>(() => {
 })
 const showList = computed(() => kind.value !== null && (items.value.length > 0 || (kind.value === 'file' && files.value.waiting)))
 
-const scope = computed(() => fileScope(props.tab, workspace.cwd))
+const scope = computed(() => fileScope(props.tab, chatCwd()))
 
 function fileScopeKey() {
   const m = at.value
