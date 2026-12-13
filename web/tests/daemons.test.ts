@@ -319,9 +319,26 @@ describe('checking a daemon', () => {
     vi.stubGlobal('fetch', fetcher)
     let check = store.checkDaemon(A, CB, 3000)
     sock().drop()
-    expect((await check).status).toBe('rejected')
+    // Reachable HTTP is not evidence of a bad credential.
+    expect((await check).status).toBe('handshake-failed')
     expect(String((fetcher.mock.calls[0] as unknown[])[0])).toBe('http://127.0.0.1:8765/healthz')
     expect(JSON.stringify(fetcher.mock.calls)).not.toContain(CB)
+    expect(store.statusText('handshake-failed')).not.toMatch(/配对已失效|no longer valid/i)
+
+    check = store.checkDaemon(A, CB, 3000)
+    sock().drop(4401)
+    expect((await check).status).toBe('rejected')
+    expect(store.statusHelp('rejected')).toMatch(/kept|不会被删除/)
+
+    // The handshake succeeded. Losing sessions.live is a sync failure.
+    check = store.checkDaemon(A, CA, 3000)
+    sock().open()
+    sock().reply(sock().request(Methods.DaemonInfo)!.id!, info())
+    await flush(10)
+    expect(sock().request(Methods.SessionsLive)).toBeDefined()
+    sock().drop()
+    expect((await check).status).toBe('offline')
+    expect(fetcher).toHaveBeenCalledTimes(1)
 
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('down'))))
     check = store.checkDaemon(A, CA, 3000)

@@ -6,7 +6,13 @@ export const LocalCodes = {
   NotConnected: 'not_connected',
   /** The daemon speaks another protocol version. */
   Incompatible: 'incompatible',
-  /** The connection could not be opened (wrong URL, revoked credential or daemon down). */
+  /**
+   * The daemon closed the connection with 4401: it did not accept the device
+   * credential. Unauthenticated, so only a hint: never delete or replace the
+   * saved credential because of it.
+   */
+  Unauthorized: 'unauthorized',
+  /** The connection could not be opened (wrong URL, failed handshake or daemon down). */
   ConnectFailed: 'connect_failed',
   /** The reply could not be decoded. */
   BadReply: 'bad_reply',

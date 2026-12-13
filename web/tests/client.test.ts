@@ -157,6 +157,29 @@ describe('MoguClient', () => {
     expect(sockets.length).toBe(1)
   })
 
+  it('reports close 4401 as an unaccepted credential, and other closes as connect failures', async () => {
+    const c = client()
+    const ready = c.connect()
+    sockets[0].drop(4401)
+    await expect(ready).rejects.toMatchObject({ code: 'unauthorized' })
+    const other = client()
+    const failed = other.connect()
+    sockets[1].drop(1006)
+    await expect(failed).rejects.toMatchObject({ code: 'connect_failed' })
+  })
+
+  it('keeps reconnecting after a 4401 once open: the credential is kept', async () => {
+    const c = client({ minDelay: 250 })
+    void c.connect()
+    await opened(c, sockets[0])
+    sockets[0].drop(4401)
+    expect(c.state).toBe('reconnecting')
+    expect(c.error).toMatchObject({ code: 'unauthorized' })
+    vi.advanceTimersByTime(250)
+    expect(sockets.length).toBe(2)
+    expect(sockets[1].secret).toBe(sockets[0].secret)
+  })
+
   it('never puts the token in error messages', async () => {
     const c = client()
     const ready = c.connect()

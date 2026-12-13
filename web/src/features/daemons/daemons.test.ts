@@ -407,7 +407,11 @@ describe('the daemon switcher', () => {
       expect(feed.status).toBe('online')
       sock().drop()
       await vi.advanceTimersByTimeAsync(600)
-      sock().drop() // new handshake rejected, but HTTP health is reachable
+      sock().drop() // handshake failed, but HTTP health is reachable: keep retrying
+      await flush(15)
+      expect(feed.status).toBe('handshake-failed')
+      await vi.advanceTimersByTimeAsync(1100)
+      sock().drop(4401) // the daemon did not accept the credential
       await flush(15)
       expect(feed.status).toBe('rejected')
       const attempts = env.sockets.length

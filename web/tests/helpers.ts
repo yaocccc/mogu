@@ -27,9 +27,9 @@ export class FakeSocket implements SocketLike {
     this.readyState = 1
     this.onopen?.({})
   }
-  drop() {
+  drop(code?: number) {
     this.readyState = 3
-    this.onclose?.({})
+    this.onclose?.(code === undefined ? {} : { code })
   }
   push(frame: Frame) {
     this.onmessage?.({ data: JSON.stringify(frame) })

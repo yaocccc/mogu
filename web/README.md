@@ -99,8 +99,9 @@ list of daemons holds no secret. The page has a strict Content Security Policy
 fonts) and makes no network requests other than loading itself, the daemon
 WebSockets (the connection and the pairing socket) and, after a failed
 connection only, the daemon's unauthenticated `/healthz` (no credential, no
-cookies, answer unread) to tell a refused pairing from a daemon that cannot
-be reached.
+cookies, answer unread) to check HTTP reachability. A response does not mean
+the pairing was refused. Only WebSocket close code `4401` suggests the
+credential was not accepted; the browser keeps it either way.
 
 ## What it does
 
@@ -322,7 +323,7 @@ Mogu Web 是 Vue 3、Tailwind CSS v4、TypeScript 和 Vite 构建的浏览器客
 3. 手机可用系统相机扫描带 Web 地址的二维码，也可在浏览器支持 `BarcodeDetector` 的安全页面内扫码。识别在本机进行，链接只预填地址与 PIN，请核对地址后再提交。页面会清除配对片段，忽略旧 token 链接。
 4. 左下角或 `/daemon [名称]` 可以切换 daemon。可以保存多个地址，一次使用一个前台工作区，旧主机上的任务继续运行。只有在这里选择才会切换工作区。本页用过的各台 daemon 的会话都留在「活跃」中；点击会话即在所属 daemon 上打开（发送、作答和停止都发往那里），工作区、项目和「最近」不变；关闭只从本页移除，不停止任务。未使用的已保存地址不会保持连接，刷新页面后不保留多机列表。切换面板可见时，会定期短连已配对的 daemon 来检查状态。刷新页面优先连接上次成功连接且凭据仍可用的地址。更改地址需要重新配对。
 
-**访问与凭据。** 配对设备能以 daemon 用户的权限运行工具。私有 token 不进入网页；页面只提供子协议 `mogu.noise.v1`，在加密通道内证明设备凭据（见[传输加密](../docs/protocol.zh-CN.md#传输加密)），不会回退到明文，连接被拒也不会删除已保存的凭据。凭据默认存在 `sessionStorage`，勾选「记住」才写入 `localStorage`。凭据与 daemon 地址绑定；升级后，旧版仅存在标签页中且未绑定地址的凭据需要重新配对。升级到加密传输会沿用已保存的凭据（同一页面来源和 daemon 地址），但页面与 daemon 须同时升级，新旧版本无法互连。移除本地记录后，仍可在主机执行 `mogud pair revoke ID` 撤销设备。连接失败时，页面可能向 daemon 请求不带凭据的 `/healthz`。页面使用内容安全策略，禁止远程图片、字体与内联脚本。
+**访问与凭据。** 配对设备能以 daemon 用户的权限运行工具。私有 token 不进入网页；页面只提供子协议 `mogu.noise.v1`，在加密通道内证明设备凭据（见[传输加密](../docs/protocol.zh-CN.md#传输加密)），不会回退到明文，连接被拒也不会删除已保存的凭据。凭据默认存在 `sessionStorage`，勾选「记住」才写入 `localStorage`。凭据与 daemon 地址绑定；升级后，旧版仅存在标签页中且未绑定地址的凭据需要重新配对。升级到加密传输会沿用已保存的凭据（同一页面来源和 daemon 地址），但页面与 daemon 须同时升级，新旧版本无法互连。移除本地记录后，仍可在主机执行 `mogud pair revoke ID` 撤销设备。连接失败时，页面可能请求不带凭据的 `/healthz`，仅检查 HTTP 是否可达。只有收到 WebSocket 关闭码 `4401` 时才提示凭据未被接受。页面使用内容安全策略，禁止远程图片、字体与内联脚本。
 
 HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws://`：PIN、凭据和会话内容经 WebSocket 加密传输，但通过明文 `http://` 加载的页面本身可能被篡改。只在可信私网内使用 `http://` 页面。远程部署方式见[配对、私网与隧道](../docs/guide.zh-CN.md#配对)。
 

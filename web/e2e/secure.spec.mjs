@@ -1,8 +1,50 @@
 // Production JS against the sandboxed Go server, without a JSON fixture.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { chromium, devices } from 'playwright-core'
 import { secureSocket } from '../src/protocol/secure.mjs'
-import { control, env, pairDevice } from './helpers.mjs'
+import { control, env, pairDevice, serve } from './helpers.mjs'
+
+test('remembered Web pairing reconnects on mobile HTTP without a secure context', { timeout: 30000 }, async t => {
+  const server = await serve()
+  t.after(() => server.close())
+  // Loopback would be a secure context. Keep the sandbox on loopback but
+  // give both servers the same non-localhost name, like a LAN deployment.
+  const origin = server.base.replace('127.0.0.1', 'mogu.test')
+  const url = env.url.replace('127.0.0.1', 'mogu.test')
+  const browser = await chromium.launch({
+    executablePath: process.env.MOGU_CHROMIUM || undefined,
+    args: ['--host-resolver-rules=MAP mogu.test 127.0.0.1', '--no-proxy-server'],
+  })
+  t.after(() => browser.close())
+  const { credential, deviceId } = await pairDevice('remembered mobile')
+  t.after(() => control('/pairing/revoke', { id: deviceId }))
+  // Before auth v2 a remembered profile already stored {url, credential}.
+  const profile = { id: 'phone', url, deviceId, remember: true }
+  const context = await browser.newContext({
+    ...devices['Pixel 7'],
+    storageState: { cookies: [], origins: [{ origin, localStorage: [
+      { name: 'mogu.web.v1:daemons', value: JSON.stringify({ v: 1, current: profile.id, profiles: [profile] }) },
+      { name: 'mogu.web.v1:daemon-credential:phone', value: JSON.stringify({ url, credential }) },
+    ] }] },
+  })
+  const page = await context.newPage()
+  const sockets = []
+  page.on('websocket', socket => {
+    const wire = { path: new URL(socket.url()).pathname, replies: [] }
+    sockets.push(wire)
+    socket.on('framereceived', ({ payload }) => {
+      if (wire.replies.length < 2) wire.replies.push(payload.length)
+    })
+  })
+  await page.goto(origin)
+  assert.equal(await page.evaluate(() => window.isSecureContext), false)
+  await page.getByTestId('composer-input').waitFor({ timeout: 10000 })
+  await page.reload()
+  await page.getByTestId('composer-input').waitFor({ timeout: 10000 })
+  // Noise msg2, sealed ok; no pairing window or additional PIN entry.
+  assert.deepEqual(sockets, Array(2).fill({ path: '/ws', replies: [48, 19] }))
+})
 
 async function refused(socket) {
   try {

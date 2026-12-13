@@ -110,11 +110,14 @@ interface Pending {
   timer: ReturnType<typeof setTimeout> | undefined
 }
 
+/** Close code of a refused device credential (unauthenticated hint). */
+const UNAUTHORIZED_CLOSE = 4401
+
 /**
  * reachable reports whether anything answers HTTP at a daemon's /healthz
  * (healthURL). Browsers hide why a WebSocket failed, so after a failed
- * connection this tells "refused" (not paired, or not a Mogu daemon) from
- * "cannot reach". The request carries no credential, cookie or referrer, and
+ * connection this only tells us if HTTP is reachable, not whether a device
+ * was refused. The request carries no credential, cookie or referrer, and
  * no-cors means its answer is never read: only that one arrived.
  */
 export async function reachable(healthz: string, timeoutMs = 2000, fetcher: typeof fetch | undefined = globalThis.fetch): Promise<boolean> {
@@ -297,9 +300,11 @@ export class MoguClient {
     socket.onerror = () => {
       /* followed by close */
     }
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
       if (this.socket !== socket) return
-      this.lost(socket, null)
+      // Only the close code is used, never the peer's reason text.
+      const refused = (ev as { code?: unknown } | null)?.code === UNAUTHORIZED_CLOSE
+      this.lost(socket, refused ? localError(LocalCodes.Unauthorized, 'the daemon did not accept this device credential') : null)
     }
   }
 

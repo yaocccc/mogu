@@ -57,7 +57,12 @@ export interface DaemonProfile {
  * What is known about a daemon that is not the live connection (a probe),
  * or why the live connection failed.
  */
-export type DaemonStatus = 'checking' | 'online' | 'offline' | 'rejected' | 'incompatible' | 'needs-pairing' | 'insecure'
+// rejected: the daemon closed with 4401 (credential not accepted, a hint
+// only). handshake-failed: HTTP answers, but no encrypted connection.
+export type DaemonStatus = 'checking' | 'online' | 'offline' | 'rejected' | 'handshake-failed' | 'incompatible' | 'needs-pairing' | 'insecure'
+
+/** retryable: worth dialing again; the saved credential is never touched. */
+const retryable = (s: DaemonStatus) => s === 'offline' || s === 'handshake-failed'
 
 export interface DaemonCheck {
   status: DaemonStatus
@@ -473,7 +478,7 @@ function observe(id: string) {
       if (!current()) return
       client = undefined
       feed.status = status
-      if (status === 'offline') {
+      if (retryable(status)) {
         delay = Math.min(delay * 2, 8000)
         timer = setTimeout(dial, delay)
       }
@@ -497,17 +502,19 @@ export function liveCounts(list: readonly SessionInfo[] = daemon.live): { workin
 
 /**
  * classify explains a failed connection: the address is not secure, this
- * browser is not paired, the protocol differs, the daemon answers HTTP but
- * refused the WebSocket (the credential was revoked or belongs to another
- * daemon, most likely), or nothing answers.
+ * browser is not paired, the protocol differs, the daemon refused the
+ * credential (close 4401), the daemon answers HTTP but no encrypted
+ * connection was established (for example an older mogud or page), or
+ * nothing answers. A reachable daemon alone never means a bad credential.
  */
 export async function classify(url: string, err: unknown, timedOut = false): Promise<DaemonStatus> {
   if (!isAllowedDaemonURL(url)) return 'insecure'
   if (err instanceof MoguError && err.code === LocalCodes.NotPaired) return 'needs-pairing'
   if (err instanceof MoguError && err.code === LocalCodes.Insecure) return 'insecure'
   if (err instanceof MoguError && err.code === LocalCodes.Incompatible) return 'incompatible'
+  if (err instanceof MoguError && err.local && err.code === LocalCodes.Unauthorized) return 'rejected'
   if (timedOut) return 'offline'
-  return (await reachable(healthURL(url))) ? 'rejected' : 'offline'
+  return (await reachable(healthURL(url))) ? 'handshake-failed' : 'offline'
 }
 
 /**
@@ -527,14 +534,16 @@ export async function checkDaemon(url: string, credential: string, timeoutMs = 3
   }, timeoutMs)
   const stop = () => c.close()
   opts.signal?.addEventListener('abort', stop)
+  let authenticated = false
   try {
     const info = await c.connect()
+    authenticated = true
     if (opts.live === false) return { status: 'online', working: 0, waiting: 0, info }
     const live = await c.call(Methods.SessionsLive, {}, { timeout: timeoutMs })
     return { status: 'online', ...liveCounts(live?.sessions ?? []), info }
   } catch (e) {
     if (opts.signal?.aborted) return { status: 'checking', working: 0, waiting: 0 }
-    return { status: await classify(url, e, timedOut), working: 0, waiting: 0 }
+    return { status: authenticated ? 'offline' : await classify(url, e, timedOut), working: 0, waiting: 0 }
   } finally {
     clearTimeout(timer)
     opts.signal?.removeEventListener('abort', stop)
@@ -546,7 +555,8 @@ const daemonLabels: Record<DaemonStatus, [string, string]> = {
   checking: ['Checking…', '检测中…'],
   online: ['Online', '在线'],
   offline: ['Offline', '离线'],
-  rejected: ['Pairing no longer valid', '配对已失效'],
+  rejected: ['Credential not accepted', '凭据未被接受'],
+  'handshake-failed': ['Encrypted connection failed', '加密连接未建立'],
   incompatible: ['Incompatible', '协议不兼容'],
   'needs-pairing': ['Not paired', '未配对'],
   insecure: ['Needs wss://', '需要 wss://'],
@@ -584,8 +594,13 @@ export function statusHelp(s: DaemonStatus, p?: DaemonProfile): string {
       return t('Cannot reach the daemon. Check that mogud is running and the address is right.', '连不上 daemon。请确认 mogud 正在运行且地址正确。')
     case 'rejected':
       return t(
-        'The daemon is reachable but refused this browser: its pairing was revoked or is for another daemon. Pair again.',
-        'daemon 可以访问，但拒绝了此浏览器：配对已被撤销或属于其他 daemon。请重新配对。',
+        'The daemon did not accept this browser\'s device credential (it may have been revoked or belong to another daemon). The saved pairing is kept; if this persists, pair again.',
+        'daemon 未接受此浏览器的设备凭据（可能已被撤销或属于其他 daemon）。已保存的配对不会被删除；若持续出现，请重新配对。',
+      )
+    case 'handshake-failed':
+      return t(
+        'The daemon is reachable, but no encrypted connection was established. If mogud or Mogu Web was just updated, reload this page; both must support the same encrypted protocol. The saved pairing is kept.',
+        'daemon 可以访问，但加密连接未建立。如果刚更新过 mogud 或 Mogu Web，请刷新页面，两者需支持相同的加密协议。已保存的配对不受影响。',
       )
     case 'incompatible':
       return t('This daemon speaks another protocol version. Update Mogu Web or mogud.', '此 daemon 的协议版本不同，请更新 Mogu Web 或 mogud。')
@@ -786,7 +801,7 @@ export async function switchTo(id: string, target?: ParkedRow): Promise<void> {
       const status = await classify(url, e)
       if (current()) {
         if (feed && activeHosts.get(id) === feed) {
-          if (status === 'offline') feed.status = status
+          if (retryable(status)) feed.status = status
           else forgetHost(id)
         }
         daemons.failure = { id, status, message: errorMessage(e) }
