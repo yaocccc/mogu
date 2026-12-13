@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
+import { routeRPC } from './rpc.mjs'
 
 let server
 let browser
@@ -273,16 +274,12 @@ test('a routed draft shows the selected thinking and Fastmode multipliers', asyn
   try {
     // The normal fixture has no openai-codex catalog entry. Supply only the
     // two discovery replies; no selection, setting or prompt is sent upstream.
-    await context.routeWebSocket(/\/ws/, ws => {
-      const upstream = ws.connectToServer()
-      ws.onMessage(m => {
-        const f = JSON.parse(String(m))
-        if (f.method === 'fast.get') ws.send(JSON.stringify({ id: f.id, result: { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] } }))
-        else if (f.method === 'models.preview') ws.send(JSON.stringify({ id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }))
-        else upstream.send(m)
-      })
-      upstream.onMessage(m => ws.send(m))
-    })
+    await routeRPC(context, server.base, () => ({
+      request(f) {
+        if (f.method === 'fast.get') return { id: f.id, result: { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] } }
+        if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
+      },
+    }))
     const page = await context.newPage()
     await pairPage(page, server.base)
     await page.getByTestId('model-fast').filter({ hasText: 'x2.5' }).waitFor()
@@ -300,26 +297,23 @@ test('a routed draft shows the selected thinking and Fastmode multipliers', asyn
   } finally { await context.close() }
 })
 
+function snapshotOrPatchMeta(f) {
+  if (f.result?.meta && 'revision' in f.result) return f.result.meta
+  if (f.event === 'session.patch') return f.data?.meta
+}
+
 test('a read-only session: controls are off, the reason is shown', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'en-US' })
   // The fake Pi never runs under another writer: mark every snapshot read-only.
-  await context.routeWebSocket(/\/ws/, (ws) => {
-    const upstream = ws.connectToServer()
-    ws.onMessage((m) => upstream.send(m))
-    upstream.onMessage((m) => {
-      try {
-        const f = JSON.parse(String(m))
-        let meta = null
-        if (f.result && typeof f.result === 'object' && f.result.meta && 'revision' in f.result) meta = f.result.meta
-        if (f.event === 'session.patch' && f.data?.meta) meta = f.data.meta
-        if (meta && meta.file) {
-          Object.assign(meta, { readOnly: true, owner: 'pi (pid 4242)' })
-          return ws.send(JSON.stringify(f))
-        }
-      } catch {}
-      ws.send(m)
-    })
-  })
+  await routeRPC(context, server.base, () => ({
+    response(f) {
+      const meta = snapshotOrPatchMeta(f)
+      if (meta?.file) {
+        Object.assign(meta, { readOnly: true, owner: 'pi (pid 4242)' })
+        return f
+      }
+    },
+  }))
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
@@ -346,30 +340,21 @@ const QUEUE = { steering: ['turn left at the next step'], followUp: ['then summa
 async function queuePage(viewport, colorScheme) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US' })
   const errors = []
-  await context.routeWebSocket(/\/ws/, (ws) => {
-    const upstream = ws.connectToServer()
+  await routeRPC(context, server.base, () => {
     const dequeues = new Set()
-    ws.onMessage((m) => {
-      try {
-        const f = JSON.parse(String(m))
+    return {
+      request(f) {
         if (f.method === 'session.dequeue') dequeues.add(f.id)
-      } catch {}
-      upstream.send(m)
-    })
-    upstream.onMessage((m) => {
-      try {
-        const f = JSON.parse(String(m))
-        if (dequeues.has(f.id)) return ws.send(JSON.stringify({ id: f.id, result: QUEUE }))
-        let meta = null
-        if (f.result && typeof f.result === 'object' && f.result.meta && 'revision' in f.result) meta = f.result.meta
-        if (f.event === 'session.patch' && f.data?.meta) meta = f.data.meta
+      },
+      response(f) {
+        if (dequeues.delete(f.id)) return { id: f.id, result: QUEUE }
+        const meta = snapshotOrPatchMeta(f)
         if (meta) {
           Object.assign(meta, QUEUE)
-          return ws.send(JSON.stringify(f))
+          return f
         }
-      } catch {}
-      ws.send(m)
-    })
+      },
+    }
   })
   const page = await context.newPage()
   page.on('pageerror', (e) => errors.push(String(e)))

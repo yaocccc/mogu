@@ -32,10 +32,10 @@ import (
 
 const (
 	pairWindowTTL     = 2 * time.Minute
-	pairInviteGuesses = 5  // wrong PINs, from all clients, before the window closes
+	pairInviteGuesses = 5  // CPace attempts per window, across all clients
 	pairMaxUnauth     = 4  // concurrent unauthenticated /pair connections
 	pairLabelMax      = 64 // runes
-	pairFirstFrame    = 10 * time.Second
+	handshakeTimeout  = 10 * time.Second
 	pairFrameLimit    = 1024
 )
 
@@ -68,7 +68,8 @@ type pairWindow struct {
 	id       string   // host-only window ID
 	invite   [32]byte // SHA-256 of the PIN
 	expires  time.Time
-	guesses  int
+	guesses  int // includes all reserved attempts, even abandoned handshakes
+	inFlight int // reservations which can still succeed
 	pending  *pairClaim
 	consumed bool // the invite was presented; it is never accepted again
 }
@@ -78,7 +79,6 @@ type pairing struct {
 	path    string // devices file; "" keeps devices in memory
 	devices []deviceRecord
 	window  *pairWindow
-	unauth  int
 	closed  bool // shutting down: no new windows or claims
 	now     func() time.Time
 }
@@ -117,6 +117,23 @@ func (p *pairing) save(devices []deviceRecord) error {
 }
 
 func credentialHash(credential string) [32]byte { return sha256.Sum256([]byte(credential)) }
+
+// hashes snapshots the verifiers for Noise lookup without holding the
+// registry lock during network I/O. Admission always rechecks membership.
+func (p *pairing) hashes() [][32]byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hashes := make([][32]byte, 0, len(p.devices))
+	for _, d := range p.devices {
+		var v [32]byte
+		if len(d.Hash) == hex.EncodedLen(len(v)) {
+			if _, err := hex.Decode(v[:], []byte(d.Hash)); err == nil {
+				hashes = append(hashes, v)
+			}
+		}
+	}
+	return hashes
+}
 
 // authenticate returns the device ID of a paired credential.
 func (p *pairing) authenticate(credential string) (string, bool) {
@@ -237,22 +254,39 @@ func (p *pairing) status() proto.PairingStatus {
 	return proto.PairingStatus{State: proto.PairOpen, WindowID: w.id, ExpiresAt: w.expires.UnixMilli()}
 }
 
-// claim checks a PIN from a client. A match consumes the PIN and returns
-// the waiting claim; wrong PINs from any client spend the window's shared
-// guess budget. Without an open window nothing is accepted.
-func (p *pairing) claim(invite, label string) (*pairClaim, time.Time, bool) {
-	sum := sha256.Sum256([]byte(invite))
+// reserve spends an attempt before CPace can answer, even if the client
+// disconnects or fails key confirmation. Window identity binds the later
+// request to this exact exchange, even if a new window reuses the same PIN.
+func (p *pairing) reserve() *pairWindow {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.expireLocked()
 	w := p.window
-	if p.closed || w == nil || w.consumed {
-		return nil, time.Time{}, false
+	if p.closed || w == nil || w.consumed || w.guesses >= pairInviteGuesses {
+		return nil
 	}
-	if subtle.ConstantTimeCompare(sum[:], w.invite[:]) != 1 {
-		if w.guesses++; w.guesses >= pairInviteGuesses {
-			p.closeWindowLocked()
-		}
+	w.guesses++
+	w.inFlight++
+	return w
+}
+
+// finish never refunds a guess. Closing on the final reservation itself
+// would incorrectly reject a valid PIN in the last (or a parallel) attempt.
+func (p *pairing) finish(w *pairWindow) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w.inFlight--
+	if p.window == w && !w.consumed && w.guesses >= pairInviteGuesses && w.inFlight == 0 {
+		p.closeWindowLocked()
+	}
+}
+
+func (p *pairing) claim(w *pairWindow, invite, label string) (*pairClaim, time.Time, bool) {
+	sum := sha256.Sum256([]byte(invite))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.expireLocked()
+	if p.closed || w == nil || p.window != w || w.consumed || subtle.ConstantTimeCompare(sum[:], w.invite[:]) != 1 {
 		return nil, time.Time{}, false
 	}
 	check, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
@@ -353,23 +387,6 @@ func (p *pairing) revoke(id string) error {
 	}
 	p.devices = devices
 	return nil
-}
-
-// enter and leave bound the unauthenticated /pair connections.
-func (p *pairing) enter() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.unauth >= pairMaxUnauth {
-		return false
-	}
-	p.unauth++
-	return true
-}
-
-func (p *pairing) leave() {
-	p.mu.Lock()
-	p.unauth--
-	p.mu.Unlock()
 }
 
 // cleanLabel keeps a short, printable, single-line device label.

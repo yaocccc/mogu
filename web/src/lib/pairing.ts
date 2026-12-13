@@ -1,6 +1,8 @@
 import { AUTH_VERSION, CHECK_RE, PIN_RE, isAllowedDaemonURL, isDeviceCredential, pairingURL, parseURL } from '@/protocol/auth'
 import { finite, obj, parseJSON, str } from './values'
-import { closeSocket, type SocketFactory, type SocketLike } from '@/protocol/client'
+import { closeSocket, reachable, type SocketFactory, type SocketLike } from '@/protocol/client'
+import { secureSocket } from '@/protocol/secure.mjs'
+import { healthURL } from './daemonurl'
 
 /**
  * Pairing a browser with a daemon (protocol/auth.ts).
@@ -139,11 +141,16 @@ function cleanLabel(s: string): string {
 }
 
 /**
- * pairDaemon runs one pairing exchange on its own short-lived socket: the
- * first frame carries the PIN and label; the daemon answers with the check
- * code (onPending); the same socket then receives the credential once the
- * host approves. Nothing is sent after the first frame. The socket is always
- * closed. Errors are PairError with a fixed reason.
+ * pairDaemon runs one pairing exchange on its own short-lived encrypted
+ * socket (secure.mjs: CPace over the PIN, then Noise; the PIN itself is never
+ * sent). The first message carries the PIN and label; the daemon answers with
+ * the check code (onPending); the same socket then receives the credential
+ * once the host approves. Nothing is sent after the first message. The socket
+ * is always closed. Errors are PairError with a fixed reason.
+ *
+ * A wrong PIN fails the key exchange, so the socket closes before it opens,
+ * just like an unreachable daemon; the unauthenticated /healthz tells them
+ * apart.
  */
 export function pairDaemon(opts: PairOptions): Promise<PairResult> {
   const target = pairingURL(opts.url)
@@ -151,7 +158,7 @@ export function pairDaemon(opts: PairOptions): Promise<PairResult> {
   const label = cleanLabel(opts.label) || defaultLabel()
   if (!PIN_RE.test(opts.pin)) return Promise.reject(new PairError('input'))
   if (opts.signal?.aborted) return Promise.reject(new PairError('cancelled'))
-  const make: SocketFactory = opts.socket ?? testFactory ?? ((u) => new WebSocket(u) as unknown as SocketLike)
+  const make: SocketFactory = opts.socket ?? testFactory ?? ((u, pin) => secureSocket(u, pin, true))
   return new Promise<PairResult>((resolve, reject) => {
     let sock: SocketLike | null = null
     let pending = false
@@ -172,7 +179,7 @@ export function pairDaemon(opts: PairOptions): Promise<PairResult> {
     timers.push(setTimeout(() => !pending && finish(new PairError('timeout')), opts.setupMs ?? 15_000))
     timers.push(setTimeout(() => finish(new PairError('timeout')), opts.totalMs ?? 180_000))
     try {
-      sock = make(target)
+      sock = make(target, opts.pin)
     } catch {
       finish(new PairError('unreachable'))
       return
@@ -190,7 +197,13 @@ export function pairDaemon(opts: PairOptions): Promise<PairResult> {
     s.onerror = () => {
       /* followed by close */
     }
-    s.onclose = () => finish(new PairError(opened ? 'rejected' : 'unreachable'))
+    s.onclose = () => {
+      if (opened) return finish(new PairError('rejected'))
+      // Handlers are dropped now: nothing more is read while /healthz is probed.
+      closeSocket(sock, '')
+      sock = null
+      void reachable(healthURL(opts.url)).then((up) => finish(new PairError(up ? 'rejected' : 'unreachable')))
+    }
     s.onmessage = (ev) => {
       if (typeof ev.data !== 'string' || ev.data.length > MAX_FRAME) return finish(new PairError('protocol'))
       const m = obj(parseJSON(ev.data))

@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
 )
 
 const dialTestCredential = "mogu_dev_dialTestCredential00001"
@@ -22,7 +22,7 @@ func countingServer(t *testing.T, tls bool) (string, *atomic.Int32, chan string)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		auths <- r.Header.Get("Authorization")
-		c, err := websocket.Accept(w, r, nil)
+		c, err := securetest.Accept(w, r, dialTestCredential)
 		if err != nil {
 			return
 		}
@@ -76,7 +76,7 @@ func TestDialRefusesUnsafeAddressWithoutDialing(t *testing.T) {
 }
 
 // Loopback ws:// (also by name) and wss:// work and keep the /ws path; the
-// credential goes only in the Authorization header.
+// credential is never sent in the upgrade.
 func TestDialAcceptsLoopbackAndTLS(t *testing.T) {
 	for _, tls := range []bool{false, true} {
 		address, _, auths := countingServer(t, tls)
@@ -90,7 +90,7 @@ func TestDialAcceptsLoopbackAndTLS(t *testing.T) {
 				t.Fatalf("path changed: %s", c.URL())
 			}
 			c.Close()
-			if got := <-auths; got != "Bearer "+dialTestCredential {
+			if got := <-auths; got != "" {
 				t.Fatalf("authorization %q", got)
 			}
 		}

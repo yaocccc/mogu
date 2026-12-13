@@ -10,8 +10,8 @@ function client(opts: Partial<ConstructorParameters<typeof MoguClient>[0]> = {})
   return new MoguClient({
     url: 'ws://127.0.0.1:8765/ws',
     credential: CRED,
-    socket: (url, protocols) => {
-      const s = new FakeSocket(url, protocols)
+    socket: (url, secret) => {
+      const s = new FakeSocket(url, secret)
       sockets.push(s)
       return s
     },
@@ -32,11 +32,28 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('MoguClient', () => {
-  it('offers the device credential as a subprotocol, never in the URL', () => {
+  it('hands the device credential to the secure transport, never in the URL', () => {
     const c = client()
     void c.connect()
     expect(sockets[0].url).toBe('ws://127.0.0.1:8765/ws')
-    expect(sockets[0].protocols).toEqual(['mogu.v1', 'mogu.auth.' + CRED])
+    expect(sockets[0].secret).toBe(CRED)
+  })
+
+  it('by default opens only the encrypted transport: no credential in the URL or subprotocols', () => {
+    const opened: { url: string; protocols: unknown }[] = []
+    vi.stubGlobal('WebSocket', class {
+      binaryType = ''
+      readyState = 0
+      constructor(url: string, protocols: unknown) { opened.push({ url, protocols }) }
+      close() {}
+    })
+    try {
+      void new MoguClient({ url: 'ws://127.0.0.1:8765/ws', credential: CRED }).connect()
+      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1'] }])
+      expect(JSON.stringify(opened)).not.toContain(CRED)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('refuses a master token, and plain ws:// to another computer from an https:// page, without opening a socket', async () => {

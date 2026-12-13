@@ -3,11 +3,11 @@ package client
 import (
 	"context"
 	"errors"
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,14 +15,10 @@ import (
 	"time"
 )
 
-func server(t *testing.T, h func(context.Context, *websocket.Conn)) string {
+func server(t *testing.T, h func(context.Context, *secure.Conn)) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer mogu_dev_clientTestCredential0001" {
-			http.Error(w, "unauthorized", 401)
-			return
-		}
-		ws, err := websocket.Accept(w, r, nil)
+		ws, err := securetest.Accept(w, r, "mogu_dev_clientTestCredential0001")
 		if err != nil {
 			return
 		}
@@ -35,22 +31,22 @@ func server(t *testing.T, h func(context.Context, *websocket.Conn)) string {
 func TestCorrelatedCallsOrderedResponseAndEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	address := server(t, func(ctx context.Context, c *websocket.Conn) {
+	address := server(t, func(ctx context.Context, c *secure.Conn) {
 		var a, b proto.Frame
-		if wsjson.Read(ctx, c, &a) != nil || wsjson.Read(ctx, c, &b) != nil {
+		if securetest.Read(ctx, c, &a) != nil || securetest.Read(ctx, c, &b) != nil {
 			return
 		}
 		for _, f := range []proto.Frame{b, a} {
-			wsjson.Write(ctx, c, proto.Frame{ID: f.ID, Result: f.Params})
+			securetest.Write(ctx, c, proto.Frame{ID: f.ID, Result: f.Params})
 		}
 		var q proto.Frame
-		wsjson.Read(ctx, c, &q)
-		wsjson.Write(ctx, c, proto.Frame{Event: "one"})
-		wsjson.Write(ctx, c, proto.Frame{ID: q.ID, Error: &proto.Error{Code: proto.CodeBusy, Message: "busy"}})
-		wsjson.Write(ctx, c, proto.Frame{Event: "two"})
-		wsjson.Read(ctx, c, &q)
-		wsjson.Write(ctx, c, proto.Frame{ID: q.ID, Error: &proto.Error{Code: proto.CodeReadOnly, Message: "owned"}})
-		wsjson.Read(ctx, c, &q)
+		securetest.Read(ctx, c, &q)
+		securetest.Write(ctx, c, proto.Frame{Event: "one"})
+		securetest.Write(ctx, c, proto.Frame{ID: q.ID, Error: &proto.Error{Code: proto.CodeBusy, Message: "busy"}})
+		securetest.Write(ctx, c, proto.Frame{Event: "two"})
+		securetest.Read(ctx, c, &q)
+		securetest.Write(ctx, c, proto.Frame{ID: q.ID, Error: &proto.Error{Code: proto.CodeReadOnly, Message: "owned"}})
+		securetest.Read(ctx, c, &q)
 	})
 	c, e := Dial(ctx, address, "mogu_dev_clientTestCredential0001")
 	require.NoError(t, e)
@@ -81,21 +77,21 @@ func TestAuthAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	received := make(chan struct{})
-	address := server(t, func(ctx context.Context, c *websocket.Conn) {
+	address := server(t, func(ctx context.Context, c *secure.Conn) {
 		var f proto.Frame
-		if wsjson.Read(ctx, c, &f) != nil {
+		if securetest.Read(ctx, c, &f) != nil {
 			return
 		}
 		close(received)
 		late := f
-		if wsjson.Read(ctx, c, &f) != nil {
+		if securetest.Read(ctx, c, &f) != nil {
 			return
 		}
-		wsjson.Write(ctx, c, proto.Frame{ID: late.ID})
-		wsjson.Write(ctx, c, proto.Frame{ID: f.ID, Result: []byte(`true`)})
-		wsjson.Read(ctx, c, &f)
+		securetest.Write(ctx, c, proto.Frame{ID: late.ID})
+		securetest.Write(ctx, c, proto.Frame{ID: f.ID, Result: []byte(`true`)})
+		securetest.Read(ctx, c, &f)
 	})
-	if _, e := Dial(ctx, address, "mogu_dev_wrongTestCredential0001"); e == nil || !strings.Contains(e.Error(), "401") {
+	if _, e := Dial(ctx, address, "mogu_dev_wrongTestCredential0001"); !errors.Is(e, ErrUnauthorized) {
 		t.Fatal(e)
 	}
 	c, e := Dial(ctx, address, "mogu_dev_clientTestCredential0001")

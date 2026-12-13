@@ -20,6 +20,7 @@ import (
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure"
 )
 
 func TestListenAddresses(t *testing.T) {
@@ -149,9 +150,11 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 	m := regexp.MustCompile(`Invite code: (\S+)`).FindStringSubmatch(out)
 	require.That(t, err == nil && m != nil, out, err)
 	// The device side.
-	dev, _, err := websocket.Dial(t.Context(), strings.TrimSuffix(e.URL, proto.WSPath)+proto.PairPath, nil)
+	ws, _, err := websocket.Dial(t.Context(), strings.TrimSuffix(e.URL, proto.WSPath)+proto.PairPath, &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol}})
 	require.NoError(t, err)
-	defer dev.CloseNow()
+	defer ws.CloseNow()
+	dev, err := secure.PairClient(t.Context(), ws, m[1], 4096)
+	require.NoError(t, err)
 	read := func() proto.PairReply {
 		t.Helper()
 		_, b, err := dev.Read(t.Context())

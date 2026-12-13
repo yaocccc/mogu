@@ -17,8 +17,17 @@ after(async () => {
 })
 
 test('connect, send, abort, and restore the viewed session on reload', async () => {
-  const { context, page, errors } = await open(browser, server.base)
-  // The token fragment is removed at once and only kept for this browser tab.
+  // Playwright is looking at the actual network, not the RPC fixture adapter.
+  const wires = []
+  const { context, page, errors } = await open(browser, server.base, undefined, {
+    onWire(socket) {
+      const wire = { path: new URL(socket.url()).pathname, sent: [], received: [] }
+      wires.push(wire)
+      socket.on('framesent', ({ payload }) => wire.sent.push(payload))
+      socket.on('framereceived', ({ payload }) => wire.received.push(payload))
+    },
+  })
+  // A remembered pairing must not leak into browser navigation.
   assert.ok(!page.url().includes('token'), 'token left in the address: ' + page.url())
   const storage = await page.evaluate(() => ({ local: JSON.stringify(localStorage), session: JSON.stringify(sessionStorage) }))
   assert.ok(!storage.local.includes(env.token), 'token in localStorage without "remember"')
@@ -49,6 +58,26 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   assert.ok(await page.getByText('/mogu-slow').first().isVisible(), 'the session did not load')
   assert.ok(!page.url().includes('token'))
+  const pairs = wires.filter(w => w.path === '/pair')
+  const devices = wires.filter(w => w.path === '/ws')
+  assert.equal(pairs.length, 1, 'reload should not pair again')
+  assert.ok(devices.length >= 2, 'expected fresh encrypted connection after reload')
+  for (const wire of wires) {
+    for (const frame of [...wire.sent, ...wire.received]) {
+      assert.ok(Buffer.isBuffer(frame), 'plaintext WebSocket frame')
+      for (const clear of ['"invite"', 'mogu_dev_', 'daemon.info', '/mogu-slow', 'Fixture prompt completed']) {
+        assert.ok(!frame.includes(clear), 'cleartext in a WebSocket frame')
+      }
+    }
+  }
+  const lengths = frames => frames.slice(0, 2).map(f => f.length)
+  assert.deepEqual(lengths(pairs[0].sent), [48, 48]) // CPace A, Noise 1
+  assert.deepEqual(lengths(pairs[0].received), [32, 48]) // CPace B, Noise 2
+  for (const device of devices) {
+    assert.equal(device.sent[0].length, 112) // nonce, lookup tag, Noise 1
+    assert.deepEqual(lengths(device.received), [48, 19]) // Noise 2, sealed ok
+  }
+  assert.ok(!devices[0].sent[0].equals(devices.at(-1).sent[0]), 'reused hello')
   assert.deepEqual(errors, [])
   console.log('screenshot', desktop)
   await context.close()

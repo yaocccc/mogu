@@ -5,28 +5,33 @@
  * daemon host opens a short pairing window with a seven-digit PIN, the page
  * presents the PIN on the separate pairing socket (".../pair"), both sides
  * show the same six-digit check code and the host approves it. Only then the
- * page receives its own device credential ("mogu_dev_…"), which it offers as
- * the WebSocket subprotocol "mogu.auth.<credential>" next to "mogu.v1" — never
- * in a URL, query or log.
+ * page receives its own device credential ("mogu_dev_…"). It is never put in
+ * a URL, query, header, subprotocol or log.
+ *
+ * Every daemon WebSocket is encrypted end to end (secure.mjs, subprotocol
+ * "mogu.noise.v1"): the pairing socket runs CPace over the PIN and then
+ * Noise, so the PIN is never sent and cannot be guessed offline; the main
+ * socket runs Noise keyed by the device credential, which is then proven
+ * inside the encrypted channel. There is no plaintext fallback.
  *
  * Transport depends only on the page itself. An https:// page must use
  * wss:// (browsers block ws:// from it as mixed content), except ws:// to this
  * computer's literal loopback, which never leaves the machine. An http:// page
- * (or no page, in tests) may use ws:// or wss:// to any host. Plain ws:// is
- * not encrypted: the PIN, the device credential and all session content can
- * be read or altered by anyone on the networks in between, so use it only on
- * a trusted network and use wss:// across the internet. The daemon and the
+ * (or no page, in tests) may use ws:// or wss:// to any host. The WebSocket
+ * content is encrypted either way, but a page loaded over plain http:// can
+ * itself be altered by anyone on the networks in between, so serve the page
+ * over https:// (or locally) beyond a trusted network. The daemon and the
  * page are usually on different ports (the daemon serves only WebSockets; a
  * separate web server serves the page).
  */
 
-export const AUTH_VERSION = 1
-export const WS_SUBPROTOCOL = 'mogu.v1'
-export const WS_AUTH_PREFIX = 'mogu.auth.'
+export const AUTH_VERSION = 2
+/** The only subprotocol offered and accepted on daemon WebSockets (secure.mjs). */
+export const WS_SUBPROTOCOL = 'mogu.noise.v1'
 export const DEVICE_CREDENTIAL_PREFIX = 'mogu_dev_'
 export const PAIR_SEGMENT = 'pair'
 
-/** A device credential issued by pairing (URL-safe, usable as a subprotocol token). */
+/** A device credential issued by pairing (URL-safe). */
 const CREDENTIAL_RE = /^mogu_dev_[A-Za-z0-9_-]{16,240}$/
 /** The host's short-lived pairing PIN. */
 export const PIN_RE = /^\d{7}$/
@@ -35,11 +40,6 @@ export const CHECK_RE = /^\d{6}$/
 
 export function isDeviceCredential(v: unknown): v is string {
   return typeof v === 'string' && CREDENTIAL_RE.test(v)
-}
-
-/** authProtocols is the subprotocol list offered on the main WebSocket. */
-export function authProtocols(credential: string): string[] {
-  return [WS_SUBPROTOCOL, WS_AUTH_PREFIX + credential]
 }
 
 export function parseURL(url: string | null): URL | null {
@@ -72,7 +72,7 @@ function pageHref(): string {
   return typeof location === 'undefined' ? '' : location.href
 }
 
-/** isPlainRemoteURL: a ws:// address that leaves this computer (not encrypted). */
+/** isPlainRemoteURL: a ws:// address that leaves this computer (no TLS; content is still encrypted by secure.mjs). */
 export function isPlainRemoteURL(url: string): boolean {
   const u = parseURL(url)
   return !!u && u.protocol === 'ws:' && !!u.hostname && !isLiteralLoopback(u.hostname)

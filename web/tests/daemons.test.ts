@@ -21,8 +21,8 @@ async function setup() {
   workspace.installWorkspaceStore()
   sessions.installSessionStore()
   const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url, protocols) => {
-    const s = new FakeSocket(url, protocols)
+  connection.setSocketFactory((url, secret) => {
+    const s = new FakeSocket(url, secret)
     sockets.push(s)
     return s
   })
@@ -184,7 +184,7 @@ describe('switching', () => {
     await done
     expect(sockB.url).toContain(':9000/')
     expect(sockB.url).not.toContain('mogu_dev_')
-    expect(sockB.protocols).toEqual(['mogu.v1', 'mogu.auth.' + CB])
+    expect(sockB.secret).toBe(CB)
     expect(sockB.methods()).not.toContain(Methods.SessionSubscribe)
     expect(sessions.sessions.tabs.map((t) => t.draft)).toEqual([''])
     expect(sessions.activeTabs.value).toEqual([]) // the Active list belongs to A's visit
@@ -252,7 +252,7 @@ describe('switching', () => {
     const sockA = await open({ hostname: 'lan-a' })
     await done
     expect(sockA.url).toBe(P1)
-    expect(sockA.protocols).toEqual(['mogu.v1', 'mogu.auth.' + CA])
+    expect(sockA.secret).toBe(CA)
     sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on lan A')
 
     done = store.switchTo(b.id)
@@ -260,7 +260,7 @@ describe('switching', () => {
     const sockB = await open({ hostname: 'lan-b', pid: 300, startedAt: 3000 })
     await done
     expect(sockB.url).toBe(P2)
-    expect(sockB.protocols).toEqual(['mogu.v1', 'mogu.auth.' + CB])
+    expect(sockB.secret).toBe(CB)
     expect(sockets.filter((s) => !s.closed)).toEqual([sockB])
     expect(sessions.sessions.tabs.map((t) => t.draft)).toEqual([''])
     sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on lan B')

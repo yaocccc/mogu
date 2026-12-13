@@ -12,7 +12,7 @@ export class FakeSocket implements SocketLike {
   closed = false
   constructor(
     readonly url: string,
-    readonly protocols?: string[],
+    readonly secret?: string,
   ) {}
   send(data: string) {
     if (this.readyState !== 1) throw new Error('not open')

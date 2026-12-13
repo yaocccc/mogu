@@ -6,51 +6,33 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/secure"
 )
 
-// deviceCredential reads a paired credential from "Authorization: Bearer"
-// or, for browsers, from the offered subprotocol "mogu.auth.<credential>".
-// Query parameters and forwarded headers are never consulted.
-func deviceCredential(r *http.Request) (string, bool) {
-	if v := r.Header.Get("Authorization"); v != "" {
-		token, ok := strings.CutPrefix(v, "Bearer ")
-		return token, ok && token != ""
-	}
-	found := ""
-	for _, h := range r.Header.Values("Sec-WebSocket-Protocol") {
-		for p := range strings.SplitSeq(h, ",") {
-			if v, ok := strings.CutPrefix(strings.TrimSpace(p), proto.WSAuthSubprotocolPrefix); ok {
-				if found != "" {
-					return "", false // ambiguous
-				}
-				found = v
-			}
-		}
-	}
-	return found, found != ""
-}
-
 // servePair runs one short-lived pairing attempt on the public listener.
-func (s *Server) servePair(w http.ResponseWriter, r *http.Request) {
-	if !s.pairing.enter() {
-		http.Error(w, "busy", http.StatusServiceUnavailable)
-		return
+func (s *Server) servePair(ws *websocket.Conn) {
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	first, firstCancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer firstCancel()
+	var window *pairWindow
+	c, err := secure.PairServer(first, ws, func() ([32]byte, bool) {
+		window = s.pairing.reserve()
+		if window == nil {
+			return [32]byte{}, false
+		}
+		return window.invite, true
+	}, pairFrameLimit)
+	if window != nil {
+		defer s.pairing.finish(window)
 	}
-	defer s.pairing.leave()
-	// The invite is an explicit capability, so any origin may present it.
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
-	defer c.CloseNow()
-	c.SetReadLimit(pairFrameLimit)
-	ctx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
 	write := func(reply proto.PairReply) error {
 		reply.Version = proto.AuthVersion
 		data, _ := json.Marshal(reply)
@@ -62,7 +44,6 @@ func (s *Server) servePair(w http.ResponseWriter, r *http.Request) {
 		// No close handshake: a silent client must not hold a slot.
 		_ = write(proto.PairReply{State: proto.PairFailed})
 	}
-	first, firstCancel := context.WithTimeout(ctx, pairFirstFrame)
 	kind, data, err := c.Read(first)
 	firstCancel()
 	var req proto.PairRequest
@@ -70,7 +51,7 @@ func (s *Server) servePair(w http.ResponseWriter, r *http.Request) {
 		fail()
 		return
 	}
-	claim, expires, ok := s.pairing.claim(req.Invite, req.Label)
+	claim, expires, ok := s.pairing.claim(window, req.Invite, req.Label)
 	if !ok {
 		fail()
 		return
@@ -92,6 +73,7 @@ func (s *Server) servePair(w http.ResponseWriter, r *http.Request) {
 		defer close(gone)
 		_, _, _ = c.Read(ctx)
 	}()
+	defer func() { cancel(); <-gone }()
 	timer := time.NewTimer(time.Until(expires))
 	defer timer.Stop()
 	select {
@@ -166,7 +148,7 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		s.serveWS(w, r, "", nil)
+		s.serveSocket(w, r, true)
 	case proto.PairingOpenPath:
 		opened, err := s.pairing.open()
 		reply(w, opened, err)

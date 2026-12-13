@@ -137,7 +137,6 @@ type Model struct {
 	routeSpeed                   map[string]string // tui.json "routeSpeed": explicit native Codex speed
 	reattach                     bool
 	needCwd                      bool // the current daemon's project directory waits for daemon.info
-	viaStart                     bool // the current daemon is dialed with startDial
 
 	// Projects (projects.*): the list is the daemon user's, shared with
 	// pi-goui; the selection is ours. opts.Cwd is the selected project's
@@ -236,7 +235,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.parked, m.memCreds = map[string]*daemonScope{}, map[string]string{}
 	m.watches = make(map[string]*daemonWatch)
 	m.visited = c != nil
-	m.startDial, m.startKey, m.startURL, m.viaStart = dial, m.daemonKey(), m.daemonURL, true
+	m.startDial, m.startKey, m.startURL = dial, m.daemonKey(), m.daemonURL
 	m.cur = m.addTab(opts.Cwd) // the startup draft
 	if opts.Notice != "" {
 		m.warn(opts.Notice)

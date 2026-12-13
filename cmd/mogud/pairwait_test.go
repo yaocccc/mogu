@@ -268,7 +268,7 @@ func TestPairWaitPrivateHTTP(t *testing.T) {
 	res := finish(t, done)
 	require.That(t, res.err == nil, res.err)
 	wantWeb := "http://192.168.31.141:8888/#daemon=" + url.QueryEscape("ws://10.147.83.2:8765/ws") + "&pin=0142746"
-	for _, want := range []string{"Link: ws://10.147.83.2:8765/ws#pin=0142746", "WebUI: " + wantWeb, "does not encrypt", "camera app"} {
+	for _, want := range []string{"Link: ws://10.147.83.2:8765/ws#pin=0142746", "WebUI: " + wantWeb, "trusted private network", "camera app"} {
 		require.Thatf(t, strings.Contains(res.out, want), "output lacks %q:\n%s", want, res.out)
 	}
 	require.Thatf(t, !strings.Contains(res.out, "loopback"), "loopback note for a private address:\n%s", res.out)
@@ -297,7 +297,7 @@ func TestPairWaitDefaults(t *testing.T) {
 	}
 
 	out := share(t, []string{"ws://127.0.0.1:8765/ws", "ws://192.168.31.141:8765/ws", "ws://10.147.83.2:8765/ws"}, "")
-	for _, want := range []string{"Link: ws://192.168.31.141:8765/ws#pin=", "Also reachable at: ws://10.147.83.2:8765/ws", "does not encrypt"} {
+	for _, want := range []string{"Link: ws://192.168.31.141:8765/ws#pin=", "Also reachable at: ws://10.147.83.2:8765/ws", "trusted private network"} {
 		require.Thatf(t, strings.Contains(out, want), "output lacks %q:\n%s", want, out)
 	}
 	if strings.Contains(out, "Also reachable at: ws://127.0.0.1") || strings.Contains(out, "camera app") || strings.Contains(out, "MASTER-SECRET") {
@@ -311,7 +311,7 @@ func TestPairWaitDefaults(t *testing.T) {
 	// mogud.json supplies both addresses.
 	const conf = `{"publicUrl":"wss://mogu.example/ws","webUrl":"https://web.example/"}`
 	out = share(t, []string{"ws://192.168.31.141:8765/ws"}, conf)
-	if !strings.Contains(out, "Link: wss://mogu.example/ws#pin=") || !strings.Contains(out, "WebUI: https://web.example/#daemon=") || strings.Contains(out, "does not encrypt") {
+	if !strings.Contains(out, "Link: wss://mogu.example/ws#pin=") || !strings.Contains(out, "WebUI: https://web.example/#daemon=") || strings.Contains(out, "trusted private network") {
 		t.Fatalf("config:\n%s", out)
 	}
 	// Flags win over mogud.json.

@@ -4,12 +4,13 @@
 // sidebar and details panes (drag, double click, keys).
 //
 // The Markdown sample is added to the snapshots the page receives (a
-// WebSocket route in the browser), since the fake Pi only answers with a
+// decrypted RPC fixture in the browser), since the fake Pi only answers with a
 // fixed line; nothing is changed in the daemon or its files.
 // Run with: bash scripts/e2e.sh e2e/shell.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { env, launch, open, send, serve, shot } from './helpers.mjs'
+import { routeRPC } from './rpc.mjs'
 
 let server
 let browser
@@ -83,21 +84,15 @@ const SAMPLE = [
 async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'light') {
   const { context, page, errors } = await open(browser, server.base, viewport, { colorScheme })
   let armed = false
-  await context.routeWebSocket(/\/ws/, (ws) => {
-    const upstream = ws.connectToServer()
-    ws.onMessage((m) => upstream.send(m))
-    upstream.onMessage((m) => {
-      try {
-        const f = JSON.parse(String(m))
-        const snap = f.result && typeof f.result === 'object' && Array.isArray(f.result.items) && 'revision' in f.result ? f.result : null
-        if (armed && snap && !snap.meta?.busy && snap.items.some((i) => i.role === 'user')) {
-          snap.items.push({ id: 'md-user', role: 'user', text: 'MD_SAMPLE' }, { id: 'md-sample', role: 'assistant', text: SAMPLE, messageIndex: 990 })
-          return ws.send(JSON.stringify(f))
-        }
-      } catch {}
-      ws.send(m)
-    })
-  })
+  await routeRPC(context, server.base, () => ({
+    response(f) {
+      const snap = f.result
+      if (armed && Array.isArray(snap?.items) && 'revision' in snap && !snap.meta?.busy && snap.items.some(i => i.role === 'user')) {
+        snap.items.push({ id: 'md-user', role: 'user', text: 'MD_SAMPLE' }, { id: 'md-sample', role: 'assistant', text: SAMPLE, messageIndex: 990 })
+        return f
+      }
+    },
+  }))
   await send(page, 'hi shell')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   await page.waitForTimeout(400)

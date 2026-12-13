@@ -1,0 +1,34 @@
+// Imported ONLY by the sandbox's RPC fixture build. Wrap the *application*
+// side: pairing, authentication and all on-wire records use real secure.mjs.
+import { secureSocket as connect } from '../src/protocol/secure.mjs'
+
+export function secureSocket(url, secret, pairing) {
+  const socket = connect(url, secret, pairing)
+  const { __observeRPC: observe, __routeRPC: route } = globalThis
+  if (pairing || (!observe && !route)) return socket
+  const id = crypto.randomUUID()
+  const app = {
+    get readyState() { return socket.readyState },
+    close: () => socket.close(),
+    send(data) {
+      observe?.(id, 'framesent', data)
+      if (!route) return socket.send(data)
+      route(id, 'request', data).then(reply => {
+        if (socket.readyState !== 1) return
+        if (reply) app.onmessage?.({ data: reply })
+        else socket.send(data)
+      })
+    },
+  }
+  socket.onopen = ev => app.onopen?.(ev)
+  socket.onclose = ev => app.onclose?.(ev)
+  socket.onerror = ev => app.onerror?.(ev)
+  socket.onmessage = ({ data }) => {
+    observe?.(id, 'framereceived', data)
+    if (!route) return app.onmessage?.({ data })
+    route(id, 'response', data).then(replacement => {
+      if (socket.readyState === 1) app.onmessage?.({ data: replacement ?? data })
+    })
+  }
+  return app
+}

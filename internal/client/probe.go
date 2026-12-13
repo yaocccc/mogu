@@ -13,7 +13,7 @@ import (
 var (
 	// ErrDaemonAddress: the address is not a credential-free ws:// or wss:// URL.
 	ErrDaemonAddress = errors.New("invalid daemon address")
-	// ErrDaemonAuth: the daemon refused the token (HTTP 401 or 403).
+	// ErrDaemonAuth: the peer refused the token (HTTP 401/403 or close 4401).
 	ErrDaemonAuth = errors.New("daemon rejected the token")
 	// ErrDaemonProtocol: the peer is not a compatible mogud (bad reply or
 	// another protocol version).
@@ -40,7 +40,7 @@ func ProbeDaemon(ctx context.Context, address, token string) error {
 			return ErrNotPaired
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		case errors.Is(err, ErrUnauthorized) || status == http.StatusForbidden:
 			return ErrDaemonAuth
 		}
 		return ErrDaemonUnreachable

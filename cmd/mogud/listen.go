@@ -19,8 +19,8 @@ var errListenHost = errors.New("mogud listens only on loopback (127.0.0.1, ::1, 
 
 // plainPrivateNote is printed when a listener is on a private network
 // address rather than loopback.
-const plainPrivateNote = "Note: plain WebSocket (ws://) on a private network address. Mogu does not encrypt it: " +
-	"use it only on a trusted private network. TCP still accepts only paired device credentials."
+const plainPrivateNote = "Note: ws:// on a private network address. Mogu encrypts the connection, but metadata stays visible " +
+	"and an http:// WebUI can be altered in transit: use it only on a trusted private network. TCP still accepts only paired device credentials."
 
 // parseListen splits comma-separated listen addresses, trims them, drops
 // duplicates and checks each (checkListen). At least one and at most

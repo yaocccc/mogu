@@ -96,17 +96,18 @@ npm run dev
 
 ## 安全与数据
 
-- `mogud` 监听回环地址（默认 `127.0.0.1:8765`）。`--listen`（或 `mogud.json` 的 `listen`）可以再加上私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`），在可信私网中提供明文 `ws://`；通配地址、公网地址和主机名都会被拒绝。**持有凭据的人可以用 daemon 用户的权限运行启用的 agent 及其工具（读写文件、执行命令）。** Mogu 不是沙箱。
+- `mogud` 监听回环地址（默认 `127.0.0.1:8765`）。`--listen`（或 `mogud.json` 的 `listen`）可以再加上私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`），在私网中提供 `ws://`；通配地址、公网地址和主机名都会被拒绝。**持有凭据的人可以用 daemon 用户的权限运行启用的 agent 及其工具（读写文件、执行命令）。** Mogu 不是沙箱。
 - 会话正文由 Pi JSONL 或 Codex 线程保存。备份时请同时保护原生历史和[已停机的状态目录](docs/guide.zh-CN.md#停写备份与恢复)。SQLite 索引保存身份引用和收据。写锁只约束共用同一用户锁注册表的 Mogu daemon，请避免独立运行的 CLI 同时写入。
 - 通过 TCP 连接的客户端（远程 TUI、WebUI、脚本）都必须**配对**：在 daemon 主机运行 `bin/mogud --pair`，在设备上输入 7 位 PIN，核对两边显示的 6 位校验码，并在主机输入该码批准。每台设备有独立凭据，可用 `mogud pair list` 查看、`mogud pair revoke ID` 撤销。详见[配对](docs/guide.zh-CN.md#配对)。
-- 没有内置 TLS。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或用 SSH 隧道转到回环地址。Go 客户端和 TUI 只对回环地址或私网 IPv4 字面地址接受明文 `ws://`，WebUI 在 `http://` 页面下接受明文 `ws://`；此时 PIN、设备凭据和会话内容都不加密，只应在你信任的局域网或覆盖网络中使用（见[私网直连](docs/guide.zh-CN.md#私网直连明文-ws)）。daemon 不提供 WebUI 网页：请在另一个端口提供 `web/dist`。
+- TCP 上的 WebSocket（`/ws`、`/pair`）始终加密（Noise，PIN 配对使用 CPace），明文 `ws://` 也不例外，且不会回退到明文。没有内置 TLS：跨公网请通过可信 TLS 反向代理使用 `wss://`，或用 SSH 隧道转到回环地址。Go 客户端和 TUI 只对回环地址或私网 IPv4 字面地址接受明文 `ws://`，WebUI 在 `http://` 页面下接受 `ws://`。通过明文 `http://` 加载的页面本身可能在网络上被篡改，只应在你信任的网络中使用（见[私网直连](docs/guide.zh-CN.md#私网直连明文-ws)、[传输加密](docs/protocol.zh-CN.md#传输加密)）。daemon 不提供 WebUI 网页：请在另一个端口提供 `web/dist`。
+- 升级到加密传输后已有配对继续有效，但新旧版本之间无法互连：请同时升级 `mogud`、远程 TUI 和 WebUI 文件。`paired-devices.json` 须保密：其中的哈希也用于向设备证明 daemon 的身份。
 - 状态保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），包括发现记录、私有 socket、token、项目列表（`projects.json`）、Dashboard 与套餐额度缓存和客户端设置 `tui.json`。会话写锁始终在 `~/.config/mogu/locks`，不随状态目录变化。daemon 配置（`mogud.json`）和已配对设备（仅凭据哈希，`paired-devices.json`）也在状态目录中；旧版本留在 `~/.config/mogud` 的设备文件会在启动时迁移进来。目录权限 `0700`，敏感文件 `0600`。Pi 自己的数据（Pi agent 目录中的设置、登录、模型和会话）仍由 Pi 保存在原处。
 - Dashboard 历史统计汇总 daemon 已配置的 Pi agent 目录和原生 Codex 会话文件中的各个项目，只配对可信设备。
 - 配置了 Pi agent 目录时，套餐额度默认开启。有客户端连接时，daemon 会用 Pi 已有的 OAuth 登录查询 `chatgpt.com` 和 `api.anthropic.com`，每个提供方最多每分钟一次；凭据不会发给客户端。启动时加 `mogud --no-plan-usage` 即可关闭。
 
 ## 自己写客户端
 
-Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、编辑器插件、脚本、聊天机器人。只要符合协议，它就能列出和打开会话、接收流式回复、发送消息、插话、中止、回答扩展对话框，能力与 `mogu` 相同。你不需要 Go，也不需要本仓库的任何代码，任何语言里的一个 WebSocket 库加一个 JSON 解析器就够了。
+Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、编辑器插件、脚本、聊天机器人。只要符合协议，它就能列出和打开会话、接收流式回复、发送消息、插话、中止、回答扩展对话框，能力与 `mogu` 相同。你不需要 Go，也不需要本仓库的任何代码，任何语言里的一个 WebSocket 库、[协议](docs/protocol.zh-CN.md#传输加密)所述的 Noise/CPace 传输加密（仅 TCP 需要，本机 Unix socket 不需要）加一个 JSON 解析器就够了。
 
 - [协议指南](docs/protocol.zh-CN.md)（[English](docs/protocol.md)）：连接、消息格式、会话流程、错误码与兼容性规则。
 - [最小客户端](examples/minimal-client/main.go)可检查版本、列出活动会话、查询操作回执，不引用本模块的任何包。

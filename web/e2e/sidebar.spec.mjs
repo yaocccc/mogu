@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
+import { routeRPC } from './rpc.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const projDir = join(sandbox, 'proj')
@@ -509,23 +510,16 @@ async function usagePage(viewport, colorScheme, sidebarWidth) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US' })
   if (sidebarWidth) await context.addInitScript(widthInit(sidebarWidth), sidebarWidth)
   const errors = []
-  await context.routeWebSocket(/\/ws/, (ws) => {
-    const server = ws.connectToServer()
+  await routeRPC(context, server.base, () => {
     let usageId = -1
-    ws.onMessage((m) => {
-      try {
-        const f = JSON.parse(String(m))
+    return {
+      request(f) {
         if (f.method === 'usage.plans') usageId = f.id
-      } catch {}
-      server.send(m)
-    })
-    server.onMessage((m) => {
-      try {
-        const f = JSON.parse(String(m))
-        if (f.id === usageId && f.result) return ws.send(JSON.stringify({ id: f.id, result: { plans: PLANS() } }))
-      } catch {}
-      ws.send(m)
-    })
+      },
+      response(f) {
+        if (f.id === usageId && f.result) return { id: f.id, result: { plans: PLANS() } }
+      },
+    }
   })
   const page = await context.newPage()
   page.on('pageerror', (e) => errors.push(String(e)))
@@ -891,21 +885,15 @@ test('Todo shows four whole rows and keeps the step in progress in sight', async
   ]) {
     stage = 0
     const context = await browser.newContext({ viewport: look.viewport, deviceScaleFactor: 1, colorScheme: look.colorScheme, locale: 'en-US' })
-    await context.routeWebSocket(/\/ws/, (ws) => {
-      const upstream = ws.connectToServer()
-      ws.onMessage((m) => upstream.send(m))
-      upstream.onMessage((m) => {
-        try {
-          const f = JSON.parse(String(m))
-          const meta = f.result?.meta ?? f.data?.meta
-          if (meta && Array.isArray(meta.plan) && meta.plan.length === 3) {
-            meta.plan = longPlan()
-            return ws.send(JSON.stringify(f))
-          }
-        } catch {}
-        ws.send(m)
-      })
-    })
+    await routeRPC(context, server.base, () => ({
+      response(f) {
+        const meta = f.result?.meta ?? f.data?.meta
+        if (Array.isArray(meta?.plan) && meta.plan.length === 3) {
+          meta.plan = longPlan()
+          return f
+        }
+      },
+    }))
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { openSync, closeSync, renameSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { launch, open, send, serve, shot } from './helpers.mjs'
+import { observeRPC, waitForReply } from './rpc.mjs'
 
 function publishConfig(path, json) {
   const tmp = path + '.' + randomUUID()
@@ -23,7 +24,7 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   try {
     const { page, errors } = await open(browser, server.base, {width:390,height:844})
     const frames = []
-    page.on('websocket', ws => ws.on('framesent', f => { const q = JSON.parse(f.payload); frames.push({method:q.method, params:q.params}) }))
+    await observeRPC(page, server.base, ws => ws.on('framesent', f => { const q = JSON.parse(f.payload); frames.push({method:q.method, params:q.params}) }))
     const input = page.getByTestId('composer-input')
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter=""]').click()
@@ -151,7 +152,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     // Listen on the reconnected socket, not the one closed by the reload.
     let finalSocket
     const owners = new Map()
-    page.on('websocket', ws => {
+    await observeRPC(page, server.base, ws => {
       finalSocket = ws
       ws.on('framesent', f => calls.push(JSON.parse(f.payload)))
       ws.on('framereceived', f => {
@@ -168,19 +169,19 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await ack.click()
     await page.getByText(/does not confirm delivery, unlock native history, resend input or resume the queue/).waitFor()
     publishConfig(conf,'{}') // a new writer can read the exited writer's thread
-    const released = finalSocket.waitForEvent('framereceived', {timeout:15000, predicate: f => {
+    const released = waitForReply(finalSocket, f => {
       const { event, data } = JSON.parse(f.payload)
       const meta = data?.meta
       const ackId = calls.find(q=>q.method==='operations.acknowledge')?.params.operationId
       return event === 'session.patch' && meta?.logicalId && meta.logicalId === owners.get(ackId) && !meta.switchState && !meta.pendingOperations?.length
-    }})
+    })
     await page.getByRole('button',{name:'Confirm end of waiting'}).click()
     await released
     await page.getByRole('button',{name:'Check receipt'}).waitFor({state:'hidden'})
     assert.equal(await page.getByTestId('composer-input').inputValue(),'')
     assert.equal(calls.filter(q => q.method==='operations.acknowledge').length,1)
     assert.equal(calls.filter(q => ['session.submit','session.resumePending','session.new'].includes(q.method)).length,0)
-    const response = finalSocket.waitForEvent('framereceived', f => {
+    const response = waitForReply(finalSocket, f => {
       const reply = JSON.parse(f.payload)
       return calls.some(q => q.method === 'session.submit' && q.id === reply.id)
     })

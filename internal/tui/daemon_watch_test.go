@@ -11,10 +11,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -63,19 +62,19 @@ func TestMultiDaemonActive(t *testing.T) {
 		return s, nil
 	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, nil)
+		c, err := securetest.Accept(w, r, switchCredential)
 		if err != nil {
 			return
 		}
 		defer c.CloseNow()
 		for {
 			var f proto.Frame
-			if wsjson.Read(r.Context(), c, &f) != nil {
+			if securetest.Read(r.Context(), c, &f) != nil {
 				return
 			}
 			b.requests <- f
 			res := b.reply(f)
-			if wsjson.Write(r.Context(), c, res) != nil {
+			if securetest.Write(r.Context(), c, res) != nil {
 				return
 			}
 			if f.Method == proto.MethodSessionsLive && strings.Contains(string(res.Result), "Build B") {
@@ -83,9 +82,9 @@ func TestMultiDaemonActive(t *testing.T) {
 				s.Status, s.Title = proto.StatusWaiting, "Approval B"
 				extra := proto.SessionInfo{Session: "c", LogicalID: "other", Title: "New work", Status: proto.StatusWorking,
 					WorkingStartedAt: nowB.Add(-9 * time.Second).UnixMilli()}
-				_ = wsjson.Write(r.Context(), c, proto.Frame{Event: proto.EventSessionsLive, Data: raw(proto.SessionsLive{Sessions: []proto.SessionInfo{s, extra}})})
-				_ = wsjson.Write(r.Context(), c, proto.Frame{Event: proto.EventProjectsChanged, Data: raw(proto.ProjectsResult{Projects: []proto.Project{{Name: "Renamed B", Cwd: "/project"}}})})
-				_ = wsjson.Write(r.Context(), c, proto.Frame{Event: proto.EventSessionsChanged})
+				_ = securetest.Write(r.Context(), c, proto.Frame{Event: proto.EventSessionsLive, Data: raw(proto.SessionsLive{Sessions: []proto.SessionInfo{s, extra}})})
+				_ = securetest.Write(r.Context(), c, proto.Frame{Event: proto.EventProjectsChanged, Data: raw(proto.ProjectsResult{Projects: []proto.Project{{Name: "Renamed B", Cwd: "/project"}}})})
+				_ = securetest.Write(r.Context(), c, proto.Frame{Event: proto.EventSessionsChanged})
 			}
 		}
 	}))
@@ -381,11 +380,11 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("stopping the monitor did not close connection")
 	}
-	_, rejected := newGuardedDaemon(t, func(*http.Request) bool { return false })
+	_, rejected := newGuardedDaemon(t)
 	m.memCreds[rejected] = switchCredential
 	m.parked[rejected] = &daemonScope{key: rejected, url: rejected, visited: true}
 	refusal := watchStep(t, m.startWatch(m.parked[rejected].item(), 0))
-	require.That(t, m.handle(refusal) == nil && m.watches[rejected].refused && m.memCreds[rejected] == "")
+	require.That(t, m.handle(refusal) == nil && m.watches[rejected].refused && m.memCreds[rejected] == switchCredential)
 	v = watchStep(t, m.startWatch(it, 0))
 	m.handle(v)
 	m.openPairForm(url, "")

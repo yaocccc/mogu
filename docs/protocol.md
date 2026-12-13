@@ -4,7 +4,7 @@
 
 Mogu is **protocol-first**. The daemon `mogud` exposes everything it can do through one documented protocol: JSON messages over a WebSocket. Any program that speaks it is a full Mogu client: a terminal UI, a web page, a mobile app, an editor plugin, a script, a chat bot, or anything else you can think of.
 
-The official terminal client `mogu` is just one implementation. It has no private channel to the daemon: it uses exactly the methods and events described here, and it imports the same [`internal/proto`](../internal/proto/proto.go) definitions any Go client could copy. You do not need Go, an SDK or any code from this repository: a WebSocket library and a JSON parser are enough.
+The official terminal client `mogu` is just one implementation. It has no private channel to the daemon: it uses exactly the methods and events described here, and it imports the same [`internal/proto`](../internal/proto/proto.go) definitions any Go client could copy. You do not need Go, an SDK or any code from this repository: a WebSocket library, the [transport encryption](#transport-encryption) (TCP only) and a JSON parser are enough.
 
 > **Status:** protocol version **1**. The project is early, and the protocol will keep growing, but only in backward-compatible ways (see [Compatibility](#compatibility)). No SDKs or bindings for other languages exist yet.
 
@@ -14,7 +14,7 @@ See the [method and event index](guide.md#protocol-overview). The wire names and
 
 ## A complete example
 
-[minimal-client](../examples/minimal-client/main.go) uses only the Go standard library and a WebSocket library. It checks the protocol version, negotiates supported features and lists live sessions. Set `MOGU_OPERATION_ID` to look up an existing operation. It never submits a prompt.
+[minimal-client](../examples/minimal-client/main.go) uses only the Go standard library, a WebSocket library and `github.com/flynn/noise` for the encrypted TCP transport. It checks the protocol version, negotiates supported features and lists live sessions. Set `MOGU_OPERATION_ID` to look up an existing operation. It never submits a prompt.
 
 Start `bin/mogud` in another terminal. The sample expects an existing device credential obtained via [pairing](#connecting). It does not implement `/pair` itself. Use the credential returned to this client on approval. Neither the PIN nor the private token in `daemon.json` works here. The sample accepts `wss://` or loopback `ws://` only. From the repository root, run the following in Bash.
 
@@ -39,25 +39,50 @@ mogud 0.1.0 on myhost (protocol 1)
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
-| `GET /ws` | device credential | The protocol. One WebSocket per client connection |
-| `GET /pair` | PIN in the first frame | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":1,"auth":1}` |
+| `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
+| `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":1,"auth":2}` |
 
-The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a trusted private network only, with plain `ws://` to the daemon's private IPv4 address (unencrypted: the PIN, the credential and all traffic can be read or altered on that network). Never send a PIN or credential over plain `ws://` to a public address or a host name, and do not follow redirects. Authenticate at the WebSocket upgrade with a paired device credential (`mogu_dev_…`), either:
+The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
-- an `Authorization: Bearer <credential>` header (preferred), or
-- from browsers, which cannot set headers, the WebSocket subprotocol list `mogu.v1, mogu.auth.<credential>`; the daemon selects only `mogu.v1` and never echoes the credential.
+The daemon's private token is never accepted over TCP. Send no credential or PIN in the upgrade: the daemon refuses with HTTP `401` an `Authorization` header, a URL query, or any subprotocol offer other than exactly `mogu.noise.v1` (including the old `mogu.v1`/`mogu.auth.…`). Revoking a device closes its open connections. JSON requests start after the handshake below.
 
-URL query tokens are not accepted, and neither is the daemon's private token. A missing, wrong or revoked credential gets HTTP `401`; revoking a device also closes its open connections. There is no other handshake: once the WebSocket is open you can send requests.
-
-**Pairing.** The host opens a window (`mogud --pair`, or `mogud pair open`) that shows a seven-digit, single-use PIN valid for at most two minutes. The client opens `GET /pair` (same prefix as `/ws`, last path segment `pair`) and sends one text frame `{"version":1,"invite":"<PIN>","label":"<device name>"}`. On a matching PIN the daemon replies `{"version":1,"state":"pending","check":"123456","expiresAt":<ms>}`; show the check code to the user, who compares it with the host and approves there. The same connection then receives `{"version":1,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`. Any other outcome (wrong PIN, five wrong PINs in total, host cancel, expiry, disconnect) is `{"state":"failed"}` or a closed connection, without a reason. Accept `approved` only after `pending` on the same connection. The authoritative definitions are in [internal/proto/pairing.go](../internal/proto/pairing.go).
+**Pairing.** The host opens a window (`mogud --pair`, or `mogud pair open`) that shows a seven-digit, single-use PIN valid for at most two minutes. The client opens `GET /pair` (same prefix as `/ws`, last path segment `pair`), completes the [pairing handshake](#pairing-handshake) and sends one encrypted message `{"version":2,"invite":"<PIN>","label":"<device name>"}`. The daemon replies `{"version":2,"state":"pending","check":"123456","expiresAt":<ms>}`; show the check code to the user, who compares it with the host and approves there. The same connection then receives `{"version":2,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`. Any other outcome (wrong PIN, attempts used up, host cancel, expiry, disconnect) is `{"state":"failed"}` or a closed connection, without a reason. Accept `approved` only after `pending` on the same connection. The authoritative definitions are in [internal/proto/pairing.go](../internal/proto/pairing.go).
 
 **Where the URL and credential come from.**
 
 - A client on another machine (and any browser) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing](guide.md#pairing).
 - Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listener, otherwise the first listener), `urls` (all listen addresses; absent in records of older daemons), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
 
-**Message size.** Snapshots of long sessions can be several megabytes; raise your WebSocket library's read limit (the official client allows 128 MiB). The daemon accepts incoming messages up to 16 MiB.
+**Message size.** Snapshots of long sessions can be several megabytes. Limits apply to each decrypted JSON message: the daemon accepts up to 16 MiB on `/ws` and 1 KiB on `/pair`; official clients accept 128 MiB and 4 KiB.
+
+### Transport encryption
+
+`auth` in `/healthz` versions the TCP transport (now 2); `protocol` (1) versions the JSON frames, unchanged. The local Unix socket is unchanged: private token in `Authorization`, JSON text frames, no encryption.
+
+Offer exactly the subprotocol `mogu.noise.v1` and check that the daemon selected it. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+
+**`/ws` (paired device).**
+
+1. `V = SHA-256(credential)` over the whole `mogu_dev_…` string. Pick a random 32-byte `nonce`. `tag = HMAC(V, "mogu.noise.v1/lookup" || nonce)`, `psk = HMAC(V, "mogu.noise.v1/key" || nonce)`, `prologue = "mogu.noise.v1/ws" || nonce || tag`.
+2. Client → `nonce || tag || msg1` (112 bytes). The daemon matches `tag` against its stored hashes; with no match it closes with code `4401`.
+3. Daemon → `msg2` (48 bytes). The client sends nothing more until `msg2` authenticates.
+4. The first encrypted message from the client is the credential itself (not JSON). The daemon checks `SHA-256(credential) = V` and answers the encrypted text `ok`, then rechecks the device against its current list before handling requests (a device revoked meanwhile may see `ok` and then be closed). Only after `ok` send JSON. The stored hash alone does not grant access.
+
+Close code `4401` is unauthenticated. Report it as "credential not accepted", but never delete the credential, try another one or fall back because of it.
+
+<a id="pairing-handshake"></a>**`/pair` (PIN).**
+
+1. CPace over ristretto255 as implemented by [filippo.io/cpace](https://pkg.go.dev/filippo.io/cpace), with password = the raw 32 bytes of `SHA-256(PIN)`, `idA = "client"`, `idB = "daemon"`, `ad = "mogu.noise.v1/pair"`.
+2. Client → `A` (48 bytes). On a complete `A` the daemon spends one of the window's 5 attempts (shared by all clients, never refunded, even if the client disconnects), then answers `B` (32 bytes).
+3. The 32-byte CPace output is the Noise `psk`, `prologue = "mogu.noise.v1/pair" || A || B`. Client → `msg1` (48 bytes, no prefix), daemon → `msg2` (48 bytes). With a wrong PIN this fails and the connection closes; the transcript does not allow offline guessing.
+4. The encrypted pairing JSON above follows.
+
+**Records.** Each direction uses its Noise transport cipher (counter nonces, empty associated data). A JSON message is split into chunks of at most 65,518 bytes. Each chunk gets one leading flag byte (`1` = more follows, `0` = last) and is encrypted into one binary WebSocket message of at most 65,535 bytes. Non-final chunks must be full. Empty messages, other flags, oversize messages and failed decryption (tampering, replay, reordering, truncation) end the connection; never reuse its keys. Deliver a message only after all of its chunks authenticate.
+
+**Protects** the PIN, credential and every frame from eavesdropping and modification on the network path, with fresh ephemeral keys per connection. **Does not protect:** traffic metadata (addresses, timing, sizes, path) or `/healthz`; a browser page whose code can be altered (for example served over plain `http://`); a credential that has already leaked, such as one sent over plain `ws://` by earlier versions (revoke it and pair again). The hashes in `paired-devices.json` authenticate the daemon: whoever holds them can impersonate the daemon to those devices and receive their credentials, so protect that file as a secret. This design has not been independently audited.
+
+**Compatibility and upgrade.** Auth 1 and auth 2 do not interoperate in either direction, and clients do not fall back. Upgrade `mogud`, remote TUIs, the WebUI assets and custom clients together. Existing pairings keep working: credentials and `paired-devices.json` are unchanged, and the WebUI keeps its saved credentials at the same page origin and daemon address, so no pairing is needed again.
 
 ## Messages
 
@@ -369,4 +394,4 @@ The protocol is a public contract for third-party clients:
 - **Presentation state is yours:** which sessions are open as tabs, drafts not sent yet, scroll positions, layout, theme and other preferences. The daemon does not track them.
 - **Everything else comes from the daemon over the protocol.** A client never reads files on the daemon host and never starts agents. It may run on a different machine, and the official client works the same way.
 - **A device credential is powerful.** Anyone holding it can make the daemon run the agent and its tools (read and write files, run commands) as the daemon user. Store it like a password, and do not log it or put it in URLs that end up in logs. Dashboard subscribers also see aggregate statistics for every project on the daemon host.
-- **No built-in TLS.** The daemon speaks plain `ws://` on loopback and, optionally, on literal private IPv4 addresses (trusted private networks only). For other remote use, put it behind a trusted TLS reverse proxy (then use `wss://`) or an SSH tunnel, and pair the client.
+- **No built-in TLS, but encrypted WebSockets.** The daemon listens on loopback and, optionally, on literal private IPv4 addresses; every TCP WebSocket uses the [encrypted transport](#transport-encryption). Use a trusted TLS reverse proxy (`wss://`) or an SSH tunnel across the internet, and pair the client.

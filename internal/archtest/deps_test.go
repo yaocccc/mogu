@@ -47,6 +47,7 @@ var rules = []rule{
 		Reason: "proto is the wire contract: data types over view only"},
 	{From: "github.com/yaocccc/mogu/internal/endpoint", Allow: []string{"github.com/yaocccc/mogu/internal/proto", "github.com/yaocccc/mogu/internal/view"},
 		Reason: "endpoint is shared by daemon and clients"},
+	{From: module + "/internal/secure/...", Allow: []string{module + "/internal/proto", module + "/internal/view"}, Reason: "the encrypted transport is independent of clients, daemon and UI"},
 	{From: module + "/internal/require", Allow: []string{}, Reason: "test assertions only depend on the standard library"},
 	{From: module + "/internal/maputil", Allow: []string{}, Reason: "map helpers must stay independent of application packages"},
 	{From: module + "/internal/filematch", Allow: []string{}, Reason: "@file ranking is shared by daemon and clients, so it depends on nothing of either"},
@@ -165,6 +166,9 @@ func TestDependencyDirection(t *testing.T) {
 	for _, pkg := range pkgs {
 		if slices.Contains(g[pkg], module+"/internal/require") {
 			t.Errorf("%s imports test assertions in production code", pkg)
+		}
+		if slices.Contains(g[pkg], module+"/internal/secure/securetest") {
+			t.Errorf("%s imports the encrypted-transport test server in production code", pkg)
 		}
 		if !covers(module+"/internal/daemon/catalog", pkg) && pkg != module+"/internal/daemon" && pkg != module+"/cmd/mogud" {
 			for _, v := range violations(g, pkg, sqliteRule) {

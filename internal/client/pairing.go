@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/secure"
 )
 
 // Host-initiated pairing, client side. The daemon host opens a pairing
@@ -27,9 +28,8 @@ import (
 // dedicated WebSocket (".../pair") and receives a six-digit check code that
 // both sides display. Only after the host approves that code does the same
 // connection carry the device credential. No bearer, query or cookie is sent:
-// the invite travels only in the first frame, and only over wss://, or over
-// ws:// to this machine's loopback interface or to a private IPv4 address
-// (private.go).
+// the invite travels only inside the PIN-authenticated encrypted channel
+// over wss://, or ws:// to loopback or a private IPv4 address (private.go).
 
 // CredentialPrefix starts every device credential issued by pairing.
 const CredentialPrefix = proto.DeviceCredentialPrefix
@@ -38,9 +38,8 @@ const (
 	pairReadLimit      = 4096
 	pairSetupTimeout   = 15 * time.Second // connect, TLS, upgrade and the pending reply
 	pairMaxDuration    = 3 * time.Minute  // the whole exchange, approval included
-	maxInviteBytes     = 256
 	maxPairLabelRunes  = 64
-	maxCredentialBytes = 512
+	maxCredentialBytes = 256
 	minCredentialBytes = 16 // after the prefix
 	maxDeviceIDBytes   = 128
 )
@@ -124,7 +123,7 @@ func checkedAddress(address string) (*url.URL, peerRule, error) {
 	return u, peer, nil
 }
 
-// pairRequest is the first and only client frame.
+// pairRequest is the first and only application message from the client.
 type pairRequest = proto.PairRequest
 
 // The version field was historically ignored, including its wire type.
@@ -134,7 +133,7 @@ type pairReply struct {
 }
 
 // PairDaemon redeems a host-issued invite at address. It sends only the
-// invite and label, in the first frame of a WebSocket to PairingURL(address):
+// invite and label, in the first encrypted message to PairingURL(address):
 // never a bearer, query, cookie, discovered or environment credential. When
 // the daemon accepts the invite, onPending receives the six-digit check code
 // to show the user, who compares it with the host. The credential is
@@ -164,9 +163,9 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 		return "", err
 	}
 
-	// The dial context outlives the handshake: setup time is bounded by the
-	// transport's own timeouts and the pending read below.
-	ws, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: pairHTTPClient(peer), HTTPHeader: http.Header{}})
+	setup, setupDone := context.WithTimeout(ctx, pairSetupTimeout)
+	defer setupDone()
+	raw, resp, err := websocket.Dial(setup, target, remoteOptions(peer))
 	if err != nil {
 		if resp != nil && resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			return fail(ErrPairRejected)
@@ -176,12 +175,12 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 		}
 		return fail(ErrPairUnreachable)
 	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(pairReadLimit)
-
-	setup, setupDone := context.WithTimeout(ctx, pairSetupTimeout)
-	defer setupDone()
-	first, err := json.Marshal(pairRequest{Invite: invite, Label: strings.TrimSpace(label)})
+	defer raw.CloseNow()
+	ws, err := secure.PairClient(setup, raw, invite, pairReadLimit)
+	if err != nil {
+		return fail(readFailure(setup, ErrPairRejected))
+	}
+	first, err := json.Marshal(pairRequest{Version: proto.AuthVersion, Invite: invite, Label: strings.TrimSpace(label)})
 	if err != nil {
 		return fail(ErrPairInput)
 	}
@@ -220,9 +219,9 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 	return done.Credential, nil
 }
 
-// readPair reads one text frame and decodes it. Decoding problems are
+// readPair reads one decrypted message. Decoding problems are
 // protocol errors; connection errors are returned as ErrPairRejected.
-func readPair(ctx context.Context, ws *websocket.Conn) (pairReply, error) {
+func readPair(ctx context.Context, ws *secure.Conn) (pairReply, error) {
 	var r pairReply
 	kind, data, err := ws.Read(ctx)
 	if err != nil {
@@ -282,11 +281,8 @@ func requireLoopback(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// validInvite accepts 1–256 visible ASCII characters.
 func validInvite(s string) bool {
-	return s != "" && len(s) <= maxInviteBytes && strings.IndexFunc(s, func(r rune) bool {
-		return r < '!' || r > '~'
-	}) < 0
+	return len(s) == 7 && strings.Trim(s, "0123456789") == ""
 }
 
 // validPairLabel accepts an optional short label without control, format

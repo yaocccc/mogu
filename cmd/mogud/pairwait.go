@@ -42,9 +42,10 @@ the daemon keeps running.
                 prefilled. The PIN stays in the link fragment, which
                 browsers do not send to the server.
 
-Plain ws:// and http:// are not encrypted: on that network the PIN, the
-device credential and the session can be read or altered. Use them only on
-a trusted private network; elsewhere use wss:// or an SSH tunnel.`
+Mogu encrypts ws:// itself (the PIN, device credential and session), but
+connection metadata stays visible and an http:// WebUI page can be altered
+in transit. Use them only on a trusted private network; elsewhere use wss://
+or an SSH tunnel.`
 
 // pairStatusEvery is how often the waiter polls the window (tests shorten it).
 var pairStatusEvery = 300 * time.Millisecond
@@ -252,8 +253,8 @@ func cancelWindow(call func(method, path string, body, result any) error, w prot
 
 // plainShareNote is printed when a shared address is plain ws:// or http://
 // on a private network address.
-const plainShareNote = "Plain ws:// / http:// on a private network: Mogu does not encrypt it, so anyone on that network can read or alter " +
-	"the PIN, the device credential and the session. Use it only on a trusted private network; elsewhere use wss:// or an SSH tunnel."
+const plainShareNote = "ws:// / http:// on a private network: Mogu encrypts the connection, but metadata stays visible and an http:// " +
+	"WebUI page can be altered in transit. Use it only on a trusted private network; elsewhere use wss:// or an SSH tunnel."
 
 // shareKind is how a shared address is reached.
 type shareKind int

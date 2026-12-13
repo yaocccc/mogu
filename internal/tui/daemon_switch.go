@@ -182,12 +182,10 @@ func (m *Model) connectFailed(err error) tea.Cmd {
 	if errors.Is(err, client.ErrUnauthorized) && !m.opts.DaemonLocal {
 		m.link.authFailed, m.link.switching = true, false
 		m.visited = false
-		delete(m.memCreds, m.daemonKey())
-		if m.viaStart {
-			m.startDial = nil // its credential is refused; a new pairing replaces it
-		}
+		// A refusal is unauthenticated. Keep the credential and startup
+		// dialer until the user explicitly replaces or removes the pairing.
 		return m.warn(m.tr("The daemon refused this device's pairing · pair again (mogud --pair on the host), or switch daemons from the bottom-left menu",
-			"配对已失效，请重新配对（在主机运行 mogud --pair），或从左下角切换 daemon"))
+			"连接认证被拒绝，请重新配对（在主机运行 mogud --pair），或从左下角切换 daemon"))
 	}
 	if m.link.switching && !m.link.warned {
 		m.link.warned = true
@@ -199,7 +197,7 @@ func (m *Model) connectFailed(err error) tea.Cmd {
 
 // switchDaemon makes the daemon key current and dials it at once. The old
 // connection's state is cleaned up as on a disconnect, then parked.
-func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer, viaStart bool) tea.Cmd {
+func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer) tea.Cmd {
 	old := m.daemonKey()
 	if old != "" && key != old {
 		if m.workspace != nil {
@@ -226,7 +224,7 @@ func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer, vi
 			resume = m.startWatch(s.item(), 0)
 		}
 	}
-	m.dial, m.viaStart = dial, viaStart
+	m.dial = dial
 	m.link = daemonLink{switching: true, chatOnly: m.workspace != nil}
 	m.retry, m.attempts = 0, 0
 	return tea.Batch(m.reconnect(), resume)
@@ -272,23 +270,23 @@ func (m *Model) inWorkspace(connected bool, run func() tea.Cmd) tea.Cmd {
 // the startup credential, or the one remembered here. found is false when
 // the daemon must be paired first; dial is nil when this client cannot
 // switch (no Options.Connect).
-func (m *Model) dialerFor(it daemonItem) (dial Dialer, viaStart, found bool, err error) {
+func (m *Model) dialerFor(it daemonItem) (dial Dialer, found bool, err error) {
 	if it.key == m.startKey && m.startDial != nil && (it.local || m.memCreds[it.key] == "") {
-		return m.startDial, true, true, nil
+		return m.startDial, true, nil
 	}
 	target := DaemonTarget{Local: it.local}
 	if !it.local {
 		target.URL, target.Token = it.url, m.memCreds[it.key]
 		if target.Token == "" {
 			if target.Token, err = config.SavedDaemonToken(it.url); err != nil || target.Token == "" {
-				return nil, false, false, err
+				return nil, false, err
 			}
 		}
 	}
 	if m.opts.Connect == nil {
-		return nil, false, true, nil
+		return nil, true, nil
 	}
-	return m.opts.Connect(target), false, true, nil
+	return m.opts.Connect(target), true, nil
 }
 
 // useDaemon switches to a menu entry, or opens the pairing form when this
@@ -312,7 +310,7 @@ func (m *Model) useDaemon(it daemonItem) tea.Cmd {
 		m.openPairForm(it.url, m.tr("Pair again to connect", "请重新配对以连接"))
 		return nil
 	}
-	dial, viaStart, found, err := m.dialerFor(it)
+	dial, found, err := m.dialerFor(it)
 	switch {
 	case err != nil:
 		return m.warn(m.tr("Saved device credentials could not be read", "无法读取已保存的设备凭据"))
@@ -323,7 +321,7 @@ func (m *Model) useDaemon(it daemonItem) tea.Cmd {
 	case dial == nil:
 		return m.warn(m.tr("Switching daemons is not available in this client", "此客户端不支持切换 daemon"))
 	}
-	return m.switchDaemon(it.key, it.local, it.url, dial, viaStart)
+	return m.switchDaemon(it.key, it.local, it.url, dial)
 }
 
 // daemonItems lists the daemons besides the current one: this machine's

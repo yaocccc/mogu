@@ -4,10 +4,9 @@
 //
 // # Transport
 //
-// One WebSocket per client at GET /ws, JSON text frames, one Frame per
-// message. TCP clients pair via /pair and present their device credential
-// at upgrade via Authorization: Bearer or the WebSocket subprotocols in
-// pairing.go. The daemon's private token works only on its Unix socket.
+// One WebSocket per client at GET /ws, one JSON Frame per logical message.
+// TCP uses encrypted binary records on both /ws and /pair (see pairing.go).
+// Only the private Unix socket uses the daemon token and JSON text frames.
 // URL query tokens are rejected. GET /healthz is unauthenticated and
 // reports the protocol and authentication versions.
 //

@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	errRemoteTransport = errors.New("remote daemons need wss:// (a trusted HTTPS/WSS proxy), ws:// to a loopback address (an SSH tunnel), or ws:// to a private IPv4 address (10/8, 172.16/12, 192.168/16; not encrypted, trusted networks only)")
+	errRemoteTransport = errors.New("remote daemons need wss:// (a trusted HTTPS/WSS proxy), ws:// to a loopback address (an SSH tunnel), or ws:// to a private IPv4 address (10/8, 172.16/12, 192.168/16; trusted networks only)")
 	errRemoteToken     = errors.New("remote daemons accept only a paired device credential; pair this client first (on the daemon host: mogud pair open)")
 )
 

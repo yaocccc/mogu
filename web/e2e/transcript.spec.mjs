@@ -3,7 +3,9 @@
 // with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, send, serve, shot, pairPage, authProtocols, pairCredential } from './helpers.mjs'
+import { env, launch, open, send, serve, shot, pairPage, pairCredential } from './helpers.mjs'
+import { secureSocket } from '../src/protocol/secure.mjs'
+import { routeRPC } from './rpc.mjs'
 
 let server
 let browser
@@ -27,7 +29,7 @@ class Wire {
   async connect() {
     const url = new URL(env.url)
     const credential = await pairCredential('wire')
-    this.ws = new WebSocket(url, authProtocols(credential))
+    this.ws = secureSocket(url.href, credential)
     await new Promise((resolve, reject) => {
       this.ws.onopen = resolve
       this.ws.onerror = reject
@@ -394,29 +396,25 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     const inputs = [20, 21].map(i => ({ id: 'big-' + i, role: 'user', text: 'expanded line\n'.repeat(60) }))
     const bytes = inputs.map(item => Buffer.from(JSON.stringify(item)))
     let armed = false
-    await context.routeWebSocket(/\/ws/, ws => {
-      const upstream = ws.connectToServer()
-      ws.onMessage(m => {
-        const f = JSON.parse(String(m))
-        if (armed && f.method === 'session.itemChunk') {
-          const { index, revision } = f.params
-          const b = bytes[index - 20]
-          reads.push({ index, answer: ok => ws.send(JSON.stringify(ok
-            ? { id: f.id, result: { revision, data: b.toString('base64'), next: b.length, done: true } }
-            : { id: f.id, error: { code: 'unavailable', message: 'fixture failure' } })) })
-        } else upstream.send(m)
-      })
-      upstream.onMessage(m => {
-        const f = JSON.parse(String(m))
+    await routeRPC(context, server.base, () => ({
+      request(f) {
+        if (!armed || f.method !== 'session.itemChunk') return
+        const { index, revision } = f.params
+        const b = bytes[index - 20]
+        return new Promise(resolve => reads.push({ index, answer: ok => resolve(ok
+          ? { id: f.id, result: { revision, data: b.toString('base64'), next: b.length, done: true } }
+          : { id: f.id, error: { code: 'unavailable', message: 'fixture failure' } }) }))
+      },
+      response(f) {
         if (armed && f.result?.meta && Array.isArray(f.result.items)) {
           f.result.itemBase = 0
           f.result.items = Array.from({ length: 100 }, (_, i) => [20, 21].includes(i)
             ? { id: inputs[i - 20].id, role: 'user', deferredBytes: bytes[i - 20].length }
             : { id: 'anchor-' + i, role: 'user', text: 'Reading line ' + i })
-          ws.send(JSON.stringify(f))
-        } else ws.send(m)
-      })
-    })
+          return f
+        }
+      },
+    }))
     const page = await context.newPage()
     await pairPage(page, server.base)
     await send(page, 'Viewport history fixture')

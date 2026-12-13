@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
 )
 
 // probeServer answers daemon.info with info (or reply when set) for the
-// bearer token "mogu_dev_probeTestCredential00001"; it records every Authorization header and
+// paired device "mogu_dev_probeTestCredential00001"; it records every Authorization header and
 // whether the connection was closed by the client.
 type probeServer struct {
 	url    string
@@ -26,7 +26,7 @@ type probeServer struct {
 	conns  atomic.Int32
 }
 
-func newProbeServer(t *testing.T, status int, reply func(ctx context.Context, c *websocket.Conn, f proto.Frame)) *probeServer {
+func newProbeServer(t *testing.T, status int, reply func(ctx context.Context, c *secure.Conn, f proto.Frame)) *probeServer {
 	t.Helper()
 	s := &probeServer{auths: make(chan string, 8), closed: make(chan struct{}, 8)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,11 +35,7 @@ func newProbeServer(t *testing.T, status int, reply func(ctx context.Context, c 
 			http.Error(w, "SERVER-SECRET-DETAIL", status)
 			return
 		}
-		if r.Header.Get("Authorization") != "Bearer mogu_dev_probeTestCredential00001" {
-			http.Error(w, "nope", http.StatusUnauthorized)
-			return
-		}
-		ws, err := websocket.Accept(w, r, nil)
+		ws, err := securetest.Accept(w, r, "mogu_dev_probeTestCredential00001")
 		if err != nil {
 			return
 		}
@@ -47,7 +43,7 @@ func newProbeServer(t *testing.T, status int, reply func(ctx context.Context, c 
 		defer ws.CloseNow()
 		for {
 			var f proto.Frame
-			if err := wsjson.Read(r.Context(), ws, &f); err != nil {
+			if err := securetest.Read(r.Context(), ws, &f); err != nil {
 				s.closed <- struct{}{}
 				return
 			}
@@ -59,10 +55,10 @@ func newProbeServer(t *testing.T, status int, reply func(ctx context.Context, c 
 	return s
 }
 
-func infoReply(protocol int) func(context.Context, *websocket.Conn, proto.Frame) {
-	return func(ctx context.Context, c *websocket.Conn, f proto.Frame) {
+func infoReply(protocol int) func(context.Context, *secure.Conn, proto.Frame) {
+	return func(ctx context.Context, c *secure.Conn, f proto.Frame) {
 		raw := []byte(`{"version":"x","protocol":` + itoa(protocol) + `}`)
-		wsjson.Write(ctx, c, proto.Frame{ID: f.ID, Result: raw})
+		securetest.Write(ctx, c, proto.Frame{ID: f.ID, Result: raw})
 	}
 }
 
@@ -93,7 +89,7 @@ func TestProbeDaemonSuccessClosesAndSendsOnlyGivenToken(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	require.NoError(t, ProbeDaemon(ctx, s.url, "mogu_dev_probeTestCredential00001"))
-	if got := <-s.auths; got != "Bearer mogu_dev_probeTestCredential00001" {
+	if got := <-s.auths; got != "" {
 		t.Fatalf("authorization %q", got)
 	}
 	waitClosed(t, s)
@@ -101,7 +97,7 @@ func TestProbeDaemonSuccessClosesAndSendsOnlyGivenToken(t *testing.T) {
 }
 
 func TestProbeDaemonAuthRejected(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+	for _, status := range []int{0, http.StatusUnauthorized, http.StatusForbidden} {
 		s := newProbeServer(t, status, nil)
 		err := ProbeDaemon(t.Context(), s.url, "mogu_dev_wrongSECRETcredential01")
 		require.Thatf(t, errors.Is(err, ErrDaemonAuth), "%d: %v", status, err)
@@ -120,13 +116,13 @@ func TestProbeDaemonAuthRejected(t *testing.T) {
 }
 
 func TestProbeDaemonProtocolMismatch(t *testing.T) {
-	for name, reply := range map[string]func(context.Context, *websocket.Conn, proto.Frame){
+	for name, reply := range map[string]func(context.Context, *secure.Conn, proto.Frame){
 		"version": infoReply(proto.Version + 1),
-		"garbage": func(ctx context.Context, c *websocket.Conn, f proto.Frame) {
-			wsjson.Write(ctx, c, proto.Frame{ID: f.ID, Result: []byte(`"SECRET"`)})
+		"garbage": func(ctx context.Context, c *secure.Conn, f proto.Frame) {
+			securetest.Write(ctx, c, proto.Frame{ID: f.ID, Result: []byte(`"SECRET"`)})
 		},
-		"error": func(ctx context.Context, c *websocket.Conn, f proto.Frame) {
-			wsjson.Write(ctx, c, proto.Frame{ID: f.ID, Error: &proto.Error{Code: proto.CodeUnknownMethod, Message: "SECRET"}})
+		"error": func(ctx context.Context, c *secure.Conn, f proto.Frame) {
+			securetest.Write(ctx, c, proto.Frame{ID: f.ID, Error: &proto.Error{Code: proto.CodeUnknownMethod, Message: "SECRET"}})
 		},
 	} {
 		s := newProbeServer(t, 0, reply)
@@ -150,7 +146,7 @@ func TestProbeDaemonRejectsBadAddressWithoutDialing(t *testing.T) {
 func TestProbeDaemonCancelStopsWaiting(t *testing.T) {
 	hold := make(chan struct{})
 	t.Cleanup(func() { close(hold) })
-	s := newProbeServer(t, 0, func(ctx context.Context, c *websocket.Conn, f proto.Frame) {
+	s := newProbeServer(t, 0, func(ctx context.Context, c *secure.Conn, f proto.Frame) {
 		select { // never answer
 		case <-hold:
 		case <-ctx.Done():

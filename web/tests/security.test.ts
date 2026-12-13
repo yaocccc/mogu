@@ -12,7 +12,7 @@ function files(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name)
     if (statSync(path).isDirectory()) files(path, out)
-    else if (/\.(vue|ts)$/.test(name) && !/\.test\.ts$/.test(name)) out.push(path)
+    else if (/\.(vue|ts|mjs)$/.test(name) && !/\.test\.ts$/.test(name)) out.push(path)
   }
   return out
 }
@@ -72,13 +72,19 @@ describe('HTML sinks', () => {
     const bad: string[] = []
     for (const f of sources) {
       for (const re of [/\bfetch\b/, /XMLHttpRequest/, /navigator\.sendBeacon/, /new EventSource\(/, /new WebSocket\(/]) {
-        // Only the protocol client opens the WebSocket and asks /healthz;
-        // pairing opens its own short WebSocket (and nothing else).
-        const allowed = f.path === 'protocol/client.ts' || (f.path === 'lib/pairing.ts' && re.source === 'new WebSocket\\(')
+        // Only the protocol client asks /healthz; every WebSocket (main and
+        // pairing) is opened by the encrypted transport, nowhere else.
+        const allowed = (f.path === 'protocol/client.ts' && re.source !== 'new WebSocket\\(') || (f.path === 'protocol/secure.mjs' && re.source === 'new WebSocket\\(')
         if (re.test(f.text) && !allowed) bad.push(f.path + ' ' + re)
       }
     }
     expect(bad).toEqual([])
+    // Daemon sockets offer only the encrypted subprotocol: no credential in
+    // a subprotocol, header or URL, and no plaintext fallback.
+    const secure = sources.find((f) => f.path === 'protocol/secure.mjs')!.text
+    expect(secure).toMatch(/new WebSocket\(url, \[protocol\]\)/)
+    expect(sources.some((f) => /mogu\.auth\./.test(f.text))).toBe(false)
+    for (const path of ['protocol/client.ts', 'lib/pairing.ts']) expect(sources.find((f) => f.path === path)!.text, path).toContain('secureSocket(')
     // The one HTTP request: no credentials, no referrer, its answer never read.
     const client = sources.find((f) => f.path === 'protocol/client.ts')!.text
     const probe = client.slice(client.indexOf('export async function reachable'))

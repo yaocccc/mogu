@@ -521,10 +521,10 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 	if key != "" && key == m.daemonKey() && m.opts.Connect != nil {
 		// Never reuse a previous credential on reconnect. If a dial with
 		// that credential is pending, fence its eventual reply as well.
-		m.dial, m.viaStart = m.opts.Connect(DaemonTarget{URL: addr, Token: v.credential}), false
+		m.dial = m.opts.Connect(DaemonTarget{URL: addr, Token: v.credential})
 		if m.conn == nil {
 			m.notice(m.tr("Paired again; reconnecting", "已重新配对，正在重新连接"))
-			return m.switchDaemon(key, false, addr, m.dial, false)
+			return m.switchDaemon(key, false, addr, m.dial)
 		}
 	}
 	what := m.tr("Daemon paired and saved; the current session is unchanged · choose it in this menu to switch", "已配对并保存 daemon；当前会话不受影响 · 在此菜单中选择即可切换")
@@ -599,8 +599,8 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 			addr = strings.TrimSpace(f.value(p, pairFieldAddress))
 		}
 		if client.PlainPrivateAddress(addr) {
-			body = paintWrapped(body, m.tr("Plain ws:// on a private network: not encrypted, use only on a trusted network",
-				"私网明文 ws://：不加密，仅用于可信网络"), inner, th.Warning)
+			body = paintWrapped(body, m.tr("ws:// on a private network: Mogu-encrypted, metadata visible; use only on a trusted network",
+				"私网 ws://：Mogu 已加密但元数据可见，仅用于可信网络"), inner, th.Warning)
 		}
 		switch f.phase {
 		case pairConnecting:

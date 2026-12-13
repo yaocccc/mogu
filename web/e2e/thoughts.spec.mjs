@@ -2,11 +2,12 @@
 // setting). With thinking hidden, tool calls of several assistant messages
 // that only thinking separated form one group. The fake Pi has no run with
 // several thinking messages, so the second part adds one to the snapshots
-// the page receives (a WebSocket route in the browser); nothing is changed
+// the page receives (a decrypted RPC fixture in the browser); nothing is changed
 // in the daemon or its files. Run with: bash scripts/e2e.sh e2e/thoughts.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { closeSettings, env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
+import { routeRPC } from './rpc.mjs'
 
 let server
 let browser
@@ -151,21 +152,15 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     // snapshot the page gets when it subscribes again: an idle session gets
     // no patches that could disagree with it.
     let armed = false
-    await context.routeWebSocket(/\/ws/, (ws) => {
-      const upstream = ws.connectToServer()
-      ws.onMessage((m) => upstream.send(m))
-      upstream.onMessage((m) => {
-        try {
-          const f = JSON.parse(String(m))
-          const snap = f.result && typeof f.result === 'object' && Array.isArray(f.result.items) && 'revision' in f.result ? f.result : null
-          if (armed && snap && !snap.meta?.busy && snap.items.some((i) => i.role === 'user')) {
-            snap.items.push(...EXTRA)
-            return ws.send(JSON.stringify(f))
-          }
-        } catch {}
-        ws.send(m)
-      })
-    })
+    await routeRPC(context, server.base, () => ({
+      response(f) {
+        const snap = f.result
+        if (armed && Array.isArray(snap?.items) && 'revision' in snap && !snap.meta?.busy && snap.items.some(i => i.role === 'user')) {
+          snap.items.push(...EXTRA)
+          return f
+        }
+      },
+    }))
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))

@@ -13,6 +13,19 @@ import (
 	"github.com/coder/websocket"
 )
 
+// plain carries JSON as text frames so this test can inspect the lookup
+// requests directly; the real client always uses secureConn.
+type plain struct{ ws *websocket.Conn }
+
+func (p plain) read(ctx context.Context) ([]byte, error) {
+	_, b, err := p.ws.Read(ctx)
+	return b, err
+}
+
+func (p plain) write(ctx context.Context, b []byte) error {
+	return p.ws.Write(ctx, websocket.MessageText, b)
+}
+
 // Check the actual frames a previously disconnected client would send. No
 // path (old server, rejected feature, lost operation or unknown result) writes.
 func TestInspectOperation(t *testing.T) {
@@ -88,7 +101,7 @@ func TestInspectOperation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = inspectOperation(ctx, &conn{ws: ws}, tc.offered, "original")
+			err = inspectOperation(ctx, &conn{m: plain{ws}}, tc.offered, "original")
 			ws.CloseNow()
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v", err)

@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +19,7 @@ import (
 )
 
 const switchCredential = "mogu_dev_switchCredentialB000001"
+const localSwitchCredential = "mogu_dev_localSwitchCredential01"
 
 // switchConnect is an Options.Connect over the fake daemons: it records the
 // targets it was asked for and reports infos[URL] ("local" for Local).
@@ -29,7 +29,7 @@ func switchConnect(m *Model, infos map[string]proto.DaemonInfo, urls map[string]
 		return func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
 			address, token := dt.URL, dt.Token
 			if dt.Local {
-				address, token = urls["local"], "mogu_dev_localSwitchCredential01"
+				address, token = urls["local"], localSwitchCredential
 			}
 			c, err := client.Dial(ctx, address, token)
 			key := address
@@ -252,13 +252,12 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	m, dA := wideFixture(t)
 	m.setLanguage(i18n.English)
 	focusLive(t, m, dA, "a")
-	dB, urlB := newGuardedDaemon(t, func(r *http.Request) bool {
-		return r.Header.Get("Authorization") == "Bearer "+testCredential
-	})
+	dB, urlB := newGuardedDaemon(t, testCredential)
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{urlB: {PID: 5, StartedAt: 5, DefaultCwd: "/project"}}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(urlB, "", switchCredential, true))
 	keyB := config.DaemonAliasKey(urlB, false)
+	m.memCreds[keyB] = switchCredential
 	cmd := chooseKey(t, m, keyB)
 	if next := m.update(cmd()); next != nil {
 		if msg := next(); msg != nil {
@@ -270,6 +269,7 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	if m.conn != nil || !m.link.authFailed || !strings.Contains(m.toast.text, "pair again") || strings.Contains(m.toast.text, switchCredential) {
 		t.Fatalf("link %+v toast %q", m.link, m.toast.text)
 	}
+	require.That(t, m.memCreds[keyB] == switchCredential, "unauthenticated refusal cleared pairing")
 	if s := screen(m); !strings.Contains(s, "pairing was refused") {
 		t.Fatalf("status:\n%s", s)
 	}

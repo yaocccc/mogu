@@ -13,11 +13,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
@@ -87,31 +86,30 @@ func (d *fakeDaemon) reply(f proto.Frame) proto.Frame {
 	return proto.Frame{ID: f.ID, Result: raw(res)}
 }
 
-// newFakeDaemon serves a fakeDaemon on loopback and returns its ws:// address.
-func newFakeDaemon(t *testing.T) (*fakeDaemon, string) { return newGuardedDaemon(t, nil) }
+const harnessCredential = "mogu_dev_tuiHarnessCredential0001"
 
-// newGuardedDaemon is newFakeDaemon whose upgrades allow decides (HTTP 401
-// otherwise); nil allows all.
-func newGuardedDaemon(t *testing.T, allow func(*http.Request) bool) (*fakeDaemon, string) {
+// newFakeDaemon serves a fakeDaemon on loopback and returns its ws:// address.
+func newFakeDaemon(t *testing.T) (*fakeDaemon, string) {
+	return newGuardedDaemon(t, harnessCredential, switchCredential, localSwitchCredential, testCredential)
+}
+
+// newGuardedDaemon accepts only the paired devices in credentials.
+func newGuardedDaemon(t *testing.T, credentials ...string) (*fakeDaemon, string) {
 	t.Helper()
 	d := &fakeDaemon{requests: make(chan proto.Frame, 256), handlers: map[string]handler{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if allow != nil && !allow(r) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		c, e := websocket.Accept(w, r, nil)
+		c, e := securetest.Accept(w, r, credentials...)
 		if e != nil {
 			return
 		}
 		defer c.CloseNow()
 		for {
 			var f proto.Frame
-			if wsjson.Read(r.Context(), c, &f) != nil {
+			if securetest.Read(r.Context(), c, &f) != nil {
 				return
 			}
 			d.requests <- f
-			if wsjson.Write(r.Context(), c, d.reply(f)) != nil {
+			if securetest.Write(r.Context(), c, d.reply(f)) != nil {
 				return
 			}
 		}
@@ -127,7 +125,7 @@ func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
 	life, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
-		c, e := client.Dial(ctx, address, "mogu_dev_tuiHarnessCredential0001")
+		c, e := client.Dial(ctx, address, harnessCredential)
 		return c, proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"}, e
 	}
 	c, info, e := dial(life)

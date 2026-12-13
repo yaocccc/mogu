@@ -77,7 +77,7 @@ watch(pin, (v) => {
 })
 
 const target = computed(() => tryNormalizeURL(address.value))
-/** Plain ws:// to another computer: allowed (not from https://), but not encrypted. */
+/** ws:// to another computer: the socket is encrypted, but this http:// page itself is not protected. */
 const plain = computed(() => !!target.value && isPlainRemoteURL(target.value))
 const remaining = computed(() => Math.max(0, Math.round((expiresAt.value - now.value) / 1000)))
 const title = computed(() => {
@@ -243,7 +243,7 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
         {{ t('From a pairing link: pair only if ', '来自配对链接：仅当 ') }}<span class="font-mono">{{ hostPort(target) }}</span>{{ t(' is your own daemon.', ' 是你自己的 daemon 时才配对。') }}
       </p>
       <p v-if="plain" class="text-xs text-dim" data-testid="pair-plain-warning">
-        {{ t('Plain ws:// is not encrypted: use it only on a trusted network.', '明文连接（ws:// 不加密）：仅在可信网络使用。') }}
+        {{ t('The connection is encrypted, but a page served over plain http:// can be altered on the network: use it only on a trusted network.', '连接内容已加密，但通过明文 http:// 加载的页面本身可能在网络中被篡改：仅在可信网络使用。') }}
       </p>
       <p v-if="existing && !(fromLink && target)" class="text-xs text-dim">{{ t('Already saved as ', '已保存为 ') + profileLabel(existing) + t('; pairing replaces its credential.', '，配对将替换它的凭据。') }}</p>
       <DaemonField ref="pinField" v-model="pin" mono name="pairing-pin" label="PIN" data-testid="pair-pin"

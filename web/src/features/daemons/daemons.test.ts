@@ -27,15 +27,15 @@ async function setup() {
   workspace.installWorkspaceStore()
   sessions.installSessionStore()
   const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url, protocols) => {
-    const s = new FakeSocket(url, protocols)
+  connection.setSocketFactory((url, secret) => {
+    const s = new FakeSocket(url, secret)
     sockets.push(s)
     return s
   })
   const pairing = await import('@/lib/pairing')
   const pairSockets: FakeSocket[] = []
-  pairing.setPairSocketFactory((url) => {
-    const s = new FakeSocket(url)
+  pairing.setPairSocketFactory((url, pin) => {
+    const s = new FakeSocket(url, pin)
     pairSockets.push(s)
     return s
   })
@@ -155,7 +155,7 @@ describe('the daemon switcher', () => {
     expect(env.sockets.length).toBe(before + 2) // foreground B plus A's live feed
     expect(env.sockets.at(-2)?.url).toBe(A)
     expect(env.sock().url).toContain(':9000/')
-    expect(env.sock().protocols).toEqual(['mogu.v1', 'mogu.auth.' + CB])
+    expect(env.sock().secret).toBe(CB)
     expect(env.store.daemons.current).toBe(env.b.id)
     w.unmount()
   })
@@ -165,7 +165,7 @@ describe('the daemon switcher', () => {
     expect([...activeHosts.keys()]).toEqual([a.id])
     const observer = await visit()
     const front = sock()
-    expect(observer.protocols).toEqual(['mogu.v1', 'mogu.auth.' + CB])
+    expect(observer.secret).toBe(CB)
     await open([], observer)
     expect(observer.methods()).toEqual([Methods.DaemonInfo, Methods.SessionsLive])
     expect(front.closed).toBe(false)
@@ -578,8 +578,9 @@ describe('the daemon switcher', () => {
     await flush(3)
     const ps = env.pairSockets[0]
     expect(ps.url).toBe('ws://127.0.0.1:9100/pair')
+    expect(ps.secret).toBe(PIN)
     ps.open()
-    expect(ps.sent).toEqual([{ version: 1, invite: PIN, label: 'my phone' } as never])
+    expect(ps.sent).toEqual([{ version: 2, invite: PIN, label: 'my phone' } as never])
     ps.push({ state: 'pending', check: '424242', expiresAt: Date.now() + 60_000 } as never)
     await nextTick()
     expect(w.find('[data-testid="pair-check"]').text()).toBe('424242')
@@ -608,7 +609,7 @@ describe('the daemon switcher', () => {
     await nextTick()
     await w.find('[data-testid="connect-url"]').setValue('ws://192.168.31.141:8765/ws')
     await nextTick()
-    // Plain ws:// to another computer gets a note that it is not encrypted.
+    // ws:// to another computer gets a note that the http:// page is unprotected.
     expect(w.find('[data-testid="pair-plain-warning"]').exists()).toBe(true)
     await w.find('[data-testid="connect-url"]').setValue('ws://12.12.123.32:8765/ws')
     await nextTick()

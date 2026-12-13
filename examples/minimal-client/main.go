@@ -1,19 +1,24 @@
 // Command minimal-client is a complete Mogu client in one file. It speaks the
 // protocol directly (see docs/protocol.md) and imports nothing from this
-// module, only the standard library and a WebSocket library: any language
-// with WebSocket and JSON support can do the same.
+// module, only the standard library, a WebSocket library and a Noise library:
+// any language with WebSocket, JSON and Noise support can do the same.
 //
 // It authenticates with a paired device credential (mogu_dev_…, issued by
 // "mogud --pair"); the daemon's private token is never accepted over TCP.
-// Plain ws:// is allowed only to a loopback address (an SSH tunnel); use
-// wss:// through a trusted TLS proxy otherwise. Redirects and proxy
-// settings are ignored so the credential is never sent to another address.
+// Every TCP connection uses the encrypted "mogu.noise.v1" transport (network
+// auth version 2): the credential is never sent in HTTP headers, and the JSON
+// protocol (version 1) runs inside Noise records. There is no plaintext
+// fallback. Plain ws:// is still allowed only to a loopback address (an SSH
+// tunnel); use wss:// otherwise. Redirects and proxy settings are ignored.
 //
 //	MOGU_URL=wss://mogu.example.com/ws MOGU_TOKEN=mogu_dev_... go run ./examples/minimal-client
 package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +32,137 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/flynn/noise"
 )
+
+// Encrypted transport (see "Network transport" in docs/protocol.md).
+const (
+	subprotocol   = "mogu.noise.v1" // the only subprotocol offered over TCP
+	noiseSize     = 32 + 16         // each handshake message: ephemeral key + empty payload tag
+	overhead      = 1 + 16          // encrypted more-flag byte + AEAD tag
+	maxPart       = noise.MaxMsgLen - overhead
+	maxMessage    = 128 << 20 // snapshots and events can be large
+	maxCredential = 256
+	unauthorized  = websocket.StatusCode(4401)
+)
+
+var errChannel = errors.New("secure channel failed")
+
+// secureConn carries whole JSON text messages in Noise records. Any failure
+// is terminal; errors never quote peer-controlled text such as close reasons.
+type secureConn struct {
+	ws         *websocket.Conn
+	send, recv *noise.CipherState
+}
+
+func mac(key [32]byte, label string, nonce []byte) []byte {
+	h := hmac.New(sha256.New, key[:])
+	h.Write([]byte(label))
+	h.Write(nonce)
+	return h.Sum(nil)
+}
+
+// handshake runs Noise_NNpsk0_25519_ChaChaPoly_SHA256 keyed from the device
+// credential, then proves the credential itself inside the channel. The
+// daemon finds the device by a one-time tag; it stores only SHA-256 hashes.
+func handshake(ctx context.Context, ws *websocket.Conn, credential string) (*secureConn, error) {
+	fail := func() error { _ = ws.CloseNow(); return errChannel }
+	if ws.Subprotocol() != subprotocol {
+		return nil, fail() // never fall back to plaintext
+	}
+	v := sha256.Sum256([]byte(credential))
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fail()
+	}
+	header := append(nonce, mac(v, subprotocol+"/lookup", nonce)...)
+	hs, err := noise.NewHandshakeState(noise.Config{
+		CipherSuite:  noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashSHA256),
+		Pattern:      noise.HandshakeNN,
+		PresharedKey: mac(v, subprotocol+"/key", nonce),
+		Initiator:    true,
+		Prologue:     append([]byte(subprotocol+"/ws"), header...),
+	})
+	if err != nil {
+		return nil, fail()
+	}
+	first, _, _, err := hs.WriteMessage(header, nil) // nonce || tag || Noise message 1
+	if err != nil || ws.Write(ctx, websocket.MessageBinary, first) != nil {
+		return nil, fail()
+	}
+	ws.SetReadLimit(noiseSize)
+	kind, second, err := ws.Read(ctx)
+	if websocket.CloseStatus(err) == unauthorized {
+		// Unauthenticated hint: do not delete the credential because of it.
+		_ = ws.CloseNow()
+		return nil, errors.New("the daemon did not recognize this device credential; pair again if it was revoked")
+	}
+	if err != nil || kind != websocket.MessageBinary || len(second) != noiseSize {
+		return nil, fail()
+	}
+	_, send, recv, err := hs.ReadMessage(nil, second)
+	if err != nil {
+		return nil, fail() // wrong key: not the daemon that holds this device
+	}
+	c := &secureConn{ws: ws, send: send, recv: recv}
+	if err := c.write(ctx, []byte(credential)); err != nil {
+		return nil, err
+	}
+	if ack, err := c.readLimit(ctx, 2); err != nil || string(ack) != "ok" {
+		return nil, fail()
+	}
+	return c, nil
+}
+
+func (c *secureConn) read(ctx context.Context) ([]byte, error) { return c.readLimit(ctx, maxMessage) }
+
+// readLimit authenticates every record of one message before returning it.
+// Each record decrypts to a flag (0 last, 1 more) and up to maxPart bytes;
+// non-final records must be full.
+func (c *secureConn) readLimit(ctx context.Context, remaining int64) ([]byte, error) {
+	var out []byte
+	for {
+		c.ws.SetReadLimit(min(remaining, maxPart) + overhead)
+		kind, record, err := c.ws.Read(ctx)
+		if err != nil || kind != websocket.MessageBinary || len(record) <= overhead {
+			_ = c.ws.CloseNow()
+			return nil, errChannel
+		}
+		part, err := c.recv.Decrypt(record[:0], nil, record)
+		if err != nil {
+			_ = c.ws.CloseNow()
+			return nil, errChannel
+		}
+		flag, data := part[0], part[1:]
+		remaining -= int64(len(data))
+		if remaining < 0 || flag > 1 || flag == 1 && (len(data) != maxPart || remaining == 0) {
+			_ = c.ws.CloseNow()
+			return nil, errChannel
+		}
+		out = append(out, data...)
+		if flag == 0 {
+			return out, nil
+		}
+	}
+}
+
+func (c *secureConn) write(ctx context.Context, data []byte) error {
+	buf := make([]byte, 0, min(maxPart, len(data))+overhead)
+	for len(data) > 0 {
+		n := min(maxPart, len(data))
+		flag := byte(0)
+		if n < len(data) {
+			flag = 1
+		}
+		record, err := c.send.Encrypt(nil, nil, append(append(buf[:0], flag), data[:n]...))
+		if err != nil || c.ws.Write(ctx, websocket.MessageBinary, record) != nil {
+			_ = c.ws.CloseNow()
+			return errChannel
+		}
+		data = data[n:]
+	}
+	return nil
+}
 
 // frame is the protocol's single envelope for requests, responses and events.
 type frame struct {
@@ -42,8 +177,14 @@ type frame struct {
 	Event string `json:"event,omitempty"`
 }
 
+// messenger moves whole JSON messages; secureConn is the network one.
+type messenger interface {
+	read(ctx context.Context) ([]byte, error)
+	write(ctx context.Context, data []byte) error
+}
+
 type conn struct {
-	ws   *websocket.Conn
+	m    messenger
 	next uint64
 }
 
@@ -59,11 +200,11 @@ func (c *conn) call(ctx context.Context, method string, params, result any) erro
 	if err != nil {
 		return err
 	}
-	if err := c.ws.Write(ctx, websocket.MessageText, req); err != nil {
+	if err := c.m.write(ctx, req); err != nil {
 		return err
 	}
 	for {
-		_, data, err := c.ws.Read(ctx)
+		data, err := c.m.read(ctx)
 		if err != nil {
 			return err
 		}
@@ -134,21 +275,25 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(token, "mogu_dev_") {
+	if !strings.HasPrefix(token, "mogu_dev_") || len(token) > maxCredential {
 		return errors.New("MOGU_TOKEN must be a paired device credential (mogu_dev_…); pair with mogud --pair")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// No credential in the upgrade request: it is proven inside Noise.
 	ws, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{
-		HTTPClient: httpClient(loopback),
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+		HTTPClient:   httpClient(loopback),
+		Subprotocols: []string{subprotocol},
 	})
 	if err != nil {
 		return err
 	}
 	defer ws.CloseNow()
-	ws.SetReadLimit(128 << 20) // snapshots and events can be large
-	c := &conn{ws: ws}
+	sc, err := handshake(ctx, ws, token)
+	if err != nil {
+		return err
+	}
+	c := &conn{m: sc}
 
 	var info struct {
 		Version  string   `json:"version"`

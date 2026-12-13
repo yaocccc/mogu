@@ -160,13 +160,13 @@ func TestInitialLiveTabs(t *testing.T) {
 	m.liveReady(list)
 	require.That(t, len(m.tabs) == 3 && m.byHandle("one") == nil && m.byHandle("later") == nil, "later event or reconnect opened tabs again")
 	// An untouched draft stays selected; live sessions open in the background.
-	m.switchDaemon("other", false, "ws://other", m.dial, false)
+	m.switchDaemon("other", false, "ws://other", m.dial)
 	m.liveReady(list)
 	if m.byHandle("later") == nil || m.byHandle("one") == nil || m.cur.session != "" {
 		t.Fatalf("new daemon did not open its live tabs in the background: %q", m.cur.session)
 	}
 	// Unless startup names its own session.
-	m.switchDaemon("third", false, "ws://third", m.dial, false)
+	m.switchDaemon("third", false, "ws://third", m.dial)
 	m.startup, m.opts.Continue = true, true
 	m.liveReady(list)
 	require.That(t, m.byHandle("one") != nil && m.cur.session == "", "--continue lost to the first live session")

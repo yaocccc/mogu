@@ -26,6 +26,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/notify"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/secure"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -84,6 +85,8 @@ type Server struct {
 	cancel        context.CancelFunc
 	mu            sync.Mutex // serializes membership, published summaries and live broadcasts
 	peers         map[*peer]bool
+	rpcSlots      chan struct{} // bounded unauthenticated TCP handshakes
+	pairSlots     chan struct{} // separate pool; a user may be waiting for approval
 	handles       map[string]*handle
 	files         map[string]*handle
 	live          []proto.SessionInfo
@@ -143,6 +146,7 @@ func New(cfg Config) (*Server, error) {
 			Home: home, AgentDir: cfg.AgentDir, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
+		rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
 	}
 	s.index, err = catalog.Open(cfg.StateDir)
 	if err != nil {
@@ -220,19 +224,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case proto.HealthPath:
 		writeHealth(w)
-	case proto.WSPath:
-		credential, ok := deviceCredential(r)
-		id := ""
-		if ok {
-			id, ok = s.pairing.authenticate(credential)
-		}
-		if !ok {
+	case proto.WSPath, proto.PairPath:
+		// Never accept a credential in the upgrade, including alongside a
+		// valid protocol offer. A single, exact match prevents downgrade.
+		offers := r.Header.Values("Sec-WebSocket-Protocol")
+		if len(offers) != 1 || strings.TrimSpace(offers[0]) != proto.WSSubprotocol ||
+			len(r.Header.Values("Authorization")) != 0 || r.URL.RawQuery != "" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		s.serveWS(w, r, id, []string{proto.WSSubprotocol})
-	case proto.PairPath:
-		s.servePair(w, r)
+		s.serveSocket(w, r, false)
 	default:
 		http.NotFound(w, r)
 	}
@@ -253,17 +254,82 @@ func (s *Server) masterAuthorized(r *http.Request) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-// serveWS runs an authenticated connection. device is the paired device ID,
-// or "" for the local master connection.
-func (s *Server) serveWS(w http.ResponseWriter, r *http.Request, device string, subprotocols []string) {
-	// Credentials are explicit capabilities, not ambient browser cookies.
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true, Subprotocols: subprotocols})
-	if err != nil {
+const rpcReadLimit = 16 << 20
+
+// Track upgraded connections from before the first handshake read, so
+// shutdown also interrupts and joins silent peers and pending pairings.
+func (s *Server) serveSocket(w http.ResponseWriter, r *http.Request, local bool) {
+	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	c.SetReadLimit(16 << 20)
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+
+	// LocalHandler checked the master token and refused browser origins.
+	if local {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		c.SetReadLimit(rpcReadLimit)
+		s.serveWS(c, c, "")
+		return
+	}
+
+	slots := s.rpcSlots
+	if r.URL.Path == proto.PairPath {
+		slots = s.pairSlots
+	}
+	select {
+	case slots <- struct{}{}:
+	default:
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	// Noise authenticates explicit credentials, not ambient cookies.
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true, Subprotocols: []string{proto.WSSubprotocol},
+	})
+	if err != nil {
+		<-slots
+		return
+	}
+	if r.URL.Path == proto.PairPath {
+		defer func() { <-slots }()
+		defer c.CloseNow()
+		s.servePair(c)
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, handshakeTimeout)
+	wire, credential, err := secure.Server(ctx, c, s.pairing.hashes(), rpcReadLimit)
+	cancel()
+	<-slots
+	if err != nil {
+		c.CloseNow()
+		return
+	}
+	device, ok := s.pairing.authenticate(credential)
+	if !ok {
+		c.CloseNow()
+		return
+	}
+	s.serveWS(c, wire, device)
+}
+
+type messageConn interface {
+	Read(context.Context) (websocket.MessageType, []byte, error)
+	Write(context.Context, websocket.MessageType, []byte) error
+}
+
+// Only the Unix socket passes a raw WebSocket as the message stream.
+// On TCP, c is for ping and close only; all application I/O uses wire.
+func (s *Server) serveWS(c *websocket.Conn, wire messageConn, device string) {
 	ctx, cancel := context.WithCancel(s.ctx)
-	p := &peer{s: s, c: c, ctx: ctx, cancel: cancel, out: make(chan outgoing, 64), device: device}
+	p := &peer{s: s, c: c, wire: wire, ctx: ctx, cancel: cancel, out: make(chan outgoing, 64), device: device}
 	s.mu.Lock()
 	// Re-check under mu: a revocation removes the device first and then
 	// closes its peers under mu, so no connection survives it.
@@ -273,13 +339,11 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request, device string, 
 		c.CloseNow()
 		return
 	}
-	s.wg.Add(1)
 	s.peers[p] = true
 	s.mu.Unlock()
 	if s.usage != nil {
 		s.usage.connected()
 	}
-	defer s.wg.Done()
 	defer s.detach(p)
 	// Only the writer touches Write. Keep reading even while a request (e.g.
 	// compact) awaits a dialog response or another Pi command from this client.
@@ -298,7 +362,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request, device string, 
 	})
 	defer func() { cancel(); c.CloseNow(); loops.Wait() }()
 	for {
-		kind, data, err := c.Read(ctx)
+		kind, data, err := wire.Read(ctx)
 		if err != nil {
 			return
 		}
@@ -324,6 +388,7 @@ type outgoing struct {
 type peer struct {
 	s       *Server
 	c       *websocket.Conn
+	wire    messageConn
 	ctx     context.Context
 	cancel  context.CancelFunc
 	out     chan outgoing
@@ -349,7 +414,7 @@ func (p *peer) writeLoop() {
 			}
 		case msg := <-p.out:
 			ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
-			err := p.c.Write(ctx, websocket.MessageText, msg.data)
+			err := p.wire.Write(ctx, websocket.MessageText, msg.data)
 			cancel()
 			if msg.after != nil {
 				msg.after()

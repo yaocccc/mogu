@@ -8,10 +8,9 @@ import (
 
 // Plain ws:// leaves this machine only for a private network: the host must
 // be a literal, canonical dotted IPv4 address in 10/8, 172.16/12 or
-// 192.168/16. No list or setting is involved. Such a connection is not
-// encrypted by Mogu: whoever can read or redirect traffic on that network
-// sees the PIN, the device credential and the session content. Public
-// networks need wss:// or an SSH tunnel to loopback.
+// 192.168/16. No list or setting is involved. Mogu's own channel encrypts
+// the PIN, device credential and session content, but connection metadata
+// stays visible. Public networks need wss:// or an SSH tunnel to loopback.
 
 // peerRule constrains the resolved peer of a plain ws:// connection: none
 // for wss://, loopback, or exactly the private IP:port of the address.
@@ -29,7 +28,7 @@ func AddressAllowed(address string) bool {
 }
 
 // PlainPrivateAddress reports an allowed ws:// address on a private IPv4
-// network: allowed, but not encrypted.
+// network: allowed (Mogu-encrypted), for trusted networks only.
 func PlainPrivateAddress(address string) bool {
 	_, peer, err := checkedAddress(address)
 	return err == nil && peer.exact != ""

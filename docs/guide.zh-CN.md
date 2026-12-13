@@ -131,7 +131,7 @@ bin/mogud -- --no-extensions --thinking high
    bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
    ```
 
-   它会显示 7 位 PIN、链接和二维码，然后等待。PIN 只能使用一次，最长有效 2 分钟；所有设备合计输错 5 次后窗口关闭。
+   它会显示 7 位 PIN、链接和二维码，然后等待。PIN 只能使用一次，最长有效 2 分钟。每个窗口所有设备合计只有 5 次尝试；daemon 一旦应答即计一次，设备随后断开也不退还。
    - 指定 `--web-url` 时，链接和二维码会打开 WebUI，并通过 URL 片段（`#daemon=…&pin=…`）预填地址和 PIN；浏览器不会把片段发给服务器。用手机相机扫码即可。
    - 未指定 `--web-url` 时，链接就是 daemon 地址本身（`wss://…/ws#pin=…`）。可粘贴到 TUI 或 WebUI，或用 WebUI 内置的扫码功能扫描；手机系统相机无法直接打开它。
    - 未指定 `--public-url` 时，使用 `mogud.json` 的 `publicUrl`；没有时使用 daemon 的第一个私网监听地址（其余私网地址以「Also reachable at」列出）；仍没有时使用回环地址，只能在本机使用。未指定 `--web-url` 时使用 `mogud.json` 的 `webUrl`。
@@ -155,9 +155,11 @@ bin/mogud pair revoke DEVICE_ID
 
 升级说明：以前远程使用 daemon token 的客户端需要重新配对。该 token 现在只在私有 socket 上有效。
 
+升级到加密传输（`auth` 2）：已有配对继续有效，无需重新配对；但新旧版本之间无法互连，也不会回退到明文。请同时升级 `mogud`、远程 TUI 和已部署的 WebUI 文件。通过私有 socket 连接的本机 TUI 不受影响。详见[传输加密](protocol.zh-CN.md#传输加密)。
+
 #### 私网直连（明文 ws://）
 
-在可信局域网或加密的覆盖网络（如 EasyTier）中，daemon 可以直接监听私网地址，不需要代理或隧道，用明文 `ws://` 服务设备：
+在可信局域网或加密的覆盖网络（如 EasyTier）中，daemon 可以直接监听私网地址，不需要代理或隧道，用 `ws://` 服务设备（WebSocket 内容仍然加密）：
 
 ```sh
 bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765
@@ -167,9 +169,9 @@ python3 -m http.server 8080 --bind 192.168.31.141 --directory web/dist
 bin/mogud --pair --web-url http://192.168.31.141:8080/
 ```
 
-Go 客户端和 TUI 接受指向任意主机的 `wss://`，而 `ws://` 只接受回环地址或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；不需要白名单。指向公网地址或主机名的明文 `ws://` 会被拒绝；连接私网地址时不走代理、拒绝重定向，并校验实际连接的对端正是 URL 中的地址。WebUI 只看页面自身的协议：`https://` 页面必须使用 `wss://`（回环地址的 `ws://` 除外）；`http://` 页面可以使用指向任意主机的 `ws://` 或 `wss://`，对非回环的 `ws://` 只显示明文提示，是否可信由你判断。网页和 daemon 使用不同端口。`mogud --pair` 接受 `--public-url ws://私网IP:端口/ws` 和 `--web-url http://私网IP:端口/`。通过 `https://` 提供的网页无法打开其他主机上的明文 `ws://` daemon（浏览器会拦截混合内容）：请在私网内使用 `http://` 的 WebUI，或改用 `wss://`。请用手机系统相机扫码或粘贴链接：WebUI 页面内扫码需要 HTTPS。
+Go 客户端和 TUI 接受指向任意主机的 `wss://`，而 `ws://` 只接受回环地址或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；不需要白名单。指向公网地址或主机名的明文 `ws://` 会被拒绝；连接私网地址时不走代理、拒绝重定向，并校验实际连接的对端正是 URL 中的地址。WebUI 只看页面自身的协议：`https://` 页面必须使用 `wss://`（回环地址的 `ws://` 除外）；`http://` 页面可以使用指向任意主机的 `ws://` 或 `wss://`，对非回环的 `ws://` 会提示连接已加密但 `http://` 页面本身不受保护，是否可信由你判断。网页和 daemon 使用不同端口。`mogud --pair` 接受 `--public-url ws://私网IP:端口/ws` 和 `--web-url http://私网IP:端口/`。通过 `https://` 提供的网页无法打开其他主机上的明文 `ws://` daemon（浏览器会拦截混合内容）：请在私网内使用 `http://` 的 WebUI，或改用 `wss://`。请用手机系统相机扫码或粘贴链接：WebUI 页面内扫码需要 HTTPS。
 
-**安全性**：Mogu 不会加密明文 `ws://`/`http://`。能看到或劫持该网段流量的人，可以读取 PIN、设备凭据和会话中的全部内容，也可以在配对时冒充 daemon。TCP 上仍只接受已配对设备凭据，每台设备都需要主机批准。只在可信网络或端到端加密的网络中使用（EasyTier 这类覆盖网络只加密其节点之间的流量，不保护节点背后的局域网）；在公网或任何不可信网络上，请使用 `wss://` 或 SSH 隧道。不要把这些端口转发到公网。
+**安全性**：即使使用明文 `ws://`，连到 `mogud` 的 WebSocket 也是[加密的](protocol.zh-CN.md#传输加密)：PIN、设备凭据和会话内容在网络上无法被读取或篡改。配对使用 CPace，旁观者无法离线猜测 PIN，每个窗口只有 5 次尝试。它不保护 WebUI 页面本身：通过明文 `http://` 加载的页面可能在网络上被篡改，从而窃取你输入或看到的内容。流量元数据（地址、时间、大小）仍然可见。只在可信网络中使用明文 `http://`；跨公网请使用 HTTPS/`wss://` 或 SSH 隧道。不要把这些端口转发到公网。
 
 #### 手机：EasyTier 无 TUN 模式
 
@@ -243,10 +245,11 @@ Pi 写者异常退出后（例如提示 `signal: interrupt` 或 `Pi launcher exi
 
 已配对设备按 daemon 实例保存在其状态目录的 `paired-devices.json`（`0600`）。其中只有每台设备的 ID、名称、批准时间和凭据哈希，不保存 PIN、校验码或凭据。旧版本保存在 `~/.config/mogud/pairing/<instance>/paired-devices.json`；状态目录中没有 `paired-devices.json` 时，`mogud` 会校验旧文件，原子写入新位置，然后删除旧文件及其空目录。旧文件不安全或格式错误时，daemon 会拒绝启动，而不是悄悄丢掉设备。
 
-- 在 TCP 上，`GET /ws` 只接受已配对设备凭据：`Authorization: Bearer <凭据>`，或浏览器使用的 WebSocket 子协议 `mogu.v1, mogu.auth.<凭据>`。URL 查询参数中的 token 和私有 token 都会被拒绝，失败返回 401。`GET /pair` 是配对用 WebSocket。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":1,"auth":1}`。
+- 在 TCP 上，`GET /ws` 和 `GET /pair` 都要求子协议 `mogu.noise.v1` 和[加密传输](protocol.zh-CN.md#传输加密)。`/ws` 只接受已配对设备，设备在加密通道内证明自己持有凭据；放在请求头、子协议或 URL 查询参数中的凭据以及私有 token 都会被拒绝（HTTP 401），未知设备以关闭码 4401 关闭。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":1,"auth":2}`。
+- `paired-devices.json` 中的凭据哈希也用于向设备证明 daemon 的身份：持有这些哈希的人可以冒充 daemon 并拿到这些设备的凭据。请像保管私钥一样保护该文件。加密无法挽救已经泄露的凭据（例如旧版本经明文 `ws://` 发送过的）：请撤销该设备并重新配对。
 - 私有 token 只在 `daemon.sock` 上有效。token 和凭据不会写入日志或错误信息，`mogud --help` 也不显示。
 - **持有凭据的人可以用 daemon 用户的权限运行启用的 agent 及其工具（读写文件、执行命令）。Mogu 不是沙箱。** 只配对可信设备，丢失的设备请及时撤销。
-- daemon 没有内置 TLS。它监听回环地址，也可选择用明文 `ws://` 监听私网 IPv4 字面地址（见[私网直连](#私网直连明文-ws)），后者只应在可信或加密的私网中使用。其他情况下，从其他机器访问请通过可信的 HTTPS/WSS 反向代理或 SSH 隧道。
+- daemon 没有内置 TLS。它监听回环地址，也可选择监听私网 IPv4 字面地址（见[私网直连](#私网直连明文-ws)）；两种情况下 WebSocket 都已加密，但通过明文 `http://` 加载的 WebUI 页面不受保护。跨不可信网络请使用可信的 HTTPS/WSS 反向代理或 SSH 隧道。
 
 ### 套餐额度（对外请求）
 
@@ -468,7 +471,7 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 
 [协议指南](protocol.zh-CN.md)说明版本 1 的使用流程。字段以源码中的[核心定义](../internal/proto/proto.go)、[路由和收据](../internal/proto/routes.go)与[展示数据](../internal/view/)为准。
 
-- 每个客户端一条 WebSocket：`GET /ws`，JSON 文本帧，认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
+- 每个客户端一条 WebSocket：`GET /ws`，每帧一条 JSON 消息，TCP 上装在加密的二进制记录中，私有 socket 上为文本帧；认证见上文（配对见 [internal/proto/pairing.go](../internal/proto/pairing.go)）。
 - 帧：请求 `{"id":N,"method":"...","params":{...}}`；响应 `{"id":N,"result":...}` 或 `{"id":N,"error":{"code":"...","message":"..."}}`；事件 `{"event":"...","data":...}`。每个请求恰好一个响应；接收方忽略未知字段与未知事件。
 - 订阅会话（`session.subscribe`）得到 `Snapshot`（默认完整；请求字节预算且 daemon 支持时只返回最近条目），之后是 `Revision` 连续的 `session.patch`。发给同一连接的帧全序，快照响应先于其后的补丁。客户端用 `proto.Snapshot.Apply` 应用补丁；返回 `ErrResync`（修订号缺口或条目不符）时重新订阅。处理不过来的慢连接会被断开，重连后重新订阅即可。
 - [错误码](protocol.zh-CN.md#错误)包括 `bad_request`、`conflict`、`unknown_method`、`not_found`、`busy`、`read_only`、`backend`、`unknown`、`internal`、`shutting_down` 和 `unavailable`。句柄被回收时，协商后按 `logicalId` 重开，仅兼容的纯 Pi 会话可回退到 `file`。**遇到 `unknown` 绝不自动重发。**
@@ -514,7 +517,7 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 
 - 生产驱动为 Pi 和 Codex App Server。Linux 测试使用模拟原生进程；真实 Codex CLI 只验证离线初始化，未验证模型推理。
 - 尚未实现：内嵌终端、TUI 点击查看大图、第三方工具卡片插件。
-- 没有内置 TLS。远程设备需要配对。在[可信私网](#私网直连明文-ws)之外请使用 SSH 隧道或 HTTPS/WSS 反向代理。
+- 没有内置 TLS。WebSocket 已加密，但用明文 `http://` 提供 WebUI 依赖[可信网络](#私网直连明文-ws)；否则请使用 SSH 隧道或 HTTPS/WSS 反向代理。传输加密未经独立审计。
 - 套餐额度依赖非公开接口，可能失效。
 
 ## 许可与来源

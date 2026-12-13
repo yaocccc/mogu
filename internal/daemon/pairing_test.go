@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure"
 )
 
 const pairMaster = "master-secret"
@@ -89,7 +90,7 @@ func (f *pairFixture) open(t *testing.T) proto.PairingOpened {
 	return o
 }
 
-func readReply(t *testing.T, c *websocket.Conn) (proto.PairReply, error) {
+func readReply(t *testing.T, c *secure.Conn) (proto.PairReply, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -102,12 +103,49 @@ func readReply(t *testing.T, c *websocket.Conn) (proto.PairReply, error) {
 	return r, nil
 }
 
-// startPair connects to /pair and sends the first frame.
-func (f *pairFixture) startPair(t *testing.T, invite, label string) *websocket.Conn {
+func (f *pairFixture) upgrade(t *testing.T, path string) *websocket.Conn {
 	t.Helper()
-	c, _, err := websocket.Dial(t.Context(), wsURL(f.public, proto.PairPath), nil)
+	c, resp, err := websocket.Dial(t.Context(), wsURL(f.public, path), &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol}})
 	require.NoError(t, err)
 	t.Cleanup(func() { c.CloseNow() })
+	require.That(t, c.Subprotocol() == proto.WSSubprotocol && strings.Join(resp.Header.Values("Sec-WebSocket-Protocol"), ",") == proto.WSSubprotocol, "unexpected subprotocol")
+	return c
+}
+
+func (f *pairFixture) connect(t *testing.T, cred string) *secure.Conn {
+	t.Helper()
+	c, err := secure.Client(t.Context(), f.upgrade(t, proto.WSPath), cred, 128<<20)
+	require.NoError(t, err)
+	require.That(t, daemonInfo(t, c).Protocol == proto.Version, "unexpected RPC protocol")
+	return c
+}
+
+func (f *pairFixture) refuseDevice(t *testing.T, cred string) {
+	t.Helper()
+	_, err := secure.Client(t.Context(), f.upgrade(t, proto.WSPath), cred, 128<<20)
+	require.Thatf(t, err == secure.ErrUnauthorized, "unauthorized device: %v", err)
+}
+
+func wrongPIN(pin string) string {
+	if pin == "0000000" {
+		return "0000001"
+	}
+	return "0000000"
+}
+
+func (f *pairFixture) refusePair(t *testing.T, invite string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, err := secure.PairClient(ctx, f.upgrade(t, proto.PairPath), invite, 4096)
+	require.That(t, err != nil && ctx.Err() == nil, "pairing handshake not rejected")
+}
+
+// startPair completes CPace and Noise before sending the first JSON request.
+func (f *pairFixture) startPair(t *testing.T, invite, label string) *secure.Conn {
+	t.Helper()
+	c, err := secure.PairClient(t.Context(), f.upgrade(t, proto.PairPath), invite, 4096)
+	require.NoError(t, err)
 	data, _ := json.Marshal(proto.PairRequest{Invite: invite, Label: label})
 	require.NoError(t, c.Write(t.Context(), websocket.MessageText, data))
 	return c
@@ -139,7 +177,7 @@ func dialStatus(t *testing.T, url string, opts *websocket.DialOptions) int {
 	return resp.StatusCode
 }
 
-func daemonInfo(t *testing.T, c *websocket.Conn) proto.DaemonInfo {
+func daemonInfo(t *testing.T, c messageConn) proto.DaemonInfo {
 	t.Helper()
 	require.NoError(t, c.Write(t.Context(), websocket.MessageText, []byte(`{"id":1,"method":"`+proto.MethodDaemonInfo+`"}`)))
 	for {
@@ -239,10 +277,7 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 	f.control(t, "GET", proto.PairingStatusPath, nil, &st)
 	require.Thatf(t, st.State == proto.PairPending && st.Check == pending.Check && st.Label == "my[2J laptop", "status %+v", st)
 	// The invite is single use: a second client cannot claim it.
-	c2 := f.startPair(t, opened.Invite, "other")
-	if r, _ := readReply(t, c2); r.State != proto.PairFailed {
-		t.Fatalf("reused invite %+v", r)
-	}
+	f.refusePair(t, opened.Invite)
 	wrong := "000000"
 	if pending.Check == wrong {
 		wrong = "111111"
@@ -273,25 +308,30 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 		t.Fatal("credential stored in clear")
 	}
 
-	// Bearer and the browser subprotocol both work; only mogu.v1 is echoed.
-	ws := wsURL(f.public, proto.WSPath)
-	bearer, _, err := websocket.Dial(t.Context(), ws, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}})
-	require.NoError(t, err)
-	defer bearer.CloseNow()
-	daemonInfo(t, bearer)
-	browser, resp, err := websocket.Dial(t.Context(), ws, &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol, proto.WSAuthSubprotocolPrefix + cred}})
-	require.NoError(t, err)
-	defer browser.CloseNow()
-	if browser.Subprotocol() != proto.WSSubprotocol || strings.Contains(strings.Join(resp.Header.Values("Sec-WebSocket-Protocol"), ","), cred) {
-		t.Fatalf("subprotocol %q %v", browser.Subprotocol(), resp.Header)
+	// A valid credential is no exception to the transport policy.
+	for _, path := range []string{proto.WSPath, proto.PairPath} {
+		ws := wsURL(f.public, path)
+		for name, opts := range map[string]*websocket.DialOptions{
+			"none":      nil,
+			"bearer":    {HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}},
+			"legacy":    {Subprotocols: []string{"mogu.v1", proto.WSAuthSubprotocolPrefix + cred}},
+			"mixed":     {Subprotocols: []string{proto.WSSubprotocol, proto.WSAuthSubprotocolPrefix + cred}},
+			"duplicate": {Subprotocols: []string{proto.WSSubprotocol, proto.WSSubprotocol}},
+			"alongside": {Subprotocols: []string{proto.WSSubprotocol}, HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}},
+		} {
+			if code := dialStatus(t, ws, opts); code != 401 {
+				t.Fatalf("%s %s: upgrade status %d", path, name, code)
+			}
+		}
+		if code := dialStatus(t, ws+"?token="+cred, &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol}}); code != 401 {
+			t.Fatalf("%s: query credential status %d", path, code)
+		}
 	}
-	daemonInfo(t, browser)
+	first, second := f.connect(t, cred), f.connect(t, cred)
 
 	// The pairing survives a restart; the window does not.
 	g := newPairFixture(t, state)
-	if code := dialStatus(t, wsURL(g.public, proto.WSPath), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 101 {
-		t.Fatalf("after restart %d", code)
-	}
+	g.connect(t, cred).CloseNow()
 
 	var list proto.PairingDevices
 	f.control(t, "GET", proto.PairingDevicesPath, nil, &list)
@@ -303,7 +343,7 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 		t.Fatalf("revoke %d", code)
 	}
 	// Active connections end at once and the credential stops working.
-	for _, c := range []*websocket.Conn{bearer, browser} {
+	for _, c := range []*secure.Conn{first, second} {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		for {
 			if _, _, err := c.Read(ctx); err != nil {
@@ -313,33 +353,78 @@ func TestPairingFlowAndRevoke(t *testing.T) {
 		require.That(t, ctx.Err() == nil, "revoked connection still open")
 		cancel()
 	}
-	if code := dialStatus(t, ws, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 401 {
-		t.Fatalf("revoked credential %d", code)
+	f.refuseDevice(t, cred)
+}
+
+func TestPairingRevokeDuringHandshake(t *testing.T) {
+	f := newPairFixture(t, "")
+	cred, id := f.pair(t, "tablet")
+	// The HTTP upgrade may already have snapshotted the old verifier.
+	ws := f.upgrade(t, proto.WSPath)
+	require.NoError(t, f.s.revokeDevice(id))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	c, err := secure.Client(ctx, ws, cred, 4096)
+	if err == nil {
+		// The encrypted handshake ACK confirms key possession only. Even
+		// then, the connection may never issue a request after revocation.
+		if err = c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"daemon.info"}`)); err == nil {
+			_, _, err = c.Read(ctx)
+		}
 	}
+	require.That(t, err != nil && ctx.Err() == nil, "revoked handshake admitted")
+}
+
+// A pre-encryption devices file is enough: no pairing window, new device
+// record, storage rewrite or manual approval is needed during the upgrade.
+func TestPairingExistingDevice(t *testing.T) {
+	pairHome(t)
+	state := privateStateDir(t)
+	cred := "mogu_dev_" + strings.Repeat("a", 43)
+	hash := sha256.Sum256([]byte(cred))
+	record := `{"devices":[{"id":"0123456789abcdef","label":"old","hash":"` + hex.EncodeToString(hash[:]) + `","created":1735689600000}]}`
+	require.NoError(t, os.WriteFile(devicesPath(state), []byte(record), 0o600))
+	f := newPairFixture(t, state)
+	f.connect(t, cred).CloseNow()
+	f.connect(t, cred).CloseNow()
+	require.That(t, f.s.pairing.status().State == proto.PairIdle, "opened a pairing window")
+	data, err := os.ReadFile(devicesPath(state))
+	require.NoError(t, err)
+	require.That(t, string(data) == record, "rewrote existing device file")
+}
+
+func TestPairingRejectsPlaintext(t *testing.T) {
+	f := newPairFixture(t, "")
+	o := f.open(t)
+	pair, _ := json.Marshal(proto.PairRequest{Invite: o.Invite, Label: "test"})
+	for path, message := range map[string][]byte{
+		proto.WSPath:   []byte(`{"id":1,"method":"daemon.info"}`),
+		proto.PairPath: pair,
+	} {
+		raw := f.upgrade(t, path)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		require.NoError(t, raw.Write(ctx, websocket.MessageText, message))
+		_, _, err := raw.Read(ctx)
+		require.Thatf(t, err != nil && ctx.Err() == nil, "%s returned a response to plaintext", path)
+		cancel()
+	}
+	require.That(t, f.s.pairing.status().State == proto.PairOpen, "plaintext claimed PIN")
 }
 
 func TestPairingRefusals(t *testing.T) {
 	f := newPairFixture(t, "")
 	// No window: refused.
-	if r, _ := readReply(t, f.startPair(t, "anything", "x")); r.State != proto.PairFailed {
-		t.Fatalf("no window %+v", r)
-	}
+	f.refusePair(t, "1234567")
 	if code := f.control(t, "POST", proto.PairingApprovePath, proto.PairingApprove{Check: "123456"}, nil); code != 409 {
 		t.Fatalf("approve without request %d", code)
 	}
 	// Wrong invites spend the budget; then even the right one fails.
 	opened := f.open(t)
 	for range pairInviteGuesses {
-		if r, _ := readReply(t, f.startPair(t, "wrong", "x")); r.State != proto.PairFailed {
-			t.Fatalf("wrong invite %+v", r)
-		}
+		f.refusePair(t, wrongPIN(opened.Invite))
 	}
-	if st := f.s.pairing.status(); st.State != proto.PairIdle {
-		t.Fatalf("budget spent but window %+v", st)
-	}
-	if r, _ := readReply(t, f.startPair(t, opened.Invite, "x")); r.State != proto.PairFailed {
-		t.Fatalf("closed window accepted %+v", r)
-	}
+	waitPairIdle(t, f)
+	f.refusePair(t, opened.Invite)
 
 	// A client that leaves cancels its request.
 	c := f.startPair(t, f.open(t).Invite, "x")
@@ -347,11 +432,7 @@ func TestPairingRefusals(t *testing.T) {
 		t.Fatal(r)
 	}
 	c.CloseNow()
-	deadline := time.Now().Add(3 * time.Second)
-	for f.s.pairing.status().State != proto.PairIdle {
-		require.That(t, !time.Now().After(deadline), "disconnect did not cancel the request")
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitPairIdle(t, f)
 
 	// Host cancel fails the waiting client.
 	c = f.startPair(t, f.open(t).Invite, "x")
@@ -379,15 +460,32 @@ func TestPairingRefusals(t *testing.T) {
 	}
 }
 
+func waitPairIdle(t *testing.T, f *pairFixture) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for f.s.pairing.status().State != proto.PairIdle {
+		require.That(t, !time.Now().After(deadline), "window not closed")
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestPairingUnauthenticatedLimit(t *testing.T) {
 	f := newPairFixture(t, "")
-	for range pairMaxUnauth {
-		c, _, err := websocket.Dial(t.Context(), wsURL(f.public, proto.PairPath), nil)
-		require.NoError(t, err)
-		t.Cleanup(func() { c.CloseNow() })
+	var stalled []*websocket.Conn
+	for path, limit := range map[string]int{proto.PairPath: pairMaxUnauth, proto.WSPath: cap(f.s.rpcSlots)} {
+		for range limit {
+			stalled = append(stalled, f.upgrade(t, path))
+		}
+		if code := dialStatus(t, wsURL(f.public, path), &websocket.DialOptions{Subprotocols: []string{proto.WSSubprotocol}}); code != 503 {
+			t.Fatalf("%s over limit %d", path, code)
+		}
 	}
-	if code := dialStatus(t, wsURL(f.public, proto.PairPath), nil); code != 503 {
-		t.Fatalf("over limit %d", code)
+	require.NoError(t, f.s.Close())
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for _, c := range stalled {
+		_, _, err := c.Read(ctx)
+		require.That(t, err != nil && ctx.Err() == nil, "stalled handshake survived shutdown")
 	}
 }
 
@@ -552,9 +650,7 @@ func TestPairingDevicesMigrate(t *testing.T) {
 
 	a := newPairFixture(t, state)
 	require.That(t, a.s.pairing.valid(id), "migrated device not paired")
-	if code := dialStatus(t, wsURL(a.public, proto.WSPath), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 101 {
-		t.Fatalf("migrated credential refused: %d", code)
-	}
+	a.connect(t, cred).CloseNow()
 	st, err := os.Lstat(devicesPath(state))
 	require.Thatf(t, err == nil && st.Mode().Perm() == 0o600 && st.Mode().IsRegular(), "state file %v %v", st, err)
 	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
@@ -604,9 +700,7 @@ func TestPairingDevicesPerInstance(t *testing.T) {
 
 	// Another instance neither sees nor changes this list.
 	b := newPairFixture(t, stateB)
-	if code := dialStatus(t, wsURL(b.public, proto.WSPath), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 401 {
-		t.Fatalf("credential accepted by another instance: %d", code)
-	}
+	b.refuseDevice(t, cred)
 	b.pair(t, "tablet")
 	if after, _ := os.ReadFile(path); string(after) != string(data) {
 		t.Fatal("another instance changed the devices file")
@@ -664,13 +758,57 @@ func TestPairingWindows(t *testing.T) {
 	// Wrong PINs from different connections share one budget.
 	opened := f.open(t)
 	for range pairInviteGuesses - 1 {
-		if r, _ := readReply(t, f.startPair(t, "0000000", "x")); r.State != proto.PairFailed {
-			t.Fatal(r)
-		}
+		f.refusePair(t, wrongPIN(opened.Invite))
 	}
 	if r, _ := readReply(t, f.startPair(t, opened.Invite, "x")); r.State != proto.PairPending {
 		t.Fatalf("right PIN within budget %+v", r)
 	}
+}
+
+func TestPairingReservationBoundToWindow(t *testing.T) {
+	f := newPairFixture(t, "")
+	old := f.open(t)
+	c, err := secure.PairClient(t.Context(), f.upgrade(t, proto.PairPath), old.Invite, 4096)
+	require.NoError(t, err)
+	require.NoError(t, f.s.pairing.cancel(old.WindowID))
+	cur := f.open(t)
+	// Even the correct PIN in the encrypted request cannot make an old
+	// handshake claim a replacement window.
+	data, _ := json.Marshal(proto.PairRequest{Invite: cur.Invite, Label: "stale"})
+	require.NoError(t, c.Write(t.Context(), websocket.MessageText, data))
+	r, err := readReply(t, c)
+	require.NoError(t, err)
+	require.That(t, r.State == proto.PairFailed, "stale handshake claimed a new window")
+	require.That(t, f.s.pairing.status().State == proto.PairOpen, "new window affected")
+}
+
+func TestPairingReservationBudget(t *testing.T) {
+	f := newPairFixture(t, "")
+	o := f.open(t)
+	// Hold an earlier reservation alongside the remaining failed handshakes.
+	c, err := secure.PairClient(t.Context(), f.upgrade(t, proto.PairPath), o.Invite, 4096)
+	require.NoError(t, err)
+	for range pairInviteGuesses - 1 {
+		f.refusePair(t, wrongPIN(o.Invite))
+	}
+	f.refusePair(t, o.Invite) // cannot obtain a sixth CPace response
+	data, _ := json.Marshal(proto.PairRequest{Invite: o.Invite, Label: "reserved"})
+	require.NoError(t, c.Write(t.Context(), websocket.MessageText, data))
+	r, err := readReply(t, c)
+	require.NoError(t, err)
+	require.That(t, r.State == proto.PairPending, "in-flight valid reservation rejected")
+	c.CloseNow()
+	waitPairIdle(t, f)
+
+	// Abandoning even a successful handshake before the request does not
+	// refund the guess. When the final one leaves, the window closes.
+	o = f.open(t)
+	for range pairInviteGuesses {
+		c, err := secure.PairClient(t.Context(), f.upgrade(t, proto.PairPath), o.Invite, 4096)
+		require.NoError(t, err)
+		c.CloseNow()
+	}
+	waitPairIdle(t, f)
 }
 
 // An attempt that ended can no longer be approved, and an approval handed
@@ -678,7 +816,9 @@ func TestPairingWindows(t *testing.T) {
 func TestPairingAbandonRetiresClaim(t *testing.T) {
 	p, _ := newPairing("")
 	o, _ := p.open()
-	c, _, ok := p.claim(o.Invite, "x")
+	w := p.reserve()
+	c, _, ok := p.claim(w, o.Invite, "x")
+	p.finish(w)
 	require.That(t, ok, "claim")
 	if _, taken := p.abandon(c); taken {
 		t.Fatal("nothing to take")
@@ -687,7 +827,9 @@ func TestPairingAbandonRetiresClaim(t *testing.T) {
 		t.Fatal("approved an abandoned claim")
 	}
 	o, _ = p.open()
-	c, _, _ = p.claim(o.Invite, "y")
+	w = p.reserve()
+	c, _, _ = p.claim(w, o.Invite, "y")
+	p.finish(w)
 	dev, err := p.approve(c.check, o.WindowID)
 	require.NoError(t, err)
 	if res, taken := p.abandon(c); !taken || res.id != dev.ID {

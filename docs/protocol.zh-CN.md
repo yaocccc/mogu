@@ -4,7 +4,7 @@
 
 Mogu 是**协议优先**的。daemon `mogud` 的全部能力都通过一份公开的协议提供：WebSocket 上的 JSON 消息。任何会说这份协议的程序都是完整的 Mogu 客户端：终端界面、网页、手机应用、编辑器插件、脚本、聊天机器人，或者任何你想到的形式。
 
-官方终端客户端 `mogu` 只是其中一个实现。它与 daemon 之间没有私有通道：用的就是本文描述的方法和事件，引用的也是任何 Go 客户端都能照抄的 [`internal/proto`](../internal/proto/proto.go) 定义。你不需要 Go、SDK 或本仓库的任何代码，一个 WebSocket 库加一个 JSON 解析器就够了。
+官方终端客户端 `mogu` 只是其中一个实现。它与 daemon 之间没有私有通道：用的就是本文描述的方法和事件，引用的也是任何 Go 客户端都能照抄的 [`internal/proto`](../internal/proto/proto.go) 定义。你不需要 Go、SDK 或本仓库的任何代码，一个 WebSocket 库、[传输加密](#传输加密)（仅 TCP 需要）加一个 JSON 解析器就够了。
 
 > **现状**：协议版本为 **1**。项目处于早期，协议还会继续增长，但只以向后兼容的方式增长（见[兼容性](#兼容性)）。目前还没有 SDK 或其他语言的绑定。
 
@@ -14,7 +14,7 @@ Mogu 是**协议优先**的。daemon `mogud` 的全部能力都通过一份公�
 
 ## 完整示例
 
-[最小客户端](../examples/minimal-client/main.go)只用 Go 标准库和一个 WebSocket 库。它检查协议版本、协商可用能力并列出活动会话。设置 `MOGU_OPERATION_ID` 还可查询已有回执。示例不会发送消息。
+[最小客户端](../examples/minimal-client/main.go)只用 Go 标准库、一个 WebSocket 库和用于加密 TCP 传输的 `github.com/flynn/noise`。它检查协议版本、协商可用能力并列出活动会话。设置 `MOGU_OPERATION_ID` 还可查询已有回执。示例不会发送消息。
 
 另开终端启动 `bin/mogud`。示例本身不实现 `/pair`，需先按[配对流程](#连接)取得批准后返回给该客户端的设备凭据。PIN 和 `daemon.json` 中的私有 token 均不能用于这里的连接。示例仅接受 `wss://` 或回环地址上的 `ws://`。在仓库根目录用 Bash 执行以下命令。
 
@@ -39,25 +39,50 @@ mogud 0.1.0 on myhost (protocol 1)
 
 | 端点 | 认证 | 用途 |
 | --- | --- | --- |
-| `GET /ws` | 设备凭据 | 协议本身。每个客户端连接一个 WebSocket |
-| `GET /pair` | 首帧中的 PIN | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":1,"auth":1}` |
+| `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
+| `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":1,"auth":2}` |
 
-daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；仅在可信私网中，也可以用明文 `ws://` 直连 daemon 的私网 IPv4 地址（不加密：PIN、凭据和全部流量在该网络上可被读取或篡改）。不要通过指向公网地址或主机名的明文 `ws://` 发送 PIN 或凭据，也不要跟随重定向。在 WebSocket 升级时用已配对设备凭据（`mogu_dev_…`）认证，任选其一：
+daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
-- `Authorization: Bearer <凭据>` 请求头（推荐）；
-- 浏览器无法设置请求头时，使用 WebSocket 子协议列表 `mogu.v1, mogu.auth.<凭据>`；daemon 只选择 `mogu.v1`，不会回显凭据。
+TCP 上从不接受 daemon 的私有 token。升级请求中不要携带凭据或 PIN：带 `Authorization` 请求头、URL 查询参数，或子协议不是恰好 `mogu.noise.v1`（包括旧的 `mogu.v1`/`mogu.auth.…`）时，daemon 返回 HTTP `401`。撤销设备会关闭它已打开的连接。完成下述握手后才开始发送 JSON 请求。
 
-不接受 URL 查询参数中的 token，也不接受 daemon 的私有 token。凭据缺失、错误或已撤销时返回 HTTP `401`；撤销设备也会关闭它已打开的连接。没有其他握手步骤：WebSocket 建立后即可发送请求。
-
-**配对**。主机打开配对窗口（`mogud --pair` 或 `mogud pair open`），显示一个 7 位、一次性、最长有效 2 分钟的 PIN。客户端打开 `GET /pair`（与 `/ws` 前缀相同，最后一段路径为 `pair`），发送一个文本帧 `{"version":1,"invite":"<PIN>","label":"<设备名称>"}`。PIN 正确时 daemon 回复 `{"version":1,"state":"pending","check":"123456","expiresAt":<毫秒>}`；把校验码展示给用户，由用户与主机核对并在主机上批准。之后同一连接会收到 `{"version":1,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`。其他结果（PIN 错误、累计输错 5 次、主机取消、过期、断开）均为 `{"state":"failed"}` 或直接关闭连接，不说明原因。只在同一连接先收到 `pending` 后才接受 `approved`。权威定义见 [internal/proto/pairing.go](../internal/proto/pairing.go)。
+**配对**。主机打开配对窗口（`mogud --pair` 或 `mogud pair open`），显示一个 7 位、一次性、最长有效 2 分钟的 PIN。客户端打开 `GET /pair`（与 `/ws` 前缀相同，最后一段路径为 `pair`），完成[配对握手](#配对握手)后发送一条加密消息 `{"version":2,"invite":"<PIN>","label":"<设备名称>"}`。daemon 回复 `{"version":2,"state":"pending","check":"123456","expiresAt":<毫秒>}`；把校验码展示给用户，由用户与主机核对并在主机上批准。之后同一连接会收到 `{"version":2,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`。其他结果（PIN 错误、尝试次数用完、主机取消、过期、断开）均为 `{"state":"failed"}` 或直接关闭连接，不说明原因。只在同一连接先收到 `pending` 后才接受 `approved`。权威定义见 [internal/proto/pairing.go](../internal/proto/pairing.go)。
 
 **地址和凭据从哪里来。**
 
 - 其他机器上的客户端（以及任何浏览器）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对](guide.zh-CN.md#配对)。
 - 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（首个回环地址，无回环时取首个监听地址）、`urls`（全部监听地址；旧版 daemon 的记录没有此字段）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
 
-**消息大小**。长会话的快照可能有好几 MB，请调高 WebSocket 库的读取上限（官方客户端为 128 MiB）。daemon 接收的单条消息上限为 16 MiB。
+**消息大小**。长会话的快照可能有好几 MB。上限按解密后的单条 JSON 消息计算：daemon 在 `/ws` 上接收至多 16 MiB，在 `/pair` 上至多 1 KiB；官方客户端分别接收至多 128 MiB 和 4 KiB。
+
+### 传输加密
+
+`/healthz` 中的 `auth` 是 TCP 传输的版本（现为 2）；`protocol`（1）是 JSON 帧的版本，保持不变。本机 Unix socket 不变：`Authorization` 中携带私有 token，JSON 文本帧，不加密。
+
+只提供子协议 `mogu.noise.v1`，并核对 daemon 选中的正是它。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+
+**`/ws`（已配对设备）**
+
+1. `V = SHA-256(凭据)`，对完整的 `mogu_dev_…` 字符串计算。随机生成 32 字节 `nonce`。`tag = HMAC(V, "mogu.noise.v1/lookup" || nonce)`，`psk = HMAC(V, "mogu.noise.v1/key" || nonce)`，`prologue = "mogu.noise.v1/ws" || nonce || tag`。
+2. 客户端 → `nonce || tag || msg1`（112 字节）。daemon 用 `tag` 匹配已保存的哈希；无匹配时以关闭码 `4401` 关闭。
+3. daemon → `msg2`（48 字节）。`msg2` 认证通过前，客户端不再发送任何内容。
+4. 客户端发出的第一条加密消息是凭据本身（不是 JSON）。daemon 核对 `SHA-256(凭据) = V` 后回复加密文本 `ok`，并在处理请求前按当前设备列表重新检查（期间被撤销的设备可能先收到 `ok` 再被关闭）。收到 `ok` 后才能发送 JSON。只持有已保存的哈希无法获得访问权限。
+
+关闭码 `4401` 未经认证。可以显示为“凭据未被接受”，但不得据此删除凭据、改用其他凭据或回退。
+
+<a id="配对握手"></a>**`/pair`（PIN）**
+
+1. 使用 [filippo.io/cpace](https://pkg.go.dev/filippo.io/cpace) 实现的基于 ristretto255 的 CPace，口令为 `SHA-256(PIN)` 的原始 32 字节，`idA = "client"`，`idB = "daemon"`，`ad = "mogu.noise.v1/pair"`。
+2. 客户端 → `A`（48 字节）。收到完整的 `A` 后，daemon 消耗本窗口 5 次尝试中的一次（所有客户端共享，即使客户端随后断开也不退还），再回复 `B`（32 字节）。
+3. CPace 输出的 32 字节作为 Noise 的 `psk`，`prologue = "mogu.noise.v1/pair" || A || B`。客户端 → `msg1`（48 字节，无前缀），daemon → `msg2`（48 字节）。PIN 错误时握手失败、连接关闭；握手记录无法用于离线猜测 PIN。
+4. 随后进行上文的加密配对 JSON 交换。
+
+**记录格式**。每个方向使用各自的 Noise 传输密钥（计数器 nonce，关联数据为空）。一条 JSON 消息被拆成每片最多 65,518 字节的片段，每片前加一个标志字节（`1` 表示后面还有，`0` 表示最后一片），加密后成为一条最多 65,535 字节的二进制 WebSocket 消息。非最后片段必须是满长。空消息、其他标志值、超出上限以及解密失败（篡改、重放、乱序、截断）都会结束连接，其密钥不得再用。所有片段认证通过后才交付整条消息。
+
+**能保护**：PIN、凭据和每一帧在网络路径上不被窃听或篡改，每个连接使用新的临时密钥。**不能保护**：流量元数据（地址、时间、大小、路径）和 `/healthz`；代码可能被篡改的浏览器页面（例如通过明文 `http://` 加载）；已经泄露的凭据，例如旧版本通过明文 `ws://` 发送过的凭据（请撤销后重新配对）。`paired-devices.json` 中的哈希用于认证 daemon：持有它们的人可以对这些设备冒充 daemon 并拿到其凭据，因此该文件须作为秘密保管。本设计未经独立审计。
+
+**兼容与升级**。auth 1 与 auth 2 双向都不互通，客户端也不会回退。请同时升级 `mogud`、远程 TUI、WebUI 静态文件和自定义客户端。已有配对继续有效：凭据和 `paired-devices.json` 不变；WebUI 在同一页面来源和同一 daemon 地址下沿用已保存的凭据，无需重新配对。
 
 ## 消息
 
@@ -369,4 +394,4 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 - **展示状态归你**：打开了哪些会话标签、尚未发送的草稿、滚动位置、布局、主题等偏好。daemon 不记录这些。
 - **其余一切都通过协议从 daemon 获取**。客户端不读 daemon 主机上的文件，也不启动 agent。它可以运行在另一台机器上，官方客户端也是这样工作的。
 - **设备凭据权限很大**。持有凭据的人可以让 daemon 以 daemon 用户的身份运行 agent 及其工具（读写文件、执行命令）。请像保管密码一样保管它，不要写进日志，也不要放进会被记录的 URL。Dashboard 订阅者还能看到 daemon 主机上所有项目的聚合统计。
-- **没有内置 TLS**。daemon 只提供明文 `ws://`，监听回环地址，也可选择监听私网 IPv4 字面地址（仅限可信私网）。其他远程使用请通过可信 TLS 反向代理（此时用 `wss://`）或 SSH 隧道，并为客户端配对。
+- **没有内置 TLS，但 WebSocket 已加密**。daemon 监听回环地址，也可选择监听私网 IPv4 字面地址；所有 TCP WebSocket 都使用[加密传输](#传输加密)。跨公网时请使用可信 TLS 反向代理（`wss://`）或 SSH 隧道，并为客户端配对。

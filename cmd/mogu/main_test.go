@@ -3,9 +3,8 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,25 +15,21 @@ import (
 
 func TestCheckDoesNotOpenSession(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer mogu_dev_mainCheckCredential0001" {
-			http.Error(w, "bad token", 401)
-			return
-		}
-		c, e := websocket.Accept(w, r, nil)
+		c, e := securetest.Accept(w, r, "mogu_dev_mainCheckCredential0001")
 		if e != nil {
 			return
 		}
 		defer c.CloseNow()
 		var f proto.Frame
-		if wsjson.Read(r.Context(), c, &f) != nil {
+		if securetest.Read(r.Context(), c, &f) != nil {
 			return
 		}
 		if f.Method != proto.MethodDaemonInfo {
 			t.Errorf("unexpected method %s", f.Method)
 			return
 		}
-		wsjson.Write(r.Context(), c, proto.Frame{ID: f.ID, Result: []byte(fmt.Sprintf(`{"protocol":%d,"hostname":"fixture"}`, proto.Version))})
-		if wsjson.Read(r.Context(), c, &f) == nil {
+		securetest.Write(r.Context(), c, proto.Frame{ID: f.ID, Result: []byte(fmt.Sprintf(`{"protocol":%d,"hostname":"fixture"}`, proto.Version))})
+		if securetest.Read(r.Context(), c, &f) == nil {
 			t.Errorf("unexpected second method %s", f.Method)
 		}
 	}))

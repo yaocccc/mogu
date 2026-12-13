@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/secure"
 )
 
 // Message is either a pushed event or the response to an Ordered call. A
@@ -32,7 +32,7 @@ type outbound struct {
 }
 
 type Client struct {
-	ws      *websocket.Conn
+	ws      transport
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
 	events  chan Message
@@ -50,8 +50,8 @@ func Dial(ctx context.Context, address, token string) (*Client, error) {
 
 var errDaemonURL = errors.New("invalid daemon URL (use wss://host/ws, or ws:// to a loopback or private IPv4 address such as ws://127.0.0.1:8765/ws or ws://192.168.1.10:8765/ws; supply credentials separately)")
 
-// ErrUnauthorized: the daemon refused the credential (HTTP 401), for
-// example a revoked pairing. The client must be paired again.
+// ErrUnauthorized indicates a refused credential (HTTP 401 or close 4401).
+// This is not authenticated evidence of revocation; retain saved credentials.
 var ErrUnauthorized = errors.New("the daemon refused this device credential")
 
 // upgradeError is a refused WebSocket upgrade. It never quotes the response.
@@ -84,11 +84,27 @@ func dial(ctx context.Context, address, token string) (*Client, int, error) {
 	if !validCredential(token) {
 		return nil, 0, ErrNotPaired
 	}
-	return dialWith(ctx, u.String(), token, pairHTTPClient(peer))
+	if u.Path == "" || u.Path == "/" {
+		u.Path = proto.WSPath
+	}
+	setup, cancel := context.WithTimeout(ctx, pairSetupTimeout)
+	defer cancel()
+	ws, status, err := upgrade(setup, u.String(), remoteOptions(peer))
+	if err != nil {
+		return nil, status, err
+	}
+	conn, err := secure.Client(setup, ws, token, readLimit)
+	if err != nil {
+		_ = ws.CloseNow()
+		if errors.Is(err, secure.ErrUnauthorized) {
+			return nil, 0, ErrUnauthorized
+		}
+		return nil, 0, err
+	}
+	return newClient(conn, u.String()), 0, nil
 }
 
-// Local discovery and remote dials both display a canonical WebSocket path.
-// The remote caller has already checked transport policy and pinned its peer.
+// The Unix socket dial retains the public WebSocket URL for display only.
 func websocketAddress(address string) (string, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Host == "" || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -100,27 +116,39 @@ func websocketAddress(address string) (string, error) {
 	return u.String(), nil
 }
 
-// dialWith performs the upgrade through hc, which must refuse redirects.
-func dialWith(ctx context.Context, address, token string, hc *http.Client) (*Client, int, error) {
-	address, err := websocketAddress(address)
-	if err != nil {
-		return nil, 0, err
-	}
-	opts := &websocket.DialOptions{HTTPHeader: make(http.Header), HTTPClient: hc}
-	opts.HTTPHeader.Set("Authorization", "Bearer "+token)
+const readLimit = 128 << 20
+
+// Only the Unix socket uses a raw WebSocket as the application transport.
+type transport interface {
+	Read(context.Context) (websocket.MessageType, []byte, error)
+	Write(context.Context, websocket.MessageType, []byte) error
+	CloseNow() error
+}
+
+func remoteOptions(peer peerRule) *websocket.DialOptions {
+	return &websocket.DialOptions{HTTPClient: pairHTTPClient(peer), Subprotocols: []string{proto.WSSubprotocol}}
+}
+
+func upgrade(ctx context.Context, address string, opts *websocket.DialOptions) (*websocket.Conn, int, error) {
 	ws, resp, err := websocket.Dial(ctx, address, opts)
 	if err != nil {
 		if resp != nil {
 			return nil, resp.StatusCode, upgradeError{resp.StatusCode}
 		}
-		return nil, 0, fmt.Errorf("connect daemon: %w", err)
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		return nil, 0, ErrDaemonUnreachable
 	}
-	ws.SetReadLimit(128 << 20)
+	return ws, 0, nil
+}
+
+func newClient(ws transport, address string) *Client {
 	life, cancel := context.WithCancelCause(context.Background())
 	c := &Client{ws: ws, ctx: life, cancel: cancel, events: make(chan Message, 256), writes: make(chan outbound, 32), pending: make(map[uint64]pending), url: address}
 	go c.writeLoop()
 	go c.readLoop()
-	return c, 0, nil
+	return c
 }
 
 // URL is the validated endpoint this client dialed. It never contains
@@ -141,7 +169,10 @@ func (c *Client) writeLoop() {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
-			err := wsjson.Write(ctx, c.ws, w.frame)
+			data, err := json.Marshal(w.frame)
+			if err == nil {
+				err = c.ws.Write(ctx, websocket.MessageText, data)
+			}
 			cancel()
 			if err != nil {
 				c.cancel(err)
@@ -156,7 +187,11 @@ func (c *Client) readLoop() {
 	defer c.ws.CloseNow()
 	for {
 		var f proto.Frame
-		if err := wsjson.Read(c.ctx, c.ws, &f); err != nil {
+		_, data, err := c.ws.Read(c.ctx)
+		if err == nil && json.Unmarshal(data, &f) != nil {
+			err = ErrDaemonProtocol
+		}
+		if err != nil {
 			c.cancel(err)
 			return
 		}

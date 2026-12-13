@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
 import {readFileSync, writeFileSync, existsSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {env, authProtocols, pairCredential, serve, launch, open, send, shot} from '../../web/e2e/helpers.mjs';
+import {env, pairCredential, serve, launch, open, send, shot} from '../../web/e2e/helpers.mjs';
+import {secureSocket} from '../../web/src/protocol/secure.mjs';
 import {until, terminal} from './cross-client-pty.mjs';
 const root = process.env.MOGU_E2E, cwd = join(root, 'proj');
 assert.equal(env.socket, join(root, 'state/daemon.sock'));
 const read = p => JSON.parse(readFileSync(join(root, p), 'utf8'));
 const s = read('fixture-inputs.json');
-const ws = new WebSocket(env.url, authProtocols(await pairCredential('journey')));
+const ws = secureSocket(env.url, await pairCredential('journey'));
 await new Promise((ok, no) => {
   ws.onopen = ok;
   ws.onerror = no;
@@ -114,9 +115,10 @@ try {
     for (const d of ['p','c']) for (const [n,id] of saved.ids[d].entries()) {
       const h = await opened(id), v = await snap(h)
       assert.equal(v.meta.logicalId,id)
-      assert.equal(v.meta.selectedRoute,rt[(d==='p') !== (n===1) ? 'pi':'cx'])
+      assert.equal(v.meta.selectedRoute,rt[(d==='p') !== (n===1) ? 'pi':'cx'],
+        `cold selection ${d}[${n}] ${id}: ${v.meta.selectedRoute}`)
       checkTurns(v,d,n,saved.texts[d])
-      assert.equal(hash(v.items), saved.items[id])
+      assert.equal(hash(v.items), saved.items[id], `cold items ${d}[${n}] ${id}`)
     }
     server = await serve();
     browser = await launch();
@@ -252,7 +254,10 @@ try {
     for (const d of ['p','c']) for (const [n,id] of ids[d].entries()) {
       const v = await snap(await opened(id))
       checkTurns(v,d,n,texts[d])
-      items[id] = hash(v.items)
+      // Pi assigns live-N IDs while streaming. On cold reads fake_rpc.py
+      // uses its persisted e<entry index> IDs instead (one block per new entry).
+      items[id] = hash(v.items.map((item, i) => /^live-\d+\/0$/.test(item.id)
+        ? {...item, id: `e${i}/0`} : item))
     }
     const beforeDraft = [...firstList,...ids.p.slice(1),...ids.c.slice(1)].sort()
     assert.equal(new Set(beforeDraft).size,7)

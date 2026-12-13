@@ -131,7 +131,7 @@ The local TUI needs no setup: it reaches this machine's daemon through the priva
    bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
    ```
 
-   It prints a 7-digit PIN, a link and a QR code, then waits. The PIN is single-use and valid for at most 2 minutes; after 5 wrong PINs (from all devices together) the window closes.
+   It prints a 7-digit PIN, a link and a QR code, then waits. The PIN is single-use and valid for at most 2 minutes. A window allows 5 attempts from all devices together; an attempt counts as soon as the daemon answers it, even if the device then disconnects.
    - With `--web-url`, the link and the QR code open the WebUI with the address and PIN prefilled in the URL fragment (`#daemon=…&pin=…`), which browsers do not send to the server. Scan it with a phone's camera.
    - Without `--web-url`, the link is the daemon address itself (`wss://…/ws#pin=…`). Paste it into the TUI or WebUI, or scan the QR code with the WebUI's built-in scanner; a phone's camera app cannot open it.
    - Without `--public-url`, the link uses `publicUrl` from `mogud.json`, otherwise the daemon's first private listen address (its other private addresses are printed as “Also reachable at”), otherwise its loopback address, which works only on this machine. Without `--web-url`, `webUrl` from `mogud.json` is used.
@@ -155,9 +155,11 @@ bin/mogud pair revoke DEVICE_ID
 
 Upgrading: clients that used the daemon token remotely must pair again. That token is now accepted only on the private socket.
 
+Upgrading to encrypted transport (`auth` 2): existing pairings keep working without pairing again, but old and new versions cannot connect to each other and nothing falls back to plaintext. Upgrade `mogud`, remote TUIs and the deployed WebUI files together. The local TUI on the private socket is unaffected. See [Transport encryption](protocol.md#transport-encryption).
+
 #### Private network (plain ws://)
 
-On a trusted LAN or an encrypted overlay network (e.g. EasyTier), the daemon can listen on its private addresses directly, without a proxy or tunnel, and serve devices over plain `ws://`:
+On a trusted LAN or an encrypted overlay network (e.g. EasyTier), the daemon can listen on its private addresses directly, without a proxy or tunnel, and serve devices over `ws://` (the WebSocket content is still encrypted):
 
 ```sh
 bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765
@@ -167,9 +169,9 @@ python3 -m http.server 8080 --bind 192.168.31.141 --directory web/dist
 bin/mogud --pair --web-url http://192.168.31.141:8080/
 ```
 
-The Go client and the TUI accept `wss://` to any host, and `ws://` only to loopback or to a literal private IPv4 address (`10/8`, `172.16/12`, `192.168/16`); no allow-list is needed. Plain `ws://` to a public address or a host name is refused; connections to private addresses use no proxy, refuse redirects and check that they reached exactly the address in the URL. The WebUI looks only at its own page: an `https://` page must use `wss://` (except `ws://` to loopback); an `http://` page may use `ws://` or `wss://` to any host, and only shows a plaintext warning for non-loopback `ws://`, so whether that network can be trusted is your call. Page and daemon use different ports. `mogud --pair` accepts `--public-url ws://PRIVATE-IP:PORT/ws` and `--web-url http://PRIVATE-IP:PORT/`. A page served over `https://` cannot open a plain `ws://` daemon on another host (browsers block mixed content): use an `http://` WebUI on the private network, or `wss://`. Scan the QR code with the phone's camera app or paste the link: the WebUI's in-page scanner needs HTTPS.
+The Go client and the TUI accept `wss://` to any host, and `ws://` only to loopback or to a literal private IPv4 address (`10/8`, `172.16/12`, `192.168/16`); no allow-list is needed. Plain `ws://` to a public address or a host name is refused; connections to private addresses use no proxy, refuse redirects and check that they reached exactly the address in the URL. The WebUI looks only at its own page: an `https://` page must use `wss://` (except `ws://` to loopback); an `http://` page may use `ws://` or `wss://` to any host, and for non-loopback `ws://` notes that the connection is encrypted but the `http://` page itself is not protected, so whether that network can be trusted is your call. Page and daemon use different ports. `mogud --pair` accepts `--public-url ws://PRIVATE-IP:PORT/ws` and `--web-url http://PRIVATE-IP:PORT/`. A page served over `https://` cannot open a plain `ws://` daemon on another host (browsers block mixed content): use an `http://` WebUI on the private network, or `wss://`. Scan the QR code with the phone's camera app or paste the link: the WebUI's in-page scanner needs HTTPS.
 
-**Security.** Mogu does not encrypt plain `ws://`/`http://`. Anyone who can see or redirect traffic on that network segment can read the PIN, the device credential and everything in the sessions, or impersonate the daemon to a device that is pairing. TCP still accepts only paired device credentials, and every device needs host approval. Use this only on a network you trust or one that is encrypted end to end (an overlay such as EasyTier encrypts between its peers, not on the LAN behind them); on the internet or any untrusted network, use `wss://` or an SSH tunnel. Never forward these ports to the internet.
+**Security.** WebSockets to `mogud` are [encrypted](protocol.md#transport-encryption) even over plain `ws://`: the PIN, the device credential and session content cannot be read or altered on the network. Pairing uses CPace, so an observer cannot guess the PIN offline, and each window allows only 5 attempts. This does not protect the WebUI page itself: a page served over plain `http://` can be altered on the network to steal what you type or display. Traffic metadata (addresses, timing, sizes) stays visible. Use plain `http://` only on a network you trust; on the internet, use HTTPS/`wss://` or an SSH tunnel. Never forward these ports to the internet.
 
 #### Phone: EasyTier without a TUN interface
 
@@ -243,10 +245,11 @@ The machine running `mogu` stores `tui.json` and `daemon-tokens.json`. The other
 
 Paired devices are stored per daemon instance in its state directory, in `paired-devices.json` (`0600`). It holds only each device's ID, label, approval time and a hash of its credential, never PINs, check codes or credentials. Earlier versions kept it in `~/.config/mogud/pairing/<instance>/paired-devices.json`; when the state directory has no `paired-devices.json`, `mogud` checks that file, moves it in atomically and then removes it and its empty directories. An unsafe or malformed legacy file stops the daemon instead of silently dropping devices.
 
-- On TCP, `GET /ws` accepts only paired device credentials: `Authorization: Bearer <credential>` or, from browsers, the WebSocket subprotocols `mogu.v1, mogu.auth.<credential>`. URL query tokens and the private token are refused; failures get 401. `GET /pair` is the pairing WebSocket. `GET /healthz` needs no authentication and returns `{"ok":true,"protocol":1,"auth":1}`.
+- On TCP, `GET /ws` and `GET /pair` require the subprotocol `mogu.noise.v1` and the [encrypted transport](protocol.md#transport-encryption). `/ws` accepts only paired devices, which prove their credential inside the encrypted channel; credentials in headers, subprotocols or URL queries and the private token are refused (HTTP 401), and unknown devices are closed with code 4401. `GET /healthz` needs no authentication and returns `{"ok":true,"protocol":1,"auth":2}`.
+- The credential hashes in `paired-devices.json` also authenticate the daemon to its devices: anyone holding them can impersonate the daemon and obtain those devices' credentials. Protect the file like a private key. Encryption does not help with a credential that has already leaked (for example over plain `ws://` in earlier versions): revoke the device and pair again.
 - The private token works only on `daemon.sock`. Tokens and credentials are never logged or included in error messages, and `mogud --help` does not show them.
 - **Anyone holding a credential can run enabled agents and their tools (read and write files, run commands) with the daemon user's permissions. Mogu is not a sandbox.** Pair only trusted devices and revoke lost ones.
-- The daemon has no built-in TLS. It listens on loopback, and optionally on literal private IPv4 addresses with plain `ws://` ([Private network](#private-network-plain-ws)): use those only on a trusted or encrypted private network. Otherwise reach it from another machine through a trusted HTTPS/WSS reverse proxy or an SSH tunnel.
+- The daemon has no built-in TLS. It listens on loopback, and optionally on literal private IPv4 addresses ([Private network](#private-network-plain-ws)); WebSockets are encrypted either way, but a WebUI page served over plain `http://` is not protected. Across untrusted networks use a trusted HTTPS/WSS reverse proxy or an SSH tunnel.
 
 ### Plan usage (outbound requests)
 
@@ -468,7 +471,7 @@ During a cross-instance send, Mogu masks common credential values in the copied 
 
 The [protocol guide](protocol.md) explains version 1. Check the [core definitions](../internal/proto/proto.go), [routes and receipts](../internal/proto/routes.go) and [display types](../internal/view/) for exact fields.
 
-- One WebSocket per client: `GET /ws`, JSON text frames, authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
+- One WebSocket per client: `GET /ws`, one JSON message per frame, carried in encrypted binary records on TCP and as text frames on the private socket; authentication as above (pairing: [internal/proto/pairing.go](../internal/proto/pairing.go)).
 - Frames: request `{"id":N,"method":"...","params":{...}}`; response `{"id":N,"result":...}` or `{"id":N,"error":{"code":"...","message":"..."}}`; event `{"event":"...","data":...}`. Every request gets exactly one response; receivers ignore unknown fields and events.
 - `session.subscribe` returns a `Snapshot` (full by default, recent items only when a byte budget is requested and supported), followed by `session.patch` events with consecutive `Revision`s. Frames to one connection are totally ordered and the snapshot response precedes later patches. Clients apply patches with `proto.Snapshot.Apply`; on `ErrResync` (revision gap or mismatched item) they subscribe again. Connections that cannot keep up are dropped; reconnect and resubscribe.
 - [Errors](protocol.md#errors) include `bad_request`, `conflict`, `unknown_method`, `not_found`, `busy`, `read_only`, `backend`, `unknown`, `internal`, `shutting_down` and `unavailable`. Reopen a reclaimed handle by negotiated `logicalId`. Use `file` only for a compatible Pi session. **Never automatically resend after `unknown`.**
@@ -514,7 +517,7 @@ See [Contributing](../CONTRIBUTING.md#test-in-isolation) for the full Go and Web
 
 - The production drivers are Pi and Codex App Server. Linux tests exercise simulated native processes; real Codex CLI verification covers offline initialization, not model inference.
 - Not implemented yet: embedded terminal, click-to-enlarge images in the TUI, third-party card plugins.
-- The daemon has no built-in TLS. Pair remote devices. Use an SSH tunnel or HTTPS/WSS proxy outside a [trusted private network](#private-network-plain-ws).
+- The daemon has no built-in TLS. WebSockets are encrypted, but serving the WebUI over plain `http://` relies on a [trusted network](#private-network-plain-ws); otherwise use an SSH tunnel or HTTPS/WSS proxy. The transport encryption has not been independently audited.
 - Plan usage depends on non-public endpoints and may break.
 
 ## License and provenance

@@ -56,7 +56,7 @@ describe('daemon transport by page protocol', () => {
     }
   })
 
-  it('marks plain ws:// to another computer as unencrypted', () => {
+  it('marks plain ws:// to another computer (Mogu-encrypted, trusted networks only)', () => {
     expect(isPlainRemoteURL('ws://192.168.31.141:8765/ws')).toBe(true)
     expect(isPlainRemoteURL('ws://nas.lan:8765/ws')).toBe(true)
     expect(isPlainRemoteURL('wss://192.168.31.141/ws')).toBe(false)

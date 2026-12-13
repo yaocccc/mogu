@@ -14,8 +14,8 @@ function run(over: Partial<Parameters<typeof pairDaemon>[0]> = {}) {
     pin: PIN,
     label: 'phone',
     onPending: (c) => pending.push(c),
-    socket: (u) => {
-      const s = new FakeSocket(u)
+    socket: (u, secret) => {
+      const s = new FakeSocket(u, secret)
       sockets.push(s)
       return s
     },
@@ -72,8 +72,9 @@ describe('pairDaemon', () => {
   it('sends the PIN in the first frame only and returns the credential after the check code', async () => {
     const r = run()
     expect(r.s().url).toBe('wss://mogu.example/base/pair')
+    expect(r.s().secret).toBe(PIN) // keys the encrypted pairing transport
     r.s().open()
-    expect(r.s().sent).toEqual([{ version: 1, invite: PIN, label: 'phone' } as never])
+    expect(r.s().sent).toEqual([{ version: 2, invite: PIN, label: 'phone' } as never])
     r.s().push({ state: 'pending', check: '654321', expiresAt: 1 } as never)
     expect(r.pending).toEqual(['654321'])
     r.s().push({ state: 'approved', credential: CRED, deviceId: 'dev1' } as never)
@@ -106,9 +107,19 @@ describe('pairDaemon', () => {
     expect(e).toBeInstanceOf(PairError)
     expect(e.reason).toBe('rejected')
     expect(String(e.message)).not.toContain(PIN)
+    // Closed before opening: a failed key exchange (wrong PIN) if /healthz
+    // answers, else an unreachable daemon.
+    const health = vi.fn(() => Promise.reject(new TypeError('down')))
+    vi.stubGlobal('fetch', health)
     r = run()
     r.s().drop()
     await expect(r.p).rejects.toMatchObject({ reason: 'unreachable' })
+    expect(String((health.mock.calls[0] as unknown[])[0])).toBe('https://mogu.example/base/healthz')
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(null))))
+    r = run()
+    r.s().drop()
+    await expect(r.p).rejects.toMatchObject({ reason: 'rejected' })
+    vi.unstubAllGlobals()
     const ac = new AbortController()
     r = run({ signal: ac.signal })
     r.s().open()

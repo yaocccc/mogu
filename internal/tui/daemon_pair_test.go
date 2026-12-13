@@ -335,7 +335,7 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 }
 
 // A private IPv4 address may be paired over plain ws:// without any list;
-// the form says the link is not encrypted.
+// the form says to keep it on a trusted network.
 func TestDaemonPairPrivateAddress(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
@@ -344,8 +344,8 @@ func TestDaemonPairPrivateAddress(t *testing.T) {
 	steppedPairing(m)
 	m.pairDaemon = fakePair(calls, "", make(chan error))
 	m.openPairForm("ws://10.0.0.2:7777/ws", "")
-	if !strings.Contains(screen(m), "not encrypted") {
-		t.Fatalf("no plain-text hint:\n%s", screen(m))
+	if !strings.Contains(screen(m), "trusted network") {
+		t.Fatalf("no trusted-network hint:\n%s", screen(m))
 	}
 	f := pairForm(t, m)
 	f.pin = "1234567"

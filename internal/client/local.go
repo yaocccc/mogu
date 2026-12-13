@@ -3,8 +3,10 @@ package client
 import (
 	"context"
 	"errors"
+	"net/http"
 	"path/filepath"
 
+	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -27,10 +29,13 @@ func DialLocal(ctx context.Context, address, token, socket string) (*Client, err
 		return nil, err
 	}
 	// The socket carries plain HTTP; the host name is never resolved.
-	c, _, err := dialWith(ctx, "ws://localhost"+proto.WSPath, token, endpoint.UnixClient(socket))
+	ws, _, err := upgrade(ctx, "ws://localhost"+proto.WSPath, &websocket.DialOptions{
+		HTTPClient: endpoint.UnixClient(socket),
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+	})
 	if err != nil {
 		return nil, err
 	}
-	c.url = public
-	return c, nil
+	ws.SetReadLimit(readLimit)
+	return newClient(ws, public), nil
 }

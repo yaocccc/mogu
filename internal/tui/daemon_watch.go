@@ -62,7 +62,7 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 	m.stopWatch(it.key)
 	w := &daemonWatch{item: it, retry: delay}
 	m.watches[it.key] = w
-	dial, _, _, err := m.dialerFor(it)
+	dial, _, err := m.dialerFor(it)
 	if err != nil || dial == nil {
 		w.refused = true
 		return nil
@@ -149,7 +149,8 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	}
 	switch {
 	case v.refused:
-		m.forgetWatch(key)
+		// A refusal is unauthenticated. Stop retrying, but retain the credential.
+		m.stopWatch(key)
 		m.watches[key] = &daemonWatch{item: w.item, refused: true}
 		return nil
 	case v.conn == nil:

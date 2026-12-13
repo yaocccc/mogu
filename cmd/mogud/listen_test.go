@@ -94,7 +94,7 @@ func TestListenSeveralAddresses(t *testing.T) {
 		health(t, u)
 		require.Thatf(t, strings.Contains(out.String(), "Listening on "+u), "output lacks %s:\n%s", u, out)
 	}
-	require.Thatf(t, (private != "") == strings.Contains(out.String(), "plain WebSocket"), "private note (private=%q):\n%s", private, out)
+	require.Thatf(t, (private != "") == strings.Contains(out.String(), "ws:// on a private network address"), "private note (private=%q):\n%s", private, out)
 	require.Thatf(t, private == "" || strings.HasPrefix(e.URLs[0], "ws://"+private+":"), "private listener %v", e.URLs)
 }
 

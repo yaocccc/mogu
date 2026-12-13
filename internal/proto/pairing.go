@@ -11,26 +11,27 @@ package proto
 //     pairing control endpoints (Pairing*Path). Only the daemon host's user
 //     can reach it.
 //   - The public TCP listeners (loopback or private IPv4 addresses, see
-//     Endpoint.URLs) serve HealthPath, WSPath and PairPath. WSPath
-//     accepts only paired device credentials, presented either as
-//     "Authorization: Bearer <credential>" or, from browsers, as the
-//     WebSocket subprotocol list "mogu.v1, mogu.auth.<credential>" (the
-//     daemon selects only "mogu.v1"). The master token, URL query tokens and
-//     forwarded headers are never accepted there.
+//     Endpoint.URLs) serve HealthPath, WSPath and PairPath. Both WebSocket
+//     paths require WSSubprotocol and Noise_NNpsk0_25519_ChaChaPoly_SHA256.
+//     WSPath authenticates with an existing device credential: its stored
+//     hash establishes the channel, then the device proves possession of the
+//     credential inside that channel. No credential is sent in the upgrade.
+//     The master token, query tokens and forwarded headers are not accepted.
 //
 // Pairing is started on the host: "open" creates a window of at most two
 // minutes with a single-use, uniformly random seven-digit PIN (leading zeros
 // kept; PairingOpened.Invite). Pairing is impossible while no window is open,
 // and "open" answers 409 while one is still open or waiting. A client
-// connects to PairPath and sends PairRequest (Invite = the PIN) as its first
-// text frame. Wrong PINs from all clients together close the window after
-// five tries. When the PIN matches, it is consumed and the daemon answers
+// connects to PairPath, uses CPace with the PIN to establish the Noise PSK
+// and sends PairRequest (Invite = the PIN) as its first encrypted message.
+// The window admits at most five PAKE attempts across all clients. When the
+// PIN matches, it is consumed and the daemon answers
 // PairReply{State: PairPending, Check: "123456"}, an independent random
 // six-digit check code; both sides show it and the host approves by entering
 // it. Only then the same connection receives PairReply{State: PairApproved,
 // Credential, DeviceID}. Any other outcome (wrong PIN, host cancel, expiry,
 // disconnect, daemon shutdown) is PairReply{State: PairFailed} or a closed
-// connection, without a reason; the window is then gone.
+// connection, without a reason. A consumed window cannot be reused.
 //
 // Every window has a random host-only WindowID, returned by open and status
 // on the local socket only. PairingApprove and PairingCancel may carry it;
@@ -49,7 +50,7 @@ package proto
 const (
 	// AuthVersion is the version of this transport authentication and
 	// pairing scheme. It is reported by HealthPath and in pairing replies.
-	AuthVersion = 1
+	AuthVersion = 2
 
 	PairPath = "/pair"
 
@@ -65,10 +66,9 @@ const (
 
 	// DeviceCredentialPrefix starts every paired device credential.
 	DeviceCredentialPrefix = "mogu_dev_"
-	// WSSubprotocol is the only subprotocol the daemon selects.
-	WSSubprotocol = "mogu.v1"
-	// WSAuthSubprotocolPrefix carries a browser's credential in the offered
-	// subprotocol list; it is never echoed back.
+	// WSSubprotocol is required on both public WebSocket endpoints.
+	WSSubprotocol = "mogu.noise.v1"
+	// Deprecated: the legacy credential-bearing protocol must never be offered.
 	WSAuthSubprotocolPrefix = "mogu.auth."
 
 	// Host-only pairing control on the local socket.
@@ -89,14 +89,14 @@ const (
 	PairFailed   = "failed"   // sent to the client on any failure
 )
 
-// PairRequest is the client's first frame on PairPath.
+// PairRequest is the client's first application message on PairPath.
 type PairRequest struct {
 	Version int    `json:"version,omitempty"`
 	Invite  string `json:"invite"`
 	Label   string `json:"label"` // shown to the host; sanitized by the daemon
 }
 
-// PairReply is every frame the daemon sends on PairPath.
+// PairReply is every application message the daemon sends on PairPath.
 type PairReply struct {
 	Version    int    `json:"version"`
 	State      string `json:"state"`

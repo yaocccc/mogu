@@ -5,6 +5,8 @@ import { mkdirSync, openSync, readFileSync, chmodSync, writeFileSync } from 'nod
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { chromium } from 'playwright-core'
+import { secureSocket } from '../src/protocol/secure.mjs'
+import { rpcDist, observeRPC } from './rpc.mjs'
 
 export const env = {
   url: process.env.MOGU_URL ?? '',
@@ -31,8 +33,9 @@ export async function serve(dir = env.dist) {
   const server = createServer(async (req, res) => {
     try {
       const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)).replace(/^([.][.][/\\])+/, '')
-      let file = join(dir, path)
-      if (!file.startsWith(dir)) throw new Error('outside')
+      const root = req.headers['x-mogu-rpc-fixture'] ? await rpcDist(dir) : dir
+      let file = join(root, path)
+      if (!file.startsWith(root)) throw new Error('outside')
       if ((await stat(file).catch(() => null))?.isDirectory()) file = join(file, 'index.html')
       const body = await readFile(file)
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' })
@@ -112,28 +115,28 @@ export async function pairForm(page, daemon = { url: env.url, socket: env.socket
  * pairCredential pairs a Node-side client (no browser) and returns its
  * device credential, for test clients that drive a session directly.
  */
-export async function pairCredential(label = 'e2e', daemon = { url: env.url, socket: env.socket }) {
+export async function pairCredential(label, daemon) {
+  return (await pairDevice(label, daemon)).credential
+}
+
+export async function pairDevice(label = 'e2e', daemon = { url: env.url, socket: env.socket }) {
   const opened = await control('/pairing/open', {}, daemon.socket)
   const pairURL = new URL(daemon.url)
   pairURL.pathname = pairURL.pathname.replace(/[^/]*$/, 'pair')
-  const ws = new WebSocket(pairURL)
-  return await new Promise((resolve, reject) => {
-    ws.onerror = () => reject(new Error('pairing socket failed'))
-    ws.onopen = () => ws.send(JSON.stringify({ version: 1, invite: opened.invite, label }))
-    ws.onmessage = async (e) => {
-      const m = JSON.parse(e.data)
-      if (m.state === 'pending') control('/pairing/approve', opened.windowId ? { check: m.check, windowId: opened.windowId } : { check: m.check }, daemon.socket).catch(reject)
-      else if (m.state === 'approved') {
-        ws.close()
-        resolve(m.credential)
-      } else reject(new Error('pairing failed'))
-    }
-  })
-}
-
-/** authProtocols is the subprotocol list a client offers with its credential. */
-export function authProtocols(credential) {
-  return ['mogu.v1', 'mogu.auth.' + credential]
+  const ws = secureSocket(pairURL.href, opened.invite, true)
+  try {
+    return await new Promise((resolve, reject) => {
+      ws.onclose = () => reject(new Error('pairing socket closed'))
+      ws.onopen = () => ws.send(JSON.stringify({ version: 2, invite: opened.invite, label }))
+      ws.onmessage = (e) => {
+        const m = JSON.parse(e.data)
+        if (m.version !== 2) return reject(new Error('unexpected pairing version'))
+        if (m.state === 'pending') control('/pairing/approve', { check: m.check, windowId: opened.windowId }, daemon.socket).catch(reject)
+        else if (m.state === 'approved') resolve(m)
+        else reject(new Error('pairing failed'))
+      }
+    })
+  } finally { ws.close() }
 }
 
 /**
@@ -150,7 +153,8 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   })
   const page = await context.newPage()
   const errors = []
-  if (opts.onSocket) page.on('websocket', opts.onSocket)
+  if (opts.onSocket) await observeRPC(page, base, opts.onSocket)
+  if (opts.onWire) page.on('websocket', opts.onWire)
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text())

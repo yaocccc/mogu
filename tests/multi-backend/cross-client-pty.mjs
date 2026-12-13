@@ -72,25 +72,40 @@ export function terminal() {
     },
     selectCodex() { return this.select('cx · codex-fixture') },
     async select(label) {
-      const [backend, model] = label.split(' · ')
       await keys('\x0c')
-      // Filter by the fixture backend first: model IDs alone are ambiguous.
-      const hint = 'Tab/Shift+Tab'
+      // Model IDs alone are ambiguous. The selected backend tab is shown only
+      // by color, so use the All tab, where every model row sits under its
+      // backend heading, and select the row under the wanted heading.
+      const hint = 'Tab backend'
+      const cells = s => s.split('\n').map(r => r.match(/│([^│]*)│\s*$/)?.[1]?.trim() ?? '')
+      const grouped = s => ['cx', 'pi'].every(b => cells(s).includes(b))
+      // The cursor row starts with the ▎ gutter; ✓ marks the chosen route.
+      const active = s => {
+        let heading = ''
+        for (const c of cells(s)) {
+          if (c === 'cx' || c === 'pi') heading = c
+          const m = c.match(/^▎\s*(.+?)(?:\s+✓)?$/)
+          if (m) return heading + ' · ' + m[1]
+        }
+      }
       let menu = await until(screen, s => s.includes(hint), 'TUI backend filters')
-      for (let i = 0; !menu.includes('[' + backend + ']') && i < 3; i++) {
-        const before = menu.split('\n').find(r => /\[(?:All|pi|cx)\]/.test(r))
+      for (let i = 0; !grouped(menu) && i < 3; i++) {
+        const before = menu
         await keys('\t')
-        menu = await until(screen, s => s.includes(hint) && !s.split('\n').includes(before), 'filter changed')
+        menu = await until(screen, s => s.includes(hint) && s !== before, 'filter changed')
       }
-      assert.ok(menu.includes('[' + backend + ']'), 'wrong backend filter')
+      assert.ok(grouped(menu), 'All backends tab not reached')
       // Enter, unlike a pointer click, applies the row and closes the panel.
-      const active = s => s.split('\n').map(r => r.match(/│\s*>\s*(?:✓\s*)?([^│]+?)\s*│\s*$/)?.[1]?.trim()).find(Boolean)
-      for (let i = 0; active(menu) !== model && i < 4; i++) {
-        const before = active(menu)
-        await keys('\x1b[B')
-        menu = await until(screen, s => active(s) && active(s) !== before, 'next model row')
+      for (const key of ['\x1b[B', '\x1b[A']) {
+        for (let i = 0; active(menu) !== label && i < 8; i++) {
+          const before = active(menu)
+          await keys(key)
+          try {
+            menu = await until(screen, s => active(s) && active(s) !== before, 'next model row')
+          } catch { break } // first or last row
+        }
       }
-      assert.equal(active(menu), model)
+      assert.equal(active(menu), label)
       await keys('\r')
       await until(screen, s => !s.includes(hint), 'model picker dismissed')
     }

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,13 +13,14 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
 )
 
 const (
-	testInvite     = "INVITE-SECRET-123"
+	testInvite     = "0123456"
 	testCredential = "mogu_dev_AbCdEfGhIjKlMnOpQrStUv_-0123"
 )
 
@@ -35,25 +37,36 @@ type pairServer struct {
 	hits   atomic.Int32
 }
 
-// newPairServer runs script after reading the first frame. With tls the
+type pairPeer struct {
+	*secure.Conn
+	raw *websocket.Conn
+}
+
+// newPairServer runs script after reading the first encrypted message. With tls the
 // server's certificate becomes the trusted root for the test.
-func newPairServer(t *testing.T, tls bool, script func(ctx context.Context, c *websocket.Conn)) *pairServer {
+func newPairServer(t *testing.T, tls bool, script func(ctx context.Context, c *pairPeer)) *pairServer {
 	t.Helper()
 	s := &pairServer{seen: make(chan pairSeen, 4), closed: make(chan struct{}, 4)}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.hits.Add(1)
 		seen := pairSeen{path: r.URL.Path, query: r.URL.RawQuery, auth: r.Header.Get("Authorization"), cookie: r.Header.Get("Cookie"), protocol: r.Header.Get("Sec-WebSocket-Protocol")}
-		c, err := websocket.Accept(w, r, nil)
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{proto.WSSubprotocol}})
 		if err != nil {
 			return
 		}
-		defer c.CloseNow()
-		if err := wsjson.Read(r.Context(), c, &seen.first); err != nil {
+		defer ws.CloseNow()
+		c, err := secure.PairServer(r.Context(), ws, func() ([32]byte, bool) {
+			return sha256.Sum256([]byte(testInvite)), true
+		}, 1024)
+		if err != nil {
+			return
+		}
+		if err := securetest.Read(r.Context(), c, &seen.first); err != nil {
 			s.seen <- seen
 			return
 		}
 		s.seen <- seen
-		script(r.Context(), c)
+		script(r.Context(), &pairPeer{c, ws})
 		// Wait for the client to go away.
 		for {
 			if _, _, err := c.Read(r.Context()); err != nil {
@@ -78,8 +91,8 @@ func newPairServer(t *testing.T, tls bool, script func(ctx context.Context, c *w
 	return s
 }
 
-func send(ctx context.Context, c *websocket.Conn, v any) {
-	_ = wsjson.Write(ctx, c, v)
+func send(ctx context.Context, c *pairPeer, v any) {
+	_ = securetest.Write(ctx, c.Conn, v)
 }
 
 func pendingFrame() map[string]any {
@@ -131,7 +144,7 @@ func TestPairingURL(t *testing.T) {
 func TestPairDaemonApprovedAfterPending(t *testing.T) {
 	t.Setenv(proto.EnvToken, "ENV-MASTER-TOKEN")
 	for _, tls := range []bool{false, true} {
-		s := newPairServer(t, tls, func(ctx context.Context, c *websocket.Conn) {
+		s := newPairServer(t, tls, func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, pendingFrame())
 			send(ctx, c, approvedFrame())
 		})
@@ -142,11 +155,11 @@ func TestPairDaemonApprovedAfterPending(t *testing.T) {
 		require.Thatf(t, err == nil && cred == testCredential, "tls=%v: %q %v", tls, cred, err)
 		require.Thatf(t, len(events) == 1 && events[0] == "pending:042917", "tls=%v: callbacks %v", tls, events)
 		seen := <-s.seen
-		// Only the first frame carries the invite: no bearer, query, cookie or subprotocol.
-		if seen.path != "/prefix/pair" || seen.query != "" || seen.auth != "" || seen.cookie != "" || seen.protocol != "" {
+		// The upgrade contains only the public transport identifier.
+		if seen.path != "/prefix/pair" || seen.query != "" || seen.auth != "" || seen.cookie != "" || seen.protocol != proto.WSSubprotocol {
 			t.Fatalf("tls=%v: upgrade leaked or misrouted: %+v", tls, seen)
 		}
-		require.Thatf(t, seen.first.Invite == testInvite && seen.first.Label == "my laptop", "tls=%v: first frame %+v", tls, seen.first)
+		require.Thatf(t, seen.first.Version == proto.AuthVersion && seen.first.Invite == testInvite && seen.first.Label == "my laptop", "tls=%v: first frame %+v", tls, seen.first)
 		select {
 		case <-s.closed:
 		case <-time.After(3 * time.Second):
@@ -163,61 +176,64 @@ func TestPairDaemonApprovedAfterPending(t *testing.T) {
 func TestPairDaemonInvalidReplies(t *testing.T) {
 	cases := []struct {
 		name    string
-		script  func(ctx context.Context, c *websocket.Conn)
+		script  func(ctx context.Context, c *pairPeer)
 		want    error
 		pending bool
 	}{
-		{"approved first", func(ctx context.Context, c *websocket.Conn) { send(ctx, c, approvedFrame()) }, ErrPairProtocol, false},
-		{"denied first", func(ctx context.Context, c *websocket.Conn) { send(ctx, c, map[string]any{"state": "failed"}) }, ErrPairRejected, false},
-		{"closed first", func(ctx context.Context, c *websocket.Conn) {
-			c.Close(websocket.StatusPolicyViolation, "SERVER-DETAIL")
+		{"approved first", func(ctx context.Context, c *pairPeer) { send(ctx, c, approvedFrame()) }, ErrPairProtocol, false},
+		{"denied first", func(ctx context.Context, c *pairPeer) { send(ctx, c, map[string]any{"state": "failed"}) }, ErrPairRejected, false},
+		{"closed first", func(ctx context.Context, c *pairPeer) {
+			c.raw.Close(websocket.StatusPolicyViolation, "SERVER-DETAIL")
 		}, ErrPairRejected, false},
-		{"bad json", func(ctx context.Context, c *websocket.Conn) { c.Write(ctx, websocket.MessageText, []byte("{SERVER")) }, ErrPairProtocol, false},
-		{"binary", func(ctx context.Context, c *websocket.Conn) {
-			c.Write(ctx, websocket.MessageBinary, []byte(`{"state":"pending"}`))
-		}, ErrPairProtocol, false},
-		{"bad check", func(ctx context.Context, c *websocket.Conn) {
+		{"bad json", func(ctx context.Context, c *pairPeer) { c.Write(ctx, websocket.MessageText, []byte("{SERVER")) }, ErrPairProtocol, false},
+		{"binary", func(ctx context.Context, c *pairPeer) {
+			c.raw.Write(ctx, websocket.MessageBinary, []byte(`{"state":"pending"}`))
+		}, ErrPairRejected, false},
+		{"plaintext", func(ctx context.Context, c *pairPeer) {
+			c.raw.Write(ctx, websocket.MessageText, []byte(`{"state":"pending","check":"042917","expiresAt":1}`))
+		}, ErrPairRejected, false},
+		{"bad check", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, map[string]any{"state": "pending", "check": "04a917", "expiresAt": 1})
 		}, ErrPairProtocol, false},
-		{"short check", func(ctx context.Context, c *websocket.Conn) {
+		{"short check", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, map[string]any{"state": "pending", "check": "12345", "expiresAt": 1})
 		}, ErrPairProtocol, false},
-		{"no expiry", func(ctx context.Context, c *websocket.Conn) {
+		{"no expiry", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, map[string]any{"state": "pending", "check": "123456"})
 		}, ErrPairProtocol, false},
-		{"credential in pending", func(ctx context.Context, c *websocket.Conn) {
+		{"credential in pending", func(ctx context.Context, c *pairPeer) {
 			f := pendingFrame()
 			f["credential"] = testCredential
 			send(ctx, c, f)
 		}, ErrPairProtocol, false},
-		{"oversized", func(ctx context.Context, c *websocket.Conn) {
+		{"oversized", func(ctx context.Context, c *pairPeer) {
 			c.Write(ctx, websocket.MessageText, []byte(`{"state":"pending","pad":"`+strings.Repeat("x", 8192)+`"}`))
 		}, ErrPairRejected, false},
-		{"pending twice", func(ctx context.Context, c *websocket.Conn) {
+		{"pending twice", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, pendingFrame())
 			send(ctx, c, pendingFrame())
 		}, ErrPairProtocol, true},
-		{"denied", func(ctx context.Context, c *websocket.Conn) {
+		{"denied", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, pendingFrame())
 			send(ctx, c, map[string]any{"state": "denied", "credential": testCredential})
 		}, ErrPairRejected, true},
-		{"closed after pending", func(ctx context.Context, c *websocket.Conn) {
+		{"closed after pending", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, pendingFrame())
-			c.Close(websocket.StatusNormalClosure, "")
+			c.raw.Close(websocket.StatusNormalClosure, "")
 		}, ErrPairRejected, true},
-		{"bad credential prefix", func(ctx context.Context, c *websocket.Conn) {
+		{"bad credential prefix", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, pendingFrame())
 			send(ctx, c, map[string]any{"state": "approved", "credential": "token_AbCdEfGhIjKlMnOpQr", "deviceId": "d"})
 		}, ErrPairProtocol, true},
-		{"short credential", func(ctx context.Context, c *websocket.Conn) {
+		{"short credential", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, pendingFrame())
 			send(ctx, c, map[string]any{"state": "approved", "credential": "mogu_dev_abc", "deviceId": "d"})
 		}, ErrPairProtocol, true},
-		{"unsafe credential", func(ctx context.Context, c *websocket.Conn) {
+		{"unsafe credential", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, pendingFrame())
 			send(ctx, c, map[string]any{"state": "approved", "credential": "mogu_dev_AbCdEfGhIjKlMnOp\x1b[2J", "deviceId": "d"})
 		}, ErrPairProtocol, true},
-		{"no device id", func(ctx context.Context, c *websocket.Conn) {
+		{"no device id", func(ctx context.Context, c *pairPeer) {
 			send(ctx, c, pendingFrame())
 			send(ctx, c, map[string]any{"state": "approved", "credential": testCredential})
 		}, ErrPairProtocol, true},
@@ -235,7 +251,7 @@ func TestPairDaemonInvalidReplies(t *testing.T) {
 }
 
 func TestPairDaemonCancelWhileWaiting(t *testing.T) {
-	s := newPairServer(t, false, func(ctx context.Context, c *websocket.Conn) { send(ctx, c, pendingFrame()) })
+	s := newPairServer(t, false, func(ctx context.Context, c *pairPeer) { send(ctx, c, pendingFrame()) })
 	ctx, cancel := context.WithCancel(t.Context())
 	start := time.Now()
 	cred, err := PairDaemon(ctx, s.url+"/ws", testInvite, "x", func(string) {
@@ -302,10 +318,13 @@ func TestPairDaemonRefusesRedirectAndRejectedUpgrade(t *testing.T) {
 
 // Malformed input never dials.
 func TestPairDaemonRejectsInput(t *testing.T) {
-	s := newPairServer(t, false, func(context.Context, *websocket.Conn) {})
+	s := newPairServer(t, false, func(context.Context, *pairPeer) {})
 	addr := s.url + "/ws"
 	for name, call := range map[string]func() (string, error){
 		"empty invite": func() (string, error) { return PairDaemon(t.Context(), addr, "", "", func(string) {}) },
+		"six digits":   func() (string, error) { return PairDaemon(t.Context(), addr, "012345", "", func(string) {}) },
+		"eight digits": func() (string, error) { return PairDaemon(t.Context(), addr, "01234567", "", func(string) {}) },
+		"non-digit":    func() (string, error) { return PairDaemon(t.Context(), addr, "123456a", "", func(string) {}) },
 		"space invite": func() (string, error) { return PairDaemon(t.Context(), addr, "a b", "", func(string) {}) },
 		"long invite": func() (string, error) {
 			return PairDaemon(t.Context(), addr, strings.Repeat("a", 257), "", func(string) {})

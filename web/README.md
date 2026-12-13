@@ -28,8 +28,9 @@ For a static deployment, run `npm run build` in `web/` to type-check the app and
 On the daemon host, `mogud --pair` opens a short pairing window and shows a seven-digit PIN,
 a link and a QR code. In the page, "Add daemon" asks for the address (or the
 link, which also fills in the PIN), the PIN, a name for this device and
-whether to remember the pairing. The page sends the PIN on its own short
-WebSocket (`…/pair`), then both the page and `mogud --pair` show the same
+whether to remember the pairing. The page uses the PIN on its own short
+encrypted WebSocket (`…/pair`, CPace key exchange, so the PIN cannot be
+guessed offline from the traffic), then both the page and `mogud --pair` show the same
 six-digit check code; only after the host approves that code does the page
 get its own device credential (`mogu_dev_…`). The daemon is then saved in the
 list; pairing never switches the daemon you are using (when none is
@@ -63,29 +64,36 @@ configured at build time, and the daemon is usually on another port (or
 host) than the page: the daemon serves WebSockets and `/healthz`, while any static web
 server serves `dist/` on its own port. When the page is opened over
 `http://` from another computer, the address field suggests
-`ws://<that host>:8765/ws`. Plain `ws://` is not encrypted: the PIN, the
-device credential and every session can be read (and altered) by anyone on
-the networks in between, so use it only on a trusted network (a home LAN, an
-encrypted overlay such as EasyTier) and use `wss://` across the internet;
-the pairing form shows this note for any `ws://` to another computer. Scan
+`ws://<that host>:8765/ws`. Both daemon WebSockets are encrypted even over
+plain `ws://`, so the PIN, the device credential and sessions cannot be read
+or altered on the network. The page itself, however, is only as trustworthy
+as the way it was delivered: a page served over plain `http://` can be
+altered on the network. Use that only on a trusted network (a home LAN, an
+encrypted overlay such as EasyTier) and use HTTPS/`wss://` across the
+internet; the pairing form shows this note for any `ws://` to another
+computer. Scan
 with the phone's camera app or paste the link on an `http://` page: the
 in-page scanner needs HTTPS. Each client is a separate device and pairs on
 its own.
 
 **Security.** A paired browser can do everything the daemon user can. The
-page never holds the daemon's master token: it presents only its device
-credential, as the WebSocket subprotocol `mogu.auth.<credential>` next to
-`mogu.v1`, never in a URL, query or log; revoking the device on the daemon
-host ends its access. A remote daemon is reached over `wss://` (TLS at a
+page never holds the daemon's master token. It offers only the subprotocol
+`mogu.noise.v1` and proves its device credential inside the encrypted
+channel ([Transport encryption](../docs/protocol.md#transport-encryption)),
+never in a URL, header, subprotocol, query or log; it never falls back to
+plaintext. Revoking the device on the daemon host ends its access. A refused
+connection never deletes the saved credential. A remote daemon is reached over `wss://` (TLS at a
 trusted reverse proxy), through an SSH tunnel to this computer
 (`ssh -L 8765:127.0.0.1:8765 host`, then `ws://127.0.0.1:8765/ws`), or —
-from an `http://` page on a trusted network — over plain `ws://` (not
-encrypted, see above). An `https://` page refuses plain `ws://` to another
+from an `http://` page on a trusted network — over plain `ws://` (the
+WebSocket is encrypted, the page is not protected, see above). An `https://` page refuses plain `ws://` to another
 computer and never sends a PIN or credential there.
 By default the credential is kept only for the browser tab
 (`sessionStorage`); tick "Remember" to keep it in `localStorage`. Credentials
 are bound to the daemon address. After an upgrade, an older tab-only credential
-without an address requires pairing again. The saved
+without an address requires pairing again. Upgrading to encrypted transport
+keeps saved credentials (same page origin and daemon address), but this page
+and the daemon must be upgraded together: old and new versions do not connect. The saved
 list of daemons holds no secret. The page has a strict Content Security Policy
 (scripts from its own origin only, no inline scripts, no remote images or
 fonts) and makes no network requests other than loading itself, the daemon
@@ -314,9 +322,9 @@ Mogu Web 是 Vue 3、Tailwind CSS v4、TypeScript 和 Vite 构建的浏览器客
 3. 手机可用系统相机扫描带 Web 地址的二维码，也可在浏览器支持 `BarcodeDetector` 的安全页面内扫码。识别在本机进行，链接只预填地址与 PIN，请核对地址后再提交。页面会清除配对片段，忽略旧 token 链接。
 4. 左下角或 `/daemon [名称]` 可以切换 daemon。可以保存多个地址，一次使用一个前台工作区，旧主机上的任务继续运行。只有在这里选择才会切换工作区。本页用过的各台 daemon 的会话都留在「活跃」中；点击会话即在所属 daemon 上打开（发送、作答和停止都发往那里），工作区、项目和「最近」不变；关闭只从本页移除，不停止任务。未使用的已保存地址不会保持连接，刷新页面后不保留多机列表。切换面板可见时，会定期短连已配对的 daemon 来检查状态。刷新页面优先连接上次成功连接且凭据仍可用的地址。更改地址需要重新配对。
 
-**访问与凭据。** 配对设备能以 daemon 用户的权限运行工具。只有设备凭据通过 WebSocket 子协议发送，私有 token 不进入网页。凭据默认存在 `sessionStorage`，勾选「记住」才写入 `localStorage`。凭据与 daemon 地址绑定；升级后，旧版仅存在标签页中且未绑定地址的凭据需要重新配对。移除本地记录后，仍可在主机执行 `mogud pair revoke ID` 撤销设备。连接失败时，页面可能向 daemon 请求不带凭据的 `/healthz`。页面使用内容安全策略，禁止远程图片、字体与内联脚本。
+**访问与凭据。** 配对设备能以 daemon 用户的权限运行工具。私有 token 不进入网页；页面只提供子协议 `mogu.noise.v1`，在加密通道内证明设备凭据（见[传输加密](../docs/protocol.zh-CN.md#传输加密)），不会回退到明文，连接被拒也不会删除已保存的凭据。凭据默认存在 `sessionStorage`，勾选「记住」才写入 `localStorage`。凭据与 daemon 地址绑定；升级后，旧版仅存在标签页中且未绑定地址的凭据需要重新配对。升级到加密传输会沿用已保存的凭据（同一页面来源和 daemon 地址），但页面与 daemon 须同时升级，新旧版本无法互连。移除本地记录后，仍可在主机执行 `mogud pair revoke ID` 撤销设备。连接失败时，页面可能向 daemon 请求不带凭据的 `/healthz`。页面使用内容安全策略，禁止远程图片、字体与内联脚本。
 
-HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws://`，但 PIN、凭据和会话内容均是明文。只在可信私网内使用明文连接。远程部署方式见[配对、私网与隧道](../docs/guide.zh-CN.md#配对)。
+HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws://`：PIN、凭据和会话内容经 WebSocket 加密传输，但通过明文 `http://` 加载的页面本身可能被篡改。只在可信私网内使用 `http://` 页面。远程部署方式见[配对、私网与隧道](../docs/guide.zh-CN.md#配对)。
 
 ### 会话与输入
 

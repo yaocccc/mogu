@@ -1,7 +1,8 @@
 import { parseJSON } from '@/lib/values'
 import { MoguError, LocalCodes, localError } from './errors'
 import { Codes, Methods, PROTOCOL_VERSION } from './types'
-import { authProtocols, isAllowedDaemonURL, isDeviceCredential } from './auth'
+import { isAllowedDaemonURL, isDeviceCredential } from './auth'
+import { secureSocket } from './secure.mjs'
 import type { DaemonInfo, EventPayloads, Frame, MethodResults } from './types'
 
 /** The subset of the browser WebSocket the client uses (tests pass fakes). */
@@ -14,8 +15,12 @@ export interface SocketLike {
   onclose: ((ev: unknown) => void) | null
   onerror: ((ev: unknown) => void) | null
 }
-/** Opens a WebSocket; `protocols` is the offered subprotocol list (auth.ts). */
-export type SocketFactory = (url: string, protocols?: string[]) => SocketLike
+/**
+ * Opens an authenticated, encrypted daemon socket (secure.mjs): `secret` is
+ * the device credential, or the PIN on the pairing socket. The returned
+ * socket carries plain JSON text and opens only after the handshake.
+ */
+export type SocketFactory = (url: string, secret: string) => SocketLike
 
 export function closeSocket(socket: SocketLike | null, reason: string) {
   if (!socket) return
@@ -168,7 +173,7 @@ export class MoguClient {
   constructor(opts: ClientOptions) {
     this.url = opts.url
     this.credential = opts.credential
-    this.makeSocket = opts.socket ?? ((u, protocols) => new WebSocket(u, protocols) as unknown as SocketLike)
+    this.makeSocket = opts.socket ?? ((u, credential) => secureSocket(u, credential))
     this.minDelay = opts.minDelay ?? 250
     this.maxDelay = opts.maxDelay ?? 8000
     this.callTimeout = opts.callTimeout ?? 45_000
@@ -255,7 +260,7 @@ export class MoguClient {
   private attempt() {
     let socket: SocketLike
     try {
-      socket = this.makeSocket(this.url, authProtocols(this.credential))
+      socket = this.makeSocket(this.url, this.credential)
     } catch {
       this.lost(null, localError(LocalCodes.ConnectFailed, 'cannot open a WebSocket to ' + this.url))
       return
