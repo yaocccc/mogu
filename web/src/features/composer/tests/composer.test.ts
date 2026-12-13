@@ -264,7 +264,7 @@ describe('running sessions', () => {
     const w = mountComposer(env, tab)
     const ta = w.get('textarea')
     expect(ta.attributes('disabled')).toBeDefined()
-    expect(ta.attributes('placeholder')).toContain('pi (pid 42)')
+    expect(ta.attributes('placeholder')).toBe('Read-only (pi (pid 42))')
   })
 
   it('does not blame another process when a read-only session has no owner', async () => {

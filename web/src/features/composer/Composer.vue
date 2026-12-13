@@ -332,7 +332,7 @@ function size(n: number) {
 const placeholder = computed(() => {
   if (readOnly.value) {
     const owner = oneLine(meta.value?.owner)
-    return owner ? t(`Read-only: ${owner} is writing this session`, `只读：会话正被 ${owner} 写入`) : t('Read-only', '只读')
+    return owner ? t(`Read-only (${owner})`, `只读（${owner}）`) : t('Read-only', '只读')
   }
   if (busy.value) return t('Steer the running task…', '引导正在运行的任务…')
   return t('Message pi…  /command  @file', '给 pi 发消息…  /命令  @文件')

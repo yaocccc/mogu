@@ -14,6 +14,10 @@ func (*SessionLease) CheckIdentity() error      { return errors.New("session cla
 func (l *SessionLease) CloseObservation() error { return l.Close() }
 func (*SessionLease) Released() bool            { return true }
 
+func RecoverPiSession(path string) error {
+	return errors.New("Pi session recovery requires Unix file locking")
+}
+
 func ProbeSession(agentDir, path string) (SessionStatus, error) {
 	if path == "" {
 		return SessionStatus{}, nil

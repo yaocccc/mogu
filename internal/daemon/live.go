@@ -106,6 +106,9 @@ func (h *handle) ensureLive(then func(error)) {
 }
 
 func ownerOf(s rpc.SessionStatus) string {
+	if s.Uncertain {
+		return fmt.Sprintf("unconfirmed writer (recorded PID %d): %s", s.OwnerPID, s.Reason)
+	}
 	return fmt.Sprintf("PID %d: %s", s.OwnerPID, s.Reason)
 }
 

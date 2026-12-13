@@ -237,6 +237,8 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 
 会话写锁位于 `~/.config/mogu/locks`（子目录 `locks/`、`claims/` 和 `codex/`）。这个路径按用户固定，**不随** `--state-dir` 或 `MOGU_STATE_DIR` 变化，因此用不同状态目录启动的 daemon 仍互斥。只有 Mogu 的 daemon 使用它，它不能阻止其他程序写会话文件。
 
+Pi 写者异常退出后（例如提示 `signal: interrupt` 或 `Pi launcher exited before controlled shutdown; detached writers cannot be excluded`），会话会一直保持只读。在 daemon 主机上以同一用户确认原 `mogud`、Pi 及任何残留或脱离的写入进程都已退出后，可运行 `mogud recover-pi --confirm-no-writers <会话.jsonl>`，参数是实际的 Pi JSONL 路径。不确定时不要运行。任何检查失败都会拒绝恢复，命令也不会删除锁文件；不要手动强删锁。恢复后重新打开标签即可，不会重发任何操作。
+
 `tui.json` 和 `daemon-tokens.json` 在运行 `mogu` 的机器上。表中其余文件位于 daemon 主机。浏览器偏好和草稿保存在浏览器中。
 
 已配对设备按 daemon 实例保存在其状态目录的 `paired-devices.json`（`0600`）。其中只有每台设备的 ID、名称、批准时间和凭据哈希，不保存 PIN、校验码或凭据。旧版本保存在 `~/.config/mogud/pairing/<instance>/paired-devices.json`；状态目录中没有 `paired-devices.json` 时，`mogud` 会校验旧文件，原子写入新位置，然后删除旧文件及其空目录。旧文件不安全或格式错误时，daemon 会拒绝启动，而不是悄悄丢掉设备。

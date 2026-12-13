@@ -811,7 +811,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   const meta = tabMeta(tab)
   if (meta?.readOnly) {
     const owner = oneLine(meta.owner)
-    return refuse(owner ? t('Read-only: ' + owner + ' is writing this session; cannot send', '只读：会话正被 ' + owner + ' 写入，不能发送') : t('Read-only; cannot send', '只读，不能发送'))
+    return refuse(owner ? t('Read-only (' + owner + '); cannot send', '只读（' + owner + '），不能发送') : t('Read-only; cannot send', '只读，不能发送'))
   }
   if (routed() && tab.receipt && uncertain(tab.receipt)) {
     if (!tab.logicalId || !tab.session) {

@@ -248,10 +248,51 @@ func claimStatus(c sessionClaim, uncertain bool, reason string) SessionStatus {
 	return SessionStatus{Busy: true, Uncertain: uncertain, OwnerPID: c.OwnerPID, LauncherPID: c.LauncherPID, SessionFile: c.Path, Reason: reason}
 }
 
+// RecoverPiSession clears a recorded Pi shutdown failure only after the
+// operator has ruled out detached writers. It never grants a new write lease.
+func RecoverPiSession(path string) error {
+	path, err := sessionPath(path)
+	if err != nil {
+		return err
+	}
+	root, err := sessionRegistry(false)
+	if err != nil {
+		return err
+	}
+	guard, err := existingRegistryGuard(root, false)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
+	key := sessionHash(path)
+	var c sessionClaim
+	if err = readSessionJSON(filepath.Join(root, "claims", key+".json"), &c); err != nil {
+		return err
+	}
+	if token, err := hex.DecodeString(c.Token); err != nil || len(token) != 16 || c.Path != path {
+		return errors.New("invalid session ownership record")
+	}
+	if !c.Unclean || c.Reason == "" {
+		return errors.New("session has no recorded Pi shutdown failure")
+	}
+	lock, err := lockSessionFile(filepath.Join(root, "locks", key+".lock"), false)
+	if lockContended(err) {
+		return errors.New("session lock is still held")
+	}
+	if err != nil {
+		return err
+	}
+	status, err := recoverSessionClaim(root, key, c, lock, true)
+	if status.Busy {
+		return &SessionBusyError{status}
+	}
+	return err
+}
+
 // Recover only while holding both the registry guard and the original OS lock.
 // An absent launcher identity means the owner may have died during exec/start;
 // an explicit cleanup failure may describe a detached, untracked writer.
-func recoverSessionClaim(root, key string, c sessionClaim, lock *os.File) (SessionStatus, error) {
+func recoverSessionClaim(root, key string, c sessionClaim, lock *os.File, confirmedNoWriters bool) (SessionStatus, error) {
 	defer lock.Close()
 	identity, err := openFileIdentity(lock)
 	if err != nil || !sameIdentity(identity, c.LockIdentity) {
@@ -265,7 +306,7 @@ func recoverSessionClaim(root, key string, c sessionClaim, lock *os.File) (Sessi
 	if current != c {
 		return SessionStatus{}, errors.New("session ownership changed during recovery")
 	}
-	if c.Unclean && c.Reason != "" {
+	if c.Unclean && c.Reason != "" && !confirmedNoWriters {
 		return claimStatus(c, true, c.Reason), nil
 	}
 	if !sessionProcessGone(c.OwnerPID, c.Birth) {
@@ -280,6 +321,15 @@ func recoverSessionClaim(root, key string, c sessionClaim, lock *os.File) (Sessi
 		}
 		if err = sessionProcessGroupGone(c.LauncherPID, c.LauncherBirth); err != nil {
 			return claimStatus(c, true, err.Error()), nil
+		}
+	}
+	if confirmedNoWriters {
+		file, err := sessionIdentity(c.Path)
+		if err != nil {
+			return SessionStatus{}, err
+		}
+		if !sameIdentity(file, c.Identity) {
+			return SessionStatus{}, errors.New("session file missing or changed since Pi startup")
 		}
 	}
 	return SessionStatus{}, os.Remove(path)
@@ -349,7 +399,7 @@ func probeSessionClaims(root, path string, identity fileIdentity, readOnly bool)
 		if err != nil {
 			return SessionStatus{}, err
 		}
-		if status, err := recoverSessionClaim(root, key, c, f); err != nil || status.Busy {
+		if status, err := recoverSessionClaim(root, key, c, f, false); err != nil || status.Busy {
 			return status, err
 		}
 	}

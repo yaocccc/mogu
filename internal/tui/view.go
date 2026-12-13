@@ -653,7 +653,7 @@ func (m *Model) workingLine(t *tab) string {
 	case meta.ReadOnly && m.canSelectUnbound(t):
 		return paint(m.tr("Choose a route · /model", "选择路由 · /model"), th.Muted)
 	case meta.ReadOnly:
-		status := m.tr("Read-only · held by another instance", "只读 · 由另一个实例写入")
+		status := m.tr("Read-only · writer lock", "只读 · 写锁")
 		if meta.Owner != "" {
 			status += " · " + line(meta.Owner)
 		} else if m.routes {

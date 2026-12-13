@@ -43,6 +43,7 @@ func expiredSessionClaim(t *testing.T) (string, string, *SessionLease) {
 	agent, path := sessionFixture(t)
 	l, err := AcquireSession(agent, path)
 	require.NoError(t, err)
+	require.NoError(t, l.prepareFile())
 	cmd := exec.Command("/bin/true")
 	configureProcess(cmd)
 	if err = cmd.Start(); err != nil {
@@ -113,6 +114,71 @@ func TestSessionRecoveryEvidence(t *testing.T) {
 			require.That(t, unrelatedPID == 0 || processLive(unrelatedPID), "recovery disturbed an unrelated reused PID")
 			_, err = os.Stat(filepath.Join(l.root, "claims", l.key+".json"))
 			require.Thatf(t, (!wantBusy || err == nil) && (wantBusy || errors.Is(err, os.ErrNotExist)), "wrong claim retention: %v", err)
+		})
+	}
+}
+
+func TestSessionRecoveryConfirmed(t *testing.T) {
+	agent, path, l := expiredSessionClaim(t)
+	l.claim.Reason = "signal: interrupt\nPi launcher exited before controlled shutdown; detached writers cannot be excluded"
+	require.NoError(t, publishSessionClaim(l.root, l.key, l.claim))
+	status, err := ProbeSession(agent, path)
+	require.NoError(t, err)
+	require.That(t, status.Busy && status.Uncertain && status.Reason == l.claim.Reason, "probe ignored shutdown failure")
+	expectSessionBusy(t, agent, path)
+	require.NoError(t, RecoverPiSession(path))
+	next, err := AcquireSession(agent, path)
+	require.NoError(t, err)
+	defer next.Close()
+	require.That(t, sameIdentity(next.claim.LockIdentity, l.claim.LockIdentity) && sameIdentity(next.claim.Identity, l.claim.Identity), "recovery replaced lock or session file")
+}
+
+func TestSessionRecoveryConfirmedRefusals(t *testing.T) {
+	for _, name := range []string{"clean", "missing reason", "invalid token", "live owner", "live launcher", "unknown birth", "missing file", "changed file", "held lock", "changed lock", "missing lock", "missing guard"} {
+		t.Run(name, func(t *testing.T) {
+			_, path, l := expiredSessionClaim(t)
+			lockPath := filepath.Join(l.root, "locks", l.key+".lock")
+			l.claim.Reason = "unverified detached writer"
+			switch name {
+			case "clean":
+				l.claim.Unclean = false
+			case "missing reason":
+				l.claim.Reason = ""
+			case "invalid token":
+				l.claim.Token = "invalid"
+			case "live owner":
+				l.claim.OwnerPID, l.claim.Birth = os.Getpid(), processBirth(os.Getpid())
+			case "live launcher":
+				l.claim.LauncherPID, l.claim.LauncherBirth = os.Getpid(), processBirth(os.Getpid())
+			case "unknown birth":
+				l.claim.LauncherBirth = ""
+			case "missing file", "changed file":
+				require.NoError(t, os.Rename(path, path+".old"))
+				if name == "changed file" {
+					require.NoError(t, os.WriteFile(path, nil, 0600))
+				}
+			case "held lock":
+				lock, err := lockSessionFile(lockPath, false)
+				require.NoError(t, err)
+				defer lock.Close()
+			case "missing guard":
+				lockPath = filepath.Join(l.root, "registry.lock")
+				require.NoError(t, os.Remove(lockPath))
+			case "changed lock", "missing lock":
+				require.NoError(t, os.Rename(lockPath, lockPath+".old"))
+				if name == "changed lock" {
+					require.NoError(t, os.WriteFile(lockPath, nil, 0600))
+				}
+			}
+			require.NoError(t, publishSessionClaim(l.root, l.key, l.claim))
+			require.That(t, RecoverPiSession(path) != nil, "unsafe recovery succeeded")
+			var current sessionClaim
+			require.NoError(t, readSessionJSON(filepath.Join(l.root, "claims", l.key+".json"), &current))
+			require.That(t, current == l.claim, "refusal changed the claim")
+			if name == "missing lock" || name == "missing guard" {
+				_, err := os.Stat(lockPath)
+				require.That(t, errors.Is(err, os.ErrNotExist), "recovery created a lock")
+			}
 		})
 	}
 }
@@ -261,7 +327,7 @@ func TestSessionRecoveryNeverDeletesOrOverwritesNewClaim(t *testing.T) {
 		guard.Close()
 		t.Fatal(err)
 	}
-	_, err = recoverSessionClaim(old.root, old.key, old.claim, lock)
+	_, err = recoverSessionClaim(old.root, old.key, old.claim, lock, false)
 	guard.Close()
 	require.That(t, err != nil, "stale recovery observation accepted replacement claim")
 	lock, err = lockSessionFile(filepath.Join(old.root, "locks", old.key+".lock"), false)
@@ -362,6 +428,11 @@ func TestSessionRecoveryWaitsForOrphanGroupMembers(t *testing.T) {
 			require.NoError(t, cmd.Wait())
 			v := expectSessionBusy(t, agent, path)
 			require.Thatf(t, v.Uncertain && (mode != "drop" || strings.Contains(v.Reason, "process group")), "live orphan missed: %+v", v)
+			l.claim.Reason = "unverified detached writer"
+			require.NoError(t, publishSessionClaim(l.root, l.key, l.claim))
+			require.That(t, RecoverPiSession(path) != nil, "confirmed recovery ignored live orphan")
+			l.claim.Reason = ""
+			require.NoError(t, publishSessionClaim(l.root, l.key, l.claim))
 			_ = syscall.Kill(child, syscall.SIGKILL)
 			deadline := time.Now().Add(3 * time.Second)
 			for processLive(child) && time.Now().Before(deadline) {

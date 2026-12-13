@@ -39,11 +39,11 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 
 	// Ownership and failure states keep the owner and the error verbatim.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Owner = true, "PID 42" })
-	if s := ansi.Strip(m.workingLine(tb)); s != "Read-only · held by another instance · PID 42" {
+	if s := ansi.Strip(m.workingLine(tb)); s != "Read-only · writer lock · PID 42" {
 		t.Fatalf("en read-only %q", s)
 	}
 	m.setLanguage(i18n.Chinese)
-	if s := ansi.Strip(m.workingLine(tb)); s != "只读 · 由另一个实例写入 · PID 42" {
+	if s := ansi.Strip(m.workingLine(tb)); s != "只读 · 写锁 · PID 42" {
 		t.Fatalf("zh read-only %q", s)
 	}
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {

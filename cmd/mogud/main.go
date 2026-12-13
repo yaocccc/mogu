@@ -43,6 +43,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "pair" {
 		return runPair(ctx, args[1:], out, stderr)
 	}
+	if len(args) > 0 && args[0] == "recover-pi" {
+		return runRecoverPi(args[1:], out, stderr)
+	}
 	own, pass := args, []string(nil)
 	for i, a := range args {
 		if a == "--" {
@@ -55,6 +58,10 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "usage: mogud [flags] [-- pi args]\n       mogud pair <command>\n       mogud recover-pi --confirm-no-writers <session.jsonl>")
+		flags.PrintDefaults()
+	}
 	listen := flags.String("listen", proto.DefaultListen, "comma-separated listen addresses: loopback or literal private IPv4 (10/8, 172.16/12, 192.168/16), e.g. 127.0.0.1:8765,192.168.1.5:8765 (plain ws://: trusted private networks only); default: listen in mogud.json, else "+proto.DefaultListen)
 	// Never use a secret as a flag default: usage output prints defaults.
 	token := flags.String("token", "", "private token for local clients on the private socket (prefer the MOGU_TOKEN environment variable)")
