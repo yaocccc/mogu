@@ -61,6 +61,18 @@ func (c *TitleCache) Get(k TitleRequest, size int64) (Title, bool) {
 	e, ok := c.entries[k]
 	return e.title, ok && e.size == size
 }
+
+// Forget drops all cached versions of a thread after a native rename.
+func (c *TitleCache) Forget(key NativeKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for req := range c.entries {
+		if req.Key == key {
+			delete(c.entries, req)
+		}
+	}
+}
+
 func (c *TitleCache) Put(k TitleRequest, size int64, t Title) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

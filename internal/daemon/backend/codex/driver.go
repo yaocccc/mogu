@@ -59,6 +59,9 @@ func (d *Driver) DiscoveryFingerprint(ctx context.Context) (string, error) {
 	return d.scope.Namespace(), ctx.Err()
 }
 func (d *Driver) start(ctx context.Context, cwd string) (*rpc.Client, error) {
+	return d.startClient(ctx, cwd, false)
+}
+func (d *Driver) startClient(ctx context.Context, cwd string, experimental bool) (*rpc.Client, error) {
 	if _, e := d.DiscoveryFingerprint(ctx); e != nil {
 		return nil, e
 	}
@@ -66,7 +69,7 @@ func (d *Driver) start(ctx context.Context, cwd string) (*rpc.Client, error) {
 	if !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd {
 		return nil, native.ErrOwnership
 	}
-	return rpc.Start(ctx, rpc.Config{Bin: d.bin, Dir: cwd, Home: d.scope.Root()})
+	return rpc.Start(ctx, rpc.Config{Bin: d.bin, Dir: cwd, Home: d.scope.Root(), ExperimentalAPI: experimental})
 }
 func meta[T any](ctx context.Context, d *Driver, cwd string, f func(context.Context, *rpc.Client) (T, error)) (v T, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

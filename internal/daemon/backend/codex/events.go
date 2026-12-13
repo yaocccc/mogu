@@ -64,6 +64,9 @@ func (b *binding) pump() {
 	defer func() {
 		b.mu.Lock()
 		b.unknown = true
+		if b.cancelTitle != nil {
+			b.cancelTitle()
+		}
 		for _, d := range b.dialogs {
 			d.timer.Stop()
 		}
@@ -72,9 +75,19 @@ func (b *binding) pump() {
 		b.mu.Unlock()
 		_ = b.c.Close()
 	}()
-	for ev := range b.c.Events() {
-		if !b.event(ev) {
-			return
+	for {
+		select {
+		case name := <-b.savedTitle:
+			// A successful name/set may not echo a notification. Publish its
+			// fallback in pump order, outside the native ingress counter.
+			if !b.updateName(name, true) {
+				return
+			}
+			continue
+		case ev, ok := <-b.c.Events():
+			if !ok || !b.event(ev) {
+				return
+			}
 		}
 		b.mu.Lock()
 		b.processed++
@@ -122,6 +135,12 @@ func (b *binding) event(ev rpc.Event) bool {
 	// remoteControl/status/changed has a string status, not a thread status).
 	// Only interpret payloads for methods consumed by this binding.
 	switch ev.Method {
+	case "thread/name/updated":
+		var p struct{ ThreadID, ThreadName string }
+		if native.DecodeUnique(context.Background(), ev.Params, &p) != nil || p.ThreadID != b.src.Key.ID {
+			return true
+		}
+		return b.updateName(p.ThreadName, false)
 	case "serverRequest/resolved", "thread/status/changed", "thread/tokenUsage/updated",
 		"turn/started", "turn/completed", "item/started", "item/completed",
 		"item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta",

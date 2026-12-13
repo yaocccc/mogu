@@ -1,0 +1,91 @@
+//go:build linux
+
+package daemon_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+func TestCodexAutoName(t *testing.T) {
+	const first, generated = "Investigate the cache bug", "Cache investigation"
+	for _, tc := range []struct {
+		name, native, want string
+		fail               bool
+		attempts, writes   int
+	}{
+		{"generated", "", generated, false, 1, 1},
+		{"ackOnly", "", generated, false, 1, 1},
+		{"manual", "", "Manual", false, 1, 0},
+		{"native", "Existing name", "Existing name", false, 0, 0},
+		{"failed", "", first, true, 1, 0},
+		{"wrongProvider", "", first, false, 0, 0},
+		{"wrongModel", "", first, false, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := queueEdgeFixture(t)
+			gate := filepath.Join(e.cxHome, "hold-title")
+			if tc.name == "manual" {
+				require.NoError(t, os.WriteFile(gate, nil, 0600))
+			}
+			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+				"autoTitle": generated, "titleInput": first, "failTitle": tc.fail, "nativeName": tc.native,
+				"noNameEcho": tc.name == "ackOnly", "writerProvider": "custom",
+				"wrongTitleProvider": tc.name == "wrongProvider", "wrongTitleModel": tc.name == "wrongModel",
+			})
+			s := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx", RouteID: e.cx}).Session
+			live := e.w.snapshot(s.Session)
+			e.submit(s.Session, e.cx, "first", first, s.SelectionVersion, "accepted")
+			e.await(t, "first", "completed")
+			if tc.name == "manual" {
+				waitFor(t, 5*time.Second, "title request", func() bool { return e.cxCount(t, "titleTurn") == 1 })
+				e.w.call("sessions.rename", proto.SessionsRenameParams{LogicalID: s.LogicalID, Name: tc.want}, nil)
+				require.NoError(t, os.Remove(gate))
+				// The writer rechecks the original thread after the temporary turn exits.
+				waitFor(t, 5*time.Second, "title recheck", func() bool {
+					unsubscribed := false
+					for _, row := range edgeRows(t, filepath.Join(e.cxHome, "fixture-counts.jsonl")) {
+						if row["action"] == "titleUnsubscribe" {
+							unsubscribed = true
+						} else if unsubscribed && row["action"] == "thread/read" {
+							return true
+						}
+					}
+					return false
+				})
+			}
+			starts := tc.attempts
+			if tc.name == "wrongProvider" || tc.name == "wrongModel" {
+				starts = 1
+				waitFor(t, 5*time.Second, "discard temporary thread", func() bool { return e.cxCount(t, "titleUnsubscribe") == 1 })
+			}
+			waitFor(t, 5*time.Second, "live title patch", func() bool {
+				e.op("first")
+				follow(t, e.w, &live)
+				return live.Meta.Title == tc.want && e.cxCount(t, "titleTurn") == tc.attempts
+			})
+			rows := callResult[proto.SessionsListResult](e.w, "sessions.list", proto.SessionsListParams{LogicalIDs: []string{s.LogicalID}}).Sessions
+			require.That(t, len(rows) == 1 && rows[0].Name == live.Meta.Name, rows, live.Meta.Name)
+			e.submit(s.Session, e.cx, "second", "next request", s.SelectionVersion, "accepted")
+			e.await(t, "second", "completed")
+			snap := e.w.snapshot(s.Session)
+			require.That(t, snap.Meta.Title == tc.want && !strings.Contains(stringify(snap.Items), generated), snap)
+			require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 2)
+			e.stop()
+			require.That(t, e.cxCount(t, "title") == starts && e.cxCount(t, "titleTurn") == tc.attempts && e.cxCount(t, "thread/name/set") == tc.writes)
+			if tc.writes == 1 {
+				restartEdge(t, &e)
+				meta := coldEdge(t, e, s.LogicalID)
+				require.That(t, meta.Name == generated, meta)
+				e.w.call("sessions.rename", proto.SessionsRenameParams{LogicalID: s.LogicalID, Name: "Manual"}, nil)
+				e.w.until(meta.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Title == "Manual" })
+			}
+		})
+	}
+}

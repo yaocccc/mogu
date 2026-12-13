@@ -150,7 +150,10 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
 	defer cancel()
 	h.routes.trustDir = s.bindTrustDirectory(i.Kind, v.Cwd)
-	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, driver.OpenRequest{CWD: v.Cwd, Epoch: 1, CreatePath: path})
+	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, driver.OpenRequest{
+		CWD: v.Cwd, Epoch: 1, CreatePath: path,
+		AutoTitle: first == "", HasAlias: h.routes.aliased.Load,
+	})
 	if e != nil {
 		s.recordFailedOpen(v.CreationID, w, e)
 		if w != nil {

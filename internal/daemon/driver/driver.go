@@ -82,6 +82,10 @@ type OpenRequest struct {
 	// CreatePath is a trusted, adapter-reserved relative locator, never a client path.
 	CreatePath string
 	Epoch      uint64
+	// Only a new, directly requested session may generate a title. HasAlias
+	// is safe to poll while generating; a manual rename supersedes the job.
+	AutoTitle bool
+	HasAlias  func() bool
 }
 type Source struct {
 	Key   NativeKey
@@ -119,7 +123,8 @@ type Receipt struct {
 type EventKind string
 
 const (
-	IdentityReady     EventKind = "identityReady"
+	IdentityReady     EventKind = "identityReady" // Text may carry the initial native name
+	NameUpdated       EventKind = "nameUpdated"   // Text is display metadata, not a turn event
 	TurnStarted       EventKind = "turnStarted"
 	UserUpdated       EventKind = "userUpdated"
 	MessageUpdated    EventKind = "messageUpdated"

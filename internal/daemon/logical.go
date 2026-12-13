@@ -201,7 +201,8 @@ func (s *Server) refreshLogicalName(ctx context.Context, id string) {
 	s.mu.Unlock()
 	if h != nil {
 		askActor(ctx, h, func() struct{} {
-			if h.usesController() {
+			if h.usesController() && row.Name != "" {
+				h.routes.aliased.Store(true)
 				h.state.Name = row.Name
 			}
 			h.hidden = row.Hidden
@@ -627,6 +628,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	}
 	h.hidden = current.Hidden
 	if current.Name != "" {
+		h.routes.aliased.Store(true)
 		h.state.Name = current.Name
 	}
 	s.disk.Lock()

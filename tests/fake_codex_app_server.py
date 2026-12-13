@@ -32,6 +32,8 @@ pending = {}
 turn_acks = {}  # Optional proof that a native approval can precede the start ACK.
 held = []
 initialized = 0
+experimental = False
+title_thread = None
 
 
 def cfg():
@@ -349,8 +351,53 @@ def answer(frame):
         finish(t, turn, 'interrupted')
 
 
+def title_request(i, m, p, conf):
+    # The dedicated peer never persists a thread or uses the normal turn machinery.
+    global title_thread
+    if not conf.get('autoTitle'):
+        return reject(i, -32601)
+    if m == 'config/read':
+        cwd(p['cwd'])
+        return ack(i, config={'mcp_servers': {'fixture': {'enabled': True}}}, origins={})
+    if m == 'thread/start':
+        config = p['config']
+        if (title_thread or p.get('ephemeral') is not True or p.get('threadSource') != 'thread_title'
+                or p.get('permissions') != ':read-only' or p.get('approvalPolicy') != 'never'
+                or p.get('modelProvider') != conf.get('writerProvider', 'openai')
+                or p.get('model') != 'codex-fixture' or p.get('dynamicTools') != []
+                or config['mcp_servers']['fixture']['enabled'] is not False
+                or any(config.get('features.' + k) is not False for k in ('shell_tool', 'hooks', 'unified_exec'))):
+            return reject(i)
+        title_thread = dict(id=uid(), sessionId=uid(), ephemeral=True, cwd=cwd(p['cwd']),
+                            source='appServer', status=dict(type='idle'), turns=[])
+        count('title', title_thread['id'])
+        return ack(i, thread=title_thread, cwd=title_thread['cwd'],
+                   model='other' if conf.get('wrongTitleModel') else p['model'],
+                   modelProvider='other' if conf.get('wrongTitleProvider') else p['modelProvider'],
+                   approvalPolicy='never', sandbox={'type': 'readOnly'},
+                   activePermissionProfile={'id': ':read-only'})
+    if not title_thread or p.get('threadId') != title_thread['id']:
+        return reject(i)
+    if m == 'thread/unsubscribe':
+        count('titleUnsubscribe', title_thread['id'])
+        return ack(i, status='unsubscribed')
+    if (m != 'turn/start' or p['outputSchema']['properties']['title']['type'] != 'string'
+            or len(p['input']) != 1 or conf['titleInput'] not in p['input'][0]['text']):
+        return reject(i)
+    turn = dict(id=uid(), status='inProgress', items=[])
+    tid = title_thread['id']
+    count('titleTurn', tid, turn['id'])
+    ack(i, turn=turn)
+    while (HOME / 'hold-title').exists():
+        time.sleep(0.01)
+    item = dict(id=uid(), type='agentMessage', text=json.dumps({'title': conf['autoTitle']}))
+    item_event(title_thread, turn, item)
+    turn.update(status='failed' if conf.get('failTitle') else 'completed', items=[item])
+    note('turn/completed', threadId=tid, turn=turn)
+
+
 def handle(frame):
-    global initialized
+    global initialized, experimental
     m = frame.get('method')
     i = frame.get('id')
     p = frame.get('params') or {}
@@ -359,12 +406,15 @@ def handle(frame):
     conf = cfg()
     if m == 'initialize' and initialized == 0 and p['clientInfo']['name']:
         initialized = 1
+        experimental = (p.get('capabilities') or {}).get('experimentalApi') is True
         return ack(i, codexHome='/' if conf.get('wrongHome') else str(HOME), platformFamily='unix', platformOs='linux', userAgent='fixture/0.153.2')
     if m == 'initialized' and initialized == 1 and i is None:
         initialized = 2
         return
     if initialized != 2:
         return reject(i)
+    if experimental:
+        return title_request(i, m, p, conf)
     if m in ('model/list', 'thread/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list'):
         count(m)
     if m in conf.get('unavailable', []):
@@ -393,6 +443,8 @@ def handle(frame):
         rows.sort(key=lambda t: (t['createdAt'], t['id']), reverse=p.get('sortDirection') != 'asc')
         return ack(i, **page(rows, p))
     if m == 'thread/start':
+        if p.get('ephemeral'):
+            return reject(i)
         if p.get('model') and p['model'] not in [x['model'] for x in models()]:
             return reject(i)
         tid = uid()
@@ -400,6 +452,8 @@ def handle(frame):
                  createdAt=now() // 1000, updatedAt=now() // 1000, cwd=cwd(p.get('cwd') or os.getcwd()),
                  source=conf.get('source', 'appServer'), status=dict(type='idle'), ephemeral=False,
                  turns=[], historyMode=conf.get('historyMode', 'legacy'), modelProvider='openai', _archived=bool(conf.get('archived')), _model=p.get('model') or 'codex-fixture')
+        if conf.get('nativeName'):
+            t['name'] = conf['nativeName']
         save(t)
         count('create', tid)
         if conf.get('remoteControlStatus'):
@@ -467,7 +521,7 @@ def handle(frame):
         loaded.add(tid)
         include = m == 'thread/resume' or (m == 'thread/fork' and not p.get('excludeTurns'))
         return ack(i, thread=public(t, include), cwd=t['cwd'], model=t['_model'],
-                   modelProvider=t['modelProvider'], approvalPolicy='on-request', approvalsReviewer='user',
+                   modelProvider=conf.get('writerProvider', t['modelProvider']), approvalPolicy='on-request', approvalsReviewer='user',
                    sandbox={'type': 'readOnly'}, reasoningEffort='medium')
     if m == 'thread/delete':
         count(m, tid)
@@ -505,6 +559,14 @@ def handle(frame):
         return ack(i, **page(rows, p))
     if tid not in loaded:
         return reject(i)
+    if m == 'thread/name/set':
+        t['name'] = p['name']
+        save(t)
+        count(m, tid)
+        ack(i)
+        if not conf.get('noNameEcho'):
+            note('thread/name/updated', threadId=tid, threadName=t['name'])
+        return
     if m == 'thread/inject_items':
         if conf.get('injection', 'unsupported') == 'unsupported':
             return reject(i, -32601)

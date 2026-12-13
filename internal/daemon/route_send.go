@@ -32,6 +32,7 @@ type routeState struct {
 	transferCleaning, cleanupFenced            bool
 	membership                                 atomic.Pointer[[]catalog.Member] // immutable snapshots for concurrent opens
 	transition                                 atomic.Bool
+	aliased                                    atomic.Bool // also read by the background title job
 	timelineLoading, timelineAgain             bool
 	checkHistoryFor                            *routeInput // resume only this not-yet-dispatched input after a fresh read
 	prefix                                     *sealedProjection
@@ -837,9 +838,15 @@ func (h *handle) watchRoute(w *execution.Session) {
 				if h.routes.writer != w || h.routes.releasing == w || ev.Source != w.Source() {
 					return
 				}
-				if ev.Kind != driver.IdentityReady {
-					h.routes.activity++
+				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
+					if ev.Text != "" && ev.Text != h.state.Name && !h.routes.aliased.Load() && !h.segmented() {
+						h.state.Name = ev.Text
+						h.publish()
+						h.s.broadcast(proto.EventSessionsChanged, struct{}{})
+					}
+					return
 				}
+				h.routes.activity++
 				if n := h.routes.notice; n != nil {
 					n.observe(ev)
 				}

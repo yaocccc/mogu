@@ -40,6 +40,12 @@ type binding struct {
 	usage                        runUsage              // confined to notification pump
 	streamBytes                  int
 	dialogs                      map[string]*pendingDialog
+	name                         string
+	titleProvider                string
+	hasAlias                     func() bool
+	cancelTitle                  context.CancelFunc
+	titleJob                     sync.WaitGroup
+	savedTitle                   chan string
 }
 
 func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding, error) {
@@ -97,8 +103,9 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		}
 	}
 	var result struct {
-		Thread     thread
-		Cwd, Model string
+		Thread        thread
+		Cwd, Model    string
+		ModelProvider any // Optional metadata must not invalidate a writer receipt.
 	}
 	var receipt json.RawMessage
 	w, e := b.c.Call(ctx, method, p, &receipt)
@@ -129,7 +136,12 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		return failed(driver.ErrBusy)
 	}
 	b.sessionID, b.defaultModel = h.SessionID, result.Model
-	b.events <- driver.Event{Source: b.src, Kind: driver.IdentityReady, Seq: 1}
+	b.name = driver.DisplayTitle(h.Name, "").Name
+	if r.AutoTitle && r.Resume == nil && h.ForkedFromID == "" && h.Name == "" {
+		b.titleProvider, _ = result.ModelProvider.(string)
+		b.hasAlias, b.savedTitle = r.HasAlias, make(chan string, 1)
+	}
+	b.events <- driver.Event{Source: b.src, Kind: driver.IdentityReady, Seq: 1, Text: b.name}
 	b.seq = 1
 	go b.pump()
 	return b, nil
@@ -143,10 +155,14 @@ func (b *binding) Close() error {
 	b.mu.Lock()
 	if !b.closed {
 		b.closed = true
+		if b.cancelTitle != nil {
+			b.cancelTitle()
+		}
 		close(b.done)
 		b.signal()
 	}
 	b.mu.Unlock()
+	b.titleJob.Wait()
 	if b.c != nil {
 		if e := b.c.Close(); e != nil {
 			return e
@@ -365,6 +381,13 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 			e = driver.ErrDeliveryUnknown
 		} else {
 			b.active = r.TurnID
+		}
+	}
+	if r.State == driver.Accepted && in.Intent == "next" && b.titleProvider != "" {
+		provider := b.titleProvider
+		b.titleProvider = ""
+		if in.PrefixStart == nil && h.Name == "" {
+			b.startTitleLocked(provider, in.Model, in.Text)
 		}
 	}
 	b.sending = false
