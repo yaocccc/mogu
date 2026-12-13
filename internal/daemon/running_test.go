@@ -45,8 +45,7 @@ func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
 func liveList(w *wire) []proto.SessionInfo {
 	w.t.Helper()
-	var l proto.SessionsLive
-	w.call(proto.MethodSessionsLive, nil, &l)
+	l := callResult[proto.SessionsLive](w, proto.MethodSessionsLive, nil)
 	return l.Sessions
 }
 
@@ -77,14 +76,12 @@ func TestOnlyRunningSessionsAreListed(t *testing.T) {
 	i := saved(t, a)
 	b.call(proto.MethodDaemonInfo, nil, nil)
 	b.events = nil
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	a.snapshot(opened.Session.Session)
 	if l := liveList(b); len(l) != 0 || hasEvent(b.events, proto.EventSessionsLive) {
 		t.Fatalf("history view published as running: %+v", l)
 	}
-	var list proto.SessionsListResult
-	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
+	list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{})
 	require.Thatf(t, len(list.Sessions) == 1 && list.Sessions[0].Session == "" && list.Sessions[0].Status == "", "cold view reported as running: %+v", list)
 	// Starting it makes it shared: every connection is told, and the list
 	// names the running handle.
@@ -98,8 +95,7 @@ func TestOnlyRunningSessionsAreListed(t *testing.T) {
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
 	require.Thatf(t, list.Sessions[0].Session == opened.Session.Session && list.Sessions[0].Status == proto.StatusIdle, "%+v", list)
 	// Another client opening the same file joins the same handle.
-	var joined proto.SessionOpened
-	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &joined)
+	joined := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	require.That(t, joined.Session.Session == opened.Session.Session, "second client got a separate handle")
 }
 
@@ -109,8 +105,7 @@ func TestColdViewGraceAndReopen(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.ColdGrace = 150 * time.Millisecond })
 	a := f.connect(t)
 	i := saved(t, a)
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	ref := proto.SessionRef{Session: opened.Session.Session}
 	time.Sleep(400 * time.Millisecond)
 	a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
@@ -124,8 +119,7 @@ func TestColdViewGraceAndReopen(t *testing.T) {
 	a.snapshot(ref.Session)
 	// A dropped connection is not an unsubscribe: the view waits for a reconnect...
 	b := f.connect(t)
-	var again proto.SessionOpened
-	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &again)
+	again := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	require.That(t, again.Session.Session == ref.Session, "re-open while watched created a second view")
 	a.c.CloseNow()
 	time.Sleep(50 * time.Millisecond)
@@ -248,8 +242,7 @@ func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
 		_, err := os.Stat(i.File)
 		return os.IsNotExist(err) && len(liveList(b)) == 0 && !alive(pidOf(t, i))
 	})
-	var list proto.SessionsListResult
-	b.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
+	list := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, proto.SessionsListParams{})
 	require.Thatf(t, len(list.Sessions) == 0, "%+v", list)
 }
 
@@ -258,8 +251,7 @@ func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
 func TestNewAppliesDraftSettings(t *testing.T) {
 	f := setupWith(t, blankPi, func(*daemon.Config) {})
 	a := f.connect(t)
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "blank-second", Thinking: "high"}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Provider: "test", ModelID: "blank-second", Thinking: "high"})
 	s := a.snapshot(opened.Session.Session)
 	if s.Meta.Model.ID != "blank-second" || s.Meta.Thinking != "high" || opened.Session.Phase != proto.PhaseLive {
 		t.Fatalf("draft settings not in effect: %+v", s.Meta)

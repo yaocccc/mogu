@@ -115,17 +115,17 @@ export function partsOf(items: Item[], opts: LayoutOptions = {}): Part[] {
   return parts
 }
 
-function sameItems(a: Item[], b: Item[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+function sameItems(a: Item[], b: readonly Item[], start = 0, end = b.length): boolean {
+  if (a.length !== end - start) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[start + i]) return false
   return true
 }
 
 function samePart(a: Part, b: Part): boolean {
-  if (a.kind !== b.kind || a.key !== b.key) return false
-  if (a.kind === 'tools') return sameItems(a.items, (b as ToolsPart).items)
-  if (a.kind === 'thinking') return a.item === (b as ThinkingPart).item && a.text === (b as ThinkingPart).text
-  return a.item === (b as TextPart).item
+  if (a.key !== b.key) return false
+  if (a.kind === 'tools') return b.kind === 'tools' && sameItems(a.items, b.items)
+  if (a.kind === 'thinking') return b.kind === 'thinking' && a.item === b.item && a.text === b.text
+  return b.kind === 'text' && a.item === b.item
 }
 
 export type BlockCache = Map<string, Block> & { thinking?: boolean }
@@ -150,14 +150,15 @@ export function buildBlocks(items: readonly Item[], prev?: BlockCache, opts: Lay
     if (!item.deferredBytes && isTurnItem(item)) {
       const start = i++
       while (i < items.length && !items[i].deferredBytes && isTurnItem(items[i])) i++
-      const run = items.slice(start, i)
       const key = 'turn:' + item.id
       const old = prev?.get(key)
-      if (old?.kind === 'turn' && old.index === index && sameItems(old.items, run)) block = old
+      if (old?.kind === 'turn' && old.index === index && sameItems(old.items, items, start, i)) block = old
       else {
+        const run = items.slice(start, i)
         const parts = partsOf(run, opts)
         if (old?.kind === 'turn') {
-          const byKey = new Map(old.parts.map(p => [p.key, p]))
+          const byKey = new Map<string, Part>()
+          for (const part of old.parts) byKey.set(part.key, part)
           parts.forEach((part, k) => {
             const was = byKey.get(part.key)
             if (was && samePart(was, part)) parts[k] = was

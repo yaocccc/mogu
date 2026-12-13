@@ -151,7 +151,7 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 			if !dst.post(func() {
 				if dst.routes.first != id || dst.logicalID != target || dst.phase != proto.PhaseLive {
 					saved, e := dst.s.index.AdvanceOperation(dst.s.ctx, id, next.op.State, "failed", "", "writer_closed")
-					next.reply(statusOf(saved), e)
+					next.respond(statusOf(saved), e)
 					return
 				}
 				dst.routes.first = ""
@@ -225,10 +225,7 @@ func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a 
 			}
 		}
 	}
-	if j.reply != nil {
-		j.reply(a, err)
-		j.reply = nil
-	}
+	j.respond(a, err)
 	h.publish()
 	h.pumpRoute()
 	if len(h.subs) == 0 {

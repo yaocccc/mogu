@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -22,14 +23,6 @@ const olderPageBytes = 256 << 10
 // Coalesce automatic reads at a quiet revision.
 const deferredQuiet = 350 * time.Millisecond
 const maxDeferredAttempts = 4
-
-type deferredIntent struct {
-	index, attempts int
-	id              string
-	manual, tool    bool
-	revision        uint64
-	due             time.Time
-}
 
 // Negative indices represent the page before -index; all other indices are
 // absolute snapshot positions, independent of prepends.
@@ -46,12 +39,25 @@ func windowSubscription(session string) proto.SessionRef {
 	return proto.SessionRef{Session: session, MaxBytes: historyBytes, LazyToolDetails: true}
 }
 
-// Only one history read is active in the focused tab. A page and every chunk
-// belong to the original revision; no cursor survives a resubscribe.
-type historyRead struct {
-	revision      uint64
-	before, index int
-	data          []byte
+// Only the focused tab can have a pending request. A revision change
+// preserves the user's target, never a partial chunk from the old revision.
+type deferredIntent struct {
+	historyTarget
+	attempts              int
+	manual, tool, pending bool
+	revision              uint64
+	due                   time.Time
+	data                  []byte
+}
+
+func (d *deferredIntent) cancelRead() {
+	if d != nil {
+		d.pending, d.data = false, nil
+	}
+}
+
+func (t *tab) historyItem(i int) historyTarget {
+	return historyTarget{t.snapshot.ItemBase + i, t.snapshot.Items[i].ID}
 }
 
 func (m *Model) scrollTranscript(delta int) tea.Cmd {
@@ -71,18 +77,11 @@ func (m *Model) previousHistory(t *tab) tea.Cmd {
 		return nil
 	}
 	t.follow = false // a window shorter than one screen still has a top
-	if t.historyRead != nil {
+	if t.deferred != nil && t.deferred.pending {
 		return nil
 	}
-	t.deferred = &deferredIntent{index: -t.snapshot.ItemBase, attempts: 1, revision: t.snapshot.Revision}
-	return m.startPage(t)
-}
-
-func (m *Model) startPage(t *tab) tea.Cmd {
-	t.historyVersion++
-	h := &historyRead{revision: t.snapshot.Revision, before: t.snapshot.ItemBase}
-	t.historyRead = h
-	return m.call(request{method: proto.MethodSessionHistory, session: t.session, tab: t.id, version: t.historyVersion}, proto.SessionHistoryParams{Session: t.session, Revision: h.revision, Before: h.before, MaxBytes: olderPageBytes})
+	t.deferred = &deferredIntent{historyTarget: historyTarget{index: -t.snapshot.ItemBase}, revision: t.snapshot.Revision}
+	return m.startDeferred(t)
 }
 
 func (m *Model) loadHistoryItem(arg string) tea.Cmd {
@@ -92,13 +91,10 @@ func (m *Model) loadHistoryItem(arg string) tea.Cmd {
 	if err != nil || n <= base || n-base > len(t.snapshot.Items) || t.snapshot.Items[n-1-base].DeferredBytes == 0 {
 		return m.warn(m.tr("Use /load-item with the number on a large item's placeholder", "请使用 /load-item 加大条目占位提示上的编号"))
 	}
-	if !t.ready || m.conn == nil || t.historyRead != nil {
+	if !t.ready || m.conn == nil || t.deferred != nil && t.deferred.pending {
 		return nil
 	}
-	t.deferred = &deferredIntent{index: n - 1, id: t.snapshot.Items[n-1-base].ID, manual: true, revision: t.snapshot.Revision}
-	delete(t.historyFailed, historyTarget{n - 1, t.deferred.id})
-	t.dirty = true
-	return m.startDeferred(t)
+	return m.readHistoryItem(t, n-1-base)
 }
 
 // As with large-message markers, the daemon may omit an oversized ID.
@@ -123,14 +119,18 @@ func (m *Model) loadToolDetails(t *tab, id string) tea.Cmd {
 	if !ok || !t.snapshot.Items[i].ToolSummary || t != m.cur || !t.ready || m.conn == nil {
 		return nil
 	}
-	index := t.snapshot.ItemBase + i
-	id = t.snapshot.Items[i].ID
-	delete(t.historyFailed, historyTarget{index, id})
+	return m.readHistoryItem(t, i)
+}
+
+func (m *Model) readHistoryItem(t *tab, i int) tea.Cmd {
+	target := t.historyItem(i)
+	delete(t.historyFailed, target)
 	t.dirty = true
-	if t.deferred != nil && t.deferred.manual {
+	tool := t.snapshot.Items[i].ToolSummary
+	if tool && t.deferred != nil && t.deferred.manual {
 		return nil // already reading; pollDeferred services other open cards next
 	}
-	t.deferred = &deferredIntent{index: index, id: id, manual: true, tool: true, revision: t.snapshot.Revision}
+	t.deferred = &deferredIntent{historyTarget: target, manual: true, tool: tool, revision: t.snapshot.Revision}
 	return m.startDeferred(t)
 }
 
@@ -139,7 +139,7 @@ func (m *Model) loadToolDetails(t *tab, id string) tea.Cmd {
 func (m *Model) openToolSummary(t *tab) (string, bool) {
 	pending := func(id string) bool {
 		i, ok := t.toolIndex(id)
-		return ok && t.snapshot.Items[i].ToolSummary && !t.historyFailed[historyTarget{t.snapshot.ItemBase + i, t.snapshot.Items[i].ID}]
+		return ok && t.snapshot.Items[i].ToolSummary && !t.historyFailed[t.historyItem(i)]
 	}
 	if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID != "" && pending(p.itemID) {
 		return p.itemID, true
@@ -209,14 +209,12 @@ func (m *Model) markerNearViewport(t *tab, index int) bool {
 	return h > 0 && i < len(t.historyMarkers) && t.historyMarkers[i].index == index && t.historyMarkers[i].row >= top-h && t.historyMarkers[i].row < top+2*h
 }
 
-func (t *tab) failHistoryTarget() {
+func (t *tab) failHistoryTarget() tea.Cmd {
 	if d := t.deferred; d != nil {
-		if t.historyFailed == nil {
-			t.historyFailed = make(map[historyTarget]bool)
-		}
-		t.historyFailed[historyTarget{d.index, d.id}] = true
+		maputil.Put(&t.historyFailed, d.historyTarget, true)
 	}
-	t.historyRead, t.deferred, t.dirty = nil, nil, true
+	t.deferred, t.dirty = nil, true
+	return nil
 }
 
 func (d *deferredIntent) matches(s *proto.Snapshot) bool {
@@ -243,18 +241,17 @@ func (m *Model) pollDeferred(now time.Time) tea.Cmd {
 		id := summaryID(d.id, d.index)
 		if !t.toolExpanded(id) && (m.inspector.tabID != t.id || m.inspector.itemID != id) {
 			// Closing the last consumer stops the next chunk or quiet retry.
-			t.historyRead, t.deferred, d, t.dirty = nil, nil, nil, true
+			t.deferred, d, t.dirty = nil, nil, true
 		}
 	}
-	if t.historyRead != nil {
+	if d != nil && d.pending {
 		return nil
 	}
 	if d != nil && !d.matches(&t.snapshot) {
 		t.deferred, d = nil, nil
 	}
 	if d != nil && d.attempts >= maxDeferredAttempts {
-		t.failHistoryTarget()
-		return nil
+		return t.failHistoryTarget()
 	}
 	if d != nil && d.revision != t.snapshot.Revision {
 		d.revision, d.due = t.snapshot.Revision, now.Add(deferredQuiet)
@@ -271,105 +268,104 @@ func (m *Model) pollDeferred(now time.Time) tea.Cmd {
 			t.deferred = nil
 			return nil
 		}
-		if d == nil || d.index != target.index || d.id != target.id {
-			d = &deferredIntent{index: target.index, id: target.id, revision: t.snapshot.Revision, due: now.Add(deferredQuiet)}
+		if d == nil || d.historyTarget != target {
+			d = &deferredIntent{historyTarget: target, revision: t.snapshot.Revision, due: now.Add(deferredQuiet)}
 			t.deferred = d
 		}
 	}
 	if now.Before(d.due) {
 		return nil
 	}
-	if d.index < 0 {
-		d.attempts++
-		return m.startPage(t)
-	}
 	return m.startDeferred(t)
 }
 
 func (m *Model) startDeferred(t *tab) tea.Cmd {
-	t.deferred.due = time.Time{}
-	t.deferred.attempts++
+	d := t.deferred
+	d.pending, d.due = true, time.Time{}
+	d.attempts++
 	t.historyVersion++
-	t.historyRead = &historyRead{revision: t.snapshot.Revision, index: t.deferred.index}
+	if d.index < 0 {
+		return m.call(request{method: proto.MethodSessionHistory, session: t.session, tab: t.id, version: t.historyVersion}, proto.SessionHistoryParams{Session: t.session, Revision: d.revision, Before: -d.index, MaxBytes: olderPageBytes})
+	}
 	return m.nextHistoryChunk(t)
 }
 
 func (m *Model) nextHistoryChunk(t *tab) tea.Cmd {
-	h := t.historyRead
-	return m.call(request{method: proto.MethodSessionItemChunk, session: t.session, tab: t.id, version: t.historyVersion}, proto.SessionItemChunkParams{Session: t.session, Index: h.index, Revision: h.revision, Offset: len(h.data)})
+	d := t.deferred
+	return m.call(request{method: proto.MethodSessionItemChunk, session: t.session, tab: t.id, version: t.historyVersion}, proto.SessionItemChunkParams{Session: t.session, Index: d.index, Revision: d.revision, Offset: len(d.data)})
 }
 
 func (m *Model) historyOwner(r request, t *tab) bool {
-	return t != nil && t == m.cur && t.ready && t.session == r.session && t.historyRead != nil && t.historyVersion == r.version && t.historyRead.revision == t.snapshot.Revision
+	return t != nil && t == m.cur && t.ready && t.session == r.session && t.historyVersion == r.version &&
+		t.deferred != nil && t.deferred.pending && t.deferred.revision == t.snapshot.Revision
 }
 
 func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 	if !m.historyOwner(r, t) {
 		return nil
 	}
-	h := t.historyRead
+	d := t.deferred
 	if r.method == proto.MethodSessionHistory {
 		p, err := decode[proto.SessionHistoryPage](raw)
-		if err == nil && p.Revision == h.revision && h.before == t.snapshot.ItemBase && p.ItemBase >= 0 && p.ItemBase < h.before && len(p.Items) == h.before-p.ItemBase {
-			t.captureHistoryAnchor()
-			for i := range p.Items {
-				p.Items[i].Freeze()
-			}
-			t.snapshot.ItemBase = p.ItemBase
-			t.snapshot.Items = append(p.Items, t.snapshot.Items...)
-			t.historyRead, t.deferred, t.dirty = nil, nil, true
-			return nil
+		before := -d.index
+		if err != nil || p.Revision != d.revision || before != t.snapshot.ItemBase || p.ItemBase < 0 || p.ItemBase >= before || len(p.Items) != before-p.ItemBase {
+			return t.failHistoryTarget()
 		}
+		t.captureHistoryAnchor()
+		for i := range p.Items {
+			p.Items[i].Freeze()
+		}
+		t.snapshot.ItemBase = p.ItemBase
+		t.snapshot.Items = append(p.Items, t.snapshot.Items...)
 	} else {
 		p, err := decode[proto.SessionItemChunk](raw)
-		i := h.index - t.snapshot.ItemBase
-		if err == nil && p.Revision == h.revision && i >= 0 && i < len(t.snapshot.Items) {
-			placeholder := t.snapshot.Items[i]
-			validSize := p.Next <= placeholder.DeferredBytes && p.Done == (p.Next == placeholder.DeferredBytes)
-			if placeholder.ToolSummary {
-				// No advertised total. Bound accumulation to the client's full
-				// message limit and require forward progress on every chunk.
-				validSize = t.deferred != nil && t.deferred.tool && p.Next <= 128<<20
+		i := d.index - t.snapshot.ItemBase
+		if err != nil || p.Revision != d.revision || i < 0 || i >= len(t.snapshot.Items) || len(p.Data) == 0 || p.Next != len(d.data)+len(p.Data) {
+			return t.failHistoryTarget()
+		}
+		placeholder := t.snapshot.Items[i]
+		if placeholder.ToolSummary {
+			// No advertised total. Bound accumulation to the full message limit.
+			if !d.tool || p.Next > 128<<20 {
+				return t.failHistoryTarget()
 			}
-			if len(p.Data) > 0 && p.Next == len(h.data)+len(p.Data) && validSize {
-				h.data = append(h.data, p.Data...)
-				if !p.Done {
-					// The reader may have moved on while this chunk was in flight.
-					// Don't drain an off-screen large item before serving the
-					// new viewport. Manual recovery is intentionally not gated.
-					if d := t.deferred; d != nil && !d.manual && !m.markerNearViewport(t, h.index) {
-						t.historyRead, t.deferred = nil, nil
-						return nil
-					}
-					return m.nextHistoryChunk(t)
-				}
-				item, err := decode[view.Item](h.data)
-				// An unusually large ID can itself be omitted from the marker.
-				validTool := !placeholder.ToolSummary || (item.Role == placeholder.Role && !item.Running && (placeholder.ToolID == "" || item.ToolID == placeholder.ToolID))
-				if err == nil && validTool && (placeholder.ID == "" || item.ID == placeholder.ID) && item.DeferredBytes == 0 && !item.ToolSummary {
-					item.Freeze()
-					t.captureHistoryAnchor()
-					if t.historyAnchor != nil && t.historyAnchor.id == markerID(h.index) {
-						t.historyAnchor.id = item.ID
-					}
-					if placeholder.ToolSummary && placeholder.ID == "" {
-						// Preserve the open card and group when restoring a clipped ID.
-						for _, prefix := range []string{"", "tool-group:"} {
-							if open, ok := t.folds[prefix+markerID(h.index)]; ok {
-								t.folds[prefix+item.ID] = open
-								delete(t.folds, prefix+markerID(h.index))
-							}
-						}
-					}
-					t.snapshot.Items[i] = item
-					t.settleEcho()
-					t.historyRead, t.deferred, t.dirty = nil, nil, true
-					return nil
+		} else if p.Next > placeholder.DeferredBytes || p.Done != (p.Next == placeholder.DeferredBytes) {
+			return t.failHistoryTarget()
+		}
+		d.data = append(d.data, p.Data...)
+		if !p.Done {
+			// Stop automatic downloads that have scrolled off the screen.
+			if !d.manual && !m.markerNearViewport(t, d.index) {
+				t.deferred = nil
+				return nil
+			}
+			return m.nextHistoryChunk(t)
+		}
+		item, err := decode[view.Item](d.data)
+		// An unusually large ID can itself be omitted from the marker.
+		if err != nil || item.DeferredBytes != 0 || item.ToolSummary || placeholder.ID != "" && item.ID != placeholder.ID ||
+			placeholder.ToolSummary && (item.Role != placeholder.Role || item.Running || placeholder.ToolID != "" && item.ToolID != placeholder.ToolID) {
+			return t.failHistoryTarget()
+		}
+		item.Freeze()
+		t.captureHistoryAnchor()
+		marker := markerID(d.index)
+		if t.historyAnchor != nil && t.historyAnchor.id == marker {
+			t.historyAnchor.id = item.ID
+		}
+		if placeholder.ToolSummary && placeholder.ID == "" {
+			// Preserve the open card and group when restoring a clipped ID.
+			for _, prefix := range []string{"", "tool-group:"} {
+				if open, ok := t.folds[prefix+marker]; ok {
+					t.folds[prefix+item.ID] = open
+					delete(t.folds, prefix+marker)
 				}
 			}
 		}
+		t.snapshot.Items[i] = item
+		t.settleEcho()
 	}
-	t.failHistoryTarget()
+	t.deferred, t.dirty = nil, true
 	return nil
 }
 
@@ -377,62 +373,69 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 // those items by ID), and show a small, actionable notice in the transcript.
 func (m *Model) historyDisplayItems(t *tab) []view.Item {
 	items := t.items()
+	// Copy unchanged runs only if we encounter an insertion or replacement.
 	var out []view.Item
+	start, base := 0, t.snapshot.ItemBase
+	insert := func(i int, item view.Item) {
+		if out == nil {
+			out = make([]view.Item, 0, len(items)+1)
+		}
+		out = append(out, items[start:i]...)
+		out = append(out, item)
+		start = i
+	}
 	t.hasHistoryMarkers = false
-	if base := t.snapshot.ItemBase; base > 0 && t.historyFailed[historyTarget{index: -base}] {
-		out = append(make([]view.Item, 0, len(items)+1), view.Item{Role: "historyMarker", Text: m.tr("Scroll up to retry earlier messages", "向上滚动以重试加载更早的消息")})
+	if base > 0 && t.historyFailed[historyTarget{index: -base}] {
+		insert(0, view.Item{Role: "historyMarker", Text: m.tr("Scroll up to retry earlier messages", "向上滚动以重试加载更早的消息")})
 	}
 	segment := ""
-	for i, it := range items {
-		if it.SegmentID != "" && it.SegmentID != segment {
-			segment = it.SegmentID
-			if out == nil {
-				out = append(make([]view.Item, 0, len(items)+1), items[:i]...)
-			}
-			caption := m.tr("Source · ", "来源 · ") + line(it.Source)
-			if evidence := m.handoffCaption(it.HandoffSummary()); evidence != "" {
+	for i := range items {
+		src := &items[i]
+		if src.SegmentID != "" && src.SegmentID != segment {
+			segment = src.SegmentID
+			caption := m.tr("Source · ", "来源 · ") + line(src.Source)
+			if evidence := m.handoffCaption(src.HandoffSummary()); evidence != "" {
 				caption += " · " + evidence
 			}
-			out = append(out, view.Item{ID: "mogu:source:" + segment, Role: "history", Text: caption})
+			insert(i, view.Item{ID: "mogu:source:" + segment, Role: "history", Text: caption})
 		}
+		if src.HistoryGap == "" && !src.ToolSummary && src.DeferredBytes == 0 {
+			continue
+		}
+		target := historyTarget{base + i, src.ID}
+		it := *src
 		if it.HistoryGap != "" {
 			it.Role = "history"
 			it.Text = m.tr("History unavailable · ", "历史不可用 · ") + line(it.HistoryGap)
 		}
 		if it.ToolSummary {
-			index := t.snapshot.ItemBase + i
-			it.ID = summaryID(it.ID, index)
+			it.ID = summaryID(it.ID, target.index)
 			if t.toolExpanded(it.ID) {
-				if t.historyFailed[historyTarget{index, items[i].ID}] {
+				if t.historyFailed[target] {
 					it.Text = m.tr("Load failed · reopen to retry", "加载失败 · 重新展开以重试")
-				} else if d := t.deferred; d != nil && d.tool && d.index == index && d.id == items[i].ID {
+				} else if d := t.deferred; d != nil && d.tool && d.historyTarget == target {
 					it.Text = m.tr("Loading…", "加载中…")
 				}
 			}
-			if out == nil && (it.ID != items[i].ID || it.Text != items[i].Text) {
-				out = append(make([]view.Item, 0, len(items)), items[:i]...)
+			if it.ID == src.ID && it.Text == src.Text && it.DeferredBytes == 0 && it.Role == src.Role {
+				continue
 			}
 		}
 		if it.DeferredBytes > 0 {
 			t.hasHistoryMarkers = true
-			if out == nil {
-				out = append(make([]view.Item, 0, len(items)), items[:i]...)
-			}
-			index := t.snapshot.ItemBase + i
 			text := m.tr("Loading…", "加载中…")
-			if t.historyFailed[historyTarget{index, it.ID}] {
-				text = fmt.Sprintf(m.tr("Retry with /load-item %d", "使用 /load-item %d 重试"), index+1)
+			if t.historyFailed[target] {
+				text = fmt.Sprintf(m.tr("Retry with /load-item %d", "使用 /load-item %d 重试"), target.index+1)
 			}
-			it = view.Item{ID: markerID(index), Role: "historyMarker", MessageIndex: it.MessageIndex, Text: text}
+			it = view.Item{ID: markerID(target.index), Role: "historyMarker", MessageIndex: it.MessageIndex, Text: text}
 		}
-		if out != nil {
-			out = append(out, it)
-		}
+		insert(i, it)
+		start++
 	}
 	if out == nil {
 		return items
 	}
-	return out
+	return append(out, items[start:]...)
 }
 
 func markerID(index int) string { return "mogu:deferred:" + strconv.Itoa(index) }
@@ -449,7 +452,7 @@ func (t *tab) indexHistoryMarkers() {
 		n, err := strconv.Atoi(strings.TrimPrefix(b.ID, "mogu:deferred:"))
 		i := n - t.snapshot.ItemBase
 		if err == nil && i >= 0 && i < len(t.snapshot.Items) && t.snapshot.Items[i].DeferredBytes > 0 {
-			t.historyMarkers = append(t.historyMarkers, historyMarker{historyTarget{n, t.snapshot.Items[i].ID}, b.Start})
+			t.historyMarkers = append(t.historyMarkers, historyMarker{t.historyItem(i), b.Start})
 		}
 	}
 }

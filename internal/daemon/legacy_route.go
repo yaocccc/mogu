@@ -16,7 +16,7 @@ import (
 // Preserve native setter order without letting a later request slip between
 // its predecessor's native acknowledgement and its selection CAS. Only keep
 // small setter requests here; never retain an unbounded input payload.
-func (h *handle) compatRequest(p *peer, f proto.Frame) {
+func (h *handle) compatRequest(p *peer, f sessionCall) {
 	if h.routes.legacySetting && (f.Method == proto.MethodSessionSetThinking || f.Method == proto.MethodSessionSetModel) {
 		if len(h.routes.legacyWait) >= 32 || len(f.Params) > 8192 {
 			p.reply(f.ID, nil, problem(proto.CodeBusy, "too many pending setters"))

@@ -58,3 +58,25 @@ func TestListByIDsAcrossProjects(t *testing.T) {
 	}
 	require.That(t, got[a.ID] && got[b.ID], rows)
 }
+
+func TestPageMembersMatchesOrderedLookups(t *testing.T) {
+	s := testStore(t, "")
+	ctx := t.Context()
+	a := observe(t, s, "one", native("z", "last", "/cwd"))
+	b := observe(t, s, "two", native("b", "only", "/cwd"))
+	observe(t, s, "three", native("x", "excluded", "/other"))
+	require.NoError(t, s.Claim(ctx, a.ID, "one", native("a", "first", "/cwd")))
+	page := make([]Logical, 2000)
+	page[0], page[1], page[2] = a, b, a
+	for i := 3; i < len(page); i++ {
+		page[i].ID = fmt.Sprintf("missing-%d", i)
+	}
+	got, err := s.PageMembers(ctx, page)
+	require.NoError(t, err)
+	require.That(t, len(got) == 2, "returned an unrelated session")
+	for _, id := range []string{a.ID, b.ID} {
+		want, err := s.Members(ctx, id)
+		require.NoError(t, err)
+		require.That(t, reflect.DeepEqual(want, got[id]), "page changed the ordered member set")
+	}
+}

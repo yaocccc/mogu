@@ -15,7 +15,7 @@ func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 	width = max(1, min(width, changeContentWidth))
 	v := toolVisual{theme: theme, width: width}
 	line := func(text, color string) {
-		for _, row := range strings.Split(Clean(text), "\n") {
+		for row := range strings.SplitSeq(Clean(text), "\n") {
 			v.rows = append(v.rows, fit(paint(row, color), width))
 		}
 	}
@@ -43,7 +43,7 @@ func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 		if text == "" {
 			return
 		}
-		for _, line := range strings.Split(strings.TrimSuffix(cleanCode(text), "\n"), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSuffix(cleanCode(text), "\n"), "\n") {
 			lines = append(lines, prefix+line)
 		}
 	}

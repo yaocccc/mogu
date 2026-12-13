@@ -2,7 +2,10 @@ package config
 
 import "github.com/yaocccc/mogu/internal/tui/i18n"
 
-type Bindings struct{ bindings map[string][]string }
+type Bindings struct {
+	bindings map[string][]string
+	editor   func() map[string]string
+}
 type Theme struct {
 	// Language travels with the immutable presentation settings and their cache keys.
 	Language i18n.Language `json:"-"`

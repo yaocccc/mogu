@@ -33,17 +33,22 @@ type inputPart struct {
 	URL  string
 }
 
-func imageURL(url string) (session.Image, bool) {
-	for _, mime := range []string{"image/png", "image/jpeg", "image/gif", "image/webp"} {
-		data, ok := strings.CutPrefix(url, "data:"+mime+";base64,")
-		if !ok || data == "" || len(data) > 16<<20 {
-			continue
-		}
-		if _, e := base64.StdEncoding.Strict().DecodeString(data); e == nil {
-			return session.Image{MimeType: mime, Data: data}, true
-		}
+// ValidImage is shared by the native history reader and prompt writer.
+func ValidImage(mime, data string) bool {
+	switch mime {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return len(data) <= 16<<20 && driver.ValidImageData(data, base64.StdEncoding.Strict())
 	}
-	return session.Image{}, false
+	return false
+}
+
+func imageURL(url string) (session.Image, bool) {
+	body, ok := strings.CutPrefix(url, "data:")
+	mime, data, _ := strings.Cut(body, ";base64,")
+	if !ok || data == "" || !ValidImage(mime, data) {
+		return session.Image{}, false
+	}
+	return session.Image{MimeType: mime, Data: data}, true
 }
 
 // LiveUser uses the same display whitelist as the durable projection.

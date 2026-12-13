@@ -117,14 +117,12 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 	if r[0] == "" || r[1] == "" {
 		b.Fatal("missing routes")
 	}
-	var opened proto.SessionOpened
-	w.call("session.new", map[string]string{"creationId": "create", "routeId": r[0], "cwd": root}, &opened)
+	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "create", "routeId": r[0], "cwd": root})
 	h := opened.Session.Session
 	first := w.snapshot(h)
 	version := first.Meta.SelectionVersion
 	selectRoute := func(route string) {
-		var v proto.SelectionResult
-		w.call("session.selectRoute", map[string]any{"session": h, "routeId": route, "expectedSelectionVersion": version}, &v)
+		v := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": route, "expectedSelectionVersion": version})
 		version = v.SelectionVersion
 	}
 	if measure {
@@ -145,8 +143,7 @@ func switch30(b *testing.B, measure bool) (daemon.Config, string) {
 			selectRoute(r[n])
 		}
 		id := fmt.Sprintf("op-%d", i)
-		var op proto.OperationStatus
-		w.call("session.submit", map[string]any{"session": h, "operationId": id, "routeId": r[n], "expectedSelectionVersion": version, "text": public[2*i], "intent": "next"}, &op)
+		op := callResult[proto.OperationStatus](w, "session.submit", map[string]any{"session": h, "operationId": id, "routeId": r[n], "expectedSelectionVersion": version, "text": public[2*i], "intent": "next"})
 		if op.State != "accepted" {
 			b.Fatal(i, op.State, op.Reason)
 		}

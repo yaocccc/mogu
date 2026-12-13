@@ -156,16 +156,18 @@ func sidebarScrollMark(row, offset, visible, total int) string {
 
 // Sidebar draws its divider on the edge facing the main pane.
 func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, contexts ...SidebarContext) string {
+	return strings.Join(SidebarRows(sessions, theme, width, height, at(contexts, 0)), "\n")
+}
+
+// SidebarRows lets the compositor use the finished rows without joining
+// and then splitting an entire styled sidebar on every frame.
+func SidebarRows(sessions []SessionRow, theme config.Theme, width, height int, ctx SidebarContext) []string {
 	if width <= 0 || height <= 0 {
-		return ""
+		return nil
 	}
-	ctx := at(contexts, 0)
 	ctx.OpenCount = len(sessions)
 	start, inner := SidebarContentBounds(width, ctx.OnLeft)
-	padding := start
-	if !ctx.OnLeft {
-		padding-- // The leading divider is added after laying out the cells.
-	}
+	padding := start - Variant(ctx.OnLeft, 0, 1) // The divider is added after layout.
 	v := sidebarView{ctx: ctx, theme: theme, layout: SidebarGeometry(height, ctx), inner: inner, width: width, height: height, padding: padding, rows: make([]string, 0, height)}
 	v.project()
 	v.history()
@@ -291,7 +293,7 @@ func (v *sidebarView) todo() {
 	}
 }
 
-func (v *sidebarView) finish() string {
+func (v *sidebarView) finish() []string {
 	v.padTo(v.height)
 	v.rows = v.rows[:v.height]
 	if v.layout.UsageRow >= 0 {
@@ -307,12 +309,12 @@ func (v *sidebarView) finish() string {
 	}
 	for i, line := range frames.Gradient("sidebar", divider, 1, v.theme) {
 		if v.ctx.OnLeft {
-			v.rows[i] = v.rows[i] + line
+			v.rows[i] += line
 		} else {
 			v.rows[i] = line + v.rows[i]
 		}
 	}
-	return strings.Join(v.rows, "\n")
+	return v.rows
 }
 
 // SidebarHoverText shares the RECENTS hover palette with sidebar-style popups.
@@ -331,26 +333,5 @@ func SidebarDetailFrame(nameRows, detailRows []string, width int, theme config.T
 // Inspector, quota and detail boxes share the sidebar gradient. Only the
 // inspector can shrink below four columns, dropping padding before borders.
 func sidebarBox(body []string, width int, theme config.Theme, rounded bool, style func(int, string) string) []string {
-	horizontal := strings.Repeat("─", max(0, width-2))
-	top, bottom := "┌"+horizontal+"┐", "└"+horizontal+"┘"
-	left, right, inner := "│ ", " │", max(0, width-4)
-	if rounded {
-		top, bottom = "╭"+horizontal+"╮", "╰"+horizontal+"╯"
-	} else if width == 1 {
-		left = "│"
-		top, bottom, right = "┌", "└", ""
-	} else if width < 4 {
-		left, right, inner = "│", "│", width-2
-	}
-	rows := make([]string, len(body)+2)
-	rows[0], rows[len(rows)-1] = top, bottom
-	for i, s := range body {
-		line := fit(s, inner)
-		line += strings.Repeat(" ", max(0, inner-ansi.StringWidth(line)))
-		if style != nil {
-			line = style(i, line)
-		}
-		rows[i+1] = left + line + right
-	}
-	return frames.Gradient("sidebar", rows, width, theme)
+	return frames.Panel{Kind: "sidebar", Width: width, Height: len(body) + 2, Rounded: rounded, Ellipsis: "…", Style: style}.Rows(body, theme)
 }

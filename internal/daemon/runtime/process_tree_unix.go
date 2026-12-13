@@ -95,7 +95,7 @@ func sessionProcessGroupGone(pgid int, birth string) error {
 	if err != nil {
 		return fmt.Errorf("inspect previous writer process group: %w", err)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 3 {
 			return fmt.Errorf("cannot verify previous writer process group: malformed process table")
@@ -130,7 +130,7 @@ func captureDescendants(pid int, birth string) (map[int]string, error) {
 		return nil, errors.New("Pi launcher identity could not be verified; its descendants were not signalled")
 	}
 	parents := map[int]int{}
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		var p, pp int
 		if _, e := fmt.Sscan(line, &p, &pp); e == nil {
 			parents[p] = pp

@@ -64,16 +64,14 @@ func TestR4TransferBoundaries(t *testing.T) {
 			for _, r := range preview.Routes {
 				routes[r.BackendID] = r.RouteID
 			}
-			var opened proto.SessionOpened
-			peer.call("session.new", map[string]string{"creationId": "r4-create", "routeId": routes["a"], "cwd": cwd}, &opened)
+			opened := callResult[proto.SessionOpened](peer, "session.new", map[string]string{"creationId": "r4-create", "routeId": routes["a"], "cwd": cwd})
 			h := opened.Session.Session
 			v := peer.snapshot(h).Meta.SelectionVersion
 			req := func(id, route, text string) map[string]any {
 				return map[string]any{"session": h, "operationId": id, "routeId": routes[route], "expectedSelectionVersion": v, "text": text, "intent": "next"}
 			}
 			selectRoute := func(route string) {
-				var sel proto.SelectionResult
-				peer.call("session.selectRoute", map[string]any{"session": h, "routeId": routes[route], "expectedSelectionVersion": v}, &sel)
+				sel := callResult[proto.SelectionResult](peer, "session.selectRoute", map[string]any{"session": h, "routeId": routes[route], "expectedSelectionVersion": v})
 				v = sel.SelectionVersion
 			}
 			var op proto.OperationStatus
@@ -127,8 +125,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 				// A second client reopening the running session joins the handle's
 				// live projection: no older cold read replaces it, no sealed rescan.
 				other := recoveryPeer(t, f)
-				var again proto.SessionOpened
-				other.call("session.open", map[string]string{"logicalId": opened.Session.LogicalID}, &again)
+				again := callResult[proto.SessionOpened](other, "session.open", map[string]string{"logicalId": opened.Session.LogicalID})
 				require.That(t, again.Session.Session == h && strings.Contains(stringify(other.snapshot(h).Items), "stream delta two"), "reopen replaced the live projection")
 				if delta := a.HistoryReads(source.Source().Key) - reads; delta != 0 {
 					t.Fatal("sealed native reads during stream", delta)

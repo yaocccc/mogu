@@ -38,6 +38,10 @@ func (m *Editor) View() string {
 }
 
 func (m *Editor) visualLineCount() int {
+	// A single logical line can reuse the textarea's cached layout directly.
+	if m.Area.LineCount() == 1 {
+		return m.Area.LineInfo().Height
+	}
 	total := 0
 	for line := range strings.SplitSeq(m.Value(), "\n") {
 		total += wrappedLineCount(line, m.Area.Width())

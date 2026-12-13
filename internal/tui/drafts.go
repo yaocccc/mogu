@@ -82,10 +82,7 @@ func (m *Model) previewReady(r request, v proto.ModelsPreviewResult) tea.Cmd {
 		}
 		return nil
 	}
-	if r.method == proto.MethodModelsPreview && strings.HasPrefix(r.action, "thinking:") {
-		return m.offlineThinking(t, strings.TrimPrefix(r.action, "thinking:"))
-	}
-	return m.offlineModels(t, r.action, r.step)
+	return m.cyclePreview(t, r.action, r.step)
 }
 
 // shownSettings is what the footer displays: staged values first, then the
@@ -113,29 +110,31 @@ func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
 	return model, cmp.Or(t.staged.thinking, thinking)
 }
 
-// offlineModels cycles the staged model using metadata only. The enabled
-// scope (models.preview Models) is cycled, like pi-goui's cycleDraftModel.
-func (m *Model) offlineModels(t *tab, action string, step int) tea.Cmd {
+// Like pi-goui's cycleDraftModel, step through enabled models only.
+func (m *Model) cyclePreview(t *tab, method string, step int) tea.Cmd {
 	pv := m.previewFor(t)
 	if pv == nil {
-		return m.fetchPreview(t, action, step)
+		return m.fetchPreview(t, method, step)
 	}
-	current, _ := m.shownSettings(t)
+	current, level := m.shownSettings(t)
+	if method == proto.MethodSessionThinkingLevels {
+		levels := m.thinkingLevels(t)
+		if len(levels) == 0 {
+			return m.warn(m.tr("Thinking levels are available once the session starts (after the first message)", "思考档位在会话启动后可选（发送第一条消息后）"))
+		}
+		return m.stageThinking(t, nextThinking(levels, level))
+	}
 	models := previewModels(pv, false)
-	if len(models) == 0 && current.ID != "" {
-		models = []view.ModelInfo{current} // like pi-goui: only the session's model until Pi answers
-	}
 	if len(models) == 0 {
-		return m.warn(m.tr("The model list is available once the session starts (after the first message)", "模型列表在会话启动后可用（发送第一条消息后）"))
+		if current.ID == "" {
+			return m.warn(m.tr("The model list is available once the session starts (after the first message)", "模型列表在会话启动后可用（发送第一条消息后）"))
+		}
+		models = []view.ModelInfo{current}
 	}
-	m.stageModel(t, cycleModel(models, current, step))
-	return nil
-}
-
-func (m *Model) stageModel(t *tab, x view.ModelInfo) {
 	t.draftRoute = "" // explicit legacy reselection replaces the route
-	t.staged.model = x
-	m.notice(m.tr("Selected ", "已选择 ") + x.ID + m.tr(" · applies on first send", " · 首次发送时生效"))
+	t.staged.model = cycleModel(models, current, step)
+	m.notice(m.tr("Selected ", "已选择 ") + t.staged.model.ID + m.tr(" · applies on first send", " · 首次发送时生效"))
+	return nil
 }
 
 // levelOrder is pi-goui's footer order for thinking levels.
@@ -154,19 +153,7 @@ func sortLevels(levels []string) []string {
 	return slices.Compact(levels)
 }
 
-// offlineThinking cycles the staged level or sets arg directly.
-func (m *Model) offlineThinking(t *tab, action string) tea.Cmd {
-	if action == actCycle {
-		if m.previewFor(t) == nil {
-			return m.fetchPreview(t, "thinking:"+action, 0)
-		}
-		_, current := m.shownSettings(t)
-		levels := m.thinkingLevels(t)
-		if len(levels) == 0 {
-			return m.warn(m.tr("Thinking levels are available once the session starts (after the first message)", "思考档位在会话启动后可选（发送第一条消息后）"))
-		}
-		action = levels[(slices.Index(levels, current)+1)%len(levels)]
-	}
+func (m *Model) stageThinking(t *tab, action string) tea.Cmd {
 	t.staged.thinking = action
 	return m.notice(m.tr("Thinking level ", "思考档位 ") + action + m.tr(" · applies on first send", " · 首次发送时生效"))
 }

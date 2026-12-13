@@ -92,7 +92,7 @@ func (h *handle) fetchModelDirectory(only string, done func(proto.ModelsResult, 
 	if h.creation != nil {
 		instance = h.creation.instance
 	}
-	current := view.ModelInfo(h.state.Model)
+	current := h.state.Model
 	current.BaseURL = ""
 	var live driver.LiveCatalog
 	var owned *piOwnedCatalog

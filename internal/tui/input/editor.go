@@ -128,30 +128,42 @@ func piRemovedText(before, after string) string {
 	return string(a[i:j])
 }
 
-func piEditorOffset(s piEditorSnapshot) int {
-	lines := strings.Split(s.text, "\n")
-	offset := 0
-	for i := 0; i < s.row && i < len(lines); i++ {
-		offset += len([]rune(lines[i])) + 1
+// byteIndex converts a rune column to a clamped UTF-8 string offset.
+func byteIndex(text string, column int) int {
+	for i := range text {
+		if column <= 0 {
+			return i
+		}
+		column--
 	}
-	return offset + s.col
+	return len(text)
+}
+
+func lineStart(text string, row int) int {
+	start := 0
+	for range row {
+		next := strings.IndexByte(text[start:], '\n')
+		if next < 0 {
+			return len(text)
+		}
+		start += next + 1
+	}
+	return start
+}
+
+func piEditorOffset(s piEditorSnapshot) int {
+	return utf8.RuneCountInString(s.text[:lineStart(s.text, s.row)]) + s.col
 }
 
 func piSnapshotAt(text string, offset int) piEditorSnapshot {
-	r := []rune(text)
-	offset = max(0, min(offset, len(r)))
-	prefix := string(r[:offset])
+	prefix := text[:byteIndex(text, offset)]
 	row := strings.Count(prefix, "\n")
-	col := utf8.RuneCountInString(prefix[strings.LastIndex(prefix, "\n")+1:])
+	col := utf8.RuneCountInString(prefix[strings.LastIndexByte(prefix, '\n')+1:])
 	return piEditorSnapshot{text, row, col}
 }
 
-// piLineAt returns one logical line without splitting the whole draft.
-func piLineAt(line string, row int) string {
-	for range row {
-		_, line, _ = strings.Cut(line, "\n")
-	}
-	head, _, _ := strings.Cut(line, "\n")
+func piLineAt(text string, row int) string {
+	head, _, _ := strings.Cut(text[lineStart(text, row):], "\n")
 	return head
 }
 
@@ -170,11 +182,7 @@ func (m *Editor) piSnapCursorIn(text string) {
 		return
 	}
 	line := piLineAt(text, m.Area.Line())
-	caret := 0
-	for n := 0; n < col && caret < len(line); n++ {
-		_, w := utf8.DecodeRuneInString(line[caret:])
-		caret += w
-	}
+	caret := byteIndex(line, col)
 	if caret >= len(line) {
 		return // line end is always a boundary; keeps typing at the end cheap
 	}
@@ -267,9 +275,8 @@ func piCharBoundary(text string, pos int, backward bool) int {
 // the caret at the lower of the two offsets.
 func (m *Editor) moveOrDelete(text string, pos, target int, remove bool) {
 	if remove {
-		r := []rune(text)
 		lo, hi := min(pos, target), max(pos, target)
-		text = string(slices.Delete(r, lo, hi))
+		text = text[:byteIndex(text, lo)] + text[byteIndex(text, hi):]
 		target = lo
 	}
 	m.piRestoreEditor(piSnapshotAt(text, target))
@@ -292,40 +299,43 @@ func piWordParts(text string) []piWordPart {
 		var word string
 		word, text, state = uniseg.FirstWordInString(text, state)
 		wordLike := strings.ContainsFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
-		g := uniseg.NewGraphemes(word)
-		start := len(parts)
-		partStart := 0
-		for g.Next() {
-			cluster := g.Str()
-			clusterStart, clusterEnd := g.Positions()
-			r, _ := utf8.DecodeRuneInString(cluster)
-			kind := 0
+		kind := func(r rune) int {
 			if unicode.IsSpace(r) || r == '\ufeff' {
-				kind = 2
-			} else if wordLike && !strings.ContainsRune(punctuation, r) {
-				kind = 1
+				return 2
 			}
-			if len(parts) > start && parts[len(parts)-1].kind == kind {
-				// Keep a span of the original word instead of copying its
-				// growing prefix once per grapheme.
-				parts[len(parts)-1].text = word[partStart:clusterEnd]
-			} else {
-				partStart = clusterStart
-				parts = append(parts, piWordPart{cluster, kind})
+			if wordLike && !strings.ContainsRune(punctuation, r) {
+				return 1
+			}
+			return 0
+		}
+		// Most words need no subdivision. Only inspect grapheme boundaries
+		// if their constituent runes have different editing behavior.
+		first, _ := utf8.DecodeRuneInString(word)
+		start, current := 0, kind(first)
+		if strings.ContainsFunc(word, func(r rune) bool { return kind(r) != current }) {
+			g := uniseg.NewGraphemes(word)
+			for g.Next() {
+				r, _ := utf8.DecodeRuneInString(g.Str())
+				if k := kind(r); k != current {
+					i, _ := g.Positions()
+					parts = append(parts, piWordPart{word[start:i], current})
+					start, current = i, k
+				}
 			}
 		}
+		parts = append(parts, piWordPart{word[start:], current})
 	}
 	return parts
 }
 
 func piWordBoundary(text string, pos int, backward bool) int {
-	r := []rune(text)
-	pos = max(0, min(pos, len(r)))
-	fragment, step := r[pos:], 1
+	pos = max(0, min(pos, utf8.RuneCountInString(text)))
+	cut := byteIndex(text, pos)
+	fragment, step := text[cut:], 1
 	if backward {
-		fragment, step = r[:pos], -1
+		fragment, step = text[:cut], -1
 	}
-	parts := piWordParts(string(fragment))
+	parts := piWordParts(fragment)
 	if backward {
 		slices.Reverse(parts)
 	}

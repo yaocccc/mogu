@@ -59,11 +59,12 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 	}
 	name, _ = normalizeDaemonAlias(name)
 	key := DaemonAliasKey(u, false)
-	list, err := DaemonBookmarks()
+	prefs := ReadPreferences()
+	list, err := prefs.DaemonBookmarks()
 	if err != nil {
 		return err
 	}
-	aliases, err := DaemonAliases()
+	aliases, err := prefs.DaemonAliases()
 	if err != nil {
 		return err
 	}

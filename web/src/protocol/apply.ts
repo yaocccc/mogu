@@ -32,7 +32,8 @@ export function applyPatch(s: Snapshot, p: Patch): Applied | ResyncNeeded {
     if (!Number.isInteger(start) || start < 0 || start > end) return invalid(`items start ${start} of ${end}`)
     const replacement = p.items.items ?? []
     if (start + replacement.length < base) return invalid('patch truncates before the loaded window')
-    items = previous.slice(0, Math.max(0, start - base)).concat(replacement.slice(Math.max(0, base - start)))
+    // Copy only the loaded suffix when the replacement covers the window.
+    items = start <= base ? replacement.slice(base - start) : previous.slice(0, start - base).concat(replacement)
   } else items = previous.slice()
   const size = base + items.length
   for (const d of p.deltas ?? []) {

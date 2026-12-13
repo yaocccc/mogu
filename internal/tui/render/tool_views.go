@@ -37,28 +37,15 @@ func extensionPolicy(name string, tools *ToolViews) extensionapi.CardPolicy {
 	}
 	return extensionapi.CardPolicy{}
 }
-func cardLayout(item view.Item, theme config.Theme, opts Options, width int) ([]string, []Block, bool) {
-	if opts.Tools != nil && opts.Tools.Layout != nil {
-		return opts.Tools.Layout(cardHost(), item, theme, cardOptions(opts), width)
-	}
-	return nil, nil, false
-}
 func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]string, []Block) {
-	if item.ToolSummary {
-		// A summary is not valid input to Worker or other detail renderers.
-		expanded := isExpanded(item.ID, opts)
-		rows := []string{toolCallHeader(item, expanded, theme, width)}
-		// Folded summaries show only the header; the second line carries load state when open.
-		if preview := oneLine(item.Text); expanded && preview != "" {
-			rows = append(rows, paint(fit("  "+preview, width), theme.Muted))
+	// Summaries never supply enough data for a specialized renderer.
+	if tools := opts.Tools; !item.ToolSummary && tools != nil && tools.Layout != nil {
+		if rows, blocks, ok := tools.Layout(cardHost(), item, theme, cardOptions(opts), width); ok {
+			return rows, blocks
 		}
-		return rows, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, End: len(rows), Foldable: true, Expanded: expanded}}
-	}
-	if rows, blocks, ok := cardLayout(item, theme, opts, width); ok {
-		return rows, blocks
 	}
 	rows := toolBody(item, theme, opts, width)
-	return rows, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, Start: 0, End: len(rows), Foldable: true, Expanded: isExpanded(item.ID, opts)}}
+	return rows, []Block{{ID: item.ID, Role: item.Role, MessageIndex: item.MessageIndex, End: len(rows), Foldable: true, Expanded: isExpanded(item.ID, opts)}}
 }
 
 // ToolResultRows is the unabridged, display-only inspector view. It deliberately
@@ -72,7 +59,7 @@ func ToolResultRows(item view.Item, theme config.Theme, width int, providers ...
 		Line: func(text, color string, width int) []string {
 			var rows []string
 			// Style source lines separately: multiline styling pads short rows.
-			for _, line := range strings.Split(cleanCode(text), "\n") {
+			for line := range strings.SplitSeq(cleanCode(text), "\n") {
 				rows = append(rows, visualWrap(paint(line, color), width)...)
 			}
 			return rows

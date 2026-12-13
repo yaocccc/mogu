@@ -103,8 +103,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			f, stop := legacyRecoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			other := recoveryPeer(t, f)
-			var list proto.ModelsPreviewResult
-			w.call("models.preview", map[string]string{"cwd": root}, &list)
+			list := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})
 			cr, pr := "", ""
 			for _, r := range list.Routes {
 				if r.BackendID == "cx" && r.Model == "codex-fixture" {
@@ -115,8 +114,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				}
 			}
 			require.That(t, cr != "" && pr != "", "routes missing", list)
-			var open proto.SessionOpened
-			w.call("session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root}, &open)
+			open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root})
 			h, lid := open.Session.Session, open.Session.LogicalID
 			a, b := w.snapshot(h), other.snapshot(h)
 			w.events = nil
@@ -128,8 +126,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			req := func(id, route, txt, intent string, v uint64) map[string]any {
 				return map[string]any{"session": h, "operationId": id, "routeId": route, "intent": intent, "text": txt, "expectedSelectionVersion": v}
 			}
-			var op proto.OperationStatus
-			w.call("session.submit", req("source", cr, history, "next", a.Meta.SelectionVersion), &op)
+			op := callResult[proto.OperationStatus](w, "session.submit", req("source", cr, history, "next", a.Meta.SelectionVersion))
 			require.That(t, op.State == "accepted" || op.State == "completed", op)
 			poll := func(id string) {
 				waitFor(t, 5*time.Second, id+" settled", func() bool {
@@ -138,8 +135,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				})
 			}
 			poll("source")
-			var sel proto.SelectionResult
-			w.call("session.selectRoute", map[string]any{"session": h, "routeId": pr, "expectedSelectionVersion": a.Meta.SelectionVersion}, &sel)
+			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": pr, "expectedSelectionVersion": a.Meta.SelectionVersion})
 			first := "first transfer"
 			if mode == "handled" {
 				first = "/fixture-handled"

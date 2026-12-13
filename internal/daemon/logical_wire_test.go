@@ -26,13 +26,11 @@ import (
 
 func enableLogical(w *wire) {
 	w.t.Helper()
-	var d proto.DaemonInfo
-	w.call(proto.MethodDaemonInfo, nil, &d)
+	d := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
 	if !slices.Contains(d.Features, proto.FeatureLogicalSessions) || !slices.Contains(d.Features, proto.FeatureModelRoutes) {
 		w.t.Fatal("incorrect advertised features", d.Features)
 	}
-	var enabled proto.ClientFeatures
-	w.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, "unknown"}}, &enabled)
+	enabled := callResult[proto.ClientFeatures](w, proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, "unknown"}})
 	if !slices.Equal(enabled.Features, []string{proto.FeatureLogicalSessions}) {
 		w.t.Fatal(enabled)
 	}
@@ -142,8 +140,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("scanner did not request last page")
 	}
-	var ls proto.SessionsListResult
-	b.call(proto.MethodSessionsList, nil, &ls)
+	ls := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)
 	require.That(t, len(ls.Sessions) == 0, "mixed Pi file leaked", ls)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: file})
 	b.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: file, Force: true})
@@ -156,8 +153,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	close(walk.resume)
 	var last proto.SessionSummary
 	for last.LogicalID == "" {
-		var updated proto.SessionsListResult
-		a.call(proto.MethodSessionsList, nil, &updated)
+		updated := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, nil)
 		for _, r := range updated.Sessions {
 			if r.NativeID == "n3" {
 				last = r
@@ -173,13 +169,11 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	ls = proto.SessionsListResult{}
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Limit: 2}, &ls)
 	require.That(t, len(ls.Sessions) == 2 && ls.Next != "" && len(ls.Discovery) == 2, ls)
-	var tail proto.SessionsListResult
-	a.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Limit: 2, Cursor: ls.Next}, &tail)
+	tail := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Limit: 2, Cursor: ls.Next})
 	if len(tail.Sessions) != 1 || tail.Next != "" || tail.Sessions[0].LogicalID == ls.Sessions[0].LogicalID || tail.Sessions[0].LogicalID == ls.Sessions[1].LogicalID {
 		t.Fatal(tail)
 	}
-	var dirs proto.DirsResult
-	a.call(proto.MethodSessionsDirs, nil, &dirs)
+	dirs := callResult[proto.DirsResult](a, proto.MethodSessionsDirs, nil)
 	require.That(t, slices.Equal(dirs.Dirs, []string{cwd}), dirs)
 	var x, y proto.SessionOpened
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: mixed.ID}, &x)
@@ -224,8 +218,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	if n := fk.Counts().HistoryReads; n != 2 {
 		t.Fatal("concurrent opens read history", n)
 	}
-	var live proto.SessionsLive
-	a.call(proto.MethodSessionsLive, nil, &live)
+	live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 	require.That(t, len(live.Sessions) == 0, live)
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: last.LogicalID, Name: "local alias"}, nil)
 	a.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: last.LogicalID}, nil)
@@ -237,8 +230,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	a, b, stop = start()
 	enableLogical(a)
 	a.call(proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: last.LogicalID}, nil)
-	var all proto.SessionsListResult
-	a.call(proto.MethodSessionsList, nil, &all)
+	all := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, nil)
 	var restarted []string
 	for _, row := range all.Sessions {
 		restarted = append(restarted, row.LogicalID)

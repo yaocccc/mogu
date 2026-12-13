@@ -9,8 +9,7 @@ import (
 )
 
 func openEdgePi(e edgeFixture) proto.SessionMeta {
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "pi-create"}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "pi-create"})
 	return e.w.snapshot(o.Session.Session).Meta
 }
 
@@ -38,8 +37,7 @@ func testPiStartedAckOrdering(t *testing.T) {
 	h := openEdgePi(e)
 	v := h.SelectionVersion
 	for _, intent := range []string{"next", "steer", "followUp"} {
-		var op proto.OperationStatus
-		e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: intent, ExpectedSelectionVersion: &v, Text: intent, Intent: intent}, &op)
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: intent, ExpectedSelectionVersion: &v, Text: intent, Intent: intent})
 		require.That(t, op.State == "accepted", op)
 	}
 	for _, id := range []string{"next", "steer", "followUp"} {

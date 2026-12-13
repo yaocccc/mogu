@@ -2,15 +2,19 @@ package frame
 
 import (
 	"fmt"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 // Gradient changes only the outer border, before any alignment padding.
 // Body ANSI styles, terminal-cell geometry and transparent backgrounds survive.
 func Gradient(kind string, rows []string, width int, themes ...config.Theme) []string {
+	return gradient(kind, rows, width, true, themes)
+}
+
+func gradient(kind string, rows []string, width int, framed bool, themes []config.Theme) []string {
 	preset := ""
 	if len(themes) > 0 {
 		preset = themes[0].FramePreset
@@ -30,33 +34,34 @@ func Gradient(kind string, rows []string, width int, themes ...config.Theme) []s
 	}
 	for y, row := range rows {
 		if y == 0 || y == len(rows)-1 {
-			var line, label strings.Builder
-			x := 0
-			flushLabel := func() {
-				if label.Len() > 0 {
-					text := label.String()
-					line.WriteString(paintAt(text, x, y))
-					x += ansi.StringWidth(text)
-					label.Reset()
+			// Keep Unicode labels intact between consecutive border glyphs.
+			var line strings.Builder
+			line.Grow(len(row) * 8)
+			text := ansi.Strip(row)
+			x, start := 0, 0
+			for i, r := range text {
+				if !strings.ContainsRune("─╭╮╰╯┌┐└┘", r) {
+					continue
 				}
-			}
-			for _, r := range ansi.Strip(row) {
-				if strings.ContainsRune("─╭╮╰╯┌┐└┘", r) {
-					flushLabel()
-					line.WriteString(paintAt(string(r), x, y))
-					x++
-				} else {
-					// Keep Unicode titles intact, rather than inserting escape
-					// sequences inside a grapheme or changing their typography.
-					label.WriteRune(r)
+				if i > start {
+					line.WriteString(paintAt(text[start:i], x, y))
+					x += ansi.StringWidth(text[start:i])
 				}
+				line.WriteString(paintAt(string(r), x, y))
+				start = i + len(string(r))
+				x++
 			}
-			flushLabel()
+			if start < len(text) {
+				line.WriteString(paintAt(text[start:], x, y))
+			}
 			rows[y] = line.String()
 		} else if width == 1 {
 			rows[y] = paintAt("│", 0, y)
 		} else {
-			rows[y] = paintAt("│", 0, y) + ansi.Cut(row, 1, width-1) + paintAt("│", width-1, y)
+			if framed {
+				row = ansi.Cut(row, 1, width-1)
+			}
+			rows[y] = paintAt("│", 0, y) + row + paintAt("│", width-1, y)
 		}
 	}
 	return rows

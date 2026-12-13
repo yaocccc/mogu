@@ -67,32 +67,9 @@ func (w *UsageTracker) Apply(raw json.RawMessage, toolCallID string) {
 	}
 }
 
-// RunUsage consumes only authoritative tool results of one run; the daemon
-// adds its neutral counters to the ordinary assistant usage of the working
-// line (it implements runtime.WorkingUsageObserver).
-type RunUsage struct{ tracker UsageTracker }
-
-func (u *RunUsage) Observe(raw json.RawMessage) {
-	var e struct {
-		Type, ToolCallID               string
-		PartialResult, Result, Message json.RawMessage
-	}
-	if json.Unmarshal(raw, &e) != nil {
-		return
-	}
-	switch e.Type {
-	case "tool_execution_update":
-		u.tracker.Apply(e.PartialResult, e.ToolCallID)
-	case "tool_execution_end":
-		u.tracker.Apply(e.Result, e.ToolCallID)
-	case "message_end":
-		u.tracker.Apply(e.Message, "")
-	}
-}
-
-func (u *RunUsage) Totals() (float64, float64) {
+func (u UsageTracker) Totals() (float64, float64) {
 	var input, output float64
-	for _, v := range u.tracker {
+	for _, v := range u {
 		input += v.Input
 		output += v.Output
 	}

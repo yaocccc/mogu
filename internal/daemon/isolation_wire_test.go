@@ -68,8 +68,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 		return n
 	}
 	preview := proto.ModelsPreviewParams{Cwd: root}
-	var all proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, preview, &all)
+	all := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, preview)
 	var pi, second, slow string
 	for _, r := range all.Routes {
 		switch {
@@ -82,8 +81,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 		}
 	}
 	require.That(t, slow != "" && pi != "" && second != "", all.Routes)
-	var o proto.SessionOpened
-	a.call(proto.MethodSessionNew, proto.SessionNewParams{RouteID: pi, CreationID: "healthy", Cwd: root}, &o)
+	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{RouteID: pi, CreationID: "healthy", Cwd: root})
 	h := o.Session.Session
 	base := a.snapshot(h).Meta.SelectionVersion
 	var version proto.SelectionResult
@@ -134,8 +132,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	}
 	var unknown, located proto.SessionSummary
 	waitFor(t, time.Second, "unlocated and following native page", func() bool {
-		var list proto.SessionsListResult
-		a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
+		list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{})
 		for _, r := range list.Sessions {
 			if r.Source == "slow" {
 				if r.Cwd == "" {

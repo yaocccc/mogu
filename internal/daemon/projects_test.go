@@ -165,8 +165,7 @@ func TestProjectsSortedByRecentUse(t *testing.T) {
 	}
 	a, b := f.connect(t), f.connect(t)
 	b.call(proto.MethodDaemonInfo, nil, nil)
-	var r proto.ProjectsResult
-	a.call(proto.MethodProjectsList, nil, &r)
+	r := callResult[proto.ProjectsResult](a, proto.MethodProjectsList, nil)
 	want := []string{"PinHigh", "PinLow", "TieA", "TieB", "Old", "Zero1", "Zero2"}
 	if got := names(r.Projects); !reflect.DeepEqual(got, want) {
 		t.Fatalf("list order %v, want %v", got, want)
@@ -218,8 +217,7 @@ func TestProjectsSortedByRecentUse(t *testing.T) {
 	if pushed := lastPushed(b, 4); !reflect.DeepEqual(pushed, r) {
 		t.Fatalf("other client got %v", names(pushed.Projects))
 	}
-	var list proto.ProjectsResult
-	b.call(proto.MethodProjectsList, nil, &list)
+	list := callResult[proto.ProjectsResult](b, proto.MethodProjectsList, nil)
 	if !reflect.DeepEqual(list, r) {
 		t.Fatalf("list after edits %v, reply %v", names(list.Projects), names(r.Projects))
 	}
@@ -231,8 +229,7 @@ func TestProjectsWithoutStateDir(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = "" })
 	home := f.root
 	a := f.connect(t)
-	var r proto.ProjectsResult
-	a.call(proto.MethodProjectsList, nil, &r)
+	r := callResult[proto.ProjectsResult](a, proto.MethodProjectsList, nil)
 	require.Thatf(t, len(r.Projects) == 0, "list: %+v", r.Projects)
 	r = proto.ProjectsResult{}
 	a.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Name: "Home", Cwd: home}, &r)

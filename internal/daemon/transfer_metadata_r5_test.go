@@ -69,16 +69,14 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			defer unblock()
 			w := f.connect(t)
 			w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-			var pv proto.ModelsPreviewResult
-			w.call("models.preview", map[string]string{"cwd": f.root}, &pv)
+			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": f.root})
 			routes := map[string]string{}
 			for _, r := range pv.Routes {
 				if r.Model == "fixture-model" {
 					routes[r.BackendID] = r.RouteID
 				}
 			}
-			var opened proto.SessionOpened
-			w.call("session.new", map[string]string{"creationId": "initial", "cwd": f.root, "routeId": routes["pi"]}, &opened)
+			opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "initial", "cwd": f.root, "routeId": routes["pi"]})
 			handle := opened.Session.Session
 			meta := w.snapshot(handle).Meta
 			v := meta.SelectionVersion
@@ -127,8 +125,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 				}
 				unblock()
 			}
-			var sel proto.SelectionResult
-			w.call("session.selectRoute", map[string]any{"session": handle, "routeId": routes["other"], "expectedSelectionVersion": v}, &sel)
+			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": handle, "routeId": routes["other"], "expectedSelectionVersion": v})
 			v = sel.SelectionVersion
 			p := params("first", "other", "continue")
 			req := w.send("session.submit", p)

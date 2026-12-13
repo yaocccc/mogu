@@ -189,8 +189,7 @@ func TestNotifyCodexSessionApproval(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			e, events := notifyFixture(t)
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "sessionApproval": scope})
-			var o proto.SessionOpened
-			e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx}, &o)
+			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
 			m := e.w.snapshot(o.Session.Session).Meta
 			e.submit(m.Session, e.cx, "test", "hello", m.SelectionVersion, "accepted")
 			v := events.next(t, "approval.required")
@@ -212,8 +211,7 @@ func TestNotifyCodexTerminal(t *testing.T) {
 		t.Run(test.kind, func(t *testing.T) {
 			e, events := notifyFixture(t)
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]bool{test.option: true})
-			var o proto.SessionOpened
-			e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx}, &o)
+			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
 			m := e.w.snapshot(o.Session.Session).Meta
 			e.submit(m.Session, e.cx, "test", "hello", m.SelectionVersion, "accepted")
 			if test.option == "holdTurn" {

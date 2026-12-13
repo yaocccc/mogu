@@ -353,7 +353,11 @@ func probeSessionClaims(root, path string, identity fileIdentity, readOnly bool)
 			return status, err
 		}
 	}
-	if localPathLock {
+	// Admission takes the actual nonblocking path lock under this same
+	// registry guard. Only a read-only probe needs a temporary descriptor.
+	// Closing a probe just to lock the path again can contend with our own
+	// descriptor during a concurrent fork, before close-on-exec takes effect.
+	if !readOnly || localPathLock {
 		return SessionStatus{SessionFile: path}, nil
 	}
 	// A missing claim cannot override a held OS lock for this known path.

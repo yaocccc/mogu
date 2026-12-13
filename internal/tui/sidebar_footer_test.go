@@ -527,7 +527,7 @@ func TestSidebarDaemonMenuOffline(t *testing.T) {
 	m.info.StartedAt = time.Now().Add(-3 * time.Hour).UnixMilli()
 	m.running = []proto.SessionInfo{{Status: proto.StatusWorking}}
 	require.NoError(t, config.SetDaemonAlias(m.daemonKey(), "cc"))
-	m.loadDaemonAliases()
+	m.daemonAliases, _ = config.DaemonAliases()
 	url := m.daemonURL
 	m.retry = 1
 	m.update(wireMsg{gen: m.generation, closed: true})

@@ -81,8 +81,7 @@ func argumentChars(raw json.RawMessage) int {
 	}
 	return jsJSONLength(v)
 }
-func toolResultContent(raw json.RawMessage) (string, int) {
-	content := blocks(raw)
+func toolResultContent(content []content) (string, int) {
 	n := 0
 	for _, b := range content {
 		switch b.Type {
@@ -94,7 +93,7 @@ func toolResultContent(raw json.RawMessage) (string, int) {
 	}
 	return blockText(content), n
 }
-func estimateItem(t *Item) {
+func (t *toolState) estimate() {
 	if !t.argumentCharsKnown {
 		if t.bashExecution {
 			var args struct{ Command string }
@@ -114,7 +113,7 @@ func estimateItem(t *Item) {
 
 // Missing fields in a streaming snapshot do not erase known fields. Explicit
 // empty content and details:null are authoritative replacements.
-func mergeTool(t, old Item) Item {
+func mergeTool(t, old toolState) toolState {
 	t.ToolName = cmp.Or(t.ToolName, old.ToolName)
 	if len(t.Arguments) == 0 {
 		t.Arguments = old.Arguments
@@ -136,11 +135,11 @@ func mergeTool(t, old Item) Item {
 	}
 	return t
 }
-func (t *Item) setResult(content, details json.RawMessage, isError *bool) {
+func (t *toolState) setResult(content, details json.RawMessage, isError *bool) {
 	t.HasResult = true
 	if len(content) > 0 {
 		t.contentKnown = true
-		t.Text, t.resultChars = toolResultContent(content)
+		t.Text, t.resultChars = toolResultContent(blocks(content))
 	}
 	if len(details) > 0 {
 		t.Details = details

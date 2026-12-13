@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -57,11 +58,8 @@ func (h *handle) itemSize(index int) int {
 	if n, ok := h.itemSizes[index]; ok {
 		return n
 	}
-	if h.itemSizes == nil {
-		h.itemSizes = make(map[int]int)
-	}
 	n := len(marshal(h.snapshot.Items[index]))
-	h.itemSizes[index] = n
+	maputil.Put(&h.itemSizes, index, n)
 	return n
 }
 

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -63,9 +64,7 @@ func (l *targetLauncher) env() targetEnv {
 	if e.stat == nil {
 		e.stat = os.Stat
 	}
-	if e.goos == "" {
-		e.goos = runtime.GOOS
-	}
+	e.goos = cmp.Or(e.goos, runtime.GOOS)
 	return e
 }
 

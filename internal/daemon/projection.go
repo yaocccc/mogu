@@ -83,9 +83,8 @@ func (h *handle) apply(batch []rpc.Event) {
 			h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "error", Message: e.ErrorMessage})
 		}
 		records = append(records, raw)
-		h.working.Apply(raw, now)
 	}
-	refresh := h.state.ApplyBatch(records)
+	refresh := h.state.ApplyLiveBatch(records, &h.working, now)
 	if settled && failure == nil {
 		h.checkPiSettlement()
 	}
@@ -205,9 +204,9 @@ func (h *handle) meta() proto.SessionMeta {
 			Modified: h.modified, ReadOnly: h.owner != "" || h.usesController() && (h.routes.historyGap || !h.presentationWriterAvailable() || h.timelineMembers != nil && h.routes.writer == nil && sw == "unknown" || h.availability != "available"), Owner: h.owner, Error: h.failure,
 		},
 		Busy: s.Busy || h.pendingRun || routeBusy, Compacting: s.Compacting || h.routes.compact != nil,
-		Model: view.ModelInfo(s.Model), Stats: view.Stats(s.Stats), Thinking: s.Thinking, Fast: h.fastEffective(),
+		Model: s.Model, Stats: s.Stats, Thinking: s.Thinking, Fast: h.fastEffective(),
 		Steering: slices.Clone(s.Steering), FollowUp: slices.Clone(s.FollowUp),
-		Working: view.Working(h.working.View()), MessageCount: s.MessageCount,
+		Working: h.working.View(), MessageCount: s.MessageCount,
 		Dialogs: slices.Clone(h.dialogs), Statuses: maps.Clone(h.statuses), Widgets: slices.Clone(h.widgets),
 		Git:  h.git, // replaced on change, never mutated
 		Plan: append([]view.PlanStep(nil), s.Plan...),
@@ -221,25 +220,9 @@ func (h *handle) meta() proto.SessionMeta {
 	m.NativeDelete, m.DeleteAll = h.nativeDeleteHint(m.File)
 	return m
 }
-func item(a session.Item) view.Item {
-	v := view.Item{
-		ID: a.ID, Role: a.Role, Text: a.Text, Thinking: a.Thinking,
-		Source: a.Source, SegmentID: a.SegmentID, HistoryGap: a.HistoryGap,
-		ToolID: a.ToolID, ToolName: a.ToolName, Arguments: a.Arguments, Details: a.Details,
-		EstimatedTokens: a.EstimatedTokens, MessageIndex: a.MessageIndex,
-		Running: a.Running, Error: a.Error, HasResult: a.HasResult,
-	}
-	if a.Compaction != nil {
-		c := view.CompactionMetrics(*a.Compaction)
-		v.Compaction = &c
-	}
-	for _, i := range a.Images {
-		v.Images = append(v.Images, view.Image(i))
-	}
-	return v
-}
 func sameNonText(a, b view.Item) bool {
-	return a.Source == b.Source && a.SegmentID == b.SegmentID && a.HistoryGap == b.HistoryGap && a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
+	return a.DeferredBytes == b.DeferredBytes && a.ToolSummary == b.ToolSummary && a.ToolHint == b.ToolHint &&
+		a.Source == b.Source && a.SegmentID == b.SegmentID && a.HistoryGap == b.HistoryGap && a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
 		a.MessageIndex == b.MessageIndex && a.EstimatedTokens == b.EstimatedTokens &&
 		a.Running == b.Running && a.HasResult == b.HasResult && a.Error == b.Error &&
 		bytes.Equal(a.Arguments, b.Arguments) && bytes.Equal(a.Details, b.Details) && slices.Equal(a.Images, b.Images) &&
@@ -264,45 +247,13 @@ func (h *handle) publish() {
 	if !reflect.DeepEqual(old.Meta, m) {
 		p.Meta = &m
 	}
-	// State.project installs a new slice; it never edits an earlier projection.
-	// A metadata-only update can therefore reuse the existing wire transcript.
-	next := old.Items
-	n := len(h.state.Items)
-	if len(h.projected) != n || (n != 0 && &h.projected[0] != &h.state.Items[0]) {
-		h.projected = h.state.Items
-		// Snapshots and patches are encoded before leaving this actor. Reuse
-		// this backing array, comparing each old block before replacing it.
-		if n > len(next) {
-			next = slices.Grow(next, n-len(next))
-		} else {
-			clear(next[n:])
-		}
-		next = next[:n]
-		for i, a := range h.state.Items {
-			v := item(a)
-			b := next[i]
-			next[i] = v
-			if p.Items != nil {
-				continue
-			}
-			if i < len(old.Items) {
-				if sameNonText(b, v) {
-					if b.Text == v.Text && b.Thinking == v.Thinking {
-						continue
-					}
-					if strings.HasPrefix(v.Text, b.Text) && strings.HasPrefix(v.Thinking, b.Thinking) {
-						p.Deltas = append(p.Deltas, proto.ItemDelta{Index: i, ID: v.ID, Text: v.Text[len(b.Text):], Thinking: v.Thinking[len(b.Thinking):]})
-						continue
-					}
-				}
-			}
-			p.Items = &proto.ItemsPatch{Start: i, Items: next[i:]}
-		}
-		if p.Items == nil && n < len(old.Items) {
-			p.Items = &proto.ItemsPatch{Start: n, Items: []view.Item{}}
-		}
+	next := h.state.Items
+	if next == nil {
+		next = []view.Item{}
 	}
+	diffItems(&p, old.Items, next)
 	if p.Items == nil && len(p.Deltas) == 0 && p.Meta == nil {
+		h.snapshot.Items = next
 		return
 	}
 	h.advanceItemSizes(p, len(old.Items), next)
@@ -311,4 +262,26 @@ func (h *handle) publish() {
 		h.s.update(h, m.SessionInfo)
 	}
 	h.emitPatch(p)
+}
+
+// Both projections are immutable. Emit append-only deltas up to the
+// first replacement, then share the remaining suffix with the snapshot.
+func diffItems(p *proto.Patch, old, next []view.Item) {
+	if len(old) == len(next) && (len(next) == 0 || &old[0] == &next[0]) {
+		return
+	}
+	common := min(len(old), len(next))
+	for i := range common {
+		a, b := old[i], next[i]
+		if !sameNonText(a, b) || !strings.HasPrefix(b.Text, a.Text) || !strings.HasPrefix(b.Thinking, a.Thinking) {
+			common = i
+			break
+		}
+		if len(a.Text) != len(b.Text) || len(a.Thinking) != len(b.Thinking) {
+			p.Deltas = append(p.Deltas, proto.ItemDelta{Index: i, ID: b.ID, Text: b.Text[len(a.Text):], Thinking: b.Thinking[len(a.Thinking):]})
+		}
+	}
+	if common < len(old) || common < len(next) {
+		p.Items = &proto.ItemsPatch{Start: common, Items: next[common:]}
+	}
 }

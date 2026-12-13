@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,8 +25,7 @@ func TestLogicalListCodexPagePreview(t *testing.T) {
 	w := recoveryPeer(t, f)
 	var rows proto.SessionsListResult
 	waitFor(t, 5*time.Second, "Codex discovery complete", func() bool {
-		var dirs proto.DirsResult
-		w.call(proto.MethodSessionsDirs, nil, &dirs)
+		dirs := callResult[proto.DirsResult](w, proto.MethodSessionsDirs, nil)
 		return len(dirs.Discovery) == 1 && dirs.Discovery[0].Complete
 	})
 	w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cfg.Cwd, Limit: 1}, &rows)
@@ -63,39 +63,38 @@ func TestLogicalListColdPiTitles(t *testing.T) {
 		}
 		require.NoError(t, os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(body), 0600))
 	}
-	var want, got proto.SessionsListResult
 	q := proto.SessionsListParams{Cwd: f.root}
-	legacy.call(proto.MethodSessionsList, q, &want)
+	want := callResult[proto.SessionsListResult](legacy, proto.MethodSessionsList, q)
 	require.That(t, len(want.Sessions) == 2, want)
-	q.Refresh = true
-	logical.call(proto.MethodSessionsList, q, &got)
-	q.Refresh = false
-	end := time.Now().Add(5 * time.Second)
-	for len(got.Sessions) != 2 && time.Now().Before(end) {
-		time.Sleep(20 * time.Millisecond)
-		logical.call(proto.MethodSessionsList, q, &got)
+	list := func() proto.SessionsListResult {
+		return callResult[proto.SessionsListResult](logical, proto.MethodSessionsList, q)
 	}
-	require.That(t, len(got.Sessions) == 2, got)
+	q.Refresh = true
+	got := list()
+	q.Refresh = false
+	waitFor(t, 5*time.Second, "both Pi sessions", func() bool {
+		if len(got.Sessions) != 2 {
+			got = list()
+		}
+		return len(got.Sessions) == 2
+	})
 	var named string
-	for i := 0; i < 2; i++ {
-		for _, row := range got.Sessions {
-			matched := false
-			for _, old := range want.Sessions {
-				if old.NativeID == row.NativeID {
-					matched = true
-					require.That(t, row.Name == old.Name && row.FirstMessage == old.FirstMessage && row.FirstMessage == "initial prompt" && row.Session == "", row, old)
-				}
-			}
-			require.That(t, matched, row)
+	for range 2 {
+		require.That(t, len(got.Sessions) == 2, got)
+		for _, old := range want.Sessions {
+			i := slices.IndexFunc(got.Sessions, func(row proto.SessionSummary) bool { return old.NativeID == row.NativeID })
+			require.That(t, i >= 0, old, got)
+			row := got.Sessions[i]
+			require.That(t, row.Name == old.Name && row.FirstMessage == old.FirstMessage && row.FirstMessage == "initial prompt" && row.Session == "", row, old)
 			if row.NativeID == "named" {
 				require.That(t, row.Name == "Cold title", row)
 				named = row.LogicalID
 			}
 		}
-		logical.call(proto.MethodSessionsList, q, &got)
+		got = list()
 	}
 	logical.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: named, Name: "New title"}, nil)
-	logical.call(proto.MethodSessionsList, q, &got)
+	got = list()
 	for _, row := range got.Sessions {
 		if row.LogicalID == named && row.Name == "New title" {
 			return

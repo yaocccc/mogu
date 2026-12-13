@@ -5,15 +5,13 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 // Keep the original text and attachments out of the composer until the
 // user explicitly retrieves them, or a receipt proves they weren't sent.
 func (m *Model) holdInput(t *tab, id string, body echo) {
-	if t.uncertain == nil {
-		t.uncertain = make(map[string]echo)
-	}
-	t.uncertain[id] = body
+	maputil.Put(&t.uncertain, id, body)
 	m.warn(m.tr("Input outcome unknown · not resent · /recover-input ", "输入结果未知 · 未自动重发 · /recover-input ") + line(id))
 }
 

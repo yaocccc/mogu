@@ -15,7 +15,7 @@ import (
 
 func summaryRequest(t *testing.T, h *handle, p *peer, method string, params, result any) {
 	t.Helper()
-	h.request(p, proto.Frame{ID: 1, Method: method, Params: marshal(params)})
+	h.request(p, testSessionCall(t, proto.Frame{ID: 1, Method: method, Params: marshal(params)}))
 	var f proto.Frame
 	if err := json.Unmarshal((<-p.out).data, &f); err != nil || f.Error != nil {
 		t.Fatalf("%s: %v %v", method, err, f.Error)

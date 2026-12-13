@@ -40,7 +40,7 @@ func HasConversation(path string) bool {
 	if err != nil {
 		return true
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}

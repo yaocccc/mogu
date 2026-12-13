@@ -50,8 +50,7 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			must(e)
 			f, _ := legacyRecoveryDaemon(t, daemon.Config{Cwd: root, StateDir: state, AgentDir: agent, Pi: pb, Token: "secret", Backends: reg, NoPlanUsage: true})
 			w := recoveryPeer(t, f)
-			var pv proto.ModelsPreviewResult
-			w.call("models.preview", map[string]string{"cwd": root}, &pv)
+			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})
 			cr, pr := "", ""
 			for _, r := range pv.Routes {
 				if r.BackendID == "cx" && r.Model == "codex-fixture" {
@@ -61,8 +60,7 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 					pr = r.RouteID
 				}
 			}
-			var opened proto.SessionOpened
-			w.call("session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root}, &opened)
+			opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root})
 			h := opened.Session.Session
 			v := w.snapshot(h).Meta.SelectionVersion
 			var op proto.OperationStatus
@@ -79,8 +77,7 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			const source = "curl -u alice:" + pw + " -ualice:" + pw + " --user alice:" + pw + " --user=alice:" + pw + " https://alice:" + pw + "@example.test/path\nshow -u plain someone@example.test"
 			send("source", cr, source)
 			poll("source")
-			var sel proto.SelectionResult
-			w.call("session.selectRoute", map[string]any{"session": h, "routeId": pr, "expectedSelectionVersion": v}, &sel)
+			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": pr, "expectedSelectionVersion": v})
 			v = sel.SelectionVersion
 			negative := "/fixture-" + mode
 			send("negative", pr, negative)

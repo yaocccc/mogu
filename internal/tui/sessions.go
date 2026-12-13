@@ -74,7 +74,7 @@ func (m *Model) subscribe(t *tab) tea.Cmd {
 	if t == nil || t.session == "" || t.subscribing || m.conn == nil {
 		return nil
 	}
-	t.historyRead, t.deferred, t.historyFailed = nil, nil, nil
+	t.deferred, t.historyFailed = nil, nil
 	t.ready = false
 	t.subscribing = true
 	return m.call(request{method: proto.MethodSessionSubscribe, session: t.session, tab: t.id}, windowSubscription(t.session))
@@ -87,7 +87,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		return nil
 	}
 	if m.cur != nil && m.cur != t {
-		m.cur.historyRead, m.cur.deferred = nil, nil
+		m.cur.deferred = nil
 	}
 	m.cur = t
 	t.unread = false
@@ -194,7 +194,7 @@ func (t *tab) resetBinding() {
 // resetView forgets the previous session's snapshot when a tab is rebound.
 func (m *Model) resetView(t *tab) {
 	t.resetBinding()
-	t.historyRead, t.deferred, t.historyAnchor, t.historyPadding = nil, nil, nil, 0
+	t.deferred, t.historyAnchor, t.historyPadding = nil, nil, 0
 	t.listTitle = ""
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
 	t.offset, t.follow, t.dirty, t.phase, t.planHidden = 0, true, true, "", false

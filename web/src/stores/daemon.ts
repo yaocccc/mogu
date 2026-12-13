@@ -1,4 +1,5 @@
 import { reactive, shallowRef } from 'vue'
+import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { Events, Methods } from '@/protocol/types'
 import type { DaemonInfo, FastState, PlanQuota, Project, ProjectsResult, SessionInfo, UsagePlans } from '@/protocol/types'
@@ -32,13 +33,10 @@ export function daemonNow(): number {
   return Date.now() + daemon.skew
 }
 
-export function liveSession(handle: string): SessionInfo | undefined {
-  return daemon.live.find((s) => s.session === handle)
-}
-
-export function liveByFile(file: string): SessionInfo | undefined {
-  return file ? daemon.live.find((s) => s.file === file) : undefined
-}
+const live = () => daemon.live
+export const liveSession = lookup(live, s => s.session)
+export const liveByFile = lookup(live, s => s.file || undefined)
+export const liveByLogicalId = lookup(live, s => s.logicalId)
 
 export const logicalSessions = () => daemon.info?.features?.includes('logicalSessionsV1') === true
 

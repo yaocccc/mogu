@@ -146,7 +146,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.sidebarKey(ch)
 	}
 	// Only the details are visible: never edit or send the hidden draft.
-	if m.inspectorBlocksKey(k, match) {
+	if m.inspectorBlocksKey(k, ch, match) {
 		return nil
 	}
 	if t.canAnswer() && m.height >= 8 {
@@ -218,11 +218,11 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.call(request{method: proto.MethodSessionDequeue, session: t.session}, proto.SessionRef{Session: t.session})
 	case match("app.model.cycleForward"):
-		return m.requestModels(1)
+		return m.cycleSetting(proto.MethodSessionModels, 1)
 	case match("app.model.cycleBackward"):
-		return m.requestModels(-1)
+		return m.cycleSetting(proto.MethodSessionModels, -1)
 	case match("app.thinking.cycle"):
-		return m.requestThinking()
+		return m.cycleSetting(proto.MethodSessionThinkingLevels, 1)
 	case match("app.thinking.toggle"):
 		t.thinking = !t.thinking
 		t.dirty = true
@@ -295,20 +295,9 @@ func (m *Model) atEditorEdge(t *tab, up bool) bool {
 	return t.editor.Area.Line() >= t.editor.Area.LineCount()-1
 }
 
-// Editors use the first matching binding in action-name order. Modal fields
-// reserve Enter for submission, while the composer allows a new line.
-func (m *Model) editorAction(match func(string) bool, multiline bool) string {
-	for _, a := range m.opts.Keys.Actions() {
-		if (strings.HasPrefix(a, "tui.editor.") || multiline && a == "tui.input.newLine") && match(a) {
-			return a
-		}
-	}
-	return ""
-}
-
 func (m *Model) editKey(t *tab, k tea.KeyPressMsg, ch string) tea.Cmd {
 	before := t.editor.Value()
-	cmd := t.editor.Update(m.editorAction(m.opts.Keys.Matcher(ch), true), k)
+	cmd := t.editor.Update(m.opts.Keys.EditorAction(ch, true), k)
 	if t.editor.Value() != before {
 		t.recall = -1
 	}

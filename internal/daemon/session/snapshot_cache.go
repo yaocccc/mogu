@@ -22,8 +22,10 @@ type snapshotCache struct {
 }
 
 type cachedMessage struct {
-	message message
-	key     string
+	digest     [sha256.Size]byte
+	message    message
+	key        string
+	projection *recordProjection
 }
 
 func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
@@ -105,13 +107,10 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 		if include && e.Type == "message" {
 			msg, ok := memo[id]
 			if !ok {
-				var m message
-				if err := json.Unmarshal(e.Message, &m); err != nil {
-					return nil, fmt.Errorf("entry %s: %w", e.ID, err)
-				}
-				msg = cachedMessage{message: m}
-				if presentation {
-					msg.key = keyOf(m)
+				var err error
+				msg, err = s.decodeMessage(e, presentation)
+				if err != nil {
+					return nil, fmt.Errorf("entry %s: %w", id, err)
 				}
 				if memo != nil {
 					memo[id] = msg
@@ -127,4 +126,37 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 		id = *e.ParentID
 	}
 	return c, nil
+}
+
+// Appending to the branch changes the envelope digest. Unchanged native
+// messages can still share their decoded content and record-local projection.
+// Never reuse by ID alone, or across a change of session identity.
+func (s *State) decodeMessage(e entry, presentation bool) (cachedMessage, error) {
+	var msg cachedMessage
+	if presentation {
+		msg.digest = sha256.Sum256(e.Message)
+		if prev := s.entriesCache; prev != nil && prev.id == s.ID && prev.file == s.File {
+			if old, ok := prev.messages[e.ID]; ok && old.digest == msg.digest {
+				return old, nil
+			}
+		}
+	}
+	err := e.decodeMessage(&msg.message)
+	if err == nil && presentation {
+		parts, parseErr := parseBlocks(msg.message.Content)
+		if e.preview != nil && parseErr == nil {
+			e.preview.Role, e.preview.StopReason = msg.message.Role, msg.message.StopReason
+			for _, part := range parts {
+				if part.Type == "toolCall" {
+					e.preview.Content++
+				}
+			}
+		}
+		msg.key = msg.message.key(parts)
+		if alias := s.aliases[msg.key]; alias == "" || alias == e.ID {
+			r := record{id: e.ID, msg: msg.message}
+			msg.projection = r.projectBlocks(parts)
+		}
+	}
+	return msg, err
 }

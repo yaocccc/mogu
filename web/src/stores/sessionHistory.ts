@@ -143,7 +143,8 @@ async function readItem(session: string, revision: number, index: number, stub: 
     if (size !== undefined && (c.next > size || c.done !== (c.next === size))) throw invalidReply()
     const binary = atob(c.data)
     if (binary.length !== c.next - offset) throw invalidReply()
-    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0))
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
     parts.push(decoder.decode(bytes, { stream: !c.done }))
     if (c.done) break
     offset = c.next

@@ -60,8 +60,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	for _, r := range preview.Routes {
 		routes[r.BackendID] = r.RouteID
 	}
-	var opened proto.SessionOpened
-	w.call("session.new", map[string]string{"creationId": "new", "routeId": routes["a"], "cwd": cwd}, &opened)
+	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "new", "routeId": routes["a"], "cwd": cwd})
 	h := opened.Session.Session
 	meta := w.snapshot(h).Meta
 	v := meta.SelectionVersion
@@ -79,13 +78,11 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 			if i == 16 {
 				which, adapter = "a", a
 			}
-			var result proto.SelectionResult
-			w.call("session.selectRoute", map[string]any{"session": h, "routeId": routes[which], "expectedSelectionVersion": v}, &result)
+			result := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": routes[which], "expectedSelectionVersion": v})
 			v = result.SelectionVersion
 		}
 		opID := fmt.Sprintf("submission-%d", i)
-		var op proto.OperationStatus
-		w.call("session.submit", map[string]any{"session": h, "operationId": opID, "routeId": routes[which], "expectedSelectionVersion": v, "text": fmt.Sprintf("task %02d", i), "intent": "next"}, &op)
+		op := callResult[proto.OperationStatus](w, "session.submit", map[string]any{"session": h, "operationId": opID, "routeId": routes[which], "expectedSelectionVersion": v, "text": fmt.Sprintf("task %02d", i), "intent": "next"})
 		require.Thatf(t, op.State == "accepted", "turn %d: %+v", i, op)
 		if change {
 			binding = <-adapter.opened

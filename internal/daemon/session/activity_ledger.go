@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/statefile"
 )
 
@@ -188,10 +189,7 @@ func (s *activityShard) merge(o observation) bool {
 			return
 		}
 		if bound := s.Aliases[alias]; bound == "" {
-			if s.Aliases == nil {
-				s.Aliases = map[string]string{}
-			}
-			s.Aliases[alias] = target
+			maputil.Put(&s.Aliases, alias, target)
 			dirty = true
 		} else if bound != target {
 			return
@@ -216,16 +214,10 @@ func (s *activityShard) merge(o observation) bool {
 	} else if first := s.Awaiting[o.parentAlias]; o.parentAlias != "" && first == "" {
 		// Don't merge independent native IDs just because their text and time
 		// coincide. Only a subsequently observed ID-less parent can resolve it.
-		if s.Awaiting == nil {
-			s.Awaiting = map[string]string{}
-		}
-		s.Awaiting[o.parentAlias] = key
+		maputil.Put(&s.Awaiting, o.parentAlias, key)
 		dirty = true
 	} else if o.parentAlias != "" && first != key && s.Aliases[key] == "" && !slices.Contains(s.AwaitingMore[o.parentAlias], key) {
-		if s.AwaitingMore == nil {
-			s.AwaitingMore = map[string][]string{}
-		}
-		s.AwaitingMore[o.parentAlias] = append(s.AwaitingMore[o.parentAlias], key)
+		maputil.Put(&s.AwaitingMore, o.parentAlias, append(s.AwaitingMore[o.parentAlias], key))
 		dirty = true
 	}
 	if prior := s.Awaiting[o.alias]; prior != "" {

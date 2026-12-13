@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"time"
+	"runtime"
+
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 func activityLock(ctx context.Context, path string) (func(), error) {
@@ -18,24 +20,18 @@ func activityLock(ctx context.Context, path string) (func(), error) {
 		f.Close()
 		return nil, fmt.Errorf("invalid ledger lock")
 	}
-	for {
-		if e = ctx.Err(); e != nil {
-			f.Close()
-			return nil, e
-		}
-		busy, err := tryActivityLock(f)
-		if err != nil {
-			f.Close()
+	// Project locks also support Solaris and illumos. Sharing the file
+	// primitive must not enable ledger writes on either platform.
+	if runtime.GOOS == "solaris" || runtime.GOOS == "illumos" {
+		f.Close()
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !busy {
-			return func() { f.Close() }, nil
-		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, ctx.Err()
-		case <-time.After(20 * time.Millisecond):
-		}
+		return nil, fmt.Errorf("activity ledger locking unsupported")
 	}
+	if err := statefile.Lock(ctx, f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }

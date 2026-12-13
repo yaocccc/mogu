@@ -17,7 +17,7 @@ func TestMultiBackendTimelineBudget(t *testing.T) {
 	item := view.Item{ID: "block", SegmentID: "segment", Source: "fixture", Role: "assistant", Text: strings.Repeat("<", (8<<20)/6+1)}
 	h.snapshot = proto.Snapshot{Revision: 2, Items: []view.Item{item}}
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
-	h.request(p, proto.Frame{ID: 1, Method: proto.MethodSessionSubscribe, Params: marshal(proto.SessionRef{Session: h.id})})
+	h.request(p, testSessionCall(t, proto.Frame{ID: 1, Method: proto.MethodSessionSubscribe, Params: marshal(proto.SessionRef{Session: h.id})}))
 	var reply proto.Frame
 	if e := json.Unmarshal((<-p.out).data, &reply); e != nil || reply.Error == nil || reply.Error.Reason != "history_too_large" {
 		t.Fatal(e, reply.Error)

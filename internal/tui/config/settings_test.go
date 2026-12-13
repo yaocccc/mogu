@@ -48,80 +48,48 @@ func TestSaveThemePreservesOtherPreferences(t *testing.T) {
 	require.That(t, SaveTheme("no-such-theme") != nil, "invalid theme saved")
 }
 
-func TestLinkClickDefaultsOpenAndSaves(t *testing.T) {
+func checkChoice(t *testing.T, read func() (string, error), save func(string) error, fallback, valid, invalid, detail string, cases map[string]string) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv(proto.EnvStateDir, dir)
 	file := filepath.Join(dir, "tui.json")
-	if v, err := LinkClick(); v != LinkClickOpen || err != nil {
-		t.Fatal(v, err) // no file
+	check := func(want string) {
+		t.Helper()
+		v, err := read()
+		require.That(t, err == nil && v == want, v, err, want)
 	}
-	for body, want := range map[string]string{`{"theme":"pi"}`: "open", `{"linkClick":"copy"}`: "copy", `{"LinkClick":" Open "}`: "open"} {
+	check(fallback) // no file
+	for body, want := range cases {
 		require.NoError(t, os.WriteFile(file, []byte(body), 0600))
-		if v, err := LinkClick(); v != want || err != nil {
-			t.Fatal(body, v, err)
-		}
+		check(want)
 	}
-	require.NoError(t, os.WriteFile(file, []byte(`{"linkClick":"run","theme":"pi"}`), 0600))
-	if v, err := LinkClick(); v != LinkClickOpen || err == nil || !strings.Contains(err.Error(), `"open" or "copy"`) {
-		t.Fatal(v, err)
-	}
-	if err := SaveLinkClick("run"); err == nil {
-		t.Fatal("saved an unknown mode")
-	}
-	require.NoError(t, SaveLinkClick(LinkClickCopy))
-	data, _ := os.ReadFile(file)
-	if v, err := LinkClick(); v != LinkClickCopy || err != nil || !strings.Contains(string(data), `"theme": "pi"`) {
-		t.Fatal(v, err, string(data))
-	}
+	require.NoError(t, os.WriteFile(file, []byte(invalid), 0600))
+	v, err := read()
+	require.That(t, v == fallback && err != nil && strings.Contains(err.Error(), detail), v, err)
+	require.NoError(t, save(valid))
+	check(valid)
+	data, err := os.ReadFile(file)
+	require.That(t, err == nil && strings.Contains(string(data), `"theme": "pi"`), err, string(data))
+}
+
+func TestLinkClickDefaultsOpenAndSaves(t *testing.T) {
+	checkChoice(t, LinkClick, SaveLinkClick, LinkClickOpen, LinkClickCopy, `{"linkClick":"run","theme":"pi"}`, `"open" or "copy"`, map[string]string{
+		`{"theme":"pi"}`: "open", `{"linkClick":"copy"}`: "copy", `{"LinkClick":" Open "}`: "open",
+	})
+	require.That(t, SaveLinkClick("run") != nil, "saved an unknown mode")
 }
 
 func TestMessageStyleDefaultsStyle2AndSaves(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
-	file := filepath.Join(dir, "tui.json")
-	if v, err := MessageStyle(); v != MessageStyle2 || err != nil {
-		t.Fatal(v, err) // no file
-	}
-	for body, want := range map[string]string{`{"theme":"pi"}`: "style2", `{"messageStyle":"style1"}`: "style1", `{"MessageStyle":" Style3 "}`: "style3"} {
-		require.NoError(t, os.WriteFile(file, []byte(body), 0600))
-		if v, err := MessageStyle(); v != want || err != nil {
-			t.Fatal(body, v, err)
-		}
-	}
-	require.NoError(t, os.WriteFile(file, []byte(`{"messageStyle":"fancy","theme":"pi"}`), 0600))
-	if v, err := MessageStyle(); v != MessageStyle2 || err == nil || !strings.Contains(err.Error(), "style3") {
-		t.Fatal(v, err)
-	}
-	if err := SaveMessageStyle("fancy"); err == nil {
-		t.Fatal("saved an unknown style")
-	}
-	require.NoError(t, SaveMessageStyle(MessageStyle3))
-	data, _ := os.ReadFile(file)
-	if v, err := MessageStyle(); v != MessageStyle3 || err != nil || !strings.Contains(string(data), `"theme": "pi"`) {
-		t.Fatal(v, err, string(data))
-	}
+	checkChoice(t, MessageStyle, SaveMessageStyle, MessageStyle2, MessageStyle3, `{"messageStyle":"fancy","theme":"pi"}`, "style3", map[string]string{
+		`{"theme":"pi"}`: "style2", `{"messageStyle":"style1"}`: "style1", `{"MessageStyle":" Style3 "}`: "style3",
+	})
+	require.That(t, SaveMessageStyle("fancy") != nil, "saved an unknown style")
 }
 
 func TestSidebarPositionDefaultsLeftAndSaves(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
-	file := filepath.Join(dir, "tui.json")
-	if p, err := SidebarPosition(); p != "left" || err != nil {
-		t.Fatal(p, err) // no file
-	}
-	for body, want := range map[string]string{`{"theme":"pi"}`: "left", `{"sidebarPosition":"right"}`: "right", `{"SidebarPosition":" Left "}`: "left"} {
-		require.NoError(t, os.WriteFile(file, []byte(body), 0600))
-		if p, err := SidebarPosition(); p != want || err != nil {
-			t.Fatal(body, p, err)
-		}
-	}
-	require.NoError(t, os.WriteFile(file, []byte(`{"sidebarPosition":"top"}`), 0600))
-	if p, err := SidebarPosition(); p != "left" || err == nil || !strings.Contains(err.Error(), `"left" or "right"`) {
-		t.Fatal(p, err)
-	}
-	// Saving keeps every other preference, and the theme save keeps it.
-	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"pi","keybindings":{"app.session.new":"ctrl+z"},"sidebarPosition":"left"}`), 0600))
-	require.NoError(t, SaveSidebarPosition("right"))
+	checkChoice(t, SidebarPosition, SaveSidebarPosition, "left", "right", `{"sidebarPosition":"top","theme":"pi","keybindings":{"app.session.new":"ctrl+z"}}`, `"left" or "right"`, map[string]string{
+		`{"theme":"pi"}`: "left", `{"sidebarPosition":"right"}`: "right", `{"SidebarPosition":" Left "}`: "left",
+	})
 	require.NoError(t, SaveTheme("solid-jade"))
 	_, keys, err := Load()
 	if p, _ := SidebarPosition(); p != "right" || err != nil || ThemeName() != "solid-jade" || !keys.Match("app.session.new", "ctrl+z") {
@@ -164,4 +132,74 @@ func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 		t.Fatal(info, err)
 	}
 	require.That(t, SaveLanguage("fr") != nil, "invalid language saved")
+}
+
+func TestPreferencesAndRouteChoicesIsolateInvalidFields(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	file := filepath.Join(dir, "tui.json")
+	require.NoError(t, os.WriteFile(file, []byte(`{"LinkClick":"copy","sidebarPosition":42,"dashboardWelcome":"Hi","routeSpeed":true}`), 0600))
+	a := ReadPreferences()
+	require.NoError(t, SaveLinkClick("open"))
+	v, err := a.LinkClick()
+	require.That(t, v == "copy" && err == nil, "startup settings were read from different versions")
+	v, err = a.SidebarPosition()
+	require.That(t, v == DefaultSidebarPosition && err != nil, "invalid optional setting did not report fallback")
+	_, welcome := a.DashboardPrefs()
+	require.That(t, welcome != nil && *welcome == "Hi", "unrelated preferences were lost")
+	var thinking, speed map[string]string
+	require.NoError(t, RouteThinking.Save(&thinking, "k", "high"))
+	require.That(t, RouteSpeed.Save(&speed, "k", "fast") != nil && speed["k"] == "fast", "failed save must preserve the local choice")
+	var saved struct {
+		RouteSpeed    bool
+		RouteThinking map[string]string
+	}
+	require.NoError(t, readPrefs(&saved))
+	require.That(t, saved.RouteSpeed && saved.RouteThinking["k"] == "high", "saving an unrelated choice rewrote malformed data")
+}
+
+func TestEditorActionUsesEffectiveBindingsInNameOrder(t *testing.T) {
+	t.Setenv(proto.EnvStateDir, t.TempDir())
+	require.NoError(t, savePref("keybindings", map[string]any{
+		"tui.editor.zz": "ctrl+f10", "tui.editor.aa": "CTRL+F10",
+		"tui.input.newLine": []string{"ctrl+f10", "ctrl+f11", ""},
+	}))
+	_, keys, err := Load()
+	require.NoError(t, err)
+	for _, multiline := range []bool{true, false} {
+		require.That(t, keys.EditorAction("ctrl+f10", multiline) == "tui.editor.aa", "wrong action priority")
+		require.That(t, keys.EditorAction("", multiline) == "", "empty chord matched")
+	}
+	require.That(t, keys.EditorAction("ctrl+f11", true) == "tui.input.newLine" && keys.EditorAction("ctrl+f11", false) == "", "modal newline")
+	require.That(t, DefaultBindings().EditorAction("ctrl+f10", true) == "", "override changed defaults")
+}
+
+func TestRepeatedPreferenceKeysPreserveBindingsAndRoutes(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	path := filepath.Join(dir, "tui.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{
+		"theme":"gradient-amber","Theme":null,
+		"keybindings":{"app.exit":[]},"Keybindings":{"app.session.new":"ctrl+t"},
+		"routeSpeed":{"one":"fast"},"RouteSpeed":{"two":"normal"},
+		"linkClick":3,"LinkClick":"copy"
+	}`), 0600))
+	p := ReadPreferences()
+	_, keys, err := p.Load()
+	require.NoError(t, err)
+	require.That(t, !keys.Match("app.exit", "ctrl+d") && keys.Match("app.session.new", "ctrl+t"), "lost a key binding")
+	require.That(t, p.ThemeName() == "gradient-amber", "null erased the selected theme")
+	_, err = p.LinkClick()
+	require.That(t, err != nil, "later spelling hid an invalid field")
+	var saved map[string]string
+	require.NoError(t, RouteSpeed.Save(&saved, "three", "fast"))
+	levels, err := RouteSpeed.read()
+	require.NoError(t, err)
+	require.That(t, levels["one"] == "fast" && levels["two"] == "normal" && levels["three"] == "fast", "saving lost another route")
+	const bad = `{"routeThinking":42,"RouteThinking":{"one":"high"}}`
+	require.NoError(t, os.WriteFile(path, []byte(bad), 0600))
+	require.That(t, RouteThinking.Save(new(map[string]string), "two", "low") != nil, "malformed map was overwritten")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.That(t, string(data) == bad, "invalid preference file changed")
 }

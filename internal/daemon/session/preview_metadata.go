@@ -21,52 +21,79 @@ type previewUsage struct {
 
 // Count native tool calls without retaining/decoding text, arguments or images.
 // Legacy string content is valid history but contains no structured tool calls.
-type previewContent []struct{ Type string }
+type previewContent int
 
 func (p *previewContent) UnmarshalJSON(raw []byte) error {
 	if len(raw) == 0 || raw[0] != '[' {
 		return nil
 	}
-	type plain previewContent
-	return json.Unmarshal(raw, (*plain)(p))
+	var blocks []struct{ Type string }
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return err
+	}
+	*p = 0
+	for _, part := range blocks {
+		if part.Type == "toolCall" {
+			*p++
+		}
+	}
+	return nil
+}
+
+type previewFields struct {
+	Provider, Model string
+	Usage           json.RawMessage
 }
 
 type previewMessage struct {
-	Role, Provider, Model, StopReason string
-	Content                           previewContent
-	Usage                             json.RawMessage
+	previewFields
+	Role, StopReason string
+	Content          previewContent
+	tokens           *int
 }
 
-type previewAssistant struct {
-	model  ModelInfo
-	tokens *int
+// The optional fields share the transcript decode on the active branch.
+// A malformed optional field must never hide otherwise readable history.
+func (e *entry) decodeMessage(m *message) error {
+	if p := e.preview; p != nil {
+		if json.Unmarshal(e.Message, &struct {
+			*message
+			*previewFields
+		}{m, &p.previewFields}) == nil {
+			return nil
+		}
+		*m = message{}
+		e.preview = nil
+	}
+	return json.Unmarshal(e.Message, m)
 }
 
-func parsePreviewUsage(raw json.RawMessage) *previewUsage {
+func (p *previewMetadata) addUsage(raw json.RawMessage, required bool) *int {
+	stats := &p.stats
 	if len(raw) == 0 || string(raw) == "null" {
+		if required {
+			stats.HasCost = false
+		}
 		return nil
 	}
-	var usage previewUsage
-	if json.Unmarshal(raw, &usage) != nil || usage.Input < 0 || usage.Output < 0 || usage.CacheRead < 0 || usage.CacheWrite < 0 || usage.TotalTokens < 0 {
-		return nil
-	}
-	return &usage
-}
-
-func addPreviewUsage(stats *Stats, usage *previewUsage) {
-	if usage == nil {
+	var u previewUsage
+	if json.Unmarshal(raw, &u) != nil || u.Input < 0 || u.Output < 0 || u.CacheRead < 0 || u.CacheWrite < 0 || u.TotalTokens < 0 {
 		stats.HasCost = false
-		return
+		return nil
 	}
-	stats.Input += usage.Input
-	stats.Output += usage.Output
-	stats.CacheRead += usage.CacheRead
-	stats.CacheWrite += usage.CacheWrite
-	if usage.Cost.Total != nil && *usage.Cost.Total >= 0 {
-		stats.Cost += *usage.Cost.Total
+	stats.Input += u.Input
+	stats.Output += u.Output
+	stats.CacheRead += u.CacheRead
+	stats.CacheWrite += u.CacheWrite
+	if u.Cost.Total != nil && *u.Cost.Total >= 0 {
+		stats.Cost += *u.Cost.Total
 	} else {
 		stats.HasCost = false
 	}
+	if n := cmp.Or(u.TotalTokens, u.Input+u.Output+u.CacheRead+u.CacheWrite); required && n > 0 {
+		return &n
+	}
+	return nil
 }
 
 func previewString(raw json.RawMessage) string {
@@ -107,48 +134,35 @@ func BlankSessionThinking(path string) (string, error) {
 
 func preparePreviewMetadata(entries []entry, branch *snapshotCache) *previewMetadata {
 	out := &previewMetadata{stats: Stats{HasCost: true}}
-	assistants := make(map[string]previewAssistant)
-	// Native get_session_stats counts all persisted entries, not only the
-	// current branch. Each entry's usage contributes exactly once.
+	// Native totals cover every persisted entry, including other branches.
 	for _, e := range entries {
 		switch e.Type {
 		case "usage", "compaction", "branch_summary":
-			if len(e.Usage) > 0 && string(e.Usage) != "null" {
-				addPreviewUsage(&out.stats, parsePreviewUsage(e.Usage))
-			}
+			out.addUsage(e.Usage, false)
 		case "message":
 			out.stats.TotalMessages++
-			var m previewMessage
-			if json.Unmarshal(e.Message, &m) != nil {
-				continue // Optional metadata must not hide readable history.
+			m := e.preview
+			if m == nil {
+				continue
+			} // authenticated spans retain settings only
+			if m.Role == "" {
+				// Inactive branches and cache hits need only a narrow summary.
+				*m = previewMessage{}
+				if json.Unmarshal(e.Message, m) != nil {
+					m.Role = ""
+					continue
+				}
 			}
 			switch m.Role {
 			case "user":
 				out.stats.UserMessages++
 			case "toolResult":
 				out.stats.ToolResults++
-				if len(m.Usage) > 0 && string(m.Usage) != "null" {
-					addPreviewUsage(&out.stats, parsePreviewUsage(m.Usage))
-				}
+				out.addUsage(m.Usage, false)
 			case "assistant":
 				out.stats.AssistantMessages++
-				for _, c := range m.Content {
-					if c.Type == "toolCall" {
-						out.stats.ToolCalls++
-					}
-				}
-				usage := parsePreviewUsage(m.Usage)
-				addPreviewUsage(&out.stats, usage)
-				if branch.pathIDs[e.ID] {
-					a := previewAssistant{model: ModelInfo{ID: m.Model, Provider: m.Provider}}
-					if usage != nil && m.StopReason != "aborted" && m.StopReason != "error" {
-						tokens := cmp.Or(usage.TotalTokens, usage.Input+usage.Output+usage.CacheRead+usage.CacheWrite)
-						if tokens > 0 {
-							a.tokens = &tokens
-						}
-					}
-					assistants[e.ID] = a
-				}
+				out.stats.ToolCalls += int(m.Content)
+				m.tokens = out.addUsage(m.Usage, true)
 			}
 		}
 	}
@@ -156,10 +170,10 @@ func preparePreviewMetadata(entries []entry, branch *snapshotCache) *previewMeta
 
 	var fallback ModelInfo
 	modelChanged := false
-	// The parsed branch is leaf-to-root. Replay chronologically so newer
-	// settings win, and unrelated leaves cannot change the selected model.
+	// Replay only this branch chronologically. A later context entry
+	// invalidates the last measured usage, even if the new entry lacks it.
 	for i := len(branch.path) - 1; i >= 0; i-- {
-		e := branch.path[i]
+		e := &branch.path[i]
 		switch e.Type {
 		case "model_change":
 			modelChanged = true
@@ -167,17 +181,18 @@ func preparePreviewMetadata(entries []entry, branch *snapshotCache) *previewMeta
 		case "thinking_level_change":
 			out.thinking = previewString(e.ThinkingLevel)
 		case "message":
-			// A usage snapshot is reliable only with no subsequent context
-			// messages. Estimating trailing user/tool text belongs to native Pi.
 			out.stats.ContextTokens = nil
-			if assistant, ok := assistants[e.ID]; ok {
-				if assistant.model.ID != "" && assistant.model.Provider != "" {
-					fallback = assistant.model
+			m := e.preview
+			e.preview = nil
+			if m != nil && m.Role == "assistant" {
+				if m.Model != "" && m.Provider != "" {
+					fallback = ModelInfo{ID: m.Model, Provider: m.Provider}
 				}
-				out.stats.ContextTokens = assistant.tokens
+				if m.StopReason != "aborted" && m.StopReason != "error" {
+					out.stats.ContextTokens = m.tokens
+				}
 			}
 		case "compaction", "branch_summary", "context_edit", "custom_message":
-			// Never reuse usage measured before a compaction/context rewrite.
 			out.stats.ContextTokens = nil
 		}
 	}

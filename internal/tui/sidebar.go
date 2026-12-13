@@ -471,7 +471,7 @@ func (m *Model) sidebarView(w, h int) []string {
 	ctx, choices := m.sidebarContext(h)
 	layout := render.SidebarGeometry(h, ctx)
 	m.side.openOffset, m.side.historyOffset = layout.OpenOffset, layout.HistoryOffset
-	return splitRows(render.Sidebar(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx), h)
+	return render.SidebarRows(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx)
 }
 
 // sidebarClick handles a left click inside the sidebar.

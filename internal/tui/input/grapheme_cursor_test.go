@@ -252,3 +252,21 @@ func TestVerticalStickyColumnAcrossSnappedLines(t *testing.T) {
 		t.Fatalf("after chain break: caret = %d:%d, want 3:2", e.Area.Line(), e.Area.Column())
 	}
 }
+
+func TestSelectionAcrossWrappedUnicodeDraft(t *testing.T) {
+	e := editor()
+	e.SetValue("文e\u0301😁\n👩‍💻尾")
+	e.Resize(4, 8)
+	begin, end := Point{Row: 0, Lo: 1, Hi: 3}, Point{Row: 1, Lo: 0, Hi: 3}
+	if got := e.SelectedText(end, begin); got != "e\u0301😁\n👩‍💻" {
+		t.Fatalf("selected %q", got)
+	}
+	e.CompleteRange(1, 8, "你好\n", 2)
+	if got := e.snapshot(); got.text != "文你好\n尾" || got.row != 0 || got.col != 3 {
+		t.Fatalf("completion: %+v", got)
+	}
+	press(&e, "tui.editor.undo")
+	if e.Value() != "文e\u0301😁\n👩‍💻尾" {
+		t.Fatal(e.Value())
+	}
+}

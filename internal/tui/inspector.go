@@ -731,10 +731,10 @@ func (m *Model) overlayButton(rows []string, rect hitRect, text string, keepBack
 
 // inspectorBlocksKey reports whether k may operate the transcript editor
 // behind a full-screen inspector (pi-goui gates the same editing actions).
-func (m *Model) inspectorBlocksKey(k tea.KeyPressMsg, match func(string) bool) bool {
+func (m *Model) inspectorBlocksKey(k tea.KeyPressMsg, ch string, match func(string) bool) bool {
 	if !m.inspectorFullscreen() {
 		return false
 	}
 	return k.Text != "" || match("app.clear") || match("app.editor.external") || match("app.clipboard.pasteImage") ||
-		match("app.message.followUp") || match("tui.input.submit") || match("tui.input.tab") || m.editorAction(match, true) != ""
+		match("app.message.followUp") || match("tui.input.submit") || match("tui.input.tab") || m.opts.Keys.EditorAction(ch, true) != ""
 }

@@ -240,7 +240,7 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 	}
 	return ms[0], nil
 }
-func (h *handle) routeRequest(p *peer, f proto.Frame) {
+func (h *handle) routeRequest(p *peer, f sessionCall) {
 	if !h.routes.bindingClosing() && (f.Method == proto.MethodSessionSubmit || f.Method == proto.MethodSessionSelectRoute) && h.deferRouteLookup(p, f) {
 		return
 	}
@@ -249,7 +249,7 @@ func (h *handle) routeRequest(p *peer, f proto.Frame) {
 
 // Populate a missing candidate off-actor, then repeat normal admission,
 // including ownership and CAS. Durable replay never needs a model lookup.
-func (h *handle) deferRouteLookup(p *peer, f proto.Frame) bool {
+func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	if h.logicalID == "" || h.creation != nil && h.creation.creator != p {
 		return false
 	}
@@ -258,7 +258,12 @@ func (h *handle) deferRouteLookup(p *peer, f proto.Frame) bool {
 		LocalRoute               bool
 		ExpectedSelectionVersion *uint64
 	}
-	if decode(f.Params, &v) != nil || v.ExpectedSelectionVersion == nil || !v.LocalRoute && *v.ExpectedSelectionVersion != h.routes.version || v.RouteID == "" {
+	if in := f.submit; in != nil {
+		v.RouteID, v.OperationID, v.LocalRoute, v.ExpectedSelectionVersion = in.RouteID, in.OperationID, in.LocalRoute, in.ExpectedSelectionVersion
+	} else if decode(f.Params, &v) != nil {
+		return false
+	}
+	if v.ExpectedSelectionVersion == nil || !v.LocalRoute && *v.ExpectedSelectionVersion != h.routes.version || v.RouteID == "" {
 		return false
 	}
 	if h.routes.catalogClient == h.client && h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
@@ -307,7 +312,7 @@ func (h *handle) rememberModelDirectory(only string, rows []proto.ModelRoute) {
 	h.routes.catalog = append(h.routes.catalog, rows...)
 	h.routes.catalogClient, h.routes.catalogWriter = h.client, h.routes.writer
 }
-func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
+func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	switch {
 	case h.routes.compact != nil && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
@@ -364,7 +369,12 @@ func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 			}
 		}
 	case proto.MethodSessionSubmit:
-		err = h.submitRoute(p, f)
+		if f.submit == nil {
+			err = problem(proto.CodeBadRequest, "invalid request parameters")
+			break
+		}
+		id := f.ID
+		err = h.submitInput(p, f, func(a any, e error) { p.reply(id, a, routeError(e)) })
 		if errors.Is(err, catalog.ErrUnresolved) {
 			h.reconcilePiTail()
 		}
@@ -383,11 +393,7 @@ func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 		}
 		err = h.resumeQueue(p.ctx)
 	case proto.MethodSessionAbort:
-		var ref proto.SessionRef
-		if err = decode(f.Params, &ref); err != nil {
-			break
-		}
-		if err = h.checkStopTarget(ref); err != nil {
+		if err = h.checkStopTarget(f.ref); err != nil {
 			break
 		}
 		if h.routes.closing != nil {
@@ -409,7 +415,7 @@ func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 			if h.routes.sending != nil {
 				ready = h.routes.sending.admitted
 			}
-			check := h.stopGuard(w, ref)
+			check := h.stopGuard(w, f.ref)
 			h.ops.Go(func() {
 				if ready != nil {
 					select {
@@ -451,7 +457,7 @@ func (h *handle) routeRequestReady(p *peer, f proto.Frame) {
 			h.releaseClosingRoute(true, func(e error) { p.reply(f.ID, nil, e) })
 			return
 		default:
-			h.confirmRouteClose(p, f)
+			h.confirmRouteClose(p, f.Frame)
 			return
 		}
 	}

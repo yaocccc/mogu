@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -18,9 +19,6 @@ import (
 //
 //go:embed defaults.json
 var defaultJSON []byte
-
-//go:embed pi.json
-var themeJSON []byte
 
 var modifiers = []string{"ctrl", "alt", "shift", "super", "meta", "hyper"}
 
@@ -74,9 +72,20 @@ func (b Bindings) Matcher(chord string) func(string) bool {
 func (b Bindings) Match(action, chord string) bool { return b.Matcher(chord)(action) }
 func (b Bindings) Keys(action string) []string     { return append([]string(nil), b.bindings[action]...) }
 func (b Bindings) Actions() []string {
-	a := slices.AppendSeq(make([]string, 0, len(b.bindings)), maps.Keys(b.bindings))
-	slices.Sort(a)
-	return a
+	return slices.Sorted(maps.Keys(b.bindings))
+}
+
+// EditorAction resolves a canonical chord. Modal fields reserve newlines
+// for submission, while the composer accepts them.
+func (b Bindings) EditorAction(chord string, multiline bool) string {
+	if b.editor == nil || chord == "" {
+		return ""
+	}
+	action := b.editor()[chord]
+	if !multiline && action == "tui.input.newLine" {
+		return ""
+	}
+	return action
 }
 
 func bindingValue(raw json.RawMessage) ([]string, error) {
@@ -97,13 +106,20 @@ func bindingValue(raw json.RawMessage) ([]string, error) {
 	return many, nil
 }
 
-func DefaultBindings() Bindings {
+// The embedded key lists are immutable. Overrides replace a whole list and
+// Keys returns a copy, so only the action map is private to a client.
+var defaults = sync.OnceValue(func() map[string][]string {
 	var raw map[string]json.RawMessage
 	_ = json.Unmarshal(defaultJSON, &raw)
-	b := Bindings{bindings: map[string][]string{}}
+	keys := make(map[string][]string, len(raw))
 	for k, v := range raw {
-		b.bindings[k], _ = bindingValue(v)
+		keys[k], _ = bindingValue(v)
 	}
+	return keys
+})
+
+func DefaultBindings() Bindings {
+	b := Bindings{bindings: maps.Clone(defaults())}
 	windows := runtime.GOOS == "windows" || runtime.GOOS == "linux" && (os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "")
 	if windows {
 		maps.Copy(b.bindings, map[string][]string{"app.model.cycleBackward": {"alt+p"}, "app.message.followUp": {"ctrl+q"}, "app.message.dequeue": {"alt+q"}, "app.clipboard.pasteImage": {"alt+v"}, "tui.editor.undo": {"alt+z"}, "tui.altScreen.search": {"ctrl+f"}})
@@ -112,38 +128,17 @@ func DefaultBindings() Bindings {
 		b.bindings["app.suspend"] = nil
 		b.bindings["tui.editor.undo"] = []string{"ctrl+z"}
 	}
-	return b
-}
-
-func parseTheme(data []byte) (Theme, error) {
-	var raw struct {
-		Vars, Colors map[string]string
-		Export       map[string]string
-	}
-	if e := json.Unmarshal(themeJSON, &raw); e != nil {
-		return Theme{}, e
-	}
-	if e := json.Unmarshal(data, &raw); e != nil {
-		return Theme{}, fmt.Errorf("pi theme: %w", e)
-	}
-	if raw.Vars == nil || raw.Colors == nil {
-		return Theme{}, fmt.Errorf("pi theme: vars and colors must be objects")
-	}
-	resolve := func(s string) string {
-		for range 32 {
-			if v, ok := raw.Vars[s]; ok {
-				s = v
-			} else {
-				break
+	// Index after any client overrides. The first action in name order wins.
+	b.editor = sync.OnceValue(func() map[string]string {
+		out := map[string]string{}
+		for _, a := range slices.Backward(b.Actions()) {
+			if strings.HasPrefix(a, "tui.editor.") || a == "tui.input.newLine" {
+				for _, chord := range b.bindings[a] {
+					out[chord] = a
+				}
 			}
 		}
-		return s
-	}
-	get := func(k, fallback string) string {
-		if s := raw.Colors[k]; s != "" {
-			return resolve(s)
-		}
-		return resolve(fallback)
-	}
-	return Theme{Accent: get("accent", "#5fd7ff"), Border: get("border", "#4e4e4e"), Muted: get("muted", "#949494"), Dim: get("dim", "#666666"), Text: get("text", "#c0c0c0"), Background: resolve("bg"), UserBackground: get("userMessageBg", "#303030"), AssistantBackground: resolve("bg"), ToolBackground: get("toolPendingBg", "#1d1b24"), Success: get("success", "#87af00"), Error: get("error", "#d70000"), Warning: get("warning", "#d75f00"), Thinking: get("thinkingText", "#949494")}, nil
+		return out
+	})
+	return b
 }

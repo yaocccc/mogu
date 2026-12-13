@@ -35,8 +35,7 @@ func TestCodexSteerCompletionBeforeAck(t *testing.T) {
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true})
 	e.submit(m.Session, e.cx, "held", "held", v, "accepted")
 	writeJSON(t, path, map[string]any{"completeBeforeSteerAck": true})
-	var op proto.OperationStatus
-	e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "steer"}, &op)
+	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "steer"})
 	e.await(t, "steer", "completed")
 	e.await(t, "held", "completed")
 	e.submit(m.Session, e.cx, "after", "after", v, "accepted")
@@ -49,8 +48,7 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	daemon.InstallReviewFault(e.s, "steer", "completed")
 	path := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true, "holdSteerAck": true})
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{RouteID: e.cx, CreationID: "create", Cwd: e.root}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: e.cx, CreationID: "create", Cwd: e.root})
 	h, v := o.Session.Session, o.Session.SelectionVersion
 	e.submit(h, e.cx, "root", "first", v, "accepted")
 	b := recoveryPeer(t, e.fixture)
@@ -76,8 +74,7 @@ func TestColdVerifiedTimelineSubmit(t *testing.T) {
 	e.stop()
 	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
 	e.w = recoveryPeer(t, e.fixture)
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
 	snap := e.w.snapshot(o.Session.Session)
 	require.That(t, !snap.Meta.ReadOnly && snap.Meta.Phase == proto.PhaseCold && snap.Meta.BindingEpoch == 0, snap.Meta)
 	e.submit(o.Session.Session, e.cx, "cold-next", "cold-next", v, "accepted")
@@ -258,11 +255,9 @@ func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
 		}
 	}()
 	a, b, c := recoveryPeer(t, f), recoveryPeer(t, f), recoveryPeer(t, f)
-	var pv proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, nil, &pv)
+	pv := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	route := pv.Routes[0].RouteID
-	var o proto.SessionOpened
-	a.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route, CreationID: "c"}, &o)
+	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route, CreationID: "c"})
 	h := o.Session.Session
 	v := a.snapshot(h).Meta.SelectionVersion
 	c.snapshot(h)

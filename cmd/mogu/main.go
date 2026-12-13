@@ -131,13 +131,14 @@ func run(args []string, out, stderr io.Writer) error {
 			}
 		}
 	}
-	opts.Theme, opts.Keys, err = config.Load()
+	appearance := config.ReadPreferences()
+	opts.Theme, opts.Keys, err = appearance.Load()
 	if err != nil {
 		return fmt.Errorf(lang.Text("load client preferences: %w", "读取客户端偏好失败：%w"), err)
 	}
 	opts.Theme.Language = lang
-	opts.ThemeName = config.ThemeName()
-	opts.Dashboard, opts.DashboardWelcome = config.DashboardPrefs()
+	opts.ThemeName = appearance.ThemeName()
+	opts.Dashboard, opts.DashboardWelcome = appearance.DashboardPrefs()
 	// Keep connection notices first, followed by preference fallbacks.
 	notices := []string{start.notice}
 	warn := func(err error, en, zh string) {
@@ -145,12 +146,12 @@ func run(args []string, out, stderr io.Writer) error {
 			notices = append(notices, err.Error()+lang.Text(en, zh))
 		}
 	}
-	position, err := config.SidebarPosition()
+	position, err := appearance.SidebarPosition()
 	opts.SidebarRight = position == "right"
 	warn(err, "; the sidebar uses the default position (left)", "；侧栏使用默认位置（左侧）")
-	opts.LinkClick, err = config.LinkClick()
+	opts.LinkClick, err = appearance.LinkClick()
 	warn(err, "; clicking files and links opens them", "；点击文件和链接时打开")
-	opts.Theme.MessageStyle, err = config.MessageStyle()
+	opts.Theme.MessageStyle, err = appearance.MessageStyle()
 	warn(err, "; messages use style2", "；消息列表使用 style2")
 	if start.notice == "" {
 		if config.SaveLastDaemon(c.URL(), opts.DaemonLocal) != nil {

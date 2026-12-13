@@ -4,9 +4,9 @@
 package filematch
 
 import (
+	"cmp"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -29,23 +29,25 @@ func Rank(files []string, query string) []string {
 	if query == "" {
 		return slices.Clone(files)
 	}
-	q := lower(query)
+	q := strings.ToLower(query)
 	qr := []rune(q)
-	var found []match
+	found := make([]match, 0, len(files))
 	for _, f := range files {
-		if m, ok := score(f, q, qr); ok {
-			found = append(found, m)
+		path := strings.TrimSuffix(f, "/")
+		lower := strings.ToLower(path)
+		name := lower[strings.LastIndexByte(lower, '/')+1:]
+		tier, span := score(name, q, qr)
+		if span < 0 && len(name) != len(lower) {
+			tier, span = score(lower, q, qr)
+			tier = max(1, tier) + 3
+		}
+		if span >= 0 {
+			found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
 		}
 	}
 	slices.SortFunc(found, func(a, b match) int {
-		if a.tier != b.tier {
-			return a.tier - b.tier
-		}
-		if a.span != b.span {
-			return a.span - b.span
-		}
-		if a.size != b.size {
-			return a.size - b.size
+		if d := cmp.Or(a.tier-b.tier, a.span-b.span, a.size-b.size); d != 0 {
+			return d
 		}
 		return strings.Compare(a.path, b.path)
 	})
@@ -56,54 +58,28 @@ func Rank(files []string, query string) []string {
 	return out
 }
 
-func lower(s string) string { return strings.Map(unicode.ToLower, s) }
-
-func score(f, q string, qr []rune) (match, bool) {
-	p := strings.TrimSuffix(f, "/")
-	lp := lower(p)
-	name := lp[strings.LastIndexByte(lp, '/')+1:]
-	m := match{path: f, span: len(qr) - 1, size: utf8.RuneCountInString(p)}
-	ok := true
-	switch {
-	case name == q:
-		m.tier = 0
-	case strings.HasPrefix(name, q):
-		m.tier = 1
-	case strings.Contains(name, q):
-		m.tier = 2
-	default:
-		if m.span, ok = subsequence(name, qr); ok {
-			m.tier = 3
-			break
-		}
-		m.span = len(qr) - 1
-		switch {
-		case strings.HasPrefix(lp, q):
-			m.tier, ok = 4, true
-		case strings.Contains(lp, q):
-			m.tier, ok = 5, true
-		default:
-			m.span, ok = subsequence(lp, qr)
-			m.tier = 6
-		}
+// score is shared by the base name (tiers 0–3) and path (tiers 4–6).
+// An exact path also starts with the query, but must sort after a name match.
+func score(s, query string, q []rune) (tier, span int) {
+	switch index := strings.Index(s, query); {
+	case index == 0 && len(s) == len(query):
+		return 0, len(q) - 1
+	case index == 0:
+		return 1, len(q) - 1
+	case index > 0:
+		return 2, len(q) - 1
 	}
-	return m, ok
-}
-
-// subsequence reports whether q occurs in order in s, and the span of the
-// greedy left-to-right match in runes.
-func subsequence(s string, q []rune) (int, bool) {
-	i, pos, first := 0, 0, 0
+	i, first, pos := 0, 0, 0
 	for _, r := range s {
 		if r == q[i] {
 			if i == 0 {
 				first = pos
 			}
 			if i++; i == len(q) {
-				return pos - first, true
+				return 3, pos - first
 			}
 		}
 		pos++
 	}
-	return 0, false
+	return 3, -1
 }

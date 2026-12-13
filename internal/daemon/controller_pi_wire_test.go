@@ -36,8 +36,7 @@ func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	e.cfg.BackendConfigs = append(e.cfg.BackendConfigs, daemon.BackendConfig{ID: "secondary", Driver: "pi", Root: root, Bin: e.cfg.BackendConfigs[0].Bin, Enabled: true})
 	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
 	e.w = recoveryPeer(t, e.fixture)
-	var pv proto.ModelsPreviewResult
-	e.w.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: e.root}, &pv)
+	pv := callResult[proto.ModelsPreviewResult](e.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: e.root})
 	e.pi = ""
 	for _, r := range pv.Routes {
 		if r.BackendID == "secondary" && r.Model == "fixture-model" {
@@ -48,8 +47,7 @@ func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	e.w.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
 	var logical string
 	waitFor(t, 5*time.Second, "discover secondary pi", func() bool {
-		var ls proto.SessionsListResult
-		e.w.call(proto.MethodSessionsList, proto.SessionsListParams{}, &ls)
+		ls := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{})
 		for _, s := range ls.Sessions {
 			if s.Source == "secondary" {
 				logical = s.LogicalID
@@ -57,8 +55,7 @@ func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 		}
 		return logical != ""
 	})
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logical}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logical})
 	m := e.w.snapshot(o.Session.Session).Meta
 	m.SelectionVersion = e.pick(m.Session, e.pi, m.SelectionVersion)
 	return e, m
@@ -128,8 +125,7 @@ func TestRejectedControlDoesNotFailTurn(t *testing.T) {
 					t.Fatal("abort not rejected")
 				}
 			} else {
-				var op proto.OperationStatus
-				e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", RouteID: e.pi, Intent: "steer", Text: "/reject-steer", ExpectedSelectionVersion: &m.SelectionVersion}, &op)
+				op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", RouteID: e.pi, Intent: "steer", Text: "/reject-steer", ExpectedSelectionVersion: &m.SelectionVersion})
 				require.That(t, op.State == "failed", op)
 			}
 			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)

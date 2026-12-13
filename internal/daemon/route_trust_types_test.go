@@ -24,8 +24,7 @@ func TestCodexWriterTrustAcrossTypes(t *testing.T) {
 	} {
 		start := requests[0]
 		writeJSON(t, config, map[string]any{"requests": requests, "pathPermissions": true})
-		var o proto.SessionOpened
-		e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "types-" + start, RouteID: e.cx}, &o)
+		o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "types-" + start, RouteID: e.cx})
 		h := o.Session.Session
 		m := e.w.snapshot(h).Meta
 		e.submit(h, e.cx, "op-"+start, "trust from "+start, m.SelectionVersion, "accepted")

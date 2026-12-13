@@ -111,7 +111,7 @@ func (c clipboardReader) read(ctx context.Context) (ClipboardContent, error) {
 		return ClipboardContent{}, fmt.Errorf("%s: list types: %w", tool.name, err)
 	}
 	targets := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		if t := strings.TrimSpace(line); t != "" {
 			targets[t] = true
 		}

@@ -60,86 +60,110 @@ func limit(n, d int) int {
 	}
 	return min(n, 2000)
 }
-func (s *Server) diskQuery(f proto.Frame) (any, error) {
-	switch f.Method {
-	case proto.MethodSessionsList:
-		var v proto.SessionsListParams
-		if err := decode(f.Params, &v); err != nil {
-			return nil, err
+
+// A legacy connection can only enumerate a supported Pi store. Keep an
+// empty result for unsupported lists, including clients with older parameters.
+func (s *Server) sessions(p *peer, f proto.Frame) (any, error) {
+	logical := p.logical.Load()
+	legacy := false
+	if !logical {
+		_, _, legacy = s.legacyInstance()
+	}
+	if f.Method == proto.MethodSessionsDirs {
+		if !logical && !legacy {
+			return proto.DirsResult{Dirs: []string{}}, nil
 		}
-		rows, err := session.List(s.cfg.AgentDir, v.Cwd)
-		if err != nil {
-			return nil, err
-		}
-		result := proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
-		s.mu.Lock()
-		byFile := map[string]proto.SessionInfo{}
-		for _, info := range s.live {
-			byFile[info.File] = info
-		}
-		s.mu.Unlock()
-		for _, r := range rows {
-			if len(result.Sessions) >= limit(v.Limit, 200) {
-				break
-			}
-			if err := s.checkFileAccess(s.ctx, r.Path); err != nil {
-				continue
-			}
-			i := byFile[r.Path]
-			result.Sessions = append(result.Sessions, proto.SessionSummary{File: r.Path, NativeID: r.ID, Cwd: r.Cwd, Name: r.Name, FirstMessage: r.FirstMessage, Modified: r.Modified, ParentFile: r.ParentSession, Session: i.Session, Status: i.Status})
-		}
-		return result, nil
-	case proto.MethodSessionsDirs:
 		var v proto.DirsParams
 		if err := decode(f.Params, &v); err != nil {
 			return nil, err
 		}
-		dirs, err := session.RecentDirectories(s.cfg.AgentDir, limit(v.Limit, 10))
-		return proto.DirsResult{Dirs: dirs}, err
-	default:
-		var v proto.FSDirsParams
-		if err := decode(f.Params, &v); err != nil {
-			return nil, err
+		if legacy {
+			dirs, err := session.RecentDirectories(s.cfg.AgentDir, limit(v.Limit, 10))
+			return proto.DirsResult{Dirs: dirs}, err
 		}
-		path := s.expandCwd(cmp.Or(v.Path, s.cfg.Cwd+"/"))
-		if !filepath.IsAbs(path) {
-			return nil, problem(proto.CodeBadRequest, "expected absolute directory path")
+		dirs, err := s.logicalDirs(p.ctx)
+		if v.Limit > 0 {
+			dirs = dirs[:min(len(dirs), limit(v.Limit, 2000))]
 		}
-		dir, prefix := filepath.Split(path)
-		dir = filepath.Clean(dir)
-		r := proto.FSDirsResult{Dir: dir, Entries: []string{}}
-		if i, err := os.Stat(path); err == nil {
-			r.Exists = i.IsDir()
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range entries {
-			if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
-				r.Entries = append(r.Entries, e.Name())
-				if len(r.Entries) >= 2000 {
-					break
-				}
-			}
-		}
-		return r, nil
+		return proto.DirsResult{Dirs: dirs, Discovery: s.scanState()}, err
 	}
+	result := proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
+	if !logical && !legacy {
+		return result, nil
+	}
+	var v proto.SessionsListParams
+	if err := decode(f.Params, &v); err != nil {
+		return nil, err
+	}
+	if logical {
+		return s.logicalList(p.ctx, v)
+	}
+	rows, err := session.List(s.cfg.AgentDir, v.Cwd)
+	if err != nil {
+		return result, err
+	}
+	s.mu.Lock()
+	byFile := map[string]proto.SessionInfo{}
+	for _, info := range s.live {
+		byFile[info.File] = info
+	}
+	s.mu.Unlock()
+	for _, r := range rows {
+		if len(result.Sessions) >= limit(v.Limit, 200) {
+			break
+		}
+		if err := s.checkFileAccess(s.ctx, r.Path); err != nil {
+			continue
+		}
+		i := byFile[r.Path]
+		result.Sessions = append(result.Sessions, proto.SessionSummary{File: r.Path, NativeID: r.ID, Cwd: r.Cwd, Name: r.Name, FirstMessage: r.FirstMessage, Modified: r.Modified, ParentFile: r.ParentSession, Session: i.Session, Status: i.Status})
+	}
+	return result, nil
 }
 
-// draftFiles answers fs.files for a client draft (no session): it searches
-// params.cwd without starting Pi, off the connection's read loop.
-func (s *Server) draftFiles(p *peer, f proto.Frame) {
+func (s *Server) directories(v proto.FSDirsParams) (any, error) {
+	path := s.expandCwd(cmp.Or(v.Path, s.cfg.Cwd+"/"))
+	if !filepath.IsAbs(path) {
+		return nil, problem(proto.CodeBadRequest, "expected absolute directory path")
+	}
+	dir, prefix := filepath.Split(path)
+	dir = filepath.Clean(dir)
+	r := proto.FSDirsResult{Dir: dir, Entries: []string{}}
+	if i, err := os.Stat(path); err == nil {
+		r.Exists = i.IsDir()
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+			r.Entries = append(r.Entries, e.Name())
+			if len(r.Entries) >= 2000 {
+				break
+			}
+		}
+	}
+	return r, nil
+}
+
+// Fuzzy searches can walk the entire budget. Run them off both the read
+// loop and session actor. A draft needs a checked directory, never a writer.
+func (s *Server) searchFiles(p *peer, f proto.Frame, cwd string) {
 	v, ok := requestParams[proto.FSFilesParams](p, f)
 	if !ok {
 		return
 	}
 	go func() {
-		cwd, err := s.gitDirectory(v.Cwd)
-		var out any
-		if err == nil {
-			out, err = filesIn(cwd, v)
+		if v.Session == "" {
+			dir, err := s.gitDirectory(v.Cwd)
+			if err != nil {
+				p.reply(f.ID, nil, err)
+				return
+			}
+			cwd = dir
 		}
+		out, err := filesIn(cwd, v)
 		p.reply(f.ID, out, err)
 	}()
 }

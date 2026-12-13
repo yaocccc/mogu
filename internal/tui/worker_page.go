@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -367,10 +368,7 @@ func (w *workerPage) inputAction(col, row int) (string, bool) {
 
 // toggleInput expands or folds one long list.
 func (w *workerPage) toggleInput(key string) {
-	if w.inputExpanded == nil {
-		w.inputExpanded = map[string]bool{}
-	}
-	w.inputExpanded[key] = !w.inputExpanded[key]
+	maputil.Put(&w.inputExpanded, key, !w.inputExpanded[key])
 	w.dirty = true
 }
 

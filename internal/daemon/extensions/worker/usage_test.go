@@ -3,11 +3,15 @@ package worker
 import (
 	"encoding/json"
 	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 func TestRunUsageKeysAndOrdering(t *testing.T) {
-	var u RunUsage
-	obs := func(s string) { u.Observe(json.RawMessage(s)) }
+	var u UsageTracker
+	w := session.WorkingState{Active: true, Extensions: &u}
+	obs := func(s string) { w.Apply(json.RawMessage(s), time.Time{}) }
 	// Batch id falls back to the origin call, then the result's and event's call id.
 	obs(`{"type":"tool_execution_end","toolCallId":"evt","result":{"details":{"kind":"worker-ui","tasks":[{"index":0,"usage":{"output":5,"turns":1,"lastInput":10}}]}}}`)
 	obs(`{"type":"tool_execution_end","toolCallId":"other","result":{"details":{"kind":"worker-ui","originToolCallId":"orig","tasks":[{"index":0,"usage":{"output":3,"turns":1,"lastInput":4}}]}}}`)

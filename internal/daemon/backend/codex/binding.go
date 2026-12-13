@@ -2,7 +2,6 @@ package codex
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -270,10 +269,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	}
 	parts := []map[string]any{{"type": "text", "text": in.Text}}
 	for _, im := range in.Images {
-		if !slices.Contains([]string{"image/jpeg", "image/png", "image/webp", "image/gif"}, im.MIMEType) || len(im.Data) > 16<<20 {
-			return pre(driver.ErrUnavailable)
-		}
-		if _, e := base64.StdEncoding.Strict().DecodeString(im.Data); e != nil {
+		if !native.ValidImage(im.MIMEType, im.Data) {
 			return pre(driver.ErrUnavailable)
 		}
 		parts = append(parts, map[string]any{"type": "image", "url": "data:" + im.MIMEType + ";base64," + im.Data})

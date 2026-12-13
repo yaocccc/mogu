@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"slices"
 	"strings"
 )
@@ -54,10 +55,7 @@ func (c *Client) CallExtension(ctx context.Context, method string, params any) (
 	}
 	ch := make(chan reply, 1)
 	c.mu.Lock()
-	if c.extensionPending == nil {
-		c.extensionPending = make(map[string]chan reply)
-	}
-	c.extensionPending[id] = ch
+	maputil.Put(&c.extensionPending, id, ch)
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.extensionPending, id); c.mu.Unlock() }()
 	_, err = c.Call(ctx, map[string]any{"type": "prompt", "message": "/" + extensionCommand + " " + string(body)})

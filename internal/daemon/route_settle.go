@@ -9,7 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 // Durable write boundaries for routed submissions. Production always uses the
@@ -40,10 +40,7 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 			return nil
 		}
 	}
-	if h.routes.terminalDebt == nil {
-		h.routes.terminalDebt = make(map[string]terminalWrite)
-	}
-	h.routes.terminalDebt[j.op.ID] = terminalWrite{j.op, state, receipt, reason}
+	maputil.Put(&h.routes.terminalDebt, j.op.ID, terminalWrite{j.op, state, receipt, reason})
 	if h.routes.terminalRetry == nil {
 		h.routes.terminalRetry = time.After(time.Second)
 	}
@@ -75,7 +72,7 @@ type checkpointBarrier struct {
 	unverifiedHandoff bool
 }
 
-func (h *handle) verifyCheckpoint(p *peer, f proto.Frame) {
+func (h *handle) verifyCheckpoint(p *peer, f sessionCall) {
 	b := h.routes.checkpoint
 	fail := func() { p.reply(f.ID, nil, logicalUnavailable("history_checkpoint_unverified")) }
 	if b.probing || h.routes.inFlight() || h.routes.settle != nil || h.busy() || h.routes.writer != b.w || h.routes.epoch != b.epoch || h.routes.closing != nil {
@@ -157,10 +154,7 @@ func (h *handle) retryAccepted() {
 // Report an early terminal event so a synchronous submit can reread its receipt.
 func (h *handle) trackAccepted(op catalog.Operation, turn string) bool {
 	r := &h.routes
-	if r.turns == nil {
-		r.turns = make(map[string][]catalog.Operation)
-	}
-	r.turns[turn] = append(r.turns[turn], op)
+	maputil.Put(&r.turns, turn, append(r.turns[turn], op))
 	h.beginRouteWork(turn)
 	h.replayDisplay()
 	ok, seen := r.earlyEnd[turn]

@@ -26,15 +26,12 @@ func TestMultiBackendRoutePiWire(t *testing.T) {
 	writeJSON(t, filepath.Join(f.agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second", "thinkingLevelMap": map[string]any{"low": "low", "high": "high"}}}}}})
 	w := f.connect(t)
 	w.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
-	var preview proto.ModelsPreviewResult
-	w.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root}, &preview)
+	preview := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
 	require.That(t, len(preview.Routes) == 2, preview)
 	a, b := preview.Routes[0], preview.Routes[1]
-	var opened proto.SessionOpened
-	w.call(proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, CreationID: "pi-draft", Cwd: f.root}, &opened)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, CreationID: "pi-draft", Cwd: f.root})
 	m := w.snapshot(opened.Session.Session).Meta
-	var selection proto.SelectionResult
-	w.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: m.Session, RouteID: b.RouteID, ExpectedSelectionVersion: &m.SelectionVersion}, &selection)
+	selection := callResult[proto.SelectionResult](w, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: m.Session, RouteID: b.RouteID, ExpectedSelectionVersion: &m.SelectionVersion})
 	w.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: m.Session, RouteID: b.RouteID, Thinking: "low", ExpectedSelectionVersion: &selection.SelectionVersion}, &selection)
 	var op proto.OperationStatus
 	v := proto.SubmitParams{OperationID: "pi-once", RouteID: b.RouteID, Session: m.Session, ExpectedSelectionVersion: &selection.SelectionVersion, Intent: "next", Text: "fixture input"}
@@ -64,19 +61,15 @@ func TestMultiBackendRoutedLegacyBinding(t *testing.T) {
 	legacy, routed := f.connect(t), f.connect(t)
 	old := legacy.create()
 	routed.call(proto.MethodClientEnableFeatures, proto.ClientFeatures{Features: []string{proto.FeatureLogicalSessions, proto.FeatureModelRoutes}}, nil)
-	var opened proto.SessionOpened
-	routed.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: old.File}, &opened)
+	opened := callResult[proto.SessionOpened](routed, proto.MethodSessionOpen, proto.SessionOpenParams{File: old.File})
 	require.That(t, opened.Session.Session == old.Session && opened.Session.NativeID == old.NativeID, opened, old)
-	var models proto.ModelsResult
-	routed.call(proto.MethodSessionModels, proto.SessionRef{Session: old.Session}, &models)
+	models := callResult[proto.ModelsResult](routed, proto.MethodSessionModels, proto.SessionRef{Session: old.Session})
 	require.That(t, len(models.Routes) == 2 && len(models.Models) == 2 && models.Current.ID != "", models)
 	r := models.Routes[1]
-	var ver proto.SelectionResult
-	routed.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: old.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &opened.Session.SelectionVersion}, &ver)
+	ver := callResult[proto.SelectionResult](routed, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: old.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &opened.Session.SelectionVersion})
 	legacy.fails(proto.CodeUnavailable, proto.MethodSessionPrompt, proto.PromptParams{Session: old.Session, Text: "must not dispatch"})
 	legacy.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: old.File, Force: true})
-	var op proto.OperationStatus
-	routed.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: old.Session, RouteID: r.RouteID, OperationID: "adopt", Intent: "next", ExpectedSelectionVersion: &ver.SelectionVersion, Text: "routed"}, &op)
+	op := callResult[proto.OperationStatus](routed, proto.MethodSessionSubmit, proto.SubmitParams{Session: old.Session, RouteID: r.RouteID, OperationID: "adopt", Intent: "next", ExpectedSelectionVersion: &ver.SelectionVersion, Text: "routed"})
 	if op.State != "accepted" || starts(t, f.root) != 1 {
 		t.Fatal(op, starts(t, f.root))
 	}
@@ -114,11 +107,9 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 			stop()
 		}
 	}()
-	var models proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, nil, &models)
+	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	r := models.Routes[0].RouteID
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, CreationID: "create", RouteID: r}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, CreationID: "create", RouteID: r})
 	h := opened.Session
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -131,8 +122,7 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 		t.Fatal("fake never accepted")
 	}
 	v.OperationID = "unsent"
-	var op proto.OperationStatus
-	b.call(proto.MethodSessionSubmit, v, &op)
+	op := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, v)
 	require.That(t, op.State == "queued", op)
 	b.call(proto.MethodSessionAbort, proto.SessionRef{Session: h.Session}, nil)
 	require.That(t, fk.Counts().Stops == 1, "abort waited for prompt ACK")
@@ -183,8 +173,7 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	a.call("models.preview", map[string]any{"cwd": cwd}, &preview)
 	require.That(t, len(preview.Routes) == 2, preview)
 	r := preview.Routes[0].RouteID
-	var opened proto.SessionOpened
-	a.call("session.new", map[string]any{"creationId": "create-direct", "routeId": r, "cwd": cwd}, &opened)
+	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"creationId": "create-direct", "routeId": r, "cwd": cwd})
 	h := opened.Session.Session
 	meta := a.snapshot(h).Meta
 	if h == "" || meta.LogicalID == "" || meta.SelectedRoute != r || meta.File != "" {
@@ -205,8 +194,7 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	}
 	b.fails(proto.CodeUnavailable, "session.selectRoute", map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": v - 1})
 	sub := map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": v, "intent": "next", "text": "once", "operationId": "op-a"}
-	var op proto.OperationStatus
-	a.call("session.submit", sub, &op)
+	op := callResult[proto.OperationStatus](a, "session.submit", sub)
 	b.call("session.submit", sub, &op)
 	if op.State != "accepted" || len(fake.Dispatches()) != 1 {
 		t.Fatal(op, fake.Dispatches())

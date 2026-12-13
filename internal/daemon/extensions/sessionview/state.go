@@ -78,21 +78,16 @@ func (s *State) ObserveMessage(m Message, finished bool) {
 	}
 }
 
-func (s *State) ObserveEvent(raw json.RawMessage) {
-	var event struct {
-		Type, ToolName, ToolCallID string
-		Entry                      Entry
-		IsError                    *bool
-		Result                     json.RawMessage
-	}
-	if json.Unmarshal(raw, &event) != nil {
+func (s *State) ObserveEvent(event extensionapi.SessionEvent) {
+	var entry Entry
+	if len(event.Entry) > 0 && json.Unmarshal(event.Entry, &entry) != nil {
 		return
 	}
 	switch event.Type {
 	case "entry_appended":
-		if steps, ok := solpi.PlanFromEntry(event.Entry.Type, event.Entry.CustomType, event.Entry.Data); ok {
+		if steps, ok := solpi.PlanFromEntry(entry.Type, entry.CustomType, entry.Data); ok {
 			s.setPlan(steps)
-			s.liveEntry, s.liveTool = event.Entry.ID, ""
+			s.liveEntry, s.liveTool = entry.ID, ""
 		}
 	case "tool_execution_end":
 		if event.ToolName != solpi.UpdatePlanTool || (event.IsError != nil && *event.IsError) {

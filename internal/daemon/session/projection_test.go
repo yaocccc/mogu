@@ -20,7 +20,7 @@ func assertFreshProjection(t *testing.T, s *State) {
 			records[i].projection = nil
 		}
 	}
-	fresh.tools = make(map[string]Item, len(s.tools))
+	fresh.tools = make(map[string]toolState, len(s.tools))
 	for id, item := range s.tools {
 		item.argumentCharsKnown = false
 		fresh.tools[id] = item

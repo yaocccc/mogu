@@ -26,8 +26,7 @@ func TestReviewDefaultRouteWire(t *testing.T) {
 			}
 			f, _ := recoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
-			var pv proto.ModelsPreviewResult
-			w.call("models.preview", proto.ModelsPreviewParams{Cwd: cfg.Cwd}, &pv)
+			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cfg.Cwd})
 			if tc == "unavailable" {
 				require.That(t, pv.DefaultRoute == "", "unavailable default silently replaced")
 				return
@@ -47,8 +46,7 @@ func TestReviewMixedSessionList(t *testing.T) {
 	f, _ := legacyRecoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
-	var pv proto.ModelsPreviewResult
-	w.call("models.preview", proto.ModelsPreviewParams{Cwd: f.root}, &pv)
+	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: f.root})
 	var cx string
 	for _, r := range pv.Routes {
 		if r.BackendID == "cx" && r.Model == "codex-fixture" {
@@ -57,8 +55,7 @@ func TestReviewMixedSessionList(t *testing.T) {
 	}
 	list := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return len(l.Sessions) == 1 })
 	id := list.Sessions[0].LogicalID
-	var o proto.SessionOpened
-	w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
+	o := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
 	h := o.Session.Session
 	v := e.pick(h, cx, w.snapshot(h).Meta.SelectionVersion)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
@@ -108,8 +105,7 @@ func TestReviewSecondPiMutation(t *testing.T) {
 	require.That(t, row.File == "", row)
 	before, err := os.ReadFile(files[0])
 	require.NoError(t, err)
-	var o proto.SessionOpened
-	w.call("session.open", proto.SessionOpenParams{LogicalID: row.LogicalID}, &o)
+	o := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: row.LogicalID})
 	w.forkFails(proto.CodeUnavailable, "unsupported_fork", o.Session.Session, "p1")
 	p := proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "second root"}
 	lease, err := rpc.AcquireSession(cfg.BackendConfigs[1].Root, files[1])
@@ -174,8 +170,7 @@ func TestReviewReadOnlyInstanceAlias(t *testing.T) {
 	w := recoveryPeer(t, f)
 	l := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return len(l.Sessions) == 1 })
 	id := l.Sessions[0].LogicalID
-	var pv proto.ModelsPreviewResult
-	w.call("models.preview", proto.ModelsPreviewParams{Cwd: cfg.Cwd}, &pv)
+	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cfg.Cwd})
 	var oldRoute string
 	for _, r := range pv.Routes {
 		if r.BackendID == "cx" {
@@ -183,8 +178,7 @@ func TestReviewReadOnlyInstanceAlias(t *testing.T) {
 			break
 		}
 	}
-	var opened proto.SessionOpened
-	w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &opened)
+	opened := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
 	e := edgeFixture{fixture: f, w: w}
 	v := e.pick(opened.Session.Session, oldRoute, opened.Session.SelectionVersion)
 	stop()

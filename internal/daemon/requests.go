@@ -12,10 +12,9 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
-func (h *handle) request(p *peer, f proto.Frame) {
+func (h *handle) request(p *peer, f sessionCall) {
 	if e := h.stopFrameTarget(f); e != nil {
 		p.reply(f.ID, nil, e)
 		return
@@ -46,8 +45,8 @@ func (h *handle) request(p *peer, f proto.Frame) {
 	switch f.Method {
 	case proto.MethodSessionSubscribe:
 		if p.ctx.Err() == nil {
-			var opts proto.SessionRef
-			if err := decode(f.Params, &opts); err != nil || opts.MaxBytes < 0 {
+			opts := f.ref
+			if opts.MaxBytes < 0 {
 				ref(problem(proto.CodeBadRequest, "invalid subscription budget"))
 				return
 			}
@@ -72,7 +71,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		}
 		return
 	case proto.MethodSessionHistory, proto.MethodSessionItemChunk:
-		h.historyRequest(p, f)
+		h.historyRequest(p, f.Frame)
 		return
 	case proto.MethodSessionUnsubscribe:
 		_, was := h.subs[p]
@@ -83,7 +82,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		}
 		return
 	case proto.MethodSessionClose:
-		v, ok := requestParams[proto.SessionCloseParams](p, f)
+		v, ok := requestParams[proto.SessionCloseParams](p, f.Frame)
 		if !ok {
 			return
 		}
@@ -121,19 +120,10 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		})
 		return
 	case proto.MethodFSFiles:
-		v, ok := requestParams[proto.FSFilesParams](p, f)
-		if !ok {
-			return
-		}
-		// A fuzzy search walks the whole budget: keep it off the actor.
-		cwd := h.state.Cwd
-		go func() {
-			out, err := filesIn(cwd, v)
-			p.reply(f.ID, out, err)
-		}()
+		h.s.searchFiles(p, f.Frame, h.state.Cwd)
 		return
 	case proto.MethodSessionDialog:
-		v, ok := requestParams[proto.DialogResponse](p, f)
+		v, ok := requestParams[proto.DialogResponse](p, f.Frame)
 		if !ok {
 			return
 		}
@@ -146,7 +136,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 	var convert func(json.RawMessage) (any, error)
 	switch f.Method {
 	case proto.MethodSessionPrompt:
-		v, ok := requestParams[proto.PromptParams](p, f)
+		v, ok := requestParams[proto.PromptParams](p, f.Frame)
 		if !ok {
 			return
 		}
@@ -174,7 +164,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		cmd = pirpc.Dequeue()
 		refresh = true
 	case proto.MethodSessionCompact:
-		v, ok := requestParams[proto.CompactParams](p, f)
+		v, ok := requestParams[proto.CompactParams](p, f.Frame)
 		if !ok {
 			return
 		}
@@ -185,7 +175,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 		convert = func(raw json.RawMessage) (any, error) {
 			var v proto.ModelsResult
 			err := json.Unmarshal(raw, &v)
-			v.Current = view.ModelInfo(h.state.Model)
+			v.Current = h.state.Model
 			// The enabled subset is what pi-goui's model list shows by default.
 			if patterns := pi.EnabledModels(h.s.cfg.AgentDir, h.state.Cwd); len(patterns) > 0 {
 				v.Scoped = pi.ConfiguredModels(v.Models, patterns)
@@ -193,7 +183,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			return v, err
 		}
 	case proto.MethodSessionSetModel:
-		v, ok := requestParams[proto.SetModelParams](p, f)
+		v, ok := requestParams[proto.SetModelParams](p, f.Frame)
 		if !ok {
 			return
 		}
@@ -213,7 +203,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 			return v, err
 		}
 	case proto.MethodSessionSetThinking:
-		v, ok := requestParams[proto.SetThinkingParams](p, f)
+		v, ok := requestParams[proto.SetThinkingParams](p, f.Frame)
 		if !ok {
 			return
 		}
@@ -245,7 +235,7 @@ func (h *handle) request(p *peer, f proto.Frame) {
 				return
 			}
 			if verifySetter != nil && h.logicalID != "" && h.creation == nil {
-				h.legacySetter(p, f, cmd, verifySetter)
+				h.legacySetter(p, f.Frame, cmd, verifySetter)
 				return
 			}
 			if f.Method == proto.MethodSessionDequeue {

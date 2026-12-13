@@ -127,6 +127,15 @@ func (w *wire) call(method string, params, v any) {
 		w.t.Fatalf("%s: %s: %v", method, e.Code, e)
 	}
 }
+
+// Decode each reply into a fresh value. Unmarshalling over an earlier
+// result keeps omitted fields, even across reordered slices of sessions.
+func callResult[T any](w *wire, method string, params any) (v T) {
+	w.t.Helper()
+	w.call(method, params, &v)
+	return
+}
+
 func (w *wire) fails(code, method string, params any) {
 	w.t.Helper()
 	e := w.wait(w.send(method, params), nil)
@@ -136,8 +145,7 @@ func (w *wire) fails(code, method string, params any) {
 }
 func (w *wire) create() proto.SessionInfo {
 	w.t.Helper()
-	var opened proto.SessionOpened
-	w.call(proto.MethodSessionNew, proto.SessionNewParams{}, &opened)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{})
 	if opened.Session.Phase != proto.PhaseLive {
 		w.t.Fatalf("new: %+v", opened)
 	}
@@ -145,9 +153,7 @@ func (w *wire) create() proto.SessionInfo {
 }
 func (w *wire) snapshot(h string) proto.Snapshot {
 	w.t.Helper()
-	var s proto.Snapshot
-	w.call(proto.MethodSessionSubscribe, proto.SessionRef{Session: h}, &s)
-	return s
+	return callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: h})
 }
 func pidOf(t *testing.T, i proto.SessionInfo) int {
 	n, err := strconv.Atoi(i.NativeID)
@@ -166,8 +172,7 @@ func TestAuthAndDispatch(t *testing.T) {
 	_, resp, err := websocket.Dial(t.Context(), f.url+"?token=wrong", nil)
 	require.Thatf(t, err != nil && resp.StatusCode == 401, "wrong token accepted: %v", err)
 	w := f.connect(t)
-	var info proto.DaemonInfo
-	w.call(proto.MethodDaemonInfo, nil, &info)
+	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
 	require.That(t, info.AgentDir == f.agent && info.Protocol == proto.Version, info)
 	w.fails(proto.CodeUnknownMethod, "made.up", nil)
 	w.fails(proto.CodeBadRequest, proto.MethodSessionOpen, proto.SessionOpenParams{File: "/outside.jsonl"})
@@ -232,8 +237,7 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	if hasEvent(a.events, proto.EventSessionClosed) || a.snapshot(i.Session).Meta.Phase != proto.PhaseCold {
 		t.Fatal("closing Pi of a watched saved session dropped its view")
 	}
-	var live proto.SessionsLive
-	a.call(proto.MethodSessionsLive, nil, &live)
+	live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 	require.Thatf(t, len(live.Sessions) == 0, "stopped session still listed as running: %+v", live)
 	a.call(proto.MethodSessionUnsubscribe, ref, nil)
 	a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
@@ -266,12 +270,10 @@ func TestColdOpenLockMutationAndMethods(t *testing.T) {
 	a.fails(proto.CodeReadOnly, proto.MethodSessionModels, ref)
 	require.That(t, a.snapshot(ref.Session).Meta.ReadOnly, "missing lock owner")
 	release()
-	var models proto.ModelsResult
-	a.call(proto.MethodSessionModels, ref, &models)
+	models := callResult[proto.ModelsResult](a, proto.MethodSessionModels, ref)
 	require.That(t, len(models.Models) == 2, models)
 	a.call(proto.MethodSessionSetModel, proto.SetModelParams{Session: ref.Session, Provider: "test", ID: "fixture-second"}, nil)
-	var levels proto.ThinkingLevelsResult
-	a.call(proto.MethodSessionThinkingLevels, ref, &levels)
+	levels := callResult[proto.ThinkingLevelsResult](a, proto.MethodSessionThinkingLevels, ref)
 	require.That(t, len(levels.Levels) != 0, levels)
 	a.call(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: ref.Session, Level: "high"}, nil)
 	a.call(proto.MethodSessionCommands, ref, nil)
@@ -281,15 +283,12 @@ func TestColdOpenLockMutationAndMethods(t *testing.T) {
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "new name"}, nil)
 	snap := a.snapshot(ref.Session)
 	require.That(t, snap.Meta.Name == "new name" && snap.Meta.Model.ID == "fixture-second" && snap.Meta.Thinking == "high", snap.Meta)
-	var list proto.SessionsListResult
-	a.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root}, &list)
+	list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root})
 	require.That(t, len(list.Sessions) == 1 && list.Sessions[0].Session == ref.Session, list)
-	var dirs proto.DirsResult
-	a.call(proto.MethodSessionsDirs, proto.DirsParams{}, &dirs)
+	dirs := callResult[proto.DirsResult](a, proto.MethodSessionsDirs, proto.DirsParams{})
 	require.That(t, reflect.DeepEqual(dirs.Dirs, []string{f.root}), dirs)
 	a.call(proto.MethodFSDirs, proto.FSDirsParams{Path: "~/"}, nil)
-	var files proto.FSFilesResult
-	a.call(proto.MethodFSFiles, proto.FSFilesParams{Session: ref.Session, Query: "wire.jsonl", Limit: 1}, &files)
+	files := callResult[proto.FSFilesResult](a, proto.MethodFSFiles, proto.FSFilesParams{Session: ref.Session, Query: "wire.jsonl", Limit: 1})
 	require.That(t, reflect.DeepEqual(files.Files, []string{"wire.jsonl"}), files)
 	var draft proto.FSFilesResult // a draft: by cwd, no session
 	a.call(proto.MethodFSFiles, proto.FSFilesParams{Cwd: f.root, Query: "wire.jsonl", Limit: 1}, &draft)
@@ -320,8 +319,7 @@ func TestIdleAndShutdown(t *testing.T) {
 	a.c.CloseNow()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		var l proto.SessionsLive
-		b.call(proto.MethodSessionsLive, nil, &l)
+		l := callResult[proto.SessionsLive](b, proto.MethodSessionsLive, nil)
 		if len(l.Sessions) == 0 {
 			break
 		}

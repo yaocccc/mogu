@@ -69,8 +69,7 @@ func checkReconcileBlocked(t *testing.T, e edgeFixture, h string, v uint64) {
 }
 func ackAndWaitForWritable(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
-	var ack proto.OperationStatus
-	e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"}, &ack)
+	ack := callResult[proto.OperationStatus](e.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"})
 	require.That(t, ack.State == "acknowledged", ack)
 	waitForAcknowledgedRelease(t, e, h)
 }
@@ -129,8 +128,7 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 				release = holdCodexLease(t, e.cxHome, m.NativeID)
 				writeJSON(t, cfg, map[string]any{})
 			}
-			var opened proto.SessionOpened
-			e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID}, &opened)
+			opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
 			h := opened.Session.Session
 			op := e.op("tail")
 			if mode == "in_progress" {

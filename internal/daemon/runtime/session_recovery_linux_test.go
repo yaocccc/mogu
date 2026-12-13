@@ -156,10 +156,10 @@ func TestSessionRecoveryConcurrentProbeAndAcquire(t *testing.T) {
 	count := 0
 	for l := range leases {
 		count++
-		defer l.Close()
+		t.Cleanup(func() { _ = l.Close() })
 		var current sessionClaim
 		if err := readSessionJSON(filepath.Join(l.root, "claims", l.key+".json"), &current); err != nil || current.Token != l.claim.Token || current.Token == old.claim.Token {
-			t.Fatalf("recovery removed or replaced the winning claim: %+v %v", current, err)
+			t.Fatalf("recovery removed or replaced the winning claim: %v", err)
 		}
 		require.That(t, sameIdentity(current.LockIdentity, old.claim.LockIdentity), "recovery replaced lock inode")
 	}

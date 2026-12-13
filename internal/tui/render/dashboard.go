@@ -155,7 +155,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	var rows []string
 	margin := strings.Repeat(" ", inset)
 	center := func(s, color string) {
-		for _, line := range strings.Split(ansi.Wrap(s, width, ""), "\n") {
+		for line := range strings.SplitSeq(ansi.Wrap(s, width, ""), "\n") {
 			line = fit(line, width)
 			rows = append(rows, margin+strings.Repeat(" ", (width-ansi.StringWidth(line))/2)+paint(line, color))
 		}

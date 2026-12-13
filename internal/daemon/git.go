@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -102,11 +103,8 @@ func (s *Server) gitStatusFor(cwd string, withLines bool, fn func(*view.GitStatu
 	}
 	s.wg.Add(1)
 	s.mu.Unlock()
-	if s.gitFlights == nil {
-		s.gitFlights = map[string]*gitFlight{}
-	}
 	f = &gitFlight{waiters: []func(*view.GitStatus){fn}, running: true}
-	s.gitFlights[key] = f
+	maputil.Put(&s.gitFlights, key, f)
 	s.gitMu.Unlock()
 	go func() {
 		defer s.wg.Done()

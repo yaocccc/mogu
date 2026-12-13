@@ -21,8 +21,7 @@ import (
 func TestCodexToPiSystemSettingsWire(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_SYSTEM", "1")
 	e := legacyQueueEdgeFixture(t)
-	var opened proto.SessionOpened
-	e.w.call("session.new", map[string]string{"creationId": "source", "routeId": e.cx, "cwd": e.root}, &opened)
+	opened := callResult[proto.SessionOpened](e.w, "session.new", map[string]string{"creationId": "source", "routeId": e.cx, "cwd": e.root})
 	m := opened.Session
 	e.submit(m.Session, e.cx, "source-turn", "Codex task", m.SelectionVersion, "accepted")
 	e.await(t, "source-turn", "completed")
@@ -62,14 +61,12 @@ func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 	})
 	w := f.connect(t)
 	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-	var pv proto.ModelsPreviewResult
-	w.call("models.preview", map[string]string{"cwd": f.root}, &pv)
+	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": f.root})
 	rs := map[string]string{}
 	for _, r := range pv.Routes {
 		rs[r.BackendID] = r.RouteID
 	}
-	var o proto.SessionOpened
-	w.call("session.new", map[string]string{"creationId": "initial", "routeId": rs["a"], "cwd": f.root}, &o)
+	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "initial", "routeId": rs["a"], "cwd": f.root})
 	h := o.Session.Session
 	meta := w.snapshot(h).Meta
 	v := meta.SelectionVersion
@@ -81,12 +78,10 @@ func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 			instance = "pi"
 		}
 		if n == 11 || n == 16 {
-			var pick proto.SelectionResult
-			w.call("session.selectRoute", map[string]any{"session": h, "routeId": rs[instance], "expectedSelectionVersion": v}, &pick)
+			pick := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": rs[instance], "expectedSelectionVersion": v})
 			v = pick.SelectionVersion
 		}
-		var op proto.OperationStatus
-		w.call("session.submit", map[string]any{"session": h, "operationId": text, "text": text, "routeId": rs[instance], "expectedSelectionVersion": v, "intent": "next"}, &op)
+		op := callResult[proto.OperationStatus](w, "session.submit", map[string]any{"session": h, "operationId": text, "text": text, "routeId": rs[instance], "expectedSelectionVersion": v, "intent": "next"})
 		require.Thatf(t, op.State == "accepted", "step %d: %+v", n, op)
 		if instance == "a" {
 			if n == 1 || n == 16 {
@@ -135,8 +130,7 @@ func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 	for _, r := range preview.Routes {
 		routes[r.BackendID] = r.RouteID
 	}
-	var open proto.SessionOpened
-	w.call("session.new", map[string]string{"creationId": "pi-first", "cwd": f.root, "routeId": routes["pi"]}, &open)
+	open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "pi-first", "cwd": f.root, "routeId": routes["pi"]})
 	path := open.Session.File
 	h := open.Session.Session
 	meta := w.snapshot(h).Meta
@@ -149,12 +143,10 @@ func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 			instance = "pi"
 		}
 		if n == 11 || n == 16 {
-			var pick proto.SelectionResult
-			w.call("session.selectRoute", map[string]any{"session": h, "routeId": routes[instance], "expectedSelectionVersion": v}, &pick)
+			pick := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": routes[instance], "expectedSelectionVersion": v})
 			v = pick.SelectionVersion
 		}
-		var op proto.OperationStatus
-		w.call("session.submit", map[string]any{"session": h, "routeId": routes[instance], "operationId": id, "intent": "next", "text": fmt.Sprintf("request %d", n), "expectedSelectionVersion": v}, &op)
+		op := callResult[proto.OperationStatus](w, "session.submit", map[string]any{"session": h, "routeId": routes[instance], "operationId": id, "intent": "next", "text": fmt.Sprintf("request %d", n), "expectedSelectionVersion": v})
 		require.Thatf(t, op.State == "accepted", "turn %d: %+v", n, op)
 		if n == 11 {
 			binding = <-b.opened

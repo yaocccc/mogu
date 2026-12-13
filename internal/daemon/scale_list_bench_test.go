@@ -55,8 +55,7 @@ func BenchmarkMultiBackendSubscribedList3000(b *testing.B) {
 	id := wait([2]int{15, 15})
 	var h string
 	for _, w := range peers {
-		var opened proto.SessionOpened
-		w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &opened)
+		opened := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
 		if h != "" && opened.Session.Session != h {
 			b.Fatal("multiple actors")
 		}
@@ -75,8 +74,7 @@ func BenchmarkMultiBackendSubscribedList3000(b *testing.B) {
 		seen := make(map[string]bool, 3000)
 		cursor := ""
 		for i, w := range peers {
-			var page proto.SessionsListResult
-			w.call("sessions.list", proto.SessionsListParams{Limit: 150, Cursor: cursor}, &page)
+			page := callResult[proto.SessionsListResult](w, "sessions.list", proto.SessionsListParams{Limit: 150, Cursor: cursor})
 			if len(page.Sessions) != 150 || (page.Next == "") != (i == 19) {
 				b.Fatal("wrong page", i, len(page.Sessions), page.Next)
 			}
@@ -98,8 +96,7 @@ func BenchmarkMultiBackendSubscribedList3000(b *testing.B) {
 	peers[0].call("sessions.list", proto.SessionsListParams{Refresh: true, Limit: 1}, nil)
 	wait([2]int{15 + 15, 15 + 16})
 	for _, w := range peers {
-		var p proto.SessionsListResult
-		w.call("sessions.list", proto.SessionsListParams{Cwd: cwd}, &p)
+		p := callResult[proto.SessionsListResult](w, "sessions.list", proto.SessionsListParams{Cwd: cwd})
 		if len(p.Sessions) != 1 || p.Sessions[0].NativeID != "new" {
 			b.Fatal("refresh not shared")
 		}

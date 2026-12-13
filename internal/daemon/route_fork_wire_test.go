@@ -15,8 +15,7 @@ import (
 
 func codexForkSource(t *testing.T, e edgeFixture) (proto.Snapshot, proto.SessionForkParams) {
 	t.Helper()
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "source"}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "source"})
 	m := e.w.snapshot(o.Session.Session).Meta
 	for _, text := range []string{"first", "second"} {
 		e.submit(m.Session, e.cx, text, text, m.SelectionVersion, "accepted")
@@ -60,8 +59,7 @@ func TestCodexForkLive(t *testing.T) {
 	m := before.Meta
 	observer := recoveryPeer(t, e.fixture)
 	observer.events = nil
-	var f proto.SessionForked
-	e.w.call(proto.MethodSessionFork, p, &f)
+	f := callResult[proto.SessionForked](e.w, proto.MethodSessionFork, p)
 	require.That(t, f.LogicalID != "" && f.LogicalID != m.LogicalID && f.ParentLogicalID == m.LogicalID, f)
 	require.That(t, f.NativeID != "" && f.NativeID != m.NativeID && f.Turn == 1 && f.Cwd == e.root && f.File == "" && f.ParentFile == "", f)
 
@@ -69,15 +67,13 @@ func TestCodexForkLive(t *testing.T) {
 	for !hasEvent(observer.events, proto.EventSessionsChanged) {
 		observer.read()
 	}
-	var list proto.SessionsListResult
-	observer.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: e.root}, &list)
+	list := callResult[proto.SessionsListResult](observer, proto.MethodSessionsList, proto.SessionsListParams{Cwd: e.root})
 	require.That(t, len(list.Sessions) == 2 && slices.ContainsFunc(list.Sessions, func(r proto.SessionSummary) bool {
 		return r.LogicalID == m.LogicalID && r.NativeID == m.NativeID && r.ParentLogicalID == ""
 	}) && slices.ContainsFunc(list.Sessions, func(r proto.SessionSummary) bool {
 		return r.LogicalID == f.LogicalID && r.NativeID == f.NativeID && r.ParentLogicalID == m.LogicalID && r.Source == "cx" && r.Session == ""
 	}), list.Sessions)
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: f.LogicalID}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: f.LogicalID})
 	child := e.w.snapshot(o.Session.Session)
 	c := child.Meta
 	require.That(t, c.Phase == proto.PhaseCold && c.Session != m.Session && c.LogicalID == f.LogicalID && c.ParentLogicalID == m.LogicalID && c.NativeID == f.NativeID, c)
@@ -116,8 +112,7 @@ func TestCodexForkCold(t *testing.T) {
 	release()
 	require.That(t, e.cxCount(t, "thread/fork") == 0, "blocked request reached native fork")
 
-	var f proto.SessionForked
-	e.w.call(proto.MethodSessionFork, p, &f)
+	f := callResult[proto.SessionForked](e.w, proto.MethodSessionFork, p)
 	c := coldEdge(t, e, f.LogicalID)
 	require.That(t, c.ParentLogicalID == s.Meta.LogicalID && c.Phase == proto.PhaseCold && len(e.w.snapshot(c.Session).Items) == 2, c)
 	after := e.w.snapshot(p.Session)

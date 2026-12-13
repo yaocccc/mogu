@@ -76,8 +76,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			f, stop := legacyRecoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
-			var pv proto.ModelsPreviewResult
-			w.call("models.preview", proto.ModelsPreviewParams{Cwd: f.root}, &pv)
+			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: f.root})
 			routes := map[string]string{}
 			for _, r := range pv.Routes {
 				if r.Model == "fixture-model" || r.Model == "codex-fixture" {
@@ -90,8 +89,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 				return len(list.Sessions) == 1
 			})
 			id := list.Sessions[0].LogicalID
-			var o proto.SessionOpened
-			w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
+			o := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
 			h := o.Session.Session
 			other := "pi"
 			if origin == "pi" {

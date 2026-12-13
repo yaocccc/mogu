@@ -46,14 +46,13 @@ type handle struct {
 	barrierErr                                error // a bridge that wasn't primed before work can't prove deferred work ended
 	hidden, reconciling                       bool
 	selected                                  os.FileInfo                 // opened inode, checked again under the writer lease
-	projected                                 []session.Item              // immutable native projection underlying snapshot.Items
 	subs                                      map[*peer]*transcriptWindow // nil value: legacy full subscription
 	encodedItems                              int
 	sizeRevision                              uint64
 	sizeTracked                               bool
 	itemSizes                                 map[int]int // encoded sizes of items measured for window subscribers
 	snapshot                                  proto.Snapshot
-	working                                   rpc.WorkingState
+	working                                   session.WorkingState
 	dialogs                                   []proto.Dialog
 	statuses                                  map[string]string
 	widgets                                   []proto.Widget
@@ -95,7 +94,7 @@ func newHandle(s *Server, file, cwd string) *handle {
 	h.state.SetExtensionProjection(&sessionview.State{})
 	// Worker subtask usage joins the working line; every run (Reset on
 	// agent_start, Dismiss) gets a fresh tracker.
-	h.working.NewExtensions = func() rpc.WorkingUsageObserver { return &worker.RunUsage{} }
+	h.working.NewExtensions = func() session.WorkingUsageObserver { return new(worker.UsageTracker) }
 	h.working.Extensions = h.working.NewExtensions()
 	return h
 }

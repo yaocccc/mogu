@@ -131,7 +131,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			if t == nil || !t.ready {
 				return nil
 			}
-			t.historyRead = nil // a new revision invalidates any in-flight page or chunk
+			t.deferred.cancelRead() // a new revision invalidates any in-flight page or chunk
 			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.SelectedRoute != t.snapshot.Meta.SelectedRoute)
 			if t.snapshot.Apply(p) != nil {
 				return m.subscribe(t)
@@ -647,8 +647,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	switch {
 	case r.method == proto.MethodSessionHistory || r.method == proto.MethodSessionItemChunk:
 		if m.historyOwner(r, t) {
-			t.historyRead = nil
-			if e.Code == proto.CodeConflict && t.deferred != nil && t.deferred.attempts < maxDeferredAttempts {
+			t.deferred.cancelRead()
+			if e.Code == proto.CodeConflict && t.deferred.attempts < maxDeferredAttempts {
 				t.deferred.due = time.Now().Add(deferredQuiet)
 			} else {
 				t.failHistoryTarget()

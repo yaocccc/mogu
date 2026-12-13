@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/extensions/worker"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -69,20 +69,14 @@ func (h *handle) observeWorkerReports(tool string, details json.RawMessage) {
 	var reported map[int]string
 	for _, t := range worker.Tasks("worker", details) {
 		if t.Transcript != nil && !t.Malformed {
-			if reported == nil {
-				reported = make(map[int]string)
-			}
-			reported[t.Index] = t.Transcript.ID
+			maputil.Put(&reported, t.Index, t.Transcript.ID)
 		}
 	}
 	if len(reported) == 0 {
 		delete(h.workerReports, tool)
 		return
 	}
-	if h.workerReports == nil {
-		h.workerReports = make(map[string]map[int]string)
-	}
-	h.workerReports[tool] = reported
+	maputil.Put(&h.workerReports, tool, reported)
 }
 
 func (h *handle) workerAccess(p *peer, v proto.WorkerTranscriptParams) error {
@@ -178,11 +172,8 @@ func (h *handle) workerTranscript(p *peer, id uint64, raw json.RawMessage) {
 			p.reply(id, nil, problem(proto.CodeBusy, "too many Worker transcripts are being read"))
 			return
 		}
-		if h.transcripts == nil {
-			h.transcripts = map[string]*transcriptEntry{}
-		}
 		e = &transcriptEntry{}
-		h.transcripts[task.Transcript.ID] = e
+		maputil.Put(&h.transcripts, task.Transcript.ID, e)
 	}
 	e.d, e.model, e.status, e.used = *task.Transcript, task.ModelID, task.Status, now
 	if worker.Active(task.Status) {
@@ -316,7 +307,7 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 		if err == nil || shown {
 			prepared.Apply(worker.ReplayRead{Batch: batch, Descriptor: d, Err: err, Partial: next.Partial(), TaskEnded: taskEnded})
 			for _, a := range prepared.View().Items {
-				items = append(items, ownedItem(item(a)))
+				items = append(items, a.LayoutSnapshot())
 			}
 		}
 		if model == "" {
@@ -324,13 +315,6 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 		}
 		h.post(func() { h.transcriptRead(e, c, next, batch, err, prepared, items, model) })
 	})
-}
-
-func ownedItem(v view.Item) view.Item {
-	v.Arguments = slices.Clone(v.Arguments)
-	v.Details = slices.Clone(v.Details)
-	v.Images = slices.Clone(v.Images)
-	return v
 }
 
 func (h *handle) transcriptRead(e *transcriptEntry, c *rpc.Client, next worker.Cursor, batch worker.Batch, err error, replay worker.Replay, items []view.Item, model string) {

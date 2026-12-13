@@ -19,8 +19,7 @@ func TestCodexWriterTrustWire(t *testing.T) {
 		"requests":        []string{"command", "command", "permissions", "file", "input"},
 		"sessionApproval": "host", "pathPermissions": true, "choiceOptions": true,
 	})
-	var o proto.SessionOpened
-	e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx}, &o)
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
 	h := o.Session.Session
 	m := e.w.snapshot(h).Meta
 	dialog := func(kind string) proto.Dialog {
@@ -106,8 +105,7 @@ func TestWriterTrustInFlight(t *testing.T) {
 	w := recoveryPeer(t, f)
 	var preview proto.ModelsPreviewResult
 	w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &preview)
-	var o proto.SessionOpened
-	w.call("session.new", proto.SessionNewParams{Cwd: cwd, CreationID: "trust", RouteID: preview.Routes[0].RouteID}, &o)
+	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: "trust", RouteID: preview.Routes[0].RouteID})
 	h := o.Session.Session
 	w.snapshot(h)
 	writer := <-fb.opened
@@ -173,8 +171,7 @@ func TestWriterTrustPendingApprovals(t *testing.T) {
 	w := recoveryPeer(t, f)
 	var preview proto.ModelsPreviewResult
 	w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &preview)
-	var o proto.SessionOpened
-	w.call("session.new", proto.SessionNewParams{Cwd: cwd, CreationID: "pending", RouteID: preview.Routes[0].RouteID}, &o)
+	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: "pending", RouteID: preview.Routes[0].RouteID})
 	h := o.Session.Session
 	w.snapshot(h)
 	writer := <-fb.opened

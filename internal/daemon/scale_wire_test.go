@@ -30,8 +30,7 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", Backends: reg, NoPlanUsage: true}
 	f, stop := recoveryDaemon(t, cfg)
 	a := recoveryPeer(t, f)
-	var p proto.ModelsPreviewResult
-	a.call("models.preview", nil, &p)
+	p := callResult[proto.ModelsPreviewResult](a, "models.preview", nil)
 	require.That(t, len(p.Routes) == 1, p)
 	var created proto.SessionOpened
 	r := p.Routes[0].RouteID

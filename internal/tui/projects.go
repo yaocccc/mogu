@@ -742,7 +742,7 @@ func (m *Model) formKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 		return nil
 	}
 	before := e.Value()
-	action := m.editorAction(match, false)
+	action := m.opts.Keys.EditorAction(ch, false)
 	if action == "" && match("tui.input.newLine") {
 		return nil
 	}

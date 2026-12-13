@@ -55,7 +55,7 @@ func prepareColdMarkdown(items []view.Item, width int, theme config.Theme) map[m
 					r = &markdownRenderer{width: w.width, theme: theme, preserveLines: w.preserveLines}
 					renderers[w] = r
 				}
-				d.rows = r.render(d.key.text)
+				d.rows = r.render(d.key.text).withTargets(d.key.text)
 			}
 		})
 	}

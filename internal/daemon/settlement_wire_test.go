@@ -80,14 +80,12 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			defer release()
 			w := recoveryPeer(t, f)
 			e := edgeFixture{fixture: f, w: w}
-			var pv proto.ModelsPreviewResult
-			w.call("models.preview", proto.ModelsPreviewParams{Cwd: cwd}, &pv)
+			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cwd})
 			routes := map[string]string{}
 			for _, r := range pv.Routes {
 				routes[r.BackendID] = r.RouteID
 			}
-			var o proto.SessionOpened
-			w.call("session.new", map[string]string{"creationId": "settlement-new", "routeId": routes["a"], "cwd": cwd}, &o)
+			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "settlement-new", "routeId": routes["a"], "cwd": cwd})
 			h := o.Session.Session
 			v := w.snapshot(h).Meta.SelectionVersion
 			finish := func(d *captureRouteFake, x driver.Binding, op string) {
@@ -168,8 +166,7 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 		w.call("sessions.list", proto.SessionsListParams{}, &list)
 		return len(list.Sessions) == 1
 	})
-	var opened proto.SessionOpened
-	w.call("session.open", proto.SessionOpenParams{LogicalID: list.Sessions[0].LogicalID}, &opened)
+	opened := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: list.Sessions[0].LogicalID})
 	h := opened.Session.Session
 	dest := "pi"
 	v := e.pick(h, routes[dest], w.snapshot(h).Meta.SelectionVersion)

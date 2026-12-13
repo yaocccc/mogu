@@ -19,15 +19,11 @@ func (h *handle) checkStopTarget(ref proto.SessionRef) error {
 	}
 	return nil
 }
-func (h *handle) stopFrameTarget(f proto.Frame) error {
+func (h *handle) stopFrameTarget(f sessionCall) error {
 	if f.Method != proto.MethodSessionClose && f.Method != proto.MethodSessionAbort {
 		return nil
 	}
-	var ref proto.SessionRef
-	if e := decode(f.Params, &ref); e != nil {
-		return e
-	}
-	if err := h.checkStopTarget(ref); err != nil {
+	if err := h.checkStopTarget(f.ref); err != nil {
 		return err
 	}
 	// Logical native mutation keeps its admission fence through the file

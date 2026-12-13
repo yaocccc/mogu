@@ -36,8 +36,7 @@ func TestCodexFirstSendModelCheck(t *testing.T) {
 				cfg["modelListDelay"] = tc.config["modelListDelay"]
 			}
 			writeJSON(t, path, cfg)
-			var opened proto.SessionOpened
-			e.w.call("session.new", create, &opened)
+			opened := callResult[proto.SessionOpened](e.w, "session.new", create)
 			h := opened.Session.Session
 			v := e.w.snapshot(h).Meta.SelectionVersion
 			writeJSON(t, path, tc.config)

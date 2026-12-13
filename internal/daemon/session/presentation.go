@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
@@ -34,6 +33,9 @@ func (s *extensionState) syncExtensionView() {
 		return
 	}
 	v := s.projection.View()
+	if v.PlanRevision == s.PlanRevision && slices.Equal(v.Plan, s.Plan) {
+		return
+	}
 	s.Plan = append([]PlanStep(nil), v.Plan...)
 	s.PlanRevision = v.PlanRevision
 }
@@ -44,9 +46,9 @@ func (s *extensionState) Reset() {
 	s.syncExtensionView()
 }
 
-func (s *State) observeExtensionEvent(raw json.RawMessage) {
+func (s *State) observeExtensionEvent(event extensionapi.SessionEvent) {
 	if s.projection != nil {
-		s.projection.ObserveEvent(raw)
+		s.projection.ObserveEvent(event)
 		s.syncExtensionView()
 	}
 }

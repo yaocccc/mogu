@@ -77,9 +77,7 @@ func addDiscoveryHome(t *testing.T, cfg *daemon.Config, id string, p discoveryPa
 	return home
 }
 func discoveryList(w *wire) proto.SessionsListResult {
-	var l proto.SessionsListResult
-	w.call(proto.MethodSessionsList, proto.SessionsListParams{}, &l)
-	return l
+	return callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{})
 }
 
 // These fixtures have distinct thread IDs across instances. Check both
@@ -157,8 +155,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	a.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Name: "manual alias", Cwd: repo}, nil)
 	a.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Name: "linked alias", Cwd: tree}, nil)
-	var pins proto.ProjectsResult
-	a.call(proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Name: "manual alias", Cwd: repo}, Pinned: true}, &pins)
+	pins := callResult[proto.ProjectsResult](a, proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Name: "manual alias", Cwd: repo}, Pinned: true})
 	require.That(t, len(pins.Projects) == 2 && pins.Projects[0].Pinned && pins.Projects[0].Cwd == repo, pins)
 	manifest := filepath.Join(cfg.StateDir, "projects.json")
 	before, e := os.ReadFile(manifest)
@@ -182,8 +179,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 		t.Helper()
 		var prev proto.DirsResult
 		for i, w := range []*wire{a, b} {
-			var dirs proto.DirsResult
-			w.call(proto.MethodSessionsDirs, proto.DirsParams{}, &dirs)
+			dirs := callResult[proto.DirsResult](w, proto.MethodSessionsDirs, proto.DirsParams{})
 			if len(dirs.Dirs) != 4 || dirs.Dirs[0] != repo || !slices.Contains(dirs.Dirs, tree) || !slices.Contains(dirs.Dirs, alias) || !slices.Contains(dirs.Dirs, "") {
 				t.Fatal(dirs)
 			}
@@ -195,28 +191,23 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 				require.Thatf(t, ids[s.NativeID] == s.LogicalID && want[s.NativeID] == s.Cwd, "regrouped: %+v", s)
 			}
 			for cwd, n := range map[string]int{repo: 2, tree: 2, alias: 1} {
-				var page proto.SessionsListResult
-				w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd}, &page)
+				page := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd})
 				require.That(t, len(discoveryIDs(t, page.Sessions)) == n, cwd, page)
 				for _, s := range page.Sessions {
 					require.That(t, want[s.NativeID] == cwd && ids[s.NativeID] == s.LogicalID, s)
 				}
 			}
-			var manual proto.ProjectsResult
-			w.call(proto.MethodProjectsList, nil, &manual)
+			manual := callResult[proto.ProjectsResult](w, proto.MethodProjectsList, nil)
 			require.Thatf(t, reflect.DeepEqual(manual, pins), "pins or recency changed: %v", manual)
 		}
 	}
 	checkPeers()
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: ids["tree1"]}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: ids["tree1"]})
 	h := opened.Session.Session
-	var models proto.ModelsResult
-	a.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, &models)
+	models := callResult[proto.ModelsResult](a, proto.MethodSessionModels, proto.SessionRef{Session: h})
 	require.That(t, len(models.Routes) == 1, models)
 	route := models.Routes[0].RouteID
-	var sel proto.SelectionResult
-	a.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h, RouteID: route, ExpectedSelectionVersion: &opened.Session.SelectionVersion}, &sel)
+	sel := callResult[proto.SelectionResult](a, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: h, RouteID: route, ExpectedSelectionVersion: &opened.Session.SelectionVersion})
 	git("worktree", "remove", tree)
 	if _, e := os.Stat(tree); !errors.Is(e, os.ErrNotExist) {
 		t.Fatalf("worktree still present: %v", e)

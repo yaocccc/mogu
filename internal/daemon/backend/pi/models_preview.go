@@ -280,7 +280,7 @@ func (m catalogModel) levelsOf(current string) []string {
 }
 
 func (c PreviewConfig) Result(s *session.State) proto.ModelsPreviewResult {
-	current := view.ModelInfo(s.Model)
+	current := s.Model
 	out := proto.ModelsPreviewResult{Current: current, Thinking: s.Thinking, Models: []proto.ModelPreview{}}
 	var models []view.ModelInfo
 	known := current.ID != "" && current.Provider != ""

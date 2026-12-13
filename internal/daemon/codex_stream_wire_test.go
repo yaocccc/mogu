@@ -68,8 +68,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			if mixed {
 				first = from
 			}
-			var o proto.SessionOpened
-			w.call("session.new", map[string]string{"cwd": cwd, "creationId": "create", "routeId": first}, &o)
+			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cwd, "creationId": "create", "routeId": first})
 			h := o.Session.Session
 			snap := w.snapshot(h)
 			id := snap.Meta.LogicalID
@@ -88,8 +87,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 					w.call("operations.get", proto.OperationRef{OperationID: "one"}, &op)
 					return op.State == "completed"
 				})
-				var p proto.SelectionResult
-				w.call("session.selectRoute", map[string]any{"session": h, "routeId": route, "expectedSelectionVersion": version}, &p)
+				p := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": route, "expectedSelectionVersion": version})
 				version = p.SelectionVersion
 			}
 			input := proto.SubmitParams{Session: h, OperationID: "cx-turn", Text: "on cx", RouteID: route, ExpectedSelectionVersion: &version, Intent: "next"}

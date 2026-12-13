@@ -21,11 +21,9 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	require.NoError(t, err)
 	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: cwd, StateDir: filepath.Join(cwd, "state"), Backends: reg, NoPlanUsage: true})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
-	var pv proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, nil, &pv)
+	pv := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	route := pv.Routes[0].RouteID
-	var o proto.SessionOpened
-	a.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route, CreationID: "create"}, &o)
+	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route, CreationID: "create"})
 	h := a.snapshot(o.Session.Session).Meta
 	b.snapshot(h.Session)
 	gate := make(chan struct{})
@@ -49,8 +47,7 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	if er := a.wait(request, &op); er != nil || op.State != "completed" || op.Seq != 8 {
 		t.Fatal(op, er)
 	}
-	var got proto.OperationStatus
-	b.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "early"}, &got)
+	got := callResult[proto.OperationStatus](b, proto.MethodOperationsGet, proto.OperationRef{OperationID: "early"})
 	require.That(t, got == op, got, op)
 	for _, ev := range b.events {
 		var other proto.OperationStatus

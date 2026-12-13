@@ -110,9 +110,7 @@ func savedLevel(t *testing.T, f fixture) string {
 
 func (w *wire) fastState() proto.FastState {
 	w.t.Helper()
-	var st proto.FastState
-	w.call(proto.MethodFastGet, nil, &st)
-	return st
+	return callResult[proto.FastState](w, proto.MethodFastGet, nil)
 }
 
 func (w *wire) fastChanged(level string) {
@@ -148,8 +146,7 @@ func TestFastStartupDefaultAndSharedLevel(t *testing.T) {
 			t.Fatalf("start calls: %v", calls)
 		}
 	}
-	var st proto.FastState
-	a.call(proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"}, &st)
+	st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"})
 	if st.Level != "ultrafast" || savedLevel(t, f) != "ultrafast" {
 		t.Fatalf("set: %+v file %q", st, savedLevel(t, f))
 	}
@@ -172,8 +169,7 @@ func TestFastChosenWithoutWriterIsSavedByNextWriter(t *testing.T) {
 	f := setupCodex(t, map[string]any{})
 	a, b := f.connect(t), f.connect(t)
 	b.call(proto.MethodDaemonInfo, nil, nil)
-	var st proto.FastState
-	a.call(proto.MethodFastSet, proto.FastSetParams{Level: "fast"}, &st)
+	st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "fast"})
 	if st.Level != "fast" || savedLevel(t, f) != "" {
 		t.Fatalf("choose: %+v file %q", st, savedLevel(t, f))
 	}
@@ -205,8 +201,7 @@ func TestFastCapabilityMissingOrAbsent(t *testing.T) {
 			}
 			a.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "fixture"}, nil)
 			// No writer can save it: the level is only chosen.
-			var st proto.FastState
-			a.call(proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"}, &st)
+			st := callResult[proto.FastState](a, proto.MethodFastSet, proto.FastSetParams{Level: "ultrafast"})
 			require.Thatf(t, st.Level == "ultrafast" && savedLevel(t, f) == "", "set: %+v", st)
 			want := []string{"get "}
 			if mode == "absent" {
@@ -334,8 +329,7 @@ func TestSessionModelsScoped(t *testing.T) {
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := a.create()
-	var m proto.ModelsResult
-	a.call(proto.MethodSessionModels, proto.SessionRef{Session: i.Session}, &m)
+	m := callResult[proto.ModelsResult](a, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
 	require.Thatf(t, len(m.Models) == 2 && m.Scoped == nil, "unscoped: %+v", m)
 	writeJSON(t, filepath.Join(f.agent, "settings.json"), map[string]any{"enabledModels": []string{"test/*second:high"}})
 	a.call(proto.MethodSessionModels, proto.SessionRef{Session: i.Session}, &m)
@@ -384,8 +378,7 @@ func TestFastConcurrentSetsSaveOneAtATime(t *testing.T) {
 	}
 	a.until(i.Session, 2*time.Second, fastIs(won))
 	// The slot is free again: a later change goes through.
-	var st proto.FastState
-	b.call(proto.MethodFastSet, proto.FastSetParams{Level: "normal"}, &st)
+	st := callResult[proto.FastState](b, proto.MethodFastSet, proto.FastSetParams{Level: "normal"})
 	if st.Level != "normal" || savedLevel(t, f) != "normal" {
 		t.Fatalf("later set: %+v file %q", st, savedLevel(t, f))
 	}

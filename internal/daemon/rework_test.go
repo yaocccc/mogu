@@ -211,8 +211,7 @@ func TestMalformedCatalogKeepsWriter(t *testing.T) {
 			a := f.connect(t)
 			i := a.create()
 			time.Sleep(300 * time.Millisecond)
-			var live proto.SessionsLive
-			a.call(proto.MethodSessionsLive, nil, &live)
+			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 			require.Thatf(t, len(live.Sessions) == 1 && live.Sessions[0].Phase == proto.PhaseLive, "writer released on unknown activity: %+v", live)
 			a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
 			a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
@@ -281,8 +280,7 @@ func TestGitStatus(t *testing.T) {
 	gitRun(t, repo, "init", "-q", "-b", "main")
 	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "new.txt"), []byte("x"), 0600))
-	var r proto.FSGitResult
-	a.call(proto.MethodFSGit, proto.FSGitParams{Cwd: repo}, &r)
+	r := callResult[proto.FSGitResult](a, proto.MethodFSGit, proto.FSGitParams{Cwd: repo})
 	require.Thatf(t, r.Git != nil && r.Git.Branch == "main" && r.Git.Untracked == 1, "%+v", r.Git)
 	r = proto.FSGitResult{}
 	a.call(proto.MethodFSGit, proto.FSGitParams{Cwd: t.TempDir()}, &r)
@@ -310,8 +308,7 @@ func TestGitStatus(t *testing.T) {
 	}
 
 	// Meta.Git: filled on open/subscribe, refreshed after a settled run.
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: repo}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: repo})
 	s := a.until(opened.Session.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Git != nil })
 	if s.Meta.Git.Branch != "main" || s.Meta.Git.Untracked != 1 {
 		t.Fatalf("%+v", s.Meta.Git)
@@ -341,8 +338,7 @@ func TestListParentAndDaemonClock(t *testing.T) {
 	f := setup(t, 0)
 	a := f.connect(t)
 	before := time.Now().UnixMilli()
-	var info proto.DaemonInfo
-	a.call(proto.MethodDaemonInfo, nil, &info)
+	info := callResult[proto.DaemonInfo](a, proto.MethodDaemonInfo, nil)
 	require.Thatf(t, info.Now >= before && info.Now <= time.Now().UnixMilli(), "now %d", info.Now)
 	i := a.create()
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
@@ -355,8 +351,7 @@ func TestListParentAndDaemonClock(t *testing.T) {
 	b, _ := json.Marshal(h)
 	child := filepath.Join(filepath.Dir(i.File), "child.jsonl")
 	require.NoError(t, os.WriteFile(child, append(append(b, '\n'), rest...), 0600))
-	var list proto.SessionsListResult
-	a.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
+	list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{})
 	found := false
 	for _, s := range list.Sessions {
 		if s.File == child {
@@ -380,8 +375,7 @@ func TestFailedNewLeavesNoHandle(t *testing.T) {
 					t.Fatal("start unexpectedly succeeded")
 				}
 			}
-			var live proto.SessionsLive
-			a.call(proto.MethodSessionsLive, nil, &live)
+			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 			require.Thatf(t, len(live.Sessions) == 0, "failed handles left behind: %+v", live)
 		})
 	}
@@ -394,8 +388,7 @@ func TestColdOwnerFollowsLock(t *testing.T) {
 	i := a.create()
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	release := externalLease(t, f.agent, i.File)
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	require.Thatf(t, opened.Session.ReadOnly && opened.Session.Phase == proto.PhaseCold, "foreign writer not reported on open: %+v", opened.Session)
 	ref := proto.SessionRef{Session: opened.Session.Session}
 	a.fails(proto.CodeReadOnly, proto.MethodSessionModels, ref)

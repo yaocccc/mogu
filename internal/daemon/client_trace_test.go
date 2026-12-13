@@ -62,8 +62,7 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	e := legacyQueueEdgeFixture(t)
 	w := e.w
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
-	var o proto.SessionOpened
-	w.call("session.new", map[string]string{"cwd": e.root, "routeId": e.pi, "creationId": "trace-create"}, &o)
+	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": e.root, "routeId": e.pi, "creationId": "trace-create"})
 	h := o.Session.Session
 	v := w.snapshot(h).Meta.SelectionVersion
 	e.submit(h, e.pi, "trace-a", "first task\n"+strings.Repeat("line for the reading anchor. ", 80), v, "accepted")

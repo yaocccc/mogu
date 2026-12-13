@@ -103,7 +103,7 @@ func (h *handle) answerAsync(p *peer, id uint64, v proto.DialogResponse, index i
 	input := proto.SubmitParams{Session: h.id, OperationID: rand.Text(), RouteID: r.active, ExpectedSelectionVersion: &version, Intent: intent, Text: text}
 	// The actor serializes admission and removal. All native writes still go
 	// through the normal receipt ledger, selection checks and writer fence.
-	err := h.submitInput(p, proto.Frame{ID: id, Method: proto.MethodSessionDialog}, input, func(result any, err error) {
+	err := h.submitInput(p, sessionCall{Frame: proto.Frame{ID: id, Method: proto.MethodSessionDialog}, submit: &input}, func(result any, err error) {
 		if op, ok := result.(proto.OperationStatus); ok && err == nil {
 			switch op.State {
 			case "accepted", "completed", "settled":

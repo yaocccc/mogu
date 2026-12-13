@@ -330,7 +330,7 @@ func (m *Model) daemonPairKey(p *popup, f *daemonPairForm, k tea.KeyPressMsg, ch
 		return nil
 	}
 	before := p.edit.Value()
-	cmd := p.edit.Update(m.editorAction(match, false), k)
+	cmd := p.edit.Update(m.opts.Keys.EditorAction(ch, false), k)
 	if v := p.edit.Value(); v != before {
 		f.failed, f.message = false, ""
 		// A typed link is split once it is complete; partial text stays.

@@ -1,7 +1,5 @@
 package config
 
-import "encoding/json"
-
 // Dashboard preferences follow pi-goui internal/core/config/dashboard.go but
 // live in the client's tui.json ("dashboard", "dashboardWelcome"), never in
 // the agent directory: every client keeps its own layout.
@@ -75,28 +73,19 @@ func (l DashboardLayout) Enabled(id string) bool {
 // missing or malformed field means the default (like pi-goui, a bad optional
 // field never prevents loading); a nil welcome uses the default text and an
 // empty one hides the heading.
-func DashboardPrefs() (DashboardLayout, *string) {
-	var prefs struct {
-		Dashboard        json.RawMessage
-		DashboardWelcome json.RawMessage
-	}
-	if readPrefs(&prefs) != nil {
-		return DashboardLayout(nil).Normalized(), nil
-	}
-	var layout DashboardLayout
-	if len(prefs.Dashboard) != 0 && json.Unmarshal(prefs.Dashboard, &layout) != nil {
+func (a Preferences) DashboardPrefs() (DashboardLayout, *string) {
+	layout, err := optional[DashboardLayout](a.raw.Dashboard)
+	if err != nil {
 		layout = nil
 	}
-	var welcome *string
-	if len(prefs.DashboardWelcome) != 0 {
-		// Unmarshalling null into a string would turn the language default
-		// into an explicitly blank heading. Decode the optional string itself.
-		if json.Unmarshal(prefs.DashboardWelcome, &welcome) != nil {
-			welcome = nil
-		}
+	welcome, err := optional[*string](a.raw.DashboardWelcome)
+	if err != nil {
+		welcome = nil
 	}
 	return layout.Normalized(), welcome
 }
+
+func DashboardPrefs() (DashboardLayout, *string) { return ReadPreferences().DashboardPrefs() }
 
 // SaveDashboardPrefs commits both draft preferences in one file replacement.
 // A nil welcome keeps the language-dependent default rather than its translation.

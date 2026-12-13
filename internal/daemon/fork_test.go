@@ -117,8 +117,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	for !hasEvent(b.events, proto.EventSessionsChanged) {
 		b.read()
 	}
-	var list proto.SessionsListResult
-	b.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
+	list := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, proto.SessionsListParams{})
 	found := false
 	for _, s := range list.Sessions {
 		found = found || s.File == v.File && s.ParentFile == i.File && s.Name == v.Name
@@ -138,8 +137,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	require.That(t, starts(t, f.root) == before, "fork started Pi")
 
 	// The fork is an ordinary session: it opens cold and takes a prompt.
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: v.File}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: v.File})
 	if s := a.snapshot(opened.Session.Session); opened.Session.Phase != proto.PhaseCold || !strings.Contains(stringify(s.Items), "FORK_TURN_TWO") {
 		t.Fatalf("%+v", opened.Session)
 	}
@@ -214,8 +212,7 @@ func TestForkRejectsChangedHistory(t *testing.T) {
 	usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
 	gone(t, pidOf(t, i))
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	users := usersUntil(a, opened.Session.Session, 3, nil)
 	// Same entries, different reply text, in place (same inode).
 	b, err := os.ReadFile(i.File)

@@ -45,13 +45,12 @@ func toolActivityDefaultExpanded(item view.Item, tools ...*ToolViews) bool {
 	}
 }
 
-func toolActivityLayout(items []view.Item, theme config.Theme, opts Options, width int) ([]string, []Block) {
-	return toolRun(items, theme, opts, width, true, false)
-}
-
 // Full groups and the three-call activity preview share child layout.
 // Explicit folds always win, including in a live group.
 func toolRun(items []view.Item, theme config.Theme, opts Options, width int, active, expanded bool) ([]string, []Block) {
+	if !expanded && !active {
+		return nil, nil
+	}
 	indent := min(2, max(0, width-1))
 	prefix := strings.Repeat(" ", indent)
 	var rows []string
@@ -69,7 +68,8 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 			maps.Copy(child.Expanded, opts.Expanded)
 			child.Expanded[it.ID] = i >= len(items)-3
 		}
-		lines, children := toolLayout(it, theme, child, max(1, width-indent))
+		// Thaw only the visible tools. Folded groups never need their JSON.
+		lines, children := toolLayout(it.MaterializeLayoutJSON(), theme, child, max(1, width-indent))
 		blocks = appendBlocks(blocks, children, len(rows))
 		for _, line := range lines {
 			rows = append(rows, prefix+line)

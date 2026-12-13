@@ -2,6 +2,7 @@ package input
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -22,42 +23,26 @@ func (p Point) after(q Point) bool  { return p.Row > q.Row || (p.Row == q.Row &&
 // row y of the visible area shows, using the textarea's own wrapping and
 // viewport offset. A row below the text resolves to the end of the draft and
 // is empty.
-func (m *Editor) rowBounds(y int, lines [][]rune) (row, start, end int) {
+func (m *Editor) rowBounds(y int) (row, start, end int, line string) {
 	s := m.Area.PositionAt(0, y)
-	row, start, end = s.Row, s.Col, 0
-	if row >= len(lines) {
-		return row, start, start
-	}
-	end = len(lines[row])
-	if n := m.Area.PositionAt(0, y+1); n.Row == row && n.Col > start {
+	line = piLineAt(m.Value(), s.Row)
+	end = utf8.RuneCountInString(line)
+	if n := m.Area.PositionAt(0, y+1); n.Row == s.Row && n.Col > s.Col {
 		end = n.Col // a soft wrap: the next visual row continues this line
 	}
-	return row, min(start, end), end
-}
-
-func (m *Editor) lines() [][]rune {
-	raw := strings.Split(m.Value(), "\n")
-	out := make([][]rune, len(raw))
-	for i, l := range raw {
-		out[i] = []rune(l)
-	}
-	return out
+	return s.Row, min(s.Col, end), end, line
 }
 
 // PointAt maps cell (x, y) of the visible text area, relative to its top-left
 // cell, to the grapheme there. Coordinates are clamped to the area.
 func (m *Editor) PointAt(x, y int) Point {
-	lines := m.lines()
 	y = min(max(0, y), max(0, m.Area.Height()-1))
-	row, start, end := m.rowBounds(y, lines)
-	if row >= len(lines) {
-		return Point{Row: row}
-	}
+	row, start, end, line := m.rowBounds(y)
 	col := m.Area.PositionAt(max(0, x), y).Col
 	if col < start || col >= end {
 		return Point{row, end, end}
 	}
-	lo, hi := graphemeAt(string(lines[row]), col)
+	lo, hi := graphemeAt(line, col)
 	return Point{row, lo, hi}
 }
 
@@ -76,38 +61,23 @@ func order(a, b Point) (start, end Point) {
 // SelectedText is the draft text between two points, both included, with
 // hard line breaks kept and soft wraps joined. It is "" for an empty draft.
 func (m *Editor) SelectedText(a, b Point) string {
-	if m.Value() == "" {
-		return ""
+	text := m.Value()
+	offset := func(row, col int) int {
+		start := lineStart(text, row)
+		line, _, _ := strings.Cut(text[start:], "\n")
+		return start + byteIndex(line, col)
 	}
-	lines := m.lines()
-	start, end := order(a, b)
-	if start.Row >= len(lines) || (start.Row == end.Row && start.Lo >= end.Hi) {
-		return ""
-	}
-	lines = lines[start.Row : min(end.Row, len(lines)-1)+1]
-	last := len(lines) - 1
-	lines[last] = lines[last][:min(end.Hi, len(lines[last]))]
-	lines[0] = lines[0][min(start.Lo, len(lines[0])):]
-	var out strings.Builder
-	for i, line := range lines {
-		if i > 0 {
-			out.WriteByte('\n')
-		}
-		out.WriteString(string(line))
-	}
-	return out.String()
+	first, last := order(a, b)
+	lo, hi := offset(first.Row, first.Lo), offset(last.Row, last.Hi)
+	return text[min(lo, hi):hi]
 }
 
 // SelectedCells is the cell range [lo, hi) of visible row y covered by the
 // selection between a and b, measured like the textarea measures cells.
 func (m *Editor) SelectedCells(y int, a, b Point) (lo, hi int, ok bool) {
-	if m.Value() == "" {
-		return 0, 0, false
-	}
-	lines := m.lines()
-	row, start, end := m.rowBounds(y, lines)
+	row, start, end, line := m.rowBounds(y)
 	first, last := order(a, b)
-	if row >= len(lines) || row < first.Row || row > last.Row {
+	if row < first.Row || row > last.Row {
 		return 0, 0, false
 	}
 	from, to := start, end
@@ -120,13 +90,13 @@ func (m *Editor) SelectedCells(y int, a, b Point) (lo, hi int, ok bool) {
 	if from >= to {
 		return 0, 0, false
 	}
-	line := lines[row]
-	for i := start; i < to; i++ {
-		w := ansi.StringWidth(string(line[i]))
-		if i < from {
+	for _, r := range line[byteIndex(line, start):byteIndex(line, to)] {
+		w := ansi.StringWidth(string(r))
+		if start < from {
 			lo += w
 		}
 		hi += w
+		start++
 	}
 	return lo, hi, hi > lo
 }

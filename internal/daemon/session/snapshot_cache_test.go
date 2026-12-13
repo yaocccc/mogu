@@ -90,7 +90,7 @@ func TestSnapshotCacheStillReconcilesLiveToolsAndAliases(t *testing.T) {
 	require.NoError(t, cached.LoadEntries(raw))
 	cache := cached.entriesCache
 	cached.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"live after snapshot"}],"timestamp":42}}`))
-	cached.tools["tool"] = Item{ToolID: "tool", Role: "tool", Details: json.RawMessage(`{"latest":true}`)}
+	cached.tools["tool"] = toolState{Item: Item{ToolID: "tool", Role: "tool", Details: json.RawMessage(`{"latest":true}`)}}
 	uncached := detachedState(cached)
 	uncached.entriesCache = nil
 	want, err := uncached.SnapshotPreparation().Prepare(nil, raw, nil)
@@ -190,5 +190,20 @@ func TestSnapshotRejectsMissingOrNullEntries(t *testing.T) {
 	// An explicit empty array remains an authoritative empty history.
 	if err := s.LoadEntries(json.RawMessage(`{"entries":[]}`)); err != nil || len(s.Items) != 0 {
 		t.Fatalf("explicit empty history: items=%d err=%v", len(s.Items), err)
+	}
+}
+
+func TestSnapshotCacheReusesOnlyUnchangedMessages(t *testing.T) {
+	var s State
+	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))
+	old := s.entriesCache
+	updated := strings.Replace(preparedHistory, "answer", "updated", 1)
+	require.NoError(t, s.LoadEntries(json.RawMessage(updated)))
+	current := s.entriesCache
+	if current == old || &old.messages["u"].message.Content[0] != &current.messages["u"].message.Content[0] {
+		t.Fatal("unchanged user message was copied during refresh")
+	}
+	if s.Items[1].Text != "updated" || old.messages["a"].projection.blocks[0].item.Text != "answer" {
+		t.Fatal("changed message reused stale content or mutated the previous snapshot")
 	}
 }

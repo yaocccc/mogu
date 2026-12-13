@@ -140,13 +140,11 @@ func crashPiRoute(t *testing.T, w *wire, root string) string {
 func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKey, row catalog.Logical, p *crashProcess, w *wire, route string) {
 	t.Helper()
 	open := func(w *wire) proto.SessionInfo {
-		var v proto.SessionOpened
-		w.call("session.open", map[string]string{"logicalId": row.ID}, &v)
+		v := callResult[proto.SessionOpened](w, "session.open", map[string]string{"logicalId": row.ID})
 		return v.Session
 	}
 	h := open(w)
-	var sel proto.SelectionResult
-	w.call("session.selectRoute", map[string]any{"session": h.Session, "expectedSelectionVersion": h.SelectionVersion, "routeId": route}, &sel)
+	sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h.Session, "expectedSelectionVersion": h.SelectionVersion, "routeId": route})
 	const opID = "one-dispatch"
 	params := map[string]any{"session": h.Session, "operationId": opID, "expectedSelectionVersion": sel.SelectionVersion, "routeId": route, "intent": "next", "text": "one tool effect"}
 	w.send("session.submit", params)
@@ -188,8 +186,7 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 		t.Fatal("recovery/open dispatched", observed)
 	}
 	params["session"] = newHandle.Session
-	var replay proto.OperationStatus
-	ws.call("session.submit", params, &replay)
+	replay := callResult[proto.OperationStatus](ws, "session.submit", params)
 	if c.state == "" { // Only an explicit send of a request never registered can dispatch.
 		require.That(t, replay.State == "accepted", replay)
 		waitFor(t, 5*time.Second, "explicit first dispatch terminal", func() bool { ws.call("operations.get", ref, &got); return got.State == "completed" })
@@ -203,8 +200,7 @@ func runCrashSubmit(t *testing.T, c cut, root, state string, src driver.NativeKe
 		want := got
 		want.State, want.Reason, want.Seq = "failed", "interrupted", replay.Seq
 		require.Thatf(t, replay == want && replay.Seq > got.Seq, "reconciled operation: %+v vs %+v", replay, got)
-		var again proto.OperationStatus
-		ws.call("session.submit", params, &again)
+		again := callResult[proto.OperationStatus](ws, "session.submit", params)
 		require.Thatf(t, again == replay, "settled replay changed: %+v vs %+v", again, replay)
 		got = replay
 	} else if replay != got {

@@ -55,11 +55,14 @@ func TestCorrelatedCallsOrderedResponseAndEvents(t *testing.T) {
 	c, e := Dial(ctx, address, "mogu_dev_clientTestCredential0001")
 	require.NoError(t, e)
 	defer c.Close()
-	done := make(chan bool, 2)
-	for _, n := range []int{42, 17} {
+	values := []int{42, 17}
+	done := make(chan bool, len(values))
+	for _, n := range values {
 		go func() { var got int; e := c.Call(ctx, "echo", n, &got); done <- e == nil && got == n }()
 	}
-	require.That(t, <-done && <-done, "responses crossed")
+	for range values {
+		require.That(t, <-done, "responses crossed")
+	}
 	require.NoError(t, c.Ordered(ctx, "close", nil, "tag"))
 	if a, b, d := <-c.Events(), <-c.Events(), <-c.Events(); a.Event != "one" || b.Tag != "tag" || b.Error.Code != proto.CodeBusy || d.Event != "two" {
 		t.Fatal(a, b, d)

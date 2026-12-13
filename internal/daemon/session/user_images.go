@@ -11,7 +11,13 @@ import (
 // userContent projects one native user record into one message. Inline references
 // already present in RPC text refer to the ordered image blocks that follow it.
 func userContent(raw json.RawMessage) (string, []Image) {
-	content := blocks(raw)
+	return userBlocks(blocks(raw))
+}
+
+func userBlocks(content []content) (string, []Image) {
+	if len(content) == 1 && content[0].Type == "text" {
+		return content[0].Text, nil
+	}
 	var textParts []string
 	for _, c := range content {
 		if c.Type == "text" {

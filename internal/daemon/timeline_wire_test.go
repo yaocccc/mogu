@@ -227,13 +227,11 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			raw, e := json.Marshal(snap)
 			must(e)
 			require.That(t, !strings.Contains(string(raw), "PRIVATE_HANDOFF"), "raw wrapper leaked")
-			var win proto.Snapshot
-			w.call(proto.MethodSessionSubscribe, proto.SessionRef{Session: id, MaxBytes: 1024}, &win)
+			win := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: id, MaxBytes: 1024})
 			require.That(t, win.ItemBase != 0, "wanted a window")
 			all := win.Items
 			for before := win.ItemBase; before > 0; {
-				var page proto.SessionHistoryPage
-				w.call(proto.MethodSessionHistory, proto.SessionHistoryParams{Session: id, Revision: win.Revision, Before: before}, &page)
+				page := callResult[proto.SessionHistoryPage](w, proto.MethodSessionHistory, proto.SessionHistoryParams{Session: id, Revision: win.Revision, Before: before})
 				require.That(t, page.ItemBase < before, page)
 				all = append(append([]view.Item(nil), page.Items...), all...)
 				before = page.ItemBase
@@ -246,8 +244,7 @@ func TestMultiBackendSegmentTimelineWire(t *testing.T) {
 			other := f.connect(t)
 			other.fails(proto.CodeUnavailable, proto.MethodSessionSubscribe, proto.SessionRef{Session: id})
 			enableLogical(other)
-			var reopened proto.SessionOpened
-			other.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: l.ID}, &reopened)
+			reopened := callResult[proto.SessionOpened](other, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: l.ID})
 			require.That(t, reopened.Session.Session == id && reflect.DeepEqual(other.snapshot(id).Items, snap.Items), "reopened timeline differs")
 			other.c.CloseNow()
 			// Simulate external loss of B's stable cursor. Its original data must not

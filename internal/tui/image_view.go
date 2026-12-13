@@ -54,7 +54,7 @@ func (m *Model) trackImageHover(msg tea.Msg) tea.Cmd {
 			m.kittyQueryID = 0
 			if string(reply.Payload) == "OK" {
 				m.kitty = &kittyPreview{id: id}
-				return tea.Raw(ansi.WindowOp(ansi.RequestCellSizeWinOp))
+				return tea.Raw(ansi.WindowOp(16)) // Request terminal cell size in pixels.
 			}
 		} else if k := m.kitty; k != nil && k.done != nil && id == k.id && string(reply.Payload) != "OK" {
 			close(k.done)
@@ -182,10 +182,7 @@ func (m *Model) imageUnderPointer() imageHover {
 		return imageHover{}
 	}
 	x := l.mainX + min(links[i].Start, l.mainW-w-1)
-	y := s.pointerY + 2
-	if above > below {
-		y = s.pointerY - h - 1
-	}
+	y := render.Variant(above > below, s.pointerY-h-1, s.pointerY+2)
 	return imageHover{tab: t.id, link: links[i], box: imagePlacement{X: x, Y: y, Width: w, Height: h}}
 }
 

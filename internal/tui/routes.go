@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
@@ -121,21 +122,11 @@ func (m *Model) thinkingKey(r proto.ModelRoute) string {
 	return strings.Join([]string{m.daemonKey(), r.BackendID, r.Provider, r.Model}, "\x00")
 }
 
-func (m *Model) thinkingPrefs() map[string]string {
-	if m.routeThinking == nil {
-		m.routeThinking, _ = config.RouteThinking()
-		if m.routeThinking == nil {
-			m.routeThinking = map[string]string{}
-		}
-	}
-	return m.routeThinking
-}
-
 func (m *Model) preferredThinking(r proto.ModelRoute) string {
 	if len(r.Thinking) == 0 {
 		return ""
 	}
-	saved := m.thinkingPrefs()[m.thinkingKey(r)]
+	saved := config.RouteThinking.Values(&m.routeThinking)[m.thinkingKey(r)]
 	for _, level := range []string{saved, "high", "medium", "xhigh"} {
 		if level != "" && slices.Contains(r.Thinking, level) {
 			return level
@@ -145,20 +136,13 @@ func (m *Model) preferredThinking(r proto.ModelRoute) string {
 }
 
 func (m *Model) rememberThinking(key, level string) {
-	m.thinkingPrefs()[key] = level
-	if err := config.SaveRouteThinking(key, level); err != nil {
+	if err := config.RouteThinking.Save(&m.routeThinking, key, level); err != nil {
 		m.warn(m.tr("Could not save thinking preference", "思考档位偏好保存失败"))
 	}
 }
 
 func (m *Model) speedPrefs() map[string]string {
-	if m.routeSpeed == nil {
-		m.routeSpeed, _ = config.RouteSpeed()
-		if m.routeSpeed == nil {
-			m.routeSpeed = map[string]string{}
-		}
-	}
-	return m.routeSpeed
+	return config.RouteSpeed.Values(&m.routeSpeed)
 }
 
 // preferredSpeed is this client's saved native speed for the route, or ""
@@ -175,13 +159,7 @@ func (m *Model) preferredSpeed(r proto.ModelRoute) string {
 
 // rememberSpeed saves an explicit level; "" (auto) clears the choice.
 func (m *Model) rememberSpeed(r proto.ModelRoute, level string) error {
-	key := m.thinkingKey(r)
-	if level == "" {
-		delete(m.speedPrefs(), key)
-	} else {
-		m.speedPrefs()[key] = level
-	}
-	return config.SaveRouteSpeed(key, level)
+	return config.RouteSpeed.Save(&m.routeSpeed, m.thinkingKey(r), level)
 }
 
 // submitSpeed validates the saved speed against the catalog route being sent.
@@ -444,21 +422,15 @@ func (m *Model) routeLevel(t *tab, level string) tea.Cmd {
 		if len(r.Thinking) == 0 {
 			return nil
 		}
-		level = r.Thinking[(slices.Index(r.Thinking, cur)+1)%len(r.Thinking)]
+		level = nextThinking(r.Thinking, cur)
 	}
 	return m.chooseRoute(t, r.RouteID, level)
 }
 func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft string, images []view.Image) step {
 	op := operationID()
 	t.sendingOp = op
-	if t.operations == nil {
-		t.operations = map[string]proto.OperationStatus{}
-	}
-	if t.unsent == nil {
-		t.unsent = map[string]echo{}
-	}
-	t.unsent[op] = echo{source: t.logicalID, draft: draft, images: images}
-	t.operations[op] = proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"}
+	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images})
+	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"})
 	speed := m.submitSpeed(t, id, intent)
 	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}
 	if m.nativeHandoff() {
@@ -595,10 +567,7 @@ func (t *tab) runningOperation() string {
 
 func (t *tab) rememberStatus(s proto.OperationStatus) {
 	if s.Seq != 0 || s.State == "acknowledged" {
-		if t.latest == nil {
-			t.latest = map[string]proto.OperationStatus{}
-		}
-		t.latest[s.OperationID] = s
+		maputil.Put(&t.latest, s.OperationID, s)
 	} else {
 		delete(t.latest, s.OperationID)
 	}

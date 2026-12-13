@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -69,14 +70,14 @@ func TestLiveEntryAndExplicitBranchSwitch(t *testing.T) {
 	entry := planEntry("new-entry", "completed")
 	raw, err := json.Marshal(map[string]any{"type": "entry_appended", "entry": entry})
 	require.NoError(t, err)
-	s.ObserveEvent(raw)
+	s.observeRaw(raw)
 	revision := s.PlanRevision
 	p := s.NewSnapshot(nil)
 	p.ObserveEntry(planEntry("old-entry", "pending"))
 	s.Commit(p, false)
 	status(t, &s, "completed")
 	// The same plan arriving in a nested execution must not disturb its entry cursor.
-	s.ObserveEvent(json.RawMessage(`{"type":"tool_execution_end","toolName":"update_plan","toolCallId":"nested","parentToolCallId":"parent","result":{"details":{"plan":[{"id":"a","goal":"Inspect","status":"completed"}]}}}`))
+	s.observeRaw(json.RawMessage(`{"type":"tool_execution_end","toolName":"update_plan","toolCallId":"nested","parentToolCallId":"parent","result":{"details":{"plan":[{"id":"a","goal":"Inspect","status":"completed"}]}}}`))
 	require.That(t, s.liveEntry == "new-entry" && s.liveTool == "" && s.PlanRevision == revision, "nested result changed the authoritative entry cursor")
 	caughtUp := s.NewSnapshot(nil)
 	caughtUp.ObserveEntry(entry)
@@ -102,7 +103,7 @@ func TestFallbackResetAndIgnoredMessages(t *testing.T) {
 	other.ToolName = "native-or-unknown"
 	s.ObserveMessage(other, true)
 	for _, raw := range []string{`{`, `{"type":"unknown"}`, `{"type":"entry_appended","entry":{"type":"custom","customType":"other","data":{"version":1,"plan":[]}}}`} {
-		s.ObserveEvent(json.RawMessage(raw))
+		s.observeRaw(json.RawMessage(raw))
 	}
 	require.That(t, len(s.Plan) == 0 && s.PlanRevision == 0, "irrelevant data installed a projection")
 	messages := []Message{planMessage("a", "pending"), planMessage("b", "completed")}
@@ -133,4 +134,11 @@ func TestSnapshotMetricsPreferNewestActiveAncestor(t *testing.T) {
 	}
 	require.That(t, p.Compaction("unrelated") == nil && s.NewSnapshot(nil).Compaction("c") == nil, "metrics escaped their active branch")
 	require.That(t, HideMessage("custom", "web-search-content-ready") && !HideMessage("custom", "other"), "Web composition is missing or too broad")
+}
+
+func (s *State) observeRaw(raw json.RawMessage) {
+	var event extensionapi.SessionEvent
+	if json.Unmarshal(raw, &event) == nil {
+		s.ObserveEvent(event)
+	}
 }

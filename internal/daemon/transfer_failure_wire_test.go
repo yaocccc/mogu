@@ -61,14 +61,12 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 			w := f.connect(t)
 			defer w.c.CloseNow()
 			w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-			var list proto.ModelsPreviewResult
-			w.call("models.preview", map[string]string{"cwd": cwd}, &list)
+			list := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cwd})
 			rs := map[string]string{}
 			for _, r := range list.Routes {
 				rs[r.BackendID] = r.RouteID
 			}
-			var open proto.SessionOpened
-			w.call("session.new", map[string]string{"creationId": "create", "cwd": cwd, "routeId": rs["a"]}, &open)
+			open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "create", "cwd": cwd, "routeId": rs["a"]})
 			h := open.Session.Session
 			meta := w.snapshot(h).Meta
 			var op proto.OperationStatus
@@ -77,8 +75,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 			src := <-a.opened
 			if mode == "queued" {
 				turn := op.NativeReceipt
-				var p proto.SelectionResult
-				w.call("session.selectRoute", map[string]any{"session": h, "routeId": rs["b"], "expectedSelectionVersion": meta.SelectionVersion}, &p)
+				p := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": rs["b"], "expectedSelectionVersion": meta.SelectionVersion})
 				req["routeId"], req["operationId"], req["text"], req["expectedSelectionVersion"] = rs["b"], "frozen", "next", p.SelectionVersion
 				w.call("session.submit", req, &op)
 				require.That(t, op.State == "queued" && b.Counts().Opened == 0, op)
@@ -100,8 +97,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				w.call("operations.get", map[string]string{"operationId": "prior"}, &op)
 				return op.State == "completed"
 			})
-			var pick proto.SelectionResult
-			w.call("session.selectRoute", map[string]any{"session": h, "expectedSelectionVersion": meta.SelectionVersion, "routeId": rs["b"]}, &pick)
+			pick := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "expectedSelectionVersion": meta.SelectionVersion, "routeId": rs["b"]})
 			req["routeId"], req["operationId"], req["text"], req["expectedSelectionVersion"] = rs["b"], "switch", "next", pick.SelectionVersion
 			want := "failed"
 			switch mode {

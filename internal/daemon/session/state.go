@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 )
 
 type content struct {
@@ -51,6 +54,7 @@ type entry struct {
 	Type, ID      string
 	ParentID      *string `json:"parentId"`
 	Message       json.RawMessage
+	preview       *previewMessage // cold files only; dropped before caching the path
 	Summary, Name string
 	CustomType    string
 	Data          json.RawMessage
@@ -62,7 +66,9 @@ type entry struct {
 	Usage         json.RawMessage `json:"usage,omitempty"`
 }
 
-func keyOf(m message) string {
+func keyOf(m message) string { return m.key(m.contentBlocks()) }
+
+func (m message) key(parts []content) string {
 	// Several queued messages can share Date.now(). Include canonical content,
 	// not just the timestamp, so distinct messages never overwrite each other.
 	// Encode the canonical blocks directly in the original wire-field order.
@@ -73,28 +79,32 @@ func keyOf(m message) string {
 		CustomType string    `json:"customType,omitempty"`
 		Content    []content `json:"content"`
 		messageJSON
-	}{m.Role, m.CustomType, m.contentBlocks(), messageJSON(m)})
+	}{m.Role, m.CustomType, parts, messageJSON(m)})
 	if err != nil {
 		// A partial block may contain invalid raw arguments. The original
 		// two-step encoder then hashed a null content field, not an empty key.
-		m.Content, _ = json.Marshal(m.contentBlocks())
+		m.Content, _ = json.Marshal(parts)
 		b, _ = json.Marshal(messageJSON(m))
 	}
 	return fmt.Sprintf("%s:%x", m.Role, sha256.Sum256(b))
 }
 func blocks(raw json.RawMessage) []content {
+	parts, _ := parseBlocks(raw)
+	return parts
+}
+func parseBlocks(raw json.RawMessage) ([]content, error) {
 	// Structured content is the common case. Trying the legacy string shape
 	// first validates and walks the entire array just to get a type error.
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && (trimmed[0] == '"' || trimmed[0] == 'n') {
 		var text string
 		if json.Unmarshal(raw, &text) == nil {
-			return []content{{Type: "text", Text: text}}
+			return []content{{Type: "text", Text: text}}, nil
 		}
 	}
 	var out []content
-	_ = json.Unmarshal(raw, &out)
-	return out
+	err := json.Unmarshal(raw, &out)
+	return out, err
 }
 func textOf(raw json.RawMessage) string {
 	return blockText(blocks(raw))
@@ -121,7 +131,7 @@ func blockText(content []content) string {
 }
 func (s *State) init() {
 	if s.tools == nil {
-		s.tools = map[string]Item{}
+		s.tools = map[string]toolState{}
 	}
 	if s.aliases == nil {
 		s.aliases = map[string]string{}
@@ -217,10 +227,7 @@ func (s *State) LoadEntries(raw json.RawMessage) error {
 	}
 	// Parsing is the only fallible step. A synchronous load can reconcile
 	// directly with this owner's projection, without a detached round trip.
-	next := s.Detached()
-	next.extensionState = s.extensionState
-	next.loadParsedEntries(parsed)
-	*s = next
+	s.loadParsedEntries(parsed)
 	return nil
 }
 
@@ -228,6 +235,10 @@ func (s *State) LoadEntries(raw json.RawMessage) error {
 // owner. Extension capabilities are available only on the owner.
 func (s *State) loadParsedEntries(parsed *snapshotCache) bool {
 	leaf, path, seen := parsed.leaf, parsed.path, parsed.pathIDs
+	// A preparation may be reused concurrently. Rebuild the history and
+	// copy only the two containers updated during reconciliation.
+	s.live = slices.Clone(s.live)
+	s.aliases = maps.Clone(s.aliases)
 	s.init()
 	branchChanged := s.leaf != "" && leaf != s.leaf && !seen[s.leaf]
 	priorDetails := map[string]json.RawMessage{}
@@ -236,7 +247,9 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) bool {
 		// Compare the current snapshot when a refresh races message_end.
 		for i := range s.live {
 			r := &s.live[i]
-			r.key = keyOf(r.msg)
+			if r.msg.stream != nil || r.key == "" {
+				r.key = keyOf(r.msg)
+			}
 			s.aliases[r.key] = cmp.Or(s.aliases[r.key], r.id)
 		}
 		for _, records := range [][]record{s.records, s.live} {
@@ -252,10 +265,10 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) bool {
 			}
 		}
 	}
-	var next []record
+	next := slices.Grow([]record(nil), len(parsed.messages))
 	keys := map[string]bool{}
 	persistedTools := map[string]bool{}
-	usedIDs := map[string]bool{}
+	usedIDs := make(map[string]bool, len(parsed.messages))
 	previousRecords := make(map[string]*record, len(s.records))
 	for i := range s.records {
 		r := &s.records[i]
@@ -285,9 +298,14 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) bool {
 				s.aliases[k] = id
 			}
 			usedIDs[id] = true
-			keys[k] = true
+			if len(s.live) > 0 && !branchChanged {
+				keys[k] = true
+			}
 			r := record{id: id, entryID: e.ID, key: k, msg: m}
-			if previous != nil && previous.id == id && previous.key == k {
+			if id == e.ID && k == cached.key {
+				r.projection = cached.projection
+			}
+			if r.projection == nil && previous != nil && previous.id == id && previous.key == k {
 				r.projection = previous.projection
 			}
 			next = append(next, r)
@@ -303,7 +321,7 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) bool {
 	// leak transient messages/tools from the branch being left.
 	if branchChanged {
 		s.live = nil
-		s.tools = map[string]Item{}
+		s.tools = map[string]toolState{}
 		s.toolIDs = nil
 		s.active = ""
 	}
@@ -349,56 +367,6 @@ func (s *State) LoadMessages(raw json.RawMessage) error {
 	s.project()
 	return nil
 }
-func (s *State) upsert(m message, finished bool) {
-	s.init()
-	s.observeExtensionMessage(m, finished)
-	if m.Role == "toolResult" {
-		m.partial = !finished
-	}
-	k := keyOf(m)
-	for i := range s.live {
-		r := &s.live[i]
-		if r.key == k || (m.Role == "assistant" && r.id == s.active) || (m.Role == "toolResult" && r.msg.Role == "toolResult" && m.ToolCallID != "" && m.ToolCallID == r.msg.ToolCallID) {
-			if m.Role == "toolResult" {
-				if !r.msg.partial && !finished {
-					return
-				}
-				if len(m.Details) == 0 {
-					m.Details = r.msg.Details
-				}
-				if len(m.Content) == 0 {
-					m.Content = r.msg.Content
-				}
-				m.IsError = cmp.Or(m.IsError, r.msg.IsError)
-				k = keyOf(m)
-			}
-			old := r.key
-			r.msg = m
-			r.projection = nil
-			r.key = k
-			s.aliases[k] = r.id
-			if old != k {
-				delete(s.aliases, old)
-			}
-			if finished && r.id == s.active {
-				s.active = ""
-			}
-			s.project()
-			return
-		}
-	}
-	for _, r := range s.records {
-		if r.key == k {
-			return
-		}
-	}
-	id := s.appendLive("live", k, m)
-	if m.Role == "assistant" && !finished {
-		s.active = id
-	}
-	s.project()
-}
-
 func (s *State) appendLive(prefix, key string, m message) string {
 	s.serial++
 	id := prefix + "-" + strconv.FormatUint(s.serial, 10)
@@ -409,50 +377,88 @@ func (s *State) appendLive(prefix, key string, m message) string {
 	return id
 }
 
-// ApplyBatch applies every event in order, including extension observations,
-// but rebuilds the transcript projection only once. Callers must flush the batch
-// before acting on an event that needs the intermediate projected state.
-func (s *State) ApplyBatch(events []json.RawMessage) (refresh bool) {
-	deferred := s.deferProjection
-	s.deferProjection = true
-	defer func() {
-		s.deferProjection = deferred
-		if !deferred && s.projectionPending {
-			s.projectionPending = false
-			s.project()
-		}
-	}()
-	for _, raw := range events {
-		refresh = s.Apply(raw) || refresh
-	}
-	return refresh
+type assistantUpdate struct {
+	Type                         string
+	ContentIndex                 int
+	Delta, Content, ID, ToolName string
+	ToolCall                     json.RawMessage
+	Message, Error               json.RawMessage
+}
+type event struct {
+	extensionapi.SessionEvent
+	Message, TurnIndex    json.RawMessage
+	AssistantMessageEvent assistantUpdate
+	ParentToolCallID      string
+	Args, PartialResult   json.RawMessage
+	Steering, FollowUp    []string
+	Name, Level           string
+}
+
+// Batch-local state never escapes to a checkpoint or another projector.
+type eventBatch struct {
+	*State
+	dirty, refresh bool
 }
 
 func (s *State) Apply(raw json.RawMessage) bool {
-	var e struct {
-		Type                  string
-		Message               json.RawMessage
-		AssistantMessageEvent struct {
-			Type                         string
-			ContentIndex                 int
-			Delta, Content, ID, ToolName string
-			ToolCall                     json.RawMessage
-			Message, Error               json.RawMessage
+	return s.ApplyBatch([]json.RawMessage{raw})
+}
+
+// ApplyBatch observes every event in order, but only projects the final state.
+// Adjacent deltas for the same block can share one immutable replacement. A
+// snapshot, even one accompanying a delta, remains authoritative.
+func (s *State) ApplyBatch(events []json.RawMessage) bool {
+	return s.ApplyLiveBatch(events, nil, time.Time{})
+}
+
+// ApplyLiveBatch feeds both projections in native order. Usage sees each
+// individual delta before transcript coalescing, including worker results.
+func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, now time.Time) bool {
+	batch := eventBatch{State: s}
+	var pending assistantUpdate
+	var deltas strings.Builder
+	flush := func() {
+		if pending.Type != "" {
+			pending.Delta = deltas.String()
+			batch.updateBlock(pending)
+			deltas.Reset()
+			pending = assistantUpdate{}
 		}
-		ToolCallID, ToolName        string
-		ParentToolCallID            string
-		Args, PartialResult, Result json.RawMessage
-		IsError                     *bool
-		Steering, FollowUp          []string
-		Name, Level                 string
-		Entry                       json.RawMessage
 	}
-	if json.Unmarshal(raw, &e) != nil {
-		return false
+	for _, raw := range events {
+		var e event
+		if json.Unmarshal(raw, &e) != nil {
+			if working != nil {
+				working.Apply(raw, now)
+			}
+			continue
+		}
+		if working != nil {
+			working.apply(e, now)
+		}
+		s.init()
+		s.observeExtensionEvent(e.SessionEvent)
+		u := e.AssistantMessageEvent
+		if len(events) > 1 && e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") &&
+			(u.Type == "text_delta" || u.Type == "thinking_delta" || u.Type == "toolcall_delta") {
+			if pending.Type != u.Type || pending.ContentIndex != u.ContentIndex {
+				flush()
+				pending = u
+			}
+			deltas.WriteString(u.Delta)
+			continue
+		}
+		flush()
+		batch.applyEvent(e)
 	}
-	s.init()
-	s.observeExtensionEvent(raw)
-	refresh := false
+	flush()
+	if batch.dirty {
+		s.project()
+	}
+	return batch.refresh
+}
+
+func (s *eventBatch) applyEvent(e event) {
 	switch e.Type {
 	case "agent_start":
 		s.markMetadata("isStreaming")
@@ -465,11 +471,11 @@ func (s *State) Apply(raw json.RawMessage) bool {
 		s.runActive = false
 		s.Compacting = false
 		s.active = ""
-		refresh = true
+		s.refresh = true
 	case "compaction_start", "compaction_end":
 		s.markMetadata("isCompacting")
 		s.Compacting = e.Type == "compaction_start"
-		refresh = !s.Compacting
+		s.refresh = s.refresh || !s.Compacting
 	case "queue_update":
 		s.markMetadata("steering", "followUp")
 		s.Steering = e.Steering
@@ -481,7 +487,7 @@ func (s *State) Apply(raw json.RawMessage) bool {
 		s.markMetadata("thinkingLevel")
 		s.Thinking = e.Level
 	case "entry_appended":
-		refresh = true
+		s.refresh = true
 	case "message_start", "message_end", "message_update":
 		// Older Pi versions can supply a whole snapshot even on an update.
 		if len(e.Message) > 0 && string(e.Message) != "null" {
@@ -506,70 +512,7 @@ func (s *State) Apply(raw json.RawMessage) bool {
 			}
 			break
 		}
-		if u.ContentIndex < 0 || u.ContentIndex > 100000 {
-			break
-		}
-		var r *record
-		for i := range s.live {
-			if s.live[i].id == s.active {
-				r = &s.live[i]
-				break
-			}
-		}
-		if r == nil {
-			s.active = s.appendLive("live", "", message{Role: "assistant", stream: []content{}})
-			r = &s.live[len(s.live)-1]
-		}
-		b := r.msg.contentBlocks()
-		if r.msg.stream != nil {
-			// Checkpoints and background preparations may still hold this
-			// message version. Never mutate their blocks or slice backing array.
-			b = slices.Clone(b)
-		}
-		for len(b) <= u.ContentIndex {
-			b = append(b, content{})
-		}
-		c := &b[u.ContentIndex]
-		switch u.Type {
-		case "text_start":
-			c.Type = "text"
-		case "text_delta":
-			c.Type = "text"
-			c.Text += u.Delta
-		case "text_end":
-			c.Type = "text"
-			c.Text = u.Content
-		case "thinking_start":
-			c.Type = "thinking"
-		case "thinking_delta":
-			c.Type = "thinking"
-			c.Thinking += u.Delta
-		case "thinking_end":
-			c.Type = "thinking"
-			c.Thinking = u.Content
-		case "toolcall_start":
-			c.Type = "toolCall"
-			c.ID = u.ID
-			c.Name = u.ToolName
-		case "toolcall_delta":
-			c.Type = "toolCall"
-			c.Data += u.Delta
-		case "toolcall_end":
-			var final content
-			if json.Unmarshal(u.ToolCall, &final) == nil {
-				*c = final
-			}
-		}
-		for i := range b {
-			if b[i].Arguments == nil {
-				// The previous JSON round-trip materialized absent raw
-				// arguments as null; preserve that projection distinction.
-				b[i].Arguments = json.RawMessage("null")
-			}
-		}
-		r.msg.Content, r.msg.stream = nil, b
-		r.projection = nil
-		s.project()
+		s.updateBlock(u)
 	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
 		// Nested calls belong to their parent's result/details, not the
 		// transcript. Caching them here leaves orphan tools at the end of
@@ -612,29 +555,147 @@ func (s *State) Apply(raw json.RawMessage) bool {
 			t.Error = *e.IsError
 			t.errorKnown = true
 		}
-		estimateItem(&t)
+		t.estimate()
 		s.tools[e.ToolCallID] = t
-		s.project()
+		s.dirty = true
 	}
-	return refresh
 }
-func (s *State) project() {
-	if s.deferProjection {
-		s.projectionPending = true
+
+func (s *eventBatch) upsert(m message, finished bool) {
+	s.observeExtensionMessage(m, finished)
+	if m.Role == "toolResult" {
+		m.partial = !finished
+	}
+	k := keyOf(m)
+	for i := range s.live {
+		r := &s.live[i]
+		if r.key == k || (m.Role == "assistant" && r.id == s.active) || (m.Role == "toolResult" && r.msg.Role == "toolResult" && m.ToolCallID != "" && m.ToolCallID == r.msg.ToolCallID) {
+			if m.Role == "toolResult" {
+				if !r.msg.partial && !finished {
+					return
+				}
+				if len(m.Details) == 0 {
+					m.Details = r.msg.Details
+				}
+				if len(m.Content) == 0 {
+					m.Content = r.msg.Content
+				}
+				m.IsError = cmp.Or(m.IsError, r.msg.IsError)
+				k = keyOf(m)
+			}
+			old := r.key
+			r.msg = m
+			r.projection = nil
+			r.key = k
+			s.aliases[k] = r.id
+			if old != k {
+				delete(s.aliases, old)
+			}
+			if finished && r.id == s.active {
+				s.active = ""
+			}
+			s.dirty = true
+			return
+		}
+	}
+	for _, r := range s.records {
+		if r.key == k {
+			return
+		}
+	}
+	id := s.appendLive("live", k, m)
+	if m.Role == "assistant" && !finished {
+		s.active = id
+	}
+	s.dirty = true
+}
+
+func (s *eventBatch) updateBlock(u assistantUpdate) {
+	if u.ContentIndex < 0 || u.ContentIndex > 100000 {
 		return
 	}
-	// A streaming delta usually replaces one block. Allow one new block beyond
-	// the previous display size, bounded by the new history after branch navigation.
-	items := make([]Item, 0, min(len(s.Items)+1, len(s.records)+len(s.live)+len(s.toolIDs)))
-	messageIndex := 0
-	toolIndex := map[string]int{}
-	appendTool := func(t Item) {
-		if idx, ok := toolIndex[t.ToolID]; ok {
-			items[idx] = mergeTool(t, items[idx])
-		} else {
-			toolIndex[t.ToolID] = len(items)
-			items = append(items, t)
+	var r *record
+	for i := len(s.live) - 1; i >= 0; i-- {
+		if s.live[i].id == s.active {
+			r = &s.live[i]
+			break
 		}
+	}
+	if r == nil {
+		s.active = s.appendLive("live", "", message{Role: "assistant", stream: []content{}})
+		r = &s.live[len(s.live)-1]
+	}
+	b := r.msg.contentBlocks()
+	if r.msg.stream != nil {
+		// Checkpoints and background preparations may still hold this
+		// message version. Never mutate their blocks or slice backing array.
+		b = slices.Clone(b)
+	}
+	if extra := u.ContentIndex + 1 - len(b); extra > 0 {
+		b = append(b, make([]content, extra)...)
+	}
+	c := &b[u.ContentIndex]
+	switch u.Type {
+	case "text_start", "text_delta", "text_end":
+		c.Type = "text"
+		if u.Type == "text_delta" {
+			c.Text += u.Delta
+		} else if u.Type == "text_end" {
+			c.Text = u.Content
+		}
+	case "thinking_start", "thinking_delta", "thinking_end":
+		c.Type = "thinking"
+		if u.Type == "thinking_delta" {
+			c.Thinking += u.Delta
+		} else if u.Type == "thinking_end" {
+			c.Thinking = u.Content
+		}
+	case "toolcall_start":
+		c.Type = "toolCall"
+		c.ID = u.ID
+		c.Name = u.ToolName
+	case "toolcall_delta":
+		c.Type = "toolCall"
+		c.Data += u.Delta
+	case "toolcall_end":
+		var final content
+		if json.Unmarshal(u.ToolCall, &final) == nil {
+			*c = final
+		}
+	}
+	for i := range b {
+		if b[i].Arguments == nil {
+			// The previous JSON round-trip materialized absent raw
+			// arguments as null; preserve that projection distinction.
+			b[i].Arguments = json.RawMessage("null")
+		}
+	}
+	r.msg.Content, r.msg.stream = nil, b
+	r.projection = nil
+	s.dirty = true
+}
+
+func (s *State) project() {
+	// Reserve one item per record on initial load. Live tools may arrive
+	// before their records, but a branch change must not pin the old capacity.
+	n := len(s.records) + len(s.live)
+	items := make([]Item, 0, min(max(len(s.Items)+1, n), n+len(s.toolIDs)))
+	messageIndex := 0
+	type slot struct {
+		index  int
+		fields toolFields
+	}
+	toolIndex := map[string]slot{}
+	appendTool := func(t toolState) {
+		at, found := toolIndex[t.ToolID]
+		if found {
+			t = mergeTool(t, toolState{items[at.index], at.fields})
+			items[at.index] = t.Item
+		} else {
+			at.index = len(items)
+			items = append(items, t.Item)
+		}
+		toolIndex[t.ToolID] = slot{at.index, t.toolFields}
 	}
 	for _, records := range [][]record{s.records, s.live} {
 		for i := range records {
@@ -657,7 +718,7 @@ func (s *State) project() {
 					t.Running = r.id == s.active
 				}
 				if block.tool {
-					appendTool(t)
+					appendTool(toolState{t, block.fields})
 				} else {
 					items = append(items, t)
 				}
@@ -665,28 +726,26 @@ func (s *State) project() {
 		}
 	}
 	// Overlay authoritative live tool output without losing persisted arguments.
-	for id, idx := range toolIndex {
-		if t, ok := s.tools[id]; ok {
-			ordinal := items[idx].MessageIndex
-			if items[idx].final {
-				// A completed message/history result supersedes an older partial
-				// execution event, but may omit details known from that event.
-				items[idx] = mergeTool(items[idx], t)
+	for id, at := range toolIndex {
+		t := toolState{items[at.index], at.fields}
+		if live, ok := s.tools[id]; ok {
+			// A completed history result wins over older execution events,
+			// but may omit details known only to the live overlay.
+			ordinal := t.MessageIndex
+			if t.final {
+				t = mergeTool(t, live)
 			} else {
-				items[idx] = mergeTool(t, items[idx])
+				t = mergeTool(live, t)
 			}
-			items[idx].MessageIndex = ordinal
+			t.MessageIndex = ordinal
 		}
+		t.estimate()
+		items[at.index] = t.Item
 	}
-	// A start may precede the assistant snapshot. Preserve arrival order below.
+	// A start may precede the assistant snapshot. Preserve arrival order.
 	for _, id := range s.toolIDs {
 		if _, ok := toolIndex[id]; !ok {
-			items = append(items, s.tools[id])
-		}
-	}
-	for i := range items {
-		if items[i].Role == "tool" {
-			estimateItem(&items[i])
+			items = append(items, s.tools[id].Item)
 		}
 	}
 	if len(items) == 0 {

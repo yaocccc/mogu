@@ -21,8 +21,12 @@ func padded(s string, w int, marker string) string {
 	if w < 1 {
 		return ""
 	}
-	s = ansi.Truncate(s, w, marker)
-	return s + strings.Repeat(" ", max(0, w-ansi.StringWidth(s)))
+	n := ansi.StringWidth(s)
+	if n > w {
+		s = ansi.Truncate(s, w, marker)
+		n = ansi.StringWidth(s)
+	}
+	return s + strings.Repeat(" ", max(0, w-n))
 }
 
 // line makes untrusted backend text safe for a single terminal row.
@@ -31,7 +35,7 @@ func line(s string) string { return strings.Join(strings.Fields(render.Clean(s))
 // wrapText cleans untrusted text and wraps it to w cells, keeping paragraphs.
 func wrapText(s string, w int) []string {
 	var out []string
-	for _, p := range strings.Split(render.Clean(s), "\n") {
+	for p := range strings.SplitSeq(render.Clean(s), "\n") {
 		p = strings.TrimRight(p, " \t")
 		out = append(out, strings.Split(ansi.Hardwrap(ansi.Wordwrap(p, max(1, w), ""), max(1, w), true), "\n")...)
 	}
@@ -153,15 +157,6 @@ func tokens(v float64) string {
 }
 
 func itoa(n int) string { return fmt.Sprint(n) }
-
-// splitRows splits a rendered block into exactly h rows.
-func splitRows(s string, h int) []string {
-	rows := strings.Split(s, "\n")
-	for len(rows) < h {
-		rows = append(rows, "")
-	}
-	return rows[:h]
-}
 
 func rowAt(rows []string, i int) string {
 	if i >= 0 && i < len(rows) {

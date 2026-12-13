@@ -145,7 +145,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 			if size > 16<<20 || !strings.HasPrefix(im.MIMEType, "image/") || strings.TrimSpace(im.Data) == "" {
 				return errors.New("invalid image input")
 			}
-			if _, err := base64.StdEncoding.DecodeString(im.Data); err != nil {
+			if !driver.ValidImageData(im.Data, base64.StdEncoding) {
 				return errors.New("invalid image encoding")
 			}
 		}

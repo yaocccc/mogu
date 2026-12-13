@@ -47,7 +47,10 @@ func init() {
 				return m.routeLevel(m.cur, arg)
 			}
 			if m.cur.offline() {
-				return m.offlineThinking(m.cur, arg)
+				if arg == actCycle {
+					return m.cyclePreview(m.cur, proto.MethodSessionThinkingLevels, 1)
+				}
+				return m.stageThinking(m.cur, arg)
 			}
 			return m.setThinking(m.sid(), arg)
 		}},

@@ -117,7 +117,7 @@ func TestToolActivityUsesAvailableWidth(t *testing.T) {
 		item := view.Item{ID: "tool", Role: "tool", ToolName: name, Running: true}
 		for _, width := range []int{1, 20, 80, 120, 180} {
 			opts := Options{ExpandTools: true, Expanded: map[string]bool{item.ID: true}}
-			rows, _ := toolActivityLayout([]view.Item{item}, testTheme(), opts, width)
+			rows, _ := toolRun([]view.Item{item}, testTheme(), opts, width, true, false)
 			indent := min(2, width-1)
 			want, _ := toolLayout(item, testTheme(), opts, width-indent)
 			require.Thatf(t, len(rows) == len(want), "%s at width %d: different layout height", name, width)
@@ -134,7 +134,7 @@ func TestToolActivityOmissionRow(t *testing.T) {
 		for i := range items {
 			items[i] = view.Item{Role: "tool", ToolName: "read"}
 		}
-		rows, _ := toolActivityLayout(items, testTheme(), Options{}, 80)
+		rows, _ := toolRun(items, testTheme(), Options{}, 80, true, false)
 		require.That(t, !strings.ContainsAny(ansi.Strip(strings.Join(rows, "\n")), "╭╮╰╯│─"), "activity must not have a card border")
 		first := strings.Trim(ansi.Strip(rows[0]), " │")
 		require.Thatf(t, (first == "…") == (count > 3), "count %d: first row %q", count, first)

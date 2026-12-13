@@ -33,54 +33,12 @@ func (s *Server) scanState() []proto.ScanStatus {
 	}
 	return out
 }
-func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
-	var result any
+
+// The caller has already resolved the method. Session mutations and open
+// share the catalog's missing-row mapping; native handlers own deferred replies.
+func (s *Server) changeSession(p *peer, f proto.Frame) {
 	var err error
 	switch f.Method {
-	case proto.MethodClientEnableFeatures:
-		var v proto.ClientFeatures
-		err = decode(f.Params, &v)
-		if err == nil {
-			if slices.Contains(v.Features, proto.FeatureLogicalSessions) {
-				p.logical.Store(true)
-			}
-			if p.logical.Load() && slices.Contains(s.info.Features, proto.FeatureModelRoutes) && slices.Contains(v.Features, proto.FeatureModelRoutes) {
-				p.routes.Store(true)
-			}
-			v.Features = []string{}
-			if p.routes.Load() {
-				v.Features = append(v.Features, proto.FeatureModelRoutes)
-			}
-			if p.logical.Load() {
-				v.Features = append(v.Features, proto.FeatureLogicalSessions)
-			}
-			result = v
-		}
-	case proto.MethodSessionsList, proto.MethodSessionsDirs:
-		if !p.logical.Load() {
-			if _, _, ok := s.legacyInstance(); ok {
-				return false
-			}
-			if f.Method == proto.MethodSessionsList {
-				result = proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
-			} else {
-				result = proto.DirsResult{Dirs: []string{}}
-			}
-			break
-		}
-		if f.Method == proto.MethodSessionsList {
-			result, err = s.logicalList(p.ctx, f)
-			break
-		}
-		var opts proto.DirsParams
-		if err = decode(f.Params, &opts); err == nil {
-			var dirs []string
-			dirs, err = s.logicalDirs(p.ctx)
-			if opts.Limit > 0 {
-				dirs = dirs[:min(len(dirs), limit(opts.Limit, 2000))]
-			}
-			result = proto.DirsResult{Dirs: dirs, Discovery: s.scanState()}
-		}
 	case proto.MethodSessionOpen:
 		var v proto.SessionOpenParams
 		if err = decode(f.Params, &v); err != nil {
@@ -110,7 +68,7 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 						h.touch()
 						p.reply(f.ID, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
 					}) {
-						return true
+						return
 					}
 				}
 			}
@@ -118,7 +76,7 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 		if err == nil {
 			err = s.openLogical(p, f.ID, row)
 			if err == nil {
-				return true
+				return
 			}
 		}
 	case proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsRename, proto.MethodSessionsDelete:
@@ -134,7 +92,7 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 		editFile := v.rename || f.Method == proto.MethodSessionsDelete
 		if editFile && v.LogicalID == "" {
 			s.mutate(p, f.ID, v)
-			return true
+			return
 		}
 		if !p.logical.Load() {
 			err = logicalUnavailable("feature_required")
@@ -166,7 +124,7 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 					// A logical delete is never a forced file-only mutation.
 					v.File, v.LogicalID, v.Force = file, row.ID, false
 					s.mutate(p, f.ID, v)
-					return true
+					return
 				}
 				err = s.mutateLogicalPi(p.ctx, row, ms[0], v.rename, v.Name)
 				break
@@ -189,14 +147,11 @@ func (s *Server) logicalDispatch(p *peer, f proto.Frame) bool {
 			s.refreshLogicalName(p.ctx, v.LogicalID)
 			s.changed()
 		}
-	default:
-		return false
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(proto.CodeNotFound, "unknown logical session")
 	}
-	p.reply(f.ID, result, err)
-	return true
+	p.reply(f.ID, nil, err)
 }
 
 // Keep manual aliases, pins and LastUsed in the project service. Derived
@@ -257,12 +212,8 @@ func (s *Server) refreshLogicalName(ctx context.Context, id string) {
 }
 
 // Resolve page membership in a snapshot; only then consult live/native display metadata.
-func (s *Server) logicalList(ctx context.Context, f proto.Frame) (proto.SessionsListResult, error) {
-	var v proto.SessionsListParams
-	r := proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
-	if err := decode(f.Params, &v); err != nil {
-		return r, err
-	}
+func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (proto.SessionsListResult, error) {
+	var r proto.SessionsListResult
 	var rows []catalog.Logical
 	var next string
 	var err error
@@ -290,13 +241,15 @@ func (s *Server) logicalList(ctx context.Context, f proto.Frame) (proto.Sessions
 	// Capture scan progress before reading individual member states. A
 	// scan completing during title lookups may already have replaced them.
 	r.Discovery = s.scanState()
+	members, err := s.index.PageMembers(ctx, rows)
+	if err != nil {
+		return r, err
+	}
+	r.Sessions = make([]proto.SessionSummary, 0, len(rows))
 	titles := make(map[string][]driver.TitleRequest)
-	positions := make(map[driver.NativeKey]int)
+	positions := make(map[driver.NativeKey]int, len(rows))
 	for _, v := range rows {
-		ms, err := s.index.Members(ctx, v.ID)
-		if err != nil {
-			return r, err
-		}
+		ms := members[v.ID]
 		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, Name: v.Name, Modified: v.Activity}
 		a.Source, a.Availability = s.describe(ms)
 		a.DeleteAll = s.deleteAllHint(v.ID, ms)

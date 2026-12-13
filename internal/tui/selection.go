@@ -199,7 +199,7 @@ func (m *Model) beginSelection(v tea.Mouse, area selArea) bool {
 	case selTranscript:
 		l := m.lay
 		mx := v.X - l.mainX
-		if m.showDashboard(t) || len(t.items()) == 0 || mx < 0 || mx >= l.mainW || v.Y < l.bodyTop || v.Y >= l.bodyTop+l.bodyHeight ||
+		if m.showDashboard(t) || !t.hasItems() || mx < 0 || mx >= l.mainW || v.Y < l.bodyTop || v.Y >= l.bodyTop+l.bodyHeight ||
 			t.offset+v.Y-l.bodyTop >= t.doc.LineCount() {
 			return false // blank rows below the last message are no target
 		}

@@ -150,6 +150,17 @@ func TestPreviewContextRequiresCurrentReliableUsage(t *testing.T) {
 	}
 }
 
+func TestPreviewMalformedModelDoesNotCountUsage(t *testing.T) {
+	path := metadataPreviewFile(t, `{"type":"message","id":"x","message":{"role":"assistant","model":42,"content":"readable","usage":{"output":20}}}`)
+	var s State
+	for range 2 { // decode and cache hit
+		s, _ = applyMetadataPreview(t, path, s)
+		if !strings.Contains(texts(&s), "readable") || s.Stats.TotalMessages != 1 || s.Stats.AssistantMessages != 0 || s.Stats.Output != 0 {
+			t.Fatal("malformed metadata counted or readable text hidden", s.Stats)
+		}
+	}
+}
+
 func TestPreviewMetadataAbsentOrMalformedDoesNotLeakOrHideHistory(t *testing.T) {
 	for _, record := range []string{
 		`{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"readable"}}`,

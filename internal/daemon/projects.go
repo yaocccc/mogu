@@ -100,27 +100,6 @@ func writeProjects(path string, projects []proto.Project) error {
 
 const projectLockWait = 2 * time.Second
 
-// The lock inode must survive replacement of projects.json.
-func lockProjectFile(path string, try func(*os.File) error, busy func(error) bool) (func() error, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(projectLockWait)
-	for {
-		err = try(f)
-		if err == nil {
-			return f.Close, nil
-		}
-		left := time.Until(deadline)
-		if !busy(err) || left <= 0 {
-			f.Close()
-			return nil, fmt.Errorf("acquiring preferences lock %s: %w", path, err)
-		}
-		time.Sleep(min(20*time.Millisecond, left))
-	}
-}
-
 // editProjects runs edit on the current list under the shared lock and
 // writes the result. edit returns false to leave the file untouched.
 func (s *Server) editProjects(edit func([]proto.Project) ([]proto.Project, bool, error)) (projects []proto.Project, err error) {

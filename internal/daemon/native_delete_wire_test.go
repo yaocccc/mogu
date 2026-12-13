@@ -17,8 +17,7 @@ import (
 
 func TestNativeDeleteByOwningPiRoot(t *testing.T) {
 	e, m := controllerPi(t) // primary Pi (file), secondary Pi (logical ID), and Codex
-	var models proto.ModelsPreviewResult
-	e.w.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: e.root}, &models)
+	models := callResult[proto.ModelsPreviewResult](e.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: e.root})
 	for _, source := range []string{"secondary", "pi", "cx"} {
 		var info proto.SessionInfo
 		if source == "secondary" {
@@ -34,8 +33,7 @@ func TestNativeDeleteByOwningPiRoot(t *testing.T) {
 				}
 			}
 			require.That(t, route != "", "missing route", source)
-			var opened proto.SessionOpened
-			e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-" + source, RouteID: route}, &opened)
+			opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-" + source, RouteID: route})
 			info = opened.Session
 			if source == "pi" {
 				e.submit(info.Session, route, "save-primary", "hello", info.SelectionVersion, "accepted")
@@ -56,8 +54,7 @@ func TestNativeDeleteByOwningPiRoot(t *testing.T) {
 		}
 		require.That(t, found, "no live SessionInfo for", source)
 		waitFor(t, 5*time.Second, "listed logical session: "+source, func() bool {
-			var ls proto.SessionsListResult
-			e.w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: e.root}, &ls)
+			ls := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: e.root})
 			for _, row := range ls.Sessions {
 				if row.LogicalID == info.LogicalID {
 					check(row.File, row.NativeDelete)
@@ -98,8 +95,7 @@ func TestDeleteAllCodexCold(t *testing.T) {
 	}
 	require.That(t, e.cxCount(t, "thread/delete") == 1 && e.cxCount(t, "thread/resume")+e.cxCount(t, "create") == 0, "unexpected Codex calls")
 	for _, hidden := range []bool{false, true} {
-		var ls proto.SessionsListResult
-		w.call(proto.MethodSessionsList, proto.SessionsListParams{Hidden: hidden}, &ls)
+		ls := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: hidden})
 		require.That(t, len(ls.Sessions) == 0, ls)
 	}
 }
@@ -142,8 +138,7 @@ func TestDeleteAllMixed(t *testing.T) {
 
 func deleteMixed(t *testing.T, partial bool) {
 	e := legacyQueueEdgeFixture(t)
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx", RouteID: e.cx}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx", RouteID: e.cx})
 	h := o.Session.Session
 	e.submit(h, e.cx, "first", "hello", o.Session.SelectionVersion, "accepted")
 	e.await(t, "first", "completed")
@@ -211,8 +206,7 @@ func TestDeleteAllUnverifiedHandoff(t *testing.T) {
 			t.Setenv("MOGU_TEST_PI_SYSTEM", "unverified")
 			e := legacyQueueEdgeFixture(t)
 			arm := daemon.InstallCheckpointFailure(e.s)
-			var o proto.SessionOpened
-			e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx", RouteID: e.cx}, &o)
+			o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx", RouteID: e.cx})
 			h := o.Session.Session
 			e.submit(h, e.cx, "first", "hello", o.Session.SelectionVersion, "accepted")
 			e.await(t, "first", "completed")
@@ -254,8 +248,7 @@ func TestDeleteAllUnverifiedHandoff(t *testing.T) {
 
 func TestDeleteAllCodexBusyAndLostReply(t *testing.T) {
 	e := queueEdgeFixture(t)
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-busy", RouteID: e.cx}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "create-busy", RouteID: e.cx})
 	h := o.Session.Session
 	config := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, config, map[string]any{"requests": []string{"command"}})
@@ -281,8 +274,7 @@ func TestDeleteAllMixedReusedMember(t *testing.T) {
 	f, _ := legacyRecoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	e := edgeFixture{fixture: f, w: w, cxHome: cfg.BackendConfigs[1].Root}
-	var models proto.ModelsPreviewResult
-	w.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root}, &models)
+	models := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
 	for _, r := range models.Routes {
 		switch r.Model {
 		case "fixture-model":
@@ -292,8 +284,7 @@ func TestDeleteAllMixedReusedMember(t *testing.T) {
 		}
 	}
 	row := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return len(l.Sessions) == 1 }).Sessions[0]
-	var o proto.SessionOpened
-	w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID}, &o)
+	o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
 	h := o.Session.Session
 	v := o.Session.SelectionVersion
 	for _, step := range []struct{ id, route string }{{"to-codex", e.cx}, {"back-to-pi", e.pi}, {"reuse-codex", e.cx}} {

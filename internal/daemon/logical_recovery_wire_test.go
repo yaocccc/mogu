@@ -69,7 +69,6 @@ func TestMultiBackendCreateRecoveryBeforeDiscovery(t *testing.T) {
 	legacy.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{File: uncertain, Name: "must not write"})
 	legacy.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: uncertain, Force: true})
 	legacy.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: uncertain})
-	var live proto.SessionsLive
-	newClient.call(proto.MethodSessionsLive, nil, &live)
+	live := callResult[proto.SessionsLive](newClient, proto.MethodSessionsLive, nil)
 	require.That(t, len(live.Sessions) == 0, "recovery started an execution session")
 }

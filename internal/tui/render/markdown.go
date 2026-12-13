@@ -18,8 +18,16 @@ import (
 
 // Keep decoration offsets with the cached rows, never inferred from user text.
 type markdownBody struct {
-	rows   []string
-	labels []int
+	rows    []string
+	labels  []int
+	targets []messageTarget
+}
+
+// Target coordinates are relative to the Markdown body, so a changing
+// assistant bubble can reuse them together with the rendered rows.
+func (m markdownBody) withTargets(source string) markdownBody {
+	m.rows, m.targets = messageRows(source, m.rows)
+	return m
 }
 
 func (m markdownBody) appendLabels(dst []int, offset int) []int {
@@ -86,7 +94,7 @@ func (r *markdownRenderer) render(input string) markdownBody {
 			return c
 		}
 		return cleanRune(c)
-	}, ansi.Strip(input))
+	}, stripCommands(input))
 	if strings.TrimSpace(input) == "" {
 		return markdownBody{}
 	}

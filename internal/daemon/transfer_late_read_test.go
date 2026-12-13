@@ -63,14 +63,12 @@ func codexLateReadback(t *testing.T, lost bool) {
 		}
 	}
 	require.That(t, from != "" && to != "", preview)
-	var o proto.SessionOpened
-	w.call("session.new", map[string]string{"cwd": cwd, "creationId": "create", "routeId": from}, &o)
+	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cwd, "creationId": "create", "routeId": from})
 	h := o.Session.Session
 	meta := w.snapshot(h).Meta
 	id := meta.LogicalID
 	v := meta.SelectionVersion
-	var op proto.OperationStatus
-	w.call("session.submit", proto.SubmitParams{Session: h, OperationID: "source", Text: "source question", RouteID: from, ExpectedSelectionVersion: &v, Intent: "next"}, &op)
+	op := callResult[proto.OperationStatus](w, "session.submit", proto.SubmitParams{Session: h, OperationID: "source", Text: "source question", RouteID: from, ExpectedSelectionVersion: &v, Intent: "next"})
 	b := <-src.opened
 	require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
 	require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
@@ -78,8 +76,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 		w.call("operations.get", proto.OperationRef{OperationID: "source"}, &op)
 		return op.State == "completed"
 	})
-	var selected proto.SelectionResult
-	w.call("session.selectRoute", map[string]any{"session": h, "routeId": to, "expectedSelectionVersion": v}, &selected)
+	selected := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": to, "expectedSelectionVersion": v})
 	v = selected.SelectionVersion
 	req := proto.SubmitParams{Session: h, OperationID: "handoff", Text: "new target question", RouteID: to, ExpectedSelectionVersion: &v, Intent: "next"}
 	op = proto.OperationStatus{}

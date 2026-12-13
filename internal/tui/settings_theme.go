@@ -2,7 +2,6 @@ package tui
 
 import (
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -71,15 +70,14 @@ func (m *Model) settleThemePreview() {
 }
 
 func (m *Model) themeSample(label string, palette config.Theme, w int) []string {
-	rows := []string{"╭" + strings.Repeat("─", w-2) + "╮"}
+	rows := []string{""}
 	for _, s := range []string{
 		bold(label, palette.Accent),
 		paint(m.tr("You · Hello", "你 · 你好"), palette.Text),
 		paint(m.tr("Assistant · Hello!", "助手 · 你好！"), palette.Muted),
 		paint(m.tr("✓ Ready", "✓ 就绪"), palette.Success),
 	} {
-		rows = append(rows, "│"+fit(" "+s, w-2)+"│")
+		rows = append(rows, fit(" "+s, w-2))
 	}
-	rows = append(rows, "╰"+strings.Repeat("─", w-2)+"╯")
-	return frame.Gradient("popup", rows, w, palette)
+	return frame.Outline("popup", append(rows, ""), w, true, "", palette)
 }

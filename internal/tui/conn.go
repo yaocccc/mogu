@@ -201,7 +201,7 @@ func (m *Model) dropConnection() {
 		t.forking = false // its reply never arrives; not resent
 		// Replies of the old connection never arrive: the panel starts over.
 		t.footer = footerPanel{}
-		t.historyRead, t.deferred, t.historyAnchor = nil, nil, nil
+		t.deferred, t.historyAnchor = nil, nil
 		uncertain = uncertain || t.sending
 		t.ready = false
 		t.oldSession = ""

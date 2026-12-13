@@ -204,7 +204,8 @@ func checkPredicate(ctx context.Context, q reader, want bool, mismatch error, qu
 	return err
 }
 
-const memberSelect = `SELECT instance,driver,namespace,native_id,discriminator,availability FROM native_sessions`
+const memberFields = `instance,driver,namespace,native_id,discriminator,availability`
+const memberSelect = `SELECT ` + memberFields + ` FROM native_sessions`
 
 func scanMember(r row) (m Member, err error) {
 	err = r.Scan(&m.Instance, &m.Key.Kind, &m.Key.Namespace, &m.Key.ID, &m.Key.Discriminator, &m.Availability)

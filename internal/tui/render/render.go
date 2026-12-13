@@ -55,7 +55,16 @@ type Block = extensionapi.Block
 // Clean removes all terminal commands and control characters from untrusted
 // records before Markdown parsing. Renderer-generated SGR is never fed into it.
 func Clean(s string) string {
-	return strings.Map(cleanRune, ansi.Strip(s))
+	return strings.Map(cleanRune, stripCommands(s))
+}
+
+// A valid UTF-8 string without ESC has no byte-oriented ANSI sequences.
+// Controls encoded as Unicode still pass through cleanRune.
+func stripCommands(s string) string {
+	if strings.ContainsRune(s, '\x1b') || !utf8.ValidString(s) {
+		return ansi.Strip(s)
+	}
+	return s
 }
 
 // cleanRune is Clean's per-rune policy; a negative result drops the rune.
@@ -250,10 +259,14 @@ func fitBubble(body []string, title string, available, titlePad, bodyPad int) ([
 	rows := make([]string, len(body))
 	width := max(4, ansi.StringWidth(title)+titlePad)
 	for i, row := range body {
-		visible := strings.TrimRight(ansi.Strip(row), " \t")
+		plain := ansi.Strip(row)
+		visible := strings.TrimRight(plain, " \t")
 		cells := ansi.StringWidth(visible)
 		if cells > 0 {
-			rows[i] = ansi.Truncate(row, cells, "")
+			rows[i] = row
+			if len(visible) < len(plain) {
+				rows[i] = ansi.Truncate(row, cells, "")
+			}
 		}
 		width = max(width, cells+bodyPad)
 	}
@@ -268,8 +281,8 @@ func frame(body []string, title string, width int, kind string, right bool, avai
 // A blank line in a frame is a selectable row, even when wrapping
 // ordinary empty text would yield no lines.
 func frameParts(row string, width int) []string {
-	if row == "" {
-		return []string{""}
+	if !strings.ContainsRune(row, '\n') && (len(row) <= width || ansi.StringWidth(row) <= width) {
+		return []string{row}
 	}
 	return wrap(row, width)
 }
@@ -287,15 +300,8 @@ func frameContent(body []string, title string, width int, kind string, right boo
 	}
 	width = max(4, width)
 	title = fit(oneLine(title), width-6)
-	middle := strings.Repeat("─", width-2)
-	if title != "" {
-		middle = "─ " + title + " " + strings.Repeat("─", max(0, width-5-ansi.StringWidth(title)))
-	}
-	head := frames.Border(kind, "topLeft", "╭") + frames.Border(kind, "top", middle) + frames.Border(kind, "topRight", "╮")
 	out := make([]string, 1, len(body)+2)
-	out[0] = head
 	spans := make([]ContentSpan, 1, len(body)+2)
-	leftBorder, rightBorder := frames.Border(kind, "left", "│"), frames.Border(kind, "right", "│")
 	left := 2
 	if right {
 		left += max(0, available-width)
@@ -304,11 +310,11 @@ func frameContent(body []string, title string, width int, kind string, right boo
 		// body already wrapped; preserve all rows rather than truncating content.
 		for _, part := range frameParts(row, width-4) {
 			spans = append(spans, contentSpan(part, left))
-			out = append(out, leftBorder+" "+part+strings.Repeat(" ", max(0, width-4-ansi.StringWidth(part)))+" "+rightBorder)
+			inside := " " + part + strings.Repeat(" ", max(1, width-3-ansi.StringWidth(part)))
+			out = append(out, inside)
 		}
 	}
-	out = append(out, frames.Border(kind, "bottomLeft", "╰")+frames.Border(kind, "bottom", strings.Repeat("─", width-2))+frames.Border(kind, "bottomRight", "╯"))
-	out = frames.Gradient(kind, out, width, themes...)
+	out = frames.Outline(kind, append(out, ""), width, true, title, themes...)
 	if right {
 		for i := range out {
 			out[i] = strings.Repeat(" ", max(0, available-width)) + out[i]
@@ -326,10 +332,8 @@ func isExpanded(id string, opts Options) bool {
 }
 
 func toolBody(item view.Item, theme config.Theme, opts Options, width int) []string {
-	if rows, _, ok := cardLayout(item, theme, opts, width); ok {
-		return rows
-	}
-	if name := visualName(item.ToolName); name == "write" || name == "edit" {
+	tool := visualName(item.ToolName)
+	if !item.ToolSummary && (tool == "write" || tool == "edit") {
 		width = min(width, changeContentWidth+4) // Preserve the existing frame padding.
 	}
 	expanded := isExpanded(item.ID, opts)
@@ -337,20 +341,23 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 	if !expanded {
 		return out
 	}
-	contentWidth := Variant(width >= 8, width-4, width)
-	detail := toolDetailRows(item, theme, contentWidth, opts.Tools)
+	if item.ToolSummary {
+		if preview := oneLine(item.Text); preview != "" {
+			out = append(out, paint(fit("  "+preview, width), theme.Muted))
+		}
+		return out
+	}
+	detail := toolDetailRows(item, theme, Variant(width >= 8, width-4, width), opts.Tools)
 	if width >= 8 {
-		name := cmp.Or(oneLine(item.ToolName), "tool")
-		if visualName(item.ToolName) == "codemode" {
+		if tool == "codemode" {
 			// Its trusted styled title is built separately. Keep the border neutral
 			// even on errors; the original error state still colors status/output.
-			frameTheme, frameItem := theme, item
-			frameTheme.Border = "#71899f"
-			frameItem.Error = false
-			detail = codemodeFrame(detail, frameItem, frameTheme, width)
+			theme.Border, item.Error = "#71899f", false
+			detail = codemodeFrame(detail, item, theme, width)
 		} else {
+			name := cmp.Or(oneLine(item.ToolName), "tool")
 			cardWidth := width
-			if tool := visualName(item.ToolName); tool == "read" || tool == "bash" || tool == "edit" || tool == "write" || extensionPolicy(tool, opts.Tools).Compact || genericTool(tool, opts.Tools) {
+			if tool == "read" || tool == "bash" || tool == "edit" || tool == "write" || extensionPolicy(tool, opts.Tools).Compact || genericTool(tool, opts.Tools) {
 				detail, cardWidth = compactBubble(detail, name, width)
 			}
 			detail = frame(detail, name, cardWidth, "tool", false, width, theme)
@@ -367,7 +374,7 @@ func systemSynopsis(text string, theme config.Theme) string {
 			label := Variant(strings.HasPrefix(prefix, "Context"), tr(theme, "Context compacted", "上下文已压缩"), tr(theme, "Branch summary", "分支摘要"))
 			rest := strings.TrimSpace(strings.TrimPrefix(text, prefix))
 			// Skip Markdown-only headings rather than spend the row on 'Summary'.
-			for _, line := range strings.Split(rest, "\n") {
+			for line := range strings.SplitSeq(rest, "\n") {
 				line = strings.TrimSpace(line)
 				if strings.HasPrefix(line, "#") || line == "" {
 					continue
@@ -399,7 +406,9 @@ func transcript(items []view.Item, theme config.Theme, opts Options, md markdown
 	}
 	items = visibleItems(items, &opts)
 	doc, _ := assemble(items, opts.MessageCount, nil, func(chunk []view.Item, _ cachedSection) cachedSection {
-		return cachedSection{doc: renderSection(chunk, theme, opts, md)}
+		return cachedSection{doc: renderSection(chunk, theme, opts, func(source string, width int, theme config.Theme, keep bool) markdownBody {
+			return md(source, width, theme, keep).withTargets(source)
+		})}
 	})
 	return doc
 }
@@ -411,10 +420,6 @@ func contentSpan(row string, left int) ContentSpan {
 // A section is a single message or one contiguous assistant/tool group.
 // Its row offsets are local until assemble joins the transcript.
 func renderSection(items []view.Item, theme config.Theme, opts Options, md markdownFunc) Document {
-	// Thaw only on a cache miss and only on visibleItems' private slice.
-	for i := range items {
-		items[i] = items[i].MaterializeLayoutJSON()
-	}
 	it := items[0]
 	width := messageArea(opts.Width, theme)
 	margin := messageMargin(opts.Width, theme)
@@ -432,7 +437,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)
 		rendered := md(it.Text, userBodyWidth(bubbleWidth, theme), theme, true)
-		body, targets := messageRows(it.Text, rendered.rows)
+		body, targets := rendered.rows, rendered.targets
 		if len(body) == 0 {
 			return Document{}
 		}
@@ -547,13 +552,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			if activity {
 				activityRow = row
 			}
-			var rows []string
-			var blocks []Block
-			if expanded {
-				rows, blocks = toolRun(run, theme, opts, inner, activity, true)
-			} else if activity {
-				rows, blocks = toolActivityLayout(run, theme, opts, inner)
-			}
+			rows, blocks := toolRun(run, theme, opts, inner, activity, expanded)
 			doc.Blocks = appendBlocks(doc.Blocks, blocks, len(body)+top)
 			for _, r := range rows {
 				if slices.ContainsFunc(gutterPrefixes, func(p string) bool { return strings.HasPrefix(r, p) }) {
@@ -577,7 +576,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 				rows = append(rows, "")
 			}
 			rendered := md(it.Text, inner, theme, false)
-			lines, links := messageRows(it.Text, rendered.rows)
+			lines, links := rendered.rows, rendered.targets
 			offset := top + len(body) + len(rows) + Variant(afterTools, 1, 0)
 			*labels = rendered.appendLabels(*labels, offset)
 			doc.messageTargets = appendMessageTargets(doc.messageTargets, links, offset, cell)

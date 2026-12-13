@@ -90,25 +90,24 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 	return next, true
 }
 
-// Make one private, visible slice for the whole document. Hidden records
-// still contribute to the message count but cannot split tool runs.
+// Hidden records still contribute to the message count but cannot split
+// tool runs. The common all-visible case can reuse the source slice.
 func visibleItems(items []view.Item, opts *Options) []view.Item {
-	visible := make([]view.Item, 0, len(items))
-	for _, item := range items {
-		opts.MessageCount = max(opts.MessageCount, item.MessageIndex)
-		if !item.Error {
-			switch item.Role {
-			case "thinking":
-				if !opts.ShowThinking || strings.TrimSpace(item.Text) == "" {
-					continue
-				}
-			case "assistant":
-				if strings.TrimSpace(item.Text) == "" && (!opts.ShowThinking || strings.TrimSpace(item.Thinking) == "") {
-					continue
-				}
+	var visible []view.Item
+	for i, it := range items {
+		opts.MessageCount = max(opts.MessageCount, it.MessageIndex)
+		hide := !it.Error && (it.Role == "thinking" && (!opts.ShowThinking || strings.TrimSpace(it.Text) == "") ||
+			it.Role == "assistant" && strings.TrimSpace(it.Text) == "" && (!opts.ShowThinking || strings.TrimSpace(it.Thinking) == ""))
+		if hide {
+			if visible == nil {
+				visible = append(make([]view.Item, 0, len(items)), items[:i]...)
 			}
+		} else if visible != nil {
+			visible = append(visible, it)
 		}
-		visible = append(visible, item)
+	}
+	if visible == nil {
+		visible = items
 	}
 	opts.activityGroup = toolActivityGroup(visible, *opts)
 	return visible
@@ -165,15 +164,15 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 			used := make(map[markdownKey]markdownBody)
 			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) markdownBody {
 				key := markdownKey{body, markdownLayout{width, preserveLines}}
-				rows, ok := used[key]
-				if !ok {
-					rows, ok = section.markdown[key]
+				if rows, ok := used[key]; ok {
+					return rows
 				}
+				rows, ok := section.markdown[key]
 				if !ok {
 					if prepared := cold[key]; prepared != nil {
 						rows = prepared.rows
 					} else {
-						rows = markdown(body, width, theme, preserveLines)
+						rows = markdown(body, width, theme, preserveLines).withTargets(body)
 					}
 				}
 				used[key] = rows

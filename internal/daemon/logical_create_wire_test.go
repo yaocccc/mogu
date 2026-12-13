@@ -80,8 +80,7 @@ func TestMultiBackendCreateBeforeNativeReceipt(t *testing.T) {
 	require.NoError(t, os.WriteFile(sibling, []byte(raw), 0600))
 	b.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
 	waitFor(t, 5*time.Second, "complete scan while receipt withheld", func() bool {
-		var r proto.SessionsListResult
-		b.call(proto.MethodSessionsList, nil, &r)
+		r := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)
 		require.That(t, len(r.Sessions) <= 1, "premature publication", r)
 		return len(r.Discovery) == 1 && r.Discovery[0].Complete && len(r.Sessions) == 1 && r.Sessions[0].File == sibling
 	})
@@ -92,11 +91,9 @@ func TestMultiBackendCreateBeforeNativeReceipt(t *testing.T) {
 	if e := a.wait(req, &opened); e != nil {
 		t.Fatal(e)
 	}
-	var alias proto.SessionOpened
-	b.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: file}, &alias)
+	alias := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{File: file})
 	require.That(t, alias.Session.LogicalID != "" && alias.Session.Session == opened.Session.Session, alias, opened)
-	var rows proto.SessionsListResult
-	b.call(proto.MethodSessionsList, nil, &rows)
+	rows := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)
 	require.That(t, len(rows.Sessions) == 2, rows)
 }
 
@@ -113,8 +110,7 @@ func TestMultiBackendPartialPiHeader(t *testing.T) {
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	require.NoError(t, os.Remove(gate))
 	waitFor(t, 5*time.Second, "same live actor after partial header completed", func() bool {
-		var r proto.SessionsListResult
-		b.call(proto.MethodSessionsList, nil, &r)
+		r := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)
 		return len(r.Sessions) == 1 && r.Sessions[0].Session == i.Session && r.Sessions[0].NativeID == i.NativeID && r.Sessions[0].LogicalID != ""
 	})
 	if _, e := os.Stat(filepath.Join(f.root, "native-prompt-"+i.NativeID)); !os.IsNotExist(e) {
@@ -141,8 +137,7 @@ func TestMultiBackendRenamedPiDraftCannotBind(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.root, "native-prompt-"+i.NativeID)); !os.IsNotExist(err) {
 		t.Fatal("unexpected native dispatch", err)
 	}
-	var ls proto.SessionsListResult
-	b.call(proto.MethodSessionsList, nil, &ls)
+	ls := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)
 	require.That(t, len(ls.Sessions) == 0, ls)
 }
 
@@ -156,8 +151,7 @@ func TestMultiBackendDelayedPiDoubleDraft(t *testing.T) {
 		st, e := os.Stat(i.File)
 		require.That(t, e == nil && st.Size() == 0, "not a delayed header", e)
 	}
-	var rows proto.SessionsListResult
-	watch.call(proto.MethodSessionsList, nil, &rows)
+	rows := callResult[proto.SessionsListResult](watch, proto.MethodSessionsList, nil)
 	require.That(t, len(rows.Sessions) == 0, "published empty draft", rows)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: x.File})
 	b.fails(proto.CodeUnavailable, proto.MethodSessionPrompt, proto.PromptParams{Session: x.Session, Text: "not mine"})
@@ -177,8 +171,7 @@ func TestMultiBackendDelayedPiDoubleDraft(t *testing.T) {
 	}
 	require.That(t, m[x.File] != "" && m[y.File] != "" && m[x.File] != m[y.File], rows)
 	for _, i := range []proto.SessionInfo{x, y} {
-		var got proto.SessionOpened
-		watch.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m[i.File]}, &got)
+		got := callResult[proto.SessionOpened](watch, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m[i.File]})
 		require.That(t, got.Session.Session == i.Session && got.Session.NativeID == i.NativeID, got, i)
 	}
 }

@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -23,28 +24,28 @@ func (m *Model) requireSession() bool {
 // Choosing happens in the model panel above the footer (footer.go); the
 // cycle keys below step through the list without opening it.
 
-// requestModels cycles the model by step. A tab without a running Pi uses
-// models.preview and never starts Pi.
-func (m *Model) requestModels(step int) tea.Cmd {
-	if m.routes {
-		return m.cycleRoute(m.cur, step)
-	}
+// The cycle keys share the same live/offline boundary. A cold tab uses
+// models.preview and never acquires a writer just to choose a setting.
+func (m *Model) cycleSetting(method string, step int) tea.Cmd {
 	t := m.cur
+	if m.routes {
+		if method == proto.MethodSessionThinkingLevels {
+			return m.routeLevel(t, actCycle)
+		}
+		return m.cycleRoute(t, step)
+	}
 	if t.meta().ReadOnly {
 		return nil
 	}
 	if t.offline() {
-		return m.offlineModels(t, actCycle, step)
+		return m.cyclePreview(t, method, step)
 	}
-	return m.call(request{method: proto.MethodSessionModels, session: t.session, tab: t.id, action: actCycle, step: step}, proto.SessionRef{Session: t.session})
+	return m.call(request{method: method, session: t.session, tab: t.id, action: actCycle, step: step}, proto.SessionRef{Session: t.session})
 }
 
 func previewModels(pv *proto.ModelsPreviewResult, all bool) []view.ModelInfo {
-	list := pv.Models
-	if all && len(pv.Available) > 0 {
-		list = pv.Available
-	}
-	var out []view.ModelInfo
+	list := render.Variant(all && len(pv.Available) > 0, pv.Available, pv.Models)
+	out := slices.Grow([]view.ModelInfo(nil), len(list))
 	for _, x := range list {
 		out = append(out, x.ModelInfo)
 	}
@@ -60,48 +61,30 @@ func cycleModel(models []view.ModelInfo, current view.ModelInfo, step int) view.
 
 func modelKey(x view.ModelInfo) string { return x.Provider + "/" + x.ID }
 
-func (m *Model) setModel(session string, x view.ModelInfo) tea.Cmd {
-	return m.call(request{method: proto.MethodSessionSetModel, session: session}, proto.SetModelParams{Session: session, Provider: x.Provider, ID: x.ID})
-}
-
 // modelsReady cycles through the enabled scope (all models when none is
 // configured), like pi-goui's cycle_model.
 func (m *Model) modelsReady(r request, v proto.ModelsResult) tea.Cmd {
-	models := v.Scoped
-	if len(models) == 0 {
-		models = v.Models
-	}
+	models := render.Variant(len(v.Scoped) > 0, v.Scoped, v.Models)
 	if len(models) == 0 {
 		return m.warn(m.tr("No models available (log in or configure models with pi on the daemon host)", "没有可用模型（请在 daemon 主机上用 pi 登录或配置模型）"))
 	}
-	return m.setModel(r.session, cycleModel(models, v.Current, r.step))
-}
-
-// requestThinking cycles the thinking level.
-func (m *Model) requestThinking() tea.Cmd {
-	if m.routes {
-		return m.routeLevel(m.cur, actCycle)
-	}
-	t := m.cur
-	if t.meta().ReadOnly {
-		return nil
-	}
-	if t.offline() {
-		return m.offlineThinking(t, actCycle)
-	}
-	return m.call(request{method: proto.MethodSessionThinkingLevels, session: t.session, tab: t.id, action: actCycle}, proto.SessionRef{Session: t.session})
+	x := cycleModel(models, v.Current, r.step)
+	return m.call(request{method: proto.MethodSessionSetModel, session: r.session}, proto.SetModelParams{Session: r.session, Provider: x.Provider, ID: x.ID})
 }
 
 func (m *Model) setThinking(session, level string) tea.Cmd {
 	return m.call(request{method: proto.MethodSessionSetThinking, session: session}, proto.SetThinkingParams{Session: session, Level: level})
 }
 
+func nextThinking(levels []string, current string) string {
+	return levels[(slices.Index(levels, current)+1)%len(levels)]
+}
+
 func (m *Model) thinkingReady(r request, v proto.ThinkingLevelsResult) tea.Cmd {
 	if len(v.Levels) == 0 {
 		return m.warn(m.tr("The current model has no thinking levels", "当前模型不支持思考档位"))
 	}
-	i := slices.Index(v.Levels, v.Current)
-	return m.setThinking(r.session, v.Levels[(i+1)%len(v.Levels)])
+	return m.setThinking(r.session, nextThinking(v.Levels, v.Current))
 }
 
 // ---- resume ----

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"unicode"
@@ -62,24 +61,17 @@ func normalizeDaemonAlias(name string) (string, error) {
 
 // DaemonAliases returns canonical names. Malformed values are never overwritten.
 func DaemonAliases() (map[string]string, error) {
-	var prefs map[string]json.RawMessage
-	if err := readNamedPrefs(&prefs); err != nil {
-		return nil, err
+	return ReadPreferences().DaemonAliases()
+}
+func (a Preferences) DaemonAliases() (map[string]string, error) {
+	if a.err != nil {
+		return nil, prefError(a.err)
 	}
-	var raw json.RawMessage
-	for k, v := range prefs { // savePref matches keys case-insensitively
-		if strings.EqualFold(k, daemonAliasesKey) {
-			raw = v
-		}
-	}
-	out := map[string]string{}
-	if len(raw) == 0 || string(raw) == "null" {
-		return out, nil
-	}
-	var saved map[string]string
-	if json.Unmarshal(raw, &saved) != nil {
+	saved, err := optional[map[string]string](a.raw.DaemonAliases)
+	if err != nil {
 		return nil, errors.New("tui.json: daemonAliases must map daemon addresses to names")
 	}
+	out := make(map[string]string, len(saved))
 	for k, v := range saved {
 		key := canonicalAliasKey(k)
 		name, err := normalizeDaemonAlias(v)

@@ -46,17 +46,6 @@ func (m *Model) rememberDaemon(c *client.Client) {
 	}
 }
 
-// loadDaemonAliases reads the saved names. It reports whether they could be
-// read; the caller decides whether to say so.
-func (m *Model) loadDaemonAliases() bool {
-	aliases, err := config.DaemonAliases()
-	if err != nil {
-		return false
-	}
-	m.daemonAliases = aliases
-	return true
-}
-
 // daemonKey is the alias key of this connection: "local" for local
 // discovery, otherwise the canonical WebSocket address ("" when unknown).
 func (m *Model) daemonKey() string {
@@ -142,9 +131,13 @@ func (m *Model) openDaemonMenuAt(sel int) *daemonMenu {
 		st, _ := p.stash.(*daemonMenu)
 		return st
 	}
-	ok := m.loadDaemonAliases()
-	saved, err := config.DaemonBookmarks()
-	if err != nil || !ok {
+	prefs := config.ReadPreferences()
+	aliases, namesErr := prefs.DaemonAliases()
+	if namesErr == nil {
+		m.daemonAliases = aliases
+	}
+	saved, err := prefs.DaemonBookmarks()
+	if err != nil || namesErr != nil {
 		// The error may quote the file; keep the toast fixed.
 		m.warn(m.tr("Saved daemon addresses or names could not be read (tui.json)", "无法读取已保存的 daemon 地址或名称（tui.json）"))
 	}

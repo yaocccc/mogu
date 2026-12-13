@@ -1,4 +1,5 @@
 import { computed, markRaw, reactive, watch } from 'vue'
+import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Statuses } from '@/protocol/types'
@@ -12,7 +13,7 @@ import { knownSummaryTitle, oneLine } from '@/lib/format'
 import { str, type Obj } from '@/lib/values'
 import { localId } from '@/lib/id'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
-import { daemon, initialLive, liveSession, logicalSessions } from './daemon'
+import { daemon, initialLive, liveByLogicalId, liveSession, logicalSessions } from './daemon'
 import { loadPref, savePref } from './prefs'
 import { toast } from './ui'
 import { workspace } from './workspace'
@@ -156,10 +157,11 @@ function rt(tab: Tab): Runtime {
 
 // ---- queries ----
 
-export const getTab = (id: string) => sessions.tabs.find(tab => tab.id === id)
-export const tabBySession = (session: string) => session ? sessions.tabs.find(tab => tab.session === session) : undefined
-export const tabByFile = (file: string) => file ? sessions.tabs.find(tab => tab.file === file) : undefined
-export const tabByLogicalId = (id: string) => sessions.tabs.find(tab => tab.logicalId === id)
+const tabs = () => sessions.tabs
+export const getTab = lookup(tabs, tab => tab.id)
+export const tabBySession = lookup(tabs, tab => tab.session || undefined)
+export const tabByFile = lookup(tabs, tab => tab.file || undefined)
+export const tabByLogicalId = lookup(tabs, tab => tab.logicalId)
 export const tabMeta = (tab?: Tab | null): SessionMeta | null => tab?.snapshot?.meta ?? null
 
 export function isBusy(tab: Tab | null | undefined): boolean {
@@ -187,7 +189,7 @@ export function liveTitle(s?: SessionInfo | null): string {
 }
 
 function directTabTitle(tab: Tab): string {
-  const live = daemon.live.find(s => tab.logicalId ? s.logicalId === tab.logicalId : !!tab.session && s.session === tab.session)
+  const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : tab.session ? liveSession(tab.session) : undefined
   const name = liveTitle(tabMeta(tab)) || liveTitle(live)
   if (name) return name
   const first = !tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text
@@ -229,7 +231,7 @@ async function refreshTabTitles(current: () => boolean) {
           if (title) tab.listTitle = title
         } else if (complete && tab.phase === 'parked' && !tab.session && !hasUnresolvedInput(tab)) {
           // A live session may not have published its first history entry yet.
-          if (!daemon.live.some(s => s.logicalId === id)) closeSession(tab.id)
+          if (!liveByLogicalId(id)) closeSession(tab.id)
         }
       }
     } catch { /* Keep the last known name until the next history refresh. */ }
@@ -313,9 +315,7 @@ export function closeSession(id: string): void {
 }
 
 /** projectDraft is the project's New session draft, if it has one. */
-function projectDraft(cwd: string): Tab | undefined {
-  return sessions.tabs.find((t) => isDraft(t) && !t.creationId && !t.sending && !t.pending && t.cwd === cwd)
-}
+const projectDraft = lookup(tabs, t => isDraft(t) && !t.creationId && !t.sending && !t.pending ? t.cwd : undefined)
 
 // A second draft may have taken the project's slot while creation was pending.
 // In that case keep the old ID as a storage key only, never as a new request ID.
@@ -644,13 +644,20 @@ function lost(tab: Tab, quiet = false): void {
   }
 }
 
+function hasUserSince(snap: Snapshot, index: number): boolean {
+  for (let i = Math.max(0, index - (snap.itemBase ?? 0)); i < snap.items.length; i++) {
+    if (snap.items[i].role === 'user') return true
+  }
+  return false
+}
+
 function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   const previous = tabMeta(tab)
   tab.snapshot = markRaw(snap)
   // The echo ends at the first user item at or after the transcript end seen
   // at send time, so older identical text and prepended pages do not settle it.
   const echo = tab.firstEcho, base = snap.itemBase ?? 0
-  if (echo && (base > echo.from || snap.items.some((it, i) => it.role === 'user' && base + i >= echo.from))) tab.firstEcho = undefined
+  if (echo && (base > echo.from || hasUserSince(snap, echo.from))) tab.firstEcho = undefined
   const m = snap.meta
   if (m?.logicalId) {
     tab.logicalId = m.logicalId
@@ -669,9 +676,8 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
       const old = takeSaved(stash.drafts, m.file)
       if (old) { tab.draft = old.draft; tab.staged = old.staged || {}; tab.speed ??= old.speed }
     }
-  }
-  if (m?.logicalId) tab.file = m.file || ''
-  else if (m?.file) tab.file = m.file
+    tab.file = m.file || ''
+  } else if (m?.file) tab.file = m.file
   if (m?.cwd) tab.cwd = m.cwd
   const r = rt(tab)
   const working = !!m?.working?.active
@@ -686,7 +692,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     r.calmSince = Date.now()
     queueSweep()
   }
-  if (!routed() && tab.pending && r.pendingFrom >= 0 && snap.items.some((it, i) => i + (snap.itemBase ?? 0) >= r.pendingFrom && it.role === 'user')) {
+  if (!routed() && tab.pending && r.pendingFrom >= 0 && hasUserSince(snap, r.pendingFrom)) {
     tab.pending = ''
     r.pendingFrom = -1
     r.delivered = true
@@ -1543,7 +1549,11 @@ export const installSessionStore = once(() => {
     persist()
   })
   watch(
-    () => [sessions.activeId, sessions.tabs.map((t) => [t.logicalId, t.session, t.file, t.cwd, t.draft, t.pending, t.creationId, t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason, t.staged.routeId, t.staged.modelId, t.staged.thinking, t.speed?.routeId, t.speed?.level].join('\u0000')).join('\u0001')],
+    () => [sessions.activeId, sessions.tabs.map(t => [
+      t.logicalId, t.session, t.file, t.cwd, t.draft, t.pending, t.creationId,
+      t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
+      t.staged.routeId, t.staged.modelId, t.staged.thinking, t.speed?.routeId, t.speed?.level,
+    ])],
     () => {
       clearTimeout(timer)
       timer = setTimeout(persist, 250)

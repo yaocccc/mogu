@@ -2,9 +2,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,9 +114,7 @@ func New(cfg Config) (*Server, error) {
 	if err := cfg.Notify.Validate(); err != nil {
 		return nil, err
 	}
-	if cfg.ColdGrace == 0 {
-		cfg.ColdGrace = DefaultColdGrace
-	}
+	cfg.ColdGrace = cmp.Or(cfg.ColdGrace, DefaultColdGrace)
 	var err error
 	if cfg.Cwd == "" {
 		cfg.Cwd, err = os.Getwd()
@@ -543,10 +543,25 @@ func (s *Server) lookupHandle(id string) *handle {
 	return s.handles[id]
 }
 
-func (s *Server) dispatch(p *peer, f proto.Frame) {
-	if s.logicalDispatch(p, f) {
-		return
+// Negotiation is additive on a connection. Routes require logical identities.
+func (p *peer) enableFeatures(v proto.ClientFeatures) proto.ClientFeatures {
+	if slices.Contains(v.Features, proto.FeatureLogicalSessions) {
+		p.logical.Store(true)
 	}
+	if p.logical.Load() && slices.Contains(p.s.info.Features, proto.FeatureModelRoutes) && slices.Contains(v.Features, proto.FeatureModelRoutes) {
+		p.routes.Store(true)
+	}
+	v.Features = []string{}
+	if p.routes.Load() {
+		v.Features = append(v.Features, proto.FeatureModelRoutes)
+	}
+	if p.logical.Load() {
+		v.Features = append(v.Features, proto.FeatureLogicalSessions)
+	}
+	return v
+}
+
+func (s *Server) dispatch(p *peer, f proto.Frame) {
 	var result any
 	var err error
 	switch f.Method {
@@ -574,8 +589,24 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		p.reply(f.ID, s.liveForLocked(p.logical.Load()), nil)
 		s.mu.Unlock()
 		return
-	case proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodFSDirs:
-		result, err = s.diskQuery(f)
+	case proto.MethodClientEnableFeatures:
+		if v, ok := requestParams[proto.ClientFeatures](p, f); ok {
+			p.reply(f.ID, p.enableFeatures(v), nil)
+		}
+		return
+	case proto.MethodSessionsList, proto.MethodSessionsDirs:
+		result, err = s.sessions(p, f)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = problem(proto.CodeNotFound, "unknown logical session")
+		}
+	case proto.MethodSessionOpen, proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsRename, proto.MethodSessionsDelete:
+		s.changeSession(p, f)
+		return
+	case proto.MethodFSDirs:
+		var v proto.FSDirsParams
+		if err = decode(f.Params, &v); err == nil {
+			result, err = s.directories(v)
+		}
 	case proto.MethodProjectsList, proto.MethodProjectsAdd, proto.MethodProjectsUse, proto.MethodProjectsRename, proto.MethodProjectsPin, proto.MethodProjectsDelete:
 		result, err = s.projects(f)
 	case proto.MethodModelsPreview:
@@ -646,6 +677,36 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 	p.reply(f.ID, result, err)
 }
 
+// A session call carries the same decoded reference through actor dispatch,
+// model lookup and checkpoint verification. Large submissions release the
+// original JSON before they join the actor queue.
+type sessionCall struct {
+	proto.Frame
+	ref    proto.SessionRef
+	submit *proto.SubmitParams
+}
+
+func parseSessionCall(f proto.Frame) (sessionCall, error) {
+	c := sessionCall{Frame: f}
+	if f.Method == proto.MethodSessionSubmit {
+		// Keep Session on the outer reference. SubmitParams is the
+		// durable body, whose fingerprint excludes this transient handle.
+		type body struct{ proto.SubmitParams }
+		var v struct {
+			proto.SessionRef
+			body
+		}
+		if decode(f.Params, &v) == nil {
+			c.ref, c.submit, c.Params = v.SessionRef, &v.SubmitParams, nil
+			return c, nil
+		}
+		// Preserve error ordering for malformed bodies: handle lookup and
+		// negotiation precede submit-specific parameter errors.
+	}
+	err := decode(f.Params, &c.ref)
+	return c, err
+}
+
 // Resolve the method before decoding any session reference. A nil error
 // transfers responsibility for the reply to the selected handler.
 func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
@@ -671,14 +732,13 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		return problem(proto.CodeUnknownMethod, "unknown method")
 	}
 
-	var ref proto.SessionRef
-	err := decode(f.Params, &ref)
+	call, err := parseSessionCall(f)
 	// Even read-like legacy operations may call ensureLive. Do not open or
 	// fork an uncertain writer on the strength of a human acknowledgement.
 	if checkTail && err == nil {
 		s.mu.Lock()
 		var id string
-		if h := s.handles[ref.Session]; h != nil {
+		if h := s.handles[call.ref.Session]; h != nil {
 			id = h.logicalID
 		}
 		s.mu.Unlock()
@@ -695,20 +755,20 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	if err != nil {
 		return err
 	}
-	if f.Method == proto.MethodFSFiles && ref.Session == "" {
-		s.draftFiles(p, f)
+	if f.Method == proto.MethodFSFiles && call.ref.Session == "" {
+		s.searchFiles(p, f, "")
 		return nil
 	}
-	h := s.lookupHandle(ref.Session)
+	h := s.lookupHandle(call.ref.Session)
 	if h != nil && h.post(func() {
 		switch {
-		case routed, f.Method == proto.MethodSessionCompact && p.routes.Load() && h.usesController():
-			h.routeRequest(p, f)
-		case f.Method == proto.MethodSessionWorkerTranscript:
+		case routed, call.Method == proto.MethodSessionCompact && p.routes.Load() && h.usesController():
+			h.routeRequest(p, call)
+		case call.Method == proto.MethodSessionWorkerTranscript:
 			// Recording polls must not touch the idle clock or start Pi.
-			h.workerTranscript(p, f.ID, f.Params)
+			h.workerTranscript(p, call.ID, call.Params)
 		default:
-			h.compatRequest(p, f)
+			h.compatRequest(p, call)
 		}
 	}) {
 		return nil

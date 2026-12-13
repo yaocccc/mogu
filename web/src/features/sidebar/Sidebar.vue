@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import type { SessionSummary } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { daemon, initialLive, liveSession } from '@/stores/daemon'
-import { activate, activeTab, activeTabs, closeSession, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, activeTabs, closeSession, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { workspace } from '@/stores/workspace'
 import { usePref } from '@/stores/prefs'
@@ -48,7 +48,6 @@ const entries = computed(() =>
   ),
 )
 const draftViewed = computed(() => isDraft(activeTab.value))
-const tabsById = computed(() => new Map(sessions.tabs.map((x) => [x.id, x])))
 
 // ---- RECENTS: reload on project change, sessions.changed and reconnects (debounced) ----
 let loadSeq = 0
@@ -125,7 +124,7 @@ const limit = computed(() => recentLimit(listHeight.value, narrow.value ? 41 : 3
 /** Compute the title, state and actions once per visible row. A running or
  * waiting session remains visible even when it is beyond the first page. */
 const recentShown = computed(() => entries.value.flatMap(({ key, tab: id, row, live }, i) => {
-  const tab = id ? tabsById.value.get(id) : undefined
+  const tab = id ? getTab(id) : undefined
   const state = (tab && tabState(tab)) || row?.state || (tab ? '' : stateOf(live?.status))
   if (!showAll.value && i >= limit.value && !state) return []
   const title = tab && (knownTabTitle(tab) || !row) ? oneLine(tabTitle(tab))

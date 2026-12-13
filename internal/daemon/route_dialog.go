@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -85,16 +86,13 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 		h.declineRouteDialog(w, key)
 		return
 	}
-	if h.routes.dialogs == nil {
-		h.routes.dialogs = make(map[string]*routeDialog)
-	}
 	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, view: proto.Dialog{
 		ID: rand.Text(), BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message,
 		CanTrustSession: d.CanTrustSession && (d.Method == "confirm" || d.Method == "select"),
 		Options:         slices.Clone(d.Options), Placeholder: d.Placeholder, Prefill: d.Prefill,
 		TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli(),
 	}}
-	h.routes.dialogs[r.view.ID] = r
+	maputil.Put(&h.routes.dialogs, r.view.ID, r)
 	h.dispatchRouteDialog(r)
 }
 

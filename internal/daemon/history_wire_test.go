@@ -37,13 +37,11 @@ func TestWireTranscriptWindow(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(path, file.Bytes(), 0600))
 	w := f.connect(t)
-	var opened proto.SessionOpened
-	w.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: path}, &opened)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: path})
 	sid := opened.Session.Session
 	full := w.snapshot(sid)
 	require.Thatf(t, len(full.Items) >= 151 && full.ItemBase == 0, "legacy snapshot: %d items", len(full.Items))
-	var win proto.Snapshot
-	w.call(proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 65536}, &win)
+	win := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 65536})
 	require.That(t, win.ItemBase > 0 && len(win.Items)+win.ItemBase == len(full.Items), "wrong suffix")
 	var item view.Item
 	index := -1
@@ -59,8 +57,7 @@ func TestWireTranscriptWindow(t *testing.T) {
 	var buf bytes.Buffer
 	request := proto.SessionItemChunkParams{Session: sid, Index: index, Revision: win.Revision}
 	for {
-		var chunk proto.SessionItemChunk
-		w.call(proto.MethodSessionItemChunk, request, &chunk)
+		chunk := callResult[proto.SessionItemChunk](w, proto.MethodSessionItemChunk, request)
 		require.That(t, len(chunk.Data) != 0 && len(chunk.Data) <= 32<<10 && chunk.Next == buf.Len()+len(chunk.Data) && chunk.Revision == win.Revision, "bad chunk")
 		buf.Write(chunk.Data)
 		request.Offset = chunk.Next

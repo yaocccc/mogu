@@ -103,14 +103,12 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	}
 	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 	require.NoError(t, os.WriteFile(file, body, 0600))
-	var hist proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{File: file}, &hist)
+	hist := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, proto.ModelsPreviewParams{File: file})
 	other := view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}
 	if hist.Current != other || hist.Thinking != "minimal" || len(hist.Models) != 3 || !reflect.DeepEqual(hist.Models[1], proto.ModelPreview{ModelInfo: other, Levels: []string{"minimal"}}) {
 		t.Fatalf("history preview: %s", stringify(hist))
 	}
-	var opened proto.SessionOpened
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: file}, &opened)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: file})
 	cold := a.snapshot(opened.Session.Session)
 	if cold.Meta.Model != other || cold.Meta.Thinking != "minimal" || cold.Meta.Stats.ContextWindow != 2000 {
 		t.Fatalf("cold view model: %+v %q", cold.Meta.Model, cold.Meta.Thinking)
@@ -123,8 +121,7 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	// Without a scope only the current model is known; nothing is guessed.
 	writeJSON(t, filepath.Join(f.agent, "settings.json"), map[string]any{})
 	require.NoError(t, os.Remove(filepath.Join(f.root, ".pi", "settings.json")))
-	var none proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, proto.ModelsPreviewParams{}, &none)
+	none := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, proto.ModelsPreviewParams{})
 	if none.Current != (view.ModelInfo{}) || none.Thinking != "" || len(none.Models) != 0 {
 		t.Fatalf("guessed: %s", stringify(none))
 	}

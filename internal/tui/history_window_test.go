@@ -34,7 +34,7 @@ func TestOlderHistoryPrefetchAndAnchor(t *testing.T) {
 		t.Fatal("missing prefetch within two screens")
 	}
 	before := tb.doc.Blocks[0].Start - tb.offset
-	tb.historyRead = &historyRead{revision: 7, before: 256}
+	tb.deferred = &deferredIntent{historyTarget: historyTarget{index: -256}, revision: 7, pending: true}
 	page := proto.SessionHistoryPage{Revision: 7}
 	for i := range 256 {
 		page.Items = append(page.Items, view.Item{ID: fmt.Sprint(i), Role: "user", Text: "older"})
@@ -169,7 +169,7 @@ func TestHistoryWindowRestartsDeferredAtQuietRevision(t *testing.T) {
 			var p proto.SessionItemChunkParams
 			expect(t, d, proto.MethodSessionItemChunk, &p)
 			next := m.receive(<-m.conn.Events())
-			require.That(t, p.Offset == 0 && len(tb.historyRead.data) == 32768 && next != nil, "first chunk not buffered")
+			require.That(t, p.Offset == 0 && len(tb.deferred.data) == 32768 && next != nil, "first chunk not buffered")
 			drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: rev + 1}))
 			drain(t, m, next) // old revision response must not launch another chunk
 			expect(t, d, proto.MethodSessionItemChunk, &p)
@@ -256,7 +256,7 @@ func TestHistoryWindowViewportPriorityAndAnchor(t *testing.T) {
 	})
 	m.pollDeferred(now)
 	cmd := m.pollDeferred(now.Add(deferredQuiet))
-	require.That(t, cmd != nil && tb.historyRead.index == 1, "nearest marker not requested")
+	require.That(t, cmd != nil && tb.deferred.index == 1, "nearest marker not requested")
 	require.That(t, m.pollDeferred(now.Add(time.Hour)) == nil, "overlapping reads")
 	drain(t, m, cmd)
 	_ = screen(m)
@@ -264,7 +264,7 @@ func TestHistoryWindowViewportPriorityAndAnchor(t *testing.T) {
 	m.scroll(-tb.offset)
 	m.pollDeferred(now)
 	cmd = m.pollDeferred(now.Add(deferredQuiet))
-	require.That(t, cmd != nil && tb.historyRead.index == 0, "large non-tail marker excluded")
+	require.That(t, cmd != nil && tb.deferred.index == 0, "large non-tail marker excluded")
 }
 
 func TestHistoryWindowScrollAwayStopsChunks(t *testing.T) {
@@ -286,7 +286,7 @@ func TestHistoryWindowScrollAwayStopsChunks(t *testing.T) {
 	_ = screen(m)
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionItemChunk, nil)
-	require.That(t, tb.historyRead == nil && tb.deferred == nil, "off-screen download continued")
+	require.That(t, tb.deferred == nil, "off-screen download continued")
 	noRequest(t, d)
 }
 
@@ -302,7 +302,7 @@ func TestHistoryWindowAutoPageNearTop(t *testing.T) {
 	now := time.Now()
 	m.pollDeferred(now)
 	cmd := m.pollDeferred(now.Add(deferredQuiet))
-	require.That(t, cmd != nil && tb.historyRead.before == 9 && !tb.follow, "no automatic page approaching top")
+	require.That(t, cmd != nil && tb.deferred.index == -9 && !tb.follow, "no automatic page approaching top")
 }
 
 func TestHistoryWindowCapsInterruptedAttempts(t *testing.T) {
@@ -357,7 +357,7 @@ func TestHistoryWindowIgnoresStaleOrInvalidPage(t *testing.T) {
 			if cmd := m.historyReply(r, tb, raw(page)); cmd != nil {
 				t.Fatal("unexpected follow-up")
 			}
-			if tb.snapshot.ItemBase != 5 || len(tb.snapshot.Items) != 1 || tb.snapshot.Items[0].Text != "preserve" || tb.historyRead != nil {
+			if tb.snapshot.ItemBase != 5 || len(tb.snapshot.Items) != 1 || tb.snapshot.Items[0].Text != "preserve" || tb.deferred != nil && tb.deferred.pending {
 				t.Fatal("stale/invalid page changed the transcript or prevented retry")
 			}
 		})

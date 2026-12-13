@@ -7,6 +7,7 @@ import (
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
@@ -58,4 +59,25 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 	if len(h.state.Items) != 0 {
 		t.Fatal("history reused across native session identities")
 	}
+}
+
+func testSessionCall(t testing.TB, f proto.Frame) sessionCall {
+	t.Helper()
+	c, err := parseSessionCall(f)
+	require.NoError(t, err)
+	return c
+}
+
+func TestSubmitCallSeparatesHandleAndDurableBody(t *testing.T) {
+	frame := proto.Frame{Method: proto.MethodSessionSubmit, Params: json.RawMessage(`{"session":"h","operationId":"op","expectedSelectionVersion":0,"images":[{"mimeType":"image/png","data":"YQ=="}],"future":1}`)}
+	c := testSessionCall(t, frame)
+	v := c.submit
+	require.That(t, c.ref.Session == "h" && c.Params == nil && v != nil && v.Session == "" && v.OperationID == "op" && v.ExpectedSelectionVersion != nil && len(v.Images) == 1 && v.Images[0].Data == "YQ==", "lost submit body or retained transient data")
+	// Submit-specific errors wait until after the normal handle check.
+	frame.Params = json.RawMessage(`{"session":"h","images":42}`)
+	c = testSessionCall(t, frame)
+	require.That(t, c.ref.Session == "h" && c.submit == nil, "malformed input accepted")
+	frame.Params = json.RawMessage(`{"session":"h","bindingEpoch":"bad"}`)
+	_, err := parseSessionCall(frame)
+	require.That(t, err != nil, "malformed reference accepted")
 }

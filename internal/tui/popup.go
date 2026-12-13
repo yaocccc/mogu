@@ -237,7 +237,7 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	if !p.hasEdit {
 		return nil
 	}
-	return m.editPopup(p, m.editorAction(match, false), k)
+	return m.editPopup(p, m.opts.Keys.EditorAction(ch, false), k)
 }
 
 func (m *Model) editPopup(p *popup, action string, msg tea.Msg) tea.Cmd {
@@ -457,20 +457,8 @@ func (m *Model) popupFrame(body []string, width, available int) []string {
 }
 
 func (m *Model) boxFrame(body []string, width, height int, sidebar bool) []string {
-	th := m.opts.Theme
-	kind, color := "popup", th.Accent
-	line := strings.Repeat("─", width-2)
-	top, bottom := "╭"+line+"╮", "╰"+line+"╯"
-	if sidebar {
-		kind, color = "sidebar", th.Border
-		top, bottom = "┌"+line+"┐", "└"+line+"┘"
-	}
-	side := paint("│", color)
-	rows := []string{paint(top, color)}
-	for _, l := range fitRows(body, width-4, height-2) {
-		rows = append(rows, side+" "+l+" "+side)
-	}
-	return frames.Gradient(kind, append(rows, paint(bottom, color)), width, th)
+	kind := render.Variant(sidebar, "sidebar", "popup")
+	return frames.Panel{Kind: kind, Width: width, Height: height, Rounded: !sidebar}.Rows(body, m.opts.Theme)
 }
 
 func (o option) displayLabel() string {

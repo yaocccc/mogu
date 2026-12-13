@@ -1,4 +1,4 @@
-package runtime
+package session
 
 import (
 	"bytes"
@@ -7,7 +7,8 @@ import (
 	"math"
 	"strings"
 	"time"
-	"unicode/utf16"
+
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 const (
@@ -32,16 +33,15 @@ type workingMessage struct {
 	Usage     *struct{ Input, Output, CacheRead, CacheWrite float64 }
 }
 
-// WorkingUsageObserver allows the application composition layer to supply
-// optional capability usage without introducing runtime-to-extension imports.
+// WorkingUsageObserver accounts for optional tool results in the current run.
 type WorkingUsageObserver interface {
-	Observe(json.RawMessage)
+	Apply(json.RawMessage, string)
 	Totals() (float64, float64)
 }
 
 // WorkingState is an event-derived running-usage accumulator with a bounded
 // main-message ledger. Its owner serializes Apply/Reset/View; it has no timers,
-// IO or presentation dependencies. Each local writer owns one instance.
+// I/O or UI dependencies. Each local writer owns one instance.
 type WorkingState struct {
 	Active, Present, Current, WaitingTurn bool
 	Started, Ended                        time.Time
@@ -70,24 +70,17 @@ func workingNonnegative(n float64) float64 {
 	}
 	return n
 }
-func workingChars(s string) int {
-	n := 0
-	for _, r := range s {
-		n += utf16.RuneLen(r)
-	}
-	return n
-}
 func workingJSONChars(raw json.RawMessage) int {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
-		return workingChars(string(raw))
+		return utf16Length(string(raw))
 	}
 	// Encoding without HTML escapes closely follows JSON.stringify's size.
 	var b strings.Builder
 	e := json.NewEncoder(&b)
 	e.SetEscapeHTML(false)
 	_ = e.Encode(v)
-	return workingChars(strings.TrimSuffix(b.String(), "\n"))
+	return utf16Length(strings.TrimSuffix(b.String(), "\n"))
 }
 func workingDecode(raw json.RawMessage) (workingMessage, bool) {
 	var m workingMessage
@@ -145,7 +138,7 @@ func workingParts(content json.RawMessage) (map[int]workingPart, bool) {
 		if d.Decode(&c) != nil {
 			return nil, false
 		}
-		p := workingPart{kind: c.Type, text: workingChars(c.Text), thinking: workingChars(c.Thinking), name: workingChars(c.Name)}
+		p := workingPart{kind: c.Type, text: utf16Length(c.Text), thinking: utf16Length(c.Thinking), name: utf16Length(c.Name)}
 		if c.Type == "toolCall" {
 			p.arguments = workingJSONChars(c.Arguments)
 		}
@@ -246,21 +239,32 @@ func (w *WorkingState) finish(m workingMessage) {
 	}
 }
 
+// Apply handles an independent usage-only replay. Live sessions supply the
+// already decoded event to apply, sharing the transcript's envelope.
 func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
-	var event struct {
-		Type                  string
-		TurnIndex             *int
-		ToolCallID            string
-		PartialResult, Result json.RawMessage
-		Message               json.RawMessage
-		AssistantMessageEvent struct {
-			Type                     string
+	// Invalid transcript-only fields cannot suppress a valid usage event.
+	var v struct {
+		Type, ToolCallID                          string
+		TurnIndex, Message, PartialResult, Result json.RawMessage
+		AssistantMessageEvent                     struct {
+			Type, Delta, Content     string
 			ContentIndex             int
-			Delta, Content           string
 			Message, Error, ToolCall json.RawMessage
 		}
 	}
-	if json.Unmarshal(raw, &event) != nil {
+	if json.Unmarshal(raw, &v) != nil {
+		return
+	}
+	e := event{TurnIndex: v.TurnIndex, Message: v.Message, PartialResult: v.PartialResult}
+	e.Type, e.ToolCallID, e.Result = v.Type, v.ToolCallID, v.Result
+	u := v.AssistantMessageEvent
+	e.AssistantMessageEvent = assistantUpdate{Type: u.Type, Delta: u.Delta, Content: u.Content, ContentIndex: u.ContentIndex, Message: u.Message, Error: u.Error, ToolCall: u.ToolCall}
+	w.apply(e, now)
+}
+
+func (w *WorkingState) apply(event event, now time.Time) {
+	var turn *int
+	if len(event.TurnIndex) > 0 && json.Unmarshal(event.TurnIndex, &turn) != nil {
 		return
 	}
 	if event.Type == "agent_start" {
@@ -274,18 +278,25 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 		return
 	}
 	if w.Extensions != nil {
-		w.Extensions.Observe(raw)
+		switch event.Type {
+		case "tool_execution_update":
+			w.Extensions.Apply(event.PartialResult, event.ToolCallID)
+		case "tool_execution_end":
+			w.Extensions.Apply(event.Result, event.ToolCallID)
+		case "message_end":
+			w.Extensions.Apply(event.Message, "")
+		}
 	}
 	switch event.Type {
 	case "agent_settled":
 		w.Active = false
 		w.Ended = now
 	case "turn_start":
-		if event.TurnIndex != nil && *event.TurnIndex >= 0 {
-			if *event.TurnIndex+1 <= w.Turn {
+		if turn != nil && *turn >= 0 {
+			if *turn+1 <= w.Turn {
 				return
 			}
-			w.Turn = *event.TurnIndex + 1
+			w.Turn = *turn + 1
 		} else {
 			w.Turn++
 		}
@@ -329,30 +340,30 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 			p = workingPart{kind: "text"}
 		case "text_delta":
 			p.kind = "text"
-			p.text += workingChars(u.Delta)
+			p.text += utf16Length(u.Delta)
 		case "text_end":
 			p.kind = "text"
-			p.text = workingChars(u.Content)
+			p.text = utf16Length(u.Content)
 		case "thinking_start":
 			p = workingPart{kind: "thinking"}
 		case "thinking_delta":
 			p.kind = "thinking"
-			p.thinking += workingChars(u.Delta)
+			p.thinking += utf16Length(u.Delta)
 		case "thinking_end":
 			p.kind = "thinking"
-			p.thinking = workingChars(u.Content)
+			p.thinking = utf16Length(u.Content)
 		case "toolcall_start":
 			p = workingPart{kind: "toolCall"}
 		case "toolcall_delta":
 			p.kind = "toolCall"
-			p.arguments += workingChars(u.Delta)
+			p.arguments += utf16Length(u.Delta)
 		case "toolcall_end":
 			var call struct {
 				Name      string
 				Arguments json.RawMessage
 			}
 			if json.Unmarshal(u.ToolCall, &call) == nil {
-				p = workingPart{kind: "toolCall", name: workingChars(call.Name), arguments: workingJSONChars(call.Arguments)}
+				p = workingPart{kind: "toolCall", name: utf16Length(call.Name), arguments: workingJSONChars(call.Arguments)}
 			}
 		default:
 			return
@@ -361,3 +372,24 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 		w.Parts[u.ContentIndex] = p
 	}
 }
+
+// View includes the latest main-turn context, cumulative output, current live
+// estimate and optional capability usage. It does not expose replay ledgers.
+func (w *WorkingState) View() view.Working {
+	input, output := w.Total.Input, w.Total.Output
+	if w.Current {
+		if w.Live.Input > 0 {
+			input = w.Live.Input
+		}
+		output += math.Max(w.Live.Output, w.estimate())
+	}
+	if w.Extensions != nil {
+		i, o := w.Extensions.Totals()
+		input += i
+		output += o
+	}
+	return view.Working{Active: w.Active, Present: w.Present, Started: w.Started, Ended: w.Ended, Turn: w.Turn, Input: input, Output: output}
+}
+
+// Dismiss clears completed local statistics.
+func (w *WorkingState) Dismiss() { w.Reset() }

@@ -9,6 +9,13 @@ import (
 // PlanStep is neutral, read-only checklist presentation data.
 type PlanStep = view.PlanStep
 
+// SessionEvent exposes only the native metadata used by optional projectors.
+type SessionEvent struct {
+	Type, ToolName, ToolCallID string
+	Entry, Result              json.RawMessage
+	IsError                    *bool
+}
+
 type SessionMessage struct {
 	Role, ToolName, ToolCallID string
 	Details                    json.RawMessage
@@ -26,7 +33,7 @@ type SessionView struct {
 }
 
 // CompactionMetrics describe content estimates, not billed usage.
-type CompactionMetrics struct{ BeforeTokens, AfterTokens int }
+type CompactionMetrics = view.CompactionMetrics
 
 // SessionSnapshot is provisional until native history validation succeeds.
 type SessionSnapshot interface {
@@ -41,7 +48,7 @@ type SessionSnapshot interface {
 type SessionProjection interface {
 	Reset()
 	View() SessionView
-	ObserveEvent(json.RawMessage)
+	ObserveEvent(SessionEvent)
 	ObserveMessage(SessionMessage, bool)
 	ObserveFallback([]SessionMessage, bool)
 	NewSnapshot([]SessionEntry) SessionSnapshot

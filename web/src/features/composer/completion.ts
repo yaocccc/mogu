@@ -104,9 +104,8 @@ export function filterFiles(files: string[], query: string): string[] {
 
 /** lowerRunes lowercases code point by code point, like Go's unicode.ToLower. */
 function lowerRunes(s: string): string {
-  let out = ''
-  for (const ch of s) out += String.fromCodePoint(ch.toLowerCase().codePointAt(0)!)
-  return out
+  if (!/[^\x00-\x7f]/.test(s)) return s.toLowerCase()
+  return s.replace(/./gsu, (ch) => String.fromCodePoint(ch.toLowerCase().codePointAt(0)!))
 }
 
 /** span is the greedy in-order match of q's code points in s, last minus first position; -1 when absent. */
@@ -125,13 +124,11 @@ function span(s: string, q: string[]): number {
 }
 
 function comparePoints(a: string, b: string): number {
-  const x = [...a]
-  const y = [...b]
-  for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    const d = x[i].codePointAt(0)! - y[i].codePointAt(0)!
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const d = a.codePointAt(i)! - b.codePointAt(i)!
     if (d) return d
   }
-  return x.length - y.length
+  return a.length - b.length
 }
 
 /**
@@ -146,26 +143,23 @@ export function rankFiles(files: string[], query: string): string[] {
   const q = lowerRunes(query)
   const qr = [...q]
   const found: { path: string; tier: number; span: number; size: number }[] = []
+  const score = (s: string, offset: number) => {
+    const start = s.indexOf(q)
+    if (start >= 0) {
+      const tier = offset === 0 && s === q ? 0 : start === 0 ? 1 : 2
+      return { tier: offset + tier, span: qr.length - 1 }
+    }
+    const gap = span(s, qr)
+    if (gap >= 0) return { tier: offset + 3, span: gap }
+  }
   for (const path of files) {
     const p = path.endsWith('/') ? path.slice(0, -1) : path
-    const lp = lowerRunes(p)
-    const name = lp.slice(lp.lastIndexOf('/') + 1)
-    const contiguous = qr.length - 1
-    const nameSpan = span(name, qr)
-    let tier = 0
-    let s = contiguous
-    if (name === q) tier = 0
-    else if (name.startsWith(q)) tier = 1
-    else if (name.includes(q)) tier = 2
-    else if (nameSpan >= 0) {
-      tier = 3
-      s = nameSpan
-    }
-    else if (lp.startsWith(q)) tier = 4
-    else if (lp.includes(q)) tier = 5
-    else if ((s = span(lp, qr)) >= 0) tier = 6
-    else continue
-    found.push({ path, tier, span: s, size: [...p].length })
+    const lower = lowerRunes(p)
+    const name = lower.slice(lower.lastIndexOf('/') + 1)
+    const hit = score(name, 0) ?? (name !== lower && score(lower, 3))
+    if (!hit) continue
+    const size = /[\ud800-\udbff]/.test(p) ? [...p].length : p.length
+    found.push({ path, tier: hit.tier, span: hit.span, size })
   }
   found.sort((a, b) => a.tier - b.tier || a.span - b.span || a.size - b.size || comparePoints(a.path, b.path))
   return found.map((m) => m.path)

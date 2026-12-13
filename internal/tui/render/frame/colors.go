@@ -3,34 +3,21 @@ package frame
 
 import (
 	"fmt"
-	"github.com/yaocccc/mogu/internal/tui/config"
-	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 // Copied from extensions/ui/utils.ts FRAME_COLORS. Variation is by frame edge,
 // not message-body text. System has no source palette, so it shares input purple.
-var framePalettes = map[string][8]string{
-	"user":      {"#68d3ae", "#6ed8b4", "#79dcbc", "#87dec3", "#7bd4b8", "#6ccdaf", "#5fc6a5", "#62ccaa"},
-	"assistant": {"#78b5ef", "#80bff5", "#8ac7f6", "#91c8ef", "#85bbe8", "#77afe0", "#6ea6dc", "#71afe6"},
-	"tool":      {"#71899f", "#71899f", "#71899f", "#71899f", "#71899f", "#71899f", "#71899f", "#71899f"},
-	"input":     {"#b6a0e8", "#bca8ee", "#c4b0f2", "#c8b5ef", "#bda9e7", "#b19ddd", "#a892d8", "#ad97df"},
+var framePalettes = map[string][8]uint32{
+	"user":      {0x68d3ae, 0x6ed8b4, 0x79dcbc, 0x87dec3, 0x7bd4b8, 0x6ccdaf, 0x5fc6a5, 0x62ccaa},
+	"assistant": {0x78b5ef, 0x80bff5, 0x8ac7f6, 0x91c8ef, 0x85bbe8, 0x77afe0, 0x6ea6dc, 0x71afe6},
+	"tool":      {0x71899f, 0x71899f, 0x71899f, 0x71899f, 0x71899f, 0x71899f, 0x71899f, 0x71899f},
+	"input":     {0xb6a0e8, 0xbca8ee, 0xc4b0f2, 0xc8b5ef, 0xbda9e7, 0xb19ddd, 0xa892d8, 0xad97df},
 }
 var frameEdges = map[string]int{"topLeft": 0, "top": 1, "topRight": 2, "right": 3, "bottomRight": 4, "bottom": 5, "bottomLeft": 6, "left": 7}
-var frameANSI = func() map[string][8]string {
-	result := make(map[string][8]string, len(framePalettes))
-	for role, palette := range framePalettes {
-		var colors [8]string
-		for i, color := range palette {
-			rgb, _ := strconv.ParseUint(color[1:], 16, 24)
-			colors[i] = fmt.Sprintf("\x1b[38;2;%d;%d;%dm", rgb>>16, (rgb>>8)&255, rgb&255)
-		}
-		result[role] = colors
-	}
-	return result
-}()
 
 // Border colors trusted border text with the reference edge palette and
 // resets only foreground. Unknown kinds/edges fall back to neutral tool/top.
@@ -41,43 +28,85 @@ func Border(kind, edge, text string) string {
 	if kind == "system" {
 		kind = "input"
 	}
-	colors, ok := frameANSI[kind]
+	colors, ok := framePalettes[kind]
 	if !ok {
-		colors = frameANSI["tool"]
+		colors = framePalettes["tool"]
 	}
 	index, ok := frameEdges[edge]
 	if !ok {
 		index = frameEdges["top"]
 	}
-	return colors[index] + text + "\x1b[39m"
+	rgb := colors[index]
+	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[39m", rgb>>16, rgb>>8&255, rgb&255, text)
 }
 
-// Box makes a square, transparent frame around already-rendered body rows.
-// Width includes borders and, where space permits, one padding cell per side.
-// It is used by the editor so its text/footer widths and hit positions stay put.
-func Box(kind string, body []string, width int, themes ...config.Theme) []string {
-	if width <= 0 {
+// Outline adds a border to rows already padded to width-2 cells. Callers
+// reserve the first and last row and supply a sanitized, fitted title.
+func Outline(kind string, rows []string, width int, rounded bool, title string, themes ...config.Theme) []string {
+	tl, tr, bl, br := "┌", "┐", "└", "┘"
+	if rounded {
+		tl, tr, bl, br = "╭", "╮", "╰", "╯"
+	}
+	if width == 1 {
+		tr, br = "", ""
+	}
+	rule := strings.Repeat("─", max(0, width-2))
+	top := rule
+	if title != "" {
+		top = "─ " + title + " " + strings.Repeat("─", max(0, width-5-ansi.StringWidth(title)))
+	}
+	rows[0], rows[len(rows)-1] = tl+top+tr, bl+rule+br
+	if _, ok := roles[kind]; !ok {
+		// Unknown card kinds keep the reference neutral edge palette.
+		left, right := Border(kind, "left", "│"), Border(kind, "right", "│")
+		if width == 1 {
+			right = ""
+		}
+		for i := 1; i < len(rows)-1; i++ {
+			rows[i] = left + rows[i] + right
+		}
+		rows[0] = Border(kind, "top", rows[0])
+		rows[len(rows)-1] = Border(kind, "bottom", rows[len(rows)-1])
+		return rows
+	}
+	return gradient(kind, rows, width, false, themes)
+}
+
+// Panel fits the body to a fixed rectangle. Height includes both borders.
+// Style is applied to each fitted row, excluding the padding.
+type Panel struct {
+	Kind          string
+	Width, Height int
+	Rounded       bool
+	Ellipsis      string
+	Style         func(int, string) string
+}
+
+func (p Panel) Rows(body []string, themes ...config.Theme) []string {
+	if p.Width < 1 {
 		return nil
 	}
-	border := func(left, right, edge, leftEdge, rightEdge string) string {
-		if width == 1 {
-			return Border(kind, leftEdge, left)
+	pad := ""
+	if p.Width >= 4 {
+		pad = " "
+	}
+	inner := max(0, p.Width-2-2*len(pad))
+	rows := make([]string, max(2, p.Height))
+	for i := range len(rows) - 2 {
+		line := ""
+		if i < len(body) && inner > 0 {
+			line = ansi.Truncate(body[i], inner, p.Ellipsis)
 		}
-		return Border(kind, leftEdge, left) + Border(kind, edge, strings.Repeat("─", width-2)) + Border(kind, rightEdge, right)
-	}
-	rows := []string{border("┌", "┐", "top", "topLeft", "topRight")}
-	padding, inside := 0, max(0, width-2)
-	if width >= 4 {
-		padding = 1
-		inside = width - 4
-	}
-	for _, line := range body {
-		if width == 1 {
-			rows = append(rows, Border(kind, "left", "│"))
-			continue
+		line += strings.Repeat(" ", max(0, inner-ansi.StringWidth(line)))
+		if p.Style != nil {
+			line = p.Style(i, line)
 		}
-		line = ansi.Truncate(line, inside, "")
-		rows = append(rows, Border(kind, "left", "│")+strings.Repeat(" ", padding)+line+strings.Repeat(" ", max(0, inside-ansi.StringWidth(line))+padding)+Border(kind, "right", "│"))
+		rows[i+1] = pad + line + pad
 	}
-	return Gradient(kind, append(rows, border("└", "┘", "bottom", "bottomLeft", "bottomRight")), width, themes...)
+	return Outline(p.Kind, rows, p.Width, p.Rounded, "", themes...)
+}
+
+// Box frames the editor without changing the viewport geometry.
+func Box(kind string, body []string, width int, themes ...config.Theme) []string {
+	return Panel{Kind: kind, Width: width, Height: len(body) + 2}.Rows(body, themes...)
 }

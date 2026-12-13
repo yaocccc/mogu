@@ -24,8 +24,7 @@ func discoveredCodex(t *testing.T, e edgeFixture) proto.SessionMeta {
 		e.w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: e.root}, &list)
 		return len(list.Sessions) > 0
 	})
-	var opened proto.SessionOpened
-	e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: list.Sessions[0].LogicalID}, &opened)
+	opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: list.Sessions[0].LogicalID})
 	snap := e.w.snapshot(opened.Session.Session)
 	require.That(t, len(snap.Items) == 1 && snap.Items[0].Text == "CLI input", snap.Items)
 	m := snap.Meta
@@ -89,8 +88,7 @@ func TestReconcileCodexRestart(t *testing.T) {
 			if mode == "lease_held" || mode == "lease_held_submit" {
 				release = holdCodexLease(t, e.cxHome, m.NativeID)
 			}
-			var o proto.SessionOpened
-			e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID}, &o)
+			o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
 			h := o.Session.Session
 			op := e.op("tail")
 			if release != nil {

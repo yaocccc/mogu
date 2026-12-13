@@ -80,7 +80,7 @@ func (s *State) SnapshotPreparation() SnapshotPreparation {
 // validate the captured owner/backend/revision before applying the result.
 // A stats error can accompany a valid result; an invalid state/history cannot.
 func (p SnapshotPreparation) Prepare(state, entries, stats json.RawMessage) (*PreparedSnapshot, error) {
-	next := detachedState(p.base)
+	next := p.base
 	out := &PreparedSnapshot{hasEntries: len(entries) > 0, stateData: slices.Clone(state), statsData: slices.Clone(stats)}
 	if len(state) > 0 {
 		if err := next.LoadState(state); err != nil {
@@ -111,7 +111,14 @@ func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot
 	if err != nil {
 		return header, nil, err
 	}
-	next := detachedState(p.base)
+	// Let branch decoding supply the preview fields without a second pass
+	// over active message bodies. Other branches need only the cheap summary.
+	for i := range entries {
+		if entries[i].Type == "message" {
+			entries[i].preview = &previewMessage{}
+		}
+	}
+	next := p.base
 	parsed, err := next.snapshotFromEntries(entries, leaf)
 	if err != nil {
 		return header, nil, err
@@ -133,11 +140,9 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 	// applied to the current owner, preserving fields omitted by endpoints
 	// (for example a queue cleared while the history command was running).
 	next := *s
-	if p.hasEntries {
-		// The prepared history replaces all these containers below.
-		next.historyState = historyState{}
-	}
-	next = detachedState(next)
+	// LoadState and LoadStats replace fields without mutating their previous
+	// storage. Leave the owner's projector detached until the reset below.
+	next.extensionState = extensionState{}
 	if len(p.stateData) > 0 {
 		_ = next.LoadState(p.stateData) // Validated during preparation.
 	}

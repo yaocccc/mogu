@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -65,9 +66,7 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 		// An injected registry does not implicitly enable a personal Pi store.
 		cfg.AgentDir = ""
 		for _, i := range cfg.Backends.Instances() {
-			if cfg.DefaultBackend == "" {
-				cfg.DefaultBackend = i.ID
-			}
+			cfg.DefaultBackend = cmp.Or(cfg.DefaultBackend, i.ID)
 			if d, ok := i.Driver.(*pi.Driver); ok && cfg.AgentDir == "" {
 				p := d.LegacyConfig()
 				cfg.AgentDir, cfg.Pi, cfg.PiArgs = p.AgentDir, p.Bin, p.Args
@@ -104,30 +103,18 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 		if !b.Enabled {
 			continue
 		}
-		if cfg.DefaultBackend == "" {
-			cfg.DefaultBackend = b.ID
-		}
-		label := strings.TrimSpace(b.Name)
-		if label == "" {
-			label = b.ID
-		}
+		cfg.DefaultBackend = cmp.Or(cfg.DefaultBackend, b.ID)
+		label := cmp.Or(strings.TrimSpace(b.Name), b.ID)
 		labels[label]++
 		i := driver.Instance{ID: b.ID, Kind: b.Driver, Label: label, Health: driver.Unavailable}
 		bin, root := b.Bin, b.Root
 		autoCodex := cfg.BackendConfigs == nil && b.Driver == "codex"
 		switch b.Driver {
 		case "pi":
-			if cfg.PiFlag || bin == "" {
-				if baseBin != "" {
-					bin = baseBin
-				}
+			if cfg.PiFlag && baseBin != "" {
+				bin = baseBin
 			}
-			if bin == "" {
-				bin = os.Getenv("PI_BIN")
-			}
-			if bin == "" {
-				bin = "pi"
-			}
+			bin = cmp.Or(bin, baseBin, os.Getenv("PI_BIN"), "pi")
 			if cfg.AgentDirFlag || root == "" {
 				root = baseAgent
 			}
@@ -171,9 +158,7 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 				}
 				return nil, fmt.Errorf("%s.root: absolute Codex directory required", loc)
 			}
-			if bin == "" {
-				bin = "codex"
-			}
+			bin = cmp.Or(bin, "codex")
 			// Validate the configured path (including symlink ownership) in
 			// the native adapter, before canonicalizing for duplicate detection.
 			d, err := codex.New(codex.Config{Bin: bin, Home: root})

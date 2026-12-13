@@ -123,31 +123,28 @@ func (m *Model) View() tea.View {
 		m.lay.detailX, m.lay.detailW = 0, w
 	}
 	rows, cursor := m.mainView(mainW, h)
-	if pad > 0 || mainW < paneW {
-		left, right := strings.Repeat(" ", pad), strings.Repeat(" ", paneW-pad-mainW)
-		for i := range rows {
-			rows[i] = left + rows[i] + right
+	var left, right, detail []string
+	if inspectFull {
+		rows, cursor = m.fullscreenInspector(w, h)
+	} else if detailW > 0 {
+		detail = m.inspectorView()
+	}
+	if sideW > 0 {
+		if m.sideLeft() {
+			left = m.sidebarView(sideW, h)
+		} else {
+			right = m.sidebarView(sideW, h)
 		}
 	}
-	switch {
-	case inspectFull:
-		rows, cursor = m.fullscreenInspector(w, h)
-	case detailW > 0:
-		detail := m.inspectorView()
-		for i := range rows {
-			rows[i] += detail[i]
+	// Compose each row once, including optional side panes and centering.
+	if !inspectFull && mainW != w {
+		before, after := strings.Repeat(" ", pad), strings.Repeat(" ", paneW-pad-mainW)
+		for i, line := range rows {
+			rows[i] = rowAt(left, i) + before + line + after + rowAt(detail, i) + rowAt(right, i)
 		}
 	}
 	var tip sidebarTooltip
 	if sideW > 0 {
-		side := m.sidebarView(sideW, h)
-		for i := range rows {
-			if m.sideLeft() {
-				rows[i] = side[i] + rows[i]
-			} else {
-				rows[i] += side[i]
-			}
-		}
 		tip = m.overlayTooltip(rows)
 		m.overlayUsagePopup(rows)
 		m.overlayAnchoredPopup(rows)
@@ -201,7 +198,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	if text := m.handoffHint(t); text != "" {
 		hint = []string{paint(clip(" "+text, w), m.opts.Theme.Muted)}
 	}
-	t.editor.Resize(max(1, w-4), max(1, min(5, h-6-len(hint))))
 	if h < 8 {
 		// Keep the input reachable when there is no room for chrome.
 		t.editor.Resize(max(1, w), max(1, h-1))
@@ -226,6 +222,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		}
 		return rows, cursor
 	}
+	t.editor.Resize(max(1, w-4), max(1, min(5, h-6-len(hint))))
 	contentH := max(1, t.editor.Area.Height())
 	frameH := contentH + 4
 	editorTop := h - frameH
@@ -250,7 +247,10 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	}
 	m.lay.compY, m.lay.compRows = len(rows), min(len(comp), max(0, aboveHint-len(rows)))
 	rows = append(rows, comp...)
-	rows = fitRows(rows, w, aboveHint)
+	rows = rows[:min(len(rows), max(0, aboveHint))]
+	for len(rows) < aboveHint {
+		rows = append(rows, "")
+	}
 	rows = append(rows, hint...)
 	rows = append(rows, m.statusLine(t, w, editorTop-1))
 	rows = append(rows, m.editorFrame(t, w, contentH, editorTop)...)
@@ -320,7 +320,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	card := m.askRows(t, w, h)
 	t.askHeight = len(card)
 	dashboard := m.showDashboard(t)
-	if dashboard || (len(t.items()) == 0 && len(card) > 0) {
+	if dashboard || (!t.hasItems() && len(card) > 0) {
 		content := h - len(card)
 		var rows []string
 		if content > 0 {
@@ -358,7 +358,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	} else {
 		t.offset = min(t.offset, last+t.historyPadding, max(0, t.transcriptLines()-1))
 	}
-	if (len(t.items()) == 0 || t.doc.ByteLen() == 0) && len(card) == 0 {
+	if (!t.hasItems() || t.doc.ByteLen() == 0) && len(card) == 0 {
 		return m.welcome(t, w, h)
 	}
 	docEnd := t.doc.LineCount()

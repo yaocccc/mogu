@@ -57,7 +57,7 @@ func (s *State) ItemsAfter(after string) ([]Item, int, error) {
 	sub.toolIDs = nil
 	sub.tools = nil
 	if len(s.tools) > 0 {
-		sub.tools = make(map[string]Item)
+		sub.tools = make(map[string]toolState)
 		for _, records := range [][]record{sub.records, sub.live} {
 			for _, r := range records {
 				if r.msg.Role != "assistant" {
@@ -86,7 +86,6 @@ func (s *State) ItemsAfter(after string) ([]Item, int, error) {
 		}
 	}
 	slices.Reverse(sub.toolIDs)
-	sub.deferProjection = false
 	sub.project()
 	return sub.Items, sub.MessageCount, nil
 }

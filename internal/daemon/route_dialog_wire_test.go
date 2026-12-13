@@ -92,8 +92,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	var preview proto.ModelsPreviewResult
 	a.call("models.preview", map[string]any{"cwd": cwd}, &preview)
 	r := preview.Routes[0].RouteID
-	var opened proto.SessionOpened
-	a.call("session.new", map[string]any{"creationId": "dlg-create", "routeId": r, "cwd": cwd}, &opened)
+	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"creationId": "dlg-create", "routeId": r, "cwd": cwd})
 	h := opened.Session.Session
 	m := a.snapshot(h).Meta
 	b.snapshot(h)
@@ -312,8 +311,7 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 	for _, r := range preview.Routes {
 		routes[r.BackendID] = r.RouteID
 	}
-	var opened proto.SessionOpened
-	sender.call("session.new", map[string]string{"cwd": cwd, "routeId": routes["a"], "creationId": "source"}, &opened)
+	opened := callResult[proto.SessionOpened](sender, "session.new", map[string]string{"cwd": cwd, "routeId": routes["a"], "creationId": "source"})
 	h := opened.Session.Session
 	meta := sender.snapshot(h).Meta
 	answerer.snapshot(h)
@@ -331,8 +329,7 @@ func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
 		sender.call("operations.get", map[string]string{"operationId": "a"}, &op)
 		return op.State == "completed"
 	})
-	var pick proto.SelectionResult
-	sender.call("session.selectRoute", map[string]any{"session": h, "routeId": routes["b"], "expectedSelectionVersion": meta.SelectionVersion}, &pick)
+	pick := callResult[proto.SelectionResult](sender, "session.selectRoute", map[string]any{"session": h, "routeId": routes["b"], "expectedSelectionVersion": meta.SelectionVersion})
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	dst.Plan("b", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release}})
 	id := submit("b", "new input", pick.SelectionVersion)

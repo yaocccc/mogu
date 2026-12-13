@@ -75,8 +75,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 					// Hold a sandbox lease so a valid cold reader opens without clearing the
 					// fence. Replace/damage the file only after that reader is authenticated.
 					release := externalLease(t, e.agent, h.File)
-					var o proto.SessionOpened
-					e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID}, &o)
+					o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
 					h = e.w.snapshot(o.Session.Session).Meta
 					if op = e.op("before"); op.Reason != "terminal_unknown" {
 						t.Fatal("busy lease certified the tail", op)
@@ -120,8 +119,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 					require.That(t, slices.Equal(msgs, []string{"warm", msg}), msgs)
 					return
 				}
-				var o proto.SessionOpened
-				e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID}, &o)
+				o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
 				h = e.w.snapshot(o.Session.Session).Meta
 			}
 			switch mode {
@@ -138,8 +136,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 				}
 			}
 			if mode == "force" {
-				var o proto.SessionOpened
-				e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID}, &o)
+				o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
 				h = e.w.snapshot(o.Session.Session).Meta
 			}
 			if m := e.w.snapshot(h.Session).Meta; m.QueuePaused || len(m.PendingOperations) != 0 {
@@ -199,8 +196,7 @@ func TestRoutedPiPauseAndSeq(t *testing.T) {
 func TestHiddenRoutedLive(t *testing.T) {
 	e := queueEdgeFixture(t)
 	b := recoveryPeer(t, e.fixture)
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "cx-create"}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "cx-create"})
 	m := e.w.snapshot(o.Session.Session).Meta
 	if m.File != "" {
 		t.Fatal(m)
@@ -229,8 +225,7 @@ func TestHiddenRoutedLive(t *testing.T) {
 		}
 		require.That(t, changed && live, "missing visibility broadcasts", changed, live)
 		for _, hidden := range []bool{false, true} {
-			var ls proto.SessionsListResult
-			b.call(proto.MethodSessionsList, proto.SessionsListParams{Hidden: hidden}, &ls)
+			ls := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, proto.SessionsListParams{Hidden: hidden})
 			require.That(t, slices.ContainsFunc(ls.Sessions, func(r proto.SessionSummary) bool { return r.LogicalID == ref.LogicalID }) == (hidden == hide), ls)
 		}
 		if s := e.w.snapshot(m.Session); s.Meta.Hidden != hide || s.Meta.LogicalID != ref.LogicalID {

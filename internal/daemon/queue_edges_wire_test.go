@@ -71,8 +71,7 @@ func edgeBackendFixture(t *testing.T, legacy bool, configure ...func(*daemon.Con
 	}
 	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
-	var pv proto.ModelsPreviewResult
-	w.call("models.preview", proto.ModelsPreviewParams{Cwd: root}, &pv)
+	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
 	ef := edgeFixture{fixture: f, cxHome: cx, w: w, cfg: cfg, stop: stop}
 	for _, r := range pv.Routes {
 		switch r.Model {
@@ -86,22 +85,18 @@ func edgeBackendFixture(t *testing.T, legacy bool, configure ...func(*daemon.Con
 	return ef
 }
 func (e edgeFixture) pick(h, r string, v uint64) uint64 {
-	var res proto.SelectionResult
-	e.w.call("session.selectRoute", proto.SelectRouteParams{Session: h, RouteID: r, ExpectedSelectionVersion: &v}, &res)
+	res := callResult[proto.SelectionResult](e.w, "session.selectRoute", proto.SelectRouteParams{Session: h, RouteID: r, ExpectedSelectionVersion: &v})
 	return res.SelectionVersion
 }
 func (e edgeFixture) submit(h, r, id, text string, v uint64, want string) {
 	e.w.t.Helper()
-	var op proto.OperationStatus
-	e.w.call("session.submit", proto.SubmitParams{Session: h, RouteID: r, ExpectedSelectionVersion: &v, OperationID: id, Text: text, Intent: "next"}, &op)
+	op := callResult[proto.OperationStatus](e.w, "session.submit", proto.SubmitParams{Session: h, RouteID: r, ExpectedSelectionVersion: &v, OperationID: id, Text: text, Intent: "next"})
 	if op.State != want || op.RouteID != r {
 		e.w.t.Fatal(id, op)
 	}
 }
 func (e edgeFixture) op(id string) proto.OperationStatus {
-	var op proto.OperationStatus
-	e.w.call("operations.get", proto.OperationRef{OperationID: id}, &op)
-	return op
+	return callResult[proto.OperationStatus](e.w, "operations.get", proto.OperationRef{OperationID: id})
 }
 func (e edgeFixture) await(t *testing.T, id, state string) proto.OperationStatus {
 	t.Helper()
@@ -176,8 +171,7 @@ func edgeAnswer(w *wire, h string, d proto.Dialog) {
 func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	t.Helper()
 	e := queueEdgeFixture(t)
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "new-pi", RouteID: e.pi}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, CreationID: "new-pi", RouteID: e.pi})
 	e.submit(o.Session.Session, e.pi, "text", "hello", o.Session.SelectionVersion, "accepted")
 	e.await(t, "text", "completed")
 	e.await(t, "new-pi", "bound")
@@ -189,8 +183,7 @@ func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
 func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
 	e, m := reopenPiAfterText(t)
 	img := view.Image{MimeType: "image/png", Data: journeyPNG}
-	var op proto.OperationStatus
-	e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "image", Text: "see attached", Images: []view.Image{img}, Intent: "next"}, &op)
+	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "image", Text: "see attached", Images: []view.Image{img}, Intent: "next"})
 	e.await(t, "image", "completed")
 	e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return slices.ContainsFunc(s.Items, func(i view.Item) bool {
@@ -202,8 +195,7 @@ func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
 func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
 	e, m := reopenPiAfterText(t)
-	var op proto.OperationStatus
-	e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "image", Text: "do not send", Images: []view.Image{{MimeType: "image/png", Data: journeyPNG}}, Intent: "next"}, &op)
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "image", Text: "do not send", Images: []view.Image{{MimeType: "image/png", Data: journeyPNG}}, Intent: "next"})
 	if _, prompts := e.piCalls(t); op.State != "failed" || op.Reason != "unsupported_images" || !slices.Equal(prompts, []string{"hello"}) {
 		t.Fatal(op, prompts)
 	}
@@ -299,8 +291,7 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
 	t.Setenv("MOGU_TEST_BRIDGE", "worker")
 	e := queueEdgeFixture(t)
-	var o proto.SessionOpened
-	e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi}, &o)
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi})
 	h := o.Session.Session
 	v := e.w.snapshot(h).Meta.SelectionVersion
 	e.submit(h, e.pi, "active", "/fixture-hold", v, "accepted")
@@ -342,8 +333,7 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 	for _, mode := range []string{"failed", "native_aborted", "settled_aborted", "abort", "force_close"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
-			var o proto.SessionOpened
-			e.w.call("session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi}, &o)
+			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi})
 			h := o.Session.Session
 			s := e.w.snapshot(h)
 			v, id := s.Meta.SelectionVersion, s.Meta.LogicalID

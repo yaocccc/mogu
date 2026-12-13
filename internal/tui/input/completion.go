@@ -9,11 +9,10 @@ func (m *Editor) CursorOffset() int { return piEditorOffset(m.snapshot()) }
 // at cursor runes into the inserted text. It never interprets inserted key bytes.
 func (m *Editor) CompleteRange(start, end int, text string, cursor int) {
 	before := m.snapshot()
-	r := []rune(before.text)
-	start = max(0, min(start, len(r)))
-	end = max(start, min(end, len(r)))
+	start = max(0, min(start, utf8.RuneCountInString(before.text)))
+	end = max(start, end)
 	cursor = max(0, min(cursor, utf8.RuneCountInString(text)))
-	next := string(r[:start]) + text + string(r[end:])
+	next := before.text[:byteIndex(before.text, start)] + text + before.text[byteIndex(before.text, end):]
 	if next != before.text {
 		m.state.pushUndo(before)
 	}

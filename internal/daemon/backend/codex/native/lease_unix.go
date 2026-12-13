@@ -83,7 +83,7 @@ func checkedRoot(path string) (os.FileInfo, string, error) {
 	// Inspect ancestors as well: an owned private leaf is not sufficient when
 	// another user can replace the directory entry naming it.
 	p := "/"
-	for _, part := range strings.Split(path[1:], "/") {
+	for part := range strings.SplitSeq(path[1:], "/") {
 		p = filepath.Join(p, part)
 		i, e := os.Lstat(p)
 		if e != nil || !trustedDir(i, p == path) {

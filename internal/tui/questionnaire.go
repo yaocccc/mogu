@@ -178,7 +178,7 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		if submit {
 			return m.questSubmit(p)
 		}
-		return p.edit.Update(m.editorAction(match, true), k)
+		return p.edit.Update(m.opts.Keys.EditorAction(ch, true), k)
 	}
 	switch delta := selectionDelta(match, m.lay.ask.rows-1); {
 	case delta != 0:

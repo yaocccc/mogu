@@ -167,7 +167,7 @@ func (d *Driver) probeRoot(rel string) (os.FileInfo, error) {
 		return nil, errors.Join(driver.ErrHistory, e)
 	}
 	p := d.root
-	for _, v := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
+	for v := range strings.SplitSeq(filepath.Dir(rel), string(filepath.Separator)) {
 		p = filepath.Join(p, v)
 		st, e := os.Lstat(p)
 		if errors.Is(e, fs.ErrNotExist) {

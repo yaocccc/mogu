@@ -20,6 +20,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -105,6 +106,15 @@ type routeInput struct {
 	reply       func(any, error)
 }
 
+// Only the actor may consume a pending reply. A queued input already
+// answered on admission still publishes subsequent changes as events.
+func (j *routeInput) respond(result any, err error) {
+	if reply := j.reply; reply != nil {
+		j.reply = nil
+		reply(result, err)
+	}
+}
+
 // Publish only a small display excerpt to session subscribers. Keep original
 // inputs and attachments out of operation receipts and the durable catalog.
 func (h *handle) queuedPreviews() map[string]proto.QueuedPreview {
@@ -178,15 +188,8 @@ func (h *handle) notifySubmitter(j *routeInput) {
 		j.sender.send(event(proto.EventSessionOperationChanged, statusOf(j.op)))
 	}
 }
-func (h *handle) submitRoute(p *peer, f proto.Frame) error {
-	var v proto.SubmitParams
-	if e := decode(f.Params, &v); e != nil {
-		return e
-	}
-	return h.submitInput(p, f, v, func(a any, e error) { p.reply(f.ID, a, routeError(e)) })
-}
-
-func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply func(any, error)) error {
+func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) error {
+	v := *f.submit
 	if v.ExpectedSelectionVersion == nil || v.OperationID == "" || v.RouteID == "" || strings.TrimSpace(v.Text) == "" && len(v.Images) == 0 || v.Intent != "next" && v.Intent != "steer" && v.Intent != "followUp" {
 		return problem(proto.CodeBadRequest, "invalid submit parameters")
 	}
@@ -194,7 +197,7 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 		if !strings.HasPrefix(img.MimeType, "image/") || img.Data == "" {
 			return problem(proto.CodeBadRequest, "invalid image")
 		}
-		if _, e := base64.StdEncoding.DecodeString(img.Data); e != nil {
+		if !driver.ValidImageData(img.Data, base64.StdEncoding) {
 			return problem(proto.CodeBadRequest, "invalid image encoding")
 		}
 	}
@@ -212,7 +215,7 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 		if e != nil {
 			return e
 		}
-		j.reply(statusOf(o), nil)
+		j.respond(statusOf(o), nil)
 		return nil
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return e
@@ -301,7 +304,7 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 		if e != nil {
 			return e
 		}
-		j.reply(statusOf(o), nil)
+		j.respond(statusOf(o), nil)
 		return nil
 	}
 	j.op = o
@@ -310,8 +313,7 @@ func (h *handle) submitInput(p *peer, f proto.Frame, v proto.SubmitParams, reply
 		h.routes.queueBytes += j.bytes
 		h.notifyOperation(o)
 		h.publish()
-		j.reply(statusOf(o), nil)
-		j.reply = nil
+		j.respond(statusOf(o), nil)
 		return nil
 	}
 	if v.Intent == "next" {
@@ -502,9 +504,7 @@ func (h *handle) attemptRoute(j *routeInput) bool {
 	if e := h.advance(j, "send_attempting", "", ""); e != nil {
 		h.routes.paused = true
 		h.routes.sending = nil
-		if j.reply != nil {
-			j.reply(nil, e)
-		}
+		j.respond(nil, e)
 		h.publish()
 		return false
 	}
@@ -613,10 +613,7 @@ func (h *handle) piRoutePrompt(j *routeInput, cmd pirpc.Command) {
 			if e == nil {
 				r.State = driver.Accepted
 				if j.op.Intent != "next" && pirpc.Disposition(raw) == "queued" {
-					if h.routes.piQueued == nil {
-						h.routes.piQueued = make(map[string][sha256.Size]byte)
-					}
-					h.routes.piQueued[j.op.ID] = sha256.Sum256([]byte(j.v.Text))
+					maputil.Put(&h.routes.piQueued, j.op.ID, sha256.Sum256([]byte(j.v.Text)))
 				}
 				if pirpc.PromptHandled(raw) && h.settled == settled && !h.state.Busy {
 					h.dropNotice(j.op.ID)
@@ -655,9 +652,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	switch r.State {
 	case driver.NotWritten, driver.Rejected:
 		state = "failed"
-		if reason == "" {
-			reason = "not_accepted"
-		}
+		reason = cmp.Or(reason, "not_accepted")
 	case driver.Accepted:
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
@@ -699,13 +694,10 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			}
 		}
 	}
-	if j.reply != nil {
-		if e != nil {
-			e = catalog.ErrUnresolved
-		}
-		j.reply(statusOf(j.op), e)
-		j.reply = nil
+	if e != nil {
+		e = catalog.ErrUnresolved
 	}
+	j.respond(statusOf(j.op), e)
 	h.publish()
 }
 func (h *handle) finishTurn(turn string, ok bool) {
@@ -866,11 +858,8 @@ func (h *handle) watchRoute(w *execution.Session) {
 					// A keyed end may cover both already accepted operations and
 					// a steer still awaiting its receipt. Correlate the latter by ACK.
 					if h.routes.awaitingReceipt() && (ev.TurnID != "" || w.Source().Key.Kind == "pi" && len(h.routes.turns[""]) == 0) {
-						if h.routes.earlyEnd == nil {
-							h.routes.earlyEnd = map[string]bool{}
-						}
 						if len(h.routes.earlyEnd) < 16 {
-							h.routes.earlyEnd[ev.TurnID] = ev.Text == ""
+							maputil.Put(&h.routes.earlyEnd, ev.TurnID, ev.Text == "")
 						}
 					}
 					if len(h.routes.turns[ev.TurnID]) > 0 {
@@ -964,10 +953,7 @@ func (h *handle) interruptRouteOperations() error {
 		} else {
 			e = h.advance(j, to, "", "writer_closed")
 		}
-		if j.reply != nil {
-			j.reply(statusOf(j.op), e)
-			j.reply = nil
-		}
+		j.respond(statusOf(j.op), e)
 		if e != nil {
 			return e
 		}
@@ -983,10 +969,7 @@ func (h *handle) releaseRouteInstance(w *execution.Session, instance string) err
 	e := w.Close()
 	h.s.mu.Lock()
 	if e != nil {
-		if h.s.routeCleanup == nil {
-			h.s.routeCleanup = map[*execution.Session]string{}
-		}
-		h.s.routeCleanup[w] = instance
+		maputil.Put(&h.s.routeCleanup, w, instance)
 	} else {
 		delete(h.s.routeCleanup, w)
 	}

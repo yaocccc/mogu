@@ -27,8 +27,7 @@ func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
 			a := f.connect(t)
 			i := a.create()
 			time.Sleep(150 * time.Millisecond)
-			var live proto.SessionsLive
-			a.call(proto.MethodSessionsLive, nil, &live)
+			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 			if mode == "idle" {
 				// Reclaimed writers leave the running list.
 				deadline := time.Now().Add(2 * time.Second)

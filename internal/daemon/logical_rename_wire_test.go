@@ -36,8 +36,7 @@ func TestMultiBackendColdPiRenameWire(t *testing.T) {
 		t.Helper()
 		until := time.Now().Add(4 * time.Second)
 		for time.Now().Before(until) {
-			var r proto.SessionsListResult
-			w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: root}, &r)
+			r := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: root})
 			for _, s := range r.Sessions {
 				if s.File == file && (id == "" || s.LogicalID == id) {
 					return s
@@ -60,8 +59,7 @@ func TestMultiBackendColdPiRenameWire(t *testing.T) {
 		if got := list(id); got.Name != name || got.Session != "" {
 			t.Fatalf("list before opening: %+v", got)
 		}
-		var opened proto.SessionOpened
-		w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id}, &opened)
+		opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})
 		require.That(t, opened.Session.Name == name && opened.Session.Phase == proto.PhaseCold && opened.Session.NativeID == "native", opened)
 	}
 	stop()

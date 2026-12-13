@@ -119,10 +119,7 @@ func (m *Model) ensureDashboard() tea.Cmd {
 	if want := visible && m.needsHistory(); want != d.active && !d.inflight && !d.off {
 		d.active, d.inflight = want, true
 		d.version++
-		method := proto.MethodDashboardUnsubscribe
-		if want {
-			method = proto.MethodDashboardSubscribe
-		}
+		method := render.Variant(want, proto.MethodDashboardSubscribe, proto.MethodDashboardUnsubscribe)
 		cmds = append(cmds, m.call(request{method: method, version: d.version}, nil))
 	}
 	if visible && m.opts.Dashboard.Enabled("worktree") {

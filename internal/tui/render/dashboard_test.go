@@ -179,7 +179,7 @@ func TestDashboardConfiguredFlowAndHeatmap(t *testing.T) {
 	doc := d.Document(124, 45, testTheme())
 	a := doc.activity
 	head := ansi.Strip(doc.Line(a.gridRow - 2))
-	if strings.Index(head, "TODAY") < 0 || strings.Index(head, "ACTIVITY") < strings.Index(head, "TODAY") || strings.Contains(ansi.Strip(doc.Text()), "WORKTREE") || a.columns != 23 || !strings.Contains(head, "23 weeks") {
+	if today := strings.Index(head, "TODAY"); today < 0 || strings.Index(head, "ACTIVITY") < today || strings.Contains(ansi.Strip(doc.Text()), "WORKTREE") || a.columns != 23 || !strings.Contains(head, "23 weeks") {
 		t.Fatalf("hidden/reordered widgets left holes: %s", head)
 	}
 	x := a.left + (a.columns-1)*a.stride

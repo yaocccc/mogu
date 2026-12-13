@@ -26,6 +26,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -213,9 +214,7 @@ type Model struct {
 }
 
 func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dialer, opts Options) *Model {
-	if opts.ThemeName == "" {
-		opts.ThemeName = config.DefaultThemeName
-	}
+	opts.ThemeName = cmp.Or(opts.ThemeName, config.DefaultThemeName)
 	m := &Model{
 		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd, localCwd: opts.LocalCwd,
 		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
@@ -226,7 +225,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.opts.Theme.Language = m.language
 	m.setInfo(info)
 	m.rememberDaemon(c)
-	m.loadDaemonAliases()
+	m.daemonAliases, _ = config.DaemonAliases()
 	m.parked, m.memCreds = map[string]*daemonScope{}, map[string]string{}
 	m.startDial, m.startKey, m.startURL, m.viaStart = dial, m.daemonKey(), m.daemonURL, true
 	m.cur = m.addTab(opts.Cwd) // the startup draft
@@ -313,7 +312,7 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 	if t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
 		return true, frameEvery
 	}
-	if t.historyRead == nil && t.deferred != nil && !t.deferred.due.IsZero() {
+	if t.deferred != nil && !t.deferred.due.IsZero() {
 		return true, max(time.Millisecond, t.deferred.due.Sub(now))
 	}
 	return false, 0

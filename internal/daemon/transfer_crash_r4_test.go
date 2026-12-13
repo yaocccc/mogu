@@ -28,13 +28,11 @@ func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
 			p, w := startCrashProcess(t, root, point)
 			route := crashPiRoute(t, w, root)
 			open := func(w *wire) proto.SessionInfo {
-				var r proto.SessionOpened
-				w.call("session.open", map[string]string{"logicalId": row.ID}, &r)
+				r := callResult[proto.SessionOpened](w, "session.open", map[string]string{"logicalId": row.ID})
 				return r.Session
 			}
 			h := open(w)
-			var sel proto.SelectionResult
-			w.call("session.selectRoute", map[string]any{"session": h.Session, "routeId": route, "expectedSelectionVersion": h.SelectionVersion}, &sel)
+			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h.Session, "routeId": route, "expectedSelectionVersion": h.SelectionVersion})
 			params := map[string]any{"session": h.Session, "operationId": "before-crash", "routeId": route, "expectedSelectionVersion": sel.SelectionVersion, "intent": "next", "text": "one effect"}
 			w.send("session.submit", params)
 			waitFor(t, 8*time.Second, point, func() bool { b, _ := os.ReadFile(filepath.Join(root, "reached")); return string(b) == point })
@@ -46,8 +44,7 @@ func TestPostBindCrashAllowsOneExplicitRetry(t *testing.T) {
 			q, ws := startCrashProcess(t, root, "explicit-retry")
 			h = open(ws)
 			params["session"] = h.Session
-			var op proto.OperationStatus
-			ws.call("session.submit", params, &op)
+			op := callResult[proto.OperationStatus](ws, "session.submit", params)
 			require.That(t, op.State == "interrupted_unsent" && journal(t, root) == before, "old operation dispatched", op)
 			params["operationId"] = "explicit-retry"
 			ws.call("session.submit", params, &op)

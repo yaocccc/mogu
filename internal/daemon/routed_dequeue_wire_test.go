@@ -20,8 +20,7 @@ func TestRoutedPiDequeue(t *testing.T) {
 	e.await(t, "warm", "completed")
 	e.submit(h, e.pi, "run", "/fixture-hold", v, "accepted")
 	for _, intent := range []string{"steer", "followUp"} {
-		var op proto.OperationStatus
-		e.w.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: intent, Intent: intent, Text: intent}, &op)
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: intent, Intent: intent, Text: intent})
 		require.That(t, op.State == "accepted", op)
 	}
 	s := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
@@ -32,14 +31,12 @@ func TestRoutedPiDequeue(t *testing.T) {
 	e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: m.LogicalID}, nil)
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionDequeue, ref)
 	e.w.call(proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: m.LogicalID}, nil)
-	var result proto.DequeueResult
-	e.w.call(proto.MethodSessionDequeue, ref, &result)
+	result := callResult[proto.DequeueResult](e.w, proto.MethodSessionDequeue, ref)
 	require.That(t, slices.Equal(result.Steering, []string{"steer"}) && slices.Equal(result.FollowUp, []string{"followUp"}), result)
 	m = e.w.snapshot(h).Meta
 	require.That(t, len(m.Steering)+len(m.FollowUp) == 0 && !m.QueuePaused && len(m.PendingOperations) == 1 && m.PendingOperations[0].OperationID == "run", m)
 	require.That(t, e.op("run").State == "accepted", "running prompt was withdrawn")
-	var again proto.DequeueResult
-	e.w.call(proto.MethodSessionDequeue, ref, &again)
+	again := callResult[proto.DequeueResult](e.w, proto.MethodSessionDequeue, ref)
 	require.That(t, len(again.Steering)+len(again.FollowUp) == 0, again)
 	edgeAnswer(e.w, h, s.Meta.Dialogs[0])
 	pid, _ := e.piCalls(t)
@@ -53,15 +50,13 @@ func TestRoutedPiDequeue(t *testing.T) {
 
 func TestDequeueRejectsCodex(t *testing.T) {
 	e := queueEdgeFixture(t)
-	var opened proto.SessionOpened
-	e.w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "codex"}, &opened)
+	opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.cx, CreationID: "codex"})
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionDequeue, proto.SessionRef{Session: opened.Session.Session})
 }
 
 func TestRoutedPiDequeueCold(t *testing.T) {
 	e, m := reopenPiAfterText(t)
 	n := starts(t, e.root)
-	var result proto.DequeueResult
-	e.w.call(proto.MethodSessionDequeue, proto.SessionRef{Session: m.Session}, &result)
+	result := callResult[proto.DequeueResult](e.w, proto.MethodSessionDequeue, proto.SessionRef{Session: m.Session})
 	require.That(t, len(result.Steering)+len(result.FollowUp) == 0 && starts(t, e.root) == n, result)
 }

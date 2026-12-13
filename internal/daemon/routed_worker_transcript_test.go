@@ -28,8 +28,7 @@ func workerReaders(t *testing.T) (fixture, *wire, *wire, proto.SessionInfo) {
 	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), Pi: bin, NoPlanUsage: true})
 	old, w := f.connect(t), recoveryPeer(t, f)
 	i := old.create()
-	var opened proto.SessionOpened
-	w.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &opened)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	return f, old, w, opened.Session
 }
 
@@ -38,8 +37,7 @@ func TestMultiBackendWorkerReadBinding(t *testing.T) {
 	meta := w.snapshot(i.Session).Meta
 	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-worker"}, nil)
 	tool := workerToolID(t, w, i.Session)
-	var models proto.ModelsResult
-	w.call(proto.MethodSessionModels, proto.SessionRef{Session: i.Session}, &models)
+	models := callResult[proto.ModelsResult](w, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
 	var pick proto.SelectionResult
 	for _, route := range models.Routes {
 		if route.Model == "fixture-second" {
@@ -122,13 +120,11 @@ func TestMultiBackendFixtureColdForkMetadata(t *testing.T) {
 	old.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-fork"}, nil)
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
-		var rows proto.SessionsListResult
-		w.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true}, &rows)
+		rows := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true})
 		for _, r := range rows.Sessions {
 			if strings.HasSuffix(r.File, "-FORKED_CHILD.jsonl") && r.ParentLogicalID == i.LogicalID {
 				require.Thatf(t, r.FirstMessage == "" && r.Session == "" && starts(t, f.root) == 1, "enumeration loaded child: %+v", r)
-				var child proto.SessionOpened
-				w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: r.LogicalID}, &child)
+				child := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: r.LogicalID})
 				if child.Session.Name != "FORKED_CHILD" || child.Session.ParentLogicalID != i.LogicalID || starts(t, f.root) != 1 {
 					t.Fatalf("cold open did not confirm native metadata: %+v", child.Session)
 				}

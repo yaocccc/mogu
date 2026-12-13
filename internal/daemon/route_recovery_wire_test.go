@@ -59,8 +59,7 @@ func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 	f, stop := recoveryDaemon(t, cfg)
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
-	var models proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, nil, &models)
+	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	require.That(t, len(models.Routes) == 2, models)
 	v := proto.SessionNewParams{CreationID: "create-pi", RouteID: models.Routes[0].RouteID}
 	var original, replay proto.SessionOpened
@@ -85,8 +84,7 @@ func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 	changed = v
 	changed.RouteID = models.Routes[1].RouteID
 	b.fails(proto.CodeConflict, proto.MethodSessionNew, changed)
-	var op proto.OperationStatus
-	a.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID}, &op)
+	op := callResult[proto.OperationStatus](a, proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID})
 	require.That(t, op.State == "bound" && op.LogicalID == original.Session.LogicalID, op, original)
 	stop()
 	f, _ = recoveryDaemon(t, cfg)
@@ -102,8 +100,7 @@ func TestMultiBackendFailedCreateReplayWire(t *testing.T) {
 	f := delayedFixture(t)
 	writeJSON(t, filepath.Join(f.agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "m"}}}}})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
-	var models proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, nil, &models)
+	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	gate := filepath.Join(f.root, "gate")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	t.Cleanup(func() { _ = os.Remove(gate) })
@@ -117,8 +114,7 @@ func TestMultiBackendFailedCreateReplayWire(t *testing.T) {
 	for _, e := range []*proto.Error{a.wait(id, nil), b.wait(duplicate, nil), b.wait(b.send(proto.MethodSessionNew, v), nil)} {
 		require.That(t, e != nil && e.Code == proto.CodeUnavailable && e.Reason == "creation_unconfirmed", e)
 	}
-	var op proto.OperationStatus
-	b.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID}, &op)
+	op := callResult[proto.OperationStatus](b, proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID})
 	require.That(t, op.State == "create_unknown" && op.LogicalID != "" && len(liveList(b)) == 0, op)
 }
 
@@ -129,8 +125,7 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	require.NoError(t, err)
 	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, NoPlanUsage: true})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
-	var models proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, nil, &models)
+	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	var opened proto.SessionOpened
 	r := models.Routes[0].RouteID
 	a.call(proto.MethodSessionNew, proto.SessionNewParams{CreationID: "live", RouteID: r}, &opened)
@@ -145,8 +140,7 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 		t.Fatal("not accepted")
 	}
 	v.OperationID, v.Text = "later", "two"
-	var op proto.OperationStatus
-	b.call(proto.MethodSessionSubmit, v, &op)
+	op := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, v)
 	require.That(t, op.State == "queued", op)
 	close(release)
 	if e := a.wait(id, &op); e != nil || op.State != "unknown" {
@@ -173,8 +167,7 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), Backends: reg, NoPlanUsage: true}
 	f, stop := recoveryDaemon(t, cfg)
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
-	var models proto.ModelsPreviewResult
-	a.call(proto.MethodModelsPreview, nil, &models)
+	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	v := proto.SessionNewParams{CreationID: "create", RouteID: models.Routes[0].RouteID, Cwd: root}
 	// Concurrent equivalent creates have one dispatch and share a handle.
 	i, j := a.send(proto.MethodSessionNew, v), b.send(proto.MethodSessionNew, v)
@@ -207,8 +200,7 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	b.call(proto.MethodSessionNew, v, &opened)
 	require.That(t, opened.Session.LogicalID == h.LogicalID && opened.Session.NativeID == h.NativeID, h, opened)
 	ref := proto.OperationRef{OperationID: send.OperationID}
-	var op proto.OperationStatus
-	b.call(proto.MethodOperationsGet, ref, &op)
+	op := callResult[proto.OperationStatus](b, proto.MethodOperationsGet, ref)
 	require.That(t, op.State == "unknown", op)
 	for range 2 {
 		b.call(proto.MethodOperationsAcknowledge, ref, &op)

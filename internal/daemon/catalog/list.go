@@ -25,7 +25,7 @@ func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Logical, error) 
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	where := "hidden=0 AND state='visible' AND logical_id IN (" + strings.Repeat("?,", len(ids)-1) + "?)"
+	where := "hidden=0 AND state='visible' AND " + sessionIDs(len(ids))
 	return selectLogicalRows(ctx, s.db, where, append(args, len(ids), 0)...)
 }
 
@@ -68,4 +68,35 @@ func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int
 		rows = rows[:limit]
 	}
 	return rows, next, tx.Commit()
+}
+
+func sessionIDs(n int) string {
+	return "logical_id IN (" + strings.Repeat("?,", n-1) + "?)"
+}
+
+// PageMembers resolves the whole page in a single query. Keep the same
+// ordering as Members: deletion confirmations bind the ordered member set.
+func (s *Store) PageMembers(ctx context.Context, page []Logical) (map[string][]Member, error) {
+	if len(page) == 0 {
+		return nil, nil
+	}
+	ids := make([]any, len(page))
+	for i := range page {
+		ids[i] = page[i].ID
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT logical_id,"+memberFields+" FROM native_sessions WHERE "+sessionIDs(len(ids))+" ORDER BY logical_id,native_key", ids...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]Member, len(page))
+	for rows.Next() {
+		var id string
+		var m Member
+		if err := rows.Scan(&id, &m.Instance, &m.Key.Kind, &m.Key.Namespace, &m.Key.ID, &m.Key.Discriminator, &m.Availability); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], m)
+	}
+	return out, rows.Err()
 }

@@ -19,36 +19,29 @@ func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
 	legacy, logical := f.connect(t), f.connect(t)
 	enableLogical(logical)
 	i := legacy.create() // sandbox fake RPC writes the fixture's first turn
-	var open proto.SessionOpened
-	logical.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &open)
+	open := callResult[proto.SessionOpened](logical, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	id := open.Session.LogicalID
 	require.That(t, id != "" && open.Session.Source == "pi" && open.Session.Session == i.Session, "did not adopt live Pi handle", open)
 	ref := proto.SessionRef{Session: i.Session}
 	logical.snapshot(i.Session)
-	var live proto.SessionsLive
-	logical.call(proto.MethodSessionsLive, nil, &live)
+	live := callResult[proto.SessionsLive](logical, proto.MethodSessionsLive, nil)
 	require.That(t, len(live.Sessions) == 1 && live.Sessions[0].LogicalID == id && live.Sessions[0].Source == "pi", live)
 	legacy.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "Native title"}, nil)
 	logical.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Cwd: f.root, Name: "Project alias"}, nil)
-	var manual proto.ProjectsResult
-	logical.call(proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Cwd: f.root, Name: "Project alias"}, Pinned: true}, &manual)
+	manual := callResult[proto.ProjectsResult](logical, proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Cwd: f.root, Name: "Project alias"}, Pinned: true})
 	legacy.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	for _, w := range []*wire{logical, legacy} {
-		var empty proto.SessionsLive
-		w.call(proto.MethodSessionsLive, nil, &empty)
+		empty := callResult[proto.SessionsLive](w, proto.MethodSessionsLive, nil)
 		require.That(t, len(empty.Sessions) == 0, empty)
 	}
 	s := logical.snapshot(ref.Session)
 	if s.Meta.Phase != proto.PhaseCold || s.Meta.Name != "Native title" || s.Meta.Source != "pi" || s.Meta.LogicalID != id || s.Meta.Cwd != f.root {
 		t.Fatal(s.Meta)
 	}
-	var ls proto.SessionsListResult
-	logical.call(proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true}, &ls)
+	ls := callResult[proto.SessionsListResult](logical, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true})
 	require.That(t, len(ls.Sessions) == 1 && ls.Sessions[0].LogicalID == id && ls.Sessions[0].Session == "" && ls.Sessions[0].Name == "Native title", ls)
-	var dirs proto.DirsResult
-	logical.call(proto.MethodSessionsDirs, nil, &dirs)
-	var after proto.ProjectsResult
-	logical.call(proto.MethodProjectsList, nil, &after)
+	dirs := callResult[proto.DirsResult](logical, proto.MethodSessionsDirs, nil)
+	after := callResult[proto.ProjectsResult](logical, proto.MethodProjectsList, nil)
 	require.That(t, slices.Equal(dirs.Dirs, []string{f.root}) && slices.Equal(after.Projects, manual.Projects), dirs, after, manual)
 	// Simulate external metadata drift with the writer already stopped: the
 	// same native ID and inode must not authorize resuming in another CWD.

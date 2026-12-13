@@ -49,8 +49,7 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	e.await(t, "run2", "failed")
 	e.w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: h}, nil)
 	waitFor(t, 4*time.Second, "reclaim paused idle writer", func() bool {
-		var live proto.SessionsLive
-		e.w.call(proto.MethodSessionsLive, nil, &live)
+		live := callResult[proto.SessionsLive](e.w, proto.MethodSessionsLive, nil)
 		return !slices.ContainsFunc(live.Sessions, func(s proto.SessionInfo) bool { return s.Session == h })
 	})
 }

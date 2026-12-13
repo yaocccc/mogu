@@ -21,8 +21,7 @@ func restartEdge(t *testing.T, e *edgeFixture) {
 }
 func coldEdge(t *testing.T, e edgeFixture, id string) proto.SessionMeta {
 	t.Helper()
-	var o proto.SessionOpened
-	e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id}, &o)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})
 	return e.w.snapshot(o.Session.Session).Meta
 }
 

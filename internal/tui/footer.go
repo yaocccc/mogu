@@ -252,10 +252,7 @@ func (m *Model) footerModels(t *tab) (models []view.ModelInfo, ready bool) {
 	if f.modelsFor != t.session {
 		return nil, false
 	}
-	if !f.all && len(f.models.Scoped) > 0 {
-		return f.models.Scoped, true
-	}
-	return f.models.Models, true
+	return render.Variant(!f.all && len(f.models.Scoped) > 0, f.models.Scoped, f.models.Models), true
 }
 
 // footerOptions groups models by provider (pi-goui footerModelOptions).
@@ -426,9 +423,12 @@ func (m *Model) thinkingLevels(t *tab) []string {
 	}
 	model, current := m.shownSettings(t)
 	var levels []string
-	for _, x := range append(slices.Clone(pv.Models), pv.Available...) {
-		if modelKey(x.ModelInfo) == modelKey(model) {
-			levels = append(levels, x.Levels...)
+	key := modelKey(model)
+	for _, list := range [][]proto.ModelPreview{pv.Models, pv.Available} {
+		for _, x := range list {
+			if modelKey(x.ModelInfo) == key {
+				levels = append(levels, x.Levels...)
+			}
 		}
 	}
 	if current != "" {
@@ -860,16 +860,13 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 
 func (m *Model) settingMenuBox(menu settingMenu, px, py int) []string {
 	th := m.opts.Theme
-	inner := max(0, menu.w-4)
-	rows := []string{"╭" + strings.Repeat("─", max(0, menu.w-2)) + "╮"}
-	for i := menu.start; i < menu.start+menu.count; i++ {
-		text := render.Variant(i == menu.row.index, "> ", "  ")
-		text = ansi.Truncate(text+line(menu.row.labels[i]), inner, "…")
-		color := render.Variant(i == menu.row.index, th.Accent, th.Text)
-		rows = append(rows, "│ "+paint(text+strings.Repeat(" ", max(0, inner-ansi.StringWidth(text))), color)+" │")
+	rows := make([]string, menu.count)
+	for i := range rows {
+		rows[i] = render.Variant(menu.start+i == menu.row.index, "> ", "  ") + line(menu.row.labels[menu.start+i])
 	}
-	rows = append(rows, "╰"+strings.Repeat("─", max(0, menu.w-2))+"╯")
-	box := frames.Gradient("sidebar", rows, menu.w, th)
+	box := frames.Panel{Kind: "sidebar", Width: menu.w, Height: menu.count + 2, Rounded: true, Ellipsis: "…", Style: func(i int, s string) string {
+		return paint(s, render.Variant(menu.start+i == menu.row.index, th.Accent, th.Text))
+	}}.Rows(rows, th)
 	if hover := py - menu.y; m.side.pointerKnown && menu.contains(px, py) && hover >= 1 && hover <= menu.count {
 		box[hover] = hoverInner(box[hover], menu.w, th)
 	}

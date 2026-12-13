@@ -28,7 +28,7 @@ func parseChangeLines(diff string, recorded bool) []changeLine {
 	var out []changeLine
 	old, next := 0, 0
 	inHunk := false
-	for _, s := range strings.Split(strings.TrimSuffix(cleanCode(diff), "\n"), "\n") {
+	for s := range strings.SplitSeq(strings.TrimSuffix(cleanCode(diff), "\n"), "\n") {
 		if strings.HasPrefix(s, "diff ") {
 			inHunk = false
 			old, next = 0, 0

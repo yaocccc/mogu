@@ -74,7 +74,7 @@ func TestApplyBatchPreservesPublishedSnapshots(t *testing.T) {
 	if items[0].Text != "prefix!" || before.Items[0].Text != "prefix!" || before.live[0].msg.contentBlocks()[0].Text != "prefix!" {
 		t.Fatal("batch mutated previously published state")
 	}
-	require.That(t, state.Items[0].Text == "prefix!!!" && !state.deferProjection && !state.projectionPending, "batch did not publish or left projection deferred")
+	require.That(t, state.Items[0].Text == "prefix!!!" && state.live[0].msg.contentBlocks()[0].Text == "prefix!!!", "batch did not publish the final message")
 	state.Apply(delta)
 	require.That(t, state.Items[0].Text == "prefix!!!!", "individual event after batch was not projected")
 }

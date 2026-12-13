@@ -23,9 +23,7 @@ func localInput(m proto.SessionMeta, route, id, text string) proto.SubmitParams 
 }
 func (e edgeFixture) local(v proto.SubmitParams) proto.OperationStatus {
 	e.w.t.Helper()
-	var op proto.OperationStatus
-	e.w.call(proto.MethodSessionSubmit, v, &op)
-	return op
+	return callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, v)
 }
 
 func TestNativeHandoffIndependentHistory(t *testing.T) {
@@ -205,8 +203,7 @@ func TestNativeHandoffCrashReplay(t *testing.T) {
 			p, w := startCrashServer(t, root, tc.point, true)
 			route := crashPiRoute(t, w, root)
 			row := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return len(l.Sessions) == 1 }).Sessions[0]
-			var opened proto.SessionOpened
-			w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID}, &opened)
+			opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
 			v := localInput(w.snapshot(opened.Session.Session).Meta, route, "crash", "single effect")
 			w.send(proto.MethodSessionSubmit, v)
 			waitFor(t, 8*time.Second, tc.point, func() bool { b, _ := os.ReadFile(filepath.Join(root, "reached")); return string(b) == tc.point })
@@ -218,8 +215,7 @@ func TestNativeHandoffCrashReplay(t *testing.T) {
 			q, restarted := startCrashServer(t, root, "recovery", true)
 			restarted.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID}, &opened)
 			v.Session = opened.Session.Session
-			var op proto.OperationStatus
-			restarted.call(proto.MethodSessionSubmit, v, &op)
+			op := callResult[proto.OperationStatus](restarted, proto.MethodSessionSubmit, v)
 			require.That(t, op.State == tc.state && op.LogicalID == row.LogicalID && (op.TargetLogicalID != "") == (tc.receives == 1), op)
 			restarted.c.CloseNow()
 			q.stop(t, false)

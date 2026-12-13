@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/input"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -46,7 +47,6 @@ type tab struct {
 	// footer is the model panel above the footer (footer.go).
 	footer footerPanel
 
-	historyRead       *historyRead
 	deferred          *deferredIntent
 	hasHistoryMarkers bool
 	historyMarkers    []historyMarker
@@ -157,10 +157,7 @@ func (t *tab) saveAssistantStats() {
 			return
 		}
 		if (it.Role == "assistant" && strings.TrimSpace(it.Text) != "") || render.IsTool(it.Role) {
-			if t.assistantStats == nil {
-				t.assistantStats = map[string]string{}
-			}
-			t.assistantStats[it.ID] = workingText(wk, wk.Ended, false)
+			maputil.Put(&t.assistantStats, it.ID, workingText(wk, wk.Ended, false))
 			t.dirty = true
 			return
 		}
@@ -227,14 +224,14 @@ type staged struct {
 
 func (s staged) empty() bool { return s.model.ID == "" && s.thinking == "" }
 
+func (t *tab) hasItems() bool { return t.echo != nil || len(t.snapshot.Items) > 0 }
+
 // items returns the transcript plus the pending local echo.
 func (t *tab) items() []view.Item {
 	if t.echo == nil {
 		return t.snapshot.Items
 	}
-	items := make([]view.Item, len(t.snapshot.Items), len(t.snapshot.Items)+1)
-	copy(items, t.snapshot.Items)
-	return append(items, view.Item{ID: echoID, Role: "user", Text: t.echo.text, Images: t.echo.images})
+	return slices.Concat(t.snapshot.Items, []view.Item{{ID: echoID, Role: "user", Text: t.echo.text, Images: t.echo.images}})
 }
 
 // settleEcho drops the echo once the daemon shows the same message.

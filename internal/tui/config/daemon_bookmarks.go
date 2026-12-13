@@ -1,14 +1,11 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
-	"strconv"
-	"strings"
-	"unicode"
+
+	"github.com/yaocccc/mogu/internal/endpoint"
 )
 
 // Daemon bookmarks are WebSocket addresses this client remembers in tui.json
@@ -23,50 +20,25 @@ var errDaemonURL = errors.New("daemon address must be ws:// or wss:// with a hos
 // and host lowercased, the path kept as given (including a trailing slash).
 // Errors never echo the input, which may contain a secret.
 func normalizeDaemonURL(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsAny(s, "?#@") {
+	s, ok := endpoint.Bookmark(raw)
+	if !ok {
 		return "", errDaemonURL
 	}
-	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			return "", errDaemonURL
-		}
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", errDaemonURL
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "ws" && scheme != "wss" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
-		return "", errDaemonURL
-	}
-	if p := u.Port(); p != "" {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 1 || n > 65535 {
-			return "", errDaemonURL
-		}
-	}
-	for _, r := range u.Path { // decoded: rejects %00-style controls
-		if unicode.IsControl(r) {
-			return "", errDaemonURL
-		}
-	}
-	return scheme + "://" + strings.ToLower(u.Host) + u.EscapedPath(), nil
+	return s, nil
 }
 
 // DaemonBookmarks returns the saved list. A missing file or key is an
 // empty list; a malformed file, key or entry is an error, so callers never
 // overwrite it.
 func DaemonBookmarks() ([]string, error) {
-	var prefs struct{ DaemonBookmarks json.RawMessage }
-	if err := readNamedPrefs(&prefs); err != nil {
-		return nil, err
+	return ReadPreferences().DaemonBookmarks()
+}
+func (a Preferences) DaemonBookmarks() ([]string, error) {
+	if a.err != nil {
+		return nil, prefError(a.err)
 	}
-	if len(prefs.DaemonBookmarks) == 0 || string(prefs.DaemonBookmarks) == "null" {
-		return nil, nil
-	}
-	var list []string
-	if json.Unmarshal(prefs.DaemonBookmarks, &list) != nil {
+	list, err := optional[[]string](a.raw.DaemonBookmarks)
+	if err != nil {
 		return nil, errors.New("tui.json: daemonBookmarks must be a list of ws:// or wss:// addresses")
 	}
 	for i, raw := range list {
@@ -108,7 +80,8 @@ func RemoveDaemonBookmark(raw string) error {
 	if err != nil {
 		return err
 	}
-	list, err := DaemonBookmarks()
+	prefs := ReadPreferences()
+	list, err := prefs.DaemonBookmarks()
 	if err != nil {
 		return err
 	}
@@ -116,7 +89,7 @@ func RemoveDaemonBookmark(raw string) error {
 	if len(kept) == len(list) {
 		return nil
 	}
-	aliases, err := DaemonAliases()
+	aliases, err := prefs.DaemonAliases()
 	if err != nil {
 		return err
 	}

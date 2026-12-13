@@ -74,9 +74,8 @@ func TestEncodeBounds(t *testing.T) {
 }
 
 type capture struct {
-	mu    sync.Mutex
-	logs  []string
-	calls chan *http.Request
+	mu   sync.Mutex
+	logs []string
 }
 
 func (c *capture) logf(f string, a ...any) {

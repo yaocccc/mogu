@@ -63,7 +63,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	boxW := min(100, w-2)
 	inner := boxW - 6 // rounded frame and two cells of padding on either side
 	t := m.opts.Theme
-	body := func(s string) string { return "│  " + fit(s, inner) + "  │" }
+	body := func(s string) string { return "  " + fit(s, inner) + "  " }
 	right := func(s string, width int) string {
 		s = ansi.Truncate(s, width, "…")
 		return strings.Repeat(" ", max(0, width-ansi.StringWidth(s))) + s
@@ -88,7 +88,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		columnHeader = split(paint(m.tr("Preferences", "设置项"), t.Muted), paint(m.tr("Selected preference", "所选设置"), t.Muted))
 	}
 	rows := []string{
-		"╭" + strings.Repeat("─", boxW-2) + "╮", header,
+		"", header,
 		body(paint(m.tr("Appearance & interaction", "外观与交互"), t.Muted)),
 		columnHeader, rule,
 	}
@@ -142,9 +142,9 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	if n < len(p.options) {
 		help = fmt.Sprintf("%d–%d/%d  ·  %s", p.top+1, p.top+n, len(p.options), help)
 	}
-	rows = append(rows, rule, body(paint(help, t.Muted)), "╰"+strings.Repeat("─", boxW-2)+"╯")
+	rows = append(rows, rule, body(paint(help, t.Muted)), "")
 	g.h = len(rows)
-	return frame.Gradient("popup", rows, boxW, t), g
+	return frame.Outline("popup", rows, boxW, true, "", t), g
 }
 
 // messageStyleName describes the message list style.
@@ -237,9 +237,9 @@ func (m *Model) renderSettingsPage(p *popup, w, h int) ([]string, popupGeom) {
 	wide := bw >= render.Variant(palettePage, 65, 66) && h >= 11
 	listW := render.Variant(wide, inner/2, inner)
 	sampleW := inner - listW - 3
-	row := func(s string) string { return "│ " + fit(s, inner) + " │" }
+	row := func(s string) string { return " " + fit(s, inner) + " " }
 	t := m.opts.Theme
-	rows := []string{"╭" + strings.Repeat("─", bw-2) + "╮", row(bold(p.title, t.Accent))}
+	rows := []string{"", row(bold(p.title, t.Accent))}
 	frameTheme := t
 	var sample []string
 	var footer string
@@ -283,7 +283,7 @@ func (m *Model) renderSettingsPage(p *popup, w, h int) ([]string, popupGeom) {
 	if footer != "" {
 		rows = append(rows, row(footer))
 	}
-	rows = append(rows, row(paint(p.help, t.Muted)), "╰"+strings.Repeat("─", bw-2)+"╯")
+	rows = append(rows, row(paint(p.help, t.Muted)), "")
 	g.h = len(rows)
-	return frame.Gradient("popup", rows, bw, frameTheme), g
+	return frame.Outline("popup", rows, bw, true, "", frameTheme), g
 }

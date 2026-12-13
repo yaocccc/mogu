@@ -10,12 +10,12 @@ const DefaultThemeName = "gradient-classic"
 
 // Display order, legacy spelling and colors share one source of truth.
 // Colors are accent, border, muted, dim, text, background, surface,
-// success, error, warning. The default palette is embedded in pi.json.
+// success, error, warning. Classic uses Pi's original interactive palette.
 var themes = [...]struct {
 	name, alias string
 	colors      [10]string
 }{
-	{name: DefaultThemeName, alias: "pi"},
+	{DefaultThemeName, "pi", [10]string{"#5fd7ff", "#4e4e4e", "#949494", "#767676", "#c0c0c0", "#262626", "#303030", "#87af00", "#d70000", "#d75f00"}},
 	{"gradient-amber", "ayu-mirage", [10]string{"#ffcc66", "#535e73", "#b8c3d4", "#919dae", "#cccac2", "#1f2430", "#292f3c", "#bae67e", "#ff7373", "#ffd580"}},
 	{"gradient-azure", "github", [10]string{"#58a6ff", "#484f58", "#b1bac4", "#8b949e", "#e6edf3", "#0d1117", "#161b22", "#3fb950", "#f85149", "#d29922"}},
 	{"gradient-clay", "claude", [10]string{"#e59978", "#645348", "#c5b6a8", "#97877c", "#f3e9df", "#211e1b", "#312a25", "#a8c693", "#ef958c", "#e6bf81"}},
@@ -65,20 +65,20 @@ func LoadTheme(name string) (Theme, error) {
 	if name == "random" {
 		name = startupTheme()
 	}
-	if name == DefaultThemeName {
-		t, _ := parseTheme(themeJSON)
-		return t, nil
-	}
 	for i := range themes {
 		if themes[i].name != name {
 			continue
 		}
 		p := &themes[i].colors
-		return Theme{
+		t := Theme{
 			FramePreset: name, Accent: p[0], Border: p[1], Muted: p[2], Dim: p[3], Text: p[4],
 			Background: p[5], UserBackground: p[6], AssistantBackground: p[5], ToolBackground: p[6],
 			Success: p[7], Error: p[8], Warning: p[9], Thinking: p[2],
-		}, nil
+		}
+		if name == DefaultThemeName {
+			t.FramePreset, t.ToolBackground = "", "#1d1b24"
+		}
+		return t, nil
 	}
 	return Theme{}, fmt.Errorf("unknown theme %q", name)
 }
