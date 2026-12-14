@@ -64,7 +64,11 @@ func (c *Client) credentials() (login, bool, error) {
 	}
 	var a struct{ Anthropic login }
 	if err := statefile.ReadJSON(filepath.Join(c.agentDir, "auth.json"), maxBody, nil, &a); err != nil {
-		return login{}, false, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return login{}, false, nil
+		}
+		// An unreadable or malformed auth file is a read failure, not a logout.
+		return login{}, false, errUnavailable
 	}
 	r := a.Anthropic
 	if r.Type != "oauth" || strings.TrimSpace(r.Access) == "" {
@@ -98,18 +102,21 @@ func fresh(s Snapshot, now time.Time) bool {
 	}
 	return true
 }
-func (c *Client) LoadCached() Snapshot {
+
+// LoadCached returns the current login's fresh cached snapshot and true, or
+// an empty snapshot reporting only login status and false on a miss.
+func (c *Client) LoadCached() (Snapshot, bool) {
 	r, in, err := c.credentials()
 	empty := Snapshot{LoggedIn: in}
 	if !in || err != nil {
-		return empty
+		return empty, false
 	}
 	path := c.cachePath(r)
 	var s Snapshot
 	if quota.Load(path, cacheLimit, &s) && fresh(s, time.Now()) {
-		return s
+		return s, true
 	}
-	return empty
+	return empty, false
 }
 
 // Fetch uses only the fixed endpoint, and never exposes raw HTTP/JSON errors

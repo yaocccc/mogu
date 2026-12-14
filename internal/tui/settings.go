@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -48,8 +49,8 @@ func (m *Model) refreshSettings(p *popup, selected string) {
 		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.language), hint: m.tr("Switch the interface language", "切换界面显示语言")},
 		{value: "messages", label: m.tr("Message style", "消息列表样式"), detail: m.messageStyleName(), hint: m.tr("Cycle conversation layouts", "切换对话消息的排版")},
 		{value: "links", label: m.tr("File and link clicks", "点击文件和链接"), detail: m.linkClickName(m.opts.LinkClick), hint: m.tr("Choose what a click does", "选择单击时打开还是复制")},
-		{value: "plugins", label: m.tr("Plugins", "插件"), detail: m.tr("Lua plugins", "Lua 插件"), hint: m.tr("Manage plugins for all clients of this daemon", "管理当前 daemon 的插件，启停影响所有客户端")},
 		{value: "terminal", label: m.tr("Terminal", "终端"), detail: m.terminalModeName(), hint: m.tr("Terminal mode and floating size", "终端类型与悬浮尺寸")},
+		{value: "plugins", label: m.tr("Plugins", "插件"), detail: m.tr("Lua plugins", "Lua 插件"), hint: m.tr("Manage plugins for all clients of this daemon", "管理当前 daemon 的插件，启停影响所有客户端")},
 	}
 	p.selected = 0
 	p.selectValue(selected)
@@ -167,6 +168,37 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 	m.push(p) // choosing popped the list; stay on the same row
 	m.refreshSettings(p, value)
 	return cmd
+}
+
+// settingsArrow moves between menu levels: right only opens a row that has
+// its own page, never a switch or an action; left goes back like Esc but
+// never closes the top-level menu.
+func (m *Model) settingsArrow(p *popup, right bool) tea.Cmd {
+	if !right {
+		if p.settingsNav == nil {
+			return nil
+		}
+		return m.closePopup(p)
+	}
+	o, ok := p.chosen()
+	if !ok || o.disabled || p.choose == nil || !m.settingOpens(p, o) {
+		return nil
+	}
+	m.pop(p)
+	return p.choose(m, o)
+}
+
+func (m *Model) settingOpens(p *popup, o option) bool {
+	switch page := p.stash.(type) {
+	case nil:
+		return o.value == "theme" || o.value == "dashboard" || o.value == "terminal" || o.value == "plugins"
+	case *dashboardPage:
+		return o.value == dashboardWelcomeID
+	case *pluginsPage:
+		_, plugin := o.data.(proto.PluginInfo)
+		return page.list == nil && plugin
+	}
+	return false
 }
 
 func (m *Model) settingSaved(err error, notice string) {

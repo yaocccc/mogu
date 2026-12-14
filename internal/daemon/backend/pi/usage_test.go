@@ -117,9 +117,67 @@ func TestUsagePerLoginFallback(t *testing.T) {
 	offline = true
 	got = poll()
 	require.That(t, reflect.DeepEqual(got, want), "missing cache fallback")
+	// A new login has no cache: a failed read reports no rows, never placeholders.
 	require.NoError(t, os.WriteFile(path, []byte(strings.ReplaceAll(usageAuth, "FAKE-", "OTHER-")), 0600))
+	for _, p := range d.UsageProviders() {
+		got, err := d.UsageFor(t.Context(), p)
+		require.That(t, got == nil && errors.Is(err, driver.ErrUnavailable), p, got, err)
+	}
+	// One group failing leaves the other's successful rows intact.
+	offline = false
 	got = poll()
-	require.That(t, len(got) == 2 && got[0].RemainingPercent == nil && got[1].RemainingPercent == nil && got[0].Credits == nil, "cache crossed accounts")
+	require.That(t, len(got) == 4 && got[0].RemainingPercent != nil, "fresh login after recovery", got)
+	require.NoError(t, os.WriteFile(path, []byte(`{"openai-codex":{"type":"oauth","access":"FAKE-ACCESS","accountId":"FAKE-ID"},"anthropic":{"type":"oauth","access":"NEW-CLAUDE"}}`), 0600))
+	offline = true
+	cx, err := d.UsageFor(t.Context(), "openai-codex")
+	require.That(t, err == nil && reflect.DeepEqual(cx, want[:2]), "cached group", cx, err)
+	cl, err := d.UsageFor(t.Context(), "anthropic")
+	require.That(t, cl == nil && errors.Is(err, driver.ErrUnavailable), "uncached group", cl, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = d.UsageFor(ctx, "anthropic")
+	require.That(t, errors.Is(err, context.Canceled), err)
+	// Logged out is a successful, empty report, even offline.
+	require.NoError(t, os.WriteFile(path, []byte(`{}`), 0600))
+	for _, p := range d.UsageProviders() {
+		got, err := d.UsageFor(t.Context(), p)
+		require.That(t, got == nil && err == nil, p, got, err)
+	}
+	// An unreadable auth file is a failure, not a logout.
+	require.NoError(t, os.WriteFile(path, []byte(`{`), 0600))
+	cl, err = d.UsageFor(t.Context(), "anthropic")
+	require.That(t, cl == nil && errors.Is(err, driver.ErrUnavailable), cl, err)
+}
+
+// A malformed models.json fails without a request; an explicit unofficial
+// origin is a successful, empty report.
+func TestUsageCodexModelsConfig(t *testing.T) {
+	agent := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(agent, "auth.json"), []byte(usageAuth), 0600))
+	requests := 0
+	d, err := New(Config{AgentDir: agent, UsageCacheDir: t.TempDir(), UsageTransport: usageTransport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("offline")
+	})})
+	require.NoError(t, err)
+	models := filepath.Join(agent, "models.json")
+	for _, tc := range []struct {
+		body string
+		fail bool
+	}{
+		{`{`, true},
+		{`{"providers":[]}`, true},
+		{`{"providers":{"openai-codex":{"baseUrl":"https://example.com/api"}}}`, false},
+	} {
+		require.NoError(t, os.WriteFile(models, []byte(tc.body), 0600))
+		got, err := d.UsageFor(t.Context(), "openai-codex")
+		if tc.fail {
+			require.That(t, got == nil && errors.Is(err, driver.ErrUnavailable), tc.body, got, err)
+		} else {
+			require.That(t, len(got) == 0 && err == nil, tc.body, got, err)
+		}
+	}
+	require.That(t, requests == 0, "models.json check sent a request")
 }
 
 func TestPlanUsagePiCreditsOnly(t *testing.T) {
@@ -144,8 +202,8 @@ func TestUsageForOnlyRequestedProvider(t *testing.T) {
 	require.NoError(t, err)
 	for provider, host := range map[string]string{"openai-codex": "chatgpt.com", "anthropic": "api.anthropic.com"} {
 		hosts = nil
-		_, err := d.UsageFor(t.Context(), provider)
-		require.NoError(t, err)
+		got, err := d.UsageFor(t.Context(), provider)
+		require.That(t, got == nil && errors.Is(err, driver.ErrUnavailable), provider, err)
 		require.That(t, len(hosts) > 0, provider)
 		for _, h := range hosts {
 			require.That(t, h == host, provider, h)

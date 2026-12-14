@@ -199,6 +199,9 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			return cmd
 		}
 	}
+	if p.tag == "setting" && !p.hasEdit && (ch == "left" || ch == "right") {
+		return m.settingsArrow(p, ch == "right")
+	}
 	rows := render.Variant(m.cur != nil && m.cur.ask == p, m.lay.ask.rows, m.lay.popup.rows)
 	step, page := selectionStep(match), pageDelta(match, rows-1)
 	n := len(p.visible())

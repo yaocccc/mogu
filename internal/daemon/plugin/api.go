@@ -65,18 +65,28 @@ func (v *vm) api() *lua.LTable {
 		if !validEvent(name) {
 			L.RaiseError("unknown event")
 		}
-		if !v.registering || v.events[name] != nil {
+		if !v.registering || v.events[name] != nil || L.GetTop() > 3 {
 			L.RaiseError("invalid event registration")
+		}
+		if L.GetTop() == 3 {
+			opts := L.CheckTable(3)
+			opts.ForEach(func(key, value lua.LValue) {
+				payload, ok := value.(lua.LBool)
+				if key != lua.LString("payload") || !ok {
+					L.RaiseError("invalid event options")
+				}
+				if payload {
+					v.payloads[name] = true
+				}
+			})
 		}
 		v.events[name] = L.CheckFunction(2)
 		return 0
 	}))
 	api.RawSetString("config", v.config)
-	if v.id == TGNotifyID {
-		http := L.NewTable()
-		http.RawSetString("post", L.NewFunction(v.httpPost))
-		api.RawSetString("http", http)
-	}
+	http := L.NewTable()
+	http.RawSetString("post", L.NewFunction(v.httpPost))
+	api.RawSetString("http", http)
 	api.RawSetString("command", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
 		if !v.registering || !validCommand.MatchString(name) || v.commands[name] != nil || len(v.commands) >= 16 {

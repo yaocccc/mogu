@@ -108,7 +108,9 @@ var usageProviders = []string{"openai-codex", "anthropic"}
 func (d *Driver) UsageProviders() []string { return slices.Clone(usageProviders) }
 
 // UsageFor polls one provider. The client owns only this poll's resources; a
-// failure falls back to the current login's disk cache for that provider.
+// failure falls back to the current login's fresh disk cache for that
+// provider. Without one it reports ErrUnavailable and no rows, so the daemon
+// keeps the provider's last known items instead of treating it as empty.
 func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQuota, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -122,12 +124,21 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 			c.SetTransport(d.cfg.UsageTransport)
 		}
 		var cx codex.Snapshot
-		// Reject non-official origins, including per-model overrides.
-		if id, ok := c.StartupIdentity("", ""); ok {
-			var err error
+		// Reject non-official origins, including per-model overrides. An
+		// unreadable models.json is a failure, not an opt-out.
+		id, ok, err := c.StartupIdentity("", "")
+		if err != nil {
+			return nil, driver.ErrUnavailable
+		}
+		if ok {
 			cx, err = c.FetchContext(ctx, id)
-			if err != nil && ctx.Err() == nil {
-				cx, _ = c.LoadCached(id)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if cx, ok = c.LoadCached(id); !ok {
+					return nil, driver.ErrUnavailable
+				}
 			}
 		}
 		plans = codexQuotas(cx)
@@ -138,8 +149,14 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 			c.SetTransport(d.cfg.UsageTransport)
 		}
 		cl, err := c.FetchContext(ctx)
-		if err != nil && ctx.Err() == nil {
-			cl = c.LoadCached()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var ok bool
+			if cl, ok = c.LoadCached(); !ok {
+				return nil, driver.ErrUnavailable
+			}
 		}
 		plans = claudeQuotas(cl)
 	default:
@@ -158,8 +175,8 @@ func codexQuotas(cx codex.Snapshot) []driver.PlanQuota {
 		return nil
 	}
 	var plans []driver.PlanQuota
-	// Keep the existing unknown-status row on a failed read, but don't
-	// invent a weekly window when only a credit balance was reported.
+	// A successful read with no known values keeps the unknown-status row,
+	// but don't invent a weekly window when only a credit balance was reported.
 	hasCredits := cx.Credits != nil || cx.UnlimitedCredits
 	if cx.RemainingPercent != nil || !hasCredits {
 		plans = append(plans, driver.PlanQuota{Provider: "openai-codex", Item: "codex", Label: "Codex", Short: "Cx", WindowMinutes: 7 * 24 * 60, RemainingPercent: cx.RemainingPercent, ResetAt: millis(cx.ResetAt)})

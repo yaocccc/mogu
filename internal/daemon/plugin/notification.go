@@ -2,31 +2,45 @@ package plugin
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"net/http"
-	"regexp"
+	"sync"
 	"sync/atomic"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 )
 
-// A configured tgNotify callback can submit a message to one Telegram chat.
-// Only the host knows the bot token and constructs the request URL.
 type notificationHost struct {
 	ctx       context.Context
 	hostname  string
 	transport http.RoundTripper
-	seq       uint64 // under lifecycle; generation zero means no delivery
-	current   atomic.Pointer[notificationDelivery]
+	seq       uint64 // under lifecycle; zero means no subscriptions
+	current   atomic.Pointer[deliverySet]
+}
+
+// A turn pins the registry generation, not a queue. An unchanged plugin
+// keeps receiving its turns across unrelated subscriptions and reloads.
+type deliverySet struct {
+	generation uint64
+	byID       map[string]*notificationDelivery
 }
 
 type notificationDelivery struct {
-	generation uint64
+	since      uint64
 	events     map[string]bool
-	config     telegramConfig
 	dispatcher *notify.Dispatcher
 	cancel     context.CancelFunc
+}
+
+func (s *deliverySet) get(id string) *notificationDelivery {
+	if s == nil {
+		return nil
+	}
+	return s.byID[id]
+}
+
+func (d *notificationDelivery) accepts(generation uint64, event string) bool {
+	return d != nil && generation >= d.since && (event == "" || d.events[event])
 }
 
 // SetNotificationHost binds delivery before the first plugin load. Tests may
@@ -37,89 +51,104 @@ func (m *Manager) SetNotificationHost(ctx context.Context, hostname string, tran
 
 // NotificationGeneration pins a turn and its dialogs without retaining the queue.
 func (m *Manager) NotificationGeneration() uint64 {
-	if d := m.notices.current.Load(); d != nil {
-		return d.generation
+	if s := m.notices.current.Load(); s != nil {
+		return s.generation
 	}
 	return 0
 }
 
 // NotificationSubscribed checks a specific event, or any subscription for "".
 func (m *Manager) NotificationSubscribed(generation uint64, event string) bool {
-	d := m.notices.current.Load()
-	return d != nil && d.generation == generation && (event == "" || d.events[event])
+	s := m.notices.current.Load()
+	if s == nil || generation > s.generation {
+		return false
+	}
+	for _, d := range s.byID {
+		if d.accepts(generation, event) {
+			return true
+		}
+	}
+	return false
 }
 
 type notice struct {
 	host       *notificationHost
 	generation uint64
-	event      notify.Event
+	payload    func() ([]byte, error)
 }
 
-// EmitNotice enqueues one job per subscriber, never an HTTP request. Only
-// the tgNotify job may carry the full event. The caller must not mutate it.
-func (m *Manager) EmitNotice(generation uint64, e notify.Event) {
-	data := map[string]string{"backend": e.Backend, "logicalId": e.Session.LogicalID}
-	m.emit(e.Event, data, &notice{host: &m.notices, generation: generation, event: e})
-}
-
-// Prepare without starting workers: a failed commit leaves delivery untouched.
-func (m *Manager) prepareNotification(p *instance, cfg telegramConfig) *notificationDelivery {
-	if p == nil || len(p.events) == 0 || m.notices.ctx == nil || cfg.token == "" {
+func (n *notice) delivery(id, event string) *notificationDelivery {
+	s := n.host.current.Load()
+	if s == nil || n.generation > s.generation || n.host.ctx.Err() != nil {
 		return nil
 	}
-	events := make(map[string]bool, len(p.events))
-	for name := range p.events {
-		events[name] = true
+	d := s.byID[id]
+	if !d.accepts(n.generation, event) {
+		return nil
 	}
-	return &notificationDelivery{config: cfg, events: events}
+	return d
 }
 
-// Called under lifecycle, never under the lock used by event producers.
-func (h *notificationHost) start(next *notificationDelivery) *notificationDelivery {
-	if next == nil {
+// EmitNotice queues jobs without encoding on the session actor. Share the
+// immutable event bytes (and ID and timestamp), but never the Lua tables.
+func (m *Manager) EmitNotice(generation uint64, e notify.Event) {
+	data := map[string]string{"backend": e.Backend, "logicalId": e.Session.LogicalID}
+	m.emit(e.Event, data, &notice{
+		host: &m.notices, generation: generation,
+		payload: sync.OnceValues(func() ([]byte, error) {
+			return notify.Payload(e, m.notices.hostname)
+		}),
+	})
+}
+
+// Called under lifecycle after commit, before taking the publication lock.
+// A retained VM may keep a live queue, but cannot restart a revoked one.
+func (m *Manager) prepareNotifications(next map[string]*instance, revoke map[string]bool) *deliverySet {
+	h := &m.notices
+	if h.ctx == nil || len(next) == 0 {
 		return nil
 	}
 	old := h.current.Load()
-	if old != nil && old.config == next.config && maps.Equal(old.events, next.events) {
-		return old // preserve queued and in-flight requests on unrelated reloads
+	generation := h.seq
+	deliveries := make(map[string]*notificationDelivery)
+	for id, p := range next {
+		if len(p.payloads) == 0 || revoke[id] {
+			continue
+		}
+		d, prev := old.get(id), m.active[id]
+		if prev != p && (d == nil || prev.scriptHash != p.scriptHash ||
+			prev.groupHash != p.groupHash || !maps.Equal(d.events, p.payloads)) {
+			generation = h.seq + 1
+			ctx, cancel := context.WithCancel(h.ctx)
+			d = &notificationDelivery{
+				since: generation, events: p.payloads,
+				dispatcher: notify.New(ctx, h.transport), cancel: cancel,
+			}
+		}
+		if d != nil {
+			deliveries[id] = d
+		}
 	}
-	h.seq++
-	next.generation = h.seq
-	ctx, cancel := context.WithCancel(h.ctx)
-	next.cancel = cancel
-	url := "https://api.telegram.org/bot" + next.config.token + "/sendMessage"
-	next.dispatcher = notify.New(ctx, url, h.hostname, h.transport)
-	return next
+	if len(deliveries) == 0 {
+		return nil
+	}
+	h.seq = generation
+	return &deliverySet{generation: generation, byID: deliveries}
 }
 
-func (d *notificationDelivery) stop() {
-	if d != nil {
-		d.cancel()
-		d.dispatcher.Wait()
+// Cancel all retiring queues before waiting for any one of them.
+func (s *deliverySet) stopExcept(next *deliverySet) {
+	if s == nil {
+		return
 	}
-}
-
-type telegramConfig struct{ token, chat string }
-
-var (
-	telegramToken = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
-	telegramChat  = regexp.MustCompile(`^(-?[1-9][0-9]*|@[A-Za-z0-9_]+)$`)
-)
-
-func decodeTelegramConfig(group map[string]any) (telegramConfig, error) {
-	token, tokenOK := group["tg_token"].(string)
-	chat, chatOK := group["tg_chat"].(string)
-	if n, ok := group["tg_chat"].(json.Number); ok {
-		chat, chatOK = n.String(), true
+	for id, d := range s.byID {
+		if d != next.get(id) {
+			d.cancel()
+		}
 	}
-	if len(group) != 2 || !tokenOK || !chatOK {
-		return telegramConfig{}, errPluginConfig
+	for id, d := range s.byID {
+		if d != next.get(id) {
+			d.dispatcher.Wait()
+		}
 	}
-	if token == "" && chat == "" {
-		return telegramConfig{}, nil
-	}
-	if !telegramToken.MatchString(token) || !telegramChat.MatchString(chat) {
-		return telegramConfig{}, errPluginConfig
-	}
-	return telegramConfig{token: token, chat: chat}, nil
 }

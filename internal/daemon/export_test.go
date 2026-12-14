@@ -39,7 +39,7 @@ func (blockedTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("network blocked in daemon tests")
 }
 
-// SetNotificationTransport intercepts this test daemon's Telegram requests.
+// SetNotificationTransport intercepts this test daemon's plugin HTTP requests.
 func SetNotificationTransport(cfg *Config, rt http.RoundTripper) {
 	cfg.notificationTransport = rt
 }

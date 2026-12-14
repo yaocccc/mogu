@@ -22,6 +22,35 @@ func expectPluginState(t *testing.T, d *fakeDaemon, id string, enabled bool) {
 	require.That(t, v.ID == id && v.Enabled == enabled, v)
 }
 
+// Three levels by arrow keys: menu → catalog → plugin. Right on a switch
+// never writes; left steps back one level at a time.
+func TestSettingPluginArrowLevels(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePluginSettings}})
+	catalog := proto.PluginList{Plugins: []proto.PluginInfo{{ID: "example", Available: true}}}
+	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return catalog, nil })
+	p := openSetting(t, m)
+	p.selectValue("plugins")
+	press(t, m, key(tea.KeyRight))
+	expect(t, d, proto.MethodPluginsList, nil)
+	page, ok := p.stash.(*pluginsPage)
+	require.That(t, ok && page.list == nil && p.options[0].value == "lua/example", "right did not open the catalog")
+	press(t, m, key(tea.KeyRight))
+	require.That(t, page.list != nil && p.options[0].value == "enabled", "right did not open the plugin")
+	press(t, m, key(tea.KeyRight))
+	noRequest(t, d)
+	require.That(t, page.list != nil && m.top() == p, "right toggled the plugin")
+	press(t, m, key(tea.KeyLeft))
+	require.That(t, page.list == nil && p.stash == page && p.options[0].value == "lua/example", "left did not return to the catalog")
+	press(t, m, key(tea.KeyLeft))
+	if o, _ := p.chosen(); p.stash != nil || o.value != "plugins" || m.top() != p {
+		t.Fatalf("left did not return to the plugins row: %+v", o)
+	}
+	press(t, m, key(tea.KeyLeft))
+	require.That(t, m.top() == p)
+	noRequest(t, d)
+}
+
 func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePluginSettings}})

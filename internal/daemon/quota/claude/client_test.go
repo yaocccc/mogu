@@ -52,7 +52,7 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 	if e != nil || !s.LoggedIn || *s.Weekly.RemainingPercent != 95.1 || len(s.Models) != 1 || s.Models[0].Name != "Fable" || *s.Models[0].RemainingPercent != 90.8 || s.Models[0].ResetAt.Format(time.RFC3339Nano) != reset {
 		t.Fatal(s, e)
 	}
-	if got := c.LoadCached(); !got.FetchedAt.Equal(s.FetchedAt) {
+	if got, ok := c.LoadCached(); !ok || !got.FetchedAt.Equal(s.FetchedAt) {
 		t.Fatal("missing fresh account cache")
 	}
 	calls := 0
@@ -67,7 +67,7 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 		t.Fatal("redirect not rejected")
 	}
 	auth(t, c, `{"type":"oauth","access":"different-login"}`)
-	if got := c.LoadCached(); !got.LoggedIn || got.Weekly.RemainingPercent != nil {
+	if got, ok := c.LoadCached(); ok || !got.LoggedIn || got.Weekly.RemainingPercent != nil {
 		t.Fatal("account cache leak")
 	}
 }
@@ -82,7 +82,8 @@ func TestUnavailableAndExpiredCredentials(t *testing.T) {
 			auth(t, c, tc.record)
 		}
 		s, _ := c.Fetch()
-		require.That(t, s.LoggedIn == tc.in && s.Weekly.RemainingPercent == nil && c.LoadCached().LoggedIn == tc.in, s)
+		cached, ok := c.LoadCached()
+		require.That(t, s.LoggedIn == tc.in && s.Weekly.RemainingPercent == nil && cached.LoggedIn == tc.in && !ok, s)
 	}
 }
 func TestWeeklyFallbackAndInvalidValues(t *testing.T) {

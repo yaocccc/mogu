@@ -62,13 +62,13 @@ func TestDaemonReloadOverWire(t *testing.T) {
 	require.That(t, len(liveList(w)) == 0, "reload opened a session")
 }
 
-func TestDaemonReloadTGNotify(t *testing.T) {
+func TestDaemonReloadNotificationPlugin(t *testing.T) {
 	events := make(notifications, 16)
 	e := edgeBackendFixture(t, false, func(cfg *daemon.Config) { events.install(t, cfg) })
 	m := openEdgePi(e)
 	writeExamplePlugin(t, e.cfg.StateDir)
 	file := filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile)
-	plugins := []string{"example", "tgNotify"}
+	plugins := []string{"example", notifierID}
 	reload := func(chat string) {
 		t.Helper()
 		writeTelegramChat(t, e.cfg.StateDir, chat)
@@ -107,7 +107,7 @@ func TestDaemonReloadTGNotify(t *testing.T) {
 	e.submit(m.Session, e.pi, "off", "new turn", m.SelectionVersion, "accepted")
 	e.await(t, "off", "completed")
 	events.quiet(t)
-	// A chat without the tgNotify plugin delivers nothing.
+	// A chat without the notifier plugin delivers nothing.
 	plugins = []string{"example"}
 	reload("456")
 	e.submit(m.Session, e.pi, "unplugged", "another turn", m.SelectionVersion, "accepted")

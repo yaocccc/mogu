@@ -32,7 +32,7 @@ const pluginExample = `return {id="example", setup=function(m)
   m.sidebar.register("status", {title="Last event", render=function() return last end})
 end}`
 
-func TestPluginEventsAndDashboardWithoutTGNotify(t *testing.T) {
+func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	fs := newFakeScan()
 	fs.gate = make(chan struct{}) // plugin updates must not wait for a scan
 	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour))

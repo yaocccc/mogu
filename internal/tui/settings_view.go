@@ -227,6 +227,9 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 		help = m.keyLabel("tui.select.confirm") + " " + act + "  ·  " + cancel + render.Variant(p.settingsNav != nil, m.tr(" back", " 返回"), m.tr(" close", " 关闭"))
 	}
 	move := m.keyLabel("tui.select.up") + "/" + m.keyLabel("tui.select.down") + m.tr(" select", " 选择") + "  ·  "
+	if levels := m.tr("←/→ back/open  ·  ", "←/→ 返回/进入  ·  "); ansi.StringWidth(move+levels+help) <= width {
+		return move + levels + help
+	}
 	if ansi.StringWidth(move+help) <= width {
 		return move + help
 	}

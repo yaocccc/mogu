@@ -161,6 +161,87 @@ func TestSettingTerminalPage(t *testing.T) {
 	noRequest(t, d)
 }
 
+// Plugins come last. Right opens only rows with their own page; left goes
+// back one level like Esc and never closes the top-level menu.
+func TestSettingArrowNavigation(t *testing.T) {
+	m, d := wideFixture(t)
+	p := openSetting(t, m)
+	values := make([]string, len(p.options))
+	for i, o := range p.options {
+		values[i] = o.value
+	}
+	require.That(t, values[len(values)-2] == "terminal" && values[len(values)-1] == "plugins", values)
+
+	// Leaves at the top level: neither right nor left changes anything.
+	style, links := m.opts.Theme.MessageStyle, m.opts.LinkClick
+	for _, v := range []string{"sidebar", "language", "messages", "links"} {
+		p.selectValue(v)
+		press(t, m, key(tea.KeyRight), key(tea.KeyLeft))
+		o, _ := p.chosen()
+		require.That(t, m.top() == p && p.stash == nil && o.value == v, v)
+	}
+	require.That(t, m.opts.Theme.MessageStyle == style && m.opts.LinkClick == links && m.language == i18n.Chinese && !m.opts.SidebarRight)
+
+	// Theme: right opens, right on a theme does not apply it, left restores.
+	original := m.opts.ThemeName
+	p.selectValue("theme")
+	press(t, m, key(tea.KeyRight))
+	require.That(t, p.settingsNav != nil && p.stash != nil, "right did not open themes")
+	press(t, m, key(tea.KeyDown), key(tea.KeyRight))
+	require.That(t, p.settingsNav != nil && m.top() == p, "right applied a theme")
+	press(t, m, key(tea.KeyLeft))
+	if o, _ := p.chosen(); p.settingsNav != nil || o.value != "theme" || m.opts.ThemeName != original || m.themePreview != nil {
+		t.Fatalf("left did not restore the theme menu: %+v %s", o, m.opts.ThemeName)
+	}
+
+	// Terminal: right enters, its rows are leaves, left returns.
+	p.selectValue("terminal")
+	press(t, m, key(tea.KeyRight))
+	_, ok := p.stash.(*terminalPage)
+	require.That(t, ok, "right did not open the terminal page")
+	w, h, _ := config.ReadPreferences().TerminalSize()
+	mode, _ := config.ReadPreferences().TerminalMode()
+	for range p.options {
+		press(t, m, key(tea.KeyRight), key(tea.KeyDown))
+	}
+	w2, h2, _ := config.ReadPreferences().TerminalSize()
+	mode2, _ := config.ReadPreferences().TerminalMode()
+	require.That(t, w == w2 && h == h2 && mode == mode2, "right changed a terminal setting")
+	press(t, m, key(tea.KeyLeft))
+	if o, _ := p.chosen(); p.stash != nil || o.value != "terminal" {
+		t.Fatalf("left did not return to the terminal row: %+v", o)
+	}
+
+	// Dashboard: switches and actions are leaves; the welcome editor opens.
+	layout := m.opts.Dashboard.Normalized()
+	p.selectValue("dashboard")
+	press(t, m, key(tea.KeyRight))
+	d0, ok := p.stash.(*dashboardPage)
+	require.That(t, ok, "right did not open the dashboard page")
+	for _, v := range []string{layout[0].ID, dashboardRestoreID, dashboardApplyID} {
+		p.selectValue(v)
+		press(t, m, key(tea.KeyRight))
+		require.That(t, m.top() == p && p.stash == d0, v)
+	}
+	require.That(t, d0.layout[0].Hidden == layout[0].Hidden && m.opts.Dashboard.Normalized()[0] == layout[0])
+	p.selectValue(dashboardWelcomeID)
+	press(t, m, key(tea.KeyRight))
+	editor := m.top()
+	require.That(t, editor != p && editor.kind == kindEditor, "right did not open the welcome editor")
+	// Inside the editor, arrows move the cursor rather than leaving it.
+	press(t, m, key(tea.KeyLeft), key(tea.KeyRight))
+	require.That(t, m.top() == editor)
+	press(t, m, key(tea.KeyEscape), key(tea.KeyLeft))
+	if o, _ := p.chosen(); m.top() != p || p.stash != nil || o.value != "dashboard" {
+		t.Fatalf("left did not return to the dashboard row: %+v", o)
+	}
+
+	// Left at the top level keeps the menu open.
+	press(t, m, key(tea.KeyLeft))
+	require.That(t, m.top() == p, "left closed the settings")
+	noRequest(t, d)
+}
+
 // Editing never moves the outer frame, even when the two columns have
 // independent scroll positions. Only the right-hand list accepts clicks.
 func TestSettingSectionsStayInPlace(t *testing.T) {

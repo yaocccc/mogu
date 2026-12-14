@@ -4,7 +4,7 @@
 
 会话需要你关注时，`mogud` 可以把消息发到 Telegram：一轮执行完成、失败或被中止，或者 agent 正在等待你回答问题或审批操作。通知由 daemon 自己发出，所以即使没有 TUI 或 WebUI 连接、会话在后台跑完，也照样会发送。Pi、Codex 以及以后的后端使用同一种事件格式。
 
-通知由 `tgNotify` [Lua 插件](guide.zh-CN.md#lua-插件试用)（[examples/plugins/tgNotify.lua](../examples/plugins/tgNotify.lua)）提供：Lua 订阅事件、决定是否发送并拼出消息正文，再调用 `mogu.http.post` 请 daemon 代发。只需配置 `tg_token` 和 `tg_chat` 两个参数。
+通知由 `tgNotify` [Lua 插件](guide.zh-CN.md#lua-插件试用)（[examples/plugins/tgNotify.lua](../examples/plugins/tgNotify.lua)）提供。Mogu 只提供标准事件和通用 HTTP `POST`；插件订阅事件、校验自己的配置、决定是否发送，组装消息以及 Telegram 的 URL 和请求体，再用 `mogu.http.post` 提交。只需配置 `tg_token` 和 `tg_chat` 两个参数。
 
 > **隐私提醒。** 消息包含会话正文：你的输入、agent 的最终回复、问题内容和审批描述，会经过 Telegram 的服务器。daemon 会遮盖常见格式的凭据，但不能保证识别正文里的所有秘密。只发往你自己控制的私聊、群组或频道。
 
@@ -47,39 +47,42 @@
 
 | 字段 | 说明 |
 |---|---|
-| `tg_token` | Bot Token，冒号前是数字，后面可用字母、数字、`_` 和 `-`。只由 daemon 使用，Lua 读不到。 |
-| `tg_chat` | 接收方 Chat ID：整数（`123456789`、`-1001234567890`）、同样内容的字符串，或 `@频道用户名`。 |
+| `tg_token` | Bot Token，冒号前是数字，后面可用字母、数字、`_` 和 `-`。由插件拼入请求 URL。 |
+| `tg_chat` | 接收方 Chat ID：整数（`123456789`、`-1001234567890`）、同样内容的字符串，或 `@频道用户名`。较大的 ID 建议写成字符串。 |
 
-`tgNotify` 分组必须恰好包含这两个字段（缺字段、未知字段都会被拒绝）。两个字段都是空字符串，或没有 `config.json`、没有 `tgNotify` 分组时，插件可以启用但不发送任何消息。`config.json` 无效或不安全时 `/reload` 报错并立即停止发送，错误信息不包含 Token、Chat ID 和其他配置值。修改 `config.json` 或插件源码后执行 `/reload` 生效；停用插件即关闭通知。
+这两项是普通的插件配置：插件通过 `mogu.config` 读取自己的分组并自行校验。没有 `config.json`、没有 `tgNotify` 分组，或两个字段都是空字符串时，插件可以加载，但不订阅事件也不发送。填错值（如 Token 或 Chat ID 格式错误、多出字段）只会让 `tgNotify` 加载失败，错误不回显配置值，其他插件不受影响。`config.json` 的结构、JSON 或权限无效时，所有插件的 `/reload` 仍会报错，`tgNotify` 的请求也会停止。修改 `config.json` 或插件源码后执行 `/reload` 生效；停用插件即关闭通知。
 
-`tgNotify` 分组由 daemon 专用：它不会出现在任何插件的 `mogu.config` 中，`tgNotify` 自己的 `mogu.config` 在 `setup` 中为空表，只在事件回调期间提供 `tg_chat`。
-
-客户端只能通过插件开关启停 `tgNotify`，不能通过客户端协议读取或修改 Token 与 Chat ID。
+其他插件读不到 `tgNotify` 分组。客户端只能通过插件开关启停 `tgNotify`，不能通过客户端协议读取或修改 Token 与 Chat ID。
 
 ### 自定义消息
 
-插件逻辑全部在 Lua 中，可直接编辑已安装的 `tgNotify.lua`：删掉某个 `mogu.on(...)` 即不再通知该事件；修改 `message(e)` 即可调整措辞、字段或过滤条件。核心结构如下：
+示例用 Telegram HTML 排版：首行显示状态、项目和耗时，标题与输入重复时省略标题。输入放在可展开的引用块中，回复直接作为正文。编辑模板时，请用 `add` 插入动态文本：它先按 UTF-8 边界截断，再转义 `<`、`>` 和 `&`，避免会话内容被当成标签。下面的最小示例只发纯文本。
+
+Telegram 相关逻辑全部在 Lua 中，可直接编辑已安装的 `tgNotify.lua`：从订阅中去掉某个事件即不再通知该事件；修改 `message(e)` 即可调整措辞、字段或过滤条件。核心结构如下（这里省略了 `tg_token`、`tg_chat` 的校验，你的副本中请保留）：
 
 ```lua
 return {
   id = "tgNotify",
   setup = function(mogu)
+    local c = mogu.config -- 本插件自己的分组
+    if (c.tg_token or "") == "" and (c.tg_chat or "") == "" then return end
+    local url = "https://api.telegram.org/bot" .. c.tg_token .. "/sendMessage"
     local function send(e)
-      if not e.payload then return end -- 未配置 tgNotify 时为 nil
-      mogu.http.post("sendMessage", { json = {
-        chat_id = mogu.config.tg_chat,
+      if not e.payload then return end
+      mogu.http.post(url, { json = {
+        chat_id = c.tg_chat,
         text = "✅ " .. (e.payload.session.project or "") .. " 已完成",
       } })
     end
-    mogu.on("turn.completed", send) -- 此示例只发送完成通知
+    mogu.on("turn.completed", send, { payload = true }) -- 只发送完成通知
   end,
 }
 ```
 
-- `e.payload` 是下文[事件格式](#事件格式)中的标准 v1 事件（Lua 表），只在 `tgNotify` 配置有效且处于对应事件回调期间存在。`mogu.config.tg_chat` 同样只在此期间存在。
-- `mogu.http.post("sendMessage", { json = {...} })` 由 daemon 向固定地址 `https://api.telegram.org/bot<tg_token>/sendMessage` 发送 JSON 请求（[Telegram 文档](https://core.telegram.org/bots/api#sendmessage)）。第一个参数只能是 `"sendMessage"`；`chat_id` 必须等于 `mogu.config.tg_chat`；`text` 必须非空且不超过 4096 个字符。可以附加 Telegram 支持的其他字段，例如 `parse_mode`、`link_preview_options`、`disable_notification`。
-- 返回值只表示请求是否已进入发送队列，不代表 Telegram 已送达。每次回调最多提交一个请求；`setup`、命令、渲染和 `teardown` 中都不能发送，回调结束后保存下来的函数也会失效。
-- 只有 ID 为 `tgNotify` 的插件有 `mogu.http`、`e.payload` 和 `tg_chat`。其他插件的事件回调仍只收到 `event`、`backend` 与 `logicalId`，不能联网；它们的 `mogu.config` 只含 `config.json` 中自己的分组。插件是受信任的本地代码，只安装你信任的 `tgNotify.lua`。
+- `mogu.on(name, fn, { payload = true })` 连同正文订阅一种事件：该回调期间 `e.payload` 是下文[事件格式](#事件格式)中的标准 v1 事件（Lua 表）。不加 `{ payload = true }` 时回调只收到 `event`、`backend` 与 `logicalId`。
+- `mogu.http.post(url, { json = table })` 把一个 JSON `POST` 放入发送队列，URL 由插件自己拼出，这里是 [Telegram `sendMessage`](https://core.telegram.org/bots/api#sendmessage) 地址，请求体可含 `chat_id`、`text`、`parse_mode`、`link_preview_options`、`disable_notification` 等字段。Telegram 限制 `text` 最多 4096 个字符，示例会自行截断。通用规则（只接受公网 `https://` URL、带 `e.payload` 的回调中最多一次、不返回响应、不重试不重定向）见[使用手册](guide.zh-CN.md#lua-插件试用)的 **HTTP**。
+- 返回值只表示请求是否已进入发送队列，不代表 Telegram 已送达。`setup`、命令、渲染和 `teardown` 中都不能发送，回调结束后保存下来的函数也会失效。
+- 以上都不依赖 `tgNotify` 这个 ID：换个 ID 并配上自己的 `config.json` 分组，副本同样可用。插件是受信任的本地代码，能读取自己分组里的凭据和所订阅事件的正文；只安装你读过的 `tgNotify.lua`，并确保它只把 Token 发给 Telegram，不写入通知或日志。
 
 ### 从旧版本迁移
 
@@ -87,14 +90,15 @@ return {
 - 早期 `tgNotify` 的私有配置在 `plugins/tgNotify.json`，现已不再读取：把其中的 `tg_token`、`tg_chat` 原样移入 `plugins/config.json` 的 `"tgNotify"` 分组（已有 `config.json` 时只添加该分组，不改动其他插件的分组），执行 `/reload` 确认通知恢复后删除 `tgNotify.json`（文件含 Token）。
 - 曾经安装过的 `webhook` 插件（`plugins/webhook.lua`、`plugins/webhook.json`）已不再支持：从 `plugins` 列表中移除 `"webhook"`，并删除这两个文件（`webhook.json` 中可能含有凭据）。
 - 原来通过 Cloudflare Worker 等接收端转发到 Telegram 的，现在可以直接使用 `tgNotify`，不再需要自建接收服务。
+- 为旧版 daemon 写的 `tgNotify` 脚本调用 `mogu.http.post("sendMessage", ...)`，并依赖 daemon 读取 `tg_token`，这种形式已不可用。请同时升级 daemon 和脚本：对比已安装的 `tgNotify.lua` 与 `examples/plugins/tgNotify.lua`，自行合并改动；只有从未定制过时才直接替换（先备份）。`config.json` 中的分组不变。
 
 ## 投递
 
-- 异步投递，不会阻塞会话执行、事件处理和客户端响应。事件先进入插件 VM 的有界队列；回调提交的请求再进入两个发送协程共用、容量为 64 的发送队列，每个请求超时 10 秒，正文不超过 256 KiB。到达顺序不保证；任一队列满时丢弃新事件或请求（此时 `mogu.http.post` 返回 `false`）。
+- 异步投递，不会阻塞会话执行、事件处理和客户端响应。事件先进入插件 VM 的有界队列；回调提交的请求再进入两个发送协程共用、容量为 64 的发送队列，每个请求超时 10 秒，正文不超过 256 KiB。各插件的请求独立投递。到达顺序不保证；任一队列满时丢弃新事件或请求（此时 `mogu.http.post` 返回 `false`）。
 - 任何 `2xx` 响应都算成功；其他状态码、超时或网络错误都算失败。不跟随 HTTP 重定向。
 - 不自动重试，也没有持久化队列。daemon 退出时尚未发出的消息，以及 Telegram 不可用期间的消息，都不会补发。
-- 用 `/reload` 或插件开关更改 Token、Chat ID、订阅的事件或启用状态时，旧队列中尚未发出的消息直接丢弃；这些消息以及变更前已开始的轮次的事件都不会发往新配置。
-- 发送失败时 daemon 记录简短错误；日志不包含 Token、Chat ID 和消息正文。
+- 用 `/reload` 或插件开关更改某个插件的源码、它在 `config.json` 中的分组（如 Token、Chat ID）或启用状态时，取消该插件已排队和进行中的请求；这些请求以及变更前已开始的轮次的事件都不会交给新版本。其他插件不受影响。
+- 发送失败时 daemon 记录简短错误；日志不包含 URL（其中可能有 Token）和请求体。
 
 ## 事件格式
 

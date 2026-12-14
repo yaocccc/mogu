@@ -3,6 +3,7 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"time"
 
@@ -40,15 +41,15 @@ type vm struct {
 	registering bool
 	commands    map[string]*lua.LFunction
 	events      map[string]*lua.LFunction
+	payloads    map[string]bool
+	scriptHash  [sha256.Size]byte
+	groupHash   [sha256.Size]byte
 	renderers   [cardAreas][]renderer
 	place       *lua.LFunction
 	meters      [cardAreas]*meterRenderer
 	sources     sources
 	backend     []BackendSubscription
 }
-
-// TGNotifyID is the only plugin with access to notification payloads and sendMessage.
-const TGNotifyID = "tgNotify"
 
 func validEvent(name string) bool {
 	switch name {
@@ -64,7 +65,11 @@ func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, erro
 		return nil, snapshot{}, err
 	}
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
-	v := &vm{id: id, L: L, inputs: in, commands: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction)}
+	v := &vm{
+		id: id, L: L, inputs: in,
+		commands: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
+		payloads: make(map[string]bool), scriptHash: sha256.Sum256(b), groupHash: configHash(config),
+	}
 	var out snapshot
 	err = v.execute(context.Background(), func() error {
 		openLibraries(L)

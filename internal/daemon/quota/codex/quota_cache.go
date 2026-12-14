@@ -42,14 +42,16 @@ func cacheFresh(s Snapshot, now time.Time) bool {
 
 // StartupIdentity resolves the effective origin without starting a backend.
 // For an unknown model, refuse if any possible Codex override is unofficial.
-func (c *Client) StartupIdentity(provider, model string) (Identity, bool) {
+// A refusal is (false, nil); an unreadable or malformed models.json is an
+// error, so callers can tell a read failure from an explicit opt-out.
+func (c *Client) StartupIdentity(provider, model string) (Identity, bool, error) {
 	if provider != "" && provider != "openai-codex" {
-		return Identity{}, false
+		return Identity{}, false, nil
 	}
 	id := Identity{Provider: "openai-codex", BaseURL: "https://chatgpt.com/backend-api"}
 	obj, err := readObject(filepath.Join(c.agentDir, "models.json"))
 	if err != nil {
-		return Identity{}, false
+		return Identity{}, false, err
 	}
 	type endpoint struct{ ID, BaseURL string }
 	var providers map[string]struct {
@@ -58,14 +60,14 @@ func (c *Client) StartupIdentity(provider, model string) (Identity, bool) {
 		ModelOverrides map[string]endpoint
 	}
 	if raw := obj["providers"]; len(raw) > 0 && json.Unmarshal(raw, &providers) != nil {
-		return Identity{}, false
+		return Identity{}, false, errConfig
 	}
 	p := providers[id.Provider]
 	if p.BaseURL != "" {
 		id.BaseURL = p.BaseURL
 	}
 	if !officialOrigin(id.BaseURL) {
-		return Identity{}, false
+		return Identity{}, false, nil
 	}
 	apply := func(name, base string) bool {
 		if base == "" || (model != "" && name != model) {
@@ -81,15 +83,15 @@ func (c *Client) StartupIdentity(provider, model string) (Identity, bool) {
 	}
 	for _, m := range p.Models {
 		if !apply(m.ID, m.BaseURL) {
-			return Identity{}, false
+			return Identity{}, false, nil
 		}
 	}
 	for name, m := range p.ModelOverrides {
 		if !apply(name, m.BaseURL) {
-			return Identity{}, false
+			return Identity{}, false, nil
 		}
 	}
-	return id, true
+	return id, true, nil
 }
 
 // LoadCached reads only a local snapshot for the current eligible OAuth login.

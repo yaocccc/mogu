@@ -282,12 +282,11 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 		t.Fatalf("cache fallback: %+v want %+v", got, want)
 	}
 
-	// Another account never sees the old account's cached numbers.
-	writeAuth(t, f.agent, loggedIn("FAKE-CX-OTHER", "FAKE-CL-OTHER"))
-	eventually(t, func() bool {
-		p := plans(w2)
-		return len(p) == 2 && p[0].RemainingPercent == nil && p[1].RemainingPercent == nil && p[0].Credits == nil
-	})
+	// Another Codex account never sees the old account's cached numbers:
+	// without its own cache the failed group reports nothing, while Claude
+	// keeps its cached rows.
+	writeAuth(t, f.agent, loggedIn("FAKE-CX-OTHER", "FAKE-CL-ACCESS"))
+	eventually(t, func() bool { return reflect.DeepEqual(plans(w2), want[2:]) })
 
 	// Logging out removes the plans.
 	writeAuth(t, f.agent, map[string]any{})
@@ -324,11 +323,9 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	w2 := f2.connect(t)
 	plans(w2)
 	eventually(t, func() bool { return q2.count("chatgpt.com") > 1 && q2.count("api.anthropic.com") > 1 })
+	// A failed read with no cache reports nothing rather than placeholders.
 	got := plans(w2)
-	require.That(t, len(got) == 2, "missing provider statuses")
-	for _, p := range got {
-		require.Thatf(t, p.RemainingPercent == nil, "cached numbers without a cache: %+v", p)
-	}
+	require.Thatf(t, len(got) == 0, "rows without a successful read or cache: %+v", got)
 	for _, dir := range []string{home, f.root, f.agent} {
 		if m, _ := filepath.Glob(filepath.Join(dir, "*", "*quota-v1")); len(m) != 0 {
 			t.Fatalf("quota cache written: %v", m)
@@ -337,6 +334,66 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(home, ".pi", "cache")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("HOME cache touched: %v", err)
 	}
+}
+
+// A failed read without a cache must neither shrink the plugin's usage
+// catalog nor stop polling: with the Codex weekly row off and only its
+// credits on, a failure hides just that group and the next success brings
+// the row back. No usage.plans subscriber keeps the poll alive.
+func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
+	state := t.TempDir()
+	require.NoError(t, os.Chmod(state, 0700))
+	src, err := os.ReadFile("../../examples/plugins/planUsage.lua")
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Join(state, "plugins"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "planUsage.lua"), src, 0600))
+	q := newFakeQuota(t)
+	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir, c.Plugins = state, []string{"planUsage"} })
+	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
+	w := f.connect(t)
+	footer := func() *view.PluginFooter {
+		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter
+	}
+	// shows reports whether the footer has the Claude meters (the Codex
+	// weekly row is off) and exactly the given hover rows.
+	shows := func(want []view.PluginFooterDetail) bool {
+		ft := footer()
+		return ft != nil && len(ft.Meters) == 2 && ft.Meters[0].Label == "Claude" && reflect.DeepEqual(ft.Details, want)
+	}
+	codexSources := func() map[string]bool {
+		out := map[string]bool{}
+		for _, s := range callResult[proto.PluginList](w, proto.MethodPluginsList, nil).UsageSources {
+			if s.Provider == "openai-codex" {
+				out[s.Item] = s.Enabled
+			}
+		}
+		return out
+	}
+	wantSources := map[string]bool{"codex": false, "codex.credits": true}
+	credits := []view.PluginFooterDetail{{Label: "Codex credits", Value: "82334"}}
+
+	eventually(t, func() bool { return len(codexSources()) == 2 })
+	callResult[proto.PluginList](w, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
+		ID: "planUsage", InstanceID: "pi", Provider: "openai-codex", Item: "codex", Enabled: false})
+	eventually(t, func() bool { return shows(credits) })
+
+	// A new Codex login has no cache; its reads fail while Claude succeeds.
+	q.set("chatgpt.com", 503, "FAKE-CX-OTHER error body")
+	writeAuth(t, f.agent, loggedIn("FAKE-CX-OTHER", "FAKE-CL-ACCESS"))
+	eventually(t, func() bool { return shows(nil) })
+	n := q.count("chatgpt.com")
+	eventually(t, func() bool { return q.count("chatgpt.com") >= n+3 })
+	require.Thatf(t, reflect.DeepEqual(codexSources(), wantSources), "failure changed the catalog: %v", codexSources())
+	require.That(t, shows(nil), "failed group still shown or Claude lost")
+
+	// Recovery publishes the enabled row again without any other action.
+	q.set("chatgpt.com", 200, codexBody)
+	eventually(t, func() bool { return shows(credits) })
+	require.Thatf(t, reflect.DeepEqual(codexSources(), wantSources), "recovery changed the catalog: %v", codexSources())
+	for _, e := range w.events {
+		require.That(t, e.Event != proto.EventUsageChanged, "test subscribed to usage.plans")
+	}
+	noSecrets(t, w)
 }
 
 func TestPlanUsageCloseCancelsRequests(t *testing.T) {

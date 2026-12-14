@@ -3,8 +3,11 @@
 package notify
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -94,6 +97,22 @@ func clip(s string, n int) string {
 		cut--
 	}
 	return s[:cut] + ellipsis
+}
+
+// Payload creates the standard event delivered to Lua callbacks. It does not
+// queue a request: the plugin chooses whether, where and what to post.
+func Payload(e Event, hostname string) ([]byte, error) {
+	e.Version = Version
+	e.ID = newID()
+	e.Timestamp = time.Now().UnixMilli()
+	e.Source = Source{Name: hostname}
+	return encode(e)
+}
+
+func newID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // encode returns e as JSON no larger than MaxBody, shrinking the largest free

@@ -3,8 +3,10 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,17 +16,93 @@ import (
 	"unicode/utf8"
 )
 
-func TestNewRejectsInvalidTarget(t *testing.T) {
-	for _, target := range []string{"", "ftp://x.test", "/relative", "https:opaque", "https://"} {
-		if New(t.Context(), target, "h", nil) != nil {
-			t.Fatalf("accepted %q", target)
+func TestCheckURL(t *testing.T) {
+	for _, u := range []string{
+		"https://api.example.com/hooks/1:a/post", "https://example.com:8443/x?q=1", "https://8.8.8.8/x", "https://[2606:4700::1111]/",
+		"https://hook.example./p",
+	} {
+		if err := CheckURL(u); err != nil {
+			t.Fatalf("rejected %q", u)
+		}
+	}
+	for _, u := range []string{
+		"", "/relative", "http://example.com/", "ftp://example.com/", "https:opaque", "https://", "HTTPS://example.com/#x",
+		"https://user:pw@example.com/", "https://example.com/#frag", "https://example.com/#", "https://localhost/", "https://a.localhost./",
+		"https://LOCALHOST:443/", "https://example.com:0/", "https://example.com:99999/",
+		"https://127.0.0.1/", "https://10.1.2.3/", "https://172.16.0.1/", "https://192.168.1.1/", "https://169.254.169.254/latest",
+		"https://100.64.0.1/", "https://0.0.0.0/", "https://224.0.0.1/", "https://255.255.255.255/", "https://192.0.2.1/",
+		"https://[::1]/", "https://[fe80::1%25eth0]/", "https://[fc00::1]/", "https://[::ffff:127.0.0.1]/", "https://[::]/", "https://[2001:db8::1]/",
+		"https://example.com/" + strings.Repeat("a", MaxURL),
+	} {
+		if CheckURL(u) == nil {
+			t.Fatalf("accepted %q", u)
 		}
 	}
 	var d *Dispatcher
-	if d.Post([]byte(`{}`)) {
+	if d.Post("https://example.com/", []byte(`{}`)) {
 		t.Fatal("nil dispatcher accepted a request")
 	}
 	d.Wait()
+}
+
+// The default transport bypasses environment proxies and checks the IP it
+// actually dials, so a name that resolves to the host is refused too.
+func TestDefaultTransportBlocksNonPublicDials(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	tr := newTransport()
+	if tr.Proxy != nil {
+		t.Fatal("environment proxy honored")
+	}
+	for _, addr := range []string{"127.0.0.1:" + port, "localhost:" + port} {
+		c, err := tr.DialContext(t.Context(), "tcp", addr)
+		if err == nil {
+			c.Close()
+			t.Fatalf("dialed %s", addr)
+		}
+		if !errors.Is(err, errBlocked) {
+			t.Fatalf("%s: %v", addr, err)
+		}
+	}
+
+	// Through a dispatcher the refusal is logged without the URL.
+	c := &capture{}
+	ctx, cancel := context.WithCancel(t.Context())
+	d := New(ctx, nil)
+	d.logf = c.logf
+	defer func() { cancel(); d.Wait() }()
+	d.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return tr.DialContext(ctx, network, "localhost:"+port) // stands in for a rebound DNS answer
+	}
+	if !d.Post("https://rebind.example.com/hook?k=hidden-value", []byte(`{}`)) {
+		t.Fatal("POST not queued")
+	}
+	log := waitLog(c)
+	if !strings.Contains(log, "destination not allowed") || strings.Contains(log, "hidden") || strings.Contains(log, "rebind") {
+		t.Fatal(log)
+	}
+}
+
+func waitLog(c *capture) string {
+	deadline := time.Now().Add(5 * time.Second)
+	for c.text() == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	return c.text()
 }
 
 func TestClip(t *testing.T) {
@@ -77,63 +155,73 @@ func (c *capture) text() string {
 	return strings.Join(c.logs, "\n")
 }
 
-func dispatcher(t *testing.T, srv *httptest.Server, path string, c *capture) (*Dispatcher, context.CancelFunc) {
+// dispatcher borrows a transport that sends every https://*.example.com
+// request to the local TLS server, so no request leaves the machine.
+func dispatcher(t *testing.T, srv *httptest.Server, c *capture) (*Dispatcher, context.CancelFunc) {
 	t.Helper()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	addr := srv.Listener.Addr().String()
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d := New(ctx, srv.URL+path, "host-a", nil)
+	d := New(ctx, tr)
 	d.logf = c.logf
-	t.Cleanup(func() { cancel(); d.Wait() })
+	t.Cleanup(func() { cancel(); d.Wait(); tr.CloseIdleConnections() })
 	return d, cancel
 }
 
 func TestDeliveryPayloadAndHeaders(t *testing.T) {
-	got := make(chan []byte, 1)
-	hdr := make(chan http.Header, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	type hit struct {
+		path string
+		hdr  http.Header
+		body []byte
+	}
+	got := make(chan hit, 2)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if r.Method != http.MethodPost || r.URL.Path != "/bot123:secret/sendMessage" {
-			t.Error(r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.Host != "example.com" {
+			t.Error(r.Method, r.Host)
 		}
-		hdr <- r.Header
-		got <- b
+		got <- hit{r.URL.RequestURI(), r.Header, b}
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
 	c := &capture{}
-	d, _ := dispatcher(t, srv, "/bot123:secret/sendMessage", c)
+	d, _ := dispatcher(t, srv, c)
 	before := time.Now().UnixMilli()
-	body, err := d.Payload(Event{Event: "turn.completed", Backend: "pi", Session: Session{LogicalID: "L", Title: "T", Project: "p", CWD: "/w"},
-		Model: &Model{Provider: "openai", ID: "m", Thinking: "high"}, Turn: &Turn{Input: "in", Output: "out", DurationMs: 5}})
-	if err != nil || !d.Post(body) {
+	body, err := Payload(Event{Event: "turn.completed", Backend: "pi", Session: Session{LogicalID: "L", Title: "T", Project: "p", CWD: "/w"},
+		Model: &Model{Provider: "openai", ID: "m", Thinking: "high"}, Turn: &Turn{Input: "in", Output: "out", DurationMs: 5}}, "host-a")
+	if err != nil || !d.Post("https://example.com/one?a=1", body) {
 		t.Fatal("payload not queued", err)
 	}
-	h, b := <-hdr, <-got
-	if h.Get("Content-Type") != "application/json" || h.Get("Authorization") != "" {
-		t.Fatal(h)
+	h := <-got
+	if h.path != "/one?a=1" || h.hdr.Get("Content-Type") != "application/json" || h.hdr.Get("Authorization") != "" {
+		t.Fatal(h.path, h.hdr)
 	}
 	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
+	if err := json.Unmarshal(h.body, &m); err != nil {
 		t.Fatal(err)
 	}
 	if m["version"] != 1.0 || m["event"] != "turn.completed" || len(m["id"].(string)) != 32 || m["timestamp"].(float64) < float64(before) ||
 		m["source"].(map[string]any)["name"] != "host-a" || m["session"].(map[string]any)["logicalId"] != "L" || m["turn"].(map[string]any)["durationMs"] != 5.0 {
-		t.Fatal(string(b))
+		t.Fatal(string(h.body))
 	}
 	for _, k := range []string{"questions", "approval", "error"} {
 		if _, ok := m[k]; ok {
 			t.Fatal("unexpected", k)
 		}
 	}
-	body, err = d.Payload(Event{Event: "turn.completed"})
-	if err != nil || !d.Post(body) {
+	// Each request carries its own URL; IDs are fresh per payload.
+	body, err = Payload(Event{Event: "turn.completed"}, "host-a")
+	if err != nil || !d.Post("https://example.com/two", body) {
 		t.Fatal("second payload not queued", err)
 	}
-	b2 := <-got
-	<-hdr
+	h2 := <-got
 	var m2 map[string]any
-	json.Unmarshal(b2, &m2)
-	if m2["id"] == m["id"] {
-		t.Fatal("duplicate id")
+	json.Unmarshal(h2.body, &m2)
+	if h2.path != "/two" || m2["id"] == m["id"] {
+		t.Fatal("wrong URL or duplicate id", h2.path)
 	}
 	if c.text() != "" {
 		t.Fatal(c.text())
@@ -143,7 +231,7 @@ func TestDeliveryPayloadAndHeaders(t *testing.T) {
 func TestFailuresAreLoggedSafely(t *testing.T) {
 	var mu sync.Mutex
 	paths := []string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
@@ -154,18 +242,14 @@ func TestFailuresAreLoggedSafely(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	for _, path := range []string{"/redirect?token=url-secret", "/fail?token=url-secret"} {
+	for _, path := range []string{"/redirect?k=hidden-value", "/fail?k=hidden-value"} {
 		c := &capture{}
-		d, _ := dispatcher(t, srv, path, c)
-		if !d.Post([]byte(`{"message":"body-secret"}`)) {
+		d, _ := dispatcher(t, srv, c)
+		if !d.Post("https://example.com"+path, []byte(`{"message":"body-secret"}`)) {
 			t.Fatal("POST not queued")
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for c.text() == "" && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
-		}
-		log := c.text()
-		if !strings.Contains(log, "HTTP status") || strings.Contains(log, "secret") || strings.Contains(log, srv.URL) {
+		log := waitLog(c)
+		if !strings.Contains(log, "HTTP status") || strings.Contains(log, "hidden") || strings.Contains(log, "secret") || strings.Contains(log, "example.com") {
 			t.Fatal(log)
 		}
 	}
@@ -181,18 +265,14 @@ func TestFailuresAreLoggedSafely(t *testing.T) {
 	}
 
 	// Connection failures do not leak the URL either.
-	dead := httptest.NewServer(http.NotFoundHandler())
+	dead := httptest.NewTLSServer(http.NotFoundHandler())
 	dead.Close()
 	c := &capture{}
-	d, _ := dispatcher(t, dead, "/x?token=url-secret", c)
-	if !d.Post([]byte(`{"event":"turn.failed"}`)) {
+	d, _ := dispatcher(t, dead, c)
+	if !d.Post("https://example.com/x?k=hidden-value", []byte(`{"event":"turn.failed"}`)) {
 		t.Fatal("POST not queued")
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for c.text() == "" && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if log := c.text(); !strings.Contains(log, "request failed") || strings.Contains(log, "secret") || strings.Contains(log, "127.0.0.1") {
+	if log := waitLog(c); !strings.Contains(log, "request failed") || strings.Contains(log, "hidden") || strings.Contains(log, "127.0.0.1") || strings.Contains(log, "example.com") {
 		t.Fatal(log)
 	}
 }
@@ -212,19 +292,35 @@ func (f *fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func (f *fakeTransport) CloseIdleConnections() { close(f.closed) }
 
 func TestBorrowedTransport(t *testing.T) {
-	ft := &fakeTransport{reqs: make(chan *http.Request, 1), closed: make(chan struct{})}
+	ft := &fakeTransport{reqs: make(chan *http.Request, 2), closed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
-	d := New(ctx, "https://api.telegram.org/bot123:fake/sendMessage", "h", ft)
-	if !d.Post([]byte(`{"chat_id":"1","text":"hi"}`)) {
-		t.Fatal("POST not queued")
-	}
-	select {
-	case r := <-ft.reqs:
-		if r.Method != http.MethodPost || r.URL.String() != "https://api.telegram.org/bot123:fake/sendMessage" || r.Header.Get("Content-Type") != "application/json" {
-			t.Fatal(r.Method, r.Header)
+	d := New(ctx, ft)
+	urls := []string{"https://a.example.com/hook", "https://b.example.net:8443/x?y=1"}
+	for _, u := range urls {
+		if !d.Post(u, []byte(`{"text":"hi"}`)) {
+			t.Fatal("POST not queued", u)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("request did not use the given transport")
+	}
+	// Invalid targets are refused up front, even with a borrowed transport.
+	if d.Post("http://a.example.com/", []byte(`{}`)) || d.Post("https://127.0.0.1/", []byte(`{}`)) {
+		t.Fatal("invalid URL queued")
+	}
+	seen := map[string]bool{}
+	for range urls {
+		select {
+		case r := <-ft.reqs:
+			if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+				t.Fatal(r.Method, r.Header)
+			}
+			seen[r.URL.String()] = true
+		case <-time.After(3 * time.Second):
+			t.Fatal("request did not use the given transport")
+		}
+	}
+	for _, u := range urls {
+		if !seen[u] {
+			t.Fatal("missing", u, seen)
+		}
 	}
 	cancel()
 	d.Wait()
@@ -236,13 +332,14 @@ func TestBorrowedTransport(t *testing.T) {
 }
 
 func TestPostBoundsAndOwnsBody(t *testing.T) {
-	d := &Dispatcher{ctx: t.Context(), queue: make(chan []byte, 1)}
+	d := &Dispatcher{ctx: t.Context(), queue: make(chan request, 1)}
+	const u = "https://example.com/"
 	body := []byte(`{"text":"` + strings.Repeat("x", MaxBody-len(`{"text":""}`)) + `"}`)
-	if d.Post([]byte(`{`)) || d.Post(append(body, ' ')) || !d.Post(body) {
-		t.Fatal("invalid JSON or body size check")
+	if d.Post(u, []byte(`{`)) || d.Post(u, append(body, ' ')) || d.Post("https://localhost/", body) || !d.Post(u, body) {
+		t.Fatal("invalid JSON, URL or body size check")
 	}
 	body[0] = '!'
-	if queued := <-d.queue; len(queued) != MaxBody || queued[0] != '{' {
+	if queued := <-d.queue; len(queued.body) != MaxBody || queued.body[0] != '{' || queued.url != u {
 		t.Fatal("queued body changed")
 	}
 }
@@ -251,7 +348,7 @@ func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	release := make(chan struct{})
 	var mu sync.Mutex
 	active, peak := 0, 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		active++
 		peak = max(peak, active)
@@ -267,11 +364,11 @@ func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 	c := &capture{}
-	d, cancel := dispatcher(t, srv, "/", c)
+	d, cancel := dispatcher(t, srv, c)
 	start := time.Now()
 	accepted := 0
 	for range queueSize + workers + 20 {
-		if d.Post([]byte(`{"event":"turn.completed"}`)) {
+		if d.Post("https://example.com/", []byte(`{"event":"turn.completed"}`)) {
 			accepted++
 		}
 	}
@@ -299,7 +396,7 @@ func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Wait did not return after cancel")
 	}
-	if d.Post([]byte(`{}`)) {
+	if d.Post("https://example.com/", []byte(`{}`)) {
 		t.Fatal("request accepted after shutdown")
 	}
 }

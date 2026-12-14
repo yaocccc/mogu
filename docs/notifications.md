@@ -4,7 +4,7 @@
 
 `mogud` can send you a Telegram message when a session needs you: a turn finished, failed or was aborted, or the agent is waiting for an answer or an approval. The daemon raises the notification itself, so it is sent even when no TUI or WebUI is connected and the session finishes in the background. Pi, Codex and future backends share one event format.
 
-Notifications come from the `tgNotify` [Lua plugin](guide.md#lua-plugins-trial) ([examples/plugins/tgNotify.lua](../examples/plugins/tgNotify.lua)): Lua subscribes to events, decides whether to send, builds the message text and calls `mogu.http.post` to have the daemon send it. Only two settings are needed: `tg_token` and `tg_chat`.
+Notifications come from the `tgNotify` [Lua plugin](guide.md#lua-plugins-trial) ([examples/plugins/tgNotify.lua](../examples/plugins/tgNotify.lua)). Mogu only provides the standard events and a generic HTTP `POST`; the plugin subscribes to events, validates its own settings, decides whether to send, builds the message and the Telegram URL and request body, and queues the request with `mogu.http.post`. Only two settings are needed: `tg_token` and `tg_chat`.
 
 > **Privacy warning.** Messages contain session content: your input, the agent's final reply, questions and approval descriptions, and they pass through Telegram's servers. The daemon masks common credential patterns, but arbitrary secrets in your text may still be sent. Send only to a private chat, group or channel you control.
 
@@ -47,39 +47,42 @@ Notifications come from the `tgNotify` [Lua plugin](guide.md#lua-plugins-trial) 
 
 | Field | Description |
 |---|---|
-| `tg_token` | Bot token, digits followed by `:` and a sequence of letters, digits, `_` or `-`. Used only by the daemon; Lua never sees it. |
-| `tg_chat` | Recipient chat ID: an integer (`123456789`, `-1001234567890`), the same as a string, or `@channelusername`. |
+| `tg_token` | Bot token, digits followed by `:` and a sequence of letters, digits, `_` or `-`. The plugin puts it into the request URL. |
+| `tg_chat` | Recipient chat ID: an integer (`123456789`, `-1001234567890`), the same as a string, or `@channelusername`. Write large IDs as strings. |
 
-The `tgNotify` group must contain exactly these two keys (missing or unknown keys are rejected). If both values are empty strings, or there is no `config.json` or no `tgNotify` group, the plugin can be enabled but sends nothing. An invalid or unsafe `config.json` makes `/reload` fail and stops sending immediately; the error never includes the token, chat ID or any other configured value. Run `/reload` after changing `config.json` or the plugin source; disable the plugin to turn notifications off.
+The settings are ordinary plugin configuration: the plugin reads its own group through `mogu.config` and checks it itself. If there is no `config.json`, no `tgNotify` group or both values are empty strings, the plugin loads but subscribes to nothing and sends nothing. A wrong value (for example a malformed token or chat ID, or an extra key) makes only `tgNotify` fail to load, without echoing the value; other plugins are unaffected. A `config.json` with an invalid structure, JSON or permissions still makes `/reload` fail for every plugin and stops `tgNotify`'s requests. Run `/reload` after changing `config.json` or the plugin source; disable the plugin to turn notifications off.
 
-The `tgNotify` group is reserved for the daemon: it never appears in any plugin's `mogu.config`. In `tgNotify` itself `mogu.config` is an empty table during `setup` and provides `tg_chat` only during an event callback.
-
-Clients can only enable or disable `tgNotify`; the client protocol does not let them read or change the token or chat ID.
+Other plugins cannot read the `tgNotify` group. Clients can only enable or disable `tgNotify`; the client protocol does not let them read or change the token or chat ID.
 
 ### Customizing messages
 
-All plugin logic is Lua; edit your installed `tgNotify.lua` directly. Remove a `mogu.on(...)` line to stop notifying for that event; change `message(e)` to adjust wording, fields or filters. The core structure is:
+The example uses Telegram HTML. The first line shows status, project and elapsed time. The title is omitted if it repeats the input. The input goes in an expandable quote and the reply is the main text. When editing the template, insert dynamic text with `add`: it clips at a UTF-8 boundary before escaping `<`, `>` and `&` so session content cannot become markup. The minimal example below sends plain text.
+
+All Telegram logic is Lua; edit your installed `tgNotify.lua` directly. Remove an event from its subscriptions to stop notifying for it; change `message(e)` to adjust wording, fields or filters. The core structure is (validation of `tg_token` and `tg_chat` omitted here; keep it in your copy):
 
 ```lua
 return {
   id = "tgNotify",
   setup = function(mogu)
+    local c = mogu.config -- this plugin's own group
+    if (c.tg_token or "") == "" and (c.tg_chat or "") == "" then return end
+    local url = "https://api.telegram.org/bot" .. c.tg_token .. "/sendMessage"
     local function send(e)
-      if not e.payload then return end -- nil while tgNotify is not configured
-      mogu.http.post("sendMessage", { json = {
-        chat_id = mogu.config.tg_chat,
+      if not e.payload then return end
+      mogu.http.post(url, { json = {
+        chat_id = c.tg_chat,
         text = "✅ " .. (e.payload.session.project or "") .. " finished",
       } })
     end
-    mogu.on("turn.completed", send) -- This example only sends completion notices.
+    mogu.on("turn.completed", send, { payload = true }) -- only completion notices
   end,
 }
 ```
 
-- `e.payload` is the standard v1 event described in [Event format](#event-format), as a Lua table. It exists only while the `tgNotify` configuration is valid and only during the matching event callback; so does `mogu.config.tg_chat`.
-- `mogu.http.post("sendMessage", { json = {...} })` makes the daemon send a JSON request to the fixed address `https://api.telegram.org/bot<tg_token>/sendMessage` ([Telegram docs](https://core.telegram.org/bots/api#sendmessage)). The first argument must be `"sendMessage"`; `chat_id` must equal `mogu.config.tg_chat`; `text` must be non-empty and at most 4096 characters. Other Telegram fields such as `parse_mode`, `link_preview_options` or `disable_notification` may be added.
-- The return value only says whether the request entered the send queue, not whether Telegram delivered it. At most one request per callback; `setup`, commands, rendering and `teardown` cannot send, and a function saved for later stops working once the callback returns.
-- Only the plugin with ID `tgNotify` has `mogu.http`, `e.payload` and `tg_chat`. Other plugins' event callbacks still receive only `event`, `backend` and `logicalId` and have no network access; their `mogu.config` holds only their own group from `config.json`. Plugins are trusted local code; install only a `tgNotify.lua` you trust.
+- `mogu.on(name, fn, { payload = true })` subscribes to one event with its content: during that callback `e.payload` is the standard v1 event described in [Event format](#event-format), as a Lua table. Without `{ payload = true }` the callback gets only `event`, `backend` and `logicalId`.
+- `mogu.http.post(url, { json = table })` queues one JSON `POST` to the URL the plugin built, here the [Telegram `sendMessage`](https://core.telegram.org/bots/api#sendmessage) address with fields such as `chat_id`, `text`, `parse_mode`, `link_preview_options` or `disable_notification`. Telegram limits `text` to 4096 characters; the example truncates it. The general rules (public `https://` URL only, one request per callback with `e.payload`, no response, retry or redirect) are under **HTTP** in the [guide](guide.md#lua-plugins-trial).
+- The return value only says whether the request entered the send queue, not whether Telegram delivered it. `setup`, commands, rendering and `teardown` cannot send, and a function saved for later stops working once the callback returns.
+- Nothing here is specific to the ID `tgNotify`: a copy under another ID with its own `config.json` group works the same way. Plugins are trusted local code that can read their group's credentials and the content of the events they subscribe to; install only a `tgNotify.lua` you have read, and never let it send the token anywhere but Telegram or write it to notices or logs.
 
 ### Migrating from earlier versions
 
@@ -87,14 +90,15 @@ return {
 - Earlier `tgNotify` versions read a private `plugins/tgNotify.json`, which is no longer read: move its `tg_token` and `tg_chat` unchanged into a `"tgNotify"` group in `plugins/config.json` (if `config.json` exists, add only that group and leave the other plugins' groups alone), run `/reload`, confirm notifications work, then delete `tgNotify.json` (it contains the token).
 - A previously installed `webhook` plugin (`plugins/webhook.lua`, `plugins/webhook.json`) is no longer supported: remove `"webhook"` from `plugins` and delete both files (`webhook.json` may contain credentials).
 - If you forwarded to Telegram through a receiver such as a Cloudflare Worker, use `tgNotify` directly; no receiver service is needed any more.
+- `tgNotify` scripts written for earlier daemons call `mogu.http.post("sendMessage", ...)` and rely on the daemon reading `tg_token`; that form no longer works. Update the daemon and the script together: compare your installed `tgNotify.lua` with `examples/plugins/tgNotify.lua` and merge the changes yourself; replace it only if you never customized it (keep a backup). The `config.json` group stays the same.
 
 ## Delivery
 
-- Delivery is asynchronous and never blocks session execution, event handling or client responses. Events first enter the plugin VM's bounded queue; requests submitted by a callback then enter a send queue of 64 shared by two senders. Each request times out after 10 seconds and the body is at most 256 KiB. Arrival order is not guaranteed; when either queue is full the new event or request is dropped (then `mogu.http.post` returns `false`).
+- Delivery is asynchronous and never blocks session execution, event handling or client responses. Events first enter the plugin VM's bounded queue; requests submitted by a callback then enter a send queue of 64 shared by two senders. Each request times out after 10 seconds and the body is at most 256 KiB. Each plugin's requests are delivered independently. Arrival order is not guaranteed; when either queue is full the new event or request is dropped (then `mogu.http.post` returns `false`).
 - Any `2xx` response counts as success; any other status, a timeout or a network error is a failure. HTTP redirects are not followed.
 - No automatic retries and no persistent queue. Messages still pending when the daemon exits, or produced while Telegram is unreachable, are not sent later.
-- Changing the token, chat ID, subscribed events or enabled state with `/reload` or the plugin switch drops messages still queued for the old configuration; neither they nor events of turns started before the change are sent with the new one.
-- On failure the daemon logs a short error that never contains the token, chat ID or message text.
+- Changing a plugin's source, its `config.json` group (such as the token or chat ID) or its enabled state with `/reload` or the plugin switch cancels that plugin's queued and in-flight requests; neither they nor events of turns started before the change are delivered to the new version. Other plugins are not affected.
+- On failure the daemon logs a short error that never contains the URL (which may hold the token) or the request body.
 
 ## Event format
 

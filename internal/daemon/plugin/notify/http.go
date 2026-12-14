@@ -3,16 +3,18 @@ package notify
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -20,42 +22,42 @@ const (
 	queueSize = 64
 	workers   = 2
 	timeout   = 10 * time.Second
+	// MaxURL bounds one request URL.
+	MaxURL = 4096
 )
 
-// Dispatcher posts JSON asynchronously through a bounded queue to one fixed
-// URL. It never retries, persists or follows redirects. A nil Dispatcher
-// rejects posts.
+// Dispatcher posts JSON asynchronously through a bounded queue. Each request
+// names its own URL. It never retries, persists or follows redirects, and
+// never returns a response body. A nil Dispatcher rejects posts.
 type Dispatcher struct {
 	ctx    context.Context
-	host   string
-	url    string
 	client *http.Client
 	owned  bool // the transport was created here and may be closed here
-	queue  chan []byte
+	queue  chan request
 	wg     sync.WaitGroup
 	logf   func(string, ...any)
 }
 
-// New starts delivery workers bound to ctx. The URL (which may embed a
-// credential) is fixed by the caller and never logged. A nil transport uses
-// a private clone of the default one; a non-nil transport (tests) is only
-// borrowed. New returns nil for a URL that is not absolute http or https.
-func New(ctx context.Context, target string, hostname string, transport http.RoundTripper) *Dispatcher {
-	u, err := url.Parse(target)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.Opaque != "" {
-		return nil
-	}
+type request struct {
+	url  string
+	body []byte
+}
+
+// New starts delivery workers bound to ctx. A nil transport uses a private
+// one that ignores proxy settings and refuses to connect to any address that
+// is not public, checked on the dialed IP so DNS cannot redirect a request
+// to the host's network. A non-nil transport (tests) is only borrowed and
+// skips that dial check; URLs are still validated.
+func New(ctx context.Context, transport http.RoundTripper) *Dispatcher {
 	owned := transport == nil
 	if owned {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.MaxConnsPerHost = workers
-		transport = tr
+		transport = newTransport()
 	}
 	d := &Dispatcher{
-		ctx: ctx, host: hostname, url: target, owned: owned,
+		ctx: ctx, owned: owned,
 		client: &http.Client{Transport: transport, Timeout: timeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		queue: make(chan []byte, queueSize), logf: log.Printf,
+		queue: make(chan request, queueSize), logf: log.Printf,
 	}
 	d.wg.Add(workers)
 	for range workers {
@@ -64,31 +66,91 @@ func New(ctx context.Context, target string, hostname string, transport http.Rou
 	return d
 }
 
-// Payload creates the standard event for the Lua callback. This does not
-// queue a request: the plugin chooses whether and what to post.
-func (d *Dispatcher) Payload(e Event) ([]byte, error) {
-	if d == nil || d.ctx.Err() != nil {
-		return nil, errors.New("notification transport unavailable")
-	}
-	e.Version = Version
-	e.ID = newID()
-	e.Timestamp = time.Now().UnixMilli()
-	e.Source = Source{Name: d.host}
-	return encode(e)
+var errBlocked = errors.New("destination not allowed")
+
+func newTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil // a proxy would dial on our behalf, bypassing the IP check
+	tr.MaxConnsPerHost = workers
+	dialer := &net.Dialer{Timeout: timeout, Control: func(_, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil || !publicAddr(ap.Addr()) {
+			return errBlocked
+		}
+		return nil
+	}}
+	tr.DialContext = dialer.DialContext
+	return tr
 }
 
-// Post reports whether the JSON body was queued, not whether it was delivered.
-func (d *Dispatcher) Post(body []byte) bool {
-	if d == nil || d.ctx.Err() != nil || len(body) > MaxBody || !json.Valid(body) {
+// Post reports whether the JSON body was queued for rawURL, not whether it
+// was delivered. Invalid URLs and bodies are rejected without logging.
+func (d *Dispatcher) Post(rawURL string, body []byte) bool {
+	if d == nil || d.ctx.Err() != nil || len(body) > MaxBody || !json.Valid(body) || CheckURL(rawURL) != nil {
 		return false
 	}
 	select {
-	case d.queue <- bytes.Clone(body):
+	case d.queue <- request{url: rawURL, body: bytes.Clone(body)}:
 		return true
 	default:
 		d.logf("mogud: notify: queue full, dropped POST")
 		return false
 	}
+}
+
+// CheckURL accepts an absolute https URL of at most MaxURL bytes without
+// credentials or a fragment, whose host is a name other than localhost or a
+// public IP literal. Names are checked again on the dialed IP.
+func CheckURL(raw string) error {
+	if len(raw) > MaxURL {
+		return errBlocked
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil ||
+		strings.Contains(raw, "#") || u.Hostname() == "" {
+		return errBlocked
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return errBlocked
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return errBlocked
+		}
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && !publicAddr(ip) {
+		return errBlocked
+	}
+	return nil
+}
+
+var nonPublic = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
+		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+		"64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16",
+	} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+// publicAddr rejects loopback, private, link-local, multicast, unspecified,
+// documentation, translation and other special-purpose addresses.
+func publicAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	for _, p := range nonPublic {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 // Wait blocks until the workers have exited after the context ended.
@@ -107,8 +169,8 @@ func (d *Dispatcher) work() {
 		select {
 		case <-d.ctx.Done():
 			return
-		case body := <-d.queue:
-			if err := d.post(body); err != nil {
+		case r := <-d.queue:
+			if err := d.post(r); err != nil {
 				d.logf("mogud: notify: POST not delivered: %v", err)
 			}
 		}
@@ -117,8 +179,8 @@ func (d *Dispatcher) work() {
 
 // post delivers one request. Returned errors are safe to log: they never
 // carry the URL (or a credential in it) or the body.
-func (d *Dispatcher) post(body []byte) error {
-	req, err := http.NewRequestWithContext(d.ctx, http.MethodPost, d.url, bytes.NewReader(body))
+func (d *Dispatcher) post(r request) error {
+	req, err := http.NewRequestWithContext(d.ctx, http.MethodPost, r.url, bytes.NewReader(r.body))
 	if err != nil {
 		return errors.New("invalid request")
 	}
@@ -131,6 +193,8 @@ func (d *Dispatcher) post(body []byte) error {
 		switch {
 		case d.ctx.Err() != nil:
 			return errors.New("daemon shutting down")
+		case errors.Is(err, errBlocked):
+			return errBlocked
 		case errors.As(err, &ue) && ue.Timeout():
 			return errors.New("request timed out")
 		default:
@@ -143,10 +207,4 @@ func (d *Dispatcher) post(body []byte) error {
 		return errors.New("HTTP status " + strconv.Itoa(resp.StatusCode))
 	}
 	return nil
-}
-
-func newID() string {
-	var b [16]byte
-	rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }

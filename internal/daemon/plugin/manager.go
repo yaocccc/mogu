@@ -66,7 +66,7 @@ type instance struct {
 type job struct {
 	event  string
 	data   map[string]string
-	notice *notice // only for a tgNotify callback with a live, pinned target
+	notice *notice // only for an explicit payload subscription
 
 	ctx   context.Context
 	name  string
@@ -116,40 +116,30 @@ func (m *Manager) SetEnabled(id string, enabled bool, commit func() error) error
 	if m.active == nil {
 		return errClosed
 	}
-	active := m.active[id] != nil
+	prev := m.active[id]
 	in := m.currentInputs()
-	var cfg pluginConfig
-	if enabled && (!active || id == TGNotifyID) {
-		var err error
-		cfg, err = readConfig(m.dir)
-		if err != nil {
-			m.notices.current.Swap(nil).stop() // never use a now-invalid target
-			return err
-		}
-	}
 	var staged *instance
-	if enabled && !active {
-		if len(m.active) >= maxEnabled {
+	if enabled {
+		if prev == nil && len(m.active) >= maxEnabled {
 			return errTooManyPlugins
 		}
-		var err error
-		staged, err = m.stage(id, in, cfg.groups[id])
+		cfg, err := readConfig(m.dir)
 		if err != nil {
+			m.notices.current.Swap(nil).stopExcept(nil)
 			return err
 		}
-	}
-	next := m.active
-	if active != enabled {
-		next = maps.Clone(m.active)
-		if enabled {
-			next[id] = staged
-		} else {
-			delete(next, id)
+		// A revoked subscription must pass setup again, even when the
+		// original configuration has since been restored.
+		if prev == nil || prev.groupHash != configHash(cfg[id]) ||
+			(len(prev.payloads) != 0 && m.notices.ctx != nil && m.notices.current.Load().get(id) == nil) {
+			staged, err = m.stage(id, in, cfg[id])
+			if err != nil {
+				if prev != nil {
+					m.replace(m.active, in, map[string]bool{id: true})
+				}
+				return err
+			}
 		}
-	}
-	delivery := m.notices.current.Load()
-	if id == TGNotifyID {
-		delivery = m.prepareNotification(next[id], cfg.telegram)
 	}
 	if commit == nil || commit() != nil {
 		if staged != nil {
@@ -157,8 +147,14 @@ func (m *Manager) SetEnabled(id string, enabled bool, commit func() error) error
 		}
 		return errors.New("could not save plugin configuration")
 	}
-	if active != enabled || id == TGNotifyID {
-		changed = m.replace(next, in, delivery)
+	if staged != nil || (!enabled && prev != nil) {
+		next := maps.Clone(m.active)
+		if enabled {
+			next[id] = staged
+		} else {
+			delete(next, id)
+		}
+		changed = m.replace(next, in, nil)
 	}
 	return nil
 }
@@ -177,7 +173,7 @@ func (m *Manager) Reload(ids []string) error {
 	in := m.currentInputs()
 	next := make(map[string]*instance, len(ids))
 	var errs []error
-	var delivery *notificationDelivery
+	revoke := make(map[string]bool)
 	var cfg pluginConfig
 	var configErr error
 	if len(ids) > 0 {
@@ -187,25 +183,25 @@ func (m *Manager) Reload(ids []string) error {
 		}
 	}
 	for _, id := range ids {
-		// A bad snapshot retains only the requested VMs and no target.
+		// A bad snapshot retains only the requested VMs and no delivery.
 		p := m.active[id]
 		if configErr == nil {
-			staged, err := m.stage(id, in, cfg.groups[id])
+			staged, err := m.stage(id, in, cfg[id])
 			if err != nil {
 				errs = append(errs, fmt.Errorf("plugin %s: %w", id, err))
 			} else {
 				p = staged
 			}
 		}
-		if id == TGNotifyID {
-			// A retained VM still needs to observe target removal or rotation.
-			delivery = m.prepareNotification(p, cfg.telegram)
-		}
 		if p != nil {
 			next[id] = p
+			// Never send from a retained VM with obsolete credentials.
+			if p == m.active[id] && (configErr != nil || p.groupHash != configHash(cfg[id])) {
+				revoke[id] = true
+			}
 		}
 	}
-	changed := m.replace(next, in, delivery)
+	changed := m.replace(next, in, revoke)
 	m.lifecycle.Unlock()
 	if changed && m.changed != nil {
 		m.changed()
@@ -221,8 +217,8 @@ func (m *Manager) Close() {
 
 // Publish the registry and its HTTP capability together, never waiting for
 // Lua or the network under mu. Emitters must not bind a new target to an old VM.
-func (m *Manager) replace(next map[string]*instance, staged inputs, delivery *notificationDelivery) bool {
-	delivery = m.notices.start(delivery)
+func (m *Manager) replace(next map[string]*instance, staged inputs, revoke map[string]bool) bool {
+	delivery := m.prepareNotifications(next, revoke)
 	m.mu.Lock()
 	before := m.snapshot()
 	old := m.active
@@ -242,9 +238,7 @@ func (m *Manager) replace(next map[string]*instance, staged inputs, delivery *no
 	}
 	changed := !before.equal(m.snapshot())
 	m.mu.Unlock()
-	if previous != delivery {
-		previous.stop()
-	}
+	previous.stopExcept(delivery)
 	for id, p := range next {
 		if old[id] != p {
 			go p.loop(m)
@@ -520,7 +514,7 @@ func (m *Manager) emit(event string, data map[string]string, n *notice) {
 			continue
 		}
 		j := job{event: event, data: data}
-		if id == TGNotifyID && n != nil && m.NotificationSubscribed(n.generation, event) {
+		if n != nil && p.payloads[event] && n.delivery(id, event) != nil {
 			j.notice = n
 		}
 		select {

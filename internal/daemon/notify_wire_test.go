@@ -19,21 +19,26 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+// notifierID is deliberately not the shipped example's ID: delivery depends
+// only on the script's own subscriptions and config group.
+const notifierID = "notifier"
+
 // The test script forwards the original payload so these tests exercise event
 // production independently of the example plugin's Telegram text formatting.
-const tgNotifyFixture = `return {id="tgNotify", setup=function(m)
+// Like the example, it builds the URL from its own group and subscribes to
+// event bodies only when configured.
+const notifierFixture = `return {id="notifier", setup=function(m)
+	local c = m.config
+	if not c.tg_token then return end
+	local url = "https://api.telegram.org/bot" .. c.tg_token .. "/sendMessage"
 	local function send(e)
 		if e.payload then
-			assert(m.http.post("sendMessage", {json={
-				chat_id=m.config.tg_chat, text="test", payload=e.payload
-			}}))
+			assert(m.http.post(url, {json={chat_id=c.tg_chat, text="test", payload=e.payload}}))
 		end
 	end
-	m.on("turn.completed", send)
-	m.on("turn.failed", send)
-	m.on("turn.cancelled", send)
-	m.on("input.required", send)
-	m.on("approval.required", send)
+	for _, name in ipairs({"turn.completed", "turn.failed", "turn.cancelled", "input.required", "approval.required"}) do
+		m.on(name, send, {payload=true})
+	end
 end}`
 
 type telegramMessage struct {
@@ -66,17 +71,17 @@ func (events notifications) install(t *testing.T, cfg *daemon.Config) {
 	daemon.SetNotificationTransport(cfg, events)
 	dir := filepath.Join(cfg.StateDir, "plugins")
 	require.NoError(t, os.MkdirAll(dir, 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "tgNotify.lua"), []byte(tgNotifyFixture), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, notifierID+".lua"), []byte(notifierFixture), 0600))
 }
 
-// writeTelegramChat stores the tgNotify section of the shared private
+// writeTelegramChat stores the notifier's section of the shared private
 // plugins/config.json; "" leaves only another plugin's group, so nothing is sent.
 func writeTelegramChat(t *testing.T, state, chat string) {
 	t.Helper()
 	path := filepath.Join(state, "plugins", "config.json")
 	config := map[string]any{"other": map[string]string{}}
 	if chat != "" {
-		config["tgNotify"] = map[string]string{"tg_token": "123:fake", "tg_chat": chat}
+		config[notifierID] = map[string]string{"tg_token": "123:fake", "tg_chat": chat}
 	}
 	writeJSON(t, path, config)
 }
@@ -94,7 +99,7 @@ func telegramFixture(t *testing.T, enabled bool) (edgeFixture, notifications) {
 		writeTelegramChat(t, cfg.StateDir, "123")
 		cfg.Plugins = []string{}
 		if enabled {
-			cfg.Plugins = []string{"tgNotify"}
+			cfg.Plugins = []string{notifierID}
 		}
 		// mogud loads the list from mogud.json, which plugins.setEnabled rereads.
 		writeJSON(t, filepath.Join(cfg.StateDir, proto.DaemonConfigFile), map[string]any{"plugins": cfg.Plugins})
@@ -171,7 +176,7 @@ func TestNotifyPiQueue(t *testing.T) {
 }
 
 // A configured chat alone is not enough: delivery follows the plugin switch.
-func TestNotifyFollowsTGNotifyPlugin(t *testing.T) {
+func TestNotifyFollowsPluginSwitch(t *testing.T) {
 	e, events := telegramFixture(t, false)
 	m := openEdgePi(e)
 	turn := func(id string) {
@@ -181,7 +186,7 @@ func TestNotifyFollowsTGNotifyPlugin(t *testing.T) {
 	}
 	set := func(on bool) {
 		t.Helper()
-		callResult[proto.PluginList](e.w, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "tgNotify", Enabled: on})
+		callResult[proto.PluginList](e.w, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: notifierID, Enabled: on})
 	}
 	turn("off")
 	events.quiet(t)

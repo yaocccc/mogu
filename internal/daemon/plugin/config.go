@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,11 +12,13 @@ import (
 
 var errPluginConfig = errors.New("invalid or unsafe plugins/config.json")
 
-// Each reload stages all plugins from one private snapshot. The Telegram
-// section belongs to the host and is never included in a VM's settings.
-type pluginConfig struct {
-	groups   map[string]map[string]any
-	telegram telegramConfig
+// Each VM receives only its own group from the private snapshot.
+type pluginConfig map[string]map[string]any
+
+// Fingerprint the original group, not the mutable copy exposed to Lua.
+func configHash(group map[string]any) [sha256.Size]byte {
+	data, _ := json.Marshal(group) // only values accepted by configValue
+	return sha256.Sum256(data)
 }
 
 func readConfig(dir string) (pluginConfig, error) {
@@ -32,25 +35,18 @@ func readConfig(dir string) (pluginConfig, error) {
 		return pluginConfig{}, errPluginConfig
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber() // Telegram chat IDs must not round through float64.
+	d.UseNumber()
 	obj, ok := configValue(d, -1).(map[string]any)
 	if _, err := d.Token(); !ok || err != io.EOF {
 		return pluginConfig{}, errPluginConfig
 	}
-	cfg := pluginConfig{groups: make(map[string]map[string]any, len(obj))}
+	cfg := make(pluginConfig, len(obj))
 	for id, raw := range obj {
 		group, ok := raw.(map[string]any)
 		if !ok || !validID.MatchString(id) {
 			return pluginConfig{}, errPluginConfig
 		}
-		if id == TGNotifyID {
-			cfg.telegram, err = decodeTelegramConfig(group)
-			if err != nil {
-				return pluginConfig{}, err
-			}
-		} else {
-			cfg.groups[id] = group
-		}
+		cfg[id] = group
 	}
 	return cfg, nil
 }
