@@ -149,7 +149,6 @@ function pickDir(d: string) {
             ><bdi>{{ path }}</bdi></span
           >
         </span>
-        <Icon name="chevron-down" :size="14" class="shrink-0 text-dim transition-transform" :class="sidebar.pickerOpen && 'rotate-180'" />
       </button>
       <!-- Header actions (search, new session) share the project row. -->
       <slot />
