@@ -192,6 +192,12 @@ describe('fork', () => {
     }
     language.value = 'en'
     expect(reasonText('fork_changed')).toBe('The conversation changed meanwhile; choose the turn again')
+    for (const reason of ['logical_session_required', 'binding_changed', 'identity_pending', 'read_only']) {
+      const text = reasonText(reason, `logical session unavailable: ${reason}`)
+      expect(text).not.toContain('logical session')
+      expect(text).not.toContain('Fork failed')
+    }
+    expect(reasonText('logical_session_required')).toContain('reopen it from the history list')
   })
 
   test('lists turns newest first with their replies', () => {

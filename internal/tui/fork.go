@@ -227,6 +227,14 @@ func (m *Model) forkReason(reason, detail string) string {
 	switch reason {
 	case "unsupported_fork":
 		return m.tr("Forking is unavailable for this session or backend version", "当前会话或后端版本不支持分叉")
+	case "logical_session_required":
+		return m.tr("Can't fork this session right now; reopen it from the history list and try again", "当前无法从此会话分叉，请从历史列表重新打开会话后再试")
+	case "binding_changed":
+		return m.tr("The session's backend binding changed; reopen it from the history list before forking", "会话绑定的后端已变化，请从历史列表重新打开后再分叉")
+	case "identity_pending":
+		return m.tr("The session is not saved yet; fork it after the first reply", "会话尚未保存，请在首轮回复后再分叉")
+	case "read_only":
+		return m.tr("This session is read-only here and cannot be forked", "该会话在此处为只读，无法分叉")
 	case "delivery_unknown":
 		return m.tr("Fork result unknown; not retried. Check the history list before trying again", "分叉结果未知，未自动重试；请先查看历史列表再决定是否重试")
 	case proto.ForkBusyTurn:

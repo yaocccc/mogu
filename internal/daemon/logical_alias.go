@@ -31,7 +31,11 @@ func (s *Server) legacyInstance() (driver.Instance, piLocator, bool) {
 }
 
 func logicalUnavailable(reason string) error {
-	return &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: "logical session unavailable: " + reason}
+	msg := "session unavailable: " + reason
+	if reason == "logical_session_required" {
+		msg = "Session unavailable. Reopen it from the history list with a compatible client."
+	}
+	return &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: msg}
 }
 
 // fileMember resolves a candidate from the caller's file by descriptor identity
@@ -242,9 +246,10 @@ func (s *Server) handleAccess(p *peer, h *handle, method string) error {
 			v.Hidden = false
 		}
 		// Taking back a native queue is safe on a negotiated Pi alias even
-		// while its accepted submissions fence out legacy commands.
+		// while its accepted submissions fence out legacy commands. Fork only
+		// reads the source and writes a new file; it never takes the writer.
 		aliasOnly := method == proto.MethodSessionDialog || p.routes.Load() &&
-			(reading || method == proto.MethodSessionWorkerTranscript || method == proto.MethodSessionDequeue)
+			(reading || method == proto.MethodSessionWorkerTranscript || method == proto.MethodSessionDequeue || method == proto.MethodSessionFork)
 		ms, e := s.index.Members(p.ctx, id)
 		if e != nil {
 			return e

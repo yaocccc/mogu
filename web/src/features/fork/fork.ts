@@ -30,6 +30,10 @@ export function lastUserId(items: Item[]): string {
 
 const reasonLabel = messages({
   unsupported_fork: ['This session does not support forking', '当前会话不支持分叉'],
+  logical_session_required: ["Can't fork this session right now; reopen it from the history list and try again", '当前无法从此会话分叉，请从历史列表重新打开会话后再试'],
+  binding_changed: ["The session's backend binding changed; reopen it from the history list before forking", '会话绑定的后端已变化，请从历史列表重新打开后再分叉'],
+  identity_pending: ['The session is not saved yet; fork it after the first reply', '会话尚未保存，请在首轮回复后再分叉'],
+  read_only: ['This session is read-only here and cannot be forked', '该会话在此处为只读，无法分叉'],
   [ForkReasons.BusyTurn]: ['That turn is still running; fork it after the run ends', '该轮仍在运行，请等本轮结束后再分叉'],
   [ForkReasons.IncompleteReply]: ['The reply of that turn did not finish; it cannot be forked', '该轮的助手回复未完成，无法分叉'],
   [ForkReasons.Changed]: ['The conversation changed meanwhile; choose the turn again', '对话已变化，请重新选择要分叉的轮次'],

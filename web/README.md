@@ -163,8 +163,8 @@ credential was not accepted; the browser keeps it either way.
   when more than eight views are loaded in the background. The least recently
   viewed idle entry goes first. Reopen a released view from ACTIVE.
 - **Reloading.** The browser reopens the session you were viewing by its
-  logical ID on this daemon, including file-backed Pi sessions. Without a
-  saved logical ID it starts on New session. Other idle sessions stay out of
+  Mogu session ID on this daemon, including file-backed Pi sessions. Without a
+  saved session ID it starts on New session. Other idle sessions stay out of
   ACTIVE; their drafts are kept for when you reopen them from history.
 - **Projects and sessions**: project picker (add with directory completion,
   pin, rename, delete; most recently used first), RECENTS of the current
@@ -351,7 +351,7 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 - **最近**列出当前项目历史，默认显示十条，当前、运行中和待答的会话保持可见。运行中的标题有暗带扫过，等待回答时显示 `?`。手机上切换项目后侧栏抽屉保持展开。手机顶栏在连接圆点旁显示 daemon 名称（查看的会话不在工作区所在 daemon 时另有标记），并提供新会话按钮。
 - **活跃**按本页首次连接主机的顺序列出会话，每行显示 `项目名/会话名`，列出的会话来自多台 daemon 时前面加主机名（优先使用你给 daemon 起的名字）。查看或创建的会话会加入列表。各个项目中运行中或待答的可见会话都会自动加入，包括其他客户端的会话，不会切换当前视图。在本页关闭某行后，同一轮任务不会让它重新出现。当前会话仅在「活跃」高亮，运行时标题后显示旋转图标，待答显示 `?`，离开后完成显示绿点，查看后清除。两个列表都能折叠。
 - **关闭与恢复。** 点击 × 仅退订，任务继续执行，保留历史和草稿。关闭当前行会切换到同一主机的下一条或上一条会话，如果都没有则回到所选工作区新建草稿。只有当前对话所在主机上运行中、待答或尚无持久标识的会话保持订阅。后台空闲会话通常保留五分钟，后台加载超过八个时优先释放最久未看的空闲订阅。再次查看会重新订阅。
-- **刷新页面。** 按 daemon 和 `logicalId` 恢复刷新前查看的会话，包括有文件的 Pi 会话。没有保存的逻辑会话 ID 时从新会话开始。其他空闲会话不自动加入「活跃」，从历史记录重新打开时仍可继续编辑草稿。
+- **刷新页面。** 按 daemon 和 `logicalId` 恢复刷新前查看的会话，包括有文件的 Pi 会话。没有保存的 Mogu 会话 ID 时从新会话开始。其他空闲会话不自动加入「活跃」，从历史记录重新打开时仍可继续编辑草稿。
 - **草稿与发送。** 每个会话和每个项目的新会话都有独立草稿，首次发送才创建会话。输入 `/` 查命令，`@` 模糊补全项目文件，文件名优先。粘贴、拖放或选择图片可附加 PNG、JPEG、GIF、WebP，合计最多 8 MiB。图片只留在当前页面内存。按 Enter 发送，忙时按能力插话或排队，Shift+Enter 或 Ctrl+J 换行；触屏手机（竖屏或横屏）按 Enter 换行、点「发送」发送，布局跟随软键盘，输入框和发送按钮保持可见。Esc 关闭浮层或中止，Alt+↑ 取回队列消息。输入框为空时按 ↑ 回溯本会话已发送的消息（由新到旧，不重复），按 ↓ 逐条返回直到恢复空白；编辑回溯的内容后方向键恢复移动光标，补全列表打开时方向键仍用于选择。
 - **模型与速度。** `/model` 中用 Tab 或 Shift+Tab 切换后端筛选，↑↓ 与 Enter 选模，←→ 调整思考档位。原生 Codex 可用 `/fast`、`/ultrafast` 切换速度。浏览器按 daemon、后端实例、提供方和模型记住思考档位与速度。速度仅在路由仍支持该档位时对 `next` 生效。选择 `auto` 清除速度偏好，沿用后端设置。Pi Fastmode 由扩展提供。
 - **Codex 审批。** 「信任(目录名)」会记住界面显示的完整路径，自动批准工作目录完全相同的所有 Codex 会话的受支持请求，不包含子目录。操作本身不受目录限制。普通提问仍需回答。撤销方式见 [mogud.json](../docs/guide.zh-CN.md#mogudjson)。

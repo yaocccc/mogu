@@ -137,3 +137,40 @@ func TestCodexForkNoReplay(t *testing.T) {
 	require.That(t, reflect.DeepEqual(e.w.snapshot(p.Session).Items, s.Items), "fork failure changed source")
 	checkCodexForkCalls(t, e, s.Meta.NativeID, 2, 3)
 }
+
+// A negotiated Pi alias can fork completed turns without the legacy Pi
+// certificate. Old peers stay fenced out of the logical session.
+func TestRoutedPiFork(t *testing.T) {
+	e := queueEdgeFixture(t)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "source"})
+	h := o.Session.Session
+	v := e.w.snapshot(h).Meta.SelectionVersion
+	e.submit(h, e.pi, "first", "first question", v, "accepted")
+	e.await(t, "first", "completed")
+	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })[0]
+	before := len(e.w.snapshot(h).Items)
+	got := e.w.forked(h, first)
+	require.That(t, got.File != "" && got.LogicalID == "" && got.Turn == 1, got)
+	e.connect(t).forkFails(proto.CodeUnavailable, "logical_session_required", h, first)
+	require.That(t, len(e.w.snapshot(h).Items) == before && starts(t, e.root) == 1, "fork touched the source Pi")
+
+	e.submit(h, e.pi, "held", "/fixture-hold", v, "accepted")
+	users := usersUntil(e.w, h, 2, func(s proto.Snapshot) bool { return s.Meta.Busy })
+	got = e.w.forked(h, users[0])
+	require.That(t, got.File != "" && got.Turn == 1, got)
+	e.w.forkFails(proto.CodeUnavailable, proto.ForkBusyTurn, h, users[1])
+}
+
+// Changing the tab's route without sending it does not hide fork.
+func TestRoutedPiForkAfterUnsentPick(t *testing.T) {
+	e := queueEdgeFixture(t)
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "source"})
+	h := o.Session.Session
+	v := e.w.snapshot(h).Meta.SelectionVersion
+	e.submit(h, e.pi, "first", "first question", v, "accepted")
+	e.await(t, "first", "completed")
+	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) >= 2 })[0]
+	e.pick(h, e.cx, v)
+	got := e.w.forked(h, first)
+	require.That(t, got.File != "" && got.Turn == 1, got)
+}

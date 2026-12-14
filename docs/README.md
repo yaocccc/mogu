@@ -28,7 +28,7 @@ Start with [Build and run](../README.md#build-and-run) to launch `mogud` and che
 | Task | Documentation and source |
 | --- | --- |
 | Write your first client | [Protocol guide](protocol.md) · [Minimal client source](../examples/minimal-client/main.go) · [Method, event and error index](guide.md#protocol-overview) |
-| Implement sessions and streaming | [Feature negotiation](protocol.md#logical-session-negotiation) · [Subscriptions, paging and patches](protocol.md#3-subscribe-and-follow) · [Routing and receipts](protocol.md#routed-submissions) · [Errors](protocol.md#errors) |
+| Implement sessions and streaming | [Feature negotiation](protocol.md#feature-negotiation) · [Subscriptions, paging and patches](protocol.md#3-subscribe-and-follow) · [Routing and receipts](protocol.md#routed-submissions) · [Errors](protocol.md#errors) |
 | Check the public contract | [Protocol definitions](../internal/proto/proto.go) · [Routes](../internal/proto/routes.go) · [Pairing](../internal/proto/pairing.go) · [Patch application](../internal/proto/apply.go) · [Display data](../internal/view/) |
 | Change, test or release Mogu | [Contributing](../CONTRIBUTING.md) · [Web development](../web/README.md#develop) · [MIT license](../LICENSE) |
 

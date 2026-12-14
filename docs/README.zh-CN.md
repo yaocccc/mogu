@@ -28,7 +28,7 @@
 | 任务 | 文档与实现 |
 | --- | --- |
 | 编写第一个客户端 | [协议指南](protocol.zh-CN.md) · [最小客户端源码](../examples/minimal-client/main.go) · [方法、事件与错误码索引](guide.zh-CN.md#协议概览) |
-| 实现会话与流式更新 | [能力协商](protocol.zh-CN.md#协商逻辑会话) · [订阅、分页与补丁](protocol.zh-CN.md#3-订阅并跟随) · [路由与回执](protocol.zh-CN.md#路由提交) · [错误处理](protocol.zh-CN.md#错误) |
+| 实现会话与流式更新 | [能力协商](protocol.zh-CN.md#能力协商) · [订阅、分页与补丁](protocol.zh-CN.md#3-订阅并跟随) · [路由与回执](protocol.zh-CN.md#路由提交) · [错误处理](protocol.zh-CN.md#错误) |
 | 核对公开契约 | [协议定义](../internal/proto/proto.go) · [路由](../internal/proto/routes.go) · [配对](../internal/proto/pairing.go) · [补丁参考实现](../internal/proto/apply.go) · [展示数据](../internal/view/) |
 | 修改项目、运行测试或发布 | [贡献指南](../CONTRIBUTING.zh-CN.md) · [Web 开发与验证](../web/README.md#开发与验证) · [MIT 许可](../LICENSE) |
 

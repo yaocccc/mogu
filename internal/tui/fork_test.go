@@ -190,6 +190,10 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 		{&proto.Error{Code: proto.CodeReadOnly, Message: "pi 42"}, "read-only", "只读"},
 		{&proto.Error{Code: proto.CodeUnknownMethod, Message: "x"}, "does not support forking", "不支持分叉"},
 		{&proto.Error{Code: proto.CodeUnknown, Message: "timeout"}, "not retried", "未自动重试"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: "logical_session_required", Message: "logical session unavailable: logical_session_required"}, "reopen it from the history list", "重新打开会话后再试"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: "binding_changed", Message: "logical session unavailable: binding_changed"}, "binding changed", "绑定的后端已变化"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: "identity_pending", Message: "logical session unavailable: identity_pending"}, "not saved yet", "尚未保存"},
+		{&proto.Error{Code: proto.CodeUnavailable, Reason: "read_only", Message: "logical session unavailable: read_only"}, "read-only here", "只读"},
 		// not_found must not drop or reopen the tab.
 		{&proto.Error{Code: proto.CodeNotFound, Message: "gone"}, "Fork failed", "创建分支失败"},
 	}
@@ -204,6 +208,9 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 			require.Thatf(t, !src.forking && src.session == "a" && m.cur == src && len(m.tabs) == tabs, "%v: source tab disturbed", c.err)
 			if want := lang.Text(c.en, c.zh); !strings.Contains(m.toast.text, want) {
 				t.Fatalf("%s %v: toast %q lacks %q", lang, c.err, m.toast.text, want)
+			}
+			if strings.Contains(m.toast.text, "logical session") {
+				t.Fatalf("%s %v: toast leaks daemon detail %q", lang, c.err, m.toast.text)
 			}
 		}
 	}

@@ -79,7 +79,7 @@ Mogu 只负责生成标准事件并投递出去，通知渠道、消息排版、
 | `timestamp` | number | 事件产生时间，Unix 毫秒时间戳。 |
 | `source.name` | string | daemon 所在主机的 hostname，用于区分多台机器。 |
 | `backend` | string | Agent 后端，例如 `pi`、`codex`。 |
-| `session.logicalId` | string | 实际执行的逻辑会话 ID（如有）。交接到其他后端时可能创建新的目标会话。 |
+| `session.logicalId` | string | 实际执行会话的 Mogu 会话 ID（如有）。交接到其他后端时可能创建新的目标会话。 |
 | `session.title` | string | 会话标题（已知时）。 |
 | `session.project` | string | 项目名（已知时）。 |
 | `session.cwd` | string | 会话工作目录。 |

@@ -79,7 +79,7 @@ Each request contains one JSON object. See [event.go](../internal/daemon/notify/
 | `timestamp` | number | Unix time in milliseconds when the event was raised. |
 | `source.name` | string | The daemon host's hostname, to tell machines apart. |
 | `backend` | string | Agent backend, e.g. `pi` or `codex`. |
-| `session.logicalId` | string | The executing session’s logical ID, when available. A handoff can create a new target session. |
+| `session.logicalId` | string | The executing session’s Mogu session ID, when available. A handoff can create a new target session. |
 | `session.title` | string | Session title, if known. |
 | `session.project` | string | Project name, if known. |
 | `session.cwd` | string | Session working directory. |
