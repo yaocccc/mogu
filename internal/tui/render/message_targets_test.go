@@ -34,8 +34,8 @@ func TestTranscriptMessageTargets(t *testing.T) {
 			span, _ := d.Span(hit.row)
 			require.Thatf(t, span.Content && hit.start >= span.Start && hit.end <= span.End, "%+v outside body %+v", hit, span)
 			for x := hit.start; x < hit.end; x++ {
-				if got, ok := d.MessageTargetAt(hit.row, x); !ok || got != hit.target {
-					t.Fatalf("bad hit at %+v cell %d: %q", hit, x, got)
+				if got, ok := d.MessageTargetAt(hit.row, x); !ok || got.Text != hit.target || got.CopyOnly {
+					t.Fatalf("bad hit at %+v cell %d: %+v", hit, x, got)
 				}
 			}
 		}

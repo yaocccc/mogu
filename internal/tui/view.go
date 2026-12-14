@@ -505,6 +505,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	m.overlayScrollbar(t, rows, w, time.Now())
 	m.overlayToolInspect(rows)
 	m.overlayFork(rows)
+	m.overlayCopy(rows)
 	return rows
 }
 

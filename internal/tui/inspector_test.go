@@ -122,13 +122,17 @@ func testToolInspector(t *testing.T, right bool) {
 	if right {
 		wantX = 77
 	}
-	if m.lay.detailX != wantX || ansi.Cut(rows[0], wantX, wantX+1) != "┌" || ansi.Cut(rows[0], wantX+52, wantX+53) != "┐" {
-		t.Fatalf("detail pane at %d: %q", m.lay.detailX, rows[0])
+	require.That(t, m.lay.detailX == wantX, "misplaced detail pane")
+	for _, row := range rows {
+		pane := ansi.Cut(row, wantX, wantX+53)
+		if !strings.HasPrefix(pane, "│ ") || !strings.HasSuffix(pane, " ") {
+			t.Fatalf("expected a single divider beside the details: %q", pane)
+		}
 	}
-	title := ansi.Cut(rows[1], wantX, wantX+53)
+	title := ansi.Cut(rows[0], wantX, wantX+53)
 	require.Thatf(t, strings.Contains(title, "write /tmp/inspect.go") && strings.Contains(title, m.inspectorCloseButton()), "title row %q", title)
-	if !strings.Contains(ansi.Cut(rows[38], wantX, wantX+53), "1–36 / ") || !strings.Contains(rows[38], "· 滚轮 · Esc") {
-		t.Fatalf("status row %q", rows[38])
+	if !strings.Contains(ansi.Cut(rows[39], wantX, wantX+53), "1–38 / ") || !strings.Contains(rows[39], "· 滚轮 · Esc") {
+		t.Fatalf("status row %q", rows[39])
 	}
 	require.That(t, strings.Contains(screen(m), "line-01 long"), "details lack the file content")
 
@@ -194,7 +198,7 @@ func TestToolInspectorFullscreen(t *testing.T) {
 	clickCell(m, rect.x, rect.y)
 	require.That(t, m.inspectorFullscreen(), "not full screen")
 	rows := rowsOf(m)
-	if len(rows) != 24 || !strings.HasPrefix(rows[0], "┌") || !strings.HasSuffix(rows[0], "┐") || !strings.HasPrefix(rows[23], "└") {
+	if len(rows) != 24 || !strings.HasPrefix(rows[0], " write /tmp/inspect.go") || !strings.Contains(rows[23], "· 滚轮 · Esc") {
 		t.Fatalf("full-screen frame:\n%s", strings.Join(rows, "\n"))
 	}
 	require.That(t, !strings.Contains(screen(m), "发送") && m.View().Cursor == nil, "editor still visible")

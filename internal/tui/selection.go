@@ -206,11 +206,10 @@ func (m *Model) beginSelection(v tea.Mouse, area selArea) bool {
 		s.doc = t.doc.DocumentRows
 		s.anchor = m.transcriptPoint(t, v.X, v.Y)
 	case selPane:
-		left, width := m.inspectorBounds()
-		inset := m.inspectorInset()
+		left, width := m.inspectorContentBounds()
 		rows := m.inspectorRows()
 		top := m.inspectorBodyTop()
-		if v.Y < top || v.Y >= top+m.inspectorBodyHeight() || v.X < left+inset || v.X >= left+width-inset ||
+		if v.Y < top || v.Y >= top+m.inspectorBodyHeight() || v.X < left || v.X >= left+width ||
 			m.inspector.offset+v.Y-top >= inspectorRowCount(rows) {
 			return false
 		}
@@ -238,11 +237,10 @@ func (m *Model) transcriptPoint(t *tab, x, y int) textPoint {
 }
 
 func (m *Model) panePoint(x, y, count int) textPoint {
-	left, width := m.inspectorBounds()
-	inset := m.inspectorInset()
+	left, width := m.inspectorContentBounds()
 	row := m.inspector.offset + min(max(0, y-m.inspectorBodyTop()), max(0, m.inspectorBodyHeight()-1))
 	row = min(max(0, row), max(0, count-1))
-	return textPoint{row, min(max(0, x-left-inset), max(0, width-2*inset-1))}
+	return textPoint{row, min(max(0, x-left), max(0, width-1))}
 }
 
 // editorCell maps a screen cell to the visible text area of the input box.

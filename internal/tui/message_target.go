@@ -17,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 // Files and links in messages. Ported from pi-goui
@@ -242,18 +243,18 @@ func (e targetEnv) resolve(seq uint64, cwd, raw string) targetResolved {
 	return r
 }
 
-// clickTarget acts on a file or link clicked in a message.
-func (m *Model) clickTarget(raw, cwd string) tea.Cmd {
+// clickTarget handles a completed click, never a drag selection.
+func (m *Model) clickTarget(action render.MessageAction, cwd string) tea.Cmd {
 	if m.top() != nil || m.form != nil || m.picker != nil {
 		return nil
 	}
-	if m.opts.LinkClick == config.LinkClickCopy {
-		return m.copyText(raw)
+	if action.CopyOnly || m.opts.LinkClick == config.LinkClickCopy {
+		return m.copyText(action.Text)
 	}
 	l := &m.target
 	l.seq++
 	seq, env := l.seq, l.env()
-	return func() tea.Msg { return env.resolve(seq, cwd, raw) }
+	return func() tea.Msg { return env.resolve(seq, cwd, action.Text) }
 }
 
 func (m *Model) targetResolved(v targetResolved) tea.Cmd {
@@ -309,22 +310,39 @@ func (m *Model) targetDone(v targetDone) {
 	}
 }
 
-// transcriptTargetAt is the file or link under a screen cell of the
+// transcriptTargetAt is the action under a screen cell of the
 // conversation.
-func (m *Model) transcriptTargetAt(x, y int) (string, bool) {
+func (m *Model) transcriptTargetAt(x, y int) (render.MessageAction, bool) {
 	col, row, ok := m.transcriptCell(x, y, false)
 	if !ok {
-		return "", false
+		return render.MessageAction{}, false
 	}
 	return m.cur.doc.MessageTargetAt(row, col)
 }
 
-// paneTargetAt is the file or link under a screen cell of a Worker task's
+// overlayCopy brightens the code copy button under the pointer; rows start
+// at the main body's top.
+func (m *Model) overlayCopy(rows []string) {
+	if !m.side.pointerKnown {
+		return
+	}
+	col, row, ok := m.transcriptCell(m.side.pointerX, m.side.pointerY, true)
+	if !ok {
+		return
+	}
+	if a, ok := m.cur.doc.MessageTargetAt(row, col); ok && a.CopyOnly {
+		if i := m.side.pointerY - m.lay.bodyTop; i >= 0 && i < len(rows) {
+			rows[i] = render.HoverCopy(rows[i], a.Start, a.End, m.opts.Theme)
+		}
+	}
+}
+
+// paneTargetAt is the action under a screen cell of a Worker task's
 // conversation. Tool details carry no targets.
-func (m *Model) paneTargetAt(x, y int) (string, bool) {
+func (m *Model) paneTargetAt(x, y int) (render.MessageAction, bool) {
 	col, row, ok := m.paneDocCell(x, y)
 	if !ok {
-		return "", false
+		return render.MessageAction{}, false
 	}
 	return m.inspector.worker.doc.MessageTargetAt(row, col)
 }

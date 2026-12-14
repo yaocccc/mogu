@@ -68,12 +68,6 @@ func ToolResultRows(item view.Item, theme config.Theme, width int, providers ...
 	}, provider)
 }
 
-// ToolResultFrame uses the sidebar's square corners, padding and gradient.
-// The caller supplies interior rows, including its title and status rows.
-func ToolResultFrame(content []string, width int, theme config.Theme) []string {
-	return sidebarBox(content, max(1, width), theme, false, nil)
-}
-
 func ToolResultTitle(item view.Item) string {
 	path := visualString(visualMap(item.Arguments), "path")
 	return strings.TrimSpace(oneLine(item.ToolName + " " + path))

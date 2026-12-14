@@ -216,7 +216,7 @@ func (r *Renderer) WorkerDetailRows(item view.Item, theme config.Theme, _ Option
 // borderless reports the minimal transcript styles, whose host frame draws
 // no lines and whose cards keep at most two UI indent levels.
 func borderless(theme config.Theme) bool {
-	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3
+	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3 || theme.MessageStyle == config.MessageStylePane
 }
 
 func (r *Renderer) workerDetailRows(item view.Item, theme config.Theme, width int, v WorkerView) ([]string, []Block) {

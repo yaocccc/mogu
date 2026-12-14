@@ -90,7 +90,9 @@ func TestWorkerPaneInspectorBorderless(t *testing.T) {
 	m, d, _, script := workerSession(t, 160, 40)
 	m.opts.Theme.MessageStyle = config.MessageStyle3
 	items := append(childItems(1), view.Item{ID: "w1", Role: "tool", ToolName: "write", MessageIndex: 3, HasResult: true, Text: "Wrote file",
-		Arguments: raw(map[string]string{"path": "/tmp/child.go", "content": "package child\n"})})
+		Arguments: raw(map[string]string{"path": "/tmp/child.go", "content": "package child\n"})},
+		view.Item{ID: "e1", Role: "tool", ToolName: "edit", MessageIndex: 4, HasResult: true, Text: "Edited file",
+			Arguments: raw(map[string]string{"path": "/tmp/edit.go"}), Details: raw(map[string]string{"diff": "-1 oldValue\n+1 newValue"})})
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Ended: true, Status: "completed"}))
 	x, y := taskRowCell(t, m)
 	clickDrain(t, m, x, y)
@@ -99,8 +101,17 @@ func TestWorkerPaneInspectorBorderless(t *testing.T) {
 	left, _ := m.inspectorBounds()
 	move(m, left+4, 5)
 	press(t, m, key('o', tea.ModCtrl))
-	screen(m)
-	for yy := 2; yy < m.height-2; yy++ {
+	mustContain(t, m, "CHILD_REPLY_0", "/tmp/child.go", "package child", "/tmp/edit.go", "oldValue", "newValue")
+	for _, row := range m.inspectorView() {
+		pane := ansi.Strip(row)
+		if strings.Contains(pane, "package child") || strings.Contains(pane, "oldValue") || strings.Contains(pane, "newValue") {
+			require.Thatf(t, !strings.Contains(row, "48;2;"), "unexpected tool result background: %q", row)
+		}
+		// Write and edit keep the line-number separator inside the code grid.
+		body := strings.TrimSpace(strings.TrimPrefix(pane, "│ "))
+		require.Thatf(t, strings.HasPrefix(pane, "│ ") && strings.IndexAny(body, "▎│└") != 0, "unexpected guide in %q", pane)
+	}
+	for yy := m.inspectorBodyTop(); yy < m.height-1; yy++ {
 		for xx := left; xx < m.width; xx++ {
 			if _, rect, ok := m.paneInspectBlock(xx, yy); ok {
 				move(m, rect.x, rect.y)

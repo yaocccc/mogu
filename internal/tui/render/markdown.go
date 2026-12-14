@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"strings"
 
 	gansi "charm.land/glamour/v2/ansi"
@@ -19,20 +20,27 @@ import (
 // Keep decoration offsets with the cached rows, never inferred from user text.
 type markdownBody struct {
 	rows    []string
-	labels  []int
+	labels  []codeLabel
 	targets []messageTarget
 }
 
 // Target coordinates are relative to the Markdown body, so a changing
 // assistant bubble can reuse them together with the rendered rows.
 func (m markdownBody) withTargets(source string) markdownBody {
-	m.rows, m.targets = messageRows(source, m.rows)
+	m.rows, m.targets = messageRows(source, m.rows, m.labels)
 	return m
 }
 
-func (m markdownBody) appendLabels(dst []int, offset int) []int {
-	for _, y := range m.labels {
-		dst = append(dst, offset+y)
+type codeLabel struct {
+	row, end int // header and exclusive end of the block
+	code     string
+}
+
+func (m markdownBody) appendLabels(dst []codeLabel, offset int) []codeLabel {
+	for _, label := range m.labels {
+		label.row += offset
+		label.end += offset
+		dst = append(dst, label)
 	}
 	return dst
 }
@@ -59,7 +67,12 @@ func newMarkdownRenderer(width int, theme config.Theme, preserveLines bool) gold
 	style.H3 = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: &theme.Text}}
 	style.H4 = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: &theme.Muted}}
 	style.H5, style.H6 = style.H4, style.H4
-	style.Code = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: &theme.Accent}}
+	codeBG := cardColor(theme)
+	if preserveLines { // user and contract Markdown
+		c := surfaceColor("code", theme)
+		codeBG = fmt.Sprintf("#%02x%02x%02x", c[0], c[1], c[2])
+	}
+	style.Code = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: &theme.Accent, BackgroundColor: &codeBG}}
 	style.HorizontalRule.Color = &theme.Muted
 	style.HorizontalRule.Format = "\n" + strings.Repeat("·", min(8, max(1, width))) + "\n"
 
@@ -104,71 +117,85 @@ func (r *markdownRenderer) render(input string) markdownBody {
 	source := []byte(guardEntities(input))
 	doc := r.term.Parser().Parse(text.NewReader(source))
 	var body markdownBody
-	prose := func(node ast.Node) error {
-		if !node.HasChildren() {
-			return nil
-		}
-		var buf strings.Builder
-		if err := r.term.Renderer().Render(&buf, source, node); err != nil {
-			return err
-		}
-		rendered := cleanRendered(strings.Trim(buf.String(), "\n"))
-		if rendered != "" {
-			if len(body.rows) > 0 {
-				body.rows = append(body.rows, "")
-			}
-			body.rows = append(body.rows, visualWrap(rendered, r.width)...)
-		}
-		return nil
-	}
-	// Parse once so references still resolve across fences. Lists and quotes
-	// retain their native nested layout, including any fences within them.
+	// Parse once so reference links resolve even across code blocks. For user
+	// input, lay out each top-level block separately: Glamour otherwise replaces
+	// the author's paragraph breaks with its own fixed spacing.
 	for doc.HasChildren() {
-		var block *ast.FencedCodeBlock
-		for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
-			if block, _ = n.(*ast.FencedCodeBlock); block != nil {
+		first := doc.FirstChild()
+		gap := 1
+		if r.preserveLines {
+			gap = blankLinesBefore(first, source)
+		}
+		if len(body.rows) > 0 {
+			body.rows = append(body.rows, make([]string, gap)...)
+		}
+		if isCodeBlock(first) {
+			r.appendCode(&body, first, source)
+			doc.RemoveChild(doc, first)
+			continue
+		}
+		section := ast.NewDocument()
+		for n := doc.FirstChild(); n != nil && !isCodeBlock(n); n = doc.FirstChild() {
+			section.AppendChild(section, n)
+			if r.preserveLines {
+				preserveListSpacing(n, source)
 				break
 			}
 		}
-		section := doc
-		if block != nil {
-			section = ast.NewDocument()
-			for doc.FirstChild() != block {
-				section.AppendChild(section, doc.FirstChild())
-			}
-		}
-		if err := prose(section); err != nil {
+		var buf strings.Builder
+		if err := r.term.Renderer().Render(&buf, source, section); err != nil {
 			r.term = nil
 			return markdownBody{rows: visualWrap(Clean(input), r.width)}
 		}
-		if block == nil {
-			break
+		rendered := cleanRendered(strings.Trim(buf.String(), "\n"))
+		if rendered == "" {
+			continue
 		}
-		r.appendCode(&body, block, source)
-		doc.RemoveChild(doc, block)
+		rows := visualWrap(rendered, r.width)
+		if r.preserveLines {
+			// Lists and quotes can include padded, ANSI-styled margins.
+			for len(rows) > 0 && strings.TrimSpace(ansi.Strip(rows[0])) == "" {
+				rows = rows[1:]
+			}
+			for len(rows) > 0 && strings.TrimSpace(ansi.Strip(rows[len(rows)-1])) == "" {
+				rows = rows[:len(rows)-1]
+			}
+		}
+		body.rows = append(body.rows, rows...)
 	}
 	return body
 }
 
-func (r *markdownRenderer) appendCode(body *markdownBody, block *ast.FencedCodeBlock, source []byte) {
-	lang, _, _ := strings.Cut(string(block.Language(source)), "\t")
-	lang = cleanRendered(lang)
-	if len(body.rows) > 0 {
-		body.rows = append(body.rows, "")
+func isCodeBlock(n ast.Node) bool {
+	return n.Kind() == ast.KindFencedCodeBlock || n.Kind() == ast.KindCodeBlock
+}
+
+func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source []byte) {
+	var lang string
+	if fence, ok := block.(*ast.FencedCodeBlock); ok {
+		lang, _, _ = strings.Cut(string(fence.Language(source)), "\t")
+		lang = cleanRendered(lang)
 	}
+	code := strings.ReplaceAll(string(block.Lines().Value(source)), string(entityMark), "&")
+	code = strings.TrimSuffix(code, "\n")
+	start := len(body.rows)
 	if r.width >= 6 {
 		label := "···"
 		if lang != "" {
 			label += " " + ansi.Truncate(lang, min(20, r.width-4), "…")
 		}
-		body.labels = append(body.labels, len(body.rows))
 		body.rows = append(body.rows, paint(label, r.theme.Muted))
 	}
-	code := strings.ReplaceAll(string(block.Lines().Value(source)), string(entityMark), "&")
-	code = strings.TrimSuffix(code, "\n")
 	rows := highlightedLines(code, "", lang, r.theme)
+	wrapWidth := r.width
+	if !r.preserveLines && r.width >= 6 {
+		wrapWidth-- // right padding inside the assistant code background
+	}
 	// Some lexers append a newline. Retain only the original source lines.
 	for _, line := range rows[:min(len(rows), strings.Count(code, "\n")+1)] {
-		body.rows = append(body.rows, visualWrap(line, r.width)...)
+		body.rows = append(body.rows, visualWrap(line, wrapWidth)...)
+	}
+	if r.width >= 6 {
+		body.labels = append(body.labels, codeLabel{start, len(body.rows), code})
 	}
 }

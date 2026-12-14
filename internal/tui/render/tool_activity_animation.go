@@ -24,35 +24,42 @@ func AnimateToolActivity(row string, theme config.Theme, frame int) string {
 	}
 	start := ansi.StringWidth(plain[:location[0]]) + 2 // Keep the status marker in its original color.
 	end := ansi.StringWidth(strings.TrimRight(plain, " │"))
-	return animateForeground(row, theme, frame, start, end, "assistant")
+	return animateForeground(row, theme, frame, start, end)
 }
 
-// AnimateWorkingLine matches the input frame's palette, with a left-to-right
-// gradient and the same gentle highlight sweep, without adding a spinner.
+// AnimateWorkingLine sweeps a soft dim band across normal text. Unlike tool
+// activity it never adds a highlight or borrows the input border palette.
 func AnimateWorkingLine(row string, theme config.Theme, frame int) string {
 	plain := ansi.Strip(row)
-	width := ansi.StringWidth(plain)
-	palette, _ := frames.Palette(theme.FramePreset, "input")
-	if palette[0] == palette[1] {
-		c := palette[0]
-		return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[39m", c[0], c[1], c[2], plain)
+	normal, ok := themeRGB(theme.Text)
+	dim, hasDim := themeRGB(visualDim(theme))
+	if !ok || !hasDim || plain == "" {
+		return paint(plain, theme.Text)
 	}
-	var gradient strings.Builder
+	sweep := highlightSweep(frame, ansi.StringWidth(plain))
+	var out strings.Builder
+	var previous [3]int
 	column := 0
 	for seq, cells := range sequences(plain) {
+		blend := sweep(column)
 		var color [3]int
 		for c := range color {
-			color[c] = palette[0][c] + (palette[1][c]-palette[0][c])*column/max(1, width-1)
+			color[c] = int(math.Round(normal[c] + (dim[c]-normal[c])*blend))
 		}
-		fmt.Fprintf(&gradient, "\x1b[38;2;%d;%d;%dm%s\x1b[39m", color[0], color[1], color[2], seq)
+		if out.Len() == 0 || color != previous {
+			fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm", color[0], color[1], color[2])
+			previous = color
+		}
+		out.WriteString(seq)
 		column += cells
 	}
-	return animateForeground(gradient.String(), theme, frame, 0, width, "input")
+	out.WriteString("\x1b[39m")
+	return out.String()
 }
 
-func animateForeground(row string, theme config.Theme, frame, start, end int, kind string) string {
+func animateForeground(row string, theme config.Theme, frame, start, end int) string {
 	sweep := highlightSweep(frame, end-start)
-	palette, _ := frames.Palette(theme.FramePreset, kind)
+	palette, _ := frames.Palette(theme.FramePreset, "assistant")
 	if palette[0] == palette[1] {
 		return row
 	}

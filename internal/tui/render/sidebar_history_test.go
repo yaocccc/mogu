@@ -32,7 +32,7 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 					t.Fatalf("hover changed the foreground of row %d: %q", i, row)
 				}
 				require.Thatf(t, ansi.Strip(row) == ansi.Strip(idle[layout.HistoryStart+i]) && ansi.StringWidth(row) == tc.width, "hover changed text or width of row %d", i)
-				lit := highlighted(row)
+				lit := highlighted(row, cardBackground(theme))
 				for column := range tc.width {
 					want := i+layout.HistoryOffset == hover && column >= start && column < start+inner
 					if lit[column] != want {
@@ -40,21 +40,21 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 					}
 				}
 				require.Thatf(t, i+layout.HistoryOffset == hover || row == idle[layout.HistoryStart+i], "row %d restyled without hover", i)
-				require.Thatf(t, stripBackground(row) == idle[layout.HistoryStart+i], "row %d foreground differs apart from background: %q", i, row)
+				require.Thatf(t, stripBackground(row, cardBackground(theme)) == idle[layout.HistoryStart+i], "row %d foreground differs apart from background: %q", i, row)
 			}
 		}
 	}
 }
 
 // highlighted reports, per cell, whether the card background is set.
-func highlighted(line string) []bool {
+func highlighted(line, bg string) []bool {
 	var cells []bool
 	on := false
 	var state byte
 	for len(line) > 0 {
 		seq, width, n, next := ansi.DecodeSequence(line, state, nil)
 		line, state = line[n:], next
-		if seq == cardBackground {
+		if seq == bg {
 			on = true
 		} else if sgrResetsBackground(seq) {
 			on = false
@@ -67,14 +67,15 @@ func highlighted(line string) []bool {
 }
 
 // stripBackground removes only the background escapes added by highlighting.
-func stripBackground(s string) string {
-	return strings.NewReplacer(cardBackground, "", "\x1b[49m", "").Replace(s)
+func stripBackground(s, bg string) string {
+	return strings.NewReplacer(bg, "", "\x1b[49m", "").Replace(s)
 }
 
 func TestRowHighlightSurvivesResets(t *testing.T) {
 	line := paint("a", "#ff0000") + "\x1b[38;2;0;0;0mb\x1b[39m" + "\x1b[0mc\x1b[mdz"
-	got := rowHighlight(line, 8)
-	lit := highlighted(got)
+	theme := testTheme()
+	got := rowHighlight(line, 8, theme)
+	lit := highlighted(got, cardBackground(theme))
 	require.Thatf(t, ansi.StringWidth(got) == 8 && len(lit) == 8, "width: %q", got)
 	for i, on := range lit {
 		require.Thatf(t, on, "column %d lost the background: %q", i, got)

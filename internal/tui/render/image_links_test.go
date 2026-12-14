@@ -78,7 +78,7 @@ func TestImageReferencesKeepBubbleBackground(t *testing.T) {
 		theme := styledTheme(style)
 		bg := messageBackground("user", theme)
 		if style == config.MessageStyle3 {
-			bg = cardBackground
+			bg = cardBackground(theme)
 		}
 		for _, width := range []int{40, 100} {
 			for _, text := range texts {

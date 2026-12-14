@@ -6,6 +6,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 // messageTarget is a half-open run of terminal cells on one transcript row.
@@ -13,10 +16,19 @@ import (
 type messageTarget struct {
 	row, start, end int
 	target          string
+	copyOnly        bool
 }
 
-// MessageTargetAt returns the destination under a document-relative terminal cell.
-func (d Document) MessageTargetAt(row, cell int) (string, bool) {
+// MessageAction distinguishes a copy button from an openable destination.
+// Code is never passed to the link or file resolver.
+type MessageAction struct {
+	Text       string
+	CopyOnly   bool
+	Start, End int // document cells of the target on its row
+}
+
+// MessageTargetAt returns the action under a document-relative terminal cell.
+func (d Document) MessageTargetAt(row, cell int) (MessageAction, bool) {
 	i := sort.Search(len(d.messageTargets), func(i int) bool {
 		s := d.messageTargets[i]
 		return s.row > row || (s.row == row && s.end > cell)
@@ -24,10 +36,10 @@ func (d Document) MessageTargetAt(row, cell int) (string, bool) {
 	if i < len(d.messageTargets) {
 		s := d.messageTargets[i]
 		if s.row == row && s.start <= cell {
-			return s.target, true
+			return MessageAction{Text: s.target, CopyOnly: s.copyOnly, Start: s.start, End: s.end}, true
 		}
 	}
-	return "", false
+	return MessageAction{}, false
 }
 
 func appendMessageTargets(dst, src []messageTarget, row, cell int) []messageTarget {
@@ -38,6 +50,60 @@ func appendMessageTargets(dst, src []messageTarget, row, cell int) []messageTarg
 		dst = append(dst, s)
 	}
 	return dst
+}
+
+func copyButton(theme config.Theme) string { return tr(theme, "Copy", "复制") }
+
+// HoverCopy repaints the dim code copy button at cells [start, end) of a
+// rendered row in the normal text color, keeping the block background.
+func HoverCopy(line string, start, end int, theme config.Theme) string {
+	button := copyButton(theme)
+	if ansi.Strip(ansi.Cut(line, start, end)) != button {
+		return line
+	}
+	return strings.Replace(line, paint(button, theme.Muted), paint(button, theme.Text), 1)
+}
+
+// Include a gap before Copy and one cell of background after the content.
+func snugCodeWidth(rows []string, buttonWidth int) int {
+	w := ansi.StringWidth(rows[0]) + 1 + buttonWidth
+	for _, row := range rows[1:] {
+		w = max(w, ansi.StringWidth(row))
+	}
+	return w + 1
+}
+
+// decorateCode runs on section-owned rows after measuring the bubble. Its
+// padding must not widen compact messages or be trimmed as prose whitespace.
+// A snug block is only as wide as its longest row and its header.
+func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, width int, bg string, snug bool, theme config.Theme) {
+	if len(labels) == 0 {
+		return
+	}
+	button := copyButton(theme)
+	bw := ansi.StringWidth(button)
+	for _, label := range labels {
+		y := label.row - top
+		w, pad := width, 0
+		if snug {
+			w = min(width, snugCodeWidth(rows[y:label.end-top], bw))
+			pad = 1
+		}
+		if x := w - pad - bw; label.code != "" && x >= 0 {
+			title := fit(rows[y], max(0, x-1))
+			rows[y] = title + strings.Repeat(" ", x-ansi.StringWidth(title)) + paint(button, theme.Muted)
+			d.messageTargets = append(d.messageTargets, messageTarget{
+				row: label.row, start: left + x, end: left + x + bw, target: label.code, copyOnly: true,
+			})
+		}
+		for i := y; i < label.end-top; i++ {
+			rows[i] = backgroundRow(rows[i], w, bg)
+		}
+	}
+	sort.Slice(d.messageTargets, func(i, j int) bool {
+		a, b := d.messageTargets[i], d.messageTargets[j]
+		return a.row < b.row || a.row == b.row && a.start < b.start
+	})
 }
 
 func tokenSeparator(r rune) bool {
@@ -76,7 +142,7 @@ func markdownDestination(raw string) string {
 // Inspect renderer-generated OSC 8 before framing and consume it (don't let
 // the terminal open arbitrary schemes). For ordinary paths, require an exact
 // source token to avoid manufacturing destinations by joining unrelated lines.
-func messageRows(source string, rows []string) ([]string, []messageTarget) {
+func messageRows(source string, rows []string, labels []codeLabel) ([]string, []messageTarget) {
 	candidates := map[string]bool{}
 	lengths := map[int]bool{}
 	for token := range strings.FieldsFuncSeq(Clean(source), tokenSeparator) {
@@ -111,6 +177,12 @@ func messageRows(source string, rows []string) ([]string, []messageTarget) {
 	var link string
 	var inLink bool
 	for y, row := range rows {
+		if len(labels) > 0 && labels[0].row == y {
+			// A language tag may itself resemble a path. Headers are UI only.
+			flush()
+			labels = labels[1:]
+			continue
+		}
 		hasOSC := strings.Contains(row, "\x1b]8;")
 		if !hasOSC && !inLink && len(candidates) == 0 {
 			continue
@@ -137,7 +209,7 @@ func messageRows(source string, rows []string) ([]string, []messageTarget) {
 					if i >= 0 && targets[i].target == link && targets[i].row == y && targets[i].end == x {
 						targets[i].end += cells
 					} else {
-						targets = append(targets, messageTarget{y, x, x + cells, link})
+						targets = append(targets, messageTarget{row: y, start: x, end: x + cells, target: link})
 					}
 				}
 			} else if len(candidates) > 0 {

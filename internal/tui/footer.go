@@ -877,7 +877,7 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 		} else if start+hover != cursor {
 			row := frame[i]
 			content := ansi.Cut(row, footerInset, box.w-footerInset)
-			footerFrameRow(frame, i, box.w, render.SidebarHoverRow(content, inner))
+			footerFrameRow(frame, i, box.w, render.SidebarHoverRow(content, inner, th))
 		}
 	}
 	overlay(rows, frame, box.x, box.y, w)

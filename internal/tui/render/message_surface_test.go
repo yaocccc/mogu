@@ -27,15 +27,16 @@ func TestMessageBackgroundAdaptsToTheme(t *testing.T) {
 		if bg == "#fafafa" {
 			theme.Text = "#303030"
 		}
-		user, tool := messageBackground("user", theme), messageBackground("tool", theme)
-		require.Thatf(t, user != "" && tool != "" && user != tool, "bg %q: user %q tool %q", bg, user, tool)
+		for _, kind := range []string{"tool", "edit", "worker"} {
+			require.Thatf(t, messageBackground(kind, theme) == cardBackground(theme), "bg %q: %s should match the selected session", bg, kind)
+		}
 		require.That(t, messageBackground("assistant", theme) == "", "assistant painted")
 		base, ok := themeRGB(bg)
 		if !ok {
 			base = [3]float64{24, 24, 28}
 		}
-		for _, sgr := range []string{user, tool} {
-			c := surfaceRGB(t, sgr)
+		for _, kind := range []string{"user", "system"} {
+			c := surfaceRGB(t, messageBackground(kind, theme))
 			for i := range c {
 				if d := c[i] - base[i]; d > 40 || d < -40 {
 					t.Fatalf("bg %q: surface %v too far from %v", bg, c, base)
@@ -43,8 +44,9 @@ func TestMessageBackgroundAdaptsToTheme(t *testing.T) {
 			}
 		}
 	}
-	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle3} {
-		require.Thatf(t, messageBackground("user", config.Theme{MessageStyle: style, Text: "#ffffff"}) == "", "%q painted", style)
+	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle3, config.MessageStylePane} {
+		theme := config.Theme{MessageStyle: style, Text: "#ffffff"}
+		require.Thatf(t, messageBackground("user", theme) == "" && messageBackground("tool", theme) == "", "%q painted", style)
 	}
 }
 

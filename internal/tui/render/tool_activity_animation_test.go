@@ -7,7 +7,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
-	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -92,18 +91,23 @@ func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
 	}
 }
 
-func TestWorkingGradientMatchesInputPalette(t *testing.T) {
-	for _, preset := range []string{"", "gradient-lavender", "gradient-indigo", "gradient-frost", "gradient-lilac"} {
-		theme := testTheme()
-		theme.FramePreset = preset
-		const text = "2 turns · ↑35k ↓1k · 28s"
-		row := AnimateWorkingLine(text, theme, 13) // Pause exposes the base gradient.
-		require.That(t, ansi.Strip(row) == text, "working gradient changed text")
+func TestWorkingSweepDimsNormalText(t *testing.T) {
+	const text = "运行中 👩‍💻 · ↑35k ↓1k · 28s"
+	theme := testTheme()
+	theme.Text, theme.Dim = "#cccccc", "#666666"
+	for _, frame := range []int{0, 5, 13, 14} {
+		row := AnimateWorkingLine(text, theme, frame)
+		require.That(t, ansi.Strip(row) == text, "working sweep changed text")
 		colors := activityTestColors(row)
-		palette, _ := frames.Palette(preset, "input")
-		require.Thatf(t, colors[0] == palette[0] && colors[len(colors)-1] == palette[1], "%s working gradient does not match input border", preset)
-		require.That(t, row != AnimateWorkingLine(text, theme, 5), "working highlight stopped moving")
+		require.That(t, len(colors) == ansi.StringWidth(text), "working sweep changed width")
+		dimmed := false
+		for _, c := range colors {
+			require.Thatf(t, c[0] == c[1] && c[1] == c[2] && c[0] >= 102 && c[0] <= 204, "outside dim/normal range: %v", c)
+			dimmed = dimmed || c[0] < 204
+		}
+		require.That(t, dimmed == (frame < 13), "sweep should pause at normal brightness")
 	}
+	require.That(t, AnimateWorkingLine(text, theme, 0) != AnimateWorkingLine(text, theme, 5), "dim band did not move")
 }
 
 func TestActivityHeadingRowsMatchCachedAndUncachedLayout(t *testing.T) {

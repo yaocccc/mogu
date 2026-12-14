@@ -57,16 +57,22 @@ make build          # bin/mogu and bin/mogud
 For local iteration, run these commands at the repository root. `make` creates and cleans up the test sandboxes automatically.
 
 ```bash
-make test-changed                           # Quick check for uncommitted changes
+make test-fast                              # Focused feedback after an edit
+make test-fast RACE=1                       # Same scope, with the Go race detector
+make test-changed                           # Directly edited packages; also accepts RACE=1
 make test PKG=./internal/daemon RUN=Compact  # Filter by package and test name regex
 make test PKG=./internal/tui/...            # Run a package subtree
 make test                                   # All Go tests
 make test-race                              # All race tests; also accepts PKG and RUN
 ```
 
-`make test-changed` compares the working tree with `HEAD`, including staged and non-ignored untracked files. It tests directly edited Go packages, not their dependents. Changes to `go.mod`, `go.sum` or shared test code under `tests/`, or removing a whole package, trigger all Go tests. Web code changes also run `npm test` (run `npm ci` in `web/` first). This quick check excludes race and browser tests and does not replace a full regression run before merging.
+`make test-changed` compares the working tree with `HEAD`, including staged and non-ignored untracked files. It tests directly edited Go packages, not their dependents. Changes to `go.mod`, `go.sum` or shared test code under `tests/`, or removing a whole package, trigger all Go tests. Web code changes also run `npm test` (run `npm ci` in `web/` first). Add `RACE=1` to run Go tests with the race detector instead of running them twice.
 
-Full runs and exact `PKG=./internal/daemon` or `PKG=./internal/tui` selections compile each of these packages once and shard its tests across independent sandboxes based on CPU count. Go schedules the other packages. `RUN` and package patterns use native `go test`. Use `JOBS=2` to reduce resource usage or `make test JOBS=1` to disable sharding when investigating order-dependent failures.
+`make test-fast` narrows that scope to top-level tests in edited `*_test.go` files and in `x_test.go` next to an edited `x.go`. Missing siblings, resource edits and deletions fall back to the whole package. For Web source edits it tries Vitest related tests, falling back to all unit tests if none match. An explicit `RUN` takes precedence over automatic filtering. Shared helpers may affect tests outside this selection. Neither incremental target runs browser tests or replaces a full regression run before merging.
+
+Full runs and exact `PKG=./internal/daemon` or `PKG=./internal/tui` selections compile each of these packages once and shard its tests across independent sandboxes based on CPU count. Go schedules the other packages. `RUN` and package patterns use native `go test`. Successful runs save only top-level test names and timings in `GOCACHE/mogu-shards` to balance future runs, never to skip tests. Use `make test JOBS=1` to disable sharding when investigating order-dependent failures.
+
+**Keeping the desktop responsive:** On Linux with `taskset`, Make builds, tests and Web E2E share the first half of the allowed logical CPUs (rounded up) at lower priority. Use `make test MOGU_CPUS=4` for a smaller budget, or `MOGU_CPUS=all` for all allowed CPUs. `JOBS` changes sharding, not the CPU budget. Other platforms have no guaranteed hard limit. Direct `go` commands bypass the wrapper; use e.g. `bash tests/local-cpu.sh go vet ./...` to apply it.
 
 ### Reproduce CI checks
 

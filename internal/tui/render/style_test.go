@@ -13,17 +13,21 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestTransparentBackgrounds(t *testing.T) {
+func TestTransparentBackgroundsOutsideCode(t *testing.T) {
 	items := []view.Item{
 		{ID: "u", Role: "user", Text: "# Heading\n\nParagraph with `inline code`, **bold**, ~~strike~~ and [link](https://example.com).\n\n> quoted\n\n---\n\n```go\nfunc main() { println(42) }\n```"},
 		{ID: "a", Role: "assistant", Text: "# Answer\n\n```text\ncode output\n```\n\n| Table | Value |\n|---|---|\n| a | b |", Thinking: "thinking"},
 		{ID: "t", Role: "tool", ToolName: "bash", Text: "output", Arguments: json.RawMessage(`{"command":"pwd"}`)},
 	}
 	doc := Transcript(items, testTheme(), Options{Width: 80, ExpandTools: true, ShowThinking: true})
-	// 49/default background reset is allowed; actual color fills are not.
+	// Only code may paint a background; prose, tools and frames stay transparent.
 	sgr := regexp.MustCompile("\x1b\\[([0-9;:]*)m")
 	require.That(t, len(sgr.FindAllStringSubmatch(doc.FullText(), -1)) != 0, "transparency assertion requires ANSI-colored Markdown output")
-	for _, rendered := range []string{doc.FullText()} {
+	for rendered := range strings.SplitSeq(doc.FullText(), "\n") {
+		plain := ansi.Strip(rendered)
+		if strings.Contains(plain, "inline code") || strings.Contains(plain, "Copy") || strings.Contains(plain, "code output") {
+			continue
+		}
 		for _, match := range sgr.FindAllStringSubmatch(rendered, -1) {
 			params := strings.FieldsFunc(match[1], func(r rune) bool { return r == ';' || r == ':' })
 			for i := 0; i < len(params); i++ {

@@ -58,7 +58,9 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 
 ## 验证
 
-日常迭代先用 `make test-changed` 快速检查未提交的改动（只测直接改动的 Go 包，Web 有改动时跑单测，不含依赖方、竞态和浏览器测试），或只跑受影响的包或用例，例如 `make test PKG=./internal/daemon RUN=Compact`；并发相关改动可用同样筛选跑 `make test-race`。按改动风险扩大范围，不必每次编辑都重复全量。跨模块或发布前用 `make test` 和 `make test-race` 做全量回归。Go 测试自动隔离环境，全量或精确指定包时默认对 daemon 和 tui 包按 CPU 数分片；排查顺序相关问题时加 `JOBS=1`。
+日常小改动先用 `make test-fast`（同名 Go 测试文件、相关 Web 单测，无法定位时扩大范围）。并发相关改动直接用 `make test-fast RACE=1`，不必先跑同范围普通测试。若工作区有其他任务或改动了共享夹具，优先精确指定本任务的包和用例，例如 `make test PKG=./internal/daemon RUN=Compact`，竞态检查用 `make test-race` 加相同筛选。不要把筛选结果当成全量通过。
+
+功能完成可用 `make test-changed` 或 `make test-changed RACE=1` 检查直接修改的整包；两个增量入口都不追踪反向依赖，不跑浏览器。跨模块或发布前用 `make test` 和 `make test-race` 做全量回归。避免多个任务并发跑重型检查或每次编辑重复跑全量。优先使用带 CPU 预算和沙箱的 Make 入口；用户还有其他重负载时可加 `MOGU_CPUS=4`。排查测试顺序问题用 `JOBS=1` 关闭分片。
 
 需要复现 CI 的完整检查时，在仓库根目录运行（同一个 shell）：
 

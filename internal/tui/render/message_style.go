@@ -61,10 +61,9 @@ func toolGutterMarker(theme config.Theme, last bool) string {
 	return paint(Variant(last, "└ ", "│ "), visualDim(theme))
 }
 
-// minimalStyle reports the borderless message styles (style2/style3). Empty
-// and style1 keep the bordered layout.
+// minimalStyle reports the borderless layouts. Empty and style1 keep borders.
 func minimalStyle(theme config.Theme) bool {
-	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3
+	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3 || theme.MessageStyle == config.MessageStylePane
 }
 
 // messageMargins returns the blank columns left and right of the message
@@ -179,7 +178,7 @@ func minimalFrame(body []string, title string, width int, kind string, right boo
 			s = backgroundRow(s, width, bg)
 		}
 		if marked {
-			s = rowHighlight(s, width)
+			s = rowHighlight(s, width, theme)
 		}
 		return prefix + s
 	}

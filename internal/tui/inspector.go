@@ -138,34 +138,34 @@ func (m *Model) inspectorContains(x, y int) bool {
 	return width > 0 && m.inspectorOpen() && x >= left && x < left+width && y >= 0 && y < m.height
 }
 
-func (m *Model) inspectorInset() int {
-	if _, width := m.inspectorBounds(); width < 4 {
-		return 1
+// inspectorContentBounds excludes the divider and horizontal padding.
+// Fullscreen details replace the transcript, so there is no divider.
+func (m *Model) inspectorContentBounds() (x, width int) {
+	left, width := m.inspectorBounds()
+	if m.width < 60 {
+		pad := min(1, max(0, (width-1)/2))
+		return left + pad, width - 2*pad
 	}
-	return 2
+	start, inner := render.SidebarContentBounds(width, false)
+	return left + start, inner
 }
 
-// Worker status and contract controls stay pinned above the scrollable rows.
 func (m *Model) inspectorBodyTop() int {
 	w := m.inspector.worker
-	if !w.conversation() {
-		return 2
+	if w.conversation() && w.contractPreview != "" {
+		return 2 // title and contract control
 	}
-	if w.contractPreview != "" {
-		return 4
-	}
-	return 3
+	return 1
 }
 
-func (m *Model) inspectorBodyHeight() int { return max(0, m.height-m.inspectorBodyTop()-2) }
+func (m *Model) inspectorBodyHeight() int { return max(0, m.height-m.inspectorBodyTop()-1) }
 
 func (m *Model) inspectorContractTarget(x, y int) bool {
-	if y != 3 || m.inspectorBodyTop() != 4 || y >= m.height-2 {
+	if y != 1 || m.inspectorBodyTop() != 2 || y >= m.height-1 {
 		return false
 	}
-	left, width := m.inspectorBounds()
-	inset := m.inspectorInset()
-	return x >= left+inset && x < left+width-inset
+	left, width := m.inspectorContentBounds()
+	return x >= left && x < left+width
 }
 
 // openInspector shows block's details: the tool, or one Worker task, whose
@@ -231,14 +231,13 @@ func (m *Model) inspectorRows() render.DocumentRows {
 	if !ok {
 		return render.DocumentRows{}
 	}
-	_, width := m.inspectorBounds()
-	bodyWidth := max(1, width-2*m.inspectorInset())
+	_, bodyWidth := m.inspectorContentBounds()
 	p := &m.inspector
 	if m.freezing(selPane, m.cur.id) {
 		return p.rows // the held selection's snapshot (selection.go)
 	}
 	if m.resizing() && inspectorRowCount(p.rows) > 0 && p.title != "" {
-		return p.rows // clipped by the frame until the divider is let go
+		return p.rows // clipped until the divider is let go
 	}
 	defer func() { m.adoptRows(selPane, p.rows) }()
 	if w := p.worker; w.conversation() {
@@ -293,10 +292,9 @@ func inspectorRowCount(rows render.DocumentRows) int {
 	return rows.LineCount()
 }
 
-// inspectorView frames the title, optional Worker controls, scrollable body
-// and position footer like the sidebar.
+// inspectorView lays out the title, optional contract, scrollable body and footer.
 func (m *Model) inspectorView() []string {
-	left, width := m.inspectorBounds()
+	left, width := m.inspectorContentBounds()
 	h := m.height
 	rows := m.inspectorRows()
 	count := inspectorRowCount(rows)
@@ -314,20 +312,22 @@ func (m *Model) inspectorView() []string {
 	}
 	title = line(title)
 	if rect, ok := m.inspectorCloseRect(); ok {
-		title = fit(title, rect.x-left-m.inspectorInset()) + paint(m.inspectorCloseButton(), m.inspectorButtonColor(rect))
+		title = fit(title, rect.x-left) + paint(m.inspectorCloseButton(), m.inspectorButtonColor(rect))
 	}
 	out := []string{title}
 	top := m.inspectorBodyTop()
-	if w.conversation() {
-		bodyWidth := max(1, width-2*m.inspectorInset())
-		out = append(out, m.workerStatusRow(w, bodyWidth))
-		if w.contractPreview != "" {
-			label := render.Variant(w.contractOpen, "▾ ", "▸ ") + m.tr("Task contract", "任务契约")
-			row := paint(label, th.Accent)
-			if !w.contractOpen {
-				row += paint("  "+w.contractPreview, th.Muted)
-			}
-			out = append(out, clip(row, bodyWidth))
+	var contractStart, contractEnd int
+	if top == 2 {
+		label := render.Variant(w.contractOpen, "⌄ ", "› ") + m.tr("Task contract", "任务契约")
+		row := paint(label, th.Accent)
+		if !w.contractOpen {
+			row += paint("  "+w.contractPreview, th.Muted)
+		}
+		out = append(out, render.SidebarHoverRow(clip(row, width), width, th))
+		// workerInputItems puts the expanded contract before the conversation.
+		if w.contractOpen && len(w.doc.Blocks) > 0 && w.doc.Blocks[0].Role == render.MarkdownRole {
+			b := w.doc.Blocks[0]
+			contractStart, contractEnd = w.head+b.Start, w.head+b.End
 		}
 	}
 	var activity map[int]bool
@@ -342,6 +342,14 @@ func (m *Model) inspectorView() []string {
 	if m.side.pointerKnown {
 		_, button, showButton = m.paneInspectBlock(m.side.pointerX, m.side.pointerY)
 	}
+	copyRow, copyAt := -1, render.MessageAction{}
+	if m.side.pointerKnown {
+		if col, r, ok := m.paneDocCell(m.side.pointerX, m.side.pointerY); ok {
+			if a, ok := w.doc.MessageTargetAt(r, col); ok && a.CopyOnly {
+				copyRow, copyAt = r+w.head, a
+			}
+		}
+	}
 	for i := 0; i < m.inspectorBodyHeight(); i++ {
 		line := ""
 		if row := m.inspector.offset + i; row < count {
@@ -350,21 +358,32 @@ func (m *Model) inspectorView() []string {
 				line = render.AnimateToolActivity(line, th, m.frame)
 			}
 			line = m.docHighlight(selPane, rows, row, line)
+			if row == copyRow {
+				line = render.HoverCopy(line, copyAt.Start, copyAt.End, th)
+			}
+			if row >= contractStart && row < contractEnd {
+				line = render.SidebarHoverRow(line, width, th)
+			}
 			if showButton && button.y == i+top {
-				x := button.x - left - m.inspectorInset()
+				x := button.x - left
 				line = backdrop(line, 0, x) + paint(m.toolInspectButton(), m.inspectorButtonColor(button)) + backdrop(line, x+button.w, max(x+button.w, ansi.StringWidth(line)))
 			}
 		}
 		out = append(out, line)
 	}
-	if h > 3 {
+	if h > top {
 		status := fmt.Sprintf(m.tr("%d–%d / %d · wheel · Esc", "%d–%d / %d · 滚轮 · Esc"), min(count, m.inspector.offset+1), min(count, m.inspector.offset+m.inspectorBodyHeight()), count)
 		out = append(out, paint(status, th.Muted))
 	}
-	if h < 3 {
-		out = nil
+	out = fitRows(out, width, h)
+	pad := strings.Repeat(" ", min(1, max(0, (m.lay.detailW-width)/2)))
+	for i := range out {
+		out[i] = pad + out[i] + pad
 	}
-	return fitRows(render.ToolResultFrame(out, width, th), width, h)
+	if !m.inspectorFullscreen() {
+		render.SidebarDivider(out, false, th)
+	}
+	return out
 }
 
 // inspectorButtonColor brightens a button while the pointer is on it.
@@ -375,13 +394,12 @@ func (m *Model) inspectorButtonColor(r hitRect) string {
 
 // inspectorCloseRect is the close button in screen coordinates.
 func (m *Model) inspectorCloseRect() (hitRect, bool) {
-	left, width := m.inspectorBounds()
-	inset := m.inspectorInset()
+	left, width := m.inspectorContentBounds()
 	w := ansi.StringWidth(m.inspectorCloseButton())
-	if width-2*inset < w || m.height < 3 {
+	if width < w || m.height < 1 {
 		return hitRect{}, false
 	}
-	return hitRect{x: left + width - inset - w, y: 1, w: w}, true
+	return hitRect{x: left + width - w, y: 0, w: w}, true
 }
 
 func (m *Model) inspectorCloseTarget(x, y int) bool {
@@ -394,11 +412,10 @@ func (m *Model) inspectorCloseTarget(x, y int) bool {
 
 // inspectorBackTarget is the "← Back" label of a nested page's title.
 func (m *Model) inspectorBackTarget(x, y int) bool {
-	if m.inspector.parent == nil || !m.inspectorContains(x, y) || !m.pointerInteractive() || y != 1 {
+	if m.inspector.parent == nil || !m.inspectorContains(x, y) || !m.pointerInteractive() || y != 0 {
 		return false
 	}
-	left, _ := m.inspectorBounds()
-	start := left + m.inspectorInset()
+	start, _ := m.inspectorContentBounds()
 	return x >= start && x < start+ansi.StringWidth(m.inspectorBackLabel())
 }
 
@@ -410,16 +427,15 @@ func (m *Model) paneDocCell(x, y int) (col, row int, ok bool) {
 	if !w.conversation() || !w.loaded || !m.inspectorContains(x, y) || y < top || y >= top+m.inspectorBodyHeight() {
 		return 0, 0, false
 	}
-	left, width := m.inspectorBounds()
-	inset := m.inspectorInset()
-	if x < left+inset || x >= left+width-inset {
+	left, width := m.inspectorContentBounds()
+	if x < left || x >= left+width {
 		return 0, 0, false
 	}
 	row = m.inspector.offset + y - top - w.head
 	if row < 0 || row >= w.doc.LineCount() {
 		return 0, 0, false
 	}
-	return x - left - inset, row, true
+	return x - left, row, true
 }
 
 // paneSurface is the open recording as an inspect surface.
@@ -447,8 +463,8 @@ func (m *Model) paneInspectBlock(x, y int) (render.Block, hitRect, bool) {
 	if !ok {
 		return render.Block{}, hitRect{}, false
 	}
-	left, _ := m.inspectorBounds()
-	rect.x += left + m.inspectorInset()
+	left, _ := m.inspectorContentBounds()
+	rect.x += left
 	top := m.inspectorBodyTop()
 	rect.y += w.head + top - m.inspector.offset
 	if rect.y < top || rect.y >= top+m.inspectorBodyHeight() {

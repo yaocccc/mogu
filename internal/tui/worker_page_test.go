@@ -157,8 +157,10 @@ func TestWorkerPageLiveFollowAndBack(t *testing.T) {
 	var p proto.WorkerTranscriptParams
 	expect(t, d, proto.MethodSessionWorkerTranscript, &p)
 	require.Thatf(t, p.Session == "a" && p.ToolID == "call-w" && p.Task != nil && *p.Task == 0 && p.Revision == 0 && p.ID == "", "params %+v", p)
-	mustContain(t, m, "只读 · Port cards", "CHILD_PROMPT", "CHILD_REPLY_0", "实时 · 只读 · fixture-worker")
-	mustNotContain(t, m, "简要详情")
+	mustContain(t, m, "只读 · Port cards", "CHILD_PROMPT", "CHILD_REPLY_0", "fixture-worker")
+	mustNotContain(t, m, "简要详情", "实时 · 只读")
+	replyX, _, found := findText(m, "CHILD_REPLY_0")
+	require.That(t, found && replyX == m.lay.detailX+2, "reply should start one cell after the divider")
 
 	// The recording grows; the next read carries the revision.
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 2, Items: childItems(30), Model: "test/fixture-worker", Busy: true}))
@@ -171,7 +173,7 @@ func TestWorkerPageLiveFollowAndBack(t *testing.T) {
 	left, _ := m.inspectorBounds()
 	wheelAt(m, left+4, 10, false)
 	before := m.inspector.offset
-	mustContain(t, m, "实时 · 只读 · 已暂停")
+	require.That(t, !m.inspector.worker.follow, "scrolling up did not pause following")
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 3, Items: childItems(31), Model: "test/fixture-worker", Busy: true}))
 	pollPage(t, m)
 	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
@@ -212,8 +214,8 @@ func TestWorkerPageEndedStopsAndDropsLateReplies(t *testing.T) {
 		Tag: request{method: proto.MethodSessionWorkerTranscript, session: "a", tab: m.cur.id, action: actWorker, version: first.gen}}
 	drain(t, m, m.receive(stale))
 	mustNotContain(t, m, "STALE")
-	mustContain(t, m, "CHILD_REPLY_1", "只读 · completed")
-	mustNotContain(t, m, "实时")
+	mustContain(t, m, "CHILD_REPLY_1")
+	mustNotContain(t, m, "实时", "只读 · completed")
 	// Ended: no more reads.
 	require.That(t, m.ensureWorkerPoll() == nil, "ended page still polls")
 	drain(t, m, m.update(workerPollMsg{m.inspector.worker.gen}))
@@ -265,7 +267,7 @@ func TestWorkerPageIncompleteAndOmitted(t *testing.T) {
 	expect(t, d, proto.MethodSessionWorkerTranscript, nil)
 	wheelAt(m, m.lay.detailX+4, 10, false)
 	wheelAt(m, m.lay.detailX+4, 10, false)
-	mustContain(t, m, "已省略较早的 12 项内容", "记录不完整 · failed", "WORKER_CHILD_CRASHED", "记录不完整 · 只读")
+	mustContain(t, m, "已省略较早的 12 项内容", "记录不完整 · failed", "WORKER_CHILD_CRASHED")
 	m.setLanguage(i18n.English)
 	mustContain(t, m, "12 earlier items omitted", "Incomplete recording · failed", "WORKER_CHILD_CRASHED")
 
@@ -319,11 +321,12 @@ func TestWorkerPageTogglesAndNested(t *testing.T) {
 	require.That(t, m.pointerShapeAt(target.x, target.y) == pointerHand && strings.Contains(screen(m), m.toolInspectButton()), "pane button not shown")
 	clickCell(m, target.x, target.y)
 	mustContain(t, m, "← 返回 · ", "/tmp/child.go")
-	require.That(t, m.pointerShapeAt(left+m.inspectorInset(), 1) == pointerHand, "back label is not a target")
+	backX, _ := m.inspectorContentBounds()
+	require.That(t, m.pointerShapeAt(backX, 0) == pointerHand, "back label is not a target")
 	press(t, m, key(tea.KeyEscape))
 	mustContain(t, m, "只读 · Port cards")
 	clickCell(m, target.x, target.y)
-	clickCell(m, left+m.inspectorInset(), 1)
+	clickCell(m, backX, 0)
 	mustContain(t, m, "只读 · Port cards")
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, !m.inspectorOpen(), "still open")

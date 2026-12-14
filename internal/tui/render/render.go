@@ -430,7 +430,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	var doc Document
 	var rows []string
 	var spans []ContentSpan
-	var labels []int
+	var labels []codeLabel
 	switch {
 	case assistantItem(it):
 		owner = "assistant"
@@ -441,6 +441,10 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		rows = rendered.rows
 		labels = rendered.appendLabels(labels, 0)
 		doc.messageTargets = appendMessageTargets(nil, rendered.targets, 0, margin)
+		if len(labels) > 0 {
+			rows = slices.Clone(rows)
+			doc.decorateCode(rows, labels, 0, margin, width, surfaceSGR(surfaceColor("code", theme)), false, theme)
+		}
 	case it.Role == "user":
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)
@@ -500,8 +504,8 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	for _, row := range rows[len(spans):] {
 		spans = append(spans, contentSpan(row, 0))
 	}
-	for _, y := range labels {
-		spans[y] = ContentSpan{}
+	for _, label := range labels {
+		spans[label.row] = ContentSpan{}
 	}
 	rows = withMargins(rows, owner, opts.Width, theme)
 	if margin > 0 {
@@ -519,7 +523,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	return doc
 }
 
-func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opts Options, width, margin int, md markdownFunc, labels *[]int) ([]string, []ContentSpan) {
+func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opts Options, width, margin int, md markdownFunc, labels *[]codeLabel) ([]string, []ContentSpan) {
 	inner := assistantInner(width, theme)
 	toolIndent := min(2, max(0, inner-1))
 	var body []string
@@ -611,6 +615,9 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 	if activityRow >= 0 {
 		doc.ActivityRows = []int{activityRow}
 	}
+	if !framed || minimalStyle(theme) {
+		doc.decorateCode(body, *labels, top, cell, inner, cardBackground(theme), true, theme)
+	}
 	if !framed || len(body) == 0 {
 		return body, nil
 	}
@@ -631,6 +638,11 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 		}
 		var bubbleWidth int
 		body, bubbleWidth = compactBubble(body, title, width)
+		for _, label := range *labels {
+			codeWidth := snugCodeWidth(body[label.row-top:label.end-top], ansi.StringWidth(copyButton(theme)))
+			bubbleWidth = max(bubbleWidth, min(width, codeWidth+4))
+		}
+		doc.decorateCode(body, *labels, top, cell, bubbleWidth-4, cardBackground(theme), true, theme)
 		body, spans = frameContent(body, title, bubbleWidth, "assistant", false, width, theme)
 	}
 	skipToolGutters(spans, gutterRows, toolIndent)

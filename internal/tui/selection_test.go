@@ -155,7 +155,7 @@ func TestTranscriptSelectionSnapsGraphemesBackward(t *testing.T) {
 	pressAt(m, ax-2, ay-1)
 	dragAt(m, m.lay.mainX+m.lay.mainW-1, ay+3)
 	got, _ = clipboard(t, releaseAt(m, m.lay.mainX+m.lay.mainW-1, ay+3))
-	require.Thatf(t, got == "alpha beta gamma\n\nindented 界é👩‍💻 tail\n", "frame copied: %q", got)
+	require.Thatf(t, got == "alpha beta gamma\n\nindented 界é👩‍💻 tail", "frame copied: %q", got)
 }
 
 func TestDragNeverFoldsAndClickFoldsOnRelease(t *testing.T) {

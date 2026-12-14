@@ -13,8 +13,9 @@ sandbox() (
 	"$@"
 )
 
+mode=${1:-test}
 flags=(-count=1)
-case ${1:-test} in
+case $mode in
 	test) ;;
 	test-race) flags+=(-race -timeout=600s) ;;
 	*) echo "expected test or test-race" >&2; exit 2 ;;
@@ -23,7 +24,13 @@ if (( $# )); then shift; fi
 jobs=${JOBS:-}
 if [[ -z $jobs ]]; then
 	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 4)
-	jobs=$(( (cores * 3 + 3) / 4 ))
+	# Ordinary wire tests spend much of their time waiting for subprocesses;
+	# race instrumentation is CPU-bound, so leave room for the other packages.
+	if [[ $mode == test-race ]]; then
+		jobs=$(( (cores * 3 + 3) / 4 ))
+	else
+		jobs=$(( cores + cores / 4 ))
+	fi
 	if (( jobs > 12 )); then jobs=12; fi
 fi
 [[ $jobs =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || { echo 'JOBS must be 1..32' >&2; exit 2; }
@@ -70,41 +77,40 @@ run_shard() {
 	# Shards already run concurrently. Avoid a full CPU-sized runtime per
 	# process, but keep multiple threads for concurrency and race checks.
 	export GOMAXPROCS=2
-	if output=$("$bin" -test.timeout=600s -test.run="^($pattern)$" 2>&1); then
+	if output=$("$bin" -test.v -test.timeout=600s -test.run="^($pattern)$" 2>&1); then
+		# Only top-level timings, never test logs or subtest names.
+		awk '/^--- PASS: (Test|Fuzz|Example)[[:alnum:]_]* \([0-9.]+s\)$/ {
+			print $3, substr($4, 2, length($4)-3)
+		}' <<<"$output" >"$bin.$5.times" || :
 		printf 'ok\t%s\t%ss\n' "$label" "$(( SECONDS - start ))"
 	else
-		printf '%s\nFAIL\t%s\n' "$output" "$label" >&2
+		awk '!/^(=== (RUN |PAUSE |CONT |NAME )| *--- (PASS|SKIP): )/' <<<"$output" >&2
+		printf 'FAIL\t%s\n' "$label" >&2
 		return 1
 	fi
 }
 
 shard() {
-	local pkg=$1 slots=$2 bin="$work/${1##*/}.test" list name i count=0
-	local patterns=() names=() slow=()
+	local pkg=$1 slots=$2 bin="$work/${1##*/}.test" list plan i
+	local patterns=()
 	list=$(sandbox list_tests "$pkg" "$bin")
-	# Isolate the real 9-10s timeout probes and the race-heavy layout sweep
-	# when there are slots to spare. New tests join the round-robin pool.
-	while read -r name; do
-		[[ $name =~ ^(Test|Fuzz|Example) ]] || continue
-		if [[ $slots -ge 6 && ( $name == TestCodexFirstSendModelCheck || $name == TestCodexFirstSendModelTimeout ) ||
-		      $slots -ge 4 && $name == TestDashboardLayoutNeverOverflows ]]; then
-			slow+=("$name")
-		else
-			names+=("$name")
-		fi
-	done <<<"$list"
-	for name in "${names[@]}"; do
-		i=$(( count % (slots - ${#slow[@]}) ))
-		patterns[i]+=${patterns[i]:+|}$name
-		((count += 1))
-	done
-	patterns+=("${slow[@]}")
-	(( ${#patterns[@]} )) || { echo "No tests discovered in $pkg" >&2; exit 1; }
-	echo "$pkg: $((count + ${#slow[@]})) top-level tests in ${#patterns[@]} shards"
+	plan=$(python3 -I tests/test-shards.py "$slots" "$cache/${pkg##*/}-$mode" <<<"$list")
+	mapfile -t -s 1 patterns <<<"$plan"
+	echo "$pkg: ${plan%%$'\n'*} top-level tests in ${#patterns[@]} shards"
 	for i in "${!patterns[@]}"; do
-		sandbox run_shard "$pkg" "$bin" "$pkg [$((i+1))/${#patterns[@]}]" "${patterns[i]}" &
+		sandbox run_shard "$pkg" "$bin" "$pkg [$((i+1))/${#patterns[@]}]" "${patterns[i]}" "$i" &
 		pids+=("$!")
 	done
+}
+
+# Publish only complete runs by atomic rename. Timings are disposable;
+# concurrent runs may replace each other's hints but never mix them.
+cache=$(go env GOCACHE)/mogu-shards
+save_times() {
+	local pkg=$1 tmp
+	[[ ! -L $cache ]] && mkdir -p -m 700 "$cache" || return 1
+	tmp=$(mktemp "$cache/.times.XXXXXX") || return 1
+	sort "$work/$pkg.test."*.times >"$tmp" && mv -fT "$tmp" "$cache/$pkg-$mode" || rm -f "$tmp"
 }
 
 # One build (including go test's vet checks) for all shards. Keep independent
@@ -129,7 +135,10 @@ fi
 sandbox go test "${flags[@]}" -c -o "$work/" "${hot[@]}"
 for pkg in "${hot[@]}"; do
 	if [[ $pkg == ./internal/tui ]]; then
-		shard "$pkg" "$(( (jobs + 2) / 3 ))"
+		# The dashboard layout sweep alone takes a full shard under -race.
+		slots=$(( (jobs + 2) / 3 ))
+		if [[ $mode == test-race && $jobs -ge 5 && $slots -lt 3 ]]; then slots=3; fi
+		shard "$pkg" "$slots"
 	else
 		shard "$pkg" "$jobs"
 	fi
@@ -140,4 +149,7 @@ status=0
 for pid in "${pids[@]}"; do
 	wait "$pid" || status=$?
 done
+if (( status == 0 )); then
+	for pkg in "${hot[@]}"; do save_times "${pkg##*/}" || :; done
+fi
 exit "$status"

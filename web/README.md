@@ -327,13 +327,14 @@ Run these commands in `web/` after `npm ci`. See [Contributing](../CONTRIBUTING.
 npm test
 npm run typecheck
 npm run build
-npm run e2e                       # All specs, up to four at a time
+npm run e2e                       # All specs, up to six at a time by default
+MOGU_E2E_SHOTS=0 npm run e2e      # Same tests without PNG screenshots
 npm run e2e -- e2e/smoke.spec.mjs # Only selected files, serially
 MOGU_E2E_JOBS=1 npm run e2e       # Run all specs serially
 bash scripts/e2e.sh --routes  # Run only the Pi and Codex browser tests
 ```
 
-The full browser suite builds once and runs each spec file in a separate sandbox with its own daemon. Set `MOGU_E2E_JOBS` (1–8, default 4) to limit concurrency. Browser tests use a local Chromium installation and simulated Pi and Codex processes. Set `MOGU_CHROMIUM` to the browser executable if Chromium is missing from the Playwright cache. Screenshots go to `shots/` in the temporary directory printed by the script. These tests do not exercise real models, logins, Worker extensions, plan quotas or remote `wss://` connections.
+The full browser suite builds once. Each spec has its own sandbox and daemon; parallel runs can schedule the independent sidebar Todo cases separately. On Linux with `taskset`, E2E uses half the allowed CPUs at lower priority by default. Concurrency defaults to three quarters of this budget, rounded up and capped at six. Standalone `npm test` limits Vitest workers to half the available CPUs by default. Use `MOGU_CPUS=4` or `MOGU_CPUS=all` to override either budget. Set `MOGU_E2E_JOBS` (1–8) to override it. Browser tests use a local Chromium installation and simulated Pi and Codex processes. Set `MOGU_CHROMIUM` to the browser executable if Chromium is missing from the Playwright cache. Screenshots go to `shots/` in the temporary directory printed by the script. These tests do not exercise real models, logins, Worker extensions, plan quotas or remote `wss://` connections.
 
 When adding a feature, keep feature folders independent. Use the shared components and translation helpers, and sanitize agent content before rendering. Update the Web types alongside any [public protocol](../docs/protocol.md) changes.
 
@@ -384,6 +385,6 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 
 在 `web/` 中运行 `npm ci` 后，用 `npm test`、`npm run typecheck` 和 `npm run build` 检查并构建。环境要求与 CI 检查见[贡献指南](../CONTRIBUTING.zh-CN.md#web-客户端)。
 
-`npm run e2e` 构建一次，每个测试文件使用独立沙箱和 daemon，默认最多 4 个并行。用 `MOGU_E2E_JOBS`（1–8）限制并发，设为 1 可串行运行。用 `npm run e2e -- e2e/smoke.spec.mjs` 只跑指定文件（多个文件串行），或用 `bash scripts/e2e.sh --routes` 只测试 Pi 和 Codex 双后端。脚本使用本机 Chromium、临时 daemon 与模拟后端。若 Playwright 缓存中没有 Chromium，可将 `MOGU_CHROMIUM` 设为浏览器可执行文件路径。截图保存在脚本输出的临时目录下的 `shots/`。这些测试不覆盖真实模型、登录、Worker 扩展、套餐额度或远程 `wss://` 连接。
+`npm run e2e` 构建一次，每个测试文件使用独立沙箱和 daemon，并行时可单独调度侧栏的 Todo 用例。在有 `taskset` 的 Linux 上，E2E 默认低优先级使用一半可用 CPU。独立运行 `npm test` 时 Vitest 默认也按可用 CPU 的一半限制 worker 数。两者均可用 `MOGU_CPUS=4` 或 `MOGU_CPUS=all` 更改预算。E2E 默认并发数为预算的四分之三（向上取整，最多 6 个），用 `MOGU_E2E_JOBS`（1–8）覆盖，设为 1 可串行运行。用 `MOGU_E2E_SHOTS=0` 关闭截图而保留全部测试。用 `npm run e2e -- e2e/smoke.spec.mjs` 只跑指定文件（多个文件串行），或用 `bash scripts/e2e.sh --routes` 只测试 Pi 和 Codex 双后端。脚本使用本机 Chromium、临时 daemon 与模拟后端。若 Playwright 缓存中没有 Chromium，可将 `MOGU_CHROMIUM` 设为浏览器可执行文件路径。截图保存在脚本输出的临时目录下的 `shots/`。这些测试不覆盖真实模型、登录、Worker 扩展、套餐额度或远程 `wss://` 连接。
 
 新增功能时保持各功能目录独立，复用公共组件和翻译工具，渲染前净化 agent 输出。修改[公开协议](../docs/protocol.zh-CN.md)时同步更新 Web 类型定义。

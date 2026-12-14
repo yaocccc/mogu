@@ -267,38 +267,12 @@ func workerModelTitle(model string) string {
 	return model
 }
 
-func (m *Model) workerStatusRow(w *workerPage, width int) string {
-	th := m.opts.Theme
-	icon, color := "○ ", th.Muted
-	var s string
-	switch {
-	case !w.loaded:
-		s = m.tr("Reading…", "正在读取…")
-	case w.incomplete:
-		icon, color = "! ", th.Warning
-		s = m.tr("Incomplete recording · read-only", "记录不完整 · 只读")
-	case w.ended:
-		s = m.tr("Read-only", "只读")
-		if w.status != "" {
-			s += " · " + line(w.status)
-		}
-	default:
-		icon, color = "● ", th.Success
-		s = m.tr("Live · read-only", "实时 · 只读")
-		if !w.follow {
-			s += m.tr(" · Paused", " · 已暂停")
-		}
-	}
-	if model := workerModelTitle(w.model); model != "" {
-		s += " · " + line(model)
-	}
-	return clip(paint(icon, color)+paint(s, th.Muted), width)
-}
-
 // workerRows lays out the conversation for the pane's body width; the
 // document is rebuilt only when the recording or presentation changed.
 func (m *Model) workerRows(w *workerPage, width int) render.DocumentRows {
 	th := m.opts.Theme
+	// Keep the recording and its nested tool targets on the same plain layout.
+	th.MessageStyle = config.MessageStylePane
 	if !w.loaded {
 		w.head = 0
 		return render.PlainRows([]string{paint(m.tr("Reading the Worker session…", "正在读取 Worker 会话…"), th.Muted)})

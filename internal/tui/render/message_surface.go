@@ -7,16 +7,23 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
-// messageBackground returns the style2 background SGR for a message kind, or
-// "" when nothing is painted (style1/style3, or the assistant). The surface
-// is derived from the theme: the panel background (or, without one, a dark
-// or light base inferred from the text color) slightly tinted toward the
-// accent for user messages and toward the text color for tool results, so it
-// stays soft on dark, light and transparent themes alike.
+// In style2, tool results (including cards) share the selected session's
+// background. User and system surfaces keep their theme-derived colors.
 func messageBackground(kind string, theme config.Theme) string {
 	if theme.MessageStyle != config.MessageStyle2 || kind == "assistant" {
 		return ""
 	}
+	if kind == "user" || kind == "system" {
+		return surfaceSGR(surfaceColor(kind, theme))
+	}
+	return cardBackground(theme)
+}
+
+func surfaceSGR(c [3]int) string {
+	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm", c[0], c[1], c[2])
+}
+
+func surfaceColor(kind string, theme config.Theme) [3]int {
 	text, ok := themeRGB(theme.Text)
 	if !ok {
 		text = [3]float64{192, 192, 192}
@@ -31,7 +38,9 @@ func messageBackground(kind string, theme config.Theme) string {
 	}
 	dark := luminance(base) < 0.5
 	tint, amount := text, 0.07
-	if kind == "user" {
+	if kind == "code" {
+		amount = 0.15
+	} else if kind == "user" {
 		amount = 0.14
 		if accent, ok := themeRGB(theme.Accent); ok {
 			tint = accent
@@ -44,7 +53,7 @@ func messageBackground(kind string, theme config.Theme) string {
 	for i := range c {
 		c[i] = int(base[i] + (tint[i]-base[i])*amount + 0.5)
 	}
-	return fmt.Sprintf("\x1b[48;2;%d;%d;%dm", c[0], c[1], c[2])
+	return c
 }
 
 func themeRGB(color string) ([3]float64, bool) {

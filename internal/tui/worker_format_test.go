@@ -10,7 +10,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -167,17 +169,32 @@ func TestWorkerContractNarrowPane(t *testing.T) {
 	x, y := taskRowCell(t, m)
 	clickDrain(t, m, x, y)
 	checkGeometry(t, m, 40, 12)
-	mustContain(t, m, "▸ 任务契约  检查标题")
+	mustContain(t, m, "› 任务契约  检查标题")
 	mustNotContain(t, m, "SELECT_ME")
+	// A live theme switch must update the contract and the selected session together.
+	previous := m.inspectorView()[1]
+	theme, err := config.LoadTheme("gradient-azure")
+	require.NoError(t, err)
+	m.setTheme(theme, "gradient-azure")
+	active, _, _ := strings.Cut(render.ActiveSessionRow("", 2, m.opts.Theme), "m")
+	background := active + "m"
+	rows := m.inspectorView()
+	require.That(t, !strings.Contains(previous, background), "contract kept the previous theme background")
+	require.That(t, strings.HasPrefix(rows[1], " "+background) && !strings.Contains(rows[2], background), "collapsed contract background")
 	wheelAt(m, 5, 6, false)
 	before := m.inspector.offset
 	require.That(t, before > 0 && !m.inspector.worker.follow, "expected a paused recording")
 	cx, cy, ok := findText(m, "任务契约")
-	require.That(t, ok && cy == 3, "contract moved on scroll")
+	require.That(t, ok && cy == 1, "contract moved on scroll")
 	clickCell(m, cx, cy)
 	checkGeometry(t, m, 40, 12)
 	x, y, ok = findText(m, "SELECT_ME")
 	require.That(t, ok, "missing contract objective")
+	rows = m.inspectorView()
+	require.That(t, strings.HasPrefix(ansi.Strip(rows[y]), " 目标："), "contract should have one cell of left padding")
+	for i := cy; i <= y; i++ {
+		require.Thatf(t, strings.HasPrefix(rows[i], " "+background) && strings.HasSuffix(rows[i], "\x1b[49m "), "contract background on row %d: %q", i, rows[i])
+	}
 	pressAt(m, x, y)
 	dragAt(m, x+8, y)
 	got, _ := clipboard(t, releaseAt(m, x+8, y))
@@ -205,12 +222,14 @@ func TestWorkerPageFormatsContractAndReport(t *testing.T) {
 	mustContain(t, m, "风险", "未进行真实终端验收", "其他字段")
 	mustNotContain(t, m, "## 风险", "## 其他字段", `"risks":`)
 	// The contract stays separate from the report even while following.
-	mustContain(t, m, "▸ 任务契约", "修复 **问题**")
+	mustContain(t, m, "› 任务契约", "修复 **问题**")
 	mustNotContain(t, m, "允许修改", "file-4.go")
 	cx, cy, ok := findText(m, "任务契约")
-	require.That(t, ok && cy == 3 && m.pointerShapeAt(cx, cy) == pointerHand, "contract control")
+	require.That(t, ok && cy == 1 && m.pointerShapeAt(cx, cy) == pointerHand, "contract control")
 	clickCell(m, cx, cy)
 	mustContain(t, m, "目标： 修复 问题", "允许修改", "file-4.go", "展开剩余 7 项")
+	goalX, _, found := findText(m, "目标： 修复 问题")
+	require.That(t, found && goalX == m.lay.detailX+2, "contract should start one cell after the divider")
 	mustNotContain(t, m, "file-5.go")
 	require.That(t, !strings.ContainsRune(screen(m), '\ue000'), "marker left on screen")
 	tx, ty, ok := findText(m, "展开剩余 7 项")
@@ -228,7 +247,7 @@ func TestWorkerPageFormatsContractAndReport(t *testing.T) {
 	clickCell(m, tx, ty)
 	mustNotContain(t, m, "Collapse list")
 	clickCell(m, cx, cy)
-	mustContain(t, m, "▸ Task contract", "未进行真实终端验收")
+	mustContain(t, m, "› Task contract", "未进行真实终端验收")
 	mustNotContain(t, m, "Allowed paths")
 	require.That(t, w.follow && !w.contractOpen, "closing contract did not restore following")
 	noRequest(t, d)

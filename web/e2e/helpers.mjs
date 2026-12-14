@@ -294,10 +294,16 @@ export async function startDaemon(name) {
     socket: found.socket,
     root,
     async stop() {
-      if (child.exitCode !== null) return
-      const exited = new Promise((r) => child.once('exit', r))
-      kill()
-      await Promise.race([exited, new Promise((r) => setTimeout(r, 10000))])
+      if (child.exitCode !== null || child.signalCode !== null) return
+      await new Promise(resolve => {
+        // A losing timeout must not keep the Node test process alive for 10s.
+        const timer = setTimeout(resolve, 10000)
+        child.once('exit', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        kill()
+      })
     },
   }
 }

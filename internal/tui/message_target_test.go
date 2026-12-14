@@ -220,6 +220,25 @@ func targetFixture(t *testing.T) (m *Model, tb *tab, project, browserLog, editor
 	return m, tb, project, browserLog, editorLog
 }
 
+func TestCodeButtonCopiesSourceOnRelease(t *testing.T) {
+	const code = "\tline one  \n\nline two\nhttps://example.com"
+	m, _ := inspectorFixture(t, 100, 30, false, view.Item{ID: "a", Role: "assistant", Text: "~~~text\n" + code + "\n~~~"})
+	m.opts.LinkClick = config.LinkClickOpen
+	screen(m)
+	x, y := cellOf(t, m, m.tr("Copy", "复制"))
+	button := m.tr("Copy", "复制")
+	th := m.opts.Theme
+	require.That(t, strings.Contains(m.View().Content, paint(button, th.Muted)), "copy button is not dim")
+	move(m, x+2, y)
+	require.That(t, strings.Contains(m.View().Content, paint(button, th.Text)), "hovered copy button is not normal")
+	move(m, x-2, y)
+	require.That(t, !strings.Contains(m.View().Content, paint(button, th.Text)), "copy button stays bright after leaving")
+	require.That(t, m.pointerShapeAt(x+2, y) == pointerHand, "no hand over code button")
+	require.That(t, pressAt(m, x+2, y) == nil, "press copied before release")
+	got, ok := clipboard(t, releaseAt(m, x+2, y))
+	require.Thatf(t, ok && got == code, "copied %q, want %q", got, code)
+}
+
 func TestClickOpensLinksAndFiles(t *testing.T) {
 	m, tb, project, browserLog, editorLog := targetFixture(t)
 	x, y := cellOf(t, m, "the docs")

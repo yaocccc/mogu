@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
@@ -39,6 +40,25 @@ func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 			ProjectCard("Project", "/project", 24, true, false, false, false, theme)[0],
 		} {
 			require.Thatf(t, strings.Contains(line, tc.sgr), "missing theme accent %s on %q", tc.accent, line)
+		}
+	}
+}
+
+func TestCardBackgroundFollowsTheme(t *testing.T) {
+	seen := make(map[string]string)
+	for _, name := range config.ThemeNames() {
+		theme, err := config.LoadTheme(name)
+		require.NoError(t, err)
+		theme.MessageStyle = config.MessageStyle2
+		color := theme.CardBackground
+		if _, ok := themeRGB(color); !ok || color == theme.Background || seen[color] != "" {
+			t.Fatalf("%s: invalid or duplicate card color %q (also %s)", name, color, seen[color])
+		}
+		seen[color] = name
+		want := "\x1b[48;2;" + workbenchColor(color) + "m"
+		rows := sidebarSessionCards([]SessionRow{{Name: "Session", Selected: true}}, 24, 2, theme, 0)
+		for _, row := range []string{rows[0], ActiveSessionRow("selected", 24, theme), SidebarHoverRow("hovered", 24, theme), messageBackground("tool", theme)} {
+			require.Thatf(t, strings.HasPrefix(row, want), "%s: expected %q, got %q", name, want, row)
 		}
 	}
 }
@@ -91,9 +111,9 @@ func TestSelectedSessionCard(t *testing.T) {
 	theme := testTheme()
 	rows := sidebarSessionCards([]SessionRow{{Name: "会话故障修复", Status: "idle", Selected: true}}, 26, 2, theme, 0)
 	if len(rows) != 2 || strings.TrimRight(ansi.Strip(rows[0]), " ") != "▎ 会话故障修复" ||
-		!strings.HasPrefix(rows[0], cardBackground) || ansi.StringWidth(rows[0]) != 26 ||
+		!strings.HasPrefix(rows[0], cardBackground(theme)) || ansi.StringWidth(rows[0]) != 26 ||
 		!strings.Contains(rows[0], workbenchStyle("▎", workbenchAccent(theme), false)) ||
-		!strings.HasPrefix(rows[1], cardBackground+workbenchStyle("▎ ", workbenchAccent(theme), false)) {
+		!strings.HasPrefix(rows[1], cardBackground(theme)+workbenchStyle("▎ ", workbenchAccent(theme), false)) {
 		t.Fatalf("wrong selected row: %q", rows)
 	}
 }

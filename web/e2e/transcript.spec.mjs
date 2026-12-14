@@ -36,6 +36,8 @@ class Wire {
     })
     this.ws.onmessage = (e) => {
       const f = JSON.parse(e.data)
+      if (f.event === 'session.operationChanged' && f.data.state === 'completed')
+        this.onCompleted?.(f.data.operationId)
       if (f.id && this.pending.has(f.id)) {
         const p = this.pending.get(f.id)
         this.pending.delete(f.id)
@@ -59,11 +61,24 @@ class Wire {
     const op = await this.call('session.submit', { ...this.target, operationId, intent: 'next', text, images })
     assert.equal(op.operationId, operationId)
     // Don't fill the bounded next queue: a native ACK is not a terminal event.
-    await until(async () => {
+    const deadline = Date.now() + 10000
+    for (;;) {
       const saved = await this.call('operations.get', { operationId })
       assert.ok(['registered','queued','send_attempting','accepted','completed'].includes(saved.state), saved.state)
-      return saved.state === 'completed'
-    }, 10000, 'settlement of ' + operationId)
+      if (saved.state === 'completed') return
+      assert.ok(Date.now() < deadline, 'timed out: settlement of ' + operationId)
+      // Wake the serial sender as soon as the event arrives. Always check the
+      // receipt and keep polling if the event raced the previous query.
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 50)
+        this.onCompleted = id => {
+          if (id !== operationId) return
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      this.onCompleted = undefined
+    }
   }
   call(method, params) {
     const id = this.next++
@@ -326,6 +341,12 @@ test('transcript rendering, details, following and performance', async (t) => {
   await transcript.hover()
   await page.mouse.wheel(0, -600)
   await page.getByTestId('latest').waitFor()
+  // The wheel handler reveals Latest before Chromium applies its scroll.
+  // Sample the reading line after the full gesture, not at the old bottom.
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="transcript"]')
+    return el && el.scrollHeight - el.scrollTop - el.clientHeight >= 598
+  })
   const readLine = await transcript.evaluate(el => {
     const top = el.getBoundingClientRect().top
     const row = Array.from(el.querySelectorAll('[data-role="user"]')).find(n => n.getBoundingClientRect().top >= top && n.getBoundingClientRect().top < top + el.clientHeight)
@@ -368,7 +389,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   await page.waitForTimeout(300)
   metrics.darkMobile = await shot(page, 'transcript-mobile-dark')
   await page.emulateMedia({ colorScheme: 'light' })
-  await page.getByTestId('latest').click().catch(() => {})
+  if (await page.getByTestId('latest').isVisible()) await page.getByTestId('latest').click()
   await page.waitForTimeout(300)
   metrics.lightMobile = await shot(page, 'transcript-mobile-light')
   // A wide code block scrolls inside itself, not the page.
@@ -536,7 +557,7 @@ test('the composer lines up with the messages; the run state stays above it', as
   aligned(await columns(page), '900 wide')
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.getByTestId('latest').click().catch(() => {})
+  if (await page.getByTestId('latest').isVisible()) await page.getByTestId('latest').click()
   await page.waitForTimeout(400)
   aligned(await columns(page), 'phone')
   shots.push(await shot(page, 'layout-mobile-dark'))

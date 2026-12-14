@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -48,25 +49,32 @@ func workbenchStyle(text, color string, bold bool) string {
 	return start + "\x1b[38;2;" + color + "m" + text + "\x1b[39m" + end
 }
 
-const cardBackground = "\x1b[48;2;57;64;66m"
+// cardColor is shared by selected sessions, hover highlights and assistant code.
+func cardColor(theme config.Theme) string {
+	return cmp.Or(theme.CardBackground, config.DefaultCardBackground)
+}
+
+func cardBackground(theme config.Theme) string {
+	return "\x1b[48;2;" + workbenchColor(cardColor(theme)) + "m"
+}
 
 // rowHighlight paints the card background across a full row. Unlike
 // cardHighlight it survives SGR resets inside the line, so styled text keeps
 // its own foreground while the background spans the row.
-func rowHighlight(line string, width int) string {
-	return backgroundRow(line, width, cardBackground)
+func rowHighlight(line string, width int, theme config.Theme) string {
+	return backgroundRow(line, width, cardBackground(theme))
 }
 
 // SidebarHoverRow keeps the row's foreground colors while highlighting it.
-func SidebarHoverRow(line string, width int) string {
-	return rowHighlight(line, width)
+func SidebarHoverRow(line string, width int, theme config.Theme) string {
+	return rowHighlight(line, width, theme)
 }
 
 // ActiveSessionRow gives a popup selection the same gutter and continuous
 // background as a selected session, even when its content resets styles.
 func ActiveSessionRow(line string, width int, theme config.Theme) string {
 	gutter, _ := cardGutter(width, true, workbenchAccent(theme))
-	return rowHighlight(gutter+line, width)
+	return rowHighlight(gutter+line, width, theme)
 }
 
 // backgroundRow paints bg (an SGR background sequence) across a full row.
@@ -112,11 +120,11 @@ func sgrResetsBackground(seq string) bool {
 }
 
 // Fill the full width of selected and hovered cards.
-func cardHighlight(line string, width int, selected, hovered bool) string {
+func cardHighlight(line string, width int, selected, hovered bool, theme config.Theme) string {
 	if !selected && !hovered {
 		return line
 	}
-	return cardBackground + line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + "\x1b[49m"
+	return cardBackground(theme) + line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + "\x1b[49m"
 }
 
 func cardGutter(width int, selected bool, accent string) (string, int) {
@@ -154,8 +162,8 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 		heading += strings.Repeat(" ", width-moreWidth-1-ansi.StringWidth(heading)) + workbenchStyle(projectMoreLabel, color, false) + " "
 	}
 	return []string{
-		cardHighlight(heading, width, active, hovered || focused),
-		cardHighlight(gutter+workbenchStyle(path, workbenchMuted, active), width, active, hovered || focused),
+		cardHighlight(heading, width, active, hovered || focused, theme),
+		cardHighlight(gutter+workbenchStyle(path, workbenchMuted, active), width, active, hovered || focused, theme),
 	}
 }
 
@@ -334,7 +342,7 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 		if showClose {
 			line += strings.Repeat(" ", closeAt-ansi.StringWidth(line)) + workbenchStyle(sessionCloseLabel(theme.Language), workbenchMuted, false)
 		}
-		rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered))
+		rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered, theme))
 
 		// Align the project under the title and the time under the close action.
 		gutter, indent := cardGutter(width, s.Selected && mark != "?", accent)
@@ -351,7 +359,7 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 			elapsed += strings.Repeat(" ", ActiveSessionRightPadding)
 			detail += strings.Repeat(" ", width-indent-ansi.StringWidth(detail)-len(elapsed)) + elapsed
 		}
-		rows = append(rows, cardHighlight(gutter+workbenchStyle(detail, dim, false), width, s.Selected, s.Hovered))
+		rows = append(rows, cardHighlight(gutter+workbenchStyle(detail, dim, false), width, s.Selected, s.Hovered, theme))
 	}
 	return rows
 }

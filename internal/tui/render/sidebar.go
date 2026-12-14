@@ -196,7 +196,7 @@ type sidebarView struct {
 func (v *sidebarView) cell(s string) string {
 	s = fit(s, v.inner)
 	if v.cells+1 == v.ctx.FocusRow && s != "" {
-		s = rowHighlight(s, v.inner)
+		s = rowHighlight(s, v.inner, v.theme)
 	}
 	v.cells++
 	return strings.Repeat(" ", v.padding) + s + strings.Repeat(" ", max(0, v.width-1-v.padding-ansi.StringWidth(s)))
@@ -245,7 +245,7 @@ func (v *sidebarView) history() {
 			line = sidebarListScroll(line, contentWidth, row, v.layout.HistoryOffset, v.layout.HistoryCount, len(v.ctx.History))
 		}
 		if hovered {
-			line = rowHighlight(line, v.inner)
+			line = rowHighlight(line, v.inner, v.theme)
 		}
 		v.rows = append(v.rows, v.cell(line))
 	}
@@ -261,7 +261,7 @@ func (v *sidebarView) open(sessions []SessionRow) {
 		if scrollOpen {
 			gutter := " " + sidebarScrollMark(i/SidebarSessionRows, v.layout.OpenOffset, v.layout.OpenCount, len(sessions))
 			s := sessions[v.layout.OpenOffset+i/SidebarSessionRows]
-			gutter = cardHighlight(gutter, 2, false, s.Hovered)
+			gutter = cardHighlight(gutter, 2, false, s.Hovered, v.theme)
 			card += strings.Repeat(" ", max(0, openWidth-ansi.StringWidth(card))) + gutter
 		}
 		v.rows = append(v.rows, v.cell(card))
@@ -307,19 +307,24 @@ func (v *sidebarView) finish() []string {
 		}
 		v.rows[v.layout.UsageRow] = v.cell(SidebarFooterLine(v.ctx, v.inner, v.theme))
 	}
-	divider := make([]string, v.height)
-	mark := paint("│", v.theme.Border)
+	SidebarDivider(v.rows, v.ctx.OnLeft, v.theme)
+	return v.rows
+}
+
+// SidebarDivider adds the same single-column boundary to either side pane.
+func SidebarDivider(rows []string, onLeft bool, theme config.Theme) {
+	divider := make([]string, len(rows))
+	mark := paint("│", theme.Border)
 	for i := range divider {
 		divider[i] = mark
 	}
-	for i, line := range frames.Gradient("sidebar", divider, 1, v.theme) {
-		if v.ctx.OnLeft {
-			v.rows[i] += line
+	for i, line := range frames.Gradient("sidebar", divider, 1, theme) {
+		if onLeft {
+			rows[i] += line
 		} else {
-			v.rows[i] = line + v.rows[i]
+			rows[i] = line + rows[i]
 		}
 	}
-	return v.rows
 }
 
 // SidebarHoverText shares the RECENTS hover palette with sidebar-style popups.

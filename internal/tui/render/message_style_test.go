@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -100,7 +101,7 @@ func TestMinimalStylesDrawNoLines(t *testing.T) {
 		}
 		wantBg := messageBackground("user", theme)
 		if style == config.MessageStyle3 {
-			wantBg = cardBackground
+			wantBg = cardBackground(theme)
 		}
 		require.Thatf(t, wantBg != "" && strings.Contains(doc.FullText(), wantBg), "%s missing user background", style)
 		// Blocks still map onto their rows.
@@ -212,8 +213,8 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 		for y, row := range rows {
 			if at := strings.Index(ansi.Strip(row), "https://example.com/x"); at >= 0 {
 				cell := ansi.StringWidth(ansi.Strip(row)[:at])
-				if got, ok := doc.MessageTargetAt(y, cell+1); !ok || !strings.Contains(got, "example.com") {
-					t.Fatalf("link target at %d,%d: %q %v", y, cell, got, ok)
+				if got, ok := doc.MessageTargetAt(y, cell+1); !ok || !strings.Contains(got.Text, "example.com") {
+					t.Fatalf("link target at %d,%d: %q %v", y, cell, got.Text, ok)
 				}
 			}
 		}
@@ -472,8 +473,8 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 			for r, row := range rows {
 				if at := strings.Index(row, want); at >= 0 {
 					cell := ansi.StringWidth(row[:at])
-					if got, ok := doc.MessageTargetAt(r, cell+1); !ok || !strings.Contains(got, "example.com") {
-						t.Fatalf("%s target %q at %d,%d: %q %v", style, want, r, cell, got, ok)
+					if got, ok := doc.MessageTargetAt(r, cell+1); !ok || !strings.Contains(got.Text, "example.com") {
+						t.Fatalf("%s target %q at %d,%d: %q %v", style, want, r, cell, got.Text, ok)
 					}
 					found = true
 				}
@@ -533,7 +534,7 @@ func TestStyle3SurfacePadding(t *testing.T) {
 		if plain == "" {
 			continue
 		}
-		if strings.Contains(row, cardBackground) && (ansi.StringWidth(row) != width || !strings.HasSuffix(row, "\x1b[49m")) {
+		if strings.Contains(row, cardBackground(theme)) && (ansi.StringWidth(row) != width || !strings.HasSuffix(row, "\x1b[49m")) {
 			t.Fatalf("user row %d does not end at the right edge: %q", i, plain)
 		}
 		if strings.Contains(plain, "x") {
@@ -549,7 +550,7 @@ func TestStyle3SurfacePadding(t *testing.T) {
 	if got := strings.TrimLeft(ansi.Strip(rows[1]), " "); got != "▎ hello " {
 		t.Fatalf("user bubble %q", got)
 	}
-	require.That(t, strings.Contains(rows[1], cardBackground), "user bubble lacks the session background")
+	require.That(t, strings.Contains(rows[1], cardBackground(theme)), "user bubble lacks the session background")
 	if span, _ := doc.Span(1); ansi.Cut(ansi.Strip(rows[1]), span.Start, span.End) != "hello" {
 		t.Fatalf("user span %+v", span)
 	}
@@ -563,10 +564,11 @@ func TestStyle3SurfacePadding(t *testing.T) {
 }
 
 func TestStyle3UserMarkerAcrossBlankLines(t *testing.T) {
-	rows, spans := minimalFrame([]string{"first", "", "", "last"}, "You", 24, "user", true, 60, styledTheme(config.MessageStyle3))
+	theme := styledTheme(config.MessageStyle3)
+	rows, spans := minimalFrame([]string{"first", "", "", "last"}, "You", 24, "user", true, 60, theme)
 	require.Thatf(t, len(rows) == 6, "got %d rows; want title, four body rows, gap", len(rows))
 	for i, row := range rows[:5] {
-		if !strings.HasPrefix(row, strings.Repeat(" ", 36)+cardBackground) || !strings.HasSuffix(row, "\x1b[49m") || ansi.StringWidth(row) != 60 {
+		if !strings.HasPrefix(row, strings.Repeat(" ", 36)+cardBackground(theme)) || !strings.HasSuffix(row, "\x1b[49m") || ansi.StringWidth(row) != 60 {
 			t.Fatalf("missing or misplaced session highlight on row %d: %q", i, row)
 		}
 		require.Thatf(t, strings.HasPrefix(ansi.Strip(row), strings.Repeat(" ", 36)+"▎ "), "misaligned or missing user marker on row %d: %q", i, row)
@@ -588,4 +590,28 @@ func TestMinimalToolPreviewUsesCompactCap(t *testing.T) {
 	if row := ansi.Strip(toolCallHeader(item, false, styledTheme(config.MessageStyle2), 160)); !strings.Contains(row, "…") || !strings.HasSuffix(row, "≈1.2k tok") {
 		t.Fatalf("minimal summary %q", row)
 	}
+}
+
+// Assistant code shares the selected session background; user code keeps its own.
+func TestAssistantCodeUsesSessionBackground(t *testing.T) {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
+		theme := testTheme()
+		theme.MessageStyle = style
+		theme.CardBackground = "#283452"
+		items := []view.Item{{ID: "a", Role: "assistant", Text: "Run `inline-x` now.\n\n```go\nblock_y := 1\n```"}}
+		for _, row := range strings.Split(Transcript(items, theme, Options{Width: 80}).FullText(), "\n") {
+			if plain := ansi.Strip(row); strings.Contains(plain, "inline-x") || strings.Contains(plain, "block_y") || strings.Contains(plain, "Copy") {
+				require.Thatf(t, strings.Contains(row, strings.TrimPrefix(cardBackground(theme), "\x1b[")), "%s assistant code: %q", style, row)
+				if !strings.Contains(plain, "inline-x") {
+					require.Thatf(t, strings.Contains(row, " \x1b[49m"), "%s missing code padding: %q", style, row)
+				}
+			}
+		}
+	}
+	theme := testTheme()
+	theme.MessageStyle = config.MessageStyle1
+	user := []view.Item{{ID: "u", Role: "user", Text: "Run `inline-x` now."}}
+	text := Transcript(user, theme, Options{Width: 80}).FullText()
+	c := surfaceColor("code", theme)
+	require.That(t, strings.Contains(text, fmt.Sprintf("48;2;%d;%d;%dm", c[0], c[1], c[2])) && !strings.Contains(text, strings.TrimPrefix(cardBackground(theme), "\x1b[")), text)
 }

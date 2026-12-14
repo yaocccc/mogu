@@ -5,12 +5,23 @@
 #   scripts/e2e.sh                       # every e2e/*.spec.mjs
 #   scripts/e2e.sh e2e/smoke.spec.mjs    # selected files, serially
 #   MOGU_E2E_JOBS=1 scripts/e2e.sh       # limit concurrent sandboxes
+#   MOGU_E2E_SHOTS=0 scripts/e2e.sh      # skip optional screenshots
 #   MOGU_CHROMIUM=/path/to/chrome scripts/e2e.sh
 set -euo pipefail
 WEB=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$WEB/.." && pwd)
+if [[ ! ${_MOGU_LOCAL_CPUS:-} =~ ^[1-9][0-9]*$ || $_MOGU_LOCAL_CPUS != "${MOGU_CPUS:-}" ]]; then
+	exec bash "$ROOT/tests/local-cpu.sh" bash "$0" "$@"
+fi
 NODE_BIN=$(command -v node)
-jobs=${MOGU_E2E_JOBS:-4}
+shots=${MOGU_E2E_SHOTS:-1}
+[[ $shots =~ ^[01]$ ]] || { echo 'MOGU_E2E_SHOTS must be 0 or 1' >&2; exit 2; }
+jobs=${MOGU_E2E_JOBS:-}
+if [[ -z $jobs ]]; then
+	# Most browser steps wait for events. Keep a slot per ~1.3 budgeted CPUs.
+	jobs=$(( (MOGU_CPUS * 3 + 3) / 4 ))
+	if (( jobs > 6 )); then jobs=6; fi
+fi
 [[ $jobs =~ ^[1-8]$ ]] || { echo 'MOGU_E2E_JOBS must be 1..8' >&2; exit 2; }
 for spec in "$@"; do
 	if [[ $spec == --routes || $spec == *e2e/multi-backend.spec.mjs ]]; then
@@ -26,6 +37,8 @@ export MOGU_TEST_BRIDGE="${MOGU_TEST_BRIDGE:-worker}"
 # shellcheck source=../../tests/e2e-env.sh
 . "$ROOT/tests/e2e-env.sh"
 build=$MOGU_E2E
+[[ $build == /tmp/mogu-e2e.?????? && $HOME == "$build/home" ]]
+trap 'rm -rf -- "$build"' EXIT
 (cd "$ROOT" && go build -o "$build/mogud" ./cmd/mogud)
 (cd "$WEB" && "$NODE_BIN" node_modules/vite/bin/vite.js build --outDir "$build/dist" --emptyOutDir --logLevel warn)
 # The RPC fixture is normally built lazily beside dist. Finish it before
@@ -46,6 +59,9 @@ cleanup() {
 	if [[ -s $MOGU_E2E/restarted.pid ]]; then
 		python3 "$ROOT/tests/e2e-stop.py" "$(<"$MOGU_E2E/restarted.pid")" "$MOGU_E2E" - || status=1
 	fi
+	# Unlink this run's hard link once the daemon has stopped. Keep logs
+	# and screenshots, not a full mogud binary for every test run.
+	rm -f -- "$MOGU_E2E/mogud"
 	exit "$status"
 }
 
@@ -53,8 +69,13 @@ cleanup() {
 # particular journey.spec can restart its own daemon without affecting peers.
 run_suite() {
 	. "$ROOT/tests/e2e-env.sh"
-	[[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]]
-	echo "e2e sandbox: $MOGU_E2E (${1##*/})"
+	[[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" && $CODEX_HOME == "$MOGU_E2E/codex" ]]
+	trap cleanup EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	local filter=$1
+	shift
+	echo "e2e sandbox: $MOGU_E2E (${1##*/})${filter:+ $filter}"
 	ln "$build/mogud" "$MOGU_E2E/mogud"
 	printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000,"input":["text","image"]},{"id":"fixture-second","contextWindow":200000,"input":["text","image"]}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
 	if [[ $1 == "$WEB/e2e/multi-backend.spec.mjs" ]]; then
@@ -64,27 +85,27 @@ run_suite() {
 		chmod 600 "$MOGU_STATE_DIR/mogud.json"
 	fi
 
-	trap cleanup EXIT
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
 	mogu_daemon_start
 	MOGU_URL=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).url)' "$MOGU_STATE_DIR/daemon.json")
 	MOGU_TOKEN=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).token)' "$MOGU_STATE_DIR/daemon.json")
 	MOGU_SOCKET=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).socket || "")' "$MOGU_STATE_DIR/daemon.json")
 	export MOGU_URL MOGU_TOKEN MOGU_SOCKET
-	export WEB_DIST="$build/dist" SHOT_DIR="$MOGU_E2E/shots" MOGU_DAEMON_PID="$_mogu_daemon_pid"
-	mkdir -p "$SHOT_DIR"
+	export WEB_DIST="$build/dist" MOGU_DAEMON_PID="$_mogu_daemon_pid"
+	if (( shots )); then
+		export SHOT_DIR="$MOGU_E2E/shots"
+		mkdir -p "$SHOT_DIR"
+	fi
 
 	# Give Node and its spec subprocesses a private process group so a
 	# cancellation can stop the test without signalling the daemon by PID.
 	set -m
-	"$NODE_BIN" --test --test-concurrency=1 "$@" &
+	"$NODE_BIN" --test --test-concurrency=1 ${filter:+"$filter"} "$@" &
 	runner=$!
 	set +m
 	result=0
 	wait "$runner" || result=$?
 	runner=
-	echo "screenshots: $SHOT_DIR"
+	if (( shots )); then echo "screenshots: $SHOT_DIR"; fi
 	exit "$result"
 }
 
@@ -98,29 +119,41 @@ cancel() {
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
 if (( $# )); then
-	run_suite "$@" &
+	run_suite '' "$@" &
 	wait "$!"
 	exit
 fi
 
-# Start the two longest suites early, then refill each free slot immediately.
+# Start the longest suites early, then refill each free slot immediately.
 long=()
 rest=()
 for spec in "$WEB"/e2e/*.spec.mjs; do
 	case ${spec##*/} in
-		sidebar.spec.mjs|transcript.spec.mjs) long+=("$spec") ;;
+		sidebar.spec.mjs|transcript.spec.mjs) long=("$spec" "${long[@]}") ;;
+		dashboard.spec.mjs|tools.spec.mjs|themes.spec.mjs|shell.spec.mjs|worker.spec.mjs) long+=("$spec") ;;
 		*) rest+=("$spec") ;;
 	esac
 done
 status=0
 running=0
-for spec in "${long[@]}" "${rest[@]}"; do
+schedule() {
 	if (( running == jobs )); then
 		wait -n || status=$?
 	else
 		(( running += 1 ))
 	fi
-	run_suite "$spec" &
+	run_suite "$@" &
+}
+for spec in "${long[@]}" "${rest[@]}"; do
+	if (( jobs > 1 )) && [[ $spec == "$WEB/e2e/sidebar.spec.mjs" ]] &&
+		"$NODE_BIN" --test-skip-pattern='^Todo ' --version >/dev/null 2>&1; then
+		# Only the Todo cases are independent of the projects seeded by
+		# the first sidebar test. The two filters partition all test names.
+		schedule '--test-skip-pattern=^Todo ' "$spec"
+		schedule '--test-name-pattern=^Todo ' "$spec"
+	else
+		schedule '' "$spec"
+	fi
 done
 while (( running > 0 )); do
 	wait -n || status=$?
