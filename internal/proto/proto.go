@@ -113,7 +113,9 @@ const (
 	MethodClientEnableFeatures = "client.enableFeatures"
 	MethodSessionsHide         = "sessions.hide"
 	MethodSessionsRestore      = "sessions.restore"
+	MethodPluginsRun           = "plugins.run"     // PluginRunParams -> PluginRunResult
 	MethodDaemonInfo           = "daemon.info"     // - -> DaemonInfo
+	MethodDaemonReload         = "daemon.reload"   // - -> ReloadResult
 	MethodDaemonShutdown       = "daemon.shutdown" // - -> -   (graceful; stops all writers)
 
 	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
@@ -142,7 +144,8 @@ const (
 	// Dashboard subscriptions are per connection, independent of sessions and cwd.
 	// subscribe is idempotent and returns the current view.Dashboard before any
 	// later full replacements. unsubscribe and disconnect release only this peer.
-	MethodDashboardSubscribe   = "dashboard.subscribe"   // - -> view.Dashboard
+	// Optional DashboardSubscribeParams require FeaturePlugins.
+	MethodDashboardSubscribe   = "dashboard.subscribe"   // [DashboardSubscribeParams] -> view.Dashboard
 	MethodDashboardUnsubscribe = "dashboard.unsubscribe" // - -> -
 
 	// Fast controls Pi's shared Fastmode extension. Native Codex uses SubmitParams.Speed.
@@ -187,6 +190,15 @@ const (
 	// EventProjectsChanged replaces the client's project list.
 	EventProjectsChanged = "projects.changed"
 
+	// EventPluginCommandsChanged replaces daemon.info's plugin command list.
+	EventPluginCommandsChanged = "plugins.commandsChanged" // PluginCommands
+	// EventPluginSidebarChanged replaces daemon.info's plugin sidebar items.
+	// Sent to every connection; it needs no dashboard.subscribe.
+	EventPluginSidebarChanged = "plugins.sidebarChanged" // PluginSidebar
+	// EventPluginPlanChanged replaces daemon.info's plan placement for
+	// every connection, without sending any session data.
+	EventPluginPlanChanged = "plugins.planChanged" // PluginPlan
+
 	// EventUsageChanged replaces the whole UsagePlans list.
 	EventUsageChanged     = "usage.changed"     // UsagePlans
 	EventFastChanged      = "fast.changed"      // FastState
@@ -210,6 +222,51 @@ const (
 const FeatureNativeHandoff = "nativeHandoff"
 const FeatureModelRoutes = "modelRoutesV1"
 const FeatureLogicalSessions = "logicalSessionsV1"
+const FeaturePlugins = "pluginsV1"
+
+// ReloadResult is returned to the caller after rereading the daemon's own
+// mogud.json and local plugins. Only plugins, notify and handoff.maxBytes
+// are reapplied. A bad configuration returns an error without changes.
+type ReloadResult struct {
+	Plugins []string `json:"plugins"` // sorted active IDs, including retained older versions
+	Errors  []string `json:"errors"`  // one safe diagnostic per failed plugin; [] on full success
+}
+
+type PluginCommands struct {
+	Commands []string `json:"commands"` // qualified names, [] when empty
+}
+
+// PluginSidebar is a full replacement of the daemon-wide sidebar items,
+// sorted by ID; [] clears them. Items belong to the daemon, not a session.
+type PluginSidebar struct {
+	Items []view.PluginCard `json:"items"`
+}
+
+// PluginPlan replaces the placement of the client's own session plan.
+// An empty placement means no plugin shows the plan: hide it.
+type PluginPlan struct {
+	Placement string `json:"placement"`
+}
+
+type PluginRunParams struct {
+	Name string `json:"name"` // pluginID.command
+	Args string `json:"args,omitempty"`
+}
+
+// PluginRunResult applies only to the requesting client. Editor is an
+// unsent draft, never a prompt or an instruction to execute another command.
+type PluginRunResult struct {
+	Notify string `json:"notify,omitempty"`
+	Editor string `json:"editor,omitempty"`
+}
+
+// DashboardSubscribeParams: Passive receives the same snapshots and
+// dashboard.changed events but neither starts nor keeps history scans. It
+// succeeds without history sources (then Failed is set, for plugin cards
+// only). A repeated subscribe switches the mode. Absent = full subscription.
+type DashboardSubscribeParams struct {
+	Passive bool `json:"passive,omitempty"`
+}
 
 type ClientFeatures struct {
 	Features []string `json:"features"`
@@ -239,6 +296,15 @@ type DaemonInfo struct {
 	// Now is the daemon clock when the reply was built (Unix milliseconds).
 	// Clients derive their clock offset from it for Dialog countdowns.
 	Now int64 `json:"now"`
+
+	PluginCommands []string `json:"pluginCommands,omitempty"` // sorted qualified names
+	// PluginSidebar (pluginsV1) lists plain-text sidebar items sorted by ID;
+	// later plugins.sidebarChanged events replace it. Absent = none.
+	PluginSidebar []view.PluginCard `json:"pluginSidebar,omitempty"`
+	// PlanPlacement (pluginsV1) is "floating" or "sidebar". Clients show
+	// the session plan only when a plugin sets it; absent, empty or unknown
+	// means no plan display. See plugins.planChanged.
+	PlanPlacement string `json:"planPlacement,omitempty"`
 }
 
 // Phase is the lifecycle of the backend writer behind a handle.

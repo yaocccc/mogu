@@ -55,10 +55,28 @@ var rules = []rule{
 	{From: module + "/internal/statefile", Allow: []string{}, Reason: "state file operations must be independent of both clients and daemon"},
 	{From: daemonPath + "quota", Allow: []string{module + "/internal/statefile"}, Reason: "provider-independent cache code does not import a provider"},
 	driverRule,
+	{From: pluginPath + "/...", Allow: []string{}, Reason: "the Lua plugin host depends on no other mogu package; the daemon bridges it"},
 	{From: module + "/internal/daemon/handoff", Allow: []string{}, Deny: []string{"modernc.org/sqlite"},
 		Reason: "handoff selection and prefix verification are independent of adapters and storage"},
 	{From: "github.com/yaocccc/mogu/examples/...", Allow: []string{},
 		Reason: "examples show that a client needs only the protocol, not this module's packages"},
+}
+
+const (
+	pluginPath = module + "/internal/daemon/plugin"
+	luaPath    = "github.com/yuin/gopher-lua"
+)
+
+// directImportViolation guards direct edges: only the plugin host embeds
+// Lua, and only the daemon bridge (or the host itself) imports the host.
+func directImportViolation(pkg, imp string) string {
+	if covers(luaPath, imp) && !covers(pluginPath, pkg) {
+		return "only " + pluginPath + " may import " + luaPath
+	}
+	if covers(pluginPath, imp) && !covers(pluginPath, pkg) && pkg != module+"/internal/daemon" {
+		return "only " + module + "/internal/daemon bridges " + pluginPath
+	}
+	return ""
 }
 
 // graph maps each package to its direct imports.
@@ -170,6 +188,11 @@ func TestDependencyDirection(t *testing.T) {
 		if slices.Contains(g[pkg], module+"/internal/secure/securetest") {
 			t.Errorf("%s imports the encrypted-transport test server in production code", pkg)
 		}
+		for _, imp := range g[pkg] {
+			if why := directImportViolation(pkg, imp); why != "" {
+				t.Errorf("%s imports %s: %s", pkg, imp, why)
+			}
+		}
 		if !covers(module+"/internal/daemon/catalog", pkg) && pkg != module+"/internal/daemon" && pkg != module+"/cmd/mogud" {
 			for _, v := range violations(g, pkg, sqliteRule) {
 				t.Errorf("%s must not depend on %s\n  rule: %s", pkg, v, sqliteRule.Reason)
@@ -210,6 +233,31 @@ func TestDriverRejectsStorageThroughWrapper(t *testing.T) {
 		if !matches(driverRule.From, root) || len(got) != 1 || !strings.HasSuffix(got[0], root+" -> wrapper -> "+dep) {
 			t.Errorf("driver closure should reject %s via wrapper; got %q", dep, got)
 		}
+	}
+}
+
+func TestPluginImportBoundary(t *testing.T) {
+	for _, c := range []struct {
+		pkg, imp string
+		ok       bool
+	}{
+		{pluginPath, luaPath, true},
+		{pluginPath + "/sub", luaPath + "/parse", true},
+		{module + "/internal/daemon", pluginPath, true},
+		{pluginPath + "/sub", pluginPath, true},
+		{module + "/internal/daemon", luaPath, false},
+		{module + "/internal/daemon/session", pluginPath, false},
+		{module + "/cmd/mogud", pluginPath, false},
+		{module + "/internal/daemon/pluginx", luaPath, false},
+	} {
+		if got := directImportViolation(c.pkg, c.imp) == ""; got != c.ok {
+			t.Errorf("%s -> %s allowed=%v, want %v", c.pkg, c.imp, got, c.ok)
+		}
+	}
+	r := rules[slices.IndexFunc(rules, func(r rule) bool { return r.From == pluginPath+"/..." })]
+	g := graph{pluginPath: {"wrapper"}, "wrapper": {module + "/internal/proto"}}
+	if got := violations(g, pluginPath, r); len(got) != 1 {
+		t.Errorf("plugin closure should reject mogu packages via wrapper; got %q", got)
 	}
 }
 

@@ -15,8 +15,9 @@ import (
 
 // The sidebar is pi-goui's (render.Sidebar): project header, RECENTS of the
 // current project (threaded), + New session, the open-session cards and the
-// plan's Todo list. The cards are this client's own tabs; RECENTS rows of
-// active sessions have a title sweep or waiting marker. Glue here maps state onto
+// plan's Todo list, then the workspace's plugin panel. The cards are this
+// client's own tabs; RECENTS rows of active sessions have a title sweep
+// or waiting marker. Glue here maps state onto
 // render.SidebarContext and resolves pointer/keyboard targets with the same
 // geometry.
 
@@ -26,6 +27,7 @@ type sideState struct {
 	pointerX, pointerY int // screen cells
 	historyOffset      int
 	openOffset         int
+	pluginOffset       int
 	tooltip            *sidebarTooltip
 }
 
@@ -315,6 +317,19 @@ func (m *Model) inSideContent(x int) bool {
 	return m.lay.sideW > 0 && x >= s && x < s+w
 }
 
+// planPlacement is where a plugin shows the active session's plan:
+// "sidebar", "floating" or "" (not shown). There is no built-in default.
+// The active session and its placement belong to the chat daemon, even
+// when the sidebar is browsing another workspace.
+func (m *Model) planPlacement() string {
+	if p := m.info.PlanPlacement; (p == "sidebar" || p == "floating") && slices.Contains(m.info.Features, proto.FeaturePlugins) {
+		return p
+	}
+	return ""
+}
+
+func (m *Model) floatingPlan() bool { return m.planPlacement() == "floating" }
+
 // visiblePlan applies pi-goui's plan expiry: a fully completed plan hides
 // five seconds after it was first seen, until the plan changes.
 func (m *Model) visiblePlan(t *tab) []view.PlanStep {
@@ -336,6 +351,10 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		HistoryOffset: m.side.historyOffset, TodoFrame: m.frame,
 		Usage: m.displayQuota(), Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
 	}
+	if (m.workspace != nil || m.conn != nil) && slices.Contains(ws.info.Features, proto.FeaturePlugins) {
+		ctx.Plugins = ws.info.PluginSidebar
+		ctx.PluginScroll = m.side.pluginOffset
+	}
 	if ws.projectsKnown {
 		ctx.ProjectCount = len(ws.projects)
 		if ws.selected.Cwd != "" {
@@ -352,8 +371,8 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.HistoryDepth = append(ctx.HistoryDepth, e.depth)
 		ctx.HistoryStatus = append(ctx.HistoryStatus, e.status)
 	}
-	if plan := m.visiblePlan(t); len(plan) > 0 {
-		ctx.Todo = plan
+	if m.planPlacement() == "sidebar" {
+		ctx.Todo = m.visiblePlan(t)
 		ctx.TodoScroll = t.todoScroll
 	}
 	layout := render.SidebarGeometry(h, ctx)
@@ -553,6 +572,7 @@ func (m *Model) sidebarView(w, h int) []string {
 	ctx, choices := m.sidebarContext(h)
 	layout := render.SidebarGeometry(h, ctx)
 	m.side.openOffset, m.side.historyOffset = layout.OpenOffset, layout.HistoryOffset
+	m.side.pluginOffset = layout.PluginOffset
 	return render.SidebarRows(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx)
 }
 
@@ -604,6 +624,8 @@ func (m *Model) sidebarWheel(y, delta int) {
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
 	switch {
+	case layout.PluginCount > 0 && y >= layout.PluginRow && y < layout.PluginStart+layout.PluginCount:
+		m.side.pluginOffset = min(max(0, layout.PluginOffset+delta), layout.PluginTotal-layout.PluginCount)
 	case layout.TodoCount > 0 && y >= layout.TodoRow && y < layout.TodoStart+layout.TodoCount:
 		offset := min(max(0, layout.TodoOffset+delta), max(0, len(ctx.Todo)-layout.TodoCount))
 		t.todoScroll = max(0, len(ctx.Todo)-layout.TodoCount-offset)

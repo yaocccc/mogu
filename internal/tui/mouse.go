@@ -58,6 +58,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.toast.contains(x, y):
 		m.toast = toast{}
 		return nil
+	case l.plan.contains(x, y):
+		return nil
 	case m.askHit(x, y):
 		t.focusAsk()
 		return m.popupClick(t.ask, l.ask, x, y)
@@ -95,6 +97,10 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 // that did not move: never on a Shift press), a foldable block folds or
 // unfolds.
 func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
+	// A placement event can also arrive between a press and release.
+	if m.lay.plan.contains(x-m.lay.mainX, y) {
+		return nil
+	}
 	t := m.current()
 	if b, ok := m.taskRowAt(x, y); ok {
 		return m.openInspector(t, b)
@@ -135,7 +141,7 @@ func (m *Model) transcriptFold(y int) (render.Block, bool) {
 func (m *Model) transcriptCell(x, y int, card bool) (int, int, bool) {
 	t, l := m.cur, m.lay
 	col := x - l.mainX
-	if t == nil || col < 0 || col >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || m.showDashboard(t) {
+	if t == nil || col < 0 || col >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || l.plan.contains(col, y) || m.showDashboard(t) {
 		return 0, 0, false
 	}
 	if card && (!m.pointerInteractive() || l.fullSide || m.inspectorFullscreen() || l.toast.contains(col, y) || m.footerPointer(t, col, y)) {

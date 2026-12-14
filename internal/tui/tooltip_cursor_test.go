@@ -15,6 +15,7 @@ func TestPlanTooltipOccludesOnlyCoveredInputCursor(t *testing.T) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
 		focusLive(t, m, d, "a")
+		planInSidebar(m)
 		patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 			meta.Plan = []view.PlanStep{{ID: "long", Goal: strings.Repeat("line\n", m.height), Status: "pending"}}
 		})

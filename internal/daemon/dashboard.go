@@ -41,8 +41,8 @@ type dashboardFeed struct {
 	cache   session.ActivityCache
 	checked time.Time // start of the last scan attempt
 
-	mu       sync.Mutex // guards below; replies and events are enqueued under it
-	subs     map[*peer]bool
+	mu       sync.Mutex              // guards below; replies and events are enqueued under it
+	subs     map[*peer]bool          // value: wants history scans (false = passive)
 	window   *session.ActivityWindow // latest known window (disk cache or scan)
 	fresh    bool                    // window came from a successful scan of this daemon
 	failed   bool                    // the last scan failed
@@ -64,13 +64,14 @@ func (d *dashboardFeed) kick() {
 	}
 }
 
-// subscribe is idempotent. The reply is enqueued under mu, so it precedes
+// subscribe is idempotent; repeating it switches between a full and a
+// passive subscription. The reply is enqueued under mu, so it precedes
 // every later dashboard.changed on this connection.
-func (d *dashboardFeed) subscribe(p *peer, id uint64) {
+func (d *dashboardFeed) subscribe(p *peer, id uint64, history bool) {
 	d.mu.Lock()
 	d.publishLocked(dashboardClock()) // e.g. a new day since the last scan
 	if p.ctx.Err() == nil {
-		d.subs[p] = true
+		d.subs[p] = history
 	}
 	p.reply(id, d.shown, nil)
 	d.mu.Unlock()
@@ -93,7 +94,12 @@ func (d *dashboardFeed) leave(p *peer) {
 func (d *dashboardFeed) wanted() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return len(d.subs) > 0
+	for _, history := range d.subs {
+		if history {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *dashboardFeed) run() {
@@ -129,6 +135,19 @@ func (d *dashboardFeed) run() {
 			return
 		case <-d.wake:
 		case <-tick:
+		}
+	}
+}
+
+// A history scan can take seconds. Card updates neither wait for it nor
+// start another one. Sidebar-only changes leave this feed untouched.
+func (d *dashboardFeed) refreshPluginCards() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.subs) != 0 {
+		cards := pluginCards(d.s.plugins.manager.Cards())
+		if !slices.Equal(d.shown.PluginCards, cards) {
+			d.publishWithCardsLocked(dashboardClock(), cards)
 		}
 	}
 }
@@ -213,8 +232,15 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 // bumps the revision and sends it to every subscriber. A rescan that only
 // moves the scan time publishes nothing.
 func (d *dashboardFeed) publishLocked(now time.Time) {
+	d.publishWithCardsLocked(now, pluginCards(d.s.plugins.manager.Cards()))
+}
+
+func (d *dashboardFeed) publishWithCardsLocked(now time.Time, cards []view.PluginCard) {
 	w := activityWindowAt(d.window, now)
-	v := view.Dashboard{Failed: d.failed, Loading: !d.failed && (w == nil || w.Stats == nil)}
+	// Without sources only passive subscribers exist; history never loads.
+	failed := d.failed || len(d.sources) == 0
+	v := view.Dashboard{Failed: failed, Loading: !failed && (w == nil || w.Stats == nil)}
+	v.PluginCards = cards
 	if w != nil {
 		v.Window = activityView(w)
 		v.Stale = !d.fresh || w != d.window
@@ -249,6 +275,9 @@ func sameActivityData(a, b *session.ActivityWindow) bool {
 
 // sameDashboard compares content, ignoring the revision and the scan time.
 func sameDashboard(a, b view.Dashboard) bool {
+	if !slices.Equal(a.PluginCards, b.PluginCards) {
+		return false
+	}
 	if a.Loading != b.Loading || a.Failed != b.Failed || a.Stale != b.Stale || (a.Window == nil) != (b.Window == nil) {
 		return false
 	}

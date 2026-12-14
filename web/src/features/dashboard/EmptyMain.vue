@@ -3,12 +3,14 @@ import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { connection } from '@/stores/connection'
 import { chatCwd } from '@/stores/workspace'
 import type { Tab } from '@/stores/sessions'
+import { oneLine, plainLines } from '@/lib/format'
 import { language, t } from '@/lib/i18n'
 import { Spinner } from '@/ui'
 import { dashPrefs, enabled, visibleWidgets, welcomeText } from './layout'
 import { parseDay, windowToday, zonedDay, formatDay } from './calendar'
-import { refreshGit, setVisible } from './state'
+import { dash, refreshGit, setVisible } from './state'
 import { activityWindow, now, stats, tickNow } from './view'
+import WidgetCard from './WidgetCard.vue'
 import ActivityWidget from './ActivityWidget.vue'
 import StatsWidget from './StatsWidget.vue'
 import WorktreeWidget from './WorktreeWidget.vue'
@@ -27,6 +29,7 @@ const cwd = computed(() => props.tab?.cwd || chatCwd())
 const welcome = computed(() => welcomeText(dashPrefs.welcome))
 
 const list = computed(visibleWidgets)
+const cards = computed(() => dash.data?.pluginCards ?? [])
 
 /** The heading date: the daemon's calendar day. */
 const today = computed(() => {
@@ -94,7 +97,7 @@ watch([cwd, () => connection.generation, () => enabled('worktree')], () => git(t
           <p v-if="dateText" class="mt-1 text-sm text-muted" data-testid="dashboard-date">{{ dateText }}</p>
         </div>
       </header>
-      <p v-if="!list.length" class="rounded-card border border-dashed border-line px-4 py-6 text-center text-sm text-muted">
+      <p v-if="!list.length && !cards.length" class="rounded-card border border-dashed border-line px-4 py-6 text-center text-sm text-muted">
         {{ t('All widgets are hidden. Type /dashboard to choose them.', '所有组件都已隐藏。输入 /dashboard 选择要显示的组件。') }}
       </p>
       <div v-else class="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3" data-testid="dashboard-grid">
@@ -105,6 +108,9 @@ watch([cwd, () => connection.generation, () => enabled('worktree')], () => git(t
           <ShortcutsWidget v-else-if="id === 'keyboard-shortcuts'" />
           <StatsWidget v-else :id="id" />
         </template>
+        <WidgetCard v-for="card in cards" :key="card.id" id="plugin" :title="oneLine(card.title)">
+          <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ plainLines(card.text) }}</p>
+        </WidgetCard>
       </div>
     </div>
   </div>

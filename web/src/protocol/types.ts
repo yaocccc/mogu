@@ -20,6 +20,8 @@ export const Methods = {
   SessionsHide: 'sessions.hide',
   SessionsRestore: 'sessions.restore',
   DaemonInfo: 'daemon.info',
+  PluginsRun: 'plugins.run',
+  DaemonReload: 'daemon.reload',
   DaemonShutdown: 'daemon.shutdown',
 
   SessionsLive: 'sessions.live',
@@ -81,6 +83,9 @@ export const Events = {
   UsageChanged: 'usage.changed',
   FastChanged: 'fast.changed',
   DashboardChanged: 'dashboard.changed',
+  PluginCommandsChanged: 'plugins.commandsChanged',
+  PluginSidebarChanged: 'plugins.sidebarChanged',
+  PluginPlanChanged: 'plugins.planChanged',
   SessionsChanged: 'sessions.changed',
   SessionOperationChanged: 'session.operationChanged',
   SessionPatch: 'session.patch',
@@ -199,8 +204,43 @@ export interface LogicalRef {
   logicalId: string
 }
 
+export interface PluginCommands {
+  commands: string[]
+}
+
+/** plugins.sidebarChanged: a full replacement; [] clears the items. */
+export interface PluginSidebar {
+  items: PluginCard[]
+}
+
+/** plugins.planChanged: replaces the placement; an empty string resets it. */
+export interface PluginPlan {
+  placement: string
+}
+
+export interface PluginRunParams {
+  name: string
+  args?: string
+}
+
+export interface PluginRunResult {
+  notify?: string
+  editor?: string
+}
+
+/** daemon.reload: active plugin IDs and one safe diagnostic per failed plugin. */
+export interface ReloadResult {
+  plugins: string[]
+  errors: string[]
+}
+
 export interface DaemonInfo {
   features?: string[]
+  pluginCommands?: string[]
+  /** pluginsV1: daemon-wide plain-text sidebar items, sorted by id. */
+  pluginSidebar?: PluginCard[]
+  /** pluginsV1: "floating" or "sidebar"; absent, empty or unknown hides the plan. */
+  planPlacement?: string
   version: string
   protocol: number
   pid: number
@@ -816,9 +856,20 @@ export interface RangeSummary {
   more?: number
 }
 
+export interface DashboardSubscribeParams {
+  passive?: boolean
+}
+
+export interface PluginCard {
+  id: string
+  title: string
+  text: string
+}
+
 export interface Dashboard {
   revision: number
   window?: ActivityWindow
+  pluginCards?: PluginCard[]
   loading?: boolean
   failed?: boolean
   stale?: boolean
@@ -880,6 +931,8 @@ interface Calls {
   [Methods.SessionsHide]: [LogicalRef]
   [Methods.SessionsRestore]: [LogicalRef]
   [Methods.DaemonInfo]: [undefined, DaemonInfo]
+  [Methods.PluginsRun]: [PluginRunParams, PluginRunResult]
+  [Methods.DaemonReload]: [undefined, ReloadResult]
   [Methods.DaemonShutdown]: [undefined]
   [Methods.SessionsLive]: [undefined, SessionsLive]
   [Methods.SessionsList]: [SessionsListParams, SessionsListResult]
@@ -894,7 +947,7 @@ interface Calls {
   [Methods.ProjectsDelete]: [ProjectRef, ProjectsResult]
   [Methods.ModelsPreview]: [ModelsPreviewParams, ModelsPreviewResult]
   [Methods.UsagePlans]: [undefined, UsagePlans]
-  [Methods.DashboardSubscribe]: [undefined, Dashboard]
+  [Methods.DashboardSubscribe]: [DashboardSubscribeParams | undefined, Dashboard]
   [Methods.DashboardUnsubscribe]: [undefined]
   [Methods.FastGet]: [undefined, FastState]
   [Methods.FastSet]: [FastSetParams, FastState]
@@ -940,6 +993,9 @@ export interface EventPayloads {
   'usage.changed': UsagePlans
   'fast.changed': FastState
   'dashboard.changed': Dashboard
+  'plugins.commandsChanged': PluginCommands
+  'plugins.sidebarChanged': PluginSidebar
+  'plugins.planChanged': PluginPlan
   'sessions.changed': Record<string, never>
   'session.operationChanged': OperationStatus
   'session.patch': Patch

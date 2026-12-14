@@ -93,7 +93,7 @@ Open the URL printed by Vite (normally `http://127.0.0.1:5174/`). Run `bin/mogud
 - After the host approves a pairing, the TUI and Web save the credential and open that workspace. Web can also follow active sessions on other daemons at startup (opt in per daemon).
 - On phones, the Web header shows the current daemon and a New session button. The layout adjusts to the keyboard and safe areas. On touch phones, Enter adds a line; tap Send to submit.
 - An empty session shows a dashboard with activity, token and model usage, the Git worktree, and plan usage.
-- Projects, history, and sidebar Todo items. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
+- Projects and history; the session plan (todos) when a plugin turns it on, at the top right of the messages or in the sidebar. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
 - A send to the same instance continues the session. Sending to another instance creates a separate session, even when switching back. Its first message includes a Markdown excerpt of public conversation text and the current request. [Review what gets shared](docs/guide.md#choosing-backends) before switching.
 
 ## Security and data
@@ -178,7 +178,7 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 | Direction | Today | Goal |
 | --- | --- | --- |
 | More clients | The TUI and early Web client share the [public protocol](docs/protocol.md) and store preferences locally | Improve Web and add clients such as Android, keeping third-party clients on equal footing |
-| Plugin system | Worker, Pi Fastmode and Dashboard have dedicated display data or protocol interfaces. There is no general plugin API yet | Let users replace integrations or provide dashboard content with plugins |
+| Plugin system | Trial: explicitly enabled Lua plugins run in mogud and can handle turn events, add slash commands, show plain-text Dashboard cards, pin plain text to the sidebar and turn on the session plan (todos), reloaded with `/reload`; see the [guide](docs/guide.md#lua-plugins-trial) | Let users replace integrations or provide dashboard content with plugins |
 | More backends | The daemon adapts Pi and native Codex App Server. Clients never access native files or processes | Explore Claude Code and ACP, neither of which is configurable yet, while keeping the protocol backward compatible |
 | Multi-machine deployment | Clients keep one foreground workspace. Sessions from every daemon used in this run stay in the Active list; selecting one opens it on its own daemon without changing the workspace. Web can opt in per daemon to follow its active sessions on startup | Use several machines more fully from one client, e.g. restoring the multi-machine list in the TUI and more cross-daemon views |
 | Relay | Direct access works over a trusted private network, an SSH tunnel or a TLS reverse proxy | Relay authenticated WebSocket traffic so clients can reach a daemon without a direct connection |

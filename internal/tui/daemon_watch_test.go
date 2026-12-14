@@ -17,6 +17,7 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // A watch command may wait indefinitely for unsolicited traffic. Drive only
@@ -45,7 +46,11 @@ func TestMultiDaemonActive(t *testing.T) {
 	focusLive(t, m, a, "other")
 	keyA := m.daemonKey()
 	b := &fakeDaemon{requests: make(chan proto.Frame, 64), handlers: map[string]handler{}}
-	features := []string{proto.FeatureLogicalSessions}
+	features := []string{proto.FeatureLogicalSessions, proto.FeaturePlugins}
+	sidebar := func(text string) proto.Frame {
+		items := []view.PluginCard{{ID: "demo.note", Title: "Note", Text: text}}
+		return proto.Frame{Event: proto.EventPluginSidebarChanged, Data: raw(proto.PluginSidebar{Items: items})}
+	}
 	nowB := time.Now().Add(-2 * time.Hour)
 	row := proto.SessionInfo{Session: "a", LogicalID: "shared", Cwd: "/project", Title: "Build B", Status: proto.StatusWorking,
 		WorkingStartedAt: nowB.Add(-132 * time.Second).UnixMilli()}
@@ -74,10 +79,15 @@ func TestMultiDaemonActive(t *testing.T) {
 			}
 			b.requests <- f
 			res := b.reply(f)
+			watching := f.Method == proto.MethodSessionsLive && strings.Contains(string(res.Result), "Build B")
+			if watching {
+				_ = securetest.Write(r.Context(), c, sidebar("Parked B"))
+			}
 			if securetest.Write(r.Context(), c, res) != nil {
 				return
 			}
-			if f.Method == proto.MethodSessionsLive && strings.Contains(string(res.Result), "Build B") {
+			if watching {
+				_ = securetest.Write(r.Context(), c, sidebar("New note B"))
 				s := row
 				s.Status, s.Title = proto.StatusWaiting, "Approval B"
 				extra := proto.SessionInfo{Session: "c", LogicalID: "other", Title: "New work", Status: proto.StatusWorking,
@@ -133,6 +143,12 @@ func TestMultiDaemonActive(t *testing.T) {
 	drain(t, m, batch[0])
 	first := watchStep(t, batch[1])
 	next := m.handle(first)
+	// Even an update before the first live list belongs to the workspace,
+	// not to the active chat's daemon. It must not replace the live list.
+	mustContain(t, m, "Parked B")
+	next = m.handle(watchStep(t, next))
+	mustContain(t, m, "New note B")
+	mustNotContain(t, m, "Parked B")
 	require.That(t, m.cur == original && m.cur.editor.Value() == "private draft A" && m.daemonKey() == keyA)
 	require.That(t, req(t, b).Method == proto.MethodClientEnableFeatures && req(t, b).Method == proto.MethodSessionsLive)
 	require.That(t, m.parked[url].cards[bee].status == "working" && len(m.sideChoices().open) == 3)

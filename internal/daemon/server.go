@@ -59,7 +59,8 @@ type Config struct {
 	// temporary directory removed on Close.
 	StateDir string
 	// Notify configures daemon-owned notifications; zero disables them.
-	Notify notify.Config
+	Notify  notify.Config
+	Plugins []string // explicitly enabled IDs in StateDir/plugins
 }
 
 // DefaultColdGrace keeps an unsubscribed read-only handle long enough for a
@@ -98,8 +99,10 @@ type Server struct {
 	usage         *usage     // nil when plan usage is disabled
 	fast          *fastMode
 	dashboard     *dashboardFeed
-	pairing       *pairing           // paired devices and the host-opened pairing window
-	notifier      *notify.Dispatcher // nil when notifications are not configured
+	plugins       pluginBridge
+	pairing       *pairing   // paired devices and the host-opened pairing window
+	reloadMu      sync.Mutex // serializes local signals, RPC reloads and shutdown
+	settings      atomic.Pointer[hotSettings]
 }
 
 func New(cfg Config) (*Server, error) {
@@ -108,6 +111,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.IdleTimeout < 0 || cfg.ColdGrace < 0 {
 		return nil, errors.New("negative idle timeout or cold grace")
+	}
+	if err := validatePlugins(cfg); err != nil {
+		return nil, err
 	}
 	if err := cfg.Notify.Validate(); err != nil {
 		return nil, err
@@ -162,7 +168,7 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	s.info.Features = []string{proto.FeatureLogicalSessions}
+	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins}
 	for _, instance := range backends.Instances() {
 		if instance.Health == driver.Ready {
 			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes, proto.FeatureNativeHandoff)
@@ -174,9 +180,11 @@ func New(cfg Config) (*Server, error) {
 	s.legacyBlocked = make(map[string]bool)
 	s.scanner = catalog.NewScanner(backends, s.index, s.discoveryChanged)
 	s.scanner.Start(ctx)
-	s.notifier = notify.New(ctx, cfg.Notify, host)
+	s.applySettings(cfg.Notify, cfg.HandoffBytes, cfg.autoHandoff)
 	s.fast = newFastMode(s)
+	s.initPlugins()
 	s.dashboard = newDashboard(s)
+	s.wg.Go(s.watchPluginCards)
 	if cfg.AgentDir != "" && !cfg.NoPlanUsage {
 		s.usage = newUsage(s)
 		s.usage.start()
@@ -199,7 +207,10 @@ func (s *Server) Close() error {
 			writersErr = errors.Join(writersErr, e)
 		}
 	}
-	s.notifier.Wait()
+	s.reloadMu.Lock()
+	s.plugins.manager.Close()
+	s.settings.Load().notifier.Wait()
+	s.reloadMu.Unlock()
 	s.contexts.save(s.cfg.StateDir)
 	indexErr := s.index.Close()
 	s.removeProjectsTemp()
@@ -623,9 +634,22 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 	var err error
 	switch f.Method {
 	case proto.MethodDaemonInfo:
+		s.mu.Lock() // order the snapshot with command and sidebar changes
 		info := s.info
 		info.Now = time.Now().UnixMilli()
-		result = info
+		p.reply(f.ID, info, nil)
+		s.mu.Unlock()
+		return
+	case proto.MethodDaemonReload:
+		if _, ok := requestParams[struct{}](p, f); ok {
+			s.requestReload(p, f.ID)
+		}
+		return
+	case proto.MethodPluginsRun:
+		if v, ok := requestParams[proto.PluginRunParams](p, f); ok {
+			s.runPlugin(p, f.ID, v)
+		}
+		return
 	case proto.MethodFSGit:
 		var v proto.FSGitParams
 		var cwd string
@@ -676,11 +700,15 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		}
 		result = proto.UsagePlans{Plans: []view.PlanQuota{}}
 	case proto.MethodDashboardSubscribe:
-		if len(s.dashboard.sources) == 0 {
+		// Lenient: this method used to ignore its parameters entirely, so a
+		// missing or malformed value stays a full subscription.
+		var v proto.DashboardSubscribeParams
+		_ = json.Unmarshal(f.Params, &v)
+		if !v.Passive && len(s.dashboard.sources) == 0 {
 			err = logicalUnavailable("no_pi_history")
 			break
 		}
-		s.dashboard.subscribe(p, f.ID)
+		s.dashboard.subscribe(p, f.ID, !v.Passive)
 		return
 	case proto.MethodDashboardUnsubscribe:
 		s.dashboard.unsubscribe(p, f.ID)

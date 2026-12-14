@@ -30,6 +30,7 @@ type Dashboard struct {
 	Welcome         *string // nil uses the default; an empty message hides the heading
 	Layout          config.DashboardLayout
 	Date            time.Time // the heading date; zero hides it
+	PluginCards     []view.PluginCard
 	Activity        *ActivityWindow
 	ActivityLoading bool // heatmap skeleton only
 	StatsLoading    bool
@@ -109,8 +110,7 @@ var dashboardWidgets = [...]dashboardWidget{
 	{"keyboard-shortcuts", "› SHORTCUTS", "› 快捷键", "", "", Dashboard.shortcutsWidget},
 }
 
-// HistoryWidgets are the widgets fed by the daemon's history scan; a layout
-// without any of them needs no dashboard subscription.
+// HistoryWidgets are the widgets fed by the daemon's history scan.
 var HistoryWidgets = [...]string{"activity", "today", "model-usage", "token-usage", "project-activity", "weekly-activity"}
 
 const DefaultDashboardWelcome = "A quiet place to work."
@@ -151,6 +151,19 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 				break
 			}
 		}
+	}
+	for _, card := range d.PluginCards {
+		title := "◇ " + oneLine(card.Title)
+		widgets = append(widgets, dashboardWidget{
+			title: title, titleZh: title,
+			body: func(_ Dashboard, w int, t config.Theme) widgetBody {
+				rows := wrap(Clean(card.Text), w)
+				for i, line := range rows {
+					rows[i] = paint(fit(line, w), t.Text)
+				}
+				return widgetBody{rows: rows}
+			},
+		})
 	}
 	var rows []string
 	margin := strings.Repeat(" ", inset)

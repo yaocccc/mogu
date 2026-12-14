@@ -6,7 +6,7 @@ import type { SessionSummary } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
-import { daemon, liveSession } from '@/stores/daemon'
+import { daemon, planPlacement, liveSession } from '@/stores/daemon'
 import { activate, activeTab, activeTabs, closeSession, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, workspace } from '@/stores/workspace'
@@ -23,6 +23,7 @@ import PlanUsage from './PlanUsage.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
 import TodoPanel from './TodoPanel.vue'
+import PluginPanel from './PluginPanel.vue'
 import { askDelete, askRename, openResume, tabTarget } from './actions'
 import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
@@ -400,7 +401,8 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
       </template>
     </div>
 
-    <TodoPanel />
+    <TodoPanel v-if="planPlacement === 'sidebar'" :key="activeTab?.id" />
+    <PluginPanel />
 
     <footer ref="footer" class="flex h-12 shrink-0 items-center gap-1 border-t border-line px-2" data-testid="sidebar-footer">
       <!-- The daemon switcher (features/daemons). -->

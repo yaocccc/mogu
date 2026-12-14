@@ -23,9 +23,9 @@ import (
 //
 // History statistics are the daemon's: every client subscribed with
 // dashboard.subscribe shares one scan and receives whole view.Dashboard
-// replacements (dashboard.changed). A client subscribes only while its
-// dashboard is on screen and shows a history widget, and unsubscribes when it
-// leaves. At most one subscribe/unsubscribe is in flight, so a quick toggle
+// replacements (dashboard.changed). While the dashboard is visible, plugin
+// cards alone need only a passive subscription, which does not request scans.
+// At most one subscribe/unsubscribe is in flight, so a quick toggle
 // can never reach the daemon out of order. The worktree card reads
 // fs.git{withLines} for the tab's directory. Layout and welcome text are this
 // client's own preferences (tui.json "dashboard", "dashboardWelcome").
@@ -45,11 +45,11 @@ type dashState struct {
 	data *view.Dashboard
 
 	// Subscription on connection generation gen.
-	gen      uint64
-	active   bool // daemon-side state last requested
-	inflight bool // a subscribe/unsubscribe awaits its response
-	off      bool // subscribing failed on gen (older daemon): no retry
-	version  uint64
+	gen             uint64
+	active, passive bool // last requested subscription and its mode
+	inflight        bool // a subscribe/unsubscribe awaits its response
+	off, passiveOff bool // do not retry a refused mode on this connection
+	version         uint64
 
 	// Worktree card.
 	gitCwd     string
@@ -109,18 +109,26 @@ func (m *Model) ensureDashboard() tea.Cmd {
 	d := &m.dash
 	if d.gen != m.generation {
 		// The old connection's subscription and replies are gone.
-		d.gen, d.active, d.inflight, d.off, d.gitPending = m.generation, false, false, false, false
+		d.gen, d.active, d.passive, d.inflight = m.generation, false, false, false
+		d.off, d.passiveOff, d.gitPending = false, false, false
 	}
 	if m.conn == nil {
 		return nil
 	}
 	visible := m.dashboardVisible()
 	var cmds []tea.Cmd
-	if want := visible && m.needsHistory(); want != d.active && !d.inflight && !d.off {
-		d.active, d.inflight = want, true
+	history := visible && !d.off && m.needsHistory()
+	passive := visible && !history && !d.passiveOff && m.pluginsAvailable()
+	want := history || passive
+	if !d.inflight && (want != d.active || passive != d.passive) {
+		d.active, d.passive, d.inflight = want, passive, true
 		d.version++
 		method := render.Variant(want, proto.MethodDashboardSubscribe, proto.MethodDashboardUnsubscribe)
-		cmds = append(cmds, m.call(request{method: method, version: d.version}, nil))
+		var params any
+		if passive {
+			params = proto.DashboardSubscribeParams{Passive: true}
+		}
+		cmds = append(cmds, m.call(request{method: method, version: d.version}, params))
 	}
 	if visible && m.opts.Dashboard.Enabled("worktree") {
 		cmds = append(cmds, m.requestWorktree(m.cur.cwd, time.Now()))
@@ -159,11 +167,14 @@ func (m *Model) dashboardSettled(r request, e *proto.Error) {
 		return
 	}
 	d.inflight = false
-	if e != nil {
-		d.active = false
-		// An older daemon (unknown_method) or a refusal: the history widgets
-		// say so, and this connection does not ask again.
-		d.off = r.method == proto.MethodDashboardSubscribe
+	if e != nil && r.method == proto.MethodDashboardSubscribe {
+		// No history source can still mean a working plugin-only dashboard.
+		if d.passive {
+			d.passiveOff = true
+		} else {
+			d.off = true
+		}
+		d.active, d.passive = false, false
 	}
 }
 
@@ -229,6 +240,7 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	d.Disconnected = !connected
 	var window *render.ActivityWindow
 	if data != nil {
+		d.PluginCards = data.PluginCards
 		if w, ok := render.WireActivityWindow(data.Window); ok {
 			window = &w
 			if w.Stats != nil {

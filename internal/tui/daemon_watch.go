@@ -32,6 +32,7 @@ type watchMsg struct {
 	live     []proto.SessionInfo
 	recent   *proto.SessionsListResult
 	projects *proto.ProjectsResult
+	sidebar  bool
 	refused  bool
 }
 
@@ -105,6 +106,18 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial bool, cwd string) watchMsg {
 	for msg := range c.Events() {
 		data := msg.Data
+		// Sidebar updates belong to the handshake snapshot, not the live
+		// list. Keep updates that arrived while that list was in flight.
+		if msg.Event == proto.EventPluginSidebarChanged && slices.Contains(info.Features, proto.FeaturePlugins) {
+			var v proto.PluginSidebar
+			if json.Unmarshal(data, &v) == nil {
+				info.PluginSidebar = v.Items
+				if !initial {
+					return watchMsg{watch: w, conn: c, info: info, sidebar: true}
+				}
+			}
+			continue
+		}
 		if initial {
 			if msg.Tag != proto.MethodSessionsLive {
 				continue
@@ -157,6 +170,9 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	}
 	if !w.online {
 		s.skew = v.skew
+		// Preserve the last foreground identity for session reattachment.
+		s.info.Features = v.info.Features
+		s.info.PluginSidebar = v.info.PluginSidebar
 	}
 	w.online, w.retry = true, 0
 	var cwd string
@@ -164,6 +180,8 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		cwd = s.cwd
 	}
 	switch {
+	case v.sidebar:
+		s.info.PluginSidebar = v.info.PluginSidebar
 	case v.projects != nil:
 		s.projects, s.projectsKnown = v.projects.Projects, true
 		if i := findProject(s.projects, s.selected, true); i >= 0 {

@@ -193,6 +193,7 @@ func (m *Model) dropConnection() {
 		m.conn.Close()
 	}
 	m.conn = nil
+	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++
 	m.afterConnect = nil
@@ -201,8 +202,14 @@ func (m *Model) dropConnection() {
 	m.answered = map[string]bool{}
 	m.fastSetting = false
 	m.workerDisconnected()
-	uncertain, forking := false, false
+	uncertain, forking, plugin := false, false, false
 	for _, t := range m.tabs {
+		if r := t.pendingPlugin; r != nil && t.finishPlugin(*r) {
+			plugin = true
+			if t.pluginDraftUnchanged(*r) {
+				t.editor.SetValue(r.draft)
+			}
+		}
 		forking = forking || t.forking
 		t.forking = false // its reply never arrives; not resent
 		// Replies of the old connection never arrive: the panel starts over.
@@ -220,6 +227,8 @@ func (m *Model) dropConnection() {
 		m.warn(m.tr("Disconnected before receipt · not resent; /recover-input for uncertain input", "回执前断线 · 未自动重发；可用 /recover-input 取回结果未知的输入"))
 	} else if forking {
 		m.warn(m.tr("Disconnected from the daemon · the fork result is unknown and was not retried; check the history list", "与 daemon 断开 · 分叉结果未知，未自动重试；请查看历史列表"))
+	} else if plugin {
+		m.warn(m.tr("Disconnected · plugin result unknown, not retried", "连接断开 · 插件结果未知，未重试"))
 	}
 }
 

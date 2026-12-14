@@ -1,0 +1,165 @@
+package plugin
+
+import (
+	"errors"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	lua "github.com/yuin/gopher-lua"
+)
+
+const (
+	dashboard = iota
+	sidebar
+	cardAreas
+)
+
+// All contributions are rendered and published together under one budget.
+type snapshot struct {
+	cards     [cardAreas][]Card
+	placement string
+}
+
+type renderer struct {
+	id, title string
+	fn        *lua.LFunction
+}
+
+func validText(s string, limit int) bool {
+	if len(s) > limit || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+func (v *vm) api() *lua.LTable {
+	L := v.L
+	api := L.NewTable()
+	api.RawSetString("dashboard", v.cardAPI(dashboard))
+	api.RawSetString("sidebar", v.cardAPI(sidebar))
+	plan := L.NewTable()
+	plan.RawSetString("place", L.NewFunction(func(L *lua.LState) int {
+		if !v.registering || v.place != nil || L.GetTop() != 1 {
+			L.RaiseError("invalid plan placement registration")
+		}
+		v.place = L.CheckFunction(1)
+		return 0
+	}))
+	api.RawSetString("plan", plan)
+	api.RawSetString("on", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		switch name {
+		case "turn.completed", "turn.failed", "turn.cancelled", "input.required", "approval.required":
+		default:
+			L.RaiseError("unknown event")
+		}
+		if !v.registering || v.events[name] != nil {
+			L.RaiseError("invalid event registration")
+		}
+		v.events[name] = L.CheckFunction(2)
+		return 0
+	}))
+	api.RawSetString("command", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		if !v.registering || !validCommand.MatchString(name) || v.commands[name] != nil || len(v.commands) >= 16 {
+			L.RaiseError("invalid command registration")
+		}
+		v.commands[name] = L.CheckFunction(2)
+		return 0
+	}))
+	return api
+}
+
+func (v *vm) cardAPI(area int) *lua.LTable {
+	L := v.L
+	api := L.NewTable()
+	maxCards, maxTitle := 8, 128
+	if area == sidebar {
+		maxCards, maxTitle = 2, 64
+	}
+	api.RawSetString("register", L.NewFunction(func(L *lua.LState) int {
+		name := L.CheckString(1)
+		spec := L.CheckTable(2)
+		title, _ := spec.RawGetString("title").(lua.LString)
+		fn, _ := spec.RawGetString("render").(*lua.LFunction)
+		if !v.registering || !validName.MatchString(name) || len(v.renderers[area]) >= maxCards ||
+			title == "" || !validText(string(title), maxTitle) || fn == nil ||
+			(area == sidebar && strings.ContainsAny(string(title), "\n\t")) {
+			L.RaiseError("invalid card registration")
+		}
+		id := v.id + "." + name
+		for _, r := range v.renderers[area] {
+			if r.id == id {
+				L.RaiseError("duplicate card")
+			}
+		}
+		v.renderers[area] = append(v.renderers[area], renderer{id, string(title), fn})
+		return 0
+	}))
+	return api
+}
+
+func (v *vm) commandContext(args string, result *Result) *lua.LTable {
+	L := v.L
+	ctx := L.NewTable()
+	ctx.RawSetString("args", lua.LString(args))
+	setter := func(dst *string, limit int) *lua.LFunction {
+		return L.NewFunction(func(L *lua.LState) int {
+			s := L.CheckString(2)
+			if L.Get(1) != ctx || !validText(s, limit) {
+				L.RaiseError("invalid command result")
+			}
+			*dst = s
+			return 0
+		})
+	}
+	ctx.RawSetString("notify", setter(&result.Notify, 1024))
+	ctx.RawSetString("set_editor", setter(&result.Editor, 8192))
+	return ctx
+}
+
+func (v *vm) render() (snapshot, error) {
+	var out snapshot
+	for area, renderers := range v.renderers {
+		maxText := 2048
+		if area == sidebar {
+			maxText = 512
+		}
+		for _, r := range renderers {
+			if v.call(r.fn, 1) != nil {
+				return snapshot{}, errors.New("card render failed")
+			}
+			text, ok := v.L.Get(-1).(lua.LString)
+			v.L.Pop(1)
+			if !ok || !validText(string(text), maxText) ||
+				(area == sidebar && strings.Count(string(text), "\n") > 3) {
+				return snapshot{}, errors.New("invalid card text")
+			}
+			if area == sidebar && text == "" {
+				continue
+			}
+			out.cards[area] = append(out.cards[area], Card{r.id, r.title, string(text)})
+		}
+	}
+	// Clients already have their own session's plan. Only ask Lua where
+	// to show it, never pass the plugin any plan or session data.
+	if v.place != nil {
+		top := v.L.GetTop()
+		if v.call(v.place, lua.MultRet) != nil || v.L.GetTop() != top+1 {
+			return snapshot{}, errors.New("plan placement failed")
+		}
+		p, ok := v.L.Get(-1).(lua.LString)
+		v.L.Pop(1)
+		if !ok || (p != "sidebar" && p != "floating") {
+			return snapshot{}, errors.New("invalid plan placement")
+		}
+		out.placement = string(p)
+	}
+	return out, nil
+}

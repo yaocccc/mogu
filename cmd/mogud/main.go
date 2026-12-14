@@ -140,6 +140,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		return err
 	}
 	defer unlock()
+	if err := installGuide(dir); err != nil {
+		fmt.Fprintln(stderr, "mogud: could not create", GuideFile+":", err)
+	}
 	tokenPath := filepath.Join(dir, proto.TokenFile)
 	generated := *token == ""
 	if generated {
@@ -152,11 +155,14 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if conf.Handoff.MaxBytes != nil {
 		budget = *conf.Handoff.MaxBytes
 	}
-	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir, Notify: conf.Notify})
+	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir, Notify: conf.Notify, Plugins: conf.Plugins})
 	if err != nil {
 		return err
 	}
 	defer s.Close()
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
 	ls, err := listenAll(addrs)
 	if err != nil {
 		return err
@@ -198,10 +204,18 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		go func() { finished <- httpd.Serve(l.Listener) }()
 	}
 	go func() { finished <- localHTTPD.Serve(local) }()
-	select {
-	case err = <-finished:
-	case <-ctx.Done():
-	case <-s.Done():
+	for {
+		select {
+		case err = <-finished:
+		case <-ctx.Done():
+		case <-s.Done():
+		case <-reload:
+			if err := s.Reload(); err != nil {
+				fmt.Fprintln(stderr, "mogud: reload:", err)
+			}
+			continue
+		}
+		break
 	}
 	_ = httpd.Close()
 	_ = localHTTPD.Close()

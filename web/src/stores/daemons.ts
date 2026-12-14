@@ -445,6 +445,10 @@ function observe(id: string, startup = false) {
     const browsing = () => current() && authenticated && pinned.value === sidebar
     let authenticated = false
     let pushed = false
+    // This host's latest info. Plugin sidebar updates that arrive while the
+    // initial live list is in flight must survive its publication below.
+    let known: DaemonInfo | undefined
+    let published = false
     const accept = (sessions: SessionInfo[]) => {
       if (browsing() && sidebar) {
         sidebar.live = sessions
@@ -467,6 +471,12 @@ function observe(id: string, startup = false) {
     c.on(Events.ProjectsChanged, data => {
       if (browsing() && sidebar) sidebar.projects = data.projects ?? []
     })
+    c.on(Events.PluginSidebarChanged, data => {
+      if (!current() || !authenticated || c.state !== 'open' || !known?.features?.includes('pluginsV1')) return
+      // A full replacement; a new object so readers of sidebar.info update.
+      known = { ...known, pluginSidebar: Array.isArray(data?.items) ? data.items : [] }
+      if (published && browsing() && sidebar) sidebar.info = known
+    })
     c.onState(state => {
       if (state !== 'reconnecting' || !current()) return
       if (browsing() && sidebar) sidebar.call = undefined
@@ -486,12 +496,14 @@ function observe(id: string, startup = false) {
       clearTimeout(timer)
       if (feed.list) checkInstance(feed.list, info)
       else feed.list = shallowReactive<ParkedList>({ info, projects: [], rows: [], viewed: '', dismissed: new Set() })
+      known = info
       authenticated = true
       const snapshot = await c.call(Methods.SessionsLive)
       if (!current() || c.state !== 'open') return
       if (!pushed) accept(snapshot.sessions ?? [])
       if (browsing() && sidebar) {
-        sidebar.info = info
+        sidebar.info = known
+        published = true
         sidebar.skew = info.now ? info.now - Date.now() : 0
         sidebar.call = c.call.bind(c)
         sidebar.historyVersion++

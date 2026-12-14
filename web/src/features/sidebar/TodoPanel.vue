@@ -2,6 +2,10 @@
 import { useHover } from '@/ui/timing'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { PlanStep } from '@/protocol/types'
+import { GUTTER_VAR } from '@/ext'
+import { floatingPlan } from '@/stores/daemon'
+import { narrow, useSize } from '@/lib/media'
+import { oneLine, plainLines } from '@/lib/format'
 import { activeTab, tabMeta } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
@@ -20,7 +24,10 @@ import { TODO_ROWS, planVisible, stepTone, todoFocus, todoScrollRow } from './hi
  * step before it above; it follows again only when that step changes, so a
  * list scrolled by hand stays where it was put.
  */
-const plan = computed<PlanStep[]>(() => tabMeta(activeTab.value)?.plan ?? [])
+const steps = computed(() => tabMeta(activeTab.value)?.plan)
+const plan = computed<PlanStep[]>(() => (steps.value ?? []).map(s => ({
+  ...s, goal: plainLines(s.goal), status: oneLine(s.status),
+})))
 const visible = computed(() => planVisible(plan.value))
 const done = computed(() => plan.value.filter((s) => s.status === 'completed').length)
 
@@ -30,19 +37,40 @@ watch(plan, () => {
   if (shown.value >= plan.value.length) shown.value = -1
 })
 
+// The floating panel is an absolute child of the transcript viewport. Use
+// its actual height (not the screen's) so the composer and keyboard win.
+const panel = ref<HTMLElement | null>(null)
+const viewport = computed(() => floatingPlan.value ? panel.value?.parentElement ?? null : null)
+const height = useSize(viewport, 'clientHeight')
+const collapsed = ref(false)
+const rowHeight = computed(() => narrow.value ? 36 : 28)
+const rows = computed(() => {
+  if (!floatingPlan.value) return TODO_ROWS
+  if (height.value < 120) return 0
+  // Allow for the header and padding, and keep most of the chat visible.
+  return Math.min(TODO_ROWS, Math.max(1, Math.floor((height.value * 0.4 - 46) / rowHeight.value)))
+})
+const expanded = computed(() => rows.value > 0 && !collapsed.value)
+watch(expanded, open => {
+  if (!open) {
+    leave()
+    setOpen(shown.value, false)
+  }
+})
+
 // ---- keep the current step in sight ----
 const list = ref<HTMLElement | null>(null)
 const focus = computed(() => todoFocus(plan.value))
 const followKey = computed(() => (visible.value ? `${activeTab.value?.id ?? ''}:${focus.value}:${plan.value.length}` : ''))
-const maxHeight = `calc(var(--todo-row) * ${TODO_ROWS})`
+const maxHeight = computed(() => `${rows.value * rowHeight.value}px`)
 async function follow() {
   await nextTick()
   const el = list.value
-  const row = (el?.firstElementChild as HTMLElement | null)?.offsetHeight ?? 0
-  if (!el || !row) return
-  el.scrollTop = todoScrollRow(focus.value, plan.value.length) * row
+  if (el) el.scrollTop = todoScrollRow(focus.value, plan.value.length, rows.value) * rowHeight.value
 }
-watch(followKey, (k) => k && void follow(), { immediate: true, flush: 'post' })
+watch([followKey, rows, rowHeight, expanded], () => {
+  if (visible.value && expanded.value) void follow()
+}, { immediate: true, flush: 'post' })
 
 function statusText(s: PlanStep): string {
   if (s.status === 'completed') return t('Done', '已完成')
@@ -60,12 +88,30 @@ function statusTone(s: PlanStep): string {
 <template>
   <!-- --todo-row is the height of one step (taller on phones); the list is
        at most TODO_ROWS of them and snaps to rows. -->
-  <section v-if="visible" class="border-t border-line px-2 pb-2 pt-2.5 [--todo-row:28px] max-md:[--todo-row:36px]" data-testid="todo">
-    <h2 class="flex h-6 items-center pl-5 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim" data-testid="todo-heading">
+  <section
+    v-if="visible"
+    v-show="rows > 0"
+    ref="panel"
+    data-testid="todo"
+    :class="floatingPlan
+      ? ['absolute top-2 z-20 max-w-[72%] rounded-xl border border-line bg-elevated p-1 shadow-pop', collapsed ? 'w-fit' : 'w-80']
+      : 'border-t border-line px-2 pb-2 pt-2.5'"
+    :style="{ '--todo-row': rowHeight + 'px', right: floatingPlan ? `calc(var(${GUTTER_VAR}, 0px) + 0.5rem)` : undefined }"
+  >
+    <button
+      v-if="floatingPlan" type="button" :aria-expanded="!collapsed"
+      class="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-caption font-semibold uppercase tracking-wider text-muted hover:bg-hover hover:text-fg max-md:h-9"
+      data-testid="todo-heading" @click="collapsed = !collapsed"
+    >
+      <span class="flex-1 truncate text-left">{{ t('Todo', '待办') }}</span>
+      <span class="tabular-nums tracking-normal text-accent">{{ done }}/{{ plan.length }}</span>
+      <Icon name="chevron-down" :size="14" class="shrink-0 transition-transform" :class="!collapsed && 'rotate-180'" />
+    </button>
+    <h2 v-else class="flex h-6 items-center pl-5 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim" data-testid="todo-heading">
       <span class="flex-1">{{ t('Todo', '待办') }}</span>
       <span class="font-normal normal-case tracking-normal tabular-nums">{{ done }}/{{ plan.length }}</span>
     </h2>
-    <ol ref="list" class="snap-y snap-mandatory overflow-y-auto overscroll-contain" :style="{ maxHeight }" data-testid="todo-list">
+    <ol v-if="expanded" ref="list" class="snap-y snap-mandatory overflow-y-auto overscroll-contain" :style="{ maxHeight }" data-testid="todo-list">
       <li v-for="(s, i) in plan" :key="s.id || i" class="snap-start" @mouseenter="enter(i)" @mouseleave="leave">
         <Popover :open="shown === i" placement="top" width="18rem" @update:open="(o: boolean) => setOpen(i, o)">
           <template #trigger>

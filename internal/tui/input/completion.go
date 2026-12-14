@@ -14,6 +14,7 @@ func (m *Editor) CompleteRange(start, end int, text string, cursor int) {
 	cursor = max(0, min(cursor, utf8.RuneCountInString(text)))
 	next := before.text[:byteIndex(before.text, start)] + text + before.text[byteIndex(before.text, end):]
 	if next != before.text {
+		m.revision++
 		m.state.pushUndo(before)
 	}
 	m.piRestoreEditor(piSnapshotAt(next, start+cursor))

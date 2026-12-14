@@ -4,7 +4,7 @@ import type { Frame } from '@/protocol/types'
 import { FakeSocket, flush, info } from '../../../tests/helpers'
 
 // Fresh store modules per test: the stores are page singletons.
-async function setup() {
+async function setup(infoFields = {}) {
   vi.resetModules()
   localStorage.clear()
   sessionStorage.clear()
@@ -47,7 +47,7 @@ async function setup() {
     await flush(10)
   }
   const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
-  await open()
+  await open(infoFields)
   await ready
   const count = (method: string) => sock().sent.filter((f) => f.method === method).length
   return { connection, state, layout, sockets, sock, reply, fail, pending, open, count }
@@ -91,6 +91,51 @@ describe('dashboard subscription', () => {
     state.setVisible(true)
     expect(count(Methods.DashboardUnsubscribe)).toBe(1)
     await reply(Methods.DashboardUnsubscribe, null)
+    expect(count(Methods.DashboardSubscribe)).toBe(2)
+  })
+
+  it('keeps plugin cards live when every history widget is hidden', async () => {
+    const { state, layout, reply, sock, pending, count } = await setup({ features: ['pluginsV1'] })
+    for (const id of layout.HISTORY_WIDGETS) layout.toggleWidget(id)
+    state.setVisible(true)
+    expect(pending(Methods.DashboardSubscribe)?.params).toEqual({ passive: true })
+    layout.toggleWidget('activity')
+    await flush()
+    expect(count(Methods.DashboardSubscribe)).toBe(1)
+    await reply(Methods.DashboardSubscribe, snap(1))
+    expect(count(Methods.DashboardSubscribe)).toBe(2)
+    expect(pending(Methods.DashboardSubscribe)?.params).toEqual({})
+    await reply(Methods.DashboardSubscribe, snap(1))
+    layout.toggleWidget('activity')
+    await flush()
+    expect(pending(Methods.DashboardSubscribe)?.params).toEqual({ passive: true })
+    expect(count(Methods.DashboardUnsubscribe)).toBe(0)
+    await reply(Methods.DashboardSubscribe, snap(1))
+    sock().event(Events.DashboardChanged, snap(2, { pluginCards: [{ id: 'test.stats', title: 'Stats', text: '1' }] }))
+    expect(state.dash.data?.pluginCards?.[0].text).toBe('1')
+    state.setVisible(false)
+    await reply(Methods.DashboardUnsubscribe, {})
+  })
+
+  it('falls back to passive after a history refusal and tries full again on reconnect', async () => {
+    const plugins = { features: ['pluginsV1'] }
+    const { state, reply, fail, pending, count, sock, connection, open } = await setup(plugins)
+    state.setVisible(true)
+    await fail(Methods.DashboardSubscribe, Codes.Unavailable)
+    expect(pending(Methods.DashboardSubscribe)?.params).toEqual({ passive: true })
+    await reply(Methods.DashboardSubscribe, snap(1, { failed: true }))
+    sock().event(Events.DashboardChanged, snap(2, { failed: true, pluginCards: [{ id: 'test.stats', title: 'Stats', text: '2' }] }))
+    expect(state.dash.data?.pluginCards?.[0].text).toBe('2')
+    expect(count(Methods.DashboardSubscribe)).toBe(2)
+
+    sock().drop()
+    connection.retryNow()
+    await open(plugins)
+    expect(count(Methods.DashboardSubscribe)).toBe(1)
+    expect(pending(Methods.DashboardSubscribe)?.params).toEqual({})
+    await fail(Methods.DashboardSubscribe, Codes.Unavailable)
+    await fail(Methods.DashboardSubscribe, Codes.Unavailable)
+    state.reconcile()
     expect(count(Methods.DashboardSubscribe)).toBe(2)
   })
 

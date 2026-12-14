@@ -95,6 +95,27 @@ async function until(fn, ms, what) {
   throw new Error('timed out: ' + what)
 }
 
+/**
+ * sidebarPlan returns RPC handlers that make daemon.info declare the
+ * sidebar plan placement, as the plan_todos plugin would: without a plugin
+ * the Todo is hidden. extra merges in further response rewrites.
+ */
+function sidebarPlan(extra) {
+  let infoId = -1
+  return {
+    request(f) {
+      if (f.method === 'daemon.info') infoId = f.id
+    },
+    response(f) {
+      if (f.id === infoId && f.result) {
+        f.result.planPlacement = 'sidebar'
+        return f
+      }
+      return extra?.(f)
+    },
+  }
+}
+
 async function waitLabel(page, name) {
   await page.waitForFunction((n) => document.querySelector('[data-testid="project-name-label"]')?.textContent?.trim() === n, name, { timeout: 10000 })
 }
@@ -158,6 +179,10 @@ async function ensureProjects(page) {
 
 test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const { context, page, errors } = await open(browser, server.base)
+  // The sidebar Todo needs a plugin's placement; declare it for this page.
+  await routeRPC(context, server.base, () => sidebarPlan())
+  await page.reload()
+  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   await ensureProjects(page)
 
   // Pin "proj": pinned projects come first.
@@ -885,14 +910,12 @@ test('Todo shows four whole rows and keeps the step in progress in sight', async
   ]) {
     stage = 0
     const context = await browser.newContext({ viewport: look.viewport, deviceScaleFactor: 1, colorScheme: look.colorScheme, locale: 'en-US' })
-    await routeRPC(context, server.base, () => ({
-      response(f) {
-        const meta = f.result?.meta ?? f.data?.meta
-        if (Array.isArray(meta?.plan) && meta.plan.length === 3) {
-          meta.plan = longPlan()
-          return f
-        }
-      },
+    await routeRPC(context, server.base, () => sidebarPlan((f) => {
+      const meta = f.result?.meta ?? f.data?.meta
+      if (Array.isArray(meta?.plan) && meta.plan.length === 3) {
+        meta.plan = longPlan()
+        return f
+      }
     }))
     const page = await context.newPage()
     const errors = []

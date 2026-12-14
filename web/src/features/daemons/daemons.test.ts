@@ -387,6 +387,57 @@ describe('the daemon switcher', () => {
     expect(sidebar.closed).toBe(true)
   })
 
+  it('follows the browsed host\'s plugin sidebar, not the chat host\'s, without losing early updates', async () => {
+    const { store, b, visit, activeHosts, open, sock } = await setup()
+    const { floatingPlan, planPlacement } = await import('@/stores/daemon')
+    const { browsing } = await import('@/stores/workspace')
+    const observer = await visit()
+    await open([{ session: '1', cwd: '/beta', status: 'working' }], observer)
+    const remote = activeHosts.get(b.id)!.list!.rows[0]
+    const jump = store.switchTo(b.id, remote)
+    const chat = sock()
+    await open([], chat, { features: ['pluginsV1'], planPlacement: 'floating', pluginSidebar: [{ id: 'b.x', title: 'B', text: 'chat host' }] })
+    await jump
+
+    // The browsed host A: an update during the initial live list wins over
+    // the handshake snapshot.
+    const sidebar = sock()
+    expect(sidebar.url).toBe(A)
+    sidebar.open()
+    sidebar.reply(sidebar.request(Methods.DaemonInfo)!.id!, info({ features: ['pluginsV1'], pluginSidebar: [{ id: 'a.x', title: 'A', text: 'old' }] }))
+    await flush(10)
+    const enable = sidebar.request(Methods.ClientEnableFeatures)
+    if (enable) {
+      sidebar.reply(enable.id!, enable.params)
+      await flush(10)
+    }
+    sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'early' }] })
+    await flush()
+    sidebar.reply(sidebar.request(Methods.SessionsLive)!.id!, { sessions: [] })
+    await flush(10)
+    const shown = () => browsing.value.info?.pluginSidebar?.map((c) => c.text)
+    expect(shown()).toEqual(['early'])
+
+    // The plan is part of the active chat, unlike plugin sidebar items.
+    sidebar.event(Events.PluginPlanChanged, { placement: 'sidebar' })
+    expect(floatingPlan.value).toBe(true)
+    chat.event(Events.PluginPlanChanged, { placement: '' })
+    sidebar.event(Events.PluginPlanChanged, { placement: 'floating' })
+    expect(floatingPlan.value).toBe(false)
+    expect(planPlacement.value).toBe('') // hidden, not a fallback to the sidebar
+
+    sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'later' }] })
+    await flush()
+    expect(shown()).toEqual(['later'])
+    chat.event(Events.PluginSidebarChanged, { items: [{ id: 'b.x', title: 'B', text: 'not here' }] })
+    await flush()
+    expect(shown()).toEqual(['later'])
+    sidebar.event(Events.PluginSidebarChanged, { items: [] })
+    await flush()
+    expect(shown()).toEqual([])
+    store.disconnectDaemon()
+  })
+
   it('retains idle and completed sessions, reopens by file after restart and respects remote close', async () => {
     const { store, a, b, sessions, sock, sockets, open, activeHosts, closeParked } = await setup()
     const one = sessions.openSession({ session: '10', file: '/one.jsonl' })!

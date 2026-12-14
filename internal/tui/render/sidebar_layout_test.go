@@ -11,7 +11,7 @@ import (
 func TestSidebarViewportRows(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "Tab", Project: "agent"}}
 	ctx := SidebarContext{OnLeft: true, ProjectCwd: "/project", OpenCount: 1, History: []string{"Old"}}
-	for mode := 0; mode < 3; mode++ {
+	for mode := 0; mode < 4; mode++ {
 		switch mode {
 		case 1:
 			for range 12 {
@@ -20,9 +20,20 @@ func TestSidebarViewportRows(t *testing.T) {
 			ctx.Todo = make([]view.PlanStep, 4)
 		case 2:
 			ctx.OnLeft = false
+		case 3:
+			ctx.Plugins = []view.PluginCard{{Title: "Pinned", Text: "首行\n" + strings.Repeat("宽", 30)}}
 		}
 		for h := 1; h <= 60; h++ {
 			l := SidebarGeometry(h, ctx)
+			if len(ctx.Plugins) > 0 {
+				base := ctx
+				base.Plugins = nil
+				before := SidebarGeometry(h, base)
+				require.That(t, l.TodoCount == before.TodoCount && l.UsageRow == before.UsageRow && l.OpenCount == before.OpenCount, l)
+				if l.PluginCount > 0 {
+					require.That(t, l.PluginCount >= 2 && l.PluginStart+l.PluginCount == l.UsageRow-1 && l.TodoStart+l.TodoCount == l.PluginRow, l)
+				}
+			}
 			for _, w := range []int{1, 6, 12, 24, 36} {
 				rows := strings.Split(ansi.Strip(Sidebar(sessions, testTheme(), w, h, ctx)), "\n")
 				require.That(t, len(rows) == h, h, len(rows))
@@ -46,6 +57,13 @@ func TestSidebarViewportRows(t *testing.T) {
 				if l.OpenCount > 0 {
 					check(l.OpenStart, "Tab")
 					check(l.OpenStart+1, "agent")
+				}
+				if l.PluginCount > 0 {
+					check(l.PluginStart, "Pinned")
+					check(l.PluginStart+1, "首行")
+					if l.PluginCount == 3 {
+						check(l.PluginStart+2, "…")
+					}
 				}
 				if l.TodoCount > 0 {
 					check(l.TodoStart, ".")

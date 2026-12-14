@@ -58,6 +58,7 @@ type tab struct {
 	snapshot                    proto.Snapshot
 	ready, subscribing, sending bool
 	editor                      input.Editor
+	pendingPlugin               *request // local command to restore if disconnected
 	cache                       render.TranscriptCache
 	doc                         render.Document
 	docWidth, offset            int
@@ -332,7 +333,7 @@ func (t *tab) recallStep(delta int) bool {
 }
 
 // offlineCommands are Pi's commands, only while Pi runs: drafts and cold
-// sessions complete built-ins only.
+// sessions complete built-ins and daemon plugins only.
 func (t *tab) offlineCommands() []proto.Command {
 	if t.offline() {
 		return nil

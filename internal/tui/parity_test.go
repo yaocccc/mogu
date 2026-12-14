@@ -152,6 +152,7 @@ func testSidebarWheelAndTodoTooltip(t *testing.T, right bool) {
 	for i := range 14 {
 		plan = append(plan, view.PlanStep{ID: itoa(i), Goal: "step " + itoa(i) + strings.Repeat(" long goal", 8), Status: "pending"})
 	}
+	planInSidebar(m)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Plan = plan })
 	_, layout := sideLayout(m)
 	x := m.sideX() + 3

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/notify"
+	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -40,7 +41,8 @@ type FileConfig struct {
 		MaxBytes *int `json:"maxBytes,omitempty"`
 	} `json:"handoff,omitempty"`
 	// Notify: optional notification targets (notify.webhook).
-	Notify notify.Config `json:"notify,omitempty"`
+	Notify  notify.Config `json:"notify,omitempty"`
+	Plugins []string      `json:"plugins,omitempty"`
 }
 
 // listenList accepts an array of addresses or one comma-separated string.
@@ -112,7 +114,7 @@ func configShape(d *json.Decoder, depth int) error {
 }
 
 // LoadConfig reads the same bounded, private configuration at startup and
-// when deciding an approval. Only the trust settings take effect live.
+// when deciding an approval or reloading plugins. Only trust is read per approval.
 func LoadConfig(dir string) (FileConfig, error) {
 	path := filepath.Join(dir, proto.DaemonConfigFile)
 	data, err := readConfigData(path)
@@ -172,6 +174,9 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 		if !validTrustPath(dir) {
 			return c, fmt.Errorf("%s: trustedDirectories requires clean absolute paths", path)
 		}
+	}
+	if err := plugin.ValidateIDs(c.Plugins); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := c.Notify.Validate(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)

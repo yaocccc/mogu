@@ -88,6 +88,8 @@ type Model struct {
 	conn *client.Client
 	info proto.DaemonInfo
 	opts Options
+	// pluginNames also reserves removed names until the connection changes.
+	pluginNames map[string]pluginAlias
 	// language is this client's UI language (language.go); opts.Theme
 	// carries a copy to the renderers.
 	language i18n.Language
@@ -244,6 +246,8 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 // setInfo records the daemon identity and its clock offset.
 func (m *Model) setInfo(info proto.DaemonInfo) {
 	m.info = info
+	m.pluginNames = nil
+	m.setPluginCommands(info.PluginCommands)
 	m.skew = daemonSkew(info)
 }
 
@@ -304,7 +308,7 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 	if t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting || t.scrollbarVisible(now) {
 		return true, frameEvery
 	}
-	if m.lay.sideW > 0 {
+	if p := m.planPlacement(); p == "floating" || p == "sidebar" && m.lay.sideW > 0 {
 		for _, s := range m.visiblePlan(t) {
 			if s.Status == "in_progress" {
 				return true, frameEvery

@@ -95,6 +95,16 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return updateJSON(f.Data, m.usageReady)
 	case proto.EventFastChanged:
 		return updateJSON(f.Data, m.fastReady)
+	case proto.EventPluginCommandsChanged:
+		return updateJSON(f.Data, func(v proto.PluginCommands) { m.setPluginCommands(v.Commands) })
+	case proto.EventPluginSidebarChanged:
+		if m.pluginsAvailable() {
+			return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar = v.Items })
+		}
+	case proto.EventPluginPlanChanged:
+		if m.pluginsAvailable() {
+			return updateJSON(f.Data, func(v proto.PluginPlan) { m.info.PlanPlacement = v.Placement })
+		}
 	case proto.EventDashboardChanged:
 		return updateJSON(f.Data, m.dashboardData)
 	case proto.EventSessionClosed:
@@ -233,6 +243,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		return m.followChat(m.workspace.item()), nil
 	}
 	t := m.requestTab(r)
+	if r.method == proto.MethodPluginsRun {
+		return m.pluginReply(r, t, msg)
+	}
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
 		case proto.MethodSessionCommands, proto.MethodSessionModels, proto.MethodSessionThinkingLevels, proto.MethodSessionWorkerTranscript, proto.MethodSessionFork, proto.MethodModelsPreview:
@@ -404,6 +417,8 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		return receiveJSON(res, func(v proto.ProjectsResult) tea.Cmd { return m.projectsResponse(r, v) })
 	case proto.MethodUsagePlans:
 		return updateJSON(res, m.usageReady)
+	case proto.MethodDaemonReload:
+		return receiveJSON(res, m.reloaded)
 	case proto.MethodFastGet, proto.MethodFastSet:
 		return updateJSON(res, m.fastReady)
 	case proto.MethodModelsPreview:
@@ -501,10 +516,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		return updateJSON(res, func(v proto.CommandsResult) {
 			if t != nil {
 				t.commands, t.commandsLoaded = v.Commands, true
-				if t.comp.kind == '/' {
-					t.comp.items = m.slashItems(t, t.comp.query)
-					t.comp.index = min(t.comp.index, max(0, len(t.comp.items)-1))
-				}
+				m.refreshSlash(t)
 			}
 		})
 	case proto.MethodSessionsRename:
@@ -811,6 +823,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			r.step++ // Retry only the background directory read, never the send.
 			return m.call(r, proto.ModelsPreviewParams{Cwd: r.cwd})
 		}
+	case r.method == proto.MethodDaemonReload:
+		return m.reloadFailed(e)
 	case r.method == proto.MethodUsagePlans:
 		if e.Code == proto.CodeUnknownMethod {
 			m.usage = nil // an older daemon: no plan-usage row, no error

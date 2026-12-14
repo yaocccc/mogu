@@ -54,6 +54,8 @@ type SidebarContext struct {
 	HistoryStatus         []string
 	HistoryTabs           map[int]int
 	OpenCount, OpenOffset int
+	Plugins               []view.PluginCard
+	PluginScroll          int
 	Todo                  []view.PlanStep
 	TodoScroll            int    // Rows back from the latest steps; zero follows the end.
 	TodoFrame             int    // Shared working-message animation frame.
@@ -70,9 +72,10 @@ type SidebarLayout struct {
 	OpenStart, OpenCount, OpenOffset int
 	// UsageRow is the pinned footer row (daemon selector and plan usage; see
 	// SidebarFooterGeometry), or -1 when the sidebar is too low.
-	NewRow, Capacity, UsageRow                            int
-	HistoryRow, HistoryStart, HistoryCount, HistoryOffset int
-	TodoRow, TodoStart, TodoCount, TodoOffset             int
+	NewRow, Capacity, UsageRow                                     int
+	HistoryRow, HistoryStart, HistoryCount, HistoryOffset          int
+	TodoRow, TodoStart, TodoCount, TodoOffset                      int
+	PluginRow, PluginStart, PluginCount, PluginOffset, PluginTotal int
 }
 
 func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
@@ -87,14 +90,30 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		usageRow = bottom
 	}
 	historyStart := SidebarHistoryStart + pathRows
-	// Reserve a divider above the footer only when the plan itself fits.
+	// Budget the plan first. A plugin panel needs its own divider and at
+	// least two content rows (a title and one line of text).
 	divider := Variant(usageRow >= 0, 1, 0)
 	room := bottom - divider - historyStart - 9 - min(1, len(context.History))
 	todoCount := min(10, len(context.Todo), max(0, room))
-	todoRow, end := -1, bottom
+	pluginTotal := 0
+	for _, card := range context.Plugins {
+		pluginTotal += 2 + strings.Count(card.Text, "\n")
+	}
+	pluginCount := min(6, pluginTotal, room-todoCount-Variant(todoCount > 0, 1, 0))
+	if pluginCount < 2 {
+		pluginCount = 0
+	}
+	todoRow, pluginRow, end := -1, -1, bottom
+	if todoCount+pluginCount > 0 {
+		end -= divider
+	}
+	if pluginCount > 0 {
+		end -= pluginCount + 1
+		pluginRow = end
+	}
 	if todoCount > 0 {
-		todoRow = bottom - divider - todoCount - 1
-		end = todoRow
+		end -= todoCount + 1
+		todoRow = end
 	}
 	// Leave room for at least one complete session card.
 	reserve := Variant(context.OpenCount > 0, 2+SidebarSessionRows, 1)
@@ -109,7 +128,9 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	return SidebarLayout{
 		OpenStart: openStart, OpenCount: openCount, OpenOffset: min(max(0, context.OpenOffset), context.OpenCount-openCount),
 		ProjectRow: projectRow, UsageRow: usageRow,
-		TodoRow: todoRow, TodoStart: todoRow + 1, TodoCount: todoCount,
+		PluginRow: pluginRow, PluginStart: pluginRow + 1, PluginCount: pluginCount, PluginTotal: pluginTotal,
+		PluginOffset: min(max(0, context.PluginScroll), pluginTotal-pluginCount),
+		TodoRow:      todoRow, TodoStart: todoRow + 1, TodoCount: todoCount,
 		TodoOffset: max(0, len(context.Todo)-todoCount-max(0, context.TodoScroll)),
 		HistoryRow: historyStart - 1, HistoryStart: historyStart, HistoryCount: historyCount,
 		HistoryOffset: min(max(0, context.HistoryOffset), max(0, len(context.History)-historyCount)),
@@ -173,6 +194,7 @@ func SidebarRows(sessions []SessionRow, theme config.Theme, width, height int, c
 	v.history()
 	v.open(sessions)
 	v.todo()
+	v.plugins()
 	return v.finish()
 }
 
@@ -266,22 +288,8 @@ func (v *sidebarView) todo() {
 		contentWidth, scrollbar := v.listWidth(len(v.ctx.Todo), v.layout.TodoCount)
 		digits := len(fmt.Sprint(len(v.ctx.Todo)))
 		for row := 0; row < v.layout.TodoCount; row++ {
-			step := v.ctx.Todo[v.layout.TodoOffset+row]
-			number := fmt.Sprintf("%*d.", digits, v.layout.TodoOffset+row+1)
-			goal := oneLine(step.Goal)
-			var line string
-			switch step.Status {
-			case "in_progress":
-				// Keep the marker and number dim; sweep only the task text.
-				line = paint("○ "+number+" ", visualDim(v.theme)) + animateTodoText(goal, v.ctx.TodoFrame)
-			case "pending":
-				line = paint("○ "+number+" "+goal, visualDim(v.theme))
-			default:
-				done := step.Status == "completed"
-				mark := paint(Variant(done, "✓", "○"), Variant(done, v.theme.Success, v.theme.Muted))
-				line = mark + " " + paint(number, v.theme.Muted) + " " + paint(goal, Variant(done, v.theme.Muted, v.theme.Text))
-			}
-			line = fit(line, contentWidth)
+			i := v.layout.TodoOffset + row
+			line := todoLine(v.ctx.Todo[i], i, digits, v.theme, v.ctx.TodoFrame, contentWidth)
 			if scrollbar {
 				line = sidebarListScroll(line, contentWidth, row, v.layout.TodoOffset, v.layout.TodoCount, len(v.ctx.Todo))
 			}
@@ -293,11 +301,41 @@ func (v *sidebarView) todo() {
 	}
 }
 
+func (v *sidebarView) plugins() {
+	l := v.layout
+	if l.PluginCount == 0 {
+		return
+	}
+	v.padTo(l.PluginRow)
+	v.rows = append(v.rows, v.separator())
+	width, scroll := v.listWidth(l.PluginTotal, l.PluginCount)
+	row := -l.PluginOffset
+	add := func(text, color string) {
+		if row >= 0 && row < l.PluginCount {
+			line := paint(fit(text, width), color)
+			if scroll {
+				line = sidebarListScroll(line, width, row, l.PluginOffset, l.PluginCount, l.PluginTotal)
+			}
+			v.rows = append(v.rows, v.cell(line))
+		}
+		row++
+	}
+	for _, card := range v.ctx.Plugins {
+		add(oneLine(card.Title), v.theme.Accent)
+		for line := range strings.SplitSeq(card.Text, "\n") {
+			add(Clean(line), v.theme.Text)
+		}
+		if row >= l.PluginCount {
+			break
+		}
+	}
+}
+
 func (v *sidebarView) finish() []string {
 	v.padTo(v.height)
 	v.rows = v.rows[:v.height]
 	if v.layout.UsageRow >= 0 {
-		if v.layout.TodoCount > 0 {
+		if v.layout.TodoCount > 0 || v.layout.PluginCount > 0 {
 			v.rows[v.layout.UsageRow-1] = v.separator()
 		}
 		v.rows[v.layout.UsageRow] = v.cell(SidebarFooterLine(v.ctx, v.inner, v.theme))

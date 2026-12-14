@@ -6,7 +6,7 @@ import type { Frame, SessionMeta } from '@/protocol/types'
 import { FakeSocket, flush, info, snapshot } from '../../../../tests/helpers'
 
 // Fresh page singletons per test, as in tests/sessions.test.ts.
-async function setup(keepLocal = false) {
+async function setup(keepLocal = false, plugins?: string[]) {
   vi.resetModules()
   if (!keepLocal) localStorage.clear()
   sessionStorage.clear()
@@ -34,7 +34,7 @@ async function setup(keepLocal = false) {
   const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
   const sock = () => sockets[sockets.length - 1]
   sock().open()
-  sock().reply(sock().request(Methods.DaemonInfo)!.id!, info())
+  sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(plugins && { features: ['pluginsV1'], pluginCommands: plugins }))
   await ready
   await flush()
   const answered = new Set<number>()
@@ -357,6 +357,266 @@ describe('running sessions', () => {
     const ta = mountComposer(env, tab).get('textarea')
     expect(ta.attributes('disabled')).toBeDefined()
     expect(ta.attributes('placeholder')).toBe('Read-only')
+  })
+})
+
+describe('daemon plugins', () => {
+  it('completes short names by default, including Unicode, and accepts explicitly qualified names', async () => {
+    const env = await setup(false, ['notes.待办', 'notes.Fix2', 'notes.fix2', 'notes.0-1_', 'notes.bad.name', 'notes.invalid name'])
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    const ta = w.get('textarea')
+    await type(w, '/')
+    expect(w.get('[data-label="/待办"]').text()).toContain('notes')
+    expect(w.find('[data-label="/notes.待办"]').exists()).toBe(false)
+    expect(w.find('[data-label^="/plugin:"]').exists()).toBe(false)
+    expect(w.find('[data-label="/0-1_"]').exists()).toBe(true)
+    expect(w.find('[data-label="/bad"]').exists()).toBe(false)
+    expect(w.find('[data-label="/invalid name"]').exists()).toBe(false)
+    await type(w, '/待')
+    await ta.trigger('keydown', { key: 'Tab' })
+    expect(tab.draft).toBe('/待办 ')
+    await type(w, '/待办 修复登录\n确认测试')
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect((await env.reply(Methods.PluginsRun, { editor: 'result' })).params).toEqual({ name: 'notes.待办', args: '修复登录\n确认测试' })
+    expect(tab.draft).toBe('result')
+    await type(w, '/notes.')
+    expect(w.find('[data-label="/notes.待办"]').exists()).toBe(true)
+    for (const name of ['notes.待办', 'Fix2', 'fix2']) {
+      await type(w, '/' + name)
+      await ta.trigger('keydown', { key: 'Enter' })
+      expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: name.includes('.') ? name : 'notes.' + name, args: '' })
+    }
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+  })
+
+  it('prefers builtins over plugins and plugins over Pi, including Next while busy', async () => {
+    const env = await setup(false, ['tools.new', 'tools.review'])
+    env.daemonStore.daemon.info!.features!.push('modelRoutesV1')
+    const tab = await liveTab(env, 'h-plugins', { busy: true, intents: ['steer', 'next'] })
+    const w = mountComposer(env, tab)
+    await type(w, '/')
+    await env.reply(Methods.SessionCommands, { commands: [
+      { name: 'new', source: 'extension' }, { name: 'review', source: 'extension' },
+      { name: 'tools.review', source: 'extension' },
+    ] })
+    expect(w.findAll('[data-label="/review"]')).toHaveLength(1)
+    expect(w.get('[data-label="/review"]').text()).toContain('tools')
+    expect(w.find('[data-label="/tools.review"]').exists()).toBe(false)
+    expect(w.findAll('[data-label="/new"]')).toHaveLength(1)
+    expect(w.get('[data-label="/new"]').text()).toContain('mogu')
+    expect(w.find('[data-label="/tools.new"]').exists()).toBe(true)
+    await type(w, '/review pending')
+    await w.findAll('button').find(b => b.text() === 'Next')!.trigger('click')
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: 'tools.review', args: 'pending' })
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    await type(w, '/tools.new')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: 'tools.new', args: '' })
+    await type(w, '/new')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(env.store.activeTab.value?.id).not.toBe(tab.id)
+  })
+
+  it('accepts the highlighted completion on Enter instead of running a typed plugin alias', async () => {
+    const env = await setup(false, ['tools.review', 'tools.reviewer'])
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    const ta = w.get('textarea')
+    await type(w, '/review')
+    expect(w.find('[data-label="/reviewer"]').exists()).toBe(true)
+    await ta.trigger('keydown', { key: 'ArrowDown' })
+    await ta.trigger('keydown', { key: 'Enter' })
+    await flush()
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(tab.draft).toBe('/reviewer ')
+    await type(w, '/review')
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: 'tools.review', args: '' })
+  })
+
+  it('never guesses ambiguous names or forwards unloaded aliases to Pi, but forgets them on reconnect', async () => {
+    const env = await setup(false, ['a.review', 'b.review'])
+    const tab = await liveTab(env, 'h-guard')
+    const w = mountComposer(env, tab)
+    const ta = w.get('textarea')
+    await type(w, '/review')
+    await env.reply(Methods.SessionCommands, { commands: [{ name: 'review', source: 'skill' }] })
+    expect(w.find('[data-label="/review"]').exists()).toBe(false)
+    for (const id of ['a', 'b']) expect(w.find('[data-label="/' + id + '.review"]').exists()).toBe(true)
+    for (const value of ['/review', '/review secret']) {
+      await type(w, value)
+      await ta.trigger('keydown', { key: 'Enter' })
+      expect(tab.draft).toBe(value)
+      expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toContain('/id.review')
+    }
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    await type(w, '/b.review ok')
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ name: 'b.review', args: 'ok' })
+    env.sock().event('plugins.commandsChanged', { commands: ['a.review'] })
+    await type(w, '/review')
+    expect(w.find('[data-label="/review"]').exists()).toBe(true)
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toMatchObject({ name: 'a.review' })
+    env.sock().event('plugins.commandsChanged', { commands: [] })
+    for (const value of ['/review private', '/b.review private', '/a.review private']) {
+      await type(w, value)
+      await ta.trigger('keydown', { key: 'Enter' })
+      expect(tab.draft).toBe(value)
+    }
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+    env.sock().drop()
+    await flush()
+    env.connection.retryNow()
+    env.sock().open()
+    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info())
+    await flush()
+    await env.reply(Methods.SessionSubscribe, snapshot('h-guard', 2, []))
+    await type(w, '/review ordinary')
+    await ta.trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.SessionPrompt)?.params).toMatchObject({ text: '/review ordinary' })
+  })
+
+  it('completes and runs in a fresh draft, updating just the draft and notification', async () => {
+    const env = await setup(false, ['example.review'])
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    await type(w, '/plugin:ex')
+    expect(w.get('[data-label="/plugin:example.review"]').text()).toContain('Plugin command')
+    await w.get('textarea').trigger('keydown', { key: 'Tab' })
+    expect(tab.draft).toBe('/plugin:example.review ')
+    await type(w, tab.draft + 'README\nline two')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.PluginsRun)?.params).toEqual({ name: 'example.review', args: 'README\nline two' })
+    expect(tab.draft).toBe('')
+    await env.reply(Methods.PluginsRun, { notify: '\x1b[34mDone', editor: '/new\n\t**draft**\x00' })
+    expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toBe('Done')
+    expect(tab.draft).toBe('/new\n\t**draft**')
+    expect(env.sock().methods()).not.toContain(Methods.SessionNew)
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+  })
+
+  it('replaces completions live and never forwards uninstalled or unknown commands', async () => {
+    const env = await setup(false, ['example.first'])
+    const tab = await liveTab(env, 'h-plugin')
+    const w = mountComposer(env, tab)
+    await type(w, '/')
+    await env.reply(Methods.SessionCommands, { commands: [{ name: 'xplugin:example.review', source: 'extension' }] })
+    expect(w.find('[data-label="/xplugin:example.review"]').exists()).toBe(true)
+    await type(w, '/plugin:')
+    expect(w.find('[data-label="/xplugin:example.review"]').exists()).toBe(false)
+    expect(w.find('[data-label="/plugin:example.first"]').exists()).toBe(true)
+    env.sock().event('plugins.commandsChanged', { commands: ['example.review'] })
+    await flush()
+    expect(w.find('[data-label="/plugin:example.first"]').exists()).toBe(false)
+    expect(w.find('[data-label="/plugin:example.review"]').exists()).toBe(true)
+    await type(w, '/plugin:example.review')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.PluginsRun)?.params).toEqual({ name: 'example.review', args: '' })
+    env.sock().event('plugins.commandsChanged', { commands: [] })
+    await env.reply(Methods.PluginsRun, { editor: 'from old plugin' })
+    expect(tab.draft).toBe('')
+    await type(w, '/plugin:example.review')
+    expect(w.find('[data-label="/xplugin:example.review"]').exists()).toBe(false)
+    await type(w, '/plugin:example.review private')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(tab.draft).toBe('/plugin:example.review private')
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(env.pending(Methods.SessionPrompt)).toBeUndefined()
+  })
+
+  it('reserves the prefix on old daemons and shows no command arguments in errors', async () => {
+    const env = await setup()
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    await type(w, '  /plugin:unknown.cmd private')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toBe('Plugin command unavailable')
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+  })
+
+  it('keeps text-only commands separate from attachments and restores a failed command without retrying', async () => {
+    const env = await setup(false, ['example.review'])
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    const input = '/plugin:example.review private'
+    env.state.composer.attachments[tab.id] = [{ id: 'img', name: 'x.png', size: 3, mimeType: 'image/png', data: 'AAAA' }]
+    await type(w, input)
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(tab.draft).toBe(input)
+    expect(env.state.attachmentsOf(tab.id)).toHaveLength(1)
+    await w.get('[data-testid="remove-image"]').trigger('click')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    await env.fail(Methods.PluginsRun, 'busy')
+    expect(tab.draft).toBe(input)
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+  })
+
+  it('recovers the original command only in its unchanged tab on socket loss and never replays it', async () => {
+    const env = await setup(false, ['example.review'])
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    const input = '/plugin:example.review private'
+    await type(w, input)
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(tab.draft).toBe('')
+    const other = env.store.newDraft('/other')
+    env.store.setDraft(other.id, 'keep')
+    env.sock().drop()
+    await flush()
+    expect(tab.draft).toBe(input)
+    expect(other.draft).toBe('keep')
+    expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toBe('Plugin command outcome unknown; not retried')
+    env.connection.retryNow()
+    env.sock().open()
+    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info({ features: ['pluginsV1'], pluginCommands: ['example.review'] }))
+    await flush()
+    expect(env.sock().methods()).not.toContain(Methods.PluginsRun)
+    expect(tab.draft).toBe(input)
+    env.store.activate(tab.id)
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(env.pending(Methods.PluginsRun)).toBeDefined()
+    await type(w, 'new input')
+    env.sock().drop()
+    await flush()
+    expect(tab.draft).toBe('new input')
+    env.connection.disconnect()
+  })
+
+  it('drops late editor results after edits, tab switches or connection changes', async () => {
+    const env = await setup(false, ['example.review'])
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    const run = async () => {
+      await type(w, '/plugin:example.review')
+      await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    }
+    await run()
+    await type(w, 'keep')
+    await env.reply(Methods.PluginsRun, { editor: 'replace' })
+    expect(tab.draft).toBe('keep')
+    await run()
+    await type(w, 'edit')
+    await type(w, '')
+    await env.reply(Methods.PluginsRun, { editor: 'not my draft' })
+    expect(tab.draft).toBe('')
+    await run()
+    const other = env.store.newDraft('/other')
+    await env.reply(Methods.PluginsRun, { notify: 'late', editor: 'late' })
+    expect(other.draft).toBe('')
+    expect(tab.draft).toBe('')
+    env.store.activate(tab.id)
+    await run()
+    env.connection.connection.generation++
+    await env.reply(Methods.PluginsRun, { notify: 'late', editor: 'late' })
+    expect(tab.draft).toBe('')
+    expect((await import('@/stores/ui')).ui.toasts.some(t => t.text === 'late')).toBe(false)
   })
 })
 
@@ -972,3 +1232,83 @@ describe('controls inside the box, state under it', () => {
   })
 })
 
+describe('/reload', () => {
+  const lastToast = async () => (await import('@/stores/ui')).ui.toasts.at(-1)
+
+  it('reloads the chat daemon without a session, plugin or prompt, ahead of same-named plugins and Pi', async () => {
+    const env = await setup(false, ['tools.reload'])
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    const ta = w.get('textarea')
+    await type(w, '/rel')
+    expect(w.get('[data-label="/reload"]').text()).toContain('mogu')
+    expect(w.find('[data-label="/tools.reload"]').exists()).toBe(true)
+    await type(w, '/reload')
+    await ta.trigger('keydown', { key: 'Enter' })
+    const f = await env.reply(Methods.DaemonReload, { plugins: ['a', 'tools'], errors: [] })
+    expect(f.params ?? {}).toEqual({}) // no arguments ever reach the daemon
+    expect(tab.draft).toBe('')
+    expect((await lastToast())?.text).toBe('mogud config and plugins reloaded: 2 active')
+    for (const m of [Methods.PluginsRun, Methods.SessionNew, Methods.SessionPrompt]) expect(env.pending(m)).toBeUndefined()
+
+    // Partial failure: sanitized diagnostics; text typed meanwhile stays.
+    await type(w, '/reload')
+    await ta.trigger('keydown', { key: 'Enter' })
+    await type(w, 'next draft')
+    await env.reply(Methods.DaemonReload, { plugins: ['pin'], errors: ['plugin pin: setup\u001b[31m failed', 'plugin x:\nload failed'] })
+    const t = await lastToast()
+    expect(t?.level).toBe('warning')
+    expect(t?.text).toBe('plugin pin: setup failed; plugin x: load failed')
+    expect(t?.title).toContain('1 active')
+    expect(tab.draft).toBe('next draft')
+  })
+
+  it('reports arguments, older daemons, busy, invalid config and lost connections without retrying', async () => {
+    const env = await setup()
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    const ta = w.get('textarea')
+    await type(w, '/reload now')
+    await ta.trigger('keydown', { key: 'Enter' })
+    await flush()
+    expect(env.pending(Methods.DaemonReload)).toBeUndefined()
+    expect((await lastToast())?.text).toContain('Usage: /reload')
+    for (const [code, text] of [
+      ['unknown_method', 'does not support /reload'],
+      ['busy', 'already running'],
+      ['backend', 'kept the current configuration'],
+    ]) {
+      await type(w, '/reload')
+      await ta.trigger('keydown', { key: 'Enter' })
+      await env.fail(Methods.DaemonReload, code)
+      expect((await lastToast())?.text).toContain(text)
+      expect(env.pending(Methods.DaemonReload)).toBeUndefined()
+    }
+    await type(w, '/reload')
+    await ta.trigger('keydown', { key: 'Enter' })
+    await flush()
+    const before = env.sock()
+    expect(env.pending(Methods.DaemonReload)).toBeDefined()
+    before.drop()
+    await flush(10)
+    expect((await lastToast())?.text).toContain('not retried')
+    expect(before.methods().filter(m => m === Methods.DaemonReload)).toHaveLength(4)
+    await type(w, '/reload')
+    await ta.trigger('keydown', { key: 'Enter' })
+    await flush()
+    expect((await lastToast())?.text).toContain('Not connected')
+  })
+
+  it('ignores a reply that arrives after the connection changed', async () => {
+    const env = await setup()
+    const tab = env.store.activeTab.value!
+    const w = mountComposer(env, tab)
+    await type(w, '/reload')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    await flush()
+    const toasts = (await import('@/stores/ui')).ui.toasts.length
+    env.connection.connection.generation++ // as after a reconnect or daemon switch
+    await env.reply(Methods.DaemonReload, { plugins: [], errors: [] })
+    expect((await import('@/stores/ui')).ui.toasts.length).toBe(toasts)
+  })
+})

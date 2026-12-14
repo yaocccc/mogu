@@ -52,6 +52,27 @@ const stats: DashboardStats = {
 beforeEach(() => vi.useRealTimers())
 
 describe('dashboard view', () => {
+  it('shows plugin cards as plain text without history or visible built-in widgets', async () => {
+    const { state, layout, EmptyMain } = await setup()
+    for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
+    state.dash.data = { revision: 1, failed: true, pluginCards: [
+      { id: 'demo.first', title: '\x1b[31m<b>Example</b>', text: '**raw**\n<img src=x>\u202e' },
+      { id: 'demo.second', title: 'More', text: '第二张' },
+    ] }
+    const w = mount(EmptyMain, { props: { tab: null } })
+    await flush()
+    const cards = w.findAll('[data-testid="widget-plugin"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].get('h3').text()).toBe('<b>Example</b>')
+    expect(cards[0].get('p').text()).toBe('**raw**\n<img src=x>')
+    expect(cards[0].find('img, b, strong').exists()).toBe(false)
+    expect(cards[1].text()).toContain('第二张')
+    state.dash.data = { revision: 2 }
+    await flush()
+    expect(w.find('[data-testid="widget-plugin"]').exists()).toBe(false)
+    w.unmount()
+  })
+
   it('renders all nine widgets with the daemon data', async () => {
     const { state, daemon, view, calendar, EmptyMain } = await setup()
     const now = Date.now()

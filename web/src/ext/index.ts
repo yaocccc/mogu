@@ -122,6 +122,8 @@ export function messageActions(ctx: MessageActionContext): MessageAction[] {
  *   transcript.after list    end of the transcript's scrolling column, after
  *                            the messages (props: TranscriptAfterProps); not
  *                            shown in read-only recordings
+ *   transcript.overlay list  positioned over the active chat viewport,
+ *                            outside its scrolling column (not in recordings)
  *   composer         single  the input area of the active tab
  *   composer.above   list    between transcript and composer (queues, widgets)
  *   composer.footer  list    inside the composer footer (model, context, git)
@@ -137,6 +139,7 @@ export type RegionId =
   | 'main.header'
   | 'transcript'
   | 'transcript.after'
+  | 'transcript.overlay'
   | 'composer'
   | 'composer.above'
   | 'composer.footer'

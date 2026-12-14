@@ -111,6 +111,9 @@ func (m *Model) updateCompletion(t *tab) tea.Cmd {
 		}
 		query := string(r[1:min(cursor, end)])
 		t.comp = completion{kind: '/', start: 0, end: end, query: query, items: m.slashItems(t, query)}
+		if strings.HasPrefix(query, pluginPrefix) {
+			return nil
+		}
 		return m.loadCommands(t)
 	}
 	if start, query, ok := mention(value, cursor); ok {
@@ -167,7 +170,24 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 		}
 		add(c.name, strings.TrimSpace(m.say(c.args)+"  "+m.say(c.help)))
 	}
+	legacy := strings.HasPrefix(query, pluginPrefix)
+	for _, name := range m.info.PluginCommands {
+		if m.pluginNames[name].target != name || name == "" {
+			continue
+		}
+		id, short, _ := strings.Cut(name, ".")
+		switch {
+		case legacy:
+			name = pluginPrefix + name
+		case m.pluginNames[short].target == name && !strings.Contains(query, "."):
+			name = short
+		}
+		add(name, m.tr("Daemon plugin", "daemon 插件")+" · "+id)
+	}
 	for _, c := range t.offlineCommands() {
+		if _, reserved := m.pluginNames[c.Name]; reserved || strings.HasPrefix(c.Name, pluginPrefix) || legacy {
+			continue
+		}
 		d := c.Description
 		if c.Source != "" {
 			d = "[" + c.Source + "] " + d
@@ -286,9 +306,15 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 		return nil, true
 	case (match("tui.input.tab") || match("tui.input.submit")) && n > 0:
 		item := c.items[min(c.index, n-1)]
-		// Enter on an already complete slash command submits it.
-		if match("tui.input.submit") && c.kind == '/' && strings.TrimSpace(t.editor.Value()) == strings.TrimSpace(item.insert) {
-			return nil, false
+		// Enter on an already complete command submits it. Let slash handle
+		// an ambiguous or unloaded name instead of picking a fuzzy match.
+		if match("tui.input.submit") && c.kind == '/' {
+			if _, known := m.pluginNames[c.query]; known && c.index == 0 && t.editor.Value() == "/"+c.query {
+				return nil, false
+			}
+			if strings.TrimSpace(t.editor.Value()) == strings.TrimSpace(item.insert) {
+				return nil, false
+			}
 		}
 		insert := item.insert
 		if c.kind == '/' {

@@ -20,6 +20,7 @@ func TestLayoutNeverOverflows(t *testing.T) {
 		checkGeometry(t, m, s[0], s[1])
 	}
 	focusLive(t, m, d, "a")
+	planInSidebar(m)
 	m.recent = []proto.SessionSummary{{File: "/s/x.jsonl", Name: "一个很长很长很长很长很长的会话标题，带有中文和 emoji 🚀", Modified: time.Now().UnixMilli()}}
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Statuses = map[string]string{"ext": "ACTIVE\x1b[31m red"}
@@ -63,6 +64,7 @@ func TestPlanLivesInSidebarTodo(t *testing.T) {
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
+	planInSidebar(m)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Plan = []view.PlanStep{{ID: "1", Goal: "alpha goal", Status: "in_progress"}, {ID: "2", Goal: "beta goal", Status: "pending"}}
 	})
@@ -93,6 +95,7 @@ func TestCompletedPlanExpires(t *testing.T) {
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
+	planInSidebar(m)
 	tb := m.byHandle("a")
 	if cmd := func() tea.Cmd {
 		tb.snapshot.Meta.Plan = []view.PlanStep{{ID: "1", Goal: "finished goal", Status: "completed"}}

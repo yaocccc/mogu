@@ -1,8 +1,10 @@
 import { registerBuiltin, registerRegion } from '@/ext'
+import { floatingPlan } from '@/stores/daemon'
 import { tabTitle } from '@/stores/sessions'
 import { setSidebarSide, toast, toggleSidebar } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import Sidebar from './Sidebar.vue'
+import TodoPanel from './TodoPanel.vue'
 import { askDelete, askRename, openProjectPicker, openResume, renameSession, revealSidebar, tabTarget } from './actions'
 
 /**
@@ -12,6 +14,7 @@ import { askDelete, askRename, openProjectPicker, openResume, renameSession, rev
  */
 export function install(): void {
   registerRegion('sidebar', Sidebar)
+  registerRegion('transcript.overlay', TodoPanel, { when: () => floatingPlan.value })
 
   registerBuiltin('project', ['Choose, add or manage projects in the sidebar', '在侧栏选择、添加或管理项目'], openProjectPicker, { order: 40 })
   registerBuiltin('resume', ['Browse and resume past sessions of this project', '浏览并恢复当前项目的历史会话'], openResume, { order: 41 })

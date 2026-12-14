@@ -170,8 +170,9 @@ credential was not accepted; the browser keeps it either way.
   pin, rename, delete; most recently used first), RECENTS of the current
   project only, with fork threads and live state (a working title has a
   normal-to-dim sweep, a session waiting for an answer shows `?`; no dots),
-  ten rows until "Show more" (running and waiting ones stay in sight), ACTIVE below, resume, rename, delete, Todo of the
-  current plan, plan usage (only plans with a known remaining share). The
+  ten rows until "Show more" (running and waiting ones stay in sight), ACTIVE below, resume, rename, delete, todos of the
+  current plan (when a plugin sets the plan placement to `sidebar`; with `floating` they appear as a collapsible
+  panel at the top right of the messages), plan usage (only plans with a known remaining share). The
   sidebar sits left or right, can be hidden on wide screens and is a drawer on
   phones. Switching projects keeps the drawer open. The sidebar and the details pane can be resized by dragging their
   edge (a double click, or Enter on the focused edge, puts the default width
@@ -244,7 +245,8 @@ credential was not accepted; the browser keeps it either way.
   thinking process, theme (System or one of the named themes), dashboard
   layout and welcome text, connection. Each choice applies and is saved the
   moment it is made; there is no Cancel or Done, and closing the dialog (×,
-  Esc or the backdrop) keeps everything. `/help` lists the keys and commands
+  Esc or the backdrop) keeps everything. `/reload` reloads the plugins and
+  hot settings of the chat's mogud for every client. `/help` lists the keys and commands
   of this client. Changing the language only affects the interface. Messages,
   tool output, paths and commands stay in their original language.
 
@@ -361,10 +363,10 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 
 ### 阅读与设置
 
-- 空白会话显示 Dashboard。项目支持添加、置顶、改名和删除。侧栏有 Todo 和可用的套餐额度。侧栏和详情面板可以拖动调整宽度，双击边缘恢复。
+- 空白会话显示 Dashboard。项目支持添加、置顶、改名和删除。侧栏有可用的套餐额度；插件把计划位置设为 `sidebar` 时侧栏显示当前计划的 todos，设为 `floating` 时显示在消息区右上角（可收起）。侧栏和详情面板可以拖动调整宽度，双击边缘恢复。
 - 对话支持流式 Markdown、代码高亮、图片、工具分组、Codex 协作状态与每轮统计。向上滚动会自动加载更早的历史。工具卡片可打开详情，Worker 任务可查看只读子会话。用 `/fork` 或「从此轮分叉」在新标签打开分支，原会话和草稿保持不变。首个 Pi 实例的兼容文件会话保留到所选回复结束；Codex 保留所选的完整已完成轮次，需要原生 `thread/fork` 支持 `lastTurnId`。
 - 对话框和问卷显示在会话末尾，可暂时切换会话并保留输入，断线期间禁用。多个客户端先答先得。
-- `/setting` 修改语言、侧栏、内容宽度、思考过程、主题、Dashboard 和连接，修改立即保存。`/width 760|900|1200` 调整正文宽度，默认 900px。`/thoughts [on|off]` 控制思考内容的显示，`/thinking` 调整模型思考档位。
+- `/setting` 修改语言、侧栏、内容宽度、思考过程、主题、Dashboard 和连接，修改立即保存。`/width 760|900|1200` 调整正文宽度，默认 900px。`/thoughts [on|off]` 控制思考内容的显示，`/thinking` 调整模型思考档位。`/reload` 重载当前对话所在 mogud 的插件和可热更新配置，对所有客户端生效。
 - 切换语言只影响界面。消息、工具输出、路径和命令保留原文。
 - 浏览器使用原生滚动、选区与剪贴板，Markdown 链接在新标签页打开。文件路径不会调用本机编辑器。没有内嵌终端。
 

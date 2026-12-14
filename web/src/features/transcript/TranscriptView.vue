@@ -387,6 +387,7 @@ watch(
         </div>
       </div>
     </div>
+    <Region v-if="tab && tab === activeTab && !readonly" :key="tab.id" id="transcript.overlay" />
     <Transition enter-from-class="opacity-0 translate-y-1" leave-to-class="opacity-0 translate-y-1" enter-active-class="transition" leave-active-class="transition">
       <button
         v-if="!following"

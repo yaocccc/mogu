@@ -125,7 +125,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 {"id":2,"method":"client.enableFeatures","params":{"features":["logicalSessionsV1","modelRoutesV1"]}}
 ```
 
-等响应返回，逐项检查启用的能力。`logicalSessionsV1` 启用后重新获取 `sessions.live`、`sessions.list` 和 `sessions.dirs`。路由发送需要两项能力均已启用。`nativeHandoff` 只在 `daemon.info` 中声明，不会出现在协商回执里。
+等响应返回，逐项检查启用的能力。`logicalSessionsV1` 启用后重新获取 `sessions.live`、`sessions.list` 和 `sessions.dirs`。路由发送需要两项能力均已启用。`nativeHandoff` 与 `pluginsV1` 只在 `daemon.info` 中声明，不会出现在协商回执里。
 
 #### 列表与重开
 
@@ -359,7 +359,11 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 
 以下内容不需要会话：
 
-- **Dashboard**。`dashboard.subscribe` 立即返回当前完整统计（`view.Dashboard`）；之后 `dashboard.changed` 事件只向已订阅的连接发送完整替换。`dashboard.unsubscribe` 停止推送。两者均可重复调用，按连接生效。`revision` 只在同一 daemon 生命周期内可比较，重连后请重新订阅。
+- **Dashboard**。`dashboard.subscribe` 立即返回当前完整统计（`view.Dashboard`）；之后 `dashboard.changed` 事件只向已订阅的连接发送完整替换。`dashboard.unsubscribe` 停止推送。两者均可重复调用，按连接生效。`revision` 只在同一 daemon 生命周期内可比较，重连后请重新订阅。若 daemon 声明 `pluginsV1`，可用 `{"passive":true}` 被动订阅：不会发起或维持历史扫描，但收到同样的快照与事件（含 `pluginCards`）。不显示历史组件，或普通订阅返回 `unavailable/no_pi_history` 时使用；没有历史来源时被动订阅仍成功，并置 `failed`。再次订阅即切换模式。不带参数（或无 `pluginsV1`）时行为不变。不要向旧 daemon 发送 `passive`：它们会忽略该参数并照常扫描。
+- **插件（`pluginsV1`）**。该能力只在 `daemon.info.features` 中声明，无需 `client.enableFeatures`。`daemon.info.pluginCommands` 列出当前完整命令名（`插件ID.命令`），省略即无命令。daemon 主机重载使该列表变化时，`plugins.commandsChanged` 向所有连接发送完整替换 `{"commands":[...]}`（无命令时为 `{"commands":[]}`，不是裸数组）。在 `daemon.info` 应答之后收到的列表事件以事件为准。`plugins.run` 以 `name` 和可选纯文本 `args` 执行一条命令，结果（`notify`、`editor`）只返回给发起者：`notify` 显示为提示，`editor` 作为未发送草稿，不得自动提交或当作命令执行。超时、出错或断线时结果未知，不得自动重发。`view.Dashboard` 的 `pluginCards` 是纯文本卡片（`id`、`title`、`text`），只经 Dashboard 订阅下发；按其他后端文本一样净化，不按 HTML 或 Markdown 渲染。插件 ID 须匹配 `[a-z][a-z0-9_-]{0,31}`；命令局部名须匹配 `[\p{L}\p{N}_-]{1,32}`，区分大小写（例如 `todo.待办` 合法）。线上始终使用完整名 `id.name`，短名只是客户端约定。官方客户端接受 `/name [args]`（按注册名）和 `/id.name [args]`（指定插件），再以完整名调用 `plugins.run`。优先级依次为客户端内置命令、插件命令、Pi 命令。多个插件注册同一短名时该短名有歧义：客户端保留草稿、不发送，并提示改用 `/id.name`。重载移除的命令名只在本次连接内继续保留；重连后，未知斜杠命令可能照旧交给 Pi。旧写法 `/plugin:id.name` 仍然保留并总被拦截（即使命令未知或 daemon 较旧），其参数绝不会变成提示词。
+- **插件侧栏（`pluginsV1`）**。`daemon.info.pluginSidebar` 列出 daemon 当前的纯文本侧栏条目，省略即无条目。条目复用 `view.PluginCard`（`id`、`title`、`text`），按完整 `id`（`插件ID.名称`）排序。它与 Dashboard 卡片相互独立：名称不与 `pluginCards` 冲突，也无需 `dashboard.subscribe`。列表变化时，`plugins.sidebarChanged` 向所有已认证连接发送完整替换 `{"items":[...]}`（`{"items":[]}` 表示清空，不是裸数组）。daemon 可能合并快速发生的中间变化，但最终状态一定会发送。在 `daemon.info` 应答之后收到的事件以事件为准，包括 `client.enableFeatures` 协商期间到达的事件。条目属于 daemon 主机而非某个会话：按侧栏当前显示的工作区主机渲染，而不是当前对话所在的主机。条目只读，不带任何操作。按其他后端文本一样净化（不渲染 HTML、Markdown 或终端控制符）。旧客户端忽略该字段和事件；旧 daemon 不会发送它们。
+- **计划位置（`pluginsV1`）**。`daemon.info.planPlacement` 为 `"floating"`（当前会话的 `SessionMeta.plan` 悬浮在消息列表右上角）或 `"sidebar"`。新客户端只在插件声明位置时显示计划；省略、空串、未知值或 daemon 不支持 `pluginsV1` 时不显示。旧客户端仍按原样在侧栏显示 Todo。只下发位置；计划仍按会话投影，只发给该会话的订阅者。`plugins.planChanged` 向所有已认证连接发送完整替换 `{"placement":"..."}`（`""` 表示不再显示计划，例如插件卸载后），合并方式与 `plugins.sidebarChanged` 相同；在 `daemon.info` 应答之后收到的事件以事件为准。按当前对话所在 daemon 的值显示，而不是侧栏当前显示的工作区主机，且计划只显示在一处。旧客户端忽略该字段和事件。
+- **重载**。`daemon.reload` 不带参数：daemon 重读自己的 `mogud.json` 和已启用插件的源码，只应用 `plugins` 列表、`notify` 与 `handoff.maxBytes`。调用方不能指定路径、源码或配置。结果（`proto.ReloadResult`）列出当前运行的插件 ID（含保留旧版本的插件），并为每个加载失败的插件给出一条脱敏说明。`mogud.json` 无效时返回 `backend` 且不做任何改动；已有重载进行中时返回 `busy`；旧 daemon 返回 `unknown_method`。重载影响所有客户端（插件状态清空，随后照常发送 `plugins.*` 事件），客户端不应自动重试。本机 `SIGHUP` 效果相同。
 - **套餐额度**。`usage.plans` 返回 daemon 主机的套餐额度；额度变化时向所有连接发送 `usage.changed`。
 - **Pi Fastmode** 使用 `fast.get`、`fast.set` 和 `fast.changed`。原生 Codex 的[速度选项](#路由提交)随本轮提交。
 - **daemon 主机辅助功能**。`models.preview`、`fs.dirs`（目录补全）、`fs.files`（`@文件` 补全：按 `session`，或 `session` 为空时按草稿的 `cwd`，不会启动 Pi；可选 `fuzzy:true` 请求大小写不敏感的有序子序列匹配，文件名优先，支持的 daemon 在结果中回显 `fuzzy:true`，否则按大小写不敏感的路径子串匹配）、`fs.git`（工作区摘要）。

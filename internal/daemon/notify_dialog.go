@@ -12,7 +12,7 @@ import (
 // Only new, actionable requests reach this hook. In particular an answer
 // retry, a snapshot, and restoring a dialog on reconnect are not requests.
 func (h *handle) notifyDialog(d *proto.Dialog, approval, reason string) {
-	if h.s.notifier == nil {
+	if !h.s.plugins.enabled.Load() && h.turnNotifier() == nil {
 		return
 	}
 	e := h.notification("input.required")
@@ -59,5 +59,5 @@ func (h *handle) notifyDialog(d *proto.Dialog, approval, reason string) {
 		}
 		q.Options = options
 	}
-	h.s.notifier.Send(e)
+	h.sendNotice(e)
 }

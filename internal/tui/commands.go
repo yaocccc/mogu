@@ -10,8 +10,8 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
-// command is a client-side slash command. Anything not listed here is sent
-// to Pi unchanged, where extensions, prompt templates and skills handle it.
+// command is a client-side slash command. Except for the reserved plugin
+// prefix, unknown commands go to Pi unchanged.
 type command struct {
 	name       string
 	args, help text
@@ -71,6 +71,7 @@ func init() {
 			return m.call(request{method: proto.MethodSessionCompact, session: m.sid()}, proto.CompactParams{Session: m.sid(), Instructions: arg})
 		}},
 		{"abort", text{}, text{"Abort the current run", "中止当前运行"}, func(m *Model, _ string) tea.Cmd { return m.abort() }},
+		{"reload", text{}, text{"Reload mogud plugins and config for every client (listen and backends need a restart)", "为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）"}, (*Model).reload},
 		{"setting", text{}, text{"Settings: theme, sidebar position, Dashboard and language", "统一设置主题、侧栏位置、Dashboard 与语言"}, func(m *Model, _ string) tea.Cmd { return m.openSettings("") }},
 		{"help", text{}, text{"Key bindings and commands", "快捷键与命令速查"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"hotkeys", text{}, text{"Same as /help", "同 /help"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
@@ -97,12 +98,16 @@ func findBuiltin(name string) (command, bool) {
 	return command{}, false
 }
 
-// slash runs a built-in command; ok is false for text that goes to Pi.
+// slash runs a client or daemon command; ok is false for text that goes to Pi.
 func (m *Model) slash(text string) (tea.Cmd, bool) {
 	if !strings.HasPrefix(text, "/") {
 		return nil, false
 	}
-	name, arg, _ := strings.Cut(strings.TrimPrefix(text, "/"), " ")
+	text = strings.TrimPrefix(text, "/")
+	if cmd, ok := m.pluginSlash(text); ok {
+		return cmd, true
+	}
+	name, arg, _ := strings.Cut(text, " ")
 	c, ok := findBuiltin(name)
 	if !ok || !m.routes && routeOnlyCommand(name) {
 		return nil, false

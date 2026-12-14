@@ -269,8 +269,8 @@ func (h *handle) command(p *peer, id uint64, cmd pirpc.Command, refresh bool, co
 	}
 	c, settled := h.client, h.settled
 	var notice *turnNotice
-	if cmd.IsPrompt() && h.s.notifier != nil && h.routes.notice == nil && !h.dialogOrRunActive() {
-		notice = &turnNotice{input: noticeText("user", cmd.PromptText()), started: time.Now()}
+	if cmd.IsPrompt() && h.routes.notice == nil && !h.dialogOrRunActive() {
+		notice = h.newNotice(cmd.PromptText())
 		h.routes.notice = notice
 	}
 	h.touch()

@@ -33,7 +33,7 @@ type layout struct {
 	bodyTop, bodyHeight int
 	editorTop           int
 	editorRows          int // visible text rows of the input box
-	toast               popupGeom
+	toast, plan         popupGeom
 	popup, ask          popupGeom
 	compY, compRows     int
 	compFirst           int
@@ -390,6 +390,19 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	m.overlayScrollbar(t, rows, w, time.Now())
 	m.overlayToolInspect(rows)
 	m.overlayFork(rows)
+	if m.floatingPlan() && !m.inspectorFullscreen() {
+		// Leave the scrollbar and any inline question uncovered. Draw only
+		// onto the viewport, never into the document or its scroll geometry.
+		if len(card) > 0 {
+			h = min(h, m.lay.ask.y)
+		}
+		width := min(42, w*2/5)
+		if box := render.FloatingTodo(m.visiblePlan(t), m.opts.Theme, width, h/2, m.frame); len(box) > 0 {
+			x := w - width - 1
+			m.lay.plan = popupGeom{x: x, y: m.lay.bodyTop, w: width, h: len(box), active: true}
+			overlay(rows, box, x, 0, w)
+		}
+	}
 	return rows
 }
 

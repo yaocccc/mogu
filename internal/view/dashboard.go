@@ -4,11 +4,19 @@ package view
 // Revision is monotonic within one daemon lifetime. A loading or failed
 // snapshot can also have a cached Window. Clients need not merge deltas.
 type Dashboard struct {
-	Revision uint64          `json:"revision"`
-	Window   *ActivityWindow `json:"window,omitempty"`
-	Loading  bool            `json:"loading,omitempty"`
-	Failed   bool            `json:"failed,omitempty"`
-	Stale    bool            `json:"stale,omitempty"`
+	Revision    uint64          `json:"revision"`
+	Window      *ActivityWindow `json:"window,omitempty"`
+	Loading     bool            `json:"loading,omitempty"`
+	Failed      bool            `json:"failed,omitempty"`
+	Stale       bool            `json:"stale,omitempty"`
+	PluginCards []PluginCard    `json:"pluginCards,omitempty"`
+}
+
+// PluginCard is a plain-text contribution. ID is qualified by its plugin.
+type PluginCard struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
 }
 
 const ActivityWeeks = 26

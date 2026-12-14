@@ -77,10 +77,7 @@ func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *
 	if err != nil {
 		return "", err
 	}
-	budget := min(room, s.cfg.HandoffBytes, ((16<<20)-int(j.bytes)-4096)/6)
-	if s.cfg.autoHandoff {
-		budget = min(budget, handoff.DefaultBudget)
-	}
+	budget := min(room, s.settings.Load().handoffLimit, ((16<<20)-int(j.bytes)-4096)/6)
 	return handoff.Markdown(records, j.v.Text, budget)
 }
 

@@ -1,9 +1,9 @@
 import { parseJSON } from '@/lib/values'
 import { MoguError, LocalCodes, localError } from './errors'
-import { Codes, Methods, PROTOCOL_VERSION } from './types'
+import { Codes, Events, Methods, PROTOCOL_VERSION } from './types'
 import { isAllowedDaemonURL, isDeviceCredential } from './auth'
 import { secureSocket } from './secure.mjs'
-import type { DaemonInfo, EventPayloads, Frame, MethodResults } from './types'
+import type { DaemonInfo, EventPayloads, Frame, MethodResults, PluginCommands, PluginPlan, PluginSidebar } from './types'
 
 /** The subset of the browser WebSocket the client uses (tests pass fakes). */
 export interface SocketLike {
@@ -157,6 +157,9 @@ export class MoguClient {
   /** Increments each time a connection becomes open. */
   generation = 0
   info: DaemonInfo | null = null
+  // A plugin update can arrive between daemon.info and the
+  // client.enableFeatures acknowledgement, before stores see onReady.
+  private openingInfo?: DaemonInfo
   /** Last failure, without secrets. */
   error: MoguError | null = null
   /** When the next reconnect attempt starts (ms since epoch), or 0. */
@@ -268,6 +271,7 @@ export class MoguClient {
       this.lost(null, localError(LocalCodes.ConnectFailed, 'cannot open a WebSocket to ' + this.url))
       return
     }
+    this.openingInfo = undefined
     this.socket = socket
     socket.onopen = () => {
       if (this.socket !== socket) return
@@ -279,8 +283,8 @@ export class MoguClient {
           try {
             const ack = await this.send(socket, Methods.ClientEnableFeatures, { features }, this.callTimeout, true) as { features: string[] }
             if (!features.every(f => ack.features?.includes(f))) throw new Error('incomplete feature negotiation')
-            // Native handoff is advertised, without an additional negotiation.
-            if (info.features?.includes('nativeHandoff')) features.push('nativeHandoff')
+            // These capabilities are advertised without additional negotiation.
+            for (const f of ['nativeHandoff', 'pluginsV1']) if (info.features?.includes(f)) features.push(f)
             this.opened(socket, { ...info, features })
           } catch {
             if (this.socket === socket) {
@@ -323,6 +327,7 @@ export class MoguClient {
       this.setState('failed')
       return
     }
+    this.openingInfo = undefined
     this.info = info
     this.error = null
     this.everOpen = true
@@ -402,6 +407,11 @@ export class MoguClient {
     const f = parseJSON(raw) as Frame
     if (!f || typeof f !== 'object') return
     if (typeof f.event === 'string' && f.event) {
+      if (this.openingInfo?.features?.includes('pluginsV1')) {
+        if (f.event === Events.PluginCommandsChanged) this.openingInfo.pluginCommands = (f.data as PluginCommands)?.commands ?? []
+        if (f.event === Events.PluginSidebarChanged) this.openingInfo.pluginSidebar = (f.data as PluginSidebar)?.items ?? []
+        if (f.event === Events.PluginPlanChanged) this.openingInfo.planPlacement = (f.data as PluginPlan)?.placement ?? ''
+      }
       this.events.dispatch(f.event, f.data)
       return
     }
@@ -410,6 +420,7 @@ export class MoguClient {
     if (!p) return // late reply after a timeout: ignore
     this.pending.delete(f.id)
     clearTimeout(p.timer)
+    if (p.method === Methods.DaemonInfo && this.state !== 'open') this.openingInfo = f.result as DaemonInfo | undefined
     if (f.error) p.reject(MoguError.fromWire(f.error))
     else p.resolve(f.result ?? {})
   }

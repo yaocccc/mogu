@@ -61,6 +61,7 @@ type handle struct {
 	creation                                  *piCreation // actor-owned; pointer publication/removal under s.mu
 	created                                   bool        // made by session.new: an empty file is discarded, not left behind
 	settled                                   uint64
+	webhookGeneration                         uint64 // pinned at primary dispatch, including when notifications are off
 	last                                      time.Time
 	modified                                  int64
 	ops                                       sync.WaitGroup
@@ -89,6 +90,9 @@ type refreshWaiter struct {
 
 func newHandle(s *Server, file, cwd string) *handle {
 	h := &handle{s: s, id: rand.Text(), file: file, jobs: make(chan func()), done: make(chan struct{}), phase: proto.PhaseCold, subs: map[*peer]*transcriptWindow{}, last: time.Now(), modified: time.Now().UnixMilli()}
+	if cfg := s.settings.Load(); cfg != nil {
+		h.webhookGeneration = cfg.generation
+	}
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
 	h.state.SetExtensionProjection(&sessionview.State{})

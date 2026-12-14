@@ -90,6 +90,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 		m.opts.SidebarRight = right
 		m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 		focusLive(t, m, d, "a")
+		planInSidebar(m)
 		patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 			meta.Plan = []view.PlanStep{{ID: "1", Goal: "alpha", Status: "in_progress"}, {ID: "2", Goal: "beta", Status: "pending"}}
 		})

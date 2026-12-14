@@ -2,6 +2,7 @@ import { reactive, watch } from 'vue'
 import { Events, Methods, type Dashboard, type GitStatus } from '@/protocol/types'
 import { isUnknownMethod } from '@/protocol/errors'
 import { call, connection, isOpen, onEvent, onReady, onReset } from '@/stores/connection'
+import { supportsPlugins } from '@/stores/daemon'
 import { needsHistory } from './layout'
 
 /**
@@ -10,7 +11,7 @@ import { needsHistory } from './layout'
  * The daemon shares one history scan among the connections subscribed with
  * dashboard.subscribe and sends whole view.Dashboard replacements
  * (dashboard.changed). This client subscribes only while a dashboard is on
- * screen with a history widget, and unsubscribes when it leaves. At most one
+ * screen and may show history or plugin cards. At most one
  * subscribe/unsubscribe is in flight, so a quick toggle never reaches the
  * daemon out of order; the wanted state converges after each reply.
  * Subscriptions belong to a connection: after a reconnect it subscribes
@@ -22,9 +23,9 @@ export const dash = reactive({
   /** Last accepted snapshot. */
   data: null as Dashboard | null,
   /** Daemon-side state last requested on this connection. */
-  active: false,
+  active: false as false | 'history' | 'passive',
   inflight: false,
-  /** Subscribing failed on this connection: 'unsupported' (older daemon) or 'failed'. No retry. */
+  /** History refused on this connection. Plugin cards can still subscribe passively. */
   off: '' as '' | 'unsupported' | 'failed',
   /** Worktree card of `gitCwd`. */
   gitCwd: '',
@@ -35,6 +36,7 @@ export const dash = reactive({
 })
 
 let visible = 0
+let passiveDenied = false
 let version = 0
 let gen = -1
 let gitVersion = 0
@@ -47,6 +49,7 @@ function resetConnection(): void {
   dash.active = false
   dash.inflight = false
   dash.off = ''
+  passiveDenied = false
   dash.gitPending = false
   version++
   gitVersion++
@@ -56,29 +59,35 @@ function resetConnection(): void {
 export function reconcile(): void {
   if (gen !== connection.generation) resetConnection()
   if (!isOpen()) return
-  const want = visible > 0 && needsHistory()
-  if (want === dash.active || dash.inflight || dash.off) return
+  const previous = dash.active
+  // A passive subscriber gets the same snapshots, but never drives scans.
+  const want = visible > 0 && (
+    needsHistory() && !dash.off ? 'history' :
+    supportsPlugins() && !passiveDenied && dash.off !== 'unsupported' ? 'passive' : false
+  )
+  if (want === previous || dash.inflight) return
   dash.active = want
   dash.inflight = true
   const v = ++version
   const g = gen
-  const method = want ? Methods.DashboardSubscribe : Methods.DashboardUnsubscribe
-  call(method).then(
+  const request = want
+    ? call(Methods.DashboardSubscribe, want === 'passive' ? { passive: true } : undefined)
+    : call(Methods.DashboardUnsubscribe)
+  request.then(
     (res) => {
       if (v !== version || g !== connection.generation) return
       dash.inflight = false
-      if (want && res && typeof res === 'object') accept(res as Dashboard)
+      if (want && res) accept(res)
       reconcile()
     },
     (e) => {
       if (v !== version || g !== connection.generation) return
       dash.inflight = false
-      dash.active = false
-      // A dropped connection is not a refusal: onReady subscribes again.
+      // A refused mode change leaves the previous subscription intact.
+      dash.active = want && previous
       if (!isOpen()) return
-      // An older daemon (unknown_method) or a refusal: say so, don't ask again
-      // on this connection.
-      if (want) dash.off = isUnknownMethod(e) ? 'unsupported' : 'failed'
+      if (want === 'history') dash.off = isUnknownMethod(e) ? 'unsupported' : 'failed'
+      if (want === 'passive') passiveDenied = true
       reconcile()
     },
   )

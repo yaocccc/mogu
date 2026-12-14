@@ -12,7 +12,7 @@ This is **not** part of the client protocol: clients cannot read or change the n
 
 ## Configuration
 
-Add an optional `notify` object to `mogud.json` (see the [guide](guide.md#mogudjson)) and restart the daemon:
+Add an optional `notify` object to `mogud.json` (see the [guide](guide.md#mogudjson)) then run `/reload` in a client (or send `SIGHUP`, or restart the daemon):
 
 ```json
 {
@@ -41,6 +41,7 @@ There is no `enabled` switch: remove `notify` to turn notifications off. Because
 - Any `2xx` response means delivered. Anything else, a timeout or a network error is a failure.
 - Delivery is asynchronous. It never blocks a session, event processing or client replies. Two senders share a 64-event queue. Each request times out after 10 seconds. Events can arrive out of order; when the queue is full, new events are dropped.
 - There is no retry and no persistent queue. Events waiting at shutdown or lost while the receiver is down are not resent. Use the `id` field to drop duplicates if your own pipeline retries.
+- Changing the webhook URL or headers with `/reload` drops events still queued for the old target and never sends them, or events of turns started before the change, to the new one.
 - Redirects are not followed. A `3xx` response is a failure, so give the final URL.
 - On failure the daemon logs a short error. Logs never include the request headers, URL query parameters or the event body.
 

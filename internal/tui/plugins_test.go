@@ -1,0 +1,420 @@
+package tui
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func TestPluginSidebar(t *testing.T) {
+	bothSides(t, func(t *testing.T, right bool) {
+		m, d := wideFixture(t)
+		m.opts.SidebarRight = right
+		tab := focusLive(t, m, d, "working")
+		tab.snapshot.Meta.Plan = []view.PlanStep{{Goal: "Keep plan", Status: "pending"}}
+		planInSidebar(m)
+		_, base := sideLayout(m)
+		cards := []view.PluginCard{
+			{ID: "demo.one", Title: "\x1b]0;bad\a标题\nA", Text: "一\t二\x01\nline2\nline3\nline4"},
+			{ID: "demo.two", Title: "Second", Text: "last line"},
+		}
+		info := proto.DaemonInfo{PluginSidebar: cards}
+		m.setInfo(info)
+		mustNotContain(t, m, "标题 A") // no pluginsV1
+		info.Features, info.PlanPlacement = []string{proto.FeaturePlugins}, "sidebar"
+		m.setInfo(info)
+		_, l := sideLayout(m)
+		require.That(t, l.PluginCount == 6 && l.TodoCount == 1 && l.UsageRow == base.UsageRow, l)
+		mustContain(t, m, "标题 A", "一 二", "Keep plan", "Second")
+		mustNotContain(t, m, "last line", "\x01")
+		require.That(t, !strings.Contains(m.View().Content, "\x1b]0;bad"))
+		x, _ := m.sideContent()
+		require.That(t, m.sidebarClick(x, l.PluginStart) == nil && m.cur == tab && m.top() == nil)
+		m.sidebarWheel(l.PluginStart, 5)
+		_, moved := sideLayout(m)
+		require.That(t, moved.PluginOffset == 1 && moved.HistoryOffset == l.HistoryOffset &&
+			moved.OpenOffset == l.OpenOffset && moved.TodoOffset == l.TodoOffset, moved)
+		mustContain(t, m, "last line")
+		m.sidebarWheel(l.PluginStart, -5)
+		mustNotContain(t, m, "last line")
+
+		drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: cards[1:]}))
+		mustContain(t, m, "last line")
+		mustNotContain(t, m, "标题 A")
+		drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{}}))
+		_, cleared := sideLayout(m)
+		require.That(t, cleared == base, cleared, base)
+		noRequest(t, d)
+
+		// A new connection starts from its own snapshot.
+		m.setInfo(info)
+		m.dropConnection()
+		mustNotContain(t, m, "标题 A")
+		drain(t, m, m.reconnect())
+		mustNotContain(t, m, "标题 A")
+	})
+}
+
+func TestPluginCommandFromDraft(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{
+		"example.review", "bad.name\n/quit", strings.Repeat("a", 33) + ".x", "x." + strings.Repeat("b", 33),
+	}})
+	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
+		return proto.PluginRunResult{Notify: "\x1b]0;bad\aOK", Editor: "/quit\n\x1b[31mdraft\x1b[0m\x01"}, nil
+	})
+	typeText(t, m, "/plugin:")
+	require.That(t, len(m.cur.comp.items) == 1 && m.cur.comp.items[0].label == "/plugin:example.review", m.cur.comp.items)
+	press(t, m, key(tea.KeyTab))
+	typeText(t, m, "args here")
+	press(t, m, key(tea.KeyEnter))
+	f := req(t, d)
+	var p proto.PluginRunParams
+	require.NoError(t, json.Unmarshal(f.Params, &p))
+	require.That(t, f.Method == proto.MethodPluginsRun && p.Name == "example.review" && p.Args == "args here", f)
+	require.That(t, m.toast.text == "OK" && m.cur.editor.Value() == "/quit\ndraft" && m.cur.session == "", m.toast, m.cur.editor.Value())
+	noRequest(t, d)
+}
+
+func TestPluginShortNames(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"work.待办", "work.Review-2"}})
+	typeText(t, m, "/待")
+	items := m.cur.comp.items
+	require.That(t, len(items) == 1 && items[0].label == "/待办" && strings.Contains(items[0].detail, "work"), items)
+	press(t, m, key(tea.KeyTab))
+	typeText(t, m, "修文档")
+	press(t, m, key(tea.KeyEnter))
+	var p proto.PluginRunParams
+	expect(t, d, proto.MethodPluginsRun, &p)
+	require.That(t, p.Name == "work.待办" && p.Args == "修文档", p)
+	typeText(t, m, "/work.待办")
+	items = m.cur.comp.items
+	require.That(t, len(items) == 1 && items[0].label == "/work.待办", items)
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodPluginsRun, &p)
+	require.That(t, p.Name == "work.待办", p)
+	typeText(t, m, "/Review-2")
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodPluginsRun, &p)
+	require.That(t, p.Name == "work.Review-2", p)
+	// A full-width space from a CJK input method still separates arguments.
+	m.cur.editor.SetValue("/待办\u3000修文档")
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodPluginsRun, &p)
+	require.That(t, p.Name == "work.待办" && p.Args == "修文档", p)
+	_, ok := m.slash("/review-2 arg")
+	require.That(t, !ok, "plugin command matching should be case sensitive")
+	noRequest(t, d)
+}
+
+func TestPluginNameConflictsAndUnload(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodSessionCommands, func(proto.Frame) (any, *proto.Error) {
+		return proto.CommandsResult{Commands: []proto.Command{{Name: "review", Source: "prompt"}}}, nil
+	})
+	tb := focusLive(t, m, d, "a")
+	info := proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"code.review", "code.help"}}
+	m.setInfo(info)
+	items := m.slashItems(tb, "help")
+	require.That(t, len(items) == 2 && items[0].label == "/help" && items[1].label == "/code.help", items)
+	typeText(t, m, "/help")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, len(m.modals) > 0, "builtin /help must win")
+	press(t, m, key(tea.KeyEscape))
+	typeText(t, m, "/review")
+	items = tb.comp.items
+	require.That(t, len(items) == 1 && items[0].label == "/review" && strings.Contains(items[0].detail, "code"), items)
+	press(t, m, key(tea.KeyEnter))
+	var p proto.PluginRunParams
+	expect(t, d, proto.MethodPluginsRun, &p)
+	require.That(t, p.Name == "code.review", p)
+
+	change := func(names ...string) {
+		drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: names}))
+	}
+	typeText(t, m, "/review")
+	change("code.review", "docs.review")
+	items = tb.comp.items
+	require.That(t, len(items) == 2 && items[0].label == "/code.review" && items[1].label == "/docs.review", items)
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, tb.editor.Value() == "/review" && strings.Contains(m.toast.text, "/id.name"), tb.editor.Value(), m.toast)
+	typeText(t, m, " private")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, tb.editor.Value() == "/review private", tb.editor.Value())
+	noRequest(t, d)
+	change("docs.review")
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodPluginsRun, &p)
+	require.That(t, p.Name == "docs.review" && p.Args == "private", p)
+	change()
+	for _, input := range []string{"/review private", "/docs.review private", "/code.review private"} {
+		tb.editor.SetValue(input)
+		drain(t, m, m.send(false))
+		require.That(t, tb.editor.Value() == input && m.toast.level == levelWarning, input)
+	}
+	noRequest(t, d)
+	for _, next := range []proto.DaemonInfo{{Features: info.Features}, {PluginCommands: info.PluginCommands}} {
+		m.setInfo(next)
+		_, handled := m.slash("/review pi")
+		require.That(t, !handled, "new connection must not reserve stale commands")
+	}
+}
+
+func TestPluginCommandsRefreshAndNeverFallThrough(t *testing.T) {
+	m, d := modelFixture(t)
+	const prefix = "/plugin:"
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"example.one"}})
+	typeText(t, m, prefix)
+	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{"example.two"}}))
+	require.That(t, len(m.cur.comp.items) == 1 && m.cur.comp.items[0].label == prefix+"example.two", m.cur.comp.items)
+	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{}}))
+	require.That(t, !m.cur.comp.visible(), m.cur.comp.items)
+	for _, info := range []proto.DaemonInfo{m.info, {PluginCommands: []string{"example.two"}}} {
+		m.setInfo(info)
+		text := prefix + "example.two PRIVATE"
+		m.cur.editor.SetValue(text)
+		drain(t, m, m.send(true))
+		require.That(t, m.cur.editor.Value() == text && m.toast.level == levelWarning && !strings.Contains(m.toast.text, "PRIVATE"), m.toast)
+	}
+	noRequest(t, d)
+}
+
+func TestPluginDelayedResultsAndReconnect(t *testing.T) {
+	m, d := modelFixture(t)
+	origin := focusLive(t, m, d, "a")
+	info := proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"example.review"}}
+	m.setInfo(info)
+	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
+		return proto.PluginRunResult{Editor: "replacement", Notify: "done"}, nil
+	})
+	run := func() tea.Cmd {
+		origin.editor.SetValue("/plugin:example.review")
+		return m.send(false)
+	}
+	cmd := run()
+	origin.editor.SetValue("new user input")
+	drain(t, m, cmd)
+	require.That(t, origin.editor.Value() == "new user input", origin.editor.Value())
+	old := run()
+	latest := run()
+	drain(t, m, old)
+	require.That(t, origin.editor.Value() == "", "superseded result")
+	m.cur = m.addTab("/other")
+	drain(t, m, latest)
+	require.That(t, origin.editor.Value() == "replacement" && m.cur.editor.Value() == "" && m.toast.text != "done", "reply applied to wrong tab")
+	m.cur = origin
+	origin.editor.SetValue("/plugin:")
+	m.updateCompletion(origin)
+	require.That(t, origin.comp.visible(), "plugin completion missing")
+	gen := m.generation
+	m.dropConnection()
+	require.That(t, !origin.comp.visible(), "stale completion on disconnect")
+	m.update(wireMsg{gen: gen, Message: client.Message{Frame: proto.Frame{Event: proto.EventPluginCommandsChanged, Data: raw(proto.PluginCommands{Commands: []string{"stale.name"}})}}})
+	require.That(t, len(m.info.PluginCommands) == 0, "old connection changed commands")
+}
+
+func TestPluginEditedThenCleared(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"example.review"}})
+	for _, failure := range []*proto.Error{nil, {Code: proto.CodeUnavailable}} {
+		d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
+			return proto.PluginRunResult{Editor: "replacement"}, failure
+		})
+		m.cur.editor.SetValue("/plugin:example.review secret")
+		cmd := m.send(false)
+		press(t, m, key('x'), key(tea.KeyBackspace))
+		require.That(t, m.cur.editor.Value() == "", "expected cleared input")
+		drain(t, m, cmd)
+		require.That(t, m.cur.editor.Value() == "", "late plugin reply filled an edited draft")
+	}
+}
+
+func TestPluginDisconnectRestoresOnlyUneditedCommand(t *testing.T) {
+	m, d := modelFixture(t)
+	info := m.info
+	info.Features, info.PluginCommands = []string{proto.FeaturePlugins}, []string{"example.review"}
+	m.setInfo(info)
+	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
+		return proto.PluginRunResult{Editor: "old result"}, nil
+	})
+	const command = "/plugin:example.review private args"
+	origin, gen := m.cur, m.generation
+	for _, tab := range []*tab{origin, m.addTab("/other")} {
+		m.cur = tab
+		tab.editor.SetValue(command)
+		require.That(t, m.send(false)() == nil, "plugin request failed")
+		require.That(t, req(t, d).Method == proto.MethodPluginsRun, "expected plugin request")
+	}
+	late := <-m.conn.Events() // response queued, but not applied before connection loss
+	m.cur.editor.SetValue("next draft")
+	m.dropConnection()
+	require.That(t, origin.editor.Value() == command && m.cur.editor.Value() == "next draft", "lost or misdirected command")
+	require.That(t, m.toast.level == levelWarning && !strings.Contains(m.toast.text, "private"), m.toast)
+	c, _, err := m.dial(t.Context())
+	require.NoError(t, err)
+	defer c.Close()
+	drain(t, m, m.retried(retryMsg{gen: m.generation, c: c, info: info}))
+	m.update(wireMsg{gen: gen, Message: late})
+	require.That(t, origin.editor.Value() == command, "stale result or reconnect replaced the restored command")
+	for len(d.requests) > 0 {
+		switch f := req(t, d); f.Method {
+		case proto.MethodPluginsRun, proto.MethodSessionNew, proto.MethodSessionPrompt, proto.MethodSessionSubmit:
+			t.Fatal("replayed on reconnect", f.Method)
+		}
+	}
+}
+
+func expectDashboardMode(t *testing.T, d *fakeDaemon, passive bool) {
+	t.Helper()
+	var params proto.DashboardSubscribeParams
+	expect(t, d, proto.MethodDashboardSubscribe, &params)
+	require.Thatf(t, params.Passive == passive, "expected passive=%v, got %+v", passive, params)
+}
+
+func TestPluginCardsWithoutHistory(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
+	for i := range m.opts.Dashboard {
+		m.opts.Dashboard[i].Hidden = true
+	}
+	cards := []view.PluginCard{{ID: "example.stats", Title: "\x1b]0;bad\aStats", Text: "**plain**\n\x1b[31msecond\x1b[0m\n\n" + strings.Repeat("👩‍💻", 20)}}
+	onDashboard(d, func() view.Dashboard { return view.Dashboard{Revision: 1, Failed: true, PluginCards: cards} })
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, true)
+	mustContain(t, m, "Stats", "**plain**", "second")
+	for w := 1; w <= 90; w++ {
+		doc := m.dashboardDoc(m.cur, w, 25)
+		for _, s := range doc.Rows {
+			require.Thatf(t, ansi.StringWidth(s) <= w && !strings.Contains(s, "bad") && !strings.Contains(s, "\x1b[31m"), "width %d: %q", w, s)
+		}
+	}
+	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 2, Failed: true}))
+	mustNotContain(t, m, "**plain**", "second")
+}
+
+func TestPluginDashboardModeChanges(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.opts.Dashboard = config.DashboardLayout{{ID: "today"}}.Normalized()
+	for i := range m.opts.Dashboard {
+		m.opts.Dashboard[i].Hidden = i != 0
+	}
+	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	cmd := m.ensureDashboard()
+	m.opts.Dashboard[0].Hidden = true
+	require.That(t, m.ensureDashboard() == nil, "overlapping mode change")
+	drain(t, m, cmd)
+	expectDashboardMode(t, d, false)
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, true)
+	m.opts.Dashboard[0].Hidden = false
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, false)
+	m.cur.sending = true
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
+}
+
+func TestPluginDashboardFallback(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}
+	d.on(proto.MethodDashboardSubscribe, func(f proto.Frame) (any, *proto.Error) {
+		var params proto.DashboardSubscribeParams
+		if json.Unmarshal(f.Params, &params) != nil || !params.Passive {
+			return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "no_pi_history"}
+		}
+		return view.Dashboard{Revision: 1, Failed: true, PluginCards: []view.PluginCard{{ID: "example.stats", Title: "Stats", Text: "no history needed"}}}, nil
+	})
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, false)
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, true)
+	mustContain(t, m, "no history needed")
+	syncDashboard(t, m)
+	noRequest(t, d)
+	m.cur.sending = true
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
+	d.on(proto.MethodDashboardSubscribe, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeUnavailable}
+	})
+	m.cur.sending = false
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, true)
+	syncDashboard(t, m)
+	noRequest(t, d)
+	m.generation++
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, false)
+}
+
+func TestReloadCommand(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setLanguage(i18n.English)
+	// Neither pluginsV1 nor a plugin is needed; a plugin's short name and
+	// a Pi command of the same name never take /reload.
+	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"x.reload"}})
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{"x.reload"}})
+	reply := func(r proto.ReloadResult, e *proto.Error) {
+		d.on(proto.MethodDaemonReload, func(proto.Frame) (any, *proto.Error) {
+			if e != nil {
+				return nil, e
+			}
+			return r, nil
+		})
+	}
+	run := func() {
+		t.Helper()
+		typeText(t, m, "/reload")
+		press(t, m, key(tea.KeyEnter))
+		f := req(t, d)
+		require.That(t, f.Method == proto.MethodDaemonReload && (len(f.Params) == 0 || string(f.Params) == "null" || string(f.Params) == "{}"), f)
+	}
+	typeText(t, m, "/relo")
+	items := m.cur.comp.items
+	require.That(t, len(items) == 2 && items[0].label == "/reload" && items[1].label == "/x.reload", items)
+	press(t, m, key(tea.KeyEscape))
+	m.cur.editor.SetValue("")
+
+	reply(proto.ReloadResult{Plugins: []string{"a", "b"}, Errors: []string{}}, nil)
+	run()
+	require.That(t, m.toast.level == levelInfo && strings.Contains(m.toast.text, "2 active"), m.toast)
+	require.That(t, m.cur.session == "" && m.cur.editor.Value() == "", m.cur.session, m.cur.editor.Value())
+
+	reply(proto.ReloadResult{Plugins: []string{"a"}, Errors: []string{"plugin b: setup failed\x1b[31m\nnext"}}, nil)
+	run()
+	require.That(t, m.toast.level == levelWarning && strings.Contains(m.toast.text, "plugin b: setup failed") &&
+		!strings.ContainsAny(m.toast.text, "\x1b\n"), m.toast)
+
+	for _, c := range []struct {
+		e     *proto.Error
+		level string
+		want  string
+	}{
+		{&proto.Error{Code: proto.CodeBusy, Message: "busy"}, levelWarning, "already running"},
+		{&proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}, levelWarning, "SIGHUP"},
+		{&proto.Error{Code: proto.CodeBackend, Message: "invalid mogud.json\x07"}, levelError, "nothing changed: invalid mogud.json"},
+	} {
+		reply(proto.ReloadResult{}, c.e)
+		run()
+		require.That(t, m.toast.level == c.level && strings.Contains(m.toast.text, c.want) && !strings.Contains(m.toast.text, "\x07"), m.toast)
+	}
+
+	// Arguments are rejected locally; draft text typed later is untouched.
+	typeText(t, m, "/reload now")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.toast.level == levelWarning && strings.Contains(m.toast.text, "Usage"), m.toast)
+	noRequest(t, d)
+}

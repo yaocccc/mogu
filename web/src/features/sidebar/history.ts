@@ -244,7 +244,7 @@ export function todoFocus(plan: readonly PlanStep[]): number {
  */
 export function todoScrollRow(focus: number, count: number, rows = TODO_ROWS): number {
   if (focus < 0 || count <= rows) return 0
-  return Math.max(0, Math.min(focus - 1, count - rows))
+  return Math.max(0, Math.min(rows === 1 ? focus : focus - 1, count - rows))
 }
 
 // ---- daemon footer ----

@@ -10,13 +10,21 @@ export function knownSummaryTitle(s: SessionSummary): string {
   return oneLine([s.name, s.firstMessage].find(text => text && text !== 'New session' && text !== s.nativeId && text !== s.logicalId && text !== s.session))
 }
 
-/** Collapses whitespace and control characters into one line of plain text. */
-export function oneLine(s: string | undefined | null): string {
+function stripEscapes(s: string | undefined | null): string {
   return (s ?? '')
     .replace(/(?:\x1b[P\]X^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/g, '') // control strings (e.g. OSC titles/links)
     .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '') // CSI
     .replace(/\x1b[ -/]*[0-~]/g, '') // other ESC sequences
-    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/g, ' ').trim()
+}
+
+/** Plain text for multi-line cards and drafts. Keep tabs and line breaks. */
+export function plainLines(s: string | undefined): string {
+  return stripEscapes(s).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+}
+
+/** Collapses whitespace and control characters into one line of plain text. */
+export function oneLine(s: string | undefined | null): string {
+  return stripEscapes(s).replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/g, ' ').trim()
 }
 
 /**

@@ -401,6 +401,9 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	defer func() {
 		s.last = m.snapped() // character seeks move by rune
+		if s.last.text != before.text {
+			m.revision++
+		}
 		s.seen = true
 	}()
 
@@ -520,6 +523,7 @@ var editorKeys = map[string]tea.KeyPressMsg{
 type Editor struct {
 	Area           textarea.Model
 	state          piEditorState
+	revision       uint64
 	scrollBrowsing bool
 }
 
@@ -561,6 +565,10 @@ func (m *Editor) Resize(width, heightLimit int) {
 
 func (m *Editor) Value() string { return m.Area.Value() }
 
+// Revision changes on edits and explicit resets, even when undo or deletion
+// eventually leaves the same text. Moving the cursor alone is not an edit.
+func (m *Editor) Revision() uint64 { return m.revision }
+
 // ReplaceDraft records an external edit as one undoable operation.
 func (m *Editor) ReplaceDraft(v string) {
 	before := m.snapshot()
@@ -575,6 +583,7 @@ func (m *Editor) ReplaceDraft(v string) {
 }
 
 func (m *Editor) SetValue(v string) {
+	m.revision++
 	m.scrollBrowsing = false
 	m.Area.SetValue(v)
 	m.state = piEditorState{kills: m.state.kills}

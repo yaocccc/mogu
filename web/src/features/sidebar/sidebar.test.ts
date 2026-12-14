@@ -153,6 +153,7 @@ describe('Todo and plan usage', () => {
     expect(todoScrollRow(0, 8)).toBe(0)
     expect(todoScrollRow(1, 8)).toBe(0)
     expect(todoScrollRow(4, 8)).toBe(3)
+    expect(todoScrollRow(4, 8, 1)).toBe(4) // short floating viewport
     expect(todoScrollRow(7, 8)).toBe(4) // never past the last whole page
     expect(todoScrollRow(5, 4)).toBe(0) // fits: no scrolling
     expect(todoScrollRow(-1, 8)).toBe(0)
@@ -742,6 +743,176 @@ describe('Sidebar component', () => {
     env.sessions.sessions.tabs.find((x) => x.session === 'h1')!.snapshot = snapshot('h1', 2, [], { plan: plan.map((s) => ({ ...s, status: 'completed' })) })
     await nextTick()
     expect(w.find('[data-testid="todo"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('moves the active plan between the sidebar and the chat viewport without duplicating it', async () => {
+    const env = await boot([], { features: ['pluginsV1'], planPlacement: 'floating' })
+    const { install } = await import('./index')
+    install()
+    const Sidebar = (await import('./Sidebar.vue')).default
+    const Transcript = (await import('@/features/transcript/TranscriptView.vue')).default
+    const open = async (session: string, goal: string) => {
+      const tab = env.sessions.openSession({ session, cwd: '/home/u/proj' })!
+      const plan = [{ id: '1', goal, status: 'in_progress' }]
+      await env.reply(Methods.SessionSubscribe, snapshot(session, 1, [], { plan }))
+      return tab
+    }
+    const first = await open('a', '\x1b[31m第一步')
+    const sidebar = mount(Sidebar)
+    const chat = mount(Transcript, { props: { items: [], session: 'a', readonly: false } })
+    // The DOM simulator has no layout. Supply the viewport's height before
+    // the floating panel measures it, then remount with a shorter viewport.
+    let height = 540
+    Object.defineProperty(chat.element, 'clientHeight', { get: () => height })
+    await nextTick()
+    const todo = '[data-testid="todo"]'
+    const heading = '[data-testid="todo-heading"]'
+    const placement = () => [sidebar.findAll(todo).length, chat.findAll(todo).length]
+    const move = async (placement: string) => {
+      env.sock().event('plugins.planChanged', { placement })
+      await nextTick()
+    }
+    expect(placement()).toEqual([0, 1])
+    expect(chat.get('[data-testid="transcript"]').find(todo).exists()).toBe(false)
+    expect(chat.get('[data-testid="todo-goal"]').text()).toBe('1. 第一步')
+    await chat.get(heading).trigger('click')
+    expect(chat.get(heading).attributes('aria-expanded')).toBe('false')
+    expect(chat.find('[data-testid="todo-list"]').exists()).toBe(false)
+    await chat.get(heading).trigger('click')
+    expect(chat.get(todo).text()).toContain('第一步')
+    await chat.setProps({ readonly: true })
+    expect(placement()).toEqual([0, 0])
+    height = 180
+    await chat.setProps({ readonly: false })
+    expect(chat.get('[data-testid="todo-list"]').attributes('style')).toContain('max-height: 28px')
+
+    const second = await open('b', 'Other task')
+    await chat.setProps({ session: 'b' })
+    expect(chat.get(todo).text()).toContain('Other task')
+    expect(chat.get(todo).text()).not.toContain('第一步')
+    second.snapshot = snapshot('b', 2, [], { plan: [{ id: '1', goal: 'Done', status: 'completed' }] })
+    await nextTick()
+    expect(placement()).toEqual([0, 0])
+    second.snapshot = snapshot('b', 3, [], { plan: [] })
+    await nextTick()
+    expect(placement()).toEqual([0, 0])
+    env.sessions.activate(first.id)
+    await chat.setProps({ session: 'a' })
+    expect(placement()).toEqual([0, 1])
+    await move('sidebar')
+    expect(placement()).toEqual([1, 0])
+    expect(sidebar.get(todo).text()).toContain('第一步')
+    await move('floating')
+    expect(placement()).toEqual([0, 1])
+    // Without a valid placement (plugin unloaded, unknown value) the plan is hidden.
+    for (const hidden of ['future', '']) {
+      await move(hidden)
+      expect(placement()).toEqual([0, 0])
+      await move('floating')
+      expect(placement()).toEqual([0, 1])
+    }
+    height = 80
+    await move('')
+    await move('floating')
+    expect(chat.find('[data-testid="todo-list"]').exists()).toBe(false)
+    expect(chat.get(todo).attributes('style')).toContain('display: none')
+    chat.unmount()
+    sidebar.unmount()
+  })
+
+  it('ignores both plan placement sources without pluginsV1', async () => {
+    const env = await boot([], { planPlacement: 'floating' })
+    expect(env.daemonStore.floatingPlan.value).toBe(false)
+    expect(env.daemonStore.planPlacement.value).toBe('')
+    env.sock().event('plugins.planChanged', { placement: 'sidebar' })
+    expect(env.daemonStore.daemon.info?.planPlacement).toBe('floating')
+    expect(env.daemonStore.planPlacement.value).toBe('')
+  })
+
+  it('shows no plan anywhere unless a plugin chooses a placement', async () => {
+    const env = await boot([], { features: ['pluginsV1'] })
+    const { install } = await import('./index')
+    install()
+    const Sidebar = (await import('./Sidebar.vue')).default
+    const Transcript = (await import('@/features/transcript/TranscriptView.vue')).default
+    env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })
+    await env.reply(Methods.SessionSubscribe, snapshot('a', 1, [], { plan: [{ id: '1', goal: 'Step', status: 'in_progress' }] }))
+    const sidebar = mount(Sidebar)
+    const chat = mount(Transcript, { props: { items: [], session: 'a', readonly: false } })
+    Object.defineProperty(chat.element, 'clientHeight', { get: () => 540 })
+    await nextTick()
+    const todo = '[data-testid="todo"]'
+    const placement = () => [sidebar.findAll(todo).length, chat.findAll(todo).length]
+    expect(env.daemonStore.planPlacement.value).toBe('')
+    expect(placement()).toEqual([0, 0])
+    env.sock().event('plugins.planChanged', { placement: 'sidebar' })
+    await nextTick()
+    expect(placement()).toEqual([1, 0])
+    env.sock().event('plugins.planChanged', { placement: '' })
+    await nextTick()
+    expect(placement()).toEqual([0, 0])
+    chat.unmount()
+    sidebar.unmount()
+  })
+
+  it('shows plugin sidebar items as plain text and follows full replacements', async () => {
+    const env = await boot([], { features: ['pluginsV1'], pluginSidebar: [{ id: 'pin.note', title: 'Pinned\nnote', text: 'buy milk' }] })
+    const PluginPanel = (await import('./PluginPanel.vue')).default
+    const w = mount(PluginPanel, { attachTo: document.body })
+    await nextTick()
+    const titles = () => w.findAll('[data-testid="plugin-sidebar-title"]').map((e) => e.text())
+    const lines = () => w.findAll('[data-testid="plugin-sidebar-text"] span').map((e) => e.text())
+    expect(titles()).toEqual(['Pinned note'])
+    expect(lines()).toEqual(['buy milk'])
+
+    // Markup stays text; escapes are stripped; at most four lines show.
+    env.sock().event('plugins.sidebarChanged', { items: [
+      { id: 'a.x', title: 'A', text: '<b>bold</b>\n\x1b[31mred\n3\n4\n5' },
+      { id: 'b.hidden', title: 'B', text: '' },
+    ] })
+    await nextTick()
+    expect(titles()).toEqual(['A'])
+    expect(lines()).toEqual(['<b>bold</b>', 'red', '3', '4'])
+    expect(w.find('b').exists()).toBe(false)
+
+    env.sock().event('plugins.sidebarChanged', { items: [] })
+    await nextTick()
+    expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
+
+    // The sidebar shows the browsed daemon's items, not the chat daemon's.
+    env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', info: { ...env.daemonStore.daemon.info!, pluginSidebar: [{ id: 'o.x', title: 'Other', text: 'there' }] } }
+    await nextTick()
+    expect(titles()).toEqual(['Other'])
+    env.workspace.pinned.value = null
+    await nextTick()
+    expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
+
+    // A reconnect takes the new daemon.info; a disconnect clears everything.
+    env.sock().event('plugins.sidebarChanged', { items: [{ id: 'a.x', title: 'A', text: 'x' }] })
+    await nextTick()
+    expect(titles()).toEqual(['A'])
+    env.sock().drop()
+    await flush()
+    const connection = await import('@/stores/connection')
+    connection.retryNow()
+    env.sock().open()
+    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info({ features: ['pluginsV1'], pluginSidebar: [{ id: 'c.y', title: 'C', text: 'fresh' }] }))
+    await flush()
+    expect(titles()).toEqual(['C'])
+    connection.disconnect()
+    await flush()
+    expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('ignores plugin sidebar items from a daemon without pluginsV1', async () => {
+    const env = await boot([], { pluginSidebar: [{ id: 'pin.note', title: 'Pinned', text: 'x' }] })
+    const PluginPanel = (await import('./PluginPanel.vue')).default
+    const w = mount(PluginPanel)
+    env.sock().event('plugins.sidebarChanged', { items: [{ id: 'a.x', title: 'A', text: 'x' }] })
+    await nextTick()
+    expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
     w.unmount()
   })
 })

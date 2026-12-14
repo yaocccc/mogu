@@ -20,16 +20,43 @@ type turnNotice struct {
 	model        notify.Model
 	turn, output string
 	outcome      driver.TurnOutcome
+	metadataOnly bool // plugins never receive prompts or assistant output
 }
 
 func (h *handle) beginRouteNotice(j *routeInput) {
-	if h.s.notifier == nil || j.op.Intent != "next" {
+	if j.op.Intent != "next" {
 		return
 	}
-	h.routes.notice = &turnNotice{
-		op: j.op.ID, started: time.Now(), input: noticeText("user", j.publicInput),
-		model: notify.Model{Provider: j.route.Provider, ID: j.route.Model, Thinking: j.op.Thinking},
+	h.routes.notice = h.newNotice(j.publicInput)
+	if n := h.routes.notice; n != nil {
+		n.op = j.op.ID
+		n.model = notify.Model{Provider: j.route.Provider, ID: j.route.Model, Thinking: j.op.Thinking}
 	}
+}
+
+func (h *handle) newNotice(input string) *turnNotice {
+	cfg := h.s.settings.Load()
+	if cfg == nil {
+		return nil
+	}
+	h.webhookGeneration = cfg.generation
+	if cfg.notifier == nil && !h.s.plugins.enabled.Load() {
+		return nil
+	}
+	n := &turnNotice{started: time.Now(), metadataOnly: cfg.notifier == nil}
+	if !n.metadataOnly {
+		n.input = noticeText("user", input)
+	}
+	return n
+}
+
+// A turn and its dialogs must never cross a webhook configuration change.
+// Hold only a generation on the handle, not old dispatchers and their queues.
+func (h *handle) turnNotifier() *notify.Dispatcher {
+	if cfg := h.s.settings.Load(); cfg != nil && cfg.generation == h.webhookGeneration {
+		return cfg.notifier
+	}
+	return nil
 }
 
 func (h *handle) dropNotice(op string) {
@@ -45,7 +72,7 @@ func (n *turnNotice) observePi(e pirpc.Event, raw json.RawMessage) {
 		n.output, n.outcome = "", driver.NoTurnEvidence
 	case e.AssistantEnded:
 		n.output, n.outcome = "", e.Outcome
-		if e.Outcome == driver.TurnCompleted {
+		if !n.metadataOnly && e.Outcome == driver.TurnCompleted {
 			n.output = notify.Clip(pi.AssistantText(raw))
 		}
 	case e.Settled && e.RunFailed:
@@ -60,7 +87,7 @@ func (n *turnNotice) observe(e driver.Event) {
 	case driver.TurnStarted:
 		n.output, n.outcome = "", driver.NoTurnEvidence
 	case driver.MessageUpdated:
-		if e.Display != nil && e.Display.Finished && !e.Display.Failed {
+		if !n.metadataOnly && e.Display != nil && e.Display.Finished && !e.Display.Failed {
 			n.output = notify.Clip(e.Text)
 		}
 	case driver.StatsUpdated:
@@ -96,7 +123,7 @@ func (h *handle) finishNotice(op, turn string, ok bool) {
 	default:
 		return
 	}
-	h.s.notifier.Send(e)
+	h.sendNotice(e)
 }
 
 func noticeText(role, text string) string {

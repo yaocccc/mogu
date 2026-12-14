@@ -10,6 +10,7 @@ import Composer from './Composer.vue'
 import HandoffHint from './HandoffHint.vue'
 import { chooseThinking, compact, dequeue } from './actions'
 import { queued } from './queue'
+import { reloadDaemon } from './reload'
 import { composer, installComposerState, openPanel, nativeSpeedRow, selectedModelRoute } from './state'
 
 /**
@@ -61,6 +62,8 @@ export function install(): void {
     ({ tab, args }) => compact(tab, args), { args: '[instructions]', order: 40, available: hasSession })
   registerBuiltin('abort', ['Stop the current run', '中止当前运行'],
     ({ tab }) => { if (tab) void abort(tab.id) }, { order: 50, available: hasSession })
+  registerBuiltin('reload', ['Reload mogud plugins and config for every client (not Pi)', '为所有客户端重载 mogud 插件和配置（不含 Pi）'],
+    ({ args }) => reloadDaemon(args), { order: 70 })
   registerBuiltin('dequeue', ['Take queued messages back into the input (Alt+↑)', '把排队中的消息取回输入框（Alt+↑）'],
     ({ tab }) => { if (tab) void dequeue(tab) }, {
       order: 55,

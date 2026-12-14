@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { COLUMN_CLASS, commands, runCommand } from '@/ext'
+import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { abort, isBusy, setDraft, tabMeta, type Tab } from '@/stores/sessions'
@@ -11,6 +11,7 @@ import { oneLine } from '@/lib/format'
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
 import { dequeue, submit } from './actions'
+import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, filterFiles, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
@@ -78,12 +79,15 @@ const at = computed(() => (slash.value === null ? mention(text.value, caret.valu
 
 const slashSources = computed<SlashSource[]>(() => {
   const ctx = { tab: props.tab, args: '' }
-  const own: SlashSource[] = commands()
+  const client = commands()
+  const own: SlashSource[] = client
     .filter((c) => !c.available || c.available(ctx))
     .map((c) => ({ name: c.name, description: c.description(), args: c.args, source: 'mogu', runnable: !c.args }))
   const handle = props.tab?.session ?? ''
   const pi: SlashSource[] = online.value ? (composer.commands[handle] ?? []).map((c) => ({ name: c.name, description: c.description ?? '', source: c.source })) : []
-  return [...own, ...pi]
+  const plugins = pluginSources(slash.value ?? '', new Set(client.map(c => c.name)))
+  if (slash.value?.startsWith(pluginPrefix)) return plugins
+  return [...own, ...plugins, ...pi.filter(c => c.name && !isPluginCommand(c.name))]
 })
 
 const kind = computed<'slash' | 'file' | null>(() => {
@@ -233,11 +237,20 @@ async function send(next = false, explicitSteer = false) {
   const tab = props.tab
   if (!tab || readOnly.value) return
   const value = text.value
+  const command = /^\/(\S+)/.exec(value.trimStart())?.[1]
+  if (command?.startsWith(pluginPrefix)) return runPlugin(tab, value, command)
   // Mogu's own commands send nothing, so they also run while a message is
   // still on its way (for instance one waiting for a dialog's answer).
   if (runCommand(value, tab)) {
     if (props.tab?.id === tab.id && text.value === value) setDraft(tab.id, '')
     return
+  }
+  if (command && isPluginCommand(command)) {
+    if (findCommand(command)) {
+      toast('warning', t('Client command unavailable; qualify the plugin as /id.' + command, '内置命令不可用，插件请使用 /id.' + command))
+      return
+    }
+    return runPlugin(tab, value, command)
   }
   if (!canSend.value) return
   await submit(tab, value, next, explicitSteer)
@@ -292,8 +305,14 @@ function onKey(e: KeyboardEvent) {
     }
     const item = items.value[selected.value] ?? items.value[0]
     if (item && (e.key === 'Tab' || enter)) {
-      // A fully typed argument-free client command runs on Enter.
-      const exact = kind.value === 'slash' && item.runnable && item.label === text.value.trim()
+      // For a typed plugin alias, Enter must resolve (or reject) that name,
+      // not accept the first fuzzy match when the alias is ambiguous or gone.
+      // A highlight the user moved to another item is still accepted.
+      const name = slash.value
+      const exact = kind.value === 'slash' && (
+        (item.runnable && item.label === text.value.trim()) ||
+        (selected.value === 0 && name && !name.startsWith(pluginPrefix) && isPluginCommand(name) && !findCommand(name))
+      )
       if (e.key === 'Tab' || !exact) {
         e.preventDefault()
         return accept(item)

@@ -95,8 +95,11 @@ daemon 启动时读取可选的 `<state-dir>/mogud.json`，命令行参数优先
 - `defaultBackend` 填启用实例的 ID，默认取第一个启用项。默认模型不可用时需手动选模。
 - `handoff.maxBytes` 限制跨实例发送时复制的历史大小，默认 32 KiB。显式值为 1 到 16777216 之间的整数字节数，实际可用空间还受目标上下文与传输帧限制。
 - `notify.webhook`：可选。一轮执行完成、失败或被中止，或 agent 等待回答、审批时，向 `url` 发送 HTTP `POST`（JSON 事件）；`headers`（字符串到字符串）会加到每个请求上，例如 `{"Authorization": "Bearer …"}`。不配置即关闭通知。事件包含会话正文（输入、最终回复、问题），只应配置可信服务。详见[通知](notifications.zh-CN.md)。
+- `plugins`：可选，要启用的 Lua 插件 ID 列表，例如 `["turns"]`。未列出的插件一律不加载。ID 须匹配 `[a-z][a-z0-9_-]{0,31}`，最多 16 个且不可重复；列表无效时 mogud 拒绝启动。见 [Lua 插件（试用）](#lua-插件试用)。
 - `trustedDirectories`：daemon 主机上的规范绝对路径列表，例如 `["/home/me/work/mogu"]`。选择「信任(mogu)」并成功批准后，只追加这一条路径。按工作目录精确匹配，不含子目录，不通过符号链接别名匹配。新会话会继承同一路径的规则，改变目录用途前请先撤销。
 - `trustAll`：默认 `false`。设为 `true` 会**自动批准所有目录、所有客户端的受支持 Codex 审批**，即使目录列表为空。两种信任都涵盖命令、联网、文件修改和权限请求。目录只决定哪些会话匹配，**不限制操作的影响范围**。普通提问仍需回答，Pi 不受影响。
+
+`/reload`（或 `SIGHUP`）无需重启即可应用 `plugins`、`notify` 和 `handoff.maxBytes`，见 [Lua 插件（试用）](#lua-插件试用)中的**重载**。`listen`、`backends` 等其他键仍需重启。
 
 撤销时将 `trustAll` 设为 `false`，并从 `trustedDirectories` 移除对应路径。已打开的会话也会在下一次审批时重新读取这两个字段。撤销不会收回已提交的批准或 Codex 原生授权。手动修改时请避免与客户端保存信任同时进行；Linux 下可在状态目录执行 `flock mogud.json.lock vi mogud.json`，与 daemon 共用写锁。
 
@@ -225,6 +228,8 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | --- | --- |
 | `daemon.json` | 发现记录：PID、URL（首个回环地址，无回环时取首个监听地址）与 URLs（全部监听地址）、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
 | `mogud.json` | 可选的 daemon 配置（见 [mogud.json](#mogudjson)） |
+| `plugins/` | Lua 插件源码，`plugins/<id>.lua` 或 `plugins/<id>/init.lua`；只加载 `mogud.json` 中 `plugins` 列出的 ID |
+| `AGENTS.md` | 英文指南，供编码助手协助编写配置或 [Lua 插件](#lua-插件试用)（默认内容见 [cmd/mogud/assets/AGENTS.md](../cmd/mogud/assets/AGENTS.md)）。mogud 启动时只要缺失就创建，从不覆盖；修改会保留，删除后下次启动恢复默认内容 |
 | `paired-devices.json` | 本 daemon 的已配对设备（只有哈希），`0600` |
 | `daemon.sock` | 私有 Unix socket（`0600`），供本机客户端和主机端配对控制使用 |
 | `token` | 持久 token（未用 `--token`/`MOGU_TOKEN` 时生成），`0600` |
@@ -268,7 +273,7 @@ daemon 有 Pi agent 目录时默认启用。仅配置原生 Codex 时不查询�
 
 空白草稿或已载入但没有消息的会话会显示 Dashboard；发送后立即切回对话。首页包含活动热力图、今日统计、当前项目 Git 工作区、最近 7 天的模型和 Token 用量、项目活动、每周活动、套餐额度和快捷键。宽屏并排、窄屏单列；滚动可看下面的卡片，悬停热力格可看日期和轮数。
 
-历史统计覆盖 **daemon 可用的所有 Pi 和原生 Codex 实例中的项目**，按 daemon 所在地的日历日计算；工作区卡片按该客户端选中的目录查询。多个客户端看首页时共用一次后台扫描和同一份快照，正常至多每分钟刷新一次。客户端切到对话、隐藏全部历史组件或断开连接即退订；最后一个订阅者离开后不再发起新扫描。Codex 只扫描各 `CODEX_HOME/sessions/` 下的 `rollout-*.jsonl` 和 `.jsonl.zst`，不扫描归档目录。已统计的活动不会因文件被归档或删除而消失。压缩文件损坏、解压窗口超过 8 MiB 或解压后超过 512 MiB 时跳过。不同后端中的同一工作目录计为一个项目，会话按存储区分；没有记录用量的回复不计 token。只看 Dashboard 不会启动 Pi 或 Codex、创建会话或请求模型。持有 token 的客户端可以订阅这些跨项目统计，不应将 token 交给不受信任的客户端。
+历史统计覆盖 **daemon 可用的所有 Pi 和原生 Codex 实例中的项目**，按 daemon 所在地的日历日计算；工作区卡片按该客户端选中的目录查询。多个客户端看首页时共用一次后台扫描和同一份快照，正常至多每分钟刷新一次。客户端切到对话或断开连接即退订。隐藏全部历史组件时，支持插件的客户端保留被动订阅以接收[插件卡片](#lua-插件试用)，不会触发扫描；没有订阅者需要历史统计后不再发起新扫描。Codex 只扫描各 `CODEX_HOME/sessions/` 下的 `rollout-*.jsonl` 和 `.jsonl.zst`，不扫描归档目录。已统计的活动不会因文件被归档或删除而消失。压缩文件损坏、解压窗口超过 8 MiB 或解压后超过 512 MiB 时跳过。不同后端中的同一工作目录计为一个项目，会话按存储区分；没有记录用量的回复不计 token。只看 Dashboard 不会启动 Pi 或 Codex、创建会话或请求模型。持有 token 的客户端可以订阅这些跨项目统计，不应将 token 交给不受信任的客户端。
 
 在 `/setting` 中选择「Dashboard」预览本地布局：`Enter` 或 `Space` 切换组件显隐，`[` 上移、`]` 下移。在「欢迎语」编辑框中按 `Ctrl+S` 将文字写入草稿，留空则隐藏标题。「恢复默认布局」只重置草稿中的组件顺序与显隐，不改欢迎语。回到 Dashboard 内页后，选择「应用并保存」或按 `Ctrl+S` 一次保存所有调整；按 `Esc` 则放弃草稿并返回设置。这些偏好不影响其他客户端收到的数据。
 
@@ -280,7 +285,7 @@ daemon 有 Pi agent 目录时默认启用。仅配置原生 Codex 时不查询�
 - **历史（RECENTS）**：当前项目的会话，按分支关系缩进。工作中的会话标题保持正常亮度，一道暗带从左向右扫过；等待应答时，标题左侧显示静态 `?`；悬停显示详情，可删除。
 - **+ New session** 在当前项目中打开本地草稿。
 - **已打开会话**每个占两行。第一行显示状态和标题，悬停时可点右侧的「关闭」。第二行显示项目名；列出的会话来自多台 daemon 时前面加 `主机名 · `，涉及多个后端时后面加 `· 后端名`。运行时长靠右显示，其他 daemon 上的会话同样显示（需要 daemon 在 `sessions.live` 中提供 `workingStartedAt`；较旧的 daemon 只显示当前对话的时长）。主机名优先使用你给 daemon 起的名字。启动或切换 daemon 时，TUI 在后台打开所有可见的活动会话，包括空闲、其他项目及其他客户端打开的会话。当前标签保持选中，用 `--continue` 或指定会话文件启动时仍打开该会话。当前对话所在 daemon 的打开标签会保持订阅，防止空闲回收；其他主机只更新列表，不订阅对话内容。同一 daemon 断线重连不会重新打开已关闭的标签。本次运行中连过多台 daemon 时，各台的会话一起留在列表中。选中会话只切换对话：工作区 daemon、顶部项目和 RECENTS 不变，新建和历史仍用工作区，发送、作答和停止发往会话所属的 daemon。不会自动连接从未使用的已保存地址。关闭其他 daemon 的会话只是从本地列表移除，不停止任务。重启客户端后不恢复完整的多机列表。
-- **Todo**：当前会话的计划步骤（`update_plan`），悬停看完整目标与状态；全部完成后自动隐藏。
+- **Todo**：当前会话的计划步骤（`update_plan`），仅在插件把计划位置设为 `sidebar` 时显示在这里（见 [Lua 插件](#lua-插件试用)中的**计划位置**）；悬停看完整目标与状态。
 - **底栏**：固定在最下一行。左侧圆点加右箭头（`● ›`，命名后显示为 `● 名称 ›`）表示连接状态（已连接为绿色，断开时为错误色），点击后打开 `DAEMON` 列表，样式与项目列表一致：每个 daemon 占两行，第一行是名称，第二行是地址和连接状态。每个条目右上角的 `⋯` 可以命名；已保存的地址还可以删除，删除前需要确认，只移除本客户端保存的地址和名称，不影响 daemon 或其中的会话。列表底部有独立的「+ 添加 daemon」按钮。命名时留空恢复默认名称。名称只保存在本客户端 `tui.json` 的 `daemonAliases` 中（最多 40 个字符；本机自动发现的 daemon 以 `local` 为键，其余以 WebSocket 地址为键）。「+ 添加 daemon」会打开配对表单（见[配对](#配对)）：地址或分享链接、7 位 PIN（不回显）、可选名称。主机批准后，地址保存到 `tui.json` 的 `daemonBookmarks`，凭据保存到 `daemon-tokens.json`，TUI 直接切换到该 daemon；原 daemon 继续运行其会话。凭据缺失或被拒绝的 daemon 可以重新配对。在列表中选择其他 daemon 即可切换（本机 daemon 始终列出）：TUI 只保留一个前台工作区，切换时连上新的 daemon；旧 daemon 继续运行其会话，切回时恢复其标签和草稿。没有可用凭据的 daemon 会改为打开配对表单；凭据被拒绝时会提示重新配对。有套餐额度时，额度显示在选择器之后并靠右对齐；没有套餐额度时仍显示选择器。设置通过 `/setting` 打开。
 - **Plan Usage**：底栏中部右对齐显示各套餐的**剩余额度**，不随当前会话切换，统一为 `12% | 42% | 12%`（分隔符为暗色，百分比保留低额度的警示色）。放不下时只保留前面的完整百分比，并以 ` | …` 表示其余部分；数字不会被截断。悬停中部约 200 毫秒可看进度条和重置倒计时。只有剩余额度已知的套餐才会显示；重置时间未知时不显示倒计时。
 
@@ -386,10 +391,31 @@ Worker 卡片展开后，每个任务占一行，显示状态、标题和已有�
 | `/abort` | 中止当前运行 |
 | `/recover-input [ID]` | 取回保留的输入，不发送。省略 ID 时，只有一条则直接取回，多条则列出 ID |
 | `/setting` | 打开客户端设置（与 Pi 的 `/settings` 不同）。在「主题」中上下浏览时整个界面即时换成该配色预览，`Enter` 应用并保存，`Esc` 恢复原主题并返回。在「Dashboard」中可预览布局和欢迎语，`Ctrl+S` 一次保存，`Esc` 放弃草稿。侧栏位置、语言、消息列表样式、点击文件和链接按 `Enter` 原地切换并保存。 |
+| `/reload` | 重载当前对话所在 mogud 的插件和可热更新的配置，对所有客户端生效。不带参数；不创建会话、不重启 Pi，也不重读 `tui.json` |
 | `/help`、`/hotkeys` | 快捷键与命令速查 |
 | `/quit` | 退出客户端（daemon 与任务继续运行） |
 
-其他 `/命令`（扩展、提示词模板、技能）原样发送给 Pi。草稿与未运行的会话只补全内置命令。
+`/<命令> [参数]` 按注册名调用 daemon 的 [Lua 插件](#lua-插件试用)命令，草稿中也可用；`/<id>.<命令>` 指定插件。其他 `/命令`（扩展、提示词模板、技能）原样发送给 Pi。草稿与未运行的会话只补全内置命令和插件命令。
+
+### Lua 插件（试用）
+
+mogud 可以运行显式启用的小型 Lua 插件（基于 gopher-lua 的 Lua 5.1）。插件可以响应轮次事件、添加斜杠命令，在 TUI 和 Web 客户端的 Dashboard 上显示纯文本卡片、在侧栏显示纯文本，并启用会话计划（todos）。插件只在 mogud 中运行；客户端通过协议接收声明式数据，从不运行 Lua。配置仍然使用 JSON。
+
+命令结果只是通知或未发送的草稿，由你修改后自行发送。保存在 Lua 变量中的状态位于 daemon 内存：所有客户端看到同一份内容，重载或重启后清空。
+
+安装读过的插件：仅在 `~/.config/mogu/plugins/<id>.lua`（或 `<状态目录>/plugins/<id>.lua`，权限 `0600`）不存在时复制过去，在 `mogud.json` 的 `plugins` 列表中加入 `"<id>"` 并保留其他插件和键，然后执行 `/reload`（或重启 mogud）。
+
+- **加载**：只读取 `<状态目录>/plugins/<id>.lua` 或 `<状态目录>/plugins/<id>/init.lua`（二者不能同时存在）。状态目录、`plugins/` 与源码须归 daemon 用户所有，且组和其他用户不可写；拒绝符号链接；源码不超过 64 KiB。文件须返回一个表，其 `id` 与配置中的 ID 相同。项目目录与 `add-ons/` 从不加载。
+- **重载**：修改文件或 `mogud.json` 后，在 TUI 或 Web 中输入 `/reload`（作用于当前对话所在的 mogud，对所有客户端生效），或向已确认的 mogud 进程发送 `SIGHUP`（`kill -HUP <pid>`，PID 见 `daemon.json`），也可重启 mogud。会重读并校验整个 `mogud.json`，但只应用 `plugins` 列表与已启用插件的源码、`notify.webhook` 和 `handoff.maxBytes`；监听地址、后端等启动设置仍需重启，信任设置本来就在每次审批时重读。不会重载 Pi、Pi 扩展或 `tui.json`。重载成功会换用新 VM，保存在 Lua 变量中的状态随之清空。未列出的插件被卸载（执行 `teardown`）；加载失败的插件保留旧版本，其他插件照常更新，`/reload` 会列出失败项（不含 Lua 报错原文）；`mogud.json` 无效时不做任何改动。启动时加载失败只记录日志，不阻止 mogud 启动。没有文件监听。
+- **事件**：`turn.completed`、`turn.failed`、`turn.cancelled`、`input.required`、`approval.required`，未配置 webhook 时同样触发。回调只收到 `event`、`backend` 与 `logicalId`，不含输入、回复或凭据。事件进入每个插件的有界队列，队列满时丢弃新事件。
+- **命令**：只有发起命令的客户端会收到通知或未发送的草稿，不会自动发给模型或重试。命令也可以更新所有客户端可见的共享卡片。命令名区分大小写，为 1–32 个字母、数字、`_` 或 `-`（任意文字，如 `待办`）；插件 ID 与卡片名仍为小写 ASCII 规则。协议中命令始终是 `<id>.<命令>`。客户端内置命令优先于插件，插件优先于同名 Pi 命令。两个插件注册同名命令时不发送 `/<命令>`，请改用 `/<id>.<命令>`。同一连接内已卸载的命令仍不会当作提示词发送；重连后未知的 `/命令` 照常交给 Pi。旧写法 `/plugin:<id>.<命令>` 仍可用且始终保留：即使 daemon 版本过旧也不会变成提示词。
+- **卡片**：标题与纯文本（不解析 Markdown 或 HTML）显示在内置组件之后，所有查看 Dashboard 的客户端都能看到；每次事件或命令后重新计算。
+- **侧栏**：`mogu.sidebar.register(name, {title = ..., render = function() return text end})` 在主侧栏的计划与底栏之间添加一项，会话进行中也显示，不依赖 Dashboard。内容为纯文本、不可点击，与卡片同时重新计算，按侧栏当前浏览的工作区所属 daemon 显示。返回 `""` 时隐藏该项。每个插件最多 2 项；标题为单行、不含制表符，不超过 64 字节；正文最多 4 行、512 字节。过长的行以 `…` 省略；TUI 最多显示 6 行（可在该区域用滚轮滚动），终端较矮时先隐藏该区域，保证导航可用。所有已认证的客户端都能看到，不要放入敏感信息。
+- **计划位置**：`mogu.plan.place(function() return "floating" end)`（只能在 `setup` 中调用，每个插件一次）为该 daemon 的所有客户端启用当前会话的计划。返回值必须是 `"floating"`（消息列表右上角的面板）或 `"sidebar"`（主侧栏中会话列表与底栏之间），返回其他值时本次调用失败并保留原状态。函数不带参数，与卡片同时求值。多个插件都设置时取插件 ID 最小者。按当前对话所在的 daemon 取值；计划内容仍来自各自的会话，不会传给 Lua，也不会广播。没有此类插件、daemon 不支持 `pluginsV1` 或插件卸载后，完全不显示计划，不再有内置 Todo。旧版客户端忽略该位置，仍在侧栏显示自带的 Todo。
+- **限制**：每个插件有独立的 VM，一次只执行一个回调，每次限时 100 ms；错误和超时被隔离，不会让 mogud 停止。Lua 只提供基础函数以及 `string`、`math` 的部分函数：没有 `os`、`io`、`require`、`load`、`debug`、网络或 shell。每个插件最多 16 个命令、8 张卡片，每种事件一个处理函数；参数 4 KiB、通知 1 KiB、草稿 8 KiB、标题 128 字节、卡片正文 2 KiB。
+- **安全**：插件是可信的本地代码，不是沙箱（例如不限制内存）。只安装读过的代码。所有已认证的客户端都能看到卡片和侧栏内容，并能运行命令。
+
+API 见状态目录中的 `AGENTS.md`（默认内容见 [cmd/mogud/assets/AGENTS.md](../cmd/mogud/assets/AGENTS.md)）。mogud 只在该文件缺失时创建，从不覆盖你的修改；删除后下次启动会写入当前版本的内容。
 
 ## 客户端配置 `tui.json`
 
@@ -483,7 +509,9 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 | 原生 Codex 速度 | `routes[].speeds`、`session.submit.speed` |
 | [Codex 审批](protocol.zh-CN.md#5-回答对话框) | `session.dialog` 仅在对话框声明 `trustDirectory` 路径时可选择 `trustDirectory:true` |
 | Pi Fastmode | `fast.get`、`fast.set`（daemon 期望档位；会话实际档位见 `SessionMeta.fast`） |
-| Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |
+| Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照；`passive:true` 接收相同快照及插件卡片，但不触发历史扫描）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |
+| Lua 插件（`pluginsV1`） | `daemon.info.pluginCommands`、`plugins.run`（结果只返回发起者）、`Dashboard.pluginCards`、`daemon.info.pluginSidebar`、`daemon.info.planPlacement` |
+| 重载 | `daemon.reload`（无参数；daemon 重读自己的 `mogud.json` 和插件，返回当前运行的插件和逐项错误） |
 | 套餐额度 | `usage.plans`（daemon 主机的额度列表，无需会话） |
 | 原生历史（需协商） | `client.enableFeatures`、`sessions.list`、`sessions.dirs`、`session.open`、`sessions.rename`、`sessions.delete`、`sessions.hide`、`sessions.restore`。见[按 ID 重开](protocol.zh-CN.md#能力协商)和[跨实例发送](protocol.zh-CN.md#交接摘要)。 |
 | 路由输入与恢复（需协商） | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge`，另见[排队输入预览](protocol.zh-CN.md#路由提交) |
@@ -501,6 +529,9 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 | `fast.changed` | 所有连接 | Pi Fastmode 期望档位及可选值 |
 | `dashboard.changed` | Dashboard 订阅者 | 完整替换快照，不是增量。订阅响应先于后续事件。`revision` 只在同一 daemon 生命周期内比较；重连后应重新订阅 |
 | `usage.changed` | 所有连接 | 套餐额度列表（整体替换） |
+| `plugins.commandsChanged` | 所有连接 | 重载后的插件命令名（整体替换） |
+| `plugins.sidebarChanged` | 所有连接，无需订阅 | 插件侧栏条目（整体替换；`[]` 表示清空） |
+| `plugins.planChanged` | 所有连接，无需订阅 | 插件设置的计划位置（启用计划；`""` 表示不显示计划） |
 | `session.operationChanged` | 已协商的会话订阅者 | 操作状态更新 |
 | `session.patch` | 订阅者 | 会话增量 |
 | `session.notify` | 订阅者 | 扩展通知；已知事实附带可选的 `code`/`params` |
@@ -514,7 +545,7 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 ## 已知限制
 
 - 生产驱动为 Pi 和 Codex App Server。Linux 测试使用模拟原生进程；真实 Codex CLI 只验证离线初始化，未验证模型推理。
-- 尚未实现：内嵌终端、TUI 点击查看大图、第三方工具卡片插件。
+- 尚未实现：内嵌终端、TUI 点击查看大图、插件工具卡片、状态栏插槽、可点击的插件侧栏条目。Lua 插件仍在试用，API 可能变化。
 - 没有内置 TLS。WebSocket 已加密，但用明文 `http://` 提供 WebUI 依赖[可信网络](#私网直连明文-ws)；否则请使用 SSH 隧道或 HTTPS/WSS 反向代理。传输加密未经独立审计。
 - 套餐额度依赖非公开接口，可能失效。
 

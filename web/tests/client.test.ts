@@ -32,6 +32,32 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('MoguClient', () => {
+  it('preserves advertised plugins and the latest command list during negotiation, but not after reconnect', async () => {
+    const c = client()
+    const ready = c.connect()
+    const s = sockets[0]
+    await opened(c, s, { features: ['logicalSessionsV1', 'pluginsV1'], pluginCommands: ['demo.old'] })
+    const req = s.request(Methods.ClientEnableFeatures)!
+    expect(req.params).toEqual({ features: ['logicalSessionsV1'] })
+    s.event('plugins.commandsChanged', { commands: ['demo.new'] })
+    s.event('plugins.planChanged', { placement: 'floating' })
+    s.event('plugins.sidebarChanged', { items: [{ id: 'demo.side', title: 'T', text: 'new' }] })
+    s.reply(req.id!, { features: ['logicalSessionsV1'] })
+    await expect(ready).resolves.toMatchObject({
+      features: ['logicalSessionsV1', 'pluginsV1'], pluginCommands: ['demo.new'],
+      pluginSidebar: [{ id: 'demo.side', title: 'T', text: 'new' }],
+      planPlacement: 'floating',
+    })
+    s.drop()
+    await vi.advanceTimersByTimeAsync(500)
+    await opened(c, sockets[1])
+    expect(c.info?.pluginCommands).toBeUndefined()
+    expect(c.info?.pluginSidebar).toBeUndefined()
+    expect(c.info?.planPlacement).toBeUndefined()
+    expect(c.info?.features).toBeUndefined()
+    c.close()
+  })
+
   it('hands the device credential to the secure transport, never in the URL', () => {
     const c = client()
     void c.connect()
