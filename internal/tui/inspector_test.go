@@ -131,7 +131,7 @@ func testToolInspector(t *testing.T, right bool) {
 	}
 	title := ansi.Cut(rows[0], wantX, wantX+53)
 	require.Thatf(t, strings.Contains(title, "write /tmp/inspect.go") && strings.Contains(title, m.inspectorCloseButton()), "title row %q", title)
-	if !strings.Contains(ansi.Cut(rows[39], wantX, wantX+53), "1–38 / ") || !strings.Contains(rows[39], "· 滚轮 · Esc") {
+	if !strings.Contains(ansi.Cut(rows[39], wantX, wantX+53), "1–38 / ") || !strings.Contains(rows[39], "· 滚轮 · esc") {
 		t.Fatalf("status row %q", rows[39])
 	}
 	require.That(t, strings.Contains(screen(m), "line-01 long"), "details lack the file content")
@@ -150,7 +150,7 @@ func testToolInspector(t *testing.T, right bool) {
 	}
 	wheelAt(m, wantX+5, 10, false)
 	require.That(t, m.inspector.offset == n-m.inspectorBodyHeight()-3, "wheel up")
-	require.That(t, strings.Contains(screen(m), fmt.Sprintf("/ %d · 滚轮 · Esc", n)), "status lacks the row count")
+	require.That(t, strings.Contains(screen(m), fmt.Sprintf("/ %d · 滚轮 · esc", n)), "status lacks the row count")
 
 	// The close button is a pointer target and closes the pane.
 	closeRect, ok := m.inspectorCloseRect()
@@ -198,7 +198,7 @@ func TestToolInspectorFullscreen(t *testing.T) {
 	clickCell(m, rect.x, rect.y)
 	require.That(t, m.inspectorFullscreen(), "not full screen")
 	rows := rowsOf(m)
-	if len(rows) != 24 || !strings.HasPrefix(rows[0], " write /tmp/inspect.go") || !strings.Contains(rows[23], "· 滚轮 · Esc") {
+	if len(rows) != 24 || !strings.HasPrefix(rows[0], " write /tmp/inspect.go") || !strings.Contains(rows[23], "· 滚轮 · esc") {
 		t.Fatalf("full-screen frame:\n%s", strings.Join(rows, "\n"))
 	}
 	require.That(t, !strings.Contains(screen(m), "发送") && m.View().Cursor == nil, "editor still visible")
@@ -235,7 +235,7 @@ func TestToolInspectorWithoutToolViews(t *testing.T) {
 		wheelAt(m, m.lay.detailX+3, 10, true)
 	}
 	// The transcript card stops at line 8; the details show every line.
-	if s := screen(m); !strings.Contains(s, "BIG_LINE_30") || !strings.Contains(s, "/ 34 · 滚轮 · Esc") {
+	if s := screen(m); !strings.Contains(s, "BIG_LINE_30") || !strings.Contains(s, "/ 34 · 滚轮 · esc") {
 		t.Fatalf("details lack the last line:\n%s", s)
 	}
 }

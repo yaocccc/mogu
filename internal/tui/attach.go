@@ -173,9 +173,6 @@ func (m *Model) insertPaste(t *tab, anchor pasteAnchor, text string, images []vi
 	}
 	t.recall = -1
 	t.dirty = true
-	if len(images) > 0 {
-		m.notice(m.tr("Image attached · delete [imageN] to remove it", "已附加图片 · 删除 [imageN] 即可移除"))
-	}
 	return m.updateCompletion(t)
 }
 

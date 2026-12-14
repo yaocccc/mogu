@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { useSize } from '@/lib/media'
 import { computed, ref } from 'vue'
-import { ACTIVITY_DAYS, ACTIVITY_WEEKS } from '@/protocol/types'
 import type { ActivityWindow } from '@/protocol/types'
 import { language, t } from '@/lib/i18n'
 import { activityGrid, addDays, dashboardNumber, formatDay, heatmapWeeks, parseDay, totalsForWeeks } from './calendar'
@@ -18,23 +17,23 @@ const box = ref<HTMLElement | null>(null)
 const width = useSize(box, 'clientWidth')
 
 /** A skeleton window ending today (browser calendar) while history loads. */
-function skeleton(ms: number): ActivityWindow {
+function skeleton(ms: number, columns: number): ActivityWindow {
   const d = new Date(ms)
   const today = formatDay(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
   const weekday = (new Date(parseDay(today)).getUTCDay() + 6) % 7
-  const todayIndex = (ACTIVITY_WEEKS - 1) * 7 + weekday
-  return { start: addDays(today, -todayIndex), todayIndex, counts: new Array(ACTIVITY_DAYS).fill(0), asOf: 0, zone: '' }
+  const todayIndex = (columns - 1) * 7 + weekday
+  return { start: addDays(today, -todayIndex), todayIndex, counts: new Array(columns * 7).fill(0), asOf: 0, zone: '' }
 }
 
 const loading = computed(() => !activityWindow.value && waiting.value)
-const shown = computed(() => activityWindow.value ?? (loading.value ? skeleton(now.value) : null))
-/** Cells grow to fill wide cards (up to MAX_CELL); narrow cards show fewer weeks. */
+const capacity = computed(() => width.value ? heatmapWeeks(width.value - LABELS, MIN_CELL, GAP) : undefined)
+const shown = computed(() => activityWindow.value ?? (loading.value ? skeleton(now.value, capacity.value ?? 1) : null))
+const grid = computed(() => shown.value ? activityGrid(shown.value, capacity.value) : [])
+const weeks = computed(() => grid.value.length)
 const CELL = computed(() => {
-  const size = Math.floor((width.value - LABELS + GAP) / ACTIVITY_WEEKS) - GAP
+  const size = (width.value - LABELS + GAP) / Math.max(1, weeks.value) - GAP
   return Math.max(MIN_CELL, Math.min(MAX_CELL, size))
 })
-const weeks = computed(() => (width.value ? heatmapWeeks(width.value - LABELS, CELL.value, GAP) : ACTIVITY_WEEKS))
-const grid = computed(() => (shown.value ? activityGrid(shown.value, weeks.value) : []))
 
 const monthFormat = computed(() => new Intl.DateTimeFormat(language.value === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', timeZone: 'UTC' }))
 /** Month names above the first week of each month (skipping crowded ones). */
@@ -80,7 +79,10 @@ const footer = computed(() => {
   if (failed.value && activityWindow.value) return t('Refreshing history failed; showing the last scan', '刷新历史失败，显示上次扫描的结果')
   return ''
 })
-const scope = computed(() => (language.value === 'zh' ? `${weeks.value} 周` : `${weeks.value} weeks`))
+const scope = computed(() => {
+  if (!activityWindow.value) return ''
+  return language.value === 'zh' ? `${weeks.value} 周` : `${weeks.value} weeks`
+})
 </script>
 
 <template>

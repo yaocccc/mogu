@@ -403,6 +403,13 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	if p.tag == "setting" {
 		g.y /= 2 // center the preferences panel above the editor
 	}
+	if len(g.filters) > 0 {
+		hover := -1
+		if m.side.pointerKnown && m.side.pointerY == g.y+1 {
+			hover = m.side.pointerX - m.lay.mainX - g.x - 2
+		}
+		overlay(box, []string{m.filterRow(g.filters, p.resumeFilter(), hover)}, 2, 1, g.w)
+	}
 	overlay(rows, box, g.x, g.y, w)
 	m.lay.popup = g
 	if st, ok := p.stash.(*daemonMenu); ok {
@@ -767,7 +774,7 @@ func (m *Model) workingLine(t *tab) string {
 	wk := meta.Working
 	switch {
 	case t.creating || (t.sending && !t.ready):
-		out = render.AnimateWorkingLine("1 turn · 0s", th, m.frame)
+		out = render.AnimateWorkingLine("1 turn · 0s", m.frame)
 	case t.session == "" || !t.ready:
 	case meta.ReadOnly && m.canSelectUnbound(t):
 		return paint(m.tr("Choose a route · /model", "选择路由 · /model"), th.Muted)
@@ -779,19 +786,19 @@ func (m *Model) workingLine(t *tab) string {
 			status = m.tr("Read-only · ", "只读 · ") + line(meta.Availability)
 		}
 		if meta.Busy {
-			out = render.AnimateWorkingLine(status, th, m.frame)
+			out = render.AnimateWorkingLine(status, m.frame)
 		} else {
 			out = paint(status, th.Muted)
 		}
 	case meta.Phase == proto.PhaseFailed:
 		out = paint(m.tr("Pi exited: ", "Pi 已退出：")+line(meta.Error)+m.tr(" · send a message to retry", " · 发送消息以重试"), th.Error)
 	case meta.Compacting:
-		out = render.AnimateWorkingLine(m.tr("Compacting…", "正在压缩…"), th, m.frame)
+		out = render.AnimateWorkingLine(m.tr("Compacting…", "正在压缩…"), m.frame)
 	case wk.Active:
-		out = render.AnimateWorkingLine(workingText(wk, time.Now(), true), th, m.frame)
+		out = render.AnimateWorkingLine(workingText(wk, time.Now(), true), m.frame)
 	case t.sending || meta.Busy || meta.Phase == proto.PhaseStarting:
 		label := render.Variant(t.sending, "1 turn · 0s", m.tr("working", "运行中"))
-		out = render.AnimateWorkingLine(label, th, m.frame)
+		out = render.AnimateWorkingLine(label, m.frame)
 	case wk.Present:
 		out = paint("✓", th.Success) + " " + paint(workingText(wk, wk.Ended, true), th.Muted)
 	}
@@ -822,33 +829,6 @@ func (m *Model) editorFrame(t *tab, w, contentH, top int) []string {
 	return rows
 }
 
-// compactKey abbreviates a binding for the footer (pi-goui input_footer.go).
-func (m *Model) compactKey(action, preferred string) string {
-	keys := m.opts.Keys.Keys(action)
-	if len(keys) == 0 {
-		return "—"
-	}
-	key := keys[0]
-	for _, candidate := range keys {
-		if candidate == preferred {
-			key = candidate
-			break
-		}
-	}
-	switch key {
-	case "enter":
-		return "↵"
-	case "shift+enter":
-		return "⇧↵"
-	case "escape":
-		return "esc"
-	}
-	return strings.ReplaceAll(key, "ctrl+", "^")
-}
-
-// inputFooter is pi-goui's footer: key hints on the left; context usage,
-// branch and model(thinking) on the right. A narrow footer drops the branch
-// first, then the usage, and truncates the model only as a last resort.
 // y is the footer's row, recorded for the model click target.
 func (m *Model) inputFooter(t *tab, width, y int) string {
 	th := m.opts.Theme

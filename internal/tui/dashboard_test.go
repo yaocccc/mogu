@@ -19,10 +19,10 @@ import (
 )
 
 // dashboardFixture is a daemon snapshot on the daemon's calendar: the window
-// starts Monday 2025-11-03 and ends Thursday 2026-04-30 (index 178).
+// starts Monday 2025-08-25 and ends Thursday 2026-04-30 (index 248).
 func dashboardFixture(rev uint64) view.Dashboard {
 	hit := 0.25
-	w := &view.ActivityWindow{Start: "2025-11-03", TodayIndex: 178, Zone: "Fixture/Zone", Stats: &view.DashboardStats{
+	w := &view.ActivityWindow{Start: "2025-08-25", TodayIndex: 248, Zone: "Fixture/Zone", Stats: &view.DashboardStats{
 		ActivityTotals: &view.ActivityTotals{Sessions: 12, Projects: 3},
 		ByWeeks:        make([]view.ActivityTotals, view.ActivityWeeks),
 		TodaySessions:  2, TodayTurns: 8, TodayProjects: 2, TodayTools: 3,
@@ -33,8 +33,8 @@ func dashboardFixture(rev uint64) view.Dashboard {
 	for i := range w.Stats.ByWeeks {
 		w.Stats.ByWeeks[i] = view.ActivityTotals{Sessions: 12, Projects: 3}
 	}
-	w.Counts[178] = 3
-	w.Counts[170] = 1
+	w.Counts[w.TodayIndex] = 3
+	w.Counts[w.TodayIndex-8] = 1
 	return view.Dashboard{Revision: rev, Window: w}
 }
 
@@ -380,8 +380,7 @@ func enterDashboardPage(t *testing.T, m *Model) *popup {
 	t.Helper()
 	drain(t, m, m.openSettings("dashboard"))
 	p := m.top()
-	press(t, m, key(tea.KeyEnter))
-	require.That(t, m.top() == p && p.tag == "setting", "Dashboard opened outside settings")
+	require.That(t, m.top() == p && p.tag == "setting" && p.settings.group == "dashboard", "Dashboard opened outside settings")
 	return p
 }
 
@@ -393,11 +392,11 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","sidebarPosition":"right","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600))
 	syncDashboard(t, m)
 	p := enterDashboardPage(t, m)
-	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 12 && p.options[0].label == "[显示] 活动", "settings %+v", p)
+	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 12 && p.options[0].label == "[✓] 活动", "settings %+v", p)
 	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
 	press(t, m, key(' '))
-	if p.options[0].label != "[隐藏] 活动" || m.top() != p {
-		t.Fatal(p.options[0].label)
+	if p.options[0].label != "[ ] 活动" || m.top() != p {
+		t.Fatal(p.options[0])
 	}
 	press(t, m, key(tea.KeyDown), key('['), key(']'), key('['))
 	draft := p.stash.(*dashboardPage)
@@ -425,7 +424,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	}
 	press(t, m, key('s', tea.ModCtrl))
 	layout, w := config.DashboardPrefs()
-	if w == nil || *w != "" || layout[0].ID != "today" || !layout[1].Hidden || !m.opts.Dashboard[1].Hidden || m.top() != p || p.stash != nil {
+	if w == nil || *w != "" || layout[0].ID != "today" || !layout[1].Hidden || !m.opts.Dashboard[1].Hidden || m.top() != p || p.stash != draft {
 		t.Fatalf("save %+v %v", layout, w)
 	}
 	m.modals = nil
@@ -480,8 +479,9 @@ func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
 	require.That(t, m.top() == p && p.stash.(*dashboardPage).welcome == nil, "welcome cancel lost draft")
 	press(t, m, key(tea.KeyEscape))
 	data, _ := os.ReadFile(path)
-	require.That(t, string(data) == string(original) && !m.opts.Dashboard.Normalized()[0].Hidden && m.top() == p, "cancel changed preferences")
-	press(t, m, key(tea.KeyEnter), key(' '))
+	require.That(t, string(data) == string(original) && !m.opts.Dashboard.Normalized()[0].Hidden && m.top() == nil, "cancel changed preferences")
+	p = enterDashboardPage(t, m)
+	press(t, m, key(' '))
 	require.NoError(t, os.WriteFile(path, []byte("broken"), 0600))
 	press(t, m, key('s', tea.ModCtrl))
 	data, _ = os.ReadFile(path)

@@ -608,6 +608,8 @@ export interface SessionsRenameParams extends SessionOpenParams {
 }
 
 export interface SessionsDeleteParams extends SessionOpenParams {
+  /** Instead of logicalId/file, require that this logical session is still archived. */
+  archivedId?: string
   deleteAll?: string
   force?: boolean
 }
@@ -992,9 +994,6 @@ export interface Dashboard {
   failed?: boolean
   stale?: boolean
 }
-
-export const ACTIVITY_WEEKS = 26
-export const ACTIVITY_DAYS = ACTIVITY_WEEKS * 7
 
 export interface ActivityWindow {
   start: string

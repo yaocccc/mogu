@@ -23,10 +23,10 @@ type pluginsPage struct {
 
 func (m *Model) settingsPlugins(p *popup) tea.Cmd {
 	d := &pluginsPage{}
-	back := p.settingPage("plugins", d)
+	p.stash = d
 	p.cancel = func(m *Model) tea.Cmd {
 		if d.list == nil {
-			return back(m)
+			return nil
 		}
 		p.options, p.selected, p.top = d.list.options, d.list.selected, d.list.top
 		p.title, d.list = d.list.title, nil
@@ -264,13 +264,14 @@ func (m *Model) pluginSettingsHelp(p *popup, d *pluginsPage) string {
 	} else if o.value == "refresh" {
 		verb = m.tr(" refresh", " 刷新")
 	}
-	help := m.keyLabel("tui.select.confirm") + verb + m.tr(" · r refresh", " · r 刷新")
+	confirm := m.keyLabel("tui.select.confirm")
+	help := confirm + verb + m.tr(" · r refresh", " · r 刷新")
 	if d.busy {
 		help = m.tr("Syncing…", "同步中…")
 	} else if o.value == "refresh" {
-		help = m.keyLabel("tui.select.confirm") + verb
+		help = confirm + verb
 	}
-	return help + " · " + cancel + m.tr(" back", " 返回")
+	return help + " · " + cancel + render.Variant(d.list != nil, m.tr(" back", " 返回"), m.tr(" close", " 关闭"))
 }
 
 // Leave the scope and at least one hint line visible while switches scroll.

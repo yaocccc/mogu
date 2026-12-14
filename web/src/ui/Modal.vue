@@ -1,3 +1,8 @@
+<script lang="ts">
+// A nested confirmation or form owns Esc until it is dismissed.
+const dialogs: HTMLElement[] = []
+</script>
+
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import IconButton from './IconButton.vue'
@@ -12,17 +17,22 @@ const emit = defineEmits<{ close: [] }>()
 const box = ref<HTMLElement | null>(null)
 
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape' && props.dismissable) {
+  if (e.target instanceof Element && e.target.closest('[role="menu"]')) return
+  if (e.key === 'Escape' && props.dismissable && dialogs.at(-1) === box.value) {
     e.stopPropagation()
     emit('close')
   }
 }
 onMounted(() => {
+  dialogs.push(box.value!)
   window.addEventListener('keydown', onKey, true)
   const first = box.value?.querySelector<HTMLElement>('[autofocus], input, textarea, select, button:not([data-close])')
   first?.focus()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
+onBeforeUnmount(() => {
+  dialogs.splice(dialogs.indexOf(box.value!), 1)
+  window.removeEventListener('keydown', onKey, true)
+})
 </script>
 
 <template>

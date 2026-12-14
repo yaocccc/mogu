@@ -399,8 +399,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 				return nil
 			}
 			if r.action == actResume {
-				m.resumeReady(r, l)
-				return nil
+				return m.resumeReady(r, l)
 			}
 			return m.recentReady(r, l)
 		})
@@ -549,7 +548,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		if t != nil && t.logicalID == r.logicalID {
 			close = m.requestClose(t)
 		}
-		m.notice(m.tr("Hidden · native history retained", "已隐藏，原生历史保留"))
+		m.notice(m.tr("Archived · native history retained", "已归档，原生历史保留"))
 		m.historyVersion++
 		return tea.Batch(close, m.history(), m.refreshResume()), nil
 	case proto.MethodSessionsRestore:
@@ -560,9 +559,18 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			}
 		}
 		m.historyVersion++
+		if r.action == actArchivedEdit {
+			m.notice(m.tr("Session restored", "已恢复会话"))
+			return tea.Batch(m.history(), m.refreshResume()), nil
+		}
 		return tea.Batch(m.history(), m.openRecent(recentTarget{logicalID: r.logicalID, cwd: r.cwd})), nil
 	case proto.MethodSessionsDelete:
 		m.notice(m.tr("Session deleted", "已删除会话"))
+		if r.action == actArchivedEdit {
+			delete(m.hidden, r.logicalID)
+			m.historyVersion++
+			return tea.Batch(m.history(), m.refreshResume()), nil
+		}
 	case proto.MethodSessionCompact:
 		m.notice(m.tr("Context compacted", "上下文已压缩"))
 	}
@@ -788,12 +796,19 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			return m.closedByDaemon(t)
 		}
 		return m.fail(m.tr("Opening the session failed ("+e.Code+"): ", "打开会话失败（"+e.Code+"）：") + e.Message)
-	case r.method == proto.MethodSessionsDelete && r.deleteAll && (e.Code == proto.CodeUnavailable || e.Code == proto.CodeBackend):
+	case r.action == actArchivedEdit && r.method == proto.MethodSessionsRestore:
+		m.warn(m.tr("Restore failed: ", "恢复失败：") + line(e.Message))
+		return tea.Batch(m.refreshLater(), m.refreshResume())
+	case r.method == proto.MethodSessionsDelete && (r.action == actArchivedEdit || r.deleteAll && (e.Code == proto.CodeUnavailable || e.Code == proto.CodeBackend)):
+		if r.action == actArchivedEdit && (e.Reason == "hide_only" || e.Reason == "delete_referenced" || e.Reason == "logical_session_required") {
+			m.warn(m.tr("This session cannot be permanently deleted", "该会话无法永久删除"))
+			return m.refreshResume()
+		}
 		switch e.Reason {
 		case "delete_referenced":
-			return m.askHide(r.logicalID, r.tab, m.tr("A fork or attached thread still references this Codex session. Hide it and keep its native history?", "仍有分支或附属线程引用此 Codex 会话，无法删除。仅隐藏会话并保留原生历史？"))
+			return m.confirmArchive(r.logicalID, r.tab, m.tr("A fork or attached thread still references this Codex session. Archive it and keep its native history?", "仍有分支或附属线程引用此 Codex 会话，无法删除。仅归档会话并保留原生历史？"))
 		case "hide_only":
-			return m.askHide(r.logicalID, r.tab, m.tr("This Codex version cannot delete threads. Hide the session and keep its native history?", "此版本的 Codex 不支持删除线程。仅隐藏会话并保留原生历史？"))
+			return m.confirmArchive(r.logicalID, r.tab, m.tr("This Codex version cannot delete threads. Archive the session and keep its native history?", "此版本的 Codex 不支持删除线程。仅归档会话并保留原生历史？"))
 		case "delete_changed":
 			m.warn(m.tr("Session changed. Review it before deleting again.", "会话已变化，请重新查看后再确认删除。"))
 		case "delete_partial":
@@ -805,13 +820,13 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 		return tea.Batch(m.refreshLater(), m.refreshResume())
 	case r.method == proto.MethodSessionsDelete && e.Code == proto.CodeUnavailable && e.Reason == "hide_only":
-		return m.warn(m.tr("This session can only be hidden", "该会话只能隐藏"))
+		return m.warn(m.tr("This session can only be archived", "该会话只能归档"))
 	case r.method == proto.MethodSessionsDelete && e.Reason == "logical_session_required" && m.logical:
 		if r.logicalID == "" {
 			m.warn(m.tr("Refreshing the list; select the session again", "正在刷新列表，请重新选择会话"))
 			return m.history()
 		}
-		return m.askHide(r.logicalID, r.tab, m.tr("This session cannot be permanently deleted. Hide it from the list and keep its native history?", "无法永久删除此会话，仅从列表隐藏（保留原生历史）？"))
+		return m.confirmArchive(r.logicalID, r.tab, m.tr("This session cannot be permanently deleted. Archive it and keep its native history?", "无法永久删除此会话，仅归档并保留原生历史？"))
 	case r.method == proto.MethodSessionsDelete && r.file != "" && e.Code == proto.CodeBusy && !r.force:
 		tg := target{tabID: r.tab, logicalID: r.logicalID, session: r.session, file: r.file}
 		m.confirm("", m.tr("Session is running", "会话正在运行"), m.tr("Deleting stops the running task first. Force delete?", "删除会先中止正在运行的任务。确定强制删除？"), func(m *Model) tea.Cmd {
@@ -855,10 +870,14 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 	case r.action == actResume:
 		if p := m.findPopup("resume"); p != nil && p.version == r.version {
-			if r.cursor != "" && e.Reason == "list_changed" {
+			if r.cursor != "" && e.Reason == "list_changed" && !p.resumeRestart {
+				p.resumeRestart = true
 				return m.refreshResume()
 			}
 			p.nextPage = r.cursor
+			if p.resumeBackend != "" && len(p.options) == 1 && p.options[0].disabled {
+				p.options[0].label = m.tr("Could not load sessions", "无法加载会话")
+			}
 			m.warn(m.tr("Could not load sessions: ", "无法加载会话：") + line(e.Message))
 		}
 	case r.action == "" && (r.method == proto.MethodSessionsList || r.method == proto.MethodSessionsDirs):

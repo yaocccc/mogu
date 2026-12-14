@@ -85,7 +85,13 @@ describe('plugin settings', () => {
     expect(w.find('[data-testid="plugins-scope"]').text()).toContain('host')
     const rows = w.findAll('[data-plugin="planUsage"] [data-source]')
     expect(rows).toHaveLength(4)
-    expect(rows.map((r) => r.text())).toEqual(['pi codex 5h', 'pi claude 5h', 'pi fable 5h', 'codex codex 5h'])
+    expect(rows.map((r) => r.find('[data-source-label]').text())).toEqual(['pi codex 5h', 'pi claude 5h', 'pi fable 5h', 'codex codex 5h'])
+    expect(rows.map((r) => r.find('[data-source-id]').text())).toEqual(['pi / codex / 5h', 'pi / claude / 5h', 'pi / fable / 5h', 'codex / codex / 5h'])
+    expect(w.find('[data-plugin="devFlow"] [data-plugin-description]').text()).toBe('flow')
+    // Daemon-wide and local scopes are both spelled out; only planUsage has meters here.
+    expect(w.find('[data-testid="plugins-scope"]').text()).toContain('only affect this browser')
+    expect(w.findAll('[data-plugin="planUsage"] [data-meter-toggle]')).toHaveLength(1)
+    expect(w.findAll('[data-plugin="devFlow"] [data-meter-toggle]')).toHaveLength(0)
     expect(w.findAll('[data-plugin="devFlow"] [data-source]')).toHaveLength(0)
     expect(count(Methods.UsagePlans)).toBe(0)
     w.unmount()
@@ -137,6 +143,9 @@ describe('plugin settings', () => {
     const old = sock()
     const write = old.sent.find((f) => f.method === Methods.PluginsSetEnabled)!
     old.drop()
+    await flush()
+    expect(w.find('[data-plugin-fallback] [data-meter-toggle]').exists()).toBe(true)
+    expect(w.find('[data-plugin-toggle]').exists()).toBe(false)
     connection.retryNow()
     await open()
     expect(count(Methods.PluginsSetEnabled)).toBe(0)
@@ -173,11 +182,72 @@ describe('plugin settings', () => {
     expect(count(Methods.UsagePlans)).toBe(0)
   })
 
-  it('does not query a daemon without pluginSettingsV1', async () => {
+  it('does not query a daemon without pluginSettingsV1 and keeps the local planUsage switch', async () => {
     const { count, show } = await setup({ features: ['pluginsV1'] })
     const w = await show()
     expect(count(Methods.PluginsList)).toBe(0)
     expect(w.text()).toContain('cannot manage plugins')
+    expect(w.find('[data-plugins-refresh]').exists()).toBe(false)
+    const meters = await import('@/stores/pluginMeters')
+    await w.find('[data-plugin-fallback] [data-meter-toggle]').trigger('change')
+    expect(meters.pluginMeters.hidden).toEqual(['planUsage'])
+    const { loadPref } = await import('@/stores/prefs')
+    expect(loadPref('hiddenPluginMeters', [])).toEqual(['planUsage'])
+    expect(count(Methods.PluginsSetEnabled) + count(Methods.UsagePlans)).toBe(0)
+  })
+
+  it('shows the local planUsage switch after a failed read; refresh re-reads, empty lists are not unsupported', async () => {
+    const { count, fail, reply, show } = await setup()
+    const w = await show()
+    await fail(Methods.PluginsList, Codes.Unavailable)
+    expect(w.find('[data-testid="plugins-error"]').exists()).toBe(true)
+    expect(w.find('[data-plugin-fallback] [data-meter-toggle]').exists()).toBe(true)
+    await w.find('[data-plugins-refresh]').trigger('click')
+    await flush(10)
+    expect(count(Methods.PluginsList)).toBe(2)
+    await reply(Methods.PluginsList, list({ plugins: [], usageSources: [] }))
+    expect(w.find('[data-plugin-fallback]').exists()).toBe(false)
+    expect(w.find('[data-testid="plugins-empty"]').text()).toContain('plugins/')
+    expect(w.text()).not.toContain('cannot manage plugins')
+  })
+
+  it('follows the TUI switch rules: no source cannot start, a running plugin can stop', async () => {
+    const { pending, reply, show } = await setup()
+    const w = await show()
+    await reply(Methods.PluginsList, list({ plugins: [
+      { id: 'gone', name: '', description: '', enabled: false, active: false, available: false },
+      { id: 'stray', name: '', description: '', enabled: false, active: true, available: true },
+    ] }))
+    const box = (id: string) => w.find(`[data-plugin="${id}"] [data-plugin-toggle]`)
+    expect((box('gone').element as HTMLInputElement).disabled).toBe(true)
+    expect(w.find('[data-plugin="gone"] [data-plugin-status]').text()).toBe('Source missing')
+    expect(w.find('[data-plugin="gone"] [data-plugin-description]').text()).toBe('No description')
+    expect((box('stray').element as HTMLInputElement).checked).toBe(true)
+    expect(w.find('[data-plugin="stray"] [data-plugin-status]').text()).toBe('Running')
+    await box('gone').trigger('change')
+    await box('stray').trigger('change')
+    expect(pending(Methods.PluginsSetEnabled).map((f) => f.params)).toEqual([{ id: 'stray', enabled: false }])
+  })
+
+  it('toggles Dashboard meters locally for reported or hidden plugins and hints when the widget is off', async () => {
+    const { count, reply, show } = await setup()
+    const meters = await import('@/stores/pluginMeters')
+    meters.pluginMeters.reported = ['devFlow']
+    const w = await show()
+    await reply(Methods.PluginsList, list())
+    const box = w.find('[data-plugin="devFlow"] [data-meter-toggle]')
+    expect((box.element as HTMLInputElement).checked).toBe(true)
+    await box.trigger('change')
+    expect(meters.pluginMetersVisible('devFlow')).toBe(false)
+    meters.pluginMeters.reported = []
+    await flush()
+    // Still offered while hidden, so it can be shown again.
+    expect(w.findAll('[data-plugin="devFlow"] [data-meter-toggle]')).toHaveLength(1)
+    expect(w.find('[data-meter-hint]').exists()).toBe(false)
+    meters.pluginMeters.widgetOn = false
+    await flush()
+    expect(w.find('[data-meter-hint]').text()).toContain('off in Dashboard settings')
+    expect(count(Methods.PluginsSetEnabled) + count(Methods.PluginsSetUsageSource)).toBe(0)
   })
 
   it('accepts camelCase plugin ids in command names', async () => {

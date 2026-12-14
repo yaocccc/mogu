@@ -50,15 +50,19 @@ func TestWorkerTitleAndObjectiveFallback(t *testing.T) {
 func TestWorkerTaskRows(t *testing.T) {
 	item := view.Item{ID: "w", Role: "tool", ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","batchId":"hidden-id","controlErrors":[{"message":"error"}],"tasks":[{"title":"这是很长的任务名称","mode":"executor","status":"completed","requestedPreset":"normal","result":{"summary":["HIDDEN"]}},{"mode":"executor","status":"running"}]}`)}
 	renderer := testCards()
-	rows, blocks := renderer.WorkerDetailRows(item, testTheme(), cards.Options{}, 20)
-	if len(rows) != 3 || len(blocks) != 2 || !strings.Contains(ansi.Strip(rows[1]), "…") || !strings.HasSuffix(ansi.Strip(rows[1]), "  normal") || ansi.StringWidth(rows[1]) != 20 || ansi.Strip(rows[2]) != "⋯ executor" {
+	theme := testTheme()
+	theme.Dim = "#667788"
+	rows, blocks := renderer.WorkerDetailRows(item, theme, cards.Options{}, 20)
+	if len(rows) != 3 || len(blocks) != 2 || !strings.Contains(ansi.Strip(rows[1]), "…") || !strings.HasSuffix(ansi.Strip(rows[1]), "  normal") || ansi.StringWidth(rows[1]) != 20 || ansi.Strip(rows[2]) != "○ executor" {
 		t.Fatalf("compact task rows: %q", rows)
 	}
 	for i, b := range blocks {
 		require.That(t, b.Start == i+1 && b.End == i+2 && !b.Foldable && b.Expanded, b)
 	}
-	header := ansi.Strip(render.Transcript([]view.Item{item}, testTheme(), render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true}).FullText())
-	require.That(t, strings.Contains(header, "worker · 2 executor · running") && !strings.Contains(header, "hidden-id"), header)
+	marker := "\x1b[38;2;102;119;136m○"
+	require.That(t, strings.HasPrefix(rows[2], marker), rows[2])
+	header := render.Transcript([]view.Item{item}, theme, render.Options{Tools: toolviews.New(), Width: 100, ExpandTools: true}).FullText()
+	require.That(t, strings.Contains(header, marker) && strings.Contains(ansi.Strip(header), "○ worker · 2 executor · running") && !strings.Contains(header, "hidden-id"), header)
 }
 
 func TestWorkerInspectorKeysFollowVisibleCards(t *testing.T) {

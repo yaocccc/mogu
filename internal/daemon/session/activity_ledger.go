@@ -287,12 +287,12 @@ func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSo
 	var scans []dashboardScan
 	var next ActivityCache
 	for _, source := range sources {
-		// Replay old Pi receipts lacking token presence or tool support.
-		version := "sources-v2.json"
+		// Replay unchanged sources once: the 26-week ledger pruned older shards.
+		version := "sources-v4.json"
 		if source.CodexHome != nil {
-			version = "rollouts-v1.json"
+			version = "rollouts-v2.json"
 		} else if c.ToolActivity != nil {
-			version = "sources-v3.json"
+			version = "sources-v5.json"
 		}
 		manifest := filepath.Join(source.Ledger, version)
 		receipts := loadReceipts(manifest)

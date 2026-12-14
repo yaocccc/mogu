@@ -158,7 +158,7 @@ func (m *Model) terminalHeader(cols int) string {
 			left += paint(hint, th.Muted)
 		}
 	}
-	if hint := m.tr("  ^d close", "  ^d 关闭"); ansi.StringWidth(left+hint) <= width {
+	if hint := m.tr("  ^D close", "  ^D 关闭"); ansi.StringWidth(left+hint) <= width {
 		left += paint(hint, th.Muted)
 	}
 	return render.ActiveSessionRow(ansi.Truncate(left, width, ""), cols, th)

@@ -220,6 +220,35 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 	if !g.contains(x, y) {
 		return m.closePopup(p)
 	}
+	if p.settings != nil {
+		for _, hit := range g.settingGroups {
+			if y-g.y == hit.y && x-g.x >= hit.x && x-g.x < hit.x+hit.width {
+				if hit.id != p.settings.group {
+					return m.switchSettings(p, hit.id)
+				}
+				return nil
+			}
+		}
+	}
+	if p.tag == "resume" && y == g.y+1 {
+		col := x - g.x - 2
+		for _, tab := range g.filters {
+			if col >= tab.x && col < tab.x+tab.width {
+				return m.selectResumeFilter(p, tab.id)
+			}
+		}
+	}
+	if p.tag == "resume" && p.hidden && g.archiveSelection != nil {
+		remove := g.remove.contains(x-g.x, y-g.y)
+		if remove || g.restore.contains(x-g.x, y-g.y) {
+			// Never act on a different selection after an asynchronous refresh.
+			vis := p.visible()
+			if p.selected < len(vis) && &p.options[vis[p.selected]] == g.archiveSelection {
+				return m.editArchived(*g.archiveSelection, remove)
+			}
+			return nil
+		}
+	}
 	row := y - g.y - g.optionY
 	if g.previewPlugin != nil && x-g.x >= g.previewLeft && x-g.x < g.w-3 {
 		// A refresh or selection change may precede the next frame.

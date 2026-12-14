@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import type { ActivityWindow, PluginMeterCard } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { daemonNow } from '@/stores/daemon'
+import { pluginMetersVisible } from '@/stores/pluginMeters'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { dash } from './state'
@@ -18,13 +19,16 @@ export function tickNow(): void {
   now.value = daemonNow()
 }
 
-/** Invalid or empty contributions don't reserve a slot in the grid. */
+/**
+ * Invalid or empty contributions don't reserve a slot in the grid, nor do
+ * plugins hidden in this browser's settings (the snapshot stays intact).
+ */
 export const meterCards = computed(() => {
   const cards = dash.data?.pluginMeters
   const visible: PluginMeterCard[] = []
   if (!Array.isArray(cards)) return visible
   for (const card of cards) {
-    if (!card || typeof card.id !== 'string' || !card.id || typeof card.title !== 'string' || !Array.isArray(card.meters)) continue
+    if (!card || typeof card.id !== 'string' || !card.id || !pluginMetersVisible(card.id) || typeof card.title !== 'string' || !Array.isArray(card.meters)) continue
     const title = oneLine(card.title)
     if (!title) continue
     const titleZh = typeof card.titleZh === 'string' ? oneLine(card.titleZh) : undefined

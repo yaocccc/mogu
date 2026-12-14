@@ -241,11 +241,18 @@ credential was not accepted; the browser keeps it either way.
   tokens over 7 days, project and weekly activity, plugin meters (e.g. plan
   usage from the planUsage plugin; hidden without one), shortcuts;
   widgets can be hidden and reordered.
-- **Settings** (`/setting`): language (English, 简体中文), sidebar side,
-  thinking process, theme (System or one of the named themes), dashboard
-  layout and welcome text, connection, and on daemons with
-  `pluginSettingsV1` the usage sources of plugins such as planUsage: one
-  switch per item the instances actually reported (e.g. `pi-codex`,
+- **Settings** (`/setting`): choose **Appearance**, **Dashboard**, **Plugins**
+  or **Connection** on the left (at the top on phones). Open a group directly
+  with `/setting appearance`, `/setting dashboard`, `/setting plugins` or
+  `/setting connection`. Appearance controls language, sidebar side, content
+  width, thinking and theme. Dashboard controls layout and welcome text. In **Plugins**
+  (`/setting plugins`), hide a plugin's Dashboard meters in this browser
+  without changing the sidebar or other clients. The Dashboard's **Plugin
+  meters** switch still controls the whole group. The local `planUsage`
+  switch works even offline or with an older daemon.
+  On daemons with `pluginSettingsV1`, you can refresh the list and enable
+  or disable plugins for all clients. Usage plugins such as `planUsage`
+  also have one switch per item the instances actually reported (e.g. `pi-codex`,
   `pi-claude`, `pi-fable`, `codex-codex`; never prefilled per provider), saved
   by the daemon and applied at once to that plugin's sidebar footer and
   Dashboard meters for every client, without affecting other plugins. The
@@ -296,7 +303,7 @@ The browser negotiates `modelRoutesV1` on each connection when available.
 
 The browser keeps unsent text by daemon and native session (or project draft before creation). It tracks which browser tab chose the route and submitted each pending request. Attachments stay in page memory only. On startup the app requests deletion of the legacy `mogu-input-images` IndexedDB database without waiting for it. An ambiguous submit keeps its input separate from editable drafts until its ID is checked. Acknowledging uncertainty ends waiting, not the daemon’s history check: only the daemon decides whether a new input may be written. An unresolved creation can be reviewed separately while starting a new blank session. A cancelled or interrupted unsent queue entry can return its text; its in-memory image bytes cannot be recovered after the page is lost. Browser storage is local to this browser profile and subject to its quota. Native approval dialogs display the requested action; declining does not grant permission.
 
-When the active and next selections differ, the controls show both configurations. Route status also shows switch progress when the daemon reports it. The pending list follows the latest daemon metadata. A receipt lookup for an earlier input does not delay a new explicit submit on a bound session; an unresolved creation is checked without starting another session. A definite refusal before dispatch restores the text and any attachments still in memory. A lookup miss, turn failure or interruption **after delivery** is not proof of non-delivery. Nothing is resent automatically. If transcript sync fails, **Retry sync** reloads only the subscription. The history lists show backend scan progress and availability. Hidden live sessions stay out of Recents and Active; choose **Hidden sessions** in Resume to restore one. An open picker refreshes its current scope without clearing the title filter when another client hides or restores a session.
+When the active and next selections differ, the controls show both configurations. Route status also shows switch progress when the daemon reports it. The pending list follows the latest daemon metadata. A receipt lookup for an earlier input does not delay a new explicit submit on a bound session; an unresolved creation is checked without starting another session. A definite refusal before dispatch restores the text and any attachments still in memory. A lookup miss, turn failure or interruption **after delivery** is not proof of non-delivery. Nothing is resent automatically. If transcript sync fails, **Retry sync** reloads only the subscription. The history lists show backend scan progress and availability. Archived sessions stay out of Recents and Active. In the search dialog, choose **Archived** to browse them across projects. With two or more backend instances, groups after **Archived** list unarchived sessions per instance across projects, by the backend each session came from rather than the selected model; `Tab`/`Shift+Tab` switch groups and keep the filter. Older daemons show neither. Select a row to restore and open it, or use its **⋯** menu (`Shift+F10`) to restore without opening. The same menu offers **Archive** on unarchived rows, **Rename**, and **Delete** where supported. The open list refreshes without clearing the title filter or changing groups. **Clear** in **Archived** permanently deletes archived sessions across all projects after confirmation, even if they do not match the current filter. It requires a daemon that supports `archivedId` and skips sessions that have been restored.
 
 ### Differences from the terminal client
 
@@ -377,7 +384,9 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 - 空白会话显示 Dashboard。项目支持添加、置顶、改名和删除。启用 planUsage 等提供侧栏底栏或 Dashboard 仪表的插件后，侧栏底部显示每周套餐额度，其他窗口和点数余额只在悬停或点按详情中逐项显示，Dashboard 的「插件仪表」显示与底栏相同的指标；planTodos 等插件启用计划后，todos 固定显示在消息区底部、紧贴工作状态行上方。侧栏和详情面板可以拖动调整宽度，双击边缘恢复。
 - 对话支持流式 Markdown、代码高亮、图片、工具分组、Codex 协作状态与每轮统计。向上滚动会自动加载更早的历史。工具卡片可打开详情，Worker 任务可查看只读子会话。用 `/fork` 或「从此轮分叉」在新标签打开分支，原会话和草稿保持不变。首个 Pi 实例的兼容文件会话保留到所选回复结束；Codex 保留所选的完整已完成轮次，需要原生 `thread/fork` 支持 `lastTurnId`。
 - 对话框和问卷显示在会话末尾，可暂时切换会话并保留输入，断线期间禁用。多个客户端先答先得。
-- `/setting` 修改语言、侧栏、内容宽度、思考过程、主题、Dashboard 和连接，修改立即保存；支持 `pluginSettingsV1` 的 daemon 上还可逐条启停 planUsage 等插件的额度来源：条目以各实例实际上报的为准（如 `pi-codex`、`pi-claude`、`pi-fable`、`codex-codex`，不按供应商预填），由 daemon 保存，立即对所有客户端中该插件的侧栏底栏和 Dashboard 仪表生效，不影响其他插件；设置页不主动采集，需已启用的订阅者拿到数据后才有条目，停止采集的条目仍保留以便恢复。内容宽度可选 760、900 或 1200px，默认 900px。思考档位在 `/model` 中调整。`/reload` 重载当前对话所在 mogud 的插件和可热更新配置，对所有客户端生效。
+- `/setting` 打开设置，在左侧（手机上为顶部）切换「外观」「首页」「插件」「连接」，也可用 `/setting appearance`、`/setting dashboard`、`/setting plugins`、`/setting connection` 直达。修改立即保存。外观组可调整语言、侧栏、内容宽度、思考过程和主题；首页组可调整组件布局和欢迎语。
+- `/setting plugins` 可单独隐藏某个插件的 Dashboard 仪表，只影响本浏览器，不影响侧栏或其他客户端；Dashboard 中的「插件仪表」仍是总开关。离线或连接旧版 daemon 时，也可设置 `planUsage` 仪表的显隐。
+- 在支持 `pluginSettingsV1` 的 daemon 上，可在插件设置中刷新列表、为所有客户端启停插件，还可逐条启停 `planUsage` 等插件的额度来源：条目以各实例实际上报的为准（如 `pi-codex`、`pi-claude`、`pi-fable`、`codex-codex`，不按供应商预填），由 daemon 保存，立即对所有客户端中该插件的侧栏底栏和 Dashboard 仪表生效，不影响其他插件；设置页不主动采集，需已启用的订阅者拿到数据后才有条目，停止采集的条目仍保留以便恢复。内容宽度可选 760、900 或 1200px，默认 900px。思考档位在 `/model` 中调整。`/reload` 重载当前对话所在 mogud 的插件和可热更新配置，对所有客户端生效。
 - 切换语言只影响界面。消息、工具输出、路径和命令保留原文。
 - 浏览器使用原生滚动、选区与剪贴板，Markdown 链接在新标签页打开。文件路径不会调用本机编辑器。没有内嵌终端。
 

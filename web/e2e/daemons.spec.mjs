@@ -67,6 +67,101 @@ async function project(page, name) {
   await page.getByTestId('project-button').waitFor()
 }
 
+test('workspace skeleton spans a daemon switch and a page reload until the viewed session is restored', async t => {
+  // Hold real requests before they reach the sandbox; never rely on network timing.
+  const gates = new Map()
+  function hold(method) {
+    let release, reached = false
+    const pending = new Promise(resolve => { release = resolve })
+    gates.set(method, () => { reached = true; return pending })
+    return async () => {
+      await until(() => reached, 5000, method)
+      gates.delete(method)
+      release()
+    }
+  }
+  let refuseSync = false, refuseOpen = false
+  const { page, context, errors } = await open(browser, server.base, undefined, {
+    daemons: [b.url],
+    routeRPC: () => ({ async request({ method, id }) {
+      await gates.get(method)?.()
+      if (refuseSync && method === 'session.subscribe') return { id, error: { code: 'unavailable', message: 'fixture refused' } }
+      if (refuseOpen && method === 'session.open') return { id, error: { code: 'unavailable', message: 'fixture refused' } }
+    } }),
+  })
+  t.after(() => context.close())
+  await project(page)
+  await send(page, 'SKELETON_SESSION')
+  await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
+  await openSwitcher(page)
+  await page.getByTestId('daemon-add').click()
+  await page.getByTestId('connect-url').fill(b.url)
+  await pairForm(page, b)
+  await input(page).fill('B_DRAFT')
+  await openSwitcher(page)
+  const shell = page.getByTestId('app-skeleton')
+  const body = page.getByTestId('transcript-skeleton')
+  const message = userMessage(page, 'SKELETON_SESSION')
+  const connectA = hold('daemon.info')
+  const openA = hold('session.open')
+  await row(page, 'localhost').filter({ hasNotText: new URL(b.url).port }).locator('[data-daemon-row]').click()
+  await shell.waitFor()
+  assert.equal(await input(page).count(), 0)
+  assert.equal(await shell.locator('.bg-panel').count(), 1)
+  const projectsA = hold('projects.list')
+  const historyA = hold('sessions.list')
+  await connectA()
+  await input(page).waitFor()
+  await body.waitFor()
+  await page.getByTestId('project-skeleton').waitFor()
+  await projectsA()
+  await page.getByTestId('project-button').waitFor()
+  await page.getByTestId('history-skeleton').waitFor()
+  await historyA()
+  await page.getByTestId('history-skeleton').waitFor({ state: 'hidden' })
+  assert.equal(await shell.count(), 0)
+  assert.equal(await input(page).inputValue(), '')
+  assert.equal(await page.getByTestId('dashboard').count(), 0)
+  await openA()
+  await message.waitFor()
+  assert.equal(await body.count(), 0)
+
+  await page.setViewportSize({ width: 360, height: 720 })
+  const rejoin = hold('daemon.info')
+  const sync = hold('session.subscribe')
+  await page.reload()
+  await shell.waitFor()
+  assert.equal(await shell.locator('.bg-panel').count(), 0)
+  await rejoin()
+  await input(page).waitFor()
+  await body.waitFor()
+  assert.equal(await page.getByTestId('transcript').count(), 0)
+  await sync()
+  await message.waitFor()
+  assert.equal(await body.count(), 0)
+
+  refuseSync = true
+  await page.reload()
+  const retry = page.getByText('Retry sync', { exact: true })
+  await retry.waitFor()
+  assert.equal(await body.count(), 0)
+  refuseSync = false
+  await retry.click()
+  await message.waitFor()
+
+  // A refused open while connected ends the skeleton; Retry sync opens it again.
+  refuseOpen = true
+  await page.reload()
+  await retry.waitFor()
+  assert.equal(await body.count(), 0)
+  assert.equal(await shell.count(), 0)
+  refuseOpen = false
+  await retry.click()
+  await message.waitFor()
+  assert.equal(await body.count(), 0)
+  assert.deepEqual(errors, [])
+})
+
 test('phone: pairing enters the machine; opt into following it after reload, without switching to it', async t => {
   const { page, context, errors } = await open(browser, server.base, { width: 320, height: 680 }, { daemons: [b.url] })
   t.after(() => context.close())

@@ -578,7 +578,8 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 			body = append(body, bold(clip(fmt.Sprintf(m.tr("Check code %s · %d:%02d left", "校验码 %s · 剩余 %d:%02d"), code, int(left/time.Minute), int(left%time.Minute/time.Second)), inner), th.Accent))
 			body = paintWrapped(body, m.tr("Make sure the host shows the same code, then approve it there.", "请确认 daemon 主机显示相同的校验码，并在主机上批准。"), inner, th.Muted)
 		default:
-			msg := cmp.Or(f.message, m.tr("Tab next · Enter pair and connect · Esc close", "Tab 切换 · Enter 配对并连接 · Esc 关闭"))
+			hint := m.tr("tab next · ", "tab 切换 · ") + m.popupConfirmKey() + m.tr(" pair and connect · ", " 配对并连接 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
+			msg := cmp.Or(f.message, hint)
 			body = paintWrapped(body, msg, inner, render.Variant(f.failed, th.Warning, th.Muted))
 		}
 		submit, closeLabel := "[ "+m.tr("Pair", "配对")+" ]", "[ "+m.tr("Cancel", "取消")+" ]"

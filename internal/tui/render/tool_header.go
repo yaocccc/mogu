@@ -53,7 +53,7 @@ func toolCallHeader(item view.Item, expanded bool, theme config.Theme, width int
 		symbol, color = "○", theme.Muted
 	}
 	if item.Running {
-		symbol, color = "⋯", theme.Warning
+		symbol, color = "○", visualDim(theme)
 	}
 	if item.Error {
 		symbol, color = "✗", theme.Error
@@ -92,7 +92,7 @@ func toolGroupHeader(items []view.Item, expanded bool, theme config.Theme, width
 	}
 	arrowColor := theme.Muted
 	if at(active, 0) {
-		arrow, arrowColor = "⋯", theme.Warning
+		arrow, arrowColor = "○", visualDim(theme)
 	}
 	header := paint(arrow, arrowColor) + " "
 	if minimal {

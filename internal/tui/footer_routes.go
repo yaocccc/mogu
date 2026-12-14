@@ -26,63 +26,96 @@ func (m *Model) cycleBackend(t *tab, dir int) {
 	if len(filters) == 0 || t.footer.setting {
 		return
 	}
-	i := slices.IndexFunc(filters, func(b backendFilter) bool { return b.id == t.footer.backend })
-	m.filterBackend(t, filters[(i+dir+len(filters))%len(filters)].id)
+	m.filterBackend(t, nextFilter(filters, t.footer.backend, dir))
 }
 func (m *Model) filterBackend(t *tab, id string) {
 	t.footer.backend, t.footer.backendReady, t.footer.menu = id, true, 0
 	m.focusFooterModel(t)
 }
 
-type backendTab struct {
-	backendFilter
+type pickerFilter struct{ id, label string }
+
+func nextFilter(filters []pickerFilter, active string, dir int) string {
+	i := slices.IndexFunc(filters, func(b pickerFilter) bool { return b.id == active })
+	return filters[(i+dir+len(filters))%len(filters)].id
+}
+
+type filterTab struct {
+	pickerFilter
 	x, width int
 }
 
-// Drawing and hit testing share the padded tab cells, excluding the count.
-func (m *Model) backendTabs(t *tab, width int) []backendTab {
-	filters := m.backendFilters(t)
+func (m *Model) backendTabs(t *tab, width int) []filterTab {
+	return filterTabs(m.backendFilters(t), t.footer.backend, width)
+}
+
+// Model and session pickers share the padded cells for drawing and hit testing.
+func filterTabs(filters []pickerFilter, selected string, width int) []filterTab {
+	return groupedTabs(filters, selected, width, -1)
+}
+
+// split is the first tab after an optional non-interactive separator.
+// Include its two extra cells only when both adjacent tabs are visible.
+func groupedTabs(filters []pickerFilter, selected string, width, split int) []filterTab {
 	if len(filters) == 0 || width < 3 {
 		return nil
 	}
 	active := 0
 	for i, f := range filters {
-		if f.id == t.footer.backend {
+		if f.id == selected {
 			active = i
 		}
 	}
 	// In a narrow panel scroll whole tabs, keeping the active one visible.
 	start := active
 	free := width - ansi.StringWidth(filters[active].label) - 2
-	for start > 0 && free >= ansi.StringWidth(filters[start-1].label)+3 {
+	for start > 0 {
+		cost := ansi.StringWidth(filters[start-1].label) + 3
+		if start == split {
+			cost += 2
+		}
+		if free < cost {
+			break
+		}
 		start--
-		free -= ansi.StringWidth(filters[start].label) + 3
+		free -= cost
 	}
-	var tabs []backendTab
+	var tabs []filterTab
 	pos := 0
-	for _, f := range filters[start:] {
+	for i, f := range filters[start:] {
+		if i > 0 && start+i == split {
+			pos += 2
+		}
 		f.label = ansi.Truncate(f.label, width-2, "…")
 		w := ansi.StringWidth(f.label) + 2
 		if pos+w > width {
 			break
 		}
-		tabs = append(tabs, backendTab{backendFilter: f, x: pos, width: w})
+		tabs = append(tabs, filterTab{pickerFilter: f, x: pos, width: w})
 		pos += w + 1
 	}
 	return tabs
 }
 
-func (m *Model) paintBackendTabs(t *tab, frame []string, width, count, hover int) {
+func (m *Model) filterRow(tabs []filterTab, active string, hover int) string {
 	th := m.opts.Theme
 	selected := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(th.Background)).Background(lipgloss.Color(th.Accent))
 	var row strings.Builder
-	for _, b := range m.backendTabs(t, width-2*footerInset) {
-		if b.x > 0 {
+	end := 0
+	for _, b := range tabs {
+		switch b.x - end {
+		case 1:
 			row.WriteByte(' ')
+		case 3:
+			row.WriteString(paint(" │ ", th.Border))
 		}
-		label := " " + b.label + " "
+		end = b.x + b.width
+		label := b.label
+		if b.width > 1 { // overflow arrows take one cell
+			label = " " + label + " "
+		}
 		switch {
-		case b.id == t.footer.backend:
+		case b.id == active:
 			row.WriteString(selected.Render(label))
 		case hover >= b.x && hover < b.x+b.width:
 			row.WriteString(paint(label, th.Text))
@@ -90,14 +123,19 @@ func (m *Model) paintBackendTabs(t *tab, frame []string, width, count, hover int
 			row.WriteString(paint(label, th.Muted))
 		}
 	}
+	return row.String()
+}
+
+func (m *Model) paintBackendTabs(t *tab, frame []string, width, count, hover int) {
+	row := m.filterRow(m.backendTabs(t, width-2*footerInset), t.footer.backend, hover)
 	total := strconv.Itoa(count) + " model"
 	if count != 1 {
 		total += "s"
 	}
-	if gap := width - 2*footerInset - ansi.StringWidth(row.String()) - len(total); gap >= 2 {
-		row.WriteString(strings.Repeat(" ", gap) + paint(total, th.Dim))
+	if gap := width - 2*footerInset - ansi.StringWidth(row) - len(total); gap >= 2 {
+		row += strings.Repeat(" ", gap) + paint(total, m.opts.Theme.Dim)
 	}
-	footerFrameRow(frame, 1, width, row.String())
+	footerFrameRow(frame, 1, width, row)
 }
 
 // Paint the inner cells after framing so that frame text styles don't

@@ -46,7 +46,7 @@ func TestNewInstallsCardsAndDetails(t *testing.T) {
 	for _, want := range []string{
 		"worker · 1 scout, 1 executor · running",
 		// Titles on the left, runtime right-aligned in one column.
-		"⋯ Inspect the parser  deep · 4 turns · ↑125k ↓3k · 1m14s │",
+		"○ Inspect the parser  deep · 4 turns · ↑125k ↓3k · 1m14s │",
 		"✓ Fix the lexer       normal · 2 turns · ↑51k ↓900 · 12s │",
 	} {
 		require.Thatf(t, strings.Contains(text, want), "missing %q in\n%s", want, text)

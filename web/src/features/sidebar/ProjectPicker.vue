@@ -120,8 +120,15 @@ function pickDir(d: string) {
        pushes the sessions down. -->
   <div class="relative">
     <div class="flex h-12 items-center gap-1 px-2 max-md:h-14">
+      <div
+        v-if="!browsing.projectsLoaded && !workspace.cwd"
+        class="min-w-0 flex-1 space-y-2 pl-4 pr-2 motion-safe:animate-pulse" aria-hidden="true" data-testid="project-skeleton"
+      >
+        <div class="h-3 w-1/2 rounded bg-line" />
+        <div class="h-2 w-4/5 rounded bg-line" />
+      </div>
       <button
-        v-if="needsSetup"
+        v-else-if="needsSetup"
         class="relative flex min-w-0 flex-1 items-center gap-2 rounded-control border border-dashed border-line py-1 pl-4 pr-2 text-left hover:bg-hover"
         data-testid="project-setup"
         @click="toggle"

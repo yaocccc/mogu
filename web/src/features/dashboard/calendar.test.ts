@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { ACTIVITY_DAYS } from '@/protocol/types'
 import type { ActivityWindow, Dashboard, DashboardStats } from '@/protocol/types'
 import {
   activityGrid,
@@ -34,14 +33,14 @@ function stats(over: Partial<DashboardStats> = {}): DashboardStats {
   }
 }
 
-// 2026-06-01 is a Monday; today (index 180) is Saturday 2026-11-28.
+// 2026-03-23 is a Monday; today (index 250) is Saturday 2026-11-28.
 function win(over: Partial<ActivityWindow> = {}): ActivityWindow {
-  const counts = new Array(ACTIVITY_DAYS).fill(0)
+  const counts = new Array(36 * 7).fill(0)
   counts[0] = 4
-  counts[179] = 1
-  counts[180] = 9
-  counts[181] = 99 // after today: never shown
-  return { start: '2026-06-01', todayIndex: 180, counts, asOf: 0, zone: 'UTC', ...over }
+  counts[249] = 1
+  counts[250] = 9
+  counts[251] = 99 // after today: never shown
+  return { start: '2026-03-23', todayIndex: 250, counts, asOf: 0, zone: 'UTC', ...over }
 }
 
 describe('activity calendar', () => {
@@ -49,33 +48,43 @@ describe('activity calendar', () => {
     const w = win()
     expect(windowToday(w)).toBe('2026-11-28')
     const grid = activityGrid(w)
-    expect(grid).toHaveLength(26)
-    expect(grid[0][0]).toMatchObject({ index: 0, day: '2026-06-01', count: 4, future: false })
+    expect(grid).toHaveLength(36)
+    expect(grid[0][0]).toMatchObject({ index: 0, day: '2026-03-23', count: 4, future: false })
     expect(new Date(grid[3][0].day + 'T00:00:00Z').getUTCDay()).toBe(1) // every column starts on a Monday
-    const last = grid[25]
+    const last = grid[35]
     expect(last.map((c) => c.day)).toEqual(['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29'])
-    expect(last[5]).toMatchObject({ index: 180, count: 9, future: false })
-    expect(last[6]).toMatchObject({ index: 181, count: 0, level: 0, future: true })
+    expect(last[5]).toMatchObject({ index: 250, count: 9, future: false })
+    expect(last[6]).toMatchObject({ index: 251, count: 0, level: 0, future: true })
   })
 
   it('shows the newest weeks that fit and ranks levels within them', () => {
     const w = win()
     const grid = activityGrid(w, 4)
     expect(grid).toHaveLength(4)
-    expect(grid[0][0].index).toBe(22 * 7)
+    expect(grid[0][0].index).toBe(32 * 7)
     // Only 1 and 9 are shown: the old 4 does not take part in the ranking.
     expect(grid[3][4].level).toBe(1)
     expect(grid[3][5].level).toBe(4)
     expect(activityLevel(0, [1, 2])).toBe(0)
     expect(activityLevel(5, [5])).toBe(2)
-    expect(heatmapWeeks(0, 11, 3)).toBe(26)
+    expect(heatmapWeeks(0, 11, 3)).toBe(1)
     expect(heatmapWeeks(14 * 10 - 3, 11, 3)).toBe(10)
-    expect(heatmapWeeks(5000, 11, 3)).toBe(26)
+    expect(activityGrid(w, heatmapWeeks(5000, 11, 3))).toHaveLength(36)
+  })
+
+  it('counts only the displayed weeks, including the current partial week', () => {
+    const w = win({ counts: new Array(10 * 7).fill(0), todayIndex: 63 })
+    expect(activityGrid(w, 40)).toHaveLength(10)
+    const grid = activityGrid(w, 6)
+    expect(grid).toHaveLength(6)
+    expect(grid[0][0].index).toBe(28)
+    expect(grid[5][0].day).toBe(windowToday(w))
+    expect(grid[5][1].future).toBe(true)
   })
 
   it('rejects malformed windows and reads the last seven days', () => {
     expect(validWindow(win({ start: '2026-02-30' }))).toBe(false)
-    expect(validWindow(win({ todayIndex: ACTIVITY_DAYS }))).toBe(false)
+    expect(validWindow(win({ todayIndex: 7, counts: new Array(7).fill(0) }))).toBe(false)
     expect(validWindow(win())).toBe(true)
     const days = weeklyCounts(win())!
     expect(days.map((d) => d.count)).toEqual([0, 0, 0, 0, 0, 1, 9])

@@ -287,11 +287,13 @@ func (s *Store) RecordPiName(ctx context.Context, id string, k driver.NativeKey,
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND l.hidden=0 AND `+purePiMember, name, id, keyID(k)))
 }
 
-// RecordPiDeletion removes an explicitly deleted pure Pi session from the
-// normal listing. External disappearance alone never hides a logical row.
+// RecordPiDeletion records a confirmed unlink, not a restorable archive.
 // Discovery may already have marked this member missing after the unlink.
 func (s *Store) RecordPiDeletion(ctx context.Context, id string, k driver.NativeKey) error {
-	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET hidden=1 WHERE logical_id=? AND (SELECT count(*) FROM native_sessions WHERE logical_id=?)=1 AND EXISTS(SELECT 1 FROM native_sessions WHERE logical_id=? AND driver='pi' AND native_key=?)`, id, id, id, keyID(k)))
+	if k.Kind != "pi" {
+		return sql.ErrNoRows
+	}
+	return s.RecordMemberDeletion(ctx, id, k, 1)
 }
 
 // A permanent native deletion retains ownership and receipts but cannot

@@ -49,7 +49,7 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 			expect(t, d, tc.method, &ref)
 			require.That(t, ref.File == tc.file && (tc.file != "" || ref.LogicalID == row.LogicalID) && (tc.file == "" || ref.LogicalID == "") && !ref.Force, ref)
 			if tc.hideOnly {
-				if m.top() != p || !strings.Contains(m.toast.text, "只能隐藏") {
+				if m.top() != p || !strings.Contains(m.toast.text, "只能归档") {
 					t.Fatal(m.toast)
 				}
 				noRequest(t, d)
@@ -86,9 +86,9 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	p := m.top()
 	old := p.version
 	m.askDelete(target{session: row.Session, logicalID: row.LogicalID})
-	mustContain(t, m, "/resume", "已隐藏")
+	mustContain(t, m, "/resume", "已归档")
 	press(t, m, key('y'))
-	if p.version == old || m.top() != p || !strings.Contains(m.toast.text, "已隐藏，原生历史保留") || m.byID(x.id) != nil {
+	if p.version == old || m.top() != p || !strings.Contains(m.toast.text, "已归档，原生历史保留") || m.byID(x.id) != nil {
 		t.Fatalf("hide result: %v %v", m.top(), m.toast)
 	}
 	require.That(t, len(m.sideEntries()) == 0 && m.hidden[row.LogicalID], "missing hide overlay while awaiting live refresh")
@@ -97,9 +97,8 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	m.acceptLive([]proto.SessionInfo{hidden})
 	require.That(t, len(m.sideEntries()) == 0 && !m.hidden[row.LogicalID], "authoritative hidden row did not replace the overlay")
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
-	if !p.hidden || !strings.Contains(p.subtitle, "已隐藏") {
-		t.Fatal(p.subtitle)
-	}
+	require.That(t, p.hidden && p.scopeAll, "archive group not selected")
+	mustContain(t, m, "已归档")
 	d.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) { return proto.SessionOpened{Session: row}, nil })
 	press(t, m, key(tea.KeyEnter))
 	var ref proto.LogicalRef
@@ -145,7 +144,8 @@ func TestResumeCursorAndListChanged(t *testing.T) {
 	drain(t, m, m.openResume(false))
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
 	p = m.top()
-	require.That(t, !p.scopeAll && !p.hidden && !strings.Contains(p.subtitle, "已隐藏"), "legacy hidden filter")
+	require.That(t, !p.scopeAll && !p.hidden, "legacy archive filter")
+	mustNotContain(t, m, "已归档")
 }
 
 func TestRoutedFirstSubscribeFailure(t *testing.T) {
@@ -431,7 +431,7 @@ func TestResumeDeleteReferencedCodex(t *testing.T) {
 	var del proto.SessionsDeleteParams
 	expect(t, d, proto.MethodSessionsDelete, &del)
 	require.That(t, del.LogicalID == row.LogicalID && del.DeleteAll == row.DeleteAll && !del.Force && del.File == "", del)
-	mustContain(t, m, "分支", "仅隐藏")
+	mustContain(t, m, "分支", "仅归档")
 	press(t, m, key('n'))
 	noRequest(t, d)
 }
@@ -455,7 +455,7 @@ func TestResumeDeleteAllRequiresConfirmation(t *testing.T) {
 	var del proto.SessionsDeleteParams
 	expect(t, d, proto.MethodSessionsDelete, &del)
 	require.That(t, del.DeleteAll == row.DeleteAll && del.LogicalID == row.LogicalID && !del.Force && del.File == "", del)
-	mustContain(t, m, "仅隐藏")
+	mustContain(t, m, "仅归档")
 	noRequest(t, d)
 	press(t, m, key('y'))
 	expect(t, d, proto.MethodSessionsHide, nil)

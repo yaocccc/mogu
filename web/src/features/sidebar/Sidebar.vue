@@ -22,7 +22,7 @@ import PluginFooter from './PluginFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
 import PluginPanel from './PluginPanel.vue'
-import { askDelete, askRename, openResume, tabTarget } from './actions'
+import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
 import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
@@ -100,14 +100,10 @@ function tabState(tab: Tab): RowState {
 function entryMenu(tab: Tab | undefined, row: HistoryRow | null): MenuEntry[] {
   let target = tab && tabTarget(tab, tabTitle(tab))
   if (!target?.file && row) {
-    const { logicalId, nativeDelete, deleteAll, file } = row.summary
-    target = { logicalId, nativeDelete, deleteAll, file, session: pinned.value ? undefined : row.session, title: summaryTitle(row.summary) }
+    target = rowTarget(row)
+    if (pinned.value) target.session = undefined
   }
-  if (!target || (tab && !target.file && !target.logicalId)) return []
-  return [
-    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => inWorkspace(() => askRename(target)) },
-    { id: 'delete', label: t('Delete…', '删除…'), icon: 'trash', run: () => inWorkspace(() => askDelete(target)) },
-  ]
+  return target ? sessionMenu(target, !!browsing.value.info?.features?.includes('logicalSessionsV1')) : []
 }
 
 /** The saved project of a directory, else the directory's own name. */
@@ -323,7 +319,15 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
           {{ showAll ? t('Show less', '收起') : t('Show more', '展开显示') }}
         </button>
         <p v-if="historyState === 'failed'" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
-        <p v-else-if="historyState === 'loading' && !rows.length" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('Loading…', '正在加载…') }}</p>
+        <!-- Row-shaped placeholders while this daemon's history loads (refresh,
+             switch, project change), so no empty state flashes first. -->
+        <div v-else-if="historyState === 'loading' && !rows.length && (workspace.cwd || !browsing.projectsLoaded)" class="space-y-px motion-safe:animate-pulse" role="status" data-testid="history-skeleton">
+          <span class="sr-only">{{ t('Loading…', '正在加载…') }}</span>
+          <div v-for="n in 4" :key="n" class="flex h-row items-center gap-3 pl-4 pr-2.5 max-md:h-11" aria-hidden="true">
+            <div class="mr-auto h-2.5 rounded bg-line" :class="n % 2 ? 'w-3/5' : 'w-2/5'" />
+            <div class="h-2 w-7 rounded bg-line max-md:hidden" />
+          </div>
+        </div>
         <p v-else-if="!rows.length && !fresh.length" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
       </template>
 

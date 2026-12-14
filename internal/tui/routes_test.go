@@ -55,7 +55,7 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	rows = append(rows, proto.ModelRoute{RouteID: "C", BackendID: "pi", BackendName: "main", Model: "unsafe\x1b[31m", Reason: "denied\x1b[31m\nnow"})
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows[:1]}
 	openRoutedPreview(t, m, d, rows)
-	mustContain(t, m, "全部", "main (pi)", "main (cx)", "denied now", "Tab 后端")
+	mustContain(t, m, "全部", "main (pi)", "main (cx)", "denied now", "tab 后端")
 	mustNotContain(t, m, "[全部]")
 	require.That(t, x.footer.cursor == 1 && x.footer.backend == "", "unselected draft should start in All")
 	m.key(key(tea.KeyTab, tea.ModShift))
@@ -78,7 +78,7 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	require.That(t, x.draftRoute == "A" && !x.footer.pinned, "Enter did not stage cursor route")
 	m.previews[x.cwd].Routes = rows[:1]
 	m.openFooter(x)
-	mustNotContain(t, m, "Tab 后端", " models")
+	mustNotContain(t, m, "tab 后端", " models")
 	require.That(t, m.filterChrome(x) == 0, "single backend should not have tabs")
 	noRequest(t, d)
 }
@@ -91,7 +91,7 @@ func TestBackendTabsLayoutAndClicks(t *testing.T) {
 	openRoutedPreview(t, m, d, rows)
 	box, _, _ := m.footerGeom(x)
 	require.That(t, m.filterChrome(x) == 2 && box.w == 40 && box.x+box.w <= m.lay.mainW, box)
-	mustContain(t, m, "全部   Pi   Codex", "2 models", "Tab 后端  ↑↓ 移动  Enter 确认")
+	mustContain(t, m, "全部   Pi   Codex", "2 models", "tab 后端 · ↑↓ 移动 · ⏎ 确认")
 	require.That(t, strings.Contains(strings.Split(screen(m), "\n")[box.y+2], "│  "+strings.Repeat("─", box.w-6)+"  │"), "missing divider below backend tabs")
 	clickAt(t, m, m.lay.mainX+box.x+3+7, box.y+2)
 	require.That(t, x.footer.backend == "" && x.draftRoute == "", "divider click changed backend or model")

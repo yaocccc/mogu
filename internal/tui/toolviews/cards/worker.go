@@ -93,7 +93,12 @@ func (r *Renderer) workerData(item view.Item, snapshot detailview.WorkerSnapshot
 	return v
 }
 
-var workerStatus = detailview.WorkerStatusStyle
+func workerStatus(status string, theme config.Theme) (string, string) {
+	if status == "running" {
+		return "○", cmp.Or(theme.Dim, theme.Muted)
+	}
+	return detailview.WorkerStatusStyle(status, theme)
+}
 
 func (v WorkerView) overall(item view.Item) string {
 	if item.Error {

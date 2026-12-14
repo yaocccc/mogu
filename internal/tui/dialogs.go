@@ -129,7 +129,7 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 	default: // editor or single-line input
 		if d.Method == "editor" {
 			p = newPopup(kindEditor, title)
-			p.help = m.compactKey("tui.input.newLine", "ctrl+j") + m.tr(" new line · ^s confirm · ", " 换行 · ^s 确认 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
+			p.help = m.compactKey("tui.input.newLine", "ctrl+j") + m.tr(" new line · ^S confirm · ", " 换行 · ^S 确认 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
 		} else {
 			p = newPopup(kindInput, title)
 			p.edit.Area.Placeholder = line(d.Placeholder)
@@ -235,7 +235,10 @@ func (m *Model) askHint(t *tab) string {
 	if t.editor.Value() != "" {
 		return m.tr("F6 to answer", "F6 作答")
 	}
-	return m.tr("↵ / F6 answer", "↵ / F6 作答")
+	if key := m.keyLabel("tui.input.submit"); key != "—" {
+		return key + m.tr(" / F6 answer", " / F6 作答")
+	}
+	return m.tr("F6 to answer", "F6 作答")
 }
 
 func (m *Model) askHelp(p *popup, help string) string {
@@ -246,10 +249,11 @@ func (m *Model) askHelp(p *popup, help string) string {
 		return m.askHint(m.cur)
 	}
 	// Reserve the leading cells for the two ways out even on narrow panes.
-	actions, _, _ := strings.Cut(help, " · "+m.keyLabel("tui.select.cancel")+" ")
-	actions, _, _ = strings.Cut(actions, " · Esc ")
-	if p.help == "" {
-		actions = m.tr("Enter confirm", "Enter 确定")
+	cancel := m.keyLabel("tui.select.cancel")
+	if help == "" {
+		help = cmp.Or(p.help, m.popupConfirmKey()+m.tr(" confirm", " 确定"))
 	}
-	return m.tr("Tab later · ", "Tab 稍后 · ") + m.compactKey("tui.select.cancel", "esc") + m.tr(" cancel", " 取消") + " · " + actions
+	// The pending card may have been built before a language switch.
+	actions := strings.TrimSuffix(strings.TrimSuffix(help, " · "+cancel+" cancel"), " · "+cancel+" 取消")
+	return m.tr("tab later · ", "tab 稍后 · ") + cancel + m.tr(" cancel · ", " 取消 · ") + actions
 }

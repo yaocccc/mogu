@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const ActivityWeeks = 26
+const ActivityWeeks = 36
 const ActivityDays = 7 * ActivityWeeks
 
 // ActivityWindow counts distinct user prompts and reported delegated turns by local calendar day,

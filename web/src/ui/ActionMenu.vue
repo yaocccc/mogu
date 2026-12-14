@@ -3,6 +3,7 @@ export interface MenuEntry {
   id: string
   label: string
   icon: string
+  disabled?: string
   run: () => void
 }
 </script>
@@ -17,7 +18,7 @@ const open = ref(false)
 const button = ref<HTMLElement | null>(null)
 const pop = ref<{ panel: HTMLElement | null } | null>(null)
 
-const items = () => [...(pop.value?.panel?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+const items = () => [...(pop.value?.panel?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])]
 
 watch(open, async (v) => {
   if (!v) return
@@ -73,7 +74,9 @@ function onKey(e: KeyboardEvent) {
         v-for="e in entries"
         :key="e.id"
         role="menuitem"
-        class="flex w-full items-center px-3 py-1.5 text-left text-ui text-fg outline-none hover:bg-hover focus:bg-hover"
+        :disabled="!!e.disabled"
+        :title="e.disabled"
+        class="flex w-full items-center px-3 py-1.5 text-left text-ui text-fg outline-none enabled:hover:bg-hover focus:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
         :class="header ? 'gap-2.5' : 'gap-2'"
         :data-testid="(header ? 'header-menu-' : 'menu-') + e.id"
         @click.stop="close(); e.run()"

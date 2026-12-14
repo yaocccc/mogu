@@ -58,7 +58,7 @@ func TestTerminalFocusAndLifecycle(t *testing.T) {
 	m.cur.editor.SetValue("draft")
 	toggle := key('t', tea.ModCtrl)
 	cmd := waitForTerminal(t, m, m.update(toggle), "shell> ")
-	mustContain(t, m, "终端", "ctrl+t")
+	mustContain(t, m, "终端", "^T 隐藏")
 	require.That(t, m.View().Cursor != nil)
 	shell := m.terminal.shell
 	m.update(toggle)
@@ -96,7 +96,7 @@ func TestTerminalCommandAndCustomKey(t *testing.T) {
 	require.That(t, m.terminal.shell == nil && strings.Contains(m.toast.text, "/terminal"))
 	m.cur.editor.SetValue("/terminal")
 	waitForTerminal(t, m, m.update(key(tea.KeyEnter)), "shell> ")
-	mustContain(t, m, "f12")
+	mustContain(t, m, "F12 隐藏")
 	require.That(t, m.cur.editor.Value() == "")
 	old := m.terminal.shell
 	m.update(key(tea.KeyF12))
@@ -109,7 +109,7 @@ func TestTerminalCommandAndCustomKey(t *testing.T) {
 	for _, size := range [][2]int{{58, 14}, {1, 1}, {3, 3}, {8, 8}, {125, 40}} {
 		checkGeometry(t, m, size[0], size[1])
 	}
-	mustContain(t, m, "f12")
+	mustContain(t, m, "F12 隐藏")
 	noRequest(t, d)
 }
 
@@ -178,7 +178,7 @@ func TestTerminalPaneReplacesEditor(t *testing.T) {
 		mustContain(t, m, "draft-to-restore")
 		toggle := key('t', tea.ModCtrl)
 		cmd := waitForTerminal(t, m, m.update(toggle), "shell> ")
-		mustNotContain(t, m, "draft-to-restore", "↵ 发送")
+		mustNotContain(t, m, "draft-to-restore", "⏎ 发送")
 		x := 30
 		if right {
 			x = 0
@@ -186,7 +186,7 @@ func TestTerminalPaneReplacesEditor(t *testing.T) {
 		rows := strings.Split(screen(m), "\n")
 		require.That(t, m.lay.sideW == 30 && m.lay.editorRows == 0 && m.lay.detailW == 0)
 		head := ansi.Strip(ansi.Cut(rows[0], x, x+70))
-		require.That(t, strings.TrimRight(head, " ") == "▎ TERMINAL  ^t 隐藏  ^d 关闭", head)
+		require.That(t, strings.TrimRight(head, " ") == "▎ TERMINAL  ^T 隐藏  ^D 关闭", head)
 		require.That(t, strings.HasPrefix(ansi.Cut(rows[1], x, x+70), "shell> "), rows[1])
 		m.update(tea.PasteMsg{Content: `printf '\033[6 q%s' bar`})
 		m.update(key(tea.KeyEnter))
@@ -201,10 +201,10 @@ func TestTerminalPaneReplacesEditor(t *testing.T) {
 		checkGeometry(t, m, 58, 14)
 		require.That(t, m.lay.fullSide)
 		m.update(toggle)
-		mustContain(t, m, "^t 隐藏  ^d 关闭")
+		mustContain(t, m, "^T 隐藏  ^D 关闭")
 		require.That(t, m.lay.paneW == 58 && m.lay.sideW == 0)
 		checkGeometry(t, m, 58, 2)
-		mustNotContain(t, m, "^t 隐藏")
+		mustNotContain(t, m, "^T 隐藏")
 		checkGeometry(t, m, 1, 1)
 		checkGeometry(t, m, 58, 14)
 		m.update(toggle)
@@ -308,9 +308,9 @@ func TestTerminalPaneHeaderPriority(t *testing.T) {
 		require.That(t, strings.Contains(s, "\x1b[48;") && strings.HasSuffix(s, "\x1b[49m"), s)
 		return strings.TrimRight(ansi.Strip(s), " ")
 	}
-	const full = "▎ TERMINAL  ^t 隐藏  ^d 关闭"
+	const full = "▎ TERMINAL  ^T 隐藏  ^D 关闭"
 	require.That(t, head(28) == full, head(28))
-	require.That(t, head(27) == "▎ TERMINAL  ^t 隐藏", head(27))
+	require.That(t, head(27) == "▎ TERMINAL  ^T 隐藏", head(27))
 	require.That(t, head(18) == "▎ TERMINAL", head(18))
 	m.modals = append(m.modals, &popup{})
 	require.That(t, head(40) == full, head(40))

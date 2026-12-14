@@ -49,7 +49,7 @@ func TestRunningHighlightPreservesBaseColorsAndIncludesSuffix(t *testing.T) {
 	row := paint("› 3 calls", theme.Text) + paint(" · 2edit 1bash", theme.Muted) + paint(" 1❌", theme.Error) + paint(" ≈11.2k", theme.Warning)
 	base := activityTestColors(row)
 	changedTail := false
-	for frame := 0; frame < 15; frame++ {
+	for frame := range sweepActive {
 		value := AnimateToolActivity(row, theme, frame)
 		require.That(t, ansi.Strip(value) == ansi.Strip(row), "animation changed text")
 		colors := activityTestColors(value)
@@ -64,7 +64,7 @@ func TestRunningHighlightPreservesBaseColorsAndIncludesSuffix(t *testing.T) {
 		}
 	}
 	require.That(t, changedTail, "tool counts, failures and token suffix never highlighted")
-	for _, frame := range []int{13, 14} {
+	for frame := sweepActive; frame < sweepPeriod; frame++ {
 		require.That(t, AnimateToolActivity(row, theme, frame) == row, "pause must preserve original ANSI colors exactly")
 	}
 }
@@ -79,11 +79,11 @@ func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
 		if expanded {
 			arrow = "⌄"
 		}
-		if !strings.HasPrefix(ansi.Strip(first), "⋯ 1 calls") || !strings.HasPrefix(ansi.Strip(second), "⋯ 1 calls") {
+		if !strings.HasPrefix(ansi.Strip(first), "○ 1 calls") || !strings.HasPrefix(ansi.Strip(second), "○ 1 calls") {
 			t.Fatal("running marker did not replace fold arrow")
 		}
 		require.That(t, ansi.StringWidth(first) == ansi.StringWidth(row) && ansi.StringWidth(second) == ansi.StringWidth(row), "spinner changed layout")
-		if !strings.Contains(first, paint("⋯", testTheme().Warning)) || !strings.Contains(second, paint("⋯", testTheme().Warning)) {
+		if !strings.Contains(first, paint("○", visualDim(testTheme()))) || !strings.Contains(second, paint("○", visualDim(testTheme()))) {
 			t.Fatal("marker must retain running tool color")
 		}
 		idle := ansi.Strip(toolGroupHeader(items, expanded, testTheme(), 80))
@@ -91,23 +91,27 @@ func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
 	}
 }
 
-func TestWorkingSweepDimsNormalText(t *testing.T) {
+func TestWorkingSweepReversesRecents(t *testing.T) {
 	const text = "运行中 👩‍💻 · ↑35k ↓1k · 28s"
-	theme := testTheme()
-	theme.Text, theme.Dim = "#cccccc", "#666666"
-	for _, frame := range []int{0, 5, 13, 14} {
-		row := AnimateWorkingLine(text, theme, frame)
+	for frame := range 27 {
+		row := AnimateWorkingLine(text, frame)
 		require.That(t, ansi.Strip(row) == text, "working sweep changed text")
-		colors := activityTestColors(row)
-		require.That(t, len(colors) == ansi.StringWidth(text), "working sweep changed width")
-		dimmed := false
-		for _, c := range colors {
-			require.Thatf(t, c[0] == c[1] && c[1] == c[2] && c[0] >= 102 && c[0] <= 204, "outside dim/normal range: %v", c)
-			dimmed = dimmed || c[0] < 204
-		}
-		require.That(t, dimmed == (frame < 13), "sweep should pause at normal brightness")
+		want := strings.NewReplacer(workbenchMuted, workbenchText, workbenchText, workbenchMuted).Replace(workingTitle(text, frame))
+		require.Thatf(t, row == want, "working sweep did not reverse RECENTS colors at frame %d", frame)
 	}
-	require.That(t, AnimateWorkingLine(text, theme, 0) != AnimateWorkingLine(text, theme, 5), "dim band did not move")
+}
+
+func TestRunningToolCallMarkerUsesDim(t *testing.T) {
+	theme := testTheme()
+	theme.Dim = "#667788"
+	item := view.Item{ToolName: "read", Running: true}
+	for _, expanded := range []bool{false, true} {
+		row := toolCallHeader(item, expanded, theme, 80)
+		require.That(t, strings.Contains(row, paint("○", theme.Dim)), row)
+	}
+	item.Error = true
+	row := toolCallHeader(item, false, theme, 80)
+	require.That(t, strings.Contains(row, paint("✗", theme.Error)), row)
 }
 
 func TestActivityHeadingRowsMatchCachedAndUncachedLayout(t *testing.T) {
@@ -118,7 +122,7 @@ func TestActivityHeadingRowsMatchCachedAndUncachedLayout(t *testing.T) {
 		for _, doc := range []Document{Transcript(items, testTheme(), opts), cache.Transcript(items, testTheme(), opts)} {
 			require.Thatf(t, len(doc.ActivityRows) == 1, "missing heading metadata: %+v", doc.ActivityRows)
 			rows := strings.Split(doc.FullText(), "\n")
-			require.That(t, strings.Contains(ansi.Strip(rows[doc.ActivityRows[0]]), "⋯ 1 calls"), "heading metadata points to wrong row")
+			require.That(t, strings.Contains(ansi.Strip(rows[doc.ActivityRows[0]]), "○ 1 calls"), "heading metadata points to wrong row")
 		}
 	}
 }

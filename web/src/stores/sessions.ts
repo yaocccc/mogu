@@ -632,7 +632,8 @@ async function loadSubscription(tab: Tab, handle: string, gen: number, token: nu
 
 /** resubscribe subscribes and handles failures (lost handle, offline). */
 export async function resubscribe(tab: Tab): Promise<void> {
-  if (!tab.session) return
+  // A failed open has no handle yet: Retry sync opens it again.
+  if (!tab.session) return tab.phase === 'sync-failed' ? reopen(tab) : undefined
   const handle = tab.session
   try {
     await subscribeTab(tab)
@@ -651,6 +652,7 @@ async function reopen(tab: Tab): Promise<void> {
   const file = tab.file
   const r = rt(tab)
   const token = ++r.openToken
+  const gen = connection.generation
   tab.phase = 'opening'
   tab.session = ''
   try {
@@ -684,7 +686,11 @@ async function reopen(tab: Tab): Promise<void> {
       retire(cur)
       return
     }
-    if (errorCode(e) === Codes.Unknown || errorCode(e) === LocalCodes.NotConnected) return // reopened on reconnect
+    const offline = errorCode(e) === Codes.Unknown || errorCode(e) === LocalCodes.NotConnected
+    if (offline && !(isOpen() && gen === connection.generation)) return // reopened on reconnect
+    // Still connected (refusal or a timeout): stop loading and offer Retry sync.
+    if (identity(cur) !== key || cur.session) return
+    cur.phase = 'sync-failed'
     toast('error', t('Opening the session failed: ', '打开会话失败：') + errorMessage(e))
   }
 }

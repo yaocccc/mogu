@@ -372,7 +372,7 @@ func (m *Model) inspectorView() []string {
 		out = append(out, line)
 	}
 	if h > top {
-		status := fmt.Sprintf(m.tr("%d–%d / %d · wheel · Esc", "%d–%d / %d · 滚轮 · Esc"), min(count, m.inspector.offset+1), min(count, m.inspector.offset+m.inspectorBodyHeight()), count)
+		status := fmt.Sprintf(m.tr("%d–%d / %d · wheel · esc", "%d–%d / %d · 滚轮 · esc"), min(count, m.inspector.offset+1), min(count, m.inspector.offset+m.inspectorBodyHeight()), count)
 		out = append(out, paint(status, th.Muted))
 	}
 	out = fitRows(out, width, h)

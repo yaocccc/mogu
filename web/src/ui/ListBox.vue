@@ -34,7 +34,11 @@ function move(d: number) {
 function onKey(e: KeyboardEvent): boolean {
   const step = listStep(e, true)
   if (step) move(step)
-  else if (e.key === 'Enter' && !e.isComposing) {
+  else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+    const trigger = list.value?.querySelector<HTMLElement>(`[data-index="${cur.value}"] [aria-haspopup="menu"]`)
+    if (!trigger) return false
+    trigger.click()
+  } else if (e.key === 'Enter' && !e.isComposing) {
     const item = props.items[cur.value]
     if (item !== undefined) emit('choose', item, cur.value)
   } else if (e.key === 'Escape') emit('cancel')

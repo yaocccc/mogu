@@ -17,7 +17,8 @@ type sidebarTooltip struct {
 	x, y, width, height int
 	rows                []string
 	entry               *sideEntry
-	deleteLabel         string // the RECENTS delete button in the UI language
+	archiveLabel        string
+	deleteLabel         string
 }
 
 // recentDeleteLabel is the delete button of a RECENTS tooltip.
@@ -30,6 +31,18 @@ func (b sidebarTooltip) contains(x, y int) bool {
 func (b sidebarTooltip) deleteRect() (x, y, w int) {
 	w = ansi.StringWidth(b.deleteLabel)
 	return b.x + b.width - 1 - w, b.y + 1, w
+}
+
+func (b sidebarTooltip) actions() (archive, remove hitRect) {
+	if b.entry == nil || (b.entry.sum.File == "" && b.entry.sum.LogicalID == "") {
+		return
+	}
+	dx, dy, dw := b.deleteRect()
+	remove = hitRect{x: dx, y: dy, w: dw}
+	if w := ansi.StringWidth(b.archiveLabel); w > 0 && dx-w-1 > b.x {
+		archive = hitRect{x: dx - w - 1, y: dy, w: w}
+	}
+	return
 }
 
 // Reveal a button within two cells and one row of its padded label.
@@ -84,6 +97,10 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	itemY := layout.HistoryStart + (index-layout.HistoryOffset)*render.SidebarHistoryRows
 	box, ok := m.detailTooltip(itemY, line(e.name), stamp)
 	box.entry = &e
+	// A parked workspace's logical rows belong to its daemon, not the active chat.
+	if e.sum.LogicalID != "" && (m.workspace != nil || m.logical) {
+		box.archiveLabel = m.tr(" Archive ", " 归档 ")
+	}
 	return box, ok
 }
 
@@ -119,20 +136,19 @@ func (m *Model) overlayTooltip(rows []string) sidebarTooltip {
 		return sidebarTooltip{}
 	}
 	s := m.side
-	dx, dy, dw := box.deleteRect()
-	showDelete := box.entry != nil && (box.entry.sum.File != "" || box.entry.sum.LogicalID != "") && box.contains(s.pointerX, s.pointerY) && nearButton(dx, dy, dw, s.pointerX, s.pointerY)
-	// pi-goui's inspector button colours: muted, text while pointed at.
-	color := render.Variant(s.pointerY == dy && s.pointerX >= dx && s.pointerX < dx+dw, m.opts.Theme.Text, m.opts.Theme.Muted)
-	for i, l := range box.rows {
-		if box.y+i == dy && showDelete {
-			at := dx - box.x
-			l = backdrop(l, 0, at) + paint(box.deleteLabel, color) + backdrop(l, at+dw, box.width)
+	overlay(rows, box.rows, box.x, box.y, m.width)
+	if box.contains(s.pointerX, s.pointerY) {
+		draw := func(r hitRect, label string) {
+			if r.w == 0 || !nearButton(r.x, r.y, r.w, s.pointerX, s.pointerY) {
+				return
+			}
+			// pi-goui's inspector button colours: muted, text while pointed at.
+			color := render.Variant(r.contains(s.pointerX, s.pointerY), m.opts.Theme.Text, m.opts.Theme.Muted)
+			overlay(rows, []string{paint(label, color)}, r.x, r.y, m.width)
 		}
-		y := box.y + i
-		if y < 0 || y >= len(rows) {
-			continue
-		}
-		rows[y] = backdrop(rows[y], 0, box.x) + l + backdrop(rows[y], box.x+box.width, m.width)
+		archive, remove := box.actions()
+		draw(archive, box.archiveLabel)
+		draw(remove, box.deleteLabel)
 	}
 	return box
 }
@@ -144,11 +160,10 @@ func (m *Model) tooltipClick(x, y int) (tea.Cmd, bool) {
 	if !ok || !box.contains(x, y) {
 		return nil, false
 	}
-	dx, dy, dw := box.deleteRect()
-	if box.entry != nil && (box.entry.sum.File != "" || box.entry.sum.LogicalID != "") && y == dy && x >= dx && x < dx+dw {
+	archive, remove := box.actions()
+	if archive.contains(x, y) || remove.contains(x, y) {
 		m.side.tooltip = nil
-		e := box.entry
-		return m.editRecent(*e, false), true
+		return m.editRecent(*box.entry, render.Variant(archive.contains(x, y), m.askArchive, m.askDelete)), true
 	}
 	return nil, true
 }

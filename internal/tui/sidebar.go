@@ -216,16 +216,12 @@ func (m *Model) selectEntry(e sideEntry) tea.Cmd {
 	return m.openRecent(recentTarget{logicalID: e.sum.LogicalID, file: e.sum.File, session: e.session, cwd: e.sum.Cwd})
 }
 
-func (m *Model) editRecent(e sideEntry, rename bool) tea.Cmd {
+func (m *Model) editRecent(e sideEntry, action func(target) tea.Cmd) tea.Cmd {
 	if m.workspace != nil {
 		e.session = "" // use the durable identity, not the previous connection's handle
 	}
 	return m.inWorkspace(true, func() tea.Cmd {
-		tg := summaryTarget(e.sum, e.session, e.name)
-		if rename {
-			return m.askRename(tg)
-		}
-		return m.askDelete(tg)
+		return action(summaryTarget(e.sum, e.session, e.name))
 	})
 }
 
@@ -261,7 +257,7 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		if confirm {
 			return m.selectEntry(e)
 		}
-		return m.editRecent(e, rename)
+		return m.editRecent(e, render.Variant(rename, m.askRename, m.askDelete))
 	case i > s.newRow() && i <= s.last():
 		t := s.open[i-s.newRow()-1]
 		if confirm {

@@ -1,0 +1,68 @@
+// Exercise real sessions.hide and archivedId deletion against a sandbox mogud.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { launch, pairPage, serve, startDaemon } from './helpers.mjs'
+import { observeRPC } from './rpc.mjs'
+
+test('clear the entire archive of 34 native Pi sessions', async t => {
+  assert.ok(process.env.MOGU_E2E, 'run through scripts/e2e.sh')
+  // Seed a dedicated daemon before its initial discovery scan. Its archive
+  // cannot include sessions left behind by any other spec in this sandbox.
+  const root = join(process.env.MOGU_E2E, 'daemon-archive')
+  const dir = join(root, 'agent', 'sessions', 'archive')
+  mkdirSync(dir, { recursive: true })
+  const files = Array.from({ length: 34 }, (_, index) => {
+    const file = join(dir, `${index}.jsonl`)
+    const header = { type: 'session', version: 3, id: randomUUID(), cwd: join(root, 'proj') }
+    const entry = { type: 'message', id: 'p1', parentId: null, message: { role: 'user', content: [{ type: 'text', text: `Archive sample ${index}` }] } }
+    writeFileSync(file, `${JSON.stringify(header)}\n${JSON.stringify(entry)}\n`, { flag: 'wx', mode: 0o600 })
+    return file
+  })
+  const daemon = await startDaemon('archive')
+  t.after(() => daemon.stop())
+  const server = await serve()
+  t.after(() => server.close())
+  const browser = await launch()
+  t.after(() => browser.close())
+  const archived = new Set()
+  const requests = new Map()
+  const results = []
+  const page = await browser.newPage({ locale: 'en-US' })
+  await observeRPC(page, server.base, socket => {
+    socket.on('framesent', ({ payload }) => {
+      const { id, method, params } = JSON.parse(payload)
+      if (method === 'sessions.hide') archived.add(params.logicalId)
+      if (method === 'sessions.delete') requests.set(id, params)
+    })
+    socket.on('framereceived', ({ payload }) => {
+      const { id, error } = JSON.parse(payload)
+      if (requests.has(id)) results.push(error?.reason ?? error?.code ?? 'ok')
+    })
+  })
+  await pairPage(page, server.base, daemon)
+  await page.getByTestId('open-resume').click()
+  await page.getByTestId('resume-all').click()
+  const rows = page.getByRole('option').filter({ hasText: 'Archive sample' })
+  await rows.nth(files.length - 1).waitFor({ state: 'attached' })
+  for (let n = files.length; n > 0; n--) {
+    await rows.first().getByTestId('resume-more').click()
+    await page.getByTestId('menu-archive').click()
+    await page.getByTestId('confirm-yes').click()
+    await rows.nth(n - 1).waitFor({ state: 'detached' })
+  }
+  await page.getByTestId('resume-archived').click()
+  await rows.nth(files.length - 1).waitFor({ state: 'attached' })
+  assert.equal(await page.getByRole('option').count(), files.length)
+  assert.equal(archived.size, files.length)
+  assert.ok(files.every(file => existsSync(file)))
+  await page.getByTestId('resume-clear').click()
+  await page.getByTestId('confirm-yes').click()
+  await page.getByText('No archived sessions').waitFor()
+  assert.deepEqual(results, files.map(() => 'ok'))
+  assert.equal(requests.size, files.length)
+  assert.deepEqual(new Set(requests.values()), new Set([...archived].map(archivedId => ({ archivedId }))))
+  assert.ok(files.every(file => !existsSync(file)))
+})

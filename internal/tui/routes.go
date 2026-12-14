@@ -238,8 +238,6 @@ func routeModel(r proto.ModelRoute) view.ModelInfo {
 	return view.ModelInfo{Provider: r.Provider, ID: r.Model, Name: r.Name}
 }
 
-type backendFilter struct{ id, label string }
-
 func backendName(r proto.ModelRoute) string {
 	if name := line(r.BackendName); name != "" {
 		return name
@@ -266,31 +264,43 @@ func (m *Model) footerBackend(t *tab) string {
 
 // Display names can collide (including after terminal sanitization). The key
 // used for filtering and selecting always remains the original wire identity.
-func (m *Model) backendFilters(t *tab) []backendFilter {
+func (m *Model) backendFilters(t *tab) []pickerFilter {
 	if !m.routes {
 		return nil
 	}
+	filters := backendChoices(m.routeRows(t), nil)
+	if len(filters) < 2 {
+		return nil
+	}
+	return append([]pickerFilter{{label: m.tr("All", "全部")}}, filters...)
+}
+
+// History may include instances that no longer offer any model routes.
+func backendChoices(routes []proto.ModelRoute, sources []string) []pickerFilter {
 	seen := map[string]bool{}
 	count := map[string]int{}
-	var filters []backendFilter
-	for _, r := range m.routeRows(t) {
-		if seen[r.BackendID] {
-			continue
+	var filters []pickerFilter
+	add := func(r proto.ModelRoute) {
+		if r.BackendID == "" || seen[r.BackendID] {
+			return
 		}
 		seen[r.BackendID] = true
 		label := backendName(r)
 		count[label]++
-		filters = append(filters, backendFilter{r.BackendID, label})
+		filters = append(filters, pickerFilter{r.BackendID, label})
 	}
-	if len(filters) < 2 {
-		return nil
+	for _, r := range routes {
+		add(r)
+	}
+	for _, id := range sources {
+		add(proto.ModelRoute{BackendID: id})
 	}
 	for i, b := range filters {
 		if count[b.label] > 1 {
 			filters[i].label += " (" + line(b.id) + ")"
 		}
 	}
-	return append([]backendFilter{{label: m.tr("All", "全部")}}, filters...)
+	return filters
 }
 
 func (m *Model) routeOptions(t *tab) ([]footerOption, int, bool) {

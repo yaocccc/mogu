@@ -43,6 +43,7 @@ func init() {
 			return m.rename(m.cur.target(), arg)
 		}},
 		{"fork", text{}, text{"Fork from a turn into a new session (opens in a new tab)", "从某一轮分叉出新会话（在新标签打开）"}, func(m *Model, _ string) tea.Cmd { return m.openForkPicker() }},
+		{"archive", text{}, text{"Archive the current session (asks first)", "归档当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askArchive(m.cur.target()) }},
 		{"delete", text{}, text{"Delete the current session permanently (asks first)", "永久删除当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askDelete(m.cur.target()) }},
 		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
 		{"compact", text{"[instructions]", "[说明]"}, text{"Compact the context", "压缩上下文"}, func(m *Model, arg string) tea.Cmd {
@@ -59,10 +60,15 @@ func init() {
 			}
 			return m.toggleTerminal()
 		}},
-		{"setting", text{}, text{"Settings: theme, sidebar position, Dashboard and language", "统一设置主题、侧栏位置、Dashboard 与语言"}, func(m *Model, _ string) tea.Cmd { return m.openSettings("") }},
+		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, Dashboard, terminal, plugins and connection", "设置：外观、首页、终端、插件与连接"}, (*Model).openSettings},
 		{"help", text{}, text{"Key bindings and commands", "快捷键与命令速查"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"quit", text{}, text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}, func(m *Model, _ string) tea.Cmd { return m.quit() }},
 	}
+}
+
+// Keep unsupported builtins reserved so typed commands never reach the backend.
+func (m *Model) showBuiltin(c command) bool {
+	return c.name != "archive" || m.logical
 }
 
 func findBuiltin(name string) (command, bool) {

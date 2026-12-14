@@ -849,7 +849,7 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 			}
 		}
 		m.paintBackendTabs(t, frame, box.w, models, hover)
-		hint := m.tr("Tab backend  ↑↓ move  Enter select", "Tab 后端  ↑↓ 移动  Enter 确认")
+		hint := m.tr("tab backend · ", "tab 后端 · ") + m.selectionMoveKeys() + m.tr(" move · ", " 移动 · ") + m.popupConfirmKey() + m.tr(" select", " 确认")
 		footerFrameRow(frame, len(frame)-2, box.w, paint(hint, th.Dim))
 	}
 	if m.routes {

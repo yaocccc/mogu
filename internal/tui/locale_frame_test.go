@@ -25,11 +25,11 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 		meta.Git = &view.GitStatus{Branch: "main"}
 	})
 	footer := func() string { return ansi.Strip(m.inputFooter(tb, 86, 0)) }
-	if f := footer(); !strings.HasPrefix(f, "↵ 发送  ^j 换行") || !strings.HasSuffix(f, " main · gpt-6-astra(high)") {
+	if f := footer(); !strings.HasPrefix(f, "⏎ 发送  ^J 换行") || !strings.HasSuffix(f, " main · gpt-6-astra(high)") {
 		t.Fatalf("zh footer %q", f)
 	}
 	m.setLanguage(i18n.English)
-	if f := footer(); !strings.HasPrefix(f, "↵ send  ^j newline") || !strings.HasSuffix(f, " main · gpt-6-astra(high)") {
+	if f := footer(); !strings.HasPrefix(f, "⏎ send  ^J newline") || !strings.HasSuffix(f, " main · gpt-6-astra(high)") {
 		t.Fatalf("en footer %q", f)
 	}
 	screen(m)
@@ -66,13 +66,13 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 func TestDashboardSettingsFollowLanguage(t *testing.T) {
 	m, _ := modelFixture(t)
 	p := enterDashboardPage(t, m)
-	if p.title != "设置 / Dashboard" || p.options[0].label != "[显示] 活动" || p.options[len(p.options)-2].label != "恢复默认布局" || p.options[len(p.options)-1].label != "应用并保存" {
+	if p.title != "设置 / 首页" || p.options[0].label != "[✓] 活动" || p.options[len(p.options)-2].label != "恢复默认布局" || p.options[len(p.options)-1].label != "应用并保存" {
 		t.Fatalf("zh settings %q %+v", p.title, p.options)
 	}
 	m.setLanguage(i18n.English)
 	m.refreshDashboardSettings(p, "")
-	if p.title != "Settings / Dashboard" || p.options[0].label != "[on]  Activity" || p.options[len(p.options)-3].label != "Welcome message…" ||
-		p.options[len(p.options)-2].label != "Restore default layout" || p.options[len(p.options)-1].label != "Apply and save" || !strings.HasPrefix(p.help, "Space toggle · [ ] move · ") {
+	if p.title != "Settings / Dashboard" || p.options[0].label != "[✓] Activity" || p.options[len(p.options)-3].label != "Welcome message…" ||
+		p.options[len(p.options)-2].label != "Restore default layout" || p.options[len(p.options)-1].label != "Apply and save" || !strings.HasPrefix(p.help, "space toggle · [ ] move · ^S save · esc close") {
 		t.Fatalf("en settings %q %+v %q", p.title, p.options, p.help)
 	}
 	for _, o := range p.options {
@@ -103,7 +103,7 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 		require.That(t, m.inspectorOpen(), "not opened")
 		screen(m)
 		closeRect, ok := m.inspectorCloseRect()
-		if !ok || closeRect.w != 8 || !strings.Contains(rowsOf(m)[closeRect.y], " Close ×") || !strings.Contains(screen(m), "· wheel · Esc") {
+		if !ok || closeRect.w != 8 || !strings.Contains(rowsOf(m)[closeRect.y], " Close ×") || !strings.Contains(screen(m), "· wheel · esc") {
 			t.Fatalf("close button %+v\n%s", closeRect, screen(m))
 		}
 		require.That(t, m.pointerShapeAt(closeRect.x+closeRect.w-1, closeRect.y) == pointerHand, "last cell of Close × is not a pointer target")
@@ -120,7 +120,7 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 		clickCell(m, rect.x, rect.y)
 		screen(m)
 		closeRect, _ = m.inspectorCloseRect()
-		require.Thatf(t, closeRect.w == 7 && strings.Contains(screen(m), "· 滚轮 · Esc"), "zh close %+v", closeRect)
+		require.Thatf(t, closeRect.w == 7 && strings.Contains(screen(m), "· 滚轮 · esc"), "zh close %+v", closeRect)
 	})
 }
 

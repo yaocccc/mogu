@@ -1,4 +1,3 @@
-import { ACTIVITY_DAYS, ACTIVITY_WEEKS } from '@/protocol/types'
 import { baseName } from '@/lib/format'
 import type { ActivityCount, ActivityTotals, ActivityWindow, Dashboard, DashboardStats } from '@/protocol/types'
 
@@ -37,8 +36,8 @@ export function validWindow(w: ActivityWindow | undefined | null): w is Activity
     !Number.isNaN(parseDay(w.start)) &&
     Number.isInteger(w.todayIndex) &&
     w.todayIndex >= 0 &&
-    w.todayIndex < ACTIVITY_DAYS &&
-    Array.isArray(w.counts)
+    Array.isArray(w.counts) &&
+    w.todayIndex < w.counts.length
   )
 }
 
@@ -109,18 +108,18 @@ export function activityLevel(count: number, levels: number[]): number {
 
 /** heatmapWeeks is how many of the newest weeks fit `width` px of cells. */
 export function heatmapWeeks(width: number, cell: number, gap: number): number {
-  if (!(width > 0)) return ACTIVITY_WEEKS
-  return Math.max(1, Math.min(ACTIVITY_WEEKS, Math.floor((width + gap) / (cell + gap))))
+  return Math.max(1, Math.floor((width + gap) / (cell + gap)))
 }
 
 /**
- * activityGrid lays out the newest `weeks` weeks (oldest on the left) as
+ * activityGrid lays out the newest weeks that fit (oldest on the left) as
  * columns of seven days, Monday first. Cells after today are future.
  */
-export function activityGrid(w: ActivityWindow, weeks: number = ACTIVITY_WEEKS): ActivityCell[][] {
-  weeks = Math.max(1, Math.min(ACTIVITY_WEEKS, Math.floor(weeks)))
-  const today = Math.min(w.todayIndex, ACTIVITY_DAYS - 1)
-  const first = (ACTIVITY_WEEKS - weeks) * 7
+export function activityGrid(w: ActivityWindow, capacity = Infinity): ActivityCell[][] {
+  const today = w.todayIndex
+  const available = Math.floor(today / 7) + 1
+  const weeks = Math.min(available, Math.max(1, Math.floor(capacity)))
+  const first = (available - weeks) * 7
   const start = parseDay(w.start)
   const shown = w.counts.slice(first, today + 1).map(Number).filter(n => n > 0)
   const levels = [...new Set(shown)].sort((a, b) => a - b)
@@ -134,7 +133,7 @@ export function activityGrid(w: ActivityWindow, weeks: number = ACTIVITY_WEEKS):
 
 /** weeklyCounts are the last seven days ending today, with their days. */
 export function weeklyCounts(w: ActivityWindow): { day: string; count: number }[] | null {
-  if (w.todayIndex < 6 || w.todayIndex >= ACTIVITY_DAYS) return null
+  if (w.todayIndex < 6 || w.todayIndex >= w.counts.length) return null
   const out = []
   for (let i = w.todayIndex - 6; i <= w.todayIndex; i++) out.push({ day: addDays(w.start, i), count: Math.max(0, Number(w.counts[i] ?? 0) || 0) })
   return out

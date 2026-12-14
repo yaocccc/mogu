@@ -292,9 +292,9 @@ func (h *handle) scopedMutationBusy(forceFile bool) bool {
 // Decode once for both the logical and file paths. Only the dispatcher
 // chooses the operation and resolves a logical session to a Pi file.
 type sessionMutation struct {
-	LogicalID, File, Name, DeleteAll string
-	Force                            bool
-	rename                           bool
+	LogicalID, ArchivedID, File, Name, DeleteAll string
+	Force                                        bool
+	rename                                       bool
 }
 
 func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {

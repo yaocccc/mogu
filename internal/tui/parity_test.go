@@ -202,7 +202,7 @@ func TestEditorFooterMatchesPiGoui(t *testing.T) {
 	})
 	footer := func(width int) string { return ansi.Strip(m.inputFooter(tb, width, 0)) }
 	wide := footer(86)
-	if !strings.HasPrefix(wide, "↵ 发送  ^j 换行") || !strings.HasSuffix(wide, "12.4% 124.2K/1M · main · gpt-6-astra(high)") {
+	if !strings.HasPrefix(wide, "⏎ 发送  ^J 换行") || !strings.HasSuffix(wide, "12.4% 124.2K/1M · main · gpt-6-astra(high)") {
 		t.Fatalf("wide footer: %q", wide)
 	}
 	for _, absent := range []string{"$", "/ 命令", "@ 文件", "shift+enter", "●"} {

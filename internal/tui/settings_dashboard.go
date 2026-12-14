@@ -20,15 +20,18 @@ type dashboardPage struct {
 }
 
 func (m *Model) settingsDashboard(p *popup) tea.Cmd {
-	d := &dashboardPage{layout: m.opts.Dashboard.Normalized(), welcome: m.opts.DashboardWelcome}
-	back := p.settingPage("dashboard", d)
+	if p.settings.dashboard == nil {
+		p.settings.dashboard = &dashboardPage{layout: m.opts.Dashboard.Normalized(), welcome: m.opts.DashboardWelcome}
+	}
+	d := p.settings.dashboard
+	p.stash = d
 	apply := func(m *Model) tea.Cmd {
 		if err := config.SaveDashboardPrefs(d.layout, d.welcome); err != nil {
 			return m.fail(m.tr("Could not save Dashboard: ", "保存 Dashboard 失败：") + err.Error())
 		}
-		m.opts.Dashboard, m.opts.DashboardWelcome = d.layout, d.welcome
-		m.pop(p)
-		return back(m)
+		m.opts.Dashboard, m.opts.DashboardWelcome = slices.Clone(d.layout), d.welcome
+		m.notice(m.tr("Dashboard saved", "首页设置已保存"))
+		return nil
 	}
 	activate := func(m *Model, id string, move int) tea.Cmd {
 		switch id {
@@ -58,7 +61,6 @@ func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 		m.refreshDashboardSettings(p, id)
 		return nil
 	}
-	p.cancel = back
 	p.choose = func(m *Model, o option) tea.Cmd { m.push(p); return activate(m, o.value, 0) }
 	p.extra = func(m *Model, p *popup, ch string) (tea.Cmd, bool) {
 		if ch == "ctrl+s" {
@@ -85,12 +87,12 @@ func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 
 func (m *Model) refreshDashboardSettings(p *popup, selected string) {
 	d := p.stash.(*dashboardPage)
-	p.title = m.tr("Settings / Dashboard", "设置 / Dashboard")
-	p.help = m.tr("Space toggle · [ ] move · Ctrl+S save · ", "Space 切换 · [ ] 移动 · Ctrl+S 保存 · ") + m.keyLabel("tui.select.cancel") + m.tr(" back", " 返回")
+	p.title = m.tr("Settings / Dashboard", "设置 / 首页")
+	p.help = m.tr("space toggle · [ ] move · ^S save · ", "space 切换 · [ ] 移动 · ^S 保存 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 	p.options = p.options[:0]
 	for _, w := range d.layout {
-		state := render.Variant(w.Hidden, m.tr("[off] ", "[隐藏] "), m.tr("[on]  ", "[显示] "))
-		p.options = append(p.options, option{value: w.ID, label: state + m.dashboardWidgetName(w.ID)})
+		mark := render.Variant(w.Hidden, "[ ] ", "[✓] ")
+		p.options = append(p.options, option{value: w.ID, label: mark + m.dashboardWidgetName(w.ID)})
 	}
 	p.options = append(p.options, option{value: dashboardWelcomeID, label: m.tr("Welcome message…", "欢迎语…")}, option{value: dashboardRestoreID, label: m.tr("Restore default layout", "恢复默认布局")}, option{value: dashboardApplyID, label: m.tr("Apply and save", "应用并保存")})
 	p.selectValue(selected)
@@ -98,8 +100,9 @@ func (m *Model) refreshDashboardSettings(p *popup, selected string) {
 
 func (m *Model) editDashboardWelcomeDraft(d *dashboardPage) {
 	p := newPopup(kindEditor, m.tr("Dashboard welcome message", "Dashboard 欢迎语"))
+	p.hasEdit = true
 	p.message = m.tr("One line per row. Leave blank to hide the heading.", "每行一段。留空可隐藏标题。")
-	p.help = m.tr("Ctrl+S keep in draft · ", "Ctrl+S 更新草稿 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
+	p.help = m.tr("^S keep in draft · ", "^S 更新草稿 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
 	initial := render.DashboardWelcomeText(d.welcome, m.language)
 	p.edit.SetValue(initial)
 	p.submit = func(_ *Model, value string) tea.Cmd {

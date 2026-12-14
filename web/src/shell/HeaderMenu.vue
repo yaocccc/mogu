@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { findCommand, runCommand } from '@/ext'
 import { activeTab, closeSession, isDraft, sessions, tabMeta } from '@/stores/sessions'
-import { logicalSessions } from '@/stores/daemon'
+import { liveByLogicalId, logicalSessions } from '@/stores/daemon'
 import { routed } from '@/stores/routes'
 import { copy } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -11,7 +11,7 @@ import { ActionMenu, type MenuEntry } from '@/ui'
 /**
  * The top bar's ⋯ menu: actions on the viewed session that already exist
  * elsewhere. Commands run through the command registry (/name, /fork,
- * /delete), so a feature that is not installed simply has no entry; none
+ * /archive, /delete), so a feature that is not installed simply has no entry; none
  * is red. A draft (New session) has only "Copy directory".
  */
 const entries = computed<MenuEntry[]>(() => {
@@ -30,7 +30,10 @@ const entries = computed<MenuEntry[]>(() => {
   if (tab.cwd) out.push({ id: 'copy-cwd', label: t('Copy directory', '复制工作目录'), icon: 'folder', run: () => copy(tab.cwd, t('directory', '工作目录')) })
   if (file) out.push({ id: 'copy-file', label: t('Copy session file path', '复制会话文件路径'), icon: 'copy', run: () => copy(file, t('session file path', '会话文件路径')) })
   if (sessions.active.includes(tab.id) && !isDraft(tab)) out.push({ id: 'close', label: t('Close', '关闭'), icon: 'x', run: () => closeSession(tab.id) })
-  if (saved && cmd('delete')) out.push({ id: 'delete', label: file ? t('Delete…', '删除…') : t('Hide…', '隐藏…'), icon: 'trash', run: () => runCommand('/delete', tab) })
+  if (saved && cmd('archive')) out.push({ id: 'archive', label: t('Archive…', '归档…'), icon: 'archive', run: () => runCommand('/archive', tab) })
+  const info = (tab.logicalId && liveByLogicalId(tab.logicalId)) || tabMeta(tab)
+  const canDelete = file || (tab.logicalId && logicalSessions() && (info?.nativeDelete || info?.deleteAll))
+  if (saved && canDelete && cmd('delete')) out.push({ id: 'delete', label: t('Delete…', '删除…'), icon: 'trash', run: () => runCommand('/delete', tab) })
   return out
 })
 </script>

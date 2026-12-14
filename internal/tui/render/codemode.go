@@ -110,7 +110,7 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 		case "ok":
 			symbol, color = "✓", theme.Success
 		case "running":
-			symbol, color = "⋯", theme.Warning
+			symbol, color = "○", visualDim(theme)
 		case "error":
 			symbol, color = "✗", theme.Error
 		case "cancelled":
@@ -175,7 +175,7 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 	if item.Error || state == "failed" {
 		appendSection(visualWrap(paint(tr(theme, "Script failed", "脚本失败"), theme.Error), width))
 	} else if item.Running && len(details.Calls) == 0 {
-		appendSection(visualWrap(paint(tr(theme, "Running…", "运行中…"), theme.Warning), width))
+		appendSection(visualWrap(paint(tr(theme, "○ Running", "○ 运行中"), visualDim(theme)), width))
 	}
 	if details.FullOutputPath != "" {
 		appendSection(visualWrap(paint("Full output: "+oneLine(details.FullOutputPath), theme.Muted), width))

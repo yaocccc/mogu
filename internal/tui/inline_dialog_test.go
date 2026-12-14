@@ -2,6 +2,8 @@ package tui
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,6 +11,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
 func TestInlineDialogLeavesComposerUsable(t *testing.T) {
@@ -32,6 +36,29 @@ func TestInlineDialogLeavesComposerUsable(t *testing.T) {
 	var reply proto.DialogResponse
 	expect(t, d, proto.MethodSessionDialog, &reply)
 	require.Thatf(t, reply.Cancelled && tb.ask == nil, "cancel: %+v", reply)
+}
+
+func TestInlineDialogShortcutHints(t *testing.T) {
+	m, d := modelFixture(t)
+	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"tui.input.submit":"alt+enter","tui.select.confirm":[],"tui.select.cancel":"ctrl+u"}}`), 0600))
+	_, keys, err := config.Load()
+	require.NoError(t, err)
+	m.opts.Keys = keys
+	tb := focusLive(t, m, d, "a")
+	withDialogs(t, m, "a", proto.Dialog{ID: "q", Title: "Editor", Method: "editor"})
+	p := tb.ask
+	require.Thatf(t, m.askHelp(p, "") == "tab 稍后 · ^U 取消 · ^J 换行 · ^S 确认", "got %q", m.askHelp(p, ""))
+	m.setLanguage(i18n.English)
+	require.Thatf(t, m.askHelp(p, p.help) == "tab later · ^U cancel · ^J 换行 · ^S 确认", "got %q", m.askHelp(p, p.help))
+	tb.askFocus = false
+	require.Thatf(t, m.askHelp(p, "") == "alt+⏎ / F6 answer", "got %q", m.askHelp(p, ""))
+	press(t, m, key(tea.KeyEnter, tea.ModAlt))
+	require.That(t, tb.askFocus, "the displayed submit chord did not focus the dialog")
+	press(t, m, key('u', tea.ModCtrl))
+	var reply proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Cancelled, "the displayed cancel chord did not cancel")
 }
 
 func TestInlineDialogWrappedOptions(t *testing.T) {

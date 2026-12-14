@@ -24,7 +24,7 @@ func TestToolGroupHasNoAutomaticPreviews(t *testing.T) {
 	for _, want := range []string{"› 4 calls"} {
 		require.Thatf(t, strings.Contains(plain, want), "missing %s: %s", want, plain)
 	}
-	if strings.Contains(plain, "✓ first") || strings.Contains(plain, "✓ second") || strings.Contains(plain, "✓ third") || strings.Contains(plain, "⋯ fourth") || strings.Contains(plain, "……") || strings.Contains(plain, "hidden output") {
+	if strings.Contains(plain, "✓ first") || strings.Contains(plain, "✓ second") || strings.Contains(plain, "✓ third") || strings.Contains(plain, "○ fourth") || strings.Contains(plain, "……") || strings.Contains(plain, "hidden output") {
 		t.Fatal("preview exposed extra tools or results")
 	}
 	items[3].Running = false

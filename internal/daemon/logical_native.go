@@ -74,7 +74,7 @@ func (s *Server) mutateLogicalPi(ctx context.Context, row catalog.Logical, m cat
 		}
 		return err
 	}
-	return s.withLogicalMutation(ctx, row.ID, kind, name, check, mutate)
+	return s.withLogicalMutation(ctx, row, kind, name, check, mutate)
 }
 
 func (s *Server) withPiMutation(ctx context.Context, row catalog.Logical, m catalog.Member, run func(*session.MutationFile) error) error {
@@ -121,12 +121,24 @@ const (
 	deleteAllMembers
 )
 
-func (s *Server) withLogicalMutation(ctx context.Context, id string, kind mutationKind, name string, check func(context.Context) error, mutate func(nativeCommit) error) error {
+func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, kind mutationKind, name string, check func(context.Context) error, mutate func(nativeCommit) error) error {
+	id := row.ID
 	release, err := s.reserveLogicalOpen(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer release()
+	// Restore takes the same reservation. Recheck before touching a writer
+	// or native history in case another client restored the row while we waited.
+	if row.Hidden && kind != renamePi {
+		current, err := s.index.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !current.Hidden {
+			return logicalUnavailable("delete_changed")
+		}
+	}
 	s.mu.Lock()
 	h := s.byLogical[id]
 	s.mu.Unlock()

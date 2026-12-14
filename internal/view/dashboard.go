@@ -53,7 +53,7 @@ type PluginMeter struct {
 	ResetAt int64   `json:"resetAt,omitempty"` // optional countdown target, Unix ms
 }
 
-const ActivityWeeks = 26
+const ActivityWeeks = 36
 const ActivityDays = ActivityWeeks * 7
 
 type ActivityWindow struct {

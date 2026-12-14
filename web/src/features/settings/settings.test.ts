@@ -77,6 +77,48 @@ describe('settings dialog', () => {
     expect(prefs.loadPref('theme', null)).toBe('dracula')
   })
 
+  it('shows one group at a time, opens a named group and falls back to the first', async () => {
+    const env = await setup()
+    const { mount } = await import('@vue/test-utils')
+    const Modal = (await import('./SettingsModal.vue')).default
+    const ids = env.ext.settingsSections().map((s) => s.id)
+    expect(ids.slice(0, 1)).toEqual(['appearance'])
+    expect(ids).toContain('connection')
+
+    const w = mount(Modal, { attachTo: document.body })
+    await flush()
+    const tabs = w.findAll('[role="tab"]')
+    expect(tabs.map((b) => b.attributes('data-testid'))).toEqual(ids.map((id) => 'settings-tab-' + id))
+    const shown = () => w.findAll('[data-section]').map((s) => s.attributes('data-section'))
+    expect(shown()).toEqual(['appearance'])
+    expect(w.get('[data-testid="settings-tab-appearance"]').attributes('aria-selected')).toBe('true')
+    expect(w.find('[data-testid="settings-connection"]').exists()).toBe(false)
+
+    await w.get('[data-testid="settings-tab-connection"]').trigger('click')
+    expect(shown()).toEqual(['connection'])
+    expect(w.find('[data-testid="settings-connection"]').exists()).toBe(true)
+    expect(w.find('[data-testid="setting-thinking"]').exists()).toBe(false)
+    expect(w.get('[data-testid="settings-tab-connection"]').attributes('aria-selected')).toBe('true')
+    expect(w.get('[data-testid="settings-tab-appearance"]').attributes('tabindex')).toBe('-1')
+
+    // Arrow keys move between groups.
+    await w.get('[role="tablist"]').trigger('keydown', { key: 'Home' })
+    expect(shown()).toEqual(['appearance'])
+    await w.get('[role="tablist"]').trigger('keydown', { key: 'ArrowUp' })
+    expect(shown()).toEqual([ids[ids.length - 1]])
+    w.unmount()
+
+    const direct = mount(Modal, { props: { section: 'connection' }, attachTo: document.body })
+    await flush()
+    expect(direct.findAll('[data-section]').map((s) => s.attributes('data-section'))).toEqual(['connection'])
+    direct.unmount()
+
+    const unknown = mount(Modal, { props: { section: 'no-such' }, attachTo: document.body })
+    await flush()
+    expect(unknown.findAll('[data-section]').map((s) => s.attributes('data-section'))).toEqual(['appearance'])
+    unknown.unmount()
+  })
+
   it('defaults the language to the browser language', async () => {
     const { i18n } = await setup()
     expect(i18n.detectLanguage(['zh-CN', 'en'])).toBe('zh')
@@ -104,7 +146,7 @@ describe('settings commands', () => {
     expect(ui.ui.columnWidth).toBe(900)
   })
 
-  it('/setting opens one dialog, scrolled to a section', async () => {
+  it('/setting opens one dialog on a group', async () => {
     const { ext, ui } = await setup()
     ext.runCommand('/setting connection', null)
     ext.runCommand('/setting', null)

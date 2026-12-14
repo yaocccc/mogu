@@ -446,7 +446,7 @@ describe('routed operation recovery', () => {
     try {
       if (hidden) {
         await reply(Methods.SessionsList,{sessions:[]})
-        await w.get('input[type=checkbox]').setValue(true)
+        await w.get('[data-testid=resume-archived]').trigger('click')
       }
       await reply(Methods.SessionsList,{sessions:[row]})
       await w.get('[data-testid=resume-filter]').setValue('cold')
@@ -454,7 +454,7 @@ describe('routed operation recovery', () => {
       // Another client removes the row from this scope, then restores it.
       sock().event('sessions.changed',{})
       await flush()
-      const params = {cwd:'/p',limit:500,...(hidden?{hidden:true}:{})}
+      const params = {cwd:hidden?'':'/p',limit:500,...(hidden?{hidden:true}:{})}
       expect(pending(Methods.SessionsList)?.params).toEqual(params)
       await reply(Methods.SessionsList,{sessions:[]})
       expect(w.find('[role=option]').exists()).toBe(false)
@@ -1190,6 +1190,28 @@ describe('routed operation recovery', () => {
     expect(store.activeTabs.value).toEqual([])
     expect(store.isDraft(store.activeTab.value)).toBe(true)
     expect(store.activeTab.value?.draft).toBe('unsent')
+  })
+
+  it('stops loading when reopening is refused while connected, and Retry sync opens it again', async () => {
+    localStorage.clear()
+    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+      v: 2, fresh: {}, drafts: { 'logical:kept': { draft: 'unsent', at: 1 } },
+      viewed: 'kept', logicalTabs: [{ logicalId: 'kept', cwd: '/p' }],
+    }))
+    const { store, fail, pending, reply } = await setup({ features }, true)
+    await fail(Methods.SessionOpen, 'unavailable')
+    const tab = store.activeTab.value!
+    expect([tab.logicalId, tab.phase, tab.session, tab.draft]).toEqual(['kept', 'sync-failed', '', 'unsent'])
+    // An online timeout is treated the same; no automatic retry.
+    void store.resubscribe(tab)
+    await flush()
+    await fail(Methods.SessionOpen, 'unknown')
+    expect(tab.phase).toBe('sync-failed')
+    expect(pending(Methods.SessionOpen)).toBeUndefined()
+    void store.resubscribe(tab)
+    await flush()
+    expect((await reply(Methods.SessionOpen, { session: { session: 'h', logicalId: 'kept' } })).params).toEqual({ logicalId: 'kept' })
+    expect(pending(Methods.SessionSubscribe)).toBeDefined()
   })
 
   it('looks up parked titles from another project without reopening or mixing sessions', async () => {

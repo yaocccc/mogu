@@ -10,9 +10,16 @@ import { Region } from '@/ui'
 import { GUTTER_VAR } from '@/ext'
 import PaneResizer from './PaneResizer.vue'
 import MainHeader from './MainHeader.vue'
+import TranscriptSkeleton from './TranscriptSkeleton.vue'
 
 const tab = activeTab
 const empty = computed(() => isEmptyTab(tab.value))
+// Never cover a usable snapshot (including during reconnect), or an optimistic first turn.
+const loading = computed(() => {
+  const view = tab.value
+  return view && !view.snapshot && !view.pending && !view.firstEcho &&
+    (view.phase === 'opening' || view.phase === 'subscribing')
+})
 const items = computed(() => tab.value?.snapshot?.items ?? [])
 const showInspector = computed(() => ui.inspector.length > 0)
 const sidebarRight = computed(() => ui.sidebarSide === 'right')
@@ -96,7 +103,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </div>
       <Region id="main.header" />
       <div class="relative min-h-0 flex-1">
-        <Region v-if="empty" id="main.empty" single :tab="tab" />
+        <TranscriptSkeleton v-if="loading" />
+        <Region v-else-if="empty" id="main.empty" single :tab="tab" />
         <Region v-else id="transcript" single :items="items" :session="tab?.session ?? ''" :readonly="false" />
       </div>
       <!-- Under the transcript: centred on the same width as the messages. -->

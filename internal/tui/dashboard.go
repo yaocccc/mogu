@@ -236,13 +236,8 @@ func (m *Model) dashboardForget() {
 func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	key := func(action, preferred, fallback string) string {
 		s := m.compactKey(action, preferred)
-		switch {
-		case s == "—":
+		if s == "—" {
 			return fallback
-		case strings.HasPrefix(s, "^"):
-			return strings.ToUpper(s)
-		case s == "shift+tab":
-			return "Shift+Tab"
 		}
 		return s
 	}
@@ -250,7 +245,7 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	d := render.Dashboard{Welcome: m.opts.DashboardWelcome, Layout: m.opts.Dashboard, Shortcuts: []render.DashboardShortcut{
 		{Key: key("app.model.select", "ctrl+l", "/model"), Label: tr("Select model", "选择模型")},
 		{Key: key("app.thinking.cycle", "shift+tab", tr("Unbound", "未绑定")), Label: tr("Thinking level", "思考档位")},
-		{Key: key("app.session.resume", "ctrl+y", "/resume"), Label: tr("Resume session", "恢复会话")},
+		{Key: key("app.session.resume", "ctrl+r", "/resume"), Label: tr("Resume session", "恢复会话")},
 		{Key: "/help", Label: tr("All shortcuts", "全部快捷键")},
 	}}
 	if g := &m.dash; g.gitCwd == t.cwd {

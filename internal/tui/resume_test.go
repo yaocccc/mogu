@@ -1,0 +1,335 @@
+package tui
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+func TestResumeBackendScopes(t *testing.T) {
+	m, d := modelFixture(t)
+	m.logical, m.routes = true, true
+	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{BackendID: "archived", BackendName: "Pi", RouteID: "one"},
+		{BackendID: "archived", BackendName: "Pi", RouteID: "two"},
+		{BackendID: "all", BackendName: "Pi", RouteID: "other"},
+	}}
+	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		var q proto.SessionsListParams
+		_ = json.Unmarshal(f.Params, &q)
+		switch {
+		case q.Cwd != "":
+			return proto.SessionsListResult{
+				Discovery: []proto.ScanStatus{{Instance: "all"}, {Instance: "project"}, {Instance: ""}},
+				Sessions:  []proto.SessionSummary{{Source: "mixed"}, {Source: "old"}, {Source: ""}},
+			}, nil
+		case q.Hidden:
+			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "archived", Name: "find hidden"}}}, nil
+		case q.Cursor == "":
+			return proto.SessionsListResult{Next: "more", Sessions: []proto.SessionSummary{
+				{LogicalID: "else", Source: "all", Name: "find wrong", SelectedRoute: "one"},
+			}}, nil
+		default:
+			return proto.SessionsListResult{Sessions: []proto.SessionSummary{
+				{LogicalID: "right", Source: "archived", Name: "find right", SelectedRoute: "other", Cwd: "/elsewhere"},
+				{LogicalID: "unknown", Source: "mixed", Name: "find mixed"},
+			}}, nil
+		}
+	})
+	press(t, m, key('r', tea.ModCtrl))
+	expect(t, d, proto.MethodSessionsList, nil)
+	p := m.top()
+	filters := m.resumeFilters(p)
+	want := []pickerFilter{{"backend:archived", "Pi (archived)"}, {"backend:all", "Pi (all)"}, {"backend:project", "project"}, {"backend:old", "old"}}
+	require.That(t, len(filters) == 3+len(want) && slices.Equal(filters[3:], want), filters)
+	p.edit.SetValue("find")
+	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
+	expect(t, d, proto.MethodSessionsList, nil)
+	expect(t, d, proto.MethodSessionsList, nil)
+	mustContain(t, m, "find hidden")
+	old := request{version: p.version, cursor: "stale"}
+	press(t, m, key(tea.KeyTab))
+	for _, cursor := range []string{"", "more"} {
+		var q proto.SessionsListParams
+		expect(t, d, proto.MethodSessionsList, &q)
+		require.That(t, q.Cwd == "" && !q.Hidden && q.Cursor == cursor, q)
+	}
+	drain(t, m, m.resumeReady(old, proto.SessionsListResult{Next: "stale", Discovery: []proto.ScanStatus{{Instance: "stale"}}}))
+	noRequest(t, d)
+	mustContain(t, m, "find right", "/elsewhere")
+	mustNotContain(t, m, "find wrong", "find mixed", "find hidden")
+	require.That(t, p.resumeBackend == "archived" && !p.hidden && p.edit.Value() == "find" && len(p.options) == 1, p.options)
+	drain(t, m, m.refreshResume())
+	require.That(t, slices.Equal(m.resumeFilters(p), filters) && p.resumeBackend == "archived" && len(p.options) == 1, m.resumeFilters(p))
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	require.That(t, p.hidden && p.resumeBackend == "" && p.edit.Value() == "find", p.resumeFilter())
+	m.logical = false
+	require.That(t, len(m.resumeFilters(p)) == 2, "legacy daemon exposed backend tabs")
+}
+
+func TestResumeBackendOverflow(t *testing.T) {
+	m, _ := modelFixture(t)
+	m.logical, m.routes = true, true
+	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{BackendID: "just-one", BackendName: strings.Repeat("长", 60)}, {BackendID: "second", BackendName: "Codex"}}}
+	m.update(tea.WindowSizeMsg{Width: 40, Height: 22})
+	drain(t, m, m.openResume(false))
+	p := m.top()
+	screen(m)
+	box := m.lay.popup
+	for i := 0; i < 4 && p.resumeBackend == ""; i++ {
+		g := m.lay.popup
+		last := g.filters[len(g.filters)-1]
+		require.That(t, last.label == "›" && last.x+last.width <= g.w-4, g.filters)
+		drain(t, m, m.update(tea.MouseClickMsg{X: m.lay.mainX + g.x + 2 + last.x, Y: g.y + 1, Button: tea.MouseLeft}))
+		screen(m)
+	}
+	g := m.lay.popup
+	require.That(t, p.resumeBackend == "just-one" && g.w == box.w && g.h == box.h && g.editY == 3, g.filters)
+	row := m.filterRow(g.filters, p.resumeFilter(), -1)
+	require.That(t, strings.Contains(row, "长") && !strings.Contains(row, "│") && ansi.StringWidth(row) <= g.w-4 && g.filters[0].label == "‹", row)
+	drain(t, m, m.update(tea.MouseClickMsg{X: m.lay.mainX + g.x + 2, Y: g.y + 1, Button: tea.MouseLeft}))
+	require.That(t, p.hidden, "cannot click back to archive")
+}
+
+func TestResumeBackendScanStops(t *testing.T) {
+	m, d := modelFixture(t)
+	m.logical = true
+	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		var q proto.SessionsListParams
+		_ = json.Unmarshal(f.Params, &q)
+		return proto.SessionsListResult{Discovery: []proto.ScanStatus{{Instance: "other"}, {Instance: "solo"}}, Next: q.Cursor + "x"}, nil
+	})
+	drain(t, m, m.openResume(false))
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	p := m.top()
+	require.That(t, p.resumeBackend == "solo" && p.nextPage != "" && len(p.options) == 1 && p.options[0].disabled, p.options)
+	mustContain(t, m, "^L")
+	mustNotContain(t, m, "Ctrl+")
+	mustNotContain(t, m, "没有历史会话")
+	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "solo", Name: "found"}}}, nil
+	})
+	press(t, m, key('l', tea.ModCtrl))
+	require.That(t, len(p.options) == 1 && p.options[0].label == "found", p.options)
+
+	// A broken cursor must not trigger a continuous loop or allow Ctrl+L to
+	// append the same page a second time.
+	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		var q proto.SessionsListParams
+		_ = json.Unmarshal(f.Params, &q)
+		result := proto.SessionsListResult{Next: "same"}
+		if q.Cursor != "" {
+			result.Sessions = []proto.SessionSummary{{Source: "solo", Name: "once"}}
+		}
+		return result, nil
+	})
+	drain(t, m, m.refreshResume())
+	require.That(t, p.nextPage == "" && len(p.options) == 1 && p.options[0].label == "once", p.options)
+}
+
+// A single backend instance, however many routes or sources name it, adds no
+// filter; a second distinct instance adds both.
+func TestResumeSingleBackend(t *testing.T) {
+	m, d := modelFixture(t)
+	m.logical, m.routes = true, true
+	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{BackendID: "pi", BackendName: "Pi", RouteID: "one"},
+		{BackendID: "pi", BackendName: "Pi", RouteID: "two"},
+	}}
+	list := proto.SessionsListResult{
+		Discovery: []proto.ScanStatus{{Instance: "pi"}, {Instance: ""}},
+		Sessions:  []proto.SessionSummary{{Source: "pi"}, {Source: "mixed"}, {Source: ""}},
+	}
+	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return list, nil })
+	drain(t, m, m.openResume(false))
+	p := m.top()
+	ids := func() (out []string) {
+		for _, f := range m.resumeFilters(p) {
+			out = append(out, f.id)
+		}
+		return out
+	}
+	require.That(t, slices.Equal(ids(), []string{"project", "all", "archived"}), ids())
+	tabs := m.filterRow(m.resumeTabs(p, 68), p.resumeFilter(), -1)
+	require.That(t, !strings.Contains(tabs, "│"), tabs)
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	require.That(t, p.hidden && p.resumeBackend == "", p.resumeFilter())
+	press(t, m, key(tea.KeyTab))
+	require.That(t, !p.hidden && !p.scopeAll && p.resumeBackend == "", p.resumeFilter())
+
+	list.Sessions = append(list.Sessions, proto.SessionSummary{Source: "codex"})
+	drain(t, m, m.refreshResume())
+	require.That(t, slices.Equal(ids(), []string{"project", "all", "archived", "backend:pi", "backend:codex"}), ids())
+}
+
+func TestResumeLayout(t *testing.T) {
+	m, d := modelFixture(t)
+	m.logical, m.routes = true, true
+	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{BackendID: "pi", BackendName: "Pi"}, {BackendID: "codex", BackendName: "Codex"},
+	}}
+	m.update(tea.WindowSizeMsg{Width: 64, Height: 32})
+	now := time.Now()
+	rows := []proto.SessionSummary{
+		{LogicalID: "s1", Name: "会话归档功能", Source: "pi", Session: "1", Status: proto.StatusWorking, SelectedRoute: "codex"},
+		{LogicalID: "s2", Name: "Todos 展示优化", Source: "codex", Session: "2", Status: proto.StatusWorking},
+		{LogicalID: "s3", Name: "Web与TUI设置重构", Source: "pi", Session: "3", Status: proto.StatusIdle},
+		{LogicalID: "s4", Name: "TUI消息区界面优化", Source: "pi"},
+		{LogicalID: "s5", Name: "项目测试耗时", Source: "codex"},
+		{LogicalID: "s6", Name: "插件通知与职责优化", Source: "pi"},
+		{LogicalID: "s7", Name: "WebUI界面优化", Source: "pi"},
+		{LogicalID: "s8", Name: "Lua插件直发Webhook", Source: "codex"},
+	}
+	for i := range rows {
+		rows[i].Modified = now.Add(-time.Duration(i+1) * time.Minute).UnixMilli()
+	}
+	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionsListResult{Sessions: rows}, nil
+	})
+	drain(t, m, m.openResume(false))
+	expect(t, d, proto.MethodSessionsList, nil)
+	box := strings.Split(m.View().Content, "\n")
+	g := m.lay.popup
+	box = box[g.y : g.y+g.h]
+	for i, s := range box {
+		x := g.x + m.lay.mainX
+		box[i] = ansi.Strip(ansi.Cut(s, x, x+g.w))
+	}
+	require.That(t, strings.Contains(box[1], "已归档  │  Pi") && strings.Contains(box[1], "Codex"), box[1])
+	require.That(t, strings.Count(box[1], "│") == 3, box[1]) // two frame edges, one divider
+	for i, s := range rows {
+		row := box[g.optionY+i]
+		prefix := "│   "
+		if i == 0 {
+			prefix = "│ ▎ "
+		}
+		require.That(t, strings.HasPrefix(row, prefix+s.Name), row)
+		for _, hidden := range []string{"●", "pi", "codex", "working", "idle"} {
+			require.That(t, !strings.Contains(row, hidden), row)
+		}
+	}
+	// The divider and both margins are not part of either adjacent hit area.
+	pi := g.filters[3]
+	for x := pi.x - 3; x < pi.x; x++ {
+		drain(t, m, m.update(tea.MouseClickMsg{X: m.lay.mainX + g.x + 2 + x, Y: g.y + 1, Button: tea.MouseLeft}))
+		noRequest(t, d)
+	}
+	drain(t, m, m.update(tea.MouseClickMsg{X: m.lay.mainX + g.x + 2 + pi.x, Y: g.y + 1, Button: tea.MouseLeft}))
+	require.That(t, m.top().resumeBackend == "pi", m.top().resumeFilter())
+}
+
+func TestResumeRowStyle(t *testing.T) {
+	m, d := modelFixture(t)
+	m.logical = true
+	m.cur.logicalID = "viewing"
+	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{
+			{LogicalID: "first", Name: "First \x1b[31mred"},
+			{LogicalID: "viewing", Name: "Viewed"},
+			{LogicalID: "third", Name: strings.Repeat("long ", 30)},
+		}}, nil
+	})
+	drain(t, m, m.openResume(false))
+	rowOf := func(title string) string {
+		for _, r := range strings.Split(m.View().Content, "\n") {
+			if strings.Contains(ansi.Strip(r), title) {
+				return r
+			}
+		}
+		t.Fatalf("no row %q:\n%s", title, screen(m))
+		return ""
+	}
+	check := func(cursor, other string) {
+		t.Helper()
+		on, off := rowOf(cursor), rowOf(other)
+		require.Thatf(t, strings.Contains(ansi.Strip(on), "▎ "+cursor) && strings.Contains(on, "\x1b[48;2;57;64;66m"), "cursor row: %q", on)
+		require.Thatf(t, !strings.Contains(ansi.Strip(off), "▎") && !strings.Contains(off, "48;2;57;64;66"), "plain row: %q", off)
+		require.Thatf(t, strings.Contains(on, paint(cursor, m.opts.Theme.Text)), "title color: %q", on)
+	}
+	check("First red", "Viewed")
+	require.That(t, !strings.Contains(rowOf("First red"), "\x1b[31m"), "unsafe title")
+	viewed := ansi.Strip(rowOf("Viewed"))
+	require.Thatf(t, strings.Contains(viewed, "✓") && !strings.Contains(ansi.Strip(rowOf("First red")), "✓"), "mark: %q", viewed)
+	press(t, m, key(tea.KeyDown))
+	check("Viewed", "First red")
+	require.That(t, strings.Contains(ansi.Strip(rowOf("Viewed")), "✓"), "mark moved")
+	// Truncated rows keep the box width; every row reserves the ✓ column.
+	long, view := ansi.Strip(rowOf("long long")), ansi.Strip(rowOf("Viewed"))
+	require.Thatf(t, strings.Contains(long, "…") && ansi.StringWidth(long) == ansi.StringWidth(view), "width: %q %q", long, view)
+	require.Thatf(t, strings.HasSuffix(strings.TrimRight(long, " │"), "…") && strings.HasPrefix(long[strings.LastIndex(long, "…")+len("…"):], "     │"), "reserved column: %q", long)
+	// Two cells of right padding separate ✓ from the border, as in the model picker.
+	require.Thatf(t, strings.HasPrefix(view[strings.Index(view, "✓")+len("✓"):], "   │"), "right padding: %q", view)
+	help := ansi.Strip(m.View().Content)
+	require.Thatf(t, strings.Contains(help, "⏎ 打开   tab 范围   ^R 重命名   ^D 删除   esc 关闭") && !strings.Contains(help, "Del/") && !strings.Contains(help, "F2") && !strings.Contains(help, "Ctrl+"), "help: %s", help)
+}
+
+// The filter is a search field; times share one right-aligned column before
+// the ✓ column and its padding, however long the title or directory.
+func TestResumeSearchAndTimeColumn(t *testing.T) {
+	m, d := modelFixture(t)
+	m.logical = true
+	m.cur.logicalID = "viewing"
+	now := time.Now()
+	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{
+			{LogicalID: "a", Name: "短", Cwd: "/srv/a", Modified: now.UnixMilli()},
+			{LogicalID: "viewing", Name: "中文标题" + strings.Repeat("很长", 30), Cwd: "/srv/" + strings.Repeat("deep/", 20), Modified: now.Add(-3 * time.Hour).UnixMilli()},
+			{LogicalID: "c", Name: "Old", Cwd: "/srv/c", Modified: now.Add(-400 * 24 * time.Hour).UnixMilli()},
+			{LogicalID: "d", Name: "Timeless"},
+		}}, nil
+	})
+	drain(t, m, m.openResume(false))
+	p := m.findPopup("resume")
+	press(t, m, key(tea.KeyTab)) // All projects: directories are shown
+	require.That(t, p.scopeAll, p.resumeFilter())
+	for _, width := range []int{100, 60} {
+		m.update(tea.WindowSizeMsg{Width: width, Height: 30})
+		rows := strings.Split(m.View().Content, "\n")
+		rowOf := func(title string) (string, string) {
+			for _, r := range rows {
+				if s := ansi.Strip(r); strings.Contains(s, title) && !strings.Contains(s, "─") {
+					return r, s
+				}
+			}
+			t.Fatalf("no row %q:\n%s", title, screen(m))
+			return "", ""
+		}
+		// The time's right edge sits at the same column on every row, two
+		// cells before the ✓ column (2) and its right padding (2).
+		edge := func(title, when string) int {
+			_, s := rowOf(title)
+			i := strings.Index(s, when+" ")
+			require.Thatf(t, i >= 0, "%d: no time %q in %q", width, when, s)
+			return ansi.StringWidth(s[:i]) + len(when)
+		}
+		nowEdge := edge("短", "now")
+		require.Thatf(t, edge("中文标题", "3h") == nowEdge && edge("Old", now.Add(-400*24*time.Hour).Format("2006-01-02")) == nowEdge, "%d: time columns differ", width)
+		_, viewed := rowOf("中文标题")
+		require.Thatf(t, strings.Contains(viewed, "…") && strings.Contains(viewed, "3h ✓   │"), "%d: viewed row: %q", width, viewed)
+		_, short := rowOf("短")
+		require.Thatf(t, strings.Contains(short, "/srv/a") && strings.Contains(short, "now     │"), "%d: short row: %q", width, short)
+		raw, plain := rowOf("Timeless")
+		require.Thatf(t, strings.Contains(plain, "Timeless") && !strings.Contains(raw, "\x1b[31m"), "%d: timeless row: %q", width, plain)
+		// The plain search field starts at the first cell of the inner frame.
+		field, plainField := rowOf(m.tr("Search titles or directories…", "按标题或目录搜索…"))
+		require.Thatf(t, strings.Contains(plainField, "│ "+m.tr("Search titles", "按标题")), "%d: field: %q", width, plainField)
+		require.Thatf(t, !strings.Contains(field, "🔍") && !strings.Contains(field, "48;2;"), "%d: field style: %q", width, field)
+		cur := m.View().Cursor
+		require.Thatf(t, cur != nil && ansi.StringWidth(plainField[:strings.Index(plainField, m.tr("Search", "按标题"))]) == cur.X, "%d: cursor %+v in %q", width, cur, plainField)
+	}
+	// Typing filters on the same field and keeps the scope.
+	typeText(t, m, "old")
+	view := screen(m)
+	require.Thatf(t, p.scopeAll && strings.Contains(view, "│ old") && strings.Contains(view, "Old") && !strings.Contains(view, "Timeless"), "filter: %s", view)
+	// Very narrow: the title survives; the time gives way first.
+	m.update(tea.WindowSizeMsg{Width: 26, Height: 30})
+	view = screen(m)
+	require.Thatf(t, strings.Contains(view, "Old"), "narrow: %s", view)
+}

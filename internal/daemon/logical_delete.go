@@ -136,5 +136,5 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 			return err
 		}
 	}
-	return s.withLogicalMutation(ctx, row.ID, deleteAllMembers, "", check, mutate)
+	return s.withLogicalMutation(ctx, row, deleteAllMembers, "", check, mutate)
 }

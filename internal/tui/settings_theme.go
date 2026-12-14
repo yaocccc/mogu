@@ -30,7 +30,11 @@ func (m *Model) settingsThemes(p *popup) tea.Cmd {
 		options = append(options, option{label: name, value: name, current: name == m.opts.ThemeName})
 	}
 	m.themePreview = page
-	back := p.settingPage("theme", page)
+	p.stash, p.selected, p.top = page, 0, 0
+	back := func(m *Model) tea.Cmd {
+		m.themePreview = nil
+		return m.switchSettings(p, "appearance")
+	}
 	p.options = options
 	p.title = m.tr("Settings / Theme", "设置 / 主题")
 	p.help = m.keyLabel("tui.select.confirm") + m.tr(" apply · ", " 应用 · ") + m.keyLabel("tui.select.cancel") + m.tr(" back", " 返回")

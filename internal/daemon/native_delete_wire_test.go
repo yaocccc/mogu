@@ -66,6 +66,81 @@ func TestNativeDeleteByOwningPiRoot(t *testing.T) {
 	}
 }
 
+func TestPiDeletionNotRestorable(t *testing.T) {
+	for _, tc := range []string{"active", "archived"} {
+		t.Run(tc, func(t *testing.T) {
+			f, _ := recoveryDaemon(t, richJourneyConfig(t, "pi"))
+			w := recoveryPeer(t, f)
+			row := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return len(l.Sessions) == 1 }).Sessions[0]
+			require.That(t, row.LogicalID != "" && row.File != "", row)
+			ref := proto.LogicalRef{LogicalID: row.LogicalID}
+			archived := func() []proto.SessionSummary {
+				return callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: true}).Sessions
+			}
+			if tc == "archived" {
+				w.call(proto.MethodSessionsHide, ref, nil)
+				w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "archived title"}, nil)
+				rows := archived()
+				require.That(t, len(rows) == 1 && rows[0].LogicalID == row.LogicalID && rows[0].Name == "archived title" && rows[0].File == row.File, rows)
+				require.That(t, len(discoveryList(w).Sessions) == 0, "rename restored archived session")
+			}
+			w.call(proto.MethodSessionsDelete, ref, nil)
+			_, err := os.Stat(row.File)
+			require.That(t, os.IsNotExist(err), err)
+			require.That(t, len(discoveryList(w).Sessions) == 0, "deleted session still visible")
+			rows := archived()
+			require.That(t, len(rows) == 0, rows)
+			w.fails(proto.CodeNotFound, proto.MethodSessionsRestore, ref)
+		})
+	}
+}
+
+func TestArchivedDeleteRequiresStillHidden(t *testing.T) {
+	for _, backend := range []string{"pi", "cx"} {
+		t.Run(backend, func(t *testing.T) {
+			cfg := richJourneyConfig(t, backend)
+			f, _ := recoveryDaemon(t, cfg)
+			w := recoveryPeer(t, f)
+			row := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return len(l.Sessions) == 1 }).Sessions[0]
+			file := row.File
+			if backend == "cx" {
+				require.That(t, row.DeleteAll != "", row)
+				file = filepath.Join(cfg.BackendConfigs[1].Root, "fixture-threads", row.NativeID+".json")
+			}
+			ref := proto.LogicalRef{LogicalID: row.LogicalID}
+			del := proto.SessionsDeleteParams{ArchivedID: row.LogicalID, DeleteAll: row.DeleteAll}
+			refused := func() {
+				t.Helper()
+				err := w.wait(w.send(proto.MethodSessionsDelete, del), nil)
+				require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "delete_changed", err)
+				_, statErr := os.Stat(file)
+				require.NoError(t, statErr)
+			}
+			refused()
+			w.call(proto.MethodSessionsHide, ref, nil)
+			f.connect(t).fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
+			for _, invalid := range []proto.SessionsDeleteParams{
+				{ArchivedID: row.LogicalID, File: file},
+				{ArchivedID: row.LogicalID, LogicalID: row.LogicalID},
+				{ArchivedID: row.LogicalID, Force: true},
+			} {
+				w.fails(proto.CodeBadRequest, proto.MethodSessionsDelete, invalid)
+			}
+			if backend == "cx" {
+				w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{ArchivedID: row.LogicalID})
+				w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{ArchivedID: row.LogicalID, DeleteAll: "stale"})
+			}
+			recoveryPeer(t, f).call(proto.MethodSessionsRestore, ref, nil)
+			refused()
+			w.call(proto.MethodSessionsHide, ref, nil)
+			w.call(proto.MethodSessionsDelete, del, nil)
+			_, err := os.Stat(file)
+			require.That(t, os.IsNotExist(err), err)
+			w.fails(proto.CodeNotFound, proto.MethodSessionsRestore, ref)
+		})
+	}
+}
+
 func TestDeleteAllCodexCold(t *testing.T) {
 	cfg := richJourneyConfig(t, "cx")
 	f, _ := recoveryDaemon(t, cfg)

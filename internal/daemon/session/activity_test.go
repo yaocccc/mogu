@@ -33,8 +33,8 @@ func TestActivityAllProjectsAndInheritedPrompts(t *testing.T) {
 	user := activityEntry("user-1", stamp, "user", "original")
 	legacy := activityEntry("", stamp, "user", "legacy")
 	parent := activityFixture(t, root, "a", "origin", "", user, legacy,
-		activityEntry("old", "2025-10-19T23:59:59Z", "user", "before window"),
-		activityEntry("oldest", "2025-10-20T00:00:00Z", "user", "at first midnight"),
+		activityEntry("old", "2025-08-10T23:59:59Z", "user", "before window"),
+		activityEntry("oldest", "2025-08-11T00:00:00Z", "user", "at first midnight"),
 		activityEntry("assistant", stamp, "assistant", "not a prompt"),
 		activityEntry("missing", "", "user", "undated"), "{broken")
 	fork := activityFixture(t, root, "b", "fork", parent,
@@ -47,8 +47,8 @@ func TestActivityAllProjectsAndInheritedPrompts(t *testing.T) {
 	writeSessionFixture(t, root, "not-session.jsonl", []byte(user+"\n"+user))
 	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
 	var want [ActivityDays]int
-	want[0], want[180] = 1, 4
-	if err != nil || window.Counts != want || !window.Start.Equal(time.Date(2025, 10, 20, 0, 0, 0, 0, time.UTC)) {
+	want[0], want[ActivityDays-2] = 1, 4
+	if err != nil || window.Counts != want || !window.Start.Equal(time.Date(2025, 8, 11, 0, 0, 0, 0, time.UTC)) {
 		t.Fatalf("unexpected window: %+v, %v", window, err)
 	}
 }
@@ -57,8 +57,8 @@ func TestActivityRefreshAndRollingWindow(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 4, 19, 13, 0, 0, 0, time.UTC)
 	file := activityFixture(t, root, "a", "session", "",
-		activityEntry("expired", "2025-10-19T00:00:00Z", "user", "earlier"),
-		activityEntry("oldest", "2025-10-20T00:00:00Z", "user", "initial first day"),
+		activityEntry("expired", "2025-08-10T00:00:00Z", "user", "earlier"),
+		activityEntry("oldest", "2025-08-11T00:00:00Z", "user", "initial first day"),
 		activityEntry("today", "2026-04-19T00:00:00Z", "user", "today"))
 	activityFixture(t, root, "b", "future", "", activityEntry("future", "2026-04-20T00:00:00Z", "user", "tomorrow"))
 	ctx := context.Background()
@@ -69,7 +69,7 @@ func TestActivityRefreshAndRollingWindow(t *testing.T) {
 		t.Fatalf("unchanged file was not reused: %+v, %v", window, err)
 	}
 	window, rolled, err := second.Refresh(ctx, root, now.AddDate(0, 0, 1))
-	if err != nil || window.Counts[0] != 0 || window.Counts[174] != 1 || window.Counts[175] != 1 || len(rolled.files[file].prompts) != 1 {
+	if err != nil || window.Counts[0] != 0 || window.Counts[window.TodayIndex-1] != 1 || window.Counts[window.TodayIndex] != 1 || len(rolled.files[file].prompts) != 1 {
 		t.Fatalf("incorrect rollover: %+v, %v", window, err)
 	}
 	window, _, err = rolled.Refresh(ctx, root, now.AddDate(0, 0, -1))
@@ -106,7 +106,7 @@ func TestActivityLocalDaysAcrossDST(t *testing.T) {
 		activityEntry("first", "2026-03-08T05:00:00Z", "user", "March 8 midnight"),
 		activityEntry("after", "2026-03-09T03:59:59Z", "user", "March 8 before midnight"),
 		activityEntry("next", "2026-03-09T04:00:00Z", "user", "March 9 midnight"))
-	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, time.Date(2026, 8, 30, 12, 0, 0, 0, zone))
+	window, _, err := (ActivityCache{}).Refresh(context.Background(), root, time.Date(2026, 11, 8, 12, 0, 0, 0, zone))
 	if err != nil || window.Counts[5] != 1 || window.Counts[6] != 2 || window.Counts[7] != 1 || window.Start != time.Date(2026, 3, 2, 0, 0, 0, 0, zone) {
 		t.Fatalf("local DST boundary was not respected: %+v, %v", window, err)
 	}

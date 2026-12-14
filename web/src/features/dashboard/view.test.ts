@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { ACTIVITY_DAYS } from '@/protocol/types'
 import type { DashboardStats } from '@/protocol/types'
 import { flush } from '../../../tests/helpers'
 
 const DAY = 86_400_000
+const FIXTURE_WEEKS = 36
 
 async function setup() {
   vi.resetModules()
@@ -25,8 +25,8 @@ async function setup() {
 function windowFor(now: number, calendar: typeof import('./calendar'), stats?: DashboardStats) {
   const today = calendar.formatDay(Math.floor(now / DAY) * DAY)
   const weekday = (new Date(today + 'T00:00:00Z').getUTCDay() + 6) % 7
-  const todayIndex = 25 * 7 + weekday
-  const counts = new Array(ACTIVITY_DAYS).fill(0)
+  const todayIndex = (FIXTURE_WEEKS - 1) * 7 + weekday
+  const counts = new Array(FIXTURE_WEEKS * 7).fill(0)
   counts[todayIndex] = 3
   counts[todayIndex - 1] = 1
   return { start: calendar.addDays(today, -todayIndex), todayIndex, counts, asOf: now, zone: 'UTC', stats }
@@ -39,7 +39,7 @@ const stats: DashboardStats = {
   todayTools: 0,
   models: [{ name: 'fixture-model', count: 4 }],
   projects: [{ name: '/home/u/proj', count: 5 }],
-  byWeeks: Array.from({ length: 26 }, (_, i) => ({ sessions: 3 + i, projects: 1 })),
+  byWeeks: Array.from({ length: FIXTURE_WEEKS }, (_, i) => ({ sessions: 3 + i, projects: 1 })),
   input: 1200,
   output: 300,
   cacheRead: 0,
@@ -90,7 +90,8 @@ describe('dashboard view', () => {
     expect(text).toContain('1.2K') // known input
     expect(text).toContain('25.0%') // cache hit
     expect(w.find('[data-testid="widget-plugin-meters"]').exists()).toBe(false)
-    expect(text).toMatch(/\d+ sessions · 1 active project/)
+    expect(text).toContain('36 weeks')
+    expect(text).toContain('38 sessions · 1 active project')
     w.unmount()
   })
 
@@ -147,6 +148,42 @@ describe('dashboard view', () => {
     expect(cards()).toHaveLength(0)
     expect(w.text()).toContain('所有组件都已隐藏')
     w.unmount()
+  })
+
+  it('hides one plugin\'s meters locally without touching the snapshot, and reports meter plugins', async () => {
+    const { state, layout, EmptyMain } = await setup()
+    const meters = await import('@/stores/pluginMeters')
+    ;(await import('./index')).install()
+    for (const id of layout.WIDGET_IDS) if (id !== 'plugin-meters') layout.toggleWidget(id)
+    const w = mount(EmptyMain, { props: { tab: null } })
+    const cards = () => w.findAll('[data-testid="widget-plugin-meters"]')
+    const snapshot = { revision: 1, pluginMeters: [
+      { id: 'planUsage', title: 'Plan', meters: [{ label: 'Week', percent: 10 }] },
+      { id: 'other', title: 'Other', meters: [{ label: 'Load', percent: 5 }] },
+    ] }
+    state.dash.data = snapshot
+    await flush()
+    expect(meters.pluginMeters.reported).toEqual(['planUsage', 'other'])
+    expect(cards()).toHaveLength(2)
+    meters.togglePluginMeters('planUsage')
+    await flush()
+    expect(cards().map((c) => c.find('h3').text())).toEqual(['Other'])
+    expect(state.dash.data.pluginMeters).toHaveLength(2)
+    expect(meters.pluginMeters.reported).toEqual(['planUsage', 'other'])
+    expect(layout.enabled('plugin-meters')).toBe(true)
+    meters.togglePluginMeters('other')
+    await flush()
+    expect(cards()).toHaveLength(0)
+    expect(w.text()).toContain('All widgets are hidden')
+    layout.toggleWidget('plugin-meters')
+    await flush()
+    expect(meters.pluginMeters.widgetOn).toBe(false)
+    w.unmount()
+
+    // The preference survives a reload.
+    vi.resetModules()
+    const again = await import('@/stores/pluginMeters')
+    expect(again.pluginMeters.hidden).toEqual(['planUsage', 'other'])
   })
 
   it('follows the layout and hides the heading for an empty welcome', async () => {

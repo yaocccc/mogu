@@ -12,7 +12,7 @@ import (
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
-var activityCallLabel = regexp.MustCompile(`[›⌄⋯] [0-9]+ calls`)
+var activityCallLabel = regexp.MustCompile(`[›⌄○] [0-9]+ calls`)
 
 // AnimateToolActivity overlays a highlight on the original foreground colors.
 // It never dims semantic colors or changes the cached, selectable document.
@@ -27,34 +27,9 @@ func AnimateToolActivity(row string, theme config.Theme, frame int) string {
 	return animateForeground(row, theme, frame, start, end)
 }
 
-// AnimateWorkingLine sweeps a soft dim band across normal text. Unlike tool
-// activity it never adds a highlight or borrows the input border palette.
-func AnimateWorkingLine(row string, theme config.Theme, frame int) string {
-	plain := ansi.Strip(row)
-	normal, ok := themeRGB(theme.Text)
-	dim, hasDim := themeRGB(visualDim(theme))
-	if !ok || !hasDim || plain == "" {
-		return paint(plain, theme.Text)
-	}
-	sweep := highlightSweep(frame, ansi.StringWidth(plain))
-	var out strings.Builder
-	var previous [3]int
-	column := 0
-	for seq, cells := range sequences(plain) {
-		blend := sweep(column)
-		var color [3]int
-		for c := range color {
-			color[c] = int(math.Round(normal[c] + (dim[c]-normal[c])*blend))
-		}
-		if out.Len() == 0 || color != previous {
-			fmt.Fprintf(&out, "\x1b[38;2;%d;%d;%dm", color[0], color[1], color[2])
-			previous = color
-		}
-		out.WriteString(seq)
-		column += cells
-	}
-	out.WriteString("\x1b[39m")
-	return out.String()
+// AnimateWorkingLine brightens dim text, reversing the RECENTS sweep.
+func AnimateWorkingLine(row string, frame int) string {
+	return sweepText(ansi.Strip(row), frame, workbenchMuted, workbenchText)
 }
 
 func animateForeground(row string, theme config.Theme, frame, start, end int) string {
@@ -124,15 +99,20 @@ func animateForeground(row string, theme config.Theme, frame, start, end int) st
 	return out.String()
 }
 
-// Match the working message's 15 shared 80ms ticks (1.2s including its pause).
-const todoSweepPeriod = 15
+// RECENTS, working messages, Todo and tool groups share 19 moving
+// frames and 7 resting frames, but keep their own colors.
+const sweepPeriod, sweepActive = 26, 19
+
+func sweepCenter(frame, width int) (int, bool) {
+	phase := frame % sweepPeriod
+	return phase*(width+2)/(sweepActive-1) - 1, phase < sweepActive
+}
 
 func highlightSweep(frame, width int) func(int) float64 {
-	phase := (frame % todoSweepPeriod) * 20 / 15
-	center := -2 + float64(width+3)*float64(phase)/16
+	center, active := sweepCenter(frame, width)
 	return func(column int) float64 {
-		if phase < 17 {
-			distance := (float64(column) - center) / 2.0
+		if active {
+			distance := float64(column-center) / 2.0
 			if blend := math.Exp(-0.5*distance*distance) * 0.9; blend > 0.01 {
 				return blend
 			}
@@ -141,7 +121,7 @@ func highlightSweep(frame, width int) func(int) float64 {
 	}
 }
 
-// animateTodoText uses the working message's sweep with a lower neutral-gray
+// animateTodoText uses the tool activity sweep with a lower neutral-gray
 // highlight. Only the task text is passed to this sweep.
 func animateTodoText(content string, frame int) string {
 	plain := ansi.Strip(content)

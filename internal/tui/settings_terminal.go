@@ -7,11 +7,11 @@ import (
 )
 
 // terminalPage groups the terminal's mode and floating size on one page.
-// Every change saves at once; Esc returns to the settings list.
+// Every change saves at once.
 type terminalPage struct{}
 
 func (m *Model) settingsTerminal(p *popup) tea.Cmd {
-	p.cancel = p.settingPage("terminal", &terminalPage{})
+	p.stash = &terminalPage{}
 	p.choose = func(m *Model, o option) tea.Cmd {
 		m.push(p) // choosing popped the page; stay on the same row
 		switch o.value {
@@ -42,7 +42,7 @@ func (m *Model) settingsTerminal(p *popup) tea.Cmd {
 
 func (m *Model) refreshTerminalSettings(p *popup, selected string) {
 	p.title = m.tr("Settings / Terminal", "设置 / 终端")
-	p.help = m.keyLabel("tui.select.confirm") + m.tr(" change · ", " 调整 · ") + m.keyLabel("tui.select.cancel") + m.tr(" back", " 返回")
+	p.help = m.keyLabel("tui.select.confirm") + m.tr(" change · ", " 调整 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 	size := m.tr("Floating only · ", "仅悬浮模式 · ") + itoa(config.MinTerminalPercent) + "–" + itoa(config.MaxTerminalPercent) + "%"
 	p.options = []option{
 		{value: "terminalMode", label: m.tr("Mode", "类型"), detail: m.terminalModeName(), hint: m.tr("Float above the interface or replace the messages and editor", "悬浮显示，或替换消息区和输入框")},

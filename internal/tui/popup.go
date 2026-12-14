@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/input"
@@ -27,6 +28,7 @@ const (
 
 type option struct {
 	label, detail, value string
+	meta                 string // right-aligned column, e.g. the /resume time
 	hint                 string // optional second line in the settings panel
 	current, disabled    bool
 	color                string
@@ -53,8 +55,12 @@ type popup struct {
 	version             uint64
 	scopeAll, hidden    bool
 	resumeCwd, nextPage string
+	resumeBackend       string
+	resumeSources       []string // retained across scopes and refreshes
+	resumeScanned       []string // cursors in the current automatic scan
+	resumeRestart       bool
 	stash               any
-	settingsNav         *popup // frozen navigation list while editing a settings section
+	settings            *settingsState
 	quest               *questionnaire
 
 	choose func(m *Model, o option) tea.Cmd
@@ -105,7 +111,7 @@ func (p *popup) visible() []int {
 		if _, trust := o.data.(trustChoice); trust && p.filter && q != "" {
 			continue
 		}
-		if !p.filter || q == "" || strings.Contains(strings.ToLower(o.label+" "+o.detail+" "+o.value), q) {
+		if !p.filter || q == "" || (p.tag == "resume" && o.disabled) || strings.Contains(strings.ToLower(o.label+" "+o.detail+" "+o.value+" "+o.meta), q) {
 			out = append(out, i)
 		}
 	}
@@ -182,6 +188,22 @@ func (m *Model) closePopup(p *popup) tea.Cmd {
 	return nil
 }
 
+// Popups accept the composer submit binding as well as selection confirm.
+func (m *Model) popupConfirmKey() string {
+	if key := m.keyLabel("tui.select.confirm"); key != "—" {
+		return key
+	}
+	return m.keyLabel("tui.input.submit")
+}
+
+func (m *Model) selectionMoveKeys() string {
+	up, down := m.keyLabel("tui.select.up"), m.keyLabel("tui.select.down")
+	if up == "↑" && down == "↓" {
+		return "↑↓"
+	}
+	return up + "/" + down
+}
+
 func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	if p.quest != nil {
 		return m.questKey(p, k)
@@ -199,8 +221,13 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			return cmd
 		}
 	}
-	if p.tag == "setting" && !p.hasEdit && (ch == "left" || ch == "right") {
-		return m.settingsArrow(p, ch == "right")
+	if p.settings != nil {
+		switch ch {
+		case "tab", "shift+tab":
+			return m.cycleSettings(p, render.Variant(ch == "tab", 1, -1))
+		case "left", "right":
+			return m.settingsArrow(p, ch == "right")
+		}
 	}
 	rows := render.Variant(m.cur != nil && m.cur.ask == p, m.lay.ask.rows, m.lay.popup.rows)
 	step, page := selectionStep(match), pageDelta(match, rows-1)
@@ -282,9 +309,13 @@ type popupGeom struct {
 	editX, editY     int
 	editRows, editW  int
 	active, editable bool
+	settingGroups    []settingGroupHit
 	pluginRows       []option // visible switches in the editor or its preview
 	previewPlugin    *option  // catalog entry that owns the preview
 	previewLeft      int
+	filters          []filterTab // /resume scope row, relative to the inner left edge
+	archiveSelection *option
+	restore, remove  hitRect // archive actions, relative to the frame
 }
 
 // renderPopup lays out p like pi-goui's popup (internal/core/ui/popup.go):
@@ -303,7 +334,12 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if f, ok := p.stash.(*daemonPairForm); ok && p.tag == pairTag {
 		return m.renderPairForm(p, f, w, avail)
 	}
-	p.edit.Area.SetStyles(m.editorStyles())
+	styles := m.editorStyles()
+	if p.tag == "resume" {
+		styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(m.opts.Theme.Muted))
+		styles.Blurred = styles.Focused
+	}
+	p.edit.Area.SetStyles(styles)
 	vis := p.visible()
 	if p.selected >= len(vis) {
 		p.selected = max(0, len(vis)-1)
@@ -319,13 +355,19 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	maxH := avail
 	var head []string
 	head = append(head, bold(m.askTitle(p), th.Text))
-	if inline && p.subtitle != "" {
+	var filters []filterTab
+	if p.tag == "resume" {
+		filters = m.resumeTabs(p, inner)
+		head[0] = "" // tabs are painted after placement to account for pointer position
+	} else if inline && p.subtitle != "" {
 		head = paintWrapped(head, p.subtitle, inner, th.Accent)
 	} else if p.subtitle != "" {
 		head = append(head, paint(clip(p.subtitle, inner), th.Accent))
 	}
 	var msg []string
-	if p.message != "" {
+	if p.tag == "help" {
+		msg = wrapHelp(p.message, inner)
+	} else if p.message != "" {
 		msg = wrapText(p.message, inner)
 	}
 	if !p.deadline.IsZero() {
@@ -342,15 +384,25 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if help == "" {
 		switch p.kind {
 		case kindText:
-			help = "↑↓ scroll · " + m.keyLabel("tui.select.cancel") + " close"
+			help = m.selectionMoveKeys() + m.tr(" scroll · ", " 滚动 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 		default:
-			help = m.keyLabel("tui.select.confirm") + " confirm · " + m.keyLabel("tui.select.cancel") + " cancel"
+			help = m.popupConfirmKey() + m.tr(" confirm · ", " 确定 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
 		}
 	}
-	// Border + head + editor + help, plus a hint row for lists.
+	// /resume uses a scrollbar in the frame margin instead of a position row.
+	showPosition := listed && p.tag != "resume"
 	fixed := 2 + len(head) + editRows + 1
-	if listed {
+	if showPosition {
 		fixed++
+	}
+	// /resume adds a rule below the tabs, a rule above the shortcuts and a
+	// blank row below the search. Short screens drop the blank row first,
+	// then the lower rule.
+	rule, rules := "", 0
+	if p.tag == "resume" && maxH > fixed+1 {
+		rule = paint(strings.Repeat("─", inner), th.Border)
+		rules = min(3, maxH-fixed-1)
+		fixed += rules
 	}
 	msgBudget := max(0, maxH-fixed-1)
 	var wrapped [][]string
@@ -389,8 +441,12 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 			msg = nil
 		}
 	}
-	optRows := render.Variant(listed, min(8, max(1, len(vis)), max(0, maxH-fixed-len(msg))), 0)
 	budget := max(0, maxH-fixed-len(msg))
+	optRows := render.Variant(listed, min(8, budget), 0)
+	// Reserve the entire list viewport for /resume, even while loading.
+	if p.tag != "resume" {
+		optRows = min(optRows, max(1, len(vis)))
+	}
 	if len(wrapped) > 0 && budget > 0 {
 		p.top, optRows = optionWindow(wrapped, p.selected, p.top, budget)
 	} else if optRows > 0 {
@@ -400,7 +456,10 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	for _, s := range msg {
 		body = append(body, paint(s, th.Muted))
 	}
-	g := popupGeom{w: pw, active: true}
+	g := popupGeom{w: pw, active: true, filters: filters}
+	if rules > 0 {
+		body = append(body, rule)
+	}
 	if p.hasEdit {
 		if p.filter && (p.edit.Area.Placeholder == "" || p.defaultFilter) {
 			// The default hint follows the language; a caller's hint stays.
@@ -408,6 +467,9 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		}
 		g.editable, g.editY, g.editX, g.editRows, g.editW = true, 1+len(body), 2, editRows, inner
 		body = append(body, fitRows(strings.Split(p.edit.View(), "\n"), inner, editRows)...)
+	}
+	if rules == 3 {
+		body = append(body, "")
 	}
 	g.optionY, g.rows, g.first = 1+len(body), optRows, p.top
 	for i := 0; i < optRows; i++ {
@@ -437,11 +499,13 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 				g.optionLines = append(g.optionLines, n)
 				mark = "  "
 			}
+		} else if p.tag == "resume" {
+			body = append(body, m.resumeRow(o, inner, n == p.selected))
 		} else {
 			body = append(body, paint(ansi.Truncate(mark+o.displayLabel(), inner, "…"), c))
 		}
 	}
-	if listed {
+	if showPosition {
 		hint := ""
 		if total := len(vis); total > 0 {
 			hint = fmt.Sprintf("%d–%d / %d", p.top+1, min(total, p.top+max(1, optRows)), total)
@@ -454,8 +518,28 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		}
 		body = append(body, paint(hint, th.Muted))
 	}
-	body = append(body, paint(clip(m.askHelp(p, help), inner), th.Muted))
+	if rules >= 2 {
+		body = append(body, rule)
+	}
+	// Modal pickers cover toast overlays. Surface archive refusals in-place.
+	if p.tag == "resume" && p.hidden && m.toast.level != levelInfo && m.toastActive(time.Now()) {
+		body = append(body, paint(clip(line(m.toast.text), inner), th.Warning))
+	} else if p.tag == "resume" && p.help != "" {
+		if p.hidden && len(vis) > 0 && !p.options[vis[p.selected]].disabled {
+			g.archiveSelection = &p.options[vis[p.selected]]
+		}
+		body = append(body, paint(m.resumeHelp(p, &g, inner, 1+len(body)), th.Muted))
+	} else {
+		body = append(body, paint(clip(m.askHelp(p, help), inner), th.Muted))
+	}
 	rows := m.popupFrame(body, pw, maxH)
+	if p.tag == "resume" && len(vis) > optRows {
+		start, size := transcriptThumb(len(vis), optRows, p.top)
+		for i := 0; i < optRows; i++ {
+			mark := render.Variant(i >= start && i < start+size, "┃", "│")
+			overlay(rows, []string{render.ScrollbarMark(mark)}, pw-2, g.optionY+i, pw)
+		}
+	}
 	g.h = len(rows)
 	if g.editY+g.editRows > g.h-1 {
 		g.editRows = max(0, g.h-1-g.editY)
@@ -478,8 +562,10 @@ func (o option) displayLabel() string {
 	if o.current {
 		label += " ✓"
 	}
-	if d := line(o.detail); d != "" {
-		label += " · " + d
+	for _, d := range []string{line(o.detail), line(o.meta)} {
+		if d != "" {
+			label += " · " + d
+		}
 	}
 	return label
 }

@@ -84,6 +84,14 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 		if err = decode(f.Params, &v); err != nil {
 			break
 		}
+		archived := f.Method == proto.MethodSessionsDelete && v.ArchivedID != ""
+		if archived {
+			if v.LogicalID != "" || v.File != "" || v.Force {
+				err = problem(proto.CodeBadRequest, "archivedId cannot be combined with logicalId, file or force")
+				break
+			}
+			v.LogicalID = v.ArchivedID
+		}
 		if f.Method == proto.MethodSessionsDelete && v.DeleteAll != "" && (v.LogicalID == "" || v.File != "") {
 			err = problem(proto.CodeBadRequest, "deleteAll requires logicalId only")
 			break
@@ -109,10 +117,14 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			}
 			var row catalog.Logical
 			var ms []catalog.Member
-			if row, err = s.index.Get(p.ctx, v.LogicalID); err == nil {
-				ms, err = s.index.Members(p.ctx, row.ID)
+			if row, err = s.index.Get(p.ctx, v.LogicalID); err != nil {
+				break
 			}
-			if err != nil {
+			if archived && !row.Hidden {
+				err = logicalUnavailable("delete_changed")
+				break
+			}
+			if ms, err = s.index.Members(p.ctx, row.ID); err != nil {
 				break
 			}
 			if f.Method == proto.MethodSessionsDelete && v.DeleteAll != "" {

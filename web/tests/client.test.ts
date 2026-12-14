@@ -36,7 +36,7 @@ describe('MoguClient', () => {
     const c = client()
     const ready = c.connect()
     const s = sockets[0]
-    await opened(c, s, { features: ['logicalSessionsV1', 'pluginsV1'], pluginCommands: ['demo.old'] })
+    await opened(c, s, { features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1'], pluginCommands: ['demo.old'] })
     const req = s.request(Methods.ClientEnableFeatures)!
     expect(req.params).toEqual({ features: ['logicalSessionsV1'] })
     s.event('plugins.commandsChanged', { commands: ['demo.new'] })
@@ -44,7 +44,7 @@ describe('MoguClient', () => {
     s.event('plugins.sidebarChanged', { items: [{ id: 'demo.side', title: 'T', text: 'new' }] })
     s.reply(req.id!, { features: ['logicalSessionsV1'] })
     await expect(ready).resolves.toMatchObject({
-      features: ['logicalSessionsV1', 'pluginsV1'], pluginCommands: ['demo.new'],
+      features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1'], pluginCommands: ['demo.new'],
       pluginSidebar: [{ id: 'demo.side', title: 'T', text: 'new' }],
       planPlacement: 'floating',
     })

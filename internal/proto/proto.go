@@ -710,11 +710,14 @@ type SessionsRenameParams struct {
 }
 
 type SessionsDeleteParams struct {
-	// LogicalID names a logical session instead of File (give exactly one;
-	// needs the logical-session feature). Without DeleteAll only a single
-	// native Pi history can be deleted by ID.
+	// Give exactly one of File, LogicalID or ArchivedID. Both ID forms need
+	// logicalSessionsV1. Without DeleteAll only a single native Pi history
+	// can be deleted by ID.
 	LogicalID string `json:"logicalId,omitempty"`
-	File      string `json:"file"`
+	// ArchivedID is a logical ID conditional on the session still being hidden.
+	// Never fall back to File or LogicalID on refusal.
+	ArchivedID string `json:"archivedId,omitempty"`
+	File       string `json:"file"`
 	// DeleteAll echoes the selected row's value after explicit confirmation.
 	// Never send with File. A changed member set requires fresh confirmation.
 	DeleteAll string `json:"deleteAll,omitempty"`

@@ -309,7 +309,7 @@ func (m *Model) openForkPicker() tea.Cmd {
 		}
 		return m.requestFork(tb, o.value)
 	}
-	p.help = m.tr("Enter fork into a new tab · Esc close", "Enter 分叉到新标签 · Esc 关闭")
+	p.help = m.popupConfirmKey() + m.tr(" fork into a new tab · ", " 分叉到新标签 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 	m.push(p)
 	return nil
 }

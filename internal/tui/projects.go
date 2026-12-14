@@ -649,18 +649,16 @@ func (m *Model) formRows(b projBox) []string {
 	}
 	hint := f.message
 	if hint == "" {
-		hint = m.tr("Tab: next · Esc: close", "Tab：下一项 · Esc：关闭")
+		cancel := m.keyLabel("tui.select.cancel")
+		hint = m.tr("tab next · ", "tab 切换 · ") + cancel + m.tr(" close", " 关闭")
 		if f.pathActive && f.candidate != "" {
-			hint = "Tab: " + f.candidate
-		}
-		if ansi.StringWidth(hint) > b.contentWidth() && !f.pathActive {
-			hint = m.tr("Tab next · Esc close", "Tab 切换 · Esc 关闭")
+			hint = "tab " + f.candidate
 		}
 		if f.rename != nil {
-			hint = m.tr("Enter: save · Esc: cancel", "Enter：保存 · Esc：取消")
+			hint = m.popupConfirmKey() + m.tr(" save · ", " 保存 · ") + cancel + m.tr(" cancel", " 取消")
 		}
 		if f.startup {
-			hint = m.tr("Enter / Esc: create project", "Enter / Esc：创建项目")
+			hint = m.popupConfirmKey() + " / " + cancel + m.tr(" create project", " 创建项目")
 		}
 	}
 	add, closeLabel := m.formLabels()

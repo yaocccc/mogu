@@ -75,13 +75,13 @@ func TestDashboardActivityContributorsMatchVisibleWeeks(t *testing.T) {
 	for _, x := range []struct {
 		id    string
 		weeks int
-	}{{"current", 0}, {"previous", 3}, {"old", 19}} {
+	}{{"current", 0}, {"previous", 3}, {"old", 19}, {"oldest", 35}} {
 		date := now.AddDate(0, 0, -7*x.weeks)
 		activityFixture(t, root, x.id, x.id, "", activityEntry(x.id, date.Format(time.RFC3339), "user", "q"), activityEntry(x.id+"2", date.Add(time.Second).Format(time.RFC3339), "user", "q"))
 	}
 	w, _, err := (ActivityCache{}).Refresh(context.Background(), root, now)
 	require.NoError(t, err)
-	for weeks, num := range map[int]int{1: 1, 4: 2, 16: 2, 23: 3, 26: 3} {
+	for weeks, num := range map[int]int{1: 1, 4: 2, 16: 2, 23: 3, 26: 3, 35: 3, 36: 4} {
 		if got := w.Stats.TotalsForWeeks(weeks); got == nil || *got != (ActivityTotals{Sessions: num, Projects: num}) {
 			t.Fatalf("%d weeks: %+v", weeks, got)
 		}

@@ -110,7 +110,7 @@
   "app.session.tree": [],
   "app.session.fork": [],
   "app.session.origin": [],
-  "app.session.resume": [],
+  "app.session.resume": "ctrl+r",
   "app.session.togglePath": "ctrl+p",
   "app.session.toggleSort": "ctrl+s",
   "app.session.rename": "ctrl+r",
@@ -123,5 +123,6 @@
   "mogu.session.rename": "f2",
   "mogu.session.delete": ["delete"],
   "mogu.tools.toggle": "ctrl+o",
+  "mogu.settings.open": "ctrl+s",
   "mogu.terminal.toggle": "ctrl+t"
 }

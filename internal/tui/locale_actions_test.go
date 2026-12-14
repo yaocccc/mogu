@@ -59,7 +59,7 @@ func TestHelpAndCompletionFollowLanguage(t *testing.T) {
 	m.setLanguage(i18n.English)
 	en := m.helpText()
 	noHan(t, "help", en)
-	for _, want := range []string{"[Input]", "[Slash commands]", "New session in the current project", "/name [name]", "Browse and resume past sessions", "ctrl+n"} {
+	for _, want := range []string{"[Input]", "[Slash commands]", "New session in the current project", "/name [name]", "Browse and resume past sessions", "^N"} {
 		require.Thatf(t, strings.Contains(en, want), "English help lacks %q:\n%s", want, en)
 	}
 	typeText(t, m, "/")
@@ -120,19 +120,20 @@ func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionsList, nil)
 	p := m.findPopup("resume")
-	if p == nil || p.title != "Resume session" || !strings.HasPrefix(p.subtitle, "Current project · ") || !strings.HasPrefix(p.help, "Enter open") {
+	if p == nil || p.title != "Resume session" || p.resumeFilter() != "project" || !strings.HasPrefix(p.help, "⏎ open   tab scope") {
 		t.Fatalf("resume popup %+v", p)
 	}
 	// The session name is user data and stays as it is.
 	if p.options[0].label != "会话一" {
 		t.Fatal(p.options[0].label)
 	}
-	noHan(t, "resume", p.title, p.subtitle, p.help, p.edit.Area.Placeholder)
+	noHan(t, "resume", p.title, p.help, p.edit.Area.Placeholder)
+	mustContain(t, m, "Current project", "All projects")
+	mustNotContain(t, m, "Archived")
 	press(t, m, key(tea.KeyTab))
-	expect(t, d, proto.MethodSessionsList, nil)
-	if !strings.HasPrefix(p.subtitle, "All projects") {
-		t.Fatal(p.subtitle)
-	}
+	var scope proto.SessionsListParams
+	expect(t, d, proto.MethodSessionsList, &scope)
+	require.That(t, p.resumeFilter() == "all" && scope.Cwd == "" && !scope.Hidden, scope)
 	press(t, m, key('d', tea.ModCtrl))
 	c := m.top()
 	if c == nil || c.title != "Delete session" || !strings.Contains(c.message, `"会话一"`) || c.options[0].label != "OK" || c.options[1].label != "Cancel" {
@@ -189,7 +190,7 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 	withDialogs(t, m, "a")
 	m.setLanguage(i18n.English)
 	withDialogs(t, m, "a", proto.Dialog{ID: "e", Method: "editor", Title: "Notes", Created: now})
-	if p := m.cur.ask; !strings.Contains(p.help, " new line · ^s confirm · ") || !strings.HasSuffix(p.help, " cancel") {
+	if p := m.cur.ask; !strings.Contains(p.help, " new line · ^S confirm · ") || !strings.HasSuffix(p.help, " cancel") {
 		t.Fatal(p.help)
 	}
 }
@@ -207,7 +208,7 @@ func TestQuestionnaireFollowsLanguage(t *testing.T) {
 	require.Thatf(t, p != nil && p.quest != nil && p.title == "Answer questions", "questionnaire %+v", p)
 	// The question and options are the extension's data and stay as given.
 	mustContain(t, m, "[Question 1]", "颜色？", "红", "Type your own…", "Review")
-	if !strings.Contains(p.help, "Enter submit") {
+	if !strings.Contains(p.help, "⏎ submit") {
 		t.Fatal(p.help)
 	}
 	press(t, m, key(tea.KeyRight), key(tea.KeyRight)) // the review tab
@@ -267,7 +268,7 @@ func TestProjectCopyFollowsLanguage(t *testing.T) {
 	m.setLanguage(i18n.Chinese)
 	b = m.formBox()
 	rows = ansi.Strip(strings.Join(m.formRows(b), "\n"))
-	for _, want := range []string{"名称", "路径", "+ 添加", "关闭", "Tab 切换 · Esc 关闭"} {
+	for _, want := range []string{"名称", "路径", "+ 添加", "关闭", "tab 切换 · esc 关闭"} {
 		require.Thatf(t, strings.Contains(rows, want), "Chinese form lacks %q:\n%s", want, rows)
 	}
 	// The wider Chinese labels stay clickable: find 关闭 on the action row.

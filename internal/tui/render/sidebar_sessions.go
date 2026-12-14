@@ -246,19 +246,21 @@ func sidebarHistoryRow(name string, width, depth int, status string, frame int) 
 // Move a narrow dim band across the normal title. Step by cells,
 // but style whole graphemes so wide characters and emoji stay intact.
 func workingTitle(title string, frame int) string {
-	const period, active = 26, 19 // 80ms ticks, with a short pause at normal brightness
-	phase := frame % period
-	if phase >= active {
-		return workbenchStyle(title, workbenchText, false)
+	return sweepText(title, frame, workbenchText, workbenchMuted)
+}
+
+func sweepText(title string, frame int, base, band string) string {
+	center, active := sweepCenter(frame, ansi.StringWidth(title))
+	if !active {
+		return workbenchStyle(title, base, false)
 	}
-	center := phase*(ansi.StringWidth(title)+2)/(active-1) - 1
 	var out strings.Builder
 	cell := 0
 	for ch, w := range sequences(title) {
-		color := workbenchText
+		color := base
 		switch {
 		case cell <= center+1 && cell+w > center-1:
-			color = workbenchMuted
+			color = band
 		case cell <= center+2 && cell+w > center-2:
 			color = "177;179;184" // halfway between muted and normal
 		}

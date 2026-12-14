@@ -28,7 +28,7 @@ func TestToolActivityCardLifecycleAndCache(t *testing.T) {
 	}
 	doc := render()
 	plain := ansi.Strip(doc.FullText())
-	for _, want := range []string{"✓ second", "✗ third", "⋯ fourth"} {
+	for _, want := range []string{"✓ second", "✗ third", "○ fourth"} {
 		if !strings.Contains(plain, want) {
 			t.Fatal("missing " + want)
 		}
@@ -57,7 +57,7 @@ func TestToolActivityCardLifecycleAndCache(t *testing.T) {
 	items = append(items, view.Item{ID: "reply", Role: "assistant", Text: "Here is the explanation"})
 	require.That(t, len(render().ActivityRows) <= 0, "prose did not end activity")
 	items = append(items, view.Item{ID: "e", Role: "tool", ToolName: "newcall", Running: true})
-	if plain := ansi.Strip(render().FullText()); strings.Contains(plain, "Running") || !strings.Contains(plain, "⋯ newcall") || strings.Contains(plain, "✓ second") {
+	if plain := ansi.Strip(render().FullText()); strings.Contains(plain, "Running") || !strings.Contains(plain, "○ newcall") || strings.Contains(plain, "✓ second") {
 		t.Fatal("new group did not replace activity")
 	}
 	// A later section must also invalidate the prior section's activity cache.
@@ -80,7 +80,7 @@ func TestLiveCallsPreviewAndExpansionAreExclusive(t *testing.T) {
 		group := blockByID(t, doc, "tool-group:a")
 		require.That(t, strings.Trim(rows[group.End], " │") != "", "blank line between header and calls")
 		require.That(t, strings.Contains(plain, "✓ oldest") == expanded, "expanded state did not control complete call list")
-		for _, label := range []string{"✓ second", "✓ third", "⋯ fourth"} {
+		for _, label := range []string{"✓ second", "✓ third", "○ fourth"} {
 			require.Thatf(t, strings.Count(plain, label) == 1, "duplicated or missing call %q: %s", label, plain)
 		}
 		require.That(t, !expanded || strings.Trim(rows[group.End], " │") != "…", "expanded group retained omission row")

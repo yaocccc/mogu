@@ -35,12 +35,34 @@ func TestActivityLedgerRepairsLegacyUsageWithoutRecounting(t *testing.T) {
 	}
 	require.NoError(t, saveLedgerJSON(path, shard))
 	// Existing files were already receipted by the version that lost presence.
-	require.NoError(t, os.Rename(filepath.Join(ledger, "sources-v2.json"), filepath.Join(ledger, "sources.json")))
+	require.NoError(t, os.Rename(filepath.Join(ledger, "sources-v4.json"), filepath.Join(ledger, "sources.json")))
 	for i := 0; i < 2; i++ {
 		s := scan().Stats
 		if s.Input != 3 || s.Output != 2 || s.CacheRead != 7 || s.TokenKnown != AllTokenFields || s.CacheHit == nil || *s.CacheHit != 0.7 || len(s.Models) != 1 || s.Models[0].Count != 2 {
 			t.Fatalf("repair pass %d: %+v", i, s)
 		}
+	}
+}
+
+func TestActivityLedgerBackfillsOlderWeeks(t *testing.T) {
+	root, ledger := t.TempDir(), t.TempDir()
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	old := now.AddDate(0, 0, -30*7)
+	activityFixture(t, root, "p", "s", "",
+		activityEntry("old", old.Format(time.RFC3339), "user", "old"),
+		activityEntry("recent", now.Format(time.RFC3339), "user", "recent"))
+	scan := func() ActivityWindow {
+		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil)
+		require.NoError(t, err)
+		return w
+	}
+	scan()
+	// Simulate a 26-week ledger: the source is unchanged but its old shard was pruned.
+	require.NoError(t, os.Rename(filepath.Join(ledger, "sources-v4.json"), filepath.Join(ledger, "sources-v2.json")))
+	require.NoError(t, os.Remove(filepath.Join(ledger, strconv.Itoa(activityDay(old))+".json")))
+	for range 2 {
+		w := scan()
+		require.That(t, w.Counts[w.TodayIndex-30*7] == 1 && w.Counts[w.TodayIndex] == 1, "missing or duplicate activity after upgrade")
 	}
 }
 
@@ -94,7 +116,7 @@ func TestActivityLedgerSurvivesRewriteRemovalRestartAndExpiry(t *testing.T) {
 	if e != nil || strings.Contains(string(data), "private-") || strings.Contains(string(data), "assistant-id") || strings.Contains(string(data), path) {
 		t.Fatal("sensitive material or missing shard", e)
 	}
-	end, _ := scan(ActivityCache{}, now.AddDate(0, 0, 200))
+	end, _ := scan(ActivityCache{}, now.AddDate(0, 0, ActivityDays+7))
 	require.That(t, len(end.Stats.Models) == 0 && end.Counts == ([ActivityDays]int{}), "expired observations contributed")
 	if _, e = os.Stat(dayFile); !os.IsNotExist(e) {
 		t.Fatal("old shard retained", e)

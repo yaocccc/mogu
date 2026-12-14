@@ -6,8 +6,7 @@ import { readPairLink } from '@/lib/pairing'
 import { useVisualViewport } from '@/lib/viewport'
 import AppShell from './AppShell.vue'
 import ConnectScreen from './ConnectScreen.vue'
-import { Spinner } from '@/ui'
-import { t } from '@/lib/i18n'
+import AppSkeleton from './AppSkeleton.vue'
 
 /**
  * Start-up: a pairing link (#daemon=…&pin=…, e.g. scanned from the QR code
@@ -39,8 +38,6 @@ onMounted(async () => {
 
 <template>
   <AppShell v-if="connected" />
-  <div v-else-if="starting || connection.state === 'connecting'" class="flex h-full items-center justify-center gap-2 text-sm text-muted">
-    <Spinner /> {{ t('Connecting…', '正在连接…') }}
-  </div>
+  <AppSkeleton v-else-if="starting || connection.state === 'connecting'" />
   <ConnectScreen v-else />
 </template>

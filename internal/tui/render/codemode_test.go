@@ -22,7 +22,7 @@ func TestCodemodeScreenshotTraceAndTitle(t *testing.T) {
 	rows := toolBody(item, theme, Options{ExpandTools: true}, 100)
 	raw := strings.Join(rows, "\n")
 	plain := ansi.Strip(raw)
-	for _, want := range []string{"┌─ codemode ≈5.4k tok", "const r = await tools.read", "text(r);", "✓ read", "path: src/main.go", "offset: 1", "409ms", "⋯ bash", "USER_RETURNED_TEXT"} {
+	for _, want := range []string{"┌─ codemode ≈5.4k tok", "const r = await tools.read", "text(r);", "✓ read", "path: src/main.go", "offset: 1", "409ms", "○ bash", "USER_RETURNED_TEXT"} {
 		require.Thatf(t, strings.Contains(plain, want), "missing %q:\n%s", want, plain)
 	}
 	for _, bad := range []string{"JavaScript", "Metadata", "\nResult\n", "Script completed", "1 │", "\"calls\":", "not a display dump", "codemode · result"} {
@@ -53,7 +53,7 @@ func TestCodemodeErrorsPartialAndReturnedStructures(t *testing.T) {
 	item.Text = "partial explicit output"
 	item.Error = false
 	plain = ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
-	require.That(t, strings.Contains(plain, "partial explicit output") && strings.Contains(plain, "Running…"), "partial output hidden")
+	require.That(t, strings.Contains(plain, "partial explicit output") && strings.Contains(plain, "○ Running"), "partial output hidden")
 	item.Arguments = json.RawMessage(`{"code":"await tools.read({path:'not-a-trace'});"}`)
 	item.Running = false
 	item.Text = ""

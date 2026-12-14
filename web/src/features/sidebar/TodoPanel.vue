@@ -5,7 +5,7 @@ import type { PlanStep } from '@/protocol/types'
 import { COLUMN_CLASS } from '@/ext'
 import { useSize } from '@/lib/media'
 import { oneLine, plainLines } from '@/lib/format'
-import { activeTab } from '@/stores/sessions'
+import { activeTab, tabMeta } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { Icon, Popover, Spinner } from '@/ui'
 import { setTodosExpanded, showCompletedPlan, todoPlan, todosExpanded } from './todos'
@@ -13,6 +13,14 @@ import { TODO_ROWS, planVisible, stepTone, todoFocus, todoScrollRow } from './hi
 
 // The region that hosts the bottom panel also passes its tab as an attr.
 defineOptions({ inheritAttrs: false })
+
+// Match the heading to the working line's monospace "5 " or "12 " prefix.
+// Steps have a separate, fixed gap so their markers never crowd the text.
+const chevronStyle = computed(() => {
+  const turn = tabMeta(activeTab.value)?.working?.turn ?? 1
+  const digits = String(Math.max(1, turn)).length
+  return { marginRight: `calc(${digits + 1}ch - 0.75rem)` }
+})
 
 const steps = computed(() => todoPlan(activeTab.value))
 const plan = computed<PlanStep[]>(() => (steps.value ?? []).map(s => ({
@@ -93,23 +101,23 @@ function statusTone(s: PlanStep): string {
     <div class="px-1 py-0.5" data-testid="todo-card">
       <button
         type="button" :aria-expanded="expanded"
-        class="flex h-7 w-full min-w-0 items-center gap-2 rounded-control text-left text-ui font-semibold text-fg tabular-nums"
+        class="flex h-7 w-full min-w-0 items-center rounded-control text-left text-ui font-semibold text-fg tabular-nums"
         data-testid="todo-heading" @click="toggle"
       >
         <template v-if="complete && !expanded">
           <span class="grid size-4 shrink-0 place-items-center rounded-full bg-success text-white">
             <Icon name="check" :size="11" :stroke="3" />
           </span>
-          <span class="truncate">{{ count }} {{ t('All done', '全部完成') }}</span>
+          <span class="ml-2 truncate">{{ count }} {{ t('All done', '全部完成') }}</span>
         </template>
         <template v-else>
-          <!-- Align the visible chevron, not its padded SVG viewport, with the working line. -->
-          <span class="flex h-4 w-3 shrink-0 items-center justify-center text-muted" data-testid="todo-chevron" aria-hidden="true">
-            <Icon name="chevron-down" :size="14" :class="expanded ? '-translate-x-0.5' : '-rotate-90 -translate-x-1'" />
+          <!-- Align the expanded arrow with the step markers below it. -->
+          <span :style="chevronStyle" class="flex h-4 w-3 shrink-0 items-center justify-center font-mono text-meta font-normal text-muted" data-testid="todo-chevron" aria-hidden="true">
+            <Icon name="chevron-down" :size="14" :class="expanded ? '-translate-x-0.5' : '-rotate-90 -translate-x-0.75'" />
           </span>
           <span class="text-caption font-bold tracking-wider text-accent">TODOS</span>
-          <span class="shrink-0">{{ count }}</span>
-          <span v-if="!expanded && current" class="truncate" data-testid="todo-current">{{ current }}</span>
+          <span class="ml-2 shrink-0">{{ count }}</span>
+          <span v-if="!expanded && current" class="ml-2 truncate" data-testid="todo-current">{{ current }}</span>
         </template>
       </button>
       <ol
@@ -130,10 +138,10 @@ function statusTone(s: PlanStep): string {
                 data-testid="todo-step"
                 @click="tap(i)"
               >
-                <span class="flex h-4 w-3 shrink-0 items-center justify-center text-accent" aria-hidden="true">
+                <span class="flex h-4 w-3 shrink-0 -translate-x-px items-center justify-center text-accent" aria-hidden="true">
                   <Icon v-if="s.status === 'completed'" name="check" :size="14" :stroke="3" class="text-success" />
                   <Spinner v-else-if="s.status === 'in_progress'" class="size-3.5" />
-                  <span v-else class="size-3 rounded-full border-[1.5px] border-dim" />
+                  <span v-else class="size-3 translate-x-px rounded-full border-[1.5px] border-dim" />
                 </span>
                 <span class="min-w-0 flex-1 truncate" :class="stepTone(s.status)" data-testid="todo-goal">{{ s.goal }}</span>
               </button>

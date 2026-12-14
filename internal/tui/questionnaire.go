@@ -113,13 +113,16 @@ func (m *Model) questionnairePopup(session string, d proto.Dialog) *popup {
 	p.deadline = m.dialogDeadline(d)
 	p.edit.Area.Placeholder = m.tr("Type your answer", "请输入你的答案")
 	p.cancel = func(m *Model) tea.Cmd { return m.answerCancel(session, d.ID) }
-	q.refresh(p)
+	q.refresh(m, p)
 	return p
 }
 
 // refresh rebuilds the popup content from questionnaire state.
-func (q *questionnaire) refresh(p *popup) {
+func (q *questionnaire) refresh(m *Model, p *popup) {
 	l := q.lang
+	confirm := m.popupConfirmKey()
+	cancel := m.keyLabel("tui.select.cancel") + l.Text(" cancel", " 取消")
+	navigate := l.Text("←→ question · ", "←→ 切题 · ") + m.selectionMoveKeys()
 	p.options = nil
 	p.subtitle = q.tabs()
 	p.kind, p.hasEdit = kindList, false
@@ -133,14 +136,14 @@ func (q *questionnaire) refresh(p *popup) {
 			p.options = append(p.options, option{label: fmt.Sprintf(l.Text("%d. %s: %s", "%d. %s：%s"), i+1, x.Question, a)})
 		}
 		p.options = append(p.options, option{label: l.Text("Submit", "确认提交")})
-		p.help = l.Text("←→ question · ↑↓ select · Enter confirm · Esc cancel", "←→ 切题 · ↑↓ 选择 · Enter 确定 · Esc 取消")
+		p.help = navigate + l.Text(" select · ", " 选择 · ") + confirm + l.Text(" confirm · ", " 确定 · ") + cancel
 		return
 	}
 	x := q.Questions[q.active]
 	p.message = x.Question + q.note
 	if q.input {
 		p.kind, p.hasEdit = kindInput, true
-		p.help = l.Text("Enter save answer · Esc cancel", "Enter 保存答案 · Esc 取消")
+		p.help = confirm + l.Text(" save answer · ", " 保存答案 · ") + cancel
 		return
 	}
 	for _, v := range x.Options {
@@ -160,9 +163,9 @@ func (q *questionnaire) refresh(p *popup) {
 	}
 	p.options = append(p.options, option{label: custom})
 	if x.MultiSelect {
-		p.help = l.Text("←→ question · ↑↓ move · Space check · Enter submit", "←→ 切题 · ↑↓ 移动 · 空格勾选 · Enter 提交")
+		p.help = navigate + l.Text(" move · space check · ", " 移动 · space 勾选 · ") + confirm + l.Text(" submit", " 提交")
 	} else {
-		p.help = l.Text("←→ question · ↑↓ select · Enter submit · Esc cancel", "←→ 切题 · ↑↓ 选择 · Enter 提交 · Esc 取消")
+		p.help = navigate + l.Text(" select · ", " 选择 · ") + confirm + l.Text(" submit · ", " 提交 · ") + cancel
 	}
 }
 
@@ -194,7 +197,7 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		q.active = (q.active + d + count) % count
 		q.note = ""
 		p.selected, p.top = 0, 0
-		q.refresh(p)
+		q.refresh(m, p)
 	case ch == "space":
 		m.questToggle(p)
 	}
@@ -209,7 +212,7 @@ func (m *Model) questToggle(p *popup) {
 	x := q.Questions[q.active]
 	if p.selected == q.inputRow() {
 		q.input = true
-		q.refresh(p)
+		q.refresh(m, p)
 		return
 	}
 	a := &q.answers[q.active]
@@ -223,7 +226,7 @@ func (m *Model) questToggle(p *popup) {
 		a.Answers = append(a.Answers, value)
 	}
 	a.Completed = false
-	q.refresh(p)
+	q.refresh(m, p)
 	p.selected = min(p.selected, len(p.options)-1)
 }
 
@@ -233,14 +236,14 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 	if q.active == len(q.Questions) {
 		if p.selected < len(q.Questions) {
 			q.active, p.selected = p.selected, 0
-			q.refresh(p)
+			q.refresh(m, p)
 			return nil
 		}
 		for i, a := range q.answers {
 			if !a.Completed {
 				q.active, p.selected = i, 0
 				q.note = q.lang.Text(" (submit this question first)", "（请先提交本题）")
-				q.refresh(p)
+				q.refresh(m, p)
 				return nil
 			}
 		}
@@ -265,12 +268,12 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 		if x.MultiSelect {
 			p.selected = 0
 			a.Completed = false
-			q.refresh(p)
+			q.refresh(m, p)
 			return nil
 		}
 	} else if p.selected == q.inputRow() {
 		q.input = true
-		q.refresh(p)
+		q.refresh(m, p)
 		return nil
 	} else if !x.MultiSelect {
 		a.Answers = []string{x.Options[p.selected]}
@@ -278,7 +281,7 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 	}
 	if len(a.Answers) == 0 {
 		q.note = q.lang.Text(" (choose at least one)", "（请至少选择一项）")
-		q.refresh(p)
+		q.refresh(m, p)
 		return nil
 	}
 	a.Completed = true
@@ -299,7 +302,7 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 	if next == len(q.Questions) {
 		p.selected = next
 	}
-	q.refresh(p)
+	q.refresh(m, p)
 	return nil
 }
 

@@ -20,7 +20,7 @@ func TestTodoRowAnimationAndStatus(t *testing.T) {
 	}
 	theme := testTheme()
 	theme.Dim = "#667788"
-	for frame := range todoSweepPeriod {
+	for frame := range sweepPeriod {
 		wants := []string{
 			paint("○", visualDim(theme)) + " " + animateTodoText("1. Running step", frame),
 			paint("○", theme.Dim) + " " + paint("2. Waiting step", theme.Dim),
@@ -90,17 +90,17 @@ func TestTodoTitleShowsCurrentStep(t *testing.T) {
 }
 
 func TestTodoSweepMatchesWorkingParameters(t *testing.T) {
-	require.That(t, todoSweepPeriod == 15, "todo must share the working message's 15-frame period")
+	require.That(t, sweepPeriod == 26 && sweepActive == 19, "todo must share the working message's 26-frame period")
 	colors := regexp.MustCompile(`\x1b\[38;2;(\d+);\d+;\d+m`)
 	for _, width := range []int{1, 12, 40, 100} {
 		content := strings.Repeat("x", width)
-		for frame := 0; frame < 30; frame++ {
+		for frame := 0; frame < 2*sweepPeriod; frame++ {
 			// Same phase, travel, sigma, strength and cutoff as animateForeground.
-			phase := (frame % 15) * 20 / 15
-			center := -2 + float64(width+3)*float64(phase)/16
+			phase := frame % 26
+			center := float64(phase*(width+2)/18 - 1)
 			for col, rgb := range colors.FindAllStringSubmatch(animateTodoText(content, frame), -1) {
 				want := 136
-				if phase < 17 {
+				if phase < 19 {
 					distance := (float64(col) - center) / 2.0
 					blend := math.Exp(-0.5*distance*distance) * 0.9
 					if blend > 0.01 {
@@ -123,14 +123,14 @@ func TestTodoTextNeutralSweep(t *testing.T) {
 	for _, content := range []string{"", "3. 检查 👩‍💻 é", "12. Verify changes"} {
 		previous := ""
 		changed := false
-		for frame := 0; frame < todoSweepPeriod; frame++ {
+		for frame := 0; frame < sweepPeriod; frame++ {
 			got := animateTodoText(content, frame)
 			require.That(t, ansi.Strip(got) == content && ansi.StringWidth(got) == ansi.StringWidth(content), "animation changed text or width")
-			require.That(t, got == animateTodoText(content, frame+todoSweepPeriod), "sweep must repeat at its configured period")
+			require.That(t, got == animateTodoText(content, frame+sweepPeriod), "sweep must repeat at its configured period")
 			for _, rgb := range colors.FindAllStringSubmatch(got, -1) {
 				level, _ := strconv.Atoi(rgb[1])
 				require.Thatf(t, rgb[1] == rgb[2] && rgb[2] == rgb[3] && level >= 136 && level <= 190, "expected neutral gray to soft white: %v", rgb)
-				require.That(t, (frame%15)*20/15 < 17 || level == 136, "pause should return to neutral gray")
+				require.That(t, frame < sweepActive || level == 136, "pause should return to neutral gray")
 			}
 			if frame > 0 && got != previous {
 				changed = true

@@ -294,6 +294,7 @@ func TestDashboardRealScanAndCache(t *testing.T) {
 	}
 	task := fmt.Sprintf(`{"role":"toolResult","toolName":"worker","toolCallId":"call","details":{"kind":"worker-ui","batchId":"b","tasks":[{"index":0,"finishedAt":%d,"status":"completed","result":{"execution":{"actual_model_id":"provider/child","usage":{"turns":4,"input":7,"output":1,"cacheRead":0,"cacheWrite":0}}}}]}}`, now.UnixMilli())
 	lines := []string{`{"type":"session","id":"s","cwd":"/project"}`,
+		fmt.Sprintf(`{"type":"message","id":"old","timestamp":%q,"message":{"role":"user","content":"old"}}`, now.AddDate(0, 0, -30*7).Format(time.RFC3339)),
 		record("q", `{"role":"user","content":"SECRET-PROMPT-TEXT"}`),
 		record("a", `{"role":"assistant","model":"parent-model","content":[{"type":"text","text":"SECRET-ANSWER"}],"usage":{"input":2,"output":3,"cacheRead":0,"cacheWrite":0}}`),
 		record("r", task)}
@@ -302,6 +303,10 @@ func TestDashboardRealScanAndCache(t *testing.T) {
 	subscribeDashboard(a)
 	got, _ := nextDashboard(a, 0, func(d view.Dashboard) bool { return turns(d) >= 0 && !d.Loading })
 	s := got.Window.Stats
+	w := got.Window
+	if len(w.Counts) != 36*7 || w.Counts[w.TodayIndex-30*7] != 1 || len(s.ByWeeks) != 36 {
+		t.Fatalf("extended heatmap: %+v", w)
+	}
 	if got.Failed || s.TodayTurns != 5 || got.Window.Counts[got.Window.TodayIndex] != 5 || s.Input != 9 || s.TodaySessions != 1 ||
 		!slices.ContainsFunc(s.Models, func(c view.ActivityCount) bool { return c.Name == "child" }) {
 		t.Fatalf("real scan: %+v %+v", got, s)

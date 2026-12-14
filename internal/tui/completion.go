@@ -158,6 +158,9 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 		}
 	}
 	for _, c := range builtins {
+		if !m.showBuiltin(c) {
+			continue
+		}
 		add(c.name, strings.TrimSpace(m.say(c.args)+"  "+m.say(c.help)))
 	}
 	legacy := strings.HasPrefix(query, pluginPrefix)

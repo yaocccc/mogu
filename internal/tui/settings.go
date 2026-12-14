@@ -1,12 +1,10 @@
 package tui
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -14,43 +12,81 @@ import (
 
 // ---- settings (/setting) ----
 
-// openSettings is the entry point for client preferences. Theme previews
-// live inside this popup; leaving the Dashboard editor also returns here.
-func (m *Model) openSettings(selected string) tea.Cmd {
+// Keep an unsaved dashboard draft while moving between groups. Plugin
+// catalogs, in contrast, belong to only one visit (see pluginSettingsReply).
+type settingsState struct {
+	group     string
+	dashboard *dashboardPage
+}
+
+func (m *Model) settingGroups() []option {
+	return []option{
+		{value: "appearance", label: m.tr("Appearance", "外观")},
+		{value: "dashboard", label: m.tr("Dashboard", "首页")},
+		{value: "terminal", label: m.tr("Terminal", "终端")},
+		{value: "plugins", label: m.tr("Plugins", "插件")},
+		{value: "connection", label: m.tr("Connection", "连接")},
+	}
+}
+
+func (m *Model) openSettings(group string) tea.Cmd {
 	p := m.findPopup("setting")
 	if p == nil {
 		p = newPopup(kindList, "")
-		p.tag = "setting"
-		p.choose = func(m *Model, o option) tea.Cmd { return m.chooseSetting(p, o.value) }
-		m.push(p)
+		p.tag, p.settings = "setting", &settingsState{}
 	}
-	m.refreshSettings(p, selected)
+	return m.switchSettings(p, strings.ToLower(strings.TrimSpace(group)))
+}
+
+func (m *Model) cycleSettings(p *popup, step int) tea.Cmd {
+	groups := m.settingGroups()
+	i := slices.IndexFunc(groups, func(o option) bool { return o.value == p.settings.group })
+	return m.switchSettings(p, groups[(i+len(groups)+step)%len(groups)].value)
+}
+
+// Every group builds its own options and handlers in the same popup. Never
+// apply the old group's preview or dispatch an old handler on a new group.
+func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
+	m.pop(p)
+	m.settleThemePreview()
+	p.options, p.stash, p.selected, p.top = nil, nil, 0, 0
+	p.choose, p.cancel, p.move, p.extra = nil, nil, nil, nil
+	p.settings.group = group
+	switch group {
+	case "dashboard":
+		return m.settingsDashboard(p)
+	case "terminal":
+		return m.settingsTerminal(p)
+	case "plugins":
+		return m.settingsPlugins(p)
+	case "connection":
+		p.title = m.tr("Settings / Connection", "设置 / 连接")
+		p.help = m.keyLabel("tui.select.confirm") + m.tr(" manage", " 管理")
+		state, host := m.tr("Disconnected", "未连接"), ""
+		if m.conn != nil {
+			state, host = m.tr("Connected", "已连接"), line(m.info.Hostname)
+		}
+		p.options = []option{{value: "daemon", label: m.tr("Manage daemons…", "管理 daemon…"), detail: state,
+			hint: strings.TrimSpace(host + "\n" + m.tr("Switch or add a daemon", "切换或添加 daemon"))}}
+		p.choose = func(m *Model, _ option) tea.Cmd { m.openDaemonMenu(); return nil }
+	default:
+		p.settings.group = "appearance"
+		p.choose = func(m *Model, o option) tea.Cmd { return m.chooseSetting(p, o.value) }
+		m.refreshSettings(p, group)
+	}
+	m.push(p)
 	return nil
 }
 
 func (m *Model) refreshSettings(p *popup, selected string) {
-	if selected == "" {
-		o, _ := p.chosen()
-		selected = o.value
-	}
 	side := render.Variant(m.opts.SidebarRight, m.tr("Right", "右侧"), m.tr("Left", "左侧"))
-	layout := m.opts.Dashboard.Normalized()
-	shown := 0
-	for _, w := range layout {
-		if !w.Hidden {
-			shown++
-		}
-	}
-	p.title = m.tr("Settings", "设置")
+	p.title = m.tr("Settings / Appearance", "设置 / 外观")
 	p.options = []option{
 		{value: "theme", label: m.tr("Theme", "主题"), detail: m.opts.ThemeName, hint: m.tr("Browse color palettes", "浏览配色方案")},
 		{value: "sidebar", label: m.tr("Sidebar position", "侧栏位置"), detail: side, hint: m.tr("Dock the sidebar on either edge", "切换侧栏停靠方向")},
-		{value: "dashboard", label: "Dashboard", detail: fmt.Sprintf(m.tr("%d/%d widgets shown", "显示 %d/%d 个组件"), shown, len(layout)), hint: m.tr("Show, hide or reorder widgets", "选择要显示的组件并调整顺序")},
 		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.language), hint: m.tr("Switch the interface language", "切换界面显示语言")},
 		{value: "messages", label: m.tr("Message style", "消息列表样式"), detail: m.messageStyleName(), hint: m.tr("Cycle conversation layouts", "切换对话消息的排版")},
 		{value: "links", label: m.tr("File and link clicks", "点击文件和链接"), detail: m.linkClickName(m.opts.LinkClick), hint: m.tr("Choose what a click does", "选择单击时打开还是复制")},
-		{value: "terminal", label: m.tr("Terminal", "终端"), detail: m.terminalModeName(), hint: m.tr("Terminal mode and floating size", "终端类型与悬浮尺寸")},
-		{value: "plugins", label: m.tr("Plugins", "插件"), detail: m.tr("Lua plugins", "Lua 插件"), hint: m.tr("Manage plugins for all clients of this daemon", "管理当前 daemon 的插件，启停影响所有客户端")},
 	}
 	p.selected = 0
 	p.selectValue(selected)
@@ -79,18 +115,8 @@ func (m *Model) settingDetails(o option, width, height int) []string {
 			return append(rows, sample...)
 		}
 		return append(rows, paint("■■ ", t.Accent)+paint("■■ ", t.Text)+paint("■■ ", t.Muted)+paint("■■", t.Success))
-	case "dashboard":
-		var widgets []string
-		for _, widget := range m.opts.Dashboard.Normalized() {
-			if !widget.Hidden {
-				widgets = append(widgets, m.dashboardWidgetName(widget.ID))
-			}
-		}
-		extra = strings.Join(widgets, " · ")
 	case "sidebar":
-		extra = m.keyLabel("mogu.sidebar.toggle") + m.tr("  Show/hide sidebar", "  显示/隐藏侧栏")
-	case "plugins":
-		extra = m.tr("Open a plugin to change its status or local settings", "打开插件可调整启用状态和该插件的本机设置")
+		extra = m.keyLabel("mogu.sidebar.toggle") + m.tr(" show/hide sidebar", " 显示/隐藏侧栏")
 	case "language":
 		extra = m.tr("Switch to: ", "切换到：") + languageName(m.nextLanguage())
 	case "links":
@@ -104,9 +130,6 @@ func (m *Model) settingDetails(o option, width, height int) []string {
 		default:
 			extra = m.tr("Bordered messages", "消息带边框")
 		}
-	case "terminal":
-		extra = fmt.Sprintf(m.tr("Floating size: %d%% × %d%%", "悬浮尺寸：%d%% × %d%%"), m.opts.TerminalWidth, m.opts.TerminalHeight)
-		extra += "\n" + m.keyLabel("mogu.terminal.toggle") + m.tr("  Show/hide terminal", "  显示/隐藏终端")
 	}
 	return paintWrapped(rows, extra, width, t.Text)
 }
@@ -138,12 +161,8 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 	switch value {
 	case "theme":
 		return m.settingsThemes(p)
-	case "dashboard":
-		return m.settingsDashboard(p)
 	case "sidebar":
 		cmd = m.sidebarCommand(render.Variant(m.opts.SidebarRight, "left", "right"))
-	case "plugins":
-		return m.settingsPlugins(p)
 	case "language":
 		next := m.nextLanguage()
 		m.setLanguage(next)
@@ -155,8 +174,6 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 	case "links":
 		m.opts.LinkClick = m.nextLinkClick()
 		m.settingSaved(config.SaveLinkClick(m.opts.LinkClick), m.tr("Clicking files and links: ", "点击文件和链接：")+m.linkClickName(m.opts.LinkClick))
-	case "terminal":
-		return m.settingsTerminal(p)
 	case "messages":
 		styles := config.MessageStyles()
 		next := styles[(slices.Index(styles, m.opts.Theme.MessageStyle)+1)%len(styles)]
@@ -170,35 +187,20 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 	return cmd
 }
 
-// settingsArrow moves between menu levels: right only opens a row that has
-// its own page, never a switch or an action; left goes back like Esc but
-// never closes the top-level menu.
+// settingsArrow switches groups like Tab and Shift+Tab. On a detail page
+// (a theme list or one plugin), left first goes back like Esc instead.
 func (m *Model) settingsArrow(p *popup, right bool) tea.Cmd {
-	if !right {
-		if p.settingsNav == nil {
-			return nil
-		}
+	if !right && settingDetail(p) {
 		return m.closePopup(p)
 	}
-	o, ok := p.chosen()
-	if !ok || o.disabled || p.choose == nil || !m.settingOpens(p, o) {
-		return nil
-	}
-	m.pop(p)
-	return p.choose(m, o)
+	return m.cycleSettings(p, render.Variant(right, 1, -1))
 }
 
-func (m *Model) settingOpens(p *popup, o option) bool {
-	switch page := p.stash.(type) {
-	case nil:
-		return o.value == "theme" || o.value == "dashboard" || o.value == "terminal" || o.value == "plugins"
-	case *dashboardPage:
-		return o.value == dashboardWelcomeID
-	case *pluginsPage:
-		_, plugin := o.data.(proto.PluginInfo)
-		return page.list == nil && plugin
-	}
-	return false
+// settingDetail reports a page that Esc returns from rather than closes.
+func settingDetail(p *popup) bool {
+	plugins, _ := p.stash.(*pluginsPage)
+	_, theme := p.stash.(*themePage)
+	return theme || plugins != nil && plugins.list != nil
 }
 
 func (m *Model) settingSaved(err error, notice string) {
@@ -206,25 +208,6 @@ func (m *Model) settingSaved(err error, notice string) {
 		m.fail(m.tr("Switched, but saving failed: ", "已切换，但保存失败：") + err.Error())
 	} else {
 		m.notice(notice)
-	}
-}
-
-// Keep the main list and its viewport intact while the same popup routes
-// input to the right column. A section must not reuse the menu's backing array.
-func (p *popup) settingPage(id string, page any) func(*Model) tea.Cmd {
-	choose := p.choose
-	p.settingsNav = &popup{options: p.options, selected: p.selected, top: p.top}
-	p.options = nil
-	p.stash, p.selected, p.top = page, 0, 0
-	return func(m *Model) tea.Cmd {
-		p.stash, p.cancel, p.extra, p.move, p.choose = nil, nil, nil, nil, choose
-		if page == m.themePreview {
-			m.themePreview = nil
-		}
-		p.top, p.settingsNav = p.settingsNav.top, nil
-		m.refreshSettings(p, id)
-		m.push(p)
-		return nil
 	}
 }
 

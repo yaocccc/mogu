@@ -293,8 +293,8 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const todoShot = await shot(page, 'sidebar-desktop-todo')
 
   // One text column: project name, the Recent heading, top-level
-  // titles and the daemon name start on the same line. Todos lead with a
-  // disclosure arrow in the step icons' slot, so header and step text align.
+  // titles and the daemon name start on the same line. The task labels
+  // share a separate column with a fixed gap after each marker.
   const column = [
     ...(await textLeft(page, '[data-testid="project-name-label"]')),
     ...(await textLeft(page, '[data-testid="recent-heading"]')),
@@ -307,7 +307,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const card = await page.getByTestId('todo-card').boundingBox()
   const chevron = await page.getByTestId('todo-chevron').boundingBox()
   assert.ok(chevron.x > card.x && heading > chevron.x + chevron.width && tasks.length === 3, 'chevron leads the header')
-  assert.ok(tasks.every(x => Math.abs(x - heading) <= 1), 'header and step text align: ' + [heading, ...tasks].map(Math.round))
+  assert.ok(tasks.every(x => Math.abs(x - tasks[0]) <= 0.5), 'task text aligns: ' + tasks)
   assert.ok(column.length >= 5 && column.every(Number.isFinite), 'column measured: ' + column)
   assert.ok(Math.max(...column) - Math.min(...column) <= 1, 'one text column: ' + column.map(Math.round).join(', '))
   // Children are indented under their parent.
@@ -344,6 +344,40 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   await page.getByTestId('rename-save').click()
   const renamed = page.getByTestId('history-row').filter({ hasText: 'Renamed fork' })
   await renamed.waitFor({ timeout: 10000 })
+
+  // A search result's menu never opens the session. Escape dismisses just
+  // the menu or its confirmation; the picker and filter stay in place.
+  await page.getByTestId('open-resume').click()
+  const filter = page.getByTestId('resume-filter')
+  await filter.fill('Renamed fork')
+  const more = page.getByTestId('resume-more')
+  await more.waitFor()
+  await filter.press('Shift+F10')
+  await page.getByTestId('menu-archive').waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByRole('menu').waitFor({ state: 'detached' })
+  await more.click()
+  await page.getByTestId('menu-archive').click()
+  await page.getByTestId('confirm-yes').waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByTestId('confirm-yes').waitFor({ state: 'detached' })
+  await more.click()
+  await page.getByTestId('menu-archive').click()
+  await page.getByTestId('confirm-yes').click()
+  await renamed.waitFor({ state: 'detached' })
+  await page.getByTestId('resume-archived').click()
+  await more.click()
+  await page.getByTestId('menu-rename').click()
+  await page.getByTestId('rename-input').fill('Renamed fork archived')
+  await page.getByTestId('rename-save').click()
+  await page.getByRole('option').filter({ hasText: 'Renamed fork archived' }).waitFor()
+  await more.click()
+  await page.getByTestId('menu-restore').click()
+  await renamed.waitFor()
+  await page.getByText(/No matching sessions|没有匹配的会话/).waitFor()
+  assert.equal(await filter.inputValue(), 'Renamed fork')
+  assert.equal(await page.getByTestId('resume-archived').getAttribute('aria-pressed'), 'true')
+  await page.keyboard.press('Escape')
   await renamed.hover()
   await renamed.getByTestId('history-more').click()
   await page.getByTestId('menu-delete').click()
@@ -471,6 +505,86 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   assert.deepEqual(errors, [])
   console.log('screenshots', todoShot, todoHoverShot, daemonShot, sweepShot, resumeShot, unreadShot, hoverCloseShot, listShot)
   await context.close()
+})
+
+test('resume keeps its geometry during loads and clears the entire archive', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 850 }, locale: 'en-US' })
+  const deleted = []
+  const longBackend = 'instance-with-a-very-long-name-'.repeat(4)
+  const discovery = ['pi-one', 'pi-two', 'codex', longBackend].map(instance => ({ instance }))
+  const archived = [
+    { logicalId: 'a', name: 'Alpha', file: '/fixture/a', cwd: '/p' },
+    { logicalId: 'b', name: 'Beta', deleteAll: 'members', cwd: '/other' },
+  ]
+  let release
+  const slow = new Promise(resolve => { release = resolve })
+  await routeRPC(context, server.base, () => ({
+    async request({ method, params, id }) {
+      if (method === 'sessions.delete') {
+        deleted.push(params)
+        return { id, result: {} }
+      }
+      if (method !== 'sessions.list' || params.limit !== 500) return
+      if (params.hidden) return { id, result: { sessions: archived.filter(s => !deleted.some(d => d.archivedId === s.logicalId)) } }
+      if (!params.cwd) await slow
+      const sessions = params.cwd ? [] : Array.from({ length: 35 }, (_, i) => ({
+        logicalId: 'session-' + i, name: 'Session ' + i, cwd: '/p', source: i ? 'pi-one' : longBackend,
+      }))
+      return { id, result: { sessions, discovery } }
+    },
+  }))
+  try {
+    const page = await context.newPage()
+    await pairPage(page, server.base)
+    await page.getByTestId('composer-input').waitFor()
+    await ensureProjects(page)
+    await page.getByTestId('open-resume').click()
+    const dialog = page.getByRole('dialog').filter({ has: page.getByTestId('resume-filter') })
+    const list = dialog.getByRole('listbox')
+    await list.waitFor()
+    const bounds = await dialog.boundingBox()
+    await page.getByTestId('resume-all').click()
+    await page.getByTestId('resume-skeleton').waitFor()
+    assert.deepEqual(await dialog.boundingBox(), bounds)
+    release()
+    await list.getByRole('option').first().waitFor()
+    assert.ok(await list.evaluate(el => el.scrollHeight > el.clientHeight))
+    assert.deepEqual(await dialog.boundingBox(), bounds)
+    const scopes = dialog.getByTestId('resume-scopes')
+    const longTab = scopes.getByTitle(longBackend)
+    await longTab.click()
+    assert.equal(await list.getByRole('option').count(), 1)
+    assert.deepEqual(await dialog.boundingBox(), bounds)
+    await page.getByTestId('resume-current').click()
+    await list.waitFor()
+    await page.setViewportSize({ width: 360, height: 720 })
+    const narrow = await dialog.boundingBox()
+    assert.ok(await scopes.evaluate(el => el.scrollWidth > el.clientWidth))
+    await page.getByTestId('resume-filter').press('Shift+Tab')
+    await list.getByText('Session 0').waitFor()
+    assert.equal(await longTab.getAttribute('aria-pressed'), 'true')
+    assert.ok(await longTab.evaluate(el => {
+      const bar = el.parentElement.getBoundingClientRect(), tab = el.getBoundingClientRect()
+      return bar.left <= tab.left && tab.right <= bar.right && tab.width > 0
+    }))
+    const close = await dialog.locator('[data-close]').boundingBox()
+    assert.ok(close.x + close.width <= narrow.width)
+    assert.deepEqual(await dialog.boundingBox(), narrow)
+    await page.setViewportSize({ width: 1280, height: 850 })
+    await page.getByTestId('resume-archived').click()
+    await page.getByTestId('resume-filter').fill('Alpha')
+    await list.getByText('Alpha').waitFor()
+    assert.deepEqual(await dialog.boundingBox(), bounds)
+    await page.getByTestId('resume-clear').click()
+    await page.getByTestId('confirm-yes').click()
+    await list.getByText(/No matching sessions|没有匹配的会话/).waitFor()
+    assert.deepEqual(deleted, [{ archivedId: 'a' }, { archivedId: 'b', deleteAll: 'members' }])
+    assert.deepEqual(await dialog.boundingBox(), bounds)
+    assert.ok(await page.getByTestId('resume-clear').isDisabled())
+  } finally {
+    release()
+    await context.close()
+  }
 })
 
 test('two pages choose projects independently', async () => {
@@ -961,12 +1075,37 @@ test('Todo stays fixed above the working line regardless of old settings and sid
       const style = getComputedStyle(el(id))
       return [left + parseFloat(style.paddingLeft), right - parseFloat(style.paddingRight)]
     }
+    // Where a marker's ink starts: an SVG shape's box minus half its stroke
+    // (spinner frozen, so its rotation can't widen the box), or a CSS circle.
+    const markLeft = (mark) => {
+      if (!(mark instanceof SVGElement)) return mark.getBoundingClientRect().left
+      const animation = mark.style.animation
+      mark.style.animation = 'none'
+      const { width, height } = mark.getBoundingClientRect()
+      const scale = Math.min(width, height) / 24
+      const left = Math.min(...[...mark.querySelectorAll('path,circle')].map(shape =>
+        shape.getBoundingClientRect().left - parseFloat(getComputedStyle(shape).strokeWidth) * scale / 2))
+      mark.style.animation = animation
+      return left
+    }
+    const steps = [...document.querySelectorAll('[data-testid="todo-step"]')]
+    const turns = el('working')?.querySelector('span > span')?.firstChild
+    const turnRange = document.createRange()
+    const offset = turns?.textContent.indexOf('turn') ?? -1
+    if (offset >= 0) {
+      turnRange.setStart(turns, offset)
+      turnRange.setEnd(turns, offset + 1)
+    }
     return {
+      labelLeft: el('todo-chevron')?.nextElementSibling.getBoundingClientRect().left,
+      turnLeft: offset >= 0 ? turnRange.getBoundingClientRect().left : null,
       height: scroller.clientHeight, top: scroller.scrollTop,
       gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
       input: box('composer-input').top, edge: box('transcript').bottom,
       panel: box('todo').toJSON(), card: box('todo-card').toJSON(),
-      arrowLeft: el('todo-chevron')?.querySelector('path').getBoundingClientRect().left,
+      arrowLeft: el('todo-chevron') && markLeft(el('todo-chevron').querySelector('svg')),
+      markers: steps.map(step => markLeft(step.firstElementChild.firstElementChild)),
+      labelGaps: steps.map(step => step.lastElementChild.getBoundingClientRect().left - step.getBoundingClientRect().left - step.firstElementChild.offsetWidth),
       workingLeft: el('working')?.querySelector('span').getBoundingClientRect().left,
       // The working line's outer row, which follows the todos directly.
       working: el('working')?.parentElement.getBoundingClientRect().top ?? null,
@@ -974,7 +1113,16 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     }
   })
   try {
-    await routeRPC(context, server.base, () => sidebarPlan())
+    let turn = 5
+    await routeRPC(context, server.base, () => {
+      const fixture = sidebarPlan()
+      return { ...fixture, response(f) {
+        const frame = fixture.response(f)
+        const meta = frame?.result?.meta ?? frame?.data?.meta
+        if (meta?.working) meta.working.turn = turn
+        return frame
+      } }
+    })
     await page.evaluate(() => localStorage.setItem('mogu.web.v1:pref:todosPosition', '"topRight"'))
     await page.reload()
     await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
@@ -997,8 +1145,14 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     const after = await metrics()
     assert.ok(after.height < before.height && after.input === before.input && after.edge === after.panel.top)
     assert.equal(await heading.textContent(), 'TODOS2/3')
+    assert.equal(after.markers.length, 3, 'done, running and pending markers')
+    assert.deepEqual(after.labelGaps, [8, 8, 8], 'space between markers and task text')
+    assert.ok(Math.abs(before.arrowLeft - before.workingLeft) <= 1, 'collapsed arrow aligns with turn count')
+    for (const left of [after.arrowLeft, ...after.markers]) {
+      assert.ok(Math.abs(left - after.workingLeft) <= 0.5, 'expanded markers align with turn count: ' + JSON.stringify(after))
+    }
     for (const m of [before, after]) {
-      assert.ok(Math.abs(m.arrowLeft - m.workingLeft) <= 1, 'TODOS arrow aligns with turns: ' + JSON.stringify(m))
+      assert.ok(m.turnLeft !== null && Math.abs(m.labelLeft - m.turnLeft) <= 0.5, 'TODOS starts above turn: ' + JSON.stringify(m))
       for (const [left, right] of m.columns) {
         assert.ok(Math.abs(left - m.card.left) <= 1 && Math.abs(right - m.card.right) <= 1, 'card edges: ' + JSON.stringify(m))
       }
@@ -1032,6 +1186,12 @@ test('Todo stays fixed above the working line regardless of old settings and sid
       await page.setViewportSize({ width: 1440, height: 900 })
       await checkBottom()
     }
+    turn = 12
+    await send(page, 'double digit turns')
+    await page.getByTestId('working').getByText('12 turns', { exact: true }).waitFor({ timeout: 10000 })
+    const twoDigits = await metrics()
+    assert.deepEqual(twoDigits.labelGaps, after.labelGaps, 'turn count does not change task spacing')
+    assert.ok(Math.abs(twoDigits.labelLeft - twoDigits.turnLeft) <= 0.5, 'TODOS tracks two digits: ' + JSON.stringify(twoDigits))
     assert.deepEqual(errors, [])
   } finally {
     await context.close()

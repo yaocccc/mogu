@@ -368,10 +368,10 @@ func (m *Model) closeCard(s *daemonScope, t *tab) tea.Cmd {
 	return close(m)
 }
 
-// target describes a session for rename/delete, open or not.
+// target describes a session for rename, archive or deletion, open or not.
 type target struct {
 	session, file, title, logicalID, deleteAll string
-	nativeDelete                               bool
+	nativeDelete, archived                     bool
 	tabID                                      int // tab targeted when delete/hide started
 }
 
@@ -395,6 +395,11 @@ func (m *Model) rename(tg target, name string) tea.Cmd {
 }
 
 func (m *Model) remove(tg target, force bool) tea.Cmd {
+	if tg.archived {
+		// A concurrent restore must never turn this into a normal deletion.
+		return m.call(request{method: proto.MethodSessionsDelete, action: actArchivedEdit, logicalID: tg.logicalID},
+			proto.SessionsDeleteParams{ArchivedID: tg.logicalID, DeleteAll: tg.deleteAll})
+	}
 	params := proto.SessionsDeleteParams{File: tg.file, Force: force}
 	if tg.deleteAll != "" && m.logical && tg.logicalID != "" {
 		params = proto.SessionsDeleteParams{LogicalID: tg.logicalID, DeleteAll: tg.deleteAll}
@@ -421,9 +426,25 @@ func (m *Model) askRename(tg target) tea.Cmd {
 	return nil
 }
 
-func (m *Model) askHide(id string, tabID int, message string) tea.Cmd {
+func (m *Model) askArchive(tg target) tea.Cmd {
+	if !m.logical {
+		return m.warn(m.tr("This daemon does not support archiving", "当前 daemon 不支持归档"))
+	}
+	if tg.logicalID == "" {
+		return m.warn(m.tr("Only saved sessions can be archived", "只能归档已保存的会话"))
+	}
+	if t := m.byLogical(tg.logicalID); t != nil {
+		tg.tabID = t.id
+		tg.title = m.tabName(t)
+	}
+	title := cmp.Or(tg.title, m.tr("Untitled session", "未命名会话"))
+	message := m.tr("Archive “%s” and keep its native history? Restore it under Archived in /resume.", "归档「%s」并保留原生历史？可在 /resume 的已归档中恢复。")
+	return m.confirmArchive(tg.logicalID, tg.tabID, fmt.Sprintf(message, line(title)))
+}
+
+func (m *Model) confirmArchive(id string, tabID int, message string) tea.Cmd {
 	gen := m.generation
-	m.confirm("", m.tr("Hide session", "隐藏会话"), message, func(m *Model) tea.Cmd {
+	m.confirm("", m.tr("Archive session", "归档会话"), message, func(m *Model) tea.Cmd {
 		if gen != m.generation || !m.logical {
 			return nil
 		}
@@ -433,6 +454,9 @@ func (m *Model) askHide(id string, tabID int, message string) tea.Cmd {
 }
 
 func (m *Model) askDelete(tg target) tea.Cmd {
+	if tg.archived && (!m.logical || tg.logicalID == "" || (tg.file == "" && !tg.nativeDelete && tg.deleteAll == "")) {
+		return m.warn(m.tr("Permanent deletion is not supported for this session", "该会话不支持永久删除"))
+	}
 	if t := m.byLogical(tg.logicalID); t != nil {
 		tg.tabID = t.id
 	}
@@ -448,13 +472,17 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 		return nil
 	}
 	if m.logical && tg.logicalID != "" && tg.file == "" && !tg.nativeDelete {
-		return m.askHide(tg.logicalID, tg.tabID, m.tr("Hide from the list and keep native history? Restore under Hidden in /resume.", "从列表隐藏，保留原生历史；可在 /resume 的已隐藏中恢复。确定隐藏？"))
+		return m.askArchive(tg)
 	}
 	if tg.file == "" && !(m.logical && tg.logicalID != "" && tg.nativeDelete) {
 		return m.remove(tg, false)
 	}
 	title := cmp.Or(tg.title, baseName(tg.file))
+	gen := m.generation
 	m.confirm("", m.tr("Delete session", "删除会话"), fmt.Sprintf(m.tr("Permanently delete the history of \"%s\"? This cannot be undone.", "永久删除「%s」的历史记录？此操作不可撤销。"), line(title)), func(m *Model) tea.Cmd {
+		if gen != m.generation || (tg.archived && !m.logical) {
+			return nil
+		}
 		return m.remove(tg, false)
 	})
 	return nil

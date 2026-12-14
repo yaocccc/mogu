@@ -122,7 +122,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	typeText(t, m, "/srv/b")
 	var q proto.FSDirsParams
 	expect(t, d, proto.MethodFSDirs, &q)
-	mustContain(t, m, "Tab: /srv/beta/")
+	mustContain(t, m, "tab /srv/beta/")
 	press(t, m, key(tea.KeyTab))
 	if v := m.form.path.Value(); v != "/srv/beta/" {
 		t.Fatal(v)
@@ -183,7 +183,7 @@ func TestStartupAsksToNameTheProject(t *testing.T) {
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	expect(t, d, proto.MethodProjectsList, nil)
 	require.That(t, m.form != nil && m.form.startup && m.form.name.Value() == "project", "no setup form for an unknown launch directory")
-	mustContain(t, m, "设置项目", "此目录还没有项目。", "Enter / Esc：创建项目")
+	mustContain(t, m, "设置项目", "此目录还没有项目。", "⏎ / esc 创建项目")
 	press(t, m, key(tea.KeyEscape)) // like pi-goui, Esc creates it too
 	var add proto.ProjectAddParams
 	expect(t, d, proto.MethodProjectsAdd, &add)

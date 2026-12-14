@@ -189,7 +189,7 @@ func (d Dashboard) modelWidget(w int, t config.Theme) widgetBody {
 
 func (d Dashboard) shortcutsWidget(w int, t config.Theme) widgetBody {
 	var rows []string
-	keyWidth := 9 // Shift+Tab; all four default descriptions start on the same cell.
+	keyWidth := 9 // shift+tab; all four default descriptions start on the same cell.
 	for _, shortcut := range d.Shortcuts {
 		keyWidth = max(keyWidth, ansi.StringWidth(oneLine(shortcut.Key)))
 	}

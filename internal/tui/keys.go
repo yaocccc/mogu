@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -33,16 +34,18 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "app.message.dequeue", text{"Move queued messages back into the input", "取回排队消息到输入框"}},
 	{text{"Input", "输入"}, "tui.select.up", text{"Recall sent messages when the input is empty", "输入为空时回溯已发送消息"}},
 	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
+	{text{"Sessions", "会话"}, "app.session.resume", text{"Open the session picker from the input (/resume)", "从输入框打开会话列表（/resume）"}},
 	{text{"Sessions", "会话"}, "app.session.previous", text{"Switch to the previous open session", "切换到上一个已打开会话"}},
 	{text{"Sessions", "会话"}, "app.session.next", text{"Switch to the next open session", "切换到下一个已打开会话"}},
 	{text{"Sessions", "会话"}, "app.exit", text{"Close the current tab (tasks continue in the background); quit when only an empty draft is left", "关闭当前标签（任务在后台继续）；只剩空草稿时退出客户端"}},
 	{text{"Sessions", "会话"}, "app.session.fork", text{"Fork from a turn (same as /fork; also hover a message of yours)", "从某一轮分叉（同 /fork；也可悬停自己的消息）"}},
 	{text{"Sessions", "会话"}, "mogu.session.rename", text{"Rename the current session or the sidebar selection", "重命名当前会话或侧栏选中项"}},
-	{text{"Model", "模型"}, "app.model.select", text{"Open the model panel: ↑↓ select · Enter apply · Tab enabled/all models · ←→ thinking level · Alt/Ctrl+←→ Fastmode · Esc close", "打开模型面板：↑↓ 选择 · Enter 应用 · Tab 启用/全部模型 · ←→ 思考档位 · Alt/Ctrl+←→ Fastmode · Esc 关闭"}},
+	{text{"Model", "模型"}, "app.model.select", text{"Open the model panel: ↑↓ select · ⏎ apply · tab enabled/all models · ←→ thinking level · alt+←→ / ^←→ Fastmode · esc close", "打开模型面板：↑↓ 选择 · ⏎ 应用 · tab 启用/全部模型 · ←→ 思考档位 · alt+←→ / ^←→ Fastmode · esc 关闭"}},
 	{text{"Model", "模型"}, "app.model.cycleForward", text{"Switch to the next model", "切换到下一个模型"}},
 	{text{"Model", "模型"}, "app.model.cycleBackward", text{"Switch to the previous model", "切换到上一个模型"}},
 	{text{"Model", "模型"}, "app.thinking.cycle", text{"Cycle the thinking level", "循环思考档位"}},
 	{text{"View", "视图"}, "app.thinking.toggle", text{"Show/hide thinking", "显示/隐藏思考内容"}},
+	{text{"View", "视图"}, "mogu.settings.open", text{"Open settings", "打开设置"}},
 	{text{"View", "视图"}, "mogu.terminal.toggle", text{"Show/hide the terminal (local daemon only)", "显示/隐藏终端（仅限本机 daemon）"}},
 	{text{"View", "视图"}, "mogu.tools.toggle", text{"Expand/collapse all tool cards", "展开/折叠全部工具卡片"}},
 	{text{"View", "视图"}, "mogu.todos.toggle", text{"Expand/collapse todos", "展开/收起 todos"}},
@@ -52,50 +55,98 @@ var keymap = []keyHelp{
 	{text{"View", "视图"}, "tui.altScreen.pageDown", text{"Page down", "向下翻页"}},
 	{text{"View", "视图"}, "tui.altScreen.top", text{"Jump to the top", "跳到开头"}},
 	{text{"View", "视图"}, "tui.altScreen.bottom", text{"Jump to the latest and follow", "回到最新并跟随"}},
-	{text{"Sidebar", "侧栏"}, "mogu.sidebar.focus", text{"Focus the sidebar (↑↓ select, Enter open, Esc back)", "聚焦侧栏（↑↓ 选择、Enter 打开、Esc 返回）"}},
+	{text{"Sidebar", "侧栏"}, "mogu.sidebar.focus", text{"Focus the sidebar (↑↓ select, ⏎ open, esc back)", "聚焦侧栏（↑↓ 选择、⏎ 打开、esc 返回）"}},
 	{text{"Sidebar", "侧栏"}, "mogu.sidebar.toggle", text{"Show/hide the sidebar", "显示/隐藏侧栏"}},
 	{text{"Sidebar", "侧栏"}, "mogu.session.delete", text{"Delete the selected session while the sidebar has focus (asks first)", "侧栏聚焦时删除选中会话（需确认）"}},
-	{text{"Sidebar", "侧栏"}, "app.session.delete", text{"Delete the selected session in the sidebar or resume list", "侧栏/恢复列表中删除选中会话"}},
-	{text{"Sidebar", "侧栏"}, "app.session.rename", text{"Rename the selected session in the sidebar or resume list", "侧栏/恢复列表中重命名选中会话"}},
+	{text{"Sidebar", "侧栏"}, "app.session.delete", text{"Delete the selected session in the sidebar or resume list (permanently in Archived)", "侧栏/恢复列表中删除选中会话（「已归档」中为永久删除）"}},
+	{text{"Sidebar", "侧栏"}, "app.session.rename", text{"Rename the selected session in the sidebar or resume list (in Archived, ^R restores instead)", "侧栏/恢复列表中重命名选中会话（「已归档」中 ^R 改为恢复）"}},
 }
 
-// keyLabel shows the first effective key of an action.
-func (m *Model) keyLabel(action string) string {
-	keys := m.opts.Keys.Keys(action)
-	if len(keys) == 0 {
-		return "—"
-	}
-	return keys[0]
-}
+// A long custom binding moves above its description rather than pushing
+// the descriptions of all other shortcuts out of the popup.
+const helpLabelLimit = 24
 
 func (m *Model) helpText() string {
-	var b strings.Builder
+	type entry struct{ label, help string }
+	var entries []entry
+	width := 0
+	add := func(label, help string) {
+		entries = append(entries, entry{label, help})
+		width = max(width, ansi.StringWidth(label))
+	}
 	scope := ""
 	for _, k := range keymap {
 		if name := m.say(k.scope); name != scope {
-			if scope != "" {
-				b.WriteString("\n")
-			}
 			scope = name
-			fmt.Fprintf(&b, m.tr("[%s]\n", "【%s】\n"), scope)
+			add("", fmt.Sprintf(m.tr("[%s]", "【%s】"), scope))
 		}
-		fmt.Fprintf(&b, "  %-16s %s\n", strings.Join(m.opts.Keys.Keys(k.action), " / "), m.say(k.help))
+		keys := m.opts.Keys.Keys(k.action)
+		for i, key := range keys {
+			keys[i] = keyName(key)
+		}
+		if len(keys) == 0 {
+			keys = []string{"—"}
+		}
+		add(strings.Join(keys, " / "), m.say(k.help))
 	}
-	b.WriteString(m.tr("\n[Slash commands]\n", "\n【斜杠命令】\n"))
+	add("", m.tr("[Slash commands]", "【斜杠命令】"))
 	for _, c := range builtins {
-		fmt.Fprintf(&b, "  /%-16s %s\n", strings.TrimSpace(c.name+" "+m.say(c.args)), m.say(c.help))
+		if m.showBuiltin(c) {
+			add(strings.TrimSpace("/"+c.name+" "+m.say(c.args)), m.say(c.help))
+		}
+	}
+	var b strings.Builder
+	for i, row := range entries {
+		if row.label == "" {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(row.help)
+		} else {
+			// Two spaces separate the columns even for a very long custom chord.
+			padding := max(0, min(width, helpLabelLimit)-ansi.StringWidth(row.label))
+			b.WriteString("  " + row.label + strings.Repeat(" ", padding+2) + row.help)
+		}
+		b.WriteByte('\n')
 	}
 	b.WriteString(m.tr("\nRun daemon plugin commands as /<command> (e.g. /todo), even in a draft; use /<id>.<command> (e.g. /board.todo) for conflicts. Other /commands (extensions, prompt templates, skills) go to Pi unchanged.\n"+
 		"@ references files in the current session directory on the daemon host.\n"+
-		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover \"Close/Delete\"), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, Ctrl+C copies it again.\n"+
-		"Project list: ↑↓ select · Enter switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
-		"Dashboard (empty-session home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (Enter/Space toggle · [ ] move) and edits the greeting.",
+		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover for actions), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, ^C copies it again.\n"+
+		"Project list: ↑↓ select · ⏎ switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
+		"Dashboard (empty-session home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (⏎/space toggle · [ ] move) and edits the greeting.",
 		"\n用 /<命令>（如 /todo）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /board.todo）。其余 /命令（扩展、提示词模板、技能）原样发送给 Pi。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
-			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停“关闭/删除”）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，Ctrl+C 再次复制。\n"+
-			"项目列表：↑↓ 选择 · Enter 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
-			"Dashboard（空会话首页）：悬停热力图查看当天轮数；/setting → Dashboard 开关、排序组件（Enter/Space 开关 · [ ] 移动）并编辑欢迎语。"))
+			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停显示操作按钮）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，^C 再次复制。\n"+
+			"项目列表：↑↓ 选择 · ⏎ 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
+			"Dashboard（空会话首页）：悬停热力图查看当天轮数；/setting → Dashboard 开关、排序组件（⏎/space 开关 · [ ] 移动）并编辑欢迎语。"))
 	return b.String()
+}
+
+// wrapHelp keeps continuation lines under the description. On narrow
+// screens stack the columns rather than clipping a binding or command.
+func wrapHelp(s string, width int) []string {
+	var rows []string
+	for row := range strings.SplitSeq(s, "\n") {
+		entry, indented := strings.CutPrefix(row, "  ")
+		label, text, paired := strings.Cut(entry, "  ")
+		if !indented || !paired {
+			rows = append(rows, wrapText(row, width)...)
+			continue
+		}
+		text = strings.TrimLeft(text, " ")
+		offset := ansi.StringWidth(row) - ansi.StringWidth(text)
+		prefix := "  " + label
+		if width-offset < 12 || ansi.StringWidth(label) > helpLabelLimit {
+			rows = append(rows, wrapText(label, width)...)
+			offset = min(2, width/3)
+			prefix = ""
+		}
+		for _, part := range wrapText(text, width-offset) {
+			rows = append(rows, fit(prefix, offset)+part)
+			prefix = ""
+		}
+	}
+	return rows
 }
 
 func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
@@ -151,6 +202,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case match("app.model.select"):
 		return m.openFooter(t)
+	case match("mogu.settings.open") && !(t.askFocus && t.canAnswer() && t.ask.kind == kindEditor):
+		return m.openSettings("")
 	case match("mogu.terminal.toggle"):
 		return m.toggleTerminal()
 	}
@@ -209,6 +262,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case match("mogu.session.rename"):
 		return m.askRename(m.cur.target())
+	case match("app.session.resume"):
+		return m.openResume(false)
 	case match("app.session.fork"):
 		return m.openForkPicker()
 	case match("app.clipboard.pasteImage"):

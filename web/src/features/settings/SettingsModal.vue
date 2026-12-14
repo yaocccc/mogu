@@ -5,30 +5,71 @@ import { t } from '@/lib/i18n'
 import { Modal } from '@/ui'
 
 /**
- * /setting: every registered settings section. There is nothing to confirm:
- * each choice applies and is saved the moment it is made, so closing (the ×,
- * Esc or the backdrop) just closes. `section` scrolls to one section
- * (/setting dashboard).
+ * /setting: the registered settings sections as groups, one shown at a time
+ * (a side list on wide screens, a scrolling tab row on phones). There is
+ * nothing to confirm: each choice applies and is saved the moment it is
+ * made, so closing (the ×, Esc or the backdrop) just closes. `section` opens
+ * one group (/setting dashboard); an unknown one falls back to the first.
  */
 const props = defineProps<{ section?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const sections = computed(() => settingsSections())
-const body = ref<HTMLElement | null>(null)
+const picked = ref(props.section ?? '')
+const current = computed(() => sections.value.find((s) => s.id === picked.value) ?? sections.value[0])
+const tabs = ref<HTMLElement | null>(null)
 
-onMounted(async () => {
-  if (!props.section) return
-  await nextTick()
-  const el = body.value?.querySelector<HTMLElement>(`[data-section="${CSS.escape(props.section)}"]`)
-  el?.scrollIntoView({ block: 'start' })
-})
+function focusCurrent() {
+  const tab = tabs.value?.querySelector<HTMLElement>('[aria-selected="true"]')
+  tab?.focus()
+  tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+}
+onMounted(focusCurrent)
+
+function select(id: string) {
+  picked.value = id
+  void nextTick(focusCurrent)
+}
+
+function onKey(e: KeyboardEvent) {
+  const list = sections.value
+  const i = list.findIndex((s) => s.id === current.value?.id)
+  let next = -1
+  if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (i + 1) % list.length
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (i - 1 + list.length) % list.length
+  else if (e.key === 'Home') next = 0
+  else if (e.key === 'End') next = list.length - 1
+  if (next < 0 || !list.length) return
+  e.preventDefault()
+  select(list[next].id)
+}
 </script>
 
 <template>
-  <Modal :title="t('Settings', '设置')" width="38rem" @close="emit('close')">
-    <div ref="body" class="space-y-7" data-testid="settings">
-      <section v-for="s in sections" :key="s.id" :data-section="s.id" class="scroll-mt-2">
-        <h3 class="mb-2.5 text-xs font-semibold tracking-wider text-dim uppercase">{{ s.title() }}</h3>
-        <component :is="s.component" />
+  <Modal :title="t('Settings', '设置')" width="50rem" @close="emit('close')">
+    <div class="flex h-[min(40rem,calc(90dvh-6rem))] flex-col gap-3 md:flex-row md:gap-5" data-testid="settings">
+      <nav
+        ref="tabs" role="tablist" :aria-label="t('Settings groups', '设置分组')"
+        class="-mt-2 flex shrink-0 gap-1 overflow-x-auto border-b border-line pb-2 [scrollbar-width:none]
+          md:mt-0 md:w-40 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:border-r md:border-b-0 md:pr-4"
+        @keydown="onKey"
+      >
+        <button
+          v-for="s in sections" :key="s.id" type="button" role="tab"
+          :id="'settings-tab-' + s.id" :data-testid="'settings-tab-' + s.id"
+          :aria-selected="s.id === current?.id" :aria-controls="'settings-panel-' + s.id"
+          :tabindex="s.id === current?.id ? 0 : -1"
+          class="min-h-9 shrink-0 rounded-lg px-2 py-2 text-left text-[13px] whitespace-nowrap transition-colors
+            focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset focus-visible:outline-none md:w-full md:truncate md:px-3"
+          :class="s.id === current?.id ? 'bg-selected font-medium text-accent' : 'text-muted hover:bg-hover hover:text-fg'"
+          @click="select(s.id)"
+        >{{ s.title() }}</button>
+      </nav>
+      <section
+        v-if="current" :key="current.id" role="tabpanel" :id="'settings-panel-' + current.id"
+        :aria-labelledby="'settings-tab-' + current.id" :data-section="current.id" class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-0.5"
+      >
+        <h3 class="mb-3 text-[15px] font-semibold">{{ current.title() }}</h3>
+        <component :is="current.component" />
       </section>
     </div>
   </Modal>

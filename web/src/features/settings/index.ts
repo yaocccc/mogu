@@ -7,7 +7,7 @@ import ConnectionSection from './ConnectionSection.vue'
 import PluginsSection from './PluginsSection.vue'
 import { installPluginSettings } from './plugins'
 
-/** Opens the settings dialog, optionally scrolled to one section. */
+/** Opens the settings dialog, optionally on a specific group. */
 function openSettings(section = ''): void {
   if (ui.layers.some((l) => l.component === SettingsModal)) return
   openLayer(SettingsModal, section ? { section } : {})
@@ -19,7 +19,7 @@ function openSettings(section = ''): void {
  * Command: /setting [section].
  */
 export function install(): void {
-  registerBuiltin('setting', ['Settings: language, theme, sidebar, dashboard, connection', '设置：语言、主题、侧栏、首页、连接'],
+  registerBuiltin('setting', ['Settings: language, theme, sidebar, dashboard, plugins, connection', '设置：语言、主题、侧栏、首页、插件、连接'],
     ({ args }) => openSettings(args), { args: '[section]' })
   registerSettingsSection({ id: 'appearance', title: () => t('Appearance', '外观'), component: AppearanceSection, order: 0 })
   installPluginSettings()

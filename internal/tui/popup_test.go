@@ -270,13 +270,15 @@ func TestResumeRenameDelete(t *testing.T) {
 	var lp proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &lp)
 	require.That(t, lp.Cwd == "/project", lp)
-	mustContain(t, m, "恢复会话", "One")
+	mustContain(t, m, "当前项目", "按标题或目录搜索…", "One")
+	mustNotContain(t, m, "恢复会话")
 	mustNotContain(t, m, "Elsewhere")
 	press(t, m, key(tea.KeyTab))
 	lp = proto.SessionsListParams{}
 	expect(t, d, proto.MethodSessionsList, &lp)
 	require.That(t, lp.Cwd == "", lp)
-	mustContain(t, m, "Elsewhere", "working", "全部项目")
+	mustContain(t, m, "Elsewhere", "/other", "全部项目")
+	mustNotContain(t, m, "working")
 	// Rename from the picker.
 	press(t, m, key('r', tea.ModCtrl))
 	mustContain(t, m, "重命名会话")
@@ -436,7 +438,7 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 	}
 	drain(t, m, m.wheel(tea.Mouse{Button: tea.MouseWheelDown}))
 	require.That(t, p.selected != 1, "wheel did not browse")
-	drain(t, m, m.popupClick(p, g, 3, g.optionY+2))
+	drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY+2))
 	previewing(2)
 	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY))
 	previewing(2) // the sample column is not a list row
@@ -455,9 +457,10 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 
 func TestHelpUsesEffectiveKeys(t *testing.T) {
 	m, _ := modelFixture(t)
+	m.logical = true
 	typeText(t, m, "/help")
 	press(t, m, key(tea.KeyEnter))
-	mustContain(t, m, "快捷键与命令", "ctrl+n", "在当前项目新建会话")
+	mustContain(t, m, "快捷键与命令", "^N", "在当前项目新建会话")
 	text := m.helpText()
 	for _, k := range keymap {
 		require.That(t, strings.Contains(text, k.help.zh), "help lacks", k.action)
