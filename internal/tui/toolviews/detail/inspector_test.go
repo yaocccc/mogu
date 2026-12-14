@@ -34,9 +34,7 @@ func TestWorkerTaskSummaryRowsAreIsolatedAndCompact(t *testing.T) {
 		details := `{"kind":"worker-ui","tasks":[{"title":"任务 🧪","objective":"GOAL_END","status":"completed","preset":"deep","activities":[{"id":"SECRET_ACTIVITY","at":123}],"allowedPaths":["PRIVATE_PATH"],"transcript":{"id":"SECRET_ID"},"result":` + result + `}]}`
 		item := view.Item{Role: "tool", ToolName: "worker", Details: json.RawMessage(details), Text: "SECRET_TEXT", Arguments: json.RawMessage(`{"tasks":[{"objective":"OTHER_TASK"}]}`)}
 		for _, width := range []int{1, 20, 60} {
-			rows := detail.WorkerTaskSummaryRows(item, "记录文件不存在或已清理", testTheme(), width, render.StyledLines, render.Clean, func(item view.Item, theme config.Theme, width int) []string {
-				return render.ToolResultRows(item, theme, width, toolviews.New())
-			})
+			rows := toolviews.WorkerTaskSummary(item, "记录文件不存在或已清理", testTheme(), width)
 			for _, row := range rows {
 				require.Thatf(t, ansi.StringWidth(row) <= width, "row exceeded %d: %q", width, row)
 			}
@@ -47,7 +45,7 @@ func TestWorkerTaskSummaryRowsAreIsolatedAndCompact(t *testing.T) {
 			for _, want := range []string{"Brief details", "GOAL_END", "SUMMARY_END", "passed", "RISK_END", "deep"} {
 				require.Thatf(t, strings.Contains(plain, want), "missing %q: %s", want, plain)
 			}
-			for _, hidden := range []string{"SECRET", "PRIVATE", "OTHER_TASK", "Activity", "transcript"} {
+			for _, hidden := range []string{"SECRET", "PRIVATE", "OTHER_TASK", "Activity", "transcript", "Tasks · 1", "requestedPreset"} {
 				require.Thatf(t, !strings.Contains(plain, hidden), "leaked %q", hidden)
 			}
 		}

@@ -49,40 +49,52 @@ func ReadExtensionState(ctx context.Context, c extensionCaller, key string) (Ext
 	return state, nil
 }
 
+// MaxToolDetails bounds the Pi tool data decoded for a projected view.
+const MaxToolDetails = 64 << 10
+
+const maxData = 16 << 10
+
 // Apply the same bounds to initial reads and pushed replacements. Unmarshal
 // copies RawMessage, so a small view never retains the source RPC frame.
 func decodeExtensionState(raw json.RawMessage) (ExtensionState, bool) {
-	const maxData = 16 << 10
 	var state ExtensionState
 	if len(raw) > maxData+1024 || !utf8.Valid(raw) || json.Unmarshal(raw, &state) != nil ||
 		!extensionKey.MatchString(state.Key) || state.Revision == 0 || state.Revision > 1<<53-1 ||
-		len(state.Data) == 0 || len(state.Data) > maxData {
+		len(state.Data) == 0 {
 		return ExtensionState{}, false
 	}
 	if bytes.Equal(state.Data, []byte("null")) {
 		return state, true
 	}
-	if state.Data[0] != '{' {
+	if !ValidExtensionData(state.Data) {
 		return ExtensionState{}, false
+	}
+	return state, true
+}
+
+// ValidExtensionData applies the same bounds to RPC and projected views.
+func ValidExtensionData(data json.RawMessage) bool {
+	if len(data) == 0 || len(data) > maxData || !utf8.Valid(data) || data[0] != '{' {
+		return false
 	}
 	// Keep nesting bounded even for small payloads, without interpreting
 	// field names or converting JSON numbers to float64.
-	dec := json.NewDecoder(bytes.NewReader(state.Data))
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	depth := 0
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
-			return state, true
+			return true
 		}
 		if err != nil {
-			return ExtensionState{}, false
+			return false
 		}
 		switch tok {
 		case json.Delim('{'), json.Delim('['):
 			depth++
 			if depth > 32 {
-				return ExtensionState{}, false
+				return false
 			}
 		case json.Delim('}'), json.Delim(']'):
 			depth--

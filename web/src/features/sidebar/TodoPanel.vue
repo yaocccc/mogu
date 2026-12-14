@@ -8,7 +8,7 @@ import { oneLine, plainLines } from '@/lib/format'
 import { activeTab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { Icon, Popover, Spinner } from '@/ui'
-import { planExpired, setTodosExpanded, todoPlan, todosExpanded } from './todos'
+import { setTodosExpanded, showCompletedPlan, todoPlan, todosExpanded } from './todos'
 import { TODO_ROWS, planVisible, stepTone, todoFocus, todoScrollRow } from './history'
 
 // The region that hosts the bottom panel also passes its tab as an attr.
@@ -18,7 +18,6 @@ const steps = computed(() => todoPlan(activeTab.value))
 const plan = computed<PlanStep[]>(() => (steps.value ?? []).map(s => ({
   ...s, goal: plainLines(s.goal), status: oneLine(s.status),
 })))
-const visible = computed(() => planVisible(plan.value) && !planExpired(activeTab.value))
 const focus = computed(() => todoFocus(plan.value))
 const done = computed(() => plan.value.filter(s => s.status === 'completed').length)
 // The scroll target can also be a pending step. Only a running step gets
@@ -26,6 +25,7 @@ const done = computed(() => plan.value.filter(s => s.status === 'completed').len
 const running = computed(() => plan.value[focus.value]?.status === 'in_progress')
 const count = computed(() => `${running.value ? focus.value + 1 : done.value}/${plan.value.length}`)
 const complete = computed(() => !!plan.value.length && done.value === plan.value.length)
+const visible = computed(() => planVisible(plan.value) && (!complete.value || showCompletedPlan.value))
 const current = computed(() => running.value ? oneLine(plan.value[focus.value].goal) : '')
 
 // Fold a finished plan without changing the user's preference for live plans.

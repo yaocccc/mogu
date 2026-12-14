@@ -321,7 +321,9 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	}
 	var m struct {
 		Type, TurnID, ItemID, ToolCallID, ToolName, ID, Method string
+		ParentToolCallID                                       string
 		Aborted, IsError                                       bool
+		Result                                                 json.RawMessage
 		Args                                                   struct{ Command string }
 		Message                                                struct {
 			message
@@ -379,11 +381,23 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		run.item++
 		run.text.Reset()
 	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
-		if !run.active || m.ToolCallID == "" || m.ToolName == "" {
+		if !run.active || m.ToolCallID == "" || m.ToolName == "" || m.ParentToolCallID != "" {
 			return e, false
 		}
 		e.Kind, e.TurnID, e.ItemID = driver.ToolUpdated, run.displayTurn(), m.ToolCallID
 		e.Display = &driver.DisplayUpdate{ToolName: m.ToolName, Command: m.Args.Command, Finished: m.Type == "tool_execution_end", Failed: m.IsError}
+		if e.Display.Finished && len(m.Result) > 0 {
+			var result struct {
+				Details json.RawMessage
+				IsError bool
+			}
+			if json.Unmarshal(m.Result, &result) == nil {
+				e.Display.Failed = e.Display.Failed || result.IsError
+				if len(result.Details) <= pirpc.MaxToolDetails {
+					e.Display.Details = result.Details
+				}
+			}
+		}
 
 	default:
 		return e, false

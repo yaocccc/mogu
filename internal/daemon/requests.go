@@ -52,7 +52,7 @@ func (h *handle) request(p *peer, f sessionCall) {
 				return
 			}
 			// A subscribe can race ahead of a pending plugin-change wakeup.
-			if h.extensions.config != nil && h.extensions.config != h.s.plugins.backend.Load() {
+			if len(h.subs) > 0 && h.extensions.config != h.s.plugins.backend.Load() {
 				h.publish()
 			}
 			snap := h.snapshot
@@ -67,8 +67,18 @@ func (h *handle) request(p *peer, f sessionCall) {
 			if opts.MaxBytes > 0 {
 				w = h.subscribeWindow(&snap, opts.MaxBytes, opts.LazyToolDetails)
 			}
+			first := len(h.subs) == 0
 			h.subs[p] = w
 			h.syncExtensions()
+			// Mirror last-detach cleanup: no previous readers need a patch.
+			// Project from full history even if this reader requested a window.
+			if first {
+				if views := h.extensionViews(); len(views) > 0 {
+					h.snapshot.Meta.Extensions = views
+					h.snapshot.Revision++
+					snap.Meta.Extensions, snap.Revision = views, h.snapshot.Revision
+				}
+			}
 			p.reply(f.ID, snap, nil)
 			h.requestGit()
 		}
@@ -421,14 +431,7 @@ func (h *handle) applySettings(cmds []pirpc.Command, then func(error), lost func
 	var next func(i int)
 	next = func(i int) {
 		if i == len(cmds) {
-			seq := h.refreshSeq + 1
-			h.requestRefresh(func() {
-				if h.client == nil || h.phase != proto.PhaseLive || h.routes.lastVerified < seq {
-					then(problem(proto.CodeUnknown, "Pi stopped while applying settings"))
-					return
-				}
-				then(nil)
-			})
+			h.confirmSettings(piRefreshAttempts, time.Now().Add(piRefreshRetryWindow), then)
 			return
 		}
 		h.call(cmds[i], 30*time.Second, func(_ json.RawMessage, err error) {
@@ -440,6 +443,25 @@ func (h *handle) applySettings(cmds []pirpc.Command, then func(error), lost func
 		}, lost)
 	}
 	next(0)
+}
+
+// A thinking_level_changed event can overtake the snapshot even after Pi
+// acknowledged the setter. A fresh observation without a verified snapshot
+// means the route read succeeded but lost that race. Retry only the read.
+func (h *handle) confirmSettings(remaining int, deadline time.Time, then func(error)) {
+	c, seq := h.client, h.refreshSeq+1
+	h.requestRefresh(func() {
+		switch {
+		case c == nil || h.client != c || h.phase != proto.PhaseLive:
+			then(problem(proto.CodeUnknown, "Pi stopped while applying settings"))
+		case h.routes.lastVerified >= seq:
+			then(nil)
+		case h.routes.piObservation.seq >= seq && remaining > 1 && time.Now().Before(deadline):
+			h.confirmSettings(remaining-1, deadline, then)
+		default:
+			then(problem(proto.CodeUnknown, "could not verify Pi settings"))
+		}
+	})
 }
 
 // call sends one command in the handle's write order without blocking the

@@ -118,7 +118,7 @@ func TestPlanFollowsSessionAndExpiry(t *testing.T) {
 	mustContain(t, m, "⌄ TODOS 1/1", "○ 1. alpha goal")
 	mustNotContain(t, m, "TODOS 1/1 alpha goal", "全部完成")
 	a.planKey = "" // resync: an in-progress plan schedules no expiry
-	require.That(t, a.syncPlan() == nil)
+	require.That(t, a.syncPlan(true) == nil)
 	mustContain(t, m, "⌄ TODOS 1/1", "○ 1. alpha goal")
 	ok, every := m.needsTick(time.Now())
 	require.That(t, m.lay.sideW == 0 && ok && every == frameEvery, "animation stopped with sidebar hidden")
@@ -136,18 +136,31 @@ func TestPlanFollowsSessionAndExpiry(t *testing.T) {
 	drain(t, m, m.activate(b))
 	mustContain(t, m, "› TODOS 1/1 beta goal")
 	b.snapshot.Meta.Plan = []view.PlanStep{{ID: "two", Goal: "beta goal", Status: "completed"}}
-	require.That(t, b.syncPlan() != nil)
+	require.That(t, b.syncPlan(true) != nil)
 	gen := b.planGen
 	mustContain(t, m, "✓ 1/1 全部完成")
 	mustNotContain(t, m, "TODOS", "beta goal", "alpha goal")
 	require.That(t, m.lay.plan.h == 1 && !b.todosExpanded && a.todosExpanded)
-	// Switching away and back neither restarts nor cancels the timer.
+	// Leaving during the summary and coming back: the plan is already done
+	// on entry, so it stays hidden and the old tick is void.
 	drain(t, m, m.activate(a))
 	mustContain(t, m, "alpha goal")
 	drain(t, m, m.activate(b))
-	require.That(t, b.syncPlan() == nil && b.planGen == gen)
+	mustNotContain(t, m, "beta goal", "TODOS", "全部完成")
+	require.That(t, b.syncPlan(true) == nil && b.planGen > gen && !m.lay.plan.active)
 	m.update(planExpired{tab: b.id, gen: gen})
 	mustNotContain(t, m, "beta goal", "TODOS", "全部完成")
+	// A plan that completes in the background is not shown on entry either.
+	drain(t, m, m.activate(a))
+	mustContain(t, m, "alpha goal")
+	patchMeta(t, m, "b", func(meta *proto.SessionMeta) {
+		meta.Plan = []view.PlanStep{{ID: "three", Goal: "gamma goal", Status: "in_progress"}}
+	})
+	patchMeta(t, m, "b", func(meta *proto.SessionMeta) {
+		meta.Plan = []view.PlanStep{{ID: "three", Goal: "gamma goal", Status: "completed"}}
+	})
+	drain(t, m, m.activate(b))
+	mustNotContain(t, m, "gamma goal", "TODOS", "全部完成")
 	drain(t, m, m.activate(a))
 	mustContain(t, m, "alpha goal")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Plan = nil })
@@ -290,8 +303,11 @@ func TestCompletedTodosHideAfterExpiry(t *testing.T) {
 	body := m.lay.bodyHeight
 	m.cur.todosExpanded = true
 	done := []view.PlanStep{{ID: "1", Goal: "第一步", Status: "completed"}, {ID: "2", Goal: "第二步", Status: "completed"}}
+	// Only a completion watched live gets the summary.
+	tb.snapshot.Meta.Plan = []view.PlanStep{done[0], {ID: "2", Goal: "第二步", Status: "in_progress"}}
+	require.That(t, tb.syncPlan(true) == nil)
 	tb.snapshot.Meta.Plan = done
-	require.That(t, tb.syncPlan() != nil)
+	require.That(t, tb.syncPlan(true) != nil)
 	gen := tb.planGen
 	mustContain(t, m, "✓ 2/2 全部完成")
 	mustNotContain(t, m, "TODOS", "第二步")
@@ -303,11 +319,11 @@ func TestCompletedTodosHideAfterExpiry(t *testing.T) {
 	mustContain(t, m, "✓ 2/2 全部完成")
 	// An unrelated refresh with the same steps keeps the running timer.
 	tb.snapshot.Meta.Plan = slices.Clone(done)
-	require.That(t, tb.syncPlan() == nil && tb.planGen == gen)
+	require.That(t, tb.syncPlan(true) == nil && tb.planGen == gen)
 	// Changing the legacy plugin value can't move the panel or restart its timer.
 	m.info.PlanPlacement = "floating"
 	mustContain(t, m, "✓ 2/2 全部完成")
-	require.That(t, tb.syncPlan() == nil && tb.planGen == gen && m.lay.plan.y == m.lay.editorTop-2)
+	require.That(t, tb.syncPlan(true) == nil && tb.planGen == gen && m.lay.plan.y == m.lay.editorTop-2)
 	m.update(planExpired{tab: tb.id, gen: gen - 1}) // a tick for an older plan
 	mustContain(t, m, "✓ 2/2 全部完成")
 	m.update(planExpired{tab: tb.id, gen: gen})
@@ -317,7 +333,7 @@ func TestCompletedTodosHideAfterExpiry(t *testing.T) {
 	mustNotContain(t, m, "TODOS", "全部完成")
 	// A new step shows the plan again, still expanded; the old tick is void.
 	tb.snapshot.Meta.Plan = append(slices.Clone(done), view.PlanStep{ID: "3", Goal: "第三步", Status: "pending"})
-	require.That(t, tb.syncPlan() == nil && tb.planGen == gen+1)
+	require.That(t, tb.syncPlan(true) == nil && tb.planGen == gen+1)
 	m.update(planExpired{tab: tb.id, gen: gen})
 	mustContain(t, m, "TODOS 2/3", "○ 3. 第三步")
 	require.That(t, m.cur.todosExpanded && m.lay.plan.active)

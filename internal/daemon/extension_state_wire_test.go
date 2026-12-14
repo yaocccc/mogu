@@ -17,28 +17,29 @@ import (
 func extensionStateFixture(t *testing.T, bridge string) fixture {
 	t.Helper()
 	t.Setenv("MOGU_TEST_BRIDGE", bridge)
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0700))
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	const script = `return {id='demo',setup=function(mogu)
 		mogu.backend.subscribe({driver='pi',key='demo.progress',renderer='custom'})
 	end}`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "demo.lua"), []byte(script), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(`{"plugins":["demo"]}`), 0600))
+	return extensionFixture(t, "demo", []byte(script))
+}
+
+func extensionFixture(t *testing.T, id string, script []byte) fixture {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", id+".lua"), script, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(stringify(map[string][]string{"plugins": {id}})), 0600))
 	return setupWith(t, "", func(c *daemon.Config) {
-		c.StateDir, c.Plugins = dir, []string{"demo"}
+		c.StateDir, c.Plugins = dir, []string{id}
 	})
 }
 
-func TestExtensionStateOverWire(t *testing.T) {
-	f := extensionStateFixture(t, "state")
-	w, other := f.connect(t), f.connect(t)
-	i := w.create()
-	require.That(t, callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PlanPlacement == "")
-	snap := w.snapshot(i.Session)
+func nextExtensionMeta(t *testing.T, w *wire, session string) func(func(proto.SessionMeta) bool) proto.SessionMeta {
+	t.Helper()
 	// Read actual patches, including those buffered while waiting for a reply.
 	seen := 0
-	next := func(match func(proto.SessionMeta) bool) proto.SessionMeta {
+	return func(match func(proto.SessionMeta) bool) proto.SessionMeta {
 		t.Helper()
 		for {
 			if seen == len(w.events) {
@@ -53,11 +54,53 @@ func TestExtensionStateOverWire(t *testing.T) {
 			}
 			var p proto.Patch
 			require.NoError(t, json.Unmarshal(e.Data, &p))
-			if p.Session == i.Session && p.Meta != nil && match(*p.Meta) {
+			if p.Session == session && p.Meta != nil && match(*p.Meta) {
 				return *p.Meta
 			}
 		}
 	}
+}
+
+func TestToolResultOverWire(t *testing.T) {
+	script, err := os.ReadFile("../../examples/plugins/planTodos.lua")
+	require.NoError(t, err)
+	f := extensionFixture(t, "planTodos", script)
+	w := f.connect(t)
+	i := w.create()
+	require.That(t, len(w.snapshot(i.Session).Meta.Extensions) == 0)
+	next := nextExtensionMeta(t, w, i.Session)
+	present := func(m proto.SessionMeta) bool { return len(m.Extensions) == 1 }
+	w.call(proto.MethodSessionPrompt, proto.PromptParams{Session: i.Session, Text: "/mogu-plan"}, nil)
+	live := next(present).Extensions[0]
+	var data struct{ Steps []struct{ ID, Status string } }
+	require.NoError(t, json.Unmarshal(live.Data, &data))
+	require.That(t, live.Key == "solpi.plan" && live.Renderer == "todos" && len(data.Steps) == 3 &&
+		data.Steps[1].ID == "p2" && data.Steps[1].Status == "in_progress", live)
+	w.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "Plan ready"
+	})
+	require.That(t, commands(t, f.root, "prompt") == 1, "tool projection sent an extra prompt")
+	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+	started := starts(t, f.root)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	id := opened.Session.Session
+	cold := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: id, MaxBytes: 1024, LazyToolDetails: true})
+	require.That(t, cold.Meta.Phase == proto.PhaseCold && present(cold.Meta) && string(cold.Meta.Extensions[0].Data) == string(live.Data), cold.Meta)
+	next = nextExtensionMeta(t, w, id)
+	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "planTodos", Enabled: false}, nil)
+	next(func(m proto.SessionMeta) bool { return len(m.Extensions) == 0 })
+	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "planTodos", Enabled: true}, nil)
+	restored := next(present)
+	require.That(t, string(restored.Extensions[0].Data) == string(live.Data) && starts(t, f.root) == started, "cold reload lost data or started Pi")
+}
+
+func TestExtensionStateOverWire(t *testing.T) {
+	f := extensionStateFixture(t, "state")
+	w, other := f.connect(t), f.connect(t)
+	i := w.create()
+	require.That(t, callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PlanPlacement == "")
+	snap := w.snapshot(i.Session)
+	next := nextExtensionMeta(t, w, i.Session)
 	check := func(meta proto.SessionMeta, revision uint64, value string) {
 		t.Helper()
 		require.That(t, len(meta.Extensions) == 1, meta.Extensions)

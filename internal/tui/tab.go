@@ -101,6 +101,7 @@ type tab struct {
 	planKey    string
 	planHidden bool
 	planGen    uint64
+	planOpen   bool // the last seen plan still had unfinished steps
 	// todoSrc caches the decoded generic "todos" view (todos_view.go).
 	todoSrc     []proto.ExtensionView
 	todoSteps   []view.PlanStep
@@ -124,7 +125,15 @@ type planExpired struct {
 	gen uint64
 }
 
-// planKey identifies a plan's content; a change restarts the expiry.
+// Leaving a session ends its brief completion summary.
+func (t *tab) hideDonePlan() {
+	if t.planKey != "" && !t.planOpen && !t.planHidden {
+		t.planHidden, t.todoReview = true, false
+		t.planGen++
+	}
+}
+
+// Identical refreshes must not restart the expiry.
 func planKey(plan []view.PlanStep) string {
 	var b strings.Builder
 	for _, s := range plan {
@@ -133,21 +142,30 @@ func planKey(plan []view.PlanStep) string {
 	return b.String()
 }
 
-// syncPlan hides a fully completed plan five seconds after it appears.
-// Unchanged plans keep their timer; the todo scroll and the disclosure
-// state are left alone.
-func (t *tab) syncPlan() tea.Cmd {
+// syncPlan hides a fully completed plan five seconds after it completes.
+// Only a completion watched on the active tab (live) gets that summary; a
+// plan that is already done when it first arrives, or that finishes in the
+// background, stays hidden. Unchanged plans keep their timer; the todo
+// scroll and the disclosure state are left alone.
+func (t *tab) syncPlan(live bool) tea.Cmd {
 	plan, _ := t.todoPlan()
 	key := planKey(plan)
 	if key == t.planKey {
 		return nil
 	}
+	wasOpen := t.planOpen
 	t.planKey, t.planHidden, t.todoReview = key, false, false
+	done := render.TodoComplete(plan)
+	t.planOpen = len(plan) > 0 && !done
 	t.planGen++
-	if !render.TodoComplete(plan) {
+	if !done {
 		return nil
 	}
 	t.todoRows = 0
+	if !live || !wasOpen {
+		t.planHidden = true
+		return nil
+	}
 	gen, id := t.planGen, t.id
 	return tea.Tick(planExpiry, func(time.Time) tea.Msg { return planExpired{id, gen} })
 }

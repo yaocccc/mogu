@@ -391,6 +391,9 @@ func userBubbleWidth(width int) int {
 	return Variant(width >= 20, width*4/5, width)
 }
 
+// MarkdownRole displays a standalone Markdown section without a chat bubble.
+const MarkdownRole = "markdown"
+
 // Transcript displays every visible record. Adjacent assistant text and tools
 // share one left-aligned bubble; user messages are right-aligned and narrower.
 // Hidden thinking and collapsed tool output remain untouched in the input data.
@@ -433,6 +436,11 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		owner = "assistant"
 		margin += assistantInset(width, theme)
 		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md, &labels)
+	case it.Role == MarkdownRole:
+		rendered := md(it.Text, width, theme, true)
+		rows = rendered.rows
+		labels = rendered.appendLabels(labels, 0)
+		doc.messageTargets = appendMessageTargets(nil, rendered.targets, 0, margin)
 	case it.Role == "user":
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)

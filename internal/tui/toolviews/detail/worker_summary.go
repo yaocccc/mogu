@@ -3,9 +3,9 @@
 package detail
 
 import (
+	"cmp"
 	"encoding/json"
 
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -21,51 +21,65 @@ func WorkerTaskResult(item view.Item, key string) (view.Item, string, bool) {
 	return view.Item{}, "", false
 }
 
-func selectedFields(source map[string]json.RawMessage, keys ...string) map[string]json.RawMessage {
-	fields := map[string]json.RawMessage{}
-	for _, key := range keys {
-		if raw, ok := source[key]; ok {
-			fields[key] = raw
+// WorkerTaskSummary renders only the user-facing fields of one saved task.
+// Do not fall back to dumping the batch, contracts, transport IDs or activity.
+func (v *Renderer) WorkerTaskSummary(item view.Item, reason string) {
+	v.Line(v.L("Brief details · full session record unavailable"), v.Theme.Warning)
+	v.Line(reason, v.Theme.Muted)
+	tasks, _ := decodeMap(item.Details)["tasks"].([]any)
+	if len(tasks) != 1 {
+		return
+	}
+	task, _ := tasks[0].(map[string]any)
+	v.Line("", "")
+	v.Field(task, "title", v.L("Task"))
+	v.Field(task, "objective", v.L("Objective"))
+
+	result, ok := task["result"].(map[string]any)
+	if !ok {
+		result = decodeMap([]byte(stringField(task, "result")))
+	}
+	if result != nil {
+		task["result"] = result
+	}
+	status := cmp.Or(taskStatus(task), stringField(result, "status"))
+	if status != "" {
+		icon, color := WorkerStatusStyle(status, v.Theme)
+		v.Line(v.L("Status")+"  "+icon+" "+StatusLabel(v.Theme, status), color)
+	}
+	preset := stringField(task, "requestedPreset", "preset")
+	if resolved := stringField(task, "resolvedPreset"); resolved != "" && resolved != preset {
+		if preset != "" {
+			preset += " → "
+		}
+		preset += resolved
+	}
+	for _, field := range [][2]string{
+		{"Mode", stringField(task, "mode")},
+		{"Preset", preset},
+		{"Phase", stringField(task, "phase")},
+	} {
+		if field[1] != "" {
+			v.Line(v.L(field[0])+"  "+field[1], v.Theme.Muted)
 		}
 	}
-	return fields
-}
 
-// WorkerTaskSummaryRows renders an already-isolated task snapshot. The allowlist
-// deliberately excludes transport IDs, contracts, raw payloads and activity logs;
-// this is a clearly labelled fallback, not a reconstructed conversation.
-func WorkerTaskSummaryRows(item view.Item, reason string, theme config.Theme, width int, line func(string, string, int) []string, clean func(string) string, renderResult func(view.Item, config.Theme, int) []string) []string {
-	var data struct{ Tasks []map[string]json.RawMessage }
-	_ = json.Unmarshal(item.Details, &data)
-	selected := map[string]json.RawMessage{}
-	if len(data.Tasks) == 1 {
-		task := data.Tasks[0]
-		selected = selectedFields(task, "title", "objective", "status", "mode", "requestedPreset", "resolvedPreset", "phase")
-		if _, ok := selected["requestedPreset"]; !ok {
-			if raw, ok := task["preset"]; ok {
-				selected["requestedPreset"] = raw
+	if result != nil {
+		brief := make(map[string]any)
+		for _, key := range []string{"summary", "validation", "acceptance", "changed_files", "findings", "risks", "error"} {
+			if value, ok := result[key]; ok {
+				brief[key] = value
 			}
 		}
-		var result map[string]json.RawMessage
-		raw := task["result"]
-		var text string
-		encoded := json.Unmarshal(raw, &text) == nil
-		if encoded {
-			raw = json.RawMessage(text)
+		if len(brief) == 0 {
+			return
 		}
-		if json.Unmarshal(raw, &result) == nil && result != nil {
-			brief := selectedFields(result, "status", "summary", "validation", "acceptance", "changed_files", "findings", "risks", "error")
-			selected["result"], _ = json.Marshal(brief)
-		} else if encoded {
-			selected["result"] = task["result"]
-		}
+		task["result"] = brief
+	} else if stringField(task, "result") == "" {
+		return
 	}
-	brief := item
-	brief.Arguments, brief.Text, brief.Images = nil, "", nil
-	brief.Details, _ = json.Marshal(map[string]any{"tasks": []any{selected}})
-	rows := line(Label(theme, "Brief details · full session record unavailable"), theme.Muted, max(1, width))
-	rows = append(rows, line(clean(reason), theme.Muted, max(1, width))...)
-	return append(rows, renderResult(brief, theme, width)...)
+	v.Line("", "")
+	v.workerResult(task)
 }
 
 // WorkerTaskIndex is the native index (details.tasks[].index) of the task

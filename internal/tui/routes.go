@@ -628,6 +628,7 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 }
 
 var unsentReasons = map[string]text{
+	"settings_unconfirmed":                 {"Could not confirm the model or thinking level. Check your selection and send again.", "无法确认模型或思考档位，请核对后重新发送。"},
 	"unsupported_thinking":                 {"The selected model does not support this thinking level. Choose another in /model.", "当前模型不支持所选思考档位，请在 /model 中重选。"},
 	"unsupported_images":                   {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
 	"handoff_credential_material":          {"Required history may contain sensitive data. Switch back to continue or start a new session on the target backend.", "必要历史可能含敏感信息。可切回原后端继续，或在目标后端新建会话。"},

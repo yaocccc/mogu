@@ -204,7 +204,7 @@ func TestMigratedExamples(t *testing.T) {
 			t.Fatalf("usage flag %+v", info)
 		}
 	}
-	if got := m.BackendSubscriptions(); !slices.Equal(got, []BackendSubscription{{"pi", "solpi.plan", "todos"}}) {
+	if got := m.BackendSubscriptions(); len(got) != 1 || got[0].Key != "solpi.plan" || got[0].Tool != "update_plan" {
 		t.Fatalf("subscriptions %+v", got)
 	}
 	if slices.ContainsFunc(m.Commands(), func(c string) bool { return strings.HasPrefix(c, "planTodos.") }) {

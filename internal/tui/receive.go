@@ -208,7 +208,7 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	if plan, _ := t.todoPlan(); len(plan) == 0 {
 		t.todoScroll, t.todoRows = 0, 0
 	}
-	cmd := t.syncPlan()
+	cmd := t.syncPlan(t == m.cur)
 	if phase != t.phase && phase == proto.PhaseLive {
 		t.commandsLoaded = false // extensions may differ after a restart
 		if t == m.cur {

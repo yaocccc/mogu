@@ -205,6 +205,12 @@ func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer) te
 		m.workspace = nil
 		// Capture titles and state before disconnect clears ready flags.
 		m.parked[old] = m.parkScope()
+		// Parked tabs stop observing changes. Their next snapshot is an
+		// initial view, not a completion watched on this daemon.
+		for _, t := range m.tabs {
+			t.planKey, t.planOpen = "", false
+			t.planGen++
+		}
 	}
 	m.dropConnection()
 	var resume tea.Cmd

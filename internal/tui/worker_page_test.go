@@ -171,6 +171,7 @@ func TestWorkerPageLiveFollowAndBack(t *testing.T) {
 	left, _ := m.inspectorBounds()
 	wheelAt(m, left+4, 10, false)
 	before := m.inspector.offset
+	mustContain(t, m, "实时 · 只读 · 已暂停")
 	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 3, Items: childItems(31), Model: "test/fixture-worker", Busy: true}))
 	pollPage(t, m)
 	expect(t, d, proto.MethodSessionWorkerTranscript, nil)

@@ -145,7 +145,28 @@ func (m *Model) inspectorInset() int {
 	return 2
 }
 
-func (m *Model) inspectorBodyHeight() int { return max(0, m.height-4) }
+// Worker status and contract controls stay pinned above the scrollable rows.
+func (m *Model) inspectorBodyTop() int {
+	w := m.inspector.worker
+	if !w.conversation() {
+		return 2
+	}
+	if w.contractPreview != "" {
+		return 4
+	}
+	return 3
+}
+
+func (m *Model) inspectorBodyHeight() int { return max(0, m.height-m.inspectorBodyTop()-2) }
+
+func (m *Model) inspectorContractTarget(x, y int) bool {
+	if y != 3 || m.inspectorBodyTop() != 4 || y >= m.height-2 {
+		return false
+	}
+	left, width := m.inspectorBounds()
+	inset := m.inspectorInset()
+	return x >= left+inset && x < left+width-inset
+}
 
 // openInspector shows block's details: the tool, or one Worker task, whose
 // recording it starts reading.
@@ -253,7 +274,7 @@ func (m *Model) inspectorRows() render.DocumentRows {
 		p.cache = inspectorKey{item.ToolName, item.Text, string(item.Arguments), string(item.Details), p.task, reason,
 			item.Running, item.Error, item.HasResult, len(item.Images), bodyWidth, m.opts.Theme, m.tools}
 		if p.task != "" {
-			p.rows = render.PlainRows(toolviews.WorkerTaskSummary(item, reason, m.opts.Theme, bodyWidth, m.tools))
+			p.rows = render.PlainRows(toolviews.WorkerTaskSummary(item, reason, m.opts.Theme, bodyWidth))
 			p.title = title
 		} else {
 			p.rows = render.PlainRows(render.ToolResultRows(item, m.opts.Theme, bodyWidth, m.tools))
@@ -272,8 +293,8 @@ func inspectorRowCount(rows render.DocumentRows) int {
 	return rows.LineCount()
 }
 
-// inspectorView renders the pane: a title row with the close button, the
-// body and pi-goui's "a–b / n · wheel · Esc" status, framed like the sidebar.
+// inspectorView frames the title, optional Worker controls, scrollable body
+// and position footer like the sidebar.
 func (m *Model) inspectorView() []string {
 	left, width := m.inspectorBounds()
 	h := m.height
@@ -296,6 +317,19 @@ func (m *Model) inspectorView() []string {
 		title = fit(title, rect.x-left-m.inspectorInset()) + paint(m.inspectorCloseButton(), m.inspectorButtonColor(rect))
 	}
 	out := []string{title}
+	top := m.inspectorBodyTop()
+	if w.conversation() {
+		bodyWidth := max(1, width-2*m.inspectorInset())
+		out = append(out, m.workerStatusRow(w, bodyWidth))
+		if w.contractPreview != "" {
+			label := render.Variant(w.contractOpen, "▾ ", "▸ ") + m.tr("Task contract", "任务契约")
+			row := paint(label, th.Accent)
+			if !w.contractOpen {
+				row += paint("  "+w.contractPreview, th.Muted)
+			}
+			out = append(out, clip(row, bodyWidth))
+		}
+	}
 	var activity map[int]bool
 	if w.conversation() && w.busy {
 		activity = make(map[int]bool, len(w.doc.ActivityRows))
@@ -316,7 +350,7 @@ func (m *Model) inspectorView() []string {
 				line = render.AnimateToolActivity(line, th, m.frame)
 			}
 			line = m.docHighlight(selPane, rows, row, line)
-			if showButton && button.y == i+2 {
+			if showButton && button.y == i+top {
 				x := button.x - left - m.inspectorInset()
 				line = backdrop(line, 0, x) + paint(m.toolInspectButton(), m.inspectorButtonColor(button)) + backdrop(line, x+button.w, max(x+button.w, ansi.StringWidth(line)))
 			}
@@ -325,9 +359,6 @@ func (m *Model) inspectorView() []string {
 	}
 	if h > 3 {
 		status := fmt.Sprintf(m.tr("%d–%d / %d · wheel · Esc", "%d–%d / %d · 滚轮 · Esc"), min(count, m.inspector.offset+1), min(count, m.inspector.offset+m.inspectorBodyHeight()), count)
-		if w.conversation() {
-			status = m.workerStatus(w) + " · " + status
-		}
 		out = append(out, paint(status, th.Muted))
 	}
 	if h < 3 {
@@ -375,7 +406,8 @@ func (m *Model) inspectorBackTarget(x, y int) bool {
 // the open recording (column, row); false outside the document.
 func (m *Model) paneDocCell(x, y int) (col, row int, ok bool) {
 	w := m.inspector.worker
-	if !w.conversation() || !w.loaded || !m.inspectorContains(x, y) || y < 2 || y >= 2+m.inspectorBodyHeight() {
+	top := m.inspectorBodyTop()
+	if !w.conversation() || !w.loaded || !m.inspectorContains(x, y) || y < top || y >= top+m.inspectorBodyHeight() {
 		return 0, 0, false
 	}
 	left, width := m.inspectorBounds()
@@ -383,7 +415,7 @@ func (m *Model) paneDocCell(x, y int) (col, row int, ok bool) {
 	if x < left+inset || x >= left+width-inset {
 		return 0, 0, false
 	}
-	row = m.inspector.offset + y - 2 - w.head
+	row = m.inspector.offset + y - top - w.head
 	if row < 0 || row >= w.doc.LineCount() {
 		return 0, 0, false
 	}
@@ -417,8 +449,9 @@ func (m *Model) paneInspectBlock(x, y int) (render.Block, hitRect, bool) {
 	}
 	left, _ := m.inspectorBounds()
 	rect.x += left + m.inspectorInset()
-	rect.y += w.head + 2 - m.inspector.offset
-	if rect.y < 2 || rect.y >= 2+m.inspectorBodyHeight() {
+	top := m.inspectorBodyTop()
+	rect.y += w.head + top - m.inspector.offset
+	if rect.y < top || rect.y >= top+m.inspectorBodyHeight() {
 		return render.Block{}, hitRect{}, false
 	}
 	return b, rect, true
@@ -464,6 +497,16 @@ func (m *Model) inspectorClick(v tea.Mouse) (tea.Cmd, bool) {
 		m.closeInspector()
 	case m.inspectorBackTarget(v.X, v.Y):
 		m.backInspector()
+	case m.inspectorContractTarget(v.X, v.Y):
+		w := m.inspector.worker
+		w.contractOpen = !w.contractOpen
+		w.dirty = true
+		if w.contractOpen {
+			w.savedOffset, w.savedFollow = m.inspector.offset, w.follow
+			m.inspector.offset, w.follow = 0, false
+		} else {
+			m.inspector.offset, w.follow = w.savedOffset, w.savedFollow
+		}
 	default:
 		if b, rect, ok := m.paneInspectBlock(v.X, v.Y); ok && rect.contains(v.X, v.Y) {
 			m.openNested(b) // a button acts at once
@@ -523,7 +566,7 @@ func (m *Model) inspectorWheel(x, y, delta int) bool {
 
 // inspectorPointer: the pane's targets show a hand.
 func (m *Model) inspectorPointer(x, y int) bool {
-	if m.inspectorCloseTarget(x, y) || m.inspectorBackTarget(x, y) {
+	if m.inspectorCloseTarget(x, y) || m.inspectorBackTarget(x, y) || m.inspectorContractTarget(x, y) {
 		return true
 	}
 	if _, ok := m.paneInputTarget(x, y); ok {

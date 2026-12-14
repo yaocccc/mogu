@@ -58,27 +58,36 @@ var workerContractFields = []workerLabel{
 // Path-like list fields are shown as inline code.
 var workerInlineFields = map[string]bool{"allowedPaths": true, "forbiddenPaths": true, "relevantFiles": true, "preExistingUserChanges": true, "verificationCommands": true}
 
-// workerInputMarkdown recognizes only actual Worker contracts, not arbitrary
-// JSON pasted by a user. The remaining prompt (including the required result
-// schema) is retained. Anything else is returned unchanged.
-func workerInputMarkdown(original string, lang i18n.Language) string {
+// workerInputMarkdown recognizes the contract and builds a one-line preview.
+// Only format the full prompt (including the result schema) when expanded.
+func workerInputMarkdown(original string, open bool, lang i18n.Language) (string, string) {
 	source := strings.TrimSpace(original)
 	source, wrapped := strings.CutPrefix(source, workerContractPrefix)
 	d := json.NewDecoder(strings.NewReader(source))
 	d.UseNumber()
 	var fields map[string]any
 	if d.Decode(&fields) != nil {
-		return original
+		return original, ""
 	}
-	if objective, ok := fields["objective"].(string); !ok || objective == "" {
-		return original
+	objective, _ := fields["objective"].(string)
+	objective = line(objective)
+	if objective == "" {
+		return original, ""
 	}
 	remainder := strings.TrimSpace(source[d.InputOffset():])
 	if !wrapped {
 		var extra any
 		if d.Decode(&extra) != io.EOF {
-			return original
+			return original, ""
 		}
+	}
+	title, _ := fields["title"].(string)
+	preview := line(title)
+	if preview == "" {
+		preview = objective
+	}
+	if !open {
+		return "", preview
 	}
 	var out strings.Builder
 	if wrapped {
@@ -141,7 +150,7 @@ func workerInputMarkdown(original string, lang i18n.Language) string {
 			out.WriteString(remainder)
 		}
 	}
-	return strings.TrimSpace(out.String())
+	return strings.TrimSpace(out.String()), preview
 }
 
 var workerListStart = regexp.MustCompile(`^(?:[-+*] |[0-9]+[.)] )\S`)
@@ -262,15 +271,29 @@ func workerInputFence(line string) string {
 	return line[:n]
 }
 
-// workerInputItems formats the user messages of a recording (contracts and
-// long lists) and returns their fold toggles. items is not modified.
-func workerInputItems(items []view.Item, expanded map[string]bool, lang i18n.Language) ([]view.Item, []workerInputAction) {
+// Only the first user prompt can supply the contract panel. When open,
+// its Markdown precedes the conversation and shares its scroll/selection.
+func workerInputItems(items []view.Item, open bool, expanded map[string]bool, lang i18n.Language) ([]view.Item, []workerInputAction, string) {
 	result := append([]view.Item(nil), items...)
+	var preview string
+	for i, item := range result {
+		if item.Role != "user" {
+			continue
+		}
+		item.Text, preview = workerInputMarkdown(item.Text, open, lang)
+		if preview != "" {
+			if open {
+				item.Role = render.MarkdownRole
+				copy(result[1:i+1], result[:i])
+				result[0] = item
+			} else {
+				result = slices.Delete(result, i, i+1)
+			}
+		}
+		break
+	}
 	var all strings.Builder
 	for i := range result {
-		if result[i].Role == "user" {
-			result[i].Text = workerInputMarkdown(result[i].Text, lang)
-		}
 		all.WriteString(result[i].Text)
 		all.WriteString(result[i].Thinking)
 		all.Write(result[i].Arguments)
@@ -290,14 +313,14 @@ func workerInputItems(items []view.Item, expanded map[string]bool, lang i18n.Lan
 	}
 	var actions []workerInputAction
 	for i := range result {
-		if result[i].Role != "user" {
+		if result[i].Role != "user" && result[i].Role != render.MarkdownRole {
 			continue
 		}
 		text, found := workerInputLists(result[i].Text, result[i].ID, expanded, marker, lang)
 		result[i].Text = text
 		actions = append(actions, found...)
 	}
-	return result, actions
+	return result, actions, preview
 }
 
 // workerInputTargets resolves the markers inside rendered user blocks and
@@ -307,7 +330,7 @@ func workerInputTargets(doc *render.Document, actions []workerInputAction) []wor
 	for _, action := range actions {
 		start, end := 0, 0
 		for _, b := range doc.Blocks {
-			if b.Role == "user" && b.ID == action.MessageID {
+			if (b.Role == "user" || b.Role == render.MarkdownRole) && b.ID == action.MessageID {
 				start, end = b.Start, b.End
 				break
 			}

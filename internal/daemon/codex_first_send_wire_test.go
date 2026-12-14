@@ -9,17 +9,30 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+type firstSendModelCase struct {
+	name   string
+	config map[string]any
+	reason string
+}
+
 func TestCodexFirstSendModelCheck(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		config map[string]any
-		reason string
-	}{
+	codexFirstSendModelCheck(t, []firstSendModelCase{
 		{"slow directory", map[string]any{"modelListDelay": 2.2}, ""},
-		{"directory timeout", map[string]any{"modelListDelay": 6}, "model_catalog_timeout"},
 		{"directory error", map[string]any{"unavailable": []string{"model/list"}}, "model_catalog_unavailable"},
 		{"model removed", map[string]any{"removedModel": "codex-fixture"}, "route_unavailable"},
-	} {
+	})
+}
+
+// The timeout case waits out the selected-model budget twice; keep it a
+// separate top-level test so sharded runs can schedule it independently.
+func TestCodexFirstSendModelTimeout(t *testing.T) {
+	codexFirstSendModelCheck(t, []firstSendModelCase{
+		{"directory timeout", map[string]any{"modelListDelay": 6}, "model_catalog_timeout"},
+	})
+}
+
+func codexFirstSendModelCheck(t *testing.T, cases []firstSendModelCase) {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := queueEdgeFixture(t) // client has negotiated and seen the available Codex model
 			path := filepath.Join(e.cxHome, "fixture.json")

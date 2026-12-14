@@ -84,17 +84,52 @@ func TestGenericTodosViewNeedsNoPlacement(t *testing.T) {
 func TestGenericTodosViewExpiry(t *testing.T) {
 	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "x", Role: "assistant", Text: "hello"})
 	done := `{"steps":[{"id":"1","goal":"only","status":"completed"}]}`
+	tb.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"only","status":"in_progress"}]}`)}
+	require.That(t, tb.syncPlan(true) == nil)
 	tb.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", done)}
-	require.That(t, tb.syncPlan() != nil)
+	require.That(t, tb.syncPlan(true) != nil)
 	gen := tb.planGen
 	mustContain(t, m, "1/1")
 	// A fresh meta with the same steps keeps the running timer.
 	tb.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", done)}
-	require.That(t, tb.syncPlan() == nil && tb.planGen == gen)
+	require.That(t, tb.syncPlan(true) == nil && tb.planGen == gen)
 	m.update(planExpired{tb.id, gen})
 	mustNotContain(t, m, "TODOS", "1/1")
 	require.That(t, !m.lay.plan.active)
 	tb.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"only","status":"completed"},{"id":"2","goal":"new step","status":"in_progress"}]}`)}
-	require.That(t, tb.syncPlan() == nil && tb.planGen == gen+1)
+	require.That(t, tb.syncPlan(true) == nil && tb.planGen == gen+1)
 	mustContain(t, m, "TODOS 2/2")
+}
+
+// A plan that is already complete when the session is entered, including a
+// view that only arrives after the first snapshot, is never shown.
+func TestCompletedTodosHiddenOnEntry(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setInfo(proto.DaemonInfo{})
+	focusLive(t, m, d, "a")
+	mustNotContain(t, m, "TODOS")
+	done := `{"steps":[{"id":"1","goal":"finished goal","status":"completed"}]}`
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
+		meta.Extensions = []proto.ExtensionView{todosView("k", "todos", done)}
+	})
+	mustNotContain(t, m, "TODOS", "全部完成", "finished goal")
+	require.That(t, !m.lay.plan.active)
+	// Resumed work shows again; finishing it while watched gets the summary.
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
+		meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"finished goal","status":"completed"},{"id":"2","goal":"more","status":"in_progress"}]}`)}
+	})
+	mustContain(t, m, "TODOS 2/2")
+	// Set directly: drain would also run the five-second expiry tick.
+	a := m.cur
+	a.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"finished goal","status":"completed"},{"id":"2","goal":"more","status":"completed"}]}`)}
+	require.That(t, a.syncPlan(true) != nil)
+	mustContain(t, m, "✓ 2/2 全部完成")
+
+	// Entering a session whose first snapshot already carries a done plan.
+	b := focusLive(t, m, d, "b")
+	patchMeta(t, m, "b", func(meta *proto.SessionMeta) {
+		meta.Extensions = []proto.ExtensionView{todosView("k", "todos", done)}
+	})
+	mustNotContain(t, m, "TODOS", "全部完成")
+	require.That(t, b.planHidden && !m.lay.plan.active)
 }

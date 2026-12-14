@@ -1,17 +1,20 @@
 -- @name Session todos
--- @description 订阅自用 Pi 扩展的会话计划，在消息区底部显示 TODOS
--- Install as <state-dir>/plugins/planTodos.lua and enable "planTodos" under
--- /setting -> Plugins (or in mogud.json). This example requires a Pi bridge
--- providing the custom "solpi.plan" stream, not a built-in Pi capability.
--- Its public {steps: [...]} payload goes straight to the session's clients,
--- never to Lua. Change the key to use another compatible provider.
-
+-- @description 从 Pi 的 update_plan 工具结果读取计划，在消息区底部显示 TODOS
+-- Install as <state-dir>/plugins/planTodos.lua and enable planTodos.
+-- Only the mapped field is published to session subscribers, never to Lua.
 return {
   id = "planTodos",
   name = "Session todos",
-  version = "0.3.0",
+  version = "0.4.0",
 
   setup = function(mogu)
-    mogu.backend.subscribe({ driver = "pi", key = "solpi.plan", renderer = "todos" })
+    mogu.backend.subscribe({
+      driver = "pi",
+      source = "tool_result",
+      tool = "update_plan",
+      key = "solpi.plan",
+      renderer = "todos",
+      fields = { steps = "details.plan" },
+    })
   end,
 }

@@ -14,6 +14,7 @@ var labels = map[string]string{
 	"(none)": "（无）", "Custom · ": "自定义 · ", "Duration · ": "耗时 · ",
 	// Worker
 	"Tasks · %d": "任务 · %d", "%s Task %d · %s": "%s 任务 %d · %s", "Activity · %d": "活动 · %d",
+	"Task": "任务", "Status": "状态", "Preset": "档位", "Phase": "阶段",
 	"See Task %d result above": "见上方任务 %d 的结果", "◦ Title": "◦ 标题", "Objective": "目标",
 	"⋯ Progress": "⋯ 进度", "Task details": "任务详情", "Usage": "用量", "Validation": "验证",
 	"Acceptance": "验收", "Changed files": "改动文件", "Findings": "发现", "Risks": "风险",

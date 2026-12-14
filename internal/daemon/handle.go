@@ -248,7 +248,7 @@ func (h *handle) loop() {
 		case fn := <-h.jobs:
 			fn()
 		case <-h.extensionWake:
-			if h.client != nil && len(h.subs) > 0 {
+			if len(h.subs) > 0 {
 				h.publish()
 			}
 		case batch, ok := <-h.batches:

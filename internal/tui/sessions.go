@@ -96,6 +96,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		if m.cur.historyTail != nil {
 			m.cur.historyTail, m.cur.dirty = nil, true
 		}
+		m.cur.hideDonePlan()
 	}
 	m.cur = t
 	t.unread = false
@@ -215,7 +216,7 @@ func (t *tab) resetBinding() {
 	t.inlineDialog = inlineDialog{}
 	t.preview, t.commands = nil, nil
 	t.commandsLoaded, t.commandsLoading = false, false
-	t.assistantStats, t.todoScroll, t.planKey = nil, 0, ""
+	t.assistantStats, t.todoScroll, t.planKey, t.planOpen = nil, 0, "", false
 	t.todoRows, t.todoReview = 0, false
 	t.forking = false // a reply for the previous session is dropped
 }

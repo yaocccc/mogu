@@ -44,21 +44,23 @@ func TestWorkerInputContractFormatting(t *testing.T) {
 		{i18n.Chinese, []string{"**目标：** 修复 **问题**", "### 允许修改", "### 已有改动", "### 验收条件", "**模式：** implement"}, "展开剩余 7 项"},
 		{i18n.English, []string{"**Objective:** 修复 **问题**", "### Allowed paths", "### Existing changes", "### Acceptance criteria", "**Mode:** implement"}, "Show 7 more"},
 	} {
-		got := workerInputMarkdown(original, c.lang)
+		got, preview := workerInputMarkdown(original, true, c.lang)
+		require.That(t, preview == "修复 **问题**", "missing contract preview")
 		// The prefix line and values are data: never translated.
 		want := append(c.want, strings.TrimSpace(workerContractPrefix), "` file-11.go `", "tests pass", "最终仅返回 JSON；格式：", "\"status\": \"completed\"")
 		for _, w := range want {
 			require.Thatf(t, strings.Contains(got, w), "%s: missing %q in %s", c.lang, w, got)
 		}
-		formatted, actions := workerInputItems([]view.Item{{ID: "contract", Role: "user", Text: original}}, nil, c.lang)
+		formatted, actions, _ := workerInputItems([]view.Item{{ID: "contract", Role: "user", Text: original}}, true, nil, c.lang)
 		if len(actions) != 2 || strings.Contains(formatted[0].Text, "file-11.go") || !strings.Contains(formatted[0].Text, c.fold) {
 			t.Fatalf("%s: contract file arrays not folded: %s", c.lang, formatted[0].Text)
 		}
 	}
 	for _, original := range []string{"normal **markdown**", `{"path":"a.go"}`, `{"objective":"work","allowedPaths":[`, `{"objective":"work"} garbage`} {
-		require.That(t, workerInputMarkdown(original, i18n.English) == original, "rewrote non-contract", original)
+		got, preview := workerInputMarkdown(original, true, i18n.English)
+		require.That(t, got == original && preview == "", "rewrote non-contract", original)
 	}
-	got := workerInputMarkdown(`{"objective":"work","unknown":{"n":90071992547409931234},"allowedPaths":[1,null,{"a":true}]}`, i18n.English)
+	got, _ := workerInputMarkdown(`{"objective":"work","unknown":{"n":90071992547409931234},"allowedPaths":[1,null,{"a":true}]}`, true, i18n.English)
 	for _, want := range []string{"90071992547409931234", "null", "true", "### unknown"} {
 		require.That(t, strings.Contains(got, want), "lost unknown value", want, got)
 	}
@@ -157,6 +159,34 @@ func findText(m *Model, text string) (int, int, bool) {
 	return 0, 0, false
 }
 
+func TestWorkerContractNarrowPane(t *testing.T) {
+	m, _, _, script := workerSession(t, 160, 40)
+	items := childItems(30)
+	items[0].Text = `{"title":"检查标题","objective":"SELECT_ME","mode":"scout"}`
+	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Busy: true, Model: strings.Repeat("模型", 40)}))
+	x, y := taskRowCell(t, m)
+	clickDrain(t, m, x, y)
+	checkGeometry(t, m, 40, 12)
+	mustContain(t, m, "▸ 任务契约  检查标题")
+	mustNotContain(t, m, "SELECT_ME")
+	wheelAt(m, 5, 6, false)
+	before := m.inspector.offset
+	require.That(t, before > 0 && !m.inspector.worker.follow, "expected a paused recording")
+	cx, cy, ok := findText(m, "任务契约")
+	require.That(t, ok && cy == 3, "contract moved on scroll")
+	clickCell(m, cx, cy)
+	checkGeometry(t, m, 40, 12)
+	x, y, ok = findText(m, "SELECT_ME")
+	require.That(t, ok, "missing contract objective")
+	pressAt(m, x, y)
+	dragAt(m, x+8, y)
+	got, _ := clipboard(t, releaseAt(m, x+8, y))
+	require.Thatf(t, got == "SELECT_ME", "copied %q", got)
+	clickCell(m, cx, cy)
+	mustNotContain(t, m, "SELECT_ME")
+	require.That(t, m.inspector.offset == before && !m.inspector.worker.follow, "lost paused position")
+}
+
 // The page shows the contract and report as Markdown, folds long lists
 // with a clickable toggle, and follows the UI language.
 func TestWorkerPageFormatsContractAndReport(t *testing.T) {
@@ -174,11 +204,12 @@ func TestWorkerPageFormatsContractAndReport(t *testing.T) {
 	// The report is at the end, shown first while following.
 	mustContain(t, m, "风险", "未进行真实终端验收", "其他字段")
 	mustNotContain(t, m, "## 风险", "## 其他字段", `"risks":`)
-	// Scroll to the contract at the top.
-	left, _ := m.inspectorBounds()
-	for range 40 {
-		wheelAt(m, left+4, 10, false)
-	}
+	// The contract stays separate from the report even while following.
+	mustContain(t, m, "▸ 任务契约", "修复 **问题**")
+	mustNotContain(t, m, "允许修改", "file-4.go")
+	cx, cy, ok := findText(m, "任务契约")
+	require.That(t, ok && cy == 3 && m.pointerShapeAt(cx, cy) == pointerHand, "contract control")
+	clickCell(m, cx, cy)
 	mustContain(t, m, "目标： 修复 问题", "允许修改", "file-4.go", "展开剩余 7 项")
 	mustNotContain(t, m, "file-5.go")
 	require.That(t, !strings.ContainsRune(screen(m), '\ue000'), "marker left on screen")
@@ -196,6 +227,10 @@ func TestWorkerPageFormatsContractAndReport(t *testing.T) {
 	tx, ty, _ = findText(m, "Collapse list")
 	clickCell(m, tx, ty)
 	mustNotContain(t, m, "Collapse list")
+	clickCell(m, cx, cy)
+	mustContain(t, m, "▸ Task contract", "未进行真实终端验收")
+	mustNotContain(t, m, "Allowed paths")
+	require.That(t, w.follow && !w.contractOpen, "closing contract did not restore following")
 	noRequest(t, d)
 	// The main session is untouched.
 	press(t, m, key(tea.KeyEscape))

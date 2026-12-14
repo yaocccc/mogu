@@ -29,7 +29,7 @@ func (s *Server) refreshBackendSubscriptions() {
 		}
 		decl := &sub
 		for _, old := range prev {
-			if *old == sub {
+			if old.Equal(sub) {
 				decl = old
 				break
 			}
@@ -50,8 +50,8 @@ func (s *Server) refreshBackendSubscriptions() {
 	}
 }
 
-// Only the handle actor accesses the cache. A stream is pinned to both the
-// declaration and this particular writer/subscriber lifetime.
+// Only the handle actor accesses the cache. Tool views follow the current
+// projection; RPC streams are additionally pinned to the live writer.
 type handleExtensions struct {
 	client *rpc.Client
 	epoch  uint64
@@ -60,42 +60,57 @@ type handleExtensions struct {
 }
 
 type extensionStream struct {
-	decl   *plugin.BackendSubscription
-	cancel context.CancelFunc
-	view   proto.ExtensionView
+	decl    *plugin.BackendSubscription
+	cancel  context.CancelFunc
+	view    proto.ExtensionView
+	details []byte // last immutable tool result, bounded by pirpc.MaxToolDetails
 }
 
 func (h *handle) syncExtensions() {
 	e := &h.extensions
 	var cfg *extensionConfig
-	if h.client != nil && h.phase == proto.PhaseLive && !h.retired && len(h.subs) > 0 {
+	var client *rpc.Client
+	if !h.retired && len(h.subs) > 0 {
 		cfg = h.s.plugins.backend.Load()
+		if h.phase == proto.PhaseLive {
+			client = h.client
+		}
+		if client == nil && cfg != nil && !slices.ContainsFunc(*cfg, func(d *plugin.BackendSubscription) bool { return d.Tool != "" }) {
+			cfg = nil
+		}
 	}
 	if cfg == nil || len(*cfg) == 0 {
 		for _, old := range e.byKey {
-			old.cancel()
+			if old.cancel != nil {
+				old.cancel()
+			}
 		}
 		*e = handleExtensions{}
 		return
 	}
-	sameWriter := e.client == h.client && e.epoch == h.routes.epoch
+	sameWriter := e.client == client && e.epoch == h.routes.epoch
 	if sameWriter && cfg == e.config {
 		return
 	}
 	next := make(map[string]*extensionStream, len(*cfg))
 	for _, decl := range *cfg {
-		if old := e.byKey[decl.Key]; sameWriter && old != nil && old.decl == decl {
+		if decl.Tool == "" && client == nil {
+			continue
+		}
+		if old := e.byKey[decl.Key]; (sameWriter || decl.Tool != "") && old != nil && old.decl == decl {
 			next[decl.Key] = old
+		} else if decl.Tool != "" {
+			next[decl.Key] = &extensionStream{decl: decl}
 		} else {
 			next[decl.Key] = h.readExtension(decl)
 		}
 	}
 	for key, old := range e.byKey {
-		if next[key] != old {
+		if next[key] != old && old.cancel != nil {
 			old.cancel()
 		}
 	}
-	*e = handleExtensions{client: h.client, epoch: h.routes.epoch, config: cfg, byKey: next}
+	*e = handleExtensions{client: client, epoch: h.routes.epoch, config: cfg, byKey: next}
 }
 
 func (h *handle) readExtension(decl *plugin.BackendSubscription) *extensionStream {
@@ -121,7 +136,7 @@ func (h *handle) readExtension(decl *plugin.BackendSubscription) *extensionStrea
 // A snapshot and an event are both complete replacements. Remember a null's
 // revision to prevent a late response from resurrecting a removed view.
 func (s *extensionStream) apply(state pirpc.ExtensionState) bool {
-	if state.Key != s.decl.Key || state.Revision <= s.view.Revision {
+	if s.decl.Tool != "" || state.Key != s.decl.Key || state.Revision <= s.view.Revision {
 		return false
 	}
 	s.view = proto.ExtensionView{Key: s.decl.Key, Renderer: s.decl.Renderer, Revision: state.Revision}
@@ -143,8 +158,15 @@ func (h *handle) extensionViews() []proto.ExtensionView {
 	var views []proto.ExtensionView
 	if e.config != nil {
 		for _, decl := range *e.config {
-			if v := e.byKey[decl.Key].view; v.Data != nil {
-				views = append(views, v)
+			stream := e.byKey[decl.Key]
+			if stream == nil {
+				continue // RPC source without a live writer
+			}
+			if decl.Tool != "" {
+				stream.projectTool(h.toolDetails(decl))
+			}
+			if stream.view.Data != nil {
+				views = append(views, stream.view)
 			}
 		}
 	}

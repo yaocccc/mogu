@@ -57,13 +57,16 @@ make build          # 生成 bin/mogu 和 bin/mogud
 日常开发直接在仓库根目录运行，`make` 会自动创建和清理测试沙箱：
 
 ```bash
+make test-changed                           # 日常快速检查未提交的改动
 make test PKG=./internal/daemon RUN=Compact  # 按包和测试名正则筛选
 make test PKG=./internal/tui/...            # 运行一个目录下的所有包
 make test                                   # 全量 Go 测试
 make test-race                              # 全量竞态检查，也支持 PKG 和 RUN
 ```
 
-不带筛选时，`internal/daemon` 的顶层测试默认分到 4 个独立沙箱并行运行，其他包由 Go 调度。资源有限时可用 `JOBS=2`；排查测试顺序问题时用 `make test JOBS=1` 关闭分片。
+`make test-changed` 比较工作区与 `HEAD`，包含已暂存和未忽略的新文件。它只测直接修改的 Go 包，不追踪依赖它们的包；修改 `go.mod`、`go.sum`、`tests/` 下的共享测试代码或删除整个包时会跑全量 Go 测试。修改 Web 代码时还会跑 `npm test`（需先在 `web/` 运行 `npm ci`）。此命令不跑竞态或浏览器测试，不能替代合并前的全量回归。
+
+全量运行或精确指定 `PKG=./internal/daemon`、`PKG=./internal/tui` 时，这两个包各编译一次，按 CPU 数分片到独立沙箱；其他包由 Go 调度。`RUN` 和包通配符使用原生 `go test`。资源有限时可用 `JOBS=2`；排查测试顺序问题时用 `make test JOBS=1` 关闭分片。
 
 ### 复现 CI 检查
 

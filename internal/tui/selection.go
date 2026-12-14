@@ -209,8 +209,9 @@ func (m *Model) beginSelection(v tea.Mouse, area selArea) bool {
 		left, width := m.inspectorBounds()
 		inset := m.inspectorInset()
 		rows := m.inspectorRows()
-		if v.Y < 2 || v.Y >= 2+m.inspectorBodyHeight() || v.X < left+inset || v.X >= left+width-inset ||
-			m.inspector.offset+v.Y-2 >= inspectorRowCount(rows) {
+		top := m.inspectorBodyTop()
+		if v.Y < top || v.Y >= top+m.inspectorBodyHeight() || v.X < left+inset || v.X >= left+width-inset ||
+			m.inspector.offset+v.Y-top >= inspectorRowCount(rows) {
 			return false
 		}
 		s.doc, s.pane = rows, m.currentPane()
@@ -239,7 +240,7 @@ func (m *Model) transcriptPoint(t *tab, x, y int) textPoint {
 func (m *Model) panePoint(x, y, count int) textPoint {
 	left, width := m.inspectorBounds()
 	inset := m.inspectorInset()
-	row := m.inspector.offset + min(max(0, y-2), max(0, m.inspectorBodyHeight()-1))
+	row := m.inspector.offset + min(max(0, y-m.inspectorBodyTop()), max(0, m.inspectorBodyHeight()-1))
 	row = min(max(0, row), max(0, count-1))
 	return textPoint{row, min(max(0, x-left-inset), max(0, width-2*inset-1))}
 }
@@ -273,9 +274,10 @@ func (m *Model) drag(v tea.Mouse) {
 		s.end = m.transcriptPoint(t, v.X, v.Y)
 	case selPane:
 		bottom := max(0, inspectorRowCount(s.doc)-m.inspectorBodyHeight())
-		if v.Y < 2 {
+		top := m.inspectorBodyTop()
+		if v.Y < top {
 			m.inspector.offset = max(0, m.inspector.offset-1)
-		} else if v.Y >= 2+m.inspectorBodyHeight() {
+		} else if v.Y >= top+m.inspectorBodyHeight() {
 			m.inspector.offset = min(bottom, m.inspector.offset+1)
 		}
 		s.end = m.panePoint(v.X, v.Y, inspectorRowCount(s.doc))

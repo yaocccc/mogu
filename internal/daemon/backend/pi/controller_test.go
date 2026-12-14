@@ -246,6 +246,15 @@ func TestPiControllerNativeLeafAfterTwoOrdinaryPrompts(t *testing.T) {
 		}
 	}
 }
+func TestPiToolResultDisplay(t *testing.T) {
+	run := runEvents{active: true}
+	const event = `{"type":"tool_execution_end","toolCallId":"x","toolName":"sample","result":{"details":{"x":1},"isError":true}`
+	ev, ok := run.translate(json.RawMessage(event + `}`))
+	require.That(t, ok && ev.Display != nil && ev.Display.Finished && ev.Display.Failed && string(ev.Display.Details) == `{"x":1}`, ev)
+	_, ok = run.translate(json.RawMessage(event + `,"parentToolCallId":"p"}`))
+	require.That(t, !ok, "nested tool leaked into the parent display")
+}
+
 func TestPiAbortedSettleWithoutAssistant(t *testing.T) {
 	r := runEvents{}
 	r.translate([]byte(`{"type":"agent_start"}`))

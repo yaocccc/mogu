@@ -269,7 +269,7 @@ func (m *Manager) snapshot() snapshot {
 
 func (s snapshot) equal(other snapshot) bool {
 	return s.placement == other.placement && s.footer.equal(other.footer) &&
-		slices.Equal(s.backend, other.backend) &&
+		slices.EqualFunc(s.backend, other.backend, BackendSubscription.Equal) &&
 		slices.EqualFunc(s.meters, other.meters, MeterCard.equal) &&
 		slices.Equal(s.cards[dashboard], other.cards[dashboard]) &&
 		slices.Equal(s.cards[sidebar], other.cards[sidebar])

@@ -1,7 +1,7 @@
-import { reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import type { ExtensionView, PlanStep } from '@/protocol/types'
 import { planPlacement } from '@/stores/daemon'
-import { sessions, tabMeta, type Tab } from '@/stores/sessions'
+import { activeTab, sessions, tabMeta, type Tab } from '@/stores/sessions'
 
 // Disclosure is per tab, in memory only: a new tab starts collapsed and a
 // closed tab's entry is dropped with it.
@@ -70,30 +70,24 @@ export function todoPlan(tab?: Tab | null): PlanStep[] | undefined {
 /** How long a fully completed plan stays before it hides. */
 export const PLAN_LINGER_MS = 5000
 
-// Only completed plans need a key. Switching tabs or receiving a fresh
-// revision with identical steps must not restart the countdown.
-function completedKey(tab: Tab): string {
-  const plan = todoPlan(tab)
-  return plan?.length && plan.every(s => s.status === 'completed')
-    ? JSON.stringify(plan.map(s => [s.id, s.goal])) : ''
-}
-const timers = new Map<string, { key: string; timer: ReturnType<typeof setTimeout> }>()
-const expired = reactive(new Map<string, string>())
+// A missing, unfinished or completed plan. Only completed plans need a
+// content key: a fresh revision with identical steps must not restart expiry.
+const activePlan = computed(() => {
+  const plan = todoPlan(activeTab.value)
+  if (!plan?.length) return ''
+  if (plan.some(s => s.status !== 'completed')) return 'unfinished'
+  return JSON.stringify(plan.map(s => [s.id, s.goal]))
+})
 
-watch(() => new Map(sessions.tabs.map(tab => [tab.id, completedKey(tab)])), plans => {
-  for (const [id, cur] of timers) {
-    if (plans.get(id) === cur.key) continue
-    clearTimeout(cur.timer)
-    timers.delete(id)
-    expired.delete(id)
-  }
-  for (const [id, key] of plans) {
-    if (!key || timers.has(id)) continue
-    timers.set(id, { key, timer: setTimeout(() => expired.set(id, key), PLAN_LINGER_MS) })
-  }
-}, { immediate: true })
-
-/** planExpired: the tab's completed plan has had its few seconds. */
-export function planExpired(tab?: Tab | null): boolean {
-  return !!tab && expired.has(tab.id) && expired.get(tab.id) === completedKey(tab)
-}
+// Only a transition watched in the current tab gets a summary. Switching
+// tabs or changing the plan cancels it, even if the panel is not mounted.
+export const showCompletedPlan = ref(false)
+watch([activeTab, activePlan], ([tab, plan], [previousTab, previousPlan], onCleanup) => {
+  if (tab !== previousTab || previousPlan !== 'unfinished' || !plan) return
+  showCompletedPlan.value = true
+  const timer = setTimeout(() => { showCompletedPlan.value = false }, PLAN_LINGER_MS)
+  onCleanup(() => {
+    clearTimeout(timer)
+    showCompletedPlan.value = false
+  })
+})

@@ -962,7 +962,7 @@ describe('Sidebar component', () => {
     await nextTick()
     await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS - 1000)
     a.snapshot = withTodos('h1', 3, done.map(s => ({ ...s })))
-    // Remounting after a tab change does not restart the countdown either.
+    // Remounting the panel in the same tab does not restart the countdown either.
     w.unmount()
     w = mount(TodoPanel, { attachTo: document.body })
     await nextTick()
@@ -972,7 +972,7 @@ describe('Sidebar component', () => {
     await nextTick()
     expect(shown()).toBe(false)
 
-    // The background session completed earlier and has expired as well.
+    // The other session was complete on arrival, so it has no summary.
     env.sessions.sessions.activeId = b.id
     await nextTick()
     expect(shown()).toBe(false)
@@ -986,6 +986,66 @@ describe('Sidebar component', () => {
     await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS * 2)
     await nextTick()
     expect(shown()).toBe(true)
+    w.unmount()
+  })
+
+  it('summarizes only a completion seen in the active tab', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+    const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
+    const TodoPanel = (await import('./TodoPanel.vue')).default
+    const { PLAN_LINGER_MS } = await import('./todos')
+    const done = [{ id: '1', goal: 'Read', status: 'completed' }, { id: '2', goal: 'Write', status: 'completed' }]
+    const running = [done[0], { ...done[1], status: 'in_progress' }]
+    const withTodos = (id: string, revision: number, steps?: PlanStep[]) => snapshot(id, revision, [], steps ? {
+      extensions: [{ key: 'fixture.state', renderer: 'todos', revision, data: { steps } }],
+    } : {})
+    const a = env.sessions.openSession({ session: 'h1', cwd: '/home/u/proj' })!
+    await env.reply(Methods.SessionSubscribe, withTodos('h1', 1, running))
+    const b = env.sessions.openSession({ session: 'h2', cwd: '/home/u/proj' })!
+    await env.reply(Methods.SessionSubscribe, withTodos('h2', 1))
+    env.sessions.sessions.activeId = b.id
+    const w = mount(TodoPanel, { attachTo: document.body })
+    await nextTick()
+    const shown = () => w.find('[data-testid="todo"]').exists()
+    expect(shown()).toBe(false)
+    // The first view arrives already complete: nothing to summarize.
+    b.snapshot = withTodos('h2', 2, done)
+    await nextTick()
+    expect(shown()).toBe(false)
+
+    // A completes in the background: entering it shows nothing either.
+    a.snapshot = withTodos('h1', 2, done)
+    env.sessions.sessions.activeId = a.id
+    await nextTick()
+    expect(shown()).toBe(false)
+
+    // Seen running, then completed: a short summary.
+    a.snapshot = withTodos('h1', 3, running)
+    await nextTick()
+    expect(shown()).toBe(true)
+    a.snapshot = withTodos('h1', 4, done)
+    await nextTick()
+    expect(w.get('[data-testid="todo-heading"]').text()).toMatch(/^2\/2 (All done|全部完成)$/)
+    // Leaving within the linger and coming back does not show it again.
+    env.sessions.sessions.activeId = b.id
+    await nextTick()
+    env.sessions.sessions.activeId = a.id
+    await nextTick()
+    expect(shown()).toBe(false)
+    await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS * 2)
+    await nextTick()
+    expect(shown()).toBe(false)
+
+    // Reopened and completed again: summarized again, then hidden.
+    a.snapshot = withTodos('h1', 5, [...done, { id: '3', goal: 'Ship', status: 'in_progress' }])
+    await nextTick()
+    expect(shown()).toBe(true)
+    a.snapshot = withTodos('h1', 6, [...done, { id: '3', goal: 'Ship', status: 'completed' }])
+    await nextTick()
+    expect(shown()).toBe(true)
+    await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS)
+    await nextTick()
+    expect(shown()).toBe(false)
     w.unmount()
   })
 

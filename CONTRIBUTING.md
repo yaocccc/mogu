@@ -57,13 +57,16 @@ make build          # bin/mogu and bin/mogud
 For local iteration, run these commands at the repository root. `make` creates and cleans up the test sandboxes automatically.
 
 ```bash
+make test-changed                           # Quick check for uncommitted changes
 make test PKG=./internal/daemon RUN=Compact  # Filter by package and test name regex
 make test PKG=./internal/tui/...            # Run a package subtree
 make test                                   # All Go tests
 make test-race                              # All race tests; also accepts PKG and RUN
 ```
 
-Without filters, the top-level tests in `internal/daemon` run in four independent sandboxes in parallel. Go schedules the remaining packages. Use `JOBS=2` to reduce resource usage or `make test JOBS=1` to disable sharding when investigating order-dependent failures.
+`make test-changed` compares the working tree with `HEAD`, including staged and non-ignored untracked files. It tests directly edited Go packages, not their dependents. Changes to `go.mod`, `go.sum` or shared test code under `tests/`, or removing a whole package, trigger all Go tests. Web code changes also run `npm test` (run `npm ci` in `web/` first). This quick check excludes race and browser tests and does not replace a full regression run before merging.
+
+Full runs and exact `PKG=./internal/daemon` or `PKG=./internal/tui` selections compile each of these packages once and shard its tests across independent sandboxes based on CPU count. Go schedules the other packages. `RUN` and package patterns use native `go test`. Use `JOBS=2` to reduce resource usage or `make test JOBS=1` to disable sharding when investigating order-dependent failures.
 
 ### Reproduce CI checks
 

@@ -93,7 +93,7 @@ npm run dev
 - 主机批准配对后，TUI 和 Web 自动保存凭据并进入该工作区。Web 还可按 daemon 单独开启「启动时关注活跃会话」。
 - 手机 Web 顶栏显示当前 daemon 和新会话按钮，布局适配软键盘与安全区。触屏手机按 Enter 换行，点「发送」发送。
 - 空会话显示 Dashboard：活动热力图、Token 与模型用量、Git 工作区和套餐额度。
-- 项目和历史；[自用示例 `planTodos`](docs/guide.zh-CN.md#lua-插件试用) 可在消息区底部展示自定义 Pi 扩展提供的计划；显示设置（包括界面语言：English 或简体中文）只保存在各自的客户端（`/setting`）。
+- 项目和历史；[自用示例 `planTodos`](docs/guide.zh-CN.md#lua-插件试用) 可在消息区底部展示 Pi 的 `update_plan` 工具返回的计划；显示设置（包括界面语言：English 或简体中文）只保存在各自的客户端（`/setting`）。
 - 同一实例内发送会继续当前会话。跨实例发送会新建独立会话，切回也会新建。新会话的首条消息包含公开对话的 Markdown 节选和本次请求。切换前请确认[目标后端能收到哪些内容](docs/guide.zh-CN.md#选择后端)。
 
 ## 安全与数据

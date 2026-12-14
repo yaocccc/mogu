@@ -63,12 +63,12 @@ func TestWorkerTaskSummaryFollowsThemeLanguage(t *testing.T) {
 		lang i18n.Language
 		want []string
 	}{
-		{i18n.English, []string{"Brief details · full session record unavailable", "REASON", "Tasks · 1", "✓ Task 1 · completed", "Summary", "LEXER_FIXED_CONCLUSION"}},
-		{i18n.Chinese, []string{"简要详情 · 完整会话记录不可用", "REASON", "任务 · 1", "✓ 任务 1 · 已完成", "摘要", "LEXER_FIXED_CONCLUSION"}},
+		{i18n.English, []string{"Brief details · full session record unavailable", "REASON", "Task\nFix the lexer", "Status  ✓ completed", "Mode  executor", "Preset  normal", "Summary", "LEXER_FIXED_CONCLUSION"}},
+		{i18n.Chinese, []string{"简要详情 · 完整会话记录不可用", "REASON", "任务\nFix the lexer", "状态  ✓ 已完成", "模式  executor", "档位  normal", "摘要", "LEXER_FIXED_CONCLUSION"}},
 	} {
 		theme := apiTheme()
 		theme.Language = c.lang
-		text := ansi.Strip(strings.Join(toolviews.WorkerTaskSummary(item, "REASON", theme, 80, toolviews.New()), "\n"))
+		text := ansi.Strip(strings.Join(toolviews.WorkerTaskSummary(item, "REASON", theme, 80), "\n"))
 		for _, want := range c.want {
 			require.Thatf(t, strings.Contains(text, want), "%s summary lacks %q:\n%s", c.lang, want, text)
 		}

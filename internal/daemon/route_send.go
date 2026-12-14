@@ -522,6 +522,12 @@ func (h *handle) attemptRoute(j *routeInput) bool {
 	h.publish()
 	return true
 }
+
+const (
+	piRefreshAttempts    = 3
+	piRefreshRetryWindow = 2 * time.Second
+)
+
 func (h *handle) sendPiRoute(j *routeInput) {
 	h.ensureLive(func(e error) {
 		if e != nil {
@@ -533,7 +539,9 @@ func (h *handle) sendPiRoute(j *routeInput) {
 				h.routeNotWritten(j, "preparation_failed")
 				return
 			}
-			h.checkRouteModel(j, "", func() { h.refreshPiRoute(j, 3, time.Now().Add(2*time.Second)) })
+			h.checkRouteModel(j, "", func() {
+				h.refreshPiRoute(j, piRefreshAttempts, time.Now().Add(piRefreshRetryWindow))
+			})
 		})
 	})
 }

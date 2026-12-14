@@ -265,7 +265,9 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 `key` 标识数据流，`renderer` 由本地插件声明，不能由数据指定。跳过未知渲染器和格式错误的视图。Web 和 TUI 使用第一个有效的 `todos`：`steps` 数组中每项的 `id` 为唯一非空字符串，`goal` 为非空字符串，`status` 为 `pending`、`in_progress` 或 `completed`。空数组隐藏面板。不依赖旧的 `planPlacement`。所有后端文本都应按不可信纯文本处理。
 
-**Pi 提供方约定（可选，并非 Mogu 的 WebSocket 方法）。** 仅在有订阅者的 live Pi 上，daemon 为每个已配置的键异步读取一次快照，再接收完整替换推送。冷会话不会因此启动。提供方负责保存和恢复状态，且只可提供允许本会话所有订阅者查看的公开数据；内容不经 Lua，daemon 不从工具或历史记录推断。以下三行依次为通过 `get_commands` 发现扩展命令后的请求、关联响应和独立推送。后两行均为 Pi `extension_ui_request`（`method: "notify"`）的 `message` 字符串：
+**工具结果来源。** 显式声明 `source = "tool_result"` 后，daemon 从当前 Pi 分段中最近一次成功的顶层工具结果映射指定的 `details` 字段，按视图流生成修订号。可从已有历史恢复，不受客户端分页影响。不调用 Pi 桥，不增加 WebSocket 方法。数据大小和嵌套深度限制与下述来源相同。
+
+**Pi 提供方约定（可选，并非 Mogu 的 WebSocket 方法）。** 仅在有订阅者的 live Pi 上，daemon 为每个 `extension_state` 键异步读取一次快照，再接收完整替换推送。冷会话不会因此启动。提供方负责保存和恢复状态，且只可提供允许本会话所有订阅者查看的公开数据；内容不经 Lua，daemon 不从工具或历史记录推断 RPC 状态。以下三行依次为通过 `get_commands` 发现扩展命令后的请求、关联响应和独立推送。后两行均为 Pi `extension_ui_request`（`method: "notify"`）的 `message` 字符串：
 
 ```text
 /pi-ui-rpc {"id":"goui-ext-42","method":"extension.state.get","params":{"key":"demo.progress"}}

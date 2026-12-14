@@ -15,6 +15,7 @@ STOP = threading.Event()
 ABORT_BARRIER = os.getenv('MOGU_TEST_ABORT_BARRIER') == '1'
 abort_settled = threading.Event()
 THINKING = 'medium'
+thinking_events = 0
 BUSY = False
 LEVELS = ['off', 'low', 'medium', 'high']
 # Like Pi's catalog: reasoning models get the standard levels by default and
@@ -421,6 +422,12 @@ try:
         if typ == 'get_state':
             data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME, 'isStreaming': BUSY, 'isCompacting': False, 'pendingMessageCount': len(native_followup), 'sessionFile': str(SESSION_FILE)}
         elif typ == 'get_entries':
+            # Simulate a setter event reaching the actor after the setter
+            # response, while the confirmation snapshot is still in flight.
+            if thinking_events > 0:
+                thinking_events -= 1
+                emit({'type': 'thinking_level_changed', 'level': THINKING})
+                time.sleep(.05)
             # Route tests: a non-UI event overtakes this snapshot query. The
             # file holds a remaining count, "always", or "run" (once: a run
             # starts before this answer); absent means none.
@@ -456,6 +463,7 @@ try:
                       'error': 'unsupported thinking level'})
                 continue
             THINKING = c['level']
+            thinking_events = int(os.getenv('MOGU_TEST_THINKING_EVENTS', '0'))
             record_setting('thinking_level_change', thinkingLevel=THINKING)
             data = {'level': THINKING}
         elif typ == 'cycle_thinking_level':

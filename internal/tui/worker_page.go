@@ -60,6 +60,10 @@ type workerPage struct {
 	thinking, expanded bool
 	folds              map[string]bool
 	follow             bool
+	contractOpen       bool
+	contractPreview    string
+	savedOffset        int // conversation position while reading the contract
+	savedFollow        bool
 	// Folded long lists in user messages (worker_format.go): toggled keys
 	// and the visible toggles in document cells.
 	inputExpanded map[string]bool
@@ -263,13 +267,15 @@ func workerModelTitle(model string) string {
 	return model
 }
 
-// workerStatus is the pane status prefix (pi-goui "实时 · 只读").
-func (m *Model) workerStatus(w *workerPage) string {
+func (m *Model) workerStatusRow(w *workerPage, width int) string {
+	th := m.opts.Theme
+	icon, color := "○ ", th.Muted
 	var s string
 	switch {
 	case !w.loaded:
 		s = m.tr("Reading…", "正在读取…")
 	case w.incomplete:
+		icon, color = "! ", th.Warning
 		s = m.tr("Incomplete recording · read-only", "记录不完整 · 只读")
 	case w.ended:
 		s = m.tr("Read-only", "只读")
@@ -277,12 +283,16 @@ func (m *Model) workerStatus(w *workerPage) string {
 			s += " · " + line(w.status)
 		}
 	default:
+		icon, color = "● ", th.Success
 		s = m.tr("Live · read-only", "实时 · 只读")
+		if !w.follow {
+			s += m.tr(" · Paused", " · 已暂停")
+		}
 	}
 	if model := workerModelTitle(w.model); model != "" {
 		s += " · " + line(model)
 	}
-	return s
+	return clip(paint(icon, color)+paint(s, th.Muted), width)
 }
 
 // workerRows lays out the conversation for the pane's body width; the
@@ -299,7 +309,8 @@ func (m *Model) workerRows(w *workerPage, width int) render.DocumentRows {
 	title := cmp.Or(workerModelTitle(w.model), m.tr("Assistant", "助手"))
 	// Contracts and the final report read as Markdown, like pi-goui; the
 	// recorded items themselves are left unchanged.
-	items, actions := workerInputItems(workerReportItems(w.items, th.Language), w.inputExpanded, th.Language)
+	items, actions, preview := workerInputItems(workerReportItems(w.items, th.Language), w.contractOpen, w.inputExpanded, th.Language)
+	w.contractPreview = preview
 	w.doc = w.cache.Transcript(items, th, render.Options{
 		Width: width, AssistantTitle: line(title), ShowToolActivity: w.busy,
 		ShowThinking: w.thinking, ExpandTools: w.expanded, Expanded: w.folds, Tools: m.tools,

@@ -327,11 +327,13 @@ Run these commands in `web/` after `npm ci`. See [Contributing](../CONTRIBUTING.
 npm test
 npm run typecheck
 npm run build
-npm run e2e
+npm run e2e                       # All specs, up to four at a time
+npm run e2e -- e2e/smoke.spec.mjs # Only selected files, serially
+MOGU_E2E_JOBS=1 npm run e2e       # Run all specs serially
 bash scripts/e2e.sh --routes  # Run only the Pi and Codex browser tests
 ```
 
-Browser tests use a local Chromium installation, a temporary daemon and simulated Pi and Codex processes. Set `MOGU_CHROMIUM` to the browser executable if Chromium is missing from the Playwright cache. Screenshots go to `shots/` in the temporary directory printed by the script. These tests do not exercise real models, logins, Worker extensions, plan quotas or remote `wss://` connections.
+The full browser suite builds once and runs each spec file in a separate sandbox with its own daemon. Set `MOGU_E2E_JOBS` (1–8, default 4) to limit concurrency. Browser tests use a local Chromium installation and simulated Pi and Codex processes. Set `MOGU_CHROMIUM` to the browser executable if Chromium is missing from the Playwright cache. Screenshots go to `shots/` in the temporary directory printed by the script. These tests do not exercise real models, logins, Worker extensions, plan quotas or remote `wss://` connections.
 
 When adding a feature, keep feature folders independent. Use the shared components and translation helpers, and sanitize agent content before rendering. Update the Web types alongside any [public protocol](../docs/protocol.md) changes.
 
@@ -382,6 +384,6 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 
 在 `web/` 中运行 `npm ci` 后，用 `npm test`、`npm run typecheck` 和 `npm run build` 检查并构建。环境要求与 CI 检查见[贡献指南](../CONTRIBUTING.zh-CN.md#web-客户端)。
 
-用 `npm run e2e` 运行浏览器测试，或用 `bash scripts/e2e.sh --routes` 只测试 Pi 和 Codex 双后端。脚本使用本机 Chromium、临时 daemon 与模拟后端。若 Playwright 缓存中没有 Chromium，可将 `MOGU_CHROMIUM` 设为浏览器可执行文件路径。截图保存在脚本输出的临时目录下的 `shots/`。这些测试不覆盖真实模型、登录、Worker 扩展、套餐额度或远程 `wss://` 连接。
+`npm run e2e` 构建一次，每个测试文件使用独立沙箱和 daemon，默认最多 4 个并行。用 `MOGU_E2E_JOBS`（1–8）限制并发，设为 1 可串行运行。用 `npm run e2e -- e2e/smoke.spec.mjs` 只跑指定文件（多个文件串行），或用 `bash scripts/e2e.sh --routes` 只测试 Pi 和 Codex 双后端。脚本使用本机 Chromium、临时 daemon 与模拟后端。若 Playwright 缓存中没有 Chromium，可将 `MOGU_CHROMIUM` 设为浏览器可执行文件路径。截图保存在脚本输出的临时目录下的 `shots/`。这些测试不覆盖真实模型、登录、Worker 扩展、套餐额度或远程 `wss://` 连接。
 
 新增功能时保持各功能目录独立，复用公共组件和翻译工具，渲染前净化 agent 输出。修改[公开协议](../docs/protocol.zh-CN.md)时同步更新 Web 类型定义。

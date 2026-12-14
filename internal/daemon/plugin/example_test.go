@@ -81,8 +81,9 @@ func TestExamplesLoadTogether(t *testing.T) {
 // and disabling it removes its backend subscription.
 func TestExamplePlanTodosPlugin(t *testing.T) {
 	m := loadExamples(t, "planTodos")
-	want := []BackendSubscription{{"pi", "solpi.plan", "todos"}}
-	if got := m.BackendSubscriptions(); !slices.Equal(got, want) {
+	want := []BackendSubscription{{Driver: "pi", Key: "solpi.plan", Renderer: "todos",
+		Tool: "update_plan", Fields: map[string]string{"steps": "details.plan"}}}
+	if got := m.BackendSubscriptions(); !slices.EqualFunc(got, want, BackendSubscription.Equal) {
 		t.Fatalf("subscriptions %+v", got)
 	}
 	if m.PlanPlacement() != "" || len(m.Commands()) != 0 || len(m.Cards())+len(m.Sidebar()) != 0 {

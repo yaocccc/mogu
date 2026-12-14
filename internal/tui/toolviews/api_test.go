@@ -130,7 +130,7 @@ func TestWorkerTaskSummary(t *testing.T) {
 	}
 	task, _, ok := toolviews.WorkerTask(item, key)
 	require.That(t, ok, "task not found")
-	rows := toolviews.WorkerTaskSummary(task, "子会话记录暂不可用", apiTheme(), 70, toolviews.New())
+	rows := toolviews.WorkerTaskSummary(task, "子会话记录暂不可用", apiTheme(), 70)
 	text := ansi.Strip(strings.Join(rows, "\n"))
 	if len(rows) < 3 || !strings.HasPrefix(text, "Brief details · full session record unavailable\n子会话记录暂不可用") {
 		t.Fatalf("summary header:\n%s", text)
@@ -143,8 +143,5 @@ func TestWorkerTaskSummary(t *testing.T) {
 			t.Fatalf("row wider than 70 (%d): %q", w, ansi.Strip(row))
 		}
 	}
-	// A nil provider still yields the labelled fallback page.
-	if rows := toolviews.WorkerTaskSummary(task, "reason", apiTheme(), 70, nil); len(rows) < 2 {
-		t.Fatalf("nil tools: %v", rows)
-	}
+	require.That(t, !strings.Contains(text, "Task 1 ·"), "brief shows a batch heading")
 }

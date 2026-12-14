@@ -57,9 +57,12 @@ func WorkerTaskIndex(item view.Item, key string) (int, bool) {
 // WorkerTaskSummary renders the brief detail page of one Worker task from the
 // batch item's details alone; reason says why no full transcript is shown.
 // item is a task resolved by WorkerTask.
-func WorkerTaskSummary(item view.Item, reason string, theme config.Theme, width int, tools *render.ToolViews) []string {
-	rows := func(item view.Item, theme config.Theme, width int) []string {
-		return render.ToolResultRows(item, theme, width, tools)
-	}
-	return detail.WorkerTaskSummaryRows(item, reason, theme, width, render.StyledLines, render.Clean, rows)
+func WorkerTaskSummary(item view.Item, reason string, theme config.Theme, width int) []string {
+	// Use the detail host's wrapping and result formatting, but never pass
+	// the snapshot to its generic fallback for unconsumed fields.
+	brief := &render.ToolViews{FullDetail: func(host extensionapi.DetailHost, _ string, _ view.Item, _, _ map[string]any) bool {
+		detail.New(host).WorkerTaskSummary(item, reason)
+		return true
+	}}
+	return render.ToolResultRows(view.Item{ToolName: "worker"}, theme, width, brief)
 }

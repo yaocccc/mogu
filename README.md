@@ -93,7 +93,7 @@ Open the URL printed by Vite (normally `http://127.0.0.1:5174/`). Run `bin/mogud
 - After the host approves a pairing, the TUI and Web save the credential and open that workspace. Web can also follow active sessions on other daemons at startup (opt in per daemon).
 - On phones, the Web header shows the current daemon and a New session button. The layout adjusts to the keyboard and safe areas. On touch phones, Enter adds a line; tap Send to submit.
 - An empty session shows a dashboard with activity, token and model usage, the Git worktree, and plan usage.
-- Projects and history; the [personal `planTodos` example](docs/guide.md#lua-plugins-trial) displays a custom Pi extension’s plan below the messages. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
+- Projects and history; the [personal `planTodos` example](docs/guide.md#lua-plugins-trial) displays the plan returned by a Pi `update_plan` tool below the messages. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
 - A send to the same instance continues the session. Sending to another instance creates a separate session, even when switching back. Its first message includes a Markdown excerpt of public conversation text and the current request. [Review what gets shared](docs/guide.md#choosing-backends) before switching.
 
 ## Security and data

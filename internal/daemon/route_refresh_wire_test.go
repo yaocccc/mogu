@@ -58,6 +58,41 @@ func (e edgeFixture) holdsQueued(t *testing.T, id string, inputs []string) {
 	require.That(t, slices.Equal(got, inputs), got)
 }
 
+func TestPiNextConfirmsThinkingAfterOvertakenRefresh(t *testing.T) {
+	for _, tc := range []struct{ events, state string }{
+		{"1", "completed"},
+		{"10", "failed"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			t.Setenv("MOGU_TEST_THINKING_EVENTS", tc.events)
+			e := refreshNoiseFixture(t)
+			m := openEdgePi(e)
+			v := localInput(m, e.pi, "change-thinking", "with high thinking")
+			v.Thinking = "high"
+			before := len(e.w.events)
+			e.local(v)
+			op := e.await(t, v.OperationID, tc.state)
+			// Only the final failed receipt should surface a warning in the client.
+			require.That(t, !eventSince(e.w, proto.EventSessionNotify, before), "settings retries must stay silent")
+			setters := 0
+			for _, row := range edgeRows(t, filepath.Join(e.root, "wire.jsonl")) {
+				if cmd, ok := row["command"].(map[string]any); ok && cmd["type"] == "set_thinking_level" {
+					setters++
+				}
+			}
+			require.That(t, setters == 1, setters)
+			_, inputs := e.piCalls(t)
+			if tc.state == "failed" {
+				require.That(t, op.Reason == "settings_unconfirmed" && len(inputs) == 0, op, inputs)
+				return
+			}
+			require.That(t, slices.Equal(inputs, []string{v.Text}), inputs)
+			row, ok := promptSettings(t, e.root)
+			require.That(t, ok && row.Thinking == v.Thinking, row)
+		})
+	}
+}
+
 func TestPiNextSurvivesOvertakenRefresh(t *testing.T) {
 	e := refreshNoiseFixture(t)
 	m := openEdgePi(e)
