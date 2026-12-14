@@ -42,29 +42,26 @@ func TestNativeSessionKeepsOneExtensionCompositionBoundary(t *testing.T) {
 func TestExtensionHistoryUsesReconciledResultDetails(t *testing.T) {
 	var s State
 	s.SetExtensionProjection(&sessionview.State{})
-	root := planEntry("root", "null", pendingPlan)
-	require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[`+root+`],"leafId":"root"}`)))
-	s.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"toolResult","toolName":"update_plan","toolCallId":"live","details":{"plan":` + donePlan + `}}}`))
-	revision := s.PlanRevision
+	const details = `{"note":"live details"}`
+	s.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"toolResult","toolName":"custom","toolCallId":"live","details":` + details + `}}`))
 	// Native history can omit details already known from the live result.
-	result := `{"type":"message","id":"result","parentId":"root","message":{"role":"toolResult","toolName":"update_plan","toolCallId":"live","content":"saved"}}`
-	require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[`+root+`,`+result+`],"leafId":"result"}`)))
-	if len(s.Plan) != 1 || s.Plan[0].Status != "completed" || s.PlanRevision != revision {
-		t.Fatalf("reconciliation discarded live details: %#v revision=%d", s.Plan, s.PlanRevision)
+	result := `{"type":"message","id":"result","parentId":null,"message":{"role":"toolResult","toolName":"custom","toolCallId":"live","content":"saved"}}`
+	require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[`+result+`],"leafId":"result"}`)))
+	if len(s.Items) != 1 || string(s.Items[0].Details) != details {
+		t.Fatalf("reconciliation discarded live details: %+v", s.Items)
 	}
 }
 
 func TestInvalidHistoryCannotPartiallyInstallExtensionSnapshot(t *testing.T) {
 	var s State
-	s.SetExtensionProjection(&sessionview.State{})
-	s.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"toolResult","toolName":"update_plan","toolCallId":"live","details":{"plan":` + donePlan + `}}}`))
-	revision := s.PlanRevision
-	root := planEntry("old", "null", pendingPlan)
+	projection := &ownerProjection{State: &sessionview.State{}}
+	s.SetExtensionProjection(projection)
+	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))
 	invalid := `{"type":"message","id":"bad","parentId":"old","message":"not a message object"}`
-	if err := s.LoadEntries(json.RawMessage(`{"entries":[` + root + `,` + invalid + `],"leafId":"bad"}`)); err == nil {
+	if err := s.LoadEntries(json.RawMessage(`{"entries":[{"type":"compaction","id":"old","parentId":null,"summary":"invalid"},` + invalid + `],"leafId":"bad"}`)); err == nil {
 		t.Fatal("invalid native history was accepted")
 	}
-	if len(s.Plan) != 1 || s.Plan[0].Status != "completed" || s.PlanRevision != revision {
+	if projection.calls != 1 || len(s.Items) != 2 || s.Items[1].Text != "answer" {
 		t.Fatal("failed native load committed a provisional extension projection")
 	}
 }

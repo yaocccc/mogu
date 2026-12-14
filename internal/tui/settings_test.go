@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
 func openSetting(t *testing.T, m *Model) *popup {
@@ -19,34 +20,195 @@ func openSetting(t *testing.T, m *Model) *popup {
 	return p
 }
 
-func TestSettingPanelAdaptsAndHitsBothLines(t *testing.T) {
+// openTerminalSetting opens the grouped terminal page from the settings list.
+func openTerminalSetting(t *testing.T, m *Model) *popup {
+	t.Helper()
+	p := m.findPopup("setting")
+	if p == nil {
+		p = openSetting(t, m)
+	}
+	p.selectValue("terminal")
+	press(t, m, key(tea.KeyEnter))
+	_, page := p.stash.(*terminalPage)
+	require.That(t, page && m.top() == p && len(m.modals) == 1, "terminal page not opened inside settings")
+	return p
+}
+
+func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
-	for _, size := range [][2]int{{120, 32}, {80, 16}, {50, 11}, {32, 9}, {10, 3}} {
-		w, h := size[0], size[1]
-		p.selectValue("links")
-		box, g := m.renderPopup(p, w, h)
-		if g.h != len(box) || g.w > w || g.h > h || p.selected < g.first || p.selected >= g.first+g.rows {
-			t.Fatalf("%dx%d: selected row outside visible panel: %+v", w, h, g)
-		}
-		for _, row := range box {
-			require.Thatf(t, ansi.StringWidth(row) == g.w, "%dx%d: wrong cell width: %q", w, h, row)
-		}
-		text := ansi.Strip(strings.Join(box, "\n"))
-		if w == 120 && (g.optionRight == 0 || g.optionStride != 2 || !strings.Contains(text, "所选设置") || !strings.Contains(text, "选择单击时打开还是复制") || strings.Contains(text, "浏览配色方案")) {
-			t.Fatal("wide settings did not show the selected item's detail pane")
-		}
-		if w == 80 && (g.optionRight != 0 || strings.Contains(text, "所选设置") || !strings.Contains(text, "当前值")) {
-			t.Fatal("medium terminal did not keep values inline")
+	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
+		m.setLanguage(lang)
+		m.refreshSettings(p, "links")
+		for _, size := range [][2]int{{120, 32}, {92, 20}, {80, 16}, {70, 24}, {60, 12}, {50, 11}, {32, 9}, {10, 3}} {
+			w, h := size[0], size[1]
+			p.selectValue("terminal") // scroll to the end on short screens
+			m.renderPopup(p, w, h)
+			p.selectValue("links")
+			box, g := m.renderPopup(p, w, h)
+			if g.h != len(box) || g.w > w || g.h > h || p.selected < g.first || p.selected >= g.first+g.rows {
+				t.Fatalf("%dx%d: selected row outside visible panel: %+v", w, h, g)
+			}
+			for _, row := range box {
+				require.Thatf(t, ansi.StringWidth(row) == g.w, "%dx%d: wrong cell width: %q", w, h, row)
+			}
+			if w < 60 {
+				require.That(t, g.optionRight == 0, "expected a compact list")
+				continue
+			}
+			require.That(t, g.optionRight > 0 && g.optionStride <= 1, "expected a split panel")
+			for i, o := range p.options[g.first : g.first+g.rows] {
+				left := ansi.Cut(ansi.Strip(box[g.optionY+i]), 3, g.optionRight)
+				if strings.TrimSpace(strings.TrimPrefix(left, "▸ ")) != o.label {
+					t.Fatalf("%dx%d: expected only %q in navigation, got %q", w, h, o.label, left)
+				}
+			}
+			o := p.options[p.selected]
+			first := ansi.Cut(ansi.Strip(box[g.optionY]), g.optionRight, g.w)
+			require.That(t, strings.Contains(first, o.detail), "missing current value", first)
+			detail := ansi.Strip(strings.Join(box, "\n"))
+			require.That(t, strings.Contains(detail, o.hint) && !strings.Contains(detail, p.options[0].hint), detail)
 		}
 	}
-	box, g := m.renderPopup(p, 120, 32)
-	require.That(t, strings.Contains(ansi.Strip(box[g.optionY+3]), "左侧"), "sidebar current value missing")
-	before := m.opts.SidebarRight
-	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY+3))
-	require.That(t, m.opts.SidebarRight == before && p.selected == 5, "click in read-only detail pane changed a preference")
-	drain(t, m, m.popupClick(p, g, 5, g.optionY+3))
-	require.That(t, m.opts.SidebarRight != before && p.selected == 1, "clicking the value did not activate the sidebar setting")
+
+	p.selectValue("sidebar")
+	box, g := m.renderPopup(p, 80, 16)
+	require.That(t, strings.Contains(ansi.Strip(box[g.optionY]), "Left"), "sidebar value missing")
+	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY+1))
+	require.That(t, !m.opts.SidebarRight && p.selected == 1, "click in read-only detail pane changed a preference")
+	drain(t, m, m.popupClick(p, g, 5, g.optionY+1))
+	box, _ = m.renderPopup(p, 80, 16)
+	require.That(t, m.opts.SidebarRight && strings.Contains(ansi.Strip(box[g.optionY]), "Right"), "clicking the label did not update the details")
+}
+
+func TestSettingDetailsFollowPreferences(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.opts.Dashboard = config.DashboardLayout{{ID: "today", Hidden: true}}
+	m.opts.TerminalWidth, m.opts.TerminalHeight = 90, 65
+	p := openSetting(t, m)
+	details := func(value string) string {
+		p.selectValue(value)
+		box, g := m.renderPopup(p, 70, 16)
+		var lines []string
+		for _, row := range box[g.optionY : g.h-3] { // the pane may run below the list
+			lines = append(lines, ansi.Cut(ansi.Strip(row), g.optionRight, g.w))
+		}
+		return strings.Join(lines, "\n")
+	}
+	require.That(t, strings.Contains(details("theme"), "✓ 就绪"), "missing theme sample")
+	widgets := details("dashboard")
+	require.That(t, strings.Contains(widgets, m.dashboardWidgetName("activity")) && !strings.Contains(widgets, m.dashboardWidgetName("today")), widgets)
+	info := details("terminal")
+	require.That(t, strings.Contains(info, "悬浮") && strings.Contains(info, "90% × 65%") && strings.Contains(info, "ctrl+t"), info)
+}
+
+// The terminal's three preferences share one page: every value is shown
+// at once, changes save immediately and Esc returns to the list row.
+func TestSettingTerminalPage(t *testing.T) {
+	m, d := wideFixture(t)
+	p := openSetting(t, m)
+	labels := make([]string, len(p.options))
+	for i, o := range p.options {
+		labels[i] = o.value
+	}
+	require.That(t, len(p.options) == 8 && strings.Count(strings.Join(labels, " "), "terminal") == 1, labels)
+	p = openTerminalSetting(t, m)
+	for _, size := range [][2]int{{92, 20}, {60, 12}, {50, 11}} {
+		box, g := m.renderPopup(p, size[0], size[1])
+		text := ansi.Strip(strings.Join(box, "\n"))
+		require.That(t, g.rows == 3 && g.optionLeft >= 3 && g.optionRight <= g.w-3, size, g)
+		for _, s := range []string{"设置", "终端", "类型", "悬浮", "宽度", "高度", "85%", "替换消息区和输入框", "返回"} {
+			require.That(t, strings.Contains(text, s), size, s, text)
+		}
+		for _, row := range box {
+			require.Thatf(t, ansi.StringWidth(row) == g.w, "%v: wrong cell width: %q", size, row)
+		}
+	}
+
+	compact, _ := m.renderPopup(p, 44, 9)
+	require.That(t, strings.Contains(ansi.Strip(strings.Join(compact, "\n")), "返回"), "compact help must show the way back")
+
+	// Enter flips the mode in place and saves it.
+	press(t, m, key(tea.KeyEnter))
+	mode, err := config.ReadPreferences().TerminalMode()
+	require.That(t, err == nil && mode == config.TerminalPane && m.top() == p, mode, err)
+	if o, _ := p.chosen(); o.value != "terminalMode" || o.detail != "替换消息区" {
+		t.Fatalf("row %+v", o)
+	}
+	// Sizes show their range and bounds; a click selects and steps a row.
+	p.selectValue("terminalHeight")
+	box, g := m.renderPopup(p, 92, 20)
+	text := ansi.Strip(strings.Join(box, "\n"))
+	require.That(t, strings.Contains(text, "40–100%") && strings.Contains(text, "[ ] -/+5%"), text)
+	drain(t, m, m.popupClick(p, g, g.optionLeft+1, g.optionY+1))
+	w, h, err := config.ReadPreferences().TerminalSize()
+	require.That(t, err == nil && w == 90 && h == 85 && m.top() == p, w, h, err)
+
+	press(t, m, key(tea.KeyEscape))
+	m.setLanguage(i18n.English)
+	m.refreshSettings(p, "terminal")
+	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
+	box, _ = m.renderPopup(p, 92, 20)
+	text = ansi.Strip(strings.Join(box, "\n"))
+	require.That(t, strings.Contains(text, "Settings") && strings.Contains(text, "Terminal") && strings.Contains(text, "Replace message area") && strings.Contains(text, "90%"), text)
+
+	press(t, m, key(tea.KeyEscape))
+	if o, _ := p.chosen(); m.top() != p || p.stash != nil || o.value != "terminal" || o.detail != "Replace message area" {
+		t.Fatalf("esc did not return to the terminal row: %+v", o)
+	}
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, m.top() == nil, "second esc did not close settings")
+	noRequest(t, d)
+}
+
+// Editing never moves the outer frame, even when the two columns have
+// independent scroll positions. Only the right-hand list accepts clicks.
+func TestSettingSectionsStayInPlace(t *testing.T) {
+	m, _ := wideFixture(t)
+	p := openSetting(t, m)
+	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
+		m.setLanguage(lang)
+		for _, size := range [][2]int{{100, 24}, {70, 16}, {60, 12}, {50, 11}, {44, 9}, {32, 12}} {
+			for _, id := range []string{"terminal", "dashboard", "theme", "plugins"} {
+				m.refreshSettings(p, id)
+				before, root := m.renderPopup(p, size[0], size[1])
+				press(t, m, key(tea.KeyEnter))
+				check := func() popupGeom {
+					t.Helper()
+					rows, g := m.renderPopup(p, size[0], size[1])
+					require.That(t, g.w == root.w && g.h == root.h && g.optionY == root.optionY, size, id, root, g)
+					require.That(t, strings.Count(ansi.Strip(strings.Join(rows, "\n")), "╭") == 1, "nested settings frame", size, id)
+					require.That(t, p.selected >= g.first && p.selected < g.first+g.rows, size, id, p.selected, g)
+					for i, row := range rows {
+						require.That(t, ansi.StringWidth(row) == root.w, size, id, row)
+						if root.optionRight > 0 && i > 0 && i < root.h-2 {
+							left := func(s string) string { return ansi.Cut(ansi.Strip(s), 1, root.optionRight+2) }
+							require.That(t, left(row) == left(before[i]), size, id, row, before[i])
+						}
+					}
+					return g
+				}
+				g := check()
+				if root.optionRight > 0 {
+					require.That(t, g.optionLeft == root.optionRight+3, id, root, g)
+					selected := p.selected
+					for _, x := range []int{4, g.optionLeft - 2} {
+						drain(t, m, m.popupClick(p, g, x, g.optionY+1))
+						require.That(t, m.top() == p && p.selected == selected, id, g, x)
+					}
+				}
+				if id == "theme" {
+					drain(t, m, m.popupClick(p, g, g.optionLeft+1, g.optionY+1))
+					require.That(t, p.selected == g.first+1 && m.opts.ThemeName == p.options[p.selected].value, "theme click did not preview")
+				}
+				p.moveTo(m, len(p.options)-1)
+				check()
+				press(t, m, key(tea.KeyEscape))
+				back := check()
+				require.That(t, back.first == root.first && p.options[p.selected].value == id, size, id, root, back)
+			}
+		}
+	}
 }
 
 func TestSettingPanelActionFollowsFocus(t *testing.T) {
@@ -54,6 +216,7 @@ func TestSettingPanelActionFollowsFocus(t *testing.T) {
 	p := openSetting(t, m)
 	for _, tc := range []struct{ value, action, hint string }{
 		{"theme", "打开", "浏览配色方案"}, {"sidebar", "切换", "切换侧栏停靠方向"},
+		{"plugins", "打开", "启停影响所有客户端"},
 	} {
 		p.selectValue(tc.value)
 		rows, g := m.renderPopup(p, 92, 20)
@@ -67,10 +230,12 @@ func TestSettingPanelActionFollowsFocus(t *testing.T) {
 func TestSettingMenuSidebarAndBack(t *testing.T) {
 	m, d := wideFixture(t)
 	p := openSetting(t, m)
-	mustContain(t, m, "设置", "主题", "侧栏位置", "左侧", "Dashboard")
+	mustContain(t, m, "设置", "主题", "侧栏位置", "Dashboard")
+	press(t, m, key(tea.KeyDown))
+	mustContain(t, m, "左侧", "切换侧栏停靠方向")
 
 	// The sidebar row flips and saves in place, keeping the same row.
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	press(t, m, key(tea.KeyEnter))
 	if pos, err := config.SidebarPosition(); !m.opts.SidebarRight || pos != "right" || err != nil {
 		t.Fatal("sidebar not saved right", pos, err)
 	}

@@ -93,6 +93,9 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	}
 	if m.cur != nil && m.cur != t {
 		m.cur.deferred = nil
+		if m.cur.historyTail != nil {
+			m.cur.historyTail, m.cur.dirty = nil, true
+		}
 	}
 	m.cur = t
 	t.unread = false
@@ -113,6 +116,22 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 		return nil
 	}
 	meta := t.meta()
+	if t.footer.loading {
+		return nil
+	}
+	// A preview can identify the model but cannot certify live thinking
+	// levels. During a handoff wait for the destination's active binding.
+	if meta.Phase == proto.PhaseLive && (meta.SelectedRoute != "" || meta.Model.ID != "") {
+		awaitingTarget := meta.ActiveRoute == "" && slices.ContainsFunc(meta.PendingOperations, func(op proto.OperationStatus) bool {
+			return op.TargetLogicalID != "" && op.TargetLogicalID == t.logicalID
+		})
+		if t.footer.modelsFor != t.session && !awaitingTarget {
+			return m.fetchFooterModels(t)
+		}
+		if meta.SelectedRoute == "" && t.footer.modelsFor == t.session {
+			return nil
+		}
+	}
 	if meta.SelectedRoute == "" {
 		// Imported history can inherit an exact native model match.
 		if meta.Model.ID != "" && meta.Source != "" && m.previews[t.cwd] == nil {
@@ -120,7 +139,7 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 		}
 		return nil
 	}
-	if _, ok := routeByID(m.routeRows(t), meta.SelectedRoute); ok || t.footer.loading || t.footer.previewing {
+	if _, ok := routeByID(m.routeRows(t), meta.SelectedRoute); ok || t.footer.previewing {
 		return nil
 	}
 	if t.offline() {
@@ -192,10 +211,12 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 
 // Forget commands and presentation data tied to a previous binding.
 func (t *tab) resetBinding() {
+	t.historyTail = nil
 	t.inlineDialog = inlineDialog{}
 	t.preview, t.commands = nil, nil
 	t.commandsLoaded, t.commandsLoading = false, false
-	t.assistantStats, t.planKey = nil, ""
+	t.assistantStats, t.todoScroll, t.planKey = nil, 0, ""
+	t.todoRows, t.todoReview = 0, false
 	t.forking = false // a reply for the previous session is dropped
 }
 

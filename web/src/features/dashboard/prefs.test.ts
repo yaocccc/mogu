@@ -18,8 +18,8 @@ beforeEach(() => vi.useRealTimers())
 describe('dashboard preferences', () => {
   it('normalizes stored layouts: unknown and repeated ids dropped, missing widgets appended', async () => {
     const { layout } = await setup()
-    const l = layout.normalizeLayout([{ id: 'plan-usage', hidden: true }, { id: 'bogus' }, { id: 'plan-usage' }, { id: 'today' }])
-    expect(l.map((w) => w.id)).toEqual(['plan-usage', 'today', 'activity', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'keyboard-shortcuts'])
+    const l = layout.normalizeLayout([{ id: 'plugin-meters', hidden: true }, { id: 'bogus' }, { id: 'plugin-meters' }, { id: 'today' }])
+    expect(l.map((w) => w.id)).toEqual(['plugin-meters', 'today', 'activity', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'keyboard-shortcuts'])
     expect(l[0].hidden).toBe(true)
     expect(layout.normalizeLayout('garbage')).toHaveLength(9)
   })
@@ -27,13 +27,13 @@ describe('dashboard preferences', () => {
   it('saves order, visibility and the welcome message, and reads them back', async () => {
     const { prefs, layout } = await setup()
     layout.toggleWidget('today')
-    layout.moveWidget('plan-usage', -10)
+    layout.moveWidget('plugin-meters', -10)
     layout.setWelcome('Hello\nthere')
-    expect(prefs.loadPref<{ id: string }[]>('dashboard', [])[0].id).toBe('plan-usage')
+    expect(prefs.loadPref<{ id: string }[]>('dashboard', [])[0].id).toBe('plugin-meters')
     layout.dashPrefs.layout = layout.normalizeLayout(null)
     layout.dashPrefs.welcome = null
     layout.loadDashboardPrefs()
-    expect(layout.visibleWidgets()[0]).toBe('plan-usage')
+    expect(layout.visibleWidgets()[0]).toBe('plugin-meters')
     expect(layout.enabled('today')).toBe(false)
     expect(layout.welcomeText(layout.dashPrefs.welcome)).toBe('Hello\nthere')
     expect(layout.welcomeText('   ')).toBe('')
@@ -59,7 +59,8 @@ describe('dashboard settings section', () => {
     ;(await import('../settings/index')).install()
     ;(await import('./index')).install()
     const ui = await import('@/stores/ui')
-    expect(ext.runCommand('/dashboard', null)).toBe(true)
+    expect(ext.commands().map((c) => c.name)).not.toContain('dashboard')
+    expect(ext.runCommand('/setting dashboard', null)).toBe(true)
     expect(ui.ui.layers[0].props).toEqual({ section: 'dashboard' })
     const Modal = ui.ui.layers[0].component
     ui.closeAllLayers()
@@ -94,10 +95,10 @@ describe('dashboard order', () => {
     expect(layout.dropIndex(h, 1, 21)).toBe(1)
     expect(layout.dropIndex(h, 1, 19)).toBe(0)
     expect(layout.dropIndex([30, 60, 30], 2, 10)).toBe(0)
-    layout.placeWidget('plan-usage', 0)
-    expect(layout.visibleWidgets()[0]).toBe('plan-usage')
-    layout.placeWidget('plan-usage', 99)
-    expect(layout.dashPrefs.layout.at(-1)?.id).toBe('plan-usage')
+    layout.placeWidget('plugin-meters', 0)
+    expect(layout.visibleWidgets()[0]).toBe('plugin-meters')
+    layout.placeWidget('plugin-meters', 99)
+    expect(layout.dashPrefs.layout.at(-1)?.id).toBe('plugin-meters')
   })
 
   it('keyboard on the grip: Alt+arrows move, Space picks up, Esc puts back', async () => {

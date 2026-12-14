@@ -232,12 +232,10 @@ func messageBubble(body []string, title string, available int, theme config.Them
 	return fitBubble(body, title, available, padding, padding)
 }
 
-// assistantMinimal lays out a borderless assistant message: a heading row,
-// the body at full width and, when the turn has metrics beyond its duration
-// (or the heading cannot show the duration), a muted metrics row below. The
-// heading and metrics rows are decoration, excluded from copy selection.
+// assistantMinimal lays out a heading, full-width body and optional muted
+// metrics below. The heading and metrics are excluded from copy selection.
 func assistantMinimal(body []string, title, stats string, width int, theme config.Theme) ([]string, []ContentSpan) {
-	heading, shown := assistantHeading(title, stats, width, theme)
+	heading := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Accent)).Bold(true).Render(fit("◈ "+oneLine(title), width))
 	rows := make([]string, 0, len(body)+2)
 	spans := make([]ContentSpan, 0, len(body)+2)
 	rows, spans = append(rows, heading), append(spans, ContentSpan{})
@@ -245,34 +243,10 @@ func assistantMinimal(body []string, title, stats string, width int, theme confi
 		rows = append(rows, row)
 		spans = append(spans, contentSpan(row, 0))
 	}
-	if stats != "" && (!shown || strings.Contains(stats, " · ")) {
+	if stats != "" {
 		for _, row := range wrap(stats, max(1, width)) {
 			rows, spans = append(rows, paint(row, theme.Muted)), append(spans, ContentSpan{})
 		}
 	}
 	return rows, spans
-}
-
-// statsDuration is the duration part of the working metrics, always their
-// last " · " segment (see the TUI's workingText).
-func statsDuration(stats string) string {
-	if i := strings.LastIndex(stats, " · "); i >= 0 {
-		return stats[i+len(" · "):]
-	}
-	return stats
-}
-
-// assistantHeading is the minimal assistant title row: the model name in the
-// accent color and bold, with the turn duration right-aligned and muted. It
-// reports whether the duration fit.
-func assistantHeading(title, stats string, width int, theme config.Theme) (string, bool) {
-	head := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Accent)).Bold(true).Render(fit("◈ "+oneLine(title), width))
-	if duration := statsDuration(oneLine(stats)); duration != "" {
-		badge := paint(duration, theme.Muted)
-		if gap := width - ansi.StringWidth(head) - ansi.StringWidth(badge); gap >= 2 {
-			return head + strings.Repeat(" ", gap) + badge, true
-		}
-		return head, false
-	}
-	return head, true
 }

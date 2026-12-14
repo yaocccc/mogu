@@ -26,7 +26,8 @@ import (
 // replacements (dashboard.changed). While the dashboard is visible, plugin
 // cards alone need only a passive subscription, which does not request scans.
 // At most one subscribe/unsubscribe is in flight, so a quick toggle
-// can never reach the daemon out of order. The worktree card reads
+// can never reach the daemon out of order. Text and meter cards are part of
+// the same Dashboard snapshots. The worktree card reads
 // fs.git{withLines} for the tab's directory. Layout and welcome text are this
 // client's own preferences (tui.json "dashboard", "dashboardWelcome").
 
@@ -51,6 +52,9 @@ type dashState struct {
 	off, passiveOff bool // do not retry a refused mode on this connection
 	version         uint64
 
+	// Meter countdowns can change even when passive snapshots stay unchanged.
+	meterTickPending bool
+
 	// Worktree card.
 	gitCwd     string
 	git        *view.GitStatus
@@ -73,12 +77,16 @@ type dashKey struct {
 }
 
 // showDashboard is pi-goui's showStartupInfo: a tab without any transcript
-// item and without a pending echo, either a draft or a synced session.
+// item, pending echo or queued message, either a draft or a synced session.
 func (m *Model) showDashboard(t *tab) bool {
-	if t == nil || t.echo != nil || t.sending || t.creating || t.meta().Busy || len(t.meta().Dialogs) > 0 || t.hasQueuedNext() || len(t.snapshot.Items) > 0 {
+	if t == nil || t.hasItems() || t.sending || t.creating {
 		return false
 	}
-	return t.draftOnly() || t.session != "" && t.ready && t.meta().Phase != proto.PhaseFailed
+	meta := t.meta()
+	if meta.Busy || len(meta.Dialogs) > 0 || len(meta.Steering)+len(meta.FollowUp) > 0 || t.hasQueuedNext() {
+		return false
+	}
+	return t.draftOnly() || t.session != "" && t.ready && meta.Phase != proto.PhaseFailed
 }
 
 // dashboardVisible reports whether the focused tab's dashboard is on screen.
@@ -110,7 +118,7 @@ func (m *Model) ensureDashboard() tea.Cmd {
 	if d.gen != m.generation {
 		// The old connection's subscription and replies are gone.
 		d.gen, d.active, d.passive, d.inflight = m.generation, false, false, false
-		d.off, d.passiveOff, d.gitPending = false, false, false
+		d.off, d.passiveOff, d.gitPending, d.meterTickPending = false, false, false, false
 	}
 	if m.conn == nil {
 		return nil
@@ -134,6 +142,30 @@ func (m *Model) ensureDashboard() tea.Cmd {
 		cmds = append(cmds, m.requestWorktree(m.cur.cwd, time.Now()))
 	}
 	return tea.Batch(cmds...)
+}
+
+type dashboardMeterTick struct{ gen uint64 }
+
+// A passive Dashboard has no periodic history events. Wake it at the next
+// daemon minute without occupying the faster animation timer.
+func (m *Model) dashboardMeterTick() tea.Cmd {
+	d := &m.dash
+	if d.meterTickPending || d.data == nil || len(d.data.PluginMeters) == 0 ||
+		!m.dashboardVisible() || !m.opts.Dashboard.Enabled("plugin-meters") {
+		return nil
+	}
+	now := time.Now().Add(m.skew)
+	minute := now.Truncate(time.Minute)
+	for _, card := range m.visiblePluginMeters(d.data.PluginMeters) {
+		for _, meter := range card.Meters {
+			if meter.ResetAt > minute.UnixMilli() {
+				d.meterTickPending = true
+				gen := m.generation
+				return tea.Tick(minute.Add(time.Minute).Sub(now), func(time.Time) tea.Msg { return dashboardMeterTick{gen} })
+			}
+		}
+	}
+	return nil
 }
 
 // requestWorktree refreshes the worktree card of cwd at most every five
@@ -199,7 +231,7 @@ func (m *Model) dashboardForget() {
 }
 
 // dashboardModel maps the client's state to render data. Times are only
-// read at day (heading) and minute (quota countdown) resolution so an
+// read at day (heading) and minute (meter countdown) resolution so an
 // unchanged dashboard keeps its laid-out document.
 func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	key := func(action, preferred, fallback string) string {
@@ -219,14 +251,8 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 		{Key: key("app.model.select", "ctrl+l", "/model"), Label: tr("Select model", "选择模型")},
 		{Key: key("app.thinking.cycle", "shift+tab", tr("Unbound", "未绑定")), Label: tr("Thinking level", "思考档位")},
 		{Key: key("app.session.resume", "ctrl+y", "/resume"), Label: tr("Resume session", "恢复会话")},
-		{Key: "/hotkeys", Label: tr("All shortcuts", "全部快捷键")},
+		{Key: "/help", Label: tr("All shortcuts", "全部快捷键")},
 	}}
-	if quotas := m.displayQuota(); len(quotas) > 0 {
-		for i := range quotas {
-			quotas[i].Now = quotas[i].Now.Truncate(time.Minute)
-		}
-		d.Quotas = quotas
-	}
 	if g := &m.dash; g.gitCwd == t.cwd {
 		d.Git, d.GitReady = g.git, g.gitReady
 	}
@@ -241,6 +267,10 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	var window *render.ActivityWindow
 	if data != nil {
 		d.PluginCards = data.PluginCards
+		if meters := m.visiblePluginMeters(data.PluginMeters); len(meters) != 0 && d.Layout.Enabled("plugin-meters") {
+			d.PluginMeters = meters
+			d.MeterTime = time.Now().Add(m.skew).Truncate(time.Minute)
+		}
 		if w, ok := render.WireActivityWindow(data.Window); ok {
 			window = &w
 			if w.Stats != nil {
@@ -372,7 +402,7 @@ func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []s
 var dashboardWidgetNamesZH = map[string]string{
 	"activity": "活动", "today": "今日", "worktree": "工作区", "model-usage": "模型使用",
 	"token-usage": "Token 用量", "project-activity": "项目活动", "weekly-activity": "每周活动",
-	"plan-usage": "套餐用量", "keyboard-shortcuts": "快捷键",
+	"plugin-meters": "插件仪表", "keyboard-shortcuts": "快捷键",
 }
 
 // dashboardWidgetName names a widget in the UI language.

@@ -6,7 +6,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { chromium } from 'playwright-core'
 import { secureSocket } from '../src/protocol/secure.mjs'
-import { rpcDist, observeRPC } from './rpc.mjs'
+import { rpcDist, observeRPC, routeRPC } from './rpc.mjs'
 
 export const env = {
   url: process.env.MOGU_URL ?? '',
@@ -166,6 +166,7 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   })
   const page = await context.newPage()
   const errors = []
+  if (opts.routeRPC) await routeRPC(context, base, opts.routeRPC)
   if (opts.onSocket) await observeRPC(page, base, opts.onSocket)
   if (opts.onWire) page.on('websocket', opts.onWire)
   page.on('pageerror', (e) => errors.push(String(e)))
@@ -207,6 +208,29 @@ export async function closeSettings(page) {
   await dialog.locator('[data-close]').click()
   await dialog.waitFor({ state: 'hidden' })
 }
+
+/**
+ * pickAppearance opens Settings at Appearance, makes one choice and closes
+ * the dialog; every choice is saved at once.
+ */
+export async function pickAppearance(page, choose) {
+  await send(page, '/setting appearance')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByTestId('theme-grid').waitFor({ timeout: 5000 })
+  await choose(dialog)
+  await closeSettings(page)
+}
+
+/** pickTheme chooses a theme by ID ("light", "nord" …) in Settings. */
+export const pickTheme = (page, id) => pickAppearance(page, (d) => d.locator(`[data-theme-option="${id}"]`).click())
+
+/** pickThinking shows (true) or hides (false) the model's thinking in Settings. */
+export const pickThinking = (page, show) =>
+  pickAppearance(page, (d) => d.getByTestId('setting-thinking').getByRole('radio', { name: show ? 'Show' : 'Hide', exact: true }).click())
+
+/** pickWidth chooses the content width (760, 900 or 1200) in Settings. */
+export const pickWidth = (page, px) =>
+  pickAppearance(page, (d) => d.getByTestId('setting-width').getByRole('radio', { name: String(px), exact: true }).click())
 
 export async function shot(page, name) {
   if (!env.shots) return ''

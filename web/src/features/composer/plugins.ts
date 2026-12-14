@@ -7,8 +7,8 @@ import { call } from '@/stores/connection'
 import { pluginCommands, wasPluginCommand } from '@/stores/daemon'
 import { bindingKey } from '@/stores/routes'
 import { activeTab, getTab, setDraft, type Tab } from '@/stores/sessions'
-import { toast } from '@/stores/ui'
-import { attachmentsOf, composer } from './state'
+import { toast, ui } from '@/stores/ui'
+import { attachmentsOf } from './state'
 import type { SlashSource } from './completion'
 
 export const pluginPrefix = 'plugin:'
@@ -68,7 +68,7 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
     if (message) toast('info', message, { title: name })
     if (editor) {
       setDraft(tab.id, editor)
-      composer.focus++
+      ui.inputFocus++
     }
   } catch (e) {
     // A transport loss rejects the request after leaving the open state.

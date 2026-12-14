@@ -86,7 +86,7 @@ const touch = 'max-md:h-10 max-md:w-10'
       :icon="narrow ? 'menu' : 'sidebar'"
       class="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg"
       :class="[touch, !narrow && ui.sidebarSide === 'right' && 'order-last']"
-      :title="sidebarLabel + ' (/sidebar)'" :aria-label="sidebarLabel"
+      :title="sidebarLabel" :aria-label="sidebarLabel"
       :aria-pressed="sidebarShown"
       :data-testid="sidebarShown ? 'hide-sidebar' : 'show-sidebar'"
       @click="toggleSidebar"

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"sort"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
@@ -33,8 +32,8 @@ func (l *piOwnedCatalog) LiveModels(ctx context.Context) ([]driver.RouteModel, e
 	var data struct {
 		Models []struct {
 			view.ModelInfo
-			Input            []string
-			ThinkingLevelMap map[string]json.RawMessage
+			pi.ThinkingCapabilities
+			Input []string
 		}
 	}
 	if e = json.Unmarshal(raw, &data); e != nil || data.Models == nil {
@@ -55,13 +54,7 @@ func (l *piOwnedCatalog) LiveModels(ctx context.Context) ([]driver.RouteModel, e
 		if len(l.patterns) > 0 && len(pi.ConfiguredModels([]view.ModelInfo{m.ModelInfo}, l.patterns)) == 0 {
 			continue
 		}
-		levels := []string(nil)
-		for level, raw := range m.ThinkingLevelMap {
-			if string(raw) != "null" {
-				levels = append(levels, level)
-			}
-		}
-		sort.Strings(levels)
+		levels := m.SupportedThinkingLevels()
 		if m.ID == l.current.ID && m.Provider == l.current.Provider {
 			levels = currentLevels
 		}

@@ -112,20 +112,6 @@ func (m *Model) setNativeSpeed(t *tab, level string) tea.Cmd {
 	return m.notice(m.tr("Next turns · ", "后续轮次 · ") + level)
 }
 
-func (m *Model) speedCommand(level, arg string) tea.Cmd {
-	switch arg {
-	case "off":
-		level = "normal"
-	case "", "on":
-		if row, ok := m.fastRow(m.cur); ok && row.value == level && arg == "" {
-			level = "normal"
-		}
-	default:
-		return m.warn(m.tr("Use on or off", "请使用 on 或 off"))
-	}
-	return m.setNativeSpeed(m.cur, level)
-}
-
 // setFast asks the daemon to change the mode for every client; it starts no Pi.
 func (m *Model) setFast(level string) tea.Cmd {
 	if m.fastSetting {

@@ -1,55 +1,26 @@
 package daemon
 
 import (
-	"context"
 	"errors"
-	"maps"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
-	"github.com/yaocccc/mogu/internal/daemon/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // Readers (including session actors) never wait on reloadMu. The startup
 // Config, used by other goroutines, remains immutable.
+// Notification delivery belongs to the plugin host, not to these settings.
 type hotSettings struct {
 	handoffLimit int
-	webhook      *notify.WebhookConfig
-	generation   uint64 // changes only when the webhook target or headers change
-	notifier     *notify.Dispatcher
-	cancel       context.CancelFunc
 }
 
-func (s *Server) applySettings(cfg notify.Config, maxBytes int, adaptive bool) {
-	old := s.settings.Load()
-	var next hotSettings
-	if old != nil {
-		next = *old
-	}
-	next.handoffLimit = maxBytes
+func (s *Server) applySettings(maxBytes int, adaptive bool) {
+	next := hotSettings{handoffLimit: maxBytes}
 	if adaptive {
 		next.handoffLimit = min(DefaultHandoffBytes, handoff.DefaultBudget)
 	}
-
-	a, b := next.webhook, cfg.Webhook
-	if a == nil && b == nil || a != nil && b != nil && a.URL == b.URL && maps.Equal(a.Headers, b.Headers) {
-		s.settings.Store(&next)
-		return // preserve delivery of queued and in-flight notifications
-	}
-	next.generation++
-	next.webhook, next.notifier, next.cancel = nil, nil, nil
-	if b != nil {
-		next.webhook = &notify.WebhookConfig{URL: b.URL, Headers: maps.Clone(b.Headers)}
-		ctx, cancel := context.WithCancel(s.ctx)
-		next.cancel = cancel
-		next.notifier = notify.New(ctx, cfg, s.info.Hostname)
-	}
 	s.settings.Store(&next)
-	if old != nil && old.cancel != nil {
-		old.cancel()
-		old.notifier.Wait() // never drain the old queue into the new target
-	}
 }
 
 // Reload handles local SIGHUP. Report partial failures on stderr as well.
@@ -96,13 +67,24 @@ func (s *Server) reload() (proto.ReloadResult, error) {
 		// The manager joins one sanitized diagnostic per failed plugin.
 		result.Errors = strings.Split(err.Error(), "\n")
 	}
-	result.Plugins = s.plugins.manager.IDs()
-	s.plugins.enabled.Store(len(result.Plugins) != 0)
 	var maxBytes int
 	if cfg.Handoff.MaxBytes != nil {
 		maxBytes = *cfg.Handoff.MaxBytes
 	}
-	s.applySettings(cfg.Notify, maxBytes, cfg.Handoff.MaxBytes == nil)
-	s.publishPluginCommands()
+	s.applySettings(maxBytes, cfg.Handoff.MaxBytes == nil)
+	// A partial reload can replace some plugins and retain others.
+	result.Plugins = s.pluginsUpdated()
 	return result, nil
+}
+
+// Keep the daemon-wide views and subscriptions in sync after both bulk
+// reloads and single-plugin updates. The manager wakes the card watcher.
+func (s *Server) pluginsUpdated() []string {
+	active := s.plugins.manager.IDs()
+	s.plugins.enabled.Store(len(active) != 0)
+	s.refreshBackendSubscriptions()
+	s.refreshPluginSubscriptions()
+	s.publishPluginCommands()
+	s.broadcast(proto.EventPluginsChanged, struct{}{})
+	return active
 }

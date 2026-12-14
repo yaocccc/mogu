@@ -248,13 +248,9 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	expect(t, d, proto.MethodSessionThinkingLevels, nil)
 	expect(t, d, proto.MethodSessionSetThinking, &st)
 	require.That(t, st.Level == "high", st)
-	typeText(t, m, "/thinking off")
+	typeText(t, m, "/model")
 	press(t, m, key(tea.KeyEnter))
-	expect(t, d, proto.MethodSessionSetThinking, &st)
-	require.That(t, st.Level == "off", st)
-	typeText(t, m, "/thinking")
-	press(t, m, key(tea.KeyEnter))
-	require.That(t, m.cur.footer.pinned, "/thinking did not open the panel")
+	require.That(t, m.cur.footer.pinned, "/model did not open the panel")
 }
 
 func TestResumeRenameDelete(t *testing.T) {
@@ -387,7 +383,7 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	press(t, m, key(tea.KeyEscape))
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.File = "" })
 	m.cur.file = ""
-	typeText(t, m, "/rename")
+	typeText(t, m, "/name")
 	press(t, m, key(tea.KeyEnter))
 	noRequest(t, d)
 	mustContain(t, m, "尚未保存")

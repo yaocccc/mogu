@@ -14,10 +14,10 @@ const widths = COLUMN_WIDTHS.map(w => [w, String(w)] as const)
     <ChoiceSetting :label="t('Sidebar', '侧栏')" :value="ui.sidebarSide" @select="setSidebarSide"
       :options="[['left', t('Left', '左侧')], ['right', t('Right', '右侧')]]" />
     <ChoiceSetting data-testid="setting-width" :label="t('Content width', '内容宽度')"
-      :hint="t('The widest the conversation gets, in px (/width)', '对话区最大宽度，单位 px（/width）')"
+      :hint="t('The widest the conversation gets, in px', '对话区最大宽度，单位 px')"
       :value="ui.columnWidth" :options="widths" @select="setColumnWidth" />
     <ChoiceSetting data-testid="setting-thinking" :label="t('Thinking process', '思考过程')"
-      :hint="t('Show the model\'s thinking in conversations (/thoughts)', '在对话中显示模型的思考过程（/thoughts）')"
+      :hint="t('Show the model\'s thinking in conversations', '在对话中显示模型的思考过程')"
       :value="ui.showThinking" :options="[[true, t('Show', '显示')], [false, t('Hide', '隐藏')]]" @select="setShowThinking" />
     <div class="space-y-2 pt-1">
       <span>{{ t('Theme', '主题') }}</span>

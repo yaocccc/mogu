@@ -16,8 +16,6 @@ import { t } from '@/lib/i18n'
 export const composer = reactive({
   /** Tab whose model panel is open, or "". */
   panelTab: '',
-  /** Bumped to move focus into the input (e.g. after session.editor). */
-  focus: 0,
   /** Image attachments per tab id (kept until a send succeeds). */
   attachments: {} as Record<string, Attachment[]>,
   /** session.commands per session handle (running sessions only). */

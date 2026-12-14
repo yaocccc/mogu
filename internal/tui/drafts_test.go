@@ -62,10 +62,13 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	mustContain(t, m, "▎ m1", "m2", "Thinking")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noRequest(t, d)
-	mustContain(t, m, "m2(medium)")
+	mustNotContain(t, m, "m2(medium)")
+	require.That(t, slices.Equal(m.thinkingLevels(m.cur), []string{"off", "high"}), "carried m1's level into m2")
 	press(t, m, key(tea.KeyEscape))
 	mustNotContain(t, m, "▎ m1", "▎ m2")
-	press(t, m, key(tea.KeyTab, tea.ModShift)) // thinking cycle: off, medium, high
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	mustContain(t, m, "m2(off)")
+	press(t, m, key(tea.KeyTab, tea.ModShift))
 	noRequest(t, d)
 	mustContain(t, m, "m2(high)")
 	// The first send creates the session with the staged settings, then
@@ -91,6 +94,21 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	if p.Session != "n" || p.Text != "hello" || m.sid() != "n" || !m.cur.staged.empty() || m.cur.editor.Value() != "again" {
 		t.Fatal(p, m.sid(), m.cur.editor.Value())
 	}
+}
+
+func TestLegacyModelSwitchClearsStagedThinking(t *testing.T) {
+	m, d := modelFixture(t)
+	previewFixture(d)
+	x := m.cur
+	drain(t, m, m.requestPreview(x.cwd))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	x.staged.thinking = "low"
+	m.cyclePreview(x, proto.MethodSessionModels, 1)
+	require.That(t, x.staged.model.ID == "m2" && x.staged.thinking == "", x.staged)
+	x.staged.thinking = "off"
+	m.applyModel(x, footerOption{model: m.previewFor(x).Current})
+	require.That(t, x.staged.model.ID == "m1" && x.staged.thinking == "", x.staged)
+	noRequest(t, d)
 }
 
 func TestDraftCreateFailureRestoresInput(t *testing.T) {
@@ -126,7 +144,8 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	_ = json.Unmarshal(f.Params, &pp)
 	require.That(t, f.Method == proto.MethodModelsPreview && pp.File == "/sessions/a.jsonl", f.Method, pp)
 	press(t, m, key(tea.KeyEnter)) // m1 (the first) is staged
-	press(t, m, key(tea.KeyTab, tea.ModShift))
+	mustNotContain(t, m, "m1(low)")
+	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
 	noRequest(t, d)
 	mustContain(t, m, "m1(medium)")
 	// Slash completion offers built-ins only while Pi is not running.

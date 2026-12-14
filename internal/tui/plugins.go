@@ -16,7 +16,7 @@ import (
 const pluginPrefix = "plugin:"
 
 // Never insert arbitrary daemon text as a slash command in the editor.
-var pluginCommandName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}\.[\p{L}\p{N}_-]{1,32}$`)
+var pluginCommandName = regexp.MustCompile(`^[a-z][a-zA-Z0-9_-]{0,31}\.[\p{L}\p{N}_-]{1,32}$`)
 
 type pluginAlias struct {
 	target    string // qualified name for plugins.run

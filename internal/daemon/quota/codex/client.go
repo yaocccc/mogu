@@ -185,7 +185,14 @@ func (c *Client) credentials(now time.Time) (oauthRecord, bool, error) {
 	return record, true, nil
 }
 
-func (c *Client) Fetch(identity Identity) (snapshot Snapshot, err error) {
+func (c *Client) Fetch(identity Identity) (Snapshot, error) {
+	return c.FetchContext(context.Background(), identity)
+}
+
+func (c *Client) FetchContext(parent context.Context, identity Identity) (snapshot Snapshot, err error) {
+	if err := parent.Err(); err != nil {
+		return snapshot, err
+	}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -194,7 +201,7 @@ func (c *Client) Fetch(identity Identity) (snapshot Snapshot, err error) {
 	if c.cancel != nil {
 		c.cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	c.generation++
 	generation := c.generation
 	c.cancel = cancel

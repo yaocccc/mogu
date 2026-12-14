@@ -2,65 +2,82 @@ package render
 
 import (
 	"fmt"
-	"strings"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Both placements use the same markers and sweep only the current task text.
-func todoLine(step view.PlanStep, index, digits int, theme config.Theme, frame, width int) string {
-	number := fmt.Sprintf("%*d.", digits, index+1)
-	goal := oneLine(step.Goal)
-	var line string
-	switch step.Status {
-	case "in_progress":
-		prefix := "○ " + number + " "
-		line = paint(prefix, visualDim(theme)) + animateTodoText(fit(goal, width-ansi.StringWidth(prefix)), frame)
-	case "pending":
-		line = paint("○ "+number+" "+goal, visualDim(theme))
-	default:
-		done := step.Status == "completed"
-		mark := paint(Variant(done, "✓", "○"), Variant(done, theme.Success, theme.Muted))
-		line = mark + " " + paint(number, theme.Muted) + " " + paint(goal, Variant(done, theme.Muted, theme.Text))
+// TodoRows is the list budget, excluding the single-line header.
+const TodoRows = 5
+
+func TodoComplete(plan []view.PlanStep) bool {
+	for _, step := range plan {
+		if step.Status != "completed" {
+			return false
+		}
 	}
-	return fit(line, width)
+	return len(plan) > 0
 }
 
-// FloatingTodo shows the current step with one preceding step for context,
-// or the first unfinished step when nothing is running. It does not change
-// the user's scroll position in the sidebar.
-func FloatingTodo(plan []view.PlanStep, theme config.Theme, width, height, frame int) []string {
-	count := min(len(plan), 5, height-2)
-	if count <= 0 || width < 20 {
-		return nil
+// TodoTitle is "› TODOS n/total goal" collapsed and "⌄ TODOS n/total"
+// expanded. n is the 1-based position of the first step in progress, or the
+// completed count when none runs; only a collapsed title names that step.
+// A fully completed plan collapses to "✓ n/n All done" without an arrow.
+func TodoTitle(plan []view.PlanStep, theme config.Theme, width int, expanded bool) string {
+	if len(plan) == 0 {
+		return ""
 	}
-	done, focus := 0, len(plan)-1
-	for i := len(plan) - 1; i >= 0; i-- {
-		switch plan[i].Status {
+	done, current := 0, -1
+	for i, step := range plan {
+		switch step.Status {
 		case "completed":
 			done++
 		case "in_progress":
-			focus = i
-		default:
-			if plan[focus].Status != "in_progress" {
-				focus = i
+			if current < 0 {
+				current = i
 			}
 		}
 	}
-	start := min(max(0, focus-1), len(plan)-count)
-	if count == 1 {
-		start = focus
+	if !expanded && done == len(plan) {
+		count := fmt.Sprintf("%d/%d", done, len(plan))
+		return fit(paint("✓", theme.Success)+" "+paint(count+" "+tr(theme, "All done", "全部完成"), theme.Text), width)
 	}
-	digits := len(fmt.Sprint(len(plan)))
-	rows := make([]string, count+2)
-	for row := range count {
-		i := start + row
-		line := todoLine(plan[i], i, digits, theme, frame, width-4)
-		rows[row+1] = " " + line + strings.Repeat(" ", max(1, width-3-ansi.StringWidth(line)))
+	n := done
+	if current >= 0 {
+		n = current + 1
 	}
-	title := fit(fmt.Sprintf("Todo %d/%d", done, len(plan)), width-5)
-	return frames.Outline("popup", rows, width, true, title, theme)
+	title := paint(Variant(expanded, "⌄", "›"), visualDim(theme)) + " " +
+		paint("TODOS", theme.Accent) + " " + paint(fmt.Sprintf("%d/%d", n, len(plan)), theme.Text)
+	if !expanded && current >= 0 {
+		if goal := oneLine(plan[current].Goal); goal != "" {
+			title += " " + paint(goal, theme.Muted)
+		}
+	}
+	return fit(title, width)
+}
+
+// TodoRow clips before animating so the sweep crosses the visible numbered
+// text, never the marker or scroll gutter.
+func TodoRow(plan []view.PlanStep, theme config.Theme, frame, width, offset, visible, row int) string {
+	i := offset + row
+	scroll := len(plan) > visible && width > 2
+	if scroll {
+		width -= 2
+	}
+	text := fit(fmt.Sprintf("%d. %s", i+1, oneLine(plan[i].Goal)), width-2)
+	mark := paint("○", visualDim(theme))
+	switch plan[i].Status {
+	case "completed":
+		mark = paint("✓", theme.Success)
+		text = paint(text, theme.Muted)
+	case "in_progress":
+		text = animateTodoText(text, frame)
+	default:
+		text = paint(text, visualDim(theme))
+	}
+	line := fit(mark+" "+text, width)
+	if scroll {
+		return sidebarListScroll(line, width, row, offset, visible, len(plan))
+	}
+	return line
 }

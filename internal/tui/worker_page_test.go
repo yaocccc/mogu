@@ -280,7 +280,7 @@ func TestWorkerPageIncompleteAndOmitted(t *testing.T) {
 	require.That(t, m2.ensureWorkerPoll() == nil, "failed page still polls")
 }
 
-// Ctrl+O and Ctrl+T act on the recording under the pointer; a tool card in
+// Ctrl+O and Alt+H act on the recording under the pointer; a tool card in
 // it opens a nested page that returns with Esc.
 func TestWorkerPageTogglesAndNested(t *testing.T) {
 	m, d, tb, script := workerSession(t, 160, 40)
@@ -295,7 +295,7 @@ func TestWorkerPageTogglesAndNested(t *testing.T) {
 	screen(m)
 	left, _ := m.inspectorBounds()
 	move(m, left+4, 5)
-	press(t, m, key('o', tea.ModCtrl), key('t', tea.ModCtrl))
+	press(t, m, key('o', tea.ModCtrl), key('h', tea.ModAlt))
 	if !w.expanded || w.thinking == pageThinking || tb.expanded != mainExpanded || tb.thinking != mainThinking {
 		t.Fatalf("toggles: page %v/%v main %v/%v", w.expanded, w.thinking, tb.expanded, tb.thinking)
 	}

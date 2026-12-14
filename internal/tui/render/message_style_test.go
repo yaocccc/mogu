@@ -142,8 +142,8 @@ func TestMinimalUserRightAlignedAndAssistantWidthStable(t *testing.T) {
 		d := Transcript([]view.Item{{ID: "a", Role: "assistant", Text: text}}, theme, Options{Width: 60, AssistantTitle: "M", AssistantStats: map[string]string{"a": "1s"}})
 		return ansi.Strip(strings.Split(d.FullText(), "\n")[0])
 	}
-	if short, long := heading("a"), heading(strings.Repeat("word ", 30)); short != long || ansi.StringWidth(short) != 58 {
-		t.Fatalf("heading changes with content: %q vs %q", short, long)
+	if short, long := heading("a"), heading(strings.Repeat("word ", 30)); short != long || short != "  ◈ M" {
+		t.Fatalf("expected a stable title-only heading: %q vs %q", short, long)
 	}
 }
 
@@ -360,7 +360,7 @@ func TestMinimalHeadingsAndStats(t *testing.T) {
 				footer = i
 			}
 		}
-		if heading < 0 || !strings.HasSuffix(strings.TrimRight(rows[heading], " "), "29.4s") || strings.Contains(rows[heading], "↑") {
+		if heading < 0 || !strings.HasSuffix(strings.TrimSpace(rows[heading]), "◈ Claude") {
 			t.Fatalf("%s heading %q", style, rows)
 		}
 		require.Thatf(t, footer > heading+1 && strings.Contains(rows[footer-1], "answer"), "%s metrics row not under the reply: %q", style, rows)

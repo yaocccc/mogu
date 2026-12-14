@@ -80,7 +80,7 @@ func (s *Server) reconcileLive() {
 				for p := range h.subs {
 					if !p.logical.Load() {
 						p.send(event(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: "logical_session_required"}))
-						delete(h.subs, p)
+						h.removeSubscriber(p)
 					}
 				}
 			}

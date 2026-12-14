@@ -39,6 +39,11 @@ func (blockedTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("network blocked in daemon tests")
 }
 
+// SetNotificationTransport intercepts this test daemon's Telegram requests.
+func SetNotificationTransport(cfg *Config, rt http.RoundTripper) {
+	cfg.notificationTransport = rt
+}
+
 // SetUsage replaces the quota transport and poll interval for servers created
 // afterwards. Restore after those servers are closed.
 func SetUsage(rt http.RoundTripper, interval time.Duration) (restore func()) {

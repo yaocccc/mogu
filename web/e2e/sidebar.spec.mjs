@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
+import { closeSettings, env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
@@ -95,23 +95,28 @@ async function until(fn, ms, what) {
   throw new Error('timed out: ' + what)
 }
 
-/**
- * sidebarPlan returns RPC handlers that make daemon.info declare the
- * sidebar plan placement, as the plan_todos plugin would: without a plugin
- * the Todo is hidden. extra merges in further response rewrites.
- */
-function sidebarPlan(extra) {
-  let infoId = -1
+// Model a configured renderer at the WS boundary, not the Pi tool or its
+// history. Only the session receiving the fixture prompt gains the view.
+function sidebarPlan(steps = () => [
+  { id: 'p1', goal: 'Read the fixture files', status: 'completed' },
+  { id: 'p2', goal: 'Port the sidebar renderer and keep every geometry rule identical to the original implementation', status: 'in_progress' },
+  { id: 'p3', goal: 'Verify with screenshots', status: 'pending' },
+]) {
+  const views = new Map()
   return {
-    request(f) {
-      if (f.method === 'daemon.info') infoId = f.id
+    request({ method, params }) {
+      if (method !== 'session.submit' && method !== 'session.prompt') return
+      const { session, text } = params
+      if (text !== '/mogu-plan' && !views.has(session)) return
+      const revision = (views.get(session)?.revision ?? 0) + 1
+      views.set(session, { key: 'demo.progress', renderer: 'todos', revision, data: { steps: steps() } })
     },
     response(f) {
-      if (f.id === infoId && f.result) {
-        f.result.planPlacement = 'sidebar'
-        return f
-      }
-      return extra?.(f)
+      const meta = f.result?.meta ?? f.data?.meta
+      const view = meta && views.get(meta.session)
+      if (!view) return
+      meta.extensions = [view]
+      return f
     },
   }
 }
@@ -185,8 +190,9 @@ async function ensureProjects(page) {
 
 test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const { context, page, errors } = await open(browser, server.base)
-  // The sidebar Todo needs a plugin's placement; declare it for this page.
+  // The session extension ignores any saved legacy placement.
   await routeRPC(context, server.base, () => sidebarPlan())
+  await page.evaluate(() => localStorage.setItem('mogu.web.v1:pref:todosPosition', '"sidebar"'))
   await page.reload()
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   await ensureProjects(page)
@@ -228,12 +234,15 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   })
   assert.deepEqual(layout, { ordinary: true, oversized: true })
   await send(page, '/mogu-plan')
-  await page.getByTestId('todo').waitFor({ timeout: 15000 })
+  await page.getByTestId('under-transcript').getByTestId('todo-heading').click({ timeout: 15000 })
+  assert.equal(await page.getByTestId('sidebar').getByTestId('todo').count(), 0)
   assert.deepEqual(
     await page.getByTestId('todo-step').evaluateAll((els) => els.map((e) => e.getAttribute('data-status'))),
     ['completed', 'in_progress', 'pending'],
   )
-  // Todo: one line per step, cut with an ellipsis; done is faded, never struck through.
+  // Check truncation on a narrower conversation column.
+  const viewport = page.viewportSize()
+  await page.setViewportSize({ width: 900, height: viewport.height })
   const goals = await page.getByTestId('todo-goal').evaluateAll((els) =>
     els.map((e) => {
       const s = getComputedStyle(e)
@@ -248,6 +257,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   }
   assert.ok(goals[1].cut, 'the long step is cut')
   assert.notEqual(goals[0].color, goals[1].color, 'done steps are faded')
+  await page.setViewportSize(viewport)
   await page.getByTestId('todo-step').nth(1).hover()
   const todoDetail = page.getByTestId('todo-detail')
   await todoDetail.waitFor({ timeout: 3000 })
@@ -283,17 +293,22 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const todoShot = await shot(page, 'sidebar-desktop-todo')
 
   // One text column: project name, the Recent heading, top-level
-  // titles, the Todo heading and the daemon name start on the same line.
+  // titles and the daemon name start on the same line. Todos lead with a
+  // disclosure arrow in the step icons' slot, so header and step text align.
   const column = [
     ...(await textLeft(page, '[data-testid="project-name-label"]')),
     ...(await textLeft(page, '[data-testid="recent-heading"]')),
     ...(await textLeft(page, '[data-testid="history-row"][data-depth="0"] [data-testid="history-title"]')),
     ...(await textLeft(page, '[data-testid="row-project"]')),
-    ...(await textLeft(page, '[data-testid="todo-heading"]')),
-    ...(await textLeft(page, '[data-testid="todo-goal"]')),
     ...(await textLeft(page, '[data-testid="daemon-name"]')),
   ]
-  assert.ok(column.length >= 7 && column.every(Number.isFinite), 'column measured: ' + column)
+  const [heading] = await textLeft(page, '[data-testid="todo-heading"]')
+  const tasks = await textLeft(page, '[data-testid="todo-goal"]')
+  const card = await page.getByTestId('todo-card').boundingBox()
+  const chevron = await page.getByTestId('todo-chevron').boundingBox()
+  assert.ok(chevron.x > card.x && heading > chevron.x + chevron.width && tasks.length === 3, 'chevron leads the header')
+  assert.ok(tasks.every(x => Math.abs(x - heading) <= 1), 'header and step text align: ' + [heading, ...tasks].map(Math.round))
+  assert.ok(column.length >= 5 && column.every(Number.isFinite), 'column measured: ' + column)
   assert.ok(Math.max(...column) - Math.min(...column) <= 1, 'one text column: ' + column.map(Math.round).join(', '))
   // Children are indented under their parent.
   const [childLeft] = await textLeft(page, '[data-testid="history-row"][data-depth="1"] [data-testid="history-title"]')
@@ -537,27 +552,34 @@ test('dark theme and the phone drawer', async () => {
   await context.close()
 })
 
-/** PLANS are injected into the usage.plans reply: the sandbox daemon runs with --no-plan-usage. */
-const PLANS = () => [
-  { label: 'Codex', short: 'Cx', remainingPercent: 62, resetAt: Date.now() + 2 * 86_400_000 + 5 * 3_600_000 },
-  { label: 'Claude', short: 'Cl', remainingPercent: 18, resetAt: Date.now() + 5 * 3_600_000 + 12 * 60_000 },
-  { label: 'Opus', short: 'Op', remainingPercent: 7 },
-  { label: 'Sonnet', short: 'So' }, // unknown share: never shown
-]
+/** Plugin footer fixture; no native plan data is supplied. */
+const FOOTER = () => ({
+  title: 'Plan usage',
+  titleZh: '套餐用量',
+  meters: [
+    { label: 'Codex', short: 'Cx', percent: 62, resetAt: Date.now() + 2 * 86_400_000 + 5 * 3_600_000 },
+    { label: 'Claude', short: 'Cl', percent: 18, tone: 'warning', resetAt: Date.now() + 5 * 3_600_000 + 12 * 60_000 },
+    { label: 'Opus', short: 'Op', percent: 7, tone: 'danger' },
+  ],
+})
 
-/** usagePage opens a page whose usage.plans answer carries PLANS. */
-async function usagePage(viewport, colorScheme, sidebarWidth) {
+async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US' })
   if (sidebarWidth) await context.addInitScript(widthInit(sidebarWidth), sidebarWidth)
   const errors = []
   await routeRPC(context, server.base, () => {
-    let usageId = -1
+    let infoId = -1
     return {
       request(f) {
-        if (f.method === 'usage.plans') usageId = f.id
+        if (f.method === 'usage.plans') errors.push('unexpected direct usage subscription')
+        if (f.method === 'daemon.info') infoId = f.id
       },
       response(f) {
-        if (f.id === usageId && f.result) return { id: f.id, result: { plans: PLANS() } }
+        if (plugin && f.id === infoId && f.result) {
+          f.result.features = [...new Set([...(f.result.features ?? []), 'pluginsV1'])]
+          f.result.pluginFooter = FOOTER()
+          return f
+        }
       },
     }
   })
@@ -577,14 +599,14 @@ test('sidebar widths: narrow, default and wide stay aligned', async () => {
   for (const [width, scheme] of [[220, 'light'], [288, 'dark'], [420, 'light']]) {
     const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme, width)
     await page.getByTestId('sidebar').waitFor()
-    await page.getByTestId('plan-usage').waitFor({ timeout: 10000 })
+    await page.getByTestId('plugin-footer').waitFor({ timeout: 10000 })
     await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
     await page.waitForFunction((w) => Math.abs(document.querySelector('[data-testid="sidebar"]').getBoundingClientRect().width - w) <= 1.5, width, { timeout: 5000 })
     await noOverflow(page, width + 'px')
     // The daemon name keeps its room; extra plans fold into "+N" when narrow.
     const nameWidth = await page.getByTestId('daemon-info').evaluate((e) => e.getBoundingClientRect().width)
     assert.ok(nameWidth >= 70, width + 'px: daemon name squeezed to ' + nameWidth)
-    const more = await page.getByTestId('plan-ring-more').count()
+    const more = await page.getByTestId('plugin-meter-more').count()
     assert.equal(more, width === 220 ? 1 : 0, width + 'px: +N ring')
     const column = [
       ...(await textLeft(page, '[data-testid="project-name-label"]')),
@@ -599,13 +621,23 @@ test('sidebar widths: narrow, default and wide stay aligned', async () => {
   console.log('screenshots', ...shots)
 })
 
-test('plan usage rings and their details', async () => {
+test('without a footer plugin the sidebar shows no plan usage', async () => {
+  const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', undefined, false)
+  await page.getByTestId('sidebar-footer').waitFor()
+  await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
+  await page.waitForTimeout(500)
+  assert.equal(await page.getByTestId('plugin-footer').count(), 0)
+  assert.deepEqual(errors, [])
+  await context.close()
+})
+
+test('plugin footer rings and their details', async () => {
   const shots = []
   for (const scheme of ['light', 'dark']) {
     const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme)
-    const usage = page.getByTestId('plan-usage')
+    const usage = page.getByTestId('plugin-footer')
     await usage.waitFor({ timeout: 10000 })
-    const rings = page.getByTestId('plan-ring')
+    const rings = page.getByTestId('plugin-meter')
     assert.deepEqual(await rings.allInnerTexts(), ['Cx', 'Cl', 'Op'])
     // One ring per plan, its short name inside it; no text outside the rings.
     const inside = await rings.evaluateAll((els) =>
@@ -619,7 +651,7 @@ test('plan usage rings and their details', async () => {
     assert.equal((await usage.locator('button').innerText()).replace(/\s+/g, ''), 'CxClOp')
     // The daemon is at the left of the footer, the rings and settings at its right.
     const order = await page.getByTestId('sidebar-footer').evaluate((f) =>
-      ['daemon-info', 'plan-usage', 'open-settings'].map((id) => f.querySelector('[data-testid="' + id + '"]').getBoundingClientRect().left),
+      ['daemon-info', 'plugin-footer', 'open-settings'].map((id) => f.querySelector('[data-testid="' + id + '"]').getBoundingClientRect().left),
     )
     assert.ok(order[0] < order[1] && order[1] < order[2], 'footer order: ' + order)
     shots.push(await clipShot(page, 'sidebar-usage-rings-' + scheme + '-crop', 'sidebar-footer'))
@@ -631,9 +663,10 @@ test('plan usage rings and their details', async () => {
     assert.ok(boxes.every((b) => b.right <= side), 'inside the sidebar')
     shots.push(await shot(page, 'sidebar-usage-rings-' + scheme))
     await usage.hover()
-    const detail = page.getByTestId('plan-usage-detail')
+    const detail = page.getByTestId('plugin-footer-detail')
     await detail.waitFor({ timeout: 3000 })
     const text = await detail.innerText()
+    assert.match(text, /plan usage/i)
     for (const s of ['Codex', '62%', 'Claude', '18%', 'Opus', '7%']) assert.ok(text.includes(s), 'detail lacks ' + s)
     assert.ok(!text.includes('Sonnet') && !text.includes('—'), 'unknown plans stay hidden')
     assert.match(text, /2d[45]h/)
@@ -650,13 +683,13 @@ test('plan usage rings and their details', async () => {
   const { context, page, errors } = await usagePage({ width: 390, height: 844 }, 'light')
   await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
   await page.getByTestId('new-session').waitFor()
-  const usage = page.getByTestId('plan-usage')
+  const usage = page.getByTestId('plugin-footer')
   await usage.waitFor({ timeout: 10000 })
   await page.waitForTimeout(300)
   shots.push(await shot(page, 'sidebar-mobile-usage'))
   await usage.locator('button').first().tap().catch(() => usage.locator('button').first().click())
-  await page.getByTestId('plan-usage-detail').waitFor({ timeout: 3000 })
-  const box = await page.getByTestId('plan-usage-detail').evaluate((e) => {
+  await page.getByTestId('plugin-footer-detail').waitFor({ timeout: 3000 })
+  const box = await page.getByTestId('plugin-footer-detail').evaluate((e) => {
     const r = e.parentElement.getBoundingClientRect()
     return { left: r.left, right: r.right }
   })
@@ -909,10 +942,104 @@ test('RECENTS shows ten until "Show more"; ACTIVE restores the selection and tra
   await context.close()
 })
 
-test('Todo shows four whole rows and keeps the step in progress in sight', async () => {
-  // The fixture's plan has three steps: make it eight, the step in progress
-  // moving from 6 to 7 when `stage` changes (rewritten in every snapshot and
-  // patch the page gets).
+test('Todo stays fixed above the working line regardless of old settings and sidebar visibility', async () => {
+  const { context, page, errors } = await open(browser, server.base)
+  const todo = page.getByTestId('todo')
+  const heading = page.getByTestId('todo-heading')
+  const transcript = page.getByTestId('transcript')
+  const checkBottom = async () => {
+    assert.equal(await todo.count(), 1)
+    assert.equal(await page.getByTestId('under-transcript').getByTestId('todo').count(), 1)
+    assert.equal(await heading.getAttribute('aria-expanded'), 'true')
+  }
+  const metrics = () => page.evaluate(() => {
+    const el = id => document.querySelector('[data-testid="' + id + '"]')
+    const box = id => el(id).getBoundingClientRect()
+    const scroller = el('transcript')
+    const contentEdges = id => {
+      const { left, right } = box(id)
+      const style = getComputedStyle(el(id))
+      return [left + parseFloat(style.paddingLeft), right - parseFloat(style.paddingRight)]
+    }
+    return {
+      height: scroller.clientHeight, top: scroller.scrollTop,
+      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      input: box('composer-input').top, edge: box('transcript').bottom,
+      panel: box('todo').toJSON(), card: box('todo-card').toJSON(),
+      arrowLeft: el('todo-chevron')?.querySelector('path').getBoundingClientRect().left,
+      workingLeft: el('working')?.querySelector('span').getBoundingClientRect().left,
+      // The working line's outer row, which follows the todos directly.
+      working: el('working')?.parentElement.getBoundingClientRect().top ?? null,
+      columns: ['transcript-column', 'composer-column'].map(contentEdges),
+    }
+  })
+  try {
+    await routeRPC(context, server.base, () => sidebarPlan())
+    await page.evaluate(() => localStorage.setItem('mogu.web.v1:pref:todosPosition', '"topRight"'))
+    await page.reload()
+    await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
+    assert.equal(await todo.count(), 0)
+    await send(page, Array.from({ length: 100 }, (_, i) => 'Transcript line ' + i).join('\n'))
+    await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+    await send(page, '/mogu-plan')
+    await heading.waitFor({ timeout: 15000 })
+    await page.getByText('Plan ready').first().waitFor({ timeout: 15000 })
+    assert.equal(await page.getByTestId('under-transcript').getByTestId('todo').count(), 1)
+    assert.equal(await heading.textContent(), 'TODOS2/3Port the sidebar renderer and keep every geometry rule identical to the original implementation')
+    assert.equal(await heading.locator('.animate-spin').count(), 0)
+    console.log('collapsed todos', await shot(page, 'bottom-todo-collapsed'))
+    const before = await metrics()
+    assert.ok(before.top > 100 && before.gap < 2 && before.panel.height === 32, JSON.stringify(before))
+    assert.ok(before.working !== null && Math.abs(before.working - before.panel.bottom) <= 0.5, 'todos touch the working line: ' + JSON.stringify(before))
+    await heading.press('Enter')
+    await checkBottom()
+    await until(async () => (await metrics()).gap < 2, 3000, 'following after expansion')
+    const after = await metrics()
+    assert.ok(after.height < before.height && after.input === before.input && after.edge === after.panel.top)
+    assert.equal(await heading.textContent(), 'TODOS2/3')
+    for (const m of [before, after]) {
+      assert.ok(Math.abs(m.arrowLeft - m.workingLeft) <= 1, 'TODOS arrow aligns with turns: ' + JSON.stringify(m))
+      for (const [left, right] of m.columns) {
+        assert.ok(Math.abs(left - m.card.left) <= 1 && Math.abs(right - m.card.right) <= 1, 'card edges: ' + JSON.stringify(m))
+      }
+    }
+    console.log('expanded todos', await shot(page, 'bottom-todo-expanded'))
+    assert.ok(Math.abs(after.working - after.panel.bottom) <= 0.5, 'expanded todos touch the working line: ' + JSON.stringify(after))
+    await transcript.hover()
+    await page.mouse.wheel(0, -450)
+    // The wheel intent shows Latest before Chromium applies the scroll.
+    await until(async () => (await metrics()).gap >= 449, 5000, 'the reader moved up')
+    await page.getByTestId('latest').waitFor({ timeout: 5000 })
+    const reading = await metrics()
+    await heading.press('Space')
+    await until(async () => (await metrics()).height === before.height, 3000, 'collapse')
+    assert.equal((await metrics()).top, reading.top)
+    await heading.click()
+    assert.equal((await metrics()).top, reading.top)
+    await page.getByTestId('open-settings').click()
+    await page.getByTestId('setting-width').waitFor()
+    assert.equal(await page.getByTestId('setting-todos').count(), 0)
+    await closeSettings(page)
+    await page.getByTestId('hide-sidebar').click()
+    await checkBottom()
+    await page.getByTestId('show-sidebar').click()
+    await checkBottom()
+    for (const size of [{ width: 1100, height: 330 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size)
+      await checkBottom()
+      assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:todosPosition')), '"topRight"')
+      assert.ok((await metrics()).input < size.height)
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await checkBottom()
+    }
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('Todo shows five single-line steps, scrolls independently and follows the current step', async () => {
+  // Model an eight-step view that advances with each fixture prompt.
   let stage = 0
   const goal = (i) => `Step ${i + 1} of the long plan, written out long enough to be cut on one line`
   const longPlan = () =>
@@ -925,13 +1052,7 @@ test('Todo shows four whole rows and keeps the step in progress in sight', async
   ]) {
     stage = 0
     const context = await browser.newContext({ viewport: look.viewport, deviceScaleFactor: 1, colorScheme: look.colorScheme, locale: 'en-US' })
-    await routeRPC(context, server.base, () => sidebarPlan((f) => {
-      const meta = f.result?.meta ?? f.data?.meta
-      if (Array.isArray(meta?.plan) && meta.plan.length === 3) {
-        meta.plan = longPlan()
-        return f
-      }
-    }))
+    await routeRPC(context, server.base, () => sidebarPlan(longPlan))
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
@@ -939,19 +1060,21 @@ test('Todo shows four whole rows and keeps the step in progress in sight', async
       await pairPage(page, server.base)
       await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
       await send(page, '/mogu-plan')
+      const heading = page.getByTestId('todo-heading')
+      await heading.waitFor({ timeout: 15000 })
       if (look.phone) {
-        await page.getByText('Plan ready').first().waitFor({ timeout: 15000 }).catch(() => {})
-        await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
-        await page.getByTestId('new-session').waitFor()
-        await page.waitForTimeout(400) // the drawer slides in
+        const current = page.getByTestId('todo-current')
+        assert.ok(await current.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'))
       }
+      await heading.click({ timeout: 15000 })
+      assert.equal(await page.getByTestId('under-transcript').getByTestId('todo').count(), 1)
       const list = page.getByTestId('todo-list')
       await list.waitFor({ timeout: 15000 })
       const geometry = () =>
         list.evaluate((el) => {
           const rows = [...el.querySelectorAll('[data-testid="todo-step"]')]
           const box = el.getBoundingClientRect()
-          const row = rows[0].getBoundingClientRect().height
+          const row = rows[0].closest('li').getBoundingClientRect().height
           const visible = rows.map((r) => r.getBoundingClientRect()).filter((r) => r.bottom > box.top + 0.5 && r.top < box.bottom - 0.5)
           const running = rows.findIndex((r) => r.getAttribute('data-status') === 'in_progress')
           const rr = rows[running].getBoundingClientRect()
@@ -968,20 +1091,24 @@ test('Todo shows four whole rows and keeps the step in progress in sight', async
         })
       await until(async () => (await geometry()).runningInSight, 5000, 'the step in progress in sight')
       let g = await geometry()
-      assert.equal(g.row, look.phone ? 36 : 28, 'one step is one row')
-      assert.equal(g.height, 4 * g.row, 'four whole rows: ' + JSON.stringify(g))
-      assert.ok(g.canScroll && g.whole && g.count === 4, 'no half row: ' + JSON.stringify(g))
+      assert.equal(await heading.textContent(), 'TODOS6/8')
+      assert.equal(g.row, 28, 'one step is one row')
+      assert.equal(g.height, 5 * g.row, 'five whole rows: ' + JSON.stringify(g))
+      assert.ok(g.canScroll && g.whole && g.count === 5, 'no half row: ' + JSON.stringify(g))
       assert.equal(g.running, 5)
-      assert.equal(g.scrollTop % g.row, 0)
-      shots.push(await shot(page, 'sidebar-todo-' + look.name))
+      assert.equal(g.scrollTop, (g.running - 2) * g.row, 'current step centered')
+      shots.push(await shot(page, 'bottom-todo-' + look.name))
       if (look.phone) {
-        await context.close()
+        const goal = page.getByTestId('todo-goal').nth(g.running)
+        assert.ok(await goal.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).whiteSpace === 'nowrap'))
         continue
       }
 
       // Scrolled by hand: it stops on a whole row and stays there.
+      const outerScroll = () => page.locator('[data-testid="sidebar-list"],[data-testid="transcript"]').evaluateAll(els => els.map(el => el.scrollTop))
+      const before = await outerScroll()
       await list.hover()
-      await page.mouse.wheel(0, -40)
+      await page.mouse.wheel(0, -28)
       await page.waitForTimeout(700)
       g = await geometry()
       assert.ok(g.whole && g.scrollTop % g.row === 0, 'a wheel stops on a whole row: ' + JSON.stringify(g))
@@ -990,6 +1117,7 @@ test('Todo shows four whole rows and keeps the step in progress in sight', async
       g = await geometry()
       assert.equal(g.scrollTop, 0, 'a list scrolled by hand is not pulled back')
       assert.ok(!g.runningInSight)
+      assert.deepEqual(await outerScroll(), before)
 
       // The step in progress moves on: the list follows it again.
       stage = 1
@@ -999,8 +1127,28 @@ test('Todo shows four whole rows and keeps the step in progress in sight', async
         const x = await geometry()
         return x.running === 6 && x.runningInSight
       }, 15000, 'the next step in sight')
+      // No duplicate running goal in the expanded heading.
+      assert.equal(await heading.textContent(), 'TODOS7/8')
       g = await geometry()
       assert.ok(g.whole && g.scrollTop % g.row === 0, JSON.stringify(g))
+      stage = 3
+      // The view moves on as soon as "next step" is submitted. Let that turn
+      // settle, or Enter can arrive while the composer still holds the send.
+      await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
+      await send(page, 'finish steps')
+      await until(async () => (await page.getByTestId('composer-input').inputValue()) === '', 5000, 'finish steps submitted')
+      await until(async () => (await heading.textContent()) === '8/8 All done', 15000, 'completed plan folds')
+      assert.equal(await heading.getAttribute('aria-expanded'), 'false')
+      assert.equal(await page.getByTestId('todo-step').count(), 0)
+      shots.push(await shot(page, 'bottom-todo-complete-' + look.name))
+      // A completed plan stays a few seconds, then frees its room.
+      const editor = async () => (await page.locator('textarea').first().boundingBox())?.y
+      const editorY = await editor()
+      const completedAt = Date.now()
+      await page.getByTestId('todo').waitFor({ state: 'detached', timeout: 10000 })
+      const lingered = Date.now() - completedAt
+      assert.ok(lingered > 3000, `hid after ${lingered}ms`)
+      assert.equal(await editor(), editorY)
       assert.deepEqual(errors, [])
     } finally {
       await context.close().catch(() => {})

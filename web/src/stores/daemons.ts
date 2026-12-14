@@ -465,16 +465,13 @@ function observe(id: string, startup = false) {
     c.on(Events.SessionsChanged, () => {
       if (browsing() && sidebar) sidebar.historyVersion++
     })
-    c.on(Events.UsageChanged, data => {
-      if (browsing() && sidebar) sidebar.usage = data.plans ?? []
-    })
     c.on(Events.ProjectsChanged, data => {
       if (browsing() && sidebar) sidebar.projects = data.projects ?? []
     })
     c.on(Events.PluginSidebarChanged, data => {
       if (!current() || !authenticated || c.state !== 'open' || !known?.features?.includes('pluginsV1')) return
       // A full replacement; a new object so readers of sidebar.info update.
-      known = { ...known, pluginSidebar: Array.isArray(data?.items) ? data.items : [] }
+      known = { ...known, pluginSidebar: Array.isArray(data?.items) ? data.items : [], pluginFooter: data?.footer ?? undefined }
       if (published && browsing() && sidebar) sidebar.info = known
     })
     c.onState(state => {

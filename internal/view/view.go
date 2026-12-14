@@ -65,13 +65,30 @@ type GitStatus struct {
 }
 
 // PlanQuota contains presentation data for a daemon-host subscription window.
+// InstanceID and Provider relate it to an Account. Item identifies the
+// window within that provider, independently of its current values.
 type PlanQuota struct {
+	InstanceID       string   `json:"instanceId,omitempty"`
+	Provider         string   `json:"provider,omitempty"`
+	Item             string   `json:"item,omitempty"`
 	Label            string   `json:"label"`
 	Short            string   `json:"short,omitempty"`
+	WindowMinutes    int64    `json:"windowMinutes,omitempty"` // omitted if unknown or not a window
 	RemainingPercent *float64 `json:"remainingPercent,omitempty"`
 	ResetAt          int64    `json:"resetAt,omitempty"` // Unix milliseconds
 	Credits          *float64 `json:"credits,omitempty"`
 	UnlimitedCredits bool     `json:"unlimitedCredits,omitempty"`
+}
+
+// Account is the public identity of one provider login in a backend
+// instance. Type is "oauth" or "api_key"; Username is an optional display
+// name or email. It never carries credentials or account IDs.
+type Account struct {
+	InstanceID string `json:"instanceId"`
+	Driver     string `json:"driver"`
+	Provider   string `json:"provider"`
+	Type       string `json:"type"`
+	Username   string `json:"username,omitempty"`
 }
 
 // PlanStep is neutral, read-only checklist presentation data.

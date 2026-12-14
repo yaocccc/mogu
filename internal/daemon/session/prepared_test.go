@@ -110,7 +110,7 @@ func TestDetachedStateReplaysWithoutOwnerCapabilitiesOrContainers(t *testing.T) 
 	require.NoError(t, original.LoadEntries(json.RawMessage(preparedHistory)))
 	original.Steering = []string{"original"}
 	next := original.Detached()
-	require.That(t, next.projection == nil && next.Plan == nil, "detached state retained an owner capability")
+	require.That(t, next.projection == nil, "detached state retained an owner capability")
 	next.Steering[0] = "background"
 	var wg sync.WaitGroup
 	wg.Go(func() {

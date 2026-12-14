@@ -389,7 +389,7 @@ describe('the daemon switcher', () => {
 
   it('follows the browsed host\'s plugin sidebar, not the chat host\'s, without losing early updates', async () => {
     const { store, b, visit, activeHosts, open, sock } = await setup()
-    const { floatingPlan, planPlacement } = await import('@/stores/daemon')
+    const { planPlacement } = await import('@/stores/daemon')
     const { browsing } = await import('@/stores/workspace')
     const observer = await visit()
     await open([{ session: '1', cwd: '/beta', status: 'working' }], observer)
@@ -411,30 +411,34 @@ describe('the daemon switcher', () => {
       sidebar.reply(enable.id!, enable.params)
       await flush(10)
     }
-    sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'early' }] })
+    sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'early' }], footer: { title: 'F', meters: [{ label: 'early', percent: 1 }] } })
     await flush()
     sidebar.reply(sidebar.request(Methods.SessionsLive)!.id!, { sessions: [] })
     await flush(10)
     const shown = () => browsing.value.info?.pluginSidebar?.map((c) => c.text)
     expect(shown()).toEqual(['early'])
+    const meters = () => browsing.value.info?.pluginFooter?.meters.map((m) => m.label)
+    expect(meters()).toEqual(['early'])
 
     // The plan is part of the active chat, unlike plugin sidebar items.
     sidebar.event(Events.PluginPlanChanged, { placement: 'sidebar' })
-    expect(floatingPlan.value).toBe(true)
+    expect(planPlacement.value).toBe('floating')
     chat.event(Events.PluginPlanChanged, { placement: '' })
     sidebar.event(Events.PluginPlanChanged, { placement: 'floating' })
-    expect(floatingPlan.value).toBe(false)
     expect(planPlacement.value).toBe('') // hidden, not a fallback to the sidebar
 
-    sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'later' }] })
+    sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'later' }], footer: { title: 'F', meters: [{ label: 'later', percent: 2 }] } })
     await flush()
     expect(shown()).toEqual(['later'])
-    chat.event(Events.PluginSidebarChanged, { items: [{ id: 'b.x', title: 'B', text: 'not here' }] })
+    expect(meters()).toEqual(['later'])
+    chat.event(Events.PluginSidebarChanged, { items: [{ id: 'b.x', title: 'B', text: 'not here' }], footer: { title: 'F', meters: [{ label: 'not here', percent: 3 }] } })
     await flush()
     expect(shown()).toEqual(['later'])
+    expect(meters()).toEqual(['later'])
     sidebar.event(Events.PluginSidebarChanged, { items: [] })
     await flush()
     expect(shown()).toEqual([])
+    expect(meters()).toBeUndefined()
     store.disconnectDaemon()
   })
 

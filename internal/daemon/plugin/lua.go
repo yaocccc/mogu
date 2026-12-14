@@ -32,6 +32,9 @@ type vm struct {
 	id       string
 	L        *lua.LState
 	teardown *lua.LFunction
+	inputs   inputs // fixed for each setup, command or event and its render
+	config   *lua.LTable
+	post     func(string, lua.LValue) bool // scoped to one authorized event callback
 
 	// Frozen at the end of setup, before publication to the manager.
 	registering bool
@@ -39,15 +42,29 @@ type vm struct {
 	events      map[string]*lua.LFunction
 	renderers   [cardAreas][]renderer
 	place       *lua.LFunction
+	meters      [cardAreas]*meterRenderer
+	sources     sources
+	backend     []BackendSubscription
 }
 
-func load(dir, id string) (*vm, snapshot, error) {
+// TGNotifyID is the only plugin with access to notification payloads and sendMessage.
+const TGNotifyID = "tgNotify"
+
+func validEvent(name string) bool {
+	switch name {
+	case "turn.completed", "turn.failed", "turn.cancelled", "input.required", "approval.required":
+		return true
+	}
+	return false
+}
+
+func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, error) {
 	b, err := source(dir, id)
 	if err != nil {
 		return nil, snapshot{}, err
 	}
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
-	v := &vm{id: id, L: L, commands: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction)}
+	v := &vm{id: id, L: L, inputs: in, commands: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction)}
 	var out snapshot
 	err = v.execute(context.Background(), func() error {
 		openLibraries(L)
@@ -70,6 +87,10 @@ func load(dir, id string) (*vm, snapshot, error) {
 			if v.teardown, ok = fn.(*lua.LFunction); !ok {
 				return errors.New("invalid teardown function")
 			}
+		}
+		v.config, err = jsonTable(L, config)
+		if err != nil {
+			return errPluginConfig
 		}
 		v.registering = true
 		err = v.call(setup, 0, v.api())
@@ -120,6 +141,7 @@ func (v *vm) execute(parent context.Context, fn func() error) (err error) {
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	defer func() {
+		v.inputs = inputs{}
 		if recover() != nil {
 			err = errLua
 		}
@@ -140,7 +162,8 @@ func (v *vm) call(fn *lua.LFunction, n int, args ...lua.LValue) error {
 	return nil
 }
 
-func (v *vm) handle(j job) (Result, snapshot, error) {
+func (v *vm) handle(j job, in inputs) (Result, snapshot, error) {
+	v.inputs = in
 	ctx := j.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -154,10 +177,10 @@ func (v *vm) handle(j job) (Result, snapshot, error) {
 				e.RawSetString(k, lua.LString(value))
 			}
 			e.RawSetString("event", lua.LString(j.event))
-			if v.call(v.events[j.event], 0, e) != nil {
+			if v.callEvent(j, e) != nil {
 				return errLua
 			}
-		} else if v.call(v.commands[j.name], 0, v.commandContext(j.args, &result)) != nil {
+		} else if j.name != "" && v.call(v.commands[j.name], 0, v.commandContext(j.args, &result)) != nil {
 			return errLua
 		}
 		var err error

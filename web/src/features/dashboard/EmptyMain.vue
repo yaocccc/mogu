@@ -9,12 +9,12 @@ import { Spinner } from '@/ui'
 import { dashPrefs, enabled, visibleWidgets, welcomeText } from './layout'
 import { parseDay, windowToday, zonedDay, formatDay } from './calendar'
 import { dash, refreshGit, setVisible } from './state'
-import { activityWindow, now, stats, tickNow } from './view'
+import { activityWindow, meterCards, now, stats, tickNow } from './view'
 import WidgetCard from './WidgetCard.vue'
 import ActivityWidget from './ActivityWidget.vue'
 import StatsWidget from './StatsWidget.vue'
 import WorktreeWidget from './WorktreeWidget.vue'
-import PlanWidget from './PlanWidget.vue'
+import MeterWidget from './MeterWidget.vue'
 import ShortcutsWidget from './ShortcutsWidget.vue'
 
 /**
@@ -28,7 +28,7 @@ const showing = computed(() => !loading.value)
 const cwd = computed(() => props.tab?.cwd || chatCwd())
 const welcome = computed(() => welcomeText(dashPrefs.welcome))
 
-const list = computed(visibleWidgets)
+const list = computed(() => visibleWidgets().filter(id => id !== 'plugin-meters' || meterCards.value.length))
 const cards = computed(() => dash.data?.pluginCards ?? [])
 
 /** The heading date: the daemon's calendar day. */
@@ -98,13 +98,15 @@ watch([cwd, () => connection.generation, () => enabled('worktree')], () => git(t
         </div>
       </header>
       <p v-if="!list.length && !cards.length" class="rounded-card border border-dashed border-line px-4 py-6 text-center text-sm text-muted">
-        {{ t('All widgets are hidden. Type /dashboard to choose them.', '所有组件都已隐藏。输入 /dashboard 选择要显示的组件。') }}
+        {{ t('All widgets are hidden. Type /setting dashboard to choose them.', '所有组件都已隐藏。输入 /setting dashboard 选择要显示的组件。') }}
       </p>
       <div v-else class="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3" data-testid="dashboard-grid">
         <template v-for="id in list" :key="id">
           <ActivityWidget v-if="id === 'activity'" class="@2xl:col-span-2" />
           <WorktreeWidget v-else-if="id === 'worktree'" :cwd="cwd" />
-          <PlanWidget v-else-if="id === 'plan-usage'" />
+          <template v-else-if="id === 'plugin-meters'">
+            <MeterWidget v-for="card in meterCards" :key="card.id" :card="card" />
+          </template>
           <ShortcutsWidget v-else-if="id === 'keyboard-shortcuts'" />
           <StatsWidget v-else :id="id" />
         </template>

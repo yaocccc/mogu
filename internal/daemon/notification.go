@@ -9,18 +9,18 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
-	"github.com/yaocccc/mogu/internal/daemon/notify"
+	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 )
 
 // Only the primary dispatch owns a notification. Steers share its execution;
 // neither an operation receipt nor a transcript replay starts another one.
 type turnNotice struct {
-	op, input    string
-	started      time.Time
-	model        notify.Model
-	turn, output string
-	outcome      driver.TurnOutcome
-	metadataOnly bool // plugins never receive prompts or assistant output
+	op, input     string
+	started       time.Time
+	model         notify.Model
+	turn, output  string
+	outcome       driver.TurnOutcome
+	captureOutput bool // only for a subscribed notification target
 }
 
 func (h *handle) beginRouteNotice(j *routeInput) {
@@ -35,28 +35,20 @@ func (h *handle) beginRouteNotice(j *routeInput) {
 }
 
 func (h *handle) newNotice(input string) *turnNotice {
-	cfg := h.s.settings.Load()
-	if cfg == nil {
+	// A turn and its dialogs must never cross a notification configuration change:
+	// pin the generation here; the plugin drops events of any other one.
+	b := &h.s.plugins
+	h.notificationGeneration = b.notificationGeneration()
+	capture := b.notificationSubscribed(h.notificationGeneration, "")
+	if !capture && !b.enabled.Load() {
 		return nil
 	}
-	h.webhookGeneration = cfg.generation
-	if cfg.notifier == nil && !h.s.plugins.enabled.Load() {
-		return nil
-	}
-	n := &turnNotice{started: time.Now(), metadataOnly: cfg.notifier == nil}
-	if !n.metadataOnly {
+	n := &turnNotice{started: time.Now()}
+	if capture { // only the configured notification callback can see the payload
 		n.input = noticeText("user", input)
+		n.captureOutput = b.notificationSubscribed(h.notificationGeneration, "turn.completed")
 	}
 	return n
-}
-
-// A turn and its dialogs must never cross a webhook configuration change.
-// Hold only a generation on the handle, not old dispatchers and their queues.
-func (h *handle) turnNotifier() *notify.Dispatcher {
-	if cfg := h.s.settings.Load(); cfg != nil && cfg.generation == h.webhookGeneration {
-		return cfg.notifier
-	}
-	return nil
 }
 
 func (h *handle) dropNotice(op string) {
@@ -72,7 +64,7 @@ func (n *turnNotice) observePi(e pirpc.Event, raw json.RawMessage) {
 		n.output, n.outcome = "", driver.NoTurnEvidence
 	case e.AssistantEnded:
 		n.output, n.outcome = "", e.Outcome
-		if !n.metadataOnly && e.Outcome == driver.TurnCompleted {
+		if n.captureOutput && e.Outcome == driver.TurnCompleted {
 			n.output = notify.Clip(pi.AssistantText(raw))
 		}
 	case e.Settled && e.RunFailed:
@@ -87,7 +79,7 @@ func (n *turnNotice) observe(e driver.Event) {
 	case driver.TurnStarted:
 		n.output, n.outcome = "", driver.NoTurnEvidence
 	case driver.MessageUpdated:
-		if !n.metadataOnly && e.Display != nil && e.Display.Finished && !e.Display.Failed {
+		if n.captureOutput && e.Display != nil && e.Display.Finished && !e.Display.Failed {
 			n.output = notify.Clip(e.Text)
 		}
 	case driver.StatsUpdated:

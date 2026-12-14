@@ -65,11 +65,11 @@ func readLimited(dir, local string) ([]byte, error) {
 }
 
 type catalogModel struct {
-	ID               string                     `json:"id"`
-	Name             string                     `json:"name"`
-	ContextWindow    int                        `json:"contextWindow"`
-	ThinkingLevelMap map[string]json.RawMessage `json:"thinkingLevelMap"`
-	Input            []string                   `json:"input"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ContextWindow int    `json:"contextWindow"`
+	ThinkingCapabilities
+	Input []string `json:"input"`
 }
 
 type previewProvider struct {
@@ -139,7 +139,7 @@ func EnabledModels(agentDir, cwd string) []string { return readSettings(agentDir
 // custom registry, keyed by provider and id. Rows are hints, not availability.
 func (c *PreviewConfig) readCatalog(agentDir string) {
 	entries := map[[2]string]catalogModel{}
-	add := func(provider string, m catalogModel) {
+	add := func(provider string, m catalogModel, custom bool) {
 		if provider == "" || m.ID == "" {
 			return
 		}
@@ -152,6 +152,14 @@ func (c *PreviewConfig) readCatalog(agentDir string) {
 		}
 		if m.Input != nil {
 			merged.Input = m.Input
+		}
+		// A custom definition replaces the base model (reasoning defaults
+		// to false). A modelOverride only replaces the fields it names.
+		if custom {
+			merged.ThinkingCapabilities = ThinkingCapabilities{Reasoning: new(bool)}
+		}
+		if m.Reasoning != nil {
+			merged.Reasoning = m.Reasoning
 		}
 		if m.ThinkingLevelMap != nil {
 			if merged.ThinkingLevelMap == nil {
@@ -166,25 +174,25 @@ func (c *PreviewConfig) readCatalog(agentDir string) {
 		if json.Unmarshal(raw, &snapshot) == nil {
 			for provider, data := range snapshot {
 				for _, m := range data.Models {
-					add(provider, m)
+					add(provider, m, false)
 				}
 			}
 		}
 	}
 	for provider, data := range c.providers {
 		for _, m := range data.Models {
-			add(provider, m)
+			add(provider, m, true)
 		}
 		for id, m := range data.ModelOverrides {
 			m.ID = id
-			add(provider, m)
+			add(provider, m, false)
 		}
 	}
 	// The snapshot can lag Pi's built-in registry. Keep an explicit default
 	// in partial catalogs too, before enabledModels filters the candidates.
 	// An empty catalog still uses Result's current-model fallback.
 	if len(entries) > 0 {
-		add(c.defaultProvider, catalogModel{ID: c.defaultModel})
+		add(c.defaultProvider, catalogModel{ID: c.defaultModel}, false)
 	}
 	c.catalog = entries
 	for key, m := range entries {
@@ -253,29 +261,31 @@ func ConfiguredModels(models []view.ModelInfo, patterns []string) []view.ModelIn
 	return filtered
 }
 
-var standardLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh"}
+// ThinkingCapabilities is the thinking metadata shared by Pi's local
+// catalog and get_available_models. Recorded choices are not capabilities.
+type ThinkingCapabilities struct {
+	Reasoning        *bool                      `json:"reasoning"`
+	ThinkingLevelMap map[string]json.RawMessage `json:"thinkingLevelMap"`
+}
 
-// levelsOf lists explicitly named levels (and current, if given) in pi-goui's
-// order: standard levels first, then unknown ones alphabetically.
-func (m catalogModel) levelsOf(current string) []string {
+// SupportedThinkingLevels follows pi-ai's getSupportedThinkingLevels.
+// For incomplete snapshots or older RPCs without reasoning, only advertise
+// explicitly mapped levels; an unknown model has no inferred choices.
+func (m ThinkingCapabilities) SupportedThinkingLevels() []string {
+	if m.Reasoning != nil && !*m.Reasoning {
+		return []string{"off"}
+	}
 	var levels []string
-	for level, v := range m.ThinkingLevelMap {
-		if level != "" && level != current && !bytes.Equal(v, []byte("null")) {
-			levels = append(levels, level)
+	for _, level := range []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		mapped, ok := m.ThinkingLevelMap[level]
+		if bytes.Equal(mapped, []byte("null")) {
+			continue
 		}
-	}
-	if current != "" {
-		levels = append(levels, current)
-	}
-	rank := func(level string) int {
-		if i := slices.Index(standardLevels, level); i >= 0 {
-			return i
+		if !ok && (m.Reasoning == nil || level == "xhigh" || level == "max") {
+			continue
 		}
-		return len(standardLevels)
+		levels = append(levels, level)
 	}
-	slices.SortFunc(levels, func(a, b string) int {
-		return cmp.Or(rank(a)-rank(b), strings.Compare(a, b))
-	})
 	return levels
 }
 
@@ -296,13 +306,11 @@ func (c PreviewConfig) Result(s *session.State) proto.ModelsPreviewResult {
 		}
 	}
 	preview := func(m view.ModelInfo) proto.ModelPreview {
-		level := ""
 		if m.ID == current.ID && m.Provider == current.Provider {
-			level = s.Thinking
 			m.Name = cmp.Or(m.Name, current.Name)
 			m.ContextWindow = cmp.Or(m.ContextWindow, current.ContextWindow)
 		}
-		return proto.ModelPreview{ModelInfo: m, Levels: c.catalog[[2]string{m.Provider, m.ID}].levelsOf(level)}
+		return proto.ModelPreview{ModelInfo: m, Levels: c.catalog[[2]string{m.Provider, m.ID}].SupportedThinkingLevels()}
 	}
 	for _, m := range models {
 		out.Models = append(out.Models, preview(m))

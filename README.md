@@ -93,7 +93,7 @@ Open the URL printed by Vite (normally `http://127.0.0.1:5174/`). Run `bin/mogud
 - After the host approves a pairing, the TUI and Web save the credential and open that workspace. Web can also follow active sessions on other daemons at startup (opt in per daemon).
 - On phones, the Web header shows the current daemon and a New session button. The layout adjusts to the keyboard and safe areas. On touch phones, Enter adds a line; tap Send to submit.
 - An empty session shows a dashboard with activity, token and model usage, the Git worktree, and plan usage.
-- Projects and history; the session plan (todos) when a plugin turns it on, at the top right of the messages or in the sidebar. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
+- Projects and history; the [personal `planTodos` example](docs/guide.md#lua-plugins-trial) displays a custom Pi extension’s plan below the messages. Display settings, including the UI language (English or Simplified Chinese), are local to each client (`/setting`).
 - A send to the same instance continues the session. Sending to another instance creates a separate session, even when switching back. Its first message includes a Markdown excerpt of public conversation text and the current request. [Review what gets shared](docs/guide.md#choosing-backends) before switching.
 
 ## Security and data
@@ -105,7 +105,7 @@ Open the URL printed by Vite (normally `http://127.0.0.1:5174/`). Run `bin/mogud
 - Upgrading to encrypted transport keeps existing pairings, but old and new versions cannot connect to each other: upgrade `mogud`, remote TUIs and the WebUI files together. `paired-devices.json` must be kept secret: its hashes also authenticate the daemon to its devices.
 - State lives in `~/.config/mogu` (override with `MOGU_STATE_DIR`): the discovery record, private socket, token, project list (`projects.json`), dashboard and plan usage caches, and client settings (`tui.json`). Daemon settings (`mogud.json`) and paired devices (credential hashes, `paired-devices.json`) are in the state directory too; a devices file left by earlier versions in `~/.config/mogud` is moved in on start. The directory is `0700`; secret files are `0600`. Pi's own data (settings, logins, models and sessions in the Pi agent directory) stays where Pi keeps it.
 - Dashboard history aggregates projects across the daemon’s configured Pi agent directories and native Codex session files. Pair trusted devices only.
-- With a Pi agent directory, plan usage is on by default. While a client is connected, the daemon queries `chatgpt.com` and `api.anthropic.com` with existing Pi OAuth logins, at most once a minute each. Credentials never reach clients. Start with `mogud --no-plan-usage` to turn this off.
+- Plan usage is fetched on demand, about once a minute, only while a client explicitly subscribes or an enabled plugin such as `planUsage` subscribes. Each Pi instance queries `chatgpt.com` and `api.anthropic.com` with its existing OAuth logins; native Codex instances ask their own App Server. Credentials never reach clients or plugins. `mogud --no-plan-usage` turns plan usage off for every instance. Account metadata (`accounts.list`) may show usernames or emails to authenticated clients and subscribed plugins. The sidebar footer and the Dashboard show plan usage only with the `planUsage` example plugin, which shows weekly quotas there and other windows and credit balances only in the hover detail, one row each; `/setting` → Plugins can turn each reported item off for that plugin, and an upstream request stops only once no subscriber needs any of its items.
 
 ## Bring your own client
 
@@ -152,7 +152,7 @@ Features are grouped by the date of their first commit in this repository, in Be
 - **Native Codex App Server support** added local discovery, explicit configuration of multiple Pi and Codex instances, project-based history, model and thinking choices, Codex speed controls, approvals and asynchronous questions.
 - **Cross-instance sends** now create independent sessions. The first message carries a public history excerpt and the current request. Sending to the same instance continues the current session. The SQLite index stores identities and receipts for reopening by ID, hiding, restoring, deleting and checking unresolved input. Legacy mixed histories remain readable.
 - **Pi queue withdrawal** updates operation receipts. Tool details load on demand. Clients display Codex collaboration calls, agent states and context usage in live and reopened conversations.
-- **[Webhooks](docs/notifications.md)** can notify a receiver of completion, failure, cancellation, input and approval requests. The [Worker example](examples/cloudflare-worker/README.md) forwards these notifications to Telegram.
+- **[Telegram notifications](docs/notifications.md)** for completion, failure, cancellation, input and approval requests, through the `tgNotify` Lua plugin; configure only a bot token and a chat ID.
 - **Fuzzy `@` file completion** gained ranking and caching in both clients. The TUI keeps focus when opening live tabs in the background and shows backend names when tabs use different instances. Web preserves drafts and unresolved input during restore and improves running indicators and mobile project switching.
 - **Sending messages** in the TUI and Web keeps a prompt visible while the native transcript catches up. Both clients remember Codex speed per model and check that the selected route still supports it.
 - **[Codex approvals](docs/protocol.md#5-answer-dialogs)** support one-time and scoped command or host decisions.
@@ -178,7 +178,7 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 | Direction | Today | Goal |
 | --- | --- | --- |
 | More clients | The TUI and early Web client share the [public protocol](docs/protocol.md) and store preferences locally | Improve Web and add clients such as Android, keeping third-party clients on equal footing |
-| Plugin system | Trial: explicitly enabled Lua plugins run in mogud and can handle turn events, add slash commands, show plain-text Dashboard cards, pin plain text to the sidebar and turn on the session plan (todos), reloaded with `/reload`; see the [guide](docs/guide.md#lua-plugins-trial) | Let users replace integrations or provide dashboard content with plugins |
+| Plugin system | Trial: explicitly enabled Lua plugins run in mogud and can handle turn events, add slash commands such as `/todo`, show plain-text Dashboard cards, pin plain text to the sidebar and turn on the session plan (todos), reloaded with `/reload`; see the [examples](examples/plugins) ([guide](docs/guide.md#lua-plugins-trial)) | Let users replace integrations or provide dashboard content with plugins |
 | More backends | The daemon adapts Pi and native Codex App Server. Clients never access native files or processes | Explore Claude Code and ACP, neither of which is configurable yet, while keeping the protocol backward compatible |
 | Multi-machine deployment | Clients keep one foreground workspace. Sessions from every daemon used in this run stay in the Active list; selecting one opens it on its own daemon without changing the workspace. Web can opt in per daemon to follow its active sessions on startup | Use several machines more fully from one client, e.g. restoring the multi-machine list in the TUI and more cross-daemon views |
 | Relay | Direct access works over a trusted private network, an SSH tunnel or a TLS reverse proxy | Relay authenticated WebSocket traffic so clients can reach a daemon without a direct connection |
@@ -188,7 +188,7 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 - **[Documentation by task](docs/README.md)** · [简体中文](docs/README.zh-CN.md) · [Web client](web/README.md)
 - [User guide](docs/guide.md) ([简体中文](docs/guide.zh-CN.md)): all options, environment variables, session lifecycle, UI, settings, and a method/event index.
 - [Protocol](docs/protocol.md) ([简体中文](docs/protocol.zh-CN.md)): how to write your own client.
-- [Notifications](docs/notifications.md) ([简体中文](docs/notifications.zh-CN.md)): optional `notify.webhook` in `mogud.json` and the webhook event format. Events contain session content; send them only to a trusted service. A Telegram forwarder for Cloudflare Workers is in [examples/cloudflare-worker](examples/cloudflare-worker/README.md).
+- [Notifications](docs/notifications.md) ([简体中文](docs/notifications.zh-CN.md)): the `tgNotify` plugin, its `tg_token` and `tg_chat` in the shared private plugin configuration `plugins/config.json` and the event format passed to Lua. Messages contain session content; send them only to a chat you control.
 - [Contributing](CONTRIBUTING.md) ([简体中文](CONTRIBUTING.zh-CN.md)): development, isolated testing, and release checks.
 
 ## License

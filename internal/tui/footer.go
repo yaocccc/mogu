@@ -29,6 +29,7 @@ type footerPanel struct {
 	pinned       bool
 	all          bool // Tab: every available model instead of the enabled scope
 	loading      bool // session.models in flight
+	refresh      bool // rejected thinking choice; refresh once after handling the receipt
 	previewing   bool // models.preview in flight
 	setting      bool // a session.setModel/setThinking in flight
 	failed       bool // the list could not be loaded; reopening retries
@@ -85,8 +86,8 @@ func (m *Model) dismissFooter(t *tab) {
 	t.footer.pinned, t.footer.menu = false, 0
 }
 
-// openFooter pins the panel (the footer model target, the model key, /model
-// and /thinking). Reopening retries a failed list and re-reads the preview.
+// openFooter pins the panel (the footer model target, the model key and
+// /model). Reopening retries a failed list and re-reads the preview.
 func (m *Model) openFooter(t *tab) tea.Cmd {
 	if t.meta().ReadOnly && !m.canSelectUnbound(t) {
 		return m.warn(m.tr("Read-only ("+line(t.meta().Owner)+"); the model cannot be changed", "只读（"+line(t.meta().Owner)+"），不能切换模型"))
@@ -103,8 +104,26 @@ func (m *Model) openFooter(t *tab) tea.Cmd {
 	return m.loadFooter(refresh)
 }
 
-// ensureFooter loads whatever the focused tab's open panel still lacks.
+// Live thinking levels belong to the active model, not the project preview.
+// Invalidate in-flight replies too, even when the handle and epoch survive.
+func (f *footerPanel) invalidateModels() {
+	f.modelsFor, f.loading, f.version, f.failed = "", false, 0, false
+	f.menu = 0
+}
+
+// ensureFooter also handles a refusal received while the panel was closed.
 func (m *Model) ensureFooter() tea.Cmd {
+	t := m.cur
+	if t.footer.refresh && m.conn != nil {
+		t.footer.refresh = false
+		if t.offline() {
+			if !t.footer.previewing {
+				return m.fetchFooterPreview(t)
+			}
+		} else if t.meta().Phase == proto.PhaseLive && !t.footer.loading {
+			return m.fetchFooterModels(t)
+		}
+	}
 	return m.loadFooter(false)
 }
 
@@ -405,9 +424,12 @@ func (r settingRow) enabled() bool {
 }
 
 // thinkingLevels lists the levels for the shown model: the live session's
-// from Pi, otherwise from the preview plus the current value.
+// from Pi, otherwise from the preview. Displayed values aren't capabilities.
 func (m *Model) thinkingLevels(t *tab) []string {
 	if m.routes {
+		if t.meta().Phase == proto.PhaseLive && t.footer.modelsFor != t.session {
+			return nil
+		}
 		r, _ := m.selectedRoute(t)
 		return r.Thinking
 	}
@@ -421,7 +443,7 @@ func (m *Model) thinkingLevels(t *tab) []string {
 	if pv == nil {
 		return nil
 	}
-	model, current := m.shownSettings(t)
+	model, _ := m.shownSettings(t)
 	var levels []string
 	key := modelKey(model)
 	for _, list := range [][]proto.ModelPreview{pv.Models, pv.Available} {
@@ -430,9 +452,6 @@ func (m *Model) thinkingLevels(t *tab) []string {
 				levels = append(levels, x.Levels...)
 			}
 		}
-	}
-	if current != "" {
-		levels = append(levels, current)
 	}
 	return sortLevels(levels)
 }
@@ -461,7 +480,7 @@ func (m *Model) settingRow(t *tab, fast bool) settingRow {
 	levels := m.thinkingLevels(t)
 	current = m.displayThinking(t, current)
 	index := slices.Index(levels, current)
-	return settingRow{name: "Thinking", values: levels, labels: levels, index: index, editable: !busy && (m.routes || index >= 0)}
+	return settingRow{name: "Thinking", values: levels, labels: levels, index: index, editable: !busy && (m.routes || t.offline() || index >= 0)}
 }
 
 // Display a daemon-reported effective level without turning an implicit
@@ -476,13 +495,22 @@ func (m *Model) displayThinking(t *tab, level string) string {
 		return ""
 	}
 	if t.session != "" {
-		if r.RouteID == t.meta().ActiveRoute {
-			return line(t.meta().Thinking)
+		meta := t.meta()
+		if r.RouteID != meta.ActiveRoute {
+			return ""
+		}
+		// A session may report an effective level but no selectable ones.
+		// Keep the active hint distinct from an explicit local choice.
+		if r.Thinking == nil && t.localRoute == "" {
+			return line(cmp.Or(meta.Thinking, meta.SelectedThinking))
+		}
+		if meta.SelectedThinking == "" || slices.Contains(r.Thinking, meta.Thinking) {
+			return line(meta.Thinking)
 		}
 		return ""
 	}
 	pv := m.previewFor(t)
-	if pv != nil && pv.Current.Provider == r.Provider && pv.Current.ID == r.Model && !slices.ContainsFunc(pv.Routes, func(other proto.ModelRoute) bool { return other.BackendID != r.BackendID }) {
+	if pv != nil && pv.Current.Provider == r.Provider && pv.Current.ID == r.Model && slices.Contains(r.Thinking, pv.Thinking) && !slices.ContainsFunc(pv.Routes, func(other proto.ModelRoute) bool { return other.BackendID != r.BackendID }) {
 		return line(pv.Thinking)
 	}
 	return ""
@@ -644,7 +672,7 @@ func (m *Model) applyModel(t *tab, o footerOption) tea.Cmd {
 		shown, _ := m.shownSettings(t)
 		if t.draftRoute != "" || modelKey(o.model) != modelKey(shown) {
 			t.draftRoute = ""
-			t.staged.model = view.ModelInfo{Provider: o.model.Provider, ID: o.model.ID, Name: o.model.Name}
+			t.staged = staged{model: view.ModelInfo{Provider: o.model.Provider, ID: o.model.ID, Name: o.model.Name}}
 		}
 		return nil
 	}

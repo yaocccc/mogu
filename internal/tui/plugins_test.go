@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -21,7 +22,7 @@ func TestPluginSidebar(t *testing.T) {
 		m.opts.SidebarRight = right
 		tab := focusLive(t, m, d, "working")
 		tab.snapshot.Meta.Plan = []view.PlanStep{{Goal: "Keep plan", Status: "pending"}}
-		planInSidebar(m)
+		enableTodos(m)
 		_, base := sideLayout(m)
 		cards := []view.PluginCard{
 			{ID: "demo.one", Title: "\x1b]0;bad\a标题\nA", Text: "一\t二\x01\nline2\nline3\nline4"},
@@ -33,7 +34,7 @@ func TestPluginSidebar(t *testing.T) {
 		info.Features, info.PlanPlacement = []string{proto.FeaturePlugins}, "sidebar"
 		m.setInfo(info)
 		_, l := sideLayout(m)
-		require.That(t, l.PluginCount == 6 && l.TodoCount == 1 && l.UsageRow == base.UsageRow, l)
+		require.That(t, l.PluginCount == 6 && m.lay.plan.active && m.lay.plan.h == 2 && l.UsageRow == base.UsageRow, l)
 		mustContain(t, m, "标题 A", "一 二", "Keep plan", "Second")
 		mustNotContain(t, m, "last line", "\x01")
 		require.That(t, !strings.Contains(m.View().Content, "\x1b]0;bad"))
@@ -42,7 +43,7 @@ func TestPluginSidebar(t *testing.T) {
 		m.sidebarWheel(l.PluginStart, 5)
 		_, moved := sideLayout(m)
 		require.That(t, moved.PluginOffset == 1 && moved.HistoryOffset == l.HistoryOffset &&
-			moved.OpenOffset == l.OpenOffset && moved.TodoOffset == l.TodoOffset, moved)
+			moved.OpenOffset == l.OpenOffset && tab.todoScroll == 0, moved)
 		mustContain(t, m, "last line")
 		m.sidebarWheel(l.PluginStart, -5)
 		mustNotContain(t, m, "last line")
@@ -67,20 +68,20 @@ func TestPluginSidebar(t *testing.T) {
 func TestPluginCommandFromDraft(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PluginCommands: []string{
-		"example.review", "bad.name\n/quit", strings.Repeat("a", 33) + ".x", "x." + strings.Repeat("b", 33),
+		"devFlow.review", "DevFlow.review", "bad.name\n/quit", strings.Repeat("a", 33) + ".x", "x." + strings.Repeat("b", 33),
 	}})
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
 		return proto.PluginRunResult{Notify: "\x1b]0;bad\aOK", Editor: "/quit\n\x1b[31mdraft\x1b[0m\x01"}, nil
 	})
 	typeText(t, m, "/plugin:")
-	require.That(t, len(m.cur.comp.items) == 1 && m.cur.comp.items[0].label == "/plugin:example.review", m.cur.comp.items)
+	require.That(t, len(m.cur.comp.items) == 1 && m.cur.comp.items[0].label == "/plugin:devFlow.review", m.cur.comp.items)
 	press(t, m, key(tea.KeyTab))
 	typeText(t, m, "args here")
 	press(t, m, key(tea.KeyEnter))
 	f := req(t, d)
 	var p proto.PluginRunParams
 	require.NoError(t, json.Unmarshal(f.Params, &p))
-	require.That(t, f.Method == proto.MethodPluginsRun && p.Name == "example.review" && p.Args == "args here", f)
+	require.That(t, f.Method == proto.MethodPluginsRun && p.Name == "devFlow.review" && p.Args == "args here", f)
 	require.That(t, m.toast.text == "OK" && m.cur.editor.Value() == "/quit\ndraft" && m.cur.session == "", m.toast, m.cur.editor.Value())
 	noRequest(t, d)
 }
@@ -303,6 +304,46 @@ func TestPluginCardsWithoutHistory(t *testing.T) {
 	mustNotContain(t, m, "**plain**", "second")
 }
 
+func TestPluginDashboardMetersWithoutHistory(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
+	m.setLanguage(i18n.English)
+	m.skew = 2 * time.Hour
+	m.opts.Dashboard = config.DashboardLayout{{ID: "plugin-meters"}}.Normalized()
+	for i := 1; i < len(m.opts.Dashboard); i++ {
+		m.opts.Dashboard[i].Hidden = true
+	}
+	data := view.Dashboard{Revision: 1, PluginMeters: []view.PluginMeterCard{
+		{ID: "build", Title: "Build", TitleZh: "构建", Meters: []view.PluginMeter{
+			{Label: "Tests", Percent: 83, Tone: "danger", ResetAt: time.Now().Add(3 * time.Hour).UnixMilli()},
+		}},
+		{ID: "hidden", Title: "Empty meter"},
+		{ID: "other", Title: "Storage", Meters: []view.PluginMeter{{Label: "Free", Percent: 0}}},
+	}}
+	onDashboard(d, func() view.Dashboard { return data })
+	syncDashboard(t, m)
+	expectDashboardMode(t, d, true)
+	mustContain(t, m, "Build", "Tests", "83%", "1h", "Storage", "Free", "0%")
+	mustNotContain(t, m, "Empty meter", "3h", "PLAN USAGE")
+	require.That(t, m.dashboardMeterTick() != nil && m.dashboardMeterTick() == nil, "expected one pending countdown tick")
+	m.update(dashboardMeterTick{m.generation})
+	m.setLanguage(i18n.Chinese)
+	mustContain(t, m, "构建", "Storage")
+	mustNotContain(t, m, "Build")
+	m.opts.Dashboard[0].Hidden = true
+	mustNotContain(t, m, "构建", "Storage", "83%")
+	require.That(t, m.dashboardMeterTick() == nil, "hidden meter scheduled a timer")
+	m.opts.Dashboard[0].Hidden = false
+	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{
+		Revision: 2, PluginMeters: []view.PluginMeterCard{{ID: "build", Title: "Build", Meters: []view.PluginMeter{{Label: "Tests", Percent: 97}}}},
+	}))
+	mustContain(t, m, "Build", "97%")
+	mustNotContain(t, m, "Storage", "83%")
+	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 3}))
+	mustNotContain(t, m, "Build", "97%")
+	noRequest(t, d)
+}
+
 func TestPluginDashboardModeChanges(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
@@ -329,7 +370,7 @@ func TestPluginDashboardModeChanges(t *testing.T) {
 func TestPluginDashboardFallback(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
-	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}
+	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}, {ID: "plugin-meters", Hidden: true}}
 	d.on(proto.MethodDashboardSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		var params proto.DashboardSubscribeParams
 		if json.Unmarshal(f.Params, &params) != nil || !params.Passive {

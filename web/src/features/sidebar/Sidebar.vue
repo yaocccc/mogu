@@ -6,7 +6,7 @@ import type { SessionSummary } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
-import { daemon, planPlacement, liveSession } from '@/stores/daemon'
+import { daemon, liveSession, pluginFooterOf } from '@/stores/daemon'
 import { activate, activeTab, activeTabs, closeSession, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, workspace } from '@/stores/workspace'
@@ -17,12 +17,10 @@ import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { oneLine, relativeTime, knownSummaryTitle } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
-import { knownQuotas } from '@/lib/quota'
 import { ActionMenu, type MenuEntry, Icon, IconButton, Region, Spinner } from '@/ui'
-import PlanUsage from './PlanUsage.vue'
+import PluginFooter from './PluginFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
-import TodoPanel from './TodoPanel.vue'
 import PluginPanel from './PluginPanel.vue'
 import { askDelete, askRename, openResume, tabTarget } from './actions'
 import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
@@ -120,6 +118,7 @@ const folded = usePref<{ recent: boolean; active: boolean }>('sidebar.folded', {
 function fold(id: 'recent' | 'active') {
   folded.value = { ...folded.value, [id]: !folded.value[id] }
 }
+
 /** RECENTS shows this many rows until "Show more" is used. */
 // A short window shows fewer (see recentLimit): the list area is measured.
 const listEl = ref<HTMLElement | null>(null)
@@ -215,10 +214,10 @@ const shownActive = computed(() => {
 
 const canSettings = computed(() => !!findCommand('setting'))
 
-// The footer gives the daemon name room first; plans that do not fit fold into "+N".
+// The footer gives the daemon name room first; meters that do not fit fold into "+N".
 const footer = ref<HTMLElement | null>(null)
 const footerWidth = useSize(footer, 'clientWidth', 288)
-const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).length, footerWidth.value))
+const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?.meters.length ?? 0, footerWidth.value))
 </script>
 
 <!--
@@ -400,13 +399,12 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
       </template>
     </div>
 
-    <TodoPanel v-if="planPlacement === 'sidebar'" :key="activeTab?.id" />
     <PluginPanel />
 
     <footer ref="footer" class="flex h-12 shrink-0 items-center gap-1 border-t border-line px-2" data-testid="sidebar-footer">
       <!-- The daemon switcher (features/daemons). -->
       <Region id="sidebar.daemon" single />
-      <PlanUsage :max="ringMax" />
+      <PluginFooter :max="ringMax" />
       <IconButton
         v-if="canSettings" icon="settings" :size="15" :label="t('Settings', '设置')"
         class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-10 max-md:w-10"

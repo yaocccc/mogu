@@ -25,7 +25,7 @@ type routeDialog struct {
 	approval, reason string
 	claimed, waiting bool
 	manualOnly       bool // definitely unwritten: a human must explicitly retry
-	notified         bool // approval webhook already sent for this occurrence
+	notified         bool // approval notification already sent for this occurrence
 }
 
 func dialogText(s string) bool {

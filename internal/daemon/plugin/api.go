@@ -18,7 +18,10 @@ const (
 // All contributions are rendered and published together under one budget.
 type snapshot struct {
 	cards     [cardAreas][]Card
+	meters    []MeterCard
 	placement string
+	backend   []BackendSubscription
+	footer    Footer
 }
 
 type renderer struct {
@@ -43,6 +46,11 @@ func (v *vm) api() *lua.LTable {
 	api := L.NewTable()
 	api.RawSetString("dashboard", v.cardAPI(dashboard))
 	api.RawSetString("sidebar", v.cardAPI(sidebar))
+	api.RawSetString("usage", v.sourceAPI(usageSource, "plans", v.planList))
+	api.RawSetString("accounts", v.sourceAPI(accountsSource, "list", v.accountList))
+	backend := L.NewTable()
+	backend.RawSetString("subscribe", L.NewFunction(v.subscribeBackend))
+	api.RawSetString("backend", backend)
 	plan := L.NewTable()
 	plan.RawSetString("place", L.NewFunction(func(L *lua.LState) int {
 		if !v.registering || v.place != nil || L.GetTop() != 1 {
@@ -54,9 +62,7 @@ func (v *vm) api() *lua.LTable {
 	api.RawSetString("plan", plan)
 	api.RawSetString("on", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
-		switch name {
-		case "turn.completed", "turn.failed", "turn.cancelled", "input.required", "approval.required":
-		default:
+		if !validEvent(name) {
 			L.RaiseError("unknown event")
 		}
 		if !v.registering || v.events[name] != nil {
@@ -65,6 +71,12 @@ func (v *vm) api() *lua.LTable {
 		v.events[name] = L.CheckFunction(2)
 		return 0
 	}))
+	api.RawSetString("config", v.config)
+	if v.id == TGNotifyID {
+		http := L.NewTable()
+		http.RawSetString("post", L.NewFunction(v.httpPost))
+		api.RawSetString("http", http)
+	}
 	api.RawSetString("command", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
 		if !v.registering || !validCommand.MatchString(name) || v.commands[name] != nil || len(v.commands) >= 16 {
@@ -82,6 +94,9 @@ func (v *vm) cardAPI(area int) *lua.LTable {
 	maxCards, maxTitle := 8, 128
 	if area == sidebar {
 		maxCards, maxTitle = 2, 64
+		api.RawSetString("footer", L.NewFunction(v.registerMeters(sidebar)))
+	} else {
+		api.RawSetString("meters", L.NewFunction(v.registerMeters(dashboard)))
 	}
 	api.RawSetString("register", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
@@ -160,6 +175,31 @@ func (v *vm) render() (snapshot, error) {
 			return snapshot{}, errors.New("invalid plan placement")
 		}
 		out.placement = string(p)
+	}
+	if r := v.meters[sidebar]; r != nil {
+		meters, err := renderRows(v, r.fn, 8, readMeter)
+		if err != nil {
+			return snapshot{}, err
+		}
+		f := Footer{Title: r.title, TitleZh: r.titleZh, Meters: meters}
+		if r.details != nil {
+			f.Details, err = renderRows(v, r.details, 64, readFooterDetail)
+			if err != nil {
+				return snapshot{}, err
+			}
+		}
+		if f.visible() {
+			out.footer = f
+		}
+	}
+	if r := v.meters[dashboard]; r != nil {
+		meters, err := renderRows(v, r.fn, 64, readMeter)
+		if err != nil {
+			return snapshot{}, err
+		}
+		if len(meters) != 0 {
+			out.meters = []MeterCard{{v.id, r.title, r.titleZh, meters}}
+		}
 	}
 	return out, nil
 }

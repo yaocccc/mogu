@@ -175,7 +175,8 @@ func (m *Model) submitSpeed(t *tab, id, intent string) string {
 
 func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 	rows := m.routeRows(t)
-	id, level := t.meta().SelectedRoute, t.meta().SelectedThinking
+	meta := t.meta()
+	id, level := meta.SelectedRoute, meta.SelectedThinking
 	if t.session == "" && t.logicalID == "" {
 		id, level = t.draftRoute, t.staged.thinking
 		if id == "" && t.staged.model.ID != "" {
@@ -192,7 +193,6 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 	if t.session != "" && id == "" {
 		// Imported sessions may have no Mogu selection. Only a unique route
 		// on the original instance can inherit the recorded native model.
-		meta := t.meta()
 		var match proto.ModelRoute
 		if meta.Source == "" || meta.Source == "mixed" || meta.Model.ID == "" || meta.Model.Provider == "" {
 			return match, ""
@@ -211,7 +211,12 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 	if t.session == "" && t.draftRoute == "" && !r.Available {
 		return proto.ModelRoute{}, level
 	}
-	if t.session == "" && level == "" {
+	// Recheck a staged or restored selection against the latest directory.
+	// Don't rewrite the snapshot, saved preference or already submitted input.
+	// A project preview can identify a live model, not certify its levels.
+	known := r.RouteID != "" && (meta.Phase != proto.PhaseLive || t.footer.modelsFor == t.session)
+	unsupported := known && level != "" && !slices.Contains(r.Thinking, level)
+	if unsupported || t.session == "" && level == "" {
 		level = m.preferredThinking(r)
 	}
 	return r, level
@@ -335,6 +340,13 @@ func (m *Model) routeOptions(t *tab) ([]footerOption, int, bool) {
 	return opts, w, rows != nil
 }
 func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
+	// Even selecting a model implicitly stages a preferred thinking level.
+	if t.meta().Phase == proto.PhaseLive && t.footer.modelsFor != t.session {
+		if t.footer.loading {
+			return m.warn(m.tr("Loading thinking levels…", "正在加载思考档位…"))
+		}
+		return m.openFooter(t)
+	}
 	r, ok := routeByID(m.routeRows(t), id)
 	if !ok || !r.Available {
 		return m.warn(m.tr("Route unavailable", "路由不可用"))
@@ -616,6 +628,7 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 }
 
 var unsentReasons = map[string]text{
+	"unsupported_thinking":                 {"The selected model does not support this thinking level. Choose another in /model.", "当前模型不支持所选思考档位，请在 /model 中重选。"},
 	"unsupported_images":                   {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
 	"handoff_credential_material":          {"Required history may contain sensitive data. Switch back to continue or start a new session on the target backend.", "必要历史可能含敏感信息。可切回原后端继续，或在目标后端新建会话。"},
 	"handoff_budget":                       {"Required history exceeds the handoff limit. Choose a larger context or start a new session.", "必要历史超出交接容量，请选择上下文更大的模型或新建会话。"},
@@ -627,6 +640,14 @@ var unsentReasons = map[string]text{
 	"source_tail_unverified":               {"The source history may have changed. Check its latest messages before sending again.", "原会话末尾可能有变化，请核对最新消息后再发送。"},
 	"target_unverified":                    {"Cannot confirm the target session is ready. Switch back or start a new session on the target backend.", "无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。"},
 	"handoff_unverified":                   {"Cannot verify the handoff. Reopen the source session and check its history.", "交接准备未通过核验，请重新打开原会话并检查历史。"},
+}
+
+func (m *Model) warnUnsent(t *tab, reason string) {
+	if reason == "unsupported_thinking" && t != nil && m.routes {
+		t.footer.invalidateModels()
+		t.footer.refresh = true
+	}
+	m.warn(m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(reason))
 }
 
 func (m *Model) unsentReason(reason string) string {
@@ -671,7 +692,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 			t.restoreDraft(body.draft, body.images)
 			delete(t.unsent, s.OperationID)
 			delete(t.uncertain, s.OperationID)
-			m.warn(m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(s.Reason))
+			m.warnUnsent(t, s.Reason)
 		}
 	case delivered:
 		delete(t.unsent, s.OperationID)
@@ -796,43 +817,12 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 	}
 	return true
 }
-func (m *Model) routeCommand(t *tab, name, arg string) tea.Cmd {
-	if !m.routes {
-		return nil
-	}
-	if name == "ack-operation" {
-		s, ok := t.operations[arg]
-		if arg != "" && arg == t.creationID && t.creationState == "create_unknown" {
-			s.State = "create_unknown"
-			ok = true
-		}
-		if !ok {
-			for _, o := range t.meta().PendingOperations {
-				if o.OperationID == arg {
-					s = o
-					ok = true
-					break
-				}
-			}
-		}
-		s = t.pendingStatus(s)
-		if !ok || (s.State != "create_unknown" && !operationUnknown(s)) {
-			return m.warn(m.tr("Select an unresolved operation", "请选择结果不确定的操作"))
-		}
-		m.confirm(t.session, m.tr("Acknowledge uncertainty", "确认知悉不确定结果"), m.tr("No resend. Writing resumes after the native history tail is verified.", "不会重发；写入在原生历史尾部通过核验后恢复。"), func(m *Model) tea.Cmd {
-			return m.call(request{method: proto.MethodOperationsAcknowledge, tab: t.id, op: arg}, proto.OperationRef{OperationID: arg})
-		})
-		return nil
-	}
-	if name != "cancel-next" {
-		return nil
-	}
+func (m *Model) cancelNext(t *tab) tea.Cmd {
 	for _, o := range t.meta().PendingOperations {
 		o = t.pendingStatus(o)
-		if o.State != "queued" || arg != "" && arg != o.OperationID {
-			continue
+		if o.State == "queued" {
+			return m.call(request{method: proto.MethodSessionCancelPending, session: t.session, op: o.OperationID}, proto.OperationRef{Session: t.session, OperationID: o.OperationID})
 		}
-		return m.call(request{method: proto.MethodSessionCancelPending, session: t.session, op: o.OperationID}, proto.OperationRef{Session: t.session, OperationID: o.OperationID})
 	}
 	return m.warn(m.tr("No matching unsent operation", "没有匹配的未发送操作"))
 }
@@ -853,11 +843,24 @@ func (t *tab) needsReceipt(id string) bool {
 // Never let a receipt query resume a queue. Both actions require a user
 // gesture and the current tab still has to own the displayed state.
 func (m *Model) pendingAction(t *tab) string {
+	// Held drafts are local and must remain accessible even when disconnected.
+	if t != nil && len(t.uncertain) != 0 {
+		return pendingInspect
+	}
+	return m.remotePendingAction(t)
+}
+
+func (m *Model) remotePendingAction(t *tab) string {
 	if !m.routes || m.conn == nil || t == nil {
 		return ""
 	}
 	if t.creationID != "" && !t.creating {
 		return pendingInspect
+	}
+	for _, o := range t.operations {
+		if operationUnknown(t.pendingStatus(o)) {
+			return pendingInspect
+		}
 	}
 	if !t.ready || t.session == "" {
 		return ""
@@ -881,9 +884,13 @@ func (m *Model) pendingAction(t *tab) string {
 func (m *Model) runPendingAction(t *tab) tea.Cmd {
 	switch m.pendingAction(t) {
 	case pendingInspect:
-		return m.queryOperations(t, true)
+		return m.reviewPending(t)
 	case pendingResume:
-		return m.call(request{method: proto.MethodSessionResumePending, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
+		return m.resumePending(t)
 	}
 	return nil
+}
+
+func (m *Model) resumePending(t *tab) tea.Cmd {
+	return m.call(request{method: proto.MethodSessionResumePending, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
 }

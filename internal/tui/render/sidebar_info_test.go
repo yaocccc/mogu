@@ -6,7 +6,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestSidebarStartsAtProjectSelector(t *testing.T) {
@@ -25,7 +24,7 @@ func TestSidebarStartsAtProjectSelector(t *testing.T) {
 }
 
 func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
-	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth"}, Todo: make([]view.PlanStep, 12), OpenCount: 30, OpenOffset: 22, HistoryOffset: 2}
+	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth"}, OpenCount: 30, OpenOffset: 22, HistoryOffset: 2}
 	sessions := make([]SessionRow, 30)
 	for i := range sessions {
 		sessions[i] = SessionRow{ID: "1", Name: "Open session"}
@@ -38,7 +37,7 @@ func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
 			require.Thatf(t, len(rows) == height, "height %d: got %d rows", height, len(rows))
 			checkWidth(t, raw, width)
 			{
-				if layout.ProjectRow != 0 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height || layout.NewRow >= height || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height || layout.TodoCount > 0 && layout.TodoStart+layout.TodoCount != layout.UsageRow-1 || height >= 5 && layout.UsageRow != height-1 {
+				if layout.ProjectRow != 0 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height || layout.NewRow >= height || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height || height >= 5 && layout.UsageRow != height-1 {
 					t.Fatalf("navigation overflows or moved: %+v", layout)
 				}
 			}

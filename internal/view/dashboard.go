@@ -4,12 +4,13 @@ package view
 // Revision is monotonic within one daemon lifetime. A loading or failed
 // snapshot can also have a cached Window. Clients need not merge deltas.
 type Dashboard struct {
-	Revision    uint64          `json:"revision"`
-	Window      *ActivityWindow `json:"window,omitempty"`
-	Loading     bool            `json:"loading,omitempty"`
-	Failed      bool            `json:"failed,omitempty"`
-	Stale       bool            `json:"stale,omitempty"`
-	PluginCards []PluginCard    `json:"pluginCards,omitempty"`
+	Revision     uint64            `json:"revision"`
+	Window       *ActivityWindow   `json:"window,omitempty"`
+	Loading      bool              `json:"loading,omitempty"`
+	Failed       bool              `json:"failed,omitempty"`
+	Stale        bool              `json:"stale,omitempty"`
+	PluginCards  []PluginCard      `json:"pluginCards,omitempty"`
+	PluginMeters []PluginMeterCard `json:"pluginMeters,omitempty"`
 }
 
 // PluginCard is a plain-text contribution. ID is qualified by its plugin.
@@ -17,6 +18,39 @@ type PluginCard struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 	Text  string `json:"text"`
+}
+
+// PluginMeterCard is a Dashboard meter group. ID is the owning plugin ID.
+type PluginMeterCard struct {
+	ID      string        `json:"id"`
+	Title   string        `json:"title"`
+	TitleZh string        `json:"titleZh,omitempty"`
+	Meters  []PluginMeter `json:"meters"`
+}
+
+// PluginFooter is the sidebar's compact group of meters and hover detail.
+// TitleZh overrides Title for Chinese clients when present.
+type PluginFooter struct {
+	Title   string               `json:"title"`
+	TitleZh string               `json:"titleZh,omitempty"`
+	Meters  []PluginMeter        `json:"meters"`
+	Details []PluginFooterDetail `json:"details,omitempty"`
+}
+
+// PluginFooterDetail is a text row appended only in the footer's hover panel.
+type PluginFooterDetail struct {
+	Label   string `json:"label"`
+	Value   string `json:"value"`
+	Tone    string `json:"tone,omitempty"`
+	ResetAt int64  `json:"resetAt,omitempty"` // optional countdown target, Unix ms
+}
+
+type PluginMeter struct {
+	Label   string  `json:"label"`
+	Short   string  `json:"short,omitempty"`
+	Percent float64 `json:"percent"`           // 0..100
+	Tone    string  `json:"tone,omitempty"`    // empty (neutral), warning, danger
+	ResetAt int64   `json:"resetAt,omitempty"` // optional countdown target, Unix ms
 }
 
 const ActivityWeeks = 26

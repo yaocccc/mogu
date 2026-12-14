@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 )
 
 type content struct {
@@ -161,7 +159,6 @@ func (s *State) LoadState(raw json.RawMessage) error {
 		s.runActive = false
 		s.Items = nil
 		s.MessageCount = 0
-		s.extensionState.Reset()
 	}
 	if s.ID != v.SessionID || s.File != v.SessionFile {
 		s.entriesCache = nil
@@ -233,7 +230,7 @@ func (s *State) LoadEntries(raw json.RawMessage) error {
 
 // Reconcile a parsed snapshot with a detached preparation or the live
 // owner. Extension capabilities are available only on the owner.
-func (s *State) loadParsedEntries(parsed *snapshotCache) bool {
+func (s *State) loadParsedEntries(parsed *snapshotCache) {
 	leaf, path, seen := parsed.leaf, parsed.path, parsed.pathIDs
 	// A preparation may be reused concurrently. Rebuild the history and
 	// copy only the two containers updated during reconciliation.
@@ -336,9 +333,8 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) bool {
 	s.leaf = leaf
 	s.pathIDs = maps.Clone(seen)
 	s.entriesCache = parsed
-	s.replayExtensions(path, branchChanged)
+	s.replayExtensions(path)
 	s.project()
-	return branchChanged
 }
 
 // LoadMessages is only a compatibility fallback. Once full entries are loaded,
@@ -355,7 +351,6 @@ func (s *State) LoadMessages(raw json.RawMessage) error {
 			known[r.key] = true
 		}
 	}
-	s.observeExtensionFallback(v.Messages)
 	for _, m := range v.Messages {
 		k := keyOf(m)
 		if known[k] {
@@ -385,13 +380,15 @@ type assistantUpdate struct {
 	Message, Error               json.RawMessage
 }
 type event struct {
-	extensionapi.SessionEvent
-	Message, TurnIndex    json.RawMessage
-	AssistantMessageEvent assistantUpdate
-	ParentToolCallID      string
-	Args, PartialResult   json.RawMessage
-	Steering, FollowUp    []string
-	Name, Level           string
+	Type, ToolName, ToolCallID string
+	Result                     json.RawMessage
+	IsError                    *bool
+	Message, TurnIndex         json.RawMessage
+	AssistantMessageEvent      assistantUpdate
+	ParentToolCallID           string
+	Args, PartialResult        json.RawMessage
+	Steering, FollowUp         []string
+	Name, Level                string
 }
 
 // Batch-local state never escapes to a checkpoint or another projector.
@@ -437,7 +434,6 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 			working.apply(e, now)
 		}
 		s.init()
-		s.observeExtensionEvent(e.SessionEvent)
 		u := e.AssistantMessageEvent
 		if len(events) > 1 && e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") &&
 			(u.Type == "text_delta" || u.Type == "thinking_delta" || u.Type == "toolcall_delta") {
@@ -562,7 +558,6 @@ func (s *eventBatch) applyEvent(e event) {
 }
 
 func (s *eventBatch) upsert(m message, finished bool) {
-	s.observeExtensionMessage(m, finished)
 	if m.Role == "toolResult" {
 		m.partial = !finished
 	}

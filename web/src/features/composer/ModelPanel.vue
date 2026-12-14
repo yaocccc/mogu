@@ -63,7 +63,8 @@ const models = computed<ModelInfo[]>(() => {
   return enabled.value.length ? enabled.value : everything.value
 })
 
-const levels = computed(() => (online.value ? (live.value.levels.length ? live.value.levels : sortLevels(['off', 'low', 'medium', 'high'])) : previewLevels(preview.value?.models, shown.value.model)))
+const levels = computed(() => online.value ? live.value.levels
+  : previewLevels([...enabled.value, ...everything.value], shown.value.model))
 const fast = computed(() => fastRow(shown.value.model, daemon.fast, online.value, meta.value?.fast))
 const staged = computed(() => !online.value && !!(props.tab.staged.modelId || props.tab.staged.thinking))
 
@@ -96,12 +97,11 @@ async function refreshLive(request?: number) {
     call(Methods.SessionThinkingLevels, { session }).catch(() => null),
   ])
   if (request !== undefined && request !== token) return
-  const fallback = request === undefined ? live.value.levels : []
   live.value = {
     scoped: models?.scoped ?? [],
     models: models?.models ?? [],
     current: models?.current ?? null,
-    levels: sortLevels(levels?.levels ?? fallback),
+    levels: sortLevels(levels?.levels ?? []),
   }
 }
 

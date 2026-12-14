@@ -233,7 +233,7 @@ func TestUnsequencedAcknowledgementSupersedesPendingSnapshot(t *testing.T) {
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{o}
 	o.State = "acknowledged"
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
-	drain(t, m, m.routeCommand(x, "ack-operation", "op"))
+	drain(t, m, m.runPendingAction(x))
 	drain(t, m, m.queryOperations(x, true))
 	require.That(t, m.top() == nil && !strings.Contains(strings.Join(m.extraLines(x, 80), ""), "结果未知"), "acknowledged still unresolved")
 	noRequest(t, d)
@@ -253,7 +253,7 @@ func TestRoutedReceiptOrderingAndSendGate(t *testing.T) {
 	ack.State, ack.Seq = "acknowledged", 3
 	drain(t, m, event(m, proto.EventSessionOperationChanged, ack))
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
-	m.routeCommand(x, "ack-operation", "op")
+	m.runPendingAction(x)
 	if m.top() != nil || operationOutstanding(ack) || x.orderedStatus(o).State != "acknowledged" || len(x.operations) != 0 {
 		t.Fatal("stale or acknowledgeable state")
 	}

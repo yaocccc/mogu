@@ -5,14 +5,14 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/notify"
+	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // Only new, actionable requests reach this hook. In particular an answer
 // retry, a snapshot, and restoring a dialog on reconnect are not requests.
 func (h *handle) notifyDialog(d *proto.Dialog, approval, reason string) {
-	if !h.s.plugins.enabled.Load() && h.turnNotifier() == nil {
+	if !h.s.plugins.enabled.Load() {
 		return
 	}
 	e := h.notification("input.required")

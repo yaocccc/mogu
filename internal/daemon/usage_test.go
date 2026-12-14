@@ -180,15 +180,18 @@ func TestPlanUsageMatchesPiGouiAndBroadcastsOnlyChanges(t *testing.T) {
 	q := newFakeQuota(t)
 	f := setupUsage(t, q, 30*time.Millisecond, nil)
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
-	time.Sleep(150 * time.Millisecond)
-	require.That(t, q.count("chatgpt.com")+q.count("api.anthropic.com") == 0, "queried without a connected client")
 	w := f.connect(t)
+	time.Sleep(150 * time.Millisecond)
+	require.That(t, q.count("chatgpt.com")+q.count("api.anthropic.com") == 0, "queried without a subscription")
+	require.That(t, len(plans(w)) == 0, "first reply should precede the first poll")
+	// Each provider publishes independently, in either arrival order.
 	got := usageEvents(w, 2)[1].Plans
 	reset := time.Date(2096, 10, 2, 7, 6, 40, 0, time.UTC).UnixMilli()
 	want := []view.PlanQuota{
-		{Label: "Codex", Short: "Cx", RemainingPercent: ptr(80.2), ResetAt: 4000000000 * 1000, Credits: ptr(82334)},
-		{Label: "Claude", Short: "Cl", RemainingPercent: ptr(70), ResetAt: reset},
-		{Label: "Opus[31m", RemainingPercent: ptr(50), ResetAt: reset},
+		{InstanceID: "pi", Provider: "openai-codex", Item: "codex", Label: "Codex", Short: "Cx", WindowMinutes: 10080, RemainingPercent: ptr(80.2), ResetAt: 4000000000 * 1000},
+		{InstanceID: "pi", Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Credits: ptr(82334)},
+		{InstanceID: "pi", Provider: "anthropic", Item: "claude", Label: "Claude", Short: "Cl", WindowMinutes: 10080, RemainingPercent: ptr(70), ResetAt: reset},
+		{InstanceID: "pi", Provider: "anthropic", Item: "claude.model.opus-31m", Label: "Opus[31m", WindowMinutes: 10080, RemainingPercent: ptr(50), ResetAt: reset},
 	}
 	if !reflect.DeepEqual(got, want) {
 		b, _ := json.Marshal(got)
@@ -200,15 +203,15 @@ func TestPlanUsageMatchesPiGouiAndBroadcastsOnlyChanges(t *testing.T) {
 	}
 	q.mu.Unlock()
 	// Unchanged polls broadcast nothing: after several more polls the reply
-	// (ordered after every earlier event) still follows exactly two events.
+	// (ordered after every earlier event) still follows one event per provider.
 	n := q.count("chatgpt.com")
 	eventually(t, func() bool { return q.count("chatgpt.com") >= n+3 && q.count("api.anthropic.com") >= n+3 })
 	require.That(t, reflect.DeepEqual(plans(w), want) && len(usageEvents(w, 2)) == 2, "unchanged usage was broadcast again")
 	// A new client gets the current list at once.
 	require.That(t, reflect.DeepEqual(plans(f.connect(t)), want), "new client did not get the current list")
 	q.set("chatgpt.com", 200, strings.Replace(codexBody, "19.8", "50", 1))
-	third := usageEvents(w, 3)[2].Plans
-	require.Thatf(t, float(third[0].RemainingPercent) == 50 && len(third) == 3, "change not broadcast: %+v", third)
+	second := usageEvents(w, 3)[2].Plans
+	require.Thatf(t, len(second) == 4 && float(second[0].RemainingPercent) == 50 && float(second[1].Credits) == 82334, "change not broadcast: %+v", second)
 	noSecrets(t, w)
 }
 
@@ -217,6 +220,7 @@ func TestPlanUsageEmptyWhenLoggedOutOrDisabled(t *testing.T) {
 		q := newFakeQuota(t)
 		f := setupUsage(t, q, 20*time.Millisecond, nil)
 		w := f.connect(t)
+		plans(w)
 		time.Sleep(100 * time.Millisecond)
 		if p := plans(w); len(p) != 0 || q.count("chatgpt.com")+q.count("api.anthropic.com") != 0 {
 			t.Fatalf("plans %+v without a login", p)
@@ -228,6 +232,7 @@ func TestPlanUsageEmptyWhenLoggedOutOrDisabled(t *testing.T) {
 		f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.NoPlanUsage, c.StateDir = true, state })
 		writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 		w := f.connect(t)
+		plans(w)
 		time.Sleep(100 * time.Millisecond)
 		if p := plans(w); len(p) != 0 || q.count("chatgpt.com")+q.count("api.anthropic.com") != 0 {
 			t.Fatalf("disabled plan usage still queried: %+v", p)
@@ -255,14 +260,9 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir = state })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
-	// The providers load and refresh independently. A startup cache read
-	// can publish a partial list before both fake fetches have completed.
-	usageEvents(w, 2)
-	var want []view.PlanQuota
-	eventually(t, func() bool {
-		want = plans(w)
-		return len(want) == 3 && float(want[0].RemainingPercent) == 80.2 && float(want[1].RemainingPercent) == 70 && float(want[2].RemainingPercent) == 50
-	})
+	plans(w)
+	want := usageEvents(w, 2)[1].Plans
+	require.That(t, len(want) == 4 && float(want[0].RemainingPercent) == 80.2 && float(want[1].Credits) == 82334 && float(want[2].RemainingPercent) == 70 && float(want[3].RemainingPercent) == 50, "incomplete initial poll")
 	f.s.Close()
 	for _, dir := range []string{"quota-v1", "claude-quota-v1"} {
 		if m, _ := filepath.Glob(filepath.Join(state, "cache", dir, "*.json")); len(m) != 1 {
@@ -276,6 +276,7 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	q2.set("api.anthropic.com", 503, "FAKE-CL-ACCESS error body")
 	f2 := setupUsage(t, q2, 20*time.Millisecond, func(c *daemon.Config) { c.AgentDir, c.StateDir = f.agent, state })
 	w2 := f2.connect(t)
+	require.That(t, len(plans(w2)) == 0, "read cache before subscription")
 	eventually(t, func() bool { return q2.count("chatgpt.com") > 1 && q2.count("api.anthropic.com") > 1 })
 	if got := plans(w2); !reflect.DeepEqual(got, want) {
 		t.Fatalf("cache fallback: %+v want %+v", got, want)
@@ -312,6 +313,7 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	f := setupUsage(t, q, 20*time.Millisecond, nil)
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
+	plans(w)
 	usageEvents(w, 2)
 	f.s.Close()
 
@@ -320,8 +322,11 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	q2.set("api.anthropic.com", 503, "")
 	f2 := setupUsage(t, q2, 20*time.Millisecond, func(c *daemon.Config) { c.AgentDir = f.agent })
 	w2 := f2.connect(t)
+	plans(w2)
 	eventually(t, func() bool { return q2.count("chatgpt.com") > 1 && q2.count("api.anthropic.com") > 1 })
-	for _, p := range plans(w2) {
+	got := plans(w2)
+	require.That(t, len(got) == 2, "missing provider statuses")
+	for _, p := range got {
 		require.Thatf(t, p.RemainingPercent == nil, "cached numbers without a cache: %+v", p)
 	}
 	for _, dir := range []string{home, f.root, f.agent} {
@@ -339,9 +344,14 @@ func TestPlanUsageCloseCancelsRequests(t *testing.T) {
 	q.block = true
 	f := setupUsage(t, q, time.Minute, nil)
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
-	f.connect(t)
-	<-q.entered
-	<-q.entered
+	plans(f.connect(t))
+	for range 2 {
+		select {
+		case <-q.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("subscribed provider was not polled")
+		}
+	}
 	done := make(chan struct{})
 	go func() { f.s.Close(); close(done) }()
 	select {

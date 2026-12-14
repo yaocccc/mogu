@@ -12,7 +12,7 @@ import { t } from '@/lib/i18n'
 /** The public tuple also fixes the default order after a layout reset. */
 export const WIDGET_IDS = [
   'activity', 'today', 'worktree', 'model-usage', 'token-usage',
-  'project-activity', 'weekly-activity', 'plan-usage', 'keyboard-shortcuts',
+  'project-activity', 'weekly-activity', 'plugin-meters', 'keyboard-shortcuts',
 ] as const
 export type WidgetId = (typeof WIDGET_IDS)[number]
 
@@ -25,7 +25,7 @@ export const widgets = {
   'token-usage': { title: () => t('Token usage', 'Token 用量'), icon: 'coins', history: true },
   'project-activity': { title: () => t('Project activity', '项目活动'), icon: 'folder', history: true },
   'weekly-activity': { title: () => t('Weekly activity', '每周活动'), icon: 'chart', history: true },
-  'plan-usage': { title: () => t('Plan usage', '套餐用量'), icon: 'gauge', history: false },
+  'plugin-meters': { title: () => t('Plugin meters', '插件仪表'), icon: 'gauge', history: false },
   'keyboard-shortcuts': { title: () => t('Shortcuts', '快捷键'), icon: 'keyboard', history: false },
 } as const satisfies Record<WidgetId, { title: () => string; icon: string; history: boolean }>
 export const HISTORY_WIDGETS: readonly WidgetId[] = WIDGET_IDS.filter(id => widgets[id].history)

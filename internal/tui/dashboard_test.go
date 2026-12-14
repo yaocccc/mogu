@@ -81,6 +81,7 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	mustNotContain(t, m, "A quiet place to work.", "TODAY")
 	m.setLanguage(i18n.English)
 	mustContain(t, m, "A quiet place to work.", "TODAY")
+	noRequest(t, d) // plugin meters come with dashboard.subscribe
 	// Already subscribed, worktree fresh: nothing more.
 	syncDashboard(t, m)
 	noRequest(t, d)
@@ -134,12 +135,13 @@ func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	layout := config.DashboardLayout(nil).Normalized()
 	for i := range layout {
-		layout[i].Hidden = layout[i].ID != "keyboard-shortcuts" && layout[i].ID != "plan-usage"
+		layout[i].Hidden = layout[i].ID != "keyboard-shortcuts" && layout[i].ID != "plugin-meters"
 	}
 	m.opts.Dashboard = layout
 	syncDashboard(t, m)
 	noRequest(t, d)
-	mustContain(t, m, "SHORTCUTS", "PLAN USAGE", "No plan usage available")
+	mustContain(t, m, "SHORTCUTS")
+	mustNotContain(t, m, "Plugin meters", "PLAN USAGE", "No plan usage available")
 	mustNotContain(t, m, "Loading history", "History unavailable")
 }
 
@@ -466,11 +468,11 @@ func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
 	require.That(t, g.optionRight != 0 && strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "布局预览"), "missing preview")
 	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY))
 	require.That(t, !p.stash.(*dashboardPage).layout[0].Hidden, "clicking preview toggled widget")
-	drain(t, m, m.popupClick(p, g, 3, g.optionY))
+	drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY))
 	require.That(t, p.stash.(*dashboardPage).layout[0].Hidden, "clicking row did not toggle")
 	rows, _ = m.renderPopup(p, 100, 30)
-	preview := strings.SplitN(ansi.Strip(rows[g.optionY+1]), " │ ", 2)
-	require.Thatf(t, len(preview) == 2 && strings.Contains(preview[1], "今日") && !strings.Contains(preview[1], "活动"), "preview not updated: %q", preview)
+	preview := ansi.Cut(ansi.Strip(rows[g.optionY+2]), g.optionRight, g.w)
+	require.Thatf(t, strings.Contains(preview, "今日") && !strings.Contains(preview, "活动"), "preview not updated: %q", preview)
 	p.selectValue(dashboardWelcomeID)
 	press(t, m, key(tea.KeyEnter))
 	m.top().edit.SetValue("discard")
@@ -495,9 +497,12 @@ func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
 
 func TestDashboardLayoutNeverOverflows(t *testing.T) {
 	m, d := modelFixture(t)
-	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
+	onDashboard(d, func() view.Dashboard {
+		data := dashboardFixture(1)
+		data.PluginMeters = []view.PluginMeterCard{{ID: "plugin", Title: "Progress", Meters: fixtureFooter().Meters}}
+		return data
+	})
 	onGit(d)
-	d.on(proto.MethodUsagePlans, func(proto.Frame) (any, *proto.Error) { return fixturePlans(), nil })
 	drain(t, m, m.bootstrap())
 	syncDashboard(t, m)
 	sizes := [][2]int{{1, 1}, {20, 7}, {40, 12}, {80, 24}, {140, 40}}

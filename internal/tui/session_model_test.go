@@ -124,7 +124,7 @@ func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
 		return proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: s}}, nil
 	})
 	d.on(proto.MethodSessionModels, func(proto.Frame) (any, *proto.Error) {
-		return proto.ModelsResult{Routes: []proto.ModelRoute{{RouteID: "cx", Model: "astra", Available: true}}}, nil
+		return proto.ModelsResult{Routes: []proto.ModelRoute{{RouteID: "cx", Model: "astra", Available: true, Thinking: []string{"high"}}}}, nil
 	})
 	drain(t, m, m.acceptLive([]proto.SessionInfo{info, other}))
 	require.That(t, m.cur.session == "", "startup selected a live session")

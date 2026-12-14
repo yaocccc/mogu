@@ -21,11 +21,11 @@ func TimelinePreparation() SnapshotPreparation { return SnapshotPreparation{inte
 // PreparedSnapshot is a single snapshot result, not a cache. Its internals are
 // private so callers cannot mutate records while another goroutine applies it.
 type PreparedSnapshot struct {
-	state                       State
-	path                        []entry
-	stateData, statsData        json.RawMessage
-	hasEntries, reset, branched bool
-	preview                     *previewMetadata
+	state                State
+	path                 []entry
+	stateData, statsData json.RawMessage
+	hasEntries           bool
+	preview              *previewMetadata
 }
 
 // LiveSettings reads only fields explicitly supplied by get_state, never
@@ -60,7 +60,7 @@ func detachedState(s State) State {
 	s.Items = slices.Clone(s.Items)
 	s.Steering = slices.Clone(s.Steering)
 	s.FollowUp = slices.Clone(s.FollowUp)
-	s.extensionState = extensionState{}
+	s.projection = nil
 	return s
 }
 
@@ -86,14 +86,14 @@ func (p SnapshotPreparation) Prepare(state, entries, stats json.RawMessage) (*Pr
 		if err := next.LoadState(state); err != nil {
 			return nil, err
 		}
-		out.reset = p.base.loadedState && p.base.ID != "" && next.ID != "" && next.ID != p.base.ID
 	}
 	if out.hasEntries {
 		parsed, err := next.parsedSnapshot(entries)
 		if err != nil {
 			return nil, err
 		}
-		out.path, out.branched = parsed.path, next.loadParsedEntries(parsed)
+		out.path = parsed.path
+		next.loadParsedEntries(parsed)
 	}
 	var err error
 	if len(stats) > 0 {
@@ -123,8 +123,8 @@ func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot
 	if err != nil {
 		return header, nil, err
 	}
-	out := &PreparedSnapshot{hasEntries: true, preview: preparePreviewMetadata(entries, parsed)}
-	out.path, out.branched = parsed.path, next.loadParsedEntries(parsed)
+	out := &PreparedSnapshot{hasEntries: true, path: parsed.path, preview: preparePreviewMetadata(entries, parsed)}
+	next.loadParsedEntries(parsed)
 	out.state = next
 	return header, out, nil
 }
@@ -140,9 +140,6 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 	// applied to the current owner, preserving fields omitted by endpoints
 	// (for example a queue cleared while the history command was running).
 	next := *s
-	// LoadState and LoadStats replace fields without mutating their previous
-	// storage. Leave the owner's projector detached until the reset below.
-	next.extensionState = extensionState{}
 	if len(p.stateData) > 0 {
 		_ = next.LoadState(p.stateData) // Validated during preparation.
 	}
@@ -165,13 +162,7 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 				break
 			}
 		}
-	}
-	next.extensionState = s.extensionState
-	if p.reset {
-		next.extensionState.Reset()
-	}
-	if p.hasEntries {
-		next.replayExtensions(p.path, p.branched)
+		next.replayExtensions(p.path)
 		next.project()
 	}
 	*s = next

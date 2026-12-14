@@ -183,7 +183,7 @@ export interface TranscriptProps {
  * The main column shared by the transcript and everything under it (the
  * composer and composer.above): the same width and side padding, so their
  * edges line up. Put content inside an element with this class. Its text is
- * at most --mg-column wide (760, 900 or 1200px; the user's /width, set on
+ * at most --mg-column wide (760, 900 or 1200px; the user's width setting, set on
  * <html> by src/stores/ui.ts), and it narrows with the window or when the
  * details pane takes room.
  */

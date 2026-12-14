@@ -113,8 +113,15 @@ func (c *Client) LoadCached() Snapshot {
 }
 
 // Fetch uses only the fixed endpoint, and never exposes raw HTTP/JSON errors
-// (which may contain credentials). The UI serializes refreshes per provider.
+// (which may contain credentials).
 func (c *Client) Fetch() (Snapshot, error) {
+	return c.FetchContext(context.Background())
+}
+
+func (c *Client) FetchContext(parent context.Context) (Snapshot, error) {
+	if err := parent.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	c.mu.Lock()
 	if c.ctx.Err() != nil {
 		c.mu.Unlock()
@@ -123,12 +130,17 @@ func (c *Client) Fetch() (Snapshot, error) {
 	c.pending.Add(1)
 	c.mu.Unlock()
 	defer c.pending.Done()
+	// Either the caller dropping demand or Client.Close must stop the request.
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer stop()
 	r, in, err := c.credentials()
 	empty := Snapshot{LoggedIn: in}
 	if !in || err != nil {
 		return empty, err
 	}
-	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, usageURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, usageURL, nil)
 	if err != nil {
 		return empty, errUnavailable
 	}
@@ -155,9 +167,9 @@ func (c *Client) Fetch() (Snapshot, error) {
 	if err != nil {
 		return empty, err
 	}
-	if c.ctx.Err() != nil {
+	if ctx.Err() != nil || c.ctx.Err() != nil {
 		return empty, errUnavailable
 	}
-	quota.Save(context.Background(), path, s)
+	quota.Save(ctx, path, s)
 	return s, nil
 }

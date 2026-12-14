@@ -9,11 +9,12 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Ported from pi-goui internal/core/render/dashboard_quota.go: the sidebar's
-// plan-usage row (PlanUsageLine), its hover detail (PlanUsageFrame) and the
-// dashboard widget body (planUsageRows), shared by both.
+// compact row (PlanUsageLine), hover detail (PlanUsageFrame) and dashboard
+// body (meterRows). Plugins supply titles, labels, values and alert colors.
 
 // PlanQuota contains presentation data only. The caller supplies Now (the
 // daemon's clock); rendering never reads the clock, credentials or network.
@@ -22,28 +23,67 @@ type PlanQuota struct {
 	Short            string  // Compact name for the sidebar status line; derived when empty.
 	RemainingPercent float64 // Known, finite shares only.
 	ResetAt          time.Time
-	Credits          *float64
-	UnlimitedCredits bool
 	Now              time.Time
+	Tone             string // "", "warning" or "danger"
 }
 
-// quotaAlert is the color for a plan that is running out: the warning color at
-// 25% remaining or less, the error color at 10% or less. Otherwise it is empty.
-func quotaAlert(value float64, t config.Theme) string {
-	switch {
-	case value <= 10:
+// toneColor is the alert color a plugin chose for a meter, or "".
+func toneColor(tone string, t config.Theme) string {
+	switch tone {
+	case "danger":
 		return t.Error
-	case value <= 25:
+	case "warning":
 		return t.Warning
 	}
 	return ""
 }
 
-// PlanUsageLine is the sidebar summary: remaining percentages only, joined
+// PluginMeters adapts both sidebar and Dashboard meters for the same renderer.
+func PluginMeters(meters []view.PluginMeter, now time.Time) []PlanQuota {
+	out := make([]PlanQuota, 0, len(meters))
+	for _, v := range meters {
+		label := oneLine(v.Label)
+		if label == "" || !(v.Percent >= 0 && v.Percent <= 100) {
+			continue
+		}
+		q := PlanQuota{Label: label, Short: oneLine(v.Short), RemainingPercent: v.Percent, Tone: v.Tone, Now: now}
+		if v.ResetAt > 0 {
+			q.ResetAt = time.UnixMilli(v.ResetAt)
+		}
+		out = append(out, q)
+	}
+	return out
+}
+
+// PlanDetail is a text row shown only in the hover detail: never in the
+// compact row or on the Dashboard. Value is display text such as "42%".
+type PlanDetail struct {
+	Label, Value, Tone string
+	ResetAt, Now       time.Time
+}
+
+// PluginDetails adapts footer detail rows; rows without text are dropped.
+func PluginDetails(details []view.PluginFooterDetail, now time.Time) []PlanDetail {
+	var out []PlanDetail
+	for _, v := range details {
+		label, value := oneLine(v.Label), oneLine(v.Value)
+		if label == "" || value == "" {
+			continue
+		}
+		d := PlanDetail{Label: label, Value: value, Tone: v.Tone, Now: now}
+		if v.ResetAt > 0 {
+			d.ResetAt = time.UnixMilli(v.ResetAt)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// PlanUsageLine is the sidebar summary: meter percentages only, joined
 // by dim separators ("12% | 42% | 12%"). When they do not all fit, the
 // leading whole percentages are kept and " | …" marks the rest (only the
 // first share alone may appear without the mark when nothing more fits). Percentages
-// keep their alert colors and are never cut; it returns "" when not even one
+// keep their tone colors and are never cut; it returns "" when not even one
 // fits. The caller aligns it.
 func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 	if width <= 0 || len(quotas) == 0 {
@@ -53,7 +93,7 @@ func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 	sep := paint(" | ", dim)
 	shares := make([]string, len(quotas))
 	for i := range quotas {
-		color := cmp.Or(quotaAlert(quotas[i].RemainingPercent, t), t.Text)
+		color := cmp.Or(toneColor(quotas[i].Tone, t), t.Text)
 		shares[i] = paint(quotaPercent(quotas[i].RemainingPercent), color)
 	}
 	if s := strings.Join(shares, sep); ansi.StringWidth(s) <= width {
@@ -83,24 +123,52 @@ func planUsageMinWidth(quotas []PlanQuota) int {
 	return w
 }
 
-// PlanUsageFrame is the framed detail shown for the sidebar summary: a title
-// and one row per plan at exactly the given outer width.
-func PlanUsageFrame(quotas []PlanQuota, width int, t config.Theme) []string {
-	width = max(5, width)
-	inner := width - 4
-	content := []string{"\x1b[1m" + paint(fit("󰑐 "+tr(t, "PLAN USAGE", "套餐用量"), inner), t.Text) + "\x1b[22m", ""}
-	content = append(content, planUsageRows(quotas, inner, t)...)
-	return sidebarBox(content, width, t, true, nil)
+// PlanUsageFrame is the framed detail shown for the sidebar summary: the
+// plugin's title, one row per meter, then one text row per detail, at
+// exactly the given outer width.
+func PlanUsageFrame(title string, quotas []PlanQuota, width int, t config.Theme, details ...PlanDetail) []string {
+	rows, _ := PlanUsageFrameIn(title, quotas, width, math.MaxInt, 0, t, details...)
+	return rows
 }
 
-// planUsageRows lists each signed-in subscription as name, rail, remaining
-// share and time to reset, in columns shared by every row (pi-goui's
-// dashboard quotaWidget body).
-func planUsageRows(quotas []PlanQuota, w int, t config.Theme) []string {
-	w = max(1, w)
-	if len(quotas) == 0 {
-		return widgetLines(tr(t, "No plan usage available", "暂无套餐用量数据"), w, t.Muted)
+// PlanUsageFrameIn is PlanUsageFrame limited to height rows. A taller detail
+// keeps its title and border and shows the rows from top, clamped and
+// returned, with a position hint in place of the blank line. It is nil when
+// even one row cannot fit.
+func PlanUsageFrameIn(title string, quotas []PlanQuota, width, height, top int, t config.Theme, details ...PlanDetail) ([]string, int) {
+	width = max(5, width)
+	inner := width - 4
+	body := planUsageRows(quotas, inner, t, details)
+	head := "\x1b[1m" + paint(fit(oneLine(title), inner), t.Text) + "\x1b[22m"
+	if len(body)+4 <= height {
+		return sidebarBox(append([]string{head, ""}, body...), width, t, true, nil), 0
 	}
+	shown := height - 4
+	if shown < 1 {
+		return nil, 0
+	}
+	top = max(0, min(top, len(body)-shown))
+	hint := fmt.Sprintf("↕ %d-%d/%d", top+1, top+shown, len(body))
+	content := append([]string{head, paint(fit(hint, inner), t.Muted)}, body[top:top+shown]...)
+	return sidebarBox(content, width, t, true, nil), top
+}
+
+func planUsageRows(quotas []PlanQuota, inner int, t config.Theme, details []PlanDetail) []string {
+	content := meterRows(quotas, inner, t)
+	for _, d := range details {
+		value := d.Value
+		q := PlanQuota{ResetAt: d.ResetAt, Now: d.Now}
+		if reset := quotaCountdown(&q); reset != "" {
+			value += " " + reset
+		}
+		content = append(content, valueRow(d.Label, value, inner, t, cmp.Or(toneColor(d.Tone, t), t.Text))...)
+	}
+	return content
+}
+
+// meterRows uses shared columns for the name, rail, share and reset countdown.
+func meterRows(quotas []PlanQuota, w int, t config.Theme) []string {
+	w = max(1, w)
 	type row struct{ label, share, reset string }
 	items := make([]row, len(quotas))
 	labelWidth, shareWidth, resetWidth := 0, 0, 0
@@ -122,11 +190,11 @@ func planUsageRows(quotas []PlanQuota, w int, t config.Theme) []string {
 	for i, item := range items {
 		value := quotas[i].RemainingPercent
 		accent, shareColor := t.Accent, t.Text
-		if alert := quotaAlert(value, t); alert != "" {
-			accent, shareColor = alert, alert
+		if c := toneColor(quotas[i].Tone, t); c != "" {
+			accent, shareColor = c, c
 		}
 		if cells < 3 { // No room for a rail: keep the name and both values.
-			rows = append(rows, tokenRow(item.label, strings.TrimSpace(item.share+" "+item.reset), w, t)...)
+			rows = append(rows, valueRow(item.label, strings.TrimSpace(item.share+" "+item.reset), w, t, shareColor)...)
 			continue
 		}
 		label := ansi.Truncate(item.label, labelWidth, "…")
@@ -176,7 +244,10 @@ func widgetLines(s string, width int, color string) []string {
 }
 
 func tokenRow(label, value string, w int, t config.Theme) []string {
-	color := Variant(value == "—", t.Muted, t.Text)
+	return valueRow(label, value, w, t, Variant(value == "—", t.Muted, t.Text))
+}
+
+func valueRow(label, value string, w int, t config.Theme, color string) []string {
 	gap := w - ansi.StringWidth(label) - ansi.StringWidth(value)
 	if gap >= 1 {
 		return []string{paint(label, t.Muted) + strings.Repeat(" ", gap) + paint(value, color)}

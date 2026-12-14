@@ -1,9 +1,6 @@
 package tui
 
 import (
-	"slices"
-	"strings"
-
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
@@ -12,7 +9,7 @@ import (
 // user explicitly retrieves them, or a receipt proves they weren't sent.
 func (m *Model) holdInput(t *tab, id string, body echo) {
 	maputil.Put(&t.uncertain, id, body)
-	m.warn(m.tr("Input outcome unknown · not resent · /recover-input ", "输入结果未知 · 未自动重发 · /recover-input ") + line(id))
+	m.warn(m.tr("Input outcome unknown · not resent · ", "输入结果未知 · 未自动重发 · ") + m.keyLabel("mogu.session.pending") + " · " + line(id))
 }
 
 func (m *Model) holdOperation(t *tab, id string) {
@@ -45,29 +42,15 @@ func (m *Model) detachInput(t *tab) {
 	t.sending, t.creating, t.sendingOp, t.echo = false, false, "", nil
 }
 
-func (m *Model) recoverInput(id string) tea.Cmd {
-	t := m.cur
-	if id == "" && len(t.uncertain) == 1 {
-		for key := range t.uncertain {
-			id = key
-		}
-	}
+func (m *Model) recoverInput(t *tab, id string) tea.Cmd {
 	body, ok := t.uncertain[id]
 	if !ok {
-		var ids []string
-		for key := range t.uncertain {
-			ids = append(ids, line(key))
-		}
-		slices.Sort(ids)
-		if len(ids) == 0 {
-			m.notice(m.tr("No uncertain input to retrieve", "没有可取回的未知结果输入"))
-		} else {
-			m.notice("/recover-input <id>: " + strings.Join(ids, ", "))
-		}
-		return nil
+		return m.warn(m.tr("Input no longer pending", "输入已不再待处理"))
+	}
+	if t.editor.Value() != "" || len(t.images) != 0 || t.pasting > 0 {
+		return m.warn(m.tr("Save or clear the current draft before retrieving input", "请先保存或清空当前草稿，再取回输入"))
 	}
 	delete(t.uncertain, id)
-	t.clearImages()
 	t.restoreDraft(body.draft, body.images)
 	return m.warn(m.tr("Input retrieved, not sent · check delivery before sending", "输入已取回，未发送 · 再次发送前请核对是否已送达"))
 }

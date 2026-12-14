@@ -135,7 +135,7 @@ func highlightSweep(frame, width int) func(int) float64 {
 }
 
 // animateTodoText uses the working message's sweep with a lower neutral-gray
-// highlight. Only the number and task are passed to this sweep.
+// highlight. Only the task text is passed to this sweep.
 func animateTodoText(content string, frame int) string {
 	plain := ansi.Strip(content)
 	sweep := highlightSweep(frame, ansi.StringWidth(plain))

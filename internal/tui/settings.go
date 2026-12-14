@@ -6,12 +6,9 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
 // ---- settings (/setting) ----
@@ -50,101 +47,67 @@ func (m *Model) refreshSettings(p *popup, selected string) {
 		{value: "dashboard", label: "Dashboard", detail: fmt.Sprintf(m.tr("%d/%d widgets shown", "显示 %d/%d 个组件"), shown, len(layout)), hint: m.tr("Show, hide or reorder widgets", "选择要显示的组件并调整顺序")},
 		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.language), hint: m.tr("Switch the interface language", "切换界面显示语言")},
 		{value: "messages", label: m.tr("Message style", "消息列表样式"), detail: m.messageStyleName(), hint: m.tr("Cycle conversation layouts", "切换对话消息的排版")},
-		{value: "links", label: m.tr("Clicking files and links", "点击文件和链接"), detail: m.linkClickName(), hint: m.tr("Choose what a click does", "选择单击时打开还是复制")},
+		{value: "links", label: m.tr("File and link clicks", "点击文件和链接"), detail: m.linkClickName(m.opts.LinkClick), hint: m.tr("Choose what a click does", "选择单击时打开还是复制")},
+		{value: "plugins", label: m.tr("Plugins", "插件"), detail: m.tr("Lua plugins", "Lua 插件"), hint: m.tr("Manage plugins for all clients of this daemon", "管理当前 daemon 的插件，启停影响所有客户端")},
+		{value: "terminal", label: m.tr("Terminal", "终端"), detail: m.terminalModeName(), hint: m.tr("Terminal mode and floating size", "终端类型与悬浮尺寸")},
 	}
 	p.selected = 0
 	p.selectValue(selected)
 	p.help = m.keyLabel("tui.select.confirm") + m.tr(" open/switch · ", " 打开/切换 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 }
 
-// Wide terminals get a detail pane. On shorter or narrower terminals, keep
-// the values inline so inspecting a preference never requires another screen.
-func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
-	boxW := min(100, w-2)
-	inner := boxW - 6 // rounded frame and two cells of padding on either side
+// settingDetailRows fits the theme sample below the value and its hint.
+const settingDetailRows = 10
+
+func (m *Model) settingDetails(o option, width, height int) []string {
 	t := m.opts.Theme
-	body := func(s string) string { return "  " + fit(s, inner) + "  " }
-	right := func(s string, width int) string {
-		s = ansi.Truncate(s, width, "…")
-		return strings.Repeat(" ", max(0, width-ansi.StringWidth(s))) + s
+	var rows []string
+	for _, s := range wrapText(line(o.detail), width) {
+		rows = append(rows, bold(s, t.Accent))
 	}
-	labelW := (inner - 4) / 2
-	valueW := inner - 4 - labelW
-	columns := func(marker, label, value string) string {
-		return body(marker + clip(label, labelW) + "  " + right(value, valueW))
+	rows = paintWrapped(append(rows, ""), o.hint, width, t.Muted)
+	if len(rows)+1 >= height {
+		return rows
 	}
-	rule := body(paint(strings.Repeat("─", inner), t.Border))
-	selected := p.options[p.selected]
-	wide := boxW >= 84 && avail >= 20
-	leftW := inner * 11 / 20
-	rightW := inner - leftW - 3
-	split := func(left, right string) string {
-		return body(fit(left, leftW) + paint(" │ ", t.Border) + fit(right, rightW))
-	}
-	position := fmt.Sprintf("%d / %d", p.selected+1, len(p.options))
-	header := body(fit(bold(p.title, t.Accent), inner-ansi.StringWidth(position)) + paint(position, t.Muted))
-	columnHeader := columns("  ", paint(m.tr("Preference", "设置项"), t.Muted), paint(m.tr("Current value", "当前值"), t.Muted))
-	if wide {
-		columnHeader = split(paint(m.tr("Preferences", "设置项"), t.Muted), paint(m.tr("Selected preference", "所选设置"), t.Muted))
-	}
-	rows := []string{
-		"", header,
-		body(paint(m.tr("Appearance & interaction", "外观与交互"), t.Muted)),
-		columnHeader, rule,
-	}
-	const footerRows = 3
-	room := avail - len(rows) - footerRows
-	stride := render.Variant(room >= 2*len(p.options), 2, 1)
-	g := p.settingsWindow(boxW, len(rows), room/stride)
-	g.optionStride = stride
-	n := g.rows
-	var detail []string
-	if wide {
-		g.optionRight = 3 + leftW
-		detail = append(detail, bold(line(selected.label), t.Text), "", paint(m.tr("Current value", "当前值"), t.Muted))
-		for _, s := range wrapText(selected.detail, rightW) {
-			detail = append(detail, bold(s, t.Accent))
+	rows = append(rows, "")
+	var extra string
+	switch o.value {
+	case "theme":
+		sample := m.themeSample()
+		if len(rows)+len(sample) <= height {
+			return append(rows, sample...)
 		}
-		detail = append(detail, "")
-		detail = paintWrapped(detail, selected.hint, rightW, t.Muted)
-	}
-	selectedStyle := lipgloss.NewStyle().Bold(true)
-	if t.Accent != "" {
-		selectedStyle = selectedStyle.Foreground(lipgloss.Color(t.Accent))
-	}
-	if t.UserBackground != "" {
-		selectedStyle = selectedStyle.Background(lipgloss.Color(t.UserBackground))
-	}
-	for i := p.top; i < p.top+n; i++ {
-		o := p.options[i]
-		marker, label, value := "  ", line(o.label), line(o.detail)
-		if wide {
-			content := "  " + label
-			if i == p.selected {
-				content = selectedStyle.Render(clip("▸ "+label, leftW))
+		return append(rows, paint("■■ ", t.Accent)+paint("■■ ", t.Text)+paint("■■ ", t.Muted)+paint("■■", t.Success))
+	case "dashboard":
+		var widgets []string
+		for _, widget := range m.opts.Dashboard.Normalized() {
+			if !widget.Hidden {
+				widgets = append(widgets, m.dashboardWidgetName(widget.ID))
 			}
-			k := (i - p.top) * stride
-			rows = append(rows, split(content, rowAt(detail, k)), split("  "+paint(value, t.Muted), rowAt(detail, k+1)))
-			continue
 		}
-		rail := "  "
-		if i == p.selected {
-			marker, rail = bold("▸ ", t.Accent), paint("│ ", t.Accent)
-			label, value = bold(label, t.Accent), bold(value, t.Accent)
+		extra = strings.Join(widgets, " · ")
+	case "sidebar":
+		extra = m.keyLabel("mogu.sidebar.toggle") + m.tr("  Show/hide sidebar", "  显示/隐藏侧栏")
+	case "plugins":
+		extra = m.tr("Open a plugin to change its status or local settings", "打开插件可调整启用状态和该插件的本机设置")
+	case "language":
+		extra = m.tr("Switch to: ", "切换到：") + languageName(m.nextLanguage())
+	case "links":
+		extra = m.tr("Switch to: ", "切换到：") + m.linkClickName(m.nextLinkClick())
+	case "messages":
+		switch t.MessageStyle {
+		case config.MessageStyle2:
+			extra = m.tr("Borderless messages with soft backgrounds", "无边框，使用柔和的背景色")
+		case config.MessageStyle3:
+			extra = m.tr("Left markers and highlighted user messages", "左侧标记发言者，高亮用户消息")
+		default:
+			extra = m.tr("Bordered messages", "消息带边框")
 		}
-		rows = append(rows, columns(marker, label, value))
-		if stride == 2 {
-			rows = append(rows, body(rail+paint(line(o.hint), t.Muted)))
-		}
+	case "terminal":
+		extra = fmt.Sprintf(m.tr("Floating size: %d%% × %d%%", "悬浮尺寸：%d%% × %d%%"), m.opts.TerminalWidth, m.opts.TerminalHeight)
+		extra += "\n" + m.keyLabel("mogu.terminal.toggle") + m.tr("  Show/hide terminal", "  显示/隐藏终端")
 	}
-	action := render.Variant(selected.value == "theme" || selected.value == "dashboard", m.tr("open", "打开"), m.tr("switch", "切换"))
-	help := m.keyLabel("tui.select.confirm") + " " + action + "  ·  " + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
-	if n < len(p.options) {
-		help = fmt.Sprintf("%d–%d/%d  ·  %s", p.top+1, p.top+n, len(p.options), help)
-	}
-	rows = append(rows, rule, body(paint(help, t.Muted)), "")
-	g.h = len(rows)
-	return frame.Outline("popup", rows, boxW, true, "", t), g
+	return paintWrapped(rows, extra, width, t.Text)
 }
 
 // messageStyleName describes the message list style.
@@ -153,9 +116,17 @@ func (m *Model) messageStyleName() string {
 	return "style " + itoa(max(1, style+1))
 }
 
+func (m *Model) nextLanguage() i18n.Language {
+	return render.Variant(m.language == i18n.Chinese, i18n.English, i18n.Chinese)
+}
+
+func (m *Model) nextLinkClick() string {
+	return render.Variant(m.opts.LinkClick == config.LinkClickCopy, config.LinkClickOpen, config.LinkClickCopy)
+}
+
 // linkClickName describes what clicking a file or link does.
-func (m *Model) linkClickName() string {
-	if m.opts.LinkClick == config.LinkClickCopy {
+func (m *Model) linkClickName(mode string) string {
+	if mode == config.LinkClickCopy {
 		return m.tr("Copy to the clipboard", "复制到剪贴板")
 	}
 	return m.tr("Open (browser / $EDITOR)", "打开（浏览器 / $EDITOR）")
@@ -170,8 +141,10 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 		return m.settingsDashboard(p)
 	case "sidebar":
 		cmd = m.sidebarCommand(render.Variant(m.opts.SidebarRight, "left", "right"))
+	case "plugins":
+		return m.settingsPlugins(p)
 	case "language":
-		next := render.Variant(m.language == i18n.Chinese, i18n.English, i18n.Chinese)
+		next := m.nextLanguage()
 		m.setLanguage(next)
 		if err := config.SaveLanguage(next); err != nil {
 			m.fail(m.tr("Language switched, but saving failed: ", "语言已切换，但保存失败：") + err.Error())
@@ -179,8 +152,10 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 			m.notice(m.tr("Language saved: ", "语言已保存：") + languageName(next))
 		}
 	case "links":
-		m.opts.LinkClick = render.Variant(m.opts.LinkClick == config.LinkClickCopy, config.LinkClickOpen, config.LinkClickCopy)
-		m.settingSaved(config.SaveLinkClick(m.opts.LinkClick), m.tr("Clicking files and links: ", "点击文件和链接：")+m.linkClickName())
+		m.opts.LinkClick = m.nextLinkClick()
+		m.settingSaved(config.SaveLinkClick(m.opts.LinkClick), m.tr("Clicking files and links: ", "点击文件和链接：")+m.linkClickName(m.opts.LinkClick))
+	case "terminal":
+		return m.settingsTerminal(p)
 	case "messages":
 		styles := config.MessageStyles()
 		next := styles[(slices.Index(styles, m.opts.Theme.MessageStyle)+1)%len(styles)]
@@ -202,16 +177,19 @@ func (m *Model) settingSaved(err error, notice string) {
 	}
 }
 
-// The two subpages reuse their parent popup. Restore its handlers on return.
+// Keep the main list and its viewport intact while the same popup routes
+// input to the right column. A section must not reuse the menu's backing array.
 func (p *popup) settingPage(id string, page any) func(*Model) tea.Cmd {
 	choose := p.choose
+	p.settingsNav = &popup{options: p.options, selected: p.selected, top: p.top}
+	p.options = nil
 	p.stash, p.selected, p.top = page, 0, 0
 	return func(m *Model) tea.Cmd {
 		p.stash, p.cancel, p.extra, p.move, p.choose = nil, nil, nil, nil, choose
 		if page == m.themePreview {
 			m.themePreview = nil
 		}
-		p.top = 0
+		p.top, p.settingsNav = p.settingsNav.top, nil
 		m.refreshSettings(p, id)
 		m.push(p)
 		return nil
@@ -224,66 +202,4 @@ func (p *popup) settingsWindow(width, y, room int) popupGeom {
 	p.top = max(0, min(p.top, len(p.options)-n))
 	p.top = max(p.selected-n+1, min(p.top, p.selected))
 	return popupGeom{active: true, w: width, optionY: y, rows: n, first: p.top}
-}
-
-// Both preview pages show a list on the left and a sample if it fits.
-func (m *Model) renderSettingsPage(p *popup, w, h int) ([]string, popupGeom) {
-	themes, palettePage := p.stash.(*themePage)
-	if w < render.Variant(palettePage, 24, 26) || h < 7 {
-		return m.compactPopup(p, w, h, p.visible())
-	}
-	bw := min(100, w-2)
-	inner := bw - 4
-	wide := bw >= render.Variant(palettePage, 65, 66) && h >= 11
-	listW := render.Variant(wide, inner/2, inner)
-	sampleW := inner - listW - 3
-	row := func(s string) string { return " " + fit(s, inner) + " " }
-	t := m.opts.Theme
-	rows := []string{"", row(bold(p.title, t.Accent))}
-	frameTheme := t
-	var sample []string
-	var footer string
-	room := h - 5 // borders, title, column heading (or compact preview), help
-	if palettePage {
-		room = min(room, 14)
-		o := p.options[p.selected]
-		frameTheme = themes.palettes[o.value]
-		preview := bold(m.tr("Preview", "预览"), frameTheme.Accent)
-		if wide {
-			rows = append(rows, row(fit(paint(m.tr("Palette", "配色方案"), t.Muted), listW)+" │ "+preview))
-			sample = m.themeSample(o.label, frameTheme, sampleW)
-		} else {
-			footer = preview + "  " + paint(m.tr("✓ Ready", "✓ 就绪"), frameTheme.Success)
-		}
-	} else {
-		title, lines := m.dashboardSample(p.stash.(*dashboardPage), w, listW, sampleW)
-		rows = append(rows, row(paint(title, t.Muted)))
-		sample = lines
-	}
-	g := p.settingsWindow(bw, len(rows), room)
-	if wide {
-		g.optionRight = 2 + listW
-	}
-	for i, o := range p.options[p.top : p.top+g.rows] {
-		s := "  " + o.label
-		if p.top+i == p.selected {
-			s = bold("▸ "+o.label, t.Accent)
-		}
-		if o.current {
-			s += " ✓"
-		}
-		if wide || !palettePage {
-			s = clip(s, listW)
-		}
-		if wide {
-			s += " │ " + rowAt(sample, i)
-		}
-		rows = append(rows, row(s))
-	}
-	if footer != "" {
-		rows = append(rows, row(footer))
-	}
-	rows = append(rows, row(paint(p.help, t.Muted)), "")
-	g.h = len(rows)
-	return frame.Outline("popup", rows, bw, true, "", frameTheme), g
 }

@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { routeLabel } from '@/stores/routes'
 import { handoffCaption } from './handoff'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import type { Item } from '@/protocol/types'
+import { connection } from '@/stores/connection'
 import { COLUMN_CLASS, GUTTER_VAR, type TranscriptProps } from '@/ext'
 import { activeTab, tabBySession, tabMeta } from '@/stores/sessions'
 import { historyFailed, historyRead, historyViewport, loadDeferred, loadOlder } from '@/stores/sessionHistory'
 import { t } from '@/lib/i18n'
 import { Icon, Region } from '@/ui'
 import { ui } from '@/stores/ui'
-import { buildBlocks, type Block, type BlockCache } from './blocks'
+import { buildBlocks, isToolItem, type Block, type BlockCache } from './blocks'
 import { recordRun, runStatsFor } from './stats'
 import UserMessage from './UserMessage.vue'
 import ImageStrip from './ImageStrip.vue'
@@ -61,9 +63,47 @@ function measureSoon() {
 }
 watch([() => tab.value?.snapshot, () => tab.value?.phase], measureSoon, { flush: 'post' })
 
+// A large running tool can alternate between a full item and a deferred
+// marker on each window reset. Hold just its last render, never its data in
+// the new snapshot: history reads must still validate the new revision.
+const liveTail = shallowRef<{ item: Item; index: number }>()
+watch([activeTab, () => tab.value?.session, () => tab.value?.logicalId, () => connection.generation, () => connection.state], () => {
+  liveTail.value = undefined
+}, { flush: 'sync' })
+watch(() => props.items, items => {
+  const item = items?.at(-1)
+  const owner = tab.value
+  if (!owner || owner !== activeTab.value || !owner.session || owner.phase !== 'ready' || connection.state !== 'open' ||
+      !item?.running || !item.id || !isToolItem(item) || item.toolSummary || item.error) {
+    liveTail.value = undefined
+    return
+  }
+  const index = itemBase.value + items.length - 1
+  const last = liveTail.value
+  if (!item.deferredBytes) liveTail.value = { item, index }
+  else if (!last || last.index !== index || last.item.id !== item.id || last.item.role !== item.role ||
+           last.item.segmentId !== item.segmentId || last.item.source !== item.source ||
+           (item.toolId && item.toolId !== last.item.toolId) || (item.toolName && item.toolName !== last.item.toolName)) {
+    liveTail.value = undefined
+  }
+}, { immediate: true })
+const refreshing = computed(() => {
+  const last = liveTail.value
+  return last && props.items?.at(-1)?.deferredBytes && tab.value && !historyFailed(tab.value, last.index) ? last : undefined
+})
+// An uninterrupted stream can postpone the history reader's quiet period.
+// Don't keep displaying an old progress report indefinitely in that case.
+watch(refreshing, (last, _, cleanup) => {
+  if (!last) return
+  const timer = setTimeout(() => { liveTail.value = undefined }, 15000)
+  cleanup(() => clearTimeout(timer))
+})
+
 let cache: BlockCache | undefined
 const blocks = computed<Block[]>(() => {
-  const r = buildBlocks(props.items ?? [], cache, { thinking: ui.showThinking, itemBase: itemBase.value })
+  const items = props.items ?? []
+  const visible = refreshing.value ? [...items.slice(0, -1), refreshing.value.item] : items
+  const r = buildBlocks(visible, cache, { thinking: ui.showThinking, itemBase: itemBase.value })
   cache = r.cache
   return r.blocks
 })
@@ -198,7 +238,7 @@ function snapshot() {
   anchor = found ? { el: found, top: found.getBoundingClientRect().top - top } : null
 }
 
-// Showing or hiding thinking (/thoughts) removes elements above and inside
+// Showing or hiding thinking (Settings) removes elements above and inside
 // the view. Keep the text on screen still: when the anchor sits in a
 // thinking block that is about to go, anchor on what follows it instead,
 // at the place the thinking block started.
@@ -342,9 +382,11 @@ watch(
 
 <template>
   <div class="absolute inset-0 flex flex-col">
+    <!-- Keep absolutely positioned content (including sr-only history labels)
+         inside this scrollport so it cannot extend the mobile shell's scroll range. -->
     <div
       ref="scroller"
-      class="min-h-0 flex-1 overflow-y-auto focus-visible:outline-none [overflow-anchor:none] [scrollbar-gutter:stable]"
+      class="relative min-h-0 flex-1 overflow-y-auto focus-visible:outline-none [overflow-anchor:none] [scrollbar-gutter:stable]"
       tabindex="-1"
       data-testid="transcript"
       @scroll.passive="onScroll"
@@ -376,6 +418,8 @@ watch(
             <OtherView v-else :block="block" />
           </div>
         </template>
+        <!-- Keep the refresh in the normal viewport-driven chunk queue without a visible skeleton. -->
+        <div v-if="refreshing" class="mg-history-stub" :data-history-index="refreshing.index" aria-busy="true" />
         <template v-if="tab && !readonly">
           <div v-if="pending || tab.firstEcho?.images?.length" class="mb-5 flex flex-col items-end gap-1.5" data-testid="pending">
             <ImageStrip v-if="tab.firstEcho?.images?.length" :images="tab.firstEcho.images" align="right" />

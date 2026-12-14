@@ -49,7 +49,11 @@ func TestMultiDaemonActive(t *testing.T) {
 	features := []string{proto.FeatureLogicalSessions, proto.FeaturePlugins}
 	sidebar := func(text string) proto.Frame {
 		items := []view.PluginCard{{ID: "demo.note", Title: "Note", Text: text}}
-		return proto.Frame{Event: proto.EventPluginSidebarChanged, Data: raw(proto.PluginSidebar{Items: items})}
+		v := proto.PluginSidebar{Items: items}
+		if text == "New note B" { // the full replacement also carries the footer
+			v.Footer = &view.PluginFooter{Title: "Quota B", Meters: []view.PluginMeter{{Label: "Codex", Percent: 77}}}
+		}
+		return proto.Frame{Event: proto.EventPluginSidebarChanged, Data: raw(v)}
 	}
 	nowB := time.Now().Add(-2 * time.Hour)
 	row := proto.SessionInfo{Session: "a", LogicalID: "shared", Cwd: "/project", Title: "Build B", Status: proto.StatusWorking,
@@ -149,6 +153,10 @@ func TestMultiDaemonActive(t *testing.T) {
 	next = m.handle(watchStep(t, next))
 	mustContain(t, m, "New note B")
 	mustNotContain(t, m, "Parked B")
+	// The browsed workspace's footer comes from its own daemon, not A's.
+	if _, meters := m.footerMeters(); len(meters) != 1 || meters[0].RemainingPercent != 77 || m.info.PluginFooter != nil {
+		t.Fatalf("workspace footer %+v, foreground %+v", meters, m.info.PluginFooter)
+	}
 	require.That(t, m.cur == original && m.cur.editor.Value() == "private draft A" && m.daemonKey() == keyA)
 	require.That(t, req(t, b).Method == proto.MethodClientEnableFeatures && req(t, b).Method == proto.MethodSessionsLive)
 	require.That(t, m.parked[url].cards[bee].status == "working" && len(m.sideChoices().open) == 3)

@@ -490,11 +490,11 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	x.editor.SetValue("safe")
 	m.receive(client.Message{Frame: proto.Frame{Event: proto.EventSessionEditor, Data: raw(proto.EditorText{Session: "h", Text: "old writer"})}})
 	require.That(t, x.editor.Value() == "safe", "unscoped editor replaced draft")
-	lines := strings.Join(m.extraLines(x, 80), "\n")
+	lines := strings.Join(append(m.queueLines(x, 80), m.extraLines(x, 80)...), "\n")
 	for _, s := range []string{"cx", "high", "pi"} {
 		require.That(t, strings.Contains(lines, s), lines)
 	}
-	drain(t, m, m.routeCommand(x, "cancel-next", "queued"))
+	press(t, m, dequeueKey(m))
 	var ref proto.OperationRef
 	expect(t, d, proto.MethodSessionCancelPending, &ref)
 	require.That(t, ref.Session == "h" && ref.OperationID == "queued", ref)

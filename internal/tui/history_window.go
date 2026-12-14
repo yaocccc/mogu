@@ -2,7 +2,6 @@ package tui
 
 import (
 	"encoding/json"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,19 +81,6 @@ func (m *Model) previousHistory(t *tab) tea.Cmd {
 	}
 	t.deferred = &deferredIntent{historyTarget: historyTarget{index: -t.snapshot.ItemBase}, revision: t.snapshot.Revision}
 	return m.startDeferred(t)
-}
-
-func (m *Model) loadHistoryItem(arg string) tea.Cmd {
-	t := m.current()
-	n, err := strconv.Atoi(strings.TrimSpace(arg))
-	base := t.snapshot.ItemBase
-	if err != nil || n <= base || n-base > len(t.snapshot.Items) || t.snapshot.Items[n-1-base].DeferredBytes == 0 {
-		return m.warn(m.tr("Use /load-item with the number on a large item's placeholder", "请使用 /load-item 加大条目占位提示上的编号"))
-	}
-	if !t.ready || m.conn == nil || t.deferred != nil && t.deferred.pending {
-		return nil
-	}
-	return m.readHistoryItem(t, n-1-base)
 }
 
 // As with large-message markers, the daemon may omit an oversized ID.
@@ -233,7 +219,11 @@ func (d *deferredIntent) matches(s *proto.Snapshot) bool {
 // driven by the existing UI clock; token streams do not spawn per-patch timers.
 func (m *Model) pollDeferred(now time.Time) tea.Cmd {
 	t := m.cur
-	if t == nil || !t.ready || m.conn == nil {
+	if t == nil {
+		return nil
+	}
+	m.checkHistoryTail(t, now)
+	if !t.ready || m.conn == nil {
 		return nil
 	}
 	d := t.deferred
@@ -372,6 +362,7 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 // Keep protocol placeholders unmodified in the snapshot (patches address
 // those items by ID), and show a small, actionable notice in the transcript.
 func (m *Model) historyDisplayItems(t *tab) []view.Item {
+	m.rememberHistoryTail(t)
 	items := t.items()
 	// Copy unchanged runs only if we encounter an insertion or replacement.
 	var out []view.Item
@@ -423,9 +414,14 @@ func (m *Model) historyDisplayItems(t *tab) []view.Item {
 		}
 		if it.DeferredBytes > 0 {
 			t.hasHistoryMarkers = true
+			if last := t.historyTail; last != nil && last.historyTarget == target {
+				insert(i, last.item)
+				start++
+				continue
+			}
 			text := m.tr("Loading…", "加载中…")
 			if t.historyFailed[target] {
-				text = fmt.Sprintf(m.tr("Retry with /load-item %d", "使用 /load-item %d 重试"), target.index+1)
+				text = m.tr("Load failed · reopen the session to retry", "加载失败 · 重新打开会话以重试")
 			}
 			it = view.Item{ID: markerID(target.index), Role: "historyMarker", MessageIndex: it.MessageIndex, Text: text}
 		}
@@ -454,6 +450,9 @@ func (t *tab) indexHistoryMarkers() {
 		if err == nil && i >= 0 && i < len(t.snapshot.Items) && t.snapshot.Items[i].DeferredBytes > 0 {
 			t.historyMarkers = append(t.historyMarkers, historyMarker{t.historyItem(i), b.Start})
 		}
+	}
+	if last := t.historyTail; last != nil && !last.expires.IsZero() {
+		t.indexRefreshingTail(last)
 	}
 }
 

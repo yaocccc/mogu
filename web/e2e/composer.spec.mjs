@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
+import { env, launch, open, pairPage, pickWidth, send, serve, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 let server
@@ -55,7 +55,7 @@ test('completion, model panel, steering and stopping', async () => {
   await input.fill('/')
   await page.getByTestId('completion').waitFor()
   const labels = await options(page).evaluateAll((els) => els.map((e) => e.getAttribute('data-label')))
-  for (const want of ['/new', '/model', '/thinking', '/compact', '/abort']) assert.ok(labels.includes(want), want + ' missing in ' + labels)
+  for (const want of ['/new', '/model', '/compact', '/abort']) assert.ok(labels.includes(want), want + ' missing in ' + labels)
   assert.ok(!labels.includes('/close'), 'there is nothing to close')
   await input.fill('/comp')
   const slash = await shot(page, 'composer-slash')
@@ -233,7 +233,7 @@ test('controls in the box, the environment under it, metrics above it, at every 
   const shots = [await shot(page, 'composer-idle-light')]
 
   for (const width of ['760', '1200', '900']) {
-    await send(page, '/width ' + width)
+    await pickWidth(page, width)
     await page.waitForTimeout(250)
     const l = await layout(page)
     for (const k of ['column', 'box', 'status', 'working']) {

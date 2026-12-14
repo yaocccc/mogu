@@ -107,7 +107,7 @@ describe('TranscriptView', () => {
     expect(w.findAll('[data-stub]')).toHaveLength(0)
   })
 
-  it('hides thinking and merges the calls it separated when /thoughts is off', async () => {
+  it('hides thinking and merges the calls it separated when thinking is hidden in Settings', async () => {
     const items: Item[] = [
       { id: 'u/0', role: 'user', text: 'go' },
       { id: 'a/1', role: 'assistant', thinking: 'THINK_ONE', messageIndex: 1 },

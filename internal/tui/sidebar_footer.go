@@ -1,17 +1,19 @@
 package tui
 
 import (
-	"math"
+	"cmp"
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The sidebar footer row: the daemon selector on the left and plan usage
-// after it. Its cells come from
+// The sidebar footer row: the daemon selector on the left and a plugin's
+// meters (for example plan usage) after it. Its cells come from
 // render.SidebarFooterGeometry so hit tests match the drawing.
 
 const (
@@ -30,7 +32,7 @@ func (m *Model) footerTarget(x, y int) string {
 		return ""
 	}
 	start, inner := m.sideContent()
-	cells := render.SidebarFooterGeometry(inner, ctx.Usage, ctx.DaemonName)
+	cells := render.SidebarFooterCellsFor(inner, ctx)
 	switch cx := x - start; {
 	case cells.Daemon.Contains(cx):
 		return footerDaemon
@@ -84,57 +86,55 @@ func (m *Model) overlayAnchoredPopup(rows []string) {
 
 // Plan usage follows pi-goui internal/core/ui/sidebar_usage.go: a status row
 // pinned to the sidebar's last row and a framed detail that opens upward once
-// the pointer has rested on it. The quotas belong to the daemon host's
-// logins; they arrive through usage.plans and usage.changed only, and an
-// older daemon without them simply shows no row.
+// the pointer has rested on it. Only a plugin footer provides this row.
 
-// The plan-usage row itself never changes on hover; its detail opens once the
+// The plugin meter row itself never changes on hover; its detail opens once the
 // pointer has rested there.
 const usageHoverDelay = 200 * time.Millisecond
 
 type usageHoverState struct {
 	seq       uint64
 	on, shown bool
+	top       int // first detail row shown when the frame overflows
 }
 type usageHoverMsg struct{ seq uint64 }
 
-func (m *Model) requestUsage() tea.Cmd {
-	return m.call(request{method: proto.MethodUsagePlans}, nil)
-}
-
-// usageReady replaces the whole list (response or usage.changed).
-func (m *Model) usageReady(v proto.UsagePlans) {
-	m.usage = v.Plans
-}
-
-// displayQuota maps the wire quotas to render data on the daemon's clock, so
-// reset countdowns are right even when the two clocks differ.
-func (m *Model) displayQuota() []render.PlanQuota {
+// pluginFooter follows the daemon being browsed in the sidebar.
+func (m *Model) pluginFooter() *view.PluginFooter {
 	ws := m.sidebarScope()
-	if len(ws.usage) == 0 {
+	if (m.workspace == nil && m.conn == nil) || !slices.Contains(ws.info.Features, proto.FeaturePlugins) {
 		return nil
 	}
-	now := time.Now().Add(ws.skew)
-	var out []render.PlanQuota
-	for _, q := range ws.usage {
-		p := q.RemainingPercent
-		if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
-			continue
-		}
-		plan := render.PlanQuota{Label: q.Label, Short: q.Short, RemainingPercent: *p,
-			Credits: q.Credits, UnlimitedCredits: q.UnlimitedCredits, Now: now}
-		if q.ResetAt > 0 {
-			plan.ResetAt = time.UnixMilli(q.ResetAt)
-		}
-		out = append(out, plan)
+	if f := ws.info.PluginFooter; f != nil && (len(f.Meters) > 0 || len(f.Details) > 0) {
+		return f
 	}
-	return out
+	return nil
 }
 
-// usageRowAt reports whether screen cell (x, y) is on the plan-usage cells
+// footerDetails are the footer's hover-only rows, on the browsed daemon's clock.
+func (m *Model) footerDetails() []render.PlanDetail {
+	f := m.pluginFooter()
+	if f == nil {
+		return nil
+	}
+	return render.PluginDetails(f.Details, time.Now().Add(m.sidebarScope().skew))
+}
+
+// footerMeters maps the plugin footer to render data: the title in the UI
+// language, and countdowns on the browsed daemon's clock.
+func (m *Model) footerMeters() (string, []render.PlanQuota) {
+	f := m.pluginFooter()
+	if f == nil {
+		return "", nil
+	}
+	now := time.Now().Add(m.sidebarScope().skew)
+	return m.tr(f.Title, cmp.Or(f.TitleZh, f.Title)), render.PluginMeters(f.Meters, now)
+}
+
+// usageRowAt reports whether screen cell (x, y) is on the plugin meter cells
 // of the sidebar footer (not its daemon selector).
 func (m *Model) usageRowAt(x, y int) bool {
-	return len(m.sidebarScope().usage) > 0 && m.pointerInteractive() && m.footerTarget(x, y) == footerUsage
+	return m.pluginFooter() != nil && m.pointerInteractive() && m.footerTarget(x, y) == footerUsage
 }
 
 // trackUsageHover restarts the delay whenever the pointer enters or leaves the
@@ -146,7 +146,7 @@ func (m *Model) trackUsageHover(x, y int) tea.Cmd {
 		return nil
 	}
 	h.seq++
-	h.on, h.shown = on, false
+	h.on, h.shown, h.top = on, false, 0
 	if !on {
 		return nil
 	}
@@ -167,11 +167,14 @@ func (m *Model) usagePopup() (rows []string, x, y int, ok bool) {
 	if !m.usageHover.shown || !s.pointerKnown || !m.usageRowAt(s.pointerX, s.pointerY) {
 		return nil, 0, 0, false
 	}
-	rows = render.PlanUsageFrame(m.displayQuota(), m.lay.sideW-1, m.opts.Theme)
-	y = s.pointerY - len(rows)
-	if y < 0 {
+	title, meters := m.footerMeters()
+	// Above the pointer's row; a taller detail scrolls with the wheel.
+	rows, m.usageHover.top = render.PlanUsageFrameIn(title, meters, m.lay.sideW-1, s.pointerY,
+		m.usageHover.top, m.opts.Theme, m.footerDetails()...)
+	if len(rows) == 0 {
 		return nil, 0, 0, false
 	}
+	y = s.pointerY - len(rows)
 	// The full-screen sidebar has keyboard focus, so this is the side-by-side
 	// layout: on the right the divider is the sidebar's first column.
 	x = m.sideX()
@@ -179,6 +182,17 @@ func (m *Model) usagePopup() (rows []string, x, y int, ok bool) {
 		x++
 	}
 	return rows, x, y, true
+}
+
+// scrollUsagePopup moves an open detail by delta rows while the pointer
+// rests on the footer target; false when no detail is open there.
+func (m *Model) scrollUsagePopup(delta int) bool {
+	if !m.usageHover.shown || !m.usageRowAt(m.side.pointerX, m.side.pointerY) {
+		return false
+	}
+	m.usageHover.top = max(0, m.usageHover.top+delta)
+	m.usagePopup() // clamps top to the rows that exist
+	return true
 }
 
 func (m *Model) overlayUsagePopup(rows []string) {

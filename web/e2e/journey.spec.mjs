@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { closeSettings, env, launch, open, send, serve, shot, pairForm } from './helpers.mjs'
+import { closeSettings, env, launch, open, pickTheme, send, serve, shot, pairForm } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
@@ -73,7 +73,7 @@ function startDaemon() {
 const userMessage = (page, text) => page.locator('[data-role="user"]', { hasText: text })
 
 async function setTheme(page, theme) {
-  await send(page, '/theme ' + theme)
+  await pickTheme(page, theme)
   await until(async () => (await page.evaluate(() => document.documentElement.dataset.theme)) === theme, 5000, 'theme ' + theme)
 }
 

@@ -23,7 +23,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	"github.com/yaocccc/mogu/internal/daemon/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure"
 	"github.com/yaocccc/mogu/internal/view"
@@ -33,6 +32,7 @@ const Version = "0.1.0"
 
 type Config struct {
 	legacyDispatch           func(*handle, *routeInput) // populated only by pre-v8 test fixtures
+	notificationTransport    http.RoundTripper          // nil uses the plugin host default
 	Token, AgentDir, Cwd, Pi string
 	PiArgs                   []string
 	// An explicit registry or instance list is never augmented.
@@ -48,8 +48,8 @@ type Config struct {
 	// subscribers survives (zero means DefaultColdGrace). It covers the gap
 	// between session.open and session.subscribe and a brief reconnect.
 	ColdGrace time.Duration
-	// NoPlanUsage disables subscription quotas: no credential reads and no
-	// requests to the providers; usage.plans returns an empty list.
+	// NoPlanUsage disables quota reads and requests for all instances;
+	// usage.plans stays empty. Explicit account subscriptions are independent.
 	NoPlanUsage bool
 	// StateDir is Mogu's private state directory. The Dashboard keeps its
 	// aggregate cache and history ledger in StateDir/dashboard; when empty
@@ -58,9 +58,7 @@ type Config struct {
 	// The project list is StateDir/projects.json; when empty it lives in a
 	// temporary directory removed on Close.
 	StateDir string
-	// Notify configures daemon-owned notifications; zero disables them.
-	Notify  notify.Config
-	Plugins []string // explicitly enabled IDs in StateDir/plugins
+	Plugins  []string // explicitly enabled IDs in StateDir/plugins
 }
 
 // DefaultColdGrace keeps an unsubscribed read-only handle long enough for a
@@ -96,12 +94,16 @@ type Server struct {
 	gitFlights    map[string]*gitFlight
 	projectsMu    sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
 	projectsTemp  string     // private project list directory when no StateDir is configured (under projectsMu)
-	usage         *usage     // nil when plan usage is disabled
+	usage         *usageFeed[view.PlanQuota]
+	usageGroups   []usageGroup     // registry order; items guarded by usage.mu
+	savedUsage    []usageItem      // startup only, consumed by initUsage
+	pluginUsage   pluginUsageState // last committed preferences and directory, under reloadMu
+	accounts      *usageFeed[view.Account]
 	fast          *fastMode
 	dashboard     *dashboardFeed
 	plugins       pluginBridge
 	pairing       *pairing   // paired devices and the host-opened pairing window
-	reloadMu      sync.Mutex // serializes local signals, RPC reloads and shutdown
+	reloadMu      sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
 	settings      atomic.Pointer[hotSettings]
 }
 
@@ -113,9 +115,6 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("negative idle timeout or cold grace")
 	}
 	if err := validatePlugins(cfg); err != nil {
-		return nil, err
-	}
-	if err := cfg.Notify.Validate(); err != nil {
 		return nil, err
 	}
 	cfg.ColdGrace = cmp.Or(cfg.ColdGrace, DefaultColdGrace)
@@ -168,7 +167,7 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins}
+	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings}
 	for _, instance := range backends.Instances() {
 		if instance.Health == driver.Ready {
 			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes, proto.FeatureNativeHandoff)
@@ -180,15 +179,13 @@ func New(cfg Config) (*Server, error) {
 	s.legacyBlocked = make(map[string]bool)
 	s.scanner = catalog.NewScanner(backends, s.index, s.discoveryChanged)
 	s.scanner.Start(ctx)
-	s.applySettings(cfg.Notify, cfg.HandoffBytes, cfg.autoHandoff)
 	s.fast = newFastMode(s)
 	s.initPlugins()
+	s.restorePluginUsage()
+	s.applySettings(cfg.HandoffBytes, cfg.autoHandoff)
 	s.dashboard = newDashboard(s)
 	s.wg.Go(s.watchPluginCards)
-	if cfg.AgentDir != "" && !cfg.NoPlanUsage {
-		s.usage = newUsage(s)
-		s.usage.start()
-	}
+	s.initUsage()
 	return s, nil
 }
 func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
@@ -208,8 +205,7 @@ func (s *Server) Close() error {
 		}
 	}
 	s.reloadMu.Lock()
-	s.plugins.manager.Close()
-	s.settings.Load().notifier.Wait()
+	s.plugins.manager.Close() // also stops notification delivery
 	s.reloadMu.Unlock()
 	s.contexts.save(s.cfg.StateDir)
 	indexErr := s.index.Close()
@@ -347,9 +343,6 @@ func (s *Server) serveWS(c *websocket.Conn, wire messageConn, device string) {
 	}
 	s.peers[p] = true
 	s.mu.Unlock()
-	if s.usage != nil {
-		s.usage.connected()
-	}
 	defer s.detach(p)
 	// Only the writer touches Write. Keep reading even while a request (e.g.
 	// compact) awaits a dialog response or another Pi command from this client.
@@ -491,6 +484,8 @@ func (s *Server) handlesLocked() []*handle {
 }
 
 func (s *Server) detach(p *peer) {
+	s.usage.leave(p)
+	s.accounts.leave(p)
 	s.mu.Lock()
 	delete(s.peers, p)
 	s.dashboard.leave(p)
@@ -498,8 +493,7 @@ func (s *Server) detach(p *peer) {
 	s.mu.Unlock()
 	for _, h := range hs {
 		h.post(func() {
-			if _, ok := h.subs[p]; ok {
-				delete(h.subs, p)
+			if h.removeSubscriber(p) {
 				h.touch()
 			}
 		})
@@ -645,6 +639,9 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			s.requestReload(p, f.ID)
 		}
 		return
+	case proto.MethodPluginsList, proto.MethodPluginsSetEnabled, proto.MethodPluginsSetUsageSource:
+		s.requestPluginSettings(p, f)
+		return
 	case proto.MethodPluginsRun:
 		if v, ok := requestParams[proto.PluginRunParams](p, f); ok {
 			s.runPlugin(p, f.ID, v)
@@ -694,11 +691,15 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		s.previewModels(p, f)
 		return
 	case proto.MethodUsagePlans:
-		if s.usage != nil {
-			s.usage.reply(p, f.ID)
-			return
-		}
-		result = proto.UsagePlans{Plans: []view.PlanQuota{}}
+		s.usage.subscribe(p, f.ID)
+		return
+	case proto.MethodUsageUnsubscribe:
+		s.usage.leave(p)
+	case proto.MethodAccountsList:
+		s.accounts.subscribe(p, f.ID)
+		return
+	case proto.MethodAccountsUnsubscribe:
+		s.accounts.leave(p)
 	case proto.MethodDashboardSubscribe:
 		// Lenient: this method used to ignore its parameters entirely, so a
 		// missing or malformed value stays a full subscription.

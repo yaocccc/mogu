@@ -409,7 +409,10 @@ export class MoguClient {
     if (typeof f.event === 'string' && f.event) {
       if (this.openingInfo?.features?.includes('pluginsV1')) {
         if (f.event === Events.PluginCommandsChanged) this.openingInfo.pluginCommands = (f.data as PluginCommands)?.commands ?? []
-        if (f.event === Events.PluginSidebarChanged) this.openingInfo.pluginSidebar = (f.data as PluginSidebar)?.items ?? []
+        if (f.event === Events.PluginSidebarChanged) {
+          this.openingInfo.pluginSidebar = (f.data as PluginSidebar)?.items ?? []
+          this.openingInfo.pluginFooter = (f.data as PluginSidebar)?.footer
+        }
         if (f.event === Events.PluginPlanChanged) this.openingInfo.planPlacement = (f.data as PluginPlan)?.placement ?? ''
       }
       this.events.dispatch(f.event, f.data)

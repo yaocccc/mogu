@@ -91,15 +91,15 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return tea.Batch(m.refreshLater(), m.refreshResume()), nil
 	case proto.EventProjectsChanged:
 		return updateJSON(f.Data, m.projectsReady)
-	case proto.EventUsageChanged:
-		return updateJSON(f.Data, m.usageReady)
 	case proto.EventFastChanged:
 		return updateJSON(f.Data, m.fastReady)
+	case proto.EventPluginsChanged:
+		return m.pluginSettingsChanged(), nil
 	case proto.EventPluginCommandsChanged:
 		return updateJSON(f.Data, func(v proto.PluginCommands) { m.setPluginCommands(v.Commands) })
 	case proto.EventPluginSidebarChanged:
 		if m.pluginsAvailable() {
-			return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar = v.Items })
+			return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar, m.info.PluginFooter = v.Items, v.Footer })
 		}
 	case proto.EventPluginPlanChanged:
 		if m.pluginsAvailable() {
@@ -143,18 +143,28 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			}
 			t.deferred.cancelRead() // a new revision invalidates any in-flight page or chunk
 			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.SelectedRoute != t.snapshot.Meta.SelectedRoute)
+			modelChanged := m.routes && p.Meta != nil && liveModelChanged(&t.snapshot.Meta, p.Meta)
 			if t.snapshot.Apply(p) != nil {
 				return m.subscribe(t)
 			}
+			if modelChanged {
+				t.footer.invalidateModels()
+			}
 			t.dirty = true
 			cmd := m.snapshotChanged(t, p.Meta != nil)
-			if routeChanged {
+			if routeChanged || modelChanged {
 				cmd = tea.Batch(cmd, m.sessionPreview(t))
 			}
 			return cmd
 		})
 	}
 	return nil, nil
+}
+
+func liveModelChanged(prev, next *proto.SessionMeta) bool {
+	return (prev.Phase == proto.PhaseLive || next.Phase == proto.PhaseLive) &&
+		(prev.Phase != next.Phase || prev.ActiveRoute != next.ActiveRoute ||
+			prev.Model.Provider != next.Model.Provider || prev.Model.ID != next.Model.ID)
 }
 
 // snapshotChanged runs after a snapshot or patch: echo, dialogs, commands.
@@ -195,6 +205,9 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		t.preview = nil
 	}
 	phase := meta.Phase
+	if plan, _ := t.todoPlan(); len(plan) == 0 {
+		t.todoScroll, t.todoRows = 0, 0
+	}
 	cmd := t.syncPlan()
 	if phase != t.phase && phase == proto.PhaseLive {
 		t.commandsLoaded = false // extensions may differ after a restart
@@ -242,6 +255,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodSessionUnsubscribe && r.tab != 0 && m.workspace != nil && m.cur.unlisted() {
 		return m.followChat(m.workspace.item()), nil
 	}
+	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsSetEnabled || r.method == proto.MethodPluginsSetUsageSource {
+		return m.pluginSettingsReply(r, msg)
+	}
 	t := m.requestTab(r)
 	if r.method == proto.MethodPluginsRun {
 		return m.pluginReply(r, t, msg)
@@ -263,7 +279,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 				t.restoreDraft(body.draft, body.images)
 				delete(t.unsent, r.op)
 				delete(t.operations, r.op)
-				m.warn(m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(msg.Error.Reason))
+				m.warnUnsent(t, msg.Error.Reason)
 			} else {
 				m.holdOperation(t, r.op)
 			}
@@ -415,8 +431,6 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	case proto.MethodProjectsList, proto.MethodProjectsAdd, proto.MethodProjectsUse,
 		proto.MethodProjectsRename, proto.MethodProjectsPin, proto.MethodProjectsDelete:
 		return receiveJSON(res, func(v proto.ProjectsResult) tea.Cmd { return m.projectsResponse(r, v) })
-	case proto.MethodUsagePlans:
-		return updateJSON(res, m.usageReady)
 	case proto.MethodDaemonReload:
 		return receiveJSON(res, m.reloaded)
 	case proto.MethodFastGet, proto.MethodFastSet:
@@ -460,6 +474,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		}
 		for i := range s.Items {
 			s.Items[i].Freeze()
+		}
+		if m.routes && liveModelChanged(&t.snapshot.Meta, &s.Meta) {
+			t.footer.invalidateModels()
 		}
 		t.snapshot, t.ready, t.dirty = s, true, true
 		var release tea.Cmd
@@ -701,7 +718,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 				}
 				t.echo, t.dirty = nil, true
 			}
-			return m.warn(m.tr("Input outcome unknown · not resent · /recover-input", "输入结果未知 · 未自动重发 · /recover-input") + " · " + line(e.Reason+" "+e.Message))
+			return m.warn(m.tr("Input outcome unknown · not resent · ", "输入结果未知 · 未自动重发 · ") + m.keyLabel("mogu.session.pending") + " · " + line(e.Reason+" "+e.Message))
 		}
 		if t != nil {
 			draft, images := r.draft, []view.Image(nil)
@@ -727,8 +744,9 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		} else if r.action == actApplyStaged {
 			en, zh = "Applying model settings", "应用模型设置"
 		}
-		if e.Reason == "unsupported_images" {
-			return m.warn(m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(e.Reason))
+		if e.Reason == "unsupported_images" || e.Reason == "unsupported_thinking" {
+			m.warnUnsent(t, e.Reason)
+			return nil
 		}
 		if e.Reason == "reconciliation_required" {
 			return m.warn(m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
@@ -825,10 +843,6 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 	case r.method == proto.MethodDaemonReload:
 		return m.reloadFailed(e)
-	case r.method == proto.MethodUsagePlans:
-		if e.Code == proto.CodeUnknownMethod {
-			m.usage = nil // an older daemon: no plan-usage row, no error
-		}
 	case r.method == proto.MethodProjectsList && r.action == "":
 		return m.projectsUnsupported(e)
 	case strings.HasPrefix(r.method, "projects."):

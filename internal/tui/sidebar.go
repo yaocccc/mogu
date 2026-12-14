@@ -10,12 +10,11 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/threads"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 // The sidebar is pi-goui's (render.Sidebar): project header, RECENTS of the
 // current project (threaded), + New session, the open-session cards and the
-// plan's Todo list, then the workspace's plugin panel. The cards are this
+// workspace's plugin panel. The cards are this
 // client's own tabs; RECENTS rows of active sessions have a title sweep
 // or waiting marker. Glue here maps state onto
 // render.SidebarContext and resolves pointer/keyboard targets with the same
@@ -317,43 +316,21 @@ func (m *Model) inSideContent(x int) bool {
 	return m.lay.sideW > 0 && x >= s && x < s+w
 }
 
-// planPlacement is where a plugin shows the active session's plan:
-// "sidebar", "floating" or "" (not shown). There is no built-in default.
-// The active session and its placement belong to the chat daemon, even
-// when the sidebar is browsing another workspace.
-func (m *Model) planPlacement() string {
-	if p := m.info.PlanPlacement; (p == "sidebar" || p == "floating") && slices.Contains(m.info.Features, proto.FeaturePlugins) {
-		return p
-	}
-	return ""
-}
-
-func (m *Model) floatingPlan() bool { return m.planPlacement() == "floating" }
-
-// visiblePlan applies pi-goui's plan expiry: a fully completed plan hides
-// five seconds after it was first seen, until the plan changes.
-func (m *Model) visiblePlan(t *tab) []view.PlanStep {
-	plan := t.meta().Plan
-	if !t.ready || len(plan) == 0 || t.planHidden && t.planKey == planKey(plan) {
-		return nil
-	}
-	return plan
-}
-
 // sidebarContext builds the render context for a sidebar of height h.
 func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
-	t := m.current()
 	s := m.sideChoices()
 	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
 		OnLeft: m.sideLeft() || m.lay.fullSide, Home: ws.info.Home,
 		OpenCount: len(s.open), OpenOffset: m.side.openOffset,
-		HistoryOffset: m.side.historyOffset, TodoFrame: m.frame,
-		Usage: m.displayQuota(), Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
+		HistoryOffset: m.side.historyOffset, Frame: m.frame,
+		Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
 	}
 	if (m.workspace != nil || m.conn != nil) && slices.Contains(ws.info.Features, proto.FeaturePlugins) {
 		ctx.Plugins = ws.info.PluginSidebar
 		ctx.PluginScroll = m.side.pluginOffset
+		_, ctx.Usage = m.footerMeters()
+		ctx.UsageMore = len(m.footerDetails()) > 0
 	}
 	if ws.projectsKnown {
 		ctx.ProjectCount = len(ws.projects)
@@ -370,10 +347,6 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.History = append(ctx.History, e.name)
 		ctx.HistoryDepth = append(ctx.HistoryDepth, e.depth)
 		ctx.HistoryStatus = append(ctx.HistoryStatus, e.status)
-	}
-	if m.planPlacement() == "sidebar" {
-		ctx.Todo = m.visiblePlan(t)
-		ctx.TodoScroll = t.todoScroll
 	}
 	layout := render.SidebarGeometry(h, ctx)
 	// Keep the keyboard selection visible and highlighted.
@@ -403,7 +376,6 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		return ctx, s
 	}
 	x, y := m.side.pointerX, m.side.pointerY
-	ctx.TodoHovered = m.planHoverIndex(ctx, layout, x, y) + 1
 	if m.inSideContent(x) && y < h {
 		if y == layout.NewRow {
 			ctx.NewHover = render.SidebarNewChat // Mogu has no "more" menu
@@ -620,15 +592,11 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 
 // sidebarWheel scrolls the list under the pointer.
 func (m *Model) sidebarWheel(y, delta int) {
-	t := m.current()
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
 	switch {
 	case layout.PluginCount > 0 && y >= layout.PluginRow && y < layout.PluginStart+layout.PluginCount:
 		m.side.pluginOffset = min(max(0, layout.PluginOffset+delta), layout.PluginTotal-layout.PluginCount)
-	case layout.TodoCount > 0 && y >= layout.TodoRow && y < layout.TodoStart+layout.TodoCount:
-		offset := min(max(0, layout.TodoOffset+delta), max(0, len(ctx.Todo)-layout.TodoCount))
-		t.todoScroll = max(0, len(ctx.Todo)-layout.TodoCount-offset)
 	case y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows:
 		m.side.openOffset = min(max(0, layout.OpenOffset+delta), max(0, ctx.OpenCount-layout.OpenCount))
 	case layout.HistoryCount > 0 && y >= layout.HistoryRow && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows:

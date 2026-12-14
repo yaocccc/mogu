@@ -8,28 +8,16 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Ported from pi-goui internal/core/ui/sidebar_tooltip.go: hovering a RECENTS
-// row shows its full title and time; hovering a Todo step shows its wrapped
-// goal and status (scrollable with the wheel). Coordinates are screen cells.
+// row shows its full title and time. Coordinates are screen cells.
 
 type sidebarTooltip struct {
 	x, y, width, height int
 	rows                []string
 	entry               *sideEntry
-	plan                *planTooltip
 	deleteLabel         string // the RECENTS delete button in the UI language
-}
-
-// planTooltip keeps the wrapped goal while the pointer moves into the pane.
-type planTooltip struct {
-	tab               int
-	index, width      int
-	step              view.PlanStep
-	lines             []string
-	offset, maxOffset int
 }
 
 // recentDeleteLabel is the delete button of a RECENTS tooltip.
@@ -53,11 +41,6 @@ func nearButton(bx, by, bw, x, y int) bool {
 // pointer travels from its row into the floating pane.
 func (m *Model) trackPointer(x, y int) {
 	s := &m.side
-	if s.pointerKnown && m.inSideContent(s.pointerX) && !m.inSideContent(x) {
-		if box, ok := m.sidebarTooltipBox(); ok && box.plan != nil && box.contains(x, y) {
-			s.tooltip = &box
-		}
-	}
 	s.pointerKnown, s.pointerX, s.pointerY = true, x, y
 	if m.inSideContent(x) || (s.tooltip != nil && s.tooltip.contains(x, y)) {
 		if box, ok := m.sidebarTooltipBox(); ok {
@@ -68,49 +51,21 @@ func (m *Model) trackPointer(x, y int) {
 	s.tooltip = nil
 }
 
-// planHoverIndex resolves the hovered step without wrapping text.
-func (m *Model) planHoverIndex(ctx render.SidebarContext, layout render.SidebarLayout, x, y int) int {
-	if layout.TodoCount == 0 || !m.pointerInteractive() {
-		return -1
-	}
-	index := layout.TodoOffset + y - layout.TodoStart
-	tip := m.side.tooltip
-	if tip != nil && tip.plan != nil && tip.contains(x, y) {
-		p := tip.plan
-		index = p.index
-		if p.tab != m.cur.id || index < layout.TodoOffset || index >= layout.TodoOffset+layout.TodoCount || p.step != ctx.Todo[index] {
-			return -1
-		}
-	} else if !m.inSideContent(x) || y < layout.TodoStart || y >= layout.TodoStart+layout.TodoCount {
-		return -1
-	}
-	return index
-}
-
 // sidebarTooltipBox computes the tooltip for the current pointer, if any.
 func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	if !m.pointerInteractive() || m.lay.sideW <= 0 || m.lay.fullSide || !m.side.pointerKnown {
 		return sidebarTooltip{}, false
 	}
 	s := m.side
-	inside := s.tooltip != nil && s.tooltip.contains(s.pointerX, s.pointerY)
-	if inside && s.tooltip.plan == nil {
+	if s.tooltip != nil && s.tooltip.contains(s.pointerX, s.pointerY) {
 		return *s.tooltip, true
 	}
-	if !inside && !m.inSideContent(s.pointerX) {
+	if !m.inSideContent(s.pointerX) {
 		return sidebarTooltip{}, false
 	}
 	ctx, choices := m.sidebarContext(m.height)
 	entries := choices.recent
 	layout := render.SidebarGeometry(m.height, ctx)
-	if row := s.pointerY - layout.TodoStart; inside || (row >= 0 && row < layout.TodoCount) {
-		index := ctx.TodoHovered - 1
-		if index < 0 {
-			return sidebarTooltip{}, false
-		}
-		box, ok := m.planTooltipBox(layout.TodoStart+index-layout.TodoOffset, index, ctx.Todo[index])
-		return box, ok && (!inside || box.contains(s.pointerX, s.pointerY))
-	}
 	index := -1
 	for i, hovered := range ctx.HistoryHovered {
 		if hovered {
@@ -149,32 +104,6 @@ func (m *Model) detailTooltip(itemY int, title, detail string) (sidebarTooltip, 
 		titleRows[maxTitleRows-1] = ansi.Truncate(titleRows[maxTitleRows-1], inner-1, "") + "…"
 	}
 	return m.detailFrame(itemY, width, titleRows, detailRows), true
-}
-
-func (m *Model) planTooltipBox(itemY, index int, step view.PlanStep) (sidebarTooltip, bool) {
-	width := min(40, m.lay.sideW-2)
-	capacity := m.height - 6 // margins, frame, spacer and one status line
-	if width < 12 || capacity < 1 {
-		return sidebarTooltip{}, false
-	}
-	p := planTooltip{tab: m.cur.id, index: index, width: width, step: step}
-	if old := m.side.tooltip; old != nil && old.plan != nil {
-		if o := old.plan; o.tab == p.tab && o.index == index && o.step == step && o.width == width {
-			p = *o
-		}
-	}
-	if p.lines == nil {
-		p.lines = strings.Split(ansi.Hardwrap(render.Clean(step.Goal), width-4, true), "\n")
-	}
-	p.maxOffset = max(0, len(p.lines)-capacity)
-	p.offset = min(p.offset, p.maxOffset)
-	status := line(step.Status)
-	if p.maxOffset > 0 {
-		status = "↕ " + status
-	}
-	box := m.detailFrame(itemY, width, p.lines[p.offset:min(len(p.lines), p.offset+capacity)], []string{status})
-	box.plan = &p
-	return box, true
 }
 
 func (m *Model) detailFrame(itemY, width int, titleRows, detailRows []string) sidebarTooltip {
@@ -222,17 +151,4 @@ func (m *Model) tooltipClick(x, y int) (tea.Cmd, bool) {
 		return m.editRecent(*e, false), true
 	}
 	return nil, true
-}
-
-// tooltipWheel scrolls a plan step's detail; ok reports it was handled.
-func (m *Model) tooltipWheel(x, y, delta int) bool {
-	box, ok := m.sidebarTooltipBox()
-	if !ok || box.plan == nil || !box.contains(x, y) {
-		return false
-	}
-	p := box.plan
-	p.offset = min(max(0, p.offset+delta), p.maxOffset)
-	m.side.tooltip = &box
-	m.side.pointerX, m.side.pointerY = x, y
-	return true
 }

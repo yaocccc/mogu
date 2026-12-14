@@ -1,7 +1,7 @@
 // Package tui renders daemon snapshots. Tabs hold presentation state only
 // (draft, scroll, folds); every business operation goes through the daemon
-// protocol. The package never reads session files, the agent directory or
-// starts processes.
+// protocol. The package never reads session files or the agent directory,
+// or starts agent processes. The floating shell is strictly client-local.
 //
 // The look follows pi-goui: its sidebar (render.Sidebar), transcript, status
 // row and framed editor with footer are ported, not imitated.
@@ -37,7 +37,6 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/toolviews"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 type Options struct {
@@ -57,6 +56,9 @@ type Options struct {
 	// layout and welcome text (tui.json); nil means the defaults.
 	Dashboard        config.DashboardLayout
 	DashboardWelcome *string
+	// HiddenPluginMeters is tui.json "hiddenPluginMeters": plugin IDs whose
+	// Dashboard meters are hidden on this client (plugin_meters.go).
+	HiddenPluginMeters []string
 	// LocalCwd is the client's own working directory when it talks to a
 	// daemon by address without --cwd. It is only a hint: a registered
 	// project containing it is selected; it is never used as a directory
@@ -65,6 +67,11 @@ type Options struct {
 	// LinkClick is what clicking a file or link in a message does:
 	// config.LinkClickOpen (also the empty value) or config.LinkClickCopy.
 	LinkClick string
+	// TerminalMode selects the floating window or the entire message pane.
+	TerminalMode string
+	// TerminalWidth and TerminalHeight size the floating terminal as
+	// percentages of the screen; zero means config.DefaultTerminalPercent.
+	TerminalWidth, TerminalHeight int
 	// DaemonLocal is true when the daemon came from local discovery (no
 	// --url and no MOGU_URL); its alias key is config.LocalDaemonAliasKey.
 	DaemonLocal bool
@@ -83,11 +90,12 @@ type Options struct {
 type Dialer func(context.Context) (*client.Client, proto.DaemonInfo, error)
 
 type Model struct {
-	ctx  context.Context
-	dial Dialer
-	conn *client.Client
-	info proto.DaemonInfo
-	opts Options
+	ctx      context.Context
+	dial     Dialer
+	conn     *client.Client
+	info     proto.DaemonInfo
+	opts     Options
+	terminal clientTerminal
 	// pluginNames also reserves removed names until the connection changes.
 	pluginNames map[string]pluginAlias
 	// language is this client's UI language (language.go); opts.Theme
@@ -174,8 +182,6 @@ type Model struct {
 	dirs       []string // recent project directories (sessions.dirs)
 	git        gitState
 	skew       time.Duration // daemon clock minus local clock
-	// usage is the daemon host's plan quotas (usage.plans/usage.changed).
-	usage      []view.PlanQuota
 	usageHover usageHoverState
 	// dash is the dashboard feed, worktree card and layout (dashboard.go).
 	dash dashState
@@ -221,6 +227,9 @@ type Model struct {
 
 func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dialer, opts Options) *Model {
 	opts.ThemeName = cmp.Or(opts.ThemeName, config.DefaultThemeName)
+	opts.TerminalMode = cmp.Or(opts.TerminalMode, config.TerminalFloating)
+	opts.TerminalWidth = cmp.Or(opts.TerminalWidth, config.DefaultTerminalPercent)
+	opts.TerminalHeight = cmp.Or(opts.TerminalHeight, config.DefaultTerminalPercent)
 	m := &Model{
 		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd, localCwd: opts.LocalCwd,
 		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
@@ -308,7 +317,7 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 	if t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting || t.scrollbarVisible(now) {
 		return true, frameEvery
 	}
-	if p := m.planPlacement(); p == "floating" || p == "sidebar" && m.lay.sideW > 0 {
+	if t.todosExpanded {
 		for _, s := range m.visiblePlan(t) {
 			if s.Status == "in_progress" {
 				return true, frameEvery
@@ -352,7 +361,7 @@ func (m *Model) ensureTick() tea.Cmd {
 	}
 	ok, every := m.needsTick(time.Now())
 	if !ok {
-		return nil
+		return m.dashboardMeterTick()
 	}
 	m.ticking = true
 	return tea.Tick(every, func(time.Time) tea.Msg { return tickMsg{} })
@@ -367,7 +376,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // update handles one message, then loads what an open model panel lacks.
 func (m *Model) update(msg tea.Msg) tea.Cmd {
+	if m.terminalVisible() {
+		if cmd, handled := m.terminalInput(msg); handled {
+			return cmd
+		}
+	}
 	cmd := m.handle(msg)
+	if m.conn == nil || !m.opts.DaemonLocal {
+		m.terminal.open = false
+	} else if m.terminal.shell != nil {
+		m.syncTerminalSize()
+	}
 	m.reapPairing()
 	m.settleThemePreview()
 	m.syncLanguage()
@@ -385,8 +404,14 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.finishResize() // the widths are clamped afresh; a held divider is let go
 		m.width, m.height = v.Width, v.Height
 		m.invalidateViews()
+	case terminalUpdate:
+		return m.terminalUpdated(v)
 	case workerPollMsg:
 		return m.workerPoll(v)
+	case dashboardMeterTick:
+		if v.gen == m.generation {
+			m.dash.meterTickPending = false
+		}
 	case tickMsg:
 		m.ticking = false
 		m.frame++

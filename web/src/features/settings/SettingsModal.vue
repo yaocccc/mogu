@@ -8,7 +8,7 @@ import { Modal } from '@/ui'
  * /setting: every registered settings section. There is nothing to confirm:
  * each choice applies and is saved the moment it is made, so closing (the ×,
  * Esc or the backdrop) just closes. `section` scrolls to one section
- * (/setting dashboard, /theme …).
+ * (/setting dashboard).
  */
 const props = defineProps<{ section?: string }>()
 const emit = defineEmits<{ close: [] }>()

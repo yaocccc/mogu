@@ -8,7 +8,7 @@ import { Codes, Events, Methods } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, nativeSpeeds, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, routed, uncertain } from './routes'
 import { pendingPreview, previewKey, previews } from './modelPreviews'
-import type { DaemonInfo, ModelRoute, OperationStatus, Behavior, Image, Patch, SessionMeta, SessionNewParams, Snapshot } from '@/protocol/types'
+import type { DaemonInfo, DequeueResult, ModelRoute, OperationStatus, Behavior, Image, Patch, SessionMeta, SessionNewParams, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle, oneLine } from '@/lib/format'
@@ -17,7 +17,7 @@ import { localId } from '@/lib/id'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
 import { daemon, initialLive, liveByLogicalId, liveSession, logicalSessions } from './daemon'
 import { loadPref, savePref } from './prefs'
-import { toast } from './ui'
+import { toast, ui } from './ui'
 import { chatCwd, pinned, workspace } from './workspace'
 
 /**
@@ -545,6 +545,31 @@ function queueSweep(): void {
 export function setDraft(id: string, text: string): void {
   const tab = getTab(id)
   if (tab) tab.draft = text
+}
+
+/**
+ * mergeDraft puts messages taken back from the queue in front of the current
+ * draft, separated by blank lines (internal/tui/receive.go mergeDraft).
+ */
+export function mergeDraft(q: DequeueResult | null | undefined, old: string): string {
+  const parts = [...(q?.steering ?? []), ...(q?.followUp ?? [])].filter((p) => typeof p === 'string' && p !== '')
+  if (old) parts.push(old)
+  return parts.join('\n\n')
+}
+
+/** takeBackQueued moves the session's Pi queue back into the input. */
+export async function takeBackQueued(tab: Tab): Promise<void> {
+  if (!tab.session) return
+  try {
+    const v = await call(Methods.SessionDequeue, { session: tab.session })
+    const cur = getTab(tab.id)
+    if (!cur) return
+    const merged = mergeDraft(v, cur.draft)
+    if (merged !== cur.draft) setDraft(cur.id, merged)
+    ui.inputFocus++
+  } catch (e) {
+    toast('error', t('Cannot take back queued messages: ', '无法取回排队消息：') + errorMessage(e))
+  }
 }
 
 export function setStaged(id: string, staged: Staged): void {
@@ -1100,7 +1125,7 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
       tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
       persist()
       attempting = true
-      const { session: info } = await call(Methods.SessionNew, { cwd, creationId, routeId: route.routeId, thinking: staged.thinking || preferredThinking(route) || undefined })
+      const { session: info } = await call(Methods.SessionNew, { cwd, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined })
       check()
       if (!info.logicalId || !info.session) throw new Error('missing creation identity')
       tab.logicalId = info.logicalId
@@ -1161,6 +1186,8 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
           catalog = previews.value[key]
         }
         model = catalog?.routes?.find(r => r.routeId === routeId)
+        // Validate the captured choice, not a later edit made during the lookup.
+        if (pending && model && thinking && nativeHandoff()) thinking = preferredThinking(model, thinking)
         // Pre-handoff daemons also support restoring a route-bound draft
         // without the composer. Never override a missing or rejected tier
         // from an actual catalog with that legacy hint.
@@ -1173,6 +1200,9 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
     submitted = operationId
     rt(tab).submittingId = operationId
     if (tab.firstEcho?.operationId === '') tab.firstEcho.operationId = operationId
+    // An idle send may be queued by the daemon while Pi briefly settles;
+    // capture before merging, since a queued receipt clears firstEcho.
+    const idleSend = tab.firstEcho?.operationId === operationId
     keepQueued(tab.receipt, text, images)
     tab.pending = ''
     onSubmit?.()
@@ -1186,7 +1216,7 @@ async function routedSend(tab: Tab, text: string, images?: Image[], behavior?: B
     attempting = false
     const latest = mergeOperation(tab, op, membership === tab.pendingIds)
     if (latest?.state === 'queued') {
-      toast('info', t('Queued for the next turn', '已排入下轮队列'))
+      if (!idleSend) toast('info', t('Queued for the next turn', '已排入下轮队列'))
       void queryReceipt(tab, operationId)
     } else if (latest && uncertain(latest)) toast('warning', t('Outcome unconfirmed · not retried', '结果未确认 · 未重发'))
     tab.pending = ''

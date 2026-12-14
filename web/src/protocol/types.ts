@@ -21,6 +21,9 @@ export const Methods = {
   SessionsRestore: 'sessions.restore',
   DaemonInfo: 'daemon.info',
   PluginsRun: 'plugins.run',
+  PluginsList: 'plugins.list',
+  PluginsSetEnabled: 'plugins.setEnabled',
+  PluginsSetUsageSource: 'plugins.setUsageSource',
   DaemonReload: 'daemon.reload',
   DaemonShutdown: 'daemon.shutdown',
 
@@ -39,6 +42,9 @@ export const Methods = {
 
   ModelsPreview: 'models.preview',
   UsagePlans: 'usage.plans',
+  UsageUnsubscribe: 'usage.unsubscribe',
+  AccountsList: 'accounts.list',
+  AccountsUnsubscribe: 'accounts.unsubscribe',
   DashboardSubscribe: 'dashboard.subscribe',
   DashboardUnsubscribe: 'dashboard.unsubscribe',
   FastGet: 'fast.get',
@@ -81,11 +87,13 @@ export const Events = {
   SessionsLive: 'sessions.live',
   ProjectsChanged: 'projects.changed',
   UsageChanged: 'usage.changed',
+  AccountsChanged: 'accounts.changed',
   FastChanged: 'fast.changed',
   DashboardChanged: 'dashboard.changed',
   PluginCommandsChanged: 'plugins.commandsChanged',
   PluginSidebarChanged: 'plugins.sidebarChanged',
   PluginPlanChanged: 'plugins.planChanged',
+  PluginsChanged: 'plugins.changed',
   SessionsChanged: 'sessions.changed',
   SessionOperationChanged: 'session.operationChanged',
   SessionPatch: 'session.patch',
@@ -208,9 +216,42 @@ export interface PluginCommands {
   commands: string[]
 }
 
-/** plugins.sidebarChanged: a full replacement; [] clears the items. */
+/** plugins.sidebarChanged: a full replacement; [] clears the items, an absent footer clears the footer. */
 export interface PluginSidebar {
   items: PluginCard[]
+  footer?: PluginFooter
+}
+
+/** pluginsV1: the sidebar footer's meters and hover detail, made by a plugin. */
+export interface PluginFooter {
+  title: string
+  /** Overrides title for Chinese clients when present. */
+  titleZh?: string
+  meters: PluginMeter[]
+  /** Text rows shown only in the hover/tap detail, after the meters. */
+  details?: PluginFooterDetail[]
+}
+
+/** One detail-only row of a plugin footer; never drawn as a ring or bar. */
+export interface PluginFooterDetail {
+  label: string
+  /** Display text, for example "42%" or "12.5". */
+  value: string
+  /** '' (neutral), 'warning' or 'danger'. */
+  tone?: string
+  /** Optional countdown target, Unix ms on the daemon's clock. */
+  resetAt?: number
+}
+
+export interface PluginMeter {
+  label: string
+  short?: string
+  /** 0–100. */
+  percent: number
+  /** '' (neutral), 'warning' or 'danger'. */
+  tone?: string
+  /** Optional countdown target, Unix ms on the daemon's clock. */
+  resetAt?: number
 }
 
 /** plugins.planChanged: replaces the placement; an empty string resets it. */
@@ -228,6 +269,46 @@ export interface PluginRunResult {
   editor?: string
 }
 
+/** pluginSettingsV1: one discovered or configured plugin; name is display-only. */
+export interface PluginInfo {
+  id: string
+  name: string
+  description: string
+  enabled: boolean
+  active: boolean
+  available: boolean
+  usage?: boolean
+}
+
+/** pluginSettingsV1: one reported quota item of a usage plugin; label is display-only. */
+export interface PluginUsageSource {
+  id: string
+  instanceId: string
+  provider: string
+  item: string
+  label: string
+  enabled: boolean
+}
+
+/** plugins.list and every plugins.set* reply. */
+export interface PluginList {
+  plugins: PluginInfo[]
+  usageSources?: PluginUsageSource[]
+}
+
+export interface PluginSetEnabledParams {
+  id: string
+  enabled: boolean
+}
+
+export interface PluginSetUsageSourceParams {
+  id: string
+  instanceId: string
+  provider: string
+  item: string
+  enabled: boolean
+}
+
 /** daemon.reload: active plugin IDs and one safe diagnostic per failed plugin. */
 export interface ReloadResult {
   plugins: string[]
@@ -239,7 +320,9 @@ export interface DaemonInfo {
   pluginCommands?: string[]
   /** pluginsV1: daemon-wide plain-text sidebar items, sorted by id. */
   pluginSidebar?: PluginCard[]
-  /** pluginsV1: "floating" or "sidebar"; absent, empty or unknown hides the plan. */
+  /** pluginsV1: the plugin sidebar footer; absent = none. */
+  pluginFooter?: PluginFooter
+  /** pluginsV1: "floating" or "sidebar" enables legacy meta.plan only. */
   planPlacement?: string
   version: string
   protocol: number
@@ -292,6 +375,13 @@ export interface QueuedPreview {
   imageCount?: number
 }
 
+export interface ExtensionView {
+  key: string
+  renderer: string
+  revision: number
+  data: JSONValue
+}
+
 export interface SessionMeta extends SessionInfo {
   switchState?: string
   intents?: string[]
@@ -311,6 +401,7 @@ export interface SessionMeta extends SessionInfo {
   statuses?: Record<string, string>
   widgets?: Widget[]
   plan?: PlanStep[]
+  extensions?: ExtensionView[]
   git?: GitStatus
   messageCount: number
 }
@@ -383,6 +474,19 @@ export interface SessionsListParams {
 
 export interface UsagePlans {
   plans: PlanQuota[]
+}
+
+/** Public login metadata per backend instance; never credentials or account IDs. */
+export interface Account {
+  instanceId: string
+  driver: string
+  provider: string
+  type: string
+  username?: string
+}
+
+export interface Accounts {
+  accounts: Account[]
 }
 
 export interface Project extends ProjectRef {
@@ -786,10 +890,15 @@ export interface GitStatus {
 }
 
 export interface PlanQuota {
+  instanceId?: string
+  provider?: string
+  item?: string
   label: string
   short?: string
   remainingPercent?: number
   resetAt?: number
+  /** Length of the quota window in minutes (10080 = weekly); absent when unknown. */
+  windowMinutes?: number
   credits?: number
   unlimitedCredits?: boolean
 }
@@ -866,10 +975,19 @@ export interface PluginCard {
   text: string
 }
 
+/** One Dashboard meter group per contributing plugin, sorted by plugin ID. */
+export interface PluginMeterCard {
+  id: string
+  title: string
+  titleZh?: string
+  meters: PluginMeter[]
+}
+
 export interface Dashboard {
   revision: number
   window?: ActivityWindow
   pluginCards?: PluginCard[]
+  pluginMeters?: PluginMeterCard[]
   loading?: boolean
   failed?: boolean
   stale?: boolean
@@ -932,6 +1050,9 @@ interface Calls {
   [Methods.SessionsRestore]: [LogicalRef]
   [Methods.DaemonInfo]: [undefined, DaemonInfo]
   [Methods.PluginsRun]: [PluginRunParams, PluginRunResult]
+  [Methods.PluginsList]: [undefined, PluginList]
+  [Methods.PluginsSetEnabled]: [PluginSetEnabledParams, PluginList]
+  [Methods.PluginsSetUsageSource]: [PluginSetUsageSourceParams, PluginList]
   [Methods.DaemonReload]: [undefined, ReloadResult]
   [Methods.DaemonShutdown]: [undefined]
   [Methods.SessionsLive]: [undefined, SessionsLive]
@@ -947,6 +1068,9 @@ interface Calls {
   [Methods.ProjectsDelete]: [ProjectRef, ProjectsResult]
   [Methods.ModelsPreview]: [ModelsPreviewParams, ModelsPreviewResult]
   [Methods.UsagePlans]: [undefined, UsagePlans]
+  [Methods.UsageUnsubscribe]: [undefined]
+  [Methods.AccountsList]: [undefined, Accounts]
+  [Methods.AccountsUnsubscribe]: [undefined]
   [Methods.DashboardSubscribe]: [DashboardSubscribeParams | undefined, Dashboard]
   [Methods.DashboardUnsubscribe]: [undefined]
   [Methods.FastGet]: [undefined, FastState]
@@ -991,11 +1115,13 @@ export interface EventPayloads {
   'sessions.live': SessionsLive
   'projects.changed': ProjectsResult
   'usage.changed': UsagePlans
+  'accounts.changed': Accounts
   'fast.changed': FastState
   'dashboard.changed': Dashboard
   'plugins.commandsChanged': PluginCommands
   'plugins.sidebarChanged': PluginSidebar
   'plugins.planChanged': PluginPlan
+  'plugins.changed': Record<string, never>
   'sessions.changed': Record<string, never>
   'session.operationChanged': OperationStatus
   'session.patch': Patch

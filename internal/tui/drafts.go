@@ -105,6 +105,9 @@ func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
 		thinking = cmp.Or(thinking, pv.Thinking)
 	}
 	if t.staged.model.ID != "" {
+		if modelKey(t.staged.model) != modelKey(model) {
+			thinking = "" // the effective level belongs to the previous model
+		}
 		model = t.staged.model
 	}
 	return model, cmp.Or(t.staged.thinking, thinking)
@@ -131,9 +134,12 @@ func (m *Model) cyclePreview(t *tab, method string, step int) tea.Cmd {
 		}
 		models = []view.ModelInfo{current}
 	}
-	t.draftRoute = "" // explicit legacy reselection replaces the route
-	t.staged.model = cycleModel(models, current, step)
-	m.notice(m.tr("Selected ", "已选择 ") + t.staged.model.ID + m.tr(" · applies on first send", " · 首次发送时生效"))
+	next := cycleModel(models, current, step)
+	if t.draftRoute != "" || modelKey(next) != modelKey(current) {
+		t.draftRoute = "" // explicit legacy reselection replaces the route
+		t.staged = staged{model: next}
+	}
+	m.notice(m.tr("Selected ", "已选择 ") + next.ID + m.tr(" · applies on first send", " · 首次发送时生效"))
 	return nil
 }
 

@@ -1,20 +1,17 @@
 package sessionview
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
-func TestSnapshotCannotCommitToAnotherSession(t *testing.T) {
-	var first, second State
-	second.ObserveMessage(planMessage("second", "pending"), true)
-	snapshot := first.NewSnapshot(nil)
-	snapshot.ObserveMessage(planMessage("first", "completed"))
-	revision := second.PlanRevision
-	second.Commit(snapshot, true)
-	status(t, &second, "pending")
-	if second.PlanRevision != revision {
-		t.Fatal("foreign snapshot changed revision")
+func TestSnapshotsDoNotShareAnnotations(t *testing.T) {
+	var first State
+	entries := []Entry{{Type: "custom", CustomType: "sol-pi-online-context-metrics-v1", Data: json.RawMessage(`{"version":1,"compactionId":"c","estimated":true,"beforeTokens":40,"afterTokens":2}`)}}
+	a := first.NewSnapshot(entries)
+	b := first.Clone().NewSnapshot(entries)
+	a.Compaction("c").BeforeTokens = 1
+	if b.Compaction("c").BeforeTokens != 40 || first.NewSnapshot(nil).Compaction("c") != nil {
+		t.Fatal("a snapshot retained another owner's annotations")
 	}
-	first.Commit(snapshot, true)
-	status(t, &first, "completed")
-	second.Commit(nil, true)
-	status(t, &second, "pending")
 }

@@ -1,12 +1,11 @@
-// Showing and hiding the model's thinking (/thoughts and the Appearance
-// setting). With thinking hidden, tool calls of several assistant messages
+// Showing and hiding the model's thinking (the Appearance setting). With thinking hidden, tool calls of several assistant messages
 // that only thinking separated form one group. The fake Pi has no run with
 // several thinking messages, so the second part adds one to the snapshots
 // the page receives (a decrypted RPC fixture in the browser); nothing is changed
 // in the daemon or its files. Run with: bash scripts/e2e.sh e2e/thoughts.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { closeSettings, env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
+import { closeSettings, env, launch, open, pairPage, pickThinking, send, serve, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 let server
@@ -48,11 +47,6 @@ const thinkingCount = (page) => page.getByTestId('transcript').locator('[data-ro
 const groupCounts = (page) =>
   page.getByTestId('transcript').locator('[data-testid="tool-group"]').evaluateAll((els) => els.map((e) => e.dataset.count))
 
-async function typeCommand(page, text) {
-  await send(page, text)
-  await page.waitForTimeout(150)
-}
-
 /** No single-line label in the transcript wraps: each fits one line box. */
 async function wrappedLabels(page) {
   return page.evaluate(() => {
@@ -68,7 +62,7 @@ async function wrappedLabels(page) {
   })
 }
 
-test('/thoughts and the setting hide thinking, persist, and keep labels on one line', async () => {
+test('the setting hides thinking, persist, and keep labels on one line', async () => {
   const { context, page, errors } = await open(browser, server.base)
   try {
     await send(page, 'hi')
@@ -80,18 +74,9 @@ test('/thoughts and the setting hide thinking, persist, and keep labels on one l
     await transcript.getByText('THINKING_VISIBLE_MARKER').waitFor()
     await shot(page, 'thoughts-shown-desktop')
 
-    // /thoughts in the completion list, described apart from /thinking.
-    const input = page.getByTestId('composer-input')
-    await input.fill('/thou')
-    const item = page.locator('[data-testid="completion"] [role="option"]', { hasText: '/thoughts' }).first()
-    await item.waitFor({ timeout: 5000 })
-    assert.match(await item.innerText(), /thinking/i)
-    await input.fill('')
-
-    await typeCommand(page, '/thoughts off')
-    assert.equal(await thinkingCount(page), 0)
+    await pickThinking(page, false)
+    await until(async () => (await thinkingCount(page)) === 0, 4000, 'the setting to hide thinking')
     assert.equal(await transcript.getByText('THINKING_VISIBLE_MARKER').count(), 0)
-    assert.ok(await page.getByText('Thinking hidden').first().isVisible())
     await shot(page, 'thoughts-hidden-desktop')
 
     // A reload keeps it.
@@ -110,20 +95,6 @@ test('/thoughts and the setting hide thinking, persist, and keep labels on one l
     assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:showThinking')), 'true')
     await closeSettings(page)
     assert.ok((await thinkingCount(page)) >= 1, 'closing the settings kept thinking shown')
-    // Without an argument it toggles. (Enter first accepts the completion,
-    // as for every command; the second Enter runs it.)
-    const bare = async () => {
-      const box = page.getByTestId('composer-input')
-      await box.click()
-      await box.fill('/thoughts')
-      await box.press('Enter')
-      if (await page.getByTestId('completion').count()) await box.press('Enter')
-      if ((await box.inputValue()).trim()) await box.press('Enter')
-    }
-    await bare()
-    await until(async () => (await thinkingCount(page)) === 0, 4000, '/thoughts to hide')
-    await bare()
-    await until(async () => (await thinkingCount(page)) >= 1, 4000, '/thoughts to show')
 
     // Narrow: the labels stay on one line, with the details pane open too.
     await page.setViewportSize({ width: 390, height: 844 })
@@ -179,7 +150,7 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     await transcript.getByText('MERGE_REPLY_END').scrollIntoViewIfNeeded()
     await shot(page, 'thoughts-merge-shown')
 
-    await typeCommand(page, '/thoughts off')
+    await pickThinking(page, false)
     await until(async () => (await groupCounts(page)).includes('3'), 4000, 'the merged group')
     const after = await groupCounts(page)
     assert.ok(after.includes('3'), 'hidden: one group of 3 calls ' + after)
@@ -197,13 +168,15 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     await shot(page, 'thoughts-merge-hidden')
     // The choice to open the group survives turning thinking back on and off
     // (the group keeps the key of its first call).
-    await typeCommand(page, '/thoughts on')
+    await pickThinking(page, true)
+    await until(async () => (await thinkingCount(page)) >= 3, 4000, 'thinking shown again')
     assert.deepEqual(await groupCounts(page), before)
-    await typeCommand(page, '/thoughts off')
+    await pickThinking(page, false)
+    await until(async () => (await thinkingCount(page)) === 0, 4000, 'thinking hidden again')
     assert.equal(await transcript.locator('[data-testid="tool-group"][data-count="3"]').first().getByTestId('tool-card').count(), 3)
     await page.setViewportSize({ width: 390, height: 844 })
     await shot(page, 'thoughts-merge-hidden-phone')
-    await typeCommand(page, '/thoughts on')
+    await pickThinking(page, true)
     assert.deepEqual(errors, [])
   } finally {
     await context.close()

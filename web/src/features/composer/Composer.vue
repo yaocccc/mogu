@@ -3,14 +3,14 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, isBusy, setDraft, tabMeta, type Tab } from '@/stores/sessions'
-import { toast } from '@/stores/ui'
+import { abort, isBusy, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
+import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
-import { dequeue, submit } from './actions'
+import { submit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, filterFiles, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
@@ -219,9 +219,9 @@ watch(
     }),
   { immediate: true },
 )
-// session.editor puts text in the box (the store sets the draft); focus it.
+// session.editor and Take back put text in the box (the store sets the draft); focus it.
 watch(
-  () => composer.focus,
+  () => ui.inputFocus,
   () => setCaret(text.value.length),
 )
 watch(
@@ -325,7 +325,7 @@ function onKey(e: KeyboardEvent) {
   if (enter && touchPhone.value) return
   if (enter) void send()
   else if (e.key === 'j' && e.ctrlKey && plain) insertNewline(e.target as HTMLTextAreaElement)
-  else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab) void dequeue(props.tab)
+  else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab) void takeBackQueued(props.tab)
   else if (e.key === 'Escape' && props.tab && composer.panelTab === props.tab.id) composer.panelTab = ''
   else if (e.key === 'Escape' && busy.value) stop()
   else return

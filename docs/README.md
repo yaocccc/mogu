@@ -14,8 +14,8 @@ Start with [Build and run](../README.md#build-and-run) to launch `mogud` and che
 | Connect a browser or remote device | [Web client](../web/README.md#use) · [Pair and revoke devices](guide.md#pairing) · [SSH tunnel](guide.md#ssh-tunnel) · [Trusted private network](guide.md#private-network-plain-ws) |
 | Use the terminal client | [Sidebar and projects](guide.md#sidebar) · [Model panel](guide.md#model-panel) · [Key bindings](guide.md#key-bindings) · [Slash commands](guide.md#slash-commands) · [tui.json](guide.md#client-settings-tuijson) |
 | Resume or switch backends | [Session lifecycle](guide.md#session-model) · [Fork from a turn](guide.md#fork-from-a-turn) · [Cross-instance sends](guide.md#choosing-backends) |
-| Check usage | [Dashboard](guide.md#dashboard-empty-session-home) · [Plan usage and outbound requests](guide.md#plan-usage-outbound-requests) · [Codex context](guide.md#codex-context-usage) |
-| Get background notifications | [Webhook configuration and events](notifications.md) · [Forward to Telegram with a Cloudflare Worker](../examples/cloudflare-worker/README.md) |
+| Check usage | [Dashboard](guide.md#dashboard-empty-session-home) · [Plan usage, accounts and outbound requests](guide.md#plan-usage-and-accounts-outbound-requests) · [Codex context](guide.md#codex-context-usage) |
+| Get background notifications | [Telegram notifications (`tgNotify` plugin) and events](notifications.md) |
 
 ## Troubleshooting and data protection
 

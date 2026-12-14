@@ -1,0 +1,129 @@
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { mount, type VueWrapper } from '@vue/test-utils'
+import { h, markRaw, nextTick } from 'vue'
+import { install as worker } from '@/features/worker'
+import { Methods, type Item } from '@/protocol/types'
+import * as transport from '@/stores/connection'
+import { activeTab, sessions, type Tab } from '@/stores/sessions'
+import { snapshot } from '../../../tests/helpers'
+import TranscriptView from './TranscriptView.vue'
+
+const prefix: Item = { id: 'first', role: 'tool', toolName: 'read', hasResult: true }
+const live = { id: 'work', role: 'tool', running: true }
+const batch = (title: string): Item => ({
+  ...live, toolName: 'worker', toolId: 'w', text: 'x'.repeat(70 * 1024),
+  details: { kind: 'worker-ui', tasks: [{ index: 0, title, status: 'running', mode: 'executor' }] },
+})
+const stub = (title: string) => ({ ...live, deferredBytes: JSON.stringify(batch(title)).length })
+function windowOf(revision: number, item: Item, itemBase = 40) {
+  return markRaw({ ...snapshot('s', revision, [prefix, item]), itemBase })
+}
+
+let wrapper: VueWrapper
+beforeAll(() => worker())
+afterEach(() => {
+  wrapper?.unmount()
+  sessions.tabs = []
+  transport.connection.state = 'idle'
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+function show(item = batch('initial')) {
+  vi.useFakeTimers()
+  const call = vi.spyOn(transport, 'call')
+  transport.connection.state = 'open'
+  sessions.tabs = [{ id: 't', phase: 'ready', session: 's', snapshot: windowOf(1, item) } as Tab]
+  sessions.activeId = 't'
+  const tab = activeTab.value!
+  wrapper = mount({ render: () => {
+    const current = activeTab.value!
+    return h(TranscriptView, { items: current.snapshot!.items, session: current.session })
+  } })
+  const el = wrapper.get('[data-testid="transcript"]').element
+  Object.defineProperties(el, { clientHeight: { value: 500 }, scrollHeight: { value: 5000 } })
+  el.scrollTop = 4500
+  return { tab, call }
+}
+
+it('keeps the running tail in its group across resets and refreshes the real stub in chunks', async () => {
+  const { tab, call } = show()
+  const task = wrapper.get('[data-testid="worker-task"]').element
+  for (const revision of [2, 3]) {
+    const title = `progress ${revision}`
+    const json = JSON.stringify(batch(title))
+    for (let offset = 0; offset < json.length; offset += 32768) {
+      const next = Math.min(offset + 32768, json.length)
+      call.mockResolvedValueOnce({ revision, data: btoa(json.slice(offset, next)), next, done: next === json.length })
+    }
+    tab.phase = 'subscribing'
+    await nextTick()
+    tab.snapshot = windowOf(revision, stub(title))
+    tab.phase = 'ready'
+    await nextTick()
+    expect(wrapper.get('[data-testid="tool-group"]').attributes('data-count')).toBe('2')
+    expect(wrapper.get('[data-testid="worker-task"]').element).toBe(task)
+    expect(wrapper.find('[data-testid="history-deferred"]').exists()).toBe(false)
+    expect(tab.snapshot.items[1].deferredBytes).toBe(json.length)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(call).toHaveBeenLastCalledWith(Methods.SessionItemChunk, { session: 's', revision, index: 41, offset: 65536 })
+    expect(task.textContent).toContain(title)
+    expect(tab.snapshot.items[1].deferredBytes).toBeUndefined()
+  }
+})
+
+it('exposes the normal retry on failure and replaces the preview with the retried result', async () => {
+  const { tab, call } = show()
+  call.mockRejectedValueOnce(new Error('offline'))
+  const json = JSON.stringify(batch('retried'))
+  tab.snapshot = windowOf(2, stub('retried'))
+  await nextTick()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(wrapper.find('[data-testid="worker-task"]').exists()).toBe(false)
+  call.mockResolvedValueOnce({ revision: 2, data: btoa(json), next: json.length, done: true })
+  await wrapper.get('[data-testid="history-deferred"] button').trigger('click')
+  await vi.advanceTimersByTimeAsync(10)
+  expect(wrapper.get('[data-testid="worker-task"]').text()).toContain('retried')
+})
+
+it('never borrows a tail across identities, completion, or reconnects', async () => {
+  const { tab } = show(stub('first'))
+  const marker = () => wrapper.find('[data-testid="history-deferred"]').exists()
+  expect(marker()).toBe(true)
+  for (const next of [
+    windowOf(3, { ...stub('x'), id: 'other' }), windowOf(3, { ...stub('x'), id: '' }),
+    windowOf(3, { ...stub('x'), running: false }), windowOf(3, stub('x'), 41),
+  ]) {
+    tab.snapshot = windowOf(2, batch('live'))
+    await nextTick()
+    tab.snapshot = next
+    await nextTick()
+    expect(marker()).toBe(true)
+  }
+  tab.snapshot = windowOf(4, batch('live'))
+  await nextTick()
+  transport.connection.generation++
+  await nextTick()
+  tab.snapshot = windowOf(5, stub('next'))
+  await nextTick()
+  expect(marker()).toBe(true)
+  tab.snapshot = windowOf(6, batch('live'))
+  await nextTick()
+  sessions.tabs = [{ ...tab, id: 'other', snapshot: windowOf(7, stub('next')) }]
+  sessions.activeId = 'other'
+  await nextTick()
+  expect(marker()).toBe(true)
+})
+
+it('expires stale progress if revisions keep interrupting the quiet period', async () => {
+  const { tab, call } = show()
+  const pending = stub('new')
+  for (let revision = 2; revision <= 64; revision++) {
+    tab.snapshot = windowOf(revision, pending)
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(250)
+  }
+  expect(call).not.toHaveBeenCalled()
+  expect(wrapper.find('[data-testid="history-deferred"]').exists()).toBe(true)
+  expect(wrapper.find('[data-testid="worker-task"]').exists()).toBe(false)
+})

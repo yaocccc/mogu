@@ -199,11 +199,6 @@ func (d Dashboard) shortcutsWidget(w int, t config.Theme) widgetBody {
 	return widgetBody{rows: rows}
 }
 
-// quotaWidget is the plan-usage body shared with the sidebar detail.
-func (d Dashboard) quotaWidget(w int, t config.Theme) widgetBody {
-	return widgetBody{rows: planUsageRows(d.Quotas, w, t)}
-}
-
 // Compact nonnegative counts. Promote before rounding would produce 1000
 // of the smaller unit; use scientific notation beyond the supported units.
 func dashboardNumber(n int64) string {

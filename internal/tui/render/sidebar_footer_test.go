@@ -66,11 +66,11 @@ func TestSidebarFooterUsageForms(t *testing.T) {
 	}
 }
 
-// Compact shares keep alert colors; separators are dim.
+// Compact shares keep the plugin's tone colors; separators are dim.
 func TestSidebarFooterCompactColors(t *testing.T) {
 	theme := testTheme()
 	theme.Error, theme.Warning, theme.Dim = "#ff0000", "#ffaa00", "#555555"
-	quotas := []PlanQuota{{Short: "Cx", RemainingPercent: 5}, {Short: "Cl", RemainingPercent: 20}, {Short: "Fb", RemainingPercent: 90}}
+	quotas := []PlanQuota{{Short: "Cx", RemainingPercent: 5, Tone: "danger"}, {Short: "Cl", RemainingPercent: 20, Tone: "warning"}, {Short: "Fb", RemainingPercent: 90}}
 	line := SidebarFooterLine(SidebarContext{Usage: quotas, Connected: true}, 19, theme)
 	if !strings.HasSuffix(ansi.Strip(line), "5% | 20% | 90%") {
 		t.Fatalf("compact form %q", ansi.Strip(line))
@@ -158,4 +158,42 @@ func TestSidebarFooterAlwaysPinned(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A footer with only hover details shows a neutral entry inside its own range
+// and the frame lists the details after any meters, at every width.
+func TestSidebarFooterDetailsOnly(t *testing.T) {
+	theme := testTheme()
+	for inner := 0; inner <= 40; inner++ {
+		ctx := SidebarContext{UsageMore: true, Connected: true, DaemonName: "home"}
+		line := SidebarFooterLine(ctx, inner, theme)
+		plain := ansi.Strip(line)
+		require.Thatf(t, ansi.StringWidth(line) == inner && !strings.Contains(plain, "%"), "inner %d: %q", inner, plain)
+		c := SidebarFooterCellsFor(inner, ctx)
+		if inner >= 5 {
+			require.Thatf(t, !c.Usage.Empty() && strings.Contains(ansi.Cut(plain, c.Usage.Start, c.Usage.End), "…"), "inner %d: no entry %+v %q", inner, c, plain)
+		}
+		require.Thatf(t, c == SidebarFooterCellsFor(inner, ctx), "unstable geometry")
+	}
+	details := []PlanDetail{{Label: "Codex 5h", Value: "42%", Tone: "warning"}, {Label: "Codex credits", Value: "9.25"}}
+	frame := PlanUsageFrame("Quota", footerQuotas()[:1], 32, theme, details...)
+	text := ansi.Strip(strings.Join(frame, "\n"))
+	require.Thatf(t, strings.Index(text, "Codex  ") < strings.Index(text, "Codex 5h") && strings.Contains(text, "Codex credits") && strings.Contains(strings.Join(frame, ""), paint("42%", theme.Warning)), "%s", text)
+	for _, width := range []int{80, 32, 12, 5} {
+		for _, row := range PlanUsageFrame("Quota", nil, width, theme, details...) {
+			require.Thatf(t, ansi.StringWidth(row) == width, "width %d: %q", width, ansi.Strip(row))
+		}
+	}
+	// Limited height: a fitting frame is unchanged; a taller one scrolls
+	// under its title, clamped, at exact size; no room for a row is nil.
+	fit, top := PlanUsageFrameIn("Quota", nil, 32, len(frame)+5, 9, theme, details...)
+	require.That(t, top == 0 && strings.Join(fit, "\n") == strings.Join(PlanUsageFrame("Quota", nil, 32, theme, details...), "\n"), fit)
+	cut, top := PlanUsageFrameIn("Quota", nil, 32, 5, 9, theme, details...)
+	text = ansi.Strip(strings.Join(cut, "\n"))
+	require.Thatf(t, len(cut) == 5 && top == 1 && strings.Contains(text, "Quota") && strings.Contains(text, "↕ 2-2/2") && strings.Contains(text, "credits") && !strings.Contains(text, "5h"), "%d %s", top, text)
+	for _, row := range cut {
+		require.Thatf(t, ansi.StringWidth(row) == 32, "%q", ansi.Strip(row))
+	}
+	none, _ := PlanUsageFrameIn("Quota", nil, 32, 4, 0, theme, details...)
+	require.That(t, none == nil, none)
 }

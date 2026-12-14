@@ -110,13 +110,16 @@ const (
 //     timeout. A dropped connection is not an unsubscribe: its sessions only
 //     wait for that timeout, so a client can reconnect.
 const (
-	MethodClientEnableFeatures = "client.enableFeatures"
-	MethodSessionsHide         = "sessions.hide"
-	MethodSessionsRestore      = "sessions.restore"
-	MethodPluginsRun           = "plugins.run"     // PluginRunParams -> PluginRunResult
-	MethodDaemonInfo           = "daemon.info"     // - -> DaemonInfo
-	MethodDaemonReload         = "daemon.reload"   // - -> ReloadResult
-	MethodDaemonShutdown       = "daemon.shutdown" // - -> -   (graceful; stops all writers)
+	MethodClientEnableFeatures  = "client.enableFeatures"
+	MethodSessionsHide          = "sessions.hide"
+	MethodSessionsRestore       = "sessions.restore"
+	MethodPluginsRun            = "plugins.run"            // PluginRunParams -> PluginRunResult
+	MethodPluginsList           = "plugins.list"           // - -> PluginList (pluginSettingsV1)
+	MethodPluginsSetEnabled     = "plugins.setEnabled"     // PluginSetEnabledParams -> PluginList (saves mogud.json, starts/stops only that plugin)
+	MethodPluginsSetUsageSource = "plugins.setUsageSource" // PluginSetUsageSourceParams -> PluginList (pluginSettingsV1)
+	MethodDaemonInfo            = "daemon.info"            // - -> DaemonInfo
+	MethodDaemonReload          = "daemon.reload"          // - -> ReloadResult
+	MethodDaemonShutdown        = "daemon.shutdown"        // - -> -   (graceful; stops all writers)
 
 	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
 	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
@@ -138,8 +141,16 @@ const (
 	// sessions; entries are hints until a running session confirms them.
 	MethodModelsPreview = "models.preview"
 
-	// MethodUsagePlans returns the current daemon-wide subscription quotas.
-	MethodUsagePlans = "usage.plans" // - -> UsagePlans
+	// MethodUsagePlans returns the latest cached daemon-wide subscription
+	// quotas (empty at first) and idempotently subscribes this connection to
+	// usage.changed until usage.unsubscribe or disconnect.
+	MethodUsagePlans       = "usage.plans"       // - -> UsagePlans
+	MethodUsageUnsubscribe = "usage.unsubscribe" // - -> -
+	// MethodAccountsList returns the latest cached public account metadata of
+	// every backend instance (empty at first) and idempotently subscribes this
+	// connection to accounts.changed until accounts.unsubscribe or disconnect.
+	MethodAccountsList        = "accounts.list"        // - -> Accounts
+	MethodAccountsUnsubscribe = "accounts.unsubscribe" // - -> -
 
 	// Dashboard subscriptions are per connection, independent of sessions and cwd.
 	// subscribe is idempotent and returns the current view.Dashboard before any
@@ -192,15 +203,20 @@ const (
 
 	// EventPluginCommandsChanged replaces daemon.info's plugin command list.
 	EventPluginCommandsChanged = "plugins.commandsChanged" // PluginCommands
-	// EventPluginSidebarChanged replaces daemon.info's plugin sidebar items.
+	// EventPluginSidebarChanged replaces daemon.info's plugin sidebar items and footer.
 	// Sent to every connection; it needs no dashboard.subscribe.
 	EventPluginSidebarChanged = "plugins.sidebarChanged" // PluginSidebar
 	// EventPluginPlanChanged replaces daemon.info's plan placement for
 	// every connection, without sending any session data.
 	EventPluginPlanChanged = "plugins.planChanged" // PluginPlan
+	// EventPluginsChanged ({}) invalidates plugins.list for every connection
+	// after plugin, usage directory or source preference changes.
+	EventPluginsChanged = "plugins.changed"
 
-	// EventUsageChanged replaces the whole UsagePlans list.
-	EventUsageChanged     = "usage.changed"     // UsagePlans
+	// EventUsageChanged replaces the whole UsagePlans list, subscribed peers only.
+	EventUsageChanged = "usage.changed" // UsagePlans
+	// EventAccountsChanged replaces the whole Accounts list, subscribed peers only.
+	EventAccountsChanged  = "accounts.changed"  // Accounts
 	EventFastChanged      = "fast.changed"      // FastState
 	EventDashboardChanged = "dashboard.changed" // view.Dashboard, subscribed peers only
 	// EventSessionsChanged hints that history on disk changed (created,
@@ -224,6 +240,11 @@ const FeatureModelRoutes = "modelRoutesV1"
 const FeatureLogicalSessions = "logicalSessionsV1"
 const FeaturePlugins = "pluginsV1"
 
+// FeaturePluginSettings is advertised in daemon.info.features and needs no
+// client.enableFeatures. It adds plugins.list, plugins.setEnabled,
+// plugins.setUsageSource and plugins.changed.
+const FeaturePluginSettings = "pluginSettingsV1"
+
 // ReloadResult is returned to the caller after rereading the daemon's own
 // mogud.json and local plugins. Only plugins, notify and handoff.maxBytes
 // are reapplied. A bad configuration returns an error without changes.
@@ -237,15 +258,65 @@ type PluginCommands struct {
 }
 
 // PluginSidebar is a full replacement of the daemon-wide sidebar items,
-// sorted by ID; [] clears them. Items belong to the daemon, not a session.
+// sorted by ID, and the optional footer. [] clears the items; an absent
+// footer clears the footer. Both belong to the daemon, not a session.
 type PluginSidebar struct {
-	Items []view.PluginCard `json:"items"`
+	Items  []view.PluginCard  `json:"items"`
+	Footer *view.PluginFooter `json:"footer,omitempty"`
 }
 
-// PluginPlan replaces the placement of the client's own session plan.
-// An empty placement means no plugin shows the plan: hide it.
+// PluginPlan replaces the placement of legacy SessionMeta.Plan only.
+// An empty placement hides that plan. Extension views are independent.
 type PluginPlan struct {
 	Placement string `json:"placement"`
+}
+
+// PluginInfo describes one plugin without executing it. Name and
+// Description come from optional "-- @name" / "-- @description" header
+// comments; Name falls back to the ID. Enabled means listed in mogud.json,
+// Active means a VM is running, Available means a safe readable source
+// exists (which does not guarantee it loads).
+type PluginInfo struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+	Active      bool   `json:"active"`
+	Available   bool   `json:"available"`
+	Usage       bool   `json:"usage,omitempty"` // consumes usage or declares @usage
+}
+
+// PluginList lists discovered and configured plugins sorted by ID.
+type PluginList struct {
+	Plugins      []PluginInfo        `json:"plugins"`
+	UsageSources []PluginUsageSource `json:"usageSources,omitempty"`
+}
+
+// PluginUsageSource is one reported quota item for a usage plugin. Label is
+// display-only; send the exact identity fields back to change its preference.
+type PluginUsageSource struct {
+	ID         string `json:"id"`
+	InstanceID string `json:"instanceId"`
+	Provider   string `json:"provider"`
+	Item       string `json:"item"`
+	Label      string `json:"label"`
+	Enabled    bool   `json:"enabled"`
+}
+
+// PluginSetUsageSourceParams sets a target state. All fields are required.
+type PluginSetUsageSourceParams struct {
+	ID         string `json:"id"`
+	InstanceID string `json:"instanceId"`
+	Provider   string `json:"provider"`
+	Item       string `json:"item"`
+	Enabled    bool   `json:"enabled"`
+}
+
+// PluginSetEnabledParams sets a target state, not a toggle. Enabled is
+// required. The daemon never installs sources or accepts paths.
+type PluginSetEnabledParams struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
 }
 
 type PluginRunParams struct {
@@ -301,9 +372,11 @@ type DaemonInfo struct {
 	// PluginSidebar (pluginsV1) lists plain-text sidebar items sorted by ID;
 	// later plugins.sidebarChanged events replace it. Absent = none.
 	PluginSidebar []view.PluginCard `json:"pluginSidebar,omitempty"`
-	// PlanPlacement (pluginsV1) is "floating" or "sidebar". Clients show
-	// the session plan only when a plugin sets it; absent, empty or unknown
-	// means no plan display. See plugins.planChanged.
+	// PluginFooter (pluginsV1) is the visible sidebar footer, also replaced
+	// by plugins.sidebarChanged. Absent = no meters or hover detail.
+	PluginFooter *view.PluginFooter `json:"pluginFooter,omitempty"`
+	// PlanPlacement (pluginsV1) enables legacy SessionMeta.Plan for "floating"
+	// or "sidebar". It does not control Extensions. See plugins.planChanged.
 	PlanPlacement string `json:"planPlacement,omitempty"`
 }
 
@@ -374,6 +447,17 @@ type SessionInfo struct {
 	WorkingStartedAt int64 `json:"workingStartedAt,omitempty"`
 }
 
+// ExtensionView is a plugin-selected, read-only view from the live backend.
+// Key identifies the stream. Revision is monotonic within that live stream,
+// not a Patch revision. Renderer is chosen by configuration, never by Data.
+// Unknown renderers and malformed payloads must be ignored by clients.
+type ExtensionView struct {
+	Key      string          `json:"key"`
+	Renderer string          `json:"renderer"`
+	Revision uint64          `json:"revision"`
+	Data     json.RawMessage `json:"data"`
+}
+
 // SessionMeta is everything about a session except its transcript items.
 // When present in a Patch it replaces the client's copy wholesale.
 type SessionMeta struct {
@@ -406,7 +490,8 @@ type SessionMeta struct {
 	Dialogs    []Dialog          `json:"dialogs,omitempty"` // pending, oldest first
 	Statuses   map[string]string `json:"statuses,omitempty"`
 	Widgets    []Widget          `json:"widgets,omitempty"`
-	Plan       []view.PlanStep   `json:"plan,omitempty"`
+	Plan       []view.PlanStep   `json:"plan,omitempty"`       // legacy plan snapshots
+	Extensions []ExtensionView   `json:"extensions,omitempty"` // full replacement, not a delta
 	// Git describes the work tree at Cwd; nil when Cwd is not inside a Git
 	// repository or the status is unknown. The daemon refreshes it when the
 	// session is opened or subscribed to and whenever a run settles.
@@ -505,10 +590,17 @@ type SessionsListParams struct {
 	Limit      int      `json:"limit,omitempty"` // newest first; 0 = daemon default
 }
 
-// UsagePlans belongs to daemon-host logins, not a session. No credentials or
-// account identifiers are transmitted. Plans is empty when none are available.
+// UsagePlans belongs to daemon-host logins, not a session. Each plan names
+// its source instance and provider; no credentials, usernames or account
+// identifiers are transmitted. Plans is empty when none are available.
 type UsagePlans struct {
 	Plans []view.PlanQuota `json:"plans"`
+}
+
+// Accounts lists public login metadata per backend instance and provider.
+// No credentials, account IDs or file paths. Empty when none are known.
+type Accounts struct {
+	Accounts []view.Account `json:"accounts"`
 }
 
 // Project is a named directory on the daemon host.

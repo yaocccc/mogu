@@ -14,8 +14,8 @@
 | 从浏览器或另一台机器连接 | [Web 客户端](../web/README.md#简体中文) · [配对与撤销](guide.zh-CN.md#配对) · [SSH 隧道](guide.zh-CN.md#ssh-隧道) · [可信私网](guide.zh-CN.md#私网直连明文-ws) |
 | 使用终端界面 | [侧栏与项目](guide.zh-CN.md#侧栏) · [模型面板](guide.zh-CN.md#模型面板) · [快捷键](guide.zh-CN.md#快捷键) · [斜杠命令](guide.zh-CN.md#斜杠命令) · [tui.json](guide.zh-CN.md#客户端配置-tuijson) |
 | 继续会话或换后端 | [会话生命周期](guide.zh-CN.md#会话模型) · [从此轮分叉](guide.zh-CN.md#从此轮分叉) · [跨实例发送](guide.zh-CN.md#选择后端) |
-| 查看统计与用量 | [Dashboard](guide.zh-CN.md#dashboard空会话首页) · [套餐额度与外部请求](guide.zh-CN.md#套餐额度对外请求) · [Codex 上下文](guide.zh-CN.md#codex-上下文占用) |
-| 接收后台通知 | [Webhook 配置与事件](notifications.zh-CN.md) · [Cloudflare Worker 转发到 Telegram](../examples/cloudflare-worker/README.zh-CN.md) |
+| 查看统计与用量 | [Dashboard](guide.zh-CN.md#dashboard空会话首页) · [套餐额度、账号与对外请求](guide.zh-CN.md#套餐额度与账号对外请求) · [Codex 上下文](guide.zh-CN.md#codex-上下文占用) |
+| 接收后台通知 | [Telegram 通知（`tgNotify` 插件）与事件](notifications.zh-CN.md) |
 
 ## 故障排查与数据保护
 

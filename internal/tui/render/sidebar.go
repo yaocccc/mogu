@@ -36,7 +36,10 @@ type SessionRow struct {
 
 type SidebarContext struct {
 	OnLeft bool
-	Usage  []PlanQuota // signed-in plans; empty leaves the footer's middle blank
+	Usage  []PlanQuota // plugin footer meters; empty leaves the footer's middle blank
+	// UsageMore marks hover-only detail rows: without meters the footer shows
+	// a neutral "…" entry instead of a blank middle.
+	UsageMore bool
 	// Connected colors the footer's daemon dot: green when connected, the
 	// error color otherwise.
 	Connected bool
@@ -50,16 +53,13 @@ type SidebarContext struct {
 	HistoryHovered []bool
 	HistoryOffset  int
 	HistoryDepth   []int
-	// RECENTS: working titles sweep with TodoFrame; input shows a question mark.
+	// RECENTS: working titles sweep with Frame; input shows a question mark.
 	HistoryStatus         []string
 	HistoryTabs           map[int]int
 	OpenCount, OpenOffset int
 	Plugins               []view.PluginCard
 	PluginScroll          int
-	Todo                  []view.PlanStep
-	TodoScroll            int    // Rows back from the latest steps; zero follows the end.
-	TodoFrame             int    // Shared working-message animation frame.
-	TodoHovered           int    // Hovered step's absolute index plus one; zero for none.
+	Frame                 int    // Shared working-message animation frame.
 	NewHover              string // Pointer on the New session row: "chat", "more" or "".
 	// Navigation row to highlight (absolute row plus one; zero for none).
 	// History rows and cards use their hover flags instead.
@@ -74,7 +74,6 @@ type SidebarLayout struct {
 	// SidebarFooterGeometry), or -1 when the sidebar is too low.
 	NewRow, Capacity, UsageRow                                     int
 	HistoryRow, HistoryStart, HistoryCount, HistoryOffset          int
-	TodoRow, TodoStart, TodoCount, TodoOffset                      int
 	PluginRow, PluginStart, PluginCount, PluginOffset, PluginTotal int
 }
 
@@ -90,30 +89,21 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		usageRow = bottom
 	}
 	historyStart := SidebarHistoryStart + pathRows
-	// Budget the plan first. A plugin panel needs its own divider and at
-	// least two content rows (a title and one line of text).
+	// A plugin panel needs its own divider and at least a title and one line of text.
 	divider := Variant(usageRow >= 0, 1, 0)
 	room := bottom - divider - historyStart - 9 - min(1, len(context.History))
-	todoCount := min(10, len(context.Todo), max(0, room))
 	pluginTotal := 0
 	for _, card := range context.Plugins {
 		pluginTotal += 2 + strings.Count(card.Text, "\n")
 	}
-	pluginCount := min(6, pluginTotal, room-todoCount-Variant(todoCount > 0, 1, 0))
+	pluginCount := min(6, pluginTotal, room)
 	if pluginCount < 2 {
 		pluginCount = 0
 	}
-	todoRow, pluginRow, end := -1, -1, bottom
-	if todoCount+pluginCount > 0 {
-		end -= divider
-	}
+	pluginRow, end := -1, bottom
 	if pluginCount > 0 {
-		end -= pluginCount + 1
+		end -= divider + pluginCount + 1
 		pluginRow = end
-	}
-	if todoCount > 0 {
-		end -= todoCount + 1
-		todoRow = end
 	}
 	// Leave room for at least one complete session card.
 	reserve := Variant(context.OpenCount > 0, 2+SidebarSessionRows, 1)
@@ -130,9 +120,7 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		ProjectRow: projectRow, UsageRow: usageRow,
 		PluginRow: pluginRow, PluginStart: pluginRow + 1, PluginCount: pluginCount, PluginTotal: pluginTotal,
 		PluginOffset: min(max(0, context.PluginScroll), pluginTotal-pluginCount),
-		TodoRow:      todoRow, TodoStart: todoRow + 1, TodoCount: todoCount,
-		TodoOffset: max(0, len(context.Todo)-todoCount-max(0, context.TodoScroll)),
-		HistoryRow: historyStart - 1, HistoryStart: historyStart, HistoryCount: historyCount,
+		HistoryRow:   historyStart - 1, HistoryStart: historyStart, HistoryCount: historyCount,
 		HistoryOffset: min(max(0, context.HistoryOffset), max(0, len(context.History)-historyCount)),
 		NewRow:        newRow,
 		Capacity:      capacity,
@@ -193,7 +181,6 @@ func SidebarRows(sessions []SessionRow, theme config.Theme, width, height int, c
 	v.project()
 	v.history()
 	v.open(sessions)
-	v.todo()
 	v.plugins()
 	return v.finish()
 }
@@ -252,7 +239,7 @@ func (v *sidebarView) history() {
 		i := v.layout.HistoryOffset + row/SidebarHistoryRows
 		hovered := at(v.ctx.HistoryHovered, i)
 		depth, status := at(v.ctx.HistoryDepth, i), at(v.ctx.HistoryStatus, i)
-		line := sidebarHistoryRow(v.ctx.History[i], contentWidth, depth, status, v.ctx.TodoFrame)
+		line := sidebarHistoryRow(v.ctx.History[i], contentWidth, depth, status, v.ctx.Frame)
 
 		if scrollbar {
 			line = sidebarListScroll(line, contentWidth, row, v.layout.HistoryOffset, v.layout.HistoryCount, len(v.ctx.History))
@@ -270,7 +257,7 @@ func (v *sidebarView) open(sessions []SessionRow) {
 	}
 	v.rows = append(v.rows, v.cell(sidebarNewRow(v.inner, v.ctx.NewHover, v.theme)), v.cell(""))
 	openWidth, scrollOpen := v.listWidth(len(sessions), v.layout.OpenCount)
-	for i, card := range sidebarSessionCards(sessions[v.layout.OpenOffset:], openWidth, v.layout.OpenCount*SidebarSessionRows, v.theme, v.ctx.TodoFrame) {
+	for i, card := range sidebarSessionCards(sessions[v.layout.OpenOffset:], openWidth, v.layout.OpenCount*SidebarSessionRows, v.theme, v.ctx.Frame) {
 		if scrollOpen {
 			gutter := " " + sidebarScrollMark(i/SidebarSessionRows, v.layout.OpenOffset, v.layout.OpenCount, len(sessions))
 			s := sessions[v.layout.OpenOffset+i/SidebarSessionRows]
@@ -278,26 +265,6 @@ func (v *sidebarView) open(sessions []SessionRow) {
 			card += strings.Repeat(" ", max(0, openWidth-ansi.StringWidth(card))) + gutter
 		}
 		v.rows = append(v.rows, v.cell(card))
-	}
-}
-
-func (v *sidebarView) todo() {
-	if v.layout.TodoCount > 0 {
-		v.padTo(v.layout.TodoRow)
-		v.rows = append(v.rows, v.separator())
-		contentWidth, scrollbar := v.listWidth(len(v.ctx.Todo), v.layout.TodoCount)
-		digits := len(fmt.Sprint(len(v.ctx.Todo)))
-		for row := 0; row < v.layout.TodoCount; row++ {
-			i := v.layout.TodoOffset + row
-			line := todoLine(v.ctx.Todo[i], i, digits, v.theme, v.ctx.TodoFrame, contentWidth)
-			if scrollbar {
-				line = sidebarListScroll(line, contentWidth, row, v.layout.TodoOffset, v.layout.TodoCount, len(v.ctx.Todo))
-			}
-			if v.ctx.TodoHovered == v.layout.TodoOffset+row+1 {
-				line = rowHighlight(line, v.inner)
-			}
-			v.rows = append(v.rows, v.cell(line))
-		}
 	}
 }
 
@@ -335,7 +302,7 @@ func (v *sidebarView) finish() []string {
 	v.padTo(v.height)
 	v.rows = v.rows[:v.height]
 	if v.layout.UsageRow >= 0 {
-		if v.layout.TodoCount > 0 || v.layout.PluginCount > 0 {
+		if v.layout.PluginCount > 0 {
 			v.rows[v.layout.UsageRow-1] = v.separator()
 		}
 		v.rows[v.layout.UsageRow] = v.cell(SidebarFooterLine(v.ctx, v.inner, v.theme))

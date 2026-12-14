@@ -1,12 +1,9 @@
 package render
 
 import (
-	"fmt"
-
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/view"
 	"strings"
 	"testing"
 )
@@ -72,45 +69,6 @@ func highlighted(line string) []bool {
 // stripBackground removes only the background escapes added by highlighting.
 func stripBackground(s string) string {
 	return strings.NewReplacer(cardBackground, "", "\x1b[49m", "").Replace(s)
-}
-
-func TestSidebarTodoHoverBackground(t *testing.T) {
-	theme := testTheme()
-	for _, tc := range []struct{ width, steps, height int }{{36, 4, 30}, {36, 14, 30}, {12, 14, 30}, {6, 3, 30}} {
-		var plan []view.PlanStep
-		statuses := []string{"completed", "in_progress", "pending"}
-		for i := range tc.steps {
-			plan = append(plan, view.PlanStep{ID: fmt.Sprint(i), Goal: fmt.Sprintf("step %d with a long goal", i), Status: statuses[i%3]})
-		}
-		ctx := SidebarContext{Todo: plan, TodoScroll: 2, TodoFrame: 5}
-		layout := SidebarGeometry(tc.height, ctx)
-		require.Thatf(t, layout.TodoCount != 0, "width %d: no todo rows", tc.width)
-		idle := strings.Split(Sidebar(nil, theme, tc.width, tc.height, ctx), "\n")
-		start, inner := SidebarContentBounds(tc.width, false)
-		for _, hover := range []int{0, layout.TodoOffset + 1, layout.TodoOffset + layout.TodoCount, layout.TodoOffset} {
-			ctx.TodoHovered = hover
-			rows := strings.Split(Sidebar(nil, theme, tc.width, tc.height, ctx), "\n")
-			require.That(t, SidebarGeometry(tc.height, ctx) == layout, "hover changed the layout")
-			for y := range rows {
-				step := y - layout.TodoStart
-				on := hover > 0 && step >= 0 && step < layout.TodoCount && layout.TodoOffset+step+1 == hover
-				if !on {
-					require.Thatf(t, rows[y] == idle[y], "width %d hover %d: row %d restyled", tc.width, hover, y)
-					continue
-				}
-				if stripBackground(rows[y]) != idle[y] {
-					t.Fatalf("width %d: foreground changed: %q vs %q", tc.width, rows[y], idle[y])
-				}
-				require.Thatf(t, ansi.Strip(rows[y]) == ansi.Strip(idle[y]) && ansi.StringWidth(rows[y]) == tc.width, "width %d: text or width changed", tc.width)
-				lit := highlighted(rows[y])
-				for column := range tc.width {
-					if want := column >= start && column < start+inner; lit[column] != want {
-						t.Fatalf("width %d hover %d column %d: background %v", tc.width, hover, column, lit[column])
-					}
-				}
-			}
-		}
-	}
 }
 
 func TestRowHighlightSurvivesResets(t *testing.T) {

@@ -4,13 +4,12 @@ import { errorCode, errorMessage, isUnknownMethod } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
 import { bindingKey, chooseRoute, needsNextTurn, routed } from '@/stores/routes'
 import { daemon } from '@/stores/daemon'
-import { getTab, isBusy, pendingOperations, send, setDraft, setStaged, tabMeta } from '@/stores/sessions'
+import { isBusy, pendingOperations, send, setStaged, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { attachmentsOf, composer, loadPreview, selectedModelRoute, updateImages } from './state'
+import { attachmentsOf, loadPreview, selectedModelRoute, updateImages } from './state'
 import { isOnline } from './models'
-import { mergeDraft } from './queue'
 
 /**
  * A plain busy Enter uses the daemon's intents; the Steer button is strict.
@@ -48,21 +47,6 @@ export async function submit(tab: Tab, text: string, next = false, explicitSteer
   return ok
 }
 
-/** dequeue moves the session's queued messages back into the input. */
-export async function dequeue(tab: Tab): Promise<void> {
-  if (!tab.session) return
-  try {
-    const v = await call(Methods.SessionDequeue, { session: tab.session })
-    const cur = getTab(tab.id)
-    if (!cur) return
-    const merged = mergeDraft(v, cur.draft)
-    if (merged !== cur.draft) setDraft(cur.id, merged)
-    composer.focus++
-  } catch (e) {
-    toast('error', t('Cannot take back queued messages: ', '无法取回排队消息：') + errorMessage(e))
-  }
-}
-
 /** chooseModel switches a running session's model, or stages it for the first send. */
 export const chooseModel = (tab: Tab, model: ModelInfo) => chooseLegacy(tab, model)
 
@@ -80,7 +64,7 @@ async function chooseLegacy(tab: Tab, value: ModelInfo | string): Promise<boolea
       return false
     }
   }
-  setStaged(tab.id, thinking ? { thinking: value } : { provider: value.provider ?? '', modelId: value.id })
+  setStaged(tab.id, thinking ? { thinking: value } : { provider: value.provider ?? '', modelId: value.id, thinking: undefined })
   const label = thinking ? t('Thinking level ', '思考档位 ') + value : t('Model ', '模型 ') + value.id
   toast('info', label + t(' · applies on first send', ' · 首次发送时生效'))
   return true

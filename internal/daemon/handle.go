@@ -61,7 +61,7 @@ type handle struct {
 	creation                                  *piCreation // actor-owned; pointer publication/removal under s.mu
 	created                                   bool        // made by session.new: an empty file is discarded, not left behind
 	settled                                   uint64
-	webhookGeneration                         uint64 // pinned at primary dispatch, including when notifications are off
+	notificationGeneration                    uint64 // pinned at primary dispatch, including when notifications are off
 	last                                      time.Time
 	modified                                  int64
 	ops                                       sync.WaitGroup
@@ -75,6 +75,8 @@ type handle struct {
 	refreshAfter  []refreshWaiter
 	skipEntries   bool // this Pi's get_entries exceeded the stdout frame limit
 	ctxStats      contextStats
+	extensions    handleExtensions
+	extensionWake chan struct{} // coalesced plugin configuration changes
 	git           *view.GitStatus
 	gitAsked      uint64 // requestGit sequence
 	gitSeen       uint64 // sequence of the applied git status
@@ -90,9 +92,8 @@ type refreshWaiter struct {
 
 func newHandle(s *Server, file, cwd string) *handle {
 	h := &handle{s: s, id: rand.Text(), file: file, jobs: make(chan func()), done: make(chan struct{}), phase: proto.PhaseCold, subs: map[*peer]*transcriptWindow{}, last: time.Now(), modified: time.Now().UnixMilli()}
-	if cfg := s.settings.Load(); cfg != nil {
-		h.webhookGeneration = cfg.generation
-	}
+	h.extensionWake = make(chan struct{}, 1)
+	h.notificationGeneration = s.plugins.notificationGeneration()
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
 	h.state.SetExtensionProjection(&sessionview.State{})
@@ -246,6 +247,10 @@ func (h *handle) loop() {
 			return
 		case fn := <-h.jobs:
 			fn()
+		case <-h.extensionWake:
+			if h.client != nil && len(h.subs) > 0 {
+				h.publish()
+			}
 		case batch, ok := <-h.batches:
 			if !ok {
 				err := h.client.Err()
@@ -319,6 +324,26 @@ func (h *handle) coldCandidate() bool {
 func (h *handle) saved() bool {
 	_, err := os.Lstat(h.file)
 	return err == nil
+}
+
+// Every way a reader leaves (unsubscribe, disconnect, forced close) drops
+// extension state with the last one, so a new subscriber never receives an
+// old stream's views. emitPatch calls this while publishing, so it must not
+// publish: with nobody left to tell, advance the retained snapshot as an
+// unsent patch would. Earlier snapshot copies are not modified.
+func (h *handle) removeSubscriber(p *peer) bool {
+	if _, ok := h.subs[p]; !ok {
+		return false
+	}
+	delete(h.subs, p)
+	if len(h.subs) == 0 {
+		h.syncExtensions()
+		if h.snapshot.Meta.Extensions != nil {
+			h.snapshot.Meta.Extensions = nil
+			h.snapshot.Revision++
+		}
+	}
+	return true
 }
 
 // lastLeft runs when a connection explicitly unsubscribed and none is left.
@@ -516,9 +541,16 @@ func (h *handle) retire(why string) {
 }
 func (h *handle) resetLive() {
 	h.routes.notice = nil
+	// A next requeued by a lost preflight read waits only for the settlement
+	// timer cleared here; pause it so clients can resume it explicitly.
+	r := &h.routes
+	deferred := r.piSettlement != nil && len(r.queue) > 0 && r.queue[0].piBackoff > 0
 	h.clearPiSettlement()
 	if h.routes.selected != "" {
 		_ = h.interruptRouteOperations()
+	}
+	if deferred && len(r.queue) > 0 {
+		r.paused = true
 	}
 	// Late results of the old client are ignored by their client check. Release
 	// commands awaiting its refresh now: their acknowledgements are settled.

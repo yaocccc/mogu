@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { SessionMeta } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
-import { registerCommand, type Unregister } from '@/ext'
 import { language } from '@/lib/i18n'
 import { meta, snapshot } from '../../../tests/helpers'
 import QueuedMessages from './QueuedMessages.vue'
@@ -24,20 +23,21 @@ function tab(over: Partial<SessionMeta> = {}, session = 'h1'): Tab {
   } as Tab
 }
 
+// Stands in for the store's session.dequeue (tested with the composer).
+const taken = vi.hoisted(() => [] as string[])
+vi.mock('@/stores/sessions', async (load) => ({
+  ...(await load<typeof import('@/stores/sessions')>()),
+  takeBackQueued: async (tab: Tab) => void taken.push(tab.id),
+}))
+
 let w: VueWrapper | undefined
-let undo: Unregister[] = []
-const taken: string[] = []
 beforeEach(() => {
   language.value = 'en'
   taken.length = 0
-  // Stands in for the composer's command, which owns session.dequeue.
-  undo.push(registerCommand({ name: 'dequeue', description: () => '', run: (ctx) => void taken.push(ctx.tab?.id ?? '') }))
 })
 afterEach(() => {
   w?.unmount()
   w = undefined
-  undo.forEach((u) => u())
-  undo = []
 })
 
 describe('queued messages', () => {
@@ -47,7 +47,7 @@ describe('queued messages', () => {
     expect(queuedTexts(meta('h'))).toEqual([])
   })
 
-  it('shows faded bubbles with one "Queued" label and takes them back through /dequeue', async () => {
+  it('shows faded bubbles with one "Queued" label and takes them back with the button', async () => {
     w = mount(QueuedMessages, { props: { tab: tab({ steering: ['turn left'], followUp: ['then stop'] }) } })
     const bubbles = w.findAll('[data-testid="queued-message"]')
     expect(bubbles.map((b) => b.text())).toEqual(['turn left', 'then stop'])

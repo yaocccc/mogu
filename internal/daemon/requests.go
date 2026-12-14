@@ -51,6 +51,10 @@ func (h *handle) request(p *peer, f sessionCall) {
 				ref(problem(proto.CodeBadRequest, "invalid subscription budget"))
 				return
 			}
+			// A subscribe can race ahead of a pending plugin-change wakeup.
+			if h.extensions.config != nil && h.extensions.config != h.s.plugins.backend.Load() {
+				h.publish()
+			}
 			snap := h.snapshot
 			if !p.nativeDialogsEnabled() {
 				snap.Meta = h.withoutRouteDialogs(snap.Meta)
@@ -64,6 +68,7 @@ func (h *handle) request(p *peer, f sessionCall) {
 				w = h.subscribeWindow(&snap, opts.MaxBytes, opts.LazyToolDetails)
 			}
 			h.subs[p] = w
+			h.syncExtensions()
 			p.reply(f.ID, snap, nil)
 			h.requestGit()
 		}
@@ -72,8 +77,7 @@ func (h *handle) request(p *peer, f sessionCall) {
 		h.historyRequest(p, f.Frame)
 		return
 	case proto.MethodSessionUnsubscribe:
-		_, was := h.subs[p]
-		delete(h.subs, p)
+		was := h.removeSubscriber(p)
 		ref(nil)
 		if was && len(h.subs) == 0 {
 			h.lastLeft()

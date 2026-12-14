@@ -118,21 +118,20 @@ func dashboardFixture() Dashboard {
 		window.Stats.ByWeeks[i] = *window.Stats.ActivityTotals
 	}
 	window.Counts[window.TodayIndex] = 8
-	return Dashboard{Date: window.Today(), Activity: &window, GitReady: true, Git: &view.GitStatus{Branch: "main", ChangedFiles: 1, Modified: 1, LinesKnown: true, AddedLines: 12, DeletedLines: 3}, Shortcuts: []DashboardShortcut{{Key: "alt+r", Label: "Resume session"}, {Key: "/hotkeys", Label: "View all shortcuts"}}}
+	return Dashboard{Date: window.Today(), Activity: &window, GitReady: true, Git: &view.GitStatus{Branch: "main", ChangedFiles: 1, Modified: 1, LinesKnown: true, AddedLines: 12, DeletedLines: 3}, Shortcuts: []DashboardShortcut{{Key: "alt+r", Label: "Resume session"}, {Key: "/help", Label: "View all shortcuts"}}}
 }
 
 func TestDashboardWidgetSnapshots(t *testing.T) {
 	d := dashboardFixture()
-	pct := 42.0
-	d.Quotas = []PlanQuota{{Label: "Codex", Short: "Cx", RemainingPercent: pct}}
+	d.PluginMeters = []view.PluginMeterCard{{ID: "build", Title: "Build status", Meters: []view.PluginMeter{{Label: "Tests", Percent: 42}}}}
 	doc := d.Document(90, 4, testTheme())
 	s := ansi.Strip(doc.Text())
-	for _, want := range []string{"A quiet place to work.", "Thursday, April 30", "12 sessions · 3 active projects", "Sessions 2", "Turns 8", "Active projects 2", "Tool calls 3", "main · 1 changed file", "+12 −3", "Alpha 75%", "Beta 25%", "TOKEN USAGE 7 days", "7 days · turns", "Output 1K", "Reused input 500", "50.0%", "8 100%", "0 0 0 0 0 0 8", "alt+r Resume session", "/hotkeys", "PLAN USAGE weekly · remaining", "42%"} {
+	for _, want := range []string{"A quiet place to work.", "Thursday, April 30", "12 sessions · 3 active projects", "Sessions 2", "Turns 8", "Active projects 2", "Tool calls 3", "main · 1 changed file", "+12 −3", "Alpha 75%", "Beta 25%", "TOKEN USAGE 7 days", "7 days · turns", "Output 1K", "Reused input 500", "50.0%", "8 100%", "0 0 0 0 0 0 8", "alt+r Resume session", "/help", "Build status", "Tests", "42%"} {
 		require.Thatf(t, strings.Contains(strings.Join(strings.Fields(s), " "), want), "missing %q:\n%s", want, s)
 	}
 	require.That(t, doc.LineCount() > 4, "document cropped to viewport")
-	d.Quotas = nil
-	if s := ansi.Strip(d.Document(90, 4, testTheme()).Text()); !strings.Contains(s, "No plan usage available") {
+	d.PluginMeters = nil
+	if s := ansi.Strip(d.Document(90, 4, testTheme()).Text()); strings.Contains(s, "Build status") || strings.Contains(s, "No plan usage available") {
 		t.Fatal(s)
 	}
 }
@@ -235,6 +234,7 @@ func TestDashboardResponsiveBandsAndNeverOverflows(t *testing.T) {
 			require.Thatf(t, strings.Contains(line, widget.title) == (i < tc.cols), "width %d headings: %s", tc.width, line)
 		}
 	}
+	d.PluginMeters = []view.PluginMeterCard{{Title: "\x1b]0;pwn\aProgress", Meters: []view.PluginMeter{{Label: "\x1b]0;pwn\a👩‍💻\n工作台", Percent: 10}}}}
 	d.Activity.Stats.Models[0].Name = "\x1b]0;pwn\a" + strings.Repeat("👩‍💻工作台", 8) + "\nEND"
 	for width := 1; width <= 134; width++ {
 		doc := d.Document(width, 4, testTheme())

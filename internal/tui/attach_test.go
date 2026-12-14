@@ -117,8 +117,7 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	expect(t, d, proto.MethodSessionPrompt, nil)
 	m.disconnected()
 	require.That(t, tb.editor.Value() == "" && len(tb.images) == 0, "unacknowledged prompt in editor")
-	tb.editor.SetValue("/recover-input")
-	drain(t, m, m.send(false))
+	choosePending(t, m, "retrieve")
 	if tb.editor.Value() != "[image1] only" || len(tb.images) != 1 || tb.images[0] != imgB {
 		t.Fatalf("%q %v", tb.editor.Value(), tb.images)
 	}

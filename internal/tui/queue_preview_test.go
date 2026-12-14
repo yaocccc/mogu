@@ -1,16 +1,110 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/view"
 )
+
+func TestQueueScrollsWithTranscript(t *testing.T) {
+	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 80)})
+	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PlanPlacement: "sidebar"})
+	tb.follow = true
+	tb.snapshot.Meta.Plan = []view.PlanStep{{Goal: "todo", Status: "pending"}}
+	screen(m)
+	body, doc, bottom := m.lay.bodyHeight, tb.doc.DocumentRows, tb.offset
+	tb.snapshot.Meta.FollowUp = []string{"queued preview"}
+	queueRow := func() int {
+		return slices.IndexFunc(rowsOf(m), func(s string) bool { return strings.Contains(s, "queued preview") })
+	}
+	y := queueRow()
+	require.That(t, y > 0 && y < body && m.lay.bodyHeight == body && m.lay.plan.y == body)
+	require.That(t, tb.doc.DocumentRows == doc && tb.offset == bottom+tb.queueHeight && tb.follow)
+	x := m.lay.mainX + m.lay.mainW*3/4
+	_, _, hit := m.transcriptCell(x, y, false)
+	pressAt(m, x, y)
+	require.That(t, !hit && !m.sel.dragging && !m.inspectorOpen())
+	releaseAt(m, x, y)
+
+	m.scroll(-1)
+	require.That(t, queueRow() == y+1 && m.lay.plan.y == body)
+	m.wheel(tea.Mouse{X: x, Y: y, Button: tea.MouseWheelUp})
+	require.That(t, tb.offset == bottom+tb.queueHeight-4)
+	m.scroll(-body)
+	require.That(t, queueRow() == -1 && m.lay.latest.w > 0 && !tb.follow)
+	reading := tb.offset
+	tb.snapshot.Meta.FollowUp = nil
+	screen(m)
+	require.That(t, tb.offset == reading && !tb.follow && tb.queueHeight == 0)
+	tb.snapshot.Meta.Steering = []string{"queued preview", "another message"}
+	require.That(t, queueRow() == -1 && tb.offset == reading && !tb.follow)
+	latest := m.lay.latest
+	clickAt(t, m, m.lay.mainX+latest.x, latest.y)
+	require.That(t, queueRow() >= 0 && tb.follow && tb.offset == bottom+tb.queueHeight)
+}
+
+func dequeueKey(m *Model) tea.KeyPressMsg {
+	if m.opts.Keys.Match("app.message.dequeue", "alt+q") {
+		return key('q', tea.ModAlt) // Windows/WSL
+	}
+	return key(tea.KeyUp, tea.ModAlt)
+}
+
+func TestDequeueWhileReadingHistory(t *testing.T) {
+	m, d := wideFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Items[0].Text = strings.Repeat("history\n\n", 80)
+	tb.dirty, tb.follow = true, true
+	tb.snapshot.Meta.FollowUp = []string{"queued for editing"}
+	mustContain(t, m, "queued for editing")
+	m.scroll(-20)
+	mustNotContain(t, m, "queued for editing")
+	reading := tb.offset
+	d.on(proto.MethodSessionDequeue, func(proto.Frame) (any, *proto.Error) {
+		return proto.DequeueResult{FollowUp: []string{"queued for editing"}}, nil
+	})
+	press(t, m, dequeueKey(m))
+	expect(t, d, proto.MethodSessionDequeue, nil)
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.FollowUp = nil })
+	screen(m)
+	require.That(t, tb.editor.Value() == "queued for editing" && !tb.follow && tb.offset == reading && tb.queueHeight == 0)
+}
+
+func TestQueueWithoutMessagesAndShortViewport(t *testing.T) {
+	m, tb := inspectorFixture(t, 70, 24, true)
+	tb.follow = true
+	tb.snapshot.Meta.Steering = []string{"before first message"}
+	mustContain(t, m, "before first message")
+	require.That(t, !m.showDashboard(tb))
+	checkGeometry(t, m, 70, 8)
+	// The viewport begins inside the bubble. Scrolling one row up must
+	// reveal the preceding line, not repeat the whole preview.
+	queue := m.queueLines(tb, m.lay.mainW)
+	// The scrollbar overlays the last column after a manual scroll.
+	content := func(row string) string {
+		return strings.TrimSpace(ansi.Strip(ansi.Truncate(row, m.lay.mainW-1, "")))
+	}
+	for i := 0; i < 2; i++ {
+		rows := rowsOf(m)
+		start := len(queue) - m.lay.bodyHeight - i
+		require.That(t, start >= 0 && content(rows[0]) == content(queue[start]), rows[0], start)
+		m.scroll(-1)
+	}
+	checkGeometry(t, m, 70, 24)
+	mustContain(t, m, "before first message")
+	tb.snapshot.Meta.Steering = nil
+	mustNotContain(t, m, "before first message")
+	require.That(t, m.showDashboard(tb))
+}
 
 func TestRoutedQueuePreview(t *testing.T) {
 	m := &Model{routes: true, height: 36}
@@ -26,7 +120,7 @@ func TestRoutedQueuePreview(t *testing.T) {
 	remote := proto.OperationStatus{OperationID: "other", LogicalID: "L", RouteID: "r", State: "queued", Seq: 2}
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{local, remote}
 	x.snapshot.Meta.QueuedPreviews = map[string]proto.QueuedPreview{"other": {Text: "\x1b[31m第二条\x1b[0m\n正文"}}
-	show := func() string { return strings.Join(m.extraLines(x, 80), "\n") }
+	show := func() string { return strings.Join(m.queueLines(x, 80), "\n") }
 	got := show()
 	for _, want := range []string{"你 · 排队中", "第一条", "第二条 正文", "codex · m high", "编辑首条"} {
 		require.Thatf(t, strings.Contains(ansi.Strip(got), want), "missing %q in %s", want, got)
@@ -50,7 +144,7 @@ func TestPendingActionReplacesCommands(t *testing.T) {
 	x := newTab()
 	m.cur = x
 	x.session, x.ready, x.logicalID = "h", true, "l"
-	for _, name := range []string{"operation", "resume-next"} {
+	for _, name := range []string{"operation", "resume-next", "recover-input", "ack-operation", "cancel-next"} {
 		if _, ok := findBuiltin(name); ok {
 			t.Fatal("obsolete command", name)
 		}
@@ -60,7 +154,11 @@ func TestPendingActionReplacesCommands(t *testing.T) {
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "a", State: "queued", Seq: 2}}
 	require.That(t, m.pendingAction(x) == pendingResume && m.runPendingAction(x) != nil, "missing resume action")
 	x.snapshot.Meta.PendingOperations = append(x.snapshot.Meta.PendingOperations, proto.OperationStatus{OperationID: "b", State: "unknown", Seq: 4})
-	require.That(t, m.pendingAction(x) == pendingInspect && m.runPendingAction(x) != nil, "uncertain input must be checked first")
+	require.That(t, m.pendingAction(x) == pendingInspect, "uncertain input must be checked first")
+	m.runPendingAction(x)
+	p := m.top()
+	require.That(t, p != nil && len(p.options) == 2 && p.options[0].value == pendingInspect && p.options[1].value == "acknowledge", "expected explicit review, not resume")
+	m.pop(p)
 	x.latest = map[string]proto.OperationStatus{"b": {State: "acknowledged", Seq: 7}}
 	require.That(t, m.pendingAction(x) == pendingResume, "stale uncertainty")
 	x.snapshot.Meta.Busy = true

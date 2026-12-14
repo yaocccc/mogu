@@ -111,7 +111,7 @@ func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial 
 		if msg.Event == proto.EventPluginSidebarChanged && slices.Contains(info.Features, proto.FeaturePlugins) {
 			var v proto.PluginSidebar
 			if json.Unmarshal(data, &v) == nil {
-				info.PluginSidebar = v.Items
+				info.PluginSidebar, info.PluginFooter = v.Items, v.Footer
 				if !initial {
 					return watchMsg{watch: w, conn: c, info: info, sidebar: true}
 				}
@@ -172,7 +172,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		s.skew = v.skew
 		// Preserve the last foreground identity for session reattachment.
 		s.info.Features = v.info.Features
-		s.info.PluginSidebar = v.info.PluginSidebar
+		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
 	}
 	w.online, w.retry = true, 0
 	var cwd string
@@ -181,7 +181,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	}
 	switch {
 	case v.sidebar:
-		s.info.PluginSidebar = v.info.PluginSidebar
+		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
 	case v.projects != nil:
 		s.projects, s.projectsKnown = v.projects.Projects, true
 		if i := findProject(s.projects, s.selected, true); i >= 0 {

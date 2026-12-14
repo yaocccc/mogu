@@ -1,7 +1,10 @@
 // Package session projects pi's full session branch, not its compacted model context.
 package session
 
-import "github.com/yaocccc/mogu/internal/view"
+import (
+	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
+	"github.com/yaocccc/mogu/internal/view"
+)
 
 // Published snapshots use the shared presentation types. Native tool merge
 // state is private to the projection and never travels with a display item.
@@ -26,7 +29,7 @@ type State struct {
 	Model                         ModelInfo
 	Stats                         Stats
 	Items                         []Item
-	extensionState
+	projection                    extensionapi.SessionProjection
 	// MessageCount includes full-branch message records and summary boundaries,
 	// independent of content blocks, wrapping, folding or thinking visibility.
 	MessageCount       int

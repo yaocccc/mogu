@@ -28,6 +28,7 @@ func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
 	m, _ := wideFixture(t)
 	background := m.addTab("/elsewhere") // a tab not on screen
 	p := openSetting(t, m)
+	p.selectValue("language")
 	mustContain(t, m, "设置", "语言", "简体中文")
 	for _, tb := range m.tabs {
 		tb.dirty = false
@@ -42,7 +43,10 @@ func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
 	if o, _ := p.chosen(); o.value != "language" || o.detail != "English" {
 		t.Fatalf("row %+v", o)
 	}
-	mustContain(t, m, "Settings", "Theme", "Sidebar position", "Language", "English", "widgets shown")
+	mustContain(t, m, "Settings", "Theme", "Sidebar position", "Language", "English")
+	press(t, m, key(tea.KeyUp))
+	mustContain(t, m, "widgets shown")
+	press(t, m, key(tea.KeyDown))
 	if got := config.LoadLanguage(); got != i18n.English {
 		t.Fatal("not saved", got)
 	}

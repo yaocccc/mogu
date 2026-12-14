@@ -85,7 +85,7 @@ func (b *liveBinding) modelRows(ctx context.Context) ([]driver.RouteModel, error
 		if len(scope) > 0 && len(ConfiguredModels([]view.ModelInfo{{Provider: m.Provider, ID: m.ID}}, scope)) == 0 {
 			continue
 		}
-		out = append(out, driver.RouteModel{Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.levelsOf("")})
+		out = append(out, driver.RouteModel{Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.SupportedThinkingLevels()})
 	}
 	return out, nil
 }

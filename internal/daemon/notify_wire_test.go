@@ -4,8 +4,9 @@ package daemon_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
-	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,46 +14,117 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/notify"
+	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-type notifications chan notify.Event
+// The test script forwards the original payload so these tests exercise event
+// production independently of the example plugin's Telegram text formatting.
+const tgNotifyFixture = `return {id="tgNotify", setup=function(m)
+	local function send(e)
+		if e.payload then
+			assert(m.http.post("sendMessage", {json={
+				chat_id=m.config.tg_chat, text="test", payload=e.payload
+			}}))
+		end
+	end
+	m.on("turn.completed", send)
+	m.on("turn.failed", send)
+	m.on("turn.cancelled", send)
+	m.on("input.required", send)
+	m.on("approval.required", send)
+end}`
+
+type telegramMessage struct {
+	ChatID  string       `json:"chat_id"`
+	Text    string       `json:"text"`
+	Payload notify.Event `json:"payload"`
+}
+
+type notifications chan telegramMessage
+
+func (events notifications) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	if r.Method != http.MethodPost || r.URL.String() != "https://api.telegram.org/bot123:fake/sendMessage" {
+		return nil, errors.New("unexpected Telegram request")
+	}
+	var msg telegramMessage
+	if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+		return nil, err
+	}
+	select {
+	case events <- msg:
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+}
+
+func (events notifications) install(t *testing.T, cfg *daemon.Config) {
+	t.Helper()
+	daemon.SetNotificationTransport(cfg, events)
+	dir := filepath.Join(cfg.StateDir, "plugins")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tgNotify.lua"), []byte(tgNotifyFixture), 0600))
+}
+
+// writeTelegramChat stores the tgNotify section of the shared private
+// plugins/config.json; "" leaves only another plugin's group, so nothing is sent.
+func writeTelegramChat(t *testing.T, state, chat string) {
+	t.Helper()
+	path := filepath.Join(state, "plugins", "config.json")
+	config := map[string]any{"other": map[string]string{}}
+	if chat != "" {
+		config["tgNotify"] = map[string]string{"tg_token": "123:fake", "tg_chat": chat}
+	}
+	writeJSON(t, path, config)
+}
 
 func notifyFixture(t *testing.T) (edgeFixture, notifications) {
 	t.Helper()
+	return telegramFixture(t, true)
+}
+
+func telegramFixture(t *testing.T, enabled bool) (edgeFixture, notifications) {
+	t.Helper()
 	events := make(notifications, 16)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var event notify.Event
-		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
-			t.Error(err)
-			return
-		}
-		events <- event
-	}))
-	t.Cleanup(server.Close)
 	return edgeBackendFixture(t, false, func(cfg *daemon.Config) {
-		cfg.Notify.Webhook = &notify.WebhookConfig{URL: server.URL}
+		events.install(t, cfg)
+		writeTelegramChat(t, cfg.StateDir, "123")
+		cfg.Plugins = []string{}
+		if enabled {
+			cfg.Plugins = []string{"tgNotify"}
+		}
+		// mogud loads the list from mogud.json, which plugins.setEnabled rereads.
+		writeJSON(t, filepath.Join(cfg.StateDir, proto.DaemonConfigFile), map[string]any{"plugins": cfg.Plugins})
 	}), events
 }
 
 func (events notifications) next(t *testing.T, kind string) notify.Event {
 	t.Helper()
+	return events.nextChat(t, "123", kind)
+}
+
+func (events notifications) nextChat(t *testing.T, chat, kind string) notify.Event {
+	t.Helper()
 	select {
-	case event := <-events:
+	case msg := <-events:
+		require.That(t, msg.ChatID == chat && msg.Text == "test", msg)
+		event := msg.Payload
 		require.That(t, event.Event == kind && event.ID != "" && event.Session.CWD != "", event)
 		return event
 	case <-time.After(4 * time.Second):
-		t.Fatal("missing webhook: ", kind)
+		t.Fatal("missing notification: ", kind)
 		return notify.Event{}
 	}
 }
+
 func (events notifications) quiet(t *testing.T) {
 	t.Helper()
 	select {
 	case event := <-events:
-		t.Fatalf("unexpected webhook: %+v", event)
+		t.Fatalf("unexpected notification: %+v", event)
 	case <-time.After(100 * time.Millisecond):
 	}
 }
@@ -95,6 +167,30 @@ func TestNotifyPiQueue(t *testing.T) {
 		results[event.Turn.Input] = event.Turn.Output
 	}
 	require.That(t, results["/fixture-hold"] == "first answer" && results["second"] == "Fixture prompt completed", results)
+	events.quiet(t)
+}
+
+// A configured chat alone is not enough: delivery follows the plugin switch.
+func TestNotifyFollowsTGNotifyPlugin(t *testing.T) {
+	e, events := telegramFixture(t, false)
+	m := openEdgePi(e)
+	turn := func(id string) {
+		t.Helper()
+		e.submit(m.Session, e.pi, id, id, m.SelectionVersion, "accepted")
+		e.await(t, id, "completed")
+	}
+	set := func(on bool) {
+		t.Helper()
+		callResult[proto.PluginList](e.w, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "tgNotify", Enabled: on})
+	}
+	turn("off")
+	events.quiet(t)
+	set(true)
+	turn("on")
+	ev := events.next(t, "turn.completed")
+	require.That(t, ev.Turn != nil && ev.Turn.Input == "on", ev)
+	set(false)
+	turn("disabled")
 	events.quiet(t)
 }
 

@@ -1,7 +1,9 @@
+// Package solpi projects optional compaction metrics for display only.
 package solpi
 
 import (
 	"encoding/json"
+
 	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 )
 

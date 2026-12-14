@@ -7,7 +7,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Ported from pi-goui render/dashboard_quota_test.go; these rows are also
@@ -19,11 +18,11 @@ func TestPlanUsageRows(t *testing.T) {
 	codex, claude, low := 62., 94.4, 4.
 	quotas := []PlanQuota{
 		{Label: "Codex", RemainingPercent: codex, ResetAt: now.Add(84 * time.Hour), Now: now},
-		{Label: "Claude", RemainingPercent: claude, ResetAt: now.Add(62 * time.Hour), Now: now},
-		{Label: "Fable\x1b[31m\n", RemainingPercent: low, ResetAt: now.Add(30 * time.Minute), Now: now},
+		{Label: "Claude", RemainingPercent: claude, Tone: "warning", ResetAt: now.Add(62 * time.Hour), Now: now},
+		{Label: "Fable\x1b[31m\n", RemainingPercent: low, Tone: "danger", ResetAt: now.Add(30 * time.Minute), Now: now},
 		{Label: "NoReset", RemainingPercent: 0},
 	}
-	body := planUsageRows(quotas, 40, theme)
+	body := meterRows(quotas, 40, theme)
 	plain := strings.Split(ansi.Strip(strings.Join(body, "\n")), "\n")
 	want := []string{
 		"Codex   " + strings.Repeat("━", 13) + strings.Repeat("─", 8) + " 62%  3d12h",
@@ -40,16 +39,11 @@ func TestPlanUsageRows(t *testing.T) {
 	if !strings.Contains(body[2], paint("━", theme.Error)) || !strings.Contains(body[2], paint("4%", theme.Error)) || strings.Contains(body[0], paint("62%", theme.Warning)) {
 		t.Fatalf("low plan not highlighted: %q", body[2])
 	}
-	for _, tc := range []struct {
-		percent float64
-		color   string
-	}{{100, ""}, {25.1, ""}, {25, theme.Warning}, {10.1, theme.Warning}, {10, theme.Error}, {0, theme.Error}} {
-		if got := quotaAlert(tc.percent, theme); got != tc.color {
-			t.Fatalf("%g%%: alert %q", tc.percent, got)
-		}
+	if !strings.Contains(body[1], paint("94%", theme.Warning)) || !strings.Contains(body[3], paint("0%", theme.Text)) {
+		t.Fatalf("plugin tones overridden by local thresholds: %q", body)
 	}
 	for width := 1; width <= 60; width++ {
-		rows := planUsageRows(quotas, width, theme)
+		rows := meterRows(quotas, width, theme)
 		for _, row := range rows {
 			if ansi.StringWidth(row) > width {
 				t.Fatalf("width %d overflow: %q", width, ansi.Strip(row))
@@ -59,7 +53,7 @@ func TestPlanUsageRows(t *testing.T) {
 			t.Fatalf("width %d lost a value: %q", width, text)
 		}
 	}
-	if rows := planUsageRows(nil, 40, theme); len(rows) != 1 || ansi.Strip(rows[0]) != "No plan usage available" {
+	if rows := meterRows(nil, 40, theme); len(rows) != 0 {
 		t.Fatalf("signed-out state: %q", rows)
 	}
 }
@@ -69,10 +63,11 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	theme.Warning, theme.Error, theme.Dim = "#d75f00", "#d70000", "#667788"
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	codex, claude, fable := 56., 25., 9.5
+	// Colors come only from the plugin's tone: Opus at 0% stays neutral.
 	quotas := []PlanQuota{
 		{Label: "Codex", Short: "Cx", RemainingPercent: codex, ResetAt: now.Add(74 * time.Hour), Now: now},
-		{Label: "Claude", Short: "Cl", RemainingPercent: claude, ResetAt: now.Add(45 * time.Hour), Now: now},
-		{Label: "Fable", RemainingPercent: fable, ResetAt: now.Add(45 * time.Hour), Now: now},
+		{Label: "Claude", Short: "Cl", RemainingPercent: claude, ResetAt: now.Add(45 * time.Hour), Now: now, Tone: "warning"},
+		{Label: "Fable", RemainingPercent: fable, ResetAt: now.Add(45 * time.Hour), Now: now, Tone: "danger"},
 		{Label: "Opus", RemainingPercent: 0},
 	}
 	line := PlanUsageLine(quotas, 40, theme)
@@ -80,9 +75,10 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	if got := ansi.Strip(line); got != full {
 		t.Fatalf("status line %q", got)
 	}
-	for _, want := range []string{paint("56%", theme.Text), paint("25%", theme.Warning), paint("10%", theme.Error), paint("0%", theme.Error), paint(" | ", theme.Dim)} {
+	for _, want := range []string{paint("56%", theme.Text), paint("25%", theme.Warning), paint("10%", theme.Error), paint("0%", theme.Text), paint(" | ", theme.Dim)} {
 		require.Thatf(t, strings.Contains(line, want), "status line lacks %q in %q", want, line)
 	}
+	require.That(t, !strings.Contains(PlanUsageLine([]PlanQuota{{RemainingPercent: 5}}, 10, theme), theme.Error), "untoned meter used a threshold color")
 	cutoff := ansi.StringWidth(full)
 	for width, want := range map[int]string{cutoff: full, cutoff - 1: "56% | 25% | 10% | …", 15: "56% | 25% | …", 12: "56% | …", 7: "56% | …", 6: "56%", 2: ""} {
 		if got := ansi.Strip(PlanUsageLine(quotas, width, theme)); got != want {
@@ -92,12 +88,12 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	for width := 0; width <= 40; width++ {
 		require.Thatf(t, ansi.StringWidth(PlanUsageLine(quotas, width, theme)) <= width, "width %d overflow", width)
 	}
-	// Pinned to the last row; plan steps above are divided from it.
-	ctx := SidebarContext{History: []string{"a", "b", "c"}, Todo: make([]view.PlanStep, 4), OpenCount: 3}
+	// Pinned to the last row, with no separator when there is no plugin panel.
+	ctx := SidebarContext{History: []string{"a", "b", "c"}, OpenCount: 3}
 	plain := SidebarGeometry(30, ctx)
 	ctx.Usage = quotas
 	with := SidebarGeometry(30, ctx)
-	if plain.UsageRow != 29 || with.UsageRow != 29 || with.TodoStart+with.TodoCount != 28 || plain.TodoStart+plain.TodoCount != 28 || with.NewRow != plain.NewRow || with.HistoryStart != plain.HistoryStart {
+	if plain.UsageRow != 29 || with.UsageRow != 29 || with.NewRow != plain.NewRow || with.HistoryStart != plain.HistoryStart {
 		t.Fatalf("usage row geometry: %+v / %+v", plain, with)
 	}
 	for _, left := range []bool{true, false} {
@@ -106,25 +102,20 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 		if !strings.HasSuffix(strings.TrimRight(ansi.Strip(raw[29]), " │"), full) || strings.Contains(raw[29], "\x1b[48;") || len(raw) != 30 {
 			t.Fatalf("left=%v usage row %q", left, raw[29])
 		}
-		if !strings.Contains(ansi.Strip(raw[28]), strings.Repeat("─", 30)) {
-			t.Fatalf("missing separator between the steps and the usage row: %q", raw[28])
+		if strings.Contains(ansi.Strip(raw[28]), "─") {
+			t.Fatalf("unexpected separator above the usage row: %q", raw[28])
 		}
 		checkWidth(t, strings.Join(raw, "\n"), 36)
 	}
-	ctx.Todo = nil
-	with = SidebarGeometry(30, ctx)
-	raw := strings.Split(Sidebar(make([]SessionRow, 3), theme, 36, 30, ctx), "\n")
-	if with.UsageRow != 29 || with.TodoCount != 0 || strings.Contains(ansi.Strip(raw[28]), "─") || !strings.Contains(ansi.Strip(raw[29]), "56% | 25%") {
-		t.Fatalf("usage row without steps: %+v, %q", with, raw[28])
-	}
 	require.That(t, SidebarGeometry(4, ctx).UsageRow == -1, "tiny sidebar kept the footer row")
-	frame := PlanUsageFrame(quotas, 32, theme)
+	frame := PlanUsageFrame("Quota\x1b[31m\n now", quotas, 32, theme)
 	text := ansi.Strip(strings.Join(frame, "\n"))
-	for _, want := range []string{"╭", "󰑐 PLAN USAGE", "Codex  ━━━━━━──── 56%   3d2h", "Claude ━━━─────── 25%  1d21h", "Fable  ━───────── 10%  1d21h", "Opus   ──────────  0%", "╰"} {
+	require.Thatf(t, strings.Contains(strings.Join(frame, ""), paint("10%", theme.Error)) && strings.Contains(strings.Join(frame, ""), paint("0%", theme.Text)) && !strings.Contains(strings.Join(frame, ""), "\x1b[31m"), "detail tones: %q", frame)
+	for _, want := range []string{"╭", "Quota now", "Codex  ━━━━━━──── 56%   3d2h", "Claude ━━━─────── 25%  1d21h", "Fable  ━───────── 10%  1d21h", "Opus   ──────────  0%", "╰"} {
 		require.Thatf(t, strings.Contains(text, want), "detail lacks %q:\n%s", want, text)
 	}
 	for _, width := range []int{80, 32, 24, 12, 5} {
-		for _, row := range PlanUsageFrame(quotas, width, theme) {
+		for _, row := range PlanUsageFrame("Plan usage", quotas, width, theme) {
 			if w := ansi.StringWidth(row); w != width {
 				t.Fatalf("width %d: detail row is %d wide: %q", width, w, ansi.Strip(row))
 			}

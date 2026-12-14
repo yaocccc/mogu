@@ -13,14 +13,15 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 // The main pane follows pi-goui's internal/core/ui/view.go: the transcript
-// starts at row zero (no header), then extension widgets and queued
-// messages, completions, the working/status row and the framed editor.
+// starts at row zero (no header) and includes queued messages. Widgets,
+// completions, bottom todos, the working/status row and the editor follow.
 // Coordinates below are relative to the main pane unless noted.
 
 // layout is the geometry of the last frame, used by mouse hit tests.
@@ -34,6 +35,7 @@ type layout struct {
 	editorTop           int
 	editorRows          int // visible text rows of the input box
 	toast, plan         popupGeom
+	todoMax             int
 	popup, ask          popupGeom
 	compY, compRows     int
 	compFirst           int
@@ -97,12 +99,27 @@ func (m *Model) View() tea.View {
 	if w < 1 || h < 1 {
 		return v
 	}
+	title := "Mogu"
+	if t := m.cur; t.meta().Title != "" {
+		title = "pi · " + line(t.meta().Title)
+	}
+	v.WindowTitle = title
+	// In pane mode don't render or update the covered editor and transcript.
+	if m.terminalVisible() && m.opts.TerminalMode == config.TerminalPane {
+		rows, cursor := m.terminalPane()
+		v.Cursor = cursor
+		v.SetContent(strings.Join(rows, "\n"))
+		return v
+	}
 	m.lay = layout{}
 	sideW, full := m.sideWidth(w, h)
 	m.lay.sideW, m.lay.fullSide = sideW, full
 	if full {
 		rows := m.sidebarView(w, h)
 		m.overlayProjects(rows)
+		if m.terminalVisible() {
+			v.Cursor = m.overlayTerminal(rows)
+		}
 		v.SetContent(strings.Join(rows, "\n"))
 		return v
 	}
@@ -122,19 +139,19 @@ func (m *Model) View() tea.View {
 	if inspectFull {
 		m.lay.detailX, m.lay.detailW = 0, w
 	}
-	rows, cursor := m.mainView(mainW, h)
 	var left, right, detail []string
-	if inspectFull {
-		rows, cursor = m.fullscreenInspector(w, h)
-	} else if detailW > 0 {
-		detail = m.inspectorView()
-	}
 	if sideW > 0 {
 		if m.sideLeft() {
 			left = m.sidebarView(sideW, h)
 		} else {
 			right = m.sidebarView(sideW, h)
 		}
+	}
+	rows, cursor := m.mainView(mainW, h)
+	if inspectFull {
+		rows, cursor = m.fullscreenInspector(w, h)
+	} else if detailW > 0 {
+		detail = m.inspectorView()
 	}
 	// Compose each row once, including optional side panes and centering.
 	if !inspectFull && mainW != w {
@@ -150,8 +167,9 @@ func (m *Model) View() tea.View {
 		m.overlayAnchoredPopup(rows)
 	}
 	formCursor := m.overlayProjects(rows)
-	v.SetContent(strings.Join(rows, "\n"))
 	switch {
+	case m.terminalVisible():
+		v.Cursor = m.overlayTerminal(rows)
 	case m.form != nil && m.top() == nil:
 		v.Cursor = formCursor
 	case m.picker != nil:
@@ -162,11 +180,7 @@ func (m *Model) View() tea.View {
 			v.Cursor = cursor
 		}
 	}
-	title := "Mogu"
-	if t := m.cur; t.meta().Title != "" {
-		title = "pi · " + line(t.meta().Title)
-	}
-	v.WindowTitle = title
+	v.SetContent(strings.Join(rows, "\n"))
 	return v
 }
 
@@ -229,14 +243,22 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	m.lay.editorTop, m.lay.editorRows = editorTop, contentH
 	extras := m.extraLines(t, w)
 	if action := m.pendingAction(t); action != "" {
-		label := render.Variant(action == pendingResume, m.tr("Resume unsent queue", "继续未发送队列"), m.tr("Check unconfirmed receipt", "查询未决回执"))
+		label := render.Variant(action == pendingResume, m.tr("Resume unsent queue", "继续未发送队列"), m.tr("Review pending input", "处理未决输入"))
 		label = "[" + m.keyLabel("mogu.session.pending") + " · " + label + "]"
 		m.lay.pendingKind = action
 		m.lay.pending = hitRect{x: 1, w: min(w-1, ansi.StringWidth(label))}
 		extras = append(extras, paint(clip(" "+label, w), m.opts.Theme.Accent))
 	}
 	comp := m.completionRows(t, w)
-	aboveHint := editorTop - 1 - len(hint)
+	// Bottom todos sit directly above the status line, below completions
+	// and hints, and take their rows from the transcript.
+	var todos []string
+	if !m.inspectorFullscreen() {
+		room := max(1, editorTop-1-len(hint)-len(extras)-len(comp))
+		// Align with the status line below, which starts after one cell.
+		todos = m.todoPanel(t, w-2, room/2)
+	}
+	aboveHint := editorTop - 1 - len(hint) - len(todos)
 	body := max(1, aboveHint-len(extras)-len(comp))
 	m.lay.bodyTop, m.lay.bodyHeight = 0, body
 	rows := m.transcript(t, w, body)
@@ -252,6 +274,12 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		rows = append(rows, "")
 	}
 	rows = append(rows, hint...)
+	if len(todos) > 0 {
+		m.lay.plan = popupGeom{x: 1, y: len(rows), w: w - 2, h: len(todos), active: true}
+		for _, row := range todos {
+			rows = append(rows, " "+row)
+		}
+	}
 	rows = append(rows, m.statusLine(t, w, editorTop-1))
 	rows = append(rows, m.editorFrame(t, w, contentH, editorTop)...)
 	rows = fitRows(rows, w, h)
@@ -271,6 +299,93 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		cursor = c
 	}
 	return rows, cursor
+}
+
+// A generic "todos" extension view shows on its own. Without one, an older
+// daemon's meta.Plan needs a legacy placement; both use the same fixed panel
+// above the status line.
+func (m *Model) visiblePlan(t *tab) []view.PlanStep {
+	if t == nil || !t.ready {
+		return nil
+	}
+	plan, generic := t.todoPlan()
+	p := m.info.PlanPlacement
+	if !generic && ((p != "sidebar" && p != "floating") || !slices.Contains(m.info.Features, proto.FeaturePlugins)) {
+		return nil
+	}
+	if t.planHidden && t.planKey == planKey(plan) {
+		return nil // completed for planExpiry
+	}
+	return plan
+}
+
+func (m *Model) todosVisible() bool {
+	return m.lay.plan.active && len(m.visiblePlan(m.cur)) > 0
+}
+
+// Completion temporarily folds a plan without changing the user's preference.
+func (m *Model) todoOpen(t *tab, plan []view.PlanStep) bool {
+	if render.TodoComplete(plan) {
+		return t.todoReview
+	}
+	return t.todosExpanded
+}
+
+func (m *Model) toggleTodos() {
+	t := m.cur
+	t.todoRows = 0
+	if render.TodoComplete(m.visiblePlan(t)) {
+		t.todoReview = !t.todoReview
+	} else {
+		t.todosExpanded = !t.todosExpanded
+	}
+}
+
+// Follow the active step on open, resize and step changes, but keep manual
+// scrolling intact across animation frames and unrelated session updates.
+func (t *tab) updateTodoOffset(plan []view.PlanStep, rows int) {
+	focus := -1
+	for i, step := range plan {
+		if step.Status == "in_progress" {
+			focus = i
+			break
+		}
+	}
+	if focus != t.todoFocus || rows != t.todoRows {
+		t.todoFocus, t.todoRows = focus, rows
+		if focus >= 0 {
+			t.todoScroll = focus - rows/2
+		}
+	}
+	t.todoScroll = min(len(plan)-rows, max(0, t.todoScroll))
+}
+
+func (m *Model) scrollTodos(delta int) {
+	if m.lay.todoMax > 0 && m.todosVisible() {
+		t := m.cur
+		t.todoScroll = min(m.lay.todoMax, max(0, t.todoScroll+delta))
+	}
+}
+
+// todoPanel budgets only visible rows and never inserts them into the
+// transcript document. The editor and status line stay anchored.
+func (m *Model) todoPanel(t *tab, width, height int) []string {
+	plan := m.visiblePlan(t)
+	if width < 8 || height < 1 || len(plan) == 0 {
+		return nil
+	}
+	theme := m.opts.Theme
+	expanded := height > 1 && m.todoOpen(t, plan)
+	rows := []string{render.TodoTitle(plan, theme, width, expanded)}
+	if expanded {
+		count := min(render.TodoRows, height-1, len(plan))
+		m.lay.todoMax = len(plan) - count
+		t.updateTodoOffset(plan, count)
+		for row := range count {
+			rows = append(rows, render.TodoRow(plan, theme, m.frame, width, t.todoScroll, count, row))
+		}
+	}
+	return rows
 }
 
 // placePopup draws p above the editor (bottom-aligned at row avail), centred
@@ -317,21 +432,12 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	if h <= 0 {
 		return nil
 	}
+	queue := m.queueLines(t, w)
 	card := m.askRows(t, w, h)
-	t.askHeight = len(card)
-	dashboard := m.showDashboard(t)
-	if dashboard || (!t.hasItems() && len(card) > 0) {
-		content := h - len(card)
-		var rows []string
-		if content > 0 {
-			if dashboard {
-				rows = m.dashboardRows(t, w, content)
-			} else {
-				rows = m.welcome(t, w, content)
-			}
-		}
-		m.lay.ask.y = content
-		return append(rows, card...)
+	t.queueHeight, t.askHeight = len(queue), len(card)
+	if m.showDashboard(t) {
+		m.lay.ask.y = h - len(card)
+		return append(m.dashboardRows(t, w, m.lay.ask.y), card...)
 	}
 	meta := t.meta()
 	// The document under a held selection is frozen (selection.go); while a
@@ -358,8 +464,12 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	} else {
 		t.offset = min(t.offset, last+t.historyPadding, max(0, t.transcriptLines()-1))
 	}
-	if (!t.hasItems() || t.doc.ByteLen() == 0) && len(card) == 0 {
-		return m.welcome(t, w, h)
+	if (!t.hasItems() || t.doc.ByteLen() == 0) && t.transcriptLines() <= h {
+		// Keep the welcome/error above the queue if there's room for both.
+		m.lay.ask.y = h - len(card)
+		rows := m.welcome(t, w, m.lay.ask.y-len(queue))
+		rows = append(rows, queue...)
+		return append(rows, card...)
 	}
 	docEnd := t.doc.LineCount()
 	rows := t.doc.Range(min(t.offset, docEnd), min(t.offset+h, docEnd))
@@ -371,8 +481,13 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	for i := range rows {
 		rows[i] = m.docHighlight(selTranscript, t.doc.DocumentRows, t.offset+i, rows[i])
 	}
+	// The queue scrolls with the document, but is not part of its cached
+	// rows, selection or message targets. The viewport can start inside it.
+	for i := max(0, t.offset-docEnd); i < len(queue) && len(rows) < h; i++ {
+		rows = append(rows, queue[i])
+	}
 	if len(card) > 0 {
-		m.lay.ask.y = docEnd - t.offset
+		m.lay.ask.y = docEnd + len(queue) - t.offset
 		if t.transcriptLines() < h {
 			m.lay.ask.y = h - len(card)
 		}
@@ -390,19 +505,6 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	m.overlayScrollbar(t, rows, w, time.Now())
 	m.overlayToolInspect(rows)
 	m.overlayFork(rows)
-	if m.floatingPlan() && !m.inspectorFullscreen() {
-		// Leave the scrollbar and any inline question uncovered. Draw only
-		// onto the viewport, never into the document or its scroll geometry.
-		if len(card) > 0 {
-			h = min(h, m.lay.ask.y)
-		}
-		width := min(42, w*2/5)
-		if box := render.FloatingTodo(m.visiblePlan(t), m.opts.Theme, width, h/2, m.frame); len(box) > 0 {
-			x := w - width - 1
-			m.lay.plan = popupGeom{x: x, y: m.lay.bodyTop, w: width, h: len(box), active: true}
-			overlay(rows, box, x, 0, w)
-		}
-	}
 	return rows
 }
 
@@ -512,8 +614,8 @@ func (m *Model) queueLines(t *tab, w int) []string {
 	return render.QueuedInputs(entries, hint, w, height, m.opts.Theme)
 }
 
-// extraLines are pi-goui's rows between transcript and status: queued
-// messages, then extension widgets (at most three rows).
+// extraLines are the fixed route hints and pi-goui extension widgets
+// (at most three widget rows) between the transcript and status.
 func (m *Model) extraLines(t *tab, w int) []string {
 	th := m.opts.Theme
 	meta := t.meta()
@@ -527,7 +629,7 @@ func (m *Model) extraLines(t *tab, w int) []string {
 	for i, l := range widgets {
 		widgets[i] = paint(clip(" "+render.Clean(l), w), th.Muted)
 	}
-	out := m.queueLines(t, w)
+	var out []string
 	if meta.SwitchState != "" && !(meta.SwitchState == "blocked" && meta.QueuePaused && t.hasQueuedNext()) {
 		var state string
 		switch meta.SwitchState {
@@ -546,8 +648,11 @@ func (m *Model) extraLines(t *tab, w int) []string {
 		}
 		out = append(out, paint(clip(" "+m.tr("Route switch: ", "路由切换：")+state, w), th.Muted))
 	}
-	if m.routes && meta.ActiveRoute != "" && meta.SelectedRoute != "" && (meta.ActiveRoute != meta.SelectedRoute || meta.Thinking != "" && meta.SelectedThinking != "" && meta.Thinking != meta.SelectedThinking) {
-		out = append(out, paint(clip(" "+m.tr("Current: ", "本轮：")+m.routeLabel(t, meta.ActiveRoute)+" "+line(meta.Thinking)+m.tr(" · Next: ", " · 下轮：")+m.routeLabel(t, meta.SelectedRoute)+" "+line(meta.SelectedThinking), w), th.Muted))
+	if m.routes && meta.ActiveRoute != "" && meta.SelectedRoute != "" {
+		_, next := m.selectedRoute(t)
+		if meta.ActiveRoute != meta.SelectedRoute || meta.Thinking != "" && next != "" && meta.Thinking != next {
+			out = append(out, paint(clip(" "+m.tr("Current: ", "本轮：")+m.routeLabel(t, meta.ActiveRoute)+" "+line(meta.Thinking)+m.tr(" · Next: ", " · 下轮：")+m.routeLabel(t, meta.SelectedRoute)+" "+line(next), w), th.Muted))
+		}
 	}
 	return append(out, widgets...)
 }

@@ -48,6 +48,7 @@ type tab struct {
 	footer footerPanel
 
 	deferred          *deferredIntent
+	historyTail       *historyTail
 	hasHistoryMarkers bool
 	historyMarkers    []historyMarker
 	historyFailed     map[historyTarget]bool
@@ -62,6 +63,7 @@ type tab struct {
 	cache                       render.TranscriptCache
 	doc                         render.Document
 	docWidth, offset            int
+	queueHeight                 int // transient rows after the document, before the inline dialog
 	dashOffset                  int // dashboard scroll (dashboard.go)
 	// scrollbarUntil shows the transcript scrollbar after a manual scroll
 	// (transcript_scrollbar.go).
@@ -89,11 +91,20 @@ type tab struct {
 	// like pi-goui ("助手 · ↓6 · 0s").
 	assistantStats map[string]string
 	wasWorking     bool
-	// Plan presentation: Todo scroll and pi-goui's completed-plan expiry.
-	todoScroll int
+	todoScroll     int  // first visible step, local to this tab
+	todoFocus      int  // last running step's index, for auto-follow
+	todoRows       int  // previous list height; zero forces following on open
+	todoReview     bool // explicitly reopened a completed plan during its grace period
+	todosExpanded  bool // this tab's disclosure preference; new tabs start collapsed
+	// pi-goui's completed-plan expiry: planKey is the plan last seen,
+	// planGen discards ticks scheduled for an older plan.
 	planKey    string
 	planHidden bool
 	planGen    uint64
+	// todoSrc caches the decoded generic "todos" view (todos_view.go).
+	todoSrc     []proto.ExtensionView
+	todoSteps   []view.PlanStep
+	todoGeneric bool
 	// forking: a session.fork request of version forkVersion is in flight.
 	forking     bool
 	forkVersion uint64
@@ -105,7 +116,7 @@ type tab struct {
 	pasteGen uint64
 }
 
-// planExpiry is how long a fully completed plan stays in the sidebar.
+// planExpiry is how long a fully completed plan stays visible.
 var planExpiry = 5 * time.Second
 
 type planExpired struct {
@@ -123,24 +134,21 @@ func planKey(plan []view.PlanStep) string {
 }
 
 // syncPlan hides a fully completed plan five seconds after it appears.
+// Unchanged plans keep their timer; the todo scroll and the disclosure
+// state are left alone.
 func (t *tab) syncPlan() tea.Cmd {
-	plan := t.meta().Plan
+	plan, _ := t.todoPlan()
 	key := planKey(plan)
 	if key == t.planKey {
 		return nil
 	}
-	t.planKey, t.planHidden, t.todoScroll = key, false, 0
+	t.planKey, t.planHidden, t.todoReview = key, false, false
 	t.planGen++
-	if len(plan) == 0 {
+	if !render.TodoComplete(plan) {
 		return nil
 	}
-	for _, s := range plan {
-		if s.Status != "completed" {
-			return nil
-		}
-	}
-	gen := t.planGen
-	id := t.id
+	t.todoRows = 0
+	gen, id := t.planGen, t.id
 	return tea.Tick(planExpiry, func(time.Time) tea.Msg { return planExpired{id, gen} })
 }
 

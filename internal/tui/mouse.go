@@ -11,6 +11,10 @@ func (g popupGeom) contains(x, y int) bool {
 	return g.active && x >= g.x && x < g.x+g.w && y >= g.y && y < g.y+g.h
 }
 
+func (g popupGeom) inOptionColumn(x int) bool {
+	return x-g.x >= g.optionLeft && (g.optionRight == 0 || x-g.x < g.optionRight)
+}
+
 // click follows pi-goui's precedence: tooltip, popup, sidebar, toast, footer
 // and status targets, completion, then transcript folds.
 func (m *Model) click(v tea.Mouse) tea.Cmd {
@@ -59,6 +63,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		m.toast = toast{}
 		return nil
 	case l.plan.contains(x, y):
+		if y == l.plan.y {
+			m.toggleTodos()
+		}
 		return nil
 	case m.askHit(x, y):
 		t.focusAsk()
@@ -97,10 +104,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 // that did not move: never on a Shift press), a foldable block folds or
 // unfolds.
 func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
-	// A placement event can also arrive between a press and release.
-	if m.lay.plan.contains(x-m.lay.mainX, y) {
-		return nil
-	}
 	t := m.current()
 	if b, ok := m.taskRowAt(x, y); ok {
 		return m.openInspector(t, b)
@@ -141,20 +144,18 @@ func (m *Model) transcriptFold(y int) (render.Block, bool) {
 func (m *Model) transcriptCell(x, y int, card bool) (int, int, bool) {
 	t, l := m.cur, m.lay
 	col := x - l.mainX
-	if t == nil || col < 0 || col >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || l.plan.contains(col, y) || m.showDashboard(t) {
+	if t == nil || col < 0 || col >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || m.showDashboard(t) {
 		return 0, 0, false
 	}
 	if card && (!m.pointerInteractive() || l.fullSide || m.inspectorFullscreen() || l.toast.contains(col, y) || m.footerPointer(t, col, y)) {
 		return 0, 0, false
 	}
-	return col, t.offset + y - l.bodyTop, true
+	row := t.offset + y - l.bodyTop
+	return col, row, row < t.doc.LineCount()
 }
 
 func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 	delta := render.Variant(v.Button == tea.MouseWheelUp, -3, 3)
-	if m.tooltipWheel(v.X, v.Y, delta) {
-		return nil
-	}
 	m.side.tooltip = nil
 	m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, v.X, v.Y
 	if m.top() == nil && m.form != nil {
@@ -165,10 +166,20 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		m.picker.more = -1
 		return nil
 	}
+	if m.scrollUsagePopup(delta / 3) {
+		return nil
+	}
 	if cmd, handled := m.footerMouse(m.current(), v.X-m.lay.mainX, v.Y, delta/3); handled {
 		return cmd
 	}
 	if p := m.top(); p != nil {
+		if _, ok := p.stash.(*pluginsPage); ok {
+			g := m.lay.popup
+			x := v.X - m.lay.mainX
+			if !g.contains(x, v.Y) || !g.inOptionColumn(x) {
+				return nil // neither the preview nor an inactive list accepts input
+			}
+		}
 		if st, ok := p.stash.(*daemonMenu); ok && p.tag == "daemon" {
 			st.wheel(delta)
 		} else if p.kind == kindText {
@@ -176,6 +187,10 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		} else if n := len(p.visible()); n > 0 {
 			p.moveTo(m, p.selected+delta/3)
 		}
+		return nil
+	}
+	if m.lay.plan.contains(v.X-m.lay.mainX, v.Y) {
+		m.scrollTodos(delta)
 		return nil
 	}
 	if m.inspectorWheel(v.X, v.Y, delta) {
@@ -206,15 +221,26 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		return m.closePopup(p)
 	}
 	row := y - g.y - g.optionY
+	if g.previewPlugin != nil && x-g.x >= g.previewLeft && x-g.x < g.w-3 {
+		// A refresh or selection change may precede the next frame.
+		if d, ok := p.stash.(*pluginsPage); ok && d.list == nil && row >= 0 && row < len(g.pluginRows) &&
+			g.previewPlugin == &p.options[p.selected] {
+			return m.togglePluginSwitch(p, d, g.pluginRows[row])
+		}
+		return nil
+	}
 	stride := max(1, g.optionStride)
 	lineCount := render.Variant(g.optionLines != nil, len(g.optionLines), g.rows*stride)
-	if row >= 0 && row < lineCount && (g.optionRight == 0 || x-g.x < g.optionRight) {
+	if row >= 0 && row < lineCount && g.inOptionColumn(x) {
 		vis := p.visible()
 		i := g.first + row/stride
 		if g.optionLines != nil {
 			i = g.optionLines[row]
 		}
 		if i < len(vis) {
+			if g.previewPlugin == nil && len(g.pluginRows) > 0 && &p.options[vis[i]] != &g.pluginRows[row] {
+				return nil // the plugin editor was rebuilt since this frame
+			}
 			p.moveTo(m, i)
 			if _, preview := p.stash.(*themePage); preview {
 				return nil // clicking a swatch previews; only confirmation saves

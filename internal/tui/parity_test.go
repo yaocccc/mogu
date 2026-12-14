@@ -139,9 +139,9 @@ func testSidebarTargets(t *testing.T, right bool) {
 	}
 }
 
-func TestSidebarWheelAndTodoTooltip(t *testing.T) { bothSides(t, testSidebarWheelAndTodoTooltip) }
+func TestSidebarAndTodoWheel(t *testing.T) { bothSides(t, testSidebarAndTodoWheel) }
 
-func testSidebarWheelAndTodoTooltip(t *testing.T, right bool) {
+func testSidebarAndTodoWheel(t *testing.T, right bool) {
 	m, d := wideFixture(t)
 	m.opts.SidebarRight = right
 	focusLive(t, m, d, "a")
@@ -152,7 +152,7 @@ func testSidebarWheelAndTodoTooltip(t *testing.T, right bool) {
 	for i := range 14 {
 		plan = append(plan, view.PlanStep{ID: itoa(i), Goal: "step " + itoa(i) + strings.Repeat(" long goal", 8), Status: "pending"})
 	}
-	planInSidebar(m)
+	enableTodos(m)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Plan = plan })
 	_, layout := sideLayout(m)
 	x := m.sideX() + 3
@@ -160,21 +160,12 @@ func testSidebarWheelAndTodoTooltip(t *testing.T, right bool) {
 	if _, l := sideLayout(m); l.HistoryOffset != 3 {
 		t.Fatalf("history did not scroll: %+v", l)
 	}
-	before := layout.TodoOffset
-	m.update(tea.MouseWheelMsg{X: x, Y: layout.TodoStart, Button: tea.MouseWheelUp})
-	if _, l := sideLayout(m); l.TodoOffset != before-3 {
-		t.Fatalf("todo did not scroll: %d -> %d", before, l.TodoOffset)
-	}
-	_, layout = sideLayout(m)
-	m.update(tea.MouseMotionMsg{X: x, Y: layout.TodoStart})
-	box, ok := m.sidebarTooltipBox()
-	require.Thatf(t, ok && box.plan != nil && box.plan.step == plan[layout.TodoOffset], "no tooltip for the hovered step: %+v", box)
-	mustContain(t, m, "pending")
-	// The tooltip survives moving the pointer into it.
-	m.update(tea.MouseMotionMsg{X: box.x + 2, Y: box.y + 1})
-	if b, ok := m.sidebarTooltipBox(); !ok || b.plan == nil {
-		t.Fatal("tooltip lost when entering it")
-	}
+	require.That(t, m.cur.todoScroll == 0, "sidebar scrolled the plan")
+	g := m.lay.plan
+	require.That(t, g.active && g.h == 6, g)
+	m.update(tea.MouseWheelMsg{X: m.lay.mainX + g.x, Y: g.y + 1, Button: tea.MouseWheelDown})
+	_, after := sideLayout(m)
+	require.That(t, m.cur.todoScroll == 3 && after.HistoryOffset == 3, m.cur.todoScroll, after)
 }
 
 func TestSidebarDeleteFromTooltip(t *testing.T) { bothSides(t, testSidebarDeleteFromTooltip) }

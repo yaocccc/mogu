@@ -207,24 +207,20 @@ export function dirCandidates(typed: string, dir: string, entries: string[], hom
 
 // ---- Todo ----
 
-/** planVisible: the steps are shown while any of them is not completed. */
+/** Completed plans still have a summary during the auto-hide delay. */
 export function planVisible(plan: PlanStep[] | undefined | null): boolean {
-  return !!plan && plan.length > 0 && plan.some((s) => s.status !== 'completed')
+  return !!plan?.length
 }
 
-/**
- * stepTone styles a Todo step's text: completed steps are faded (never
- * struck through), the step in progress is at full strength and pending
- * steps use the secondary color.
- */
+/** Completed steps are muted, not struck through. */
 export function stepTone(status: string): string {
-  if (status === 'completed') return 'text-dim'
-  if (status === 'in_progress') return 'text-fg font-medium'
-  return 'text-muted'
+  if (status === 'completed') return 'text-muted'
+  if (status === 'in_progress') return 'text-fg font-semibold'
+  return 'text-fg'
 }
 
 /** The Todo list shows at most this many whole rows; the rest scrolls. */
-export const TODO_ROWS = 4
+export const TODO_ROWS = 5
 
 /**
  * todoFocus is the step the Todo list keeps in sight: the one in progress,
@@ -238,13 +234,10 @@ export function todoFocus(plan: readonly PlanStep[]): number {
   return open >= 0 ? open : plan.length - 1
 }
 
-/**
- * todoScrollRow is the first row to show so that row `focus` is in sight
- * with the step before it above (for context), within the list's bounds.
- */
+/** Center the current step, clamping to the first or last full page. */
 export function todoScrollRow(focus: number, count: number, rows = TODO_ROWS): number {
   if (focus < 0 || count <= rows) return 0
-  return Math.max(0, Math.min(rows === 1 ? focus : focus - 1, count - rows))
+  return Math.max(0, Math.min(focus - Math.floor(rows / 2), count - rows))
 }
 
 // ---- daemon footer ----

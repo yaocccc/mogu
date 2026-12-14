@@ -11,9 +11,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/notify"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // maxConfigBytes bounds mogud.json.
@@ -40,9 +40,7 @@ type FileConfig struct {
 	Handoff        struct {
 		MaxBytes *int `json:"maxBytes,omitempty"`
 	} `json:"handoff,omitempty"`
-	// Notify: optional notification targets (notify.webhook).
-	Notify  notify.Config `json:"notify,omitempty"`
-	Plugins []string      `json:"plugins,omitempty"`
+	Plugins []string `json:"plugins,omitempty"`
 }
 
 // listenList accepts an array of addresses or one comma-separated string.
@@ -124,6 +122,42 @@ func LoadConfig(dir string) (FileConfig, error) {
 	return decodeConfig(path, data)
 }
 
+// The caller holds the mogud.json lock. Change just one list, retaining the
+// original key spelling and all other fields (including explicit empty lists).
+func writeConfigList(path string, data []byte, key string, values []string, valid func(FileConfig) bool) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for k := range fields {
+		if strings.EqualFold(k, key) {
+			key = k
+			break
+		}
+	}
+	var err error
+	fields[key], err = json.Marshal(values)
+	if err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	if len(out) > maxConfigBytes {
+		return errors.New("updated mogud.json exceeds 64 KiB")
+	}
+	check, err := decodeConfig(path, out)
+	if err != nil {
+		return errors.New("updated mogud.json is invalid")
+	}
+	if now, err := readConfigData(path); err != nil || !bytes.Equal(data, now) || !valid(check) {
+		return errors.New("configuration or directory changed")
+	}
+	return statefile.WriteOptions{Pattern: ".mogud-*.json", ExactMode: true}.Write(path, out)
+}
+
 func readConfigData(path string) ([]byte, error) {
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -176,9 +210,6 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 		}
 	}
 	if err := plugin.ValidateIDs(c.Plugins); err != nil {
-		return c, fmt.Errorf("%s: %w", path, err)
-	}
-	if err := c.Notify.Validate(); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil

@@ -9,12 +9,11 @@ async function setup() {
   const ui = await import('@/stores/ui')
   const prefs = await import('@/stores/prefs')
   const ext = await import('@/ext')
-  const args = await import('./args')
   const settings = await import('./index')
   i18n.language.value = 'en'
   ui.loadUIPrefs()
   settings.install()
-  return { i18n, ui, prefs, ext, args }
+  return { i18n, ui, prefs, ext }
 }
 
 beforeEach(() => vi.useRealTimers())
@@ -87,68 +86,49 @@ describe('settings dialog', () => {
 })
 
 describe('settings commands', () => {
-  it('/theme and /language set values; without arguments /language toggles', async () => {
-    const { ext, ui, i18n } = await setup()
-    expect(ext.runCommand('/theme dark', null)).toBe(true)
-    expect(ui.ui.theme).toBe('dark')
-    ext.runCommand('/theme nonsense', null)
-    expect(ui.ui.theme).toBe('dark')
-    expect(ui.ui.toasts.some((t) => t.level === 'warning')).toBe(true)
-    ext.runCommand('/language zh', null)
-    expect(i18n.language.value).toBe('zh')
-    ext.runCommand('/language', null)
-    expect(i18n.language.value).toBe('en')
+  it('registers only /setting; theme, language and width live in the dialog', async () => {
+    const { ext } = await setup()
+    const names = ext.commands().map((c) => c.name)
+    expect(names).toContain('setting')
+    for (const n of ['theme', 'language', 'width']) expect(names).not.toContain(n)
   })
 
-  it('/width sets 760, 900 or 1200; without an argument it steps through them', async () => {
-    const { ext, ui, prefs } = await setup()
-    expect(ext.runCommand('/width 760', null)).toBe(true)
+  it('the width setting saves 760, 900 or 1200', async () => {
+    const { ui, prefs } = await setup()
+    ui.setColumnWidth(760)
     expect(ui.ui.columnWidth).toBe(760)
     expect(prefs.loadPref('columnWidth', null)).toBe(760)
-    ext.runCommand('/width 1200px', null)
-    expect(ui.ui.columnWidth).toBe(1200)
-    ext.runCommand('/width', null)
-    expect(ui.ui.columnWidth).toBe(760)
-    ext.runCommand('/width 1000', null)
-    expect(ui.ui.columnWidth).toBe(760)
-    expect(ui.ui.toasts.some((t) => t.level === 'warning')).toBe(true)
     // A broken saved value falls back to the default.
     localStorage.setItem(prefs.prefKey('columnWidth'), '123')
     ui.loadUIPrefs()
     expect(ui.ui.columnWidth).toBe(900)
   })
 
-  it('/setting opens one dialog, scrolled to a section; /theme without arguments opens it at appearance', async () => {
+  it('/setting opens one dialog, scrolled to a section', async () => {
     const { ext, ui } = await setup()
     ext.runCommand('/setting connection', null)
     ext.runCommand('/setting', null)
     await flush()
     expect(ui.ui.layers).toHaveLength(1)
     expect(ui.ui.layers[0].props).toEqual({ section: 'connection' })
-    ui.closeAllLayers()
-    ext.runCommand('/theme', null)
-    expect(ui.ui.layers[0].props).toEqual({ section: 'appearance' })
+    ext.runCommand('/setting appearance', null)
+    expect(ui.ui.layers).toHaveLength(1)
   })
 
-  it('parses theme and language names', async () => {
-    const { args } = await setup()
-    expect(['light', 'DARK', 'auto', '跟随系统', 'x'].map(args.parseTheme)).toEqual(['light', 'dark', 'system', 'system', null])
-    expect(['nord', 'Tokyo Night', 'rose_pine', '深色'].map(args.parseTheme)).toEqual(['nord', 'tokyo-night', 'rose-pine', 'dark'])
-    expect(['en', 'English', '中文', 'zh-CN', 'fr'].map(args.parseLanguage)).toEqual(['en', 'en', 'zh', 'zh', null])
-  })
-
-  it('/theme switches to any theme and lists them all', async () => {
-    const { ext, ui } = await setup()
+  it('the theme picker switches to any theme', async () => {
+    const { ui } = await setup()
+    const { mount } = await import('@vue/test-utils')
+    const Modal = (await import('./SettingsModal.vue')).default
+    const w = mount(Modal, { props: { section: 'appearance' }, attachTo: document.body })
+    await flush()
     const { THEMES } = await import('@/styles/themes')
     for (const th of THEMES) {
-      ext.runCommand('/theme ' + th.id, null)
+      await w.find(`[data-theme-option="${th.id}"]`).trigger('click')
       expect(ui.ui.theme).toBe(th.id)
       expect(document.documentElement.dataset.theme).toBe(th.id)
       expect(document.documentElement.dataset.palette).toBe(th.id)
     }
-    ext.runCommand('/theme list', null)
-    const listed = ui.ui.toasts.at(-1)!.text
-    for (const th of THEMES) expect(listed).toContain(th.id)
+    w.unmount()
   })
 })
 

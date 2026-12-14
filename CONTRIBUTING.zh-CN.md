@@ -139,7 +139,7 @@ npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打�
 
 ## 文档
 
-项目 README、贡献指南、[文档导航](docs/README.zh-CN.md)、使用手册、协议、通知和 [Cloudflare Worker 示例](examples/cloudflare-worker/README.zh-CN.md) 都需同步更新中英文。Web README 在同一文件内维护中文说明。功能落地后按首次提交日期（北京时间）在两份 README 的路线图中记录，未排期的方向不填日期。新增文档时补充导航并核对相对路径、标题锚点与示例。
+项目 README、贡献指南、[文档导航](docs/README.zh-CN.md)、使用手册、协议和通知 都需同步更新中英文。Web README 在同一文件内维护中文说明。功能落地后按首次提交日期（北京时间）在两份 README 的路线图中记录，未排期的方向不填日期。新增文档时补充导航并核对相对路径、标题锚点与示例。
 
 协议名称以 [proto.go](internal/proto/proto.go)、[routes.go](internal/proto/routes.go) 和 [pairing.go](internal/proto/pairing.go) 为准。
 

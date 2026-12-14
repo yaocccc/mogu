@@ -259,7 +259,7 @@ func (h *handle) emitPatch(patch proto.Patch) {
 				checkedFull = true
 			}
 			if tooLarge {
-				delete(h.subs, peer)
+				h.removeSubscriber(peer)
 				peer.send(event(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: "history_too_large"}))
 				continue
 			}

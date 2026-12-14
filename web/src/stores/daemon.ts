@@ -2,14 +2,13 @@ import { computed, reactive, shallowRef } from 'vue'
 import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { Events, Methods } from '@/protocol/types'
-import type { DaemonInfo, FastState, PlanQuota, PluginCard, Project, ProjectsResult, SessionInfo, UsagePlans } from '@/protocol/types'
+import type { DaemonInfo, FastState, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
 import { isUnknownMethod } from '@/protocol/errors'
 import { call, connection, onEvent, onReady, onReset } from './connection'
 
 /**
  * Daemon-wide shared state: info and clock skew, running sessions, the
- * project list, plan usage and Fastmode. Lists are replaced as a whole, as
- * the daemon sends them.
+ * project list and Fastmode. Lists are replaced as a whole, as the daemon sends them.
  */
 export const daemon = reactive({
   info: null as DaemonInfo | null,
@@ -20,8 +19,6 @@ export const daemon = reactive({
   projectsLoaded: false,
   /** false on an older daemon without projects.*: the directory is the project. */
   projectsSupported: true,
-  usage: [] as PlanQuota[],
-  usageSupported: true,
   fast: null as FastState | null,
   fastSupported: true,
   /** Bumped on sessions.changed: history lists should reload. */
@@ -41,13 +38,12 @@ export const liveByLogicalId = lookup(live, s => s.logicalId)
 export const supportsPlugins = () => daemon.info?.features?.includes('pluginsV1') === true
 export const logicalSessions = () => daemon.info?.features?.includes('logicalSessionsV1') === true
 
-// Like the plan itself, its placement follows the chat, not the browsed
-// workspace. Only a plugin shows the plan: without a valid placement it is hidden.
+// Legacy SessionMeta.plan only. Generic extension views carry their own
+// renderer and never depend on a daemon-wide placement.
 export const planPlacement = computed<'' | 'sidebar' | 'floating'>(() => {
   const p = supportsPlugins() ? daemon.info?.planPlacement : undefined
   return p === 'sidebar' || p === 'floating' ? p : ''
 })
-export const floatingPlan = computed(() => planPlacement.value === 'floating')
 
 // Index both spellings from the same snapshot. A null short name is
 // ambiguous: only the qualified names can safely identify the plugin.
@@ -56,7 +52,7 @@ export const pluginCommands = computed(() => {
   const names = daemon.info?.pluginCommands
   if (connection.state !== 'open' || !supportsPlugins() || !Array.isArray(names)) return index
   for (const name of names) {
-    if (typeof name !== 'string' || index.has(name) || !/^[a-z][a-z0-9_-]{0,31}\.[\p{L}\p{N}_-]{1,32}$/u.test(name)) continue
+    if (typeof name !== 'string' || index.has(name) || !/^[a-z][a-zA-Z0-9_-]{0,31}\.[\p{L}\p{N}_-]{1,32}$/u.test(name)) continue
     const short = name.slice(name.indexOf('.') + 1)
     index.set(name, name)
     index.set(short, index.has(short) ? null : name)
@@ -68,6 +64,21 @@ export const pluginCommands = computed(() => {
 export function pluginSidebarOf(info: DaemonInfo | null | undefined): PluginCard[] {
   if (!info?.features?.includes('pluginsV1') || !Array.isArray(info.pluginSidebar)) return []
   return info.pluginSidebar.filter(c => c && typeof c.id === 'string' && typeof c.title === 'string' && typeof c.text === 'string' && c.text !== '')
+}
+
+/**
+ * The plugin sidebar footer of a daemon's info with its valid meters and
+ * detail-only rows, or null when there is none (no plugin, an older daemon,
+ * or nothing to show).
+ */
+export function pluginFooterOf(info: DaemonInfo | null | undefined): PluginFooter | null {
+  const f = info?.features?.includes('pluginsV1') ? info.pluginFooter : undefined
+  if (!f || typeof f !== 'object' || typeof f.title !== 'string' || !Array.isArray(f.meters)) return null
+  const meters = f.meters.filter((m): m is PluginMeter =>
+    !!m && typeof m.label === 'string' && m.label !== '' && typeof m.percent === 'number' && Number.isFinite(m.percent))
+  const details = (Array.isArray(f.details) ? f.details : []).filter((d): d is PluginFooterDetail =>
+    !!d && typeof d.label === 'string' && d.label !== '' && typeof d.value === 'string')
+  return meters.length || details.length ? { ...f, meters, details } : null
 }
 
 // Old completions and drafts must not silently become prompts after unload.
@@ -97,7 +108,7 @@ export async function refreshLive(): Promise<void> {
 /** Only unknown_method turns off an optional capability. Other failures
  * leave the last values in place until a replacement event or reconnect. */
 async function refresh<T>(
-  support: 'projectsSupported' | 'usageSupported' | 'fastSupported',
+  support: 'projectsSupported' | 'fastSupported',
   request: Promise<T>, apply: (value: T) => void, clear?: () => void,
 ) {
   const generation = connection.generation
@@ -121,7 +132,6 @@ export function applyProjects(v: ProjectsResult): void {
 }
 
 export const refreshProjects = () => refresh('projectsSupported', call(Methods.ProjectsList), applyProjects)
-const applyUsage = (v: UsagePlans) => { daemon.usage = v.plans ?? [] }
 const applyFast = (v: FastState | null) => { daemon.fast = v }
 
 /** installDaemonStore wires events and ready hooks (idempotent). */
@@ -133,7 +143,6 @@ export const installDaemonStore = once(() => {
     daemon.skew = info.now ? info.now - Date.now() : 0
     void refreshLive()
     void refreshProjects()
-    void refresh('usageSupported', call(Methods.UsagePlans), applyUsage, () => applyUsage({ plans: [] }))
     void refresh('fastSupported', call(Methods.FastGet), applyFast, () => applyFast(null))
     daemon.historyVersion++
   })
@@ -147,7 +156,6 @@ export const installDaemonStore = once(() => {
     daemon.projects = []
     daemon.projectsLoaded = false
     daemon.projectsSupported = true
-    daemon.usage = []
     daemon.fast = null
     daemon.historyVersion++
   })
@@ -159,6 +167,7 @@ export const installDaemonStore = once(() => {
   onEvent(Events.PluginSidebarChanged, (v) => {
     if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return
     daemon.info.pluginSidebar = Array.isArray(v?.items) ? v.items : []
+    daemon.info.pluginFooter = v?.footer ?? undefined
   })
   onEvent(Events.PluginPlanChanged, (v) => {
     if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return
@@ -166,7 +175,6 @@ export const installDaemonStore = once(() => {
   })
   onEvent(Events.SessionsLive, (v) => applyLive(v?.sessions ?? []))
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))
-  onEvent(Events.UsageChanged, (v) => applyUsage(v ?? { plans: [] }))
   onEvent(Events.FastChanged, applyFast)
   onEvent(Events.SessionsChanged, () => { daemon.historyVersion++ })
 })

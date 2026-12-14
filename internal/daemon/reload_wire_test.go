@@ -3,9 +3,6 @@
 package daemon_test
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,7 +12,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -66,62 +62,56 @@ func TestDaemonReloadOverWire(t *testing.T) {
 	require.That(t, len(liveList(w)) == 0, "reload opened a session")
 }
 
-func TestDaemonReloadWebhook(t *testing.T) {
+func TestDaemonReloadTGNotify(t *testing.T) {
 	events := make(notifications, 16)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var ev notify.Event
-		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
-			t.Error(err)
-			return
-		}
-		ev.Source.Name = r.Header.Get("X-Test")
-		events <- ev
-	}))
-	t.Cleanup(srv.Close)
-	e := queueEdgeFixture(t)
+	e := edgeBackendFixture(t, false, func(cfg *daemon.Config) { events.install(t, cfg) })
 	m := openEdgePi(e)
 	writeExamplePlugin(t, e.cfg.StateDir)
 	file := filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile)
-	reload := func(header string) {
+	plugins := []string{"example", "tgNotify"}
+	reload := func(chat string) {
 		t.Helper()
-		cfg := map[string]any{"plugins": []string{"example"}}
-		if header != "" {
-			cfg["notify"] = notify.Config{Webhook: &notify.WebhookConfig{URL: srv.URL, Headers: map[string]string{"X-Test": header}}}
-		}
-		writeJSON(t, file, cfg)
+		writeTelegramChat(t, e.cfg.StateDir, chat)
+		writeJSON(t, file, map[string]any{"plugins": plugins})
 		e.w.call(proto.MethodDaemonReload, nil, nil)
 	}
 	reload("") // metadata only
-	for _, header := range []string{"first", "changed"} {
-		e.submit(m.Session, e.pi, header, "/fixture-hold", m.SelectionVersion, "accepted")
-		reload(header)
+	for _, chat := range []string{"123", "456"} {
+		e.submit(m.Session, e.pi, chat, "/fixture-hold", m.SelectionVersion, "accepted")
+		reload(chat)
 		pid, _ := e.piCalls(t)
 		info := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
-		e.control(t, info, `{"type":"extension_ui_request","method":"input","id":"`+header+`","title":"old question"}`)
+		e.control(t, info, `{"type":"extension_ui_request","method":"input","id":"`+chat+`","title":"old question"}`)
 		snap := e.w.until(m.Session, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) > 0 })
 		d, answer := snap.Meta.Dialogs[0], "ok"
 		e.w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: m.Session, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: &answer}, nil)
 		e.control(t, info,
 			`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"old answer"}]}}`,
 			`{"type":"agent_settled"}`)
-		e.await(t, header, "completed")
+		e.await(t, chat, "completed")
 		events.quiet(t)
 		// The current plugin still gets the event, without any turn text.
 		r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"})
 		require.That(t, r.Notify == "turn.completed:pi:"+m.LogicalID, r)
 	}
 	e.submit(m.Session, e.pi, "same", "/fixture-hold", m.SelectionVersion, "accepted")
-	reload("changed") // unchanged target: preserve the current turn
+	reload("456") // unchanged target: preserve the current turn
 	pid, _ := e.piCalls(t)
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"new answer"}]}}`,
 		`{"type":"agent_settled"}`)
-	ev := events.next(t, "turn.completed")
-	require.That(t, ev.Source.Name == "changed" && ev.Turn.Output == "new answer", ev)
+	ev := events.nextChat(t, "456", "turn.completed")
+	require.That(t, ev.Turn.Output == "new answer", ev)
 	e.await(t, "same", "completed")
 	reload("")
 	e.submit(m.Session, e.pi, "off", "new turn", m.SelectionVersion, "accepted")
 	e.await(t, "off", "completed")
+	events.quiet(t)
+	// A chat without the tgNotify plugin delivers nothing.
+	plugins = []string{"example"}
+	reload("456")
+	e.submit(m.Session, e.pi, "unplugged", "another turn", m.SelectionVersion, "accepted")
+	e.await(t, "unplugged", "completed")
 	events.quiet(t)
 }
 
@@ -133,7 +123,8 @@ func TestDaemonReloadHandoff(t *testing.T) {
 	file := filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile)
 	require.NoError(t, os.WriteFile(file, []byte(`{"handoff":{"maxBytes":1}}`), 0600))
 	e.w.call(proto.MethodDaemonReload, nil, nil)
-	require.NoError(t, os.WriteFile(file, []byte(`{"notify":{"webhook":{"url":"invalid"}}}`), 0600))
+	// The removed daemon-level notify section is now an unknown key.
+	require.NoError(t, os.WriteFile(file, []byte(`{"notify":{"webhook":{"url":"https://n.example/m"}}}`), 0600))
 	e.w.fails(proto.CodeBackend, proto.MethodDaemonReload, nil)
 	op := e.local(localInput(m, e.cx, "limited", "request"))
 	require.That(t, op.State == "failed" && op.TargetLogicalID == "" && e.cxCount(t, "create") == 0, op)

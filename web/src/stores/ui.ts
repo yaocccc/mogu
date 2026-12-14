@@ -65,9 +65,9 @@ export const ui = reactive({
   /** Wide screens: the sidebar column is hidden (saved). */
   sidebarHidden: false,
   sidebarWidth: 288,
-  /** Show the model's thinking in transcripts (saved; /thoughts). */
+  /** Show the model's thinking in transcripts (saved; Settings). */
   showThinking: true,
-  /** Widest the conversation column gets, in px (saved; /width). */
+  /** Widest the conversation column gets, in px (saved). */
   columnWidth: 900 as ColumnWidth,
   inspectorWidth: 440,
   /** Narrow screens: the sidebar drawer is open. */
@@ -76,6 +76,8 @@ export const ui = reactive({
   layers: [] as Layer[],
   /** Stack of inspector pages; the last one is shown. */
   inspector: [] as InspectorSpec[],
+  /** Bumped by shared actions that should move focus into the input. */
+  inputFocus: 0,
 })
 
 // ---- language and theme ----

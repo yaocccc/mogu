@@ -537,6 +537,18 @@ describe('routed operation recovery', () => {
     expect(threadRows(daemon.live,daemon.live,true)[0].summary.logicalId).toBe('hidden-L')
   })
 
+  it.each([false, true])('announces a queued reply only when the tab was busy (busy=%s)', async (busy) => {
+    const { tab, store, ui, reply, submitId, sock, pending } = await routeSetup({ busy })
+    const sending = store.send(tab.id, 'hello')
+    const op = { logicalId: 'L', operationId: submitId(), state: 'queued', seq: 2 }
+    sock().event('session.operationChanged', op) // may clear the first echo before the reply
+    await reply(Methods.SessionSubmit, op)
+    expect(await sending).toBe(true)
+    expect(tab.operations?.get(op.operationId)?.state).toBe('queued')
+    expect(pending(Methods.OperationsGet)).toBeTruthy()
+    expect(ui.ui.toasts.some(t => /Queued for the next turn|已排入下轮队列/.test(t.text))).toBe(busy)
+  })
+
   it('shows queued Codex input in the transcript and retires each bubble by operation ID', async () => {
     const { tab, store, reply, submitId, sock, count } = await routeSetup({ busy: true, source: 'codex' })
     const { mount } = await import('@vue/test-utils')

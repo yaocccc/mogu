@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,9 @@ import (
 type Config struct {
 	Bin, AgentDir string
 	Args          []string
+
+	UsageCacheDir  string            // private quota cache directory; empty disables persistence
+	UsageTransport http.RoundTripper // nil uses each provider's restricted transport
 }
 type Driver struct {
 	active sync.Map // exact native key -> authenticated binding

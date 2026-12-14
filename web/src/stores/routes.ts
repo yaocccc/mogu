@@ -6,23 +6,30 @@ import { Methods } from '@/protocol/types'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { errorMessage } from '@/protocol/errors'
-import { call, connection } from './connection'
+import { call } from './connection'
+import { previewKey, previews, routed } from './modelPreviews'
 import { daemon } from './daemon'
 import { toast } from './ui'
 import type { Tab } from './sessions'
 
+export { bindingKey, routed } from './modelPreviews'
+
 // Render protocol labels as inert single-line text. Never transform the
 // opaque IDs used for RPCs or the original submitted message.
 export const routeLabel = oneLine
-export const routed = () => daemon.info?.features?.includes('modelRoutesV1') === true
 export const nativeHandoff = () => routed() && daemon.info?.features?.includes('nativeHandoff') === true
 
 // Keep the subscribed metadata intact. Only the next submission uses the
 // choice made in this view, even as other clients change the active model.
 export function nextRoute(tab: Tab | null) {
   const meta = tab?.snapshot?.meta
-  if (tab?.staged.routeId && (!tab.logicalId || nativeHandoff())) return tab.staged
-  return { routeId: meta?.selectedRoute, thinking: meta?.selectedThinking }
+  const choice = tab?.staged.routeId && (!tab.logicalId || nativeHandoff())
+    ? tab.staged : { routeId: meta?.selectedRoute, thinking: meta?.selectedThinking }
+  // A restored choice can predate the current catalog. Leave it intact until
+  // this binding advertises the route, and never rewrite a shared selection.
+  if (!choice.routeId || !choice.thinking || (tab?.session && !nativeHandoff())) return choice
+  const route = previews.value[previewKey(tab)]?.routes?.find(r => r.routeId === choice.routeId)
+  return route ? { ...choice, thinking: preferredThinking(route, choice.thinking) } : choice
 }
 
 export function needsNextTurn(tab: Tab | null) {
@@ -67,9 +74,10 @@ function routePrefKey(name: 'routeThinking' | 'routeSpeed', route: ModelRoute) {
 
 // Keep open drafts in sync even if browser storage is unavailable.
 const thinkingChoices = reactive(new Map<string, string>())
-export function preferredThinking(route: ModelRoute) {
+export function preferredThinking(route: ModelRoute, current?: string) {
   const levels = route.thinking
   if (!levels?.length) return ''
+  if (current && levels.includes(current)) return current
   const key = routePrefKey('routeThinking', route)
   const saved = thinkingChoices.get(key) ?? readJSON<string>(key, '')
   return [saved, 'high', 'medium', 'xhigh'].find(level => level && levels.includes(level)) || ''
@@ -143,8 +151,4 @@ export function advances(old: OperationStatus | undefined, op: OperationStatus) 
     case 'unknown': return op.state === 'accepted'
     default: return false
   }
-}
-
-export function bindingKey(tab: Tab | null) {
-  return [connection.generation, tab?.session, tab?.snapshot?.meta.bindingEpoch ?? 0].join(':')
 }

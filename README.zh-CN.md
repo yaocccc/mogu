@@ -93,7 +93,7 @@ npm run dev
 - 主机批准配对后，TUI 和 Web 自动保存凭据并进入该工作区。Web 还可按 daemon 单独开启「启动时关注活跃会话」。
 - 手机 Web 顶栏显示当前 daemon 和新会话按钮，布局适配软键盘与安全区。触屏手机按 Enter 换行，点「发送」发送。
 - 空会话显示 Dashboard：活动热力图、Token 与模型用量、Git 工作区和套餐额度。
-- 项目和历史；会话计划（todos）由插件启用后显示在消息区右上角或侧边栏；显示设置（包括界面语言：English 或简体中文）只保存在各自的客户端（`/setting`）。
+- 项目和历史；[自用示例 `planTodos`](docs/guide.zh-CN.md#lua-插件试用) 可在消息区底部展示自定义 Pi 扩展提供的计划；显示设置（包括界面语言：English 或简体中文）只保存在各自的客户端（`/setting`）。
 - 同一实例内发送会继续当前会话。跨实例发送会新建独立会话，切回也会新建。新会话的首条消息包含公开对话的 Markdown 节选和本次请求。切换前请确认[目标后端能收到哪些内容](docs/guide.zh-CN.md#选择后端)。
 
 ## 安全与数据
@@ -105,7 +105,7 @@ npm run dev
 - 升级到加密传输后已有配对继续有效，但新旧版本之间无法互连：请同时升级 `mogud`、远程 TUI 和 WebUI 文件。`paired-devices.json` 须保密：其中的哈希也用于向设备证明 daemon 的身份。
 - 状态保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），包括发现记录、私有 socket、token、项目列表（`projects.json`）、Dashboard 与套餐额度缓存和客户端设置 `tui.json`。daemon 配置（`mogud.json`）和已配对设备（仅凭据哈希，`paired-devices.json`）也在状态目录中；旧版本留在 `~/.config/mogud` 的设备文件会在启动时迁移进来。目录权限 `0700`，敏感文件 `0600`。Pi 自己的数据（Pi agent 目录中的设置、登录、模型和会话）仍由 Pi 保存在原处。
 - Dashboard 历史统计汇总 daemon 已配置的 Pi agent 目录和原生 Codex 会话文件中的各个项目，只配对可信设备。
-- 配置了 Pi agent 目录时，套餐额度默认开启。有客户端连接时，daemon 会用 Pi 已有的 OAuth 登录查询 `chatgpt.com` 和 `api.anthropic.com`，每个提供方最多每分钟一次；凭据不会发给客户端。启动时加 `mogud --no-plan-usage` 即可关闭。
+- 套餐额度按需获取，约每分钟一次，仅在客户端显式订阅或 `planUsage` 等已启用插件订阅时查询。每个 Pi 实例用自己已有的 OAuth 登录查询 `chatgpt.com` 和 `api.anthropic.com`；原生 Codex 实例向自己的 App Server 查询。凭据不会发给客户端或插件。`mogud --no-plan-usage` 对所有实例关闭套餐额度。账号元数据（`accounts.list`）可能向已认证客户端及订阅的插件显示用户名或邮箱。侧栏底栏和 Dashboard 只有启用示例插件 `planUsage` 后才显示套餐额度：那里只显示每周额度，其他窗口和点数余额只在悬停详情中逐项显示；`/setting` →「插件」可对该插件逐条关闭已上报的额度项，某个上游请求的各项都无人需要时才停止请求。
 
 ## 自己写客户端
 
@@ -152,7 +152,7 @@ Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、
 - **原生 Codex App Server** 接入 daemon、TUI 和 Web，支持本机自动发现、显式配置多个 Pi 和 Codex 实例、按项目列出原生历史、选择模型和思考档位、调整 Codex 速度、处理审批与异步问题。
 - **跨实例发送** 改为创建独立会话，首条消息包含公开对话节选和本次请求。同一实例内继续原会话。SQLite 索引记录身份与操作收据，支持按 ID 重开、隐藏、恢复、删除和核对未决输入。旧版混合历史保留兼容读取。
 - **Pi 队列取回** 同步更新操作收据，工具详情可按需加载。实时对话与历史均可显示 Codex 协作调用、子任务状态和上下文用量。
-- **[Webhook 通知](docs/notifications.zh-CN.md)** 覆盖任务完成、失败、中止、等待输入或审批，并提供[转发到 Telegram 的 Worker 示例](examples/cloudflare-worker/README.zh-CN.md)。
+- **[Telegram 通知](docs/notifications.zh-CN.md)** 覆盖任务完成、失败、中止、等待输入或审批，由 `tgNotify` Lua 插件发送，只需配置 Bot Token 和 Chat ID。
 - **`@` 文件补全** 在 TUI 和 Web 中支持模糊匹配、排序与缓存。TUI 后台打开活动标签时保留焦点，多个标签使用不同后端实例时显示后端名。Web 恢复会话时保留草稿和未决输入，优化运行标记与手机项目切换。
 - **消息回显** 让 TUI 和 Web 在等待原生会话记录更新时继续显示刚发出的消息。两端都按模型记住 Codex 速度，发送前核验所选路由是否仍支持该档位。
 - **[Codex 审批](docs/protocol.zh-CN.md#5-回答对话框)** 支持单次授权，也可在会话内仅授权指定命令或主机。
@@ -178,7 +178,7 @@ Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、
 | 方向 | 已有基础 | 计划 |
 | --- | --- | --- |
 | 更多客户端 | TUI 和早期 Web 客户端共用[公开协议](docs/protocol.zh-CN.md)，显示偏好由各客户端保存 | 完善 Web 客户端，提供 Android 等客户端，保持第三方客户端同等访问能力 |
-| 插件系统 | 试用：显式启用的 Lua 插件在 mogud 中运行，可处理轮次事件、添加斜杠命令，显示纯文本 Dashboard 卡片，在侧栏固定显示纯文本，并启用会话计划（todos），可用 `/reload` 重载，见[使用说明](docs/guide.zh-CN.md#lua-插件试用) | 让用户通过插件替换集成或提供 Dashboard 内容 |
+| 插件系统 | 试用：显式启用的 Lua 插件在 mogud 中运行，可处理轮次事件、添加 `/todo` 等斜杠命令，显示纯文本 Dashboard 卡片，在侧栏固定显示纯文本，并启用会话计划（todos），可用 `/reload` 重载，见[示例](examples/plugins)（[使用说明](docs/guide.zh-CN.md#lua-插件试用)） | 让用户通过插件替换集成或提供 Dashboard 内容 |
 | 更多后端 | daemon 已适配 Pi 与原生 Codex App Server，客户端不接触原生文件和进程 | 后续评估 Claude Code 和 ACP（目前均不可配置），保持协议向后兼容 |
 | 多机部署 | 客户端保留一个前台工作区；本次连过的多台 daemon 的会话一起留在「活跃」列表中，选中即在所属 daemon 上打开，不切换工作区。Web 可按 daemon 选择启动时关注其活跃会话 | 在同一客户端更完整地使用多台机器，例如 TUI 跨重启恢复多机列表和更多跨 daemon 视图 |
 | 中继 | 目前可通过可信私网、SSH 隧道或 TLS 反向代理直连 | 通过中继转发经过认证的 WebSocket 通信，让客户端与 daemon 无需直连 |
@@ -188,7 +188,7 @@ Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、
 - **[按任务查找文档](docs/README.zh-CN.md)** · [English](docs/README.md) · [Web 客户端](web/README.md#简体中文)
 - [使用手册](docs/guide.zh-CN.md)（[English](docs/guide.md)）：全部参数、环境变量、会话生命周期、界面、设置，以及方法/事件索引。
 - [协议](docs/protocol.zh-CN.md)（[English](docs/protocol.md)）：如何编写自己的客户端。
-- [通知](docs/notifications.zh-CN.md)（[English](docs/notifications.md)）：`mogud.json` 中可选的 `notify.webhook` 配置及 Webhook 事件格式。事件包含会话正文，只应发给可信服务。转发到 Telegram 的 Cloudflare Worker 示例见 [examples/cloudflare-worker](examples/cloudflare-worker/README.zh-CN.md)。
+- [通知](docs/notifications.zh-CN.md)（[English](docs/notifications.md)）：`tgNotify` 插件、在插件共享私有配置 `plugins/config.json` 中的 `tg_token`、`tg_chat`及交给 Lua 的事件格式。消息包含会话正文，只应发往你自己控制的会话。
 - [贡献指南](CONTRIBUTING.zh-CN.md)（[English](CONTRIBUTING.md)）：开发、隔离测试和发布检查。
 
 ## 许可证

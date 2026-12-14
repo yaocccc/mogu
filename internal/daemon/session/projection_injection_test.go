@@ -9,21 +9,21 @@ import (
 )
 
 func TestSessionProjectionIsOptionalAndInstanceScoped(t *testing.T) {
+	const compact = `{"type":"compaction","id":"c","parentId":null,"summary":"Summary"}`
+	const metric = `{"type":"custom","id":"m","parentId":"c","customType":"sol-pi-online-context-metrics-v1","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":40,"afterTokens":20}}`
 	var enabled, other, native State
-	first, second := &sessionview.State{}, &sessionview.State{}
-	enabled.SetExtensionProjection(first)
-	other.SetExtensionProjection(second)
-	event := json.RawMessage(`{"type":"message_end","message":{"role":"toolResult","toolName":"update_plan","toolCallId":"one","details":{"plan":[{"id":"one","goal":"original","status":"pending"}]}}}`)
-	enabled.Apply(event)
-	native.Apply(event)
-	if len(enabled.Plan) != 1 || len(other.Plan) != 0 || len(native.Plan) != 0 || native.PlanRevision != 0 {
-		t.Fatalf("projection leaked or zero-state enabled it: enabled=%v other=%v native=%v", enabled.Plan, other.Plan, native.Plan)
+	enabled.SetExtensionProjection(&sessionview.State{})
+	other.SetExtensionProjection(&sessionview.State{})
+	history := json.RawMessage(`{"entries":[` + compact + `,` + metric + `],"leafId":"m"}`)
+	require.NoError(t, enabled.LoadEntries(history))
+	require.NoError(t, native.LoadEntries(history))
+	require.NoError(t, other.LoadEntries(json.RawMessage(`{"entries":[`+compact+`],"leafId":"c"}`)))
+	for _, s := range []*State{&enabled, &other, &native} {
+		require.That(t, len(s.Items) == 1 && s.MessageCount == 1, "optional projection altered the transcript")
 	}
-	if native.MessageCount != enabled.MessageCount || len(native.Items) != len(enabled.Items) {
-		t.Fatal("optional projection altered native tool result preservation")
+	if enabled.Items[0].Compaction == nil || native.Items[0].Compaction != nil || other.Items[0].Compaction != nil {
+		t.Fatal("compaction metrics leaked to another session or a disabled projector")
 	}
-	enabled.Plan[0].Goal = "changed by display consumer"
-	require.That(t, first.View().Plan[0].Goal == "original", "display data aliases authoritative projection state")
 }
 
 func TestSessionProjectionVisibilityDoesNotPoisonRecordCache(t *testing.T) {

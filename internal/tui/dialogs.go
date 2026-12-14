@@ -196,7 +196,7 @@ func (t *tab) canAnswer() bool {
 	return t.ask != nil && t.ready && t.session == t.ask.session && (t.ask.deadline.IsZero() || time.Now().Before(t.ask.deadline))
 }
 func (t *tab) focusAsk()            { t.askFocus, t.follow = true, true }
-func (t *tab) transcriptLines() int { return t.doc.LineCount() + t.askHeight }
+func (t *tab) transcriptLines() int { return t.doc.LineCount() + t.queueHeight + t.askHeight }
 
 func (m *Model) askHit(x, y int) bool {
 	l := m.lay

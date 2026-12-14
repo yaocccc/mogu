@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -158,16 +157,7 @@ func (m *Model) slashItems(t *tab, query string) []compItem {
 			found = append(found, scored{compItem{insert: "/" + name + " ", label: "/" + name, detail: detail}, s})
 		}
 	}
-	for _, c := range allBuiltins {
-		if !m.routes && routeOnlyCommand(c.name) {
-			continue
-		}
-		if c.name == "fast" || c.name == "ultrafast" {
-			r, _ := m.selectedRoute(t)
-			if !slices.Contains(r.Speeds, c.name) {
-				continue
-			}
-		}
+	for _, c := range builtins {
 		add(c.name, strings.TrimSpace(m.say(c.args)+"  "+m.say(c.help)))
 	}
 	legacy := strings.HasPrefix(query, pluginPrefix)

@@ -2,55 +2,63 @@
 import { useHover } from '@/ui/timing'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { PlanStep } from '@/protocol/types'
-import { GUTTER_VAR } from '@/ext'
-import { floatingPlan } from '@/stores/daemon'
-import { narrow, useSize } from '@/lib/media'
+import { COLUMN_CLASS } from '@/ext'
+import { useSize } from '@/lib/media'
 import { oneLine, plainLines } from '@/lib/format'
-import { activeTab, tabMeta } from '@/stores/sessions'
+import { activeTab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
-import { Icon, Popover } from '@/ui'
+import { Icon, Popover, Spinner } from '@/ui'
+import { planExpired, setTodosExpanded, todoPlan, todosExpanded } from './todos'
 import { TODO_ROWS, planVisible, stepTone, todoFocus, todoScrollRow } from './history'
 
-/**
- * Todo: the current session's plan steps (update_plan, SessionMeta.plan).
- * Every step is listed on one line, cut with an ellipsis; hovering (or
- * tapping) a step shows its full goal and status. Completed steps are
- * faded, not struck through. Hidden when there is none or every step is
- * done.
- *
- * The list shows at most TODO_ROWS whole rows: its height is a whole number
- * of rows and scrolling snaps to rows, so no half line ever shows. It keeps
- * the step in progress in sight (else the first one not done), with the
- * step before it above; it follows again only when that step changes, so a
- * list scrolled by hand stays where it was put.
- */
-const steps = computed(() => tabMeta(activeTab.value)?.plan)
+// The region that hosts the bottom panel also passes its tab as an attr.
+defineOptions({ inheritAttrs: false })
+
+const steps = computed(() => todoPlan(activeTab.value))
 const plan = computed<PlanStep[]>(() => (steps.value ?? []).map(s => ({
   ...s, goal: plainLines(s.goal), status: oneLine(s.status),
 })))
-const visible = computed(() => planVisible(plan.value))
-const done = computed(() => plan.value.filter((s) => s.status === 'completed').length)
+const visible = computed(() => planVisible(plan.value) && !planExpired(activeTab.value))
+const focus = computed(() => todoFocus(plan.value))
+const done = computed(() => plan.value.filter(s => s.status === 'completed').length)
+// The scroll target can also be a pending step. Only a running step gets
+// its ordinal and goal in the heading; n/n alone doesn't imply completion.
+const running = computed(() => plan.value[focus.value]?.status === 'in_progress')
+const count = computed(() => `${running.value ? focus.value + 1 : done.value}/${plan.value.length}`)
+const complete = computed(() => !!plan.value.length && done.value === plan.value.length)
+const current = computed(() => running.value ? oneLine(plan.value[focus.value].goal) : '')
+
+// Fold a finished plan without changing the user's preference for live plans.
+const reviewing = ref(false)
+watch([activeTab, complete, visible], () => { reviewing.value = false })
+function toggle() {
+  if (complete.value) reviewing.value = !reviewing.value
+  else setTodosExpanded(activeTab.value, !todosExpanded(activeTab.value))
+}
 
 /** Index of the step whose detail is open, or -1. */
 const { shown, enter, leave, tap, setOpen } = useHover(-1, 300)
+watch(activeTab, () => {
+  leave()
+  shown.value = -1
+})
 watch(plan, () => {
   if (shown.value >= plan.value.length) shown.value = -1
 })
 
-// The floating panel is an absolute child of the transcript viewport. Use
-// its actual height (not the screen's) so the composer and keyboard win.
+// Size the list against a stable pane, not the transcript that shrinks
+// when the list opens. Reserve the h-7 header, py-0.5 and list's mt-0.5.
+const rowHeight = 28
+const chrome = 28 + 4 + 2
 const panel = ref<HTMLElement | null>(null)
-const viewport = computed(() => floatingPlan.value ? panel.value?.parentElement ?? null : null)
+const viewport = computed(() => panel.value?.closest('main') ?? null)
 const height = useSize(viewport, 'clientHeight')
-const collapsed = ref(false)
-const rowHeight = computed(() => narrow.value ? 36 : 28)
 const rows = computed(() => {
-  if (!floatingPlan.value) return TODO_ROWS
-  if (height.value < 120) return 0
-  // Allow for the header and padding, and keep most of the chat visible.
-  return Math.min(TODO_ROWS, Math.max(1, Math.floor((height.value * 0.4 - 46) / rowHeight.value)))
+  if (!height.value) return TODO_ROWS
+  const budget = height.value * 0.35
+  return Math.min(TODO_ROWS, Math.max(1, Math.floor((budget - chrome) / rowHeight)))
 })
-const expanded = computed(() => rows.value > 0 && !collapsed.value)
+const expanded = computed(() => complete.value ? reviewing.value : todosExpanded(activeTab.value))
 watch(expanded, open => {
   if (!open) {
     leave()
@@ -60,16 +68,11 @@ watch(expanded, open => {
 
 // ---- keep the current step in sight ----
 const list = ref<HTMLElement | null>(null)
-const focus = computed(() => todoFocus(plan.value))
 const followKey = computed(() => (visible.value ? `${activeTab.value?.id ?? ''}:${focus.value}:${plan.value.length}` : ''))
-const maxHeight = computed(() => `${rows.value * rowHeight.value}px`)
-async function follow() {
+watch([followKey, rows, expanded], async () => {
+  if (!visible.value || !expanded.value) return
   await nextTick()
-  const el = list.value
-  if (el) el.scrollTop = todoScrollRow(focus.value, plan.value.length, rows.value) * rowHeight.value
-}
-watch([followKey, rows, rowHeight, expanded], () => {
-  if (visible.value && expanded.value) void follow()
+  if (list.value) list.value.scrollTop = todoScrollRow(focus.value, plan.value.length, rows.value) * rowHeight
 }, { immediate: true, flush: 'post' })
 
 function statusText(s: PlanStep): string {
@@ -86,61 +89,65 @@ function statusTone(s: PlanStep): string {
 </script>
 
 <template>
-  <!-- --todo-row is the height of one step (taller on phones); the list is
-       at most TODO_ROWS of them and snaps to rows. -->
-  <section
-    v-if="visible"
-    v-show="rows > 0"
-    ref="panel"
-    data-testid="todo"
-    :class="floatingPlan
-      ? ['absolute top-2 z-20 max-w-[72%] rounded-xl border border-line bg-elevated p-1 shadow-pop', collapsed ? 'w-fit' : 'w-80']
-      : 'border-t border-line px-2 pb-2 pt-2.5'"
-    :style="{ '--todo-row': rowHeight + 'px', right: floatingPlan ? `calc(var(${GUTTER_VAR}, 0px) + 0.5rem)` : undefined }"
-  >
-    <button
-      v-if="floatingPlan" type="button" :aria-expanded="!collapsed"
-      class="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-caption font-semibold uppercase tracking-wider text-muted hover:bg-hover hover:text-fg max-md:h-9"
-      data-testid="todo-heading" @click="collapsed = !collapsed"
-    >
-      <span class="flex-1 truncate text-left">{{ t('Todo', '待办') }}</span>
-      <span class="tabular-nums tracking-normal text-accent">{{ done }}/{{ plan.length }}</span>
-      <Icon name="chevron-down" :size="14" class="shrink-0 transition-transform" :class="!collapsed && 'rotate-180'" />
-    </button>
-    <h2 v-else class="flex h-6 items-center pl-4 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim" data-testid="todo-heading">
-      <span class="flex-1">{{ t('Todo', '待办') }}</span>
-      <span class="font-normal normal-case tracking-normal tabular-nums">{{ done }}/{{ plan.length }}</span>
-    </h2>
-    <ol v-if="expanded" ref="list" class="snap-y snap-mandatory overflow-y-auto overscroll-contain" :style="{ maxHeight }" data-testid="todo-list">
-      <li v-for="(s, i) in plan" :key="s.id || i" class="snap-start" @mouseenter="enter(i)" @mouseleave="leave">
-        <Popover :open="shown === i" placement="top" width="18rem" @update:open="(o: boolean) => setOpen(i, o)">
-          <template #trigger>
-            <button
-              class="relative flex h-[var(--todo-row)] w-full min-w-0 items-center rounded-control pl-4 pr-2.5 text-left text-ui hover:bg-hover"
-              :class="shown === i && 'bg-hover'"
-              :aria-expanded="shown === i"
-              :aria-label="i + 1 + '. ' + s.goal + ' · ' + statusText(s)"
-              :data-status="s.status"
-              data-testid="todo-step"
-              @click="tap(i)"
-            >
-              <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center" aria-hidden="true">
-                <Icon v-if="s.status === 'completed'" name="check" :size="13" class="text-dim" />
-                <span v-else-if="s.status === 'in_progress'" class="h-2 w-2 rounded-full bg-accent animate-pulse-soft" />
-                <span v-else class="h-2.5 w-2.5 rounded-full border border-dim" />
-              </span>
-              <span class="min-w-0 flex-1 truncate" :class="stepTone(s.status)" data-testid="todo-goal">{{ i + 1 }}. {{ s.goal }}</span>
-            </button>
-          </template>
-          <div class="p-3 text-meta" data-testid="todo-detail">
-            <div class="flex items-center gap-2 pb-1.5">
-              <span class="font-mono text-dim">#{{ i + 1 }}</span>
-              <span class="font-medium" :class="statusTone(s)">{{ statusText(s) }}</span>
+  <section v-if="visible" ref="panel" data-testid="todo" class="min-w-0 shrink-0" :class="COLUMN_CLASS">
+    <div class="px-1 py-0.5" data-testid="todo-card">
+      <button
+        type="button" :aria-expanded="expanded"
+        class="flex h-7 w-full min-w-0 items-center gap-2 rounded-control text-left text-ui font-semibold text-fg tabular-nums"
+        data-testid="todo-heading" @click="toggle"
+      >
+        <template v-if="complete && !expanded">
+          <span class="grid size-4 shrink-0 place-items-center rounded-full bg-success text-white">
+            <Icon name="check" :size="11" :stroke="3" />
+          </span>
+          <span class="truncate">{{ count }} {{ t('All done', '全部完成') }}</span>
+        </template>
+        <template v-else>
+          <!-- Align the visible chevron, not its padded SVG viewport, with the working line. -->
+          <span class="flex h-4 w-3 shrink-0 items-center justify-center text-muted" data-testid="todo-chevron" aria-hidden="true">
+            <Icon name="chevron-down" :size="14" :class="expanded ? '-translate-x-0.5' : '-rotate-90 -translate-x-1'" />
+          </span>
+          <span class="text-caption font-bold tracking-wider text-accent">TODOS</span>
+          <span class="shrink-0">{{ count }}</span>
+          <span v-if="!expanded && current" class="truncate" data-testid="todo-current">{{ current }}</span>
+        </template>
+      </button>
+      <ol
+        v-if="expanded" ref="list" class="mt-0.5 snap-y snap-mandatory overflow-y-auto overscroll-contain"
+        :style="{ maxHeight: rows * rowHeight + 'px' }" data-testid="todo-list"
+      >
+        <li
+          v-for="(s, i) in plan" :key="s.id || i" class="snap-start py-px" :style="{ height: rowHeight + 'px' }"
+          @mouseenter="enter(i)" @mouseleave="leave"
+        >
+          <Popover class="h-full" :open="shown === i" placement="top" width="18rem" @update:open="(o: boolean) => setOpen(i, o)">
+            <template #trigger>
+              <button
+                class="flex h-full w-full min-w-0 items-center gap-2 rounded-control text-left text-ui leading-5"
+                :aria-expanded="shown === i"
+                :aria-label="i + 1 + '. ' + s.goal + ' · ' + statusText(s)"
+                :data-status="s.status"
+                data-testid="todo-step"
+                @click="tap(i)"
+              >
+                <span class="flex h-4 w-3 shrink-0 items-center justify-center text-accent" aria-hidden="true">
+                  <Icon v-if="s.status === 'completed'" name="check" :size="14" :stroke="3" class="text-success" />
+                  <Spinner v-else-if="s.status === 'in_progress'" class="size-3.5" />
+                  <span v-else class="size-3 rounded-full border-[1.5px] border-dim" />
+                </span>
+                <span class="min-w-0 flex-1 truncate" :class="stepTone(s.status)" data-testid="todo-goal">{{ s.goal }}</span>
+              </button>
+            </template>
+            <div class="p-3 text-meta" data-testid="todo-detail">
+              <div class="flex items-center gap-2 pb-1.5">
+                <span class="font-mono text-dim">#{{ i + 1 }}</span>
+                <span class="font-medium" :class="statusTone(s)">{{ statusText(s) }}</span>
+              </div>
+              <p class="whitespace-pre-wrap break-words text-ui text-fg">{{ s.goal }}</p>
             </div>
-            <p class="whitespace-pre-wrap break-words text-ui text-fg">{{ s.goal }}</p>
-          </div>
-        </Popover>
-      </li>
-    </ol>
+          </Popover>
+        </li>
+      </ol>
+    </div>
   </section>
 </template>

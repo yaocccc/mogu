@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"log"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/notify"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
+	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -18,6 +19,7 @@ import (
 // manager sees neither a handle nor a peer, just bounded values and a wakeup.
 type pluginBridge struct {
 	manager      *plugin.Manager
+	backend      atomic.Pointer[extensionConfig]
 	enabled      atomic.Bool
 	cardsChanged chan struct{}
 	slots        chan struct{}
@@ -40,13 +42,75 @@ func (s *Server) initPlugins() {
 		default:
 		}
 	})
+	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport)
 	if err := b.manager.Reload(s.cfg.Plugins); err != nil {
 		log.Printf("mogud: load plugins: %v", err)
 	}
 	b.enabled.Store(len(b.manager.IDs()) != 0)
+	s.refreshBackendSubscriptions()
 	s.info.PluginCommands = b.manager.Commands()
-	s.info.PluginSidebar = pluginCards(b.manager.Sidebar())
+	s.info.PluginSidebar, s.info.PluginFooter = b.sidebar()
 	s.info.PlanPlacement = b.manager.PlanPlacement()
+}
+
+// Cache the presentation data even when no plugins are currently enabled:
+// a later reload must not wait for a change in the provider's quota.
+func (b *pluginBridge) setPlans(src []view.PlanQuota) {
+	plans := make([]plugin.Plan, len(src))
+	for i, p := range src {
+		plans[i] = plugin.Plan{
+			InstanceID: p.InstanceID, Provider: p.Provider, Item: p.Item, Label: p.Label, Short: p.Short,
+			WindowMinutes: p.WindowMinutes, ResetAt: p.ResetAt, UnlimitedCredits: p.UnlimitedCredits,
+		}
+		if p.Credits != nil {
+			plans[i].CreditsKnown = true
+			plans[i].Credits = *p.Credits
+		}
+		if p.RemainingPercent != nil {
+			plans[i].Known = true
+			plans[i].RemainingPercent = *p.RemainingPercent
+		}
+	}
+	b.manager.SetPlans(plans)
+}
+
+func (b *pluginBridge) setAccounts(src []view.Account) {
+	accounts := make([]plugin.Account, len(src))
+	for i, a := range src {
+		accounts[i] = plugin.Account{InstanceID: a.InstanceID, Driver: a.Driver, Provider: a.Provider, Type: a.Type, Username: a.Username}
+	}
+	b.manager.SetAccounts(accounts)
+}
+
+func pluginMeters(src []plugin.Meter) []view.PluginMeter {
+	meters := make([]view.PluginMeter, len(src))
+	for i, m := range src {
+		meters[i] = view.PluginMeter(m)
+	}
+	return meters
+}
+
+func (b *pluginBridge) dashboard() ([]view.PluginCard, []view.PluginMeterCard) {
+	cards, groups := b.manager.DashboardSnapshot()
+	var meters []view.PluginMeterCard
+	for _, group := range groups {
+		meters = append(meters, view.PluginMeterCard{
+			ID: group.ID, Title: group.Title, TitleZh: group.TitleZh, Meters: pluginMeters(group.Meters),
+		})
+	}
+	return pluginCards(cards), meters
+}
+
+func (b *pluginBridge) sidebar() ([]view.PluginCard, *view.PluginFooter) {
+	items, f := b.manager.SidebarSnapshot()
+	var footer *view.PluginFooter
+	if len(f.Meters) != 0 || len(f.Details) != 0 {
+		footer = &view.PluginFooter{Title: f.Title, TitleZh: f.TitleZh, Meters: pluginMeters(f.Meters)}
+		for _, d := range f.Details {
+			footer.Details = append(footer.Details, view.PluginFooterDetail(d))
+		}
+	}
+	return pluginCards(items), footer
 }
 
 func (s *Server) publishPluginCommands() {
@@ -63,11 +127,23 @@ func (s *Server) publishPluginCommands() {
 }
 
 func (h *handle) sendNotice(e notify.Event) {
-	s := h.s
-	if s.plugins.enabled.Load() {
-		s.plugins.manager.Emit(e.Event, map[string]string{"backend": e.Backend, "logicalId": e.Session.LogicalID})
+	if m := h.s.plugins.manager; m != nil {
+		m.EmitNotice(h.notificationGeneration, e)
 	}
-	h.turnNotifier().Send(e)
+}
+
+// The manager owns notification targets and delivery. These wrappers tolerate a
+// server without plugins (some tests build one directly).
+func (b *pluginBridge) notificationGeneration() uint64 {
+	if b.manager == nil {
+		return 0
+	}
+	return b.manager.NotificationGeneration()
+}
+
+// event == "" asks whether the generation has any active subscription.
+func (b *pluginBridge) notificationSubscribed(generation uint64, event string) bool {
+	return b.manager != nil && b.manager.NotificationSubscribed(generation, event)
 }
 
 func pluginCards(src []plugin.Card) []view.PluginCard {
@@ -96,16 +172,16 @@ func (s *Server) watchPluginCards() {
 			cooldown = nil
 		}
 
-		items := pluginCards(s.plugins.manager.Sidebar())
+		items, footer := s.plugins.sidebar()
 		placement := s.plugins.manager.PlanPlacement()
 		s.mu.Lock()
 		// daemon.info always returns the last published state. A peer that
 		// connects during a burst receives the pending update after it.
-		sidebarChanged := !slices.Equal(s.info.PluginSidebar, items)
+		sidebarChanged := !slices.Equal(s.info.PluginSidebar, items) || !reflect.DeepEqual(s.info.PluginFooter, footer)
 		planChanged := s.info.PlanPlacement != placement
 		if sidebarChanged {
-			s.info.PluginSidebar = items
-			s.broadcastLocked(event(proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: items}))
+			s.info.PluginSidebar, s.info.PluginFooter = items, footer
+			s.broadcastLocked(event(proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: items, Footer: footer}))
 		}
 		if planChanged {
 			s.info.PlanPlacement = placement

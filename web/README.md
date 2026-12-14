@@ -170,13 +170,13 @@ credential was not accepted; the browser keeps it either way.
   pin, rename, delete; most recently used first), RECENTS of the current
   project only, with fork threads and live state (a working title has a
   normal-to-dim sweep, a session waiting for an answer shows `?`; no dots),
-  ten rows until "Show more" (running and waiting ones stay in sight), ACTIVE below, resume, rename, delete, todos of the
-  current plan (when a plugin sets the plan placement to `sidebar`; with `floating` they appear as a collapsible
-  panel at the top right of the messages), plan usage (only plans with a known remaining share). The
+  ten rows until "Show more" (running and waiting ones stay in sight), ACTIVE below, resume, rename, delete, the plugin sidebar footer (e.g. weekly plan usage from the planUsage plugin, with other windows and credit balances only in its hover/tap detail; hidden without one). The
   sidebar sits left or right, can be hidden on wide screens and is a drawer on
   phones. Switching projects keeps the drawer open. The sidebar and the details pane can be resized by dragging their
   edge (a double click, or Enter on the focused edge, puts the default width
-  back; ←/→ resize from the keyboard).
+  back; ←/→ resize from the keyboard). When a plugin such as planTodos turns
+  the plan on, todos always show below the messages, right above the working
+  line.
 - **Top bar**: the sidebar toggle, the viewed session's title and working
   directory (`~` for home; a long path loses its start, the full path is in
   the hover hint), its run state, the daemon connection (the dot says what it
@@ -202,16 +202,15 @@ credential was not accepted; the browser keeps it either way.
   run state ("Working… 3s", or the last run's statistics) sits right above
   the input and does not scroll with the messages; the messages and the input
   share one column, so their edges line up. The column's text is at most
-  900px wide by default; `/width 760|900|1200` (or "Content width" in the
-  settings) changes it for every daemon, and it narrows with the window.
+  900px wide by default; "Content width" in the settings (760, 900 or
+  1200) changes it for every daemon, and it narrows with the window.
   Markdown is set for reading (15px, line height 1.7): long paths and URLs
   wrap, code blocks and wide tables scroll inside themselves, `- [ ]` task
-  items show a box. `/thoughts [on|off]` (or the
-  "Thinking process" setting) hides the model's thinking in every
+  items show a box. The "Thinking process" setting (`/setting`) hides the model's thinking in every
   transcript, Worker recordings included; it is a global preference, shown by
   default. While hidden, tool calls that only thinking separated (in one run,
   with no visible text, error, user message or summary between them) form one
-  group and keep your folding choices. Use `/thinking` to set the model’s thinking level.
+  group and keep your folding choices. Set the model’s thinking level in `/model`.
 - **Input**: one draft per session and per project's New session (kept across
   reloads), `/` commands (Mogu's and
   the session's), fuzzy `@` file completion in the project directory
@@ -239,11 +238,20 @@ credential was not accepted; the browser keeps it either way.
   `thread/fork` support with `lastTurnId`.
 - **Dashboard** on New session and sessions without messages: activity
   heatmap, today, worktree, models and
-  tokens over 7 days, project and weekly activity, plan usage, shortcuts;
+  tokens over 7 days, project and weekly activity, plugin meters (e.g. plan
+  usage from the planUsage plugin; hidden without one), shortcuts;
   widgets can be hidden and reordered.
 - **Settings** (`/setting`): language (English, 简体中文), sidebar side,
   thinking process, theme (System or one of the named themes), dashboard
-  layout and welcome text, connection. Each choice applies and is saved the
+  layout and welcome text, connection, and on daemons with
+  `pluginSettingsV1` the usage sources of plugins such as planUsage: one
+  switch per item the instances actually reported (e.g. `pi-codex`,
+  `pi-claude`, `pi-fable`, `codex-codex`; never prefilled per provider), saved
+  by the daemon and applied at once to that plugin's sidebar footer and
+  Dashboard meters for every client, without affecting other plugins. The
+  page never fetches usage itself; the list fills once an enabled subscriber
+  has data, and items whose polling stopped stay listed so they can be turned
+  back on. Each choice applies and is saved the
   moment it is made; there is no Cancel or Done, and closing the dialog (×,
   Esc or the backdrop) keeps everything. `/reload` reloads the plugins and
   hot settings of the chat's mogud for every client. `/help` lists the keys and commands
@@ -270,7 +278,7 @@ The browser negotiates `modelRoutesV1` on each connection when available.
   Otherwise it tries `high`, `medium`, then `xhigh`, leaving the level unset
   if none is supported.
 - **Speed.** Pi Fastmode shows extension multipliers. For native Codex,
-  the panel and `/fast` or `/ultrafast` use the model's advertised speeds.
+  the `/model` panel uses the model's advertised speeds.
   The browser remembers the choice per daemon, backend instance, provider
   and model. It applies only to `next` when the route still offers that speed.
   Choose `auto` to clear the preference and inherit backend settings.
@@ -355,7 +363,7 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 - **关闭与恢复。** 点击 × 仅退订，任务继续执行，保留历史和草稿。关闭当前行会切换到同一主机的下一条或上一条会话，如果都没有则回到所选工作区新建草稿。只有当前对话所在主机上运行中、待答或尚无持久标识的会话保持订阅。后台空闲会话通常保留五分钟，后台加载超过八个时优先释放最久未看的空闲订阅。再次查看会重新订阅。
 - **刷新页面。** 按 daemon 和 `logicalId` 恢复刷新前查看的会话，包括有文件的 Pi 会话。没有保存的 Mogu 会话 ID 时从新会话开始。其他空闲会话不自动加入「活跃」，从历史记录重新打开时仍可继续编辑草稿。
 - **草稿与发送。** 每个会话和每个项目的新会话都有独立草稿，首次发送才创建会话。输入 `/` 查命令，`@` 模糊补全项目文件，文件名优先。粘贴、拖放或选择图片可附加 PNG、JPEG、GIF、WebP，合计最多 8 MiB。图片只留在当前页面内存。按 Enter 发送，忙时按能力插话或排队，Shift+Enter 或 Ctrl+J 换行；触屏手机（竖屏或横屏）按 Enter 换行、点「发送」发送，布局跟随软键盘，输入框和发送按钮保持可见。Esc 关闭浮层或中止，Alt+↑ 取回队列消息。输入框为空时按 ↑ 回溯本会话已发送的消息（由新到旧，不重复），按 ↓ 逐条返回直到恢复空白；编辑回溯的内容后方向键恢复移动光标，补全列表打开时方向键仍用于选择。
-- **模型与速度。** `/model` 中用 Tab 或 Shift+Tab 切换后端筛选，↑↓ 与 Enter 选模，←→ 调整思考档位。原生 Codex 可用 `/fast`、`/ultrafast` 切换速度。浏览器按 daemon、后端实例、提供方和模型记住思考档位与速度。速度仅在路由仍支持该档位时对 `next` 生效。选择 `auto` 清除速度偏好，沿用后端设置。Pi Fastmode 由扩展提供。
+- **模型与速度。** `/model` 中用 Tab 或 Shift+Tab 切换后端筛选，↑↓ 与 Enter 选模，←→ 调整思考档位。原生 Codex 的速度同样在 `/model` 中选择。浏览器按 daemon、后端实例、提供方和模型记住思考档位与速度。速度仅在路由仍支持该档位时对 `next` 生效。选择 `auto` 清除速度偏好，沿用后端设置。Pi Fastmode 由扩展提供。
 - **Codex 审批。** 「信任(目录名)」会记住界面显示的完整路径，自动批准工作目录完全相同的所有 Codex 会话的受支持请求，不包含子目录。操作本身不受目录限制。普通提问仍需回答。撤销方式见 [mogud.json](../docs/guide.zh-CN.md#mogudjson)。
 - **跨实例发送。** 支持 `nativeHandoff` 时，选模只影响本视图。同实例继续原会话，跨实例或切回时新建会话，只有发起视图跟随。目标首条消息包含公开对话节选与本次请求，可能包含代码和敏感内容。历史图片、工具输出和内部推理不复制。运行中切换目标后输入会排队，派发前可撤销。审批与停止针对实际目标。
 - **结果不明。** 按原操作 ID 查询回执。查不到时可「取回输入，不发送」，先核对原生历史。确认知悉仅结束等待。同步失败可点「重新同步」。参见[恢复步骤](../docs/guide.zh-CN.md#消息结束后仍提示写入被阻止怎么办)。
@@ -363,10 +371,10 @@ HTTPS 页面连接非回环地址需要 `wss://`。HTTP 页面可以使用 `ws:/
 
 ### 阅读与设置
 
-- 空白会话显示 Dashboard。项目支持添加、置顶、改名和删除。侧栏有可用的套餐额度；插件把计划位置设为 `sidebar` 时侧栏显示当前计划的 todos，设为 `floating` 时显示在消息区右上角（可收起）。侧栏和详情面板可以拖动调整宽度，双击边缘恢复。
+- 空白会话显示 Dashboard。项目支持添加、置顶、改名和删除。启用 planUsage 等提供侧栏底栏或 Dashboard 仪表的插件后，侧栏底部显示每周套餐额度，其他窗口和点数余额只在悬停或点按详情中逐项显示，Dashboard 的「插件仪表」显示与底栏相同的指标；planTodos 等插件启用计划后，todos 固定显示在消息区底部、紧贴工作状态行上方。侧栏和详情面板可以拖动调整宽度，双击边缘恢复。
 - 对话支持流式 Markdown、代码高亮、图片、工具分组、Codex 协作状态与每轮统计。向上滚动会自动加载更早的历史。工具卡片可打开详情，Worker 任务可查看只读子会话。用 `/fork` 或「从此轮分叉」在新标签打开分支，原会话和草稿保持不变。首个 Pi 实例的兼容文件会话保留到所选回复结束；Codex 保留所选的完整已完成轮次，需要原生 `thread/fork` 支持 `lastTurnId`。
 - 对话框和问卷显示在会话末尾，可暂时切换会话并保留输入，断线期间禁用。多个客户端先答先得。
-- `/setting` 修改语言、侧栏、内容宽度、思考过程、主题、Dashboard 和连接，修改立即保存。`/width 760|900|1200` 调整正文宽度，默认 900px。`/thoughts [on|off]` 控制思考内容的显示，`/thinking` 调整模型思考档位。`/reload` 重载当前对话所在 mogud 的插件和可热更新配置，对所有客户端生效。
+- `/setting` 修改语言、侧栏、内容宽度、思考过程、主题、Dashboard 和连接，修改立即保存；支持 `pluginSettingsV1` 的 daemon 上还可逐条启停 planUsage 等插件的额度来源：条目以各实例实际上报的为准（如 `pi-codex`、`pi-claude`、`pi-fable`、`codex-codex`，不按供应商预填），由 daemon 保存，立即对所有客户端中该插件的侧栏底栏和 Dashboard 仪表生效，不影响其他插件；设置页不主动采集，需已启用的订阅者拿到数据后才有条目，停止采集的条目仍保留以便恢复。内容宽度可选 760、900 或 1200px，默认 900px。思考档位在 `/model` 中调整。`/reload` 重载当前对话所在 mogud 的插件和可热更新配置，对所有客户端生效。
 - 切换语言只影响界面。消息、工具输出、路径和命令保留原文。
 - 浏览器使用原生滚动、选区与剪贴板，Markdown 链接在新标签页打开。文件路径不会调用本机编辑器。没有内嵌终端。
 

@@ -127,12 +127,13 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 func TestDashboardCopyFollowsLanguage(t *testing.T) {
 	d := dashboardFixture()
 	d.Shortcuts = nil // labels come translated from the caller
+	d.PluginMeters = []view.PluginMeterCard{{Title: "Builds", TitleZh: "构建", Meters: []view.PluginMeter{{Label: "CI", Percent: 81}}}}
 	en := ansi.Strip(strings.Join(d.Document(150, 60, testTheme()).Rows, "\n"))
-	mustHave(t, en, DefaultDashboardWelcome, "■ ACTIVITY", "◷ TODAY", "⑂ WORKTREE", "MODEL USAGE", "7 days", "Sessions", "1 changed file", "Cache hit", "PLAN USAGE")
+	mustHave(t, en, DefaultDashboardWelcome, "■ ACTIVITY", "◷ TODAY", "⑂ WORKTREE", "MODEL USAGE", "7 days", "Sessions", "1 changed file", "Cache hit", "Builds", "81%")
 	require.Thatf(t, !han.MatchString(en), "English dashboard has Chinese copy:\n%s", en)
 	zh := ansi.Strip(strings.Join(d.Document(150, 60, zhTheme()).Rows, "\n"))
-	mustHave(t, zh, DefaultDashboardWelcomeZh, "■ 活动", "◷ 今日", "⑂ 工作区", "◆ 模型使用", "近 7 天", "会话", "轮次", "1 个文件有改动", "缓存命中", "套餐用量", "暂无套餐用量数据", "星期", "周")
-	for _, english := range []string{"ACTIVITY", "TODAY", "Sessions", "changed file", "7 days"} {
+	mustHave(t, zh, DefaultDashboardWelcomeZh, "■ 活动", "◷ 今日", "⑂ 工作区", "◆ 模型使用", "近 7 天", "会话", "轮次", "1 个文件有改动", "缓存命中", "构建", "81%", "星期", "周")
+	for _, english := range []string{"ACTIVITY", "TODAY", "Sessions", "changed file", "7 days", "Builds"} {
 		require.Thatf(t, !strings.Contains(zh, english), "Chinese dashboard kept %q:\n%s", english, zh)
 	}
 	// The branch name is data.

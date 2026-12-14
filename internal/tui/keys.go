@@ -29,7 +29,7 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "app.clipboard.pasteImage", text{"Paste from the system clipboard: images attach as [imageN] (delete the marker to drop one), copied files become images or @path references, text is inserted", "从系统剪贴板粘贴：图片以 [imageN] 附加（删除标记即移除），复制的文件转为图片或 @路径 引用，文本直接插入"}},
 	{text{"Input", "输入"}, "tui.input.copy", text{"With a mouse selection: copy it again (before clearing or quitting)", "有鼠标选区时：再次复制（优先于清空或退出）"}},
 	{text{"Input", "输入"}, "app.message.copy", text{"With a mouse selection: copy it again", "有鼠标选区时：再次复制"}},
-	{text{"Input", "输入"}, "mogu.session.pending", text{"Check an unresolved receipt or resume a paused queue", "核对未决回执或继续暂停的队列"}},
+	{text{"Input", "输入"}, "mogu.session.pending", text{"Review receipts, retrieve input or resume a paused queue", "处理未决回执、取回输入或继续暂停的队列"}},
 	{text{"Input", "输入"}, "app.message.dequeue", text{"Move queued messages back into the input", "取回排队消息到输入框"}},
 	{text{"Input", "输入"}, "tui.select.up", text{"Recall sent messages when the input is empty", "输入为空时回溯已发送消息"}},
 	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
@@ -43,7 +43,11 @@ var keymap = []keyHelp{
 	{text{"Model", "模型"}, "app.model.cycleBackward", text{"Switch to the previous model", "切换到上一个模型"}},
 	{text{"Model", "模型"}, "app.thinking.cycle", text{"Cycle the thinking level", "循环思考档位"}},
 	{text{"View", "视图"}, "app.thinking.toggle", text{"Show/hide thinking", "显示/隐藏思考内容"}},
+	{text{"View", "视图"}, "mogu.terminal.toggle", text{"Show/hide the terminal (local daemon only)", "显示/隐藏终端（仅限本机 daemon）"}},
 	{text{"View", "视图"}, "mogu.tools.toggle", text{"Expand/collapse all tool cards", "展开/折叠全部工具卡片"}},
+	{text{"View", "视图"}, "mogu.todos.toggle", text{"Expand/collapse todos", "展开/收起 todos"}},
+	{text{"View", "视图"}, "mogu.todos.up", text{"Scroll todos up", "向上滚动 todos"}},
+	{text{"View", "视图"}, "mogu.todos.down", text{"Scroll todos down", "向下滚动 todos"}},
 	{text{"View", "视图"}, "tui.altScreen.pageUp", text{"Page up", "向上翻页"}},
 	{text{"View", "视图"}, "tui.altScreen.pageDown", text{"Page down", "向下翻页"}},
 	{text{"View", "视图"}, "tui.altScreen.top", text{"Jump to the top", "跳到开头"}},
@@ -78,20 +82,17 @@ func (m *Model) helpText() string {
 		fmt.Fprintf(&b, "  %-16s %s\n", strings.Join(m.opts.Keys.Keys(k.action), " / "), m.say(k.help))
 	}
 	b.WriteString(m.tr("\n[Slash commands]\n", "\n【斜杠命令】\n"))
-	for _, c := range allBuiltins {
-		if !m.routes && routeOnlyCommand(c.name) {
-			continue
-		}
+	for _, c := range builtins {
 		fmt.Fprintf(&b, "  /%-16s %s\n", strings.TrimSpace(c.name+" "+m.say(c.args)), m.say(c.help))
 	}
 	b.WriteString(m.tr("\nRun daemon plugin commands as /<command> (e.g. /todo), even in a draft; use /<id>.<command> (e.g. /board.todo) for conflicts. Other /commands (extensions, prompt templates, skills) go to Pi unchanged.\n"+
 		"@ references files in the current session directory on the daemon host.\n"+
-		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover \"Close/Delete\"), tool cards, overlay options and the footer model; hover history and plan steps for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, Ctrl+C copies it again.\n"+
+		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover \"Close/Delete\"), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, Ctrl+C copies it again.\n"+
 		"Project list: ↑↓ select · Enter switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
 		"Dashboard (empty-session home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (Enter/Space toggle · [ ] move) and edits the greeting.",
 		"\n用 /<命令>（如 /todo）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /board.todo）。其余 /命令（扩展、提示词模板、技能）原样发送给 Pi。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
-			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停“关闭/删除”）、工具卡片、浮层选项、页脚模型；悬停历史与计划步骤看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，Ctrl+C 再次复制。\n"+
+			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停“关闭/删除”）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，Ctrl+C 再次复制。\n"+
 			"项目列表：↑↓ 选择 · Enter 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
 			"Dashboard（空会话首页）：悬停热力图查看当天轮数；/setting → Dashboard 开关、排序组件（Enter/Space 开关 · [ ] 移动）并编辑欢迎语。"))
 	return b.String()
@@ -136,11 +137,22 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.cycle(-1)
 	case match("app.session.next"):
 		return m.cycle(1)
+	case match("mogu.todos.toggle") && m.todosVisible():
+		m.toggleTodos()
+		return nil
+	case match("mogu.todos.up") && m.lay.todoMax > 0 && m.todosVisible():
+		m.scrollTodos(-1)
+		return nil
+	case match("mogu.todos.down") && m.lay.todoMax > 0 && m.todosVisible():
+		m.scrollTodos(1)
+		return nil
 	case match("mogu.sidebar.toggle"):
 		m.sideHidden = !m.sideHidden
 		return nil
 	case match("app.model.select"):
 		return m.openFooter(t)
+	case match("mogu.terminal.toggle"):
+		return m.toggleTerminal()
 	}
 	if m.sideFocus {
 		return m.sidebarKey(ch)
@@ -214,7 +226,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.runPendingAction(t)
 	case match("app.message.dequeue") && t.ready && t.session != "":
 		if m.routes && (t.hasQueuedNext() || t.meta().File == "") {
-			return m.routeCommand(t, "cancel-next", "")
+			return m.cancelNext(t)
 		}
 		return m.call(request{method: proto.MethodSessionDequeue, session: t.session}, proto.SessionRef{Session: t.session})
 	case match("app.model.cycleForward"):
@@ -412,8 +424,16 @@ func (m *Model) send(follow bool) tea.Cmd {
 		return nil
 	}
 	intent := ""
-	if m.routes && t.session != "" && meta.SelectedRoute != "" {
-		intent = routedIntent(t, follow)
+	bind := meta.SelectedRoute == ""
+	if m.routes && t.session != "" && !bind {
+		_, level := m.selectedRoute(t)
+		if level != meta.SelectedThinking {
+			// The directory invalidated the selection. A different level cannot
+			// steer the active turn; older daemons need an explicit re-selection.
+			intent, bind = "next", !m.nativeHandoff()
+		} else {
+			intent = routedIntent(t, follow)
+		}
 		if intent == "" {
 			return m.warn(m.tr("Requested input intent unavailable · draft kept", "当前不支持此输入意图 · 草稿已保留"))
 		}
@@ -430,7 +450,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 		return m.create(t, draft)
 	}
 	if m.routes {
-		if meta.SelectedRoute == "" {
+		if bind {
 			r, level := m.selectedRoute(t)
 			v := meta.SelectionVersion
 			if m.nativeHandoff() {

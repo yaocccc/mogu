@@ -114,7 +114,7 @@ func (m *Model) editDashboardWelcomeDraft(d *dashboardPage) {
 	m.push(p)
 }
 
-func (m *Model) dashboardSample(d *dashboardPage, w, listW, rw int) (string, []string) {
+func (m *Model) dashboardSample(d *dashboardPage, w, rw, height int) []string {
 	t := m.opts.Theme
 	var names []string
 	for _, widget := range d.layout {
@@ -122,31 +122,33 @@ func (m *Model) dashboardSample(d *dashboardPage, w, listW, rw int) (string, []s
 			names = append(names, m.dashboardWidgetName(widget.ID))
 		}
 	}
-	summary := fmt.Sprintf(m.tr("%d/%d shown", "显示 %d/%d 项"), len(names), len(d.layout))
-	colsTitle := summary
-	var sample []string
-	if rw > 0 {
-		colsTitle = fit(summary, listW) + " │ " + m.tr("Layout preview", "布局预览")
-		if s := line(render.DashboardWelcomeText(d.welcome, m.language)); s != "" {
-			sample = append(sample, bold(clip(s, rw), t.Accent))
-		}
-		// The full-sized dashboard uses two columns with >=62 content cells
-		// after edge insets. Represent those columns at preview scale.
-		cols := render.Variant(w-2*max(min(4, w/20), (w-98)/2) >= 62, 2, 1)
-		for i := 0; i < len(names); i += cols {
-			s := "· " + names[i]
-			if cols == 2 {
-				half := (rw - 1) / 2
-				s = clip(s, half)
-				if i+1 < len(names) {
-					s += " · " + names[i+1]
-				}
-			}
-			sample = append(sample, paint(clip(s, rw), t.Text))
-		}
-		if len(names) == 0 {
-			sample = append(sample, paint(m.tr("No widgets shown", "未显示组件"), t.Muted))
-		}
+	heading := m.tr("Layout preview", "布局预览")
+	if rw < 20 {
+		heading = m.tr("Preview", "布局预览")
 	}
-	return colsTitle, sample
+	sample := []string{paint(fmt.Sprintf("%s %d/%d", heading, len(names), len(d.layout)), t.Muted)}
+	if s := line(render.DashboardWelcomeText(d.welcome, m.language)); s != "" {
+		sample = append(sample, bold(clip(s, rw), t.Accent))
+	}
+	// Mirror the Dashboard grid when there is room for readable names.
+	cols := render.Variant(rw >= 24 && w-2*max(min(4, w/20), (w-98)/2) >= 62, 2, 1)
+	for i := 0; i < len(names); i += cols {
+		if len(sample) == height-1 && i+cols < len(names) {
+			sample = append(sample, paint(fmt.Sprintf(m.tr("+%d more", "另有 %d 项"), len(names)-i), t.Muted))
+			break
+		}
+		s := "· " + names[i]
+		if cols == 2 {
+			half := (rw - 1) / 2
+			s = clip(s, half)
+			if i+1 < len(names) {
+				s += " · " + names[i+1]
+			}
+		}
+		sample = append(sample, paint(clip(s, rw), t.Text))
+	}
+	if len(names) == 0 {
+		sample = append(sample, paint(m.tr("No widgets shown", "未显示组件"), t.Muted))
+	}
+	return sample
 }

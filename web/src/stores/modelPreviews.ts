@@ -1,8 +1,14 @@
 import { ref } from 'vue'
 import { Methods, type ModelsPreviewResult } from '@/protocol/types'
 import { call, connection } from './connection'
-import { bindingKey, routed } from './routes'
+import { daemon } from './daemon'
 import type { Tab } from './sessions'
+
+export const routed = () => daemon.info?.features?.includes('modelRoutesV1') === true
+
+export function bindingKey(tab: Tab | null) {
+  return [connection.generation, tab?.session, tab?.snapshot?.meta.bindingEpoch ?? 0].join(':')
+}
 
 // The composer and submit path share the same binding-scoped catalog. A
 // submit racing the first preview can join it without another model query.

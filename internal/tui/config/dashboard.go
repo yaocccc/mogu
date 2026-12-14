@@ -1,5 +1,10 @@
 package config
 
+import (
+	"cmp"
+	"slices"
+)
+
 // Dashboard preferences follow pi-goui internal/core/config/dashboard.go but
 // live in the client's tui.json ("dashboard", "dashboardWelcome"), never in
 // the agent directory: every client keeps its own layout.
@@ -22,7 +27,7 @@ var dashboardDefaults = [...]struct{ id, name string }{
 	{"token-usage", "Token Usage"},
 	{"project-activity", "Project Activity"},
 	{"weekly-activity", "Weekly Activity"},
-	{"plan-usage", "Plan Usage"},
+	{"plugin-meters", "Plugin meters"},
 	{"keyboard-shortcuts", "Shortcuts"},
 }
 
@@ -97,6 +102,32 @@ func SaveDashboardPrefs(layout DashboardLayout, welcome *string) error {
 // preference. Pass nil to restore the default order with all widgets on.
 func SaveDashboardLayout(layout DashboardLayout) error {
 	return savePref("dashboard", layout.Normalized())
+}
+
+// HiddenPluginMeters lists plugin IDs whose Dashboard meters this client
+// hides. The global "plugin-meters" widget still controls all of them.
+// A malformed value hides nothing and is reported.
+func (a Preferences) HiddenPluginMeters() ([]string, error) {
+	if err := cmp.Or(a.err, a.raw.HiddenPluginMeters.err); err != nil {
+		return nil, err
+	}
+	return normalizeIDs(a.raw.HiddenPluginMeters.value), nil
+}
+
+// SaveHiddenPluginMeters records the hidden plugin IDs, preserving every
+// other preference.
+func SaveHiddenPluginMeters(ids []string) error {
+	return savePref("hiddenPluginMeters", normalizeIDs(ids))
+}
+
+func normalizeIDs(ids []string) []string {
+	out := []string{}
+	for _, id := range ids {
+		if id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // SaveDashboardWelcome records the welcome message; "" hides the heading.

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { launch, pairPage, serve, shot } from './helpers.mjs'
+import { routeRPC } from './rpc.mjs'
 
 // Headless Chromium has no on-screen keyboard. Keep the layout viewport
 // intact, and simulate the visual viewport resizing or being panned by iOS.
@@ -13,6 +14,61 @@ function viewport(page, height, offsetTop, scale = 1) {
     visualViewport.dispatchEvent(new Event(changed ? 'resize' : 'scroll'))
   }, { height, offsetTop, scale })
 }
+
+test('phone: scrolling past a long transcript with deferred history never scrolls the shell', async t => {
+  const server = await serve()
+  t.after(() => server.close())
+  const browser = await launch()
+  t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 390, height: 650 }, isMobile: true, hasTouch: true })
+  const page = await context.newPage()
+  page.setDefaultTimeout(10000)
+  await pairPage(page, server.base)
+  const input = page.getByTestId('composer-input')
+  await input.fill('Viewport history fixture')
+  await page.getByTestId('send').tap()
+  await page.getByText('Fixture prompt completed').first().waitFor()
+
+  // Keep a placeholder well above the visible history, but within the non-lazy tail.
+  await routeRPC(context, server.base, () => ({
+    response(f) {
+      if (!f.result?.meta || !Array.isArray(f.result.items)) return
+      f.result.itemBase = 0
+      f.result.items = [
+        { id: 'before', role: 'user', text: 'Earlier line\n'.repeat(120) },
+        { id: 'pending', role: 'user', deferredBytes: 1234 },
+        { id: 'after', role: 'user', text: 'Later line\n'.repeat(120) },
+      ]
+      return f
+    },
+  }))
+  await page.reload()
+  const transcript = page.getByTestId('transcript')
+  await transcript.getByTestId('history-deferred').waitFor({ state: 'attached' })
+  const scroller = await transcript.elementHandle()
+  const atBottom = el => el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+  await page.waitForFunction(atBottom, scroller)
+  await page.mouse.move(190, 200)
+  await page.mouse.wheel(0, -200)
+  await page.getByTestId('latest').waitFor()
+  await page.mouse.wheel(0, 200)
+  await page.waitForFunction(atBottom, scroller)
+  await page.mouse.wheel(0, 250) // should not chain to a second scrollbar
+
+  for (const [height, top] of [[650, 0], [340, 54], [650, 0]]) {
+    await viewport(page, height, top)
+    const layout = await transcript.evaluate(async el => {
+      await new Promise(requestAnimationFrame)
+      const main = el.closest('main')
+      return {
+        page: window.scrollY, main: main.scrollTop, overflow: main.scrollHeight - main.clientHeight,
+        header: main.querySelector('header').getBoundingClientRect().top,
+        composer: main.querySelector('[data-testid="composer"]').getBoundingClientRect().bottom,
+      }
+    })
+    assert.deepEqual(layout, { page: 0, main: 0, overflow: 0, header: top, composer: top + height })
+  }
+})
 
 test('phone keyboard, visual panning, pinch and safe area: shell, drawer, modal and popover', async t => {
   const server = await serve()

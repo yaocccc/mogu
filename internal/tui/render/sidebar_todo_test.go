@@ -1,7 +1,6 @@
 package render
 
 import (
-	"fmt"
 	"math"
 	"regexp"
 	"strconv"
@@ -13,169 +12,81 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestSidebarTodoTaskTextAnimation(t *testing.T) {
-	ctx := SidebarContext{Todo: []view.PlanStep{
-		{ID: "1", Goal: "Running step", Status: "in_progress"},
-		{ID: "2", Goal: "Waiting step", Status: "pending"},
-		{ID: "3", Goal: "Finished step", Status: "completed"},
-	}}
+func TestTodoRowAnimationAndStatus(t *testing.T) {
+	plan := []view.PlanStep{
+		{Goal: "Running step", Status: "in_progress"},
+		{Goal: "Waiting step", Status: "pending"},
+		{Goal: "Finished step", Status: "completed"},
+	}
 	theme := testTheme()
 	theme.Dim = "#667788"
-	layout := SidebarGeometry(40, ctx)
-	rendered := Sidebar(nil, theme, 40, 40, ctx)
-	require.That(t, rendered == Sidebar(nil, theme, 40, 40, ctx), "todo rendering must remain static")
-	rows := strings.Split(rendered, "\n")
-	wants := []string{
-		paint("○ 1. ", theme.Dim) + animateTodoText("Running step", ctx.TodoFrame),
-		paint("○ 2. Waiting step", theme.Dim),
-		paint("✓", theme.Success) + " " + paint("3.", theme.Muted) + " " + paint("Finished step", theme.Muted),
+	for frame := range todoSweepPeriod {
+		wants := []string{
+			paint("○", visualDim(theme)) + " " + animateTodoText("1. Running step", frame),
+			paint("○", theme.Dim) + " " + paint("2. Waiting step", theme.Dim),
+			paint("✓", theme.Success) + " " + paint("3. Finished step", theme.Muted),
+		}
+		for i, want := range wants {
+			got := TodoRow(plan, theme, frame, 40, 0, len(plan), i)
+			require.Thatf(t, got == want, "incorrect style for step %d: %q", i+1, got)
+		}
 	}
-	for i, want := range wants {
-		if !strings.Contains(rows[layout.TodoStart+i], want) {
-			t.Fatalf("incorrect static style for step %d", i+1)
+	// Show two rows, starting at the second step: numbering and the
+	// scrollbar are relative to the entire plan, not the visible slice.
+	for _, width := range []int{8, 14, 36} {
+		for row := range 2 {
+			got := TodoRow(plan, theme, 0, width, 1, 2, row)
+			require.That(t, ansi.StringWidth(got) == width && strings.Contains(ansi.Strip(got), strconv.Itoa(row+2)+"."), got)
 		}
 	}
 }
 
-func TestSidebarTodoAnimationScope(t *testing.T) {
-	for _, dim := range []string{"#667788", ""} {
-		theme := testTheme()
-		theme.Dim = dim
-		dimColor := dim
-		if dimColor == "" {
-			dimColor = theme.Muted
-		}
-		ctx := SidebarContext{Todo: []view.PlanStep{
-			{ID: "1", Goal: "Running step", Status: "in_progress"},
-			{ID: "2", Goal: "Waiting step", Status: "pending"},
-			{ID: "3", Goal: "Finished step", Status: "completed"},
-		}}
-		layout := SidebarGeometry(40, ctx)
-		var previous []string
-		for _, frame := range []int{5, 13} {
-			ctx.TodoFrame = frame
-			rows := strings.Split(Sidebar(nil, theme, 40, 40, ctx), "\n")
-			want := paint("○ 1. ", dimColor) + animateTodoText("Running step", frame)
-			require.That(t, strings.Contains(rows[layout.TodoStart], want), "circle and number must stay dim while only the task text sweeps")
-			if previous != nil {
-				if rows[layout.TodoStart] == previous[layout.TodoStart] || ansi.Strip(rows[layout.TodoStart]) != ansi.Strip(previous[layout.TodoStart]) {
-					t.Fatal("running text must change colors without changing text")
-				}
-				for i := 1; i <= 2; i++ {
-					require.That(t, rows[layout.TodoStart+i] == previous[layout.TodoStart+i], "pending and completed rows must remain static")
-				}
-			}
-			previous = rows
-		}
-	}
-}
-
-func TestSidebarTodoWindowCapacity(t *testing.T) {
-	for _, tc := range []struct {
-		name                   string
-		count, height, visible int
-	}{
-		{"fits ten", 10, 40, 10},
-		{"fits fewer", 7, 40, 7},
-		{"over ten", 12, 40, 10},
-		{"short screen", 10, 21, 7}, // footer and its separator
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := SidebarContext{History: []string{"Recent"}}
-			for i := 1; i <= tc.count; i++ {
-				ctx.Todo = append(ctx.Todo, view.PlanStep{ID: fmt.Sprint(i), Goal: fmt.Sprintf("Step %d", i), Status: "pending"})
-			}
-			layout := SidebarGeometry(tc.height, ctx)
-			require.Thatf(t, layout.TodoCount == tc.visible && layout.TodoOffset == tc.count-tc.visible, "unexpected window: %+v", layout)
-			rows := strings.Split(ansi.Strip(Sidebar(nil, testTheme(), 36, tc.height, ctx)), "\n")
-			window := strings.Join(rows[layout.TodoStart:layout.TodoStart+layout.TodoCount], "\n")
-			require.Thatf(t, strings.Contains(window, "┃") == (tc.count > tc.visible), "unexpected scrollbar: %s", window)
-			ctx.TodoScroll = 100
-			require.That(t, SidebarGeometry(tc.height, ctx).TodoOffset == 0, "scroll did not clamp to first step")
-		})
-	}
-}
-
-func TestSidebarTodoLatestAndGeometry(t *testing.T) {
-	ctx := SidebarContext{History: []string{"Recent"}, Todo: []view.PlanStep{
-		{ID: "1", Goal: "First step", Status: "pending"},
-		{ID: "2", Goal: "Second step", Status: "pending"},
-		{ID: "3", Goal: "Third step", Status: "completed"},
-		{ID: "4", Goal: "Fourth step", Status: "in_progress"},
-		{ID: "5", Goal: "Fifth step", Status: "pending"},
-		{ID: "6", Goal: "Sixth step", Status: "pending"},
-		{ID: "7", Goal: "Seventh step", Status: "pending"},
-	}}
-	layout := SidebarGeometry(20, ctx) // two rows for the footer and its separator
-	if layout.TodoCount != 6 || layout.TodoOffset != 1 || layout.TodoRow <= layout.HistoryStart || layout.TodoStart+layout.TodoCount != 18 || layout.UsageRow != 19 {
-		t.Fatalf("layout: %+v", layout)
-	}
+func TestTodoTitleShowsCurrentStep(t *testing.T) {
 	theme := testTheme()
-	for _, dim := range []string{"#667788", ""} {
-		for _, warning := range []string{"#d75f00", ""} {
-			theme.Dim, theme.Warning = dim, warning
-			dimColor := dim
-			if dimColor == "" {
-				dimColor = theme.Muted
-			}
-			rendered := Sidebar(nil, theme, 36, 20, ctx)
-			for _, want := range []string{
-				paint("✓", theme.Success) + " " + paint("3.", theme.Muted) + " " + paint("Third step", theme.Muted),
-				paint("○ 4. ", dimColor) + animateTodoText("Fourth step", ctx.TodoFrame),
-				paint("○ 5. Fifth step", dimColor),
-			} {
-				require.Thatf(t, strings.Contains(rendered, want), "missing state-specific todo style: %q", want)
-			}
+	step := func(goal, status string) view.PlanStep { return view.PlanStep{Goal: goal, Status: status} }
+	for _, c := range []struct {
+		plan  []view.PlanStep
+		width int
+		want  string
+	}{
+		{[]view.PlanStep{step("a", "completed"), step("b", "pending")}, 40, "› TODOS 1/2"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "completed")}, 40, "✓ 2/2 All done"},
+		// The last step running reads n/n but is not the completed summary.
+		{[]view.PlanStep{step("a", "completed"), step("b", "completed"), step("c", "completed"), step("同步双语文档", "in_progress")}, 40, "› TODOS 4/4 同步双语文档"},
+		{[]view.PlanStep{step("移除web和tui的位置", "in_progress"), step("b", "pending"), step("c", "pending")}, 40, "› TODOS 1/3 移除web和tui的位置"},
+		// Out of order: the running step's place, not completed+1.
+		{[]view.PlanStep{step("a", "completed"), step("b", "pending"), step("c", "completed"), step("cur", "in_progress"), step("e", "completed")}, 40, "› TODOS 4/5 cur"},
+		{[]view.PlanStep{step("next", "pending"), step("first", "in_progress"), step("second", "in_progress")}, 40, "› TODOS 2/3 first"},
+		// A blank running goal keeps its position and adds no text.
+		{[]view.PlanStep{step("a", "completed"), step(" \n", "in_progress"), step("second", "in_progress")}, 40, "› TODOS 2/3"},
+		{[]view.PlanStep{step("\x1b]0;bad\a运行\n中\x01", "in_progress")}, 40, "› TODOS 1/1 运行 中"},
+		{[]view.PlanStep{step(strings.Repeat("宽", 20), "in_progress")}, 16, "› TODOS 1/1 宽…"},
+	} {
+		got := TodoTitle(c.plan, theme, c.width, false)
+		require.That(t, ansi.Strip(got) == c.want && ansi.StringWidth(got) <= c.width, got, c.want)
+		require.That(t, !strings.Contains(ansi.Strip(got), "·"), got)
+		if TodoComplete(c.plan) {
+			require.That(t, strings.HasPrefix(got, paint("✓", theme.Success)))
+		} else {
+			require.That(t, strings.HasPrefix(got, paint("›", visualDim(theme))+" "+paint("TODOS", theme.Accent)+" "))
 		}
 	}
-	plain := ansi.Strip(Sidebar(nil, testTheme(), 36, 20, ctx))
-	for _, want := range []string{"✓ 3. Third step", "○ 4. Fourth step", "○ 5. Fifth step", "┃"} {
-		require.That(t, strings.Contains(plain, want), "missing", want)
+	// Expanded: a down arrow and the progress only, never the goal; the last
+	// step running stays a TODOS title rather than the completed summary.
+	for _, c := range []struct {
+		plan []view.PlanStep
+		want string
+	}{
+		{[]view.PlanStep{step("移除web和tui的位置", "in_progress"), step("b", "pending"), step("c", "pending")}, "⌄ TODOS 1/3"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "pending"), step("c", "completed"), step("cur", "in_progress"), step("e", "completed")}, "⌄ TODOS 4/5"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "completed"), step("c", "in_progress")}, "⌄ TODOS 3/3"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "completed")}, "⌄ TODOS 2/2"},
+	} {
+		got := TodoTitle(c.plan, theme, 40, true)
+		require.That(t, ansi.Strip(got) == c.want, got, c.want)
+		require.That(t, strings.HasPrefix(got, paint("⌄", visualDim(theme))+" "+paint("TODOS", theme.Accent)+" "))
 	}
-	require.That(t, !strings.Contains(plain, "First step"), "did not default to latest")
-	rows := strings.Split(plain, "\n")
-	if !strings.Contains(rows[layout.TodoRow], "─") || strings.Contains(plain, "TODOS") || layout.TodoStart != layout.TodoRow+1 {
-		t.Fatal("todos must follow a separator immediately, without a title")
-	}
-	for _, row := range rows[layout.TodoStart : layout.TodoStart+layout.TodoCount] {
-		require.Thatf(t, strings.HasPrefix(row, "│ ○") || strings.HasPrefix(row, "│ ✓"), "todo marker must start at the sidebar content edge: %q", row)
-	}
-	require.That(t, layout.HistoryStart+layout.Capacity*SidebarHistoryRows <= layout.TodoRow, "session cards overlap todos")
-	ctx.TodoScroll = 100
-	layout = SidebarGeometry(18, ctx)
-	require.That(t, layout.TodoOffset == 0, "did not clamp earlier scroll")
-	plain = ansi.Strip(Sidebar(nil, testTheme(), 36, 18, ctx))
-	if !strings.Contains(plain, "○ 1. First step") || !strings.Contains(plain, "✓ 3. Third step") || strings.Contains(plain, "Seventh step") {
-		t.Fatal("wrong scrolled window")
-	}
-	for _, height := range []int{1, 10, 18, 24, 30, 40} {
-		for _, width := range []int{1, 4, 16, 36} {
-			rows := strings.Split(Sidebar(nil, testTheme(), width, height, ctx), "\n")
-			require.Thatf(t, len(rows) == height, "height %d: %d", height, len(rows))
-			for _, row := range rows {
-				require.Thatf(t, ansi.StringWidth(row) == width, "width %d: %q", width, row)
-			}
-		}
-	}
-	// Align single- and double-digit step numbers using the complete plan,
-	// even when scrolling back to a window containing only single digits.
-	ctx.Todo = append(ctx.Todo,
-		view.PlanStep{Goal: "Eighth step", Status: "pending"},
-		view.PlanStep{Goal: "Ninth step", Status: "pending"},
-		view.PlanStep{Goal: "Tenth step", Status: "pending"},
-	)
-	ctx.TodoScroll = 0
-	plain = ansi.Strip(Sidebar(nil, theme, 36, 18, ctx))
-	for _, want := range []string{" ○  9. Ninth step", " ○ 10. Tenth step"} {
-		require.Thatf(t, strings.Contains(plain, want), "missing aligned step: %q", want)
-	}
-	ctx.TodoScroll = 100
-	plain = ansi.Strip(Sidebar(nil, theme, 36, 18, ctx))
-	require.That(t, strings.Contains(plain, " ○  1. First step"), "scrolling must preserve full-plan number alignment")
-	ctx.Todo = nil
-	if SidebarGeometry(40, ctx).TodoCount != 0 || strings.Contains(ansi.Strip(Sidebar(nil, testTheme(), 36, 40, ctx)), "TODOS") {
-		t.Fatal("empty todo should hide")
-	}
+	require.That(t, TodoTitle(nil, theme, 40, false) == "")
 }
 
 func TestTodoSweepMatchesWorkingParameters(t *testing.T) {

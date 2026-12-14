@@ -462,11 +462,12 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		rows = []string{paint(ansi.Truncate(oneLine(it.Text), width, "…"), theme.Muted)}
 		it.MessageIndex = 0
 	case it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary":
+		expanded := opts.Expanded[it.ID] // Summaries start folded, like the Web client.
 		if width < 8 {
-			rows = systemRows(it, width, theme)
+			rows = systemRows(it, width, theme, expanded, md)
 		} else {
 			title := Variant(minimalStyle(theme), "", " ") + tr(theme, "system", "系统")
-			body, bubbleWidth := compactBubble(systemRows(it, width-4, theme), title, width)
+			body, bubbleWidth := compactBubble(systemRows(it, width-4, theme, expanded, md), title, width)
 			rows, spans = frameContent(body, title, bubbleWidth, "system", false, width, theme)
 		}
 	default:
@@ -483,6 +484,9 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	}
 	if owner != "assistant" {
 		doc.Blocks = []Block{{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, End: len(rows)}}
+		if owner == "" && (it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary") && systemFoldable(it) {
+			doc.Blocks[0].Foldable, doc.Blocks[0].Expanded = true, opts.Expanded[it.ID]
+		}
 	}
 	// Unframed rows are selectable through their last visible cell.
 	for _, row := range rows[len(spans):] {

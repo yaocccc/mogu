@@ -538,7 +538,7 @@ func (h *handle) detachLegacyRouteReaders() {
 	}
 	for p := range h.subs {
 		if !p.routes.Load() {
-			delete(h.subs, p)
+			h.removeSubscriber(p)
 			p.send(event(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: "logical_session_required"}))
 		}
 	}

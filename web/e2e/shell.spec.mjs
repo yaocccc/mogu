@@ -1,6 +1,6 @@
 // The shell and the shared layout: the top bar (sidebar toggle, working
 // directory, session menu, connection status), the conversation width
-// (/width 760|900|1200), Markdown typography and overflow, and resizing the
+// (760, 900 or 1200 in Settings), Markdown typography and overflow, and resizing the
 // sidebar and details panes (drag, double click, keys).
 //
 // The Markdown sample is added to the snapshots the page receives (a
@@ -9,7 +9,7 @@
 // Run with: bash scripts/e2e.sh e2e/shell.spec.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, send, serve, shot } from './helpers.mjs'
+import { env, launch, open, pickWidth, send, serve, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 let server
@@ -134,7 +134,7 @@ function aligned(c, what) {
 
 const pageOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
 
-test('conversation width: 900 by default, /width 760 and 1200, aligned with the composer', async () => {
+test('conversation width: 900 by default, 760 and 1200 from Settings, aligned with the composer', async () => {
   const { context, page, errors } = await sample()
   const shots = []
   let c = await columns(page)
@@ -143,11 +143,11 @@ test('conversation width: 900 by default, /width 760 and 1200, aligned with the 
   shots.push(await shot(page, 'shell-width-900'))
   // 760: exactly; 1200: as wide as the main column allows (it is narrower
   // than 1200 + padding at 1440 with the sidebar), never wider than 1200.
-  await send(page, '/width 760')
+  await pickWidth(page, 760)
   await until(async () => Math.abs((await columns(page)).messages.text - 760) <= 1, 4000, 'width 760')
   aligned(await columns(page), '760')
   shots.push(await shot(page, 'shell-width-760'))
-  await send(page, '/width 1200')
+  await pickWidth(page, 1200)
   await until(async () => (await columns(page)).messages.text > 1000, 4000, 'width 1200')
   c = await columns(page)
   assert.ok(c.messages.text <= 1200, 'wider than 1200: ' + c.messages.text)

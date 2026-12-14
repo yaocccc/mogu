@@ -33,7 +33,6 @@ func TestSidebarFooterButtonsWithoutUsage(t *testing.T) {
 		m.setLanguage(i18n.English)
 		m.opts.SidebarRight = right
 		focusLive(t, m, d, "a")
-		m.usage = nil
 		y, daemon, gap, end := footerCells(t, m)
 		if row := lastRow(m); !strings.Contains(row, "●") || strings.ContainsAny(row, "☰⚙") {
 			t.Fatalf("footer %q", row)
@@ -106,13 +105,13 @@ func TestSidebarFooterConnectionState(t *testing.T) {
 	}
 }
 
-// With plans, only the usage cells arm the usage detail.
+// With plugin meters, only their cells arm the detail.
 func TestSidebarFooterUsageHoverOnlyOnUsage(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
 		focusLive(t, m, d, "a")
-		m.usage = fixturePlans().Plans
+		setFooter(m, fixtureFooter())
 		y, daemon, _, _ := footerCells(t, m)
 		for _, x := range []int{daemon} {
 			require.Thatf(t, m.trackUsageHover(x, y) == nil && !m.usageHover.on, "button at %d armed the usage detail", x)

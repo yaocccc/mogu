@@ -25,15 +25,14 @@ func TestMultiBackendConfigStrict(t *testing.T) {
 	write(`{"backends":[],"handoff":{"maxBytes":8192}}`)
 	c, err := daemon.LoadConfig(dir)
 	require.That(t, err == nil && c.Backends != nil && len(c.Backends) == 0 && *c.Handoff.MaxBytes == 8192, c, err)
-	for _, s := range []string{`{"notify":{"webhook":{}}}`, `{"notify":{"webhook":{"url":"ftp://x"}}}`, `{"notify":{"webhook":{"url":"https://x","token":"y"}}}`, `{"notify":{"webhook":null}}`, `{"notify":{"webhook":{"url":"https://x","headers":{"Bad Name":"v"}}}}`} {
+	// The removed notify section is an unknown key; webhook targets now live
+	// in the webhook plugin's private configuration.
+	for _, s := range []string{`{"notify":{}}`, `{"notify":{"webhook":{"url":"https://n.example/m","headers":{"Authorization":"Bearer x"}}}}`} {
 		write(s)
 		if _, err := daemon.LoadConfig(dir); err == nil {
 			t.Error("accepted", s)
 		}
 	}
-	write(`{"notify":{"webhook":{"url":"https://n.example/m","headers":{"Authorization":"Bearer x"}}}}`)
-	c, err = daemon.LoadConfig(dir)
-	require.That(t, err == nil && c.Notify.Webhook != nil && c.Notify.Webhook.URL == "https://n.example/m" && c.Notify.Webhook.Headers["Authorization"] == "Bearer x", c, err)
 	write(`{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"codex"}],"defaultBackend":"cx"}`)
 	c, err = daemon.LoadConfig(dir)
 	require.That(t, err == nil && c.DefaultBackend == "cx" && len(c.Backends) == 1 && c.Backends[0].Enabled, c, err)

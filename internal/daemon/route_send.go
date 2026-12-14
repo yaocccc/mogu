@@ -105,6 +105,7 @@ type routeInput struct {
 	v           proto.SubmitParams
 	publicInput string // original input before any handoff prefix
 	bytes       int64
+	piBackoff   time.Duration
 	reply       func(any, error)
 }
 
@@ -286,11 +287,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	}
 	queued := v.Intent == "next" && (busy || len(h.routes.queue) > 0)
 	if queued {
-		if len(h.routes.queue) >= maxQueuedInputs || h.routes.queueBytes+j.bytes > sessionQueueBytes {
-			return logicalUnavailable("queue_limit")
-		}
-		if h.s.queueMemory.Add(j.bytes) > serverQueueBytes {
-			h.s.queueMemory.Add(-j.bytes)
+		if !h.reserveRouteQueue(j) {
 			return logicalUnavailable("queue_limit")
 		}
 		j.op.State = "queued"
@@ -321,6 +318,18 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	h.sendRoute(j)
 	return nil
 }
+
+func (h *handle) reserveRouteQueue(j *routeInput) bool {
+	if len(h.routes.queue) >= maxQueuedInputs || h.routes.queueBytes+j.bytes > sessionQueueBytes {
+		return false
+	}
+	if h.s.queueMemory.Add(j.bytes) > serverQueueBytes {
+		h.s.queueMemory.Add(-j.bytes)
+		return false
+	}
+	return true
+}
+
 func (h *handle) popRoute(n int) *routeInput {
 	j := h.routes.queue[n]
 	h.routes.queue = slices.Delete(h.routes.queue, n, n+1)
@@ -524,32 +533,94 @@ func (h *handle) sendPiRoute(j *routeInput) {
 				h.routeNotWritten(j, "preparation_failed")
 				return
 			}
-			h.checkRouteModel(j, "", func() {
-				c := h.client
-				seq := h.refreshSeq + 1
-				h.requestRefresh(func() {
-					if c == nil || c != h.client || h.phase != proto.PhaseLive || h.routes.lastVerified < seq {
-						h.routeNotWritten(j, "writer_unavailable")
-						return
-					}
-					h.applyPiRoute(j)
-				})
-			})
+			h.checkRouteModel(j, "", func() { h.refreshPiRoute(j, 3, time.Now().Add(2*time.Second)) })
 		})
 	})
 }
-func (h *handle) applyPiRoute(j *routeInput) {
+
+func (obs piObservation) matchesRoute(j *routeInput) bool {
+	return obs.provider == j.route.Provider && obs.model == j.route.Model && (j.op.Thinking == "" || obs.thinking == j.op.Thinking)
+}
+
+// A next input can lose its idle slot while the preflight read is in
+// progress. Keep the original operation ahead of later inputs. This is only
+// safe before any setter or prompt has been attempted.
+func (h *handle) requeuePiRoute(j *routeInput, reason string) {
+	r := &h.routes
+	if j.op.Intent != "next" || j.op.State != "registered" && j.op.State != "queued" ||
+		j.redirected || j.op.OriginID != "" || r.transition.Load() || h.creation != nil || j.member.Key.ID == "" {
+		h.routeNotWritten(j, reason)
+		return
+	}
+	if !h.reserveRouteQueue(j) {
+		h.routeNotWritten(j, reason) // a known not-written reason clients restore
+		return
+	}
+	if j.op.State == "registered" && h.advance(j, "queued", "", "") != nil {
+		h.s.queueMemory.Add(-j.bytes)
+		h.routeNotWritten(j, reason)
+		return
+	}
+	r.sending = nil
+	r.queue = slices.Insert(r.queue, 0, j)
+	r.queueBytes += j.bytes
+	if r.piSettlement == nil {
+		p := &piSettlement{client: h.client, queueOnly: true, delay: j.piBackoff}
+		r.piSettlement = p
+		h.deferPiSettlement(p, true)
+		j.piBackoff = p.delay
+	}
+	h.publish()
+	j.respond(statusOf(j.op), nil)
+}
+
+func (h *handle) refreshPiRoute(j *routeInput, remaining int, deadline time.Time) {
+	c, seq := h.client, h.refreshSeq+1
+	h.requestRefresh(func() {
+		if c == nil || c != h.client || h.phase != proto.PhaseLive {
+			h.routeNotWritten(j, "writer_unavailable")
+			return
+		}
+		h.applyPiRoute(j, seq, remaining, deadline)
+	})
+}
+
+func (h *handle) applyPiRoute(j *routeInput, seq uint64, remaining int, deadline time.Time) {
 	if h.routes.sending != j {
 		return
 	}
 	var settings []pirpc.Command
-	if h.state.Model.Provider != j.route.Provider || h.state.Model.ID != j.route.Model {
+	switchModel := h.state.Model.Provider != j.route.Provider || h.state.Model.ID != j.route.Model
+	if switchModel {
 		settings = append(settings, pirpc.SetModel(j.route.Provider, j.route.Model))
 	}
-	if j.op.Thinking != "" && j.op.Thinking != h.state.Thinking {
+	// Pi re-derives the level when the model changes, so the previous level
+	// says nothing about the level after set_model.
+	if j.op.Thinking != "" && (switchModel || j.op.Thinking != h.state.Thinking) {
 		settings = append(settings, pirpc.SetThinking(j.op.Thinking))
 	}
-	if (len(settings) > 0 || j.v.Intent == "next") && h.busy() {
+	// Events can overtake the history refresh even though get_state verified
+	// this client's settings. Only steer/followUp without setters can use
+	// that observation alone. Retry only the read, never a setter or prompt.
+	needsIdle := len(settings) > 0 || j.v.Intent == "next"
+	obs := h.routes.piObservation
+	if j.v.Intent == "next" && obs.seq >= seq && h.busy() {
+		h.requeuePiRoute(j, "writer_busy")
+		return
+	}
+	canUseObservation := !needsIdle && obs.seq >= seq && obs.matchesRoute(j)
+	if h.routes.lastVerified < seq && !canUseObservation {
+		switch {
+		case obs.seq < seq:
+			h.routeNotWritten(j, "writer_unavailable")
+		case remaining > 1 && j.piBackoff == 0 && time.Now().Before(deadline):
+			h.refreshPiRoute(j, remaining-1, deadline)
+		default:
+			h.requeuePiRoute(j, "writer_unavailable")
+		}
+		return
+	}
+	if needsIdle && h.busy() {
 		h.routeNotWritten(j, "writer_busy")
 		return
 	}
@@ -559,8 +630,9 @@ func (h *handle) applyPiRoute(j *routeInput) {
 			return
 		}
 	}
+	c := h.client
 	h.applySettings(settings, func(e error) {
-		if e != nil || h.client == nil || h.state.Model.Provider != j.route.Provider || h.state.Model.ID != j.route.Model || j.op.Thinking != "" && h.state.Thinking != j.op.Thinking {
+		if e != nil || h.client != c || h.phase != proto.PhaseLive || h.state.Model.Provider != j.route.Provider || h.state.Model.ID != j.route.Model || j.op.Thinking != "" && h.state.Thinking != j.op.Thinking {
 			h.routeNotWritten(j, "settings_unconfirmed")
 			return
 		}
@@ -570,28 +642,42 @@ func (h *handle) applyPiRoute(j *routeInput) {
 					h.routeNotWritten(j, modelCheckReason(e, "unsupported_thinking"))
 					return
 				}
-				h.writePiRoute(j)
+				h.writePiRoute(j, seq, len(settings) > 0)
 			})
 			return
 		}
-		h.writePiRoute(j)
+		h.writePiRoute(j, seq, len(settings) > 0)
 	}, func() {
 		if j.reply != nil {
 			j.reply(nil, logicalUnavailable("writer_closed"))
 		}
 	})
 }
-func (h *handle) writePiRoute(j *routeInput) {
+
+func (h *handle) writePiRoute(j *routeInput, seq uint64, appliedSettings bool) {
+	if h.routes.sending != j {
+		return
+	}
+	needsIdle := appliedSettings || j.v.Intent == "next"
 	obs := h.routes.piObservation
-	if obs.seq != h.routes.lastVerified || obs.seq == 0 || obs.provider != j.route.Provider || obs.model != j.route.Model || j.op.Thinking != "" && obs.thinking != j.op.Thinking {
+	if h.phase != proto.PhaseLive || obs.seq < seq || (needsIdle && obs.seq != h.routes.lastVerified) || !obs.matchesRoute(j) || h.state.Thinking != obs.thinking {
 		h.routeNotWritten(j, "settings_unconfirmed")
 		return
 	}
 	if j.member.Key.ID != "" && (j.v.LocalRoute || h.routes.version == j.op.Version) {
-		if _, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, h.state.Thinking, h.routes.version, false); e != nil {
+		if _, e := h.s.index.ConfirmPi(h.s.ctx, h.logicalID, j.member.Key, j.route.RouteID, obs.thinking, h.routes.version, false); e != nil {
 			h.routeNotWritten(j, "settings_unconfirmed")
 			return
 		}
+	}
+	// The asynchronous model check can race with a new run or dialog too.
+	if needsIdle && h.busy() {
+		if appliedSettings {
+			h.routeNotWritten(j, "writer_busy")
+		} else {
+			h.requeuePiRoute(j, "writer_busy")
+		}
+		return
 	}
 	if !h.attemptRoute(j) {
 		return
@@ -770,6 +856,11 @@ func (h *handle) checkPiSettlement() {
 		return
 	}
 	h.routes.piRetry = nil
+	// If the waiting input was cancelled or paused, its preflight won't
+	// refresh the display on our behalf.
+	if h.refreshAgain && h.refreshing == 0 && !h.runActive() && (len(h.routes.queue) == 0 || h.routes.paused) {
+		h.requestRefresh(nil)
+	}
 	if p.client != h.client || h.client == nil || h.routes.acceptedDebt == nil && !h.routes.hasWork() && h.routes.notice == nil {
 		h.clearPiSettlement()
 		return

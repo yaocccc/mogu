@@ -9,7 +9,6 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Switching daemons from the daemon menu (popup_daemon.go). One TUI holds
@@ -54,7 +53,6 @@ type daemonScope struct {
 	running                   []proto.SessionInfo
 	hidden                    map[string]bool
 	dirs                      []string
-	usage                     []view.PlanQuota
 	skew                      time.Duration
 	projects                  []proto.Project
 	selected                  proto.ProjectRef
@@ -89,7 +87,7 @@ func (m *Model) currentScope() *daemonScope {
 		key: m.daemonKey(), url: m.daemonURL, local: m.opts.DaemonLocal, info: m.info, tabs: m.tabs, cur: m.cur,
 		cwd: m.opts.Cwd, launchCwd: m.launchCwd, localCwd: m.localCwd, needCwd: m.needCwd,
 		recent: m.recent, projects: m.projects, selected: m.selected,
-		running: m.running, hidden: m.hidden, dirs: m.dirs, usage: m.usage, skew: m.skew,
+		running: m.running, hidden: m.hidden, dirs: m.dirs, skew: m.skew,
 		projectsKnown: m.projectsKnown, askedSetup: m.askedSetup,
 		startup: m.startup, startupHistory: m.startupHistory,
 		historyOffset: m.side.historyOffset,
@@ -111,7 +109,7 @@ func (m *Model) loadScope(s *daemonScope) {
 	m.tabs, m.cur = s.tabs, s.cur
 	m.opts.Cwd, m.launchCwd, m.localCwd, m.needCwd = s.cwd, s.launchCwd, s.localCwd, s.needCwd
 	m.recent, m.projects, m.selected = s.recent, s.projects, s.selected
-	m.running, m.dirs, m.usage, m.skew = s.running, s.dirs, s.usage, s.skew
+	m.running, m.dirs, m.skew = s.running, s.dirs, s.skew
 	m.projectsKnown, m.askedSetup = s.projectsKnown, s.askedSetup
 	m.startup, m.startupHistory = s.startup, s.startupHistory
 	m.side.historyOffset = s.historyOffset

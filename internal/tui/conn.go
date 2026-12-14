@@ -138,7 +138,7 @@ func (m *Model) bootRequests() tea.Cmd {
 		m.afterConnect = nil
 		action = ready()
 	}
-	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestUsage(), m.requestFast(), action)
+	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestFast(), action)
 }
 
 // requestDirs refreshes the recent project directories (project count).
@@ -224,7 +224,7 @@ func (m *Model) dropConnection() {
 	}
 	m.logical, m.routes, m.negotiating, m.reattach = false, false, false, false
 	if uncertain {
-		m.warn(m.tr("Disconnected before receipt · not resent; /recover-input for uncertain input", "回执前断线 · 未自动重发；可用 /recover-input 取回结果未知的输入"))
+		m.warn(m.tr("Disconnected before receipt · not resent · ", "回执前断线 · 未自动重发 · ") + m.keyLabel("mogu.session.pending"))
 	} else if forking {
 		m.warn(m.tr("Disconnected from the daemon · the fork result is unknown and was not retried; check the history list", "与 daemon 断开 · 分叉结果未知，未自动重试；请查看历史列表"))
 	} else if plugin {

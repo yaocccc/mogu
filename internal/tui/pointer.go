@@ -10,7 +10,7 @@ import (
 // terminal for a pointer over click targets and a text cursor elsewhere.
 // Terminals without OSC 22 ignore the sequence and keep their usual cursor.
 // The rules mirror the click handlers (mouse.go, sidebar.go, projects.go,
-// sidebar_tooltip.go) and the plan-usage row that opens details on hover.
+// sidebar_tooltip.go) and the plugin meter row that opens details on hover.
 
 const (
 	pointerHand    = "pointer"
@@ -97,7 +97,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	case l.toast.contains(mx, y), l.latest.contains(mx, y):
 		return pointerHand
 	case l.plan.contains(mx, y):
-		return pointerDefault
+		return targetPointer(y == l.plan.y)
 	case l.compRows > 0 && y >= l.compY && y < l.compY+l.compRows:
 		return pointerHand
 	}
@@ -125,8 +125,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 }
 
 // sidebarPointer applies pi-goui's sidebar rules: the project selector, open
-// session cards (including their close button), history rows, "+ New
-// session", and a plan step exactly while its detail would show.
+// session cards (including their close button), history rows and "+ New session".
 func (m *Model) sidebarPointer(x, y int) string {
 	if !m.inSideContent(x) {
 		return pointerText
@@ -141,5 +140,5 @@ func (m *Model) sidebarPointer(x, y int) string {
 	}
 	open := y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows
 	history := y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows
-	return targetPointer((open || history) && y < m.height-1 || (layout.NewRow >= 0 && y == layout.NewRow) || m.planHoverIndex(ctx, layout, x, y) >= 0)
+	return targetPointer((open || history) && y < m.height-1 || (layout.NewRow >= 0 && y == layout.NewRow))
 }

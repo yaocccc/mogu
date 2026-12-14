@@ -83,13 +83,16 @@ export function shownSettings(
   let thinking = meta?.thinking ?? ''
   if (!model && preview?.current?.id) model = preview.current
   if (!thinking && preview?.thinking) thinking = preview.thinking
-  if (staged?.modelId) model = { id: staged.modelId, provider: staged.provider ?? '', name: staged.modelId }
+  if (staged?.modelId) {
+    if (modelKey(model) !== modelKey({ id: staged.modelId, provider: staged.provider })) thinking = ''
+    model = { id: staged.modelId, provider: staged.provider ?? '', name: staged.modelId }
+  }
   if (staged?.thinking) thinking = staged.thinking
   return { model, thinking }
 }
 
-/** previewLevels: thinking levels known for a model of the preview, else the default order. */
+/** Never add guessed levels to a known model catalog. */
 export function previewLevels(models: readonly ModelPreview[] | undefined, model: ModelInfo | null): string[] {
   const m = models?.find((x) => modelKey(x) === modelKey(model))
-  return sortLevels(m?.levels?.length ? m.levels : levelOrder)
+  return sortLevels(models?.length ? m?.levels ?? [] : levelOrder)
 }

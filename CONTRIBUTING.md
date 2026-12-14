@@ -139,7 +139,7 @@ A protocol change must update `web/src/protocol/types.ts` in the same change; `n
 
 ## Documentation
 
-Update both languages together for the project README, this guide, the [documentation index](docs/README.md), user guide, protocol, notifications and [Cloudflare Worker example](examples/cloudflare-worker/README.md). The Web README includes a Chinese section. Record new features in both README timelines using the first commit date in Beijing time. Leave unscheduled plans undated. Link new pages from the index and verify local paths, heading anchors and examples.
+Update both languages together for the project README, this guide, the [documentation index](docs/README.md), user guide, protocol and notifications. The Web README includes a Chinese section. Record new features in both README timelines using the first commit date in Beijing time. Leave unscheduled plans undated. Link new pages from the index and verify local paths, heading anchors and examples.
 
 Check protocol names against [proto.go](internal/proto/proto.go), [routes.go](internal/proto/routes.go) and [pairing.go](internal/proto/pairing.go).
 

@@ -38,3 +38,29 @@ func TestDashboardPrefsDefaultsAndRoundTrip(t *testing.T) {
 	data, _ := os.ReadFile(file)
 	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["custom"]) != "", "other keys lost: %s", data)
 }
+
+func TestHiddenPluginMeters(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	file := filepath.Join(dir, "tui.json")
+	if ids, err := ReadPreferences().HiddenPluginMeters(); err != nil || len(ids) != 0 {
+		t.Fatal(ids, err)
+	}
+	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"pi","dashboard":[{"id":"today","hidden":true}],"HIDDENPLUGINMETERS":["old"]}`), 0600))
+	require.NoError(t, SaveHiddenPluginMeters([]string{"planUsage", "", "planUsage", "build"}))
+	ids, err := ReadPreferences().HiddenPluginMeters()
+	require.That(t, err == nil && len(ids) == 2 && ids[0] == "planUsage" && ids[1] == "build", ids, err)
+	data, _ := os.ReadFile(file)
+	var prefs map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &prefs))
+	require.That(t, string(prefs["theme"]) == `"pi"` && prefs["dashboard"] != nil && prefs["HIDDENPLUGINMETERS"] == nil, string(data))
+	if layout, _ := DashboardPrefs(); layout.Enabled("today") || !layout.Enabled("plugin-meters") {
+		t.Fatal(layout)
+	}
+	// A malformed value hides nothing, reports an error and keeps other preferences.
+	require.NoError(t, os.WriteFile(file, []byte(`{"linkClick":"copy","hiddenPluginMeters":"planUsage"}`), 0600))
+	a := ReadPreferences()
+	ids, err = a.HiddenPluginMeters()
+	link, linkErr := a.LinkClick()
+	require.That(t, err != nil && ids == nil && linkErr == nil && link == LinkClickCopy, ids, err, link)
+}

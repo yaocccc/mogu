@@ -61,7 +61,7 @@ export function findTheme(text: string): ThemeInfo | undefined {
       .replace(/[\s_]+/g, '-')
   const k = key(text)
   if (!k) return undefined
-  // /theme also takes the plain words for Mogu's own two palettes.
+  // Also accepts the plain words for Mogu's own two palettes.
   const id = ({ 浅色: 'light', 深色: 'dark' } as Record<string, string>)[k] ?? k
   return THEMES.find((t) => t.id === id || key(t.name[0]) === k || key(t.name[1]) === k)
 }

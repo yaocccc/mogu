@@ -47,7 +47,7 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	writeJSON(t, filepath.Join(f.agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{
 		"apiKey": "SECRET-KEY", "baseUrl": "https://user:SECRET-PASS@example.test/v1", "headers": map[string]any{"Authorization": "SECRET-HEADER"},
 		"models": []any{
-			map[string]any{"id": "fixture-model", "name": "Fixture Model", "contextWindow": 1000, "thinkingLevelMap": map[string]any{"xhigh": "x", "minimal": nil, "low": "l"}},
+			map[string]any{"id": "fixture-model", "name": "Fixture Model", "contextWindow": 1000, "reasoning": true, "thinkingLevelMap": map[string]any{"xhigh": "x", "minimal": nil, "high": nil, "low": "l"}},
 			map[string]any{"id": "other", "name": "Other", "contextWindow": 2000},
 		},
 	}}})
@@ -73,14 +73,14 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 		Current:  view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000},
 		Thinking: "high",
 		Models: []proto.ModelPreview{
-			{ModelInfo: view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000}, Levels: []string{"low", "high", "xhigh"}},
-			{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}},
+			{ModelInfo: view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000}, Levels: []string{"off", "low", "medium", "xhigh"}},
+			{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}, Levels: []string{"off"}},
 			{ModelInfo: view.ModelInfo{ID: "stored", Provider: "test"}, Levels: []string{"high"}},
 		},
 		// The whole local catalog, for the all-models view.
 		Available: []proto.ModelPreview{
-			{ModelInfo: view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000}, Levels: []string{"low", "high", "xhigh"}},
-			{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}},
+			{ModelInfo: view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000}, Levels: []string{"off", "low", "medium", "xhigh"}},
+			{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}, Levels: []string{"off"}},
 			{ModelInfo: view.ModelInfo{ID: "stored", Provider: "test"}, Levels: []string{"high"}},
 			{ModelInfo: view.ModelInfo{ID: "unscoped", Provider: "other"}},
 		},
@@ -105,7 +105,7 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, body, 0600))
 	hist := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, proto.ModelsPreviewParams{File: file})
 	other := view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}
-	if hist.Current != other || hist.Thinking != "minimal" || len(hist.Models) != 3 || !reflect.DeepEqual(hist.Models[1], proto.ModelPreview{ModelInfo: other, Levels: []string{"minimal"}}) {
+	if hist.Current != other || hist.Thinking != "minimal" || len(hist.Models) != 3 || !reflect.DeepEqual(hist.Models[1], proto.ModelPreview{ModelInfo: other, Levels: []string{"off"}}) {
 		t.Fatalf("history preview: %s", stringify(hist))
 	}
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: file})

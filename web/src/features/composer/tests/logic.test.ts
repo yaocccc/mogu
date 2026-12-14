@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fileItems, fileRef, fileScope, filterFiles, fuzzyScore, mention, rankFiles, replaceRange, slashItems, slashQuery } from '../completion'
-import { mergeDraft, queued } from '../queue'
+import { queued } from '../queue'
+import { mergeDraft } from '@/stores/sessions'
 import { codexFastLevels, fastRow, fastSuffix, isOnline, previewLevels, shownSettings, sortLevels } from '../models'
 import { contextLevel, gitChanges } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'

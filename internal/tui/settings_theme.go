@@ -5,7 +5,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
 // Moving through the list previews each palette on the whole client; only
@@ -18,7 +17,7 @@ type themePage struct {
 
 func (m *Model) settingsThemes(p *popup) tea.Cmd {
 	page := &themePage{palettes: map[string]config.Theme{}, theme: m.opts.Theme, name: m.opts.ThemeName}
-	p.options = nil
+	var options []option
 	for _, name := range config.ThemeNames() {
 		palette, err := config.LoadTheme(name)
 		if err != nil {
@@ -28,10 +27,11 @@ func (m *Model) settingsThemes(p *popup) tea.Cmd {
 			return nil
 		}
 		page.palettes[name] = palette
-		p.options = append(p.options, option{label: name, value: name, current: name == m.opts.ThemeName})
+		options = append(options, option{label: name, value: name, current: name == m.opts.ThemeName})
 	}
 	m.themePreview = page
 	back := p.settingPage("theme", page)
+	p.options = options
 	p.title = m.tr("Settings / Theme", "设置 / 主题")
 	p.help = m.keyLabel("tui.select.confirm") + m.tr(" apply · ", " 应用 · ") + m.keyLabel("tui.select.cancel") + m.tr(" back", " 返回")
 	p.selectValue(m.opts.ThemeName)
@@ -69,15 +69,13 @@ func (m *Model) settleThemePreview() {
 	m.setTheme(page.theme, page.name)
 }
 
-func (m *Model) themeSample(label string, palette config.Theme, w int) []string {
-	rows := []string{""}
-	for _, s := range []string{
-		bold(label, palette.Accent),
-		paint(m.tr("You · Hello", "你 · 你好"), palette.Text),
-		paint(m.tr("Assistant · Hello!", "助手 · 你好！"), palette.Muted),
-		paint(m.tr("✓ Ready", "✓ 就绪"), palette.Success),
-	} {
-		rows = append(rows, fit(" "+s, w-2))
+// The sample is part of the detail column, not another framed popup.
+func (m *Model) themeSample() []string {
+	t := m.opts.Theme
+	return []string{
+		bold(m.tr("Preview", "预览"), t.Accent),
+		paint(m.tr("You · Hello", "你 · 你好"), t.Text),
+		paint(m.tr("Assistant · Hello!", "助手 · 你好！"), t.Muted),
+		paint(m.tr("✓ Ready", "✓ 就绪"), t.Success),
 	}
-	return frame.Outline("popup", append(rows, ""), w, true, "", palette)
 }

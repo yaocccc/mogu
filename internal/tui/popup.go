@@ -54,6 +54,7 @@ type popup struct {
 	scopeAll, hidden    bool
 	resumeCwd, nextPage string
 	stash               any
+	settingsNav         *popup // frozen navigation list while editing a settings section
 	quest               *questionnaire
 
 	choose func(m *Model, o option) tea.Cmd
@@ -272,11 +273,15 @@ type popupGeom struct {
 	optionY, rows    int
 	optionLines      []int // wrapped screen row to visible option ordinal (inline cards)
 	optionStride     int   // screen lines per option; zero means one
+	optionLeft       int   // first clickable column relative to x
 	optionRight      int   // exclusive right edge relative to x; zero uses the full box
 	first            int   // first visible option ordinal
 	editX, editY     int
 	editRows, editW  int
 	active, editable bool
+	pluginRows       []option // visible switches in the editor or its preview
+	previewPlugin    *option  // catalog entry that owns the preview
+	previewLeft      int
 }
 
 // renderPopup lays out p like pi-goui's popup (internal/core/ui/popup.go):
@@ -284,11 +289,7 @@ type popupGeom struct {
 // "› " selection, a position hint and a help row. avail is the height above
 // the editor; the caller bottom-aligns the box there.
 func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
-	switch p.stash.(type) {
-	case *dashboardPage, *themePage:
-		return m.renderSettingsPage(p, w, avail)
-	}
-	if p.tag == "setting" && w >= 50 && avail >= 11 {
+	if p.tag == "setting" && w >= 32 && avail >= 9 {
 		return m.renderSettings(p, w, avail)
 	}
 	th := m.opts.Theme

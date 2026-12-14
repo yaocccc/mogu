@@ -20,7 +20,7 @@ func TestLayoutNeverOverflows(t *testing.T) {
 		checkGeometry(t, m, s[0], s[1])
 	}
 	focusLive(t, m, d, "a")
-	planInSidebar(m)
+	enableTodos(m)
 	m.recent = []proto.SessionSummary{{File: "/s/x.jsonl", Name: "一个很长很长很长很长很长的会话标题，带有中文和 emoji 🚀", Modified: time.Now().UnixMilli()}}
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Statuses = map[string]string{"ext": "ACTIVE\x1b[31m red"}
@@ -60,29 +60,24 @@ func TestLayoutNeverOverflows(t *testing.T) {
 	}
 }
 
-func TestPlanLivesInSidebarTodo(t *testing.T) {
+func TestPlanLeavesSidebarNavigationAlone(t *testing.T) {
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
-	planInSidebar(m)
+	enableTodos(m)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Plan = []view.PlanStep{{ID: "1", Goal: "alpha goal", Status: "in_progress"}, {ID: "2", Goal: "beta goal", Status: "pending"}}
 	})
 	rows := strings.Split(screen(m), "\n")
 	side := m.sideX()
-	found := -1
-	for y, r := range rows {
-		if strings.Contains(r, "alpha goal") {
-			if c := ansi.StringWidth(r[:strings.Index(r, "alpha goal")]); c < side || c >= side+m.lay.sideW {
-				t.Fatalf("plan drawn in the main pane: %q", r)
-			}
-			found = y
-		}
+	g := m.lay.plan
+	require.That(t, g.active && g.h == 3 && g.y+g.h == m.lay.editorTop-1, g)
+	for _, r := range rows {
+		require.That(t, !strings.Contains(ansi.Cut(r, side, side+m.lay.sideW), "goal"), r)
 	}
-	require.That(t, found >= 0, "plan missing from sidebar")
-	// Hovering the step shows its detail with the status.
-	drain(t, m, m.update(tea.MouseMotionMsg{X: side + 3, Y: found}))
-	mustContain(t, m, "in_progress")
+	mustContain(t, m, "alpha goal", "beta goal")
+	drain(t, m, m.update(tea.MouseMotionMsg{X: side + 3, Y: g.y + 1}))
+	mustNotContain(t, m, "in_progress")
 	// Clicking the New session row opens a local draft: no request.
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
@@ -91,22 +86,17 @@ func TestPlanLivesInSidebarTodo(t *testing.T) {
 	require.That(t, m.sid() == "" && m.cur.explicit, "New session did not open a draft")
 }
 
-func TestCompletedPlanExpires(t *testing.T) {
+func TestCompletedPlanShowsUntilExpiry(t *testing.T) {
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
-	planInSidebar(m)
+	enableTodos(m)
 	tb := m.byHandle("a")
-	if cmd := func() tea.Cmd {
-		tb.snapshot.Meta.Plan = []view.PlanStep{{ID: "1", Goal: "finished goal", Status: "completed"}}
-		tb.dirty = true
-		return tb.syncPlan()
-	}(); cmd == nil {
-		t.Fatal("completed plan has no expiry")
-	}
-	mustContain(t, m, "finished goal")
-	m.update(planExpired{tab: tb.id, gen: tb.planGen})
-	mustNotContain(t, m, "finished goal")
+	tb.snapshot.Meta.Plan = []view.PlanStep{{ID: "1", Goal: "finished goal", Status: "completed"}}
+	tb.dirty = true
+	mustContain(t, m, "✓ 1/1 全部完成")
+	mustNotContain(t, m, "TODOS", "finished goal")
+	require.That(t, m.lay.plan.active && m.lay.plan.h == 1 && m.cur.todosExpanded, m.lay.plan)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Plan = append(meta.Plan, view.PlanStep{ID: "2", Goal: "new goal", Status: "pending"})
 	})

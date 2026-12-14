@@ -5,10 +5,25 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+func choosePending(t *testing.T, m *Model, action string) {
+	t.Helper()
+	press(t, m, key('r', tea.ModAlt))
+	p := m.top()
+	if p == nil || p.kind != kindList {
+		t.Fatal("missing pending actions")
+	}
+	p.selectValue(action)
+	if p.options[p.selected].value != action {
+		t.Fatalf("no %s in pending actions", action)
+	}
+	press(t, m, key(tea.KeyEnter))
+}
 
 func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 	for _, tc := range []struct{ state, reason string }{
@@ -31,8 +46,12 @@ func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 			drain(t, m, cmd)
 			var a, b proto.SubmitParams
 			expect(t, d, proto.MethodSessionSubmit, &a)
-			if x.editor.Value() != "B [image1]" || !slices.Equal(x.images, []view.Image{imgB}) || !strings.Contains(m.toast.text, "/recover-input") {
+			if x.editor.Value() != "B [image1]" || !slices.Equal(x.images, []view.Image{imgB}) || !strings.Contains(m.toast.text, "alt+r") {
 				t.Fatal("unknown delivery changed the editor or lacked a recovery hint", m.toast)
+			}
+			choosePending(t, m, "retrieve")
+			if x.editor.Value() != "B [image1]" || !slices.Equal(x.images, []view.Image{imgB}) || len(x.uncertain) != 1 {
+				t.Fatal("recovery overwrote the current draft or lost the held input")
 			}
 			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
 			drain(t, m, m.send(false))
@@ -40,8 +59,7 @@ func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 			if b.Text != "B [image1]" || !slices.Equal(b.Images, []view.Image{imgB}) || b.OperationID == a.OperationID {
 				t.Fatal("old input appeared in next request", b.Text)
 			}
-			x.editor.SetValue("/recover-input " + a.OperationID)
-			drain(t, m, m.send(false))
+			choosePending(t, m, "retrieve")
 			if x.editor.Value() != "  A [image1]  " || !slices.Equal(x.images, a.Images) || len(x.uncertain) != 0 {
 				t.Fatal("explicit recovery lost the exact draft or attachment")
 			}

@@ -13,7 +13,7 @@ import (
 // The dashboard is ported from pi-goui internal/core/render/dashboard*.go and
 // activity_heatmap.go. The history window and statistics are the daemon's
 // (view.Dashboard, daemon-local calendar); rendering never reads the clock,
-// files or network. Plan usage reuses planUsageRows (plan_usage.go).
+// files or network. Plugin meters share their rows with the sidebar detail.
 
 // ActivityWindow is the daemon's heatmap window on its own calendar. Start is
 // the date of the oldest Monday at UTC midnight, used only for calendar
@@ -39,7 +39,8 @@ type Dashboard struct {
 	GitReady        bool
 	GitCached       bool
 	Shortcuts       []DashboardShortcut
-	Quotas          []PlanQuota // signed-in subscriptions only
+	PluginMeters    []view.PluginMeterCard
+	MeterTime       time.Time // daemon time for plugin countdowns
 }
 
 type DashboardShortcut struct{ Key, Label string }
@@ -106,7 +107,6 @@ var dashboardWidgets = [...]dashboardWidget{
 	{"token-usage", "◈ TOKEN USAGE", "◈ Token 用量", "7 days", "近 7 天", Dashboard.tokenWidget},
 	{"project-activity", "▥ PROJECT ACTIVITY", "▥ 项目活动", "7 days · turns", "近 7 天 · 轮次", Dashboard.projectWidget},
 	{"weekly-activity", "▦ WEEKLY ACTIVITY", "▦ 每周活动", "7 days · turns", "近 7 天 · 轮次", Dashboard.weeklyWidget},
-	{"plan-usage", "󰑐 PLAN USAGE", "󰑐 套餐用量", "weekly · remaining", "每周 · 剩余", Dashboard.quotaWidget},
 	{"keyboard-shortcuts", "› SHORTCUTS", "› 快捷键", "", "", Dashboard.shortcutsWidget},
 }
 
@@ -143,6 +143,25 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	var widgets []dashboardWidget
 	for _, pref := range d.Layout.Normalized() {
 		if pref.Hidden {
+			continue
+		}
+		if pref.ID == "plugin-meters" {
+			for _, card := range d.PluginMeters {
+				title, zh := oneLine(card.Title), oneLine(card.TitleZh)
+				meters := PluginMeters(card.Meters, d.MeterTime)
+				if title == "" || len(meters) == 0 {
+					continue
+				}
+				if zh == "" {
+					zh = title
+				}
+				widgets = append(widgets, dashboardWidget{
+					title: "󰑐 " + title, titleZh: "󰑐 " + zh,
+					body: func(_ Dashboard, w int, t config.Theme) widgetBody {
+						return widgetBody{rows: meterRows(meters, w, t)}
+					},
+				})
+			}
 			continue
 		}
 		for _, widget := range dashboardWidgets {

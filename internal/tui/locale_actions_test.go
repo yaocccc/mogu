@@ -59,7 +59,7 @@ func TestHelpAndCompletionFollowLanguage(t *testing.T) {
 	m.setLanguage(i18n.English)
 	en := m.helpText()
 	noHan(t, "help", en)
-	for _, want := range []string{"[Input]", "[Slash commands]", "New session in the current project", "/thinking [level]", "Same as /resume", "ctrl+n"} {
+	for _, want := range []string{"[Input]", "[Slash commands]", "New session in the current project", "/name [name]", "Browse and resume past sessions", "ctrl+n"} {
 		require.Thatf(t, strings.Contains(en, want), "English help lacks %q:\n%s", want, en)
 	}
 	typeText(t, m, "/")
@@ -78,7 +78,7 @@ func TestHelpAndCompletionFollowLanguage(t *testing.T) {
 	noHan(t, "help popup", popupText(p)...)
 
 	m.setLanguage(i18n.Chinese)
-	if d := m.slashItems(m.cur, "thinking")[0].detail; !strings.Contains(d, "[档位]") || !strings.Contains(d, "思考档位") {
+	if d := m.slashItems(m.cur, "name")[0].detail; !strings.Contains(d, "[名称]") || !strings.Contains(d, "重命名") {
 		t.Fatalf("Chinese completion %q", d)
 	}
 	if d := m.slashItems(m.cur, "new")[0].detail; d != "新建会话（本地草稿，首次发送时才创建会话文件）" {
@@ -318,7 +318,7 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 		e    proto.Error
 		want string
 	}{
-		{request{method: proto.MethodSessionPrompt}, proto.Error{Code: proto.CodeUnknown, Message: "lost"}, "Input outcome unknown · not resent · /recover-input · lost"},
+		{request{method: proto.MethodSessionPrompt}, proto.Error{Code: proto.CodeUnknown, Message: "lost"}, "Input outcome unknown · not resent · alt+r · lost"},
 		{request{method: proto.MethodSessionNew}, proto.Error{Code: "internal", Message: "boom"}, "Creating the session failed (internal): boom · draft restored"},
 		{request{method: proto.MethodSessionDialog}, proto.Error{Code: "internal", Message: "x"}, "Reply failed: x"},
 		{request{method: proto.MethodSessionOpen}, proto.Error{Code: "internal", Message: "x"}, "Opening the session failed (internal): x"},
@@ -342,7 +342,7 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 	m.setLanguage(i18n.Chinese)
 	e = proto.Error{Code: "internal", Message: "boom"}
 	m.failed(request{method: proto.MethodSessionPrompt}, nil, &e)
-	if m.toast.text != "输入结果未知 · 未自动重发 · /recover-input · boom" {
+	if m.toast.text != "输入结果未知 · 未自动重发 · alt+r · boom" {
 		t.Fatal(m.toast.text)
 	}
 }

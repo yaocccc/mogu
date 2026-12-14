@@ -17,7 +17,6 @@ func TestSidebarViewportRows(t *testing.T) {
 			for range 12 {
 				ctx.History = append(ctx.History, "Old")
 			}
-			ctx.Todo = make([]view.PlanStep, 4)
 		case 2:
 			ctx.OnLeft = false
 		case 3:
@@ -29,9 +28,9 @@ func TestSidebarViewportRows(t *testing.T) {
 				base := ctx
 				base.Plugins = nil
 				before := SidebarGeometry(h, base)
-				require.That(t, l.TodoCount == before.TodoCount && l.UsageRow == before.UsageRow && l.OpenCount == before.OpenCount, l)
+				require.That(t, l.UsageRow == before.UsageRow && l.OpenCount == before.OpenCount, l)
 				if l.PluginCount > 0 {
-					require.That(t, l.PluginCount >= 2 && l.PluginStart+l.PluginCount == l.UsageRow-1 && l.TodoStart+l.TodoCount == l.PluginRow, l)
+					require.That(t, l.PluginCount >= 2 && l.PluginStart+l.PluginCount == l.UsageRow-1 && l.OpenStart+l.OpenCount*SidebarSessionRows <= l.PluginRow, l)
 				}
 			}
 			for _, w := range []int{1, 6, 12, 24, 36} {
@@ -64,9 +63,6 @@ func TestSidebarViewportRows(t *testing.T) {
 					if l.PluginCount == 3 {
 						check(l.PluginStart+2, "…")
 					}
-				}
-				if l.TodoCount > 0 {
-					check(l.TodoStart, ".")
 				}
 			}
 		}

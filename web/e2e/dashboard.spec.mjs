@@ -1,7 +1,7 @@
 // Dashboard, settings and help against the sandbox daemon (fake Pi).
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { closeSettings, launch, open, send, serve, shot } from './helpers.mjs'
+import { closeSettings, launch, open, pickTheme, send, serve, shot } from './helpers.mjs'
 
 let server
 let browser
@@ -16,7 +16,7 @@ after(async () => {
   await server?.close()
 })
 
-const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'plan-usage', 'keyboard-shortcuts']
+const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'plugin-meters', 'keyboard-shortcuts']
 
 /** openSettings opens /setting through the composer (or the sidebar button). */
 async function openSettings(page) {
@@ -43,12 +43,12 @@ async function columns(page) {
 test('the empty tab shows the dashboard with live history, and leaves it after the first message', async () => {
   const { context, page, errors } = await open(browser, server.base)
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  for (const id of WIDGETS) assert.ok(await page.getByTestId('widget-' + id).isVisible(), id + ' missing')
+  for (const id of WIDGETS.filter(id => id !== 'plugin-meters')) assert.ok(await page.getByTestId('widget-' + id).isVisible(), id + ' missing')
   // The daemon's first snapshot arrives through dashboard.subscribe.
   await page.getByTestId('widget-today').getByText('Sessions').waitFor({ timeout: 20000 })
   assert.ok((await page.locator('[data-testid="heatmap"] [data-day]').count()) > 150, 'heatmap cells')
   await page.getByTestId('widget-worktree').getByText(/Not a worktree|clean|changed/).waitFor({ timeout: 10000 })
-  await page.getByTestId('widget-plan-usage').getByText('No plan usage available').waitFor()
+  assert.equal(await page.getByTestId('widget-plugin-meters').count(), 0, 'no built-in quota widget')
   // Hovering a day names its date and turns.
   const cells = page.locator('[data-testid="heatmap"] [data-day]')
   const last = cells.nth((await cells.count()) - 1)
@@ -66,12 +66,14 @@ test('the empty tab shows the dashboard with live history, and leaves it after t
   await page.getByTestId('new-session').first().click()
   await page.getByTestId('dashboard').waitFor()
 
-  // Help lists the web keys and the registered commands.
+  // Help lists the web keys and the registered commands; appearance has no
+  // commands of its own, only /setting.
   await send(page, '/help')
   const help = page.getByTestId('help')
   await help.waitFor()
   const helpText = await help.innerText()
-  for (const s of ['Shift+Enter', '/setting', '/dashboard', '/theme', '/language', '/help']) assert.ok(helpText.includes(s), 'help lacks ' + s)
+  for (const s of ['Shift+Enter', '/setting', '/help']) assert.ok(helpText.includes(s), 'help lacks ' + s)
+  assert.doesNotMatch(helpText, /\/(theme|language|width|sidebar|dashboard)\b/, 'help lists a removed command')
   await page.keyboard.press('Escape')
   await help.waitFor({ state: 'hidden' })
   assert.deepEqual(errors, [])
@@ -79,19 +81,56 @@ test('the empty tab shows the dashboard with live history, and leaves it after t
   await context.close()
 })
 
+/** Supply meters with the same dashboard snapshots used for all other cards. */
+async function withMeters() {
+  const requests = []
+  const result = await open(browser, server.base, undefined, {
+    routeRPC() {
+      let subscribe
+      return {
+        request(f) {
+          if (f.method === 'dashboard.subscribe') subscribe = f.id
+          if (f.method === 'usage.plans' || f.method === 'usage.unsubscribe') requests.push(f.method)
+        },
+        response(f) {
+          const snapshot = f.event === 'dashboard.changed' ? f.data : f.id === subscribe ? f.result : null
+          if (snapshot) {
+            snapshot.pluginMeters = [{
+              id: 'build', title: 'Build limits', titleZh: '构建额度',
+              meters: [{ label: 'Build time', percent: 87, tone: 'danger', resetAt: Date.now() + 3_600_000 }],
+            }]
+            return f
+          }
+        },
+      }
+    },
+  })
+  const widget = result.page.getByTestId('widget-plugin-meters')
+  await widget.getByText('Build limits').waitFor({ timeout: 15000 })
+  assert.equal(await widget.locator('.text-danger').innerText(), '87%')
+  assert.equal(await widget.locator('.bg-danger').evaluate(e => e.style.width), '87%')
+  assert.deepEqual(requests, [])
+  return result
+}
+
 test('language and theme apply and save at once, closing keeps them, a reload too', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await withMeters()
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   let dialog = await openSettings(page)
   await dialog.getByRole('radio', { name: '简体中文' }).click()
   await welcome(page, '安静的工作空间。') // previewed behind the dialog
   await dialog.getByRole('radio', { name: 'Mogu Dark', exact: true }).click()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-  // Hide a widget and move Plan usage to the top.
+  // Hide a widget and move Plugin meters to the top.
   const section = page.getByTestId('settings-dashboard')
   await section.locator('[data-widget="token-usage"] input[type="checkbox"]').uncheck()
-  const up = section.locator('[data-widget="plan-usage"] [data-testid="move-up"]')
+  const up = section.locator('[data-widget="plugin-meters"] [data-testid="move-up"]')
   while (await up.isEnabled()) await up.click()
+  const meters = section.locator('[data-widget="plugin-meters"] input[type="checkbox"]')
+  await meters.uncheck()
+  await page.getByTestId('widget-plugin-meters').waitFor({ state: 'hidden' })
+  await meters.check()
+  await page.getByTestId('widget-plugin-meters').getByText('构建额度').waitFor()
   // Nothing to confirm: no Cancel or Done, the × only closes.
   assert.equal(await dialog.getByTestId('settings-cancel').count(), 0)
   assert.equal(await dialog.getByTestId('settings-done').count(), 0)
@@ -103,8 +142,9 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await welcome(page, '安静的工作空间。')
   assert.equal(await page.getByTestId('widget-token-usage').count(), 0)
+  await page.getByTestId('widget-plugin-meters').getByText('构建额度').waitFor()
   const first = await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid')
-  assert.equal(first, 'widget-plan-usage')
+  assert.equal(first, 'widget-plugin-meters')
   await page.getByTestId('widget-today').getByText('会话').waitFor({ timeout: 20000 })
   const dark = await shot(page, 'dashboard-desktop-dark')
 
@@ -121,12 +161,6 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   await page.reload()
   await welcome(page, 'A quiet place to work.')
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
-
-  // /language and /theme with arguments.
-  await send(page, '/language en')
-  await welcome(page, 'A quiet place to work.')
-  await send(page, '/theme light')
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
   assert.deepEqual(errors, [])
   console.log('screenshot', dark)
   await context.close()
@@ -140,7 +174,7 @@ test('phone width: one column, light and dark', async () => {
   const overflow = await page.getByTestId('home').evaluate((el) => el.scrollWidth - el.clientWidth)
   assert.ok(overflow <= 0, 'horizontal overflow: ' + overflow)
   const light = await shot(page, 'dashboard-mobile-light')
-  await send(page, '/theme dark')
+  await pickTheme(page, 'dark')
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await page.getByTestId('home').evaluate((el) => el.scrollTo(0, 600))
   const dark = await shot(page, 'dashboard-mobile-dark')
@@ -161,7 +195,7 @@ async function centre(loc) {
 }
 
 test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag, every drop is saved', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await withMeters()
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   let dialog = await openSettings(page)
   const section = page.getByTestId('settings-dashboard')
@@ -169,13 +203,13 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   assert.deepEqual(await order(section), WIDGETS)
   const grip = (id) => section.locator(`[data-widget="${id}"] [data-testid="drag-handle"]`)
 
-  // Mouse: drag Plan usage above Today; mid-drag the row floats and a slot shows.
-  const from = await centre(grip('plan-usage'))
+  // Mouse: drag Plugin meters above Today; mid-drag the row floats and a slot shows.
+  const from = await centre(grip('plugin-meters'))
   const to = await centre(section.locator('[data-widget="today"]'))
   await page.mouse.move(from.x, from.y)
   await page.mouse.down()
   for (let i = 1; i <= 12; i++) await page.mouse.move(from.x, from.y + ((to.y - 8 - from.y) * i) / 12)
-  assert.equal(await section.locator('[data-dragging="true"]').getAttribute('data-widget'), 'plan-usage')
+  assert.equal(await section.locator('[data-dragging="true"]').getAttribute('data-widget'), 'plugin-meters')
   assert.equal(await page.getByTestId('drop-slot').count(), 1)
   const selected = await page.evaluate(() => String(window.getSelection()))
   assert.equal(selected, '', 'text got selected while dragging')
@@ -183,10 +217,10 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   const midDrag = await shot(page, 'dashboard-drag-desktop-light')
   await page.mouse.up()
   const moved = await order(section)
-  assert.deepEqual(moved.slice(0, 3), ['activity', 'plan-usage', 'today'])
+  assert.deepEqual(moved.slice(0, 3), ['activity', 'plugin-meters', 'today'])
   // The dashboard behind the dialog follows at once.
   const first = await page.locator('[data-testid^="widget-"]').nth(1).getAttribute('data-testid')
-  assert.equal(first, 'widget-plan-usage')
+  assert.equal(first, 'widget-plugin-meters')
 
   // Esc cancels a drag in progress; the dialog stays open.
   const a = await centre(grip('activity'))

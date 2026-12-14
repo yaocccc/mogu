@@ -21,7 +21,7 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	if row := m.settingRow(x, true); len(row.values) != 4 || row.labels[3] != "ultrafast" {
 		t.Fatal(row)
 	}
-	if _, ok := m.slash("/ultrafast"); !ok || m.preferredSpeed(m.previews[""].Routes[0]) != "ultrafast" {
+	if m.setNativeSpeed(x, "ultrafast"); m.preferredSpeed(m.previews[""].Routes[0]) != "ultrafast" {
 		t.Fatal(m.routeSpeed)
 	}
 	x.echo = &echo{text: "hello", draft: "hello"}
@@ -59,7 +59,7 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	if row, ok := m.fastRow(x); !ok || row.value != "auto" {
 		t.Fatal(row)
 	}
-	m.slash("/fast")
+	m.setNativeSpeed(x, "fast")
 
 	// A restarted client reads tui.json: existing sessions and new drafts.
 	m, x = session()

@@ -4,6 +4,7 @@ import type { Tab } from '@/stores/sessions'
 import { tabMeta } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
+import { ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
 import { bindingKey, nextRoute, preferredThinking, routed, routeLabel as oneLine } from '@/stores/routes'
@@ -63,7 +64,7 @@ const thinking = computed(() => {
   if (!modelId.value) return ''
   if (!routed()) return shown.value.thinking
   if (!props.tab?.session && selected.value) {
-    return props.tab?.staged.thinking || preferredThinking(selected.value)
+    return preferredThinking(selected.value, props.tab?.staged.thinking)
   }
   return next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
 })
@@ -76,7 +77,7 @@ function toggle() {
 }
 function closed() {
   closePanel()
-  composer.focus++
+  ui.inputFocus++
 }
 
 const control =
@@ -117,7 +118,7 @@ const control =
           type="button"
           :class="[control, 'shrink-0', open && 'bg-hover text-fg']"
           :disabled="readOnly"
-          :title="readOnly ? '' : t('Thinking level (/thinking)', '思考档位（/thinking）')"
+          :title="readOnly ? '' : t('Thinking level', '思考档位')"
           :aria-label="t('Thinking level', '思考档位') + ': ' + thinking"
           :aria-expanded="open"
           data-testid="thinking-button"

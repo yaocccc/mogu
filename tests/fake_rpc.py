@@ -17,10 +17,25 @@ abort_settled = threading.Event()
 THINKING = 'medium'
 BUSY = False
 LEVELS = ['off', 'low', 'medium', 'high']
+# Like Pi's catalog: reasoning models get the standard levels by default and
+# null disables one; xhigh/max would need an explicit entry.
 MODELS = [{'id': id, 'name': id, 'provider': 'test', 'contextWindow': 200000,
-           'input': ['text', 'image'],
-           'thinkingLevelMap': {level: level for level in LEVELS}}
+           'input': ['text', 'image'], 'reasoning': True,
+           'thinkingLevelMap': {'off': 'off', 'minimal': None, 'low': 'low', 'medium': 'medium', 'high': 'high'}}
           for id in ('fixture-model', 'fixture-second')]
+
+
+def model_levels(model):
+    return [level for level, value in model['thinkingLevelMap'].items() if value is not None]
+
+
+def switch_thinking(model):
+    # Pi re-derives the level on set_model, e.g. from a per-model default.
+    # model-thinking (JSON {model id: level}) opts in; absent keeps it.
+    path = ROOT / 'model-thinking'
+    if path.exists():
+        return json.loads(path.read_text()).get(model['id'], THINKING)
+    return THINKING
 MODEL = MODELS[0]
 ENTRIES = []
 STATE_LOCK = threading.RLock()
@@ -406,6 +421,22 @@ try:
         if typ == 'get_state':
             data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME, 'isStreaming': BUSY, 'isCompacting': False, 'pendingMessageCount': len(native_followup), 'sessionFile': str(SESSION_FILE)}
         elif typ == 'get_entries':
+            # Route tests: a non-UI event overtakes this snapshot query. The
+            # file holds a remaining count, "always", or "run" (once: a run
+            # starts before this answer); absent means none.
+            noise = ROOT / 'entries-noise'
+            if noise.exists():
+                left = noise.read_text().strip()
+                if left == 'run':
+                    noise.write_text('0')
+                    BUSY = True
+                    emit({'type': 'agent_start'})
+                    time.sleep(.05)
+                elif left == 'always' or int(left or 0) > 0:
+                    if left != 'always':
+                        noise.write_text(str(int(left) - 1))
+                    emit({'type': 'fixture_noise'})
+                    time.sleep(.05)
             with STATE_LOCK:
                 data = {'entries': list(ENTRIES), 'leafId': ENTRIES[-1]['id'] if ENTRIES else None}
         elif typ == 'get_session_stats':
@@ -416,11 +447,11 @@ try:
         elif typ == 'get_available_models':
             data = {'models': MODELS}
         elif typ == 'get_available_thinking_levels':
-            data = {'levels': list(MODEL['thinkingLevelMap'])}
+            data = {'levels': model_levels(MODEL)}
         elif typ == 'set_thinking_level':
             # The first fixture model also accepts synthetic order markers
             # in the legacy pipelining test; they are not selectable levels.
-            if MODEL['id'] == 'fixture-second' and c['level'] not in MODEL['thinkingLevelMap']:
+            if MODEL['id'] == 'fixture-second' and c['level'] not in model_levels(MODEL):
                 emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False,
                       'error': 'unsupported thinking level'})
                 continue
@@ -433,6 +464,10 @@ try:
         elif typ == 'set_model':
             MODEL = next(model for model in MODELS if model['provider'] == c['provider'] and model['id'] == c['modelId'])
             record_setting('model_change', provider=MODEL['provider'], modelId=MODEL['id'])
+            level = switch_thinking(MODEL)
+            if level != THINKING:
+                THINKING = level
+                record_setting('thinking_level_change', thinkingLevel=THINKING)
             data = {'model': MODEL, 'thinkingLevel': THINKING}
         elif typ == 'cycle_model':
             MODEL = MODELS[1 if MODEL == MODELS[0] else 0]
@@ -451,6 +486,11 @@ try:
             mode = os.getenv('MOGU_TEST_BRIDGE')
             if mode == 'unavailable':
                 reply = {'error': {'code': 'unavailable', 'message': 'no activity certificate'}}
+            elif mode == 'state' and request.get('method') == 'extension.state.get':
+                if request.get('params') == {'key': 'demo.progress'}:
+                    reply = {'result': {'key': 'demo.progress', 'revision': 1, 'data': {'value': 'initial'}}}
+                else:
+                    reply = {'error': {'code': 'unavailable', 'message': 'unknown extension state'}}
             elif request.get('method') == 'worker.transcript':
                 reply = transcript_reply(request.get('params'))
                 if (request.get('params') or {}).get('descriptor', {}).get('id') == T_SLOW:
@@ -490,8 +530,8 @@ try:
             emit(dict(MOGU_DIALOGS[c['message']]))
             continue
         elif typ == 'prompt' and c['message'] == '/mogu-plan':
-            # A turn whose update_plan tool result carries a SoL-Pi plan; the
-            # daemon projects it into SessionMeta.Plan (sidebar Todo).
+            # Ordinary tool history for the Web fixture. Display extensions
+            # arrive separately, not from the tool result.
             plan = [{'id': 'p1', 'goal': 'Read the fixture files', 'status': 'completed'},
                     {'id': 'p2', 'goal': 'Port the sidebar renderer and keep every geometry rule identical to the original implementation', 'status': 'in_progress'},
                     {'id': 'p3', 'goal': 'Verify with screenshots', 'status': 'pending'}]

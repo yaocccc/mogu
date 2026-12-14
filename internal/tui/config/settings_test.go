@@ -98,6 +98,82 @@ func TestSidebarPositionDefaultsLeftAndSaves(t *testing.T) {
 	require.That(t, SaveSidebarPosition("middle") != nil, "invalid position saved")
 }
 
+func TestLegacyTodosPositionIgnored(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	file := filepath.Join(dir, "tui.json")
+	require.NoError(t, os.WriteFile(file, []byte(`{"todosPosition":"topRight","sidebarPosition":"right"}`), 0600))
+	pos, err := ReadPreferences().SidebarPosition()
+	require.That(t, err == nil && pos == "right", pos, err)
+	require.NoError(t, SaveSidebarPosition("left"))
+	var saved struct{ TodosPosition string }
+	require.NoError(t, readPrefs(&saved))
+	require.That(t, saved.TodosPosition == "topRight", saved)
+}
+
+func TestTerminalSizeDefaultsAndSaves(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	file := filepath.Join(dir, "tui.json")
+	check := func(body string, w, h int, bad string) {
+		t.Helper()
+		if body != "" {
+			require.NoError(t, os.WriteFile(file, []byte(body), 0600))
+		}
+		gw, gh, err := ReadPreferences().TerminalSize()
+		ok := gw == w && gh == h && (bad == "") == (err == nil)
+		require.That(t, ok && (err == nil || strings.Contains(err.Error(), bad)), body, gw, gh, err)
+	}
+	check("", 85, 85, "") // no file
+	check(`{"theme":"pi","terminalWidth":null}`, 85, 85, "")
+	check(`{"terminalWidth":40,"TerminalHeight":100}`, 40, 100, "")
+	check(`{"terminalWidth":39,"terminalHeight":60}`, 85, 60, "terminalWidth must be 40-100")
+	check(`{"terminalWidth":70,"terminalHeight":101}`, 70, 85, "terminalHeight")
+	check(`{"terminalWidth":"90","terminalHeight":55,"linkClick":"copy"}`, 85, 55, "tui.json")
+	check(`{"terminalWidth":90.5,"terminalHeight":55,"linkClick":"copy"}`, 85, 55, "tui.json")
+	v, err := LinkClick()
+	require.That(t, v == LinkClickCopy && err == nil, v, err)
+
+	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"pi","futureKey":{"a":1}}`), 0600))
+	require.NoError(t, SaveTerminalSize(60, 95))
+	check("", 60, 95, "")
+	data, err := os.ReadFile(file)
+	require.That(t, err == nil && strings.Contains(string(data), `"futureKey"`) && strings.Contains(string(data), `"theme": "pi"`), err, string(data))
+	for _, size := range [][2]int{{39, 80}, {80, 101}} {
+		require.That(t, SaveTerminalSize(size[0], size[1]) != nil, "saved invalid size", size)
+	}
+	check("", 60, 95, "")
+}
+
+func TestTerminalModeDefaultsAndSaves(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(proto.EnvStateDir, dir)
+	file := filepath.Join(dir, "tui.json")
+	check := func(body, want, bad string) {
+		t.Helper()
+		if body != "" {
+			require.NoError(t, os.WriteFile(file, []byte(body), 0600))
+		}
+		got, err := ReadPreferences().TerminalMode()
+		ok := got == want && (bad == "") == (err == nil)
+		require.That(t, ok && (err == nil || strings.Contains(err.Error(), bad)), body, got, err)
+	}
+	check("", TerminalFloating, "") // no file
+	check(`{"terminalMode":null}`, TerminalFloating, "")
+	check(`{"terminalMode":" Pane "}`, TerminalPane, "")
+	check(`{"terminalMode":"split","terminalWidth":60}`, TerminalFloating, "terminalMode must be")
+	w, _, err := ReadPreferences().TerminalSize()
+	require.That(t, w == 60 && err == nil, w, err)
+
+	require.NoError(t, SaveTerminalSize(50, 70))
+	require.NoError(t, SaveTerminalMode(TerminalPane))
+	check("", TerminalPane, "")
+	w, h, err := ReadPreferences().TerminalSize()
+	require.That(t, w == 50 && h == 70 && err == nil, w, h, err)
+	require.That(t, SaveTerminalMode("split") != nil, "saved invalid mode")
+	check("", TerminalPane, "")
+}
+
 func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(proto.EnvStateDir, dir)

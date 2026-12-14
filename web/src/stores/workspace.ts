@@ -20,7 +20,7 @@ export const workspace = reactive({
 function sidebarData() {
   return {
     info: daemon.info, live: daemon.live, loaded: initialLive.value !== null,
-    usage: daemon.usage, skew: daemon.skew,
+    skew: daemon.skew,
     projects: daemon.projects, projectsLoaded: daemon.projectsLoaded,
     projectsSupported: daemon.projectsSupported, historyVersion: daemon.historyVersion,
   }

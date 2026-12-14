@@ -96,16 +96,21 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 	require.That(t, m.previousHistory(tb) == nil, "fetched beyond first page")
 }
 
-func TestHistoryWindowManualFallback(t *testing.T) {
+func TestHistoryWindowReopenRetriesFailedItem(t *testing.T) {
 	m, d := modelFixture(t)
-	tb := focusLive(t, m, d, "a")
 	full := view.Item{ID: "big", Role: "user", Text: strings.Repeat("猫", 25000)}
 	data, _ := json.Marshal(full)
-	tb.snapshot.ItemBase = 8
-	tb.snapshot.Items = []view.Item{{ID: full.ID, Role: full.Role, DeferredBytes: len(data)}, {ID: "tail", Role: "assistant", Text: "later"}}
+	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SessionRef](f.Params)
+		s := snapshot(p.Session)
+		s.ItemBase = 8
+		s.Items = []view.Item{{ID: full.ID, Role: full.Role, DeferredBytes: len(data)}, {ID: "tail", Role: "assistant", Text: "later"}}
+		return s, nil
+	})
+	tb := focusLive(t, m, d, "a")
 	tb.dirty = true
 	mustContain(t, m, "加载中…")
-	mustNotContain(t, m, "/load-item")
+	mustNotContain(t, m, "重新打开会话以重试")
 	d.on(proto.MethodSessionItemChunk, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "unavailable"}
 	})
@@ -113,16 +118,23 @@ func TestHistoryWindowManualFallback(t *testing.T) {
 	m.pollDeferred(now)
 	drain(t, m, m.pollDeferred(now.Add(deferredQuiet)))
 	expect(t, d, proto.MethodSessionItemChunk, nil)
-	mustContain(t, m, "/load-item 9")
-	require.That(t, strings.Count(screen(m), "/load-item 9") == 1, "duplicate hint")
+	mustContain(t, m, "加载失败 · 重新打开会话以重试")
+	require.That(t, strings.Count(screen(m), "重新打开会话以重试") == 1, "duplicate hint")
+	// A failed item is not retried automatically, even after a quiet period.
+	require.That(t, m.pollDeferred(now.Add(time.Hour)) == nil, "failed item retried without reopening")
 	noRequest(t, d)
 	d.on(proto.MethodSessionItemChunk, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SessionItemChunkParams](f.Params)
 		end := min(len(data), p.Offset+32000)
 		return proto.SessionItemChunk{Revision: p.Revision, Data: data[p.Offset:end], Next: end, Done: end == len(data)}, nil
 	})
-	tb.editor.SetValue("/load-item 9")
-	drain(t, m, m.send(false))
+	// Reopening (resubscribing) clears the failure; the idle loader retries.
+	drain(t, m, m.subscribe(tb))
+	expect(t, d, proto.MethodSessionSubscribe, nil)
+	mustNotContain(t, m, "重新打开会话以重试")
+	now = time.Now()
+	m.pollDeferred(now)
+	drain(t, m, m.pollDeferred(now.Add(deferredQuiet)))
 	for off := 0; off < len(data); off += 32000 {
 		var p proto.SessionItemChunkParams
 		expect(t, d, proto.MethodSessionItemChunk, &p)
@@ -163,7 +175,7 @@ func TestHistoryWindowRestartsDeferredAtQuietRevision(t *testing.T) {
 				first = m.pollDeferred(now.Add(deferredQuiet))
 			} else {
 				tb.snapshot.Items = append(tb.snapshot.Items, view.Item{ID: "later", Role: "user"})
-				first = m.loadHistoryItem("208")
+				first = m.readHistoryItem(tb, 0)
 			}
 			require.That(t, first != nil && first() == nil, "first chunk not requested")
 			var p proto.SessionItemChunkParams
@@ -325,8 +337,7 @@ func TestHistoryWindowCapsInterruptedAttempts(t *testing.T) {
 		require.That(t, m.pollDeferred(now) == nil, "no quiet period")
 	}
 	require.That(t, m.pollDeferred(now.Add(time.Hour)) == nil, "automatic retry cap ignored")
-	mustContain(t, m, "/load-item 1")
-	require.That(t, m.loadHistoryItem("1") != nil, "manual retry blocked")
+	mustContain(t, m, "重新打开会话以重试")
 }
 
 func TestHistoryWindowIgnoresStaleOrInvalidPage(t *testing.T) {

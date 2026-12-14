@@ -1,7 +1,8 @@
 import { computed, ref } from 'vue'
-import type { ActivityWindow } from '@/protocol/types'
+import type { ActivityWindow, PluginMeterCard } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { daemonNow } from '@/stores/daemon'
+import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { dash } from './state'
 import { statsOf, validWindow } from './calendar'
@@ -16,6 +17,26 @@ export const now = ref(daemonNow())
 export function tickNow(): void {
   now.value = daemonNow()
 }
+
+/** Invalid or empty contributions don't reserve a slot in the grid. */
+export const meterCards = computed(() => {
+  const cards = dash.data?.pluginMeters
+  const visible: PluginMeterCard[] = []
+  if (!Array.isArray(cards)) return visible
+  for (const card of cards) {
+    if (!card || typeof card.id !== 'string' || !card.id || typeof card.title !== 'string' || !Array.isArray(card.meters)) continue
+    const title = oneLine(card.title)
+    if (!title) continue
+    const titleZh = typeof card.titleZh === 'string' ? oneLine(card.titleZh) : undefined
+    const meters = card.meters.flatMap(m => {
+      if (!m || typeof m.label !== 'string' || !Number.isFinite(m.percent) || m.percent < 0 || m.percent > 100) return []
+      const label = oneLine(m.label)
+      return label ? [{ ...m, label }] : []
+    })
+    if (meters.length) visible.push({ id: card.id, title, titleZh, meters })
+  }
+  return visible
+})
 
 export const disconnected = computed(() => connection.state !== 'open')
 export const failed = computed(() => !!dash.off || !!dash.data?.failed)

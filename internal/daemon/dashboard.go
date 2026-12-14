@@ -145,9 +145,9 @@ func (d *dashboardFeed) refreshPluginCards() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.subs) != 0 {
-		cards := pluginCards(d.s.plugins.manager.Cards())
-		if !slices.Equal(d.shown.PluginCards, cards) {
-			d.publishWithCardsLocked(dashboardClock(), cards)
+		cards, meters := d.s.plugins.dashboard()
+		if !samePluginCards(d.shown, cards, meters) {
+			d.publishWithCardsLocked(dashboardClock(), cards, meters)
 		}
 	}
 }
@@ -232,15 +232,16 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 // bumps the revision and sends it to every subscriber. A rescan that only
 // moves the scan time publishes nothing.
 func (d *dashboardFeed) publishLocked(now time.Time) {
-	d.publishWithCardsLocked(now, pluginCards(d.s.plugins.manager.Cards()))
+	cards, meters := d.s.plugins.dashboard()
+	d.publishWithCardsLocked(now, cards, meters)
 }
 
-func (d *dashboardFeed) publishWithCardsLocked(now time.Time, cards []view.PluginCard) {
+func (d *dashboardFeed) publishWithCardsLocked(now time.Time, cards []view.PluginCard, meters []view.PluginMeterCard) {
 	w := activityWindowAt(d.window, now)
 	// Without sources only passive subscribers exist; history never loads.
 	failed := d.failed || len(d.sources) == 0
 	v := view.Dashboard{Failed: failed, Loading: !failed && (w == nil || w.Stats == nil)}
-	v.PluginCards = cards
+	v.PluginCards, v.PluginMeters = cards, meters
 	if w != nil {
 		v.Window = activityView(w)
 		v.Stale = !d.fresh || w != d.window
@@ -273,9 +274,13 @@ func sameActivityData(a, b *session.ActivityWindow) bool {
 		a.Counts == b.Counts && reflect.DeepEqual(a.Stats, b.Stats)
 }
 
+func samePluginCards(a view.Dashboard, cards []view.PluginCard, meters []view.PluginMeterCard) bool {
+	return slices.Equal(a.PluginCards, cards) && reflect.DeepEqual(a.PluginMeters, meters)
+}
+
 // sameDashboard compares content, ignoring the revision and the scan time.
 func sameDashboard(a, b view.Dashboard) bool {
-	if !slices.Equal(a.PluginCards, b.PluginCards) {
+	if !samePluginCards(a, b.PluginCards, b.PluginMeters) {
 		return false
 	}
 	if a.Loading != b.Loading || a.Failed != b.Failed || a.Stale != b.Stale || (a.Window == nil) != (b.Window == nil) {

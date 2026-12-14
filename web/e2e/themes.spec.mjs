@@ -1,13 +1,13 @@
 // Themes and scrollbars against the sandbox daemon (fake Pi): the compact
 // theme chooser in settings (a click saves at once, closing keeps it, reload,
-// "System" with its own light and dark themes), /theme, one screenshot of the
+// "System" with its own light and dark themes), one screenshot of the
 // main screen per theme, and the thin scrollbars of the transcript, the
 // sidebar and a code block.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { closeSettings, env, launch, open, send, serve, shot } from './helpers.mjs'
+import { closeSettings, env, launch, open, pickTheme, send, serve, shot } from './helpers.mjs'
 
 let server
 let browser
@@ -40,7 +40,7 @@ async function until(fn, ms, what) {
 }
 
 async function useTheme(page, id) {
-  await send(page, '/theme ' + id)
+  await pickTheme(page, id)
   await until(async () => (await html(page)).palette === id, 5000, 'palette ' + id)
   await page.waitForTimeout(350) // let color transitions finish before a screenshot
 }
@@ -132,15 +132,6 @@ test('the theme chooser is compact, saves each click at once, and System follows
   await page.reload()
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   assert.deepEqual(await html(page), { theme: 'dracula', palette: 'dracula' })
-
-  // /theme by name, and the list.
-  await useTheme(page, 'tokyo-night')
-  await send(page, '/theme Rosé Pine Dawn')
-  await until(async () => (await html(page)).palette === 'rose-pine-dawn', 5000, 'by name')
-  await send(page, '/theme list')
-  const toast = page.getByTestId('toasts').getByText(/catppuccin-mocha/)
-  await toast.waitFor({ timeout: 5000 })
-  assert.match(await toast.innerText(), /solarized-dark/)
 
   // System, with its own light and dark themes.
   grid = await openSettings(page)

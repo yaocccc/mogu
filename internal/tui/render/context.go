@@ -76,13 +76,36 @@ func compactionStats(m *view.CompactionMetrics) string {
 	return text
 }
 
-func systemRows(item view.Item, width int, theme config.Theme) []string {
-	rows := []string{paint(fit(systemSynopsis(item.Text, theme), width), theme.Muted)}
+// systemRows shows a checkpoint synopsis; the full summary unfolds on click.
+func systemRows(item view.Item, width int, theme config.Theme, expanded bool, md markdownFunc) []string {
+	arrow := ""
+	if systemFoldable(item) {
+		arrow = Variant(expanded, "⌄", "›") + " "
+	}
+	rows := []string{paint(fit(arrow+systemSynopsis(item.Text, theme), width), theme.Muted)}
 	if stats := compactionStats(item.Compaction); stats != "" {
 		// Unlike the synopsis, never clip away the metrics on narrow terminals.
 		for line := range strings.SplitSeq(ansi.Wrap(stats, width, ""), "\n") {
 			rows = append(rows, paint(line, theme.Text))
 		}
 	}
+	if expanded && systemFoldable(item) {
+		rows = append(rows, "")
+		rows = append(rows, md(systemSummary(item.Text), width, theme, false).rows...)
+	}
 	return rows
+}
+
+// systemSummary is the summary body without Pi's checkpoint prefix.
+func systemSummary(text string) string {
+	for _, prefix := range []string{"Context compacted — earlier messages retained", "Branch summary"} {
+		if rest, ok := strings.CutPrefix(text, prefix); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return strings.TrimSpace(text)
+}
+
+func systemFoldable(item view.Item) bool {
+	return strings.TrimSpace(Clean(systemSummary(item.Text))) != ""
 }

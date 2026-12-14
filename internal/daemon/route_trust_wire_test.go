@@ -63,7 +63,7 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 	}
 	e.w.call("session.dialog", v, nil)
 	e.w.fails(proto.CodeNotFound, "session.dialog", v)
-	// Neither hidden approval should have produced a webhook. The input
+	// Neither hidden approval should have produced a notification. The input
 	// still needs a human choice, even though it is also a select dialog.
 	q := dialog("input")
 	require.That(t, q.TrustDirectory == "" && q.Method == "select" && len(q.Options) == 2, q)

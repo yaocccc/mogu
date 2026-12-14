@@ -1,0 +1,335 @@
+package tui
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
+)
+
+// Only this visit owns the catalog. dropConnection closes all popups; the
+// ordered request tag also keeps late replies out of a subsequent visit.
+type pluginsPage struct {
+	busy, invalidated bool
+	list              *popup // saved catalog and viewport while editing one plugin
+	sources           []proto.PluginUsageSource
+}
+
+func (m *Model) settingsPlugins(p *popup) tea.Cmd {
+	d := &pluginsPage{}
+	back := p.settingPage("plugins", d)
+	p.cancel = func(m *Model) tea.Cmd {
+		if d.list == nil {
+			return back(m)
+		}
+		p.options, p.selected, p.top = d.list.options, d.list.selected, d.list.top
+		p.title, d.list = d.list.title, nil
+		m.push(p)
+		return nil
+	}
+	p.title = m.tr("Settings / Plugins", "设置 / 插件")
+	p.help = m.tr("Enlarge to manage plugins", "放大窗口以管理插件")
+	p.choose = func(m *Model, o option) tea.Cmd {
+		m.push(p)
+		switch o.value {
+		case "plugin-meters":
+			id := o.data.(string)
+			if err := m.togglePluginMeters(id); err != nil {
+				m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
+				return nil
+			}
+			p.options[p.selected].detail = m.metersSettingName(id)
+			m.settingSaved(nil, o.label+": "+m.metersSettingName(id))
+		case "refresh":
+			return m.loadPluginSettings(p, d)
+		default:
+			if d.list != nil {
+				return m.togglePluginSwitch(p, d, o)
+			}
+			d.list = &popup{title: p.title, options: p.options, selected: p.selected, top: p.top}
+			m.pluginDetail(p, d, o, "enabled")
+		}
+		return nil
+	}
+	p.extra = func(m *Model, p *popup, ch string) (tea.Cmd, bool) {
+		if ch == "r" {
+			return m.loadPluginSettings(p, d), true
+		}
+		return nil, false
+	}
+	m.push(p)
+	return m.loadPluginSettings(p, d)
+}
+
+func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
+	if d.busy {
+		return nil
+	}
+	// The generic tiny-screen fallback cannot show the switch's scope.
+	if g := m.lay.popup; g.active && (g.w < 30 || g.h < 9) {
+		return nil
+	}
+	switch v := o.data.(type) {
+	case proto.PluginUsageSource:
+		return m.pluginSettingsCall(p, d, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
+			ID: v.ID, InstanceID: v.InstanceID, Provider: v.Provider, Item: v.Item, Enabled: !v.Enabled,
+		})
+	case proto.PluginInfo:
+		if v.Available || v.Enabled || v.Active {
+			return m.pluginSettingsCall(p, d, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{
+				ID: v.ID, Enabled: !v.Enabled && !v.Active,
+			})
+		}
+	}
+	return nil
+}
+
+func (m *Model) metersSettingName(id string) string {
+	return render.Variant(m.pluginMetersVisible(id), m.tr("Shown", "显示"), m.tr("Hidden", "隐藏"))
+}
+
+func (m *Model) pluginMetersOption(id string) option {
+	hint := m.tr("Only this plugin's Dashboard meters", "只影响此插件的 Dashboard 仪表")
+	if !m.opts.Dashboard.Enabled("plugin-meters") {
+		hint = m.tr("Plugin meters are off in Dashboard settings", "Dashboard 设置中的插件仪表总开关已关闭")
+	}
+	return option{value: "plugin-meters", data: id, label: m.tr("Dashboard meters", "Dashboard 仪表"), detail: m.metersSettingName(id), hint: hint}
+}
+
+func (m *Model) pluginDetail(p *popup, d *pluginsPage, entry option, selected string) {
+	v := entry.data.(proto.PluginInfo)
+	p.title, p.selected, p.top = entry.label, 0, 0
+	state := render.Variant(v.Enabled, m.tr("On", "已启用"), m.tr("Off", "未启用"))
+	p.options = []option{{value: "enabled", label: m.tr("Plugin status", "插件开关"), detail: state, data: v, hint: entry.hint}}
+	if m.hasPluginMeters(v.ID) {
+		p.options = append(p.options, m.pluginMetersOption(v.ID))
+	}
+	if v.Usage {
+		first := len(p.options)
+		for _, s := range d.sources {
+			if s.ID != v.ID {
+				continue
+			}
+			// Neither the display label nor a provider identifies a quota item.
+			key := fmt.Sprintf("usage/%q/%q/%q/%q", s.ID, s.InstanceID, s.Provider, s.Item)
+			label := cmp.Or(line(s.Label), line(s.InstanceID+"-"+s.Item))
+			p.options = append(p.options, option{value: key, data: s, label: label,
+				detail: render.Variant(s.Enabled, m.tr("On", "开"), m.tr("Off", "关")),
+				hint:   line(s.InstanceID + " / " + s.Provider + " / " + s.Item)})
+		}
+		if len(p.options) == first {
+			p.options[0].hint = m.tr("No usage sources reported yet", "尚未上报用量来源") + "\n" + entry.hint
+		}
+	}
+	p.selectValue(selected)
+}
+
+func (m *Model) pluginWarning(v proto.PluginInfo) string {
+	switch {
+	case !v.Available:
+		return m.tr("No source", "缺源")
+	case v.Enabled && !v.Active:
+		return m.tr("Not running", "未运行")
+	case v.Active && !v.Enabled:
+		return m.tr("Running", "运行中")
+	}
+	return ""
+}
+
+func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status string) {
+	d := p.stash.(*pluginsPage)
+	d.sources = catalog.UsageSources
+	list := cmp.Or(d.list, p)
+	selected, _ := list.chosen()
+	list.options = nil
+	for _, v := range catalog.Plugins {
+		list.options = append(list.options, option{value: "lua/" + v.ID, data: v, label: line(v.ID),
+			detail: render.Variant(v.Enabled, m.tr("On", "开"), m.tr("Off", "关")),
+			hint:   cmp.Or(line(v.Description), m.tr("No description", "暂无描述"))})
+	}
+	if len(list.options) == 0 {
+		hint := m.tr("Press r to refresh the daemon's plugins", "按 r 刷新当前 daemon 的插件列表")
+		if status == "" {
+			hint = m.tr("Place trusted scripts in <state-dir>/plugins/ on the daemon host, then press r", "在 daemon 主机的 <状态目录>/plugins/ 放入可信脚本后按 r 刷新")
+		}
+		list.options = []option{{value: "refresh", label: cmp.Or(status, m.tr("No plugins found", "未发现插件")), hint: hint}}
+		if status != "" {
+			// The local control remains available on legacy and offline daemons.
+			o := m.pluginMetersOption(planUsagePluginID)
+			o.label = planUsagePluginID + m.tr(" meters", " 仪表")
+			list.options = append(list.options, o)
+		}
+	}
+	list.selected = 0
+	list.selectValue(selected.value)
+	if d.list != nil {
+		// Resolve by ID on every refresh: an old index may refer to another plugin.
+		entry, _ := list.chosen()
+		if entry.value == selected.value {
+			o, _ := p.chosen()
+			m.pluginDetail(p, d, entry, o.value)
+		} else {
+			p.title, p.options, p.selected, p.top = list.title, list.options, 0, 0
+			d.list = nil
+		}
+	}
+}
+
+func (m *Model) loadPluginSettings(p *popup, d *pluginsPage) tea.Cmd {
+	if d.busy {
+		return nil
+	}
+	switch {
+	case m.conn == nil:
+		m.showPluginSettings(p, proto.PluginList{}, m.tr("Disconnected", "未连接 daemon"))
+	case !slices.Contains(m.info.Features, proto.FeaturePluginSettings):
+		m.showPluginSettings(p, proto.PluginList{}, m.tr("Update mogud to manage plugins", "请升级 mogud 以管理插件"))
+	default:
+		if len(p.options) == 0 {
+			m.showPluginSettings(p, proto.PluginList{}, m.tr("Loading…", "加载中…"))
+		}
+		return m.pluginSettingsCall(p, d, proto.MethodPluginsList, nil)
+	}
+	return nil
+}
+
+func (m *Model) pluginSettingsCall(p *popup, d *pluginsPage, method string, params any) tea.Cmd {
+	m.popupVersion++
+	p.version, d.busy = m.popupVersion, true
+	return m.call(request{method: method, version: p.version}, params)
+}
+
+func (m *Model) pluginSettingsChanged() tea.Cmd {
+	p := m.findPopup("setting")
+	if p == nil {
+		return nil
+	}
+	d, ok := p.stash.(*pluginsPage)
+	if !ok {
+		return nil
+	}
+	if d.busy {
+		d.invalidated = true
+		return nil
+	}
+	return m.loadPluginSettings(p, d)
+}
+
+func (m *Model) pluginSettingsReply(r request, msg client.Message) (tea.Cmd, error) {
+	p := m.findPopup("setting")
+	if p == nil || p.version != r.version {
+		return nil, nil
+	}
+	d, ok := p.stash.(*pluginsPage)
+	if !ok || !d.busy {
+		return nil, nil
+	}
+	d.busy = false
+	if msg.Error != nil {
+		d.invalidated = false
+		status := m.tr("List failed · r retry", "列表获取失败 · r 重试")
+		if r.method != proto.MethodPluginsList {
+			status = m.tr("Change unconfirmed · r refresh", "更改未确认 · r 刷新")
+		}
+		m.showPluginSettings(p, proto.PluginList{}, status)
+		return nil, nil
+	}
+	// A successful write returns the list after its own plugins.changed, so
+	// that event is already reflected. Only a read can be stale.
+	if d.invalidated && r.method == proto.MethodPluginsList {
+		d.invalidated = false
+		return m.loadPluginSettings(p, d), nil // only re-read, never resend a write
+	}
+	d.invalidated = false
+	return updateJSON(msg.Result, func(v proto.PluginList) { m.showPluginSettings(p, v, "") })
+}
+
+func (m *Model) pluginSettingsHelp(p *popup, d *pluginsPage) string {
+	cancel := m.keyLabel("tui.select.cancel")
+	verb := m.tr(" change", " 调整")
+	o := p.options[p.selected]
+	if v, ok := o.data.(proto.PluginInfo); ok {
+		verb = m.tr(" open", " 打开")
+		if o.value == "enabled" {
+			verb = render.Variant(v.Enabled || v.Active, m.tr(" disable", " 停用"), m.tr(" enable", " 启用"))
+		}
+	} else if s, ok := o.data.(proto.PluginUsageSource); ok {
+		verb = render.Variant(s.Enabled, m.tr(" disable", " 停用"), m.tr(" enable", " 启用"))
+	} else if o.value == "refresh" {
+		verb = m.tr(" refresh", " 刷新")
+	}
+	help := m.keyLabel("tui.select.confirm") + verb + m.tr(" · r refresh", " · r 刷新")
+	if d.busy {
+		help = m.tr("Syncing…", "同步中…")
+	} else if o.value == "refresh" {
+		help = m.keyLabel("tui.select.confirm") + verb
+	}
+	return help + " · " + cancel + m.tr(" back", " 返回")
+}
+
+// Leave the scope and at least one hint line visible while switches scroll.
+func pluginSwitchRoom(height int) int {
+	if height >= 7 {
+		height-- // divider
+	}
+	return max(1, height-2)
+}
+
+func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, height int) []string {
+	t := m.opts.Theme
+	g.optionRight = g.optionLeft + width
+	rows := m.settingRows(p, *g, width, true)
+	v, detail := entry.data.(proto.PluginInfo)
+	if detail {
+		g.pluginRows = p.options[g.first : g.first+g.rows]
+	} else if p.options[0].value != "refresh" {
+		return rows // step-by-step catalog on narrow screens
+	}
+
+	if height >= 7 {
+		rows = append(rows, paint(strings.Repeat("─", width), t.Border))
+	}
+	o := p.options[p.selected]
+	title, hint := m.tr("This TUI only", "仅本机 TUI"), o.hint
+	if detail {
+		if warning := m.pluginWarning(v); warning != "" && height-len(rows) > 2 {
+			rows = append(rows, bold(warning, t.Warning))
+		}
+		if _, source := o.data.(proto.PluginUsageSource); source {
+			title = m.tr("Daemon usage", "daemon 用量来源")
+		} else if o.value == "enabled" {
+			title = m.tr("All clients", "所有客户端")
+			if !v.Usage && len(p.options) == 1 {
+				hint += "\n" + m.tr("No additional settings", "暂无其他配置")
+			}
+		} else {
+			// Keep a local option's guidance ahead of long descriptions.
+			hint += "\n" + entry.hint
+		}
+		title += " · " + line(v.ID)
+	} else if o.value == "refresh" {
+		title = m.tr("Daemon plugins", "daemon 插件")
+	}
+	titles := paintWrapped(nil, title, width, t.Accent)
+	if len(rows)+len(titles) >= height {
+		// Leave one line for the source or hint even in a short window.
+		rows = append(rows, paint(ansi.Truncate(title, width, "…"), t.Accent))
+	} else {
+		rows = append(rows, titles...)
+	}
+	lines := wrapText(hint, width)
+	if n := height - len(rows); n > 0 && len(lines) > n {
+		lines = lines[:n]
+		lines[n-1] = ansi.Truncate(lines[n-1]+"…", width, "…")
+	}
+	for _, s := range lines {
+		rows = append(rows, paint(s, t.Muted))
+	}
+	return rows
+}

@@ -58,7 +58,7 @@ async function setup(keepLocal = false, plugins?: string[]) {
   await reply(Methods.SessionsLive, { sessions: [] })
   await reply(Methods.ProjectsList, { projects: [] })
   // Previews, usage and Fastmode are not needed unless a test asks.
-  for (const m of [Methods.UsagePlans, Methods.FastGet]) if (pending(m)) await reply(m, m === Methods.FastGet ? { level: 'normal', levels: ['normal', 'fast', 'ultrafast'] } : { plans: [] })
+  if (pending(Methods.FastGet)) await reply(Methods.FastGet, { level: 'normal', levels: ['normal', 'fast', 'ultrafast'] })
   return { connection, daemonStore, store, ext, state, actions, Composer, ModelControls, StatusBar, sock, reply, fail, pending }
 }
 
@@ -301,19 +301,16 @@ describe('running sessions', () => {
     expect(env.store.getTab(tab.id)!.draft).toBe('first\n\nsecond\n\nmine')
   })
 
-  it('registers /dequeue for the conversation\'s Take back, only while something is queued', async () => {
+  it('takeBackQueued (the conversation\'s Take back) puts the queue in front of the draft; no /dequeue', async () => {
     const env = await setup()
-    const empty = await liveTab(env, 'h5')
-    expect(env.ext.runCommand('/dequeue', empty)).toBe(false)
+    expect(env.ext.findCommand('dequeue')).toBeUndefined()
     const tab = await liveTab(env, 'h6', { busy: true, steering: ['first'], followUp: ['second'] })
     env.store.setDraft(tab.id, 'mine')
-    expect(env.ext.runCommand('/dequeue', env.store.getTab(tab.id)!)).toBe(true)
+    void env.store.takeBackQueued(env.store.getTab(tab.id)!)
     await flush()
     const f = await env.reply(Methods.SessionDequeue, { steering: ['first'], followUp: ['second'] })
     expect(f.params).toEqual({ session: 'h6' })
     expect(env.store.getTab(tab.id)!.draft).toBe('first\n\nsecond\n\nmine')
-    const ro = await liveTab(env, 'h7', { steering: ['x'], readOnly: true })
-    expect(env.ext.runCommand('/dequeue', ro)).toBe(false)
   })
 
   it('sends attached images and keeps them when sending fails', async () => {
@@ -630,8 +627,9 @@ describe('completion', () => {
     await env.reply(Methods.SessionCommands, { commands: [{ name: 'skill:review', description: 'Review code', source: 'skill' }] })
     await flush()
     const labels = () => w.findAll('[data-testid="completion"] [role="option"]').map((o) => o.attributes('data-label'))
-    expect(labels()).toEqual(expect.arrayContaining(['/new', '/model', '/thinking', '/compact', '/abort', '/project', '/skill:review']))
-    expect(labels()).not.toContain('/close')
+    expect(labels()).toEqual(expect.arrayContaining(['/new', '/model', '/compact', '/abort', '/project', '/skill:review']))
+    // The model panel (/model) sets thinking level and speed; no shortcut commands.
+    for (const gone of ['/close', '/thinking', '/fast', '/ultrafast', '/thoughts']) expect(labels()).not.toContain(gone)
     expect(w.get('[data-label="/skill:review"]').text()).toContain('skill')
     await type(w, '/comp')
     expect(labels()[0]).toBe('/compact')
@@ -888,12 +886,19 @@ describe('session.editor and the model panel', () => {
     await flush()
     await env.reply(Methods.ModelsPreview, preview)
     expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
+    click('[data-level="off"]')
+    await flush()
+    expect(tab.staged.thinking).toBe('off')
     click('[data-model="p2"]')
     await flush()
     expect(env.store.getTab(tab.id)!.staged).toMatchObject({ provider: 'test', modelId: 'p2' })
+    expect(tab.staged.thinking).toBeUndefined()
     expect(env.sock().methods()).not.toContain(Methods.SessionSetModel)
     expect(w.get('[data-testid="model-name"]').text()).toBe('p2')
-    expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
+    expect(w.find('[data-testid="thinking-button"]').exists()).toBe(false)
+    await w.get('[data-testid="model-button"]').trigger('click')
+    await env.reply(Methods.ModelsPreview, preview)
+    expect(document.querySelector('[data-level]')).toBeNull()
   })
 
   it('shows Fastmode for openai-codex and hides it on an older daemon', async () => {
@@ -944,7 +949,7 @@ describe('route panel', () => {
     const loading = before.state.loadPreview(draft)
     await before.reply(Methods.ModelsPreview, { defaultRoute: 'old', routes: [model] })
     await loading
-    expect(before.ext.runCommand('/fast', draft)).toBe(true)
+    before.state.nativeSpeedRow(draft)!.chooseNative!('fast')
     expect(before.state.nativeSpeedRow(draft)?.value).toBe('fast')
 
     // New sessionStorage owner and route ID; no model panel to stage a speed.
@@ -977,7 +982,7 @@ describe('route panel', () => {
       await submit('L')
       expect(await sent).toBe(true)
     }
-    expect(env.ext.runCommand('/fast', tab)).toBe(true)
+    env.state.nativeSpeedRow(tab)!.chooseNative!('normal')
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('normal')
     const standard = env.store.send(tab.id, 'standard')
     await submit('L', 'normal')
@@ -1046,7 +1051,7 @@ describe('route panel', () => {
     click('[data-speed="fast"]')
     await flush()
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('fast')
-    expect(env.ext.runCommand('/ultrafast', tab)).toBe(true)
+    click('[data-speed="ultrafast"]')
     await flush()
     expect(w.get('[data-testid="model-fast"]').text()).toBe('ultrafast')
     expect(env.pending(Methods.FastSet)).toBeUndefined()
@@ -1057,6 +1062,45 @@ describe('route panel', () => {
     expect(await sent).toBe(true)
   })
 
+
+  it('checks restored thinking against both the displayed and the fresh creation catalog', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1', 'nativeHandoff'] }
+    const tab = env.store.newDraft()
+    tab.staged = { routeId: 'r', thinking: 'xhigh' }
+    const w = mount(env.ModelControls, { props: { tab } })
+    wrappers.push(w)
+    const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true }
+    await env.reply(Methods.ModelsPreview, { routes: [{ ...route, thinking: ['low', 'high'] }] })
+    expect(w.get('[data-testid="thinking-button"]').text()).toBe('high')
+    const sent = env.store.send(tab.id, 'draft')
+    await env.reply(Methods.ModelsPreview, { routes: [{ ...route, thinking: ['medium'] }] })
+    const created = await env.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', selectedRoute: 'r' } })
+    expect(created.params).toMatchObject({ routeId: 'r', thinking: 'medium' })
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', selectedRoute: 'r', selectedThinking: 'medium' }))
+    const req = env.pending(Methods.SessionSubmit)?.params as { operationId: string }
+    expect(req).toMatchObject({ routeId: 'r', thinking: 'medium' })
+    await env.reply(Methods.SessionSubmit, { logicalId: 'L', operationId: req.operationId, state: 'accepted' })
+    expect(await sent).toBe(true)
+  })
+
+  it('revalidates a live choice when the pending catalog arrives without changing the active turn', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1', 'nativeHandoff'] }
+    const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r', selectedRoute: 'r', selectedThinking: 'high', thinking: 'high' })
+    tab.staged = { routeId: 'r', thinking: 'xhigh' }
+    const w = mount(env.ModelControls, { props: { tab } })
+    wrappers.push(w)
+    const sent = env.store.send(tab.id, 'next')
+    const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true }
+    await env.reply(Methods.SessionModels, { routes: [{ ...route, thinking: ['off'] }] })
+    expect(w.find('[data-testid="thinking-button"]').exists()).toBe(false)
+    const req = env.pending(Methods.SessionSubmit)?.params as { operationId: string }
+    expect(req).toMatchObject({ routeId: 'r', thinking: '', intent: 'next' })
+    await env.reply(Methods.SessionSubmit, { logicalId: 'L', operationId: req.operationId, state: 'accepted' })
+    expect(await sent).toBe(true)
+    expect(tab.snapshot?.meta.selectedThinking).toBe('high')
+  })
 
   it('refreshes cached Pi models when the panel opens without staging a choice', async () => {
     const env = await setup()

@@ -5,9 +5,8 @@ import { Methods } from '@/protocol/types'
 import { errorMessage } from '@/protocol/errors'
 import { toast } from '@/stores/ui'
 import type { Tab } from '@/stores/sessions'
-import { pendingOperations, tabMeta } from '@/stores/sessions'
+import { pendingOperations, tabMeta, takeBackQueued } from '@/stores/sessions'
 import { queuedInputs } from '@/stores/queuedInput'
-import { findCommand, runCommand } from '@/ext'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { Icon } from '@/ui'
@@ -16,7 +15,7 @@ import ImageStrip from './ImageStrip.vue'
 
 /**
  * Pi steering and follow-ups precede the daemon's next-turn queue.
- * Only Pi's queue supports /dequeue. Routed inputs are cancelled by
+ * Only Pi's queue can be taken back (session.dequeue). Routed inputs are cancelled by
  * operation ID beside the message, including when the author is elsewhere.
  */
 const props = defineProps<{ tab: Tab }>()
@@ -33,7 +32,7 @@ const messages = computed(() => [
   ...native.value.map((text, i) => ({ id: '', key: 'pi:' + i, text, images: undefined })),
   ...routed.value,
 ])
-const canTakeBack = computed(() => native.value.length > 0 && !meta.value?.readOnly && !!props.tab.session && !!findCommand('dequeue'))
+const canTakeBack = computed(() => native.value.length > 0 && !meta.value?.readOnly && !!props.tab.session)
 
 const changing = ref(false)
 const canChange = computed(() => isOpen() && props.tab.phase === 'ready' && !!props.tab.session && !meta.value?.readOnly)
@@ -52,7 +51,7 @@ async function change(id?: string) {
 }
 
 function takeBack() {
-  runCommand('/dequeue', props.tab)
+  void takeBackQueued(props.tab)
 }
 </script>
 

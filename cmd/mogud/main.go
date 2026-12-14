@@ -70,7 +70,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
 	version := flags.Bool("version", false, "show version")
 	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
-	noUsage := flags.Bool("no-plan-usage", false, "do not read OAuth logins or query Codex/Claude plan usage")
+	noUsage := flags.Bool("no-plan-usage", false, "disable plan usage queries on all backends (account metadata is independent)")
 	if err := flags.Parse(own); err != nil {
 		if err == flag.ErrHelp {
 			return nil
@@ -155,7 +155,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if conf.Handoff.MaxBytes != nil {
 		budget = *conf.Handoff.MaxBytes
 	}
-	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir, Notify: conf.Notify, Plugins: conf.Plugins})
+	s, err := daemon.New(daemon.Config{Token: *token, AgentDir: *agent, Cwd: *cwd, Pi: *pi, PiArgs: pass, PiFlag: explicit["pi"], AgentDirFlag: explicit["agent-dir"], BackendConfigs: conf.Backends, AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend, HandoffBytes: budget, IdleTimeout: *idle, NoPlanUsage: *noUsage, StateDir: dir, Plugins: conf.Plugins})
 	if err != nil {
 		return err
 	}

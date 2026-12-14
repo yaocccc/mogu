@@ -77,6 +77,13 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 		}
 		return cfg.Backends, nil
 	}
+	// Never fall back to a cwd-relative cache or write into an agent store.
+	var usageCacheDir string
+	if cfg.StateDir != "" {
+		if dir, err := filepath.Abs(cfg.StateDir); err == nil {
+			usageCacheDir = filepath.Join(dir, "cache")
+		}
+	}
 	entries := backendEntries(*cfg)
 	baseAgent, baseBin := cfg.AgentDir, cfg.Pi
 	cfg.AgentDir = ""
@@ -124,7 +131,10 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 				break
 			}
 			root = canonical
-			d, err := pi.New(pi.Config{Bin: bin, AgentDir: root, Args: cfg.PiArgs})
+			d, err := pi.New(pi.Config{
+				Bin: bin, AgentDir: root, Args: cfg.PiArgs,
+				UsageCacheDir: usageCacheDir, UsageTransport: usageTransport,
+			})
 			if err != nil {
 				i.HealthReason = "Pi storage unavailable"
 				break
