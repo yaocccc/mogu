@@ -25,10 +25,10 @@ const items = computed(() =>
        reachable, the items scroll inside. -->
   <section v-if="items.length" class="max-h-[min(12rem,calc(var(--mg-viewport-height)*0.2))] min-h-0 shrink overflow-y-auto overscroll-contain border-t border-line px-2 pb-2 pt-2.5" data-testid="plugin-sidebar">
     <div v-for="c in items" :key="c.id" class="pb-1.5 last:pb-0" data-testid="plugin-sidebar-item" :data-id="c.id">
-      <h2 class="flex h-6 min-w-0 items-center pl-5 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim">
+      <h2 class="flex h-6 min-w-0 items-center pl-4 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim">
         <span class="min-w-0 flex-1 truncate" :title="c.title" data-testid="plugin-sidebar-title">{{ c.title }}</span>
       </h2>
-      <p class="pl-5 pr-2.5 text-meta text-muted" data-testid="plugin-sidebar-text">
+      <p class="pl-4 pr-2.5 text-meta text-muted" data-testid="plugin-sidebar-text">
         <span v-for="(l, i) in c.lines" :key="i" class="block truncate whitespace-pre" :title="l">{{ l || '\u00a0' }}</span>
       </p>
     </div>

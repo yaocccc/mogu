@@ -70,7 +70,7 @@ async function pick(r: ModelRoute, effort = '', close = true) {
   <section ref="root" tabindex="-1" class="flex w-[min(92vw,24rem)] flex-col outline-none" role="dialog" :aria-label="t('Model', '模型')" data-testid="model-panel" @keydown="key">
     <header class="flex items-center gap-2 border-b border-line px-3 py-2">
       <span class="flex-1 text-caption font-semibold uppercase tracking-wide text-muted">{{ t('Next turn model', '下轮模型') }}</span>
-      <Spinner v-if="busy" class="size-3 text-dim" />
+      <Spinner v-if="busy" class="size-3" />
       <IconButton icon="x" :size="14" :aria-label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg max-md:p-2.5" @click="emit('close')" />
     </header>
     <div v-if="several" class="flex flex-wrap gap-1 border-b border-line px-3 py-2" data-testid="backend-filters">

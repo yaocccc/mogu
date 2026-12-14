@@ -5,6 +5,8 @@ import type { Item } from '@/protocol/types'
 import { registerToolCard, type ToolCardProps, type Unregister } from '@/ext'
 import { language } from '@/lib/i18n'
 import { connection } from '@/stores/connection'
+import ToolFrame from '@/ui/ToolFrame.vue'
+import { cardFold, foldChoices } from '@/ui/folds'
 import ToolGroup from './ToolGroup.vue'
 import { AUTO_CLOSE_MS, TOOL_FOLD_KEY, autoTool, type ToolFold } from './autofold'
 import { setExpanded } from './folds'
@@ -40,6 +42,54 @@ function group(items: Item[], readonly = false) {
   return w
 }
 const auto = (id: string) => w!.find(`[data-stub="${id}"]`).attributes('data-auto')
+
+describe('long tool groups', () => {
+  const calls = Array.from({ length: 8 }, (_, i): Item => ({ id: 'long:' + i, role: 'tool', toolName: 'read', hasResult: true }))
+
+  it('shows the last four calls plus older failures and live calls, and can show the rest in order', async () => {
+    const items = [...calls]
+    items[0] = { ...items[0], error: true }
+    items[2] = { ...items[2], running: true, hasResult: false }
+    const g = group(items)
+    expect(g.get('[data-testid="tool-group"]').classes()).toContain('border-line')
+    expect(g.get('[data-testid="tool-group-toggle"]').attributes('data-failed')).toBe('true')
+    await g.get('[data-testid="tool-group-toggle"]').trigger('click')
+    const ids = () => g.findAll('[data-stub]').map((s) => s.attributes('data-stub'))
+    const earlier = g.get('[data-testid="tool-group-earlier"]')
+    expect(earlier.text()).toContain('2 earlier calls')
+    expect(ids()).toEqual(['long:0', 'long:2', 'long:4', 'long:5', 'long:6', 'long:7'])
+    await earlier.trigger('click')
+    expect(earlier.attributes('aria-expanded')).toBe('true')
+    expect(ids()).toEqual(calls.map((it) => it.id))
+    await earlier.trigger('click')
+    expect(ids()).toHaveLength(6)
+  })
+
+  it('keeps a manually expanded row as new calls arrive, until the user closes it', async () => {
+    const useFold = cardFold(foldChoices(10))
+    const Card = defineComponent({
+      props: ['item', 'tab', 'session', 'readonly'],
+      setup(p: ToolCardProps) {
+        const fold = useFold(p)
+        return () => h(ToolFrame, { name: p.item.id, status: 'done', icon: 'tool', open: fold.open.value, onToggle: fold.toggle })
+      },
+    })
+    undo.push(registerToolCard('read', { card: Card }))
+    const first = { ...calls[0], details: { durationMs: 2300 }, estimatedTokens: 1000 }
+    const g = group([first, ...calls.slice(1, 4)])
+    await g.get('[data-testid="tool-group-toggle"]').trigger('click')
+    expect(g.find('[data-testid="tool-group-earlier"]').exists()).toBe(false)
+    const row = '[data-tool="long:0"]'
+    expect(g.get(row).text()).toContain('2.3s')
+    await g.get(row + ' button').trigger('click')
+    await g.setProps({ items: [first, ...calls.slice(1)] })
+    expect(g.get(row).attributes('data-open')).toBe('true')
+    expect(g.get('[data-testid="tool-group-earlier"]').text()).toContain('3 earlier calls')
+    await g.get(row + ' button').trigger('click')
+    expect(g.find(row).exists()).toBe(false)
+    expect(g.get('[data-testid="tool-group-earlier"]').text()).toContain('4 earlier calls')
+  })
+})
 
 describe('tool cards open by themselves', () => {
   it('knows edit, write and worker only', () => {

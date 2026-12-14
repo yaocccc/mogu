@@ -3,6 +3,7 @@ import { defineComponent, h, provide, reactive } from 'vue'
 import { mount } from '@vue/test-utils'
 import type { Item } from '@/protocol/types'
 import { language } from '@/lib/i18n'
+import { toolRowKey } from '@/ui/ToolFrame.vue'
 import WorkerCard from './WorkerCard.vue'
 import WorkerBatchReport from './WorkerBatchReport.vue'
 
@@ -48,11 +49,42 @@ describe('Worker card', () => {
     expect(w.find('[data-testid="worker-card"]').attributes('data-open')).toBe('false')
     expect(w.find('[data-testid="worker-task"]').exists()).toBe(false)
     expect(w.text()).toContain('1 executor · ') // named by mode, not "1 tasks"
+    // Like codemode: the shared frame, with the short batch id and no View button.
+    expect(w.get('[data-testid="worker-toggle"]').text()).toContain('batch fixture-')
     expect(w.get('[data-testid="worker-toggle"]').text()).not.toContain('fixture-batch')
+    expect(w.find('[data-testid="tool-view"]').exists()).toBe(false)
     await w.find('[data-testid="worker-toggle"]').trigger('click')
-    const row = w.find('[data-testid="worker-task"]')
+    expect(w.get('[data-testid="worker-body"]').classes()).toEqual(expect.arrayContaining(['border-t', 'bg-code', 'text-left']))
+    expect(w.get('[data-testid="worker-tasks"]').classes()).toContain('px-3')
+    const row = w.find('[data-testid="worker-tasks"] [data-testid="worker-task"]')
     expect(row.text()).toContain('Port cards')
     expect(w.find('[data-testid="worker-task-line"]').text()).toBe('Cards ported second line')
+  })
+
+  it('uses group metadata and pins opened tasks until folded', async () => {
+    const pins: boolean[] = []
+    const w = mount(WorkerCard, {
+      props: { item: item(false), tab: null, session: 'group-child', readonly: true },
+      global: { provide: { [toolRowKey]: { grouped: true, meta: '≈1.8k', pin: (open: boolean) => pins.push(open) } } },
+    })
+    const toggle = w.get('[data-testid="worker-toggle"]')
+    expect(w.get('[data-testid="tool-head"]').text()).toContain('≈1.8k')
+    await toggle.trigger('click')
+    expect(w.get('[data-testid="worker-task"]').text()).toContain('Port cards')
+    await toggle.trigger('click')
+    expect(pins).toEqual([true, false])
+  })
+
+  it('lists every task under the header, each opening on its own', async () => {
+    language.value = 'en'
+    const it6 = { ...item(false), id: 'wk6' }
+    const d = it6.details as { tasks: Record<string, unknown>[] }
+    d.tasks = Array.from({ length: 6 }, (_, i) => ({ ...d.tasks[0], index: i, title: 'Task ' + i }))
+    const w = mount(host(it6, reactive(new Set<string>())))
+    await w.get('[data-testid="worker-toggle"]').trigger('click')
+    const rows = w.findAll('[data-testid="worker-tasks"] [data-testid="worker-task"]')
+    expect(rows.map((r) => r.attributes('data-task'))).toEqual(['0', '1', '2', '3', '4', '5'])
+    expect(w.findAll('[data-testid="tool-head"]')).toHaveLength(1)
   })
 
   it('shows the batch report status without its identifier', () => {

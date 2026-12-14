@@ -35,6 +35,7 @@ const props = withDefaults(
       summary?: string
       /** Small plain text before the status (line counts, +/-…). */
       meta?: string
+      duration?: string
       /** The summary is a path: cut its start, so the file name stays. */
       path?: boolean
     }
@@ -54,7 +55,7 @@ function view() {
 <template>
   <ToolFrame
     :name="item.toolName" :fallback-name="t('tool', '工具')" :icon="icon" :status="status" :status-title="statusTitle(status)"
-    :open="fold.open.value" :title="label || undefined" :meta="item.toolSummary ? undefined : meta"
+    :open="fold.open.value" :title="label || undefined" :meta="item.toolSummary ? undefined : meta" :duration="duration"
     @toggle="fold.toggle" @view="view"
   >
     <template #summary>
@@ -62,9 +63,9 @@ function view() {
       <span v-else-if="label" class="min-w-0 flex-1 truncate font-mono text-meta text-muted" data-testid="tool-summary">{{ label }}</span>
       <span v-else class="flex-1" />
     </template>
-    <div v-if="fold.open.value" class="border-t border-line bg-code" data-testid="tool-body">
+    <template v-if="fold.open.value">
       <ToolDetailLoad v-if="item.toolSummary" :item="item" :tab="tab" :automatic="fold.automatic.value" />
       <slot v-else />
-    </div>
+    </template>
   </ToolFrame>
 </template>

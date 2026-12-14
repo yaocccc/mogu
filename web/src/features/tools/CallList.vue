@@ -47,7 +47,7 @@ function statusText(c: CodemodeCall) {
       :data-status="state(c)"
     >
       <span class="flex w-4 shrink-0 justify-center">
-        <Spinner v-if="state(c) === 'running'" class="text-accent" />
+        <Spinner v-if="state(c) === 'running'" />
         <Icon v-else-if="state(c) === 'error'" name="alert" :size="12" class="text-danger" />
         <Icon v-else-if="state(c) === 'cancelled'" name="stop" :size="11" class="text-dim" />
         <Icon v-else name="check" :size="12" class="text-success" />

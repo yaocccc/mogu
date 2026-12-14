@@ -129,15 +129,19 @@ test('transcript rendering, details, following and performance', async (t) => {
   // The read card unfolds to the text it read.
   await group.locator('[data-tool="read"]').getByTestId('tool-toggle').click()
   await group.locator('[data-tool="read"] [data-testid="code-view"]', { hasText: 'TOOL_DEEP_LINE' }).waitFor()
-  // The whole header line folds: a click on its empty right part (by the
-  // status icon) folds and unfolds the card; "View" opens details only.
+  // Rows share one frame; the status leads each row. The entire line
+  // toggles details, except for the separate inspector button.
   const bash = group.locator('[data-tool="bash"]')
   const head = bash.getByTestId('tool-head')
-  const headBg = await head.evaluate((el) => getComputedStyle(el).backgroundColor)
-  assert.notEqual(headBg, 'rgba(0, 0, 0, 0)', 'the header line has a faint wash')
+  const headerBg = await group.getByTestId('tool-group-toggle').evaluate((el) => getComputedStyle(el).backgroundColor)
+  assert.notEqual(headerBg, 'rgba(0, 0, 0, 0)', 'the group header has a faint wash')
+  assert.equal(await group.evaluate((el) => getComputedStyle(el).borderTopWidth), '1px')
+  assert.equal(await bash.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px')
+  const headBox = await head.boundingBox()
   const statusBox = await bash.getByTestId('tool-status').boundingBox()
+  assert.ok(statusBox.x - headBox.x < 20, 'status at the left of the row')
   assert.equal(await bash.getAttribute('data-open'), 'false')
-  await page.mouse.click(statusBox.x - 12, statusBox.y + statusBox.height / 2)
+  await page.mouse.click(headBox.x + headBox.width / 2, headBox.y + headBox.height / 2)
   await until(async () => (await bash.getAttribute('data-open')) === 'true', 3000, 'a click on the header line unfolds')
   assert.equal(await bash.getByTestId('tool-toggle').getAttribute('aria-expanded'), 'true')
   await page.mouse.click(statusBox.x + statusBox.width / 2, statusBox.y + statusBox.height / 2)

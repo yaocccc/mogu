@@ -107,7 +107,7 @@ function statusTone(s: PlanStep): string {
       <span class="tabular-nums tracking-normal text-accent">{{ done }}/{{ plan.length }}</span>
       <Icon name="chevron-down" :size="14" class="shrink-0 transition-transform" :class="!collapsed && 'rotate-180'" />
     </button>
-    <h2 v-else class="flex h-6 items-center pl-5 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim" data-testid="todo-heading">
+    <h2 v-else class="flex h-6 items-center pl-4 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim" data-testid="todo-heading">
       <span class="flex-1">{{ t('Todo', '待办') }}</span>
       <span class="font-normal normal-case tracking-normal tabular-nums">{{ done }}/{{ plan.length }}</span>
     </h2>
@@ -116,7 +116,7 @@ function statusTone(s: PlanStep): string {
         <Popover :open="shown === i" placement="top" width="18rem" @update:open="(o: boolean) => setOpen(i, o)">
           <template #trigger>
             <button
-              class="relative flex h-[var(--todo-row)] w-full min-w-0 items-center rounded-control pl-5 pr-2.5 text-left text-ui hover:bg-hover"
+              class="relative flex h-[var(--todo-row)] w-full min-w-0 items-center rounded-control pl-4 pr-2.5 text-left text-ui hover:bg-hover"
               :class="shown === i && 'bg-hover'"
               :aria-expanded="shown === i"
               :aria-label="i + 1 + '. ' + s.goal + ' · ' + statusText(s)"
@@ -124,7 +124,7 @@ function statusTone(s: PlanStep): string {
               data-testid="todo-step"
               @click="tap(i)"
             >
-              <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center" aria-hidden="true">
+              <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center" aria-hidden="true">
                 <Icon v-if="s.status === 'completed'" name="check" :size="13" class="text-dim" />
                 <span v-else-if="s.status === 'in_progress'" class="h-2 w-2 rounded-full bg-accent animate-pulse-soft" />
                 <span v-else class="h-2.5 w-2.5 rounded-full border border-dim" />

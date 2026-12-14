@@ -3,8 +3,7 @@ import { tokenBadge } from '@/lib/format'
 import { computed, provide } from 'vue'
 import type { Item } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
-import { toolContent } from '@/stores/sessionHistory'
-import { resolveToolCard } from '@/ext'
+import ToolRow from './ToolRow.vue'
 import { foldScope } from '@/ui/folds'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
@@ -21,7 +20,6 @@ import { TOOL_FOLD_KEY, useAutoOpen, type ToolFold } from './autofold'
  * open anything by themselves.
  */
 const props = defineProps<{ id: string; items: Item[]; tab: Tab | null; session: string; readonly: boolean }>()
-const cards = computed(() => props.items.map(toolContent))
 const state = computed(() => groupState(props.items))
 const counts = computed(() => toolCounts(props.items))
 
@@ -36,6 +34,21 @@ const auto = useAutoOpen(
 )
 const open = computed(() => isExpanded(key.value, auto.any()))
 
+// Only mount the recent cards unless requested. Live calls, failures and
+// open details stay in chronological order even as newer calls arrive.
+const recentLimit = 4
+const historyKey = computed(() => 'earlier:' + key.value)
+const showAll = computed(() => isExpanded(historyKey.value, false))
+const pinKey = (id: string) => 'pinned:' + scope.value + id
+function pin(id: string, expanded: boolean) {
+  if (expanded) setExpanded(pinKey(id), true)
+  else clearExpanded(pinKey(id))
+}
+const recent = computed(() => props.items.filter((it, i) =>
+  i >= props.items.length - recentLimit || it.running || it.error || auto.isOpen(it.id) || isExpanded(pinKey(it.id), false),
+))
+const earlier = computed(() => props.items.length - recent.value.length)
+
 const fold: ToolFold = {
   auto: auto.isOpen,
   get scope() {
@@ -46,42 +59,49 @@ provide(TOOL_FOLD_KEY, fold)
 </script>
 
 <template>
-  <div class="my-2" data-testid="tool-group" :data-count="items.length">
-    <template v-if="items.length === 1">
-      <component :is="resolveToolCard(cards[0])?.card" v-if="resolveToolCard(cards[0])" :item="cards[0]" :tab="tab" :session="session" :readonly="readonly" />
-      <div v-else class="rounded-card border border-line px-3 py-2 font-mono text-meta text-muted">{{ items[0].toolName }}</div>
-    </template>
+  <div
+    class="my-2"
+    :class="items.length > 1 && 'overflow-hidden rounded-card border border-line bg-surface'"
+    data-testid="tool-group" :data-count="items.length"
+  >
+    <ToolRow v-if="items.length === 1" :item="items[0]" :grouped="false" :tab="tab" :session="session" :readonly="readonly" @pin="pin(items[0].id, $event)" />
     <template v-else>
       <!-- The same header line as a tool card (see tools/ToolShell.vue): the
            whole line folds; a failure stays visible while folded. -->
       <button
-        class="flex h-row w-full min-w-0 items-center gap-2 overflow-hidden rounded-card border bg-hover/40 px-2.5 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
-        :class="state.failed ? 'border-danger/50' : 'border-line'"
+        class="flex h-row w-full min-w-0 items-center gap-2 bg-hover/40 px-3 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
         :aria-expanded="open"
         data-testid="tool-group-toggle"
         :data-failed="state.failed ? 'true' : undefined"
         @click="setExpanded(key, !open)"
       >
-        <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="12" class="shrink-0 text-dim" />
-        <Icon name="tool" :size="14" class="shrink-0" :class="state.failed ? 'text-danger' : 'text-muted'" />
+        <Icon :name="open ? 'chevron-down' : 'chevron-right'" :size="12" class="w-4 shrink-0 text-dim" />
         <span class="shrink-0 whitespace-nowrap font-medium">{{ t(items.length + ' calls', items.length + ' 次调用') }}</span>
-        <span class="min-w-0 flex-1 truncate font-mono text-meta text-muted" data-testid="tool-group-counts">
-          <template v-for="([name, n], i) in counts" :key="name"><template v-if="i"> · </template>{{ n }} {{ name }}</template>
+        <span class="min-w-0 flex-1 truncate text-meta text-muted" data-testid="tool-group-counts">
+          · <template v-for="([name, n], i) in counts" :key="name"><template v-if="i"> · </template>{{ n }} {{ name }}</template>
         </span>
-        <span v-if="tokenBadge(state.tokens)" class="hidden shrink-0 whitespace-nowrap font-mono text-caption text-dim tabular-nums sm:inline">{{ tokenBadge(state.tokens) }}</span>
+        <span v-if="tokenBadge(state.tokens)" class="shrink-0 whitespace-nowrap font-mono text-caption text-dim tabular-nums">{{ tokenBadge(state.tokens) }}</span>
         <span v-if="state.failed" class="shrink-0 whitespace-nowrap text-caption font-medium text-danger">{{ t(state.failed + ' failed', state.failed + ' 个失败') }}</span>
-        <span class="flex w-4 shrink-0 justify-center">
-          <Spinner v-if="state.running" class="text-accent" />
+        <span v-if="!open" class="flex w-4 shrink-0 justify-center">
+          <Spinner v-if="state.running" />
           <Icon v-else-if="state.failed" name="alert" :size="14" class="text-danger" />
           <Icon v-else-if="state.interrupted" name="stop" :size="12" class="text-dim" />
           <Icon v-else name="check" :size="14" class="text-success" />
         </span>
       </button>
-      <div v-if="open" class="mt-1.5 ml-2 space-y-1.5 border-l border-line pl-3" data-testid="tool-group-body">
-        <template v-for="it in cards" :key="it.id">
-          <component :is="resolveToolCard(it)?.card" v-if="resolveToolCard(it)" :item="it" :tab="tab" :session="session" :readonly="readonly" />
-          <div v-else class="rounded-card border border-line px-3 py-2 font-mono text-meta text-muted">{{ it.toolName }}</div>
-        </template>
+      <div v-if="open" data-testid="tool-group-body">
+        <button
+          v-if="earlier"
+          class="flex h-row w-full items-center justify-between gap-2 pr-3 pl-9 text-meta text-muted hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+          :aria-expanded="showAll" data-testid="tool-group-earlier" @click="setExpanded(historyKey, !showAll)"
+        >
+          <span class="truncate">{{ t(earlier + (earlier === 1 ? ' earlier call' : ' earlier calls'), '更早的 ' + earlier + ' 次调用') }}</span>
+          <span class="shrink-0 text-accent underline">{{ showAll ? t('Hide', '收起') : t('Show', '显示') }}</span>
+        </button>
+        <ToolRow
+          v-for="it in showAll ? items : recent" :key="it.id" :item="it" grouped
+          :tab="tab" :session="session" :readonly="readonly" @pin="pin(it.id, $event)"
+        />
       </div>
     </template>
   </div>

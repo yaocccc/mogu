@@ -122,7 +122,7 @@ test('phone header: daemon name, new session keeps the draft, touch-sized drawer
     if (!(await el.count())) continue
     const b = await box(el)
     assert.ok(b.height >= TOUCH, `${id} is ${b.height}px tall`)
-    if (id !== 'new-session' && id !== 'project-button' && id !== 'recent-fold') assert.ok(b.width >= TOUCH, `${id} is ${b.width}px wide`)
+    if (id !== 'project-button' && id !== 'recent-fold') assert.ok(b.width >= TOUCH, `${id} is ${b.width}px wide`)
     assert.ok(await el.isVisible(), id + ' hidden')
   }
   for (const id of ['active-actions', 'row-actions']) {

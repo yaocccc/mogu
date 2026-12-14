@@ -24,6 +24,7 @@ export interface WorkerActivity extends NonNullable<ReturnType<typeof activity>>
 export interface WorkerTask extends ReturnType<typeof taskFrom> {}
 
 export interface WorkerView {
+  batchId: string
   tasks: WorkerTask[]
   status: string
   /** Snapshot time (ms) that freezes durations of saved batches; 0 = live. */
@@ -78,6 +79,7 @@ export function workerView(item: Item): WorkerView {
   const authoritative = details?.kind === 'worker-ui'
   const root = authoritative ? obj(details.payload) : obj(parseJSON(item.text))
   const v: WorkerView = {
+    batchId: str(details?.batchId) || str(root?.batchId) || str(obj(item.arguments)?.batchId),
     tasks: [],
     status: str(details?.status) || str(root?.status),
     now: authoritative ? num(details, 'snapshotAt') || num(details, 'finishedAt') : 0,

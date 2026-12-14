@@ -59,7 +59,7 @@ const usePlanFold = cardFold(foldChoices(Infinity), false)
       <span v-else class="flex-1" />
     </template>
     <ToolDetailLoad v-if="open && foldable && item.toolSummary" :item="item" :tab="tab" />
-    <ul v-else-if="steps.length && open" class="space-y-0.5 border-t border-line px-3 py-2 text-meta" data-testid="tool-body">
+    <ul v-else-if="steps.length && open" class="space-y-0.5 px-3 py-2 text-meta" data-testid="plan-steps">
       <li v-for="(s, i) in steps" :key="i" class="flex min-w-0 items-center gap-2">
         <span class="flex w-4 shrink-0 justify-center" :data-step="s.status">
           <Icon v-if="s.status === 'completed'" name="check" :size="12" class="text-success" />

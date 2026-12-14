@@ -79,7 +79,7 @@ function headIcon(c: CodemodeWorkerCall): ReturnType<typeof statusStyle> {
       :data-status="callState(c)"
     >
       <div class="flex min-w-0 items-center gap-2 border-b border-line bg-panel/60 px-3 py-1.5 text-meta">
-        <Spinner v-if="callState(c) === 'running'" class="text-warning" />
+        <Spinner v-if="callState(c) === 'running'" />
         <span v-else class="w-3 shrink-0 text-center font-mono" :class="TONE[headIcon(c).tone]">{{ headIcon(c).icon }}</span>
         <span class="shrink-0 font-mono font-medium">worker</span>
         <span class="min-w-0 flex-1 truncate text-muted">{{ callLabel(c) }}</span>

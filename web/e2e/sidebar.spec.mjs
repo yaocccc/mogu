@@ -142,7 +142,13 @@ async function ensureProjects(page) {
     await waitLabel(page, 'proj')
   }
   // The project list floats over the sidebar: opening it moves nothing below.
-  const newTop = () => page.getByTestId('new-session').evaluate((el) => el.getBoundingClientRect().top)
+  const newTop = () => page.getByTestId('sidebar-list').evaluate((el) => el.getBoundingClientRect().top)
+  // Search and New session share the project row, at its right end.
+  const row = await page.getByTestId('project-button').boundingBox()
+  const search = await page.getByTestId('open-resume').boundingBox()
+  const add = await page.getByTestId('new-session').boundingBox()
+  for (const b of [search, add]) assert.ok(Math.abs(b.y + b.height / 2 - (row.y + row.height / 2)) <= 1, 'actions sit on the project row')
+  assert.ok(row.x + row.width <= search.x && search.x + search.width <= add.x, 'project, search, new session in order')
   const topBefore = await newTop()
   await page.getByTestId('project-button').click()
   await page.getByTestId('project-list').waitFor()
@@ -276,11 +282,10 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   assert.equal(await child.getAttribute('data-depth'), '1')
   const todoShot = await shot(page, 'sidebar-desktop-todo')
 
-  // One text column: project name, "New session", the Recent heading, top-level
+  // One text column: project name, the Recent heading, top-level
   // titles, the Todo heading and the daemon name start on the same line.
   const column = [
     ...(await textLeft(page, '[data-testid="project-name-label"]')),
-    ...(await textLeft(page, '[data-testid="new-session-label"]')),
     ...(await textLeft(page, '[data-testid="recent-heading"]')),
     ...(await textLeft(page, '[data-testid="history-row"][data-depth="0"] [data-testid="history-title"]')),
     ...(await textLeft(page, '[data-testid="row-project"]')),
@@ -288,7 +293,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
     ...(await textLeft(page, '[data-testid="todo-goal"]')),
     ...(await textLeft(page, '[data-testid="daemon-name"]')),
   ]
-  assert.ok(column.length >= 8 && column.every(Number.isFinite), 'column measured: ' + column)
+  assert.ok(column.length >= 7 && column.every(Number.isFinite), 'column measured: ' + column)
   assert.ok(Math.max(...column) - Math.min(...column) <= 1, 'one text column: ' + column.map(Math.round).join(', '))
   // Children are indented under their parent.
   const [childLeft] = await textLeft(page, '[data-testid="history-row"][data-depth="1"] [data-testid="history-title"]')
@@ -366,14 +371,24 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   // The viewed row: a quiet background; its title keeps the normal weight.
   const viewedTitle = await page.locator('[data-testid="active-row"]:has([data-active="true"]) [data-testid="active-title"]').evaluate((e) => getComputedStyle(e).fontWeight)
   assert.ok(Number(viewedTitle) < 500, 'the viewed title is bold: ' + viewedTitle)
-  // New session is a whole row of at least 36px.
-  assert.ok((await page.getByTestId('new-session').boundingBox()).height >= 36)
+  // New session is a solid square matching the search button.
+  const newBox = await page.getByTestId('new-session').boundingBox()
+  // Project, search and New session share one row, in that order.
+  const projBox = await page.getByTestId('project-button').boundingBox()
+  const searchBox = await page.getByTestId('open-resume').boundingBox()
+  const mid = (b) => b.y + b.height / 2
+  assert.ok(Math.abs(mid(projBox) - mid(searchBox)) <= 2 && Math.abs(mid(projBox) - mid(newBox)) <= 2, 'one header row')
+  assert.ok(projBox.x + projBox.width <= searchBox.x + 1 && searchBox.x + searchBox.width <= newBox.x + 1, 'project | search | new')
+  assert.ok(Math.abs(newBox.width - searchBox.width) <= 1 && Math.abs(newBox.height - searchBox.height) <= 1, 'New session size: ' + newBox.width + 'x' + newBox.height)
+  await page.mouse.move(700, 450)
+  const idleBg = await page.getByTestId('new-session').evaluate((el) => getComputedStyle(el).backgroundColor)
+  assert.ok(idleBg !== 'rgba(0, 0, 0, 0)' && idleBg !== 'transparent', 'New session is filled: ' + idleBg)
   await page.getByTestId('new-session').click()
   assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'true')
   // It is the current view, but the button is never drawn as selected (a fresh page starts here).
   await page.mouse.move(700, 450) // off the button: only its hover has a background
   const plain = await page.getByTestId('new-session').evaluate((el) => getComputedStyle(el).backgroundColor)
-  assert.ok(plain === 'rgba(0, 0, 0, 0)' || plain === 'transparent', 'New session looks selected: ' + plain)
+  assert.equal(plain, idleBg, 'New session looks selected')
   assert.equal(await page.locator(viewed).count(), 0)
   assert.equal(await page.locator('[data-testid="tab-close"], [data-testid="open-dot"], [data-testid="open-tab"], [data-testid="pinned-row"]').count(), 0)
   assert.doesNotMatch(await sidebar.innerText(), /标签|\btabs?\b/i)
@@ -573,7 +588,6 @@ test('sidebar widths: narrow, default and wide stay aligned', async () => {
     assert.equal(more, width === 220 ? 1 : 0, width + 'px: +N ring')
     const column = [
       ...(await textLeft(page, '[data-testid="project-name-label"]')),
-      ...(await textLeft(page, '[data-testid="new-session-label"]')),
       ...(await textLeft(page, '[data-testid="recent-heading"]')),
       ...(await textLeft(page, '[data-testid="daemon-name"]')),
     ]
@@ -797,7 +811,8 @@ test('RECENTS shows ten until "Show more"; ACTIVE restores the selection and tra
   await page.setViewportSize({ width: 1440, height: 560 })
   await until(async () => (await recentCount()) < tall, 5000, 'fewer rows in a short window')
   const short = await recentCount()
-  assert.ok(short >= 3 && short <= 6, 'rows in a 560px window: ' + short)
+  // The header holds search and New session beside the project, leaving room for up to seven.
+  assert.ok(short >= 3 && short <= 7, 'rows in a 560px window: ' + short)
   await shot(page, 'sidebar-short-window')
   await page.setViewportSize({ width: 1440, height: 380 })
   await until(async () => (await recentCount()) === 3, 5000, 'never fewer than three')

@@ -161,7 +161,7 @@ function label(m: ModelInfo) {
   >
     <div class="flex items-center gap-2 border-b border-line px-3 py-2">
       <span class="text-caption font-semibold uppercase tracking-wide text-muted">{{ t('Model', '模型') }}</span>
-      <Spinner v-if="loading || busySetting" class="h-3 w-3 text-dim" />
+      <Spinner v-if="loading || busySetting" class="h-3 w-3" />
       <span class="flex-1" />
       <div v-if="hasScope" class="flex rounded-control border border-line p-0.5 text-caption">
         <button class="rounded px-1.5 py-0.5 max-md:px-2.5 max-md:py-1.5" :class="!all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-enabled" @click="all = false">{{ t('Enabled', '已启用') }}</button>

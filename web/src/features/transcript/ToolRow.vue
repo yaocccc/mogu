@@ -1,0 +1,28 @@
+<script setup lang="ts">
+import { computed, provide } from 'vue'
+import { resolveToolCard, type ToolCardProps } from '@/ext'
+import { seconds } from '@/lib/codemode'
+import { tokenBadge } from '@/lib/format'
+import { finite, obj } from '@/lib/values'
+import { toolContent } from '@/stores/sessionHistory'
+import { toolRowKey } from '@/ui/ToolFrame.vue'
+
+// Keep the plugin card contract unchanged. Shared frames opt into the compact
+// layout and can keep a manually opened card in the group's visible window.
+const props = defineProps<ToolCardProps & { grouped: boolean }>()
+const emit = defineEmits<{ pin: [open: boolean] }>()
+const content = computed(() => toolContent(props.item))
+const card = computed(() => resolveToolCard(content.value)?.card)
+provide(toolRowKey, {
+  get grouped() { return props.grouped },
+  get meta() {
+    return seconds(finite(obj(content.value.details)?.durationMs)) || tokenBadge(content.value.estimatedTokens)
+  },
+  pin: (open) => emit('pin', open),
+})
+</script>
+
+<template>
+  <component :is="card" v-if="card" :item="content" :tab="tab" :session="session" :readonly="readonly" />
+  <div v-else class="truncate px-3 py-2 font-mono text-meta text-muted" :class="!grouped && 'rounded-card border border-line'">{{ item.toolName }}</div>
+</template>

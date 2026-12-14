@@ -14,7 +14,7 @@ const touch = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: no
 </script>
 
 <template>
-  <div class="group relative mb-5 flex flex-col items-end gap-1.5" data-role="user" :data-id="block.item.id">
+  <div class="group relative mb-6 flex flex-col items-end gap-1.5" data-role="user" :data-id="block.item.id">
     <ImageStrip v-if="block.item.images?.length" :images="block.item.images" align="right" />
     <div
       v-if="block.item.text"

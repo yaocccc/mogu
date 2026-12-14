@@ -16,7 +16,7 @@ import { keepHighlight, projectIndex } from './history'
  * under the header, inside the sidebar). Which project is selected is this
  * page's own state; choosing one also marks it most recently used.
  */
-const root = ref<HTMLElement | null>(null)
+const trigger = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
 const home = computed(() => browsing.value.info?.home)
 const projects = computed(() => browsing.value.projects)
@@ -94,7 +94,7 @@ function menu(p: Project): MenuEntry[] {
 // Outside clicks close the list (but not clicks in a row's ⋯ menu).
 function onDown(e: Event) {
   const n = e.target as Element
-  if (root.value?.contains(n) || n.closest?.('[role="menu"],[role="dialog"]')) return
+  if (trigger.value?.contains(n) || list.value?.contains(n) || n.closest?.('[role="menu"],[role="dialog"]')) return
   sidebar.pickerOpen = false
 }
 
@@ -118,11 +118,11 @@ function pickDir(d: string) {
 <template>
   <!-- The list floats over the sidebar below the header: opening it never
        pushes the sessions down. -->
-  <div ref="root" class="relative">
-    <div class="flex h-12 items-center border-b border-line px-2">
+  <div class="relative">
+    <div class="flex h-12 items-center gap-1 px-2 max-md:h-14">
       <button
         v-if="needsSetup"
-        class="relative flex w-full items-center gap-2 rounded-control border border-dashed border-line py-1 pl-5 pr-2 text-left hover:bg-hover"
+        class="relative flex min-w-0 flex-1 items-center gap-2 rounded-control border border-dashed border-line py-1 pl-4 pr-2 text-left hover:bg-hover"
         data-testid="project-setup"
         @click="toggle"
       >
@@ -134,7 +134,8 @@ function pickDir(d: string) {
       </button>
       <button
         v-else
-        class="flex w-full items-center gap-2 rounded-control py-1 pl-5 pr-2 text-left hover:bg-hover"
+        ref="trigger"
+        class="flex min-w-0 flex-1 items-center gap-2 rounded-control py-1 pl-4 pr-2 text-left hover:bg-hover"
         :class="sidebar.pickerOpen && 'bg-hover'"
         :aria-expanded="sidebar.pickerOpen"
         aria-controls="mg-project-list"
@@ -150,6 +151,8 @@ function pickDir(d: string) {
         </span>
         <Icon name="chevron-down" :size="14" class="shrink-0 text-dim transition-transform" :class="sidebar.pickerOpen && 'rotate-180'" />
       </button>
+      <!-- Header actions (search, new session) share the project row. -->
+      <slot />
     </div>
 
     <div
@@ -170,13 +173,13 @@ function pickDir(d: string) {
           role="option"
           :data-index="i"
           :aria-selected="i === cursor"
-          class="group relative mx-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-5 pr-1.5 max-md:py-1"
+          class="group relative mx-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-4 pr-1.5 max-md:py-1"
           :class="i === cursor ? 'bg-hover' : ''"
           data-testid="project-row"
           @mouseenter="setCursor(i)"
           @click="activate(i)"
         >
-          <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center text-accent">
+          <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center text-accent">
             <Icon v-if="p.name === workspace.project?.name && p.cwd === workspace.project?.cwd" name="check" :size="13" />
           </span>
           <span class="min-w-0 flex-1">
@@ -192,13 +195,13 @@ function pickDir(d: string) {
           role="option"
           :data-index="projects.length"
           :aria-selected="cursor === projects.length"
-          class="relative mx-1 mt-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-5 pr-2 text-ui text-muted max-md:min-h-11"
+          class="relative mx-1 mt-1 flex cursor-pointer items-center gap-2 rounded-control py-1.5 pl-4 pr-2 text-ui text-muted max-md:min-h-11"
           :class="cursor === projects.length ? 'bg-hover text-fg' : ''"
           data-testid="project-add"
           @mouseenter="setCursor(projects.length)"
           @click="activate(projects.length)"
         >
-          <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center"><Icon name="plus" :size="13" /></span>
+          <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center"><Icon name="plus" :size="13" /></span>
           {{ t('Add project…', '添加项目…') }}
         </div>
       </template>

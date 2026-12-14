@@ -222,38 +222,37 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
 </script>
 
 <!--
-  Layout: every row is inset 8px from the sidebar's edges and keeps a 20px
-  gutter on its left, so headings, the project name, "New session", session
-  titles, Todo steps and the daemon name all start on one line (28px).
-  Leading markers (+, ?, the opening spinner, the section chevrons, Todo
-  status, the connection dot) sit inside the gutter and never push the text.
+  Layout: every row is inset 8px from the sidebar's edges and keeps a 16px
+  gutter on its left, so headings, the project name, session
+  titles and the daemon name all start on one line (24px).
+  Leading markers (?, the opening spinner and
+  connection dot) sit inside the gutter and never push the text.
   Sizes come from the design tokens: text-ui rows of h-row, text-caption
   headings and timestamps, rounded-control corners; the viewed session is
-  bg-selected with text-selected-fg in medium weight. "New session" is a
-  button, never drawn as selected: a page that has just loaded sits on the
+  bg-selected with text-selected-fg in medium weight. Search and "New session"
+  are icon buttons at the right of the project row; "New session" is a button, never drawn as selected: a page that has just loaded sits on the
   new session and should not look as if something had been picked.
 -->
 <template>
   <div class="flex h-full flex-col" data-testid="sidebar">
-    <ProjectPicker />
-
-    <div class="flex items-center gap-1 px-2 pt-2">
+    <ProjectPicker>
+      <IconButton
+        icon="search" :size="15" :label="t('Resume a session', '恢复会话')"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-11 max-md:w-11"
+        data-testid="open-resume" @click="openResume"
+      />
       <button
-        class="relative flex h-9 min-w-0 flex-1 items-center rounded-control pl-5 pr-2 text-left text-ui font-medium text-fg hover:bg-hover max-md:h-11"
+        class="flex size-8 shrink-0 items-center justify-center rounded-control bg-fg bg-clip-padding text-bg hover:opacity-85 max-md:size-11 max-md:border-2 max-md:border-transparent"
+        :title="t('New session', '新会话')"
         :aria-current="draftViewed ? 'page' : undefined"
         :data-active="draftViewed"
         data-testid="new-session"
         @click="pick(() => inWorkspace(() => newDraft()))"
       >
-        <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center text-accent" aria-hidden="true"><Icon name="plus" :size="14" /></span>
-        <span class="truncate" data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
+        <Icon name="plus" :size="16" aria-hidden="true" />
+        <span class="sr-only" data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
       </button>
-      <IconButton
-        icon="search" :size="15" :label="t('Resume a session', '恢复会话')"
-        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:h-11 max-md:w-11"
-        data-testid="open-resume" @click="openResume"
-      />
-    </div>
+    </ProjectPicker>
 
     <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-testid="sidebar-list">
       <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
@@ -271,13 +270,13 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
             <button
               class="relative flex h-row w-full min-w-0 items-center gap-1.5 pr-2.5 text-left text-ui text-fg max-md:h-11"
               :class="e.menu.length ? 'max-md:pr-12' : ''"
-              :style="{ paddingLeft: 20 + e.indent + 'px' }"
+              :style="{ paddingLeft: 16 + e.indent + 'px' }"
               :title="e.hint"
               data-testid="session-entry"
               :data-state="e.state"
               @click="pick(e.open)"
             >
-              <span class="absolute inset-y-0 flex w-5 items-center justify-center" :style="{ left: e.indent + 'px' }" aria-hidden="true">
+              <span class="absolute inset-y-0 flex w-4 items-center justify-center" :style="{ left: e.indent + 'px' }" aria-hidden="true">
                 <span v-if="e.state === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
               </span>
               <span v-if="e.row?.depth" class="w-3 shrink-0 text-dim" aria-hidden="true">↳</span>
@@ -317,16 +316,16 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
         </ul>
         <button
           v-if="entries.length > limit"
-          class="flex h-row w-full items-center rounded-control pl-5 pr-2.5 text-left text-ui text-dim hover:bg-hover hover:text-fg max-md:h-11"
+          class="flex h-row w-full items-center rounded-control pl-4 pr-2.5 text-left text-ui text-dim hover:bg-hover hover:text-fg max-md:h-11"
           :aria-expanded="showAll"
           data-testid="recent-more"
           @click="showAll = !showAll"
         >
           {{ showAll ? t('Show less', '收起') : t('Show more', '展开显示') }}
         </button>
-        <p v-if="historyState === 'failed'" class="px-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
-        <p v-else-if="historyState === 'loading' && !rows.length" class="px-5 py-1.5 text-meta text-dim">{{ t('Loading…', '正在加载…') }}</p>
-        <p v-else-if="!rows.length && !fresh.length" class="px-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
+        <p v-if="historyState === 'failed'" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
+        <p v-else-if="historyState === 'loading' && !rows.length" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('Loading…', '正在加载…') }}</p>
+        <p v-else-if="!rows.length && !fresh.length" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
       </template>
 
       <!-- ACTIVE: viewed or created sessions plus background work across projects. -->
@@ -342,14 +341,14 @@ const ringMax = computed(() => visibleRings(knownQuotas(browsing.value.usage).le
             :data-state="row.state"
           >
             <button
-              class="relative flex h-row w-full min-w-0 items-center pl-5 pr-2.5 text-left text-ui max-md:h-11 max-md:pr-12"
+              class="relative flex h-row w-full min-w-0 items-center pl-4 pr-2.5 text-left text-ui max-md:h-11 max-md:pr-12"
               :title="row.file || row.cwd"
               :aria-current="row.current ? 'page' : undefined"
               data-testid="active-entry"
               :data-active="row.current"
               @click="pick(row.open)"
             >
-              <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center" aria-hidden="true">
+              <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center" aria-hidden="true">
                 <span v-if="row.state === 'waiting'" class="text-ui font-semibold leading-none text-warning" :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark">?</span>
                 <Spinner v-else-if="row.opening && row.state !== 'working'" class="h-3 w-3" />
                 <span

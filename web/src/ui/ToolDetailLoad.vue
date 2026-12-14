@@ -34,7 +34,10 @@ watch([() => props.item, () => props.tab, request], ([item, tab, clicked], _, on
 
 <template>
   <div class="flex items-center gap-2 px-3 py-2 text-meta text-muted" role="status" data-testid="tool-load">
-    <template v-if="state === 'loading'"><Spinner />{{ t('Loading tool details…', '正在加载工具详情…') }}</template>
+    <template v-if="state === 'loading'">
+      <span class="flex w-4 shrink-0 justify-center"><Spinner /></span>
+      {{ t('Loading tool details…', '正在加载工具详情…') }}
+    </template>
     <template v-else>
       <span v-if="state === 'failed'">{{ t('Could not load tool details.', '无法加载工具详情。') }}</span>
       <button class="text-accent hover:underline" @click="request++">{{ state === 'failed' ? t('Retry', '重试') : t('Load tool details', '加载工具详情') }}</button>

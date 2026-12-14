@@ -505,7 +505,8 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             </button>
           </template>
           <button
-            class="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-opacity hover:opacity-90 max-md:h-10 max-md:w-10"
+            class="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-opacity hover:opacity-90 max-md:h-10 max-md:w-10"
+            :class="tab?.sending ? 'bg-accent-soft' : 'bg-accent text-on-accent'"
             :disabled="!canSend"
             :title="sendTitle"
             :aria-label="t('Send', '发送')"

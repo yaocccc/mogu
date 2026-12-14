@@ -20,6 +20,10 @@ describe('update_plan card', () => {
     const w = mount(ToolSummaryCard, { props: { item, tab: null, session: '', readonly: true } })
     expect(w.find('[data-testid="tool-body"]').exists()).toBe(false)
     await w.find('[data-testid="tool-toggle"]').trigger('click')
+    // The shared second-level body: same background and left edge as codemode.
+    const body = w.get('[data-testid="tool-body"]')
+    expect(body.classes()).toEqual(expect.arrayContaining(['border-t', 'bg-code', 'text-left']))
+    expect(body.get('[data-testid="plan-steps"]').classes()).toContain('px-3')
     const done = w.findAll('span').find((s) => s.text() === 'Read the files')!
     expect(done.classes()).toContain('text-dim')
     expect(done.classes().join(' ')).not.toMatch(/line-through/)

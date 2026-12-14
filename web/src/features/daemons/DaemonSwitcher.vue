@@ -41,7 +41,7 @@ const open = computed({
     <Popover v-model:open="open" placement="top" :width="narrow ? 'calc(100vw - 16px)' : ui.sidebarWidth - 16 + 'px'" :escape="false" panel-class="!p-0" class="block min-w-0">
       <template #trigger>
         <button
-          class="relative flex h-8 max-md:h-11 w-full min-w-0 items-center rounded-control pl-5 pr-2 text-left text-meta hover:bg-hover"
+          class="relative flex h-8 max-md:h-11 w-full min-w-0 items-center rounded-control pl-4 pr-2 text-left text-meta hover:bg-hover"
           :class="open && 'bg-hover'"
           :aria-expanded="open"
           aria-haspopup="listbox"
@@ -51,7 +51,7 @@ const open = computed({
           data-testid="daemon-button"
           @click="open = !open"
         >
-          <span class="absolute inset-y-0 left-0 flex w-5 items-center justify-center" aria-hidden="true">
+          <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center" aria-hidden="true">
             <span class="h-1.5 w-1.5 rounded-full" :class="dot" data-testid="daemon-dot" />
           </span>
           <span class="min-w-0 truncate" :class="state === 'open' ? 'text-muted' : 'text-warning'" data-testid="daemon-name">{{ label }}</span>

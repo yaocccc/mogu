@@ -32,7 +32,7 @@ const card = computed(() => {
       calls.length && t(calls.length + ' calls', calls.length + ' 次调用'),
       workers && workers + ' worker', seconds && seconds + 's',
     ].filter(Boolean).join(' · ')
-    return { icon: 'sparkles', summary, meta, calls, output, failed: status === 'failed' }
+    return { icon: 'sparkles', summary, meta, duration: seconds && seconds + 's', calls, output, failed: status === 'failed' }
   }
   return { icon: 'tool', summary: toolSummary(item.arguments), meta: tokenBadge(item.estimatedTokens), output: item.text }
 })
@@ -45,7 +45,7 @@ const args = computed(() => {
 </script>
 
 <template>
-  <ToolShell v-bind="props" :icon="card.icon" :summary="card.summary" :meta="card.meta">
+  <ToolShell v-bind="props" :icon="card.icon" :summary="card.summary" :meta="card.meta" :duration="card.duration">
     <div v-if="card.command" class="border-b border-line px-3 py-1.5">
       <pre class="mg-log"><span class="select-none text-dim">$ </span>{{ command.text }}<span v-if="command.hidden" class="text-dim"> …</span></pre>
     </div>

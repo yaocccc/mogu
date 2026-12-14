@@ -5,6 +5,7 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, h, provide, reactive, type Component } from 'vue'
 import type { Item } from '@/protocol/types'
 import { resolveToolCard } from '@/ext'
+import { toolRowKey } from '@/ui/ToolFrame.vue'
 import { language } from '@/lib/i18n'
 import { closeInspector, ui } from '@/stores/ui'
 import { install } from './index'
@@ -137,6 +138,21 @@ describe('built-in tool cards', () => {
     expect(w.find('[data-testid="call-list"]').text()).toContain('read')
     expect(w.find('[data-testid="tool-output"]').text()).toBe('RESULT')
     expect(w.find('[data-testid="code-view"]').exists()).toBe(false)
+  })
+
+  it('codemode in a group shows the script wall time, not nested call metadata or tokens', () => {
+    const item: Item = {
+      id: 'script-row', role: 'tool', toolName: 'codemode', hasResult: true,
+      arguments: { code: 'return await tools.read({})' },
+      details: { calls: [{ name: 'read', durationMs: 400 }] },
+      text: 'Script completed\nWall time 2.0 seconds\nOutput:\nRESULT',
+    }
+    const w = mount(resolveToolCard(item)!.card as Component, {
+      props: { item, tab: null, session: '', readonly: true },
+      global: { provide: { [toolRowKey]: { grouped: true, meta: '≈1k', pin: () => {} } } },
+    })
+    expect(w.get('[data-testid="tool-head"]').text()).toContain('2.0s')
+    expect(w.text()).not.toMatch(/calls|≈1k/)
   })
 
   it('codemode: worker() calls are named by what they do', async () => {
