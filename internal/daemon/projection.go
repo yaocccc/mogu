@@ -186,6 +186,10 @@ func titleOf(s *session.State) string {
 func (h *handle) meta() proto.SessionMeta {
 	s := &h.state
 	routeBusy := h.routes.inFlight()
+	if p := h.routes.piSettlement; p.stopped() && p.retainedQueue {
+		// Only the display can discount turns still awaiting independent idle proof.
+		routeBusy = h.routes.sending != nil || h.routes.compact != nil
+	}
 	status := proto.StatusIdle
 	switch {
 	case len(h.dialogs) > 0:
@@ -233,6 +237,16 @@ func sameNonText(a, b view.Item) bool {
 		(a.Compaction == b.Compaction || a.Compaction != nil && b.Compaction != nil && *a.Compaction == *b.Compaction)
 }
 func (h *handle) publish() {
+	// Either queue_update or the refresh after clear_queue can project the
+	// empty queue first. Remember the stopped run across that transition.
+	if p := h.routes.piSettlement; p.stopped() {
+		if len(h.state.Steering)+len(h.state.FollowUp) > 0 {
+			p.retainedQueue = true
+		} else if p.retainedQueue && len(h.snapshot.Meta.Steering)+len(h.snapshot.Meta.FollowUp) > 0 {
+			p.delay = 0
+			h.checkPiSettlement()
+		}
+	}
 	busy := h.busy()
 	wasBusy := h.routes.wasBusy
 	h.routes.wasBusy = busy

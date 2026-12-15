@@ -179,9 +179,12 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 type piSettlement struct {
 	client                *rpc.Client
 	failed, queueOnly     bool
+	retainedQueue         bool
 	probing, waitingLocal bool
 	delay                 time.Duration
 }
+
+func (p *piSettlement) stopped() bool { return p != nil && p.failed }
 
 func (h *handle) clearPiSettlement() {
 	h.routes.piSettlement, h.routes.piRetry = nil, nil

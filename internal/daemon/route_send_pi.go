@@ -85,8 +85,21 @@ func (h *handle) refreshPiRoute(j *routeInput, remaining int, deadline time.Time
 	})
 }
 
-func (h *handle) applyPiRoute(j *routeInput, seq uint64, remaining int, deadline time.Time) {
+// A failed settlement can overtake either the refresh or the final model
+// check. Recheck before setters and again before attempting the prompt.
+func (h *handle) piRouteStillValid(j *routeInput) bool {
 	if h.routes.sending != j {
+		return false
+	}
+	if j.v.Intent != "next" && h.routes.piSettlement.stopped() {
+		h.routeNotWritten(j, "writer_busy")
+		return false
+	}
+	return true
+}
+
+func (h *handle) applyPiRoute(j *routeInput, seq uint64, remaining int, deadline time.Time) {
+	if !h.piRouteStillValid(j) {
 		return
 	}
 	var settings []pirpc.Command
@@ -155,7 +168,7 @@ func (h *handle) applyPiRoute(j *routeInput, seq uint64, remaining int, deadline
 }
 
 func (h *handle) writePiRoute(j *routeInput, seq uint64, appliedSettings bool) {
-	if h.routes.sending != j {
+	if !h.piRouteStillValid(j) {
 		return
 	}
 	needsIdle := appliedSettings || j.v.Intent == "next"

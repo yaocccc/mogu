@@ -1,6 +1,47 @@
 package daemon
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+// The clear_queue reply can overtake queue_update. A retry that still saw
+// the old queue must not keep the stopped turn on its long backoff.
+func TestPiStoppedQueueDrain(t *testing.T) {
+	h := newHandle(&Server{}, "", "/fixture")
+	h.client = &rpc.Client{}
+	r := &h.routes
+	r.turns = map[string][]catalog.Operation{"": {{ID: "run"}}}
+	r.paused = true
+	h.state.Steering = []string{"pending"}
+	h.publish()
+	if !h.snapshot.Meta.Busy {
+		t.Fatal("paused queue without a settled event hid the running turn")
+	}
+	p := &piSettlement{client: h.client, failed: true, delay: 10 * time.Second}
+	r.piSettlement = p
+	h.publish()
+	if h.snapshot.Meta.Busy || !r.inFlight() {
+		t.Fatal("stopped turn should block dispatch, not display as running")
+	}
+
+	// Hold a write receipt so the immediate recheck must wait locally.
+	r.sending = &routeInput{}
+	h.state.Steering = nil
+	h.publish()
+	if !p.waitingLocal || p.delay >= time.Second || r.piRetry == nil || !h.snapshot.Meta.Busy {
+		t.Fatal("draining the queue did not wake settlement or hid a pending write")
+	}
+	r.sending = nil
+	h.publish()
+	if h.snapshot.Meta.Status != proto.StatusIdle || !r.inFlight() {
+		t.Fatal("draining the queue reactivated or prematurely settled the turn")
+	}
+}
 
 // Evidence read while a client create was pending must not survive the
 // recorded result, even if that read is still in flight. A fresh failure must

@@ -30,7 +30,8 @@ func (h *handle) routeAdmissionBusy() bool {
 	return h.routes.inFlight() || h.dialogOrRunActive()
 }
 func (h *handle) activeIntentAvailable(route, thinking string) bool {
-	return len(h.routes.queue) == 0 && h.routes.sending == nil && h.routeAdmissionBusy() && h.routes.active == route && h.routes.activeThinking == thinking
+	r := &h.routes
+	return !r.piSettlement.stopped() && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
 }
 func (h *handle) routePresentation() (string, []string) {
 	r := &h.routes
