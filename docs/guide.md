@@ -204,7 +204,7 @@ The examples inherit the native directories. You can set an instance’s `root` 
 
 Current images follow the target’s capabilities. Past images, reasoning, tool calls and results stay behind. [`handoff.maxBytes`](#mogudjson), model capacity and transport limits bound the excerpt. The original task, user constraints and recent exchanges take priority. Further switches expand earlier handoff text without accessing the original sessions.
 
-**Archive or delete?** Archiving is the former hide feature (same protocol) and keeps native history. Permanent deletion removes native history and cannot be undone. For Codex and legacy mixed sessions, one confirmation covers every native member, including all Codex-spawned descendant threads. If an older Codex lacks deletion support or a fork or attached thread still references the history, you can confirm archiving separately.
+**Archive or delete?** Archiving is the former hide feature (same protocol) and keeps native history. Permanent deletion removes native history and cannot be undone. If a single Pi session’s history file is already gone, you can still delete it the usual way without recreating the file. For Codex and legacy mixed sessions, one confirmation covers every native member, including all Codex-spawned descendant threads. If an older Codex lacks deletion support or a fork or attached thread still references the history, you can confirm archiving separately.
 
 In Web search results, use **⋯** (`Shift+F10`) to rename, archive or delete. **Archived** also lists previously hidden sessions. Select one to restore and open it. The menu’s **Restore** action (in place of **Archive**) keeps the search and group without opening the session.
 

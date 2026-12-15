@@ -159,6 +159,8 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 `sessions.rename` 接受 `logicalId,name`；任何 Pi 实例上的单原生纯 Pi 会话都会写入原生名称；非 Pi 或混合会话仅更新 Mogu 别名。`sessions.delete {logicalId}` 删除该单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。按 `logicalId` 删除时，`force` 不能绕过忙碌（含运行中的旧式 prompt）或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。按 `logicalId` 删除须先确认已绑定的写者空闲。已协商 `logicalSessionsV1` 的客户端按 `logicalId` 或 `file` 改名、删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲，而非旧协议兼容性。单是 `session.selectRoute` 不会使客户端失去此权限；未协商客户端仍受旧协议限制。只有按 `file` 删除才能强停旧式 prompt，不能绕过未结清的路由操作。
 
+协商 `logicalSessionsV1` 后，若单原生 Pi 会话的 `.jsonl` 已丢失，仍可用 `sessions.delete` 永久删除该条目。列表中已确认缺失的条目不再提供旧路径，而以 `nativeDelete` 提示按 `logicalId` 删除；归档条目用 `archivedId`。缓存的默认 Pi `file` 必须唯一匹配一条未归档记录才能用于清理缺失条目。原实例须在核实原存储根目录后确认文件缺失。仅凭列表状态、根目录不可用、符号链接、文件替换或权限错误不能判定缺失。若仍有写者或未决操作，即使 `force` 也会拒绝。成功后仅在索引中标记永久删除，保留归属和收据，不删除任何文件。
+
 若要**仅在会话仍归档时删除**，协商 `logicalSessionsV1` 后，对每个已确认的会话分别发送 `sessions.delete {"archivedId":"…"}`，值取该行的 `logicalId`。不要同时传 `file`、`logicalId` 或 `force`。daemon 会在取得与 `sessions.restore` 相同的互斥预留后复核归档状态；若会话已可见，返回 `unavailable/delete_changed`。原生删除限制与 `deleteAll` 确认要求不变。旧 daemon 会忽略 `archivedId`，因缺少目标而拒绝请求。禁止改用其他寻址方式重试。
 
 对于纯 Codex 或混合会话，若所选行或会话元数据带有 `deleteAll`，应先告知用户将永久删除**所有原生会话及 Codex 派生的所有子线程**。用户确认后发送 `sessions.delete {"logicalId":"…","deleteAll":"…"}`，原样回传该行的值。不要传 `file`，也不要从当前路由推断删除范围。缺少确认值时，这类会话仍返回 `unavailable/hide_only`。成员变化后旧值失效（`delete_changed`），需刷新再确认。

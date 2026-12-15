@@ -23,14 +23,23 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	return len(members) == 1 && h.s.nativePiOwner(members[0]), h.s.deleteAllHint(h.logicalID, members)
 }
 
+// A sole Pi member can also be removed after confirmed loss. Mixed deletion
+// independently requires every remaining member to be available.
 func (s *Server) nativePiOwner(m catalog.Member) bool {
-	if m.Key.Kind != "pi" || m.Availability != "available" || s.backends == nil {
-		return false
+	return s.piDeleteOwner(m) != nil
+}
+
+func (s *Server) piDeleteOwner(m catalog.Member) *pi.Driver {
+	if m.Key.Kind != "pi" || m.Availability != "available" && m.Availability != "missing" || s.backends == nil {
+		return nil
 	}
 	i, ok := s.backends.Lookup(m.Instance)
 	d, piOwner := i.Driver.(*pi.Driver)
 	tag, _, loc := pi.SplitLocator(m.Key)
-	return ok && piOwner && d.DiscoveryNamespace() == m.Key.Namespace && loc && tag != ""
+	if !ok || i.Kind != "pi" || !piOwner || d.DiscoveryNamespace() != m.Key.Namespace || !loc || tag == "" {
+		return nil
+	}
+	return d
 }
 
 // Never use a caller's file, or an instance alias, to authorize mutation.
@@ -44,6 +53,8 @@ func (s *Server) mutateLogicalPi(ctx context.Context, row catalog.Logical, m cat
 		if err != nil {
 			return err
 		}
+	} else if d := s.missingPiDriver(ctx, m); d != nil {
+		return s.deleteMissingPi(ctx, row, m, d, false)
 	}
 	check := func(ctx context.Context) error { return s.index.CheckPiMutation(ctx, row.ID, m.Key) }
 	record := func() error {
@@ -119,6 +130,7 @@ const (
 	deletePi mutationKind = iota
 	renamePi
 	deleteAllMembers
+	deleteMissingPi
 )
 
 func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, kind mutationKind, name string, check func(context.Context) error, mutate func(nativeCommit) error) error {
@@ -151,6 +163,11 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 		// CheckDeleteAll still requires the turn to have actually terminated.
 		b := h.routes.checkpoint
 		blocked := b != nil && (kind != deleteAllMembers || b.probing || !b.unverifiedHandoff)
+		// A missing file never authorizes closing or forcing a writer.
+		if kind == deleteMissingPi && h.scopedMutationBusy(false) {
+			done <- logicalUnavailable("writer_busy")
+			return
+		}
 		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.inFlight() || h.busy() || blocked || h.routes.hasDebt() || len(h.routes.queue) > 0 || h.routes.closing != nil || h.routes.cleanupFenced || h.routes.legacySetting || h.client != nil {
 			done <- logicalUnavailable("writer_busy")
 			return
@@ -167,6 +184,9 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 				} else if kind == renamePi {
 					h.state.Name = name
 				} else {
+					if kind == deleteMissingPi {
+						h.created = false // retire must not try to unlink an empty draft
+					}
 					h.retire("deleted")
 				}
 			}

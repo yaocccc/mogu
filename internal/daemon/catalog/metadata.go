@@ -13,11 +13,15 @@ func (s *Store) Aliases(ctx context.Context, k driver.NativeKey) ([]string, erro
 	return collect(ctx, s.db, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
 }
 
+// piMutationSettled requires an outer logical_sessions l with at most
+// one segment and no pending submit. Pair it with noUnresolved.
+const piMutationSettled = `(SELECT count(*) FROM segments WHERE logical_id=l.logical_id)<=1 AND NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN ` + submitKinds + ` AND stage IN ('registered','queued','send_attempting','accepted','unknown'))`
+
 // CheckPiMutation admits a logical native mutation only for an authenticated
 // sole native reference, without pending delivery or transfer work. The daemon
 // serializes the check with local opens and the member's actor.
 func (s *Store) CheckPiMutation(ctx context.Context, id string, k driver.NativeKey) error {
-	if err := checkPredicate(ctx, s.db, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` AND (SELECT count(*) FROM segments WHERE logical_id=l.logical_id)<=1 AND NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k)); err != nil {
+	if err := checkPredicate(ctx, s.db, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+purePiMember+` AND `+piMutationSettled+`)`, id, keyID(k)); err != nil {
 		return err
 	}
 	return noUnresolved(ctx, s.db, id)

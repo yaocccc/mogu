@@ -287,7 +287,11 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		if len(ms) == 1 {
 			titleMember = ms[0]
 			a.NativeID = ms[0].Key.ID
-			a.File = s.legacyPath(ms[0])
+			// A missing file's old path could now identify another session.
+			// Have clients delete the indexed owner by logical ID instead.
+			if ms[0].Availability != "missing" {
+				a.File = s.legacyPath(ms[0])
+			}
 			a.NativeDelete = a.File == "" && s.nativePiOwner(ms[0])
 		}
 		// Reuse an opened reader's bounded display title without parsing

@@ -308,8 +308,14 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	s.disk.Lock()
 	var identity session.MutationIdentity
 	var target piMutationTarget
-	if v.File, err = s.sessionPath(v.File, false); err == nil {
+	file := v.File
+	if v.File, err = s.sessionPath(file, false); err == nil {
 		identity, err = session.CaptureMutationIdentity(v.File)
+	}
+	if !v.rename && p.logical.Load() && errors.Is(err, os.ErrNotExist) && file == filepath.Clean(file) {
+		s.disk.Unlock() // the logical reservation must precede the disk lock
+		p.reply(id, nil, s.deleteMissingPiFile(p.ctx, file, v.LogicalID))
+		return
 	}
 	if err == nil {
 		target, err = s.piMutationTarget(p.ctx, v.File, v.LogicalID, p.logical.Load())

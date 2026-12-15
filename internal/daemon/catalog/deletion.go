@@ -42,10 +42,14 @@ func (s *Store) CheckDeleteAll(ctx context.Context, id string, expected []Member
 // the remaining members. Discovery alone can never supply this evidence.
 func (s *Store) RecordMemberDeletion(ctx context.Context, id string, k driver.NativeKey, count int) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		tx.update(`UPDATE native_sessions SET availability='deleted'
-			WHERE logical_id=? AND native_key=? AND driver=? AND availability IN ('available','missing')
-			AND (SELECT count(*) FROM native_sessions WHERE logical_id=?)=?`, id, keyID(k), k.Kind, id, count)
-		tx.exec(`UPDATE logical_sessions SET hidden=1 WHERE logical_id=? AND NOT `+restorable, id)
-		return tx.err
+		return tx.recordMemberDeletion(id, k, count)
 	})
+}
+
+func (tx *writeTx) recordMemberDeletion(id string, k driver.NativeKey, count int) error {
+	tx.update(`UPDATE native_sessions SET availability='deleted'
+		WHERE logical_id=? AND native_key=? AND driver=? AND availability IN ('available','missing')
+		AND (SELECT count(*) FROM native_sessions WHERE logical_id=?)=?`, id, keyID(k), k.Kind, id, count)
+	tx.exec(`UPDATE logical_sessions SET hidden=1 WHERE logical_id=? AND NOT `+restorable, id)
+	return tx.err
 }
