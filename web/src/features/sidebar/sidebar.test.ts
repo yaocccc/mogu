@@ -1342,7 +1342,7 @@ describe('Sidebar component', () => {
     expect(tab.snapshot?.meta.plan).toHaveLength(3)
     const w = mount(TodoPanel, { attachTo: document.body })
     const heading = w.get('[data-testid="todo-heading"]')
-    expect(heading.text()).toBe('TODOS2/3' + long)
+    expect(heading.text()).toBe('PLAN2/3' + long)
     expect(heading.attributes('aria-expanded')).toBe('false')
     expect(heading.get('[data-testid="todo-current"]').classes()).toContain('truncate')
     expect(heading.find('.animate-spin').exists()).toBe(false)
@@ -1351,8 +1351,8 @@ describe('Sidebar component', () => {
     expect(heading.get('[data-testid="todo-chevron"] svg').classes()).toContain('-rotate-90')
     expect(w.find('[data-testid="todo-list"]').exists()).toBe(false)
     await heading.trigger('click')
-    expect(heading.text()).toBe('TODOS2/3')
-    expect(heading.get('.text-accent').text()).toBe('TODOS')
+    expect(heading.text()).toBe('PLAN2/3')
+    expect(heading.get('.text-accent').text()).toBe('PLAN')
     expect(heading.attributes('aria-expanded')).toBe('true')
     const steps = w.findAll('[data-testid="todo-step"]')
     expect(steps.map((s) => s.attributes('data-status'))).toEqual(['completed', 'in_progress', 'pending'])
@@ -1395,16 +1395,17 @@ describe('Sidebar component', () => {
 
     tab.snapshot = snapshot('h1', 2, [], { plan: [plan[0], plan[2]] })
     await nextTick()
-    expect(heading.text()).toBe('TODOS1/2') // no step in progress: count only
+    expect(heading.text()).toBe('PLAN1/2') // no step in progress: count only
     expect(heading.attributes('aria-expanded')).toBe('true')
     await heading.trigger('click')
-    expect(heading.text()).toBe('TODOS1/2') // don't substitute a pending goal
+    expect(heading.text()).toBe('PLAN1/2') // don't substitute a pending goal
     await heading.trigger('click')
     tab.snapshot = snapshot('h1', 3, [], { plan: plan.map((s) => ({ ...s, status: 'completed' })) })
     await nextTick()
-    expect(heading.text()).toMatch(/^3\/3 (All done|全部完成)$/)
+    expect(heading.text()).toBe('PLAN3/3')
     expect(heading.find('[data-testid="todo-chevron"]').exists()).toBe(false) // only the green check
-    expect(heading.find('.bg-success').exists()).toBe(true)
+    expect(heading.find('.text-success svg').exists()).toBe(true)
+    expect(heading.attributes('aria-label')).toMatch(/^PLAN 3\/3 · (Completed|已完成)$/)
     expect(heading.attributes('aria-expanded')).toBe('false')
     expect(w.find('[data-testid="todo-list"]').exists()).toBe(false)
     await heading.trigger('click') // review while the summary is still visible
@@ -1414,23 +1415,23 @@ describe('Sidebar component', () => {
     await nextTick()
     expect(heading.attributes('aria-expanded')).toBe('true') // disclosure preference survives completion
     await heading.trigger('click')
-    expect(heading.text()).toBe('TODOS2/3' + long)
+    expect(heading.text()).toBe('PLAN2/3' + long)
     expect(heading.attributes('aria-expanded')).toBe('false')
     // A blank goal has no summary; the first in-progress step gets one line.
     tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: '  ', status: 'in_progress' }, { id: 'b', goal: 'two\n\tlines\x07', status: 'in_progress' }] })
     await nextTick()
-    expect(heading.text()).toBe('TODOS1/2')
+    expect(heading.text()).toBe('PLAN1/2')
     tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'b', goal: 'two\n\tlines\x07', status: 'in_progress' }, { id: 'c', goal: 'later', status: 'in_progress' }] })
     await nextTick()
-    expect(heading.text()).toBe('TODOS1/2two lines')
+    expect(heading.text()).toBe('PLAN1/2two lines')
     // Out of order: show the running step's index, not the number done + 1.
     tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: 'A', status: 'pending' }, { id: 'b', goal: 'B', status: 'completed' }, { id: 'c', goal: 'C', status: 'in_progress' }, { id: 'd', goal: 'D', status: 'pending' }] })
     await nextTick()
-    expect(heading.text()).toBe('TODOS3/4C')
+    expect(heading.text()).toBe('PLAN3/4C')
     // Three done, fourth running: n/n but still a live heading.
     tab.snapshot = snapshot('h1', 4, [], { plan: [{ id: 'a', goal: 'A', status: 'completed' }, { id: 'b', goal: 'B', status: 'completed' }, { id: 'c', goal: 'C', status: 'completed' }, { id: 'd', goal: '同步双语文档', status: 'in_progress' }] })
     await nextTick()
-    expect(heading.text()).toBe('TODOS4/4同步双语文档')
+    expect(heading.text()).toBe('PLAN4/4同步双语文档')
     tab.snapshot = snapshot('h1', 5, [], { plan: [] })
     await nextTick()
     expect(w.find('[data-testid="todo"]').exists()).toBe(false)
@@ -1465,20 +1466,20 @@ describe('Sidebar component', () => {
     tab.snapshot = snapshot('a', 3, [], { extensions: [other, ...invalid, first, next] })
     await nextTick()
     expect(bottom.findAll(todo)).toHaveLength(1)
-    expect(bottom.get(todo).text()).toBe('TODOS1/1<img src=x>')
+    expect(bottom.get(todo).text()).toBe('PLAN1/1<img src=x>')
     expect(bottom.find('img').exists()).toBe(false)
 
     // A valid empty view clears both the next candidate and legacy fallback.
     env.daemonStore.daemon.info = info({ features: ['pluginsV1'], planPlacement: 'sidebar' })
     tab.snapshot = snapshot('a', 4, [], { plan: legacy, extensions: [next] })
     await nextTick()
-    expect(bottom.get(todo).text()).toBe('TODOS1/1Public task')
+    expect(bottom.get(todo).text()).toBe('PLAN1/1Public task')
     tab.snapshot = snapshot('a', 5, [], { plan: legacy, extensions: [view('clear', { steps: [] }), next] })
     await nextTick()
     expect(bottom.find(todo).exists()).toBe(false)
     tab.snapshot = snapshot('a', 6, [], { plan: legacy, extensions: [other] })
     await nextTick()
-    expect(bottom.get(todo).text()).toBe('TODOS1/1Legacy task')
+    expect(bottom.get(todo).text()).toBe('PLAN1/1Legacy task')
     tab.snapshot = snapshot('a', 7, [])
     await nextTick()
     expect(bottom.find(todo).exists()).toBe(false)
@@ -1505,7 +1506,7 @@ describe('Sidebar component', () => {
     const shown = () => w.find('[data-testid="todo"]').exists()
     expect(shown()).toBe(true)
     // The last step running is not complete: no countdown.
-    expect(w.get('[data-testid="todo-heading"]').text()).toBe('TODOS2/2')
+    expect(w.get('[data-testid="todo-heading"]').text()).toBe('PLAN2/2')
     await vi.advanceTimersByTimeAsync(PLAN_LINGER_MS * 2)
     await nextTick()
     expect(shown()).toBe(true)
@@ -1520,7 +1521,7 @@ describe('Sidebar component', () => {
     w = mount(TodoPanel, { attachTo: document.body })
     await nextTick()
     expect(shown()).toBe(true)
-    expect(w.get('[data-testid="todo-heading"]').text()).toMatch(/^2\/2 (All done|全部完成)$/)
+    expect(w.get('[data-testid="todo-heading"]').text()).toBe('PLAN2/2')
     await vi.advanceTimersByTimeAsync(1000)
     await nextTick()
     expect(shown()).toBe(false)
@@ -1578,7 +1579,7 @@ describe('Sidebar component', () => {
     expect(shown()).toBe(true)
     a.snapshot = withTodos('h1', 4, done)
     await nextTick()
-    expect(w.get('[data-testid="todo-heading"]').text()).toMatch(/^2\/2 (All done|全部完成)$/)
+    expect(w.get('[data-testid="todo-heading"]').text()).toBe('PLAN2/2')
     // Leaving within the linger and coming back does not show it again.
     env.sessions.sessions.activeId = b.id
     await nextTick()
@@ -1678,7 +1679,7 @@ describe('Sidebar component', () => {
       expect(placement()).toEqual([1, 0, 0])
       expect(loadPref('todosPosition', '')).toBe(oldPosition)
     }
-    expect(bottom.get(heading).text()).toBe('TODOS1/1第一步')
+    expect(bottom.get(heading).text()).toBe('PLAN1/1第一步')
     // Bottom todos sit directly above the working line, below other hints.
     const order = [...bottom.element.querySelectorAll('[data-testid]')].map(e => e.getAttribute('data-testid'))
       .filter(id => ['notice', 'handoff', 'todo', 'working'].includes(id!))
@@ -1688,7 +1689,7 @@ describe('Sidebar component', () => {
     expect(bottom.get('[data-testid="todo-list"]').attributes('style')).toContain('max-height: 28px')
     await plugin('sidebar')
     expect(placement()).toEqual([1, 0, 0])
-    expect(bottom.get(heading).text()).toBe('TODOS1/1')
+    expect(bottom.get(heading).text()).toBe('PLAN1/1')
     expect(bottom.get(heading).attributes('aria-expanded')).toBe('true')
 
     const second = await open('b', 'Other task')
@@ -1743,7 +1744,7 @@ describe('Sidebar component', () => {
   })
 
   it('shows plugin sidebar items as plain text and follows full replacements', async () => {
-    const env = await boot([], { features: ['pluginsV1'], pluginSidebar: [{ id: 'pin.note', title: 'Pinned\nnote', text: 'buy milk' }] })
+    const env = await boot([], { features: ['pluginsV1'], pluginSidebar: [{ id: 'notes.note', title: 'Pinned\nnote', text: 'buy milk' }] })
     const PluginPanel = (await import('./PluginPanel.vue')).default
     const w = mount(PluginPanel, { attachTo: document.body })
     await nextTick()
@@ -1793,7 +1794,7 @@ describe('Sidebar component', () => {
   })
 
   it('ignores plugin sidebar items from a daemon without pluginsV1', async () => {
-    const env = await boot([], { pluginSidebar: [{ id: 'pin.note', title: 'Pinned', text: 'x' }] })
+    const env = await boot([], { pluginSidebar: [{ id: 'notes.note', title: 'Pinned', text: 'x' }] })
     const PluginPanel = (await import('./PluginPanel.vue')).default
     const w = mount(PluginPanel)
     env.sock().event('plugins.sidebarChanged', { items: [{ id: 'a.x', title: 'A', text: 'x' }] })

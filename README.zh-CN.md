@@ -99,8 +99,9 @@ npm run dev
 - 多个客户端可以同时查看同一会话，共享实时更新。
 - 主机批准配对后，TUI 和 Web 自动保存凭据并进入该工作区。Web 还可按 daemon 单独开启「启动时关注活跃会话」。
 - 手机 Web 顶栏显示当前 daemon 和新会话按钮，布局适配软键盘与安全区。触屏手机按 Enter 换行，点「发送」发送。
-- 空会话显示 Dashboard：活动热力图、Token 与模型用量、Git 工作区和套餐额度。
-- 项目和历史；[自用示例 `planTodos`](docs/guide.zh-CN.md#lua-插件试用) 可在消息区底部展示 Pi 的 `update_plan` 工具返回的计划；显示设置（包括界面语言：English 或简体中文）只保存在各自的客户端（`/setting`）。
+- 空会话的 Dashboard 显示活动热力图、Token 与模型用量、Git 工作区和插件卡片。进入 `/setting dashboard` 可单独排序或隐藏每张卡片。
+- 在 `/setting plugins` → **Todo** 中分别设置[共享清单](docs/guide.zh-CN.md#共享待办-todo)在首页和侧栏的显隐。`TODO` 卡片显示已完成数和总数。勾选后任务留在原位，显示绿色勾号，文字变暗并划线。再点一次可恢复为未完成。悬停后点击行尾叉号可单独删除该任务。用 `/todo_clear done` 清理已完成项，`/todo_clear` 清空全部。
+- [Plan](examples/plugins/plan.lua) 在输入框上方显示 Pi 自动更新的会话执行计划 `PLAN`。[Quota](examples/plugins/quota.lua) 在首页 `QUOTA` 卡片和侧栏底栏显示每周剩余额度。显示设置和界面语言保存在各自的客户端（`/setting`）。
 - 同一实例内发送会继续当前会话。跨实例发送会新建独立会话，切回也会新建。新会话的首条消息包含公开对话的 Markdown 节选和本次请求。切换前请确认[目标后端能收到哪些内容](docs/guide.zh-CN.md#选择后端)。
 
 ## 安全与数据
@@ -181,6 +182,7 @@ npm run dev
 - **首次运行**增加 `mogud init`、离线 `mogud doctor`、统一版本输出和免账号体验命令 `make dev`。
 - **会话历史**支持归档和恢复、按后端筛选、每页 20 条的索引列表和跨页搜索。原生历史经核实已缺失时，可以清理相应归档记录。
 - **会话状态**修复 Pi 保留排队输入时的中止标记，限制草稿创建恢复的影响范围。Web 翻页后按会话身份保留选中项，跨主机查看对话时保留工作区的历史列表。
+- **Lua 插件**支持按插件保存数据和交互式卡片。[todo.lua](examples/plugins/todo.lua) 在首页和侧栏共享同一份待办。
 
 ### 后续方向
 
@@ -189,7 +191,7 @@ npm run dev
 | 方向 | 已有基础 | 计划 |
 | --- | --- | --- |
 | 更多客户端 | TUI 和早期 Web 客户端共用[公开协议](docs/protocol.zh-CN.md)，显示偏好由各客户端保存 | 完善 Web 客户端，提供 Android 等客户端，保持第三方客户端同等访问能力 |
-| 插件系统 | 试用：显式启用的 Lua 插件在 mogud 中运行，可处理轮次事件、添加 `/todo` 等斜杠命令，显示纯文本 Dashboard 卡片，在侧栏固定显示纯文本，并启用会话计划（todos），可用 `/reload` 重载，见[示例](examples/plugins)（[使用说明](docs/guide.zh-CN.md#lua-插件试用)） | 让用户通过插件替换集成或提供 Dashboard 内容 |
+| 插件系统 | 试用：显式启用的 Lua 插件在 mogud 中运行，可处理轮次事件、添加 `/todo` 等斜杠命令，保存插件数据，在 Dashboard 和侧栏提供可点击的卡片，并启用会话执行计划（PLAN），可用 `/reload` 重载，见[示例](examples/plugins)（[使用说明](docs/guide.zh-CN.md#lua-插件试用)） | 让用户通过插件替换集成或提供 Dashboard 内容 |
 | 更多后端 | daemon 已适配 Pi 与原生 Codex App Server，客户端不接触原生文件和进程 | 后续评估 Claude Code 和 ACP（目前均不可配置），保持协议向后兼容 |
 | 多机部署 | 客户端保留一个前台工作区；本次连过的多台 daemon 的会话一起留在「活跃」列表中，选中即在所属 daemon 上打开，不切换工作区。Web 可按 daemon 选择启动时关注其活跃会话 | 在同一客户端更完整地使用多台机器，例如 TUI 跨重启恢复多机列表和更多跨 daemon 视图 |
 | 中继 | 目前可通过可信私网、SSH 隧道或 TLS 反向代理直连 | 通过中继转发经过认证的 WebSocket 通信，让客户端与 daemon 无需直连 |

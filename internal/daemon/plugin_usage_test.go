@@ -301,3 +301,95 @@ func TestPluginUsageSaveEmptyGroup(t *testing.T) {
 	state, ok = readPluginUsage(filepath.Join(dir, pluginUsageFile))
 	require.That(t, ok && state.Items != nil && len(state.Items) == 0 && len(state.Disabled) == 2, state)
 }
+
+func TestQuotaExampleUpgrade(t *testing.T) {
+	t.Run("startup", func(t *testing.T) { checkQuotaUpgrade(t, false) })
+	t.Run("reload", func(t *testing.T) { checkQuotaUpgrade(t, true) })
+}
+
+func checkQuotaUpgrade(t *testing.T, hot bool) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
+	code, err := os.ReadFile("../../examples/plugins/quota.lua")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "quota.lua"), code, 0600))
+	if hot {
+		legacy := strings.Replace(string(code), `id = "quota"`, `id = "planUsage"`, 1)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "planUsage.lua"), []byte(legacy), 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "mogud.json"), []byte(`{"plugins":["quota"],"backends":[]}`), 0600))
+	source := plugin.UsageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
+	other := disabledUsage{"unrelated", source}
+	old := pluginUsageState{Disabled: []disabledUsage{{"planUsage", source}, other}, Items: []usageItem{{source, "Claude"}}}
+	path := filepath.Join(dir, pluginUsageFile)
+	before := marshal(old)
+	require.NoError(t, os.WriteFile(path, before, 0600))
+	var calls atomic.Int32
+	fake := pluginUsageDriver{usageTestDriver{providers: []string{"anthropic"}, read: func(context.Context, string) ([]driver.PlanQuota, error) {
+		calls.Add(1)
+		return []driver.PlanQuota{{Provider: "anthropic", Item: "claude", Label: "Claude"}}, nil
+	}}}
+	start := func(ids ...string) *Server {
+		t.Helper()
+		reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: fake})
+		require.NoError(t, err)
+		s, err := New(Config{Token: "test", Backends: reg, StateDir: dir, Plugins: ids})
+		require.NoError(t, err)
+		return s
+	}
+	func() {
+		var s *Server
+		if hot {
+			s = start("planUsage")
+		} else {
+			s = start("quota")
+		}
+		defer s.Close()
+		if hot {
+			// A direct reload from the old ID can stage quota against cached
+			// values even if all upstream requests are currently suppressed.
+			s.plugins.manager.SetPlans([]plugin.Plan{{
+				InstanceID: "pi", Provider: "anthropic", Item: "claude", Label: "Claude",
+				Known: true, WindowMinutes: 10080, RemainingPercent: 42,
+			}})
+			require.NoError(t, s.Reload())
+			_, cards := s.plugins.manager.DashboardSnapshot()
+			require.That(t, len(cards) == 0, "disabled cached quota leaked on reload")
+		}
+		s.reloadMu.Lock()
+		defer s.reloadMu.Unlock()
+		list, err := s.pluginSettings(proto.PluginSetEnabledParams{})
+		require.NoError(t, err)
+		require.That(t, slices.ContainsFunc(list.UsageSources, func(row proto.PluginUsageSource) bool {
+			return row.ID == "quota" && !row.Enabled && row.Item == "claude"
+		}), list)
+		require.That(t, !s.plugins.manager.WantsUsage("pi", "anthropic", []string{"claude"}) && calls.Load() == 0)
+		unchanged, err := os.ReadFile(path)
+		require.That(t, err == nil && string(unchanged) == string(before), "read rewrote usage settings")
+		change := proto.PluginSetUsageSourceParams{ID: "quota", InstanceID: "pi", Provider: "anthropic", Item: "claude", Enabled: true}
+		require.NoError(t, s.setPluginUsageSource(&list, change))
+		require.That(t, slices.ContainsFunc(list.UsageSources, func(row proto.PluginUsageSource) bool {
+			return row.ID == "quota" && row.Enabled && row.Item == "claude"
+		}), list)
+	}()
+	after, ok := readPluginUsage(path)
+	require.That(t, ok && slices.Equal(after.Disabled, []disabledUsage{other}), after)
+	s := start("quota")
+	defer s.Close()
+	require.That(t, s.plugins.manager.WantsUsage("pi", "anthropic", []string{"claude"}))
+}
+
+func TestQuotaFilterPrecedence(t *testing.T) {
+	source := plugin.UsageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
+	old := pluginUsageState{Disabled: []disabledUsage{{"planUsage", source}}}
+	require.That(t, slices.Equal(old.filters([]string{"quota"})["quota"], []plugin.UsageSource{source}))
+	require.That(t, slices.Equal(old.forEdit("other", nil), old.Disabled))
+	// Simultaneous installations and explicit new settings take precedence.
+	require.That(t, len(old.filters([]string{"planUsage", "quota"})["quota"]) == 0)
+	newSource := source
+	newSource.Item = "other"
+	old.Disabled = append(old.Disabled, disabledUsage{"quota", newSource})
+	require.That(t, slices.Equal(old.filters([]string{"quota"})["quota"], []plugin.UsageSource{newSource}))
+}

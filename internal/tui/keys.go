@@ -47,9 +47,9 @@ var keymap = []keyHelp{
 	{text{"View", "视图"}, "mogu.settings.open", text{"Open settings", "打开设置"}},
 	{text{"View", "视图"}, "mogu.terminal.toggle", text{"Show/hide the terminal (local daemon only)", "显示/隐藏终端（仅限本机 daemon）"}},
 	{text{"View", "视图"}, "mogu.tools.toggle", text{"Expand/collapse all tool cards", "展开/折叠全部工具卡片"}},
-	{text{"View", "视图"}, "mogu.todos.toggle", text{"Expand/collapse todos", "展开/收起 todos"}},
-	{text{"View", "视图"}, "mogu.todos.up", text{"Scroll todos up", "向上滚动 todos"}},
-	{text{"View", "视图"}, "mogu.todos.down", text{"Scroll todos down", "向下滚动 todos"}},
+	{text{"View", "视图"}, "mogu.todos.toggle", text{"Expand/collapse PLAN", "展开/收起 PLAN"}},
+	{text{"View", "视图"}, "mogu.todos.up", text{"Scroll PLAN up", "向上滚动 PLAN"}},
+	{text{"View", "视图"}, "mogu.todos.down", text{"Scroll PLAN down", "向下滚动 PLAN"}},
 	{text{"View", "视图"}, "tui.altScreen.pageUp", text{"Page up", "向上翻页"}},
 	{text{"View", "视图"}, "tui.altScreen.pageDown", text{"Page down", "向下翻页"}},
 	{text{"View", "视图"}, "tui.altScreen.top", text{"Jump to the top", "跳到开头"}},
@@ -108,12 +108,12 @@ func (m *Model) helpText() string {
 		}
 		b.WriteByte('\n')
 	}
-	b.WriteString(m.tr("\nRun daemon plugin commands as /<command> (e.g. /todo), even in a draft; use /<id>.<command> (e.g. /board.todo) for conflicts. Other /commands (extensions, prompt templates, skills) go to Pi unchanged.\n"+
+	b.WriteString(m.tr("\nRun daemon plugin commands as /<command> (e.g. /todo), even in a draft; use /<id>.<command> (e.g. /todo.todo) for conflicts. Other /commands (extensions, prompt templates, skills) go to Pi unchanged.\n"+
 		"@ references files in the current session directory on the daemon host.\n"+
 		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover for actions), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, ^C copies it again.\n"+
 		"Project list: ↑↓ select · ⏎ switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
 		"Dashboard (empty-session home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (⏎/space toggle · [ ] move) and edits the greeting.",
-		"\n用 /<命令>（如 /todo）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /board.todo）。其余 /命令（扩展、提示词模板、技能）原样发送给 Pi。\n"+
+		"\n用 /<命令>（如 /todo）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /todo.todo）。其余 /命令（扩展、提示词模板、技能）原样发送给 Pi。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
 			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停显示操作按钮）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，^C 再次复制。\n"+
 			"项目列表：↑↓ 选择 · ⏎ 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+

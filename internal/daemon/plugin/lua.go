@@ -35,11 +35,13 @@ type vm struct {
 	teardown *lua.LFunction
 	inputs   inputs // fixed for each setup, command or event and its render
 	config   *lua.LTable
+	state    pluginState
 	post     func(string, lua.LValue) bool // scoped to one authorized event callback
 
 	// Frozen at the end of setup, before publication to the manager.
 	registering bool
 	commands    map[string]*lua.LFunction
+	actions     map[string]*lua.LFunction // private callbacks, never slash commands
 	events      map[string]*lua.LFunction
 	payloads    map[string]bool
 	scriptHash  [sha256.Size]byte
@@ -66,8 +68,8 @@ func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, erro
 	}
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
 	v := &vm{
-		id: id, L: L, inputs: in,
-		commands: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
+		id: id, L: L, inputs: in, state: pluginState{dir: dir, id: id},
+		commands: make(map[string]*lua.LFunction), actions: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
 		payloads: make(map[string]bool), scriptHash: sha256.Sum256(b), groupHash: configHash(config),
 	}
 	var out snapshot
@@ -147,6 +149,7 @@ func (v *vm) execute(parent context.Context, fn func() error) (err error) {
 	defer cancel()
 	defer func() {
 		v.inputs = inputs{}
+		v.state.writable = false
 		if recover() != nil {
 			err = errLua
 		}
@@ -176,6 +179,7 @@ func (v *vm) handle(j job, in inputs) (Result, snapshot, error) {
 	var result Result
 	var out snapshot
 	err := v.execute(ctx, func() error {
+		v.state.writable = j.event != "" || j.name != ""
 		if j.event != "" {
 			e := v.L.NewTable()
 			for k, value := range j.data {
@@ -185,9 +189,16 @@ func (v *vm) handle(j job, in inputs) (Result, snapshot, error) {
 			if v.callEvent(j, e) != nil {
 				return errLua
 			}
-		} else if j.name != "" && v.call(v.commands[j.name], 0, v.commandContext(j.args, &result)) != nil {
-			return errLua
+		} else if j.name != "" {
+			fn := v.commands[j.name]
+			if j.private {
+				fn = v.actions[j.name]
+			}
+			if v.call(fn, 0, v.commandContext(j.args, &result)) != nil {
+				return errLua
+			}
 		}
+		v.state.writable = false
 		var err error
 		out, err = v.render()
 		return err

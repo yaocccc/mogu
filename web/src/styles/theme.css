@@ -42,6 +42,7 @@
   --color-warning-soft: var(--mg-warning-soft);
   --color-success: var(--mg-success);
   --color-success-soft: var(--mg-success-soft);
+  --color-task-check: var(--mg-task-check);
   --color-code: var(--mg-code);
   --color-user: var(--mg-user);
   --color-hover: var(--mg-hover);

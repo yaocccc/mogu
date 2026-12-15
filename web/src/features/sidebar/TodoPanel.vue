@@ -101,24 +101,20 @@ function statusTone(s: PlanStep): string {
     <div class="px-1 py-0.5" data-testid="todo-card">
       <button
         type="button" :aria-expanded="expanded"
+        :aria-label="complete && !expanded ? `PLAN ${count} · ${t('Completed', '已完成')}` : undefined"
         class="flex h-7 w-full min-w-0 items-center rounded-control text-left text-ui font-semibold text-fg tabular-nums"
         data-testid="todo-heading" @click="toggle"
       >
-        <template v-if="complete && !expanded">
-          <span class="grid size-4 shrink-0 place-items-center rounded-full bg-success text-white">
-            <Icon name="check" :size="11" :stroke="3" />
-          </span>
-          <span class="ml-2 truncate">{{ count }} {{ t('All done', '全部完成') }}</span>
-        </template>
-        <template v-else>
-          <!-- Align the expanded arrow with the step markers below it. -->
-          <span :style="chevronStyle" class="flex h-4 w-3 shrink-0 items-center justify-center font-mono text-meta font-normal text-muted" data-testid="todo-chevron" aria-hidden="true">
-            <Icon name="chevron-down" :size="14" :class="expanded ? '-translate-x-0.5' : '-rotate-90 -translate-x-0.75'" />
-          </span>
-          <span class="text-caption font-bold tracking-wider text-accent">TODOS</span>
-          <span class="ml-2 shrink-0">{{ count }}</span>
-          <span v-if="!expanded && current" class="ml-2 truncate" data-testid="todo-current">{{ current }}</span>
-        </template>
+        <!-- Keep the label aligned with the working line in every state. -->
+        <span v-if="complete && !expanded" :style="chevronStyle" class="flex h-4 w-3 shrink-0 items-center justify-center text-success">
+          <Icon name="check" :size="14" :stroke="3" />
+        </span>
+        <span v-else :style="chevronStyle" class="flex h-4 w-3 shrink-0 items-center justify-center font-mono text-meta font-normal text-muted" data-testid="todo-chevron" aria-hidden="true">
+          <Icon name="chevron-down" :size="14" :class="expanded ? '-translate-x-0.5' : '-rotate-90 -translate-x-0.75'" />
+        </span>
+        <span class="text-caption font-bold tracking-wider text-accent">PLAN</span>
+        <span class="ml-2 shrink-0">{{ count }}</span>
+        <span v-if="!expanded && current" class="ml-2 truncate" data-testid="todo-current">{{ current }}</span>
       </button>
       <ol
         v-if="expanded" ref="list" class="mt-0.5 snap-y snap-mandatory overflow-y-auto overscroll-contain"

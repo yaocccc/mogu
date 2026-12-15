@@ -12,8 +12,8 @@ import (
 // Info separates the saved preference from the live VM and source. A readable
 // source need not compile: listing never executes or validates Lua.
 type Info struct {
-	ID, Name, Description      string
-	Enabled, Active, Available bool
+	ID, Name, Description, DescriptionZh string
+	Enabled, Active, Available           bool
 	// Usage marks a plugin that consumes usage data: a standalone "@usage"
 	// tag in its source header, or a live VM subscribed to usage.
 	Usage bool
@@ -111,6 +111,8 @@ func (info *Info) metadata(src []byte) {
 			}
 		case "@description":
 			info.Description = value
+		case "@descriptionZh":
+			info.DescriptionZh = value
 		}
 	}
 }

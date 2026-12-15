@@ -54,13 +54,15 @@ type SidebarContext struct {
 	HistoryOffset  int
 	HistoryDepth   []int
 	// RECENTS: working titles sweep with Frame; input shows a question mark.
-	HistoryStatus         []string
-	HistoryTabs           map[int]int
-	OpenCount, OpenOffset int
-	Plugins               []view.PluginCard
-	PluginScroll          int
-	Frame                 int    // Shared working-message animation frame.
-	NewHover              string // Pointer on the New session row: "chat", "more" or "".
+	HistoryStatus              []string
+	HistoryTabs                map[int]int
+	OpenCount, OpenOffset      int
+	Plugins                    []view.PluginCard
+	PluginActions              bool
+	PluginHoverX, PluginHoverY int // content-relative column and screen row
+	PluginScroll               int
+	Frame                      int    // Shared working-message animation frame.
+	NewHover                   string // Pointer on the New session row: "chat", "more" or "".
 	// Navigation row to highlight (absolute row plus one; zero for none).
 	// History rows and cards use their hover flags instead.
 	FocusRow int
@@ -89,15 +91,22 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		usageRow = bottom
 	}
 	historyStart := SidebarHistoryStart + pathRows
-	// A plugin panel needs its own divider and at least a title and one line of text.
+	// A lone checklist sits directly between the dividers, even with one task.
 	divider := Variant(usageRow >= 0, 1, 0)
 	room := bottom - divider - historyStart - 9 - min(1, len(context.History))
 	pluginTotal := 0
 	for _, card := range context.Plugins {
-		pluginTotal += 2 + strings.Count(card.Text, "\n")
+		if actions := interactiveRows(card, context.PluginActions); len(actions) > 0 {
+			pluginTotal += len(actions)
+			if len(context.Plugins) != 1 || !checklist(actions) {
+				pluginTotal++
+			}
+		} else {
+			pluginTotal += 2 + strings.Count(card.Text, "\n")
+		}
 	}
 	pluginCount := min(6, pluginTotal, room)
-	if pluginCount < 2 {
+	if pluginCount < min(2, pluginTotal) {
 		pluginCount = 0
 	}
 	pluginRow, end := -1, bottom
@@ -171,8 +180,14 @@ func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, conte
 // SidebarRows lets the compositor use the finished rows without joining
 // and then splitting an entire styled sidebar on every frame.
 func SidebarRows(sessions []SessionRow, theme config.Theme, width, height int, ctx SidebarContext) []string {
+	rows, _ := SidebarRowsWithButtons(sessions, theme, width, height, ctx)
+	return rows
+}
+
+// SidebarRowsWithButtons lays out the rows and their hit targets together.
+func SidebarRowsWithButtons(sessions []SessionRow, theme config.Theme, width, height int, ctx SidebarContext) ([]string, []PluginButton) {
 	if width <= 0 || height <= 0 {
-		return nil
+		return nil, nil
 	}
 	ctx.OpenCount = len(sessions)
 	start, inner := SidebarContentBounds(width, ctx.OnLeft)
@@ -182,7 +197,7 @@ func SidebarRows(sessions []SessionRow, theme config.Theme, width, height int, c
 	v.history()
 	v.open(sessions)
 	v.plugins()
-	return v.finish()
+	return v.finish(), v.buttons
 }
 
 type sidebarView struct {
@@ -191,6 +206,7 @@ type sidebarView struct {
 	layout                               SidebarLayout
 	inner, width, height, padding, cells int
 	rows                                 []string
+	buttons                              []PluginButton
 }
 
 func (v *sidebarView) cell(s string) string {
@@ -283,9 +299,8 @@ func (v *sidebarView) plugins() {
 	v.rows = append(v.rows, v.separator())
 	width, scroll := v.listWidth(l.PluginTotal, l.PluginCount)
 	row := -l.PluginOffset
-	add := func(text, color string) {
+	add := func(line string) {
 		if row >= 0 && row < l.PluginCount {
-			line := paint(fit(text, width), color)
 			if scroll {
 				line = sidebarListScroll(line, width, row, l.PluginOffset, l.PluginCount, l.PluginTotal)
 			}
@@ -294,9 +309,41 @@ func (v *sidebarView) plugins() {
 		row++
 	}
 	for _, card := range v.ctx.Plugins {
-		add(oneLine(card.Title), v.theme.Accent)
-		for line := range strings.SplitSeq(card.Text, "\n") {
-			add(Clean(line), v.theme.Text)
+		actions := interactiveRows(card, v.ctx.PluginActions)
+		list := checklist(actions)
+		if len(v.ctx.Plugins) != 1 || !list {
+			add(paint(fit(oneLine(card.Title), width), v.theme.Accent))
+		}
+		// Inset only the checklist content. Keep the full row interactive
+		// and drop the inset before clipping a wide character and ellipsis.
+		indent := ""
+		if (list || card.Checklist) && width > 5 {
+			indent = " "
+		}
+		bodyWidth := width - len(indent)
+		if len(actions) > 0 {
+			for _, a := range actions {
+				if row < 0 || row >= l.PluginCount {
+					row++
+					continue
+				}
+				lines, btn := pluginActionRows(card.ID, a, bodyWidth, v.theme, true)
+				line := indent + at(lines, 0)
+				if btn.Width > 0 {
+					btn.Width += len(indent)
+					btn.Y = l.PluginStart + row
+					hover := a.Checked != nil && btn.Contains(v.ctx.PluginHoverX, v.ctx.PluginHoverY)
+					if hover {
+						line = btn.HoverRow(line, v.ctx.PluginHoverX, v.theme)
+					}
+					v.buttons = btn.AppendTargets(v.buttons, hover)
+				}
+				add(line)
+			}
+		} else {
+			for line := range strings.SplitSeq(card.Text, "\n") {
+				add(indent + paint(fit(Clean(line), bodyWidth), v.theme.Text))
+			}
 		}
 		if row >= l.PluginCount {
 			break

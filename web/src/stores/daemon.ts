@@ -159,6 +159,11 @@ export const installDaemonStore = once(() => {
     daemon.fast = null
     daemon.historyVersion++
   })
+  onEvent(Events.PluginsChanged, (v) => {
+    if (connection.state === 'open' && daemon.info && supportsPlugins() && Array.isArray(v?.widgets)) {
+      daemon.info.pluginWidgets = v.widgets
+    }
+  })
   onEvent(Events.PluginCommandsChanged, (v) => {
     if (connection.state !== 'open' || !daemon.info || !supportsPlugins()) return
     for (const name of pluginCommands.value.keys()) previousPluginNames.add(name)

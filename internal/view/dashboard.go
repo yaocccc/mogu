@@ -13,11 +13,24 @@ type Dashboard struct {
 	PluginMeters []PluginMeterCard `json:"pluginMeters,omitempty"`
 }
 
-// PluginCard is a plain-text contribution. ID is qualified by its plugin.
+// PluginCard always has a plain-text fallback. With pluginActionsV1,
+// non-empty Actions replace Text with buttons or checklist rows.
 type PluginCard struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Text  string `json:"text"`
+	ID        string         `json:"id"`
+	Title     string         `json:"title"`
+	Text      string         `json:"text"`
+	Checklist bool           `json:"checklist,omitempty"` // only checkbox rows, including an empty list (0/0)
+	Actions   []PluginAction `json:"actions,omitempty"`
+}
+
+// PluginAction is presentation only. Treat both strings as plain text.
+type PluginAction struct {
+	ID             string `json:"id"` // opaque identifier for plugins.act
+	Text           string `json:"text"`
+	Label          string `json:"label"`
+	Checked        *bool  `json:"checked,omitempty"`        // absent: button, false: open, true: completed
+	CanUncheck     bool   `json:"canUncheck,omitempty"`     // allow clicking a completed row to reopen it, default read-only
+	DeleteActionID string `json:"deleteActionId,omitempty"` // optional separate plugins.act target for deleting this checkbox row
 }
 
 // PluginMeterCard is a Dashboard meter group. ID is the owning plugin ID.

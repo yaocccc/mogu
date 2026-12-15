@@ -62,9 +62,9 @@ func nextExtensionMeta(t *testing.T, w *wire, session string) func(func(proto.Se
 }
 
 func TestToolResultOverWire(t *testing.T) {
-	script, err := os.ReadFile("../../examples/plugins/planTodos.lua")
+	script, err := os.ReadFile("../../examples/plugins/plan.lua")
 	require.NoError(t, err)
-	f := extensionFixture(t, "planTodos", script)
+	f := extensionFixture(t, "plan", script)
 	w := f.connect(t)
 	i := w.create()
 	require.That(t, len(w.snapshot(i.Session).Meta.Extensions) == 0)
@@ -87,9 +87,9 @@ func TestToolResultOverWire(t *testing.T) {
 	cold := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{Session: id, MaxBytes: 1024, LazyToolDetails: true})
 	require.That(t, cold.Meta.Phase == proto.PhaseCold && present(cold.Meta) && string(cold.Meta.Extensions[0].Data) == string(live.Data), cold.Meta)
 	next = nextExtensionMeta(t, w, id)
-	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "planTodos", Enabled: false}, nil)
+	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "plan", Enabled: false}, nil)
 	next(func(m proto.SessionMeta) bool { return len(m.Extensions) == 0 })
-	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "planTodos", Enabled: true}, nil)
+	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "plan", Enabled: true}, nil)
 	restored := next(present)
 	require.That(t, string(restored.Extensions[0].Data) == string(live.Data) && starts(t, f.root) == started, "cold reload lost data or started Pi")
 }

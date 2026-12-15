@@ -140,7 +140,9 @@ const scroller = ref<HTMLElement | null>(null)
 const content = ref<HTMLElement | null>(null)
 const following = ref(true)
 const unseen = ref(false)
-let intentAt = 0
+// Zero is a recent timestamp during the first 600 ms of a page. A layout
+// change (such as expanding PLAN) can scroll before the resize callback.
+let intentAt: number | undefined
 let observer: ResizeObserver | undefined
 
 const positions = new Map<string, { top: number; following: boolean }>()
@@ -154,7 +156,7 @@ function toBottom(smooth = false) {
   if (!el) return
   following.value = true
   unseen.value = false
-  intentAt = 0
+  intentAt = undefined
   if (smooth && typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   else el.scrollTop = el.scrollHeight
 }
@@ -177,7 +179,7 @@ function onScroll() {
   if (distance(el) < 24) {
     following.value = true
     unseen.value = false
-  } else if (performance.now() - intentAt < 600) following.value = false
+  } else if (intentAt !== undefined && performance.now() - intentAt < 600) following.value = false
   snapshot()
 }
 

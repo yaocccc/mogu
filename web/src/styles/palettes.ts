@@ -12,15 +12,18 @@ const tokens = {
 type Colors<T extends readonly string[]> = { [K in keyof T]: `#${string}` }
 type Palette = { [K in keyof typeof tokens]: Colors<(typeof tokens)[K]> }
 
+// A completed task stays green even in palettes with blue or gold status colors.
+const taskCheck = { light: '#1f7d48', dark: '#6fcf94' } as const
+
 const palettes = {
   'light': {
     base: ['#fbfbfa', '#f4f4f2', '#ffffff', '#ffffff', '#e6e5e1', '#d2d1cc', '#1d1d20', '#5f5f66', '#83838b'],
-    ui: ['#6d50f0', '#ffffff', '#c53636', '#9a5f0c', '#1f7d48', '#f3f2ee', '#eae6f9', '#352c5e'],
+    ui: ['#6d50f0', '#ffffff', '#c53636', '#9a5f0c', taskCheck.light, '#f3f2ee', '#eae6f9', '#352c5e'],
     syntax: ['#9a3fc8', '#257a3e', '#a65405', '#2563c4', '#a83d84', '#7a7a82'],
   },
   'dark': {
     base: ['#111113', '#161619', '#1b1b1f', '#232328', '#2a2a30', '#3a3a42', '#e9e9ec', '#a1a1aa', '#76767f'],
-    ui: ['#a08cff', '#141218', '#f17a7a', '#e6b866', '#6fcf94', '#18181c', '#29263b', '#d3cdf2'],
+    ui: ['#a08cff', '#141218', '#f17a7a', '#e6b866', taskCheck.dark, '#18181c', '#29263b', '#d3cdf2'],
     syntax: ['#d29cf5', '#8fd19e', '#f0b46b', '#82aaff', '#f19ccb', '#7d7d87'],
   },
   'catppuccin-latte': {
@@ -120,6 +123,7 @@ function declarations(id: keyof typeof palettes) {
     const opacity = soft.get(key)
     if (opacity) rules.push(`--mg-${key}-soft: ${translucent(color, opacity)};`)
   }
+  rules.push(`--mg-task-check: ${dark ? taskCheck.dark : taskCheck.light};`)
   rules.push(`color-scheme: ${dark ? 'dark' : 'light'};`)
   return rules.join('\n')
 }

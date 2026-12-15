@@ -1,0 +1,111 @@
+<script setup lang="ts">
+import { computed, reactive, watch } from 'vue'
+import { oneLine, plainLines } from '@/lib/format'
+import { t } from '@/lib/i18n'
+import { isUnknownOutcome } from '@/protocol/errors'
+import { Methods, type PluginCard } from '@/protocol/types'
+import { call, connection } from '@/stores/connection'
+import { daemon } from '@/stores/daemon'
+import { bindingKey } from '@/stores/routes'
+import { activeTab, setDraft } from '@/stores/sessions'
+import { toast, ui } from '@/stores/ui'
+import { browsing, pinned } from '@/stores/workspace'
+import { IconButton } from '@/ui'
+import { attachmentsOf } from '../composer/state'
+import { pluginRows } from './cards'
+
+const props = defineProps<{ card: PluginCard; sidebar?: boolean }>()
+const pending = reactive(new Set<string>())
+const owner = computed(() => props.sidebar ? pinned.value : null)
+const transport = computed(() => owner.value ? owner.value.call : connection.state === 'open' ? call : undefined)
+
+const actions = computed(() => {
+  const info = props.sidebar ? browsing.value.info : daemon.info
+  return pluginRows(props.card, info?.features?.includes('pluginActionsV1') === true) ?? []
+})
+const checklist = computed(() => actions.value.length > 0 && actions.value.every(row => row.checked !== undefined))
+
+async function activate(id: string, remove = false) {
+  const send = transport.value
+  const row = actions.value.find(a => a.id === id)
+  if (!send || pending.has(id) || !row || (!remove && row.readOnly)) return
+  const actionId = remove ? row.deleteActionId : row.id
+  if (!actionId) return
+  const host = owner.value
+  const generation = connection.generation
+  const current = () => owner.value === host && (host ? host.call === send : connection.generation === generation)
+  const tab = activeTab.value
+  const key = bindingKey(tab)
+  const cwd = tab?.cwd
+  const logical = tab?.logicalId
+  // Keep the draft untouched while the action runs. A reply cannot insert
+  // into a different host or replace typing, even after the text was erased.
+  let edited = !!tab?.draft || !!attachmentsOf(tab?.id).length
+  const stop = watch(() => tab?.draft, () => { edited = true }, { flush: 'sync', once: true })
+  pending.add(id)
+  try {
+    const result = await send(Methods.PluginsAct, { cardId: props.card.id, actionId })
+    if (!current()) return
+    const editor = plainLines(result.editor)
+    if (editor) {
+      if (host || !tab || tab !== activeTab.value || bindingKey(tab) !== key || tab.cwd !== cwd ||
+          tab.logicalId !== logical || edited || tab.draft || attachmentsOf(tab.id).length) {
+        toast('warning', t('Plugin result not inserted. Check the draft and session.', '未填入插件结果，请检查草稿和当前会话。'))
+        return
+      }
+      setDraft(tab.id, editor)
+      ui.inputFocus++
+    }
+    const message = oneLine(result.notify)
+    if (message) toast('info', message)
+  } catch (e) {
+    if (current()) toast('warning', isUnknownOutcome(e)
+      ? t('Plugin action outcome unknown. No retry.', '插件操作结果未知，未重试。')
+      : t('Plugin action failed or expired. No retry.', '插件操作失败或已失效，未重试。'))
+  } finally {
+    stop()
+    pending.delete(id)
+  }
+}
+</script>
+
+<template>
+  <slot name="heading" :checklist="checklist" />
+  <slot v-if="!actions.length" />
+  <ul v-else class="min-w-0" :class="sidebar && !checklist && 'pl-3 pr-1'" data-testid="plugin-actions" :aria-label="oneLine(card.title)">
+    <li v-for="(row, index) in actions" :key="row.id" class="min-w-0">
+      <div
+        v-if="row.checked !== undefined"
+        class="group/task flex min-w-0 items-center rounded-control"
+        :class="[row.deleteActionId && 'pr-1', (!row.readOnly || row.deleteActionId) && transport && 'hover:bg-hover']"
+      >
+        <button
+          type="button" role="checkbox" data-testid="plugin-check"
+          class="flex min-h-7 min-w-0 flex-1 touch-manipulation items-center gap-2 rounded-control py-0.5 text-left text-ui leading-5 enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-11 max-md:text-sm"
+          :class="[sidebar && 'px-2', row.readOnly ? 'disabled:opacity-100' : 'disabled:opacity-50']"
+          :aria-checked="row.checked" :aria-label="row.text" :title="row.text" :aria-busy="pending.has(row.id)"
+          :disabled="row.readOnly || !transport || pending.has(row.id)" @click.stop="activate(row.id)"
+        >
+          <span aria-hidden="true" class="w-4 shrink-0 text-center font-mono text-lg leading-none" :class="row.checked ? 'font-bold text-task-check' : 'text-dim'">{{ row.checked ? '✓' : '☐' }}</span>
+          <span class="min-w-0 flex-1 [overflow-wrap:anywhere]" :class="[sidebar && 'md:truncate', row.checked ? 'text-dim line-through' : 'text-fg']" dir="auto">{{ row.text }}</span>
+        </button>
+        <IconButton
+          v-if="row.deleteActionId" type="button" icon="x" :size="16" :stroke="2"
+          data-testid="plugin-delete" :title="t('Delete task', '删除任务')"
+          :aria-label="t('Delete task', '删除任务') + ' · ' + row.text"
+          class="pointer-events-none flex size-7 shrink-0 touch-manipulation items-center justify-center rounded-control text-muted opacity-0 group-hover/task:pointer-events-auto group-hover/task:opacity-100 group-focus-within/task:pointer-events-auto group-focus-within/task:opacity-100 pointer-coarse:size-11 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 enabled:hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+          :disabled="!transport || pending.has(row.id)" @click.stop="activate(row.id, true)"
+        />
+      </div>
+      <div v-else class="flex min-w-0 items-center gap-2 border-line py-1" :class="{ 'border-t': index > 0, 'mt-1 pt-2': actions[index - 1]?.checked !== undefined }">
+        <span class="min-w-0 flex-1 text-fg [overflow-wrap:anywhere]" :class="sidebar && 'text-meta'" dir="auto">{{ row.text }}</span>
+        <button
+          type="button" data-testid="plugin-action"
+          class="min-h-7 max-w-[45%] shrink-0 touch-manipulation rounded-control border border-line bg-surface px-2.5 py-1 text-xs font-medium text-accent [overflow-wrap:anywhere] transition-colors select-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 max-md:min-h-11 max-md:min-w-14 max-md:text-sm"
+          :aria-label="row.label + ' · ' + row.text" :aria-busy="pending.has(row.id)"
+          :disabled="!transport || pending.has(row.id)" @click.stop="activate(row.id)"
+        >{{ row.label }}</button>
+      </div>
+    </li>
+  </ul>
+</template>

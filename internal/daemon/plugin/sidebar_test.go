@@ -29,17 +29,17 @@ end}`
 			t.Fatal(err)
 		}
 	}
-	fixed := Card{"demo.fixed", "Fixed", "one"}
+	fixed := Card{ID: "demo.fixed", Title: "Fixed", Text: "one"}
 	check := func(text, detail string, count int32) {
 		t.Helper()
 		want := []Card{fixed}
 		if text != "" {
-			want = append(want, Card{"demo.status", "Side", text})
+			want = append(want, Card{ID: "demo.status", Title: "Side", Text: text})
 		}
-		if got := m.Sidebar(); !slices.Equal(got, want) {
+		if got := m.Sidebar(); !slices.EqualFunc(got, want, Card.equal) {
 			t.Fatalf("sidebar: %+v, want %+v", got, want)
 		}
-		if got := m.Cards(); !slices.Equal(got, []Card{{"demo.status", "Dashboard", detail}}) {
+		if got := m.Cards(); !slices.EqualFunc(got, []Card{{ID: "demo.status", Title: "Dashboard", Text: detail}}, Card.equal) {
 			t.Fatalf("dashboard: %+v", got)
 		}
 		if got := changes.Load(); got != count {

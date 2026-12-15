@@ -151,7 +151,7 @@ type dashboardMeterTick struct{ gen uint64 }
 func (m *Model) dashboardMeterTick() tea.Cmd {
 	d := &m.dash
 	if d.meterTickPending || d.data == nil || len(d.data.PluginMeters) == 0 ||
-		!m.dashboardVisible() || !m.opts.Dashboard.Enabled("plugin-meters") {
+		!m.dashboardVisible() {
 		return nil
 	}
 	now := time.Now().Add(m.skew)
@@ -222,6 +222,9 @@ func (m *Model) dashboardData(v view.Dashboard) {
 		return
 	}
 	d.data = &v
+	if m.info.PluginWidgets == nil {
+		m.syncDashboardWidgets()
+	}
 }
 
 // dashboardForget drops data of a previous daemon (revisions restart).
@@ -261,8 +264,9 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	d.Disconnected = !connected
 	var window *render.ActivityWindow
 	if data != nil {
-		d.PluginCards = data.PluginCards
-		if meters := m.visiblePluginMeters(data.PluginMeters); len(meters) != 0 && d.Layout.Enabled("plugin-meters") {
+		d.PluginCards = m.dashboardCards(data.PluginCards)
+		d.PluginActions = connected && slices.Contains(m.info.Features, proto.FeaturePluginActions)
+		if meters := m.visiblePluginMeters(data.PluginMeters); len(meters) != 0 {
 			d.PluginMeters = meters
 			d.MeterTime = time.Now().Add(m.skew).Truncate(time.Minute)
 		}
@@ -312,6 +316,19 @@ func (m *Model) dashboardRows(t *tab, w, h int) []string {
 	t.dashOffset = max(0, min(t.dashOffset, doc.LineCount()-h))
 	end := min(doc.LineCount(), t.dashOffset+h)
 	rows := slices.Clone(doc.Rows[min(t.dashOffset, end):end])
+	for _, btn := range doc.Buttons {
+		if btn.Y >= t.dashOffset && btn.Y < end {
+			x, y := btn.X, btn.Y-t.dashOffset
+			btn.X += m.lay.mainX
+			btn.Y += m.lay.bodyTop - t.dashOffset
+			hover := btn.DeleteActionID != "" && m.side.pointerKnown && m.pluginPointerActive() && btn.Contains(m.side.pointerX, m.side.pointerY)
+			if hover {
+				line := backdrop(rows[y], x, x+btn.Width)
+				overlay(rows, []string{btn.HoverRow(line, m.side.pointerX, m.opts.Theme)}, x, y, w)
+			}
+			m.lay.pluginButtons = btn.AppendTargets(m.lay.pluginButtons, hover)
+		}
+	}
 	doc.Pulse(rows, t.dashOffset, m.frame)
 	for len(rows) < h {
 		rows = append(rows, "")
@@ -386,6 +403,7 @@ func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []s
 			by = y + 1
 		}
 	}
+	m.lay.activityTip = popupGeom{x: bx, y: by, w: bw, h: len(body), active: true}
 	overlay(rows, body, bx, by, w)
 }
 
@@ -397,7 +415,7 @@ func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []s
 var dashboardWidgetNamesZH = map[string]string{
 	"activity": "活动", "today": "今日", "worktree": "工作区", "model-usage": "模型使用",
 	"token-usage": "Token 用量", "project-activity": "项目活动", "weekly-activity": "每周活动",
-	"plugin-meters": "插件仪表", "keyboard-shortcuts": "快捷键",
+	"keyboard-shortcuts": "快捷键",
 }
 
 // dashboardWidgetName names a widget in the UI language.

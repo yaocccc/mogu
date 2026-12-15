@@ -71,9 +71,9 @@ func TestSubscriptionSnapshots(t *testing.T) {
 	check(true, true)
 	wait := func(account, usage string) {
 		t.Helper()
-		want := []Card{{"acct.card", "Account", account}, {"plans.card", "Plan", usage}}
+		want := []Card{{ID: "acct.card", Title: "Account", Text: account}, {ID: "plans.card", Title: "Plan", Text: usage}}
 		deadline := time.Now().Add(2 * time.Second)
-		for !slices.Equal(m.Cards(), want) {
+		for !slices.EqualFunc(m.Cards(), want, Card.equal) {
 			if time.Now().After(deadline) {
 				t.Fatalf("cards %+v; want %+v", m.Cards(), want)
 			}

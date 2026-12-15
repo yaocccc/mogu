@@ -3,6 +3,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +14,12 @@ import (
 	"sync"
 )
 
-type Card struct{ ID, Title, Text string }
+type Card struct {
+	ID, Title, Text string
+	Checklist       bool
+	Actions         []Action
+}
+type Widget struct{ Kind, ID, Title, TitleZh string }
 type Result struct{ Notify, Editor string }
 
 var (
@@ -46,7 +52,9 @@ type Manager struct {
 	dir     string
 	changed func()
 
-	lifecycle sync.Mutex // serialize reloads and shutdown, never taken by producers
+	// Serializes staging, replacement and durable writes. A retiring
+	// worker can abandon a queued save on stop, before replace joins it.
+	lifecycle chan struct{}
 	notices   notificationHost
 	mu        sync.RWMutex
 	active    map[string]*instance  // nil after Close
@@ -68,10 +76,12 @@ type job struct {
 	data   map[string]string
 	notice *notice // only for an explicit payload subscription
 
-	ctx   context.Context
-	name  string
-	args  string
-	reply chan response
+	ctx              context.Context
+	cardID, actionID string
+	private          bool
+	name             string
+	args             string
+	reply            chan response
 }
 
 type response struct {
@@ -82,7 +92,7 @@ type response struct {
 // New starts no workers. changed is a lightweight invalidation hook: it
 // may inspect snapshots but must not block or manage plugin lifetimes.
 func New(dir string, changed func()) *Manager {
-	return &Manager{dir: dir, changed: changed, active: make(map[string]*instance)}
+	return &Manager{dir: dir, changed: changed, active: make(map[string]*instance), lifecycle: make(chan struct{}, 1)}
 }
 
 // stage sets up a private VM. The worker starts only after publication.
@@ -91,6 +101,7 @@ func (m *Manager) stage(id string, in inputs, config map[string]any) (*instance,
 	if err != nil {
 		return nil, err
 	}
+	view.bindActions(snapshot{})
 	p := &instance{vm: v, view: view, jobs: make(chan job, 32), stop: make(chan struct{}), done: make(chan struct{})}
 	if v.sources != 0 {
 		p.refresh = make(chan struct{}, 1)
@@ -105,10 +116,10 @@ func (m *Manager) SetEnabled(id string, enabled bool, commit func() error) error
 	if err := ValidateIDs([]string{id}); err != nil {
 		return err
 	}
-	m.lifecycle.Lock()
+	m.lifecycle <- struct{}{}
 	var changed bool
 	defer func() {
-		m.lifecycle.Unlock()
+		<-m.lifecycle
 		if changed && m.changed != nil {
 			m.changed()
 		}
@@ -165,9 +176,9 @@ func (m *Manager) Reload(ids []string) error {
 	if err := ValidateIDs(ids); err != nil {
 		return err
 	}
-	m.lifecycle.Lock()
+	m.lifecycle <- struct{}{}
 	if m.active == nil {
-		m.lifecycle.Unlock()
+		<-m.lifecycle
 		return errClosed
 	}
 	in := m.currentInputs()
@@ -202,7 +213,7 @@ func (m *Manager) Reload(ids []string) error {
 		}
 	}
 	changed := m.replace(next, in, revoke)
-	m.lifecycle.Unlock()
+	<-m.lifecycle
 	if changed && m.changed != nil {
 		m.changed()
 	}
@@ -210,8 +221,8 @@ func (m *Manager) Reload(ids []string) error {
 }
 
 func (m *Manager) Close() {
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
+	m.lifecycle <- struct{}{}
+	defer func() { <-m.lifecycle }()
 	m.replace(nil, inputs{}, nil)
 }
 
@@ -271,8 +282,8 @@ func (s snapshot) equal(other snapshot) bool {
 	return s.placement == other.placement && s.footer.equal(other.footer) &&
 		slices.EqualFunc(s.backend, other.backend, BackendSubscription.Equal) &&
 		slices.EqualFunc(s.meters, other.meters, MeterCard.equal) &&
-		slices.Equal(s.cards[dashboard], other.cards[dashboard]) &&
-		slices.Equal(s.cards[sidebar], other.cards[sidebar])
+		slices.EqualFunc(s.cards[dashboard], other.cards[dashboard], Card.equal) &&
+		slices.EqualFunc(s.cards[sidebar], other.cards[sidebar], Card.equal)
 }
 
 // PlanPlacement returns the placement declared by the lexicographically
@@ -469,7 +480,10 @@ func (m *Manager) currentInputs() inputs {
 func (m *Manager) cards(area int) []Card {
 	var cards []Card
 	for _, p := range m.active {
-		cards = append(cards, p.view.cards[area]...)
+		for _, c := range p.view.cards[area] {
+			c.Actions = slices.Clone(c.Actions)
+			cards = append(cards, c)
+		}
 	}
 	slices.SortFunc(cards, func(a, b Card) int { return strings.Compare(a.ID, b.ID) })
 	return cards
@@ -485,6 +499,29 @@ func (m *Manager) IDs() []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+// Widgets reads only metadata frozen in setup. A registration stays
+// discoverable even while its renderer returns no rows.
+func (m *Manager) Widgets() []Widget {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var widgets []Widget
+	for id, p := range m.active {
+		for _, r := range p.renderers[dashboard] {
+			widgets = append(widgets, Widget{Kind: "card", ID: r.id, Title: r.title})
+		}
+		if r := p.meters[dashboard]; r != nil {
+			widgets = append(widgets, Widget{Kind: "meter", ID: id, Title: r.title, TitleZh: r.titleZh})
+		}
+		for _, r := range p.renderers[sidebar] {
+			widgets = append(widgets, Widget{Kind: "sidebar", ID: r.id, Title: r.title})
+		}
+	}
+	slices.SortFunc(widgets, func(a, b Widget) int {
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+	})
+	return widgets
 }
 
 func (m *Manager) Commands() []string {
@@ -535,22 +572,26 @@ func (m *Manager) Run(ctx context.Context, name, args string) (Result, error) {
 	if p == nil || p.commands[local] == nil {
 		return Result{}, errors.New("unknown plugin command")
 	}
-	if err := ctx.Err(); err != nil {
+	return p.submit(job{ctx: ctx, name: local, args: args})
+}
+
+func (p *instance) submit(j job) (Result, error) {
+	if err := j.ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	reply := make(chan response, 1)
+	j.reply = make(chan response, 1)
 	select {
-	case p.jobs <- job{ctx: ctx, name: local, args: args, reply: reply}:
+	case p.jobs <- j:
 	default:
 		return Result{}, errors.New("plugin busy")
 	}
 	select {
-	case r := <-reply:
+	case r := <-j.reply:
 		return r.result, r.err
 	case <-p.stop:
 		return Result{}, errClosed
-	case <-ctx.Done():
-		return Result{}, ctx.Err()
+	case <-j.ctx.Done():
+		return Result{}, j.ctx.Err()
 	}
 }
 
@@ -579,7 +620,8 @@ func (p *instance) loop(m *Manager) {
 		if p.sources != 0 {
 			in = m.currentInputs()
 		}
-		result, view, err := p.handle(j, in)
+		result, view, err := p.runJob(m, j, in)
+		view.bindActions(p.view)
 		if err == nil && !view.equal(p.view) {
 			m.mu.Lock()
 			active := m.active[p.id] == p
@@ -595,4 +637,41 @@ func (p *instance) loop(m *Manager) {
 			j.reply <- response{result, err}
 		}
 	}
+}
+
+func (p *instance) runJob(m *Manager, j job, in inputs) (Result, snapshot, error) {
+	if j.actionID != "" {
+		a, ok := p.view.action(j.cardID, j.actionID)
+		if !ok {
+			return Result{}, snapshot{}, errAction
+		}
+		j.name, j.args, j.private = a.handler, a.args, a.private
+	}
+	result, view, err := p.handle(j, in)
+	if p.state.pending == nil {
+		return result, view, err
+	}
+	defer func() { p.state.pending = nil }()
+	if err != nil {
+		return Result{}, snapshot{}, err
+	}
+	ctx := j.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-p.stop:
+		return Result{}, snapshot{}, errClosed
+	case <-ctx.Done():
+		return Result{}, snapshot{}, ctx.Err()
+	case m.lifecycle <- struct{}{}:
+		defer func() { <-m.lifecycle }()
+	}
+	if m.active[p.id] != p {
+		return Result{}, snapshot{}, errClosed
+	}
+	if err := p.state.commit(ctx); err != nil {
+		return Result{}, snapshot{}, err
+	}
+	return result, view, nil
 }

@@ -87,6 +87,60 @@ func TestPluginSettingsOverWire(t *testing.T) {
 	b.fails(proto.CodeBackend, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"})
 }
 
+func TestPluginWidgetRegistryOverWire(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	writeExamplePlugin(t, dir)
+	path := filepath.Join(dir, "plugins", "example.lua")
+	const source = `return {id="example", setup=function(m)
+		m.dashboard.register("one",{title="First",render=function() return "private card body" end})
+		m.dashboard.register("two",{title="Second",render=function() return "private card body" end})
+		m.dashboard.meters({title="Quota",titleZh="额度",render=function() return {} end})
+		m.sidebar.register("one",{title="Sidebar",render=function() return "" end})
+	end}`
+	require.NoError(t, os.WriteFile(path, []byte(source), 0600))
+	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
+	a, b := f.connect(t), f.connect(t)
+	info := func() []proto.PluginWidget {
+		return callResult[proto.DaemonInfo](b, proto.MethodDaemonInfo, nil).PluginWidgets
+	}
+	require.That(t, info() != nil && len(info()) == 0)
+	check := func(want []proto.PluginWidget, changed bool) {
+		t.Helper()
+		got := info()
+		require.That(t, got != nil && slices.Equal(got, want), got)
+		var changes []proto.PluginsChanged
+		for _, frame := range b.events {
+			if frame.Event == proto.EventPluginsChanged {
+				var update proto.PluginsChanged
+				require.NoError(t, json.Unmarshal(frame.Data, &update))
+				require.That(t, !strings.Contains(string(frame.Data), "private card body"))
+				changes = append(changes, update)
+			}
+		}
+		require.That(t, len(changes) == 1 && (changes[0].Widgets != nil) == changed, changes)
+		require.That(t, !changed || slices.Equal(changes[0].Widgets, want), changes)
+		require.That(t, len(dashboardEvents(b)) == 0)
+		b.events = nil
+	}
+	want := []proto.PluginWidget{
+		{Kind: "card", ID: "example.one", Title: "First"},
+		{Kind: "card", ID: "example.two", Title: "Second"},
+		{Kind: "meter", ID: "example", Title: "Quota", TitleZh: "额度"},
+		{Kind: "sidebar", ID: "example.one", Title: "Sidebar"},
+	}
+	a.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "example", Enabled: true}, nil)
+	check(want, true)
+	require.NoError(t, os.WriteFile(path, []byte(`error("failed")`), 0600))
+	require.That(t, f.s.Reload() != nil)
+	check(want, false) // the retained VM still owns the same registrations
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(source, "First", "Renamed", 1)), 0600))
+	require.NoError(t, f.s.Reload())
+	want[0].Title = "Renamed"
+	check(want, true)
+	a.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "example"}, nil)
+	check(nil, true)
+}
+
 func TestPluginSettingsRejectInvalidChanges(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	writeExamplePlugin(t, dir)

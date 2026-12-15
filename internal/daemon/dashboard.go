@@ -275,7 +275,7 @@ func sameActivityData(a, b *session.ActivityWindow) bool {
 }
 
 func samePluginCards(a view.Dashboard, cards []view.PluginCard, meters []view.PluginMeterCard) bool {
-	return slices.Equal(a.PluginCards, cards) && reflect.DeepEqual(a.PluginMeters, meters)
+	return reflect.DeepEqual(a.PluginCards, cards) && reflect.DeepEqual(a.PluginMeters, meters)
 }
 
 // sameDashboard compares content, ignoring the revision and the scan time.

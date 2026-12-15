@@ -6,16 +6,17 @@ import type { Tab } from '@/stores/sessions'
 import { oneLine, plainLines } from '@/lib/format'
 import { language, t } from '@/lib/i18n'
 import { Spinner } from '@/ui'
-import { dashPrefs, enabled, visibleWidgets, welcomeText } from './layout'
+import { dashPrefs, enabled, welcomeText } from './layout'
 import { parseDay, windowToday, zonedDay, formatDay } from './calendar'
-import { dash, refreshGit, setVisible } from './state'
-import { activityWindow, meterCards, now, stats, tickNow } from './view'
+import { refreshGit, setVisible } from './state'
+import { activityWindow, displayWidgets, now, stats, tickNow } from './view'
 import WidgetCard from './WidgetCard.vue'
 import ActivityWidget from './ActivityWidget.vue'
 import StatsWidget from './StatsWidget.vue'
 import WorktreeWidget from './WorktreeWidget.vue'
 import MeterWidget from './MeterWidget.vue'
 import ShortcutsWidget from './ShortcutsWidget.vue'
+import PluginCardBody from '../plugins/PluginCardBody.vue'
 
 /**
  * The home view of an empty tab (a draft, or a session without messages):
@@ -27,9 +28,6 @@ const loading = computed(() => props.tab?.phase === 'opening' || props.tab?.phas
 const showing = computed(() => !loading.value)
 const cwd = computed(() => props.tab?.cwd || chatCwd())
 const welcome = computed(() => welcomeText(dashPrefs.welcome))
-
-const list = computed(() => visibleWidgets().filter(id => id !== 'plugin-meters' || meterCards.value.length))
-const cards = computed(() => dash.data?.pluginCards ?? [])
 
 /** The heading date: the daemon's calendar day. */
 const today = computed(() => {
@@ -97,22 +95,25 @@ watch([cwd, () => connection.generation, () => enabled('worktree')], () => git(t
           <p v-if="dateText" class="mt-1 text-sm text-muted" data-testid="dashboard-date">{{ dateText }}</p>
         </div>
       </header>
-      <p v-if="!list.length && !cards.length" class="rounded-card border border-dashed border-line px-4 py-6 text-center text-sm text-muted">
+      <p v-if="!displayWidgets.length" class="rounded-card border border-dashed border-line px-4 py-6 text-center text-sm text-muted">
         {{ t('All widgets are hidden. Type /setting dashboard to choose them.', '所有组件都已隐藏。输入 /setting dashboard 选择要显示的组件。') }}
       </p>
       <div v-else class="grid grid-cols-1 gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3" data-testid="dashboard-grid">
-        <template v-for="id in list" :key="id">
-          <ActivityWidget v-if="id === 'activity'" class="@2xl:col-span-2" />
-          <WorktreeWidget v-else-if="id === 'worktree'" :cwd="cwd" />
-          <template v-else-if="id === 'plugin-meters'">
-            <MeterWidget v-for="card in meterCards" :key="card.id" :card="card" />
-          </template>
-          <ShortcutsWidget v-else-if="id === 'keyboard-shortcuts'" />
-          <StatsWidget v-else :id="id" />
+        <template v-for="w in displayWidgets" :key="w.id">
+          <WidgetCard v-if="w.kind === 'card'" :id="w.id" :title="oneLine(w.card.title)" :scope="w.progress">
+            <template v-if="w.progress" #icon>
+              <span aria-hidden="true" class="w-4 shrink-0 text-center font-mono text-lg leading-none text-accent">☑</span>
+            </template>
+            <PluginCardBody :card="w.card">
+              <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ plainLines(w.card.text) }}</p>
+            </PluginCardBody>
+          </WidgetCard>
+          <MeterWidget v-else-if="w.kind === 'meter'" :card="w.card" />
+          <ActivityWidget v-else-if="w.id === 'activity'" class="@2xl:col-span-2" />
+          <WorktreeWidget v-else-if="w.id === 'worktree'" :cwd="cwd" />
+          <ShortcutsWidget v-else-if="w.id === 'keyboard-shortcuts'" />
+          <StatsWidget v-else :id="w.id" />
         </template>
-        <WidgetCard v-for="card in cards" :key="card.id" id="plugin" :title="oneLine(card.title)">
-          <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ plainLines(card.text) }}</p>
-        </WidgetCard>
       </div>
     </div>
   </div>

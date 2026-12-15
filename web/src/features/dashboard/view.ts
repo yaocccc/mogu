@@ -1,8 +1,9 @@
 import { computed, ref } from 'vue'
-import type { ActivityWindow, PluginMeterCard } from '@/protocol/types'
+import type { ActivityWindow, PluginCard, PluginMeterCard } from '@/protocol/types'
 import { connection } from '@/stores/connection'
-import { daemonNow } from '@/stores/daemon'
-import { pluginMetersVisible } from '@/stores/pluginMeters'
+import { daemon, daemonNow } from '@/stores/daemon'
+import { checklistProgress } from '../plugins/cards'
+import { isBuiltin, visibleWidgets, type BuiltinId } from './layout'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { dash } from './state'
@@ -20,15 +21,14 @@ export function tickNow(): void {
 }
 
 /**
- * Invalid or empty contributions don't reserve a slot in the grid, nor do
- * plugins hidden in this browser's settings (the snapshot stays intact).
+ * Invalid or empty contributions don't reserve a slot in the grid.
  */
 export const meterCards = computed(() => {
   const cards = dash.data?.pluginMeters
   const visible: PluginMeterCard[] = []
   if (!Array.isArray(cards)) return visible
   for (const card of cards) {
-    if (!card || typeof card.id !== 'string' || !card.id || !pluginMetersVisible(card.id) || typeof card.title !== 'string' || !Array.isArray(card.meters)) continue
+    if (!card || typeof card.id !== 'string' || !card.id || typeof card.title !== 'string' || !Array.isArray(card.meters)) continue
     const title = oneLine(card.title)
     if (!title) continue
     const titleZh = typeof card.titleZh === 'string' ? oneLine(card.titleZh) : undefined
@@ -40,6 +40,36 @@ export const meterCards = computed(() => {
     if (meters.length) visible.push({ id: card.id, title, titleZh, meters })
   }
   return visible
+})
+
+type DisplayWidget =
+  | { kind: 'builtin'; id: BuiltinId }
+  | { kind: 'card'; id: `card:${string}`; card: PluginCard; progress?: string }
+  | { kind: 'meter'; id: `meter:${string}`; card: PluginMeterCard }
+
+/** Join live content to the local order by identity, never by title or index. */
+export const displayWidgets = computed(() => {
+  const byId = new Map<string, DisplayWidget>()
+  const cards = dash.data?.pluginCards
+  if (Array.isArray(cards)) for (const card of cards) {
+    if (!card || typeof card.id !== 'string' || typeof card.title !== 'string' || typeof card.text !== 'string') continue
+    const id = `card:${card.id}` as const
+    const progress = checklistProgress(card, daemon.info?.features?.includes('pluginActionsV1') === true)
+    byId.set(id, { kind: 'card', id, card, progress })
+  }
+  for (const card of meterCards.value) {
+    const id = `meter:${card.id}` as const
+    byId.set(id, { kind: 'meter', id, card })
+  }
+  const list: DisplayWidget[] = []
+  for (const id of visibleWidgets()) {
+    if (isBuiltin(id)) list.push({ kind: 'builtin', id })
+    else {
+      const w = byId.get(id)
+      if (w) list.push(w)
+    }
+  }
+  return list
 })
 
 export const disconnected = computed(() => connection.state !== 'open')

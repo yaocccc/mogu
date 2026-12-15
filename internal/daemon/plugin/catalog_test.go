@@ -33,7 +33,7 @@ func TestPluginCatalog(t *testing.T) {
 	}
 	// A broken chunk is still discoverable. Neither it nor the valid plugin
 	// below should be compiled, executed or registered during discovery.
-	write(t, dir, "abc/init.lua", "-- license\r\n\r\n  -- @name 名称  \r\n-- @description\tHello world!\ninvalid lua!\n-- @name late")
+	write(t, dir, "abc/init.lua", "-- license\r\n\r\n  -- @name 名称  \r\n-- @description\tHello world!\n-- @descriptionZh 你好！\ninvalid lua!\n-- @name late")
 	write(t, dir, "z.lua", strings.Replace(sample, `"demo"`, `"z"`, 1))
 	write(t, dir, "ignored.txt", "-- @name nope")
 	write(t, dir, "NotValid.lua", sample)
@@ -41,7 +41,7 @@ func TestPluginCatalog(t *testing.T) {
 	write(t, dir, "ambiguous.lua", sample)
 	write(t, dir, "large.lua", strings.Repeat("a", maxSource+1))
 	check([]string{"absent", "abc"},
-		Info{ID: "abc", Name: "名称", Description: "Hello world!", Enabled: true, Available: true}, missing,
+		Info{ID: "abc", Name: "名称", Description: "Hello world!", DescriptionZh: "你好！", Enabled: true, Available: true}, missing,
 		Info{ID: "demo", Name: "demo", Active: true},
 		Info{ID: "z", Name: "z", Available: true})
 	if !slices.Equal(m.IDs(), []string{"demo"}) {
@@ -68,8 +68,8 @@ func TestCatalogDiscoveryBound(t *testing.T) {
 func TestCatalogMetadataLimits(t *testing.T) {
 	for _, bad := range []string{"\xff", "a\x1b[31m", "a\tb", "a\u202eb", strings.Repeat("x", 513)} {
 		i := Info{Name: "fallback"}
-		i.metadata([]byte("-- @name " + bad + "\n-- @description " + bad + "\nreturn {}\n-- @name not metadata"))
-		if i.Name != "fallback" || i.Description != "" {
+		i.metadata([]byte("-- @name " + bad + "\n-- @description " + bad + "\n-- @descriptionZh " + bad + "\nreturn {}\n-- @name not metadata"))
+		if i.Name != "fallback" || i.Description != "" || i.DescriptionZh != "" {
 			t.Fatalf("invalid metadata: %+v", i)
 		}
 	}

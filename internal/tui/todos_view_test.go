@@ -56,7 +56,7 @@ func TestGenericTodosViewNeedsNoPlacement(t *testing.T) {
 		})
 	}
 	set(todosView("demo.plan", "todos", `{"steps":[{"id":"1","goal":"done step","status":"completed"},{"id":"2","goal":"running step","status":"in_progress"}]}`))
-	mustContain(t, m, "TODOS 2/2", "✓ 1. done step", "○ 2. running step")
+	mustContain(t, m, "PLAN 2/2", "✓ 1. done step", "○ 2. running step")
 	mustNotContain(t, m, "legacy goal")
 	require.That(t, m.lay.plan.active)
 
@@ -67,12 +67,12 @@ func TestGenericTodosViewNeedsNoPlacement(t *testing.T) {
 	require.That(t, tb.planGen == gen+1)
 
 	set(todosView("demo.plan", "todos", `{"steps":[]}`))
-	mustNotContain(t, m, "TODOS", "next goal", "legacy goal")
+	mustNotContain(t, m, "PLAN", "next goal", "legacy goal")
 	require.That(t, !m.lay.plan.active)
 
 	// Removal or an unrelated renderer: the legacy plan needs its gate.
 	set(todosView("demo.plan", "progress", `{"steps":[{"id":"1","goal":"other renderer","status":"pending"}]}`))
-	mustNotContain(t, m, "TODOS", "other renderer", "legacy goal")
+	mustNotContain(t, m, "PLAN", "other renderer", "legacy goal")
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}, PlanPlacement: "floating"})
 	mustContain(t, m, "legacy goal")
 	set()
@@ -94,11 +94,11 @@ func TestGenericTodosViewExpiry(t *testing.T) {
 	tb.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", done)}
 	require.That(t, tb.syncPlan(true) == nil && tb.planGen == gen)
 	m.update(planExpired{tb.id, gen})
-	mustNotContain(t, m, "TODOS", "1/1")
+	mustNotContain(t, m, "PLAN", "1/1")
 	require.That(t, !m.lay.plan.active)
 	tb.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"only","status":"completed"},{"id":"2","goal":"new step","status":"in_progress"}]}`)}
 	require.That(t, tb.syncPlan(true) == nil && tb.planGen == gen+1)
-	mustContain(t, m, "TODOS 2/2")
+	mustContain(t, m, "PLAN 2/2")
 }
 
 // A plan that is already complete when the session is entered, including a
@@ -107,29 +107,29 @@ func TestCompletedTodosHiddenOnEntry(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
 	focusLive(t, m, d, "a")
-	mustNotContain(t, m, "TODOS")
+	mustNotContain(t, m, "PLAN")
 	done := `{"steps":[{"id":"1","goal":"finished goal","status":"completed"}]}`
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Extensions = []proto.ExtensionView{todosView("k", "todos", done)}
 	})
-	mustNotContain(t, m, "TODOS", "全部完成", "finished goal")
+	mustNotContain(t, m, "PLAN", "全部完成", "finished goal")
 	require.That(t, !m.lay.plan.active)
 	// Resumed work shows again; finishing it while watched gets the summary.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"finished goal","status":"completed"},{"id":"2","goal":"more","status":"in_progress"}]}`)}
 	})
-	mustContain(t, m, "TODOS 2/2")
+	mustContain(t, m, "PLAN 2/2")
 	// Set directly: drain would also run the five-second expiry tick.
 	a := m.cur
 	a.snapshot.Meta.Extensions = []proto.ExtensionView{todosView("k", "todos", `{"steps":[{"id":"1","goal":"finished goal","status":"completed"},{"id":"2","goal":"more","status":"completed"}]}`)}
 	require.That(t, a.syncPlan(true) != nil)
-	mustContain(t, m, "✓ 2/2 全部完成")
+	mustContain(t, m, "✓ PLAN 2/2")
 
 	// Entering a session whose first snapshot already carries a done plan.
 	b := focusLive(t, m, d, "b")
 	patchMeta(t, m, "b", func(meta *proto.SessionMeta) {
 		meta.Extensions = []proto.ExtensionView{todosView("k", "todos", done)}
 	})
-	mustNotContain(t, m, "TODOS", "全部完成")
+	mustNotContain(t, m, "PLAN", "全部完成")
 	require.That(t, b.planHidden && !m.lay.plan.active)
 }

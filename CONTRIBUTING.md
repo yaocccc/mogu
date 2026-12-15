@@ -149,7 +149,7 @@ npm test                 # unit tests, including the check of src/protocol/types
 npm run build            # type check, then the static site
 ```
 
-From `web/`, run the full browser suite locally. It starts sandboxed daemons with simulated Pi and Codex and uses cached Playwright Chromium or the executable in `MOGU_CHROMIUM`, without downloading a browser. CI runs the secure transport, archive, sidebar and daemon switching suites with the runner’s Chrome, each in a fresh sandbox.
+From `web/`, run the full browser suite locally. It starts sandboxed daemons with simulated Pi and Codex and uses cached Playwright Chromium or the executable in `MOGU_CHROMIUM`, without downloading a browser. CI runs the secure transport, archive, sidebar, daemon switching and plugin action suites with the runner’s Chrome, each in a fresh sandbox.
 
 ```sh
 npm run e2e              # every e2e/*.spec.mjs; screenshots stay in the sandbox directory it prints

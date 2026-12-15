@@ -234,7 +234,7 @@ func TestDashboardResponsiveBandsAndNeverOverflows(t *testing.T) {
 			require.Thatf(t, strings.Contains(line, widget.title) == (i < tc.cols), "width %d headings: %s", tc.width, line)
 		}
 	}
-	d.PluginMeters = []view.PluginMeterCard{{Title: "\x1b]0;pwn\aProgress", Meters: []view.PluginMeter{{Label: "\x1b]0;pwn\a👩‍💻\n工作台", Percent: 10}}}}
+	d.PluginMeters = []view.PluginMeterCard{{ID: "progress", Title: "\x1b]0;pwn\aProgress", Meters: []view.PluginMeter{{Label: "\x1b]0;pwn\a👩‍💻\n工作台", Percent: 10}}}}
 	d.Activity.Stats.Models[0].Name = "\x1b]0;pwn\a" + strings.Repeat("👩‍💻工作台", 8) + "\nEND"
 	for width := 1; width <= 134; width++ {
 		doc := d.Document(width, 4, testTheme())

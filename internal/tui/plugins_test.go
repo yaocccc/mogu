@@ -309,8 +309,8 @@ func TestPluginDashboardMetersWithoutHistory(t *testing.T) {
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
 	m.setLanguage(i18n.English)
 	m.skew = 2 * time.Hour
-	m.opts.Dashboard = config.DashboardLayout{{ID: "plugin-meters"}}.Normalized()
-	for i := 1; i < len(m.opts.Dashboard); i++ {
+	m.opts.Dashboard = config.DashboardLayout{{ID: "meter:build"}, {ID: "meter:other"}}.Normalized()
+	for i := 2; i < len(m.opts.Dashboard); i++ {
 		m.opts.Dashboard[i].Hidden = true
 	}
 	data := view.Dashboard{Revision: 1, PluginMeters: []view.PluginMeterCard{
@@ -331,7 +331,8 @@ func TestPluginDashboardMetersWithoutHistory(t *testing.T) {
 	mustContain(t, m, "构建", "Storage")
 	mustNotContain(t, m, "Build")
 	m.opts.Dashboard[0].Hidden = true
-	mustNotContain(t, m, "构建", "Storage", "83%")
+	mustNotContain(t, m, "构建", "83%")
+	mustContain(t, m, "Storage")
 	require.That(t, m.dashboardMeterTick() == nil, "hidden meter scheduled a timer")
 	m.opts.Dashboard[0].Hidden = false
 	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{
@@ -370,7 +371,7 @@ func TestPluginDashboardModeChanges(t *testing.T) {
 func TestPluginDashboardFallback(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
-	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}, {ID: "plugin-meters", Hidden: true}}
+	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}, {ID: "meter:example", Hidden: true}}
 	d.on(proto.MethodDashboardSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		var params proto.DashboardSubscribeParams
 		if json.Unmarshal(f.Params, &params) != nil || !params.Passive {

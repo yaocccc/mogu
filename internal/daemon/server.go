@@ -169,7 +169,7 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings}
+	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions}
 	for _, instance := range backends.Instances() {
 		if instance.Health == driver.Ready {
 			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes, proto.FeatureNativeHandoff)
@@ -650,7 +650,12 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		return
 	case proto.MethodPluginsRun:
 		if v, ok := requestParams[proto.PluginRunParams](p, f); ok {
-			s.runPlugin(p, f.ID, v)
+			s.runPlugin(p, f.ID, s.plugins.manager.Run, v.Name, v.Args)
+		}
+		return
+	case proto.MethodPluginsAct:
+		if v, ok := requestParams[proto.PluginActParams](p, f); ok {
+			s.runPlugin(p, f.ID, s.plugins.manager.Act, v.CardID, v.ActionID)
 		}
 		return
 	case proto.MethodFSGit:

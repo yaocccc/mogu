@@ -75,7 +75,7 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	noQueuedRequest(t, d)
 	drain(t, m, m.switchSettings(p, "plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
-	require.That(t, p.options[0].label == "example" && p.options[0].hint == "静态 简介", p.options[0])
+	require.That(t, p.options[0].label == "Sample · example" && p.options[0].hint == "静态 简介", p.options[0])
 	box, g := m.renderPopup(p, 70, 16)
 	text := ansi.Strip(strings.Join(box, "\n"))
 	for _, s := range []string{"example", "静态 简介", "broken", "未启用", "插件开关"} {
@@ -108,8 +108,8 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	// Clicking a different plugin opens its editor, not the switch.
 	drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY))
 	press(t, m, key('y'))
-	mustContain(t, m, "example", "静态 简介", "插件开关", "所有客户端", "暂无其他配置", "broken")
-	mustNotContain(t, m, "Dashboard 仪表", "y 确认", "缺源", "Sample")
+	mustContain(t, m, "example", "静态 简介", "插件开关", "所有客户端", "暂无其他配置", "broken", "Sample")
+	mustNotContain(t, m, "Dashboard 仪表", "y 确认", "缺源")
 	noQueuedRequest(t, d)
 	_, detail := m.renderPopup(p, 70, 16)
 	require.That(t, detail.h == g.h && detail.w == g.w && detail.optionLeft == g.optionRight+3, detail, g)
@@ -145,11 +145,14 @@ func TestSettingPluginColumns(t *testing.T) {
 	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
 		m, d := wideFixture(t)
 		m.setLanguage(lang)
-		m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePluginSettings}})
+		m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePluginSettings}, PluginWidgets: []proto.PluginWidget{
+			{Kind: "card", ID: "todo.tasks", Title: "Todo"},
+			{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"},
+		}})
 		d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) {
 			return proto.PluginList{Plugins: []proto.PluginInfo{
-				{ID: "board", Name: "Board", Description: "Board notes", Enabled: true, Active: true, Available: true},
-				{ID: "planUsage", Name: "Usage", Description: "Plan quotas", Available: true},
+				{ID: "todo", Name: "Todo", Description: "Todo notes", Enabled: true, Active: true, Available: true},
+				{ID: "quota", Name: "Quota", Description: "Plan quotas", Available: true},
 			}}, nil
 		})
 		p := openSetting(t, m)
@@ -180,12 +183,12 @@ func TestSettingPluginColumns(t *testing.T) {
 				return strings.Join(lines, "\n")
 			}
 			middle := column(before, list.optionLeft, list.optionRight)
-			for _, label := range []string{"board", "planUsage", m.tr("On", "开"), m.tr("Off", "关")} {
+			for _, label := range []string{"Todo", "Quota", m.tr("On", "开"), m.tr("Off", "关")} {
 				require.That(t, strings.Contains(middle, label), lang, size, middle)
 			}
 			require.That(t, !strings.Contains(middle, "notes") && !strings.Contains(middle, "quotas"), lang, size, middle)
 			preview := column(before, x, list.w)
-			require.That(t, strings.Contains(preview, "Board notes") && !strings.Contains(preview, "▎") && !strings.Contains(preview, "Dashboard"), lang, size, preview)
+			require.That(t, strings.Contains(preview, "Todo notes") && !strings.Contains(preview, "▎") && strings.Contains(preview, m.tr("Dashboard", "首页")) && strings.Contains(preview, m.tr("Sidebar", "侧栏")), lang, size, preview)
 			// Neither the divider nor the description is part of the switch.
 			drain(t, m, m.popupClick(p, list, x-1, list.optionY))
 			drain(t, m, m.popupClick(p, list, x, list.optionY+3))
@@ -195,7 +198,7 @@ func TestSettingPluginColumns(t *testing.T) {
 			noQueuedRequest(t, d)
 			after, moved := render()
 			preview = column(after, x, list.w)
-			require.That(t, moved.optionRight == list.optionRight && strings.Contains(preview, "Plan quotas") && strings.Contains(preview, "Dashboard") && !strings.Contains(preview, "Board notes"), lang, size, preview)
+			require.That(t, moved.optionRight == list.optionRight && strings.Contains(preview, "Plan quotas") && strings.Contains(preview, m.tr("Dashboard", "首页")) && !strings.Contains(preview, "Todo notes"), lang, size, preview)
 			press(t, m, key(tea.KeyEnter))
 			editing, detail := render()
 			require.That(t, detail.w == list.w && detail.h == list.h && detail.optionLeft == x && detail.rows == 2, lang, size, list, detail)
@@ -254,7 +257,7 @@ func TestSettingPluginFailureAndLateReplies(t *testing.T) {
 	drain(t, m, m.openSettings("plugins"))
 	drain(t, m, m.update(wireMsg{gen: gen, Message: client.Message{Frame: proto.Frame{Event: proto.EventPluginsChanged}}}))
 	press(t, m, key('y'))
-	mustContain(t, m, "Disconnected", "planUsage meters")
+	mustContain(t, m, "Disconnected", "Dashboard · QUOTA")
 	mustNotContain(t, m, "first", "Todos position")
 	noQueuedRequest(t, d)
 }
@@ -266,7 +269,7 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 	drain(t, m, m.openSettings("plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
 	mustContain(t, m, "未发现插件", "plugins/")
-	mustNotContain(t, m, "Todos 显示位置", "Dashboard 仪表", "planUsage")
+	mustNotContain(t, m, "Todos 显示位置", "Dashboard 仪表", "quota")
 	require.That(t, len(m.top().options) == 1, m.top().options)
 	var list proto.PluginList
 	for i := range 12 {
@@ -302,32 +305,32 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 func TestSettingPluginDetailsFollowID(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePluginSettings}})
-	m.opts.Dashboard = config.DashboardLayout{{ID: "plugin-meters", Hidden: true}}.Normalized()
-	m.dash.data = &view.Dashboard{PluginMeters: []view.PluginMeterCard{{ID: "build"}}}
-	usage := proto.PluginInfo{ID: "planUsage", Name: "Usage", Available: true}
+	m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
+	m.dash.data = &view.Dashboard{PluginMeters: []view.PluginMeterCard{{ID: "build", Title: "Build"}}}
+	usage := proto.PluginInfo{ID: "quota", Name: "Quota", Available: true}
 	build := proto.PluginInfo{ID: "build", Name: "Build", Available: true, Active: true, Enabled: true}
 	catalog := proto.PluginList{Plugins: []proto.PluginInfo{usage}}
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return catalog, nil })
 	drain(t, m, m.openSettings("plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "planUsage", "未启用", "仅本机 TUI", "Dashboard 仪表", "总开关已关闭", "隐藏")
+	mustContain(t, m, "quota", "未启用", "仅本机 TUI", "首页 · QUOTA", "隐藏")
 	mustNotContain(t, m, "Todos 显示位置")
-	require.That(t, !m.pluginMetersVisible("planUsage") && m.pluginMetersVisible("build"))
+	require.That(t, !m.opts.Dashboard.Enabled("meter:quota") && m.opts.Dashboard.Enabled("meter:build"))
 	noQueuedRequest(t, d)
 
 	// An insertion before the current plugin must not change the editor target.
 	catalog.Plugins = []proto.PluginInfo{build, usage}
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
 	expect(t, d, proto.MethodPluginsList, nil)
-	mustContain(t, m, "planUsage", "仅本机 TUI", "隐藏")
-	mustContain(t, m, "build") // still visible in the middle column
+	mustContain(t, m, "quota", "仅本机 TUI", "隐藏")
+	mustContain(t, m, "Build") // still visible in the middle column
 	press(t, m, key(tea.KeyEscape))
 	o, _ := m.top().chosen()
-	require.That(t, o.value == "lua/planUsage", o)
+	require.That(t, o.value == "lua/quota", o)
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "build", "Dashboard 仪表", "隐藏")
-	require.That(t, !m.pluginMetersVisible("build") && !m.pluginMetersVisible("planUsage"))
+	mustContain(t, m, "build", "首页 · Build", "隐藏")
+	require.That(t, !m.opts.Dashboard.Enabled("meter:build") && !m.opts.Dashboard.Enabled("meter:quota"))
 	press(t, m, key(tea.KeyUp))
 	mustContain(t, m, "停用", "所有客户端")
 	catalog.Plugins = []proto.PluginInfo{usage}
@@ -336,7 +339,7 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 	noQueuedRequest(t, d)
 	drain(t, m, refresh)
 	expect(t, d, proto.MethodPluginsList, nil)
-	mustContain(t, m, "planUsage", "打开")
+	mustContain(t, m, "Quota", "打开")
 	mustContain(t, m, "插件开关") // the remaining plugin's preview
 	mustNotContain(t, m, "build", "停用插件", "y 确认")
 	noQueuedRequest(t, d)
@@ -346,7 +349,7 @@ func TestSettingPluginUsageSources(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePluginSettings}})
-	usage := proto.PluginInfo{ID: "planUsage", Name: "Friendly name", Available: true, Usage: true}
+	usage := proto.PluginInfo{ID: "quota", Name: "Friendly name", Available: true, Usage: true}
 	other := proto.PluginInfo{ID: "my_Usage-2", Available: true, Usage: true}
 	sources := []proto.PluginUsageSource{
 		{ID: usage.ID, InstanceID: "pi", Provider: "codex", Item: "codex", Label: "pi-codex", Enabled: true},
@@ -377,7 +380,8 @@ func TestSettingPluginUsageSources(t *testing.T) {
 	}
 	drain(t, m, m.openSettings("plugins"))
 	require.That(t, req(t, d).Method == proto.MethodPluginsList)
-	mustNotContain(t, m, usage.Name, "other-item")
+	mustContain(t, m, usage.Name, usage.ID)
+	mustNotContain(t, m, "other-item")
 	p := m.top()
 	// As with global enablement, the unfocused preview accepts direct clicks.
 	_, preview := m.renderPopup(p, 100, 24)
@@ -391,12 +395,12 @@ func TestSettingPluginUsageSources(t *testing.T) {
 		require.That(t, slices.Equal(strings.Fields(row), []string{sources[i].Label, state}), row)
 	}
 	press(t, m, key(tea.KeyDown))
-	mustContain(t, m, "This TUI only", "Dashboard meters")
+	mustContain(t, m, "This TUI only", "Dashboard · QUOTA")
 	for range 3 {
 		hit := m.lay.popup
 		m.wheel(tea.Mouse{X: m.lay.mainX + hit.x + hit.optionLeft, Y: hit.y + hit.optionY, Button: tea.MouseWheelDown})
 	}
-	mustContain(t, m, "▎ pi-fable", "Daemon usage", "planUsage")
+	mustContain(t, m, "▎ pi-fable", "Daemon usage", "quota")
 	write := m.update(key(tea.KeyEnter))
 	mustContain(t, m, "Syncing")
 	press(t, m, key(tea.KeyEnter), key('r'))
@@ -405,7 +409,7 @@ func TestSettingPluginUsageSources(t *testing.T) {
 	drain(t, m, write)
 	checkWrite("fable", true)
 	o, _ := p.chosen()
-	require.That(t, o.label == "pi-fable" && o.detail == "On" && p.options[3].detail == "Off" && m.pluginMetersVisible(usage.ID), p.options)
+	require.That(t, o.label == "pi-fable" && o.detail == "On" && p.options[3].detail == "Off" && m.opts.Dashboard.Enabled("meter:"+usage.ID), p.options)
 	noQueuedRequest(t, d)
 
 	// Reorder both columns, rename the selected row and change its state.
@@ -415,7 +419,7 @@ func TestSettingPluginUsageSources(t *testing.T) {
 	moved.Label = "\x1b[31mrenamed\x1b[0m"
 	a, b := moved, moved
 	a.InstanceID, b.Provider = "elsewhere", "other"
-	todos := proto.PluginInfo{ID: "planTodos", Name: "Session todos", Available: true}
+	todos := proto.PluginInfo{ID: "plan", Name: "Plan", Available: true}
 	unrelated := moved
 	unrelated.ID = todos.ID
 	updated := proto.PluginList{Plugins: []proto.PluginInfo{other, usage, todos}, UsageSources: []proto.PluginUsageSource{a, b, sources[1], moved, unrelated}}
@@ -423,15 +427,16 @@ func TestSettingPluginUsageSources(t *testing.T) {
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
 	require.That(t, req(t, d).Method == proto.MethodPluginsList)
 	o, _ = p.chosen()
-	require.That(t, p.title == usage.ID && o.data == moved && o.label == "renamed" && o.detail == "Off", o)
+	require.That(t, p.title == usage.Name+" · "+usage.ID && o.data == moved && o.label == "renamed" && o.detail == "Off", o)
 	drain(t, m, m.popupClick(p, stale, stale.optionLeft, stale.optionY+4))
 	noQueuedRequest(t, d)
 	press(t, m, key(tea.KeyEscape), key(tea.KeyUp), key(tea.KeyEnter))
 	mustContain(t, m, other.ID, "No usage sources reported yet")
 	mustNotContain(t, m, "No additional settings", "renamed")
 	press(t, m, key(tea.KeyEscape), key(tea.KeyUp), key(tea.KeyEnter))
-	mustContain(t, m, "planTodos", "No additional settings")
-	mustNotContain(t, m, todos.Name, "renamed", "No usage sources")
+	mustContain(t, m, "plan", "No additional settings")
+	mustContain(t, m, todos.Name)
+	mustNotContain(t, m, "renamed", "No usage sources")
 	noQueuedRequest(t, d)
 }
 
@@ -484,15 +489,14 @@ func TestSettingPluginLocalPreferencesOnLegacyDaemon(t *testing.T) {
 	require.NoError(t, config.SaveDashboardPrefs(layout, &welcome))
 	drain(t, m, m.openSettings("plugins"))
 	press(t, m, key('r'))
-	mustContain(t, m, "请升级 mogud", "planUsage 仪表")
+	mustContain(t, m, "请升级 mogud", "首页 · QUOTA")
 	mustNotContain(t, m, "Todos 显示位置")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	mustContain(t, m, "仅本机 TUI", "隐藏")
-	ids, err := config.ReadPreferences().HiddenPluginMeters()
-	require.That(t, err == nil && slices.Equal(ids, []string{"planUsage"}), ids, err)
-	require.That(t, !layout[1].Hidden, "global layout was mutated")
+	require.That(t, !layout[1].Hidden, "previous layout was mutated")
 	got, title := config.DashboardPrefs()
-	require.That(t, slices.Equal(got, layout) && title != nil && *title == welcome && slices.Equal(m.opts.Dashboard, layout), got, title)
+	require.That(t, !got.Enabled("meter:quota") && !got.Enabled("today") && got[1].ID == "meter:quota", got)
+	require.That(t, title != nil && *title == welcome && slices.Equal(m.opts.Dashboard, got), got, title)
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.top() == nil, "Esc did not close the plugin group")
 	noQueuedRequest(t, d)

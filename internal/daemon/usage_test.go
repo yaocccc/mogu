@@ -343,12 +343,12 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	state := t.TempDir()
 	require.NoError(t, os.Chmod(state, 0700))
-	src, err := os.ReadFile("../../examples/plugins/planUsage.lua")
+	src, err := os.ReadFile("../../examples/plugins/quota.lua")
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(state, "plugins"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "planUsage.lua"), src, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "quota.lua"), src, 0600))
 	q := newFakeQuota(t)
-	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir, c.Plugins = state, []string{"planUsage"} })
+	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir, c.Plugins = state, []string{"quota"} })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
 	footer := func() *view.PluginFooter {
@@ -372,9 +372,12 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	wantSources := map[string]bool{"codex": false, "codex.credits": true}
 	credits := []view.PluginFooterDetail{{Label: "Codex credits", Value: "82334"}}
 
-	eventually(t, func() bool { return len(codexSources()) == 2 })
+	// Sources become visible before the provider saves its first catalog
+	// under reloadMu. Each provider finishes that write before its next poll.
+	eventually(t, func() bool { return q.count("chatgpt.com") > 1 && q.count("api.anthropic.com") > 1 })
+	require.That(t, len(codexSources()) == 2, "missing Codex sources after initial polls")
 	callResult[proto.PluginList](w, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
-		ID: "planUsage", InstanceID: "pi", Provider: "openai-codex", Item: "codex", Enabled: false})
+		ID: "quota", InstanceID: "pi", Provider: "openai-codex", Item: "codex", Enabled: false})
 	eventually(t, func() bool { return shows(credits) })
 
 	// A new Codex login has no cache; its reads fail while Claude succeeds.

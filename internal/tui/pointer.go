@@ -78,6 +78,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if m.top() != nil && l.popup.screen {
 		return targetPointer(l.popup.contains(x, y) || m.footerTarget(x, y) == footerDaemon)
 	}
+	if _, ok := m.pluginButtonAt(x, y); ok {
+		return pointerHand
+	}
 	if l.fullSide || m.inSide(x) {
 		return m.sidebarPointer(x, y)
 	}

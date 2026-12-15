@@ -1,13 +1,15 @@
 -- @usage
--- @name Plan usage
--- @description 在侧栏底部和 Dashboard 显示每周剩余额度，其他窗口和点数只在浮窗显示
--- Install as <state-dir>/plugins/planUsage.lua and enable "planUsage"
+-- @name Quota
+-- @description Show remaining weekly quotas on the Dashboard and sidebar footer. Open the footer for other windows and credit balances.
+-- @descriptionZh 在首页和侧栏底部显示每周剩余额度。其他时间窗口和点数余额可在底栏浮窗查看。
+-- Install as <state-dir>/plugins/quota.lua and enable "quota"
 -- in mogud.json. A missing duration is not evidence of a weekly window.
 return {
-  id = "planUsage",
+  id = "quota",
+  name = "Quota",
   setup = function(mogu)
     mogu.usage.subscribe()
-    local title, titleZh = "Plan usage · remaining", "套餐用量 · 剩余"
+    local title = "QUOTA"
     local function visible(p)
       return #p.label > 0 and #p.label <= 128 and
         (p.remainingPercent ~= nil or p.credits ~= nil or p.unlimitedCredits)
@@ -57,12 +59,12 @@ return {
     end
 
     mogu.sidebar.footer({
-      title = title, titleZh = titleZh,
+      title = title,
       render = function() return rows(8, false) end,
       details = function() return rows(64, true) end,
     })
     mogu.dashboard.meters({
-      title = title, titleZh = titleZh,
+      title = title,
       render = function() return rows(64, false) end,
     })
   end,

@@ -56,9 +56,9 @@ jobs:
       - run: npm test
       - run: npm run build
       # Keep each suite's simulated sessions, projects and pairings isolated.
-      - name: Browser e2e (transport, history, archives and daemon switching)
+      - name: Browser e2e (transport, history, archives, daemon switching and plugin actions)
         run: |
           export MOGU_CHROMIUM="$(command -v google-chrome)" MOGU_E2E_SHOTS=0
-          for suite in secure archive sidebar daemons; do
+          for suite in secure archive sidebar daemons plugin-actions; do
             npm run e2e -- "e2e/$suite.spec.mjs"
           done

@@ -58,13 +58,13 @@ async function setup(infoFields: Record<string, unknown> = FEATURES) {
 }
 
 const src = (instanceId: string, provider: string, item: string, enabled = true) =>
-  ({ id: 'planUsage', instanceId, provider, item, label: `${instanceId} ${provider}\u001b[31m\n${item}`, enabled })
+  ({ id: 'quota', instanceId, provider, item, label: `${instanceId} ${provider}\u001b[31m\n${item}`, enabled })
 
 function list(over: Partial<PluginList> = {}): PluginList {
   return {
     plugins: [
       { id: 'devFlow', name: 'Dev Flow', description: 'flow', enabled: false, active: false, available: true },
-      { id: 'planUsage', name: 'Plan usage', description: 'quota', enabled: true, active: true, available: true, usage: true },
+      { id: 'quota', name: 'Quota', description: 'quota', enabled: true, active: true, available: true, usage: true },
     ],
     usageSources: [src('pi', 'codex', '5h'), src('pi', 'claude', '5h'), src('pi', 'fable', '5h'), src('codex', 'codex', '5h', false)],
     ...over,
@@ -80,17 +80,18 @@ describe('plugin settings', () => {
     const w = await show()
     expect(count(Methods.PluginsList)).toBe(1)
     await reply(Methods.PluginsList, list())
-    expect(w.findAll('[data-plugin]').map((r) => r.attributes('data-plugin'))).toEqual(['devFlow', 'planUsage'])
-    expect(w.text()).not.toContain('Dev Flow')
+    expect(w.findAll('[data-plugin]').map((r) => r.attributes('data-plugin'))).toEqual(['devFlow', 'quota'])
+    expect(w.findAll('[data-plugin-name]').map(r => r.text())).toEqual(['Dev Flow', 'Quota'])
+    expect(w.text()).toContain('devFlow')
     expect(w.find('[data-testid="plugins-scope"]').text()).toContain('host')
-    const rows = w.findAll('[data-plugin="planUsage"] [data-source]')
+    const rows = w.findAll('[data-plugin="quota"] [data-source]')
     expect(rows).toHaveLength(4)
     expect(rows.map((r) => r.find('[data-source-label]').text())).toEqual(['pi codex 5h', 'pi claude 5h', 'pi fable 5h', 'codex codex 5h'])
     expect(rows.map((r) => r.find('[data-source-id]').text())).toEqual(['pi / codex / 5h', 'pi / claude / 5h', 'pi / fable / 5h', 'codex / codex / 5h'])
     expect(w.find('[data-plugin="devFlow"] [data-plugin-description]').text()).toBe('flow')
-    // Daemon-wide and local scopes are both spelled out; only planUsage has meters here.
+    // Daemon-wide and local scopes are both spelled out; only quota has meters here.
     expect(w.find('[data-testid="plugins-scope"]').text()).toContain('only affect this browser')
-    expect(w.findAll('[data-plugin="planUsage"] [data-meter-toggle]')).toHaveLength(1)
+    expect(w.findAll('[data-plugin="quota"] [data-meter-toggle]')).toHaveLength(1)
     expect(w.findAll('[data-plugin="devFlow"] [data-meter-toggle]')).toHaveLength(0)
     expect(w.findAll('[data-plugin="devFlow"] [data-source]')).toHaveLength(0)
     expect(count(Methods.UsagePlans)).toBe(0)
@@ -102,14 +103,14 @@ describe('plugin settings', () => {
     const { count, reply, pending, show } = await setup()
     const w = await show()
     await reply(Methods.PluginsList, list())
-    const boxes = () => w.findAll('[data-plugin="planUsage"] [data-source-toggle]')
+    const boxes = () => w.findAll('[data-plugin="quota"] [data-source-toggle]')
     for (const b of boxes()) await b.trigger('change')
     expect(count(Methods.PluginsSetUsageSource)).toBe(4)
     expect(pending(Methods.PluginsSetUsageSource).map((f) => f.params)).toEqual([
-      { id: 'planUsage', instanceId: 'pi', provider: 'codex', item: '5h', enabled: false },
-      { id: 'planUsage', instanceId: 'pi', provider: 'claude', item: '5h', enabled: false },
-      { id: 'planUsage', instanceId: 'pi', provider: 'fable', item: '5h', enabled: false },
-      { id: 'planUsage', instanceId: 'codex', provider: 'codex', item: '5h', enabled: true },
+      { id: 'quota', instanceId: 'pi', provider: 'codex', item: '5h', enabled: false },
+      { id: 'quota', instanceId: 'pi', provider: 'claude', item: '5h', enabled: false },
+      { id: 'quota', instanceId: 'pi', provider: 'fable', item: '5h', enabled: false },
+      { id: 'quota', instanceId: 'codex', provider: 'codex', item: '5h', enabled: true },
     ])
     // In flight: disabled, and a second click sends nothing.
     expect(boxes().every((b) => (b.element as HTMLInputElement).disabled)).toBe(true)
@@ -169,7 +170,7 @@ describe('plugin settings', () => {
     expect(w.findAll('[data-source]')).toHaveLength(0)
     expect(w.text()).toContain('No usage sources reported')
 
-    await w.find('[data-plugin="planUsage"] [data-plugin-toggle]').trigger('change')
+    await w.find('[data-plugin="quota"] [data-plugin-toggle]').trigger('change')
     await fail(Methods.PluginsSetEnabled, Codes.Unavailable)
     expect(count(Methods.PluginsSetEnabled)).toBe(1)
     expect(count(Methods.PluginsList)).toBe(3) // resync, not a resend
@@ -182,21 +183,21 @@ describe('plugin settings', () => {
     expect(count(Methods.UsagePlans)).toBe(0)
   })
 
-  it('does not query a daemon without pluginSettingsV1 and keeps the local planUsage switch', async () => {
+  it('does not query a daemon without pluginSettingsV1 and keeps the local quota switch', async () => {
     const { count, show } = await setup({ features: ['pluginsV1'] })
     const w = await show()
     expect(count(Methods.PluginsList)).toBe(0)
     expect(w.text()).toContain('cannot manage plugins')
     expect(w.find('[data-plugins-refresh]').exists()).toBe(false)
-    const meters = await import('@/stores/pluginMeters')
+    const layout = await import('../dashboard/layout')
     await w.find('[data-plugin-fallback] [data-meter-toggle]').trigger('change')
-    expect(meters.pluginMeters.hidden).toEqual(['planUsage'])
+    expect(layout.enabled('meter:quota')).toBe(false)
     const { loadPref } = await import('@/stores/prefs')
-    expect(loadPref('hiddenPluginMeters', [])).toEqual(['planUsage'])
+    expect(loadPref('dashboard', [])).toContainEqual({ id: 'meter:quota', hidden: true })
     expect(count(Methods.PluginsSetEnabled) + count(Methods.UsagePlans)).toBe(0)
   })
 
-  it('shows the local planUsage switch after a failed read; refresh re-reads, empty lists are not unsupported', async () => {
+  it('shows the local quota switch after a failed read; refresh re-reads, empty lists are not unsupported', async () => {
     const { count, fail, reply, show } = await setup()
     const w = await show()
     await fail(Methods.PluginsList, Codes.Unavailable)
@@ -229,30 +230,60 @@ describe('plugin settings', () => {
     expect(pending(Methods.PluginsSetEnabled).map((f) => f.params)).toEqual([{ id: 'stray', enabled: false }])
   })
 
-  it('toggles Dashboard meters locally for reported or hidden plugins and hints when the widget is off', async () => {
-    const { count, reply, show } = await setup()
-    const meters = await import('@/stores/pluginMeters')
-    meters.pluginMeters.reported = ['devFlow']
+  it('shares each Dashboard switch with the layout and retains saved preferences across unloads', async () => {
+    const widgets = [{ kind: 'meter', id: 'devFlow', title: 'Quota' }]
+    const { count, reply, show, sock } = await setup({ ...FEATURES, pluginWidgets: widgets })
+    const layout = await import('../dashboard/layout')
     const w = await show()
     await reply(Methods.PluginsList, list())
-    const box = w.find('[data-plugin="devFlow"] [data-meter-toggle]')
-    expect((box.element as HTMLInputElement).checked).toBe(true)
-    await box.trigger('change')
-    expect(meters.pluginMetersVisible('devFlow')).toBe(false)
-    meters.pluginMeters.reported = []
+    const box = () => w.find('[data-plugin="devFlow"] [data-meter-toggle]')
+    expect((box().element as HTMLInputElement).checked).toBe(true)
+    await box().trigger('change')
+    expect(layout.enabled('meter:devFlow')).toBe(false)
+    expect(layout.activeLayout.value.find(w => w.id === 'meter:devFlow')?.hidden).toBe(true)
+    sock().event(Events.PluginsChanged, { widgets: [] })
+    await flush(10)
+    await reply(Methods.PluginsList, list())
+    expect(box().exists()).toBe(false)
+    expect(layout.activeLayout.value.some(w => w.id === 'meter:devFlow')).toBe(false)
+    sock().event(Events.PluginsChanged, { widgets })
+    await flush(10)
+    await reply(Methods.PluginsList, list())
+    expect((box().element as HTMLInputElement).checked).toBe(false)
+    layout.toggleWidget('meter:devFlow')
     await flush()
-    // Still offered while hidden, so it can be shown again.
-    expect(w.findAll('[data-plugin="devFlow"] [data-meter-toggle]')).toHaveLength(1)
+    expect((box().element as HTMLInputElement).checked).toBe(true)
     expect(w.find('[data-meter-hint]').exists()).toBe(false)
-    meters.pluginMeters.widgetOn = false
-    await flush()
-    expect(w.find('[data-meter-hint]').text()).toContain('off in Dashboard settings')
     expect(count(Methods.PluginsSetEnabled) + count(Methods.PluginsSetUsageSource)).toBe(0)
+    w.unmount()
   })
 
   it('accepts camelCase plugin ids in command names', async () => {
     await setup({ features: ['pluginsV1'], pluginCommands: ['devFlow.start', 'Bad.x'] })
     const { pluginCommands } = await import('@/stores/daemon')
     expect([...pluginCommands.value.keys()]).toEqual(['devFlow.start', 'start'])
+  })
+
+  it('distinguishes equally titled cards, meters and sidebar registrations with the same local name', async () => {
+    const pluginWidgets = [
+      { kind: 'card', id: 'devFlow.summary', title: 'Coverage' },
+      { kind: 'meter', id: 'devFlow', title: 'Coverage' },
+      { kind: 'sidebar', id: 'devFlow.summary', title: 'Coverage' },
+    ]
+    const { count, reply, show } = await setup({ ...FEATURES, pluginWidgets })
+    const w = await show()
+    await reply(Methods.PluginsList, list())
+    const rows = w.findAll('[data-plugin="devFlow"] [data-widget-toggle]')
+    expect(rows.map(row => row.element.parentElement?.textContent?.trim())).toEqual([
+      'Show on Dashboard · devFlow.summary · Coverage',
+      'Show on Dashboard · devFlow · Coverage',
+      'Show in sidebar',
+    ])
+    await rows[0].trigger('change')
+    expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true, true])
+    await rows[2].trigger('change')
+    expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true, false])
+    expect(count(Methods.PluginsSetEnabled) + count(Methods.PluginsSetUsageSource)).toBe(0)
+    w.unmount()
   })
 })

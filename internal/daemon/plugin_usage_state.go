@@ -31,12 +31,50 @@ type pluginUsageState struct {
 	Items    []usageItem     `json:"items"`
 }
 
-func (state pluginUsageState) filters() map[string][]plugin.UsageSource {
+// The quota example replaced planUsage. Seed its filters before staging a
+// replacement, including a hot enable with cached rows. A running planUsage
+// or explicit quota filters keep the two plugins independent.
+func (state pluginUsageState) inheritsQuota(active []string) bool {
+	return !slices.Contains(active, "planUsage") &&
+		slices.ContainsFunc(state.Disabled, func(k disabledUsage) bool { return k.ID == "planUsage" }) &&
+		!slices.ContainsFunc(state.Disabled, func(k disabledUsage) bool { return k.ID == "quota" })
+}
+
+func (state pluginUsageState) filters(active []string) map[string][]plugin.UsageSource {
 	filters := make(map[string][]plugin.UsageSource)
 	for _, key := range state.Disabled {
 		filters[key.ID] = append(filters[key.ID], key.UsageSource)
 	}
+	if state.inheritsQuota(active) {
+		filters["quota"] = filters["planUsage"]
+	}
 	return filters
+}
+
+func (s *Server) applyPluginUsage(active []string) {
+	filters := s.pluginUsage.filters(active)
+	// A single reload can retire planUsage and stage quota from cached
+	// values. Keep that first render filtered even before the swap. If both
+	// remain live, the post-swap refresh restores their separate choices.
+	if !slices.Contains(active, "quota") && len(filters["quota"]) == 0 {
+		filters["quota"] = filters["planUsage"]
+	}
+	s.plugins.manager.SetDisabledUsage(filters)
+}
+
+// Only a user edit to the replacement commits the renamed keys. Migrating
+// them together allows enabling the last disabled source to survive restart.
+func (state pluginUsageState) forEdit(id string, active []string) []disabledUsage {
+	out := slices.Clone(state.Disabled)
+	if id != "quota" || !state.inheritsQuota(active) {
+		return out
+	}
+	for i := range out {
+		if out[i].ID == "planUsage" {
+			out[i].ID = "quota"
+		}
+	}
+	return out
 }
 
 func (state pluginUsageState) valid() bool {
@@ -81,7 +119,7 @@ func (s *Server) restorePluginUsage() {
 	}
 	s.pluginUsage = state
 	s.restoreUsageItems(state.Items)
-	s.plugins.manager.SetDisabledUsage(state.filters())
+	s.applyPluginUsage(s.plugins.manager.IDs())
 }
 
 // items is the whole catalog of the registered groups and replaces them,

@@ -84,18 +84,24 @@ func (v *vm) api() *lua.LTable {
 		return 0
 	}))
 	api.RawSetString("config", v.config)
+	api.RawSetString("state", v.stateAPI())
 	http := L.NewTable()
 	http.RawSetString("post", L.NewFunction(v.httpPost))
 	api.RawSetString("http", http)
-	api.RawSetString("command", L.NewFunction(func(L *lua.LState) int {
-		name := L.CheckString(1)
-		if !v.registering || !validCommand.MatchString(name) || v.commands[name] != nil || len(v.commands) >= 16 {
-			L.RaiseError("invalid command registration")
-		}
-		v.commands[name] = L.CheckFunction(2)
-		return 0
-	}))
+	api.RawSetString("command", L.NewFunction(v.registerHandler(v.commands)))
+	api.RawSetString("action", L.NewFunction(v.registerHandler(v.actions)))
 	return api
+}
+
+func (v *vm) registerHandler(handlers map[string]*lua.LFunction) lua.LGFunction {
+	return func(L *lua.LState) int {
+		name := L.CheckString(1)
+		if !v.registering || !validCommand.MatchString(name) || handlers[name] != nil || len(handlers) >= 16 {
+			L.RaiseError("invalid handler registration")
+		}
+		handlers[name] = L.CheckFunction(2)
+		return 0
+	}
 }
 
 func (v *vm) cardAPI(area int) *lua.LTable {
@@ -150,24 +156,15 @@ func (v *vm) commandContext(args string, result *Result) *lua.LTable {
 func (v *vm) render() (snapshot, error) {
 	var out snapshot
 	for area, renderers := range v.renderers {
-		maxText := 2048
-		if area == sidebar {
-			maxText = 512
-		}
 		for _, r := range renderers {
-			if v.call(r.fn, 1) != nil {
-				return snapshot{}, errors.New("card render failed")
+			card, err := v.renderCard(r, area)
+			if err != nil {
+				return snapshot{}, err
 			}
-			text, ok := v.L.Get(-1).(lua.LString)
-			v.L.Pop(1)
-			if !ok || !validText(string(text), maxText) ||
-				(area == sidebar && strings.Count(string(text), "\n") > 3) {
-				return snapshot{}, errors.New("invalid card text")
-			}
-			if area == sidebar && text == "" {
+			if area == sidebar && card.Text == "" {
 				continue
 			}
-			out.cards[area] = append(out.cards[area], Card{r.id, r.title, string(text)})
+			out.cards[area] = append(out.cards[area], card)
 		}
 	}
 	// Clients already have their own session's plan. Only ask Lua where

@@ -82,9 +82,9 @@ func (s *Server) reload() (proto.ReloadResult, error) {
 func (s *Server) pluginsUpdated() []string {
 	active := s.plugins.manager.IDs()
 	s.plugins.enabled.Store(len(active) != 0)
+	s.applyPluginUsage(active)
 	s.refreshBackendSubscriptions()
 	s.refreshPluginSubscriptions()
-	s.publishPluginCommands()
-	s.broadcast(proto.EventPluginsChanged, struct{}{})
+	s.publishPluginRegistry()
 	return active
 }

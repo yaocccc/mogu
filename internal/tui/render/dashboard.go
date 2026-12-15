@@ -31,6 +31,7 @@ type Dashboard struct {
 	Layout          config.DashboardLayout
 	Date            time.Time // the heading date; zero hides it
 	PluginCards     []view.PluginCard
+	PluginActions   bool
 	Activity        *ActivityWindow
 	ActivityLoading bool // heatmap skeleton only
 	StatsLoading    bool
@@ -49,6 +50,7 @@ type DashboardShortcut struct{ Key, Label string }
 // geometry for hover and the loading pulse.
 type DashboardDoc struct {
 	Rows     []string
+	Buttons  []PluginButton
 	activity *dashboardActivity
 }
 
@@ -90,6 +92,7 @@ func (d DashboardDoc) Loading() bool { return d.activity != nil && d.activity.lo
 
 type widgetBody struct {
 	rows     []string
+	buttons  []PluginButton
 	activity *dashboardActivity // optional hit geometry relative to this widget's body
 }
 
@@ -140,49 +143,41 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	inset := max(min(4, width/20), (width-98)/2)
 	width -= 2 * inset
 	cols := min(2, max(1, (width+gutter)/(minCol+gutter)))
-	var widgets []dashboardWidget
-	for _, pref := range d.Layout.Normalized() {
-		if pref.Hidden {
+	// Both kinds of plugin widgets participate in the same layout as
+	// built-ins. A missing or empty meter never reserves a grid cell.
+	byID := make(map[string]dashboardWidget, len(dashboardWidgets)+len(d.PluginCards)+len(d.PluginMeters))
+	for _, w := range dashboardWidgets {
+		byID[w.id] = w
+	}
+	var ids []string
+	for _, card := range d.PluginMeters {
+		title, zh := oneLine(card.Title), oneLine(card.TitleZh)
+		meters := PluginMeters(card.Meters, d.MeterTime)
+		if title == "" || len(meters) == 0 {
 			continue
 		}
-		if pref.ID == "plugin-meters" {
-			for _, card := range d.PluginMeters {
-				title, zh := oneLine(card.Title), oneLine(card.TitleZh)
-				meters := PluginMeters(card.Meters, d.MeterTime)
-				if title == "" || len(meters) == 0 {
-					continue
-				}
-				if zh == "" {
-					zh = title
-				}
-				widgets = append(widgets, dashboardWidget{
-					title: "󰑐 " + title, titleZh: "󰑐 " + zh,
-					body: func(_ Dashboard, w int, t config.Theme) widgetBody {
-						return widgetBody{rows: meterRows(meters, w, t)}
-					},
-				})
-			}
-			continue
+		if zh == "" {
+			zh = title
 		}
-		for _, widget := range dashboardWidgets {
-			if widget.id == pref.ID {
-				widgets = append(widgets, widget)
-				break
-			}
+		id := config.MeterPrefix + card.ID
+		ids = append(ids, id)
+		byID[id] = dashboardWidget{
+			title: "󰑐 " + title, titleZh: "󰑐 " + zh,
+			body: func(_ Dashboard, w int, t config.Theme) widgetBody {
+				return widgetBody{rows: meterRows(meters, w, t)}
+			},
 		}
 	}
 	for _, card := range d.PluginCards {
-		title := "◇ " + oneLine(card.Title)
-		widgets = append(widgets, dashboardWidget{
-			title: title, titleZh: title,
-			body: func(_ Dashboard, w int, t config.Theme) widgetBody {
-				rows := wrap(Clean(card.Text), w)
-				for i, line := range rows {
-					rows[i] = paint(fit(line, w), t.Text)
-				}
-				return widgetBody{rows: rows}
-			},
-		})
+		id := config.CardPrefix + card.ID
+		ids = append(ids, id)
+		byID[id] = pluginWidget(card, d.PluginActions)
+	}
+	var widgets []dashboardWidget
+	for _, pref := range d.Layout.WithPlugins(ids) {
+		if w, ok := byID[pref.ID]; ok && !pref.Hidden {
+			widgets = append(widgets, w)
+		}
 	}
 	var rows []string
 	margin := strings.Repeat(" ", inset)
@@ -214,6 +209,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	}
 	gridMargin := strings.Repeat(" ", gridLeft)
 	var activity *dashboardActivity
+	var buttons []PluginButton
 	for first := 0; first < len(widgets); first += cols {
 		bandCols := min(cols, len(widgets)-first)
 		if first > 0 {
@@ -243,6 +239,11 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 		for col, title := range band {
 			w := widths[col]
 			body := widgets[first+col].body(d, w, theme)
+			for _, btn := range body.buttons {
+				btn.X += left
+				btn.Y += len(rows) + headerHeight
+				buttons = append(buttons, btn)
+			}
 			if a := body.activity; a != nil {
 				offset := len(rows) + headerHeight
 				a.left += left
@@ -277,11 +278,14 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 		padded := make([]string, len(rows)+2*pad)
 		copy(padded[pad:], rows)
 		rows = padded
+		for i := range buttons {
+			buttons[i].Y += pad
+		}
 		if activity != nil {
 			activity.gridRow += pad
 		}
 	}
-	return DashboardDoc{Rows: rows, activity: activity}
+	return DashboardDoc{Rows: rows, Buttons: buttons, activity: activity}
 }
 
 func (widget dashboardWidget) header(w int, t config.Theme) []string {

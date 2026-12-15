@@ -61,7 +61,7 @@ describe('dashboard view', () => {
     ] }
     const w = mount(EmptyMain, { props: { tab: null } })
     await flush()
-    const cards = w.findAll('[data-testid="widget-plugin"]')
+    const cards = w.findAll('[data-testid^="widget-card:"]')
     expect(cards).toHaveLength(2)
     expect(cards[0].get('h3').text()).toBe('<b>Example</b>')
     expect(cards[0].get('p').text()).toBe('**raw**\n<img src=x>')
@@ -69,7 +69,7 @@ describe('dashboard view', () => {
     expect(cards[1].text()).toContain('第二张')
     state.dash.data = { revision: 2 }
     await flush()
-    expect(w.find('[data-testid="widget-plugin"]').exists()).toBe(false)
+    expect(w.find('[data-testid^="widget-card:"]').exists()).toBe(false)
     w.unmount()
   })
 
@@ -89,7 +89,7 @@ describe('dashboard view', () => {
     expect(text).toContain('fixture-model')
     expect(text).toContain('1.2K') // known input
     expect(text).toContain('25.0%') // cache hit
-    expect(w.find('[data-testid="widget-plugin-meters"]').exists()).toBe(false)
+    expect(w.find('[data-testid^="widget-meter:"]').exists()).toBe(false)
     expect(text).toContain('36 weeks')
     expect(text).toContain('38 sessions · 1 active project')
     w.unmount()
@@ -110,10 +110,10 @@ describe('dashboard view', () => {
 
   it('shows plugin meters only when present and visible, with plugin colors and the daemon clock', async () => {
     const { state, daemon, layout, i18n, EmptyMain } = await setup()
-    for (const id of layout.WIDGET_IDS) if (id !== 'plugin-meters') layout.toggleWidget(id)
+    for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
     daemon.daemon.skew = 3_600_000
     const w = mount(EmptyMain, { props: { tab: null } })
-    const cards = () => w.findAll('[data-testid="widget-plugin-meters"]')
+    const cards = () => w.findAll('[data-testid^="widget-meter:"]')
     await flush()
     expect(w.text()).toContain('All widgets are hidden')
     state.dash.data = { revision: 1, failed: true, pluginMeters: [
@@ -137,10 +137,10 @@ describe('dashboard view', () => {
     i18n.language.value = 'zh'
     await flush()
     expect(cards().map(card => card.find('h3').text())).toEqual(['编译', 'Other'])
-    layout.toggleWidget('plugin-meters')
+    layout.toggleWidget('meter:first')
     await flush()
-    expect(cards()).toHaveLength(0)
-    layout.toggleWidget('plugin-meters')
+    expect(cards().map(card => card.find('h3').text())).toEqual(['Other'])
+    layout.toggleWidget('meter:first')
     await flush()
     expect(cards()).toHaveLength(2)
     state.dash.data = { revision: 2 }
@@ -152,50 +152,49 @@ describe('dashboard view', () => {
 
   it('hides one plugin\'s meters locally without touching the snapshot, and reports meter plugins', async () => {
     const { state, layout, EmptyMain } = await setup()
-    const meters = await import('@/stores/pluginMeters')
+    const { pluginWidgets } = await import('@/stores/pluginWidgets')
     ;(await import('./index')).install()
-    for (const id of layout.WIDGET_IDS) if (id !== 'plugin-meters') layout.toggleWidget(id)
+    for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
     const w = mount(EmptyMain, { props: { tab: null } })
-    const cards = () => w.findAll('[data-testid="widget-plugin-meters"]')
+    const cards = () => w.findAll('[data-testid^="widget-meter:"]')
     const snapshot = { revision: 1, pluginMeters: [
       { id: 'planUsage', title: 'Plan', meters: [{ label: 'Week', percent: 10 }] },
       { id: 'other', title: 'Other', meters: [{ label: 'Load', percent: 5 }] },
     ] }
     state.dash.data = snapshot
     await flush()
-    expect(meters.pluginMeters.reported).toEqual(['planUsage', 'other'])
+    expect([...pluginWidgets.value.keys()]).toEqual(['meter:planUsage', 'meter:other'])
     expect(cards()).toHaveLength(2)
-    meters.togglePluginMeters('planUsage')
+    layout.toggleWidget('meter:planUsage')
     await flush()
     expect(cards().map((c) => c.find('h3').text())).toEqual(['Other'])
     expect(state.dash.data.pluginMeters).toHaveLength(2)
-    expect(meters.pluginMeters.reported).toEqual(['planUsage', 'other'])
-    expect(layout.enabled('plugin-meters')).toBe(true)
-    meters.togglePluginMeters('other')
+    expect([...pluginWidgets.value.keys()]).toEqual(['meter:planUsage', 'meter:other'])
+    expect(layout.enabled('meter:other')).toBe(true)
+    layout.toggleWidget('meter:other')
     await flush()
     expect(cards()).toHaveLength(0)
     expect(w.text()).toContain('All widgets are hidden')
-    layout.toggleWidget('plugin-meters')
-    await flush()
-    expect(meters.pluginMeters.widgetOn).toBe(false)
     w.unmount()
 
     // The preference survives a reload.
     vi.resetModules()
-    const again = await import('@/stores/pluginMeters')
-    expect(again.pluginMeters.hidden).toEqual(['planUsage', 'other'])
+    const again = await import('./layout')
+    again.loadDashboardPrefs()
+    expect(again.enabled('meter:planUsage')).toBe(false)
+    expect(again.enabled('meter:other')).toBe(false)
   })
 
   it('follows the layout and hides the heading for an empty welcome', async () => {
     const { state, layout, EmptyMain } = await setup()
     state.dash.data = { revision: 1, pluginMeters: [{ id: 'test', title: 'Meters', meters: [{ label: 'Load', percent: 5 }] }] }
     layout.setWelcome('')
-    layout.moveWidget('plugin-meters', -20)
+    layout.moveWidget('meter:test', -20)
     layout.toggleWidget('activity')
     const w = mount(EmptyMain, { props: { tab: null } })
     await flush()
     const ids = w.findAll('[data-testid^="widget-"]').map((e) => e.attributes('data-testid'))
-    expect(ids[0]).toBe('widget-plugin-meters')
+    expect(ids[0]).toBe('widget-meter:test')
     expect(ids).not.toContain('widget-activity')
     expect(w.find('[data-testid="dashboard-welcome"]').exists()).toBe(false)
     w.unmount()

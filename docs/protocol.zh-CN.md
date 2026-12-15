@@ -137,7 +137,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - `logicalSessionsV1`：启用后刷新 `sessions.live`、`sessions.list` 和 `sessions.dirs`。
 - `modelRoutesV1`：只有应答同时确认**这两项能力**，才能使用路由。
 
-`nativeHandoff`、`pluginsV1` 和 `pluginSettingsV1` 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
+`nativeHandoff`、`pluginsV1`、`pluginActionsV1` 和 `pluginSettingsV1` 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
 
 #### 列表与重开
 
@@ -459,27 +459,43 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 
 **执行命令。** 调用 `plugins.run` 时传入完整 `name` 和可选的纯文本 `args`。只有发起者收到结果。将 `notify` 显示为提示，将 `editor` 作为未发送草稿，不得自动提交或当作命令执行。超时、出错或断线可能导致结果不明，不要自动重发。
 
-**在客户端解析斜杠命令。** 插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`，命令局部名须匹配 `[\p{L}\p{N}_-]{1,32}`，两者均区分大小写（例如 `todo.待办` 合法）。线上始终使用完整名 `id.name`。官方客户端接受短名写法 `/name [args]`，也可用 `/id.name [args]` 指定插件。
+**在客户端解析斜杠命令。** 插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`，命令局部名须匹配 `[\p{L}\p{N}_-]{1,32}`，两者均区分大小写（例如 `notes.记录` 合法）。线上始终使用完整名 `id.name`。官方客户端接受短名写法 `/name [args]`，也可用 `/id.name [args]` 指定插件。
 
 - 优先级依次为客户端内置命令、插件命令、Pi 命令。
 - 多个插件注册同一短名时，保留草稿，不发送，并提示改用 `/id.name`。
 - 重载移除的命令名只在当前连接内继续保留。重连后，未知斜杠命令可能照旧交给 Pi。旧写法 `/plugin:id.name` 必须始终拦截，即使命令未知或 daemon 较旧，也不能将其参数作为提示词发送。
 
-**渲染 Dashboard 卡片。** 两类卡片都只经 Dashboard 订阅下发：
+**发现插件组件。** `daemon.info.pluginWidgets` 列出运行中插件注册的组件，即使侧栏清单为空或仪表暂无数据也会列出。类型见 `proto.PluginWidget`。用 `(kind, id)` 标识每一项。首页卡片 `card` 和侧栏项 `sidebar` 都使用 `插件ID.名称`，首页仪表 `meter` 使用插件 ID。忽略未知类型，标题按普通文本净化。此列表仅含注册信息，不含卡片内容、指标或操作。旧 daemon 省略此字段时，可从当前快照发现有内容的组件。
+
+**渲染 Dashboard 卡片。** 两类卡片的内容都只经 Dashboard 订阅下发。客户端可分别保存每张卡片的顺序和显隐偏好。
 
 - `view.Dashboard` 的 `pluginCards` 是纯文本卡片（`id`、`title`、`text`）。按其他后端文本一样净化，不按 HTML 或 Markdown 渲染。
 - `view.Dashboard` 的 `pluginMeters` 是仪表卡片 `{"id","title","titleZh"?,"meters":[...]}`，按插件 `id` 排序，独立于历史统计。每张卡片最多 64 项指标。指标格式和渲染规则与下文底栏相同。省略 `pluginMeters` 时不显示。
 
+### 插件卡片操作（`pluginActionsV1`）
+
+在 `daemon.info.features` 中检查 `pluginActionsV1`，无需协商。Dashboard 和侧栏都复用 `view.PluginCard`。有有效的非空 `actions` 时，按顺序显示操作行，所有文字均净化为纯文本。其他情况使用原有 `text`。客户端不要执行脚本或把行内容当作斜杠命令。
+
+`view.PluginAction` 未提供 `checked` 时显示独立按钮。值为 `false` 时显示未勾选的复选框，整行可点。值为 `true` 时保留任务原位，显示绿色勾号，任务文字变暗并加删除线。已完成行的复选框默认只读。可选的布尔字段 `canUncheck` 仅适用于复选框行。该字段为 `true` 时，点击已完成行可请求插件将任务恢复为未完成。侧栏只有一份清单时可以省略可见标题。
+
+复选框行还可提供 `deleteActionId`，用于单独删除该行。仅在提供此不透明标识时显示独立的行尾删除按钮。该操作与 `canUncheck` 相互独立。用户点击删除按钮时，将 `deleteActionId` 作为 `plugins.act` 的 `actionId` 发送。点击复选框仍使用该行的 `id`。同一行的操作等待应答时，两个按钮都应禁用。旧客户端可忽略新增字段。
+
+可选的 `view.PluginCard.checklist` 用于标识清单，包括空清单。为 `true` 时每个操作都必须提供布尔值 `checked`。首页标题前显示静态勾选图标，右侧显示已完成数和总数。没有操作行时显示 `0/0` 和兼容文本。仅统计当前快照中校验通过的清单。操作行不合法时只显示兼容文本，不显示操作或计数。旧客户端可忽略该字段。
+
+只有用户主动点击按钮或可交互的清单行时才调用 `plugins.act`。按 `proto.PluginActParams` 携带当前卡片 ID 和操作的不透明 ID，发到提供该卡片的原连接。侧栏所属的工作区和当前对话可能位于不同主机。服务端解析所属插件绑定的命令或专用回调，在执行时拒绝过期或只读的操作。收到新快照或事件后再替换操作行并更新勾选状态和计数。重载、重启或条目消失后不得复用旧标识，也不要用行号匹配任务。
+
+返回 `proto.PluginRunResult`，仅对操作发起者生效。填入 `editor` 前须确认仍在原主机、原标签，输入框为空且未被编辑。禁止自动发送。断线、超时或失败时不要自动重试。共享变化仍通过 `dashboard.changed` 和 `plugins.sidebarChanged` 的原有范围分发，插件存储文件不通过协议暴露。
+
 ### 插件侧栏与底栏（`pluginsV1`）
 
-**读取和渲染侧栏条目。** `daemon.info.pluginSidebar` 列出当前纯文本条目，复用 `view.PluginCard`（`id`、`title`、`text`），按完整 `id`（`pluginId.name`）排序。省略即无条目。条目只读，不带任何操作。按其他后端文本一样净化，不渲染 HTML、Markdown 或终端控制符。条目名称不与 `pluginCards` 冲突，也无需 `dashboard.subscribe`。
+**读取和渲染侧栏条目。** `daemon.info.pluginSidebar` 列出当前纯文本条目，复用 `view.PluginCard`（`id`、`title`、`text`），按完整 `id`（`pluginId.name`）排序。省略即无条目。未声明卡片操作能力时条目只读。按其他后端文本一样净化，不渲染 HTML、Markdown 或终端控制符。条目名称不与 `pluginCards` 冲突，也无需 `dashboard.subscribe`。
 
 **读取和渲染侧栏底栏。** `daemon.info.pluginFooter` 可提供 `view.PluginFooter`：`{"title","titleZh"?,"meters":[...],"details"?:[...]}`。将其显示在侧栏底部，悬停或点按可打开详情。
 
 - 单项指标为 `{"label","short"?,"percent","tone"?,"resetAt"?}`，底栏最多有 8 项。`percent` 的范围是 0–100，`tone` 为空、`"warning"` 或 `"danger"`。
 - `details` 包含最多 64 条 `view.PluginFooterDetail` 文本行 `{"label","value","tone"?,"resetAt"?}`。这些行只在详情中显示，排在指标之后，不进入紧凑行或 Dashboard。若 `meters` 为空但 `details` 非空，则显示不带百分比的中性入口，供用户打开详情。
 - 中文界面优先使用 `titleZh`。指标颜色只看 `tone`；缺少 `short` 时由 `label` 派生。`resetAt` 为 Unix 毫秒，按 daemon 时钟计算重置时间。
-- 如果未提供底栏，此处不显示内容。示例插件 `planUsage` 同时产出底栏和 Dashboard `pluginMeters` 卡片。官方客户端两处都不调用或回退到 `usage.plans`。
+- 如果未提供底栏，此处不显示内容。示例插件 `quota` 同时产出底栏和 Dashboard `pluginMeters` 卡片。官方客户端两处都不调用或回退到 `usage.plans`。
 
 **整体替换条目和底栏。** `plugins.sidebarChanged` 向所有已认证连接发送完整状态，包括 `{"items":[...]}` 和可选的 `footer`。`{"items":[]}` 清空列表（不是裸数组），省略 `footer` 清空底栏。daemon 可合并快速发生的中间变化，但总会发送最终状态。在 `daemon.info` 应答之后收到事件，以事件为准，即使事件是在 `client.enableFeatures` 协商期间到达的。
 
@@ -493,20 +509,20 @@ daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `c
 
 每项 `proto.PluginInfo` 包含 `id` 和以下设置及状态：
 
-- `name` 取自可选的文件头注释 `-- @name <名称>`，默认为 ID。`description` 取自可选的 `-- @description <简介>`，默认为 `""`。
+- `name` 取自可选的文件头注释 `-- @name <名称>`，默认为 ID。`description` 取自可选的 `-- @description <简介>`，默认为 `""`。简体中文界面优先使用非空的 `descriptionZh`，取自 `-- @descriptionZh <中文简介>`。名称和简介均按不可信文本净化。操作请求仍使用精确的 `id`。
 - `enabled` 表示已列入 `mogud.json`，`active` 表示正在运行。`available` 表示源码安全且可读，不保证能成功加载。
 - 可选的 `PluginInfo.usage` 标记已订阅套餐额度、或开头注释中有独立一行 `-- @usage` 的插件，便于在停用时也能设置来源。该标记本身不订阅额度，插件仍须在 `setup` 中调用 `mogu.usage.subscribe()`。
 
-**启用或停用插件。** `plugins.setEnabled`（如 `{"id":"planUsage","enabled":true}`）设置目标状态，不是切换，`enabled` 必填。设置对所有客户端生效，不会安装缺失的源码，也不接受路径、源码或其他配置。daemon 只改写自己 `mogud.json` 的 `plugins` 列表，保留其他键；随后只启动或停止该插件，其他 VM 继续运行。应答为更新后的 `PluginList`。
+**启用或停用插件。** `plugins.setEnabled`（如 `{"id":"quota","enabled":true}`）设置目标状态，不是切换，`enabled` 必填。设置对所有客户端生效，不会安装缺失的源码，也不接受路径、源码或其他配置。daemon 只改写自己 `mogud.json` 的 `plugins` 列表，保留其他键；随后只启动或停止该插件，其他 VM 继续运行。应答为更新后的 `PluginList`。
 
 #### 配置额度来源
 
 - 可选的 `PluginList.usageSources` 按「额度插件 × 已上报额度项」列出 `proto.PluginUsageSource`：`id`（插件 ID）、`instanceId`、`provider`、`item`、仅供显示的 `label` 和 `enabled`。
 - 只列实例实际上报的额度项，不按供应商预填。例如 Claude 与 Fable 即使属于同一供应商，也各占一项。已启用的订阅者收到数据前，列表为空。停止采集的条目保留最后已知的 `label`，以便重新启用。
-- `plugins.setUsageSource` 为该精确标识设置目标状态，返回更新后的 `PluginList`。`proto.PluginSetUsageSourceParams` 的字段均为必填，例如 `{"id":"planUsage","instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`。
+- `plugins.setUsageSource` 为该精确标识设置目标状态，返回更新后的 `PluginList`。`proto.PluginSetUsageSourceParams` 的字段均为必填，例如 `{"id":"quota","instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`。
 - daemon 将偏好持久化在状态目录。设置立即对所有客户端生效，但只影响该插件。停用一项后，该项从该插件的 `mogu.usage.plans()` 移除，也就不再出现在其侧栏底栏和 Dashboard 仪表。其他插件和 `usage.plans` 订阅者不受影响。只要仍有订阅者需要同一上游请求返回的其他额度项，请求就会继续；没有订阅者需要时才停止。
 
-**刷新列表与恢复。** 启用或停用插件、修改额度来源、更新目录（包括上报额度项变化）或重载后，所有连接都可能收到 `plugins.changed`（`{}`）。该事件只表示列表失效；若客户端正在显示列表，应重新获取 `plugins.list`。修改结果不明时，重新获取列表，不要自动重发。
+**刷新列表与恢复。** 启用或停用插件、修改额度来源、更新目录（包括上报额度项变化）或重载后，所有连接都可能收到 `plugins.changed`。若客户端正在显示插件列表，应重新获取 `plugins.list`。事件带有 `widgets` 数组时，用它整份替换 `daemon.info.pluginWidgets`，`[]` 清空注册信息。没有该字段（包括旧版 `{}`）时保持原值。修改结果不明时，重新获取列表，不要自动重发。
 
 ### 其他功能与兼容性
 

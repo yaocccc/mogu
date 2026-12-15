@@ -21,19 +21,19 @@ describe('dashboard preferences', () => {
     const l = layout.normalizeLayout([{ id: 'plugin-meters', hidden: true }, { id: 'bogus' }, { id: 'plugin-meters' }, { id: 'today' }])
     expect(l.map((w) => w.id)).toEqual(['plugin-meters', 'today', 'activity', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'keyboard-shortcuts'])
     expect(l[0].hidden).toBe(true)
-    expect(layout.normalizeLayout('garbage')).toHaveLength(9)
+    expect(layout.normalizeLayout('garbage')).toHaveLength(8)
   })
 
   it('saves order, visibility and the welcome message, and reads them back', async () => {
     const { prefs, layout } = await setup()
     layout.toggleWidget('today')
-    layout.moveWidget('plugin-meters', -10)
+    layout.moveWidget('keyboard-shortcuts', -10)
     layout.setWelcome('Hello\nthere')
-    expect(prefs.loadPref<{ id: string }[]>('dashboard', [])[0].id).toBe('plugin-meters')
+    expect(prefs.loadPref<{ id: string }[]>('dashboard', [])[0].id).toBe('keyboard-shortcuts')
     layout.dashPrefs.layout = layout.normalizeLayout(null)
     layout.dashPrefs.welcome = null
     layout.loadDashboardPrefs()
-    expect(layout.visibleWidgets()[0]).toBe('plugin-meters')
+    expect(layout.visibleWidgets()[0]).toBe('keyboard-shortcuts')
     expect(layout.enabled('today')).toBe(false)
     expect(layout.welcomeText(layout.dashPrefs.welcome)).toBe('Hello\nthere')
     expect(layout.welcomeText('   ')).toBe('')
@@ -43,12 +43,85 @@ describe('dashboard preferences', () => {
     expect(layout.dashPrefs.welcome).toBeNull()
   })
 
+  it('expands an old meter slot without reviving hidden items, and keeps dormant positions', async () => {
+    const { prefs, layout } = await setup()
+    const { daemon } = await import('@/stores/daemon')
+    const { info } = await import('../../../tests/helpers')
+    prefs.savePref('dashboard', [{ id: 'today' }, { id: 'plugin-meters', hidden: true }, { id: 'activity' }, { id: 'card:other.work', hidden: true }])
+    prefs.savePref('hiddenPluginMeters', ['planUsage', 'planUsage', 'bad.id'])
+    layout.loadDashboardPrefs()
+    const pluginWidgets = [
+      { kind: 'meter', id: 'build', title: 'Build' },
+      { kind: 'meter', id: 'planUsage', title: 'Plan' },
+      { kind: 'card', id: 'todo.tasks', title: 'Todo' },
+      { kind: 'card', id: 'todo.tasks', title: 'Duplicate' },
+      { kind: 'sidebar', id: 'todo.tasks', title: 'Sidebar' },
+      { kind: 'meter', id: 'bad.id', title: 'Invalid' },
+      { kind: 'card', id: 'invalid', title: 'Invalid' },
+    ]
+    daemon.info = info({ pluginWidgets })
+    const ids = () => layout.activeLayout.value.map(row => row.id)
+    expect(ids().slice(0, 4)).toEqual(['today', 'meter:planUsage', 'meter:build', 'activity'])
+    expect(ids().length).toBe(11)
+    expect(ids().at(-1)).toBe('card:todo.tasks')
+    expect(layout.enabled('meter:build')).toBe(false)
+    expect(layout.enabled('meter:planUsage')).toBe(false)
+    layout.toggleWidget('meter:planUsage')
+    layout.placeWidget('card:todo.tasks', 0)
+    expect(prefs.loadPref('hiddenPluginMeters', null)).toBeNull()
+    expect(layout.dashPrefs.layout.some(w => w.id === 'plugin-meters')).toBe(false)
+    expect(layout.dashPrefs.layout[4]).toEqual({ id: 'card:other.work', hidden: true })
+    daemon.info = info({ pluginWidgets: [] })
+    expect(ids()).toHaveLength(8)
+    layout.moveWidget('today', 1)
+    layout.loadDashboardPrefs()
+    daemon.info = info({ pluginWidgets })
+    expect(ids()[0]).toBe('card:todo.tasks')
+    expect(layout.enabled('meter:build')).toBe(false)
+    expect(layout.enabled('meter:planUsage')).toBe(true)
+    expect(layout.enabled('meter:new')).toBe(true)
+  })
+
   it('needs history only while a history widget is shown', async () => {
     const { layout } = await setup()
     for (const id of ['activity', 'today', 'model-usage', 'token-usage', 'project-activity'] as const) layout.toggleWidget(id)
     expect(layout.needsHistory()).toBe(true)
     layout.toggleWidget('weekly-activity')
     expect(layout.needsHistory()).toBe(false)
+  })
+
+  it('inherits the old quota position and visibility once, then keeps IDs independent', async () => {
+    const { layout, prefs } = await setup()
+    const { daemon } = await import('@/stores/daemon')
+    const { info } = await import('../../../tests/helpers')
+    prefs.savePref('dashboard', [{ id: 'today' }, { id: 'meter:planUsage', hidden: true }, { id: 'worktree' }])
+    layout.loadDashboardPrefs()
+    daemon.info = info({ pluginWidgets: [{ kind: 'meter', id: 'quota', title: 'QUOTA' }] })
+    expect(layout.activeLayout.value[1]).toEqual({ id: 'meter:quota', hidden: true })
+    expect(layout.enabled('meter:quota')).toBe(false)
+    layout.toggleWidget('meter:quota')
+    layout.loadDashboardPrefs()
+    expect(layout.enabled('meter:quota')).toBe(true)
+    expect(layout.enabled('meter:planUsage')).toBe(false)
+    expect(layout.activeLayout.value[1].id).toBe('meter:quota')
+  })
+
+  it('disambiguates duplicate translated titles and ignores unknown kinds', async () => {
+    const { i18n, layout } = await setup()
+    const { daemon } = await import('@/stores/daemon')
+    const { info } = await import('../../../tests/helpers')
+    daemon.info = info({ pluginWidgets: [
+      { kind: 'meter', id: 'build', title: 'Build status', titleZh: '进度' },
+      { kind: 'meter', id: 'storage', title: 'Capacity', titleZh: '进度' },
+      { kind: 'card', id: 'build.today', title: '今日' },
+      { kind: 'future', id: 'build', title: 'Unknown' },
+    ] })
+    expect(layout.activeLayout.value).toHaveLength(11)
+    expect(layout.widgetName('meter:build')).toBe('Build status')
+    i18n.language.value = 'zh'
+    expect(layout.widgetName('meter:build')).toBe('build · 进度')
+    expect(layout.widgetName('meter:storage')).toBe('storage · 进度')
+    expect(layout.widgetName('card:build.today')).toBe('build.today · 今日')
   })
 })
 
@@ -95,10 +168,10 @@ describe('dashboard order', () => {
     expect(layout.dropIndex(h, 1, 21)).toBe(1)
     expect(layout.dropIndex(h, 1, 19)).toBe(0)
     expect(layout.dropIndex([30, 60, 30], 2, 10)).toBe(0)
-    layout.placeWidget('plugin-meters', 0)
-    expect(layout.visibleWidgets()[0]).toBe('plugin-meters')
-    layout.placeWidget('plugin-meters', 99)
-    expect(layout.dashPrefs.layout.at(-1)?.id).toBe('plugin-meters')
+    layout.placeWidget('keyboard-shortcuts', 0)
+    expect(layout.visibleWidgets()[0]).toBe('keyboard-shortcuts')
+    layout.placeWidget('keyboard-shortcuts', 99)
+    expect(layout.dashPrefs.layout.at(-1)?.id).toBe('keyboard-shortcuts')
   })
 
   it('keyboard on the grip: Alt+arrows move, Space picks up, Esc puts back', async () => {

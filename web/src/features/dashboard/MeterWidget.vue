@@ -14,7 +14,7 @@ const meters = computed(() => props.card.meters.map(m => ({
 </script>
 
 <template>
-  <WidgetCard id="plugin-meters" :title="t(card.title, card.titleZh || card.title)">
+  <WidgetCard :id="`meter:${card.id}`" :title="t(card.title, card.titleZh || card.title)">
     <ul class="space-y-2.5">
       <li v-for="(p, i) in meters" :key="i + p.label" class="min-w-0">
         <div class="flex min-w-0 items-baseline gap-2">

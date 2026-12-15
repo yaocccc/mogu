@@ -36,22 +36,27 @@ describe('MoguClient', () => {
     const c = client()
     const ready = c.connect()
     const s = sockets[0]
-    await opened(c, s, { features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1'], pluginCommands: ['demo.old'] })
+    await opened(c, s, { features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1'], pluginCommands: ['demo.old'] })
     const req = s.request(Methods.ClientEnableFeatures)!
     expect(req.params).toEqual({ features: ['logicalSessionsV1'] })
     s.event('plugins.commandsChanged', { commands: ['demo.new'] })
+    const widgets = [{ kind: 'card', id: 'demo.first', title: 'First' }]
+    s.event('plugins.changed', { widgets })
+    s.event('plugins.changed', {})
     s.event('plugins.planChanged', { placement: 'floating' })
     s.event('plugins.sidebarChanged', { items: [{ id: 'demo.side', title: 'T', text: 'new' }] })
     s.reply(req.id!, { features: ['logicalSessionsV1'] })
     await expect(ready).resolves.toMatchObject({
-      features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1'], pluginCommands: ['demo.new'],
+      features: ['logicalSessionsV1', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1'], pluginCommands: ['demo.new'],
       pluginSidebar: [{ id: 'demo.side', title: 'T', text: 'new' }],
+      pluginWidgets: widgets,
       planPlacement: 'floating',
     })
     s.drop()
     await vi.advanceTimersByTimeAsync(500)
     await opened(c, sockets[1])
     expect(c.info?.pluginCommands).toBeUndefined()
+    expect(c.info?.pluginWidgets).toBeUndefined()
     expect(c.info?.pluginSidebar).toBeUndefined()
     expect(c.info?.planPlacement).toBeUndefined()
     expect(c.info?.features).toBeUndefined()

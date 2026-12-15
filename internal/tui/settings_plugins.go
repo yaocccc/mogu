@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
@@ -37,22 +38,13 @@ func (m *Model) settingsPlugins(p *popup) tea.Cmd {
 	p.help = m.tr("Enlarge to manage plugins", "放大窗口以管理插件")
 	p.choose = func(m *Model, o option) tea.Cmd {
 		m.push(p)
-		switch o.value {
-		case "plugin-meters":
-			id := o.data.(string)
-			if err := m.togglePluginMeters(id); err != nil {
-				m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
-				return nil
-			}
-			detail := m.metersSettingName(id)
-			p.options[p.selected].detail = detail
-			m.notice(o.label + ": " + detail)
-		case "refresh":
+		_, local := o.data.(proto.PluginWidget)
+		switch {
+		case o.value == "refresh":
 			return m.loadPluginSettings(p, d)
+		case d.list != nil || local:
+			return m.togglePluginSwitch(p, d, o)
 		default:
-			if d.list != nil {
-				return m.togglePluginSwitch(p, d, o)
-			}
 			d.list = &popup{title: p.title, options: p.options, selected: p.selected, top: p.top}
 			m.pluginDetail(p, d, o, "enabled")
 		}
@@ -77,6 +69,15 @@ func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
 		return nil
 	}
 	switch v := o.data.(type) {
+	case proto.PluginWidget:
+		if err := m.togglePluginWidget(v, p.settings.dashboard); err != nil {
+			return m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
+		}
+		detail := m.widgetSettingName(v)
+		if p.options[p.selected].value == o.value {
+			p.options[p.selected].detail = detail
+		}
+		return m.notice(o.label + " · " + detail)
 	case proto.PluginUsageSource:
 		return m.pluginSettingsCall(p, d, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
 			ID: v.ID, InstanceID: v.InstanceID, Provider: v.Provider, Item: v.Item, Enabled: !v.Enabled,
@@ -91,16 +92,8 @@ func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
 	return nil
 }
 
-func (m *Model) metersSettingName(id string) string {
-	return render.Variant(m.pluginMetersVisible(id), m.tr("Shown", "显示"), m.tr("Hidden", "隐藏"))
-}
-
-func (m *Model) pluginMetersOption(id string) option {
-	hint := m.tr("Only this plugin's Dashboard meters", "只影响此插件的 Dashboard 仪表")
-	if !m.opts.Dashboard.Enabled("plugin-meters") {
-		hint = m.tr("Plugin meters are off in Dashboard settings", "Dashboard 设置中的插件仪表总开关已关闭")
-	}
-	return option{value: "plugin-meters", data: id, label: m.tr("Dashboard meters", "Dashboard 仪表"), detail: m.metersSettingName(id), hint: hint}
+func (m *Model) widgetSettingName(w proto.PluginWidget) string {
+	return render.Variant(m.widgetVisible(w), m.tr("Shown", "显示"), m.tr("Hidden", "隐藏"))
 }
 
 func (m *Model) pluginDetail(p *popup, d *pluginsPage, entry option, selected string) {
@@ -108,9 +101,7 @@ func (m *Model) pluginDetail(p *popup, d *pluginsPage, entry option, selected st
 	p.title, p.selected, p.top = entry.label, 0, 0
 	state := render.Variant(v.Enabled, m.tr("On", "已启用"), m.tr("Off", "未启用"))
 	p.options = []option{{value: "enabled", label: m.tr("Plugin status", "插件开关"), detail: state, data: v, hint: entry.hint}}
-	if m.hasPluginMeters(v.ID) {
-		p.options = append(p.options, m.pluginMetersOption(v.ID))
-	}
+	p.options = append(p.options, m.pluginWidgetOptions(v)...)
 	if v.Usage {
 		first := len(p.options)
 		for _, s := range d.sources {
@@ -150,9 +141,15 @@ func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status st
 	selected, _ := list.chosen()
 	list.options = nil
 	for _, v := range catalog.Plugins {
-		list.options = append(list.options, option{value: "lua/" + v.ID, data: v, label: line(v.ID),
+		id := line(v.ID)
+		name := cmp.Or(line(v.Name), id)
+		if !strings.EqualFold(name, id) {
+			name += " · " + id
+		}
+		description := line(v.Description)
+		list.options = append(list.options, option{value: "lua/" + v.ID, data: v, label: name,
 			detail: render.Variant(v.Enabled, m.tr("On", "开"), m.tr("Off", "关")),
-			hint:   cmp.Or(line(v.Description), m.tr("No description", "暂无描述"))})
+			hint:   cmp.Or(m.tr(description, line(v.DescriptionZh)), description, m.tr("No description", "暂无描述"))})
 	}
 	if len(list.options) == 0 {
 		hint := m.tr("Press r to refresh the daemon's plugins", "按 r 刷新当前 daemon 的插件列表")
@@ -162,8 +159,17 @@ func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status st
 		list.options = []option{{value: "refresh", label: cmp.Or(status, m.tr("No plugins found", "未发现插件")), hint: hint}}
 		if status != "" {
 			// The local control remains available on legacy and offline daemons.
-			o := m.pluginMetersOption(planUsagePluginID)
-			o.label = planUsagePluginID + m.tr(" meters", " 仪表")
+			w := proto.PluginWidget{Kind: "meter", ID: config.QuotaPluginID}
+			for _, widget := range m.pluginWidgets() {
+				if widget.Kind == "meter" && (widget.ID == config.LegacyQuotaPluginID || widget.ID == config.QuotaPluginID) {
+					w = widget
+					if w.ID == config.QuotaPluginID {
+						break
+					}
+				}
+			}
+			o := option{value: widgetKey(w), data: w, label: m.tr("Dashboard · QUOTA", "首页 · QUOTA"), detail: m.widgetSettingName(w),
+				hint: m.tr("Show this card on the Dashboard", "在首页显示此卡片")}
 			list.options = append(list.options, o)
 		}
 	}

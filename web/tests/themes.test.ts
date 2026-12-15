@@ -16,7 +16,7 @@ const css = (
 const TOKENS = [
   'bg', 'panel', 'surface', 'elevated', 'line', 'line-strong', 'fg', 'muted', 'dim',
   'accent', 'accent-soft', 'on-accent', 'danger', 'danger-soft', 'warning', 'warning-soft',
-  'success', 'success-soft', 'code', 'user', 'hover', 'selected', 'shadow',
+  'success', 'success-soft', 'task-check', 'code', 'user', 'hover', 'selected', 'shadow',
   'hl-keyword', 'hl-string', 'hl-number', 'hl-title', 'hl-type', 'hl-comment',
 ]
 /** Tokens every palette inherits from the shared block (derived from it). */
@@ -110,7 +110,9 @@ describe('themes', () => {
       const v = (k: string) => palette(t.id)!.decls['--mg-' + k]
       const backs = ['bg', 'panel', 'surface', 'elevated']
       for (const b of [...backs, 'code', 'user']) need(t.id, 'fg', v('fg'), v(b), 4.5)
-      for (const b of backs) for (const k of ['muted', 'dim', 'accent', 'danger', 'warning', 'success']) need(t.id, k, v(k), v(b), 3)
+      for (const b of backs) for (const k of ['muted', 'dim', 'accent', 'danger', 'warning', 'success', 'task-check']) need(t.id, k, v(k), v(b), 3)
+      const [red, green, blue] = rgb(v('task-check'))!
+      expect(green, t.id).toBeGreaterThan(Math.max(red, blue))
       need(t.id, 'on-accent', v('on-accent'), v('accent'), 4.5)
       for (const k of ['keyword', 'string', 'number', 'title', 'type']) need(t.id, 'hl-' + k, v('hl-' + k), v('code'), 4.5)
       need(t.id, 'hl-comment', v('hl-comment'), v('code'), 3)

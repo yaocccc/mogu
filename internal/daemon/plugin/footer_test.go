@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-func TestPlanUsageExample(t *testing.T) {
-	m := loadExamples(t, "planUsage")
+func TestQuotaExample(t *testing.T) {
+	m := loadExamples(t, "quota")
 	if usage, accounts := m.Subscriptions(); !usage || accounts {
-		t.Fatalf("planUsage subscriptions = %v %v", usage, accounts)
+		t.Fatalf("quota subscriptions = %v %v", usage, accounts)
 	}
 	if _, groups := m.DashboardSnapshot(); len(groups) != 0 {
 		t.Fatal("unexpected initial Dashboard meters", groups)
@@ -17,7 +17,7 @@ func TestPlanUsageExample(t *testing.T) {
 	if _, f := m.SidebarSnapshot(); f.visible() {
 		t.Fatal("unexpected initial footer", f)
 	}
-	want := Footer{Title: "Plan usage · remaining", TitleZh: "套餐用量 · 剩余", Meters: []Meter{
+	want := Footer{Title: "QUOTA", Meters: []Meter{
 		{Label: "Codex", Short: "Cx", Percent: 25.1, ResetAt: 4000000000000},
 		{Label: "Claude", Short: "Cl", Percent: 25, Tone: "warning"},
 		{Label: "Model", Percent: 10, Tone: "danger"},
@@ -42,7 +42,7 @@ func TestPlanUsageExample(t *testing.T) {
 			_, got := m.SidebarSnapshot()
 			_, groups := m.DashboardSnapshot()
 			hidden := len(want.Meters) == 0 && len(groups) == 0
-			shown := len(want.Meters) > 0 && len(groups) == 1 && groups[0].equal(MeterCard{"planUsage", want.Title, want.TitleZh, want.Meters})
+			shown := len(want.Meters) > 0 && len(groups) == 1 && groups[0].equal(MeterCard{"quota", want.Title, want.TitleZh, want.Meters})
 			if got.equal(footer) && (hidden || shown) {
 				return
 			}
@@ -72,7 +72,7 @@ func TestPlanUsageExample(t *testing.T) {
 		{Label: "other · Other credits", Value: "∞"},
 	}
 	wait(want)
-	m.SetDisabledUsage(map[string][]UsageSource{"planUsage": {{"work", "test", "week"}}})
+	m.SetDisabledUsage(map[string][]UsageSource{"quota": {{"work", "test", "week"}}})
 	want.Meters = nil
 	wait(want)
 	plans[2].Credits = 1.25

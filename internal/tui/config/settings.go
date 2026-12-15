@@ -69,7 +69,7 @@ type Preferences struct {
 		SidebarPosition, LinkClick, MessageStyle                    preferenceValue[*string]
 		TerminalMode                                                preferenceValue[*string]
 		TerminalWidth, TerminalHeight                               preferenceValue[*int]
-		HiddenPluginMeters                                          preferenceValue[[]string]
+		HiddenPluginMeters, HiddenPluginSidebar                     preferenceValue[[]string]
 		Dashboard, DashboardWelcome, DaemonBookmarks, DaemonAliases json.RawMessage
 	}
 	err error
@@ -316,6 +316,7 @@ func savePref(key string, value any) error {
 }
 
 // savePrefs replaces several top-level keys in one atomic file replacement.
+// An untyped nil removes an obsolete key. A typed nil still encodes as null.
 func savePrefs(values map[string]any) error {
 	path, err := clientPath("tui.json")
 	if err != nil {
@@ -333,6 +334,9 @@ func savePrefs(values map[string]any) error {
 			if strings.EqualFold(k, key) {
 				delete(prefs, k)
 			}
+		}
+		if value == nil {
+			continue
 		}
 		if prefs[key], err = json.Marshal(value); err != nil {
 			return err

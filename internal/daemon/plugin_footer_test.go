@@ -17,13 +17,13 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestPluginPlanUsageOverWire(t *testing.T) {
+func TestPluginQuotaOverWire(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0700))
-	src, err := os.ReadFile("../../examples/plugins/planUsage.lua")
+	src, err := os.ReadFile("../../examples/plugins/quota.lua")
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "planUsage.lua"), src, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "quota.lua"), src, 0600))
 	fs := newFakeScan()
 	fs.gate = make(chan struct{}) // hold the ordinary subscriber's history scan
 	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour))
@@ -73,13 +73,13 @@ func TestPluginPlanUsageOverWire(t *testing.T) {
 		d, _ := nextDashboard(client, 0, func(d view.Dashboard) bool { return d.Revision > after })
 		var expected []view.PluginMeterCard
 		if want != nil && len(want.Meters) > 0 {
-			expected = []view.PluginMeterCard{{ID: "planUsage", Title: want.Title, TitleZh: want.TitleZh, Meters: want.Meters}}
+			expected = []view.PluginMeterCard{{ID: "quota", Title: want.Title, TitleZh: want.TitleZh, Meters: want.Meters}}
 		}
 		require.That(t, reflect.DeepEqual(d.PluginMeters, expected), d)
 		return d.Revision
 	}
-	reload(`{"plugins":["planUsage"]}`)
-	want := &view.PluginFooter{Title: "Plan usage · remaining", TitleZh: "套餐用量 · 剩余", Meters: []view.PluginMeter{
+	reload(`{"plugins":["quota"]}`)
+	want := &view.PluginFooter{Title: "QUOTA", Meters: []view.PluginMeter{
 		{Label: "Codex", Short: "Cx", Percent: 80.2, ResetAt: 4000000000000},
 	}, Details: []view.PluginFooterDetail{{Label: "Codex credits", Value: "82334"}}}
 	check(want) // Already cached, with no subsequent usage change.

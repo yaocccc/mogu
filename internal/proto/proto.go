@@ -114,6 +114,7 @@ const (
 	MethodSessionsHide          = "sessions.hide"
 	MethodSessionsRestore       = "sessions.restore"
 	MethodPluginsRun            = "plugins.run"            // PluginRunParams -> PluginRunResult
+	MethodPluginsAct            = "plugins.act"            // PluginActParams -> PluginRunResult (pluginActionsV1)
 	MethodPluginsList           = "plugins.list"           // - -> PluginList (pluginSettingsV1)
 	MethodPluginsSetEnabled     = "plugins.setEnabled"     // PluginSetEnabledParams -> PluginList (saves mogud.json, starts/stops only that plugin)
 	MethodPluginsSetUsageSource = "plugins.setUsageSource" // PluginSetUsageSourceParams -> PluginList (pluginSettingsV1)
@@ -209,7 +210,7 @@ const (
 	// EventPluginPlanChanged replaces daemon.info's plan placement for
 	// every connection, without sending any session data.
 	EventPluginPlanChanged = "plugins.planChanged" // PluginPlan
-	// EventPluginsChanged ({}) invalidates plugins.list for every connection
+	// EventPluginsChanged (PluginsChanged) invalidates plugins.list for every connection
 	// after plugin, usage directory or source preference changes.
 	EventPluginsChanged = "plugins.changed"
 
@@ -240,6 +241,10 @@ const FeatureModelRoutes = "modelRoutesV1"
 const FeatureLogicalSessions = "logicalSessionsV1"
 const FeaturePlugins = "pluginsV1"
 
+// FeaturePluginActions adds optional interactive card rows and plugins.act.
+// It requires no negotiation. Older clients continue to display card text.
+const FeaturePluginActions = "pluginActionsV1"
+
 // FeaturePluginSettings is advertised in daemon.info.features and needs no
 // client.enableFeatures. It adds plugins.list, plugins.setEnabled,
 // plugins.setUsageSource and plugins.changed.
@@ -257,6 +262,23 @@ type PluginCommands struct {
 	Commands []string `json:"commands"` // qualified names, [] when empty
 }
 
+// PluginWidget describes a registration, even when it currently has no
+// visible rows. Kind and ID together identify a widget across reloads.
+// Only titles are advertised here. Content still uses the original feeds.
+type PluginWidget struct {
+	Kind    string `json:"kind"` // card (Dashboard), meter (Dashboard), or sidebar
+	ID      string `json:"id"`   // pluginId.name for cards and sidebar, pluginId for meters
+	Title   string `json:"title"`
+	TitleZh string `json:"titleZh,omitempty"`
+}
+
+// PluginsChanged always invalidates plugins.list. A widgets array also
+// replaces daemon.info.pluginWidgets, including [] to clear it. Older
+// daemons and unrelated invalidations send {}.
+type PluginsChanged struct {
+	Widgets []PluginWidget `json:"widgets,omitzero"`
+}
+
 // PluginSidebar is a full replacement of the daemon-wide sidebar items,
 // sorted by ID, and the optional footer. [] clears the items; an absent
 // footer clears the footer. Both belong to the daemon, not a session.
@@ -271,19 +293,20 @@ type PluginPlan struct {
 	Placement string `json:"placement"`
 }
 
-// PluginInfo describes one plugin without executing it. Name and
-// Description come from optional "-- @name" / "-- @description" header
+// PluginInfo describes one plugin without executing it. Name and descriptions
+// come from optional @name, @description and @descriptionZh header
 // comments; Name falls back to the ID. Enabled means listed in mogud.json,
 // Active means a VM is running, Available means a safe readable source
 // exists (which does not guarantee it loads).
 type PluginInfo struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Enabled     bool   `json:"enabled"`
-	Active      bool   `json:"active"`
-	Available   bool   `json:"available"`
-	Usage       bool   `json:"usage,omitempty"` // consumes usage or declares @usage
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	DescriptionZh string `json:"descriptionZh,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	Active        bool   `json:"active"`
+	Available     bool   `json:"available"`
+	Usage         bool   `json:"usage,omitempty"` // consumes usage or declares @usage
 }
 
 // PluginList lists discovered and configured plugins sorted by ID.
@@ -322,6 +345,13 @@ type PluginSetEnabledParams struct {
 type PluginRunParams struct {
 	Name string `json:"name"` // pluginID.command
 	Args string `json:"args,omitempty"`
+}
+
+// PluginActParams identifies a button in a current Dashboard or sidebar
+// card on this daemon. The daemon owns its binding. Never replay a click.
+type PluginActParams struct {
+	CardID   string `json:"cardId"`   // pluginID.card
+	ActionID string `json:"actionId"` // opaque, valid only while advertised
 }
 
 // PluginRunResult applies only to the requesting client. Editor is an
@@ -368,7 +398,8 @@ type DaemonInfo struct {
 	// Clients derive their clock offset from it for Dialog countdowns.
 	Now int64 `json:"now"`
 
-	PluginCommands []string `json:"pluginCommands,omitempty"` // sorted qualified names
+	PluginCommands []string       `json:"pluginCommands,omitempty"` // sorted qualified names
+	PluginWidgets  []PluginWidget `json:"pluginWidgets,omitzero"`   // active registrations, [] when empty, absent on older daemons
 	// PluginSidebar (pluginsV1) lists plain-text sidebar items sorted by ID;
 	// later plugins.sidebarChanged events replace it. Absent = none.
 	PluginSidebar []view.PluginCard `json:"pluginSidebar,omitempty"`

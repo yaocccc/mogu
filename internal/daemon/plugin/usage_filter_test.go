@@ -43,9 +43,9 @@ func TestUsageFilterPerPlugin(t *testing.T) {
 	const all = "pi/anthropic/claude=Claude,pi/anthropic/fable=Fable,work/anthropic/claude=Claude"
 	wait := func(alpha, beta string) {
 		t.Helper()
-		want := []Card{{"alpha.plans", "Plans", alpha}, {"betaView.plans", "Plans", beta}}
+		want := []Card{{ID: "alpha.plans", Title: "Plans", Text: alpha}, {ID: "betaView.plans", Title: "Plans", Text: beta}}
 		deadline := time.Now().Add(2 * time.Second)
-		for !slices.Equal(m.Cards(), want) {
+		for !slices.EqualFunc(m.Cards(), want, Card.equal) {
 			if time.Now().After(deadline) {
 				t.Fatalf("cards %+v; want %+v", m.Cards(), want)
 			}
@@ -102,7 +102,7 @@ func TestUsageFilterPerPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for want := (Card{"alpha.plans", "Reloaded", "work/anthropic/claude=Claude"}); !slices.Contains(m.Cards(), want); {
+	for want := (Card{ID: "alpha.plans", Title: "Reloaded", Text: "work/anthropic/claude=Claude"}); !slices.ContainsFunc(m.Cards(), want.equal); {
 		if time.Now().After(deadline) {
 			t.Fatalf("cards %+v", m.Cards())
 		}
@@ -111,7 +111,7 @@ func TestUsageFilterPerPlugin(t *testing.T) {
 	// Clearing rerenders immediately though the plan snapshot is unchanged.
 	m.SetDisabledUsage(nil)
 	deadline = time.Now().Add(2 * time.Second)
-	for want := (Card{"alpha.plans", "Reloaded", all}); !slices.Contains(m.Cards(), want); {
+	for want := (Card{ID: "alpha.plans", Title: "Reloaded", Text: all}); !slices.ContainsFunc(m.Cards(), want.equal); {
 		if time.Now().After(deadline) {
 			t.Fatalf("cards %+v", m.Cards())
 		}
@@ -157,7 +157,7 @@ func TestCatalogUsageFlag(t *testing.T) {
 }
 
 func TestCamelCaseIDs(t *testing.T) {
-	for _, id := range []string{"planUsage", "devFlow", "a", "x_Y-9"} {
+	for _, id := range []string{"planUsage", "quota", "devFlow", "a", "x_Y-9"} {
 		if err := ValidateIDs([]string{id}); err != nil {
 			t.Fatalf("%s: %v", id, err)
 		}
@@ -191,26 +191,30 @@ func TestCamelCaseIDs(t *testing.T) {
 }
 
 func TestMigratedExamples(t *testing.T) {
-	m := loadExamples(t, "planUsage", "planTodos", "devFlow")
-	if !slices.Equal(m.IDs(), []string{"devFlow", "planTodos", "planUsage"}) {
+	m := loadExamples(t, "quota", "plan", "devFlow", "todo")
+	if !slices.Equal(m.IDs(), []string{"devFlow", "plan", "quota", "todo"}) {
 		t.Fatalf("ids %v", m.IDs())
 	}
 	list, err := m.List(m.IDs())
 	if err != nil {
 		t.Fatal(err)
 	}
+	names := map[string]string{"plan": "Plan", "quota": "Quota", "todo": "Todo", "devFlow": "Dev Flow"}
 	for _, info := range list {
-		if info.Usage != (info.ID == "planUsage") {
+		if info.Name != names[info.ID] || info.Description == "" || info.DescriptionZh == "" {
+			t.Fatalf("example metadata %+v", info)
+		}
+		if info.Usage != (info.ID == "quota") {
 			t.Fatalf("usage flag %+v", info)
 		}
 	}
 	if got := m.BackendSubscriptions(); len(got) != 1 || got[0].Key != "solpi.plan" || got[0].Tool != "update_plan" {
 		t.Fatalf("subscriptions %+v", got)
 	}
-	if slices.ContainsFunc(m.Commands(), func(c string) bool { return strings.HasPrefix(c, "planTodos.") }) {
+	if slices.ContainsFunc(m.Commands(), func(c string) bool { return strings.HasPrefix(c, "plan.") }) {
 		t.Fatalf("commands %v", m.Commands())
 	}
-	for _, old := range []string{"plan_usage", "plan_todos", "devflow"} {
+	for _, old := range []string{"planUsage", "planTodos", "plan_usage", "plan_todos", "devflow"} {
 		if _, err := os.Stat("../../../examples/plugins/" + old + ".lua"); !os.IsNotExist(err) {
 			t.Fatalf("%s.lua still present: %v", old, err)
 		}

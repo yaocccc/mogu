@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,49 @@ const dashboardApplyID = "apply-layout"
 type dashboardPage struct {
 	layout  config.DashboardLayout
 	welcome *string
+	titles  map[string]string // active registrations only, never persisted
+}
+
+func (d *dashboardPage) available(id string) bool {
+	return config.DashboardWidgetName(id) != "" || d.titles[id] != ""
+}
+
+func (m *Model) populateDashboardWidgets(d *dashboardPage) {
+	d.titles = make(map[string]string)
+	counts := make(map[string]int)
+	for _, widget := range config.DashboardLayout(nil).Normalized() {
+		counts[m.dashboardWidgetName(widget.ID)]++
+	}
+	var ids []string
+	for _, w := range m.pluginWidgets() {
+		if w.Kind != "sidebar" {
+			id := widgetKey(w)
+			ids = append(ids, id)
+			d.titles[id] = m.widgetTitle(w)
+			counts[d.titles[id]]++
+		}
+	}
+	for key, title := range d.titles {
+		if counts[title] > 1 {
+			_, id, _ := strings.Cut(key, ":")
+			d.titles[key] = id + " · " + title
+		}
+	}
+	d.layout = d.layout.WithPlugins(ids)
+}
+
+// Keep draft positions and visibility while registrations come and go.
+func (m *Model) syncDashboardWidgets() {
+	p := m.findPopup("setting")
+	if p == nil || p.settings.dashboard == nil {
+		return
+	}
+	d := p.settings.dashboard
+	m.populateDashboardWidgets(d)
+	if p.stash == d {
+		o, _ := p.chosen()
+		m.refreshDashboardSettings(p, o.value)
+	}
 }
 
 func (m *Model) settingsDashboard(p *popup) tea.Cmd {
@@ -24,6 +68,7 @@ func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 		p.settings.dashboard = &dashboardPage{layout: m.opts.Dashboard.Normalized(), welcome: m.opts.DashboardWelcome}
 	}
 	d := p.settings.dashboard
+	m.populateDashboardWidgets(d)
 	p.stash = d
 	apply := func(m *Model) tea.Cmd {
 		if err := config.SaveDashboardPrefs(d.layout, d.welcome); err != nil {
@@ -41,7 +86,7 @@ func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 			}
 		case dashboardRestoreID:
 			if move == 0 {
-				d.layout = config.DashboardLayout(nil).Normalized()
+				d.layout = config.DashboardLayout(nil).WithPlugins(m.dashboardWidgetIDs())
 			}
 		case dashboardWelcomeID:
 			if move == 0 {
@@ -54,8 +99,13 @@ func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 			}
 			if move == 0 {
 				d.layout[i].Hidden = !d.layout[i].Hidden
-			} else if j := i + move; j >= 0 && j < len(d.layout) {
-				d.layout[i], d.layout[j] = d.layout[j], d.layout[i]
+			} else {
+				for j := i + move; j >= 0 && j < len(d.layout); j += move {
+					if d.available(d.layout[j].ID) {
+						d.layout[i], d.layout[j] = d.layout[j], d.layout[i]
+						break
+					}
+				}
 			}
 		}
 		m.refreshDashboardSettings(p, id)
@@ -89,12 +139,16 @@ func (m *Model) refreshDashboardSettings(p *popup, selected string) {
 	d := p.stash.(*dashboardPage)
 	p.title = m.tr("Settings / Dashboard", "设置 / 首页")
 	p.help = m.tr("space toggle · [ ] move · ^S save · ", "space 切换 · [ ] 移动 · ^S 保存 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
-	p.options = p.options[:0]
+	p.options = nil
 	for _, w := range d.layout {
+		if !d.available(w.ID) {
+			continue
+		}
 		mark := render.Variant(w.Hidden, "[ ] ", "[✓] ")
-		p.options = append(p.options, option{value: w.ID, label: mark + m.dashboardWidgetName(w.ID)})
+		p.options = append(p.options, option{value: w.ID, label: mark + cmp.Or(d.titles[w.ID], m.dashboardWidgetName(w.ID))})
 	}
 	p.options = append(p.options, option{value: dashboardWelcomeID, label: m.tr("Welcome message…", "欢迎语…")}, option{value: dashboardRestoreID, label: m.tr("Restore default layout", "恢复默认布局")}, option{value: dashboardApplyID, label: m.tr("Apply and save", "应用并保存")})
+	p.selected = 0
 	p.selectValue(selected)
 }
 
@@ -120,16 +174,21 @@ func (m *Model) editDashboardWelcomeDraft(d *dashboardPage) {
 func (m *Model) dashboardSample(d *dashboardPage, w, rw, height int) []string {
 	t := m.opts.Theme
 	var names []string
+	count := 0
 	for _, widget := range d.layout {
+		if !d.available(widget.ID) {
+			continue
+		}
+		count++
 		if !widget.Hidden {
-			names = append(names, m.dashboardWidgetName(widget.ID))
+			names = append(names, cmp.Or(d.titles[widget.ID], m.dashboardWidgetName(widget.ID)))
 		}
 	}
 	heading := m.tr("Layout preview", "布局预览")
 	if rw < 20 {
 		heading = m.tr("Preview", "布局预览")
 	}
-	sample := []string{paint(fmt.Sprintf("%s %d/%d", heading, len(names), len(d.layout)), t.Muted)}
+	sample := []string{paint(fmt.Sprintf("%s %d/%d", heading, len(names), count), t.Muted)}
 	if s := line(render.DashboardWelcomeText(d.welcome, m.language)); s != "" {
 		sample = append(sample, bold(clip(s, rw), t.Accent))
 	}

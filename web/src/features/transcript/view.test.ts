@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // jsdom: Markdown goes through DOMPurify (see tests/markdown.test.ts).
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Item } from '@/protocol/types'
@@ -40,6 +40,29 @@ function view(items: Item[], readonly = true) {
 const XSS = '<script>alert(1)</script> <img src=x onerror=alert(1)> [x](javascript:alert(1)) <a href="javascript:alert(2)">y</a>'
 
 describe('TranscriptView', () => {
+  it('keeps following when PLAN expands early without a reader gesture', async () => {
+    const w = view([])
+    const box = w.get('[data-testid="transcript"]')
+    const el = box.element as HTMLElement
+    Object.defineProperties(el, { clientHeight: { value: 500 }, scrollHeight: { value: 1000 } })
+    const now = vi.spyOn(performance, 'now').mockReturnValue(420)
+    try {
+      // A resize can leave a one-frame gap before ResizeObserver fires.
+      el.scrollTop = 414
+      await box.trigger('scroll')
+      expect(w.find('[data-testid="latest"]').exists()).toBe(false)
+      await box.trigger('pointerdown')
+      await box.trigger('scroll')
+      expect(w.find('[data-testid="latest"]').exists()).toBe(true)
+      await w.get('[data-testid="latest"]').trigger('click')
+      el.scrollTop = 414
+      await box.trigger('scroll')
+      expect(w.find('[data-testid="latest"]').exists()).toBe(false)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   it('shows your text as written and model text as sanitized Markdown', () => {
     const w = view([
       { id: 'u1/0', role: 'user', text: 'run **this** ' + XSS },

@@ -149,7 +149,7 @@ npm test                 # 单元测试，包括 src/protocol/types.ts 与 Go �
 npm run build            # 类型检查，然后构建静态站点
 ```
 
-在 `web/` 下运行完整浏览器套件。它用模拟 Pi 和 Codex 启动沙箱 daemon，使用缓存的 Playwright Chromium 或 `MOGU_CHROMIUM` 指定的浏览器，不下载浏览器。CI 用运行器的 Chrome 检查安全传输、归档、侧栏和多机切换，每组测试使用独立沙箱。
+在 `web/` 下运行完整浏览器套件。它用模拟 Pi 和 Codex 启动沙箱 daemon，使用缓存的 Playwright Chromium 或 `MOGU_CHROMIUM` 指定的浏览器，不下载浏览器。CI 用运行器的 Chrome 检查安全传输、归档、侧栏、多机切换和插件操作，每组测试使用独立沙箱。
 
 ```sh
 npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打印的沙箱目录里

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
 	require.That(t, slices.Contains(info.Features, proto.FeaturePlugins) && slices.Equal(info.PluginCommands, []string{"example.review"}), info)
 	first := subscribeDashboard(w)
-	require.That(t, slices.Equal(first.PluginCards, []view.PluginCard{{ID: "example.status", Title: "Status", Text: "ready"}}), first)
+	require.That(t, reflect.DeepEqual(first.PluginCards, []view.PluginCard{{ID: "example.status", Title: "Status", Text: "ready"}}), first)
 	fs.waitStart(t)
 	sidebar := sidebarChanges(e.w)
 	m := openEdgePi(e)
@@ -57,7 +58,7 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	})
 	require.That(t, d.Revision > first.Revision && d.Loading, d)
 	items := sidebar()
-	require.That(t, slices.Equal(items, []view.PluginCard{{ID: "example.status", Title: "Last event", Text: want}}), items)
+	require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "example.status", Title: "Last event", Text: want}}), items)
 	r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review", Args: "x"})
 	require.That(t, r.Notify == want && r.Editor == "draft x", r)
 	next, _ := nextDashboard(w, skip, func(d view.Dashboard) bool {
@@ -192,26 +193,26 @@ func sidebarChanges(w *wire) func() []view.PluginCard {
 }
 
 func TestPluginSidebarOverWire(t *testing.T) {
-	const source = `return {id="pin", setup=function(m)
+	const source = `return {id="notes", setup=function(m)
   local text = "ready"
   m.command("set", function(ctx) text = ctx.args end)
   m.sidebar.register("note", {title="Note", render=function() return text end})
 end}`
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0700))
-	path := filepath.Join(dir, "plugins", "pin.lua")
+	path := filepath.Join(dir, "plugins", "notes.lua")
 	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
 	require.NoError(t, os.WriteFile(path, []byte(source), 0600))
 	config := filepath.Join(dir, proto.DaemonConfigFile)
-	require.NoError(t, os.WriteFile(config, []byte(`{"plugins":["pin"]}`), 0600))
+	require.NoError(t, os.WriteFile(config, []byte(`{"plugins":["notes"]}`), 0600))
 	f := setupWith(t, "", func(c *daemon.Config) {
 		c.StateDir = dir
 		c.BackendConfigs = []daemon.BackendConfig{}
-		c.Plugins = []string{"pin"}
+		c.Plugins = []string{"notes"}
 	})
 	check := func(items []view.PluginCard, text string) {
 		t.Helper()
-		require.That(t, slices.Equal(items, []view.PluginCard{{ID: "pin.note", Title: "Note", Text: text}}), items)
+		require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "notes.note", Title: "Note", Text: text}}), items)
 	}
 	info := func(w *wire) []view.PluginCard {
 		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginSidebar
@@ -222,7 +223,7 @@ end}`
 	check(info(a), "ready")
 	check(info(b), "ready")
 	set := func(text string) {
-		a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "pin.set", Args: text}, nil)
+		a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "notes.set", Args: text}, nil)
 	}
 	set("one")
 	check(nextA(), "one")

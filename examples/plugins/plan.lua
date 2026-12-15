@@ -1,10 +1,11 @@
--- @name Session todos
--- @description 从 Pi 的 update_plan 工具结果读取计划，在消息区底部显示 TODOS
--- Install as <state-dir>/plugins/planTodos.lua and enable planTodos.
+-- @name Plan
+-- @description Show the current session’s execution plan above the input. Pi updates the steps through update_plan.
+-- @descriptionZh 在输入框上方显示当前会话的执行计划，由 Pi 的 update_plan 自动更新。
+-- Install as <state-dir>/plugins/plan.lua and enable plan.
 -- Only the mapped field is published to session subscribers, never to Lua.
 return {
-  id = "planTodos",
-  name = "Session todos",
+  id = "plan",
+  name = "Plan",
   version = "0.4.0",
 
   setup = function(mogu)

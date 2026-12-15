@@ -127,7 +127,7 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 func TestDashboardCopyFollowsLanguage(t *testing.T) {
 	d := dashboardFixture()
 	d.Shortcuts = nil // labels come translated from the caller
-	d.PluginMeters = []view.PluginMeterCard{{Title: "Builds", TitleZh: "构建", Meters: []view.PluginMeter{{Label: "CI", Percent: 81}}}}
+	d.PluginMeters = []view.PluginMeterCard{{ID: "builds", Title: "Builds", TitleZh: "构建", Meters: []view.PluginMeter{{Label: "CI", Percent: 81}}}}
 	en := ansi.Strip(strings.Join(d.Document(150, 60, testTheme()).Rows, "\n"))
 	mustHave(t, en, DefaultDashboardWelcome, "■ ACTIVITY", "◷ TODAY", "⑂ WORKTREE", "MODEL USAGE", "7 days", "Sessions", "1 changed file", "Cache hit", "Builds", "81%")
 	require.Thatf(t, !han.MatchString(en), "English dashboard has Chinese copy:\n%s", en)

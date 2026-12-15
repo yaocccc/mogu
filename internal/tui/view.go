@@ -41,7 +41,9 @@ type layout struct {
 	compFirst           int
 	pending             hitRect // explicit queue or receipt action
 	pendingKind         string
-	latest              hitRect // [↓ Latest] on the status row
+	latest              hitRect               // [↓ Latest] on the status row
+	pluginButtons       []render.PluginButton // absolute screen cells, last frame only
+	activityTip         popupGeom
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW int
 	model            hitRect // model(thinking) in the editor footer

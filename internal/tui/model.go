@@ -56,9 +56,8 @@ type Options struct {
 	// layout and welcome text (tui.json); nil means the defaults.
 	Dashboard        config.DashboardLayout
 	DashboardWelcome *string
-	// HiddenPluginMeters is tui.json "hiddenPluginMeters": plugin IDs whose
-	// Dashboard meters are hidden on this client (plugin_meters.go).
-	HiddenPluginMeters []string
+	// HiddenPluginSidebar holds this client's hidden sidebar card IDs.
+	HiddenPluginSidebar []string
 	// LocalCwd is the client's own working directory when it talks to a
 	// daemon by address without --cwd. It is only a hint: a registered
 	// project containing it is selected; it is never used as a directory
@@ -97,7 +96,8 @@ type Model struct {
 	opts     Options
 	terminal clientTerminal
 	// pluginNames also reserves removed names until the connection changes.
-	pluginNames map[string]pluginAlias
+	pluginNames   map[string]pluginAlias
+	pluginActions map[string]bool // in-flight button IDs
 	// language is this client's UI language (language.go); opts.Theme
 	// carries a copy to the renderers.
 	language i18n.Language
@@ -421,6 +421,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.receiveWatch(v)
 	case watchRecentMsg:
 		return m.watchRecentReady(v)
+	case pluginActionReply:
+		return m.finishPluginAction(v)
 	case retryMsg:
 		return m.retried(v)
 	case wireMsg:

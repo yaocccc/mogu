@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,11 +16,12 @@ func TestPluginMetersHiddenPerPlugin(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{Features: []string{proto.FeaturePlugins}})
 	m.setLanguage(i18n.English)
-	m.opts.Dashboard = config.DashboardLayout{{ID: "plugin-meters"}}.Normalized()
-	for i := 1; i < len(m.opts.Dashboard); i++ {
+	m.opts.Dashboard = config.DashboardLayout{{ID: "meter:build"}, {ID: "meter:planUsage"}}.Normalized()
+	for i := 2; i < len(m.opts.Dashboard); i++ {
 		m.opts.Dashboard[i].Hidden = true
 	}
-	layout := slices.Clone(m.opts.Dashboard)
+	plan := proto.PluginWidget{Kind: "meter", ID: "planUsage"}
+	build := proto.PluginWidget{Kind: "meter", ID: "build"}
 	reset := time.Now().Add(3 * time.Hour).UnixMilli()
 	data := view.Dashboard{Revision: 1, PluginMeters: []view.PluginMeterCard{
 		{ID: "build", Title: "Build", Meters: []view.PluginMeter{{Label: "Tests", Percent: 83}}},
@@ -31,37 +32,39 @@ func TestPluginMetersHiddenPerPlugin(t *testing.T) {
 	expectDashboardMode(t, d, true)
 	mustContain(t, m, "Build", "83%", "Plan usage", "41%")
 
-	require.That(t, m.hasPluginMeters("planUsage") && m.hasPluginMeters("build") && !m.hasPluginMeters("pin"))
-	require.That(t, m.pluginMetersVisible("planUsage") && m.pluginMetersVisible("build"))
+	require.That(t, len(m.pluginWidgets()) == 2)
+	require.That(t, m.widgetVisible(plan) && m.widgetVisible(build))
 
-	// Hiding planUsage leaves the other plugin, the layout and the snapshot alone.
-	require.NoError(t, m.togglePluginMeters("planUsage"))
-	require.That(t, !m.pluginMetersVisible("planUsage") && m.pluginMetersVisible("build"))
+	// Hiding planUsage leaves the other plugin, the order and the snapshot alone.
+	require.NoError(t, m.togglePluginWidget(plan, nil))
+	require.That(t, !m.widgetVisible(plan) && m.widgetVisible(build))
 	mustContain(t, m, "Build", "83%")
 	mustNotContain(t, m, "Plan usage", "41%")
-	require.That(t, len(m.dash.data.PluginMeters) == 2 && slices.Equal(m.opts.Dashboard, layout), m.dash.data.PluginMeters)
+	require.That(t, len(m.dash.data.PluginMeters) == 2 && m.opts.Dashboard[0].ID == "meter:build" && m.opts.Dashboard[1].ID == "meter:planUsage", m.dash.data.PluginMeters)
 	// Only the hidden card has a countdown: no timer is scheduled for it.
 	require.That(t, m.dashboardMeterTick() == nil, "hidden meter scheduled a timer")
-	ids, err := config.ReadPreferences().HiddenPluginMeters()
-	require.That(t, err == nil && slices.Equal(ids, []string{"planUsage"}), ids, err)
+	layout, _ := config.DashboardPrefs()
+	require.That(t, !layout.Enabled("meter:planUsage") && layout.Enabled("meter:build"), layout)
 
 	// The hidden record keeps the entry discoverable without current meters.
 	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 2}))
-	require.That(t, m.hasPluginMeters("planUsage") && !m.hasPluginMeters("build"))
+	require.That(t, len(m.pluginWidgetOptions(proto.PluginInfo{ID: plan.ID})) == 1 && len(m.pluginWidgets()) == 0)
 	data.Revision = 3
 	drain(t, m, event(m, proto.EventDashboardChanged, data))
 	mustContain(t, m, "Build")
 	mustNotContain(t, m, "Plan usage")
 
-	// The global widget still hides every plugin regardless of the preference.
+	// The other meter can be toggled independently from the Dashboard.
 	m.opts.Dashboard[0].Hidden = true
 	mustNotContain(t, m, "Build", "Plan usage")
+	require.NoError(t, m.togglePluginWidget(plan, nil))
+	mustContain(t, m, "Plan usage", "41%")
+	mustNotContain(t, m, "Build")
 	m.opts.Dashboard[0].Hidden = false
-
-	require.NoError(t, m.togglePluginMeters("planUsage"))
 	mustContain(t, m, "Build", "Plan usage", "41%")
 	require.That(t, m.dashboardMeterTick() != nil, "visible countdown has no timer")
-	ids, _ = config.ReadPreferences().HiddenPluginMeters()
-	require.That(t, len(ids) == 0, ids)
+	layout, _ = config.DashboardPrefs()
+	require.That(t, layout.Enabled("meter:planUsage") && !layout.Enabled("meter:build"), layout)
+	require.That(t, strings.Index(m.dash.doc.Text(), "Build") < strings.Index(m.dash.doc.Text(), "Plan usage"))
 	noRequest(t, d)
 }

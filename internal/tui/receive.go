@@ -95,7 +95,13 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 	case proto.EventFastChanged:
 		return updateJSON(f.Data, m.fastReady)
 	case proto.EventPluginsChanged:
-		return m.pluginSettingsChanged(), nil
+		return receiveJSON(f.Data, func(v proto.PluginsChanged) tea.Cmd {
+			if v.Widgets != nil {
+				m.info.PluginWidgets = v.Widgets
+				m.syncDashboardWidgets()
+			}
+			return m.pluginSettingsChanged()
+		})
 	case proto.EventPluginCommandsChanged:
 		return updateJSON(f.Data, func(v proto.PluginCommands) { m.setPluginCommands(v.Commands) })
 	case proto.EventPluginSidebarChanged:

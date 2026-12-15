@@ -61,9 +61,9 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", cx)
-	src, err := os.ReadFile("../../examples/plugins/planUsage.lua")
+	src, err := os.ReadFile("../../examples/plugins/quota.lua")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "planUsage.lua"), src, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(state, "plugins", "quota.lua"), src, 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(cx, "limits.json"), []byte(nativeLimits), 0600))
 	bin := filepath.Join(root, "fake-codex")
 	require.NoError(t, os.WriteFile(bin, []byte(nativeUsageServer), 0700))
@@ -72,7 +72,7 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	s, err := daemon.New(daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, AgentDir: filepath.Join(home, "agent"),
-		Backends: reg, Plugins: []string{"planUsage"}})
+		Backends: reg, Plugins: []string{"quota"}})
 	require.NoError(t, err)
 	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
@@ -108,12 +108,12 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 			}
 		}
 	}
-	title, titleZh := "Plan usage · remaining", "套餐用量 · 剩余"
+	title := "QUOTA"
 	weekly := view.PluginMeter{Label: "Codex 7d", Short: "7d", Percent: 75, ResetAt: 4000000600000}
 	fiveHours := view.PluginFooterDetail{Label: "Codex 5h", Value: "60%", ResetAt: 4000000000000}
 	credits := view.PluginFooterDetail{Label: "Codex credits", Value: "0"}
 	// The enabled plugin alone starts the first read: no usage.plans yet.
-	footer(&view.PluginFooter{Title: title, TitleZh: titleZh, Meters: []view.PluginMeter{weekly},
+	footer(&view.PluginFooter{Title: title, Meters: []view.PluginMeter{weekly},
 		Details: []view.PluginFooterDetail{fiveHours, credits}})
 	require.That(t, calls() == 1, "expected one shared request", calls())
 
@@ -123,9 +123,9 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 		got[s.Item] = s
 	}
 	want := map[string]proto.PluginUsageSource{
-		"codex.primary":   {ID: "planUsage", InstanceID: "cx", Provider: "openai-codex", Item: "codex.primary", Label: "cx-codex-5h", Enabled: true},
-		"codex.secondary": {ID: "planUsage", InstanceID: "cx", Provider: "openai-codex", Item: "codex.secondary", Label: "cx-codex-7d", Enabled: true},
-		"codex.credits":   {ID: "planUsage", InstanceID: "cx", Provider: "openai-codex", Item: "codex.credits", Label: "cx-codex-credits", Enabled: true},
+		"codex.primary":   {ID: "quota", InstanceID: "cx", Provider: "openai-codex", Item: "codex.primary", Label: "cx-codex-5h", Enabled: true},
+		"codex.secondary": {ID: "quota", InstanceID: "cx", Provider: "openai-codex", Item: "codex.secondary", Label: "cx-codex-7d", Enabled: true},
+		"codex.credits":   {ID: "quota", InstanceID: "cx", Provider: "openai-codex", Item: "codex.credits", Label: "cx-codex-credits", Enabled: true},
 	}
 	require.That(t, len(list.UsageSources) == 3 && reflect.DeepEqual(got, want), list.UsageSources)
 
@@ -147,16 +147,16 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	set := func(item string, enabled bool) {
 		t.Helper()
 		callResult[proto.PluginList](w, proto.MethodPluginsSetUsageSource, proto.PluginSetUsageSourceParams{
-			ID: "planUsage", InstanceID: "cx", Provider: "openai-codex", Item: item, Enabled: enabled})
+			ID: "quota", InstanceID: "cx", Provider: "openai-codex", Item: item, Enabled: enabled})
 	}
 	// Turning off the weekly meter keeps the hover-only rows.
 	set("codex.secondary", false)
-	footer(&view.PluginFooter{Title: title, TitleZh: titleZh, Meters: []view.PluginMeter{},
+	footer(&view.PluginFooter{Title: title, Meters: []view.PluginMeter{},
 		Details: []view.PluginFooterDetail{fiveHours, credits}})
 	// Turning off one hover row keeps the weekly meter and the other row.
 	set("codex.secondary", true)
 	set("codex.credits", false)
-	footer(&view.PluginFooter{Title: title, TitleZh: titleZh, Meters: []view.PluginMeter{weekly},
+	footer(&view.PluginFooter{Title: title, Meters: []view.PluginMeter{weekly},
 		Details: []view.PluginFooterDetail{fiveHours}})
 	require.That(t, len(plans(w)) == 3, "plugin preferences filtered usage.plans")
 	require.That(t, calls() == 1, "preference changes refetched", calls())

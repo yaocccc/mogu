@@ -137,7 +137,7 @@ Wait for the reply. **Do not assume that requested features were enabled.**
 - `logicalSessionsV1`: refresh `sessions.live`, `sessions.list` and `sessions.dirs` after enabling it.
 - `modelRoutesV1`: use routes only when the reply confirms **both** features.
 
-Read `nativeHandoff`, `pluginsV1` and `pluginSettingsV1` directly from `daemon.info.features`. These are advertisements, not features to negotiate. They do not appear in the reply.
+Read `nativeHandoff`, `pluginsV1`, `pluginActionsV1` and `pluginSettingsV1` directly from `daemon.info.features`. These are advertisements, not features to negotiate. They do not appear in the reply.
 
 #### Listing and reopening sessions
 
@@ -459,27 +459,43 @@ The daemon advertises `pluginsV1` in `daemon.info.features`; no `client.enableFe
 
 **Run a command.** Call `plugins.run` with the qualified `name` and optional plain-text `args`. Only the requester gets the result. Show `notify` as a notice and offer `editor` as an unsent draft; never submit it or run it as a command. A timeout, error or disconnect can leave the outcome unknown. Do not resend automatically.
 
-**Resolve slash commands in the client.** Plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}` and local command names match `[\p{L}\p{N}_-]{1,32}`; both are case-sensitive (`todo.待办` is valid). The wire always uses the qualified `id.name`. Official clients accept `/name [args]` for a short name or `/id.name [args]` to select a plugin explicitly.
+**Resolve slash commands in the client.** Plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}` and local command names match `[\p{L}\p{N}_-]{1,32}`; both are case-sensitive (`notes.记录` is valid). The wire always uses the qualified `id.name`. Official clients accept `/name [args]` for a short name or `/id.name [args]` to select a plugin explicitly.
 
 - Precedence: client built-ins, plugin commands, then Pi commands.
 - If several plugins register the same short name, keep the draft, send nothing and ask for `/id.name`.
 - Names removed by a reload stay reserved for the current connection only. After reconnecting, an unknown slash command may go to Pi as before. Always intercept the legacy `/plugin:id.name` form, even for unknown commands or older daemons, so its arguments never become a prompt.
 
-**Render Dashboard cards.** Both kinds arrive only through Dashboard subscriptions:
+**Discover plugin widgets.** `daemon.info.pluginWidgets` lists registrations of running plugins, even when a sidebar list or a meter is empty. See `proto.PluginWidget`. Identify each widget by `(kind, id)`. Dashboard cards (`card`) and sidebar items (`sidebar`) use `pluginId.name`. Dashboard meters (`meter`) use the plugin ID. Ignore unknown kinds and sanitize titles as plain text. The registry carries no card bodies, meter readings or actions. When older daemons omit it, clients can discover visible contributions from current snapshots.
+
+**Render Dashboard cards.** Both kinds of content arrive only through Dashboard subscriptions. Clients can keep separate order and visibility preferences for each card.
 
 - `pluginCards` in `view.Dashboard` are plain-text cards (`id`, `title`, `text`). Sanitize them like other backend text; never render them as HTML or Markdown.
 - `pluginMeters` in `view.Dashboard` are meter cards `{"id","title","titleZh"?,"meters":[...]}`, sorted by plugin `id` and independent of history. Each card has up to 64 meters. Use the footer meter format and rendering rules below. Show nothing when `pluginMeters` is absent.
 
+### Plugin card actions (`pluginActionsV1`)
+
+Check `daemon.info.features` for `pluginActionsV1` without negotiation. Both Dashboard and sidebar use `view.PluginCard`. For a valid, nonempty `actions` list, display each row in order with sanitized plain text. Otherwise display the original `text`. Never evaluate code or interpret displayed text as a slash command.
+
+For a `view.PluginAction` without `checked`, show a separate button. When `checked` is `false`, show an empty checkbox and make the entire row actionable. When `checked` is `true`, keep the task in place with a green check and dimmed, struck-through text. Completed checkboxes are read-only by default. The optional boolean `canUncheck` applies only to checkbox rows. When it is `true`, activating a completed row requests that the plugin reopen the task. A lone sidebar checklist can omit the visible heading.
+
+A checkbox row may also supply `deleteActionId`, an opaque ID for removing that one item. Show a separate control at the end of the row only when this field is present. This binding is independent of `canUncheck`. Use `deleteActionId` as the `actionId` in `plugins.act` only when the user activates the delete control. A checkbox click still uses the row’s `id`. Keep both controls disabled while a request for that row is pending. Older clients can ignore the extra field.
+
+The optional `view.PluginCard.checklist` flag identifies a checklist even when it has no tasks. When true, every action must have a boolean `checked`. Show a static checked-box icon with the Dashboard title and the number of checked rows over the total on the right. With no actions, show `0/0` and the fallback text. Count only validated rows from the current snapshot. For invalid rows, show the plain text without actions or a count. Older clients can ignore the flag.
+
+Call `plugins.act` only after the user activates a button or a clickable checklist row. Send the current card ID and opaque action ID in `proto.PluginActParams` on the connection that supplied the card. The sidebar workspace and the chat may belong to different hosts. The daemon resolves the owning plugin’s command or private callback and rejects stale or read-only actions at execution. Wait for the new snapshot to update the check mark and count. Replace the rows on each snapshot or update. Never identify tasks by row number or reuse an old ID after a reload, restart or removal.
+
+The result is a caller-only `proto.PluginRunResult`. Offer `editor` only to the original tab on the same daemon if the draft remains empty and unchanged. Never send automatically or replay on disconnection, timeout or failure. Shared updates keep the usual `dashboard.changed` and `plugins.sidebarChanged` scopes. The protocol does not expose private state files.
+
 ### Plugin sidebar and footer (`pluginsV1`)
 
-**Read and render sidebar items.** `daemon.info.pluginSidebar` lists the current plain-text items, reusing `view.PluginCard` (`id`, `title`, `text`) and sorted by qualified `id` (`pluginId.name`). Omission means none. Items are read-only with no actions. Sanitize the text like other backend text: no HTML, Markdown or terminal controls. Their names do not clash with `pluginCards`, and no `dashboard.subscribe` is needed.
+**Read and render sidebar items.** `daemon.info.pluginSidebar` lists the current plain-text items, reusing `view.PluginCard` (`id`, `title`, `text`) and sorted by qualified `id` (`pluginId.name`). Omission means none. Items are read-only unless the daemon advertises card actions. Sanitize the text like other backend text: no HTML, Markdown or terminal controls. Their names do not clash with `pluginCards`, and no `dashboard.subscribe` is needed.
 
 **Read and render the footer.** `daemon.info.pluginFooter` optionally supplies a `view.PluginFooter`: `{"title","titleZh"?,"meters":[...],"details"?:[...]}`. Show it in the sidebar footer; hovering or tapping opens the detail.
 
 - Each meter is `{"label","short"?,"percent","tone"?,"resetAt"?}`. There are at most 8 meters in the footer. `percent` is 0–100 and `tone` is empty, `"warning"` or `"danger"`.
 - `details` contains up to 64 `view.PluginFooterDetail` text rows, `{"label","value","tone"?,"resetAt"?}`. Show them after the meters in the detail, never in the compact row or the Dashboard. If `meters` is empty but `details` is not, show a neutral entry (no percentage) that opens the detail.
 - Use `titleZh` in Chinese UIs when present. Color meters only by `tone` and derive a missing `short` from `label`. `resetAt` is in Unix milliseconds; calculate reset time using the daemon's clock.
-- If the footer is absent, show nothing there. The `planUsage` example plugin produces both the footer and its Dashboard `pluginMeters` card. Official clients do not call or fall back to `usage.plans` for either.
+- If the footer is absent, show nothing there. The `quota` example plugin produces both the footer and its Dashboard `pluginMeters` card. Official clients do not call or fall back to `usage.plans` for either.
 
 **Replace items and footer together.** `plugins.sidebarChanged` sends the whole state to every authenticated connection. It carries `{"items":[...]}` plus the optional `footer`; `{"items":[]}` clears the list (never a bare array), and an omitted `footer` clears the footer. The daemon can coalesce rapid updates but always sends the final state. An event received after the `daemon.info` reply supersedes it, even during `client.enableFeatures` negotiation.
 
@@ -493,20 +509,20 @@ The daemon advertises `pluginSettingsV1` in `daemon.info.features`. It requires 
 
 Each `proto.PluginInfo` has `id` and the following settings and status:
 
-- `name` comes from an optional `-- @name <name>` header comment and defaults to the ID. `description` comes from an optional `-- @description <text>` and defaults to `""`.
+- `name` comes from an optional `-- @name <name>` header comment and defaults to the ID. `description` comes from an optional `-- @description <text>` and defaults to `""`. A nonempty `descriptionZh` from `-- @descriptionZh <text>` overrides the description for Simplified Chinese. Treat all three strings as untrusted display text. Keep using the exact `id` for requests.
 - `enabled` means listed in `mogud.json`; `active` means running. `available` means the source is safe and readable, not that it will load successfully.
 - Optional `PluginInfo.usage` marks a plan-usage subscriber or a plugin with a standalone `-- @usage` line in its leading header comments. This lets clients configure sources even when the plugin is off. The tag does not subscribe; the plugin must still call `mogu.usage.subscribe()` in `setup`.
 
-**Enable or disable a plugin.** `plugins.setEnabled` (for example `{"id":"planUsage","enabled":true}`) sets a target state; it is not a toggle and `enabled` is required. It affects every client, never installs missing sources and accepts no paths, sources or other settings. The daemon rewrites only the `plugins` list in its own `mogud.json`, keeping other keys, then starts or stops only that plugin, leaving other VMs running. The reply is the updated `PluginList`.
+**Enable or disable a plugin.** `plugins.setEnabled` (for example `{"id":"quota","enabled":true}`) sets a target state; it is not a toggle and `enabled` is required. It affects every client, never installs missing sources and accepts no paths, sources or other settings. The daemon rewrites only the `plugins` list in its own `mogud.json`, keeping other keys, then starts or stops only that plugin, leaving other VMs running. The reply is the updated `PluginList`.
 
 #### Configure usage sources
 
 - Optional `PluginList.usageSources` contains one `proto.PluginUsageSource` per usage plugin and reported quota item: `id` (the plugin ID), `instanceId`, `provider`, `item`, display-only `label` and `enabled`.
 - Only items the instances have actually reported appear; nothing is prefilled per provider. Claude and Fable, for example, are separate items even under the same provider. The list is empty until an enabled subscriber gets data. Items that are no longer polled keep their last known `label` so they can be re-enabled.
-- `plugins.setUsageSource` sets a target state for that exact identity and returns the updated `PluginList`. All fields of `proto.PluginSetUsageSourceParams` are required, for example `{"id":"planUsage","instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`.
+- `plugins.setUsageSource` sets a target state for that exact identity and returns the updated `PluginList`. All fields of `proto.PluginSetUsageSourceParams` are required, for example `{"id":"quota","instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`.
 - The daemon persists the preference in its state directory. It applies immediately for every client, but only to that plugin. Disabling an item removes it from that plugin's `mogu.usage.plans()`, and thus its footer and Dashboard meters. Other plugins and `usage.plans` subscribers are unaffected. An upstream request continues while any subscriber needs another item it returns; it stops only when none does.
 
-**Refresh and recover.** After enabling or disabling a plugin, changing a usage-source setting, updating the catalog (including changes to reported quota items) or reloading, every connection may receive `plugins.changed` (`{}`). It only invalidates the list. If you show the list, refetch `plugins.list`. After an unknown mutation outcome, refetch rather than resending automatically.
+**Refresh and recover.** After enabling or disabling a plugin, changing a usage-source setting, updating the catalog (including changes to reported quota items) or reloading, every connection may receive `plugins.changed`. Refetch `plugins.list` if displaying it. When the event contains a `widgets` array, replace `daemon.info.pluginWidgets` in full. An empty array clears registrations. An omitted field, including a legacy `{}` event, leaves them unchanged. If the outcome of a change is unknown, refetch the list and avoid automatic retries.
 
 ### Other features and compatibility
 

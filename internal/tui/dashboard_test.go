@@ -135,7 +135,7 @@ func TestDashboardWithoutHistoryWidgetsDoesNotSubscribe(t *testing.T) {
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	layout := config.DashboardLayout(nil).Normalized()
 	for i := range layout {
-		layout[i].Hidden = layout[i].ID != "keyboard-shortcuts" && layout[i].ID != "plugin-meters"
+		layout[i].Hidden = layout[i].ID != "keyboard-shortcuts"
 	}
 	m.opts.Dashboard = layout
 	syncDashboard(t, m)
@@ -392,7 +392,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","sidebarPosition":"right","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600))
 	syncDashboard(t, m)
 	p := enterDashboardPage(t, m)
-	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 12 && p.options[0].label == "[✓] 活动", "settings %+v", p)
+	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 11 && p.options[0].label == "[✓] 活动", "settings %+v", p)
 	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
 	press(t, m, key(' '))
 	if p.options[0].label != "[ ] 活动" || m.top() != p {

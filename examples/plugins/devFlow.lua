@@ -1,5 +1,6 @@
--- @name Dev workflow prompts
--- @description 常用开发提示词模板：/review 审查改动、/debug 排查问题、/handoff 生成交接说明
+-- @name Dev Flow
+-- @description Draft a code review with /review, investigate an issue with /debug or prepare a handoff with /handoff.
+-- @descriptionZh 常用开发提示词模板：/review 审查改动、/debug 排查问题、/handoff 生成交接说明
 -- Prompt templates for everyday coding work. Each command only fills an
 -- unsent draft in the client that ran it; review and edit it, then send it
 -- yourself. No cards, no events, no state.
@@ -77,7 +78,7 @@ local HANDOFF = [[
 
 return {
   id = "devFlow",
-  name = "Dev workflow prompts",
+  name = "Dev Flow",
   version = "0.1.0",
 
   setup = function(mogu)

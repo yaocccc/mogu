@@ -36,20 +36,6 @@ func run(t *testing.T, m *Manager, name, args string, want Result) {
 	}
 }
 
-// sideText returns the only visible sidebar item's text, or "" when hidden.
-func sideText(t *testing.T, m *Manager) string {
-	t.Helper()
-	s := m.Sidebar()
-	switch len(s) {
-	case 0:
-		return ""
-	case 1:
-		return s[0].Text
-	}
-	t.Fatalf("sidebar %+v", s)
-	return ""
-}
-
 func card(t *testing.T, m *Manager) string {
 	t.Helper()
 	c := m.Cards()
@@ -61,26 +47,25 @@ func card(t *testing.T, m *Manager) string {
 
 // Every shipped example loads together and registers its documented commands.
 func TestExamplesLoadTogether(t *testing.T) {
-	m := loadExamples(t, "board", "devFlow", "pin", "planTodos")
-	want := []string{"board.done", "board.tasks", "board.todo", "board.待办",
-		"devFlow.debug", "devFlow.handoff", "devFlow.review",
-		"pin.pin", "pin.unpin"}
+	m := loadExamples(t, "todo", "devFlow", "plan")
+	want := []string{"devFlow.debug", "devFlow.handoff", "devFlow.review",
+		"todo.todo", "todo.todo_clear"}
 	if got := m.Commands(); !slices.Equal(got, want) {
 		t.Fatalf("commands %v", got)
 	}
 	if got := len(m.Cards()); got != 1 {
 		t.Fatalf("cards %d", got)
 	}
-	// The pin sidebar item starts hidden.
+	// The todo sidebar item starts hidden.
 	if got := m.Sidebar(); len(got) != 0 {
 		t.Fatalf("sidebar %+v", got)
 	}
 }
 
-// planTodos is enabled only through plugin settings: it registers no command,
+// plan is enabled only through plugin settings: it registers no command,
 // and disabling it removes its backend subscription.
-func TestExamplePlanTodosPlugin(t *testing.T) {
-	m := loadExamples(t, "planTodos")
+func TestExamplePlanPlugin(t *testing.T) {
+	m := loadExamples(t, "plan")
 	want := []BackendSubscription{{Driver: "pi", Key: "solpi.plan", Renderer: "todos",
 		Tool: "update_plan", Fields: map[string]string{"steps": "details.plan"}}}
 	if got := m.BackendSubscriptions(); !slices.EqualFunc(got, want, BackendSubscription.Equal) {
@@ -89,7 +74,7 @@ func TestExamplePlanTodosPlugin(t *testing.T) {
 	if m.PlanPlacement() != "" || len(m.Commands()) != 0 || len(m.Cards())+len(m.Sidebar()) != 0 {
 		t.Fatalf("placement %q, commands %v", m.PlanPlacement(), m.Commands())
 	}
-	if _, err := m.Run(context.Background(), "planTodos.plan_todos", "sidebar"); err == nil {
+	if _, err := m.Run(context.Background(), "plan.plan_todos", "sidebar"); err == nil {
 		t.Fatal("removed command still runs")
 	}
 	if err := m.Reload(nil); err != nil {
@@ -100,76 +85,23 @@ func TestExamplePlanTodosPlugin(t *testing.T) {
 	}
 }
 
-func TestExamplePinPlugin(t *testing.T) {
-	m := loadExamples(t, "pin")
-	if len(m.Cards()) != 0 || sideText(t, m) != "" {
-		t.Fatalf("initial %+v %+v", m.Cards(), m.Sidebar())
-	}
-	run(t, m, "pin.pin", "", Result{Notify: "Usage: /pin <note>"})
-	run(t, m, "pin.unpin", "", Result{Notify: "Nothing pinned"})
-
-	run(t, m, "pin.pin", "  发布前跑 make test\n别忘 changelog ", Result{Notify: "Pinned to the sidebar"})
-	if s := m.Sidebar(); len(s) != 1 || s[0] != (Card{"pin.note", "Pinned note", "发布前跑 make test\n别忘 changelog"}) {
-		t.Fatalf("pinned %+v", s)
-	}
-	run(t, m, "pin.pin", "", Result{Notify: "Edit the note and send it to pin it again",
-		Editor: "/pin 发布前跑 make test\n别忘 changelog"})
-
-	// Oversized notes keep the old note and give the input back.
-	five := "a\nb\nc\nd\ne"
-	run(t, m, "pin.pin", five, Result{Notify: "Note too long (max 4 lines, 512 bytes)", Editor: "/pin " + five})
-	long := strings.Repeat("中", 171) // 513 bytes
-	run(t, m, "pin.pin", long, Result{Notify: "Note too long (max 4 lines, 512 bytes)", Editor: "/pin " + long})
-	if got := sideText(t, m); got != "发布前跑 make test\n别忘 changelog" {
-		t.Fatalf("after rejects %q", got)
-	}
-	run(t, m, "pin.pin", strings.Repeat("中", 170), Result{Notify: "Pinned to the sidebar"}) // 510 bytes
-
-	// /unpin with an argument removes nothing.
-	run(t, m, "pin.unpin", "now", Result{Notify: "Usage: /unpin (takes no arguments)", Editor: "/unpin now"})
-	if sideText(t, m) == "" {
-		t.Fatal("unpin with arguments cleared the note")
-	}
-	run(t, m, "pin.unpin", "", Result{Notify: "Note removed"})
-	if got := m.Sidebar(); len(got) != 0 {
-		t.Fatalf("hidden %+v", got)
-	}
-}
-
-func TestExampleBoardPlugin(t *testing.T) {
-	m := loadExamples(t, "board")
-	run(t, m, "board.tasks", "", Result{Notify: "No open tasks"})
-	run(t, m, "board.todo", "", Result{Notify: "Usage: /todo <task>"})
-	run(t, m, "board.todo", "  buy milk ", Result{Notify: "Added task #1"})
-	run(t, m, "board.待办", "买牛奶", Result{Notify: "Added task #2"})
+func TestExampleTodoPlugin(t *testing.T) {
+	m := loadExamples(t, "todo")
+	run(t, m, "todo.todo_clear", "", Result{Notify: "List is empty"})
+	run(t, m, "todo.todo", "", Result{Notify: "Usage: /todo <task>"})
+	run(t, m, "todo.todo", "  buy milk ", Result{Notify: "Task added"})
+	run(t, m, "todo.todo", "买牛奶", Result{Notify: "Task added"})
 
 	// Rejected input changes nothing and comes back as a draft.
-	run(t, m, "board.todo", "a\nb", Result{Notify: "A task must be a single line", Editor: "/todo a\nb"})
+	run(t, m, "todo.todo", "a\nb", Result{Notify: "A task must be a single line", Editor: "/todo a\nb"})
 	long := strings.Repeat("中", 61) // 183 bytes
-	run(t, m, "board.待办", long, Result{Notify: "Task too long (max 180 bytes)", Editor: "/待办 " + long})
-	run(t, m, "board.done", "x", Result{Notify: "Usage: /done <id>, e.g. /done 3", Editor: "/done x"})
-	run(t, m, "board.done", "99", Result{Notify: "No task #99"})
-
-	// IDs are not reused after removal.
-	run(t, m, "board.done", "#1", Result{Notify: "Done: task #1"})
-	run(t, m, "board.todo", "c", Result{Notify: "Added task #3"})
-	for i := 4; i <= 9; i++ {
-		r, err := m.Run(context.Background(), "board.todo", "t")
-		if err != nil || r.Notify == "" || r.Editor != "" {
-			t.Fatalf("fill %d: %+v %v", i, r, err)
-		}
+	run(t, m, "todo.todo", long, Result{Notify: "Task too long (max 180 bytes)", Editor: "/todo " + long})
+	for i := 3; i <= 8; i++ {
+		run(t, m, "todo.todo", "t", Result{Notify: "Task added"})
 	}
-	run(t, m, "board.todo", "over", Result{
-		Notify: "Board is full (8 tasks); finish one with /done <id>", Editor: "/todo over"})
-
-	r, err := m.Run(context.Background(), "board.tasks", "")
-	if err != nil || r.Notify != "8 open task(s) copied to the input box" ||
-		!strings.HasPrefix(r.Editor, "Open tasks:\n- [ ] 买牛奶\n- [ ] c\n- [ ] t") ||
-		strings.Count(r.Editor, "\n- [ ] ") != 8 {
-		t.Fatalf("tasks %+v %v", r, err)
-	}
-	if text := card(t, m); !strings.HasPrefix(text, "#2  买牛奶\n#3  c\n#4  t") ||
-		!strings.HasSuffix(text, "Shared by all clients · cleared on reload") {
+	run(t, m, "todo.todo", "over", Result{
+		Notify: "List is full (8 tasks). Use /todo_clear done or /todo_clear", Editor: "/todo over"})
+	if text := card(t, m); !strings.HasPrefix(text, "☐ buy milk\n☐ 买牛奶\n☐ t") || strings.Contains(text, "#") || strings.Count(text, "☐ ") != 8 {
 		t.Fatalf("card %q", text)
 	}
 }

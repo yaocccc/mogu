@@ -328,7 +328,8 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
 	}
 	if (m.workspace != nil || m.conn != nil) && slices.Contains(ws.info.Features, proto.FeaturePlugins) {
-		ctx.Plugins = ws.info.PluginSidebar
+		ctx.Plugins = m.visibleSidebarCards(ws.info.PluginSidebar)
+		ctx.PluginActions = ctx.Connected && slices.Contains(ws.info.Features, proto.FeaturePluginActions)
 		ctx.PluginScroll = m.side.pluginOffset
 		_, ctx.Usage = m.footerMeters()
 		ctx.UsageMore = len(m.footerDetails()) > 0
@@ -542,7 +543,16 @@ func (m *Model) sidebarView(w, h int) []string {
 	layout := render.SidebarGeometry(h, ctx)
 	m.side.openOffset, m.side.historyOffset = layout.OpenOffset, layout.HistoryOffset
 	m.side.pluginOffset = layout.PluginOffset
-	return render.SidebarRows(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx)
+	start, _ := m.sideContent()
+	if ctx.PluginActions && m.side.pointerKnown && m.pluginPointerActive() {
+		ctx.PluginHoverX, ctx.PluginHoverY = m.side.pointerX-start, m.side.pointerY
+	}
+	rows, buttons := render.SidebarRowsWithButtons(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx)
+	for _, btn := range buttons {
+		btn.X += start
+		m.lay.pluginButtons = append(m.lay.pluginButtons, btn)
+	}
+	return rows
 }
 
 // sidebarClick handles a left click inside the sidebar.

@@ -1,9 +1,12 @@
-import { reactive, watch } from 'vue'
+import { watch } from 'vue'
 import { Events, Methods, type Dashboard, type GitStatus } from '@/protocol/types'
 import { isUnknownMethod } from '@/protocol/errors'
 import { call, connection, isOpen, onEvent, onReady, onReset } from '@/stores/connection'
 import { supportsPlugins } from '@/stores/daemon'
+import { dash } from '@/stores/dashboard'
 import { needsHistory } from './layout'
+
+export { dash }
 
 /**
  * History statistics and the worktree card (follows internal/tui/dashboard.go).
@@ -18,22 +21,6 @@ import { needsHistory } from './layout'
  * again, and after a daemon restart (revisions start over) the old data is
  * dropped.
  */
-
-export const dash = reactive({
-  /** Last accepted snapshot. */
-  data: null as Dashboard | null,
-  /** Daemon-side state last requested on this connection. */
-  active: false as false | 'history' | 'passive',
-  inflight: false,
-  /** History refused on this connection. Plugin cards can still subscribe passively. */
-  off: '' as '' | 'unsupported' | 'failed',
-  /** Worktree card of `gitCwd`. */
-  gitCwd: '',
-  git: null as GitStatus | null,
-  gitReady: false,
-  gitPending: false,
-  gitAt: 0,
-})
 
 let visible = 0
 let passiveDenied = false

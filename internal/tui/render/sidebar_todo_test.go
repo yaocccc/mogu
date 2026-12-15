@@ -49,18 +49,18 @@ func TestTodoTitleShowsCurrentStep(t *testing.T) {
 		width int
 		want  string
 	}{
-		{[]view.PlanStep{step("a", "completed"), step("b", "pending")}, 40, "› TODOS 1/2"},
-		{[]view.PlanStep{step("a", "completed"), step("b", "completed")}, 40, "✓ 2/2 All done"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "pending")}, 40, "› PLAN 1/2"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "completed")}, 40, "✓ PLAN 2/2"},
 		// The last step running reads n/n but is not the completed summary.
-		{[]view.PlanStep{step("a", "completed"), step("b", "completed"), step("c", "completed"), step("同步双语文档", "in_progress")}, 40, "› TODOS 4/4 同步双语文档"},
-		{[]view.PlanStep{step("移除web和tui的位置", "in_progress"), step("b", "pending"), step("c", "pending")}, 40, "› TODOS 1/3 移除web和tui的位置"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "completed"), step("c", "completed"), step("同步双语文档", "in_progress")}, 40, "› PLAN 4/4 同步双语文档"},
+		{[]view.PlanStep{step("移除web和tui的位置", "in_progress"), step("b", "pending"), step("c", "pending")}, 40, "› PLAN 1/3 移除web和tui的位置"},
 		// Out of order: the running step's place, not completed+1.
-		{[]view.PlanStep{step("a", "completed"), step("b", "pending"), step("c", "completed"), step("cur", "in_progress"), step("e", "completed")}, 40, "› TODOS 4/5 cur"},
-		{[]view.PlanStep{step("next", "pending"), step("first", "in_progress"), step("second", "in_progress")}, 40, "› TODOS 2/3 first"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "pending"), step("c", "completed"), step("cur", "in_progress"), step("e", "completed")}, 40, "› PLAN 4/5 cur"},
+		{[]view.PlanStep{step("next", "pending"), step("first", "in_progress"), step("second", "in_progress")}, 40, "› PLAN 2/3 first"},
 		// A blank running goal keeps its position and adds no text.
-		{[]view.PlanStep{step("a", "completed"), step(" \n", "in_progress"), step("second", "in_progress")}, 40, "› TODOS 2/3"},
-		{[]view.PlanStep{step("\x1b]0;bad\a运行\n中\x01", "in_progress")}, 40, "› TODOS 1/1 运行 中"},
-		{[]view.PlanStep{step(strings.Repeat("宽", 20), "in_progress")}, 16, "› TODOS 1/1 宽…"},
+		{[]view.PlanStep{step("a", "completed"), step(" \n", "in_progress"), step("second", "in_progress")}, 40, "› PLAN 2/3"},
+		{[]view.PlanStep{step("\x1b]0;bad\a运行\n中\x01", "in_progress")}, 40, "› PLAN 1/1 运行 中"},
+		{[]view.PlanStep{step(strings.Repeat("宽", 20), "in_progress")}, 16, "› PLAN 1/1 宽宽…"},
 	} {
 		got := TodoTitle(c.plan, theme, c.width, false)
 		require.That(t, ansi.Strip(got) == c.want && ansi.StringWidth(got) <= c.width, got, c.want)
@@ -68,23 +68,23 @@ func TestTodoTitleShowsCurrentStep(t *testing.T) {
 		if TodoComplete(c.plan) {
 			require.That(t, strings.HasPrefix(got, paint("✓", theme.Success)))
 		} else {
-			require.That(t, strings.HasPrefix(got, paint("›", visualDim(theme))+" "+paint("TODOS", theme.Accent)+" "))
+			require.That(t, strings.HasPrefix(got, paint("›", visualDim(theme))+" "+paint("PLAN", theme.Accent)+" "))
 		}
 	}
 	// Expanded: a down arrow and the progress only, never the goal; the last
-	// step running stays a TODOS title rather than the completed summary.
+	// step running stays a PLAN title rather than the completed summary.
 	for _, c := range []struct {
 		plan []view.PlanStep
 		want string
 	}{
-		{[]view.PlanStep{step("移除web和tui的位置", "in_progress"), step("b", "pending"), step("c", "pending")}, "⌄ TODOS 1/3"},
-		{[]view.PlanStep{step("a", "completed"), step("b", "pending"), step("c", "completed"), step("cur", "in_progress"), step("e", "completed")}, "⌄ TODOS 4/5"},
-		{[]view.PlanStep{step("a", "completed"), step("b", "completed"), step("c", "in_progress")}, "⌄ TODOS 3/3"},
-		{[]view.PlanStep{step("a", "completed"), step("b", "completed")}, "⌄ TODOS 2/2"},
+		{[]view.PlanStep{step("移除web和tui的位置", "in_progress"), step("b", "pending"), step("c", "pending")}, "⌄ PLAN 1/3"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "pending"), step("c", "completed"), step("cur", "in_progress"), step("e", "completed")}, "⌄ PLAN 4/5"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "completed"), step("c", "in_progress")}, "⌄ PLAN 3/3"},
+		{[]view.PlanStep{step("a", "completed"), step("b", "completed")}, "⌄ PLAN 2/2"},
 	} {
 		got := TodoTitle(c.plan, theme, 40, true)
 		require.That(t, ansi.Strip(got) == c.want, got, c.want)
-		require.That(t, strings.HasPrefix(got, paint("⌄", visualDim(theme))+" "+paint("TODOS", theme.Accent)+" "))
+		require.That(t, strings.HasPrefix(got, paint("⌄", visualDim(theme))+" "+paint("PLAN", theme.Accent)+" "))
 	}
 	require.That(t, TodoTitle(nil, theme, 40, false) == "")
 }

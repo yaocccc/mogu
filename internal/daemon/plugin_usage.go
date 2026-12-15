@@ -65,9 +65,11 @@ func usageSourceLabels(items []usageItem) []string {
 func (s *Server) pluginUsageSources(plugins []proto.PluginInfo) []proto.PluginUsageSource {
 	items := s.usageItems()
 	labels := usageSourceLabels(items)
-	off := make(map[disabledUsage]bool, len(s.pluginUsage.Disabled))
-	for _, key := range s.pluginUsage.Disabled {
-		off[key] = true
+	off := make(map[disabledUsage]bool)
+	for id, filters := range s.pluginUsage.filters(s.plugins.manager.IDs()) {
+		for _, source := range filters {
+			off[disabledUsage{id, source}] = true
+		}
 	}
 	var sources []proto.PluginUsageSource
 	for _, info := range plugins {
@@ -93,12 +95,12 @@ func (s *Server) setPluginUsageSource(list *proto.PluginList, change proto.Plugi
 		!slices.ContainsFunc(items, func(item usageItem) bool { return item.UsageSource == key.UsageSource }) {
 		return problem(proto.CodeBadRequest, "unknown plugin usage source")
 	}
-	off := s.pluginUsage.Disabled
+	active := s.plugins.manager.IDs()
+	off := s.pluginUsage.forEdit(change.ID, active)
 	i := slices.Index(off, key)
 	if (i < 0) == change.Enabled {
 		return nil
 	}
-	off = slices.Clone(off)
 	if change.Enabled {
 		off = slices.Delete(off, i, i+1)
 	} else {
@@ -107,7 +109,7 @@ func (s *Server) setPluginUsageSource(list *proto.PluginList, change proto.Plugi
 	if !s.savePluginUsage(off, items) {
 		return errors.New("could not save plugin usage settings")
 	}
-	s.plugins.manager.SetDisabledUsage(s.pluginUsage.filters())
+	s.applyPluginUsage(active)
 	s.refreshPluginSubscriptions()
 	list.UsageSources = s.pluginUsageSources(list.Plugins)
 	s.broadcast(proto.EventPluginsChanged, struct{}{})

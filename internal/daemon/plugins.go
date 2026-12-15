@@ -49,6 +49,7 @@ func (s *Server) initPlugins() {
 	b.enabled.Store(len(b.manager.IDs()) != 0)
 	s.refreshBackendSubscriptions()
 	s.info.PluginCommands = b.manager.Commands()
+	s.info.PluginWidgets = b.widgets()
 	s.info.PluginSidebar, s.info.PluginFooter = b.sidebar()
 	s.info.PlanPlacement = b.manager.PlanPlacement()
 }
@@ -113,10 +114,20 @@ func (b *pluginBridge) sidebar() ([]view.PluginCard, *view.PluginFooter) {
 	return pluginCards(items), footer
 }
 
-func (s *Server) publishPluginCommands() {
+func (b *pluginBridge) widgets() []proto.PluginWidget {
+	src := b.manager.Widgets()
+	out := make([]proto.PluginWidget, len(src)) // [] explicitly clears older registrations
+	for i, w := range src {
+		out[i] = proto.PluginWidget(w)
+	}
+	return out
+}
+
+func (s *Server) publishPluginRegistry() {
+	names := s.plugins.manager.Commands()
+	widgets := s.plugins.widgets()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	names := s.plugins.manager.Commands()
 	if !slices.Equal(s.info.PluginCommands, names) {
 		s.info.PluginCommands = names
 		if names == nil {
@@ -124,6 +135,12 @@ func (s *Server) publishPluginCommands() {
 		}
 		s.broadcastLocked(event(proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: names}))
 	}
+	var changed proto.PluginsChanged
+	if !slices.Equal(s.info.PluginWidgets, widgets) {
+		s.info.PluginWidgets = widgets
+		changed.Widgets = widgets
+	}
+	s.broadcastLocked(event(proto.EventPluginsChanged, changed))
 }
 
 func (h *handle) sendNotice(e notify.Event) {
@@ -149,7 +166,16 @@ func (b *pluginBridge) notificationSubscribed(generation uint64, event string) b
 func pluginCards(src []plugin.Card) []view.PluginCard {
 	cards := make([]view.PluginCard, len(src)) // empty replacements must encode as []
 	for i, c := range src {
-		cards[i] = view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text}
+		cards[i] = view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text, Checklist: c.Checklist}
+		for _, a := range c.Actions {
+			row := view.PluginAction{ID: a.ID, Text: a.Text, Label: a.Label}
+			if a.Checkable {
+				row.Checked = new(a.Checked)
+				row.CanUncheck = a.CanUncheck
+				row.DeleteActionID = a.DeleteActionID
+			}
+			cards[i].Actions = append(cards[i].Actions, row)
+		}
 	}
 	return cards
 }
@@ -177,7 +203,7 @@ func (s *Server) watchPluginCards() {
 		s.mu.Lock()
 		// daemon.info always returns the last published state. A peer that
 		// connects during a burst receives the pending update after it.
-		sidebarChanged := !slices.Equal(s.info.PluginSidebar, items) || !reflect.DeepEqual(s.info.PluginFooter, footer)
+		sidebarChanged := !reflect.DeepEqual(s.info.PluginSidebar, items) || !reflect.DeepEqual(s.info.PluginFooter, footer)
 		planChanged := s.info.PlanPlacement != placement
 		if sidebarChanged {
 			s.info.PluginSidebar, s.info.PluginFooter = items, footer
@@ -194,7 +220,7 @@ func (s *Server) watchPluginCards() {
 	}
 }
 
-func (s *Server) runPlugin(p *peer, id uint64, v proto.PluginRunParams) {
+func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context, string, string) (plugin.Result, error), target, arg string) {
 	select {
 	case s.plugins.slots <- struct{}{}:
 	default:
@@ -205,7 +231,7 @@ func (s *Server) runPlugin(p *peer, id uint64, v proto.PluginRunParams) {
 		defer func() { <-s.plugins.slots }()
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Second)
 		defer cancel()
-		r, err := s.plugins.manager.Run(ctx, v.Name, v.Args)
+		r, err := run(ctx, target, arg)
 		p.reply(id, proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}, err)
 	})
 }

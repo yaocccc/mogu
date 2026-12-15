@@ -5,7 +5,7 @@ import { browserFixture, closeSettings, pickTheme, send, shot } from './helpers.
 
 const site = browserFixture()
 
-const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'plugin-meters', 'keyboard-shortcuts']
+const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'meter:build', 'keyboard-shortcuts']
 
 /** openSettings opens /setting through the composer (or the sidebar button). */
 async function openSettings(page, group = '') {
@@ -33,7 +33,7 @@ async function columns(page) {
 test('the empty tab shows the dashboard with live history, and leaves it after the first message', async () => {
   const { context, page, errors } = await site.open()
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  for (const id of WIDGETS.filter(id => id !== 'plugin-meters')) assert.ok(await page.getByTestId('widget-' + id).isVisible(), id + ' missing')
+  for (const id of WIDGETS.filter(id => id !== 'meter:build')) assert.ok(await page.getByTestId('widget-' + id).isVisible(), id + ' missing')
   // The daemon's first snapshot arrives through dashboard.subscribe.
   await page.getByTestId('widget-today').getByText('Sessions').waitFor({ timeout: 20000 })
   const heatmap = page.getByTestId('heatmap')
@@ -43,7 +43,7 @@ test('the empty tab shows the dashboard with live history, and leaves it after t
   const unused = await heatmap.evaluate(el => el.getBoundingClientRect().right - el.lastElementChild.getBoundingClientRect().right)
   assert.ok(unused >= 0 && unused < 19, 'less than one column of unused space')
   await page.getByTestId('widget-worktree').getByText(/Not a worktree|clean|changed/).waitFor({ timeout: 10000 })
-  assert.equal(await page.getByTestId('widget-plugin-meters').count(), 0, 'no built-in quota widget')
+  assert.equal(await page.locator('[data-testid^="widget-meter:"]').count(), 0, 'no built-in quota widget')
   // Hovering a day names its date and turns.
   const cells = page.locator('[data-testid="heatmap"] [data-day]')
   const last = cells.nth((await cells.count()) - 1)
@@ -81,14 +81,19 @@ async function withMeters() {
   const requests = []
   const result = await site.open(undefined, {
     routeRPC() {
-      let subscribe, plugins
+      let subscribe, plugins, info
       return {
         request(f) {
+          if (f.method === 'daemon.info') info = f.id
           if (f.method === 'dashboard.subscribe') subscribe = f.id
           if (f.method === 'plugins.list') plugins = f.id
           if (f.method === 'usage.plans' || f.method === 'usage.unsubscribe') requests.push(f.method)
         },
         response(f) {
+          if (f.id === info && f.result) {
+            f.result.pluginWidgets = [{ kind: 'meter', id: 'build', title: 'Build limits', titleZh: '构建额度' }]
+            return f
+          }
           if (f.id === plugins && f.result) {
             f.result.plugins = [{ id: 'build', name: 'Build', description: 'Build limits', enabled: true, active: true, available: true }]
             return f
@@ -105,7 +110,7 @@ async function withMeters() {
       }
     },
   })
-  const widget = result.page.getByTestId('widget-plugin-meters')
+  const widget = result.page.getByTestId('widget-meter:build')
   await widget.getByText('Build limits').waitFor({ timeout: 15000 })
   assert.equal(await widget.locator('.text-danger').innerText(), '87%')
   assert.equal(await widget.locator('.bg-danger').evaluate(e => e.style.width), '87%')
@@ -121,27 +126,27 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   await welcome(page, '安静的工作空间。') // previewed behind the dialog
   await dialog.getByRole('radio', { name: 'Mogu Dark', exact: true }).click()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-  // Hide a widget and move Plugin meters to the top.
+  // Hide a widget and move the build meter to the top.
   assert.equal(await dialog.getByTestId('settings-plugins').count(), 0)
   await dialog.getByRole('tab', { name: '首页' }).click()
   const section = page.getByTestId('settings-dashboard')
   await section.locator('[data-widget="token-usage"] input[type="checkbox"]').uncheck()
-  const up = section.locator('[data-widget="plugin-meters"] [data-testid="move-up"]')
+  const up = section.locator('[data-widget="meter:build"] [data-testid="move-up"]')
   while (await up.isEnabled()) await up.click()
-  const meters = section.locator('[data-widget="plugin-meters"] input[type="checkbox"]')
+  const meters = section.locator('[data-widget="meter:build"] input[type="checkbox"]')
   await meters.uncheck()
-  await page.getByTestId('widget-plugin-meters').waitFor({ state: 'hidden' })
+  await page.getByTestId('widget-meter:build').waitFor({ state: 'hidden' })
   await meters.check()
-  await page.getByTestId('widget-plugin-meters').getByText('构建额度').waitFor()
-  // A local plugin preference hides its card without turning off the widget or the plugin.
+  await page.getByTestId('widget-meter:build').getByText('构建额度').waitFor()
+  // The local plugin switch and the layout control share a single preference.
   await dialog.getByRole('tab', { name: '插件' }).click()
   const plugin = dialog.locator('[data-plugin="build"]')
   const local = plugin.locator('[data-meter-toggle]')
   await local.uncheck()
-  await page.getByTestId('widget-plugin-meters').waitFor({ state: 'hidden' })
+  await page.getByTestId('widget-meter:build').waitFor({ state: 'hidden' })
   assert.ok(await plugin.locator('[data-plugin-toggle]').isChecked())
   await local.check()
-  await page.getByTestId('widget-plugin-meters').getByText('构建额度').waitFor()
+  await page.getByTestId('widget-meter:build').getByText('构建额度').waitFor()
   await dialog.getByTestId('settings-tab-dashboard').click()
   assert.ok(await meters.isChecked())
   assert.equal(await plugin.count(), 0)
@@ -156,9 +161,9 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await welcome(page, '安静的工作空间。')
   assert.equal(await page.getByTestId('widget-token-usage').count(), 0)
-  await page.getByTestId('widget-plugin-meters').getByText('构建额度').waitFor()
+  await page.getByTestId('widget-meter:build').getByText('构建额度').waitFor()
   const first = await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid')
-  assert.equal(first, 'widget-plugin-meters')
+  assert.equal(first, 'widget-meter:build')
   await page.getByTestId('widget-today').getByText('会话').waitFor({ timeout: 20000 })
   const dark = await shot(page, 'dashboard-desktop-dark')
 
@@ -221,13 +226,13 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   assert.deepEqual(await order(section), WIDGETS)
   const grip = (id) => section.locator(`[data-widget="${id}"] [data-testid="drag-handle"]`)
 
-  // Mouse: drag Plugin meters above Today; mid-drag the row floats and a slot shows.
-  const from = await centre(grip('plugin-meters'))
+  // Mouse: drag the build meter above Today; mid-drag the row floats and a slot shows.
+  const from = await centre(grip('meter:build'))
   const to = await centre(section.locator('[data-widget="today"]'))
   await page.mouse.move(from.x, from.y)
   await page.mouse.down()
   for (let i = 1; i <= 12; i++) await page.mouse.move(from.x, from.y + ((to.y - 8 - from.y) * i) / 12)
-  assert.equal(await section.locator('[data-dragging="true"]').getAttribute('data-widget'), 'plugin-meters')
+  assert.equal(await section.locator('[data-dragging="true"]').getAttribute('data-widget'), 'meter:build')
   assert.equal(await page.getByTestId('drop-slot').count(), 1)
   const selected = await page.evaluate(() => String(window.getSelection()))
   assert.equal(selected, '', 'text got selected while dragging')
@@ -235,10 +240,10 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   const midDrag = await shot(page, 'dashboard-drag-desktop-light')
   await page.mouse.up()
   const moved = await order(section)
-  assert.deepEqual(moved.slice(0, 3), ['activity', 'plugin-meters', 'today'])
+  assert.deepEqual(moved.slice(0, 3), ['activity', 'meter:build', 'today'])
   // The dashboard behind the dialog follows at once.
   const first = await page.locator('[data-testid^="widget-"]').nth(1).getAttribute('data-testid')
-  assert.equal(first, 'widget-plugin-meters')
+  assert.equal(first, 'widget-meter:build')
 
   // Esc cancels a drag in progress; the dialog stays open.
   const a = await centre(grip('activity'))
@@ -364,7 +369,7 @@ test('settings on a phone: drag by touch, auto-scroll near the edge', async () =
   const phoneDark = await shot(page, 'dashboard-drag-phone-dark')
   await touch('touchEnd')
   const ids = await order(section)
-  assert.ok(ids.indexOf('keyboard-shortcuts') < WIDGETS.length - 1, 'touch drag on a phone: ' + ids.join(','))
+  assert.ok(ids.indexOf('keyboard-shortcuts') < ids.length - 1, 'touch drag on a phone: ' + ids.join(','))
   const overflow = await page.getByTestId('settings').evaluate((el) => el.scrollWidth - el.clientWidth)
   assert.ok(overflow <= 0, 'settings overflow sideways')
   await closeSettings(page)

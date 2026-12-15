@@ -284,7 +284,7 @@ export class MoguClient {
             const ack = await this.send(socket, Methods.ClientEnableFeatures, { features }, this.callTimeout, true) as { features: string[] }
             if (!features.every(f => ack.features?.includes(f))) throw new Error('incomplete feature negotiation')
             // These capabilities are advertised without additional negotiation.
-            for (const f of ['nativeHandoff', 'pluginsV1', 'pluginSettingsV1']) if (info.features?.includes(f)) features.push(f)
+            for (const f of ['nativeHandoff', 'pluginsV1', 'pluginSettingsV1', 'pluginActionsV1']) if (info.features?.includes(f)) features.push(f)
             this.opened(socket, { ...info, features })
           } catch {
             if (this.socket === socket) {
@@ -409,6 +409,10 @@ export class MoguClient {
     if (typeof f.event === 'string' && f.event) {
       if (this.openingInfo?.features?.includes('pluginsV1')) {
         if (f.event === Events.PluginCommandsChanged) this.openingInfo.pluginCommands = (f.data as PluginCommands)?.commands ?? []
+        if (f.event === Events.PluginsChanged) {
+          const widgets = (f.data as EventPayloads['plugins.changed'])?.widgets
+          if (Array.isArray(widgets)) this.openingInfo.pluginWidgets = widgets
+        }
         if (f.event === Events.PluginSidebarChanged) {
           this.openingInfo.pluginSidebar = (f.data as PluginSidebar)?.items ?? []
           this.openingInfo.pluginFooter = (f.data as PluginSidebar)?.footer

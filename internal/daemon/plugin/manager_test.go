@@ -61,7 +61,7 @@ func TestPluginLifecycle(t *testing.T) {
 		t.Fatal(names)
 	}
 	cards := m.Cards()
-	if len(cards) != 2 || cards[0] != (Card{"abc.stats", "Stats", "Count:\n0"}) || cards[1].ID != "demo.stats" {
+	if len(cards) != 2 || !cards[0].equal(Card{ID: "abc.stats", Title: "Stats", Text: "Count:\n0"}) || cards[1].ID != "demo.stats" {
 		t.Fatal(cards)
 	}
 	cards[1].Text = "not cached"

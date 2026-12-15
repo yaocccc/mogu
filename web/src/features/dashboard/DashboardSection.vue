@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { t } from '@/lib/i18n'
 import { Button, ChoiceSetting, Icon } from '@/ui'
 import {
+  activeLayout as layout,
   dashPrefs,
   defaultWelcome,
   dropIndex,
@@ -27,7 +28,6 @@ import {
  * Space/Enter picks it up, ↑↓ move it, Space/Enter drops and Esc puts it
  * back. The up/down buttons stay too.
  */
-const layout = computed(() => dashPrefs.layout)
 const custom = ref(dashPrefs.welcome !== null)
 const text = computed({
   get: () => dashPrefs.welcome ?? '',
@@ -45,8 +45,8 @@ function reset() {
 // ---- announcements (aria-live) ----
 const status = ref('')
 function announce(id: WidgetId, extra = '') {
-  const i = dashPrefs.layout.findIndex((w) => w.id === id)
-  status.value = widgetName(id) + ': ' + t(`position ${i + 1} of ${dashPrefs.layout.length}`, `第 ${i + 1} 位，共 ${dashPrefs.layout.length} 项`) + extra
+  const i = layout.value.findIndex((w) => w.id === id)
+  status.value = widgetName(id) + ': ' + t(`position ${i + 1} of ${layout.value.length}`, `第 ${i + 1} 位，共 ${layout.value.length} 项`) + extra
 }
 
 // ---- pointer drag ----
@@ -79,7 +79,7 @@ function scrollPane(el: HTMLElement | null): HTMLElement | null {
 function start(e: PointerEvent, id: WidgetId, i: number) {
   if (drag.value || e.button !== 0 || e.shiftKey) return
   const rows = [...(list.value?.querySelectorAll<HTMLElement>('[data-widget]') ?? [])]
-  if (rows.length !== dashPrefs.layout.length) return
+  if (rows.length !== layout.value.length) return
   e.preventDefault()
   const handle = e.currentTarget as HTMLElement
   handle.setPointerCapture?.(e.pointerId)
@@ -218,6 +218,12 @@ const slot = computed(() => {
 // ---- keyboard on the grip ----
 const lifted = ref<{ id: WidgetId; from: number } | null>(null)
 
+// Cancel a drag if a reload changed the rows under the pointer.
+watch(() => layout.value.map(w => w.id).join(','), () => {
+  if (drag.value) finish(false)
+  if (lifted.value && !layout.value.some(w => w.id === lifted.value?.id)) lifted.value = null
+})
+
 async function focusGrip(id: WidgetId) {
   await nextTick()
   list.value?.querySelector<HTMLElement>(`[data-widget="${id}"] [data-grip]`)?.focus()
@@ -237,7 +243,7 @@ function gripKey(e: KeyboardEvent, id: WidgetId) {
       lifted.value = null
       announce(id, t(' · dropped', ' · 已放下'))
     } else {
-      lifted.value = { id, from: dashPrefs.layout.findIndex((w) => w.id === id) }
+      lifted.value = { id, from: layout.value.findIndex((w) => w.id === id) }
       announce(id, t(' · picked up; use ↑↓ to move, Space to drop, Esc to cancel', ' · 已拿起；用 ↑↓ 移动，空格放下，Esc 取消'))
     }
     return

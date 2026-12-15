@@ -21,6 +21,7 @@ export const Methods = {
   SessionsRestore: 'sessions.restore',
   DaemonInfo: 'daemon.info',
   PluginsRun: 'plugins.run',
+  PluginsAct: 'plugins.act',
   PluginsList: 'plugins.list',
   PluginsSetEnabled: 'plugins.setEnabled',
   PluginsSetUsageSource: 'plugins.setUsageSource',
@@ -216,6 +217,19 @@ export interface PluginCommands {
   commands: string[]
 }
 
+/** Identity and public titles only, including currently empty registrations. */
+export interface PluginWidget {
+  kind: 'card' | 'meter' | 'sidebar'
+  id: string
+  title: string
+  titleZh?: string
+}
+
+export interface PluginsChanged {
+  /** If present replaces the whole registration list. An empty list clears it. */
+  widgets?: PluginWidget[]
+}
+
 /** plugins.sidebarChanged: a full replacement; [] clears the items, an absent footer clears the footer. */
 export interface PluginSidebar {
   items: PluginCard[]
@@ -264,6 +278,11 @@ export interface PluginRunParams {
   args?: string
 }
 
+export interface PluginActParams {
+  cardId: string
+  actionId: string
+}
+
 export interface PluginRunResult {
   notify?: string
   editor?: string
@@ -274,6 +293,7 @@ export interface PluginInfo {
   id: string
   name: string
   description: string
+  descriptionZh?: string
   enabled: boolean
   active: boolean
   available: boolean
@@ -318,6 +338,7 @@ export interface ReloadResult {
 export interface DaemonInfo {
   features?: string[]
   pluginCommands?: string[]
+  pluginWidgets?: PluginWidget[]
   /** pluginsV1: daemon-wide plain-text sidebar items, sorted by id. */
   pluginSidebar?: PluginCard[]
   /** pluginsV1: the plugin sidebar footer; absent = none. */
@@ -980,6 +1001,21 @@ export interface PluginCard {
   id: string
   title: string
   text: string
+  /** Only checkbox rows. Dashboard progress includes empty lists (0/0). */
+  checklist?: boolean
+  actions?: PluginAction[]
+}
+
+export interface PluginAction {
+  id: string
+  text: string
+  label: string
+  /** Absent for regular buttons. Completed rows default to read-only. */
+  checked?: boolean
+  /** The currently bound action can reopen a completed checklist row. */
+  canUncheck?: boolean
+  /** Independent plugins.act target for deleting just this checkbox row. */
+  deleteActionId?: string
 }
 
 /** One Dashboard meter group per contributing plugin, sorted by plugin ID. */
@@ -1054,6 +1090,7 @@ interface Calls {
   [Methods.SessionsRestore]: [LogicalRef]
   [Methods.DaemonInfo]: [undefined, DaemonInfo]
   [Methods.PluginsRun]: [PluginRunParams, PluginRunResult]
+  [Methods.PluginsAct]: [PluginActParams, PluginRunResult]
   [Methods.PluginsList]: [undefined, PluginList]
   [Methods.PluginsSetEnabled]: [PluginSetEnabledParams, PluginList]
   [Methods.PluginsSetUsageSource]: [PluginSetUsageSourceParams, PluginList]
@@ -1125,7 +1162,7 @@ export interface EventPayloads {
   'plugins.commandsChanged': PluginCommands
   'plugins.sidebarChanged': PluginSidebar
   'plugins.planChanged': PluginPlan
-  'plugins.changed': Record<string, never>
+  'plugins.changed': PluginsChanged
   'sessions.changed': Record<string, never>
   'session.operationChanged': OperationStatus
   'session.patch': Patch

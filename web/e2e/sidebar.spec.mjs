@@ -1149,7 +1149,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     await heading.waitFor({ timeout: 15000 })
     await page.getByText('Plan ready').first().waitFor({ timeout: 15000 })
     assert.equal(await page.getByTestId('under-transcript').getByTestId('todo').count(), 1)
-    assert.equal(await heading.textContent(), 'TODOS2/3Port the sidebar renderer and keep every geometry rule identical to the original implementation')
+    assert.equal(await heading.textContent(), 'PLAN2/3Port the sidebar renderer and keep every geometry rule identical to the original implementation')
     assert.equal(await heading.locator('.animate-spin').count(), 0)
     console.log('collapsed todos', await shot(page, 'bottom-todo-collapsed'))
     const before = await metrics()
@@ -1160,7 +1160,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     await until(async () => (await metrics()).gap < 2, 3000, 'following after expansion')
     const after = await metrics()
     assert.ok(after.height < before.height && after.input === before.input && after.edge === after.panel.top)
-    assert.equal(await heading.textContent(), 'TODOS2/3')
+    assert.equal(await heading.textContent(), 'PLAN2/3')
     assert.equal(after.markers.length, 3, 'done, running and pending markers')
     assert.deepEqual(after.labelGaps, [8, 8, 8], 'space between markers and task text')
     assert.ok(Math.abs(before.arrowLeft - before.workingLeft) <= 1, 'collapsed arrow aligns with turn count')
@@ -1168,7 +1168,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
       assert.ok(Math.abs(left - after.workingLeft) <= 0.5, 'expanded markers align with turn count: ' + JSON.stringify(after))
     }
     for (const m of [before, after]) {
-      assert.ok(m.turnLeft !== null && Math.abs(m.labelLeft - m.turnLeft) <= 0.5, 'TODOS starts above turn: ' + JSON.stringify(m))
+      assert.ok(m.turnLeft !== null && Math.abs(m.labelLeft - m.turnLeft) <= 0.5, 'PLAN starts above turn: ' + JSON.stringify(m))
       for (const [left, right] of m.columns) {
         assert.ok(Math.abs(left - m.card.left) <= 1 && Math.abs(right - m.card.right) <= 1, 'card edges: ' + JSON.stringify(m))
       }
@@ -1207,7 +1207,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
     await page.getByTestId('working').getByText('12 turns', { exact: true }).waitFor({ timeout: 10000 })
     const twoDigits = await metrics()
     assert.deepEqual(twoDigits.labelGaps, after.labelGaps, 'turn count does not change task spacing')
-    assert.ok(Math.abs(twoDigits.labelLeft - twoDigits.turnLeft) <= 0.5, 'TODOS tracks two digits: ' + JSON.stringify(twoDigits))
+    assert.ok(Math.abs(twoDigits.labelLeft - twoDigits.turnLeft) <= 0.5, 'PLAN tracks two digits: ' + JSON.stringify(twoDigits))
     assert.deepEqual(errors, [])
   } finally {
     await context.close()
@@ -1267,7 +1267,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
         })
       await until(async () => (await geometry()).runningInSight, 5000, 'the step in progress in sight')
       let g = await geometry()
-      assert.equal(await heading.textContent(), 'TODOS6/8')
+      assert.equal(await heading.textContent(), 'PLAN6/8')
       assert.equal(g.row, 28, 'one step is one row')
       assert.equal(g.height, 5 * g.row, 'five whole rows: ' + JSON.stringify(g))
       assert.ok(g.canScroll && g.whole && g.count === 5, 'no half row: ' + JSON.stringify(g))
@@ -1309,7 +1309,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
         return x.running === 6 && x.runningInSight
       }, 15000, 'the next step in sight')
       // No duplicate running goal in the expanded heading.
-      assert.equal(await heading.textContent(), 'TODOS7/8')
+      assert.equal(await heading.textContent(), 'PLAN7/8')
       g = await geometry()
       assert.ok(g.whole && g.scrollTop % g.row === 0, JSON.stringify(g))
       stage = 3
@@ -1320,7 +1320,7 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
       await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
       await send(page, 'finish steps')
       await until(async () => (await page.getByTestId('composer-input').inputValue()) === '', 5000, 'finish steps submitted')
-      await until(async () => (await heading.textContent()) === '8/8 All done', 15000, 'completed plan folds')
+      await until(async () => (await heading.textContent()) === 'PLAN8/8', 15000, 'completed plan folds')
       const completedAt = Date.now()
       assert.equal(await heading.getAttribute('aria-expanded'), 'false')
       assert.equal(await page.getByTestId('todo-step').count(), 0)

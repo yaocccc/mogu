@@ -2,7 +2,9 @@ package config
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
+	"strings"
 )
 
 // Dashboard preferences follow pi-goui internal/core/config/dashboard.go but
@@ -27,9 +29,22 @@ var dashboardDefaults = [...]struct{ id, name string }{
 	{"token-usage", "Token Usage"},
 	{"project-activity", "Project Activity"},
 	{"weekly-activity", "Weekly Activity"},
-	{"plugin-meters", "Plugin meters"},
 	{"keyboard-shortcuts", "Shortcuts"},
 }
+
+// Card IDs are qualified, meter IDs are plugin IDs. Keep both distinct
+// from built-ins and from sidebar items with the same qualified name.
+const (
+	CardPrefix          = "card:"
+	MeterPrefix         = "meter:"
+	legacyMeters        = "plugin-meters"
+	QuotaPluginID       = "quota"
+	LegacyQuotaPluginID = "planUsage"
+)
+
+var pluginWidgetID = regexp.MustCompile(`^(meter:[a-z][a-zA-Z0-9_-]{0,31}|card:[a-z][a-zA-Z0-9_-]{0,31}\.[a-z][a-z0-9_-]{0,31})$`)
+
+func IsPluginWidget(id string) bool { return pluginWidgetID.MatchString(id) }
 
 // DashboardWidgetName returns the display name for a known widget, or "".
 func DashboardWidgetName(id string) string {
@@ -47,7 +62,7 @@ func (l DashboardLayout) Normalized() DashboardLayout {
 	out := make(DashboardLayout, 0, len(dashboardDefaults))
 	seen := make(map[string]bool, len(dashboardDefaults))
 	for _, widget := range l {
-		if DashboardWidgetName(widget.ID) != "" && !seen[widget.ID] {
+		if !seen[widget.ID] && (DashboardWidgetName(widget.ID) != "" || IsPluginWidget(widget.ID) || widget.ID == legacyMeters) {
 			out = append(out, widget)
 			seen[widget.ID] = true
 		}
@@ -60,18 +75,85 @@ func (l DashboardLayout) Normalized() DashboardLayout {
 	return out
 }
 
+// WithPlugins adds new registrations without dropping saved positions for
+// currently unloaded plugins or other daemons. An old aggregate preference
+// seeds the individual meters once. It is never a selectable widget.
+func (l DashboardLayout) WithPlugins(ids []string) DashboardLayout {
+	return l.withPlugins(ids, false)
+}
+
+func (l DashboardLayout) withPlugins(ids []string, importingHidden bool) DashboardLayout {
+	out := l.Normalized()
+	if len(ids) == 0 {
+		return out
+	}
+	// Keep the legacy entry for older daemons. Seed the new meter beside
+	// it on first use, unless an explicit new preference already exists.
+	const quota = MeterPrefix + QuotaPluginID
+	if !importingHidden && slices.Contains(ids, quota) {
+		old := slices.IndexFunc(out, func(w DashboardWidget) bool { return w.ID == MeterPrefix+LegacyQuotaPluginID })
+		if old >= 0 && !slices.ContainsFunc(out, func(w DashboardWidget) bool { return w.ID == quota }) {
+			out = slices.Insert(out, old+1, DashboardWidget{ID: quota, Hidden: out[old].Hidden})
+		}
+	}
+	seen := make(map[string]bool, len(out))
+	pos, legacy := len(out), -1
+	for i, w := range out {
+		seen[w.ID] = true
+		switch w.ID {
+		case "keyboard-shortcuts":
+			pos = i
+		case legacyMeters:
+			legacy = i
+		}
+	}
+	var meters DashboardLayout
+	hasMeter := false
+	for _, id := range ids {
+		if !IsPluginWidget(id) {
+			continue
+		}
+		meter := strings.HasPrefix(id, MeterPrefix)
+		hasMeter = hasMeter || meter
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if meter {
+			meters = append(meters, DashboardWidget{ID: id, Hidden: importingHidden || legacy >= 0 && out[legacy].Hidden})
+		} else {
+			out = append(out, DashboardWidget{ID: id})
+		}
+	}
+	if importingHidden && legacy >= 0 {
+		// Leave the slot for the other meters until registrations arrive.
+		return slices.Insert(out, legacy, meters...)
+	}
+	if hasMeter && legacy >= 0 {
+		return slices.Replace(out, legacy, legacy+1, meters...)
+	}
+	return slices.Insert(out, pos, meters...)
+}
+
 // Enabled reports whether a known widget is visible, without allocating a
 // normalized copy. Known widgets absent from the layout are enabled.
 func (l DashboardLayout) Enabled(id string) bool {
-	if DashboardWidgetName(id) == "" {
+	if DashboardWidgetName(id) == "" && !IsPluginWidget(id) {
 		return false
 	}
+	enabled := true
 	for _, widget := range l {
 		if widget.ID == id {
 			return !widget.Hidden
 		}
+		if widget.ID == legacyMeters && strings.HasPrefix(id, MeterPrefix) {
+			enabled = !widget.Hidden
+		}
 	}
-	return true
+	if id == MeterPrefix+QuotaPluginID {
+		return l.Enabled(MeterPrefix + LegacyQuotaPluginID)
+	}
+	return enabled
 }
 
 // DashboardPrefs reads the layout and the welcome message from tui.json. A
@@ -87,7 +169,14 @@ func (a Preferences) DashboardPrefs() (DashboardLayout, *string) {
 	if err != nil {
 		welcome = nil
 	}
-	return layout.Normalized(), welcome
+	// A saved individual entry takes precedence over legacy hidden IDs.
+	var hidden []string
+	if a.raw.HiddenPluginMeters.err == nil {
+		for _, id := range a.raw.HiddenPluginMeters.value {
+			hidden = append(hidden, MeterPrefix+id)
+		}
+	}
+	return layout.withPlugins(hidden, true), welcome
 }
 
 func DashboardPrefs() (DashboardLayout, *string) { return ReadPreferences().DashboardPrefs() }
@@ -95,29 +184,25 @@ func DashboardPrefs() (DashboardLayout, *string) { return ReadPreferences().Dash
 // SaveDashboardPrefs commits both draft preferences in one file replacement.
 // A nil welcome keeps the language-dependent default rather than its translation.
 func SaveDashboardPrefs(layout DashboardLayout, welcome *string) error {
-	return savePrefs(map[string]any{"dashboard": layout.Normalized(), "dashboardWelcome": welcome})
+	return savePrefs(map[string]any{"dashboard": layout.Normalized(), "dashboardWelcome": welcome, "hiddenPluginMeters": nil})
 }
 
 // SaveDashboardLayout records the layout in tui.json, preserving every other
 // preference. Pass nil to restore the default order with all widgets on.
 func SaveDashboardLayout(layout DashboardLayout) error {
-	return savePref("dashboard", layout.Normalized())
+	return savePrefs(map[string]any{"dashboard": layout.Normalized(), "hiddenPluginMeters": nil})
 }
 
-// HiddenPluginMeters lists plugin IDs whose Dashboard meters this client
-// hides. The global "plugin-meters" widget still controls all of them.
-// A malformed value hides nothing and is reported.
-func (a Preferences) HiddenPluginMeters() ([]string, error) {
-	if err := cmp.Or(a.err, a.raw.HiddenPluginMeters.err); err != nil {
+// HiddenPluginSidebar holds qualified sidebar card IDs for this client.
+func (a Preferences) HiddenPluginSidebar() ([]string, error) {
+	if err := cmp.Or(a.err, a.raw.HiddenPluginSidebar.err); err != nil {
 		return nil, err
 	}
-	return normalizeIDs(a.raw.HiddenPluginMeters.value), nil
+	return normalizeIDs(a.raw.HiddenPluginSidebar.value), nil
 }
 
-// SaveHiddenPluginMeters records the hidden plugin IDs, preserving every
-// other preference.
-func SaveHiddenPluginMeters(ids []string) error {
-	return savePref("hiddenPluginMeters", normalizeIDs(ids))
+func SaveHiddenPluginSidebar(ids []string) error {
+	return savePref("hiddenPluginSidebar", normalizeIDs(ids))
 }
 
 func normalizeIDs(ids []string) []string {
