@@ -88,16 +88,28 @@ func (v *vm) api() *lua.LTable {
 	http := L.NewTable()
 	http.RawSetString("post", L.NewFunction(v.httpPost))
 	api.RawSetString("http", http)
-	api.RawSetString("command", L.NewFunction(v.registerHandler(v.commands)))
-	api.RawSetString("action", L.NewFunction(v.registerHandler(v.actions)))
+	api.RawSetString("command", L.NewFunction(v.registerHandler(v.commands, v.snapshots)))
+	api.RawSetString("action", L.NewFunction(v.registerHandler(v.actions, nil)))
 	return api
 }
 
-func (v *vm) registerHandler(handlers map[string]*lua.LFunction) lua.LGFunction {
+func (v *vm) registerHandler(handlers map[string]*lua.LFunction, snapshots map[string]bool) lua.LGFunction {
 	return func(L *lua.LState) int {
 		name := L.CheckString(1)
 		if !v.registering || !validCommand.MatchString(name) || handlers[name] != nil || len(handlers) >= 16 {
 			L.RaiseError("invalid handler registration")
+		}
+		if L.GetTop() > 2 {
+			if snapshots == nil || L.GetTop() != 3 {
+				L.RaiseError("invalid handler options")
+			}
+			L.CheckTable(3).ForEach(func(key, value lua.LValue) {
+				enabled, ok := value.(lua.LBool)
+				if key != lua.LString("snapshot") || !ok {
+					L.RaiseError("invalid command options")
+				}
+				snapshots[name] = bool(enabled)
+			})
 		}
 		handlers[name] = L.CheckFunction(2)
 		return 0
@@ -134,10 +146,10 @@ func (v *vm) cardAPI(area int) *lua.LTable {
 	return api
 }
 
-func (v *vm) commandContext(args string, result *Result) *lua.LTable {
+func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 	L := v.L
 	ctx := L.NewTable()
-	ctx.RawSetString("args", lua.LString(args))
+	ctx.RawSetString("args", lua.LString(j.args))
 	setter := func(dst *string, limit int) *lua.LFunction {
 		return L.NewFunction(func(L *lua.LState) int {
 			s := L.CheckString(2)
@@ -150,7 +162,36 @@ func (v *vm) commandContext(args string, result *Result) *lua.LTable {
 	}
 	ctx.RawSetString("notify", setter(&result.Notify, 1024))
 	ctx.RawSetString("set_editor", setter(&result.Editor, 8192))
-	return ctx
+	if j.actionID != "" {
+		return v.call(fn, 0, ctx)
+	}
+	if j.snapshot != nil {
+		data, err := jsonTable(L, j.snapshot)
+		if err != nil {
+			ctx.RawSetString("unavailable", lua.LString("unavailable"))
+		} else {
+			ctx.RawSetString("data", data)
+		}
+	} else if j.unavailable != "" {
+		ctx.RawSetString("unavailable", lua.LString(j.unavailable))
+	}
+	// A retained callback must not set a panel during render or a later job.
+	defer func() {
+		result = nil
+		ctx.RawSetString("data", lua.LNil)
+	}()
+	ctx.RawSetString("panel", L.NewFunction(func(L *lua.LState) int {
+		if result == nil || L.GetTop() != 2 || L.Get(1) != ctx {
+			L.RaiseError("invalid panel call")
+		}
+		b, err := encodePostJSON(L.Get(2))
+		if err != nil || b[0] != '{' {
+			L.RaiseError("invalid panel")
+		}
+		result.Panel = string(b)
+		return 0
+	}))
+	return v.call(fn, 0, ctx)
 }
 
 func (v *vm) render() (snapshot, error) {

@@ -139,7 +139,7 @@ Wait for the reply. **Do not assume that requested features were enabled.**
 - `logicalSessionsV1`: refresh `sessions.live`, `sessions.list` and `sessions.dirs` after enabling it.
 - `modelRoutesV1`: use routes only when the reply confirms **both** features.
 
-Read `nativeHandoff`, `pluginsV1`, `pluginActionsV1`, `pluginSettingsV1` and `pluginReloadV1` directly from `daemon.info.features`. These are advertisements, not features to negotiate. They do not appear in the reply.
+Read `nativeHandoff`, `pluginsV1`, `pluginActionsV1`, `pluginSettingsV1`, `pluginReloadV1` and [pluginPanelsV1](#plugin-command-panels) directly from `daemon.info.features`. These are advertisements, not features to negotiate. They do not appear in the reply.
 
 #### Listing and reopening sessions
 
@@ -481,6 +481,24 @@ The daemon advertises `pluginsV1` in `daemon.info.features`; no `client.enableFe
 
 - `pluginCards` in `view.Dashboard` are plain-text cards (`id`, `title`, `text`). Sanitize them like other backend text; never render them as HTML or Markdown.
 - `pluginMeters` in `view.Dashboard` are meter cards `{"id","title","titleZh"?,"meters":[...]}`, sorted by plugin `id` and independent of history. Each card has up to 64 meters. Use the footer meter format and rendering rules below. Show nothing when `pluginMeters` is absent.
+
+### Plugin command panels
+
+`pluginPanelsV1` extends `pluginsV1` without changing the command list. If advertised, a client invoking `plugins.run` from an already subscribed session can include both `session` and the displayed `bindingEpoch` (even zero). Omit both on drafts or without the feature.
+
+```json
+{"id":23,"method":"plugins.run","params":{"name":"context.context","session":"s1","bindingEpoch":0}}
+```
+
+The optional result field `panel` belongs only to that invocation, never to `plugins.act`, session state or a subscription. Show it only in the original, still-current view. Each client switches tabs, selects items and scrolls independently, without callbacks or further requests. Use client controls and sanitized plain text; never interpret markup, commands or plugin renderer code. Ignore unsupported or unusable panels without losing `notify` or `editor`.
+
+**Panel format** (at most 256 KiB of encoded JSON):
+
+- A panel has a `title` and 1–8 `tabs`. Each tab has a `title` and summary `blocks`, list `items`, or both, summary first. Each of up to 200 items per tab has a `title`, an optional trailing `value` label and `detail` blocks.
+- Each summary or detail has at most 64 blocks. The `kind` determines the fields: `heading` or `text` uses `text`; `meter` uses a `text` label and a numeric `value` from 0 to 1 (default 0); `table` uses rectangular `rows` of strings, 1–64 rows including the first (header) row and 1–6 columns.
+- UTF-8 limits: 256 bytes per title or label (including headings), 8192 per text body and 1024 per table cell.
+
+The [optional snapshot](guide.md#command-panels-and-snapshots) is input to the Lua command, not a client field. Clients cannot select a provider or supply its arguments.
 
 ### Plugin card actions (`pluginActionsV1`)
 

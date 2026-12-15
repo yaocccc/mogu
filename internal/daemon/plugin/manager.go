@@ -5,6 +5,7 @@ package plugin
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -20,7 +21,10 @@ type Card struct {
 	Actions         []Action
 }
 type Widget struct{ Kind, ID, Title, TitleZh string }
-type Result struct{ Notify, Editor string }
+type Result struct {
+	Notify, Editor string
+	Panel          string // JSON object for validation by the daemon, or empty
+}
 
 var (
 	// Plugin IDs may use lowerCamelCase; card names stay lowercase.
@@ -82,6 +86,8 @@ type job struct {
 	private          bool
 	name             string
 	args             string
+	snapshot         map[string]any
+	unavailable      string
 	reply            chan response
 }
 
@@ -577,6 +583,13 @@ func (m *Manager) emit(event string, data map[string]string, n *notice) {
 }
 
 func (m *Manager) Run(ctx context.Context, name, args string) (Result, error) {
+	return m.RunWithSnapshot(ctx, name, args, nil)
+}
+
+// RunWithSnapshot reads a host-projected object only for an opted-in command.
+// The reader runs synchronously under the caller's deadline, outside manager
+// locks and the VM. Keep the selected instance even if a reload races the read.
+func (m *Manager) RunWithSnapshot(ctx context.Context, name, args string, read func(context.Context, string) (json.RawMessage, string)) (Result, error) {
 	id, local, ok := strings.Cut(name, ".")
 	if !ok || !validID.MatchString(id) || !validCommand.MatchString(local) || !validText(args, 4096) {
 		return Result{}, errors.New("invalid plugin command or arguments")
@@ -587,7 +600,35 @@ func (m *Manager) Run(ctx context.Context, name, args string) (Result, error) {
 	if p == nil || p.commands[local] == nil {
 		return Result{}, errors.New("unknown plugin command")
 	}
-	return p.submit(job{ctx: ctx, name: local, args: args})
+	j := job{ctx: ctx, name: local, args: args}
+	if p.snapshots[local] {
+		j.unavailable = "no_session"
+		if read != nil {
+			if err := ctx.Err(); err != nil {
+				return Result{}, err
+			}
+			raw, code := read(ctx, id)
+			if err := ctx.Err(); err != nil {
+				return Result{}, err
+			}
+			j.snapshot, j.unavailable = commandSnapshot(raw, code)
+		}
+	}
+	return p.submit(j)
+}
+
+func commandSnapshot(raw json.RawMessage, code string) (map[string]any, string) {
+	switch code {
+	case "no_session", "not_live", "unsupported", "unavailable":
+		return nil, code
+	case "":
+		if len(raw) <= 128<<10 {
+			if obj := decodeJSONObject(raw, 16); obj != nil {
+				return obj, ""
+			}
+		}
+	}
+	return nil, "unavailable"
 }
 
 func (p *instance) submit(j job) (Result, error) {

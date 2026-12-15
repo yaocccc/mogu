@@ -5,6 +5,7 @@ package execution
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 
@@ -180,6 +181,16 @@ func (s *Session) LiveModels(ctx context.Context) ([]driver.RouteModel, error) {
 	}
 	defer s.ops.Done()
 	return c.LiveModels(ctx)
+}
+
+// PluginSnapshot reads only this generation's already-owned binding.
+func (s *Session) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
+	r, err := capability[driver.PluginSnapshotReader](s)
+	if err != nil {
+		return nil, err
+	}
+	defer s.ops.Done()
+	return r.PluginSnapshot(ctx, pluginID)
 }
 
 // Answer is generation-scoped but deliberately independent of Send's ACK

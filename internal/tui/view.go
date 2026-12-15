@@ -396,14 +396,17 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	if m.anchoredPopup() {
 		return rows, nil // drawn over the whole screen by overlayAnchoredPopup
 	}
+	if p.panel != nil && avail < 8 {
+		avail = h
+	}
 	box, g := m.renderPopup(p, w, max(1, avail))
 	if len(box) == 0 {
 		return rows, nil
 	}
 	g.x = max(0, (w-g.w)/2)
 	g.y = max(0, avail-g.h)
-	if p.tag == "setting" {
-		g.y /= 2 // center the preferences panel above the editor
+	if p.tag == "setting" || p.panel != nil {
+		g.y /= 2 // center the panel above the editor
 	}
 	if len(g.filters) > 0 {
 		hover := -1

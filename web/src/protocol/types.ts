@@ -277,6 +277,8 @@ export interface PluginPlan {
 export interface PluginRunParams {
   name: string
   args?: string
+  session?: string
+  bindingEpoch?: number
 }
 
 export interface PluginActParams {
@@ -287,6 +289,32 @@ export interface PluginActParams {
 export interface PluginRunResult {
   notify?: string
   editor?: string
+  panel?: PluginPanel
+}
+
+/** pluginPanelsV1: a read-only document returned only by plugins.run. */
+export interface PluginPanel {
+  title: string
+  tabs: PluginPanelTab[]
+}
+
+export interface PluginPanelTab {
+  title: string
+  blocks?: PluginPanelBlock[]
+  items?: PluginPanelItem[]
+}
+
+export interface PluginPanelItem {
+  title: string
+  value?: string
+  detail: PluginPanelBlock[]
+}
+
+export interface PluginPanelBlock {
+  kind: 'heading' | 'text' | 'meter' | 'table'
+  text?: string
+  value?: number
+  rows?: string[][]
 }
 
 /** pluginSettingsV1: one discovered or configured plugin; name is display-only. */

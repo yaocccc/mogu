@@ -57,6 +57,7 @@ func (m *Model) syncDialogs() {
 			continue
 		}
 		if t.ask == nil || t.ask.dialog != first.ID {
+			m.dismissPluginPanel(t)
 			t.inlineDialog = inlineDialog{ask: m.dialogPopup(t.session, *first)}
 			if t.editor.Value() == "" {
 				t.focusAsk()

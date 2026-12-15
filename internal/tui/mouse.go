@@ -176,6 +176,10 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		return cmd
 	}
 	if p := m.top(); p != nil {
+		if p.panel != nil {
+			p.panel.scroll(delta)
+			return nil
+		}
 		if _, ok := p.stash.(*pluginsPage); ok {
 			g := m.lay.popup
 			x := v.X - m.lay.mainX
@@ -222,6 +226,10 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 	}
 	if !g.contains(x, y) {
 		return m.closePopup(p)
+	}
+	if p.panel != nil {
+		p.panel.click(g, x-g.x, y-g.y)
+		return nil
 	}
 	if p.settings != nil {
 		for _, hit := range g.settingGroups {

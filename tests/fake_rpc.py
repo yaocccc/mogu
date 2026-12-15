@@ -13,6 +13,10 @@ PID = os.getpid()
 LOCK = threading.Lock()
 STOP = threading.Event()
 ABORT_BARRIER = os.getenv('MOGU_TEST_ABORT_BARRIER') == '1'
+CONTEXT = None
+if os.getenv('MOGU_TEST_CONTEXT') == '1':
+    fixture = pathlib.Path(__file__).with_name('fixtures') / 'context.json'
+    CONTEXT = json.loads(fixture.read_text())
 abort_settled = threading.Event()
 THINKING = 'medium'
 thinking_events = 0
@@ -20,7 +24,7 @@ BUSY = False
 LEVELS = ['off', 'low', 'medium', 'high']
 # Like Pi's catalog: reasoning models get the standard levels by default and
 # null disables one; xhigh/max would need an explicit entry.
-MODELS = [{'id': id, 'name': id, 'provider': 'test', 'contextWindow': 200000,
+MODELS = [{'id': id, 'name': id, 'provider': 'test', 'contextWindow': CONTEXT['contextWindow'] if CONTEXT else 200000,
            'input': ['text', 'image'], 'reasoning': True,
            'thinkingLevelMap': {'off': 'off', 'minimal': None, 'low': 'low', 'medium': 'medium', 'high': 'high'}}
           for id in ('fixture-model', 'fixture-second')]
@@ -103,7 +107,8 @@ else:
     SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
     persist({'type': 'session', 'version': 3, 'id': SESSION_ID, 'cwd': os.getcwd(),
              'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})
-    initial_history()
+    if not CONTEXT:
+        initial_history()
 
 
 def record_setting(kind, **fields):
@@ -448,8 +453,13 @@ try:
                 data = {'entries': list(ENTRIES), 'leafId': ENTRIES[-1]['id'] if ENTRIES else None}
         elif typ == 'get_session_stats':
             data = {'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125, 'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
+            if CONTEXT:
+                used, window = CONTEXT['usedTokens'], CONTEXT['contextWindow']
+                data['contextUsage'] = {'tokens': used, 'percent': 100 * used / window, 'contextWindow': window}
         elif typ == 'get_commands':
             commands = [{'name': 'pi-ui-rpc', 'source': 'extension'}] if os.getenv('MOGU_TEST_BRIDGE') else []
+            if CONTEXT:
+                commands.append({'name': 'mogu-data-context', 'source': 'extension'})
             data = {'commands': commands}
         elif typ == 'get_available_models':
             data = {'models': MODELS}
@@ -489,6 +499,15 @@ try:
             emit({'type': 'session_info_changed', 'name': NAME})
         elif typ == 'compact':
             emit({'type': 'compaction_end'})
+        elif CONTEXT and typ == 'prompt' and c['message'].startswith('/mogu-data-context '):
+            request = json.loads(c['message'].partition(' ')[2])
+            if request == {'id': request['id'], 'method': 'snapshot', 'params': None}:
+                reply = {'id': request['id'], 'result': CONTEXT}
+            else:
+                reply = {'id': request['id'], 'error': {'code': 'unavailable', 'message': 'Expected snapshot'}}
+            emit({'type': 'extension_ui_request', 'method': 'notify', 'notifyType': 'info',
+                  'message': 'pi-ui:rpc:v1:' + json.dumps(reply)})
+            data = {'disposition': 'handled'}
         elif typ == 'prompt' and c['message'].startswith('/pi-ui-rpc '):
             request = json.loads(c['message'].partition(' ')[2])
             mode = os.getenv('MOGU_TEST_BRIDGE')

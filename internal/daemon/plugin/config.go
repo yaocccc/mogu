@@ -17,7 +17,7 @@ type pluginConfig map[string]map[string]any
 
 // Fingerprint the original group, not the mutable copy exposed to Lua.
 func configHash(group map[string]any) [sha256.Size]byte {
-	data, _ := json.Marshal(group) // only values accepted by configValue
+	data, _ := json.Marshal(group) // only values accepted by decodeJSONObject
 	return sha256.Sum256(data)
 }
 
@@ -31,13 +31,11 @@ func readConfig(dir string) (pluginConfig, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return pluginConfig{}, nil
 	}
-	if err != nil || !utf8.Valid(data) {
+	if err != nil {
 		return pluginConfig{}, errPluginConfig
 	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	obj, ok := configValue(d, -1).(map[string]any)
-	if _, err := d.Token(); !ok || err != io.EOF {
+	obj := decodeJSONObject(data, maxJSONDepth+1) // one extra level for plugin IDs
+	if obj == nil {
 		return pluginConfig{}, errPluginConfig
 	}
 	cfg := make(pluginConfig, len(obj))
@@ -51,10 +49,24 @@ func readConfig(dir string) (pluginConfig, error) {
 	return cfg, nil
 }
 
+// decodeJSONObject accepts only objects that can be copied into plain Lua tables.
+func decodeJSONObject(data []byte, maxDepth int) map[string]any {
+	if !utf8.Valid(data) {
+		return nil
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	obj, _ := jsonValue(d, maxDepth).(map[string]any)
+	if _, err := d.Token(); err != io.EOF {
+		return nil
+	}
+	return obj
+}
+
 // Token decoding lets us reject duplicate keys (including escaped aliases)
 // at every level. nil denotes invalid input; JSON null has no Lua value.
-func configValue(d *json.Decoder, depth int) any {
-	if depth > maxJSONDepth {
+func jsonValue(d *json.Decoder, remaining int) any {
+	if remaining < 0 {
 		return nil
 	}
 	t, err := d.Token()
@@ -70,7 +82,7 @@ func configValue(d *json.Decoder, depth int) any {
 			if err != nil || !ok || obj[name] != nil {
 				return nil
 			}
-			obj[name] = configValue(d, depth+1)
+			obj[name] = jsonValue(d, remaining-1)
 			if obj[name] == nil {
 				return nil
 			}
@@ -81,7 +93,7 @@ func configValue(d *json.Decoder, depth int) any {
 	case json.Delim('['):
 		var arr []any
 		for d.More() {
-			value := configValue(d, depth+1)
+			value := jsonValue(d, remaining-1)
 			if value == nil {
 				return nil
 			}

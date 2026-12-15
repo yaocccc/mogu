@@ -103,6 +103,28 @@ func (b *liveBinding) emptyRoot() (driver.History, error) {
 	return driver.History{Fingerprint: session.RootFingerprint(session.Header{ID: b.src.Key.ID, Cwd: b.cwd})}, nil
 }
 
+// PluginSnapshot brackets the read with the same session identity checks as
+// other live reads. Never return native rejection text across the binding.
+func (b *liveBinding) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
+	if err := b.check(ctx); err != nil {
+		return nil, err
+	}
+	if err := b.verify(ctx); err != nil {
+		return nil, err
+	}
+	raw, err := b.c.PluginSnapshot(ctx, pluginID)
+	if err != nil {
+		return nil, safeBindingError(err)
+	}
+	if err := b.verify(ctx); err != nil {
+		return nil, err
+	}
+	if err := b.check(ctx); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
 // ConfirmIdle requires native activity evidence, independently of history.
 // The controller must serialize this point-in-time check with new dispatch.
 func (b *liveBinding) ConfirmIdle(ctx context.Context) (bool, error) {

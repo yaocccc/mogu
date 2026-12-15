@@ -1,0 +1,141 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+// pluginReader is lazy: only a command registered with snapshot=true can
+// cause a lookup. It has no general backend dispatch or session file access.
+func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) func(context.Context, string) (json.RawMessage, string) {
+	if v.Session == "" {
+		return nil
+	}
+	return func(ctx context.Context, id string) (json.RawMessage, string) {
+		h := s.lookupHandle(v.Session)
+		if h == nil || v.BindingEpoch == nil {
+			return nil, "unavailable"
+		}
+		binding := func() pluginBinding { return h.pluginBinding(p, *v.BindingEpoch) }
+		before, ok := askActor(ctx, h, binding)
+		if !ok {
+			return nil, "unavailable"
+		}
+		if before.reader == nil {
+			return nil, before.reason
+		}
+		// Reserve part of the command budget for the Lua fallback. The
+		// actor remains free to process events (including disconnect/stop).
+		readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		raw, err := before.reader.PluginSnapshot(readCtx, id)
+		if err != nil {
+			return nil, "unavailable"
+		}
+		after, ok := askActor(ctx, h, binding)
+		if !ok || before != after {
+			return nil, "unavailable"
+		}
+		return raw, ""
+	}
+}
+
+type pluginBinding struct {
+	reader driver.PluginSnapshotReader // either a *runtime.Client or an *execution.Session
+	reason string
+}
+
+// Actor only. Never open a writer or take a cold session live for a read.
+func (h *handle) pluginBinding(p *peer, epoch uint64) pluginBinding {
+	if _, subscribed := h.subs[p]; !subscribed || h.routes.epoch != epoch || h.retired ||
+		h.routes.bindingClosing() || h.routes.transition.Load() || h.s.handleAccess(p, h, proto.MethodSessionHistory) != nil {
+		return pluginBinding{reason: "unavailable"}
+	}
+	if h.phase != proto.PhaseLive {
+		return pluginBinding{reason: "not_live"}
+	}
+	if h.client != nil {
+		return pluginBinding{reader: h.client}
+	}
+	if w := h.routes.writer; w != nil {
+		if w.Source().Key.Kind != "pi" {
+			return pluginBinding{reason: "unsupported"}
+		}
+		return pluginBinding{reader: w}
+	}
+	return pluginBinding{reason: "not_live"}
+}
+
+var errInvalidPanel = errors.New("invalid plugin panel")
+
+// Decode only the public fields. Do not pass raw Lua JSON (including unknown
+// fields) through to a client. Control characters are never display content.
+func decodePanel(raw string) (*proto.PluginPanel, error) {
+	var panel proto.PluginPanel
+	if len(raw) > 256<<10 || json.Unmarshal([]byte(raw), &panel) != nil || !panelLabel(panel.Title) ||
+		len(panel.Tabs) == 0 || len(panel.Tabs) > 8 {
+		return nil, errInvalidPanel
+	}
+	for _, tab := range panel.Tabs {
+		if !panelLabel(tab.Title) || len(tab.Items) > 200 || len(tab.Blocks)+len(tab.Items) == 0 || !panelBlocks(tab.Blocks) {
+			return nil, errInvalidPanel
+		}
+		for _, item := range tab.Items {
+			if !panelLabel(item.Title) || item.Value != "" && !panelLabel(item.Value) || len(item.Detail) == 0 || !panelBlocks(item.Detail) {
+				return nil, errInvalidPanel
+			}
+		}
+	}
+	return &panel, nil
+}
+
+func panelLabel(s string) bool {
+	return len(s) <= 256 && strings.TrimSpace(s) != "" && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func panelBlocks(blocks []proto.PluginPanelBlock) bool {
+	if len(blocks) > 64 {
+		return false
+	}
+	for _, b := range blocks {
+		if b.Kind != "table" && len(b.Rows) != 0 || b.Kind != "meter" && b.Value != 0 {
+			return false
+		}
+		switch b.Kind {
+		case "heading", "meter":
+			if !panelLabel(b.Text) || b.Value < 0 || b.Value > 1 {
+				return false
+			}
+		case "text":
+			if len(b.Text) > 8192 || strings.IndexFunc(b.Text, func(r rune) bool {
+				return unicode.IsControl(r) && r != '\n' && r != '\t'
+			}) >= 0 {
+				return false
+			}
+		case "table":
+			if b.Text != "" || len(b.Rows) == 0 || len(b.Rows) > 64 || len(b.Rows[0]) == 0 || len(b.Rows[0]) > 6 {
+				return false
+			}
+			for _, row := range b.Rows {
+				if len(row) != len(b.Rows[0]) {
+					return false
+				}
+				for _, cell := range row {
+					if len(cell) > 1024 || strings.IndexFunc(cell, unicode.IsControl) >= 0 {
+						return false
+					}
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}

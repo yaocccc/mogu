@@ -254,6 +254,9 @@ const FeaturePluginSettings = "pluginSettingsV1"
 // FeaturePluginReload advertises per-plugin reload and runtime diagnostics.
 const FeaturePluginReload = "pluginReloadV1"
 
+// FeaturePluginPanels adds session-scoped plugins.run inputs and read-only panels.
+const FeaturePluginPanels = "pluginPanelsV1"
+
 // ReloadResult is returned to the caller after rereading the daemon's own
 // mogud.json and local plugins. Only plugins, notify and handoff.maxBytes
 // are reapplied. A bad configuration returns an error without changes.
@@ -360,6 +363,9 @@ type PluginSetEnabledParams struct {
 type PluginRunParams struct {
 	Name string `json:"name"` // pluginID.command
 	Args string `json:"args,omitempty"`
+	// Only for an already subscribed session. Omit both fields on drafts.
+	Session      string  `json:"session,omitempty"`
+	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"` // as displayed, including zero
 }
 
 // PluginActParams identifies a button in a current Dashboard or sidebar
@@ -372,8 +378,35 @@ type PluginActParams struct {
 // PluginRunResult applies only to the requesting client. Editor is an
 // unsent draft, never a prompt or an instruction to execute another command.
 type PluginRunResult struct {
-	Notify string `json:"notify,omitempty"`
-	Editor string `json:"editor,omitempty"`
+	Notify string       `json:"notify,omitempty"`
+	Editor string       `json:"editor,omitempty"`
+	Panel  *PluginPanel `json:"panel,omitempty"` // plugins.run only
+}
+
+// PluginPanel is a one-shot, plain-text document. Navigation, selection and
+// scrolling stay local to the requesting client. No callbacks or markup.
+type PluginPanel struct {
+	Title string           `json:"title"`
+	Tabs  []PluginPanelTab `json:"tabs"`
+}
+
+type PluginPanelTab struct {
+	Title  string             `json:"title"`
+	Blocks []PluginPanelBlock `json:"blocks,omitempty"` // summary before items
+	Items  []PluginPanelItem  `json:"items,omitempty"`
+}
+
+type PluginPanelItem struct {
+	Title  string             `json:"title"`
+	Value  string             `json:"value,omitempty"` // trailing label
+	Detail []PluginPanelBlock `json:"detail"`
+}
+
+type PluginPanelBlock struct {
+	Kind  string     `json:"kind"`            // heading, text, meter or table
+	Text  string     `json:"text,omitempty"`  // meter label, heading or wrapped text
+	Value float64    `json:"value,omitempty"` // meter fraction [0,1]; absent = 0
+	Rows  [][]string `json:"rows,omitempty"`  // table: first row contains column headings
 }
 
 // DashboardSubscribeParams: Passive receives the same snapshots and

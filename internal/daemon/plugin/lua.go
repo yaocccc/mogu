@@ -45,6 +45,7 @@ type vm struct {
 	// Frozen at the end of setup, before publication to the manager.
 	registering bool
 	commands    map[string]*lua.LFunction
+	snapshots   map[string]bool           // opt-in by command name
 	actions     map[string]*lua.LFunction // private callbacks, never slash commands
 	events      map[string]*lua.LFunction
 	payloads    map[string]bool
@@ -75,7 +76,8 @@ func load(dir, id string, in inputs, config map[string]any) (*vm, snapshot, erro
 	v := &vm{
 		id: id, L: L, inputs: in, state: pluginState{dir: dir, id: id},
 		commands: make(map[string]*lua.LFunction), actions: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
-		payloads: make(map[string]bool), scriptHash: sha256.Sum256(b), groupHash: configHash(config),
+		snapshots: make(map[string]bool), payloads: make(map[string]bool),
+		scriptHash: sha256.Sum256(b), groupHash: configHash(config),
 	}
 	var out snapshot
 	v.meta.metadata(b)
@@ -204,7 +206,7 @@ func (v *vm) handle(j job, in inputs) (Result, snapshot, error) {
 			if j.private {
 				fn = v.actions[j.name]
 			}
-			if v.call(fn, 0, v.commandContext(j.args, &result)) != nil {
+			if v.callCommand(fn, j, &result) != nil {
 				return errLua
 			}
 		}

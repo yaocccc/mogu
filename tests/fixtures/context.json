@@ -1,0 +1,124 @@
+{
+  "model": "fixture-model",
+  "usedTokens": 43520,
+  "contextWindow": 128000,
+  "promptTokens": 3960,
+  "toolCount": 9,
+  "toolTokens": 1840,
+  "tools": [
+    {
+      "name": "grep",
+      "description": "Search file contents for a regular expression and return matching lines with file paths and line numbers. Narrow the search with a glob, include nearby lines for context, or use literal matching for fixed strings.",
+      "tokens": 368,
+      "paramCount": 6,
+      "params": [
+        { "name": "pattern", "type": "string", "required": true },
+        { "name": "path", "type": "string", "required": false },
+        { "name": "glob", "type": "string", "required": false },
+        { "name": "ignoreCase", "type": "boolean", "required": false },
+        { "name": "literal", "type": "boolean", "required": false },
+        { "name": "context", "type": "integer", "required": false }
+      ]
+    },
+    {
+      "name": "read",
+      "description": "Read a text file or image. For long files, use the one-based line offset and limit to load only the relevant section.",
+      "tokens": 216,
+      "paramCount": 3,
+      "params": [
+        { "name": "path", "type": "string", "required": true },
+        { "name": "offset", "type": "integer", "required": false },
+        { "name": "limit", "type": "integer", "required": false }
+      ]
+    },
+    {
+      "name": "edit",
+      "description": "Apply exact text replacements to a file. Each search string must identify a unique, non-overlapping region.",
+      "tokens": 294,
+      "paramCount": 2,
+      "params": [
+        { "name": "path", "type": "string", "required": true },
+        { "name": "edits", "type": "array", "required": true }
+      ]
+    },
+    {
+      "name": "write",
+      "description": "Write a complete file, creating missing parent directories and replacing any existing contents.",
+      "tokens": 152,
+      "paramCount": 2,
+      "params": [
+        { "name": "path", "type": "string", "required": true },
+        { "name": "content", "type": "string", "required": true }
+      ]
+    },
+    {
+      "name": "bash",
+      "description": "Run a shell command in the project directory and return its combined output and exit status.",
+      "tokens": 241,
+      "paramCount": 2,
+      "params": [
+        { "name": "command", "type": "string", "required": true },
+        { "name": "timeout", "type": "number", "required": false }
+      ]
+    },
+    {
+      "name": "find",
+      "description": "Locate files by glob pattern under a directory, respecting ignore rules.",
+      "tokens": 184,
+      "paramCount": 3,
+      "params": [
+        { "name": "pattern", "type": "string", "required": true },
+        { "name": "path", "type": "string", "required": false },
+        { "name": "limit", "type": "integer", "required": false }
+      ]
+    },
+    {
+      "name": "ls",
+      "description": "List directory entries in alphabetical order with directories marked by a trailing slash.",
+      "tokens": 125,
+      "paramCount": 1,
+      "params": [{ "name": "path", "type": "string", "required": false }]
+    },
+    {
+      "name": "project_status",
+      "description": "Summarize the current branch and working tree changes without modifying the repository.",
+      "tokens": 104,
+      "paramCount": 0,
+      "params": []
+    },
+    {
+      "name": "lookup_docs",
+      "description": "Look up an API in the local documentation index and return matching sections with source references.",
+      "tokens": 156,
+      "paramCount": 2,
+      "params": [
+        { "name": "query", "type": "string", "required": true },
+        { "name": "package", "type": "string", "required": false }
+      ]
+    }
+  ],
+  "skillCount": 4,
+  "skillTokens": 306,
+  "skills": [
+    {
+      "name": "accessibility-review",
+      "description": "Review keyboard navigation, focus order, accessible names and touch targets. Use when adding interactive controls or changing how a dialog opens and closes.",
+      "tokens": 81
+    },
+    {
+      "name": "browser-testing",
+      "description": "Run isolated browser journeys against local fixtures. Capture desktop and mobile screenshots and check for unexpected console errors.",
+      "tokens": 75
+    },
+    {
+      "name": "go-testing",
+      "description": "Select focused Go test packages, reproduce failing cases and check race-sensitive changes with deterministic fixtures.",
+      "tokens": 69
+    },
+    {
+      "name": "release-notes",
+      "description": "Draft a changelog from the current diff, grouping user-visible changes by feature and highlighting compatibility notes.",
+      "tokens": 69
+    }
+  ]
+}

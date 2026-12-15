@@ -181,7 +181,7 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	if t.epoch != meta.BindingEpoch {
 		t.epoch = meta.BindingEpoch
 		t.footer = footerPanel{}
-		t.resetBinding()
+		m.resetBinding(t)
 		t.comp = completion{}
 		for w := range m.workerPages {
 			if w.session == t.session {

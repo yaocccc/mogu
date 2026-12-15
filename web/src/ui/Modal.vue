@@ -12,15 +12,22 @@ import { t } from '@/lib/i18n'
  * A centered dialog with a backdrop. Esc and the backdrop emit close (set
  * :dismissable="false" for questions that need an answer).
  */
-const props = withDefaults(defineProps<{ title?: string; width?: string; dismissable?: boolean }>(), { width: '32rem', dismissable: true })
-const emit = defineEmits<{ close: [] }>()
+const props = withDefaults(defineProps<{
+  title?: string
+  width?: string
+  dismissable?: boolean
+  /** Esc steps out of a nested view; the close button and backdrop still dismiss. */
+  backOnEscape?: boolean
+}>(), { width: '32rem', dismissable: true })
+const emit = defineEmits<{ close: []; back: [] }>()
 const box = ref<HTMLElement | null>(null)
 
 function onKey(e: KeyboardEvent) {
   if (e.target instanceof Element && e.target.closest('[role="menu"]')) return
   if (e.key === 'Escape' && props.dismissable && dialogs.at(-1) === box.value) {
     e.stopPropagation()
-    emit('close')
+    if (props.backOnEscape) emit('back')
+    else emit('close')
   }
 }
 onMounted(() => {
@@ -41,6 +48,7 @@ onBeforeUnmount(() => {
       ref="box"
       role="dialog"
       aria-modal="true"
+      :aria-label="title"
       class="flex max-h-[min(90vh,100%)] w-full flex-col overflow-y-auto overscroll-contain rounded-t-2xl border border-line bg-elevated shadow-pop sm:rounded-2xl"
       :style="{ maxWidth: width }"
     >

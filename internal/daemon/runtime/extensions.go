@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/yaocccc/mogu/internal/maputil"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 const extensionCommand = "pi-ui-rpc"
@@ -27,6 +30,34 @@ func (e *ExtensionError) Is(target error) bool {
 // a slash command, so a user without the optional bridge never prompts the LLM.
 // The bridge is generic; this transport knows no extension-specific operations.
 func (c *Client) CallExtension(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return c.callExtension(ctx, extensionCommand, method, params)
+}
+
+// Match the plugin manifest ID grammar before constructing a slash command.
+var pluginIDPattern = regexp.MustCompile(`^[a-z][a-zA-Z0-9_-]{0,31}$`)
+
+// PluginSnapshot reads an opt-in provider on this connection. Neither the
+// operation nor its arguments are supplied by the plugin.
+func (c *Client) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !pluginIDPattern.MatchString(pluginID) {
+		return nil, errors.New("invalid plugin ID")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	raw, err := c.callExtension(ctx, "mogu-data-"+pluginID, "snapshot", nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("missing plugin snapshot result")
+	}
+	return raw, nil
+}
+
+func (c *Client) callExtension(ctx context.Context, name, method string, params any) (json.RawMessage, error) {
 	raw, err := c.Call(ctx, map[string]any{"type": "get_commands"})
 	if err != nil {
 		return nil, err
@@ -41,8 +72,15 @@ func (c *Client) CallExtension(ctx context.Context, method string, params any) (
 	if catalog.Commands == nil {
 		return nil, errors.New("invalid command catalog: missing commands array")
 	}
-	if !slices.Contains(*catalog.Commands, command{extensionCommand, "extension"}) {
+	if !slices.Contains(*catalog.Commands, command{name, "extension"}) {
 		return nil, ErrExtensionUnavailable
+	}
+	// A shadowing prompt template could turn a data read into a model
+	// prompt. Fail closed for providers without changing bridge discovery.
+	if name != extensionCommand && slices.ContainsFunc(*catalog.Commands, func(cmd command) bool {
+		return cmd.Name == name && cmd.Source != "extension"
+	}) {
+		return nil, errors.New("ambiguous plugin provider command")
 	}
 	id := fmt.Sprintf("goui-ext-%d", c.next.Add(1))
 	body, err := json.Marshal(struct {
@@ -58,7 +96,7 @@ func (c *Client) CallExtension(ctx context.Context, method string, params any) (
 	maputil.Put(&c.extensionPending, id, ch)
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.extensionPending, id); c.mu.Unlock() }()
-	_, err = c.Call(ctx, map[string]any{"type": "prompt", "message": "/" + extensionCommand + " " + string(body)})
+	_, err = c.Call(ctx, map[string]any{"type": "prompt", "message": "/" + name + " " + string(body)})
 	return c.awaitReply(ctx, ch, err)
 }
 

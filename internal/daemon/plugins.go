@@ -226,7 +226,7 @@ func (s *Server) watchPluginCards() {
 	}
 }
 
-func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context, string, string) (plugin.Result, error), target, arg string) {
+func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin.Result, error)) {
 	select {
 	case s.plugins.slots <- struct{}{}:
 	default:
@@ -237,7 +237,11 @@ func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context, string,
 		defer func() { <-s.plugins.slots }()
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Second)
 		defer cancel()
-		r, err := run(ctx, target, arg)
-		p.reply(id, proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}, err)
+		r, err := run(ctx)
+		out := proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}
+		if err == nil && r.Panel != "" {
+			out.Panel, err = decodePanel(r.Panel)
+		}
+		p.reply(id, out, err)
 	})
 }

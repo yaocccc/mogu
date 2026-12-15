@@ -514,8 +514,9 @@ mogud 可以运行显式启用的小型 Lua 插件（基于 gopher-lua 的 Lua 5
 | [plan.lua](../examples/plugins/plan.lua) | — | Plan 在输入框上方显示当前会话的 `PLAN`，由 Pi 的 `update_plan` 自动更新。 |
 | [quota.lua](../examples/plugins/quota.lua) | — | 在侧栏底部（最多 8 项）和首页的 `QUOTA` 卡片（最多 64 项）显示每周剩余额度（`windowMinutes` 为 10080），悬停查看套餐名、进度条和重置倒计时；其他窗口和点数余额只在悬停详情中逐项显示。TUI 中详情过长时，将指针停在底栏额度入口上，滚动滚轮查看 |
 | [devFlow.lua](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/handoff [下一步]` | 评审改动、排障与交接的提示词模板 |
+| [context.lua](../examples/plugins/context.lua) | [`/context`](#命令面板与快照)（仅 Pi） | 在只读面板查看上下文用量、可用工具和已注入的技能 |
 
-示例命令返回通知或草稿，不会自动发送消息。
+示例命令不会自动发送消息。
 
 ### 安装并启用插件
 
@@ -595,7 +596,19 @@ mogud 可以运行显式启用的小型 Lua 插件（基于 gopher-lua 的 Lua 5
 ### 事件与命令
 
 - **事件**：`turn.completed`、`turn.failed`、`turn.cancelled`、`input.required`、`approval.required`。`mogu.on(name, fn)` 的回调只收到 `event`、`backend` 与 `logicalId`，不含输入、回复或凭据。任何插件都可以在 `setup` 中按事件改用 `mogu.on(name, fn, { payload = true })` 订阅：回调额外收到标准 v1 事件 `e.payload`（含会话正文，见[通知](notifications.zh-CN.md#事件格式)），并可用 `mogu.http.post(url, { json = table })` 提交一个 HTTP 请求，URL 和请求体完全由插件组装，见下文 **HTTP**。同一事件的每个订阅插件各得一份独立副本。示例 `tgNotify`（`examples/plugins/tgNotify.lua`）就用这种方式发送 Telegram 消息，它在 daemon 中没有任何特殊地位。事件进入每个插件的有界队列，队列满时丢弃新事件。
-- **命令**：只有发起命令的客户端会收到通知或未发送的草稿，不会自动发给模型或重试。命令也可以更新共享卡片，例如 `/todo` 添加的任务对其他客户端可见。命令名区分大小写，为 1–32 个字母、数字、`_` 或 `-`（任意文字，如 `记录`）；插件 ID 匹配 `[a-z][a-zA-Z0-9_-]{0,31}`（ASCII，首字母小写），卡片名与侧栏条目名仍为 `[a-z][a-z0-9_-]{0,31}`。协议中命令始终是 `<id>.<命令>`。客户端内置命令优先于插件，插件优先于同名 Pi 命令。两个插件注册同名命令时不发送 `/<命令>`，请改用 `/<id>.<命令>`。同一连接内已卸载的命令仍不会当作提示词发送；重连后未知的 `/命令` 照常交给 Pi。旧写法 `/plugin:<id>.<命令>` 仍可用且始终保留：即使 daemon 版本过旧也不会变成提示词。
+- **命令**：只有发起命令的客户端会收到通知、未发送的草稿或只读面板，不会自动发给模型或重试。命令也可以更新共享卡片，例如 `/todo` 添加的任务对其他客户端可见。命令名区分大小写，为 1–32 个字母、数字、`_` 或 `-`（任意文字，如 `记录`）；插件 ID 匹配 `[a-z][a-zA-Z0-9_-]{0,31}`（ASCII，首字母小写），卡片名与侧栏条目名仍为 `[a-z][a-z0-9_-]{0,31}`。协议中命令始终是 `<id>.<命令>`。客户端内置命令优先于插件，插件优先于同名 Pi 命令。两个插件注册同名命令时不发送 `/<命令>`，请改用 `/<id>.<命令>`。同一连接内已卸载的命令仍不会当作提示词发送；重连后未知的 `/命令` 照常交给 Pi。旧写法 `/plugin:<id>.<命令>` 仍可用且始终保留：即使 daemon 版本过旧也不会变成提示词。
+
+### 命令面板与快照
+
+**试用 `/context`（仅 Pi）。** Mogu 不会自动安装这两个文件或修改 Pi 配置。请先检查两份源码：TypeScript 扩展在 Pi 中运行，不受 Lua 沙箱限制，Lua 插件能读取它返回的数据。
+
+1. 按[安装并启用插件](#安装并启用插件)的步骤安装 [context.lua](../examples/plugins/context.lua)，将示例中的 `todo` 换成 `context`。
+2. 另行将 [context.ts](../examples/pi/context.ts) 复制到 daemon 所用 Pi 实例的扩展目录（通常为 `~/.pi/agent/extensions/`）。刷新 Pi 的扩展选择器，确认已启用该文件。在 Pi 中重载扩展或重启该 Pi 实例；Mogu 的 `/reload` 不会重载 Pi 扩展。
+3. 在 Mogu 中进入运行中的 Pi 会话，执行 `/context`。浏览概览、工具和技能不影响其他客户端。需要最新数据时，再执行一次命令。
+
+**编写命令。** 在 `mogu.command` 回调期间调用 `ctx:panel(document)`，传入[纯文本面板数据](protocol.zh-CN.md#插件命令面板)，不提供渲染代码。面板不依赖快照。只有命令可用第三个参数 `{ snapshot = true }` 请求快照，事件和卡片操作不支持。
+
+对显式请求快照的命令，daemon 仅向当前运行中会话的同 ID 扩展 `mogu-data-<插件ID>`（如 `mogu-data-context`）请求 `snapshot`，参数为 null，不启动 Pi，也不转发命令参数。扩展应只返回必要的非敏感字段：`ctx.data` 接收 JSON 对象（最多 128 KiB，深度不超过 16，不含 JSON null）。没有数据时检查 `ctx.unavailable`：`no_session`（未传会话）、`not_live`（会话未运行）、`unsupported`（后端或提供方不支持）或 `unavailable`（读取失败或数据无效）。这些是回调输入，不是客户端错误码。
 
 ### 展示卡片与仪表
 
@@ -649,7 +662,7 @@ mogud 可以运行显式启用的小型 Lua 插件（基于 gopher-lua 的 Lua 5
 
 ### 执行与投递限制
 
-- **限制**：每个插件有独立的 VM，一次只执行一个回调，每次限时 100 ms；错误和超时被隔离，不会让 mogud 停止。Lua 只提供基础函数以及 `string`、`math` 的部分函数：没有 `os`、`io`、`require`、`load`、`debug` 或 shell，除 `mogu.http.post`（见 **HTTP**）外不能联网。每个插件最多 16 个命令、8 张卡片，每种事件一个处理函数；参数 4 KiB、通知 1 KiB、草稿 8 KiB、标题 128 字节、卡片正文 2 KiB。
+- **限制**：每个插件有独立的 VM，一次只执行一个回调，每次限时 100 ms；错误和超时被隔离，不会让 mogud 停止。Lua 只提供基础函数以及 `string`、`math` 的部分函数：没有 `os`、`io`、`require`、`load`、`debug` 或 shell，除 `mogu.http.post`（见 **HTTP**）外不能联网。每个插件最多 16 个命令、8 张卡片，每种事件一个处理函数；参数 4 KiB、通知 1 KiB、草稿 8 KiB、卡片标题 128 字节、卡片正文 2 KiB。
 - **HTTP**：每个插件都有 `mogu.http.post(url, { json = table })`，但只在以 `{ payload = true }` 注册、且当前带有 `e.payload` 的回调中可以成功，每次回调最多一次；其他情况返回 `false`。`url` 须是绝对 `https://` 地址，不超过 4096 字节，不含用户信息和片段，主机须解析到公网地址：拒绝回环、私网、链路本地等非公网地址，直接连接（忽略环境代理变量），并校验实际连接的地址。表格作为 JSON `POST` 请求体发送。返回值只表示是否已入队：不返回响应，不重试、不跟随重定向；请求有超时和有界队列，队列满时丢弃新请求。失败日志不含 URL 和请求体。各插件独立投递；插件被停用、源码或其 `config.json` 分组变化时，取消它已排队和进行中的请求，变化前开始的轮次也不会交给新版本。
 - **安全**：插件是可信的本地代码，不是沙箱（例如不限制内存）。启用前先读源码：插件能读取自己 `config.json` 分组中的所有值（包括 Token 等凭据），以及以 `payload` 订阅的事件中的会话正文，并能把它们发往任意公网 HTTPS 地址。插件只能把凭据发给其对应的服务，不得写入通知、卡片或日志。没有按 ID 授权：启用插件即授予这些能力。所有已认证的客户端都能看到卡片和侧栏内容，并能运行命令。插件可将自己读取的数据写入持久状态，不要在任务或插件数据中保存凭据。
 
@@ -836,6 +849,7 @@ Pi 的 stdout 每行最多 272 MiB。遇到超限行，`mogud` 会丢弃该行�
 | Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照，`window.counts` 提供最近 36 周的活动；`passive:true` 接收相同快照及插件卡片，但不触发历史扫描）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |
 | Lua 插件（`pluginsV1`） | `daemon.info.pluginCommands`、`daemon.info.pluginWidgets`（已注册组件）、`plugins.run`（结果只返回发起者）、`Dashboard.pluginCards`、`Dashboard.pluginMeters`、`daemon.info.pluginSidebar`、`daemon.info.pluginFooter`（指标及可选的仅悬停 `details`）、`daemon.info.planPlacement` |
 | 会话扩展视图 | `session.subscribe` → `Snapshot.meta.extensions`，随后由 `session.patch` 中的 `meta` 整体替换。见[协议](protocol.zh-CN.md#会话扩展视图) |
+| [命令面板](protocol.zh-CN.md#插件命令面板)（`pluginPanelsV1`） | `plugins.run` 可同时传 `session` 和 `bindingEpoch`；`panel` 仅返回发起者 |
 | 插件卡片操作（`pluginActionsV1`） | `PluginCard.checklist`（可选的完成进度）、`PluginAction.canUncheck`（可选的取消勾选）、`PluginAction.deleteActionId`（可选的单项删除）、`plugins.act`（按当前卡片与按钮标识执行，结果仅返回发起者） |
 | 单插件重载（`pluginReloadV1`） | `plugins.reload`（按已启用的 ID 重载），`plugins.list` 提供版本和加载状态 |
 | 插件设置（`pluginSettingsV1`） | `plugins.list`（插件 ID、名称、`description`、可选的 `descriptionZh`、状态和已上报的额度项；不运行 Lua）、`plugins.setEnabled`（目标状态；保存 `mogud.json` 并只启停该插件）、`plugins.setUsageSource`（为指定插件启停一条已上报的额度项） |

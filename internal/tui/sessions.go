@@ -92,6 +92,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		return nil
 	}
 	if m.cur != nil && m.cur != t {
+		m.dismissPluginPanel(m.cur)
 		m.cur.deferred = nil
 		if m.cur.historyTail != nil {
 			m.cur.historyTail, m.cur.dirty = nil, true
@@ -217,7 +218,8 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 }
 
 // Forget commands and presentation data tied to a previous binding.
-func (t *tab) resetBinding() {
+func (m *Model) resetBinding(t *tab) {
+	m.dismissPluginPanel(t)
 	t.historyTail = nil
 	t.inlineDialog = inlineDialog{}
 	t.preview, t.commands = nil, nil
@@ -229,7 +231,7 @@ func (t *tab) resetBinding() {
 
 // resetView forgets the previous session's snapshot when a tab is rebound.
 func (m *Model) resetView(t *tab) {
-	t.resetBinding()
+	m.resetBinding(t)
 	t.deferred, t.historyAnchor, t.historyPadding = nil, nil, 0
 	t.listTitle = ""
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false

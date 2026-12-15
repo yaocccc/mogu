@@ -1,0 +1,37 @@
+<script setup lang="ts">
+import type { PluginPanelBlock } from '@/protocol/types'
+
+defineProps<{ blocks?: PluginPanelBlock[] }>()
+</script>
+
+<template>
+  <div v-if="blocks?.length" class="flex flex-col gap-3 text-ui leading-relaxed text-fg [overflow-wrap:anywhere] sm:text-control">
+    <template v-for="(block, i) in blocks" :key="i">
+      <h3 v-if="block.kind === 'heading'" dir="auto" class="-mb-1 pt-2 text-control font-semibold first:pt-0 sm:text-[15px]">{{ block.text }}</h3>
+      <p v-else-if="block.kind === 'text'" dir="auto" class="whitespace-pre-wrap">{{ block.text }}</p>
+      <div v-else-if="block.kind === 'meter'">
+        <div class="mb-1.5 flex items-baseline justify-between gap-3 text-ui">
+          <span dir="auto" class="text-muted">{{ block.text }}</span>
+          <span class="shrink-0 font-medium tabular-nums">{{ Math.round((block.value ?? 0) * 100) }}%</span>
+        </div>
+        <div role="meter" :aria-label="block.text" :aria-valuenow="block.value ?? 0" aria-valuemin="0" aria-valuemax="1" class="h-1.5 overflow-hidden rounded-full bg-meter-track">
+          <div class="h-full rounded-full bg-accent" :style="{ width: (block.value ?? 0) * 100 + '%' }" />
+        </div>
+      </div>
+      <div v-else-if="block.kind === 'table' && block.rows?.length" class="overflow-x-auto rounded-lg border border-line">
+        <table class="w-full text-left text-meta tabular-nums sm:text-ui">
+          <thead class="bg-surface text-muted">
+            <tr>
+              <th v-for="(cell, j) in block.rows[0]" :key="j" scope="col" class="px-3 py-2 font-medium whitespace-nowrap"><bdi>{{ cell }}</bdi></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, r) in block.rows.slice(1)" :key="r" class="border-t border-line">
+              <td v-for="(cell, j) in row" :key="j" class="min-w-20 px-3 py-2 align-top"><bdi>{{ cell }}</bdi></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+  </div>
+</template>

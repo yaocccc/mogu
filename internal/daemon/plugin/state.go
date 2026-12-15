@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
-	"io"
 	"os"
-	"unicode/utf8"
 
 	lua "github.com/yuin/gopher-lua"
 )
@@ -93,10 +90,8 @@ func (s *pluginState) read() (map[string]any, error) {
 	}
 	var obj map[string]any
 	if b != nil {
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.UseNumber()
-		obj, _ = configValue(d, 0).(map[string]any)
-		if _, err := d.Token(); err != io.EOF || obj == nil || !utf8.Valid(b) {
+		obj = decodeJSONObject(b, maxJSONDepth)
+		if obj == nil {
 			return nil, errState
 		}
 	}

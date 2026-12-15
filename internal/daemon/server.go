@@ -23,6 +23,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure"
 	"github.com/yaocccc/mogu/internal/version"
@@ -169,7 +170,7 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
-	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload}
+	s.info.Features = []string{proto.FeatureLogicalSessions, proto.FeaturePlugins, proto.FeaturePluginSettings, proto.FeaturePluginActions, proto.FeaturePluginReload, proto.FeaturePluginPanels}
 	for _, instance := range backends.Instances() {
 		if instance.Health == driver.Ready {
 			s.info.Features = append(s.info.Features, proto.FeatureModelRoutes, proto.FeatureNativeHandoff)
@@ -650,12 +651,16 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		return
 	case proto.MethodPluginsRun:
 		if v, ok := requestParams[proto.PluginRunParams](p, f); ok {
-			s.runPlugin(p, f.ID, s.plugins.manager.Run, v.Name, v.Args)
+			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
+				return s.plugins.manager.RunWithSnapshot(ctx, v.Name, v.Args, s.pluginReader(p, v))
+			})
 		}
 		return
 	case proto.MethodPluginsAct:
 		if v, ok := requestParams[proto.PluginActParams](p, f); ok {
-			s.runPlugin(p, f.ID, s.plugins.manager.Act, v.CardID, v.ActionID)
+			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
+				return s.plugins.manager.Act(ctx, v.CardID, v.ActionID)
+			})
 		}
 		return
 	case proto.MethodFSGit:

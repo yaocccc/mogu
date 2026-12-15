@@ -2,6 +2,7 @@ package execution_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -29,6 +30,33 @@ func open(t *testing.T, c *execution.Controller, r *driver.Registry, epoch uint6
 	})
 	return s
 }
+
+type snapshotBinding struct{ driver.Binding }
+
+func (b snapshotBinding) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(pluginID)
+}
+
+func TestPluginSnapshotOwnedBindingOnly(t *testing.T) {
+	f := drivertest.New(drivertest.Config{})
+	var c execution.Controller
+	old := open(t, &c, registry(t, f), 1)
+	data, err := old.PluginSnapshot(t.Context(), "example")
+	require.That(t, data == nil && errors.Is(err, driver.ErrUnavailable), data, err)
+	require.NoError(t, old.Close())
+	r := registry(t, wrap{f, func(b driver.Binding) driver.Binding { return snapshotBinding{b} }})
+	s := open(t, &c, r, 2)
+	_, err = old.PluginSnapshot(t.Context(), "example")
+	require.That(t, errors.Is(err, driver.ErrClosed), err)
+	data, err = s.PluginSnapshot(t.Context(), "example")
+	require.That(t, err == nil && string(data) == `"example"`, data, err)
+	n := f.Counts()
+	require.That(t, n.Writers == 1 && n.MaxWriters == 1 && n.NativeSends == 0, n)
+}
+
 func TestMultiBackendControllerRoundTrip(t *testing.T) {
 	f := drivertest.New(drivertest.Config{IDs: []string{"original", "replacement"}})
 	r := registry(t, f)

@@ -71,7 +71,7 @@ func TestPluginLifecycle(t *testing.T) {
 	show := func(want string) {
 		t.Helper()
 		got, err := m.Run(t.Context(), "demo.show", "here")
-		if err != nil || got != (Result{want, "draft here"}) {
+		if err != nil || got != (Result{Notify: want, Editor: "draft here"}) {
 			t.Fatalf("show = %+v, %v", got, err)
 		}
 	}

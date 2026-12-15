@@ -43,6 +43,13 @@ type RouteCatalog interface {
 type LiveCatalog interface {
 	LiveModels(context.Context) ([]RouteModel, error)
 }
+
+// PluginSnapshotReader is an optional read on an already-owned binding.
+// The provider's JSON is opaque to the driver and execution controller.
+type PluginSnapshotReader interface {
+	PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error)
+}
+
 type Metadata struct {
 	Key NativeKey
 	CWD string

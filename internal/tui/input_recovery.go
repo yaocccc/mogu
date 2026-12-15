@@ -22,6 +22,7 @@ func (m *Model) holdOperation(t *tab, id string) {
 // Detaching a handle loses the reply, not necessarily the write. A routed
 // send owns its body by ID even if its optimistic echo has been retired.
 func (m *Model) detachInput(t *tab) {
+	m.dismissPluginPanel(t)
 	switch {
 	case t.sendingOp != "":
 		m.holdOperation(t, t.sendingOp)

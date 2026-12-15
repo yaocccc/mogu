@@ -65,6 +65,7 @@ type popup struct {
 	resumePages         []sessionPage
 	stash               any
 	settings            *settingsState
+	panel               *pluginPanel
 	quest               *questionnaire
 
 	choose func(m *Model, o option) tea.Cmd
@@ -213,6 +214,9 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		return m.questKey(p, k)
 	}
 	ch := config.KeyChord(k)
+	if p.panel != nil {
+		return m.pluginPanelKey(p, ch)
+	}
 	if st, ok := p.stash.(*daemonMenu); ok && p.tag == "daemon" {
 		return m.daemonMenuKey(p, st, ch)
 	}
@@ -327,6 +331,9 @@ type popupGeom struct {
 // "› " selection, a position hint and a help row. avail is the height above
 // the editor; the caller bottom-aligns the box there.
 func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
+	if p.panel != nil {
+		return m.renderPluginPanel(p, w, avail)
+	}
 	if p.tag == "setting" && w >= 32 && avail >= 9 {
 		return m.renderSettings(p, w, avail)
 	}

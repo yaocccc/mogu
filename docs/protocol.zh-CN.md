@@ -139,7 +139,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - `logicalSessionsV1`：启用后刷新 `sessions.live`、`sessions.list` 和 `sessions.dirs`。
 - `modelRoutesV1`：只有应答同时确认**这两项能力**，才能使用路由。
 
-`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1` 和 `pluginReloadV1` 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
+`nativeHandoff`、`pluginsV1`、`pluginActionsV1`、`pluginSettingsV1`、`pluginReloadV1` 和 [pluginPanelsV1](#插件命令面板) 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
 
 #### 列表与重开
 
@@ -481,6 +481,24 @@ daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.e
 
 - `view.Dashboard` 的 `pluginCards` 是纯文本卡片（`id`、`title`、`text`）。按其他后端文本一样净化，不按 HTML 或 Markdown 渲染。
 - `view.Dashboard` 的 `pluginMeters` 是仪表卡片 `{"id","title","titleZh"?,"meters":[...]}`，按插件 `id` 排序，独立于历史统计。每张卡片最多 64 项指标。指标格式和渲染规则与下文底栏相同。省略 `pluginMeters` 时不显示。
+
+### 插件命令面板
+
+`pluginPanelsV1` 在 `pluginsV1` 上增量扩展，不改变命令列表。daemon 声明此能力后，从已订阅的会话执行命令时，客户端可在 `plugins.run` 中同时传入 `session` 与当前显示的 `bindingEpoch`（即使为零也要传）。在草稿页或未声明此能力时省略两者。
+
+```json
+{"id":23,"method":"plugins.run","params":{"name":"context.context","session":"s1","bindingEpoch":0}}
+```
+
+可选结果字段 `panel` 仅属于本次调用，不出现在 `plugins.act`、会话状态或订阅中。仅当发起调用的视图仍是当前视图时展示。各客户端独立在本地切换标签页、选择条目和滚动，不触发回调或额外请求。用客户端自己的控件显示清理过的纯文本，不解释标记、不执行命令或插件渲染代码。忽略不支持或无法显示的面板，保留 `notify` 和 `editor`。
+
+**面板格式**（JSON 编码后最多 256 KiB）：
+
+- 面板有 `title` 和 1–8 个 `tabs`。每页有 `title`，可含摘要 `blocks`、列表 `items` 或两者，摘要在前。每页最多 200 个条目，每项有 `title`、可选的尾部标签 `value` 和详情块 `detail`。
+- 每份摘要或详情最多 64 个块。字段由 `kind` 决定：`heading` 和 `text` 使用 `text`；`meter` 使用标签 `text` 和 0 到 1 的数值 `value`（默认 0）；`table` 使用每行列数相同的字符串二维数组 `rows`，1–64 行（含首行表头）、1–6 列。
+- 按 UTF-8 计，每个标题或标签（含 `heading`）最多 256 字节，每段正文最多 8192 字节，每个单元格最多 1024 字节。
+
+[可选快照](guide.zh-CN.md#命令面板与快照)是 Lua 命令的输入，不是客户端字段。客户端不能选择数据提供方或指定其参数。
 
 ### 插件卡片操作（`pluginActionsV1`）
 

@@ -28,6 +28,9 @@ for spec in "$@"; do
 	if [[ $spec == --routes || $spec == *e2e/multi-backend.spec.mjs ]]; then
 		[[ $# == 1 ]] || { echo 'Run the multi-backend suite in its own sandbox.' >&2; exit 2; }
 		set -- "$WEB/e2e/multi-backend.spec.mjs"
+	elif [[ ${spec##*/} == context.spec.mjs ]]; then
+		[[ $# == 1 ]] || { echo 'Run the context suite in its own sandbox.' >&2; exit 2; }
+		set -- "$WEB/e2e/context.spec.mjs"
 	fi
 done
 
@@ -71,7 +74,9 @@ run_suite() {
 	echo "e2e sandbox: $MOGU_E2E (${1##*/})${filter:+ $filter}"
 	ln "$build/mogud" "$MOGU_E2E/mogud"
 	printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000,"input":["text","image"]},{"id":"fixture-second","contextWindow":200000,"input":["text","image"]}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
-	if [[ $1 == "$WEB/e2e/multi-backend.spec.mjs" ]]; then
+	if [[ $1 == "$WEB/e2e/context.spec.mjs" ]]; then
+		export MOGU_TEST_CONTEXT=1
+	elif [[ $1 == "$WEB/e2e/multi-backend.spec.mjs" ]]; then
 		mkdir -m 700 "$CODEX_HOME"
 		export PI_BIN="$MOGU_SRC/internal/daemon/testdata/handoff_pi.py"
 		printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"}],"defaultBackend":"cx"}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
