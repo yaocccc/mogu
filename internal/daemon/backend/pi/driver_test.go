@@ -152,7 +152,12 @@ func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {
 		e error
 	}
 	ch := make(chan result, 1)
-	go func() { r, e := b.Send(q, driver.Input{OperationID: "ask", Text: "/ask"}); ch <- result{r, e} }()
+	written := make(chan struct{})
+	sender := b.(driver.WriteBarrier)
+	go func() {
+		r, e := sender.SendWritten(q, driver.Input{OperationID: "ask", Text: "/ask"}, written)
+		ch <- result{r, e}
+	}()
 	var seq uint64
 	for {
 		select {
@@ -165,7 +170,15 @@ func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {
 				continue
 			}
 			require.That(t, e.ItemID != "", "approval lost native id")
-			stop()
+			// The peer can emit the question before the writer publishes
+			// completion. Cancel only the ACK wait: cancelling an in-flight
+			// write can intentionally force shutdown and fail Close.
+			select {
+			case <-written:
+				stop()
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
 		}
 		break
 	}
