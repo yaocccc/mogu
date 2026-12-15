@@ -8,29 +8,182 @@ The terminal client `mogu` (Bubble Tea) and [Mogu Web](../web/README.md#use) use
 
 **Do not write to the same session from another process.** Each session has at most one writer within a daemon. Mogu takes no cross-process session lock and cannot detect or prevent writes by another daemon or a standalone CLI.
 
-- **Setup** · [Build and run](#build-and-run) · [Backends](#choosing-backends) · [mogud.json](#mogudjson) · [Pairing](#pairing) · [Environment](#environment-variables)
-- **Daily use** · [Sessions](#session-model) · [Usage](#usage) · [Keys](#key-bindings) · [Commands](#slash-commands) · [Client settings](#client-settings-tuijson)
-- **Operations** · [State and security](#state-directory-and-security) · [Blocked writes](#the-message-ended-but-writes-are-still-blocked) · [Backups](#stop-back-up-and-restore) · [Notifications](notifications.md)
-- **Reference** · [Protocol](#protocol-overview) · [Development and testing](#development-and-testing) · [Known limitations](#known-limitations) · [License](#license-and-provenance)
+- **Start here** · [Build and run](#build-and-run) · [Dashboard](#dashboard-empty-session-home) · [Model panel](#model-panel) · [Keys](#key-bindings) · [Commands](#slash-commands)
+- **Set up the daemon** · [Backends](#choosing-backends) · [Init](#mogud-init) · [Doctor](#mogud-doctor) · [mogud.json](#mogudjson) · [Pairing](#pairing) · [Environment](#environment-variables) · [systemd](#systemd)
+- **Customize** · [Client settings](#client-settings-tuijson) · [Lua plugins](#lua-plugins-trial) · [Notifications](notifications.md)
+- **Maintain** · [Troubleshooting](#troubleshooting) · [State and security](#state-directory-and-security) · [Backups](#stop-back-up-and-restore) · [Upgrades and removal](#upgrade-roll-back-or-uninstall)
+- **Reference** · [Sessions](#session-model) · [Compatibility](#compatibility) · [Protocol](#protocol-overview) · [Development and testing](#development-and-testing) · [Known limitations](#known-limitations) · [License](#license-and-provenance)
 
 ## Build and run
 
-For first-time setup, see [Build and run](../README.md#build-and-run). On Linux, build from the repository root with Go 1.26+ and `make`. Before starting, configure `pi`, `codex` or both on the daemon host and [choose which histories to scan](#choosing-backends).
+Use the [quick start](../README.md#build-and-run) to build on Linux and choose Pi, Codex or both. Run the native CLI first as the daemon user. Check which [histories the daemon may discover](#choosing-backends) before starting it. For Codex alone, use [`mogud init`](#mogud-init) or your own explicit configuration.
+
+From the repository root after `make build` (drop `bin/` for commands installed on `PATH`):
 
 ```sh
-make build   # builds bin/mogu and bin/mogud; never starts or restarts services
+# Terminal 1: check the local setup, then keep the daemon running (Ctrl+C to stop)
+bin/mogud doctor && bin/mogud
 
-# terminal 1: start the daemon by hand (foreground, Ctrl+C to stop)
-bin/mogud
-
-# Terminal 2, from the same repository root
+# Terminal 2: check the connection, then open the terminal client
 bin/mogu --check
 bin/mogu
 ```
 
+Check the project in the [sidebar](#sidebar). Select a model with `/model` if needed, then ask for a short reply without tools. A reply confirms this route works; the request may incur charges. Neither [offline checks](#mogud-doctor) nor a successful connection proves a model can answer.
+
 `mogu` never starts the daemon. If local discovery finds no daemon, the client asks you to start `mogud` and exits with status 1. On success, `--check` prints the `daemon.info` JSON and exits with 0 without opening a session. It checks `--url` or `MOGU_URL`, otherwise the local daemon, without reading or changing the last connection preference.
 
-Alternatively, `go install github.com/yaocccc/mogu/cmd/mogu@latest` and `go install github.com/yaocccc/mogu/cmd/mogud@latest` install both programs into `$GOBIN` (default `$(go env GOPATH)/bin`); run them as `mogud` and `mogu`.
+## Usage
+
+### Dashboard (empty-session home)
+
+A blank draft, or a loaded session without messages, shows the Dashboard; sending switches straight back to the conversation. It contains an activity heatmap, today's numbers, the Git worktree of the current project, model and token usage over the last 7 days, project activity, weekly activity, plugin meters and shortcuts. Plugin meters appear only when an enabled plugin provides them (such as plan usage from `planUsage`); without one there is no empty card. Cards sit side by side on wide terminals and in one column on narrow ones; scroll for more cards and hover a heatmap cell for its date and turns.
+
+History statistics cover **all projects across the daemon's available Pi and native Codex instances** and use the daemon's local calendar day; the worktree card queries the directory selected by that client. All clients looking at the Dashboard share one background scan and one snapshot, refreshed at most about once a minute. A client unsubscribes when it switches to a conversation or disconnects. If it hides every history widget, a client that supports plugins keeps a passive subscription for [plugin cards](#lua-plugins-trial), which starts no scan; once no subscriber needs history, no new scans start. For Codex, the daemon scans `rollout-*.jsonl` and `.jsonl.zst` files under each `CODEX_HOME/sessions/`, not the archive directory. Archiving or deleting a file does not remove activity already counted. It skips damaged compressed files and those requiring a window larger than 8 MiB or expanding beyond 512 MiB. The same working directory in different backends counts as one project, while sessions stay separated by store. Responses without recorded usage add no tokens. Viewing the Dashboard never starts Pi or Codex, creates sessions or calls a model. Any client holding the token can subscribe to these cross-project statistics, so do not hand the token to untrusted clients.
+
+Open `/setting dashboard` in the TUI to preview a local layout. `Enter` or `Space` toggles a widget; `[` moves it up and `]` moves it down. **Plugin meters** is one master switch for all plugin meter cards; hiding it only changes this client's layout and does not stop a plugin's subscription. To hide only one plugin's meters, select that plugin under `/setting` → **Plugins** and open its details (see [Lua plugins (trial)](#lua-plugins-trial)). In “Welcome message…”, `Ctrl+S` keeps the text in the draft; leave it blank to hide the heading. “Restore default layout” resets the draft’s widget order and visibility, not its welcome message. Back on the Dashboard page, choose **Apply and save** or press `Ctrl+S` to save all changes together. Switching groups keeps the draft. Closing settings with `Esc` discards unsaved changes. None of these preferences change what other clients receive.
+
+### Sidebar
+
+On the left by default (change with `sidebarPosition` in `tui.json` or **Sidebar position** in `/setting`). From top to bottom:
+
+- **Project header**: current project name and session count. Click it (or `/project`) to open the project list below: `↑↓` to select, `Enter` to switch, `→` or click `⋯` for pin/rename/delete, and the last row adds a project (name + path). Projects are stored in `projects.json` in the daemon's state directory; which project is selected is client state. At startup the client selects the project of its workspace: the one whose directory is the launch directory or its deepest parent (compared by whole path components, e.g. `/a/foo` does not contain `/a/foobar`; nothing is resolved on either machine), the most recently used one if several share that directory. The project's own directory is then used, also when you start in a subdirectory. With an address and no `--cwd`, this client's current directory is tried first and the daemon's default directory second; a local path is never registered on the daemon by itself. This selection belongs to this client: it does not mark the project as used or change other clients. If no project contains the directory, the main pane shows a "Set up a project" form for the launch directory (`--cwd`, the local directory, or the daemon's default with an address). `--continue` waits for this choice. While the list is open, a reorder from another client keeps the highlighted row and the `⋯` menu on the same project.
+- **RECENTS**: sessions of the current project, indented by branch. Working titles stay at normal brightness except for a dim band moving left to right; a static `?` marks sessions waiting for an answer; hover for details; sessions can be deleted here.
+- **+ New session** opens a local draft in the current project.
+- **Open sessions** use two rows each. The first shows the status and title. Hover to reveal Close on the right. The second shows the project, prefixed with `host · ` when the listed sessions span several daemons and followed by `· backend` when they span several backends. Elapsed time appears on the right while running, including for sessions on other daemons (those need a daemon that reports `workingStartedAt` in `sessions.live`; older daemons show it only for the current conversation). A custom daemon name takes precedence over its hostname. At startup and when switching daemons, the TUI opens all visible live sessions as background tabs, including idle sessions and those from other projects or clients. The current tab stays selected. Starting with `--continue` or a session file still opens that session. Open tabs on the current conversation’s daemon stay subscribed, preventing idle cleanup. Other daemons update the list without streaming conversations. Reconnecting does not reopen closed tabs. If you use several daemons in one run, their sessions stay together in the list. Selecting one only changes the conversation: the workspace daemon, project header and RECENTS stay put, so new sessions and history still use the workspace, while sending, answering and stopping go to the session's own daemon. Saved addresses you have not used are never connected automatically. Closing a session from another daemon only removes it from the local list and does not stop its task. The full multi-machine list is not restored after restarting the client.
+- **Footer**: a fixed bottom row. On the left, a dot and right arrow (`● ›`, or `● name ›` once the daemon is named) show the connection (green when connected, the error color when disconnected) and open the `DAEMON` list, styled like the project list: each daemon takes two rows, its name and then its address and connection state. The `⋯` at the top right of an entry names it; a saved address can also be deleted there, after confirmation, which removes only this client's saved address and name and does not affect the daemon or its sessions. A separate `+ Add daemon` button sits at the bottom of the list. An empty name restores the default. Names are stored only in this client's `tui.json` under `daemonAliases` (at most 40 characters, keyed by `local` for local discovery or by the WebSocket address). `+ Add daemon` opens the pairing form ([Pairing](#pairing)): address or share link, 7-digit PIN (hidden), and optional name. Once the host approves, the address is saved to `daemonBookmarks` in `tui.json` and the credential to `daemon-tokens.json`, and the TUI switches straight to that daemon; the previous daemon keeps running its sessions. A daemon whose credential is missing or refused can be paired again. Choose another daemon in the list to switch to it (the local daemon is always listed): the TUI keeps one foreground workspace and connects to the new one; the old daemon keeps running its sessions, and switching back restores its tabs and drafts. A daemon without a usable credential opens the pairing form instead; a refused credential asks you to pair again. Plan usage, when a plugin provides it, follows the selector and is right-aligned; the selector is shown even without plan usage. Open settings with `/setting`.
+- **Plan Usage**: shown only when a plugin provides a sidebar footer, such as the `planUsage` example ([Lua plugins](#lua-plugins-trial)); there is none by default. The middle of the footer then shows the plugin's meters right-aligned, independent of the current session, as `12% | 42% | 12%` (dim separators; the plugin chooses warning colors). When it does not fit, the leading whole percentages remain and ` | …` marks the rest; numbers are never cut. Hover the middle for about 200 ms to see the plugin's title, progress bars and reset countdowns; a missing reset time is omitted. `planUsage` puts only weekly percentages (`windowMinutes` exactly 10080) in the footer and the Dashboard, warning at 25% or less and danger at 10% or less. Other windows (such as 5 h, or of unknown length) and credit balances (including zero and unlimited) appear only in the hover detail (tap on phones), one row each. A plugin that provides only such detail rows gets a neutral `…` entry in the footer that opens the detail, never a fake percentage.
+
+**Native Codex titles**: After Codex accepts the first message in a new, unnamed session, Mogu generates a title if the message contains text. This takes one extra background call to the selected model in a read-only temporary thread and may use quota. Mogu sends up to 960 bytes from the start of the message text, without images, and saves the title to the native thread without adding the exchange to the conversation. If generation fails, the first message remains the title. Manual names in Mogu take precedence. Resuming, forking, or handing off across instances does not trigger naming.
+
+On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-screen sidebar.
+
+Drag the sidebar's divider (the pointer turns into a resize arrow over it) to change its width: at least 24 columns, and the conversation keeps at least 40. The width lasts until this client exits; it is not saved, and a smaller terminal narrows it without forgetting it.
+
+### Model panel
+
+- Open with `Ctrl+L`, a click on the footer model name, or `/model`. Models are grouped by provider; `↑/↓` to select, `Enter` applies the model and closes the panel, `Tab` switches between enabled and all models. With more than one backend, the panel has a backend filter at the top (All plus one entry per backend) and `Tab`/`Shift+Tab` cycles it; it opens on the backend of the selected model, and filtering only changes what is listed, never the selection. The Web model panel has the same filters. In the TUI, All groups models by backend; the arrow keys skip group headings. Click the `Thinking` or `Fastmode` row to expand its options, or scroll on the row to cycle. Inside the panel, `←/→` change the thinking level and `Alt+←/→` the Fastmode tier; `Esc` first closes a dropdown, then the panel.
+- **Thinking**: When switching models or starting a fresh draft, the client restores the last level you chose for that backend and model. If unavailable, it tries `high`, `medium`, then `xhigh`, leaving the level unset if none is supported. TUI and WebUI remember choices separately for each daemon, in `tui.json` and browser local storage respectively.
+- Active sessions can load titles from other projects. Opening history shows the recorded model and reasoning effort. An explicit route takes precedence. Without one, the first send can use a unique match for the original backend, provider, model and any recorded effort. If no such match exists, choose a model in the panel.
+- **Native Codex speed** appears in the model panel when the model advertises service tiers. `auto` inherits the current Codex thread’s speed setting and `normal` requests standard speed. Like thinking levels, the choice is remembered per daemon, backend instance, provider and model, separately by the TUI (`tui.json`) and the Web UI (browser local storage). It survives client restarts and applies when you reopen sessions or start new ones, but only to new turns, not steering or follow-ups. `normal` is saved as an explicit choice. Choosing `auto` clears it and follows the thread again. A saved level the model no longer supports is ignored.
+- **Codex approvals** may offer **Trust (directory)** alongside one-time and narrow native options. Check the full path first. It persists across restarts, applying to eligible pending and future requests from every client with that exact session working directory. See [mogud.json](#mogudjson).
+- **Codex async questions** appear in the conversation with choices and free text. Submitting sends your answer to the same model. Cancelling dismisses the question.
+- **Pi Fastmode**: `openai-codex` offers `normal`, `fast` and `ultrafast`. The TUI shows the running Pi’s level even when switching models on the same backend. The running Pi needs the `codex-fast` and `pi-ui` extensions; without them the row is hidden. Drafts and switches from native Codex show the daemon’s desired level unless multiple Pi backends offer `openai-codex` and the target is ambiguous. The footer shows the multiplier of the actual tier, with no suffix for `normal`; the tier actually served for `ultrafast` depends on the extension and model. The setting is shared by every client of one daemon; with no suitable Pi it is only kept in daemon memory (no Pi is started for it) and the next supporting Pi saves it. Concurrent saves may return `busy`.
+- After changing Pi settings, reopen the model panel in the TUI or WebUI to refresh the routes. Before Pi starts, Mogu previews the local catalog (`models-store.json` and `models.json`) plus any explicit `defaultProvider` and `defaultModel` pair, filtered by `enabledModels`. Restarting `mogud` leaves Pi's catalog unchanged. A running Pi confirms actual availability. If a new draft has no available default route, choose a backend and model manually.
+
+### Inspect tool results
+
+Expand a tool card (click its header, or press `Ctrl+O` for all cards), then hover just inside its upper-right corner and click `View ↗`. Scroll inside the inspector to read the full result without losing your place in the conversation. Press `Esc` or click `Close ×` to return. The inspector sits beside the conversation; drag its left border to resize it (at least 20 columns, leaving the conversation 40; kept until the client exits, not saved). While a divider is held, the panes are clipped rather than reflowed, and they reflow on release; dragging a divider never selects or copies text. On narrow terminals (below 60 columns) the inspector uses the whole screen and has no border to drag.
+
+Native Codex collaboration calls appear as tool cards in both live and reopened conversations. They show the agent states reported by Codex. The Worker recording controls below apply to the Pi extension.
+
+An expanded Worker batch shows one row per task: its status, title, and available runtime metrics. Click a **task row** (anywhere on it, or `View ↗` at its right end; the batch header has no button) to open that task’s own conversation in the inspector, read-only: titled `Read-only · <task>`, rendered like the main session (Markdown, thinking, tool cards), with a status line such as `Live · read-only · <model>`. While the task runs it updates about every half second and follows the end; scroll up to stop following, scroll back to the end to follow again. With the pointer over the pane (or on a narrow screen), `Ctrl+O` and `Alt+H` expand tool cards and show thinking in the recording only, not in the main session; click a block to fold it. `View ↗` on a tool card in the recording opens it on a nested page: `Esc` or `← Back` returns, and `Esc` on the task page closes the inspector, leaving your place and draft in the main session as they were. Leading items of a very long recording are left out with a note; a recording without a complete end shows “Incomplete recording” with the original error at its end.
+
+Reading a recording needs the session’s Pi to be running with the Worker and pi-ui extensions (the daemon reads it through Pi and never starts Pi for it). Otherwise, or when the task saved no recording or it is missing, unreadable or invalid, the page falls back to `Brief details · <task>`, built from the batch card, with the reason. Recordings of Worker tasks inside a recording only have the brief page.
+
+### Fork from a turn
+
+Fork on the same backend, regardless of the model selected for the next turn. For a different backend, see [cross-instance sends](#choosing-backends).
+
+Hover one of your messages in a saved session and click `[Fork from here]` on its header (in the empty space left of a short bubble, otherwise over the right end of its top border). `/fork` lists the session's turns instead, newest first (`Turn N · <message>`, with the reply as detail); choose one with `Enter`. `app.session.fork` opens the same list but is unbound by default. There is no confirmation.
+
+- **Pi** requires a compatible session file on the first Pi instance. The daemon copies the conversation through the reply, stopping before your next message, to `[n]<original name>` in the same directory.
+- **Codex** forks through the entire selected native turn, including tools and any further input in that turn. Choose a completed turn. This requires a Codex version supporting `thread/fork` with `lastTurnId`. Mixed histories and sessions whose ownership cannot be verified are unsupported.
+
+The fork opens cold in a new, focused tab with an empty input; it is listed in the history under its source. The source tab, its running task, scroll position and draft stay as they were.
+
+The button is hidden while a popup, form or project picker is open, while the sidebar has focus, while a fork is being created, on drafts and the Dashboard, on terminals lower than 8 rows or too narrow, when the inspector fills the screen, and where a toast, the model panel, a sidebar tooltip or the inspector covers it. A fork is refused, with the reason, when the turn is still running, its reply did not finish, the conversation changed meanwhile (choose again), the message is not in the current conversation, the session has no usable writer, or the daemon is too old for forking. If the connection drops while a fork is being created, the result is unknown and it is not retried; check the history list.
+
+### Key bindings
+
+Defaults are listed below; `/help` shows the bindings actually in effect.
+
+| Scope | Key | Action |
+| --- | --- | --- |
+| Input | `Enter` | Send. During a run, steer if the active route allows it, otherwise queue the next turn when available |
+| | `Alt+Enter` | Queue a follow-up when supported, otherwise request the next turn when available |
+| | `Ctrl+J`, `Shift+Enter` | New line |
+| | `Ctrl+G` | Edit the current draft on the machine running `mogu`. Mogu uses `$EDITOR`, then `$VISUAL` if unset, then `vi`. For a GUI editor, use its wait option (e.g. `EDITOR='code --wait'`). Save and close to return the text to the input without sending it. If editing fails, the original draft is kept. |
+| | `Esc` | Abort the run (closes completion/overlays first) |
+| | `Ctrl+V` (`Alt+V` on Windows/WSL) | Paste from the system clipboard: images attach as `[imageN]`, copied files become images or `@path` references, text is inserted |
+| | `Ctrl+C` | Clear input; press twice on empty input to quit the client |
+| | `Ctrl+C`, `Ctrl+X` (with a mouse selection) | Copy the selection again (before clearing or quitting) |
+| | `Alt+↑` | Pull queued messages back into the input |
+| | `Alt+R` | Check receipts, retrieve held input, acknowledge an uncertain outcome or resume a paused queue. You can also click the prompt |
+| | `↑` (empty input) | Recall sent messages |
+| Session | `Ctrl+N` | New session in the current project (created on first send) |
+| | `Ctrl+R` | From the input, open the session picker (`/resume`) without clearing the draft |
+| | `Ctrl+↑` / `Ctrl+↓` | Previous / next open session |
+| | `Ctrl+D` | Close the current tab (tasks keep running); quits when only an empty draft is left |
+| | `F2` | Rename the current session or the selected sidebar item |
+| | (unbound) | `app.session.fork`: fork from a turn (same as `/fork`) |
+| Model | `Ctrl+L` | Open the footer model panel (or click the footer model name) |
+| | `Ctrl+P` / `Shift+Ctrl+P` | Next / previous model |
+| | `Shift+Tab` | Cycle thinking levels |
+| View | `Alt+H` | Show/hide thinking |
+| | `Ctrl+S` | Open settings (same as `/setting`) |
+| | `Ctrl+T` | Show/hide the terminal (same as `/terminal`; local daemon only) |
+| | `Ctrl+O` | Expand/collapse all tool cards |
+| | `PgUp` / `PgDn` | Page |
+| | `Ctrl+Home` / `Ctrl+End` | Jump to the top / back to the latest and follow |
+| Sidebar | `Tab` | Focus the sidebar (`↑↓` select, `Enter` open, `Esc` back); accepts a completion when one is shown |
+| | `Alt+S` | Show/hide the sidebar |
+| | `Delete`, `Ctrl+D`, `Ctrl+Backspace` | Delete the selected session while the sidebar is focused (with confirmation) |
+| | `Ctrl+R` | Rename the selected session in the sidebar or resume list. In the resume list's **Archived** group, `Ctrl+R` restores without opening, `Enter` restores and opens, and `Delete`/`Ctrl+D` permanently deletes after confirmation |
+
+Mouse: click sidebar items, tool cards, overlay options and the footer model; hover your message to fork from it; hover history and plan steps for details; scroll with the wheel. While the conversation overflows, scrolling it (wheel, `PgUp`/`PgDn`, jumping to the top or the latest, or dragging a selection past its edge) shows a scrollbar in its last column for under a second; it is not a click target and is never copied. Scrollbar and divider dragging are ported from pi-goui (MIT). Typing `/` opens command completion; `@` completes files in the current session's directory, or a new draft's project directory (on the daemon host). File completion is fuzzy: `@gitn` finds `.gitignore`, and file-name matches rank before full-path matches; an older daemon falls back to substring matching.
+
+**Paste images and files.** `Ctrl+V` (`app.clipboard.pasteImage`) reads the system clipboard with `wl-paste` (Wayland) or `xclip` (X11), so images and file-manager copies work in any terminal. An image attaches as an `[imageN]` marker at the caret; only images whose marker is still in the text are sent (renumbered in order), so deleting a marker drops the image, and `Ctrl+C` clears them all. Copied image files attach the same way; other copied files become `@path` references to paths on this machine, which a daemon on another host may not see. Without a helper the terminal's clipboard (OSC 52) is asked for text. Sending waits for a clipboard read in flight; a message with its images must stay under the daemon's 16 MiB frame limit, otherwise the image is not attached or the draft is kept. A failed send returns the images along with the text. Ported from pi-goui (MIT).
+
+**Hover to preview images.** Rest the pointer on an `[imageN]` marker in a sent message for about 100 ms. Moving away or scrolling hides the preview. At startup, the TUI queries the terminal for Kitty graphics support. If confirmed, it uses the native protocol without a helper. If there is no confirmation or native display fails, it tries a local `ueberzugpp` on demand (Linux with X11, `DISPLAY` set and `ueberzugpp` on `PATH`). Only the text marker appears if neither is available, the message lacks image data or the image exceeds the size limits. Previews never read files on the daemon host.
+
+**Terminal.** `/terminal` or `Ctrl+T` (`mogu.terminal.toggle`) opens a terminal (floating by default, see below); the same key hides it again while the shell keeps running. It is available only when connected to the local daemon found through its private Unix socket; a daemon reached by TCP, even on a loopback address or through a tunnel, is refused, and the terminal is unavailable while a remote daemon is in front. The shell (`$SHELL`, else `/bin/sh`) runs on the machine running `mogu`, as your user, starting in the current project's directory. Each TUI keeps one terminal; exiting the shell closes it, and quitting `mogu` ends it. While it is shown, keys go to the shell except the toggle key. The cursor follows the shape the application requests (for example the bar Neovim uses in insert mode by default), if the outer terminal supports cursor shapes. The **Terminal** entry in `/setting` chooses how it is shown: **Floating** (default) is a framed window sized by its width and height; **Replace message area** takes over the whole message area, including the editor, keeping a visible sidebar (on narrow screens it fills the screen). Either way the terminal takes all input; toggling back restores your draft, and the shell keeps running.
+
+**Select and copy.** Drag with the left button over the conversation, the inspector (including a Worker task's conversation) or your draft in the input box. The text is highlighted while you drag and copied when you release, with a "Copied" notice; `Ctrl+C` (or `Ctrl+X`) copies the selection again instead of clearing the input or quitting. Dragging past the bottom of the conversation or the inspector scrolls it. A click that does not move still folds a block or opens a task, on release, so a drag never folds a card. Selection copies only: the caret and the draft stay as they are, and any other key or click ends it. Copied conversation text is what is on screen: frames, padding at line ends and Mogu's buttons are left out, while text inside nested cards is copied as shown. A draft copies exactly as typed: soft wraps join, line breaks and trailing spaces stay, and the placeholder is never copied. The input box does not scroll while you drag. Copying uses OSC 52, so the terminal must allow it (over SSH and tmux it may need `set -g set-clipboard on`); hold `Shift` to use the terminal's own selection instead. Text selection is ported from pi-goui (MIT).
+
+**Markdown and code.** Sent messages keep blank lines between paragraphs and list items. Inline code has a tinted background. Click `[Copy]` on an assistant's fenced or indented code block to copy the code without the fence or screen wrapping. This uses OSC 52 regardless of the file and link setting.
+
+**Files and links.** Links and file paths in messages, in the conversation and in a Worker task's conversation, show a hand pointer; tool details have none. A click (a press and release without moving; never a drag or a `Shift` click) acts on them, as chosen under **Clicking files and links** in `/setting` (`linkClick` in `tui.json`). **Open** (the default): an `http`/`https` link opens in the browser (`xdg-open` on Linux and the BSDs, `open` on macOS; other systems show an error), and a regular file opens in `$EDITOR`, else `$VISUAL`, else `vi`, which takes over the terminal until you quit it. Relative paths are taken from the session's directory and a `:line[:column]` suffix is ignored. The variable may name a program or a simple command line such as `code --wait`; quotes group words, nothing is expanded, and no shell runs. Other schemes, network paths (`//host/…`) and directories are refused. **Copy**: the link or path is copied with OSC 52. Everything opens on the machine running `mogu`. With a remote daemon, a matching path opens the **local** file, not the remote one. If the file is missing locally, Mogu copies the path and tells you; it never asks the daemon to open anything. Ported from pi-goui (MIT).
+
+### Slash commands
+
+| Command | Description |
+| --- | --- |
+| `/new` | New session (local draft) |
+| `/project` | Choose, add or manage projects in the sidebar |
+| `/resume` | Browse and resume past sessions. The top of the list (also the Web search popup at the top left) has the groups **Current project**, **All projects**, **Archived**, then, when sessions come from two or more backend instances, one group per instance. All but the first span projects. A backend group lists unarchived sessions by the backend each session came from, not by the selected model. `Tab`/`Shift+Tab` switch groups and keep the filter. In the TUI, `Ctrl+L` loads more history. Choosing an archived session restores and opens it. In the TUI, click **Restore** or **Delete** in the shortcut row below the list, or use the keyboard: `Ctrl+R` restores without opening, and `Delete`/`Ctrl+D` permanently deletes after confirmation (needs a daemon with `archivedId` and a backend that can delete). Older daemons without archive support show no **Archived** or backend groups. Open lists refresh when the session list changes; the TUI’s local archive marker is temporary until refresh. The TUI and Web client initially load up to 64 KiB and 100 recent items. Scrolling within two screens of the top prefetches an older page of up to 256 KiB and 256 items. An oversized item that was deferred loads when you scroll near it (one at a time, once streaming updates pause); the reading position does not move. If a large item fails to load, click “Retry” on the placeholder in Web, or close the tab and reopen the session in the TUI. Older daemons still send the full transcript. |
+| `/model` | Open the model panel (model, thinking level, Fastmode) |
+| `/name [name]` | Rename the current session; without a name, ask for one |
+| `/fork` | Fork from a turn into a new session (opens in a new tab) |
+| `/delete` | Confirm permanent deletion of all native histories and Codex subthreads in this session. After a partial deletion, refresh and review the remaining records before confirming again. If the outcome is unknown, check native history first. |
+| `/archive` | Confirm archiving the current session: it leaves the list, native history is kept, and it can be restored from **Archived** in `/resume`. In the TUI, a session's hover tooltip also shows an archive button left of delete when the pointer is near; in Web, use **Archive…** before **Delete…** in the session menu. |
+| `/close` | Close the current tab (running tasks continue on the daemon) |
+| `/compact [instructions]` | Compact the context. Pi accepts optional instructions. On Codex, use `/compact` without arguments. Success is reported only after compaction finishes. |
+| `/abort` | Abort the current run |
+| `/setting [group]` | Open client settings (separate from Pi’s `/settings`). Use `appearance`, `dashboard`, `terminal`, `plugins` or `connection` to jump to a group. See [settings controls](#navigate-client-settings) and [plugin settings](#manage-plugins-and-usage). |
+| `/terminal` | Show/hide the [terminal](#key-bindings) (local daemon only). Takes no arguments |
+| `/reload` | Reload plugins and hot settings for the chat’s daemon, without arguments. See [what reload applies](#reload-plugins-and-settings). |
+| `/help` | Key and command reference |
+| `/quit` | Quit the client (the daemon and tasks keep running) |
+
+`/<command> [args]` runs a daemon [Lua plugin](#lua-plugins-trial) command under the name it registered, also from a draft; `/<id>.<command>` picks the plugin explicitly. Other `/commands` (extensions, prompt templates, skills) are sent to Pi unchanged. Drafts and sessions that are not running only complete built-in and plugin commands.
+
+### Navigate client settings
+
+Open settings with `/setting` or go straight to a group, for example `/setting appearance`, `/setting terminal` or `/setting connection`.
+
+- **Switch groups.** Click a top tab or use `←` / `→` or `Shift+Tab` / `Tab`. From the theme list or plugin details, `←` goes back and `→` switches to the next group. In the welcome editor, arrows move the cursor. `Esc` goes back from details or closes settings from a group.
+- **Appearance and Dashboard.** Browsing themes previews each palette across the interface; `Enter` saves, `Esc` restores the previous theme. Dashboard previews the layout and greeting; `Ctrl+S` saves both and `Esc` discards the draft. Press `Enter` to change and save sidebar position, language, message style or link clicks in place.
+- **Terminal and Connection.** Press `Enter` on mode to switch between **Floating** and **Replace message area**. Floating width and height are percentages of the TUI (40–100%, default 85%). On either size, `[` / `]` adjust by 5 points and `Enter` adds 5, wrapping from 100 to 40. Changes save immediately and resize any open terminal. **Connection** shows status and opens the daemon manager.
+
+## Session model
+
+- **The daemon tracks session ownership even when no writer is running.** `sessions.list` includes cold histories; `sessions.live` is for active sessions; several clients can attach to the same running session and see the same content; extension dialogs go to whoever answers first. The TUI shows questions at the end of the scrolling transcript without covering messages. In a card, press `Tab` to answer later or `Esc` to cancel. Click the card or press Enter in an empty composer to resume. Switching sessions preserves your choices and input; the card disappears on timeout or when another client answers.
+- **Each client manages which sessions it has open**: tabs, drafts, scrolling and folding are client state that the daemon does not record.
+- **A new session starts as a local draft**: `Ctrl+N`, `+ New session` and `/new` do not create a daemon session. The first send creates it on the selected backend and applies the model and thinking level chosen while drafting. Session files that never got a conversation are removed when their Pi stops.
+- **Opening history starts no writer**: Codex may use a separate read-only metadata connection. The first write starts the writer. Other daemons and programs (such as `pi` started by hand) are not detected; do not write the same session from them at the same time.
+- **Closing a tab means unsubscribing**: when the last subscriber leaves, the daemon stops the writer once it confirms the session is idle; a running task continues in the background, shows a normal-to-dim sweep across its title in `RECENTS`, and is reclaimed after it finishes and stays idle for `--idle-timeout`. A disconnect is not a close: the session stays until the idle timeout, and clients reopen by session ID (verified Pi file for legacy clients).
+- When the daemon exits it closes its native bindings. Operations with an unknown outcome (timeouts, Pi exiting unexpectedly) are reported explicitly and never retried automatically.
 
 ## Choosing backends
 
@@ -67,6 +220,30 @@ On a clean shutdown the daemon caches readings for up to 512 recent threads in `
 
 ## Startup options and connections
 
+### mogud init
+
+Run this optional command **on the daemon host**, not in each project. It creates `mogud.json` for the whole daemon: all its projects and connected clients share the enabled instances and their history sources. Model selection stays local to each tab. Like `mogud doctor`, it accepts `--state-dir DIR` after the subcommand, overriding `MOGU_STATE_DIR` and the default `~/.config/mogu`.
+
+```sh
+bin/mogud init --backend pi,codex --default codex --dry-run
+```
+
+- **Preview or create.** `--dry-run` prints JSON without prompting or writing (Pi if no backend is given). To create the file non-interactively, omit that flag and set `--backend` to `pi`, `codex` or `pi,codex`. `--default` must name an enabled backend; the first is the default.
+- **Interactive.** With no arguments, select the backend(s), choose a default if using both and confirm with `y`. Declining exits normally without writing. End of input before confirmation, invalid options or a write failure return status 1.
+- **No overwrite.** A new private state directory uses `0700`; the file uses `0600`. The final directory must be yours, not a symlink. Publishing uses a hard link and fails if unsupported or the destination exists, even as a dangling symlink. [Edit existing settings](#mogudjson) instead. Mogu does not install software, sign you in or start the daemon. Run the checks below, then start or restart the daemon.
+
+### mogud doctor
+
+```sh
+bin/mogud doctor --json
+```
+
+Without `--json` the report is plain text. Run as the daemon user with the same environment and state directory. The checks use the current shell and [file configuration](#mogudjson), not the flags or environment of a running daemon.
+
+- **Scope.** Checks the state directory, configuration (including listener syntax), enabled backends, default instance, commands and native storage paths. A missing state directory or Pi agent directory is allowed on first use. A missing Codex directory prevents automatic discovery; an explicitly enabled Codex instance needs its directory.
+- **Result.** Status 0 means the local checks passed. A failed check (including no enabled backend or any unavailable enabled instance) returns 1; the JSON report still contains `ok`, `backends` and a `problem`. Inspect the instance IDs and reasons before [troubleshooting](#troubleshooting).
+- **Limits.** Does not write files, open the index, execute a backend, contact the daemon or verify login, model access or inference. Use `mogu --check` separately for the connection.
+
 ### mogud flags
 
 | Flag | Default | Description |
@@ -80,7 +257,7 @@ On a clean shutdown the daemon caches readings for up to 512 recent threads in `
 | `--idle-timeout` | `10m` | Release the writer when a session without subscribers has been idle this long. `0` disables the timeout |
 | `--no-plan-usage` | `false` | Disable plan usage on every backend instance: no quota credentials or caches are read and no quota requests are made. Account metadata is unaffected |
 | `--state-dir` | `$MOGU_STATE_DIR`, otherwise `~/.config/mogu` | Private state directory |
-| `--version` | | Print the version |
+| `--version` | | Print the project version |
 | `--pair` | | Pair a device with the **running** daemon and wait (see [Pairing](#pairing)); with `--public-url`, `--web-url` |
 
 Use `mogud pair` with `open`, `status`, `approve CODE`, `cancel`, `list` or `revoke ID` for separate host controls. Put `--state-dir DIR` after the subcommand and before its argument, e.g. `mogud pair revoke --state-dir DIR ID`. These commands and `--pair` use only the private socket.
@@ -127,7 +304,7 @@ bin/mogud -- --no-extensions --thinking high
 | --- | --- |
 | `--url` | Daemon WebSocket URL: `wss://` (trusted TLS proxy), or `ws://` to a loopback address (SSH tunnel) or a literal private IPv4 address ([Private network](#private-network)). Overrides `MOGU_URL`. Without either, the TUI restores its last successful connection; on first use it discovers the local daemon |
 | `--token` | Paired device credential (`mogu_dev_…`) for an explicit URL; wins over `MOGU_TOKEN` (the environment variable is recommended). Without either, the credential saved for exactly that URL is used. The local private token is never sent to an explicit URL |
-| `--cwd` | Project directory on the daemon host; when given, it alone picks the startup project. Default: the current directory with local discovery; with an explicit or restored remote address, the daemon's default directory, but a registered project containing this client's current directory is preferred (see the project header below) |
+| `--cwd` | Project directory on the daemon host; when given, it alone picks the startup project. Default: the current directory with local discovery; with an explicit or restored remote address, the daemon's default directory, but a registered project containing this client's current directory is preferred (see the project header in the [sidebar](#sidebar)) |
 | `--session` | Open a compatible Pi session by its file path on the daemon host. Use `/resume` to browse other native sessions |
 | `--continue`, `-c` | Open the most recent session of the current project (not with `--session`) |
 | `--check` | Check the connection without entering the UI |
@@ -300,159 +477,7 @@ Instances without a login or without this capability contribute nothing, and a s
 
 Account metadata (`accounts.list` for clients, `mogu.accounts.subscribe()` for plugins) is separate, is likewise read only while subscribed, and is not affected by `--no-plan-usage`. Pi reads only the explicitly configured entries of its own `auth.json`: provider, `oauth` or `api_key`, and a username or email only when one is stored there. It never inspects tokens and never goes online. Native Codex uses the App Server's `account/read` without refreshing tokens. Usernames and emails are visible to every authenticated client and to every enabled plugin that subscribes; keys, tokens, account IDs and file paths are never sent.
 
-## Session model
-
-- **The daemon tracks session ownership even when no writer is running.** `sessions.list` includes cold histories; `sessions.live` is for active sessions; several clients can attach to the same running session and see the same content; extension dialogs go to whoever answers first. The TUI shows questions at the end of the scrolling transcript without covering messages. In a card, press `Tab` to answer later or `Esc` to cancel. Click the card or press Enter in an empty composer to resume. Switching sessions preserves your choices and input; the card disappears on timeout or when another client answers.
-- **Each client manages which sessions it has open**: tabs, drafts, scrolling and folding are client state that the daemon does not record.
-- **A new session starts as a local draft**: `Ctrl+N`, `+ New session` and `/new` do not create a daemon session. The first send creates it on the selected backend and applies the model and thinking level chosen while drafting. Session files that never got a conversation are removed when their Pi stops.
-- **Opening history starts no writer**: Codex may use a separate read-only metadata connection. The first write starts the writer. Other daemons and programs (such as `pi` started by hand) are not detected; do not write the same session from them at the same time.
-- **Closing a tab means unsubscribing**: when the last subscriber leaves, the daemon stops the writer once it confirms the session is idle; a running task continues in the background, shows a normal-to-dim sweep across its title in `RECENTS`, and is reclaimed after it finishes and stays idle for `--idle-timeout`. A disconnect is not a close: the session stays until the idle timeout, and clients reopen by session ID (verified Pi file for legacy clients).
-- When the daemon exits it closes its native bindings. Operations with an unknown outcome (timeouts, Pi exiting unexpectedly) are reported explicitly and never retried automatically.
-
-## Usage
-
-### Dashboard (empty-session home)
-
-A blank draft, or a loaded session without messages, shows the Dashboard; sending switches straight back to the conversation. It contains an activity heatmap, today's numbers, the Git worktree of the current project, model and token usage over the last 7 days, project activity, weekly activity, plugin meters and shortcuts. Plugin meters appear only when an enabled plugin provides them (such as plan usage from `planUsage`); without one there is no empty card. Cards sit side by side on wide terminals and in one column on narrow ones; scroll for more cards and hover a heatmap cell for its date and turns.
-
-History statistics cover **all projects across the daemon's available Pi and native Codex instances** and use the daemon's local calendar day; the worktree card queries the directory selected by that client. All clients looking at the Dashboard share one background scan and one snapshot, refreshed at most about once a minute. A client unsubscribes when it switches to a conversation or disconnects. If it hides every history widget, a client that supports plugins keeps a passive subscription for [plugin cards](#lua-plugins-trial), which starts no scan; once no subscriber needs history, no new scans start. For Codex, the daemon scans `rollout-*.jsonl` and `.jsonl.zst` files under each `CODEX_HOME/sessions/`, not the archive directory. Archiving or deleting a file does not remove activity already counted. It skips damaged compressed files and those requiring a window larger than 8 MiB or expanding beyond 512 MiB. The same working directory in different backends counts as one project, while sessions stay separated by store. Responses without recorded usage add no tokens. Viewing the Dashboard never starts Pi or Codex, creates sessions or calls a model. Any client holding the token can subscribe to these cross-project statistics, so do not hand the token to untrusted clients.
-
-Open `/setting dashboard` in the TUI to preview a local layout. `Enter` or `Space` toggles a widget; `[` moves it up and `]` moves it down. **Plugin meters** is one master switch for all plugin meter cards; hiding it only changes this client's layout and does not stop a plugin's subscription. To hide only one plugin's meters, select that plugin under `/setting` → **Plugins** and open its details (see [Lua plugins (trial)](#lua-plugins-trial)). In “Welcome message…”, `Ctrl+S` keeps the text in the draft; leave it blank to hide the heading. “Restore default layout” resets the draft’s widget order and visibility, not its welcome message. Back on the Dashboard page, choose **Apply and save** or press `Ctrl+S` to save all changes together. Switching groups keeps the draft. Closing settings with `Esc` discards unsaved changes. None of these preferences change what other clients receive.
-
-### Sidebar
-
-On the left by default (change with `sidebarPosition` in `tui.json` or **Sidebar position** in `/setting`). From top to bottom:
-
-- **Project header**: current project name and session count. Click it (or `/project`) to open the project list below: `↑↓` to select, `Enter` to switch, `→` or click `⋯` for pin/rename/delete, and the last row adds a project (name + path). Projects are stored in `projects.json` in the daemon's state directory; which project is selected is client state. At startup the client selects the project of its workspace: the one whose directory is the launch directory or its deepest parent (compared by whole path components, e.g. `/a/foo` does not contain `/a/foobar`; nothing is resolved on either machine), the most recently used one if several share that directory. The project's own directory is then used, also when you start in a subdirectory. With an address and no `--cwd`, this client's current directory is tried first and the daemon's default directory second; a local path is never registered on the daemon by itself. This selection belongs to this client: it does not mark the project as used or change other clients. If no project contains the directory, the main pane shows a "Set up a project" form for the launch directory (`--cwd`, the local directory, or the daemon's default with an address). `--continue` waits for this choice. While the list is open, a reorder from another client keeps the highlighted row and the `⋯` menu on the same project.
-- **RECENTS**: sessions of the current project, indented by branch. Working titles stay at normal brightness except for a dim band moving left to right; a static `?` marks sessions waiting for an answer; hover for details; sessions can be deleted here.
-- **+ New session** opens a local draft in the current project.
-- **Open sessions** use two rows each. The first shows the status and title. Hover to reveal Close on the right. The second shows the project, prefixed with `host · ` when the listed sessions span several daemons and followed by `· backend` when they span several backends. Elapsed time appears on the right while running, including for sessions on other daemons (those need a daemon that reports `workingStartedAt` in `sessions.live`; older daemons show it only for the current conversation). A custom daemon name takes precedence over its hostname. At startup and when switching daemons, the TUI opens all visible live sessions as background tabs, including idle sessions and those from other projects or clients. The current tab stays selected. Starting with `--continue` or a session file still opens that session. Open tabs on the current conversation’s daemon stay subscribed, preventing idle cleanup. Other daemons update the list without streaming conversations. Reconnecting does not reopen closed tabs. If you use several daemons in one run, their sessions stay together in the list. Selecting one only changes the conversation: the workspace daemon, project header and RECENTS stay put, so new sessions and history still use the workspace, while sending, answering and stopping go to the session's own daemon. Saved addresses you have not used are never connected automatically. Closing a session from another daemon only removes it from the local list and does not stop its task. The full multi-machine list is not restored after restarting the client.
-- **Footer**: a fixed bottom row. On the left, a dot and right arrow (`● ›`, or `● name ›` once the daemon is named) show the connection (green when connected, the error color when disconnected) and open the `DAEMON` list, styled like the project list: each daemon takes two rows, its name and then its address and connection state. The `⋯` at the top right of an entry names it; a saved address can also be deleted there, after confirmation, which removes only this client's saved address and name and does not affect the daemon or its sessions. A separate `+ Add daemon` button sits at the bottom of the list. An empty name restores the default. Names are stored only in this client's `tui.json` under `daemonAliases` (at most 40 characters, keyed by `local` for local discovery or by the WebSocket address). `+ Add daemon` opens the pairing form ([Pairing](#pairing)): address or share link, 7-digit PIN (hidden), and optional name. Once the host approves, the address is saved to `daemonBookmarks` in `tui.json` and the credential to `daemon-tokens.json`, and the TUI switches straight to that daemon; the previous daemon keeps running its sessions. A daemon whose credential is missing or refused can be paired again. Choose another daemon in the list to switch to it (the local daemon is always listed): the TUI keeps one foreground workspace and connects to the new one; the old daemon keeps running its sessions, and switching back restores its tabs and drafts. A daemon without a usable credential opens the pairing form instead; a refused credential asks you to pair again. Plan usage, when a plugin provides it, follows the selector and is right-aligned; the selector is shown even without plan usage. Open settings with `/setting`.
-- **Plan Usage**: shown only when a plugin provides a sidebar footer, such as the `planUsage` example ([Lua plugins](#lua-plugins-trial)); there is none by default. The middle of the footer then shows the plugin's meters right-aligned, independent of the current session, as `12% | 42% | 12%` (dim separators; the plugin chooses warning colors). When it does not fit, the leading whole percentages remain and ` | …` marks the rest; numbers are never cut. Hover the middle for about 200 ms to see the plugin's title, progress bars and reset countdowns; a missing reset time is omitted. `planUsage` puts only weekly percentages (`windowMinutes` exactly 10080) in the footer and the Dashboard, warning at 25% or less and danger at 10% or less. Other windows (such as 5 h, or of unknown length) and credit balances (including zero and unlimited) appear only in the hover detail (tap on phones), one row each. A plugin that provides only such detail rows gets a neutral `…` entry in the footer that opens the detail, never a fake percentage.
-
-**Native Codex titles**: After Codex accepts the first message in a new, unnamed session, Mogu generates a title if the message contains text. This takes one extra background call to the selected model in a read-only temporary thread and may use quota. Mogu sends up to 960 bytes from the start of the message text, without images, and saves the title to the native thread without adding the exchange to the conversation. If generation fails, the first message remains the title. Manual names in Mogu take precedence. Resuming, forking, or handing off across instances does not trigger naming.
-
-On narrow terminals the sidebar hides automatically, and `Tab` toggles a full-screen sidebar.
-
-Drag the sidebar's divider (the pointer turns into a resize arrow over it) to change its width: at least 24 columns, and the conversation keeps at least 40. The width lasts until this client exits; it is not saved, and a smaller terminal narrows it without forgetting it.
-
-### Model panel
-
-- Open with `Ctrl+L`, a click on the footer model name, or `/model`. Models are grouped by provider; `↑/↓` to select, `Enter` applies the model and closes the panel, `Tab` switches between enabled and all models. With more than one backend, the panel has a backend filter at the top (All plus one entry per backend) and `Tab`/`Shift+Tab` cycles it; it opens on the backend of the selected model, and filtering only changes what is listed, never the selection. The Web model panel has the same filters. In the TUI, All groups models by backend; the arrow keys skip group headings. Click the `Thinking` or `Fastmode` row to expand its options, or scroll on the row to cycle. Inside the panel, `←/→` change the thinking level and `Alt+←/→` the Fastmode tier; `Esc` first closes a dropdown, then the panel.
-- **Thinking**: When switching models or starting a fresh draft, the client restores the last level you chose for that backend and model. If unavailable, it tries `high`, `medium`, then `xhigh`, leaving the level unset if none is supported. TUI and WebUI remember choices separately for each daemon, in `tui.json` and browser local storage respectively.
-- Active sessions can load titles from other projects. Opening history shows the recorded model and reasoning effort. An explicit route takes precedence. Without one, the first send can use a unique match for the original backend, provider, model and any recorded effort. If no such match exists, choose a model in the panel.
-- **Native Codex speed** appears in the model panel when the model advertises service tiers. `auto` inherits the current Codex thread’s speed setting and `normal` requests standard speed. Like thinking levels, the choice is remembered per daemon, backend instance, provider and model, separately by the TUI (`tui.json`) and the Web UI (browser local storage). It survives client restarts and applies when you reopen sessions or start new ones, but only to new turns, not steering or follow-ups. `normal` is saved as an explicit choice. Choosing `auto` clears it and follows the thread again. A saved level the model no longer supports is ignored.
-- **Codex approvals** may offer **Trust (directory)** alongside one-time and narrow native options. Check the full path first. It persists across restarts, applying to eligible pending and future requests from every client with that exact session working directory. See [mogud.json](#mogudjson).
-- **Codex async questions** appear in the conversation with choices and free text. Submitting sends your answer to the same model. Cancelling dismisses the question.
-- **Pi Fastmode**: `openai-codex` offers `normal`, `fast` and `ultrafast`. The TUI shows the running Pi’s level even when switching models on the same backend. The running Pi needs the `codex-fast` and `pi-ui` extensions; without them the row is hidden. Drafts and switches from native Codex show the daemon’s desired level unless multiple Pi backends offer `openai-codex` and the target is ambiguous. The footer shows the multiplier of the actual tier, with no suffix for `normal`; the tier actually served for `ultrafast` depends on the extension and model. The setting is shared by every client of one daemon; with no suitable Pi it is only kept in daemon memory (no Pi is started for it) and the next supporting Pi saves it. Concurrent saves may return `busy`.
-- After changing Pi settings, reopen the model panel in the TUI or WebUI to refresh the routes. Before Pi starts, Mogu previews the local catalog (`models-store.json` and `models.json`) plus any explicit `defaultProvider` and `defaultModel` pair, filtered by `enabledModels`. Restarting `mogud` leaves Pi's catalog unchanged. A running Pi confirms actual availability. If a new draft has no available default route, choose a backend and model manually.
-
-### Inspect tool results
-
-Expand a tool card (click its header, or press `Ctrl+O` for all cards), then hover just inside its upper-right corner and click `View ↗`. Scroll inside the inspector to read the full result without losing your place in the conversation. Press `Esc` or click `Close ×` to return. The inspector sits beside the conversation; drag its left border to resize it (at least 20 columns, leaving the conversation 40; kept until the client exits, not saved). While a divider is held, the panes are clipped rather than reflowed, and they reflow on release; dragging a divider never selects or copies text. On narrow terminals (below 60 columns) the inspector uses the whole screen and has no border to drag.
-
-Native Codex collaboration calls appear as tool cards in both live and reopened conversations. They show the agent states reported by Codex. The Worker recording controls below apply to the Pi extension.
-
-An expanded Worker batch shows one row per task: its status, title, and available runtime metrics. Click a **task row** (anywhere on it, or `View ↗` at its right end; the batch header has no button) to open that task’s own conversation in the inspector, read-only: titled `Read-only · <task>`, rendered like the main session (Markdown, thinking, tool cards), with a status line such as `Live · read-only · <model>`. While the task runs it updates about every half second and follows the end; scroll up to stop following, scroll back to the end to follow again. With the pointer over the pane (or on a narrow screen), `Ctrl+O` and `Alt+H` expand tool cards and show thinking in the recording only, not in the main session; click a block to fold it. `View ↗` on a tool card in the recording opens it on a nested page: `Esc` or `← Back` returns, and `Esc` on the task page closes the inspector, leaving your place and draft in the main session as they were. Leading items of a very long recording are left out with a note; a recording without a complete end shows “Incomplete recording” with the original error at its end.
-
-Reading a recording needs the session’s Pi to be running with the Worker and pi-ui extensions (the daemon reads it through Pi and never starts Pi for it). Otherwise, or when the task saved no recording or it is missing, unreadable or invalid, the page falls back to `Brief details · <task>`, built from the batch card, with the reason. Recordings of Worker tasks inside a recording only have the brief page.
-
-### Fork from a turn
-
-Fork on the same backend, regardless of the model selected for the next turn. For a different backend, see [cross-instance sends](#choosing-backends).
-
-Hover one of your messages in a saved session and click `[Fork from here]` on its header (in the empty space left of a short bubble, otherwise over the right end of its top border). `/fork` lists the session's turns instead, newest first (`Turn N · <message>`, with the reply as detail); choose one with `Enter`. `app.session.fork` opens the same list but is unbound by default. There is no confirmation.
-
-- **Pi** requires a compatible session file on the first Pi instance. The daemon copies the conversation through the reply, stopping before your next message, to `[n]<original name>` in the same directory.
-- **Codex** forks through the entire selected native turn, including tools and any further input in that turn. Choose a completed turn. This requires a Codex version supporting `thread/fork` with `lastTurnId`. Mixed histories and sessions whose ownership cannot be verified are unsupported.
-
-The fork opens cold in a new, focused tab with an empty input; it is listed in the history under its source. The source tab, its running task, scroll position and draft stay as they were.
-
-The button is hidden while a popup, form or project picker is open, while the sidebar has focus, while a fork is being created, on drafts and the Dashboard, on terminals lower than 8 rows or too narrow, when the inspector fills the screen, and where a toast, the model panel, a sidebar tooltip or the inspector covers it. A fork is refused, with the reason, when the turn is still running, its reply did not finish, the conversation changed meanwhile (choose again), the message is not in the current conversation, the session has no usable writer, or the daemon is too old for forking. If the connection drops while a fork is being created, the result is unknown and it is not retried; check the history list.
-
-### Key bindings
-
-Defaults are listed below; `/help` shows the bindings actually in effect.
-
-| Scope | Key | Action |
-| --- | --- | --- |
-| Input | `Enter` | Send. During a run, steer if the active route allows it, otherwise queue the next turn when available |
-| | `Alt+Enter` | Queue a follow-up when supported, otherwise request the next turn when available |
-| | `Ctrl+J`, `Shift+Enter` | New line |
-| | `Ctrl+G` | Edit the current draft on the machine running `mogu`. Mogu uses `$EDITOR`, then `$VISUAL` if unset, then `vi`. For a GUI editor, use its wait option (e.g. `EDITOR='code --wait'`). Save and close to return the text to the input without sending it. If editing fails, the original draft is kept. |
-| | `Esc` | Abort the run (closes completion/overlays first) |
-| | `Ctrl+V` (`Alt+V` on Windows/WSL) | Paste from the system clipboard: images attach as `[imageN]`, copied files become images or `@path` references, text is inserted |
-| | `Ctrl+C` | Clear input; press twice on empty input to quit the client |
-| | `Ctrl+C`, `Ctrl+X` (with a mouse selection) | Copy the selection again (before clearing or quitting) |
-| | `Alt+↑` | Pull queued messages back into the input |
-| | `Alt+R` | Check receipts, retrieve held input, acknowledge an uncertain outcome or resume a paused queue. You can also click the prompt |
-| | `↑` (empty input) | Recall sent messages |
-| Session | `Ctrl+N` | New session in the current project (created on first send) |
-| | `Ctrl+R` | From the input, open the session picker (`/resume`) without clearing the draft |
-| | `Ctrl+↑` / `Ctrl+↓` | Previous / next open session |
-| | `Ctrl+D` | Close the current tab (tasks keep running); quits when only an empty draft is left |
-| | `F2` | Rename the current session or the selected sidebar item |
-| | (unbound) | `app.session.fork`: fork from a turn (same as `/fork`) |
-| Model | `Ctrl+L` | Open the footer model panel (or click the footer model name) |
-| | `Ctrl+P` / `Shift+Ctrl+P` | Next / previous model |
-| | `Shift+Tab` | Cycle thinking levels |
-| View | `Alt+H` | Show/hide thinking |
-| | `Ctrl+S` | Open settings (same as `/setting`) |
-| | `Ctrl+T` | Show/hide the terminal (same as `/terminal`; local daemon only) |
-| | `Ctrl+O` | Expand/collapse all tool cards |
-| | `PgUp` / `PgDn` | Page |
-| | `Ctrl+Home` / `Ctrl+End` | Jump to the top / back to the latest and follow |
-| Sidebar | `Tab` | Focus the sidebar (`↑↓` select, `Enter` open, `Esc` back); accepts a completion when one is shown |
-| | `Alt+S` | Show/hide the sidebar |
-| | `Delete`, `Ctrl+D`, `Ctrl+Backspace` | Delete the selected session while the sidebar is focused (with confirmation) |
-| | `Ctrl+R` | Rename the selected session in the sidebar or resume list. In the resume list's **Archived** group, `Ctrl+R` restores without opening, `Enter` restores and opens, and `Delete`/`Ctrl+D` permanently deletes after confirmation |
-
-Mouse: click sidebar items, tool cards, overlay options and the footer model; hover your message to fork from it; hover history and plan steps for details; scroll with the wheel. While the conversation overflows, scrolling it (wheel, `PgUp`/`PgDn`, jumping to the top or the latest, or dragging a selection past its edge) shows a scrollbar in its last column for under a second; it is not a click target and is never copied. Scrollbar and divider dragging are ported from pi-goui (MIT). Typing `/` opens command completion; `@` completes files in the current session's directory, or a new draft's project directory (on the daemon host). File completion is fuzzy: `@gitn` finds `.gitignore`, and file-name matches rank before full-path matches; an older daemon falls back to substring matching.
-
-**Paste images and files.** `Ctrl+V` (`app.clipboard.pasteImage`) reads the system clipboard with `wl-paste` (Wayland) or `xclip` (X11), so images and file-manager copies work in any terminal. An image attaches as an `[imageN]` marker at the caret; only images whose marker is still in the text are sent (renumbered in order), so deleting a marker drops the image, and `Ctrl+C` clears them all. Copied image files attach the same way; other copied files become `@path` references to paths on this machine, which a daemon on another host may not see. Without a helper the terminal's clipboard (OSC 52) is asked for text. Sending waits for a clipboard read in flight; a message with its images must stay under the daemon's 16 MiB frame limit, otherwise the image is not attached or the draft is kept. A failed send returns the images along with the text. Ported from pi-goui (MIT).
-
-**Hover to preview images.** Rest the pointer on an `[imageN]` marker in a sent message for about 100 ms. Moving away or scrolling hides the preview. At startup, the TUI queries the terminal for Kitty graphics support. If confirmed, it uses the native protocol without a helper. If there is no confirmation or native display fails, it tries a local `ueberzugpp` on demand (Linux with X11, `DISPLAY` set and `ueberzugpp` on `PATH`). Only the text marker appears if neither is available, the message lacks image data or the image exceeds the size limits. Previews never read files on the daemon host.
-
-**Terminal.** `/terminal` or `Ctrl+T` (`mogu.terminal.toggle`) opens a terminal (floating by default, see below); the same key hides it again while the shell keeps running. It is available only when connected to the local daemon found through its private Unix socket; a daemon reached by TCP, even on a loopback address or through a tunnel, is refused, and the terminal is unavailable while a remote daemon is in front. The shell (`$SHELL`, else `/bin/sh`) runs on the machine running `mogu`, as your user, starting in the current project's directory. Each TUI keeps one terminal; exiting the shell closes it, and quitting `mogu` ends it. While it is shown, keys go to the shell except the toggle key. The cursor follows the shape the application requests (for example the bar Neovim uses in insert mode by default), if the outer terminal supports cursor shapes. The **Terminal** entry in `/setting` chooses how it is shown: **Floating** (default) is a framed window sized by its width and height; **Replace message area** takes over the whole message area, including the editor, keeping a visible sidebar (on narrow screens it fills the screen). Either way the terminal takes all input; toggling back restores your draft, and the shell keeps running.
-
-**Select and copy.** Drag with the left button over the conversation, the inspector (including a Worker task's conversation) or your draft in the input box. The text is highlighted while you drag and copied when you release, with a "Copied" notice; `Ctrl+C` (or `Ctrl+X`) copies the selection again instead of clearing the input or quitting. Dragging past the bottom of the conversation or the inspector scrolls it. A click that does not move still folds a block or opens a task, on release, so a drag never folds a card. Selection copies only: the caret and the draft stay as they are, and any other key or click ends it. Copied conversation text is what is on screen: frames, padding at line ends and Mogu's buttons are left out, while text inside nested cards is copied as shown. A draft copies exactly as typed: soft wraps join, line breaks and trailing spaces stay, and the placeholder is never copied. The input box does not scroll while you drag. Copying uses OSC 52, so the terminal must allow it (over SSH and tmux it may need `set -g set-clipboard on`); hold `Shift` to use the terminal's own selection instead. Text selection is ported from pi-goui (MIT).
-
-**Markdown and code.** Sent messages keep blank lines between paragraphs and list items. Inline code has a tinted background. Click `[Copy]` on an assistant's fenced or indented code block to copy the code without the fence or screen wrapping. This uses OSC 52 regardless of the file and link setting.
-
-**Files and links.** Links and file paths in messages, in the conversation and in a Worker task's conversation, show a hand pointer; tool details have none. A click (a press and release without moving; never a drag or a `Shift` click) acts on them, as chosen under **Clicking files and links** in `/setting` (`linkClick` in `tui.json`). **Open** (the default): an `http`/`https` link opens in the browser (`xdg-open` on Linux and the BSDs, `open` on macOS; other systems show an error), and a regular file opens in `$EDITOR`, else `$VISUAL`, else `vi`, which takes over the terminal until you quit it. Relative paths are taken from the session's directory and a `:line[:column]` suffix is ignored. The variable may name a program or a simple command line such as `code --wait`; quotes group words, nothing is expanded, and no shell runs. Other schemes, network paths (`//host/…`) and directories are refused. **Copy**: the link or path is copied with OSC 52. Everything opens on the machine running `mogu`. With a remote daemon, a matching path opens the **local** file, not the remote one. If the file is missing locally, Mogu copies the path and tells you; it never asks the daemon to open anything. Ported from pi-goui (MIT).
-
-### Slash commands
-
-| Command | Description |
-| --- | --- |
-| `/new` | New session (local draft) |
-| `/project` | Choose, add or manage projects in the sidebar |
-| `/resume` | Browse and resume past sessions. The top of the list (also the Web search popup at the top left) has the groups **Current project**, **All projects**, **Archived**, then, when sessions come from two or more backend instances, one group per instance. All but the first span projects. A backend group lists unarchived sessions by the backend each session came from, not by the selected model. `Tab`/`Shift+Tab` switch groups and keep the filter. In the TUI, `Ctrl+L` loads more history. Choosing an archived session restores and opens it. In the TUI, click **Restore** or **Delete** in the shortcut row below the list, or use the keyboard: `Ctrl+R` restores without opening, and `Delete`/`Ctrl+D` permanently deletes after confirmation (needs a daemon with `archivedId` and a backend that can delete). Older daemons without archive support show no **Archived** or backend groups. Open lists refresh when the session list changes; the TUI’s local archive marker is temporary until refresh. The TUI and Web client initially load up to 64 KiB and 100 recent items. Scrolling within two screens of the top prefetches an older page of up to 256 KiB and 256 items. An oversized item that was deferred loads when you scroll near it (one at a time, once streaming updates pause); the reading position does not move. If a large item fails to load, click “Retry” on the placeholder in Web, or close the tab and reopen the session in the TUI. Older daemons still send the full transcript. |
-| `/model` | Open the model panel (model, thinking level, Fastmode) |
-| `/name [name]` | Rename the current session; without a name, ask for one |
-| `/fork` | Fork from a turn into a new session (opens in a new tab) |
-| `/delete` | Confirm permanent deletion of all native histories and Codex subthreads in this session. After a partial deletion, refresh and review the remaining records before confirming again. If the outcome is unknown, check native history first. |
-| `/archive` | Confirm archiving the current session: it leaves the list, native history is kept, and it can be restored from **Archived** in `/resume`. In the TUI, a session's hover tooltip also shows an archive button left of delete when the pointer is near; in Web, use **Archive…** before **Delete…** in the session menu. |
-| `/close` | Close the current tab (running tasks continue on the daemon) |
-| `/compact [instructions]` | Compact the context. Pi accepts optional instructions. On Codex, use `/compact` without arguments. Success is reported only after compaction finishes. |
-| `/abort` | Abort the current run |
-| `/setting [group]` | Open client settings (separate from Pi’s `/settings`). Use `appearance`, `dashboard`, `terminal`, `plugins` or `connection` to jump to a group. See [settings controls](#navigate-client-settings) and [plugin settings](#manage-plugins-and-usage). |
-| `/terminal` | Show/hide the [terminal](#key-bindings) (local daemon only). Takes no arguments |
-| `/reload` | Reload plugins and hot settings for the chat’s daemon, without arguments. See [what reload applies](#reload-plugins-and-settings). |
-| `/help` | Key and command reference |
-| `/quit` | Quit the client (the daemon and tasks keep running) |
-
-`/<command> [args]` runs a daemon [Lua plugin](#lua-plugins-trial) command under the name it registered, also from a draft; `/<id>.<command>` picks the plugin explicitly. Other `/commands` (extensions, prompt templates, skills) are sent to Pi unchanged. Drafts and sessions that are not running only complete built-in and plugin commands.
-
-### Navigate client settings
-
-Open settings with `/setting` or go straight to a group, for example `/setting appearance`, `/setting terminal` or `/setting connection`.
-
-- **Switch groups.** Click a top tab or use `←` / `→` or `Shift+Tab` / `Tab`. From the theme list or plugin details, `←` goes back and `→` switches to the next group. In the welcome editor, arrows move the cursor. `Esc` goes back from details or closes settings from a group.
-- **Appearance and Dashboard.** Browsing themes previews each palette across the interface; `Enter` saves, `Esc` restores the previous theme. Dashboard previews the layout and greeting; `Ctrl+S` saves both and `Esc` discards the draft. Press `Enter` to change and save sidebar position, language, message style or link clicks in place.
-- **Terminal and Connection.** Press `Enter` on mode to switch between **Floating** and **Replace message area**. Floating width and height are percentages of the TUI (40–100%, default 85%). On either size, `[` / `]` adjust by 5 points and `Enter` adds 5, wrapping from 100 to 40. Changes save immediately and resize any open terminal. **Connection** shows status and opens the daemon manager.
-
-### Lua plugins (trial)
+## Lua plugins (trial)
 
 mogud can run small, explicitly enabled Lua plugins (Lua 5.1 via gopher-lua). A plugin can react to turn events, add slash commands, show plain-text cards on the Dashboard, add text and footer meters to the TUI and Web sidebars, and turn on the session plan (todos). Plugins run only inside mogud; clients receive declarative data over the protocol and never run Lua. Configuration stays in JSON.
 
@@ -468,7 +493,7 @@ The repository ships independent examples; enable any subset:
 
 The example commands return a notice or a draft. They never send a message for you. All clients share the `board` and `pin` data in daemon memory. Restarting the daemon or successfully reloading the plugin clears its data.
 
-#### Install and enable plugins
+### Install and enable plugins
 
 1. **Check the source.** Install trusted code only, on the daemon host. Mogu loads either `<state-dir>/plugins/<id>.lua` or `<state-dir>/plugins/<id>/init.lua`, never both. The state directory, `plugins/` and the source must belong to the daemon user and must not be writable by group or others. Symlinks are rejected and each source is limited to 64 KiB. The file must return a table with the configured `id`. Mogu does not load plugins from projects or `add-ons/`.
 
@@ -493,7 +518,7 @@ The example commands return a notice or a draft. They never send a message for y
 
 Copies installed as `plan_usage` or `devflow` keep their file names and IDs. To switch, install `planUsage.lua` or `devFlow.lua` and switch the enabled IDs in settings or in `mogud.json`. Mogu never renames, migrates or removes plugins; custom IDs still work.
 
-#### Manage plugins and usage
+### Manage plugins and usage
 
 - **Browse in the TUI.** On wide screens, the left column lists IDs and enabled states; the right shows the selected plugin's description and options. On narrow screens the two appear one at a time. `↑` / `↓` update the selection and details; `Enter` or a click moves focus into details without toggling, and `Esc` returns to the list. Press `r` to refresh the list, not to reload plugins. Listing does not execute code or install missing plugins. Both clients display the actual ID, not the optional `-- @name <name>` (up to 96 bytes). The description comes from `-- @description <text>` (up to 512 bytes).
 - **Enable or disable for the daemon.** On the first detail row, press `Enter` or click the switch (even while focus is in the list). No confirmation is required. This saves the `plugins` list in `mogud.json` and starts or stops only this plugin for all connected clients. Other plugins keep their VMs; the disabled plugin loses its in-memory state. You cannot edit Lua code settings from the panel.
@@ -505,24 +530,24 @@ Copies installed as `plan_usage` or `devflow` keep their file names and IDs. To 
 - **Turn it off.** The item disappears at once from that plugin's `mogu.usage.plans()`, sidebar footer and Dashboard meters for all clients of the daemon. Other plugins and direct `usage.plans` subscribers still receive it. An upstream request continues while any subscriber needs any item from it. These choices are stored in the daemon's state directory and survive restarts.
 - **Wait for data.** Settings do not subscribe or fetch. Until an enabled subscriber such as `planUsage` receives data, the list stays empty. A successful report replaces the group's entries, even when empty. A failed request or paused polling retains the last known entries so you can re-enable them.
 
-#### Configure plugin data
+### Configure plugin data
 
 - **File format.** Use one private file, `<state-dir>/plugins/config.json`, with an object for each valid plugin ID, e.g. `{"tgNotify": {"tg_token": "…", "tg_chat": "…"}, "myPlugin": {"foo": 123}}`. It must belong to the daemon user, be mode `0600`, not be a symlink and be at most 64 KiB. Strict JSON allows nested objects, arrays, strings, numbers and booleans; it rejects `null` and duplicate keys.
 - **Read and apply.** From `setup` on, `mogu.config` gives a plugin a separate copy of its own group; arrays become 1-based Lua arrays, and a missing file or group means an empty table. Reload after edits; enabling reads the current file as well. The client protocol cannot read or change this file. The enabled list is separate, in `mogud.json`.
 - **Fix errors.** Invalid structure, JSON or permissions prevent plugins from being reloaded. Loaded plugins keep their previous versions, but stop sending HTTP requests if their group can no longer be read. You can still disable plugins. The daemon does not interpret group values: a wrong value such as a mistyped `tg_token` affects only the plugin that validates it.
 
-#### Reload plugins and settings
+### Reload plugins and settings
 
 - **When to reload.** After editing a source, configuration or the enabled list by hand, use `/reload` (no arguments) in the TUI or Web. It acts on the current chat's daemon for all clients without starting a session. On the host, you can instead send `SIGHUP` (`kill -HUP <pid>`, using the PID in `daemon.json` after verifying the process) or restart mogud. There is no file watcher.
 - **What applies.** Mogu rereads and validates all of `mogud.json` but applies only `plugins`, enabled sources and their `plugins/config.json` data, and `handoff.maxBytes`. Listeners, backends and other startup settings require restart; trust is reread on each approval. Pi, its extensions and `tui.json` are not reloaded.
 - **What happens to running plugins.** Successful reloads start fresh VMs, clearing Lua state. Unlisted plugins are unloaded with `teardown`. Invalid `mogud.json` leaves everything unchanged; if a plugin fails to load, it keeps its previous version if it had one, while others can update. `/reload` lists failures without raw Lua errors. At startup, a plugin load failure is logged but does not stop mogud.
 
-#### Events and commands
+### Events and commands
 
 - **Events**: `turn.completed`, `turn.failed`, `turn.cancelled`, `input.required`, `approval.required`. `mogu.on(name, fn)` callbacks get only `event`, `backend` and `logicalId`, never prompts, replies or credentials. Any plugin may instead subscribe with `mogu.on(name, fn, { payload = true })` during `setup`, per event: its callback then also gets the standard v1 event as `e.payload` (including session content; see [Notifications](notifications.md#event-format)) and may queue one HTTP request with `mogu.http.post(url, { json = table })`. The plugin builds the whole URL and body; see **HTTP** below. Each subscribed plugin gets its own copy of the same event. The `tgNotify` example (`examples/plugins/tgNotify.lua`) uses this to send Telegram messages; it has no special status in the daemon. Events go to a bounded queue per plugin; a full queue drops new events.
 - **Commands**: only the caller receives the notice or unsent draft. The client never submits it to a model or retries automatically. Commands can also update shared cards: for example, other clients can see tasks added with `/todo`. Names are case-sensitive, 1–32 letters, digits, `_` or `-` (any script, e.g. `待办`); plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}` (ASCII, starting with a lowercase letter) and card and sidebar item names keep `[a-z][a-z0-9_-]{0,31}`. On the wire a command is always `<id>.<command>`. Built-in client commands win over plugins, and plugins win over Pi commands of the same name. If two plugins register the same name, `/<name>` is not sent; use `/<id>.<name>`. Within one connection a command that was unloaded is still not sent as a prompt; after reconnecting, unknown slash commands go to Pi as usual. The legacy `/plugin:<id>.<command>` form still works and is always reserved: it never becomes a prompt, even on an old daemon.
 
-#### Displaying cards and meters
+### Displaying cards and meters
 
 - **Dashboard meters**: `mogu.dashboard.meters({title = "Plan usage", titleZh = "套餐用量", render = function() return meters end})` (only during `setup`, once per plugin) adds one meter card to the Dashboard. The rules match the sidebar footer below, except that it accepts up to 64 meters: `render` gets no arguments, an empty list hides the card, and an invalid result fails the call and keeps the previous card. Cards from several plugins are sorted by plugin ID and shown at the **Plugin meters** position of each client's layout; they ride on the existing Dashboard subscription (also passive) and need no history scan.
 - **Cards**: title and plain text (no Markdown or HTML) appear after the built-in widgets for every client viewing the Dashboard; cards are recomputed after each event or command.
@@ -546,13 +571,13 @@ Copies installed as `plan_usage` or `devflow` keep their file names and IDs. To 
 
   No meters and no detail rows hide the footer; an invalid result fails the call and keeps the previous footer. If several plugins show a footer, the lowest plugin ID wins. Without such a plugin nothing is shown there.
 
-#### Session views and usage data
+### Session views and usage data
 
 - **Backend views**: call `mogu.backend.subscribe({driver = "pi", key = "demo.progress", renderer = "todos"})` in `setup`. Only `pi` is supported today. Both `key` and `renderer` must match `[a-zA-Z][a-zA-Z0-9_.-]{0,63}`. Declare at most eight distinct keys per plugin. In lexical plugin ID order, then declaration order, the first eight distinct keys per driver win, first declaration per key. Lua neither receives the data nor chooses the RPC method. The default `source = "extension_state"` queries only live sessions with subscribers; absent providers and disabled or removed subscriptions leave nothing to show. See [extension views and the Pi bridge](protocol.md#session-extension-views). Legacy `mogu.plan.place()` does not subscribe to data.
 - **Tool results**: for example, `mogu.backend.subscribe({driver = "pi", source = "tool_result", tool = "update_plan", key = "solpi.plan", renderer = "todos", fields = {steps = "details.plan"}})`. The tool name and 1–8 output names follow the key rules. Paths start with `details.` followed by 1–8 object keys matching `[a-zA-Z_][a-zA-Z0-9_-]{0,63}`. No array indexing, expressions, arguments or text. Map only fields safe for all session subscribers. The latest successful top-level result in the current Pi segment supplies the view, including on reopen and plugin reload. Missing fields, invalid data, details over 64 KiB or a view over 16 KiB clear it. No bridge or running Pi is required.
 - **Plan usage and accounts**: call `mogu.usage.subscribe()` and/or `mogu.accounts.subscribe()` during `setup` to declare what the plugin needs. `mogu.usage.plans()` then returns items `{instanceId, provider, item, label, short?, remainingPercent?, resetAt?, windowMinutes?, credits?, unlimitedCredits?}` (`item` is a stable key for that quota within its provider, `remainingPercent` missing when unknown, `resetAt` in Unix ms, `windowMinutes` the window length when reported, `credits` a known balance including 0, `unlimitedCredits` true for unlimited credits), leaving out the sources turned off for this plugin under **Usage sources**, and `mogu.accounts.list()` returns items `{instanceId, driver, provider, type, username?}`. Both read the daemon's local snapshot (a new table each call) and return an empty table without the matching subscription. A subscription keeps the daemon refreshing that data while the plugin is enabled, even without connected clients, and ends when the plugin is unloaded. Account items may contain usernames or emails; neither list contains credentials or session data. A standalone `-- @usage` line in the leading header comments marks the plugin as a usage consumer so its usage sources can be configured even while it is off; it does not subscribe by itself, so `setup` must still call `mogu.usage.subscribe()`.
 
-#### Session plan display
+### Session plan display
 
 - **Session plan (todos)**: Web and TUI use the active session’s first valid `todos` view and show it below the message list, directly above the stats row and input; there is no position setting, and a position saved by an earlier version is ignored. Expanding shrinks the message list. Queued messages sit at the end of the conversation and scroll with the other messages; taking them back or editing them works as before.
 
@@ -562,7 +587,7 @@ Copies installed as `plan_usage` or `devflow` keep their file names and IDs. To 
 
   Click the header to toggle; in the TUI, `Alt+T` toggles (`Ctrl+T` is the terminal) and `Alt+K` / `Alt+J` scroll the expanded list.
 
-#### Execution and delivery limits
+### Execution and delivery limits
 
 - **Limits**: each plugin has its own VM and runs one callback at a time with a 100 ms budget; errors and timeouts are contained and do not stop mogud. Lua has only basic functions plus parts of `string` and `math`: no `os`, `io`, `require`, `load`, `debug` or shell, and no network access except `mogu.http.post` (see **HTTP**). At most 16 commands, 8 cards and one handler per event per plugin; 4 KiB of arguments, 1 KiB notices, 8 KiB drafts, 128-byte titles and 2 KiB card text.
 - **HTTP**: `mogu.http.post(url, { json = table })` exists for every plugin but succeeds only inside a callback registered with `{ payload = true }` that currently has `e.payload`, at most once per callback; elsewhere it returns `false`. `url` must be an absolute `https://` URL of at most 4096 bytes without user info or a fragment, whose host resolves to a public address: loopback, private, link-local and other non-public addresses are refused, connections go directly (environment proxy variables are ignored) and the address actually dialled is checked. The table is sent as a JSON `POST` body. The call returns only whether the request was queued: there is no response, retry or redirect, requests have a timeout and a bounded queue (a full queue drops the new request). Failures are logged without the URL or body. Plugins deliver independently; when a plugin is disabled or its source or its `config.json` group changes, its queued and in-flight requests are cancelled, and turns started before the change are not delivered to the new version.
@@ -608,7 +633,72 @@ Stored in the state directory of the client machine (default `~/.config/mogu/tui
 
 Saving one setting keeps every other entry in the file.
 
+## Troubleshooting
+
+Run host checks where `mogud` runs. A remote client has its own settings and credentials.
+
+| Symptom | Next step |
+|---|---|
+| `mogud init` refuses to write | Check the effective [state directory](#state-directory-and-security) and ownership. Edit an existing file; do not replace the directory. |
+| `mogu --check` cannot connect | Start the daemon, then compare the client’s `--url` or `MOGU_URL` with the intended target. For local discovery use the same account and state directory. |
+| Connection works but there are no models | Run [`mogud doctor`](#mogud-doctor). Check the service’s `PATH` and native directories. Verify login and model access in each enabled CLI, then reopen `/model`. An empty list alone does not establish a login problem. |
+| Only Codex is installed, but Pi is the default | Use the [Codex-only configuration](../examples/backends/codex-only.json) and restart. Discovery does not change the default. |
+| History is missing | Check the project path on the host, [backend roots](#choosing-backends), archive filter and [history limits](#large-pi-sessions-or-incomplete-history). Never delete the index to rescan. |
+| Browser or pairing fails | Check the separate page and WebSocket addresses, HTTPS/WSS requirements and [pairing](#pairing) window. Start a new window if the PIN expired. |
+| Configuration changes do not apply | Check [reload scope](#mogudjson). Restart after changing backends or listeners. For [plugins](#install-and-enable-plugins), check the ID, source path, permissions and enabled list. |
+| Delivery is uncertain or a write is blocked | [Check the receipt](#the-message-ended-but-writes-are-still-blocked) before doing anything else. Do not resend automatically. |
+| Index error at startup | Stop all writers and [preserve and restore the complete backup](#stop-back-up-and-restore). |
+
+## Compatibility
+
+| Component | Tested scope and requirements |
+|---|---|
+| Host | Linux is the tested platform. macOS and Windows are not verified. |
+| Build | Go 1.26+ and `make` for the binaries. [Web builds and tests](../CONTRIBUTING.md#web-client) also need Node.js and npm. |
+| Pi / Codex App Server | [Integration tests](../CONTRIBUTING.md#backend-integration-checks) simulate native processes. Real Codex CLI checks cover offline initialization, not inference. No specific CLI version range is guaranteed. |
+| Browser | Chrome in CI for secure transport; Chromium for the local browser suite. This does not establish support for all browsers. |
+| Clients | Match the [protocol](#protocol-overview) (currently 1); use advertised capabilities for optional features. Rebuild the static Web client from the same revision when upgrading. |
+| Plugins | The [Lua API](#lua-plugins-trial) is experimental. Test plugins with the target version before upgrading. |
+
 ## Recovery and maintenance
+
+### systemd
+
+Optional on Linux. Use the [user unit](../examples/systemd/mogud.service) as the regular account that owns the backends. It pins `--listen 127.0.0.1:8765` even if the file names other addresses. It does not serve Web files or sign in to a backend.
+
+Stop the foreground daemon first. From a built checkout, for a **new** installation only (the install commands replace files):
+
+```sh
+mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
+install -m 0755 bin/mogu bin/mogud "$HOME/.local/bin/"
+install -m 0644 examples/systemd/mogud.service "$HOME/.config/systemd/user/"
+```
+
+Inspect the installed unit before starting. `%h` is your home directory and the default working directory here; set `WorkingDirectory` to an existing trusted project if needed. The user manager does not source your interactive shell. Set the actual `PATH` (including the directory with Node if required), `PI_CODING_AGENT_DIR` and `CODEX_HOME` as needed, or configure absolute `bin` and `root` paths in [mogud.json](#mogudjson). Keep credentials out of the unit.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user start mogud.service
+systemctl --user status mogud.service
+"$HOME/.local/bin/mogu" --check
+```
+
+Use `systemctl --user enable mogud.service` only if you want startup with the user manager. To stop and disable it, run `systemctl --user disable --now mogud.service`. Inspect `journalctl --user -u mogud.service` locally; redact paths, project data, pairing details and secrets before sharing any excerpts.
+
+### Upgrade, roll back or uninstall
+
+1. **Pin a revision.** In a separate clean checkout, set `REV` to a verified tag or full commit ID. Record the current revision and both `--version` outputs; keep the old binaries and any Web build.
+
+   ```sh
+   git switch --detach "${REV:?Set REV to a verified tag or commit}"
+   make build
+   bin/mogud --version
+   bin/mogu --version
+   ```
+
+2. **Upgrade.** Read the target version’s migration notes. [Stop writes and back up](#stop-back-up-and-restore) before first launch. Replace both programs, rebuild and deploy the [Web client](../web/README.md) if used, and check the configuration with `mogud doctor`. Start just one daemon. Verify `mogu --check`, history and receipts before accepting new writes.
+3. **Roll back.** Stop the new daemon and save the current data separately. Revert the programs and Web files together. Restore the matching pre-upgrade configuration, index and native stores offline as described below. Restoring a snapshot does not include later work.
+4. **Uninstall.** Revoke any pairings for retiring devices, then stop the daemon. If installed, disable the user service, remove only its unit file and run `systemctl --user daemon-reload`. Remove the installed binaries and any separately hosted Web files. This leaves state and native history intact. Keep private backups; do not delete Pi or Codex data or discard the index as part of uninstalling Mogu.
 
 ### The message ended, but writes are still blocked
 
@@ -643,7 +733,7 @@ Forking and restoring write access still require complete evidence. **Do not res
 The index stores session identities, names, paths and receipts. Pi and Codex store the conversations. **Back up both at the same point in time.**
 
 1. **Stop writes.** Stop sending input, wait for active work to finish and record any unresolved operation IDs. Stop the daemon and confirm its writers have exited. Keep other clients and native CLIs from writing during the backup.
-2. **Back up.** Copy the **entire state directory** to a private location, preserving permissions. Keep `sessions/index.sqlite` with its matching journal files, configuration and device state. Back up the Pi and Codex histories separately. Protect all copies like credentials.
+2. **Back up.** Copy the **entire state directory** to a private location, preserving permissions. Keep `sessions/index.sqlite` with its matching journal files, configuration and device state. Separately back up each native directory (`PI_CODING_AGENT_DIR`, `CODEX_HOME` or a configured `root`), including its history. Protect all copies like credentials.
 3. **Restore separately.** To restore, leave the original directory intact and use a separate private directory (`0700`). Restore the complete offline backup there. If using a standalone pre-upgrade snapshot, copy it to `sessions/index.sqlite` (`0600`) without any other database’s journal files. Never use a temporary `.backup-v*` file or a copy of a running database’s main file alone.
 4. **Verify.** With a compatible daemon and the matching native histories, check the session IDs, conversation history and operation receipts in isolation before resuming writes.
 
@@ -720,7 +810,7 @@ See [Contributing](../CONTRIBUTING.md#test-in-isolation) for the full Go and Web
 
 ## Known limitations
 
-- The production drivers are Pi and Codex App Server. Linux tests exercise simulated native processes; real Codex CLI verification covers offline initialization, not model inference.
+- See [compatibility](#compatibility) for the scope of fixture and native CLI checks. They do not guarantee model service availability.
 - Not implemented yet: click-to-enlarge images in the TUI, plugin tool cards, status-line slots, clickable plugin sidebar items. Lua plugins are a trial; their API may change.
 - The daemon has no built-in TLS. WebSockets are encrypted, but serving the WebUI over plain `http://` relies on a [trusted network](#private-network); otherwise use an SSH tunnel or HTTPS/WSS proxy. The transport encryption has not been independently audited.
 - Plan usage of Pi instances depends on non-public endpoints and may break.

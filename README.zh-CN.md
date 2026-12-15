@@ -28,6 +28,8 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 ## 构建与运行
 
+### 1. 从源码构建
+
 克隆仓库，构建 daemon 和终端客户端：
 
 ```sh
@@ -36,24 +38,37 @@ cd mogu
 make build
 ```
 
-在一个终端启动 daemon。它在前台运行，按 `Ctrl+C` 停止。
+### 2. 选择后端
+
+在 daemon 主机上安装要用的原生 CLI，先确认它能独立回复一条简单消息。若需登录或配置模型，请使用对应的 CLI，Mogu 不会代劳。
+
+已有 `mogud.json` 就跳过初始化。否则，从下表**任选一条**命令来明确启用哪些后端：
+
+| 后端 | 命令 |
+| --- | --- |
+| 仅 Pi | `bin/mogud init --backend pi` |
+| 仅 Codex（不需要安装 Pi） | `bin/mogud init --backend codex` |
+| Pi 和 Codex，以 Codex 为默认后端 | `bin/mogud init --backend pi,codex --default codex` |
+
+最后一条命令去掉 `--default codex`，就会以 Pi 为默认后端。也可用 `bin/mogud init` 交互式初始化，或在表中的命令后加 `--dry-run`，只预览 JSON，不写入文件。初始化是可选的，不会覆盖已有配置。没有显式配置后端列表时，daemon 仍默认使用 Pi，并在 Codex 可用时自动发现它。详见[选择后端](docs/guide.zh-CN.md#选择后端)。
+
+### 3. 启动 daemon 并发送第一条消息
+
+在第一个终端先做只读的本机检查，检查通过后再启动 daemon。检查不会验证登录状态、列出模型或发送消息。daemon 在前台运行，按 `Ctrl+C` 停止。
 
 ```sh
-bin/mogud
+bin/mogud doctor && bin/mogud
 ```
 
-在第二个终端进入同一目录，检查连接并打开终端界面：
+在第二个终端进入同一目录，检查 daemon 是否可连接、协议是否兼容，再打开终端界面：
 
 ```sh
-bin/mogu --check
-bin/mogu
+bin/mogu --check && bin/mogu
 ```
 
-本机客户端自动发现 daemon，并通过私有 Unix socket 连接，无需配对。如果检查失败，先确认 `mogud` 已启动；`mogu` 不会自动启动它。要打开其他项目，可用 `bin/mogu --cwd /path/to/project`。
+本机客户端通过私有 Unix socket 连接，无需配对。连接检查不能确认模型能否回复，客户端也不会自动启动 daemon。要打开其他项目，可用 `bin/mogu --cwd /path/to/project`。
 
-选择或添加项目，按 `Ctrl+L` 选模型，然后输入消息并按 `Enter`。首次发送才创建会话。用 `/resume` 继续历史会话，或用 `/help` 查看快捷键。
-
-daemon 默认配置 Pi，并在本机 Codex 可用时发现它。要只用 Codex 或明确指定实例，请参阅[选择后端](docs/guide.zh-CN.md#选择后端)。
+选择或添加项目，按 `Ctrl+L` 打开模型列表，从想用的后端选一个模型，按 `Enter` 应用。发送一条简单消息，例如「只回复你好，不要使用工具」。首次发送才创建会话。收到回复才说明这个模型的整条链路可用；真实请求可能计费。用 `/resume` 重新打开会话，或用 `/help` 查看快捷键。
 
 也可以用 Go 安装，然后直接从 `PATH` 运行 `mogu` 和 `mogud`，不再加 `bin/` 前缀。Go 将程序装到 `$GOBIN`，未设置时装到 `$(go env GOPATH)/bin`。
 
@@ -176,7 +191,8 @@ npm run dev
 | 连接浏览器或其他设备 | [Web 指南](web/README.md#简体中文) · [配对](docs/guide.zh-CN.md#配对) · [SSH 隧道](docs/guide.zh-CN.md#ssh-隧道) |
 | 使用会话 | [会话生命周期](docs/guide.zh-CN.md#会话模型) · [从此轮分叉](docs/guide.zh-CN.md#从此轮分叉) · [终端快捷键](docs/guide.zh-CN.md#快捷键) |
 | 接收后台通知 | [配置 Telegram 插件](docs/notifications.zh-CN.md)。通知可能包含会话内容，只应发往你控制的聊天。 |
-| 处理故障 | 在 daemon 主机运行 `bin/mogu --check` 检查连接。如果不知道消息是否送达，先[查回执](docs/guide.zh-CN.md#消息结束后仍提示写入被阻止怎么办)，不要自动重发。另见[备份与恢复](docs/guide.zh-CN.md#停写备份与恢复)。 |
+| 排查安装问题或确认支持范围 | [故障速查](docs/guide.zh-CN.md#故障速查) · [兼容性](docs/guide.zh-CN.md#兼容性) |
+| 维护 Mogu 或处理故障 | [故障恢复与维护](docs/guide.zh-CN.md#故障恢复与维护) · [备份与恢复](docs/guide.zh-CN.md#停写备份与恢复)。如果不知道消息是否送达，先[查回执](docs/guide.zh-CN.md#消息结束后仍提示写入被阻止怎么办)，不要自动重发。 |
 | 编写客户端或参与开发 | [协议指南](docs/protocol.zh-CN.md) · [方法、事件与错误码](docs/guide.zh-CN.md#协议概览) · [贡献指南](CONTRIBUTING.zh-CN.md) · [Web 开发](web/README.md#开发与验证) |
 
 ## 许可证

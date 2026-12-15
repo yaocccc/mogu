@@ -25,6 +25,17 @@ jobs:
           go vet ./...
           go test -count=1 ./...
           GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
+      - name: First run with simulated Pi and Codex
+        run: bash tests/first-run.sh
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Lua compiler for syntax checks
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Check documentation links, examples and protocol index
+        run: python3 tests/check-docs.py
 
   web:
     runs-on: ubuntu-latest

@@ -28,6 +28,8 @@ Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`).
 
 ## Build and run
 
+### 1. Build from source
+
 Clone the repository and build the daemon and terminal client:
 
 ```sh
@@ -36,24 +38,37 @@ cd mogu
 make build
 ```
 
-In one terminal, start the daemon. It runs in the foreground; press `Ctrl+C` to stop it.
+### 2. Choose a backend
+
+On the daemon host, install the CLI for each backend you want to use and verify it can answer a simple prompt on its own. Configure models or sign in using that CLI if needed; Mogu does not do this for you.
+
+If you already have a `mogud.json`, skip initialization. Otherwise, run **one** of the commands below to make your choice explicit:
+
+| Backends | Command |
+| --- | --- |
+| Pi only | `bin/mogud init --backend pi` |
+| Codex only (no Pi required) | `bin/mogud init --backend codex` |
+| Pi and Codex, with Codex as the default | `bin/mogud init --backend pi,codex --default codex` |
+
+Omit `--default codex` to use Pi as the default in the last row. Run `bin/mogud init` instead for interactive setup, or add `--dry-run` to one of the table commands to preview its JSON without writing anything. Initialization is optional and never replaces an existing configuration. Without an explicit backend list, the daemon keeps Pi as the default and discovers Codex if available. See [Choosing backends](docs/guide.md#choosing-backends).
+
+### 3. Start the daemon and send a first message
+
+In the first terminal, run the read-only local check, then start the daemon if the check passes. The check does not verify login, list models, or send a prompt. The daemon runs in the foreground; press `Ctrl+C` to stop it.
 
 ```sh
-bin/mogud
+bin/mogud doctor && bin/mogud
 ```
 
-In a second terminal, from the same directory, check the connection and open the terminal UI:
+In a second terminal, from the same directory, check that the daemon is running and the protocol is compatible, then open the terminal UI:
 
 ```sh
-bin/mogu --check
-bin/mogu
+bin/mogu --check && bin/mogu
 ```
 
-The local client discovers the daemon and connects over a private Unix socket without pairing. If the check fails, make sure `mogud` is running; `mogu` does not start it. To open a different project, use `bin/mogu --cwd /path/to/project`.
+The local client connects over a private Unix socket without pairing. The connection check does not tell you whether a model can reply, and the client does not start the daemon. To open a different project, use `bin/mogu --cwd /path/to/project`.
 
-Choose or add a project, press `Ctrl+L` to pick a model, then type a message and press `Enter`. Your first message creates the session. Use `/resume` to reopen a session or `/help` to find shortcuts.
-
-By default, the daemon configures Pi and discovers local Codex when available. For Codex only or an explicit set of instances, see [Choosing backends](docs/guide.md#choosing-backends).
+Choose or add a project. Press `Ctrl+L`, choose a model from the backend you want, and press `Enter` to apply it. Send a simple prompt such as “Reply with hello without using tools.” The first send creates the session. Seeing a reply confirms the full setup works for that model; a real request may incur charges. Use `/resume` to reopen the session or `/help` to find shortcuts.
 
 Prefer installing with Go? Run the following and use `mogu` and `mogud` from your `PATH` instead of the `bin/` paths above. Go installs them in `$GOBIN`, or in `$(go env GOPATH)/bin` if unset.
 
@@ -176,7 +191,8 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 | Connect a browser or another device | [Web guide](web/README.md#use) · [Pairing](docs/guide.md#pairing) · [SSH tunnel](docs/guide.md#ssh-tunnel) |
 | Work with sessions | [Session lifecycle](docs/guide.md#session-model) · [Fork from a turn](docs/guide.md#fork-from-a-turn) · [Terminal shortcuts](docs/guide.md#key-bindings) |
 | Get background notifications | [Set up the Telegram plugin](docs/notifications.md). Notifications may contain session content; send them only to a chat you control. |
-| Recover after a failure | Check `bin/mogu --check` on the daemon host. If a send's outcome is unknown, [check its receipt](docs/guide.md#the-message-ended-but-writes-are-still-blocked) before doing anything else; do not retry automatically. See also [Backup and restore](docs/guide.md#stop-back-up-and-restore). |
+| Troubleshoot setup or check support | [Troubleshooting](docs/guide.md#troubleshooting) · [Compatibility](docs/guide.md#compatibility) |
+| Maintain Mogu or recover after a failure | [Recovery and maintenance](docs/guide.md#recovery-and-maintenance) · [Backup and restore](docs/guide.md#stop-back-up-and-restore). If a send's outcome is unknown, [check its receipt](docs/guide.md#the-message-ended-but-writes-are-still-blocked) before retrying; never retry automatically. |
 | Build a client or contribute | [Protocol guide](docs/protocol.md) · [Methods, events and errors](docs/guide.md#protocol-overview) · [Contributing](CONTRIBUTING.md) · [Web development](web/README.md#develop) |
 
 ## License
