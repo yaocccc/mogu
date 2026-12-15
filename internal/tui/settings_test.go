@@ -42,7 +42,7 @@ func TestSettingShortcutPreservesDraft(t *testing.T) {
 	require.That(t, p != nil && p.settings.group == "appearance")
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.top() == nil && m.cur.editor.Value() == "draft")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // The cursor and the applied check are separate, like in the model picker.
@@ -84,7 +84,7 @@ func TestSettingDirectGroupsAndConnection(t *testing.T) {
 		press(t, m, key(tea.KeyEscape))
 		require.That(t, m.top() == nil, tc)
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
@@ -105,7 +105,7 @@ func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
 	require.That(t, p.settings.group == "connection")
 	press(t, m, key(tea.KeyTab))
 	require.That(t, p.settings.group == "appearance")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
@@ -229,7 +229,7 @@ func TestSettingTerminalPage(t *testing.T) {
 
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.top() == nil, "esc did not close settings")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // Left and right switch groups like Shift+Tab and Tab, and Enter opens a
@@ -318,7 +318,7 @@ func TestSettingArrowNavigation(t *testing.T) {
 	if o, _ := p.chosen(); m.top() != p || p.stash != d0 || o.value != dashboardWelcomeID || d0.welcome == nil || *d0.welcome != "axb" {
 		t.Fatalf("welcome draft not kept: %+v", o)
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingHelpUsesRemappedKeys(t *testing.T) {
@@ -478,7 +478,7 @@ func TestSettingMenuSidebarAndBack(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, len(m.modals) == 0, "settings not closed")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // The message style row cycles style1 → style2 → style3, saves, and survives
@@ -506,7 +506,7 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 	th, _ := config.LoadTheme("pi")
 	m.setTheme(th, "pi")
 	require.That(t, m.opts.Theme.MessageStyle == config.MessageStyle2, "theme switch dropped the message style")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingsOnlyPreferenceCommand(t *testing.T) {

@@ -104,15 +104,8 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			w := recoveryPeer(t, f)
 			other := recoveryPeer(t, f)
 			list := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})
-			cr, pr := "", ""
-			for _, r := range list.Routes {
-				if r.BackendID == "cx" && r.Model == "codex-fixture" {
-					cr = r.RouteID
-				}
-				if r.BackendID == "pi" && r.Model == "fixture-model" {
-					pr = r.RouteID
-				}
-			}
+			cr := routeIDFor(list, "cx", "codex-fixture")
+			pr := routeIDFor(list, "pi", "fixture-model")
 			require.That(t, cr != "" && pr != "", "routes missing", list)
 			open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root})
 			h, lid := open.Session.Session, open.Session.LogicalID
@@ -129,10 +122,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 			op := callResult[proto.OperationStatus](w, "session.submit", req("source", cr, history, "next", a.Meta.SelectionVersion))
 			require.That(t, op.State == "accepted" || op.State == "completed", op)
 			poll := func(id string) {
-				waitFor(t, 5*time.Second, id+" settled", func() bool {
-					w.call("operations.get", map[string]string{"operationId": id}, &op)
-					return op.State == "completed"
-				})
+				w.waitCompleted(t, &op, id, 5*time.Second, id+" settled")
 			}
 			poll("source")
 			sel := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": pr, "expectedSelectionVersion": a.Meta.SelectionVersion})
@@ -158,9 +148,7 @@ func TestCodexToPiTransferWire(t *testing.T) {
 				require.That(t, reflect.DeepEqual(a.Items, b.Items) && a.Meta.MessageCount == 2, "subscriber divergence before switch")
 				must(os.WriteFile(filepath.Join(root, "pi-release-ack"), nil, 0600))
 			}
-			if err := w.wait(id, &op); err != nil {
-				t.Fatal(err)
-			}
+			w.mustWait(id, &op)
 			idx, e := catalog.Open(state)
 			must(e)
 			defer idx.Close()

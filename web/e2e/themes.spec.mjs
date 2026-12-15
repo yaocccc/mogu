@@ -3,24 +3,13 @@
 // "System" with its own light and dark themes), one screenshot of the
 // main screen per theme, and the thin scrollbars of the transcript, the
 // sidebar and a code block.
-import { after, before, test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { closeSettings, env, launch, open, pickTheme, send, serve, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, env, open, pickTheme, send, shot, poll } from './helpers.mjs'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
+const site = browserFixture()
 
 // Keep in step with src/styles/themes.ts.
 const THEMES = [
@@ -30,18 +19,9 @@ const THEMES = [
 
 const html = (page) => page.evaluate(() => ({ theme: document.documentElement.dataset.theme, palette: document.documentElement.dataset.palette }))
 
-async function until(fn, ms, what) {
-  const end = Date.now() + ms
-  for (;;) {
-    if (await fn()) return
-    if (Date.now() > end) throw new Error('timed out: ' + what)
-    await new Promise((r) => setTimeout(r, 50))
-  }
-}
-
 async function useTheme(page, id) {
   await pickTheme(page, id)
-  await until(async () => (await html(page)).palette === id, 5000, 'palette ' + id)
+  await poll(async () => (await html(page)).palette === id, 5000, 'timed out: palette ' + id)
   await page.waitForTimeout(350) // let color transitions finish before a screenshot
 }
 
@@ -71,7 +51,7 @@ async function appearanceFits(page) {
 }
 
 test('the theme chooser is compact, saves each click at once, and System follows the OS', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
 
   let grid = await openSettings(page)
@@ -140,7 +120,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
   await page.getByTestId('system-dark').selectOption('gruvbox-dark')
   assert.deepEqual(await html(page), { theme: 'system', palette: 'github-light' })
   await page.emulateMedia({ colorScheme: 'dark' })
-  await until(async () => (await html(page)).palette === 'gruvbox-dark', 5000, 'OS dark')
+  await poll(async () => (await html(page)).palette === 'gruvbox-dark', 5000, 'timed out: OS dark')
   await page.waitForTimeout(350)
   const systemDark = await shot(page, 'themes-settings-system-dark')
   await closeSettings(page)
@@ -148,7 +128,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   assert.deepEqual(await html(page), { theme: 'system', palette: 'gruvbox-dark' })
   await page.emulateMedia({ colorScheme: 'light' })
-  await until(async () => (await html(page)).palette === 'github-light', 5000, 'OS light')
+  await poll(async () => (await html(page)).palette === 'github-light', 5000, 'timed out: OS light')
 
   // Phone: two columns of chips, touch targets at least 36px tall, no sideways overflow.
   await page.setViewportSize({ width: 390, height: 844 })
@@ -173,7 +153,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
 })
 
 test('every theme: the main screen', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   await chat(page, 'theme tour')
   const backgrounds = new Set()
   for (const id of THEMES) {
@@ -196,7 +176,7 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
   // Headless Chromium hides scrollbars by default; show them here.
   const visible = await chromium.launch({ headless: true, executablePath: process.env.MOGU_CHROMIUM || undefined, ignoreDefaultArgs: ['--hide-scrollbars'] })
   after(() => visible.close())
-  const { context, page, errors } = await open(visible, server.base, { width: 1280, height: 480 })
+  const { context, page, errors } = await open(visible, site.base, { width: 1280, height: 480 })
   for (let i = 1; i <= 10; i++) {
     if (i > 1) await page.getByTestId('new-session').first().click()
     await chat(page, 'scroll ' + i)

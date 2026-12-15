@@ -164,13 +164,9 @@ func (s *Server) loadTimelineUsing(ctx context.Context, id string, ms []catalog.
 	proj := map[int]session.ProjectedSpan{}
 	external := map[int]bool{}
 	last := map[driver.NativeKey]int{}
-	for i, g := range plan.segments {
+	for i := first; i < len(plan.segments); i++ {
+		g := plan.segments[i]
 		last[g.Key] = i
-	}
-	for i, g := range plan.segments {
-		if i < first {
-			continue
-		}
 		if g.State == "sealed" && (g.Tail.Cursor == "" || g.Tail.Fingerprint == "") {
 			continue
 		}
@@ -238,10 +234,8 @@ func (s *Server) loadTimelineUsing(ctx context.Context, id string, ms []catalog.
 			transfer[t.TargetSegment] = t
 		}
 	}
-	for i, g := range plan.segments {
-		if i < first {
-			continue
-		}
+	for i := first; i < len(plan.segments); i++ {
+		g := plan.segments[i]
 		if i > 0 && i == len(plan.segments)-1 && out.prefix == nil {
 			out.prefix = &sealedProjection{scans: scans, items: out.items[:len(out.items):len(out.items)], count: out.count, members: slices.Clone(ms), segments: slices.Clone(plan.segments[:i]), transfers: plan.transfers, tails: sealed}
 			out.items = out.prefix.items
@@ -327,10 +321,7 @@ func (s *Server) stripTimelineInput(g catalog.Segment, t catalog.Transfer, p *se
 	found := false
 	for n, v := range p.Items {
 		if p.ItemEntries[n] == r.ID {
-			if v.Role != "user" {
-				return false
-			}
-			if found {
+			if v.Role != "user" || found {
 				return false
 			}
 			found = true
@@ -351,10 +342,10 @@ func (h *handle) installTimeline(t timelineProjection) {
 	h.routes.displayKey, h.routes.displaySegment = t.activeKey, t.activeSegment
 	if h.routes.writer == nil {
 		h.state.Model, h.state.Thinking = t.model, t.thinking
-	}
-	if h.routes.writer == nil && t.activeKey.Kind == "codex" {
-		h.state.Stats = session.Stats{}
-		h.s.contexts.restore(&h.state.Stats, t.activeKey, t.activeFingerprint)
+		if t.activeKey.Kind == "codex" {
+			h.state.Stats = session.Stats{}
+			h.s.contexts.restore(&h.state.Stats, t.activeKey, t.activeFingerprint)
+		}
 	}
 	h.replayDisplay()
 	h.routes.historyGap = hasHistoryGap(t.items)

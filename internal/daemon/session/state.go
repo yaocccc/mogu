@@ -4,8 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"hash"
 	"maps"
 	"slices"
 	"strconv"
@@ -66,13 +67,23 @@ type entry struct {
 
 func keyOf(m message) string { return m.key(m.contentBlocks()) }
 
+// Hash the encoder's output directly, without copying a potentially large
+// tool result or image into a second buffer. Compact JSON contains no literal
+// line feeds, so dropping the encoder's final LF preserves the Marshal key.
+type keyHash struct{ hash.Hash }
+
+func (h keyHash) Write(p []byte) (int, error) {
+	h.Hash.Write(bytes.TrimSuffix(p, []byte{'\n'}))
+	return len(p), nil
+}
+
 func (m message) key(parts []content) string {
 	// Several queued messages can share Date.now(). Include canonical content,
 	// not just the timestamp, so distinct messages never overwrite each other.
 	// Encode the canonical blocks directly in the original wire-field order.
-	// Marshaling them to RawMessage first would compact and copy the same
-	// multi-MB tool/image content again in the outer Marshal.
-	b, err := json.Marshal(struct {
+	h := keyHash{sha256.New()}
+	enc := json.NewEncoder(h)
+	err := enc.Encode(struct {
 		Role       string    `json:"role"`
 		CustomType string    `json:"customType,omitempty"`
 		Content    []content `json:"content"`
@@ -82,9 +93,12 @@ func (m message) key(parts []content) string {
 		// A partial block may contain invalid raw arguments. The original
 		// two-step encoder then hashed a null content field, not an empty key.
 		m.Content, _ = json.Marshal(parts)
-		b, _ = json.Marshal(messageJSON(m))
+		h.Reset()
+		_ = enc.Encode(messageJSON(m))
 	}
-	return fmt.Sprintf("%s:%x", m.Role, sha256.Sum256(b))
+	var digest [sha256.Size * 2]byte
+	hex.Encode(digest[:], h.Sum(nil))
+	return m.Role + ":" + string(digest[:])
 }
 func blocks(raw json.RawMessage) []content {
 	parts, _ := parseBlocks(raw)
@@ -352,24 +366,23 @@ func (s *State) LoadMessages(raw json.RawMessage) error {
 		}
 	}
 	for _, m := range v.Messages {
-		k := keyOf(m)
-		if known[k] {
-			continue
+		parts := m.contentBlocks()
+		if k := m.key(parts); !known[k] {
+			s.appendLive("message", k, m).projectBlocks(parts)
+			known[k] = true
 		}
-		s.appendLive("message", k, m)
-		known[k] = true
 	}
 	s.project()
 	return nil
 }
-func (s *State) appendLive(prefix, key string, m message) string {
+func (s *State) appendLive(prefix, key string, m message) *record {
 	s.serial++
 	id := prefix + "-" + strconv.FormatUint(s.serial, 10)
 	if key != "" {
 		s.aliases[key] = id
 	}
 	s.live = append(s.live, record{id: id, key: key, msg: m})
-	return id
+	return &s.live[len(s.live)-1]
 }
 
 type assistantUpdate struct {
@@ -389,6 +402,13 @@ type event struct {
 	Args, PartialResult        json.RawMessage
 	Steering, FollowUp         []string
 	Name, Level                string
+}
+
+func (u assistantUpdate) final() (json.RawMessage, bool) {
+	if u.Type == "error" {
+		return u.Error, true
+	}
+	return u.Message, u.Type == "done"
 }
 
 // Batch-local state never escapes to a checkpoint or another projector.
@@ -422,8 +442,10 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 			pending = assistantUpdate{}
 		}
 	}
+	var e event
 	for _, raw := range events {
-		var e event
+		// Reuse only the envelope, never slices held by an earlier event.
+		e = event{}
 		if json.Unmarshal(raw, &e) != nil {
 			if working != nil {
 				working.Apply(raw, now)
@@ -497,11 +519,7 @@ func (s *eventBatch) applyEvent(e event) {
 			break
 		}
 		u := e.AssistantMessageEvent
-		if u.Type == "done" || u.Type == "error" {
-			r := u.Message
-			if u.Type == "error" {
-				r = u.Error
-			}
+		if r, final := u.final(); final {
 			var m message
 			if json.Unmarshal(r, &m) == nil && m.Role != "" {
 				s.upsert(m, true)
@@ -578,14 +596,11 @@ func (s *eventBatch) upsert(m message, finished bool) {
 				m.IsError = cmp.Or(m.IsError, r.msg.IsError)
 				k = keyOf(m)
 			}
-			old := r.key
-			r.msg = m
-			r.projection = nil
-			r.key = k
-			s.aliases[k] = r.id
-			if old != k {
-				delete(s.aliases, old)
+			if r.key != k {
+				delete(s.aliases, r.key)
 			}
+			r.msg, r.key, r.projection = m, k, nil
+			s.aliases[k] = r.id
 			if finished && r.id == s.active {
 				s.active = ""
 			}
@@ -593,14 +608,14 @@ func (s *eventBatch) upsert(m message, finished bool) {
 			return
 		}
 	}
-	for _, r := range s.records {
-		if r.key == k {
+	for i := range s.records {
+		if s.records[i].key == k {
 			return
 		}
 	}
-	id := s.appendLive("live", k, m)
+	r := s.appendLive("live", k, m)
 	if m.Role == "assistant" && !finished {
-		s.active = id
+		s.active = r.id
 	}
 	s.dirty = true
 }
@@ -617,34 +632,30 @@ func (s *eventBatch) updateBlock(u assistantUpdate) {
 		}
 	}
 	if r == nil {
-		s.active = s.appendLive("live", "", message{Role: "assistant", stream: []content{}})
-		r = &s.live[len(s.live)-1]
+		r = s.appendLive("live", "", message{Role: "assistant", stream: []content{}})
+		s.active = r.id
 	}
 	b := r.msg.contentBlocks()
-	if r.msg.stream != nil {
-		// Checkpoints and background preparations may still hold this
-		// message version. Never mutate their blocks or slice backing array.
-		b = slices.Clone(b)
-	}
-	if extra := u.ContentIndex + 1 - len(b); extra > 0 {
-		b = append(b, make([]content, extra)...)
+	// Checkpoints may still hold the streamed slice. Copy and grow in one step.
+	if r.msg.stream != nil || u.ContentIndex >= len(b) {
+		next := make([]content, max(len(b), u.ContentIndex+1))
+		copy(next, b)
+		b = next
 	}
 	c := &b[u.ContentIndex]
 	switch u.Type {
-	case "text_start", "text_delta", "text_end":
+	case "text_start":
 		c.Type = "text"
-		if u.Type == "text_delta" {
-			c.Text += u.Delta
-		} else if u.Type == "text_end" {
-			c.Text = u.Content
-		}
-	case "thinking_start", "thinking_delta", "thinking_end":
+	case "text_delta":
+		c.Type, c.Text = "text", c.Text+u.Delta
+	case "text_end":
+		c.Type, c.Text = "text", u.Content
+	case "thinking_start":
 		c.Type = "thinking"
-		if u.Type == "thinking_delta" {
-			c.Thinking += u.Delta
-		} else if u.Type == "thinking_end" {
-			c.Thinking = u.Content
-		}
+	case "thinking_delta":
+		c.Type, c.Thinking = "thinking", c.Thinking+u.Delta
+	case "thinking_end":
+		c.Type, c.Thinking = "thinking", u.Content
 	case "toolcall_start":
 		c.Type = "toolCall"
 		c.ID = u.ID

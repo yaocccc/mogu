@@ -5,7 +5,6 @@ package daemon_test
 import (
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,12 +39,7 @@ func setupCodex(t *testing.T, cfg map[string]any) fixture {
 func (f fixture) restart(t *testing.T) fixture {
 	t.Helper()
 	f.s.Close()
-	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: codexPi(t)})
-	require.NoError(t, err)
-	srv := httptest.NewServer(s.LocalHandler())
-	t.Cleanup(func() { s.Close(); srv.Close() })
-	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
-	return f
+	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: codexPi(t)})
 }
 
 func (f fixture) codex(t *testing.T, cfg map[string]any) {
@@ -74,9 +68,7 @@ func codexCalls(t *testing.T, f fixture, i proto.SessionInfo) []string {
 	var out []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		var c codexCall
-		if err = json.Unmarshal([]byte(line), &c); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(line), &c))
 		// The proxy's pid is not Pi's; match by the order of starts instead.
 		if i.Session == "" || c.PID == proxyPID(t, f, i) {
 			out = append(out, strings.TrimPrefix(c.Method, "codex-fast.")+" "+c.Level)
@@ -399,12 +391,8 @@ func TestFastPendingLevelSavedOnceByConcurrentWriters(t *testing.T) {
 	na := a.send(proto.MethodSessionNew, proto.SessionNewParams{})
 	nb := b.send(proto.MethodSessionNew, proto.SessionNewParams{})
 	var oa, ob proto.SessionOpened
-	if e := a.wait(na, &oa); e != nil {
-		t.Fatal(e)
-	}
-	if e := b.wait(nb, &ob); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(na, &oa)
+	b.mustWait(nb, &ob)
 	a.until(oa.Session.Session, 3*time.Second, fastIs("fast"))
 	b.until(ob.Session.Session, 3*time.Second, fastIs("fast"))
 	all := codexCalls(t, f, proto.SessionInfo{})

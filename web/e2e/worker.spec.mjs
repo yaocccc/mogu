@@ -2,22 +2,12 @@
 // fake Pi. Run with the Worker bridge on:
 //
 //   MOGU_TEST_BRIDGE=worker bash scripts/e2e.sh e2e/worker.spec.mjs
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { launch, open, send, serve, shot } from './helpers.mjs'
+import { browserFixture, send, shot } from './helpers.mjs'
 
-let server
-let browser
-
-before(async () => {
+const site = browserFixture(() => {
   if (process.env.MOGU_TEST_BRIDGE !== 'worker') throw new Error('run with MOGU_TEST_BRIDGE=worker')
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
 })
 
 const inspector = (page) => page.getByTestId('inspector')
@@ -38,7 +28,7 @@ async function pinWorker(page) {
 
 test('a Worker task conversation grows live to completed, read-only', async () => {
   const reads = []
-  const { context, page, errors } = await open(browser, server.base, undefined, { onSocket(ws) {
+  const { context, page, errors } = await site.open(undefined, { onSocket(ws) {
     const ids = new Set()
     ws.on('framesent', e => { const f=JSON.parse(e.payload); if (f.method === 'session.workerTranscript') ids.add(f.id) })
     ws.on('framereceived', e => { const f=JSON.parse(e.payload); if (ids.delete(f.id)) reads.push(f.error?.reason || f.error?.code || 'ok') })
@@ -104,7 +94,7 @@ test('a Worker task conversation grows live to completed, read-only', async () =
 })
 
 test('unreadable recordings fall back to the brief or keep what was read', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker-broken')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
@@ -143,7 +133,7 @@ test('unreadable recordings fall back to the brief or keep what was read', async
 })
 
 test('tool details open in the pane and close with Esc', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-big')
   // /mogu-big ends with a single bash call (earlier calls sit in folded groups).
@@ -164,7 +154,7 @@ test('tool details open in the pane and close with Esc', async () => {
 })
 
 test('fork from a turn opens a new tab and keeps the source', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   await page.getByTestId('home').waitFor()
   await send(page, 'FORK_FIRST_TURN')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
@@ -212,7 +202,7 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
 })
 
 test('phone: the pane covers the screen', async () => {
-  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 })
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker')
   const row = page.getByTestId('worker-task').first()
@@ -232,7 +222,7 @@ test('phone: the pane covers the screen', async () => {
 })
 
 test('dark theme', async () => {
-  const { context, page, errors } = await open(browser, server.base, { width: 1440, height: 900 }, { colorScheme: 'dark' })
+  const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker-broken')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })

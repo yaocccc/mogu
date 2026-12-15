@@ -145,12 +145,7 @@ func TestRecentDeleteLabelFollowsLanguage(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	m.setLanguage(i18n.English)
-	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
-	_, layout := sideLayout(m)
-	m.update(tea.MouseMotionMsg{X: m.sideX() + 3, Y: layout.HistoryStart})
-	box, ok := m.sidebarTooltipBox()
-	require.That(t, ok, "no tooltip")
-	dx, dy, dw := box.deleteRect()
+	dx, dy, dw := hoverRecentDelete(t, m)
 	require.Thatf(t, dw == ansi.StringWidth(" Delete "), "delete width %d", dw)
 	m.update(tea.MouseMotionMsg{X: dx + dw - 1, Y: dy})
 	mustContain(t, m, " Delete ")

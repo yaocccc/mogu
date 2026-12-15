@@ -61,11 +61,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 			w := f.connect(t)
 			defer w.c.CloseNow()
 			w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-			list := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cwd})
-			rs := map[string]string{}
-			for _, r := range list.Routes {
-				rs[r.BackendID] = r.RouteID
-			}
+			rs := w.routesByBackend(cwd)
 			open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "create", "cwd": cwd, "routeId": rs["a"]})
 			h := open.Session.Session
 			meta := w.snapshot(h).Meta
@@ -93,10 +89,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				return
 			}
 			require.NoError(t, a.Emit(src, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
-			waitFor(t, time.Second, "source complete", func() bool {
-				w.call("operations.get", map[string]string{"operationId": "prior"}, &op)
-				return op.State == "completed"
-			})
+			w.waitCompleted(t, &op, "prior", time.Second, "source complete")
 			pick := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "expectedSelectionVersion": meta.SelectionVersion, "routeId": rs["b"]})
 			req["routeId"], req["operationId"], req["text"], req["expectedSelectionVersion"] = rs["b"], "switch", "next", pick.SelectionVersion
 			want := "failed"
@@ -123,9 +116,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				_ = reader.snapshot(h)
 				require.That(t, b.Counts().Opened == 0, "opened target before Close finished")
 				slow.unblock()
-				if err := w.wait(id, &op); err != nil {
-					t.Fatal(err)
-				}
+				w.mustWait(id, &op)
 			} else {
 				w.call("session.submit", req, &op)
 			}
@@ -161,10 +152,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 					binding := <-b.opened
 					require.NoError(t, b.Emit(binding, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "late", Text: b.Dispatches()[0].Text}))
 					require.NoError(t, b.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
-					waitFor(t, time.Second, "terminal without verification", func() bool {
-						w.call("operations.get", map[string]string{"operationId": "switch"}, &op)
-						return op.State == "completed"
-					})
+					w.waitCompleted(t, &op, "switch", time.Second, "terminal without verification")
 					want = "completed"
 					events, _ := json.Marshal(w.events)
 					require.That(t, !strings.Contains(string(events), "Historical reference only;"), "unverified prefix in streamed events")
@@ -177,9 +165,7 @@ func TestMultiBackendDispatchFailClosed(t *testing.T) {
 				}
 				w.fails(proto.CodeUnavailable, "session.resumePending", map[string]string{"session": h})
 				_ = w.c.CloseNow()
-				if e = s.Close(); e != nil {
-					t.Fatal(e)
-				}
+				require.NoError(t, s.Close())
 				s = nil
 				s, e = daemon.NewLegacyFixture(cfg)
 				require.NoError(t, e)

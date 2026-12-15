@@ -98,6 +98,21 @@ func TestTranscriptCachePreservesHiddenAndEmptySections(t *testing.T) {
 	}
 }
 
+func TestTranscriptCacheMeasuresGapsBetweenAssistantMessages(t *testing.T) {
+	items := []view.Item{
+		{ID: "a", Role: "assistant", Text: "**宽**\n\ntrailing paragraph"},
+		{ID: "tool", Role: "tool", ToolName: "read", Text: "output"},
+		{ID: "b", Role: "assistant", Text: "```go\nvar x int\n```", Thinking: "reasoning", Error: true},
+		{ID: "c", Role: "assistant", Text: "more\n\ntext"},
+	}
+	var cache TranscriptCache
+	opts := Options{Width: 80, ShowThinking: true}
+	for _, s := range []string{"reasoning", "the widest row is now between two cached messages", ""} {
+		items[2].Thinking = s
+		assertCachedTranscript(t, &cache, items, testTheme(), opts)
+	}
+}
+
 func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) {
 	var cache TranscriptCache
 	opts := Options{Width: 80}

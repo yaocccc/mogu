@@ -207,26 +207,10 @@ func claudeQuotas(cl claude.Snapshot) []driver.PlanQuota {
 
 var tokenLike = regexp.MustCompile(`[a-z0-9]{32,}`)
 
-// modelSlug maps a public model name to [a-z0-9-]{1,48}; anything that looks
-// like an opaque token collapses to a generic key.
+// modelSlug derives a short key from a public model name. Anything that
+// looks like an opaque token collapses to a generic key.
 func modelSlug(name string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(name) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			dash = false
-			b.WriteRune(r)
-		} else {
-			dash = true
-		}
-		if b.Len() >= 48 {
-			break
-		}
-	}
-	slug := strings.TrimRight(b.String(), "-")
+	slug := driver.UsageItemSlug(name, 48)
 	if slug == "" || tokenLike.MatchString(slug) {
 		return "model"
 	}

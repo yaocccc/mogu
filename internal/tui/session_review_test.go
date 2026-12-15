@@ -415,36 +415,30 @@ func TestApprovalKeyboardKeepsDraftAndImage(t *testing.T) {
 }
 
 func TestResumeDeleteReferencedCodex(t *testing.T) {
-	m, d := modelFixture(t)
-	m.logical = true
-	row := proto.SessionSummary{LogicalID: "id", Name: "sample", DeleteAll: "members"}
-	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil
-	})
-	d.on(proto.MethodSessionsDelete, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "delete_referenced"}
-	})
-	drain(t, m, m.openResume(false))
-	expect(t, d, proto.MethodSessionsList, nil)
-	press(t, m, key('d', tea.ModCtrl))
-	press(t, m, key('y'))
-	var del proto.SessionsDeleteParams
-	expect(t, d, proto.MethodSessionsDelete, &del)
-	require.That(t, del.LogicalID == row.LogicalID && del.DeleteAll == row.DeleteAll && !del.Force && del.File == "", del)
+	m, d := resumeDeleteFallback(t, "members", "delete_referenced")
 	mustContain(t, m, "分支", "仅归档")
 	press(t, m, key('n'))
 	noRequest(t, d)
 }
 
 func TestResumeDeleteAllRequiresConfirmation(t *testing.T) {
+	m, d := resumeDeleteFallback(t, "confirmed-set", "hide_only")
+	mustContain(t, m, "仅归档")
+	noRequest(t, d)
+	press(t, m, key('y'))
+	expect(t, d, proto.MethodSessionsHide, nil)
+}
+
+func resumeDeleteFallback(t *testing.T, deleteAll, reason string) (*Model, *fakeDaemon) {
+	t.Helper()
 	m, d := modelFixture(t)
 	m.logical = true
-	row := proto.SessionSummary{LogicalID: "id", Name: "sample", DeleteAll: "confirmed-set"}
+	row := proto.SessionSummary{LogicalID: "id", Name: "sample", DeleteAll: deleteAll}
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil
 	})
 	d.on(proto.MethodSessionsDelete, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "hide_only"}
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason}
 	})
 	drain(t, m, m.openResume(false))
 	expect(t, d, proto.MethodSessionsList, nil)
@@ -454,9 +448,6 @@ func TestResumeDeleteAllRequiresConfirmation(t *testing.T) {
 	press(t, m, key('y'))
 	var del proto.SessionsDeleteParams
 	expect(t, d, proto.MethodSessionsDelete, &del)
-	require.That(t, del.DeleteAll == row.DeleteAll && del.LogicalID == row.LogicalID && !del.Force && del.File == "", del)
-	mustContain(t, m, "仅归档")
-	noRequest(t, d)
-	press(t, m, key('y'))
-	expect(t, d, proto.MethodSessionsHide, nil)
+	require.That(t, del.LogicalID == row.LogicalID && del.DeleteAll == row.DeleteAll && !del.Force && del.File == "", del)
+	return m, d
 }

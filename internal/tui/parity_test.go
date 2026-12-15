@@ -168,18 +168,23 @@ func testSidebarAndTodoWheel(t *testing.T, right bool) {
 	require.That(t, m.cur.todoScroll == 3 && after.HistoryOffset == 3, m.cur.todoScroll, after)
 }
 
+func hoverRecentDelete(t *testing.T, m *Model) (x, y, width int) {
+	t.Helper()
+	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
+	_, layout := sideLayout(m)
+	move(m, m.sideX()+3, layout.HistoryStart)
+	box, ok := m.sidebarTooltipBox()
+	require.That(t, ok, "no tooltip")
+	return box.deleteRect()
+}
+
 func TestSidebarDeleteFromTooltip(t *testing.T) { bothSides(t, testSidebarDeleteFromTooltip) }
 
 func testSidebarDeleteFromTooltip(t *testing.T, right bool) {
 	m, d := wideFixture(t)
 	m.opts.SidebarRight = right
 	focusLive(t, m, d, "a")
-	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
-	_, layout := sideLayout(m)
-	m.update(tea.MouseMotionMsg{X: m.sideX() + 3, Y: layout.HistoryStart})
-	box, ok := m.sidebarTooltipBox()
-	require.That(t, ok, "no tooltip")
-	dx, dy, _ := box.deleteRect()
+	dx, dy, _ := hoverRecentDelete(t, m)
 	m.update(tea.MouseMotionMsg{X: dx + 1, Y: dy})
 	mustContain(t, m, "删除")
 	drain(t, m, m.update(tea.MouseClickMsg{X: dx + 1, Y: dy, Button: tea.MouseLeft}))
@@ -319,12 +324,7 @@ func TestDeleteLabelIsNotRed(t *testing.T) {
 		m, d := wideFixture(t)
 		m.opts.SidebarRight = right
 		focusLive(t, m, d, "a")
-		m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
-		_, layout := sideLayout(m)
-		m.update(tea.MouseMotionMsg{X: m.sideX() + 3, Y: layout.HistoryStart})
-		box, ok := m.sidebarTooltipBox()
-		require.That(t, ok, "no tooltip")
-		dx, dy, _ := box.deleteRect()
+		dx, dy, _ := hoverRecentDelete(t, m)
 		th := m.opts.Theme
 		m.update(tea.MouseMotionMsg{X: dx - 1, Y: dy})
 		if v := m.View().Content; !strings.Contains(v, paint(m.recentDeleteLabel(), th.Muted)) || strings.Contains(v, paint(m.recentDeleteLabel(), th.Error)) {

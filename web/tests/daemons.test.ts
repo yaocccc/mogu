@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
-import { FakeSocket, flush, info } from './helpers'
+import { answerDaemonBootstrap, flush, info, loadPageStores, scriptedSockets } from './helpers'
 
 const NS = 'mogu.web.v1'
 const A = 'ws://127.0.0.1:8765/ws'
@@ -11,35 +11,20 @@ async function setup() {
   vi.resetModules()
   localStorage.clear()
   sessionStorage.clear()
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const workspace = await import('@/stores/workspace')
-  const sessions = await import('@/stores/sessions')
+  const { connection, daemonStore, workspace, sessions } = await loadPageStores()
   const ui = await import('@/stores/ui')
   const store = await import('@/stores/daemons')
   daemonStore.installDaemonStore()
   workspace.installWorkspaceStore()
   sessions.installSessionStore()
-  const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url, secret) => {
-    const s = new FakeSocket(url, secret)
-    sockets.push(s)
-    return s
-  })
-  const sock = () => sockets[sockets.length - 1]
+  const { sockets, sock } = scriptedSockets(connection.setSocketFactory)
   /** open answers daemon.info on the newest socket and the bootstrap calls. */
   async function open(over: Record<string, unknown> = {}, live: unknown[] = []) {
     const s = sock()
     s.open()
     s.reply(s.request(Methods.DaemonInfo)!.id!, info(over))
     await flush(10)
-    for (const [m, r] of [
-      [Methods.SessionsLive, { sessions: live }],
-      [Methods.ProjectsList, { projects: [] }],
-    ] as const) {
-      const f = s.sent.find((x) => x.method === m)
-      if (f) s.reply(f.id!, r)
-    }
+    answerDaemonBootstrap(s, live)
     await flush(10)
     return s
   }

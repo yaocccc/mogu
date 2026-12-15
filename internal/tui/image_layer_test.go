@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -37,9 +38,7 @@ while IFS= read -r line; do
 done
 echo end >> "$LAYER_LOG"
 `
-	if err := os.WriteFile(filepath.Join(dir, "ueberzugpp"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ueberzugpp"), []byte(script), 0700))
 	layer := newImageLayer()
 	if !layer.available() {
 		t.Fatal("fake ueberzugpp unavailable")

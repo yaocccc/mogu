@@ -66,9 +66,7 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	raw := string(a.replies[id].Result)
 	require.Thatf(t, !strings.Contains(raw, "SECRET") && !strings.Contains(raw, "baseUrl"), "credentials or base URL leaked: %s", raw)
 	var draft proto.ModelsPreviewResult
-	if e := a.wait(id, &draft); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(id, &draft)
 	want := proto.ModelsPreviewResult{
 		Current:  view.ModelInfo{ID: "fixture-model", Name: "Fixture Model", Provider: "test", ContextWindow: 1000},
 		Thinking: "high",

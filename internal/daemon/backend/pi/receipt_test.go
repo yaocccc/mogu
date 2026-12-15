@@ -58,8 +58,7 @@ func TestMultiBackendPiCorrelatedReceipt(t *testing.T) {
 	receiptPeer(t, f)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	b, err := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	require.NoError(t, err)
+	b := f.resume(t, ctx)
 	defer b.Close()
 	var expected []string
 	for _, tc := range []struct {
@@ -85,8 +84,7 @@ func TestMultiBackendPiWriteBarrier(t *testing.T) {
 	receiptPeer(t, f)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	b, err := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	require.NoError(t, err)
+	b := f.resume(t, ctx)
 	defer b.Close()
 	live := b.(*liveBinding)
 	verify := live.verify

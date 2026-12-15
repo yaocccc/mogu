@@ -49,7 +49,12 @@ func (m *inspectionMessage) UnmarshalJSON(raw []byte) error {
 // running agent from an interrupted run, or observe unpersisted tree navigation.
 // Errors are deliberately not interpreted as a completed conversation.
 func UnfinishedFile(path string) (bool, error) {
-	msg, err := inspectBranchTail(path, false)
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	msg, err := inspectBranchReader(f, path, false)
 	if err != nil {
 		return false, err
 	}
@@ -69,14 +74,6 @@ func TimedBranchEvidence(r io.Reader) (role, stop string, terminalMS, userMS int
 	return msg.Role, msg.StopReason, int64(msg.Timestamp), int64(msg.nearestUser), err
 }
 
-func inspectBranchTail(path string, strict bool) (tail inspectionMessage, err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return tail, err
-	}
-	defer f.Close()
-	return inspectBranchReader(f, path, strict)
-}
 func inspectBranchReader(src io.Reader, path string, strict bool) (tail inspectionMessage, err error) {
 	const limit = 512 << 20
 	limited := &io.LimitedReader{R: src, N: limit + 1}

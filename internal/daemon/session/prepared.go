@@ -42,7 +42,6 @@ func (p *PreparedSnapshot) LiveSettings() (provider, model, thinking string, ok 
 }
 
 func (p *PreparedSnapshot) HasEntries() bool { return p.hasEntries }
-func (p *PreparedSnapshot) HasState() bool   { return len(p.stateData) > 0 }
 
 func (s historyState) clone() historyState {
 	s.records = slices.Clone(s.records)

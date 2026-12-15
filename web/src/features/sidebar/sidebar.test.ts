@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { Methods } from '@/protocol/types'
-import type { Frame, SessionInfo, SessionSummary, PlanStep } from '@/protocol/types'
-import { FakeSocket, flush, info, snapshot } from '../../../tests/helpers'
+import type { SessionInfo, SessionSummary, PlanStep } from '@/protocol/types'
+import { connectTestDaemon, flush, info, loadPageStores, scriptedSockets, snapshot, startTestDaemon, trackRequests } from '../../../tests/helpers'
 import {
   daemonAddress,
   daemonDisplayName,
@@ -166,38 +166,13 @@ async function boot(projects: unknown[] = [], over: Record<string, unknown> = {}
   vi.resetModules()
   localStorage.clear()
   sessionStorage.clear()
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const workspace = await import('@/stores/workspace')
-  const sessions = await import('@/stores/sessions')
+  const { connection, daemonStore, workspace, sessions } = await loadPageStores()
   daemonStore.installDaemonStore()
   workspace.installWorkspaceStore()
   sessions.installSessionStore()
-  const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url) => {
-    const s = new FakeSocket(url)
-    sockets.push(s)
-    return s
-  })
-  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
-  const sock = () => sockets[sockets.length - 1]
-  sock().open()
-  sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))
-  await flush()
-  const enable = sock().request(Methods.ClientEnableFeatures)
-  if (enable) sock().reply(enable.id!, enable.params)
-  await ready
-  await flush()
-  const answered = new Set<number>()
-  const pending = (method: string): Frame | undefined => sock().sent.find((f) => f.method === method && !answered.has(f.id!))
-  async function reply(method: string, result: unknown) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method + ' in ' + sock().methods().join(','))
-    answered.add(f.id!)
-    sock().reply(f.id!, result)
-    await flush(10)
-    return f
-  }
+  const { sock } = scriptedSockets(connection.setSocketFactory)
+  await connectTestDaemon(connection, sock, over)
+  const { pending, reply } = trackRequests(sock)
   await reply(Methods.SessionsLive, { sessions: [] })
   await reply(Methods.ProjectsList, { projects })
   return { daemonStore, workspace, sessions, sock, reply, pending }
@@ -796,19 +771,11 @@ describe('project selection', () => {
       const workspace = await import('@/stores/workspace')
       daemonStore.installDaemonStore()
       workspace.installWorkspaceStore()
-      const sockets: FakeSocket[] = []
-      connection.setSocketFactory((url) => {
-        const s = new FakeSocket(url)
-        sockets.push(s)
-        return s
-      })
-      const ready = connection.connect({ url: 'wss://x/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
-      sockets[0].open()
-      sockets[0].reply(sockets[0].request(Methods.DaemonInfo)!.id!, info())
-      await ready
+      const { sock } = scriptedSockets(connection.setSocketFactory)
+      await startTestDaemon(connection, sock, undefined, 'wss://x/ws')
       await flush()
-      const f = sockets[0].request(Methods.ProjectsList)!
-      sockets[0].fail(f.id!, 'unknown_method')
+      const f = sock().request(Methods.ProjectsList)!
+      sock().fail(f.id!, 'unknown_method')
       await flush(10)
       return { daemonStore, workspace }
     })()

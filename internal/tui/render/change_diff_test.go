@@ -35,8 +35,8 @@ func TestChangeContentWidthAndSingleLine(t *testing.T) {
 		})
 	}
 	styled := &changeLine{kind: '+', styled: paint(long, testTheme().Success)}
-	rows := changeCell(styled, 1, 40, 1, "", testTheme())
-	require.That(t, len(rows) == 1 && ansi.StringWidth(rows[0]) <= 40, "styled wide-character code must truncate safely")
+	row := changeCell(styled, 1, 40, 1, testTheme())
+	require.That(t, !strings.Contains(row, "\n") && ansi.StringWidth(row) <= 40, "styled wide-character code must truncate safely")
 }
 
 func TestWriteTailFold(t *testing.T) {

@@ -220,7 +220,6 @@ export function statusText(s: PollState): string {
 export function incompleteNote(s: PollState): string {
   let note = t('Incomplete recording', '记录不完整')
   if (s.status) note += ' · ' + s.status
-  if (s.failed) note += ' · ' + reasonText(s.reason) + t(' · keeping what was read', ' · 保留已读取内容')
-  else if (s.reason) note += ' · ' + reasonText(s.reason)
-  return note
+  if (s.failed || s.reason) note += ' · ' + reasonText(s.reason)
+  return s.failed ? note + t(' · keeping what was read', ' · 保留已读取内容') : note
 }

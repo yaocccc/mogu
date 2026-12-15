@@ -199,11 +199,7 @@ func (v *Renderer) workerUsage(task map[string]any) {
 	// Match the transcript's ↑/↓ token vocabulary, retaining exact values.
 	var parts []string
 	for _, key := range []string{"lastInput", "input", "output", "turns", "cacheRead", "cacheWrite", "contextTokens"} {
-		value, exists := usage[key]
-		if !exists {
-			continue
-		}
-		switch value.(type) {
+		switch value := usage[key].(type) {
 		case json.Number, float64:
 			prefix := ""
 			if key == "lastInput" {
@@ -233,16 +229,13 @@ func (v *Renderer) workerActivity(value any, last bool) {
 	activity = copyMap(activity)
 	status := stringField(activity, "status")
 	icon, color := WorkerStatusStyle(status, v.Theme)
-	label := stringField(activity, "label")
+	label := stringField(activity, "label", "type")
 	if status == "" && stringField(activity, "type") == "thinking" {
 		icon, color = "!", v.Theme.Thinking
 	}
 	branch, continuation := "├ ", "│ "
 	if last {
 		branch, continuation = "└ ", "  "
-	}
-	if label == "" {
-		label = stringField(activity, "type")
 	}
 	v.workerIndented(branch, strings.TrimSpace(icon+" "+label), color)
 	if _, ok := activity["label"].(string); ok {

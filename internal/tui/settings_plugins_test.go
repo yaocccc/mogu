@@ -36,12 +36,12 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	require.That(t, ok && page.list == nil && p.options[0].value == "lua/example", "Shift+Tab did not open the catalog")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, page.list != nil && p.options[0].value == "enabled", "Enter did not open the plugin")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	press(t, m, key(tea.KeyLeft))
 	require.That(t, page.list == nil && p.stash == page && p.options[0].value == "lua/example", "left did not return to the catalog")
 	press(t, m, key(tea.KeyLeft))
 	require.That(t, m.top() == p && p.settings.group == "terminal", "left did not switch to the previous group")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	// Right leaves an open plugin for the next group without toggling it.
 	press(t, m, key(tea.KeyRight))
@@ -51,7 +51,7 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	require.That(t, page.list != nil, "Enter did not open the plugin")
 	press(t, m, key(tea.KeyRight))
 	require.That(t, m.top() == p && p.settings.group == "connection", "right did not switch groups")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
@@ -72,7 +72,7 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	})
 	p := openSetting(t, m)
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	drain(t, m, m.switchSettings(p, "plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
 	require.That(t, p.options[0].label == "example" && p.options[0].hint == "静态 简介", p.options[0])
@@ -98,47 +98,47 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	toggle := tea.Mouse{X: m.lay.mainX + hit.x + hit.optionRight + 3, Y: hit.y + hit.optionY, Button: tea.MouseLeft}
 	write := m.click(toggle)
 	drain(t, m, m.click(toggle))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	drain(t, m, write)
 	expectPluginState(t, d, "broken", false)
 	mustContain(t, m, "未启用", "缺源", "打开")
 	drain(t, m, m.click(toggle))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	// Clicking a different plugin opens its editor, not the switch.
 	drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY))
 	press(t, m, key('y'))
 	mustContain(t, m, "example", "静态 简介", "插件开关", "所有客户端", "暂无其他配置", "broken")
 	mustNotContain(t, m, "Dashboard 仪表", "y 确认", "缺源", "Sample")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	_, detail := m.renderPopup(p, 70, 16)
 	require.That(t, detail.h == g.h && detail.w == g.w && detail.optionLeft == g.optionRight+3, detail, g)
 	drain(t, m, m.popupClick(p, detail, detail.optionLeft, detail.optionY+detail.rows+1))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	// Before the ack, repeated clicks and keys are not queued for another write.
 	cmd := m.popupClick(p, detail, detail.optionLeft, detail.optionY)
 	drain(t, m, m.popupClick(p, detail, detail.optionLeft, detail.optionY))
 	press(t, m, key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	// The daemon broadcasts plugins.changed before the write's reply. The
 	// reply already carries the new list: no extra read, no second write.
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
 	drain(t, m, cmd)
 	expectPluginState(t, d, plugin.ID, true)
 	mustContain(t, m, "已启用")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	press(t, m, key(tea.KeyEnter))
 	expectPluginState(t, d, plugin.ID, false)
 	mustContain(t, m, "未启用")
 	refresh := event(m, proto.EventPluginsChanged, struct{}{})
 	press(t, m, key(tea.KeyEnter))
 	drain(t, m, m.popupClick(p, detail, detail.optionLeft, detail.optionY))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	drain(t, m, refresh)
 	expect(t, d, proto.MethodPluginsList, nil)
 	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingPluginColumns(t *testing.T) {
@@ -192,7 +192,7 @@ func TestSettingPluginColumns(t *testing.T) {
 			press(t, m, key(tea.KeyDown))
 			// A click using a stale preview cannot target a different plugin.
 			drain(t, m, m.popupClick(p, list, x, list.optionY))
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 			after, moved := render()
 			preview = column(after, x, list.w)
 			require.That(t, moved.optionRight == list.optionRight && strings.Contains(preview, "Plan quotas") && strings.Contains(preview, "Dashboard") && !strings.Contains(preview, "Board notes"), lang, size, preview)
@@ -207,7 +207,7 @@ func TestSettingPluginColumns(t *testing.T) {
 			back, _ := render()
 			require.That(t, slices.Equal(after, back), lang, size, back)
 			drain(t, m, m.switchSettings(p, "appearance"))
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 		}
 	}
 }
@@ -233,7 +233,7 @@ func TestSettingPluginFailureAndLateReplies(t *testing.T) {
 	expectPluginState(t, d, "first", true)
 	mustContain(t, m, "Change unconfirmed")
 	mustNotContain(t, m, "secret")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	// Leave and reopen the very same popup while the first read is pending.
 	old := m.update(key('r'))
 	press(t, m, key(tea.KeyTab))
@@ -256,7 +256,7 @@ func TestSettingPluginFailureAndLateReplies(t *testing.T) {
 	press(t, m, key('y'))
 	mustContain(t, m, "Disconnected", "planUsage meters")
 	mustNotContain(t, m, "first", "Todos position")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingPluginEmptyAndScrolling(t *testing.T) {
@@ -296,7 +296,7 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 		_, back := m.renderPopup(p, size[0], size[1])
 		require.That(t, p.selected == g.first && back.first == g.first && detail.list == nil, size, g, back)
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingPluginDetailsFollowID(t *testing.T) {
@@ -314,7 +314,7 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 	mustContain(t, m, "planUsage", "未启用", "仅本机 TUI", "Dashboard 仪表", "总开关已关闭", "隐藏")
 	mustNotContain(t, m, "Todos 显示位置")
 	require.That(t, !m.pluginMetersVisible("planUsage") && m.pluginMetersVisible("build"))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	// An insertion before the current plugin must not change the editor target.
 	catalog.Plugins = []proto.PluginInfo{build, usage}
@@ -333,13 +333,13 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 	catalog.Plugins = []proto.PluginInfo{usage}
 	refresh := event(m, proto.EventPluginsChanged, struct{}{})
 	press(t, m, key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	drain(t, m, refresh)
 	expect(t, d, proto.MethodPluginsList, nil)
 	mustContain(t, m, "planUsage", "打开")
 	mustContain(t, m, "插件开关") // the remaining plugin's preview
 	mustNotContain(t, m, "build", "停用插件", "y 确认")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingPluginUsageSources(t *testing.T) {
@@ -401,12 +401,12 @@ func TestSettingPluginUsageSources(t *testing.T) {
 	mustContain(t, m, "Syncing")
 	press(t, m, key(tea.KeyEnter), key('r'))
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	drain(t, m, write)
 	checkWrite("fable", true)
 	o, _ := p.chosen()
 	require.That(t, o.label == "pi-fable" && o.detail == "On" && p.options[3].detail == "Off" && m.pluginMetersVisible(usage.ID), p.options)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	// Reorder both columns, rename the selected row and change its state.
 	// A matching item on a different provider or instance must not steal focus.
@@ -425,14 +425,14 @@ func TestSettingPluginUsageSources(t *testing.T) {
 	o, _ = p.chosen()
 	require.That(t, p.title == usage.ID && o.data == moved && o.label == "renamed" && o.detail == "Off", o)
 	drain(t, m, m.popupClick(p, stale, stale.optionLeft, stale.optionY+4))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	press(t, m, key(tea.KeyEscape), key(tea.KeyUp), key(tea.KeyEnter))
 	mustContain(t, m, other.ID, "No usage sources reported yet")
 	mustNotContain(t, m, "No additional settings", "renamed")
 	press(t, m, key(tea.KeyEscape), key(tea.KeyUp), key(tea.KeyEnter))
 	mustContain(t, m, "planTodos", "No additional settings")
 	mustNotContain(t, m, todos.Name, "renamed", "No usage sources")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingPluginUsageSourceScrollingAndFailure(t *testing.T) {
@@ -472,7 +472,7 @@ func TestSettingPluginUsageSourceScrollingAndFailure(t *testing.T) {
 	press(t, m, key('r'))
 	require.That(t, req(t, d).Method == proto.MethodPluginsList)
 	mustContain(t, m, "customID", "remote-0")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSettingPluginLocalPreferencesOnLegacyDaemon(t *testing.T) {
@@ -495,5 +495,5 @@ func TestSettingPluginLocalPreferencesOnLegacyDaemon(t *testing.T) {
 	require.That(t, slices.Equal(got, layout) && title != nil && *title == welcome && slices.Equal(m.opts.Dashboard, layout), got, title)
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.top() == nil, "Esc did not close the plugin group")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }

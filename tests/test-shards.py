@@ -30,10 +30,16 @@ def schedule(names, slots, cache):
         'TestRoutedPiStartedAckOrdering': 3.8,
         'TestHandledReceiptRetries': 3.8,
         'TestDashboardLayoutNeverOverflows': 20 if 'race' in cache.name else 2,
+        'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 2,
+        'TestCloseReclaimsDescendants': 2,
+        'TestClientExitDiagnostic': 2,
+        'TestStartedWriteCancellationInvalidatesTransport': 1,
+        'TestSlowPreACKDialog': 1.4,
+        'TestPreACKDialogRespectsCallerDeadline': 0.8,
     }
     seconds.update(history(cache))
 
-    default = 0.05 if cache.name.startswith('tui-') else 0.35
+    default = 0.35 if cache.name.startswith('daemon-') else 0.05
     costs = {name: seconds.get(name, default) for name in names}
     loads = [0.0] * min(slots, len(names))
     assigned = {}

@@ -144,9 +144,7 @@ func TestLocalCommandDecisionsWire(t *testing.T) {
 	for _, kind := range []string{"command", "permissions"} {
 		for _, yes := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/%v", kind, yes), func(t *testing.T) {
-				r := setup(t)
-				r.config(t, fmt.Sprintf(`{"requests":[%q],"localDecisions":true}`, kind))
-				b := r.open(t, nil)
+				r, b := openConfigured(t, fmt.Sprintf(`{"requests":[%q],"localDecisions":true}`, kind))
 				ev, ack := pending(t, b)
 				a := keyFor(ev)
 				a.Confirmed = &yes
@@ -171,9 +169,7 @@ func TestSessionApprovalWire(t *testing.T) {
 	for _, scope := range []string{"command", "host"} {
 		for choice, action := range []string{"deny", "once", "session", "cancel", "trusted"} {
 			t.Run(scope+"/"+action, func(t *testing.T) {
-				r := setup(t)
-				r.config(t, fmt.Sprintf(`{"requests":["command"],"approvalBeforeAck":true,"sessionApproval":%q}`, scope))
-				b := r.open(t, nil)
+				r, b := openConfigured(t, fmt.Sprintf(`{"requests":["command"],"approvalBeforeAck":true,"sessionApproval":%q}`, scope))
 				ev, ack := pending(t, b)
 				d := ev.Dialog
 				require.That(t, d.Method == "select" && d.CanApproveOnce && d.ApprovalType == "commandExecution" && len(d.Options) == 3, d)
@@ -215,25 +211,28 @@ func TestSessionApprovalWire(t *testing.T) {
 }
 
 func TestWriterTrustRejectsChangedFileScope(t *testing.T) {
-	r := setup(t)
-	r.config(t, `{"approvalBeforeAck":true,"requests":["file"]}`)
-	b := r.open(t, nil)
+	checkChangedFileScope(t, driver.Answer{ApproveOnce: true})
+}
+
+func checkChangedFileScope(t *testing.T, approval driver.Answer) {
+	t.Helper()
+	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["file"]}`)
 	ev, ack := pending(t, b)
 	_, err := b.c.Call(t.Context(), "fixture/patch", map[string]string{"threadId": ev.Source.Key.ID, "itemId": ev.ItemID, "path": "replaced.txt"}, nil)
 	require.NoError(t, err)
 	a := keyFor(ev)
-	a.ApproveOnce = true
-	require.That(t, errors.Is(b.Answer(t.Context(), a), driver.ErrNotFound), "granted a changed file scope")
+	a.ApproveOnce, a.Confirmed = approval.ApproveOnce, approval.Confirmed
+	err = b.Answer(t.Context(), a)
+	require.Thatf(t, errors.Is(err, driver.ErrNotFound), "stale file scope: want not found, got %v", err)
 	checkEnded(t, b, ev)
 	checkACK(t, ack)
-	waitKind(t, b, driver.TurnEnded)
+	ended := waitKind(t, b, driver.TurnEnded)
+	require.That(t, ended.Text == "interrupted", ended.Text)
 	require.That(t, r.count(t, "file-accepted") == 0 && r.count(t, "file-denied") == 1, "stale grant")
 }
 
 func TestNativeResponderExpiry(t *testing.T) {
-	r := setup(t)
-	r.config(t, `{"approvalBeforeAck":true,"requests":["input"],"answerTimeoutMs":150}`)
-	b := r.open(t, nil)
+	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["input"],"answerTimeoutMs":150}`)
 	ev, ack := pending(t, b)
 	require.That(t, ev.Dialog.TimeoutMS <= 150, ev.Dialog)
 	checkEnded(t, b, ev)
@@ -246,9 +245,7 @@ func TestNativeResponderExpiry(t *testing.T) {
 	}
 }
 func TestNativeResponderWithdrawalAndEpoch(t *testing.T) {
-	r := setup(t)
-	r.config(t, `{"requests":["command"],"serverID":"reused"}`)
-	b := r.open(t, nil)
+	r, b := openConfigured(t, `{"requests":["command"],"serverID":"reused"}`)
 	ev, ack := pending(t, b)
 	checkACK(t, ack)
 	old := keyFor(ev)

@@ -1,5 +1,6 @@
 // Shared helpers of the browser e2e tests (run by scripts/e2e.sh).
 import { createServer, request } from 'node:http'
+import { after, before } from 'node:test'
 import { spawn } from 'node:child_process'
 import { mkdirSync, openSync, readFileSync, chmodSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
@@ -53,6 +54,82 @@ export async function serve(dir = env.dist) {
 /** launch starts headless Chromium from the local Playwright cache (never downloads). */
 export async function launch() {
   return chromium.launch({ headless: true, executablePath: process.env.MOGU_CHROMIUM || undefined })
+}
+
+// Each suite still starts its own server and browser and each open creates a new context.
+export function browserFixture(prepare) {
+  let browser, server
+  before(async () => {
+    if (prepare) await prepare()
+    server = await serve()
+    browser = await launch()
+  })
+  after(async () => {
+    try {
+      await browser?.close()
+    } finally {
+      await server?.close()
+    }
+  })
+  return {
+    get browser() { return browser },
+    get base() { return server.base },
+    open: (viewport, opts) => open(browser, server.base, viewport, opts),
+  }
+}
+
+export async function waitBeforeDeadline(fn, ms, what) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (await fn()) return
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  throw new Error('timed out waiting for ' + what)
+}
+
+// These DOM polls get one last observation before checking for expiry.
+export async function poll(fn, ms, timeoutMessage) {
+  const end = Date.now() + ms
+  for (;;) {
+    const value = await fn()
+    if (value) return value
+    if (Date.now() > end) throw new Error(timeoutMessage)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+export class Wire {
+  constructor() {
+    this.next = 1
+    this.pending = new Map()
+  }
+  async connect(onFrame) {
+    const url = new URL(env.url)
+    const credential = await pairCredential('wire')
+    this.ws = secureSocket(url.href, credential)
+    await new Promise((resolve, reject) => {
+      this.ws.onopen = resolve
+      this.ws.onerror = reject
+    })
+    this.ws.onmessage = (e) => {
+      const f = JSON.parse(e.data)
+      onFrame?.(f)
+      if (f.id && this.pending.has(f.id)) {
+        const p = this.pending.get(f.id)
+        this.pending.delete(f.id)
+        if (f.error) p.reject(new Error(f.error.code + ': ' + f.error.message))
+        else p.resolve(f.result)
+      }
+    }
+  }
+  call(method, params) {
+    const id = this.next++
+    this.ws.send(JSON.stringify({ id, method, params }))
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }))
+  }
+  close() {
+    this.ws?.close()
+  }
 }
 
 /**

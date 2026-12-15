@@ -194,12 +194,18 @@ type sidebarView struct {
 }
 
 func (v *sidebarView) cell(s string) string {
-	s = fit(s, v.inner)
-	if v.cells+1 == v.ctx.FocusRow && s != "" {
-		s = rowHighlight(s, v.inner, v.theme)
-	}
 	v.cells++
-	return strings.Repeat(" ", v.padding) + s + strings.Repeat(" ", max(0, v.width-1-v.padding-ansi.StringWidth(s)))
+	// Most rows already fit. Measure them once for both clipping and padding.
+	n := ansi.StringWidth(s)
+	if n > v.inner || v.inner == 0 {
+		s = fit(s, v.inner)
+		n = ansi.StringWidth(s)
+	}
+	if v.cells == v.ctx.FocusRow && s != "" {
+		s = rowHighlight(s, v.inner, v.theme)
+		n = ansi.StringWidth(s)
+	}
+	return strings.Repeat(" ", v.padding) + s + strings.Repeat(" ", max(0, v.width-1-v.padding-n))
 }
 func (v *sidebarView) separator() string {
 	return v.cell(paint(strings.Repeat("─", v.inner), v.theme.Border))

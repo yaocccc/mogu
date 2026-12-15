@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
-import type { Frame, SessionMeta } from '@/protocol/types'
-import { FakeSocket, flush, info, items, snapshot } from './helpers'
+import type { SessionMeta } from '@/protocol/types'
+import { type FakeSocket, connectTestDaemon, flush, info, items, loadPageStores, scriptedSockets, snapshot, trackRequests } from './helpers'
 import { storageKey } from '@/lib/storage'
 
 // Fresh store modules per test: the stores are page singletons.
@@ -11,51 +11,15 @@ async function setup(over: Record<string, unknown> = {}, keepStorage = false, li
     localStorage.clear()
     sessionStorage.clear()
   }
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const workspace = await import('@/stores/workspace')
-  const store = await import('@/stores/sessions')
+  const { connection, daemonStore, workspace, sessions: store } = await loadPageStores()
   const ui = await import('@/stores/ui')
   daemonStore.installDaemonStore()
   workspace.installWorkspaceStore()
   store.installSessionStore()
-  const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url) => {
-    const s = new FakeSocket(url)
-    sockets.push(s)
-    return s
-  })
-  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
-  const sock = () => sockets[sockets.length - 1]
-  sock().open()
-  sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))
-  await flush()
-  const enable = sock().request(Methods.ClientEnableFeatures)
-  if (enable) sock().reply(enable.id!, enable.params)
-  await ready
-  await flush()
-  /** answer the newest unanswered request of a method on the current socket. */
-  const answered = new Set<string>()
-  function pending(method: string): Frame | undefined {
-    const s = sock()
-    return s.sent.find((f) => f.method === method && !answered.has(sockets.indexOf(s) + ':' + f.id))
-  }
-  async function reply(method: string, result: unknown) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method + ' in ' + sock().methods().join(','))
-    answered.add(sockets.indexOf(sock()) + ':' + f.id)
-    sock().reply(f.id!, result)
-    await flush(10)
-    return f
-  }
-  async function fail(method: string, code: string, reason = '', message = code) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method)
-    answered.add(sockets.indexOf(sock()) + ':' + f.id)
-    sock().push({id:f.id!, error:{code, message, reason}})
-    await flush(10)
-    return f
-  }
+  const { sockets, sock } = scriptedSockets(connection.setSocketFactory)
+  await connectTestDaemon(connection, sock, over)
+  const { pending, reply, fail: failRequest } = trackRequests(sock)
+  const fail = (method: string, code: string, reason = '', message = code) => failRequest(method, code, reason, message)
   // Bootstrap calls of the daemon store.
   await reply(Methods.SessionsLive, { sessions: live })
   await reply(Methods.ProjectsList, { projects: [] })
@@ -487,30 +451,20 @@ describe('routed operation recovery', () => {
     } finally { w.unmount() }
   })
 
-  it('explains a blocked history transfer and restores the draft without retry', async () => {
-    const { store, tab, ui, reply, submitId, count } = await routeSetup()
-    const sent = store.send(tab.id, 'continue')
-    await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', state: 'failed', reason: 'handoff_credential_material' })
-    expect(await sent).toBe(false)
-    expect(tab.draft).toBe('continue')
-    expect(ui.ui.toasts.at(-1)?.text).toMatch(/sensitive data|敏感信息/)
-    expect(ui.ui.toasts.at(-1)?.text).toMatch(/Switch back|切回原后端/)
-    expect(count()).toBe(1)
-  })
-
   it.each([
-    ['unsupported_images', /accepts images|支持图片/],
-    ['handoff_unextractable_text', /usable text|无法提取/],
-    ['source_tail_unverified', /source history|原会话末尾/],
-    ['target_unverified', /target session|目标会话/],
-    ['handoff_unverified', /verify the handoff|交接准备/],
-  ] as const)('explains the handoff failure %s without retrying', async (reason, message) => {
+    ['handoff_credential_material', [/sensitive data|敏感信息/, /Switch back|切回原后端/]],
+    ['unsupported_images', [/accepts images|支持图片/]],
+    ['handoff_unextractable_text', [/usable text|无法提取/]],
+    ['source_tail_unverified', [/source history|原会话末尾/]],
+    ['target_unverified', [/target session|目标会话/]],
+    ['handoff_unverified', [/verify the handoff|交接准备/]],
+  ] as const)('explains the handoff failure %s without retrying', async (reason, messages) => {
     const { store, tab, ui, reply, submitId, count } = await routeSetup()
     const sent = store.send(tab.id, 'continue')
     await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', state: 'failed', reason })
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('continue')
-    expect(ui.ui.toasts.at(-1)?.text).toMatch(message)
+    for (const message of messages) expect(ui.ui.toasts.at(-1)?.text).toMatch(message)
     expect(count()).toBe(1)
   })
 

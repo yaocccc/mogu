@@ -1,8 +1,8 @@
 # Contributing to Mogu
 
-[中文](CONTRIBUTING.zh-CN.md) · [README](README.md) · [Documentation](docs/README.md)
+[中文](CONTRIBUTING.zh-CN.md) · [README](README.md) · [Documentation](README.md#documentation)
 
-The daemon (`mogud`) runs Pi and native Codex App Server. The TUI (`mogu`), [browser](web/README.md) and third-party clients all use the [public protocol](docs/protocol.md). This guide covers local development, testing and source releases.
+This guide covers development, testing and source releases. `mogud` runs Pi and native Codex App Server; the TUI (`mogu`), [browser](web/README.md) and third-party clients connect through the [public protocol](docs/protocol.md).
 
 Mogu is open source and developed iteratively. Issues and pull requests are welcome at <https://github.com/yaocccc/mogu>. For larger changes, especially anything in the [roadmap](README.md#roadmap), please open an issue first so the direction can be discussed before you write the code.
 
@@ -30,7 +30,7 @@ internal/require    test assertions
 internal/client     WebSocket client library, no UI
 internal/tui/**     Bubble Tea UI, rendering, input, themes, tui.json
 internal/archtest   dependency direction tests
-examples/           standalone client, backend configurations and webhook receiver
+examples/           standalone protocol client, backend configs and Lua plugins
 web/                browser client (Vue 3, Tailwind CSS; its own npm project, see web/README.md)
 tests/              fake Pi and Codex, e2e-env.sh sandbox, ptyshot (PTY screenshot tool)
 ```
@@ -40,11 +40,12 @@ tests/              fake Pi and Codex, e2e-env.sh sandbox, ptyshot (PTY screensh
 - `view` imports no other package of this module; `proto` imports only `view`; `endpoint` imports only `proto` and `view`.
 - `cmd/mogud` and `internal/daemon/**` never depend on `client`, `tui` or Bubble Tea.
 - `internal/client` never depends on `tui`, `daemon` or Bubble Tea; `cmd/mogu` and `internal/tui/**` never depend on `internal/daemon`.
-- `examples/**` imports no package of this module: an example client depends only on the protocol.
+- `examples/**` imports no package of this module: the [minimal client](examples/minimal-client/main.go) uses only the public protocol.
 - `driver`, `execution` and `catalog` stay independent of the native adapters. Keep SQLite in `internal/daemon/catalog`. The protocol, display model, drivers and clients have no SQLite dependency.
-- The native backend stores the conversation. The catalog tracks identities, aliases and operation receipts. A cross-instance send creates an independent session. See [handoff and recovery](docs/protocol.md#handoff-disclosure) before changing dispatch.
 
-Keep additions to the public protocol backward compatible. Clients ignore unknown fields and events. Bump `proto.Version` only for incompatible changes. When changing the protocol, update the [English](docs/protocol.md) and [Chinese](docs/protocol.zh-CN.md) specifications and the [user guide index](docs/guide.md#protocol-overview) in the same change. Keep the [minimal client](examples/minimal-client/main.go) independent of this module.
+The native backend stores conversations; the catalog tracks identities, aliases and operation receipts. A cross-instance send creates a separate session. Read [handoff disclosure](docs/protocol.md#handoff-disclosure) before changing dispatch.
+
+Keep additions to the public protocol backward compatible. Clients ignore unknown fields and events. Bump `proto.Version` only for incompatible changes. Update the [English](docs/protocol.md) and [Chinese](docs/protocol.zh-CN.md) specs and the user guide index ([English](docs/guide.md#protocol-overview), [Chinese](docs/guide.zh-CN.md#协议概览)) in the same change.
 
 ## Build
 
@@ -66,13 +67,13 @@ make test                                   # All Go tests
 make test-race                              # All race tests; also accepts PKG and RUN
 ```
 
-`make test-changed` compares the working tree with `HEAD`, including staged and non-ignored untracked files. It tests directly edited Go packages, not their dependents. Changes to `go.mod`, `go.sum` or shared test code under `tests/`, or removing a whole package, trigger all Go tests. Web code changes also run `npm test` (run `npm ci` in `web/` first). Add `RACE=1` to run Go tests with the race detector instead of running them twice.
+**Incremental checks.** `test-changed` compares the working tree with `HEAD`, including staged, unstaged and non-ignored untracked changes. It tests changed Go packages, not their dependents. Changes to `go.mod`, `go.sum` or files under `tests/`, or removal of a whole package, trigger all Go tests. Web changes run unit tests (first run `npm ci` in `web/`). `RACE=1` switches Go to race mode instead of running both modes.
 
-`make test-fast` narrows that scope to top-level tests in edited `*_test.go` files and in `x_test.go` next to an edited `x.go`. Missing siblings, resource edits and deletions fall back to the whole package. For Web source edits it tries Vitest related tests, falling back to all unit tests if none match. An explicit `RUN` takes precedence over automatic filtering. Shared helpers may affect tests outside this selection. Neither incremental target runs browser tests or replaces a full regression run before merging.
+`test-fast` selects top-level cases in modified `*_test.go` files and in `x_test.go` for modified `x.go` files. Missing sibling tests, changed resources or deletions run the whole package. For Web source edits, it tries Vitest's related-test selection and runs all unit tests if it cannot narrow the scope. An explicit `RUN` takes precedence. Shared helpers may affect tests outside the selection. Neither incremental target runs browser tests or replaces full regression checks before merging.
 
-Full runs and exact `PKG=./internal/daemon` or `PKG=./internal/tui` selections compile each of these packages once and shard its tests across independent sandboxes based on CPU count. Go schedules the other packages. `RUN` and package patterns use native `go test`. Successful runs save only top-level test names and timings in `GOCACHE/mogu-shards` to balance future runs, never to skip tests. Use `make test JOBS=1` to disable sharding when investigating order-dependent failures.
+**Sharding.** Full runs and exact selections of `./internal/daemon` or `./internal/tui` compile each of those packages once and run shards in separate sandboxes. Selecting only `./internal/daemon/runtime` or `./internal/daemon/backend/codex` allows up to three shards; otherwise these two use native Go scheduling. Exact package selections can shard simple top-level filters (such as `RUN=Compact` and those from `test-fast`); subtest filters, complex regexes and package patterns use native `go test`. Successful unfiltered runs save top-level test names and timings in `GOCACHE/mogu-shards` to balance shards, never to skip tests. Set `JOBS=1` to debug test order without sharding.
 
-**Keeping the desktop responsive:** On Linux with `taskset`, Make builds, tests and Web E2E share the first half of the allowed logical CPUs (rounded up) at lower priority. Use `make test MOGU_CPUS=4` for a smaller budget, or `MOGU_CPUS=all` for all allowed CPUs. `JOBS` changes sharding, not the CPU budget. Other platforms have no guaranteed hard limit. Direct `go` commands bypass the wrapper; use e.g. `bash tests/local-cpu.sh go vet ./...` to apply it.
+**CPU budget.** With Linux `taskset`, Make builds, tests and Web E2E default to the first half of the allowed logical CPUs (rounded up) and run at lower priority. Use `make test MOGU_CPUS=4` for a tighter budget or `MOGU_CPUS=all` for all allowed CPUs. `JOBS` changes only sharding. Other platforms have no guaranteed hard limit. Direct `go` commands bypass the wrapper; to apply it, for example, run `bash tests/local-cpu.sh go vet ./...`.
 
 ### Reproduce CI checks
 
@@ -129,7 +130,7 @@ Run these optional checks from the repository root. Each script creates a fresh 
 
 ### Web client
 
-`web/` is a separate npm project (Node 20.19 or newer); building `mogu` and `mogud` never needs Node. CI runs the first block on every push and pull request. Start from the repository root in a new shell. See [Web development](web/README.md#develop).
+`web/` is a separate npm project. Use Node 22 (22.22.2 or later in the 22.x line, as required by the lockfile). Building `mogu` and `mogud` does not need Node. Run these commands from the repository root in a new shell; [CI](.github/workflows/ci.yml) runs the same npm checks on pushes and pull requests. See [Web development](web/README.md#develop).
 
 ```sh
 cd web
@@ -138,7 +139,7 @@ npm test                 # unit tests, including the check of src/protocol/types
 npm run build            # type check, then the static site
 ```
 
-From `web/`, the browser tests start isolated daemons with simulated Pi and Codex processes. They use a local Playwright Chromium cache or `MOGU_CHROMIUM`. They never download a browser and run outside CI.
+From `web/`, run the full browser suite locally. It starts sandboxed daemons with simulated Pi and Codex and uses cached Playwright Chromium or the executable in `MOGU_CHROMIUM`, without downloading a browser. CI runs only `e2e/secure.spec.mjs` with the runner’s Chrome.
 
 ```sh
 npm run e2e              # every e2e/*.spec.mjs; screenshots stay in the sandbox directory it prints
@@ -148,7 +149,7 @@ A protocol change must update `web/src/protocol/types.ts` in the same change; `n
 
 ## Documentation
 
-Update both languages together for the project README, this guide, the [documentation index](docs/README.md), user guide, protocol and notifications. The Web README includes a Chinese section. Record new features in both README timelines using the first commit date in Beijing time. Leave unscheduled plans undated. Link new pages from the index and verify local paths, heading anchors and examples.
+Update both languages for the project README, contribution guide, user guide, protocol and notifications. Keep both language sections of the Web README in sync. In both README roadmaps, use the first commit date in Beijing time for implemented features; leave unscheduled plans undated. Link new docs from the [project README](README.md#documentation) and check relative paths, heading anchors and examples.
 
 Check protocol names against [proto.go](internal/proto/proto.go), [routes.go](internal/proto/routes.go) and [pairing.go](internal/proto/pairing.go).
 

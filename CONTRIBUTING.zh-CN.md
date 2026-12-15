@@ -1,8 +1,8 @@
 # 参与 Mogu 开发
 
-[English](CONTRIBUTING.md) · [README](README.zh-CN.md) · [文档导航](docs/README.zh-CN.md)
+[English](CONTRIBUTING.md) · [README](README.zh-CN.md) · [文档导航](README.zh-CN.md#文档)
 
-daemon（`mogud`）支持 Pi 和原生 Codex App Server。终端（`mogu`）、[浏览器](web/README.md#简体中文)和第三方客户端都使用[公开协议](docs/protocol.zh-CN.md)。本文介绍本地开发、测试与源码发布。
+本文介绍开发、测试和源码发布。`mogud` 运行 Pi 和原生 Codex App Server；终端（`mogu`）、[浏览器](web/README.md#简体中文)及第三方客户端均通过[公开协议](docs/protocol.zh-CN.md)连接。
 
 Mogu 是开源项目，会持续迭代，欢迎在 <https://github.com/yaocccc/mogu> 提交 issue 和 PR。较大的改动，尤其是[路线图](README.zh-CN.md#路线图)上的方向，请先开 issue 讨论方向，再动手写代码。
 
@@ -30,7 +30,7 @@ internal/require    测试断言
 internal/client     WebSocket 客户端库，不含界面
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json
 internal/archtest   依赖方向测试
-examples/           独立客户端、后端配置和 Webhook 接收端
+examples/           独立的协议客户端、后端配置和 Lua 插件
 web/                浏览器客户端（Vue 3、Tailwind CSS；独立的 npm 工程，见 web/README.md）
 tests/              模拟 Pi 和 Codex、e2e-env.sh 沙箱、ptyshot（PTY 截图工具）
 ```
@@ -40,11 +40,12 @@ tests/              模拟 Pi 和 Codex、e2e-env.sh 沙箱、ptyshot（PTY 截�
 - `view` 不导入本模块其他包；`proto` 只导入 `view`；`endpoint` 只导入 `proto` 和 `view`。
 - `cmd/mogud` 与 `internal/daemon/**` 不依赖 `client`、`tui` 和 Bubble Tea。
 - `internal/client` 不依赖 `tui`、`daemon` 和 Bubble Tea；`cmd/mogu` 与 `internal/tui/**` 不依赖 `internal/daemon`。
-- `examples/**` 不导入本模块任何包：示例客户端只依赖协议。
+- `examples/**` 不导入本模块任何包：[最小客户端](examples/minimal-client/main.go)只依赖公开协议。
 - `driver`、`execution` 和 `catalog` 不依赖原生适配器。只有 `internal/daemon/catalog` 使用 SQLite，协议、展示模型、driver 和客户端不引入 SQLite。
-- 会话正文由原生后端保存，索引记录身份、别名和操作收据。跨实例发送会新建独立会话。改动派发逻辑前请读[交接摘要](docs/protocol.zh-CN.md#交接摘要)。
 
-公开协议只增不改。新增方法、事件和字段须向后兼容，客户端忽略未知字段与事件。只有不兼容变更才提升 `proto.Version`。修改协议时，在同一次改动中更新[中文协议](docs/protocol.zh-CN.md)、[英文协议](docs/protocol.md)和[使用手册中的索引](docs/guide.zh-CN.md#协议概览)。[最小客户端](examples/minimal-client/main.go)须保持独立，不引用本模块的任何包。
+会话正文由原生后端保存，索引记录身份、别名和操作收据。跨实例发送会新建独立会话。改动派发逻辑前，先读[交接摘要](docs/protocol.zh-CN.md#交接摘要)。
+
+公开协议只增不改。新增方法、事件和字段必须向后兼容，客户端忽略未知字段与事件。只有不兼容变更才提升 `proto.Version`。修改协议时，同步更新[中文协议](docs/protocol.zh-CN.md)、[英文协议](docs/protocol.md)和使用手册中的索引（[中文](docs/guide.zh-CN.md#协议概览)、[English](docs/guide.md#protocol-overview)）。
 
 ## 构建
 
@@ -66,13 +67,13 @@ make test                                   # 全量 Go 测试
 make test-race                              # 全量竞态检查，也支持 PKG 和 RUN
 ```
 
-`make test-changed` 比较工作区与 `HEAD`，包含已暂存和未忽略的新文件。它只测直接修改的 Go 包，不追踪依赖它们的包；修改 `go.mod`、`go.sum`、`tests/` 下的共享测试代码或删除整个包时会跑全量 Go 测试。修改 Web 代码时还会跑 `npm test`（需先在 `web/` 运行 `npm ci`）。加 `RACE=1` 会把 Go 测试切换为竞态模式，不重复跑普通测试。
+**增量检查。** `test-changed` 比较工作区与 `HEAD`，包括已暂存、未暂存和未忽略的新文件。它只测直接修改的 Go 包，不测反向依赖。修改 `go.mod`、`go.sum` 或 `tests/` 下的文件，或删除整个包时，运行全量 Go 测试。Web 改动会运行单测（先在 `web/` 运行 `npm ci`）。`RACE=1` 将 Go 测试切换到竞态模式，不重复跑普通测试。
 
-`make test-fast` 在上述范围内进一步筛选：只跑有改动的 `*_test.go` 及与改动的 `x.go` 同目录的 `x_test.go` 中的顶层用例。找不到对应文件、改动资源或删除文件等情况回退到整包。只改 Web 源文件时先跑 Vitest 关联测试，没有命中则跑全部单测。显式 `RUN` 优先于自动筛选。共享辅助函数可能影响其他测试；两个增量入口都不跑浏览器，不代替合并前的全量回归。
+`test-fast` 只选取改动的 `*_test.go` 和与改动的 `x.go` 对应的 `x_test.go` 中的顶层用例。没有同名测试文件、改动资源或删除文件时回退到整包。改动 Web 源文件时，先尝试用 Vitest 选择关联用例，无法缩小范围时运行全部单测。显式 `RUN` 优先。共享辅助函数可能影响筛选范围外的用例；两个增量入口都不跑浏览器，也不代替合并前的全量回归。
 
-全量运行或精确指定 `PKG=./internal/daemon`、`PKG=./internal/tui` 时，这两个包各编译一次，按 CPU 数分片到独立沙箱；其他包由 Go 调度。`RUN` 和包通配符使用原生 `go test`。成功后仅将顶层用例名和耗时保存在 `GOCACHE/mogu-shards`，用于均衡后续分片，不跳过测试。排查测试顺序问题时用 `make test JOBS=1` 关闭分片。
+**测试分片。** 全量运行或精确指定 `./internal/daemon`、`./internal/tui` 时，这两个包各编译一次，分片在独立沙箱运行。仅精确指定 `./internal/daemon/runtime` 或 `./internal/daemon/backend/codex` 时最多分三片；其他情况这两个包由 Go 原生调度。精确指定包时，`RUN=Compact` 等简单的顶层筛选和 `test-fast` 生成的筛选也可分片；子测试筛选、复杂正则和包通配符交给原生 `go test`。未筛选且运行成功时，将顶层用例名和耗时存入 `GOCACHE/mogu-shards`，只用于均衡分片，不跳过测试。排查测试顺序时设 `JOBS=1` 关闭分片。
 
-**给桌面留出 CPU**：在有 `taskset` 的 Linux 上，Make 构建、测试及 Web E2E 默认共享当前允许的前一半逻辑 CPU（向上取整），并降低调度优先级。用 `make test MOGU_CPUS=4` 进一步限制，或用 `MOGU_CPUS=all` 使用当前允许的全部 CPU。`JOBS` 只调整分片，不改变 CPU 预算。其他系统不保证硬限制。直接运行 `go` 不经过此入口；需要限核时可用 `bash tests/local-cpu.sh go vet ./...`。
+**CPU 预算。** Linux 上有 `taskset` 时，Make 构建、测试和 Web E2E 默认使用当前允许的前一半逻辑 CPU（向上取整），并降低调度优先级。用 `make test MOGU_CPUS=4` 进一步限核，或设 `MOGU_CPUS=all` 使用全部允许的 CPU。`JOBS` 只控制分片。其他平台不保证硬限制。直接运行 `go` 会绕过这层限制；需要时可用 `bash tests/local-cpu.sh go vet ./...`。
 
 ### 复现 CI 检查
 
@@ -129,7 +130,7 @@ mogu_daemon_stop
 
 ### Web 客户端
 
-`web/` 是独立的 npm 工程，需要 Node 20.19 或更新版本。构建 `mogu` 和 `mogud` 不需要 Node。CI 会在每次 push 和 pull request 时运行第一组命令。请在仓库根目录另开 shell，详见 [Web 开发与验证](web/README.md#开发与验证)。
+`web/` 是独立的 npm 工程。使用 Node 22（按锁文件要求，22.x 系列至少使用 22.22.2）。构建 `mogu` 和 `mogud` 不需要 Node。请在仓库根目录另开 shell 运行下列命令；[CI](.github/workflows/ci.yml) 在 push 和 pull request 时也执行这些 npm 检查。详见 [Web 开发与验证](web/README.md#开发与验证)。
 
 ```sh
 cd web
@@ -138,7 +139,7 @@ npm test                 # 单元测试，包括 src/protocol/types.ts 与 Go �
 npm run build            # 类型检查，然后构建静态站点
 ```
 
-在 `web/` 下运行浏览器测试。脚本用模拟 Pi 和 Codex 进程自行启动沙箱 daemon，使用本机 Playwright Chromium 缓存或 `MOGU_CHROMIUM`，不会下载浏览器。CI 未运行此项。
+在 `web/` 下运行完整浏览器套件。它用模拟 Pi 和 Codex 启动沙箱 daemon，使用缓存的 Playwright Chromium 或 `MOGU_CHROMIUM` 指定的浏览器，不下载浏览器。CI 只用运行器的 Chrome 执行 `e2e/secure.spec.mjs`。
 
 ```sh
 npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打印的沙箱目录里
@@ -148,7 +149,7 @@ npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打�
 
 ## 文档
 
-项目 README、贡献指南、[文档导航](docs/README.zh-CN.md)、使用手册、协议和通知 都需同步更新中英文。Web README 在同一文件内维护中文说明。功能落地后按首次提交日期（北京时间）在两份 README 的路线图中记录，未排期的方向不填日期。新增文档时补充导航并核对相对路径、标题锚点与示例。
+项目 README、贡献指南、使用手册、协议和通知文档须同步更新中英文；Web README 的两种语言也须保持一致。两份 README 的路线图都按首次提交日期（北京时间）记录已落地功能，未排期的方向不填日期。新增文档时，从[项目首页](README.zh-CN.md#文档)添加入口，并核对相对路径、标题锚点与示例。
 
 协议名称以 [proto.go](internal/proto/proto.go)、[routes.go](internal/proto/routes.go) 和 [pairing.go](internal/proto/pairing.go) 为准。
 

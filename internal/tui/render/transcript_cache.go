@@ -162,21 +162,27 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 		keys, itemsChanged := itemKeys(chunk, opts, section.items)
 		if itemsChanged || (foldsChanged && sectionFoldsChanged(section.doc.Blocks, previousFolds, opts.Expanded)) {
 			used := make(map[markdownKey]markdownBody)
+			compact := assistantItem(chunk[0]) && !minimalStyle(theme) && opts.Width >= 8
 			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) markdownBody {
 				key := markdownKey{body, markdownLayout{width, preserveLines}}
 				if rows, ok := used[key]; ok {
 					return rows
 				}
-				rows, ok := section.markdown[key]
-				if !ok {
+				m, ok := section.markdown[key]
+				if !ok || (!compact && m.compactWidth != 0) {
 					if prepared := cold[key]; prepared != nil {
-						rows = prepared.rows
+						m = prepared.rows
 					} else {
-						rows = markdown(body, width, theme, preserveLines).withTargets(body)
+						m = markdown(body, width, theme, preserveLines).withTargets(body)
 					}
 				}
-				used[key] = rows
-				return rows
+				if compact && m.compactWidth == 0 && len(m.rows) > 1 {
+					// Cold results and previous cache snapshots are immutable.
+					m.rows = slices.Clone(m.rows)
+					m.compactWidth = compactRows(m.rows[:len(m.rows)-1]) + 4
+				}
+				used[key] = m
+				return m
 			}
 			section.doc = renderSection(chunk, theme, opts, cachedMarkdown)
 			section.items, section.markdown = keys, used

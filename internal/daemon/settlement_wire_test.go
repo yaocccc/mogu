@@ -122,9 +122,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			}
 			release()
 			var got proto.OperationStatus
-			if er := w.wait(request, &got); er != nil {
-				t.Fatal(er)
-			}
+			w.mustWait(request, &got)
 			wantFinal := "completed"
 			if tc.wantReason != "" {
 				wantFinal = "failed"

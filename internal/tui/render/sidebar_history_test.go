@@ -32,7 +32,7 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 					t.Fatalf("hover changed the foreground of row %d: %q", i, row)
 				}
 				require.Thatf(t, ansi.Strip(row) == ansi.Strip(idle[layout.HistoryStart+i]) && ansi.StringWidth(row) == tc.width, "hover changed text or width of row %d", i)
-				lit := highlighted(row, cardBackground(theme))
+				lit := backgroundCells(row, cardBackground(theme))
 				for column := range tc.width {
 					want := i+layout.HistoryOffset == hover && column >= start && column < start+inner
 					if lit[column] != want {
@@ -46,26 +46,6 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 	}
 }
 
-// highlighted reports, per cell, whether the card background is set.
-func highlighted(line, bg string) []bool {
-	var cells []bool
-	on := false
-	var state byte
-	for len(line) > 0 {
-		seq, width, n, next := ansi.DecodeSequence(line, state, nil)
-		line, state = line[n:], next
-		if seq == bg {
-			on = true
-		} else if sgrResetsBackground(seq) {
-			on = false
-		}
-		for range width {
-			cells = append(cells, on)
-		}
-	}
-	return cells
-}
-
 // stripBackground removes only the background escapes added by highlighting.
 func stripBackground(s, bg string) string {
 	return strings.NewReplacer(bg, "", "\x1b[49m", "").Replace(s)
@@ -75,7 +55,7 @@ func TestRowHighlightSurvivesResets(t *testing.T) {
 	line := paint("a", "#ff0000") + "\x1b[38;2;0;0;0mb\x1b[39m" + "\x1b[0mc\x1b[mdz"
 	theme := testTheme()
 	got := rowHighlight(line, 8, theme)
-	lit := highlighted(got, cardBackground(theme))
+	lit := backgroundCells(got, cardBackground(theme))
 	require.Thatf(t, ansi.StringWidth(got) == 8 && len(lit) == 8, "width: %q", got)
 	for i, on := range lit {
 		require.Thatf(t, on, "column %d lost the background: %q", i, got)

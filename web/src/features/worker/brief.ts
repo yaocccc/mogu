@@ -22,9 +22,5 @@ export function briefResult(task: WorkerTask): string {
     if (isObject(value) && typeof value.error === 'string' && Object.keys(value).length === 1) return value.error
     return fenced(text, 'json').trim()
   }
-  if (task.resultText) {
-    const md = reportMarkdown(task.resultText)
-    return md
-  }
-  return ''
+  return task.resultText ? reportMarkdown(task.resultText) : ''
 }

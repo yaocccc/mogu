@@ -39,11 +39,17 @@ func setup(t *testing.T, idle time.Duration) fixture {
 	t.Setenv("MOGU_STATE_DIR", filepath.Join(root, "state"))
 	bin, err := filepath.Abs("../../tests/fake_rpc.py")
 	require.NoError(t, err)
-	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, Pi: bin, IdleTimeout: idle})
+	return fixture{root: root, agent: agent}.serve(t, daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, Pi: bin, IdleTimeout: idle})
+}
+
+func (f fixture) serve(t *testing.T, cfg daemon.Config) fixture {
+	t.Helper()
+	s, err := daemon.New(cfg)
 	require.NoError(t, err)
 	srv := httptest.NewServer(s.LocalHandler())
 	t.Cleanup(func() { s.Close(); srv.Close() })
-	return fixture{root, agent, "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath, s}
+	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
+	return f
 }
 
 type wire struct {
@@ -68,21 +74,15 @@ func (w *wire) send(method string, v any) uint64 {
 	w.t.Helper()
 	w.next++
 	b, err := json.Marshal(v)
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	require.NoError(w.t, err)
 	if v == nil {
 		b = nil
 	}
 	f, err := json.Marshal(proto.Frame{ID: w.next, Method: method, Params: b})
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	require.NoError(w.t, err)
 	ctx, cancel := context.WithTimeout(w.t.Context(), 2*time.Second)
 	defer cancel()
-	if err = w.c.Write(ctx, websocket.MessageText, f); err != nil {
-		w.t.Fatal(err)
-	}
+	require.NoError(w.t, w.c.Write(ctx, websocket.MessageText, f))
 	return w.next
 }
 func (w *wire) read() {
@@ -90,13 +90,9 @@ func (w *wire) read() {
 	ctx, cancel := context.WithTimeout(w.t.Context(), 8*time.Second)
 	defer cancel()
 	_, b, err := w.c.Read(ctx)
-	if err != nil {
-		w.t.Fatal(err)
-	}
+	require.NoError(w.t, err)
 	var f proto.Frame
-	if err = json.Unmarshal(b, &f); err != nil {
-		w.t.Fatal(err)
-	}
+	require.NoError(w.t, json.Unmarshal(b, &f))
 	if f.Event != "" {
 		w.events = append(w.events, f)
 	} else {
@@ -112,13 +108,17 @@ func (w *wire) wait(id uint64, v any) *proto.Error {
 				return f.Error
 			}
 			if v != nil {
-				if err := json.Unmarshal(f.Result, v); err != nil {
-					w.t.Fatal(err)
-				}
+				require.NoError(w.t, json.Unmarshal(f.Result, v))
 			}
 			return nil
 		}
 		w.read()
+	}
+}
+func (w *wire) mustWait(id uint64, v any) {
+	w.t.Helper()
+	if err := w.wait(id, v); err != nil {
+		w.t.Fatal(err)
 	}
 }
 func (w *wire) call(method string, params, v any) {
@@ -225,9 +225,7 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	answer := proto.DialogResponse{Session: i.Session, Dialog: "fixture-dialog", Confirmed: &yes}
 	a.call(proto.MethodSessionDialog, answer, nil)
 	b.fails(proto.CodeNotFound, proto.MethodSessionDialog, answer)
-	if e := a.wait(promptID, nil); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(promptID, nil)
 	b.call(proto.MethodSessionUnsubscribe, ref, nil)
 	a.events = nil
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
@@ -293,9 +291,7 @@ exec "$MOGU_TEST_FAKE_PI" "$@"
 	require.That(t, string(after) == string(before), "rename appended to the file during startup")
 
 	require.NoError(t, os.Remove(gate))
-	if e := a.wait(start, nil); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(start, nil)
 	b.call(proto.MethodSessionsRename, rename, nil)
 	require.That(t, commands(t, f.root, "set_session_name") == 1 && a.snapshot(ref.Session).Meta.Name == rename.Name, "live rename not confirmed by Pi")
 }
@@ -410,9 +406,7 @@ func TestExpiredDialog(t *testing.T) {
 			continue
 		}
 		var p proto.Patch
-		if err = json.Unmarshal(ev.Data, &p); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(ev.Data, &p))
 		if p.Meta == nil {
 			continue
 		}

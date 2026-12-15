@@ -20,55 +20,56 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func codexStreamConfig(t *testing.T, script string) (daemon.Config, string, *codex.Driver) {
+	t.Helper()
+	root, err := os.MkdirTemp("/tmp", "mogu-e2e.")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(root) })
+	home, cx, cwd := filepath.Join(root, "home"), filepath.Join(root, "cx"), filepath.Join(root, "work")
+	for _, p := range []string{home, cx, cwd} {
+		require.NoError(t, os.Mkdir(p, 0700))
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", cx)
+	bin, err := filepath.Abs(script)
+	require.NoError(t, err)
+	d, err := codex.New(codex.Config{Bin: bin, Home: cx})
+	require.NoError(t, err)
+	cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: cwd, AgentDir: filepath.Join(home, "agent"), NoPlanUsage: true}
+	return cfg, cx, d
+}
+
+func codexStreamSource() *captureRouteFake {
+	return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
+}
+
 // The native peer withholds assistant/tool deltas from thread/read until the
 // client answers its second request. A terminal-only implementation cannot pass.
 func TestMultiBackendCodexStreamWire(t *testing.T) {
 	for _, mode := range []string{"single", "mixed", "unverified"} {
 		t.Run(mode, func(t *testing.T) {
 			mixed, unverified := mode != "single", mode == "unverified"
-			root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
-			require.NoError(t, e)
-			t.Cleanup(func() { os.RemoveAll(root) })
-			home, cx, cwd := filepath.Join(root, "home"), filepath.Join(root, "cx"), filepath.Join(root, "work")
-			for _, p := range []string{home, cx, cwd} {
-				if e = os.Mkdir(p, 0700); e != nil {
-					t.Fatal(e)
-				}
-			}
-			t.Setenv("HOME", home)
-			t.Setenv("CODEX_HOME", cx)
-			bin, e := filepath.Abs("../../tests/fake_codex_app_server.py")
-			require.NoError(t, e)
-			d, e := codex.New(codex.Config{Bin: bin, Home: cx})
-			require.NoError(t, e)
+			cfg, cx, d := codexStreamConfig(t, "../../tests/fake_codex_app_server.py")
 			writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"requests": []string{"input", "command"}, "streamWhilePending": true, "mismatchedStreamInput": unverified})
-			src := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
+			src := codexStreamSource()
 			instances := []driver.Instance{{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready, Capabilities: driver.Capabilities{Images: true, Approval: true, SetModel: true}}}
 			if mixed {
 				instances = append(instances, driver.Instance{ID: "source", Kind: "fake", Driver: src, Health: driver.Ready})
 			}
 			reg, e := driver.NewRegistry(instances...)
 			require.NoError(t, e)
-			cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: cwd, AgentDir: filepath.Join(home, "agent"), Backends: reg, NoPlanUsage: true}
+			cfg.Backends = reg
 			f, stop := legacyRecoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
-			var preview proto.ModelsPreviewResult
-			w.call("models.preview", map[string]string{"cwd": cwd}, &preview)
-			var route, from string
-			for _, r := range preview.Routes {
-				if r.BackendID == "source" {
-					from = r.RouteID
-				}
-				if r.BackendID == "cx" && r.Model == "codex-fixture" {
-					route = r.RouteID
-				}
-			}
+			preview := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cfg.Cwd})
+			from := routeIDFor(preview, "source", "")
+			route := routeIDFor(preview, "cx", "codex-fixture")
 			require.That(t, route != "" && (!mixed || from != ""), preview)
 			first := route
 			if mixed {
 				first = from
 			}
-			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cwd, "creationId": "create", "routeId": first})
+			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cfg.Cwd, "creationId": "create", "routeId": first})
 			h := o.Session.Session
 			snap := w.snapshot(h)
 			id := snap.Meta.LogicalID
@@ -77,16 +78,9 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			if mixed {
 				w.call("session.submit", proto.SubmitParams{Session: h, OperationID: "one", Text: "source question", RouteID: from, ExpectedSelectionVersion: &version, Intent: "next"}, &op)
 				b := <-src.opened
-				if e = src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"); e != nil {
-					t.Fatal(e)
-				}
-				if e = src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}); e != nil {
-					t.Fatal(e)
-				}
-				waitFor(t, 5*time.Second, "source done", func() bool {
-					w.call("operations.get", proto.OperationRef{OperationID: "one"}, &op)
-					return op.State == "completed"
-				})
+				require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
+				require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+				w.waitCompleted(t, &op, "one", 5*time.Second, "source done")
 				p := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": route, "expectedSelectionVersion": version})
 				version = p.SelectionVersion
 			}

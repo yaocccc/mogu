@@ -62,7 +62,7 @@ func TestWorkerTaskResultStableIdentityAndLegacy(t *testing.T) {
 			require.Thatf(t, ansi.StringWidth(row) <= width, "task width %d: %q", width, row)
 		}
 	}
-	text := ansi.Strip(strings.Join(render.ToolResultRows(selected, testTheme(), 80, toolviews.New()), "\n"))
+	text := inspectorText(selected, 80)
 	if !strings.Contains(text, "KEEP_ME") || !strings.Contains(text, "TASK_ERROR") || strings.Contains(text, "secret") || strings.Contains(text, "OTHER_TASK") {
 		t.Fatalf("bad isolation: %s", text)
 	}
@@ -75,7 +75,7 @@ func TestWorkerTaskResultStableIdentityAndLegacy(t *testing.T) {
 	item.Text = `{"tasks":[{"taskId":"stable-a","status":"completed"},{"taskId":"stable-b","status":"completed"}],"result":{"results":[{"summary":["A_RESULT"]},{"summary":["B_SECRET"]}]}}`
 	selected, title, ok = detail.WorkerTaskResult(item, "id:stable-a")
 	require.That(t, ok && title == "Chosen", "legacy identity not resolved")
-	text = ansi.Strip(strings.Join(render.ToolResultRows(selected, testTheme(), 80, toolviews.New()), "\n"))
+	text = inspectorText(selected, 80)
 	if !strings.Contains(text, "A_RESULT") || !strings.Contains(text, "legacy A") || strings.Contains(text, "B_SECRET") || strings.Contains(text, "legacy B") {
 		t.Fatalf("legacy isolation failed: %s", text)
 	}
@@ -172,46 +172,31 @@ func TestInspectorAdditionalToolsIntegration(t *testing.T) {
 }
 
 func TestInspectorSemanticSections(t *testing.T) {
-	tests := []struct {
-		name          string
-		args, details map[string]any
-		output        string
-		want          []string
-	}{
-		{"ask_question", map[string]any{"questions": []any{map[string]any{"question": "Which color?", "options": []any{"red", "blue"}}}}, map[string]any{"questions": []any{map[string]any{"question": "Which color?", "answer": "blue", "future": "ANSWER_METADATA"}}}, "selected blue", []string{"Questions", "Which color?", "○ red", "✓ blue", "Answers", "answer: blue", "ANSWER_METADATA"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			item := visualItem(tt.name, tt.args, tt.details, tt.output)
-			text := inspectorText(item, 100)
-			for _, want := range tt.want {
-				require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
-			}
-			require.That(t, tt.name != "read" || strings.Count(text, "package main") == 1, "repeated read payload")
-			require.That(t, tt.name != "edit" || strings.Count(text, "+1 new") == 1, "repeated diff payload")
-		})
-	}
+	t.Run("ask_question", func(t *testing.T) {
+		args := map[string]any{"questions": []any{map[string]any{"question": "Which color?", "options": []any{"red", "blue"}}}}
+		details := map[string]any{"questions": []any{map[string]any{"question": "Which color?", "answer": "blue", "future": "ANSWER_METADATA"}}}
+		text := inspectorText(visualItem("ask_question", args, details, "selected blue"), 100)
+		for _, want := range []string{"Questions", "Which color?", "○ red", "✓ blue", "Answers", "answer: blue", "ANSWER_METADATA"} {
+			require.Thatf(t, strings.Contains(text, want), "missing %q:\n%s", want, text)
+		}
+	})
 }
 
 func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {
 	long := strings.Repeat("x", 300) + "END_MARKER"
-	items := []view.Item{
-		visualItem("worker", nil, map[string]any{"tasks": []any{map[string]any{"objective": "中文👩‍💻", "result": map[string]any{"future": long}}}}, ""),
-	}
+	item := visualItem("worker", nil, map[string]any{"tasks": []any{map[string]any{"objective": "中文👩‍💻", "result": map[string]any{"future": long}}}}, "")
 	for _, width := range []int{1, 2, 8, 20, 56, 100} {
-		for _, item := range items {
-			rows := render.ToolResultRows(item, testTheme(), width, toolviews.New())
-			var joined strings.Builder
-			for _, row := range rows {
-				require.Thatf(t, ansi.StringWidth(row) <= width, "%s overflow %d: %q", item.ToolName, width, row)
-				line := ansi.Strip(row)
-				if at := strings.Index(line, "│ "); at >= 0 {
-					line = line[at+len("│ "):]
-				}
-				joined.WriteString(line)
+		rows := render.ToolResultRows(item, testTheme(), width, toolviews.New())
+		var joined strings.Builder
+		for _, row := range rows {
+			require.Thatf(t, ansi.StringWidth(row) <= width, "%s overflow %d: %q", item.ToolName, width, row)
+			line := ansi.Strip(row)
+			if at := strings.Index(line, "│ "); at >= 0 {
+				line = line[at+len("│ "):]
 			}
-			require.Thatf(t, strings.Contains(joined.String(), "END_MARKER"), "truncated %s at width %d", item.ToolName, width)
+			joined.WriteString(line)
 		}
+		require.Thatf(t, strings.Contains(joined.String(), "END_MARKER"), "truncated %s at width %d", item.ToolName, width)
 	}
 }
 

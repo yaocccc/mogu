@@ -85,9 +85,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	pd, err := pi.New(pi.Config{AgentDir: agent, Bin: bin})
 	require.NoError(t, err)
 	file := filepath.Join(agent, "sessions", "proj", "mixed.jsonl")
-	if err = os.WriteFile(file, []byte(fmt.Sprintf("{\"type\":\"session\",\"id\":\"native\",\"cwd\":%q}\n{\"type\":\"message\",\"id\":\"u\",\"message\":{\"role\":\"user\",\"content\":\"demo\"}}\n", cwd)), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(file, []byte(fmt.Sprintf("{\"type\":\"session\",\"id\":\"native\",\"cwd\":%q}\n{\"type\":\"message\",\"id\":\"u\",\"message\":{\"role\":\"user\",\"content\":\"demo\"}}\n", cwd)), 0600))
 	pg, err := pd.Discover(ctx, "")
 	require.Thatf(t, err == nil && len(pg.Entries) == 1, "Pi fixture: %v %v", pg, err)
 	fk := drivertest.New(drivertest.Config{PageSize: 1})
@@ -198,12 +196,8 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	}
 	j := b.send(proto.MethodSessionOpen, op)
 	close(walk.finishRead)
-	if e := a.wait(i, &x); e != nil {
-		t.Fatal(e)
-	}
-	if e := b.wait(j, &y); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(i, &x)
+	b.mustWait(j, &y)
 	require.That(t, y.Session.Session == x.Session.Session && x.Session.File == "" && x.Session.Source == "other", x, y)
 	snap := a.snapshot(x.Session.Session)
 	// Available history with no route chosen yet is not read-only: choosing a

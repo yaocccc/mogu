@@ -5,28 +5,18 @@
 // drafts per session → language and theme → reload; a second page on the same
 // session; the daemon going away and coming back. Screenshots: desktop
 // 1440×900, tablet 900×1100 and phone 390×844, light and dark.
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { closeSettings, env, launch, open, pickTheme, send, serve, shot, pairForm } from './helpers.mjs'
+import { browserFixture, closeSettings, env, pickTheme, send, shot, pairForm, waitBeforeDeadline } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
 
-let server
-let browser
-
-before(async () => {
+const site = browserFixture(() => {
   assert.ok(sandbox && source, 'run through scripts/e2e.sh')
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
 })
 
 const SIZES = {
@@ -38,15 +28,6 @@ const SIZES = {
 const input = (page) => page.getByTestId('composer-input')
 const pane = (page) => page.getByTestId('inspector')
 const transcript = (page) => page.getByTestId('transcript')
-
-async function until(fn, ms = 10000, what = 'condition') {
-  const end = Date.now() + ms
-  while (Date.now() < end) {
-    if (await fn()) return
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  throw new Error('timed out waiting for ' + what)
-}
 
 /** restartDaemon stops the sandbox mogud and starts a new one on the same address. */
 async function stopDaemon() {
@@ -74,12 +55,12 @@ const userMessage = (page, text) => page.locator('[data-role="user"]', { hasText
 
 async function setTheme(page, theme) {
   await pickTheme(page, theme)
-  await until(async () => (await page.evaluate(() => document.documentElement.dataset.theme)) === theme, 5000, 'theme ' + theme)
+  await waitBeforeDeadline(async () => (await page.evaluate(() => document.documentElement.dataset.theme)) === theme, 5000, 'theme ' + theme)
 }
 
 test('a whole session across every feature, at three sizes, through a daemon restart', async () => {
   const shots = []
-  const context = await browser.newContext({ viewport: SIZES.desktop, deviceScaleFactor: 1, colorScheme: 'light', locale: 'en-US' })
+  const context = await site.browser.newContext({ viewport: SIZES.desktop, deviceScaleFactor: 1, colorScheme: 'light', locale: 'en-US' })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
@@ -91,12 +72,12 @@ test('a whole session across every feature, at three sizes, through a daemon res
   page.on('request', (r) => {
     const u = new URL(r.url())
     const daemon = u.host === new URL(env.url).host && (u.protocol === 'ws:' || u.protocol === 'wss:' || u.pathname.endsWith('/healthz'))
-    const ok = r.url().startsWith(server.base) || daemon || u.protocol === 'data:' || u.protocol === 'blob:'
+    const ok = r.url().startsWith(site.base) || daemon || u.protocol === 'data:' || u.protocol === 'blob:'
     if (!ok) errors.push('unexpected request ' + r.url())
   })
 
   // ---- first visit: the connect screen ----
-  await page.goto(server.base + '/')
+  await page.goto(site.base + '/')
   await page.getByTestId('connect-screen').waitFor()
   shots.push(await shot(page, 'journey-desktop-connect'))
   await page.getByTestId('connect-url').fill(env.url)
@@ -151,7 +132,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   const taskTitle = await page.getByTestId('inspector-title').innerText()
   const child = pane(page).locator('[data-testid="tool-card"]').first()
   await child.getByTestId('tool-view').click()
-  await until(async () => (await page.getByTestId('inspector-title').innerText()) !== taskTitle, 5000, 'nested page')
+  await waitBeforeDeadline(async () => (await page.getByTestId('inspector-title').innerText()) !== taskTitle, 5000, 'nested page')
   await page.getByTestId('inspector-back').waitFor()
   shots.push(await shot(page, 'journey-desktop-worker-nested'))
   await page.getByTestId('inspector-back').click()
@@ -180,7 +161,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   const hello = userMessage(page, 'JOURNEY_HELLO')
   await hello.hover()
   await hello.locator('[data-action="fork"]').click()
-  await until(async () => (await viewedTitle()).includes('[1]Journey source'), 10000, 'the fork is viewed')
+  await waitBeforeDeadline(async () => (await viewedTitle()).includes('[1]Journey source'), 10000, 'the fork is viewed')
   await transcript(page).getByText('JOURNEY_HELLO').waitFor({ timeout: 10000 })
   await page.waitForTimeout(400)
   assert.equal(await userMessage(page, '/mogu-big').count(), 0, 'the fork stops before the next turn')
@@ -194,9 +175,9 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await userMessage(page, '/mogu-big').waitFor({ timeout: 10000 })
   assert.equal(await input(page).inputValue(), 'SOURCE_DRAFT')
   await entries.filter({ hasText: '[1]Journey source' }).first().click()
-  await until(async () => (await input(page).inputValue()) === 'FORK_DRAFT', 5000, 'the fork draft')
+  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'FORK_DRAFT', 5000, 'the fork draft')
   await source.click()
-  await until(async () => (await input(page).inputValue()) === 'SOURCE_DRAFT', 5000, 'the source draft')
+  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'SOURCE_DRAFT', 5000, 'the source draft')
   await input(page).fill('')
 
   // ---- language and theme from the settings dialog, kept after a reload ----
@@ -214,7 +195,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.getByTestId('new-session').getByText('新会话').waitFor()
   // The selected source reopens, not its idle fork.
   await userMessage(page, '/mogu-big').waitFor({ timeout: 15000 })
-  await until(async () => (await viewedTitle()).includes('Journey source') && !(await viewedTitle()).includes('[1]'), 10000, 'the source is viewed')
+  await waitBeforeDeadline(async () => (await viewedTitle()).includes('Journey source') && !(await viewedTitle()).includes('[1]'), 10000, 'the source is viewed')
   // No tabs: nothing to open or close, on the page or in the help.
   const noTabs = /标签|\btabs\b|\b(close|open|new) tab\b|关闭会话|关闭标签/i
   assert.doesNotMatch(await page.evaluate(() => document.body.innerText), noTabs)
@@ -236,7 +217,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   assert.ok(!consoleText.some((t) => t.includes(env.token)), 'token in the console')
 
   // ---- a second page on the same session sees the same conversation ----
-  const second = await open(browser, server.base)
+  const second = await site.open()
   await second.page.getByTestId('history-row').filter({ hasText: 'Journey source' }).first().click()
   await userMessage(second.page, '/mogu-big').waitFor({ timeout: 15000 })
   await send(page, 'FROM_PAGE_ONE')
@@ -244,7 +225,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   // The bubbles' text (the hover actions are labelled in each page's language).
   const users = async (p) => (await p.locator('[data-role="user"]').allInnerTexts()).map((t) => t.split('\n')[0])
   try {
-    await until(async () => JSON.stringify(await users(page)) === JSON.stringify(await users(second.page)), 10000, 'the same messages')
+    await waitBeforeDeadline(async () => JSON.stringify(await users(page)) === JSON.stringify(await users(second.page)), 10000, 'the same messages')
   } catch {
     assert.deepEqual(await users(second.page), await users(page), 'both pages show the same messages')
   }

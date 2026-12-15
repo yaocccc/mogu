@@ -1,50 +1,20 @@
 // Browser test of the transcript: messages, thinking, tool groups and cards,
 // summaries, images, the details page, following the end, and performance
 // with 300+ messages. Run with: bash scripts/e2e.sh e2e/transcript.spec.mjs
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, send, serve, shot, pairPage, pairCredential } from './helpers.mjs'
-import { secureSocket } from '../src/protocol/secure.mjs'
+import { browserFixture, send, shot, pairPage, poll, Wire } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
+const site = browserFixture()
 
 // A second client of the sandbox daemon, for driving the session directly.
-class Wire {
-  constructor() {
-    this.next = 1
-    this.pending = new Map()
-  }
+class RoutedWire extends Wire {
   async connect() {
-    const url = new URL(env.url)
-    const credential = await pairCredential('wire')
-    this.ws = secureSocket(url.href, credential)
-    await new Promise((resolve, reject) => {
-      this.ws.onopen = resolve
-      this.ws.onerror = reject
-    })
-    this.ws.onmessage = (e) => {
-      const f = JSON.parse(e.data)
+    await super.connect((f) => {
       if (f.event === 'session.operationChanged' && f.data.state === 'completed')
         this.onCompleted?.(f.data.operationId)
-      if (f.id && this.pending.has(f.id)) {
-        const p = this.pending.get(f.id)
-        this.pending.delete(f.id)
-        if (f.error) p.reject(new Error(f.error.code + ': ' + f.error.message))
-        else p.resolve(f.result)
-      }
-    }
+    })
     const features = ['logicalSessionsV1', 'modelRoutesV1']
     const info = await this.call('daemon.info', {})
     assert.ok(features.every(f => info.features?.includes(f)), 'sandbox must advertise routed writes')
@@ -80,14 +50,6 @@ class Wire {
       this.onCompleted = undefined
     }
   }
-  call(method, params) {
-    const id = this.next++
-    this.ws.send(JSON.stringify({ id, method, params }))
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }))
-  }
-  close() {
-    this.ws?.close()
-  }
 }
 
 // A 12×12 PNG (a purple gradient), base64.
@@ -96,23 +58,15 @@ const PNG =
 
 const calls = /^\s*2\s*(calls|次调用)/
 
-async function until(fn, ms, what) {
-  const end = Date.now() + ms
-  while (!(await fn())) {
-    if (Date.now() > end) throw new Error('timed out: ' + what)
-    await new Promise((r) => setTimeout(r, 50))
-  }
-}
-
 test('transcript rendering, details, following and performance', async (t) => {
-  const wire = new Wire()
+  const wire = new RoutedWire()
   t.after(() => wire.close())
   await wire.connect()
   let chunks = 0
-  const { context, page, errors } = await open(browser, server.base, undefined, { onSocket(ws) {
+  const { context, page, errors } = await site.open(undefined, { onSocket(ws) {
     ws.on('framesent', e => { if (JSON.parse(e.payload).method === 'session.itemChunk') chunks++ })
   } })
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.base })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: site.base })
   const metrics = {}
 
   // ---- a session with the fake Pi's initial history ----
@@ -157,10 +111,10 @@ test('transcript rendering, details, following and performance', async (t) => {
   assert.ok(statusBox.x - headBox.x < 20, 'status at the left of the row')
   assert.equal(await bash.getAttribute('data-open'), 'false')
   await page.mouse.click(headBox.x + headBox.width / 2, headBox.y + headBox.height / 2)
-  await until(async () => (await bash.getAttribute('data-open')) === 'true', 3000, 'a click on the header line unfolds')
+  await poll(async () => (await bash.getAttribute('data-open')) === 'true', 3000, 'timed out: a click on the header line unfolds')
   assert.equal(await bash.getByTestId('tool-toggle').getAttribute('aria-expanded'), 'true')
   await page.mouse.click(statusBox.x + statusBox.width / 2, statusBox.y + statusBox.height / 2)
-  await until(async () => (await bash.getAttribute('data-open')) === 'false', 3000, 'a second click folds it')
+  await poll(async () => (await bash.getAttribute('data-open')) === 'false', 3000, 'timed out: a second click folds it')
   await bash.getByTestId('tool-view').click()
   await page.getByTestId('inspector').waitFor()
   assert.equal(await bash.getAttribute('data-open'), 'false', 'View does not fold or unfold')
@@ -177,7 +131,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   const rest = await actions.evaluate((el) => ({ opacity: getComputedStyle(el).opacity, select: getComputedStyle(el).userSelect, events: getComputedStyle(el).pointerEvents }))
   assert.deepEqual(rest, { opacity: '0', select: 'none', events: 'none' }, 'actions are hidden until hovered')
   await turn.locator('[data-role="reply"]').first().hover()
-  await until(async () => (await actions.evaluate((el) => getComputedStyle(el).opacity)) === '1', 2000, 'hover shows the actions')
+  await poll(async () => (await actions.evaluate((el) => getComputedStyle(el).opacity)) === '1', 2000, 'timed out: hover shows the actions')
   const hoverBox = await actions.boundingBox()
   assert.deepEqual([hoverBox.x, hoverBox.y], [restBox.x, restBox.y], 'showing the actions moves nothing')
   metrics.hoverActions = await shot(page, 'transcript-hover-actions')
@@ -290,7 +244,7 @@ test('transcript rendering, details, following and performance', async (t) => {
     return position
   })
   const atAnchor = transcript.locator(`[data-role="user"][data-id=${JSON.stringify(anchorId)}]`)
-  await until(async () => await firstUser.getAttribute('data-id') !== anchorId, 5000, 'the preceding history page')
+  await poll(async () => await firstUser.getAttribute('data-id') !== anchorId, 5000, 'timed out: the preceding history page')
   await page.waitForTimeout(150)
   assert.ok(Math.abs((await atAnchor.boundingBox()).y - anchorY) < 5, 'history prepend moved the reading anchor')
   // Explicitly request the rest before measuring the full-list scroll. Its
@@ -304,7 +258,7 @@ test('transcript rendering, details, following and performance', async (t) => {
         el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }))
         el.scrollTop = 0
       })
-      await until(async () => !(await older.count()) || await firstUser.getAttribute('data-id') !== oldFirst, 5000, 'next earlier messages')
+      await poll(async () => !(await older.count()) || await firstUser.getAttribute('data-id') !== oldFirst, 5000, 'timed out: next earlier messages')
     }
   }
   await loadRemaining()
@@ -415,13 +369,13 @@ test('transcript rendering, details, following and performance', async (t) => {
 // Keep wire timing deterministic while exercising the actual scroll container,
 // lazy wrappers, byte decoder and Vue DOM replacement.
 test('nearby history reads are serial, anchored and retry only on request', async () => {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 760 }, locale: 'en-US' })
+  const context = await site.browser.newContext({ viewport: { width: 1100, height: 760 }, locale: 'en-US' })
   try {
     const reads = []
     const inputs = [20, 21].map(i => ({ id: 'big-' + i, role: 'user', text: 'expanded line\n'.repeat(60) }))
     const bytes = inputs.map(item => Buffer.from(JSON.stringify(item)))
     let armed = false
-    await routeRPC(context, server.base, () => ({
+    await routeRPC(context, site.base, () => ({
       request(f) {
         if (!armed || f.method !== 'session.itemChunk') return
         const { index, revision } = f.params
@@ -441,7 +395,7 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
       },
     }))
     const page = await context.newPage()
-    await pairPage(page, server.base)
+    await pairPage(page, site.base)
     await send(page, 'Viewport history fixture')
     await page.getByText('Fixture prompt completed').first().waitFor()
     await page.waitForTimeout(500)
@@ -458,7 +412,7 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
       root.scrollTop += el.getBoundingClientRect().top - root.getBoundingClientRect().top - offset
     }
     await anchor.evaluate(align, 180)
-    await until(() => reads.length === 1, 5000, 'first visible stub')
+    await poll(() => reads.length === 1, 5000, 'timed out: first visible stub')
     assert.equal(reads[0].index, 21, 'nearest to viewport center first')
     await shot(page, 'transcript-history-skeleton')
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -473,7 +427,7 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     await page.waitForTimeout(120)
     assert.ok(Math.abs((await anchor.boundingBox()).y - y) < 4, 'chunk replacement moved the reading line')
     await transcript.locator('[data-history-index="20"]').evaluate(align, 100)
-    await until(() => reads.length === 2, 5000, 'second nearby stub')
+    await poll(() => reads.length === 2, 5000, 'timed out: second nearby stub')
     assert.equal(reads[1].index, 20)
     reads[1].answer(false)
     const retry = transcript.getByRole('button', { name: 'Retry loading message' })
@@ -481,7 +435,7 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     await page.waitForTimeout(750)
     assert.equal(reads.length, 2, 'failed stub retried without a click')
     await retry.click()
-    await until(() => reads.length === 3, 5000, 'explicit retry')
+    await poll(() => reads.length === 3, 5000, 'timed out: explicit retry')
     reads[2].answer(true)
     await transcript.getByTestId('history-deferred').waitFor({ state: 'detached' })
   } finally { await context.close() }
@@ -504,7 +458,7 @@ function aligned(c, what) {
 }
 
 test('the composer lines up with the messages; the run state stays above it', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   const shots = []
   const transcript = page.getByTestId('transcript')
   await page.getByTestId('home').waitFor()

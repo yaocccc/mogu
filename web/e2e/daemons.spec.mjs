@@ -5,7 +5,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostname } from 'node:os'
-import { env, launch, open, pairForm, pairedInto, send, serve, shot, startDaemon } from './helpers.mjs'
+import { env, launch, open, pairForm, pairedInto, send, serve, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
 const browser = await launch()
 const server = await serve()
@@ -33,19 +33,10 @@ async function assertListRoom(page) {
   assert.ok(Math.abs(room.below - room.above) <= 1, 'room above and below the list differ: ' + JSON.stringify(room))
 }
 
-async function until(fn, ms, what) {
-  const end = Date.now() + ms
-  while (Date.now() < end) {
-    if (await fn()) return
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  throw new Error('timed out waiting for ' + what)
-}
-
 /** connectedTo waits until the footer names the daemon and the composer is back. */
 async function connectedTo(page, name) {
   await page.locator('[data-testid="daemon-button"][data-state="open"]').waitFor({ timeout: 15000 })
-  await until(async () => (await page.getByTestId('daemon-name').innerText()).trim() === name, 10000, 'daemon ' + name)
+  await waitBeforeDeadline(async () => (await page.getByTestId('daemon-name').innerText()).trim() === name, 10000, 'daemon ' + name)
   await input(page).waitFor({ timeout: 10000 })
 }
 
@@ -75,7 +66,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
     const pending = new Promise(resolve => { release = resolve })
     gates.set(method, () => { reached = true; return pending })
     return async () => {
-      await until(() => reached, 5000, method)
+      await waitBeforeDeadline(() => reached, 5000, method)
       gates.delete(method)
       release()
     }
@@ -188,7 +179,7 @@ test('phone: pairing enters the machine; opt into following it after reload, wit
   await page.reload()
   await input(page).waitFor()
   // Before opening the panel: this is a background feed, not a status probe.
-  await until(() => dials.includes(b.url), 5000, 'startup observation')
+  await waitBeforeDeadline(() => dials.includes(b.url), 5000, 'startup observation')
   assert.deepEqual(dials, [env.url, b.url])
   await page.getByTestId('show-sidebar').click()
   await openSwitcher(page)
@@ -203,7 +194,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   const activeFile = async (page) => {
     const entry = page.locator('[data-testid="active-entry"][data-active="true"]')
     await entry.waitFor({ timeout: 15000 })
-    await until(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the session file')
+    await waitBeforeDeadline(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the session file')
     return entry.getAttribute('title')
   }
   const shots = []
@@ -282,10 +273,10 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   shots.push(await shot(page, 'daemons-active'))
   assert.equal(await activeFile(page), fileA)
   await userMessage(page, 'HELLO_FROM_A').waitFor({ timeout: 10000 })
-  await until(async () => (await input(page).inputValue()) === 'UNSENT_ON_A', 5000, 'A’s draft')
+  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'UNSENT_ON_A', 5000, 'A’s draft')
   await openSwitcher(page)
   const rowB = row(page, 'Daemon B')
-  await until(async () => (await rowB.getAttribute('data-status')) === 'online', 3000, 'B online')
+  await waitBeforeDeadline(async () => (await rowB.getAttribute('data-status')) === 'online', 3000, 'B online')
   assert.match(await rowB.getByTestId('daemon-row-working').innerText(), /1/)
   assert.match(await rowB.getByTestId('daemon-row-waiting').innerText(), /\? 1/)
   assert.equal(await row(page, 'localhost').getAttribute('data-current'), 'true')
@@ -358,7 +349,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   assert.equal(await activeFile(page), fileB)
   assert.equal(await recentA.count(), 1)
   await page.getByTestId('new-session').click()
-  await until(async () => (await page.locator('[data-testid="active-entry"][data-active="true"]').count()) === 0, 5000, 'new draft in A')
+  await waitBeforeDeadline(async () => (await page.locator('[data-testid="active-entry"][data-active="true"]').count()) === 0, 5000, 'new draft in A')
   await send(page, 'NEW_IN_A')
   await userMessage(page, 'NEW_IN_A').waitFor()
   const created = await activeFile(page)
@@ -383,7 +374,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByTestId('header-menu').click()
   await page.getByTestId('header-menu-close').click()
   await activeB.waitFor({ state: 'detached' })
-  await until(async () => await input(page).isEnabled() && (await page.locator('[data-testid="active-entry"][data-active="true"]').count()) === 0, 5000, 'workspace composer after header close')
+  await waitBeforeDeadline(async () => await input(page).isEnabled() && (await page.locator('[data-testid="active-entry"][data-active="true"]').count()) === 0, 5000, 'workspace composer after header close')
   await send(page, 'AFTER_GUEST_CLOSE')
   await userMessage(page, 'AFTER_GUEST_CLOSE').waitFor()
   const afterClose = await activeFile(page)
@@ -395,7 +386,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await connectedTo(page, 'localhost')
   await b.stop()
   await openSwitcher(page)
-  await until(async () => (await rowB.getAttribute('data-status')) === 'offline', 8000, 'B offline')
+  await waitBeforeDeadline(async () => (await rowB.getAttribute('data-status')) === 'offline', 8000, 'B offline')
   shots.push(await shot(page, 'daemons-desktop-offline'))
 
   // ---- switching to the stopped daemon fails; "Back to localhost" returns ----
@@ -407,7 +398,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByTestId('connect-back').click()
   await connectedTo(page, 'localhost')
   assert.equal(await activeFile(page), fileA)
-  await until(async () => (await input(page).inputValue()) === 'UNSENT_ON_A', 5000, 'A’s draft after coming back')
+  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'UNSENT_ON_A', 5000, 'A’s draft after coming back')
 
   // ---- a reload stays on A, without the token anywhere on the page ----
   await page.reload()

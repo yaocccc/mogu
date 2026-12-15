@@ -25,7 +25,6 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -35,6 +34,7 @@ import (
 
 	"charm.land/cvt"
 	"github.com/creack/pty"
+	"github.com/yaocccc/mogu/tests/internal/ptyscreen"
 )
 
 // maxClipboard bounds the recorded OSC 52 payload (base64 bytes).
@@ -99,21 +99,7 @@ func main() {
 		clipboardSets++
 		return true
 	})
-	go io.Copy(tty, e) // terminal query replies
-	go func() {
-		buf := make([]byte, 32<<10)
-		for {
-			n, err := tty.Read(buf)
-			if n > 0 {
-				mu.Lock()
-				_, _ = e.Write(buf[:n])
-				mu.Unlock()
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	ptyscreen.Attach(tty, e, &mu)
 	shot := 0
 	for _, step := range args[split+1:] {
 		kind, arg, _ := strings.Cut(step, ":")
@@ -193,30 +179,15 @@ func main() {
 			deadline := time.Now().Add(8 * time.Second)
 			for {
 				mu.Lock()
-				var frame strings.Builder
-				for y := 0; y < e.Height(); y++ {
-					var row strings.Builder
-					for x := 0; x < e.Width(); {
-						c := e.CellAt(x, y)
-						if c == nil || c.Width <= 0 {
-							row.WriteByte(' ')
-							x++
-							continue
-						}
-						row.WriteString(c.Content)
-						x += c.Width
-					}
-					frame.WriteString(strings.TrimRight(row.String(), " "))
-					frame.WriteByte('\n')
-				}
+				frame := ptyscreen.Text(e, e.Width(), e.Height())
 				mu.Unlock()
-				if kind == "shot" || strings.Contains(frame.String(), arg) {
+				if kind == "shot" || strings.Contains(frame, arg) {
 					shot++
-					fmt.Printf("===== shot %d =====\n%s", shot, frame.String())
+					fmt.Printf("===== shot %d =====\n%s", shot, frame)
 					break
 				}
 				if time.Now().After(deadline) {
-					fmt.Fprintf(os.Stderr, "ptyshot: missing %q\n%s", arg, frame.String())
+					fmt.Fprintf(os.Stderr, "ptyshot: missing %q\n%s", arg, frame)
 					os.Exit(1)
 				}
 				time.Sleep(15 * time.Millisecond)

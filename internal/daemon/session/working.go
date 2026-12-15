@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -83,6 +84,9 @@ func workingJSONChars(raw json.RawMessage) int {
 	return utf16Length(strings.TrimSuffix(b.String(), "\n"))
 }
 func workingDecode(raw json.RawMessage) (workingMessage, bool) {
+	if len(raw) == 0 {
+		return workingMessage{}, false
+	}
 	var m workingMessage
 	err := json.Unmarshal(raw, &m)
 	return m, err == nil && m.Role == "assistant"
@@ -213,9 +217,6 @@ func (w *WorkingState) finish(m workingMessage) {
 	}
 	if !seen {
 		w.begin()
-		if w.Finished == nil {
-			w.Finished = make(map[[32]byte]workingFinished)
-		}
 		if len(w.Order) == workingDedupLimit {
 			delete(w.Finished, w.Order[0])
 			copy(w.Order, w.Order[1:])
@@ -229,7 +230,7 @@ func (w *WorkingState) finish(m workingMessage) {
 		w.Total.Input = usage.Input
 	}
 	w.Total.Output += usage.Output - old.Output
-	w.Finished[key] = workingFinished{usage: usage, identity: workingIdentity(m)}
+	maputil.Put(&w.Finished, key, workingFinished{usage: usage, identity: workingIdentity(m)})
 	// A duplicate final for an earlier turn must not clear the next live turn.
 	if !seen && (w.CurrentTimestamp == "" || w.CurrentTimestamp == string(m.Timestamp)) {
 		w.Current = false
@@ -317,11 +318,7 @@ func (w *WorkingState) apply(event event, now time.Time) {
 			return
 		}
 		u := event.AssistantMessageEvent
-		if u.Type == "done" || u.Type == "error" {
-			data := u.Message
-			if u.Type == "error" {
-				data = u.Error
-			}
+		if data, final := u.final(); final {
 			if m, ok := workingDecode(data); ok {
 				w.finish(m)
 			}
@@ -339,24 +336,19 @@ func (w *WorkingState) apply(event event, now time.Time) {
 		case "text_start":
 			p = workingPart{kind: "text"}
 		case "text_delta":
-			p.kind = "text"
-			p.text += utf16Length(u.Delta)
+			p.kind, p.text = "text", p.text+utf16Length(u.Delta)
 		case "text_end":
-			p.kind = "text"
-			p.text = utf16Length(u.Content)
+			p.kind, p.text = "text", utf16Length(u.Content)
 		case "thinking_start":
 			p = workingPart{kind: "thinking"}
 		case "thinking_delta":
-			p.kind = "thinking"
-			p.thinking += utf16Length(u.Delta)
+			p.kind, p.thinking = "thinking", p.thinking+utf16Length(u.Delta)
 		case "thinking_end":
-			p.kind = "thinking"
-			p.thinking = utf16Length(u.Content)
+			p.kind, p.thinking = "thinking", utf16Length(u.Content)
 		case "toolcall_start":
 			p = workingPart{kind: "toolCall"}
 		case "toolcall_delta":
-			p.kind = "toolCall"
-			p.arguments += utf16Length(u.Delta)
+			p.kind, p.arguments = "toolCall", p.arguments+utf16Length(u.Delta)
 		case "toolcall_end":
 			var call struct {
 				Name      string

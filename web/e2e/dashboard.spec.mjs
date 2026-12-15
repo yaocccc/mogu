@@ -1,20 +1,9 @@
 // Dashboard, settings and help against the sandbox daemon (fake Pi).
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { closeSettings, launch, open, pickTheme, send, serve, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, pickTheme, send, shot } from './helpers.mjs'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
+const site = browserFixture()
 
 const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'plugin-meters', 'keyboard-shortcuts']
 
@@ -42,7 +31,7 @@ async function columns(page) {
 }
 
 test('the empty tab shows the dashboard with live history, and leaves it after the first message', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   for (const id of WIDGETS.filter(id => id !== 'plugin-meters')) assert.ok(await page.getByTestId('widget-' + id).isVisible(), id + ' missing')
   // The daemon's first snapshot arrives through dashboard.subscribe.
@@ -90,7 +79,7 @@ test('the empty tab shows the dashboard with live history, and leaves it after t
 /** Supply meters with the same dashboard snapshots used for all other cards. */
 async function withMeters() {
   const requests = []
-  const result = await open(browser, server.base, undefined, {
+  const result = await site.open(undefined, {
     routeRPC() {
       let subscribe, plugins
       return {
@@ -192,7 +181,7 @@ test('language and theme apply and save at once, closing keeps them, a reload to
 })
 
 test('phone width: one column, light and dark', async () => {
-  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 })
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   await page.getByTestId('widget-today').getByText('Sessions').waitFor({ timeout: 20000 })
   assert.equal(await columns(page), 1)
@@ -328,7 +317,7 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
 })
 
 test('settings on a phone: drag by touch, auto-scroll near the edge', async () => {
-  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 720 })
+  const { context, page, errors } = await site.open({ width: 390, height: 720 })
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   // The first Enter may only accept the "/" completion.
   await send(page, '/setting')

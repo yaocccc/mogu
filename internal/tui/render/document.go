@@ -111,14 +111,6 @@ func (idx *rowIndex) append(r DocumentRows, start int) {
 	}
 }
 
-// AppendRows appends a display-only prompt echo without copying native rows.
-func (r DocumentRows) AppendRows(t DocumentRows) DocumentRows {
-	idx := new(rowIndex)
-	idx.append(r, 0)
-	idx.append(t, r.LineCount())
-	return DocumentRows{idx}
-}
-
 // WithLine changes one display row, e.g. removing a Worker action marker.
 func (r DocumentRows) WithLine(y int, s string) DocumentRows {
 	idx := *r.index

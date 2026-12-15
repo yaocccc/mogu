@@ -3,6 +3,7 @@ package input
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	rw "github.com/mattn/go-runewidth"
@@ -56,30 +57,38 @@ func (m *Editor) visualLineCount() int {
 // which already excludes the prompt, line-number gutter and frame padding.
 func wrappedLineCount(text string, width int) int {
 	width = max(1, width)
-	rows := 1
-	var row, word []rune
-	for _, r := range text {
+	// Bubbles turns every whitespace rune into one ordinary space. Keep
+	// byte offsets into this normalized line instead of rebuilding rune slices.
+	measure := func(s string) int { return len(s) }
+	text = strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
-			if uniseg.StringWidth(string(row))+uniseg.StringWidth(string(word))+1 > width {
+			return ' '
+		}
+		if r < ' ' || r > '~' {
+			measure = uniseg.StringWidth
+		}
+		return r
+	}, text)
+	rows, row, word, pending := 1, 0, 0, 0
+	for i, r := range text {
+		if r == ' ' {
+			if measure(text[row:word])+pending+1 > width {
 				rows++
-				row = row[:0]
+				row = word
 			}
-			row = append(row, word...)
-			row = append(row, ' ')
-			word = word[:0]
+			word, pending = i+1, 0
 			continue
 		}
-		word = append(word, r)
-		if uniseg.StringWidth(string(word))+rw.RuneWidth(r) > width {
-			if len(row) > 0 {
+		end := i + utf8.RuneLen(r)
+		pending = measure(text[word:end])
+		if pending+rw.RuneWidth(r) > width {
+			if row != word {
 				rows++
-				row = row[:0]
 			}
-			row = append(row, word...)
-			word = word[:0]
+			row, word, pending = word, end, 0
 		}
 	}
-	if uniseg.StringWidth(string(row))+uniseg.StringWidth(string(word)) >= width {
+	if measure(text[row:word])+pending >= width {
 		rows++
 	}
 	return rows

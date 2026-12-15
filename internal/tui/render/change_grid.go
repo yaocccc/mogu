@@ -65,9 +65,9 @@ func parseChangeLines(diff string, recorded bool) []changeLine {
 	return out
 }
 
-func changeCell(c *changeLine, number, width, digits int, path string, theme config.Theme) []string {
+func changeCell(c *changeLine, number, width, digits int, theme config.Theme) string {
 	if c == nil {
-		return []string{""}
+		return ""
 	}
 	color, bar := visualDim(theme), " "
 	if c.kind == '+' {
@@ -79,13 +79,13 @@ func changeCell(c *changeLine, number, width, digits int, path string, theme con
 	text := c.styled
 	gutter := digits + 5
 	if width < gutter+3 {
-		return []string{fit(paint(string(c.kind), color)+text, width)}
+		return fit(paint(string(c.kind), color)+text, width)
 	}
 	num := ""
 	if number > 0 {
 		num = strconv.Itoa(number)
 	}
-	return []string{paint(bar+fmt.Sprintf(" %*s", digits, num), color) + paint(" │ ", visualDim(theme)) + fit(text, width-gutter)}
+	return paint(bar+fmt.Sprintf(" %*s", digits, num), color) + paint(" │ ", visualDim(theme)) + fit(text, width-gutter)
 }
 
 func changeGrid(diff, path string, width int, theme config.Theme, recorded bool) []string {
@@ -142,17 +142,7 @@ func changeGrid(diff, path string, width int, theme config.Theme, recorded bool)
 		if b != nil {
 			bn = b.new
 		}
-		ar, br := changeCell(a, an, left, digits, path, theme), changeCell(b, bn, right, digits, path, theme)
-		for i := 0; i < max(len(ar), len(br)); i++ {
-			x, y := "", ""
-			if i < len(ar) {
-				x = ar[i]
-			}
-			if i < len(br) {
-				y = br[i]
-			}
-			out = append(out, join(x, y))
-		}
+		out = append(out, join(changeCell(a, an, left, digits, theme), changeCell(b, bn, right, digits, theme)))
 	}
 	for i := 0; i < len(lines); {
 		c := lines[i]
@@ -163,7 +153,7 @@ func changeGrid(diff, path string, width int, theme config.Theme, recorded bool)
 		}
 		if !split {
 			n := Variant(c.kind == '-', c.old, c.new)
-			out = append(out, changeCell(&c, n, width, digits, path, theme)...)
+			out = append(out, changeCell(&c, n, width, digits, theme))
 			i++
 			continue
 		}
@@ -172,16 +162,17 @@ func changeGrid(diff, path string, width int, theme config.Theme, recorded bool)
 			i++
 			continue
 		}
-		var before, after []changeLine
+		start := i
 		for i < len(lines) && lines[i].kind == '-' {
-			before = append(before, lines[i])
 			i++
 		}
+		before := lines[start:i]
+		start = i
 		for i < len(lines) && lines[i].kind == '+' {
-			after = append(after, lines[i])
 			i++
 		}
-		for j := 0; j < max(len(before), len(after)); j++ {
+		after := lines[start:i]
+		for j := range max(len(before), len(after)) {
 			var a, b *changeLine
 			if j < len(before) {
 				a = &before[j]
@@ -200,22 +191,21 @@ func writtenGrid(content, path string, width int, theme config.Theme) []string {
 	if content == "" {
 		return []string{fit(paint("(empty content)", visualDim(theme)), width)}
 	}
-	lines := strings.Split(strings.TrimSuffix(cleanCode(content), "\n"), "\n")
-	out := []string{paint(strings.Repeat("─", max(1, width)), visualDim(theme))}
-	styled := highlightedLines(strings.Join(lines, "\n"), path, "", theme)
-	start := 0
-	if len(lines) > 10 {
-		label := fmt.Sprintf("… %d earlier lines hidden", len(lines)-10)
-		start = len(lines) - 10
-		out = append(out, fit(paint(label, visualDim(theme)), width))
+	source := strings.TrimSuffix(cleanCode(content), "\n")
+	lines := strings.Split(source, "\n")
+	styled := highlightedLines(source, path, "", theme)
+	out := []string{paint(strings.Repeat("─", width), visualDim(theme))}
+	start := max(0, len(lines)-10)
+	if start > 0 {
+		out = append(out, fit(paint(fmt.Sprintf("… %d earlier lines hidden", start), visualDim(theme)), width))
 	}
+	digits := len(strconv.Itoa(len(lines)))
 	for i := start; i < len(lines); i++ {
-		line := lines[i]
-		c := changeLine{kind: '+', text: line, styled: line}
+		c := changeLine{kind: '+', styled: lines[i]}
 		if i < len(styled) {
 			c.styled = styled[i]
 		}
-		out = append(out, changeCell(&c, i+1, width, len(strconv.Itoa(len(lines))), path, theme)...)
+		out = append(out, changeCell(&c, i+1, width, digits, theme))
 	}
 	return out
 }

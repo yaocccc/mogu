@@ -57,8 +57,7 @@ func CanonicalThemeName(name string) string {
 
 // Keep the startup draw stable across previews and configuration reloads.
 var startupTheme = sync.OnceValue(func() string {
-	names := ThemeNames()
-	return names[rand.IntN(len(names))]
+	return themes[rand.IntN(len(themes))].name
 })
 
 func LoadTheme(name string) (Theme, error) {

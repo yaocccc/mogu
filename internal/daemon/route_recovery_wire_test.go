@@ -66,12 +66,8 @@ func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 	first := a.send(proto.MethodSessionNew, v)
 	v.Cwd = root + "/."
 	duplicate := b.send(proto.MethodSessionNew, v)
-	if e := a.wait(first, &original); e != nil {
-		t.Fatal(e)
-	}
-	if e := b.wait(duplicate, &replay); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(first, &original)
+	b.mustWait(duplicate, &replay)
 	if original.Session.Session != replay.Session.Session || original.Session.NativeID != replay.Session.NativeID || starts(t, root) != 1 {
 		t.Fatal(original, replay)
 	}
@@ -172,12 +168,8 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	// Concurrent equivalent creates have one dispatch and share a handle.
 	i, j := a.send(proto.MethodSessionNew, v), b.send(proto.MethodSessionNew, v)
 	var original, opened proto.SessionOpened
-	if e := a.wait(i, &original); e != nil {
-		t.Fatal(e)
-	}
-	if e := b.wait(j, &opened); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(i, &original)
+	b.mustWait(j, &opened)
 	if original.Session != opened.Session || fk.Counts().Opened != 1 {
 		t.Fatal(original, opened, fk.Counts())
 	}

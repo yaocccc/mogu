@@ -22,12 +22,11 @@ func TestSemanticCommonAndUnknownTools(t *testing.T) {
 		t.Run(fixture.item.ToolName, func(t *testing.T) {
 			rows, handled := testCards().Detail(fixture.item, testTheme(), 120)
 			require.That(t, handled, "extension card was not handled")
-			text := strings.Join(rows, "\n")
+			text := ansi.Strip(strings.Join(rows, "\n"))
 			for _, want := range fixture.wanted {
-				require.Thatf(t, strings.Contains(ansi.Strip(text), want), "missing %q in %s", want, text)
+				require.Thatf(t, strings.Contains(text, want), "missing %q in %s", want, text)
 			}
-			plain := ansi.Strip(text)
-			require.Thatf(t, fixture.item.ToolName == "codemode" || !strings.ContainsAny(plain, "{}[]"), "protocol object dumped: %s", plain)
+			require.Thatf(t, !strings.ContainsAny(text, "{}[]"), "protocol object dumped: %s", text)
 		})
 	}
 }

@@ -1,8 +1,10 @@
 package catalog
 
 import (
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Gather a valid observation, then alter one of its durable preconditions.
@@ -16,31 +18,25 @@ func TestSegmentTurnRechecksOwnershipAndBarriers(t *testing.T) {
 			a.Key.Kind = "pi"
 			b.Key.Kind = "codex"
 			l := observe(t, s, "first", a)
-			must := func(err error) {
-				t.Helper()
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			must(s.Claim(ctx, l.ID, "cx", b))
+			require.NoError(t, s.Claim(ctx, l.ID, "cx", b))
 			transferOK(t, s, planFor(t, s, l.ID, "handoff", b.Key, "p1", "", 1))
 			g, err := s.OpenSegment(ctx, l.ID)
-			must(err)
+			require.NoError(t, err)
 			l, err = s.Get(ctx, l.ID)
-			must(err)
+			require.NoError(t, err)
 			for _, id := range []string{"mine", "other"} {
 				_, _, err = s.RegisterOperation(ctx, Operation{ID: id, LogicalID: l.ID, Intent: "next", Route: l.SelectedRoute, Version: l.SelectionVersion}, []byte(id))
-				must(err)
+				require.NoError(t, err)
 				_, err = s.AdvanceOperation(ctx, id, "registered", "send_attempting", "", "")
-				must(err)
+				require.NoError(t, err)
 				_, err = s.AdvanceOperation(ctx, id, "send_attempting", "accepted", "turn-"+id, "")
-				must(err)
+				require.NoError(t, err)
 			}
-			must(s.RecoverOperations(ctx))
+			require.NoError(t, s.RecoverOperations(ctx))
 			_, err = s.AcknowledgeOperation(ctx, "other")
-			must(err)
+			require.NoError(t, err)
 			op, err := s.Operation(ctx, "mine")
-			must(err)
+			require.NoError(t, err)
 			expect := g
 			owner := "cx"
 			switch mode {
@@ -59,7 +55,7 @@ func TestSegmentTurnRechecksOwnershipAndBarriers(t *testing.T) {
 			case "create_fence":
 				_, err = s.db.Exec(`UPDATE operations SET kind='create' WHERE operation_id='other'`)
 			}
-			must(err)
+			require.NoError(t, err)
 			progress := expect
 			progress.Tail = boundary("b-tail")
 			progress.SeqEnd += 2
@@ -68,11 +64,11 @@ func TestSegmentTurnRechecksOwnershipAndBarriers(t *testing.T) {
 				t.Fatal(mode, err)
 			}
 			now, err := s.OpenSegment(ctx, l.ID)
-			must(err)
+			require.NoError(t, err)
 			saved, err := s.Operation(ctx, "mine")
-			must(err)
+			require.NoError(t, err)
 			var n int
-			must(s.db.QueryRow(`SELECT count(*) FROM tail_fences WHERE operation_id='other'`).Scan(&n))
+			require.NoError(t, s.db.QueryRow(`SELECT count(*) FROM tail_fences WHERE operation_id='other'`).Scan(&n))
 			if n != 1 || mode == "match" && (now != progress || saved.State != "completed") || mode != "match" && (now != g || saved.State != "accepted") {
 				t.Fatal(mode, now, saved, n)
 			}

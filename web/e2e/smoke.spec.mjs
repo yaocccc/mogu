@@ -1,25 +1,14 @@
 // Smoke test of the minimal loop: connect, send, stream, abort, reload.
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, pairedInto, send, serve, shot } from './helpers.mjs'
+import { browserFixture, env, pairedInto, send, shot } from './helpers.mjs'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
+const site = browserFixture()
 
 test('connect, send, abort, and restore the viewed session on reload', async () => {
   // Playwright is looking at the actual network, not the RPC fixture adapter.
   const wires = []
-  const { context, page, errors } = await open(browser, server.base, undefined, {
+  const { context, page, errors } = await site.open(undefined, {
     onWire(socket) {
       const wire = { path: new URL(socket.url()).pathname, sent: [], received: [] }
       wires.push(wire)
@@ -86,7 +75,7 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
   tab.on('pageerror', (e) => errors.push(String(e)))
   const tabSockets = []
   tab.on('websocket', (socket) => tabSockets.push(new URL(socket.url()).pathname))
-  await tab.goto(server.base)
+  await tab.goto(site.base)
   await pairedInto(tab, env.url)
   assert.equal(await tab.getByTestId('daemon-pair').count(), 0, 'a fresh tab asked to pair again')
   assert.ok(tabSockets.length >= 1 && tabSockets.every(p => p === '/ws'), 'fresh tab sockets: ' + tabSockets.join(','))
@@ -97,7 +86,7 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
 })
 
 test('phone layout', async () => {
-  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 })
   await page.getByTestId('home').waitFor()
   const home = await shot(page, 'smoke-mobile-home')
   await page.getByRole('button', { name: /sidebar|侧栏/ }).click()

@@ -16,18 +16,14 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 	l, err := s.SelectRoute(ctx, l.ID, "route", "", 0)
 	require.NoError(t, err)
 	op := Operation{ID: "lost", LogicalID: l.ID, Kind: "submit", Route: "route", Intent: "next", Version: l.SelectionVersion}
-	if _, _, err = s.RegisterOperation(ctx, op, []byte("one")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.RecoverOperations(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.AcknowledgeOperation(ctx, op.ID); err != nil {
-		t.Fatal(err)
-	}
+	_, _, err = s.RegisterOperation(ctx, op, []byte("one"))
+	require.NoError(t, err)
+	_, err = s.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
+	require.NoError(t, err)
+	err = s.RecoverOperations(ctx)
+	require.NoError(t, err)
+	_, err = s.AcknowledgeOperation(ctx, op.ID)
+	require.NoError(t, err)
 	ack, err := s.Operation(ctx, op.ID)
 	require.NoError(t, err)
 	for _, out := range []driver.TurnOutcome{"accepted", "unexpected", "not a code"} {
@@ -63,25 +59,20 @@ func TestResolvePiTail(t *testing.T) {
 			for _, id := range []string{"tail", "ack", "unknown"} {
 				_, _, err = s.RegisterOperation(ctx, Operation{ID: id, LogicalID: l.ID, Kind: "submit", Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte(id))
 				require.NoError(t, err)
-				if _, err = s.AdvanceOperation(ctx, id, "registered", "send_attempting", "", ""); err != nil {
-					t.Fatal(err)
-				}
+				_, err = s.AdvanceOperation(ctx, id, "registered", "send_attempting", "", "")
+				require.NoError(t, err)
 				if id != "unknown" {
-					if _, err = s.AdvanceOperation(ctx, id, "send_attempting", "accepted", "opaque", ""); err != nil {
-						t.Fatal(err)
-					}
+					_, err = s.AdvanceOperation(ctx, id, "send_attempting", "accepted", "opaque", "")
+					require.NoError(t, err)
 				}
 			}
-			if err = s.RecoverOperations(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = s.AcknowledgeOperation(ctx, "ack"); err != nil {
-				t.Fatal(err)
-			}
+			err = s.RecoverOperations(ctx)
+			require.NoError(t, err)
+			_, err = s.AcknowledgeOperation(ctx, "ack")
+			require.NoError(t, err)
 			// Include an old schema's create fence: it has no submit-tail semantics.
-			if _, err = s.db.Exec(`INSERT INTO tail_fences VALUES(?,'create')`, l.ID); err != nil {
-				t.Fatal(err)
-			}
+			_, err = s.db.Exec(`INSERT INTO tail_fences VALUES(?,'create')`, l.ID)
+			require.NoError(t, err)
 			key := m.Key
 			terminal, reason := "completed", ""
 			eligible := true
@@ -90,14 +81,12 @@ func TestResolvePiTail(t *testing.T) {
 				terminal, reason = "failed", mode
 			case "multi":
 				eligible = false
-				if err = s.Claim(ctx, l.ID, "other", native("elsewhere", "second", "/project")); err != nil {
-					t.Fatal(err)
-				}
+				err = s.Claim(ctx, l.ID, "other", native("elsewhere", "second", "/project"))
+				require.NoError(t, err)
 			case "transfer":
 				eligible = false
-				if _, err = s.db.Exec(`INSERT INTO transfers VALUES('transfer',?,'tail',?,0,0,'v','[]','[]','summary',0,x'00','','{}','unknown')`, l.ID, keyID(key)); err != nil {
-					t.Fatal(err)
-				}
+				_, err = s.db.Exec(`INSERT INTO transfers VALUES('transfer',?,'tail',?,0,0,'v','[]','[]','summary',0,x'00','','{}','unknown')`, l.ID, keyID(key))
+				require.NoError(t, err)
 			case "wrong_key":
 				eligible = false
 				key.ID = "wrong"

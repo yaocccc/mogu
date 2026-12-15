@@ -3,29 +3,18 @@
 // /mogu-editor, /mogu-questions, /ask, /mogu-ui, /mogu-timeout). Dialogs are
 // cards at the end of the transcript, never pop-ups over the page.
 // Replies are checked in the fake Pi's wire log, i.e. exactly what Pi got.
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { launch, open, serve, shot } from './helpers.mjs'
+import { browserFixture, shot } from './helpers.mjs'
 
 const WIRE = join(process.env.MOGU_TEST_DIR ?? '', 'wire.jsonl')
 // What the TUI sends for the same answers (internal/tui/questionnaire.go).
 const TUI_VECTOR =
   '{"answers":[{"answers":["blue"],"wasCustom":false,"completed":true},{"answers":["cat","hamster"],"customAnswers":["hamster"],"wasCustom":false,"completed":true}],"cancelled":false}'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
+const site = browserFixture()
 
 /** responses lists the extension_ui_response commands the fake Pi received with this id. */
 async function responses(id) {
@@ -76,7 +65,7 @@ async function inline(page, card) {
 }
 
 test('desktop: every dialog kind, notices, statuses, widgets and time limits', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   const shots = []
 
   // select
@@ -195,7 +184,7 @@ test('desktop: every dialog kind, notices, statuses, widgets and time limits', a
 })
 
 test('phone and dark theme: dialogs and the questionnaire fit a narrow screen', async () => {
-  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 }, { colorScheme: 'dark' })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { colorScheme: 'dark' })
   const shots = []
   await run(page, '/mogu-select')
   await dialog(page).getByText('Pick a fruit').waitFor({ timeout: 15000 })

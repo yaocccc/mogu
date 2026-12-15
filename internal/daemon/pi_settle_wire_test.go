@@ -13,6 +13,15 @@ func openEdgePi(e edgeFixture) proto.SessionMeta {
 	return e.w.snapshot(o.Session.Session).Meta
 }
 
+// warmPi completes the first turn and returns the original selection.
+func (e edgeFixture) warmPi(t *testing.T, id, text string) proto.SessionMeta {
+	t.Helper()
+	m := openEdgePi(e)
+	e.submit(m.Session, e.pi, id, text, m.SelectionVersion, "accepted")
+	e.await(t, id, "completed")
+	return m
+}
+
 func TestRoutedPiHandledPromptCompletes(t *testing.T) {
 	e := queueEdgeFixture(t)
 	h := openEdgePi(e)

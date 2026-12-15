@@ -49,6 +49,26 @@ func TestRankTiers(t *testing.T) {
 	}
 }
 
+func TestRankUnicodeAndInvalidUTF8(t *testing.T) {
+	for _, c := range []struct {
+		files []string
+		query string
+		want  []string
+	}{
+		// Measure spans in runes, not bytes, and keep the first start even
+		// when a later start would give a narrower subsequence.
+		{[]string{"Äyyyä_Z", "a/Ä__Z", "Ä界Z"}, "äz", []string{"Ä界Z", "a/Ä__Z", "Äyyyä_Z"}},
+		// Malformed bytes are treated as replacement runes for matching,
+		// without changing the returned path or its original tie order.
+		{[]string{"�b", "\xffb", "a/�界b", "\xff_b"}, "\xffb", []string{"�b", "\xffb", "\xff_b", "a/�界b"}},
+		{[]string{"A\xff/界B", "A�/界B", "A/界B"}, "a\xffb", []string{"A�/界B", "A\xff/界B"}},
+	} {
+		if got := Rank(c.files, c.query); !slices.Equal(got, c.want) {
+			t.Errorf("Rank(%q, %q) = %q, want %q", c.files, c.query, got, c.want)
+		}
+	}
+}
+
 func TestRankDoesNotChangeInput(t *testing.T) {
 	files := []string{"b", "a"}
 	Rank(files, "")[0] = "x"
@@ -70,12 +90,28 @@ func TestRankNarrowsLikeDirectQuery(t *testing.T) {
 	}
 }
 
-func BenchmarkRank(b *testing.B) {
+func rankBenchmarkFiles() []string {
 	files := make([]string, 20000)
 	for i := range files {
 		files[i] = "internal/daemon/backend/codex/native/" + string(rune('a'+i%26)) + "items_test.go"
 	}
+	return files
+}
+
+func BenchmarkRank(b *testing.B) {
+	files := rankBenchmarkFiles()
 	for b.Loop() {
 		Rank(files, "nitg")
+	}
+}
+
+func BenchmarkRankSelectivity(b *testing.B) {
+	files := rankBenchmarkFiles()
+	for _, c := range []struct{ name, query string }{{"none", "zzzz"}, {"sparse", "zitems"}, {"all", "items"}, {"unicode", "指"}} {
+		b.Run(c.name, func(b *testing.B) {
+			for b.Loop() {
+				Rank(files, c.query)
+			}
+		})
 	}
 }

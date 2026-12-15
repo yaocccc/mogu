@@ -32,16 +32,14 @@ type edgeFixture struct {
 
 func queueEdgeFixture(t *testing.T) edgeFixture       { return edgeBackendFixture(t, false) }
 func legacyQueueEdgeFixture(t *testing.T) edgeFixture { return edgeBackendFixture(t, true) }
-func edgeBackendFixture(t *testing.T, legacy bool, configure ...func(*daemon.Config)) edgeFixture {
+func edgeBackendConfig(t *testing.T) daemon.Config {
 	t.Helper()
 	root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
 	require.NoError(t, e)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	home, agent, cx := filepath.Join(root, "home"), filepath.Join(root, "agent"), filepath.Join(root, "cx")
 	for _, p := range []string{home, agent, cx} {
-		if e = os.Mkdir(p, 0700); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, os.Mkdir(p, 0700))
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", cx)
@@ -50,20 +48,26 @@ func edgeBackendFixture(t *testing.T, legacy bool, configure ...func(*daemon.Con
 	bin, e := filepath.Abs("testdata/queue_edge_peer.py")
 	require.NoError(t, e)
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
-	cfg := daemon.Config{
+	return daemon.Config{
 		Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, AgentDir: agent, NoPlanUsage: true, DefaultBackend: "pi",
 		BackendConfigs: []daemon.BackendConfig{
 			{ID: "pi", Driver: "pi", Enabled: true, Root: agent, Bin: bin},
 			{ID: "cx", Driver: "codex", Enabled: true, Root: cx, Bin: bin},
 		},
 	}
+}
+
+func edgeBackendFixture(t *testing.T, legacy bool, configure ...func(*daemon.Config)) edgeFixture {
+	t.Helper()
+	cfg := edgeBackendConfig(t)
+	root, cx := cfg.Cwd, cfg.BackendConfigs[1].Root
 	if !legacy {
+		var e error
 		cfg.BackendConfigs[0].Bin, e = filepath.Abs("testdata/handoff_pi.py")
 		require.NoError(t, e)
 		cfg.BackendConfigs[1].Bin, e = filepath.Abs("../../tests/fake_codex_app_server.py")
 		require.NoError(t, e)
-	}
-	if legacy {
+	} else {
 		cfg = daemon.LegacyTransfers(cfg)
 	}
 	for _, setup := range configure {
@@ -121,9 +125,7 @@ func edgeRows(t *testing.T, path string) []map[string]any {
 			continue
 		}
 		var r map[string]any
-		if err = json.Unmarshal([]byte(line), &r); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(line), &r))
 		rows = append(rows, r)
 	}
 	return rows
@@ -309,9 +311,7 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	})
 	require.That(t, e.op("active").State == "accepted", "settled turn while abort was still in flight")
 	allow("allow-abort-ack")
-	if err := e.w.wait(id, nil); err != nil {
-		t.Fatal(err)
-	}
+	e.w.mustWait(id, nil)
 	if !earlyIdle {
 		require.That(t, e.op("active").State == "accepted" && e.w.snapshot(h).Meta.Busy, "ACK without independent idle proof settled the turn")
 		allow("allow-abort-idle")

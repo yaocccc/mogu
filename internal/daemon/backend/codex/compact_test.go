@@ -16,9 +16,7 @@ import (
 func TestNativeCompact(t *testing.T) {
 	for _, cfg := range []string{`{}`, `{"completeBeforeCompactAck":true,"staleTerminalOnce":true}`} {
 		t.Run(cfg, func(t *testing.T) {
-			r := setup(t)
-			r.config(t, cfg)
-			b := r.open(t, nil)
+			r, b := openConfigured(t, cfg)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			require.NoError(t, b.Compact(ctx))
@@ -54,9 +52,7 @@ func TestCompactFailureAndRejection(t *testing.T) {
 func TestCompactUnknownNoReplay(t *testing.T) {
 	for _, cfg := range []string{`{"lostTurnAck":true}`, `{"withholdTerminal":true}`} {
 		t.Run(cfg, func(t *testing.T) {
-			r := setup(t)
-			r.config(t, cfg)
-			b := r.open(t, nil)
+			r, b := openConfigured(t, cfg)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			result := make(chan error, 1)

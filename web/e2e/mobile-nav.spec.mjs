@@ -5,7 +5,7 @@
 // another daemon is named for its own machine, not the workspace's.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, pairForm, send, serve, shot, startDaemon } from './helpers.mjs'
+import { env, launch, open, pairForm, send, serve, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
 const browser = await launch()
 const server = await serve()
@@ -17,15 +17,6 @@ after(async () => {
 const input = (page) => page.getByTestId('composer-input')
 const userMessage = (page, text) => page.locator('[data-role="user"]', { hasText: text })
 const TOUCH = 40
-
-async function until(fn, ms, what) {
-  const end = Date.now() + ms
-  while (Date.now() < end) {
-    if (await fn()) return
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  throw new Error('timed out waiting for ' + what)
-}
 
 /** project sets up the daemon's project from the drawer, then closes it. */
 async function project(page, name) {
@@ -46,7 +37,7 @@ async function project(page, name) {
 async function activeFile(page) {
   const entry = page.locator('[data-testid="active-entry"][data-active="true"]')
   await entry.waitFor({ state: 'attached', timeout: 15000 })
-  await until(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the session file')
+  await waitBeforeDeadline(async () => ((await entry.getAttribute('title')) ?? '').endsWith('.jsonl'), 15000, 'the session file')
   return entry.getAttribute('title')
 }
 
@@ -94,7 +85,7 @@ test('phone header: daemon name, new session keeps the draft, touch-sized drawer
   await page.getByTestId('home').waitFor()
 
   // The header names the daemon beside its dot and offers a new session.
-  await until(async () => (await page.getByTestId('connection-name').innerText()).trim() === 'localhost', 10000, 'daemon name')
+  await waitBeforeDeadline(async () => (await page.getByTestId('connection-name').innerText()).trim() === 'localhost', 10000, 'daemon name')
   assert.equal(await page.getByTestId('connection-status').getAttribute('data-elsewhere'), null)
   for (const id of ['show-sidebar', 'header-new-session', 'header-menu']) await assertTouch(page.getByTestId(id), id)
   assert.ok((await box(page.getByTestId('connection-status'))).height >= TOUCH)
@@ -138,7 +129,7 @@ test('phone header: daemon name, new session keeps the draft, touch-sized drawer
   await userMessage(page, 'PHONE_FIRST').waitFor({ timeout: 10000 })
   assert.equal(await page.getByTestId('show-sidebar').isVisible(), true, 'the drawer closes after picking')
   await page.getByTestId('header-new-session').click()
-  await until(async () => (await input(page).inputValue()) === 'PHONE_DRAFT', 5000, 'the kept draft')
+  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'PHONE_DRAFT', 5000, 'the kept draft')
   shots.push(await shot(page, 'mobile-nav-header-390'))
 
   // Project list rows are touch-sized too.
@@ -199,7 +190,7 @@ test('phone header names the machine of a session viewed from another daemon', a
     await page.getByTestId('connect-url').fill(b.url)
     await pairForm(page, b)
     const nameB = 'localhost:' + new URL(b.url).port
-    await until(async () => (await page.getByTestId('connection-name').innerText()).trim() === nameB, 15000, 'daemon B in the header')
+    await waitBeforeDeadline(async () => (await page.getByTestId('connection-name').innerText()).trim() === nameB, 15000, 'daemon B in the header')
     await closeDrawer(page)
     await project(page, 'Beta')
     await input(page).waitFor({ timeout: 10000 })
@@ -212,7 +203,7 @@ test('phone header names the machine of a session viewed from another daemon', a
     // Both daemons are "localhost" here: the port tells them apart.
     const nameA = 'localhost:' + new URL(env.url).port
     let shown = ''
-    await until(async () => (shown = (await page.getByTestId('connection-name').innerText()).trim()) === nameA, 10000, 'daemon A in the header, not ' + JSON.stringify(shown))
+    await waitBeforeDeadline(async () => (shown = (await page.getByTestId('connection-name').innerText()).trim()) === nameA, 10000, 'daemon A in the header, not ' + JSON.stringify(shown))
     const status = page.getByTestId('connection-status')
     assert.equal(await status.getAttribute('data-elsewhere'), 'true')
     assert.ok(await page.getByTestId('connection-elsewhere').isVisible())
@@ -222,7 +213,7 @@ test('phone header names the machine of a session viewed from another daemon', a
 
     // Back to B's work: the marker goes.
     await page.getByTestId('header-new-session').click()
-    await until(async () => (await page.getByTestId('connection-name').innerText()).trim() === nameB, 15000, 'back to B')
+    await waitBeforeDeadline(async () => (await page.getByTestId('connection-name').innerText()).trim() === nameB, 15000, 'back to B')
     assert.equal(await status.getAttribute('data-elsewhere'), null)
     assert.deepEqual(errors, [])
     console.log('screenshot', elsewhere)

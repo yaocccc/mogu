@@ -3,7 +3,7 @@
 [![CI](https://github.com/yaocccc/mogu/actions/workflows/ci.yml/badge.svg)](https://github.com/yaocccc/mogu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[English](README.md) | 简体中文 · [快速开始](#构建与运行) · [浏览器客户端](web/README.md#简体中文) · [文档导航](docs/README.zh-CN.md) · [路线图](#路线图)
+[English](README.md) | 简体中文 · [快速开始](#构建与运行) · [浏览器客户端](web/README.md#简体中文) · [文档](#文档) · [路线图](#路线图)
 
 Mogu 的目标是成为一个开源、好用、轻量、灵活的 agent 编排器。daemon 负责运行编程 agent 并让会话保持存活；客户端通过一份开放的协议连接到 daemon，因此关掉终端后可以再接回来，可以在多个地方同时查看同一个会话，也可以自己编写客户端。
 
@@ -28,51 +28,43 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 ## 构建与运行
 
-克隆仓库，在仓库根目录构建：
+克隆仓库，构建 daemon 和终端客户端：
 
 ```sh
 git clone https://github.com/yaocccc/mogu.git
 cd mogu
-make build        # 生成 bin/mogu 和 bin/mogud
+make build
 ```
 
-也可以用 `go install` 安装到 `$GOBIN`，默认位置为 `$(go env GOPATH)/bin`。将安装目录加入 `PATH` 后，下文命令改用 `mogud` 和 `mogu`。
-
-```sh
-go install github.com/yaocccc/mogu/cmd/mogu@latest
-go install github.com/yaocccc/mogu/cmd/mogud@latest
-```
-
-未配置 `backends` 时，daemon 默认使用 Pi。若本机 Codex 命令和存储目录可用，启动时还会扫描其历史，已配对客户端可浏览这些记录。只用 Pi 可加 `--auto-backends=false`。显式配置的[后端列表](docs/guide.zh-CN.md#选择后端)优先。
-
-在一个终端启动 daemon。它在前台运行，按 `Ctrl+C` 结束。
+在一个终端启动 daemon。它在前台运行，按 `Ctrl+C` 停止。
 
 ```sh
 bin/mogud
 ```
 
-本机 TUI 从状态目录发现 daemon，通过私有 Unix socket 连接，无需配对。daemon 的私有 token 只在该 socket 上使用。
-
-在第二个终端进入同一仓库根目录，检查连接并打开界面：
+在第二个终端进入同一目录，检查连接并打开终端界面：
 
 ```sh
 bin/mogu --check
 bin/mogu
 ```
 
-`mogu` 不会自动启动 daemon；`mogud` 没在运行时会提示并以状态码 1 退出。要在其他本机项目工作，可用 `bin/mogu --cwd /path/to/project`。
+本机客户端自动发现 daemon，并通过私有 Unix socket 连接，无需配对。如果检查失败，先确认 `mogud` 已启动；`mogu` 不会自动启动它。要打开其他项目，可用 `bin/mogu --cwd /path/to/project`。
 
-选择或添加项目，按 `Ctrl+L` 选模型，输入消息后按 `Enter`。首次发送才创建会话。用 `/resume` 打开历史，`/help` 查看快捷键。
+选择或添加项目，按 `Ctrl+L` 选模型，然后输入消息并按 `Enter`。首次发送才创建会话。用 `/resume` 继续历史会话，或用 `/help` 查看快捷键。
 
-`mogud` 在 `--` 之后的参数会传给每个 Pi 实例，但只接受 `--model`、`--thinking`、`--extension` 之类的启动选项：
+daemon 默认配置 Pi，并在本机 Codex 可用时发现它。要只用 Codex 或明确指定实例，请参阅[选择后端](docs/guide.zh-CN.md#选择后端)。
+
+也可以用 Go 安装，然后直接从 `PATH` 运行 `mogu` 和 `mogud`，不再加 `bin/` 前缀。Go 将程序装到 `$GOBIN`，未设置时装到 `$(go env GOPATH)/bin`。
 
 ```sh
-bin/mogud -- --thinking high
+go install github.com/yaocccc/mogu/cmd/mogu@latest
+go install github.com/yaocccc/mogu/cmd/mogud@latest
 ```
 
 ### 启动浏览器客户端
 
-保持 daemon 运行。另开终端，在仓库根目录使用 Node.js 20.19+ 和 npm 执行以下命令。
+保持 `mogud` 运行。安装[受支持的 Node.js 版本](CONTRIBUTING.zh-CN.md#web-客户端)和 npm 后，在仓库根目录执行：
 
 ```sh
 cd web
@@ -80,7 +72,7 @@ npm ci
 npm run dev
 ```
 
-打开 Vite 打印的地址（通常是 `http://127.0.0.1:5174/`）。另开终端在仓库根目录运行 `bin/mogud --pair`，在浏览器选择「添加 daemon」，核对校验码后在主机批准。静态部署与远程访问见 [Mogu Web](web/README.md#简体中文)。
+打开 Vite 打印的地址（通常是 `http://127.0.0.1:5174/`）。另开终端，在仓库根目录运行 `bin/mogud --pair`。在浏览器选择「添加 daemon」并填入配对信息，核对浏览器与 daemon 主机上的校验码，再在主机批准。即使浏览器在本机也要配对。静态部署和远程访问见 [Web 指南](web/README.md#简体中文)。
 
 ## 功能
 
@@ -98,23 +90,16 @@ npm run dev
 
 ## 安全与数据
 
-- `mogud` 监听回环地址（默认 `127.0.0.1:8765`）。`--listen`（或 `mogud.json` 的 `listen`）可以再加上私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`），在私网中提供 `ws://`；通配地址、公网地址和主机名都会被拒绝。**持有凭据的人可以用 daemon 用户的权限运行启用的 agent 及其工具（读写文件、执行命令）。** Mogu 不是沙箱。
-- 会话正文由 Pi JSONL 或 Codex 线程保存。备份时请同时保护原生历史和[已停机的状态目录](docs/guide.zh-CN.md#停写备份与恢复)。SQLite 索引保存身份引用和收据。Mogu 不对其他进程加会话锁，请避免另一个 daemon 或独立运行的 CLI 同时写入同一会话。
-- 通过 TCP 连接的客户端（远程 TUI、WebUI、脚本）都必须**配对**：在 daemon 主机运行 `bin/mogud --pair`，在设备上输入 7 位 PIN，核对两边显示的 6 位校验码，并在主机输入该码批准。每台设备有独立凭据，可用 `mogud pair list` 查看、`mogud pair revoke ID` 撤销。详见[配对](docs/guide.zh-CN.md#配对)。
-- TCP 上的 WebSocket（`/ws`、`/pair`）始终加密（Noise，PIN 配对使用 CPace），明文 `ws://` 也不例外，且不会回退到明文。没有内置 TLS：跨公网请通过可信 TLS 反向代理使用 `wss://`，或用 SSH 隧道转到回环地址。Go 客户端和 TUI 只对回环地址或私网 IPv4 字面地址接受明文 `ws://`，WebUI 在 `http://` 页面下接受 `ws://`。通过明文 `http://` 加载的页面本身可能在网络上被篡改，只应在你信任的网络中使用（见[私网直连](docs/guide.zh-CN.md#私网直连明文-ws)、[传输加密](docs/protocol.zh-CN.md#传输加密)）。daemon 不提供 WebUI 网页：请在另一个端口提供 `web/dist`。
-- 升级到加密传输后已有配对继续有效，但新旧版本之间无法互连：请同时升级 `mogud`、远程 TUI 和 WebUI 文件。`paired-devices.json` 须保密：其中的哈希也用于向设备证明 daemon 的身份。
-- 状态保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），包括发现记录、私有 socket、token、项目列表（`projects.json`）、Dashboard 与套餐额度缓存和客户端设置 `tui.json`。daemon 配置（`mogud.json`）和已配对设备（仅凭据哈希，`paired-devices.json`）也在状态目录中；旧版本留在 `~/.config/mogud` 的设备文件会在启动时迁移进来。目录权限 `0700`，敏感文件 `0600`。Pi 自己的数据（Pi agent 目录中的设置、登录、模型和会话）仍由 Pi 保存在原处。
-- Dashboard 历史统计汇总 daemon 已配置的 Pi agent 目录和原生 Codex 会话文件中的各个项目，只配对可信设备。
-- 套餐额度按需获取，约每分钟一次，仅在客户端显式订阅或 `planUsage` 等已启用插件订阅时查询。每个 Pi 实例用自己已有的 OAuth 登录查询 `chatgpt.com` 和 `api.anthropic.com`；原生 Codex 实例向自己的 App Server 查询。凭据不会发给客户端或插件。`mogud --no-plan-usage` 对所有实例关闭套餐额度。账号元数据（`accounts.list`）可能向已认证客户端及订阅的插件显示用户名或邮箱。侧栏底栏和 Dashboard 只有启用示例插件 `planUsage` 后才显示套餐额度：那里只显示每周额度，其他窗口和点数余额只在悬停详情中逐项显示；`/setting` →「插件」可对该插件逐条关闭已上报的额度项，某个上游请求的各项都无人需要时才停止请求。
+- **只配对可信设备。** 持有有效凭据的设备可用 daemon 用户的权限运行 agent 和工具。Mogu 不是沙箱。参阅[配对与撤销](docs/guide.zh-CN.md#配对)。
+- **同时保护 Mogu 状态和原生历史。** Mogu 默认将配置、凭据和会话索引保存在 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 覆盖），会话正文由 Pi 和 Codex 保存。[升级或迁移前应备份两者](docs/guide.zh-CN.md#停写备份与恢复)。如果索引打不开，保留原文件，在另一处恢复备份。不要让另一个 daemon 或独立运行的后端同时写入同一会话。
+- **WebSocket 加密不等于 HTTPS。** daemon 默认监听回环地址。它的 TCP WebSocket 即使走 `ws://` 也使用 Noise，不会回退到明文。但单独提供的网页若通过 `http://` 加载，仍可能在传输中被篡改。只在回环地址或可信网络使用 HTTP；跨不可信网络请用可信 HTTPS/WSS 代理或 [SSH 隧道](docs/guide.zh-CN.md#ssh-隧道)。参阅[私网直连](docs/guide.zh-CN.md#私网直连)和[传输加密](docs/protocol.zh-CN.md#传输加密)。
+- 套餐额度只在订阅时查询。对外请求、凭据处理和禁用选项见[套餐额度与账号](docs/guide.zh-CN.md#套餐额度与账号对外请求)。
 
 ## 自己写客户端
 
-Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、编辑器插件、脚本、聊天机器人。只要符合协议，它就能列出和打开会话、接收流式回复、发送消息、插话、中止、回答扩展对话框，能力与 `mogu` 相同。你不需要 Go，也不需要本仓库的任何代码，任何语言里的一个 WebSocket 库、[协议](docs/protocol.zh-CN.md#传输加密)所述的 Noise/CPace 传输加密（仅 TCP 需要，本机 Unix socket 不需要）加一个 JSON 解析器就够了。
+任何支持 JSON 和 WebSocket 的语言都可以编写客户端。[协议指南](docs/protocol.zh-CN.md)介绍如何发现 daemon、跟随会话更新、提交消息和处理故障。TCP 客户端还必须实现[加密传输](docs/protocol.zh-CN.md#传输加密)，私有 Unix socket 则不需要。
 
-- [协议指南](docs/protocol.zh-CN.md)（[English](docs/protocol.md)）：连接、消息格式、会话流程、错误码与兼容性规则。
-- [最小客户端](examples/minimal-client/main.go)可检查版本、列出活动会话、查询操作回执，不引用本模块的任何包。
-
-协议当前为版本 1，仍在增长，但只做向后兼容的新增。
+[最小 Go 客户端](examples/minimal-client/main.go)不引用任何 Mogu 包，即可检查版本、列出活动会话、查询操作回执。协议版本 1 只做向后兼容的新增。
 
 ## 理念
 
@@ -185,11 +170,14 @@ Mogu 的客户端可以是任何形式：终端界面、网页、手机应用、
 
 ## 文档
 
-- **[按任务查找文档](docs/README.zh-CN.md)** · [English](docs/README.md) · [Web 客户端](web/README.md#简体中文)
-- [使用手册](docs/guide.zh-CN.md)（[English](docs/guide.md)）：全部参数、环境变量、会话生命周期、界面、设置，以及方法/事件索引。
-- [协议](docs/protocol.zh-CN.md)（[English](docs/protocol.md)）：如何编写自己的客户端。
-- [通知](docs/notifications.zh-CN.md)（[English](docs/notifications.md)）：`tgNotify` 插件、在插件共享私有配置 `plugins/config.json` 中的 `tg_token`、`tg_chat`及交给 Lua 的事件格式。消息包含会话正文，只应发往你自己控制的会话。
-- [贡献指南](CONTRIBUTING.zh-CN.md)（[English](CONTRIBUTING.md)）：开发、隔离测试和发布检查。
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 配置 Mogu | [使用手册](docs/guide.zh-CN.md) · [daemon 配置](docs/guide.zh-CN.md#mogudjson) · 后端示例：[仅 Pi](examples/backends/pi-only.json)、[仅 Codex](examples/backends/codex-only.json)、[两者](examples/backends/pi-and-codex.json) |
+| 连接浏览器或其他设备 | [Web 指南](web/README.md#简体中文) · [配对](docs/guide.zh-CN.md#配对) · [SSH 隧道](docs/guide.zh-CN.md#ssh-隧道) |
+| 使用会话 | [会话生命周期](docs/guide.zh-CN.md#会话模型) · [从此轮分叉](docs/guide.zh-CN.md#从此轮分叉) · [终端快捷键](docs/guide.zh-CN.md#快捷键) |
+| 接收后台通知 | [配置 Telegram 插件](docs/notifications.zh-CN.md)。通知可能包含会话内容，只应发往你控制的聊天。 |
+| 处理故障 | 在 daemon 主机运行 `bin/mogu --check` 检查连接。如果不知道消息是否送达，先[查回执](docs/guide.zh-CN.md#消息结束后仍提示写入被阻止怎么办)，不要自动重发。另见[备份与恢复](docs/guide.zh-CN.md#停写备份与恢复)。 |
+| 编写客户端或参与开发 | [协议指南](docs/protocol.zh-CN.md) · [方法、事件与错误码](docs/guide.zh-CN.md#协议概览) · [贡献指南](CONTRIBUTING.zh-CN.md) · [Web 开发](web/README.md#开发与验证) |
 
 ## 许可证
 

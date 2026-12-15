@@ -65,7 +65,7 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	wantShape(t, m, m.lay.mainX+2, 1, pointerText, "transcript")
 	// A heading does nothing; a model row applies it.
 	clickAt(t, m, m.lay.mainX+box.x+3, box.y+1)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	clickAt(t, m, m.lay.mainX+box.x+3, box.y+2)
 	var sm proto.SetModelParams
 	expect(t, d, proto.MethodSessionSetModel, &sm)
@@ -104,7 +104,7 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	openPanel(t, m)
 	clickAt(t, m, m.lay.mainX+r.x, r.y)
 	require.That(t, !tb.footer.pinned, "footer target did not close the panel")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func codexSnapshot(fast string) func(proto.Frame) (any, *proto.Error) {
@@ -181,13 +181,13 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	expect(t, d, proto.MethodModelsPreview, nil)
 	mustContain(t, m, "gpt-x(high x2.5)")
 	press(t, m, key('l', tea.ModCtrl))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "Fastmode", "fast x2.5 ▾", "▎ gpt-x")
 	mustNotContain(t, m, "other")
 	press(t, m, key(tea.KeyTab)) // every available model
 	mustContain(t, m, "other")
 	press(t, m, key(tea.KeyLeft)) // thinking: staged only
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	if m.cur.staged.thinking != "low" {
 		t.Fatal(m.cur.staged)
 	}
@@ -196,7 +196,7 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	var p proto.FastSetParams
 	_ = json.Unmarshal(f.Params, &p)
 	require.That(t, f.Method == proto.MethodFastSet && p.Level == "normal", f.Method, p)
-	noRequest(t, d) // nothing else: no session, no Pi
+	noQueuedRequest(t, d) // nothing else: no session, no Pi
 	drain(t, m, event(m, proto.EventFastChanged, proto.FastState{Level: "ultrafast", Levels: levels}))
 	mustContain(t, m, "gpt-x(low x8)")
 }
@@ -220,14 +220,14 @@ func TestPiFastmodeWithNativeCodexInCatalog(t *testing.T) {
 	expect(t, d, proto.MethodFastSet, &p)
 	require.That(t, p.Level == "ultrafast", p)
 	mustContain(t, m, "ultrafast x8")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	m.chooseRoute(m.cur, native.RouteID, "")
 	if row, ok := m.fastRow(m.cur); !ok || !row.native || row.value != "auto" {
 		t.Fatal(row)
 	}
 	press(t, m, key(tea.KeyRight, tea.ModAlt))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	m.chooseRoute(m.cur, pi.RouteID, "")
 	other := pi
 	other.RouteID, other.BackendID = "other", "second-pi"
@@ -235,7 +235,7 @@ func TestPiFastmodeWithNativeCodexInCatalog(t *testing.T) {
 	catalog.Routes = append(catalog.Routes, other)
 	mustNotContain(t, m, "Fastmode")
 	press(t, m, key(tea.KeyRight, tea.ModAlt))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPiFastmodeFollowsSelectedBackend(t *testing.T) {
@@ -319,7 +319,7 @@ func TestModelPanelReadOnly(t *testing.T) {
 	clickAt(t, m, m.lay.mainX+r.x, r.y)
 	press(t, m, key('l', tea.ModCtrl))
 	require.That(t, !m.cur.footer.pinned || !m.footerVisible(m.cur), "panel shown on a read-only session")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestModelPanelNeverOverflows(t *testing.T) {

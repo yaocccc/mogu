@@ -62,9 +62,7 @@ func TestOriginLegacyListAndSafety(t *testing.T) {
 		t.Fatal("ID mismatch accepted")
 	}
 	link := filepath.Join(dir, "link.jsonl")
-	if err = os.Symlink(child, link); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(child, link))
 	if _, err = ReadHeader(link, "child"); err == nil {
 		t.Fatal("symlink accepted")
 	}

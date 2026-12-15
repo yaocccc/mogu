@@ -22,6 +22,10 @@ type markdownBody struct {
 	rows    []string
 	labels  []codeLabel
 	targets []messageTarget
+
+	// Cached framed assistant prose is compacted except for the last row:
+	// its original whitespace determines the gap before a following tool.
+	compactWidth int // width (including frame) of that prefix, or zero if unprepared
 }
 
 // Target coordinates are relative to the Markdown body, so a changing

@@ -24,14 +24,19 @@ type fixture struct {
 	k               driver.NativeKey
 }
 
+func (f *fixture) resume(t *testing.T, ctx context.Context) driver.Binding {
+	t.Helper()
+	b, err := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
+	require.NoError(t, err)
+	return b
+}
+
 func write(t *testing.T, path string, lines ...any) {
 	t.Helper()
 	f, err := os.Create(path)
 	require.NoError(t, err)
 	for _, v := range lines {
-		if err = json.NewEncoder(f).Encode(v); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.NewEncoder(f).Encode(v))
 	}
 	require.NoError(t, f.Close())
 }

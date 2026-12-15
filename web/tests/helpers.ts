@@ -1,4 +1,5 @@
-import type { SocketLike } from '@/protocol/client'
+import type { SocketFactory, SocketLike } from '@/protocol/client'
+import { Methods } from '@/protocol/types'
 import type { Frame, Item, SessionMeta, Snapshot } from '@/protocol/types'
 
 /** A scripted WebSocket: tests answer requests and push events. */
@@ -50,6 +51,81 @@ export class FakeSocket implements SocketLike {
   }
   methods(): string[] {
     return this.sent.map((f) => f.method ?? '')
+  }
+}
+
+/** Call after vi.resetModules(); the stores are page singletons. */
+export async function loadPageStores() {
+  const connection = await import('@/stores/connection')
+  const daemonStore = await import('@/stores/daemon')
+  const workspace = await import('@/stores/workspace')
+  const sessions = await import('@/stores/sessions')
+  return { connection, daemonStore, workspace, sessions }
+}
+
+export function scriptedSockets(setFactory: (factory: SocketFactory) => void) {
+  const sockets: FakeSocket[] = []
+  setFactory((url, secret) => {
+    const socket = new FakeSocket(url, secret)
+    sockets.push(socket)
+    return socket
+  })
+  return { sockets, sock: () => sockets[sockets.length - 1] }
+}
+
+export function startTestDaemon(connection: typeof import('@/stores/connection'), sock: () => FakeSocket, over?: Record<string, unknown>, url = 'ws://127.0.0.1:8765/ws') {
+  const ready = connection.connect({ url, credential: 'mogu_dev_testcredential00000000', remember: false })
+  const s = sock()
+  s.open()
+  s.reply(s.request(Methods.DaemonInfo)!.id!, info(over))
+  return ready
+}
+
+export async function connectTestDaemon(connection: typeof import('@/stores/connection'), sock: () => FakeSocket, over?: Record<string, unknown>) {
+  const ready = startTestDaemon(connection, sock, over)
+  await flush()
+  const enable = sock().request(Methods.ClientEnableFeatures)
+  if (enable) sock().reply(enable.id!, enable.params)
+  await ready
+  await flush()
+}
+
+/** Match the oldest unanswered request, independently on each socket. */
+export function trackRequests(sock: () => FakeSocket) {
+  const answered = new WeakSet<Frame>()
+  const pending = (method: string) => sock().sent.find((f) => f.method === method && !answered.has(f))
+  function take(method: string) {
+    const s = sock()
+    const f = pending(method)
+    if (!f) throw new Error('no pending ' + method + ' in ' + s.methods().join(','))
+    answered.add(f)
+    return { s, f }
+  }
+  return {
+    pending,
+    async reply(method: string, result: unknown) {
+      const { s, f } = take(method)
+      s.reply(f.id!, result)
+      await flush(10)
+      return f
+    },
+    async fail(method: string, code: string, reason?: string, message = code) {
+      const { s, f } = take(method)
+      s.push({ id: f.id!, error: { code, reason, message } })
+      await flush(10)
+      return f
+    },
+  }
+}
+
+/** For daemon switch tests whose ready hooks may or may not issue these calls. */
+export function answerDaemonBootstrap(s: FakeSocket, live: unknown[]) {
+  for (const [method, result] of [
+    [Methods.SessionsLive, { sessions: live }],
+    [Methods.ProjectsList, { projects: [] }],
+  ] as const) {
+    const f = s.sent.find((x) => x.method === method)
+    if (f) s.reply(f.id!, result)
   }
 }
 

@@ -28,9 +28,7 @@ func (e edgeFixture) local(v proto.SubmitParams) proto.OperationStatus {
 
 func TestNativeHandoffIndependentHistory(t *testing.T) {
 	e := queueEdgeFixture(t)
-	a := openEdgePi(e)
-	e.submit(a.Session, e.pi, "warm", "original task", a.SelectionVersion, "accepted")
-	e.await(t, "warm", "completed")
+	a := e.warmPi(t, "warm", "original task")
 	observer := recoveryPeer(t, e.fixture)
 	before := observer.snapshot(a.Session)
 	v := localInput(a, e.cx, "two", "check it")
@@ -99,9 +97,7 @@ func TestNativeHandoffIndependentHistory(t *testing.T) {
 
 func TestNativeHandoffQueue(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "warm", "original", m.SelectionVersion, "accepted")
-	e.await(t, "warm", "completed")
+	m := e.warmPi(t, "warm", "original")
 	e.submit(m.Session, e.pi, "held", "/fixture-hold", m.SelectionVersion, "accepted")
 	e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
 	for _, id := range []string{"cancel", "first", "second"} {
@@ -126,9 +122,7 @@ func TestNativeHandoffQueue(t *testing.T) {
 
 func TestNativeHandoffApprovalIsolation(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "warm", "task", m.SelectionVersion, "accepted")
-	e.await(t, "warm", "completed")
+	m := e.warmPi(t, "warm", "task")
 	other := recoveryPeer(t, e.fixture)
 	other.snapshot(m.Session)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"approvalBeforeAck": true, "requests": []string{"command"}})
@@ -155,9 +149,7 @@ func TestNativeHandoffFailures(t *testing.T) {
 	for _, method := range []string{"thread/start", "turn/start", "lostTurnAck"} {
 		t.Run(method, func(t *testing.T) {
 			e := queueEdgeFixture(t)
-			a := openEdgePi(e)
-			e.submit(a.Session, e.pi, "warm", "task", a.SelectionVersion, "accepted")
-			e.await(t, "warm", "completed")
+			a := e.warmPi(t, "warm", "task")
 			conf := map[string]any{"unavailable": []string{method}}
 			if method == "lostTurnAck" {
 				conf = map[string]any{"lostTurnAck": true}
@@ -226,9 +218,7 @@ func TestNativeHandoffCrashReplay(t *testing.T) {
 
 func TestNativeHandoffColdAndIndependentSubmitters(t *testing.T) {
 	e := queueEdgeFixture(t)
-	a := openEdgePi(e)
-	e.submit(a.Session, e.pi, "initial", "starting task", a.SelectionVersion, "accepted")
-	e.await(t, "initial", "completed")
+	a := e.warmPi(t, "initial", "starting task")
 	for range 4 {
 		a.SelectionVersion = e.pick(a.Session, e.cx, a.SelectionVersion)
 		a.SelectionVersion = e.pick(a.Session, e.pi, a.SelectionVersion)
@@ -252,9 +242,7 @@ func TestNativeHandoffColdAndIndependentSubmitters(t *testing.T) {
 		w  *wire
 		id uint64
 	}{{e.w, one}, {other, two}} {
-		if err := r.w.wait(r.id, nil); err != nil {
-			t.Fatal(err)
-		}
+		r.w.mustWait(r.id, nil)
 	}
 	b := e.await(t, "one", "completed")
 	c := e.await(t, "two", "completed")
@@ -274,9 +262,7 @@ func TestNativeHandoffColdAndIndependentSubmitters(t *testing.T) {
 
 func TestNativeHandoffReconnectBeforeDispatch(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "warm", "task", m.SelectionVersion, "accepted")
-	e.await(t, "warm", "completed")
+	m := e.warmPi(t, "warm", "task")
 	e.submit(m.Session, e.pi, "hold", "/fixture-hold", m.SelectionVersion, "accepted")
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"approvalBeforeAck": true, "requests": []string{"command"}})
 	require.That(t, e.local(localInput(m, e.cx, "approval", "inspect")).State == "queued", "expected queued input")

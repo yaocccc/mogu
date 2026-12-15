@@ -7,33 +7,12 @@
 // decrypted RPC fixture in the browser), since the fake Pi only answers with a
 // fixed line; nothing is changed in the daemon or its files.
 // Run with: bash scripts/e2e.sh e2e/shell.spec.mjs
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, pickWidth, send, serve, shot } from './helpers.mjs'
+import { browserFixture, env, pickWidth, send, shot, poll } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
-
-async function until(fn, ms = 4000, what = 'condition') {
-  const end = Date.now() + ms
-  for (;;) {
-    const v = await fn()
-    if (v) return v
-    if (Date.now() > end) throw new Error('timed out waiting for ' + what)
-    await new Promise((r) => setTimeout(r, 50))
-  }
-}
+const site = browserFixture()
 
 const LONG_PATH = '/home/someone/projects/a-rather-long-project-name/packages/frontend/src/features/conversation/components/VeryLongComponentNameThatKeepsGoing.vue'
 const SAMPLE = [
@@ -82,9 +61,9 @@ const SAMPLE = [
 
 /** A page whose first user turn also shows the Markdown sample (after a reload). */
 async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'light') {
-  const { context, page, errors } = await open(browser, server.base, viewport, { colorScheme })
+  const { context, page, errors } = await site.open(viewport, { colorScheme })
   let armed = false
-  await routeRPC(context, server.base, () => ({
+  await routeRPC(context, site.base, () => ({
     response(f) {
       const snap = f.result
       if (armed && Array.isArray(snap?.items) && 'revision' in snap && !snap.meta?.busy && snap.items.some(i => i.role === 'user')) {
@@ -144,11 +123,11 @@ test('conversation width: 900 by default, 760 and 1200 from Settings, aligned wi
   // 760: exactly; 1200: as wide as the main column allows (it is narrower
   // than 1200 + padding at 1440 with the sidebar), never wider than 1200.
   await pickWidth(page, 760)
-  await until(async () => Math.abs((await columns(page)).messages.text - 760) <= 1, 4000, 'width 760')
+  await poll(async () => Math.abs((await columns(page)).messages.text - 760) <= 1, 4000, 'timed out waiting for width 760')
   aligned(await columns(page), '760')
   shots.push(await shot(page, 'shell-width-760'))
   await pickWidth(page, 1200)
-  await until(async () => (await columns(page)).messages.text > 1000, 4000, 'width 1200')
+  await poll(async () => (await columns(page)).messages.text > 1000, 4000, 'timed out waiting for width 1200')
   c = await columns(page)
   assert.ok(c.messages.text <= 1200, 'wider than 1200: ' + c.messages.text)
   aligned(c, '1200')
@@ -231,7 +210,7 @@ test('Markdown: 15px / 1.7 reading text, wrapping paths, scrolling code and tabl
 })
 
 test('top bar: sidebar toggle, working directory, session menu, connection status', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   const shots = []
   await send(page, 'hi header')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
@@ -300,7 +279,7 @@ test('top bar: sidebar toggle, working directory, session menu, connection statu
 })
 
 test('panes: drag to resize, double-click to reset, keys', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   const shots = []
   const sidebarWidth = () => page.evaluate(() => document.querySelector('[data-testid="sidebar"]').closest('aside').getBoundingClientRect().width)
   const handle = page.locator('[data-testid="pane-resizer"][data-pane="sidebar"]')
@@ -323,7 +302,7 @@ test('panes: drag to resize, double-click to reset, keys', async () => {
   // Double click: back to the default.
   const box2 = await handle.boundingBox()
   await page.mouse.dblclick(box2.x + box2.width / 2, y)
-  await until(async () => Math.round(await sidebarWidth()) === 288, 2000, 'reset to 288')
+  await poll(async () => Math.round(await sidebarWidth()) === 288, 2000, 'timed out waiting for reset to 288')
   // Keys: focus, → widens by 16, Enter resets.
   await handle.focus()
   await page.keyboard.press('ArrowRight')
@@ -353,7 +332,7 @@ test('panes: drag to resize, double-click to reset, keys', async () => {
   shots.push(await shot(page, 'shell-resize-details'))
   const pb2 = await pane.boundingBox()
   await page.mouse.dblclick(pb2.x + pb2.width / 2, y)
-  await until(async () => Math.round(await inspectorWidth()) === 440, 2000, 'details reset')
+  await poll(async () => Math.round(await inspectorWidth()) === 440, 2000, 'timed out waiting for details reset')
   assert.deepEqual(errors, [])
   console.log('# screenshots', shots.join(' '))
   await context.close()

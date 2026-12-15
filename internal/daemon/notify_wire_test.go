@@ -153,6 +153,8 @@ func TestNotifyBackgroundPi(t *testing.T) {
 	first := events.next(t, "turn.completed")
 	require.That(t, first.Backend == "pi" && first.Turn != nil && first.Session.CWD == e.root && first.Turn.Input == "/fixture-hold" && first.Turn.Output == "done", first)
 	e.w = recoveryPeer(t, e.fixture)
+	// Turn completion can precede publication of the new Pi file's identity.
+	e.await(t, "pi-create", "bound")
 	coldEdge(t, e, first.Session.LogicalID)
 	events.quiet(t)
 }
@@ -260,9 +262,7 @@ func TestNotifyPiLegacyPrompt(t *testing.T) {
 
 func TestNotifyHandoffAndApproval(t *testing.T) {
 	e, events := notifyFixture(t)
-	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "first", "private history", m.SelectionVersion, "accepted")
-	e.await(t, "first", "completed")
+	m := e.warmPi(t, "first", "private history")
 	events.next(t, "turn.completed")
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command", "input"}, "choiceOptions": true})
 	v := e.pick(m.Session, e.cx, m.SelectionVersion)

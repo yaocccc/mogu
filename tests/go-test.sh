@@ -35,8 +35,7 @@ if [[ -z $jobs ]]; then
 fi
 [[ $jobs =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || { echo 'JOBS must be 1..32' >&2; exit 2; }
 
-# test-changed supplies explicit package directories instead of PKG. Leave
-# filters, arbitrary package patterns and unsharded runs entirely to Go.
+# test-changed supplies explicit package directories instead of PKG.
 if (( $# )); then
 	for pkg; do
 		[[ $pkg == ./* ]] || { echo 'expected relative package directories' >&2; exit 2; }
@@ -45,10 +44,25 @@ elif [[ -n ${PKG:-} ]]; then
 	[[ $PKG != -* ]] || { echo 'PKG must be a package pattern' >&2; exit 2; }
 	set -- "$PKG"
 fi
-if [[ -n ${RUN:-} || $jobs == 1 ]]; then
+if [[ -n ${RUN:-} ]]; then
+	flags+=("-run=$RUN")
+	# -test.list matches -run for plain names and test-fast's grouped names.
+	# Leave subtests, whitespace rewriting and other regexes to go test.
+	top_level='^\^?([A-Za-z0-9_]+|\([A-Za-z0-9_|]+\))\$?$'
+	if (( ! $# )) || [[ ! $RUN =~ $top_level ]]; then jobs=1; fi
+fi
+# Without a process watchdog keep go test's own timeout protections.
+if (( jobs == 1 )) || ! timeout --foreground --verbose -k 5s 1s true 2>/dev/null; then
 	if (( ! $# )); then set -- ./...; fi
-	sandbox go test "${flags[@]}" -run="${RUN:-}" "$@"
+	sandbox go test "${flags[@]}" "$@"
 	exit
+fi
+# Keep extra shards out of full and multi-package runs.
+focused_slots=0
+if (( $# == 1 )); then
+	case $1 in
+		./internal/daemon/runtime|./internal/daemon/backend/codex) focused_slots=$(( jobs < 3 ? jobs : 3 )) ;;
+	esac
 fi
 if (( ! $# )); then
 	dirs=$(sandbox go list -f '{{.Dir}}' ./...)
@@ -59,7 +73,9 @@ others=()
 for pkg; do
 	case $pkg in
 		./internal/daemon|./internal/tui) hot+=("$pkg") ;;
-		*) others+=("$pkg") ;;
+		*)
+			if (( focused_slots )); then hot+=("$pkg"); else others+=("$pkg"); fi
+			;;
 	esac
 done
 if (( ! ${#hot[@]} )); then
@@ -67,24 +83,29 @@ if (( ! ${#hot[@]} )); then
 	exit
 fi
 
-list_tests() {
-	cd "$1" && "$2" -test.list='^(Test|Fuzz|Example)'
+# testing's timer doesn't cover initialization or -list. Allow a minute
+# beyond its 600s deadline for stack dumps; stay in the sandbox's job group.
+# Both callers capture to private files, not pipes that descendants can hold.
+test_binary() {
+	local dir=$1 bin=$2
+	shift 2
+	cd "$dir" || return
+	timeout --foreground --verbose -k 5s 660s "$bin" -test.paniconexit0 "$@"
 }
 
 run_shard() {
-	local dir=$1 bin=$2 label=$3 pattern=$4 start=$SECONDS output
-	cd "$dir"
+	local dir=$1 bin=$2 label=$3 pattern=$4 start=$SECONDS output="$2.$5.log"
 	# Shards already run concurrently. Avoid a full CPU-sized runtime per
 	# process, but keep multiple threads for concurrency and race checks.
 	export GOMAXPROCS=2
-	if output=$("$bin" -test.v -test.timeout=600s -test.run="^($pattern)$" 2>&1); then
+	if test_binary "$dir" "$bin" -test.v -test.timeout=600s -test.run="^($pattern)$" >"$output" 2>&1; then
 		# Only top-level timings, never test logs or subtest names.
 		awk '/^--- PASS: (Test|Fuzz|Example)[[:alnum:]_]* \([0-9.]+s\)$/ {
 			print $3, substr($4, 2, length($4)-3)
-		}' <<<"$output" >"$bin.$5.times" || :
+		}' "$output" >"$bin.$5.times" || :
 		printf 'ok\t%s\t%ss\n' "$label" "$(( SECONDS - start ))"
 	else
-		awk '!/^(=== (RUN |PAUSE |CONT |NAME )| *--- (PASS|SKIP): )/' <<<"$output" >&2
+		awk '!/^(=== (RUN |PAUSE |CONT |NAME )| *--- (PASS|SKIP): )/' "$output" >&2
 		printf 'FAIL\t%s\n' "$label" >&2
 		return 1
 	fi
@@ -92,8 +113,19 @@ run_shard() {
 
 shard() {
 	local pkg=$1 slots=$2 bin="$work/${1##*/}.test" list plan i
-	local patterns=()
-	list=$(sandbox list_tests "$pkg" "$bin")
+	local patterns=() status=0
+	sandbox test_binary "$pkg" "$bin" -test.list="${RUN:-^(Test|Fuzz|Example)}" >"$bin.list" 2>"$bin.err" &
+	wait "$!" || status=$?
+	if [[ -s $bin.err ]]; then awk 1 "$bin.err" >&2; fi
+	if (( status )); then return "$status"; fi
+	list=$(<"$bin.list")
+	# No match (or only benchmarks): preserve go test's package path and
+	# "[no tests to run]" so test-fast can fall back to the whole package.
+	if [[ -n ${RUN:-} && ! $list =~ ^(Test|Fuzz|Example) ]]; then
+		sandbox go test "${flags[@]}" "$pkg" &
+		pids+=("$!")
+		return
+	fi
 	plan=$(python3 -I tests/test-shards.py "$slots" "$cache/${pkg##*/}-$mode" <<<"$list")
 	mapfile -t -s 1 patterns <<<"$plan"
 	echo "$pkg: ${plan%%$'\n'*} top-level tests in ${#patterns[@]} shards"
@@ -139,6 +171,8 @@ for pkg in "${hot[@]}"; do
 		slots=$(( (jobs + 2) / 3 ))
 		if [[ $mode == test-race && $jobs -ge 5 && $slots -lt 3 ]]; then slots=3; fi
 		shard "$pkg" "$slots"
+	elif (( focused_slots )); then
+		shard "$pkg" "$focused_slots"
 	else
 		shard "$pkg" "$jobs"
 	fi
@@ -149,7 +183,7 @@ status=0
 for pid in "${pids[@]}"; do
 	wait "$pid" || status=$?
 done
-if (( status == 0 )); then
+if [[ $status == 0 && -z ${RUN:-} ]]; then
 	for pkg in "${hot[@]}"; do save_times "${pkg##*/}" || :; done
 fi
 exit "$status"

@@ -10,13 +10,12 @@ import (
 // Moving through the list previews each palette on the whole client; only
 // confirming saves it, and leaving restores the theme the page opened with.
 type themePage struct {
-	palettes map[string]config.Theme
-	theme    config.Theme
-	name     string
+	theme config.Theme
+	name  string
 }
 
 func (m *Model) settingsThemes(p *popup) tea.Cmd {
-	page := &themePage{palettes: map[string]config.Theme{}, theme: m.opts.Theme, name: m.opts.ThemeName}
+	page := &themePage{theme: m.opts.Theme, name: m.opts.ThemeName}
 	var options []option
 	for _, name := range config.ThemeNames() {
 		palette, err := config.LoadTheme(name)
@@ -26,37 +25,31 @@ func (m *Model) settingsThemes(p *popup) tea.Cmd {
 			m.push(p)
 			return nil
 		}
-		page.palettes[name] = palette
-		options = append(options, option{label: name, value: name, current: name == m.opts.ThemeName})
+		options = append(options, option{label: name, value: name, current: name == m.opts.ThemeName, data: palette})
 	}
 	m.themePreview = page
 	p.stash, p.selected, p.top = page, 0, 0
-	back := func(m *Model) tea.Cmd {
-		m.themePreview = nil
-		return m.switchSettings(p, "appearance")
-	}
 	p.options = options
 	p.title = m.tr("Settings / Theme", "设置 / 主题")
 	p.help = m.keyLabel("tui.select.confirm") + m.tr(" apply · ", " 应用 · ") + m.keyLabel("tui.select.cancel") + m.tr(" back", " 返回")
 	p.selectValue(m.opts.ThemeName)
 	p.move = func(m *Model, p *popup) {
 		if o, ok := p.chosen(); ok && o.value != m.opts.ThemeName {
-			m.setTheme(page.palettes[o.value], o.value)
+			m.setTheme(o.data.(config.Theme), o.value)
 		}
 	}
-	p.cancel = func(m *Model) tea.Cmd {
-		m.setTheme(page.theme, page.name)
-		return back(m)
-	}
+	// Switching groups restores any uncommitted preview.
+	p.cancel = func(m *Model) tea.Cmd { return m.switchSettings(p, "appearance") }
 	p.choose = func(m *Model, o option) tea.Cmd {
 		if err := config.SaveTheme(o.value); err != nil {
 			m.fail(m.tr("Could not save theme: ", "保存主题失败：") + err.Error())
 			m.push(p)
 			return nil
 		}
-		m.setTheme(page.palettes[o.value], o.value)
+		m.setTheme(o.data.(config.Theme), o.value)
 		m.notice(m.tr("Theme saved: ", "主题已保存：") + o.value)
-		return back(m)
+		m.themePreview = nil
+		return m.switchSettings(p, "appearance")
 	}
 	m.push(p)
 	return nil

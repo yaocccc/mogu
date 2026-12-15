@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"encoding/json"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,12 +30,7 @@ func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
 	require.NoError(t, err)
 	cfg := daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: bin}
 	edit(&cfg)
-	s, err := daemon.New(cfg)
-	require.NoError(t, err)
-	srv := httptest.NewServer(s.LocalHandler())
-	t.Cleanup(func() { s.Close(); srv.Close() })
-	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
-	return f
+	return f.serve(t, cfg)
 }
 
 const blankPi = "../../tests/fake_daemon_blank.py"

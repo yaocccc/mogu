@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 type Config struct {
@@ -414,10 +415,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	b.s.records = append(b.s.records, driver.Record{ID: id, Parent: b.s.leaf, Role: "user", Text: in.Text})
 	b.s.leaf = id
 	b.active[turn] = true
-	if b.s.receipts == nil {
-		b.s.receipts = map[string]string{}
-	}
-	b.s.receipts[turn] = id
+	maputil.Put(&b.s.receipts, turn, id)
 	f.counts.AcceptedTurns++
 	b.emit(driver.Event{Kind: driver.TurnStarted, TurnID: turn, ItemID: id})
 	f.mu.Unlock()

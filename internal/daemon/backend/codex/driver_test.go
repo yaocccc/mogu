@@ -40,9 +40,7 @@ func setup(t *testing.T) *rig {
 	require.NoError(t, e)
 	t.Cleanup(func() { _ = os.RemoveAll(r) })
 	for _, n := range []string{"home", "codex", "work"} {
-		if e = os.Mkdir(filepath.Join(r, n), 0700); e != nil {
-			t.Fatal(e)
-		}
+		require.NoError(t, os.Mkdir(filepath.Join(r, n), 0700))
 	}
 	t.Setenv("HOME", filepath.Join(r, "home"))
 	t.Setenv("CODEX_HOME", filepath.Join(r, "codex"))
@@ -52,6 +50,13 @@ func setup(t *testing.T) *rig {
 	require.NoError(t, e)
 	return &rig{d, r, filepath.Join(r, "codex"), filepath.Join(r, "work")}
 }
+func openConfigured(t *testing.T, config string) (*rig, *binding) {
+	t.Helper()
+	r := setup(t)
+	r.config(t, config)
+	return r, r.open(t, nil)
+}
+
 func (r *rig) config(t *testing.T, s string) {
 	t.Helper()
 	path := filepath.Join(r.home, "fixture.json")

@@ -3,10 +3,10 @@ package render
 import (
 	"cmp"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/charmbracelet/x/ansi"
@@ -40,6 +40,9 @@ func visualDim(theme config.Theme) string {
 }
 func cleanCode(source string) string {
 	source = strings.ReplaceAll(source, "\r\n", "\n")
+	if !strings.Contains(source, "\t") {
+		return Clean(source)
+	}
 	var out strings.Builder
 	column := 0
 	g := uniseg.NewGraphemes(source)
@@ -47,16 +50,14 @@ func cleanCode(source string) string {
 		s := g.Str()
 		switch s {
 		case "\t":
-			n := 4 - column%4
-			out.WriteString(strings.Repeat(" ", n))
-			column += n
+			s = "    "[column%4:]
+			column = 0 // at a tab stop, only the offset matters
 		case "\n":
-			out.WriteByte('\n')
 			column = 0
 		default:
-			out.WriteString(s)
 			column += g.Width()
 		}
+		out.WriteString(s)
 	}
 	return Clean(out.String())
 }
@@ -76,27 +77,45 @@ func visualTokenColor(t chroma.TokenType, theme config.Theme) string {
 }
 func highlightedLines(source, path, language string, theme config.Theme) []string {
 	source = cleanCode(source)
-	lexer := lexers.Get(language)
-	if language == "" {
-		lexer = lexers.Match(filepath.Base(path))
+	var lexer chroma.Lexer
+	switch {
+	case len(source) > 256<<10:
+		return strings.Split(source, "\n")
+	case language == "":
+		lexer = lexers.Match(path)
+	default:
+		lexer = lexers.Get(language)
 	}
-	if lexer == nil || len(source) > 256<<10 {
+	if lexer == nil {
 		return strings.Split(source, "\n")
 	}
 	iterator, err := chroma.Coalesce(lexer).Tokenise(nil, source)
 	if err != nil {
 		return strings.Split(source, "\n")
 	}
+	// Tokens are already clean. Reuse the theme's foreground styles rather
+	// than running the full Lip Gloss layout pipeline for every fragment.
+	styles := make(map[string]ansi.Style)
 	var rows []string
 	var line strings.Builder
 	for token := iterator(); token != chroma.EOF; token = iterator() {
-		parts := strings.Split(token.Value, "\n")
-		for i, part := range parts {
-			if i > 0 {
-				rows = append(rows, line.String())
-				line.Reset()
+		color := visualTokenColor(token.Type, theme)
+		style, ok := styles[color]
+		if !ok {
+			if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
+				style = style.ForegroundColor(fg)
 			}
-			line.WriteString(paint(part, visualTokenColor(token.Type, theme)))
+			styles[color] = style
+		}
+		for rest := token.Value; ; {
+			part, tail, more := strings.Cut(rest, "\n")
+			line.WriteString(style.Styled(part))
+			if !more {
+				break
+			}
+			rows = append(rows, line.String())
+			line.Reset()
+			rest = tail
 		}
 	}
 	return append(rows, line.String())

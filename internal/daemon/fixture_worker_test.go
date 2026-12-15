@@ -73,9 +73,7 @@ func TestFixtureWorkerBatch(t *testing.T) {
 			}
 		}
 	}
-	if e := a.wait(id, nil); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(id, nil)
 	require.That(t, running != nil, "no running worker item with details reached the subscriber")
 	if running.Kind != "worker-ui" || running.BatchID != "fixture-batch" || running.Status != "running" || len(running.Tasks) != 2 ||
 		running.Tasks[0].Status != "running" || running.Tasks[1].Status != "queued" || running.Tasks[0].Usage["lastInput"] == 0 {

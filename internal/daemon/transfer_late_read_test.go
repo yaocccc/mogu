@@ -11,11 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -26,44 +23,22 @@ func TestMultiBackendCodexLateReadback(t *testing.T) {
 	}
 }
 func codexLateReadback(t *testing.T, lost bool) {
-	root, e := os.MkdirTemp("/tmp", "mogu-e2e.")
-	require.NoError(t, e)
-	t.Cleanup(func() { os.RemoveAll(root) })
-	home, cx, cwd := filepath.Join(root, "home"), filepath.Join(root, "cx"), filepath.Join(root, "work")
-	for _, p := range []string{home, cx, cwd} {
-		if e = os.Mkdir(p, 0700); e != nil {
-			t.Fatal(e)
-		}
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", cx)
-	bin, e := filepath.Abs("testdata/late_read_codex.py")
-	require.NoError(t, e)
-	d, e := codex.New(codex.Config{Bin: bin, Home: cx})
-	require.NoError(t, e)
+	cfg, cx, d := codexStreamConfig(t, "testdata/late_read_codex.py")
 	configure := func(mode string) {
 		writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"readback": mode, "lostTurnAck": lost})
 	}
 	configure("pending-flush")
-	src := &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
+	src := codexStreamSource()
 	reg, e := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready}, driver.Instance{ID: "src", Kind: "fake", Driver: src, Health: driver.Ready})
 	require.NoError(t, e)
-	cfg := daemon.Config{Cwd: cwd, StateDir: filepath.Join(root, "state"), AgentDir: filepath.Join(home, "agent"), Token: "secret", Backends: reg, NoPlanUsage: true}
+	cfg.Backends = reg
 	f, stop := legacyRecoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
-	var preview proto.ModelsPreviewResult
-	w.call("models.preview", map[string]string{"cwd": cwd}, &preview)
-	var from, to string
-	for _, r := range preview.Routes {
-		if r.BackendID == "src" {
-			from = r.RouteID
-		}
-		if r.BackendID == "cx" && r.Model == "codex-fixture" {
-			to = r.RouteID
-		}
-	}
+	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cfg.Cwd})
+	from := routeIDFor(preview, "src", "")
+	to := routeIDFor(preview, "cx", "codex-fixture")
 	require.That(t, from != "" && to != "", preview)
-	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cwd, "creationId": "create", "routeId": from})
+	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cfg.Cwd, "creationId": "create", "routeId": from})
 	h := o.Session.Session
 	meta := w.snapshot(h).Meta
 	id := meta.LogicalID
@@ -72,10 +47,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 	b := <-src.opened
 	require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
 	require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
-	waitFor(t, 5*time.Second, "source terminal", func() bool {
-		w.call("operations.get", proto.OperationRef{OperationID: "source"}, &op)
-		return op.State == "completed"
-	})
+	w.waitCompleted(t, &op, "source", 5*time.Second, "source terminal")
 	selected := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": to, "expectedSelectionVersion": v})
 	v = selected.SelectionVersion
 	req := proto.SubmitParams{Session: h, OperationID: "handoff", Text: "new target question", RouteID: to, ExpectedSelectionVersion: &v, Intent: "next"}
@@ -85,10 +57,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 		require.That(t, op.State == "unknown" && op.NativeReceipt == "", op)
 	} else {
 		require.That(t, op.State == "accepted" && op.NativeReceipt != "", op)
-		waitFor(t, 5*time.Second, "native terminal, still no readable input", func() bool {
-			w.call("operations.get", proto.OperationRef{OperationID: req.OperationID}, &op)
-			return op.State == "completed"
-		})
+		w.waitCompleted(t, &op, req.OperationID, 5*time.Second, "native terminal, still no readable input")
 	}
 	receipt := op.NativeReceipt
 	stop()

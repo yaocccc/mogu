@@ -51,15 +51,8 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 			f, _ := legacyRecoveryDaemon(t, daemon.Config{Cwd: root, StateDir: state, AgentDir: agent, Pi: pb, Token: "secret", Backends: reg, NoPlanUsage: true})
 			w := recoveryPeer(t, f)
 			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": root})
-			cr, pr := "", ""
-			for _, r := range pv.Routes {
-				if r.BackendID == "cx" && r.Model == "codex-fixture" {
-					cr = r.RouteID
-				}
-				if r.BackendID == "pi" && r.Model == "fixture-model" {
-					pr = r.RouteID
-				}
-			}
+			cr := routeIDFor(pv, "cx", "codex-fixture")
+			pr := routeIDFor(pv, "pi", "fixture-model")
 			opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "cx-source", "routeId": cr, "cwd": root})
 			h := opened.Session.Session
 			v := w.snapshot(h).Meta.SelectionVersion
@@ -68,10 +61,7 @@ func TestDeferredPiNegativeThenFreshTransfer(t *testing.T) {
 				w.call("session.submit", map[string]any{"session": h, "operationId": id, "routeId": route, "text": body, "intent": "next", "expectedSelectionVersion": v}, &op)
 			}
 			poll := func(id string) {
-				waitFor(t, 5*time.Second, id, func() bool {
-					w.call("operations.get", map[string]string{"operationId": id}, &op)
-					return op.State == "completed"
-				})
+				w.waitCompleted(t, &op, id, 5*time.Second, id)
 			}
 			const pw = "fixturePW42"
 			const source = "curl -u alice:" + pw + " -ualice:" + pw + " --user alice:" + pw + " --user=alice:" + pw + " https://alice:" + pw + "@example.test/path\nshow -u plain someone@example.test"

@@ -61,11 +61,7 @@ func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 	})
 	w := f.connect(t)
 	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": f.root})
-	rs := map[string]string{}
-	for _, r := range pv.Routes {
-		rs[r.BackendID] = r.RouteID
-	}
+	rs := w.routesByBackend(f.root)
 	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "initial", "routeId": rs["a"], "cwd": f.root})
 	h := o.Session.Session
 	meta := w.snapshot(h).Meta
@@ -90,10 +86,7 @@ func TestMultiBackendDispatchFreshPiWire(t *testing.T) {
 			require.NoError(t, a.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("reply-%d", n), fmt.Sprintf("answer %d", n)))
 			require.NoError(t, a.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 		}
-		waitFor(t, 3*time.Second, "native terminal", func() bool {
-			w.call("operations.get", map[string]string{"operationId": text}, &op)
-			return op.State == "completed"
-		})
+		w.waitCompleted(t, &op, text, 3*time.Second, "native terminal")
 	}
 	w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &o)
 	// A handle that owns a writer confirms its last finished turn asynchronously;
@@ -124,12 +117,7 @@ func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 	})
 	w := f.connect(t)
 	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-	var preview proto.ModelsPreviewResult
-	w.call("models.preview", map[string]string{"cwd": f.root}, &preview)
-	routes := map[string]string{}
-	for _, r := range preview.Routes {
-		routes[r.BackendID] = r.RouteID
-	}
+	routes := w.routesByBackend(f.root)
 	open := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "pi-first", "cwd": f.root, "routeId": routes["pi"]})
 	path := open.Session.File
 	h := open.Session.Session
@@ -155,10 +143,7 @@ func TestMultiBackendPiDispatchHandoffWire(t *testing.T) {
 			require.NoError(t, b.AppendAssistant(binding.Source().Key, op.NativeReceipt, fmt.Sprintf("a%d", n), fmt.Sprintf("reply %d", n)))
 			require.NoError(t, b.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 		}
-		waitFor(t, 3*time.Second, fmt.Sprintf("terminal %d", n), func() bool {
-			w.call("operations.get", map[string]string{"operationId": id}, &op)
-			return op.State == "completed"
-		})
+		w.waitCompleted(t, &op, id, 3*time.Second, fmt.Sprintf("terminal %d", n))
 	}
 	w.call("session.open", map[string]string{"logicalId": meta.LogicalID}, &open)
 	snap := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) >= 36 })

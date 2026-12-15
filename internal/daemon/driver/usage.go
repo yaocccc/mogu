@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // Account types a backend may report. Unknown native types map to none of
@@ -21,6 +22,29 @@ type Account struct {
 	Provider string
 	Type     string // AccountOAuth or AccountAPIKey
 	Username string
+}
+
+// UsageItemSlug lowercases text and joins ASCII alphanumeric runs with hyphens.
+// It stops after the character that reaches or exceeds limit; callers still
+// apply their own privacy rules before using the slug.
+func UsageItemSlug(text string, limit int) string {
+	var slug strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(text) {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+			dash = true
+			continue
+		}
+		if dash && slug.Len() > 0 {
+			slug.WriteByte('-')
+		}
+		dash = false
+		slug.WriteByte(byte(r))
+		if slug.Len() >= limit {
+			break
+		}
+	}
+	return slug.String()
 }
 
 // ErrUnknownUsageProvider rejects a provider not listed by UsageProviders.

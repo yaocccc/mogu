@@ -25,6 +25,13 @@ func refreshNoiseFixture(t *testing.T) edgeFixture {
 	return edgeBackendFixture(t, false, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
 }
 
+func warmRefreshFixture(t *testing.T) (edgeFixture, string, uint64) {
+	t.Helper()
+	e := refreshNoiseFixture(t)
+	m := e.warmPi(t, "warm", "first")
+	return e, m.Session, m.SelectionVersion
+}
+
 func (e edgeFixture) noise(t *testing.T, value string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(e.root, "entries-noise"), []byte(value), 0600))
@@ -94,11 +101,7 @@ func TestPiNextConfirmsThinkingAfterOvertakenRefresh(t *testing.T) {
 }
 
 func TestPiNextSurvivesOvertakenRefresh(t *testing.T) {
-	e := refreshNoiseFixture(t)
-	m := openEdgePi(e)
-	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "warm", "first", v, "accepted")
-	e.await(t, "warm", "completed")
+	e, h, v := warmRefreshFixture(t)
 	e.noise(t, "2")
 	e.submit(h, e.pi, "next", "second", v, "accepted")
 	e.await(t, "next", "completed")
@@ -109,11 +112,7 @@ func TestPiNextSurvivesOvertakenRefresh(t *testing.T) {
 // Persistent overtaking must not surface as a failure: the same operation
 // waits in the queue and is dispatched, once, after the noise stops.
 func TestPiNextWaitsWhileRefreshKeepsLosing(t *testing.T) {
-	e := refreshNoiseFixture(t)
-	m := openEdgePi(e)
-	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "warm", "first", v, "accepted")
-	e.await(t, "warm", "completed")
+	e, h, v := warmRefreshFixture(t)
 	e.noise(t, "always")
 	op := e.submitNext(h, "next", "second", v)
 	require.That(t, op.State == "queued", op)
@@ -128,11 +127,7 @@ func TestPiNextWaitsWhileRefreshKeepsLosing(t *testing.T) {
 }
 
 func TestPiNextWaitingForRefreshCanBeCancelled(t *testing.T) {
-	e := refreshNoiseFixture(t)
-	m := openEdgePi(e)
-	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "warm", "first", v, "accepted")
-	e.await(t, "warm", "completed")
+	e, h, v := warmRefreshFixture(t)
 	e.noise(t, "always")
 	e.submitNext(h, "next", "second", v)
 	waitFor(t, 5*time.Second, "next queued", func() bool { return e.op("next").State == "queued" })
@@ -149,11 +144,7 @@ func TestPiNextWaitingForRefreshCanBeCancelled(t *testing.T) {
 // A run that starts between admission and the write queues the next input
 // instead of failing it; the settled run dispatches it exactly once.
 func TestPiNextQueuedWhenRunStartsBeforeWrite(t *testing.T) {
-	e := refreshNoiseFixture(t)
-	m := openEdgePi(e)
-	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "warm", "first", v, "accepted")
-	e.await(t, "warm", "completed")
+	e, h, v := warmRefreshFixture(t)
 	e.noise(t, "run")
 	op := e.submitNext(h, "next", "second", v)
 	require.That(t, op.State == "queued", op)
@@ -167,11 +158,7 @@ func TestPiNextQueuedWhenRunStartsBeforeWrite(t *testing.T) {
 // A queue waiting only for its settlement timer has no wake-up once the
 // writer dies; it must stay recoverable through session.resumePending.
 func TestPiNextWaitingPausesWhenWriterExits(t *testing.T) {
-	e := refreshNoiseFixture(t)
-	m := openEdgePi(e)
-	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "warm", "first", v, "accepted")
-	e.await(t, "warm", "completed")
+	e, h, v := warmRefreshFixture(t)
 	e.noise(t, "always")
 	op := e.submitNext(h, "next", "second", v)
 	require.That(t, op.State == "queued", op)
@@ -190,11 +177,7 @@ func TestPiNextWaitingPausesWhenWriterExits(t *testing.T) {
 }
 
 func TestPiSteerAndFollowUpWhileStreaming(t *testing.T) {
-	e := refreshNoiseFixture(t)
-	m := openEdgePi(e)
-	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "warm", "first", v, "accepted")
-	e.await(t, "warm", "completed")
+	e, h, v := warmRefreshFixture(t)
 	e.submit(h, e.pi, "run", "/fixture-hold", v, "accepted")
 	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
 	e.noise(t, "always")

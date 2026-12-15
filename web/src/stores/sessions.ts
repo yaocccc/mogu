@@ -6,17 +6,18 @@ import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
-import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, nativeSpeeds, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, routed, uncertain } from './routes'
+import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, nativeHandoff, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, routed, uncertain } from './routes'
 import { pendingPreview, previewKey, previews } from './modelPreviews'
-import type { DaemonInfo, DequeueResult, ModelRoute, OperationStatus, Behavior, Image, Patch, SessionMeta, SessionNewParams, Snapshot } from '@/protocol/types'
+import type { DaemonInfo, DequeueResult, ModelRoute, OperationStatus, Behavior, Image, Patch, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle, oneLine } from '@/lib/format'
-import { str, type Obj } from '@/lib/values'
 import { localId } from '@/lib/id'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
 import { daemon, initialLive, liveByLogicalId, liveSession, logicalSessions } from './daemon'
 import { loadPref, savePref } from './prefs'
+import { decodeViews, migrateTabs, newestDrafts, projectSavedDraft, speedOf, stagedOf, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
+export { MAX_SAVED_DRAFTS, migrateTabs, type Staged } from './sessionViews'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, workspace } from './workspace'
 
@@ -64,10 +65,6 @@ export const HISTORY_BYTES = 64 * 1024
 
 /** parked: released in the background; viewing it reopens it by file. */
 export type TabPhase = 'draft' | 'opening' | 'subscribing' | 'sync-failed' | 'ready' | 'parked'
-
-/** The next model and thinking level for a draft or a native session. */
-const stagedFields = ['routeId', 'provider', 'modelId', 'thinking'] as const
-export interface Staged extends Pick<SessionNewParams, typeof stagedFields[number]> {}
 
 export interface Tab {
   /** Legacy per-draft hint. New choices are route preferences. */
@@ -1287,37 +1284,6 @@ export const forceCloseSession = (id: string) => stopRun(id, true)
 
 // ---- persistence ----
 
-/** A draft kept for a session not loaded now, or for a project's New session. */
-interface SavedDraft {
-  owner?: string
-  receipt?: OperationStatus
-  draft: string
-  staged?: Staged
-  /** The Codex native speed chosen for the next turn on one route. */
-  speed?: { routeId: string; level: string }
-  at: number
-}
-
-/**
- * Saved per daemon (key "views"): the unsent drafts of sessions by file and
- * of projects by directory. `active` is always written empty now (older
- * pages saved the viewed session there; it is no longer restored). Version 1
- * ("tabs", a list of open tabs) is migrated once.
- */
-interface SavedViews {
-  creations?: {cwd: string; id: string; released?: boolean; data: SavedDraft}[]
-  logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
-  viewed?: string
-  v: 2
-  daemon: { pid: number; startedAt: number } | null
-  active: { file: string; session: string; cwd: string } | null
-  drafts: Record<string, SavedDraft>
-  fresh: Record<string, SavedDraft>
-}
-
-/** Drafts kept on disk beyond the ones in loaded views. */
-export const MAX_SAVED_DRAFTS = 100
-
 /** Saved drafts of sessions not loaded (by file) and of New sessions (by directory). */
 const stash = { drafts: {} as Record<string, SavedDraft>, fresh: {} as Record<string, SavedDraft> }
 
@@ -1327,117 +1293,11 @@ function takeSaved(map: Record<string, SavedDraft>, key: string): SavedDraft | u
   return v
 }
 
-// Older lists can contain arrays. Keep their positions when translating
-// the active index, and validate every field read from browser storage.
-const storedObject = (v: unknown): v is Obj => v !== null && typeof v === 'object'
-
-function stagedOf(v: unknown): Staged | undefined {
-  if (!storedObject(v)) return
-  const st: Staged = {}
-  for (const key of stagedFields) {
-    const value = str(v[key])
-    if (value) st[key] = value
-  }
-  return Object.keys(st).length ? st : undefined
-}
-
-function speedOf(v: unknown): SavedDraft['speed'] {
-  if (!storedObject(v)) return
-  const routeId = str(v.routeId), level = str(v.level)
-  return routeId && nativeSpeeds.includes(level) ? { routeId, level } : undefined
-}
-
-function draftOf(o: unknown): SavedDraft | undefined {
-  if (!storedObject(o)) return
-  const draft = str(o.draft)
-  const mine = !o.owner || o.owner === routeOwner
-  const staged = mine ? stagedOf(o.staged) : undefined
-  const r = o.receipt as OperationStatus | undefined
-  const receipt = mine && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
-  const speed = mine ? speedOf(o.speed) : undefined
-  if (!draft.trim() && !staged && !receipt && !speed) return
-  return { draft, staged, receipt, speed, owner: str(o.owner) || undefined, at: typeof o.at === 'number' ? o.at : 0 }
-}
-
-function draftsOf(v: unknown): Record<string, SavedDraft> {
-  const out: Record<string, SavedDraft> = {}
-  if (!storedObject(v)) return out
-  for (const [key, value] of Object.entries(v)) {
-    const data = draftOf(value)
-    if (data) out[key] = data
-  }
-  return out
-}
-
-function viewHeader(daemon: unknown, active: unknown): Pick<SavedViews, 'v' | 'daemon' | 'active'> {
-  return {
-    v: 2,
-    daemon: storedObject(daemon) && typeof daemon.pid === 'number' && typeof daemon.startedAt === 'number'
-      ? { pid: daemon.pid, startedAt: daemon.startedAt } : null,
-    active: storedObject(active) ? { file: str(active.file), session: str(active.session), cwd: str(active.cwd) } : null,
-  }
-}
-
-function readViews(): SavedViews | null {
-  const o = loadPref<unknown>('views', null, 'daemon')
-  if (!storedObject(o) || o.v !== 2) return null
-  return {
-    ...viewHeader(o.daemon, o.active),
-    logicalTabs: Array.isArray(o.logicalTabs) ? o.logicalTabs
-      .filter(x => x && typeof x.logicalId === 'string' && x.logicalId && typeof x.cwd === 'string')
-      .slice(0, MAX_SAVED_DRAFTS)
-      .map(x => ({ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) })) : [],
-    creations: Array.isArray(o.creations) ? o.creations.flatMap(c => {
-      if (!c || typeof c.cwd !== 'string' || typeof c.id !== 'string') return []
-      const data = draftOf(c.data)
-      return data ? [{ cwd: c.cwd, id: c.id, released: c.released === true && !data.receipt, data }] : []
-    }) : [],
-    viewed: str(o.viewed),
-    drafts: draftsOf(o.drafts),
-    fresh: draftsOf(o.fresh),
-  }
-}
-
-/** migrateTabs turns a version 1 list of open tabs into drafts by file and by project. */
-export function migrateTabs(old: unknown): SavedViews | null {
-  if (!storedObject(old) || !Array.isArray(old.tabs)) return null
-  const drafts: Record<string, SavedDraft> = {}
-  const fresh: Record<string, SavedDraft> = {}
-  const now = Date.now()
-  const tabs = old.tabs.filter(storedObject)
-  for (const s of tabs) {
-    const draft = str(s.draft)
-    const staged = stagedOf(s.staged)
-    if (!draft.trim() && !staged) continue
-    const file = str(s.file)
-    // A session that was never saved cannot be found again: its draft goes.
-    if (file) drafts[file] ??= { draft, staged, at: now }
-    else if (!str(s.session)) fresh[str(s.cwd)] ??= { draft, staged, at: now }
-  }
-  const i = typeof old.active === 'number' ? old.active : 0
-  const a = tabs[Math.min(Math.max(0, i), tabs.length - 1)]
-  return { ...viewHeader(old.daemon, a), drafts, fresh }
-}
-
 let restoring = false
-
-function textOf(tab: Tab): string {
-  return tab.pending ? (tab.draft ? tab.pending + '\n' + tab.draft : tab.pending) : tab.draft
-}
-
-function newest(map: Record<string, SavedDraft>): Record<string, SavedDraft> {
-  const entries = Object.entries(map)
-  if (entries.length <= MAX_SAVED_DRAFTS) return map
-  return Object.fromEntries(entries.sort(([, a], [, b]) => b.at - a.at).slice(0, MAX_SAVED_DRAFTS))
-}
-
 let previousViews: SavedViews | null = null
+
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
-  const draft = textOf(tab), staged = stagedOf(tab.staged), receipt = tab.receipt && !terminal(tab.receipt) ? tab.receipt : undefined
-  const speed = speedOf(tab.speed)
-  const same = previous && previous.draft === draft && JSON.stringify(previous.staged) === JSON.stringify(staged) && JSON.stringify(previous.speed) === JSON.stringify(speed)
-  const owner = nativeHandoff() && tab.logicalId ? routeOwner : undefined
-  return { draft, staged, receipt, speed, owner, at: same ? previous.at : Date.now() }
+  return projectSavedDraft(tab, nativeHandoff() && tab.logicalId ? routeOwner : undefined, previous)
 }
 
 function persist(): void {
@@ -1453,14 +1313,11 @@ function persist(): void {
       continue
     }
     const data = savedDraft(tab, key ? previousViews?.drafts[key] : previousViews?.fresh[tab.cwd])
-    const keep = !!data.draft.trim() || !!data.staged || !!data.receipt || !!data.speed
-    if (key) {
-      if (keep) drafts[key] = data
-      else delete drafts[key]
-    } else if (isDraft(tab) && (!tab.sending || data.receipt)) {
-      if (keep) fresh[tab.cwd] = data
-      else if (projectDraft(tab.cwd) === tab) delete fresh[tab.cwd]
-    }
+    if (!key && (!isDraft(tab) || (tab.sending && !data.receipt))) continue
+    const target = key ? drafts : fresh
+    const name = key || tab.cwd
+    if (data.draft.trim() || data.staged || data.receipt || data.speed) target[name] = data
+    else if (key || projectDraft(tab.cwd) === tab) delete target[name]
   }
   const views: SavedViews = {
     v: 2,
@@ -1470,8 +1327,8 @@ function persist(): void {
       .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
     viewed: activeTab.value?.logicalId,
     creations,
-    drafts: newest(drafts),
-    fresh: newest(fresh),
+    drafts: newestDrafts(drafts),
+    fresh: newestDrafts(fresh),
   }
   previousViews = views
   savePref('views', views, 'daemon')
@@ -1481,7 +1338,7 @@ function persist(): void {
 function restore(info: DaemonInfo): void {
   restoring = true
   try {
-    let saved = readViews()
+    let saved = decodeViews(loadPref<unknown>('views', null, 'daemon'))
     if (!saved) {
       saved = migrateTabs(loadPref<unknown>('tabs', null, 'daemon'))
       if (saved) savePref('views', saved, 'daemon')

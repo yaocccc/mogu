@@ -2,18 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { Methods } from '@/protocol/types'
-import type { Frame, SessionMeta } from '@/protocol/types'
-import { FakeSocket, flush, info, snapshot } from '../../../../tests/helpers'
+import type { SessionMeta } from '@/protocol/types'
+import { flush, info, loadPageStores, scriptedSockets, snapshot, startTestDaemon, trackRequests } from '../../../../tests/helpers'
 
 // Fresh page singletons per test, as in tests/sessions.test.ts.
 async function setup(keepLocal = false, plugins?: string[]) {
   vi.resetModules()
   if (!keepLocal) localStorage.clear()
   sessionStorage.clear()
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const workspace = await import('@/stores/workspace')
-  const store = await import('@/stores/sessions')
+  const { connection, daemonStore, workspace, sessions: store } = await loadPageStores()
   const ext = await import('@/ext')
   const feature = await import('../index')
   const state = await import('../state')
@@ -25,36 +22,10 @@ async function setup(keepLocal = false, plugins?: string[]) {
   workspace.installWorkspaceStore()
   store.installSessionStore()
   feature.install()
-  const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url) => {
-    const s = new FakeSocket(url)
-    sockets.push(s)
-    return s
-  })
-  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
-  const sock = () => sockets[sockets.length - 1]
-  sock().open()
-  sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(plugins && { features: ['pluginsV1'], pluginCommands: plugins }))
-  await ready
+  const { sock } = scriptedSockets(connection.setSocketFactory)
+  await startTestDaemon(connection, sock, plugins && { features: ['pluginsV1'], pluginCommands: plugins })
   await flush()
-  const answered = new Set<number>()
-  const pending = (method: string): Frame | undefined => sock().sent.find((f) => f.method === method && !answered.has(f.id!))
-  async function reply(method: string, result: unknown) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method + ' in ' + sock().methods().join(','))
-    answered.add(f.id!)
-    sock().reply(f.id!, result)
-    await flush(10)
-    return f
-  }
-  async function fail(method: string, code: string) {
-    const f = pending(method)
-    if (!f) throw new Error('no pending ' + method)
-    answered.add(f.id!)
-    sock().fail(f.id!, code)
-    await flush(10)
-    return f
-  }
+  const { pending, reply, fail } = trackRequests(sock)
   await reply(Methods.SessionsLive, { sessions: [] })
   await reply(Methods.ProjectsList, { projects: [] })
   // Previews, usage and Fastmode are not needed unless a test asks.
@@ -339,21 +310,15 @@ describe('running sessions', () => {
     expect(env.state.attachmentsOf(tab.id)).toHaveLength(0)
   })
 
-  it('disables input on a read-only session and names the owner', async () => {
+  it.each([
+    ['disables input on a read-only session and names the owner', 'h5', 'pi (pid 42)', 'Read-only (pi (pid 42))'],
+    ['does not blame another process when a read-only session has no owner', 'h8', '', 'Read-only'],
+  ] as const)('%s', async (_case, session, owner, placeholder) => {
     const env = await setup()
-    const tab = await liveTab(env, 'h5', { readOnly: true, owner: 'pi (pid 42)' })
-    const w = mountComposer(env, tab)
-    const ta = w.get('textarea')
-    expect(ta.attributes('disabled')).toBeDefined()
-    expect(ta.attributes('placeholder')).toBe('Read-only (pi (pid 42))')
-  })
-
-  it('does not blame another process when a read-only session has no owner', async () => {
-    const env = await setup()
-    const tab = await liveTab(env, 'h8', { readOnly: true, owner: '' })
+    const tab = await liveTab(env, session, { readOnly: true, owner })
     const ta = mountComposer(env, tab).get('textarea')
     expect(ta.attributes('disabled')).toBeDefined()
-    expect(ta.attributes('placeholder')).toBe('Read-only')
+    expect(ta.attributes('placeholder')).toBe(placeholder)
   })
 })
 

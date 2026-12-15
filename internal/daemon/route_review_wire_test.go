@@ -20,9 +20,7 @@ import (
 )
 
 func reviewHandoff(t *testing.T, e edgeFixture) (proto.SessionMeta, uint64) {
-	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "warm", "warm", m.SelectionVersion, "accepted")
-	e.await(t, "warm", "completed")
+	m := e.warmPi(t, "warm", "warm")
 	v := e.pick(m.Session, e.cx, m.SelectionVersion)
 	e.submit(m.Session, e.cx, "switch", "switch", v, "accepted")
 	e.await(t, "switch", "completed")
@@ -58,9 +56,7 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	// is still waiting for its ACK. This isn't dependent on actor scheduling.
 	e.await(t, "root", "completed")
 	require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-steer-ack"), nil, 0600))
-	if err := b.wait(r, nil); err != nil {
-		t.Fatal(err)
-	}
+	b.mustWait(r, nil)
 	e.await(t, "steer", "completed")
 	b.call(proto.MethodSessionSubmit, params, nil)
 	writeJSON(t, path, map[string]any{})

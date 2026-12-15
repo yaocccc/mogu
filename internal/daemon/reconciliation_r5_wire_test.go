@@ -29,9 +29,7 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := queueEdgeFixture(t)
-			m := openEdgePi(e)
-			e.submit(m.Session, e.pi, "A", "first", m.SelectionVersion, "accepted")
-			e.await(t, "A", "completed")
+			m := e.warmPi(t, "A", "first")
 			e.submit(m.Session, e.pi, "B", "/fixture-hold", m.SelectionVersion, "accepted")
 			e.stop()
 			// Rebuild the crash boundary offline. For legacy B there is no

@@ -18,36 +18,7 @@ import (
 func TestToolInspectorBorderlessStyles(t *testing.T) {
 	for _, style := range []string{config.MessageStyle2, config.MessageStyle3} {
 		for _, w := range []int{160, 70} {
-			m, tb := inspectorFixture(t, w, 40, false, writeTool(), workerTool())
-			m.opts.Theme.MessageStyle = style
-			tb.dirty = true
-			screen(m)
-			rect := inspectTarget(t, m, false)
-			_, right, _ := render.MessageColumns(tb.docWidth, m.opts.Theme)
-			if got := rect.x - m.lay.mainX + rect.w; got != right-1 {
-				t.Fatalf("%s/%d: button ends at %d, area ends at %d", style, w, got, right)
-			}
-			// Hover draws the label at that place; clicking opens the inspector.
-			move(m, rect.x, rect.y)
-			if !strings.Contains(rowsOf(m)[rect.y], m.toolInspectButton()) {
-				t.Fatalf("%s/%d: button not drawn:\n%s", style, w, screen(m))
-			}
-			// Far from the button nothing is revealed.
-			if _, _, ok := m.toolInspectBlock(m.lay.mainX, rect.y); ok {
-				t.Fatalf("%s/%d: revealed at the left edge", style, w)
-			}
-			if _, _, ok := m.toolInspectBlock(rect.x, rect.y+2); ok {
-				t.Fatalf("%s/%d: revealed two rows away", style, w)
-			}
-			clickCell(m, rect.x, rect.y)
-			require.Thatf(t, m.inspector.itemID != "", "%s/%d: click did not open the inspector", style, w)
-			// Worker tasks keep their own buttons, on the task header row.
-			m2, _ := inspectorFixture(t, w, 40, false, workerTool())
-			m2.opts.Theme.MessageStyle = style
-			m2.cur.dirty = true
-			task := inspectTarget(t, m2, true)
-			b, _, _ := m2.toolInspectBlock(task.x, task.y)
-			require.Thatf(t, b.InspectorTask != "" && task.y-m2.lay.bodyTop+m2.cur.offset == b.Start, "%s/%d: task button %+v for block %+v", style, w, task, b)
+			checkToolInspectorStyle(t, style, w)
 		}
 	}
 }
@@ -56,33 +27,52 @@ func TestToolInspectorBorderlessStyles(t *testing.T) {
 // the button ends inside that compact frame, not at the pane edge.
 func TestToolInspectorStyle1Gutter(t *testing.T) {
 	for _, w := range []int{160, 70} {
-		m, tb := inspectorFixture(t, w, 40, false, writeTool(), workerTool())
-		m.opts.Theme.MessageStyle = config.MessageStyle1
-		tb.dirty = true
-		screen(m)
-		rect := inspectTarget(t, m, false)
-		row := tb.doc.Line(rect.y - m.lay.bodyTop + tb.offset)
-		if end := rect.x - m.lay.mainX + rect.w; end != ansi.StringWidth(row)-3 {
-			t.Fatalf("%d: button ends at %d, frame row %q", w, end, ansi.Strip(row))
-		}
-		move(m, rect.x, rect.y)
-		if !strings.Contains(rowsOf(m)[rect.y], m.toolInspectButton()) {
-			t.Fatalf("%d: button not drawn:\n%s", w, screen(m))
-		}
-		if _, _, ok := m.toolInspectBlock(rect.x, rect.y+2); ok {
-			t.Fatalf("%d: revealed two rows away", w)
-		}
-		clickCell(m, rect.x, rect.y)
-		require.Thatf(t, m.inspector.itemID != "", "%d: click did not open the inspector", w)
-		m2, _ := inspectorFixture(t, w, 40, false, workerTool())
-		m2.opts.Theme.MessageStyle = config.MessageStyle1
-		m2.cur.dirty = true
-		task := inspectTarget(t, m2, true)
-		b, _, _ := m2.toolInspectBlock(task.x, task.y)
-		require.Thatf(t, b.InspectorTask != "" && task.y-m2.lay.bodyTop+m2.cur.offset == b.Start, "%d: task button %+v for block %+v", w, task, b)
-		clickCell(m2, task.x, task.y)
-		require.Thatf(t, m2.inspector.itemID != "", "%d: task click did not open the inspector", w)
+		checkToolInspectorStyle(t, config.MessageStyle1, w)
 	}
+}
+
+func checkToolInspectorStyle(t *testing.T, style string, w int) {
+	t.Helper()
+	m, tb := inspectorFixture(t, w, 40, false, writeTool(), workerTool())
+	m.opts.Theme.MessageStyle = style
+	tb.dirty = true
+	rect := inspectTarget(t, m, false)
+	end := rect.x - m.lay.mainX + rect.w
+	if style == config.MessageStyle1 {
+		row := tb.doc.Line(rect.y - m.lay.bodyTop + tb.offset)
+		if end != ansi.StringWidth(row)-3 {
+			t.Fatalf("%s/%d: button ends at %d, frame row %q", style, w, end, ansi.Strip(row))
+		}
+	} else {
+		_, right, _ := render.MessageColumns(tb.docWidth, m.opts.Theme)
+		if end != right-1 {
+			t.Fatalf("%s/%d: button ends at %d, area ends at %d", style, w, end, right)
+		}
+	}
+
+	// Hover draws the label at that place; clicking opens the inspector.
+	move(m, rect.x, rect.y)
+	if !strings.Contains(rowsOf(m)[rect.y], m.toolInspectButton()) {
+		t.Fatalf("%s/%d: button not drawn:\n%s", style, w, screen(m))
+	}
+	if _, _, ok := m.toolInspectBlock(m.lay.mainX, rect.y); ok {
+		t.Fatalf("%s/%d: revealed at the left edge", style, w)
+	}
+	if _, _, ok := m.toolInspectBlock(rect.x, rect.y+2); ok {
+		t.Fatalf("%s/%d: revealed two rows away", style, w)
+	}
+	clickCell(m, rect.x, rect.y)
+	require.Thatf(t, m.inspector.itemID != "", "%s/%d: click did not open the inspector", style, w)
+
+	// Worker tasks keep their own buttons, on the task header row.
+	m2, _ := inspectorFixture(t, w, 40, false, workerTool())
+	m2.opts.Theme.MessageStyle = style
+	m2.cur.dirty = true
+	task := inspectTarget(t, m2, true)
+	b, _, _ := m2.toolInspectBlock(task.x, task.y)
+	require.Thatf(t, b.InspectorTask != "" && task.y-m2.lay.bodyTop+m2.cur.offset == b.Start, "%s/%d: task button %+v for block %+v", style, w, task, b)
+	clickCell(m2, task.x, task.y)
+	require.Thatf(t, m2.inspector.itemID != "", "%s/%d: task click did not open the inspector", style, w)
 }
 
 // The Worker recording pane finds its borderless buttons the same way.

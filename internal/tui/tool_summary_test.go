@@ -54,7 +54,7 @@ func TestToolSummaryExpandAndCache(t *testing.T) {
 	for _, now := range []time.Time{time.Now(), time.Now().Add(time.Hour)} {
 		drain(t, m, m.pollDeferred(now))
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	tb.snapshot.ItemBase = 36
 	n := serveToolDetails(d, full)
@@ -77,7 +77,7 @@ func TestToolSummaryExpandAndCache(t *testing.T) {
 	if it, _, ok := m.inspectedTool(); !ok || it.Text != full.Text {
 		t.Fatal("inspector did not reuse cached detail")
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestToolSummaryInspectorRetryAndStaleReply(t *testing.T) {
@@ -91,7 +91,7 @@ func TestToolSummaryInspectorRetryAndStaleReply(t *testing.T) {
 	mustContain(t, m, "inspect.go")
 	mustNotContain(t, m, "preview")
 	drain(t, m, m.pollDeferred(time.Now().Add(time.Hour)))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	wrong := full
 	wrong.ID = "someone-else"
@@ -102,7 +102,7 @@ func TestToolSummaryInspectorRetryAndStaleReply(t *testing.T) {
 	expect(t, d, proto.MethodSessionItemChunk, nil)
 	mustContain(t, m, "点击重试")
 	drain(t, m, m.pollDeferred(time.Now().Add(time.Hour)))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, tb.snapshot.Items[0].ToolSummary, "accepted mismatched item")
 	serveToolDetails(d, full)
 	x, _ := m.inspectorBounds()
@@ -148,7 +148,7 @@ func TestToolSummaryOmittedIDsAndCancel(t *testing.T) {
 	mustContain(t, m, "加载中…")
 	clickToolHeader(t, m, markerID(0)) // collapse before the first response
 	drain(t, m, m.receive(<-m.conn.Events()))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustNotContain(t, m, "加载中…")
 	clickToolHeader(t, m, markerID(0))
 	for range 2 {
@@ -181,7 +181,7 @@ func TestToolSummaryExpandAllOnlyReadsVisibleCards(t *testing.T) {
 	require.That(t, p.Index == 2, "expanded offscreen tool was fetched")
 	mustContain(t, m, "重新展开以重试")
 	drain(t, m, m.pollDeferred(time.Now().Add(time.Hour)))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestToolSummaryWorkerRestoresTasks(t *testing.T) {
@@ -197,5 +197,5 @@ func TestToolSummaryWorkerRestoresTasks(t *testing.T) {
 	clickToolHeader(t, m, full.ID)
 	expect(t, d, proto.MethodSessionItemChunk, nil)
 	taskRowCell(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }

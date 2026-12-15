@@ -55,9 +55,7 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 }
 func TestCompactionEndPumpsNext(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "warm", "warm", m.SelectionVersion, "accepted")
-	e.await(t, "warm", "completed")
+	m := e.warmPi(t, "warm", "warm")
 	pid, _ := e.piCalls(t)
 	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
 	e.control(t, ref, `{"type":"compaction_start"}`)
@@ -108,9 +106,7 @@ func TestHandoffAdmission(t *testing.T) {
 	e.submit(h, e.cx, "queued", "dependent", v, "queued")
 	close(allow)
 	released = true
-	if er := e.w.wait(j, nil); er != nil {
-		t.Fatal(er)
-	}
+	e.w.mustWait(j, nil)
 	e.await(t, "transfer", "completed")
 	e.await(t, "queued", "completed")
 }

@@ -6,67 +6,13 @@
 //
 // The fake Pi has a worker fixture (/mogu-worker, ~1.5 s) but no edit or
 // write call and no codemode script, so those are covered by unit tests.
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, launch, open, send, serve, shot, pairCredential } from './helpers.mjs'
-import { secureSocket } from '../src/protocol/secure.mjs'
+import { browserFixture, send, shot, poll, Wire } from './helpers.mjs'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
+const site = browserFixture()
 
 // A second client of the sandbox daemon, for driving the session directly.
-class Wire {
-  constructor() {
-    this.next = 1
-    this.pending = new Map()
-  }
-  async connect() {
-    const url = new URL(env.url)
-    const credential = await pairCredential('wire')
-    this.ws = secureSocket(url.href, credential)
-    await new Promise((resolve, reject) => {
-      this.ws.onopen = resolve
-      this.ws.onerror = reject
-    })
-    this.ws.onmessage = (e) => {
-      const f = JSON.parse(e.data)
-      if (f.id && this.pending.has(f.id)) {
-        const p = this.pending.get(f.id)
-        this.pending.delete(f.id)
-        if (f.error) p.reject(new Error(f.error.code + ': ' + f.error.message))
-        else p.resolve(f.result)
-      }
-    }
-  }
-  call(method, params) {
-    const id = this.next++
-    this.ws.send(JSON.stringify({ id, method, params }))
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }))
-  }
-  close() {
-    this.ws?.close()
-  }
-}
-
-async function until(fn, ms, what) {
-  const end = Date.now() + ms
-  for (;;) {
-    if (await fn()) return
-    if (Date.now() > end) throw new Error('timed out: ' + what)
-    await new Promise((r) => setTimeout(r, 50))
-  }
-}
-
 const gap = (page) => page.getByTestId('transcript').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
 
 /** A new session with one finished turn; returns its handle. */
@@ -85,7 +31,7 @@ async function session(page, wire) {
 }
 
 test('cards start folded; a running worker opens, then folds ~3 s after it ends, staying at the end', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   const shots = []
   await page.getByTestId('home').waitFor()
   await send(page, 'hi')
@@ -100,7 +46,7 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   await send(page, '/mogu-worker')
   const card = transcript.getByTestId('worker-card').last()
   await card.waitFor({ timeout: 15000 })
-  await until(async () => (await card.getAttribute('data-status')) === 'running', 10000, 'worker running')
+  await poll(async () => (await card.getAttribute('data-status')) === 'running', 10000, 'timed out: worker running')
   assert.equal(await card.getAttribute('data-open'), 'true', 'a running worker opens by itself')
   // Open, each task is one line.
   const row = card.getByTestId('worker-task').first()
@@ -111,7 +57,7 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   const ended = Date.now()
   assert.equal(await card.getAttribute('data-open'), 'true', 'still open right after it ends')
-  await until(async () => (await card.getAttribute('data-open')) === 'false', 6000, 'folds after it ends')
+  await poll(async () => (await card.getAttribute('data-open')) === 'false', 6000, 'timed out: folds after it ends')
   const after = Date.now() - ended
   assert.ok(after >= 2200 && after <= 4500, 'folded ' + after + ' ms after the end')
   // While following the end, folding keeps the transcript at the end.
@@ -130,12 +76,12 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
 })
 
 test('a card folded by hand while it runs stays folded', async () => {
-  const { context, page, errors } = await open(browser, server.base, { width: 1440, height: 900 }, { colorScheme: 'dark' })
+  const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await page.getByTestId('home').waitFor()
   await send(page, '/mogu-worker')
   const card = page.getByTestId('worker-card').last()
   await card.waitFor({ timeout: 15000 })
-  await until(async () => (await card.getAttribute('data-open')) === 'true', 10000, 'opens while running')
+  await poll(async () => (await card.getAttribute('data-open')) === 'true', 10000, 'timed out: opens while running')
   await card.getByTestId('worker-toggle').click()
   assert.equal(await card.getAttribute('data-open'), 'false')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
@@ -154,7 +100,7 @@ test('a card folded by hand while it runs stays folded', async () => {
 test('folding above the view does not move what is on screen', async () => {
   const wire = new Wire()
   await wire.connect()
-  const { context, page, errors } = await open(browser, server.base, { width: 1440, height: 640 })
+  const { context, page, errors } = await site.open({ width: 1440, height: 640 })
   try {
   const transcript = page.getByTestId('transcript')
   const handle = await session(page, wire)
@@ -182,7 +128,7 @@ test('folding above the view does not move what is on screen', async () => {
   const anchor = transcript.locator('[data-role="user"]', { hasText: 'FILLER_2' })
   const before = (await anchor.boundingBox()).y
   assert.equal(await card.getAttribute('data-open'), 'true', 'the card folded before the check')
-  await until(async () => (await card.getAttribute('data-open')) === 'false', 6000, 'folds')
+  await poll(async () => (await card.getAttribute('data-open')) === 'false', 6000, 'timed out: folds')
   await page.waitForTimeout(250)
   const later = (await anchor.boundingBox()).y
   assert.ok(Math.abs(later - before) <= 2, 'the view jumped by ' + (later - before) + 'px')
@@ -198,7 +144,7 @@ test('folding above the view does not move what is on screen', async () => {
 
 test('phone: folded cards and a short preview', async () => {
   for (const scheme of ['light', 'dark']) {
-    const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 }, { colorScheme: scheme })
+    const { context, page, errors } = await site.open({ width: 390, height: 844 }, { colorScheme: scheme })
     await page.getByTestId('home').waitFor()
     await send(page, '/mogu-big')
     const big = page.locator('[data-testid="tool-card"][data-tool="bash"]', { hasText: 'fixture-big-output' }).last()

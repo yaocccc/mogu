@@ -44,8 +44,9 @@ func (m *Model) settingsPlugins(p *popup) tea.Cmd {
 				m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
 				return nil
 			}
-			p.options[p.selected].detail = m.metersSettingName(id)
-			m.settingSaved(nil, o.label+": "+m.metersSettingName(id))
+			detail := m.metersSettingName(id)
+			p.options[p.selected].detail = detail
+			m.notice(o.label + ": " + detail)
 		case "refresh":
 			return m.loadPluginSettings(p, d)
 		default:

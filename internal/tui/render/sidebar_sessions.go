@@ -216,16 +216,13 @@ func sidebarNewRow(width int, hover string, theme config.Theme) string {
 		return ""
 	}
 	start := sidebarMoreStart(width)
-	labelWidth := start
-	if start < width {
-		labelWidth-- // Keep one space between the label and the ⋯ area.
-	}
-	line := fit(NewSessionLabel(theme), labelWidth)
-	line += strings.Repeat(" ", max(0, start-ansi.StringWidth(line)))
+	line := fit(NewSessionLabel(theme), start-Variant(start < width, 1, 0))
+	more := ""
 	if start < width && hover == SidebarNewMore {
-		line += strings.Repeat(" ", width-start-ansi.StringWidth(projectMoreLabel)) + workbenchStyle(projectMoreLabel, workbenchMuted, false)
+		more = workbenchStyle(projectMoreLabel, workbenchMuted, false)
+		width -= ansi.StringWidth(projectMoreLabel)
 	}
-	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
+	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + more
 }
 
 // Status never shifts a history title.
@@ -309,6 +306,7 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 	dim := workbenchColor(visualDim(theme))
 	count := min(len(sessions), height/SidebarSessionRows)
 	rows := make([]string, 0, count*SidebarSessionRows)
+	closeAt := ActiveSessionCloseStart(width, theme.Language)
 	for _, s := range sessions[:count] {
 		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
 		mark, color := sessionMarker(state, accent)
@@ -316,31 +314,23 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 		if s.Selected && mark == " " {
 			marker = workbenchStyle("▎", accent, false)
 		}
-		line, room := marker, width-1
-		closeAt := ActiveSessionCloseStart(width, theme.Language)
 		showClose := s.Hovered && closeAt >= 0
-		if showClose {
-			room = closeAt - 2
-		}
-		if room > 0 {
-			line += " "
-			room--
-		}
-		if unread != "" && ansi.StringWidth(unread)+2 <= room {
-			room -= ansi.StringWidth(unread) + 1
-		} else {
-			unread = ""
+		room := Variant(showClose, closeAt-2, width-1)
+		space := Variant(room > 0, " ", "")
+		room -= len(space)
+		suffix := ""
+		if n := ansi.StringWidth(unread); unread != "" && n+2 <= room {
+			suffix = " " + workbenchStyle(unread, color, false)
+			room -= n + 1
 		}
 		title := fit(oneLine(s.Name), room)
 		switch state {
 		case ">_", "working", "running":
-			line += workingTitle(title, frame)
+			title = workingTitle(title, frame)
 		default:
-			line += workbenchStyle(title, workbenchText, false)
+			title = workbenchStyle(title, workbenchText, false)
 		}
-		if unread != "" {
-			line += " " + workbenchStyle(unread, color, false)
-		}
+		line := marker + space + title + suffix
 		if showClose {
 			line += strings.Repeat(" ", closeAt-ansi.StringWidth(line)) + workbenchStyle(sessionCloseLabel(theme.Language), workbenchMuted, false)
 		}

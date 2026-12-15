@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -79,13 +80,7 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	ctx, choices := m.sidebarContext(m.height)
 	entries := choices.recent
 	layout := render.SidebarGeometry(m.height, ctx)
-	index := -1
-	for i, hovered := range ctx.HistoryHovered {
-		if hovered {
-			index = i
-			break
-		}
-	}
+	index := slices.Index(ctx.HistoryHovered, true)
 	if index < 0 || index >= len(entries) {
 		return sidebarTooltip{}, false
 	}

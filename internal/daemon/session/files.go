@@ -127,9 +127,10 @@ func readPreviewEntries(path string) (Header, []entry, string, error) {
 	}
 	defer f.Close()
 	var entries []entry
+	var e entry
 	leaf := ""
 	err = readHistory(r, path, 2, func(raw []byte) error {
-		var e entry
+		e = entry{} // Reuse the decode target, never a previous entry's fields.
 		parseErr := json.Unmarshal(raw, &e)
 		if e.Type == "session" {
 			// Extra headers may carry non-entry fields. Validate only their

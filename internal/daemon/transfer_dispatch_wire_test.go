@@ -19,6 +19,35 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func (w *wire) routesByBackend(cwd string) map[string]string {
+	w.t.Helper()
+	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": cwd})
+	routes := map[string]string{}
+	for _, r := range preview.Routes {
+		routes[r.BackendID] = r.RouteID
+	}
+	return routes
+}
+
+// Match the last route for a backend, optionally restricted to one model.
+func routeIDFor(preview proto.ModelsPreviewResult, backend, model string) string {
+	var id string
+	for _, r := range preview.Routes {
+		if r.BackendID == backend && (model == "" || r.Model == model) {
+			id = r.RouteID
+		}
+	}
+	return id
+}
+
+func (w *wire) waitCompleted(t *testing.T, op *proto.OperationStatus, id string, timeout time.Duration, what string) {
+	t.Helper()
+	waitFor(t, timeout, what, func() bool {
+		w.call("operations.get", proto.OperationRef{OperationID: id}, op)
+		return op.State == "completed"
+	})
+}
+
 func TestMultiBackendDispatchHandoffWire(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -54,12 +83,7 @@ func dispatchHandoffWire(t *testing.T, drift bool) {
 	w := f.connect(t)
 	defer w.c.CloseNow()
 	w.call("client.enableFeatures", proto.ClientFeatures{Features: []string{"logicalSessionsV1", "modelRoutesV1"}}, nil)
-	var preview proto.ModelsPreviewResult
-	w.call("models.preview", map[string]string{"cwd": cwd}, &preview)
-	routes := map[string]string{}
-	for _, r := range preview.Routes {
-		routes[r.BackendID] = r.RouteID
-	}
+	routes := w.routesByBackend(cwd)
 	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "new", "routeId": routes["a"], "cwd": cwd})
 	h := opened.Session.Session
 	meta := w.snapshot(h).Meta

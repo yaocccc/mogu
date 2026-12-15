@@ -89,9 +89,7 @@ func TestMutationRechecksContentAndDeletesOnlySelectedFile(t *testing.T) {
 	require.That(t, file.SameFile(next), "append incorrectly considered replacement")
 	sibling := filepath.Join(filepath.Dir(path), "other.jsonl")
 	_ = os.WriteFile(sibling, []byte("untouched"), 0600)
-	if err = next.Delete(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, next.Delete())
 	if _, err = os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("selected file remains")
 	}
@@ -108,9 +106,7 @@ func TestMutationSelectedIdentityRejectsReplacement(t *testing.T) {
 		t.Fatal("accepted a selection without a captured identity")
 	}
 	other := filepath.Join(filepath.Dir(path), "other.jsonl")
-	if err = os.WriteFile(other, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(other, original, 0600))
 	if _, err = InspectSelectedMutationFile(other, "test-id", selected); err == nil {
 		t.Fatal("identity accepted for another path")
 	}
@@ -120,17 +116,11 @@ func TestMutationSelectedIdentityRejectsReplacement(t *testing.T) {
 	_ = handle.Close()
 	file, err := InspectSelectedMutationFile(path, "test-id", selected)
 	require.Thatf(t, err == nil, "append to the selected file rejected: %v", err)
-	if err = file.Rename("renamed"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, file.Rename("renamed"))
 	// A valid backup with the same session ID takes over the selected path.
 	kept := path + ".selected"
-	if err = os.Rename(path, kept); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(other, path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Rename(path, kept))
+	require.NoError(t, os.Rename(other, path))
 	if _, err = InspectMutationFile(path, "test-id"); err != nil {
 		t.Fatalf("replacement is not a valid same-ID session: %v", err)
 	}
@@ -141,19 +131,11 @@ func TestMutationSelectedIdentityRejectsReplacement(t *testing.T) {
 		t.Fatal("rejected replacement was changed")
 	}
 	// Rewriting the selected inode shorter is not an append by its writer.
-	if err = os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(kept, path); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Rename(kept, path))
+	require.NoError(t, os.WriteFile(path, original, 0600))
 	selected, _ = CaptureMutationIdentity(path)
-	if err = os.Truncate(path, int64(len(original)-len(`{"type":"message","id":"root","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"hello"}]}}`+"\n"))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Truncate(path, int64(len(original)-len(`{"type":"message","id":"root","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"hello"}]}}`+"\n"))))
 	if _, err = InspectSelectedMutationFile(path, "test-id", selected); err == nil {
 		t.Fatal("truncated selection accepted")
 	}

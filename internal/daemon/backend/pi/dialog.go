@@ -10,6 +10,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -69,12 +70,9 @@ func (b *binding) track(e driver.Event) bool {
 	if len(s.pending) >= 32 {
 		return false
 	}
-	if s.pending == nil {
-		s.pending = make(map[string]*pendingDialog)
-	}
 	p := &pendingDialog{native: proto.Dialog{ID: e.ItemID, Method: d.Method, Options: slices.Clone(d.Options)}, end: driver.Event{Kind: driver.ApprovalEnded, TurnID: e.TurnID, ItemID: e.ItemID, Dialog: &driver.Dialog{ID: d.ID}}}
 	p.cancelOnly = d.TimeoutMS < 0 || int64(d.TimeoutMS) > int64(30*24*time.Hour/time.Millisecond)
-	s.pending[d.ID] = p
+	maputil.Put(&s.pending, d.ID, p)
 	if d.TimeoutMS > 0 && int64(d.TimeoutMS) <= int64(30*24*time.Hour/time.Millisecond) {
 		dur := time.Duration(d.TimeoutMS) * time.Millisecond
 		p.deadline = time.Now().Add(dur)

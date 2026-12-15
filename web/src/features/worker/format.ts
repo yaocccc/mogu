@@ -67,8 +67,7 @@ export interface Contract {
 }
 
 function contractField(key: string, name: string, value: JValue): ContractField {
-  if (typeof value === 'string' && !value.includes('\n')) return { key, label: name, kind: 'inline', text: value }
-  if (typeof value === 'string') return { key, label: name, kind: 'text', text: value }
+  if (typeof value === 'string') return { key, label: name, kind: value.includes('\n') ? 'text' : 'inline', text: value }
   if (Array.isArray(value) && value.length > 0 && value.every((x) => typeof x === 'string')) {
     return { key, label: name, kind: 'list', items: value as string[], code: INLINE_FIELDS.has(key) }
   }
@@ -197,10 +196,10 @@ function reportFields(fields: { [key: string]: JValue }): string {
   const remaining = { ...fields }
   for (const [key, label, value] of takeFields(remaining, REPORT_FIELDS)) {
     const name = label + colon()
-    if (typeof value === 'string') {
-      if (key === 'command' && value.includes('\n')) out += '\n**' + name + '**\n\n' + fenced(value)
-      else out += '- **' + name + '** ' + (key === 'command' ? inlineCode(value) : value.replaceAll('\n', '\n  ')) + '\n'
-    } else out += '\n**' + name + '**\n\n' + fenced(writeJSON(value), 'json')
+    if (typeof value !== 'string' || (key === 'command' && value.includes('\n'))) {
+      const block = typeof value === 'string' ? fenced(value) : fenced(writeJSON(value), 'json')
+      out += '\n**' + name + '**\n\n' + block
+    } else out += '- **' + name + '** ' + (key === 'command' ? inlineCode(value) : value.replaceAll('\n', '\n  ')) + '\n'
   }
   if (!out || Object.keys(remaining).length) out += fenced(writeJSON(remaining), 'json')
   return out

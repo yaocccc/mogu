@@ -41,6 +41,17 @@ func nextOf(t *testing.T, d *fakeDaemon, methods ...string) proto.Frame {
 	}
 }
 
+// firstSubscribedPrompt checks wire order without skipping an early prompt.
+func firstSubscribedPrompt(t *testing.T, d *fakeDaemon) proto.PromptParams {
+	t.Helper()
+	if f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionPrompt); f.Method != proto.MethodSessionSubscribe {
+		t.Fatal("prompt before subscribe")
+	}
+	var p proto.PromptParams
+	expect(t, d, proto.MethodSessionPrompt, &p)
+	return p
+}
+
 func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	m, d := modelFixture(t)
 	// The assertions below use the English sidebar copy.
@@ -86,11 +97,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	f := nextOf(t, d, proto.MethodSessionNew)
 	_ = json.Unmarshal(f.Params, &n)
 	require.That(t, n.Cwd == "/project" && n.Provider == "p" && n.ModelID == "m2" && n.Thinking == "high", n)
-	if f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionPrompt); f.Method != proto.MethodSessionSubscribe {
-		t.Fatal("prompt before subscribe")
-	}
-	var p proto.PromptParams
-	_ = json.Unmarshal(nextOf(t, d, proto.MethodSessionPrompt).Params, &p)
+	p := firstSubscribedPrompt(t, d)
 	if p.Session != "n" || p.Text != "hello" || m.sid() != "n" || !m.cur.staged.empty() || m.cur.editor.Value() != "again" {
 		t.Fatal(p, m.sid(), m.cur.editor.Value())
 	}

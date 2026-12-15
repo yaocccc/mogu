@@ -1,14 +1,18 @@
 # Mogu 开发指南
 
-适用于整个仓库。使用说明见 [README](README.zh-CN.md)，开发与发布流程见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。Mogu（Go 模块 `github.com/yaocccc/mogu`，仓库 <https://github.com/yaocccc/mogu>）是独立的开源 Go 项目，目标是开源、好用、轻量、灵活的 agent 编排器：核心小而清晰，把定制权交给用户。生产驱动为 Pi 和原生 Codex App Server（独立 stdio 子进程）；Fake 只用于测试。后续方向见 [README 中的路线图](README.zh-CN.md#路线图)，新增设计应避免妨碍这些方向（协议只增不改、客户端不读 daemon 主机文件等既有规则已覆盖）。
+本指南适用于整个仓库。使用说明见 [README](README.zh-CN.md)，开发与发布流程见 [CONTRIBUTING](CONTRIBUTING.zh-CN.md)。
 
-默认状态目录为 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 或 `--state-dir` 覆盖），新索引只升级受支持的 schema，先保存一致备份；未知版本或损坏必须拒绝，禁止靠删除索引重建归属。Mogu 自己的数据（发现记录、token、项目列表、缓存、客户端设置）都在状态目录；Pi agent 目录中的会话、设置、模型、登录与项目内 `.pi/settings.json` 属于 Pi 后端，只按 Pi 的格式读写。Mogu 不读写 `~/.pi` 下其他前端的文件。
+Mogu（Go 模块 `github.com/yaocccc/mogu`，仓库 <https://github.com/yaocccc/mogu>）是独立的开源 Go 项目，目标是好用、轻量、灵活的 agent 编排：核心小而清晰，把定制权交给用户。生产驱动为 Pi 和原生 Codex App Server（独立 stdio 子进程）；Fake 只用于测试。新增设计应避免妨碍 [README 中的路线图](README.zh-CN.md#路线图)所列方向，继续遵守协议只增不改、客户端不读 daemon 主机文件等规则。
+
+默认状态目录为 `~/.config/mogu`（可用 `MOGU_STATE_DIR` 或 `--state-dir` 覆盖）。Mogu 自己的数据（发现记录、token、项目列表、缓存、客户端设置）都在此目录。升级索引前先保存一致备份，只升级受支持的 schema；必须拒绝未知版本或损坏的索引，禁止删除索引来重建归属。
+
+Pi agent 目录中的会话、设置、模型和登录信息，以及项目内的 `.pi/settings.json`，都归 Pi 后端所有，只按 Pi 的格式读写。Mogu 不读写 `~/.pi` 下其他前端的文件。
 
 ## 架构
 
 ```
-cmd/mogud       daemon 入口（单独启动，前台进程；不由客户端自动拉起）
-cmd/mogu        TUI 入口（纯客户端）
+cmd/mogud           daemon 入口（单独启动的前台进程，客户端不会自动拉起）
+cmd/mogu            TUI 入口（纯客户端）
 internal/proto      WebSocket 线协议契约：方法、事件、数据类型（纯数据）
 internal/view       展示模型（Item/Stats/Model…），daemon 产出、客户端渲染（纯数据）
 internal/endpoint   状态目录与发现记录 daemon.json 的读写
@@ -17,7 +21,7 @@ internal/daemon/**  driver 中立契约、backend/{pi,codex} 原生适配、exec
 internal/client     WS 客户端库（发现、连接、请求/响应、事件），不含界面
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json。只有 TUI 可以导入
 internal/archtest   依赖方向测试（仅 _test.go）
-examples/           只依赖协议的示例客户端（不导入本模块任何包）
+examples/           只依赖协议的示例客户端（不导入本模块任何包）、后端配置和 Lua 插件
 web/                浏览器客户端（Vue 3 + Tailwind CSS，独立的 npm 工程；只通过公开协议连接 mogud，约定见 web/README.md）
 tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙箱、ptyshot PTY 截图工具
 ```

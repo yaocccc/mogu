@@ -55,9 +55,7 @@ func TestLogicalDeleteNeverForcesRunningLegacyPrompt(t *testing.T) {
 
 func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "warm", "warm", m.SelectionVersion, "accepted")
-	e.await(t, "warm", "completed")
+	m := e.warmPi(t, "warm", "warm")
 	e.submit(m.Session, e.pi, "ordinary", "/fixture-hold", m.SelectionVersion, "accepted")
 	e.stop()
 	// Seed the exact old ledger while its daemon is offline. The ordinary accepted
@@ -174,9 +172,7 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 	for _, target := range []string{"codex", "pi"} {
 		t.Run(target, func(t *testing.T) {
 			e := legacyQueueEdgeFixture(t)
-			m := openEdgePi(e)
-			e.submit(m.Session, e.pi, "warm", "warm", m.SelectionVersion, "accepted")
-			e.await(t, "warm", "completed")
+			m := e.warmPi(t, "warm", "warm")
 			v := e.pick(m.Session, e.cx, m.SelectionVersion)
 			e.submit(m.Session, e.cx, "handoff", "to codex", v, "accepted")
 			e.await(t, "handoff", "completed")

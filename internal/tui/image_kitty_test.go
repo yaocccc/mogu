@@ -12,6 +12,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi/kitty"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -32,9 +33,7 @@ func TestKittyDrawChunks(t *testing.T) {
 		src.Pix[i] = byte(rng.Uint32())
 	}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, src); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&buf, src))
 	p := imagePlacement{X: 4, Y: 3, Width: 32, Height: 10, Image: view.Image{
 		MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(buf.Bytes()),
 	}}
@@ -72,9 +71,7 @@ func TestKittyDrawChunks(t *testing.T) {
 
 func TestKittyDrawCellSize(t *testing.T) {
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 600, 400))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&buf, image.NewGray(image.Rect(0, 0, 600, 400))))
 	p := imagePlacement{Width: 32, Height: 10, Image: view.Image{
 		MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(buf.Bytes()),
 	}}
@@ -96,9 +93,7 @@ func TestKittyDrawCellSize(t *testing.T) {
 func TestKittyDrawValidation(t *testing.T) {
 	p := imagePlacement{Width: 12, Height: 4}
 	var jpg bytes.Buffer
-	if err := jpeg.Encode(&jpg, image.NewGray(image.Rect(0, 0, 1, 1)), nil); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, jpeg.Encode(&jpg, image.NewGray(image.Rect(0, 0, 1, 1)), nil))
 	for _, img := range []view.Image{
 		layerTestPNG,
 		{MimeType: "image/jpeg", Data: base64.StdEncoding.EncodeToString(jpg.Bytes())},

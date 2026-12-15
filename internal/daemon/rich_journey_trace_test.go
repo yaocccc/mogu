@@ -23,28 +23,12 @@ const journeyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8
 // copy as instructions. No catalog rows, segments or handoff receipts are seeded.
 func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "mogu-e2e.")
-	require.NoError(t, err)
-	t.Cleanup(func() { os.RemoveAll(root) })
-	agent, cx, home := filepath.Join(root, "agent"), filepath.Join(root, "cx"), filepath.Join(root, "home")
-	for _, dir := range []string{agent, cx, home} {
-		if err = os.Mkdir(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", cx)
-	t.Setenv("PI_CODING_AGENT_DIR", agent)
-	t.Setenv("MOGU_TEST_DIR", root)
-	bin, err := filepath.Abs("testdata/queue_edge_peer.py")
-	require.NoError(t, err)
-	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model", "contextWindow": 200000}}}}})
+	cfg := edgeBackendConfig(t)
+	root, agent, cx := cfg.Cwd, cfg.AgentDir, cfg.BackendConfigs[1].Root
 	const seedID = "e2e00000-0000-4000-8000-000000000001"
 	if origin == "pi" {
 		dir := filepath.Join(agent, "sessions", "project")
-		if err = os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(dir, 0700))
 		body := fmt.Sprintf(`{"type":"session","version":3,"id":"%s","cwd":%q}
 {"type":"message","id":"p1","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"turn 01"},{"type":"image","mimeType":"image/png","data":"%s"}]}}
 {"type":"message","id":"p2","parentId":"p1","message":{"role":"assistant","content":[{"type":"toolCall","id":"original","name":"bash","arguments":{"command":"seed only"}}],"stopReason":"toolUse"}}
@@ -53,20 +37,14 @@ func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 {"type":"custom","id":"p5","parentId":"p4","customType":"sol-pi-online-context-metrics-v1","data":{"version":1,"compactionId":"p4","estimated":true,"beforeTokens":8000,"afterTokens":1234}}
 {"type":"message","id":"p6","parentId":"p5","message":{"role":"assistant","content":[{"type":"text","text":"native reply"}],"stopReason":"stop"}}
 `, seedID, root, journeyPNG)
-		if err = os.WriteFile(filepath.Join(dir, "original.jsonl"), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "original.jsonl"), []byte(body), 0600))
 	} else {
 		dir := filepath.Join(cx, "fixture-threads")
-		if err = os.Mkdir(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Mkdir(dir, 0700))
 		body := fmt.Sprintf(`{"id":"%s","sessionId":"%s","cliVersion":"0.153.2","preview":"","createdAt":1,"updatedAt":1,"cwd":%q,"source":"cli","status":{"type":"idle"},"ephemeral":false,"historyMode":"legacy","modelProvider":"openai","_archived":false,"_model":"codex-fixture","turns":[{"id":"seed-turn","status":"completed","itemsView":"full","items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"turn 01"},{"type":"image","url":"data:image/png;base64,%s"}]},{"id":"original","type":"commandExecution","command":"seed only","status":"completed","aggregatedOutput":"seed tool result"},{"id":"compact","type":"contextCompaction"},{"id":"a","type":"agentMessage","text":"native reply"}]}]}`, seedID, seedID, root, journeyPNG)
-		if err = os.WriteFile(filepath.Join(dir, seedID+".json"), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, seedID+".json"), []byte(body), 0600))
 	}
-	return daemon.Config{Token: "secret", Cwd: root, AgentDir: agent, StateDir: filepath.Join(root, "state"), DefaultBackend: "pi", NoPlanUsage: true, BackendConfigs: []daemon.BackendConfig{{ID: "pi", Driver: "pi", Enabled: true, Bin: bin, Root: agent}, {ID: "cx", Driver: "codex", Enabled: true, Bin: bin, Root: cx}}}
+	return cfg
 }
 
 func TestMultiBackendRichJourneyTrace(t *testing.T) {

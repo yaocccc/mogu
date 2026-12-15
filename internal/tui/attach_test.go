@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -53,11 +52,7 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	noRequest(t, d) // pasting starts nothing
 	press(t, m, key(tea.KeyEnter))
 	nextOf(t, d, proto.MethodSessionNew)
-	if f := nextOf(t, d, proto.MethodSessionSubscribe, proto.MethodSessionPrompt); f.Method != proto.MethodSessionSubscribe {
-		t.Fatal("prompt before subscribe")
-	}
-	var p proto.PromptParams
-	_ = json.Unmarshal(nextOf(t, d, proto.MethodSessionPrompt).Params, &p)
+	p := firstSubscribedPrompt(t, d)
 	require.Thatf(t, p.Session == "n" && p.Text == "see [image1] and @\"/tmp/my notes.txt\"" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)
 	require.That(t, tb.images == nil && tb.editor.Value() == "", "attachments kept after send")
 }
@@ -91,7 +86,8 @@ func TestPastedImagesFollowMarkers(t *testing.T) {
 	require.Thatf(t, len(p.Images) == 0 && p.Text == "plain", "%+v", p)
 }
 
-func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
+func rejectedImagePromptFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
+	t.Helper()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
@@ -99,6 +95,11 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	})
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
 	press(t, m, pasteKey(m))
+	return m, d, tb
+}
+
+func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
+	m, d, tb := rejectedImagePromptFixture(t)
 	typeText(t, m, " old")
 	cmd := m.update(key(tea.KeyEnter))
 	// Newer typing with its own image while the prompt is in flight.
@@ -125,13 +126,7 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 }
 
 func TestPromptFailureKeepsBothImageOnlyDrafts(t *testing.T) {
-	m, d := modelFixture(t)
-	tb := focusLive(t, m, d, "a")
-	d.on(proto.MethodSessionPrompt, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeBadRequest, Message: "nope"}
-	})
-	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
-	press(t, m, pasteKey(m))
+	m, d, tb := rejectedImagePromptFixture(t)
 	cmd := m.update(key(tea.KeyEnter))
 	// Same marker text, different image, while the prompt is in flight.
 	press(t, m, pasteKey(m))

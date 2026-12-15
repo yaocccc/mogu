@@ -47,9 +47,8 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 	if _, e = s.CommitCreate(ctx, i.OperationID, i.Instance, m); !errors.Is(e, ErrConflict) {
 		t.Fatal("path without lease committed", e)
 	}
-	if e = s.RecordCreateLease(ctx, i.OperationID, i.ReservedPath, "1.2"); e != nil {
-		t.Fatal(e)
-	}
+	e = s.RecordCreateLease(ctx, i.OperationID, i.ReservedPath, "1.2")
+	require.NoError(t, e)
 	for _, rel := range []string{"../evil.jsonl", "/evil.jsonl", "sub/../x.jsonl"} {
 		bad := i
 		bad.ReservedPath = rel
@@ -93,9 +92,8 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 	other := i
 	other.OperationID = "another"
 	other.ReservedPath = "sub/other.jsonl"
-	if _, e = s.BeginCreate(ctx, other); e != nil {
-		t.Fatal(e)
-	}
+	_, e = s.BeginCreate(ctx, other)
+	require.NoError(t, e)
 	pending, e := s.PendingCreates(ctx)
 	require.That(t, e == nil && len(pending) == 2 && pending[1].Reserved == nil && pending[1].ReservedPath == i.ReservedPath, pending, e)
 	if _, e = s.CommitCreate(ctx, i.OperationID, i.Instance, m); !errors.Is(e, ErrConflict) {

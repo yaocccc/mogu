@@ -14,10 +14,8 @@ import (
 
 func TestRoutedPiDequeue(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m := openEdgePi(e)
+	m := e.warmPi(t, "warm", "first")
 	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "warm", "first", v, "accepted")
-	e.await(t, "warm", "completed")
 	e.submit(h, e.pi, "run", "/fixture-hold", v, "accepted")
 	for _, intent := range []string{"steer", "followUp"} {
 		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: intent, Intent: intent, Text: intent})

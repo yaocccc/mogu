@@ -102,9 +102,7 @@ func TestR4TransferBoundaries(t *testing.T) {
 				}
 				appendOutside(a, source.Source().Key, "external flush")
 				slow.unblock()
-				if err := peer.wait(id, &op); err != nil {
-					t.Fatal(err)
-				}
+				peer.mustWait(id, &op)
 				peer.call("session.submit", middle, &op)
 				if op.State != "failed" || op.Reason != "source_tail_unverified" || b.Counts().NativeSends != 0 {
 					t.Fatal(op, b.Counts())

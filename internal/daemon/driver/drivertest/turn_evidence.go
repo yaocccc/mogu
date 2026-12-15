@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 func (f *Fake) SetTurnEvidence(k driver.NativeKey, turnID string, outcome driver.TurnOutcome) error {
@@ -13,10 +14,7 @@ func (f *Fake) SetTurnEvidence(k driver.NativeKey, turnID string, outcome driver
 	if s == nil {
 		return driver.ErrNotFound
 	}
-	if s.outcomes == nil {
-		s.outcomes = make(map[string]driver.TurnOutcome)
-	}
-	s.outcomes[turnID] = outcome
+	maputil.Put(&s.outcomes, turnID, outcome)
 	return nil
 }
 func (f *Fake) ReadTurnEvidence(ctx context.Context, k driver.NativeKey, turnID string) (driver.TurnOutcome, error) {

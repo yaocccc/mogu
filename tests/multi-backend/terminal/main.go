@@ -5,8 +5,6 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +13,7 @@ import (
 
 	"charm.land/cvt"
 	"github.com/creack/pty"
+	"github.com/yaocccc/mogu/tests/internal/ptyscreen"
 )
 
 func main() {
@@ -38,21 +37,7 @@ func main() {
 	defer func() { _ = cmd.Process.Kill(); tty.Close(); _ = cmd.Wait() }()
 	var mu sync.Mutex
 	em := cvt.NewEmulator(w, h)
-	go io.Copy(tty, em)
-	go func() {
-		buf := make([]byte, 32768)
-		for {
-			n, err := tty.Read(buf)
-			if n > 0 {
-				mu.Lock()
-				_, _ = em.Write(buf[:n])
-				mu.Unlock()
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	ptyscreen.Attach(tty, em, &mu)
 	scan := bufio.NewScanner(os.Stdin)
 	for scan.Scan() {
 		var req struct {
@@ -67,26 +52,13 @@ func main() {
 				panic(err)
 			}
 		}
-		var s strings.Builder
+		var screen string
 		if req.Screen {
 			mu.Lock()
-			for y := 0; y < h; y++ {
-				var row strings.Builder
-				for x := 0; x < w; {
-					c := em.CellAt(x, y)
-					if c == nil || c.Width <= 0 {
-						row.WriteByte(' ')
-						x++
-						continue
-					}
-					row.WriteString(c.Content)
-					x += c.Width
-				}
-				fmt.Fprintln(&s, strings.TrimRight(row.String(), " "))
-			}
+			screen = ptyscreen.Text(em, w, h)
 			mu.Unlock()
 		}
-		if err := json.NewEncoder(os.Stdout).Encode(s.String()); err != nil {
+		if err := json.NewEncoder(os.Stdout).Encode(screen); err != nil {
 			return
 		}
 	}

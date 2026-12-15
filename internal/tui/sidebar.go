@@ -246,7 +246,7 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		m.sideFocus = false
 		m.choice = min(max(0, m.choice), s.last())
 	}
-	var tg target
+	edit := render.Variant(rename, m.askRename, m.askDelete)
 	switch i := m.choice; {
 	case i == 0 && confirm:
 		return m.openProjectPicker()
@@ -257,7 +257,7 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		if confirm {
 			return m.selectEntry(e)
 		}
-		return m.editRecent(e, render.Variant(rename, m.askRename, m.askDelete))
+		return m.editRecent(e, edit)
 	case i > s.newRow() && i <= s.last():
 		t := s.open[i-s.newRow()-1]
 		if confirm {
@@ -266,14 +266,9 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		if s.remote[t] != nil {
 			return m.notice(m.tr("Open this session first to rename or delete it", "请先打开该会话再改名或删除"))
 		}
-		tg = t.target()
-	default:
-		return nil
+		return edit(t.target())
 	}
-	if rename {
-		return m.askRename(tg)
-	}
-	return m.askDelete(tg)
+	return nil
 }
 
 // cardStatus maps a tab to pi-goui's card states.
@@ -505,15 +500,11 @@ func (m *Model) tabName(t *tab) string {
 		return title
 	}
 	if t.logicalID != "" || t.file != "" {
-		if i := slices.IndexFunc(m.recent, func(s proto.SessionSummary) bool {
+		recent := firstMatch(m.recent, func(s proto.SessionSummary) bool {
 			return (t.logicalID != "" && t.logicalID == s.LogicalID) || (t.logicalID == "" && sameFile(s.File, t.file))
-		}); i >= 0 {
-			if text := summaryText(m.recent[i]); text != "" {
-				return text
-			}
-		}
-		if t.listTitle != "" {
-			return t.listTitle
+		})
+		if title := cmp.Or(summaryText(recent), t.listTitle); title != "" {
+			return title
 		}
 		if t.logicalID != "" {
 			return m.tr("Untitled session", "未命名会话")

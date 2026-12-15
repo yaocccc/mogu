@@ -4,25 +4,14 @@
 // list scroll inside a short visible viewport (soft keyboard open) while
 // Send stays on screen, and nothing overflows at 320px in Chinese. A desktop
 // keeps Enter to send, and ↑/↓ in an empty input recall sent messages.
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { launch, open, pairPage, send, serve, shot } from './helpers.mjs'
+import { browserFixture, pairPage, send, shot } from './helpers.mjs'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
+const site = browserFixture()
 
 async function phone(width, locale = 'en-US', height = 844) {
-  const context = await browser.newContext({
+  const context = await site.browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 1,
     isMobile: true,
@@ -34,7 +23,7 @@ async function phone(width, locale = 'en-US', height = 844) {
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
-  await pairPage(page, server.base)
+  await pairPage(page, site.base)
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   return { context, page, errors }
 }
@@ -168,7 +157,7 @@ test('landscape touch phone: Enter adds a line, Enter in completion inserts', { 
 })
 
 test('desktop keeps Enter to send', { timeout: 60000 }, async () => {
-  const { context, page, errors } = await open(browser, server.base, { width: 1440, height: 900 })
+  const { context, page, errors } = await site.open({ width: 1440, height: 900 })
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send (Enter)')
   await send(page, 'desktop enter')
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })

@@ -146,9 +146,7 @@ func TestDeepPathVisible(t *testing.T) {
 func TestUnrepresentedRequestFailsClosed(t *testing.T) {
 	for _, kind := range []string{"command", "file", "permissions", "input"} {
 		t.Run(kind, func(t *testing.T) {
-			r := setup(t)
-			r.config(t, `{"requests":["`+kind+`"],"approvalBeforeAck":true,"unsupportedRequest":true}`)
-			b := r.open(t, nil)
+			r, b := openConfigured(t, `{"requests":["`+kind+`"],"approvalBeforeAck":true,"unsupportedRequest":true}`)
 			rec, e := b.Send(t.Context(), input("test"))
 			require.That(t, e == nil && rec.State == driver.Accepted, rec, e)
 			ev := waitKind(t, b, driver.TurnEnded)

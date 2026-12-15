@@ -230,31 +230,28 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 }
 
 func TestDeliveredFailuresDoNotRestoreBody(t *testing.T) {
-	for _, reason := range []string{"interrupted", "turn_failed"} {
-		t.Run(reason, func(t *testing.T) {
-			m, d, x := boundFixture(t)
-			d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason))
-			x.editor.SetValue("already delivered")
-			drain(t, m, m.send(false))
-			expect(t, d, proto.MethodSessionSubmit, nil)
-			if x.editor.Value() != "" || len(x.unsent) != 0 || len(x.operations) != 0 {
-				t.Fatal(x.editor.Value(), x.operations)
-			}
-			noRequest(t, d)
-		})
-	}
+	checkFailedSubmitDraft(t, "already delivered", "", "interrupted", "turn_failed")
 }
 
 func TestSubmitUnwrittenRestoresBody(t *testing.T) {
-	for _, reason := range []string{"not_accepted", "writer_unavailable", "writer_closed", "binding_changed", "route_unavailable", "history_unavailable", "cleanup_pending", "preparation_failed", "writer_busy", "settings_unconfirmed", "unsupported_thinking", "model_catalog_timeout", "model_catalog_unavailable"} {
+	const body = "  body unchanged  "
+	checkFailedSubmitDraft(t, body, body,
+		"not_accepted", "writer_unavailable", "writer_closed", "binding_changed", "route_unavailable",
+		"history_unavailable", "cleanup_pending", "preparation_failed", "writer_busy", "settings_unconfirmed",
+		"unsupported_thinking", "model_catalog_timeout", "model_catalog_unavailable")
+}
+
+func checkFailedSubmitDraft(t *testing.T, body, want string, reasons ...string) {
+	t.Helper()
+	for _, reason := range reasons {
 		t.Run(reason, func(t *testing.T) {
 			m, d, x := boundFixture(t)
 			d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason))
-			x.editor.SetValue("  body unchanged  ")
+			x.editor.SetValue(body)
 			drain(t, m, m.send(false))
 			expect(t, d, proto.MethodSessionSubmit, nil)
-			if x.editor.Value() != "  body unchanged  " || len(x.unsent) != 0 || len(x.operations) != 0 {
-				t.Fatal(x.editor.Value(), x.operations)
+			if got := x.editor.Value(); got != want || len(x.unsent) != 0 || len(x.operations) != 0 {
+				t.Fatalf("draft = %q, want %q; unsent = %d; operations = %v", got, want, len(x.unsent), x.operations)
 			}
 			noRequest(t, d)
 		})

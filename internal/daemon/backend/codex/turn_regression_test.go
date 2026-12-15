@@ -16,9 +16,7 @@ import (
 )
 
 func TestCompletedBeforeHistoryVisible(t *testing.T) {
-	r := setup(t)
-	r.config(t, `{"staleTerminalOnce":true}`)
-	b := r.open(t, nil)
+	r, b := openConfigured(t, `{"staleTerminalOnce":true}`)
 	rec, err := b.Send(t.Context(), input("one turn"))
 	require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
 	stable := waitKind(t, b, driver.HistoryStable)
@@ -28,9 +26,7 @@ func TestCompletedBeforeHistoryVisible(t *testing.T) {
 }
 
 func TestTurnDiagnosticThenFailedAllowsExplicitSubmit(t *testing.T) {
-	r := setup(t)
-	r.config(t, `{"failTurn":true}`)
-	b := r.open(t, nil)
+	r, b := openConfigured(t, `{"failTurn":true}`)
 	rec, err := b.Send(t.Context(), input("first"))
 	require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
 	var diagnostic, toolFailed bool
@@ -73,9 +69,7 @@ events:
 }
 
 func TestFilePatchScopeAtApproval(t *testing.T) {
-	r := setup(t)
-	r.config(t, `{"approvalBeforeAck":true,"requests":["file"],"patchBeforeRequest":true}`)
-	b := r.open(t, nil)
+	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["file"],"patchBeforeRequest":true}`)
 	ev, ack := pending(t, b)
 	if !strings.Contains(ev.Dialog.Message, "update: "+r.cwd+"/updated.txt") || strings.Contains(ev.Dialog.Message, "example.txt") {
 		t.Fatal(ev.Dialog.Message)
@@ -90,27 +84,11 @@ func TestFilePatchScopeAtApproval(t *testing.T) {
 }
 
 func TestFilePatchInvalidatesOpenApproval(t *testing.T) {
-	r := setup(t)
-	r.config(t, `{"approvalBeforeAck":true,"requests":["file"]}`)
-	b := r.open(t, nil)
-	ev, ack := pending(t, b)
-	_, err := b.c.Call(t.Context(), "fixture/patch", map[string]string{"threadId": ev.Source.Key.ID, "itemId": ev.ItemID, "path": "replaced.txt"}, nil)
-	require.NoError(t, err)
-	a := keyFor(ev)
-	yes := true
-	a.Confirmed = &yes
-	if err := b.Answer(t.Context(), a); !errors.Is(err, driver.ErrNotFound) {
-		t.Fatal("stale scope", err)
-	}
-	checkEnded(t, b, ev)
-	checkACK(t, ack)
-	require.That(t, waitKind(t, b, driver.TurnEnded).Text == "interrupted" && r.count(t, "file-accepted") == 0 && r.count(t, "file-denied") == 1, "stale grant")
+	checkChangedFileScope(t, driver.Answer{Confirmed: new(true)})
 }
 
 func TestPreACKDialogRespectsCallerDeadline(t *testing.T) {
-	r := setup(t)
-	r.config(t, `{"approvalBeforeAck":true,"requests":["command"]}`)
-	b := r.open(t, nil)
+	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["command"]}`)
 	b.ackWait = 200 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()

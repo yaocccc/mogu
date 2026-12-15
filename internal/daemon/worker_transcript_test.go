@@ -135,12 +135,8 @@ func TestWorkerTranscriptLive(t *testing.T) {
 	byTask := proto.WorkerTranscriptParams{Session: i.Session, ToolID: tool, Task: task(1)}
 	ida, idb := a.send(proto.MethodSessionWorkerTranscript, byTask), b.send(proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{Session: i.Session, ID: tDone})
 	var va, vb proto.WorkerTranscript
-	if e := a.wait(ida, &va); e != nil {
-		t.Fatal(e)
-	}
-	if e := b.wait(idb, &vb); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(ida, &va)
+	b.mustWait(idb, &vb)
 	if va.ID != tDone || !va.Ended || va.Revision != vb.Revision || !strings.Contains(stringify(va.Items), "WORKER_CHILD_DONE 2") {
 		t.Fatalf("by task: %+v / %+v", va, vb)
 	}

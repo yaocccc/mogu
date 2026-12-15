@@ -30,20 +30,30 @@ func Rank(files []string, query string) []string {
 		return slices.Clone(files)
 	}
 	q := strings.ToLower(query)
-	qr := []rune(q)
-	found := make([]match, 0, len(files))
-	for _, f := range files {
+	width := utf8.RuneCountInString(q)
+	// A small scratch buffer avoids a heap allocation for narrow searches.
+	var small [32]match
+	found := small[:0]
+	for i, f := range files {
 		path := strings.TrimSuffix(f, "/")
-		lower := strings.ToLower(path)
-		name := lower[strings.LastIndexByte(lower, '/')+1:]
-		tier, span := score(name, q, qr)
-		if span < 0 && len(name) != len(lower) {
-			tier, span = score(lower, q, qr)
+		base := strings.LastIndexByte(path, '/') + 1
+		tier, span := score(strings.ToLower(path[base:]), q, width)
+		if span < 0 && base != 0 {
+			tier, span = score(strings.ToLower(path), q, width)
 			tier = max(1, tier) + 3
 		}
-		if span >= 0 {
-			found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
+		if span < 0 {
+			continue
 		}
+		if len(found) == cap(found) {
+			room := len(files) - i
+			// Grow sparse results geometrically, even after the first spill.
+			if i >= 2*len(found) {
+				room = min(room, max(1024, len(found)))
+			}
+			found = slices.Grow(found, room)
+		}
+		found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
 	}
 	slices.SortFunc(found, func(a, b match) int {
 		if d := cmp.Or(a.tier-b.tier, a.span-b.span, a.size-b.size); d != 0 {
@@ -60,26 +70,29 @@ func Rank(files []string, query string) []string {
 
 // score is shared by the base name (tiers 0–3) and path (tiers 4–6).
 // An exact path also starts with the query, but must sort after a name match.
-func score(s, query string, q []rune) (tier, span int) {
+func score(s, query string, width int) (tier, span int) {
 	switch index := strings.Index(s, query); {
 	case index == 0 && len(s) == len(query):
-		return 0, len(q) - 1
+		return 0, width - 1
 	case index == 0:
-		return 1, len(q) - 1
+		return 1, width - 1
 	case index > 0:
-		return 2, len(q) - 1
+		return 2, width - 1
 	}
-	i, first, pos := 0, 0, 0
-	for _, r := range s {
-		if r == q[i] {
-			if i == 0 {
-				first = pos
-			}
-			if i++; i == len(q) {
-				return 3, pos - first
-			}
+	first, pos, end := 0, 0, 0
+	for i, r := range query {
+		index := strings.IndexRune(s[end:], r)
+		if index < 0 {
+			return 3, -1
 		}
-		pos++
+		pos = end + index
+		if i == 0 {
+			first = pos
+		}
+		// Use the matched text's width: RuneError can consume one invalid
+		// byte or a full rune.
+		_, n := utf8.DecodeRuneInString(s[pos:])
+		end = pos + n
 	}
-	return 3, -1
+	return 3, utf8.RuneCountInString(s[first:pos])
 }

@@ -212,10 +212,18 @@ func scanMember(r row) (m Member, err error) {
 	return
 }
 
-func logical(r row) (v Logical, err error) {
-	err = r.Scan(&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.HistorySeq, &v.Hidden, &v.Created, &v.Activity)
-	return
+// Reuse scan destinations within one query. Logical has only scalar fields,
+// so each successful scan returns an independent value for the result slice.
+func logicalScanner() func(row) (Logical, error) {
+	var v Logical
+	dest := []any{&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.HistorySeq, &v.Hidden, &v.Created, &v.Activity}
+	return func(r row) (Logical, error) {
+		err := r.Scan(dest...)
+		return v, err
+	}
 }
+
+func logical(r row) (Logical, error) { return logicalScanner()(r) }
 
 type reader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -252,7 +260,7 @@ func listRows(ctx context.Context, q querier, cwd string, hidden bool, offset, l
 }
 
 func selectLogicalRows(ctx context.Context, q querier, where string, args ...any) ([]Logical, error) {
-	return collect(ctx, q, []Logical{}, logical, `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
+	return collect(ctx, q, []Logical{}, logicalScanner(), `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
 	return collect(ctx, s.db, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)

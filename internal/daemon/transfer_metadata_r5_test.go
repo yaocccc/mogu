@@ -85,10 +85,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 			}
 			var op proto.OperationStatus
 			poll := func(id string) {
-				waitFor(t, 5*time.Second, id, func() bool {
-					w.call("operations.get", map[string]string{"operationId": id}, &op)
-					return op.State == "completed"
-				})
+				w.waitCompleted(t, &op, id, 5*time.Second, id)
 			}
 			const pw = "samplePW42"
 			const ordinary = "git push -u https://example.test/repo main"
@@ -145,9 +142,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 				must(file.Close())
 				unblock()
 			}
-			if e := w.wait(req, &op); e != nil {
-				t.Fatal(e)
-			}
+			w.mustWait(req, &op)
 			id := "first"
 			if mode != "live" {
 				require.That(t, op.State == "failed" && op.Reason == "source_tail_unverified", op)

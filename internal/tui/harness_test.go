@@ -204,6 +204,16 @@ func expect(t *testing.T, d *fakeDaemon, method string, params any) proto.Frame 
 	}
 }
 
+// noQueuedRequest is only for synchronous commands after drain (or press).
+// The daemon queues each request before sending the reply that unblocks seq.
+// With no background sender, an empty queue is conclusive; otherwise use noRequest.
+func noQueuedRequest(t *testing.T, d *fakeDaemon) {
+	t.Helper()
+	if len(d.requests) != 0 {
+		noRequest(t, d)
+	}
+}
+
 func noRequest(t *testing.T, d *fakeDaemon) {
 	t.Helper()
 	select {

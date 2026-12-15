@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
@@ -74,13 +75,9 @@ func TestHelpWrappedColumns(t *testing.T) {
 func TestHelpEffectiveKeyColumns(t *testing.T) {
 	m, _ := modelFixture(t)
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
-	if err := os.WriteFile(path, []byte(`{"keybindings":{"app.session.new":["ctrl+shift+p","alt++","f9"],"app.model.select":[]}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"app.session.new":["ctrl+shift+p","alt++","f9"],"app.model.select":[]}}`), 0600))
 	_, keys, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	m.opts.Keys = keys
 	if m.keyLabel("app.session.new") != "shift+^P" || m.compactKey("app.session.new", "alt++") != "alt++" || m.keyLabel("app.model.select") != "—" {
 		t.Fatal("first, preferred or unbound key label lost")

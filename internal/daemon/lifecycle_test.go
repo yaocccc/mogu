@@ -86,12 +86,8 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 		last := a.events[len(a.events)-1]
 		if last.Event == proto.EventSessionPatch {
 			var p proto.Patch
-			if err = json.Unmarshal(last.Data, &p); err != nil {
-				t.Fatal(err)
-			}
-			if err = snap.Apply(p); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(last.Data, &p))
+			require.NoError(t, snap.Apply(p))
 		}
 	}
 	if !hasEvent(a.events, proto.EventSessionEditor) || !hasEvent(a.events, proto.EventSessionNotify) || snap.Meta.Statuses["fixture"] != "ready" || len(snap.Meta.Widgets) != 1 || stringify(snap) != stringify(a.snapshot(i.Session)) {
@@ -113,9 +109,7 @@ func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 		ids = append(ids, w.send(proto.MethodSessionSetThinking, proto.SetThinkingParams{Session: s.Session, Level: fmt.Sprint(i)}))
 	}
 	for _, id := range ids {
-		if err := w.wait(id, nil); err != nil {
-			t.Fatal(err)
-		}
+		w.mustWait(id, nil)
 	}
 	raw, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
 	require.NoError(t, err)
@@ -125,9 +119,7 @@ func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 			Kind    string
 			Command struct{ Type, Level string }
 		}
-		if err = json.Unmarshal([]byte(line), &log); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(line), &log))
 		if log.Kind == "command" && log.Command.Type == "set_thinking_level" {
 			if log.Command.Level != fmt.Sprint(index) {
 				t.Fatalf("command %d delivered at %s", index, log.Command.Level)

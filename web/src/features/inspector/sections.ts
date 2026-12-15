@@ -247,6 +247,10 @@ function meta(p: Page, m: Obj, key: string, label: string) {
   }
 }
 
+function metaFields(p: Page, m: Obj, fields: [key: string, ...Label][]) {
+  for (const [key, en, zh] of fields) meta(p, m, key, t(en, zh))
+}
+
 function truncation(p: Page, m: Obj) {
   if (typeof m.truncated === 'boolean') {
     if (m.truncated) p.line(t('Upstream output truncated · retrieve stored content for more', '上游输出已截断 · 可读取存储内容查看更多'), 'warning')
@@ -297,13 +301,12 @@ export const webSearch = webPage(['Search', '搜索'], (p, args, d) => {
 export const fetchContent = webPage(['Fetch', '抓取'], (p, args, d) => {
   const sources = t('Sources', '来源')
   if (!p.field(d, 'urls', sources) && !p.field(args, 'urls', sources)) p.field(args, 'url', t('Source', '来源'))
-  const fields: [string, string, string][] = [
+  metaFields(p, d, [
     ['title', 'Title', '标题'], ['mode', 'Mode', '模式'], ['urlCount', 'Sources', '来源数'], ['successful', 'Succeeded', '成功'],
     ['responseId', 'Content ID', '内容 ID'], ['mimeType', 'Media type', '媒体类型'], ['status', 'HTTP status', 'HTTP 状态'],
     ['totalChars', 'Characters', '字符数'], ['totalBytes', 'Bytes', '字节数'], ['shownBytes', 'Shown bytes', '显示字节数'],
     ['totalLines', 'Lines', '行数'], ['shownLines', 'Shown lines', '显示行数'], ['imageCount', 'Images', '图片数'],
-  ]
-  for (const [k, en, zh] of fields) meta(p, d, k, t(en, zh))
+  ])
   truncation(p, d)
 }, ['Content', '内容'])
 
@@ -332,12 +335,11 @@ export const sourceCheck = webPage(['Source check', '来源核查'], (p, args, d
 
 export const getSearchContent = webPage(['Stored content', '存储内容'], (p, args, d) => {
   if (!Object.hasOwn(d, 'responseId') && Object.hasOwn(args, 'responseId')) p.line(t('Response ID', '响应 ID') + ': ' + scalar(args.responseId), 'muted')
-  const fields: [string, string, string][] = [
+  metaFields(p, d, [
     ['responseId', 'Response ID', '响应 ID'], ['type', 'Kind', '类型'], ['title', 'Title', '标题'], ['url', 'Source', '来源'],
     ['query', 'Query', '查询'], ['resultCount', 'Results', '结果数'], ['contentLength', 'Stored characters', '存储字符数'],
     ['offset', 'Offset', '偏移'], ['limit', 'Page limit', '每页上限'], ['nextOffset', 'Next offset', '下一偏移'], ['findMode', 'Match mode', '匹配方式'],
-  ]
-  for (const [k, en, zh] of fields) meta(p, d, k, t(en, zh))
+  ])
   p.field(args, 'findText', t('Find passages', '查找段落'))
   truncation(p, d)
 }, ['Excerpt', '摘录'])
@@ -361,11 +363,10 @@ export function obsRecall(item: Item): Section[] {
   }
   for (const k of ['id', 'offset']) if (Object.hasOwn(d, k) && same(d[k], args[k])) delete args[k]
   p.rest(args, t('Request', '请求'))
-  const fields: [string, string, string][] = [
+  metaFields(p, d, [
     ['id', 'Observation', '观察结果'], ['offset', 'Offset', '偏移'], ['nextOffset', 'Next offset', '下一偏移'],
     ['eof', 'End of content', '已到末尾'], ['bytes', 'Chunk bytes', '分块字节数'], ['lines', 'Chunk lines', '分块行数'],
-  ]
-  for (const [k, en, zh] of fields) meta(p, d, k, t(en, zh))
+  ])
   p.rest(d)
   return p.finish(text, t('Excerpt', '摘录'))
 }

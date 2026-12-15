@@ -101,13 +101,11 @@ func (v *vm) api() *lua.LTable {
 func (v *vm) cardAPI(area int) *lua.LTable {
 	L := v.L
 	api := L.NewTable()
-	maxCards, maxTitle := 8, 128
+	maxCards, maxTitle, meterName := 8, 128, "meters"
 	if area == sidebar {
-		maxCards, maxTitle = 2, 64
-		api.RawSetString("footer", L.NewFunction(v.registerMeters(sidebar)))
-	} else {
-		api.RawSetString("meters", L.NewFunction(v.registerMeters(dashboard)))
+		maxCards, maxTitle, meterName = 2, 64, "footer"
 	}
+	api.RawSetString(meterName, L.NewFunction(v.registerMeters(area)))
 	api.RawSetString("register", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
 		spec := L.CheckTable(2)

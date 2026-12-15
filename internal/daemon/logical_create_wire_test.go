@@ -88,9 +88,7 @@ func TestMultiBackendCreateBeforeNativeReceipt(t *testing.T) {
 	b.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: file, Force: true})
 	require.NoError(t, os.Remove(gate))
 	var opened proto.SessionOpened
-	if e := a.wait(req, &opened); e != nil {
-		t.Fatal(e)
-	}
+	a.mustWait(req, &opened)
 	alias := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{File: file})
 	require.That(t, alias.Session.LogicalID != "" && alias.Session.Session == opened.Session.Session, alias, opened)
 	rows := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)

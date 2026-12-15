@@ -4,30 +4,20 @@
 // single-line Todo with hover details, the working sweep, plan usage rings,
 // two pages choosing projects independently, and the phone drawer.
 // Run: scripts/e2e.sh e2e/sidebar.spec.mjs
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { closeSettings, env, launch, open, pairPage, send, serve, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, env, pairPage, send, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const projDir = join(sandbox, 'proj')
 const alphaDir = join(projDir, 'alpha')
 
-let server
-let browser
-
-before(async () => {
+const site = browserFixture(() => {
   assert.ok(sandbox, 'run through scripts/e2e.sh')
   mkdirSync(alphaDir, { recursive: true })
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
 })
 
 const viewed = '[data-testid="active-entry"][data-active="true"]'
@@ -189,9 +179,9 @@ async function ensureProjects(page) {
 }
 
 test('projects, RECENTS threads, Todo and the working sweep', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   // The session extension ignores any saved legacy placement.
-  await routeRPC(context, server.base, () => sidebarPlan())
+  await routeRPC(context, site.base, () => sidebarPlan())
   await page.evaluate(() => localStorage.setItem('mogu.web.v1:pref:todosPosition', '"sidebar"'))
   await page.reload()
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
@@ -508,7 +498,7 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
 })
 
 test('resume keeps its geometry during loads and clears the entire archive', async () => {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 850 }, locale: 'en-US' })
+  const context = await site.browser.newContext({ viewport: { width: 1280, height: 850 }, locale: 'en-US' })
   const deleted = []
   const longBackend = 'instance-with-a-very-long-name-'.repeat(4)
   const discovery = ['pi-one', 'pi-two', 'codex', longBackend].map(instance => ({ instance }))
@@ -518,7 +508,7 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
   ]
   let release
   const slow = new Promise(resolve => { release = resolve })
-  await routeRPC(context, server.base, () => ({
+  await routeRPC(context, site.base, () => ({
     async request({ method, params, id }) {
       if (method === 'sessions.delete') {
         deleted.push(params)
@@ -535,7 +525,7 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
   }))
   try {
     const page = await context.newPage()
-    await pairPage(page, server.base)
+    await pairPage(page, site.base)
     await page.getByTestId('composer-input').waitFor()
     await ensureProjects(page)
     await page.getByTestId('open-resume').click()
@@ -589,13 +579,13 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
 
 test('two pages choose projects independently', async () => {
   // Same browser profile (shared localStorage), two pages on one daemon.
-  const { context, page: a, errors } = await open(browser, server.base)
+  const { context, page: a, errors } = await site.open()
   await ensureProjects(a)
   await chooseProject(a, 'proj')
   const b = await context.newPage()
   b.on('pageerror', (e) => errors.push(String(e)))
   // Pairings are always kept in the context: the new page connects too.
-  await b.goto(server.base)
+  await b.goto(site.base)
   await b.getByTestId('sidebar').waitFor({ timeout: 15000 })
   await waitLabel(b, 'proj')
   await chooseProject(b, 'alpha')
@@ -626,7 +616,7 @@ test('two pages choose projects independently', async () => {
 })
 
 test('dark theme and the phone drawer', async () => {
-  const dark = await open(browser, server.base, { width: 1440, height: 900 }, { colorScheme: 'dark' })
+  const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await dark.page.getByTestId('sidebar').waitFor()
   await dark.page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
   const darkListShot = await shot(dark.page, 'sidebar-desktop-dark-recents')
@@ -636,7 +626,7 @@ test('dark theme and the phone drawer', async () => {
   assert.deepEqual(dark.errors, [])
   await dark.context.close()
 
-  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 })
   await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
   await page.getByTestId('new-session').waitFor()
   await page.getByTestId('project-button').click()
@@ -678,10 +668,10 @@ const FOOTER = () => ({
 })
 
 async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true) {
-  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US' })
+  const context = await site.browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme, locale: 'en-US' })
   if (sidebarWidth) await context.addInitScript(widthInit(sidebarWidth), sidebarWidth)
   const errors = []
-  await routeRPC(context, server.base, () => {
+  await routeRPC(context, site.base, () => {
     let infoId = -1
     return {
       request(f) {
@@ -703,7 +693,7 @@ async function usagePage(viewport, colorScheme, sidebarWidth, plugin = true) {
     if (m.type() === 'error') errors.push(m.text())
     if (env.token && m.text().includes(env.token)) errors.push('token in the console')
   })
-  await pairPage(page, server.base)
+  await pairPage(page, site.base)
   await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
   return { context, page, errors }
 }
@@ -855,7 +845,7 @@ function assertApart({ meta, actions }, what) {
 }
 
 test("another project's session stays on ACTIVE with its project's name; × never meets it", async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   await ensureProjects(page)
   await chooseProject(page, 'alpha')
   await page.getByTestId('new-session').click()
@@ -932,7 +922,7 @@ test("another project's session stays on ACTIVE with its project's name; × neve
 })
 
 test('RECENTS shows ten until "Show more"; ACTIVE restores the selection and tracks work', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   await ensureProjects(page)
   await chooseProject(page, 'proj')
   // Enough sessions for more than ten rows; each one joins ACTIVE with its first send.
@@ -1057,7 +1047,7 @@ test('RECENTS shows ten until "Show more"; ACTIVE restores the selection and tra
 })
 
 test('Todo stays fixed above the working line regardless of old settings and sidebar visibility', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   const todo = page.getByTestId('todo')
   const heading = page.getByTestId('todo-heading')
   const transcript = page.getByTestId('transcript')
@@ -1114,7 +1104,7 @@ test('Todo stays fixed above the working line regardless of old settings and sid
   })
   try {
     let turn = 5
-    await routeRPC(context, server.base, () => {
+    await routeRPC(context, site.base, () => {
       const fixture = sidebarPlan()
       return { ...fixture, response(f) {
         const frame = fixture.response(f)
@@ -1211,13 +1201,13 @@ test('Todo shows five single-line steps, scrolls independently and follows the c
     { name: 'phone-light', viewport: { width: 390, height: 844 }, colorScheme: 'light', phone: true },
   ]) {
     stage = 0
-    const context = await browser.newContext({ viewport: look.viewport, deviceScaleFactor: 1, colorScheme: look.colorScheme, locale: 'en-US' })
-    await routeRPC(context, server.base, () => sidebarPlan(longPlan))
+    const context = await site.browser.newContext({ viewport: look.viewport, deviceScaleFactor: 1, colorScheme: look.colorScheme, locale: 'en-US' })
+    await routeRPC(context, site.base, () => sidebarPlan(longPlan))
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
     try {
-      await pairPage(page, server.base)
+      await pairPage(page, site.base)
       await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
       await send(page, '/mogu-plan')
       const heading = page.getByTestId('todo-heading')

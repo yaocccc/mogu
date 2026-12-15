@@ -41,8 +41,7 @@ func TestMultiBackendPiIdleEvidence(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := setup(t)
 			t.Setenv("MOGU_TEST_BRIDGE", tc.mode)
-			b, e := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-			require.NoError(t, e)
+			b := f.resume(t, t.Context())
 			defer b.Close()
 			ok, e := b.(interface {
 				ConfirmIdle(context.Context) (bool, error)

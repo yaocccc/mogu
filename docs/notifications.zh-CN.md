@@ -1,104 +1,72 @@
 # 通知（Telegram）
 
-[English](notifications.md) · [文档导航](README.zh-CN.md) · [Lua 插件](guide.zh-CN.md#lua-插件试用) · [插件源码](../examples/plugins/tgNotify.lua)
+[English](notifications.md) · [文档](../README.zh-CN.md#文档) · [Lua 插件](guide.zh-CN.md#lua-插件试用) · [插件源码](../examples/plugins/tgNotify.lua)
 
-会话需要你关注时，`mogud` 可以把消息发到 Telegram：一轮执行完成、失败或被中止，或者 agent 正在等待你回答问题或审批操作。通知由 daemon 自己发出，所以即使没有 TUI 或 WebUI 连接、会话在后台跑完，也照样会发送。Pi、Codex 以及以后的后端使用同一种事件格式。
+Pi 或 Codex 的轮次结束，或在等待你回答、审批时，`tgNotify` Lua 插件可以发 Telegram 通知。daemon 提供事件并将 HTTPS 请求入队，即使没有客户端在线也能通知。
 
-通知由 `tgNotify` [Lua 插件](guide.zh-CN.md#lua-插件试用)（[examples/plugins/tgNotify.lua](../examples/plugins/tgNotify.lua)）提供。Mogu 只提供标准事件和通用 HTTP `POST`；插件订阅事件、校验自己的配置、决定是否发送，组装消息以及 Telegram 的 URL 和请求体，再用 `mogu.http.post` 提交。只需配置 `tg_token` 和 `tg_chat` 两个参数。
-
-> **隐私提醒。** 消息包含会话正文：你的输入、agent 的最终回复、问题内容和审批描述，会经过 Telegram 的服务器。daemon 会遮盖常见格式的凭据，但不能保证识别正文里的所有秘密。只发往你自己控制的私聊、群组或频道。
+> **隐私。** 通知可能包含会话输入、最终回复、问题和审批摘要。这些内容会经过 Telegram。daemon 会遮盖常见格式的凭据，但不能识别正文里的所有秘密。请使用自己控制的私聊、私有群组或私有频道。
 
 ## 配置
 
-1. **创建机器人**：在 Telegram 中与 [@BotFather](https://t.me/BotFather) 对话，发送 `/newbot` 得到 Bot Token（形如 `123456:ABC-DEF…`）。Token 等同于机器人的密码，不要贴进聊天、日志、截图或代码仓库。
-2. **取得 Chat ID**：先在要接收通知的私聊里给新机器人发一次 `/start`（机器人不能主动给从未与它对话的用户发消息）；群组则把机器人拉进群并在群里发一条消息。随后在浏览器打开 `https://api.telegram.org/bot<Token>/getUpdates`，在返回结果的 `message.chat.id` 中找到 ID（私聊为正数，群组为负数，如 `-1001234567890`）。公开频道也可以直接写 `@频道用户名`，但需先把机器人设为频道管理员。
-3. **安装插件**（仅在目标不存在时复制，不覆盖已有副本）：
+1. **准备 Telegram 机器人。** 在 Telegram 中向 [@BotFather](https://t.me/BotFather) 发送 `/newbot`。如果通知发往私聊，先给机器人发 `/start`；发往群组时，先把机器人拉进群，再发一条它能收到的消息（例如一条发给它的命令）。
+2. **确定接收方。** 在 `https://api.telegram.org/bot<TOKEN>/getUpdates` 的响应中查看 `result[].message.chat.id`。URL 含有 Token，请在私密客户端会话中查询，不要留在浏览历史、日志、截图或代码仓库里。公开频道也可用 `@channelusername`（机器人须是有发帖权限的管理员），但不要向公开频道发送私密会话内容。
+3. **在 daemon 主机上安装。** 从仓库根目录复制示例，不覆盖已有文件或符号链接。如果使用自定义[状态目录](guide.zh-CN.md#状态目录与安全)，替换下面的 `$HOME/.config/mogu`。
 
    ```sh
-   install -d -m 0700 ~/.config/mogu/plugins        # 或 <状态目录>/plugins
-   dest=~/.config/mogu/plugins/tgNotify.lua
+   state_dir="$HOME/.config/mogu"
+   install -d -m 0700 "$state_dir" "$state_dir/plugins"
+   dest="$state_dir/plugins/tgNotify.lua"
    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
      install -m 0600 examples/plugins/tgNotify.lua "$dest"
    fi
    ```
 
-4. **填写插件配置**：所有插件共用一个私有文件 `<状态目录>/plugins/config.json`（规则见[使用手册](guide.zh-CN.md#lua-插件试用)的**配置**），按插件 ID 分组。在其中加入或修改 `tgNotify` 分组，保留其他插件的分组：
-
-   ```sh
-   umask 077 && $EDITOR ~/.config/mogu/plugins/config.json   # 或 <状态目录>/plugins/config.json
-   ```
+4. **填写凭据。** 编辑 `<状态目录>/plugins/config.json`。这是 daemon 用户拥有的私有文件（Unix 权限 `0600`）。添加 `tgNotify` 分组，保留其他分组，并替换以下示例值：
 
    ```json
    {
      "tgNotify": {
-       "tg_token": "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
+       "tg_token": "123456:EXAMPLE-BOT_TOKEN",
        "tg_chat": "-1001234567890"
      }
    }
    ```
 
-5. **启用插件**：在 TUI 的 `/setting` →「插件」中打开 `tgNotify`；或在 `mogud.json`（见[使用手册](guide.zh-CN.md#mogudjson)）的 `plugins` 列表中加入 `"tgNotify"`，然后在客户端执行 `/reload`（或发送 `SIGHUP`、重启 daemon）：
+5. **启用通知。** 在 TUI 中打开 `/setting` →「插件」，启用 `tgNotify`。也可将 `"tgNotify"` 加入 [`mogud.json`](guide.zh-CN.md#mogudjson) 中现有的 `plugins` 列表，再在客户端执行 `/reload`、向 daemon 发送 `SIGHUP` 或重启 daemon。修改凭据或 Lua 代码后重新加载；停用插件即可关闭通知。
 
-   ```json
-   {
-     "plugins": ["tgNotify"]
-   }
-   ```
-
-| 字段 | 说明 |
+| 字段 | 可用值 |
 |---|---|
-| `tg_token` | Bot Token，冒号前是数字，后面可用字母、数字、`_` 和 `-`。由插件拼入请求 URL。 |
-| `tg_chat` | 接收方 Chat ID：整数（`123456789`、`-1001234567890`）、同样内容的字符串，或 `@频道用户名`。较大的 ID 建议写成字符串。 |
+| `tg_token` | Bot Token，不超过 256 字节。冒号前是数字，冒号后可用字母、数字、`_` 或 `-`。插件将它放入 Telegram 请求 URL。 |
+| `tg_chat` | 非零数字 Chat ID 或 `@channelusername`。数字 ID 建议写成字符串；JSON 数字必须是绝对值不超过 2⁵³−1 的整数。字符串最多 128 字节。 |
 
-这两项是普通的插件配置：插件通过 `mogu.config` 读取自己的分组并自行校验。没有 `config.json`、没有 `tgNotify` 分组，或两个字段都是空字符串时，插件可以加载，但不订阅事件也不发送。填错值（如 Token 或 Chat ID 格式错误、多出字段）只会让 `tgNotify` 加载失败，错误不回显配置值，其他插件不受影响。`config.json` 的结构、JSON 或权限无效时，所有插件的 `/reload` 仍会报错，`tgNotify` 的请求也会停止。修改 `config.json` 或插件源码后执行 `/reload` 生效；停用插件即关闭通知。
-
-其他插件读不到 `tgNotify` 分组。客户端只能通过插件开关启停 `tgNotify`，不能通过客户端协议读取或修改 Token 与 Chat ID。
+插件通过 `mogu.config` 只读取自己的分组；客户端不能读写 Token 或 Chat ID。两个字段都不存在或都为空字符串时，插件不订阅也不发送。值无效或有多余字段时，仅此插件初始化失败，错误不回显配置值。共享文件的 JSON、结构或权限无效时，重新加载会报错，通知投递也会停止。替换失败时可能保留旧插件，但如果配置已变更或无法读取，旧版不会继续投递。
 
 ### 自定义消息
 
-示例用 Telegram HTML 排版：首行显示状态、项目和耗时，标题与输入重复时省略标题。输入放在可展开的引用块中，回复直接作为正文。编辑模板时，请用 `add` 插入动态文本：它先按 UTF-8 边界截断，再转义 `<`、`>` 和 `&`，避免会话内容被当成标签。下面的最小示例只发纯文本。
-
-Telegram 相关逻辑全部在 Lua 中，可直接编辑已安装的 `tgNotify.lua`：从订阅中去掉某个事件即不再通知该事件；修改 `message(e)` 即可调整措辞、字段或过滤条件。核心结构如下（这里省略了 `tg_token`、`tg_chat` 的校验，你的副本中请保留）：
+修改已安装的 `tgNotify.lua`，然后重新加载。如果只想接收完成通知，把原有的 `EVENTS` 声明替换为：
 
 ```lua
-return {
-  id = "tgNotify",
-  setup = function(mogu)
-    local c = mogu.config -- 本插件自己的分组
-    if (c.tg_token or "") == "" and (c.tg_chat or "") == "" then return end
-    local url = "https://api.telegram.org/bot" .. c.tg_token .. "/sendMessage"
-    local function send(e)
-      if not e.payload then return end
-      mogu.http.post(url, { json = {
-        chat_id = c.tg_chat,
-        text = "✅ " .. (e.payload.session.project or "") .. " 已完成",
-      } })
-    end
-    mogu.on("turn.completed", send, { payload = true }) -- 只发送完成通知
-  end,
-}
+local EVENTS = { "turn.completed" }
 ```
 
-- `mogu.on(name, fn, { payload = true })` 连同正文订阅一种事件：该回调期间 `e.payload` 是下文[事件格式](#事件格式)中的标准 v1 事件（Lua 表）。不加 `{ payload = true }` 时回调只收到 `event`、`backend` 与 `logicalId`。
-- `mogu.http.post(url, { json = table })` 把一个 JSON `POST` 放入发送队列，URL 由插件自己拼出，这里是 [Telegram `sendMessage`](https://core.telegram.org/bots/api#sendmessage) 地址，请求体可含 `chat_id`、`text`、`parse_mode`、`link_preview_options`、`disable_notification` 等字段。Telegram 限制 `text` 最多 4096 个字符，示例会自行截断。通用规则（只接受公网 `https://` URL、带 `e.payload` 的回调中最多一次、不返回响应、不重试不重定向）见[使用手册](guide.zh-CN.md#lua-插件试用)的 **HTTP**。
-- 返回值只表示请求是否已进入发送队列，不代表 Telegram 已送达。`setup`、命令、渲染和 `teardown` 中都不能发送，回调结束后保存下来的函数也会失效。
-- 以上都不依赖 `tgNotify` 这个 ID：换个 ID 并配上自己的 `config.json` 分组，副本同样可用。插件是受信任的本地代码，能读取自己分组里的凭据和所订阅事件的正文；只安装你读过的 `tgNotify.lua`，并确保它只把 Token 发给 Telegram，不写入通知或日志。
+修改 `message(e)` 可调整措辞和字段，也可在 `send` 回调中按条件过滤。默认 HTML 模板显示状态、项目和耗时，省略与输入重复的标题，并将输入放在可展开的引用块中。用模板的 `add` 插入动态文本：它在 UTF-8 边界截断并转义 `<`、`>`、`&`。如需纯文本，同时修改模板并省略 `parse_mode`。Telegram 将 `text` 限制在 4096 个字符内；示例在转义前还应用了更小的字节预算。
+
+- `mogu.on(name, fn, { payload = true })` 订阅带正文的事件，回调中的 `e.payload` 是 v1 [事件数据](#事件格式)（Lua 表）。不带此选项时，通知回调只能看到 `event`、`backend` 和 `logicalId`。
+- `mogu.http.post(url, { json = table })` 只能在有 `e.payload` 且获准投递的回调中提交一次。返回值只表示是否入队，不包含 HTTP 响应，也不代表送达。不能在 `setup`、命令、渲染、`teardown` 或回调结束后发送。仅允许公网 HTTPS 目的地，参见 [Lua 插件手册](guide.zh-CN.md#lua-插件试用)的 **HTTP** 说明。
+- 插件组装 [`sendMessage`](https://core.telegram.org/bots/api#sendmessage) 请求，包含 `chat_id`、`text` 及 `link_preview_options`、`disable_notification` 等可选字段。保留示例的凭据校验，只安装可信代码，不把 Token 写入日志或发往 Telegram 以外的目的地。若要另装一份副本，将文件名、脚本返回的 `id` 和配置分组改成同一个新 ID。
 
 ### 从旧版本迁移
 
-- 旧版本在 `mogud.json` 的 `notify.webhook` 中配置通用 Webhook。该入口已移除，保留 `notify` 键会使 `mogud.json` 校验失败：请删除 `notify`，改按上面的步骤配置 `tgNotify`。
-- 早期 `tgNotify` 的私有配置在 `plugins/tgNotify.json`，现已不再读取：把其中的 `tg_token`、`tg_chat` 原样移入 `plugins/config.json` 的 `"tgNotify"` 分组（已有 `config.json` 时只添加该分组，不改动其他插件的分组），执行 `/reload` 确认通知恢复后删除 `tgNotify.json`（文件含 Token）。
-- 曾经安装过的 `webhook` 插件（`plugins/webhook.lua`、`plugins/webhook.json`）已不再支持：从 `plugins` 列表中移除 `"webhook"`，并删除这两个文件（`webhook.json` 中可能含有凭据）。
-- 原来通过 Cloudflare Worker 等接收端转发到 Telegram 的，现在可以直接使用 `tgNotify`，不再需要自建接收服务。
-- 为旧版 daemon 写的 `tgNotify` 脚本调用 `mogu.http.post("sendMessage", ...)`，并依赖 daemon 读取 `tg_token`，这种形式已不可用。请同时升级 daemon 和脚本：对比已安装的 `tgNotify.lua` 与 `examples/plugins/tgNotify.lua`，自行合并改动；只有从未定制过时才直接替换（先备份）。`config.json` 中的分组不变。
+- **daemon 的 Webhook：** 从 `mogud.json` 移除 `notify`（包括 `notify.webhook`）。此键现在会导致校验失败。直接配置 `tgNotify` 即可，不再需要 Cloudflare Worker 等中转服务。
+- **旧 Webhook 插件：** 从启用列表移除 `"webhook"`，再删除 `plugins/webhook.lua` 和 `plugins/webhook.json`。JSON 文件可能含有凭据。
+- **旧 `tgNotify` 配置：** 将 `plugins/tgNotify.json` 中的 `tg_token` 和 `tg_chat` 移入 `plugins/config.json` 的 `tgNotify` 分组，保留其他分组。旧文件不再读取；确认投递恢复后再删除。
+- **旧 `tgNotify` 脚本：** `mogu.http.post("sendMessage", ...)` 已不可用。请同时升级 daemon 和脚本。先备份已安装的脚本，再对照当前示例合并自己的改动。不需要重命名 `config.json` 中的分组。
 
 ## 投递
 
-- 异步投递，不会阻塞会话执行、事件处理和客户端响应。事件先进入插件 VM 的有界队列；回调提交的请求再进入两个发送协程共用、容量为 64 的发送队列，每个请求超时 10 秒，正文不超过 256 KiB。各插件的请求独立投递。到达顺序不保证；任一队列满时丢弃新事件或请求（此时 `mogu.http.post` 返回 `false`）。
-- 任何 `2xx` 响应都算成功；其他状态码、超时或网络错误都算失败。不跟随 HTTP 重定向。
-- 不自动重试，也没有持久化队列。daemon 退出时尚未发出的消息，以及 Telegram 不可用期间的消息，都不会补发。
-- 用 `/reload` 或插件开关更改某个插件的源码、它在 `config.json` 中的分组（如 Token、Chat ID）或启用状态时，取消该插件已排队和进行中的请求；这些请求以及变更前已开始的轮次的事件都不会交给新版本。其他插件不受影响。
-- 发送失败时 daemon 记录简短错误；日志不包含 URL（其中可能有 Token）和请求体。
+- **尽力异步投递。** 每个插件都有有界的事件队列，以及由两个协程处理、容量为 64 的发送队列。任一队列满时丢弃新事件或请求；请求进不了发送队列时，`mogu.http.post` 返回 `false`。不保证到达顺序。
+- **不重试，不跟随重定向。** 每个请求的超时为 10 秒、请求体上限为 256 KiB。daemon 将 HTTP `2xx` 视为成功，不检查 Telegram 响应正文；其他状态码、超时或网络失败会记录简短错误，不含 URL 或请求体。待发请求不持久化，重启或恢复连接后也不补发。
+- **变更只对后续轮次生效。** 修改插件源码、配置分组或启用状态时，旧发送队列会停用，正在进行的请求会被取消；接收方已经收到的请求无法撤回。变更前开始的轮次不会投递到新订阅。修改单个插件不影响其他插件的队列。
 
 ## 事件格式
 
@@ -107,7 +75,7 @@ return {
 ```json
 {
   "version": 1,
-  "id": "unique-event-id",
+  "id": "3c5c3a401de90b04267d183f964a2b85",
   "event": "turn.completed",
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
@@ -147,11 +115,11 @@ return {
 | `approval` | object | 仅 `approval.required`：`type`、`title`、`description`（string）。 |
 | `error` | object | 仅 `turn.failed`：`type`、`message`（string）。 |
 
-后端无法提供的可选字段会直接省略，Mogu 不会伪造数据，Lua 中读取时请处理 `nil`。文本字段过长时会截断并加省略号（单个文本字段约 32 KiB，整个事件约 256 KiB）；截短文本后仍超过上限时，可能省略末尾的问题。Telegram 单条消息最多 4096 个字符，示例插件会再按字节截断。
+Lua 中将缺失的可选字段视为 `nil`；省略 `multiSelect` 表示 false。自由输入题没有 `options`；事件过大时也可能省略末尾的问题或选项。daemon 会截断长文本并加省略号（单个字段最多 32 KiB，整个事件最多 256 KiB）。
 
-daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认证信息、系统提示词，以及跨后端交接时添加的历史前缀。Codex 确认对话框提供理由时，用它作为描述。审批选项列表的描述留空，以免理由泄露命令或主机名。`multiSelect` 省略时为 false。
+事件不包含模型推理正文、完整工具参数和结果、配置中的凭据、系统提示词，以及后端交接时加入的历史前缀。Codex 确认框可能包含后端提供的理由；带选项的审批不附带描述，以免泄露命令或主机名。
 
-格式只做向后兼容的新增：以后可能在不改版本号的情况下增加字段和事件类型，Lua 中应忽略未知字段。`error`、`approval` 中的 `type` 只是描述性取值，可能变化或增加。
+忽略未知字段和事件类型。它们可以在不改变版本号的情况下新增。`error.type` 和 `approval.type` 仅作描述，取值并不固定。
 
 ## 事件类型
 
@@ -174,7 +142,7 @@ daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认
 ```json
 {
   "version": 1,
-  "id": "0d6c4e1f8b2a4c7e",
+  "id": "0d6c4e1f8b2a4c7e5dee068937add348",
   "event": "turn.failed",
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
@@ -182,7 +150,7 @@ daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认
   "session": { "logicalId": "session-id", "title": "修复 CI", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
   "model": { "id": "gpt-5-codex" },
   "turn": { "input": "修复失败的 CI 任务", "durationMs": 42000 },
-  "error": { "type": "turn_failed", "message": "The turn failed." }
+  "error": { "type": "turn_failed", "message": "The backend reported a failed turn." }
 }
 ```
 
@@ -191,7 +159,7 @@ daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认
 ```json
 {
   "version": 1,
-  "id": "6a9f2d0c1b3e4f58",
+  "id": "6a9f2d0c1b3e4f58d619990ba0f55a07",
   "event": "turn.cancelled",
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
@@ -207,7 +175,7 @@ daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认
 ```json
 {
   "version": 1,
-  "id": "9b1e7c3a5d2f4e60",
+  "id": "9b1e7c3a5d2f4e60ab210f6e6b4945c0",
   "event": "input.required",
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
@@ -215,20 +183,18 @@ daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认
   "session": { "logicalId": "session-id", "title": "发布计划", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
   "model": { "provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high" },
   "questions": [
-    { "question": "要更新哪个环境？", "options": ["staging", "production"], "multiSelect": false },
+    { "question": "要更新哪个环境？", "options": ["staging", "production"] },
     { "question": "需要运行哪些检查？", "options": ["单元测试", "lint", "e2e"], "multiSelect": true }
   ]
 }
 ```
-
-没有固定选项（自由输入）的问题不带 `options`。
 
 ### approval.required
 
 ```json
 {
   "version": 1,
-  "id": "3c8d1f6e0a2b4d97",
+  "id": "3c8d1f6e0a2b4d97e345db50fa8b8f00",
   "event": "approval.required",
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
@@ -237,7 +203,7 @@ daemon 不采集 Thinking 推理正文、完整工具调用参数及结果、认
   "model": { "id": "gpt-5-codex" },
   "approval": {
     "type": "commandExecution",
-    "title": "执行命令？",
+    "title": "Run command once",
     "description": "重新构建前移除旧的构建产物"
   }
 }

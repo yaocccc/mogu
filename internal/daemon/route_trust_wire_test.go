@@ -170,9 +170,7 @@ func TestLegacyPiRejectsTrust(t *testing.T) {
 	w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, v)
 	v.TrustDirectory = false
 	w.call(proto.MethodSessionDialog, v, nil)
-	if err := w.wait(id, nil); err != nil {
-		t.Fatal(err)
-	}
+	w.mustWait(id, nil)
 }
 
 // A controlled responder lets native withdrawal and the next request arrive

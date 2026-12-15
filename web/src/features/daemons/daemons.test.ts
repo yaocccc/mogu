@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { Events, Methods } from '@/protocol/types'
-import { FakeSocket, flush, info } from '../../../tests/helpers'
+import { answerDaemonBootstrap, flush, info, loadPageStores, scriptedSockets } from '../../../tests/helpers'
 
 const A = 'ws://127.0.0.1:8765/ws'
 const B = 'ws://127.0.0.1:9000/ws'
@@ -15,10 +15,7 @@ async function setup() {
   localStorage.clear()
   sessionStorage.clear()
   document.body.innerHTML = ''
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const workspace = await import('@/stores/workspace')
-  const sessions = await import('@/stores/sessions')
+  const { connection, daemonStore, workspace, sessions } = await loadPageStores()
   const store = await import('@/stores/daemons')
   const { activeHosts, closeParked } = await import('@/stores/active')
   const probe = await import('./probe')
@@ -26,20 +23,9 @@ async function setup() {
   store.installDaemonsStore()
   workspace.installWorkspaceStore()
   sessions.installSessionStore()
-  const sockets: FakeSocket[] = []
-  connection.setSocketFactory((url, secret) => {
-    const s = new FakeSocket(url, secret)
-    sockets.push(s)
-    return s
-  })
+  const { sockets, sock } = scriptedSockets(connection.setSocketFactory)
   const pairing = await import('@/lib/pairing')
-  const pairSockets: FakeSocket[] = []
-  pairing.setPairSocketFactory((url, pin) => {
-    const s = new FakeSocket(url, pin)
-    pairSockets.push(s)
-    return s
-  })
-  const sock = () => sockets[sockets.length - 1]
+  const { sockets: pairSockets } = scriptedSockets(pairing.setPairSocketFactory)
   async function open(live: unknown[] = [], s = sock(), props = {}) {
     s.open()
     s.reply(s.request(Methods.DaemonInfo)!.id!, info({ hostname: 'alpha', version: '0.9.1', ...props }))
@@ -49,13 +35,7 @@ async function setup() {
       s.reply(enable.id!, enable.params)
       await flush(10)
     }
-    for (const [m, r] of [
-      [Methods.SessionsLive, { sessions: live }],
-      [Methods.ProjectsList, { projects: [] }],
-    ] as const) {
-      const f = s.sent.find((x) => x.method === m)
-      if (f) s.reply(f.id!, r)
-    }
+    answerDaemonBootstrap(s, live)
     await flush(10)
   }
   store.loadDaemons()

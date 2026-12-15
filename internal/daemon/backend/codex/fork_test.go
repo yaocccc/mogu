@@ -17,9 +17,7 @@ import (
 func TestColdFork(t *testing.T) {
 	for _, mode := range []string{`{}`, `{"historyMode":"paginated","pageSize":1,"partialTurns":true}`} {
 		t.Run(mode, func(t *testing.T) {
-			r := setup(t)
-			r.config(t, mode)
-			b := r.open(t, nil)
+			r, b := openConfigured(t, mode)
 			ctx := t.Context()
 			for _, msg := range []string{"same", "same", "not copied"} {
 				_, err := b.Send(ctx, input(msg))

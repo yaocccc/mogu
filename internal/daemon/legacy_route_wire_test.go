@@ -4,10 +4,8 @@ package daemon_test
 
 import (
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -110,11 +108,7 @@ func TestMultiBackendPiAppliedRestart(t *testing.T) {
 			require.NoError(t, f.s.Close())
 			bin, e := filepath.Abs("../../tests/fake_rpc.py")
 			require.NoError(t, e)
-			s, e := daemon.New(daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, StateDir: filepath.Join(f.root, "state"), Pi: bin})
-			require.NoError(t, e)
-			srv := httptest.NewServer(s.LocalHandler())
-			t.Cleanup(func() { s.Close(); srv.Close() })
-			second := fixture{f.root, f.agent, "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath, s}
+			second := f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, StateDir: filepath.Join(f.root, "state"), Pi: bin})
 			a, b := second.connect(t), second.connect(t)
 			enableLogical(b)
 			o := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})

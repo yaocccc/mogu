@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,12 +23,7 @@ func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
 	t.Helper()
 	f := setup(t, idle) // isolated environment, replaced server below
 	f.s.Close()
-	s, err := daemon.New(daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: pi, IdleTimeout: idle})
-	require.NoError(t, err)
-	srv := httptest.NewServer(s.LocalHandler())
-	t.Cleanup(func() { s.Close(); srv.Close() })
-	f.s, f.url = s, "ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath
-	return f
+	return f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, AgentDir: f.agent, Pi: pi, IdleTimeout: idle})
 }
 func setupProxy(t *testing.T, idle time.Duration) fixture {
 	t.Helper()

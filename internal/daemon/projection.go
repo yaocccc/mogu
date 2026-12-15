@@ -51,14 +51,13 @@ func (h *handle) apply(batch []rpc.Event) {
 		switch {
 		case e.UI:
 			h.uiRequest(raw, now)
-		case e.RetryStarted:
+		case e.RetryStarted, e.RunStarted:
 			h.routes.piRunFailed = false
 			h.clearPiSettlement()
-		case e.RunStarted:
-			h.routes.piRunFailed = false
-			h.clearPiSettlement()
-			h.pendingRun = false
-			h.modified = now.UnixMilli()
+			if e.RunStarted {
+				h.pendingRun = false
+				h.modified = now.UnixMilli()
+			}
 		case e.Settled:
 			h.pendingRun = false
 			h.settled++
@@ -75,9 +74,9 @@ func (h *handle) apply(batch []rpc.Event) {
 		// optional. A queued next may also depend on an old client's Pi run.
 		if e.RunFailed {
 			h.routes.piRunFailed = true
-		}
-		if e.RunFailed && h.routes.hasWork() {
-			h.routes.paused = true
+			if h.routes.hasWork() {
+				h.routes.paused = true
+			}
 		}
 		if e.ErrorMessage != "" {
 			h.emit(proto.EventSessionNotify, proto.Notify{Session: h.id, Level: "error", Message: e.ErrorMessage})

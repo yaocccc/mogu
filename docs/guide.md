@@ -1,14 +1,12 @@
 # Mogu User and Reference Guide
 
-[简体中文](guide.zh-CN.md) · [Back to README](../README.md) · [Protocol](protocol.md) · [Contributing](../CONTRIBUTING.md) · [Roadmap](../README.md#roadmap) · [Documentation](README.md)
+[简体中文](guide.zh-CN.md) · [Documentation](../README.md#documentation) · [Protocol](protocol.md) · [Contributing](../CONTRIBUTING.md) · [Roadmap](../README.md#roadmap)
 
-Mogu is a daemon-plus-client interface for coding agents. Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`). It supports [Pi](https://pi.dev/) and native Codex App Server.
+Start `mogud` on the host that runs [Pi](https://pi.dev/) or Codex App Server. It manages backend processes, session state, queued messages and extension dialogs, and reads native history from Pi JSONL files and Codex threads.
 
-- **`mogud`**: the long-running daemon. It manages backend sessions (processes, session projections, queued messages, extension dialogs) and exposes one WebSocket protocol.
-- **`mogu`**: the terminal UI (Bubble Tea), a **pure client**. It never reads session files, never starts agents and never touches the daemon host's file system; all data and actions go through the protocol, so it can run on a different machine from the daemon.
-- **[Mogu Web](../web/README.md#use)** uses the same protocol. Serve the page separately and pair the browser, even on the daemon host.
+The terminal client `mogu` (Bubble Tea) and [Mogu Web](../web/README.md#use) use WebSockets. Neither starts agents nor accesses files on the daemon host directly. Both can run on another machine. Serve the web page separately and [pair the browser](#pairing), even on the daemon host.
 
-Mogu reads native history from Pi JSONL files and Codex threads. Within one daemon each session has at most one writer. Mogu takes no cross-process session lock, so another daemon or program (such as `pi` started by hand) is neither detected nor excluded; do not let them write a session Mogu has open. The project list is `projects.json` in the state directory. More clients, plugins, backends and multi-machine setups are planned; see the [roadmap](../README.md#roadmap).
+**Do not write to the same session from another process.** Each session has at most one writer within a daemon. Mogu takes no cross-process session lock and cannot detect or prevent writes by another daemon or a standalone CLI.
 
 - **Setup** · [Build and run](#build-and-run) · [Backends](#choosing-backends) · [mogud.json](#mogudjson) · [Pairing](#pairing) · [Environment](#environment-variables)
 - **Daily use** · [Sessions](#session-model) · [Usage](#usage) · [Keys](#key-bindings) · [Commands](#slash-commands) · [Client settings](#client-settings-tuijson)
@@ -17,11 +15,9 @@ Mogu reads native history from Pi JSONL files and Codex threads. Within one daem
 
 ## Build and run
 
-Build with Go 1.26+ and `make` on Linux. Configure `pi`, `codex` or both on the daemon host. Check [backend discovery](#choosing-backends) before starting to control which histories the daemon scans.
+For first-time setup, see [Build and run](../README.md#build-and-run). On Linux, build from the repository root with Go 1.26+ and `make`. Before starting, configure `pi`, `codex` or both on the daemon host and [choose which histories to scan](#choosing-backends).
 
 ```sh
-git clone https://github.com/yaocccc/mogu.git
-cd mogu
 make build   # builds bin/mogu and bin/mogud; never starts or restarts services
 
 # terminal 1: start the daemon by hand (foreground, Ctrl+C to stop)
@@ -32,24 +28,36 @@ bin/mogu --check
 bin/mogu
 ```
 
-Alternatively, `go install github.com/yaocccc/mogu/cmd/mogu@latest` and `go install github.com/yaocccc/mogu/cmd/mogud@latest` install both programs into `$GOBIN` (default `$(go env GOPATH)/bin`); run them as `mogud` and `mogu`.
+`mogu` never starts the daemon. If local discovery finds no daemon, the client asks you to start `mogud` and exits with status 1. On success, `--check` prints the `daemon.info` JSON and exits with 0 without opening a session. It checks `--url` or `MOGU_URL`, otherwise the local daemon, without reading or changing the last connection preference.
 
-The daemon must be started manually; `mogu` never launches it. When no daemon is running, `mogu` asks you to start `mogud` in another terminal and exits with status 1. `bin/mogu --check` only checks the connection: on success it prints the `daemon.info` JSON and exits with 0.
+Alternatively, `go install github.com/yaocccc/mogu/cmd/mogu@latest` and `go install github.com/yaocccc/mogu/cmd/mogud@latest` install both programs into `$GOBIN` (default `$(go env GOPATH)/bin`); run them as `mogud` and `mogu`.
 
 ## Choosing backends
 
-Run `bin/mogud` without a backend list to keep Pi as the default and discover `codex` on the host PATH at startup. If the executable is available and the existing `CODEX_HOME` (default `~/.codex`) passes storage identity checks, the daemon adds Codex and scans its history. Paired clients can browse these records. Discovery never edits the configuration or signs you in. Use `--auto-backends=false` to disable discovery.
+**Automatic discovery.** Run `bin/mogud` without a backend list to keep Pi as the default and discover `codex` on the host’s `PATH` at startup. If the executable is available and the existing `CODEX_HOME` (default `~/.codex`) passes storage identity checks, the daemon adds Codex and scans its history. Paired clients can browse these records. Discovery never edits the configuration or signs you in. Use `--auto-backends=false` to disable discovery.
 
-An explicit `backends` list takes precedence. An empty array disables all instances. See the examples for [Pi only](../examples/backends/pi-only.json), [Codex only](../examples/backends/codex-only.json), or [both](../examples/backends/pi-and-codex.json). **Back up the existing `<state-dir>/mogud.json` first** and merge any existing listen and other settings. Use an owner-only regular file (0600) in a private directory (0700). Restart the daemon to apply it.
+**Explicit configuration.** Set up the native CLI on the daemon host. Pi uses its agent directory (`PI_CODING_AGENT_DIR`); Codex uses an existing private `CODEX_HOME` or `~/.codex`. Mogu does not copy credentials, sign you in or change the native sandbox.
 
-1. Set up the chosen native CLI on the daemon host first. Pi uses its agent directory (`PI_CODING_AGENT_DIR`); Codex uses an existing private `CODEX_HOME` or `~/.codex`. An instance can set `root` to an absolute native directory and `bin` to an executable name or trusted absolute path. The examples inherit those directories. Do not point different instances at the same store, put backend login credentials in the JSON, or accept these settings from a project or browser. Mogu does not copy logins, start a login flow or change the native sandbox.
-2. Use the existing TUI or Web model menu to choose an instance, model and thinking level. The selection stays in this tab until you send. A model change within the same instance keeps the current session. Sending to another instance opens a new native session in this tab. Pi A → Codex B → Pi C leaves three independent sessions. Reopen A to continue that original task. A fresh draft also creates its session on first send. An unavailable route never silently falls back to another instance.
-3. A cross-instance send waits for earlier work and native queues to finish. The first ordinary user message contains **a visible Markdown excerpt and the latest request**. There is one inference. Current images use the target’s normal capabilities. Past images, reasoning and tool traffic stay behind. The [`handoff.maxBytes` setting](#mogudjson), model capacity and transport limits bound the excerpt. The original task, user constraints and recent exchanges take priority. Further switches flatten previous handoff text locally. Check that the target may receive public text, including code and potentially sensitive information.
-4. Reconnect by session ID. Deleting a source leaves any copied text in other sessions. Deleting the destination leaves the source intact. **Permanent deletion removes native history.** For Codex and legacy mixed sessions, one confirmation covers every native member, including all Codex-spawned descendant threads. This cannot be undone. If an older Codex lacks deletion support or a fork or attached thread still references the history, you can confirm archiving separately. Archiving is the former hide feature (same protocol); it keeps native history and is not native deletion. Previously hidden conversations appear under **Archived**, where selecting one restores and opens it. Each Web search result has a **⋯** menu (`Shift+F10`) with **Rename**, **Archive** and **Delete**. In **Archived**, **Restore** replaces **Archive**. Restoring from the menu keeps your search and group without opening the session.
+An explicit `backends` list takes precedence. An empty array disables all instances. See the examples for [Pi only](../examples/backends/pi-only.json), [Codex only](../examples/backends/codex-only.json), or [both](../examples/backends/pi-and-codex.json). **Back up the existing `<state-dir>/mogud.json` first** and merge any existing listen and other settings. Use a regular file owned by the daemon user (preferably `0600`) in a private directory (`0700`). Restart the daemon to apply it.
 
-In **Archived** on the Web, **Clear** applies across all projects, regardless of the search filter. After confirmation, it permanently deletes the listed archived sessions one at a time, including native histories and Codex-spawned subthreads. Restored sessions and those that do not support deletion are skipped. Deletion cannot be undone. If only some deletions succeed, check the remaining sessions before trying again.
+The examples inherit the native directories. You can set an instance’s `root` to an absolute directory and `bin` to a command name or trusted absolute path. Never take these settings from a project or browser, put credentials in the JSON or point different instances at the same store.
+
+**Switching in a tab.** Choose the instance, model and thinking level in the TUI or Web model menu. You can change the selection until you send. It affects only this tab. A draft creates a session on first send. An unavailable target never silently falls back to another instance.
+
+- **Same instance:** continue the native session.
+- **Different instance:** wait for earlier work and the native queue to finish, then open a new session in the same tab. Pi A → Codex B → Pi C leaves three independent sessions. Reconnect by session ID; reopen A to continue the original task.
+
+**Check that the target may receive code and sensitive data from your history.** Its first ordinary user message combines a Markdown excerpt of the visible conversation with your request, for a single inference. [Redaction](#protocol-overview) masks common credentials in copied history, not every secret. It does not change your current input. Deleting the source does not erase copies; deleting the destination leaves the source intact.
+
+Current images follow the target’s capabilities. Past images, reasoning, tool calls and results stay behind. [`handoff.maxBytes`](#mogudjson), model capacity and transport limits bound the excerpt. The original task, user constraints and recent exchanges take priority. Further switches expand earlier handoff text without accessing the original sessions.
+
+**Archive or delete?** Archiving is the former hide feature (same protocol) and keeps native history. Permanent deletion removes native history and cannot be undone. For Codex and legacy mixed sessions, one confirmation covers every native member, including all Codex-spawned descendant threads. If an older Codex lacks deletion support or a fork or attached thread still references the history, you can confirm archiving separately.
+
+In Web search results, use **⋯** (`Shift+F10`) to rename, archive or delete. **Archived** also lists previously hidden sessions. Select one to restore and open it. The menu’s **Restore** action (in place of **Archive**) keeps the search and group without opening the session.
 
 In the browser, archiving closes the tab but keeps its unsent draft by session ID; restore and reopen the session to continue editing. Successful permanent deletion clears the draft and its in-memory attachments, even if no filename is shown. The browser offers **Force delete** only for deletion by file. A busy `logicalId` delete reports the refusal; it cannot stop the run or bypass an unresolved operation.
+
+In **Archived** on the Web, **Clear** applies across all projects, regardless of the search filter. After confirmation, it permanently deletes the listed archived sessions one at a time, including native histories and Codex-spawned subthreads. Restored sessions and those that do not support deletion are skipped. Deletion cannot be undone. If only some deletions succeed, check the remaining sessions before trying again.
 
 ### Codex context usage
 
@@ -63,7 +71,7 @@ On a clean shutdown the daemon caches readings for up to 512 recent threads in `
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--listen` | `listen` in `mogud.json`, otherwise `127.0.0.1:8765` | One or more TCP listen addresses, comma separated (at most 8; duplicates dropped), e.g. `127.0.0.1:8765,192.168.31.141:8765`. Each host must be loopback (`127.0.0.1`, `::1`, `localhost`) or a literal private IPv4 address (`10/8`, `172.16/12`, `192.168/16`); wildcards (`0.0.0.0`, `::`), public addresses and host names are refused, and if one address cannot be bound the daemon does not start. Port `0` picks a random port. Listeners on private addresses speak plain `ws://`: see [Private network](#private-network-plain-ws) |
+| `--listen` | `listen` in `mogud.json`, otherwise `127.0.0.1:8765` | One or more TCP listen addresses, comma separated (at most 8; duplicates dropped), e.g. `127.0.0.1:8765,192.168.31.141:8765`. Each host must be loopback (`127.0.0.1`, `::1`, `localhost`) or a literal private IPv4 address (`10/8`, `172.16/12`, `192.168/16`); wildcards (`0.0.0.0`, `::`), public addresses and host names are refused, and if one address cannot be bound the daemon does not start. Port `0` picks a random port. Mogu encrypts `ws://` connections without TLS. See [Private network](#private-network) |
 | `--token` | empty | Private token for local clients on the private socket only; never accepted over TCP. When both are set, `--token` wins over `MOGU_TOKEN`; the environment variable is recommended so the token does not show up in process lists. With neither, the `token` file in the state directory is read or generated |
 | `--pi` | `$PI_BIN`, otherwise `pi` on `PATH` | Pi executable |
 | `--auto-backends` | `true` | When `backends` is omitted, also detect local Codex at startup and scan its history |
@@ -117,7 +125,7 @@ bin/mogud -- --no-extensions --thinking high
 
 | Flag | Description |
 | --- | --- |
-| `--url` | Daemon WebSocket URL: `wss://` (trusted TLS proxy), or `ws://` to a loopback address (SSH tunnel) or a literal private IPv4 address ([Private network](#private-network-plain-ws)). Overrides `MOGU_URL`. Without either, the TUI restores its last successful connection; on first use it discovers the local daemon |
+| `--url` | Daemon WebSocket URL: `wss://` (trusted TLS proxy), or `ws://` to a loopback address (SSH tunnel) or a literal private IPv4 address ([Private network](#private-network)). Overrides `MOGU_URL`. Without either, the TUI restores its last successful connection; on first use it discovers the local daemon |
 | `--token` | Paired device credential (`mogu_dev_…`) for an explicit URL; wins over `MOGU_TOKEN` (the environment variable is recommended). Without either, the credential saved for exactly that URL is used. The local private token is never sent to an explicit URL |
 | `--cwd` | Project directory on the daemon host; when given, it alone picks the startup project. Default: the current directory with local discovery; with an explicit or restored remote address, the daemon's default directory, but a registered project containing this client's current directory is preferred (see the project header below) |
 | `--session` | Open a compatible Pi session by its file path on the daemon host. Use `/resume` to browse other native sessions |
@@ -127,33 +135,35 @@ bin/mogud -- --no-extensions --thinking high
 
 ### Pairing
 
-Restoring a remote daemon uses only the pairing saved for that address. If restoration fails, the TUI tells you and tries the local daemon without overwriting the remembered target. With `--session` or `--continue` it stops instead, so it cannot open a session on the wrong machine. `--check` neither uses nor changes the remembered target.
+**Local or remote?** A TUI using local discovery connects over the private socket and needs no pairing. TCP clients (including a TUI with an explicit URL, scripts and browsers on the same machine) need a pairing. Start it on the daemon host and confirm on both sides.
 
-The local TUI needs no setup: it reaches this machine's daemon through the private socket. Every other client — a TUI on another machine, the WebUI (even on the same machine) or a script — gets its own device credential by pairing. Pairing is always started on the daemon host and confirmed on both sides.
-
-1. Make the daemon reachable: put a trusted HTTPS/WSS reverse proxy in front of it (devices then use, for example, `wss://mogu.example.com/ws`), use an [SSH tunnel](#ssh-tunnel), or, on a trusted private network, let it listen on a private address ([Private network](#private-network-plain-ws)). Clients accept plain `ws://` only to a loopback or literal private IPv4 address.
+1. Choose an address the device can reach. On an untrusted network, use a trusted HTTPS/WSS reverse proxy (e.g. `wss://mogu.example.com/ws`) or an [SSH tunnel](#ssh-tunnel). On a trusted [private network](#private-network), you can also connect directly.
 2. On the daemon host, with `mogud` already running:
 
    ```sh
    bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
    ```
 
-   It prints a 7-digit PIN, a link and a QR code, then waits. The PIN is single-use and valid for at most 2 minutes. A window allows 5 attempts from all devices together; an attempt counts as soon as the daemon answers it, even if the device then disconnects.
-   - With `--web-url`, the link and the QR code open the WebUI with the address and PIN prefilled in the URL fragment (`#daemon=…&pin=…`), which browsers do not send to the server. Scan it with a phone's camera.
-   - Without `--web-url`, the link is the daemon address itself (`wss://…/ws#pin=…`). Paste it into the TUI or WebUI, or scan the QR code with the WebUI's built-in scanner; a phone's camera app cannot open it.
-   - Without `--public-url`, the link uses `publicUrl` from `mogud.json`, otherwise the daemon's first private listen address (its other private addresses are printed as “Also reachable at”), otherwise its loopback address, which works only on this machine. Without `--web-url`, `webUrl` from `mogud.json` is used.
-   - Bad addresses (from flags or `mogud.json`) are refused before a window opens.
-   - The QR code is drawn locally and never uploaded.
+   The host shows a 7-digit PIN, a link and a locally generated QR code, then waits. The QR code is never uploaded. The PIN works once for up to 2 minutes. All devices share 5 attempts. The daemon counts an attempt before answering the handshake, even if the device disconnects.
 3. On the device, open **+ Add daemon** (TUI daemon list or WebUI), paste the link or enter the address and PIN, optionally a name, check the target address, and submit.
 4. The device and the host show the same 6-digit check code. Compare them, then type the code on the host to approve. Only then does the device receive its credential: the PIN only requests pairing and never grants access by itself.
 
+**Links and QR codes.** Command-line flags override `mogud.json`. Invalid addresses in either source prevent the pairing window from opening.
+
+- `--public-url` or `publicUrl` sets the daemon URL the device uses. With neither set, the first private listener takes precedence (others appear under “Also reachable at”), then loopback, which works only on this machine.
+- `--web-url` or `webUrl` sets the WebUI address. The link and QR code open the page with the address and PIN filled in by a URL fragment (`#daemon=…&pin=…`). Browsers do not send the fragment to the server. You can scan the code with a phone camera.
+- Without a WebUI address the link points to the daemon (`wss://…/ws#pin=…`). Paste it into the TUI or WebUI or scan it in the WebUI. A phone camera app cannot open it directly.
+
 `Esc` or `Ctrl+C` in `mogud --pair` cancels the pairing window only; the daemon keeps running. Without an interactive terminal, use the separate commands `mogud pair open`, `mogud pair status`, `mogud pair approve 123456` and `mogud pair cancel`.
 
-Pair only on trusted devices. After pairing or re-pairing, the client automatically saves the credential for that daemon address. The TUI uses `daemon-tokens.json` (mode `0600`); Web uses the page origin's `localStorage`. If persistent storage is unavailable, Web warns you and uses `sessionStorage` for this tab only. If neither is available, allow browser storage and pair again. When a device is no longer trusted, revoke it on the host (below) and remove the address from the client's list. Pair again if the credential is gone. A `--token` or `MOGU_TOKEN` given on the command line is used for that run only and is not saved.
+**Device credentials.** Pair only trusted devices. Each successful pairing saves a credential for that daemon address. `--token` and `MOGU_TOKEN` apply only to the current run and are never saved.
 
-Once the host approves, the client goes straight into the paired daemon's workspace, with no extra Connect step and no return to the list. Afterwards, use the daemon list at the bottom left to switch workspaces; apart from pairing, only an explicit choice there changes the workspace. Sessions from other daemons used in this run stay in the open-session list (see below); in Web, a daemon set to follow active sessions on startup joins it again after a reload. Tasks on the previous daemon keep running. The TUI restores its tabs and drafts when you switch back. See [Web session recovery](../web/README.md#what-it-does) for browser behavior.
+- The TUI uses `daemon-tokens.json` (`0600`). Restoring a remote daemon uses only the pairing saved for that address. If restoration fails, the TUI tells you and tries the local daemon without overwriting the remembered target. With `--session` or `--continue` it stops instead, so it cannot open a session on the wrong machine.
+- Web uses the page origin’s `localStorage`. If persistent storage is unavailable, Web warns you and uses `sessionStorage` for this tab only. If neither works, allow browser storage and pair again.
 
-List and revoke paired devices on the host; revoking disconnects the device at once:
+**Switching workspaces.** Approval opens the new workspace immediately. Otherwise, switch explicitly in the daemon list at the bottom left. Tasks on other daemons continue and their sessions stay in the active list for this run. Switching back restores TUI tabs and drafts. Web rejoins daemons set to follow active sessions on startup after a reload; see [Web session recovery](../web/README.md#what-it-does).
+
+**Loss or revocation.** If you no longer trust a device, revoke it on the host (disconnects immediately), then remove the address from the client list. Pair again if the credential is lost.
 
 ```sh
 bin/mogud pair list
@@ -164,21 +174,36 @@ Upgrading: clients that used the daemon token remotely must pair again. That tok
 
 Upgrading to encrypted transport (`auth` 2): existing pairings keep working without pairing again, but old and new versions cannot connect to each other and nothing falls back to plaintext. Upgrade `mogud`, remote TUIs and the deployed WebUI files together. The local TUI on the private socket is unaffected. See [Transport encryption](protocol.md#transport-encryption).
 
-#### Private network (plain ws://)
+<a id="private-network-plain-ws"></a>
 
-On a trusted LAN or an encrypted overlay network (e.g. EasyTier), the daemon can listen on its private addresses directly, without a proxy or tunnel, and serve devices over `ws://` (the WebSocket content is still encrypted):
+#### Private network
+
+On a trusted LAN or encrypted overlay such as EasyTier, the daemon can listen on private addresses without a proxy or tunnel. `ws://` does not use TLS, but Mogu still [encrypts WebSocket traffic with Noise](protocol.md#transport-encryption).
+
+Run this example from the repository root, substituting addresses assigned to your host. For the WebUI, build `web/dist` with `make web` first. Use separate ports for the page and the daemon.
 
 ```sh
+# Terminal 1: start the daemon
 bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765
-# WebUI static files on another port, e.g.:
+
+# Terminal 2: serve the static WebUI files
 python3 -m http.server 8080 --bind 192.168.31.141 --directory web/dist
-# pair (the daemon's first private address is shared by default):
+
+# Terminal 3: pair using the first private listener by default
 bin/mogud --pair --web-url http://192.168.31.141:8080/
 ```
 
-The Go client and the TUI accept `wss://` to any host, and `ws://` only to loopback or to a literal private IPv4 address (`10/8`, `172.16/12`, `192.168/16`); no allow-list is needed. Plain `ws://` to a public address or a host name is refused; connections to private addresses use no proxy, refuse redirects and check that they reached exactly the address in the URL. The WebUI looks only at its own page: an `https://` page must use `wss://` (except `ws://` to loopback); an `http://` page may use `ws://` or `wss://` to any host, and for non-loopback `ws://` notes that the connection is encrypted but the `http://` page itself is not protected, so whether that network can be trusted is your call. Page and daemon use different ports. `mogud --pair` accepts `--public-url ws://PRIVATE-IP:PORT/ws` and `--web-url http://PRIVATE-IP:PORT/`. A page served over `https://` cannot open a plain `ws://` daemon on another host (browsers block mixed content): use an `http://` WebUI on the private network, or `wss://`. Scan the QR code with the phone's camera app or paste the link: the WebUI's in-page scanner needs HTTPS.
+Set `--public-url ws://PRIVATE-IP:PORT/ws` and `--web-url http://PRIVATE-IP:PORT/` to share specific addresses. Which connections work depends on the client:
 
-**Security.** WebSockets to `mogud` are [encrypted](protocol.md#transport-encryption) even over plain `ws://`: the PIN, the device credential and session content cannot be read or altered on the network. Pairing uses CPace, so an observer cannot guess the PIN offline, and each window allows only 5 attempts. This does not protect the WebUI page itself: a page served over plain `http://` can be altered on the network to steal what you type or display. Traffic metadata (addresses, timing, sizes) stays visible. Use plain `http://` only on a network you trust; on the internet, use HTTPS/`wss://` or an SSH tunnel. Never forward these ports to the internet.
+| Client | Allowed connections |
+| --- | --- |
+| Go client and TUI | `wss://` to any host; `ws://` only to loopback or literal private IPv4 addresses (`10/8`, `172.16/12`, `192.168/16`). No allow-list needed. Direct private connections bypass proxies, refuse redirects and verify the peer IP |
+| HTTPS page | Use `wss://`. Browsers allow `ws://` to loopback but treat other `ws://` connections as mixed content |
+| HTTP page | `ws://` or `wss://` to any host. For non-loopback `ws://`, Web warns that the connection is encrypted but the page itself is unprotected |
+
+**What encryption covers.** Mogu protects the PIN, device credentials and session content. Pairing uses CPace to prevent offline PIN guessing, with at most 5 attempts per window. Addresses, timing and traffic sizes remain visible.
+
+**An HTTP page can be altered in transit to steal what you type or see.** Use HTTP only on a trusted network. Never forward these ports to the internet. Elsewhere use HTTPS/`wss://` or an SSH tunnel. In-page scanning needs a secure context and a browser with `BarcodeDetector`. Otherwise scan a web link with your phone camera or paste the link.
 
 #### Phone: EasyTier without a TUN interface
 
@@ -218,7 +243,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | Variable | Used by | Description |
 | --- | --- | --- |
 | `MOGU_STATE_DIR` | both | State directory, default `~/.config/mogu` |
-| `MOGU_TOKEN` | both | mogud: private token for the local socket; mogu: paired device credential for `MOGU_URL` |
+| `MOGU_TOKEN` | both | `mogud`: private token for the local socket; `mogu`: paired device credential for the explicit address (`--url` or `MOGU_URL`) |
 | `MOGU_URL` | mogu | Daemon URL, overrides local discovery |
 | `PI_BIN` | mogud | Pi executable |
 | `PI_CODING_AGENT_DIR` | mogud | Pi agent directory |
@@ -235,7 +260,7 @@ The state directory (default `~/.config/mogu`) must have mode `0700` and must no
 | `AGENTS.md` | English guide for coding agents that help write configuration or [Lua plugins](#lua-plugins-trial) (default text: [cmd/mogud/assets/AGENTS.md](../cmd/mogud/assets/AGENTS.md)). mogud creates it at startup whenever it is missing and never overwrites it; edits are kept, and a deleted file is restored on the next start |
 | `plugin-usage.json` | Disabled usage sources and the last reported catalog, without quota values or account information |
 | `plugins/` | Lua plugin sources, `plugins/<id>.lua` or `plugins/<id>/init.lua`; only IDs listed in `mogud.json` `plugins` load |
-| `paired-devices.json` | Paired devices of this daemon (hashes only), `0600` |
+| `paired-devices.json` | Device IDs, labels, approval times and secret credential hashes, `0600` |
 | `daemon.sock` | Private Unix socket (`0600`) for local clients and the host-only pairing controls |
 | `token` | Persistent token (generated when neither `--token` nor `MOGU_TOKEN` is given), `0600` |
 | `daemon.lock` | Single-instance lock: one daemon per state directory |
@@ -251,13 +276,18 @@ Mogu no longer uses cross-process session locks. `daemon.lock` in the state dire
 
 The machine running `mogu` stores `tui.json` and `daemon-tokens.json`. The other files in the table live on the daemon host. Browser preferences and drafts use browser storage.
 
-Paired devices are stored per daemon instance in its state directory, in `paired-devices.json` (`0600`). It holds only each device's ID, label, approval time and a hash of its credential, never PINs, check codes or credentials. Earlier versions kept it in `~/.config/mogud/pairing/<instance>/paired-devices.json`; when the state directory has no `paired-devices.json`, `mogud` checks that file, moves it in atomically and then removes it and its empty directories. An unsafe or malformed legacy file stops the daemon instead of silently dropping devices.
+**Anyone holding a credential can run enabled agents and their tools (read and write files, run commands) with the daemon user's permissions. Mogu is not a sandbox.** Pair only trusted devices and revoke lost ones.
 
-- On TCP, `GET /ws` and `GET /pair` require the subprotocol `mogu.noise.v1` and the [encrypted transport](protocol.md#transport-encryption). `/ws` accepts only paired devices, which prove their credential inside the encrypted channel; credentials in headers, subprotocols or URL queries and the private token are refused (HTTP 401), and unknown devices are closed with code 4401. `GET /healthz` needs no authentication and returns `{"ok":true,"protocol":1,"auth":2}`.
+**Device records.** Each daemon’s `paired-devices.json` omits PINs, check codes and raw credentials. If the file is missing, `mogud` checks the legacy `~/.config/mogud/pairing/<instance>/paired-devices.json`, writes it atomically to the new location, then removes the old file and empty directories. An unsafe or malformed legacy file stops startup rather than silently dropping devices.
+
 - The credential hashes in `paired-devices.json` also authenticate the daemon to its devices: anyone holding them can impersonate the daemon and obtain those devices' credentials. Protect the file like a private key. Encryption does not help with a credential that has already leaked (for example over plain `ws://` in earlier versions): revoke the device and pair again.
 - The private token works only on `daemon.sock`. Tokens and credentials are never logged or included in error messages, and `mogud --help` does not show them.
-- **Anyone holding a credential can run enabled agents and their tools (read and write files, run commands) with the daemon user's permissions. Mogu is not a sandbox.** Pair only trusted devices and revoke lost ones.
-- The daemon has no built-in TLS. It listens on loopback, and optionally on literal private IPv4 addresses ([Private network](#private-network-plain-ws)); WebSockets are encrypted either way, but a WebUI page served over plain `http://` is not protected. Across untrusted networks use a trusted HTTPS/WSS reverse proxy or an SSH tunnel.
+
+**Network endpoints.** The daemon has no built-in TLS. WebSockets are encrypted on both loopback and [private networks](#private-network), but this does not protect a page loaded over HTTP. Across untrusted networks use a trusted HTTPS/WSS reverse proxy or an SSH tunnel.
+
+- TCP `GET /ws` and `GET /pair` require the `mogu.noise.v1` subprotocol and [encrypted transport](protocol.md#transport-encryption). Do not send credentials in `Authorization`, subprotocols or URL queries. This causes the upgrade to be rejected (HTTP 401).
+- `/ws` accepts only paired devices that prove their credentials in the encrypted channel, not the private local token. Unknown devices get close code `4401`. This signal is unauthenticated; never delete credentials on that basis.
+- `GET /healthz` requires no authentication and returns `{"ok":true,"protocol":1,"auth":2}`.
 
 ### Plan usage and accounts (outbound requests)
 
@@ -406,13 +436,21 @@ Mouse: click sidebar items, tool cards, overlay options and the footer model; ho
 | `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact the context. Pi accepts optional instructions. On Codex, use `/compact` without arguments. Success is reported only after compaction finishes. |
 | `/abort` | Abort the current run |
-| `/setting [group]` | Open client preferences (not Pi's `/settings`). Click a tab at the top or use `←` / `→` or `Shift+Tab` / `Tab` to cycle through groups. After `Enter` opens the theme list or plugin details, `←` goes back and `→` still switches to the next group. In the welcome message editor, arrows move the cursor. Open a group directly with `/setting appearance`, `/setting dashboard`, `/setting terminal`, `/setting plugins` or `/setting connection`. **Connection** shows the connection status and opens the daemon manager. `Esc` goes back from a detail page or closes settings from a group. Under **Appearance → Theme**, browsing previews each palette on the whole interface at once; `Enter` applies and saves, `Esc` restores the previous theme and returns. Under **Dashboard**, preview the layout and greeting; `Ctrl+S` applies both, `Esc` discards the draft. `Enter` on sidebar position, language, message style, or link clicks switches and saves in place. **Terminal** lists the mode, width and height. On the mode, `Enter` toggles **Floating** / **Replace message area**; width and height are percentages of the TUI's width and height (40–100%, default 85%, floating mode only), `[` and `]` decrease and increase by 5 points and `Enter` adds 5, wrapping from 100 to 40. Changes are saved at once and resize an open terminal. On wide screens **Plugins** lists plugins on the left and shows the selected plugin’s details on the right. `Enter` moves focus to the details, where you can turn the plugin on or off (for every client) and change the TUI-only display preferences that belong to it; see [Lua plugins (trial)](#lua-plugins-trial). |
+| `/setting [group]` | Open client settings (separate from Pi’s `/settings`). Use `appearance`, `dashboard`, `terminal`, `plugins` or `connection` to jump to a group. See [settings controls](#navigate-client-settings) and [plugin settings](#manage-plugins-and-usage). |
 | `/terminal` | Show/hide the [terminal](#key-bindings) (local daemon only). Takes no arguments |
-| `/reload` | Reload the plugins and hot settings of the chat's mogud, for every client. Takes no arguments; does not start a session, restart Pi or reread `tui.json` |
+| `/reload` | Reload plugins and hot settings for the chat’s daemon, without arguments. See [what reload applies](#reload-plugins-and-settings). |
 | `/help` | Key and command reference |
 | `/quit` | Quit the client (the daemon and tasks keep running) |
 
 `/<command> [args]` runs a daemon [Lua plugin](#lua-plugins-trial) command under the name it registered, also from a draft; `/<id>.<command>` picks the plugin explicitly. Other `/commands` (extensions, prompt templates, skills) are sent to Pi unchanged. Drafts and sessions that are not running only complete built-in and plugin commands.
+
+### Navigate client settings
+
+Open settings with `/setting` or go straight to a group, for example `/setting appearance`, `/setting terminal` or `/setting connection`.
+
+- **Switch groups.** Click a top tab or use `←` / `→` or `Shift+Tab` / `Tab`. From the theme list or plugin details, `←` goes back and `→` switches to the next group. In the welcome editor, arrows move the cursor. `Esc` goes back from details or closes settings from a group.
+- **Appearance and Dashboard.** Browsing themes previews each palette across the interface; `Enter` saves, `Esc` restores the previous theme. Dashboard previews the layout and greeting; `Ctrl+S` saves both and `Esc` discards the draft. Press `Enter` to change and save sidebar position, language, message style or link clicks in place.
+- **Terminal and Connection.** Press `Enter` on mode to switch between **Floating** and **Replace message area**. Floating width and height are percentages of the TUI (40–100%, default 85%). On either size, `[` / `]` adjust by 5 points and `Enter` adds 5, wrapping from 100 to 40. Changes save immediately and resize any open terminal. **Connection** shows status and opens the daemon manager.
 
 ### Lua plugins (trial)
 
@@ -428,37 +466,69 @@ The repository ships independent examples; enable any subset:
 | [planUsage.lua](../examples/plugins/planUsage.lua) | — | Shows remaining weekly percentages (`windowMinutes` 10080) in the sidebar footer (up to 8) and as Dashboard plugin meters (up to 64). Hover for names, progress bars and reset countdowns; other windows and credit balances appear only there, one row each. To scroll a long list in the TUI, keep the pointer over the footer indicator and use the wheel. |
 | [devFlow.lua](../examples/plugins/devFlow.lua) | `/review [focus]`, `/debug <log>`, `/handoff [next]` | Prompt templates for reviewing changes, debugging and handoff notes |
 
-Every result is only a notice or an unsent draft; you edit and send it yourself. `board` and `pin` keep their data in daemon memory: all clients see the same content and it is lost on reload or restart.
+The example commands return a notice or a draft. They never send a message for you. All clients share the `board` and `pin` data in daemon memory. Restarting the daemon or successfully reloading the plugin clears its data.
 
-Install one example, for instance `board`:
+#### Install and enable plugins
 
-```sh
-install -d -m 0700 ~/.config/mogu/plugins        # or <state-dir>/plugins
-dest=~/.config/mogu/plugins/board.lua
-if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
-  install -m 0600 examples/plugins/board.lua "$dest"
-fi
-```
+1. **Check the source.** Install trusted code only, on the daemon host. Mogu loads either `<state-dir>/plugins/<id>.lua` or `<state-dir>/plugins/<id>/init.lua`, never both. The state directory, `plugins/` and the source must belong to the daemon user and must not be writable by group or others. Symlinks are rejected and each source is limited to 64 KiB. The file must return a table with the configured `id`. Mogu does not load plugins from projects or `add-ons/`.
 
-If `plugins/board.lua` (or a symlink) already exists, do not replace it; pick another ID or review the existing file first. Then in the TUI open `/setting` → **Plugins**, select `board` and press `Enter` to open its details, then press `Enter` once on the enable row (or click it directly); it starts at once, with no `/reload`. Alternatively, add `"board"` to the `plugins` list in `mogud.json`, keeping other plugins and keys, then run `/reload` (or restart mogud). The Dashboard shows the task board card; `/todo write docs` adds a task, and `/tasks` puts a Markdown checklist into your input box without sending it.
+2. **Copy the example.** Run this from the repository root. Use your actual state directory if it is not the default. If the destination file or symlink exists, review it first or choose a different plugin ID; do not overwrite it.
 
-Other examples install the same way with their own ID. For `pin`, copy `examples/plugins/pin.lua` to `plugins/pin.lua` only if it does not exist, then enable `pin` under `/setting` → **Plugins** (or add `"pin"` to the list in `mogud.json` and run `/reload`, see **Reload**). `/pin buy milk` shows the note in every client's sidebar; `/unpin` hides it. `planUsage` installs the same way; it subscribes once and fills both the sidebar footer, with its hover detail, and the Dashboard plugin meters of the TUI and Web from the same meters. With no data, or without the plugin, neither is shown; its options under `/setting` → **Plugins** can hide its Dashboard meters on their own. Earlier copies installed under the old IDs `plan_usage` or `devflow` keep their own file name and ID; to switch, install `planUsage.lua` or `devFlow.lua` and replace the ID in the `plugins` list (or use `/setting` → **Plugins**). Mogu never renames, migrates or removes your plugins, and custom IDs keep working. `planTodos` is a personal configuration example. It maps `details.plan` from successful `update_plan` results to `steps`; `solpi.plan` is a view key, not a required Pi RPC. Upgrade the daemon before installing this version. If you have an old copy, review local edits, update `plugins/planTodos.lua` and run `/reload`. Enable `planTodos` under `/setting` → **Plugins**. Enabling Lua alone does not create a plan.
+   ```sh
+   state_dir="$HOME/.config/mogu"
+   install -d -m 0700 "$state_dir" "$state_dir/plugins"
+   dest="$state_dir/plugins/board.lua"
+   if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+     install -m 0600 examples/plugins/board.lua "$dest"
+   fi
+   ```
 
-- **Loading**: only `<state-dir>/plugins/<id>.lua` or `<state-dir>/plugins/<id>/init.lua` (not both). The state directory, `plugins/` and the source must be owned by the daemon user and not writable by group or others; symlinks are rejected; sources are limited to 64 KiB. The file returns a table whose `id` equals the configured ID. Project directories and `add-ons/` are never loaded.
-- **Manage in the TUI**: after placing a trusted source on the daemon host as described under **Loading**, open `/setting` → **Plugins**. The panel lists plugins on the left (one line each: exact ID and enabled state) and shows the selected plugin's description and options on the right. `↑`/`↓` in the list update the details as you go; `Enter` or a click on a plugin moves focus to the details without changing anything. The first row there is the enable switch: clicking it (even while focus is still in the list) or pressing `Enter` on it turns the plugin on or off at once, with no confirmation step; `Esc` returns focus to the list; on a narrow window the columns are shown one step at a time; and `r` refreshes (it is not `/reload`). Both the TUI and Web show the original plugin ID, not the optional `-- @name <name>` (up to 96 bytes). The description comes from `-- @description <text>` (up to 512 bytes). Listing never runs plugins. A change saves the `plugins` list in the daemon's `mogud.json` and starts or stops only that plugin, for every client connected to that daemon, with no reload; other plugins' VMs are untouched. Disabling clears that plugin's in-memory state. Missing plugins are not installed. Editing `mogud.json` and running `/reload` still works. The details distinguish daemon-wide usage sources from local Dashboard preferences. The latter are saved in `tui.json` on this machine only, do not affect the sidebar, other plugins or other clients, and can be set while the plugin is off: for `planUsage` and any plugin currently providing Dashboard meters, whether its own Dashboard meters are shown (**Plugin meters** in the Dashboard layout remains the master switch). Settings inside a plugin's Lua code cannot be edited here.
-- **Usage sources**: for a plugin that subscribes to plan usage or declares `-- @usage` (such as `planUsage`), `/setting` → **Plugins** in the TUI and Web lists one switch per usage item, for example `pi-codex`, `pi-claude`, `pi-fable` and `codex-codex` (instance plus item). The rows are exactly the items each instance has actually reported, never prefilled from a fixed provider list, so Claude and Fable can be turned off separately even when they share one provider. Turning one off takes effect at once for every client of that daemon, but only for that plugin: it disappears from that plugin's sidebar footer and Dashboard meters (its `mogu.usage.plans()`), while other plugins and direct `usage.plans` subscribers still receive it. An upstream request is still made while any other item it returns is wanted by some subscriber, and stops only when nothing needs it. The settings page never subscribes or fetches by itself: until the first data arrives the list stays empty and needs an enabled subscriber, such as an enabled `planUsage`. A successful report replaces that group’s entries, even if empty. A failed request or paused polling leaves the last known entries available to turn back on. The daemon keeps these choices in its state directory; they apply to every client and survive restarts.
-- **Configuration**: all plugins share one private file, `<state-dir>/plugins/config.json`, grouped at the top level by plugin ID; each group is a JSON object, e.g. `{"tgNotify": {"tg_token": "…", "tg_chat": "…"}, "myPlugin": {"foo": 123}}`. The file must be owned by the daemon user, mode `0600`, not a symlink, at most 64 KiB, and strict JSON: nested objects, arrays, strings, numbers and booleans are allowed; `null` and duplicate keys are rejected, and group names must be valid plugin IDs. From `setup` on, a plugin reads its own group as a separate copy through `mogu.config` (JSON arrays become 1-based Lua arrays) and cannot see other plugins' groups; without the file or its group it is an empty table. Run `/reload` after editing (enabling a plugin also reads the current file). An invalid or unsafe file (structure, JSON or permissions) makes `/reload` fail for every plugin: loaded plugins keep their previous version, but a plugin whose group can no longer be read stops sending HTTP requests; disabling plugins still works. The daemon does not interpret group contents: each plugin validates its own values, so a wrong value (for example a mistyped `tg_token`) affects only that plugin. The client protocol cannot read or change this file. The enabled list stays in `plugins` in `mogud.json`.
-- **Reload**: edit the files or `mogud.json`, then type `/reload` in the TUI or Web (it acts on the mogud of the current chat and affects every client), send `SIGHUP` to the mogud process you confirmed (`kill -HUP <pid>`, with the PID from `daemon.json`), or restart it. The whole `mogud.json` is reread and validated, but only the `plugins` list, enabled plugin sources with their private configuration (`plugins/config.json`) and `handoff.maxBytes` are applied. Listeners, backends and other startup settings still require a restart; trust settings are already reread for each approval. Pi, its extensions and `tui.json` are not reloaded. A successful reload starts a fresh VM, so state kept in Lua variables resets. Unlisted plugins are unloaded (with `teardown`); a plugin that fails to load keeps its previous version while others still update, and `/reload` lists the failures without Lua messages. If `mogud.json` is invalid, nothing changes. A load failure at startup is logged and does not stop mogud. There is no file watcher.
+3. **Enable it.** In the TUI, open `/setting plugins`, select `board` and turn on its first option. Or add `"board"` to the `plugins` list in `mogud.json`, keeping other entries and keys, then [reload](#reload-plugins-and-settings) or restart mogud. The settings switch applies immediately without a reload.
+
+**Try the examples.** Use the same steps with each example's own source and ID:
+
+- **`board` and `pin`.** `/todo write docs` adds a task to the Dashboard card; `/tasks` puts a Markdown checklist in your input box without sending it. `/pin buy milk` puts a note in every client's sidebar; `/unpin` removes it.
+- **`planUsage`.** One subscription feeds the same meters to the sidebar footer and Dashboard in the TUI and Web. Without the plugin or its data, neither is shown. To hide just its Dashboard meters, use the [local display preference](#manage-plugins-and-usage).
+- **`planTodos`.** This personal example maps `details.plan` from a successful `update_plan` result to `steps`. `solpi.plan` is a view key, not a Pi RPC. Upgrade the daemon before installing this version. For an older copy, review local edits, update `plugins/planTodos.lua` and reload. Enable `planTodos`; enabling Lua alone does not create a plan.
+
+Copies installed as `plan_usage` or `devflow` keep their file names and IDs. To switch, install `planUsage.lua` or `devFlow.lua` and switch the enabled IDs in settings or in `mogud.json`. Mogu never renames, migrates or removes plugins; custom IDs still work.
+
+#### Manage plugins and usage
+
+- **Browse in the TUI.** On wide screens, the left column lists IDs and enabled states; the right shows the selected plugin's description and options. On narrow screens the two appear one at a time. `↑` / `↓` update the selection and details; `Enter` or a click moves focus into details without toggling, and `Esc` returns to the list. Press `r` to refresh the list, not to reload plugins. Listing does not execute code or install missing plugins. Both clients display the actual ID, not the optional `-- @name <name>` (up to 96 bytes). The description comes from `-- @description <text>` (up to 512 bytes).
+- **Enable or disable for the daemon.** On the first detail row, press `Enter` or click the switch (even while focus is in the list). No confirmation is required. This saves the `plugins` list in `mogud.json` and starts or stops only this plugin for all connected clients. Other plugins keep their VMs; the disabled plugin loses its in-memory state. You cannot edit Lua code settings from the panel.
+- **Hide Dashboard meters locally.** The TUI can hide meters from `planUsage` or any plugin currently providing Dashboard meters, including setting the preference while the plugin is off. It is saved in this machine's `tui.json` and does not affect the sidebar, other plugins or other clients. **Plugin meters** in the Dashboard layout still controls the whole group.
+
+**Usage sources** are daemon-wide but scoped to one plugin. For plugins that subscribe to usage or declare `-- @usage`, use `/setting plugins` in the TUI or Web:
+
+- **Find an item.** There is one switch per item the instance actually reported, such as `pi-codex`, `pi-claude`, `pi-fable` or `codex-codex`. Items are keyed by instance and item, not a fixed provider list: Claude and Fable can be turned off separately even with the same provider.
+- **Turn it off.** The item disappears at once from that plugin's `mogu.usage.plans()`, sidebar footer and Dashboard meters for all clients of the daemon. Other plugins and direct `usage.plans` subscribers still receive it. An upstream request continues while any subscriber needs any item from it. These choices are stored in the daemon's state directory and survive restarts.
+- **Wait for data.** Settings do not subscribe or fetch. Until an enabled subscriber such as `planUsage` receives data, the list stays empty. A successful report replaces the group's entries, even when empty. A failed request or paused polling retains the last known entries so you can re-enable them.
+
+#### Configure plugin data
+
+- **File format.** Use one private file, `<state-dir>/plugins/config.json`, with an object for each valid plugin ID, e.g. `{"tgNotify": {"tg_token": "…", "tg_chat": "…"}, "myPlugin": {"foo": 123}}`. It must belong to the daemon user, be mode `0600`, not be a symlink and be at most 64 KiB. Strict JSON allows nested objects, arrays, strings, numbers and booleans; it rejects `null` and duplicate keys.
+- **Read and apply.** From `setup` on, `mogu.config` gives a plugin a separate copy of its own group; arrays become 1-based Lua arrays, and a missing file or group means an empty table. Reload after edits; enabling reads the current file as well. The client protocol cannot read or change this file. The enabled list is separate, in `mogud.json`.
+- **Fix errors.** Invalid structure, JSON or permissions prevent plugins from being reloaded. Loaded plugins keep their previous versions, but stop sending HTTP requests if their group can no longer be read. You can still disable plugins. The daemon does not interpret group values: a wrong value such as a mistyped `tg_token` affects only the plugin that validates it.
+
+#### Reload plugins and settings
+
+- **When to reload.** After editing a source, configuration or the enabled list by hand, use `/reload` (no arguments) in the TUI or Web. It acts on the current chat's daemon for all clients without starting a session. On the host, you can instead send `SIGHUP` (`kill -HUP <pid>`, using the PID in `daemon.json` after verifying the process) or restart mogud. There is no file watcher.
+- **What applies.** Mogu rereads and validates all of `mogud.json` but applies only `plugins`, enabled sources and their `plugins/config.json` data, and `handoff.maxBytes`. Listeners, backends and other startup settings require restart; trust is reread on each approval. Pi, its extensions and `tui.json` are not reloaded.
+- **What happens to running plugins.** Successful reloads start fresh VMs, clearing Lua state. Unlisted plugins are unloaded with `teardown`. Invalid `mogud.json` leaves everything unchanged; if a plugin fails to load, it keeps its previous version if it had one, while others can update. `/reload` lists failures without raw Lua errors. At startup, a plugin load failure is logged but does not stop mogud.
+
+#### Events and commands
+
 - **Events**: `turn.completed`, `turn.failed`, `turn.cancelled`, `input.required`, `approval.required`. `mogu.on(name, fn)` callbacks get only `event`, `backend` and `logicalId`, never prompts, replies or credentials. Any plugin may instead subscribe with `mogu.on(name, fn, { payload = true })` during `setup`, per event: its callback then also gets the standard v1 event as `e.payload` (including session content; see [Notifications](notifications.md#event-format)) and may queue one HTTP request with `mogu.http.post(url, { json = table })`. The plugin builds the whole URL and body; see **HTTP** below. Each subscribed plugin gets its own copy of the same event. The `tgNotify` example (`examples/plugins/tgNotify.lua`) uses this to send Telegram messages; it has no special status in the daemon. Events go to a bounded queue per plugin; a full queue drops new events.
 - **Commands**: only the caller receives the notice or unsent draft. The client never submits it to a model or retries automatically. Commands can also update shared cards: for example, other clients can see tasks added with `/todo`. Names are case-sensitive, 1–32 letters, digits, `_` or `-` (any script, e.g. `待办`); plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}` (ASCII, starting with a lowercase letter) and card and sidebar item names keep `[a-z][a-z0-9_-]{0,31}`. On the wire a command is always `<id>.<command>`. Built-in client commands win over plugins, and plugins win over Pi commands of the same name. If two plugins register the same name, `/<name>` is not sent; use `/<id>.<name>`. Within one connection a command that was unloaded is still not sent as a prompt; after reconnecting, unknown slash commands go to Pi as usual. The legacy `/plugin:<id>.<command>` form still works and is always reserved: it never becomes a prompt, even on an old daemon.
+
+#### Displaying cards and meters
+
 - **Dashboard meters**: `mogu.dashboard.meters({title = "Plan usage", titleZh = "套餐用量", render = function() return meters end})` (only during `setup`, once per plugin) adds one meter card to the Dashboard. The rules match the sidebar footer below, except that it accepts up to 64 meters: `render` gets no arguments, an empty list hides the card, and an invalid result fails the call and keeps the previous card. Cards from several plugins are sorted by plugin ID and shown at the **Plugin meters** position of each client's layout; they ride on the existing Dashboard subscription (also passive) and need no history scan.
 - **Cards**: title and plain text (no Markdown or HTML) appear after the built-in widgets for every client viewing the Dashboard; cards are recomputed after each event or command.
 - **Sidebar**: `mogu.sidebar.register(name, {title = ..., render = function() return text end})` adds an item above the main sidebar footer, also during a session and without the Dashboard. It is plain text, not clickable, recomputed like cards, and shown for the daemon whose workspace the sidebar is browsing. Returning `""` hides the item. Per plugin at most 2 items; the title is one line without tabs, at most 64 bytes; the text has at most 4 lines and 512 bytes. Long lines are cut with `…`; the TUI shows at most 6 rows (scroll inside with the wheel) and hides the area first on short terminals so navigation stays usable. Every authenticated client sees the items: do not put secrets in them.
-- **Backend views**: call `mogu.backend.subscribe({driver = "pi", key = "demo.progress", renderer = "todos"})` in `setup`. Only `pi` is supported today. Both `key` and `renderer` must match `[a-zA-Z][a-zA-Z0-9_.-]{0,63}`. Declare at most eight distinct keys per plugin. In lexical plugin ID order, then declaration order, the first eight distinct keys per driver win, first declaration per key. Lua neither receives the data nor chooses the RPC method. The default `source = "extension_state"` queries only live sessions with subscribers; absent providers and disabled or removed subscriptions leave nothing to show. See [extension views and the Pi bridge](protocol.md#session-extension-views). Legacy `mogu.plan.place()` does not subscribe to data.
-- **Tool results**: for example, `mogu.backend.subscribe({driver = "pi", source = "tool_result", tool = "update_plan", key = "solpi.plan", renderer = "todos", fields = {steps = "details.plan"}})`. The tool name and 1–8 output names follow the key rules. Paths start with `details.` followed by 1–8 object keys matching `[a-zA-Z_][a-zA-Z0-9_-]{0,63}`. No array indexing, expressions, arguments or text. Map only fields safe for all session subscribers. The latest successful top-level result in the current Pi segment supplies the view, including on reopen and plugin reload. Missing fields, invalid data, details over 64 KiB or a view over 16 KiB clear it. No bridge or running Pi is required.
-- **Plan usage and accounts**: call `mogu.usage.subscribe()` and/or `mogu.accounts.subscribe()` during `setup` to declare what the plugin needs. `mogu.usage.plans()` then returns items `{instanceId, provider, item, label, short?, remainingPercent?, resetAt?, windowMinutes?, credits?, unlimitedCredits?}` (`item` is a stable key for that quota within its provider, `remainingPercent` missing when unknown, `resetAt` in Unix ms, `windowMinutes` the window length when reported, `credits` a known balance including 0, `unlimitedCredits` true for unlimited credits), leaving out the sources turned off for this plugin under **Usage sources**, and `mogu.accounts.list()` returns items `{instanceId, driver, provider, type, username?}`. Both read the daemon's local snapshot (a new table each call) and return an empty table without the matching subscription. A subscription keeps the daemon refreshing that data while the plugin is enabled, even without connected clients, and ends when the plugin is unloaded. Account items may contain usernames or emails; neither list contains credentials or session data. A standalone `-- @usage` line in the leading header comments marks the plugin as a usage consumer so its usage sources can be configured even while it is off; it does not subscribe by itself, so `setup` must still call `mogu.usage.subscribe()`.
-- **Sidebar footer**: `mogu.sidebar.footer({title = "Plan usage", titleZh = "套餐用量", render = function() return meters end, details = function() return rows end})` (only during `setup`, once per plugin) fills the sidebar footer and its hover detail. The optional `details` returns up to 64 rows `{label = ..., value = ..., tone = ..., resetAt = ...}` shown only in the hover detail, after the meters (`label` ≤128 and `value` ≤64 bytes, one line each; `tone` and `resetAt` as for meters, both optional). `render` may return an empty list while `details` has rows: the footer then shows only a neutral entry for the detail. `render` gets no arguments; read data yourself, for example `mogu.usage.plans()` after `mogu.usage.subscribe()` (see `examples/plugins/planUsage.lua`). Return up to 8 meters `{label = ..., short = ..., percent = 0..100, tone = "" | "warning" | "danger", resetAt = ...}`, in display order; `short`, `tone` and `resetAt` are optional. Title (≤64 bytes), `titleZh` (optional, ≤64), labels (≤128) and short names (≤16) are one line. `render` runs after `setup`, events, commands and whenever a subscribed snapshot changes (also right after `/reload`, from cached values). No meters and no detail rows hide the footer; an invalid result fails the call and keeps the previous footer. If several plugins show a footer, the lowest plugin ID wins. Without such a plugin nothing is shown there.
-- **Session plan (todos)**: Web and TUI use the active session’s first valid `todos` view and show it below the message list, directly above the stats row and input; there is no position setting, and a position saved by an earlier version is ignored. Expanding shrinks the message list. Queued messages sit at the end of the conversation and scroll with the other messages; taking them back or editing them works as before. The count is the position of the step in progress in the whole list out of the total (completed steps when none is in progress). Expanded, the header shows only `⌄ TODOS 1/3` and the list below shows each step (numbered in the TUI) on one line, truncated if too long; at most 5 steps are visible, the list scrolls by hand and follows the step in progress. Collapsed, it takes one line in both clients, `› TODOS 1/3 current step`, with no separator or spinner; with no step in progress it shows only `› TODOS n/m`. Each tab starts collapsed and remembers its own choice until closed. Already completed plans stay hidden when you enter a session. If the last step finishes while you are viewing it, `✓ 4/4 All done` appears for about 5 seconds or until you leave. Unfinished plans appear again when work resumes. They keep the expanded state when steps update; they are hidden when the session has no plan. Click the header to toggle; in the TUI, `Alt+T` toggles (`Ctrl+T` is the terminal) and `Alt+K` / `Alt+J` scroll the expanded list.
+
+  This `mynote.lua` example registers `/note` to show its argument as a shared sidebar note. Use `/note` without an argument to hide it.
 
   ```lua
   local note = ""
@@ -467,6 +537,33 @@ Other examples install the same way with their own ID. For `pin`, copy `examples
     mogu.sidebar.register("note", {title = "Note", render = function() return note end})
   end}
   ```
+
+- **Sidebar footer**: `mogu.sidebar.footer({title = "Plan usage", titleZh = "套餐用量", render = function() return meters end, details = function() return rows end})` (only during `setup`, once per plugin) fills the sidebar footer and its hover detail.
+
+  The optional `details` returns up to 64 rows `{label = ..., value = ..., tone = ..., resetAt = ...}` shown only in the hover detail, after the meters (`label` ≤128 and `value` ≤64 bytes, one line each; `tone` and `resetAt` as for meters, both optional). `render` may return an empty list while `details` has rows: the footer then shows only a neutral entry for the detail.
+
+  `render` gets no arguments; read data yourself, for example `mogu.usage.plans()` after `mogu.usage.subscribe()` (see `examples/plugins/planUsage.lua`). Return up to 8 meters `{label = ..., short = ..., percent = 0..100, tone = "" | "warning" | "danger", resetAt = ...}`, in display order; `short`, `tone` and `resetAt` are optional. Title (≤64 bytes), `titleZh` (optional, ≤64), labels (≤128) and short names (≤16) are one line. `render` runs after `setup`, events, commands and whenever a subscribed snapshot changes (also right after `/reload`, from cached values).
+
+  No meters and no detail rows hide the footer; an invalid result fails the call and keeps the previous footer. If several plugins show a footer, the lowest plugin ID wins. Without such a plugin nothing is shown there.
+
+#### Session views and usage data
+
+- **Backend views**: call `mogu.backend.subscribe({driver = "pi", key = "demo.progress", renderer = "todos"})` in `setup`. Only `pi` is supported today. Both `key` and `renderer` must match `[a-zA-Z][a-zA-Z0-9_.-]{0,63}`. Declare at most eight distinct keys per plugin. In lexical plugin ID order, then declaration order, the first eight distinct keys per driver win, first declaration per key. Lua neither receives the data nor chooses the RPC method. The default `source = "extension_state"` queries only live sessions with subscribers; absent providers and disabled or removed subscriptions leave nothing to show. See [extension views and the Pi bridge](protocol.md#session-extension-views). Legacy `mogu.plan.place()` does not subscribe to data.
+- **Tool results**: for example, `mogu.backend.subscribe({driver = "pi", source = "tool_result", tool = "update_plan", key = "solpi.plan", renderer = "todos", fields = {steps = "details.plan"}})`. The tool name and 1–8 output names follow the key rules. Paths start with `details.` followed by 1–8 object keys matching `[a-zA-Z_][a-zA-Z0-9_-]{0,63}`. No array indexing, expressions, arguments or text. Map only fields safe for all session subscribers. The latest successful top-level result in the current Pi segment supplies the view, including on reopen and plugin reload. Missing fields, invalid data, details over 64 KiB or a view over 16 KiB clear it. No bridge or running Pi is required.
+- **Plan usage and accounts**: call `mogu.usage.subscribe()` and/or `mogu.accounts.subscribe()` during `setup` to declare what the plugin needs. `mogu.usage.plans()` then returns items `{instanceId, provider, item, label, short?, remainingPercent?, resetAt?, windowMinutes?, credits?, unlimitedCredits?}` (`item` is a stable key for that quota within its provider, `remainingPercent` missing when unknown, `resetAt` in Unix ms, `windowMinutes` the window length when reported, `credits` a known balance including 0, `unlimitedCredits` true for unlimited credits), leaving out the sources turned off for this plugin under **Usage sources**, and `mogu.accounts.list()` returns items `{instanceId, driver, provider, type, username?}`. Both read the daemon's local snapshot (a new table each call) and return an empty table without the matching subscription. A subscription keeps the daemon refreshing that data while the plugin is enabled, even without connected clients, and ends when the plugin is unloaded. Account items may contain usernames or emails; neither list contains credentials or session data. A standalone `-- @usage` line in the leading header comments marks the plugin as a usage consumer so its usage sources can be configured even while it is off; it does not subscribe by itself, so `setup` must still call `mogu.usage.subscribe()`.
+
+#### Session plan display
+
+- **Session plan (todos)**: Web and TUI use the active session’s first valid `todos` view and show it below the message list, directly above the stats row and input; there is no position setting, and a position saved by an earlier version is ignored. Expanding shrinks the message list. Queued messages sit at the end of the conversation and scroll with the other messages; taking them back or editing them works as before.
+
+  The count is the position of the step in progress in the whole list out of the total (completed steps when none is in progress). Expanded, the header shows only `⌄ TODOS 1/3` and the list below shows each step (numbered in the TUI) on one line, truncated if too long; at most 5 steps are visible, the list scrolls by hand and follows the step in progress. Collapsed, it takes one line in both clients, `› TODOS 1/3 current step`, with no separator or spinner; with no step in progress it shows only `› TODOS n/m`.
+
+  Each tab starts collapsed and remembers its own choice until closed. Already completed plans stay hidden when you enter a session. If the last step finishes while you are viewing it, `✓ 4/4 All done` appears for about 5 seconds or until you leave. Unfinished plans appear again when work resumes. They keep the expanded state when steps update; they are hidden when the session has no plan.
+
+  Click the header to toggle; in the TUI, `Alt+T` toggles (`Ctrl+T` is the terminal) and `Alt+K` / `Alt+J` scroll the expanded list.
+
+#### Execution and delivery limits
+
 - **Limits**: each plugin has its own VM and runs one callback at a time with a 100 ms budget; errors and timeouts are contained and do not stop mogud. Lua has only basic functions plus parts of `string` and `math`: no `os`, `io`, `require`, `load`, `debug` or shell, and no network access except `mogu.http.post` (see **HTTP**). At most 16 commands, 8 cards and one handler per event per plugin; 4 KiB of arguments, 1 KiB notices, 8 KiB drafts, 128-byte titles and 2 KiB card text.
 - **HTTP**: `mogu.http.post(url, { json = table })` exists for every plugin but succeeds only inside a callback registered with `{ payload = true }` that currently has `e.payload`, at most once per callback; elsewhere it returns `false`. `url` must be an absolute `https://` URL of at most 4096 bytes without user info or a fragment, whose host resolves to a public address: loopback, private, link-local and other non-public addresses are refused, connections go directly (environment proxy variables are ignored) and the address actually dialled is checked. The table is sent as a JSON `POST` body. The call returns only whether the request was queued: there is no response, retry or redirect, requests have a timeout and a bounded queue (a full queue drops the new request). Failures are logged without the URL or body. Plugins deliver independently; when a plugin is disabled or its source or its `config.json` group changes, its queued and in-flight requests are cancelled, and turns started before the change are not delivered to the new version.
 - **Security**: plugins are trusted local code, not a sandbox (memory use, for example, is not bounded). Read the source before enabling a plugin: it can read every value in its own `config.json` group (including credentials such as tokens) and, for events it subscribes to with `payload`, session content, and can send both to any public HTTPS address. A plugin must never send credentials anywhere other than their intended service or put them in notices, cards or logs. There is no per-ID permission: enabling a plugin grants these capabilities. Every authenticated client sees the cards and sidebar items and can run the commands.
@@ -515,21 +612,27 @@ Saving one setting keeps every other entry in the file.
 
 ### The message ended, but writes are still blocked
 
-Reopen the session by ID and query the original operation or creation ID on the same daemon. **Do not resend an uncertain input**, even with a new ID. An ACK is not completion. In the browser, **Acknowledge uncertainty → Confirm end of waiting** ends your wait; it does not prove non-delivery, unlock writes or resume the queue. A pending notice can disappear before writing is safe.
+**Do not resend an uncertain input, even with a new ID.** An ACK is not completion, and a pending notice can disappear before writing is safe.
 
-If the browser cannot find a receipt, use **Retrieve input without sending** to copy the saved input into the draft. Verify delivery in native history before sending again. Images are available only while the page stays open.
+1. **Check the original operation.** Reopen the session by ID and query the original operation or creation ID on the same daemon. In the browser, **Acknowledge uncertainty → Confirm end of waiting** ends your wait; it does not prove non-delivery, unlock writes or resume the queue.
+2. **Check native history before sending again.** If the browser cannot find a receipt, use **Retrieve input without sending** to copy the saved input into the draft. Images are available only while the page stays open.
+3. **Check current status.** On an already bound session, old receipts are checked in the background; use the current daemon status and submit reply, not a cached receipt, to judge readiness. A fresh subscription replaces the pending list. Resume or cancel paused entries explicitly; if writable with an empty queue, send new input normally. The TUI does not need a local model list to send plain text on a selected route.
 
-After the writer exits, the daemon can unblock an acknowledged send if it can hold the session idle and reread the native history. Only legacy mixed sessions need segment and prefix verification. Pi checks that the nearest user message on the active branch is recent enough for this send and that the terminal reply is no earlier than that message; an interrupted result can mean there was no timely evidence, not that the input never ran. Codex checks the recorded turn ID; a missing turn does not settle an accepted send. An unreadable history (including a Pi file over 512 MiB or a single JSONL record over 256 MiB during recovery checks), changed identity, unresolved handoff or create fence can still block writing. Mogu keeps no cross-process writer marker: after `mogud` crashes, a restarted daemon cannot detect Pi or Codex processes from the previous run that may still be running. Make sure they have exited before sending again. Files that older versions left in `~/.config/mogu/locks` are ignored; they neither block writing nor need cleanup.
-
-On an already bound session, old receipts are checked in the background; use the current daemon status and submit reply, not a cached receipt, to judge readiness. A fresh subscription replaces the pending list. Resume or cancel paused entries explicitly; if writable with an empty queue, send new input normally. The TUI does not need a local model list to send plain text on a selected route.
-
-For routed sends, a recognized refusal before registration (such as `history_checkpoint_unverified`), cancellation before dispatch, or a failed receipt known to mean no write (such as `source_tail_unverified`) can return the text and any attachments still in memory. Neither client resends them automatically. If the browser cannot resubscribe after a revision gap, use **Retry sync**.
+**Retrieving input.** For routed sends, a recognized refusal before registration (such as `history_checkpoint_unverified`), cancellation before dispatch, or a failed receipt known to mean no write (such as `source_tail_unverified`) can return the text and any attachments still in memory. Neither client resends them automatically. If the browser cannot resubscribe after a revision gap, use **Retry sync**.
 
 The TUI restores input automatically only when it knows it was not written. An `unknown` receipt, a disconnect after sending but before acceptance, a submit refusal with `reconciliation_required`, or an unrecognized failure keeps the text and attachments separate from the editor, by ID in this tab’s memory. With an empty editor, press `Alt+R` and choose “Retrieve input without sending” for the matching ID. **Check delivery before sending again.**
 
+**If writes remain blocked.** Once the writer exits, the daemon needs to keep the session idle and reread native history. Only legacy mixed sessions also need segment and handoff prefix verification.
+
+- Pi checks that the latest user message on the active branch is recent enough for this send and that the terminal reply is no earlier than the message. An interrupted result can mean the evidence was missing, not that the input never ran.
+- Codex checks the recorded turn ID. A missing turn does not settle an accepted send.
+- Unreadable history (including a Pi file over 512 MiB or a single JSONL record over 256 MiB during recovery checks), changed identity, unresolved handoff or a create fence may still block writing.
+
+**After a `mogud` crash, confirm that Pi and Codex processes from the previous run have exited before sending again.** The restarted daemon has no cross-process writer marker and cannot detect them. Old `~/.config/mogu/locks` files do not block writing or need cleanup.
+
 ### Large Pi sessions or incomplete history
 
-`mogud` supports 256 MiB Pi session files. This is not a hard limit on total file size. Strict reads allow up to 256 MiB per JSONL record. Session lists and activity statistics may skip lines over 64 MiB.
+Pi session files can exceed 256 MiB. Strict reads limit **each JSONL record** to 256 MiB, not the file as a whole. Session lists and activity statistics may skip lines over 64 MiB.
 
 Pi stdout has a 272 MiB limit per line. If a line exceeds it, `mogud` discards the line through the next newline and continues processing subsequent messages. If it identifies an oversized `get_entries` response, it keeps the existing view and continues showing live events, but history may be incomplete. Display refreshes stop requesting full history for this Pi process and retry the next time Pi starts.
 
@@ -539,16 +642,21 @@ Forking and restoring write access still require complete evidence. **Do not res
 
 The index stores session identities, names, paths and receipts. Pi and Codex store the conversations. **Back up both at the same point in time.**
 
-1. Stop sending input, wait for active work to finish and record any unresolved operation IDs. Stop the daemon and confirm its writers have exited. Keep other clients and native CLIs from writing during the backup.
-2. Copy the **entire state directory** to a private location, preserving permissions. Keep `sessions/index.sqlite` with its matching journal files, configuration and device state. Back up the Pi and Codex histories separately. Protect all copies like credentials.
-3. To restore, leave the original directory intact and use a separate private directory (`0700`). Restore the complete offline backup there. If using a standalone pre-upgrade snapshot, copy it to `sessions/index.sqlite` (`0600`) without any other database’s journal files. Never use a temporary `.backup-v*` file or a copy of a running database’s main file alone.
-4. With a compatible daemon and the matching native histories, check the session IDs, conversation history and operation receipts in isolation before resuming writes.
+1. **Stop writes.** Stop sending input, wait for active work to finish and record any unresolved operation IDs. Stop the daemon and confirm its writers have exited. Keep other clients and native CLIs from writing during the backup.
+2. **Back up.** Copy the **entire state directory** to a private location, preserving permissions. Keep `sessions/index.sqlite` with its matching journal files, configuration and device state. Back up the Pi and Codex histories separately. Protect all copies like credentials.
+3. **Restore separately.** To restore, leave the original directory intact and use a separate private directory (`0700`). Restore the complete offline backup there. If using a standalone pre-upgrade snapshot, copy it to `sessions/index.sqlite` (`0600`) without any other database’s journal files. Never use a temporary `.backup-v*` file or a copy of a running database’s main file alone.
+4. **Verify.** With a compatible daemon and the matching native histories, check the session IDs, conversation history and operation receipts in isolation before resuming writes.
 
-- To disable one backend, keep the current binary and index. Set that instance's `enabled` to false, choose an enabled `defaultBackend` (or omit the field), and restart. Its unavailable parts remain attached to their legacy mixed sessions. Don't expose their Pi members as standalone histories. Mogu does not lock sessions against standalone `pi` or `codex`.
-- Changing only an instance ID can leave a verified single-member conversation readable under its old ID; choose the send route again. The old selection is not migrated.
+**Upgrades, rollback and damaged indexes**
+
 - The index uses schema 8. Before upgrading a supported older index, the daemon saves a consistent `sessions/backup-v<version>-*.sqlite` snapshot. To roll back, restore a compatible pre-upgrade backup separately. If the index is missing but a backup, temporary snapshot or journal remains, the daemon refuses to create an empty index.
 - A damaged, unrecognized or newer index must not be deleted, downgraded in place, or replaced with an empty one. Preserve the damaged copy and use a **separate** private restore location. If the index is lost, rediscovery cannot recover original session IDs, segment order, coverage, aliases, receipts or no-resend fences.
 - An old Pi-only binary rejects the new configuration and cannot enforce mixed ownership. Only after restoring a known old config, in a separate state directory, may it access an independently verified **pure-Pi copy**. Never run it with the mixed agent directory, even just to browse. To return to the new version: stop the old copy, restore a compatible binary first, then matched state/config and native stores at their trusted paths. Check session IDs, gaps, ordered histories and operation receipts **read-only before enabling writes**. See the [offline rehearsal script](../tests/multi-backend/rollback.sh).
+
+**Changing backends without rolling back**
+
+- To disable one backend, keep the current binary and index. Set that instance's `enabled` to false, choose an enabled `defaultBackend` (or omit the field), and restart. Its unavailable parts remain attached to their legacy mixed sessions. Don't expose their Pi members as standalone histories. Mogu does not lock sessions against standalone `pi` or `codex`.
+- Changing only an instance ID can leave a verified single-member conversation readable under its old ID; choose the send route again. The old selection is not migrated.
 
 ## Protocol overview
 
@@ -614,7 +722,7 @@ See [Contributing](../CONTRIBUTING.md#test-in-isolation) for the full Go and Web
 
 - The production drivers are Pi and Codex App Server. Linux tests exercise simulated native processes; real Codex CLI verification covers offline initialization, not model inference.
 - Not implemented yet: click-to-enlarge images in the TUI, plugin tool cards, status-line slots, clickable plugin sidebar items. Lua plugins are a trial; their API may change.
-- The daemon has no built-in TLS. WebSockets are encrypted, but serving the WebUI over plain `http://` relies on a [trusted network](#private-network-plain-ws); otherwise use an SSH tunnel or HTTPS/WSS proxy. The transport encryption has not been independently audited.
+- The daemon has no built-in TLS. WebSockets are encrypted, but serving the WebUI over plain `http://` relies on a [trusted network](#private-network); otherwise use an SSH tunnel or HTTPS/WSS proxy. The transport encryption has not been independently audited.
 - Plan usage of Pi instances depends on non-public endpoints and may break.
 
 ## License and provenance

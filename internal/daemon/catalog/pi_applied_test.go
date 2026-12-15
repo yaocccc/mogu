@@ -21,20 +21,17 @@ func TestMultiBackendPiCertificateMigration(t *testing.T) {
 	if _, e = s.db.Exec(dropListClock + `DROP INDEX logical_transfers;DROP TABLE pi_applied; PRAGMA user_version=3`); e != nil {
 		t.Fatal(e)
 	}
-	if e = s.Close(); e != nil {
-		t.Fatal(e)
-	}
+	e = s.Close()
+	require.NoError(t, e)
 	s = testStore(t, dir)
 	require.That(t, !s.CompatiblePi(ctx, l.ID, m.Key), "migration invented native evidence")
 	if files, e := filepath.Glob(filepath.Join(dir, "sessions", "backup-v3-*.sqlite")); e != nil || len(files) != 1 {
 		t.Fatal(files, e)
 	}
-	if e = s.FencePiSettings(ctx, l.ID, m.Key, false, l.SelectionVersion); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = s.ConfirmPi(ctx, l.ID, m.Key, l.SelectedRoute, "medium", l.SelectionVersion, false); e != nil {
-		t.Fatal(e)
-	}
+	e = s.FencePiSettings(ctx, l.ID, m.Key, false, l.SelectionVersion)
+	require.NoError(t, e)
+	_, e = s.ConfirmPi(ctx, l.ID, m.Key, l.SelectedRoute, "medium", l.SelectionVersion, false)
+	require.NoError(t, e)
 	require.That(t, s.CompatiblePi(ctx, l.ID, m.Key), "confirmed pure Pi denied")
 	require.NoError(t, s.FencePiSettings(ctx, l.ID, m.Key, true, l.SelectionVersion))
 	require.NoError(t, s.Close())
@@ -45,9 +42,8 @@ func TestMultiBackendPiCertificateMigration(t *testing.T) {
 	if _, e = s.ConfirmPi(ctx, l.ID, m.Key, "late", "medium", l.SelectionVersion, true); !errors.Is(e, ErrSelectionConflict) {
 		t.Fatal(e)
 	}
-	if _, e = s.ConfirmPi(ctx, l.ID, m.Key, "next", "high", newer.SelectionVersion, false); e != nil {
-		t.Fatal(e)
-	}
+	_, e = s.ConfirmPi(ctx, l.ID, m.Key, "next", "high", newer.SelectionVersion, false)
+	require.NoError(t, e)
 	require.NoError(t, s.Claim(ctx, l.ID, "other", native("elsewhere", "n", "/project")))
 	require.That(t, !s.CompatiblePi(ctx, l.ID, m.Key), "old certificate authorized mixed membership")
 }

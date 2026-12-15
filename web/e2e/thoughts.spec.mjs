@@ -3,23 +3,12 @@
 // several thinking messages, so the second part adds one to the snapshots
 // the page receives (a decrypted RPC fixture in the browser); nothing is changed
 // in the daemon or its files. Run with: bash scripts/e2e.sh e2e/thoughts.spec.mjs
-import { after, before, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { closeSettings, env, launch, open, pairPage, pickThinking, send, serve, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, env, pairPage, pickThinking, send, shot, poll } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
-let server
-let browser
-
-before(async () => {
-  server = await serve()
-  browser = await launch()
-})
-
-after(async () => {
-  await browser?.close()
-  await server?.close()
-})
+const site = browserFixture()
 
 /** An extra run: thinking, a read, thinking, a bash and an edit, thinking only. */
 const EXTRA = [
@@ -32,16 +21,6 @@ const EXTRA = [
   { id: 'x-a3', role: 'assistant', thinking: 'EXTRA_THOUGHT_ONLY', messageIndex: 903 },
   { id: 'x-a4', role: 'assistant', text: 'MERGE_REPLY_END', messageIndex: 904 },
 ]
-
-async function until(fn, ms = 4000, what = 'condition') {
-  const end = Date.now() + ms
-  for (;;) {
-    const v = await fn()
-    if (v) return v
-    if (Date.now() > end) throw new Error('timed out waiting for ' + what)
-    await new Promise((r) => setTimeout(r, 50))
-  }
-}
 
 const thinkingCount = (page) => page.getByTestId('transcript').locator('[data-role="thinking"]').count()
 const groupCounts = (page) =>
@@ -63,7 +42,7 @@ async function wrappedLabels(page) {
 }
 
 test('the setting hides thinking, persist, and keep labels on one line', async () => {
-  const { context, page, errors } = await open(browser, server.base)
+  const { context, page, errors } = await site.open()
   try {
     await send(page, 'hi')
     await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
@@ -75,7 +54,7 @@ test('the setting hides thinking, persist, and keep labels on one line', async (
     await shot(page, 'thoughts-shown-desktop')
 
     await pickThinking(page, false)
-    await until(async () => (await thinkingCount(page)) === 0, 4000, 'the setting to hide thinking')
+    await poll(async () => (await thinkingCount(page)) === 0, 4000, 'timed out waiting for the setting to hide thinking')
     assert.equal(await transcript.getByText('THINKING_VISIBLE_MARKER').count(), 0)
     await shot(page, 'thoughts-hidden-desktop')
 
@@ -91,7 +70,7 @@ test('the setting hides thinking, persist, and keep labels on one line', async (
     await row.waitFor()
     assert.equal(await row.getByRole('radio', { name: 'Hide' }).getAttribute('aria-checked'), 'true')
     await row.getByRole('radio', { name: 'Show' }).click()
-    await until(async () => (await thinkingCount(page)) >= 1, 4000, 'the setting to show thinking')
+    await poll(async () => (await thinkingCount(page)) >= 1, 4000, 'timed out waiting for the setting to show thinking')
     assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:showThinking')), 'true')
     await closeSettings(page)
     assert.ok((await thinkingCount(page)) >= 1, 'closing the settings kept thinking shown')
@@ -117,13 +96,13 @@ test('the setting hides thinking, persist, and keep labels on one line', async (
 })
 
 test('hidden thinking joins the tool calls it separated into one group', async () => {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'en-US' })
+  const context = await site.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'en-US' })
   try {
     // Once armed (after the run has ended), add EXTRA at the end of the
     // snapshot the page gets when it subscribes again: an idle session gets
     // no patches that could disagree with it.
     let armed = false
-    await routeRPC(context, server.base, () => ({
+    await routeRPC(context, site.base, () => ({
       response(f) {
         const snap = f.result
         if (armed && Array.isArray(snap?.items) && 'revision' in snap && !snap.meta?.busy && snap.items.some(i => i.role === 'user')) {
@@ -135,7 +114,7 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
-    await pairPage(page, server.base)
+    await pairPage(page, site.base)
     await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
     await send(page, 'hi merge')
     await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
@@ -151,7 +130,7 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     await shot(page, 'thoughts-merge-shown')
 
     await pickThinking(page, false)
-    await until(async () => (await groupCounts(page)).includes('3'), 4000, 'the merged group')
+    await poll(async () => (await groupCounts(page)).includes('3'), 4000, 'timed out waiting for the merged group')
     const after = await groupCounts(page)
     assert.ok(after.includes('3'), 'hidden: one group of 3 calls ' + after)
     assert.ok(!after.includes('1') || after.filter((c) => c === '1').length < before.filter((c) => c === '1').length)
@@ -169,10 +148,10 @@ test('hidden thinking joins the tool calls it separated into one group', async (
     // The choice to open the group survives turning thinking back on and off
     // (the group keeps the key of its first call).
     await pickThinking(page, true)
-    await until(async () => (await thinkingCount(page)) >= 3, 4000, 'thinking shown again')
+    await poll(async () => (await thinkingCount(page)) >= 3, 4000, 'timed out waiting for thinking shown again')
     assert.deepEqual(await groupCounts(page), before)
     await pickThinking(page, false)
-    await until(async () => (await thinkingCount(page)) === 0, 4000, 'thinking hidden again')
+    await poll(async () => (await thinkingCount(page)) === 0, 4000, 'timed out waiting for thinking hidden again')
     assert.equal(await transcript.locator('[data-testid="tool-group"][data-count="3"]').first().getByTestId('tool-card').count(), 3)
     await page.setViewportSize({ width: 390, height: 844 })
     await shot(page, 'thoughts-merge-hidden-phone')

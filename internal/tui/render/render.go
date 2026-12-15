@@ -256,21 +256,26 @@ func compactBubble(body []string, title string, available int) ([]string, int) {
 // Width includes title and body padding. Both layouts can measure each
 // line while trimming it, without scanning the formatted bubble again.
 func fitBubble(body []string, title string, available, titlePad, bodyPad int) ([]string, int) {
-	rows := make([]string, len(body))
-	width := max(4, ansi.StringWidth(title)+titlePad)
-	for i, row := range body {
+	rows := append([]string{}, body...)
+	width := max(4, ansi.StringWidth(title)+titlePad, compactRows(rows)+bodyPad)
+	return rows, min(available, width)
+}
+
+// compactRows trims section-owned rows in place and returns their widest content.
+func compactRows(rows []string) int {
+	width := 0
+	for i, row := range rows {
 		plain := ansi.Strip(row)
 		visible := strings.TrimRight(plain, " \t")
 		cells := ansi.StringWidth(visible)
-		if cells > 0 {
-			rows[i] = row
-			if len(visible) < len(plain) {
-				rows[i] = ansi.Truncate(row, cells, "")
-			}
+		if cells == 0 {
+			rows[i] = ""
+		} else if len(visible) < len(plain) {
+			rows[i] = ansi.Truncate(row, cells, "")
 		}
-		width = max(width, cells+bodyPad)
+		width = max(width, cells)
 	}
-	return rows, min(available, width)
+	return width
 }
 
 func frame(body []string, title string, width int, kind string, right bool, available int, themes ...config.Theme) []string {
@@ -541,6 +546,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 		cell += 2
 	}
 	activityRow := -1
+	measured, bubbleWidth := 0, 0
 	afterTools := false
 	for i := 0; i < len(items); {
 		it := items[i]
@@ -596,6 +602,13 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			offset := top + len(body) + len(rows) + Variant(afterTools, 1, 0)
 			*labels = rendered.appendLabels(*labels, offset)
 			doc.messageTargets = appendMessageTargets(doc.messageTargets, links, offset, cell)
+			if rendered.compactWidth != 0 {
+				// Measure only the uncached gap (tools, thinking and the
+				// preceding message's last row) before this prepared prefix.
+				gap := max(compactRows(body[measured:]), compactRows(rows))
+				bubbleWidth = max(bubbleWidth, gap+4, rendered.compactWidth)
+				measured = offset - top + len(lines) - 1
+			}
 			rows = append(rows, lines...)
 		}
 		if it.Error {
@@ -636,8 +649,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 		if stats != "" {
 			title += " · " + stats
 		}
-		var bubbleWidth int
-		body, bubbleWidth = compactBubble(body, title, width)
+		bubbleWidth = min(width, max(bubbleWidth, ansi.StringWidth(title)+6, compactRows(body[measured:])+4))
 		for _, label := range *labels {
 			codeWidth := snugCodeWidth(body[label.row-top:label.end-top], ansi.StringWidth(copyButton(theme)))
 			bubbleWidth = max(bubbleWidth, min(width, codeWidth+4))

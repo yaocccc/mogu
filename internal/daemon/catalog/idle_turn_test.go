@@ -26,30 +26,25 @@ func TestReconcileIdleTurnFences(t *testing.T) {
 			for _, id := range []string{"ack", "unknown", "found", "missing"} {
 				_, _, err = s.RegisterOperation(ctx, Operation{ID: id, LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte(id))
 				require.NoError(t, err)
-				if _, err = s.AdvanceOperation(ctx, id, "registered", "send_attempting", "", ""); err != nil {
-					t.Fatal(err)
-				}
+				_, err = s.AdvanceOperation(ctx, id, "registered", "send_attempting", "", "")
+				require.NoError(t, err)
 				if id == "found" || id == "missing" {
-					if _, err = s.AdvanceOperation(ctx, id, "send_attempting", "accepted", id+"-turn", ""); err != nil {
-						t.Fatal(err)
-					}
+					_, err = s.AdvanceOperation(ctx, id, "send_attempting", "accepted", id+"-turn", "")
+					require.NoError(t, err)
 				}
 			}
 			require.NoError(t, s.RecoverOperations(ctx))
 			ack, err := s.AcknowledgeOperation(ctx, "ack")
 			require.NoError(t, err)
-			if _, err = s.db.Exec(`INSERT INTO tail_fences VALUES(?,'create')`, l.ID); err != nil {
-				t.Fatal(err)
-			}
+			_, err = s.db.Exec(`INSERT INTO tail_fences VALUES(?,'create')`, l.ID)
+			require.NoError(t, err)
 			if mode == "multi" {
-				if err = s.Claim(ctx, l.ID, "other", native("scope2", "other", m.CWD)); err != nil {
-					t.Fatal(err)
-				}
+				err = s.Claim(ctx, l.ID, "other", native("scope2", "other", m.CWD))
+				require.NoError(t, err)
 			}
 			if mode == "transfer" {
-				if _, err = s.db.Exec(`INSERT INTO transfers VALUES('x',?,'found',?,0,0,'v','[]','[]','summary',0,x'00','','{}','unknown')`, l.ID, keyID(m.Key)); err != nil {
-					t.Fatal(err)
-				}
+				_, err = s.db.Exec(`INSERT INTO transfers VALUES('x',?,'found',?,0,0,'v','[]','[]','summary',0,x'00','','{}','unknown')`, l.ID, keyID(m.Key))
+				require.NoError(t, err)
 			}
 			ops, err := s.TurnCandidates(ctx, l.ID)
 			require.That(t, err == nil && len(ops) == 3, ops, err)

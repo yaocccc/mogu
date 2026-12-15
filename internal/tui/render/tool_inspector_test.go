@@ -39,15 +39,8 @@ func TestToolResultUnabridgedAndSafe(t *testing.T) {
 	item := visualItem("write", map[string]any{"path": "file.go", "content": "FIRST_LINE\n" + strings.Repeat("middle\n", 30) + long}, nil, "written successfully")
 	for _, width := range []int{1, 8, 45, 120} {
 		rows := ToolResultRows(item, testTheme(), width)
-		text := ansi.Strip(strings.Join(rows, "\n"))
-		var content strings.Builder
-		for _, row := range strings.Split(text, "\n") {
-			if at := strings.Index(row, "│ "); at >= 0 {
-				row = row[at+len("│ "):]
-			}
-			content.WriteString(row)
-		}
-		require.Thatf(t, strings.Contains(content.String(), "FIRST_LINE") && strings.Contains(content.String(), "LAST_COLUMN"), "truncated full tool at %d", width)
+		content := joinInspectorContent(rows)
+		require.Thatf(t, strings.Contains(content, "FIRST_LINE") && strings.Contains(content, "LAST_COLUMN"), "truncated full tool at %d", width)
 		for _, row := range rows {
 			require.Thatf(t, ansi.StringWidth(row) <= width, "overflow %d", width)
 		}
@@ -103,19 +96,19 @@ func TestToolResultDetailsWithoutPaddingRows(t *testing.T) {
 
 func TestToolResultEditWorkerAndError(t *testing.T) {
 	item := visualItem("edit", map[string]any{"path": "x.go", "oldText": "GUESSED", "newText": "GUESS_NEW"}, map[string]any{"diff": "-1 old value\n+1 AUTHORITATIVE"}, "done")
-	text := ansi.Strip(strings.Join(ToolResultRows(item, testTheme(), 40), "\n"))
+	text := inspectorText(item, 40)
 	require.That(t, strings.Contains(text, "AUTHORITATIVE") && !strings.Contains(text, "GUESSED"), "ignored actual diff")
 	item.Details = nil
-	text = ansi.Strip(strings.Join(ToolResultRows(item, testTheme(), 80), "\n"))
+	text = inspectorText(item, 80)
 	if !strings.Contains(text, "not a recorded diff") || !strings.Contains(text, "GUESSED") || !strings.Contains(text, "GUESS_NEW") {
 		t.Fatal("missing preview semantics")
 	}
 	item.Error = true
 	item.Text = "ERROR_MESSAGE"
-	text = ansi.Strip(strings.Join(ToolResultRows(item, testTheme(), 40), "\n"))
+	text = inspectorText(item, 40)
 	require.That(t, strings.Contains(text, "ERROR_MESSAGE") && !strings.Contains(text, "GUESSED"), "error not prioritized")
 	worker := view.Item{ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","tasks":[{"title":"Inspect source","result":{"summary":["RESULT_MARKER"]}}]}`)}
-	text = ansi.Strip(strings.Join(ToolResultRows(worker, testTheme(), 80), "\n"))
+	text = inspectorText(worker, 80)
 	require.That(t, strings.Contains(text, "RESULT_MARKER") && strings.Contains(text, "Inspect source"), "missing structured worker result")
 }
 
@@ -150,6 +143,19 @@ func TestInspectorSemanticSections(t *testing.T) {
 	}
 }
 
+// joinInspectorContent removes line-number gutters so assertions can find text split by wrapping.
+func joinInspectorContent(rows []string) string {
+	var joined strings.Builder
+	for _, row := range rows {
+		line := ansi.Strip(row)
+		if _, content, ok := strings.Cut(line, "│ "); ok {
+			line = content
+		}
+		joined.WriteString(line)
+	}
+	return joined.String()
+}
+
 func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {
 	long := strings.Repeat("x", 300) + "END_MARKER"
 	items := []view.Item{
@@ -160,16 +166,10 @@ func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {
 	for _, width := range []int{1, 2, 8, 20, 56, 100} {
 		for _, item := range items {
 			rows := ToolResultRows(item, testTheme(), width)
-			var joined strings.Builder
 			for _, row := range rows {
 				require.Thatf(t, ansi.StringWidth(row) <= width, "%s overflow %d: %q", item.ToolName, width, row)
-				line := ansi.Strip(row)
-				if at := strings.Index(line, "│ "); at >= 0 {
-					line = line[at+len("│ "):]
-				}
-				joined.WriteString(line)
 			}
-			require.Thatf(t, strings.Contains(joined.String(), "END_MARKER"), "truncated %s at width %d", item.ToolName, width)
+			require.Thatf(t, strings.Contains(joinInspectorContent(rows), "END_MARKER"), "truncated %s at width %d", item.ToolName, width)
 		}
 	}
 }

@@ -171,10 +171,7 @@ func TestDaemonPairCancelDropsStaleResult(t *testing.T) {
 			focusLive(t, m, d, "a")
 			calls, result := make(chan pairCall, 1), make(chan error, 1)
 			m.pairDaemon = fakePair(calls, "111222", result)
-			steppedPairing(m)
-			m.openPairForm("wss://remote.example/ws", "")
-			typeText(t, m, "1234567")
-			press(t, m, key(tea.KeyEnter))
+			submitSteppedPairing(t, m)
 			c := <-calls
 			f := pairForm(t, m)
 			nextPair(t, m, f)
@@ -207,6 +204,14 @@ func TestDaemonPairCancelDropsStaleResult(t *testing.T) {
 	}
 }
 
+func submitSteppedPairing(t *testing.T, m *Model) {
+	t.Helper()
+	steppedPairing(m)
+	m.openPairForm("wss://remote.example/ws", "")
+	typeText(t, m, "1234567")
+	press(t, m, key(tea.KeyEnter))
+}
+
 // Failures show fixed texts; a used PIN is cleared, an unreachable daemon
 // keeps it for another try.
 func TestDaemonPairErrors(t *testing.T) {
@@ -225,10 +230,7 @@ func TestDaemonPairErrors(t *testing.T) {
 		focusLive(t, m, d, "a")
 		calls, result := make(chan pairCall, 1), make(chan error, 1)
 		m.pairDaemon = fakePair(calls, "", result)
-		steppedPairing(m)
-		m.openPairForm("wss://remote.example/ws", "")
-		typeText(t, m, "1234567")
-		press(t, m, key(tea.KeyEnter))
+		submitSteppedPairing(t, m)
 		<-calls
 		result <- tc.err
 		f := pairForm(t, m)
@@ -244,10 +246,7 @@ func TestDaemonPairErrors(t *testing.T) {
 	focusLive(t, m, d, "a")
 	calls := make(chan pairCall, 1)
 	m.pairDaemon = fakePair(calls, "", nil)
-	steppedPairing(m)
-	m.openPairForm("wss://remote.example/ws", "")
-	typeText(t, m, "1234567")
-	press(t, m, key(tea.KeyEnter))
+	submitSteppedPairing(t, m)
 	<-calls
 	f := pairForm(t, m)
 	nextPair(t, m, f)

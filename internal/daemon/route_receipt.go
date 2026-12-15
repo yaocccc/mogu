@@ -1,0 +1,296 @@
+package daemon
+
+import (
+	"cmp"
+	"slices"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+func (h *handle) cacheOperation(o catalog.Operation) {
+	h.routes.deliveryChecked = false
+	switch o.State {
+	case "creating", "create_unknown", "registered", "queued", "send_attempting", "accepted", "unknown":
+		out := slices.Clone(h.routes.pending)
+		if n := slices.IndexFunc(out, func(v proto.OperationStatus) bool { return v.OperationID == o.ID }); n >= 0 {
+			out[n] = statusOf(o)
+		} else {
+			out = append(out, statusOf(o))
+		}
+		h.routes.pending = out
+	default:
+		h.forgetPending(o.ID)
+	}
+}
+func (h *handle) notifyOperation(o catalog.Operation) {
+	h.cacheOperation(o)
+	if !h.usesController() && h.logicalID != "" {
+		h.updateLegacyView()
+	}
+	h.emitOperation(statusOf(o), nil)
+}
+func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
+	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason)
+	if e == nil {
+		j.op = o
+		h.notifyOperation(o)
+		if o.State != "send_attempting" {
+			h.notifySubmitter(j)
+		}
+	}
+	return e
+}
+
+// Usually the tab stays on the source until acceptance. A native request
+// before ACK is the exception: the submitter needs the target handle now.
+func (h *handle) notifySubmitter(j *routeInput) {
+	if j == nil || j.sender == nil || j.op.OriginID == "" && j.op.State != "cancelled" {
+		return
+	}
+	if j.op.State == "send_attempting" && j.sender.ctx.Err() != nil {
+		if source := h.s.recoveryHandle(j.op.OriginID); source != nil {
+			sender, status := j.sender, statusOf(j.op)
+			h.ops.Go(func() { source.post(func() { source.notifyReconnected(sender, status) }) })
+		}
+		return
+	}
+	if _, subscribed := h.subs[j.sender]; !subscribed {
+		j.sender.send(event(proto.EventSessionOperationChanged, statusOf(j.op)))
+	}
+}
+
+func (h *handle) routeNotWritten(j *routeInput, reason string) {
+	h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, reason)
+}
+
+// finishRoute translates the native send result into an operation receipt.
+func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
+	if h.routes.sending != j {
+		return
+	}
+	h.routes.sending = nil
+	if r.State != driver.Accepted || pi.PromptHandled(r) {
+		h.dropNotice(j.op.ID)
+	}
+	state := "unknown"
+	switch r.State {
+	case driver.NotWritten, driver.Rejected:
+		state = "failed"
+		reason = cmp.Or(reason, "not_accepted")
+	case driver.Accepted:
+		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
+		state = "accepted"
+	}
+	var e error
+	if state == "accepted" {
+		e = h.advance(j, state, r.TurnID, reason)
+	} else {
+		e = h.writeTerminal(j, state, r.TurnID, reason)
+	}
+	if e != nil && state == "accepted" {
+		h.routes.acceptedDebt = &acceptedDebt{op: j.op, key: j.member.Key, writer: h.routes.writer, epoch: h.routes.epoch, receipt: r}
+		h.routes.acceptedRetry = time.After(time.Second)
+		e = catalog.ErrUnresolved
+	}
+	if e != nil || state != "accepted" {
+		h.routes.paused = true
+	} else if h.usesController() && pi.PromptHandled(r) {
+		e = h.writeTerminal(j, "completed", "", "")
+		if e == nil {
+			h.pumpRoute()
+		} else {
+			h.routes.paused = true
+		}
+	} else {
+		if h.usesController() {
+			if j.op.Intent == "next" {
+				// A turn ACK does not attest the effective model. A reroute
+				// reported for the previous turn cannot label this one.
+				h.state.Model = session.ModelInfo{}
+			}
+			h.readRouteThrough(r.MessageID)
+		}
+		if h.trackAccepted(j.op, r.TurnID) {
+			if n, err := h.s.index.Operation(h.s.ctx, j.op.ID); err == nil {
+				j.op = n
+			} else {
+				e = err
+			}
+		}
+	}
+	if e != nil {
+		e = catalog.ErrUnresolved
+	}
+	j.respond(statusOf(j.op), e)
+	h.publish()
+}
+func (h *handle) finishTurn(turn string, ok bool) {
+	ops := h.routes.turns[turn]
+	if len(ops) == 0 {
+		return
+	}
+	h.finishRouteOps(turn, ok, ops, nil)
+}
+func (h *handle) finishRouteOps(turn string, ok bool, ops, remaining []catalog.Operation) {
+	reason := ""
+	if !ok {
+		reason = "turn_failed"
+		h.routes.paused = true
+	}
+	for _, op := range ops {
+		h.finishNotice(op.ID, turn, ok)
+	}
+	h.settleRouteOps(turn, reason, ops, remaining)
+}
+func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Operation) {
+	if len(remaining) == 0 {
+		delete(h.routes.turns, turn)
+		if len(h.routes.turns) == 0 {
+			h.endRouteWork()
+		}
+	} else {
+		h.routes.turns[turn] = remaining
+	}
+	to := "completed"
+	if reason != "" {
+		to = "failed"
+	}
+	for _, o := range ops {
+		delete(h.routes.piQueued, o.ID)
+		if e := h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason); e != nil {
+			h.routes.paused = true
+		}
+	}
+	if h.segmented() {
+		h.reloadTransferTimeline()
+	}
+	h.publish()
+	h.pumpRoute()
+}
+
+// A settled event is a reason to check for idle, not proof of idle. Keep
+// its identity across a late abort ACK or a temporarily busy activity bridge.
+type piSettlement struct {
+	client                *rpc.Client
+	failed, queueOnly     bool
+	probing, waitingLocal bool
+	delay                 time.Duration
+}
+
+func (h *handle) clearPiSettlement() {
+	h.routes.piSettlement, h.routes.piRetry = nil, nil
+}
+
+func (h *handle) deferPiSettlement(p *piSettlement, local bool) {
+	p.waitingLocal = local
+	p.delay = min(max(100*time.Millisecond, p.delay*2), 10*time.Second)
+	h.routes.piRetry = time.After(p.delay)
+}
+
+func (h *handle) checkPiSettlement() {
+	p := h.routes.piSettlement
+	if p == nil || p.probing {
+		return
+	}
+	h.routes.piRetry = nil
+	// If the waiting input was cancelled or paused, its preflight won't
+	// refresh the display on our behalf.
+	if h.refreshAgain && h.refreshing == 0 && !h.runActive() && (len(h.routes.queue) == 0 || h.routes.paused) {
+		h.requestRefresh(nil)
+	}
+	if p.client != h.client || h.client == nil || h.routes.acceptedDebt == nil && !h.routes.hasWork() && h.routes.notice == nil {
+		h.clearPiSettlement()
+		return
+	}
+	if h.routes.awaitingReceipt() || h.pendingRun || h.state.Busy || len(h.state.Steering)+len(h.state.FollowUp) > 0 {
+		h.deferPiSettlement(p, true)
+		return
+	}
+	p.probing, p.waitingLocal = true, false
+	h.ops.Go(func() {
+		ok, err := h.confirmIdle(p.client)
+		h.post(func() {
+			if h.routes.piSettlement != p || h.client != p.client {
+				return
+			}
+			p.probing = false
+			if !ok || err != nil {
+				h.deferPiSettlement(p, false)
+				return
+			}
+			idle := !h.busy() && h.drainBeforeStop()
+			if h.routes.piSettlement != p {
+				return
+			}
+			if !idle || h.routes.awaitingReceipt() {
+				h.deferPiSettlement(p, true)
+				return
+			}
+			h.clearPiSettlement()
+			h.detachLegacyRouteReaders()
+			if !p.queueOnly {
+				h.finishNotice("", "", !p.failed) // legacy prompt has no operation receipt
+				h.finishTurn("", !p.failed)
+			}
+			h.pumpRoute()
+		})
+	})
+}
+
+// Losing a binding after the dispatch boundary is never a negative receipt.
+func (h *handle) interruptRouteOperations() error {
+	defer h.endRouteWork()
+	h.routes.notice = nil
+	h.routes.piQueued = nil
+	h.clearRouteSettlement()
+	if d := h.routes.acceptedDebt; d != nil {
+		d.lost = true
+		h.retryAccepted()
+		if h.routes.acceptedDebt != nil {
+			return catalog.ErrUnresolved
+		}
+	}
+	if h.routes.inFlight() {
+		h.routes.paused = true
+	}
+	for turn, ops := range h.routes.turns {
+		for _, op := range ops {
+			_ = h.writeTerminal(&routeInput{op: op}, "accepted", "", "terminal_unknown")
+		}
+		delete(h.routes.turns, turn)
+	}
+	if len(h.routes.terminalDebt) > 0 {
+		return catalog.ErrUnresolved
+	}
+	if j := h.routes.sending; j != nil && !j.redirected {
+		to := "failed"
+		if j.op.State == "send_attempting" {
+			to = "unknown"
+		}
+		var e error
+		if h.routes.transition.Load() && j.op.State == "send_attempting" {
+			e = h.s.index.FailTransfer(h.s.ctx, j.op.ID, false, "writer_closed")
+			if e == nil {
+				j.op, e = h.s.index.Operation(h.s.ctx, j.op.ID)
+				if e == nil {
+					h.notifyOperation(j.op)
+				}
+			}
+		} else {
+			e = h.advance(j, to, "", "writer_closed")
+		}
+		j.respond(statusOf(j.op), e)
+		if e != nil {
+			return e
+		}
+		h.routes.sending = nil
+		h.routes.transition.Store(false)
+	}
+	return nil
+}

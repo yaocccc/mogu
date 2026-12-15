@@ -30,8 +30,7 @@ func TestIdleProofTracksFileVersionAndLiveBinding(t *testing.T) {
 	p, err = f.d.AcquireIdle(t.Context(), f.k)
 	require.NoError(t, err)
 	defer p.Close()
-	b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	require.NoError(t, err)
+	b := f.resume(t, t.Context())
 	defer b.Close()
 	require.That(t, errors.Is(p.Check(), driver.ErrBusy), "live binding left proof valid")
 	if _, err := f.d.AcquireIdle(t.Context(), f.k); !errors.Is(err, driver.ErrBusy) {

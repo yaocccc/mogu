@@ -157,12 +157,7 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 	for _, text := range []string{"你好 [image1]", "第一段 [image1]\n\n第二段 https://example.com/x"} {
 		items := []view.Item{{ID: "u", Role: "user", Text: text, Images: []view.Image{{MimeType: "image/png"}}}, {ID: "a", Role: "assistant", Text: "ok"}}
 		doc := Transcript(items, theme, Options{Width: width, AssistantTitle: "M"})
-		var user Block
-		for _, b := range doc.Blocks {
-			if b.ID == "u" {
-				user = b
-			}
-		}
+		user := blockByID(t, doc, "u")
 		rows := doc.Range(0, doc.LineCount())
 		var painted []string
 		for _, row := range rows[user.Start:user.End] {
@@ -177,8 +172,7 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 		}
 		// Exactly one cell of padding left and right of the widest row/title.
 		// Unpainted alignment spaces precede the background SGR.
-		lead := len(painted[0]) - len(strings.TrimLeft(painted[0], " "))
-		bubble := ansi.StringWidth(painted[0]) - lead
+		bubble := ansi.StringWidth(painted[0]) - leading(painted[0])
 		widest := 0
 		for _, row := range painted {
 			plain := ansi.Strip(row)

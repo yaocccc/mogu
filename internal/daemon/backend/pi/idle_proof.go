@@ -66,11 +66,6 @@ func (p *idleProof) Check() error {
 	}
 	return nil
 }
-func (p *idleProof) BranchTail() (driver.TurnOutcome, int64, error) {
-	out, stamp, _, err := p.BranchEvidence()
-	return out, stamp, err
-}
-
 func (p *idleProof) BranchEvidence() (driver.TurnOutcome, int64, int64, error) {
 	role, stop, stamp, user, err := session.TimedBranchEvidence(io.NewSectionReader(p.file, 0, p.selected.Size()))
 	if err != nil {

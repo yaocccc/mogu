@@ -130,20 +130,8 @@ var tokenLike = regexp.MustCompile(`[a-z0-9]{32,}`)
 // default bucket, else "codex." plus a slug of the ID. IDs that are unsafe or
 // collide after slugging use a short digest so the raw ID never leaves.
 func bucketItem(id string, used map[string]bool) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(id)) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			dash = false
-			b.WriteRune(r)
-		} else {
-			dash = true
-		}
-	}
-	slug := b.String()
+	const maxSlug = 48
+	slug := driver.UsageItemSlug(strings.TrimSpace(id), maxSlug+1)
 	digest := func() string {
 		sum := sha256.Sum256([]byte(id))
 		return hex.EncodeToString(sum[:4])
@@ -152,7 +140,7 @@ func bucketItem(id string, used map[string]bool) string {
 	switch {
 	case slug == "" || slug == "codex":
 		item = "codex"
-	case len(slug) > 48 || tokenLike.MatchString(slug) || sensitive.MatchString(id):
+	case len(slug) > maxSlug || tokenLike.MatchString(slug) || sensitive.MatchString(id):
 		item = "codex.b" + digest()
 	}
 	if used[item] {

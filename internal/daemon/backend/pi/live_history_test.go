@@ -3,7 +3,6 @@
 package pi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -62,8 +61,7 @@ func TestMultiBackendPiSessionDriftIsLatched(t *testing.T) {
 			f := setup(t)
 			faultPeer(t, f)
 			mode(t, f, "normal")
-			b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-			require.NoError(t, err)
+			b := f.resume(t, t.Context())
 			defer b.Close()
 			for _, state := range []string{change, "normal"} {
 				mode(t, f, state)
@@ -82,12 +80,9 @@ func TestMultiBackendPiCannotSealUnprovenLiveLeaf(t *testing.T) {
 	f := setup(t)
 	faultPeer(t, f)
 	mode(t, f, "normal")
-	b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	require.NoError(t, err)
+	b := f.resume(t, t.Context())
 	defer b.Close()
-	probe := b.(interface {
-		ReadLiveHistory(context.Context, string) (driver.History, error)
-	})
+	probe := b.(driver.LiveHistoryReader)
 	for name, tree := range map[string]any{
 		"absent":      map[string]any{"entries": []any{rec("a", "", "native seed")}},
 		"missing":     map[string]any{"leafId": "unseen", "entries": []any{rec("a", "", "native seed")}},
@@ -106,12 +101,9 @@ func TestMultiBackendPiSealUsesLiveLeaf(t *testing.T) {
 	f := setup(t)
 	rows := []any{hdr(f.k.ID, f.cwd), rec("a", "", "base"), rec("b", "a", "active")}
 	write(t, f.file, rows...)
-	b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
-	require.NoError(t, err)
+	b := f.resume(t, t.Context())
 	defer b.Close()
-	probe := b.(interface {
-		ReadLiveHistory(context.Context, string) (driver.History, error)
-	})
+	probe := b.(driver.LiveHistoryReader)
 	// The running fake still has b selected; an external append makes c
 	// the cold disk leaf. Only b can be the authenticated seal point.
 	fout, err := os.OpenFile(f.file, os.O_APPEND|os.O_WRONLY, 0)

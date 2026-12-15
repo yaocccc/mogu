@@ -23,7 +23,7 @@ import (
 
 func TestRemoteTransportPolicy(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, t.TempDir())
-	for addr, want := range map[string]bool{
+	checkRemoteTransport(t, map[string]bool{
 		"wss://mogu.example/ws":     true,
 		"wss://mogu.example/a/ws":   true,
 		"ws://127.0.0.1:9000/ws":    true,
@@ -38,7 +38,12 @@ func TestRemoteTransportPolicy(t *testing.T) {
 		"wss://u:p@mogu.example/ws": false,
 		"wss://mogu.example/ws?x=1": false,
 		"ws://127.0.0.1.example/ws": false,
-	} {
+	})
+}
+
+func checkRemoteTransport(t *testing.T, addresses map[string]bool) {
+	t.Helper()
+	for addr, want := range addresses {
 		if got := remoteTransportAllowed(addr); got != want {
 			t.Errorf("%s: %v, want %v", addr, got, want)
 		}
@@ -148,7 +153,7 @@ func TestCheckUsesPrivateSocket(t *testing.T) {
 // any RFC 1918 literal and port, never a name or a public address.
 func TestRemoteTransportPrivateNetwork(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, t.TempDir())
-	for addr, want := range map[string]bool{
+	checkRemoteTransport(t, map[string]bool{
 		"ws://192.168.31.141:8888/ws":     true,
 		"ws://192.168.31.142:8765/ws":     true,
 		"ws://172.20.0.3/ws":              true,
@@ -156,12 +161,7 @@ func TestRemoteTransportPrivateNetwork(t *testing.T) {
 		"ws://192.168.31.141:8888/ws?x=1": false,
 		"ws://box.lan:8888/ws":            false,
 		"ws://100.64.0.1:8888/ws":         false,
-	} {
-		if got := remoteTransportAllowed(addr); got != want {
-			t.Errorf("%s: %v, want %v", addr, got, want)
-		}
-	}
-	if _, err := resolveTarget("ws://192.168.31.141:8888/ws", "mogu_dev_a"); err == errRemoteTransport {
-		t.Fatal("private address refused")
-	}
+	})
+	_, err := resolveTarget("ws://192.168.31.141:8888/ws", "mogu_dev_a")
+	require.That(t, err != errRemoteTransport, "private address refused")
 }

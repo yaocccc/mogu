@@ -45,8 +45,8 @@ func TestImageLinksFollowRenderedUnicodeGeometry(t *testing.T) {
 	}
 }
 
-// painted reports, per cell, whether background bg is active.
-func painted(line, bg string) []bool {
+// backgroundCells reports, per cell, whether background bg is active.
+func backgroundCells(line, bg string) []bool {
 	var cells []bool
 	on := false
 	var state byte
@@ -85,18 +85,13 @@ func TestImageReferencesKeepBubbleBackground(t *testing.T) {
 				items := []view.Item{{ID: "u", Role: "user", Text: text, Images: images}, {ID: "a", Role: "assistant", Text: "ok"}}
 				doc := Transcript(items, theme, Options{Width: width, AssistantTitle: "M"})
 				rows := strings.Split(doc.FullText(), "\n")
-				var user Block
-				for _, b := range doc.Blocks {
-					if b.ID == "u" {
-						user = b
-					}
-				}
+				user := blockByID(t, doc, "u")
 				start, end := -1, -1 // bubble columns, from the title row
 				for r := user.Start; r < user.End; r++ {
 					if strings.TrimSpace(rows[r]) == "" {
 						continue // the gap after the bubble
 					}
-					cells := painted(rows[r], bg)
+					cells := backgroundCells(rows[r], bg)
 					first := slices.Index(cells, true)
 					last := len(cells) - 1
 					for last >= 0 && !cells[last] {

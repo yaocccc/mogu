@@ -1,14 +1,14 @@
 # Mogu 协议：编写你自己的客户端
 
-[English](protocol.md) · [返回 README](../README.zh-CN.md) · [使用手册](guide.zh-CN.md) · [路线图](../README.zh-CN.md#路线图) · [文档导航](README.zh-CN.md)
+[English](protocol.md) · [返回 README](../README.zh-CN.md) · [使用手册](guide.zh-CN.md) · [路线图](../README.zh-CN.md#路线图) · [文档导航](../README.zh-CN.md#文档)
 
-Mogu 是**协议优先**的。daemon `mogud` 的全部能力都通过一份公开的协议提供：WebSocket 上的 JSON 消息。任何会说这份协议的程序都是完整的 Mogu 客户端：终端界面、网页、手机应用、编辑器插件、脚本、聊天机器人，或者任何你想到的形式。
+终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-官方终端客户端 `mogu` 只是其中一个实现。它与 daemon 之间没有私有通道：用的就是本文描述的方法和事件，引用的也是任何 Go 客户端都能照抄的 [`internal/proto`](../internal/proto/proto.go) 定义。你不需要 Go、SDK 或本仓库的任何代码，一个 WebSocket 库、[传输加密](#传输加密)（仅 TCP 需要）加一个 JSON 解析器就够了。
+**首次接入（协议 1）：**
 
-> **现状**：协议版本为 **1**。项目处于早期，协议还会继续增长，但只以向后兼容的方式增长（见[兼容性](#兼容性)）。目前还没有 SDK 或其他语言的绑定。
-
-建议按[连接](#连接) → [版本检查](#版本检查) → [客户端的典型流程](#客户端的典型流程)阅读。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。
+1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
+2. 每次连接都要[检查版本](#版本检查)并[协商能力](#能力协商)。协议 1 内的变更保持向后兼容，详见[兼容性](#兼容性)。
+3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用[手册索引](guide.zh-CN.md#协议概览)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
 
@@ -47,7 +47,14 @@ daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 I
 
 TCP 上从不接受 daemon 的私有 token。升级请求中不要携带凭据或 PIN：带 `Authorization` 请求头、URL 查询参数，或子协议不是恰好 `mogu.noise.v1`（包括旧的 `mogu.v1`/`mogu.auth.…`）时，daemon 返回 HTTP `401`。撤销设备会关闭它已打开的连接。完成下述握手后才开始发送 JSON 请求。
 
-**配对**。主机打开配对窗口（`mogud --pair` 或 `mogud pair open`），显示一个 7 位、一次性、最长有效 2 分钟的 PIN。客户端打开 `GET /pair`（与 `/ws` 前缀相同，最后一段路径为 `pair`），完成[配对握手](#配对握手)后发送一条加密消息 `{"version":2,"invite":"<PIN>","label":"<设备名称>"}`。daemon 回复 `{"version":2,"state":"pending","check":"123456","expiresAt":<毫秒>}`；把校验码展示给用户，由用户与主机核对并在主机上批准。之后同一连接会收到 `{"version":2,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`。其他结果（PIN 错误、尝试次数用完、主机取消、过期、断开）均为 `{"state":"failed"}` 或直接关闭连接，不说明原因。只在同一连接先收到 `pending` 后才接受 `approved`。权威定义见 [internal/proto/pairing.go](../internal/proto/pairing.go)。
+**设备配对。** 消息类型见 [pairing.go](../internal/proto/pairing.go)。
+
+1. 在主机上运行 `mogud --pair` 或 `mogud pair open`，显示一次性的 7 位 PIN，最长有效 2 分钟。
+2. 客户端打开 `GET /pair`（把路径末段 `ws` 换成 `pair`），完成[配对握手](#配对握手)后发送一条加密消息：`{"version":2,"invite":"<PIN>","label":"<设备名称>"}`。
+3. 收到 `{"version":2,"state":"pending","check":"123456","expiresAt":<毫秒>}` 后显示校验码。用户与主机上的校验码核对一致后，在主机上批准。
+4. **只有在同一连接先收到 `pending` 后**，才接受 `{"version":2,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`。用返回的设备凭据连接 `/ws`。
+
+PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端会收到 `{"version":2,"state":"failed"}` 或连接直接关闭，不附原因。
 
 **地址和凭据从哪里来。**
 
@@ -125,13 +132,22 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 {"id":2,"method":"client.enableFeatures","params":{"features":["logicalSessionsV1","modelRoutesV1"]}}
 ```
 
-等响应返回，逐项检查启用的能力。`logicalSessionsV1` 启用后重新获取 `sessions.live`、`sessions.list` 和 `sessions.dirs`。路由发送需要两项能力均已启用。`nativeHandoff` 与 `pluginsV1` 只在 `daemon.info` 中声明，不会出现在协商回执里。
+等待应答。以下两项能力**以应答实际确认的名称为准**：
+
+- `logicalSessionsV1`：启用后刷新 `sessions.live`、`sessions.list` 和 `sessions.dirs`。
+- `modelRoutesV1`：只有应答同时确认**这两项能力**，才能使用路由。
+
+`nativeHandoff`、`pluginsV1` 和 `pluginSettingsV1` 直接看 `daemon.info.features`。它们只做声明，不需要协商，也不在协商应答中。
 
 #### 列表与重开
 
 `logicalId` 是 Mogu 分配的持久会话 ID，不同于后端的原生 ID 和临时句柄 `session`。每个新会话只对应一个后端实例上的一个原生会话。旧版混合会话保留原 ID 和成员。
 
-会话列表返回 `logicalId`、可选 `parentLogicalId`、实例 `source`、`availability` 和各实例的 `discovery` 进度。混合会话行合并各段的运行状态，历史标题取自首段。`storage_changed` 表示原路径已被另一 inode 替换，不是 `missing`。后续页沿用相同查询条件，将 `next` 作为 `cursor`；列表代次或查询条件变化时返回 `unavailable/list_changed`，从首页重取。`refresh:true` 发起异步重扫，收到 `sessions.changed` 后重新获取列表。目录不依赖会话分页。`session.open` 的 `logicalId` 和 `file` 二选一；返回的 `session` 仅为临时订阅句柄，重连后重新协商 `logicalSessionsV1`，有 `logicalId` 时按该 ID 重开。只有兼容的纯 Pi 文件会话才能回退到 `file`。没有 file 不代表可以用原生 ID 代替文件名。未经封段核验的混合历史返回 `segments_unavailable`，不伪造完整对话。打开、订阅、列表均不获取 writer。
+- **读列表。** 关注 `logicalId`、可选的 `parentLogicalId`、实例 `source`、`availability` 和各实例的 `discovery` 进度。混合会话行合并各段的运行状态，历史标题取自首段。`storage_changed` 表示原路径已被另一 inode 替换，不是 `missing`。
+- **翻页或刷新。** 沿用查询条件，把 `next` 作为下一页的 `cursor`。列表代次或查询条件变化时（`unavailable/list_changed`），从第一页重取。`refresh:true` 发起异步重扫；收到 `sessions.changed` 后重新获取列表。目录发现不依赖会话分页。
+- **重开。** 调用 `session.open` 时，`logicalId` 和 `file` 二选一。重连后重新协商 `logicalSessionsV1`，优先按 `logicalId` 重开。只有兼容的纯 Pi 文件会话才能回退到 `file`，没有文件名时不能拿原生 ID 代替。返回的 `session` 只是临时句柄。
+- **只读历史。** 列表、打开和订阅均不获取写者。若混合历史的分段边界无法核验，返回 `segments_unavailable`，不拼出误导性的对话。
+- **隐藏会话。** 协商 `logicalSessionsV1` 后，快照及 `sessions.live` 用可选的 `hidden:true` 标记已隐藏会话。运行中的隐藏会话仍在 `sessions.live` 中，客户端只在隐藏列表展示；隐藏或恢复会话会更新历史列表和运行中会话行，不停止写者、不改原生历史。
 
 协商后可单独传 `sessions.list {"logicalIds":["id1","id2"]}`，批量读取不同项目中最多 200 个会话的摘要。此参数不能与目录、隐藏、扫描、数量或分页参数组合。只返回可见且未隐藏的会话。客户端按 `logicalId` 匹配，忽略不在请求中的行，以兼容忽略新参数的旧服务端。读取摘要不打开会话。
 
@@ -155,7 +171,11 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 当 `daemon.info.features` 包含 `nativeHandoff` 时，在每条连接上按原流程协商 `logicalSessionsV1` 和 `modelRoutesV1` 即可。选模只修改标签本地状态。发送时在 `session.submit` 带上 `localRoute:true`、`routeId`、可选 `thinking` 和当前 `expectedSelectionVersion`。本地路由不与共享选择做版本比较。未指定 `localRoute` 的请求仍校验 `session.selectRoute` 的共享选择。没有能力标记时按旧协议操作。
 
-同实例发送沿用当前句柄。跨实例 `next` 会创建独立会话，其首条普通用户消息为 Markdown 公开历史和本次请求。无需特殊显示。收据中的 `logicalId` 始终指向提交时的会话，`targetLogicalId` 指向新会话。只有持有该 `operationId` 的发起标签跟随目标，用 `session.open`、`session.subscribe` 替换当前订阅。首轮审批可能早于应答，收到带目标的 `send_attempting` 事件时即可临时订阅，确认未写入则回到源会话。接受后向目标句柄发送停止及审批等操作。断线后按原操作 ID 查收据，禁止自动重发。
+同实例发送沿用当前句柄。跨实例 `next` 创建独立的原生会话。首条用户消息包含 Markdown 格式的公开历史和本次请求，按普通消息显示即可。
+
+1. 查原 `operationId` 的回执。`logicalId` 指向源会话，`targetLogicalId` 指向目标。**只有发起操作的标签**用 `session.open` 和 `session.subscribe` 跟随目标。
+2. 首轮审批可能早于提交应答。收到带目标的 `send_attempting` 事件时，先临时订阅目标。审批和停止操作发给实际目标句柄。确认未送达时，回到源会话。
+3. 断线后按原操作 ID 查回执，禁止自动重发。
 
 #### 旧版交接元数据
 
@@ -169,24 +189,56 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 启动时至少有一个就绪的后端，daemon 才会声明 `modelRoutesV1`。先[协商](#能力协商)成功，再调用带路由的 `session.new`。协商成功不保证已登录、模型可用或本次交接获准。
 
-- 协商后 `models.preview` / `session.models` 增加 `routes`，`routeId` 是不透明标识。`models.preview` 可选的 `defaultRoute` 指明用户未选择时新草稿采用的路由（来自 `defaultBackend`，未配置时取首个启用实例）；其路由不可用时不提供此提示。草稿创建参数为 `session.new {creationId,cwd,routeId,thinking?}`；结果不明时通过 `operations.get {operationId: creationId}` 核对，不换 ID 重建。
+**选路由并创建会话**
+
+从 `models.preview` 或 `session.models` 读取 `routes`。把 `routeId` 当作不透明标识。新草稿未选模型时，`models.preview` 可通过 `defaultRoute` 提示默认路由。它来自 `defaultBackend`（未配置时取首个启用实例），对应路由不可用时省略。
+
+用 `session.new {creationId,cwd,routeId,thinking?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
+
+- 支持 `nativeHandoff` 时，[在标签内选路由](#交接摘要)。使用共享选择时，`session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` 只改**下一轮**的选择。会话元数据分别记录选择版本和实际活动路由。遇到 `unavailable/selection_conflict`，保留草稿并刷新选择，不自动改投。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
-- `session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` 只改下一轮。Meta 区分选择版本和真实活动路由。遇到 `unavailable/selection_conflict` 保留草稿并刷新，不自动改投。
 - 可选的 `routes[].speeds` 列出模型支持的速度档位。只有 `intent=next` 可指定 `session.submit.speed`，其值必须来自该路由的列表。省略时继承后端设置，`normal` 显式请求标准速度。队列保留提交时的选择，发送前重新核验模型能力。此字段与 Pi 的 `fast.set` 独立。
-- `session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` 支持 `next`、`steer`、`followUp`。会话元数据的可选 `switchState` 描述当前路由状态（`waiting`、`preparing`、`transferring`、`dispatching`、`blocked` 或 `unknown`）；缺省时不要推断状态或写入许可。可选 `intents` 列出当前普通输入可用的意图；缺省时（旧 daemon）可用意图未知：普通输入默认按 `next` 提交，但满足原有转向条件的忙碌、未分段 Pi 文件会话保留 `steer` 默认。这两项提示随会话 `Revision` 发布。跨后端交接期间，路由选择与 `next` 输入可以排队，`steer` 和 `followUp` 被拒绝。Pi 扩展命令或输入钩子已处理输入（`handled`）时，操作直接 `completed`，不产生历史条目。
-- 登记时冻结模型、档位、速度及附件。跨实例输入等到队首才读取源原生分支。同一连接连续排给同目标实例的消息在首条接受后排入该目标，只有第一条含交接。其他连接保留原队列。原生 steer 和 followUp 只适用于当前活动配置。
+
+**提交输入**
+
+`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` 支持 `next`、`steer` 和 `followUp`。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
+
+- `switchState` 描述路由状态（`waiting`、`preparing`、`transferring`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
+- `intents` 列出当前普通输入可用的意图。旧 daemon 缺省此字段时，可用意图未知。普通输入默认用 `next`，但满足原有转向条件的忙碌、未分段 Pi 文件会话保留 `steer` 默认值。
+
+交接期间，路由选择与 `next` 输入可以排队。`steer` 和 `followUp` 需要匹配当前活动配置，交接时会被拒绝。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。
+
+- 登记时固定路由、思考档位、速度及附件。跨实例输入等到队首才读取源原生分支。同一连接连续排给同目标实例的消息在首条接受后排入该目标，只有第一条含交接。其他连接保留原队列。
 - 原生交接仅在复制的历史中静默遮住常见凭据值，保留普通词语。识别到凭据时不产生失败回执或通知。历史无法核实、模型容量未知、空间不足仍可分别导致 `handoff_unverified`、`handoff_model_window_unconfirmed`、`handoff_budget`。本次输入及附件按目标的普通规则发送。
-- 已创建但明确未接受输入的目标保留自己的身份和失败收据。可单独打开已持久化的目标。原提交 ID 不会再触发创建或发送。用 `session.cancelPending {session,operationId}` 撤销未派发输入，用 `session.resumePending {session}` 继续暂停的队列。
-- 重连以 logicalId 打开并查 `operations.get`；订阅连接也会收到 `session.operationChanged`。同 ID 同请求返回原状态，同键异参冲突。区分 `queued`、`accepted`、`completed`、`failed`、`cancelled`、`interrupted_unsent`、`unknown`；`accepted/terminal_unknown` 不能证明完成。队列正文只在 daemon 内存中，客户端在确认原生接受前保留输入。恢复不重发。`operations.acknowledge {operationId}` 可记录人工已知悉不确定结果，独立的尾部围栏仍然保留；人工确认本身既不重发输入，也不授予下一次写入。
-- 原生已接受但状态未能入库，或缺少必要原生证据时，`session.submit` 和 `session.resumePending` 返回 `unavailable/reconciliation_required`，不会重发输入。分段轮次结束后无法核验检查点时，`meta.error` 为 `history_checkpoint_unverified`。派发前 daemon 在同一写者及 `bindingEpoch` 下重读并提交检查点；失败则提交或继续队列返回 `unavailable/history_checkpoint_unverified`，本次输入不发送。这样的登记前提交拒绝和登记后的 `failed/source_tail_unverified` 回执均证明未写入，可归还正文和仍在内存中的附件，不重发。该屏障独立于 `queuePaused`。
-- 恢复时按实际派发的原生会话检查收据，持有空闲证明至提交。旧版混合历史还要检查活动段和已保存的交接前缀。
+- 目标已创建但明确拒绝首次输入时，保留其会话身份和失败回执。可单独打开已持久化的目标。原提交 ID 不会再触发创建或发送。
+
+**处理队列**
+
+队列正文只在 daemon 内存中。**确认原生后端接受前，保留草稿。** 用 `session.cancelPending {session,operationId}` 撤销未派发输入，用 `session.resumePending {session}` 继续暂停的队列。
+
+- 失败、中止或结果未知后，不自动派发当时已排队的输入；须显式继续或撤销。暂停且队列非空时，新 `next` 追加在队尾。空闲、可写且队列为空时，新 `next` 无需点继续。
+- 订阅会话时，可选的 `meta.queuedPreviews` 按操作 ID 提供仍在内存队列中的 `next` 输入预览，含最多 256 个字符的正文节选（超出时追加省略号）及图片数量。只为 `pendingOperations` 中仍处于 `queued` 的条目显示预览。预览不含图片数据，不进操作回执，不可用于恢复草稿或重发。预览缺失不能证明已送达。
+
+**断线后查回执**
+
+重连并重新协商后，按**原操作 ID** 调用 `operations.get {operationId}` 查询未决回执。用 `logicalId` 重开会话；订阅者还可收到 `session.operationChanged`。相同提交 ID 和相同请求返回已有状态；同 ID 不同内容会冲突。恢复不重发输入。
+
+- 区分 `queued`、`accepted`、`completed`、`failed`、`cancelled`、`interrupted_unsent` 和 `unknown`。`accepted` 且原因为 `terminal_unknown`，不能证明已完成。
+- 操作应答、`session.operationChanged` 与 `meta.pendingOperations` 可带同一操作 ID 单调不减的 `seq`。忽略较小序号；任一方缺省或为零时按原逻辑处理。
+- `operations.acknowledge {operationId}` 只记录用户已知悉不确定结果，不重发输入，也不解除独立的尾部围栏或授予下一次写入许可。
+
+只读恢复示例：[minimal-client](../examples/minimal-client/main.go)。提供已配对连接参数，把 `MOGU_OPERATION_ID` 设为**原操作 ID**。示例在新连接上确认两项能力均已协商成功，再查询回执，检查返回的 `operationId` 与查询一致且 `state` 非空。它不提交输入。旧服务端、查询错误或 `not_found` 都不是重试许可。更换服务端版本前参阅[停写、备份与恢复](guide.zh-CN.md#停写备份与恢复)。
+
+**判断写入为何被阻止**
+
+- `unavailable/reconciliation_required`：原生已接受但状态未能入库，或缺少必要原生证据。`session.submit` 和 `session.resumePending` 都不会重发输入。
+- `meta.error` 中的 `history_checkpoint_unverified`：分段轮次结束后无法核验检查点。派发前 daemon 在同一写者及 `bindingEpoch` 下重读并提交检查点；失败则提交或继续队列返回 `unavailable/history_checkpoint_unverified`，本次输入不发送。该屏障独立于 `queuePaused`。
+- 上述登记前检查点拒绝和登记后的 `failed/source_tail_unverified` 回执都证明未写入，可把正文和仍在内存中的附件归还草稿，不要重发。
+
+恢复时按实际派发的原生会话检查回执，持有空闲证明至提交。旧版混合历史还要检查活动段和已保存的交接前缀。
+
 - Pi 须核对成员、文件身份和稳定分支。对 `accepted/terminal_unknown`，活动分支上距叶最近的用户消息时间须不早于派发时间（未保存派发时间时取登记时间）。分支尾的助手消息时间须不早于该用户消息且不在未来：`stop` 或 `length` 记 `completed`，`error` 或 `aborted` 记 `failed/turn_failed`。分支已核验且空闲但缺少上述证据（包括缺少可用原生时间）时记为 `failed/interrupted`，不证明实际未完成；以原生历史为准。历史不可读（包括分支文件超过 512 MiB 或单条 JSONL 记录超过 256 MiB）时保留围栏。
 - Codex 按持久化的 turn ID 对账，不按线程尾猜测。写者退出且空闲历史可重读后，原生终态可补 `completed` 或 `failed/turn_failed`，写者退出时存在但仍非终态的轮次可补 `failed/interrupted`。空闲且历史可重读时可以释放已 acknowledge 的 submit 围栏，仅 acknowledge 不解锁。找不到该轮不能结算已接受的发送。空闲对账不会改写未经人工确认的 `unknown`。已结算的发送不再出现在 `meta.pendingOperations`。已确认回执仍为 `acknowledged`，操作可在解除围栏前就从 `meta.pendingOperations` 消失。核验成功且没有其他屏障时可发送新输入，旧输入不重发。
-- 订阅会话时，可选的 `meta.queuedPreviews` 按操作 ID 提供仍在内存队列中的 `next` 输入预览，含最多 256 个字符的正文节选（超出时追加省略号）及图片数量。只为 `pendingOperations` 中仍处于 `queued` 的条目显示预览。预览不含图片数据，不进操作回执，不可用于恢复草稿或重发。预览缺失不能证明已送达。
-- 失败、中止或结果未知后，不自动派发当时已排队的输入；须显式继续或撤销。暂停且队列非空时，新 `next` 追加在队尾。空闲、可写且队列为空时，新 `next` 无需点继续。
-- 操作应答、`session.operationChanged` 与 `meta.pendingOperations` 可带同一操作 ID 单调不减的 `seq`。忽略较小序号；任一方缺省或为零时按原逻辑处理。协商 `logicalSessionsV1` 后，快照及 `sessions.live` 用可选的 `hidden:true` 标记已隐藏会话。运行中的隐藏会话仍在 `sessions.live` 中，客户端只在隐藏列表展示；隐藏/恢复会更新列表和活行，不停止写者、不改原生历史。
-
-只读恢复示例：[minimal-client](../examples/minimal-client/main.go)。提供已配对连接参数，把 `MOGU_OPERATION_ID` 设为**原操作 ID**。示例在新连接上检查能力协商应答，查询收据，不提交输入。旧服务端、查询错误或 `not_found` 都不是重试许可。更换服务端版本前参阅[停写、备份与恢复](guide.zh-CN.md#停写备份与恢复)。
 
 ## 客户端的典型流程
 
@@ -218,7 +270,11 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 - 打开历史时，协商后用 `{"logicalId":"…"}` 调用 `session.open`。
 - 旧 Pi 客户端用 `cwd` 和可选的 `provider`、`modelId`、`thinking` 调用 `session.new`，或用 `{"file":"/abs/path.jsonl"}` 调用 `session.open` 打开兼容文件。
 
-两者都返回 `{"session":{...SessionInfo...}}`。冷开不会启动写者。重开一个句柄已持有写者的会话时，加入该句柄的实时视图，不重新读取原生历史；刚结束的一轮的条目可能随后以 `Patch` 到达。未选路由的可用会话不是 `readOnly`，支持 `nativeHandoff` 时在标签内选路由，旧版路由服务使用 `session.selectRoute`。按 `logicalId` 冷开健康的旧版多段会话时 `readOnly=false`，可按原选择直接 `session.submit`，不必再 `session.selectRoute`。`unavailable/binding_changed` 表示处理请求时成员或绑定已变化。若打开时成员集合变化，而写者或写入屏障使旧句柄暂不能退役，daemon 返回此错误而不等待。可按 `logicalId` 重开并重新订阅，不据此判断输入是否送达。除只读别名外，`readOnly` 表示写者冲突、历史缺口或不可用。若实例改 ID 而 driver/root 不变，经核验的单成员历史可只读冷开；发送选择不迁移，须重新选路由。
+`session.new` 和 `session.open` 都返回 `{"session":{...SessionInfo...}}`。冷开不启动写者。如果现有句柄已持有写者，重开时直接加入该句柄的实时视图，不重读原生历史。刚结束的一轮可能随后通过 `Patch` 到达。
+
+- **未选路由。** 可用会话不会仅因此变为 `readOnly`。支持 `nativeHandoff` 时在标签内选路由，旧版路由服务用 `session.selectRoute`。按 `logicalId` 重开健康的旧版多段会话时，`readOnly=false`，可沿用原选择直接调用 `session.submit`。
+- **`readOnly`。** 除只读别名外，它表示写者冲突、历史缺口或不可用。如果仅实例 ID 改变而 driver 和根目录不变，核验通过的单成员历史可以只读冷开。发送选择不会迁移，发送前须重新选路由。
+- **`unavailable/binding_changed`。** 请求期间成员或绑定发生变化。若打开时成员变化，而写者或写入屏障使旧句柄暂不能退役，daemon 直接返回此错误，不等待。可按 `logicalId` 重开并重新订阅，不据此判断输入是否送达。
 
 ### 3. 订阅并跟随
 
@@ -234,12 +290,15 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 }}
 ```
 
-`meta` 是 `SessionMeta`（状态、模型、排队消息、待答对话框、计划、Git 状态等）；`items` 是以展示条目（`view.Item`）表示的对话记录。之后 daemon 发送 `session.patch` 事件，每个补丁把快照从 `revision - 1` 推进到 `revision`。按以下顺序应用补丁：
+`meta` 是会话状态（`SessionMeta`：状态、模型、队列、待答对话框、计划、Git 状态等），`items` 是以展示条目（`view.Item`）表示的对话记录。
 
-1. 遇到 `windowReset:true` 或 `revision` 不等于当前版本加一时，**重新订阅**。先验证整个补丁，再修改本地快照。
-2. 若有 `meta`，整体替换本地 meta。
-3. 若有 `items`，从绝对索引 `start` 起替换尾部。分页快照只保留与已加载窗口重叠的部分。出现空洞或截断到 `itemBase` 之前时重新订阅。
-4. 对替换后的条目应用 `deltas`。跳过 `itemBase` 之前的非负索引，在 `index - itemBase` 处追加 `text` 和 `thinking`。若索引非法、ID 不匹配、目标为占位条目或工具摘要，则重新订阅。成功后更新修订号。
+**先完整校验 `session.patch`，再改本地状态。** 按订阅句柄找到对应的快照。以下任一检查失败，保留快照原样，**重新订阅**以获取新快照。
+
+1. `windowReset` 必须缺省或为 false，`itemBase` 非负（默认 0），`revision` 恰好等于当前修订号加一。
+2. 若有 `items`，从绝对索引 `start` 起计算替换后的尾部。起点为负、起点与当前末尾之间有空洞，或替换后末尾落在 `itemBase` 之前，均为无效补丁。分页快照跳过替换内容中早于窗口起点的条目。空列表表示截断尾部。
+3. 按**替换后**的条目检查 `deltas`。负索引无效，早于 `itemBase` 的非负索引跳过。其余索引按 `index - itemBase` 定位，必须命中 ID 匹配的已加载条目，且不能是占位条目或工具摘要。
+
+通过后按顺序应用：若有 `meta` 则整体替换，若有尾部则替换尾部，再依次为适用的增量追加 `text` 和 `thinking`，最后更新 `revision`。
 
 以下示例从修订号 6 开始，索引 8 已有条目 `live-2/0`，接下来连续收到两个补丁。
 
@@ -317,9 +376,11 @@ Codex 的异步问题以 `input` 对话框展示，标题为 `pi-goui:ask-questi
 
 - `session.unsubscribe` `{"session"}`：本客户端不再关注该会话（关闭了标签）。最后一个订阅者离开时，空闲会话会停止；忙碌会话在后台继续运行，空闲达到 daemon 的空闲时限后再回收。
 - `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按 `logicalId` 的原生改名、删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
-- 断开连接不等于退订。运行中的会话会等待空闲时限，客户端可以重连、重开并订阅。在新连接上协商成功 `logicalSessionsV1` 且有 `logicalId` 时，用该 ID 调用 `session.open`；只有兼容的纯 Pi 文件会话才回退到 `file`。
-- `session.closed` 事件表示句柄已失效（例如会话被删除）。之后若请求返回 `not_found`，丢弃旧句柄。若会话仍存在，协商成功且有 `logicalId` 时按该 ID 重开；只有兼容的纯 Pi 文件会话才回退到 `file`。
+- 断线**不等于退订**。运行中的会话会等待空闲时限。重连后[重新协商能力](#能力协商)。
+- `session.closed` 表示句柄已失效（例如会话被删除）。后续请求若返回 `not_found`，丢弃旧句柄。
 - `daemon.shutdown` 请求关闭整个 daemon，影响所有客户端。仅在用户明确要求停服时调用。
+
+**恢复界面：** 若会话仍在，协商成功且有 `logicalId` 时按该 ID [重开](#列表与重开)。只有兼容的纯 Pi 文件会话才回退到 `file`。重新订阅并替换本地快照。按原操作 ID 查询未决回执，不重放输入。
 
 ### 7. Worker 任务会话
 
@@ -385,10 +446,66 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 
 - **Dashboard**。`dashboard.subscribe` 立即返回当前完整统计（`view.Dashboard`）；之后 `dashboard.changed` 事件只向已订阅的连接发送完整替换。`dashboard.unsubscribe` 停止推送。两者均可重复调用，按连接生效。`revision` 只在同一 daemon 生命周期内可比较，重连后请重新订阅。若 daemon 声明 `pluginsV1`，可用 `{"passive":true}` 被动订阅：不会发起或维持历史扫描，但收到同样的快照与事件（含 `pluginCards` 和 `pluginMeters`）。不显示历史组件，或普通订阅返回 `unavailable/no_pi_history` 时使用；没有历史来源时被动订阅仍成功，并置 `failed`。再次订阅即切换模式。不带参数（或无 `pluginsV1`）时行为不变。不要向旧 daemon 发送 `passive`：它们会忽略该参数并照常扫描。
   活动热力图覆盖含本周在内的最近 36 周。`window.counts` 包含 252 个每日计数，起点 `window.start` 是 daemon 本地日期的周一，`todayIndex` 是今天在该数组中的下标。显示最近 N 周时，若有 `window.stats.byWeeks[N-1]`，直接取该项的去重会话数与项目数，不要累加。
-- **插件（`pluginsV1`）**。该能力只在 `daemon.info.features` 中声明，无需 `client.enableFeatures`。`daemon.info.pluginCommands` 列出当前完整命令名（`插件ID.命令`），省略即无命令。daemon 主机重载使该列表变化时，`plugins.commandsChanged` 向所有连接发送完整替换 `{"commands":[...]}`（无命令时为 `{"commands":[]}`，不是裸数组）。在 `daemon.info` 应答之后收到的列表事件以事件为准。`plugins.run` 以 `name` 和可选纯文本 `args` 执行一条命令，结果（`notify`、`editor`）只返回给发起者：`notify` 显示为提示，`editor` 作为未发送草稿，不得自动提交或当作命令执行。超时、出错或断线时结果未知，不得自动重发。`view.Dashboard` 的 `pluginCards` 是纯文本卡片（`id`、`title`、`text`），只经 Dashboard 订阅下发；按其他后端文本一样净化，不按 HTML 或 Markdown 渲染。`view.Dashboard` 的 `pluginMeters` 是仪表卡片 `{"id","title","titleZh"?,"meters":[...]}`（`id` 为插件 ID 并按其排序；指标格式同下文侧栏底栏，最多 64 项），同样只经 Dashboard 订阅下发，独立于历史统计；省略即无。客户端按底栏相同规则渲染，缺省时不显示。插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`（区分大小写）；命令局部名须匹配 `[\p{L}\p{N}_-]{1,32}`，区分大小写（例如 `todo.待办` 合法）。线上始终使用完整名 `id.name`，短名只是客户端约定。官方客户端接受 `/name [args]`（按注册名）和 `/id.name [args]`（指定插件），再以完整名调用 `plugins.run`。优先级依次为客户端内置命令、插件命令、Pi 命令。多个插件注册同一短名时该短名有歧义：客户端保留草稿、不发送，并提示改用 `/id.name`。重载移除的命令名只在本次连接内继续保留；重连后，未知斜杠命令可能照旧交给 Pi。旧写法 `/plugin:id.name` 仍然保留并总被拦截（即使命令未知或 daemon 较旧），其参数绝不会变成提示词。
-- **插件侧栏（`pluginsV1`）**。`daemon.info.pluginSidebar` 列出 daemon 当前的纯文本侧栏条目，省略即无条目。条目复用 `view.PluginCard`（`id`、`title`、`text`），按完整 `id`（`插件ID.名称`）排序。它与 Dashboard 卡片相互独立：名称不与 `pluginCards` 冲突，也无需 `dashboard.subscribe`。列表变化时，`plugins.sidebarChanged` 向所有已认证连接发送完整替换 `{"items":[...]}`（`{"items":[]}` 表示清空，不是裸数组）。daemon 可能合并快速发生的中间变化，但最终状态一定会发送。在 `daemon.info` 应答之后收到的事件以事件为准，包括 `client.enableFeatures` 协商期间到达的事件。条目属于 daemon 主机而非某个会话：按侧栏当前显示的工作区主机渲染，而不是当前对话所在的主机。条目只读，不带任何操作。按其他后端文本一样净化（不渲染 HTML、Markdown 或终端控制符）。旧客户端忽略该字段和事件；旧 daemon 不会发送它们。
-- **插件侧栏底栏（`pluginsV1`）**。`daemon.info.pluginFooter` 是可选的 `view.PluginFooter` `{"title","titleZh"?,"meters":[...],"details"?:[...]}`，显示在侧栏底栏，悬停或点按显示详情；每个指标为 `{"label","short"?,"percent","tone"?,"resetAt"?}`（`percent` 为 0–100，`tone` 为空、`"warning"` 或 `"danger"`，`resetAt` 为 Unix 毫秒）。`details`（`view.PluginFooterDetail`，最多 64 条）是文本行 `{"label","value","tone"?,"resetAt"?}`，只在悬停或点按的详情中排在指标之后显示，不进入紧凑行或 Dashboard。`meters` 最多 8 项，`details` 非空时可为空；此时客户端显示一个打开详情的中性入口（不显示百分比）。省略即无底栏：客户端此处不显示内容，也不回退到 `usage.plans`。`plugins.sidebarChanged` 同时携带 `footer`，整体替换条目和底栏，省略 `footer` 即清空。有 `titleZh` 时中文界面使用它；指标颜色只看 `tone`；缺少 `short` 时由 `label` 派生；重置倒计时按 daemon 时钟计算。与条目一样，底栏属于侧栏正在浏览的 daemon 主机。示例插件 `planUsage` 同时产出此底栏及其 Dashboard `pluginMeters` 卡片；官方客户端两处都不调用 `usage.plans`。
-- **插件设置（`pluginSettingsV1`）**。该能力只在 `daemon.info.features` 中声明，无需 `client.enableFeatures`，`pluginsV1` 不变。`plugins.list`（无参数）返回 `proto.PluginList`：daemon `plugins/` 目录中源码安全的插件（每次最多读取 256 个目录项），以及所有已配置或正在运行的插件（即使源码缺失或超出该上限），按 `id` 排序。列出时从不执行 Lua。每项 `proto.PluginInfo` 含 `id`、`name`（取自可选的文件头注释 `-- @name <名称>`，否则为 ID）、`description`（可选 `-- @description <简介>`，否则为 `""`）、`enabled`（已列入 `mogud.json`）、`active`（正在运行）和 `available`（存在安全可读的源码，不代表一定能加载）。`plugins.setEnabled`（如 `{"id":"planUsage","enabled":true}`）设置目标状态（不是切换；`enabled` 必填）：daemon 只改写自己 `mogud.json` 中的 `plugins` 列表并保留其他键，然后只启动或停止该插件，其他 VM 继续运行。修改对所有客户端生效，不会安装缺失的源码，也不接受路径、源码或其他配置。返回更新后的 `PluginList`。结果未知时不要自动重发，重新获取 `plugins.list` 即可。启用、停用或重载后，所有连接都可能收到 `plugins.changed`（`{}`，仅表示失效），显示列表的客户端应重新获取 `plugins.list`；修改额度来源开关或上报条目发生变化时同样如此。`PluginInfo.usage`（可选）标记订阅了套餐额度、或开头注释中有独立一行 `-- @usage` 的插件，使其停用时也能设置来源；该标记本身不订阅，插件仍须在 `setup` 中调用 `mogu.usage.subscribe()`。`PluginList.usageSources`（可选）按“额度插件 × 已上报额度项”列出 `proto.PluginUsageSource`（`id` 为插件 ID，另有 `instanceId`、`provider`、`item`、仅供显示的 `label` 和 `enabled`）。条目完全以各实例实际上报的为准，不按供应商预填，同一 provider 的两项（如 Claude 与 Fable）是独立条目；在已启用的订阅者拿到数据前列表为空，`plugins.list` 从不订阅或触发采集。停止采集的条目以最后已知 `label` 保留，可以重新启用。`plugins.setUsageSource`（`proto.PluginSetUsageSourceParams`，字段均必填，例如 `{"id":"planUsage","instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`）为该精确标识设置目标状态，返回更新后的 `PluginList`。它立即对所有客户端生效，但只作用于该插件：该项从其 `mogu.usage.plans()` 消失，因而也从其侧栏底栏和 Dashboard 仪表消失；其他插件和 `usage.plans` 订阅者不受影响。同一上游请求返回的其他项仍有订阅者需要时照常请求，全都无人需要时才停止。偏好由 daemon 持久化在其状态目录。
+
+### 插件命令与 Dashboard 卡片（`pluginsV1`）
+
+daemon 在 `daemon.info.features` 中声明 `pluginsV1`，无需调用 `client.enableFeatures`。
+
+**读取命令列表。** `daemon.info.pluginCommands` 列出当前完整命令名（`pluginId.command`），省略即无命令。重载使列表变化时，`plugins.commandsChanged` 向所有连接发送完整替换：`{"commands":[...]}`，为空时发送 `{"commands":[]}`，不是裸数组。在 `daemon.info` 应答之后收到列表事件，以事件为准。
+
+**执行命令。** 调用 `plugins.run` 时传入完整 `name` 和可选的纯文本 `args`。只有发起者收到结果。将 `notify` 显示为提示，将 `editor` 作为未发送草稿，不得自动提交或当作命令执行。超时、出错或断线可能导致结果不明，不要自动重发。
+
+**在客户端解析斜杠命令。** 插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`，命令局部名须匹配 `[\p{L}\p{N}_-]{1,32}`，两者均区分大小写（例如 `todo.待办` 合法）。线上始终使用完整名 `id.name`。官方客户端接受短名写法 `/name [args]`，也可用 `/id.name [args]` 指定插件。
+
+- 优先级依次为客户端内置命令、插件命令、Pi 命令。
+- 多个插件注册同一短名时，保留草稿，不发送，并提示改用 `/id.name`。
+- 重载移除的命令名只在当前连接内继续保留。重连后，未知斜杠命令可能照旧交给 Pi。旧写法 `/plugin:id.name` 必须始终拦截，即使命令未知或 daemon 较旧，也不能将其参数作为提示词发送。
+
+**渲染 Dashboard 卡片。** 两类卡片都只经 Dashboard 订阅下发：
+
+- `view.Dashboard` 的 `pluginCards` 是纯文本卡片（`id`、`title`、`text`）。按其他后端文本一样净化，不按 HTML 或 Markdown 渲染。
+- `view.Dashboard` 的 `pluginMeters` 是仪表卡片 `{"id","title","titleZh"?,"meters":[...]}`，按插件 `id` 排序，独立于历史统计。每张卡片最多 64 项指标。指标格式和渲染规则与下文底栏相同。省略 `pluginMeters` 时不显示。
+
+### 插件侧栏与底栏（`pluginsV1`）
+
+**读取和渲染侧栏条目。** `daemon.info.pluginSidebar` 列出当前纯文本条目，复用 `view.PluginCard`（`id`、`title`、`text`），按完整 `id`（`pluginId.name`）排序。省略即无条目。条目只读，不带任何操作。按其他后端文本一样净化，不渲染 HTML、Markdown 或终端控制符。条目名称不与 `pluginCards` 冲突，也无需 `dashboard.subscribe`。
+
+**读取和渲染侧栏底栏。** `daemon.info.pluginFooter` 可提供 `view.PluginFooter`：`{"title","titleZh"?,"meters":[...],"details"?:[...]}`。将其显示在侧栏底部，悬停或点按可打开详情。
+
+- 单项指标为 `{"label","short"?,"percent","tone"?,"resetAt"?}`，底栏最多有 8 项。`percent` 的范围是 0–100，`tone` 为空、`"warning"` 或 `"danger"`。
+- `details` 包含最多 64 条 `view.PluginFooterDetail` 文本行 `{"label","value","tone"?,"resetAt"?}`。这些行只在详情中显示，排在指标之后，不进入紧凑行或 Dashboard。若 `meters` 为空但 `details` 非空，则显示不带百分比的中性入口，供用户打开详情。
+- 中文界面优先使用 `titleZh`。指标颜色只看 `tone`；缺少 `short` 时由 `label` 派生。`resetAt` 为 Unix 毫秒，按 daemon 时钟计算重置时间。
+- 如果未提供底栏，此处不显示内容。示例插件 `planUsage` 同时产出底栏和 Dashboard `pluginMeters` 卡片。官方客户端两处都不调用或回退到 `usage.plans`。
+
+**整体替换条目和底栏。** `plugins.sidebarChanged` 向所有已认证连接发送完整状态，包括 `{"items":[...]}` 和可选的 `footer`。`{"items":[]}` 清空列表（不是裸数组），省略 `footer` 清空底栏。daemon 可合并快速发生的中间变化，但总会发送最终状态。在 `daemon.info` 应答之后收到事件，以事件为准，即使事件是在 `client.enableFeatures` 协商期间到达的。
+
+两处内容均属于侧栏当前显示的工作区 daemon 主机，而不是当前对话所在的主机。旧客户端忽略插件侧栏相关字段和事件，旧 daemon 不发送它们。
+
+### 插件设置（`pluginSettingsV1`）
+
+daemon 在 `daemon.info.features` 中声明 `pluginSettingsV1`。无需调用 `client.enableFeatures`，也不改变 `pluginsV1`。
+
+**列出插件。** `plugins.list`（无参数）返回按 `id` 排序的 `proto.PluginList`。列表包含 daemon 的 `plugins/` 目录中有安全源码的插件（每次最多读取 256 个目录项），以及所有已配置或正在运行的插件，即使源码缺失或超出扫描上限。列出插件时不会执行 Lua、订阅额度或触发采集。
+
+每项 `proto.PluginInfo` 包含 `id` 和以下设置及状态：
+
+- `name` 取自可选的文件头注释 `-- @name <名称>`，默认为 ID。`description` 取自可选的 `-- @description <简介>`，默认为 `""`。
+- `enabled` 表示已列入 `mogud.json`，`active` 表示正在运行。`available` 表示源码安全且可读，不保证能成功加载。
+- 可选的 `PluginInfo.usage` 标记已订阅套餐额度、或开头注释中有独立一行 `-- @usage` 的插件，便于在停用时也能设置来源。该标记本身不订阅额度，插件仍须在 `setup` 中调用 `mogu.usage.subscribe()`。
+
+**启用或停用插件。** `plugins.setEnabled`（如 `{"id":"planUsage","enabled":true}`）设置目标状态，不是切换，`enabled` 必填。设置对所有客户端生效，不会安装缺失的源码，也不接受路径、源码或其他配置。daemon 只改写自己 `mogud.json` 的 `plugins` 列表，保留其他键；随后只启动或停止该插件，其他 VM 继续运行。应答为更新后的 `PluginList`。
+
+#### 配置额度来源
+
+- 可选的 `PluginList.usageSources` 按「额度插件 × 已上报额度项」列出 `proto.PluginUsageSource`：`id`（插件 ID）、`instanceId`、`provider`、`item`、仅供显示的 `label` 和 `enabled`。
+- 只列实例实际上报的额度项，不按供应商预填。例如 Claude 与 Fable 即使属于同一供应商，也各占一项。已启用的订阅者收到数据前，列表为空。停止采集的条目保留最后已知的 `label`，以便重新启用。
+- `plugins.setUsageSource` 为该精确标识设置目标状态，返回更新后的 `PluginList`。`proto.PluginSetUsageSourceParams` 的字段均为必填，例如 `{"id":"planUsage","instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`。
+- daemon 将偏好持久化在状态目录。设置立即对所有客户端生效，但只影响该插件。停用一项后，该项从该插件的 `mogu.usage.plans()` 移除，也就不再出现在其侧栏底栏和 Dashboard 仪表。其他插件和 `usage.plans` 订阅者不受影响。只要仍有订阅者需要同一上游请求返回的其他额度项，请求就会继续；没有订阅者需要时才停止。
+
+**刷新列表与恢复。** 启用或停用插件、修改额度来源、更新目录（包括上报额度项变化）或重载后，所有连接都可能收到 `plugins.changed`（`{}`）。该事件只表示列表失效；若客户端正在显示列表，应重新获取 `plugins.list`。修改结果不明时，重新获取列表，不要自动重发。
+
+### 其他功能与兼容性
+
 - **旧版计划位置（`pluginsV1`）**。`daemon.info.planPlacement` 与面向所有连接的 `plugins.planChanged`（`{"placement":"..."}`，整体替换）只适用于旧版 `SessionMeta.plan`。官方客户端把 `"floating"` 和 `"sidebar"` 都视为启用，其他值或缺失视为隐藏。新 daemon 不从历史生成 `plan`，旧客户端会忽略[会话扩展视图](#会话扩展视图)。
 - **重载**。`daemon.reload` 不带参数：daemon 重读自己的 `mogud.json` 和已启用插件的源码，只应用 `plugins` 列表（含已启用插件的私有配置，即共享的 `plugins/config.json`）与 `handoff.maxBytes`。调用方不能指定路径、源码或配置。结果（`proto.ReloadResult`）列出当前运行的插件 ID（含保留旧版本的插件），并为每个加载失败的插件给出一条脱敏说明。`mogud.json` 无效时返回 `backend` 且不做任何改动；已有重载进行中时返回 `busy`；旧 daemon 返回 `unknown_method`。重载影响所有客户端（插件状态清空，随后照常发送 `plugins.*` 事件），客户端不应自动重试。本机 `SIGHUP` 效果相同。
 - **套餐额度**。`usage.plans` 返回所有后端实例的缓存额度（初始可能为空），并以幂等方式订阅本连接；之后的变化以整体替换的 `usage.changed` 只发给订阅者，直到 `usage.unsubscribe`（无参数）或断开连接。只有连接显式订阅或已启用插件订阅时 daemon 才轮询；官方客户端不订阅。每条额度（`view.PlanQuota`）标明 `instanceId` 和 `provider`，并可带 `item`：该额度在其 provider 内的稳定键（与插件看到的 `plan.item` 及 `plugins.setUsageSource` 使用的值相同）；不含凭据、用户名或账号标识。每个上报的窗口和每项点数余额都是独立条目，有各自的 `item`，不合并。可选的 `windowMinutes` 为后端报告的窗口长度（一周为 10080），未知时缺省；`credits` / `unlimitedCredits` 描述点数余额。

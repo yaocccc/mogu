@@ -3,7 +3,7 @@
 [![CI](https://github.com/yaocccc/mogu/actions/workflows/ci.yml/badge.svg)](https://github.com/yaocccc/mogu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-English | [简体中文](README.zh-CN.md) · [Quick start](#build-and-run) · [Web client](web/README.md#use) · [Documentation](docs/README.md) · [Roadmap](#roadmap)
+English | [简体中文](README.zh-CN.md) · [Quick start](#build-and-run) · [Web client](web/README.md#use) · [Documentation](#documentation) · [Roadmap](#roadmap)
 
 Mogu aims to be an open-source agent orchestrator that is easy to use, lightweight and flexible. A daemon runs your coding agents and keeps their sessions alive. Clients connect to it over one open protocol, so you can close a terminal and pick up later, follow the same session from several places at once, or write a client of your own.
 
@@ -28,51 +28,43 @@ Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`).
 
 ## Build and run
 
-Clone the repository and build from its root:
+Clone the repository and build the daemon and terminal client:
 
 ```sh
 git clone https://github.com/yaocccc/mogu.git
 cd mogu
-make build        # creates bin/mogu and bin/mogud
+make build
 ```
 
-Alternatively, install both programs into `$GOBIN`, which defaults to `$(go env GOPATH)/bin`. With that directory on `PATH`, use `mogud` and `mogu` below.
-
-```sh
-go install github.com/yaocccc/mogu/cmd/mogu@latest
-go install github.com/yaocccc/mogu/cmd/mogud@latest
-```
-
-Without a `backends` list, the daemon defaults to Pi and discovers local Codex at startup if its command and storage are available. Paired clients can browse that history. For Pi alone, pass `--auto-backends=false`. An explicit [backend list](docs/guide.md#choosing-backends) takes precedence.
-
-Start the daemon in one terminal. It runs in the foreground until you press `Ctrl+C`.
+In one terminal, start the daemon. It runs in the foreground; press `Ctrl+C` to stop it.
 
 ```sh
 bin/mogud
 ```
 
-The local TUI discovers the daemon in its state directory and connects over a private Unix socket without pairing. The daemon’s private token stays on that socket.
-
-From the repository root in a second terminal, check the connection and open the UI:
+In a second terminal, from the same directory, check the connection and open the terminal UI:
 
 ```sh
 bin/mogu --check
 bin/mogu
 ```
 
-`mogu` never starts the daemon. If `mogud` is not running, it says so and exits with status 1. To work in another local project, use `bin/mogu --cwd /path/to/project`.
+The local client discovers the daemon and connects over a private Unix socket without pairing. If the check fails, make sure `mogud` is running; `mogu` does not start it. To open a different project, use `bin/mogu --cwd /path/to/project`.
 
-Choose or add a project, open the model menu with `Ctrl+L`, then type a message and press `Enter`. The first send creates the session. Use `/resume` to reopen history or `/help` for shortcuts.
+Choose or add a project, press `Ctrl+L` to pick a model, then type a message and press `Enter`. Your first message creates the session. Use `/resume` to reopen a session or `/help` to find shortcuts.
 
-Options passed to `mogud` after `--` go to every Pi instance. Only startup options such as `--model`, `--thinking`, or `--extension` are accepted:
+By default, the daemon configures Pi and discovers local Codex when available. For Codex only or an explicit set of instances, see [Choosing backends](docs/guide.md#choosing-backends).
+
+Prefer installing with Go? Run the following and use `mogu` and `mogud` from your `PATH` instead of the `bin/` paths above. Go installs them in `$GOBIN`, or in `$(go env GOPATH)/bin` if unset.
 
 ```sh
-bin/mogud -- --thinking high
+go install github.com/yaocccc/mogu/cmd/mogu@latest
+go install github.com/yaocccc/mogu/cmd/mogud@latest
 ```
 
 ### Run the browser client
 
-With the daemon running, use Node.js 20.19+ and npm in a second terminal at the repository root.
+Leave `mogud` running. With npm and a [supported Node.js version](CONTRIBUTING.md#web-client), run these commands from the repository root:
 
 ```sh
 cd web
@@ -80,7 +72,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite (normally `http://127.0.0.1:5174/`). Run `bin/mogud --pair` from the repository root in another terminal, then choose **Add daemon** in the browser. Compare the codes before approving on the host. See [Mogu Web](web/README.md#use) for static builds and remote access.
+Open the URL Vite prints (usually `http://127.0.0.1:5174/`). In another terminal at the repository root, run `bin/mogud --pair`. In the browser, choose **Add daemon** and enter the pairing details. Compare the check code in the browser and on the daemon host before approving on the host. Even a local browser must pair. See the [Web guide](web/README.md#use) for static builds and remote access.
 
 ## Features
 
@@ -98,23 +90,16 @@ Open the URL printed by Vite (normally `http://127.0.0.1:5174/`). Run `bin/mogud
 
 ## Security and data
 
-- `mogud` listens on loopback (`127.0.0.1:8765` by default). `--listen` (or `listen` in `mogud.json`) may add literal private IPv4 addresses (`10/8`, `172.16/12`, `192.168/16`) for `ws://` on a private network; wildcards, public addresses and host names are refused. **Anyone holding a credential can run the enabled agents and their tools (read and write files, run commands) as the daemon user.** Mogu is not a sandbox.
-- Each native session belongs to one backend. Back up Pi JSONL and Codex threads alongside the [offline state directory](docs/guide.md#stop-back-up-and-restore). The SQLite index stores identity references and receipts. Mogu does not lock sessions against other processes: avoid writing the same session from another daemon or a standalone CLI at the same time.
-- TCP clients (remote TUIs, browsers and scripts) must be **paired**: run `bin/mogud --pair` on the daemon host, enter the 7-digit PIN on the device, compare the 6-digit check code on both sides, and type it on the host to approve. Each device gets its own credential; list and revoke them with `mogud pair list` and `mogud pair revoke ID`. See [Pairing](docs/guide.md#pairing).
-- TCP WebSockets (`/ws`, `/pair`) are always encrypted (Noise, with CPace for PIN pairing), also over plain `ws://`; there is no plaintext fallback. There is no built-in TLS: across the internet use `wss://` through a trusted TLS reverse proxy, or an SSH tunnel to loopback. The Go client and TUI accept plain `ws://` only to a loopback or literal private IPv4 address, and the WebUI accepts it from an `http://` page. A page served over plain `http://` can itself be altered on the network, so use it only on a network you trust ([Private network](docs/guide.md#private-network-plain-ws), [Transport encryption](docs/protocol.md#transport-encryption)). The daemon does not serve the WebUI: serve `web/dist` on another port.
-- Upgrading to encrypted transport keeps existing pairings, but old and new versions cannot connect to each other: upgrade `mogud`, remote TUIs and the WebUI files together. `paired-devices.json` must be kept secret: its hashes also authenticate the daemon to its devices.
-- State lives in `~/.config/mogu` (override with `MOGU_STATE_DIR`): the discovery record, private socket, token, project list (`projects.json`), dashboard and plan usage caches, and client settings (`tui.json`). Daemon settings (`mogud.json`) and paired devices (credential hashes, `paired-devices.json`) are in the state directory too; a devices file left by earlier versions in `~/.config/mogud` is moved in on start. The directory is `0700`; secret files are `0600`. Pi's own data (settings, logins, models and sessions in the Pi agent directory) stays where Pi keeps it.
-- Dashboard history aggregates projects across the daemon’s configured Pi agent directories and native Codex session files. Pair trusted devices only.
-- Plan usage is fetched on demand, about once a minute, only while a client explicitly subscribes or an enabled plugin such as `planUsage` subscribes. Each Pi instance queries `chatgpt.com` and `api.anthropic.com` with its existing OAuth logins; native Codex instances ask their own App Server. Credentials never reach clients or plugins. `mogud --no-plan-usage` turns plan usage off for every instance. Account metadata (`accounts.list`) may show usernames or emails to authenticated clients and subscribed plugins. The sidebar footer and the Dashboard show plan usage only with the `planUsage` example plugin, which shows weekly quotas there and other windows and credit balances only in the hover detail, one row each; `/setting` → Plugins can turn each reported item off for that plugin, and an upstream request stops only once no subscriber needs any of its items.
+- **Pair only devices you trust.** A device with a valid credential can run agents and tools with the daemon user's permissions. Mogu is not a sandbox. See [Pairing and revocation](docs/guide.md#pairing).
+- **Keep both state and native history.** Mogu stores its settings, credentials and session index in `~/.config/mogu` by default (override with `MOGU_STATE_DIR`); Pi and Codex keep the conversation history. [Back up both before upgrading or moving data](docs/guide.md#stop-back-up-and-restore). If the index will not open, keep the original files and restore a backup in a separate location. Do not let another daemon or standalone backend write the same session concurrently.
+- **Do not confuse WebSocket encryption with HTTPS.** The daemon listens on loopback by default. Its TCP WebSocket connections use Noise even over `ws://`, with no plaintext fallback. The separately served Web page can still be altered in transit if loaded over `http://`. Use a trusted network or loopback for HTTP; across untrusted networks, use a trusted HTTPS/WSS proxy or an [SSH tunnel](docs/guide.md#ssh-tunnel). See [Private network access](docs/guide.md#private-network) and [Transport encryption](docs/protocol.md#transport-encryption).
+- Plan usage is opt-in. See [Plan usage and accounts](docs/guide.md#plan-usage-and-accounts-outbound-requests) for outbound requests, credential handling and the opt-out flag.
 
 ## Bring your own client
 
-A Mogu client can be anything: a terminal UI, a web page, a mobile app, an editor plugin, a script, a chat bot. If it speaks the protocol, it can list and open sessions, stream replies, send prompts, steer, abort and answer extension dialogs, with the same capabilities as `mogu`. You do not need Go or any code from this repository, just a WebSocket library, the Noise/CPace transport described in the [protocol](docs/protocol.md#transport-encryption) (TCP only; the local Unix socket needs none) and a JSON parser in any language.
+Use any language with JSON and WebSocket support. The [protocol guide](docs/protocol.md) covers discovery, session updates, submissions and recovery. TCP clients also need the [encrypted transport](docs/protocol.md#transport-encryption); the private Unix socket does not.
 
-- [Protocol guide](docs/protocol.md) ([简体中文](docs/protocol.zh-CN.md)): connecting, messages, the session flow, errors and compatibility rules.
-- [Minimal client](examples/minimal-client/main.go) checks the version, lists live sessions and can look up an operation receipt. It imports no Mogu packages.
-
-The protocol is at version 1 and still growing, in backward-compatible ways only.
+The [minimal Go client](examples/minimal-client/main.go) checks the version, lists live sessions and looks up operation receipts without importing any Mogu packages. Protocol version 1 accepts backward-compatible additions only.
 
 ## Philosophy
 
@@ -185,11 +170,14 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 
 ## Documentation
 
-- **[Documentation by task](docs/README.md)** · [简体中文](docs/README.zh-CN.md) · [Web client](web/README.md)
-- [User guide](docs/guide.md) ([简体中文](docs/guide.zh-CN.md)): all options, environment variables, session lifecycle, UI, settings, and a method/event index.
-- [Protocol](docs/protocol.md) ([简体中文](docs/protocol.zh-CN.md)): how to write your own client.
-- [Notifications](docs/notifications.md) ([简体中文](docs/notifications.zh-CN.md)): the `tgNotify` plugin, its `tg_token` and `tg_chat` in the shared private plugin configuration `plugins/config.json` and the event format passed to Lua. Messages contain session content; send them only to a chat you control.
-- [Contributing](CONTRIBUTING.md) ([简体中文](CONTRIBUTING.zh-CN.md)): development, isolated testing, and release checks.
+| I want to… | Start here |
+| --- | --- |
+| Configure Mogu | [User guide](docs/guide.md) · [Daemon configuration](docs/guide.md#mogudjson) · Backend examples: [Pi](examples/backends/pi-only.json), [Codex](examples/backends/codex-only.json), [both](examples/backends/pi-and-codex.json) |
+| Connect a browser or another device | [Web guide](web/README.md#use) · [Pairing](docs/guide.md#pairing) · [SSH tunnel](docs/guide.md#ssh-tunnel) |
+| Work with sessions | [Session lifecycle](docs/guide.md#session-model) · [Fork from a turn](docs/guide.md#fork-from-a-turn) · [Terminal shortcuts](docs/guide.md#key-bindings) |
+| Get background notifications | [Set up the Telegram plugin](docs/notifications.md). Notifications may contain session content; send them only to a chat you control. |
+| Recover after a failure | Check `bin/mogu --check` on the daemon host. If a send's outcome is unknown, [check its receipt](docs/guide.md#the-message-ended-but-writes-are-still-blocked) before doing anything else; do not retry automatically. See also [Backup and restore](docs/guide.md#stop-back-up-and-restore). |
+| Build a client or contribute | [Protocol guide](docs/protocol.md) · [Methods, events and errors](docs/guide.md#protocol-overview) · [Contributing](CONTRIBUTING.md) · [Web development](web/README.md#develop) |
 
 ## License
 
