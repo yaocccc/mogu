@@ -308,7 +308,7 @@ bin/mogud -- --no-extensions --thinking high
 | `--session` | 按 daemon 主机的文件路径打开兼容的 Pi 会话。其他原生会话用 `/resume` 浏览 |
 | `--continue`、`-c` | 打开当前项目最近的会话（不能与 `--session` 同用） |
 | `--check` | 只检查连接，不进入界面 |
-| `--version` | 打印协议版本 |
+| `--version` | 先打印项目版本，再附上协议版本 |
 
 ### 配对
 

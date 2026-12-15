@@ -6,6 +6,8 @@ This guide covers development, testing and source releases. `mogud` runs Pi and 
 
 Mogu is open source and developed iteratively. Issues and pull requests are welcome at <https://github.com/yaocccc/mogu>. For larger changes, especially anything in the [roadmap](README.md#roadmap), please open an issue first so the direction can be discussed before you write the code.
 
+Do not report vulnerabilities in public issues, pull requests or discussions. Follow the [security policy](SECURITY.md).
+
 ## Requirements
 
 - Linux (the only platform tested so far)
@@ -53,6 +55,12 @@ Keep additions to the public protocol backward compatible. Clients ignore unknow
 make build          # bin/mogu and bin/mogud
 ```
 
+## Try Mogu without an account
+
+Run `make dev` from the repository root. It builds both programs using your Go caches (the first build may need to download Go dependencies) and starts a loopback daemon with a temporary home, state and project. It uses only simulated Pi, with no model calls or access to your backend accounts or sessions. The sandbox requires Bash, Linux with pidfd support, and Python 3.9 or newer with pidfd support.
+
+In a terminal, press Enter to confirm the temporary project, then send `hello` to see a simulated reply. Use `/quit` to exit; the daemon stops and the temporary project is deleted. With no terminal, the command runs `mogud doctor` and `mogu --check` and exits without opening the TUI.
+
 ## Test in isolation
 
 For local iteration, run these commands at the repository root. `make` creates and cleans up the test sandboxes automatically.
@@ -94,6 +102,8 @@ GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
 ```
 
 Use [fake Pi](tests/fake_rpc.py), [fake Codex](tests/fake_codex_app_server.py), temporary data and fake HTTP transports. Never use live models, personal credentials, real quota endpoints or personal session data. Isolate `HOME` as well as `MOGU_STATE_DIR`.
+
+After the Go dependencies are cached, run `bash tests/first-run.sh` from the repository root in a separate shell that has not sourced the sandbox. It runs offline and checks a first simulated reply for Pi-only, Codex-only and dual-backend setups. CI runs it in a separate step.
 
 ### Manual check against a sandbox daemon
 
@@ -151,15 +161,19 @@ A protocol change must update `web/src/protocol/types.ts` in the same change; `n
 
 Update both languages for the project README, contribution guide, user guide, protocol and notifications. Keep both language sections of the Web README in sync. In both README roadmaps, use the first commit date in Beijing time for implemented features; leave unscheduled plans undated. Link new docs from the [project README](README.md#documentation) and check relative paths, heading anchors and examples.
 
+CI runs `python3 tests/check-docs.py` to check local links, anchors, examples, mirrored docs and the protocol index. Run it from a Git checkout with Python 3.9+, Lua 5.4's `luac`, `sh` and Bash. It checks example syntax without executing examples.
+
 Check protocol names against [proto.go](internal/proto/proto.go), [routes.go](internal/proto/routes.go) and [pairing.go](internal/proto/pairing.go).
 
 ## Source release checklist
 
-There is no release automation. Before tagging or publishing a source archive:
+Record each user-visible change under **Unreleased** in the [changelog](CHANGELOG.md). Release manually using SemVer tags (`vMAJOR.MINOR.PATCH`). While on `0.x`, bump the minor version for breaking changes and document how to migrate. From `v2` onward, follow Go's major-version module path rules (for example, a `/v2` suffix).
 
-1. Start from a clean copy of the source (for example a fresh clone or an export into a temporary directory), not your working tree.
-2. In that copy run the full isolated test block above, then the sandbox `--check`.
-3. Confirm the versions: `bin/mogud --version` (daemon version in `internal/daemon/server.go`) and `bin/mogu --version` (protocol version, `proto.Version`). Bump the protocol version only for incompatible changes, and say so in the release notes.
+Before tagging or publishing a source archive:
+
+1. Prepare a release commit: set the shared project version in [internal/version/version.go](internal/version/version.go) to match the tag without the `v`, and move **Unreleased** into a dated version entry. A source version alone does not imply that a release exists.
+2. In a clean checkout of that commit, run the full isolated test block above, the sandbox `--check`, the first-run test and the documentation check.
+3. Confirm the project version with `bin/mogud --version` and `bin/mogu --version`. The independent protocol version (`proto.Version`) printed by `mogu` changes only for incompatible protocol changes; document them in the changelog.
 4. State which backends are supported (Pi and native Codex App Server), which platforms were tested (Linux) and which [limitations](docs/guide.md#known-limitations) remain. Distinguish fixture tests, offline handshakes and any real inference checks.
 5. Ship `bin/mogu` and `bin/mogud` only if you publish binaries; `bin/ptyshot` is a development tool and is not part of a release.
 6. Exclude build output (`bin/`), sandboxes, daemon and client state, secrets, caches, session files and all personal backend directories from source archives.

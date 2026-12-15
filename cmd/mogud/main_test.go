@@ -18,7 +18,20 @@ import (
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/version"
 )
+
+func TestVersionWithoutHomeOrBackend(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv(proto.EnvStateDir, "")
+
+	var out, stderr bytes.Buffer
+	err := run(context.Background(), []string{"--version", "--pi", filepath.Join(t.TempDir(), "absent-pi")}, &out, &stderr)
+	want := "mogud " + version.Version + "\n"
+	if err != nil || out.String() != want || stderr.Len() != 0 {
+		t.Fatalf("version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
+	}
+}
 
 func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 	home := t.TempDir()

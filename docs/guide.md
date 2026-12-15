@@ -308,7 +308,7 @@ bin/mogud -- --no-extensions --thinking high
 | `--session` | Open a compatible Pi session by its file path on the daemon host. Use `/resume` to browse other native sessions |
 | `--continue`, `-c` | Open the most recent session of the current project (not with `--session`) |
 | `--check` | Check the connection without entering the UI |
-| `--version` | Print the protocol version |
+| `--version` | Print the project version, followed by the protocol version |
 
 ### Pairing
 

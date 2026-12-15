@@ -18,6 +18,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/version"
 )
 
 func run(args []string, out, stderr io.Writer) error {
@@ -25,7 +26,7 @@ func run(args []string, out, stderr io.Writer) error {
 	f.SetOutput(stderr)
 	var address, token string
 	var opts tui.Options
-	var check, version bool
+	var check, showVersion bool
 	f.StringVar(&address, "url", "", "daemon WebSocket URL (MOGU_URL or, interactively, the last connected daemon; otherwise local discovery)")
 	f.StringVar(&token, "token", "", "daemon access token (prefer MOGU_TOKEN)")
 	f.StringVar(&opts.Cwd, "cwd", "", "project directory on the daemon host")
@@ -33,12 +34,12 @@ func run(args []string, out, stderr io.Writer) error {
 	f.BoolVar(&opts.Continue, "continue", false, "open the most recent session in this project")
 	f.BoolVar(&opts.Continue, "c", false, "alias for --continue")
 	f.BoolVar(&check, "check", false, "check connection without entering the TUI")
-	f.BoolVar(&version, "version", false, "print protocol version")
+	f.BoolVar(&showVersion, "version", false, "print project and protocol versions")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if version {
-		fmt.Fprintf(out, "mogu (protocol %d)\n", proto.Version)
+	if showVersion {
+		fmt.Fprintf(out, "mogu %s (protocol %d)\n", version.Version, proto.Version)
 		return nil
 	}
 	if f.NArg() != 0 || opts.File != "" && opts.Continue {

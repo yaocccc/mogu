@@ -53,6 +53,7 @@ var rules = []rule{
 	{From: module + "/internal/filematch", Allow: []string{}, Reason: "@file ranking is shared by daemon and clients, so it depends on nothing of either"},
 	{From: module + "/internal/threads", Allow: []string{}, Reason: "thread ordering must stay independent of adapters and display backends"},
 	{From: module + "/internal/statefile", Allow: []string{}, Reason: "state file operations must be independent of both clients and daemon"},
+	{From: module + "/internal/version", Allow: []string{}, Reason: "the project version is shared by both commands and independent of application packages"},
 	{From: daemonPath + "quota", Allow: []string{module + "/internal/statefile"}, Reason: "provider-independent cache code does not import a provider"},
 	driverRule,
 	{From: pluginPath + "/...", Allow: []string{}, Reason: "the Lua plugin host depends on no other mogu package; the daemon bridges it"},

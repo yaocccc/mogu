@@ -194,6 +194,10 @@ npm run dev
 | 排查安装问题或确认支持范围 | [故障速查](docs/guide.zh-CN.md#故障速查) · [兼容性](docs/guide.zh-CN.md#兼容性) |
 | 维护 Mogu 或处理故障 | [故障恢复与维护](docs/guide.zh-CN.md#故障恢复与维护) · [备份与恢复](docs/guide.zh-CN.md#停写备份与恢复)。如果不知道消息是否送达，先[查回执](docs/guide.zh-CN.md#消息结束后仍提示写入被阻止怎么办)，不要自动重发。 |
 | 编写客户端或参与开发 | [协议指南](docs/protocol.zh-CN.md) · [方法、事件与错误码](docs/guide.zh-CN.md#协议概览) · [贡献指南](CONTRIBUTING.zh-CN.md) · [Web 开发](web/README.md#开发与验证) |
+| 报告漏洞 | [安全政策](SECURITY.md) |
+| 查看版本变更 | [变更记录](CHANGELOG.md) |
+
+想免账号体验终端界面？运行 [`make dev`](CONTRIBUTING.zh-CN.md#免账号体验)。
 
 ## 许可证
 

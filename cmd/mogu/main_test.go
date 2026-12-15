@@ -3,15 +3,30 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/secure/securetest"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
+	"github.com/yaocccc/mogu/internal/version"
 )
+
+func TestVersionWithoutHomeOrDaemon(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv(proto.EnvStateDir, "")
+	t.Setenv(proto.EnvURL, "not-a-websocket-url")
+
+	var out, stderr bytes.Buffer
+	err := run([]string{"--version"}, &out, &stderr)
+	want := fmt.Sprintf("mogu %s (protocol %d)\n", version.Version, proto.Version)
+	if err != nil || out.String() != want || stderr.Len() != 0 {
+		t.Fatalf("version: stdout=%q, stderr=%q, err=%v; want stdout=%q", out.String(), stderr.String(), err, want)
+	}
+}
 
 func TestCheckDoesNotOpenSession(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

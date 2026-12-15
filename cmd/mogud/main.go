@@ -80,7 +80,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	cwd := flags.String("cwd", "", "default project directory")
 	idle := flags.Duration("idle-timeout", 10*time.Minute, "release idle writers without subscribers (0 disables)")
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
-	version := flags.Bool("version", false, "show version")
+	version := flags.Bool("version", false, "show project version")
 	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
 	noUsage := flags.Bool("no-plan-usage", false, "disable plan usage queries on all backends (account metadata is independent)")
 	if err := flags.Parse(own); err != nil {

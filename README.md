@@ -194,6 +194,10 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 | Troubleshoot setup or check support | [Troubleshooting](docs/guide.md#troubleshooting) · [Compatibility](docs/guide.md#compatibility) |
 | Maintain Mogu or recover after a failure | [Recovery and maintenance](docs/guide.md#recovery-and-maintenance) · [Backup and restore](docs/guide.md#stop-back-up-and-restore). If a send's outcome is unknown, [check its receipt](docs/guide.md#the-message-ended-but-writes-are-still-blocked) before retrying; never retry automatically. |
 | Build a client or contribute | [Protocol guide](docs/protocol.md) · [Methods, events and errors](docs/guide.md#protocol-overview) · [Contributing](CONTRIBUTING.md) · [Web development](web/README.md#develop) |
+| Report a vulnerability | [Security policy](SECURITY.md) |
+| See what changed | [Changelog](CHANGELOG.md) |
+
+To try the TUI without a model account, run [`make dev`](CONTRIBUTING.md#try-mogu-without-an-account).
 
 ## License
 

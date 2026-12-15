@@ -1,10 +1,13 @@
-.PHONY: all build mogud tui web test test-race test-changed test-fast
+.PHONY: all build dev mogud tui web test test-race test-changed test-fast
 
 local_cpu := bash tests/local-cpu.sh
 
 build: mogud tui
 
 all: build web
+
+dev:
+	@$(local_cpu) bash tests/dev.sh
 
 mogud:
 	$(local_cpu) go build -o bin/ ./cmd/mogud

@@ -25,10 +25,11 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure"
+	"github.com/yaocccc/mogu/internal/version"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-const Version = "0.1.0"
+const Version = version.Version
 
 type Config struct {
 	legacyDispatch           func(*handle, *routeInput) // populated only by pre-v8 test fixtures

@@ -6,6 +6,8 @@
 
 Mogu 是开源项目，会持续迭代，欢迎在 <https://github.com/yaocccc/mogu> 提交 issue 和 PR。较大的改动，尤其是[路线图](README.zh-CN.md#路线图)上的方向，请先开 issue 讨论方向，再动手写代码。
 
+不要在公开 Issue、PR 或讨论中报告漏洞。请遵循[安全政策](SECURITY.md)。
+
 ## 环境要求
 
 - Linux（目前唯一测试过的平台）
@@ -53,6 +55,12 @@ tests/              模拟 Pi 和 Codex、e2e-env.sh 沙箱、ptyshot（PTY 截�
 make build          # 生成 bin/mogu 和 bin/mogud
 ```
 
+## 免账号体验
+
+在仓库根目录运行 `make dev`。它使用现有 Go 缓存构建两个程序（首次构建可能需要下载 Go 依赖），用临时主目录、状态目录和项目启动仅监听回环地址的 daemon。它只使用模拟 Pi，不调用模型，也不访问你的后端账号或会话。沙箱需要 Bash、支持 pidfd 的 Linux 和具备 pidfd 支持的 Python 3.9 或更新版本。
+
+在终端里按 Enter 确认临时项目，再发送 `hello` 查看模拟回复。用 `/quit` 退出后，daemon 会停止，临时项目会删除。不在终端运行时，只执行 `mogud doctor` 和 `mogu --check`，不开启终端界面。
+
 ## 隔离测试
 
 日常开发直接在仓库根目录运行，`make` 会自动创建和清理测试沙箱：
@@ -94,6 +102,8 @@ GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
 ```
 
 使用[假 Pi](tests/fake_rpc.py)、[假 Codex](tests/fake_codex_app_server.py)、临时数据和假 HTTP transport。禁止调用真实模型、读取个人凭据或会话、访问真实额度接口。除 `MOGU_STATE_DIR` 外必须同时隔离 `HOME`。
+
+Go 依赖已缓存后，在未加载沙箱的独立 shell 中进入仓库根目录，运行 `bash tests/first-run.sh`。该脚本离线验证仅 Pi、仅 Codex 和双后端三种配置的首条模拟回复。CI 在单独的步骤中运行它。
 
 ### 用沙箱 daemon 手动检查
 
@@ -151,15 +161,19 @@ npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打�
 
 项目 README、贡献指南、使用手册、协议和通知文档须同步更新中英文；Web README 的两种语言也须保持一致。两份 README 的路线图都按首次提交日期（北京时间）记录已落地功能，未排期的方向不填日期。新增文档时，从[项目首页](README.zh-CN.md#文档)添加入口，并核对相对路径、标题锚点与示例。
 
+CI 运行 `python3 tests/check-docs.py`，检查仓内链接、锚点、示例、双语文档和协议索引。请在保留 Git 元数据的仓库副本中运行，需要 Python 3.9+、Lua 5.4 的 `luac`、`sh` 和 Bash。它只检查示例语法，不执行示例。
+
 协议名称以 [proto.go](internal/proto/proto.go)、[routes.go](internal/proto/routes.go) 和 [pairing.go](internal/proto/pairing.go) 为准。
 
 ## 源码发布检查单
 
-目前没有发布自动化。打标签或发布源码包之前：
+每项用户可见的改动都应记录在[变更记录](CHANGELOG.md)的 **Unreleased** 下。手动发布，使用语义化版本标签（`vMAJOR.MINOR.PATCH`）。在 `0.x` 阶段，破坏性变更需提升次版本号并说明迁移方法。从 `v2` 起，遵循 Go 模块的主版本路径规则（例如 `/v2` 后缀）。
 
-1. 从干净的源码副本开始（例如重新克隆，或导出到临时目录），不要直接用工作目录。
-2. 在该副本中运行上面的完整隔离测试，再做一次沙箱 `--check`。
-3. 确认版本：`bin/mogud --version`（daemon 版本，位于 `internal/daemon/server.go`）和 `bin/mogu --version`（协议版本 `proto.Version`）。只有不兼容变更才提升协议版本，并在发布说明中写明。
+打标签或发布源码包之前：
+
+1. 准备发布提交：将 [internal/version/version.go](internal/version/version.go) 中共用的项目版本改为去掉 `v` 的标签版本，并将 **Unreleased** 下的改动移入带日期的版本条目。源码中的版本号不代表已经发布。
+2. 在该提交的干净仓库副本中，运行上面的完整隔离测试、沙箱 `--check`、首次运行测试和文档检查。
+3. 用 `bin/mogud --version` 和 `bin/mogu --version` 核对项目版本。`mogu` 另会显示独立的协议版本（`proto.Version`），仅在协议不兼容时提升，并在变更记录中说明。
 4. 写明支持的后端（Pi 和原生 Codex App Server）、测试平台（Linux）和[已知限制](docs/guide.zh-CN.md#已知限制)。分别说明模拟进程、离线握手与真实推理的验证范围。
 5. 如发布二进制，只包含 `bin/mogu` 和 `bin/mogud`；`bin/ptyshot` 是开发工具，不属于发布内容。
 6. 源码包排除构建产物（`bin/`）、沙箱目录、daemon 与客户端状态、凭据、缓存、会话文件及所有个人后端目录。
