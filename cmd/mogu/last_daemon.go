@@ -14,11 +14,12 @@ import (
 )
 
 type startupDaemon struct {
-	c      *client.Client
-	info   proto.DaemonInfo
-	dial   tui.Dialer // also used for reconnecting to the chosen target
-	local  bool
-	notice string // nonempty when local discovery is a fallback, not a choice
+	c       *client.Client
+	info    proto.DaemonInfo
+	dial    tui.Dialer // also used for reconnecting to the chosen target
+	local   bool
+	notice  string // nonempty when local discovery is a fallback, not a choice
+	refused string // saved endpoint that already rejected our device pairing
 }
 
 // connectStartup chooses a target once. A reconnect can rediscover its socket
@@ -53,6 +54,9 @@ func connectStartup(ctx context.Context, address, token string, check, session b
 			if err == nil {
 				s.local = false
 				return s, nil
+			}
+			if errors.Is(err, client.ErrUnauthorized) || errors.Is(err, client.ErrNotPaired) {
+				s.refused = key
 			}
 		}
 		if err != nil {

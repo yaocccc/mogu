@@ -304,14 +304,14 @@ func TestDaemonSwitchLocal(t *testing.T) {
 	m, dA := wideFixture(t)
 	m.setLanguage(i18n.English)
 	focusLive(t, m, dA, "a")
-	m.opts.LocalAvailable = func() bool { return false }
+	m.opts.LocalAddress = func() string { return "" }
 	m.openDaemonMenu()
 	if st := daemonState(t, m); len(st.items) != 0 {
 		t.Fatalf("local offered without a daemon: %+v", st.items)
 	}
 	m.closeDaemonMenu()
 	dL, urlL := newFakeDaemon(t)
-	m.opts.LocalAvailable = func() bool { return true }
+	m.opts.LocalAddress = func() string { return urlL }
 	m.opts.WorkDir = "/home/u/work"
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{"local": {PID: 11, StartedAt: 11, DefaultCwd: "/elsewhere"}}, map[string]string{"local": urlL}, &targets)

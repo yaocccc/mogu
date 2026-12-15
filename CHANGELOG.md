@@ -8,6 +8,8 @@
 - `/setting dashboard` 支持单独排列、隐藏每张插件卡片。在 `/setting plugins` → **Todo** 中可分别设置本机首页和侧栏的显隐。
 - Lua plugins can persist state and offer private card actions through `pluginActionsV1`. [Todo](docs/guide.md#shared-todo-list) replaces `board`. Click a task to mark it complete in place with a green check and struck-through text. Click again to reopen it. Use the trailing cross to delete an individual task. Use `/todo_clear done` for completed items or `/todo_clear` for the whole list. The `pin` example is retired. Save old in-memory tasks and notes before switching.
 - Lua 插件支持独立持久化和卡片专用操作。[Todo](docs/guide.zh-CN.md#共享待办-todo) 取代 `board`，点击任务行即可勾选，已完成项保留在原位，显示绿色勾号和暗色划线文字。再点一次可恢复为未完成。点击行尾叉号可删除单项。用 `/todo_clear done` 清理完成项，`/todo_clear` 清空全部。仓库移除 `pin` 示例，切换前请先另存旧插件内存里的任务和便签。
+- The TUI can [follow selected daemons on startup](docs/guide.md#follow-on-startup). The daemon menu shows running and waiting counts. The existing foreground workspace stays selected.
+- TUI 可在[启动时关注](docs/guide.zh-CN.md#启动时关注)指定的 daemon，在主机列表显示运行中和待答会话的数量，保持前台工作区不变。
 
 ## v0.1.1 (2026-12-15)
 

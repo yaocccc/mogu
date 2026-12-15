@@ -77,9 +77,12 @@ type Options struct {
 	// Connect builds the dialer of a daemon chosen in the daemon menu
 	// (daemon_switch.go); nil disables switching.
 	Connect func(DaemonTarget) Dialer
-	// LocalAvailable reports whether this machine has a daemon record, so
-	// the menu offers it; nil means no.
-	LocalAvailable func() bool
+	// LocalAddress reports the public address of the locally discovered
+	// daemon for deduplication only. Connect still uses its private socket.
+	LocalAddress func() string
+	// RefusedDaemon is the last workspace when its saved pairing was
+	// rejected during startup, before falling back to local discovery.
+	RefusedDaemon string
 	// WorkDir is the client's working directory: the project directory on
 	// a local daemon switched to, and a hint on a remote one (LocalCwd).
 	WorkDir string
@@ -134,7 +137,7 @@ type Model struct {
 	workspace                    *daemonScope
 	afterConnect                 func() tea.Cmd // single workspace UI action awaiting feature negotiation
 	parked                       map[string]*daemonScope
-	watches                      map[string]*daemonWatch // live lists of previously visited daemons
+	watches                      map[string]*daemonWatch // live lists of visited or explicitly followed daemons
 	visited                      bool
 	closedLive                   map[string]bool // closed cards in this workspace, while still running
 	startDial                    Dialer
@@ -276,7 +279,7 @@ func (m *Model) sideLeft() bool { return !m.opts.SidebarRight }
 func (m *Model) sid() string { return m.cur.session }
 
 func (m *Model) Init() tea.Cmd {
-	cmd := m.bootstrap()
+	cmd := tea.Batch(m.bootstrap(), m.followOnStartup())
 	if m.kittyQueryID != 0 {
 		return tea.Batch(cmd, tea.Raw(kittyQuery(m.kittyQueryID)))
 	}

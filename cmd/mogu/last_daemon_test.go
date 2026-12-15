@@ -24,7 +24,7 @@ func TestStartupDaemonSelection(t *testing.T) {
 		check, session, paired, offline bool
 		last                            string
 		want                            []string // successful and failed connection attempts in order
-		fallback, fail                  bool
+		fallback, fail, refused         bool
 	}{
 		{name: "first launch uses discovery", want: []string{local}},
 		{name: "local identity", last: "local", want: []string{local}},
@@ -32,6 +32,7 @@ func TestStartupDaemonSelection(t *testing.T) {
 		{name: "missing pairing", last: saved, want: []string{local}, fallback: true},
 		{name: "insecure remembered transport", last: "ws://public.example/ws", paired: true, want: []string{local}, fallback: true},
 		{name: "offline remote", last: saved, paired: true, offline: true, want: []string{saved, local}, fallback: true},
+		{name: "refused remote", last: saved, paired: true, refused: true, want: []string{saved, local}, fallback: true},
 		{name: "session cannot silently move", last: saved, session: true, fail: true},
 		{name: "offline session cannot silently move", last: saved, paired: true, offline: true, session: true, want: []string{saved}, fail: true},
 		{name: "explicit flag > environment > history", last: saved, address: explicit, envURL: saved, want: []string{explicit}},
@@ -65,6 +66,9 @@ func TestStartupDaemonSelection(t *testing.T) {
 				if tc.offline && !target.Local {
 					return nil, proto.DaemonInfo{}, errors.New("offline")
 				}
+				if tc.refused && !target.Local {
+					return nil, proto.DaemonInfo{}, client.ErrUnauthorized
+				}
 				return nil, proto.DaemonInfo{DefaultCwd: target.URL}, nil
 			}
 			s, err := connectStartup(context.Background(), tc.address, "mogu_dev_flag", tc.check, tc.session, i18n.English, connect)
@@ -76,6 +80,7 @@ func TestStartupDaemonSelection(t *testing.T) {
 				return
 			}
 			last := tc.want[len(tc.want)-1]
+			require.That(t, (s.refused != "") == tc.refused && (!tc.refused || s.refused == saved))
 			require.Thatf(t, s.local == (last == local) && s.info.DefaultCwd == last, "wrong startup identity for %s", last)
 			require.NoError(t, config.SaveLastDaemon("wss://another.example/ws", false))
 			attempted = nil

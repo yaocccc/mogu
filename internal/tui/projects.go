@@ -62,6 +62,7 @@ type projBox struct {
 	framed              bool
 	headerRows          int // title rows above the cards
 	morePadding         int // extra hit cells on each side of ⋯
+	actionWidth         int // wider labels in the daemon menu
 	message             []string
 }
 
@@ -360,7 +361,7 @@ func (b projBox) moreRect(index int) (x, y, width int) {
 	if index < b.start || index >= b.start+b.count || render.ProjectMoreWidth(b.inner, true) == 0 {
 		return 0, 0, 0
 	}
-	width = min(11, b.inner)
+	width = min(max(11, b.actionWidth), b.inner)
 	return b.x + 2 + b.inner - width, b.y + b.headerRows + 2 + 2*(index-b.start), width
 }
 

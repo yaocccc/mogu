@@ -88,13 +88,12 @@ func run(args []string, out, stderr io.Writer) error {
 			return connectTarget(ctx, client.Target{URL: t.URL, Token: t.Token})
 		}
 	}
-	opts.LocalAvailable = func() bool {
-		dir, err := endpoint.StateDir()
+	opts.LocalAddress = func() string {
+		local, err := client.DiscoverLocal()
 		if err != nil {
-			return false
+			return ""
 		}
-		_, err = endpoint.Read(dir)
-		return err == nil
+		return local.URL
 	}
 	opts.WorkDir, _ = os.Getwd()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -114,6 +113,7 @@ func run(args []string, out, stderr io.Writer) error {
 	c, info := start.c, start.info
 	defer c.Close()
 	opts.DaemonLocal = start.local
+	opts.RefusedDaemon = start.refused
 	if check {
 		return json.NewEncoder(out).Encode(info)
 	}

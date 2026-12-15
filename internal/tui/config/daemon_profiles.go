@@ -78,6 +78,9 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 	}
 	if !remember {
 		token = ""
+		if err := prefs.forgetFollow(key, updates); err != nil {
+			return err
+		}
 	}
 	return commitWithToken(key, token, updates)
 }

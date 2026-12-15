@@ -9,14 +9,15 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 // The daemon menu (sidebar footer "● name ›") lists daemons like the project
 // list: two-line cards (name, then address and status), a "⋯" on the
-// focused or hovered card for Name and Delete, and a separate "+ Add daemon"
-// button below the list, which opens the pairing form (daemon_pair.go).
+// focused or hovered card for naming, removal and startup following,
+// and "+ Add daemon" below to open the pairing form (daemon_pair.go).
 // Choosing another daemon switches to it (daemon_switch.go). A daemon
 // without a credential here opens the pairing form
 // instead. Names live in tui.json ("daemonAliases"), read when the client
@@ -27,7 +28,8 @@ import (
 // button. top, count and inner describe the last drawn card window, which
 // clicks map against.
 type daemonMenu struct {
-	items []daemonItem
+	items            []daemonItem
+	paired, followed map[string]bool // canonical identities only, never credentials
 	cardSelection
 	top, count, inner    int
 	hovered, moreHovered int       // pointer targets of the last frame (-1 none)
@@ -35,6 +37,13 @@ type daemonMenu struct {
 }
 
 func (st *daemonMenu) entries() int { return 1 + len(st.items) }
+
+func (m *Model) menuDaemon(st *daemonMenu, i int) daemonItem {
+	if i == 0 {
+		return m.sidebarScope().item()
+	}
+	return st.items[i-1]
+}
 
 // rememberDaemon records the credential-free address this client dialed. It
 // survives disconnects, so the menu and the name stay while reconnecting.
@@ -84,22 +93,52 @@ func (m *Model) workspaceOnline() bool {
 	return m.conn != nil
 }
 
+func (m *Model) daemonActivity(live []proto.SessionInfo) string {
+	working, waiting := 0, 0
+	for _, row := range live {
+		if row.Hidden || row.Session == "" {
+			continue
+		}
+		switch runningStatus(row) {
+		case "working":
+			working++
+		case "input":
+			waiting++
+		}
+	}
+	status := m.tr("online", "在线")
+	if working > 0 {
+		status += fmt.Sprintf(" · ▶ %d", working)
+	}
+	if waiting > 0 {
+		status += fmt.Sprintf(" · ? %d", waiting)
+	}
+	return status
+}
+
 // daemonCard is the name and the address/status line of entry i. A long
 // address is shortened so the status always shows.
-func (m *Model) daemonCard(st *daemonMenu, i int) (name, detail string) {
-	withStatus := func(addr, status string) string {
-		return ansi.Truncate(addr, max(1, st.inner-2-ansi.StringWidth(" · "+status)), "…") + " · " + status
+func (m *Model) daemonCard(st *daemonMenu, i int) (string, string) {
+	it := m.menuDaemon(st, i)
+	format := func(name, addr, status string) (string, string) {
+		if st.followed[it.key] {
+			name = "★ " + name
+		}
+		return name, ansi.Truncate(addr, max(1, st.inner-2-ansi.StringWidth(" · "+status)), "…") + " · " + status
 	}
 	if i == 0 {
 		s := m.sidebarScope()
-		name = cmp.Or(m.daemonName(), line(s.info.Hostname), m.tr("Current daemon", "当前 daemon"))
+		name := cmp.Or(m.daemonName(), line(s.info.Hostname), m.tr("Current daemon", "当前 daemon"))
 		addr := cmp.Or(hostPort(s.url), m.tr("local", "本机"))
-		status := m.tr("online", "在线")
+		var status string
 		switch {
 		case m.workspaceOnline():
+			status = m.daemonActivity(s.running)
 		case m.workspace != nil:
 			if w := m.watches[s.key]; w != nil && w.refused {
 				status = m.tr("pair again", "需重新配对")
+			} else if w != nil && w.incompatible {
+				status = m.tr("incompatible", "协议不兼容")
 			} else {
 				status = m.tr("connecting", "连接中")
 			}
@@ -110,10 +149,9 @@ func (m *Model) daemonCard(st *daemonMenu, i int) (name, detail string) {
 		default:
 			status = m.tr("offline", "离线")
 		}
-		return name, withStatus(addr, status)
+		return format(name, addr, status)
 	}
-	it := st.items[i-1]
-	name = line(m.daemonAliases[it.key])
+	name := line(m.daemonAliases[it.key])
 	addr := line(strings.TrimPrefix(it.url, "ws://"))
 	if it.local {
 		addr = m.tr("local", "本机")
@@ -126,27 +164,36 @@ func (m *Model) daemonCard(st *daemonMenu, i int) (name, detail string) {
 	}
 	status := render.Variant(it.ready, m.tr("not connected", "未连接"), m.tr("needs pairing", "需配对"))
 	if it.key == m.daemonKey() && m.conn != nil {
-		status = m.tr("online", "在线")
+		status = m.daemonActivity(m.running)
 	} else if w := m.watches[it.key]; w != nil {
 		switch {
 		case w.refused:
 			status = m.tr("pair again", "需重新配对")
-		case w.online:
-			status = m.tr("online", "在线")
+		case w.incompatible:
+			status = m.tr("incompatible", "协议不兼容")
+		case w.online && m.parked[it.key] != nil:
+			status = m.daemonActivity(m.parked[it.key].running)
 		default:
 			status = m.tr("connecting…", "连接中…")
 		}
 	}
-	return name, withStatus(addr, status)
+	return format(name, addr, status)
 }
 
-// daemonActions is the ⋯ menu of entry i: a saved address can be named and
-// deleted, any other daemon only named.
+// Keep Name and Delete in their existing positions. An old opt-in can
+// always be removed, including after the credential has gone missing.
 func (m *Model) daemonActions(st *daemonMenu, i int) []string {
-	if i <= 0 || i > len(st.items) || !st.items[i-1].saved {
-		return []string{m.tr("Name", "命名")}
+	it := m.menuDaemon(st, i)
+	labels := []string{m.tr("Name", "命名")}
+	if it.saved {
+		labels = append(labels, m.tr("Delete", "删除"))
 	}
-	return []string{m.tr("Name", "命名"), m.tr("Delete", "删除")}
+	if st.followed[it.key] {
+		labels = append(labels, m.tr("Unfollow on startup", "取消启动时关注"))
+	} else if it.local || st.paired[it.key] {
+		labels = append(labels, m.tr("Follow on startup", "启动时关注"))
+	}
+	return labels
 }
 
 // openDaemonMenu opens the menu on the current daemon.
@@ -165,11 +212,17 @@ func (m *Model) openDaemonMenuAt(sel int) *daemonMenu {
 		m.daemonAliases = aliases
 	}
 	saved, err := prefs.DaemonBookmarks()
-	if err != nil || namesErr != nil {
+	follows, followErr := prefs.DaemonFollowAtStartup()
+	if err != nil || namesErr != nil || followErr != nil {
 		// The error may quote the file; keep the toast fixed.
-		m.warn(m.tr("Saved daemon addresses or names could not be read (tui.json)", "无法读取已保存的 daemon 地址或名称（tui.json）"))
+		m.warn(m.tr("Saved daemon preferences could not be read (tui.json)", "无法读取保存的 daemon 设置（tui.json）"))
 	}
-	st := &daemonMenu{cardSelection: cardSelection{more: -1}, hovered: -1, moreHovered: -1, items: m.daemonItems(saved)}
+	st := &daemonMenu{cardSelection: cardSelection{more: -1}, hovered: -1, moreHovered: -1,
+		paired: make(map[string]bool), followed: make(map[string]bool)}
+	for _, key := range follows {
+		st.followed[key] = true
+	}
+	st.items = m.daemonItems(st, saved)
 	st.selected = min(max(0, sel), st.entries())
 	p := newPopup(kindList, "DAEMON")
 	p.tag, p.stash = "daemon", st
@@ -208,28 +261,40 @@ func (m *Model) chooseDaemonAction(st *daemonMenu, a int) tea.Cmd {
 	if i < 0 || i >= st.entries() || a < 0 || a >= len(m.daemonActions(st, i)) {
 		return nil
 	}
-	m.closeDaemonMenu()
+	it := m.menuDaemon(st, i)
 	if a == 0 {
-		key := m.sidebarScope().key
-		if i > 0 {
-			key = st.items[i-1].key
-		}
-		m.promptDaemonName(key, i)
+		m.closeDaemonMenu()
+		m.promptDaemonName(it.key, i)
 		return nil
 	}
-	u := st.items[i-1].url
-	message := fmt.Sprintf(m.tr("Only removes %s and its name from this client; the daemon and its sessions are not affected.",
-		"仅从本客户端移除 %s 及其名称，不影响该 daemon 和其中的会话。"), line(u))
-	if s := m.parked[st.items[i-1].key]; s != nil {
+	if !it.saved || a != 1 {
+		on := !st.followed[it.key]
+		if err := config.SetDaemonFollowAtStartup(it.key, on); err != nil {
+			m.closeDaemonMenu()
+			return m.warn(m.tr("Could not save startup follow setting. Check the pairing and tui.json.",
+				"无法保存启动关注设置，请检查配对和 tui.json。"))
+		}
+		st.followed[it.key] = on
+		if s := m.parked[it.key]; !on && s != nil && s.watchOnly {
+			m.stopWatch(it.key)
+			m.updateSideChoices(func() { delete(m.parked, it.key) })
+		}
+		return nil
+	}
+	m.closeDaemonMenu()
+	u := it.url
+	message := fmt.Sprintf(m.tr("Remove %s, its saved pairing and startup preference from this client. The daemon and its sessions are unaffected.",
+		"从本客户端移除 %s 及其配对凭据和启动关注设置，不影响该 daemon 和其中的会话。"), line(u))
+	if s := m.parked[it.key]; s != nil && !s.watchOnly {
 		message += m.tr(" Its tabs and unsent drafts on this client will be discarded.", " 该主机在本客户端的标签和未发送草稿也会被移除。")
 	}
 	c := m.confirmRemoval("daemon-delete", m.tr("Delete saved daemon?", "删除已保存的 daemon？"), message, func(m *Model) tea.Cmd {
 		if err := config.RemoveDaemonBookmark(u); err != nil {
 			m.warn(m.tr("Not deleted: saved daemon addresses could not be updated (tui.json)", "未删除：无法更新已保存的 daemon 地址（tui.json）"))
 		} else {
-			key := st.items[i-1].key
+			key := it.key
 			m.forgetWatch(key)
-			delete(m.parked, key)
+			m.updateSideChoices(func() { delete(m.parked, key) })
 			m.notice(m.tr("Saved daemon deleted", "已删除保存的 daemon"))
 		}
 		m.openDaemonMenuAt(i)
@@ -326,7 +391,10 @@ func (m *Model) renderDaemonMenu(p *popup, w, avail int) ([]string, popupGeom) {
 }
 
 func (st *daemonMenu) cardBox() projBox {
-	return projBox{headerRows: daemonCardTop - 1, morePadding: 1, width: st.inner + 4, inner: st.inner, start: st.top, count: st.count}
+	// Cover the underlying labels completely, including Add when the
+	// final card has three actions. Keep the same inset as the card text.
+	return projBox{headerRows: daemonCardTop - 1, morePadding: 1, actionWidth: st.inner - 2,
+		width: st.inner + 4, inner: st.inner, start: st.top, count: st.count}
 }
 
 // daemonHitAt gives the card (or Add row), ⋯ button or open action.

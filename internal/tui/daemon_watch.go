@@ -13,16 +13,17 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Only parked workspaces keep a live-list connection. Each attempt has
+// Only parked hosts keep a live-list connection. Each attempt has
 // a new identity; a late close cannot affect its replacement.
 // The foreground uses the normal client instead of a second connection.
 type daemonWatch struct {
-	item    daemonItem
-	cancel  context.CancelFunc
-	retry   time.Duration
-	refused bool
-	online  bool
-	conn    *client.Client
+	item         daemonItem
+	cancel       context.CancelFunc
+	retry        time.Duration
+	refused      bool
+	incompatible bool
+	online       bool
+	conn         *client.Client
 }
 
 type watchMsg struct {
@@ -57,7 +58,7 @@ func (m *Model) forgetWatch(key string) {
 
 func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 	s := m.parked[it.key]
-	if s == nil || !s.visited || it.key == m.daemonKey() {
+	if s == nil || (!s.visited && !s.watchOnly) || it.key == m.daemonKey() {
 		return nil
 	}
 	m.stopWatch(it.key)
@@ -78,11 +79,20 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 			case <-time.After(delay):
 			}
 		}
+		if life.Err() != nil {
+			return nil
+		}
 		ctx, done := context.WithTimeout(life, 10*time.Second)
 		defer done()
 		c, info, err := dial(ctx)
+		if info.Protocol != 0 && info.Protocol != proto.Version {
+			if c != nil {
+				c.Close()
+			}
+			return watchMsg{watch: w, info: info}
+		}
 		if err != nil {
-			return watchMsg{watch: w, refused: !it.local && errors.Is(err, client.ErrUnauthorized)}
+			return watchMsg{watch: w, refused: !it.local && (errors.Is(err, client.ErrUnauthorized) || errors.Is(err, client.ErrNotPaired))}
 		}
 		skew := daemonSkew(info)
 		context.AfterFunc(life, c.Close)
@@ -155,6 +165,10 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		return nil
 	}
 	switch {
+	case v.info.Protocol != 0 && v.info.Protocol != proto.Version:
+		m.stopWatch(key)
+		m.watches[key] = &daemonWatch{item: w.item, incompatible: true}
+		return nil
 	case v.refused:
 		// A refusal is unauthenticated. Stop retrying, but retain the credential.
 		m.stopWatch(key)
@@ -167,7 +181,10 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		w.conn = v.conn
 		s.recentPages.cancel()
 		s.skew = v.skew
-		// Preserve the last foreground identity for session reattachment.
+		if s.watchOnly && s.local {
+			s.url = v.conn.URL()
+		}
+		// A previously visited host keeps its last foreground identity.
 		s.info.Features = v.info.Features
 		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
 	}
@@ -190,12 +207,10 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 			page = m.loadRecent(s, "")
 		}
 	default:
-		if s == m.workspace {
-			m.updateRecents(func() { s.running = v.live })
-		} else {
+		m.updateSideChoices(func() {
 			s.running = v.live
-		}
-		m.updateParked(s, v.info, v.live)
+			m.updateParked(s, v.info, v.live)
+		})
 	}
 	return tea.Batch(page, func() tea.Msg { return watchNext(w, v.conn, v.info, false, cwd) })
 }
@@ -229,7 +244,9 @@ func (m *Model) hostLabel(key, url, hostname string, local bool) string {
 // hostNames labels the foreground daemon and every parked one in Active.
 // Daemons with the same label are told apart by their address.
 func (m *Model) hostNames(parked []*daemonScope, foreground bool) map[string]string {
-	if len(parked) == 0 || len(parked) == 1 && !foreground {
+	// Even the only visible row needs a host label if it came from a
+	// startup watch, or the selected chat is outside the workspace.
+	if m.workspace == nil && (len(parked) == 0 || len(parked) == 1 && !foreground && !parked[0].watchOnly) {
 		return nil
 	}
 	type host struct {
@@ -281,10 +298,10 @@ func (m *Model) closeParked(s *daemonScope, t *tab) tea.Cmd {
 	rememberClosed(&s.closedLive, t)
 	delete(s.cards, t)
 	s.tabs = slices.Delete(s.tabs, i, i+1)
-	if len(s.tabs) == 0 {
+	if len(s.tabs) == 0 && !s.watchOnly {
 		s.tabs = []*tab{m.allocTab(s.cwd)}
 	}
-	if s.cur == t {
+	if s.cur == t && len(s.tabs) > 0 {
 		s.cur = s.tabs[min(i, len(s.tabs)-1)]
 	}
 	return nil
@@ -315,8 +332,25 @@ func pruneClosed(closed map[string]bool, live []proto.SessionInfo) {
 }
 
 func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto.SessionInfo) {
-	pruneClosed(s.closedLive, live)
 	same := info.StartedAt != 0 && info.StartedAt == s.info.StartedAt && info.PID == s.info.PID
+	// Only a never-visited host can adopt the watch's process identity.
+	// Old handles cannot match in a new process and are pruned below.
+	if s.watchOnly {
+		if !same {
+			s.closedLive = nil
+		}
+		s.info = info
+	}
+	canUseHandles := same || s.watchOnly && info.StartedAt != 0
+	if same && len(s.closedLive) > 0 {
+		// A closed fileless row can gain a stable ID during the same run.
+		for _, r := range live {
+			if k := historyKey(r.LogicalID, r.File); k != "" && s.closedLive[r.Session] {
+				s.closedLive[k] = true
+			}
+		}
+	}
+	pruneClosed(s.closedLive, live)
 	// A restarted daemon may have reused a handle for unrelated work.
 	// Keep the last foreground identity so retried can reattach safely.
 	active := make(map[*tab]string)
@@ -330,7 +364,7 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		}
 	}
 	for _, r := range live {
-		if r.Hidden || r.Session == "" {
+		if r.Session == "" {
 			continue
 		}
 		stable := historyKey(r.LogicalID, r.File)
@@ -338,9 +372,15 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		if t == nil {
 			t = byKey["handle:"+r.Session]
 		}
+		if r.Hidden {
+			if s.watchOnly {
+				delete(s.cards, t)
+			}
+			continue
+		}
 		status := runningStatus(r)
 		if t == nil {
-			if status == "" || s.closedLive[cmp.Or(stable, r.Session)] || stable == "" && !same {
+			if status == "" || s.closedLive[cmp.Or(stable, r.Session)] || stable == "" && !canUseHandles {
 				continue
 			}
 			t = m.allocTab(r.Cwd)
@@ -349,12 +389,20 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 			// other cards reopen by stable identity on the next visit.
 			if stable == "" {
 				t.session = r.Session
+				byKey["handle:"+r.Session] = t
 			}
 			s.tabs = append(s.tabs, t)
 		} else if t.logicalID == "" && t.file == "" && stable != "" {
 			// A fileless session may have acquired a durable identity while
 			// this daemon was parked. Retain it even after a subsequent restart.
 			t.logicalID, t.file = r.LogicalID, r.File
+			if s.watchOnly {
+				delete(byKey, "handle:"+t.session)
+				t.session = ""
+			}
+		}
+		if stable != "" {
+			byKey[stable] = t
 		}
 		card := s.cards[t]
 		card.title = cmp.Or(line(liveTitle(r)), card.title, m.tr("Untitled session", "未命名会话"))
@@ -365,6 +413,20 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		}
 		s.cards[t] = card
 		active[t] = status
+	}
+	if s.watchOnly {
+		// Only unopened summaries can be discarded. Visited hosts may
+		// have local drafts or unresolved operations in these tabs.
+		s.tabs = slices.DeleteFunc(s.tabs, func(t *tab) bool {
+			if _, ok := s.cards[t]; !ok {
+				return true
+			}
+			if _, present := active[t]; !present && historyKey(t.logicalID, t.file) == "" {
+				delete(s.cards, t)
+				return true
+			}
+			return false
+		})
 	}
 	for t, card := range s.cards {
 		status := active[t]

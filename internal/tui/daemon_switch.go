@@ -61,6 +61,7 @@ type daemonScope struct {
 	startup, startupHistory   bool
 	historyOffset             int
 	visited, openedLive       bool
+	watchOnly                 bool // restored in the background, never selected in this run
 	closedLive                map[string]bool
 	cards                     map[*tab]parkedCard
 }
@@ -118,6 +119,11 @@ func (m *Model) loadScope(s *daemonScope) {
 	m.startup, m.startupHistory = s.startup, s.startupHistory
 	m.side.historyOffset = s.historyOffset
 	m.visited, m.openedLive, m.closedLive = s.visited, s.openedLive, s.closedLive
+	if s.watchOnly {
+		// Give the first foreground visit the usual unlisted draft.
+		// activateCard may select one of the live rows immediately after.
+		m.cur = m.addTab("")
+	}
 }
 
 // freshScope starts a daemon never visited in this run: one draft, no
@@ -286,7 +292,7 @@ func (m *Model) dialerFor(it daemonItem) (dial Dialer, found bool, err error) {
 	target := DaemonTarget{Local: it.local}
 	if !it.local {
 		target.URL = it.url
-		if target.Token, err = config.SavedDaemonToken(it.url); err != nil || target.Token == "" {
+		if target.Token, err = config.SavedDaemonToken(it.url); err != nil || !client.ValidDeviceCredential(target.Token) {
 			return nil, false, err
 		}
 	}
@@ -336,10 +342,9 @@ func (m *Model) useDaemon(it daemonItem) tea.Cmd {
 	return m.switchDaemon(it.key, it.local, it.url, dial)
 }
 
-// daemonItems lists the daemons besides the current one: this machine's
-// daemon (when there is one), the startup daemon, then the saved
-// addresses. Credentials are only checked for presence, never read out.
-func (m *Model) daemonItems(saved []string) []daemonItem {
+// Build the menu once. A startup flag can connect a host in this run,
+// but only a saved pairing can opt it into future background connections.
+func (m *Model) daemonItems(st *daemonMenu, saved []string) []daemonItem {
 	workspace := m.sidebarScope()
 	cur := workspace.key
 	var out []daemonItem
@@ -351,24 +356,27 @@ func (m *Model) daemonItems(saved []string) []daemonItem {
 		seen[it.key] = true
 		out = append(out, it)
 	}
-	if !workspace.local && (m.opts.DaemonLocal || m.startKey == config.LocalDaemonAliasKey || m.parked[config.LocalDaemonAliasKey] != nil ||
-		(m.opts.LocalAvailable != nil && m.opts.LocalAvailable())) {
+	if !workspace.local && (m.opts.DaemonLocal || m.startKey == config.LocalDaemonAliasKey || m.parked[config.LocalDaemonAliasKey] != nil || st.followed[config.LocalDaemonAliasKey] ||
+		(m.opts.LocalAddress != nil && m.opts.LocalAddress() != "")) {
 		add(daemonItem{key: config.LocalDaemonAliasKey, local: true, ready: true})
 	}
 	tokensOK := true
 	for _, u := range saved {
 		k := config.DaemonAliasKey(u, false)
-		if k == "" || seen[k] || m.sameEndpoint(u) {
+		if k == "" || seen[k] && k != cur {
 			continue
 		}
-		ready := k == m.startKey && m.startDial != nil
-		if !ready && tokensOK {
+		if tokensOK {
 			tok, err := config.SavedDaemonToken(u)
 			if err != nil {
 				tokensOK = false
 			}
-			ready = tok != ""
+			st.paired[k] = client.ValidDeviceCredential(tok) && client.AddressAllowed(u)
 		}
+		if m.sameEndpoint(u) {
+			continue
+		}
+		ready := st.paired[k] || k == m.startKey && m.startDial != nil
 		// The current chat connection cannot be deleted under an active tab.
 		add(daemonItem{key: k, url: u, saved: k != m.daemonKey(), ready: ready || k == m.daemonKey()})
 	}

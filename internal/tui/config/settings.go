@@ -70,6 +70,7 @@ type Preferences struct {
 		TerminalMode                                                preferenceValue[*string]
 		TerminalWidth, TerminalHeight                               preferenceValue[*int]
 		HiddenPluginMeters, HiddenPluginSidebar                     preferenceValue[[]string]
+		DaemonFollowAtStartup                                       preferenceValue[[]string]
 		Dashboard, DashboardWelcome, DaemonBookmarks, DaemonAliases json.RawMessage
 	}
 	err error

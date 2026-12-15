@@ -164,12 +164,12 @@ func (m *Model) setSideRunning(live []proto.SessionInfo) {
 		m.running = live
 		return
 	}
-	m.updateRecents(func() { m.running = live })
+	m.updateSideChoices(func() { m.running = live })
 }
 
-// Follow the selected RECENTS identity, or focus New session if it disappeared.
-// This applies to live changes even when chatting on a different daemon.
-func (m *Model) updateRecents(update func()) {
+// Follow the selected RECENTS entry or Active card across live updates.
+// If it disappeared, focus New session instead of another host's tab.
+func (m *Model) updateSideChoices(update func()) {
 	if !m.sideFocus {
 		update()
 		return
@@ -177,17 +177,20 @@ func (m *Model) updateRecents(update func()) {
 	before := m.sideChoices()
 	at := min(max(0, m.choice), before.last())
 	update()
-	after := m.sideEntries()
+	after := m.sideChoices()
 	switch {
 	case at == 0:
 		m.choice = 0
-	case at >= before.newRow():
-		m.choice = at + len(after) - len(before.recent)
+	case at == before.newRow():
+		m.choice = after.newRow()
+	case at > before.newRow():
+		t := before.open[at-before.newRow()-1]
+		m.choice = after.newRow() + 1 + slices.Index(after.open, t)
 	default:
 		key := before.recent[at-1].key()
-		i := slices.IndexFunc(after, func(e sideEntry) bool { return e.key() == key })
+		i := slices.IndexFunc(after.recent, func(e sideEntry) bool { return e.key() == key })
 		if i < 0 {
-			i = len(after)
+			i = len(after.recent)
 		}
 		m.choice = i + 1
 	}
@@ -445,7 +448,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 			projects = scope.projects
 			started, skew = card.started, scope.skew
 			host = names[scope.key]
-			if w := m.watches[scope.key]; w != nil && (w.refused || w.retry > 0) {
+			if w := m.watches[scope.key]; w != nil && (w.refused || w.incompatible || w.retry > 0) {
 				status = "error" // the marker shows it; the detail line keeps its layout
 			}
 		} else {

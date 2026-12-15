@@ -71,7 +71,7 @@ func AddDaemonBookmark(raw string) error {
 
 // RemoveDaemonBookmark removes the saved address raw and, when no remaining
 // saved address shares its endpoint, that endpoint's name and remembered
-// token. Both tui.json keys are replaced in one write; the token is removed
+// token and startup preference. The preferences change in one write. The token is removed
 // first and restored if tui.json cannot be written, so it never outlives
 // its last address. A missing address leaves the file untouched; the
 // local daemon's name and other daemons are never removed.
@@ -102,6 +102,9 @@ func RemoveDaemonBookmark(raw string) error {
 	}
 	if shared {
 		return savePrefs(updates)
+	}
+	if err := prefs.forgetFollow(key, updates); err != nil {
+		return err
 	}
 	return commitWithToken(key, "", updates)
 }

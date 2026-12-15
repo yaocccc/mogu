@@ -126,7 +126,7 @@ func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListR
 	}
 	p.busy = false
 	at := slices.IndexFunc(p.pages, func(page recentChunk) bool { return page.cursor == cursor })
-	m.updateRecents(func() {
+	m.updateSideChoices(func() {
 		if at < 0 {
 			if cursor == "" {
 				*rows = nil

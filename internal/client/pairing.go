@@ -213,7 +213,7 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 		return fail(ErrPairProtocol)
 	case done.State != proto.PairApproved:
 		return fail(ErrPairRejected)
-	case !validCredential(done.Credential) || !validDeviceID(done.DeviceID):
+	case !ValidDeviceCredential(done.Credential) || !validDeviceID(done.DeviceID):
 		return fail(ErrPairProtocol)
 	}
 	return done.Credential, nil
@@ -298,8 +298,9 @@ func validCheck(s string) bool {
 	return len(s) == 6 && strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) < 0
 }
 
-// validCredential: the prefix, then URL-safe base64 characters.
-func validCredential(s string) bool {
+// ValidDeviceCredential checks the format of a pairing credential without
+// dialing. Only a successful handshake can confirm it is still accepted.
+func ValidDeviceCredential(s string) bool {
 	rest, ok := strings.CutPrefix(s, CredentialPrefix)
 	return ok && len(s) <= maxCredentialBytes && len(rest) >= minCredentialBytes && urlSafe(rest)
 }

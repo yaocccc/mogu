@@ -81,7 +81,7 @@ func dial(ctx context.Context, address, token string) (*Client, int, error) {
 	if err != nil {
 		return nil, 0, errDaemonURL
 	}
-	if !validCredential(token) {
+	if !ValidDeviceCredential(token) {
 		return nil, 0, ErrNotPaired
 	}
 	if u.Path == "" || u.Path == "/" {
