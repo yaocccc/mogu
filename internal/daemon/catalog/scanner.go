@@ -288,6 +288,9 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		}
 		complete := res == nil && ctx.Err() == nil
 		for _, t := range tokens {
+			if st != nil {
+				defer st.releaseScan(t)
+			}
 			if e := j.FinishScan(end, t, complete); e != nil {
 				res = errors.Join(res, e)
 			}
@@ -362,7 +365,7 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 					change()
 				}
 			}
-			if parent != nil {
+			if parent != nil && !st.parentKnown(tokens[m.Key.Namespace], *parent, l.ParentID) {
 				parents[m.Key] = *parent
 			}
 		}

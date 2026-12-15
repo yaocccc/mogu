@@ -10,7 +10,10 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-const dropListClock = `DROP TABLE native_dispatch;DROP TABLE turn_targets;DROP TRIGGER list_insert;DROP TRIGGER list_delete;DROP TRIGGER list_move;DROP TABLE list_clock;`
+// Restore the exact historical declarations before constructing pre-v9 fixtures.
+const restoreV8 = `ALTER TABLE native_sessions ADD COLUMN discovery_batch INTEGER NOT NULL DEFAULT 0;
+DROP TABLE discovery_roots;` + oldDiscoveryState + ";"
+const dropListClock = restoreV8 + `DROP TABLE native_dispatch;DROP TABLE turn_targets;DROP TRIGGER list_insert;DROP TRIGGER list_delete;DROP TRIGGER list_move;DROP TABLE list_clock;`
 
 func TestReviewListCursor(t *testing.T) {
 	for _, change := range []string{"scan", "activity", "hide", "restore", "cwd", "filter", "stable"} {

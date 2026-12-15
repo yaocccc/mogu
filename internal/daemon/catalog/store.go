@@ -33,6 +33,11 @@ type Store struct {
 	digestKey []byte
 	closeOnce sync.Once
 	closeErr  error
+
+	// Fence scan generations, snapshots and positive observations together.
+	// Never held across calls to native drivers.
+	scanMu sync.Mutex
+	scans  map[scanScope]*scanPass
 }
 type Logical struct {
 	ID, RawCWD, CWD, Name, ParentID, SelectedRoute, Thinking string
@@ -212,11 +217,15 @@ func scanMember(r row) (m Member, err error) {
 	return
 }
 
+func logicalDest(v *Logical) []any {
+	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.HistorySeq, &v.Hidden, &v.Created, &v.Activity}
+}
+
 // Reuse scan destinations within one query. Logical has only scalar fields,
 // so each successful scan returns an independent value for the result slice.
 func logicalScanner() func(row) (Logical, error) {
 	var v Logical
-	dest := []any{&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.HistorySeq, &v.Hidden, &v.Created, &v.Activity}
+	dest := logicalDest(&v)
 	return func(r row) (Logical, error) {
 		err := r.Scan(dest...)
 		return v, err
@@ -385,10 +394,23 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 	if err = validate(instance, m); err != nil {
 		return
 	}
-	err = s.write(ctx, func(tx *writeTx) error {
-		if scan != nil {
-			tx.require(true, ErrStaleScan, `SELECT EXISTS(SELECT 1 FROM discovery_state WHERE instance=? AND namespace=? AND generation=? AND availability='scanning')`, scan.Instance, scan.Namespace, scan.Generation)
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if err = ctx.Err(); err != nil {
+		return
+	}
+	if scan != nil {
+		p := s.pass(*scan, false)
+		if p == nil {
+			return Logical{}, false, ErrStaleScan
 		}
+		if row := p.rows[m.Key]; row != nil && row.alias && (row.availability == "deleted" || row.availability == observedAvailability(row.logical, m)) {
+			s.markSeen(instance, m.Key, row.logical, row.availability, false)
+			return row.logical, false, nil
+		}
+	}
+	var created bool
+	err = s.write(ctx, func(tx *writeTx) error {
 		key := keyID(m.Key)
 		id, found := tx.findOwner(key)
 		if tx.err != nil {
@@ -409,24 +431,30 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 			if err := tx.attach(id, instance, m, "discovery"); err != nil {
 				return err
 			}
-			changed = true
+			changed, created = true, true
 		} else {
 			tx.rememberAlias(key, instance)
 		}
 		v = tx.logical(id)
-		availability := "available"
-		if v.CWD != canon(m.CWD) {
-			availability = "cwd_changed"
-		}
+		availability := observedAvailability(v, m)
 		n := tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
 		changed = changed || n != 0
-		tx.exec(`UPDATE native_sessions SET discovery_batch=d.generation FROM discovery_state d WHERE native_key=? AND d.instance=native_sessions.instance AND d.namespace=native_sessions.namespace AND discovery_batch<d.generation`, key)
 		return tx.err
 	})
 	if err != nil {
 		return Logical{}, false, err
 	}
+	if v.ID != "" {
+		s.markSeen(instance, m.Key, v, observedAvailability(v, m), created)
+	}
 	return
+}
+
+func observedAvailability(v Logical, m driver.Metadata) string {
+	if v.CWD != canon(m.CWD) {
+		return "cwd_changed"
+	}
+	return "available"
 }
 
 // Claim is only used to construct legacy mixed-session fixtures. New sessions

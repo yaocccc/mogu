@@ -19,18 +19,21 @@ import (
 const appID = 0x4d4f4755
 const schemaVersion = len(schema) - 1
 
+const oldNativeSessions = `CREATE TABLE native_sessions(native_key TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, driver TEXT NOT NULL, namespace TEXT NOT NULL, native_id TEXT NOT NULL, discriminator TEXT NOT NULL, instance TEXT NOT NULL, locator TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', confirmed_tail TEXT NOT NULL DEFAULT '', availability TEXT NOT NULL DEFAULT 'available', source TEXT NOT NULL, discovery_batch INTEGER NOT NULL DEFAULT 0, UNIQUE(driver,namespace,native_id,discriminator), UNIQUE(logical_id,native_key))`
+const oldDiscoveryState = `CREATE TABLE discovery_state(instance TEXT NOT NULL, namespace TEXT NOT NULL, generation INTEGER NOT NULL, complete INTEGER NOT NULL CHECK(complete IN(0,1)), availability TEXT NOT NULL, incremental_position TEXT NOT NULL DEFAULT '', PRIMARY KEY(instance,namespace))`
+
 // The schema text is part of the format. Validation and migration must agree
 // on the exact tables, indexes and triggers introduced by each version.
 var schema = [...][]string{
 	1: {
 		`CREATE TABLE logical_sessions(logical_id TEXT PRIMARY KEY NOT NULL, raw_cwd TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', parent_logical_id TEXT REFERENCES logical_sessions, selected_route TEXT NOT NULL DEFAULT '', selected_thinking TEXT NOT NULL DEFAULT '', selection_version INTEGER NOT NULL DEFAULT 0 CHECK(selection_version>=0), last_bound_native TEXT, history_seq INTEGER NOT NULL DEFAULT 0 CHECK(history_seq>=0), state TEXT NOT NULL CHECK(state IN ('creating','visible')), created INTEGER NOT NULL, activity INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN(0,1)))`,
-		`CREATE TABLE native_sessions(native_key TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, driver TEXT NOT NULL, namespace TEXT NOT NULL, native_id TEXT NOT NULL, discriminator TEXT NOT NULL, instance TEXT NOT NULL, locator TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', confirmed_tail TEXT NOT NULL DEFAULT '', availability TEXT NOT NULL DEFAULT 'available', source TEXT NOT NULL, discovery_batch INTEGER NOT NULL DEFAULT 0, UNIQUE(driver,namespace,native_id,discriminator), UNIQUE(logical_id,native_key))`,
+		oldNativeSessions,
 		`CREATE TABLE segments(segment_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK(ordinal>=0), native_key TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '', after_cursor TEXT NOT NULL DEFAULT '', through_cursor TEXT NOT NULL DEFAULT '', fingerprint TEXT NOT NULL DEFAULT '', seq_start INTEGER NOT NULL DEFAULT 0, seq_end INTEGER NOT NULL DEFAULT 0 CHECK(seq_end>=seq_start), state TEXT NOT NULL CHECK(state IN ('open','sealed')), UNIQUE(logical_id,ordinal), FOREIGN KEY(logical_id,native_key) REFERENCES native_sessions(logical_id,native_key))`,
 		`CREATE TABLE member_instances(native_key TEXT NOT NULL REFERENCES native_sessions, instance TEXT NOT NULL, PRIMARY KEY(native_key,instance))`,
 		`CREATE UNIQUE INDEX one_open ON segments(logical_id) WHERE state='open'`,
 		`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', expected_version INTEGER NOT NULL DEFAULT 0, source_native TEXT, target_native TEXT, stage TEXT NOT NULL, native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(logical_id,operation_id))`,
 		`CREATE TABLE transfers(transfer_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL, operation_id TEXT NOT NULL, target_native TEXT NOT NULL, seq_start INTEGER NOT NULL, seq_end INTEGER NOT NULL CHECK(seq_end>=seq_start), source_version TEXT NOT NULL, included_ranges TEXT NOT NULL, omitted_ranges TEXT NOT NULL, method TEXT NOT NULL, budget INTEGER NOT NULL CHECK(budget>=0), digest BLOB NOT NULL, native_receipt TEXT NOT NULL, dedup_map TEXT NOT NULL, result TEXT NOT NULL, FOREIGN KEY(logical_id,operation_id) REFERENCES operations(logical_id,operation_id), FOREIGN KEY(logical_id,target_native) REFERENCES native_sessions(logical_id,native_key))`,
-		`CREATE TABLE discovery_state(instance TEXT NOT NULL, namespace TEXT NOT NULL, generation INTEGER NOT NULL, complete INTEGER NOT NULL CHECK(complete IN(0,1)), availability TEXT NOT NULL, incremental_position TEXT NOT NULL DEFAULT '', PRIMARY KEY(instance,namespace))`,
+		oldDiscoveryState,
 		`CREATE TABLE create_intents(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, instance TEXT NOT NULL, driver TEXT NOT NULL, namespace TEXT NOT NULL, cwd TEXT NOT NULL, reserved_key TEXT NOT NULL)`,
 		`CREATE INDEX pending_namespace ON create_intents(driver,namespace,cwd)`,
 		`CREATE TABLE uncertain_candidates(operation_id TEXT NOT NULL REFERENCES create_intents ON DELETE CASCADE, native_key TEXT NOT NULL, PRIMARY KEY(operation_id,native_key))`,
@@ -66,6 +69,8 @@ var schema = [...][]string{
 	7: {`CREATE TABLE turn_targets(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, segment_id TEXT NOT NULL REFERENCES segments, dispatched INTEGER NOT NULL)`},
 	// Only receipt metadata. The target need not retain the source session.
 	8: {`CREATE TABLE native_dispatch(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, origin_id TEXT NOT NULL DEFAULT '', dispatched INTEGER)`},
+	// A scan's progress and membership are ephemeral. Only retain the root pin.
+	9: {`CREATE TABLE discovery_roots(instance TEXT NOT NULL, namespace TEXT NOT NULL, root_id TEXT NOT NULL, storage_changed INTEGER NOT NULL CHECK(storage_changed IN(0,1)), PRIMARY KEY(instance,namespace))`},
 }
 
 func checkSchema(ctx context.Context, q querier, version int) error {
@@ -74,6 +79,11 @@ func checkSchema(ctx context.Context, q querier, version int) error {
 		for _, stmt := range changes {
 			expected[stmt] = true
 		}
+	}
+	if version >= 9 {
+		delete(expected, oldDiscoveryState)
+		delete(expected, oldNativeSessions)
+		expected[strings.Replace(oldNativeSessions, "discovery_batch INTEGER NOT NULL DEFAULT 0, ", "", 1)] = true
 	}
 	rows, err := q.QueryContext(ctx, `SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'`)
 	if err != nil {
@@ -190,6 +200,12 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 				for _, stmt := range schema[n] {
 					tx.exec(stmt)
 				}
+				if n == 9 {
+					tx.exec(`INSERT INTO discovery_roots SELECT instance,namespace,incremental_position,availability='storage_changed'
+						FROM discovery_state WHERE incremental_position<>'' OR availability='storage_changed'`)
+					tx.exec(`DROP TABLE discovery_state`)
+					tx.exec(`ALTER TABLE native_sessions DROP COLUMN discovery_batch`)
+				}
 				if n == 6 {
 					tx.exec(`INSERT INTO list_clock VALUES(1,1)`)
 				}
@@ -199,7 +215,10 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 				tx.exec(`INSERT INTO tail_fences SELECT logical_id,operation_id FROM operations WHERE stage='acknowledged'`)
 			}
 			tx.exec(fmt.Sprintf("PRAGMA user_version=%d", schemaVersion))
-			return tx.err
+			if tx.err != nil {
+				return tx.err
+			}
+			return checkSchema(ctx, tx.raw, schemaVersion)
 		})
 		if err != nil {
 			return err

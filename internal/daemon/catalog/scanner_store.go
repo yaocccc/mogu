@@ -11,94 +11,109 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// A local store can authenticate its storage directory independently of an
-// individual file. Keep that identity across daemon restarts in the optional
-// incremental position, never an adapter's transient pagination token. Lost
-// mounts or replaced directories invalidate the pass, not every session.
 func (s *Store) beginRootScan(ctx context.Context, instance, ns, rootID string) (ScanToken, error) {
-	t := ScanToken{Instance: instance, Namespace: ns}
-	if !valid(instance, 256) || instance == "" || !valid(ns, 8192) || ns == "" || !valid(rootID, 256) {
-		return t, errors.New("invalid discovery root")
+	return s.beginScan(ctx, instance, ns, &rootID)
+}
+
+// The root pin survives restarts. A missing mount or replaced directory
+// invalidates the pass, not every session. Write only on a real transition.
+func (s *Store) pinRoot(ctx context.Context, instance, ns, rootID string) error {
+	if !valid(rootID, 256) {
+		return errors.New("invalid discovery root")
 	}
-	var state string
-	err := s.db.QueryRowContext(ctx, `INSERT INTO discovery_state(instance,namespace,generation,complete,availability,incremental_position) VALUES(?,?,1,0,'scanning',?) ON CONFLICT(instance,namespace) DO UPDATE SET generation=generation+1,complete=0,availability=CASE WHEN incremental_position='' OR incremental_position=excluded.incremental_position THEN 'scanning' ELSE 'storage_changed' END, incremental_position=CASE WHEN incremental_position='' THEN excluded.incremental_position ELSE incremental_position END RETURNING generation,availability`, instance, ns, rootID).Scan(&t.Generation, &state)
-	if err == nil && state != "scanning" {
-		err = driver.ErrHistory
+	var pinned string
+	var changed bool
+	err := s.db.QueryRowContext(ctx, `SELECT root_id,storage_changed FROM discovery_roots WHERE instance=? AND namespace=?`, instance, ns).Scan(&pinned, &changed)
+	if errors.Is(err, sql.ErrNoRows) {
+		if rootID == "" {
+			return nil
+		}
+		_, err = s.db.ExecContext(ctx, `INSERT INTO discovery_roots VALUES(?,?,?,0)`, instance, ns, rootID)
+		return err
 	}
-	return t, err
+	if err != nil {
+		return err
+	}
+	mismatch := pinned != rootID
+	if mismatch != changed {
+		if _, err = s.db.ExecContext(ctx, `UPDATE discovery_roots SET storage_changed=? WHERE instance=? AND namespace=?`, mismatch, instance, ns); err != nil {
+			return err
+		}
+	}
+	if mismatch {
+		return driver.ErrHistory
+	}
+	return nil
 }
 
 func (s *Store) scanNamespaces(ctx context.Context, instance string) ([]string, error) {
-	return collect(ctx, s.db, nil, scalar[string], `SELECT namespace FROM discovery_state WHERE instance=? UNION SELECT namespace FROM native_sessions WHERE instance=?`, instance, instance)
+	return collect(ctx, s.db, nil, scalar[string], `SELECT namespace FROM native_sessions WHERE instance=?
+		UNION SELECT n.namespace FROM native_sessions n JOIN member_instances m USING(native_key) WHERE m.instance=?`, instance, instance)
 }
 
-// Close the result set before making any native call. NoteMissing rechecks
-// this generation and ownership in its own transaction. No absence inferred
-// from pagination, a missing root, or a timeout can delete an index entry.
+// Take the difference only after a complete walk. A missing entry is only
+// a candidate: a fresh targeted probe must still authenticate its absence.
 func (s *Store) checkAbsent(ctx context.Context, t ScanToken, p metadataProbe, changed func()) error {
-	type candidate struct {
-		id string
-		k  driver.NativeKey
+	s.scanMu.Lock()
+	pass := s.pass(t, true)
+	if pass == nil {
+		s.scanMu.Unlock()
+		return ErrStaleScan
 	}
-	scan := func(r row) (v candidate, err error) {
-		v.k.Namespace = t.Namespace
-		err = r.Scan(&v.id, &v.k.Kind, &v.k.ID, &v.k.Discriminator)
-		return
+	var absent []driver.NativeKey
+	for k, v := range pass.rows {
+		if v.candidate(t) {
+			absent = append(absent, k)
+		}
 	}
-	after := ""
+	s.scanMu.Unlock()
 	var first error
-	for {
-		// An empty native thread may never enter the backend's list. Do not
-		// probe omitted members of hidden sessions on every background pass.
-		// Restoring a session triggers a refresh and re-enables these checks.
-		batch, e := collect(ctx, s.db, nil, scan, `SELECT n.native_key,n.driver,n.native_id,n.discriminator
-			FROM native_sessions n JOIN logical_sessions l ON l.logical_id=n.logical_id
-			WHERE l.hidden=0 AND n.instance=? AND n.namespace=? AND n.discovery_batch<?
-			AND n.availability NOT IN ('missing','storage_changed','deleted') AND n.native_key>?
-			ORDER BY n.native_key LIMIT 128`, t.Instance, t.Namespace, t.Generation, after)
-		if e != nil {
-			return e
+	for _, k := range absent {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if len(batch) == 0 {
-			return first
+		probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		e := p.ProbeMetadata(probeCtx, k)
+		if deadline := probeCtx.Err(); deadline != nil {
+			e = deadline
 		}
-		for _, v := range batch {
-			if e = ctx.Err(); e != nil {
-				return e
+		replaced := false
+		if k.Kind == "pi" && errors.Is(e, driver.ErrHistory) && probeCtx.Err() == nil {
+			// ErrHistory alone can mean a temporary read or root failure.
+			// Require a different inode seen at this exact locator in this
+			// pass, then positively authenticate that replacement again.
+			if other, ok := s.replacement(t, k); ok {
+				replaced = p.ProbeMetadata(probeCtx, other) == nil && probeCtx.Err() == nil
 			}
-			probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			e = p.ProbeMetadata(probeCtx, v.k)
-			if deadline := probeCtx.Err(); deadline != nil {
-				e = deadline
-			}
-			replaced := false
-			if v.k.Kind == "pi" && errors.Is(e, driver.ErrHistory) && probeCtx.Err() == nil {
-				// ErrHistory alone can mean a temporary read or root failure.
-				// Require a different inode observed at this exact locator in
-				// this pass, then positively authenticate the candidate again.
-				tag, rel, ok := strings.Cut(v.k.Discriminator, ":")
-				if ok && tag != "" && rel != "" {
-					other := driver.NativeKey{Kind: "pi", Namespace: t.Namespace}
-					x := s.db.QueryRowContext(probeCtx, `SELECT native_id,discriminator FROM native_sessions WHERE instance=? AND namespace=? AND driver='pi' AND discovery_batch=? AND substr(discriminator,instr(discriminator,':')+1)=? AND substr(discriminator,1,instr(discriminator,':')-1)<>? LIMIT 1`, t.Instance, t.Namespace, t.Generation, rel, tag).Scan(&other.ID, &other.Discriminator)
-					if x == nil {
-						replaced = p.ProbeMetadata(probeCtx, other) == nil && probeCtx.Err() == nil
-					} else if !errors.Is(x, sql.ErrNoRows) {
-						e = x
-					}
+		}
+		cancel()
+		var ch bool
+		if replaced {
+			ch, e = s.noteUnavailable(ctx, t, k, "storage_changed")
+		} else if errors.Is(e, driver.ErrNotFound) {
+			ch, e = s.NoteMissing(ctx, t, k, e)
+		}
+		if ch {
+			changed()
+		}
+		first = cmp.Or(first, e)
+	}
+	return first
+}
+
+func (s *Store) replacement(t ScanToken, old driver.NativeKey) (driver.NativeKey, bool) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	tag, rel, _ := strings.Cut(old.Discriminator, ":")
+	if p := s.pass(t, true); p != nil && tag != "" && rel != "" {
+		for k, v := range p.rows {
+			if k.Kind == "pi" && v.owner == t.Instance && v.seen && v.availability == "available" {
+				other, path, _ := strings.Cut(k.Discriminator, ":")
+				if path == rel && other != "" && other != tag {
+					return k, true
 				}
 			}
-			cancel()
-			var ch bool
-			if replaced {
-				ch, e = s.noteUnavailable(ctx, t, v.k, "storage_changed")
-			} else if errors.Is(e, driver.ErrNotFound) {
-				ch, e = s.NoteMissing(ctx, t, v.k, e)
-			}
-			if ch {
-				changed()
-			}
-			first = cmp.Or(first, e)
 		}
-		after = batch[len(batch)-1].id
 	}
+	return driver.NativeKey{}, false
 }

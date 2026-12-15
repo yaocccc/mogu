@@ -20,7 +20,7 @@ func TestNativeDispatchUpgradeKeepsLegacyTimeline(t *testing.T) {
 	before := segmentList(t, s, l.ID)
 	old, err := s.Transfers(ctx, l.ID)
 	require.NoError(t, err)
-	_, err = s.db.Exec("DROP TABLE native_dispatch; PRAGMA user_version=7")
+	_, err = s.db.Exec(restoreV8 + "DROP TABLE native_dispatch; PRAGMA user_version=7")
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 	s = testStore(t, dir)

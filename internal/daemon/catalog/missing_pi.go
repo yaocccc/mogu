@@ -42,9 +42,9 @@ func (s *Store) RecordMissingPiDeletion(ctx context.Context, row Logical, m Memb
 		}
 		tx.require(true, ErrConflict, `SELECT EXISTS(
 			SELECT 1 FROM logical_sessions l JOIN native_sessions n USING(logical_id)
-			JOIN discovery_state d USING(instance,namespace)
+			JOIN discovery_roots d USING(instance,namespace)
 			WHERE l.logical_id=? AND l.hidden=? AND l.state='visible'
-			AND n.native_key=? AND n.instance=? AND d.incremental_position=? AND d.availability<>'storage_changed'
+			AND n.native_key=? AND n.instance=? AND d.root_id=? AND d.storage_changed=0
 			AND `+piMutationSettled+`
 			AND NOT EXISTS(SELECT 1 FROM create_intents WHERE driver='pi' AND namespace=n.namespace AND reserved_key=?)
 		)`, row.ID, row.Hidden, keyID(k), m.Instance, rootID, path)

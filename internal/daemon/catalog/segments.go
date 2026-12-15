@@ -49,13 +49,20 @@ func (s *Store) Segments(ctx context.Context, id string) ([]Segment, error) {
 // locators. A new generation invalidates display hints, never a ledger proof.
 func (s *Store) SegmentScans(ctx context.Context, id string) ([]ScanToken, error) {
 	scan := func(r row) (t ScanToken, err error) {
-		err = r.Scan(&t.Instance, &t.Namespace, &t.Generation)
+		err = r.Scan(&t.Instance, &t.Namespace)
 		return
 	}
-	return collect(ctx, s.db, nil, scan, `SELECT DISTINCT d.instance,d.namespace,d.generation - (1-d.complete)
+	tokens, err := collect(ctx, s.db, nil, scan, `SELECT DISTINCT m.instance,n.namespace
 		FROM native_sessions n JOIN member_instances m USING(native_key)
-		JOIN discovery_state d ON d.instance=m.instance AND d.namespace=n.namespace
 		WHERE n.logical_id=? ORDER BY 1,2`, id)
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	for i, t := range tokens {
+		if p := s.scans[scanScope{t.Instance, t.Namespace}]; p != nil {
+			tokens[i].Generation = p.published
+		}
+	}
+	return tokens, err
 }
 
 // A native session has exactly one reference. Only legacy mixed histories

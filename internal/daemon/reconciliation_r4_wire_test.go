@@ -71,7 +71,12 @@ func TestColdPiRecoversLegacyNextSteerAndAccepted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = db.Exec(`UPDATE operations SET stage='accepted',error_category='' WHERE operation_id='ordinary'; DROP TABLE native_dispatch; DROP TABLE turn_targets; PRAGMA user_version=6`); err != nil {
+	// Recreate the v6 scan columns and root pins before exercising the upgrade.
+	if _, err = db.Exec(`ALTER TABLE native_sessions ADD COLUMN discovery_batch INTEGER NOT NULL DEFAULT 0;
+		CREATE TABLE discovery_state(instance TEXT NOT NULL, namespace TEXT NOT NULL, generation INTEGER NOT NULL, complete INTEGER NOT NULL CHECK(complete IN(0,1)), availability TEXT NOT NULL, incremental_position TEXT NOT NULL DEFAULT '', PRIMARY KEY(instance,namespace));
+		INSERT INTO discovery_state SELECT instance,namespace,1,1,CASE storage_changed WHEN 1 THEN 'storage_changed' ELSE 'available' END,root_id FROM discovery_roots;
+		DROP TABLE discovery_roots;
+		UPDATE operations SET stage='accepted',error_category='' WHERE operation_id='ordinary'; DROP TABLE native_dispatch; DROP TABLE turn_targets; PRAGMA user_version=6`); err != nil {
 		t.Fatal(err)
 	}
 	require.NoError(t, db.Close())

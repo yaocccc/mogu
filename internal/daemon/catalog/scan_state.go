@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -18,14 +17,85 @@ type ScanToken struct {
 
 var ErrStaleScan = errors.New("stale discovery scan")
 
-func (s *Store) BeginScan(ctx context.Context, instance, namespace string) (ScanToken, error) {
-	out := ScanToken{Instance: instance, Namespace: namespace}
-	if instance == "" || !valid(instance, 256) || namespace == "" || !valid(namespace, 8192) {
-		return out, errors.New("invalid scan namespace")
-	}
-	e := s.db.QueryRowContext(ctx, `INSERT INTO discovery_state(instance,namespace,generation,complete,availability) VALUES(?,?,1,0,'scanning') ON CONFLICT(instance,namespace) DO UPDATE SET generation=generation+1,complete=0,availability='scanning',incremental_position='' RETURNING generation`, instance, namespace).Scan(&out.Generation)
-	return out, e
+type scanScope struct{ instance, namespace string }
+
+type scanPass struct {
+	generation, published int64
+	rows                  map[driver.NativeKey]*scanEntry
 }
+
+type scanEntry struct {
+	logical             Logical
+	owner, availability string
+	alias, seen         bool
+}
+
+func (s *Store) BeginScan(ctx context.Context, instance, namespace string) (ScanToken, error) {
+	return s.beginScan(ctx, instance, namespace, nil)
+}
+
+// Snapshot membership before walking the backend. Sessions created later
+// aren't candidates for absence. Only the two counters outlive the pass.
+func (s *Store) beginScan(ctx context.Context, instance, ns string, rootID *string) (ScanToken, error) {
+	t := ScanToken{Instance: instance, Namespace: ns}
+	if instance == "" || !valid(instance, 256) || ns == "" || !valid(ns, 8192) {
+		return t, errors.New("invalid scan namespace")
+	}
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if s.scans == nil {
+		s.scans = make(map[scanScope]*scanPass)
+	}
+	scope := scanScope{instance, ns}
+	p := s.scans[scope]
+	if p == nil {
+		p = &scanPass{}
+		s.scans[scope] = p
+	}
+	p.generation++
+	p.rows = nil
+	t.Generation = p.generation
+	if rootID != nil {
+		if err := s.pinRoot(ctx, instance, ns, *rootID); err != nil {
+			return t, err
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT n.driver,n.native_id,n.discriminator,n.instance,n.availability,m.instance IS NOT NULL,`+logicalFields+`
+		FROM native_sessions n JOIN logical_sessions l USING(logical_id)
+		LEFT JOIN member_instances m ON m.native_key=n.native_key AND m.instance=?
+		WHERE n.namespace=? AND (n.instance=? OR m.instance IS NOT NULL)`, instance, ns, instance)
+	if err != nil {
+		return t, err
+	}
+	defer rows.Close()
+	snapshot := make(map[driver.NativeKey]*scanEntry)
+	var v scanEntry
+	k := driver.NativeKey{Namespace: ns}
+	dest := append([]any{&k.Kind, &k.ID, &k.Discriminator, &v.owner, &v.availability, &v.alias}, logicalDest(&v.logical)...)
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return t, err
+		}
+		entry := v
+		snapshot[k] = &entry
+	}
+	if err := rows.Err(); err != nil {
+		return t, err
+	}
+	p.rows = snapshot
+	return t, nil
+}
+
+// Caller holds scanMu. Completion publishes a generation to invalidate
+// in-memory timeline hints, not to certify absence.
+func (s *Store) pass(t ScanToken, complete bool) *scanPass {
+	p := s.scans[scanScope{t.Instance, t.Namespace}]
+	if p == nil || p.rows == nil || p.generation != t.Generation || (p.published == t.Generation) != complete {
+		return nil
+	}
+	return p
+}
+
 func (s *Store) ObserveScan(ctx context.Context, t ScanToken, m driver.Metadata) (Logical, bool, error) {
 	if m.Key.Namespace != t.Namespace || t.Generation <= 0 {
 		return Logical{}, false, ErrStaleScan
@@ -33,20 +103,61 @@ func (s *Store) ObserveScan(ctx context.Context, t ScanToken, m driver.Metadata)
 	return s.observe(ctx, t.Instance, m, &t)
 }
 
-// A partial/failed scan is evidence about the enumeration, not about a
-// specific native session. Finishing even a reliable scan alone marks none
-// missing. The caller must perform a targeted read-only existence probe.
-func (s *Store) FinishScan(ctx context.Context, t ScanToken, complete bool) error {
-	status := "incomplete"
-	if complete {
-		status = "available"
+// A positive observation from any alias, including a direct open during
+// a targeted probe, supersedes negative evidence for this native identity.
+func (s *Store) markSeen(instance string, k driver.NativeKey, l Logical, availability string, created bool) {
+	for scope, p := range s.scans {
+		if scope.namespace != k.Namespace || p.rows == nil {
+			continue
+		}
+		v := p.rows[k]
+		if v == nil {
+			if !created || scope.instance != instance {
+				continue
+			}
+			// A new Pi file can prove a replacement at a known locator.
+			v = &scanEntry{owner: instance}
+			p.rows[k] = v
+		}
+		v.seen = true
+		if v.availability != "deleted" {
+			v.availability = availability
+		}
+		v.logical = l
+		v.alias = v.alias || scope.instance == instance
 	}
-	r, e := s.db.ExecContext(ctx, `UPDATE discovery_state SET complete=?,availability=? WHERE instance=? AND namespace=? AND generation=? AND availability='scanning'`, complete, status, t.Instance, t.Namespace, t.Generation)
-	if e = updateOne(r, e); errors.Is(e, sql.ErrNoRows) {
+}
+
+func (s *Store) parentKnown(t ScanToken, parent driver.NativeKey, parentID string) bool {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	p := s.pass(t, false)
+	return p != nil && p.rows[parent] != nil && p.rows[parent].logical.ID == parentID
+}
+
+func (s *Store) FinishScan(ctx context.Context, t ScanToken, complete bool) error {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	p := s.pass(t, false)
+	if p == nil {
 		return ErrStaleScan
 	}
-	return e
+	if complete && ctx.Err() == nil {
+		p.published = t.Generation
+	} else {
+		p.rows = nil
+	}
+	return ctx.Err()
 }
+
+func (s *Store) releaseScan(t ScanToken) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if p := s.pass(t, true); p != nil {
+		p.rows = nil
+	}
+}
+
 func (s *Store) NoteMissing(ctx context.Context, t ScanToken, k driver.NativeKey, probeErr error) (bool, error) {
 	if !errors.Is(probeErr, driver.ErrNotFound) || k.Namespace != t.Namespace {
 		return false, errors.New("targeted not-found evidence required")
@@ -54,12 +165,33 @@ func (s *Store) NoteMissing(ctx context.Context, t ScanToken, k driver.NativeKey
 	return s.noteUnavailable(ctx, t, k, "missing")
 }
 
+func (v *scanEntry) candidate(t ScanToken) bool {
+	return v != nil && !v.seen && v.owner == t.Instance && !v.logical.Hidden &&
+		v.availability != "missing" && v.availability != "storage_changed" && v.availability != "deleted"
+}
+
 func (s *Store) noteUnavailable(ctx context.Context, t ScanToken, k driver.NativeKey, state string) (bool, error) {
-	var changed bool
-	err := s.write(ctx, func(tx *writeTx) error {
-		tx.require(true, ErrStaleScan, `SELECT EXISTS(SELECT 1 FROM discovery_state WHERE instance=? AND namespace=? AND generation=? AND complete=1)`, t.Instance, t.Namespace, t.Generation)
-		changed = tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND instance=? AND discovery_batch<? AND availability<>'deleted' AND availability<>?`, state, keyID(k), t.Instance, t.Generation, state) == 1
-		return tx.err
-	})
-	return changed, err
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	p := s.pass(t, true)
+	if p == nil {
+		return false, ErrStaleScan
+	}
+	v := p.rows[k]
+	if !v.candidate(t) {
+		return false, nil
+	}
+	// Revalidate ownership, visibility and the previous status at publication.
+	n, err := affected(s.db.ExecContext(ctx, `UPDATE native_sessions SET availability=?
+		WHERE native_key=? AND instance=? AND logical_id=? AND availability=?
+		AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=native_sessions.logical_id AND l.hidden=0)`,
+		state, keyID(k), t.Instance, v.logical.ID, v.availability))
+	if n > 0 {
+		for _, active := range s.scans {
+			if row := active.rows[k]; row != nil {
+				row.availability = state
+			}
+		}
+	}
+	return n > 0, err
 }
