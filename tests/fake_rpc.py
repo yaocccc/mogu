@@ -398,7 +398,16 @@ def run_started(message, images):
                 return
             message, images = started_queue.pop(0)
 
+def offer_context(index):
+    slot = f'fixture-context-{index}'
+    emit({'type': 'extension_ui_request', 'method': 'input', 'id': slot,
+          'title': 'mogu:plugin-snapshot:v1:context'})
+    return slot
+
+
 log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
+context_index = 1
+context_slot = offer_context(context_index) if CONTEXT else None
 threading.Thread(target=controls, daemon=True).start()
 try:
     for line in sys.stdin:
@@ -407,7 +416,17 @@ try:
         typ = c['type']
         data = {}
         if typ == 'extension_ui_response':
-            if c['id'] == 'queue-approval' and c.get('confirmed') is True:
+            if CONTEXT and c['id'] == context_slot:
+                context_index += 1
+                context_slot = offer_context(context_index)
+                request = json.loads(c['value'])
+                if request == {'id': request['id'], 'method': 'snapshot', 'params': None}:
+                    reply = {'id': request['id'], 'result': CONTEXT}
+                else:
+                    reply = {'id': request['id'], 'error': {'code': 'unavailable', 'message': 'Expected snapshot'}}
+                emit({'type': 'extension_ui_request', 'method': 'notify', 'notifyType': 'info',
+                      'message': 'pi-ui:rpc:v1:' + json.dumps(reply)})
+            elif c['id'] == 'queue-approval' and c.get('confirmed') is True:
                 queue_approved.set()
             elif pending_prompt and c['id'] == 'fixture-dialog':
                 emit({'type': 'response', 'command': 'prompt', 'id': pending_prompt,
@@ -458,8 +477,6 @@ try:
                 data['contextUsage'] = {'tokens': used, 'percent': 100 * used / window, 'contextWindow': window}
         elif typ == 'get_commands':
             commands = [{'name': 'pi-ui-rpc', 'source': 'extension'}] if os.getenv('MOGU_TEST_BRIDGE') else []
-            if CONTEXT:
-                commands.append({'name': 'mogu-data-context', 'source': 'extension'})
             data = {'commands': commands}
         elif typ == 'get_available_models':
             data = {'models': MODELS}
@@ -499,15 +516,6 @@ try:
             emit({'type': 'session_info_changed', 'name': NAME})
         elif typ == 'compact':
             emit({'type': 'compaction_end'})
-        elif CONTEXT and typ == 'prompt' and c['message'].startswith('/mogu-data-context '):
-            request = json.loads(c['message'].partition(' ')[2])
-            if request == {'id': request['id'], 'method': 'snapshot', 'params': None}:
-                reply = {'id': request['id'], 'result': CONTEXT}
-            else:
-                reply = {'id': request['id'], 'error': {'code': 'unavailable', 'message': 'Expected snapshot'}}
-            emit({'type': 'extension_ui_request', 'method': 'notify', 'notifyType': 'info',
-                  'message': 'pi-ui:rpc:v1:' + json.dumps(reply)})
-            data = {'disposition': 'handled'}
         elif typ == 'prompt' and c['message'].startswith('/pi-ui-rpc '):
             request = json.loads(c['message'].partition(' ')[2])
             mode = os.getenv('MOGU_TEST_BRIDGE')

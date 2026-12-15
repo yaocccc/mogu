@@ -74,14 +74,15 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
     const result = await call(Methods.PluginsRun, { name, args, ...scope })
     if (activeTab.value !== tab || !sameTab() || !pluginCommands.value.has(name)) return
     const editor = plainLines(result.editor)
-    if (editor && !canInsert()) {
+    const draftAvailable = canInsert()
+    if (editor && !draftAvailable) {
       toast('warning', t('Plugin result not inserted: draft changed', '草稿已修改，未填入插件结果'))
       return
     }
     const message = oneLine(result.notify)
     if (message) toast('info', message, { title: name })
     if (editor) setDraft(tab.id, editor)
-    if (result.panel && pending && run === latestRun && available()) {
+    if (result.panel && draftAvailable && pending && run === latestRun && available()) {
       const panel = panelDocument(result.panel)
       if (panel) {
         const id = openLayer(PluginPanelModal, { panel: markRaw(panel) })

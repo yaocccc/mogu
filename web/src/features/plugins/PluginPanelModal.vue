@@ -11,7 +11,17 @@ const props = defineProps<{ panel: PluginPanel }>()
 const emit = defineEmits<{ close: [] }>()
 const selected = ref(0)
 const tab = computed(() => props.panel.tabs[selected.value])
-const items = computed(() => tab.value.items ?? [])
+const allItems = computed(() => tab.value.items ?? [])
+const search = ref<HTMLInputElement | null>(null)
+const query = ref('')
+const composing = ref(false)
+const items = computed(() => {
+  const needle = query.value.trim().toLowerCase()
+  if (!needle) return allItems.value
+  const matches = (text?: string) => text?.toLowerCase().includes(needle)
+  return allItems.value.filter(item => matches(item.title) || matches(item.value) ||
+    item.detail.some(block => matches(block.text) || block.rows?.some(row => row.some(matches))))
+})
 const cursor = ref(0)
 // A wide preview exists even while the keyboard is still in the list.
 const inDetail = ref(false)
@@ -23,11 +33,20 @@ const list = ref<HTMLElement | null>(null)
 const article = ref<HTMLElement | null>(null)
 let scrollTop = 0
 
+watch([selected, query], () => {
+  cursor.value = 0
+  if (list.value) list.value.scrollTop = 0
+})
+
+function clearSearch() {
+  query.value = ''
+  search.value?.focus()
+}
+
 function select(index: number) {
   if (index !== selected.value) {
     selected.value = index
-    cursor.value = 0
-    if (list.value) list.value.scrollTop = 0
+    query.value = ''
   }
   const button = tabs.value?.querySelectorAll('button')[index]
   button?.focus({ preventScroll: true })
@@ -36,7 +55,7 @@ function select(index: number) {
 
 function focusItem(index: number) {
   cursor.value = index
-  const button = list.value?.querySelectorAll('button')[index]
+  const button = list.value?.querySelectorAll<HTMLButtonElement>('li > button')[index]
   button?.focus({ preventScroll: true })
   button?.scrollIntoView?.({ block: 'nearest' })
 }
@@ -50,6 +69,13 @@ function open(index: number) {
 function back() {
   inDetail.value = false
   void nextTick(() => focusItem(cursor.value))
+}
+
+// Modal handles Escape in window capture, before the input's keydown.
+function onEscape() {
+  if (composing.value) return
+  if (inDetail.value) back()
+  else clearSearch()
 }
 
 watch(detail, () => {
@@ -74,7 +100,7 @@ function onFocus(e: FocusEvent) {
 function cycleFocus(e: KeyboardEvent) {
   const first = (e.currentTarget as HTMLElement).querySelector<HTMLElement>('[data-close]')
   const end = article.value ?? list.value
-  const last = end?.querySelector<HTMLButtonElement>('button:not([tabindex="-1"])') ?? end
+  const last = end?.querySelector<HTMLButtonElement>('button[tabindex="0"]') ?? end?.querySelector('button') ?? end
   if (!first || !last || !(e.target instanceof Element)) return
   // A horizontally overflowing table can also receive browser focus.
   const atEnd = e.target === last || !!(last.compareDocumentPosition(e.target) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -85,9 +111,15 @@ function cycleFocus(e: KeyboardEvent) {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return
+  if (composing.value || e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey) return
   if (e.key === 'Tab') return cycleFocus(e)
   if (!(e.target instanceof Element)) return
+  const onSearch = e.target === search.value
+  if (e.key === '/' && !e.shiftKey && !onSearch && !drilled.value && search.value) {
+    e.preventDefault()
+    search.value.focus()
+    return
+  }
   if (article.value?.contains(e.target)) {
     if (e.target === article.value && e.key === 'ArrowLeft') {
       e.preventDefault()
@@ -95,11 +127,12 @@ function onKey(e: KeyboardEvent) {
     }
     return
   }
-  if (drilled.value || !e.target.matches('button:not([data-close])')) return
-  const onRow = list.value?.contains(e.target)
+  const onRow = e.target.matches('li > button')
+  if (drilled.value || !(onSearch || onRow || tabs.value?.contains(e.target))) return
   const count = items.value.length
   const step = listStep(e)
-  if (onRow && (e.key === 'Enter' || e.key === 'ArrowRight')) {
+  if (onSearch && (e.shiftKey || !count || (!step && e.key !== 'Enter'))) return
+  if ((onSearch && e.key === 'Enter') || (onRow && (e.key === 'Enter' || e.key === 'ArrowRight'))) {
     open(cursor.value)
   } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     const n = props.panel.tabs.length
@@ -118,9 +151,9 @@ function onKey(e: KeyboardEvent) {
 <template>
   <Modal
     :title="panel.title" width="60rem" data-testid="plugin-panel" class="pointer-coarse:[&_[data-close]]:-m-2.5 pointer-coarse:[&_[data-close]]:p-3.5"
-    :back-on-escape="inDetail" @close="emit('close')" @back="back" @keydown="onKey" @focusin="onFocus"
+    :back-on-escape="inDetail || !!query || composing" @close="emit('close')" @back="onEscape" @keydown="onKey" @focusin="onFocus"
   >
-    <div class="-mx-1 flex max-h-[min(38rem,calc(88dvh-6rem))] min-w-0 flex-col sm:mx-0" :class="{ 'h-[38rem]': items.length }">
+    <div class="-mx-1 flex max-h-[min(38rem,calc(88dvh-6rem))] min-w-0 flex-col sm:mx-0" :class="{ 'h-[38rem]': allItems.length }">
       <nav v-show="!drilled" ref="tabs" role="tablist" :aria-label="panel.title" class="-mt-1 flex shrink-0 gap-1 overflow-x-auto border-b border-line pb-2">
         <button
           v-for="(entry, i) in panel.tabs" :key="i" type="button" role="tab" data-testid="plugin-panel-tab"
@@ -142,10 +175,29 @@ function onKey(e: KeyboardEvent) {
       <div class="flex min-h-0 flex-1 gap-5 pt-4">
         <section
           v-show="!drilled" id="plugin-panel-list" ref="list" role="tabpanel" :aria-labelledby="'plugin-panel-tab-' + selected"
-          class="min-w-0 overflow-y-auto overscroll-contain focus-visible:-outline-offset-2" :class="split ? 'w-[34%] shrink-0' : 'flex-1'"
-          :tabindex="items.length ? -1 : 0"
+          class="min-w-0 overflow-y-auto overscroll-contain focus-visible:-outline-offset-2"
+          :class="[split ? 'w-[34%] shrink-0' : 'flex-1', { 'scroll-pt-14': allItems.length }]"
+          :tabindex="allItems.length ? -1 : 0"
         >
+          <div v-if="allItems.length" class="sticky top-0 z-10 bg-elevated pb-2">
+            <div class="flex items-center gap-2 rounded-lg border border-line bg-surface pl-3 text-muted focus-within:border-accent">
+              <Icon name="search" :size="16" class="shrink-0" />
+              <input
+                ref="search" v-model="query" type="search" autocomplete="off" autocapitalize="off" :spellcheck="false"
+                :aria-label="t('Search items', '搜索条目')" :placeholder="t('Search items', '搜索条目')" aria-keyshortcuts="/"
+                class="min-h-9 min-w-0 flex-1 bg-transparent text-control text-fg placeholder:text-muted focus-visible:-outline-offset-2 pointer-coarse:min-h-11 pointer-coarse:text-base [&::-webkit-search-cancel-button]:hidden"
+                @compositionstart="composing = true" @compositionend="composing = false" @blur="composing = false"
+              />
+              <span role="status" class="shrink-0 text-meta tabular-nums" :class="{ 'pr-3': !query }">{{ items.length }} / {{ allItems.length }}</span>
+              <IconButton
+                v-if="query" type="button" icon="x" :label="t('Clear search', '清除搜索')"
+                class="inline-flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-hover hover:text-fg focus-visible:-outline-offset-2 pointer-coarse:size-11"
+                @click="clearSearch"
+              />
+            </div>
+          </div>
           <PluginPanelBlocks :blocks="tab.blocks" />
+          <p v-if="allItems.length && !items.length" class="py-6 text-center text-control text-muted">{{ t('No matches', '没有匹配项') }}</p>
           <ul v-if="items.length" class="divide-y divide-line overflow-hidden rounded-xl border border-line" :class="{ 'mt-4': tab.blocks?.length }">
             <li v-for="(item, i) in items" :key="i">
               <button

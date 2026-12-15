@@ -50,7 +50,7 @@ async function setup(enabled = true) {
   await reply(Methods.SessionSubscribe, snapshot('s1', 1, []))
   sessions.activate(tab.id)
   const run = () => runPlugin(sessions.activeTab.value!, '/demo.show args', 'demo.show')
-  const respond = () => reply(Methods.PluginsRun, { panel })
+  const respond = (extra: { editor?: string; notify?: string } = {}) => reply(Methods.PluginsRun, { panel, ...extra })
   return { connection, sessions, layers, draft, tab, run, respond, stack: layers.ui.layers }
 }
 
@@ -133,6 +133,110 @@ describe('plugin panels', () => {
       expect(document.activeElement).toBe(w.get('[data-close]').element)
     } finally {
       w.unmount()
+    }
+  })
+
+  it('filters local fields literally, resets the preview and leaves summary tabs unfiltered', async () => {
+    const { default: Panel } = await import('./PluginPanelModal.vue')
+    const w = mount(Panel, { props: { panel: panelDocument(panel)! }, attachTo: document.body })
+    try {
+      const tabs = w.findAll('[role="tab"]')
+      const list = w.get('[role="tabpanel"]')
+      const input = list.get<HTMLInputElement>('input[type="search"]')
+      await w.findAll(item)[1].trigger('click')
+      list.element.scrollTop = 100
+      w.get(detail).element.scrollTop = 60
+      await w.findAll(item)[1].trigger('keydown', { key: '/' })
+      expect(document.activeElement).toBe(input.element)
+      await input.setValue('oTHer')
+      expect(list.element.scrollTop).toBe(0)
+      expect(w.get(detail).element.scrollTop).toBe(0)
+      expect(w.get(detail).get('h2').text()).toBe('One')
+      for (const term of ['tW', '4', '[LiNk](', 'LABEL', '<b>Lit', 'a b']) {
+        await input.setValue(term)
+        expect(list.get('[role="status"]').text()).toBe('1 / 2')
+        expect(w.findAll(item).map(row => row.text())).toEqual(['Two4'])
+        expect(w.get(item).attributes('aria-current')).toBe('true')
+        expect(w.get(detail).get('h2').text()).toBe('Two')
+        expect(document.activeElement).toBe(input.element)
+      }
+      expect(w.find('b, a').exists()).toBe(false)
+      for (const term of ['.*', 'Summary']) {
+        await input.setValue(term)
+        expect(list.get('[role="status"]').text()).toBe('0 / 2')
+        expect(list.text()).toContain('No matches')
+        expect(w.find(item).exists()).toBe(false)
+        expect(w.find(detail).exists()).toBe(false)
+        await input.trigger('keydown', { key: 'Enter' })
+        expect(document.activeElement).toBe(input.element)
+      }
+      const clear = list.get('[aria-label="Clear search"]')
+      await w.get('[data-close]').trigger('keydown', { key: 'Tab', shiftKey: true })
+      expect(document.activeElement).toBe(clear.element)
+      await clear.trigger('keydown', { key: 'Tab' })
+      expect(document.activeElement).toBe(w.get('[data-close]').element)
+      await clear.trigger('click')
+      expect(document.activeElement).toBe(input.element)
+      expect(input.element.value).toBe('')
+      expect(w.findAll(item)).toHaveLength(2)
+      await input.setValue('two')
+      await tabs[1].trigger('click')
+      expect(list.find('input').exists()).toBe(false)
+      await tabs[1].trigger('keydown', { key: '/' })
+      expect(document.activeElement).toBe(tabs[1].element)
+      await tabs[0].trigger('click')
+      expect(list.get<HTMLInputElement>('input').element.value).toBe('')
+      expect(w.get(detail).get('h2').text()).toBe('One')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('respects text editing and IME, then escapes from filtered detail to results, search and close', async () => {
+    const { default: Panel } = await import('./PluginPanelModal.vue')
+    const { narrow } = await import('@/lib/media')
+    narrow.value = true
+    const w = mount(Panel, { props: { panel: panelDocument(panel)! }, attachTo: document.body })
+    try {
+      const tab = w.get('[role="tab"]')
+      const input = w.get<HTMLInputElement>('input[type="search"]')
+      await tab.trigger('keydown', { key: '/', ctrlKey: true })
+      expect(document.activeElement).toBe(tab.element)
+      await tab.trigger('keydown', { key: '/' })
+      for (const key of ['/', 'Home', 'End', 'ArrowLeft', 'ArrowRight']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        expect(input.element.dispatchEvent(event)).toBe(true)
+      }
+      await input.trigger('compositionstart')
+      input.element.value = 'literal'
+      await input.trigger('input')
+      for (const key of ['ArrowDown', 'Enter', 'Escape']) await input.trigger('keydown', { key, isComposing: true })
+      expect(document.activeElement).toBe(input.element)
+      expect(w.findAll(item)).toHaveLength(2)
+      expect(w.emitted('close')).toBeUndefined()
+      await input.trigger('compositionend')
+      expect(w.findAll(item)).toHaveLength(1)
+      await input.trigger('keydown', { key: 'ArrowUp' })
+      expect(document.activeElement).toBe(w.get(item).element)
+      await w.get(item).trigger('keydown', { key: '/' })
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(w.get(detail).get('h2').text()).toBe('Two')
+      expect(w.text()).toContain('1 / 1')
+      await w.get(detail).trigger('keydown', { key: '/' })
+      expect(document.activeElement).toBe(w.get(detail).element)
+      await w.get(detail).trigger('keydown', { key: 'Escape' })
+      expect(document.activeElement).toBe(w.get(item).element)
+      expect(input.element.value).toBe('literal')
+      await w.get(item).trigger('keydown', { key: 'Escape' })
+      expect(document.activeElement).toBe(input.element)
+      expect(input.element.value).toBe('')
+      expect(w.findAll(item)).toHaveLength(2)
+      expect(w.emitted('close')).toBeUndefined()
+      await input.trigger('keydown', { key: 'Escape' })
+      expect(w.emitted('close')).toHaveLength(1)
+    } finally {
+      w.unmount()
+      narrow.value = false
     }
   })
 
@@ -243,6 +347,27 @@ describe('plugin panels', () => {
       narrow.value = false
       env.layers.closeLayer(layer.id)
     }
+  })
+
+  it.each(['unsent', ''])('drops a delayed panel after editing the draft to "%s" but keeps notifications', async draft => {
+    const env = await setup()
+    const done = env.run()
+    env.sessions.setDraft(env.tab.id, 'unsent')
+    if (!draft) env.sessions.setDraft(env.tab.id, '')
+    await env.respond({ notify: 'Finished' })
+    await done
+    expect(env.tab.draft).toBe(draft)
+    expect(env.layers.ui.toasts.at(-1)?.text).toBe('Finished')
+    expect(env.stack).toHaveLength(0)
+  })
+
+  it('opens the panel alongside editor text from the same reply', async () => {
+    const env = await setup()
+    const done = env.run()
+    await env.respond({ editor: 'Generated' })
+    await done
+    expect(env.tab.draft).toBe('Generated')
+    expect(env.stack).toHaveLength(1)
   })
 
   it('drops superseded runs and replies after switching away and back or rebinding', async () => {

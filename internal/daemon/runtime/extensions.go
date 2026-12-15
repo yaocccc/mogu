@@ -30,34 +30,6 @@ func (e *ExtensionError) Is(target error) bool {
 // a slash command, so a user without the optional bridge never prompts the LLM.
 // The bridge is generic; this transport knows no extension-specific operations.
 func (c *Client) CallExtension(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	return c.callExtension(ctx, extensionCommand, method, params)
-}
-
-// Match the plugin manifest ID grammar before constructing a slash command.
-var pluginIDPattern = regexp.MustCompile(`^[a-z][a-zA-Z0-9_-]{0,31}$`)
-
-// PluginSnapshot reads an opt-in provider on this connection. Neither the
-// operation nor its arguments are supplied by the plugin.
-func (c *Client) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if !pluginIDPattern.MatchString(pluginID) {
-		return nil, errors.New("invalid plugin ID")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	raw, err := c.callExtension(ctx, "mogu-data-"+pluginID, "snapshot", nil)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) == 0 {
-		return nil, errors.New("missing plugin snapshot result")
-	}
-	return raw, nil
-}
-
-func (c *Client) callExtension(ctx context.Context, name, method string, params any) (json.RawMessage, error) {
 	raw, err := c.Call(ctx, map[string]any{"type": "get_commands"})
 	if err != nil {
 		return nil, err
@@ -72,16 +44,70 @@ func (c *Client) callExtension(ctx context.Context, name, method string, params 
 	if catalog.Commands == nil {
 		return nil, errors.New("invalid command catalog: missing commands array")
 	}
-	if !slices.Contains(*catalog.Commands, command{name, "extension"}) {
+	if !slices.Contains(*catalog.Commands, command{extensionCommand, "extension"}) {
 		return nil, ErrExtensionUnavailable
 	}
-	// A shadowing prompt template could turn a data read into a model
-	// prompt. Fail closed for providers without changing bridge discovery.
-	if name != extensionCommand && slices.ContainsFunc(*catalog.Commands, func(cmd command) bool {
-		return cmd.Name == name && cmd.Source != "extension"
-	}) {
-		return nil, errors.New("ambiguous plugin provider command")
+	return c.extensionRequest(ctx, method, params, func(body string) error {
+		_, err := c.Call(ctx, map[string]any{"type": "prompt", "message": "/" + extensionCommand + " " + body})
+		return err
+	})
+}
+
+const snapshotTitlePrefix = "mogu:plugin-snapshot:v1:"
+const maxSnapshotSlots = 64
+
+var pluginIDPattern = regexp.MustCompile(`^[a-z][a-zA-Z0-9_-]{0,31}$`)
+
+func (c *Client) offerSnapshot(raw json.RawMessage) bool {
+	var input struct{ ID, Title string }
+	if json.Unmarshal(raw, &input) != nil || input.ID == "" || len(input.ID) > 128 {
+		return false
 	}
+	pluginID, ok := strings.CutPrefix(input.Title, snapshotTitlePrefix)
+	if !ok || !pluginIDPattern.MatchString(pluginID) {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Reloads replace a stale slot. Never publish reserved inputs, even at capacity.
+	if len(c.snapshotSlots) < maxSnapshotSlots || c.snapshotSlots[pluginID] != "" {
+		maputil.Put(&c.snapshotSlots, pluginID, input.ID)
+	}
+	return true
+}
+
+// PluginSnapshot reads an opt-in provider on this connection. Neither the
+// operation nor its arguments are supplied by the plugin.
+func (c *Client) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !pluginIDPattern.MatchString(pluginID) {
+		return nil, errors.New("invalid plugin ID")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	c.mu.Lock()
+	slot := c.snapshotSlots[pluginID]
+	delete(c.snapshotSlots, pluginID)
+	c.mu.Unlock()
+	if slot == "" {
+		return nil, ErrExtensionUnavailable
+	}
+	// A stale input response can time out, but can never become a prompt.
+	raw, err := c.extensionRequest(ctx, "snapshot", nil, func(body string) error {
+		return c.Send(ctx, map[string]any{"type": "extension_ui_response", "id": slot, "value": body})
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("missing plugin snapshot result")
+	}
+	return raw, nil
+}
+
+func (c *Client) extensionRequest(ctx context.Context, method string, params any, send func(string) error) (json.RawMessage, error) {
 	id := fmt.Sprintf("goui-ext-%d", c.next.Add(1))
 	body, err := json.Marshal(struct {
 		ID     string `json:"id"`
@@ -96,15 +122,19 @@ func (c *Client) callExtension(ctx context.Context, name, method string, params 
 	maputil.Put(&c.extensionPending, id, ch)
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.extensionPending, id); c.mu.Unlock() }()
-	_, err = c.Call(ctx, map[string]any{"type": "prompt", "message": "/" + name + " " + string(body)})
-	return c.awaitReply(ctx, ch, err)
+	return c.awaitReply(ctx, ch, send(string(body)))
 }
 
-// Consume only our correlated protocol envelopes. Other extension notifications
-// continue through the ordinary event stream unchanged.
+// Consume reserved inputs and correlated replies before publishing ordinary UI.
 func (c *Client) extensionReply(raw json.RawMessage) bool {
 	var event struct{ Type, Method, Message string }
-	if json.Unmarshal(raw, &event) != nil || event.Type != "extension_ui_request" || event.Method != "notify" || !strings.HasPrefix(event.Message, extensionReplyPrefix) {
+	if json.Unmarshal(raw, &event) != nil || event.Type != "extension_ui_request" {
+		return false
+	}
+	if event.Method == "input" {
+		return c.offerSnapshot(raw)
+	}
+	if event.Method != "notify" || !strings.HasPrefix(event.Message, extensionReplyPrefix) {
 		return false
 	}
 	var response struct {

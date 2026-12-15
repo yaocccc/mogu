@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,11 @@ type pluginPanel struct {
 	width, height   int
 	blocks, preview []string
 	hits            []filterTab
+
+	// nil shows the original group, including its summary. A non-nil
+	// slice holds just the matches, in document order (possibly none).
+	filtered                []proto.PluginPanelItem
+	savedSelected, savedTop int
 }
 
 func (m *Model) openPluginPanel(t *tab, doc *proto.PluginPanel) {
@@ -33,6 +39,16 @@ func (m *Model) openPluginPanel(t *tab, doc *proto.PluginPanel) {
 	}
 	p := newPopup(kindText, line(doc.Title))
 	p.session, p.panel = t.session, &pluginPanel{tabs: doc.Tabs}
+	p.change = func(_ *Model, p *popup) tea.Cmd {
+		// Both IME commits and terminal pastes go through the popup editor.
+		text := p.edit.Value()
+		query := panelSearchText(text)
+		if query != text {
+			p.edit.SetValue(query)
+		}
+		p.panel.filter(query)
+		return nil
+	}
 	m.push(p)
 }
 
@@ -48,11 +64,62 @@ func (m *Model) dismissPluginPanel(t *tab) {
 }
 
 func (d *pluginPanel) items() []proto.PluginPanelItem {
+	if d.filtered != nil {
+		return d.filtered
+	}
 	return d.tabs[d.group].Items
 }
 
-func (d *pluginPanel) switchGroup(i int) {
+func panelSearchText(s string) string {
+	return strings.ReplaceAll(render.Clean(s), "\n", " ")
+}
+
+func panelItemMatches(item proto.PluginPanelItem, query string) bool {
+	contains := func(s string) bool {
+		return strings.Contains(strings.ToLower(panelSearchText(s)), query)
+	}
+	if contains(item.Title) || contains(item.Value) {
+		return true
+	}
+	for _, block := range item.Detail {
+		if contains(block.Text) {
+			return true
+		}
+		for _, row := range block.Rows {
+			if slices.ContainsFunc(row, contains) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *pluginPanel) filter(query string) {
+	if d.filtered == nil {
+		d.savedSelected, d.savedTop = d.selected, d.top
+	}
+	// Even index zero can now point at a different item.
+	d.preview, d.detailTop, d.blocks = nil, 0, nil
+	if query == "" {
+		d.filtered = nil
+		d.selected, d.top = d.savedSelected, d.savedTop
+		return
+	}
+	d.selected, d.top = 0, 0
+	d.filtered = []proto.PluginPanelItem{}
+	query = strings.ToLower(query)
+	for _, item := range d.tabs[d.group].Items {
+		if panelItemMatches(item, query) {
+			d.filtered = append(d.filtered, item)
+		}
+	}
+}
+
+func (p *popup) switchPanelGroup(i int) {
+	d := p.panel
 	if i != d.group {
+		p.hasEdit = false
+		p.edit.SetValue("")
 		*d = pluginPanel{tabs: d.tabs, group: i, width: d.width, height: d.height}
 	}
 }
@@ -106,21 +173,46 @@ func (d *pluginPanel) move(delta int) {
 	d.top = max(row-d.height+1, min(d.top, row))
 }
 
-func (m *Model) pluginPanelKey(p *popup, ch string) tea.Cmd {
+func (m *Model) pluginPanelKey(p *popup, k tea.KeyPressMsg, ch string) tea.Cmd {
 	d := p.panel
 	match := m.opts.Keys.Matcher(ch)
+	confirm := match("tui.select.confirm") || match("tui.input.submit")
+	cancel := match("tui.select.cancel")
 	switch {
-	case match("tui.select.cancel") || d.detail && (ch == "left" || ch == "backspace"):
-		if !d.detail {
+	case d.detail && (cancel || ch == "left" || ch == "backspace"):
+		d.detail, d.detailTop = false, 0
+	case cancel:
+		if !p.hasEdit && d.filtered == nil {
 			return m.closePopup(p)
 		}
-		d.detail, d.detailTop = false, 0
-	case ch == "right" && d.split() || match("tui.select.confirm") || match("tui.input.submit"):
+		p.hasEdit = false
+		p.edit.SetValue("")
+		d.filter("")
+	case p.hasEdit && confirm:
+		p.hasEdit = false
+	case p.hasEdit && ch != "tab" && ch != "shift+tab":
+		if delta := selectionDelta(match, d.height-1); delta != 0 {
+			d.move(delta)
+			return nil
+		}
+		// Strip complete control sequences before the textarea drops ESC
+		// and leaves the rest of an IME commit as searchable text.
+		action := m.opts.Keys.EditorAction(ch, false)
+		if action == "" && k.Text != "" {
+			k.Text = panelSearchText(k.Text)
+			if k.Text == "" {
+				return nil
+			}
+		}
+		return m.editPopup(p, action, k)
+	case ch == "right" && d.split() || confirm:
 		d.detail = len(d.items()) > 0
 	case ch == "left" || ch == "shift+tab":
-		d.switchGroup((d.group + len(d.tabs) - 1) % len(d.tabs))
+		p.switchPanelGroup((d.group + len(d.tabs) - 1) % len(d.tabs))
 	case ch == "right" || ch == "tab":
-		d.switchGroup((d.group + 1) % len(d.tabs))
+		p.switchPanelGroup((d.group + 1) % len(d.tabs))
+	case ch == "/" && !d.detail && len(d.tabs[d.group].Items) > 0:
+		p.hasEdit = true
 	case ch == "home":
 		if d.detail {
 			d.detailTop = 0
@@ -143,13 +235,18 @@ func (m *Model) pluginPanelKey(p *popup, ch string) tea.Cmd {
 	return nil
 }
 
-func (d *pluginPanel) click(g popupGeom, x, y int) {
+func (p *popup) panelClick(g popupGeom, x, y int) {
+	d := p.panel
+	if g.editRows > 0 && y == g.editY && !d.detail {
+		p.hasEdit = true
+		return
+	}
 	if y == 1 {
 		x -= g.optionLeft
 		for _, hit := range d.hits {
 			if x >= hit.x && x < hit.x+hit.width {
 				i, _ := strconv.Atoi(hit.id)
-				d.switchGroup(i)
+				p.switchPanelGroup(i)
 				return
 			}
 		}
@@ -158,20 +255,25 @@ func (d *pluginPanel) click(g popupGeom, x, y int) {
 		return
 	}
 	if d.split() && x >= g.previewLeft {
-		d.detail = true
+		p.hasEdit, d.detail = false, true
 	} else if x < g.optionRight && (!d.detail || d.split()) {
 		i := d.top + y - g.optionY - len(d.blocks)
 		if i >= 0 && i < len(d.items()) {
+			p.hasEdit = false
 			d.selectItem(i)
 			d.detail, d.detailTop = !d.split(), 0
 		}
 	}
 }
 
-func (d *pluginPanel) wheel(g popupGeom, x, y, delta int) {
+func (p *popup) panelWheel(g popupGeom, x, y, delta int) {
+	d := p.panel
 	if d.split() {
 		if y >= g.optionY && y < g.optionY+g.rows && x >= g.optionLeft && x < g.optionLeft+d.width {
 			d.detail = x >= g.previewLeft
+			if d.detail {
+				p.hasEdit = false
+			}
 		}
 		d.move(delta)
 	} else if d.detail {
@@ -207,8 +309,10 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 	}
 	g.optionY, g.rows = len(rows), height-2*len(rows)
 	d.height = g.rows
-	if d.width != width || d.blocks == nil {
-		d.width, d.preview = width, nil
+	if d.width != width {
+		d.width, d.preview, d.blocks = width, nil, nil
+	}
+	if d.blocks == nil && d.filtered == nil {
 		d.blocks = m.panelBlocks(d.tabs[d.group].Blocks, d.listWidth())
 	}
 	g.optionRight = g.optionLeft + d.listWidth()
@@ -256,8 +360,17 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 	if height >= 9 {
 		rows = append(rows, rule)
 	}
-	help := m.pluginPanelHelp(d)
+	help := m.pluginPanelHelp(p)
 	rows = append(rows, body(paint(help, th.Muted)), "")
+	if p.hasEdit || d.filtered != nil {
+		// Reuse the top rule (or footer on short screens) so entering
+		// search never pushes the selected row out of the viewport.
+		g.editY = height - 2
+		if height >= 9 {
+			g.editY = 2
+		}
+		rows[g.editY] = body(m.panelSearchRow(p, &g))
+	}
 	title := ansi.Truncate(p.title, bw-5, "…")
 	return frame.Outline("popup", rows, bw, true, title, th), g
 }
@@ -271,6 +384,9 @@ func (m *Model) pluginPanelRow(d *pluginPanel, i int) string {
 	}
 	if j >= len(d.items()) {
 		if i == 0 && len(d.blocks) == 0 && len(d.items()) == 0 {
+			if d.filtered != nil {
+				return paint(m.tr("No matches", "无匹配项"), th.Muted)
+			}
 			return paint(m.tr("No content", "暂无内容"), th.Muted)
 		}
 		return ""
@@ -287,7 +403,31 @@ func (m *Model) pluginPanelRow(d *pluginPanel, i int) string {
 	return "  " + paint(label, th.Text) + paint(value, th.Muted)
 }
 
-func (m *Model) pluginPanelHelp(d *pluginPanel) string {
+func (m *Model) panelSearchRow(p *popup, g *popupGeom) string {
+	d, th := p.panel, m.opts.Theme
+	count := fmt.Sprintf(" %d/%d", len(d.items()), len(d.tabs[d.group].Items))
+	label := m.tr("Search: ", "搜索: ")
+	if ansi.StringWidth(label)+len(count)+8 > d.width {
+		label = "/ "
+	}
+	if len(count)+3 > d.width {
+		count = ""
+	}
+	g.editX, g.editRows = g.optionLeft+ansi.StringWidth(label), 1
+	g.editW, g.editable = d.width-ansi.StringWidth(label)-len(count), p.hasEdit
+	var query string
+	if p.hasEdit {
+		p.edit.Area.SetStyles(m.editorStyles())
+		p.edit.Resize(g.editW, 1)
+		query = fit(p.edit.View(), g.editW)
+	} else {
+		query = clip(p.edit.Value(), g.editW)
+	}
+	return paint(label, th.Accent) + query + paint(count, th.Muted)
+}
+
+func (m *Model) pluginPanelHelp(p *popup) string {
+	d := p.panel
 	top, total := d.top, len(d.blocks)+len(d.items())
 	if d.detail {
 		top, total = d.detailTop, len(d.preview)
@@ -298,11 +438,20 @@ func (m *Model) pluginPanelHelp(d *pluginPanel) string {
 	}
 	cancel := m.keyLabel("tui.select.cancel")
 	action := cancel + m.tr(" close", " 关闭")
+	if p.hasEdit || d.filtered != nil {
+		action = cancel + m.tr(" clear", " 清除")
+	}
+	search := ""
+	if !d.detail && !p.hasEdit && len(d.tabs[d.group].Items) > 0 {
+		search = m.tr("/ search · ", "/ 搜索 · ")
+	}
 	groups := ""
 	if len(d.tabs) > 1 {
 		groups = m.tr("←→/tab group · ", "←→/tab 分组 · ")
 	}
-	if d.detail {
+	if p.hasEdit {
+		action, groups = m.popupConfirmKey()+m.tr(" done · ", " 完成 · ")+action, ""
+	} else if d.detail {
 		action, groups = "←/"+cancel+m.tr(" back", " 返回"), ""
 	} else if d.split() {
 		if len(d.tabs) > 1 {
@@ -315,16 +464,22 @@ func (m *Model) pluginPanelHelp(d *pluginPanel) string {
 	move := m.selectionMoveKeys() + m.tr(" scroll · ", " 滚动 · ")
 	space := d.width - len(pos)
 	short := cancel
-	if !d.detail && len(d.items()) > 0 {
+	if p.hasEdit || !d.detail && len(d.items()) > 0 {
 		short = m.popupConfirmKey() + " · " + short
 	}
 	if groups != "" {
 		short = "tab · " + short
 	}
-	for _, help := range []string{groups + move + action, groups + action, action, short, cancel} {
+	for _, help := range []string{
+		groups + move + search + action, groups + search + action,
+		search + action, search + short, search + cancel,
+	} {
 		if ansi.StringWidth(help) <= space {
 			return fit(help, space) + pos
 		}
+	}
+	if search != "" {
+		return "/ · " + cancel
 	}
 	return cancel
 }

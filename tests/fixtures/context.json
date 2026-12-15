@@ -2,6 +2,15 @@
   "model": "fixture-model",
   "usedTokens": 43520,
   "contextWindow": 128000,
+  "messages": {
+    "user": { "count": 8, "tokens": 3260 },
+    "assistant": { "count": 18, "tokens": 9120 },
+    "toolResult": { "count": 24, "tokens": 21600 },
+    "summary": { "count": 1, "tokens": 1540 },
+    "other": { "count": 1, "tokens": 180 }
+  },
+  "cacheRead": 21504,
+  "cacheWrite": 1024,
   "promptTokens": 3960,
   "toolCount": 9,
   "toolTokens": 1840,

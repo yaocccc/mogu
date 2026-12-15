@@ -148,6 +148,119 @@ func TestPluginPanelPreviewTable(t *testing.T) {
 	mustContain(t, m, "▎ grep", "┃", "Search file contents", "ignoreCase", "boolean")
 }
 
+func TestPluginPanelSearch(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setLanguage("en")
+	m.cur.editor.SetValue("keep this draft")
+	doc := samplePluginPanel()
+	tab := &doc.Tabs[0]
+	tab.Items = append(tab.Items,
+		proto.PluginPanelItem{Title: "Second", Value: "Label", Detail: []proto.PluginPanelBlock{
+			{Kind: "table", Rows: [][]string{{"Parameter", "Type"}, {"ignoreCase", "Boolean"}}},
+		}},
+		proto.PluginPanelItem{Title: "Third", Detail: []proto.PluginPanelBlock{{Kind: "text", Text: "A 中文 [x]. description"}}},
+	)
+	m.openPluginPanel(m.cur, doc)
+	checkGeometry(t, m, 110, 34)
+	mustContain(t, m, "/ search", "▎ First", "Details")
+	typeText(t, m, "/iGnOrEcAsE")
+	mustContain(t, m, "Search: iGnOrEcAsE", "1/3", "▎ Second", "Boolean")
+	mustNotContain(t, m, "Summary", "First", "Third", "Details")
+	require.That(t, m.View().Cursor != nil, "search lost the IME caret")
+	press(t, m, key('!'))
+	mustContain(t, m, "No matches", "0/3")
+	mustNotContain(t, m, "Second", "Boolean")
+	press(t, m, key(tea.KeyDown), key(tea.KeyBackspace))
+	mustContain(t, m, "▎ Second", "Boolean")
+	press(t, m, key('u', tea.ModCtrl))
+	mustContain(t, m, "3/3", "▎ First", "Summary")
+	press(t, m, tea.KeyPressMsg{Code: tea.KeyExtended, Text: "中文\x1b]52;c;EVIL\x07"}, key(' '))
+	drain(t, m, m.update(tea.PasteMsg{Content: "[X].\x1b]52;c;EVIL\x07\u202e\nDESC"}))
+	mustContain(t, m, "Search: 中文 [X]. DESC", "1/3", "▎ Third", "description")
+	mustNotContain(t, m, "EVIL", "\u202e", "Boolean")
+	press(t, m, key(tea.KeyEnter))
+	drain(t, m, m.update(tea.PasteMsg{Content: "ignored"}))
+	mustContain(t, m, "esc clear", "▎ Third")
+	mustNotContain(t, m, "┃")
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "┃", "description")
+	press(t, m, key(tea.KeyEscape))
+	mustContain(t, m, "▎ Third", "1/3")
+	press(t, m, key(tea.KeyEscape))
+	mustContain(t, m, "▎ First", "Summary")
+	mustNotContain(t, m, "Search:")
+	typeText(t, m, "/aBeL")
+	mustContain(t, m, "▎ Second", "1/3")
+	for _, w := range []int{32, 18, 10} {
+		checkGeometry(t, m, w, 12)
+	}
+	checkGeometry(t, m, 110, 34)
+	mustContain(t, m, "Search: aBeL", "▎ Second")
+	press(t, m, key(tea.KeyTab))
+	mustContain(t, m, "Other page")
+	mustNotContain(t, m, "Search:", "/ search")
+	typeText(t, m, "/ignored")
+	press(t, m, key(tea.KeyTab))
+	mustContain(t, m, "▎ First", "Summary")
+	mustNotContain(t, m, "Search:")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, m.top() == nil && m.cur.editor.Value() == "keep this draft", "search leaked into composer")
+	noQueuedRequest(t, d)
+}
+
+func TestPluginPanelSearchNavigation(t *testing.T) {
+	m, d := modelFixture(t)
+	m.setLanguage("zh")
+	doc := samplePluginPanel()
+	tab := &doc.Tabs[0]
+	for i := range 40 {
+		tab.Items = append(tab.Items, proto.PluginPanelItem{
+			Title:  fmt.Sprintf("Record%02d", i),
+			Detail: []proto.PluginPanelBlock{{Kind: "text", Text: fmt.Sprintf("Preview%02d", i)}},
+		})
+	}
+	m.openPluginPanel(m.cur, doc)
+	checkGeometry(t, m, 48, 18)
+	press(t, m, key(tea.KeyEnd), key(tea.KeyUp))
+	mustContain(t, m, "▎ Record38")
+	before := screen(m)
+	typeText(t, m, "/RECORD")
+	mustContain(t, m, "▎ Record00", "40/41")
+	press(t, m, key(tea.KeyDown))
+	mustContain(t, m, "▎ Record01")
+	press(t, m, key(tea.KeyEnter), key(tea.KeyEnd), key(tea.KeyUp), key(tea.KeyUp))
+	mustContain(t, m, "▎ Record37")
+	filtered := screen(m)
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "Preview37")
+	mustNotContain(t, m, "Record38")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, screen(m) == filtered, "back lost filtered selection or scroll")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, screen(m) == before, "clear lost original selection or scroll")
+	typeText(t, m, "/record0")
+	checkGeometry(t, m, 110, 34)
+	mustContain(t, m, "10/41", "Preview00")
+	g := m.lay.popup
+	mouse := tea.Mouse{Button: tea.MouseLeft, X: m.lay.mainX + g.x + g.optionLeft, Y: g.y + g.optionY + 2}
+	drain(t, m, m.click(mouse))
+	mustContain(t, m, "▎ Record02", "Preview02")
+	mouse.Button = tea.MouseWheelDown
+	m.wheel(mouse)
+	mustContain(t, m, "▎ Record05", "Preview05")
+	checkGeometry(t, m, 48, 18)
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "Preview05")
+	press(t, m, key(tea.KeyEscape))
+	typeText(t, m, "/Z")
+	mustContain(t, m, "搜索: record0Z", "0/41", "无匹配项")
+	press(t, m, key(tea.KeyEnter), key(tea.KeyEnter))
+	mustContain(t, m, "无匹配项")
+	press(t, m, key(tea.KeyEscape))
+	mustContain(t, m, "▎ Record38")
+	noQueuedRequest(t, d)
+}
+
 func TestPluginPanelNarrowNavigation(t *testing.T) {
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 58, Height: 30})

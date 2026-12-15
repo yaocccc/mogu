@@ -51,6 +51,8 @@ for (const mobile of [false, true]) {
 
     const panel = page.getByTestId('plugin-panel')
     const list = panel.getByRole('tabpanel')
+    const search = list.getByRole('searchbox', { name: 'Search items' })
+    const clear = list.getByRole('button', { name: 'Clear search' })
     const detail = panel.getByTestId('plugin-panel-detail')
     const items = panel.getByTestId('plugin-panel-item')
     const focused = locator => locator.evaluate(el => el === document.activeElement)
@@ -60,13 +62,22 @@ for (const mobile of [false, true]) {
     if (await unavailable.isVisible()) assert.fail(await unavailable.innerText())
     await panel.getByRole('tab', { name: 'Overview', selected: true }).waitFor()
     await list.getByText('43,520 / 128,000 tokens').waitFor()
-    assert.equal(await list.getByRole('meter').getAttribute('aria-valuenow'), '0.34')
+    assert.equal(await list.getByRole('meter', { name: '43,520 / 128,000 tokens' }).getAttribute('aria-valuenow'), '0.34')
+    assert.equal(await search.count(), 0)
     for (const tokens of [snapshot.promptTokens, snapshot.toolTokens, snapshot.skillTokens]) {
       await list.getByText('≈' + tokens.toLocaleString('en-US'), { exact: true }).waitFor()
     }
     assert.equal(await detail.count(), 0)
     const overview = await list.boundingBox()
     await shot(page, prefix + '-overview')
+
+    if (snapshot.messages) {
+      await activate(panel.getByRole('tab', { name: 'Messages', exact: true }))
+      assert.equal(await list.getByRole('heading').first().innerText(), 'Active messages')
+      await list.getByText(/Cache read: 21,504\s+·\s+Cache write: 1,024/).waitFor()
+      assert.equal(await search.count(), 0)
+      await shot(page, prefix + '-messages')
+    }
 
     await activate(panel.getByRole('tab', { name: `Tools (${snapshot.toolCount})` }))
     assert.equal(await items.count(), snapshot.toolCount)
@@ -110,7 +121,53 @@ for (const mobile of [false, true]) {
     await list.waitFor()
     assert.ok(await focused(items.first()))
     assert.equal(await items.first().getAttribute('aria-current'), 'true')
+    const composer = page.getByTestId('composer-input')
+    const before = await composer.inputValue()
+    if (mobile) {
+      assert.ok((await search.boundingBox()).height >= 44)
+      await search.tap()
+      await search.fill('ignoreCase')
+      assert.ok((await clear.boundingBox()).height >= 44)
+    } else {
+      await page.keyboard.press('/')
+      assert.ok(await focused(search))
+      await page.keyboard.type('ignoreCase')
+    }
+    assert.equal(await items.count(), 1)
+    await items.getByText(tool.name, { exact: true }).waitFor()
+    assert.equal(await list.getByRole('status').innerText(), `1 / ${snapshot.toolCount}`)
+    if (mobile) assert.equal(await detail.count(), 0)
+    else await detail.getByRole('cell', { name: 'ignoreCase' }).waitFor()
+    await shot(page, prefix + '-search')
+    if (mobile) {
+      await items.first().tap()
+      await list.waitFor({ state: 'hidden' })
+      await panel.getByText('1 / 1', { exact: true }).waitFor()
+    } else {
+      await page.keyboard.press('ArrowDown')
+      assert.ok(await focused(items.first()))
+      await page.keyboard.press('Enter')
+      assert.ok(await focused(detail))
+    }
+    await detail.getByRole('cell', { name: 'ignoreCase' }).waitFor()
+    if (mobile) await panel.getByTestId('plugin-panel-back').tap()
+    else await page.keyboard.press('Escape')
+    assert.ok(await focused(items.first()))
+    assert.equal(await search.inputValue(), 'ignoreCase')
+    if (mobile) await clear.tap()
+    else await page.keyboard.press('Escape')
+    assert.ok(await focused(search))
+    assert.equal(await search.inputValue(), '')
+    assert.equal(await items.count(), snapshot.toolCount)
+    if (mobile) await search.fill('[no such tool]')
+    else await page.keyboard.type('[no such tool]')
+    await list.getByText('No matches', { exact: true }).waitFor()
+    assert.equal(await items.count(), 0)
+    assert.equal(await detail.count(), 0)
+    assert.equal(await composer.inputValue(), before)
+
     await activate(panel.getByRole('tab', { name: `Skills (${snapshot.skillCount})` }))
+    assert.equal(await search.inputValue(), '')
     assert.equal(await items.count(), snapshot.skillCount)
     const skill = snapshot.skills[0]
     if (mobile) await activate(items.filter({ hasText: skill.name }))

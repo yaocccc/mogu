@@ -1,7 +1,8 @@
 // Optional companion to examples/plugins/context.lua. Load with Pi's -e flag.
-// No session reads, events, persistence or model calls. Only the snapshot below
-// crosses the RPC boundary; never spread Pi objects into the result.
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+// Only aggregate the current in-memory context. Never spread Pi objects into
+// the reply, traverse session history, read files or call a model.
+import * as Pi from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionContext } from "@earendil-works/pi-coding-agent";
 
 const maxItems = 200;
 const maxParams = 16;
@@ -56,7 +57,15 @@ function unescapeXML(text: string) {
 	return text.replace(/&(amp|lt|gt|quot|apos|#39|#x27);/g, (_, key) => entities[key]);
 }
 
-function promptInfo(prompt: string) {
+function skillCommands(pi: ExtensionAPI) {
+	try {
+		return new Map(pi.getCommands().filter(cmd => cmd.source === "skill").map(cmd => [cmd.name, cmd]));
+	} catch {
+		return undefined;
+	}
+}
+
+function promptInfo(pi: ExtensionAPI, prompt: string) {
 	const skills: { name: string; description?: string; tokens: number }[] = [];
 	const unknown = { skills: [] };
 	if (typeof prompt !== "string" || prompt.length > 4 * 1024 * 1024) return unknown;
@@ -64,23 +73,28 @@ function promptInfo(prompt: string) {
 	const start = prompt.indexOf(open);
 	if (start < 0) return { skills, skillCount: 0, promptTokens: tokens(prompt), skillTokens: 0 };
 	const end = prompt.indexOf(close, start);
-	if (end < 0 || prompt.lastIndexOf(open) !== start) return unknown;
+	if (end < 0 || prompt.lastIndexOf(open) !== start || prompt.lastIndexOf(close) !== end) return unknown;
 
-	// Accept only Pi's flat XML records. Never return arbitrary prompt fragments,
-	// locations, XML examples outside the catalog, or partially parsed records.
-	const record = /\s*<skill>\s*<name>([^<]+)<\/name>\s*<description>([^<]*)<\/description>\s*(?:<location>[^<]*<\/location>\s*)?<\/skill>/y;
+	// XML alone may be a private prompt example. Verify every record, even past
+	// the display limit, and display only public command metadata, never paths.
+	const commands = skillCommands(pi);
+	const record = /\s*<skill>\s*<name>([^<]+)<\/name>\s*<description>([^<]+)<\/description>\s*<location>([^<]+)<\/location>\s*<\/skill>/y;
 	const body = prompt.slice(start + open.length, end).trimEnd();
+	if (!commands || !body) return unknown;
 	let pos = 0, skillCount = 0, remaining = 60 * 1024;
 	while (pos < body.length) {
 		record.lastIndex = pos;
 		const match = record.exec(body);
 		if (!match) return unknown;
 		pos = record.lastIndex;
+		const cmd = commands.get(`skill:${unescapeXML(match[1])}`);
+		if (!cmd || cmd.description !== unescapeXML(match[2]) || cmd.sourceInfo?.path !== unescapeXML(match[3])) return unknown;
+		commands.delete(cmd.name);
 		skillCount++;
 		if (skillCount > maxItems || remaining <= 0) continue;
 		const item = {
-			name: label(unescapeXML(match[1].trim())) ?? "Unnamed skill",
-			description: description(unescapeXML(match[2])),
+			name: label(cmd.name.slice("skill:".length)) ?? "Unnamed skill",
+			description: description(cmd.description),
 			tokens: tokens(match[0].trim()),
 		};
 		remaining -= bytes(item) + 1;
@@ -154,37 +168,118 @@ function toolInfo(pi: ExtensionAPI, remaining: number) {
 	return { tools, toolCount: active.length, toolTokens };
 }
 
-function snapshot(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
-	const usage = ctx.getContextUsage();
-	const prompt = promptInfo(ctx.getSystemPrompt());
+type Message = SessionContext["messages"][number];
+type Assistant = Extract<Message, { role: "assistant" }>;
+
+function messageTokens(message: Message) {
+	try {
+		return count(Pi.estimateTokens?.(message));
+	} catch {
+		return undefined;
+	}
+}
+
+// A compaction summary precedes *retained* messages in the projection. The
+// last assistant can still predate it. Never search back past a failed turn.
+function latestCache(last: Assistant | undefined, model: ExtensionContext["model"], compactedAt: number | undefined) {
+	if (!last || !model?.id || !model.provider || last.model !== model.id || last.provider !== model.provider) return;
+	if (last.stopReason !== "stop" && last.stopReason !== "length" && last.stopReason !== "toolUse") return;
+	if (compactedAt === undefined || (compactedAt > 0 && (count(last.timestamp) ?? 0) <= compactedAt)) return;
+	const usage = last.usage;
+	if (!usage) return;
+	const totals = [usage.totalTokens, usage.input, usage.output];
+	if (totals.some(n => n !== undefined && count(n) === undefined)) return;
+	const cacheRead = count(usage.cacheRead), cacheWrite = count(usage.cacheWrite);
+	// Pi also uses all-zero usage as a placeholder for missing usage.
+	if (cacheRead || cacheWrite || totals.some(n => n > 0)) return { cacheRead, cacheWrite };
+}
+
+function messageInfo(ctx: ExtensionContext, usageUnknown: boolean) {
+	try {
+		// Not all read-only extension managers expose a resolved context.
+		const manager = ctx.sessionManager as typeof ctx.sessionManager & { buildSessionContext?(): SessionContext };
+		const context = manager?.buildSessionProjection?.() ?? manager?.buildSessionContext?.();
+		if (!Array.isArray(context?.messages) || context.messages.length > 50_000) return;
+		const group = (): { count: number; tokens?: number } => ({ count: 0, tokens: 0 });
+		const messages = { user: group(), assistant: group(), toolResult: group(), summary: group(), other: group() };
+		let last: Assistant | undefined;
+		let compactedAt: number | undefined = 0;
+		for (const message of context.messages) {
+			const role = message?.role;
+			if (typeof role !== "string" || !role) return;
+			// System prompt and catalogs are estimated separately. Pi omits !! commands.
+			if (role === "system" || (role === "bashExecution" && message.excludeFromContext)) continue;
+			const summary = role === "compactionSummary" || role === "branchSummary";
+			if (summary) last = undefined;
+			if (role === "compactionSummary") compactedAt = count(message.timestamp) || undefined;
+			if (role === "assistant") last = message;
+			const bucket = role === "user" || role === "assistant" || role === "toolResult" ? messages[role]
+				: summary ? messages.summary : messages.other;
+			bucket.count++;
+			if (bucket.tokens === undefined) continue;
+			// Pi returns zero for unsupported roles, not a usable estimate.
+			const estimate = bucket !== messages.other || role === "custom" || role === "bashExecution"
+				? messageTokens(message) : undefined;
+			bucket.tokens = estimate === undefined ? undefined : count(bucket.tokens + estimate);
+		}
+		return { messages, ...(!usageUnknown && latestCache(last, ctx.model, compactedAt)) };
+	} catch {
+		// No fallback to raw entries, branches or session files.
+		return undefined;
+	}
+}
+
+function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
+	let usage;
+	try { usage = ctx.getContextUsage?.(); } catch { /* Pi may fail to estimate malformed messages. */ }
+	const prompt = promptInfo(pi, ctx.getSystemPrompt());
 	return {
 		model: label(ctx.model?.id),
 		usedTokens: count(usage?.tokens),
 		contextWindow: count(usage?.contextWindow) || count(ctx.model?.contextWindow) || undefined,
 		...prompt,
 		...toolInfo(pi, 124 * 1024 - bytes(prompt.skills)),
+		...messageInfo(ctx, usage?.tokens === null),
 	};
 }
 
+function response(pi: ExtensionAPI, ctx: ExtensionContext, args: string) {
+	if (args.length > 512) return;
+	let request;
+	try { request = JSON.parse(args); } catch { return; }
+	const id = request?.id;
+	if (typeof id !== "string" || !/^goui-ext-[a-zA-Z0-9_-]{1,64}$/.test(id) || sensitive.test(id)) return;
+	try {
+		if (request.method === "snapshot" && request.params === null && Object.keys(request).length === 3) {
+			return { id, result: snapshot(pi, ctx) };
+		}
+	} catch { /* Never forward Pi errors. */ }
+	return { id, error: unavailable };
+}
+
+function isMogu(ctx: ExtensionContext) {
+	return ctx.mode === "rpc" && process.env.MOGU_PLUGIN_SNAPSHOT_PARENT === String(process.ppid);
+}
+
+// Mogu reserves this input on the RPC transport. Never await it on Pi's event
+// path, or retry a cancelled/failed read. Arm the next read before replying.
+async function listen(pi: ExtensionAPI, ctx: ExtensionContext, signal: AbortSignal) {
+	try {
+		const args = await ctx.ui.input("mogu:plugin-snapshot:v1:context", undefined, { signal });
+		if (signal.aborted || typeof args !== "string" || !args || !isMogu(ctx)) return;
+		void listen(pi, ctx, signal);
+		const reply = response(pi, ctx, args);
+		if (reply && !signal.aborted) ctx.ui.notify(replyPrefix + JSON.stringify(reply), "info");
+	} catch { /* The RPC session may already be gone. */ }
+}
+
 export default function context(pi: ExtensionAPI) {
-	pi.registerCommand("mogu-data-context", {
-		description: "Read-only context snapshot for Mogu",
-		async handler(args, ctx) {
-			if (args.length > 512) return;
-			let request;
-			try { request = JSON.parse(args); } catch { return; }
-			const id = request?.id;
-			if (typeof id !== "string" || !/^goui-ext-[a-zA-Z0-9_-]{1,64}$/.test(id) || sensitive.test(id)) return;
-			let reply;
-			try {
-				if (request.method !== "snapshot" || request.params !== null || Object.keys(request).length !== 3) {
-					throw new Error();
-				}
-				reply = { id, result: snapshot(pi, ctx) };
-			} catch {
-				reply = { id, error: unavailable };
-			}
-			ctx.ui.notify(replyPrefix + JSON.stringify(reply), "info");
-		},
+	let session: AbortController | undefined;
+	pi.on("session_start", (_event, ctx) => {
+		session?.abort();
+		if (!isMogu(ctx)) return;
+		session = new AbortController();
+		void listen(pi, ctx, session.signal);
 	});
+	pi.on("session_shutdown", () => session?.abort());
 }

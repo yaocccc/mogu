@@ -215,7 +215,7 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	}
 	ch := config.KeyChord(k)
 	if p.panel != nil {
-		return m.pluginPanelKey(p, ch)
+		return m.pluginPanelKey(p, k, ch)
 	}
 	if st, ok := p.stash.(*daemonMenu); ok && p.tag == "daemon" {
 		return m.daemonMenuKey(p, st, ch)

@@ -22,11 +22,14 @@ mogu_daemon_start
   wait:1200 key:enter wait:500 'text:Review the current project' key:enter \
   'shot-on:✓ 1 turn' text:/context key:enter 'shot-on:43,520 / 128,000' \
   key:tab 'shot-on:grep' key:enter 'shot-on:esc back' \
-  key:esc wait:150 key:tab 'shot-on:Review keyboard navigation' > "$MOGU_E2E/screens.txt"
-for pair in 2:overview 3:tools 4:tool-detail 5:skill-detail; do
+  key:esc wait:150 text:/ text:ignoreCase 'shot-on:1/9' \
+  key:tab 'shot-on:Review keyboard navigation' key:tab 'shot-on:Cache read: 21,504' > "$MOGU_E2E/screens.txt"
+for pair in 2:overview 3:tools 4:tool-detail 5:search 6:skill-detail 7:messages; do
   awk -v n="${pair%:*}" '/^===== shot / { show = ($3 == n); next } show' "$MOGU_E2E/screens.txt" > "$out/${pair#*:}.txt"
 done
 grep -Fq '43,520 / 128,000' "$out/overview.txt"
 grep -Fq 'ignoreCase' "$out/tool-detail.txt"
 grep -Fq 'Search file contents' "$out/tool-detail.txt"
+grep -Fq 'Search: ignoreCase' "$out/search.txt"
+grep -Fq 'Cache write: 1,024' "$out/messages.txt"
 printf 'Context captures: %s\n' "$out"

@@ -604,11 +604,15 @@ mogud 可以运行显式启用的小型 Lua 插件（基于 gopher-lua 的 Lua 5
 
 1. 按[安装并启用插件](#安装并启用插件)的步骤安装 [context.lua](../examples/plugins/context.lua)，将示例中的 `todo` 换成 `context`。
 2. 另行将 [context.ts](../examples/pi/context.ts) 复制到 daemon 所用 Pi 实例的扩展目录（通常为 `~/.pi/agent/extensions/`）。刷新 Pi 的扩展选择器，确认已启用该文件。在 Pi 中重载扩展或重启该 Pi 实例；Mogu 的 `/reload` 不会重载 Pi 扩展。
-3. 在 Mogu 中进入运行中的 Pi 会话，执行 `/context`。切换到工具或技能页（终端按 `Tab`），用 `↑` / `↓` 选择条目。宽屏自动预览，按 `Enter` 可滚动详情，`Esc` 返回列表。手机上点开条目后用「返回」回到原位。浏览不影响其他客户端；再次执行命令可刷新数据。
+3. 在 Mogu 中进入运行中的 Pi 会话，执行 `/context`。切换到工具或技能页（终端按 `Tab`），用 `↑` / `↓` 选择条目。宽屏自动预览，按 `Enter` 可滚动详情，`Esc` 返回列表。手机上点开条目后用「返回」回到原位。在列表按 `/` 或点搜索框，可按名称、说明或参数名（如 `ignoreCase`）筛选。浏览和搜索都在本地完成；再次执行命令可刷新数据。
+
+**读懂数字。** 概览的已用量来自 Pi。其下四项是独立估算，占比的分母是四项估算之和，并非已用量。系统提示不含技能目录，工具只算启用的声明，技能只算已注入且能与 Pi 元数据核对的目录，不读取技能文件。三者约按每 4 个字符 1 个 token 估算。Messages 页按角色汇总当前有效消息，使用 Pi 的 `estimateTokens`；消息正文不传给 Lua。最近一次助手响应的缓存读写单列，不再计入用量。无法核实的数据标为不可用。
 
 **编写命令。** 在 `mogu.command` 回调期间调用 `ctx:panel(document)`，传入[纯文本面板数据](protocol.zh-CN.md#插件命令面板)，不提供渲染代码。面板不依赖快照。只有命令可用第三个参数 `{ snapshot = true }` 请求快照，事件和卡片操作不支持。
 
-对显式请求快照的命令，daemon 仅向当前运行中会话的同 ID 扩展 `mogu-data-<插件ID>`（如 `mogu-data-context`）请求 `snapshot`，参数为 null，不启动 Pi，也不转发命令参数。扩展应只返回必要的非敏感字段：`ctx.data` 接收 JSON 对象（最多 128 KiB，深度不超过 16，不含 JSON null）。没有数据时检查 `ctx.unavailable`：`no_session`（未传会话）、`not_live`（会话未运行）、`unsupported`（后端或提供方不支持）或 `unavailable`（读取失败或数据无效）。这些是回调输入，不是客户端错误码。
+只在 daemon 直接启动的 Pi RPC 子进程中，示例扩展才用 `ctx.ui.input` 注册与插件 ID 对应的一次性接收端（`mogu:plugin-snapshot:v1:<插件ID>`）。daemon 在传输层接收，不显示对话框。显式请求快照的命令只可应答此接收端，请求固定为 `snapshot`，参数为 null。缺少接收端或扩展重载时不回退到提示词，不启动 Pi，不转发用户输入。若启动脚本保留了中间父进程，请用 `exec` 启动 Pi。
+
+扩展应只返回必要的非敏感字段：`ctx.data` 接收 JSON 对象（最多 128 KiB，深度不超过 16，不含 JSON null）。没有数据时检查 `ctx.unavailable`：`no_session`（未传会话）、`not_live`（会话未运行）、`unsupported`（后端不支持）或 `unavailable`（提供方未就绪、读取失败或数据无效）。这些是回调输入，不是客户端错误码。
 
 ### 展示卡片与仪表
 

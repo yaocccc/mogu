@@ -8,7 +8,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	rpc "github.com/yaocccc/mogu/internal/daemon/runtime"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -35,8 +37,11 @@ func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) func(context.Con
 		// actor remains free to process events (including disconnect/stop).
 		readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 		defer cancel()
+		if !before.verify(readCtx, h) {
+			return nil, "unavailable"
+		}
 		raw, err := before.reader.PluginSnapshot(readCtx, id)
-		if err != nil {
+		if !before.verify(readCtx, h) || err != nil {
 			return nil, "unavailable"
 		}
 		after, ok := askActor(ctx, h, binding)
@@ -48,8 +53,27 @@ func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) func(context.Con
 }
 
 type pluginBinding struct {
-	reader driver.PluginSnapshotReader // either a *runtime.Client or an *execution.Session
-	reason string
+	reader         driver.PluginSnapshotReader
+	file, nativeID string
+	reason         string
+}
+
+// Off actor. Routed writers already verify identity inside PluginSnapshot.
+func (b pluginBinding) verify(ctx context.Context, h *handle) bool {
+	c, ok := b.reader.(*rpc.Client)
+	if !ok {
+		return true
+	}
+	err := pirpc.VerifyIdentity(ctx, c, b.file, b.nativeID)
+	var drift *pirpc.IdentityError
+	if errors.As(err, &drift) {
+		h.post(func() {
+			if h.client == c {
+				h.failed(drift)
+			}
+		})
+	}
+	return err == nil
 }
 
 // Actor only. Never open a writer or take a cold session live for a read.
@@ -62,7 +86,7 @@ func (h *handle) pluginBinding(p *peer, epoch uint64) pluginBinding {
 		return pluginBinding{reason: "not_live"}
 	}
 	if h.client != nil {
-		return pluginBinding{reader: h.client}
+		return pluginBinding{reader: h.client, file: h.file, nativeID: h.state.ID}
 	}
 	if w := h.routes.writer; w != nil {
 		if w.Source().Key.Kind != "pi" {

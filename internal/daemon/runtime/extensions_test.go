@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
@@ -20,10 +21,6 @@ func TestExtensionRPCProcess(t *testing.T) {
 	mode := os.Getenv("MOGU_EXTENSION_RPC_TEST")
 	if mode == "" {
 		return
-	}
-	name := extensionCommand
-	if strings.HasPrefix(mode, "provider-") {
-		name = "mogu-data-exampleOne_2"
 	}
 	output := json.NewEncoder(os.Stdout)
 	wire, _ := os.OpenFile(os.Getenv("MOGU_EXTENSION_RPC_WIRE"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -39,15 +36,13 @@ func TestExtensionRPCProcess(t *testing.T) {
 			commands := []map[string]string{}
 			if mode != "absent" {
 				source := "extension"
-				if mode == "template" || mode == "provider-template" {
+				if mode == "template" {
 					source = "prompt"
 				}
-				commands = append(commands, map[string]string{"name": name, "source": source})
+				commands = append(commands, map[string]string{"name": extensionCommand, "source": source})
 			}
 			data = map[string]any{"commands": commands}
 			switch mode {
-			case "provider-ambiguous":
-				data = map[string]any{"commands": append(commands, map[string]string{"name": name, "source": "prompt"})}
 			case "catalog-object":
 				data = map[string]any{}
 			case "catalog-null":
@@ -65,20 +60,15 @@ func TestExtensionRPCProcess(t *testing.T) {
 				ID, Method string
 				Params     json.RawMessage
 			}
-			_ = json.Unmarshal([]byte(strings.TrimPrefix(command.Message, "/"+name+" ")), &request)
+			_ = json.Unmarshal([]byte(strings.TrimPrefix(command.Message, "/"+extensionCommand+" ")), &request)
 			response := map[string]any{"id": request.ID, "result": request.Params}
 			switch request.Method {
-			case "snapshot":
-				response["result"] = map[string]int{"value": 42}
-				if mode == "provider-rejected" {
-					response = map[string]any{"id": request.ID, "error": map[string]string{"code": "denied", "message": "rejected"}}
-				}
 			case "example.error":
 				response = map[string]any{"id": request.ID, "error": map[string]string{"code": "unavailable", "message": "not installed"}}
 			case "example.exit":
 				os.Exit(0)
 			}
-			if request.Method != "example.hang" && mode != "provider-hang" {
+			if request.Method != "example.hang" {
 				raw, _ := json.Marshal(response)
 				_ = output.Encode(map[string]any{"type": "extension_ui_request", "method": "notify", "message": extensionReplyPrefix + string(raw)})
 			}
@@ -104,72 +94,116 @@ func extensionClient(t *testing.T, mode string) (*Client, string) {
 	t.Cleanup(func() { _ = c.Close() })
 	return c, wire
 }
-func TestPluginSnapshotDiscovery(t *testing.T) {
-	for _, tc := range []struct {
-		mode, id string
-		absent   bool
-	}{
-		{"absent", "exampleOne_2", true},
-		{"present", "exampleOne_2", true}, // ordinary bridge alone is not a provider
-		{"provider-template", "exampleOne_2", true},
-		{"provider-ambiguous", "exampleOne_2", false},
-		{"provider-present", "exampleOne", true},
-		{"catalog-commands-string", "exampleOne_2", false},
-	} {
-		t.Run(tc.mode, func(t *testing.T) {
-			c, wire := extensionClient(t, tc.mode)
-			data, err := c.PluginSnapshot(t.Context(), tc.id)
-			require.That(t, data == nil && err != nil && errors.Is(err, ErrExtensionUnavailable) == tc.absent, data, err)
-			raw, err := os.ReadFile(wire)
-			require.NoError(t, err)
-			require.That(t, strings.Contains(string(raw), `"type":"get_commands"`) && !strings.Contains(string(raw), `"type":"prompt"`), string(raw))
-		})
-	}
+
+// Drive the native frame boundary without a child so a disappearing provider
+// can leave an input unanswered through the full timeout under virtual time.
+func snapshotOffer(c *Client, slot, plugin string) {
+	c.handleFrame(fmt.Appendf(nil, `{"type":"extension_ui_request","method":"input","id":%q,"title":"mogu:plugin-snapshot:v1:%s"}`, slot, plugin))
 }
 
-func TestPluginSnapshotFixedRequest(t *testing.T) {
-	c, wire := extensionClient(t, "provider-present")
-	for _, id := range []string{"", "X", "a.b", "/other", "a b", "a\n/other", strings.Repeat("a", 33)} {
-		if _, err := c.PluginSnapshot(t.Context(), id); err == nil {
-			t.Fatalf("accepted invalid ID %q", id)
+func snapshotNotify(c *Client, n int, fields string) {
+	message := fmt.Sprintf(`pi-ui:rpc:v1:{"id":"goui-ext-%d",%s}`, n, fields)
+	c.handleFrame(fmt.Appendf(nil, `{"type":"extension_ui_request","method":"notify","message":%q}`, message))
+}
+
+func startSnapshot(t *testing.T, c *Client, ctx context.Context, slot string, n int) <-chan reply {
+	t.Helper()
+	done := make(chan reply, 1)
+	go func() {
+		data, err := c.PluginSnapshot(ctx, "exampleOne_2")
+		done <- reply{data: data, err: err}
+	}()
+	synctest.Wait()
+	require.That(t, len(c.writes) == 1, "expected exactly one response")
+	w := <-c.writes
+	w.result <- nil
+	var command map[string]string
+	require.NoError(t, json.Unmarshal(w.data, &command))
+	want := fmt.Sprintf(`{"id":"goui-ext-%d","method":"snapshot","params":null}`, n)
+	require.That(t, len(command) == 3 && command["type"] == "extension_ui_response" &&
+		command["id"] == slot && command["value"] == want, string(w.data))
+	return done
+}
+
+func TestPluginSnapshotResponseOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Client{writes: make(chan *writeRequest, 4), incoming: make(chan Event, 8)}
+		ctx := t.Context()
+		snapshotOffer(c, "old", "exampleOne_2")
+		snapshotOffer(c, "new", "exampleOne_2") // reload supersedes old
+		for _, id := range []string{"", "X", "a.b", "/other", "a b", "a\n/other", strings.Repeat("a", 33)} {
+			_, err := c.PluginSnapshot(ctx, id)
+			require.That(t, err != nil && !errors.Is(err, ErrExtensionUnavailable), id, err)
 		}
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := c.PluginSnapshot(ctx, "exampleOne_2")
-	require.That(t, errors.Is(err, context.Canceled), err)
-	data, err := c.PluginSnapshot(t.Context(), "exampleOne_2")
-	require.NoError(t, err)
-	require.That(t, string(data) == `{"value":42}`, string(data))
-	raw, err := os.ReadFile(wire)
-	require.NoError(t, err)
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	require.That(t, len(lines) == 2 && strings.Contains(lines[0], `"type":"get_commands"`), string(raw))
-	var prompt struct{ Type, Message string }
-	require.NoError(t, json.Unmarshal([]byte(lines[1]), &prompt))
-	const prefix = "/mogu-data-exampleOne_2 "
-	require.That(t, prompt.Type == "prompt" && strings.HasPrefix(prompt.Message, prefix), prompt)
-	var body map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(prompt.Message, prefix)), &body))
-	require.That(t, len(body) == 3 && strings.HasPrefix(string(body["id"]), `"goui-ext-`) &&
-		string(body["method"]) == `"snapshot"` && string(body["params"]) == "null", prompt)
+		_, err := c.PluginSnapshot(ctx, "exampleOne")
+		require.That(t, errors.Is(err, ErrExtensionUnavailable), err)
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		_, err = c.PluginSnapshot(cancelled, "exampleOne_2")
+		require.That(t, errors.Is(err, context.Canceled) && len(c.writes) == 0, err)
+
+		first := startSnapshot(t, c, ctx, "new", 1)
+		_, err = c.PluginSnapshot(ctx, "exampleOne_2")
+		require.That(t, errors.Is(err, ErrExtensionUnavailable), "slot reused", err)
+		snapshotOffer(c, "next", "exampleOne_2")
+		second := startSnapshot(t, c, ctx, "next", 2)
+		snapshotNotify(c, 2, `"error":{"code":"denied","message":"rejected"}`)
+		snapshotNotify(c, 1, `"result":{"value":42}`)
+		var rejection *ExtensionError
+		r := <-second
+		require.That(t, r.data == nil && errors.As(r.err, &rejection) && rejection.Code == "denied", r)
+		r = <-first
+		require.NoError(t, r.err)
+		require.That(t, string(r.data) == `{"value":42}`, string(r.data))
+		require.That(t, len(c.incoming) == 0 && len(c.writes) == 0 && len(c.extensionPending) == 0)
+	})
 }
 
-func TestPluginSnapshotRejectedAndTimeout(t *testing.T) {
-	c, _ := extensionClient(t, "provider-rejected")
-	data, err := c.PluginSnapshot(t.Context(), "exampleOne_2")
-	var rejection *ExtensionError
-	require.That(t, data == nil && errors.As(err, &rejection) && rejection.Code == "denied", data, err)
+func TestPluginSnapshotDisappearanceAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &Client{writes: make(chan *writeRequest, 4), incoming: make(chan Event, 8)}
+		snapshotOffer(c, "stale", "exampleOne_2")
+		start := time.Now()
+		r := <-startSnapshot(t, c, t.Context(), "stale", 1)
+		require.That(t, errors.Is(r.err, context.DeadlineExceeded) && time.Since(start) == 5*time.Second, r.err)
+		_, err := c.PluginSnapshot(t.Context(), "exampleOne_2")
+		require.That(t, errors.Is(err, ErrExtensionUnavailable) && len(c.writes) == 0, err)
 
-	hung, _ := extensionClient(t, "provider-hang")
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	_, err = hung.PluginSnapshot(ctx, "exampleOne_2")
-	require.That(t, errors.Is(err, context.DeadlineExceeded), err)
-	hung.mu.Lock()
-	pending := len(hung.extensionPending)
-	hung.mu.Unlock()
-	require.That(t, pending == 0, "pending snapshot leaked")
+		snapshotOffer(c, "reload", "exampleOne_2")
+		ctx, cancel := context.WithCancel(t.Context())
+		done := startSnapshot(t, c, ctx, "reload", 2)
+		cancel()
+		require.That(t, errors.Is((<-done).err, context.Canceled))
+		snapshotOffer(c, "again", "exampleOne_2")
+		done = startSnapshot(t, c, t.Context(), "again", 3)
+		snapshotNotify(c, 1, `"result":1`)
+		snapshotNotify(c, 2, `"result":2`)
+		snapshotNotify(c, 3, `"result":3`)
+		r = <-done
+		require.That(t, r.err == nil && string(r.data) == "3", r)
+		require.That(t, len(c.incoming) == 0 && len(c.writes) == 0 && len(c.extensionPending) == 0)
+	})
+}
+
+func TestPluginSnapshotOnlyReservedInputsAreHidden(t *testing.T) {
+	c := &Client{incoming: make(chan Event, maxSnapshotSlots+2)}
+	for _, fields := range []string{
+		`"method":"input","id":"a","title":"ordinary input"`,
+		`"method":"confirm","id":"b","title":"mogu:plugin-snapshot:v1:context"`,
+		`"method":"input","id":"c","title":"mogu:plugin-snapshot:v1:bad id"`,
+		`"method":"input","id":"","title":"mogu:plugin-snapshot:v1:context"`,
+		`"method":"input","id":"` + strings.Repeat("x", 129) + `","title":"mogu:plugin-snapshot:v1:context"`,
+	} {
+		raw := `{"type":"extension_ui_request",` + fields + "}"
+		c.handleFrame([]byte(raw))
+		require.That(t, len(c.incoming) == 1 && string((<-c.incoming).Data) == raw, raw)
+	}
+	require.That(t, len(c.snapshotSlots) == 0)
+	for i := 0; i <= maxSnapshotSlots; i++ {
+		snapshotOffer(c, fmt.Sprint(i), fmt.Sprintf("plugin%d", i))
+	}
+	snapshotOffer(c, "latest", "plugin0")
+	require.That(t, len(c.incoming) == 0 && len(c.snapshotSlots) == maxSnapshotSlots && c.snapshotSlots["plugin0"] == "latest")
 }
 
 func TestExtensionRPCDiscoveryNeverPromptsWithoutBridge(t *testing.T) {
