@@ -53,6 +53,7 @@ for (const mobile of [false, true]) {
     const list = panel.getByRole('tabpanel')
     const detail = panel.getByTestId('plugin-panel-detail')
     const items = panel.getByTestId('plugin-panel-item')
+    const focused = locator => locator.evaluate(el => el === document.activeElement)
     const prefix = mobile ? 'context-mobile' : 'context'
     const unavailable = page.getByText(/Select a (live )?Pi session|This session is not live|No snapshot\. Load context\.ts/)
     await panel.or(unavailable).first().waitFor()
@@ -63,25 +64,64 @@ for (const mobile of [false, true]) {
     for (const tokens of [snapshot.promptTokens, snapshot.toolTokens, snapshot.skillTokens]) {
       await list.getByText('≈' + tokens.toLocaleString('en-US'), { exact: true }).waitFor()
     }
+    assert.equal(await detail.count(), 0)
+    const overview = await list.boundingBox()
     await shot(page, prefix + '-overview')
 
     await activate(panel.getByRole('tab', { name: `Tools (${snapshot.toolCount})` }))
     assert.equal(await items.count(), snapshot.toolCount)
-    await shot(page, prefix + '-tools')
     const tool = snapshot.tools[0]
-    await activate(items.filter({ hasText: tool.name }))
+    if (mobile) {
+      assert.equal(await detail.count(), 0)
+      assert.ok((await items.first().boundingBox()).height >= 44)
+    } else {
+      await detail.getByText(tool.description, { exact: true }).waitFor()
+      const left = await list.boundingBox()
+      const right = await detail.boundingBox()
+      assert.ok(left.x + left.width <= right.x && left.y === right.y)
+      assert.ok(overview.width > right.width)
+      assert.equal(await items.first().getAttribute('aria-current'), 'true')
+    }
+    await shot(page, prefix + '-tools')
+    if (mobile) {
+      await activate(items.first())
+      await list.waitFor({ state: 'hidden' })
+      await panel.getByText(`1 / ${snapshot.toolCount}`, { exact: true }).waitFor()
+    } else {
+      await page.keyboard.press('ArrowDown')
+      assert.ok(await focused(items.first()))
+      await page.keyboard.press('ArrowDown')
+      await detail.getByText(snapshot.tools[1].description, { exact: true }).waitFor()
+      assert.ok(await focused(items.nth(1)))
+      await activate(items.first())
+      assert.ok(await focused(items.first()))
+      await page.keyboard.press('ArrowRight')
+      assert.ok(await focused(detail))
+      assert.ok(await list.isVisible())
+    }
     await detail.getByText(tool.description, { exact: true }).waitFor()
+    assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth))
     const rows = await detail.locator('tbody tr').evaluateAll(rows => rows.map(row => Array.from(row.cells, cell => cell.innerText)))
     assert.deepEqual(rows, tool.params.map(p => [p.name, p.type, p.required ? 'Yes' : 'No']))
     await shot(page, prefix + '-tool-detail')
 
-    await activate(panel.getByTestId('plugin-panel-back'))
+    if (mobile) await activate(panel.getByTestId('plugin-panel-back'))
+    else await page.keyboard.press('Escape')
+    await list.waitFor()
+    assert.ok(await focused(items.first()))
+    assert.equal(await items.first().getAttribute('aria-current'), 'true')
     await activate(panel.getByRole('tab', { name: `Skills (${snapshot.skillCount})` }))
     assert.equal(await items.count(), snapshot.skillCount)
     const skill = snapshot.skills[0]
-    await activate(items.filter({ hasText: skill.name }))
+    if (mobile) await activate(items.filter({ hasText: skill.name }))
+    else {
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Enter')
+      assert.ok(await focused(detail))
+    }
     await detail.getByText(skill.description, { exact: true }).waitFor()
     assert.equal(await detail.getByRole('table').count(), 0)
+    await shot(page, prefix + '-skill-detail')
     assert.deepEqual(errors, [])
   })
 }

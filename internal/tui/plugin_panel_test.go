@@ -49,15 +49,108 @@ func TestPluginPanelRendering(t *testing.T) {
 	}
 	check()
 	mustContain(t, m, "Report", "Overview", "More", "Summary", "Plain **text**", "Progress", "38%", "Name", "Value", "测试", "42", "▎ First", "123", "esc")
-	mustNotContain(t, m, "Details", "Other page")
+	mustContain(t, m, "Details")
+	mustNotContain(t, m, "Other page")
 	press(t, m, key(tea.KeyEnter))
 	check()
+	mustContain(t, m, "Summary", "Details", "┃")
+	checkGeometry(t, m, 58, 24)
 	mustContain(t, m, "Details")
 	mustNotContain(t, m, "Summary")
+	press(t, m, key(tea.KeyEscape))
+	mustContain(t, m, "Summary", "▎ First")
+	mustNotContain(t, m, "Details")
 }
 
-func TestPluginPanelNavigation(t *testing.T) {
+func TestPluginPanelSplitNavigation(t *testing.T) {
 	m, d := modelFixture(t)
+	doc := samplePluginPanel()
+	tab := &doc.Tabs[1]
+	for i := range 40 {
+		tab.Items = append(tab.Items, proto.PluginPanelItem{
+			Title:  fmt.Sprintf("Item%02d", i),
+			Detail: []proto.PluginPanelBlock{{Kind: "text", Text: fmt.Sprintf("Preview%02d\n", i) + strings.Repeat("中文\n", 50) + "END"}},
+		})
+	}
+	doc.Tabs[0].Items = nil
+	doc.Tabs[0].Blocks = []proto.PluginPanelBlock{{Kind: "text", Text: strings.Repeat("A", 60)}}
+	m.openPluginPanel(m.cur, doc)
+	checkGeometry(t, m, 110, 34)
+	mustContain(t, m, strings.Repeat("A", 60))
+	press(t, m, key(tea.KeyTab))
+	mustContain(t, m, "Other page", "▎ Item00", "Preview00", "Item01")
+	press(t, m, key(tea.KeyDown))
+	mustContain(t, m, "▎ Item01", "Preview01")
+	mustNotContain(t, m, "Preview00")
+	press(t, m, key(tea.KeyPgDown))
+	mustContain(t, m, fmt.Sprintf("Preview%02d", m.lay.popup.rows))
+	press(t, m, key(tea.KeyEnd), key(tea.KeyUp))
+	mustContain(t, m, "▎ Item38", "Preview38")
+	before := screen(m)
+	press(t, m, key(tea.KeyRight))
+	mustContain(t, m, "┃", "▎ Item38", "Preview38")
+	press(t, m, key(tea.KeyPgDown))
+	mustNotContain(t, m, "Preview38", "END")
+	press(t, m, key(tea.KeyEnd))
+	mustContain(t, m, "▎ Item38", "END")
+	press(t, m, key(tea.KeyLeft))
+	require.That(t, screen(m) == before, "lost list position on back")
+	press(t, m, key(tea.KeyEnter))
+	checkGeometry(t, m, 48, 16)
+	mustContain(t, m, "Preview38")
+	mustNotContain(t, m, "Item39", "▎ Item38")
+	checkGeometry(t, m, 110, 34)
+	mustContain(t, m, "┃", "▎ Item38", "Preview38")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, screen(m) == before, "lost selection across resize")
+	press(t, m, key(tea.KeyHome))
+	mustContain(t, m, "▎ Item00", "Preview00")
+
+	g := m.lay.popup
+	mouse := tea.Mouse{X: m.lay.mainX + g.x + g.optionLeft, Y: g.y + g.optionY + 3, Button: tea.MouseLeft}
+	drain(t, m, m.click(mouse))
+	mustContain(t, m, "▎ Item02", "Preview02")
+	mouse.Button = tea.MouseWheelDown
+	m.wheel(mouse)
+	mustContain(t, m, "▎ Item05", "Preview05")
+	mouse.X += g.w / 2
+	mouse.Button = tea.MouseLeft
+	drain(t, m, m.click(mouse))
+	mustContain(t, m, "┃", "Preview05")
+	mouse.Button = tea.MouseWheelDown
+	m.wheel(mouse)
+	mustContain(t, m, "▎ Item05", "中文")
+	mustNotContain(t, m, "Preview05")
+	mouse.X -= g.w / 2
+	mouse.Button = tea.MouseLeft
+	drain(t, m, m.click(mouse))
+	mustContain(t, m, "▎ Item02", "Preview02")
+	mustNotContain(t, m, "┃")
+	press(t, m, key(tea.KeyTab))
+	mustContain(t, m, strings.Repeat("A", 60))
+	mustNotContain(t, m, "Item05")
+	noQueuedRequest(t, d)
+}
+
+func TestPluginPanelPreviewTable(t *testing.T) {
+	m, _ := modelFixture(t)
+	doc := samplePluginPanel()
+	doc.Tabs[1].Title = "Tools"
+	doc.Tabs[1].Items = []proto.PluginPanelItem{{Title: "grep", Value: "368", Detail: []proto.PluginPanelBlock{
+		{Kind: "text", Text: "Search file contents " + strings.Repeat("description ", 16)},
+		{Kind: "table", Rows: [][]string{{"Parameter", "Type", "Required"}, {"pattern"}, {"path"}, {"glob"}, {"ignoreCase", "boolean", "No"}}},
+	}}}
+	m.openPluginPanel(m.cur, doc)
+	checkGeometry(t, m, 110, 34)
+	press(t, m, key(tea.KeyTab))
+	mustContain(t, m, "▎ grep", "Search file contents")
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "▎ grep", "┃", "Search file contents", "ignoreCase", "boolean")
+}
+
+func TestPluginPanelNarrowNavigation(t *testing.T) {
+	m, d := modelFixture(t)
+	m.update(tea.WindowSizeMsg{Width: 58, Height: 30})
 	doc := samplePluginPanel()
 	for i := range 40 {
 		doc.Tabs[0].Items = append(doc.Tabs[0].Items, proto.PluginPanelItem{

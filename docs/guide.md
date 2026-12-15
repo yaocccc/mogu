@@ -604,7 +604,7 @@ The encoded object can use up to 64 KiB and 32 levels of nesting. Root keys must
 
 1. [Install and enable](#install-and-enable-plugins) [context.lua](../examples/plugins/context.lua) as `context` instead of `todo`.
 2. Separately copy [context.ts](../examples/pi/context.ts) into the extension directory of the Pi instance used by the daemon (normally `~/.pi/agent/extensions/`). Refresh Pi’s extension picker and make sure the file is enabled. Reload extensions in Pi or restart that Pi instance; Mogu’s `/reload` does not reload Pi extensions.
-3. In a live Pi session, run `/context` in Mogu. Browse the overview, tools and skills independently of other clients. Run the command again for fresh data.
+3. In a live Pi session, run `/context` in Mogu. Switch to Tools or Skills (`Tab` in the terminal) and use `↑` / `↓` to select an entry. Wide screens preview it automatically; press `Enter` to scroll the details and `Esc` to return to the list. On phones, tap an entry, then Back to return to your place. Browsing does not affect other clients. Run the command again for fresh data.
 
 **Writing a command.** During a `mogu.command` callback, call `ctx:panel(document)` with [plain-text panel data](protocol.md#plugin-command-panels), not renderer code. No snapshot is required. Only commands can opt in with a third argument, `{ snapshot = true }`; events and card actions cannot.
 

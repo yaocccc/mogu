@@ -604,7 +604,7 @@ mogud 可以运行显式启用的小型 Lua 插件（基于 gopher-lua 的 Lua 5
 
 1. 按[安装并启用插件](#安装并启用插件)的步骤安装 [context.lua](../examples/plugins/context.lua)，将示例中的 `todo` 换成 `context`。
 2. 另行将 [context.ts](../examples/pi/context.ts) 复制到 daemon 所用 Pi 实例的扩展目录（通常为 `~/.pi/agent/extensions/`）。刷新 Pi 的扩展选择器，确认已启用该文件。在 Pi 中重载扩展或重启该 Pi 实例；Mogu 的 `/reload` 不会重载 Pi 扩展。
-3. 在 Mogu 中进入运行中的 Pi 会话，执行 `/context`。浏览概览、工具和技能不影响其他客户端。需要最新数据时，再执行一次命令。
+3. 在 Mogu 中进入运行中的 Pi 会话，执行 `/context`。切换到工具或技能页（终端按 `Tab`），用 `↑` / `↓` 选择条目。宽屏自动预览，按 `Enter` 可滚动详情，`Esc` 返回列表。手机上点开条目后用「返回」回到原位。浏览不影响其他客户端；再次执行命令可刷新数据。
 
 **编写命令。** 在 `mogu.command` 回调期间调用 `ctx:panel(document)`，传入[纯文本面板数据](protocol.zh-CN.md#插件命令面板)，不提供渲染代码。面板不依赖快照。只有命令可用第三个参数 `{ snapshot = true }` 请求快照，事件和卡片操作不支持。
 

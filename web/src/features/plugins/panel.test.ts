@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { Methods, type PluginPanel } from '@/protocol/types'
 import { connectTestDaemon, loadPageStores, scriptedSockets, snapshot, trackRequests } from '../../../tests/helpers'
 import { panelDocument } from './panel'
@@ -56,6 +57,7 @@ async function setup(enabled = true) {
 const root = '[data-testid="plugin-panel"]'
 const item = '[data-testid="plugin-panel-item"]'
 const detail = '[data-testid="plugin-panel-detail"]'
+const back = '[data-testid="plugin-panel-back"]'
 
 describe('plugin panels', () => {
   it('ignores unusable documents and unsupported blocks, and bounds meter fractions', () => {
@@ -80,17 +82,118 @@ describe('plugin panels', () => {
     }
   })
 
-  it('sends epoch zero and navigates a plain-text document inside one modal', async () => {
+  it('previews the current item on wide screens without moving focus to the detail', async () => {
+    const { default: Panel } = await import('./PluginPanelModal.vue')
+    const w = mount(Panel, { props: { panel: panelDocument(panel)! }, attachTo: document.body })
+    try {
+      const tabs = w.findAll('[role="tab"]')
+      const rows = w.findAll(item)
+      const list = w.get('[role="tabpanel"]')
+      const preview = w.get(detail)
+      expect(document.activeElement).toBe(tabs[0].element)
+      expect(list.isVisible()).toBe(true)
+      expect(preview.text()).toContain('Other')
+      expect(rows[0].attributes('aria-current')).toBe('true')
+      await tabs[0].trigger('keydown', { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(rows[0].element)
+      preview.element.scrollTop = 55
+      await rows[0].trigger('keydown', { key: 'ArrowDown' })
+      expect(document.activeElement).toBe(rows[1].element)
+      expect(rows[0].attributes('aria-current')).toBeUndefined()
+      expect(rows[1].attributes('aria-current')).toBe('true')
+      expect(preview.get('th').text()).toBe('Label')
+      expect(preview.element.scrollTop).toBe(0)
+      list.element.scrollTop = 80
+      await rows[1].trigger('keydown', { key: 'ArrowRight' })
+      expect(document.activeElement).toBe(preview.element)
+      expect(list.isVisible()).toBe(true)
+      const down = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+      expect(preview.element.dispatchEvent(down)).toBe(true)
+      await preview.trigger('keydown', { key: 'Escape' })
+      expect(w.emitted('close')).toBeUndefined()
+      expect(document.activeElement).toBe(rows[1].element)
+      expect(list.element.scrollTop).toBe(80)
+      await rows[0].trigger('click')
+      expect(document.activeElement).toBe(rows[0].element)
+      expect(preview.text()).toContain('Other')
+      await rows[0].trigger('keydown', { key: 'Enter' })
+      expect(document.activeElement).toBe(preview.element)
+      await w.get(back).trigger('click')
+      expect(document.activeElement).toBe(rows[0].element)
+      await w.get('[data-close]').trigger('keydown', { key: 'Tab', shiftKey: true })
+      expect(document.activeElement).toBe(w.get(back).element)
+      await w.get(back).trigger('keydown', { key: 'Tab' })
+      expect(document.activeElement).toBe(w.get('[data-close]').element)
+      await tabs[1].trigger('click')
+      expect(w.find(detail).exists()).toBe(false)
+      expect(w.find(item).exists()).toBe(false)
+      expect(list.attributes('tabindex')).toBe('0')
+      expect(list.element.scrollTop).toBe(0)
+      await list.trigger('keydown', { key: 'Tab' })
+      expect(document.activeElement).toBe(w.get('[data-close]').element)
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('keeps the selected row and reading focus when resizing between panes', async () => {
+    const { default: Panel } = await import('./PluginPanelModal.vue')
+    const { narrow } = await import('@/lib/media')
+    const w = mount(Panel, { props: { panel: panelDocument(panel)! }, attachTo: document.body })
+    try {
+      const row = w.findAll(item)[1]
+      const list = w.get('[role="tabpanel"]')
+      await row.trigger('click')
+      narrow.value = true
+      await nextTick()
+      expect(w.find(detail).exists()).toBe(false)
+      expect(document.activeElement).toBe(row.element)
+      await row.trigger('keydown', { key: 'ArrowRight' })
+      expect(list.isVisible()).toBe(false)
+      expect(w.text()).toContain('2 / 2')
+      const article = w.get(detail).element
+      article.scrollTop = 40
+      narrow.value = false
+      await nextTick()
+      expect(list.isVisible()).toBe(true)
+      expect(row.attributes('aria-current')).toBe('true')
+      expect(document.activeElement).toBe(article)
+      expect(article.scrollTop).toBe(40)
+      narrow.value = true
+      await nextTick()
+      expect(list.isVisible()).toBe(false)
+      expect(document.activeElement).toBe(article)
+      await w.get(detail).trigger('keydown', { key: 'Escape' })
+      expect(document.activeElement).toBe(row.element)
+      narrow.value = false
+      await nextTick()
+      expect(w.get(detail).get('h2').text()).toBe('Two')
+      await row.trigger('keydown', { key: 'Enter' })
+      ;(w.get(back).element as HTMLButtonElement).focus()
+      narrow.value = true
+      await nextTick()
+      await nextTick()
+      expect(document.activeElement).toBe(w.get(detail).element)
+    } finally {
+      w.unmount()
+      narrow.value = false
+    }
+  })
+
+  it('sends epoch zero and drills into a plain-text document inside one narrow modal', async () => {
     const env = await setup()
     const done = env.run()
     expect((await env.respond()).params).toEqual({ name: 'demo.show', args: 'args', session: 's1', bindingEpoch: 0 })
     await done
     expect(env.stack).toHaveLength(1)
     const layer = env.stack[0]
+    const { narrow } = await import('@/lib/media')
+    narrow.value = true
     const w = mount(layer.component, { props: layer.props, attachTo: document.body })
     try {
       const dialog = w.get('[role="dialog"]').element
       expect(w.get(root).text()).toContain('Overview')
+      expect(w.find(detail).exists()).toBe(false)
       expect(w.get('h3').text()).toBe('Summary')
       expect(w.get('p').text()).toBe('Line\n<img src=x>')
       expect(w.find('img').exists()).toBe(false)
@@ -131,12 +234,13 @@ describe('plugin panels', () => {
       expect(list.scrollTop).toBe(130)
       await rows[0].trigger('click')
       expect(w.get(detail).text()).toContain('Other')
-      await w.get('[data-testid="plugin-panel-back"]').trigger('click')
+      await w.get(back).trigger('click')
       expect(document.activeElement).toBe(rows[0].element)
       await rows[0].trigger('keydown', { key: 'Escape' })
       expect(w.emitted('close')).toHaveLength(1)
     } finally {
       w.unmount()
+      narrow.value = false
       env.layers.closeLayer(layer.id)
     }
   })

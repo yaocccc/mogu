@@ -5,7 +5,7 @@ defineProps<{ blocks?: PluginPanelBlock[] }>()
 </script>
 
 <template>
-  <div v-if="blocks?.length" class="flex flex-col gap-3 text-ui leading-relaxed text-fg [overflow-wrap:anywhere] sm:text-control">
+  <div v-if="blocks?.length" class="flex min-w-0 flex-col gap-3 text-control leading-relaxed text-fg [overflow-wrap:anywhere]">
     <template v-for="(block, i) in blocks" :key="i">
       <h3 v-if="block.kind === 'heading'" dir="auto" class="-mb-1 pt-2 text-control font-semibold first:pt-0 sm:text-[15px]">{{ block.text }}</h3>
       <p v-else-if="block.kind === 'text'" dir="auto" class="whitespace-pre-wrap">{{ block.text }}</p>
@@ -18,16 +18,16 @@ defineProps<{ blocks?: PluginPanelBlock[] }>()
           <div class="h-full rounded-full bg-accent" :style="{ width: (block.value ?? 0) * 100 + '%' }" />
         </div>
       </div>
-      <div v-else-if="block.kind === 'table' && block.rows?.length" class="overflow-x-auto rounded-lg border border-line">
+      <div v-else-if="block.kind === 'table' && block.rows?.length" class="max-w-full overflow-x-auto overscroll-x-contain rounded-lg border border-line">
         <table class="w-full text-left text-meta tabular-nums sm:text-ui">
           <thead class="bg-surface text-muted">
             <tr>
-              <th v-for="(cell, j) in block.rows[0]" :key="j" scope="col" class="px-3 py-2 font-medium whitespace-nowrap"><bdi>{{ cell }}</bdi></th>
+              <th v-for="(cell, j) in block.rows[0]" :key="j" scope="col" class="min-w-16 px-2 py-2 align-top font-medium sm:px-3"><bdi>{{ cell }}</bdi></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(row, r) in block.rows.slice(1)" :key="r" class="border-t border-line">
-              <td v-for="(cell, j) in row" :key="j" class="min-w-20 px-3 py-2 align-top"><bdi>{{ cell }}</bdi></td>
+              <td v-for="(cell, j) in row" :key="j" class="min-w-16 px-2 py-2 align-top sm:px-3"><bdi>{{ cell }}</bdi></td>
             </tr>
           </tbody>
         </table>

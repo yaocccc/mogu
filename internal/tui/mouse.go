@@ -177,7 +177,8 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 	}
 	if p := m.top(); p != nil {
 		if p.panel != nil {
-			p.panel.scroll(delta)
+			g := m.lay.popup
+			p.panel.wheel(g, v.X-m.lay.mainX-g.x, v.Y-g.y, delta)
 			return nil
 		}
 		if _, ok := p.stash.(*pluginsPage); ok {
