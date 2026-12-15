@@ -160,6 +160,8 @@ def user_item(p):
 
 def finish(t, turn, status='completed', compact=False):
     if status == 'completed' and not compact:
+        if cfg().get('opaqueFileResult'):
+            turn['items'].append(dict(id=uid(), type='futureFileMeta', payload='PRIVATE_OPAQUE_SENTINEL'))
         msg = dict(id=uid(), type='agentMessage', text='')
         item_event(t, turn, msg, True)
         for delta in ['fixture ', 'answer']:

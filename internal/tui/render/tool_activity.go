@@ -38,7 +38,7 @@ func toolActivityDefaultExpanded(item view.Item, tools ...*ToolViews) bool {
 		return false // activity alone must never request details
 	}
 	switch visualName(item.ToolName) {
-	case "write", "edit":
+	case "write", "edit", "filechange":
 		return true
 	default:
 		return extensionPolicy(item.ToolName, at(tools, 0)).DefaultExpanded

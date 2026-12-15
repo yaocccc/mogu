@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 
@@ -121,6 +122,10 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 			item, role, txt, err := i.project(id)
 			if err != nil {
 				return nil, err
+			}
+			if role == "other" {
+				// Position within the native turn stays stable across history pages.
+				item.Text += fmt.Sprintf(" · %d/%d", n+1, len(turn.Items))
 			}
 			// A prefix receipt requires exactly one user message, first in
 			// the turn, containing a single text part. A second user item

@@ -11,6 +11,6 @@ import FileCard from './FileCard.vue'
  */
 export function install(): void {
   for (const [name, card] of Object.entries({
-    '*': OutputCard, bash: OutputCard, read: FileCard, edit: FileCard, write: FileCard, codemode: OutputCard,
+    '*': OutputCard, bash: OutputCard, read: FileCard, edit: FileCard, write: FileCard, fileChange: FileCard, codemode: OutputCard,
   })) registerToolCard(name, { card, detail: GenericToolDetail })
 }

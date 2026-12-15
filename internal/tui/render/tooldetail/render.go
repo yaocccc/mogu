@@ -45,7 +45,11 @@ func Render(item view.Item, theme config.Theme, width int, hooks Hooks, provider
 }
 
 func (v *renderer) tool(item view.Item) {
-	args := decodeMap(item.Arguments)
+	name := toolName(item.ToolName)
+	var args map[string]any
+	if name != "filechange" {
+		args = decodeMap(item.Arguments)
+	}
 	// Decode once into call-local storage. Keep the original shape even
 	// after tool-specific views consume their recognized fields.
 	value, valid := decodeJSON(item.Details)
@@ -54,8 +58,9 @@ func (v *renderer) tool(item view.Item) {
 	if !object {
 		details = map[string]any{}
 	}
-	name := toolName(item.ToolName)
-	if item.Error {
+	if name == "filechange" {
+		v.fileChange(item, details)
+	} else if item.Error {
 		v.line(v.tr("Tool failed", "工具失败"), v.theme.Error)
 		v.line(item.Text, v.theme.Error)
 		if name == "bash" || name == "shell" || name == "powershell" {

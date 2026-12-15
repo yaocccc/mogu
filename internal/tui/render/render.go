@@ -338,7 +338,7 @@ func isExpanded(id string, opts Options) bool {
 
 func toolBody(item view.Item, theme config.Theme, opts Options, width int) []string {
 	tool := visualName(item.ToolName)
-	if !item.ToolSummary && (tool == "write" || tool == "edit") {
+	if !item.ToolSummary && (tool == "write" || tool == "edit" || tool == "filechange") {
 		width = min(width, changeContentWidth+4) // Preserve the existing frame padding.
 	}
 	expanded := isExpanded(item.ID, opts)
@@ -362,7 +362,7 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 		} else {
 			name := cmp.Or(oneLine(item.ToolName), "tool")
 			cardWidth := width
-			if tool == "read" || tool == "bash" || tool == "edit" || tool == "write" || extensionPolicy(tool, opts.Tools).Compact || genericTool(tool, opts.Tools) {
+			if tool == "read" || tool == "bash" || tool == "edit" || tool == "write" || tool == "filechange" || extensionPolicy(tool, opts.Tools).Compact || genericTool(tool, opts.Tools) {
 				detail, cardWidth = compactBubble(detail, name, width)
 			}
 			detail = frame(detail, name, cardWidth, "tool", false, width, theme)

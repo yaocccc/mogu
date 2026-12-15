@@ -6,6 +6,9 @@ import { str } from '@/lib/values'
 import { languageForPath } from '@/lib/highlight'
 import { argsOf, detailsOf, lineCount, num, pathOf, readSource } from './util'
 import { changeOf } from './diff'
+import FileChanges from './FileChanges.vue'
+import { fileSummary } from './fileChanges'
+import { plainLines } from '@/lib/format'
 import { headPreview } from './summary'
 import ToolShell from './ToolShell.vue'
 import DiffView from './DiffView.vue'
@@ -18,8 +21,9 @@ const PREVIEW_LINES = 8
 const props = defineProps<ToolCardProps>()
 const read = computed(() => props.item.toolName === 'read')
 const write = computed(() => props.item.toolName === 'write')
-const path = computed(() => pathOf(props.item))
-const change = computed(() => read.value ? null : changeOf(props.item))
+const patch = computed(() => props.item.toolName === 'fileChange')
+const path = computed(() => patch.value ? fileSummary(props.item) : pathOf(props.item))
+const change = computed(() => read.value || patch.value ? null : changeOf(props.item))
 const source = computed(() => read.value
   ? readSource(props.item.text ?? '', detailsOf(props.item)).source
   : str(argsOf(props.item).content))
@@ -41,7 +45,11 @@ const meta = computed(() => {
 
 <template>
   <ToolShell v-bind="props" :icon="read ? 'search' : write ? 'plus' : 'edit'" :summary="path" path :meta="meta">
-    <OutputView v-if="read && (item.error || !item.hasResult)" :text="item.text" :error="item.error" :tail="4" :empty="item.running ? t('Reading…', '读取中…') : ''" />
+    <template v-if="patch">
+      <FileChanges :item="item" preview />
+      <OutputView v-if="item.text && detailsOf(item).summary !== true" :text="plainLines(item.text)" :error="item.error" :tail="4" />
+    </template>
+    <OutputView v-else-if="read && (item.error || !item.hasResult)" :text="item.text" :error="item.error" :tail="4" :empty="item.running ? t('Reading…', '读取中…') : ''" />
     <OutputView v-else-if="item.error" :text="item.text || t('Change failed', '修改失败')" error :tail="4" />
     <template v-else>
       <p v-if="change && !change.recorded && !write" class="border-b border-line px-3 py-1 text-caption text-dim" data-testid="diff-preview-note">

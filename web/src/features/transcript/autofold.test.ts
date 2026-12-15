@@ -93,7 +93,7 @@ describe('long tool groups', () => {
 
 describe('tool cards open by themselves', () => {
   it('knows edit, write and worker only', () => {
-    expect(['edit', 'write', 'worker', 'functions.Edit', 'Worker'].map(autoTool)).toEqual([true, true, true, true, true])
+    expect(['edit', 'write', 'worker', 'functions.Edit', 'Worker', 'fileChange'].map(autoTool)).toEqual([true, true, true, true, true, true])
     expect(['read', 'bash', 'codemode', '', undefined].map(autoTool)).toEqual([false, false, false, false, false])
   })
 

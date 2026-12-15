@@ -8,6 +8,37 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func (v *renderer) fileChange(item view.Item, details map[string]any) {
+	color := v.theme.Muted
+	if item.Error {
+		color = v.theme.Error
+	} else if item.HasResult && !item.Running {
+		color = v.theme.Success
+	}
+	v.line(tooldata.FileStatus(item, details, v.theme.Language), color)
+	files := tooldata.FileChanges(item.Arguments)
+	if details["deferred"] == true {
+		v.line(v.tr("Large patch · available in history", "大补丁 · 完整差异稍后从历史加载"), v.theme.Muted)
+	} else if files == nil {
+		v.genericParameters(item.Arguments)
+	} else if len(files) == 0 {
+		v.line(v.tr("No file details recorded", "未记录文件明细"), v.theme.Muted)
+	}
+	for _, c := range files {
+		heading, diff := c.Heading(v.theme.Language)
+		v.heading(heading)
+		if diff != "" {
+			v.editDiff(diff)
+		}
+	}
+	if details["summary"] != true {
+		v.output(item.Text)
+	}
+	for _, key := range []string{"status", "summary", "deferred"} {
+		delete(details, key)
+	}
+}
+
 func (v *renderer) edit(item view.Item, args, details map[string]any) {
 	path := tooldata.Path(args)
 	v.line(v.tr("File · ", "文件 · ")+path, v.theme.Muted)

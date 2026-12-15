@@ -217,6 +217,8 @@ func toolDetailRows(item view.Item, theme config.Theme, width int, providers ...
 		return bashDetailRows(item, theme, width)
 	case "codemode":
 		return codemodeRows(item, theme, width)
+	case "filechange":
+		return fileChangeRows(item, theme, width)
 	case "edit", "write":
 		return changeDiffRows(item, theme, width)
 	case "shell", "powershell":
@@ -246,6 +248,16 @@ func toolDetailRows(item view.Item, theme config.Theme, width int, providers ...
 func toolPreview(item view.Item) string {
 	if item.ToolSummary {
 		return item.ToolHint
+	}
+	if visualName(item.ToolName) == "filechange" {
+		if files := tooldata.FileChanges(item.Arguments); len(files) > 0 {
+			path := oneLine(files[0].Path)
+			if len(files) > 1 {
+				return fmt.Sprintf("%s · +%d", path, len(files)-1)
+			}
+			return path
+		}
+		return oneLine(item.Text)
 	}
 	args := visualMap(item.Arguments)
 	details := visualMap(item.Details)
@@ -312,7 +324,7 @@ const genericOutputRows = 8
 
 func genericTool(name string, tools ...*ToolViews) bool {
 	switch visualName(name) {
-	case "read", "bash", "shell", "powershell", "edit", "write", "codemode":
+	case "read", "bash", "shell", "powershell", "edit", "write", "filechange", "codemode":
 		return false
 	default:
 		return !extensionPolicy(name, at(tools, 0)).Specialized

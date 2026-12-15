@@ -4,7 +4,7 @@ import { toolKind } from '@/lib/codemode'
 import { connection } from '@/stores/connection'
 
 /**
- * Tool cards start folded. edit, write and worker open by themselves while
+ * Tool cards start folded. edit, write, fileChange and worker open by themselves while
  * they run and fold again AUTO_CLOSE_MS after they end; a call that had
  * already ended when it was first shown never opens by itself. A user's own
  * choice (stored by the card) always wins over this.
@@ -20,9 +20,9 @@ import { connection } from '@/stores/connection'
 export { TOOL_FOLD_KEY, type ToolFold } from '@/ui/folds'
 export const AUTO_CLOSE_MS = 3000
 
-/** autoTool: edit, write and worker (any case, with or without a namespace). */
+/** autoTool: edit, write, fileChange and worker (any case, with or without a namespace). */
 export function autoTool(name: string | undefined): boolean {
-  return ['edit', 'write', 'worker'].includes(toolKind(name))
+  return ['edit', 'write', 'filechange', 'worker'].includes(toolKind(name))
 }
 
 /**

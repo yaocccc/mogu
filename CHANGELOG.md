@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Native Codex `fileChange` results now show per-file patches and outcomes in the TUI and Web. Unknown history items remain visible with a safe type tag and position.
+- TUI 和 Web 按文件展示原生 Codex `fileChange` 的差异和结果。未知历史条目逐条保留，附带可安全显示的类型和位置。
 - Plan (`plan`) replaces `planTodos` and Quota (`quota`) replaces `planUsage`. Both clients use the headings `PLAN`, `TODO` and `QUOTA` in both languages. The Todo Dashboard card shows the number completed out of the total.
 - Plan（`plan`）和 Quota（`quota`）分别接替 `planTodos` 和 `planUsage`。两端的中英文标题统一为 `PLAN`、`TODO`、`QUOTA`，Todo 首页卡片右侧显示已完成数和总数。
 - Move or hide each plugin card independently in `/setting dashboard`. Use `/setting plugins` → **Todo** to choose Dashboard and sidebar visibility separately on this client.

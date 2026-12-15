@@ -78,6 +78,10 @@ Drag the sidebar's divider (the pointer turns into a resize arrow over it) to ch
 
 ### Inspect tool results
 
+For native Codex `fileChange` calls, expand a card to preview files added, deleted, updated or moved, with line counts. The inspector shows each full patch. Only completed calls are marked as applied. Declined, failed and interrupted calls keep their proposed changes available for inspection. Older daemons may lack operation types and move destinations.
+
+Each unknown Codex history item stays visible. For example, `[unsupported Codex item] · futureType · 2/5` identifies the second of five native items in that turn. If the type cannot be safely displayed, the marker and position remain.
+
 Expand a tool card (click its header, or press `Ctrl+O` for all cards), then hover just inside its upper-right corner and click `View ↗`. Scroll inside the inspector to read the full result without losing your place in the conversation. Press `Esc` or click `Close ×` to return. The inspector sits beside the conversation; drag its left border to resize it (at least 20 columns, leaving the conversation 40; kept until the client exits, not saved). While a divider is held, the panes are clipped rather than reflowed, and they reflow on release; dragging a divider never selects or copies text. On narrow terminals (below 60 columns) the inspector uses the whole screen and has no border to drag.
 
 Native Codex collaboration calls appear as tool cards in both live and reopened conversations. They show the agent states reported by Codex. The Worker recording controls below apply to the Pi extension.

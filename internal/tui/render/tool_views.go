@@ -69,6 +69,9 @@ func ToolResultRows(item view.Item, theme config.Theme, width int, providers ...
 }
 
 func ToolResultTitle(item view.Item) string {
+	if visualName(item.ToolName) == "filechange" {
+		return strings.TrimSpace(oneLine(item.ToolName + " " + toolPreview(item)))
+	}
 	path := visualString(visualMap(item.Arguments), "path")
 	return strings.TrimSpace(oneLine(item.ToolName + " " + path))
 }

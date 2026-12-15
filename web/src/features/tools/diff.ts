@@ -33,7 +33,7 @@ const NUMBERED = /^\s*(\d+) (.*)$/
  * parseDiff reads a unified diff or Pi's recorded diff, whose lines carry
  * explicit numbers ("+ 12 text", "-  3 text", "  4 text").
  */
-export function parseDiff(diff: string): DiffRow[] {
+export function parseDiff(diff: string, numbered = true): DiffRow[] {
   const out: DiffRow[] = []
   let old = 0
   let next = 0
@@ -66,7 +66,7 @@ export function parseDiff(diff: string): DiffRow[] {
     if (inHunk) {
       if (kind !== '+') row.old = old++
       if (kind !== '-') row.new = next++
-    } else {
+    } else if (numbered) {
       const m = NUMBERED.exec(row.text)
       if (m) {
         const n = Number(m[1])

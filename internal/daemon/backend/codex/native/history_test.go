@@ -54,7 +54,7 @@ func TestProjection(t *testing.T) {
 	require.NoError(t, e)
 	full, e := h.Project(driver.Span{})
 	require.NoError(t, e)
-	if len(full.Items) != 9 || full.MessageCount != 9 || len(full.History.Records) != 9 || !full.History.Compacted {
+	if len(full.Items) != 9 || len(full.ItemEntries) != len(full.Items) || full.MessageCount != 9 || len(full.History.Records) != 9 || !full.History.Compacted {
 		t.Fatalf("projection count=%d", full.MessageCount)
 	}
 	for n, r := range full.History.Records {
@@ -191,4 +191,39 @@ func TestCodexPublicTextForHandoff(t *testing.T) {
 			t.Fatal("unexpected public text", item.Type, role, text, err)
 		}
 	}
+}
+
+func TestOpaqueItemsShowOnlyTypeAndPosition(t *testing.T) {
+	s, k := scopeForTest(t)
+	const body = `{"thread":{"id":"th","sessionId":"tree","cwd":"/work","turns":[{"id":"t","status":"completed","items":[
+	{"id":"u","type":"userMessage","content":[{"type":"text","text":"public"}]},
+	{"id":"opaque1","type":"futureType","text":"private value"},
+	{"id":"opaque2","type":"unknown","nested":{"x":"sensitive"}},
+	{"id":"plan","type":"plan","text":"Visible plan"},
+	{"id":"reply","type":"agentMessage","text":"Answer"}]}]}}`
+	h, err := DecodeRead(t.Context(), s, k, "/work", []byte(body))
+	require.NoError(t, err)
+	p, err := h.Project(driver.Span{})
+	require.NoError(t, err)
+	require.That(t, len(p.Items) == 5 && len(p.ItemEntries) == 5 && len(p.History.Records) == 5 && p.MessageCount == 5)
+	require.That(t, p.Items[3].Text == "Visible plan" && p.Items[3].Role == "custom" && p.Items[3].MessageIndex == 4 && p.Items[4].Text == "Answer")
+	require.That(t, p.Items[1].Text == "[unsupported Codex item] · futureType · 2/5" && p.Items[2].Text == "[unsupported Codex item] · unknown · 3/5")
+	require.That(t, p.History.Records[1].Role == "other" && p.History.Records[1].Text == "")
+	visible, _ := json.Marshal(p)
+	for _, hidden := range []string{"private value", "sensitive", "opaque1"} {
+		require.That(t, !strings.Contains(string(visible), hidden), hidden)
+	}
+	span := driver.Span{After: p.History.Records[0].ID, Through: p.History.Records[2].ID}
+	opaque, err := h.Project(span)
+	require.NoError(t, err)
+	require.That(t, len(opaque.Items) == 2 && len(opaque.ItemEntries) == 2 && opaque.Items[0].Text == p.Items[1].Text && len(opaque.History.Records) == 2 && opaque.MessageCount == 2)
+	for _, kind := range []string{"/secret.cfg", "sk-test-private", "hello world", strings.Repeat("a", 65)} {
+		item, _, _, err := project(wireItem{Type: kind}, "id")
+		require.That(t, err == nil && item.Text == "[unsupported Codex item]", item)
+	}
+	span.Fingerprint = opaque.History.Fingerprint
+	changed, err := DecodeRead(t.Context(), s, k, "/work", []byte(strings.Replace(body, "private value", "edit", 1)))
+	require.NoError(t, err)
+	_, err = changed.Project(span)
+	require.That(t, errors.Is(err, driver.ErrHistory), "a rewrite of an opaque item must invalidate the prefix")
 }

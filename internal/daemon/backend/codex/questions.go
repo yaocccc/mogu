@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
@@ -179,13 +180,7 @@ func (q *question) commandApproval(p params) error {
 	return nil
 }
 
-type fileChange struct {
-	Path string
-	Kind struct {
-		Type     string
-		MovePath string `json:"move_path"`
-	}
-}
+type fileChange = native.FileChange
 
 func fileSummary(changes []fileChange, cwd string) string {
 	if len(changes) == 0 || len(changes) > 16 {

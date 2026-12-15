@@ -320,6 +320,14 @@ See [`Snapshot.Apply`](../internal/proto/apply.go) for the reference implementat
 - Add `"lazyToolDetails":true` to a paged subscription (ignored without `maxBytes`) to receive finished tools, including `worker`, as summaries: `toolSummary: true`, an argument hint `toolHint`, a short output preview in `text`, plus identity, status and source fields, without arguments, details, attachments or thinking. Snapshots, history pages and patches budget the summary size, so a large Bash output, file or diff no longer fills a page; summaries are never `deferredBytes` placeholders and advertise no full size. Running tools still stream in full; when one finishes, a later patch replaces it with a summary. Fetch the original only when the user expands it or opens details, through the same `session.itemChunk` call using the item's absolute index and the current revision. Clients may cache the full item and show it in place of the summary until a patch replaces that item or the client resubscribes. Older clients that omit the flag receive full items.
 - Patch indices remain absolute; for a loaded item subtract the current base before indexing the local array. On `windowReset: true`, resubscribe with the same byte budget instead of applying the patch. Clients may hold different amounts of history at the same revision.
 
+#### Native Codex file changes and unknown items
+
+For a `fileChange` tool, the full `view.Item.arguments` remains an array of paths and diffs. Newer daemons also project the operation in each entry’s `kind`. For `add` and `delete`, `diff` contains the complete source. For `update`, it contains a unified diff and `kind.move_path` may name the destination. Preserve the original path. Older entries without a kind can still show their supplied patch text.
+
+`details.status` distinguishes a declined, failed or interrupted change. Use the item's result and error flags before claiming success. A live patch may be replaced during approval. When `details.deferred` is true, wait for recorded history to supply the large patch. If there was no textual output, a terminal item can carry a short result in `text` with `details.summary` set. A client showing the structured result can omit that duplicate. Lazy tool summaries still require loading the full item for the diff.
+
+Each unrecognized native history item retains a separate `custom` row. Its text includes `[unsupported Codex item]`, a short type tag when safe, and its one-based position within the original turn. No raw native envelope is exposed.
+
 #### Session extension views
 
 `SessionMeta.extensions` is an optional ordered array sent only to subscribers of this session. No extra WebSocket subscription is needed. The first snapshot can arrive before the views. Replace the whole array with each new `meta` (absent array means empty); a patch without `meta` leaves it untouched. Example element:

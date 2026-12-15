@@ -43,6 +43,7 @@ Changing the address requires pairing again. Removing a daemon from the switcher
 
 ### Write, read and answer
 
+- Codex `fileChange` cards show per-file changes and the outcome. Choose **View** for the complete diff. Unknown Codex history items remain visible with a safe type tag and position.
 - With the [shared Todo example](../docs/guide.md#shared-todo-list), enter `/todo Write tests` and tap the row on the Dashboard or in the sidebar drawer. Checked tasks stay in place with a green check and dimmed, struck-through text. Tap the row again to reopen it. The X at the end deletes just that task. It appears on hover or keyboard focus and stays visible on touchscreens. The `TODO` header shows the completed count out of the total. `/todo_clear done` removes checked tasks. `/todo_clear` immediately clears the entire list for all clients of that daemon.
 - **New session** keeps a draft per project; the first send creates the session. Each existing session also has its own draft. Type `/` for commands or `@` for project-file completion (file names rank before paths). Paste, drop or attach PNG, JPEG, GIF or WebP images, up to 8 MiB total. Unsent text survives a reload subject to browser storage limits. Attachments stay in page memory only. On startup the page requests deletion of the old `mogu-input-images` IndexedDB database.
 - Scroll up to load earlier history or choose **Latest** to follow the conversation again. History starts with up to 64 KiB of recent items; the browser prefetches up to 256 KiB or 256 older items near the top and loads deferred large items individually. Choose **Retry sync** to reload a failed subscription without sending input. Markdown supports code highlighting and copying. Tool cards open details; Worker task rows open read-only conversations. Esc or Back leaves details. The current or last run's statistics sit above the composer.
@@ -159,6 +160,7 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 ### 阅读与设置
 
+- Codex `fileChange` 卡片按文件显示变更与执行结果，打开详情可查看完整差异。未知历史条目逐条保留，附带可安全显示的类型和位置。
 - 在 daemon 上启用[共享待办 Todo](../docs/guide.zh-CN.md#共享待办-todo) 后，输入 `/todo 补充测试`，点击首页或侧栏抽屉里的任务行即可完成。已完成项留在原位，显示绿色勾号，文字变暗并划线。再点一次可恢复为未完成。点击行尾的 X 可删除单项。鼠标悬停或键盘聚焦时会显示这个按钮，触屏设备上常显。`TODO` 标题右侧显示已完成数和总数。`/todo_clear done` 只清理已完成项，`/todo_clear` 立即清空该 daemon 所有客户端共享的清单。
 - 向上滚动加载早期历史，点「最新」回到末尾。首屏历史最多 64 KiB；靠近顶端时预取最多 256 KiB 或 256 条旧条目，大条目按需逐条加载。同步失败时可重新订阅，不重发输入。流式 Markdown 支持代码高亮和复制，工具卡片可打开详情，Worker 任务可查看只读子会话。Esc 或「返回」离开详情。当前或上轮统计在输入区上方。
 - 问卷和审批在对话末尾，可切换会话再返回继续填写，时限仍有效；多个客户端先答先得，断线时禁用。Codex 的目录信任只影响相同工作目录（不含子目录）的受支持审批，不限制操作能影响的路径，也不代答普通问题。见[信任设置与撤销](../docs/guide.zh-CN.md#mogudjson)。

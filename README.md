@@ -185,6 +185,10 @@ Features are grouped by the date of their first commit in this repository, in Be
 - **Lua plugins** can persist their own data and render action buttons. [todo.lua](examples/plugins/todo.lua) shares one list between the Dashboard and sidebar.
 - **TUI multi-machine support** now reconnects to selected daemons in the background after a restart, lists running and waiting sessions together and shows counts per host.
 
+#### 2026-12-16
+
+- **Codex results** show each file’s changes and outcome in the TUI and Web. Unknown items keep their type and position when available.
+
 ### Future directions
 
 These plans have no scheduled dates. See [known limitations](docs/guide.md#known-limitations) for current gaps and [Contributing](CONTRIBUTING.md) to discuss larger changes in an issue first.

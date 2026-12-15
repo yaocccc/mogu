@@ -224,6 +224,55 @@ describe('built-in tool cards', () => {
     expect(page.findAll('[data-kind]').map((r) => r.attributes('data-kind'))).toEqual(['-', '+'])
   })
 
+  it('renders each fileChange result, preserving whole sources, moves, old patches and real output', async () => {
+    const item: Item = {
+      id: 'tool:patch', role: 'tool', toolName: 'fileChange', hasResult: true, text: 'Completed · 5 files',
+      details: { status: 'completed', summary: true },
+      arguments: [
+        { path: 'new.md', kind: { type: 'add' }, diff: '+ real content\n12 words\n' },
+        { path: 'old.go', kind: { type: 'update', move_path: 'new.go' }, diff: '@@ -5 +5 @@\n-old\n+new\n\nMoved to: new.go' },
+        { path: 'gone', kind: { type: 'delete' }, diff: '- content\n\x1b]52;c;unsafe\x07safe\n' },
+        { path: 'legacy', diff: '-123 old\n+123 new' },
+        { path: XSS, diff: Array(15).fill('+tail').join('\n') },
+      ],
+    }
+    const w = card(item)
+    expect(w.text()).toContain('new.md · +4')
+    await w.get('[data-testid="tool-toggle"]').trigger('click')
+    expect(w.findAll('[data-testid="file-change"]')).toHaveLength(4)
+    expect(w.text()).toContain('Changes applied')
+    expect(w.text()).toContain('old.go → new.go')
+    expect(w.text()).toContain('123 new')
+    expect(w.text()).toContain('+ real content')
+    expect(w.text()).toContain('- content')
+    expect(w.text()).not.toMatch(/unsafe|Moved to:|Completed · 5 files|tail/)
+    expect(w.findAll('[data-kind]').map(r => r.attributes('data-kind'))).toEqual(['+', '+', '@', '-', '+', '-', '-', '-', '+'])
+    const page = mount(GenericToolDetail, { props: { item, tab: null, session: '', readonly: true } })
+    expect(page.findAll('[data-testid="file-change"]')).toHaveLength(5)
+    expect(page.findAll('[data-kind]')).toHaveLength(24)
+    expect(page.find('[data-testid="tool-detail-output"]').exists()).toBe(false)
+    expect(page.element.querySelector('img, script')).toBeNull()
+    const declined = { ...item, id: 'tool:rejected', error: true, text: 'explicit error', details: { status: 'declined' } }
+    const failed = card(declined)
+    await failed.get('[data-testid="tool-toggle"]').trigger('click')
+    expect(failed.text()).toContain('Declined')
+    expect(failed.text()).toContain('explicit error')
+    expect(failed.find('[data-testid="diff-view"]').exists()).toBe(false)
+    language.value = 'zh'
+    await page.setProps({ item: declined })
+    expect(page.text()).toContain('已拒绝')
+    expect(page.text()).not.toContain('已应用')
+    expect(page.get('[data-testid="tool-detail-output"]').text()).toContain('explicit error')
+    expect(page.findAll('[data-kind]')).toHaveLength(24)
+  })
+
+  it('shows a deferred live file patch as a preview', async () => {
+    const w = card({ id: 'tool:deferred', role: 'tool', toolName: 'fileChange', running: true, arguments: [], details: { deferred: true } })
+    await w.get('[data-testid="tool-toggle"]').trigger('click')
+    expect(w.text()).toContain('In progress')
+    expect(w.text()).toContain('Large patch')
+  })
+
   it('loads rarer languages on demand', async () => {
     const before = languageVersion.value
     const w = card({ id: 'tool:ex', role: 'tool', toolName: 'read', arguments: { path: 'lib/app.ex' }, text: 'defmodule App do\nend', hasResult: true })

@@ -255,3 +255,42 @@ test('desktop handoffs copy public text once, keep native histories independent 
     assert.deepEqual(errors,[])
   } finally { publishConfig(conf,'{}'); await browser.close(); await server.close() }
 })
+
+test('Codex fileChange shows the updated patch, completion and a safe unknown item after reload', async () => {
+  const server = await serve(), browser = await launch()
+  const conf = join(process.env.CODEX_HOME, 'fixture.json')
+  try {
+    publishConfig(conf, JSON.stringify({ requests: ['file'], patchBeforeRequest: true, opaqueFileResult: true }))
+    const { page, errors } = await open(browser, server.base)
+    page.setDefaultTimeout(8000)
+    await page.getByTestId('model-button').click()
+    await page.locator('[data-filter="cx"]').click()
+    await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
+    await send(page, 'inspect native file patch')
+    const card = page.locator('[data-testid="tool-card"][data-tool="fileChange"]')
+    await page.getByTestId('dialog-yes').waitFor()
+    await card.filter({ hasText: 'updated.txt' }).waitFor()
+    assert.doesNotMatch(await card.innerText(), /example.txt|Changes applied/)
+    await page.getByTestId('dialog-yes').click()
+    await page.getByText('fixture answer', { exact: true }).waitFor()
+    for (const reload of [false, true]) {
+      if (reload) await page.reload()
+      await page.getByText('[unsupported Codex item] · futureFileMeta · 3/4', { exact: true }).waitFor()
+      assert.doesNotMatch(await page.locator('body').innerText(), /PRIVATE_OPAQUE_SENTINEL/)
+      // The live preview can still be on its auto-close timer. Lazy details
+      // are fetched only when the user explicitly opens the completed call.
+      await page.locator('[data-tool="fileChange"][data-open="false"]').waitFor()
+      await card.getByTestId('tool-toggle').click()
+      const result = card.getByTestId('file-changes')
+      await result.filter({ hasText: 'Changes applied' }).waitFor()
+      assert.match(await result.innerText(), /updated.txt/)
+      assert.match(await result.locator('[data-kind="-"]').innerText(), /fixture/)
+      assert.match(await result.locator('[data-kind="+"]').innerText(), /updated/)
+    }
+    await card.getByTestId('tool-view').click()
+    const detail = page.getByTestId('tool-detail')
+    await detail.getByTestId('file-change').waitFor()
+    assert.doesNotMatch(await detail.innerText(), /no output|no result/i)
+    assert.deepEqual(errors, [])
+  } finally { publishConfig(conf, '{}'); await browser.close(); await server.close() }
+})

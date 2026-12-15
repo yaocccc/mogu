@@ -4,7 +4,8 @@ import type { ToolCardProps } from '@/ext'
 import { currentTool } from '@/stores/sessionHistory'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import { t } from '@/lib/i18n'
-import { prettyJSON } from '@/lib/format'
+import { plainLines, prettyJSON } from '@/lib/format'
+import FileChanges from './FileChanges.vue'
 import { copy } from '@/stores/ui'
 import { Button, Icon, Region, Spinner } from '@/ui'
 import { argsOf, codemodeCalls, codemodeOutput, detailsOf, num, pathOf, readSource, str, toolKind, toolStatus, statusTitle } from './util'
@@ -32,7 +33,11 @@ const change = computed(() => (kind.value === 'edit' || kind.value === 'write' ?
 const read = computed(() => (kind.value === 'read' && cur.value.hasResult && !cur.value.error ? readSource(cur.value.text ?? '', detailsOf(cur.value)) : null))
 const script = computed(() => (kind.value === 'codemode' ? str(argsOf(cur.value), 'code', 'script') : ''))
 const calls = computed(() => (kind.value === 'codemode' ? codemodeCalls(detailsOf(cur.value)) : []))
-const output = computed(() => (kind.value === 'codemode' ? codemodeOutput(cur.value.text ?? '').output : (cur.value.text ?? '')))
+const patch = computed(() => cur.value.toolName === 'fileChange')
+const output = computed(() => {
+  if (patch.value) return detailsOf(cur.value).summary === true ? '' : plainLines(cur.value.text)
+  return kind.value === 'codemode' ? codemodeOutput(cur.value.text ?? '').output : (cur.value.text ?? '')
+})
 const showArgs = ref(false)
 const showDetails = ref(false)
 </script>
@@ -59,6 +64,7 @@ const showDetails = ref(false)
       <pre class="overflow-auto whitespace-pre-wrap break-words rounded-control bg-code p-3 font-mono text-meta">{{ command }}</pre>
     </section>
 
+    <FileChanges v-if="patch" :item="cur" class="overflow-hidden rounded-control" />
     <!-- edit / write -->
     <section v-if="change && !cur.error">
       <h3 class="mb-1.5 text-caption font-semibold uppercase tracking-wider text-dim">
@@ -100,7 +106,7 @@ const showDetails = ref(false)
     <Region v-if="kind === 'codemode'" id="tool.codemode.detail" :item="cur" :tab="tab" :session="session" :readonly="readonly" />
 
     <!-- output (all tools except a successful read, whose text is above) -->
-    <section v-if="!read">
+    <section v-if="!read && (!patch || output)">
       <div class="mb-1.5 flex items-center justify-between">
         <h3 class="text-caption font-semibold uppercase tracking-wider text-dim">{{ t('Output', '输出') }}</h3>
         <Button v-if="output" size="sm" variant="ghost" icon="copy" @click="copy(output)">{{ t('Copy', '复制') }}</Button>

@@ -14,8 +14,15 @@ import (
 type streamItem struct {
 	asked                     bool
 	kind, text, tool, command string
+	fileArgs, fileDetails     json.RawMessage
 	done                      bool
 	size                      int
+}
+
+// Leave room for assistant text, other tool output and terminal results.
+// Replacing an earlier preview releases its share of the stream budget.
+func (b *binding) filePreviewBudget(prior streamItem) int {
+	return min(256<<10, max(1, (2<<20)-b.streamBytes+prior.size))
 }
 
 type notification struct {
@@ -214,7 +221,16 @@ func (b *binding) event(ev rpc.Event) bool {
 		if !seen || prior.done || prior.kind != "fileChange" {
 			return true
 		}
-		return b.setFile(turn, id, &fileScope{fileSummary(p.Changes, b.cwd)})
+		if !b.setFile(turn, id, &fileScope{fileSummary(p.Changes, b.cwd)}) {
+			return false
+		}
+		if prior.tool == "" {
+			return true
+		}
+		prior.fileArgs, prior.fileDetails, e.Text = native.FileResult(p.Changes, "inProgress", prior.text, b.filePreviewBudget(prior))
+		b.items[cursor] = prior
+		e.Kind = driver.ToolUpdated
+		e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Arguments: prior.fileArgs, Details: prior.fileDetails}
 	case "turn/started":
 		e.Kind = driver.TurnStarted
 	case "item/started", "item/completed":
@@ -296,7 +312,12 @@ func (b *binding) event(ev rpc.Event) bool {
 			}
 			e.Kind = driver.ToolUpdated
 			failed := p.Item.Status == "failed" || p.Item.Status == "declined" || p.Item.Status == "interrupted"
-			if started && p.Item.Status != "inProgress" || !started && (!seen || p.Item.Status != "completed" && !failed) {
+			// A file completion contains its own full change list, even
+			// when no start was delivered to this connection.
+			if !started && !seen && p.Item.Type != "fileChange" {
+				return true
+			}
+			if started && p.Item.Status != "inProgress" || !started && p.Item.Status != "completed" && !failed {
 				return true
 			}
 			switch p.Item.Type {
@@ -323,6 +344,10 @@ func (b *binding) event(ev rpc.Event) bool {
 				e.Text = *p.Item.AggregatedOutput
 			}
 			e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Finished: !started, Failed: failed}
+			if p.Item.Type == "fileChange" {
+				prior.fileArgs, prior.fileDetails, e.Text = native.FileResult(p.Item.Changes, p.Item.Status, e.Text, b.filePreviewBudget(prior))
+				e.Display.Arguments, e.Display.Details = prior.fileArgs, prior.fileDetails
+			}
 		default:
 			return true
 		}
@@ -336,7 +361,7 @@ func (b *binding) event(ev rpc.Event) bool {
 		case prior.kind == "agentMessage" && ev.Method == "item/agentMessage/delta":
 			e.Kind, e.Display = driver.MessageUpdated, &driver.DisplayUpdate{}
 		case prior.kind == "commandExecution" && ev.Method == "item/commandExecution/outputDelta", prior.kind == "fileChange" && ev.Method == "item/fileChange/outputDelta":
-			e.Kind, e.Display = driver.ToolUpdated, &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command}
+			e.Kind, e.Display = driver.ToolUpdated, &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Arguments: prior.fileArgs, Details: prior.fileDetails}
 		default:
 			return true
 		}

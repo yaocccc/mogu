@@ -4,11 +4,15 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"regexp"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
+
+// A tag is a small identifier, never a path, URL or arbitrary payload.
+var displayItemType = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
 
 // Decode only display fields. Do not reflect raw native envelopes, hidden
 // reasoning, hook prompts, opaque MCP metadata or unknown future variants.
@@ -150,14 +154,11 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 			return bad()
 		}
 		tool("fileChange")
-		var changes []struct {
-			Path string `json:"path"`
-			Diff string `json:"diff"`
-		}
-		if json.Unmarshal(i.Changes, &changes) != nil || changes == nil {
+		changes := savedFileChanges(i.Changes)
+		if changes == nil {
 			return bad()
 		}
-		v.Arguments, _ = json.Marshal(changes)
+		v.Arguments, v.Details, v.Text = FileResult(changes, i.Status, "", 0)
 	case "mcpToolCall", "dynamicToolCall":
 		if !token(i.Tool) || i.Arguments == nil || i.Status == "" {
 			return bad()
@@ -223,6 +224,9 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 		role = "compaction"
 	default:
 		v.Text = "[unsupported Codex item]"
+		if displayItemType.MatchString(i.Type) {
+			v.Text += " · " + i.Type
+		}
 	}
 	return
 }
