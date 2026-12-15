@@ -509,6 +509,20 @@ func TestTUIRoutedIntentCannotOvertake(t *testing.T) {
 	require.That(t, routedIntent(x, true) == "next", "guessed an unsupported native queue")
 }
 
+func TestTUIDraftObserverReadOnly(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes, m.logical = true, true
+	x := m.cur
+	x.session, x.logicalID, x.ready = "h", "L", true
+	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", ReadOnly: true, SelectedRoute: "A", Phase: proto.PhaseLive}
+	x.editor.SetValue("keep")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, x.editor.Value() == "keep" && m.toast.text == "只读，不能发送 · 草稿已保留", m.toast)
+	drain(t, m, m.openFooter(x))
+	require.That(t, m.toast.text == "只读，不能切换模型" && !x.footer.pinned, m.toast)
+	noQueuedRequest(t, d)
+}
+
 func TestTUIUnboundReadOnlyCanSelect(t *testing.T) {
 	m, d := modelFixture(t)
 	m.routes, m.logical = true, true
@@ -586,5 +600,74 @@ func TestDraftReleasedAfterDefinitiveCreationResult(t *testing.T) {
 		if err != nil || cmd != nil || x.draftOnly() != (state != "create_unknown") {
 			t.Fatalf("state=%s creationID=%q err=%v", state, x.creationID, err)
 		}
+	}
+}
+
+func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
+	for _, state := range []string{"not_written", "discarded_empty", "create_unknown", "creating", "bound", "acknowledged", "lookup_failed"} {
+		t.Run(state, func(t *testing.T) {
+			m, d := modelFixture(t)
+			m.routes, m.logical = true, true
+			x := m.cur
+			x.draftRoute = "A"
+			x.creationState = "create_unknown" // left over from an earlier creation
+			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+			d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) {
+				return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "creation_unconfirmed"}
+			})
+			d.on(proto.MethodOperationsGet, func(f proto.Frame) (any, *proto.Error) {
+				var ref proto.OperationRef
+				_ = json.Unmarshal(f.Params, &ref)
+				if state == "lookup_failed" {
+					return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "offline"}
+				}
+				return proto.OperationStatus{OperationID: ref.OperationID, LogicalID: "L", State: state, Seq: 2}, nil
+			})
+			d.on(proto.MethodSessionOpen, func(proto.Frame) (any, *proto.Error) {
+				return proto.SessionOpened{Session: proto.SessionInfo{Session: "h", LogicalID: "L", Cwd: "/project"}}, nil
+			})
+			x.editor.SetValue("hi [image1]")
+			x.images = []view.Image{imgA}
+			drain(t, m, m.send(false))
+			var p proto.SessionNewParams
+			expect(t, d, proto.MethodSessionNew, &p)
+			var ref proto.OperationRef
+			expect(t, d, proto.MethodOperationsGet, &ref)
+			require.That(t, ref.OperationID == p.CreationID && p.CreationID != "", ref)
+			for len(d.requests) > 0 {
+				f := <-d.requests
+				switch f.Method {
+				case proto.MethodSessionNew, proto.MethodSessionSubmit, proto.MethodSessionPrompt, proto.MethodOperationsGet:
+					t.Fatalf("automatic %s", f.Method)
+				}
+			}
+			require.That(t, x.editor.Value() == "hi [image1]" && slices.Equal(x.images, []view.Image{imgA}) && len(x.uncertain) == 0, x.editor.Value(), x.images, x.uncertain)
+			toast := m.toast.text
+			switch state {
+			case "not_written", "discarded_empty":
+				require.That(t, x.creationID == "" && m.pendingAction(x) == "" && strings.Contains(toast, "可重新发送"), toast)
+				// A late receipt for the old ID must not touch the next creation.
+				drain(t, m, m.send(false))
+				var again proto.SessionNewParams
+				expect(t, d, proto.MethodSessionNew, &again)
+				require.That(t, again.CreationID != p.CreationID, again)
+				x.creationID, x.creationState, x.creating = again.CreationID, "creating", false
+				m.toast.text = ""
+				late, _ := json.Marshal(proto.OperationStatus{OperationID: p.CreationID, State: "create_unknown", Seq: 3})
+				_, err := m.response(client.Message{Tag: request{method: proto.MethodOperationsGet, tab: x.id, op: p.CreationID, action: actCreateCheck}, Frame: proto.Frame{Result: late}})
+				require.That(t, err == nil && x.creationID == again.CreationID && x.creationState == "creating" && m.toast.text == "", x.creationState, m.toast.text)
+			case "bound":
+				require.That(t, x.creationID == "" && x.logicalID == "L" && strings.Contains(toast, "会话已创建"), toast)
+			case "acknowledged":
+				require.That(t, x.creationID == "" && strings.Contains(toast, "可能已创建"), toast)
+			default:
+				require.That(t, x.creationID == p.CreationID && m.pendingAction(x) == pendingInspect, x.creationID)
+				require.That(t, strings.Contains(toast, "未确认") && strings.Contains(toast, m.keyLabel("mogu.session.pending")), toast)
+				require.That(t, (state == "lookup_failed") == (x.creationState == "") && (state != "lookup_failed" || strings.Contains(toast, "查询失败")), x.creationState, toast)
+				drain(t, m, m.send(false))
+				noQueuedRequest(t, d)
+				require.That(t, x.editor.Value() == "hi [image1]", "send consumed the held draft")
+			}
+		})
 	}
 }

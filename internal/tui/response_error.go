@@ -39,12 +39,18 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodOperationsGet:
 		// A lookup failure says nothing about delivery or permission to
 		// submit new input. Keep held text separate from the current draft.
+		if t != nil && t.creationID == r.op {
+			m.notifyCreation(t, levelWarning, m.tr("Creation receipt unavailable · ", "创建回执查询失败 · ")+m.creationUnconfirmed())
+			break
+		}
 		if t != nil && t.operations[r.op].State == "" {
 			m.holdOperation(t, r.op)
 		}
-		if r.action == actInspectReceipt || t != nil && t.creationID == r.op {
+		if r.action == actInspectReceipt {
 			m.warn(m.tr("Receipt unavailable · ", "回执不可用 · ") + line(r.op) + ": " + line(e.Message))
 		}
+	case r.method == proto.MethodOperationsAcknowledge && t != nil && t.creationID == r.op:
+		return m.notifyCreation(t, levelError, m.tr("Acknowledgement failed · ", "确认知悉失败 · ")+m.creationUnconfirmed())
 	case r.action == actWorker:
 		// The page explains it; not_found is about the recording, not the tab.
 		m.workerFailed(r, e)
@@ -67,6 +73,12 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			return m.lost(t) // a reclaimed cold handle or a restarted daemon
 		}
 	case r.method == proto.MethodSessionOpen:
+		if r.action == actCreateCheck {
+			if t != nil {
+				m.notifyCreation(t, levelWarning, m.tr("Session created · could not reopen · draft kept, not sent", "会话已创建 · 重新打开失败，草稿已保留，未发送"))
+			}
+			return nil
+		}
 		if t != nil && r.logicalID != "" {
 			m.warn(m.tr("Session unavailable · tab and draft retained", "会话不可用 · 已保留标签和草稿"))
 			return m.releasePrevious(t)
@@ -165,7 +177,7 @@ func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
 			t.restoreDraft(body.draft, body.images)
 			delete(t.unsent, op)
 			delete(t.operations, op)
-			m.warnUnsent(t, e.Reason)
+			m.warn(m.unsentWarning(t, e.Reason))
 		} else {
 			m.holdOperation(t, op)
 		}
@@ -204,29 +216,37 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		t.echo, t.dirty, t.sending = nil, true, false
 		t.restoreDraft(draft, images)
 	}
+	notify := m.notify
+	if t != nil && (r.method == proto.MethodSessionNew || r.action == actCreate) {
+		notify = func(level, text string) tea.Cmd { return m.notifyCreation(t, level, text) }
+	}
 	en, zh := "Send", "发送"
 	if r.method == proto.MethodSessionNew {
 		en, zh = "Creating the session", "新建会话"
 	} else if r.action == actApplyStaged {
 		en, zh = "Applying model settings", "应用模型设置"
 	}
+	if r.method == proto.MethodSessionNew && t != nil && r.op != "" && r.op == t.creationID && e.Code == proto.CodeUnavailable && e.Reason == "creation_unconfirmed" {
+		// Look up the original creation once. Never repeat session.new or submit.
+		notify(levelWarning, m.tr("Draft restored · checking creation receipt…", "草稿已恢复 · 正在查询创建回执…"))
+		return m.queryOperation(t, r.op, true)
+	}
 	if e.Reason == "unsupported_images" || e.Reason == "unsupported_thinking" {
-		m.warnUnsent(t, e.Reason)
-		return nil
+		return notify(levelWarning, m.unsentWarning(t, e.Reason))
 	}
 	if e.Reason == "reconciliation_required" {
-		return m.warn(m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
+		return notify(levelWarning, m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
 	}
 	if e.Reason == "selection_conflict" {
-		m.warn(m.tr("Selection changed on another client · review the next model; draft retained", "其他客户端已更改选择 · 请核对下轮模型，草稿已保留"))
+		notify(levelWarning, m.tr("Selection changed on another client · review the next model; draft retained", "其他客户端已更改选择 · 请核对下轮模型，草稿已保留"))
 		if t != nil {
 			return m.subscribe(t)
 		}
 	}
 	if e.Code == proto.CodeUnknown {
-		m.fail(m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ") + line(e.Message))
+		notify(levelError, m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ")+line(e.Message))
 	} else {
-		m.fail(m.tr(en+" failed ("+line(e.Code)+"): "+line(e.Message)+" · draft restored", zh+"失败（"+line(e.Code)+"）："+line(e.Message)+" · 草稿已恢复"))
+		notify(levelError, m.tr(en+" failed ("+line(e.Code)+"): "+line(e.Message)+" · draft restored", zh+"失败（"+line(e.Code)+"）："+line(e.Message)+" · 草稿已恢复"))
 	}
 	if lost {
 		return m.lost(t)

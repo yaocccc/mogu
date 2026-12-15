@@ -83,7 +83,11 @@ func (m *Model) reviewPending(t *tab) tea.Cmd {
 				if !current() || m.remotePendingAction(t) != pendingInspect || !t.unresolvedIDs()[id] {
 					return nil
 				}
-				return m.call(request{method: proto.MethodOperationsAcknowledge, tab: t.id, op: id}, proto.OperationRef{OperationID: id})
+				r := request{method: proto.MethodOperationsAcknowledge, tab: t.id, op: id}
+				if id == t.creationID {
+					r.action = actCreateCheck
+				}
+				return m.call(r, proto.OperationRef{OperationID: id})
 			})
 			confirm.selected = 1 // Default to Cancel.
 		}

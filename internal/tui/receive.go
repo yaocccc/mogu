@@ -259,6 +259,19 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		return m.pluginSettingsReply(r, msg)
 	}
 	t := m.requestTab(r)
+	// Check ownership before clearing flags or restoring input. A draft's
+	// empty logical ID is not enough to identify a creation receipt.
+	switch r.method {
+	case proto.MethodSessionNew:
+		// A success for a closed tab still has a handle to release.
+		if (t == nil && msg.Error != nil) || (t != nil && r.op != t.creationID) {
+			return nil, nil
+		}
+	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge:
+		if r.action == actCreateCheck && (t == nil || r.op != t.creationID) {
+			return nil, nil
+		}
+	}
 	if r.method == proto.MethodPluginsRun {
 		return m.pluginReply(r, t, msg)
 	}

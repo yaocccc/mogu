@@ -782,8 +782,8 @@ func (m *Model) workingLine(t *tab) string {
 		status := m.tr("Read-only", "只读")
 		if meta.Owner != "" {
 			status += " · " + line(meta.Owner)
-		} else if m.routes {
-			status = m.tr("Read-only · ", "只读 · ") + line(meta.Availability)
+		} else if m.routes && meta.Availability != "" && meta.Availability != "available" {
+			status += " · " + line(meta.Availability)
 		}
 		if meta.Busy {
 			out = render.AnimateWorkingLine(status, m.frame)

@@ -74,7 +74,11 @@ func (h *handle) routePresentation() (string, []string) {
 	}
 	var intents []string
 	source := h.source
-	if h.timelineMembers != nil && r.writer == nil {
+	if h.creation != nil && h.phase == proto.PhaseLive {
+		// Pi can be live before the first turn binds h.source. Use the
+		// reserved instance for presentation, just as routeMember does.
+		source = h.creation.instance
+	} else if h.timelineMembers != nil && r.writer == nil {
 		source = h.presentationMember().Instance
 	}
 	if !h.logicalTransition() {
@@ -97,7 +101,7 @@ func (h *handle) routePresentation() (string, []string) {
 		intents = append(intents, "next")
 	}
 	if h.activeIntentAvailable(r.selected, r.thinking) {
-		if i, e := h.s.backends.Writer(h.source); e == nil {
+		if i, e := h.s.backends.Writer(source); e == nil {
 			if i.Capabilities.Steer {
 				intents = append(intents, "steer")
 			}
@@ -138,17 +142,30 @@ func (h *handle) presentationEvidence() *presentationCache {
 			ok := validExecutionCWD(k.cwd)
 			blocked := h.s.index.CheckDelivery(h.s.ctx, k.id) != nil
 			h.post(func() {
-				c.loading = false
-				if c.key == k && r.deliveryChecked {
-					c.ready = true
-					c.cwdOK = ok
-					r.deliveryBlocked = blocked
-				}
+				h.loadedEvidence(k, ok, blocked)
 				h.publish()
 			})
 		})
 	}
 	return c
+}
+
+// A read started before invalidateDelivery is dropped: invalidation leaves
+// deliveryChecked false, and no new read starts while one is loading.
+func (h *handle) loadedEvidence(k presentationKey, ok, blocked bool) {
+	r := &h.routes
+	c := &r.presentation
+	c.loading = false
+	if c.key == k && r.deliveryChecked {
+		c.ready, c.cwdOK, r.deliveryBlocked = true, ok, blocked
+	}
+}
+
+// A recorded client create result changes CheckDelivery. Withhold both the
+// old blocked state and intents until a fresh read completes.
+func (h *handle) invalidateDelivery() {
+	h.routes.deliveryChecked = false
+	h.routes.presentation.ready = false
 }
 
 // A timeline reader has no coldMember. Its verified open segment identifies

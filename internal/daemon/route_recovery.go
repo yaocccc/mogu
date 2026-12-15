@@ -65,14 +65,17 @@ func (s *Server) newNative(p *peer, v proto.SessionNewParams, r proto.ModelRoute
 	return s.createRoute(p, v, r, first)
 }
 
-func (s *Server) recordCreateResult(v proto.SessionNewParams, cause error) error {
+// Call before replying. The posted job precedes any subscribe from the client,
+// so its first snapshot cannot carry evidence read while the result was pending.
+func (h *handle) recordCreateResult(v proto.SessionNewParams, cause error) error {
 	// The client may have lost its connection just before the actual result.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(h.s.ctx), 2*time.Second)
 	defer cancel()
-	err := s.index.FinishClientCreate(ctx, v.CreationID, clientCreateRequest(v), cause == nil)
+	err := h.s.index.FinishClientCreate(ctx, v.CreationID, clientCreateRequest(v), cause == nil)
 	if cause != nil || err != nil {
 		return errors.Join(logicalUnavailable("creation_unconfirmed"), cause, err)
 	}
+	h.post(func() { h.invalidateDelivery(); h.publish() })
 	return nil
 }
 
@@ -98,6 +101,12 @@ func (h *handle) adoptDraft(p *peer) {
 	h.s.mu.Lock()
 	h.creation = &next
 	h.s.mu.Unlock()
+	if _, subscribed := h.subs[p]; subscribed {
+		// The shared metadata hasn't changed, but this subscriber's view has.
+		// Advance the same revision for every subscriber, as in publish.
+		h.snapshot.Revision++
+		h.emitPatch(proto.Patch{Session: h.id, Revision: h.snapshot.Revision, Meta: &h.snapshot.Meta})
+	}
 }
 
 func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParams) (bool, error) {
@@ -143,7 +152,7 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 			h.adoptDraft(p)
 		}
 		h.touch()
-		ready <- draftResult{info: h.snapshot.Meta.SessionInfo}
+		ready <- draftResult{info: h.subscriptionMeta(p).SessionInfo}
 	}) {
 		select {
 		case r := <-ready:

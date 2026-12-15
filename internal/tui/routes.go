@@ -58,11 +58,42 @@ func (m *Model) negotiated(f proto.ClientFeatures) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-const actInspectReceipt = "inspect-receipt"
+const (
+	actInspectReceipt = "inspect-receipt"
+	actCreateCheck    = "create-check"
+)
+
+// Acknowledging uncertainty does not prove that creation failed.
+func (m *Model) creationNotice(t *tab, s proto.OperationStatus) {
+	switch {
+	case s.State == "not_written":
+		m.notifyCreation(t, levelWarning, m.tr("Session not created · draft kept, you can send again", "未创建会话 · 草稿已保留，可重新发送"))
+	case s.State == "discarded_empty":
+		m.notifyCreation(t, levelWarning, m.tr("Empty session removed · draft kept, you can send again", "空会话已清理 · 草稿已保留，可重新发送"))
+	case s.State == "bound" && s.LogicalID != "":
+		// Reopening may already be complete by the time the tab is shown.
+		if t == m.cur {
+			m.notifyCreation(t, levelInfo, m.tr("Session created · reopening it without sending the draft", "会话已创建 · 正在重新打开，草稿未发送"))
+		} else {
+			m.notifyCreation(t, levelInfo, m.tr("Session created · draft not sent", "会话已创建 · 草稿未发送"))
+		}
+	case s.State == "acknowledged":
+		m.notifyCreation(t, levelWarning, m.tr("The session may already exist · check before sending again", "会话可能已创建，再次发送前请核对"))
+	default:
+		m.notifyCreation(t, levelWarning, m.creationUnconfirmed())
+	}
+}
+
+func (m *Model) creationUnconfirmed() string {
+	key := m.keyLabel("mogu.session.pending")
+	return m.tr("Creation unconfirmed · draft not sent · "+key+" to check the receipt", "创建结果未确认 · 草稿未发送 · 按 "+key+" 查询回执")
+}
 
 func (m *Model) queryOperation(t *tab, id string, inspect bool) tea.Cmd {
 	r := request{method: proto.MethodOperationsGet, tab: t.id, op: id}
-	if inspect {
+	if id == t.creationID {
+		r.action = actCreateCheck
+	} else if inspect {
 		r.action = actInspectReceipt
 	}
 	return m.call(r, proto.OperationRef{OperationID: id})
@@ -661,12 +692,12 @@ var unsentReasons = map[string]text{
 	"handoff_unverified":                   {"Cannot verify the handoff. Reopen the source session and check its history.", "交接准备未通过核验，请重新打开原会话并检查历史。"},
 }
 
-func (m *Model) warnUnsent(t *tab, reason string) {
+func (m *Model) unsentWarning(t *tab, reason string) string {
 	if reason == "unsupported_thinking" && t != nil && m.routes {
 		t.footer.invalidateModels()
 		t.footer.refresh = true
 	}
-	m.warn(m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(reason))
+	return m.tr("Not sent · draft restored · ", "未发送，草稿已恢复 · ") + m.unsentReason(reason)
 }
 
 func (m *Model) unsentReason(reason string) string {
@@ -711,7 +742,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 			t.restoreDraft(body.draft, body.images)
 			delete(t.unsent, s.OperationID)
 			delete(t.uncertain, s.OperationID)
-			m.warnUnsent(t, s.Reason)
+			m.warn(m.unsentWarning(t, s.Reason))
 		}
 	case delivered:
 		delete(t.unsent, s.OperationID)
@@ -813,7 +844,7 @@ func routedIntent(t *tab, follow bool) string {
 }
 func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 	if t.creationID != "" {
-		m.warn(m.tr("Creation result unresolved · check receipt", "创建结果未核实，请查询回执"))
+		m.notifyCreation(t, levelWarning, m.creationUnconfirmed())
 		return false
 	}
 	if t.meta().Availability != "" && t.meta().Availability != "available" {

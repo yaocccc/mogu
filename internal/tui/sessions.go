@@ -99,6 +99,12 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		m.cur.hideDonePlan()
 	}
 	m.cur = t
+	if m.toast.creationTab != 0 && m.toast.creationTab != t.id {
+		m.toast = toast{}
+	}
+	if n := t.pendingCreation; n != nil {
+		m.notifyCreation(t, n.level, n.text)
+	}
 	t.unread = false
 	m.sideFocus = false
 	m.syncInspector() // the inspector belongs to the previous tab
@@ -268,6 +274,10 @@ func (m *Model) releasePrevious(t *tab) tea.Cmd {
 // reopen binds a tab to a handle for its file (session.open is idempotent
 // per file, so every client shares one handle).
 func (m *Model) reopen(t *tab) tea.Cmd {
+	return m.reopenFor(t, "")
+}
+
+func (m *Model) reopenFor(t *tab, action string) tea.Cmd {
 	if t.opening || m.conn == nil || (t.logicalID == "" && t.file == "") || (t.logicalID != "" && !m.logical) {
 		return nil
 	}
@@ -277,7 +287,7 @@ func (m *Model) reopen(t *tab) tea.Cmd {
 		file = t.file
 	}
 	t.opening = true
-	return m.call(request{method: proto.MethodSessionOpen, tab: t.id, logicalID: t.logicalID, file: file}, proto.SessionOpenParams{LogicalID: t.logicalID, File: file})
+	return m.call(request{method: proto.MethodSessionOpen, tab: t.id, logicalID: t.logicalID, file: file, action: action}, proto.SessionOpenParams{LogicalID: t.logicalID, File: file})
 }
 
 // lost handles a handle the daemon no longer knows (reclaimed cold handle,

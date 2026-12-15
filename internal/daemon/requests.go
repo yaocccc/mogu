@@ -56,9 +56,7 @@ func (h *handle) request(p *peer, f sessionCall) {
 				h.publish()
 			}
 			snap := h.snapshot
-			if !p.nativeDialogsEnabled() {
-				snap.Meta = h.withoutRouteDialogs(snap.Meta)
-			}
+			snap.Meta = h.subscriptionMeta(p)
 			var w *transcriptWindow
 			if opts.MaxBytes == 0 && h.segmented() && !h.fullTimelineFits() {
 				ref(logicalUnavailable("history_too_large"))
@@ -451,12 +449,18 @@ func (h *handle) applySettings(cmds []pirpc.Command, then func(error), lost func
 func (h *handle) confirmSettings(remaining int, deadline time.Time, then func(error)) {
 	c, seq := h.client, h.refreshSeq+1
 	h.requestRefresh(func() {
+		observed := h.routes.piObservation.seq
+		if h.routes.sending == nil && h.routes.selected == "" {
+			// A legacy draft can ask for just one field. Even a partial
+			// read may have been overtaken; startDraft checks the final one.
+			observed = h.routes.piObservation.readSeq
+		}
 		switch {
 		case c == nil || h.client != c || h.phase != proto.PhaseLive:
 			then(problem(proto.CodeUnknown, "Pi stopped while applying settings"))
 		case h.routes.lastVerified >= seq:
 			then(nil)
-		case h.routes.piObservation.seq >= seq && remaining > 1 && time.Now().Before(deadline):
+		case observed >= seq && remaining > 1 && time.Now().Before(deadline):
 			h.confirmSettings(remaining-1, deadline, then)
 		default:
 			then(problem(proto.CodeUnknown, "could not verify Pi settings"))

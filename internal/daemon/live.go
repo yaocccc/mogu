@@ -238,12 +238,18 @@ func (h *handle) finishRefresh(seq uint64, c *rpc.Client, rev uint64, r snapshot
 	if r.err == nil {
 		h.observePiHistoryLimit(r.prepared)
 	}
-	if r.err == nil && (h.routes.legacySetting || h.routes.sending != nil) {
-		h.routes.piObservation = piObservation{}
-		provider, model, thinking, ok := r.prepared.LiveSettings()
-		if ok {
-			h.routes.piObservation = piObservation{seq, provider, model, thinking}
+	// A draft settings waiter also needs the identity-checked read, even
+	// when the initial snapshot already bound the draft and cleared creation.
+	if r.err == nil && (len(h.refreshAfter) > 0 || h.routes.legacySetting || h.routes.sending != nil) {
+		provider, model, level := r.prepared.LiveFields()
+		obs := piObservation{readSeq: seq, provider: provider, model: model}
+		if level != nil {
+			obs.thinking = *level
+			if model != "" {
+				obs.seq = seq
+			}
 		}
+		h.routes.piObservation = obs
 	}
 	var identity *pirpc.IdentityError
 	switch {

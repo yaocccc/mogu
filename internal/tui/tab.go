@@ -22,6 +22,7 @@ import (
 type tab struct {
 	inlineDialog
 	logicalID, draftRoute, creationID, creationState string
+	pendingCreation                                  *toast // latest unseen creation notice, shown once on activation
 	localRoute, localThinking                        string // next choice in this tab, independent of shared snapshots
 	switchOp, oldSession                             string // first delivery awaiting a receipt, previous subscription
 	listTitle                                        string // session-list fallback, scoped to this tab

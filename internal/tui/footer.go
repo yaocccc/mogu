@@ -90,6 +90,9 @@ func (m *Model) dismissFooter(t *tab) {
 // /model). Reopening retries a failed list and re-reads the preview.
 func (m *Model) openFooter(t *tab) tea.Cmd {
 	if t.meta().ReadOnly && !m.canSelectUnbound(t) {
+		if t.meta().Owner == "" {
+			return m.warn(m.tr("Read-only; the model cannot be changed", "只读，不能切换模型"))
+		}
 		return m.warn(m.tr("Read-only ("+line(t.meta().Owner)+"); the model cannot be changed", "只读（"+line(t.meta().Owner)+"），不能切换模型"))
 	}
 	f := &t.footer

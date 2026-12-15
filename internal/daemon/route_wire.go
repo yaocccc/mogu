@@ -132,8 +132,8 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if !d.Dispatch {
 		return proto.SessionOpened{}, logicalUnavailable("query_creation_operation")
 	}
-	defer func() { resultErr = s.recordCreateResult(v, resultErr) }()
 	h := newHandle(s, "", v.Cwd)
+	defer func() { resultErr = h.recordCreateResult(v, resultErr) }()
 	h.routes.first = first
 	h.logicalID = d.ID
 	h.logicalOnly = true

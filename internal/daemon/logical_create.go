@@ -34,8 +34,27 @@ type piCreation struct {
 // Both new-session paths start the reserved writer and apply the draft
 // settings in order. A failed start retires the handle. Keep cleanup errors
 // separate so the legacy client still receives the original RPC failure.
-func (h *handle) startDraft(cmds []pirpc.Command, done func(error, error), lost func()) {
+func (h *handle) startDraft(v proto.SessionNewParams, cmds []pirpc.Command, done func(error, error), lost func()) {
+	route, thinking := h.routes.selected, h.routes.thinking
 	finish := func(err error) {
+		// A routed draft must match the final get_state, not projected
+		// fields that may have survived from an earlier snapshot.
+		obs := h.routes.piObservation
+		if err == nil && route != "" {
+			if obs.seq == 0 || obs.seq != h.routes.lastVerified ||
+				h.actualPiRoute(obs.provider, obs.model) != route || thinking != "" && obs.thinking != thinking {
+				err = problem(proto.CodeUnknown, "could not verify Pi settings")
+			}
+		}
+		// A legacy draft checks only the fields it asked for, each of which
+		// that same read must have reported.
+		if err == nil && route == "" && len(cmds) > 0 {
+			if obs.readSeq == 0 || obs.readSeq != h.routes.lastVerified ||
+				v.ModelID != "" && (obs.provider != v.Provider || obs.model != v.ModelID) ||
+				v.Thinking != "" && obs.thinking != v.Thinking {
+				err = problem(proto.CodeUnknown, "could not verify Pi settings")
+			}
+		}
 		var cleanup error
 		if err != nil {
 			if h.client != nil {
@@ -73,7 +92,7 @@ func (s *Server) createLegacyPi(p *peer, id uint64, v proto.SessionNewParams) {
 		return
 	}
 	if !h.post(func() {
-		h.startDraft(cmds, func(err, _ error) {
+		h.startDraft(v, cmds, func(err, _ error) {
 			p.reply(id, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, err)
 		}, func() {
 			p.reply(id, nil, problem(proto.CodeUnknown, "session closed while applying its settings"))
@@ -98,14 +117,14 @@ func (s *Server) createRoutedPi(p *peer, v proto.SessionNewParams, first string)
 	if err != nil {
 		return proto.SessionOpened{}, err
 	}
-	defer func() { resultErr = s.recordCreateResult(v, resultErr) }()
+	defer func() { resultErr = h.recordCreateResult(v, resultErr) }()
 	type result struct {
 		info proto.SessionInfo
 		err  error
 	}
 	done := make(chan result, 1)
 	if !h.post(func() {
-		h.startDraft(cmds, func(err, cleanup error) {
+		h.startDraft(v, cmds, func(err, cleanup error) {
 			done <- result{h.snapshot.Meta.SessionInfo, errors.Join(err, cleanup)}
 		}, func() { done <- result{err: logicalUnavailable("creation_unknown")} })
 	}) {

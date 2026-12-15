@@ -31,14 +31,24 @@ type PreparedSnapshot struct {
 // LiveSettings reads only fields explicitly supplied by get_state, never
 // inherited metadata from the previous projection or a disk preview.
 func (p *PreparedSnapshot) LiveSettings() (provider, model, thinking string, ok bool) {
+	provider, model, level := p.LiveFields()
+	if model == "" || level == nil {
+		return "", "", "", false
+	}
+	return provider, model, *level, true
+}
+
+// LiveFields is LiveSettings for one field at a time: an empty model or a
+// nil level means this get_state did not report it.
+func (p *PreparedSnapshot) LiveFields() (provider, model string, thinking *string) {
 	var v struct {
 		Model         struct{ Provider, ID string }
 		ThinkingLevel *string
 	}
-	if json.Unmarshal(p.stateData, &v) != nil || v.Model.ID == "" || v.ThinkingLevel == nil {
+	if json.Unmarshal(p.stateData, &v) != nil {
 		return
 	}
-	return v.Model.Provider, v.Model.ID, *v.ThinkingLevel, true
+	return v.Model.Provider, v.Model.ID, v.ThinkingLevel
 }
 
 func (p *PreparedSnapshot) HasEntries() bool { return p.hasEntries }

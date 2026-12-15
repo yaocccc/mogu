@@ -459,6 +459,9 @@ func (m *Model) send(follow bool) tea.Cmd {
 	case meta.ReadOnly && m.canSelectUnbound(t) && meta.SelectedRoute == "":
 		return m.warn(m.tr("Select a route in /model before the first send · draft kept", "首发前请先在 /model 选择路由 · 草稿已保留"))
 	case meta.ReadOnly && !m.canSelectUnbound(t):
+		if meta.Owner == "" {
+			return m.warn(m.tr("Read-only; cannot send · draft kept", "只读，不能发送 · 草稿已保留"))
+		}
 		return m.warn(fmt.Sprintf(m.tr("Read-only (%s); cannot send", "只读（%s），不能发送"), line(meta.Owner)))
 	}
 	// Only images the text still refers to are sent, renumbered from 1.

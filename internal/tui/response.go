@@ -171,23 +171,28 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 	if e != nil {
 		return nil, e
 	}
-	if t == nil || v.OperationID != r.op || !t.matchesOperation(v) && r.op != t.creationID {
+	if t == nil || r.op == "" || v.OperationID != r.op || !t.matchesOperation(v) && r.op != t.creationID {
 		return nil, nil
 	}
-	v = t.orderedStatus(v)
 	if r.op == t.creationID {
+		if v.Seq != t.orderedStatus(v).Seq {
+			return nil, nil
+		}
 		t.rememberStatus(v)
 		t.creationState = v.State
+		m.creationNotice(t, v)
 		switch v.State {
 		case "acknowledged", "not_written", "discarded_empty":
 			t.creationID = ""
 		case "bound":
 			if v.LogicalID != "" {
 				t.creationID, t.logicalID = "", v.LogicalID
-				return m.reopen(t), nil
+				return m.reopenFor(t, actCreateCheck), nil
 			}
 		}
+		return nil, nil
 	}
+	v = t.orderedStatus(v)
 	if cmd := m.operationUpdate(t, v); cmd != nil {
 		return cmd, nil
 	}
@@ -261,7 +266,7 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 		if !m.routes || r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version {
 			t.restoreDraft(r.draft, r.input.Images)
 			t.sending, t.echo = false, nil
-			m.warn(m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))
+			m.notifyCreation(t, levelWarning, m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))
 			return cmd, nil
 		}
 		send := m.submitStep(t, r.model, r.version, "next", r.input.Text, r.draft, r.input.Images)

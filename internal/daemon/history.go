@@ -242,16 +242,55 @@ func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkP
 	return v, nil
 }
 
+// Keep the encoding cache keyed by both independent metadata restrictions.
+// Only the actor computes this view, after the usual identity checks.
+type metaVisibility uint8
+
+const (
+	hideRouteDialogs metaVisibility = 1 << iota
+	readOnlyDraft
+	metaVariants
+)
+
+func (h *handle) metaVisibility(p *peer) metaVisibility {
+	var v metaVisibility
+	if !p.nativeDialogsEnabled() && (len(h.routes.dialogs) > 0 || len(h.routes.questions) > 0) {
+		v |= hideRouteDialogs
+	}
+	if h.creation != nil && h.creation.creator != p {
+		v |= readOnlyDraft
+	}
+	return v
+}
+
+func (h *handle) projectMeta(m proto.SessionMeta, v metaVisibility) proto.SessionMeta {
+	if v&hideRouteDialogs != 0 {
+		m = h.withoutRouteDialogs(m)
+	}
+	if v&readOnlyDraft != 0 {
+		// Missing intents alone would still let the client default to next.
+		m.ReadOnly, m.Intents = true, nil
+	}
+	return m
+}
+
+func (h *handle) subscriptionMeta(p *peer) proto.SessionMeta {
+	return h.projectMeta(h.snapshot.Meta, h.metaVisibility(p))
+}
+
 // Legacy peers get the original event. Encode it lazily: a large replacement
 // should never need serializing in full just to send window subscribers a reset.
 func (h *handle) emitPatch(patch proto.Patch) {
-	var full, restricted, reset outgoing
+	var frames [metaVariants]outgoing
+	var reset outgoing
 	var checkedFull, tooLarge bool
 	for peer, w := range h.subs {
-		p, frame := patch, &full
-		if !peer.nativeDialogsEnabled() && p.Meta != nil && (len(h.routes.dialogs) > 0 || len(h.routes.questions) > 0) {
-			m := h.withoutRouteDialogs(*p.Meta)
-			p.Meta, frame = &m, &restricted
+		p, frame := patch, &frames[0]
+		if p.Meta != nil {
+			if v := h.metaVisibility(peer); v != 0 {
+				m := h.projectMeta(*p.Meta, v)
+				p.Meta, frame = &m, &frames[v]
+			}
 		}
 		if w == nil && h.segmented() && (p.Items != nil || len(p.Deltas) != 0) {
 			if !checkedFull {
@@ -290,7 +329,7 @@ func (h *handle) emitPatch(patch proto.Patch) {
 				w.rememberTail(p.Items.Start, p.Items.Items)
 			}
 			if p.Items != patch.Items {
-				// A projected suffix is specific to this budget and dialog visibility.
+				// A projected suffix is specific to this window and metadata view.
 				peer.send(event(proto.EventSessionPatch, p))
 				continue
 			}

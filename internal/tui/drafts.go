@@ -179,10 +179,15 @@ func (m *Model) stagedSteps(t *tab) []step {
 // create turns a draft into a session on its first send: session.new (with
 // staged settings), then subscribe and prompt in that order (see created).
 func (m *Model) create(t *tab, draft string) tea.Cmd {
+	// Retry starts a new attempt; the previous receipt no longer applies.
+	t.pendingCreation = nil
+	if m.toast.creationTab == t.id {
+		m.toast = toast{}
+	}
 	t.creating, t.explicit = true, true
 	if m.routes {
 		r, level := m.selectedRoute(t)
-		t.creationID = operationID()
+		t.creationID, t.creationState = operationID(), "" // a previous receipt says nothing about this ID
 		return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID})
 	}
 	p := proto.SessionNewParams{Cwd: t.cwd, Provider: t.staged.model.Provider, ModelID: t.staged.model.ID, Thinking: t.staged.thinking}
@@ -198,7 +203,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 		// The tab was closed meanwhile: nobody will use the session.
 		return m.stopSession(info.Session, false)
 	}
-	t.session, t.logicalID, t.creationID, t.staged = info.Session, info.LogicalID, "", staged{}
+	t.session, t.logicalID, t.creationID, t.creationState, t.staged = info.Session, info.LogicalID, "", "", staged{}
 	t.draftRoute = ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
 	if t.echo == nil || !t.sending {

@@ -79,8 +79,11 @@ func (h *handle) updateLegacyView() {
 	h.s.mu.Unlock()
 }
 
+// readSeq identifies the identity-checked get_state, including partial
+// replies. seq is nonzero only for a complete model and level; routed
+// dispatch always requires this stronger evidence.
 type piObservation struct {
-	seq                       uint64
+	seq, readSeq              uint64
 	provider, model, thinking string
 }
 

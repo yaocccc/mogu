@@ -18,6 +18,7 @@ const (
 type toast struct {
 	text, level string
 	until       time.Time
+	creationTab int // zero for ordinary, global notifications
 }
 
 func (m *Model) notify(level, text string) tea.Cmd {
@@ -33,8 +34,22 @@ func (m *Model) notice(s string) tea.Cmd { return m.notify(levelInfo, s) }
 func (m *Model) warn(s string) tea.Cmd   { return m.notify(levelWarning, s) }
 func (m *Model) fail(s string) tea.Cmd   { return m.notify(levelError, s) }
 
+// A background receipt supersedes the lookup hint, not the focused tab's
+// toast. Start its normal lifetime only when the owner becomes visible.
+func (m *Model) notifyCreation(t *tab, level, text string) tea.Cmd {
+	if t != m.cur {
+		t.pendingCreation = &toast{level: level, text: text}
+		return nil
+	}
+	t.pendingCreation = nil
+	m.notify(level, text)
+	m.toast.creationTab = t.id
+	return nil
+}
+
 func (m *Model) toastActive(now time.Time) bool {
-	return m.toast.text != "" && now.Before(m.toast.until)
+	return m.toast.text != "" && now.Before(m.toast.until) &&
+		(m.toast.creationTab == 0 || m.cur != nil && m.cur.id == m.toast.creationTab)
 }
 
 // Overlays are positioned relative to the main pane or fullscreen inspector.
