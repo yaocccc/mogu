@@ -50,13 +50,13 @@ func TestArchiveFromRecentTooltip(t *testing.T) {
 		m.update(tea.MouseMotionMsg{X: m.sideX() + 5, Y: layout.HistoryStart})
 		box, ok := m.sidebarTooltipBox()
 		a, del := box.actions()
-		require.That(t, ok && a.w > 0 && a.x > box.x && a.x+a.w < del.x && del.x+del.w < box.x+box.width, box, a, del)
+		require.That(t, ok && a.w > 0 && a.x > box.x && a.x+a.w+1 == del.x && del.x+del.w == box.x+box.width-2, box, a, del)
 		mustNotContain(t, m, " Archive ", " Delete ")
 		x := a.x + a.w - 1
 		m.update(tea.MouseMotionMsg{X: x, Y: a.y})
-		mustContain(t, m, " Archive ", " Delete ")
+		mustContain(t, m, " Archive Delete ")
 		line := strings.Split(screen(m), "\n")[a.y]
-		require.That(t, ansi.StringWidth(line) == m.width && ansi.Cut(line, a.x, a.x+a.w) == " Archive ", line)
+		require.That(t, ansi.StringWidth(line) == m.width && ansi.Cut(line, a.x, a.x+a.w) == "Archive", line)
 		drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: a.y, Button: tea.MouseLeft}))
 		mustContain(t, m, "Archive session", "Old talk")
 		press(t, m, key('y'))
@@ -64,6 +64,62 @@ func TestArchiveFromRecentTooltip(t *testing.T) {
 		var ref proto.LogicalRef
 		require.NoError(t, json.Unmarshal(f.Params, &ref))
 		require.That(t, f.Method == proto.MethodSessionsHide && ref.LogicalID == "other" && m.cur == current, f)
+	})
+}
+
+func TestRecentTooltipActionsStayAligned(t *testing.T) {
+	bothSides(t, func(t *testing.T, right bool) {
+		for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
+			m, d, _ := boundFixture(t)
+			m.opts.SidebarRight = right
+			m.setLanguage(lang)
+			title := strings.Repeat("长标题", 10)
+			m.recent = []proto.SessionSummary{{LogicalID: "other", File: "/old.jsonl", Name: title}}
+			_, layout := sideLayout(m)
+			move(m, m.sideX()+5, layout.HistoryStart)
+			box, ok := m.sidebarTooltipBox()
+			a, del := box.actions()
+			require.That(t, ok && a.w > 0 && a.x+a.w+1 == del.x)
+			readTitle := func(rows []string) string {
+				var text strings.Builder
+				for y := a.y; y < box.y+box.height-1; y++ {
+					right := box.x + box.width - 2
+					if y == a.y {
+						right = a.x - 1
+					}
+					part := strings.TrimSpace(ansi.Cut(ansi.Strip(rows[y]), box.x+2, right))
+					if part == "" {
+						break
+					}
+					text.WriteString(part)
+				}
+				return text.String()
+			}
+			require.That(t, readTitle(strings.Split(screen(m), "\n")) == title)
+			for _, x := range []int{a.x - 1, a.x, a.x + a.w - 1, del.x - 1, del.x, del.x + del.w - 1} {
+				move(m, x, a.y)
+				rows := strings.Split(m.View().Content, "\n")
+				require.That(t, readTitle(rows) == title, "action covered part of title")
+				row := rows[a.y]
+				pair := ansi.Cut(ansi.Strip(row), a.x-1, del.x+del.w+1)
+				require.That(t, pair == lang.Text(" Archive Delete ", " 归档 删除 ") && ansi.StringWidth(row) == m.width, pair, row)
+				color := func(r hitRect) string {
+					if r.contains(x, a.y) {
+						return m.opts.Theme.Text
+					}
+					return m.opts.Theme.Muted
+				}
+				require.That(t, strings.Contains(row, paint(box.archiveLabel, color(a))+" "+paint(box.deleteLabel, color(del))), row)
+			}
+			move(m, del.x-1, del.y)
+			require.That(t, m.pointerShapeAt(del.x-1, del.y) != pointerHand)
+			cmd, handled := m.tooltipClick(del.x-1, del.y)
+			require.That(t, handled && cmd == nil && m.top() == nil, "gap triggered a session action")
+			move(m, del.x, del.y)
+			drain(t, m, m.click(tea.Mouse{Button: tea.MouseLeft, X: del.x, Y: del.y}))
+			mustContain(t, m, lang.Text("Delete session", "删除会话"))
+			noQueuedRequest(t, d)
+		}
 	})
 }
 

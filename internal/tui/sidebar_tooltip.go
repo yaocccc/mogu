@@ -23,7 +23,7 @@ type sidebarTooltip struct {
 }
 
 // recentDeleteLabel is the delete button of a RECENTS tooltip.
-func (m *Model) recentDeleteLabel() string { return m.tr(" Delete ", " 删除 ") }
+func (m *Model) recentDeleteLabel() string { return m.tr("Delete", "删除") }
 
 func (b sidebarTooltip) contains(x, y int) bool {
 	return x >= b.x && x < b.x+b.width && y >= b.y && y < b.y+b.height
@@ -31,7 +31,7 @@ func (b sidebarTooltip) contains(x, y int) bool {
 
 func (b sidebarTooltip) deleteRect() (x, y, w int) {
 	w = ansi.StringWidth(b.deleteLabel)
-	return b.x + b.width - 1 - w, b.y + 1, w
+	return b.x + b.width - 2 - w, b.y + 1, w
 }
 
 func (b sidebarTooltip) actions() (archive, remove hitRect) {
@@ -40,7 +40,7 @@ func (b sidebarTooltip) actions() (archive, remove hitRect) {
 	}
 	dx, dy, dw := b.deleteRect()
 	remove = hitRect{x: dx, y: dy, w: dw}
-	if w := ansi.StringWidth(b.archiveLabel); w > 0 && dx-w-1 > b.x {
+	if w := ansi.StringWidth(b.archiveLabel); w > 0 && dx-w-1 >= b.x+2 {
 		archive = hitRect{x: dx - w - 1, y: dy, w: w}
 	}
 	return
@@ -90,22 +90,35 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 		stamp = time.UnixMilli(e.sum.Modified).Local().Format("2006-01-02 15:04:05")
 	}
 	itemY := layout.HistoryStart + (index-layout.HistoryOffset)*render.SidebarHistoryRows
-	box, ok := m.detailTooltip(itemY, line(e.name), stamp)
-	box.entry = &e
-	// A parked workspace's logical rows belong to its daemon, not the active chat.
-	if e.sum.LogicalID != "" && (m.workspace != nil || m.logical) {
-		box.archiveLabel = m.tr(" Archive ", " 归档 ")
-	}
-	return box, ok
+	return m.detailTooltip(itemY, e, stamp)
 }
 
-func (m *Model) detailTooltip(itemY int, title, detail string) (sidebarTooltip, bool) {
+func (m *Model) detailTooltip(itemY int, entry sideEntry, detail string) (sidebarTooltip, bool) {
 	width := min(40, m.lay.sideW-2)
 	if width < 12 {
 		return sidebarTooltip{}, false
 	}
+	box := sidebarTooltip{
+		x:     render.Variant(m.sideLeft(), m.lay.sideW-3, max(0, m.sideX()-width+3)),
+		width: width, entry: &entry, deleteLabel: m.recentDeleteLabel(),
+	}
+	// A parked workspace's logical rows belong to its daemon, not the active chat.
+	if entry.sum.LogicalID != "" && (m.workspace != nil || m.logical) {
+		box.archiveLabel = m.tr("Archive", "归档")
+	}
+	// Reserve the actions even while hidden. Only the first title line is
+	// narrower, and moving the pointer cannot cover text or move the frame.
 	inner := width - 4
-	titleRows := strings.Split(ansi.Hardwrap(title, inner, false), "\n")
+	firstWidth := inner
+	if a, d := box.actions(); d.w > 0 {
+		firstWidth = max(0, render.Variant(a.w > 0, a.x, d.x)-box.x-3)
+	}
+	title := line(entry.name)
+	first := ansi.Truncate(title, firstWidth, "")
+	titleRows := []string{first}
+	if rest := strings.TrimSpace(strings.TrimPrefix(title, first)); rest != "" {
+		titleRows = append(titleRows, strings.Split(ansi.Hardwrap(rest, inner, false), "\n")...)
+	}
 	detailRows := strings.Split(ansi.Hardwrap(detail, inner, false), "\n")
 	maxTitleRows := m.height - 2 - len(detailRows) - 3 // frame and blank separator
 	if maxTitleRows < 1 {
@@ -113,15 +126,13 @@ func (m *Model) detailTooltip(itemY int, title, detail string) (sidebarTooltip, 
 	}
 	if len(titleRows) > maxTitleRows {
 		titleRows = titleRows[:maxTitleRows]
-		titleRows[maxTitleRows-1] = ansi.Truncate(titleRows[maxTitleRows-1], inner-1, "") + "…"
+		lastWidth := render.Variant(maxTitleRows == 1, firstWidth, inner)
+		titleRows[maxTitleRows-1] = ansi.Truncate(titleRows[maxTitleRows-1]+"…", lastWidth, "…")
 	}
-	return m.detailFrame(itemY, width, titleRows, detailRows), true
-}
-
-func (m *Model) detailFrame(itemY, width int, titleRows, detailRows []string) sidebarTooltip {
-	rows := render.SidebarDetailFrame(titleRows, detailRows, width, m.opts.Theme)
-	x := render.Variant(m.sideLeft(), m.lay.sideW-3, max(0, m.sideX()-width+3))
-	return sidebarTooltip{x: x, y: min(max(1, itemY-1), m.height-1-len(rows)), width: width, height: len(rows), rows: rows, deleteLabel: m.recentDeleteLabel()}
+	box.rows = render.SidebarDetailFrame(titleRows, detailRows, width, m.opts.Theme)
+	box.height = len(box.rows)
+	box.y = min(max(1, itemY-1), m.height-1-box.height)
+	return box, true
 }
 
 // overlayTooltip draws the tooltip over the composed screen rows.
@@ -132,18 +143,22 @@ func (m *Model) overlayTooltip(rows []string) sidebarTooltip {
 	}
 	s := m.side
 	overlay(rows, box.rows, box.x, box.y, m.width)
-	if box.contains(s.pointerX, s.pointerY) {
-		draw := func(r hitRect, label string) {
-			if r.w == 0 || !nearButton(r.x, r.y, r.w, s.pointerX, s.pointerY) {
-				return
-			}
-			// pi-goui's inspector button colours: muted, text while pointed at.
-			color := render.Variant(r.contains(s.pointerX, s.pointerY), m.opts.Theme.Text, m.opts.Theme.Muted)
-			overlay(rows, []string{paint(label, color)}, r.x, r.y, m.width)
+	archive, remove := box.actions()
+	if !box.contains(s.pointerX, s.pointerY) || remove.w == 0 {
+		return box
+	}
+	// Paint the pair together so the title never shows through the gap.
+	// Only the label cells belong to the corresponding click target.
+	left := render.Variant(archive.w > 0, archive.x, remove.x)
+	if nearButton(left, remove.y, remove.x+remove.w-left, s.pointerX, s.pointerY) {
+		label := func(r hitRect, text string) string {
+			return paint(text, render.Variant(r.contains(s.pointerX, s.pointerY), m.opts.Theme.Text, m.opts.Theme.Muted))
 		}
-		archive, remove := box.actions()
-		draw(archive, box.archiveLabel)
-		draw(remove, box.deleteLabel)
+		line := label(remove, box.deleteLabel)
+		if archive.w > 0 {
+			line = label(archive, box.archiveLabel) + " " + line
+		}
+		overlay(rows, []string{" " + line + " "}, left-1, remove.y, m.width)
 	}
 	return box
 }

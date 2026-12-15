@@ -70,9 +70,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if _, ok := m.resizeEdge(x, y); ok {
 		return pointerResize
 	}
-	// The whole tooltip is a target in pi-goui; its " 删除 " button deletes.
 	if box, ok := m.sidebarTooltipBox(); ok && box.contains(x, y) {
-		return pointerHand
+		archive, remove := box.actions()
+		return targetPointer(archive.contains(x, y) || remove.contains(x, y))
 	}
 	l := m.lay
 	if m.top() != nil && l.popup.screen {

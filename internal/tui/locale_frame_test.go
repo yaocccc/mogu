@@ -146,7 +146,7 @@ func TestRecentDeleteLabelFollowsLanguage(t *testing.T) {
 	focusLive(t, m, d, "a")
 	m.setLanguage(i18n.English)
 	dx, dy, dw := hoverRecentDelete(t, m)
-	require.Thatf(t, dw == ansi.StringWidth(" Delete "), "delete width %d", dw)
+	require.Thatf(t, dw == ansi.StringWidth("Delete"), "delete width %d", dw)
 	m.update(tea.MouseMotionMsg{X: dx + dw - 1, Y: dy})
 	mustContain(t, m, " Delete ")
 	mustNotContain(t, m, "删除")
