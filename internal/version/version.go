@@ -7,7 +7,7 @@ import (
 	"sync"
 )
 
-const Version = "0.1.1"
+const Version = "0.1.2"
 
 // Revision is empty for source archives and builds without VCS metadata.
 // Do not run git on the user's host or expose other build settings.

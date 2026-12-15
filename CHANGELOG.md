@@ -2,26 +2,33 @@
 
 ## Unreleased
 
-- Native Codex `fileChange` results now show per-file patches and outcomes in the TUI and Web. Unknown history items remain visible with a safe type tag and position.
-- TUI 和 Web 按文件展示原生 Codex `fileChange` 的差异和结果。未知历史条目逐条保留，附带可安全显示的类型和位置。
-- The TUI shows newly reported questions and approvals in Active. Selecting a row opens the conversation.
-- TUI 在活跃列表中直接显示新上报的待答会话，选中后即可查看和答复。
-- Both model pickers remember the backend group. Space applies a model and keeps the panel open, while Enter applies it and closes the panel. Left and Right switch groups on the model list and adjust the focused setting on Thinking or Fastmode.
-- 两端的模型面板会记住后端分组。空格应用模型并保留面板，回车应用并关闭。在模型列表按左右键切换分组，移到 Thinking 或 Fastmode 后按左右键调整该项。
-- History pages wait for session titles and keep the current selection. Archive and Delete stay aligned in the TUI recent session tooltip.
-- 历史列表会等会话标题就绪后再显示新页，并保留当前选择。TUI 最近会话浮窗中的归档和删除按钮在悬停时保持对齐。
-- Check plugin versions, spot local changes and reload one enabled plugin in `/setting plugins`. `mogud doctor` checks enabled plugins offline. Builds can show a short revision alongside their version.
-- `/setting plugins` 可核对版本、查看文件变化并单独重载一个已启用的插件。`mogud doctor` 离线检查已启用的插件。构建版本可附带短修订号。
-- Scripts parsing `mogu --version` or `mogud --version` should allow an optional Git revision with a possible `-dirty` suffix. The protocol version remains 1.
-- 解析 `mogu --version` 或 `mogud --version` 的脚本需要兼容可选的 Git 修订号和 `-dirty` 后缀。协议版本仍为 1。
-- Plan (`plan`) replaces `planTodos` and Quota (`quota`) replaces `planUsage`. Both clients use the headings `PLAN`, `TODO` and `QUOTA` in both languages. The Todo Dashboard card shows the number completed out of the total.
-- Plan（`plan`）和 Quota（`quota`）分别接替 `planTodos` 和 `planUsage`。两端的中英文标题统一为 `PLAN`、`TODO`、`QUOTA`，Todo 首页卡片右侧显示已完成数和总数。
-- Move or hide each plugin card independently in `/setting dashboard`. Use `/setting plugins` → **Todo** to choose Dashboard and sidebar visibility separately on this client.
-- `/setting dashboard` 支持单独排列、隐藏每张插件卡片。在 `/setting plugins` → **Todo** 中可分别设置本机首页和侧栏的显隐。
-- Lua plugins can persist state and offer private card actions through `pluginActionsV1`. [Todo](docs/guide.md#shared-todo-list) replaces `board`. Click a task to mark it complete in place with a green check and struck-through text. Click again to reopen it. Use the trailing cross to delete an individual task. Use `/todo_clear done` for completed items or `/todo_clear` for the whole list. The `pin` example is retired. Save old in-memory tasks and notes before switching.
-- Lua 插件支持独立持久化和卡片专用操作。[Todo](docs/guide.zh-CN.md#共享待办-todo) 取代 `board`，点击任务行即可勾选，已完成项保留在原位，显示绿色勾号和暗色划线文字。再点一次可恢复为未完成。点击行尾叉号可删除单项。用 `/todo_clear done` 清理完成项，`/todo_clear` 清空全部。仓库移除 `pin` 示例，切换前请先另存旧插件内存里的任务和便签。
-- The TUI can [follow selected daemons on startup](docs/guide.md#follow-on-startup). The daemon menu shows running and waiting counts. The existing foreground workspace stays selected.
-- TUI 可在[启动时关注](docs/guide.zh-CN.md#启动时关注)指定的 daemon，在主机列表显示运行中和待答会话的数量，保持前台工作区不变。
+## v0.1.2 (2026-12-16)
+
+### English
+
+**Before upgrading**, save any tasks or notes kept only in memory while your old plugins are still running. Back up [Mogu state and native histories](docs/guide.md#stop-back-up-and-restore). Upgrade mogud, the TUI and Web together. Mogu leaves installed Lua scripts and their data in place. See the [plugin migration guide](docs/guide.md#shared-todo-list).
+
+- **Plugins.** In `/setting plugins`, compare the loaded and on-disk versions, see source and configuration changes, and reload a single enabled plugin. A failed replacement keeps the previous version running. `mogud doctor` checks enabled plugins offline without executing them.
+- **Todo.** The [Todo example](examples/plugins/todo.lua) shares a persistent list across sessions on one daemon. Use `/todo` to add a task. Click to check or reopen it in place, use the trailing cross to delete one item, or run `/todo_clear done` to clear completed tasks. `/todo_clear` clears the entire list.
+- **Dashboard and sidebar.** Move or hide each Dashboard widget independently. Choose where Todo appears on each client. Its Dashboard card shows completed and total counts. The Plan and Quota examples use the IDs `plan` and `quota` in place of `planTodos` and `planUsage`.
+- **Multiple hosts.** The TUI can [follow selected daemons at startup](docs/guide.md#follow-on-startup). The daemon menu shows running and waiting counts. Open a conversation marked `?` in Active to answer a request without switching workspaces.
+- **Codex.** Both clients show per-file changes, moves and outcomes for `fileChange`. Inspect the full diff or review a declined patch. Unknown history items remain visible with their position and a safe type name when available.
+- **Navigation.** Both model pickers remember the backend group. Space applies a model and keeps the panel open. Enter applies and closes. Left and Right switch groups on the model list and adjust the focused Thinking or Fastmode setting. History pages wait for titles and preserve selection. Archive and Delete stay aligned in TUI tooltips.
+- **Development.** Test sandboxes are cleaned up on success and keep diagnostics on failure. Set `MOGU_KEEP_E2E=1` to retain a sandbox for inspection.
+- **Compatibility.** Protocol v1 is unchanged. Card actions and single-plugin reload are optional capabilities. Scripts parsing `mogu --version` or `mogud --version` should allow a short Git revision and an optional `-dirty` suffix.
+
+### 简体中文
+
+**升级前**，请在旧插件仍运行时，先另存仅保存在内存中的任务和笔记，并[一起备份 Mogu 状态和原生历史](docs/guide.zh-CN.md#停写备份与恢复)。建议同步更新 mogud、TUI 和 Web。Mogu 不会自动替换已安装的 Lua 脚本或迁移插件数据。详见[插件迁移说明](docs/guide.zh-CN.md#共享待办-todo)。
+
+- **插件管理。** 在 `/setting plugins` 中核对运行版本和文件版本，查看源码与配置变化，单独重载已启用的插件。替换失败时旧版继续运行。`mogud doctor` 支持离线检查，不执行插件代码。
+- **Todo。** [示例插件](examples/plugins/todo.lua)在同一台 daemon 的会话间共享持久化清单。用 `/todo` 添加任务，点击任务即可原地勾选或恢复，点击行尾叉号删除单项。`/todo_clear done` 清理已完成项，`/todo_clear` 清空全部。
+- **首页和侧栏。** 首页的插件组件可独立排序和隐藏。每个客户端可分别设置 Todo 在首页和侧栏的显隐，首页卡片显示已完成数和总数。Plan 和 Quota 示例的 ID 分别由 `planTodos`、`planUsage` 改为 `plan`、`quota`。
+- **多机关注。** TUI 支持[启动时关注指定主机](docs/guide.zh-CN.md#启动时关注)。主机列表显示运行中和待答数量。从「活跃」中打开标有 `?` 的会话即可答复，当前工作区保持不变。
+- **Codex。** 两端都支持逐文件展示 `fileChange` 的变更、移动路径和执行结果，可查看完整差异或已拒绝的补丁。未知历史条目逐条保留，显示所在位置和可安全展示的类型名。
+- **导航。** 两端的模型面板会记住后端分组。空格应用并保留面板，回车应用并关闭。左右键在模型列表中切换分组，在 Thinking 或 Fastmode 行调整对应设置。历史分页等标题就绪后再显示并保留选择。TUI 最近会话浮窗的归档、删除按钮保持对齐。
+- **开发测试。** 测试成功后自动清理沙箱，失败时保留诊断文件。设置 `MOGU_KEEP_E2E=1` 可保留沙箱以供检查。
+- **兼容性。** 协议仍为 v1。卡片交互和单插件重载均为可选能力。解析 `mogu --version` 或 `mogud --version` 的脚本需兼容可选的 Git 短修订号和 `-dirty` 后缀。
 
 ## v0.1.1 (2026-12-15)
 
