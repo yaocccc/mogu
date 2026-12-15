@@ -171,6 +171,17 @@ Features are grouped by the date of their first commit in this repository, in Be
 - **Web input history**: as in the TUI, press ↑ in an empty input to recall this session's sent messages and ↓ to return.
 - **Pairing and multiple daemons**: after host approval, the TUI and Web save the credential and open the workspace. Web can follow active sessions on selected daemons at startup.
 
+#### 2026-12-14
+
+- **[Experimental Lua plugins](docs/guide.md#lua-plugins-trial)** support live reload, commands, meters, sidebar content and notifications. Telegram delivery moved into a plugin. Tool results can supply session plans.
+- **TUI and Web** improved Worker previews, tool details, themes and Markdown interactions. Completed plans are hidden when entering a session.
+
+#### 2026-12-15
+
+- **First run** gained `mogud init`, offline `mogud doctor`, shared version reporting and an account-free demo via `make dev`.
+- **Session history** supports archive and restore, backend filters and indexed search across pages of 20. Archived entries can be cleaned up once the native history is confirmed missing.
+- **Session state** now reflects a Pi abort with retained queued input and keeps draft creation recovery in the originating tab. Web keeps the selected session when pages reorder and preserves workspace history when viewing chats on another daemon.
+
 ### Future directions
 
 These plans have no scheduled dates. See [known limitations](docs/guide.md#known-limitations) for current gaps and [Contributing](CONTRIBUTING.md) to discuss larger changes in an issue first.

@@ -655,8 +655,8 @@ API 见状态目录中的 `AGENTS.md`（默认内容见 [cmd/mogud/assets/AGENTS
 |---|---|
 | 主机 | 已测试 Linux；macOS 与 Windows 未验证。 |
 | 构建 | 二进制程序需要 Go 1.26+ 和 `make`。[Web 构建与测试](../CONTRIBUTING.zh-CN.md#web-客户端)还需 Node.js 和 npm。 |
-| Pi / Codex App Server | [集成测试](../CONTRIBUTING.zh-CN.md#后端集成检查)使用模拟原生进程。真实 Codex CLI 只验证离线初始化，不代表验证了推理。不承诺特定 CLI 版本范围。 |
-| 浏览器 | CI 在 Chrome 上检查安全传输；本地浏览器套件使用 Chromium。其他浏览器的兼容性不能据此推断。 |
+| Pi / Codex App Server | [集成测试](../CONTRIBUTING.zh-CN.md#后端集成检查)使用模拟原生进程。v0.1.1 的离线检查覆盖 Pi 1.10.0 RPC 的 `get_state` 和 Codex CLI 0.177.1 的 App Server 初始化，未验证登录或真实推理。不承诺特定 CLI 版本范围。 |
+| 浏览器 | CI 在 Chrome 上检查安全传输、历史、归档和多机切换。本地浏览器套件使用 Chromium。其他浏览器的兼容性不能据此推断。 |
 | 客户端 | 匹配[协议版本](#协议概览)（当前为 1），可选功能以声明的能力为准。升级时从相同修订重新构建静态 Web 客户端。 |
 | 插件 | [Lua API](#lua-插件试用) 仍在试用，升级前先用目标版本验证插件。 |
 

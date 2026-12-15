@@ -655,8 +655,8 @@ Run host checks where `mogud` runs. A remote client has its own settings and cre
 |---|---|
 | Host | Linux is the tested platform. macOS and Windows are not verified. |
 | Build | Go 1.26+ and `make` for the binaries. [Web builds and tests](../CONTRIBUTING.md#web-client) also need Node.js and npm. |
-| Pi / Codex App Server | [Integration tests](../CONTRIBUTING.md#backend-integration-checks) simulate native processes. Real Codex CLI checks cover offline initialization, not inference. No specific CLI version range is guaranteed. |
-| Browser | Chrome in CI for secure transport; Chromium for the local browser suite. This does not establish support for all browsers. |
+| Pi / Codex App Server | [Integration tests](../CONTRIBUTING.md#backend-integration-checks) simulate native processes. Offline checks for v0.1.1 covered Pi 1.10.0 RPC `get_state` and Codex CLI 0.177.1 App Server initialization. They did not exercise login or inference. No specific CLI version range is guaranteed. |
+| Browser | CI uses Chrome for secure transport, history, archives and daemon switching. The local suite uses Chromium. This does not establish support for all browsers. |
 | Clients | Match the [protocol](#protocol-overview) (currently 1); use advertised capabilities for optional features. Rebuild the static Web client from the same revision when upgrading. |
 | Plugins | The [Lua API](#lua-plugins-trial) is experimental. Test plugins with the target version before upgrading. |
 

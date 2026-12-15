@@ -140,7 +140,7 @@ mogu_daemon_stop
 
 ### Web 客户端
 
-`web/` 是独立的 npm 工程。使用 Node 22（按锁文件要求，22.x 系列至少使用 22.22.2）。构建 `mogu` 和 `mogud` 不需要 Node。请在仓库根目录另开 shell 运行下列命令；[CI](.github/workflows/ci.yml) 在 push 和 pull request 时也执行这些 npm 检查。详见 [Web 开发与验证](web/README.md#开发与验证)。
+`web/` 是独立的 npm 工程。CI 使用 Node 22，22.x 系列至少需要 22.22.2。锁文件也允许 24.x 系列的 24.15.0 及以上版本，以及 Node 26 或更新版本。构建 `mogu` 和 `mogud` 不需要 Node。请在仓库根目录另开 shell 运行下列命令；[CI](.github/workflows/ci.yml) 在 push 和 pull request 时也执行这些 npm 检查。详见 [Web 开发与验证](web/README.md#开发与验证)。
 
 ```sh
 cd web
@@ -149,7 +149,7 @@ npm test                 # 单元测试，包括 src/protocol/types.ts 与 Go �
 npm run build            # 类型检查，然后构建静态站点
 ```
 
-在 `web/` 下运行完整浏览器套件。它用模拟 Pi 和 Codex 启动沙箱 daemon，使用缓存的 Playwright Chromium 或 `MOGU_CHROMIUM` 指定的浏览器，不下载浏览器。CI 只用运行器的 Chrome 执行 `e2e/secure.spec.mjs`。
+在 `web/` 下运行完整浏览器套件。它用模拟 Pi 和 Codex 启动沙箱 daemon，使用缓存的 Playwright Chromium 或 `MOGU_CHROMIUM` 指定的浏览器，不下载浏览器。CI 用运行器的 Chrome 检查安全传输、归档、侧栏和多机切换，每组测试使用独立沙箱。
 
 ```sh
 npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打印的沙箱目录里

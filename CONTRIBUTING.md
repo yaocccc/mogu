@@ -140,7 +140,7 @@ Run these optional checks from the repository root. Each script creates a fresh 
 
 ### Web client
 
-`web/` is a separate npm project. Use Node 22 (22.22.2 or later in the 22.x line, as required by the lockfile). Building `mogu` and `mogud` does not need Node. Run these commands from the repository root in a new shell; [CI](.github/workflows/ci.yml) runs the same npm checks on pushes and pull requests. See [Web development](web/README.md#develop).
+`web/` is a separate npm project. CI uses Node 22. Use 22.22.2 or later in the 22.x line. The lockfile also allows Node 24.15+ in the 24.x line and Node 26 or newer. Building `mogu` and `mogud` does not need Node. Run these commands from the repository root in a new shell; [CI](.github/workflows/ci.yml) runs the same npm checks on pushes and pull requests. See [Web development](web/README.md#develop).
 
 ```sh
 cd web
@@ -149,7 +149,7 @@ npm test                 # unit tests, including the check of src/protocol/types
 npm run build            # type check, then the static site
 ```
 
-From `web/`, run the full browser suite locally. It starts sandboxed daemons with simulated Pi and Codex and uses cached Playwright Chromium or the executable in `MOGU_CHROMIUM`, without downloading a browser. CI runs only `e2e/secure.spec.mjs` with the runner’s Chrome.
+From `web/`, run the full browser suite locally. It starts sandboxed daemons with simulated Pi and Codex and uses cached Playwright Chromium or the executable in `MOGU_CHROMIUM`, without downloading a browser. CI runs the secure transport, archive, sidebar and daemon switching suites with the runner’s Chrome, each in a fresh sandbox.
 
 ```sh
 npm run e2e              # every e2e/*.spec.mjs; screenshots stay in the sandbox directory it prints
