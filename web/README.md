@@ -97,7 +97,7 @@ MOGU_E2E_JOBS=1 npm run e2e        # All specs, serially
 bash scripts/e2e.sh --routes      # Only multi-backend browser tests
 ```
 
-The full E2E run builds once and runs suites in temporary sandboxes with their own daemons, browser profiles and fake backends. It can schedule independent sidebar Todo cases separately. On Linux with `taskset`, the script uses half the permitted CPUs at lower priority by default; concurrency is three quarters of the CPU budget, rounded up, at most six. `MOGU_E2E_JOBS=1` through `8` overrides suite concurrency. Standalone Vitest defaults to half the available CPUs. `MOGU_CPUS=4` or `MOGU_CPUS=all` overrides either CPU budget. If there is no Chromium in the Playwright cache, set `MOGU_CHROMIUM` to a local executable. Screenshots go to `shots/` under the printed sandbox directory. The suite does not use real models, logins, Worker extensions, quota accounts or remote `wss://` connections.
+The full E2E run builds once and runs suites in temporary sandboxes with their own daemons, browser profiles and fake backends. It can schedule independent sidebar Todo cases separately. On Linux with `taskset`, the script uses half the permitted CPUs at lower priority by default; concurrency is three quarters of the CPU budget, rounded up, at most six. `MOGU_E2E_JOBS=1` through `8` overrides suite concurrency. Standalone Vitest defaults to half the available CPUs. `MOGU_CPUS=4` or `MOGU_CPUS=all` overrides either CPU budget. If there is no Chromium in the Playwright cache, set `MOGU_CHROMIUM` to a local executable. Successful suites delete their sandboxes; failures keep diagnostics including `shots/` under the printed path. Use `MOGU_KEEP_E2E=1 npm run e2e` to keep all sandboxes and screenshots. The suite does not use real models, logins, Worker extensions, quota accounts or remote `wss://` connections.
 
 Keep feature directories independent, reuse shared UI and translation helpers, and sanitize agent content before rendering. Update Web types alongside [public protocol](../docs/protocol.md) changes.
 
@@ -177,7 +177,7 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 先核对 [Node.js 和浏览器要求](../CONTRIBUTING.zh-CN.md#web-客户端)，再在 `web/` 下执行 `npm ci`。用 `npm test`、`npm run typecheck` 和 `npm run build` 分别运行单测、类型检查和构建。
 
-`npm run e2e` 构建一次，各套件在独立沙箱中运行，使用独立 daemon、浏览器配置和假后端；并行时可单独调度侧栏 Todo 用例。`npm run e2e -- e2e/smoke.spec.mjs` 串行运行指定文件，`bash scripts/e2e.sh --routes` 只验证双后端浏览器流程。`MOGU_E2E_SHOTS=0` 只关闭截图，`MOGU_E2E_JOBS=1` 串行运行全套（范围 1–8）。有 `taskset` 的 Linux 上默认低优先级使用一半可用 CPU，并发默认为预算的四分之三（向上取整、最多 6）。Vitest 默认 worker 预算亦为可用 CPU 的一半；两者可分别用 `MOGU_CPUS=4` 或 `MOGU_CPUS=all` 调整。若 Playwright 缓存没有 Chromium，将 `MOGU_CHROMIUM` 指向本机可执行文件。截图位于脚本输出的沙箱 `shots/`，测试不连接真实模型、登录、Worker 扩展、额度账号或远程 `wss://`。
+`npm run e2e` 构建一次，各套件在独立沙箱中运行，使用独立 daemon、浏览器配置和假后端；并行时可单独调度侧栏 Todo 用例。`npm run e2e -- e2e/smoke.spec.mjs` 串行运行指定文件，`bash scripts/e2e.sh --routes` 只验证双后端浏览器流程。`MOGU_E2E_SHOTS=0` 只关闭截图，`MOGU_E2E_JOBS=1` 串行运行全套（范围 1–8）。有 `taskset` 的 Linux 上默认低优先级使用一半可用 CPU，并发默认为预算的四分之三（向上取整、最多 6）。Vitest 默认 worker 预算亦为可用 CPU 的一半；两者可分别用 `MOGU_CPUS=4` 或 `MOGU_CPUS=all` 调整。若 Playwright 缓存没有 Chromium，将 `MOGU_CHROMIUM` 指向本机可执行文件。成功的套件自动删除沙箱，失败时保留诊断文件和沙箱下的 `shots/` 截图。用 `MOGU_KEEP_E2E=1 npm run e2e` 保留全部沙箱和截图。测试不连接真实模型、登录、Worker 扩展、额度账号或远程 `wss://`。
 
 保持各功能目录独立，复用公共组件和翻译工具，渲染前净化 agent 输出。修改[公开协议](../docs/protocol.zh-CN.md)时同步更新 Web 类型。
 

@@ -15,7 +15,6 @@ chmod 600 "$MOGU_STATE_DIR/mogud.json"
 for bin in mogu mogud; do go build -o "$MOGU_E2E/$bin" "./cmd/$bin"; done
 go build -o "$MOGU_E2E/terminal" ./tests/multi-backend/terminal
 (cd web && node node_modules/vite/bin/vite.js build --outDir "$WEB_DIST" --logLevel warn)
-trap mogu_daemon_stop EXIT
 mogu_daemon_start
 field(){ node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1]))[process.argv[2]])' "$MOGU_STATE_DIR/daemon.json" "$1"; }
 MOGU_URL=$(field url); MOGU_SOCKET=$(field socket); MOGU_TOKEN=$(field token); export MOGU_URL MOGU_SOCKET MOGU_TOKEN

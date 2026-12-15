@@ -12,7 +12,6 @@ printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWin
 printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"}]}' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
 go build -o "$MOGU_E2E/mogud" ./cmd/mogud
 go build -o "$MOGU_E2E/scale-client" ./tests/multi-backend/bench
-trap mogu_daemon_stop EXIT
 mogu_daemon_start
 "$MOGU_E2E/scale-client"
 mogu_daemon_stop

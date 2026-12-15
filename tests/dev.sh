@@ -6,17 +6,11 @@ set -euo pipefail
 [[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" ]]
 unset MOGU_TEST_BRIDGE
 
-cleanup() {
-	trap '' HUP INT TERM
+mogu_e2e_stop() {
 	# Use Bash's job table, not an unverified (possibly recycled) PID.
 	if kill -TERM %../mogu 2>/dev/null; then wait %../mogu 2>/dev/null || :; fi
 	mogu_daemon_stop
-	rm -rf -- "$MOGU_E2E"
 }
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 echo 'Building Mogu for a temporary project with simulated Pi (no model calls).'
 go build -o "$MOGU_E2E/" ./cmd/mogud ./cmd/mogu

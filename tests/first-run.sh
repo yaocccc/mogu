@@ -4,7 +4,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . tests/e2e-env.sh
 [[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" ]]
-trap 'rm -rf -- "$MOGU_E2E"' EXIT
 export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
 bin="$MOGU_E2E/bin"
 mkdir -m 700 "$bin"
@@ -18,7 +17,6 @@ ln -s "$(command -v sleep)" "$bin/sleep"
 first_run() (
     . tests/e2e-env.sh
     [[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" && $MOGU_STATE_DIR == "$MOGU_E2E/state" && $CODEX_HOME == "$MOGU_E2E/codex" ]]
-    trap 'mogu_daemon_stop && command -p rm -rf -- "$MOGU_E2E"' EXIT
     # Both CLIs are discoverable: a missing single-backend config must not
     # accidentally pass by falling back to automatic discovery.
     mkdir -m 700 "$CODEX_HOME"

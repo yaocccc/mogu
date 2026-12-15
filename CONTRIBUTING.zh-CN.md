@@ -107,7 +107,7 @@ Go 依赖已缓存后，在未加载沙箱的独立 shell 中进入仓库根目�
 
 ### 用沙箱 daemon 手动检查
 
-在仓库根目录另开 Bash。截图完成前保持 daemon 运行。退出时的清理函数只停止本 shell 启动的沙箱进程。
+在仓库根目录另开 Bash。截图完成前保持 daemon 运行。退出时只停止本 shell 启动的沙箱 daemon。成功时自动删除沙箱，失败时只保留顶层日志、PTY 文本、wire 记录和截图。要保留完整沙箱，在加载脚本前设置 `export MOGU_KEEP_E2E=1`，或在测试命令前加 `MOGU_KEEP_E2E=1`。不要覆盖退出钩子。
 
 ```bash
 set -euo pipefail
@@ -115,7 +115,6 @@ set -euo pipefail
 [[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
 make build
 go build -o bin/ptyshot ./tests/ptyshot
-trap mogu_daemon_stop EXIT
 mogu_daemon_start
 bin/mogu --check
 cd "$MOGU_E2E/proj"
@@ -152,7 +151,7 @@ npm run build            # 类型检查，然后构建静态站点
 在 `web/` 下运行完整浏览器套件。它用模拟 Pi 和 Codex 启动沙箱 daemon，使用缓存的 Playwright Chromium 或 `MOGU_CHROMIUM` 指定的浏览器，不下载浏览器。CI 用运行器的 Chrome 检查安全传输、归档、侧栏、多机切换和插件操作，每组测试使用独立沙箱。
 
 ```sh
-npm run e2e              # 运行全部 e2e/*.spec.mjs；截图保存在它打印的沙箱目录里
+npm run e2e              # 运行全部 e2e/*.spec.mjs；用 MOGU_KEEP_E2E=1 保留成功用例的沙箱
 ```
 
 修改协议时，必须在同一次改动中更新 `web/src/protocol/types.ts`；Go 侧的方法、事件、错误码或 JSON 字段在其中缺失时，`npm test` 会失败。

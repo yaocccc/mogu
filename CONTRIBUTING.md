@@ -107,7 +107,7 @@ After the Go dependencies are cached, run `bash tests/first-run.sh` from the rep
 
 ### Manual check against a sandbox daemon
 
-Use a fresh Bash shell at the repository root. Keep the daemon running through the last screenshot. The exit trap stops only the sandbox process started by this shell.
+Use a fresh Bash shell at the repository root. Keep the daemon running through the last screenshot. The exit trap stops only the sandbox daemon started by this shell. It removes the sandbox on success and keeps only top-level logs, PTY captures, wire traces and screenshots on failure. Set `MOGU_KEEP_E2E=1` before sourcing the helper or running a test script to keep the entire sandbox. Do not replace the exit trap.
 
 ```bash
 set -euo pipefail
@@ -115,7 +115,6 @@ set -euo pipefail
 [[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
 make build
 go build -o bin/ptyshot ./tests/ptyshot
-trap mogu_daemon_stop EXIT
 mogu_daemon_start
 bin/mogu --check
 cd "$MOGU_E2E/proj"
@@ -152,7 +151,7 @@ npm run build            # type check, then the static site
 From `web/`, run the full browser suite locally. It starts sandboxed daemons with simulated Pi and Codex and uses cached Playwright Chromium or the executable in `MOGU_CHROMIUM`, without downloading a browser. CI runs the secure transport, archive, sidebar, daemon switching and plugin action suites with the runner’s Chrome, each in a fresh sandbox.
 
 ```sh
-npm run e2e              # every e2e/*.spec.mjs; screenshots stay in the sandbox directory it prints
+npm run e2e              # every e2e/*.spec.mjs; use MOGU_KEEP_E2E=1 to keep successful runs
 ```
 
 A protocol change must update `web/src/protocol/types.ts` in the same change; `npm test` fails when a Go method, event, error code or JSON field is missing there.

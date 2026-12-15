@@ -15,7 +15,6 @@ go build -o "$R/wire" ./cmd/mogud/testdata/native-wire.go
 go build -o "$R/probe" ./tests/multi-backend/rollback-probe.go
 use_binary() { [[ -z ${_mogu_daemon_pid:-} && ! -e $S/daemon.json ]]; cp "$1" "$R/next-binary"; mv -T "$R/next-binary" "$R/mogud"; }
 use_binary "$R/mogud.new"; ln -s "$MOGU_SRC/tests/fake_codex_app_server.py" "$R/bin/codex"; export PATH="$R/bin:$PATH"
-trap mogu_daemon_stop EXIT
 printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
 # Pre-upgrade CFG and one known pure Pi archive, created before either handoff journey.
 printf '{}\n' > "$S/mogud.json"; cp -a "$S/mogud.json" "$R/backup/pre-upgrade.json"

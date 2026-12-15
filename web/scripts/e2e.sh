@@ -6,6 +6,7 @@
 #   scripts/e2e.sh e2e/smoke.spec.mjs    # selected files, serially
 #   MOGU_E2E_JOBS=1 scripts/e2e.sh       # limit concurrent sandboxes
 #   MOGU_E2E_SHOTS=0 scripts/e2e.sh      # skip optional screenshots
+#   MOGU_KEEP_E2E=1 scripts/e2e.sh       # keep successful sandboxes too
 #   MOGU_CHROMIUM=/path/to/chrome scripts/e2e.sh
 set -euo pipefail
 WEB=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,7 +39,6 @@ export MOGU_TEST_BRIDGE="${MOGU_TEST_BRIDGE:-worker}"
 . "$ROOT/tests/e2e-env.sh"
 build=$MOGU_E2E
 [[ $build == /tmp/mogu-e2e.?????? && $HOME == "$build/home" ]]
-trap 'rm -rf -- "$build"' EXIT
 (cd "$ROOT" && go build -o "$build/mogud" ./cmd/mogud)
 (cd "$WEB" && "$NODE_BIN" node_modules/vite/bin/vite.js build --outDir "$build/dist" --emptyOutDir --logLevel warn)
 # The RPC fixture is normally built lazily beside dist. Finish it before
@@ -47,10 +47,8 @@ if (( $# == 0 && jobs > 1 )); then
 	(cd "$WEB" && "$NODE_BIN" --input-type=module -e 'import { rpcDist } from "./e2e/rpc.mjs"; await rpcDist(process.argv[1])' "$build/dist")
 fi
 
-cleanup() {
-	local status=$?
-	trap - EXIT
-	trap '' INT TERM
+stop_suite() {
+	local status=0
 	if [[ -n ${runner:-} ]]; then
 		kill -TERM -- "-$runner" 2>/dev/null || :
 		wait "$runner" || :
@@ -59,10 +57,7 @@ cleanup() {
 	if [[ -s $MOGU_E2E/restarted.pid ]]; then
 		python3 "$ROOT/tests/e2e-stop.py" "$(<"$MOGU_E2E/restarted.pid")" "$MOGU_E2E" - || status=1
 	fi
-	# Unlink this run's hard link once the daemon has stopped. Keep logs
-	# and screenshots, not a full mogud binary for every test run.
-	rm -f -- "$MOGU_E2E/mogud"
-	exit "$status"
+	return "$status"
 }
 
 # Called as a background job: only the completed build is shared. In
@@ -70,9 +65,7 @@ cleanup() {
 run_suite() {
 	. "$ROOT/tests/e2e-env.sh"
 	[[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" && $CODEX_HOME == "$MOGU_E2E/codex" ]]
-	trap cleanup EXIT
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
+	mogu_e2e_stop() { stop_suite; }
 	local filter=$1
 	shift
 	echo "e2e sandbox: $MOGU_E2E (${1##*/})${filter:+ $filter}"
@@ -105,7 +98,7 @@ run_suite() {
 	result=0
 	wait "$runner" || result=$?
 	runner=
-	if (( shots )); then echo "screenshots: $SHOT_DIR"; fi
+	if (( shots )) && [[ $result != 0 || ${MOGU_KEEP_E2E:-0} == 1 ]]; then echo "screenshots: $SHOT_DIR"; fi
 	exit "$result"
 }
 
@@ -116,6 +109,7 @@ cancel() {
 	wait
 	exit "$1"
 }
+trap 'cancel 129' HUP
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
 if (( $# )); then

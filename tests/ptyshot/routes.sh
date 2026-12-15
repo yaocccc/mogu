@@ -14,7 +14,6 @@ printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWin
 printf '%s\n' '{"pageSize":1,"requests":["command"],"approvalBeforeAck":true}' > "$CODEX_HOME/fixture.json"
 printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"}]}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
 chmod 600 "$MOGU_STATE_DIR/mogud.json"
-trap mogu_daemon_stop EXIT
 mogu_daemon_start
 "$MOGU_E2E/shot" -w 72 -h 25 -- "$MOGU_E2E/mogu" --cwd "$MOGU_E2E" -- wait:1300 key:enter wait:500 key:ctrl+l wait:600 shot key:shift+tab wait:180 shot key:enter wait:300 text:p6-pty-one key:enter wait:900 shot text:y wait:2000 shot key:ctrl+l wait:600 shot key:tab wait:150 shot key:enter wait:500 text:p6-pty-two key:enter wait:2800 shot text:p6-unsent 'sh:touch "$MOGU_E2E/restart-request"; for i in {1..100}; do [[ -f "$MOGU_E2E/restarted" ]] && exit 0; sleep .1; done; exit 1' wait:2000 shot > "$MOGU_E2E/screens.txt" &
 shot_pid=$!
@@ -24,7 +23,7 @@ mogu_daemon_stop
 mogu_daemon_start
 touch "$MOGU_E2E/restarted"
 wait "$shot_pid"
-printf 'PTY evidence: %s\n' "$MOGU_E2E/screens.txt"
+if [[ ${MOGU_KEEP_E2E:-0} == 1 ]]; then printf 'PTY evidence: %s\n' "$MOGU_E2E/screens.txt"; fi
 grep -Eq '全部 +cx +pi' "$MOGU_E2E/screens.txt"
 grep -Eq 'cx +pi +[0-9]+ models' "$MOGU_E2E/screens.txt"
 grep -Fq '│  ▎ codex-fixture' "$MOGU_E2E/screens.txt"
@@ -105,4 +104,4 @@ print(p)
 PY
 )
 "$MOGU_E2E/shot" -w 72 -h 25 -- "$MOGU_E2E/mogu" --cwd "$MOGU_E2E" --session "$large" -- 'shot-on:加载中…' 'shot-on:automatic-history-complete' > "$MOGU_E2E/loading.txt"
-printf 'PTY settings and history: %s/{settings,loading}.txt\n' "$MOGU_E2E"
+if [[ ${MOGU_KEEP_E2E:-0} == 1 ]]; then printf 'PTY settings and history: %s/{settings,loading}.txt\n' "$MOGU_E2E"; fi

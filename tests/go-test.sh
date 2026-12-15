@@ -8,7 +8,6 @@ cd -P "$(dirname "$0")/.."
 sandbox() (
 	. tests/e2e-env.sh || exit 1
 	[[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" ]] || exit 1
-	trap 'rm -rf -- "$MOGU_E2E"' EXIT
 	export GORACE=atexit_sleep_ms=0
 	"$@"
 )

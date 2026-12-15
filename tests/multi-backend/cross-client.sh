@@ -23,7 +23,6 @@ for bin in mogu mogud; do go build -o "$MOGU_E2E/$bin" "./cmd/$bin"; done
 go build -o "$MOGU_E2E/terminal" ./tests/multi-backend/terminal
 export WEB_DIST="$MOGU_E2E/dist" SHOT_DIR="$MOGU_E2E/shots"
 (cd web && node node_modules/vite/bin/vite.js build --outDir "$WEB_DIST" --logLevel warn)
-trap mogu_daemon_stop EXIT
 mogu_daemon_start
 field(){ node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1]))[process.argv[2]])' "$MOGU_STATE_DIR/daemon.json" "$1"; }
 connect_env(){ MOGU_URL=$(field url); MOGU_SOCKET=$(field socket); MOGU_TOKEN=$(field token); export MOGU_URL MOGU_SOCKET MOGU_TOKEN; }

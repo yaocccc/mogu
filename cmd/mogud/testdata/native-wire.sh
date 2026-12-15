@@ -14,7 +14,6 @@ printf '%s\n' '{"pageSize":1}' > "$CODEX_HOME/fixture.json"
 mkdir -m 700 "$MOGU_E2E/bin"
 ln -s "$MOGU_SRC/tests/fake_codex_app_server.py" "$MOGU_E2E/bin/codex"
 export PATH="$MOGU_E2E/bin:$PATH"
-trap mogu_daemon_stop EXIT
 mogu_daemon_start
 "$MOGU_E2E/client" auto
 mogu_daemon_stop
