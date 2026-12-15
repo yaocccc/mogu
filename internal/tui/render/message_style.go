@@ -106,7 +106,7 @@ func assistantMarker(area int, theme config.Theme) bool {
 	return theme.MessageStyle == config.MessageStyle3 && area >= 8
 }
 
-// Use the same gutter and wrap budget for both roles in style3.
+// Role markers share the same gutter in style3.
 const roleGutter = "▎ "
 const roleGutterWidth = 2
 
@@ -157,12 +157,15 @@ func minimalFrame(body []string, title string, width int, kind string, right boo
 	width = max(4, width)
 	tight := kind != "user" && kind != "assistant" && kind != "system"
 	bg := messageBackground(kind, theme)
-	marked := kind == "user" && theme.MessageStyle == config.MessageStyle3
+	userMarker := kind == "user" && theme.MessageStyle == config.MessageStyle3
+	systemMarker := kind == "system" && theme.MessageStyle == config.MessageStyle3
 	// style2 user bubbles: one cell of padding each side, no closing row.
 	snug := kind == "user" && theme.MessageStyle == config.MessageStyle2
 	gutter, rpad := "  ", 2
-	if marked {
+	if userMarker {
 		gutter, rpad = paint(roleGutter, theme.Success), 1
+	} else if systemMarker {
+		gutter = paint(roleGutter, theme.Muted)
 	} else if snug {
 		gutter, rpad = " ", 1
 	}
@@ -177,7 +180,7 @@ func minimalFrame(body []string, title string, width int, kind string, right boo
 		if bg != "" {
 			s = backgroundRow(s, width, bg)
 		}
-		if marked {
+		if userMarker {
 			s = rowHighlight(s, width, theme)
 		}
 		return prefix + s
@@ -196,7 +199,7 @@ func minimalFrame(body []string, title string, width int, kind string, right boo
 	for _, row := range body {
 		for _, part := range frameParts(row, max(1, width-lpad-rpad)) {
 			spans = append(spans, contentSpan(part, left))
-			if row != "" || marked {
+			if row != "" || userMarker || systemMarker {
 				part = gutter + part
 			} // Keep the marker on blank rows.
 			out = append(out, line(part))

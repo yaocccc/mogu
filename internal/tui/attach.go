@@ -93,6 +93,13 @@ func (m *Model) pasteClipboard(t *tab) tea.Cmd {
 	}
 }
 
+var pasteLineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+func cleanPasteText(text string) string {
+	// Normalize line endings before Clean strips lone carriage returns.
+	return render.Clean(pasteLineEndings.Replace(text))
+}
+
 func (m *Model) clipboardDone(v clipboardRead) tea.Cmd {
 	t := m.byID(v.tab)
 	if t == nil || t.pasteGen != v.gen {
@@ -108,7 +115,7 @@ func (m *Model) clipboardDone(v clipboardRead) tea.Cmd {
 	case v.err != nil:
 		return m.warn(m.tr("Clipboard: ", "剪贴板：") + v.err.Error())
 	}
-	return m.insertPaste(t, v.anchor, render.Clean(v.content.Text), v.content.Images)
+	return m.insertPaste(t, v.anchor, cleanPasteText(v.content.Text), v.content.Images)
 }
 
 // terminalClipboard inserts the OSC 52 answer into the tab that asked.
@@ -125,7 +132,7 @@ func (m *Model) terminalClipboard(v tea.ClipboardMsg) tea.Cmd {
 	if v.Content == "" {
 		return m.notice(m.tr("The clipboard has no image, file or text", "剪贴板中没有图片、文件或文本"))
 	}
-	return m.insertPaste(t, w.anchor, render.Clean(v.Content), nil)
+	return m.insertPaste(t, w.anchor, cleanPasteText(v.Content), nil)
 }
 
 // insertPaste attaches images (as [imageN] markers) and text at the anchor,

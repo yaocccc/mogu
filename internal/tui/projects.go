@@ -16,9 +16,9 @@ import (
 // Named projects, ported from pi-goui internal/core/ui/{project_picker.go,
 // projects.go,project_more.go}: the list opens as a dropdown anchored under
 // the sidebar's project header (centred only when no sidebar is shown), with
-// pinning, a "⋯" menu (置顶/重命名/删除) and an Add Project form. The list is
-// the daemon user's (projects.*, kept by the daemon); the selection is
-// ours. Coordinates here are screen cells.
+// pinning and a "⋯" menu (置顶/重命名/删除). The Add Project form is centred
+// in the main area. The list is the daemon user's (projects.*, kept by the
+// daemon); the selection is ours. Coordinates here are screen cells.
 
 const (
 	actProjectPath   = "project-path"
@@ -307,7 +307,7 @@ func (m *Model) openProjectPicker() tea.Cmd {
 	return m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil)
 }
 
-// Project dialogs belong to the sidebar when shown, otherwise the main pane.
+// The picker and rename form use the sidebar when shown, otherwise the main pane.
 func (m *Model) projectDialogWidth() (x, width int) {
 	px, pw := m.lay.paneX, max(1, m.width-m.lay.sideW)
 	if m.lay.sideW > 0 {
@@ -570,25 +570,36 @@ func (m *Model) formBox() projBox {
 	f := m.form
 	b := projBox{}
 	paneHeight := m.height
-	if f.startup {
-		paneHeight = max(1, m.lay.bodyHeight)
-		mainW := max(1, m.width-m.lay.sideW)
-		b.width = min(40, max(1, mainW-2))
-		b.x = m.lay.paneX + (mainW-b.width)/2
-		if paneHeight >= 11 {
-			b.message = []string{m.tr("Set up a project", "设置项目"), m.tr("No project for this directory.", "此目录还没有项目。")}
+	centred := f.startup || f.rename == nil
+	if centred {
+		x, w := 0, m.width
+		switch {
+		case f.startup:
+			paneHeight = max(1, m.lay.bodyHeight)
+			x, w = m.lay.paneX, max(1, m.width-m.lay.sideW)
+			if paneHeight >= 11 {
+				b.message = []string{m.tr("Set up a project", "设置项目"), m.tr("No project for this directory.", "此目录还没有项目。")}
+			}
+		case m.lay.mainW > 0:
+			x, w = m.lay.mainX, m.lay.mainW
 		}
+		b.width = min(40, max(1, w-2))
+		b.x = x + (w-b.width)/2
 	} else {
 		b.x, b.width = m.projectDialogWidth()
-		if f.rename != nil {
-			b.message = []string{m.tr("Rename project", "重命名项目")}
-		}
+		b.message = []string{m.tr("Rename project", "重命名项目")}
 	}
 	b.framed = b.width >= 8 && paneHeight >= 9
 	b.inner = b.width - 4*b.border()
 	b.height = min(paneHeight, b.actionRow(f)+1+2*b.border())
-	if f.startup {
-		b.y = max(0, (paneHeight-b.height)/2)
+	if centred {
+		// Use the body for placement, not sizing: on short screens the
+		// form can extend over the editor to keep its buttons visible.
+		if !f.startup && m.lay.bodyHeight >= b.height {
+			b.y = m.lay.bodyTop + (m.lay.bodyHeight-b.height)/2
+		} else {
+			b.y = max(0, (paneHeight-b.height)/2)
+		}
 	} else {
 		b.y = m.projectDialogY(b.height)
 	}
@@ -604,6 +615,10 @@ func (m *Model) formLabels() (string, string) {
 	case m.form.startup:
 		return m.tr("Create project", "创建项目"), ""
 	}
+	return m.addFormLabels()
+}
+
+func (m *Model) addFormLabels() (string, string) {
 	return m.tr("+ Add", "+ 添加"), m.tr("Close", "关闭")
 }
 
@@ -625,7 +640,7 @@ func (b projBox) fieldX() int                  { return b.x + 2*b.border() + 2 }
 func (m *Model) formRows(b projBox) []string {
 	f := m.form
 	th := m.opts.Theme
-	padded := func(s string) string { return "  " + fit(s, b.contentWidth()) }
+	padded := func(s string) string { return formIndent + fit(s, b.contentWidth()) }
 	var body []string
 	for i, l := range b.message {
 		color := render.Variant(i == 0, th.Accent, th.Muted)
@@ -637,15 +652,15 @@ func (m *Model) formRows(b projBox) []string {
 			break
 		}
 		color := render.Variant(path == f.pathActive, th.Text, th.Muted)
-		body = append(body, padded(paint(label, color)))
 		if path && f.startup {
-			body = append(body, padded(paint(m.displayPath(m.launchCwd), th.Muted)))
+			body = append(body, padded(paint(label, color)), padded(paint(m.displayPath(m.launchCwd), th.Muted)))
 			continue
 		}
 		e := f.editor(path)
 		e.Resize(b.contentWidth(), 1)
-		field := ansi.Strip(fit(strings.Split(e.View(), "\n")[0], b.contentWidth()))
-		body = append(body, "  \x1b[4m"+paint(field, color)+"\x1b[24m")
+		field, _, _ := strings.Cut(e.View(), "\n")
+		labelRow, valueRow := formFieldRows(label, field, b.contentWidth(), color)
+		body = append(body, labelRow, valueRow)
 	}
 	hint := f.message
 	if hint == "" {
@@ -662,7 +677,7 @@ func (m *Model) formRows(b projBox) []string {
 		}
 	}
 	add, closeLabel := m.formLabels()
-	body = append(body, paint(strings.Repeat("─", b.inner), th.Border), padded(paint(render.Clean(hint), th.Muted)), padded(render.SidebarHoverText(strings.TrimSpace(add+"  "+closeLabel), th)))
+	body = append(body, paint(strings.Repeat("─", b.inner), th.Border), padded(paint(render.Clean(hint), th.Muted)), formActionRow(add, closeLabel, b.contentWidth(), th))
 	if !b.framed {
 		return fitRows(body, b.width, b.height)
 	}

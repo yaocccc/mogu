@@ -87,7 +87,7 @@ func TestSplitInvite(t *testing.T) {
 	}
 }
 
-// A pasted share link fills address and PIN without showing the PIN; the
+// A pasted share link fills the address and PIN fields; the
 // check code shows while the host decides; the approved credential is saved
 // with the name, even in a client without a workspace switcher.
 func TestDaemonPairApproved(t *testing.T) {
@@ -105,8 +105,8 @@ func TestDaemonPairApproved(t *testing.T) {
 	if f.value(m.top(), pairFieldAddress) != "wss://Box.example/ws" || f.pin != "1427462" {
 		t.Fatalf("link not split: %q %q", f.value(m.top(), pairFieldAddress), f.pin)
 	}
-	if s := screen(m); strings.Contains(s, "1427462") || !strings.Contains(s, "7/7") || !strings.Contains(s, "•••••••") {
-		t.Fatalf("PIN shown or not counted:\n%s", s)
+	if s := screen(m); !strings.Contains(s, "1427462") || strings.Contains(s, "#pin=") {
+		t.Fatalf("invite was not split into visible fields:\n%s", s)
 	}
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab)) // to the name
 	typeText(t, m, "构建机")
@@ -121,6 +121,8 @@ func TestDaemonPairApproved(t *testing.T) {
 		t.Fatalf("check code missing:\n%s", s)
 	}
 	press(t, m, key('x')) // fields are locked
+	drain(t, m, m.update(tea.PasteMsg{Content: "wss://other.example/ws#pin=7654321"}))
+	require.That(t, f.pin == "1427462", "PIN edited while pairing")
 	require.That(t, f.value(m.top(), pairFieldAddress) == c.address && f.values[pairFieldName] == "构建机", "edited while pairing")
 	result <- nil
 	nextPair(t, m, f) // approved
@@ -236,6 +238,7 @@ func TestDaemonPairErrors(t *testing.T) {
 		f := pairForm(t, m)
 		nextPair(t, m, f)
 		require.Thatf(t, !f.busy() && f.failed && strings.Contains(f.message, tc.want) && (f.pin != "") == tc.keepPIN, "%v: %+v", tc.err, f)
+		require.That(t, strings.Contains(screen(m), "1234567") == tc.keepPIN, "PIN display disagrees with failed attempt state")
 		if saved, _ := config.DaemonBookmarks(); len(saved) != 0 {
 			t.Fatalf("saved after %v", tc.err)
 		}
@@ -286,8 +289,94 @@ func TestDaemonPairRefusedLocally(t *testing.T) {
 	noRequest(t, d)
 }
 
-// Chinese on a narrow pane: the mouse focuses fields,
-// the buttons act and every row fits.
+func TestDaemonPairFieldRenderingAndCursor(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage(i18n.English)
+	focusLive(t, m, d, "a")
+	m.openPairForm("", "")
+	f := pairForm(t, m)
+
+	check := func(focused, col int, want [pairFields]string) {
+		t.Helper()
+		v := m.View()
+		rows := strings.Split(v.Content, "\n")
+		g := m.lay.popup
+		x := m.lay.mainX + g.x
+		if top := ansi.Cut(ansi.Strip(rows[g.y]), x, x+1); top != "┌" {
+			t.Fatalf("expected square frame, got %q", top)
+		}
+		for i, text := range want {
+			y := g.y + f.rows[i]
+			row := rows[y]
+			before, rest, ok := strings.Cut(row, "\x1b[4m")
+			field, _, ended := strings.Cut(rest, "\x1b[24m")
+			if !ok || !ended || ansi.StringWidth(before) != x+4 || ansi.StringWidth(field) != g.w-8 ||
+				strings.Contains(strings.TrimSuffix(field, "\x1b[m"), "\x1b[m") ||
+				strings.Contains(strings.TrimSuffix(field, "\x1b[0m"), "\x1b[0m") ||
+				strings.TrimRight(ansi.Strip(field), " ") != text {
+				t.Fatalf("field %d: expected uninterrupted full-width underline on %q, got %q", i, text, row)
+			}
+			color := m.opts.Theme.Muted
+			if i == focused {
+				color = m.opts.Theme.Text
+			}
+			if field != paint(fit(text, g.w-8), color) ||
+				ansi.Cut(ansi.Strip(rows[y-1]), x+2, x+4) != "  " {
+				t.Fatalf("field %d: unexpected focus style or indentation", i)
+			}
+		}
+		if focused >= 0 {
+			if v.Cursor == nil || v.Cursor.X != x+4+col || v.Cursor.Y != g.y+f.rows[focused] {
+				t.Fatalf("field %d: misplaced cursor %+v", focused, v.Cursor)
+			}
+		} else if v.Cursor != nil {
+			t.Fatalf("unexpected cursor %+v", v.Cursor)
+		}
+	}
+
+	var want [pairFields]string
+	check(pairFieldAddress, 0, want)
+	m.top().edit.SetValue("wss://box/ws")
+	want[pairFieldAddress] = "wss://box/ws"
+	check(pairFieldAddress, len(want[pairFieldAddress]), want)
+	press(t, m, key(tea.KeyTab))
+	check(pairFieldPIN, 0, want)
+	typeText(t, m, "52")
+	drain(t, m, m.update(tea.PasteMsg{Content: "a91846z999"}))
+	want[pairFieldPIN] = "5291846"
+	check(pairFieldPIN, 7, want)
+	press(t, m, key(tea.KeyBackspace))
+	want[pairFieldPIN] = "529184"
+	check(pairFieldPIN, 6, want)
+	drain(t, m, m.update(tea.PasteMsg{Content: "wss://box/ws#pin=7654321"}))
+	want[pairFieldPIN] = "7654321"
+	check(pairFieldPIN, 7, want)
+	press(t, m, key('u', tea.ModCtrl))
+	want[pairFieldPIN] = ""
+	check(pairFieldPIN, 0, want)
+	g := m.lay.popup
+	clickAt(t, m, m.lay.mainX+g.x+4, g.y+f.rows[pairFieldName]-1)
+	check(pairFieldName, 0, want)
+	m.top().edit.SetValue("构建机")
+	want[pairFieldName] = "构建机"
+	check(pairFieldName, 6, want)
+
+	compact, g := m.renderPairForm(m.top(), f, 32, 3)
+	if len(compact) != 3 || !strings.HasPrefix(ansi.Strip(compact[0]), want[pairFieldName]) || g.editX != 0 ||
+		g.editW != 32 || g.cursor(m.top(), 3) == nil {
+		t.Fatalf("compact editor or cursor regressed: %q, %+v", compact, g)
+	}
+
+	// Render a locked form without starting an actual pairing attempt.
+	f.values[pairFieldName] = m.top().edit.Value()
+	f.phase = pairConnecting
+	m.top().hasEdit = false
+	check(-1, 0, want)
+	mustContain(t, m, "Connecting to the pairing endpoint", "Cancel pairing")
+	noRequest(t, d)
+}
+
+// On a narrow Chinese pane, field and button hits use terminal cells.
 func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.Chinese)
@@ -301,7 +390,7 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	m.openPairForm("", "")
 	f := pairForm(t, m)
 	s := screen(m)
-	for _, want := range []string{"添加 daemon", "地址或邀请链接", "PIN（7 位，不显示）", "名称（可选）", "[ 配对 ]"} {
+	for _, want := range []string{"添加 daemon", "地址或邀请链接", "PIN（7 位）", "名称（可选）", "+ 添加  关闭"} {
 		require.Thatf(t, strings.Contains(s, want), "missing %q:\n%s", want, s)
 	}
 	for _, row := range strings.Split(m.View().Content, "\n") {
@@ -320,8 +409,13 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	if !strings.Contains(f.message, "请填写 daemon 地址") || called {
 		t.Fatalf("submit with no address: %q", f.message)
 	}
-	at(f.closeX0+1, f.buttonRow)
-	require.That(t, m.findPopup(pairTag) == nil, "cancel button did not close")
+	g = m.lay.popup
+	x := m.lay.mainX + g.x
+	row := strings.Split(screen(m), "\n")[g.y+f.buttonRow]
+	closeX := strings.LastIndex(row, "关闭")
+	require.That(t, closeX >= 0, "missing close button")
+	at(ansi.StringWidth(row[:closeX])-x+3, f.buttonRow) // second cell of the last CJK glyph
+	require.That(t, m.findPopup(pairTag) == nil, "close button did not close")
 	noRequest(t, d)
 }
 

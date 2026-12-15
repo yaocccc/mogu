@@ -8,11 +8,24 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 // fit truncates without a marker and pads to exactly w cells.
 func fit(s string, w int) string { return padded(s, w, "") }
+
+const formIndent = "  "
+
+func formFieldRows(label, value string, width int, color string) (string, string) {
+	// Strip editor styling so an internal SGR reset cannot end the underline.
+	return formIndent + fit(paint(label, color), width),
+		formIndent + "\x1b[4m" + paint(ansi.Strip(fit(value, width)), color) + "\x1b[24m"
+}
+
+func formActionRow(primary, secondary string, width int, th config.Theme) string {
+	return formIndent + fit(render.SidebarHoverText(strings.TrimSpace(primary+"  "+secondary), th), width)
+}
 
 // clip truncates with an ellipsis and pads to exactly w cells.
 func clip(s string, w int) string { return padded(s, w, "…") }

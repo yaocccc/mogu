@@ -318,7 +318,7 @@ func (m *Model) renderDaemonMenu(p *popup, w, avail int) ([]string, popupGeom) {
 		reveal := focused || i == st.hovered || i == st.more
 		body = append(body, render.ProjectCard(name, detail, st.inner, i == 0, focused, reveal, i == st.moreHovered || i == st.more, th)...)
 	}
-	rows := m.cardFrame(body, b, m.tr("  + Add daemon", "  + 添加 daemon"), st.selected == n || st.hovered == n)
+	rows := m.cardFrame(body, b, m.tr("  + Add daemon…", "  + 添加 daemon…"), st.selected == n || st.hovered == n)
 	if st.more >= 0 {
 		m.paintCardActions(b, rows[:len(rows)-1], st.cardSelection, m.daemonActions(st, st.more))
 	}

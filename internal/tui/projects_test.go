@@ -71,6 +71,16 @@ func mustProjectHeading(t *testing.T, m *Model, name string) {
 	require.Thatf(t, strings.HasPrefix(row, name+" ") && strings.HasSuffix(row, " ⌄"), "expected project selector for %q, got %q", name, row)
 }
 
+func clickProjectFormButton(t *testing.T, m *Model, label string) {
+	t.Helper()
+	rows := strings.Split(screen(m), "\n")
+	b := m.formBox()
+	y := b.y + b.height - 1 - b.border()
+	before, _, found := strings.Cut(ansi.Cut(rows[y], b.x, b.x+b.width), label)
+	require.Thatf(t, found, "button %q not visible on row %d: %q", label, y, rows[y])
+	clickAt(t, m, b.x+ansi.StringWidth(before), y)
+}
+
 func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 	bothSides(t, testProjectDropdown)
 }
@@ -114,8 +124,13 @@ func testProjectDropdown(t *testing.T, right bool) {
 	drain(t, m, m.openProjectPicker())
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
 	require.That(t, m.form != nil && m.picker == nil, "add form not opened")
-	if fb := m.formBox(); fb.x < m.sideX() || fb.x+fb.width > m.sideX()+m.lay.sideW {
-		t.Fatalf("form not in the sidebar: %+v", fb)
+	v := m.View()
+	fb := m.formBox()
+	if x, y := m.lay.mainX+(m.lay.mainW-fb.width)/2, m.lay.bodyTop+(m.lay.bodyHeight-fb.height)/2; fb.x != x || fb.y != y {
+		t.Fatalf("add form not centred in main area: %+v, want origin (%d,%d)", fb, x, y)
+	}
+	if v.Cursor == nil || v.Cursor.X != fb.x+4 || v.Cursor.Y != fb.y+2 {
+		t.Fatalf("cursor not at start of centred name field: %+v in %+v", v.Cursor, fb)
 	}
 	typeText(t, m, "beta")
 	press(t, m, key(tea.KeyTab), key('u', tea.ModCtrl))
@@ -127,7 +142,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	if v := m.form.path.Value(); v != "/srv/beta/" {
 		t.Fatal(v)
 	}
-	press(t, m, key(tea.KeyEnter))
+	clickProjectFormButton(t, m, "+ 添加")
 	var add proto.ProjectAddParams
 	expect(t, d, proto.MethodProjectsAdd, &add)
 	if add.Name != "beta" || add.Cwd != "/srv/beta" || m.form != nil || m.opts.Cwd != "/srv/beta" || m.selected.Name != "beta" {
@@ -145,6 +160,9 @@ func testProjectDropdown(t *testing.T, right bool) {
 	m.picker.selected = 2
 	press(t, m, key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyEnter))
 	require.That(t, m.form != nil && m.form.rename != nil, "rename form not opened")
+	if b := m.formBox(); b.x < m.sideX() || b.x+b.width > m.sideX()+m.lay.sideW {
+		t.Fatalf("rename form not in the sidebar: %+v", b)
+	}
 	press(t, m, key('u', tea.ModCtrl))
 	typeText(t, m, "gamma")
 	press(t, m, key(tea.KeyEnter))
@@ -205,6 +223,21 @@ func TestOlderDaemonWithoutProjects(t *testing.T) {
 	require.That(t, m.picker == nil && strings.Contains(m.toast.text, "不支持项目列表"), "dropdown opened without projects support")
 }
 
+func TestProjectDropdownAddCentresBesideInspector(t *testing.T) {
+	bothSides(t, func(t *testing.T, right bool) {
+		m, _ := inspectorFixture(t, 160, 40, right, writeTool())
+		r := inspectTarget(t, m, false)
+		move(m, r.x, r.y)
+		clickCell(m, r.x, r.y)
+		m.openProjectForm(false, nil)
+		screen(m)
+		require.That(t, m.lay.sideW > 0 && m.lay.detailW > 0, "expected sidebar and inspector")
+		if b := m.formBox(); b.x != m.lay.mainX+(m.lay.mainW-b.width)/2 {
+			t.Fatalf("add form not centred beside inspector: %+v, main=%d+%d", b, m.lay.mainX, m.lay.mainW)
+		}
+	})
+}
+
 func TestProjectDropdownFitsSmallScreens(t *testing.T) {
 	m, d := modelFixture(t)
 	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/a"}, {Name: "project", Cwd: "/project"}})
@@ -218,7 +251,9 @@ func TestProjectDropdownFitsSmallScreens(t *testing.T) {
 		m.picker = nil
 		m.openProjectForm(false, nil)
 		checkGeometry(t, m, s[0], s[1])
-		m.form = nil
+		mustContain(t, m, "+ 添加  关闭")
+		clickProjectFormButton(t, m, "关闭")
+		require.That(t, m.form == nil, "close button did not dismiss the add form")
 		m.openProjectForm(true, nil)
 		checkGeometry(t, m, s[0], s[1])
 	}

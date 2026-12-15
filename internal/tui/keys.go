@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 // keyHelp is the single list of user-facing actions; /help renders it with
@@ -373,7 +372,7 @@ func (m *Model) editKey(t *tab, k tea.KeyPressMsg, ch string) tea.Cmd {
 
 func (m *Model) paste(content string) tea.Cmd {
 	m.sel = mouseSelection{} // copied text never replaces a draft
-	content = render.Clean(content)
+	content = cleanPasteText(content)
 	if m.top() == nil && m.form != nil {
 		return m.formPaste(content)
 	}

@@ -15,7 +15,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/input"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
@@ -27,8 +26,8 @@ import (
 // code that both sides show, and only after the host approves that code does
 // the same connection carry the device credential. Only then do we save
 // the pairing and switch workspaces. No master token is read or sent. The
-// form never shows, logs or toasts the PIN or the credential: its messages
-// are fixed texts. Links are split here, locally: query and fragment never
+// PIN is shown only in its field, not in messages or logs. The credential is
+// never displayed. Links are split locally: query and fragment never
 // leave this process.
 
 const pairTag = "daemon-pair"
@@ -58,7 +57,7 @@ const (
 
 type daemonPairForm struct {
 	values  [pairFields]string // address and name while their field is not focused
-	pin     string             // digits only, never drawn
+	pin     string             // at most seven ASCII digits
 	focus   int
 	message string // a fixed text: never the input
 	failed  bool
@@ -140,24 +139,27 @@ func (m *Model) openPairForm(address, message string) {
 	m.focusPair(p, f, focus)
 }
 
-// focusPair moves the focus. The focused text field is edited in p.edit, so
-// the popup's cursor and paste handling apply to it; the PIN field leaves
-// p.edit as an empty scratch editor.
+// focusPair moves the focus. p.edit provides the focused field's cursor
+// and paste handling, including the digit-only PIN field.
 func (m *Model) focusPair(p *popup, f *daemonPairForm, i int) {
 	if f.focus == pairFieldAddress || f.focus == pairFieldName {
 		f.values[f.focus] = p.edit.Value()
 	}
 	f.focus = (i + pairFields) % pairFields
-	p.edit = input.New()
-	switch f.focus {
-	case pairFieldAddress:
-		p.edit.Area.Placeholder = "wss://host/ws"
-		p.edit.SetValue(f.values[f.focus])
-	case pairFieldName:
-		p.edit.Area.Placeholder = m.tr("e.g. build box", "例如 构建机")
+	p.edit = m.newFieldEditor()
+	if f.focus == pairFieldPIN {
+		p.edit.SetValue(f.pin)
+	} else {
 		p.edit.SetValue(f.values[f.focus])
 	}
 	p.edit.Area.Focus()
+}
+
+func (f *daemonPairForm) setPIN(p *popup, pin string) {
+	f.pin = pin
+	if f.focus == pairFieldPIN {
+		p.edit.SetValue(pin)
+	}
 }
 
 // pairValue is a text field's current value.
@@ -256,16 +258,20 @@ func (m *Model) pairPasted(p *popup, f *daemonPairForm) {
 			f.failed, f.message = true, m.tr("Unrecognised invite link: cleared", "无法识别的邀请链接，已清空")
 		}
 	case pairFieldPIN:
-		p.edit.SetValue("")
-		if strings.Contains(text, "://") {
-			m.pairTakeLink(p, f, text)
+		// The PIN editor always leaves the cursor at the end.
+		added := strings.TrimPrefix(text, f.pin)
+		if strings.Contains(added, "://") {
+			p.edit.SetValue(f.pin)
+			m.pairTakeLink(p, f, added)
 			return
 		}
-		for _, r := range text {
-			if r >= '0' && r <= '9' && len(f.pin) < pairPINDigits {
-				f.pin += string(r)
+		pin := f.pin
+		for _, r := range added {
+			if r >= '0' && r <= '9' && len(pin) < pairPINDigits {
+				pin += string(r)
 			}
 		}
+		f.setPIN(p, pin)
 	}
 }
 
@@ -280,7 +286,7 @@ func (m *Model) pairTakeLink(p *popup, f *daemonPairForm, text string) {
 		p.edit.SetValue(addr)
 	}
 	if pin != "" {
-		f.pin = pin
+		f.setPIN(p, pin)
 		f.failed, f.message = false, m.tr("PIN filled in from the invite link", "已从邀请链接填入 PIN")
 	}
 }
@@ -308,12 +314,12 @@ func (m *Model) daemonPairKey(p *popup, f *daemonPairForm, k tea.KeyPressMsg, ch
 		switch {
 		case len(ch) == 1 && ch[0] >= '0' && ch[0] <= '9':
 			if len(f.pin) < pairPINDigits {
-				f.pin += ch
+				f.setPIN(p, f.pin+ch)
 			}
 		case ch == "backspace" && f.pin != "":
-			f.pin = f.pin[:len(f.pin)-1]
+			f.setPIN(p, f.pin[:len(f.pin)-1])
 		case ch == "ctrl+u":
-			f.pin = ""
+			f.setPIN(p, "")
 		}
 		return nil
 	}
@@ -338,6 +344,7 @@ func (m *Model) cancelPair(p *popup, f *daemonPairForm) tea.Cmd {
 		return m.closePopup(p)
 	}
 	f.stop()
+	p.hasEdit = true
 	if m.pairing == f {
 		m.pairing = nil
 	}
@@ -393,7 +400,7 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 		return m.pairProblem(p, f, pairFieldAddress, m.tr("Unrecognised invite link", "无法识别的邀请链接"))
 	}
 	if pin != "" {
-		f.pin = pin
+		f.setPIN(p, pin)
 	}
 	f.values[pairFieldAddress] = addr
 	if addr == "" {
@@ -422,6 +429,7 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 	m.popupVersion++
 	f.gen, f.address, f.name = m.popupVersion, addr, name
 	f.phase, f.check, f.failed, f.message = pairConnecting, "", false, ""
+	p.hasEdit = false // lock terminal pastes as well as key edits
 	ctx, cancel := context.WithTimeout(cmp.Or(m.ctx, context.Background()), pairWaitLimit)
 	f.cancel = cancel
 	f.events = make(chan pairEvent, 2)
@@ -481,6 +489,7 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 	}
 	approved := f.phase == pairPending && v.err == nil && v.credential != ""
 	f.stop()
+	p.hasEdit = true
 	m.pairing = nil
 	p.deadline = time.Time{}
 	if !approved {
@@ -492,13 +501,13 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 			f.message = m.tr("Pairing protocol error", "配对协议错误")
 		}
 		if errors.Is(v.err, client.ErrPairRejected) || errors.Is(v.err, client.ErrPairTimeout) || errors.Is(v.err, context.DeadlineExceeded) {
-			f.pin = "" // single use: the host must issue a new one
+			f.setPIN(p, "") // single use: the host must issue a new one
 		}
 		return nil
 	}
 	if err := config.AddVerifiedDaemon(f.address, f.name, v.credential, true); err != nil {
 		f.failed, f.message = true, m.tr("Paired, but the address or credential could not be saved: pair again", "已配对，但无法保存地址或凭据：请重新配对")
-		f.pin = ""
+		f.setPIN(p, "")
 		return nil
 	}
 	key := config.DaemonAliasKey(f.address, false)
@@ -520,92 +529,80 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 	th := m.opts.Theme
 	pw := min(60, max(1, w-4))
 	inner := pw - 4
-	if inner < 10 || avail < 6 {
+	const fieldX = 2 + len(formIndent) // border, frame padding, then form indent
+	fieldW := inner - 2*len(formIndent)
+	if fieldW <= pairPINDigits || avail < 9 {
+		f.rows, f.buttonRow = [pairFields]int{-1, -1, -1}, -1
 		return m.compactPopup(p, w, avail, nil)
 	}
 	p.edit.Area.SetStyles(m.editorStyles())
-	label := func(s string, i int) string {
-		c := render.Variant(f.focus == i && !f.busy(), th.Text, th.Muted)
-		return paint(ansi.Truncate(s, inner, "…"), c)
-	}
-	field := func(i int) string {
-		c := th.Muted
-		if f.focus == i && !f.busy() {
-			p.edit.Resize(inner, 1)
-			return "\x1b[4m" + fit(strings.Split(p.edit.View(), "\n")[0], inner) + "\x1b[24m"
+	wrapped := func(body []string, text, color string) []string {
+		for _, row := range wrapText(text, fieldW) {
+			body = append(body, formIndent+paint(row, color))
 		}
-		v := line(f.values[i])
-		if v == "" {
-			v = map[int]string{pairFieldAddress: "wss://host/ws", pairFieldName: m.tr("optional", "可选")}[i]
-			c = th.Dim
-		}
-		return "\x1b[4m" + paint(fit(v, inner), c) + "\x1b[24m"
+		return body
 	}
-	desc := paintWrapped(nil, m.tr("Run mogud --pair on the daemon host, then enter its address and PIN, or paste the share link.",
-		"在 daemon 主机运行 mogud --pair，然后填写地址和 PIN，或粘贴分享链接。"), inner, th.Muted)
 	build := func(withDesc bool) []string {
-		body := []string{bold(clip(line(p.title), inner), th.Text)}
+		body := []string{formIndent + bold(clip(line(p.title), fieldW), th.Text)}
 		if withDesc {
-			body = append(body, desc...)
+			body = wrapped(body, m.tr("Run mogud --pair on the daemon host, then enter its address and PIN, or paste the share link.",
+				"在 daemon 主机运行 mogud --pair，然后填写地址和 PIN，或粘贴分享链接。"), th.Muted)
 		}
-		body = append(body, label(m.tr("Address or invite link", "地址或邀请链接"), pairFieldAddress))
-		f.rows[pairFieldAddress] = 1 + len(body)
-		body = append(body, field(pairFieldAddress))
-		count := fmt.Sprintf("%d/%d", len(f.pin), pairPINDigits)
-		pinLabel := ansi.Truncate(m.tr("PIN (7 digits, hidden)", "PIN（7 位，不显示）"), max(1, inner-len(count)-1), "…")
-		body = append(body, label(pinLabel, pairFieldPIN)+strings.Repeat(" ", max(1, inner-ansi.StringWidth(pinLabel)-len(count)))+paint(count, th.Muted))
-		f.rows[pairFieldPIN] = 1 + len(body)
-		pc := render.Variant(f.focus == pairFieldPIN && !f.busy(), th.Accent, th.Muted)
-		body = append(body, paint(strings.Repeat("•", len(f.pin)), pc)+paint(strings.Repeat("·", pairPINDigits-len(f.pin)), th.Dim))
-		body = append(body, label(m.tr("Name (optional)", "名称（可选）"), pairFieldName))
-		f.rows[pairFieldName] = 1 + len(body)
-		body = append(body, field(pairFieldName))
+		labels := [pairFields]string{m.tr("Address or invite link", "地址或邀请链接"), m.tr("PIN (7 digits)", "PIN（7 位）"), m.tr("Name (optional)", "名称（可选）")}
+		values := f.values
+		values[pairFieldPIN] = f.pin
+		for i, label := range labels {
+			value, color := line(values[i]), th.Muted
+			if i == f.focus && !f.busy() {
+				p.edit.Resize(fieldW, 1)
+				value, _, _ = strings.Cut(p.edit.View(), "\n")
+				color = th.Text
+			}
+			labelRow, valueRow := formFieldRows(label, value, fieldW, color)
+			f.rows[i] = 2 + len(body)
+			body = append(body, labelRow, valueRow)
+		}
 		body = append(body, paint(strings.Repeat("─", inner), th.Border))
 		addr := f.address
 		if !f.busy() {
 			addr = strings.TrimSpace(f.value(p, pairFieldAddress))
 		}
 		if client.PlainPrivateAddress(addr) {
-			body = paintWrapped(body, m.tr("ws:// on a private network: Mogu-encrypted, metadata visible; use only on a trusted network",
-				"私网 ws://：Mogu 已加密但元数据可见，仅用于可信网络"), inner, th.Warning)
+			body = wrapped(body, m.tr("ws:// on a private network: Mogu-encrypted, metadata visible; use only on a trusted network",
+				"私网 ws://：Mogu 已加密但元数据可见，仅用于可信网络"), th.Warning)
 		}
 		switch f.phase {
 		case pairConnecting:
-			body = append(body, paint(clip(m.tr("Connecting to the pairing endpoint…", "正在连接配对入口…"), inner), th.Muted))
+			body = append(body, formIndent+paint(clip(m.tr("Connecting to the pairing endpoint…", "正在连接配对入口…"), fieldW), th.Muted))
 		case pairPending:
 			left := max(0, time.Until(p.deadline).Round(time.Second))
 			code := f.check[:3] + " " + f.check[3:]
-			body = append(body, bold(clip(fmt.Sprintf(m.tr("Check code %s · %d:%02d left", "校验码 %s · 剩余 %d:%02d"), code, int(left/time.Minute), int(left%time.Minute/time.Second)), inner), th.Accent))
-			body = paintWrapped(body, m.tr("Make sure the host shows the same code, then approve it there.", "请确认 daemon 主机显示相同的校验码，并在主机上批准。"), inner, th.Muted)
+			body = append(body, formIndent+bold(clip(fmt.Sprintf(m.tr("Check code %s · %d:%02d left", "校验码 %s · 剩余 %d:%02d"), code, int(left/time.Minute), int(left%time.Minute/time.Second)), fieldW), th.Accent))
+			body = wrapped(body, m.tr("Make sure the host shows the same code, then approve it there.", "请确认 daemon 主机显示相同的校验码，并在主机上批准。"), th.Muted)
 		default:
 			hint := m.tr("tab next · ", "tab 切换 · ") + m.popupConfirmKey() + m.tr(" pair and connect · ", " 配对并连接 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 			msg := cmp.Or(f.message, hint)
-			body = paintWrapped(body, msg, inner, render.Variant(f.failed, th.Warning, th.Muted))
+			body = wrapped(body, msg, render.Variant(f.failed, th.Warning, th.Muted))
 		}
-		submit, closeLabel := "[ "+m.tr("Pair", "配对")+" ]", "[ "+m.tr("Cancel", "取消")+" ]"
+		submit, closeLabel := m.addFormLabels()
 		if f.busy() {
-			submit, closeLabel = "", "[ "+m.tr("Cancel pairing", "取消配对")+" ]"
+			submit, closeLabel = "", m.tr("Cancel pairing", "取消配对")
 		}
 		f.buttonRow = 1 + len(body)
-		f.submitX0, f.submitX1 = 2, 2+ansi.StringWidth(submit)
-		f.closeX0 = f.submitX1
-		row := ""
-		if submit != "" {
-			f.closeX0 += 2
-			row = paint(submit, th.Accent) + "  "
-		}
-		f.closeX1 = f.closeX0 + ansi.StringWidth(closeLabel)
-		body = append(body, row+paint(closeLabel, th.Muted))
+		f.submitX0, f.submitX1 = fieldX, fieldX+min(ansi.StringWidth(submit), fieldW)
+		f.closeX0 = f.submitX1 + render.Variant(submit != "", 2, 0)
+		f.closeX1 = min(f.closeX0+ansi.StringWidth(closeLabel), fieldX+fieldW)
+		body = append(body, formActionRow(submit, closeLabel, fieldW, th))
 		return body
 	}
 	body := build(true)
 	if len(body)+2 > avail {
 		body = build(false)
 	}
-	rows := m.popupFrame(body, pw, avail)
+	rows := m.boxFrame(body, pw, min(len(body)+2, avail), true)
 	g := popupGeom{w: pw, h: len(rows), active: true}
-	if !f.busy() && (f.focus == pairFieldAddress || f.focus == pairFieldName) && f.rows[f.focus] < g.h-1 {
-		g.editable, g.editX, g.editY, g.editRows, g.editW = true, 2, f.rows[f.focus], 1, inner
+	if !f.busy() && f.rows[f.focus] < g.h-1 {
+		g.editable, g.editX, g.editY, g.editRows, g.editW = true, fieldX, f.rows[f.focus], 1, fieldW
 	}
 	return rows, g
 }
@@ -620,7 +617,7 @@ func (m *Model) daemonPairClick(p *popup, f *daemonPairForm, g popupGeom, x, y i
 		return m.closePopup(p)
 	}
 	rx, ry := x-g.x, y-g.y
-	if ry == f.buttonRow {
+	if ry == f.buttonRow && ry < g.h-1 && rx < g.w-2 {
 		switch {
 		case rx >= f.submitX0 && rx < f.submitX1 && !f.busy():
 			return m.submitPair(p, f)
@@ -629,11 +626,11 @@ func (m *Model) daemonPairClick(p *popup, f *daemonPairForm, g popupGeom, x, y i
 		}
 		return nil
 	}
-	if f.busy() {
+	if f.busy() || ry <= 0 || ry >= g.h-1 {
 		return nil
 	}
 	for i := 0; i < pairFields; i++ {
-		if ry == f.rows[i] || ry == f.rows[i]-1 {
+		if f.rows[i] > 0 && (ry == f.rows[i] || ry == f.rows[i]-1) {
 			m.focusPair(p, f, i)
 			return nil
 		}

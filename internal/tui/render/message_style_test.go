@@ -444,8 +444,8 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 			wantLeft, wantRight := strings.Repeat(" ", margin), ""
 			if style == config.MessageStyle3 {
 				switch owner[r] {
-				case "assistant":
-					require.Thatf(t, strings.HasPrefix(row, " ▎ "), "%s assistant marker %q", style, row)
+				case "assistant", "system":
+					require.Thatf(t, strings.HasPrefix(row, " ▎ "), "%s %s marker %q", style, owner[r], row)
 					if span, ok := doc.Span(r); ok && span.Content && span.End > span.Start && span.Start < margin+2 {
 						t.Fatalf("%s row %d selection covers the marker: %+v", style, r, span)
 					}

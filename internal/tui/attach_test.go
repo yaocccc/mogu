@@ -37,6 +37,32 @@ func stubClipboard(m *Model, results ...ClipboardContent) {
 	}
 }
 
+func TestPasteTextPreservesLineBreaks(t *testing.T) {
+	const input = "one\r\ntwo\r\rthree\nfour\x1b[31m\x07"
+	const want = "one\ntwo\n\nthree\nfour"
+	for _, source := range []string{"bracketed", "system", "OSC52"} {
+		t.Run(source, func(t *testing.T) {
+			m, d := modelFixture(t)
+			drain(t, m, m.newDraft())
+			switch source {
+			case "bracketed":
+				drain(t, m, m.update(tea.PasteMsg{Content: input}))
+			case "system":
+				stubClipboard(m, ClipboardContent{Text: input})
+				press(t, m, pasteKey(m))
+			case "OSC52":
+				stubClipboard(m) // Empty system clipboard triggers the terminal fallback.
+				press(t, m, pasteKey(m))
+				drain(t, m, m.update(tea.ClipboardMsg{Content: input, Selection: 'c'}))
+			}
+			if got := m.cur.editor.Value(); got != want {
+				t.Fatalf("editor value = %q, want %q", got, want)
+			}
+			noRequest(t, d)
+		})
+	}
+}
+
 func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	m, d := modelFixture(t)
 	drain(t, m, m.newDraft())
