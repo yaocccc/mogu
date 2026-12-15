@@ -7,7 +7,7 @@ import { Icon } from '@/ui'
  * list below it. Hover reveals the chevron next to the label; the count
  * stays at the far right.
  */
-const props = defineProps<{ id: string; label: string; count: number | string; folded: boolean }>()
+const props = defineProps<{ id: string; label: string; count?: number | string; folded: boolean }>()
 const emit = defineEmits<{ toggle: [] }>()
 </script>
 

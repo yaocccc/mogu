@@ -58,7 +58,7 @@ var keymap = []keyHelp{
 	{text{"Sidebar", "侧栏"}, "mogu.sidebar.toggle", text{"Show/hide the sidebar", "显示/隐藏侧栏"}},
 	{text{"Sidebar", "侧栏"}, "mogu.session.delete", text{"Delete the selected session while the sidebar has focus (asks first)", "侧栏聚焦时删除选中会话（需确认）"}},
 	{text{"Sidebar", "侧栏"}, "app.session.delete", text{"Delete the selected session in the sidebar or resume list (permanently in Archived)", "侧栏/恢复列表中删除选中会话（「已归档」中为永久删除）"}},
-	{text{"Sidebar", "侧栏"}, "app.session.rename", text{"Rename the selected session in the sidebar or resume list (in Archived, ^R restores instead)", "侧栏/恢复列表中重命名选中会话（「已归档」中 ^R 改为恢复）"}},
+	{text{"Sidebar", "侧栏"}, "app.session.rename", text{"Rename the selected session in the resume list (in Archived, ^R restores instead)", "恢复列表中重命名选中会话（「已归档」中 ^R 改为恢复）"}},
 }
 
 // A long custom binding moves above its description rather than pushing

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -51,9 +50,6 @@ func (m *Model) resumeActions(p *popup) (enter, action, remove string) {
 func (m *Model) resumeHint(p *popup) string {
 	enter, action, remove := m.resumeActions(p)
 	keys := []string{enter, m.tr("tab scope", "tab 范围"), action, remove, m.tr("esc close", "esc 关闭")}
-	if p.nextPage != "" {
-		keys = append(keys, m.tr("^L more", "^L 更多"))
-	}
 	return strings.Join(keys, resumeGap)
 }
 
@@ -64,11 +60,6 @@ func (m *Model) resumeHelp(p *popup, g *popupGeom, width, y int) string {
 	prefix := ""
 	available := width
 	if len(p.resumePages) != 0 {
-		n := len(p.options)
-		if n == 1 && p.options[0].disabled {
-			n = 0
-		}
-		prefix = fmt.Sprintf("%d/%d  ", n, p.resumeTotal)
 		for _, page := range p.resumePages {
 			if page.pending {
 				if strings.TrimSpace(p.edit.Value()) == "" {
@@ -83,17 +74,13 @@ func (m *Model) resumeHelp(p *popup, g *popupGeom, width, y int) string {
 	}
 	text := p.help
 	if ansi.StringWidth(text) > width {
-		more := ""
-		if p.nextPage != "" {
-			more = "  ^L"
-		}
-		text = enter + "  tab  " + action + "  " + remove + "  esc" + more
+		text = enter + "  tab  " + action + "  " + remove + "  esc"
 		if ansi.StringWidth(text) > width {
-			text = action + resumeGap + remove + more
+			text = action + resumeGap + remove
 		}
 		if ansi.StringWidth(text) > width {
 			action, remove = "^R", "^D"
-			text = action + resumeGap + remove + more
+			text = action + resumeGap + remove
 		}
 	}
 	text = clip(prefix+text, available)

@@ -396,13 +396,15 @@ func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
 }
 
 func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
-	if r.version != m.historyVersion {
+	if r.version != m.historyVersion || r.cwd != m.opts.Cwd {
 		return nil
 	}
 	m.listedVisible(l.Sessions)
-	m.updateRecents(func() { m.recent, m.recentTotal = l.Sessions, l.Total })
-	m.choice = min(m.choice, m.sideChoices().last())
-	titles := m.requestTabTitles()
+	follow := m.mergeRecent(nil, r.cursor, l)
+	if r.cursor != "" {
+		return follow
+	}
+	titles := tea.Batch(m.requestTabTitles(), follow)
 	if m.startup {
 		if !m.askedSetup {
 			// The project may still move to this client's workspace; decide

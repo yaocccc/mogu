@@ -491,6 +491,9 @@ def handle(frame):
     elif m == 'fixture/remoteError':
         print('sensitive stderr', file=sys.stderr, flush=True)
         return emit({'id': i, 'error': {'code': -32601, 'message': 'sensitive error', 'data': 'sensitive data'}})
+    elif m == 'thread/read' and (failure := conf.get('readError')):
+        # Test-only native refusal; {id} becomes the requested thread ID.
+        return emit({'id': i, 'error': dict(failure, message=failure['message'].replace('{id}', p['threadId']))})
     elif not m.startswith(('thread/', 'turn/')):
         return reject(i, -32601)
     else:

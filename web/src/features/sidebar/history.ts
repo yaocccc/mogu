@@ -30,24 +30,6 @@ export function stateOf(status: string | undefined, dialogs = 0): RowState {
   return ''
 }
 
-/** RECENTS shows at most this many rows until "Show more" is used… */
-export const RECENT_LIMIT = 10
-/** …and never fewer than this, however short the window. */
-export const RECENT_MIN = 3
-
-/**
- * recentLimit is how many RECENTS rows a list area of the given height shows
- * before "Show more": what fits beside the heading, the "Show more" row and
- * room for the ACTIVE heading with three rows, between RECENT_MIN and
- * RECENT_LIMIT. An unknown height (0) gives RECENT_LIMIT.
- */
-export function recentLimit(height: number, rowHeight: number): number {
-  if (!(height > 0) || !(rowHeight > 0)) return RECENT_LIMIT
-  const heading = 40
-  const room = height - heading - rowHeight - (heading + 3 * rowHeight) - 12
-  return Math.max(RECENT_MIN, Math.min(RECENT_LIMIT, Math.floor(room / rowHeight)))
-}
-
 /**
  * threadRows orders a project's history so forks follow their parent
  * (indented by depth, at most MAX_DEPTH), keeping the daemon's order (most

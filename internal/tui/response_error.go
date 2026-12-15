@@ -145,7 +145,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 	case r.action == actResume:
 		if p := m.findPopup("resume"); p != nil && p.version == r.version {
-			p.resumeBusy, p.resumeMore = false, false
+			p.resumeBusy = false
 			if r.cursor != "" && e.Reason == "list_changed" && !p.resumeRestart {
 				p.resumeRestart = true
 				return m.refreshResume()
@@ -158,7 +158,11 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			}
 			m.warn(m.tr("Could not load sessions: ", "无法加载会话：") + line(e.Message))
 		}
-	case r.action == "" && (r.method == proto.MethodSessionsList || r.method == proto.MethodSessionsDirs):
+	case r.action == "" && r.method == proto.MethodSessionsList:
+		if r.titleTabs == nil && r.version == m.historyVersion && r.cwd == m.opts.Cwd {
+			return m.recentFailed(nil, r.cursor, e)
+		}
+	case r.action == "" && r.method == proto.MethodSessionsDirs:
 		// Background reads are best effort.
 	default:
 		if lost {

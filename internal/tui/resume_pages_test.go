@@ -26,7 +26,7 @@ func TestResumeIndexedSearch(t *testing.T) {
 	var q proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &q)
 	require.That(t, q.Indexed && q.Limit == 20 && q.Source == "pi" && q.Cwd == "" && q.Cursor == "", q)
-	mustContain(t, m, "0/0")
+	mustNotContain(t, m, "0/0")
 	p := m.top()
 	p.edit.SetValue("old")
 	stale := m.popupChanged(p)
@@ -41,7 +41,8 @@ func TestResumeIndexedSearch(t *testing.T) {
 	q = proto.SessionsListParams{}
 	expect(t, d, proto.MethodSessionsList, &q)
 	require.That(t, q.Indexed && q.Source == "pi" && q.Query == "needle" && q.Cursor == "" && q.Limit == 20, q)
-	mustContain(t, m, "Found remotely", "1/1")
+	mustContain(t, m, "Found remotely")
+	mustNotContain(t, m, "1/1")
 	mustNotContain(t, m, "stale")
 	noRequest(t, d)
 }
@@ -69,21 +70,23 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	var recent proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &recent)
 	require.That(t, recent.Limit == 20 && recent.Indexed && recent.Cwd == m.opts.Cwd, recent)
-	mustContain(t, m, "20/601")
-	_, layout := sideLayout(m)
-	x, _ := m.sideContent()
-	drain(t, m, m.sidebarClick(x, layout.HistoryRow))
+	drain(t, m, m.openResume(false))
 	var q proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &q)
 	require.That(t, q.Limit == 20 && q.Indexed && q.Cursor == "", q)
 	noRequest(t, d)
-	press(t, m, key('l', tea.ModCtrl))
-	expect(t, d, proto.MethodSessionsList, &q)
-	require.That(t, q.Cursor == "more" && q.Limit == 20 && q.Indexed, q)
-	noRequest(t, d)
 	p := m.top()
+	// Moving down away from the end loads nothing.
+	press(t, m, key(tea.KeyDown))
+	noRequest(t, d)
+	p.moveTo(m, 16)
+	press(t, m, key(tea.KeyDown))
+	expect(t, d, proto.MethodSessionsList, &q)
+	require.That(t, q.Cursor == "more" && q.Limit == 20 && q.Indexed && p.selected == 17, q, p.selected)
+	noRequest(t, d)
 	p.moveTo(m, 20)
-	mustContain(t, m, "before", "21/601", "^L")
+	mustContain(t, m, "before")
+	mustNotContain(t, m, "21/601", "^L")
 	d.on(proto.MethodSessionsList, handler("after", false))
 	a := event(m, proto.EventSessionsChanged, struct{}{})
 	b := event(m, proto.EventSessionsChanged, struct{}{})
@@ -103,7 +106,40 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 		}
 	}
 	require.That(t, pages == 1 && len(p.options) == 21 && p.selected == 20 && p.nextPage == "last", pages, p.selected, p.nextPage)
-	mustContain(t, m, "after", "21/601")
+	mustContain(t, m, "after")
+}
+
+// Scrolling while a page is in flight neither queues another page nor wraps
+// past the last loaded row; the next scroll after the reply continues.
+func TestResumeScrollLoadsOnePage(t *testing.T) {
+	m, d := modelFixture(t)
+	m.logical = true
+	page := func(cursor, next string) proto.SessionsListResult {
+		v := proto.SessionsListResult{Total: 100, Next: next}
+		for i := range 20 {
+			id := fmt.Sprintf("%s%d", cursor, i)
+			v.Sessions = append(v.Sessions, proto.SessionSummary{LogicalID: id, Name: id})
+		}
+		return v
+	}
+	drain(t, m, m.openResume(false))
+	expect(t, d, proto.MethodSessionsList, nil)
+	p := m.top()
+	p.version = m.popupVersion
+	drain(t, m, m.resumeReady(request{action: actResume, version: p.version}, page("a", "b")))
+	require.That(t, len(p.options) == 20 && p.nextPage == "b", len(p.options), p.nextPage)
+	p.moveTo(m, 19)
+	cmd := m.resumeScrolled(p, 1)
+	require.That(t, cmd != nil && p.resumeBusy, "no page requested")
+	for range 3 {
+		press(t, m, key(tea.KeyDown))
+		require.That(t, m.resumeScrolled(p, 1) == nil, "queued a second page")
+	}
+	require.That(t, p.selected == 19, "wrapped past the end", p.selected)
+	drain(t, m, m.resumeReady(request{action: actResume, version: p.version, cursor: "b"}, page("b", "c")))
+	require.That(t, len(p.options) == 40 && p.selected == 19 && p.nextPage == "c" && !p.resumeBusy, len(p.options), p.selected)
+	require.That(t, m.resumeScrolled(p, 1) == nil, "loaded far from the end")
+	require.That(t, m.resumeScrolled(p, -1) == nil && m.resumeScrolled(nil, 1) == nil, "upward or missing popup loaded")
 }
 
 func TestIndexedTitleLookupByID(t *testing.T) {

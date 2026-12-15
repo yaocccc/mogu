@@ -278,7 +278,7 @@ func (m *Model) setProject(cwd string) tea.Cmd {
 	}
 	m.setDraftCwd(cwd)
 	m.side.historyOffset = 0
-	m.recent, m.recentTotal = nil, 0
+	m.recent, m.recentPages = nil, recentPager{}
 	return tea.Batch(m.refreshLater(), m.requestGit(), m.requestPreview(cwd))
 }
 

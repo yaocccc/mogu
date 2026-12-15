@@ -105,7 +105,7 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 		require.That(t, height != 38 || layout.HistoryCount == len(ctx.History), "tall sidebar should display all six recents")
 		require.That(t, strings.Contains(strings.Join(rows, "\n"), "sixth") == (layout.HistoryCount == len(ctx.History)), "sixth history row disagrees with viewport")
 		if layout.NewRow >= 0 && layout.NewRow < height-1 {
-			require.That(t, !strings.Contains(rows[layout.HistoryRow], "RECENTS") && strings.Contains(rows[layout.NewRow], "+ New"), "geometry differs from rendering")
+			require.That(t, layout.HistoryStart == layout.ProjectRow+2 && strings.Contains(rows[layout.NewRow], "+ New"), "geometry differs from rendering")
 			for i := 0; i < layout.HistoryCount; i++ {
 				require.That(t, strings.Contains(rows[layout.HistoryStart+i*SidebarHistoryRows], ctx.History[i]), "history row mismatch")
 			}

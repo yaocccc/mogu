@@ -62,8 +62,6 @@ type popup struct {
 	resumeLegacy        bool // daemon lacks indexed paging; filter loaded rows locally
 	resumeBusy          bool
 	resumeDirty         bool
-	resumeMore          bool
-	resumeTotal         int
 	resumePages         []resumeChunk
 	stash               any
 	settings            *settingsState

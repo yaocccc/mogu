@@ -113,7 +113,7 @@ type Model struct {
 	daemonURL     string
 	daemonAliases map[string]string
 	recent        []proto.SessionSummary
-	recentTotal   int
+	recentPages   recentPager
 	tabs          []*tab // ordered; never empty
 	cur           *tab
 	nextID        int
@@ -419,6 +419,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.expireDialogs()
 	case watchMsg:
 		return m.receiveWatch(v)
+	case watchRecentMsg:
+		return m.watchRecentReady(v)
 	case retryMsg:
 		return m.retried(v)
 	case wireMsg:

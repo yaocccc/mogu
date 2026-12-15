@@ -136,7 +136,12 @@ func TestMultiDaemonActive(t *testing.T) {
 	noRequest(t, b)
 	b.on(proto.MethodSessionsLive, func(f proto.Frame) (any, *proto.Error) { return list, nil })
 	b.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{Name: "Updated B", File: "/project/b.jsonl"}}}, nil
+		var q proto.SessionsListParams
+		_ = jsonUnmarshal(f.Params, &q)
+		if q.Cursor == "more-b" {
+			return proto.SessionsListResult{Total: 2, Sessions: []proto.SessionSummary{{Name: "Older B", File: "/project/older-b.jsonl"}}}, nil
+		}
+		return proto.SessionsListResult{Total: 2, Next: "more-b", Sessions: []proto.SessionSummary{{Name: "Updated B", File: "/project/b.jsonl"}}}, nil
 	})
 	// Select A by keyboard without first choosing the daemon. Run the
 	// actual switch command, then drive each socket's pump independently.
@@ -145,6 +150,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	batch := m.sidebarKey("enter")().(tea.BatchMsg)
 	m.manualPump = true
 	drain(t, m, batch[0])
+	flush(a) // foreground reattachment completed before the watch starts
 	first := watchStep(t, batch[1])
 	next := m.handle(first)
 	// Even an update before the first live list belongs to the workspace,
@@ -171,12 +177,20 @@ func TestMultiDaemonActive(t *testing.T) {
 	// live-list connection, without consulting the remote chat's client.
 	project := watchStep(t, m.handle(update))
 	history := watchStep(t, m.handle(project))
-	m.handle(history)
+	refresh := m.handle(history)().(tea.BatchMsg)
+	drain(t, m, refresh[0])
 	var params proto.SessionsListParams
 	expect(t, b, proto.MethodSessionsList, &params)
 	ws, layout := sideLayout(m)
-	require.That(t, params.Indexed && params.Limit == 20 && strings.Contains(ws.HistoryLabel, "1/1"), params, ws.HistoryLabel)
+	require.That(t, params.Indexed && params.Limit == 20, params)
+	mustNotContain(t, m, "1/2", "^R more")
 	require.Thatf(t, params.Cwd == "/project" && ws.ProjectName == "Renamed B" && slices.Contains(ws.History, "Updated B") && ws.Connected && ws.DaemonName == "Bee", "workspace was not updated: %+v", ws)
+	drain(t, m, m.sidebarWheel(layout.HistoryStart, 3))
+	expect(t, b, proto.MethodSessionsList, &params)
+	require.That(t, params.Cursor == "more-b" && params.Cwd == "/project" && params.Indexed && params.Limit == 20, params)
+	ws, layout = sideLayout(m)
+	require.That(t, slices.Contains(ws.History, "Updated B") && slices.Contains(ws.History, "Older B"), ws.History)
+	noRequest(t, a)
 	choices = m.sideChoices()
 	rows = m.sessionRows(choices, layout)
 	require.That(t, len(rows) == 4 && rows[2].Status == "input" && rows[2].Name == "Approval B" && rows[3].Name == "New work", rows)

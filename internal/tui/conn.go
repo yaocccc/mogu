@@ -33,7 +33,7 @@ type delayedHistory struct{ gen, version uint64 }
 // wire order with patches. Fields beyond method/session are follow-up context.
 type request struct {
 	titleTabs                map[string]int      // logical ID -> requesting tab
-	cursor                   string              // history page requested by the resume picker
+	cursor                   string              // history page requested by the sidebar or resume picker
 	input                    *proto.PromptParams // frozen input while binding an imported Pi selection
 	method, session, draft   string
 	tab                      int // local tab the request belongs to, if any
@@ -149,7 +149,7 @@ func (m *Model) requestDirs() tea.Cmd {
 const sessionPageSize = 20
 
 func (m *Model) history() tea.Cmd {
-	return m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, cwd: m.opts.Cwd}, proto.SessionsListParams{Cwd: m.opts.Cwd, Indexed: m.logical, Limit: sessionPageSize})
+	return m.loadRecent(nil, "")
 }
 
 func (m *Model) refreshLater() tea.Cmd {
@@ -195,6 +195,7 @@ func (m *Model) dropConnection() {
 		m.conn.Close()
 	}
 	m.conn = nil
+	m.recentPages.cancel()
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++

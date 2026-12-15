@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { archiveSnapshot, availability, useSessionPages } from './list'
+import { archiveSnapshot, availability, nearEnd, useSessionPages } from './list'
 import { call, connection } from '@/stores/connection'
 import { Methods, type SessionSummary } from '@/protocol/types'
 import { computed, onMounted, onUnmounted, watch, ref } from 'vue'
@@ -12,6 +12,7 @@ import { closeDrawer, openLayer, toast } from '@/stores/ui'
 import { oneLine, relativeTime } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { ActionMenu, ListBox, Modal } from '@/ui'
+import { listStep } from '@/ui/keys'
 import { canDelete, clearArchive, rowTarget, sessionMenu } from './actions'
 import ConfirmDialog from './ConfirmDialog.vue'
 import { summaryTitle, threadRows, type HistoryRow } from './history'
@@ -23,7 +24,7 @@ const emit = defineEmits<{ close: [] }>()
 const { pages, sessions: all, total, pending, next, loading, busy, error, reset, start, refresh, more } = useSessionPages()
 const preparing = ref(false)
 const filter = ref('')
-const list = ref<{ onKey: (e: KeyboardEvent) => boolean } | null>(null)
+const list = ref<{ onKey: (e: KeyboardEvent) => boolean; $el?: HTMLElement } | null>(null)
 const now = Date.now()
 
 type Scope = 'current' | 'all' | 'archived' | `backend:${string}`
@@ -240,12 +241,21 @@ function onKey(e: KeyboardEvent) {
     switchScope(items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length].id)
     return
   }
-  if (e.key === 'ArrowDown' && e.ctrlKey && next.value) {
-    e.preventDefault()
-    void more()
-    return
+  // Fetch ahead of the last rows. Wait at the end instead of wrapping around.
+  if (listStep(e, true) === 1 && next.value && !preparing.value) {
+    // The pointer also moves the cursor: read it from the list itself.
+    const at = Number(list.value?.$el?.querySelector('[aria-selected="true"]')?.getAttribute('data-index') ?? 0)
+    if (at >= rows.value.length - 4) void more()
+    if (at === rows.value.length - 1) {
+      e.preventDefault()
+      return
+    }
   }
   list.value?.onKey(e)
+}
+
+function scrolled(e: Event) {
+  if (next.value && !preparing.value && nearEnd(e.currentTarget as HTMLElement, e)) void more()
 }
 </script>
 
@@ -280,7 +290,7 @@ function onKey(e: KeyboardEvent) {
       :disabled="preparing"
       class="mb-2 w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
       data-testid="resume-filter"
-      aria-keyshortcuts="Shift+F10 Control+ArrowDown"
+      aria-keyshortcuts="Shift+F10"
       @keydown="onKey"
     />
     <div class="flex h-[min(55dvh,32rem)] flex-col" :aria-busy="busy || loading || restoring || clearing || preparing || searching">
@@ -313,6 +323,8 @@ function onKey(e: KeyboardEvent) {
         :empty="searching ? t('Searching…', '搜索中…') : filter ? t('No matching sessions', '没有匹配的会话') : archived ? t('No archived sessions', '暂无已归档会话') : t('No saved sessions found', '暂未找到历史会话')"
         @choose="choose"
         @cancel="emit('close')"
+        @scroll.passive="scrolled"
+        @wheel.passive="scrolled"
       >
         <template #default="{ item }">
           <div class="group flex items-center gap-2" :style="{ paddingLeft: item.depth * 12 + 'px' }">
@@ -331,12 +343,7 @@ function onKey(e: KeyboardEvent) {
           </div>
         </template>
       </ListBox>
-      <div v-if="!loading && !clearing && !restoring && (total != null || next)" class="mt-2 flex shrink-0 items-center gap-3 text-meta text-muted">
-        <span v-if="total != null" data-testid="resume-count" class="tabular-nums">{{ all.length }}/{{ total }}</span>
-        <span v-if="searching && rows.length" role="status">{{ t('Searching…', '搜索中…') }}</span>
-        <button v-if="next" data-testid="resume-load-more" title="Ctrl+↓" class="ml-auto rounded px-2 py-1 text-accent hover:bg-hover disabled:opacity-50"
-          :disabled="busy || preparing" @click="more(); search?.focus()">{{ t('Load more', '加载更多') }}</button>
-      </div>
+      <p v-if="!loading && !clearing && !restoring && searching && rows.length" class="mt-2 shrink-0 text-meta text-muted" role="status">{{ t('Searching…', '搜索中…') }}</p>
     </div>
   </Modal>
 </template>

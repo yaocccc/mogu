@@ -122,7 +122,12 @@ func TestResumeCursorAndListChanged(t *testing.T) {
 	drain(t, m, m.openResume(false))
 	p := m.top()
 	old := p.version
+	// ^L no longer pages the resume list; only scrolling does.
+	expect(t, d, proto.MethodSessionsList, nil)
 	press(t, m, key('l', tea.ModCtrl))
+	noRequest(t, d)
+	require.That(t, p.version == old && len(p.options) == 1 && m.top() == p, "^L acted on the resume list")
+	press(t, m, key(tea.KeyDown))
 	require.That(t, p.version != old && p.nextPage == "more" && len(p.options) == 1, "did not restart list")
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		var q proto.SessionsListParams
@@ -132,7 +137,7 @@ func TestResumeCursorAndListChanged(t *testing.T) {
 		}
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "page2"}}}, nil
 	})
-	press(t, m, key('l', tea.ModCtrl))
+	press(t, m, key(tea.KeyDown))
 	if len(p.options) != 2 || p.options[1].data.(proto.SessionSummary).LogicalID != "page2" {
 		t.Fatal(p.options)
 	}

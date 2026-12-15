@@ -22,6 +22,7 @@ type daemonWatch struct {
 	retry   time.Duration
 	refused bool
 	online  bool
+	conn    *client.Client
 }
 
 type watchMsg struct {
@@ -30,7 +31,7 @@ type watchMsg struct {
 	info     proto.DaemonInfo
 	skew     time.Duration // sampled at handshake, only on the initial list
 	live     []proto.SessionInfo
-	recent   *proto.SessionsListResult
+	recent   bool
 	projects *proto.ProjectsResult
 	sidebar  bool
 	refused  bool
@@ -127,13 +128,7 @@ func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial 
 			// A parked host can still own RECENTS. Only that host needs
 			// history refreshes, and only in response to a change hint.
 			if msg.Event == proto.EventSessionsChanged && cwd != "" {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				list := proto.SessionsListResult{Total: -1}
-				err := c.Call(ctx, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd, Indexed: slices.Contains(info.Features, proto.FeatureLogicalSessions), Limit: sessionPageSize}, &list)
-				cancel()
-				if err == nil {
-					return watchMsg{watch: w, conn: c, info: info, recent: &list}
-				}
+				return watchMsg{watch: w, conn: c, info: info, recent: true}
 			}
 			if msg.Event == proto.EventProjectsChanged {
 				var list proto.ProjectsResult
@@ -169,6 +164,8 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		return m.startWatch(w.item, min(15*time.Second, max(time.Second, 2*w.retry)))
 	}
 	if !w.online {
+		w.conn = v.conn
+		s.recentPages.cancel()
 		s.skew = v.skew
 		// Preserve the last foreground identity for session reattachment.
 		s.info.Features = v.info.Features
@@ -176,6 +173,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	}
 	w.online, w.retry = true, 0
 	var cwd string
+	var page tea.Cmd
 	if s == m.workspace {
 		cwd = s.cwd
 	}
@@ -187,9 +185,9 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		if i := findProject(s.projects, s.selected, true); i >= 0 {
 			s.selected = refOf(s.projects[i])
 		}
-	case v.recent != nil:
+	case v.recent:
 		if s == m.workspace {
-			m.updateRecents(func() { s.recent, s.recentTotal = v.recent.Sessions, v.recent.Total })
+			page = m.loadRecent(s, "")
 		}
 	default:
 		if s == m.workspace {
@@ -199,7 +197,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		}
 		m.updateParked(s, v.info, v.live)
 	}
-	return func() tea.Msg { return watchNext(w, v.conn, v.info, false, cwd) }
+	return tea.Batch(page, func() tea.Msg { return watchNext(w, v.conn, v.info, false, cwd) })
 }
 
 // Parked cards are display data only. Never consult the current daemon's

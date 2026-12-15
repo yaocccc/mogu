@@ -20,7 +20,7 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	if members == nil {
 		members = []catalog.Member{h.coldMember}
 	}
-	return len(members) == 1 && h.s.nativePiOwner(members[0]), h.s.deleteAllHint(h.logicalID, members)
+	return len(members) == 1 && h.s.nativePiOwner(members[0]), h.s.deleteAllHint(h.logicalID, h.hidden, members)
 }
 
 // A sole Pi member can also be removed after confirmed loss. Mixed deletion

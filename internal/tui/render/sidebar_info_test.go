@@ -17,7 +17,7 @@ func TestSidebarStartsAtProjectSelector(t *testing.T) {
 	if layout.ProjectRow != 0 || !strings.Contains(rows[0], "Select") || !strings.Contains(rows[layout.NewRow], "+ New") || layout.NewRow != SidebarNewRow+SidebarHistoryRows {
 		t.Fatalf("header left a stray row: %+v %q", layout, rows[:4])
 	}
-	require.That(t, !strings.Contains(rows[layout.HistoryRow], "RECENTS"), "history/action geometry shifted")
+	require.That(t, strings.Trim(rows[1], " │") == "" && strings.Contains(rows[2], "recent"), "expected a blank row below the project selector")
 	for _, absent := range []string{"Mode", "CTX", "Codex", "Claude", "%"} {
 		require.Thatf(t, !strings.Contains(strings.Join(rows, "\n"), absent), "unexpected %s", absent)
 	}

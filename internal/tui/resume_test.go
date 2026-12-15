@@ -110,13 +110,13 @@ func TestResumeBackendScanStops(t *testing.T) {
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	p := m.top()
 	require.That(t, p.resumeBackend == "solo" && p.nextPage != "" && len(p.options) == 1 && p.options[0].disabled, p.options)
-	mustContain(t, m, "^L")
-	mustNotContain(t, m, "Ctrl+")
+	mustContain(t, m, m.tr("Scroll down", "向下滚动"))
+	mustNotContain(t, m, "^L", "Ctrl+")
 	mustNotContain(t, m, "没有历史会话")
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "solo", Name: "found"}}}, nil
 	})
-	press(t, m, key('l', tea.ModCtrl))
+	press(t, m, key(tea.KeyDown))
 	require.That(t, len(p.options) == 1 && p.options[0].label == "found", p.options)
 
 	// A broken cursor must not trigger a continuous loop or allow Ctrl+L to

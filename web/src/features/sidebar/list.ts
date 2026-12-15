@@ -16,6 +16,12 @@ export function availability(value?: string) {
 }
 
 const indexed = { indexed: true, limit: 20 }
+
+/** A downward wheel lets the resume list grow even without a scrollbar. */
+export function nearEnd(el: HTMLElement, e: Event) {
+  if (e instanceof WheelEvent && e.deltaY <= 0) return false
+  return el.scrollTop + el.clientHeight >= el.scrollHeight - 64
+}
 const changed = (e: unknown) => e instanceof MoguError && e.reason === 'list_changed'
 
 /** One cursor chain per scope. Refresh the head and only already loaded pages

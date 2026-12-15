@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -234,13 +233,23 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	}
 	delta := selectionDelta(match, 10)
 	confirm := match("tui.select.confirm")
-	rename := match("mogu.session.rename") || match("app.session.rename")
+	// The sidebar renames with F2 only; ^R opens the resume list elsewhere.
+	rename := match("mogu.session.rename")
 	if delta == 0 && !confirm && !rename && !match("mogu.session.delete") && !match("app.session.delete") {
 		return nil
 	}
 	s := m.sideChoices()
 	if delta != 0 {
-		m.choice = min(max(0, m.choice+delta), s.last())
+		target := min(max(0, m.choice+delta), s.last())
+		if delta > 0 && m.choice < len(s.recent) && len(s.recent)-target <= 3 {
+			if cmd := m.moreRecent(); cmd != nil {
+				// A page-down across the boundary stays on the last known
+				// session instead of jumping into the open cards.
+				m.choice = min(target, len(s.recent))
+				return cmd
+			}
+		}
+		m.choice = target
 		return nil
 	}
 	if confirm {
@@ -333,12 +342,6 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		}
 	} else {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
-	}
-	if ws.recent != nil && ws.recentTotal >= len(ws.recent) {
-		ctx.HistoryLabel = m.tr("Recent ", "最近 ") + strconv.Itoa(len(ws.recent)) + "/" + strconv.Itoa(ws.recentTotal)
-		if ws.recentTotal > len(ws.recent) {
-			ctx.HistoryLabel += "  " + m.keyLabel("app.session.resume") + m.tr(" more", " 更多")
-		}
 	}
 	entries := s.recent
 	for _, e := range entries {
@@ -560,8 +563,6 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	switch {
 	case y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != ""):
 		return m.openProjectPicker()
-	case y == layout.HistoryRow && ctx.HistoryLabel != "":
-		return m.openResume(false)
 	case y == layout.NewRow:
 		return m.newDraft()
 	}
@@ -587,7 +588,7 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 }
 
 // sidebarWheel scrolls the list under the pointer.
-func (m *Model) sidebarWheel(y, delta int) {
+func (m *Model) sidebarWheel(y, delta int) tea.Cmd {
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
 	switch {
@@ -595,7 +596,11 @@ func (m *Model) sidebarWheel(y, delta int) {
 		m.side.pluginOffset = min(max(0, layout.PluginOffset+delta), layout.PluginTotal-layout.PluginCount)
 	case y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows:
 		m.side.openOffset = min(max(0, layout.OpenOffset+delta), max(0, ctx.OpenCount-layout.OpenCount))
-	case layout.HistoryCount > 0 && y >= layout.HistoryRow && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows:
+	case layout.HistoryCount > 0 && y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows:
 		m.side.historyOffset = min(max(0, layout.HistoryOffset+delta), max(0, len(ctx.History)-layout.HistoryCount))
+		if delta > 0 && len(ctx.History)-layout.HistoryCount-m.side.historyOffset <= 3 {
+			return m.moreRecent()
+		}
 	}
+	return nil
 }

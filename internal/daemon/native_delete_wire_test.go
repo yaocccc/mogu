@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,6 +197,65 @@ func TestCodexDeleteRefusal(t *testing.T) {
 			require.That(t, err != nil && err.Reason == tc.reason && !strings.Contains(err.Message, "private"), err)
 			require.That(t, tc.reason != "" || (err.Code == proto.CodeBackend && strings.Contains(err.Message, "thread/delete")), "missing failed RPC name", err)
 			require.That(t, e.cxCount(t, "thread/delete") == 1 && len(discoveryList(w).Sessions) == 1, "retried deletion or hid the conversation")
+		})
+	}
+}
+
+// Codex 0.177 answers thread/read for an absent thread with -32600
+// "thread not loaded: <id>". Only that exact refusal, plus a complete native
+// catalog (active and archived) without the ID, may clear an archived member.
+func TestArchivedCodexDeleteNotLoaded(t *testing.T) {
+	const other = "01903465-128c-7b45-ae75-d6d82ef159bd"
+	for _, tc := range []struct {
+		name, message string
+		keep, archive bool
+		unavailable   []string
+		deleted       bool
+	}{
+		{name: "missing", message: "thread not loaded: {id}", deleted: true},
+		{name: "other message", message: "private thread not loaded: {id}"},
+		{name: "other id", message: "thread not loaded: " + other},
+		{name: "listed", message: "thread not loaded: {id}", keep: true},
+		{name: "archived listed", message: "thread not loaded: {id}", keep: true, archive: true},
+		{name: "list fails", message: "thread not loaded: {id}", unavailable: []string{"thread/list"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := richJourneyConfig(t, "cx")
+			f, _ := recoveryDaemon(t, cfg)
+			w := recoveryPeer(t, f)
+			e := edgeFixture{fixture: f, w: w, cxHome: cfg.BackendConfigs[1].Root}
+			row := discoveryWait(t, w, func(l proto.SessionsListResult) bool { return len(l.Sessions) == 1 }).Sessions[0]
+			require.That(t, row.DeleteAll != "", row)
+			w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: row.LogicalID}, nil)
+			file := filepath.Join(e.cxHome, "fixture-threads", row.NativeID+".json")
+			switch {
+			case tc.archive:
+				var th map[string]any
+				raw, err := os.ReadFile(file)
+				require.NoError(t, err)
+				require.NoError(t, json.Unmarshal(raw, &th))
+				th["_archived"] = true
+				writeJSON(t, file, th)
+			case !tc.keep:
+				require.NoError(t, os.Remove(file))
+			}
+			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+				"readError":   map[string]any{"code": -32600, "message": tc.message},
+				"unavailable": append([]string{}, tc.unavailable...),
+			})
+			err := w.wait(w.send(proto.MethodSessionsDelete, proto.SessionsDeleteParams{ArchivedID: row.LogicalID, DeleteAll: row.DeleteAll}), nil)
+			require.That(t, (err == nil) == tc.deleted, err)
+			require.That(t, err == nil || !strings.Contains(err.Message, "private") && !strings.Contains(err.Message, row.NativeID), err)
+			require.That(t, e.cxCount(t, "thread/delete")+e.cxCount(t, "thread/resume")+e.cxCount(t, "create") == 0, "unexpected Codex writes")
+			hidden := false
+			for _, s := range callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: true}).Sessions {
+				hidden = hidden || s.LogicalID == row.LogicalID
+			}
+			require.That(t, hidden != tc.deleted, "archived row kept:", hidden)
+			if tc.keep {
+				_, statErr := os.Stat(file)
+				require.NoError(t, statErr)
+			}
 		})
 	}
 }

@@ -352,7 +352,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 			r.Sessions = append(r.Sessions, a)
 			continue
 		}
-		a.DeleteAll = s.deleteAllHint(v.ID, ms)
+		a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, ms)
 		var titleMember catalog.Member
 		if len(ms) > 1 {
 			plan, e := s.timelineEvidence(ctx, v.ID)

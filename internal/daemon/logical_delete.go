@@ -15,7 +15,7 @@ import (
 
 // Bind the confirmation to the exact member set, including the progress of a
 // partial deletion. Never let an old Pi confirmation expand to a new member.
-func (s *Server) deleteAllHint(id string, ms []catalog.Member) string {
+func (s *Server) deleteAllHint(id string, hidden bool, ms []catalog.Member) string {
 	if s.index == nil || s.backends == nil || len(ms) == 0 || len(ms) == 1 && ms[0].Key.Kind == "pi" {
 		return ""
 	}
@@ -24,7 +24,8 @@ func (s *Server) deleteAllHint(id string, ms []catalog.Member) string {
 		if m.Availability == "deleted" {
 			continue
 		}
-		if m.Availability != "available" || !s.nativePiOwner(m) && s.codexDeleteOwner(m) == nil {
+		missingArchive := hidden && len(ms) == 1 && m.Key.Kind == "codex" && m.Availability == "missing"
+		if m.Availability != "available" && !missingArchive || !s.nativePiOwner(m) && s.codexDeleteOwner(m) == nil {
 			return ""
 		}
 		remaining = true
@@ -55,22 +56,22 @@ type nativeRemoval struct {
 }
 
 // Reaching run means every remaining member has passed its native identity
-// and idle checks.
+// and idle checks, or the sole archived thread was confirmed absent.
 // Members are ordered by native key (Codex before Pi), so an older App Server
 // can reject deletion before we unlink any Pi history.
-func (s *Server) withRemovals(ctx context.Context, row catalog.Logical, members []catalog.Member, ready []nativeRemoval, run func([]nativeRemoval) error) error {
+func (s *Server) withRemovals(ctx context.Context, row catalog.Logical, members []catalog.Member, mode codex.DeletionMode, ready []nativeRemoval, run func([]nativeRemoval) error) error {
 	if len(members) == 0 {
 		return run(ready)
 	}
 	m := members[0]
 	if m.Availability == "deleted" {
-		return s.withRemovals(ctx, row, members[1:], ready, run)
+		return s.withRemovals(ctx, row, members[1:], mode, ready, run)
 	}
 	if s.blockedRouteWriter(m.Instance, m.Key) {
 		return logicalUnavailable("cleanup_pending")
 	}
 	next := func(remove func() error) error {
-		return s.withRemovals(ctx, row, members[1:], append(ready, nativeRemoval{m.Key, remove}), run)
+		return s.withRemovals(ctx, row, members[1:], mode, append(ready, nativeRemoval{m.Key, remove}), run)
 	}
 	if m.Key.Kind == "pi" {
 		return s.withPiMutation(ctx, row, m, func(f *session.MutationFile) error { return next(f.Delete) })
@@ -79,11 +80,11 @@ func (s *Server) withRemovals(ctx context.Context, row catalog.Logical, members 
 	if d == nil {
 		return logicalUnavailable("native_owner_unavailable")
 	}
-	return d.WithDeletion(ctx, m.Key, row.CWD, next)
+	return d.WithDeletion(ctx, m.Key, row.CWD, mode, next)
 }
 
 func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalog.Member, confirmation string) error {
-	if confirmation == "" || s.deleteAllHint(row.ID, ms) != confirmation {
+	if confirmation == "" || s.deleteAllHint(row.ID, row.Hidden, ms) != confirmation {
 		return logicalUnavailable("delete_changed")
 	}
 	check := func(ctx context.Context) error {
@@ -95,8 +96,16 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 		if check(ctx) != nil {
 			return logicalUnavailable("native_mutation_unavailable")
 		}
+		// Use the full confirmed set, never the remainder of a partial deletion.
+		mode := codex.DeleteExisting
+		if row.Hidden && len(ms) == 1 {
+			mode = codex.DeleteOrConfirmMissing
+			if ms[0].Availability == "missing" {
+				mode = codex.ConfirmMissingOnly
+			}
+		}
 		removed := 0
-		err := s.withRemovals(ctx, row, ms, nil, func(ready []nativeRemoval) error {
+		err := s.withRemovals(ctx, row, ms, mode, nil, func(ready []nativeRemoval) error {
 			if check(ctx) != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}

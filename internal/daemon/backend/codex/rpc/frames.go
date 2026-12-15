@@ -207,6 +207,7 @@ func (c *Client) frame(line []byte) error {
 		return ErrProtocol
 	}
 	res := response{result: m["result"]}
+	var invalidRequest string
 	if raw := m["error"]; raw != nil {
 		v, err := object(raw)
 		if err != nil || v["message"] == nil || v["message"][0] != '"' {
@@ -219,6 +220,9 @@ func (c *Client) frame(line []byte) error {
 		// Keep native IDs, paths and other free-form error text out of errors.
 		// Codex uses the same invalid-params code for several different refusals.
 		msg := v["message"]
+		if code == -32600 && json.Unmarshal(msg, &invalidRequest) != nil {
+			return ErrProtocol
+		}
 		referenced := code == -32602 && bytes.HasPrefix(msg, []byte(`"cannot delete thread `)) &&
 			(bytes.HasSuffix(msg, []byte(`: forked history still references it"`)) ||
 				bytes.HasSuffix(msg, []byte(` exists; delete the attached thread first"`)))
@@ -232,6 +236,9 @@ func (c *Client) frame(line []byte) error {
 	if call := c.pending[n]; call != nil {
 		if !call.writing {
 			return ErrProtocol
+		}
+		if res.err != nil && call.threadReadID != "" {
+			res.err.ThreadNotLoaded = invalidRequest == "thread not loaded: "+call.threadReadID
 		}
 		call.reply <- res
 		delete(c.pending, n)

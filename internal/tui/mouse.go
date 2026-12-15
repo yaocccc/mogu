@@ -187,7 +187,7 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		} else if n := len(p.visible()); n > 0 {
 			p.moveTo(m, p.selected+delta/3)
 		}
-		return nil
+		return m.resumeScrolled(p, delta/3)
 	}
 	if m.lay.plan.contains(v.X-m.lay.mainX, v.Y) {
 		m.scrollTodos(delta)
@@ -197,9 +197,9 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if m.lay.fullSide || m.inSide(v.X) {
-		m.sidebarWheel(v.Y, delta)
+		cmd := m.sidebarWheel(v.Y, delta)
 		m.trackPointer(v.X, v.Y) // anchor the newly visible row
-		return nil
+		return cmd
 	}
 	if t := m.current(); m.lay.editorTop > 0 && v.Y >= m.lay.editorTop {
 		t.editor.Scroll(delta)

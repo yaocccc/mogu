@@ -12,7 +12,7 @@ import { browsing, pinned, workspace } from '@/stores/workspace'
 import { usePref } from '@/stores/prefs'
 import { closeDrawer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
-import { narrow, useSize } from '@/lib/media'
+import { useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { oneLine, relativeTime, knownSummaryTitle } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
@@ -22,15 +22,16 @@ import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
 import PluginPanel from './PluginPanel.vue'
 import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { dirName, mergeRecents, recentLimit, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
+import { dirName, mergeRecents, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
  * ACTIVE stays below it. A click views a session; an Active row's × takes it off
  * the list at once. On phones it is a drawer that closes once one is chosen.
  */
-const { sessions: history, total, next, busy, loading, error, reset, start, refresh, more } = useSessionPages()
-const showAll = ref(false)
+const recentPreview = 5
+const expanded = ref(false)
+const { pages, sessions: history, next, busy, loading, error, reset, start, refresh, more } = useSessionPages()
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
 const now = useClock(30_000)
@@ -61,7 +62,7 @@ watch(
   [() => workspace.cwd, () => daemons.current, pinned, () => pinned.value?.call, () => connection.generation, () => connection.state],
   ([cwd, , pin], _, cleanup) => {
     reset()
-    showAll.value = false
+    expanded.value = false
     if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
     const timer = setTimeout(() => {
       const logical = browsing.value.info?.features?.includes('logicalSessionsV1') === true
@@ -111,18 +112,28 @@ function fold(id: 'recent' | 'active') {
   folded.value = { ...folded.value, [id]: !folded.value[id] }
 }
 
-/** RECENTS shows this many rows until "Show more" is used. */
-// A short window shows fewer (see recentLimit): the list area is measured.
 const listEl = ref<HTMLElement | null>(null)
-const listHeight = useSize(listEl, 'clientHeight')
-const limit = computed(() => recentLimit(listHeight.value, narrow.value ? 41 : 33))
+const previewing = computed(() => !expanded.value && entries.value.length > recentPreview)
+const visibleRecents = computed(() => previewing.value ? entries.value.slice(0, recentPreview) : entries.value)
+function pageRecents() {
+  if (previewing.value) {
+    expanded.value = true
+    return
+  }
+  if (next.value) {
+    expanded.value = true
+    return more()
+  }
+  expanded.value = false
+  pages.value = pages.value.slice(0, 1)
+  if (listEl.value) listEl.value.scrollTop = 0
+}
 
-/** Compute the title, state and actions once per visible row. A running or
- * waiting session remains visible even when it is beyond the first page. */
-const recentShown = computed(() => entries.value.flatMap(({ key, tab: id, row, live }, i) => {
+/** Compute the title, state and actions once per row. A running or waiting
+ * session the loaded pages lack is listed from sessions.live. */
+const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id, row, live }) => {
   const tab = id ? getTab(id) : undefined
   const state = (tab && tabState(tab)) || row?.state || (tab ? '' : stateOf(live?.status))
-  if (!showAll.value && i >= limit.value && !state) return []
   const title = tab && (knownTabTitle(tab) || !row) ? oneLine(tabTitle(tab))
     : row ? summaryTitle(row.summary) : oneLine(liveTitle(live)) || t('New session', '新会话')
   const hint = row ? row.summary.file || row.summary.logicalId || '' : t('Running, not saved yet', '运行中，尚未保存')
@@ -247,7 +258,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
 
     <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto px-2 pb-3" data-testid="sidebar-list">
       <!-- RECENTS: the project's history (and its running sessions not saved yet). -->
-      <SectionHeading id="recent" :label="t('Recent', '最近')" :count="total == null ? entries.length : `${history.length}/${total}`" :folded="folded.recent" @toggle="fold('recent')" />
+      <SectionHeading id="recent" :label="t('Recent', '最近')" :folded="folded.recent" @toggle="fold('recent')" />
       <template v-if="!folded.recent">
         <ul class="space-y-px" data-testid="history">
           <li
@@ -306,19 +317,10 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
           </li>
         </ul>
         <button
-          v-if="entries.length > limit"
-          class="flex h-row w-full items-center rounded-control pl-4 pr-2.5 text-left text-ui text-dim hover:bg-hover hover:text-fg max-md:h-11"
-          :aria-expanded="showAll"
-          data-testid="recent-more"
-          @click="showAll = !showAll"
-        >
-          {{ showAll ? t('Show less', '收起') : t('Show more', '展开显示') }}
-        </button>
-        <button
-          v-if="next && (showAll || entries.length <= limit)"
+          v-if="next || entries.length > recentPreview"
           class="flex h-row w-full items-center rounded-control pl-4 text-ui text-dim hover:bg-hover hover:text-fg disabled:opacity-50 max-md:h-11"
-          data-testid="recent-load-more" :disabled="busy" @click="more"
-        >{{ t('Load more', '加载更多') }}</button>
+          data-testid="recent-load-more" :disabled="busy" @click="pageRecents"
+        >{{ previewing || next ? t('Load more', '加载更多') : t('Show less', '收起') }}</button>
         <p v-if="error" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
         <!-- Row-shaped placeholders while this daemon's history loads (refresh,
              switch, project change), so no empty state flashes first. -->

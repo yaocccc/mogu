@@ -49,7 +49,6 @@ type SidebarContext struct {
 	ProjectCwd   string
 	ProjectCount int
 
-	HistoryLabel   string
 	History        []string
 	HistoryHovered []bool
 	HistoryOffset  int
@@ -74,7 +73,7 @@ type SidebarLayout struct {
 	// UsageRow is the pinned footer row (daemon selector and plan usage; see
 	// SidebarFooterGeometry), or -1 when the sidebar is too low.
 	NewRow, Capacity, UsageRow                                     int
-	HistoryRow, HistoryStart, HistoryCount, HistoryOffset          int
+	HistoryStart, HistoryCount, HistoryOffset                      int
 	PluginRow, PluginStart, PluginCount, PluginOffset, PluginTotal int
 }
 
@@ -121,7 +120,7 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		ProjectRow: projectRow, UsageRow: usageRow,
 		PluginRow: pluginRow, PluginStart: pluginRow + 1, PluginCount: pluginCount, PluginTotal: pluginTotal,
 		PluginOffset: min(max(0, context.PluginScroll), pluginTotal-pluginCount),
-		HistoryRow:   historyStart - 1, HistoryStart: historyStart, HistoryCount: historyCount,
+		HistoryStart: historyStart, HistoryCount: historyCount,
 		HistoryOffset: min(max(0, context.HistoryOffset), max(0, len(context.History)-historyCount)),
 		NewRow:        newRow,
 		Capacity:      capacity,
@@ -239,9 +238,6 @@ func (v *sidebarView) listWidth(total, visible int) (int, bool) {
 }
 
 func (v *sidebarView) history() {
-	if v.ctx.HistoryLabel != "" {
-		v.rows = append(v.rows, v.cell(paint(v.ctx.HistoryLabel, v.theme.Dim)))
-	}
 	v.padTo(v.layout.HistoryStart)
 	historyRows := v.layout.HistoryCount * SidebarHistoryRows
 	contentWidth, scrollbar := v.listWidth(len(v.ctx.History), v.layout.HistoryCount)

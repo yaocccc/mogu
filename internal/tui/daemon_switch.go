@@ -50,7 +50,7 @@ type daemonScope struct {
 	cwd, launchCwd, localCwd  string
 	needCwd                   bool
 	recent                    []proto.SessionSummary
-	recentTotal               int
+	recentPages               recentPager
 	running                   []proto.SessionInfo
 	hidden                    map[string]bool
 	dirs                      []string
@@ -87,7 +87,7 @@ func (m *Model) currentScope() *daemonScope {
 	return &daemonScope{
 		key: m.daemonKey(), url: m.daemonURL, local: m.opts.DaemonLocal, info: m.info, tabs: m.tabs, cur: m.cur,
 		cwd: m.opts.Cwd, launchCwd: m.launchCwd, localCwd: m.localCwd, needCwd: m.needCwd,
-		recent: m.recent, recentTotal: m.recentTotal, projects: m.projects, selected: m.selected,
+		recent: m.recent, recentPages: m.recentPages, projects: m.projects, selected: m.selected,
 		running: m.running, hidden: m.hidden, dirs: m.dirs, skew: m.skew,
 		projectsKnown: m.projectsKnown, askedSetup: m.askedSetup,
 		startup: m.startup, startupHistory: m.startupHistory,
@@ -98,6 +98,7 @@ func (m *Model) currentScope() *daemonScope {
 
 func (m *Model) parkScope() *daemonScope {
 	s := m.currentScope()
+	s.recentPages.cancel()
 	s.cards = make(map[*tab]parkedCard)
 	for _, t := range m.listedTabs() {
 		s.cards[t] = parkedCard{title: m.tabName(t), status: m.cardStatus(t), backend: m.cardBackend(t), started: t.runStarted()}
@@ -109,7 +110,8 @@ func (m *Model) loadScope(s *daemonScope) {
 	m.daemonURL, m.opts.DaemonLocal, m.info = s.url, s.local, s.info
 	m.tabs, m.cur = s.tabs, s.cur
 	m.opts.Cwd, m.launchCwd, m.localCwd, m.needCwd = s.cwd, s.launchCwd, s.localCwd, s.needCwd
-	m.recent, m.recentTotal = s.recent, s.recentTotal
+	m.recent, m.recentPages = s.recent, s.recentPages
+	m.recentPages.cancel()
 	m.projects, m.selected = s.projects, s.selected
 	m.running, m.dirs, m.skew = s.running, s.dirs, s.skew
 	m.projectsKnown, m.askedSetup = s.projectsKnown, s.askedSetup

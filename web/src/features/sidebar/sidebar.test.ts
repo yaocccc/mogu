@@ -15,7 +15,7 @@ import {
   projectIndex,
   ringDash,
   RING_RADIUS,
-  recentLimit, stateOf,
+  stateOf,
   stepTone,
   threadRows,
   TODO_ROWS,
@@ -95,15 +95,6 @@ describe('RECENTS threads', () => {
     ])
     const keys = out.map((e) => e.key)
     expect(new Set(keys).size).toBe(keys.length)
-  })
-
-  it('shows fewer recent rows in a short window, between three and ten', () => {
-    expect(recentLimit(0, 33)).toBe(10) // height unknown
-    expect(recentLimit(750, 33)).toBe(10) // a 900px window
-    expect(recentLimit(450, 33)).toBe(6) // a 600px window
-    expect(recentLimit(380, 33)).toBe(4)
-    expect(recentLimit(250, 33)).toBe(3) // never fewer than three
-    expect(recentLimit(600, 41)).toBe(8) // taller rows on phones
   })
 
   it('lists running sessions without a file in the same directory only', () => {
@@ -314,7 +305,9 @@ it('debounces indexed search, scopes it on the daemon and refreshes title matche
   const input = picker.get('[data-testid="resume-filter"]')
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '/p', indexed: true, limit: 20 })
   await env.reply(Methods.SessionsList, { total: 601, sessions: [sum('/a')], next: 'more', discovery: [{ instance: 'pi' }, { instance: 'cx' }] })
-  expect(picker.get('[data-testid="resume-count"]').text()).toBe('1/601')
+  // Neither a loaded/total count nor a load button: scrolling fetches more.
+  expect(picker.find('[data-testid="resume-count"]').exists()).toBe(false)
+  expect(picker.find('[data-testid="resume-load-more"]').exists()).toBe(false)
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
   await input.setValue('need')
   await input.setValue(' needle ')
@@ -330,7 +323,7 @@ it('debounces indexed search, scopes it on the daemon and refreshes title matche
   env.sock().reply(stale.id!, { total: 1, sessions: [sum('/stale')] })
   await flush()
   expect(picker.text()).toContain('Searching')
-  expect(picker.get('[data-testid="resume-count"]').text()).toBe('0/0')
+  expect(picker.findAll('[role="option"]')).toHaveLength(0)
   const before = env.sock().sent.length
   env.sock().event('sessions.changed', {})
   await flush()
@@ -352,24 +345,39 @@ it('appends pages on demand, preserves them on background refresh and restarts a
   const params = { cwd: '/p', indexed: true, limit: 20 }
   const first = { total: 3, next: 'page2', sessions: [sum('/a')] }
   await env.reply(Methods.SessionsList, first)
-  await picker.get('[data-testid="resume-load-more"]').trigger('click')
+  // Opening the dialog fetches one page only. Scrolling to the end appends
+  // the next one, once, however many scroll events arrive meanwhile.
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  const box = picker.get('[role="listbox"]')
+  await box.trigger('wheel', { deltaY: -40 })
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  const before = env.sock().sent.length
+  await box.trigger('scroll')
+  await box.trigger('scroll')
+  await box.trigger('wheel', { deltaY: 40 })
+  expect(env.sock().sent.slice(before).filter(f => f.method === Methods.SessionsList)).toHaveLength(1)
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...params, cursor: 'page2' })
   env.sock().event('sessions.changed', {})
   await vi.advanceTimersByTimeAsync(200)
   await env.reply(Methods.SessionsList, { total: 3, sessions: [sum('/b')], next: 'page3' })
   expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
   await env.reply(Methods.SessionsList, first)
-  expect(picker.get('[data-testid="resume-count"]').text()).toBe('2/3')
+  expect(picker.findAll('[role="option"]')).toHaveLength(2)
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
-  await picker.get('[data-testid="resume-load-more"]').trigger('click')
+  // Down at the last row fetches the next page rather than wrapping to the top.
+  const input = picker.get('[data-testid="resume-filter"]')
+  await input.trigger('keydown', { key: 'ArrowDown' })
+  await input.trigger('keydown', { key: 'ArrowDown' })
+  expect(picker.get('[aria-selected="true"]').attributes('data-index')).toBe('1')
   const third = env.pending(Methods.SessionsList)!
   expect(third.params).toEqual({ ...params, cursor: 'page3' })
   await env.fail(Methods.SessionsList, 'unavailable', 'list_changed')
   expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
   await env.reply(Methods.SessionsList, { total: 1, sessions: [sum('/latest')] })
-  expect(picker.get('[data-testid="resume-count"]').text()).toBe('1/1')
+  expect(picker.findAll('[role="option"]')).toHaveLength(1)
   expect(picker.get('[role="option"]').text()).toContain('latest')
-  expect(picker.find('[data-testid="resume-load-more"]').exists()).toBe(false)
+  await picker.get('[role="listbox"]').trigger('scroll')
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
   picker.unmount()
 })
 
@@ -478,7 +486,7 @@ it('groups by exact source across pages and projects, retaining search and shari
   // Switching backend while following a cursor must not restart or lose the request.
   await input.trigger('keydown', { key: 'Tab' })
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
-  await picker.get('[data-testid="resume-load-more"]').trigger('click')
+  await picker.get('[role="listbox"]').trigger('scroll')
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, cursor: 'more' })
   await env.reply(Methods.SessionsList, { sessions: [
     sum('/elsewhere', { cwd: '/q', source: 'archived', selectedRoute: 'r3', name: 'Find cross-project' }),
@@ -570,7 +578,7 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
   await env.reply(Methods.SessionsList, { sessions: [first], next: 'page2' })
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
   expect(picker.find(skeleton).exists()).toBe(false)
-  await picker.get('[data-testid="resume-load-more"]').trigger('click')
+  await picker.get('[role="listbox"]').trigger('scroll')
   expect(clear.attributes('disabled')).toBeDefined()
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '', limit: 20, indexed: true, hidden: true, cursor: 'page2' })
   await env.reply(Methods.SessionsList, { sessions: [first, second, unsupported] })
@@ -901,17 +909,45 @@ describe('Sidebar component', () => {
     const params = { cwd: '/p', indexed: true, limit: 20 }
     expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
     env.sock().event('sessions.live', { sessions: [live('h', '/p/running', 'working', { cwd: '/p', title: 'In progress' })] })
-    await env.reply(Methods.SessionsList, { sessions: Array.from({ length: 20 }, (_, i) => sum('/p/' + i)), next: 'more', total: 21 })
+    await env.reply(Methods.SessionsList, { sessions: Array.from({ length: 20 }, (_, i) => sum('/p/' + i)), next: 'more', total: 22 })
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
-    expect(w.get('[data-testid="recent-count"]').text()).toBe('20/21')
+    expect(w.find('[data-testid="recent-count"]').exists()).toBe(false)
     expect(w.text()).toContain('In progress')
-    await w.get('[data-testid="recent-more"]').trigger('click')
-    await w.get('[data-testid="recent-load-more"]').trigger('click')
-    expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...params, cursor: 'more' })
-    await env.reply(Methods.SessionsList, { sessions: [sum('/p/running')], total: 21 })
-    expect(w.get('[data-testid="recent-count"]').text()).toBe('21/21')
+    const button = w.get('[data-testid="recent-load-more"]')
+    expect(button.text()).toBe('Load more')
+    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(5)
+    const list = w.get('[data-testid="sidebar-list"]')
+    const el = list.element as HTMLElement
+    // Reaching the bottom never fetches a page; only the button does.
+    el.scrollTop = 100
+    await list.trigger('scroll')
+    await list.trigger('wheel', { deltaY: 40 })
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    await button.trigger('click')
     expect(w.findAll('[data-testid="history-row"]')).toHaveLength(21)
-    expect(w.find('[data-testid="recent-load-more"]').exists()).toBe(false)
+    expect(button.text()).toBe('Load more')
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(env.sock().sent.filter(f => f.method === Methods.SessionsList && (f.params as { cursor?: string } | undefined)?.cursor)).toHaveLength(1)
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...params, cursor: 'more' })
+    expect(button.attributes('disabled')).toBeDefined()
+    await env.reply(Methods.SessionsList, { sessions: [sum('/p/running'), sum('/p/last')], total: 22 })
+    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(22)
+    expect(button.text()).toBe('Show less')
+    await button.trigger('click')
+    expect(el.scrollTop).toBe(0)
+    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(5)
+    expect(w.text()).toContain('In progress')
+    expect(button.text()).toBe('Load more')
+    await list.trigger('scroll')
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    // Reveal the first page again, then request the next page.
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...params, cursor: 'more' })
+    await env.reply(Methods.SessionsList, { sessions: [sum('/p/running'), sum('/p/last')], total: 22 })
+    expect(button.text()).toBe('Show less')
     w.unmount()
   })
 
@@ -945,8 +981,8 @@ describe('Sidebar component', () => {
     expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
     expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Recent', 'Active'])
     expect(w.findAll('[data-testid="active-row"]').map(r => r.attributes('data-state'))).toEqual(['working', 'waiting', 'working'])
-    // The heading counts the section's rows on its right.
-    expect(w.get('[data-testid="recent-count"]').text()).toBe(String(w.findAll('[data-testid="session-entry"]').length))
+    // RECENTS is paged: its heading shows no count.
+    expect(w.find('[data-testid="recent-count"]').exists()).toBe(false)
 
     // Viewing Root adds no second row to RECENTS, and RECENTS never marks the
     // viewed session: only its ACTIVE row is highlighted.
@@ -977,7 +1013,7 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
-  it('lists ten recent sessions until "Show more", keeping the viewed and busy ones in sight', async () => {
+  it('previews five recent sessions and expands a single page without another request', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
     const Sidebar = (await import('./Sidebar.vue')).default
@@ -988,23 +1024,19 @@ describe('Sidebar component', () => {
     await env.reply(Methods.SessionsList, { sessions: names.map((n) => sum('/s/' + n + '.jsonl', { name: n })) })
     await nextTick()
     const titles = () => w.findAll('[data-testid="history-title"]').map((r) => r.text())
-    // The first ten, plus the one that is working further down.
-    expect(titles()).toEqual([...names.slice(0, 10), 'S13'])
-    const more = w.get('[data-testid="recent-more"]')
-    expect(more.text()).toBe('Show more')
-    // Viewing one beyond the first ten does not pull it into RECENTS: it is in ACTIVE.
+    expect(titles()).toEqual(names.slice(0, 5))
+    const button = w.get('[data-testid="recent-load-more"]')
+    await button.trigger('click')
+    expect(titles()).toEqual(names)
+    expect(button.text()).toBe('Show less')
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    // Viewing one adds no second RECENTS row: it is in ACTIVE.
     env.sessions.openSession({ session: '', file: '/s/S12.jsonl', cwd: '/home/u/proj' })
     await nextTick()
-    expect(titles()).toEqual([...names.slice(0, 10), 'S13'])
-    await more.trigger('click')
     expect(titles()).toEqual(names)
-    expect(w.get('[data-testid="recent-more"]').text()).toBe('Show less')
-    await w.get('[data-testid="recent-more"]').trigger('click')
-    expect(titles()).toHaveLength(11)
     // Each section folds from its heading and remembers it.
     await w.get('[data-testid="recent-fold"]').trigger('click')
     expect(w.find('[data-testid="history"]').exists()).toBe(false)
-    expect(w.find('[data-testid="recent-more"]').exists()).toBe(false)
     expect(w.get('[data-testid="recent-fold"]').attributes('aria-expanded')).toBe('false')
     expect(w.findAll('[data-testid="active-row"]')).toHaveLength(2)
     await w.get('[data-testid="active-fold"]').trigger('click')
@@ -1012,14 +1044,13 @@ describe('Sidebar component', () => {
     expect(w.get('[data-testid="active-fold"]').text()).toContain('2') // the count while folded
     await w.get('[data-testid="active-fold"]').trigger('click')
     await w.get('[data-testid="recent-fold"]').trigger('click')
-    expect(titles()).toHaveLength(11)
-    // Ten or fewer: no button.
+    expect(titles()).toEqual(names)
+    // A refresh replaces the loaded rows.
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(400)
     await env.reply(Methods.SessionsList, { sessions: names.slice(0, 10).map((n) => sum('/s/' + n + '.jsonl', { name: n })) })
     await nextTick()
     expect(w.findAll('[data-testid="session-entry"]')).toHaveLength(10)
-    expect(w.find('[data-testid="recent-more"]').exists()).toBe(false)
     // Both the background run and the viewed session stay in ACTIVE after leaving history.
     expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['S13', 'S12'])
     w.unmount()

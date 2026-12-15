@@ -1,5 +1,5 @@
 // Sidebar: projects (set up, add with path completion, pin, switch), RECENTS
-// (history threads with rename/delete and "Show more"), ACTIVE (sessions viewed
+// (history threads with rename/delete and paging), ACTIVE (sessions viewed
 // in this page, any project, with state dots and an instant close),
 // single-line Todo with hover details, the working sweep, plan usage rings,
 // two pages choosing projects independently, and the phone drawer.
@@ -403,10 +403,9 @@ test('projects, RECENTS threads, Todo and the working sweep', async () => {
   const order = await page.evaluate(() => document.querySelector('[data-testid="active"]').compareDocumentPosition(document.querySelector('[data-testid="history"]')) & Node.DOCUMENT_POSITION_PRECEDING)
   assert.ok(order, 'ACTIVE sits below RECENTS')
   assert.match(await page.getByTestId('active-label').innerText(), /^(ACTIVE|Active|活跃)$/)
-  // Each heading counts its rows; the whole heading row folds the list.
+  // Only ACTIVE shows a count. Both headings fold their lists.
   assert.equal(await page.getByTestId('active-count').innerText(), String(await page.getByTestId('active-row').count()))
-  // RECENTS counts every row, also those behind "Show more".
-  assert.ok(Number(await page.getByTestId('recent-count').innerText()) >= (await page.getByTestId('session-entry').count()))
+  assert.equal(await page.getByTestId('recent-count').count(), 0)
   // The viewed row: a quiet background; its title keeps the normal weight.
   const viewedTitle = await page.locator('[data-testid="active-row"]:has([data-active="true"]) [data-testid="active-title"]').evaluate((e) => getComputedStyle(e).fontWeight)
   assert.ok(Number(viewedTitle) < 500, 'the viewed title is bold: ' + viewedTitle)
@@ -921,7 +920,7 @@ test("another project's session stays on ACTIVE with its project's name; × neve
   await context.close()
 })
 
-test('RECENTS shows ten until "Show more"; ACTIVE restores the selection and tracks work', async () => {
+test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE restores the selection and tracks work', async () => {
   const { context, page, errors } = await site.open()
   await ensureProjects(page)
   await chooseProject(page, 'proj')
@@ -935,26 +934,16 @@ test('RECENTS shows ten until "Show more"; ACTIVE restores the selection and tra
   }
   assert.equal(new Set(files).size, 11, 'each new session joins ACTIVE once')
   assert.equal(await page.getByTestId('active-row').count(), initial + 11)
-  await page.getByTestId('recent-more').waitFor({ timeout: 15000 })
-  const shown = await page.getByTestId('history').locator(':scope > li').count()
-  assert.ok(shown <= 12, 'about ten rows until "Show more": ' + shown)
-  await page.getByTestId('recent-more').click()
-  assert.ok((await page.getByTestId('history').locator(':scope > li').count()) > shown, '"Show more" lists the rest')
-  await page.getByTestId('recent-more').click()
-  // A short window shows fewer recent rows, so ACTIVE stays in reach; a tall one restores its limit.
-  const recentCount = () => page.getByTestId('history').locator(':scope > li').count()
-  const tall = await recentCount()
-  assert.ok(tall > 3 && tall <= 10)
+  const recentCount = () => page.getByTestId('history-row').count()
+  const more = page.getByTestId('recent-load-more')
+  await more.waitFor({ timeout: 15000 })
+  assert.equal(await recentCount(), 5)
+  await more.click()
+  await until(async () => (await recentCount()) >= files.length, 15000, 'all eleven new sessions appear on the first page')
   await page.setViewportSize({ width: 1440, height: 560 })
-  await until(async () => (await recentCount()) < tall, 5000, 'fewer rows in a short window')
-  const short = await recentCount()
-  // The header holds search and New session beside the project, leaving room for up to seven.
-  assert.ok(short >= 3 && short <= 7, 'rows in a 560px window: ' + short)
+  assert.ok((await recentCount()) >= files.length, 'short windows scroll rather than truncate history')
   await shot(page, 'sidebar-short-window')
-  await page.setViewportSize({ width: 1440, height: 380 })
-  await until(async () => (await recentCount()) === 3, 5000, 'never fewer than three')
   await page.setViewportSize({ width: 1440, height: 900 })
-  await until(async () => (await recentCount()) === tall, 5000, 'the taller viewport restores its limit')
 
   // Of these idle sessions, only the current one reopens.
   await page.reload()
@@ -962,7 +951,6 @@ test('RECENTS shows ten until "Show more"; ACTIVE restores the selection and tra
   const restored = await page.getByTestId('active-entry').evaluateAll(rows => rows.map(row => row.title))
   assert.deepEqual(restored.filter(file => files.includes(file)), [files.at(-1)])
   const view = async (file) => {
-    if (!(await recentRowOf(page, file).count())) await page.getByTestId('recent-more').click()
     await recentRowOf(page, file).getByTestId('session-entry').click()
     await activeRowOf(page, file).waitFor({ timeout: 10000 })
   }

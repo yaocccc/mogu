@@ -25,11 +25,26 @@ func resumeEdited(m *Model, p *popup) tea.Cmd {
 	m.popupVersion++
 	p.version = m.popupVersion
 	p.resumePages, p.nextPage = nil, ""
-	p.resumeBusy, p.resumeDirty, p.resumeMore, p.resumeRestart = true, false, false, false
+	p.resumeBusy, p.resumeDirty, p.resumeRestart = true, false, false
 	p.options = []option{{label: m.tr("Searching…", "搜索中…"), disabled: true}}
 	p.help = m.resumeHint(p)
 	msg := resumeSearch{p.version}
 	return tea.Tick(180*time.Millisecond, func(time.Time) tea.Msg { return msg })
+}
+
+// resumeAhead is how close to the last loaded row downward navigation
+// must come before the next page is requested.
+const resumeAhead = 3
+
+// resumeScrolled fetches the next page after moving down near the end of the
+// loaded rows. A request in flight absorbs further scrolling; nothing is
+// queued, so repeated wheel events cannot chain several pages.
+func (m *Model) resumeScrolled(p *popup, delta int) tea.Cmd {
+	if delta <= 0 || p == nil || p.tag != "resume" || p.nextPage == "" || p.resumeBusy || p.selected < len(p.visible())-resumeAhead {
+		return nil
+	}
+	p.resumeScanned, p.resumeRestart = nil, false
+	return m.resumePage(p, p.nextPage)
 }
 
 // A change event can be a title update for a different client. Revalidate
@@ -52,7 +67,6 @@ func (m *Model) refreshChangedResume() tea.Cmd {
 // Replace a refreshed page in place. Only revisit earlier pages that still
 // lack titles; a query's pending flag covers its entire search scope.
 func (p *popup) mergeResumePage(cursor string, v proto.SessionsListResult, options []option) int {
-	p.resumeTotal = v.Total
 	at := slices.IndexFunc(p.resumePages, func(page resumeChunk) bool { return page.cursor == cursor })
 	if at < 0 {
 		if cursor == "" {

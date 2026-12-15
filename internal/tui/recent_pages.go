@@ -1,0 +1,169 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+// The foreground and a parked workspace each own their own cursor chain.
+// Only scroll input may extend it; change hints refresh already loaded pages.
+type recentPager struct {
+	pages []recentChunk
+	next  string
+
+	version             uint64
+	cursor              string
+	busy, more, refresh bool
+}
+
+type recentChunk struct {
+	cursor  string
+	start   int
+	pending bool
+}
+
+func (p *recentPager) cancel() {
+	p.busy, p.more, p.refresh = false, false, false
+}
+
+func (m *Model) moreRecent() tea.Cmd {
+	p := &m.recentPages
+	if m.workspace != nil {
+		p = &m.workspace.recentPages
+	}
+	if p.next == "" {
+		return nil
+	}
+	if p.busy {
+		p.more = p.cursor != p.next
+		return nil
+	}
+	return m.loadRecent(m.workspace, p.next)
+}
+
+// A nil scope means the foreground connection (even when a different
+// daemon owns the sidebar). Watch requests never use that connection.
+func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
+	p, cwd, logical := &m.recentPages, m.opts.Cwd, m.logical
+	var w *daemonWatch
+	if s != nil {
+		w = m.watches[s.key]
+		if w == nil || w.conn == nil {
+			return nil
+		}
+		p, cwd, logical = &s.recentPages, s.cwd, slices.Contains(s.info.Features, proto.FeatureLogicalSessions)
+	} else if m.conn == nil {
+		return nil
+	}
+	if p.busy {
+		if s != nil || p.version == m.historyVersion {
+			p.refresh = true
+			return nil
+		}
+		// A newer refresh invalidated the in-flight reply. Preserve the
+		// user's scroll intent until the first page validates its cursor.
+		p.more = p.more || p.cursor != "" && p.cursor == p.next
+		p.refresh = false
+	}
+	p.busy, p.cursor, p.version = true, cursor, m.historyVersion
+	q := proto.SessionsListParams{Cwd: cwd, Indexed: logical, Limit: sessionPageSize, Cursor: cursor}
+	if s == nil {
+		return m.call(request{method: proto.MethodSessionsList, version: p.version, cwd: cwd, cursor: cursor}, q)
+	}
+	life, c := m.ctx, w.conn
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(life, 10*time.Second)
+		defer cancel()
+		v := watchRecentMsg{watch: w, cursor: cursor, cwd: cwd}
+		v.err = c.Call(ctx, proto.MethodSessionsList, q, &v.list)
+		return v
+	}
+}
+
+type watchRecentMsg struct {
+	watch  *daemonWatch
+	cursor string
+	cwd    string
+	list   proto.SessionsListResult
+	err    error
+}
+
+func (m *Model) watchRecentReady(v watchRecentMsg) tea.Cmd {
+	s := m.parked[v.watch.item.key]
+	// Drop replies superseded by a reconnect, a project change or a cancel.
+	if s == nil || m.watches[s.key] != v.watch || s.cwd != v.cwd || !s.recentPages.busy || s.recentPages.cursor != v.cursor {
+		return nil
+	}
+	if v.err != nil {
+		return m.recentFailed(s, v.cursor, v.err)
+	}
+	return m.mergeRecent(s, v.cursor, v.list)
+}
+
+func (m *Model) recentFailed(s *daemonScope, cursor string, err error) tea.Cmd {
+	p := &m.recentPages
+	if s != nil {
+		p = &s.recentPages
+	}
+	p.cancel()
+	var e *proto.Error
+	if cursor != "" && errors.As(err, &e) && e.Reason == "list_changed" {
+		p.next, p.pages = "", nil
+		return m.loadRecent(s, "")
+	}
+	return nil
+}
+
+func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListResult) tea.Cmd {
+	p, rows := &m.recentPages, &m.recent
+	if s != nil {
+		p, rows = &s.recentPages, &s.recent
+	}
+	p.busy = false
+	at := slices.IndexFunc(p.pages, func(page recentChunk) bool { return page.cursor == cursor })
+	m.updateRecents(func() {
+		if at < 0 {
+			if cursor == "" {
+				*rows = nil
+			}
+			at = len(p.pages)
+			p.pages = append(p.pages, recentChunk{cursor: cursor, start: len(*rows)})
+		}
+		page := &p.pages[at]
+		page.pending = l.TitlesPending
+		end := page.start + len(l.Sessions)
+		// An unchanged next cursor authenticates the remaining pages.
+		if at+1 < len(p.pages) && p.pages[at+1].cursor == l.Next && p.pages[at+1].start == end {
+			copy((*rows)[page.start:end], l.Sessions)
+		} else {
+			if at+1 < len(p.pages) || p.next != l.Next {
+				p.more = false // queued input belonged to a different cursor
+			}
+			p.pages = p.pages[:at+1]
+			*rows = append((*rows)[:page.start], l.Sessions...)
+			p.next = l.Next
+		}
+	})
+	m.choice = min(m.choice, m.sideChoices().last())
+	if p.refresh {
+		p.refresh = false
+		return m.loadRecent(s, "")
+	}
+	for _, page := range p.pages[at+1:] {
+		if page.pending {
+			return m.loadRecent(s, page.cursor)
+		}
+	}
+	if p.more {
+		p.more = false
+		if p.next != "" {
+			return m.loadRecent(s, p.next)
+		}
+	}
+	return nil
+}

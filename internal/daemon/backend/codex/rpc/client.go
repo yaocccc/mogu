@@ -35,6 +35,8 @@ type RemoteError struct {
 	Code int64
 	// Only a diagnostic hint for thread/delete, never ownership evidence.
 	ThreadReferenced bool
+	// Exact thread/read diagnostic for the requested ID, not proof of absence.
+	ThreadNotLoaded bool
 }
 
 func (e *RemoteError) Error() string { return fmt.Sprintf("codex app-server error %d", e.Code) }
@@ -62,12 +64,13 @@ type Client struct {
 	stopOnce, killOnce sync.Once
 }
 type pendingCall struct {
-	reply   chan response
-	writing bool // guarded by Client.mu; reject replies to an ID still queued for the pipe
+	reply        chan response
+	threadReadID string
+	writing      bool // guarded by Client.mu; reject replies to an ID still queued for the pipe
 }
 type response struct {
 	result json.RawMessage
-	err    error
+	err    *RemoteError
 }
 
 // Start checks initialize.codexHome against the configured home. The
@@ -240,6 +243,10 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 	id := c.next
 	ch := make(chan response, 1)
 	call := &pendingCall{reply: ch}
+	if method == "thread/read" {
+		p, _ := params.(map[string]any)
+		call.threadReadID, _ = p["threadId"].(string)
+	}
 	c.pending[id] = call
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
