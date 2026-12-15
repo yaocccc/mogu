@@ -7,6 +7,8 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
@@ -29,8 +31,47 @@ func (m *Model) cycleBackend(t *tab, dir int) {
 	m.filterBackend(t, nextFilter(filters, t.footer.backend, dir))
 }
 func (m *Model) filterBackend(t *tab, id string) {
-	t.footer.backend, t.footer.backendReady, t.footer.menu = id, true, 0
+	t.footer.backend, t.footer.backendReady, t.footer.menu, t.footer.focus = id, true, 0, 0
 	m.focusFooterModel(t)
+	if saved := m.savedModelGroup(); saved == nil || *saved != id {
+		m.saveModelGroup(id)
+	}
+}
+
+// rememberInitialGroup saves the group shown when nothing is saved yet, so
+// choosing a model or closing keeps it (All included) for the next open.
+// A loading catalog or a single backend has no real group to remember.
+func (m *Model) rememberInitialGroup(t *tab) {
+	f := &t.footer
+	if m.routes && f.pinned && f.backendReady && m.savedModelGroup() == nil && m.backendFilters(t) != nil {
+		m.saveModelGroup(f.backend)
+	}
+}
+
+func (m *Model) saveModelGroup(id string) {
+	m.modelGroup = &id
+	if err := config.SaveModelGroup(id); err != nil {
+		m.warn(m.tr("Could not save model group", "模型分组偏好保存失败"))
+	}
+}
+
+// savedModelGroup is the last backend group used in any tab.
+func (m *Model) savedModelGroup() *string {
+	if !m.modelGroupRead {
+		m.modelGroup, _ = config.ModelGroup()
+		m.modelGroupRead = true
+	}
+	return m.modelGroup
+}
+
+// initialGroup prefers the remembered group while it is still offered,
+// then the selected route's backend.
+func (m *Model) initialGroup(t *tab, rows []proto.ModelRoute) string {
+	if g := m.savedModelGroup(); g != nil && (*g == "" || slices.ContainsFunc(rows, func(r proto.ModelRoute) bool { return r.BackendID == *g })) {
+		return *g
+	}
+	selected, _ := m.selectedRoute(t)
+	return selected.BackendID
 }
 
 type pickerFilter struct{ id, label string }

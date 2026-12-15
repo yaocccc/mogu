@@ -63,7 +63,7 @@ Archiving retains native history and the draft. Permanent deletion clears the dr
 
 ### Routed sessions
 
-In `/model`, use Tab / Shift+Tab to filter backends, Up / Down and Enter to select a model, and Left / Right to adjust thinking. The panel shows the active and next selections separately when they differ. Thinking preferences are restored for each daemon, backend instance, provider and model; without a preference the browser tries `high`, `medium`, then `xhigh` if supported. When the active route offers native Codex speeds, the saved choice applies only to `next`; `auto` clears it. Pi Fastmode speeds come from the extension.
+In `/model` (or Ctrl+L if the browser allows it), use Tab / Shift+Tab or, in the model list, Left / Right to cycle backend groups; the group is remembered and never changes the model. Up / Down also reach the Thinking and Fastmode rows, where Left / Right adjust only that row. Thinking is a stepped slider you can click or drag; click a Fastmode option. Space applies and keeps the panel open, Enter applies and closes, Esc only closes. The panel shows the active and next selections separately when they differ. Thinking preferences are restored for each daemon, backend instance, provider and model; without a preference the browser tries `high`, `medium`, then `xhigh` if supported. When the active route offers native Codex speeds, the saved choice applies only to `next`; `auto` clears it. Pi Fastmode speeds come from the extension.
 
 When the daemon supports `nativeHandoff`, the model choice is local to this view. Sending on the same instance continues the current session; sending on another creates a new native session, even on a return trip. Only the sending view follows. The target's first ordinary user message can contain an excerpt of public conversation text, including sensitive code or other material. Earlier images, tool output and private reasoning are excluded. The original stays in RECENTS. Codex may ask for approval in the new session before it acknowledges the first message. A changed route during a run queues the turn; cancelling before dispatch prevents the handoff. See [backend choice and privacy](../docs/guide.md#choosing-backends).
 
@@ -145,7 +145,7 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 每个项目的新会话和已有会话各有草稿，首次发送才创建新会话。输入 `/` 找命令，`@` 补全项目文件（文件名优先）。可粘贴、拖放或附加 PNG、JPEG、GIF、WebP，合计最多 8 MiB。浏览器存储空间足够时，刷新页面可保留未发送的文字。图片只留在页面内存中，刷新后无法找回。页面启动时会请求删除旧版 IndexedDB 图片库 `mogu-input-images`。
 
-在 `/model` 中用 Tab / Shift+Tab 切换后端筛选、↑↓ 与 Enter 选模、←→ 调整思考档位。当前与下轮选项不同时分别显示。思考档位按 daemon、实例、提供方和模型恢复；没有偏好时依次尝试支持的 `high`、`medium`、`xhigh`。原生 Codex 速度仅对仍支持该档位的 `next` 生效，`auto` 清除偏好；Pi Fastmode 由扩展提供。
+在 `/model`（浏览器放行时也可按 Ctrl+L）中，用 Tab / Shift+Tab 或在模型列表按 ←→ 循环切换后端分组；分组会被记住，不改变模型。↑↓ 也可移到 Thinking 与 Fastmode 行，在行上 ←→ 只调整该行。Thinking 为分档滑条，可点击或拖动；Fastmode 点选。Space 应用并留在面板，Enter 应用并关闭，Esc 只关闭。当前与下轮选项不同时分别显示。思考档位按 daemon、实例、提供方和模型恢复；没有偏好时依次尝试支持的 `high`、`medium`、`xhigh`。原生 Codex 速度仅对仍支持该档位的 `next` 生效，`auto` 清除偏好；Pi Fastmode 由扩展提供。
 
 支持 `nativeHandoff` 时，模型选择只影响此视图。同实例继续原会话，跨实例或切回时创建独立会话，只有发起视图跟随。目标收到的第一条普通用户消息可能包含公开对话节选及敏感代码，不复制旧图片、工具输出或内部推理。原会话仍在「最近」。Codex 可能在确认收到首条消息前，先在新会话中请求审批。运行中切换路由会把输入排到下一轮，派发前撤销可阻止交接。见[后端与隐私](../docs/guide.zh-CN.md#选择后端)。
 

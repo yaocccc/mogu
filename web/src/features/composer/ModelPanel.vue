@@ -7,17 +7,18 @@ import { daemon } from '@/stores/daemon'
 import { tabMeta, type Tab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { checkModelHost, noUsableModels } from '@/lib/i18nModels'
-import { listStep } from '@/ui/keys'
+import { usePref } from '@/stores/prefs'
 import { Icon, IconButton, Spinner } from '@/ui'
 import ModelOptions from './ModelOptions.vue'
-import { chooseModel, chooseThinking } from './actions'
+import { chooseFast, chooseModel, chooseThinking } from './actions'
+import { cycle, focusedSetting, panelKey, settingRows, type SettingRow } from './panelNav'
 import { fastRow, isOnline, modelKey, previewLevels, shownSettings, sortLevels } from './models'
 import { composer, loadPreview, previewKey } from './state'
 
 /**
  * The model panel: model, thinking level and Fastmode of one tab.
- * ↑/↓ move, Enter applies the model and closes, ←/→ change the thinking
- * level, Tab switches between the enabled models and all models.
+ * Keys as in panelNav; Tab switches between the enabled models and all
+ * models, and the last scope used is remembered on this client.
  */
 const props = defineProps<{ tab: Tab }>()
 const emit = defineEmits<{ close: [] }>()
@@ -29,9 +30,10 @@ const preview = computed(() => composer.previews[previewKey(props.tab)] ?? null)
 const loading = ref(false)
 const failed = ref('')
 const live = ref<{ scoped: ModelInfo[]; models: ModelInfo[]; current: ModelInfo | null; levels: string[] }>({ scoped: [], models: [], current: null, levels: [] })
-const all = ref(false)
+const all = usePref('modelScopeAll', false, v => typeof v === 'boolean')
 const busySetting = ref(false)
 const cursor = ref(0)
+const setting = ref<SettingRow>()
 const root = ref<HTMLElement | null>(null)
 
 let token = 0
@@ -69,11 +71,16 @@ const levels = computed(() => online.value ? live.value.levels
 const fast = computed(() => fastRow(shown.value.model, daemon.fast, online.value, meta.value?.fast))
 const staged = computed(() => !online.value && !!(props.tab.staged.modelId || props.tab.staged.thinking))
 
+const settings = computed(() => settingRows(levels.value, fast.value))
+const focused = computed(() => focusedSetting(settings.value, setting.value))
+
 watch(
   models,
-  (list) => {
-    const i = list.findIndex((m) => modelKey(m) === modelKey(shown.value.model))
-    cursor.value = Math.max(0, i)
+  (list, previous) => {
+    // A refresh keeps the focused model; otherwise the current one.
+    const was = previous?.[cursor.value]
+    const kept = was ? list.findIndex((m) => modelKey(m) === modelKey(was)) : -1
+    cursor.value = kept >= 0 ? kept : Math.max(0, list.findIndex((m) => modelKey(m) === modelKey(shown.value.model)))
   },
   { immediate: true },
 )
@@ -107,36 +114,38 @@ async function refreshLive(request?: number) {
 }
 
 async function level(l: string) {
+  root.value?.focus()
   if (busySetting.value || l === shown.value.thinking) return
   busySetting.value = true
   await chooseThinking(props.tab, l)
   busySetting.value = false
 }
 
-function stepLevel(d: number) {
-  const list = levels.value
-  if (!list.length) return
-  const i = list.indexOf(shown.value.thinking)
-  void level(list[(Math.max(0, i) + d + list.length) % list.length])
+// Switching scope returns focus to the list, so Space applies at once.
+function setScope(value: boolean) {
+  all.value = value
+  setting.value = undefined
+  root.value?.focus()
 }
 
 function onKey(e: KeyboardEvent) {
-  const n = models.value.length
-  const step = listStep(e)
-  if (step && n) cursor.value = (cursor.value + step + n) % n
-  else if (e.key === 'ArrowRight') stepLevel(1)
-  else if (e.key === 'ArrowLeft') stepLevel(-1)
-  else if (e.key === 'Tab' && hasScope.value) all.value = !all.value
-  else if (e.key === 'Enter' && !e.isComposing) {
-    const m = models.value[cursor.value]
-    if (m) void pick(m)
-    else emit('close')
-  } else if (e.key === 'Escape') {
-    e.stopPropagation()
-    emit('close')
-  } else return
-  e.preventDefault()
-  if (step) nextTick(() => root.value?.querySelector(`[data-index="${cursor.value}"]`)?.scrollIntoView({ block: 'nearest' }))
+  panelKey(e, {
+    group: hasScope.value ? () => setScope(!all.value) : undefined,
+    count: models.value.length, settings: settings.value, cursor: cursor.value, setting: focused.value,
+    move: (c, row) => {
+      cursor.value = c
+      setting.value = row
+      root.value?.focus()
+      nextTick(() => root.value?.querySelector(`[data-index="${cursor.value}"]`)?.scrollIntoView?.({ block: 'nearest' }))
+    },
+    pick: (i, close) => void pick(models.value[i], close),
+    step: (row, d) => {
+      const f = fast.value
+      if (row === 'thinking') void level(cycle(levels.value, shown.value.thinking, d))
+      else if (f && !busySetting.value) void (f.chooseNative ?? chooseFast)(cycle(f.levels, f.value, d))
+    },
+    close: () => emit('close'),
+  }, e.target === root.value)
 }
 
 onMounted(() => {
@@ -164,9 +173,9 @@ function label(m: ModelInfo) {
       <span class="text-caption font-semibold uppercase tracking-wide text-muted">{{ t('Model', '模型') }}</span>
       <Spinner v-if="loading || busySetting" class="h-3 w-3" />
       <span class="flex-1" />
-      <div v-if="hasScope" class="flex rounded-control border border-line p-0.5 text-caption">
-        <button class="rounded px-1.5 py-0.5 max-md:px-2.5 max-md:py-1.5" :class="!all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-enabled" @click="all = false">{{ t('Enabled', '已启用') }}</button>
-        <button class="rounded px-1.5 py-0.5 max-md:px-2.5 max-md:py-1.5" :class="all ? 'bg-selected font-medium text-selected-fg' : 'text-muted hover:text-fg'" data-testid="scope-all" @click="all = true">{{ t('All', '全部') }}</button>
+      <div v-if="hasScope" class="flex gap-0.5 text-caption" :title="t('Tab switches the scope', 'Tab 切换范围')">
+        <button class="rounded-control px-1.5 py-0.5 transition-colors max-md:px-2.5 max-md:py-1.5" :class="!all ? 'bg-accent-soft font-medium text-accent' : 'text-muted hover:bg-hover hover:text-fg'" data-testid="scope-enabled" @click="setScope(false)">{{ t('Enabled', '已启用') }}</button>
+        <button class="rounded-control px-1.5 py-0.5 transition-colors max-md:px-2.5 max-md:py-1.5" :class="all ? 'bg-accent-soft font-medium text-accent' : 'text-muted hover:bg-hover hover:text-fg'" data-testid="scope-all" @click="setScope(true)">{{ t('All', '全部') }}</button>
       </div>
       <IconButton icon="x" :size="14" :label="t('Close', '关闭')" class="rounded-control p-1 text-dim hover:bg-hover hover:text-fg max-md:p-2.5" @click="emit('close')" />
     </div>
@@ -183,10 +192,10 @@ function label(m: ModelInfo) {
         :data-index="i"
         :aria-selected="i === cursor"
         class="mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-ui max-md:py-2.5"
-        :class="[i === cursor ? 'bg-selected text-selected-fg' : 'hover:bg-hover', modelKey(m) === modelKey(shown.model) && 'font-medium']"
+        :class="[i === cursor && !focused ? 'bg-selected text-selected-fg' : 'hover:bg-hover', modelKey(m) === modelKey(shown.model) && 'font-medium']"
         :disabled="busySetting"
         :data-model="m.id"
-        @mouseenter="cursor = i"
+        @mouseenter="cursor = i; setting = undefined"
         @click="pick(m)"
       >
         <Icon name="check" :size="13" :class="modelKey(m) === modelKey(shown.model) ? 'text-accent' : 'invisible'" />
@@ -195,6 +204,6 @@ function label(m: ModelInfo) {
       </button>
     </div>
 
-    <ModelOptions :levels="levels" :thinking="shown.thinking" :fast="fast" :busy="busySetting" :staged="staged" :scope-hint="hasScope ? t('Tab scope', 'Tab 切换范围') : ''" @level="level" />
+    <ModelOptions :levels="levels" :thinking="shown.thinking" :fast="fast" :busy="busySetting" :staged="staged" :focused="focused" @focus-row="setting = $event" @level="level" />
   </div>
 </template>

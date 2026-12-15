@@ -186,11 +186,22 @@ func TestFastmodeOnDraftStartsNoPi(t *testing.T) {
 	mustNotContain(t, m, "other")
 	press(t, m, key(tea.KeyTab)) // every available model
 	mustContain(t, m, "other")
+	before := m.cur.staged
+	press(t, m, key(tea.KeyLeft)) // on the list ←→ switch the scope, not thinking
+	mustNotContain(t, m, "other")
+	press(t, m, key(tea.KeyRight))
+	mustContain(t, m, "other")
+	require.That(t, m.cur.staged == before, "switching the scope changed the selection", m.cur.staged)
+	for i := 0; i < 4 && m.cur.footer.focus != 1; i++ {
+		press(t, m, key(tea.KeyDown))
+	}
+	require.That(t, m.cur.footer.focus == 1, "cursor did not reach Thinking")
 	press(t, m, key(tea.KeyLeft)) // thinking: staged only
 	noQueuedRequest(t, d)
 	if m.cur.staged.thinking != "low" {
 		t.Fatal(m.cur.staged)
 	}
+	press(t, m, key(tea.KeyUp)) // back to the list, where alt+← is Fastmode
 	press(t, m, key(tea.KeyLeft, tea.ModAlt))
 	f := req(t, d)
 	var p proto.FastSetParams

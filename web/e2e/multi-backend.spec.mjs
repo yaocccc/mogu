@@ -34,9 +34,9 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
     await page.locator('[data-filter="cx"]').click()
     assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.locator('[data-level="high"]').click()
-    await page.locator('[data-level="high"][aria-pressed="true"]').waitFor()
-    await page.waitForTimeout(250) // settle theme and pill transitions before the shot
+    await page.getByTestId('model-panel').getByRole('slider').press('End')
+    await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor()
+    await page.waitForTimeout(250) // settle theme transitions before the shot
     await shot(page, 'route-filter-codex-dark')
     await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
     await send(page, 'browser codex first')

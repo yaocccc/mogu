@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -108,7 +109,7 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	rows = append(rows, proto.ModelRoute{RouteID: "C", BackendID: "pi", BackendName: "main", Model: "unsafe\x1b[31m", Reason: "denied\x1b[31m\nnow"})
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows[:1]}
 	openRoutedPreview(t, m, d, rows)
-	mustContain(t, m, "全部", "main (pi)", "main (cx)", "denied now", "tab 后端")
+	mustContain(t, m, "全部", "main (pi)", "main (cx)", "denied now", "tab/←→ 后端")
 	mustNotContain(t, m, "[全部]")
 	require.That(t, x.footer.cursor == 1 && x.footer.backend == "", "unselected draft should start in All")
 	m.key(key(tea.KeyTab, tea.ModShift))
@@ -121,9 +122,7 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	x.draftRoute = "B"
 	m.dismissFooter(x)
 	m.openFooter(x)
-	require.That(t, x.footer.backend == "pi" && x.footer.cursor == 0, "wrong default backend")
-	m.key(key(tea.KeyTab))
-	require.That(t, x.footer.backend == "" && x.footer.cursor == 3, "current route not focused in All")
+	require.That(t, x.footer.backend == "" && x.footer.cursor == 3, "remembered All group lost or current route not focused")
 	mustContain(t, m, "│  ▎  shared", "✓    │")
 	m.key(key(tea.KeyTab))
 	require.That(t, x.footer.cursor == 0, "expected first filtered row")
@@ -144,7 +143,7 @@ func TestBackendTabsLayoutAndClicks(t *testing.T) {
 	openRoutedPreview(t, m, d, rows)
 	box, _, _ := m.footerGeom(x)
 	require.That(t, m.filterChrome(x) == 2 && box.w == 40 && box.x+box.w <= m.lay.mainW, box)
-	mustContain(t, m, "全部   Pi   Codex", "2 models", "tab 后端 · ↑↓ 移动 · ⏎ 确认")
+	mustContain(t, m, "全部   Pi   Codex", "2 models", "tab/←→ 后端 · 空格选中 · ⏎ 确认")
 	require.That(t, strings.Contains(strings.Split(screen(m), "\n")[box.y+2], "│  "+strings.Repeat("─", box.w-6)+"  │"), "missing divider below backend tabs")
 	clickAt(t, m, m.lay.mainX+box.x+3+7, box.y+2)
 	require.That(t, x.footer.backend == "" && x.draftRoute == "", "divider click changed backend or model")
@@ -161,6 +160,82 @@ func TestBackendTabsLayoutAndClicks(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 22, Height: 15})
 	mustContain(t, m, "Codex", "Thinking")
 	mustNotContain(t, m, "1 model")
+	noRequest(t, d)
+}
+
+func TestModelGroupRemembered(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	x := m.cur
+	x.draftRoute = "B"
+	reopen := func(fresh bool) {
+		t.Helper()
+		m.dismissFooter(x)
+		if fresh { // a new client reads tui.json again
+			m.modelGroup, m.modelGroupRead = nil, false
+		}
+		m.openFooter(x)
+	}
+	// The catalog arrives after opening; the default waits for it.
+	openRoutedPreview(t, m, d, routeRowsFixture())
+	require.That(t, x.footer.backend == "pi", "unset group should follow the selected route")
+	if g, err := config.ModelGroup(); err != nil || g != nil {
+		t.Fatalf("opening alone saved a group: %v %v", g, err)
+	}
+	m.key(key(tea.KeyTab))
+	require.That(t, x.footer.backend == "", x.footer.backend)
+	reopen(true)
+	require.That(t, x.footer.backend == "" && x.footer.cursor == 3, "All not remembered")
+	m.key(key(tea.KeyTab))
+	m.key(key(' '))
+	require.That(t, x.draftRoute == "A" && x.footer.pinned, "space should apply and stay open")
+	x.draftRoute = "B"
+	reopen(true)
+	require.That(t, x.footer.backend == "cx", "remembered group must win over the selected route's backend")
+	y := &tab{id: 2, cwd: x.cwd, draftRoute: "B"}
+	m.tabs, m.cur = append(m.tabs, y), y
+	m.openFooter(y)
+	require.That(t, y.footer.backend == "cx", "group not shared across tabs")
+	m.cur = x
+	require.NoError(t, config.SaveModelGroup("gone"))
+	reopen(true)
+	require.That(t, x.footer.backend == "pi", "stale group should fall back to the selected route")
+	if g, _ := config.ModelGroup(); g == nil || *g != "gone" {
+		t.Fatalf("fallback overwrote the saved group: %v", g)
+	}
+}
+
+func TestModelPanelKeyboardSettings(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	x := m.cur
+	openRoutedPreview(t, m, d, routeRowsFixture())
+	m.dismissFooter(x)
+	m.key(key('l', tea.ModCtrl))
+	require.That(t, x.footer.pinned && x.footer.backend == "" && x.footer.cursor == 1, "ctrl+l did not open the panel")
+	m.key(key(' '))
+	require.That(t, x.draftRoute == "A" && x.footer.pinned && x.staged.thinking == "high", "space did not apply in place")
+	m.key(key(tea.KeyDown))
+	require.That(t, x.footer.cursor == 3 && x.footer.focus == 0, x.footer.cursor)
+	m.key(key(tea.KeyDown))
+	require.That(t, x.footer.focus == 1, "cursor did not reach Thinking")
+	mustNotContain(t, m, "▎  shared")
+	m.key(key(tea.KeyDown))
+	require.That(t, x.footer.focus == 1, "moved past the last settings row")
+	m.key(key(tea.KeyLeft))
+	require.That(t, x.staged.thinking == "low" && x.draftRoute == "A", x.staged)
+	m.key(key(' '))
+	require.That(t, x.draftRoute == "A" && x.footer.pinned, "space on settings applied a model")
+	m.key(key(tea.KeyUp))
+	require.That(t, x.footer.focus == 0 && x.footer.cursor == 3, "up did not return to the list")
+	m.key(key(tea.KeyDown))
+	m.key(key(tea.KeyEnter))
+	require.That(t, !x.footer.pinned && x.draftRoute == "A" && x.staged.thinking == "low", "Enter on Thinking must only close")
+	m.key(key('l', tea.ModCtrl))
+	require.That(t, x.footer.focus == 0, "reopening kept the settings focus")
+	m.key(key(tea.KeyUp))
+	m.key(key(tea.KeyEscape))
+	require.That(t, !x.footer.pinned && x.draftRoute == "A", "esc applied a model")
 	noRequest(t, d)
 }
 
@@ -670,4 +745,120 @@ func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestModelGroupInitialAllRemembered(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	x := m.cur
+	openRoutedPreview(t, m, d, routeRowsFixture())
+	require.That(t, x.footer.backend == "", "no selection should open All")
+	if g, _ := config.ModelGroup(); g != nil {
+		t.Fatalf("opening alone saved a group: %v", *g)
+	}
+	// Choosing the cx model without touching the groups keeps All.
+	m.key(key(' '))
+	require.That(t, x.draftRoute == "A" && x.footer.pinned, "space did not apply in place")
+	if g, _ := config.ModelGroup(); g == nil || *g != "" {
+		t.Fatalf("initial All not saved: %v", g)
+	}
+	m.dismissFooter(x)
+	m.modelGroup, m.modelGroupRead = nil, false
+	m.openFooter(x)
+	require.That(t, x.footer.backend == "", x.footer.backend)
+	// An existing choice is never overwritten by closing or picking.
+	m.key(key(tea.KeyTab))
+	m.key(key(tea.KeyEnter))
+	if g, _ := config.ModelGroup(); g == nil || *g != "cx" {
+		t.Fatalf("explicit group lost: %v", g)
+	}
+}
+
+func TestModelGroupSwitchReturnsFocusToList(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	x := m.cur
+	openRoutedPreview(t, m, d, routeRowsFixture())
+	for _, k := range []tea.KeyPressMsg{key(tea.KeyTab), key(tea.KeyTab, tea.ModShift)} {
+		m.key(key(tea.KeyDown))
+		m.key(key(tea.KeyDown))
+		m.key(key(tea.KeyDown))
+		require.That(t, x.footer.focus > 0, "cursor did not reach the settings rows")
+		m.key(k)
+		require.That(t, x.footer.focus == 0, "switching groups left focus on a setting")
+	}
+	m.key(key(' '))
+	require.That(t, x.draftRoute == "A" && x.footer.pinned, "space after switching groups did not apply")
+}
+
+func TestModelPanelArrowsSwitchGroups(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	x := m.cur
+	x.draftRoute = "B"
+	openRoutedPreview(t, m, d, routeRowsFixture())
+	start, staged := x.footer.backend, x.staged
+	groups := []string{start}
+	for range 3 {
+		m.key(key(tea.KeyRight))
+		groups = append(groups, x.footer.backend)
+	}
+	require.That(t, groups[3] == start && groups[1] != start && groups[2] != groups[1], groups)
+	m.key(key(tea.KeyLeft))
+	require.That(t, x.footer.backend == groups[2], "← did not cycle back", x.footer.backend)
+	require.That(t, x.draftRoute == "B" && x.staged == staged && x.footer.focus == 0, "switching groups changed the selection")
+	if g, _ := config.ModelGroup(); g == nil || *g != groups[2] {
+		t.Fatalf("group not remembered: %v", g)
+	}
+	// On Thinking, ←/→ adjust the row and keep the group.
+	m.filterBackend(x, "cx")
+	m.key(key(tea.KeyDown))
+	m.key(key(tea.KeyDown))
+	require.That(t, x.footer.focus == 1, x.footer.focus)
+	m.key(key(tea.KeyRight))
+	require.That(t, x.footer.backend == "cx" && x.footer.focus == 1, "→ on Thinking switched the group")
+	noRequest(t, d)
+}
+
+// A focused setting row only gains a background: same text and columns.
+func TestSettingFocusOnlyBackground(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	x := m.cur
+	x.draftRoute = "A"
+	rows := routeRowsFixture()
+	rows[0].Speeds = []string{"normal", "fast"}
+	openRoutedPreview(t, m, d, rows)
+	box, _, _ := m.footerGeom(x)
+	before := strings.Split(m.View().Content, "\n")
+	for i, name := range []string{"Thinking", "Fastmode"} {
+		m.key(key(tea.KeyDown))
+		require.That(t, x.footer.focus == i+1, "cursor did not reach "+name)
+		y := box.setting(i).y
+		after := strings.Split(m.View().Content, "\n")[y]
+		require.That(t, strings.Contains(ansi.Strip(after), name), "missing "+name)
+		require.That(t, ansi.Strip(after) == ansi.Strip(before[y]), "focused row moved or changed text", name)
+		require.That(t, after != before[y], "missing background on "+name)
+	}
+}
+
+func TestModelPanelKeyboardFastmode(t *testing.T) {
+	m, d := modelFixture(t)
+	m.routes = true
+	x := m.cur
+	native := proto.ModelRoute{RouteID: "c", BackendID: "cx", Provider: "codex", Model: "gpt-x", Available: true, Thinking: []string{"low", "high"}, Speeds: []string{"normal", "fast"}}
+	x.draftRoute = "c"
+	openRoutedPreview(t, m, d, []proto.ModelRoute{native})
+	thinking := x.staged.thinking
+	m.key(key(tea.KeyDown))
+	m.key(key(tea.KeyDown))
+	require.That(t, x.footer.focus == 2, x.footer.focus)
+	mustContain(t, m, "Fastmode")
+	m.key(key(tea.KeyRight))
+	row, ok := m.fastRow(x)
+	require.That(t, ok && row.native && row.value == "normal", row)
+	m.key(key(tea.KeyLeft))
+	row, _ = m.fastRow(x)
+	require.That(t, row.value == "auto" && x.staged.thinking == thinking && x.draftRoute == "c", "Fastmode keys changed more than the speed")
+	noRequest(t, d)
 }

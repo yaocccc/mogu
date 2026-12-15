@@ -4,11 +4,24 @@ import { inWorkspace } from '@/stores/daemons'
 import { onEvent } from '@/stores/connection'
 import { ui } from '@/stores/ui'
 import { abort, activeTab, newDraft, sessions, tabBySession } from '@/stores/sessions'
+import { once } from '@/lib/once'
 import Composer from './Composer.vue'
 import HandoffHint from './HandoffHint.vue'
 import { compact } from './actions'
 import { reloadDaemon } from './reload'
 import { installComposerState, openPanel } from './state'
+
+/**
+ * Ctrl+L opens the model panel of the active tab, as in the terminal
+ * client, when the browser lets the page see it; /model and a click on the
+ * model name always work. Dialogs and IME composition keep the key.
+ */
+const installModelKey = once(() => window.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.key.toLowerCase() !== 'l') return
+  if (e.defaultPrevented || e.isComposing || ui.layers.length || !activeTab.value) return
+  e.preventDefault()
+  openPanel(activeTab.value)
+}))
 
 /**
  * The input area (with its model controls and status line) and the basic
@@ -17,6 +30,7 @@ import { installComposerState, openPanel } from './state'
  */
 export function install(): void {
   installComposerState()
+  installModelKey()
   registerRegion('composer', Composer)
   registerRegion('composer.above', HandoffHint, { order: 190 }) // above the bottom todos and WorkingLine
 

@@ -41,6 +41,7 @@ type footerPanel struct {
 	backend      string // filter, not a staged selection
 	backendReady bool
 	menu         int // open dropdown: 0 none, 1 thinking, 2 Fastmode
+	focus        int // keyboard row: 0 the model list, 1 thinking, 2 Fastmode
 	// Live thinking levels belong to one session and model.
 	levels        []string
 	levelsFor     string
@@ -83,6 +84,7 @@ func (m *Model) footerVisible(t *tab) bool {
 }
 
 func (m *Model) dismissFooter(t *tab) {
+	m.rememberInitialGroup(t)
 	t.footer.pinned, t.footer.menu = false, 0
 }
 
@@ -98,7 +100,7 @@ func (m *Model) openFooter(t *tab) tea.Cmd {
 	f := &t.footer
 	refresh := m.routes && !f.pinned
 	if !f.pinned {
-		f.failed, f.all, f.menu = false, false, 0
+		f.failed, f.all, f.menu, f.focus = false, false, 0, 0
 		f.backend, f.backendReady = "", false
 	}
 	f.pinned = true
@@ -313,9 +315,10 @@ func (m *Model) focusFooterRoute(t *tab, cursorRoute string) {
 	if m.routes && f.backend != "" && !slices.ContainsFunc(m.routeRows(t), func(r proto.ModelRoute) bool { return r.BackendID == f.backend }) {
 		f.backend, f.backendReady = "", false
 	}
-	if m.routes && !f.backendReady && len(m.routeRows(t)) > 0 {
-		selected, _ := m.selectedRoute(t)
-		f.backend, f.backendReady = selected.BackendID, true
+	if m.routes && !f.backendReady {
+		if rows := m.routeRows(t); len(rows) > 0 {
+			f.backend, f.backendReady = m.initialGroup(t, rows), true
+		}
 	}
 	f.offset, f.cursor = 0, 0
 	shown, _ := m.shownSettings(t)
@@ -598,17 +601,34 @@ func (m *Model) footerKey(t *tab, match func(string) bool, chord string, esc boo
 		return nil, true
 	case match("tui.input.tab"):
 		return m.toggleFooterScope(t), true
+	case t.footer.focus > 0 && (match("tui.editor.cursorLeft") || match("tui.editor.cursorWordLeft")):
+		return m.stepSetting(t, -1, m.footerFocus(t) == 2), true
+	case t.footer.focus > 0 && (match("tui.editor.cursorRight") || match("tui.editor.cursorWordRight")):
+		return m.stepSetting(t, 1, m.footerFocus(t) == 2), true
 	case match("tui.editor.cursorWordLeft") && m.hasFastRow(t):
 		return m.stepSetting(t, -1, true), true
 	case match("tui.editor.cursorWordRight") && m.hasFastRow(t):
 		return m.stepSetting(t, 1, true), true
-	case match("tui.editor.cursorLeft"):
-		return m.stepSetting(t, -1, false), true
-	case match("tui.editor.cursorRight"):
-		return m.stepSetting(t, 1, false), true
+	case match("tui.editor.cursorLeft") || match("tui.editor.cursorRight"):
+		// On the model list ←/→ switch the group like shift+tab / tab.
+		if !m.routes {
+			return m.toggleFooterScope(t), true
+		}
+		m.cycleBackend(t, render.Variant(match("tui.editor.cursorLeft"), -1, 1))
+		return nil, true
 	case step != 0:
 		return m.footerMove(t, step), true
+	case chord == "space":
+		// Choose without closing, so thinking and Fastmode can follow.
+		if t.footer.focus == 0 {
+			return m.footerPick(t, false), true
+		}
+		return nil, true
 	case match("tui.select.confirm") || match("tui.input.submit"):
+		if t.footer.focus > 0 {
+			m.dismissFooter(t) // settings apply as they change
+			return nil, true
+		}
 		return m.footerMove(t, 0), true
 	}
 	return nil, false
@@ -616,39 +636,58 @@ func (m *Model) footerKey(t *tab, match func(string) bool, chord string, esc boo
 
 func (m *Model) hasFastRow(t *tab) bool { _, ok := m.fastRow(t); return ok }
 
+// footerFocus is the focused row, limited to the settings rows on screen
+// (Fastmode can disappear with the model or on a short terminal).
+func (m *Model) footerFocus(t *tab) int {
+	if t.footer.focus == 0 {
+		return 0
+	}
+	box, _, _ := m.footerGeom(t)
+	return min(t.footer.focus, box.settings)
+}
+
 // toggleFooterScope switches between the enabled scope and every model.
 func (m *Model) toggleFooterScope(t *tab) tea.Cmd {
 	f := &t.footer
 	if f.setting {
 		return nil
 	}
-	f.all = !f.all
+	f.all, f.focus = !f.all, 0
 	m.focusFooterModel(t)
 	return nil
 }
 
 // footerMove moves the cursor (direction ±1) or applies it and closes the
-// panel (0). A choice that cannot be applied right now keeps the panel open.
+// panel (0). Below the last model the cursor continues onto the settings
+// rows. A choice that cannot be applied right now keeps the panel open.
 func (m *Model) footerMove(t *tab, direction int) tea.Cmd {
 	f := &t.footer
+	if direction == 0 {
+		return m.footerPick(t, true)
+	}
 	if f.loading || f.setting {
 		return nil
 	}
 	box, start, count := m.footerGeom(t)
+	if focus := min(f.focus, box.settings); focus > 0 {
+		f.focus, f.menu = max(0, min(focus+direction, box.settings)), 0
+		return nil
+	}
 	opts := box.options
 	i := visibleModel(opts, f.cursor, start, count)
 	if i < 0 {
-		return nil
+		i = len(opts)
 	}
-	if direction == 0 {
-		if t.sending || t.creating || opts[i].disabled {
+	for i += direction; ; i += direction {
+		if i < 0 {
 			return nil
 		}
-		cmd := m.applyModel(t, opts[i])
-		m.dismissFooter(t)
-		return cmd
-	}
-	for i += direction; i >= 0 && i < len(opts); i += direction {
+		if i >= len(opts) {
+			if direction > 0 && box.settings > 0 {
+				f.focus = 1
+			}
+			return nil
+		}
 		if opts[i].heading {
 			continue
 		}
@@ -657,9 +696,28 @@ func (m *Model) footerMove(t *tab, direction int) tea.Cmd {
 		if count > 1 && i > 0 && opts[i-1].heading && f.offset == i {
 			f.offset--
 		}
-		break
+		return nil
 	}
-	return nil
+}
+
+// footerPick applies the model under the cursor, closing the panel for Enter.
+func (m *Model) footerPick(t *tab, close bool) tea.Cmd {
+	f := &t.footer
+	if f.loading || f.setting {
+		return nil
+	}
+	box, start, count := m.footerGeom(t)
+	opts := box.options
+	i := visibleModel(opts, f.cursor, start, count)
+	if i < 0 || t.sending || t.creating || opts[i].disabled {
+		return nil
+	}
+	m.rememberInitialGroup(t)
+	cmd := m.applyModel(t, opts[i])
+	if close {
+		m.dismissFooter(t)
+	}
+	return cmd
 }
 
 // applyModel stages the model offline or sets it on the running session.
@@ -753,6 +811,7 @@ func (m *Model) footerMouse(t *tab, x, y, delta int) (tea.Cmd, bool) {
 			if delta != 0 {
 				return m.stepSetting(t, delta, i > 0), true
 			}
+			f.focus = i + 1
 			if m.settingRow(t, i > 0).enabled() {
 				f.menu = i + 1
 			}
@@ -778,10 +837,11 @@ func (m *Model) footerMouse(t *tab, x, y, delta int) (tea.Cmd, bool) {
 	if f.loading || f.setting || row < 0 || row >= count || start+row >= len(opts) || opts[start+row].heading {
 		return nil, true
 	}
-	f.cursor = start + row
+	f.cursor, f.focus = start+row, 0
 	if opts[f.cursor].disabled {
 		return nil, true
 	}
+	m.rememberInitialGroup(t)
 	return m.applyModel(t, opts[f.cursor]), true
 }
 
@@ -809,6 +869,10 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 	f := &t.footer
 	opts, ready, header := box.options, box.ready, box.header
 	cursor := visibleModel(opts, f.cursor, start, count)
+	focus := m.footerFocus(t)
+	if focus > 0 {
+		cursor = -1 // the highlight moves to a settings row
+	}
 	body := make([]string, header+count)
 	loading := f.loading || (!ready && !f.failed && (f.previewing || !t.offline()))
 	switch {
@@ -852,7 +916,7 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 			}
 		}
 		m.paintBackendTabs(t, frame, box.w, models, hover)
-		hint := m.tr("tab backend · ", "tab 后端 · ") + m.selectionMoveKeys() + m.tr(" move · ", " 移动 · ") + m.popupConfirmKey() + m.tr(" select", " 确认")
+		hint := m.tr("tab/←→ backend · space pick · ", "tab/←→ 后端 · 空格选中 · ") + m.popupConfirmKey() + m.tr(" apply", " 确认")
 		footerFrameRow(frame, len(frame)-2, box.w, paint(hint, th.Dim))
 	}
 	if m.routes {
@@ -871,6 +935,10 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 	}
 	for i := range box.settings {
 		row := box.firstSetting + i
+		if focus == i+1 {
+			footerFrameRow(frame, row, box.w, render.SidebarHoverRow(m.settingLine(t, inner, i > 0), inner, th))
+			continue
+		}
 		footerFrameRow(frame, row, box.w, m.settingLine(t, inner, i > 0))
 		if !menuOpen && m.side.pointerKnown && box.setting(i).contains(px, py) && m.settingRow(t, i > 0).enabled() {
 			frame[row] = hoverInner(frame[row], box.w, th)

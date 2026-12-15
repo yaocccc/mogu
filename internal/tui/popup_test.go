@@ -216,12 +216,11 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	mustContain(t, m, "extra")
 	press(t, m, key(tea.KeyTab))
 	mustNotContain(t, m, "extra")
-	// Providers sort: other (big), test (fixture). ↓ at the end stays; ↑
-	// skips the "test" heading to "big". Enter on the current model sends
-	// nothing; either way Enter closes the panel.
+	// Providers sort: other (big), test (fixture). ↓ after fixture reaches
+	// Thinking; ↑ from fixture skips the "test" heading to reach big.
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noRequest(t, d)
-	require.That(t, !m.cur.footer.pinned, "Enter on the current model left the panel open")
+	require.That(t, !m.cur.footer.pinned, "Enter on Thinking left the panel open")
 	mustNotContain(t, m, "Thinking")
 	press(t, m, key('l', tea.ModCtrl), key(tea.KeyUp), key(tea.KeyEnter))
 	var sm proto.SetModelParams
@@ -229,8 +228,10 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	require.That(t, sm.Provider == "other" && sm.ID == "big" && sm.Session == "a", sm)
 	require.That(t, !m.cur.footer.pinned && !m.cur.footer.setting, "panel open or still applying after the reply")
 	mustNotContain(t, m, "Thinking")
-	// ←/→ step the thinking level and keep the panel open.
-	press(t, m, key('l', tea.ModCtrl), key(tea.KeyRight))
+	// Only on the Thinking row do ←/→ step the level.
+	press(t, m, key('l', tea.ModCtrl), key(tea.KeyDown))
+	require.That(t, m.cur.footer.focus == 1, "cursor did not reach Thinking")
+	press(t, m, key(tea.KeyRight))
 	var st proto.SetThinkingParams
 	expect(t, d, proto.MethodSessionSetThinking, &st)
 	require.That(t, st.Level == "high", st)

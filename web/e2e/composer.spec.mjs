@@ -74,9 +74,9 @@ test('completion, model panel, steering and stopping', async () => {
   await page.locator('[data-model="fixture-second"]').waitFor({ timeout: 5000 })
   assert.equal(await page.getByTestId('backend-filters').count(), 0, 'single backend needs no filter')
   assert.equal(await page.locator('[role="option"][aria-selected="true"]').getAttribute('data-model'), 'fixture-model')
-  await page.locator('[data-level="high"]').click()
+  await page.getByTestId('model-panel').getByRole('slider').press('End')
   await page.waitForFunction(() => document.querySelector('[data-testid="thinking-button"]')?.textContent?.trim() === 'high', null, { timeout: 10000 })
-  await page.waitForFunction(() => document.querySelector('[data-level="high"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 })
+  await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor({ timeout: 5000 })
   await page.waitForTimeout(250) // let the color transition finish
   const panel = await shot(page, 'composer-model-panel')
   await page.locator('[data-model="fixture-second"]').click()
@@ -277,13 +277,23 @@ test('a routed draft shows the selected thinking and Fastmode multipliers', asyn
     const fast = page.getByTestId('fastmode').locator('[aria-pressed="true"]')
     assert.equal((await fast.textContent()).trim(), 'fast x2.5')
     // A fresh routed draft prefers high even when the preview reports medium.
-    const selected = page.getByTestId('thinking-levels').locator('[aria-pressed="true"]')
-    assert.equal(await selected.getAttribute('data-level'), 'high')
-    await page.locator('[data-level="medium"]').click()
-    assert.equal(await selected.getAttribute('data-level'), 'medium')
+    const slider = page.getByTestId('model-panel').getByRole('slider')
+    assert.equal(await slider.getAttribute('aria-valuetext'), 'high')
+    await slider.click() // middle of the three stops
+    assert.equal(await slider.getAttribute('aria-valuetext'), 'medium')
     assert.equal((await fast.textContent()).trim(), 'fast x2.5')
     assert.equal(await page.getByTestId('backend-filters').count(), 0)
     await shot(page, 'route-single-fast')
+    // Dragging previews a stop; only release updates the selected level.
+    const { x, y, width, height } = await slider.boundingBox()
+    await page.mouse.move(x + width / 2, y + height / 2)
+    await page.mouse.down()
+    await page.mouse.move(x + 10, y + height / 2, { steps: 5 })
+    assert.equal(await slider.getAttribute('aria-valuetext'), 'low')
+    const thinking = page.getByTestId('thinking-button')
+    assert.equal((await thinking.textContent()).trim(), 'medium')
+    await page.mouse.up()
+    assert.equal((await thinking.textContent()).trim(), 'low')
   } finally { await context.close() }
 })
 

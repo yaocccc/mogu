@@ -310,6 +310,15 @@ func (pref RoutePreference) Save(local *map[string]string, key, level string) er
 	return savePref(string(pref), levels)
 }
 
+// ModelGroup is the model panel's last active backend group: nil when
+// unset, "" for All, otherwise a backend ID.
+func ModelGroup() (*string, error) {
+	var raw struct{ ModelGroup *string }
+	err := readPrefs(&raw)
+	return raw.ModelGroup, prefError(err)
+}
+func SaveModelGroup(id string) error { return savePref("modelGroup", id) }
+
 // savePref replaces one top-level key of tui.json (case-insensitively, the
 // way encoding/json reads it) and writes the file atomically.
 func savePref(key string, value any) error {

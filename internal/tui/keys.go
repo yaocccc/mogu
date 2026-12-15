@@ -39,7 +39,7 @@ var keymap = []keyHelp{
 	{text{"Sessions", "会话"}, "app.exit", text{"Close the current tab (tasks continue in the background); quit when only an empty draft is left", "关闭当前标签（任务在后台继续）；只剩空草稿时退出客户端"}},
 	{text{"Sessions", "会话"}, "app.session.fork", text{"Fork from a turn (same as /fork; also hover a message of yours)", "从某一轮分叉（同 /fork；也可悬停自己的消息）"}},
 	{text{"Sessions", "会话"}, "mogu.session.rename", text{"Rename the current session or the sidebar selection", "重命名当前会话或侧栏选中项"}},
-	{text{"Model", "模型"}, "app.model.select", text{"Open the model panel: ↑↓ select · ⏎ apply · tab enabled/all models · ←→ thinking level · alt+←→ / ^←→ Fastmode · esc close", "打开模型面板：↑↓ 选择 · ⏎ 应用 · tab 启用/全部模型 · ←→ 思考档位 · alt+←→ / ^←→ Fastmode · esc 关闭"}},
+	{text{"Model", "模型"}, "app.model.select", text{"Open the model panel: ↑↓ move, past the list to Thinking and Fastmode · space apply and stay · ⏎ apply and close · tab or ←→ on the list: backend group (remembered) or enabled/all models · ←→ on Thinking / Fastmode adjust it · alt+←→ / ^←→ Fastmode · esc close", "打开模型面板：↑↓ 移动，越过列表可到思考与 Fastmode · 空格应用不关闭 · ⏎ 应用并关闭 · tab 或列表中 ←→ 切换后端分组（会记住）或启用/全部模型 · 在思考 / Fastmode 行上 ←→ 调整该行 · alt+←→ / ^←→ Fastmode · esc 关闭"}},
 	{text{"Model", "模型"}, "app.model.cycleForward", text{"Switch to the next model", "切换到下一个模型"}},
 	{text{"Model", "模型"}, "app.model.cycleBackward", text{"Switch to the previous model", "切换到上一个模型"}},
 	{text{"Model", "模型"}, "app.thinking.cycle", text{"Cycle the thinking level", "循环思考档位"}},

@@ -147,6 +147,8 @@ type Model struct {
 	logical, routes, negotiating bool
 	routeThinking                map[string]string
 	routeSpeed                   map[string]string // tui.json "routeSpeed": explicit native Codex speed
+	modelGroup                   *string           // tui.json "modelGroup": nil unset, "" All, else a backend ID
+	modelGroupRead               bool
 	reattach                     bool
 	needCwd                      bool // the current daemon's project directory waits for daemon.info
 

@@ -48,6 +48,16 @@ function click(selector: string) {
   if (!el) throw new Error('missing ' + selector)
   el.click()
 }
+function slider() {
+  return document.querySelector<HTMLInputElement>('[data-testid="thinking-levels"] input[type="range"]')!
+}
+function slide(index: number, commit = true) {
+  const input = slider()
+  input.focus()
+  input.value = String(index)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  if (commit) input.dispatchEvent(new Event('change', { bubbles: true }))
+}
 function mountComposer(env: Env, tab: unknown) {
   const w = mount(env.Composer, { props: { tab: tab as never }, attachTo: document.body })
   wrappers.push(w)
@@ -792,7 +802,7 @@ describe('session.editor and the model panel', () => {
     expect(w.get('[data-testid=model-controls]').text()).toContain('Pi · m')
     await w.get('[data-testid=thinking-button]').trigger('click')
     await env.reply(Methods.SessionModels,catalog)
-    click('[data-level="low"]')
+    slide(0)
     await flush()
     expect(w.get('[data-testid=thinking-button]').text()).toBe('low')
     expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
@@ -815,6 +825,24 @@ describe('session.editor and the model panel', () => {
     expect(env.store.getTab(tab.id)!.draft).toBe('from extension')
   })
 
+  it('does not invent stops for a single thinking level or an unset preference', async () => {
+    const options = mount((await import('../ModelOptions.vue')).default, {
+      props: { levels: ['low'], thinking: '', busy: false, fast: null, staged: true },
+    })
+    wrappers.push(options)
+    expect(options.find('input').exists()).toBe(false)
+    await options.get('button').trigger('click')
+    expect(options.emitted('level')).toEqual([['low']])
+    await options.setProps({ thinking: 'low' })
+    expect(options.find('button').exists()).toBe(false)
+    expect(options.get('[data-testid="thinking-levels"]').text()).toContain('low')
+    await options.setProps({ levels: ['minimal', 'low'], thinking: '' })
+    expect(options.get('input').attributes('aria-valuetext')).toMatch(/Not set|未设置/)
+    // Clicking the leftmost stop emits no native change when the range is already at zero.
+    await options.get('input').trigger('click')
+    expect(options.emitted('level')).toEqual([['low'], ['minimal']])
+  })
+
   it('switches a running session’s model and thinking level from the panel', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h9', { model: { id: 'fixture-model', provider: 'test' }, thinking: 'medium' })
@@ -827,9 +855,15 @@ describe('session.editor and the model panel', () => {
     await env.reply(Methods.SessionModels, { models: [{ id: 'fixture-model', provider: 'test' }, { id: 'fixture-second', provider: 'test' }], current: { id: 'fixture-model', provider: 'test' } })
     await env.reply(Methods.SessionThinkingLevels, { levels: ['high', 'off', 'medium'], current: 'medium' })
     expect(env.sock().methods().filter((m) => m === Methods.SessionModels)).toHaveLength(1)
-    expect([...document.querySelectorAll('[data-testid="thinking-levels"] button')].map((b) => b.textContent?.trim())).toEqual(['off', 'medium', 'high'])
-    click('[data-level="high"]')
+    expect([slider().min, slider().value, slider().max]).toEqual(['0', '1', '2'])
+    expect(slider().getAttribute('aria-valuetext')).toBe('medium')
+    slide(0, false)
     await flush()
+    expect(slider().getAttribute('aria-valuetext')).toBe('off')
+    expect(env.pending(Methods.SessionSetThinking)).toBeUndefined()
+    slide(2)
+    await flush()
+    expect(slider().disabled).toBe(true)
     expect((await env.reply(Methods.SessionSetThinking, {})).params).toEqual({ session: 'h9', level: 'high' })
     click('[data-model="fixture-second"]')
     await flush()
@@ -872,7 +906,7 @@ describe('session.editor and the model panel', () => {
     await flush()
     await env.reply(Methods.ModelsPreview, preview)
     expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
-    click('[data-level="off"]')
+    slide(0)
     await flush()
     expect(tab.staged.thinking).toBe('off')
     click('[data-model="p2"]')
@@ -884,7 +918,7 @@ describe('session.editor and the model panel', () => {
     expect(w.find('[data-testid="thinking-button"]').exists()).toBe(false)
     await w.get('[data-testid="model-button"]').trigger('click')
     await env.reply(Methods.ModelsPreview, preview)
-    expect(document.querySelector('[data-level]')).toBeNull()
+    expect(document.querySelector('[data-testid="thinking-levels"]')).toBeNull()
   })
 
   it('shows Fastmode for openai-codex and hides it on an older daemon', async () => {
@@ -1104,7 +1138,7 @@ describe('route panel', () => {
     expect(tab.staged.routeId).toBeUndefined()
   })
 
-  it('highlights the authoritative thinking and Codex Fastmode pills and multiplier on a routed draft', async () => {
+  it('shows the authoritative thinking slider and Codex Fastmode pills and multiplier on a routed draft', async () => {
     const env = await setup()
     env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
     env.daemonStore.daemon.fast = { level: 'fast', levels: ['normal', 'fast', 'ultrafast'] }
@@ -1119,10 +1153,20 @@ describe('route panel', () => {
     const selected = (selector: string) => document.querySelector(selector + ' [aria-pressed="true"]')!
     expect(selected('[data-testid="fastmode"]').textContent?.trim()).toBe('fast x2.5')
     expect(selected('[data-testid="fastmode"]').classList.contains('border-accent')).toBe(true)
-    expect(selected('[data-testid="thinking-levels"]').classList.contains('border-accent')).toBe(true)
-    expect(selected('[data-testid="thinking-levels"]').textContent?.trim()).toBe('high')
-    click('[data-level="low"]'); await flush()
+    expect(slider().getAttribute('aria-valuetext')).toBe('high')
+    slide(0); await flush()
     expect(w.get('[data-testid="thinking-button"]').text()).toBe('low')
+    expect(slider().getAttribute('aria-valuetext')).toBe('low')
+    expect(document.activeElement).toBe(document.querySelector('[data-testid="model-panel"]'))
+    slider().focus()
+    await flush()
+    const step = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    slider().dispatchEvent(step)
+    await flush()
+    expect(step.defaultPrevented).toBe(true)
+    expect(slider().getAttribute('aria-valuetext')).toBe('high')
+    expect(document.querySelector('[data-filter="cx"]')?.getAttribute('aria-pressed')).toBe('true')
+    slide(0); await flush()
     click('[data-filter="pi"]'); await flush(); click('[data-backend="pi"]'); await flush()
     await w.get('[data-testid="model-button"]').trigger('click')
     expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
@@ -1183,8 +1227,20 @@ describe('route panel', () => {
     expect(panel.get('[data-filter="pi"]').text()).toBe('Twin (pi)')
     expect(panel.get('[data-model="offline"]').attributes('disabled')).toBeDefined()
     expect(panel.get('[data-model="offline"]').text()).toContain('offline fixture')
+    // All is a tree: backend headings in catalog order, models below.
+    expect(panel.findAll('[data-heading],[role="option"]').map(e => e.attributes('data-heading') ?? e.attributes('data-model')))
+      .toEqual(['pi', 'first', 'current', 'cx', 'other', 'offline'])
+    // Choosing a model never switches the group.
     await panel.setProps({ selected: routes[1] })
+    expect([filter(), focused()]).toEqual(['', 'current'])
+    await panel.trigger('keydown', { key: 'ArrowLeft' })
+    expect([filter(), focused()]).toEqual(['cx', 'other'])
+    await panel.trigger('keydown', { key: 'ArrowRight' })
+    expect([filter(), focused()]).toEqual(['', 'current'])
+    expect(tab.staged.thinking).toBeUndefined()
+    await panel.trigger('keydown', { key: 'Tab' })
     expect([filter(), focused()]).toEqual(['pi', 'current'])
+    expect(panel.find('[data-heading]').exists()).toBe(false)
     await panel.trigger('keydown', { key: 'Tab' })
     expect([filter(), focused()]).toEqual(['cx', 'other'])
     expect(panel.find('[data-model="current"]').exists()).toBe(false)
@@ -1195,24 +1251,184 @@ describe('route panel', () => {
     expect(tab.staged.routeId).toBeUndefined()
     expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     await panel.trigger('keydown', { key: 'ArrowUp' })
+    expect(panel.get('[data-focused]').text()).toMatch(/Thinking|思考档位/)
+    await panel.trigger('keydown', { key: 'ArrowUp' })
     expect(focused()).toBe('offline')
     await panel.setProps({ routes: [...routes] })
     expect(focused()).toBe('offline')
     await panel.trigger('keydown', { key: 'Enter' })
     expect(panel.emitted('close')).toBeUndefined()
-    await panel.trigger('keydown', { key: 'ArrowDown' })
+    await panel.trigger('keydown', { key: 'ArrowUp' })
     await panel.trigger('keydown', { key: 'Enter' })
     expect(tab.staged.routeId).toBe('other')
     expect(panel.emitted('close')).toHaveLength(1)
     await panel.setProps({ selected: routes[0], routes: routes.slice(0, 2) })
     expect(panel.find('[data-testid="backend-filters"]').exists()).toBe(false)
+    const staged = { ...tab.staged }
     await panel.trigger('keydown', { key: 'ArrowRight' })
-    expect(tab.staged.thinking).toBe('high')
+    expect(tab.staged).toEqual(staged)
     await panel.setProps({ selected: routes[3], routes: [routes[0], routes[3]] })
+    await panel.trigger('keydown', { key: 'Tab' })
     expect(panel.get('[role="status"]').text()).toMatch(/another backend|其他后端/)
     expect(panel.get('[role="status"]').text()).not.toContain('mogud doctor')
     await panel.setProps({ routes: [routes[3]] })
     expect(panel.get('[role="status"]').text()).toContain('mogud doctor')
+  })
+})
+
+describe('model panel keys and remembered group', () => {
+  const route = (id: string, backendId: string) => ({
+    routeId: id, name: id, model: id, backendId, backendName: backendId, provider: 'fixture',
+    available: true, images: false, thinking: ['low', 'high'],
+  })
+  const routes = [route('a', 'pi'), route('b', 'cx'), route('c', 'pi')]
+
+  it('applies with Space, walks to thinking and Fastmode, and remembers the group', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    const tab = env.store.newDraft()
+    const chooseNative = vi.fn()
+    const RoutePanel = (await import('../RoutePanel.vue')).default
+    const open = () => {
+      const w = mount(RoutePanel, { props: { tab, routes, thinking: 'low', selected: routes[0], fast: { value: 'auto', levels: ['auto', 'fast'], chooseNative } }, attachTo: document.body })
+      wrappers.push(w)
+      return w
+    }
+    let panel = open()
+    const filter = () => panel.get('[data-filter][aria-pressed="true"]').attributes('data-filter')
+    const focused = () => panel.find('[role="option"].bg-selected').attributes('data-model')
+    // Unset: the selected model's backend; the tree keeps catalog order per backend.
+    expect(filter()).toBe('pi')
+    await panel.trigger('keydown', { key: 'Tab' })
+    expect(filter()).toBe('cx')
+    await panel.trigger('keydown', { key: 'Tab' })
+    expect(filter()).toBe('')
+    expect(panel.findAll('[role="option"]').map(e => e.attributes('data-model'))).toEqual(['a', 'c', 'b'])
+    await panel.trigger('keydown', { key: 'ArrowDown' })
+    expect(focused()).toBe('c')
+    await panel.trigger('keydown', { key: ' ' })
+    await flush()
+    expect(tab.staged.routeId).toBe('c')
+    expect(panel.emitted('close')).toBeUndefined()
+    await panel.setProps({ selected: routes[2] })
+    expect([filter(), focused()]).toEqual(['', 'c'])
+    // Hover and pointer focus don't move the keyboard highlight.
+    const thinking = panel.get('[data-testid="thinking-levels"]')
+    const fast = panel.get('[data-testid="fastmode"]')
+    await thinking.trigger('mouseenter')
+    await thinking.get('input').trigger('pointerdown')
+    await thinking.get('input').trigger('focus')
+    await fast.trigger('mouseenter')
+    await fast.get('button').trigger('focus')
+    expect(panel.find('[data-focused]').exists()).toBe(false)
+    expect(focused()).toBe('c')
+    // Past the last model: thinking, then Fastmode; ←→ change the focused row.
+    await panel.trigger('keydown', { key: 'ArrowDown' })
+    await panel.trigger('keydown', { key: 'ArrowDown' })
+    await fast.trigger('mouseenter')
+    expect(thinking.classes()).toContain('bg-selected')
+    expect(fast.classes()).not.toContain('bg-selected')
+    await panel.trigger('keydown', { key: 'ArrowRight' })
+    await flush()
+    expect(tab.staged).toMatchObject({ routeId: 'c', thinking: 'high' })
+    await panel.trigger('keydown', { key: 'ArrowDown' })
+    await thinking.trigger('mouseenter')
+    expect(fast.classes()).toContain('bg-selected')
+    expect(thinking.classes()).not.toContain('bg-selected')
+    await panel.trigger('keydown', { key: 'ArrowRight' })
+    expect(chooseNative).toHaveBeenCalledWith('fast')
+    expect(tab.staged.thinking).toBe('high')
+    await panel.trigger('keydown', { key: 'Enter' })
+    expect(panel.emitted('close')).toHaveLength(1)
+    expect(tab.staged.routeId).toBe('c')
+    panel.unmount()
+    // Reopening restores All, not the selected model's backend.
+    panel = open()
+    expect(filter()).toBe('')
+    await panel.trigger('keydown', { key: 'ArrowLeft' })
+    expect(filter()).toBe('cx')
+    await panel.trigger('keydown', { key: 'Escape' })
+    expect(panel.emitted('close')).toHaveLength(1)
+    panel.unmount()
+    panel = open()
+    expect(filter()).toBe('cx')
+    // A group that no longer exists falls back without forgetting the choice.
+    await panel.setProps({ routes: [routes[0], routes[2]] })
+    expect(panel.find('[data-testid="backend-filters"]').exists()).toBe(false)
+    expect(panel.findAll('[role="option"]')).toHaveLength(2)
+    panel.unmount()
+    panel = open()
+    expect(filter()).toBe('cx')
+  })
+
+  it('focuses a model once routes load and remembers the shown group on the first choice', async () => {
+    const env = await setup()
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, features: ['modelRoutesV1'] }
+    const tab = env.store.newDraft()
+    const RoutePanel = (await import('../RoutePanel.vue')).default
+    const panel = mount(RoutePanel, { props: { tab, routes: [], status: 'loading', thinking: 'low', fast: { value: 'auto', levels: ['auto', 'fast'], chooseNative: vi.fn() } }, attachTo: document.body })
+    wrappers.push(panel)
+    const filter = () => panel.get('[data-filter][aria-pressed="true"]').attributes('data-filter')
+    const focused = () => panel.find('[role="option"].bg-selected').attributes('data-model')
+    // Backends arrive in steps; with no saved group nor selection, All.
+    await panel.setProps({ routes: [routes[0]], selected: routes[0] })
+    await panel.setProps({ routes, selected: undefined, status: 'ready' })
+    expect([filter(), focused()]).toEqual(['', 'a'])
+    expect(panel.find('[data-focused]').exists()).toBe(false)
+    await panel.trigger('keydown', { key: 'ArrowDown' })
+    await panel.trigger('keydown', { key: ' ' })
+    await flush()
+    expect(tab.staged.routeId).toBe('c')
+    expect(panel.emitted('close')).toBeUndefined()
+    // The selection is a Pi model, yet the group shown (All) is what reopens.
+    await panel.setProps({ selected: routes[2] })
+    panel.unmount()
+    const again = mount(RoutePanel, { props: { tab, routes, thinking: 'low', selected: routes[2], fast: null }, attachTo: document.body })
+    wrappers.push(again)
+    expect(again.get('[data-filter][aria-pressed="true"]').attributes('data-filter')).toBe('')
+  })
+
+  it('focuses the current model of a legacy panel after it loads, and Space keeps it open', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h9', { model: { id: 'one', provider: 'test' }, thinking: 'low' })
+    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
+    wrappers.push(w)
+    await w.get('[data-testid="model-button"]').trigger('click')
+    await flush()
+    const one = { id: 'one', provider: 'test' }
+    await env.reply(Methods.SessionModels, { models: [one, { id: 'two', provider: 'test' }], scoped: [one], current: one })
+    await env.reply(Methods.SessionThinkingLevels, { levels: ['low', 'high'], current: 'low' })
+    const panel = document.querySelector('[data-testid="model-panel"]') as HTMLElement
+    const press = async (key: string) => { panel.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); await flush() }
+    expect(panel.querySelector('[data-focused]')).toBeNull()
+    expect(panel.querySelector('[role="option"].bg-selected')?.getAttribute('data-model')).toBe('one')
+    expect(panel.querySelector('[data-model="two"]')).toBeNull()
+    await press('ArrowRight')
+    expect(panel.querySelector('[data-model="two"]')).not.toBeNull()
+    await press('ArrowLeft')
+    expect(panel.querySelector('[data-model="two"]')).toBeNull()
+    await press('Tab')
+    expect(env.pending(Methods.SessionSetThinking)).toBeUndefined()
+    await press('ArrowDown')
+    expect(document.activeElement).toBe(panel)
+    await press(' ')
+    expect((await env.reply(Methods.SessionSetModel, {})).params).toEqual({ session: 'h9', provider: 'test', id: 'two' })
+    await flush()
+    expect(env.state.composer.panelTab).toBe(tab.id)
+    await press('ArrowDown')
+    expect(panel.querySelector('[data-focused]')?.textContent).toMatch(/Thinking|思考档位/)
+    expect(panel.querySelector('[role="option"].bg-selected')).toBeNull()
+    await press('Enter')
+    expect(env.pending(Methods.SessionSetModel)).toBeUndefined()
+    expect(env.state.composer.panelTab).toBe('')
+  })
+
+  it('opens the model panel with Ctrl+L', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft()
+    expect(env.state.composer.panelTab).toBe('')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true }))
+    expect(env.state.composer.panelTab).toBe(tab.id)
   })
 })
 
