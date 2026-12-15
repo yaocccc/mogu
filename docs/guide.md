@@ -365,6 +365,8 @@ Upgrading to encrypted transport (`auth` 2): existing pairings keep working with
 
 #### Follow on startup
 
+A `?` in Active marks a conversation awaiting input or approval. The TUI also shows new requests that arrive from another client after startup. Select the row to open the conversation and answer. Closing an unopened row hides it for the current run and leaves the task running.
+
 To see work awaiting your attention on another machine while staying in your local workspace, follow its daemon. This is off by default for each host. The TUI and [Web](../web/README.md#what-it-does) keep separate preferences.
 
 1. Click the daemon name at the bottom of the sidebar, or enter `/setting connection` and choose **Manage daemons**.

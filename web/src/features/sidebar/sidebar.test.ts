@@ -1109,6 +1109,27 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it('shows incoming questions directly in Active and drops their markers when answered elsewhere', async () => {
+    const env = await boot([{ name: 'Platform', cwd: '/p', lastUsed: 1 }])
+    const Sidebar = (await import('./Sidebar.vue')).default
+    const w = mount(Sidebar, { attachTo: document.body })
+    const first = live('one', '/p/a', 'waiting', { title: 'First question' })
+    const second = live('two', '/q/b', 'waiting', { title: 'Second approval', cwd: '/q' })
+    const hidden = live('hidden', '/p/c', 'waiting', { hidden: true, title: 'Archived question' })
+    const current = env.sessions.activeTab.value
+    env.sock().event('sessions.live', { sessions: [first, second, hidden] })
+    await nextTick()
+    const waiting = () => w.findAll('[data-testid="active-row"][data-state="waiting"]')
+    expect(waiting().map(row => row.get('[data-testid="active-title"]').text())).toEqual(['First question', 'Second approval'])
+    expect(waiting().map(row => row.get('[data-testid="waiting-mark"]').text())).toEqual(['?', '?'])
+    env.sock().event('sessions.live', { sessions: [first, { ...second, status: 'idle' }, hidden] })
+    await nextTick()
+    expect(waiting()).toHaveLength(1)
+    expect(env.sessions.activeTab.value).toBe(current)
+    expect(env.sock().methods()).not.toContain(Methods.SessionDialog)
+    w.unmount()
+  })
+
   it('renders threads with live state markers and reloads after sessions.changed', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])

@@ -377,7 +377,6 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 		delete(m.hidden, s.LogicalID) // live now carries authoritative visibility
 	}
 	m.setSideRunning(live)
-	pruneClosed(m.closedLive, live)
 	if m.openedLive {
 		return nil
 	}
@@ -385,7 +384,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	// Live sessions open as background tabs; the current tab stays selected.
 	var cmds []tea.Cmd
 	for _, s := range live {
-		if s.Session != "" && !s.Hidden && !m.closedLive[cmp.Or(historyKey(s.LogicalID, s.File), s.Session)] {
+		if s.Session != "" && !s.Hidden && !m.closedLive[liveKey(s)] {
 			cmds = append(cmds, m.openTarget(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd}, false))
 		}
 	}

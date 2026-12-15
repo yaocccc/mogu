@@ -303,16 +303,15 @@ func (m *Model) lost(t *tab) tea.Cmd {
 // cycle moves between the open cards.
 func (m *Model) cycle(d int) tea.Cmd {
 	s := m.sideChoices()
-	list := s.open
-	n := len(list)
+	n := s.activeCount()
 	if n == 0 {
 		return nil
 	}
-	i := slices.Index(list, m.cur)
+	i := slices.Index(s.open, m.cur)
 	if i < 0 && d < 0 {
 		i = 0
 	}
-	return m.activateCard(s, list[((i+d)%n+n)%n])
+	return m.selectActive(s, ((i+d)%n+n)%n)
 }
 
 // closeTab removes a tab and unsubscribes. A running task continues in the
@@ -329,7 +328,7 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 		}
 		cmd = m.call(request{method: proto.MethodSessionUnsubscribe, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
 	}
-	rememberClosed(&m.closedLive, t)
+	rememberClosed(&m.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session))
 	m.tabs = slices.Delete(m.tabs, i, i+1)
 	m.dropModals(func(p *popup) bool { return p.session != "" && p.session == t.session })
 	if len(m.tabs) == 0 {

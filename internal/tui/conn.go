@@ -258,6 +258,7 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	m.link = daemonLink{}
 	if restarted {
 		m.dashboardForget() // another daemon: its revisions start over
+		m.closedLive = nil  // a restarted daemon can reuse old handles
 	}
 	if !chatOnly || restarted {
 		m.running = nil

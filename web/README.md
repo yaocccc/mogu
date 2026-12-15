@@ -43,6 +43,7 @@ Changing the address requires pairing again. Removing a daemon from the switcher
 
 ### Write, read and answer
 
+- Select a row marked `?` in Active to open a conversation awaiting input or approval.
 - In `/setting plugins`, compare running and file versions and reload one enabled plugin when supported.
 - Codex `fileChange` cards show per-file changes and the outcome. Choose **View** for the complete diff. Unknown Codex history items remain visible with a safe type tag and position.
 - With the [shared Todo example](../docs/guide.md#shared-todo-list), enter `/todo Write tests` and tap the row on the Dashboard or in the sidebar drawer. Checked tasks stay in place with a green check and dimmed, struck-through text. Tap the row again to reopen it. The X at the end deletes just that task. It appears on hover or keyboard focus and stays visible on touchscreens. The `TODO` header shows the completed count out of the total. `/todo_clear done` removes checked tasks. `/todo_clear` immediately clears the entire list for all clients of that daemon.
@@ -161,6 +162,7 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 ### 阅读与设置
 
+- 点击「活跃」中标有 `?` 的会话，即可查看等待输入或审批的请求。
 - 支持单独重载的 daemon 可在 `/setting plugins` 核对运行版本和文件版本并重载一个已启用的插件。
 - Codex `fileChange` 卡片按文件显示变更与执行结果，打开详情可查看完整差异。未知历史条目逐条保留，附带可安全显示的类型和位置。
 - 在 daemon 上启用[共享待办 Todo](../docs/guide.zh-CN.md#共享待办-todo) 后，输入 `/todo 补充测试`，点击首页或侧栏抽屉里的任务行即可完成。已完成项留在原位，显示绿色勾号，文字变暗并划线。再点一次可恢复为未完成。点击行尾的 X 可删除单项。鼠标悬停或键盘聚焦时会显示这个按钮，触屏设备上常显。`TODO` 标题右侧显示已完成数和总数。`/todo_clear done` 只清理已完成项，`/todo_clear` 立即清空该 daemon 所有客户端共享的清单。

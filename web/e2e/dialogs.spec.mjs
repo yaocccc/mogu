@@ -19,8 +19,10 @@ const site = browserFixture()
 /** responses lists the extension_ui_response commands the fake Pi received with this id. */
 async function responses(id) {
   const text = await readFile(WIRE, 'utf8').catch(() => '')
+  // readFile can end mid-record while the fake backend appends. Only
+  // parse complete JSONL lines and still reject malformed complete ones.
   return text
-    .split('\n')
+    .split('\n').slice(0, -1)
     .filter(Boolean)
     .map((l) => JSON.parse(l))
     .filter((r) => r.kind === 'command' && r.command?.type === 'extension_ui_response' && r.command.id === id)

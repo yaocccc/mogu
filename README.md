@@ -189,6 +189,7 @@ Features are grouped by the date of their first commit in this repository, in Be
 
 - **Codex results** show each file’s changes and outcome in the TUI and Web. Unknown items keep their type and position when available.
 - **Plugin controls** include version checks and individual reloads in `/setting plugins` and offline checks in `mogud doctor`.
+- **Active** shows incoming questions and approvals from other clients. Select a row marked `?` to open it without switching workspaces.
 
 ### Future directions
 

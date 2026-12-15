@@ -14,9 +14,8 @@ import (
 
 // The sidebar is pi-goui's (render.Sidebar): project header, RECENTS of the
 // current project (threaded), + New session, the open-session cards and the
-// workspace's plugin panel. The cards are this
-// client's own tabs; RECENTS rows of active sessions have a title sweep
-// or waiting marker. Glue here maps state onto
+// workspace's plugin panel. Active includes open tabs, watched hosts and
+// newly reported questions. Glue here maps state onto
 // render.SidebarContext and resolves pointer/keyboard targets with the same
 // geometry.
 
@@ -134,11 +133,12 @@ func liveTitle(s proto.SessionInfo) string {
 	return sessionTitle(s.Name, s.Title, s.NativeID, s.LogicalID, s.Session)
 }
 
-// The sidebar keyboard order is project, RECENTS, New session, open tabs.
+// The sidebar keyboard order is project, RECENTS, New session, Active.
 type sideChoices struct {
-	recent []sideEntry
-	open   []*tab
-	remote map[*tab]*daemonScope
+	recent  []sideEntry
+	open    []*tab
+	remote  map[*tab]*daemonScope
+	waiting []proto.SessionInfo // foreground questions without an open tab
 }
 
 func (m *Model) sideChoices() sideChoices {
@@ -155,20 +155,66 @@ func (m *Model) sideChoices() sideChoices {
 		// shouldn't move the row under the pointer.
 		slices.SortFunc(s.open, func(a, b *tab) int { return cmp.Compare(a.id, b.id) })
 	}
+	s.waiting = m.unopenedQuestions()
 	return s
 }
 
-func (s sideChoices) newRow() int { return len(s.recent) + 1 }
-func (s sideChoices) last() int   { return s.newRow() + len(s.open) }
+// Questions from other clients appear immediately without creating a tab or
+// subscription. Only this daemon's tabs can claim one of its live handles.
+func (m *Model) unopenedQuestions() []proto.SessionInfo {
+	if m.conn == nil || m.negotiating {
+		return nil
+	}
+	var rows []proto.SessionInfo
+	var seen map[string]bool
+	for _, r := range m.running {
+		if r.Status != proto.StatusWaiting || r.Session == "" || r.Hidden || m.hidden[r.LogicalID] {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]bool)
+			for _, t := range m.tabs {
+				seen[t.session] = true
+				seen[historyKey(t.logicalID, t.file)] = true
+			}
+		}
+		key := liveKey(r)
+		if seen[r.Session] || seen[key] || m.closedLive[key] {
+			continue
+		}
+		seen[r.Session], seen[key] = true, true
+		rows = append(rows, r)
+	}
+	return rows
+}
+
+func (s sideChoices) newRow() int      { return len(s.recent) + 1 }
+func (s sideChoices) activeCount() int { return len(s.open) + len(s.waiting) }
+func (s sideChoices) last() int        { return s.newRow() + s.activeCount() }
+
+// Active keeps open tabs in their original order, followed by live summaries.
+func (s sideChoices) activeAt(i int) (*tab, *proto.SessionInfo) {
+	if i < len(s.open) {
+		return s.open[i], nil
+	}
+	return nil, &s.waiting[i-len(s.open)]
+}
+
+func (m *Model) selectActive(s sideChoices, i int) tea.Cmd {
+	t, r := s.activeAt(i)
+	if t != nil {
+		return m.activateCard(s, t)
+	}
+	return m.openRecent(recentTarget{logicalID: r.LogicalID, file: r.File, session: r.Session, cwd: r.Cwd})
+}
 
 func (e sideEntry) key() string { return cmp.Or(historyKey(e.sum.LogicalID, e.sum.File), e.session) }
 
 func (m *Model) setSideRunning(live []proto.SessionInfo) {
-	if m.workspace != nil {
+	m.updateSideChoices(func() {
 		m.running = live
-		return
-	}
-	m.updateSideChoices(func() { m.running = live })
+		pruneClosed(m.closedLive, live, true)
+	})
 }
 
 // Follow the selected RECENTS entry or Active card across live updates.
@@ -188,8 +234,15 @@ func (m *Model) updateSideChoices(update func()) {
 	case at == before.newRow():
 		m.choice = after.newRow()
 	case at > before.newRow():
-		t := before.open[at-before.newRow()-1]
-		m.choice = after.newRow() + 1 + slices.Index(after.open, t)
+		t, live := before.activeAt(at - before.newRow() - 1)
+		if t != nil {
+			m.choice = after.newRow() + 1 + slices.Index(after.open, t)
+			return
+		}
+		m.choice = after.newRow()
+		if j := slices.IndexFunc(after.waiting, func(r proto.SessionInfo) bool { return r.Session == live.Session }); j >= 0 {
+			m.choice += len(after.open) + 1 + j
+		}
 	default:
 		key := before.recent[at-1].key()
 		i := slices.IndexFunc(after.recent, func(e sideEntry) bool { return e.key() == key })
@@ -276,11 +329,12 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		}
 		return m.editRecent(e, edit)
 	case i > s.newRow() && i <= s.last():
-		t := s.open[i-s.newRow()-1]
+		index := i - s.newRow() - 1
 		if confirm {
-			return m.activateCard(s, t)
+			return m.selectActive(s, index)
 		}
-		if s.remote[t] != nil {
+		t, _ := s.activeAt(index)
+		if t == nil || s.remote[t] != nil {
 			return m.notice(m.tr("Open this session first to rename or delete it", "请先打开该会话再改名或删除"))
 		}
 		return edit(t.target())
@@ -294,7 +348,7 @@ func (m *Model) cardStatus(t *tab) string {
 	switch {
 	case t.ready && (meta.Phase == proto.PhaseFailed || meta.Status == proto.StatusError):
 		return "error"
-	case t.ready && meta.Status == proto.StatusWaiting:
+	case t.ready && (meta.Status == proto.StatusWaiting || len(meta.Dialogs) > 0):
 		return "input"
 	case t.sending || t.creating || (t.ready && (meta.Status == proto.StatusWorking || meta.Phase == proto.PhaseStarting)):
 		return "working"
@@ -330,7 +384,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
 		OnLeft: m.sideLeft() || m.lay.fullSide, Home: ws.info.Home,
-		OpenCount: len(s.open), OpenOffset: m.side.openOffset,
+		OpenCount: s.activeCount(), OpenOffset: m.side.openOffset,
 		HistoryOffset: m.side.historyOffset, Frame: m.frame,
 		Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
 	}
@@ -436,7 +490,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 		focused = m.choice - s.newRow() - 1
 	}
 	now := time.Now()
-	rows := make([]render.SessionRow, len(s.open))
+	rows := make([]render.SessionRow, s.activeCount())
 	backends := make(map[string]bool)
 	var parked []*daemonScope
 	for _, scope := range s.remote {
@@ -444,26 +498,34 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 			parked = append(parked, scope)
 		}
 	}
-	names := m.hostNames(parked, len(s.open) > len(s.remote))
-	for i, t := range s.open {
+	names := m.hostNames(parked, s.activeCount() > len(s.remote))
+	for i := range rows {
 		projects := m.projects
-		started, skew := t.runStarted(), m.skew
-		var title, backend, status, host string
-		if scope := s.remote[t]; scope != nil {
+		var started time.Time
+		skew := m.skew
+		var title, backend, status, host, cwd string
+		t, r := s.activeAt(i)
+		if r != nil {
+			title = cmp.Or(line(liveTitle(*r)), m.tr("Untitled session", "未命名会话"))
+			backend, status, cwd, host = r.Source, "input", r.Cwd, names[m.daemonKey()]
+			if r.WorkingStartedAt > 0 {
+				started = time.UnixMilli(r.WorkingStartedAt)
+			}
+		} else if scope := s.remote[t]; scope != nil {
 			card := scope.cards[t]
 			title, backend, status = card.title, card.backend, card.status
 			projects = scope.projects
-			started, skew = card.started, scope.skew
+			cwd, started, skew = t.cwd, card.started, scope.skew
 			host = names[scope.key]
 			if w := m.watches[scope.key]; w != nil && (w.refused || w.incompatible || w.retry > 0) {
 				status = "error" // the marker shows it; the detail line keeps its layout
 			}
 		} else {
 			title, backend, status = m.tabName(t), m.cardBackend(t), m.cardStatus(t)
-			host = names[m.daemonKey()]
+			cwd, started, host = t.cwd, t.runStarted(), names[m.daemonKey()]
 		}
-		project := baseName(t.cwd)
-		if j := workspaceProject(projects, t.cwd); j >= 0 {
+		project := baseName(cwd)
+		if j := workspaceProject(projects, cwd); j >= 0 {
 			p := projects[j]
 			project = cmp.Or(p.Name, baseName(p.Cwd))
 		}
@@ -472,7 +534,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 		}
 		rows[i] = render.SessionRow{
 			Name: title, Host: host, Project: project, Backend: backend, Status: status,
-			Selected: t == m.cur, Hovered: i == hovered || i == focused,
+			Selected: t != nil && t == m.cur, Hovered: i == hovered || i == focused,
 		}
 		if (status == "working" || status == "input") && !started.IsZero() {
 			rows[i].Elapsed = max(0, now.Add(skew).Sub(started)).Truncate(time.Second).String()
@@ -596,16 +658,20 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	}
 	if row := y - layout.OpenStart; row >= 0 && row < layout.OpenCount*render.SidebarSessionRows {
 		i := layout.OpenOffset + row/render.SidebarSessionRows
-		t := choices.open[i]
 		cw := width
 		if ctx.OpenCount > layout.OpenCount && cw >= 2 {
 			cw -= 2
 		}
 		close := render.ActiveSessionCloseStart(cw, m.opts.Theme.Language)
 		if row%render.SidebarSessionRows == 0 && close >= 0 && x-start >= close && x-start < cw-render.ActiveSessionRightPadding && hovered == i {
+			t, r := choices.activeAt(i)
+			if r != nil {
+				rememberClosed(&m.closedLive, liveKey(*r))
+				return nil
+			}
 			return m.closeCard(choices.remote[t], t)
 		}
-		return m.activateCard(choices, t)
+		return m.selectActive(choices, i)
 	}
 	if row := y - layout.HistoryStart; row >= 0 && row < layout.HistoryCount {
 		if i := layout.HistoryOffset + row; i < len(entries) {

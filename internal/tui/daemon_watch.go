@@ -295,7 +295,7 @@ func (m *Model) closeParked(s *daemonScope, t *tab) tea.Cmd {
 	if i < 0 || m.parked[s.key] != s {
 		return nil
 	}
-	rememberClosed(&s.closedLive, t)
+	rememberClosed(&s.closedLive, cmp.Or(historyKey(t.logicalID, t.file), t.session))
 	delete(s.cards, t)
 	s.tabs = slices.Delete(s.tabs, i, i+1)
 	if len(s.tabs) == 0 && !s.watchOnly {
@@ -309,8 +309,8 @@ func (m *Model) closeParked(s *daemonScope, t *tab) tea.Cmd {
 
 // Closing an Active row must not immediately add it back on the next
 // sessions.live. A later run is eligible after the current one ends.
-func rememberClosed(closed *map[string]bool, t *tab) {
-	if key := cmp.Or(historyKey(t.logicalID, t.file), t.session); key != "" {
+func rememberClosed(closed *map[string]bool, key string) {
+	if key != "" {
 		if *closed == nil {
 			*closed = make(map[string]bool)
 		}
@@ -318,13 +318,25 @@ func rememberClosed(closed *map[string]bool, t *tab) {
 	}
 }
 
-func pruneClosed(closed map[string]bool, live []proto.SessionInfo) {
+func liveKey(r proto.SessionInfo) string {
+	return cmp.Or(historyKey(r.LogicalID, r.File), r.Session)
+}
+
+func pruneClosed(closed map[string]bool, live []proto.SessionInfo, same bool) {
 	if len(closed) == 0 {
 		return
 	}
+	if same {
+		// A closed fileless row can gain a stable ID during the same run.
+		for _, r := range live {
+			if closed[r.Session] {
+				closed[liveKey(r)] = true
+			}
+		}
+	}
 	for key := range closed {
 		if !slices.ContainsFunc(live, func(r proto.SessionInfo) bool {
-			return runningStatus(r) != "" && key == cmp.Or(historyKey(r.LogicalID, r.File), r.Session)
+			return runningStatus(r) != "" && key == liveKey(r)
 		}) {
 			delete(closed, key)
 		}
@@ -342,15 +354,7 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		s.info = info
 	}
 	canUseHandles := same || s.watchOnly && info.StartedAt != 0
-	if same && len(s.closedLive) > 0 {
-		// A closed fileless row can gain a stable ID during the same run.
-		for _, r := range live {
-			if k := historyKey(r.LogicalID, r.File); k != "" && s.closedLive[r.Session] {
-				s.closedLive[k] = true
-			}
-		}
-	}
-	pruneClosed(s.closedLive, live)
+	pruneClosed(s.closedLive, live, same)
 	// A restarted daemon may have reused a handle for unrelated work.
 	// Keep the last foreground identity so retried can reattach safely.
 	active := make(map[*tab]string)

@@ -193,3 +193,65 @@ func TestActiveHostNames(t *testing.T) {
 	rows = m.sessionRows(m.sideChoices(), layout)
 	require.Thatf(t, len(rows) == 1 && rows[0].Name == "other" && rows[0].Host == "", "single parked host labeled: %+v", rows)
 }
+
+func TestActiveIncomingQuestions(t *testing.T) {
+	m, d := wideFixture(t)
+	m.acceptLive(nil)
+	draft := m.cur
+	draft.editor.SetValue("my draft")
+	a := proto.SessionInfo{Session: "a", Status: proto.StatusWaiting, Cwd: "/another", Title: "First question", Phase: proto.PhaseLive}
+	b := proto.SessionInfo{Session: "b", Status: proto.StatusWaiting, Cwd: "/project", Title: "Second question", Phase: proto.PhaseLive}
+	hidden := proto.SessionInfo{Session: "hidden", LogicalID: "hidden", Status: proto.StatusWaiting, Cwd: "/another", Hidden: true}
+	m.projects = []proto.Project{{Name: "Other project", Cwd: a.Cwd}}
+	drain(t, m, m.acceptLive([]proto.SessionInfo{a, b, hidden, b}))
+	ctx, layout := sideLayout(m)
+	rows := m.sessionRows(m.sideChoices(), layout)
+	require.That(t, ctx.OpenCount == 2 && len(rows) == 2 && rows[0].Name == a.Title && rows[0].Status == "input" && rows[0].Project == "Other project", rows)
+	require.That(t, len(m.tabs) == 1 && m.cur == draft, "discovery created a tab")
+	noQueuedRequest(t, d)
+
+	// A reply elsewhere removes the first row. Keep the selection on b.
+	m.sideFocus, m.choice = true, m.sideChoices().last()
+	a.Status = proto.StatusIdle
+	drain(t, m, m.acceptLive([]proto.SessionInfo{a, b}))
+	require.That(t, m.choice == m.sideChoices().last() && m.sideChoices().activeCount() == 1)
+	noQueuedRequest(t, d)
+	d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) {
+		v := snapshot(b.Session)
+		v.Meta.SessionInfo = b
+		return v, nil
+	})
+	press(t, m, key(tea.KeyEnter))
+	var ref proto.SessionRef
+	expect(t, d, proto.MethodSessionSubscribe, &ref)
+	require.That(t, ref.Session == b.Session && m.cur.session == b.Session && draft.editor.Value() == "my draft")
+	require.That(t, m.sideChoices().activeCount() == 1 && len(m.sideChoices().waiting) == 0, "opened session listed twice")
+}
+
+func TestActiveDismissIncomingQuestion(t *testing.T) {
+	m, d := wideFixture(t)
+	m.acceptLive(nil)
+	r := proto.SessionInfo{Session: "q", Cwd: "/other", Title: "Incoming", Status: proto.StatusWaiting, Phase: proto.PhaseLive}
+	update := func() { drain(t, m, m.acceptLive([]proto.SessionInfo{r})) }
+	update()
+	ctx, layout := sideLayout(m)
+	require.That(t, ctx.OpenCount == 1)
+	x, w := m.sideContent()
+	m.update(tea.MouseMotionMsg{X: x + w - 2, Y: layout.OpenStart})
+	drain(t, m, m.sidebarClick(x+w-2, layout.OpenStart))
+	require.That(t, m.sideChoices().activeCount() == 0 && len(m.tabs) == 1)
+	// A just-saved session gets a durable identity while it waits.
+	r.LogicalID = "saved"
+	update()
+	require.That(t, m.sideChoices().activeCount() == 0)
+	r.Status = proto.StatusIdle
+	update()
+	r.Status = proto.StatusWaiting
+	update()
+	require.That(t, m.sideChoices().activeCount() == 1)
+	noQueuedRequest(t, d)
+	m.sideFocus, m.choice = true, m.sideChoices().last()
+	r.Status = proto.StatusWorking
+	update()
+	require.That(t, m.choice == m.sideChoices().newRow() && m.sideChoices().activeCount() == 0)
+}
