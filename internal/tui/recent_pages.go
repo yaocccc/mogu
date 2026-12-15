@@ -13,7 +13,7 @@ import (
 // The foreground and a parked workspace each own their own cursor chain.
 // Only scroll input may extend it; change hints refresh already loaded pages.
 type recentPager struct {
-	pages []recentChunk
+	pages []sessionPage
 	next  string
 
 	version             uint64
@@ -21,10 +21,38 @@ type recentPager struct {
 	busy, more, refresh bool
 }
 
-type recentChunk struct {
+type sessionPage struct {
 	cursor  string
 	start   int
 	pending bool
+	waiting bool
+}
+
+// Pending can cover a whole search, even when this page already has titles.
+// A completed lookup with no title, on the other hand, needs the real fallback.
+func waitingForTitles(l proto.SessionsListResult) bool {
+	return l.TitlesPending && (len(l.Sessions) == 0 || slices.ContainsFunc(l.Sessions, func(s proto.SessionSummary) bool {
+		return summaryText(s) == ""
+	}))
+}
+
+// Reuse only display text, never stale handles, permissions or action tokens.
+func retainPageTitle(s *proto.SessionSummary, old proto.SessionSummary) {
+	if s.LogicalID != "" && s.LogicalID == old.LogicalID && s.Modified == old.Modified &&
+		s.Availability == old.Availability && summaryText(*s) == "" && summaryText(old) != "" {
+		s.Name, s.FirstMessage = old.Name, old.FirstMessage
+	}
+}
+
+// Keep raw rows available for --continue and for refreshing their cursor, but
+// don't publish a partial page or let another scroll fetch past it.
+func (p *recentPager) waitingStart() int {
+	for _, page := range p.pages {
+		if page.waiting {
+			return page.start
+		}
+	}
+	return -1
 }
 
 func (p *recentPager) cancel() {
@@ -36,7 +64,7 @@ func (m *Model) moreRecent() tea.Cmd {
 	if m.workspace != nil {
 		p = &m.workspace.recentPages
 	}
-	if p.next == "" {
+	if p.next == "" || p.waitingStart() >= 0 {
 		return nil
 	}
 	if p.busy {
@@ -113,7 +141,7 @@ func (m *Model) recentFailed(s *daemonScope, cursor string, err error) tea.Cmd {
 	p.cancel()
 	var e *proto.Error
 	if cursor != "" && errors.As(err, &e) && e.Reason == "list_changed" {
-		p.next, p.pages = "", nil
+		p.next = "" // keep the current view until the replacement head arrives
 		return m.loadRecent(s, "")
 	}
 	return nil
@@ -125,18 +153,24 @@ func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListR
 		p, rows = &s.recentPages, &s.recent
 	}
 	p.busy = false
-	at := slices.IndexFunc(p.pages, func(page recentChunk) bool { return page.cursor == cursor })
+	at := slices.IndexFunc(p.pages, func(page sessionPage) bool { return page.cursor == cursor })
 	m.updateSideChoices(func() {
 		if at < 0 {
 			if cursor == "" {
 				*rows = nil
 			}
 			at = len(p.pages)
-			p.pages = append(p.pages, recentChunk{cursor: cursor, start: len(*rows)})
+			p.pages = append(p.pages, sessionPage{cursor: cursor, start: len(*rows)})
 		}
 		page := &p.pages[at]
 		page.pending = l.TitlesPending
 		end := page.start + len(l.Sessions)
+		if l.TitlesPending && end <= len(*rows) {
+			for i, old := range (*rows)[page.start:end] {
+				retainPageTitle(&l.Sessions[i], old)
+			}
+		}
+		page.waiting = waitingForTitles(l)
 		// An unchanged next cursor authenticates the remaining pages.
 		if at+1 < len(p.pages) && p.pages[at+1].cursor == l.Next && p.pages[at+1].start == end {
 			copy((*rows)[page.start:end], l.Sessions)
@@ -161,7 +195,7 @@ func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListR
 	}
 	if p.more {
 		p.more = false
-		if p.next != "" {
+		if p.next != "" && p.waitingStart() < 0 {
 			return m.loadRecent(s, p.next)
 		}
 	}

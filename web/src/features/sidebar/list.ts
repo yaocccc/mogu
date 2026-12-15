@@ -3,6 +3,7 @@ import { Methods, type SessionsListParams, type SessionsListResult, type Session
 import { call, connection } from '@/stores/connection'
 import { errorMessage, MoguError } from '@/protocol/errors'
 import { t } from '@/lib/i18n'
+import { knownSummaryTitle } from '@/lib/format'
 import { routeLabel } from '@/stores/routes'
 
 export function availability(value?: string) {
@@ -24,17 +25,38 @@ export function nearEnd(el: HTMLElement, e: Event) {
 }
 const changed = (e: unknown) => e instanceof MoguError && e.reason === 'list_changed'
 
+// Preserve only a known display title for the same session/version during
+// refresh. All identity, availability and action fields come from the new page.
+function retainTitles(page: SessionsListResult, previous?: SessionsListResult) {
+  if (!page.titlesPending || !previous || !page.sessions?.length) return page
+  const sessions = page.sessions.map(row => {
+    if (!row.logicalId || knownSummaryTitle(row)) return row
+    const old = previous.sessions?.find(s => s.logicalId === row.logicalId)
+    return old && old.modified === row.modified && old.availability === row.availability && knownSummaryTitle(old)
+      ? { ...row, name: old.name, firstMessage: old.firstMessage }
+      : row
+  })
+  return { ...page, sessions }
+}
+
 /** One cursor chain per scope. Refresh the head and only already loaded pages
  * awaiting titles. An unchanged cursor authenticates the remaining pages. */
 export function useSessionPages() {
   const pages = shallowRef<SessionsListResult[]>([])
-  const sessions = computed(() => pages.value.flatMap(p => p.sessions ?? []))
+  // Keep incomplete pages in the cursor chain so sessions.changed can retry
+  // them, but publish only whole pages. Search can be pending for off-page rows.
+  const ready = computed(() => {
+    const stop = pages.value.findIndex(p => p.titlesPending && p.sessions?.some(s => !knownSummaryTitle(s)))
+    return stop < 0 ? pages.value : pages.value.slice(0, stop)
+  })
+  const waiting = computed(() => ready.value.length < pages.value.length)
+  const sessions = computed(() => ready.value.flatMap(p => p.sessions ?? []))
   const total = computed(() => pages.value[0]?.total)
-  const next = computed(() => pages.value.at(-1)?.next)
+  const next = computed(() => ready.value.at(-1)?.next)
   const pending = computed(() => pages.value.some(p => p.titlesPending))
   const busy = ref(false)
   const error = ref('')
-  const loading = computed(() => !pages.value.length && !error.value)
+  const loading = computed(() => !ready.value.length && !error.value)
   let epoch = 0
   let refreshQueued = false
   let params: SessionsListParams | undefined
@@ -73,7 +95,7 @@ export function useSessionPages() {
       if (!append) refreshQueued = true
       return
     }
-    if (!params || (append && !next.value)) return
+    if (!params || (append && (waiting.value || !next.value))) return
     const id = epoch
     // A pinned workspace owns a separate socket. A guest chat reconnecting
     // changes the foreground generation, but cannot supersede that socket.
@@ -98,6 +120,7 @@ export function useSessionPages() {
         }
         if (!current()) return
         if (page.next && result.slice(0, i).some(p => p.next === page.next)) throw new Error('repeated history cursor')
+        page = retainTitles(page, result[i])
         if (page.next !== result[i]?.next) {
           result.splice(i, result.length - i, page)
           break
@@ -118,7 +141,7 @@ export function useSessionPages() {
     }
   }
 
-  return { pages, sessions, total, next, pending, busy, loading, error, reset, start, detach, attach, refresh: () => load(), more: () => load(true) }
+  return { pages, sessions, total, next, pending, waiting, busy, loading, error, reset, start, detach, attach, refresh: () => load(), more: () => load(true) }
 }
 
 /** Only an explicit archive-clear operation may enumerate the whole scope.

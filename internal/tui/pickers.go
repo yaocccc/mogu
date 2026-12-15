@@ -334,6 +334,19 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	// disable local filtering or make old backend scopes unreachable.
 	p.resumeLegacy = p.resumeLegacy || !m.logical || v.Total < 0 || (v.Total == 0 && (len(v.Sessions) != 0 || v.Next != ""))
 	p.filter = p.resumeLegacy
+	if v.TitlesPending && !p.resumeLegacy {
+		for _, page := range p.resumePages {
+			if page.cursor != r.cursor || page.start+len(v.Sessions) > len(p.options) {
+				continue
+			}
+			for i := range v.Sessions {
+				if old, ok := p.options[page.start+i].data.(proto.SessionSummary); ok {
+					retainPageTitle(&v.Sessions[i], old)
+				}
+			}
+			break
+		}
+	}
 	page := make([]option, 0, len(v.Sessions))
 	viewing := ""
 	if m.cur != nil {
@@ -393,6 +406,8 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 			if v.TitlesPending {
 				empty = m.tr("Searching…", "搜索中…")
 			}
+		} else if v.TitlesPending {
+			empty = m.tr("Loading…", "加载中…")
 		} else if p.resumeBackend != "" && p.nextPage != "" {
 			empty = m.tr("Scroll down to search more history", "向下滚动继续查找历史会话")
 		} else if p.hidden {

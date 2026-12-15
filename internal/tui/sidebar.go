@@ -69,12 +69,16 @@ func (m *Model) sideEntries() []sideEntry {
 		e.session, e.status = s.Session, runningStatus(s)
 		e.sum.Modified = max(e.sum.Modified, s.Modified)
 	}
-	for _, s := range ws.recent {
+	waiting := ws.recentPages.waitingStart()
+	for i, s := range ws.recent {
 		key := historyKey(s.LogicalID, s.File)
 		if key == "" || seen[key] || ws.hidden[s.LogicalID] || running[key].Hidden {
 			continue
 		}
 		seen[key] = true
+		if waiting >= 0 && i >= waiting {
+			continue
+		}
 		e := sideEntry{sum: s}
 		if r, ok := running[key]; ok {
 			attach(&e, r)
@@ -348,6 +352,9 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
 	}
 	entries := s.recent
+	if len(entries) == 0 && ws.recentPages.waitingStart() >= 0 {
+		ctx.History = []string{m.tr("Loading titles…", "加载标题中…")}
+	}
 	for _, e := range entries {
 		ctx.History = append(ctx.History, e.name)
 		ctx.HistoryDepth = append(ctx.HistoryDepth, e.depth)
@@ -385,7 +392,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		if y == layout.NewRow {
 			ctx.NewHover = render.SidebarNewChat // Mogu has no "more" menu
 		}
-		if row := y - layout.HistoryStart; row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
+		if row := y - layout.HistoryStart; len(entries) > 0 && row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
 			ctx.HistoryHovered = make([]bool, len(entries))
 			ctx.HistoryHovered[layout.HistoryOffset+row/render.SidebarHistoryRows] = true
 		}
@@ -514,11 +521,19 @@ func (m *Model) tabName(t *tab) string {
 		return title
 	}
 	if t.logicalID != "" || t.file != "" {
-		recent := firstMatch(m.recent, func(s proto.SessionSummary) bool {
+		index := slices.IndexFunc(m.recent, func(s proto.SessionSummary) bool {
 			return (t.logicalID != "" && t.logicalID == s.LogicalID) || (t.logicalID == "" && sameFile(s.File, t.file))
 		})
-		if title := cmp.Or(summaryText(recent), t.listTitle); title != "" {
-			return title
+		if index >= 0 {
+			if title := summaryText(m.recent[index]); title != "" {
+				return title
+			}
+		}
+		if t.listTitle != "" {
+			return t.listTitle
+		}
+		if start := m.recentPages.waitingStart(); start >= 0 && index >= start {
+			return m.tr("Loading…", "加载中…")
 		}
 		if t.logicalID != "" {
 			return m.tr("Untitled session", "未命名会话")

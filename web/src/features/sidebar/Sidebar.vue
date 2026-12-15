@@ -31,7 +31,7 @@ import { dirName, mergeRecents, stateOf, summaryTitle, threadRows, unsavedLive, 
  */
 const recentPreview = 5
 const expanded = ref(false)
-const { pages, sessions: history, next, busy, loading, error, reset, detach, attach, refresh, more } = useSessionPages()
+const { pages, sessions: history, next, waiting, busy, loading, error, reset, detach, attach, refresh, more } = useSessionPages()
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
 const now = useClock(30_000)
@@ -41,9 +41,10 @@ const rows = computed(() => {
   const live = browsing.value.loaded ? browsing.value.live : null
   // Keep saved, working sessions reachable even when their history page
   // hasn't been loaded. threadRows deduplicates by logical ID or file.
-  const active = next.value && live ? live
+  const active = (next.value || waiting.value) && live ? live
     .filter(s => !s.hidden && s.file && stateOf(s.status) && trimDir(s.cwd) === trimDir(workspace.cwd))
-    .map(s => ({ ...s, name: s.name || liveTitle(s) })) : []
+    .map(s => ({ ...s, name: liveTitle(s) }))
+    .filter(s => !waiting.value || knownSummaryTitle(s)) : []
   return threadRows([...history.value, ...active], live)
 })
 const fresh = computed(() => unsavedLive(browsing.value.live, workspace.cwd))
@@ -330,7 +331,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
         <button
           v-if="next || entries.length > recentPreview"
           class="flex h-row w-full items-center rounded-control pl-4 text-ui text-dim hover:bg-hover hover:text-fg disabled:opacity-50 max-md:h-11"
-          data-testid="recent-load-more" :disabled="busy" @click="pageRecents"
+          data-testid="recent-load-more" :disabled="busy || waiting" @click="pageRecents"
         >{{ previewing || next ? t('Load more', '加载更多') : t('Show less', '收起') }}</button>
         <p v-if="error" class="pl-4 pr-5 py-1.5 text-meta text-dim">{{ t('History unavailable', '历史不可用') }}</p>
         <!-- Row-shaped placeholders while this daemon's history loads (refresh,

@@ -9,7 +9,7 @@ import { daemon, initialLive, logicalSessions } from '@/stores/daemon'
 import { activeTab, openSession } from '@/stores/sessions'
 import { previews, previewKey, routed } from '@/stores/modelPreviews'
 import { closeDrawer, openLayer, toast } from '@/stores/ui'
-import { oneLine, relativeTime } from '@/lib/format'
+import { knownSummaryTitle, oneLine, relativeTime } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { ActionMenu, ListBox, Modal } from '@/ui'
 import { listStep } from '@/ui/keys'
@@ -21,7 +21,7 @@ import { keyOf, summaryTitle, threadRows, type HistoryRow } from './history'
 const props = defineProps<{ cwd: string }>()
 const emit = defineEmits<{ close: [] }>()
 
-const { pages, sessions: all, total, pending, next, loading, busy, error, reset, start, refresh, more } = useSessionPages()
+const { pages, sessions: all, total, pending, waiting, next, loading, busy, error, reset, start, refresh, more } = useSessionPages()
 const preparing = ref(false)
 const filter = ref('')
 const list = ref<{ onKey: (e: KeyboardEvent) => boolean; $el?: HTMLElement } | null>(null)
@@ -135,9 +135,10 @@ watch([() => daemon.historyVersion, clearing], ([, deleting], [, wasDeleting], c
   cleanup(() => clearTimeout(timer))
 })
 
-function archiveRows(list: SessionSummary[]) {
+function archiveRows(list: SessionSummary[], waitingForTitles = false) {
   const ids = new Set(list.map(x => x.logicalId))
-  const extra = daemon.live.filter(l => l.hidden && l.logicalId && !ids.has(l.logicalId))
+  const extra = daemon.live.filter(l => l.hidden && l.logicalId && !ids.has(l.logicalId)
+    && (!waitingForTitles || knownSummaryTitle(l)))
   return threadRows([...list, ...extra], initialLive.value === null ? null : daemon.live, true)
 }
 
@@ -145,7 +146,7 @@ const serverSearch = computed(() => logicalSessions() && total.value != null && 
 const searching = computed(() => serverSearch.value && pending.value)
 const unfiltered = computed(() => {
   const list = backend.value ? all.value.filter(s => s.source === backend.value) : all.value
-  if (archived.value && !serverSearch.value) return archiveRows(list)
+  if (archived.value && !serverSearch.value) return archiveRows(list, waiting.value)
   return threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
 })
 const rows = computed(() => {
@@ -293,7 +294,7 @@ function scrolled(e: Event) {
       aria-keyshortcuts="Shift+F10"
       @keydown="onKey"
     />
-    <div class="flex h-[min(55dvh,32rem)] flex-col" :aria-busy="busy || loading || restoring || clearing || preparing || searching">
+    <div class="flex h-[min(55dvh,32rem)] flex-col" :aria-busy="busy || waiting || loading || restoring || clearing || preparing || searching">
       <div v-if="archived" class="mb-2 flex shrink-0 items-center justify-between gap-2 text-meta text-muted">
         <span>{{ t('Select a session to open it.', '选择会话以打开。') }}</span>
         <button
@@ -344,7 +345,7 @@ function scrolled(e: Event) {
           </div>
         </template>
       </ListBox>
-      <p v-if="!loading && !clearing && !restoring && searching && rows.length" class="mt-2 shrink-0 text-meta text-muted" role="status">{{ t('Searching…', '搜索中…') }}</p>
+      <p v-if="!loading && !clearing && !restoring && (searching || waiting) && rows.length" class="mt-2 shrink-0 text-meta text-muted" role="status">{{ searching ? t('Searching…', '搜索中…') : t('Loading…', '正在加载…') }}</p>
     </div>
   </Modal>
 </template>

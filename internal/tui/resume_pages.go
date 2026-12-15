@@ -11,12 +11,6 @@ import (
 
 type resumeSearch struct{ version uint64 }
 
-type resumeChunk struct {
-	cursor  string
-	start   int
-	pending bool
-}
-
 func resumeEdited(m *Model, p *popup) tea.Cmd {
 	if !m.logical || p.resumeLegacy {
 		return nil
@@ -43,6 +37,9 @@ func (m *Model) resumeScrolled(p *popup, delta int) tea.Cmd {
 	if delta <= 0 || p == nil || p.tag != "resume" || p.nextPage == "" || p.resumeBusy || p.selected < len(p.visible())-resumeAhead {
 		return nil
 	}
+	if n := len(p.resumePages); n > 0 && p.resumePages[n-1].waiting {
+		return nil
+	}
 	p.resumeScanned, p.resumeRestart = nil, false
 	return m.resumePage(p, p.nextPage)
 }
@@ -67,18 +64,24 @@ func (m *Model) refreshChangedResume() tea.Cmd {
 // Replace a refreshed page in place. Only revisit earlier pages that still
 // lack titles; a query's pending flag covers its entire search scope.
 func (p *popup) mergeResumePage(cursor string, v proto.SessionsListResult, options []option) int {
-	at := slices.IndexFunc(p.resumePages, func(page resumeChunk) bool { return page.cursor == cursor })
+	at := slices.IndexFunc(p.resumePages, func(page sessionPage) bool { return page.cursor == cursor })
+	waiting := waitingForTitles(v)
+	if waiting {
+		// Keep the cursor so sessions.changed can retry it, but expose
+		// neither the incomplete options nor a route to a further page.
+		options, v.Next = nil, cursor
+	}
 	if at < 0 {
 		if cursor == "" {
 			p.options = nil
 		}
-		p.resumePages = append(p.resumePages, resumeChunk{cursor, len(p.options), v.TitlesPending})
+		p.resumePages = append(p.resumePages, sessionPage{cursor: cursor, start: len(p.options), pending: v.TitlesPending, waiting: waiting})
 		p.options = append(p.options, options...)
 		p.nextPage = v.Next
 		return -1
 	}
 	page := &p.resumePages[at]
-	page.pending = v.TitlesPending
+	page.pending, page.waiting = v.TitlesPending, waiting
 	end := page.start + len(options)
 	if at+1 < len(p.resumePages) && p.resumePages[at+1].cursor == v.Next && p.resumePages[at+1].start == end {
 		copy(p.options[page.start:end], options)

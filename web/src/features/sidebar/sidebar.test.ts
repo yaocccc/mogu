@@ -338,6 +338,43 @@ it('debounces indexed search, scopes it on the daemon and refreshes title matche
   picker.unmount()
 })
 
+it('keeps the resume selection until a complete title page arrives and releases a truly untitled row', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const env = await boot([], { features: ['logicalSessionsV1'] })
+  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  const change = async () => {
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(200)
+  }
+  const a = sum('', { logicalId: 'a', name: 'First' })
+  const b = sum('', { logicalId: 'b' })
+  await env.reply(Methods.SessionsList, { total: 4, next: 'two', titlesPending: true, sessions: [a, b] })
+  expect(picker.find('[data-testid="resume-skeleton"]').exists()).toBe(true)
+  expect(picker.findAll('[role="option"]')).toHaveLength(0)
+  await change()
+  const head = { total: 4, next: 'two', sessions: [a, { ...b, firstMessage: 'Second' }] }
+  await env.reply(Methods.SessionsList, head)
+  const input = picker.get('[data-testid="resume-filter"]')
+  await input.trigger('keydown', { key: 'ArrowDown' })
+  expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cursor: 'two' })
+  const tail = { total: 4, sessions: [sum('', { logicalId: 'c', name: 'Third' }), sum('', { logicalId: 'd' })] }
+  await env.reply(Methods.SessionsList, { ...tail, titlesPending: true })
+  expect(picker.findAll('[role="option"]')).toHaveLength(2)
+  expect(picker.get('[aria-selected="true"]').text()).toContain('Second')
+  await input.trigger('keydown', { key: 'ArrowDown' })
+  await picker.get('[role="listbox"]').trigger('scroll')
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  await change()
+  await env.reply(Methods.SessionsList, head)
+  expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cursor: 'two' })
+  await env.reply(Methods.SessionsList, tail)
+  expect(picker.get('[aria-selected="true"]').text()).toContain('Second')
+  expect(picker.findAll('[role="option"]')).toHaveLength(4)
+  expect(picker.text()).toContain('Untitled session')
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+  picker.unmount()
+})
+
 it('appends pages on demand, preserves them on background refresh and restarts a stale cursor once', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const env = await boot([], { features: ['logicalSessionsV1'] })
@@ -920,6 +957,61 @@ describe('project selection', () => {
 })
 
 describe('Sidebar component', () => {
+  it('publishes whole recent pages, retaining known titles through a pending refresh', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
+    const w = mount((await import('./Sidebar.vue')).default)
+    const titles = () => w.findAll('[data-testid="history-title"]').map(item => item.text())
+    const refresh = async () => {
+      env.sock().event('sessions.changed', {})
+      await vi.advanceTimersByTimeAsync(200)
+    }
+    await vi.advanceTimersByTimeAsync(200)
+    const cold = { total: 3, next: 'two', titlesPending: true, sessions: [sum('/a', { logicalId: 'a', name: 'Known' }), sum('/b', { logicalId: 'b' })] }
+    await env.reply(Methods.SessionsList, cold)
+    expect(w.find('[data-testid="history-skeleton"]').exists()).toBe(true)
+    expect(titles()).toEqual([])
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    env.sock().event('sessions.live', { sessions: [
+      live('h1', '/unnamed', 'working'),
+      live('h2', '/active', 'working', { title: 'In progress' }),
+    ] })
+    await flush()
+    expect(titles()).toEqual(['In progress'])
+    env.sock().event('sessions.live', { sessions: [] })
+    const warm = { ...cold, titlesPending: false, sessions: [cold.sessions[0], { ...cold.sessions[1], firstMessage: 'Resolved' }] }
+    await refresh()
+    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cwd: '/p' })
+    await env.reply(Methods.SessionsList, warm)
+    expect(titles()).toEqual(['Known', 'Resolved'])
+    await refresh()
+    await env.reply(Methods.SessionsList, cold)
+    expect(titles()).toEqual(['Known', 'Resolved'])
+    await refresh()
+    await env.reply(Methods.SessionsList, warm)
+    const button = w.get('[data-testid="recent-load-more"]')
+    await button.trigger('click')
+    const last = sum('/c', { logicalId: 'c' })
+    await env.reply(Methods.SessionsList, { total: 3, titlesPending: true, sessions: [last] })
+    expect(titles()).toEqual(['Known', 'Resolved'])
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    await refresh()
+    await env.reply(Methods.SessionsList, warm)
+    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cursor: 'two' })
+    await env.reply(Methods.SessionsList, { total: 3, sessions: [{ ...last, name: 'Ready' }] })
+    expect(titles()).toEqual(['Known', 'Resolved', 'Ready'])
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    // A different native version cannot inherit the old title.
+    await refresh()
+    await env.reply(Methods.SessionsList, { total: 1, titlesPending: true, sessions: [{ ...cold.sessions[1], modified: 2 }] })
+    expect(titles()).toEqual([])
+    await refresh()
+    await env.reply(Methods.SessionsList, { total: 1, sessions: [{ ...cold.sessions[1], modified: 2 }] })
+    expect(titles()).toEqual(['Untitled session'])
+    w.unmount()
+  })
+
   it('keeps expanded pages across chat switches and rejects replies from the previous connection', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { features: ['logicalSessionsV1'] })
